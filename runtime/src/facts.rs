@@ -60,6 +60,7 @@ mod tests {
                         session_ends: vec![],
                     })
                     .collect(),
+                ..Default::default()
             })
         }
     }

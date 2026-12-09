@@ -40,6 +40,7 @@ impl FactSource for StoreFacts {
         for ask in asks {
             match ask {
                 Ask::LiveLifecycle => facts.live = self.live()?,
+                Ask::WikiDirty => {}
             }
         }
         Ok(facts)

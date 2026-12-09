@@ -2,7 +2,9 @@
 members = [
     "conditions",
     "decider",
+    "decide-brain-dirty",
     "decide-claim-count",
+    "source-disk",
     "unify",
     "ports",
     "system-paths",

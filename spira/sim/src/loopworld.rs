@@ -1658,6 +1658,10 @@ pub fn run_with(
         )))
         .map_err(|e| format!("the unit.ran source: {e:?}"))?;
     let mut driver = VirtualDriver::new(engine, clock, runner.clone() as Arc<dyn EffectRunner>)
+        .with_programs(Arc::new(sim::programs::ProgramDouble::new(
+            "source-disk",
+            r#"{"wiki":"","not_repo":false,"dirty":[]}"#,
+        )))
         .with_sources(sources)
         .map_err(|e| format!("the driver: {e:?}"))?;
     loop {

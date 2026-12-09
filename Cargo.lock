@@ -429,6 +429,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "decide-brain-dirty"
+version = "0.1.0"
+dependencies = [
+ "conditions",
+ "decider",
+ "serde",
+ "serde_json",
+ "spira-test-id",
+]
+
+[[package]]
 name = "decide-claim-count"
 version = "0.1.0"
 dependencies = [
@@ -1957,6 +1968,7 @@ dependencies = [
  "libc",
  "mail",
  "margin-client",
+ "ports",
  "reconciler-engine",
  "ring",
  "rumqttc",
@@ -1965,6 +1977,7 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2",
+ "source-disk",
  "spira-config",
  "spira-otel",
  "spira-pub",
@@ -1997,6 +2010,7 @@ dependencies = [
  "bead",
  "cockpit-ops",
  "cr",
+ "decide-brain-dirty",
  "decide-claim-count",
  "decider",
  "design-review",
@@ -2012,6 +2026,7 @@ dependencies = [
  "sentinel",
  "serde",
  "serde_json",
+ "source-disk",
  "spira-claim",
  "spira-config",
  "spira-otel",
@@ -2393,6 +2408,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "source-disk"
+version = "0.1.0"
+dependencies = [
+ "decider",
+ "ports",
+ "serde",
+ "serde_json",
+ "spira-config",
+ "spira-otel",
+ "spira-test-id",
+ "task-kernel",
+ "testkit",
+]
+
+[[package]]
 name = "spin"
 version = "0.9.9"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2599,8 +2629,10 @@ name = "spira-sim"
 version = "0.1.0"
 dependencies = [
  "batcher-cut",
+ "decider",
  "lifecycle",
  "runtime",
+ "runtime-watchers",
  "serde",
  "serde_json",
  "sim",
@@ -2608,6 +2640,7 @@ dependencies = [
  "spira-otel",
  "spira-runtime",
  "spira-test-id",
+ "task-kernel",
  "tasks-batcher",
  "tasks-landing",
  "tasks-sentinel",
