@@ -17,9 +17,6 @@ pub const VERB: &str = "git-fact";
 /// scheduler, the batcher and the queue it runs record `range`.
 const WRITERS: &[&str] = &["spira-runtime", "batcher", "queue"];
 
-/// Kinds no program records or reads any longer, whose records serve deletes.
-const RETIRED_KINDS: &[&str] = &["unpublished"];
-
 fn range_key(repo: &str, base: &str, tip: &str) -> String {
     format!(
         "{}range/{}/{}/{}",
@@ -31,14 +28,11 @@ fn range_key(repo: &str, base: &str, tip: &str) -> String {
 }
 
 impl<B: Backend> Store<B> {
-    /// Deletes every record of a retired kind, answering how many went.
-    pub fn forget_retired_git_facts(&self, req: &Request) -> Result<usize> {
-        let prefixes: Vec<String> = RETIRED_KINDS
-            .iter()
-            .map(|k| format!("{}{k}/", keys::GIT_FACTS))
-            .collect();
-        let prefixes: Vec<&str> = prefixes.iter().map(String::as_str).collect();
-        let (items, _) = self.contract().list(&prefixes, &Selector::Everything)?;
+    /// Deletes the records of the `unpublished` kind no program writes or reads any longer,
+    /// answering how many went.
+    pub fn forget_unpublished_records(&self, req: &Request) -> Result<usize> {
+        let prefix = format!("{}unpublished/", keys::GIT_FACTS);
+        let (items, _) = self.contract().list(&[&prefix], &Selector::Everything)?;
         if items.is_empty() {
             return Ok(0);
         }
@@ -229,7 +223,7 @@ mod tests {
 
     #[test_id(twrzfe1)]
     #[test]
-    fn serve_start_deletes_the_records_of_a_retired_kind_and_keeps_every_range() {
+    fn forgetting_the_unpublished_records_deletes_each_and_keeps_every_range() {
         let s = store();
         let req = Request::new("t/seed", "spira-runtime", "t");
         let retired = format!("{}unpublished/r", keys::GIT_FACTS);
@@ -249,16 +243,16 @@ mod tests {
             0
         );
         let forgot = Request::new("t/forget", "spira-lc", "t");
-        assert_eq!(s.forget_retired_git_facts(&forgot).unwrap(), 1);
+        assert_eq!(s.forget_unpublished_records(&forgot).unwrap(), 1);
         assert!(s.contract().get(&retired).unwrap().is_none());
         assert_eq!(
             s.git_fact_range("r", "b", "t").unwrap(),
             Some(["c1".to_string()].into())
         );
         assert_eq!(
-            s.forget_retired_git_facts(&forgot).unwrap(),
+            s.forget_unpublished_records(&forgot).unwrap(),
             0,
-            "a second start finds none"
+            "a second call finds none"
         );
     }
 

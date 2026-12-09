@@ -1328,7 +1328,7 @@ fn with_the_broker_stopped_an_activation_succeeds_as_before() {
 #[cfg(feature = "integration")]
 #[test_id(ttkzrbi)]
 #[test]
-fn activation_clears_the_conditions_a_retired_watch_row_still_holds_and_no_other() {
+fn activation_clears_the_conditions_publish_backlog_still_holds_and_no_other() {
     let broker = testkit::broker::Broker::up();
     let seeded: Vec<_> = [
         ("watch/publish-backlog/spira", "{}"),

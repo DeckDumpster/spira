@@ -405,8 +405,7 @@ fn default_land_ref(a: &AddArgs, t: &Targets) -> String {
     }
 }
 
-/// Leaves the `FETCH_HEAD` the publish task ages the forge tip from. A failed fetch
-/// is reported and never fails the add.
+/// Fetches the publish target once. A failed fetch is reported and never fails the add.
 fn fetch_publish_target(a: &AddArgs, t: &Targets, did: &mut Vec<String>) -> Result<(), String> {
     let Some(remote) = a.publish.as_deref().filter(|r| *r != repos::NO_PUBLISH) else {
         return Ok(());

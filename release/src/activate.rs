@@ -1750,7 +1750,7 @@ fn announce(ctx: &Ctx, sha: &str, restarted: &[String]) {
     let sent = (ctx.publisher)().and_then(|p| {
         p.publish(spira_pub::Class::State, "release/active", &payload)
             .and_then(|()| {
-                clear_retired_conditions(ctx, &p);
+                clear_publish_backlog_conditions(ctx, &p);
                 p.flush(ANNOUNCE_FLUSH)
             })
     });
@@ -1759,25 +1759,20 @@ fn announce(ctx: &Ctx, sha: &str, restarted: &[String]) {
     }
 }
 
-/// Watch rows no release runs any longer: nothing else would clear what they still hold.
-const RETIRED_CONDITION_ROWS: &[&str] = &["publish-backlog"];
+/// The conditions the deleted publish-backlog row last held: no writer is left to clear them.
+const PUBLISH_BACKLOG_CONDITIONS: &str = "watch/publish-backlog/#";
 
-fn clear_retired_conditions(ctx: &Ctx, p: &spira_pub::Publisher) {
-    for row in RETIRED_CONDITION_ROWS {
-        let filter = format!("watch/{row}/#");
-        let held = match (ctx.retained)(&filter) {
-            Ok(held) => held,
-            Err(e) => {
-                eprintln!(
-                    "release: WARN: the conditions under {filter} were not read, so they stay: {e}"
-                );
-                continue;
-            }
-        };
-        for topic in held.keys() {
-            if let Err(e) = p.clear(topic) {
-                eprintln!("release: WARN: {topic} was not cleared: {e}");
-            }
+fn clear_publish_backlog_conditions(ctx: &Ctx, p: &spira_pub::Publisher) {
+    let held = match (ctx.retained)(PUBLISH_BACKLOG_CONDITIONS) {
+        Ok(held) => held,
+        Err(e) => {
+            eprintln!("release: WARN: {PUBLISH_BACKLOG_CONDITIONS} was not read, so it stays: {e}");
+            return;
+        }
+    };
+    for topic in held.keys() {
+        if let Err(e) = p.clear(topic) {
+            eprintln!("release: WARN: {topic} was not cleared: {e}");
         }
     }
 }
