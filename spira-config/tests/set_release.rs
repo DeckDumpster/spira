@@ -293,18 +293,31 @@ fn fixture(tag: &str, lib: &str, tests: &str) -> (testkit::TempDir, std::path::P
     (tmp, config)
 }
 
+/// Restricts `cmd` and everything it starts to CPU `cpu`.
+fn pin(cmd: &mut Command, cpu: &str) {
+    use std::os::unix::process::CommandExt;
+    let cpu: usize = cpu.parse().unwrap();
+    // SAFETY: only sched_setaffinity on the forked child, which is async-signal-safe.
+    unsafe {
+        cmd.pre_exec(move || {
+            let mut set: libc::cpu_set_t = std::mem::zeroed();
+            libc::CPU_SET(cpu, &mut set);
+            match libc::sched_setaffinity(0, std::mem::size_of::<libc::cpu_set_t>(), &set) {
+                0 => Ok(()),
+                _ => Err(std::io::Error::last_os_error()),
+            }
+        });
+    }
+}
+
 fn nextest(dir: &Path, config: &Path, args: &[&str], cpus: Option<&str>) -> String {
     let cargo_home = std::env::var("CARGO_HOME")
         .unwrap_or_else(|_| format!("{}/.cargo", std::env::var("HOME").unwrap()));
     let runner = testkit::manifest_dir().join("../tools/test-sandbox/runner");
-    let mut cmd = match cpus {
-        Some(c) => {
-            let mut cmd = Command::new("taskset");
-            cmd.args(["-c", c]).arg(&runner);
-            cmd
-        }
-        None => Command::new(&runner),
-    };
+    let mut cmd = Command::new(&runner);
+    if let Some(c) = cpus {
+        pin(&mut cmd, c);
+    }
     let out = cmd
         .args(["--around", "cargo", "nextest", "run", "--config-file"])
         .arg(config)
@@ -365,6 +378,7 @@ fn idlest_cpu() -> String {
             .collect()
     };
     let before = idle();
+    // clock-safe: a window over which the host's idle time is sampled, not a wait for a signal
     std::thread::sleep(std::time::Duration::from_millis(300));
     let after = idle();
     before
@@ -381,10 +395,10 @@ fn starved(dir: &Path, config: &Path, args: &[&str]) -> String {
     let cpu = idlest_cpu();
     let mut busy: Vec<_> = (0..1)
         .map(|_| {
-            Command::new("taskset")
-                .args(["-c", &cpu, "sh", "-c", "while :; do :; done"])
-                .spawn()
-                .unwrap()
+            let mut busy = Command::new("sh");
+            busy.args(["-c", "while :; do :; done"]);
+            pin(&mut busy, &cpu);
+            busy.spawn().unwrap()
         })
         .collect();
     let log = nextest(dir, config, args, Some(&cpu));
