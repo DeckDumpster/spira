@@ -66,4 +66,4 @@ incident = { path = "../incident" }
 [dev-dependencies]
 spira-test-id = { path = "../spira-test-id" }
 testkit = { path = "../testkit" }
-watchdog = { path = "../watchdog" }
+toml = "0.8"

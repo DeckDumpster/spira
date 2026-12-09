@@ -2553,9 +2553,9 @@ dependencies = [
  "tasks-watch",
  "testkit",
  "tokio",
+ "toml",
  "tsd",
  "ureq",
- "watchdog",
 ]
 
 [[package]]

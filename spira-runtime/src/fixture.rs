@@ -1,12 +1,5 @@
 //! Settings built the way the service builds them, from test values none of which is a shipped default.
 
-use crate::settings::Settings;
-
-/// A complete `Settings` from test values, none of them a shipped default.
-pub fn fixture() -> Settings {
-    Settings::from_lookup(&lookup("7")).expect("fixture settings")
-}
-
 /// Resolves this test process's config door over the complete fixture, by value, once, before anything reads it: a ported row whose `build` pins its keys through
 /// `spira_config::process::cfg` (family A's `kit::pin`) then builds under `from_lookup` in a
 /// test as it does in the service.

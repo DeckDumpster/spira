@@ -28,6 +28,19 @@ pub fn start_causes(engine: &mut runtime::Engine, s: &Settings, rev: u64) {
     COMPOSITION.start_causes(engine, s, rev)
 }
 
+/// The `unit.ran` source over the simulator's units, routed to the streams of the composed tasks.
+pub fn scripted_unit_ran(
+    units: std::sync::Arc<runtime::units::ScriptedUnits>,
+    clock: std::sync::Arc<dyn runtime::ports::Clock>,
+) -> runtime::sources::UnitRanSource {
+    runtime_host::sources::units::scripted(
+        COMPOSITION.unit_ran,
+        units,
+        clock,
+        std::sync::Arc::new(|task| COMPOSITION.stream_of(task)),
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use crate::fixture::lookup;

@@ -114,7 +114,7 @@ fn source_line(lost: &[&SweepFound]) -> String {
     let rev = lost.iter().map(|f| f.rev).max().unwrap_or(0);
     let tasks: Vec<_> = lost.iter().map(|f| counted(f, false)).collect();
     format!(
-        "WAKE-MISSED store.changed: the source lost a change up to rev {rev}; found on the one-minute sweep by {}. Fix the store.changed source (spira-runtime/src/sources/store_changed.rs).",
+        "WAKE-MISSED store.changed: the source lost a change up to rev {rev}; found on the one-minute sweep by {}. Fix the store.changed source (runtime-host/src/sources/store_changed.rs).",
         tasks.join(", ")
     )
 }
@@ -256,6 +256,12 @@ impl Handler for WakeAudit {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test_id(tnjb3p4)]
+    #[test]
+    fn a_lost_store_change_names_the_file_of_the_source_that_lost_it() {
+        assert!(source_line(&[]).contains("(runtime-host/src/sources/store_changed.rs)"));
+    }
 
     #[test_id(tsjbtlq)]
     #[test]
