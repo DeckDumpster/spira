@@ -63,7 +63,8 @@ fn publishes(rig: &TaskRig) -> Vec<String> {
 
 #[test_id(tsxrxbc)]
 #[test]
-fn the_message_the_row_sends_is_the_one_its_declaration_names_for_the_program_that_publishes_the_fact() {
+fn the_message_the_row_sends_is_the_one_its_declaration_names_for_the_program_that_publishes_the_fact(
+) {
     let declared = task_declaration::parse(DECLARATION).unwrap();
     assert_eq!(
         runtime::programs::effect_name("source-disk", decider::WIKI_DIRTY),
@@ -86,7 +87,9 @@ fn a_wake_sends_one_message_and_the_snapshot_it_is_answered_with_is_held() {
     assert_eq!(asked(&rig, READ), 1);
     let said = publishes(&rig);
     assert_eq!(said.len(), 1, "{said:?}");
-    assert!(said[0].contains("\"all\"") && said[0].contains("old.md") && !said[0].contains("new.md"));
+    assert!(
+        said[0].contains("\"all\"") && said[0].contains("old.md") && !said[0].contains("new.md")
+    );
 }
 
 #[test_id(twy9t14)]
@@ -213,7 +216,10 @@ fn a_path_past_the_limit_is_held_once_the_double_answers_and_the_clock_waits_for
             && said[0].contains("old.md")
     );
     assert!(w.driver.step(NOW_MS + 600_000).unwrap());
-    assert!(w.clock.now_ms() > NOW_MS, "with the answer in, the clock moves");
+    assert!(
+        w.clock.now_ms() > NOW_MS,
+        "with the answer in, the clock moves"
+    );
     assert_eq!(w.program.asked()[0].fact, decider::WIKI_DIRTY);
     assert!(w.program.asked()[0].deadline_ms <= runtime::programs::DEADLINE_MAX_MS);
 }
@@ -250,5 +256,57 @@ fn a_program_that_exited_fails_the_message_by_name_while_another_task_ticks_and_
         "the next message started the program again"
     );
     let said = w.published.lock().unwrap().clone();
-    assert_eq!(said.len(), 1, "the second message was answered and held: {said:?}");
+    assert_eq!(
+        said.len(),
+        1,
+        "the second message was answered and held: {said:?}"
+    );
+}
+
+struct Checkout(std::path::PathBuf);
+
+impl task_kernel::Settings for Checkout {
+    fn task_config(&self) -> &std::collections::BTreeMap<String, String> {
+        static NONE: std::collections::BTreeMap<String, String> = std::collections::BTreeMap::new();
+        &NONE
+    }
+    fn run_dir(&self) -> &std::path::Path {
+        std::path::Path::new("")
+    }
+    fn queue_dir(&self) -> &std::path::Path {
+        std::path::Path::new("")
+    }
+    fn repo_map(&self) -> &std::path::Path {
+        std::path::Path::new("")
+    }
+    fn wiki(&self) -> &std::path::Path {
+        &self.0
+    }
+    fn observing(&self, _: &str) -> bool {
+        false
+    }
+}
+
+#[test_id(tn1zxt2)]
+#[test]
+fn the_row_wakes_on_the_wikis_directories_its_head_and_its_index_and_on_nothing_when_no_wiki_is_set(
+) {
+    let wiki = testkit::manifest_dir();
+    let files =
+        task_kernel::decide::watched::<deciders::brain_dirty::Decide, _>(&Checkout(wiki.clone()));
+    for expected in [
+        wiki.clone(),
+        wiki.join("src"),
+        wiki.join(".git").join("HEAD"),
+        wiki.join(".git").join("index"),
+    ] {
+        assert!(files.contains(&expected), "{expected:?} in {files:?}");
+    }
+    assert!(!files.contains(&wiki.join(".git")), "{files:?}");
+    assert!(
+        task_kernel::decide::watched::<deciders::brain_dirty::Decide, _>(&Checkout(
+            std::path::PathBuf::new()
+        ))
+        .is_empty()
+    );
 }
