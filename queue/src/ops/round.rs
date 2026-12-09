@@ -34,36 +34,8 @@ pub(super) const DENY_LIST: &str = "deny-list";
 
 const ROUNDS_LANE: &str = "rounds";
 
-/// certify's exit when the corpus could not be judged (the VM, the wall, the install), as
-/// opposed to FAIL, which is a red round.
-pub const FAULT: i32 = 4;
-
-/// round-vm's exit, and certify's, when the round VM died under the pass: no verdict, no member
-/// at fault, the pass is run again.
-pub const VM_LOST: i32 = 75;
-
-/// round-vm's exit, and certify's, when the VM answered ssh and never started the round: no
-/// verdict, no member at fault, and the driver runs the pass once more on a fresh VM.
-pub const VM_NO_OUTPUT: i32 = 77;
-
-/// round-vm's exit, and certify's, when the host round slot stayed taken past the run's wall: no
-/// VM was leased, no verdict, no member at fault, and the pass is run again on the same head.
-pub const HOST_SLOT_HELD: i32 = 78;
-
-/// certify's exit when another certify of the same round is running: nothing was started, and
-/// the caller waits for that pass's verdict instead of judging anything.
-pub const CERTIFY_BUSY: i32 = 80;
-
-/// certify's exit when a mender of the last pass's red is still working on the same member tips:
-/// no pass was started, and the caller waits for that mender.
-pub const MENDER_LIVE: i32 = 81;
-
 /// The round record's `pass-members`: the members and tips the last pass started with.
 const PASS_MEMBERS: &str = "pass-members";
-
-/// eject's and rebuild's exit when a pass of the round is still running: nothing changed, and the
-/// caller issues the same verb again once no pass is running.
-pub const PASS_RUNNING: i32 = 79;
 
 pub(crate) const BUILD_RED: &str = "workspace-build";
 pub(crate) const LINT_RED: &str = "spira-lint";
@@ -3831,8 +3803,6 @@ fn host_slot_held_pass(w: &World, label: &str, batch: &str, holder: &str, err: &
 }
 
 const HOST_SLOT_HELD_KEY: &str = "host-slot-held";
-/// The stdout line that carries the slot's holder to the driver.
-pub const HOST_SLOT_HOLDER_PREFIX: &str = "host-slot-holder=";
 pub const HOST_SLOT_HOLDER_FILE: &str = "host-slot-holder";
 
 const NO_OUTPUT_KEY: &str = "vm-no-output";
@@ -6280,8 +6250,10 @@ fn abandon_with(
     close_abandoned(w, by, label, &c, &path, &kv, &reason, cause)
 }
 
-pub const ROUND_FLIP_LIMIT: &str = "round-flip-limit";
-pub use spira_config::round_ended::ROUND_UNJUDGED;
+pub use round_codes::{
+    CERTIFY_BUSY, FAULT, HOST_SLOT_HELD, HOST_SLOT_HOLDER_PREFIX, MENDER_LIVE, PASS_RUNNING,
+    ROUND_FLIP_LIMIT, ROUND_UNJUDGED, VM_LOST, VM_NO_OUTPUT,
+};
 pub const UNCHARGED_ABANDON_CAUSES: [&str; 2] = [ROUND_FLIP_LIMIT, ROUND_UNJUDGED];
 
 const ABANDON_CONSIDERED_ENV: &str = "QUEUE_ABANDON_CONSIDERED";

@@ -83,3 +83,9 @@ impl std::fmt::Display for RuntimeError {
 impl std::error::Error for RuntimeError {}
 
 pub type Result<T> = std::result::Result<T, RuntimeError>;
+
+impl From<unit_model::NameRefused> for RuntimeError {
+    fn from(e: unit_model::NameRefused) -> Self {
+        RuntimeError::refused(e.0)
+    }
+}
