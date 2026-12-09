@@ -1,0 +1,43 @@
+[package]
+name = "runtime-host"
+license.workspace = true
+version = "0.1.0"
+edition = "2021"
+publish = false
+autotests = false
+description = "runtime-host — the scheduler service's host machinery that reads no task: the systemd notifier, the broker exec, resident topics and the event sources that watch files, the forge funnel, Margin and the topic broker."
+
+[lib]
+name = "runtime_host"
+path = "src/lib.rs"
+
+[features]
+integration = ["runtime/integration", "spira-config/integration", "spira-pub/integration", "spira-store/integration", "store-view/integration", "spira-test-id/integration", "testkit/integration"]
+
+[dependencies]
+bytes = "1"
+cockpit-collect = { path = "../cockpit-collect" }
+http-body-util = "0.1"
+hyper = { version = "1", features = ["client", "http1", "server"] }
+hyper-util = { version = "0.1", features = ["http1", "server", "service", "tokio"] }
+margin-client = { path = "../margin-client" }
+ring = "0.17"
+rumqttc = { version = "0.25.1", default-features = false }
+runtime = { path = "../runtime" }
+rustls = { version = "0.23", default-features = false, features = ["logging", "ring", "std", "tls12"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", features = ["preserve_order"] }
+spira-config = { path = "../spira-config" }
+spira-pub = { path = "../spira-pub" }
+spira-store = { path = "../spira-store" }
+store-view = { path = "../store-view" }
+tokio = { version = "1", features = ["fs", "io-util", "macros", "net", "process", "rt", "rt-multi-thread", "signal", "sync", "test-util", "time"] }
+tokio-rustls = { version = "0.26", default-features = false, features = ["ring", "tls12"] }
+webpki-roots = "0.26"
+
+[target.'cfg(target_os = "linux")'.dependencies]
+inotify = { version = "0.11", default-features = false }
+
+[dev-dependencies]
+spira-test-id = { path = "../spira-test-id" }
+testkit = { path = "../testkit" }

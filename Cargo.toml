@@ -17,6 +17,7 @@ members = [
     "spira-store",
     "perf-watch",
     "proc-starts",
+    "runtime-host",
     "spira-runtime",
     "task-kernel",
     "tasks-sweeps",
