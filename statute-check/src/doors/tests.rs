@@ -13,7 +13,7 @@ fn every_usage_in_the_registry_is_verbatim_in_the_tool_that_prints_it() {
     let mut checked = 0;
     for r in &reg.resource {
         let persona = r.persona_door.as_ref().map(|p| (&p.usage_in, &p.usage));
-        for (file, usage) in persona {
+        if let Some((file, usage)) = persona {
             assert!(
                 spira_config::readers::readers_of(file).contains(&"statute-check"),
                 "{}: give {file} a statute-check row in spira-config/src/readers.rs",

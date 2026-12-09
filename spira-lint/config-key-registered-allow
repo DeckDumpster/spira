@@ -592,6 +592,7 @@ SPIRA_WORK_BEAD_ID dwarf/src/restrict.rs
 SPIRA_WORK_BEAD_ID testenv/src/run.rs
 SPIRA_WORK_BEAD_ID testenv/src/shots.rs
 SPIRA_WORK_BEAD_ID work/src/main.rs
+SPIRA_WORK_BEAD_ID statute-check/src/main.rs
 SPIRA_WORLD_SH spira/deploy.sh
 SPIRA_WORLD_STOP_SKIP dwarf/src/run.rs
 SPIRA_WORLD_STOP_SKIP dwarf/src/seam.rs
