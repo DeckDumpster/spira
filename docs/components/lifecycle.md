@@ -158,6 +158,7 @@ row's are refused as `LateBoundary`.
 | Mending | `MENDING` | `TriageEnded`, `Diagnosis`, `Probe` | `MENDING` | `mender`, verb `mending event` |
 | Mending | `MENDING` | `Environment`, `Flaky`, `Unsure`, `Return` | The state of the same name (`RETURNED` for `Return`) | `mender`, verb `mending event`; refused after the deadline |
 | Mending | `MENDING` | `Mended` | `MENDED` | `mender` and `queue`, verb `mending mend`, which runs `assess` first. A mend of a fence, a test expectation or code outside every member's diff is kept as the row's `report`, and `spira-lc` sends the Concierge one note of it |
+| Mending | `MENDING` | `CompileStarted`, `CompileEnded` | `MENDING`; the deadline moves later by the compile's time | `work test` in a mender's session, verb `mending compile`; the sweep thread ends the compile of a process that has gone |
 | Mending | `MENDING` | `Expire` | `RETURNED` | The sweep thread in `spira-lc serve`; `queue`, verb `mending close-ended` |
 
 ## Contracts with other groups

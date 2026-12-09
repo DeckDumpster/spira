@@ -54,8 +54,12 @@ fn overdue_rows<B: state_store::Backend>(
     let mut rows: Vec<_> = store
         .live_mendings()?
         .into_iter()
-        .filter(|m| m.row.state == lifecycle::mending::MendingState::Mending)
-        .filter_map(|m| m.row.deadline.filter(|d| *d <= now).map(|d| (d, m)))
+        .filter_map(|m| {
+            m.row
+                .live_deadline(now)
+                .filter(|d| *d <= now)
+                .map(|d| (d, m))
+        })
         .collect();
     rows.sort_by_key(|(d, _)| *d);
     Ok(rows.into_iter().map(|(d, m)| serde_json::json!({ "batch_id": m.row.batch_id, "pass": m.row.pass.to_string(), "suite": m.row.suite, "deadline": d.to_string() })).collect())
@@ -70,8 +74,7 @@ fn next_times<B: state_store::Backend>(
     let deadline = store
         .live_mendings()?
         .into_iter()
-        .filter(|m| m.row.state == lifecycle::mending::MendingState::Mending)
-        .filter_map(|m| m.row.deadline.filter(|d| *d > now))
+        .filter_map(|m| m.row.live_deadline(now).filter(|d| *d > now))
         .min();
     let mut by_bead: std::collections::BTreeMap<String, Vec<i64>> = Default::default();
     for m in store.mends_since(now - DAY_S)? {
@@ -257,6 +260,30 @@ mod tests {
             (rows[0]["suite"].as_str(), rows[0]["deadline"].as_str()),
             (Some("late.sh"), Some("900"))
         );
+    }
+
+    #[test_id(t0di2yp)]
+    #[test]
+    fn a_row_inside_the_deadline_its_compiles_moved_is_not_overdue() {
+        use lifecycle::mending::{Compile, MendingState, Reporter};
+        let s = store();
+        let row = |suite: &str, deadline: i64, since: Option<i64>| {
+            let mut m = MendingRecord::failed("batch-1", 1, suite, 10);
+            m.row.state = MendingState::Mending;
+            m.row.deadline = Some(deadline);
+            m.row.compile = since.map(|since| Compile {
+                since,
+                until: since + 3600,
+                reporters: vec![Reporter { pid: 41, start: 7 }],
+            });
+            put(&s, &keys::mending(&m.row.key()), encode(&m).unwrap());
+        };
+        row("compiling.sh", 900, Some(700));
+        row("compiled.sh", 1_100, None);
+        let (rc, out) = answer(&s, &["--times".to_string()], 1_000);
+        assert_eq!(rc, 0, "{out}");
+        assert_eq!(out, "MEND-WATCH NEXT-DEADLINE 1100", "no overdue line");
+        assert_eq!(overdue_rows(&s, 1_000).unwrap().len(), 0);
     }
 
     #[test_id(tlnq23q)]

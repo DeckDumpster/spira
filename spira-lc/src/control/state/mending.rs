@@ -1,10 +1,10 @@
-//! `mending pickup|event|mend|carry|tips|sweep|close-ended|list` on the control store, answering as
-//! the dolt path does. Every timestamp is the call's clock, never the caller's, so a mender
+//! `mending pickup|event|compile|mend|carry|tips|sweep|close-ended|list` on the control store. Every timestamp is the call's clock, never the caller's, so a mender
 //! cannot move its own deadline; `sweep` is how the machine applies `Expire` to an overdue row.
 
 use lifecycle::batch::BatchState;
 use lifecycle::mending::{
-    self, MendFacts, MendReport, MendingEventKind, MendingRow, MendingState, MEND_CAP_PER_BEAD,
+    self, MendFacts, MendReport, MendingEventKind, MendingRow, MendingState, Reporter,
+    MEND_CAP_PER_BEAD,
 };
 use lifecycle::Refusal;
 use serde_json::Value;
@@ -20,7 +20,7 @@ pub const VERBS: &[&str] = &["mending"];
 
 type Reply = Result<String, (i32, String)>;
 
-const USAGE: &str = "usage: spira-lc mending pickup <batch> --pass N --suite S --deadline-secs D --actor A | event <batch> --pass N --suite S --kind <json> --actor A | mend <batch> --pass N --suite S --members bead:from:to,... --facts <json> --fences <json> --actor A | carry <batch> --pass N --suite S --members bead:from:to,... --actor A | resolved <batch> --bead B --from F --to T --actor A | hold <batch> --bead B --actor A | tips --batch B --beads a,b | sweep --actor A | close-ended --actor A [--batch B] | list [--batch B] [--live]";
+const USAGE: &str = "usage: spira-lc mending pickup <batch> --pass N --suite S --deadline-secs D --actor A | event <batch> --pass N --suite S --kind <json> --actor A | compile <batch> --pass N --suite S --begin|--end --pid P --start T --actor A | mend <batch> --pass N --suite S --members bead:from:to,... --facts <json> --fences <json> --actor A | carry <batch> --pass N --suite S --members bead:from:to,... --actor A | resolved <batch> --bead B --from F --to T --actor A | hold <batch> --bead B --actor A | tips --batch B --beads a,b | sweep --actor A | close-ended --actor A [--batch B] | list [--batch B] [--live]";
 
 pub fn run<B: Backend>(store: &Store<B>, args: &[String], call: &Call) -> (i32, String) {
     let m = Mender {
@@ -33,6 +33,7 @@ pub fn run<B: Backend>(store: &Store<B>, args: &[String], call: &Call) -> (i32, 
     let out = match args.get(1).map(String::as_str) {
         Some("pickup") => m.pickup(rest),
         Some("event") => m.event(rest),
+        Some("compile") => m.compile(rest),
         Some("sweep") => m.sweep(rest),
         Some("list") => m.list(rest),
         Some("close-ended") => m.close_ended(rest),
@@ -193,6 +194,15 @@ impl<B: Backend> Mender<'_, B> {
                 "mending event: pickup and expire are the machine's own, not a mender's".into(),
             ));
         }
+        if matches!(
+            kind,
+            MendingEventKind::CompileStarted { .. } | MendingEventKind::CompileEnded { .. }
+        ) {
+            return Err((
+                REFUSED,
+                "mending event: a compile is reported by `work test` as it observes it".into(),
+            ));
+        }
         if matches!(kind, MendingEventKind::Mended { .. }) {
             return Err((
                 REFUSED,
@@ -222,8 +232,72 @@ impl<B: Backend> Mender<'_, B> {
         Ok(rows.into_iter().map(|r| r.row).collect())
     }
 
+    /// The reporters of `row`'s compile whose process has ended.
+    fn gone(&self, row: &MendingRow) -> Vec<Reporter> {
+        row.compile
+            .iter()
+            .flat_map(|c| &c.reporters)
+            .filter(|r| self.inputs.running_start(r.pid) != Some(r.start))
+            .copied()
+            .collect()
+    }
+
+    fn is_work_test(&self, r: Reporter) -> bool {
+        self.inputs.running_start(r.pid) == Some(r.start)
+            && self.inputs.command_line(r.pid).is_some_and(|argv| {
+                let program = argv.first().map(|a| std::path::Path::new(a).file_name());
+                program.flatten().is_some_and(|n| n == "work")
+                    && argv.get(1).is_some_and(|v| v == "test")
+            })
+    }
+
+    fn compile(&self, args: &[String]) -> Reply {
+        let actor = actor(args, "mending compile")?;
+        let number = |f: &str| flag(args, f).and_then(|v| v.parse::<u64>().ok());
+        let pid = number("--pid").and_then(|p| u32::try_from(p).ok());
+        let begins = args.iter().any(|a| a == "--begin");
+        let ends = args.iter().any(|a| a == "--end");
+        let (Some(pid), Some(start), true) = (pid, number("--start"), begins != ends) else {
+            return Err((
+                CANNOT_TELL,
+                "mending compile: --begin or --end, --pid P and --start T are required".into(),
+            ));
+        };
+        let by = Reporter { pid, start };
+        let kind = if begins {
+            if !self.is_work_test(by) {
+                return Err((
+                    REFUSED,
+                    format!("mending compile: process {pid} is not a running `work test`"),
+                ));
+            }
+            let bound_s = self
+                .inputs
+                .compile_bound_s()
+                .map_err(|e| (CANNOT_TELL, format!("mending compile: {e}")))?;
+            MendingEventKind::CompileStarted {
+                at: self.now,
+                by,
+                bound_s,
+            }
+        } else {
+            MendingEventKind::CompileEnded {
+                at: self.now,
+                by: vec![by],
+            }
+        };
+        self.apply(&self.target(args)?, kind, &actor)
+    }
+
     fn sweep(&self, args: &[String]) -> Reply {
         let actor = actor(args, "mending sweep")?;
+        for row in self.rows(|r| r.row.compile.is_some())? {
+            let by = self.gone(&row);
+            if !by.is_empty() {
+                let kind = MendingEventKind::CompileEnded { at: self.now, by };
+                let _ = self.apply(&row, kind, &actor);
+            }
+        }
         let now = self.now;
         let overdue = self.rows(|r| r.row.overdue(now))?;
         let expired = overdue
@@ -312,6 +386,7 @@ impl<B: Backend> Mender<'_, B> {
         for r in rows {
             let mut v = serde_json::to_value(&r.row).unwrap_or(Value::Null);
             v["state"] = Value::from(r.row.state.as_str());
+            v["deadline"] = Value::from(r.row.deadline_at(self.now));
             v["failed_at"] = Value::from(r.failed_at);
             out.push(v);
         }

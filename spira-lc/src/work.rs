@@ -56,6 +56,7 @@ fn run(bead_id: &str, verb: &str, rest: &[String]) -> (i32, String) {
         "logs" => cmd_logs(bead_id, rest),
         "cite-check" => cmd_cite_check(bead_id, rest, &mut |ids| crate::callers::Bd::known(&mut crate::bd::LiveBd, ids)),
         "fence" => cmd_fence(rest),
+        COMPILE_VERB => cmd_compile(bead_id, rest),
         other if LANE_VERBS.contains(&other) => cmd_lane(bead_id, other, rest),
         other => (
             CANNOT_TELL,
@@ -1420,6 +1421,47 @@ fn calls_failure(text: &str) -> Option<(String, u32, String)> {
         field("Pass: ")?.parse().ok()?,
         field("Suite: ")?,
     ))
+}
+
+/// Sent by `work test` itself around a compile, never typed: the client refuses it as a verb.
+const COMPILE_VERB: &str = "compile";
+
+/// `compile begin|end --pid P --start T` on the bead whose text is `calls`, as the `mending`
+/// call on the failure that bead was filed for.
+pub(crate) fn compile_argv(calls: &str, rest: &[String]) -> Result<Vec<String>, (i32, String)> {
+    let call = split_reserved(rest);
+    if call.actors != 1 || call.actor.as_deref() != Some("mender") {
+        return Err((
+            REFUSED,
+            "refused: only a mender's compile is left out of a deadline".into(),
+        ));
+    }
+    let edge = match call.args.first().map(String::as_str) {
+        Some(e @ ("begin" | "end")) => format!("--{e}"),
+        _ => return Err((CANNOT_TELL, "work compile: begin or end".into())),
+    };
+    let (batch, pass, suite) = calls_failure(calls).ok_or((
+        REFUSED,
+        "refused: this bead names no failure, so no deadline runs on it".to_string(),
+    ))?;
+    let mut argv: Vec<String> = ["mending", "compile", &batch, "--pass"]
+        .map(String::from)
+        .to_vec();
+    argv.extend([pass.to_string(), s("--suite"), suite, edge]);
+    argv.extend(call.args.into_iter().skip(1));
+    argv.extend([s("--actor"), s("mender")]);
+    Ok(argv)
+}
+
+fn cmd_compile(bead_id: &str, rest: &[String]) -> (i32, String) {
+    let text = match crate::bd::show(bead_id) {
+        Ok(t) => t,
+        Err(e) => return (CANNOT_TELL, format!("cannot tell: {e}")),
+    };
+    match compile_argv(&text, rest) {
+        Ok(argv) => crate::plane::call(&argv),
+        Err(e) => e,
+    }
 }
 
 /// A mender's calls does not close DONE while the failure it was filed for is still unsettled:

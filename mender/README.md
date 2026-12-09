@@ -40,7 +40,10 @@ None. Every write is an event on the lifecycle machine's mending row.
 ## How it works
 
 `start` calls `spira-lc mending pickup` with the batch, pass, suite and deadline. From then the row is
-MENDING and the session has until the deadline.
+MENDING and the session has until the deadline. A compile step of the session's `work test` moves the
+deadline later by the time it runs; `spira-lc serve` ends one whose `work test` process has gone. It
+takes a begin only from a running `work test`, and one stretch of compiling stands outside the deadline
+for at most `SPIRA_TESTENV_BUILD_HANG_SECS`.
 
 `pack` assembles evidence without judgement. It tails the suite output, lists which files each member
 changed, and scans the output for three fixed signatures of an environment fault:
