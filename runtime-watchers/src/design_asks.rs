@@ -200,3 +200,162 @@ impl Handler for DesignAsks {
         cmds
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::rigs::{self, *};
+    use std::sync::{Arc, Mutex};
+
+    fn row() -> Registration {
+        DesignAsks { interval_ms: 60_000 }.registration()
+    }
+
+    fn page(rel: &str, status: &str) -> Page {
+        Page {
+            rel: rel.into(),
+            status: status.into(),
+            writer: String::new(),
+            urls: vec![],
+        }
+    }
+
+    fn world(snap: Snapshot) -> impl Fn() -> String + Send + Sync + 'static {
+        move || serde_json::to_string(&snap).unwrap()
+    }
+
+    #[test_id(t2mc086)]
+    #[test]
+    fn a_draft_page_no_ask_names_is_held_with_its_writer_unknown() {
+        let snap = Snapshot {
+            pages: vec![page("designs/a.md", "draft")],
+            ..Default::default()
+        };
+        let mut rig = watching(row(), OBSERVE, world(snap));
+        tick(&mut rig, STREAM, TICK);
+        let text = publishes(&rig)[0].to_string();
+        assert!(text.contains("designs/a.md is draft"), "{text}");
+        assert!(text.contains("written by unknown"), "{text}");
+    }
+
+    #[test_id(tfr48s3)]
+    #[test]
+    fn a_page_named_by_slug_or_url_in_an_ask_is_covered() {
+        let mut by_url = page("designs/b.md", "in-review");
+        by_url.urls = vec!["https://x/b".into()];
+        let snap = Snapshot {
+            asks: "review the a design and https://x/b".into(),
+            pages: vec![page("designs/a.md", "draft"), by_url],
+            ..Default::default()
+        };
+        let mut rig = watching(row(), OBSERVE, world(snap));
+        tick(&mut rig, STREAM, TICK);
+        assert!(publishes(&rig).is_empty(), "{:?}", publishes(&rig));
+    }
+
+    #[test_id(to13m0f)]
+    #[test]
+    fn an_approved_page_is_never_held() {
+        let snap = Snapshot {
+            pages: vec![page("designs/a.md", "approved")],
+            ..Default::default()
+        };
+        let mut rig = watching(row(), OBSERVE, world(snap));
+        tick(&mut rig, STREAM, TICK);
+        assert!(publishes(&rig).is_empty());
+    }
+
+    #[test_id(tubvlwu)]
+    #[test]
+    fn an_unreadable_listing_is_held_as_failed() {
+        let snap = Snapshot {
+            failure: Some("brain down".into()),
+            ..Default::default()
+        };
+        let mut rig = watching(row(), OBSERVE, world(snap));
+        tick(&mut rig, STREAM, TICK);
+        assert!(publishes(&rig)[0]
+            .to_string()
+            .contains("DESIGN-ASKS FAILED: brain down"));
+    }
+
+    #[test_id(tkruwmz)]
+    #[test]
+    fn a_failed_pass_ends_no_page_condition() {
+        let seen = Arc::new(Mutex::new(0));
+        let s = seen.clone();
+        let mut rig = watching(row(), OBSERVE, move || {
+            let mut n = s.lock().unwrap();
+            *n += 1;
+            let snap = if *n == 1 {
+                Snapshot {
+                    pages: vec![page("designs/a.md", "draft")],
+                    ..Default::default()
+                }
+            } else {
+                Snapshot {
+                    failure: Some("down".into()),
+                    ..Default::default()
+                }
+            };
+            serde_json::to_string(&snap).unwrap()
+        });
+        tick(&mut rig, STREAM, TICK);
+        rig.advance(60_000).unwrap();
+        assert!(
+            publishes(&rig).iter().all(|p| p["clear"]
+                .as_array()
+                .map_or(true, |c| c.is_empty())),
+            "{:?}",
+            publishes(&rig)
+        );
+    }
+
+    #[test_id(tpf510y)]
+    #[test]
+    fn a_page_gaining_an_ask_clears_its_condition() {
+        let seen = Arc::new(Mutex::new(0));
+        let s = seen.clone();
+        let mut rig = watching(row(), OBSERVE, move || {
+            let mut n = s.lock().unwrap();
+            *n += 1;
+            let asks = if *n == 1 { "" } else { "a" };
+            serde_json::to_string(&Snapshot {
+                asks: asks.into(),
+                pages: vec![page("designs/a.md", "draft")],
+                ..Default::default()
+            })
+            .unwrap()
+        });
+        tick(&mut rig, STREAM, TICK);
+        rig.advance(60_000).unwrap();
+        let all = publishes(&rig);
+        assert_eq!(all.len(), 2, "{all:?}");
+        assert_eq!(all[1]["clear"].as_array().map(Vec::len), Some(1));
+    }
+
+    #[test_id(ty4jzsk)]
+    #[test]
+    fn a_refused_read_inside_a_restart_looks_again_when_it_is_over() {
+        let snap = Snapshot {
+            failure: Some("restarting".into()),
+            restart_ends_at: Some(90),
+            ..Default::default()
+        };
+        let mut rig = watching(row(), OBSERVE, world(snap));
+        tick(&mut rig, STREAM, TICK);
+        assert!(publishes(&rig).is_empty());
+        assert_eq!(rigs::asked(&rig, OBSERVE), 1);
+        rig.advance(90_000).unwrap();
+        assert_eq!(rigs::asked(&rig, OBSERVE), 3, "tick at 60s and the look at 90s");
+    }
+
+    #[test_id(t9xabpp)]
+    #[test]
+    fn each_tick_asks_for_one_observe_and_rearms_the_next_tick() {
+        let mut rig = watching(row(), OBSERVE, world(Snapshot::default()));
+        tick(&mut rig, STREAM, TICK);
+        rig.advance(120_000).unwrap();
+        assert_eq!(rigs::asked(&rig, OBSERVE), 3);
+    }
+}

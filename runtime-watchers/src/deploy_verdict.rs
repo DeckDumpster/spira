@@ -455,3 +455,360 @@ impl Handler for DeployVerdict {
     }
 }
 
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::rigs;
+
+    fn cfg() -> DeployVerdict {
+        DeployVerdict {
+            deploy_giveup_secs: 600,
+        }
+    }
+
+    fn run(conclusion: &str, id: u64) -> Run {
+        Run {
+            conclusion: conclusion.into(),
+            secs: 125,
+            url: "http://run".into(),
+            id,
+            sha: "feedfacefeedface".into(),
+            failed: vec!["step x failed".into()],
+            unread: None,
+        }
+    }
+
+    fn queued(sha: &str, at: u64) -> Carry {
+        let mut c = Carry::default();
+        c.repos.insert(
+            "r".into(),
+            RepoCarry {
+                deploys: vec![Deploy { sha: sha.into(), at }],
+                ..Default::default()
+            },
+        );
+        c
+    }
+
+    fn obs(sha: &str, run: DeployRun) -> Snapshot {
+        Snapshot {
+            repos: vec![(
+                "r".into(),
+                RepoObs {
+                    runs: [(sha.to_string(), run)].into(),
+                    slug: "o/r".into(),
+                    ..Default::default()
+                },
+            )],
+        }
+    }
+
+    fn tip(t: &str) -> Snapshot {
+        Snapshot {
+            repos: vec![(
+                "r".into(),
+                RepoObs {
+                    tip: Some(t.into()),
+                    ..Default::default()
+                },
+            )],
+        }
+    }
+
+    #[test_id(tmzyorj)]
+    #[test]
+    fn a_green_deploy_is_judged_and_told_to_nobody() {
+        let (c, say) = decide(
+            &cfg(),
+            &queued("abc", 0),
+            &obs("abc", DeployRun::Completed(run("success", 5))),
+            10,
+        );
+        assert!(say.notes.is_empty() && say.watch.is_none());
+        assert_eq!(c.repos["r"].judged, vec!["abc".to_string()]);
+        assert!(c.repos["r"].deploys.is_empty());
+    }
+
+    #[test_id(tl28199)]
+    #[test]
+    fn a_red_deploy_notes_the_operator_and_holds_a_condition() {
+        let (c, say) = decide(
+            &cfg(),
+            &queued("abcdefghijk", 0),
+            &obs("abcdefghijk", DeployRun::Completed(run("failure", 5))),
+            10,
+        );
+        assert_eq!(say.notes.len(), 1);
+        assert_eq!(say.notes[0].subject, "DEPLOY FAILED [r] abcdefghi");
+        assert!(say.notes[0].body.contains("failure in 2m5s"));
+        assert!(say.watch.is_some());
+        assert_eq!(c.repos["r"].deploy_red.as_ref().unwrap().lines, ["step x failed"]);
+    }
+
+    #[test_id(tjsv2r4)]
+    #[test]
+    fn a_later_green_run_replaces_an_earlier_red_and_clears_it() {
+        let (c, _) = decide(
+            &cfg(),
+            &queued("a", 0),
+            &obs("a", DeployRun::Completed(run("failure", 5))),
+            10,
+        );
+        let mut c = c;
+        c.repos.get_mut("r").unwrap().deploys.push(Deploy {
+            sha: "b".into(),
+            at: 11,
+        });
+        let (c, say) = decide(
+            &cfg(),
+            &c,
+            &obs("b", DeployRun::Completed(run("success", 6))),
+            20,
+        );
+        assert!(c.repos["r"].deploy_red.is_none());
+        assert!(say.watch.is_some());
+    }
+
+    #[test_id(t0dnqoo)]
+    #[test]
+    fn an_older_run_judged_late_does_not_replace_a_newer_verdict() {
+        let mut c = queued("old", 0);
+        c.repos.get_mut("r").unwrap().deploy_run_judged = 9;
+        let (c, say) = decide(
+            &cfg(),
+            &c,
+            &obs("old", DeployRun::Completed(run("failure", 3))),
+            10,
+        );
+        assert!(c.repos["r"].deploy_red.is_none());
+        assert_eq!(say.notes.len(), 1);
+    }
+
+    #[test_id(txlhvll)]
+    #[test]
+    fn an_unreadable_failure_is_said_instead_of_lines() {
+        let mut r = run("failure", 5);
+        r.unread = Some("403".into());
+        let (c, _) = decide(
+            &cfg(),
+            &queued("a", 0),
+            &obs("a", DeployRun::Completed(r)),
+            10,
+        );
+        assert_eq!(
+            c.repos["r"].deploy_red.as_ref().unwrap().lines,
+            ["the run's failure lines could not be read: 403"]
+        );
+    }
+
+    #[test_id(t75keou)]
+    #[test]
+    fn a_commit_with_no_run_yet_stays_queued_until_the_give_up() {
+        let s = obs("a", DeployRun::NotYet);
+        let (c, say) = decide(&cfg(), &queued("a", 0), &s, 600);
+        assert!(say.notes.is_empty());
+        assert_eq!(c.repos["r"].deploys.len(), 1);
+        let (c, say) = decide(&cfg(), &queued("a", 0), &s, 601);
+        assert_eq!(say.notes.len(), 1);
+        assert!(say.notes[0].body.contains("no completed deploy.yml run for a after 601s"));
+        assert_eq!(c.repos["r"].judged, vec!["a".to_string()]);
+    }
+
+    #[test_id(t01l0bn)]
+    #[test]
+    fn a_repo_with_no_deploy_workflow_is_not_live_at_once_with_its_declared_text() {
+        let mut s = obs("a", DeployRun::NoWorkflow);
+        s.repos[0].1.declared.insert("a".into(), "run make".into());
+        let (_, say) = decide(&cfg(), &queued("a", 0), &s, 1);
+        assert_eq!(say.notes[0].subject, "NOT LIVE [r] a");
+        assert!(say.notes[0].body.contains("no deploy.yml on o/r"));
+        assert!(say.notes[0].body.contains("Declared deploy: run make"));
+    }
+
+    #[test_id(t7oxgdw)]
+    #[test]
+    fn a_question_the_forge_did_not_answer_leaves_the_commit_queued() {
+        let s = Snapshot {
+            repos: vec![("r".into(), RepoObs::default())],
+        };
+        let (c, say) = decide(&cfg(), &queued("a", 0), &s, 99_999);
+        assert!(say.notes.is_empty());
+        assert_eq!(c.repos["r"].deploys.len(), 1);
+    }
+
+    #[test_id(tzo578n)]
+    #[test]
+    fn the_home_repo_gets_no_deploy_verdict_and_drops_a_commit_past_the_give_up() {
+        let mut s = obs("a", DeployRun::NotYet);
+        s.repos[0].1.home = true;
+        let (c, say) = decide(&cfg(), &queued("a", 0), &s, 10);
+        assert!(say.notes.is_empty() && c.repos["r"].judged.is_empty());
+        assert_eq!(c.repos["r"].deploys.len(), 1);
+        let (c, _) = decide(&cfg(), &queued("a", 0), &s, 601);
+        assert!(c.repos["r"].deploys.is_empty() && c.repos["r"].judged.is_empty());
+    }
+
+    #[test_id(th8urqz)]
+    #[test]
+    fn a_tip_move_queues_the_new_tip_but_the_first_tip_seen_queues_nothing() {
+        let (c, _) = decide(&cfg(), &Carry::default(), &tip("t1"), 5);
+        assert!(c.repos["r"].deploys.is_empty());
+        assert_eq!(c.repos["r"].tip, "t1");
+        let (c, _) = decide(&cfg(), &c, &tip("t2"), 9);
+        assert_eq!(c.repos["r"].deploys, vec![Deploy { sha: "t2".into(), at: 9 }]);
+        assert_eq!(c.repos["r"].tip, "t2");
+    }
+
+    #[test_id(tr2wagn)]
+    #[test]
+    fn a_tip_already_judged_or_queued_is_not_queued_again() {
+        let mut rc = RepoCarry {
+            tip: "t1".into(),
+            judged: vec!["j".into()],
+            deploys: vec![Deploy { sha: "q".into(), at: 1 }],
+            ..Default::default()
+        };
+        assert!(!rc.moved_to("j") && !rc.moved_to("q") && !rc.moved_to("t1"));
+        assert!(rc.moved_to("new"));
+        rc.tip.clear();
+        assert!(!rc.moved_to("new"));
+    }
+
+    #[test_id(th3iwzx)]
+    #[test]
+    fn only_the_newest_sixty_four_judged_commits_are_remembered() {
+        let mut c = Carry::default();
+        c.repos.insert(
+            "r".into(),
+            RepoCarry {
+                judged: (0..64).map(|i| format!("j{i}")).collect(),
+                deploys: vec![Deploy { sha: "n".into(), at: 0 }],
+                ..Default::default()
+            },
+        );
+        let (c, _) = decide(
+            &cfg(),
+            &c,
+            &obs("n", DeployRun::Completed(run("success", 1))),
+            1,
+        );
+        let j = &c.repos["r"].judged;
+        assert_eq!((j.len(), j[0].as_str(), j[63].as_str()), (64, "j1", "n"));
+    }
+
+    #[test_id(td16xiw)]
+    #[test]
+    fn a_repo_the_snapshot_no_longer_lists_is_forgotten() {
+        let (c, _) = decide(&cfg(), &queued("a", 0), &Snapshot::default(), 5);
+        assert!(c.repos.is_empty());
+    }
+
+    #[test_id(thr0soh)]
+    #[test]
+    fn a_red_acceptance_run_is_held_until_a_newer_green_one() {
+        let mut s = tip("t");
+        s.repos[0].1.acceptance = Some(DeployRun::Completed(run("failure", 7)));
+        let (c, say) = decide(&cfg(), &Carry::default(), &s, 50);
+        assert!(say.notes.is_empty());
+        let held = &c.watch.held;
+        assert_eq!(held.len(), 1);
+        assert!(held[0].line.starts_with("ACCEPTANCE RED [r] feedfacef:"));
+        let same = decide(&cfg(), &c, &s, 60).0;
+        assert_eq!(same.watch.held, c.watch.held);
+        s.repos[0].1.acceptance = Some(DeployRun::Completed(run("success", 8)));
+        let (c, _) = decide(&cfg(), &c, &s, 70);
+        assert!(c.watch.held.is_empty());
+    }
+
+    #[test_id(ty0i6cy)]
+    #[test]
+    fn an_acceptance_run_no_newer_than_the_judged_one_changes_nothing() {
+        let mut rc = RepoCarry {
+            acceptance_run_judged: 7,
+            ..Default::default()
+        };
+        acceptance_judged(&run("failure", 7), 1, &mut rc);
+        assert!(rc.acceptance_red.is_none());
+    }
+
+    #[test_id(t98wmfs)]
+    #[test]
+    fn a_red_line_is_cut_before_its_url() {
+        let red = Red {
+            sha: "abcdefghijkl".into(),
+            url: "http://u".into(),
+            lines: vec!["x".repeat(5_000)],
+            at: 0,
+        };
+        let line = red_line("r", &red);
+        assert!(line.ends_with(" http://u") && line.len() <= watch_topics::LINE_BYTES + 8);
+        let none = Red { lines: vec![], ..red };
+        assert!(red_line("r", &none).contains("no failure annotation on the run"));
+    }
+
+    #[test_id(tdkqvbl)]
+    #[test]
+    fn the_give_up_wake_is_the_earliest_queued_commit_still_ahead() {
+        let mut c = queued("a", 100);
+        c.repos.get_mut("r").unwrap().deploys.push(Deploy {
+            sha: "b".into(),
+            at: 50,
+        });
+        match cfg().giveup_due(&c, 0) {
+            Some(Command::Due { at }) => assert_eq!(at, 651_000),
+            _ => panic!("no Due"),
+        }
+        assert!(cfg().giveup_due(&c, 800_000).is_none());
+    }
+
+    fn rig(world: Snapshot) -> runtime::taskrig::TaskRig {
+        rigs::watching(cfg().registration(), OBSERVE, move || {
+            serde_json::to_string(&world).unwrap()
+        })
+        .double(OPERATOR_NOTE, |_| Ok(String::new()))
+    }
+
+    #[test_id(t9wias2)]
+    #[test]
+    fn a_tick_asks_the_observe_once_and_a_quiet_world_sends_no_note() {
+        let mut rig = rig(Snapshot::default());
+        rigs::tick(&mut rig, STREAM, TICK);
+        assert_eq!(rigs::asked(&rig, OBSERVE), 1);
+        assert_eq!(rigs::asked(&rig, OPERATOR_NOTE), 0);
+    }
+
+    #[test_id(t97t51l)]
+    #[test]
+    fn an_observe_answer_with_a_red_deploy_sends_the_note_and_publishes_the_condition() {
+        let world = obs("a", DeployRun::Completed(run("failure", 5)));
+        let mut rig = rig(world);
+        rig.deliver(
+            STREAM,
+            EventKind::new(STATE, &serde_json::to_string(&queued("a", 0)).unwrap()),
+        )
+        .unwrap();
+        rigs::tick(&mut rig, STREAM, TICK);
+        assert_eq!(rigs::asked(&rig, OPERATOR_NOTE), 1);
+        assert_eq!(rigs::set_subjects(&rig), vec!["r".to_string()]);
+    }
+
+    #[test_id(tdi2q6b)]
+    #[test]
+    fn a_failed_or_timed_out_observe_changes_nothing() {
+        let mut rig = runtime::taskrig::TaskRig::new(1, cfg().registration())
+            .unwrap()
+            .timing_out();
+        rigs::tick(&mut rig, STREAM, TICK);
+        assert!(rig.journaled().iter().all(|e| e.kind.tag != STATE));
+        assert_eq!(rigs::asked(&rig, OPERATOR_NOTE), 0);
+    }
+
+    #[test_id(tujlcet)]
+    #[test]
+    fn an_observe_body_that_is_not_a_snapshot_is_ignored() {
+        let mut rig = rigs::watching(cfg().registration(), OBSERVE, || "[".into());
+        rigs::tick(&mut rig, STREAM, TICK);
+        assert!(rig.journaled().iter().all(|e| e.kind.tag != STATE));
+    }
+}

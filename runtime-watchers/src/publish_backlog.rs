@@ -269,3 +269,243 @@ impl Handler for PublishBacklog {
         cmds
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::rigs;
+
+    fn cfg() -> PublishBacklog {
+        PublishBacklog {
+            interval_ms: 60_000,
+            recheck_ms: 5_000,
+            max_count: 3,
+            max_age_secs: 1_000,
+        }
+    }
+
+    fn measured(count: u64, arrival: Option<u64>) -> Read {
+        Read::Measured {
+            count,
+            arrival,
+            forge_tip_age_secs: None,
+        }
+    }
+
+    fn snap(name: &str, read: Read) -> Snapshot {
+        Snapshot {
+            repos: vec![(name.into(), read)],
+        }
+    }
+
+    fn blind(why: &str) -> Read {
+        Read::Blind(why.into())
+    }
+
+    #[test_id(t6r8ubz)]
+    #[test]
+    fn a_backlog_older_than_the_age_limit_is_over_and_said_once() {
+        let s = snap("r", measured(1, Some(0)));
+        let (c, say) = cfg().decide(&Carry::default(), &s, 1_001);
+        assert_eq!(c.standing["r"], Standing::Over);
+        assert_eq!(say.len(), 1);
+        assert!(say[0].starts_with("OVER r: 1 unpublished"));
+        let (c, say) = cfg().decide(&c, &s, 1_100);
+        assert_eq!((c.standing["r"], say.len()), (Standing::Over, 0));
+    }
+
+    #[test_id(ta6c1cl)]
+    #[test]
+    fn a_long_queue_is_over_only_once_older_than_a_publish_cycle() {
+        let s = snap("r", measured(9, Some(0)));
+        let cfg = PublishBacklog {
+            max_age_secs: PUBLISH_CYCLE_SECS * 10,
+            ..cfg()
+        };
+        let (c, _) = cfg.decide(&Carry::default(), &s, PUBLISH_CYCLE_SECS);
+        assert_eq!(c.standing["r"], Standing::Ok);
+        let (c, _) = cfg.decide(&Carry::default(), &s, PUBLISH_CYCLE_SECS + 1);
+        assert_eq!(c.standing["r"], Standing::Over);
+    }
+
+    #[test_id(tshrjaw)]
+    #[test]
+    fn a_young_short_backlog_stays_ok_and_says_nothing() {
+        let (c, say) = cfg().decide(&Carry::default(), &snap("r", measured(2, Some(90))), 100);
+        assert_eq!((c.standing["r"], say.len()), (Standing::Ok, 0));
+    }
+
+    #[test_id(tx3b5b2)]
+    #[test]
+    fn nothing_unpublished_clears_an_over_repo() {
+        let mut carry = Carry::default();
+        carry.standing.insert("r".into(), Standing::Over);
+        let (c, say) = cfg().decide(&carry, &snap("r", measured(0, None)), 5);
+        assert_eq!((c.standing["r"], say.len()), (Standing::Ok, 0));
+    }
+
+    #[test_id(tfxk817)]
+    #[test]
+    fn a_stale_forge_tip_is_named_in_the_line() {
+        let read = Read::Measured {
+            count: 1,
+            arrival: Some(0),
+            forge_tip_age_secs: Some(77),
+        };
+        let (_, say) = cfg().decide(&Carry::default(), &snap("r", read), 2_000);
+        assert!(say[0].ends_with("measured against a forge tip 77s old"));
+    }
+
+    #[test_id(tbtxrwn)]
+    #[test]
+    fn one_blind_read_is_only_doubted_and_a_second_makes_it_blind() {
+        let s = snap("r", blind("git failed"));
+        let (c, say) = cfg().decide(&Carry::default(), &s, 10);
+        assert_eq!((c.doubt.get("r"), say.len()), (Some(&10), 0));
+        assert!(!c.standing.contains_key("r"));
+        let (c, say) = cfg().decide(&c, &s, 20);
+        assert_eq!(c.standing["r"], Standing::Blind);
+        assert!(c.doubt.is_empty());
+        assert!(say[0].starts_with("BLIND r:") && say[0].ends_with("git failed"));
+        let (_, say) = cfg().decide(&c, &s, 30);
+        assert!(say.is_empty());
+    }
+
+    #[test_id(t6mhlph)]
+    #[test]
+    fn a_measurement_after_doubt_forgets_the_doubt() {
+        let (c, _) = cfg().decide(&Carry::default(), &snap("r", blind("x")), 1);
+        let (c, _) = cfg().decide(&c, &snap("r", measured(0, None)), 2);
+        assert!(c.doubt.is_empty());
+    }
+
+    #[test_id(tbfgd16)]
+    #[test]
+    fn a_blind_repo_that_is_measured_again_leaves_blind() {
+        let mut carry = Carry::default();
+        carry.standing.insert("r".into(), Standing::Blind);
+        let (c, _) = cfg().decide(&carry, &snap("r", measured(0, None)), 2);
+        assert_eq!(c.standing["r"], Standing::Ok);
+    }
+
+    #[test_id(tp9duq4)]
+    #[test]
+    fn a_repo_missing_from_the_snapshot_loses_its_doubt() {
+        let mut carry = Carry::default();
+        carry.doubt.insert("gone".into(), 1);
+        let (c, _) = cfg().decide(&carry, &snap("r", measured(0, None)), 2);
+        assert!(c.doubt.is_empty());
+    }
+
+    #[test_id(thn9vdv)]
+    #[test]
+    fn the_crossing_is_the_earliest_future_threshold_of_a_repo_not_yet_over() {
+        let c = PublishBacklog {
+            max_age_secs: PUBLISH_CYCLE_SECS * 10,
+            ..cfg()
+        };
+        let s = snap("r", measured(9, Some(100)));
+        let at = c.crossing(&Carry::default(), &s, 150).unwrap();
+        assert_eq!(at, (100 + PUBLISH_CYCLE_SECS + 1) * 1000);
+        let s = snap("r", measured(1, Some(100)));
+        assert_eq!(
+            c.crossing(&Carry::default(), &s, 150),
+            Some((100 + PUBLISH_CYCLE_SECS * 10 + 1) * 1000)
+        );
+    }
+
+    #[test_id(tkl9r5n)]
+    #[test]
+    fn no_crossing_for_a_repo_already_over_or_with_no_arrival() {
+        let c = cfg();
+        let mut carry = Carry::default();
+        carry.standing.insert("r".into(), Standing::Over);
+        assert_eq!(c.crossing(&carry, &snap("r", measured(9, Some(0))), 5), None);
+        assert_eq!(
+            c.crossing(&Carry::default(), &snap("r", measured(0, None)), 5),
+            None
+        );
+    }
+
+    #[test_id(tb6en04)]
+    #[test]
+    fn a_crossing_already_past_is_not_asked_for() {
+        let c = cfg();
+        let s = snap("r", measured(1, Some(0)));
+        assert_eq!(c.crossing(&Carry::default(), &s, 5_000), None);
+    }
+
+    #[test_id(tpmssjp)]
+    #[test]
+    fn the_unreadable_repo_map_keeps_the_conditions_of_repos_it_could_not_measure() {
+        let mut watch = Watched::default();
+        watch.held.push(watch_topics::Standing {
+            id: "OVER/a".into(),
+            subject: "a".into(),
+            line: "OVER a: x".into(),
+        });
+        let mut next = Carry::default();
+        next.standing.insert(REPO_MAP_KEY.into(), Standing::Blind);
+        let s = snap(REPO_MAP_KEY, blind("no map"));
+        let held = standing(&next, &watch, &s, &[]);
+        let ids: Vec<_> = held.iter().map(|h| h.id.as_str()).collect();
+        assert_eq!(ids, vec![format!("BLIND/{REPO_MAP_KEY}"), "OVER/a".into()]);
+        assert_eq!(held[0].subject, "all");
+    }
+
+    fn rig(world: Snapshot) -> runtime::taskrig::TaskRig {
+        rigs::watching(cfg().registration(), OBSERVE, move || {
+            serde_json::to_string(&world).unwrap()
+        })
+    }
+
+    #[test_id(t5gf8fb)]
+    #[test]
+    fn a_tick_publishes_an_over_repo_and_asks_for_a_wake_at_no_crossing_once_over() {
+        let mut rig = rig(snap("r", measured(1, Some(0))));
+        rig.advance(2_000_000).unwrap();
+        rigs::tick(&mut rig, STREAM, TICK);
+        assert_eq!(rigs::set_subjects(&rig), vec!["r".to_string()]);
+        assert!(rigs::publishes(&rig)[0].to_string().contains("OVER r"));
+    }
+
+    #[test_id(tnmas3o)]
+    #[test]
+    fn a_blind_repo_is_rechecked_after_the_recheck_delay_then_published_blind() {
+        let mut rig = rig(snap("r", blind("nope")));
+        rigs::tick(&mut rig, STREAM, TICK);
+        assert!(rigs::publishes(&rig).is_empty());
+        assert_eq!(rigs::asked(&rig, OBSERVE), 1);
+        rig.advance(5_000).unwrap();
+        assert_eq!(rigs::asked(&rig, OBSERVE), 2);
+        assert!(rigs::publishes(&rig)[0].to_string().contains("BLIND r"));
+    }
+
+    #[test_id(t3vj1e5)]
+    #[test]
+    fn an_observe_that_failed_or_timed_out_changes_nothing() {
+        let mut rig = runtime::taskrig::TaskRig::new(1, cfg().registration())
+            .unwrap()
+            .timing_out();
+        rigs::tick(&mut rig, STREAM, TICK);
+        assert!(rigs::publishes(&rig).is_empty());
+        assert!(rig.journaled().iter().all(|e| e.kind.tag != STATE));
+    }
+
+    #[test_id(tdsw8xt)]
+    #[test]
+    fn a_tick_asks_again_a_period_later() {
+        let mut rig = rig(Snapshot::default());
+        rigs::tick(&mut rig, STREAM, TICK);
+        rig.advance(60_000).unwrap();
+        assert_eq!(rigs::asked(&rig, OBSERVE), 2);
+    }
+
+    #[test_id(tg8u942)]
+    #[test]
+    fn an_observe_body_that_is_not_a_snapshot_is_ignored() {
+        let mut rig = rigs::watching(cfg().registration(), OBSERVE, || "{".into());
+        rigs::tick(&mut rig, STREAM, TICK);
+        assert!(rig.journaled().iter().all(|e| e.kind.tag != STATE));
+    }
+}

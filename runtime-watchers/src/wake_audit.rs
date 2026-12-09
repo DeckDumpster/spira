@@ -252,3 +252,127 @@ impl Handler for WakeAudit {
         out
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::rigs::*;
+    use runtime::taskrig::TaskRig;
+
+    fn rig(reads: &'static str) -> TaskRig {
+        watching(
+            WakeAudit {
+                interval_ms: 60_000,
+            }
+            .registration(),
+            READS,
+            move || reads.into(),
+        )
+    }
+
+    fn found(task: &str, lost: bool) -> EventKind {
+        EventKind::new(
+            WAKE_SWEEP_FOUND,
+            &serde_json::to_string(&SweepFound {
+                task: task.into(),
+                count: 2,
+                rev: 9,
+                reads: vec!["a/".into()],
+                lost,
+                changed: vec![],
+            })
+            .unwrap(),
+        )
+    }
+
+    fn reports(rig: &TaskRig) -> String {
+        publishes(rig).iter().map(|p| p.to_string()).collect()
+    }
+
+    #[test_id(tx8h7xv)]
+    #[test]
+    fn undeclared_lists_prefixes_the_row_does_not_cover_and_skips_unknown_rows() {
+        let read = BTreeMap::from([
+            ("t".to_string(), vec!["a/x".to_string(), "b/y".to_string()]),
+            ("ghost".to_string(), vec!["z".to_string()]),
+        ]);
+        let got = undeclared(&read, |t| (t == "t").then(|| vec!["a/"]));
+        assert_eq!(
+            got,
+            vec![Undeclared {
+                task: "t".into(),
+                prefix: "b/y".into()
+            }]
+        );
+    }
+
+    #[test_id(t38mqu0)]
+    #[test]
+    fn a_tick_asks_the_reads_probe_and_arms_the_next_tick() {
+        let mut rig = rig("[]");
+        tick(&mut rig, STREAM, TICK);
+        assert_eq!(asked(&rig, READS), 1);
+        rig.advance(60_000).unwrap();
+        assert_eq!(asked(&rig, READS), 2);
+    }
+
+    #[test_id(t6quswp)]
+    #[test]
+    fn a_lost_change_is_paged_once_per_process() {
+        let mut rig = rig("[]");
+        rig.deliver(STREAM, found("t", true)).unwrap();
+        tick(&mut rig, STREAM, TICK);
+        assert!(reports(&rig).contains("store.changed"));
+        let n = publishes(&rig).len();
+        rig.deliver(STREAM, found("t", true)).unwrap();
+        tick(&mut rig, STREAM, TICK);
+        assert_eq!(publishes(&rig).len(), n);
+    }
+
+    #[test_id(tb6jcjl)]
+    #[test]
+    fn a_read_the_row_does_not_declare_is_paged_once_per_task() {
+        let mut rig = rig("[]");
+        rig.deliver(STREAM, found("t", false)).unwrap();
+        tick(&mut rig, STREAM, TICK);
+        assert!(reports(&rig).contains("WAKE-MISSED reads"));
+        let n = publishes(&rig).len();
+        rig.deliver(STREAM, found("t", false)).unwrap();
+        tick(&mut rig, STREAM, TICK);
+        assert_eq!(publishes(&rig).len(), n);
+    }
+
+    #[test_id(tglwa6h)]
+    #[test]
+    fn an_undeclared_read_answer_is_held_as_the_reads_condition() {
+        let mut rig = rig(r#"[{"task":"t","prefix":"b/y"}]"#);
+        tick(&mut rig, STREAM, TICK);
+        assert_eq!(set_subjects(&rig), vec!["reads"]);
+        assert!(reports(&rig).contains("t b/y"));
+    }
+
+    #[test_id(t5gq3gh)]
+    #[test]
+    fn the_same_undeclared_pairs_are_not_published_again() {
+        let mut rig = rig(r#"[{"task":"t","prefix":"b/y"}]"#);
+        tick(&mut rig, STREAM, TICK);
+        rig.advance(60_000).unwrap();
+        assert_eq!(set_subjects(&rig).len(), 1);
+    }
+
+    #[test_id(tzftfzs)]
+    #[test]
+    fn an_empty_answer_with_nothing_held_publishes_nothing() {
+        let mut rig = rig("[]");
+        tick(&mut rig, STREAM, TICK);
+        assert!(publishes(&rig).is_empty());
+    }
+
+    #[test_id(tkhxkx2)]
+    #[test]
+    fn a_malformed_reads_answer_is_ignored() {
+        let mut rig = rig("not json");
+        tick(&mut rig, STREAM, TICK);
+        assert!(publishes(&rig).is_empty());
+    }
+}

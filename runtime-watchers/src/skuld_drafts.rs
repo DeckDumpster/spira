@@ -228,3 +228,243 @@ impl Handler for SkuldDrafts {
             .collect()
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::scene::*;
+    use task_kernel::answers::WATCH_PUBLISH;
+
+    fn req(id: &str, done: bool, unfiled: usize) -> Request {
+        Request {
+            id: id.into(),
+            title: "Plan P1 work".into(),
+            priority: 2,
+            done,
+            drafts: 3,
+            unfiled,
+            steward: None,
+        }
+    }
+
+    fn snap(through: Option<u64>, requests: Vec<Request>) -> Snapshot {
+        Snapshot {
+            through,
+            requests,
+            unreadable: vec![],
+        }
+    }
+
+    fn body(s: &Snapshot) -> String {
+        serde_json::to_string(s).unwrap()
+    }
+
+    fn observe_spec() -> EffectSpec {
+        EffectSpec::probe(OBSERVE, "", OBSERVE_DEADLINE_MS)
+    }
+
+    fn carry_json(c: &Carry) -> String {
+        serde_json::to_string(c).unwrap()
+    }
+
+    fn held_carry(through: Option<u64>, ids: &[&str]) -> Carry {
+        let (carry, _) = decide(
+            &Carry {
+                through,
+                ..Carry::default()
+            },
+            &snap(through, ids.iter().map(|i| req(i, true, 1)).collect()),
+            0,
+        );
+        carry
+    }
+
+    #[test_id(tabf5yt)]
+    #[test]
+    fn a_tick_asks_with_the_revision_and_the_held_ids_and_rearms_a_cadence_later() {
+        let carry = held_carry(Some(40), &["r1"]);
+        let mut s = Scene::on(STREAM).carrying(STATE, &carry_json(&carry));
+        let tick = s.hear(TICK, "", 7_000);
+        let cmds = s.handle(&SkuldDrafts, &tick);
+        let asked: Asked = serde_json::from_str(&probes(&cmds)[0].input).unwrap();
+        assert_eq!((asked.through, asked.held), (Some(40), vec!["r1".to_string()]));
+        assert_eq!(timers(&cmds), vec![(7_000 + CADENCE_MS, TICK.to_string())]);
+    }
+
+    #[test_id(tjcxp4s)]
+    #[test]
+    fn the_first_pass_journals_the_baseline_and_holds_each_done_request_with_unfiled_drafts() {
+        let mut s = Scene::on(STREAM);
+        let world = snap(
+            Some(100),
+            vec![req("a", true, 2), req("b", false, 2), req("c", true, 0)],
+        );
+        let done = s.outcome(&observe_spec(), EFFECT_SUCCEEDED, &body(&world), 9_000);
+        let cmds = s.handle(&SkuldDrafts, &done);
+        let state: Carry = serde_json::from_str(&emits(&cmds)[0].body).unwrap();
+        assert_eq!(state.through, Some(100));
+        let held: Vec<_> = state.watch.held.iter().map(|h| h.id.as_str()).collect();
+        assert_eq!(held, vec!["a"]);
+        assert_eq!(effects(&cmds)[0].name, WATCH_PUBLISH);
+    }
+
+    #[test_id(t2io8l6)]
+    #[test]
+    fn a_pass_that_changes_no_condition_notes_the_revision_in_memory_without_publishing() {
+        let carry = held_carry(Some(40), &["a"]);
+        let mut s = Scene::on(STREAM).carrying(STATE, &carry_json(&carry));
+        let world = snap(Some(55), vec![req("a", true, 1)]);
+        let done = s.outcome(&observe_spec(), EFFECT_SUCCEEDED, &body(&world), 9_000);
+        let cmds = s.handle(&SkuldDrafts, &done);
+        assert!(emits(&cmds).is_empty() && effects(&cmds).is_empty());
+        let noted: Carry = serde_json::from_str(&notes(&cmds)[0].body).unwrap();
+        assert_eq!(noted.through, Some(55));
+    }
+
+    #[test_id(tnvt6cg)]
+    #[test]
+    fn a_pass_that_finds_nothing_new_asks_for_nothing() {
+        let carry = held_carry(Some(40), &["a"]);
+        let mut s = Scene::on(STREAM).carrying(STATE, &carry_json(&carry));
+        let world = snap(Some(40), vec![req("a", true, 1)]);
+        let done = s.outcome(&observe_spec(), EFFECT_SUCCEEDED, &body(&world), 9_000);
+        assert!(s.handle(&SkuldDrafts, &done).is_empty());
+    }
+
+    #[test_id(tk4gbgg)]
+    #[test]
+    fn a_filed_request_is_released_and_the_condition_cleared() {
+        let carry = held_carry(Some(40), &["a"]);
+        let mut s = Scene::on(STREAM).carrying(STATE, &carry_json(&carry));
+        let world = snap(Some(60), vec![req("a", true, 0)]);
+        let done = s.outcome(&observe_spec(), EFFECT_SUCCEEDED, &body(&world), 9_000);
+        let cmds = s.handle(&SkuldDrafts, &done);
+        let state: Carry = serde_json::from_str(&emits(&cmds)[0].body).unwrap();
+        assert!(state.watch.held.is_empty());
+        assert_eq!(effects(&cmds)[0].name, WATCH_PUBLISH);
+    }
+
+    #[test_id(tv4f560)]
+    #[test]
+    fn a_pass_that_filled_a_slice_asks_to_run_again_a_cadence_later() {
+        let carry = held_carry(Some(40), &[]);
+        let mut s = Scene::on(STREAM).carrying(STATE, &carry_json(&carry));
+        let to = 40 + task_kernel::shape::EVENT_SEQ_SPAN;
+        let done = s.outcome(
+            &observe_spec(),
+            EFFECT_SUCCEEDED,
+            &body(&snap(Some(to), vec![])),
+            9_000,
+        );
+        assert_eq!(dues(&s.handle(&SkuldDrafts, &done)), vec![9_000 + CADENCE_MS]);
+    }
+
+    #[test_id(ta6hx4r)]
+    #[test]
+    fn an_observe_that_failed_or_timed_out_is_asked_again_a_cadence_later() {
+        for tag in [EFFECT_FAILED, EFFECT_TIMED_OUT] {
+            let mut s = Scene::on(STREAM);
+            let done = s.outcome(&observe_spec(), tag, "down", 4_000);
+            assert_eq!(dues(&s.handle(&SkuldDrafts, &done)), vec![4_000 + CADENCE_MS], "{tag}");
+        }
+    }
+
+    #[test_id(t7o5ri0)]
+    #[test]
+    fn an_observe_answered_with_junk_is_ignored() {
+        let mut s = Scene::on(STREAM);
+        let done = s.outcome(&observe_spec(), EFFECT_SUCCEEDED, "{not", 4_000);
+        assert!(s.handle(&SkuldDrafts, &done).is_empty());
+    }
+
+    #[test_id(taxfgoi)]
+    #[test]
+    fn a_steward_deadline_in_the_future_is_its_own_wake_and_the_earliest_one_wins() {
+        let owed = |due| Request {
+            steward: Some(Owed {
+                pass: "p".into(),
+                drafts: 2,
+                due_ms: due,
+            }),
+            ..req(&format!("r{due}"), true, 1)
+        };
+        let world = snap(Some(5), vec![owed(90_000), owed(50_000), owed(1_000)]);
+        let mut s = Scene::on(STREAM);
+        let done = s.outcome(&observe_spec(), EFFECT_SUCCEEDED, &body(&world), 10_000);
+        assert_eq!(dues(&s.handle(&SkuldDrafts, &done)), vec![50_000]);
+    }
+
+    #[test_id(t9r5z3a)]
+    #[test]
+    fn a_line_says_drafts_await_the_steward_until_the_deadline_and_overdue_after_it() {
+        let owed = Request {
+            steward: Some(Owed {
+                pass: "p9".into(),
+                drafts: 2,
+                due_ms: 5_000,
+            }),
+            ..req("r", true, 1)
+        };
+        let world = snap(Some(1), vec![owed]);
+        let before = decide(&Carry::default(), &world, 4_999).0;
+        let after = decide(&Carry::default(), &world, 5_000).0;
+        assert!(before.watch.held[0].line.contains("await the steward's verdict (pass p9)"));
+        assert!(after.watch.held[0].line.contains("OVERDUE"));
+    }
+
+    #[test_id(t2k5dhs)]
+    #[test]
+    fn a_title_word_that_reads_as_a_level_is_blunted_in_the_line() {
+        let carry = decide(&Carry::default(), &snap(Some(1), vec![req("r", true, 1)]), 0).0;
+        let line = &carry.watch.held[0].line;
+        assert!(line.contains("\"Plan P- work\""), "{line}");
+        assert!(line.contains("file: skuld-file.sh r 2"), "{line}");
+    }
+
+    #[test_id(tuik3cm)]
+    #[test]
+    fn an_unreadable_candidate_that_is_held_stays_held() {
+        let carry = held_carry(Some(1), &["a"]);
+        let world = Snapshot {
+            through: Some(9),
+            requests: vec![],
+            unreadable: vec!["a".into()],
+        };
+        let (next, _) = decide(&carry, &world, 0);
+        assert_eq!(next.watch.held.len(), 1);
+        assert_eq!(next.through, Some(9));
+    }
+
+    #[test_id(tijq4qf)]
+    #[test]
+    fn an_unreadable_candidate_not_held_keeps_the_revision_from_moving_past_it() {
+        let carry = held_carry(Some(1), &[]);
+        let world = Snapshot {
+            through: Some(9),
+            requests: vec![],
+            unreadable: vec!["z".into()],
+        };
+        let (next, effect) = decide(&carry, &world, 0);
+        assert_eq!(next.through, Some(1));
+        assert!(effect.is_none() && next.watch.held.is_empty());
+    }
+
+    #[test_id(tyfurnb)]
+    #[test]
+    fn the_revision_never_moves_back_and_a_missing_one_keeps_the_carried() {
+        let carry = held_carry(Some(50), &[]);
+        assert_eq!(decide(&carry, &snap(Some(10), vec![]), 0).0.through, Some(50));
+        assert_eq!(decide(&carry, &snap(None, vec![]), 0).0.through, Some(50));
+    }
+
+    #[test_id(tnpearu)]
+    #[test]
+    fn a_publish_lost_at_a_restart_is_said_again_when_still_owed() {
+        let (carry, publish) = decide(&Carry::default(), &snap(Some(1), vec![req("a", true, 1)]), 0);
+        let lost = publish.unwrap();
+        let mut s = Scene::on(STREAM).carrying(STATE, &carry_json(&carry));
+        let done = s.outcome(&lost, EFFECT_TIMED_OUT, runtime::engine::LOST_AT_RESTART, 2_000);
+        let cmds = s.handle(&SkuldDrafts, &done);
+        assert_eq!(effects(&cmds)[0].name, WATCH_PUBLISH);
+    }
+}

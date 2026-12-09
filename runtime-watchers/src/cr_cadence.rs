@@ -310,3 +310,201 @@ impl Handler for CrCadence {
         cmds
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::rigs::{self, *};
+    use runtime::taskrig::TaskRig;
+
+    const STALE: u64 = 14;
+
+    fn cfg() -> CrCadence {
+        CrCadence {
+            interval_ms: 3_600_000,
+            stale_days: STALE,
+        }
+    }
+
+    fn review(number: u32, state: State, staged_s: u64) -> ReviewObs {
+        ReviewObs {
+            number,
+            kind: Kind::Scheduled,
+            state,
+            staged_at: staged_s * 1000,
+            closed_at: (state == State::Closed).then_some(staged_s * 1000),
+        }
+    }
+
+    fn snap(reviews: Vec<ReviewObs>, due_s: u64) -> Snapshot {
+        Snapshot::new(reviews, due_s)
+    }
+
+    #[test_id(t9i3gw7)]
+    #[test]
+    fn a_due_review_with_no_live_one_is_opened_once_per_due_epoch() {
+        let s = snap(vec![review(1, State::Closed, 0)], 100);
+        let (next, open) = decide(&Carry::default(), &s, 100);
+        assert!(open);
+        assert_eq!(next.requested, Some(100));
+        let (_, again) = decide(&next, &s, 200);
+        assert!(!again);
+    }
+
+    #[test_id(to0sjdu)]
+    #[test]
+    fn a_review_not_yet_due_is_not_opened() {
+        let (_, open) = decide(&Carry::default(), &snap(vec![], 100), 99);
+        assert!(!open);
+    }
+
+    #[test_id(tsd82no)]
+    #[test]
+    fn a_live_scheduled_review_blocks_opening_the_next() {
+        let s = snap(vec![review(1, State::Open, 0)], 10);
+        assert!(s.blocker.is_some());
+        let (_, open) = decide(&Carry::default(), &s, 1000);
+        assert!(!open);
+    }
+
+    #[test_id(tenvki3)]
+    #[test]
+    fn the_anchor_is_set_by_the_first_look_and_kept() {
+        let s = snap(vec![], 10_000);
+        let (first, _) = decide(&Carry::default(), &s, 50);
+        assert_eq!(first.anchor, Some(50));
+        let (second, _) = decide(&first, &s, 90);
+        assert_eq!(second.anchor, Some(50));
+    }
+
+    #[test_id(tdls4t9)]
+    #[test]
+    fn a_live_review_is_stale_only_past_the_limit() {
+        let s = snap(
+            vec![
+                review(1, State::Open, 0),
+                review(2, State::Closed, 0),
+                review(3, State::Staged, 14 * DAY),
+            ],
+            u64::MAX / 2000,
+        );
+        let now = 14 * DAY + 5 * DAY;
+        let found: Vec<_> = stale(&cfg(), &s, now).collect();
+        assert_eq!(found, vec![(1, "CR 001 open 19 days".to_string())]);
+        assert_eq!(stale(&cfg(), &s, 14 * DAY).count(), 0);
+    }
+
+    #[test_id(tfa2zl8)]
+    #[test]
+    fn the_next_wake_is_the_earliest_of_the_due_epoch_and_a_review_going_stale() {
+        let s = snap(vec![review(1, State::Open, 100)], 0);
+        assert!(s.blocker.is_some());
+        let stale_at = (100 + STALE * DAY + 1) * 1000;
+        assert_eq!(due_at(&cfg(), &s, 0), Some(stale_at));
+        assert_eq!(due_at(&cfg(), &s, stale_at), None);
+        let free = snap(vec![review(1, State::Closed, 100)], 500);
+        assert_eq!(due_at(&cfg(), &free, 0), Some(500_000));
+    }
+
+    #[test_id(tpy8v6m)]
+    #[test]
+    fn the_staged_line_names_the_number_cr_open_printed() {
+        assert_eq!(
+            staged_line("042 unit-x\nmore"),
+            "CR 042 staged (scheduled): seal with cr seal --review 042"
+        );
+        assert!(staged_line("").starts_with("CR ??? staged"));
+    }
+
+    fn world(s: Snapshot) -> impl Fn() -> String + Send + Sync + 'static {
+        move || serde_json::to_string(&s).unwrap()
+    }
+
+    fn rig(s: Snapshot, open: Result<&'static str, &'static str>) -> TaskRig {
+        watching(cfg().registration(), OBSERVE, world(s)).double(OPEN, move |_| {
+            open.map(String::from).map_err(String::from)
+        })
+    }
+
+    fn opens(rig: &TaskRig) -> Vec<String> {
+        rig.requested()
+            .iter()
+            .filter(|q| q.name == OPEN)
+            .map(|q| q.key.clone())
+            .collect()
+    }
+
+    #[test_id(t9gmrto)]
+    #[test]
+    fn a_due_review_is_opened_under_a_key_naming_its_epoch() {
+        let mut rig = rig(snap(vec![], 0), Ok("007 unit"));
+        tick(&mut rig, STREAM, TICK);
+        assert_eq!(opens(&rig), vec![format!("{NAME}:open:0")]);
+    }
+
+    #[test_id(tks0zl7)]
+    #[test]
+    fn a_staged_review_is_reported_as_an_event_and_not_opened_again() {
+        let mut rig = rig(snap(vec![], 0), Ok("007 unit"));
+        tick(&mut rig, STREAM, TICK);
+        rig.advance(3_600_000).unwrap();
+        assert_eq!(opens(&rig).len(), 1);
+        assert!(publishes(&rig)
+            .iter()
+            .any(|p| p.to_string().contains("CR 007 staged (scheduled)")));
+    }
+
+    #[test_id(t19koqn)]
+    #[test]
+    fn a_failed_open_is_held_and_asked_again_a_cadence_later() {
+        let mut rig = rig(snap(vec![], 0), Err("no network"));
+        tick(&mut rig, STREAM, TICK);
+        assert!(publishes(&rig)[0]
+            .to_string()
+            .contains("cr open --count 1 --scheduled failed: no network"));
+        assert_eq!(opens(&rig).len(), 1);
+        rig.advance(3_600_000).unwrap();
+        assert!(opens(&rig).len() >= 2, "{:?}", opens(&rig));
+    }
+
+    #[test_id(t1zkeon)]
+    #[test]
+    fn an_open_that_times_out_is_held_as_timed_out_and_asked_again_a_cadence_later() {
+        let mut rig = TaskRig::new(1, cfg().registration())
+            .unwrap()
+            .double(OBSERVE, {
+                let w = world(snap(vec![], 0));
+                move |_| Ok(w())
+            });
+        rig = rig.hanging(OPEN);
+        tick(&mut rig, STREAM, TICK);
+        rig.advance(3_600_000).unwrap();
+        assert_eq!(opens(&rig).len(), 2);
+        assert!(publishes(&rig)[0].to_string().contains("failed: timed out"));
+    }
+
+    #[test_id(tpgnbxq)]
+    #[test]
+    fn a_stale_review_is_held_and_cleared_when_it_closes() {
+        let stale = snap(vec![review(1, State::Open, 0)], 0);
+        let stale_json = serde_json::to_string(&stale).unwrap();
+        let closed_json = serde_json::to_string(&snap(vec![review(1, State::Closed, 0)], u64::MAX / 2000)).unwrap();
+        let n = std::sync::atomic::AtomicUsize::new(0);
+        let mut rig = TaskRig::new(1, cfg().registration())
+            .unwrap()
+            .double(OBSERVE, move |_| {
+                Ok(if n.fetch_add(1, std::sync::atomic::Ordering::SeqCst) == 0 {
+                    stale_json.clone()
+                } else {
+                    closed_json.clone()
+                })
+            })
+            .double(task_kernel::answers::WATCH_PUBLISH, |_| Ok(String::new()));
+        rig.advance(20 * DAY * 1000).unwrap();
+        tick(&mut rig, STREAM, TICK);
+        assert!(publishes(&rig)[0].to_string().contains("CR 001 open 20 days"));
+        rig.advance(3_600_000).unwrap();
+        assert_eq!(publishes(&rig)[1]["clear"].as_array().map(Vec::len), Some(1));
+        let _ = rigs::asked(&rig, OBSERVE);
+    }
+}

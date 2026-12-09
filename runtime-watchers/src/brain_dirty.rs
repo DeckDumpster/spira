@@ -168,3 +168,85 @@ impl Handler for BrainDirty {
         cmds
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::rigs::*;
+
+    fn row() -> Registration {
+        BrainDirty {
+            interval_ms: 60_000,
+            age_secs: 600,
+        }
+        .registration()
+    }
+
+    fn world(snap: Snapshot) -> impl Fn() -> String + Send + Sync + 'static {
+        move || serde_json::to_string(&snap).unwrap()
+    }
+
+    #[test_id(tnf9j45)]
+    #[test]
+    fn a_path_older_than_the_limit_is_held_and_a_younger_one_is_not() {
+        let snap = Snapshot {
+            wiki: "wiki".into(),
+            not_repo: false,
+            dirty: vec![("old.md".into(), 0), ("new.md".into(), 1190)],
+        };
+        let mut rig = watching(row(), OBSERVE, world(snap));
+        rig.advance(1_200_000).unwrap();
+        tick(&mut rig, STREAM, TICK);
+        let subjects = set_subjects(&rig);
+        assert_eq!(subjects.len(), 1, "{:?}", publishes(&rig));
+        assert!(publishes(&rig)[0].to_string().contains("old.md"));
+        assert!(!publishes(&rig)[0].to_string().contains("new.md"));
+    }
+
+    #[test_id(tjnbkst)]
+    #[test]
+    fn a_wiki_git_does_not_own_is_held_as_not_a_repository() {
+        let snap = Snapshot {
+            wiki: "wiki".into(),
+            not_repo: true,
+            dirty: vec![],
+        };
+        let mut rig = watching(row(), OBSERVE, world(snap));
+        tick(&mut rig, STREAM, TICK);
+        assert!(publishes(&rig)[0].to_string().contains("not a git repository"));
+    }
+
+    #[test_id(twrjpwo)]
+    #[test]
+    fn a_clean_wiki_publishes_nothing() {
+        let mut rig = watching(row(), OBSERVE, world(Snapshot::default()));
+        tick(&mut rig, STREAM, TICK);
+        assert!(publishes(&rig).is_empty());
+    }
+
+    #[test_id(tvoosg7)]
+    #[test]
+    fn the_first_path_still_under_the_limit_wakes_the_row_when_it_crosses() {
+        let cfg = BrainDirty {
+            interval_ms: 60_000,
+            age_secs: 600,
+        };
+        let snap = Snapshot {
+            wiki: "wiki".into(),
+            not_repo: false,
+            dirty: vec![("a".into(), 100), ("b".into(), 50)],
+        };
+        assert_eq!(crossing(&cfg, &snap, 120), Some((50 + 600 + 1) * 1000));
+        assert_eq!(crossing(&cfg, &snap, 10_000), None);
+    }
+
+    #[test_id(tf8t3h2)]
+    #[test]
+    fn porcelain_rename_records_name_the_new_path_only() {
+        let raw = b"R  new\0old\0 M kept\0";
+        assert_eq!(
+            porcelain_paths(raw),
+            vec![b"new".to_vec(), b"kept".to_vec()]
+        );
+    }
+}

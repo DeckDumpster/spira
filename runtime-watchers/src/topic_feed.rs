@@ -146,3 +146,102 @@ impl Handler for TopicFeedWatch {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::rigs::*;
+
+    fn rig(activating: &'static str) -> runtime::taskrig::TaskRig {
+        watching(TopicFeedWatch.registration(), ACTIVATING, move || {
+            activating.into()
+        })
+    }
+
+    fn feed(rig: &mut runtime::taskrig::TaskRig, up: bool, why: &str) {
+        let body = TopicFeed {
+            up,
+            why: why.into(),
+        };
+        rig.deliver(TOPIC_STREAM, body.kind()).unwrap();
+    }
+
+    #[test_id(t0ci0ky)]
+    #[test]
+    fn a_loss_with_no_activation_is_raised_as_the_broker_condition() {
+        let mut rig = rig("none");
+        feed(&mut rig, false, "socket closed");
+        assert_eq!(set_subjects(&rig), vec![SUBJECT]);
+        assert!(publishes(&rig)[0].to_string().contains("socket closed"));
+    }
+
+    #[test_id(td3y2xg)]
+    #[test]
+    fn a_loss_during_an_activation_raises_nothing() {
+        let mut rig = rig("under-way");
+        feed(&mut rig, false, "restart");
+        assert!(publishes(&rig).is_empty());
+        assert_eq!(asked(&rig, ACTIVATING), 1);
+    }
+
+    #[test_id(twgrykp)]
+    #[test]
+    fn a_release_component_that_cannot_answer_does_not_hold_the_raise() {
+        let mut rig = runtime::taskrig::TaskRig::new(1, TopicFeedWatch.registration())
+            .unwrap()
+            .double(ACTIVATING, |_| Err("no release".into()))
+            .double(task_kernel::answers::WATCH_PUBLISH, |_| Ok(String::new()));
+        feed(&mut rig, false, "gone");
+        assert_eq!(set_subjects(&rig), vec![SUBJECT]);
+    }
+
+    #[test_id(tn4t94d)]
+    #[test]
+    fn the_subscription_returning_clears_the_condition() {
+        let mut rig = rig("none");
+        feed(&mut rig, false, "gone");
+        feed(&mut rig, true, "");
+        let all = publishes(&rig);
+        assert_eq!(all.len(), 2, "{all:?}");
+        assert!(all[1]["clear"].to_string().contains(SUBJECT));
+    }
+
+    #[test_id(t5gkegr)]
+    #[test]
+    fn a_malformed_feed_body_is_ignored() {
+        let mut rig = rig("none");
+        rig.deliver(TOPIC_STREAM, EventKind::new(TOPIC_FEED, "nope"))
+            .unwrap();
+        assert!(rig.requested().is_empty());
+    }
+
+    #[test_id(t1j2aku)]
+    #[test]
+    fn decide_holds_a_loss_once_and_keeps_the_first_line() {
+        let (first, publish) = decide(&Carry::default(), Some("a"), 5);
+        assert!(publish.is_some());
+        let (again, publish) = decide(&first, Some("b"), 6);
+        assert!(publish.is_none());
+        assert_eq!(again.watch.held, first.watch.held);
+        assert_eq!(again.lost.as_deref(), Some("b"));
+    }
+
+    #[test_id(t18jatk)]
+    #[test]
+    fn decide_with_the_feed_up_holds_nothing() {
+        let (held, _) = decide(&Carry::default(), Some("a"), 5);
+        let (up, publish) = decide(&held, None, 6);
+        assert!(up.watch.held.is_empty() && up.lost.is_none());
+        assert!(publish.is_some());
+    }
+
+    #[test_id(tdojrgu)]
+    #[test]
+    fn a_boot_with_an_unraised_loss_asks_whether_an_activation_is_under_way() {
+        let mut rig = rig("under-way");
+        feed(&mut rig, false, "x");
+        let before = asked(&rig, ACTIVATING);
+        rig.tick(STREAM, EventKind::new(BOOT, "")).unwrap();
+        assert_eq!(asked(&rig, ACTIVATING), before + 1);
+    }
+}

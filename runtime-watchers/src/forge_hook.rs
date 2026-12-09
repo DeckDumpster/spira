@@ -120,3 +120,117 @@ impl Handler for ForgeHook {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::rigs::*;
+
+    fn state(forwarding: bool, why: &str) -> EventKind {
+        FunnelState {
+            forwarding,
+            why: why.into(),
+        }
+        .kind()
+    }
+
+    fn rig() -> runtime::taskrig::TaskRig {
+        watching(ForgeHook.registration(), "unused", String::new)
+            .double(FUNNEL_RETURNED, |_| Ok(String::new()))
+    }
+
+    #[test_id(t5uyt6q)]
+    #[test]
+    fn funnel_down_publishes_the_condition_with_its_reason() {
+        let mut rig = rig();
+        rig.deliver(FUNNEL_STREAM, state(false, "no route")).unwrap();
+        let pubs = publishes(&rig);
+        assert_eq!(pubs.len(), 1);
+        assert!(pubs[0].to_string().contains("no route"));
+        assert_eq!(set_subjects(&rig), vec!["funnel".to_string()]);
+        assert_eq!(asked(&rig, FUNNEL_RETURNED), 0);
+    }
+
+    #[test_id(tvv3m2a)]
+    #[test]
+    fn funnel_forwarding_from_the_start_says_nothing() {
+        let mut rig = rig();
+        rig.deliver(FUNNEL_STREAM, state(true, "")).unwrap();
+        assert!(rig.requested().is_empty());
+    }
+
+    #[test_id(tuepb5o)]
+    #[test]
+    fn funnel_returning_clears_the_condition_and_gives_the_listener_its_cause_once() {
+        let mut rig = rig();
+        rig.deliver(FUNNEL_STREAM, state(false, "down")).unwrap();
+        rig.deliver(FUNNEL_STREAM, state(true, "")).unwrap();
+        assert_eq!(asked(&rig, FUNNEL_RETURNED), 1);
+        let cleared = publishes(&rig).last().unwrap()["clear"].to_string();
+        assert!(cleared.contains("funnel"), "{cleared}");
+        rig.deliver(FUNNEL_STREAM, state(true, "")).unwrap();
+        assert_eq!(asked(&rig, FUNNEL_RETURNED), 1);
+    }
+
+    #[test_id(t0ah24o)]
+    #[test]
+    fn each_return_is_keyed_apart() {
+        let mut rig = rig();
+        for _ in 0..2 {
+            rig.deliver(FUNNEL_STREAM, state(false, "down")).unwrap();
+            rig.deliver(FUNNEL_STREAM, state(true, "")).unwrap();
+        }
+        let keys: Vec<_> = rig
+            .requested()
+            .iter()
+            .filter(|q| q.name == FUNNEL_RETURNED)
+            .map(|q| q.key.clone())
+            .collect();
+        assert_eq!(keys.len(), 2);
+        assert_ne!(keys[0], keys[1]);
+    }
+
+    #[test_id(tz8c33g)]
+    #[test]
+    fn a_state_body_that_does_not_parse_is_ignored() {
+        let mut rig = rig();
+        rig.deliver(FUNNEL_STREAM, EventKind::new(FUNNEL_STATE, "nope"))
+            .unwrap();
+        assert!(rig.requested().is_empty());
+    }
+
+    #[test_id(tk6j41u)]
+    #[test]
+    fn a_boot_says_again_what_was_published() {
+        let mut rig = rig();
+        rig.deliver(FUNNEL_STREAM, state(false, "down")).unwrap();
+        let before = publishes(&rig).len();
+        rig.tick(STREAM, EventKind::new(BOOT, "")).unwrap();
+        assert_eq!(publishes(&rig).len(), before + 1);
+    }
+
+    #[test_id(tsw8nog)]
+    #[test]
+    fn a_boot_with_nothing_published_asks_for_nothing() {
+        let mut rig = rig();
+        rig.tick(STREAM, EventKind::new(BOOT, "")).unwrap();
+        assert!(rig.requested().is_empty());
+    }
+
+    #[test_id(txi637d)]
+    #[test]
+    fn decide_counts_a_return_only_after_a_not_forwarding_state() {
+        let carry = Carry {
+            forwarding: Some(false),
+            ..Default::default()
+        };
+        let up = FunnelState {
+            forwarding: true,
+            why: String::new(),
+        };
+        let (next, _, cause) = decide(&carry, &up, 5);
+        assert_eq!((next.returns, cause.is_some()), (1, true));
+        let (next, _, cause) = decide(&Carry::default(), &up, 5);
+        assert_eq!((next.returns, cause.is_some()), (0, false));
+    }
+}

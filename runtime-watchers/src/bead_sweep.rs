@@ -918,3 +918,610 @@ impl Handler for BeadSweep {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::rigs::{self, *};
+    use runtime::taskrig::TaskRig;
+
+    const NOW: f64 = 1_000_000.0;
+
+    fn sweep() -> BeadSweep {
+        BeadSweep {
+            interval_ms: 60_000,
+            ask_label: "ask".into(),
+            home_repo: "home".into(),
+            hold_min: 60,
+            rework_min: 30,
+            cert_min: 30,
+            wait_min: 30,
+            batch_min: 20,
+            stop_review_secs: 3600,
+        }
+    }
+
+    fn ago(minutes: f64) -> Option<f64> {
+        Some(NOW - minutes * 60.0)
+    }
+
+    fn row(id: &str, state: &str, age_min: f64) -> Row {
+        Row {
+            id: id.into(),
+            state: state.into(),
+            since: ago(age_min),
+            ..Default::default()
+        }
+    }
+
+    fn bead(id: &str, labels: &[&str]) -> Bead {
+        Bead {
+            id: id.into(),
+            labels: labels.iter().map(|l| l.to_string()).collect(),
+            status: "open".into(),
+            priority: 2,
+            title: format!("title of {id}"),
+            ..Default::default()
+        }
+    }
+
+    fn snap(rows: Vec<Row>, content: Vec<Bead>) -> Snapshot {
+        Snapshot {
+            rows,
+            content,
+            ..Default::default()
+        }
+    }
+
+    fn lines(snap: &Snapshot) -> Vec<String> {
+        suspects(&sweep(), snap, None, &[], NOW)
+            .into_iter()
+            .map(|s| s.line)
+            .collect()
+    }
+
+    fn only(snap: &Snapshot) -> String {
+        let all = lines(snap);
+        assert_eq!(all.len(), 1, "{all:?}");
+        all[0].clone()
+    }
+
+    #[test_id(t0tm5fp)]
+    #[test]
+    fn an_open_bead_with_no_row_is_rowless_unless_it_is_an_ask_epic_or_terminal() {
+        let mut epic = bead("sp-e", &[]);
+        epic.issue_type = Some("epic".into());
+        let mut s = snap(
+            vec![],
+            vec![bead("sp-a", &[]), bead("sp-b", &["ask"]), epic, bead("sp-t", &[])],
+        );
+        s.terminal = vec![("sp-t".into(), "DONE".into())];
+        assert_eq!(
+            lines(&s),
+            vec!["SUSPECT sp-a ROWLESS open bead with no lifecycle row"]
+        );
+    }
+
+    #[test_id(t1p9xo7)]
+    #[test]
+    fn a_poisoned_or_ask_held_row_is_named_with_its_reason() {
+        let mut p = row("sp-p", "READY", 1.0);
+        p.holds = vec!["poison".into()];
+        p.reason = "bad".into();
+        assert_eq!(only(&snap(vec![p], vec![])), "SUSPECT sp-p READY POISONED (bad)");
+        let mut a = row("sp-q", "READY", 1.0);
+        a.holds = vec!["ask".into()];
+        a.reason = "waiting".into();
+        assert_eq!(
+            only(&snap(vec![a], vec![])),
+            "SUSPECT sp-q READY ASK HOLD unanswered (waiting)"
+        );
+    }
+
+    #[test_id(tv2y6r0)]
+    #[test]
+    fn a_row_labelled_with_the_ask_label_is_never_a_suspect() {
+        let mut p = row("sp-p", "READY", 1.0);
+        p.holds = vec!["poison".into()];
+        assert!(lines(&snap(vec![p], vec![bead("sp-p", &["ask"])])).is_empty());
+    }
+
+    #[test_id(tavnb3a)]
+    #[test]
+    fn a_manual_hold_with_no_hold_event_in_history_is_a_suspect() {
+        let mut r = row("sp-h", "READY", 1.0);
+        r.holds = vec!["manual".into()];
+        assert!(only(&snap(vec![r], vec![])).contains("MANUAL HOLD with no Hold event"));
+    }
+
+    #[test_id(tkf6wb2)]
+    #[test]
+    fn a_manual_hold_is_stale_only_past_the_hold_limit() {
+        let mut r = row("sp-h", "READY", 1.0);
+        r.holds = vec!["manual".into()];
+        r.held_at = ago(125.0);
+        assert!(only(&snap(vec![r.clone()], vec![])).contains("STALE HOLD manual, held 2h05m"));
+        r.held_at = ago(60.0);
+        assert!(lines(&snap(vec![r], vec![])).is_empty());
+    }
+
+    #[test_id(tsxcyvz)]
+    #[test]
+    fn a_blocked_by_edge_whose_blockers_are_all_done_is_stale() {
+        let mut r = row("sp-b", "READY", 1.0);
+        r.blocked_by = vec!["sp-x".into(), "sp-y".into()];
+        let mut s = snap(vec![r], vec![]);
+        s.terminal = vec![("sp-x".into(), "LANDED".into()), ("sp-y".into(), "DROPPED".into())];
+        assert!(only(&s).ends_with("STALE EDGE blocked_by ['sp-x', 'sp-y'] all terminal"));
+    }
+
+    #[test_id(tdtqxmc)]
+    #[test]
+    fn a_row_with_a_live_blocker_is_explained() {
+        let mut r = row("sp-b", "SUBMITTED", 600.0);
+        r.blocked_by = vec!["sp-x".into()];
+        assert!(lines(&snap(vec![r], vec![])).is_empty());
+    }
+
+    #[test_id(t0l0szh)]
+    #[test]
+    fn a_submitted_row_waits_over_the_limit_for_a_round_unless_its_repo_has_a_pr() {
+        let r = row("sp-s", "SUBMITTED", 31.0);
+        let content = vec![bead("sp-s", &["repo:other"])];
+        let mut s = snap(vec![r.clone()], content.clone());
+        assert!(only(&s).ends_with("WAITING over 30m for a round"));
+        s.pr_repos = ["other".to_string()].into();
+        assert!(lines(&s).is_empty());
+        assert!(lines(&snap(vec![row("sp-s", "SUBMITTED", 30.0)], content)).is_empty());
+    }
+
+    #[test_id(tdyz5p5)]
+    #[test]
+    fn a_certified_bead_outside_the_home_repo_is_flagged_unless_a_batch_is_open_there() {
+        let content = vec![bead("sp-c", &["repo:other"]), bead("sp-d", &["repo:other"])];
+        let alone = snap(vec![row("sp-c", "CERTIFIED", 31.0)], content[..1].to_vec());
+        assert!(only(&alone).ends_with("CERTIFIED outside repo:home, no batch opened"));
+        let batched = snap(
+            vec![row("sp-c", "CERTIFIED", 31.0), row("sp-d", "IN_DELIVERY", 5.0)],
+            content,
+        );
+        assert!(lines(&batched).is_empty(), "{:?}", lines(&batched));
+    }
+
+    #[test_id(t3swe3r)]
+    #[test]
+    fn a_stalled_integration_names_its_members() {
+        let mut s = snap(vec![row("sp-i", "SUBMITTED", 31.0)], vec![]);
+        s.carried = vec![("sp-i".into(), vec!["sp-m".into(), "sp-n".into()])];
+        assert!(only(&s).ends_with("INTEGRATION STALLED over 30m in SUBMITTED; members sp-m sp-n"));
+    }
+
+    #[test_id(txy8nn6)]
+    #[test]
+    fn a_member_of_a_live_integration_is_not_waiting() {
+        let mut s = snap(
+            vec![row("sp-i", "SUBMITTED", 1.0), row("sp-m", "SUBMITTED", 90.0)],
+            vec![],
+        );
+        s.carried = vec![("sp-i".into(), vec!["sp-m".into()])];
+        assert!(lines(&s).is_empty());
+    }
+
+    #[test_id(thndc7o)]
+    #[test]
+    fn a_working_row_past_its_lease_names_its_holder_cut_to_28_chars() {
+        let mut r = row("sp-w", "WORKING", 5.0);
+        r.lease_until = NOW - 1.0;
+        r.holder = Some("h".repeat(40));
+        assert!(only(&snap(vec![r.clone()], vec![])).ends_with(&format!("LEASE EXPIRED holder {}", "h".repeat(28))));
+        r.lease_until = 0.0;
+        assert!(lines(&snap(vec![r], vec![])).is_empty());
+    }
+
+    #[test_id(td034ca)]
+    #[test]
+    fn a_ready_row_the_claim_view_cannot_judge_is_unjudged_until_the_repair_wrote_its_claim() {
+        let mut r = row("sp-r", "READY", 1.0);
+        r.claim = Some("cannot-tell".into());
+        r.claim_why = Some("no inputs".into());
+        let s = snap(vec![r], vec![]);
+        assert_eq!(
+            only(&s),
+            "SUSPECT sp-r READY CLAIM UNJUDGED (claim view cannot tell: no inputs)"
+        );
+        assert!(suspects(&sweep(), &s, None, &["sp-r".to_string()], NOW).is_empty());
+    }
+
+    #[test_id(t7g1qml)]
+    #[test]
+    fn rework_with_no_claim_verdict_is_unclaimed_after_the_limit() {
+        let s = snap(vec![row("sp-w", "REWORK", 31.0)], vec![]);
+        assert!(only(&s).contains("UNCLAIMED REWORK over 30m"));
+        assert!(only(&s).contains("claimability unknown"));
+        assert!(lines(&snap(vec![row("sp-w", "REWORK", 29.0)], vec![])).is_empty());
+    }
+
+    #[test_id(tzfhtit)]
+    #[test]
+    fn rework_stopped_on_the_claims_lane_is_explained() {
+        let mut s = snap(vec![row("sp-w", "REWORK", 99.0)], vec![bead("sp-w", &["repo:home"])]);
+        s.stops = vec![Stop {
+            repo: "home".into(),
+            lanes: vec!["claims".into()],
+            owner: "o".into(),
+            until: String::new(),
+            since: NOW,
+        }];
+        assert!(lines(&s).is_empty());
+    }
+
+    #[test_id(tqudlx9)]
+    #[test]
+    fn claimable_rework_with_no_fresh_room_judgement_says_the_slot_is_unknown() {
+        let mut r = row("sp-w", "REWORK", 31.0);
+        r.claim = Some("claimable".into());
+        let found = suspects(&sweep(), &snap(vec![r], vec![]), None, &[], NOW);
+        assert!(found[0].line.contains("slot unknown: the scheduler has not judged"));
+    }
+
+    #[test_id(t63ck73)]
+    #[test]
+    fn claimable_rework_with_an_open_slot_since_before_its_wait_is_unclaimed() {
+        let mut r = row("sp-w", "REWORK", 40.0);
+        r.claim = Some("claimable".into());
+        let room = Room {
+            since_ms: Some(((NOW - 35.0 * 60.0) * 1000.0) as u64),
+            at_ms: (NOW * 1000.0) as u64,
+            limit: None,
+        };
+        let found = suspects(&sweep(), &snap(vec![r.clone()], vec![]), Some(&room), &[], NOW);
+        assert!(found[0].line.ends_with("UNCLAIMED REWORK over 30m ()"), "{}", found[0].line);
+        let fresh_slot = Room {
+            since_ms: Some(((NOW - 5.0 * 60.0) * 1000.0) as u64),
+            ..room
+        };
+        assert!(suspects(&sweep(), &snap(vec![r], vec![]), Some(&fresh_slot), &[], NOW).is_empty());
+    }
+
+    #[test_id(too8lpw)]
+    #[test]
+    fn a_claimable_p0_waiting_on_a_full_pool_names_the_limit_and_its_holders() {
+        let mut r = row("sp-p", "READY", 45.0);
+        r.claim = Some("claimable".into());
+        let mut b = bead("sp-p", &[]);
+        b.priority = 0;
+        let mut w = row("sp-w", "WORKING", 5.0);
+        w.lease_until = 0.0;
+        let s = snap(vec![r, w], vec![b, bead("sp-w", &[])]);
+        let room = Room {
+            since_ms: None,
+            at_ms: (NOW * 1000.0) as u64,
+            limit: None,
+        };
+        let found = suspects(&sweep(), &s, Some(&room), &[], NOW);
+        assert_eq!(found.len(), 1);
+        assert!(found[0].line.contains("sp-p READY P0 WAITING over 45m for a builder slot: pool full (limit unknown"));
+        assert!(found[0].line.ends_with("working: sp-w P2"), "{}", found[0].line);
+        assert_eq!(found[0].key, "SUSPECT sp-p READY P0 WAITING for a builder slot: pool full");
+    }
+
+    #[test_id(tlpuukv)]
+    #[test]
+    fn a_ready_p2_is_not_a_pool_wait() {
+        let mut r = row("sp-p", "READY", 45.0);
+        r.claim = Some("claimable".into());
+        let room = Room {
+            since_ms: None,
+            at_ms: (NOW * 1000.0) as u64,
+            limit: None,
+        };
+        let s = snap(vec![r], vec![bead("sp-p", &[])]);
+        assert!(suspects(&sweep(), &s, Some(&room), &[], NOW).is_empty());
+    }
+
+    #[test_id(tjmvrbe)]
+    #[test]
+    fn a_stop_or_reservation_past_its_review_age_is_overdue_with_its_release_condition() {
+        let mut s = snap(vec![], vec![]);
+        s.stops = vec![Stop {
+            repo: "r".into(),
+            lanes: vec!["claims".into(), "rounds".into()],
+            owner: "me".into(),
+            until: String::new(),
+            since: NOW - 3600.0,
+        }];
+        s.reserved = vec![Reservation {
+            bead: "sp-z".into(),
+            owner: "you".into(),
+            reason: String::new(),
+            until: "ship".into(),
+            since: NOW - 3599.0,
+        }];
+        assert_eq!(
+            lines(&s),
+            vec!["SUSPECT - SCOPED stop r claims,rounds OVERDUE: owner me, release condition: the bead lands"]
+        );
+        s.reserved[0].since = NOW - 3600.0;
+        assert_eq!(lines(&s).len(), 2);
+        assert!(lines(&s)[1].contains("reservation sp-z OVERDUE: owner you, release condition: ship"));
+    }
+
+    #[test_id(t31xffz)]
+    #[test]
+    fn the_next_look_is_the_earliest_threshold_crossing_after_now() {
+        let r = row("sp-s", "SUBMITTED", 10.0);
+        let s = snap(vec![r], vec![]);
+        let since = NOW - 600.0;
+        let expect = ((since + 31.0 * 60.0) * 1000.0) as u64 + 1;
+        let batch = ((since + 20.0 * 60.0) * 1000.0) as u64 + 1;
+        assert_eq!(crossing(&sweep(), &s, (NOW * 1000.0) as u64), Some(batch.min(expect)));
+        assert_eq!(crossing(&sweep(), &s, expect), None);
+    }
+
+    #[test_id(tzw2oey)]
+    #[test]
+    fn a_working_lease_and_an_unreviewed_manual_hold_each_set_a_wake() {
+        let mut w = row("sp-w", "WORKING", 0.0);
+        w.since = None;
+        w.lease_until = NOW + 500.0;
+        let at = crossing(&sweep(), &snap(vec![w], vec![]), (NOW * 1000.0) as u64);
+        assert_eq!(at, Some(((NOW + 500.0) * 1000.0) as u64 + 1));
+        let mut h = row("sp-h", "READY", 0.0);
+        h.since = None;
+        h.holds = vec!["manual".into()];
+        h.held_at = Some(NOW);
+        let at = crossing(&sweep(), &snap(vec![h], vec![]), (NOW * 1000.0) as u64);
+        assert_eq!(at, Some(((NOW + 61.0 * 60.0) * 1000.0) as u64 + 1));
+    }
+
+    #[test_id(twcuvea)]
+    #[test]
+    fn repairable_adds_beads_whose_row_is_still_open_to_the_rowless() {
+        let s = snap(
+            vec![row("sp-o", "OPEN", 1.0), row("sp-k", "READY", 1.0)],
+            vec![bead("sp-n", &["repo:home"]), bead("sp-o", &[]), bead("sp-k", &[])],
+        );
+        let ids: Vec<String> = repairable("ask", &s).into_iter().map(|r| r.id).collect();
+        assert_eq!(ids, vec!["sp-n", "sp-o"]);
+        assert_eq!(rowless("ask", &s)[0].repo.as_deref(), Some("home"));
+    }
+
+    #[test_id(totsnkt)]
+    #[test]
+    fn claim_unset_names_only_ready_and_rework_rows() {
+        let mut a = row("sp-a", "READY", 1.0);
+        let mut b = row("sp-b", "WORKING", 1.0);
+        let mut c = row("sp-c", "REWORK", 1.0);
+        for r in [&mut a, &mut b, &mut c] {
+            r.claim_unset = true;
+        }
+        assert_eq!(claim_unset(&snap(vec![a, b, c], vec![])), vec!["sp-a", "sp-c"]);
+    }
+
+    #[test_id(t7ccmoc)]
+    #[test]
+    fn the_hold_in_history_is_the_newest_applied_manual_hold_not_followed_by_an_unhold() {
+        let ev = |event: &str, at: f64, applied: bool| {
+            serde_json::json!({"event": event, "at": at, "applied": applied,
+                "evidence": {event: {"kind": "Manual"}}})
+        };
+        let held = serde_json::json!([ev("Hold", 5.0, true), ev("Hold", 9.0, false)]);
+        assert_eq!(hold_in_history(&held).map(|h| h.0), Some(5.0));
+        let released = serde_json::json!([ev("Hold", 5.0, true), ev("Unhold", 6.0, true)]);
+        assert_eq!(hold_in_history(&released), None);
+        assert_eq!(hold_in_history(&serde_json::json!("nope")), None);
+    }
+
+    #[test_id(tny2egw)]
+    #[test]
+    fn a_repair_is_reported_once_per_bead_with_its_mirrored_edges() {
+        let mut b = bead("sp-n", &["repo:home"]);
+        b.priority = 1;
+        let s = snap(vec![row("sp-c", "READY", 1.0)], vec![b]);
+        let said = repair_reports(
+            &s,
+            &Repaired {
+                ids: vec!["sp-n".into(), "sp-gone".into()],
+                edges: [("sp-n".to_string(), vec!["sp-x".to_string()])].into(),
+                claimed: vec!["sp-c".into()],
+            },
+        );
+        assert_eq!(said.len(), 2);
+        assert_eq!(said[0], "REPAIRED sp-c READY bead had no claim inputs; wrote them");
+        assert_eq!(
+            said[1],
+            "REPAIRED sp-n open bead had no lifecycle row; created it (priority 1, repo home); mirrored blocks edges sp-x"
+        );
+    }
+
+    #[test_id(tedmkhk)]
+    #[test]
+    fn a_finding_is_filed_under_the_item_it_names_and_a_stop_under_all() {
+        assert_eq!(subject("SUSPECT sp-a READY POISONED (x)"), "sp-a");
+        assert_eq!(subject("SUSPECT - SCOPED reservation sp-z OVERDUE"), "sp-z");
+        assert_eq!(subject("SUSPECT - SCOPED stop r claims OVERDUE"), "all");
+        assert_eq!(subject(""), "all");
+    }
+
+    #[test_id(tzhh63g)]
+    #[test]
+    fn only_a_wait_for_a_builder_carries_its_own_priority() {
+        assert_eq!(own_priority("SUSPECT sp-a READY P0 WAITING over 5m"), Some("P0"));
+        assert_eq!(own_priority("SUSPECT sp-a READY POISONED (P0 sp-b)"), None);
+    }
+
+    fn found(key: &str, line: &str) -> Suspect {
+        Suspect {
+            key: key.into(),
+            line: line.into(),
+        }
+    }
+
+    #[test_id(tddbusg)]
+    #[test]
+    fn a_finding_keeps_its_first_text_while_its_keys_are_unchanged() {
+        let first = [found("SUSPECT sp-a k", "SUSPECT sp-a READY over 31m")];
+        let (published, change) = topics(&Carry::default(), &first, 1000);
+        assert!(change.is_some());
+        let carry = Carry {
+            published,
+            seen: first.iter().map(|s| s.key.clone()).collect(),
+        };
+        let later = [found("SUSPECT sp-a k", "SUSPECT sp-a READY over 99m")];
+        let (kept, change) = topics(&carry, &later, 2000);
+        assert!(change.is_none(), "an age moving republishes nothing");
+        assert!(kept["sp-a"].text.contains("31m"));
+    }
+
+    #[test_id(tg5n8wz)]
+    #[test]
+    fn a_finding_that_is_no_longer_found_is_cleared() {
+        let first = [found("SUSPECT sp-a k", "SUSPECT sp-a READY x")];
+        let (published, _) = topics(&Carry::default(), &first, 1000);
+        let carry = Carry {
+            published,
+            seen: first.iter().map(|s| s.key.clone()).collect(),
+        };
+        let (_, change) = topics(&carry, &[], 2000);
+        assert_eq!(change.expect("a clear").clear, vec!["sp-a".to_string()]);
+    }
+
+    #[test_id(tvcdn5n)]
+    #[test]
+    fn a_pass_leaves_out_the_rowless_finding_of_a_bead_the_repair_just_gave_a_row() {
+        let s = snap(vec![], vec![bead("sp-n", &[])]);
+        let repaired = Repaired {
+            ids: vec!["sp-n".into()],
+            ..Default::default()
+        };
+        let (next, change) = pass(&sweep(), &Carry::default(), &s, None, &repaired, NOW);
+        assert!(next.seen.is_empty());
+        assert!(change.is_none());
+        let (unrepaired, _) = pass(&sweep(), &Carry::default(), &s, None, &Repaired::default(), NOW);
+        assert_eq!(unrepaired.seen.len(), 1);
+    }
+
+    fn world(s: Snapshot) -> String {
+        serde_json::to_string(&s).unwrap()
+    }
+
+    #[test_id(t6z11bm)]
+    #[test]
+    fn a_tick_asks_to_observe_and_rearms() {
+        let mut rig = watching(sweep().registration(), OBSERVE, || world(Snapshot::default()));
+        tick(&mut rig, STREAM, TICK);
+        rig.advance(60_000).unwrap();
+        assert_eq!(rigs::asked(&rig, OBSERVE), 2);
+    }
+
+    #[test_id(tt4ppy3)]
+    #[test]
+    fn a_world_with_nothing_rowless_is_judged_without_a_repair() {
+        let mut p = row("sp-p", "READY", 1.0);
+        p.holds = vec!["poison".into()];
+        let mut rig = watching(sweep().registration(), OBSERVE, move || {
+            world(snap(vec![p.clone()], vec![]))
+        });
+        tick(&mut rig, STREAM, TICK);
+        assert_eq!(rigs::asked(&rig, REPAIR), 0);
+        assert!(publishes(&rig)[0].to_string().contains("POISONED"));
+        assert!(rig.journaled().iter().any(|e| e.kind.tag == STATE));
+    }
+
+    #[test_id(tjitubi)]
+    #[test]
+    fn a_rowless_bead_is_repaired_then_observed_again_and_reported() {
+        let before = snap(vec![], vec![bead("sp-n", &["repo:home"])]);
+        let after = snap(vec![row("sp-n", "READY", 1.0)], vec![bead("sp-n", &["repo:home"])]);
+        let (b, a) = (world(before), world(after));
+        let mut rig = TaskRig::new(1, sweep().registration())
+            .unwrap()
+            .double(OBSERVE, move |input| {
+                Ok(if input.contains("\"ids\"") { a.clone() } else { b.clone() })
+            })
+            .double(REPAIR, |input| {
+                let asked: Repair = serde_json::from_str(input).unwrap();
+                Ok(serde_json::to_string(&Repaired {
+                    ids: asked.ids,
+                    ..Default::default()
+                })
+                .unwrap())
+            })
+            .double(task_kernel::answers::WATCH_PUBLISH, |_| Ok(String::new()));
+        tick(&mut rig, STREAM, TICK);
+        let repairs: Vec<_> = rig.requested().iter().filter(|q| q.name == REPAIR).collect();
+        assert_eq!(repairs.len(), 1);
+        assert_eq!(repairs[0].input, r#"{"ids":["sp-n"],"claims":[]}"#);
+        assert_eq!(rigs::asked(&rig, OBSERVE), 2);
+        assert!(publishes(&rig)
+            .iter()
+            .any(|p| p.to_string().contains("REPAIRED sp-n open bead had no lifecycle row")));
+        assert!(
+            !publishes(&rig).iter().any(|p| p.to_string().contains("ROWLESS")),
+            "a repaired bead is not a finding"
+        );
+    }
+
+    #[test_id(tgnno9z)]
+    #[test]
+    fn one_repair_is_asked_for_at_most_a_batch_of_beads() {
+        let content: Vec<Bead> = (0..REPAIR_BATCH + 50)
+            .map(|n| bead(&format!("sp-{n:04}"), &[]))
+            .collect();
+        let w = world(snap(vec![], content));
+        let mut rig = TaskRig::new(1, sweep().registration())
+            .unwrap()
+            .double(OBSERVE, move |_| Ok(w.clone()))
+            .double(REPAIR, |_| Err("stop here".into()));
+        tick(&mut rig, STREAM, TICK);
+        let repair = rig.requested().iter().find(|q| q.name == REPAIR).unwrap();
+        let asked: Repair = serde_json::from_str(&repair.input).unwrap();
+        assert_eq!(asked.ids.len(), REPAIR_BATCH);
+    }
+
+    #[test_id(tmbnpfd)]
+    #[test]
+    fn unwritten_claim_inputs_are_sent_for_repair_after_the_ids() {
+        let mut r = row("sp-c", "READY", 1.0);
+        r.claim_unset = true;
+        let w = world(snap(vec![r], vec![]));
+        let mut rig = TaskRig::new(1, sweep().registration())
+            .unwrap()
+            .double(OBSERVE, move |_| Ok(w.clone()))
+            .double(REPAIR, |_| Err("stop here".into()));
+        tick(&mut rig, STREAM, TICK);
+        let repair = rig.requested().iter().find(|q| q.name == REPAIR).unwrap();
+        assert_eq!(repair.input, r#"{"ids":[],"claims":["sp-c"]}"#);
+    }
+
+    #[test_id(toeujqw)]
+    #[test]
+    fn a_failed_repair_asks_for_nothing_more_that_pass() {
+        let w = world(snap(vec![], vec![bead("sp-n", &[])]));
+        let mut rig = TaskRig::new(1, sweep().registration())
+            .unwrap()
+            .double(OBSERVE, move |_| Ok(w.clone()))
+            .double(REPAIR, |_| Err("store down".into()));
+        tick(&mut rig, STREAM, TICK);
+        assert_eq!(rigs::asked(&rig, OBSERVE), 1);
+        assert!(publishes(&rig).is_empty());
+    }
+
+    #[test_id(ton3z05)]
+    #[test]
+    fn a_malformed_observe_answer_decides_nothing() {
+        let mut rig = watching(sweep().registration(), OBSERVE, || "{".into());
+        tick(&mut rig, STREAM, TICK);
+        assert!(publishes(&rig).is_empty());
+        assert!(rig.journaled().iter().all(|e| e.kind.tag != STATE));
+    }
+
+    #[test_id(t4wcitd)]
+    #[test]
+    fn an_observe_that_times_out_decides_nothing() {
+        let mut rig = TaskRig::new(1, sweep().registration()).unwrap().timing_out();
+        tick(&mut rig, STREAM, TICK);
+        assert!(publishes(&rig).is_empty());
+        assert!(rig.journaled().iter().all(|e| e.kind.tag != STATE));
+    }
+}

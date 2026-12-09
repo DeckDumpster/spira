@@ -140,3 +140,105 @@ impl Handler for Overrides {
         cmds
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::rigs::*;
+    use runtime::taskrig::TaskRig;
+
+    fn rig(apply: Result<&'static str, &'static str>) -> TaskRig {
+        TaskRig::new(1, Overrides { interval_ms: 60_000 }.registration())
+            .unwrap()
+            .double(APPLY, move |_| apply.map(String::from).map_err(String::from))
+            .double(task_kernel::answers::WATCH_PUBLISH, |_| Ok(String::new()))
+    }
+
+    #[test_id(tx0fkyw)]
+    #[test]
+    fn a_tick_probes_the_apply_pass_and_asks_again_a_period_later() {
+        let mut rig = rig(Ok(""));
+        tick(&mut rig, STREAM, TICK);
+        assert_eq!(asked(&rig, APPLY), 1);
+        assert!(!rig.requested()[0].journaled);
+        rig.advance(60_000).unwrap();
+        assert_eq!(asked(&rig, APPLY), 2);
+    }
+
+    #[test_id(t23564e)]
+    #[test]
+    fn a_pass_that_succeeds_publishes_nothing() {
+        let mut rig = rig(Ok(""));
+        tick(&mut rig, STREAM, TICK);
+        assert!(publishes(&rig).is_empty());
+    }
+
+    #[test_id(tvcs4ie)]
+    #[test]
+    fn a_failed_pass_holds_a_condition_naming_why() {
+        let mut rig = rig(Err("override x dirty"));
+        tick(&mut rig, STREAM, TICK);
+        let pubs = publishes(&rig);
+        assert_eq!(pubs.len(), 1);
+        assert!(pubs[0].to_string().contains("apply pass failed: override x dirty"));
+    }
+
+    #[test_id(txx51vw)]
+    #[test]
+    fn a_pass_that_succeeds_after_failing_clears_the_condition() {
+        let n = std::sync::atomic::AtomicUsize::new(0);
+        let mut rig = TaskRig::new(1, Overrides { interval_ms: 60_000 }.registration())
+            .unwrap()
+            .double(APPLY, move |_| {
+                match n.fetch_add(1, std::sync::atomic::Ordering::SeqCst) {
+                    0 => Err("bad".into()),
+                    _ => Ok(String::new()),
+                }
+            })
+            .double(task_kernel::answers::WATCH_PUBLISH, |_| Ok(String::new()));
+        tick(&mut rig, STREAM, TICK);
+        rig.advance(60_000).unwrap();
+        let pubs = publishes(&rig);
+        let last = pubs.last().unwrap();
+        assert!(last["set"].as_object().unwrap().is_empty(), "{pubs:?}");
+        assert_eq!(last["clear"].as_array().unwrap().len(), 1);
+    }
+
+    #[test_id(tbmt4os)]
+    #[test]
+    fn a_timed_out_pass_holds_a_timed_out_condition() {
+        let mut rig = TaskRig::new(1, Overrides { interval_ms: 60_000 }.registration())
+            .unwrap()
+            .timing_out();
+        tick(&mut rig, STREAM, TICK);
+        assert!(publishes(&rig)[0].to_string().contains("timed out"));
+    }
+
+    #[test_id(tm5f1f6)]
+    #[test]
+    fn the_land_leg_topic_is_what_ends_a_land_leg() {
+        let landing = TopicChanged {
+            topic: spira_pub::units::topic(LANDING_RUN_UNIT),
+            payload: String::new(),
+        };
+        let other = TopicChanged {
+            topic: "unit/other/ran".into(),
+            payload: String::new(),
+        };
+        assert!(land_leg_ended(&[other.delivery(), landing.delivery()]));
+        assert!(!land_leg_ended(&[other.delivery(), "junk".into()]));
+        assert!(!land_leg_ended(&[]));
+    }
+
+    #[test_id(tc49mkn)]
+    #[test]
+    fn a_request_inside_its_deadline_with_no_outcome_is_in_flight() {
+        let mut rig = TaskRig::new(1, Overrides { interval_ms: 60_000 }.registration())
+            .unwrap()
+            .hanging(APPLY);
+        tick(&mut rig, STREAM, TICK);
+        assert_eq!(asked(&rig, APPLY), 1);
+        rig.advance(60_000).unwrap();
+        assert_eq!(asked(&rig, APPLY), 1, "second tick must not probe again");
+    }
+}

@@ -623,3 +623,232 @@ impl Handler for StewardChange {
         out
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::rigs::*;
+    use runtime::taskrig::TaskRig;
+
+    fn item(id: &str) -> Item {
+        Item {
+            id: id.into(),
+            tip: "abcdef0123456789".into(),
+            base: "b".into(),
+            repo: "r".into(),
+            title: "do P1 thing".into(),
+            priority: 1,
+            due_ms: 1_000,
+            ..Item::default()
+        }
+    }
+
+    fn snap(items: Vec<Item>) -> Snapshot {
+        Snapshot {
+            through: Some(7),
+            items,
+            ..Snapshot::default()
+        }
+    }
+
+    #[test_id(ty6twkf)]
+    #[test]
+    fn a_submitted_tip_with_no_pass_or_verdict_is_owed_a_dispatch() {
+        let (next, actions, _) = decide(&Carry::default(), &snap(vec![item("a")]), 0);
+        assert_eq!(actions, vec![Action::Dispatch(item("a"))]);
+        assert_eq!(next.through, Some(7));
+    }
+
+    #[test_id(tpeyy10)]
+    #[test]
+    fn a_tip_with_a_pass_filed_or_a_verdict_or_an_express_item_is_owed_nothing() {
+        let mut filed = item("a");
+        filed.pass = Some("p".into());
+        let mut judged = item("b");
+        judged.judged = true;
+        let mut express = item("c");
+        express.express = true;
+        let (_, actions, _) = decide(&Carry::default(), &snap(vec![filed, judged, express]), 0);
+        assert!(actions.is_empty());
+    }
+
+    #[test_id(tvdid7r)]
+    #[test]
+    fn a_landed_item_is_recorded_and_owed_until_it_is() {
+        let mut landed = item("a");
+        landed.landed = true;
+        landed.express = true;
+        let (next, actions, _) = decide(&Carry::default(), &snap(vec![landed.clone()]), 0);
+        assert_eq!(actions, vec![Action::Landed(landed.clone())]);
+        assert_eq!(next.owing, vec!["a".to_string()]);
+        landed.recorded = true;
+        let (next, actions, _) = decide(&Carry::default(), &snap(vec![landed]), 0);
+        assert!(actions.is_empty() && next.owing.is_empty());
+    }
+
+    #[test_id(tco5ya1)]
+    #[test]
+    fn a_landed_item_read_after_it_lands_is_owed_a_pass() {
+        let mut landed = item("a");
+        landed.landed = true;
+        landed.express = true;
+        landed.read_after = true;
+        landed.recorded = true;
+        let (next, actions, _) = decide(&Carry::default(), &snap(vec![landed.clone()]), 0);
+        assert_eq!(actions, vec![Action::Dispatch(landed)]);
+        assert_eq!(next.owing, vec!["a".to_string()]);
+    }
+
+    #[test_id(t1qik2q)]
+    #[test]
+    fn a_tip_past_its_deadline_with_no_verdict_is_held_overdue_with_the_priority_word_masked() {
+        let (next, _, effect) = decide(&Carry::default(), &snap(vec![item("a")]), 1_000);
+        assert!(effect.is_some());
+        let line = &next.watch.held[0].line;
+        assert!(
+            line.contains("OVERDUE") && line.contains("do P- thing"),
+            "{line}"
+        );
+        assert!(line.contains("none filed"));
+    }
+
+    #[test_id(t7krgcd)]
+    #[test]
+    fn a_tip_inside_its_deadline_is_not_held() {
+        let (next, _, effect) = decide(&Carry::default(), &snap(vec![item("a")]), 999);
+        assert!(next.watch.held.is_empty() && effect.is_none());
+    }
+
+    #[test_id(t1qqrk9)]
+    #[test]
+    fn a_judged_tip_past_its_deadline_is_not_held() {
+        let mut judged = item("a");
+        judged.judged = true;
+        let (next, _, _) = decide(&Carry::default(), &snap(vec![judged]), 5_000);
+        assert!(next.watch.held.is_empty());
+    }
+
+    #[test_id(t229iq6)]
+    #[test]
+    fn an_unreadable_in_flight_tip_is_held_once_its_deadline_passes_and_stays_owing_before() {
+        let mut s = snap(vec![]);
+        s.unreadable = vec!["u".into()];
+        s.blind = vec![Blind {
+            id: "u".into(),
+            tip: "t".into(),
+            due_ms: 500,
+        }];
+        let (early, _, effect) = decide(&Carry::default(), &s, 100);
+        assert!(effect.is_none());
+        assert_eq!(early.owing, vec!["u".to_string()]);
+        let (late, _, effect) = decide(&Carry::default(), &s, 500);
+        assert!(effect.is_some());
+        assert!(late.watch.held[0].line.contains("cannot be read"));
+        assert!(late.owing.contains(&"u".to_string()));
+        let (kept, _, _) = decide(&late, &s, 100);
+        assert_eq!(kept.watch.held.len(), 1);
+        assert!(kept.owing.is_empty());
+    }
+
+    #[test_id(tuvtqnr)]
+    #[test]
+    fn the_tip_not_selected_are_carried_as_the_snapshot_says() {
+        let mut s = snap(vec![]);
+        s.unselected = vec!["a t".into()];
+        assert_eq!(decide(&Carry::default(), &s, 0).0.unselected, s.unselected);
+    }
+
+    fn rig(world: Snapshot, act: Result<&'static str, &'static str>) -> TaskRig {
+        watching(StewardChange.registration(), OBSERVE, move || {
+            serde_json::to_string(&world).unwrap()
+        })
+        .double(ACT, move |_| act.map(String::from).map_err(String::from))
+    }
+
+    fn acts(rig: &TaskRig) -> Vec<(String, Action)> {
+        rig.requested()
+            .iter()
+            .filter(|q| q.name == ACT)
+            .map(|q| (q.key.clone(), serde_json::from_str(&q.input).unwrap()))
+            .collect()
+    }
+
+    fn states(rig: &TaskRig) -> usize {
+        rig.journaled()
+            .iter()
+            .filter(|e| e.kind.tag == STATE)
+            .count()
+    }
+
+    #[test_id(tkw3pkf)]
+    #[test]
+    fn a_pass_asks_for_the_dispatch_under_a_key_naming_item_and_tip() {
+        let mut rig = rig(snap(vec![item("a")]), Ok("done"));
+        tick(&mut rig, STREAM, TICK);
+        let acts = acts(&rig);
+        assert_eq!(acts.len(), 1);
+        assert_eq!(acts[0].0, format!("{NAME}:pass:a:abcdef0123456789"));
+        assert_eq!(states(&rig), 1);
+    }
+
+    #[test_id(tjmn8vb)]
+    #[test]
+    fn a_later_pass_that_moves_nothing_owed_is_noted_and_not_journaled() {
+        let mut rig2 = rig(snap(vec![]), Ok("done"));
+        tick(&mut rig2, STREAM, TICK);
+        rig2.advance(CADENCE_MS).unwrap();
+        assert_eq!(states(&rig2), 1, "a later head alone is not journaled");
+    }
+
+    #[test_id(tefw3mw)]
+    #[test]
+    fn the_next_observe_is_asked_with_the_head_read_through() {
+        let mut rig = rig(snap(vec![]), Ok("done"));
+        tick(&mut rig, STREAM, TICK);
+        rig.advance(CADENCE_MS).unwrap();
+        let asked: Vec<Asked> = rig
+            .requested()
+            .iter()
+            .filter(|q| q.name == OBSERVE)
+            .map(|q| serde_json::from_str(&q.input).unwrap())
+            .collect();
+        assert_eq!((asked[0].through, asked[1].through), (None, Some(7)));
+    }
+
+    #[test_id(tufvmud)]
+    #[test]
+    fn a_failed_observe_changes_nothing() {
+        let mut rig = TaskRig::new(1, StewardChange.registration())
+            .unwrap()
+            .double(OBSERVE, |_| Err("down".into()));
+        tick(&mut rig, STREAM, TICK);
+        assert!(acts(&rig).is_empty() && states(&rig) == 0);
+    }
+
+    #[test_id(teeby5j)]
+    #[test]
+    fn a_timed_out_observe_changes_nothing() {
+        let mut rig = TaskRig::new(1, StewardChange.registration())
+            .unwrap()
+            .timing_out();
+        tick(&mut rig, STREAM, TICK);
+        assert!(acts(&rig).is_empty() && states(&rig) == 0);
+    }
+
+    #[test_id(ttg24gf)]
+    #[test]
+    fn an_unparsable_observe_answer_changes_nothing() {
+        let mut rig = watching(StewardChange.registration(), OBSERVE, || "nope".into());
+        tick(&mut rig, STREAM, TICK);
+        assert!(acts(&rig).is_empty() && states(&rig) == 0);
+    }
+
+    #[test_id(tuwh7n2)]
+    #[test]
+    fn an_overdue_tip_publishes_its_condition() {
+        let mut rig = rig(snap(vec![item("a")]), Ok("done"));
+        rig.advance(2_000).unwrap();
+        tick(&mut rig, STREAM, TICK);
+        assert_eq!(set_subjects(&rig), vec!["a"]);
+    }
+}

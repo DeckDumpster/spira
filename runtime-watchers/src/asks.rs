@@ -136,3 +136,125 @@ impl Handler for Asks {
         cmds
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::rigs::{self, *};
+    use std::sync::{Arc, Mutex};
+
+    fn row() -> Registration {
+        Asks { interval_ms: 60_000 }.registration()
+    }
+
+    fn snap(open: &[&str], moot: &[(&str, &str)]) -> String {
+        serde_json::to_string(&Snapshot {
+            open: open.iter().map(|s| s.to_string()).collect(),
+            moot: moot
+                .iter()
+                .map(|(a, f)| (a.to_string(), f.to_string()))
+                .collect(),
+        })
+        .unwrap()
+    }
+
+    #[test_id(tl76ltm)]
+    #[test]
+    fn an_open_ask_with_a_settling_fact_is_held_with_the_resolve_command() {
+        let world = snap(&["ask-1"], &[("ask-1", "sp-x is closed")]);
+        let mut rig = watching(row(), OBSERVE, move || world.clone());
+        tick(&mut rig, STREAM, TICK);
+        let text = publishes(&rig)[0].to_string();
+        assert!(text.contains("MOOT ASK ask-1: resolve ask-1"), "{text}");
+        assert!(text.contains("sp-x is closed"), "{text}");
+    }
+
+    #[test_id(tc30hen)]
+    #[test]
+    fn a_fact_about_an_ask_that_is_not_open_is_ignored() {
+        let world = snap(&["ask-2"], &[("ask-1", "sp-x is closed")]);
+        let mut rig = watching(row(), OBSERVE, move || world.clone());
+        tick(&mut rig, STREAM, TICK);
+        assert!(publishes(&rig).is_empty());
+    }
+
+    #[test_id(tn37ld7)]
+    #[test]
+    fn a_line_is_cut_in_the_fact_never_in_the_command() {
+        let line = moot_line("ask-1", &"x".repeat(500));
+        assert_eq!(line.chars().count(), LINE_CHARS);
+        assert!(line.starts_with("MOOT ASK ask-1: resolve ask-1 \"<what decided it>\" — "));
+    }
+
+    #[test_id(tcamwel)]
+    #[test]
+    fn a_condition_stays_held_while_its_ask_is_open_though_the_fact_is_unreadable() {
+        let seen = Arc::new(Mutex::new(0));
+        let s = seen.clone();
+        let mut rig = watching(row(), OBSERVE, move || {
+            let mut n = s.lock().unwrap();
+            *n += 1;
+            if *n == 1 {
+                snap(&["ask-1"], &[("ask-1", "f")])
+            } else {
+                snap(&["ask-1"], &[])
+            }
+        });
+        tick(&mut rig, STREAM, TICK);
+        rig.advance(60_000).unwrap();
+        assert_eq!(publishes(&rig).len(), 1, "{:?}", publishes(&rig));
+    }
+
+    #[test_id(tuw4vc0)]
+    #[test]
+    fn the_condition_ends_when_its_ask_is_no_longer_open() {
+        let seen = Arc::new(Mutex::new(0));
+        let s = seen.clone();
+        let mut rig = watching(row(), OBSERVE, move || {
+            let mut n = s.lock().unwrap();
+            *n += 1;
+            if *n == 1 {
+                snap(&["ask-1"], &[("ask-1", "f")])
+            } else {
+                snap(&[], &[])
+            }
+        });
+        tick(&mut rig, STREAM, TICK);
+        rig.advance(60_000).unwrap();
+        let all = publishes(&rig);
+        assert_eq!(all.len(), 2, "{all:?}");
+        assert_eq!(all[1]["clear"].as_array().map(Vec::len), Some(1));
+    }
+
+    #[test_id(tdgwk98)]
+    #[test]
+    fn each_tick_observes_and_rearms_one_interval_later() {
+        let mut rig = watching(row(), OBSERVE, || snap(&[], &[]));
+        tick(&mut rig, STREAM, TICK);
+        rig.advance(59_999).unwrap();
+        assert_eq!(rigs::asked(&rig, OBSERVE), 1);
+        rig.advance(1).unwrap();
+        assert_eq!(rigs::asked(&rig, OBSERVE), 2);
+    }
+
+    #[test_id(tfreoci)]
+    #[test]
+    fn a_malformed_observe_answer_changes_nothing() {
+        let mut rig = watching(row(), OBSERVE, || "not json".into());
+        tick(&mut rig, STREAM, TICK);
+        assert!(publishes(&rig).is_empty());
+        assert!(rig.journaled().iter().all(|e| e.kind.tag != STATE));
+    }
+
+    #[test_id(t2vxnwz)]
+    #[test]
+    fn a_failed_observe_changes_nothing() {
+        let mut rig = TaskRig::new(1, row())
+            .unwrap()
+            .double(OBSERVE, |_| Err("boom".into()));
+        tick(&mut rig, STREAM, TICK);
+        assert!(publishes(&rig).is_empty());
+    }
+
+    use runtime::taskrig::TaskRig;
+}
