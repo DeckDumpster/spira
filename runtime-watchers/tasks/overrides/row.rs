@@ -1,0 +1,46 @@
+use std::marker::PhantomData;
+
+use task_kernel::{Reads, Task};
+
+use crate::*;
+use std::path::PathBuf;
+
+use super::*;
+
+pub struct TaskRow<S, E>(PhantomData<(S, E)>);
+
+impl<S: Config + SettingsBinding, E: Host + HostBinding> TaskRow<S, E> {
+    pub const TASK: Task<S, E> = Task {
+        name: NAME,
+        reads: Reads::None,
+        plane: runtime::Plane::Work,
+        signal: &[],
+        boot: Overrides::boot,
+        cadence_ms: |s| s.watchers().tasks.overrides.interval_ms,
+        files: overrides_files::<S>,
+        units: |_| vec![task_kernel::shape::LANDING_RUN_UNIT.to_string()],
+        forge: &[],
+        topics: &[],
+        period: None,
+        wake: |_, w| runtime::Wake {
+            units_past_gap: true,
+            ..w
+        },
+        effects: &[APPLY, WATCH_PUBLISH],
+        runners: &[(APPLY, |e, _, _| e.overrides_apply())],
+        keys: &[&["SPIRA_RUNTIME_OVERRIDES_SECS", "SPIRA_OVERRIDES"]],
+        build: |s| s.watchers().tasks.overrides.clone().registration(),
+    };
+}
+
+pub const CLASSES: &[(&str, runtime::pools::EffectClass)] = {
+    use runtime::pools::EffectClass::*;
+    &[("overrides.apply", Host)]
+};
+
+/// The files an override pass depends on: the declared specs and each config layer.
+fn overrides_files<S: Config + SettingsBinding>(s: &S) -> Vec<PathBuf> {
+    std::iter::once(s.overrides_dir().to_path_buf())
+        .chain(s.config_layers())
+        .collect()
+}

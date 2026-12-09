@@ -83,4 +83,39 @@ fn main() {
     let mut fixture = task_declaration::modules_source(&fixtures, &fixed).unwrap_or_else(|e| panic!("{e}"));
     fixture.push_str(&task_declaration::rows_source("self", &fixed).unwrap_or_else(|e| panic!("{e}")));
     std::fs::write(out_dir.join("fixture_deciders.rs"), fixture).expect("the generated fixture rows");
+    task_hosts(&root, &declared);
+}
+
+/// The host bindings a declared task keeps beside its row (`host.rs` over `Effects`,
+/// `settings.rs` over `Settings`), compiled as modules of `hosts` so no file of this crate names a
+/// task.
+fn task_hosts(root: &std::path::Path, declared: &[task_declaration::Declaration]) {
+    let mut out = String::new();
+    for d in declared {
+        let Some(dir) = d.path.parent() else { continue };
+        for file in ["host", "settings"] {
+            let path = root.join(dir).join(format!("{file}.rs"));
+            if path.is_file() {
+                let krate = dir
+                    .components()
+                    .next()
+                    .unwrap()
+                    .as_os_str()
+                    .to_string_lossy();
+                let name = task_declaration::module_ident(&format!(
+                    "{krate}_{}_{file}",
+                    d.directory().unwrap()
+                ));
+                let path = std::fs::canonicalize(&path).expect("a task file");
+                writeln!(
+                    out,
+                    "#[path = {:?}]\nmod {name};",
+                    path.display().to_string()
+                )
+                .unwrap();
+            }
+        }
+    }
+    let dest = PathBuf::from(std::env::var("OUT_DIR").unwrap()).join("task_hosts.rs");
+    std::fs::write(dest, out).expect("the generated host bindings");
 }
