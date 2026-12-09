@@ -91,21 +91,10 @@ pub fn is_deferred(row: &ReadyRow, now: i64) -> bool {
 
 /// `bulk-ready-by-rune`'s counts, over rows whose taking runes the claim view named: a bead that
 /// carries no `rune:` preference counts for the first rune that takes it only.
-pub fn bucket_taken(
-    rows: &[ReadyRow],
-    taken: &HashMap<String, Vec<String>>,
-    parts: &[RunePart],
-) -> Vec<(String, u64)> {
-    bucket_ranked(rows, taken, parts, &|_| (false, false, 0))
-        .into_iter()
-        .map(|(name, n, _)| (name, n))
-        .collect()
-}
-
 /// A bead's claim rank as `(express, rework, priority)`.
 pub type Rank = (bool, bool, i64);
 
-/// [`bucket_taken`] with the best `rank_of` among each rune's counted beads: express, then REWORK,
+/// The counts, in `parts` order, with the best `rank_of` among each rune's counted beads: express, then REWORK,
 /// then the lower priority number.
 pub fn bucket_ranked(
     rows: &[ReadyRow],
@@ -174,7 +163,10 @@ mod tests {
                 )
             })
             .collect();
-        bucket_taken(rows, &taken, parts)
+        bucket_ranked(rows, &taken, parts, &|_| (false, false, 0))
+            .into_iter()
+            .map(|(n, c, _)| (n, c))
+            .collect()
     }
 
     fn lc_row(id: &str, state: BeadState) -> (String, LifecycleRow) {

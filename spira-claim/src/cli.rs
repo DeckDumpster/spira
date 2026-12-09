@@ -1663,7 +1663,7 @@ fn ready_by_rune(a: &Args, env: &Env) -> Result<ReadyByRune, String> {
     ready_by_rune_over(a, env, &|| store(a))
 }
 
-/// The former ready-bucket script's bucketing ([`ready::bucket_taken`]) over the claim view.
+/// The former ready-bucket script's bucketing ([`ready::bucket_ranked`]) over the claim view.
 fn ready_by_rune_over(
     a: &Args,
     env: &Env,

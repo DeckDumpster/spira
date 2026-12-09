@@ -1619,7 +1619,10 @@ mod claim_view_read {
             },
         ];
         assert_eq!(
-            ready::bucket_taken(&view.rows, &view.runes, &parts),
+            ready::bucket_ranked(&view.rows, &view.runes, &parts, &|_| (false, false, 0))
+                .into_iter()
+                .map(|(n, c, _)| (n, c))
+                .collect::<Vec<_>>(),
             [("builder".to_string(), 1), ("ops".to_string(), 0)]
         );
     }
