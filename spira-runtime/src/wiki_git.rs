@@ -150,7 +150,8 @@ fn stamp(p: &Path) -> Option<String> {
     Some(format!("{ns}:{}", m.len()))
 }
 
-fn layers() -> Option<Vec<String>> {
+/// The config layers: what wakes the row and what keys its pass.
+pub(crate) fn layers() -> Option<Vec<String>> {
     let spec = spira_config::process::spec().ok()?;
     Some(
         spec.split(':')
@@ -566,6 +567,17 @@ pub(crate) mod overrides_tests {
         fx.pass(&held);
         fx.pass(&held);
         assert_eq!(fx.starts(), 2);
+        fx.pass(&held);
+        assert_eq!(fx.starts(), 2);
+    }
+
+    #[test_id(ttjuehz)]
+    #[test]
+    fn a_pass_whose_key_cannot_be_read_is_run_every_time() {
+        let fx = Holdable::new("");
+        std::fs::remove_dir(fx.tree.join("release")).unwrap();
+        let held = Default::default();
+        fx.pass(&held);
         fx.pass(&held);
         assert_eq!(fx.starts(), 2);
     }

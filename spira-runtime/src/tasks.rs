@@ -459,12 +459,11 @@ fn writer_grants_files(s: &Settings) -> Vec<std::path::PathBuf> {
 
 /// The files an override pass depends on: the declared specs and each config layer.
 fn overrides_files(s: &Settings) -> Vec<std::path::PathBuf> {
-    let layers = spira_config::process::spec().unwrap_or_default();
     std::iter::once(s.world.overrides_dir.clone())
         .chain(
-            layers
-                .split(':')
-                .filter(|l| !l.is_empty())
+            crate::wiki_git::layers()
+                .unwrap_or_default()
+                .into_iter()
                 .map(std::path::PathBuf::from),
         )
         .collect()
