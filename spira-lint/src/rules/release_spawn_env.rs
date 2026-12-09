@@ -2,7 +2,6 @@
 //! child its own release first on PATH (`spira_config::release_env`), or the script dies
 //! reaching `conf.sh` from a bare shell. Contract: DESIGN.md.
 
-use std::collections::BTreeSet;
 use std::sync::OnceLock;
 
 use regex::bytes::Regex;
@@ -29,6 +28,14 @@ impl Rule for ReleaseSpawnEnv {
         Some(ALLOW_FILE)
     }
 
+    fn allows_sites(&self) -> bool {
+        true
+    }
+
+    fn legacy_form(&self) -> Option<crate::allowance::Legacy> {
+        Some(crate::allowance::Legacy::Paths)
+    }
+
     fn applies_to(&self, e: &Entry) -> bool {
         e.path.ends_with(".rs")
             && !e.path.starts_with("testkit/")
@@ -44,19 +51,8 @@ impl Rule for ReleaseSpawnEnv {
             .filter_map(|e| tree.content(e).map(|c| (*e, shape(c))))
             .collect();
         let whole = whole_test_files(tree, &shapes);
-        let allow: Vec<(usize, String)> = tree
-            .read_text(ALLOW_FILE)
-            .lines()
-            .enumerate()
-            .filter(|(_, l)| {
-                let t = l.trim_start();
-                !(t.is_empty() || t.starts_with('#'))
-            })
-            .map(|(i, l)| (i + 1, l.trim().to_string()))
-            .collect();
         let spawn = re(&SPAWN, r#"Command::new\([^)\n]*?(?:"(?:bash|sh)"|\.sh")"#);
         let mut out = Vec::new();
-        let mut offenders = BTreeSet::new();
         for (e, s) in &shapes {
             if whole.contains(&e.path)
                 || e.path.contains("/tests/")
@@ -77,25 +73,11 @@ impl Rule for ReleaseSpawnEnv {
                 if s.covers(m.start()) {
                     continue;
                 }
-                offenders.insert(e.path.clone());
-                if allow.iter().any(|(_, p)| p == &e.path) {
-                    continue;
-                }
                 out.push(Finding {
                     rule: NAME,
                     path: e.path.clone(),
                     line: Some(cl.line_of(m.start())),
                     message: "spawns bash or a *.sh script without spira_config::release_env::child_path_env — add `.envs(child_path_env_for_process())`".into(),
-                });
-            }
-        }
-        for (line, p) in &allow {
-            if !offenders.contains(p) {
-                out.push(Finding {
-                    rule: NAME,
-                    path: ALLOW_FILE.to_string(),
-                    line: Some(*line),
-                    message: format!("lists {p}, which no longer needs an exception — remove the line (the list only shrinks)"),
                 });
             }
         }
@@ -118,8 +100,7 @@ mod tests {
 
     fn run(t: &TempDir, files: &[&str]) -> Vec<String> {
         let tree = Tree::from_paths(t.path(), files.iter().copied(), std::iter::empty::<&str>());
-        ReleaseSpawnEnv
-            .check(&tree)
+        crate::check_allowed(&tree, &ReleaseSpawnEnv)
             .unwrap()
             .iter()
             .map(|f| f.to_string())
@@ -158,15 +139,40 @@ mod tests {
         assert!(got[1].starts_with("release-spawn-env: b/src/main.rs:1:"));
     }
 
-    #[test_id(tte2tqx)]
+    #[test_id(tkxfzdx)]
     #[test]
-    fn a_listed_exception_passes_and_a_stale_one_is_refused() {
-        let t = TempDir::new("rse-allow");
-        t.write("a/src/main.rs", "fn f() { Command::new(\"bash\"); }\n");
+    fn an_allowed_file_moved_to_a_new_path_needs_no_edit_to_the_allow_file() {
+        let t = TempDir::new("releas-move");
+        let src = "fn f() { Command::new(\"bash\"); }\n";
+        t.write(ALLOW_FILE, "1\n");
+        t.write("a/src/main.rs", src);
+        assert_eq!(run(&t, &["a/src/main.rs"]), Vec::<String>::new());
+        t.remove("a/src/main.rs");
+        t.write("b/src/main.rs", src);
+        assert_eq!(run(&t, &["b/src/main.rs"]), Vec::<String>::new());
+    }
+
+    #[test_id(tgxk9b4)]
+    #[test]
+    fn a_site_beyond_the_count_is_found_and_a_count_the_sites_no_longer_fill_is_lowered() {
+        let t = TempDir::new("releas-count");
+        let src = "fn f() { Command::new(\"bash\"); }\n";
+        t.write(ALLOW_FILE, "1\n");
+        t.write("b/src/main.rs", src);
+        t.write("c/src/main.rs", src);
+        let got = run(&t, &["b/src/main.rs", "c/src/main.rs"]);
+        assert_eq!(got.len(), 2, "{got:?}");
+        assert!(
+            got.iter().all(|f| f.ends_with("(1 allowed, 2 found)")),
+            "{got:?}"
+        );
+        t.remove("c/src/main.rs");
         t.write("b/src/main.rs", "fn f() {}\n");
-        t.write(ALLOW_FILE, "a/src/main.rs\nb/src/main.rs\n");
-        let got = run(&t, &["a/src/main.rs", "b/src/main.rs"]);
-        assert_eq!(got.len(), 1);
-        assert!(got[0].contains("lists b/src/main.rs"));
+        let got = run(&t, &["b/src/main.rs"]);
+        assert_eq!(got.len(), 1, "{got:?}");
+        assert!(
+            got[0].contains("which now has 0 — remove the line"),
+            "{got:?}"
+        );
     }
 }
