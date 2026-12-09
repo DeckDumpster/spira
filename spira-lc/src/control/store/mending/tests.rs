@@ -454,6 +454,25 @@ fn a_note_that_cannot_be_delivered_leaves_the_mend_taken_and_the_message_on_the_
     assert!(kept.body.contains("gate/src/lib.rs"), "{}", kept.body);
 }
 
+#[test_id(t77bprn)]
+#[test]
+fn a_mend_is_answered_with_the_pass_and_suite_that_moved_the_tip() {
+    let r = Rig::new();
+    r.suites();
+    r.fail("test-a.sh");
+    r.pickup("test-a.sh", "600");
+    assert_eq!(
+        r.mend("test-a.sh", &format!("sp-a:{T1}:{T2}")),
+        (0, "MENDED".into())
+    );
+    let reply = r.ok(&["mending", "moves", "--batch", "b-1", "--beads", "sp-a,sp-x"]);
+    let v: serde_json::Value = serde_json::from_str(&reply).unwrap();
+    assert_eq!(v["sp-a"]["cut"], T1, "{reply}");
+    assert_eq!(v["sp-a"]["tip"], T2, "{reply}");
+    assert_eq!(v["sp-a"]["suite"], "test-a.sh", "{reply}");
+    assert!(v["sp-a"]["pass"].is_u64() && v["sp-x"].is_null(), "{reply}");
+}
+
 #[test_id(ty3ae5s)]
 #[test]
 fn a_mend_recorded_in_one_batch_is_not_the_tip_of_another() {

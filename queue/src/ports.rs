@@ -820,6 +820,12 @@ pub trait Lc {
     fn live_mends(&self, batch: &str) -> Result<Vec<(u32, String)>, String>;
     /// `mending tips`: each bead's latest mended tip, absent when it was never mended.
     fn mend_tips(&self, batch: &str, beads: &[String]) -> Result<BTreeMap<String, String>, String>;
+    /// `mending moves`: each bead's latest mend in `batch`, absent when it was never mended.
+    fn mend_moves(
+        &self,
+        batch: &str,
+        beads: &[String],
+    ) -> Result<BTreeMap<String, MendMove>, String>;
     /// `requeue-orphans --apply`: return every bead IN_DELIVERY that no open batch names, and
     /// abandon a batch that never began. `running(repo, batch)` says whether a leg unit or
     /// round-vm process of that round is live; such a round has begun and is left open.
@@ -984,4 +990,14 @@ pub enum Divergence {
     Ancestor,
     Diverged(String),
     CannotCheck(String),
+}
+
+/// A member's tip as the lifecycle's mending records give it: the tip before its first mend in the
+/// batch, the tip now, and the pass and suite of the mend that moved it last.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Deserialize)]
+pub struct MendMove {
+    pub cut: String,
+    pub tip: String,
+    pub pass: u32,
+    pub suite: String,
 }

@@ -2,7 +2,7 @@
 //! function of what the world answers and a test hands in a recorder.
 
 use crate::outcome::{self, Answer, Kind};
-use crate::pack::{Member, MergePack, Pack, Spec};
+use crate::pack::{Member, MemberSpec, MergePack, Moved, Pack, Spec};
 use crate::probe::{self, ProbeAnswer, ProbeRequest};
 use crate::signature;
 use lifecycle::mending::ProbeRecord;
@@ -46,7 +46,8 @@ pub fn load_spec(w: &dyn World, path: &str) -> Result<Spec, String> {
     serde_json::from_str(&text).map_err(|e| format!("{path} is not a failure spec: {e}"))
 }
 
-fn member(w: &dyn World, spec: &Spec, bead: &str, tip: &str) -> Result<Member, String> {
+fn member(w: &dyn World, spec: &Spec, m: &MemberSpec) -> Result<Member, String> {
+    let (bead, tip) = (&m.bead, &m.tip);
     let range = format!("{}...{tip}", spec.base);
     let files = w.git(&spec.repo, &["diff", "--name-only", &range])?;
     let diff = w.git(&spec.repo, &["diff", &range])?;
@@ -55,13 +56,14 @@ fn member(w: &dyn World, spec: &Spec, bead: &str, tip: &str) -> Result<Member, S
         tip: tip.into(),
         files: files.lines().map(str::to_string).collect(),
         diff,
+        moved: Moved::of(m),
     })
 }
 
 pub(crate) fn members(w: &dyn World, spec: &Spec) -> Result<Vec<Member>, String> {
     spec.members
         .iter()
-        .map(|m| member(w, spec, &m.bead, &m.tip))
+        .map(|m| member(w, spec, m))
         .collect()
 }
 
@@ -143,7 +145,7 @@ pub fn diff(w: &dyn World, spec_path: &str, bead_id: &str) -> Reply {
         .iter()
         .find(|m| m.bead == bead_id)
         .ok_or_else(|| format!("{bead_id} is not a member of {}", spec.batch))?;
-    Ok(member(w, &spec, &m.bead, &m.tip)?.diff)
+    Ok(member(w, &spec, m)?.diff)
 }
 
 /// Description, acceptance and notes (`content show`), comments, lifecycle history, and the

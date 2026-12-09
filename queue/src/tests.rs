@@ -1458,6 +1458,8 @@ struct FLc {
     late_boundaries: Cell<bool>,
     /// The latest mended tip per (batch, bead).
     mend_tips: RefCell<BTreeMap<(String, String), String>>,
+    mend_moves: RefCell<BTreeMap<(String, String), MendMove>>,
+    mend_moves_unanswered: Cell<bool>,
     /// The (pass, suite) of every WAITING or MENDING row of a batch.
     live_mends: RefCell<Vec<(u32, String)>>,
     /// Set: the batch machine is on this control store, so the rounds are its `batches/` records.
@@ -1524,6 +1526,8 @@ impl Default for FLc {
             batch_progress: Default::default(),
             late_boundaries: Cell::new(false),
             mend_tips: RefCell::default(),
+            mend_moves: RefCell::default(),
+            mend_moves_unanswered: Cell::new(false),
             live_mends: RefCell::default(),
             store: Default::default(),
             mend_refused: RefCell::default(),
@@ -2213,6 +2217,22 @@ impl Lc for FLc {
             .iter()
             .filter(|((b, _), _)| b == batch)
             .map(|((_, bead), tip)| (bead.clone(), tip.clone()))
+            .collect())
+    }
+    fn mend_moves(
+        &self,
+        batch: &str,
+        _: &[String],
+    ) -> Result<BTreeMap<String, MendMove>, String> {
+        if self.mend_moves_unanswered.get() {
+            return Err("spira-lc is not answering".into());
+        }
+        Ok(self
+            .mend_moves
+            .borrow()
+            .iter()
+            .filter(|((b, _), _)| b == batch)
+            .map(|((_, bead), m)| (bead.clone(), m.clone()))
             .collect())
     }
     fn certify(&self, bead: &str, tip: &str, _: &str, _: &str) -> Result<(), (i32, String)> {

@@ -14,7 +14,9 @@ body names the failure spec (`spec: <path>`); every verb below takes that path a
 1. `work mender start <spec>` — takes the failure and starts the deadline.
 2. `work mender pack <spec>` — the failing suite's output, the environment signatures found in
    it, every member of the round with its changed paths and diff, and the
-   whole bead (title included) of each member. It is input, not a verdict: disagree.
+   whole bead (title included) of each member. Each member is at the tip this pass ran; one an
+   earlier mend moved says so, with the tip at the cut and that mend's pass, suite and mender
+   bead, so build the round's tree from those tips. It is input, not a verdict: disagree.
 3. Decide by reading code: the failure's output beside the diffs. The pack carries the output of
    `paths` and `attribution`, as evidence you weigh and never a verdict; you need not call for
    either. `paths` is, per member, the changed paths the failure's output names. A match that is

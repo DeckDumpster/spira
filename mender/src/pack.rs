@@ -9,6 +9,20 @@ pub struct MemberSpec {
     /// The members this one is stacked on.
     #[serde(default)]
     pub stack: Vec<String>,
+    /// Present when a mend moved this member from its tip at the cut to `tip`.
+    #[serde(default)]
+    pub cut_tip: Option<String>,
+    #[serde(default)]
+    pub moved_by: Option<MovedBy>,
+}
+
+/// The mend that last moved a member: its pass and suite, and the mender bead filed for it.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Deserialize)]
+pub struct MovedBy {
+    pub pass: u32,
+    pub suite: String,
+    #[serde(default)]
+    pub mender: Option<String>,
 }
 
 /// One conflicted file the rules left, as the cut quoted it.
@@ -62,6 +76,30 @@ pub struct Member {
     pub tip: String,
     pub files: Vec<String>,
     pub diff: String,
+    pub moved: Option<Moved>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Moved {
+    pub cut_tip: String,
+    pub by: MovedBy,
+}
+
+impl Moved {
+    pub fn of(spec: &MemberSpec) -> Option<Self> {
+        Some(Moved {
+            cut_tip: spec.cut_tip.clone()?,
+            by: spec.moved_by.clone()?,
+        })
+    }
+
+    fn render(&self, tip: &str) -> String {
+        let mender = self.by.mender.as_deref().unwrap_or("mender bead unknown");
+        format!(
+            "moved from {} to {} by the mend of pass {} {} ({mender})",
+            self.cut_tip, tip, self.by.pass, self.by.suite
+        )
+    }
 }
 
 pub struct Pack<'a> {
@@ -171,19 +209,27 @@ impl Pack<'_> {
         out.push_str("\n## Members\n\n");
         for m in self.members {
             out.push_str(&format!(
-                "- {} @ {}: {}\n",
+                "- {} @ {}{}: {}\n",
                 m.bead,
                 m.tip,
+                m.moved
+                    .as_ref()
+                    .map(|v| format!(" ({})", v.render(&m.tip)))
+                    .unwrap_or_default(),
                 m.files.join(", ")
             ));
         }
         out.push_str("\n## Member diffs\n");
         for m in self.members {
             out.push_str(&format!(
-                "\n### {} @ {} ({} files)\n\n```diff\n{}\n```\n",
+                "\n### {} @ {} ({} files{})\n\n```diff\n{}\n```\n",
                 m.bead,
                 m.tip,
                 m.files.len(),
+                m.moved
+                    .as_ref()
+                    .map(|v| format!("; {}", v.render(&m.tip)))
+                    .unwrap_or_default(),
                 cut(&m.diff, self.diff_cap, &m.bead)
             ));
         }
@@ -201,6 +247,7 @@ mod tests {
             tip: "abc".into(),
             files: files.iter().map(|f| f.to_string()).collect(),
             diff: format!("diff of {bead}"),
+            moved: None,
         }
     }
 
@@ -264,6 +311,39 @@ mod tests {
         );
         assert!(
             text.contains("git -C pass/tree rev-parse HEAD)\" && git merge"),
+            "{text}"
+        );
+    }
+
+    #[test_id(tkm9zno)]
+    #[test]
+    fn a_pack_names_the_tip_a_mend_moved_a_member_from_and_the_mend() {
+        let spec_member: MemberSpec = serde_json::from_str(
+            r#"{"bead":"sp-b","tip":"t2","cut_tip":"t1","moved_by":{"pass":1,"suite":"unit-tests","mender":"sp-mend1"}}"#,
+        )
+        .unwrap();
+        let mut moved = member("sp-b", &["b.rs"]);
+        moved.tip = spec_member.tip.clone();
+        moved.moved = Moved::of(&spec_member);
+        let ms = [member("sp-a", &["a.rs"]), moved];
+        let s = spec();
+        let text = Pack {
+            spec: &s,
+            output: "",
+            hits: &[],
+            members: &ms,
+            diff_cap: 1000,
+        }
+        .render();
+        assert!(
+            text.contains(
+                "- sp-b @ t2 (moved from t1 to t2 by the mend of pass 1 unit-tests (sp-mend1)): b.rs"
+            ),
+            "{text}"
+        );
+        assert!(text.contains("- sp-a @ abc: a.rs\n"), "{text}");
+        assert!(
+            text.contains("### sp-b @ t2 (1 files; moved from t1 to t2"),
             "{text}"
         );
     }
