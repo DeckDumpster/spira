@@ -71,7 +71,7 @@ pub fn compose(settings: &Settings, edges: Edges) -> Hosted {
     let operator_mail = crate::hosts::watchers::operator_mail(edges.mail.clone());
     let concierge_mail = crate::hosts::watchers::concierge_mail(edges.mail);
     let row_host = runtime_watchers::row_host::RowHost::over(
-        settings.reconciler_table.clone(),
+        settings.reconciler_table,
         settings.reconciler_rows.clone(),
         &settings.host.lc_socket,
         settings.host.metrics_endpoint.as_deref(),
