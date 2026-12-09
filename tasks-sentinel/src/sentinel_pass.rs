@@ -43,7 +43,7 @@
 //! CHECK 1 pilgrimages; 2 wait-hold + stale-lease reap (`wait_decisions`, `stale_leases`,
 //! `lifecycle.rs:288-361`); 2b strand; 2c inconsistent rows, detect only (`lifecycle.rs:386-400`);
 //! 2d stale ask holds, stack conflicts, starvation (`holds.rs:122-154`); 3 recompute-blocked when
-//! starved (`pass.rs:591-607`); 6 landing dispatch + 12 watchtower checks (`dispatch.rs:177-300`);
+//! starved (`pass.rs:591-607`); 6 landing dispatch + 6 watchtower checks (`dispatch.rs:177-300`);
 //! 3b queue waiters (`waiters.rs:120-215`); 3c open children (`open_children.rs:116`), red trackers
 //! (`red_trackers.rs:34-52`); 7 → `call.wanted`; 8 judgement (`judge.rs:47-95`, `should_judge`).
 //! Carry: `inference_last`, `land_escalated_at` (`dispatch.rs:141-145`), `roster_warned`
@@ -62,7 +62,7 @@
 //! | `sentinel-pass.stop_holder` (`hel stop-holder`, `lifecycle.rs:364-366`) | unit (`unit.stop`) | 30 s | bead id | holder still alive after stop → no reclaim |
 //! | `sentinel-pass.stop_doomed` (`dwarf::stop::request`) | store | 5 s | `(bead, prereq, tip)` | row no longer WORKING on that stack; stop already pending |
 //! | `sentinel-pass.landing_start` (`unit.start` of `spira-landing` → `landing-pass land`, `RuntimeMaxSec=SPIRA_LAND_MAXSEC`, `dispatch.rs:241-290`) | unit | 10 s | unit name `SPIRA_LAND_UNIT` | already active; skew |
-//! | `sentinel-pass.watchtower` ×12 checks (`dispatch.rs:180-203`) | host → library | 10 s each (unverified) | `(check, pass)` | — (moves with `watch.tower`) |
+//! | `sentinel-pass.watchtower` ×6 checks (`dispatch.rs:180-203`) | host → library | 10 s each (unverified) | `(check, pass)` | — (moves with `watch.tower`) |
 //! | `sentinel-pass.strand` (`pass.rs:575`) | store | 30 s (unverified) | pass id | — |
 //! | `sentinel-pass.pilgrimage_close` (`pass.rs:555`) | store | 30 s (unverified) | pass id | — |
 //! | `sentinel-pass.ask` (`mail send concierge --kind question`, `pass.rs:258-293`; land escalation `dispatch.rs:135-163`) | store | 5 s | subject; refused while an open ask carries it (`pass.rs:300-327`) | cooldown `SPIRA_LAND_ESCALATE_EVERY` |
@@ -98,7 +98,7 @@
 //! `spira-sentinel-prod.service`/`.timer`, `world guard`; ~280 children/pass: `bd` (list, ready, sql,
 //! label, note, close, recompute-blocked), `spira-lc` (list, show, event, fact, hold, unhold),
 //! `spira-claim ready-count`, `hel holder-alive/stop-holder`, `systemctl`, `systemd-run`, `tsd-write`,
-//! the epic check, `strand`, `watchtower` ×12, the reflect leg, `mail`, `bash -c lib.sh` (probe +
+//! the epic check, `strand`, `watchtower` ×6, the reflect leg, `mail`, `bash -c lib.sh` (probe +
 //! seams). Keys (`cfg.rs:224-247,425-476`): `SPIRA_RUN`, `SPIRA_DB`, `SPIRA_SCOPE_LABEL`,
 //! `SPIRA_ASK_LABEL`, `SPIRA_NO_LOOP_LABEL`, `SPIRA_QUEUE_WAIT_LABEL`, `SPIRA_OPEN_CHILDREN_LABEL`,
 //! `SPIRA_RED_TRACKER_LABEL`, `SPIRA_WORK_CLOSE_TYPES`, `SPIRA_RECLAIM_GRACE_SECS`, `SPIRA_LAND_MAXSEC`,
@@ -119,7 +119,7 @@
 //! `queue.starved` events, each asked for once while it stands: the carry's `starved_asked`);
 //! 3 (`should_recompute`, once per change of its inputs: the carry's `recomputed`); 6 (the landing leg as a unit under
 //! `landing_props` — `RuntimeMaxSec=SPIRA_LAND_MAXSEC`, output appended to `landing.log`, as
-//! `systemd-run` started it — matched back by `UnitRan::key_for`; the twelve watchtower
+//! `systemd-run` started it — matched back by `UnitRan::key_for`; the six watchtower
 //! detectors run in the probe through `sentinel::tower`, since each reads and files in one call
 //! and a pass must stay silent when nothing changed, so the probe's deadline is the pass budget,
 //! 60 s); 3b (queue waiters); 3c (`open_children` over the claimable rows in scope plus the
@@ -187,12 +187,14 @@ pub const ASK: &str = "sentinel-pass.ask";
 pub const INCIDENT_EVENT: &str = "sentinel-pass.incident_event";
 pub const REFLECT: &str = "sentinel-pass.reflect";
 pub const PHASE_METRIC: &str = "sentinel-pass.phase_metric";
+pub const ALARM: &str = deciders::sentinel_wire::ALARM;
+pub const THROTTLE: &str = deciders::sentinel_wire::THROTTLE;
 
 /// `OnUnitActiveSec=2min`. The task row has no first-boot delay, so the old timer's
 /// `OnBootSec=180s` is not modelled: the boot tick arms the first pass one cadence later.
 pub const CADENCE_MS: u64 = 120_000;
 /// The pass budget (`SPIRA_SENTINEL_PASS_TARGET_SECS`, 60 s) is the probe deadline: the probe also runs
-/// CHECK 6's twelve watchtower detectors and CHECK 2b's strand classification.
+/// CHECK 6's six watchtower detectors and CHECK 2b's strand classification.
 pub const OBSERVE_DEADLINE_MS: u64 = 60_000;
 
 pub const ACTS: &[(&str, u64)] = &[
@@ -214,6 +216,8 @@ pub const ACTS: &[(&str, u64)] = &[
     (INCIDENT_EVENT, 5_000),
     (REFLECT, 10_000),
     (PHASE_METRIC, 1_000),
+    (ALARM, deciders::sentinel_wire::ACT_DEADLINE_MS),
+    (THROTTLE, deciders::sentinel_wire::ACT_DEADLINE_MS),
 ];
 /// Hand-offs decide returns as acts that are emitted, not run: CHECK 7 wants a call.
 pub const EMITS: &[EventKindTag] = &[CALL_WANTED];
@@ -237,6 +241,8 @@ pub const EFFECTS: &[&str] = &[
     INCIDENT_EVENT,
     REFLECT,
     PHASE_METRIC,
+    ALARM,
+    THROTTLE,
 ];
 pub const KEYS: &[&str] = &[
     "SPIRA_RUN",
@@ -1141,7 +1147,7 @@ fn land_escalate(carry: &Carry, next: &mut Carry, snap: &Snapshot, acts: &mut Ve
 }
 
 /// The checks in today's order (1, 2, 2b, 2c, 2d, 3, 6, 3b, 3c, 7, 8), from the snapshot alone.
-/// CHECK 6's twelve watchtower detectors ran in the probe (they read and file in one call),
+/// CHECK 6's six watchtower detectors ran in the probe (they read and file in one call),
 /// so their answer is in `snap.tower` and nothing here re-asks for them.
 pub fn decide(carry: &Carry, snap: &Snapshot) -> (Carry, Vec<Act>) {
     use sentinel::pass_checks::{self as pc, Judge};
@@ -2127,7 +2133,7 @@ pub fn recompute_blocked(spec: &EffectSpec) -> Result<String, String> {
 }
 
 /// `sentinel-pass.watchtower`: one of CHECK 6's detectors by name (`input` is its name), in
-/// process. The pass runs all twelve in its probe; this runs one on its own.
+/// process. The pass runs all six in its probe; this runs one on its own.
 pub fn watchtower<E: Needs>(e: &E, input: &str) -> Result<String, String> {
     let check: String = serde_json::from_str(input).unwrap_or_else(|_| input.trim().to_string());
     sentinel::tower::run(&check, e.tower())
@@ -2402,6 +2408,86 @@ pub fn phase_metric<E: Host>(e: &E, input: &str) -> Result<String, String> {
     Ok("sentinel-phase".into())
 }
 
+/// `sentinel-pass.alarm`: an incident raised or its held references cleared, as the deciders ask.
+pub fn alarm<E: Host>(e: &E, input: &str) -> Result<String, String> {
+    use deciders::sentinel_wire::Alarm;
+    use watchtower::incident::{self, Finding};
+    let alarm: Alarm = serde_json::from_str(input).map_err(|e| format!("{ALARM}: {e}"))?;
+    match alarm {
+        Alarm::Raise {
+            title,
+            body,
+            priority,
+            reference,
+            cause,
+            if_due,
+        } => {
+            let cfg = spira_config::process::cfg;
+            let found = Finding::new(&cfg("SPIRA_DB")?, &cfg("SPIRA_HOME_REPO")?, &title, &body)
+                .priority(priority)
+                .reference(&reference)
+                .cause(cause);
+            let raised = if if_due {
+                let now = std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map_or(0, |d| d.as_secs() as i64);
+                incident::alarm_if_due(e.run_dir(), now, &found) != incident::AlarmOutcome::Failed
+            } else {
+                incident::alarm(&found)
+            };
+            if raised {
+                Ok(reference)
+            } else {
+                Err(format!("{ALARM}: {reference} was not filed"))
+            }
+        }
+        Alarm::Clear { references } => {
+            let failed: Vec<String> = references
+                .iter()
+                .filter_map(|r| incident::clear(r).err().map(|e| format!("{r}: {e}")))
+                .collect();
+            if failed.is_empty() {
+                Ok(format!("{} cleared", references.len()))
+            } else {
+                Err(format!("{ALARM}: {}", failed.join("; ")))
+            }
+        }
+    }
+}
+
+/// `sentinel-pass.throttle`: the queue throttle's stamp written or removed, and said on its topic.
+pub fn throttle<E: Host>(e: &E, input: &str) -> Result<String, String> {
+    use deciders::sentinel_wire::Throttle;
+    let stamp = std::env::var("SPIRA_THROTTLE_STAMP")
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(|_| e.run_dir().join("queue-throttled"));
+    let to = spira_pub::report::Reporter {
+        bus: Default::default(),
+        name: "throttle".into(),
+    };
+    match serde_json::from_str(input).map_err(|e| format!("{THROTTLE}: {e}"))? {
+        Throttle::Engage {
+            since,
+            depth,
+            since_land_m,
+        } => {
+            let body = format!("since={since} depth={depth} since_land={since_land_m}m\n");
+            std::fs::write(&stamp, body).map_err(|e| format!("{THROTTLE}: {e}"))?;
+            let said = serde_json::json!({"since": since, "depth": depth, "since_land_m": since_land_m});
+            to.say(spira_pub::topics::QUEUE_THROTTLE, Some(&said));
+            Ok("engaged".into())
+        }
+        Throttle::Lift => {
+            match std::fs::remove_file(&stamp) {
+                Ok(()) => to.say(spira_pub::topics::QUEUE_THROTTLE, None),
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                Err(e) => return Err(format!("{THROTTLE}: {e}")),
+            }
+            Ok("lifted".into())
+        }
+    }
+}
+
 // ---- the task's row ----
 
 /// What this task needs of the host beyond the group's `Host`.
@@ -2469,6 +2555,8 @@ impl<S: task_kernel::Settings + 'static, E: crate::Host + Needs> Row<S, E> {
             (INCIDENT_EVENT, |_, _, s| incident_event(s)),
             (REFLECT, |e, _, s| reflect(e, s)),
             (PHASE_METRIC, |e, _, s| phase_metric(e, &s.input)),
+            (ALARM, |e, _, s| alarm(e, &s.input)),
+            (THROTTLE, |e, _, s| throttle(e, &s.input)),
         ],
         keys: &[KEYS],
         wake: task_kernel::wake::keep,
@@ -2478,6 +2566,7 @@ impl<S: task_kernel::Settings + 'static, E: crate::Host + Needs> Row<S, E> {
 
 /// The class each of this task's effects runs under.
 pub const CLASSES: &[(&str, runtime::pools::EffectClass)] = &[
+    ("sentinel-pass.alarm", runtime::pools::EffectClass::Store),
     ("sentinel-pass.ask", runtime::pools::EffectClass::Store),
     (
         "sentinel-pass.content_label",
@@ -2526,6 +2615,10 @@ pub const CLASSES: &[(&str, runtime::pools::EffectClass)] = &[
         runtime::pools::EffectClass::Store,
     ),
     ("sentinel-pass.strand", runtime::pools::EffectClass::Store),
+    (
+        "sentinel-pass.throttle",
+        runtime::pools::EffectClass::Host,
+    ),
     (
         "sentinel-pass.watchtower",
         runtime::pools::EffectClass::Host,

@@ -33,6 +33,7 @@ libc = "0.2"
 mail = { path = "../mail" }
 runtime = { path = "../runtime" }
 sentinel = { path = "../sentinel" }
+deciders = { path = "../deciders" }
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["preserve_order"] }
 sift = { path = "../sift" }
@@ -44,6 +45,7 @@ spira-submission = { path = "../spira-submission" }
 system-paths = { path = "../system-paths" }
 task-kernel = { path = "../task-kernel" }
 tsd = { path = "../tsd" }
+watchtower = { path = "../watchtower" }
 
 [dev-dependencies]
 spira-test-id = { path = "../spira-test-id" }

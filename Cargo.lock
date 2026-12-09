@@ -3134,6 +3134,7 @@ version = "0.1.0"
 dependencies = [
  "bead",
  "cockpit-collect",
+ "deciders",
  "dwarf",
  "gate-worker",
  "hel",
@@ -3160,6 +3161,7 @@ dependencies = [
  "task-kernel",
  "testenv",
  "tsd",
+ "watchtower",
 ]
 
 [[package]]
