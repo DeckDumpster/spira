@@ -5,7 +5,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 
 /// The programs of a release the operator runs by name.
-pub const OPERATOR_COMMANDS: [&str; 1] = ["ensure-cockpit"];
+pub const OPERATOR_COMMANDS: [&str; 2] = ["ensure-cockpit", "cockpit-remote"];
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum Linked {

@@ -70,3 +70,8 @@ statement = "`ensure-cockpit status` reports the release, the session scope's ho
 id = "UC-operator-launchers-13"
 tier = "T1"
 statement = "`spira-install` links `~/.local/bin/ensure-cockpit` through `<releases>/current`, replaces a link that points elsewhere, leaves a correct one alone, and the command follows an activation."
+
+[[use_case]]
+id = "UC-operator-launchers-14"
+tier = "T1"
+statement = "`cockpit-remote` ships in every release's `bin/`, is linked at `~/.local/bin/cockpit-remote` through `<releases>/current`, and from a bare ssh environment takes `attach` (also no argument, `brain`, `hunk`) to the cockpit build-repair-attach and `status` to the read-only report, refusing any other argument."

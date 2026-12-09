@@ -3807,4 +3807,43 @@ mod operator_link_tests {
             "a file that is not a link stops the install"
         );
     }
+
+    // covers: UC-operator-launchers-14
+    #[test_id(t6gab5n)]
+    #[test]
+    fn cockpit_remote_is_linked_through_current_and_a_link_elsewhere_is_replaced_and_reported() {
+        let dir = testkit::TempDir::new("install-cockpit-remote");
+        let (home, releases) = (dir.join("home"), dir.join("releases"));
+        std::fs::create_dir_all(releases.join("one/bin")).unwrap();
+        std::os::unix::fs::symlink("one", releases.join("current")).unwrap();
+        let path = home.join(".local/bin/cockpit-remote");
+        let line = |lines: Vec<String>| {
+            lines
+                .into_iter()
+                .find(|l| l.contains("cockpit-remote"))
+                .unwrap()
+        };
+
+        let first = line(operator_link_lines(&home, &releases, false).unwrap());
+        assert!(first.starts_with("linked"), "{first}");
+        assert_eq!(
+            std::fs::read_link(&path).unwrap(),
+            releases.join("current/bin/cockpit-remote")
+        );
+        let again = line(operator_link_lines(&home, &releases, false).unwrap());
+        assert!(again.starts_with("already done"), "{again}");
+
+        let hand = dir.join("elsewhere/bin/cockpit-remote");
+        std::fs::remove_file(&path).unwrap();
+        std::os::unix::fs::symlink(&hand, &path).unwrap();
+        let moved = line(operator_link_lines(&home, &releases, false).unwrap());
+        assert!(
+            moved.starts_with("relinked") && moved.contains(&hand.display().to_string()),
+            "{moved}"
+        );
+        assert_eq!(
+            std::fs::read_link(&path).unwrap(),
+            releases.join("current/bin/cockpit-remote")
+        );
+    }
 }

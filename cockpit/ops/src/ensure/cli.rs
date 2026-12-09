@@ -117,20 +117,23 @@ fn name(m: &Mode) -> &'static str {
 
 pub fn main_exit() -> std::process::ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
-    let mode = match parse(&args) {
-        Ok(m) => m,
+    match parse(&args) {
+        Ok(Mode::Help) => {
+            print!("{HELP}");
+            std::process::ExitCode::SUCCESS
+        }
+        Ok(mode) => run(mode, &std::env::vars().collect()),
         Err(e) => {
             eprintln!("ensure-cockpit: {e}");
             eprint!("{HELP}");
-            return std::process::ExitCode::from(2);
+            std::process::ExitCode::from(2)
         }
-    };
-    if mode == Mode::Help {
-        print!("{HELP}");
-        return std::process::ExitCode::SUCCESS;
     }
-    let env: BTreeMap<String, String> = std::env::vars().collect();
-    let conf = match Conf::from_env(&env) {
+}
+
+/// Runs `mode` against the configuration `env` resolves to.
+pub fn run(mode: Mode, env: &BTreeMap<String, String>) -> std::process::ExitCode {
+    let conf = match Conf::from_env(env) {
         Ok(c) => c,
         Err(e) => {
             eprintln!("ensure-cockpit: {e}");
