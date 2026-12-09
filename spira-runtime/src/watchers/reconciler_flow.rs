@@ -279,6 +279,7 @@ pub fn judge(
     carry: &Carry,
     snap: &FlowSnapshot,
     limit: Option<&TaskLimit>,
+    slot_refusal: Option<&str>,
 ) -> Pass {
     let mut j = Judging {
         cfg,
@@ -399,6 +400,7 @@ pub fn judge(
         (Ok(_), None) => {
             unobservable("the scheduler has not judged its task limit yet".to_string())
         }
+        (Ok(_), Some(_)) if slot_refusal.is_some() => RawStatus::Satisfied,
         (Ok((prev, cur)), Some(t)) => idle_capacity_raw(
             &(*prev).into(),
             &(*cur).into(),
@@ -530,7 +532,14 @@ impl Handler for ReconcilerFlow {
         let carry: Carry = super::carried(view, &ev.stream, STATE);
         let called: crate::tasks::a::sentinel_call::Carry =
             crate::tasks::a::kit::carry(&crate::tasks::a::sentinel_call::SHAPE, view);
-        let pass = judge(self, now, &carry, &snap, called.task_limit.as_ref());
+        let pass = judge(
+            self,
+            now,
+            &carry,
+            &snap,
+            called.task_limit.as_ref(),
+            called.slot_refusal.as_deref(),
+        );
         ctx.event()
             .set("reconciler_flow.mails", pass.mails.len() as u64);
         ctx.event()
@@ -677,10 +686,10 @@ mod tests {
     #[test_id(tjwdvoi)]
     #[test]
     fn a_quiet_world_alerts_nobody_and_reads_the_same_twice() {
-        let first = judge(&cfg(), 1_000, &Carry::default(), &quiet(), None);
+        let first = judge(&cfg(), 1_000, &Carry::default(), &quiet(), None, None);
         assert!(first.mails.is_empty());
         assert_eq!(first.statuses.len(), 22);
-        let second = judge(&cfg(), 2_800, &first.carry, &quiet(), None);
+        let second = judge(&cfg(), 2_800, &first.carry, &quiet(), None, None);
         assert_eq!(
             second.carry, first.carry,
             "a pass whose verdicts did not change carries the same state"
@@ -719,17 +728,17 @@ mod tests {
             grace_secs: 0,
             ..cfg()
         };
-        let sent = judge(&live, 1_000, &Carry::default(), &stalled(), None);
+        let sent = judge(&live, 1_000, &Carry::default(), &stalled(), None, None);
         assert_eq!(subjects(&sent.mails), both);
         assert!(sent.held.is_empty());
         let shadowed = ReconcilerFlow {
             shadow_kinds: vec!["flow:velocity:queue".into(), "flow:round-health".into()],
             ..live
         };
-        let held = judge(&shadowed, 1_000, &Carry::default(), &stalled(), None);
+        let held = judge(&shadowed, 1_000, &Carry::default(), &stalled(), None, None);
         assert!(held.mails.is_empty(), "a shadowed key sends nothing");
         assert_eq!(subjects(&held.held), both);
-        let after = judge(&live, 2_000, &held.carry, &stalled(), None);
+        let after = judge(&live, 2_000, &held.carry, &stalled(), None, None);
         assert_eq!(
             subjects(&after.mails),
             both,
@@ -742,12 +751,19 @@ mod tests {
     fn a_gap_alerts_once_after_its_grace_and_not_again_while_it_lasts() {
         let mut snap = quiet();
         snap.backlog = Ok(500);
-        let seen = judge(&cfg(), 1_000, &Carry::default(), &snap, Some(&pool(6)));
+        let seen = judge(
+            &cfg(),
+            1_000,
+            &Carry::default(),
+            &snap,
+            Some(&pool(6)),
+            None,
+        );
         assert!(seen.mails.is_empty(), "inside grace");
-        let confirmed = judge(&cfg(), 2_900, &seen.carry, &snap, Some(&pool(6)));
+        let confirmed = judge(&cfg(), 2_900, &seen.carry, &snap, Some(&pool(6)), None);
         assert_eq!(confirmed.mails.len(), 1);
         assert_eq!(confirmed.mails[0].subject, "FLOW: gap — flow:backlog");
-        let after = judge(&cfg(), 4_700, &confirmed.carry, &snap, Some(&pool(6)));
+        let after = judge(&cfg(), 4_700, &confirmed.carry, &snap, Some(&pool(6)), None);
         assert!(after.mails.is_empty(), "one alert per gap streak");
     }
 
@@ -757,7 +773,7 @@ mod tests {
         let mut snap = quiet();
         snap.stage = Err("metrics-store-unreachable".into());
         snap.velocity = Err("lifecycle unreadable".into());
-        let p = judge(&cfg(), 1_000, &Carry::default(), &snap, None);
+        let p = judge(&cfg(), 1_000, &Carry::default(), &snap, None, None);
         assert_eq!(p.carry.words["flow:velocity:queue"], "unobservable");
         assert_eq!(p.carry.words["flow:dwell-regression:ready"], "unobservable");
     }
@@ -806,6 +822,7 @@ mod tests {
             &Carry::default(),
             &snap,
             Some(&pool(3)),
+            None,
         );
         assert_eq!(subjects(&p.mails), ["FLOW: gap — flow:bead-stage"]);
         assert!(
@@ -831,6 +848,7 @@ mod tests {
             &Carry::default(),
             &snap,
             Some(&pool(3)),
+            None,
         );
         assert_eq!(subjects(&p.mails), ["FLOW: gap — flow:bead-stage"]);
         assert!(
@@ -851,8 +869,8 @@ mod tests {
             export: Err("x".into()),
             ..stalled()
         };
-        let first = judge(&cfg, 1_000, &Carry::default(), &blind, Some(&pool(3)));
-        let second = judge(&cfg, 2_000, &first.carry, &stalled(), Some(&pool(3)));
+        let first = judge(&cfg, 1_000, &Carry::default(), &blind, Some(&pool(3)), None);
+        let second = judge(&cfg, 2_000, &first.carry, &stalled(), Some(&pool(3)), None);
         assert_eq!(
             subjects(&first.mails),
             [
@@ -869,7 +887,7 @@ mod tests {
     fn a_failed_export_blinds_every_stage_invariant() {
         let mut snap = quiet();
         snap.export = Err("exit 1".into());
-        let p = judge(&cfg(), 1_000, &Carry::default(), &snap, None);
+        let p = judge(&cfg(), 1_000, &Carry::default(), &snap, None, None);
         for key in [
             "flow:dwell:bead:submitted",
             "flow:round-health",
@@ -896,7 +914,7 @@ mod tests {
             grace_secs: 0,
             ..cfg()
         };
-        let p = judge(&cfg, 1_000, &Carry::default(), &snap, None);
+        let p = judge(&cfg, 1_000, &Carry::default(), &snap, None, None);
         assert_eq!(p.carry.words["flow:rework"], "gap");
         assert!(p.mails.is_empty(), "report-only while 2h of 24h exist");
     }
@@ -924,8 +942,8 @@ mod tests {
                 Err(_) => unreachable!(),
             }
         });
-        let first = judge(&cfg, 1_000, &Carry::default(), &snap, None);
-        let second = judge(&cfg, 2_000, &first.carry, &snap, None);
+        let first = judge(&cfg, 1_000, &Carry::default(), &snap, None, None);
+        let second = judge(&cfg, 2_000, &first.carry, &snap, None, None);
         let mails: Vec<_> = first
             .mails
             .iter()
@@ -962,9 +980,16 @@ mod tests {
                 Err(_) => unreachable!(),
             }
         });
-        let seen = judge(&cfg(), 1_000, &Carry::default(), &snap, Some(&pool(3)));
+        let seen = judge(
+            &cfg(),
+            1_000,
+            &Carry::default(),
+            &snap,
+            Some(&pool(3)),
+            None,
+        );
         assert!(seen.mails.is_empty(), "inside grace");
-        let confirmed = judge(&cfg(), 2_900, &seen.carry, &snap, Some(&pool(3)));
+        let confirmed = judge(&cfg(), 2_900, &seen.carry, &snap, Some(&pool(3)), None);
         assert_eq!(
             subjects(&confirmed.mails),
             ["FLOW: gap — flow:dwell:bead:submitted"]
@@ -977,7 +1002,7 @@ mod tests {
             "{}",
             confirmed.mails[0].body
         );
-        let after = judge(&cfg(), 4_700, &confirmed.carry, &snap, Some(&pool(3)));
+        let after = judge(&cfg(), 4_700, &confirmed.carry, &snap, Some(&pool(3)), None);
         assert!(after.mails.is_empty(), "one alert per gap streak");
     }
 
@@ -990,7 +1015,7 @@ mod tests {
             .state
             .insert(retired.clone(), HysteresisState::default());
         carry.alerted.insert(retired.clone(), 500);
-        let p = judge(&cfg(), 1_000, &carry, &quiet(), None);
+        let p = judge(&cfg(), 1_000, &carry, &quiet(), None, None);
         assert!(
             !p.carry.state.contains_key(&retired) && !p.carry.alerted.contains_key(&retired),
             "{:?}",
@@ -1028,6 +1053,7 @@ mod tests {
             &Carry::default(),
             &snap,
             Some(&pool(3)),
+            None,
         );
         assert_eq!(
             subjects(&p.mails),
@@ -1072,8 +1098,8 @@ mod tests {
             ..cfg()
         };
         let (snap, full) = (waiting_on_the_pool(), pool(6));
-        let first = judge(&cfg, 1_000, &Carry::default(), &snap, Some(&full));
-        let second = judge(&cfg, 2_000, &first.carry, &snap, Some(&full));
+        let first = judge(&cfg, 1_000, &Carry::default(), &snap, Some(&full), None);
+        let second = judge(&cfg, 2_000, &first.carry, &snap, Some(&full), None);
         assert_eq!(second.carry.words["flow:idle-capacity"], "satisfied");
         assert!(
             first.mails.is_empty() && second.mails.is_empty(),
@@ -1090,8 +1116,8 @@ mod tests {
             ..cfg()
         };
         let (snap, room) = (waiting_on_the_pool(), pool(4));
-        let first = judge(&cfg, 1_000, &Carry::default(), &snap, Some(&room));
-        let second = judge(&cfg, 2_000, &first.carry, &snap, Some(&room));
+        let first = judge(&cfg, 1_000, &Carry::default(), &snap, Some(&room), None);
+        let second = judge(&cfg, 2_000, &first.carry, &snap, Some(&room), None);
         let mails: Vec<_> = first
             .mails
             .iter()
@@ -1115,6 +1141,7 @@ mod tests {
             1_000,
             &Carry::default(),
             &waiting_on_the_pool(),
+            None,
             None,
         );
         assert_eq!(p.carry.words["flow:idle-capacity"], "unobservable");
