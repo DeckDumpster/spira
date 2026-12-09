@@ -265,3 +265,8 @@ mod tests {
 
     use runtime::taskrig::TaskRig;
 }
+
+/// What this task asks of the host's effects.
+pub trait HostBinding: crate::Host {
+    fn asks_snapshot(&self) -> Result<String, String>;
+}

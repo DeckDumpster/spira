@@ -371,3 +371,13 @@ mod tests {
         assert_eq!(rigs::asked(&rig, OBSERVE), 3);
     }
 }
+
+/// What this task asks of the host's effects.
+pub trait HostBinding: crate::Host {
+    fn design_asks_snapshot(&self) -> Result<String, String>;
+}
+
+/// What this task reads of the host's settings.
+pub trait SettingsBinding: crate::Config {
+    fn mail_root(&self) -> &std::path::Path;
+}

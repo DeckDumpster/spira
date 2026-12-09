@@ -61,7 +61,12 @@ fn main() {
         format!("pub trait {name}: {bounds} {{}}\nimpl<T: {bounds}> {name} for T {{}}\n")
     };
     out.push_str(&bound(|t| t.host, "Host", "Hosts", "HostBinding"));
-    out.push_str(&bound(|t| t.settings, "Config", "Configs", "SettingsBinding"));
+    out.push_str(&bound(
+        |t| t.settings,
+        "Config",
+        "Configs",
+        "SettingsBinding",
+    ));
 
     out.push_str("\n#[derive(Clone, Debug, PartialEq)]\npub struct TaskConfigs {\n");
     for t in tasks.iter().filter(|t| t.config) {

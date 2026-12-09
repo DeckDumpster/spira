@@ -238,3 +238,8 @@ mod tests {
         assert_eq!((next.returns, cause.is_some()), (0, false));
     }
 }
+
+/// What this task asks of the host's effects.
+pub trait HostBinding: crate::Host {
+    fn funnel_returned(&self) -> Result<String, String>;
+}

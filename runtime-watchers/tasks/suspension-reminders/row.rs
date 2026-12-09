@@ -9,57 +9,51 @@ use super::*;
 
 pub struct TaskRow<S, E>(PhantomData<(S, E)>);
 
-impl<S: Config, E: Host> TaskRow<S, E> {
-    pub const TASK: Task<S, E> =         Task {
-            name: NAME,
-            reads: Reads::Looks {
-                wakes: &["lifecycle/"],
-                looks: &["deliveries/", "readiness/", "locks/lifecycle/"],
-            },
-            plane: runtime::Plane::Work,
-            signal: &[],
-            boot: SuspensionReminders::boot,
-            cadence_ms: |_| 0,
-            files: |s| {
-                s.watchers().reconciler
-                    .values
-                    .get("SPIRA_CTRL")
-                    .map(PathBuf::from)
-                    .into_iter()
-                    .collect()
-            },
-            units: |_| vec![],
-            forge: &[],
-            topics: &[],
-            period: None,
-            wake: task_kernel::wake::keep,
-            effects: &[
-                OBSERVE,
-                MAIL,
+impl<S: Config, E: Host + HostBinding> TaskRow<S, E> {
+    pub const TASK: Task<S, E> = Task {
+        name: NAME,
+        reads: Reads::Looks {
+            wakes: &["lifecycle/"],
+            looks: &["deliveries/", "readiness/", "locks/lifecycle/"],
+        },
+        plane: runtime::Plane::Work,
+        signal: &[],
+        boot: SuspensionReminders::boot,
+        cadence_ms: |_| 0,
+        files: |s| {
+            s.watchers()
+                .reconciler
+                .values
+                .get("SPIRA_CTRL")
+                .map(PathBuf::from)
+                .into_iter()
+                .collect()
+        },
+        units: |_| vec![],
+        forge: &[],
+        topics: &[],
+        period: None,
+        wake: task_kernel::wake::keep,
+        effects: &[OBSERVE, MAIL],
+        runners: &[
+            (OBSERVE, |e, _, s| e.suspension_reminders_observe(&s.input)),
+            (MAIL, |e, k, s| e.suspension_reminder_mail(k, &s.input)),
+        ],
+        keys: &[
+            &[
+                "SPIRA_RUNES",
+                "SPIRA_STRANDED_RUNNER_MIN_AGE",
+                "SPIRA_LC_PASSWORD_FILE",
             ],
-            runners: &[
-                (OBSERVE, |e, _, s| {
-                    e.suspension_reminders_observe(&s.input)
-                }),
-                (MAIL, |e, k, s| {
-                    e.suspension_reminder_mail(k, &s.input)
-                }),
-            ],
-            keys: &[
-                &[
-                    "SPIRA_RUNES",
-                    "SPIRA_STRANDED_RUNNER_MIN_AGE",
-                    "SPIRA_LC_PASSWORD_FILE",
-                ],
-                ::reconciler::Config::KEYS,
-            ],
-            build: |s| {
-                SuspensionReminders {
-                    values: s.watchers().reconciler.values.clone(),
-                }
-                .registration()
-            },
-        };
+            ::reconciler::Config::KEYS,
+        ],
+        build: |s| {
+            SuspensionReminders {
+                values: s.watchers().reconciler.values.clone(),
+            }
+            .registration()
+        },
+    };
 }
 
 pub const CLASSES: &[(&str, runtime::pools::EffectClass)] = {

@@ -248,3 +248,8 @@ mod tests {
         assert_eq!(asked(&rig, OBSERVE), 2);
     }
 }
+
+/// What this task asks of the host's effects.
+pub trait HostBinding: crate::Host {
+    fn writer_grants_snapshot(&self) -> Result<String, String>;
+}

@@ -729,3 +729,9 @@ mod tests {
         assert_eq!(known.get("b1").map(String::as_str), Some("v1"));
     }
 }
+
+/// What this task asks of the host's effects.
+pub trait HostBinding: crate::Host {
+    fn supersede_snapshot(&self, known: &str) -> Result<String, String>;
+    fn supersede_act(&self, input: &str) -> Result<String, String>;
+}

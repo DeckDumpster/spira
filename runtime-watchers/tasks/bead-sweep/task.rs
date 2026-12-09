@@ -1620,3 +1620,9 @@ mod tests {
         assert!(rig.journaled().iter().all(|e| e.kind.tag != STATE));
     }
 }
+
+/// What this task asks of the host's effects.
+pub trait HostBinding: crate::Host {
+    fn sweep_snapshot(&self) -> Result<String, String>;
+    fn sweep_repair(&self, input: &str) -> Result<String, String>;
+}

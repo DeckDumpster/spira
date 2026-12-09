@@ -876,3 +876,9 @@ mod tests {
         assert_eq!(set_subjects(&rig), vec!["a"]);
     }
 }
+
+/// What this task asks of the host's effects.
+pub trait HostBinding: crate::Host {
+    fn steward_change_observe(&self, asked: &Asked) -> Result<String, String>;
+    fn steward_change_act(&self, input: &str) -> Result<String, String>;
+}

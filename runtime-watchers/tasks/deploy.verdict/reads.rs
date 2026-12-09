@@ -1,15 +1,12 @@
+use super::runs::{acceptance_failure_lines_from, acceptance_run_from, deploy_run_from};
+use crate::deploy_verdict::{self, DeployRun, RepoObs};
+use crate::forge::{self, failure_lines_from, slug, Forge, Get};
+use crate::wiki_git::git_ok_with;
+use crate::world::{registry, Landing, Watched};
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 use task_kernel::world::{map_rows, MapRow};
-use crate::deploy_verdict::{self, DeployRun, RepoObs};
-use crate::forge::{
-    self, failure_lines_from,
-    slug, Forge, Get,
-};
-use super::runs::{acceptance_failure_lines_from, acceptance_run_from, deploy_run_from};
-use crate::wiki_git::git_ok_with;
-use crate::world::{registry, Watched, Landing};
 
 #[derive(Default)]
 pub struct PrTarget {

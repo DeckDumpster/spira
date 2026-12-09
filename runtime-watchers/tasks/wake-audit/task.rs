@@ -413,3 +413,8 @@ mod tests {
         assert!(publishes(&rig).is_empty());
     }
 }
+
+/// What this task asks of the host's effects.
+pub trait HostBinding: crate::Host {
+    fn task_reads_undeclared(&self) -> Result<String, String>;
+}

@@ -83,4 +83,42 @@ fn main() {
     let mut fixture = task_declaration::modules_source(&fixtures, &fixed).unwrap_or_else(|e| panic!("{e}"));
     fixture.push_str(&task_declaration::rows_source("self", &fixed).unwrap_or_else(|e| panic!("{e}")));
     std::fs::write(out_dir.join("fixture_deciders.rs"), fixture).expect("the generated fixture rows");
+    task_hosts(&root);
+}
+
+/// The host bindings a task keeps beside its row (`host.rs` over `Effects`, `settings.rs` over
+/// `Settings`), compiled as modules of `hosts` so no file of this crate names a task.
+fn task_hosts(root: &std::path::Path) {
+    let mut out = String::new();
+    let mut crates: Vec<_> = std::fs::read_dir(root)
+        .expect("the workspace root")
+        .map(|e| e.expect("a workspace entry").path())
+        .filter(|p| p.join("tasks").is_dir())
+        .collect();
+    crates.sort();
+    for krate in crates {
+        let mut tasks: Vec<_> = std::fs::read_dir(krate.join("tasks"))
+            .expect("a tasks directory")
+            .map(|e| e.expect("a task directory").path())
+            .collect();
+        tasks.sort();
+        for task in tasks {
+            for file in ["host", "settings"] {
+                let path = task.join(format!("{file}.rs"));
+                if path.is_file() {
+                    let name = format!(
+                        "{}_{}_{file}",
+                        krate.file_name().unwrap().to_string_lossy(),
+                        task.file_name().unwrap().to_string_lossy()
+                    )
+                    .replace(['.', '-'], "_");
+                    let path = std::fs::canonicalize(&path).expect("a task file");
+                    writeln!(out, "#[path = {:?}]\nmod {name};", path.display().to_string())
+                        .unwrap();
+                }
+            }
+        }
+    }
+    let dest = PathBuf::from(std::env::var("OUT_DIR").unwrap()).join("task_hosts.rs");
+    std::fs::write(dest, out).expect("the generated host bindings");
 }

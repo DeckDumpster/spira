@@ -1,5 +1,5 @@
-use serde_json::Value;
 use crate::world::{Watched, EVENT_SEQ_SPAN};
+use serde_json::Value;
 
 impl Watched<'_> {
     /// The readiness look: the records with an event in the one slice after `input`'s revision, and

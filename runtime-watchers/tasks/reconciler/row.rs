@@ -11,7 +11,7 @@ use super::*;
 
 pub struct TaskRow<S, E>(PhantomData<(S, E)>);
 
-impl<S: Config, E: Host> TaskRow<S, E> {
+impl<S: Config + SettingsBinding, E: Host + HostBinding> TaskRow<S, E> {
     pub const TASK: Task<S, E> =         Task {
             name: NAME,
             reads: Reads::Looks {
@@ -70,9 +70,7 @@ impl<S: Config, E: Host> TaskRow<S, E> {
 
 pub const CLASSES: &[(&str, runtime::pools::EffectClass)] = {
     use runtime::pools::EffectClass::*;
-    &[
-        ("reconciler.pass", Store),
-    ]
+    &[("reconciler.pass", Store)]
 };
 
 /// The repository map, the suspension declarations, and the directory a diagnosing agent's verdict lands in.
@@ -80,7 +78,13 @@ fn reconciler_files<S: Config>(s: &S) -> Vec<PathBuf> {
     let verdicts = spira_config::hold_diagnosis::dir(s.run_dir());
     repo_map_files(s)
         .into_iter()
-        .chain(s.watchers().reconciler.values.get("SPIRA_CTRL").map(PathBuf::from))
+        .chain(
+            s.watchers()
+                .reconciler
+                .values
+                .get("SPIRA_CTRL")
+                .map(PathBuf::from),
+        )
         .chain([verdicts])
         .collect()
 }

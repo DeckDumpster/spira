@@ -501,3 +501,8 @@ mod tests {
         assert_eq!(effects(&cmds)[0].name, WATCH_PUBLISH);
     }
 }
+
+/// What this task asks of the host's effects.
+pub trait HostBinding: crate::Host {
+    fn skuld_drafts_snapshot(&self, input: &str) -> Result<String, String>;
+}

@@ -1,6 +1,6 @@
+use crate::world::Watched;
 use std::path::Path;
 use task_kernel::world::lc_call;
-use crate::world::Watched;
 
 /// `answer` with `activating` set from the release component's activation record. An answer that
 /// is no snapshot, or holds no error, is passed on as it is.

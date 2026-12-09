@@ -1,6 +1,6 @@
-use std::path::Path;
 use crate::review_topics::{self, SayReview};
 use crate::world::Watched;
+use std::path::Path;
 
 /// Marks one comment's sequence delivered: `margin.changed`'s `record_done`.
 pub type RecordDone<'a> = &'a dyn Fn(&Path, u64, &[u64], u64) -> Result<(), String>;

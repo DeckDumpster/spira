@@ -1,7 +1,7 @@
-use std::collections::{BTreeMap, BTreeSet};
-use serde_json::Value;
-use task_kernel::world::lc_call;
 use crate::world::{Watched, EVENT_SEQ_SPAN};
+use serde_json::Value;
+use std::collections::{BTreeMap, BTreeSet};
+use task_kernel::world::lc_call;
 
 impl Watched<'_> {
     /// The skuld-drafts look: with no revision only the head, and no request. Otherwise the requests among the

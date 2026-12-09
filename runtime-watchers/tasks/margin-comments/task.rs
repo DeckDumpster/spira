@@ -666,3 +666,9 @@ mod tests {
         assert!(pubs[0]["event"].to_string().contains("c1 failed 20 times"));
     }
 }
+
+/// What this task asks of the host's effects.
+pub trait HostBinding: crate::Host {
+    fn margin_deliver(&self, input: &str) -> Result<String, String>;
+    fn margin_publish(&self, input: &str) -> Result<String, String>;
+}

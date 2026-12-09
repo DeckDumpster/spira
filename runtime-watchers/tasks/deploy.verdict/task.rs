@@ -842,3 +842,9 @@ mod tests {
         assert!(rig.journaled().iter().all(|e| e.kind.tag != STATE));
     }
 }
+
+/// What this task asks of the host's effects.
+pub trait HostBinding: crate::Host {
+    fn pr_snapshot(&self, input: &str) -> Result<String, String>;
+    fn operator_note(&self, input: &str) -> Result<String, String>;
+}

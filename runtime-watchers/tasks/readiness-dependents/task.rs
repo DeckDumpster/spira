@@ -358,3 +358,9 @@ mod tests {
         );
     }
 }
+
+/// What this task asks of the host's effects.
+pub trait HostBinding: crate::Host {
+    fn readiness_look(&self, input: &str) -> Result<String, String>;
+    fn readiness_dependents(&self, input: &str) -> Result<String, String>;
+}

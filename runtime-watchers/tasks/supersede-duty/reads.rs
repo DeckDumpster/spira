@@ -1,9 +1,9 @@
-use std::collections::{BTreeMap, BTreeSet};
-use bead::hold_review::manual_hold_of;
-use serde_json::Value;
-use task_kernel::world::lc_call;
 use crate::supersede_duty::{self, Act, Held, Reading, Verb};
 use crate::world::Watched;
+use bead::hold_review::manual_hold_of;
+use serde_json::Value;
+use std::collections::{BTreeMap, BTreeSet};
+use task_kernel::world::lc_call;
 
 impl Watched<'_> {
     fn state_of(&self, id: &str) -> String {
