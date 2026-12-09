@@ -9,55 +9,13 @@ use std::collections::BTreeMap;
 
 use runtime::event::*;
 use serde::de::DeserializeOwned;
-use serde::{Deserialize, Serialize};
+use serde::Serialize;
+
+pub use task_names::{
+    Act, Shape, BATCHER_LOCAL_STREAM, CUT_WANTED, PUBLISH_WANTED, WORK_SUBMITTED,
+};
 
 use crate::answers::{answered_spec, answers_observe, carried, lost_at_restart};
-
-/// One act `decide` asks for: the effect by its contract name, the idempotency key the
-/// contract's Act table gives it, and its input.
-#[derive(Clone, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
-pub struct Act {
-    pub effect: String,
-    pub key: String,
-    pub input: String,
-}
-
-impl Act {
-    pub fn new(effect: &str, key: impl Into<String>) -> Self {
-        Act {
-            effect: effect.into(),
-            key: key.into(),
-            input: String::new(),
-        }
-    }
-
-    pub fn with_input(mut self, input: impl Into<String>) -> Self {
-        self.input = input.into();
-        self
-    }
-}
-
-/// An effect built elsewhere, as an act; its deadline is the Act table's.
-impl From<EffectSpec> for Act {
-    fn from(spec: EffectSpec) -> Self {
-        Act {
-            effect: spec.name,
-            key: spec.key,
-            input: spec.input,
-        }
-    }
-}
-
-/// The fixed names of one task: its stream, its tick, the tag its carry is emitted under, and
-/// its observe probe with that probe's deadline.
-pub struct Shape {
-    pub name: &'static str,
-    pub stream: &'static str,
-    pub tick: EventKindTag,
-    pub state: EventKindTag,
-    pub observe: &'static str,
-    pub observe_deadline_ms: u64,
-}
 
 /// The P1 tick: one memory-only observe probe carrying `input`. The next one comes from what the row declares, never from a timer.
 pub fn on_tick(shape: &Shape, input: String) -> Vec<Command> {
@@ -132,9 +90,6 @@ pub fn deadline(acts: &[(&str, u64)], effect: &str) -> Option<u64> {
     acts.iter().find(|(n, _)| *n == effect).map(|(_, d)| *d)
 }
 
-/// `work.submitted`: a submission became cuttable (sift recorded its pass), so the batchers look now.
-pub const WORK_SUBMITTED: EventKindTag = "work.submitted";
-
 pub const CALL_WANTED: EventKindTag = "call.wanted";
 
 /// The sentinel call's carried-state tag, on [`SENTINEL_CALL_STREAM`].
@@ -148,11 +103,8 @@ pub const PUBLISH_CADENCE_MS: u64 = 1_800_000;
 
 /// How many event sequence numbers one look at the journal reads past its resume point.
 pub const EVENT_SEQ_SPAN: u64 = 10_000;
-pub const CUT_WANTED: EventKindTag = "queue.step.cut_wanted";
-pub const PUBLISH_WANTED: EventKindTag = "queue.step.publish_wanted";
 pub const SETTLE_WANTED: EventKindTag = "batch.settle_wanted";
 pub const SENTINEL_CALL_STREAM: &str = "task.sentinel-call";
-pub const BATCHER_LOCAL_STREAM: &str = "task.batcher.local";
 pub const BATCHER_FORGE_STREAM: &str = "task.batcher.forge";
 pub const QUEUE_STEP_STREAM: &str = "task.queue.step";
 pub const PUBLISH_STREAM: &str = "task.publish";

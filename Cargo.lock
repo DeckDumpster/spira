@@ -145,6 +145,7 @@ checksum = "72b3254f16251a8381aa12e40e3c4d2f0199f8c6508fbecb9d91f575e0fbb8c6"
 name = "batcher"
 version = "0.1.0"
 dependencies = [
+ "batcher-pure",
  "forge",
  "lifecycle",
  "spira-config",
@@ -157,6 +158,8 @@ name = "batcher-cut"
 version = "0.1.0"
 dependencies = [
  "batcher",
+ "batcher-pure",
+ "cut-limits",
  "forge",
  "gate",
  "libc",
@@ -181,6 +184,18 @@ dependencies = [
  "testkit",
  "toml",
  "tsd",
+]
+
+[[package]]
+name = "batcher-pure"
+version = "0.1.0"
+dependencies = [
+ "cut-limits",
+ "lifecycle",
+ "round-codes",
+ "serde",
+ "serde_json",
+ "spira-test-id",
 ]
 
 [[package]]
@@ -420,6 +435,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "cut-limits"
+version = "0.1.0"
+
+[[package]]
 name = "czar-pass"
 version = "1.0.0"
 dependencies = [
@@ -442,8 +461,11 @@ dependencies = [
 name = "deciders"
 version = "0.1.0"
 dependencies = [
+ "batcher-pure",
  "conditions",
+ "cut-limits",
  "decider",
+ "round-codes",
  "runtime",
  "runtime-host",
  "serde",
@@ -452,7 +474,9 @@ dependencies = [
  "spira-test-id",
  "task-declaration",
  "task-kernel",
+ "task-names",
  "testkit",
+ "unit-model",
 ]
 
 [[package]]
@@ -1584,6 +1608,7 @@ dependencies = [
  "ports",
  "rebase-stale",
  "release",
+ "round-codes",
  "runtime",
  "serde",
  "serde_json",
@@ -1869,6 +1894,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "round-codes"
+version = "0.1.0"
+dependencies = [
+ "serde",
+]
+
+[[package]]
 name = "round-vm"
 version = "0.1.0"
 dependencies = [
@@ -1942,8 +1974,10 @@ dependencies = [
  "spira-pub",
  "spira-test-id",
  "system-paths",
+ "task-names",
  "testkit",
  "tokio",
+ "unit-model",
  "unit-run",
 ]
 
@@ -2451,6 +2485,7 @@ dependencies = [
  "libc",
  "lifecycle",
  "ports",
+ "round-codes",
  "schemars",
  "serde",
  "serde_json",
@@ -2564,6 +2599,7 @@ dependencies = [
  "inotify",
  "libc",
  "ports",
+ "round-codes",
  "rumqttc",
  "serde",
  "serde_json",
@@ -2760,6 +2796,7 @@ dependencies = [
 name = "state-store"
 version = "0.1.0"
 dependencies = [
+ "cut-limits",
  "runtime",
  "serde",
  "serde_json",
@@ -2920,7 +2957,15 @@ dependencies = [
  "spira-world",
  "store-view",
  "system-paths",
+ "task-names",
  "testkit",
+]
+
+[[package]]
+name = "task-names"
+version = "0.1.0"
+dependencies = [
+ "serde",
 ]
 
 [[package]]
@@ -2960,6 +3005,7 @@ dependencies = [
  "batcher",
  "batcher-cut",
  "bead",
+ "deciders",
  "forge",
  "landing-pass",
  "lifecycle",
@@ -3483,6 +3529,7 @@ name = "tsd"
 version = "1.0.0"
 dependencies = [
  "ports",
+ "round-codes",
  "serde",
  "serde_json",
  "spira-otel",
@@ -3535,6 +3582,14 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "5fd4f6878c9cb28d874b009da9e8d183b5abc80117c40bbd187a1fde336be6e8"
 dependencies = [
  "tinyvec",
+]
+
+[[package]]
+name = "unit-model"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
 ]
 
 [[package]]

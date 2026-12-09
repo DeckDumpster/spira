@@ -15,8 +15,9 @@ path = "tests/conformance_mem.rs"
 required-features = ["integration"]
 
 [features]
-integration = ["runtime/integration", "spira-test-id/integration"]
+integration = ["runtime/integration", "spira-test-id/integration", "cut-limits/integration"]
 [dependencies]
+cut-limits = { path = "../cut-limits" }
 runtime = { path = "../runtime" }
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["preserve_order"] }

@@ -1,5 +1,5 @@
 //! The build script of the `deciders` crate: its code is whatever `<decider>/src/lib.rs` the
-//! subdirectories of the crate hold, and its engine-path tests whatever `<decider>/tests/it.rs`.
+//! subdirectories of the crate hold (a decider whose row its group still declares has code and no `task.toml`), and its engine-path tests whatever `<decider>/tests/it.rs`.
 //! No decider is named here or anywhere a person edits.
 
 use std::path::PathBuf;
@@ -12,15 +12,13 @@ fn main() {
     let mut dirs: Vec<PathBuf> = std::fs::read_dir(&root)
         .expect("the deciders directory")
         .map(|e| e.expect("a directory entry").path())
-        .filter(|p| p.join("task.toml").is_file())
+        .filter(|p| p.join("src/lib.rs").is_file() && !p.ends_with("src"))
         .collect();
     dirs.sort();
     let (mut modules, mut tests) = (String::new(), String::new());
     for dir in &dirs {
         println!("cargo:rerun-if-changed={}", dir.display());
         let name = dir.file_name().expect("a directory has a name").to_string_lossy();
-        let lib = dir.join("src/lib.rs");
-        assert!(lib.is_file(), "{} has a task.toml and no src/lib.rs", dir.display());
         modules.push_str(&module_line(&root, &name, true));
         let it = dir.join("tests/it.rs");
         if it.is_file() {

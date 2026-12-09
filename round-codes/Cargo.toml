@@ -1,0 +1,21 @@
+[package]
+name = "round-codes"
+license.workspace = true
+version = "0.1.0"
+edition = "2021"
+publish = false
+autotests = false
+description = "round-codes — the exit codes and words a round's steps say to their driver, and the alarm message they raise. It does no input or output."
+
+[package.metadata.spira]
+decider-crate = true
+
+[lib]
+name = "round_codes"
+path = "src/lib.rs"
+
+[features]
+integration = []
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
