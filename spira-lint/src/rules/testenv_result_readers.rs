@@ -64,10 +64,6 @@ impl Rule for TestenvResultReaders {
         true
     }
 
-    fn legacy_form(&self) -> Option<crate::allowance::Legacy> {
-        Some(crate::allowance::Legacy::Paths)
-    }
-
     fn applies_to(&self, e: &Entry) -> bool {
         SCOPE.iter().any(|s| pathspec_match(s, &e.path))
             && (e.path.ends_with(".rs") || e.path.ends_with(".sh"))

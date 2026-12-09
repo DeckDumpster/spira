@@ -1,7 +1,6 @@
 //! `otel-binaries` — every workspace crate that builds a binary depends on `spira-otel`, the one
-//! way a component sends OTLP to the metrics store. A crate that does not is listed in
-//! `spira-lint/otel-binaries-allow.d/<crate dir>` (the file holds that bead) against the open sweep bead that instruments it; the list
-//! only shrinks and a crate added to the workspace after it was written can never join it.
+//! way a component sends OTLP to the metrics store. A crate that does not is counted in
+//! `spira-lint/otel-binaries-allow`, which only shrinks.
 
 use std::collections::BTreeSet;
 
@@ -10,23 +9,9 @@ use crate::{Entry, Finding, LintError, Rule, Tree};
 pub struct OtelBinaries;
 
 const NAME: &str = "otel-binaries";
-const ALLOW_FILE: &str = "spira-lint/otel-binaries-allow.d";
+const ALLOW_FILE: &str = "spira-lint/otel-binaries-allow";
 const ROOT: &str = "Cargo.toml";
 const OTEL: &str = "spira-otel";
-
-fn bead_id(s: &str) -> bool {
-    let Some(rest) = s.strip_prefix("sp-") else {
-        return false;
-    };
-    let (head, tail) = rest
-        .split_once('.')
-        .map_or((rest, None), |(h, t)| (h, Some(t)));
-    !head.is_empty()
-        && head
-            .bytes()
-            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit())
-        && tail.is_none_or(|t| !t.is_empty() && t.bytes().all(|b| b.is_ascii_digit()))
-}
 
 fn has_dependency(manifest: &toml::Table, name: &str) -> bool {
     manifest
@@ -56,6 +41,10 @@ impl Rule for OtelBinaries {
 
     fn allow_file(&self) -> Option<&'static str> {
         Some(ALLOW_FILE)
+    }
+
+    fn allows_sites(&self) -> bool {
+        true
     }
 
     fn applies_to(&self, e: &Entry) -> bool {
@@ -89,45 +78,15 @@ impl Rule for OtelBinaries {
             }
         }
 
-        let allow = crate::allow_dir(tree, ALLOW_FILE);
-        let prior = crate::allow_dir_at(tree, ALLOW_FILE);
-        let listed: BTreeSet<&str> = allow.iter().map(|(c, _)| c.as_str()).collect();
-        let finding = |path: &str, line: Option<usize>, message: String| Finding {
-            rule: NAME,
-            path: path.into(),
-            line,
-            message,
-        };
-        let mut out = Vec::new();
-
-        for dir in &uninstrumented {
-            if !listed.contains(dir.as_str()) {
-                out.push(finding(
-                    &format!("{dir}/Cargo.toml"),
-                    None,
-                    format!("{dir} builds a binary and does not depend on {OTEL} — every component sends OTLP to the metrics store; add the dependency and push the standard run metrics (invocations, duration, outcome)"),
-                ));
-            }
-        }
-        for (dir, bead) in &allow {
-            let entry = format!("{ALLOW_FILE}/{dir}");
-            if !uninstrumented.contains(dir) {
-                out.push(finding(
-                    &entry,
-                    None,
-                    format!("lists {dir}, which is not an uninstrumented binary crate any more — remove the file (the list only shrinks)"),
-                ));
-            } else if !bead_id(bead) {
-                out.push(finding(&entry, None, format!("{dir} names no sweep bead (the file holds the open bead that instruments it)")));
-            } else if prior.as_ref().is_some_and(|p| !p.contains(dir)) {
-                out.push(finding(
-                    &entry,
-                    None,
-                    format!("new entry {dir} — the list takes no new crate; depend on {OTEL} and push at least the standard run metrics (invocations, duration, outcome)"),
-                ));
-            }
-        }
-        Ok(out)
+        Ok(uninstrumented
+            .iter()
+            .map(|dir| Finding {
+                rule: NAME,
+                path: format!("{dir}/Cargo.toml"),
+                line: None,
+                message: format!("{dir} builds a binary and does not depend on {OTEL} — every component sends OTLP to the metrics store; add the dependency and push the standard run metrics (invocations, duration, outcome)"),
+            })
+            .collect())
     }
 
     fn checked(&self) -> Option<(usize, String)> {
@@ -146,12 +105,68 @@ pub fn rules() -> Vec<Box<dyn crate::Rule>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::testutil::TempDir;
 
-    #[test_id(tv99iim)]
+    fn workspace(t: &TempDir, member: &str) -> Vec<String> {
+        t.write(
+            "Cargo.toml",
+            &format!("[workspace]\nmembers = [\"{member}\"]\n"),
+        );
+        t.write(
+            &format!("{member}/Cargo.toml"),
+            "[package]\nname = \"c\"\n[dependencies]\n",
+        );
+        t.write(&format!("{member}/src/main.rs"), "fn main() {}\n");
+        [
+            "Cargo.toml".to_string(),
+            format!("{member}/Cargo.toml"),
+            format!("{member}/src/main.rs"),
+        ]
+        .into()
+    }
+
+    fn run(t: &TempDir, files: &[String]) -> Vec<String> {
+        let tree = Tree::from_paths(
+            t.path(),
+            files.iter().cloned(),
+            std::iter::empty::<String>(),
+        );
+        crate::check_allowed(&tree, &OtelBinaries)
+            .unwrap()
+            .iter()
+            .map(|f| f.to_string())
+            .collect()
+    }
+
+    #[test_id(tx2ips3)]
     #[test]
-    fn bead_ids() {
-        assert!(bead_id("sp-vpfp3i") && bead_id("sp-vpfp3i.2"));
-        assert!(!bead_id("") && !bead_id("sp-") && !bead_id("vpfp3i") && !bead_id("sp-a.b"));
+    fn an_allowed_crate_moved_to_a_new_directory_needs_no_edit_to_the_allow_file() {
+        let t = TempDir::new("ob-move");
+        t.write(ALLOW_FILE, "1\n");
+        assert!(run(&t, &workspace(&t, "old")).is_empty());
+        t.remove("old/src/main.rs");
+        t.remove("old/Cargo.toml");
+        assert!(run(&t, &workspace(&t, "tasks-new")).is_empty());
+    }
+
+    #[test_id(tsn9xyy)]
+    #[test]
+    fn a_crate_beyond_the_count_is_found_and_an_unfilled_count_is_lowered() {
+        let t = TempDir::new("ob-count");
+        let files = workspace(&t, "old");
+        assert_eq!(run(&t, &files).len(), 1);
+        t.write(ALLOW_FILE, "1\n");
+        assert!(run(&t, &files).is_empty());
+        t.write(
+            "old/Cargo.toml",
+            "[package]\nname = \"c\"\n[dependencies]\nspira-otel = { path = \"../spira-otel\" }\n",
+        );
+        let got = run(&t, &files);
+        assert_eq!(got.len(), 1, "{got:?}");
+        assert!(
+            got[0].contains("which now has 0 — remove the line"),
+            "{got:?}"
+        );
     }
 
     #[test_id(t6f76i8)]

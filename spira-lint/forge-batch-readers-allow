@@ -1,6 +1,4 @@
-# forge-batch-readers: files outside the queue that still read or plant a forge batch's open,
-# prepared or forge-state file in a queue directory, one repo-relative path per line. Blank
-# lines and `#` comments are ignored.
+# forge-batch-readers: how many sites the rule allows, as `<count>` or `<count> <key>`. Generated:
+# spira-lint --only forge-batch-readers --emit-allow.
 #
-# SHRINK-ONLY. A line leaves when its file asks `queue batch show` instead; nothing is ever
-# added for a NEW reader.
+# SHRINK-ONLY. The count goes down as sites are fixed; it is never raised for new code.
