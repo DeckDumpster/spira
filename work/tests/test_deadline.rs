@@ -16,6 +16,7 @@ fn workspace() -> PathBuf {
 
 struct Fixture {
     persona: Option<&'static str>,
+    path: Option<std::ffi::OsString>,
     dir: testkit::TempDir,
 }
 
@@ -66,7 +67,11 @@ impl Fixture {
         git(&["init", "-q", "-b", "main"]);
         git(&["add", "-A"]);
         git(&["commit", "-q", "-m", "base"]);
-        Fixture { dir, persona: None }
+        Fixture {
+            dir,
+            persona: None,
+            path: None,
+        }
     }
 
     fn marks_dir(&self) -> PathBuf {
@@ -111,6 +116,10 @@ impl Fixture {
     }
 
     fn work_test_guarded(&self, hang: u64, keys: (u64, u64, u64, u64), args: &[&str]) -> Ran {
+        self.work(hang, keys, &[&["test", "-p", "fx"], args].concat())
+    }
+
+    fn work(&self, hang: u64, keys: (u64, u64, u64, u64), args: &[&str]) -> Ran {
         let hang = hang.to_string();
         let secs = [keys.0, keys.1, keys.2, keys.3].map(|n| n.to_string());
         let mut keys = vec![
@@ -131,8 +140,10 @@ impl Fixture {
             c.env("SPIRA_RUNE", persona)
                 .env("SPIRA_WORK_BEAD_ID", "sp-calls");
         }
+        if let Some(path) = &self.path {
+            c.env("PATH", path);
+        }
         let child = c
-            .args(["test", "-p", "fx"])
             .args(args)
             .current_dir(self.dir.path())
             .env(spira_config::process::TOML_ENV, &toml)
@@ -397,4 +408,98 @@ fn an_end_the_store_did_not_take_is_sent_again() {
 #[test]
 fn a_refused_begin_sends_no_end() {
     assert_eq!(edges_sent(&[0]), ["begin"]);
+}
+
+/// A manifest cargo rejects, and what cargo itself says of it in that directory.
+fn break_manifest(f: &Fixture) -> String {
+    std::fs::write(f.dir.path().join("Cargo.toml"), "not a manifest").unwrap();
+    let o = Command::new("cargo")
+        .args(["metadata", "--format-version", "1", "--no-deps"])
+        .current_dir(f.dir.path())
+        .output()
+        .unwrap();
+    let said = String::from_utf8(o.stderr).unwrap();
+    assert!(!o.status.success() && said.contains("error"), "{said}");
+    said
+}
+
+fn assert_cargo_refusal(r: &Ran, verb: &str, cargo_said: &str) {
+    assert_eq!(r.code, work::REFUSED, "{}", r.out);
+    assert!(
+        r.out.starts_with(&format!(
+            "work {verb}: cargo metadata failed with exit status 101"
+        )),
+        "{}",
+        r.out
+    );
+    assert!(r.out.contains("fix the `Cargo.toml`"), "{}", r.out);
+    assert!(r.out.contains(cargo_said), "{}", r.out);
+}
+
+#[test_id(tafzf92)]
+#[test]
+fn work_test_on_a_broken_manifest_carries_cargos_status_and_stderr() {
+    let f = Fixture::new();
+    let said = break_manifest(&f);
+    let r = f.work_test((30, 1, 30, 1), &["--lib"]);
+    assert_cargo_refusal(&r, "test", &said);
+}
+
+#[test_id(tgy6a9j)]
+#[test]
+fn work_crates_on_a_broken_manifest_carries_cargos_status_and_stderr() {
+    let f = Fixture::new();
+    testkit::git(f.dir.path(), &["branch", "local/main"]);
+    let crates = || f.work(HANG_SECS_UNUSED, (30, 1, 30, 1), &["crates"]);
+    let sound = crates();
+    assert_eq!((sound.code, sound.out.as_str()), (0, "\n"));
+    let said = break_manifest(&f);
+    assert_cargo_refusal(&crates(), "crates", &said);
+}
+
+#[test_id(tf47mbu)]
+#[test]
+fn a_cargo_metadata_cut_at_its_deadline_is_named_as_cut_with_the_seconds() {
+    let mut f = Fixture::new();
+    let bin = f.dir.path().join("fake-bin");
+    std::fs::create_dir(&bin).unwrap();
+    testkit::write_exe(
+        bin.join("cargo"),
+        "#!/bin/sh\necho 'waiting for a lock' >&2\nexec sleep 600\n",
+    );
+    let rest = std::env::var_os("PATH").unwrap();
+    let dirs = std::iter::once(bin).chain(std::env::split_paths(&rest));
+    f.path = Some(std::env::join_paths(dirs).unwrap());
+    let r = f.work_test((30, 1, 30, 1), &["--lib"]);
+    assert_eq!(r.code, work::REFUSED, "{}", r.out);
+    assert!(
+        r.out
+            .contains("cargo metadata was cut at its deadline of 5 seconds (exit status 124)")
+            && r.out.contains("did not answer within the bound")
+            && r.out.contains("`cargo metadata --format-version 1 --no-deps` by hand")
+            && r.out.contains("waiting for a lock"),
+        "{}",
+        r.out
+    );
+}
+
+#[test_id(ta7vkt8)]
+#[test]
+fn a_cargo_that_cannot_run_is_said_to_be_not_runnable() {
+    let mut f = Fixture::new();
+    let bin = f.dir.path().join("only-git");
+    std::fs::create_dir(&bin).unwrap();
+    let git = std::env::split_paths(&std::env::var_os("PATH").unwrap())
+        .map(|d| d.join("git"))
+        .find(|g| g.is_file())
+        .unwrap();
+    std::os::unix::fs::symlink(git, bin.join("git")).unwrap();
+    f.path = Some(bin.into_os_string());
+    let r = f.work_test((30, 1, 30, 1), &["--lib"]);
+    assert_eq!(r.code, work::REFUSED, "{}", r.out);
+    assert!(
+        r.out.contains("cargo is not runnable") && r.out.contains("exit status 127"),
+        "{}",
+        r.out
+    );
 }

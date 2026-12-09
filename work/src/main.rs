@@ -636,9 +636,12 @@ fn crates(args: &[String]) -> i32 {
         eprintln!("{}", refusal(R::CratesGit, "crates", &[("base", base)]));
         return REFUSED;
     };
-    let Some(meta) = cargo_metadata() else {
-        eprintln!("{}", refusal(R::CratesCargo, "crates", &[]));
-        return REFUSED;
+    let meta = match cargo_metadata("crates") {
+        Ok(m) => m,
+        Err(why) => {
+            eprintln!("{why}");
+            return REFUSED;
+        }
     };
     match work::crates_selection(&diff, &meta) {
         Ok(c) => {
@@ -665,13 +668,31 @@ fn diff_against(base: &str) -> Option<Vec<u8>> {
     o.ok().filter(|o| o.status.success()).map(|o| o.stdout)
 }
 
-fn cargo_metadata() -> Option<String> {
-    let o = spira_config::bounded::bounded("cargo")
+/// The workspace as cargo reports it, or `verb`'s refusal saying why cargo did not.
+fn cargo_metadata(verb: &str) -> Result<String, String> {
+    use spira_config::bounded::{bounded, CALL_TIMEOUT_SECS, EXIT_DEADLINE};
+    let o = bounded("cargo")
         .args(["metadata", "--format-version", "1", "--no-deps"])
-        .output();
-    o.ok()
-        .filter(|o| o.status.success())
-        .map(|o| String::from_utf8_lossy(&o.stdout).into_owned())
+        .output()
+        .map_err(|e| refusal(R::CargoNotRun, verb, &[("err", &e.to_string())]))?;
+    if o.status.success() {
+        return Ok(String::from_utf8_lossy(&o.stdout).into_owned());
+    }
+    let status = o.status.code().unwrap_or(-1);
+    let why = match status {
+        EXIT_DEADLINE => refusal(R::CargoCut, verb, &[("secs", CALL_TIMEOUT_SECS)]),
+        126 | 127 => refusal(
+            R::CargoNotRun,
+            verb,
+            &[("err", &format!("exit status {status}"))],
+        ),
+        _ => refusal(R::CargoFailed, verb, &[("status", &status.to_string())]),
+    };
+    let mut why = format!("{why}\n{}", String::from_utf8_lossy(&o.stderr));
+    if why.ends_with('\n') {
+        why.pop();
+    }
+    Err(why)
 }
 
 /// `timeout`'s code for a deadline.
@@ -775,8 +796,12 @@ fn test(args: &[String]) -> i32 {
         Ok(h) => h,
         Err(e) => return refuse(R::TestDeadline, &[("err", &e)]),
     };
-    let Some(meta) = cargo_metadata() else {
-        return refuse(R::TestCargo, &[]);
+    let meta = match cargo_metadata("test") {
+        Ok(m) => m,
+        Err(why) => {
+            eprintln!("{why}");
+            return REFUSED;
+        }
     };
     let members = match gate::compose::parse_metadata(&meta) {
         Ok(m) => m,
@@ -1605,7 +1630,8 @@ impl RowLog {
 /// What `{affected}` expands to for this worktree's diff against `base`. A diff or a workspace
 /// that cannot be read checks the whole workspace: the safe direction.
 fn affected_scope(base: &str) -> work::Affected {
-    let (Some(diff), Some(meta)) = (diff_against(base), cargo_metadata()) else {
+    let meta = cargo_metadata("checks").map_err(|why| println!("{why}"));
+    let (Some(diff), Ok(meta)) = (diff_against(base), meta) else {
         println!("work checks: cannot read the diff against {base} or the cargo workspace; checking the whole workspace");
         return work::Affected::Workspace(Vec::new());
     };
@@ -1620,7 +1646,8 @@ fn affected_scope(base: &str) -> work::Affected {
 /// The crates `work crates` selects for this worktree's diff against `base`; empty when the diff
 /// or the workspace cannot be read.
 fn selected_crates(base: &str) -> Vec<String> {
-    let (Some(diff), Some(meta)) = (diff_against(base), cargo_metadata()) else {
+    let meta = cargo_metadata("checks").map_err(|why| eprintln!("{why}"));
+    let (Some(diff), Ok(meta)) = (diff_against(base), meta) else {
         return Vec::new();
     };
     work::crates_selection(&diff, &meta).unwrap_or_default()
