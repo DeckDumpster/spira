@@ -157,20 +157,6 @@ stack stands.
 
 Unit tests in `src/` cover seeded tie order, the unit doubles and the fixtures root.
 
-The integration tests need the `integration` feature. `tests/it/` is one test binary:
+The crate has no `tests/` target and its dev-dependencies do not include `spira-runtime`. What ran the world end to end
+is a scenario of [`spira-sim`](../spira/sim/README.md)'s test program, played by the built `sim`.
 
-| Module | What it holds |
-|---|---|
-| `runtime_tasks` | The service's whole task table booted as the service boots it and run for virtual hours on the quiet world: the same seed gives the same journal and the same effects in the same order, and no process is spawned (a `CountingProc` that refuses every spawn counts them). |
-| `whole_loop` | A bead filed, claimed, submitted, screened, cut into a round, certified and landed on the service's real registrations, with doubles that answer from an in-memory lifecycle store driven by `lifecycle::bead::apply`. It also kills the scheduler at chosen points (a `FaultyJournal`), restarts it over the surviving journal, store and units, and requires the result to equal the uninterrupted run. |
-| `fixture_schema` | Every fixture line parses into a closed shape with anonymised ids. |
-| `replay` | The whole-slice check, marked ignored because it costs seconds. |
-| `profile_tasks` | An ignored diagnostic that counts journal events and handler time per stream. |
-
-`tests/git_idle.rs`, `git_idle_sub_hour.rs`, `git_idle_concierge.rs` and `git_idle_reaper.rs` are separate binaries because each rewrites
-`PATH`. They run the service's registrations on a `Sim` with the real effect implementations behind chosen
-doubles and a logging `git` wrapper first on `PATH`, and assert that an idle virtual hour starts no `git` and
-that a moved ref wakes only the reads that depend on it. `tests/goodput_fixture.rs` computes goodput directly
-over the captured slices.
-
-Not covered: the whole-slice replay check in any tier that skips ignored tests.

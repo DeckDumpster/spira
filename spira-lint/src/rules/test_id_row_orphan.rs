@@ -12,7 +12,7 @@ use std::sync::Mutex;
 
 use spira_config::unit_tier::{DenyList, DENY_LIST_ENV};
 
-use crate::rust_test::literal_test_ids;
+use crate::rust_test::{carries_ids, test_ids};
 use crate::{Entry, Finding, LintError, Rule, Tree};
 
 const NAME: &str = "test-id-row-orphan";
@@ -49,7 +49,7 @@ impl Rule for TestIdRowOrphan {
     }
 
     fn applies_to(&self, e: &Entry) -> bool {
-        super::test_id_unstamped::in_scope(&e.path)
+        carries_ids(&e.path)
     }
 
     fn check(&self, tree: &Tree) -> Result<Vec<Finding>, LintError> {
@@ -71,7 +71,7 @@ impl Rule for TestIdRowOrphan {
         let mut carried = BTreeSet::new();
         for e in crate::scope(tree, self)? {
             if let Some(src) = tree.content(e) {
-                carried.extend(literal_test_ids(src).into_iter().map(|(_, id)| id));
+                carried.extend(test_ids(&e.path, src).into_iter().map(|(_, id)| id));
             }
         }
         let mut out = Vec::new();
@@ -116,23 +116,18 @@ test: its landing clears the row."
 
 impl TestIdRowOrphan {
     fn file_at(&self, tree: &Tree, base: &str, id: &str) -> Option<String> {
-        let out = tree
-            .git(&[
-                "grep",
-                "-l",
-                "-F",
-                "-e",
-                &format!("test_id({id})"),
-                base,
-                "--",
-                "*.rs",
-            ])
-            .ok()?;
-        String::from_utf8_lossy(&out)
-            .lines()
-            .filter_map(|l| l.strip_prefix(base)?.strip_prefix(':'))
-            .map(str::to_string)
-            .next()
+        let at = |pattern: String, pathspec: &str| {
+            let out = tree
+                .git(&["grep", "-l", "-F", "-e", &pattern, base, "--", pathspec])
+                .ok()?;
+            String::from_utf8_lossy(&out)
+                .lines()
+                .filter_map(|l| l.strip_prefix(base)?.strip_prefix(':'))
+                .map(str::to_string)
+                .next()
+        };
+        at(format!("test_id({id})"), "*.rs")
+            .or_else(|| at(format!("id = \"{id}\""), "spira/sim/scenarios/*.toml"))
     }
 }
 
@@ -267,6 +262,46 @@ mod tests {
             got[0].message,
             "test:t0aaaaa is disabled on sp-x and no test carries it any more: clear the row (test-registry activate --test test:t0aaaaa --reason … --actor …) or keep the test"
         );
+    }
+
+    #[test_id(t7bimjq)]
+    #[test]
+    fn a_row_whose_id_only_a_scenario_file_carries_is_no_finding_and_is_one_when_that_file_loses_it(
+    ) {
+        let t = TempDir::new("tidorphan-scenario");
+        t.write("deny", ROW);
+        t.write(
+            "spira/sim/scenarios/a.toml",
+            "id = \"t0aaaaa\"\ncheck = \"a\"\n",
+        );
+        let deny = t.path().join("deny").to_str().unwrap().to_string();
+        let with = |body: &str| {
+            t.write("spira/sim/scenarios/a.toml", body);
+            Tree::from_paths(
+                t.path(),
+                ["spira/sim/scenarios/a.toml"],
+                std::iter::empty::<&str>(),
+            )
+            .with_deny_list(Some(deny.clone()))
+            .with_base(Some("main".into()))
+            .with_git(Box::new(|a| match a[0] {
+                "rev-parse" => Ok(b"B\n".to_vec()),
+                "merge-base" => Ok(b"F\n".to_vec()),
+                "grep" if a[4].starts_with("id = ") => {
+                    Ok(b"F:spira/sim/scenarios/a.toml\n".to_vec())
+                }
+                "grep" => Ok(Vec::new()),
+                _ => Err("unexpected".into()),
+            }))
+        };
+        let r = TestIdRowOrphan::default();
+        assert!(r
+            .check(&with("id = \"t0aaaaa\"\ncheck = \"a\"\n"))
+            .unwrap()
+            .is_empty());
+        let got = r.check(&with("check = \"a\"\n")).unwrap();
+        assert_eq!(got.len(), 1, "{got:?}");
+        assert_eq!(got[0].path, "spira/sim/scenarios/a.toml");
     }
 
     #[test_id(t482td6)]

@@ -71,9 +71,8 @@ and is ready, and what the pass must call.
 
 The full key tables are in [spira/sim/README.md](../../spira/sim/README.md).
 
-Tests may also write a scenario in Rust. The loop-world tests construct a `loopworld::Script` and lay extra
-doubles over the standard ones with `loopworld::run_with`; the tests in `sim/tests/it` build their doubles and
-scripts directly on `sim::Sim` or the `VirtualDriver`.
+A scenario file that carries an `id` is a test of the simulation's one test program (`spira/sim/tests/scenarios.rs`), which
+reads its list from the files when it starts.
 
 ## How scenarios are replayed
 
@@ -96,7 +95,7 @@ real and a simulated implementation; `runtime::ports` re-exports them. The simul
 | Port implementation | Used by | For |
 |---|---|---|
 | `VirtualClock` | `sim::Sim`, `sim::replay`, `loopworld`, the `sim` tests | The one clock of a run. The event loop advances it to each event's time; the engine, the scripted unit manager and the in-memory state store all read the same instance, so a timer, a unit's end and a lock expiry agree on what time it is. |
-| `CountingProc::refusing()` | `loopworld`, `sim/tests/it` | Proof that an in-process run starts no process. It refuses every spawn and counts the attempts; a test plants one effect that tries to fork, to show the count would see it. |
+| `CountingProc::refusing()` | `loopworld` | Proof that an in-process run starts no process. It refuses every spawn and counts the attempts; a test plants one effect that tries to fork, to show the count would see it. |
 | `SeededRng` | `registryworld` | The generator handed to the test registry's verbs. |
 | `WallClock` | the git-idle tests | The clock of the scripted unit manager in tests that run real effect implementations. |
 
@@ -134,18 +133,13 @@ profile compiles both simulator crates and several crates under them at optimisa
 
 What that covers:
 
-- the event loop's determinism;
-- the whole task table of the service run for virtual hours on the quiet world, deterministic and spawning
-  nothing;
-- the whole loop on the service's registrations, including scheduler crashes at chosen store writes and the
-  restart that follows;
-- every loop-world property test in `spira/sim/tests/it/loop_*.rs`;
-- the shipped scenarios, each run by a test;
+- the event loop's determinism, in the unit tests of `sim`;
+- the shipped scenarios and every other scenario file that carries an `id`, each played by the built `sim run` as
+  one test of the simulation's test program;
 - that `sim::doubles::TASK_EFFECTS` matches the service's task table (a test in `spira-runtime`).
 
-What it does not run:
-
-- the whole-slice replay check. Its test is marked ignored.
+What it does not run: the whole-task-table idle and replay tests of the earlier test programs, which were deleted
+to be written again as scenarios.
 
 The test environment has a `sim` lane: a suite whose header names it runs in a separate container with its own
 process and memory limits. No suite file in the tree carries that header.

@@ -2243,14 +2243,9 @@ dependencies = [
  "spira-desired-state",
  "spira-lc",
  "spira-otel",
- "spira-pub",
- "spira-runtime",
- "spira-store",
  "spira-test-id",
  "state-store",
- "store-view",
  "testkit",
- "toml",
 ]
 
 [[package]]
@@ -2568,7 +2563,6 @@ version = "0.1.0"
 dependencies = [
  "batcher-cut",
  "lifecycle",
- "queue",
  "runtime",
  "serde",
  "serde_json",

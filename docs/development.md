@@ -363,7 +363,7 @@ tasks racing, a scheduler crash between two store writes, a round that goes red 
 | Write | When | Where |
 |---|---|---|
 | A `TaskRig` test | One handler's decisions. | Beside the task in `spira-runtime`. |
-| A loop-world test | Several tasks through the real engine, with every effect a double and no process started. | `spira/sim/tests/it/loop_*.rs`, building a `loopworld::Script`. |
+| A loop-world test | Several tasks through the real engine, with every effect a double and no process started. | a `loop` scenario in `spira/sim/scenarios/`, played by `spira/sim/tests/scenarios.rs`. |
 | A scenario file | A named situation worth keeping. | `spira/sim/scenarios/<name>.toml`; `sim run <name> [--seed N]` runs it. |
 
 A failing run prints `seed <N>: <why>`; `sim run <scenario> --seed <N>` repeats it. See [simulator](components/simulator.md).

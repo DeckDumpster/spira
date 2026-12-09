@@ -1675,6 +1675,25 @@ mod tests {
         }
     }
 
+    #[test_id(tebepqt)]
+    #[test]
+    fn a_scenario_file_of_the_simulation_selects_the_crate_that_holds_it() {
+        let json = r#"{"workspace_root":"/t","workspace_members":["a","b","c"],"packages":[
+            {"id":"a","name":"sim","manifest_path":"/t/sim/Cargo.toml","dependencies":[]},
+            {"id":"b","name":"spira-sim","manifest_path":"/t/spira/sim/Cargo.toml","dependencies":[{"name":"sim","path":"/t/sim"}]},
+            {"id":"c","name":"spira","manifest_path":"/t/spira/Cargo.toml","dependencies":[]}]}"#;
+        for path in ["spira/sim/scenarios/happy-path.toml", "spira/sim/scenarios/checks/x.toml"] {
+            let raw = format!(":100644 100644 aaa bbb M\0{path}\0");
+            for transitive in [false, true] {
+                assert_eq!(
+                    select_crates(raw.as_bytes(), json, transitive).unwrap(),
+                    v(&["spira-sim"]),
+                    "{path}"
+                );
+            }
+        }
+    }
+
     #[test_id(t87z1ns)]
     #[test]
     fn a_workspace_input_touches_every_member() {

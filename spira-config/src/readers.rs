@@ -27,7 +27,6 @@ pub const REGISTRY_READERS: &[&str] = &[
     "spira-config",
     "spira-lint",
     "spira-runtime",
-    "spira-sim",
     "testenv",
     "watchd",
     "watchdog",

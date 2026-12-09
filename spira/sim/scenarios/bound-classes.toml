@@ -2,6 +2,7 @@
 # cockpit's SP_BOUND reads after it, while build-disk fills with planned and reactive sessions.
 # Run it with `sim run bound-classes`. The runes are the home's own; a [rune.<name>] table lays a
 # declaration over one.
+id = "tcq4s20"
 driver = "calls"
 max_dwarves = 7
 max_live = 40
