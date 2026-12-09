@@ -763,8 +763,9 @@ pub(super) fn call_mender(
     let results = rounds_dir(c).join(format!("{batch}.results"));
     let kept;
     let attribution = if attribution.is_empty() && suite == BUILD_RED {
-        kept = fs::read_to_string(build_attribution_file(&rounds_dir(c), batch, pass))
-            .unwrap_or_default();
+        let file = build_attribution_file(&rounds_dir(c), batch, pass);
+        kept = fs::read_to_string(&file).unwrap_or_default();
+        let _ = fs::remove_file(&file);
         kept.as_str()
     } else {
         attribution
