@@ -1977,7 +1977,7 @@ impl Scripts for RealScripts {
         }
     }
     fn prebuild_start(&self, repo: &str, head: &str, log: &Path) -> Result<(), String> {
-        use runtime::units::{UnitProps, UnitSpec, Units};
+        use runtime::units::{UnitProps, Units};
         let exe = std::env::current_exe().map_err(|e| e.to_string())?;
         let units =
             runtime::units::SystemdUnits::connect(std::sync::Arc::new(runtime::ports::WallClock))
