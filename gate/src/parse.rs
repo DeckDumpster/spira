@@ -395,9 +395,9 @@ pub fn red_units(out: &str, tiers: &[Tier]) -> Vec<String> {
     units
 }
 
-/// The compiler-cache server could not serve the compile (lost connection, or could not
-/// create its temporary folder): the cache's fault, never a red on either side of the base
-/// comparison.
+/// The compiler cache could not serve the compile (lost connection, no temporary folder, or
+/// a socket path too long to start): the cache's fault, never a red on either side of the
+/// base comparison.
 pub fn cache_transport_failure(out: &str) -> bool {
     let lower = out.to_lowercase();
     lower.contains("sccache: error")
@@ -406,6 +406,7 @@ pub fn cache_transport_failure(out: &str) -> bool {
             "connection refused",
             "failed to execute compile",
             "failed to create temp dir",
+            "path must be shorter than sun_len",
         ]
         .iter()
         .any(|m| lower.contains(m))
@@ -636,6 +637,20 @@ mod tests {
             cache_failure_line("SCCACHE: Error: Failed to create temp dir\n"),
             Some("SCCACHE: Error: Failed to create temp dir")
         );
+    }
+
+    #[test_id(t20ffbv)]
+    #[test]
+    fn a_socket_path_too_long_is_a_cache_fault_only_in_sccaches_own_error() {
+        let long = "sccache: error: path must be shorter than SUN_LEN\n";
+        assert!(cache_transport_failure(long));
+        assert_eq!(
+            cache_failure_line(long),
+            Some("sccache: error: path must be shorter than SUN_LEN")
+        );
+        assert!(!cache_transport_failure(
+            "test x ... FAILED: path must be shorter than SUN_LEN\n"
+        ));
     }
 
     #[test_id(tx4c6ih)]

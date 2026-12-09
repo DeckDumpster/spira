@@ -7597,6 +7597,30 @@ fn a_trial_whose_cache_server_cannot_create_its_temp_dir_retries_without_the_cac
     assert_eq!(f.env_of(n - 1, "RUSTC_WRAPPER"), "");
 }
 
+const SUN_LEN_FAULT: &str = "sccache: error: path must be shorter than SUN_LEN";
+
+#[test_id(tv9mimw)]
+#[test]
+fn a_trial_whose_cache_socket_path_is_too_long_retries_without_the_cache() {
+    let f = Fake::new();
+    f.runs.borrow_mut().insert(
+        MERGE_SHA.into(),
+        (1, format!("test-a.sh RED\n{SUN_LEN_FAULT}")),
+    );
+    f.runs
+        .borrow_mut()
+        .insert(format!("{MERGE_SHA}:uncached"), (0, String::new()));
+    assert_eq!(f.run(), PASS, "{}", f.stderr());
+    assert!(
+        f.stderr()
+            .contains("retrying the trial once without the compiler cache"),
+        "{}",
+        f.stderr()
+    );
+    let n = f.ran.borrow().len();
+    assert_eq!(f.env_of(n - 1, "RUSTC_WRAPPER"), "");
+}
+
 /// A trial that loses the cache on both runs is build-cache-fault quoting the server's line.
 #[test_id(t5lkzq1)]
 #[test]
@@ -7616,6 +7640,50 @@ fn a_trial_that_cannot_create_the_cache_temp_dir_twice_is_build_cache_fault() {
         f.verdict_line()
     );
     assert!(f.stderr().contains("os error 2) at path"), "{}", f.stderr());
+}
+
+#[test_id(tq4ilj6)]
+#[test]
+fn a_trial_whose_cache_socket_path_is_too_long_twice_is_build_cache_fault() {
+    let f = Fake::new();
+    let out = format!("test-a.sh RED\n{SUN_LEN_FAULT}");
+    f.runs
+        .borrow_mut()
+        .insert(MERGE_SHA.into(), (1, out.clone()));
+    f.runs
+        .borrow_mut()
+        .insert(format!("{MERGE_SHA}:uncached"), (1, out));
+    assert_eq!(f.run(), NOVERDICT, "{}", f.stderr());
+    assert!(
+        f.verdict_line().contains("reason=build-cache-fault"),
+        "{}",
+        f.verdict_line()
+    );
+    assert!(
+        f.stderr()
+            .contains(&format!("not a fault in {BR}: {SUN_LEN_FAULT}")),
+        "{}",
+        f.stderr()
+    );
+}
+
+#[test_id(try8idy)]
+#[test]
+fn a_base_trial_whose_cache_socket_path_is_too_long_judges_neither_side() {
+    let f = Fake::new();
+    f.runs
+        .borrow_mut()
+        .insert(MERGE_SHA.into(), (1, "test-a.sh RED".into()));
+    f.runs
+        .borrow_mut()
+        .insert(BASE.into(), (1, format!("test-a.sh RED\n{SUN_LEN_FAULT}")));
+    assert_eq!(f.run(), NOVERDICT, "{}", f.stderr());
+    assert!(
+        f.verdict_line().contains("reason=build-cache-fault"),
+        "{}",
+        f.verdict_line()
+    );
+    assert!(f.stderr().contains("judged neither"), "{}", f.stderr());
 }
 
 /// A trial whose cache is already off, or whose red is not a cache fault, is never retried; a
