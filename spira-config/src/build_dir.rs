@@ -33,7 +33,8 @@
 //!   judges every crate changed since that record by unit: a `.fingerprint` unit stamped after the
 //!   newest mtime and ctime of the crate's changed files is kept, any other is removed, and a crate
 //!   left with no kept unit (or with a deleted file) is cleaned, before the new record is written,
-//!   so the record never names bytes the artifacts were not built from.
+//!   so the record never names bytes the artifacts were not built from. First it removes each
+//!   unit built since the last release whose outputs name another checkout as its source.
 //! - **Flat folders move once.** [`migrate_flat`] moves each idle `dir.<n>` that records its
 //!   repository into that repository's directory and deletes the other idle ones.
 //! - **Three deletions, no age rule.** A whole folder is deleted only while idle, and only:
@@ -2351,6 +2352,39 @@ const CLEAN_BEGAN: &str = ".unit-tests-clean-began";
 /// Where [`BUILT_RECORD`] waits while [`repoint`] judges the units it describes.
 const BUILT_UNJUDGED: &str = ".unit-tests-built-unjudged";
 pub const BUILT_STAMP: &str = ".unit-tests-built-stamp";
+/// When a release last judged which checkout compiled each unit. It travels with the units.
+pub const BUILT_RELEASED: &str = ".target-clean-released";
+/// In a unit's fingerprint directory: the mount a sandboxed build saw its tree at, then that
+/// tree. [`CLEAN_SCRIPT`] reads it, for the compile it is not older than.
+const COMPILED_AT_MOUNT: &str = "compiled-at-mount";
+const MOUNT_BEGAN: &str = ".target-clean-mount-began";
+
+/// The time on `dir`'s filesystem before a build in it, for [`note_mounted_units`].
+pub fn build_began(dir: &Path) -> std::io::Result<SystemTime> {
+    std::fs::create_dir_all(dir)?;
+    std::fs::write(dir.join(MOUNT_BEGAN), "")?;
+    std::fs::metadata(dir.join(MOUNT_BEGAN))?.modified()
+}
+
+/// Record on each unit of `dir` compiled since `began` that the `mount` its outputs name is
+/// `tree`: without it a release takes the unit for another checkout's.
+pub fn note_mounted_units(
+    dir: &Path,
+    began: SystemTime,
+    mount: &Path,
+    tree: &Path,
+) -> std::io::Result<()> {
+    let tree = tree.canonicalize()?;
+    let mark = format!("{}\n{}\n", mount.display(), tree.display());
+    for unit in fingerprint_dirs(dir) {
+        let compiled = std::fs::metadata(unit.join("invoked.timestamp")).and_then(|m| m.modified());
+        if compiled.is_ok_and(|at| at >= began) {
+            std::fs::write(unit.join(COMPILED_AT_MOUNT), &mark)?;
+        }
+    }
+    Ok(())
+}
+
 /// Why [`BUILT_RECORD`] is gone; [`CLEAN_SCRIPT`] reads it into a `missing-record` act's inputs.
 const BUILT_GONE: &str = ".unit-tests-built-gone";
 
