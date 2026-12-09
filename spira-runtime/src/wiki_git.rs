@@ -83,8 +83,9 @@ fn apply_with(program: &Path, dir: &Path, held: &Held) -> Result<String, String>
     if !spira_config::overrides::declared(dir)? {
         return Ok(String::new());
     }
-    // Read before the child: a file edited while it runs must differ at the next look.
-    let key = overrides_key(dir);
+    // Read before the child: what changes while it runs must differ at the next look.
+    let inputs = inputs_key(dir);
+    let key = inputs.clone().zip(layers_key()).map(|(i, l)| i + &l);
     if key.is_some() && *held.lock().unwrap_or_else(|e| e.into_inner()) == key {
         return Ok(String::new());
     }
@@ -106,7 +107,11 @@ fn apply_with(program: &Path, dir: &Path, held: &Held) -> Result<String, String>
         String::from_utf8_lossy(&out.stdout),
         String::from_utf8_lossy(&out.stderr)
     );
-    *held.lock().unwrap_or_else(|e| e.into_inner()) = key.filter(|_| out.status.success());
+    // The layers are read again: apply() may write one, and its own write must not re-run it.
+    *held.lock().unwrap_or_else(|e| e.into_inner()) = inputs
+        .zip(layers_key())
+        .filter(|_| out.status.success())
+        .map(|(i, l)| i + &l);
     if out.status.success() {
         Ok(said.trim().to_string())
     } else {
@@ -132,20 +137,35 @@ fn apply_failure(code: Option<i32>, said: &str) -> String {
     }
 }
 
-/// What an apply pass depends on: each declared spec, each config layer, the landing ref's sha
-/// and the resolved release. `None` when any part cannot be read, so the pass runs.
-fn overrides_key(dir: &Path) -> Option<String> {
+fn stamp(p: &Path) -> Option<String> {
+    let m = std::fs::metadata(p).ok()?;
+    let ns = m
+        .modified()
+        .ok()?
+        .duration_since(std::time::UNIX_EPOCH)
+        .ok()?
+        .as_nanos();
+    Some(format!("{ns}:{}", m.len()))
+}
+
+/// Each config layer. `None` when one cannot be read, so the pass runs.
+fn layers_key() -> Option<String> {
     use std::fmt::Write;
-    fn stamp(p: &Path) -> Option<String> {
-        let m = std::fs::metadata(p).ok()?;
-        let ns = m
-            .modified()
-            .ok()?
-            .duration_since(std::time::UNIX_EPOCH)
-            .ok()?
-            .as_nanos();
-        Some(format!("{ns}:{}", m.len()))
+    let mut key = String::new();
+    for layer in spira_config::process::spec()
+        .ok()?
+        .split(':')
+        .filter(|l| !l.is_empty())
+    {
+        write!(key, "{layer}={};", stamp(Path::new(layer))?).ok()?;
     }
+    Some(key)
+}
+
+/// What else an apply pass depends on: each declared spec, the landing ref's sha and the resolved
+/// release. `None` when any part cannot be read, so the pass runs.
+fn inputs_key(dir: &Path) -> Option<String> {
+    use std::fmt::Write;
     let mut specs: Vec<_> = std::fs::read_dir(dir)
         .ok()?
         .collect::<Result<Vec<_>, _>>()
@@ -162,10 +182,6 @@ fn overrides_key(dir: &Path) -> Option<String> {
     let mut key = String::new();
     for spec in &specs {
         write!(key, "{}={};", spec.display(), stamp(spec)?).ok()?;
-    }
-    let toml = spira_config::process::spec().ok()?;
-    for layer in toml.split(':').filter(|l| !l.is_empty()) {
-        write!(key, "{layer}={};", stamp(Path::new(layer))?).ok()?;
     }
     let home = spira_config::resolve::locate_home_for_process().ok()?;
     let reg = spira_config::repos::Registry::from_env(std::env::vars().collect(), &home);
@@ -185,7 +201,7 @@ fn overrides_key(dir: &Path) -> Option<String> {
         .ok()?
         .remove("SPIRA_RELEASE")
         .filter(|r| !r.is_empty())?;
-    write!(key, "{}", std::fs::canonicalize(release).ok()?.display()).ok()?;
+    write!(key, "{};", std::fs::canonicalize(release).ok()?.display()).ok()?;
     Some(key)
 }
 
@@ -516,6 +532,16 @@ pub(crate) mod overrides_tests {
         );
         fx.pass(&held);
         assert_eq!(fx.starts(), 2);
+    }
+
+    #[test_id(t1u9dc9)]
+    #[test]
+    fn a_pass_that_writes_a_config_layer_is_not_run_again_by_its_own_write() {
+        let fx = Holdable::new("echo '# applied' >> \"$SPIRA_TOML\"");
+        let held = Default::default();
+        fx.pass(&held);
+        fx.pass(&held);
+        assert_eq!(fx.starts(), 1);
     }
 
     #[test_id(tqg0eom)]
