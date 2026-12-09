@@ -161,21 +161,17 @@ impl<D: Decider> Decides<D> {
             )));
         }
         for effect in &decision.effects {
-            cmds.push(Command::Effect(match effect {
-                Effect::Publish(change) => watch_topics::effect(change, at),
-                Effect::Request(r) => EffectSpec::keyed(&r.name, &r.key, &r.input, r.deadline_ms),
-                Effect::Probe(r) => {
-                    cmds.push(Command::Probe(EffectSpec::probe(&r.name, &r.input, r.deadline_ms)));
-                    continue;
+            cmds.push(match effect {
+                Effect::Publish(change) => Command::Effect(watch_topics::effect(change, at)),
+                Effect::Request(r) => {
+                    Command::Effect(EffectSpec::keyed(&r.name, &r.key, &r.input, r.deadline_ms))
                 }
-                Effect::Emit { stream, tag, body } => {
-                    cmds.push(Command::EmitTo {
-                        stream: StreamKey(stream.clone()),
-                        kind: EventKind::new(interned(tag.clone()), body),
-                    });
-                    continue;
-                }
-            }));
+                Effect::Probe(r) => Command::Probe(EffectSpec::probe(&r.name, &r.input, r.deadline_ms)),
+                Effect::Emit { stream, tag, body } => Command::EmitTo {
+                    stream: StreamKey(stream.clone()),
+                    kind: EventKind::new(interned(tag.clone()), body),
+                },
+            });
         }
         cmds.extend(decision.next_wake_ms.map(|at| Command::Timer {
             at,

@@ -140,6 +140,29 @@ mod tests {
         seen
     }
 
+    #[test_id(t37b2p7)]
+    #[test]
+    fn a_carry_argument_that_is_no_scalar_is_refused_naming_the_read_and_one_before_any_carry_is_its_initial_text(
+    ) {
+        let read = |own: Option<&str>| {
+            settle(
+                &[Ask::read("seq", vec![decider::Arg::carried("/through", "0")])],
+                own,
+                |_| None,
+            )
+        };
+        let argv = |settled: Settled| match &settled.fetch[0] {
+            Ask::Read { argv, .. } => argv.clone(),
+            other => panic!("{other:?}"),
+        };
+        assert_eq!(argv(read(None).unwrap()), [decider::Arg::text("0")]);
+        assert_eq!(argv(read(Some(r#"{"through":7}"#)).unwrap()), [decider::Arg::text("7")]);
+        for own in [r#"{"through":[1]}"#, r#"{"other":1}"#, "garbage"] {
+            let why = read(Some(own)).unwrap_err();
+            assert!(why.starts_with("seq:"), "{own}: {why}");
+        }
+    }
+
     #[test_id(t8j3qpw)]
     #[test]
     fn a_task_that_declared_facts_is_handed_what_the_source_fetched_for_it_by_name() {
