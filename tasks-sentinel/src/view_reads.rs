@@ -62,3 +62,56 @@ fn note_miss(out: &mut dyn std::io::Write, words: &[&str]) {
         "view read: the store view does not hold `{name}`; asking the store"
     );
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn argv(words: &[&str]) -> Vec<String> {
+        words.iter().map(|w| w.to_string()).collect()
+    }
+
+    fn missed(words: &[&str], viewing: bool) -> String {
+        let mut out = Vec::new();
+        let held = view_read(&argv(words), || viewing, &mut out);
+        assert!(held.is_none(), "no view is installed in this process");
+        String::from_utf8(out).unwrap()
+    }
+
+    #[test_id(tvf8vnn)]
+    #[test]
+    fn a_read_the_view_misses_while_viewing_is_named_by_its_verb() {
+        let said = missed(&["list", "--state", "READY"], true);
+        assert_eq!(
+            said,
+            "view read: the store view does not hold `list`; asking the store\n"
+        );
+    }
+
+    #[test_id(t6x5gn6)]
+    #[test]
+    fn a_miss_is_named_only_once_for_each_name() {
+        assert!(!missed(&["show-once-only", "b1"], true).is_empty());
+        assert_eq!(missed(&["show-once-only", "b2"], true), "");
+    }
+
+    #[test_id(te5d8x8)]
+    #[test]
+    fn a_read_made_with_no_view_held_says_nothing() {
+        assert_eq!(missed(&["unviewed-verb"], false), "");
+    }
+
+    #[test_id(t4hddkt)]
+    #[test]
+    fn a_verb_with_a_subverb_is_named_with_it_and_an_operand_or_flag_ends_the_name() {
+        assert!(missed(&["content", "note-sub", "b1"], true).contains("`content note-sub`"));
+        assert!(missed(&["plain-verb", "sp-1/x"], true).contains("`plain-verb`"));
+        assert!(missed(&["flagged", "--json", "x"], true).contains("`flagged`"));
+    }
+
+    #[test_id(t5hzd40)]
+    #[test]
+    fn a_claimable_read_the_view_misses_is_named_claimable() {
+        assert!(missed(&["claimable"], true).contains("`claimable`"));
+    }
+}

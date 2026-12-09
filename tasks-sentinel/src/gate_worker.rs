@@ -1196,3 +1196,445 @@ mod env_tests {
         assert!(startable_now(false, false));
     }
 }
+
+#[cfg(test)]
+mod decision_tests {
+    use super::*;
+    use runtime::taskrig::TaskRig;
+
+    fn job(repo: &str, branch: &str, tip: &str) -> Job {
+        Job {
+            repo: repo.into(),
+            branch: branch.into(),
+            tip: tip.into(),
+            bead: "b".into(),
+            ..Job::default()
+        }
+    }
+
+    fn snap(inbox: Vec<Job>, free: u32) -> Snapshot {
+        Snapshot {
+            inbox,
+            free_slots: free,
+            run_dir: "run-pin".into(),
+            now_ms: 1_000,
+            lock_wait: 5_400,
+            ..Snapshot::default()
+        }
+    }
+
+    fn carry(slots: Vec<Slot>) -> Carry {
+        Carry { slots }
+    }
+
+    fn slot(state: State, j: &Job) -> Slot {
+        Slot {
+            state,
+            job: Some(j.clone()),
+            started_ms: Some(10),
+            ..Slot::default()
+        }
+    }
+
+    fn effects(acts: &[Act]) -> Vec<&str> {
+        acts.iter().map(|a| a.effect.as_str()).collect()
+    }
+
+    #[test_id(tosg6x2)]
+    #[test]
+    fn the_step_table_allows_a_claim_from_idle_and_refuses_a_completion_from_idle() {
+        assert_eq!(step(State::Idle, Trigger::Picked), Ok(State::Claimed));
+        let refused = step(State::Idle, Trigger::Completed).unwrap_err();
+        assert!(refused.contains("idle"), "{refused}");
+        assert!(refused.starts_with(NAME), "{refused}");
+    }
+
+    #[test_id(tfdaqfl)]
+    #[test]
+    fn a_scheduler_restart_frees_a_claimed_or_gating_slot_and_no_other() {
+        assert_eq!(
+            step(State::Claimed, Trigger::SchedulerRestart),
+            Ok(State::Idle)
+        );
+        assert_eq!(
+            step(State::Gating, Trigger::SchedulerRestart),
+            Ok(State::Idle)
+        );
+        assert!(step(State::Filing, Trigger::SchedulerRestart).is_err());
+    }
+
+    #[test_id(tqkassv)]
+    #[test]
+    fn a_fix_branch_is_picked_before_an_express_job_and_express_before_the_rest() {
+        let plain = job("r", "a", "1");
+        let express = Job {
+            express: true,
+            ..job("r", "b", "2")
+        };
+        let fix = Job {
+            fix: true,
+            ..job("r", "c", "3")
+        };
+        let snap = snap(vec![plain.clone(), express.clone(), fix.clone()], 1);
+        assert_eq!(pick(&snap, 0), Some(fix));
+        let snap = Snapshot {
+            inbox: vec![plain, express.clone()],
+            ..snap
+        };
+        assert_eq!(pick(&snap, 0), Some(express));
+    }
+
+    #[test_id(t4fujs3)]
+    #[test]
+    fn the_repo_with_fewer_running_jobs_is_picked_before_an_older_job() {
+        let busy = Job {
+            enqueued_ms: 1,
+            ..job("busy", "a", "1")
+        };
+        let idle = Job {
+            enqueued_ms: 9,
+            ..job("idle", "a", "1")
+        };
+        let mut s = snap(vec![busy, idle.clone()], 1);
+        s.running_by_repo.insert("busy".into(), 2);
+        assert_eq!(pick(&s, 0), Some(idle));
+        assert_eq!(pick(&snap(vec![], 1), 0), None);
+    }
+
+    #[test_id(tbcn6sb)]
+    #[test]
+    fn a_branch_that_is_gone_or_moved_is_not_gated_and_one_at_its_tip_is() {
+        let j = job("r", "b", "abc");
+        assert_eq!(check_tip(&j, None), TipCheck::Gone);
+        assert_eq!(check_tip(&j, Some("def")), TipCheck::Moved);
+        assert_eq!(check_tip(&j, Some("abc")), TipCheck::Proceed);
+    }
+
+    #[test_id(tgm1mb1)]
+    #[test]
+    fn a_status_the_gate_did_not_choose_is_no_verdict_with_its_reason() {
+        for (rc, why) in [
+            (-1, "gate-did-not-start"),
+            (127, "gate-not-found"),
+            (137, "gate-killed"),
+        ] {
+            let run = classify(rc, "");
+            assert_eq!(run.verdict, NO_VERDICT, "rc {rc}");
+            assert_eq!(run.reason.as_deref(), Some(why), "rc {rc}");
+        }
+        assert_ne!(classify(1, "").verdict, NO_VERDICT);
+    }
+
+    #[test_id(t6x979n)]
+    #[test]
+    fn an_idle_slot_claims_the_picked_job_and_records_the_claim() {
+        let j = job("r", "b", "t");
+        let (next, acts) = decide(&carry(vec![Slot::default()]), &snap(vec![j.clone()], 1));
+        assert_eq!(effects(&acts), [CLAIM]);
+        assert_eq!(acts[0].key, j.key());
+        assert_eq!(next.slots[0].state, State::Claimed);
+        assert_eq!(next.slots[0].job, Some(j));
+        assert_eq!(next.slots[0].started_ms, Some(1_000));
+    }
+
+    #[test_id(tq6h72q)]
+    #[test]
+    fn no_slot_claims_without_a_free_admission_or_with_an_empty_inbox() {
+        let j = job("r", "b", "t");
+        let c = carry(vec![Slot::default()]);
+        assert_eq!(decide(&c, &snap(vec![j], 0)), (c.clone(), vec![]));
+        assert_eq!(decide(&c, &snap(vec![], 3)), (c.clone(), vec![]));
+    }
+
+    #[test_id(t17mcw3)]
+    #[test]
+    fn two_idle_slots_claim_two_different_jobs_and_a_third_job_waits_for_admission() {
+        let jobs = vec![job("r", "a", "1"), job("r", "b", "2"), job("r", "c", "3")];
+        let c = carry(vec![Slot::default(), Slot::default(), Slot::default()]);
+        let (next, acts) = decide(&c, &snap(jobs, 2));
+        assert_eq!(effects(&acts), [CLAIM, CLAIM]);
+        assert_ne!(acts[0].key, acts[1].key);
+        assert_eq!(next.slots[2].state, State::Idle);
+    }
+
+    #[test_id(tf408fv)]
+    #[test]
+    fn a_job_a_slot_already_holds_is_not_claimed_again() {
+        let j = job("r", "b", "t");
+        let c = carry(vec![slot(State::Claimed, &j), Slot::default()]);
+        let (_, acts) = decide(&c, &snap(vec![j], 2));
+        assert!(acts.is_empty(), "{acts:?}");
+    }
+
+    #[test_id(tp4ymb5)]
+    #[test]
+    fn while_a_host_round_is_open_only_an_express_job_is_claimed() {
+        let plain = job("r", "a", "1");
+        let express = Job {
+            express: true,
+            ..job("r", "b", "2")
+        };
+        let mut s = snap(vec![plain.clone()], 1);
+        s.host_round_open = true;
+        let c = carry(vec![Slot::default()]);
+        assert!(decide(&c, &s).1.is_empty());
+        s.inbox.push(express.clone());
+        let (_, acts) = decide(&c, &s);
+        assert_eq!(acts[0].key, express.key());
+    }
+
+    fn gating(j: &Job) -> Slot {
+        Slot {
+            leg_started: true,
+            ..slot(State::Gating, j)
+        }
+    }
+
+    fn with_leg(mut s: Snapshot, leg: Leg) -> Snapshot {
+        s.legs.insert(0, leg);
+        s
+    }
+
+    #[test_id(t07euga)]
+    #[test]
+    fn a_passing_leg_is_filed_without_keeping_its_output() {
+        let j = job("r", "b", "t");
+        let leg = Leg {
+            running: false,
+            rc: Some(0),
+            verdict: Some("PASS".into()),
+            reason: None,
+        };
+        let (next, acts) = decide(&carry(vec![gating(&j)]), &with_leg(snap(vec![], 0), leg));
+        assert_eq!(effects(&acts), [COMPLETE]);
+        assert_eq!(next.slots[0].state, State::Filing);
+        let filing: Filing = serde_json::from_str(&acts[0].input).unwrap();
+        assert_eq!(
+            (filing.rc, filing.started_ms, filing.finished_ms),
+            (Some(0), 10, 1_000)
+        );
+        assert!(filing
+            .out_path
+            .starts_with("run-pin/gate-worker/legs/0/gate-"));
+    }
+
+    #[test_id(thysdh5)]
+    #[test]
+    fn a_failed_leg_keeps_its_output_before_it_is_filed() {
+        let j = job("r", "b", "t");
+        let leg = Leg {
+            running: false,
+            rc: Some(1),
+            verdict: Some("FAIL".into()),
+            reason: None,
+        };
+        let (_, acts) = decide(&carry(vec![gating(&j)]), &with_leg(snap(vec![], 0), leg));
+        assert_eq!(effects(&acts), [RETAIN_OUTPUT, COMPLETE]);
+        assert_eq!(acts[0].key, format!("{}.out", j.key()));
+        assert_eq!(acts[1].key, format!("done/{}", j.key()));
+    }
+
+    #[test_id(t27myc4)]
+    #[test]
+    fn a_leg_still_running_or_not_yet_probed_leaves_its_slot_alone() {
+        let j = job("r", "b", "t");
+        let c = carry(vec![gating(&j)]);
+        let running = Leg {
+            running: true,
+            ..Leg::default()
+        };
+        assert_eq!(
+            decide(&c, &with_leg(snap(vec![], 0), running)),
+            (c.clone(), vec![])
+        );
+        assert_eq!(decide(&c, &snap(vec![], 0)), (c.clone(), vec![]));
+    }
+
+    #[test_id(totkbjz)]
+    #[test]
+    fn a_slot_waiting_on_an_outcome_is_recovered_once_it_has_not_moved_for_the_stuck_limit() {
+        let j = job("r", "b", "t");
+        let c = carry(vec![slot(State::Claimed, &j)]);
+        let mut s = snap(vec![], 0);
+        s.now_ms = 5_000;
+        let (seen, acts) = decide(&c, &s);
+        assert!(acts.is_empty());
+        assert_eq!(seen.slots[0].stall.map(|st| st.since_ms), Some(5_000));
+        s.now_ms = 5_000 + STUCK_MS;
+        assert!(decide(&seen, &s).1.is_empty());
+        s.now_ms = 5_000 + STUCK_MS + 1;
+        let (freed, acts) = decide(&seen, &s);
+        assert_eq!(effects(&acts), [RECOVER]);
+        assert_eq!(freed.slots[0].state, State::Idle);
+    }
+
+    #[test_id(tag5i57)]
+    #[test]
+    fn a_gating_slot_with_a_started_leg_never_stalls_however_long_the_leg_runs() {
+        let j = job("r", "b", "t");
+        let c = carry(vec![gating(&j)]);
+        let mut s = snap(vec![], 0);
+        s.now_ms = 10 * STUCK_MS;
+        let (next, acts) = decide(&c, &s);
+        assert!(acts.is_empty());
+        assert_eq!(next.slots[0].stall, None);
+    }
+
+    fn outcome(c: &Carry, effect: &str, j: &Job, ok: bool, body: &str) -> (Carry, Vec<Act>) {
+        let input = slot_input(0, j);
+        on_outcome(c, effect, &input, ok, body, &snap(vec![], 0))
+    }
+
+    #[test_id(tj3if5f)]
+    #[test]
+    fn a_claim_that_succeeded_asks_for_the_branch_tip_and_one_that_failed_frees_the_slot() {
+        let j = job("r", "b", "t");
+        let c = carry(vec![slot(State::Claimed, &j)]);
+        let (next, acts) = outcome(&c, CLAIM, &j, true, "");
+        assert_eq!(effects(&acts), [TIP]);
+        assert_eq!(next, c);
+        let (next, acts) = outcome(&c, CLAIM, &j, false, "taken");
+        assert!(acts.is_empty());
+        assert_eq!(next.slots[0], Slot::default());
+    }
+
+    #[test_id(td38yhk)]
+    #[test]
+    fn a_tip_that_matches_starts_the_gate_leg_as_a_unit_keyed_by_its_slot() {
+        let j = job("r", "b", "t");
+        let c = carry(vec![slot(State::Claimed, &j)]);
+        let (next, acts) = outcome(&c, TIP, &j, true, "t\n");
+        assert_eq!(effects(&acts), [UNIT_START]);
+        assert_eq!(next.slots[0].state, State::Gating);
+        let start: runtime::units::StartSpec = serde_json::from_str(&acts[0].input).unwrap();
+        assert_eq!(start.unit.key, "0/gate/r/b/t");
+        assert!(start
+            .unit
+            .argv
+            .ends_with(&["gate.sh".into(), "b".into(), "r".into()]));
+        assert!(start
+            .unit
+            .env
+            .contains(&("SPIRA_GATE_LOCK_WAIT".into(), "5400".into())));
+        assert!(start
+            .unit
+            .env
+            .contains(&("SPIRA_GATE_BEAD".into(), "b".into())));
+    }
+
+    #[test_id(tqkmbjy)]
+    #[test]
+    fn a_tip_that_moved_or_is_gone_discards_the_claim() {
+        let j = job("r", "b", "t");
+        let c = carry(vec![slot(State::Claimed, &j)]);
+        for body in ["other", "", "  \n"] {
+            let (next, acts) = outcome(&c, TIP, &j, true, body);
+            assert_eq!(effects(&acts), [DISCARD], "{body:?}");
+            assert_eq!(next.slots[0].state, State::Dropped);
+        }
+    }
+
+    #[test_id(tuj4ez5)]
+    #[test]
+    fn a_discard_frees_the_slot_whether_or_not_it_succeeded() {
+        let j = job("r", "b", "t");
+        let c = carry(vec![slot(State::Dropped, &j)]);
+        for ok in [true, false] {
+            assert_eq!(outcome(&c, DISCARD, &j, ok, "").0.slots[0], Slot::default());
+        }
+    }
+
+    #[test_id(ty50peh)]
+    #[test]
+    fn a_completed_filing_frees_the_slot_and_a_failed_one_keeps_it_for_the_retry() {
+        let j = job("r", "b", "t");
+        let c = carry(vec![slot(State::Filing, &j)]);
+        assert_eq!(
+            outcome(&c, COMPLETE, &j, true, "").0.slots[0],
+            Slot::default()
+        );
+        assert_eq!(outcome(&c, COMPLETE, &j, false, "no").0, c);
+    }
+
+    #[test_id(ts6tz0a)]
+    #[test]
+    fn an_outcome_for_a_job_the_slot_no_longer_holds_changes_nothing() {
+        let held = job("r", "b", "t");
+        let stale = job("r", "b", "old");
+        let c = carry(vec![slot(State::Claimed, &held)]);
+        assert_eq!(outcome(&c, CLAIM, &stale, true, ""), (c.clone(), vec![]));
+        let input = serde_json::to_string(&SlotJob { slot: 9, job: held }).unwrap();
+        let out = on_outcome(&c, CLAIM, &input, true, "", &snap(vec![], 0));
+        assert_eq!(out, (c, vec![]));
+    }
+
+    #[test_id(tyi1zs0)]
+    #[test]
+    fn an_outcome_lost_at_restart_is_left_to_the_watchdog() {
+        let j = job("r", "b", "t");
+        let c = carry(vec![slot(State::Claimed, &j)]);
+        let input = slot_input(0, &j);
+        let out = on_outcome(
+            &c,
+            CLAIM,
+            &input,
+            false,
+            runtime::engine::LOST_AT_RESTART,
+            &snap(vec![], 0),
+        );
+        assert_eq!(out, (c, vec![]));
+    }
+
+    fn started(j: &Job, ok: bool, c: &Carry) -> (Carry, Vec<Act>) {
+        let pins = snap(vec![], 0);
+        let Act { input, .. } = leg_act(&pins, 0, "gate", j);
+        let start: runtime::units::StartSpec = serde_json::from_str(&input).unwrap();
+        let unit = serde_json::to_string(&start.unit).unwrap();
+        on_outcome(c, UNIT_START, &unit, ok, "", &pins)
+    }
+
+    #[test_id(tuzcvs4)]
+    #[test]
+    fn a_leg_start_that_succeeded_is_recorded_on_its_slot() {
+        let j = job("r", "b", "t");
+        let c = carry(vec![slot(State::Gating, &j)]);
+        let (next, acts) = started(&j, true, &c);
+        assert!(acts.is_empty());
+        assert!(next.slots[0].leg_started);
+    }
+
+    #[test_id(tx4mle8)]
+    #[test]
+    fn a_leg_start_that_was_refused_files_a_not_started_verdict_at_once() {
+        let j = job("r", "b", "t");
+        let c = carry(vec![slot(State::Gating, &j)]);
+        let (next, acts) = started(&j, false, &c);
+        assert_eq!(effects(&acts), [RETAIN_OUTPUT, COMPLETE]);
+        assert_eq!(next.slots[0].state, State::Filing);
+        let filing: Filing = serde_json::from_str(&acts[1].input).unwrap();
+        assert_eq!(filing.rc, Some(NOT_STARTED));
+    }
+
+    #[test_id(tfpw2oq)]
+    #[test]
+    fn a_leg_writes_under_its_slot_and_a_slot_is_read_back_from_its_unit_key() {
+        let j = job("r", "b", "t");
+        let (out, rc) = leg_paths("run", 3, "gate", &j);
+        assert!(out.starts_with("run/gate-worker/legs/3/gate-") && out.ends_with(".out"));
+        assert_eq!(rc.trim_end_matches(".rc"), out.trim_end_matches(".out"));
+        assert_eq!(slot_of_leg(&leg_key(3, "gate", &j)), Some(3));
+        assert_eq!(slot_of_leg("x/gate"), None);
+    }
+
+    #[test_id(t1smwfj)]
+    #[test]
+    fn an_observe_that_timed_out_leaves_the_task_asking_for_nothing_more() {
+        let mut rig = TaskRig::new(1, GateWorker::new(1, BTreeMap::new()).registration())
+            .unwrap()
+            .timing_out();
+        let (_, stream, kind) = GateWorker::boot();
+        rig.tick(stream, kind).unwrap();
+        let asked: Vec<&str> = rig.requested().iter().map(|q| q.name.as_str()).collect();
+        assert_eq!(asked, [OBSERVE]);
+    }
+}

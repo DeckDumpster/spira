@@ -34,3 +34,36 @@ pub fn held_registry(
     })
     .unwrap_or_default()
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test_id(tm5sxbs)]
+    #[test]
+    fn the_same_inputs_stamp_the_same_and_a_moved_input_stamps_differently() {
+        let same = |v: u32| stamp(|i| i.value(v));
+        assert_eq!(same(1), same(1));
+        assert_ne!(same(1), same(2));
+    }
+
+    #[test_id(t5reezb)]
+    #[test]
+    fn the_stamp_depends_on_every_input_and_the_order_they_were_given_in() {
+        let one = stamp(|i| i.value("a"));
+        let two = stamp(|i| {
+            i.value("a");
+            i.value("b");
+        });
+        assert_ne!(one, two);
+        let ab = stamp(|i| {
+            i.value("a");
+            i.value("b");
+        });
+        let ba = stamp(|i| {
+            i.value("b");
+            i.value("a");
+        });
+        assert_ne!(ab, ba);
+    }
+}

@@ -893,3 +893,167 @@ pub fn lc_note(lc: &LcClient, id: &str, text: &str) -> Result<(), String> {
         )),
     }
 }
+
+#[cfg(test)]
+mod decision_tests {
+    use super::*;
+    use serde_json::json;
+
+    fn row(id: &str, tip: &str) -> Value {
+        json!({"bead_id": id, "state": "SUBMITTED", "tip": tip, "holds": []})
+    }
+
+    fn branches(pairs: &[(&str, &str)]) -> BTreeMap<String, String> {
+        pairs
+            .iter()
+            .map(|(a, b)| (a.to_string(), b.to_string()))
+            .collect()
+    }
+
+    fn shown(ids: &[&str]) -> BTreeSet<String> {
+        ids.iter().map(|s| s.to_string()).collect()
+    }
+
+    fn ids(pool: &[Candidate]) -> Vec<&str> {
+        pool.iter().map(|c| c.id.as_str()).collect()
+    }
+
+    #[test_id(tt72w2z)]
+    #[test]
+    fn a_manual_hold_does_not_keep_a_bead_out_of_the_screen_and_any_other_does() {
+        assert!(!holds_block_screen(&json!({"holds": ["manual"]})));
+        assert!(holds_block_screen(&json!({"holds": ["ask"]})));
+        assert!(!holds_block_screen(&json!({})));
+    }
+
+    #[test_id(tb68305)]
+    #[test]
+    fn an_unreadable_holds_value_fails_closed_and_a_string_of_holds_is_read() {
+        assert!(holds_block_screen(&json!({"holds": "not json"})));
+        assert!(holds_block_screen(&json!({"holds": 3})));
+        assert!(holds_block_screen(&json!({"holds": "[\"ask\"]"})));
+        assert!(!holds_block_screen(&json!({"holds": "[\"manual\"]"})));
+    }
+
+    #[test_id(tm579bw)]
+    #[test]
+    fn the_pool_reads_submitted_and_certified_rows_sorted_by_id_without_a_row_ejected_at_its_tip() {
+        let rows = [
+            row("b", "t2"),
+            json!({"bead_id": "a", "state": "CERTIFIED", "tip": "t1", "holds": []}),
+            json!({"bead_id": "c", "state": "REWORK", "tip": "t3", "holds": []}),
+            json!({"bead_id": "d", "state": "SUBMITTED", "tip": "t4", "ejected_red_tip": "t4"}),
+            json!({"bead_id": "e", "state": "SUBMITTED", "tip": "t5", "ejected_red_tip": "old"}),
+        ];
+        let pool = read_pool(&rows);
+        assert_eq!(
+            pool,
+            [
+                ("a".into(), "t1".into()),
+                ("b".into(), "t2".into()),
+                ("e".into(), "t5".into())
+            ]
+        );
+    }
+
+    #[test_id(t5jdfom)]
+    #[test]
+    fn a_pool_member_needs_its_branch_at_the_recorded_tip_and_a_content_row() {
+        let rows = [row("a", "t1"), row("b", "t2"), row("c", "t3")];
+        let pool = select_pool(
+            &rows,
+            &[],
+            &branches(&[("a", "t1"), ("b", "other"), ("c", "t3")]),
+            &shown(&["a", "b"]),
+            &BTreeMap::new(),
+        );
+        assert_eq!(ids(&pool), ["a"]);
+    }
+
+    #[test_id(tuan9am)]
+    #[test]
+    fn a_member_stacked_on_a_held_bead_is_dropped_and_so_is_one_stacked_on_that_member() {
+        let rows = [
+            row("a", "t1"),
+            row("b", "t2"),
+            row("c", "t3"),
+            json!({"bead_id": "held", "state": "SUBMITTED", "tip": "t0", "holds": ["ask"]}),
+        ];
+        let stacks = BTreeMap::from([
+            ("a".to_string(), vec!["held".to_string()]),
+            ("b".to_string(), vec!["a".to_string()]),
+        ]);
+        let pool = select_pool(
+            &rows,
+            &[],
+            &branches(&[("a", "t1"), ("b", "t2"), ("c", "t3")]),
+            &shown(&["a", "b", "c"]),
+            &stacks,
+        );
+        assert_eq!(ids(&pool), ["c"]);
+    }
+
+    #[test_id(t8rehmq)]
+    #[test]
+    fn a_member_stacked_on_a_bead_outside_the_pool_that_is_held_or_whose_tip_moved_is_dropped() {
+        let rows = [row("a", "t1"), row("b", "t2")];
+        let outside =
+            [json!({"bead_id": "o", "state": "SUBMITTED", "tip": "x", "holds": ["wait"]})];
+        let stacks = BTreeMap::from([("a".to_string(), vec!["o".to_string()])]);
+        let pool = select_pool(
+            &rows,
+            &outside,
+            &branches(&[("a", "t1"), ("b", "t2")]),
+            &shown(&["a", "b"]),
+            &stacks,
+        );
+        assert_eq!(ids(&pool), ["b"]);
+        let moved = select_pool(
+            &rows,
+            &[],
+            &branches(&[("a", "other"), ("b", "t2")]),
+            &shown(&["a", "b"]),
+            &BTreeMap::from([("b".to_string(), vec!["a".to_string()])]),
+        );
+        assert!(moved.is_empty());
+    }
+
+    #[test_id(tdat586)]
+    #[test]
+    fn a_prerequisite_not_yet_finished_is_live_and_one_unread_is_live_too() {
+        let state = BTreeMap::from([
+            ("done".to_string(), "LANDED".to_string()),
+            ("open".to_string(), "SUBMITTED".to_string()),
+        ]);
+        let stack = ["done".to_string(), "open".to_string(), "unread".to_string()];
+        assert_eq!(live_prereqs(&stack, &state), ["open", "unread"]);
+    }
+
+    #[test_id(ttxrapd)]
+    #[test]
+    fn a_timed_wait_that_ran_out_is_dropped_from_the_row_s_holds_and_a_running_one_stays() {
+        let prefix = spira_store::lc_state::SNOOZE_PREFIX;
+        let wait = |until: u64| json!({"holds": ["wait", "ask"], "reason": format!("{prefix}{until} why")});
+        assert_eq!(without_expired_wait(wait(50), 100)["holds"], json!(["ask"]));
+        assert_eq!(
+            without_expired_wait(wait(150), 100)["holds"],
+            json!(["wait", "ask"])
+        );
+    }
+
+    #[test_id(tzrihyn)]
+    #[test]
+    fn the_first_wait_end_is_the_earliest_one_still_ahead_among_rows_holding_a_wait() {
+        let prefix = spira_store::lc_state::SNOOZE_PREFIX;
+        let wait =
+            |until: u64| json!({"holds": ["wait"], "reason": format!("{prefix}{until} why")});
+        let rows = [
+            wait(300),
+            wait(200),
+            wait(50),
+            json!({"holds": ["ask"], "reason": format!("{prefix}120 x")}),
+        ];
+        assert_eq!(first_wait_end(&rows, 100), Some(200));
+        assert_eq!(first_wait_end(&rows, 400), None);
+    }
+}
