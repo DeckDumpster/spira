@@ -243,3 +243,263 @@ impl Handler for WatchStoreUnit {
         )
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use runtime::taskrig::TaskRig;
+
+    fn unit(up: bool, state: &str) -> Snapshot {
+        unit_named("store.service", up, state)
+    }
+
+    fn unit_named(name: &str, up: bool, state: &str) -> Snapshot {
+        Snapshot::Unit {
+            unit: name.into(),
+            up,
+            state: state.into(),
+        }
+    }
+
+    fn mail_of(acts: &[EffectSpec]) -> Alert {
+        let mail: Vec<_> = acts.iter().filter(|a| a.name == MAIL).collect();
+        assert_eq!(mail.len(), 1, "{acts:?}");
+        serde_json::from_str(&mail[0].input).unwrap()
+    }
+
+    fn published(acts: &[EffectSpec]) -> usize {
+        acts.iter().filter(|a| a.name == WATCH_PUBLISH).count()
+    }
+
+    fn rig_with(snapshot: Snapshot, mail: Result<String, String>) -> TaskRig {
+        let body = serde_json::to_string(&snapshot).unwrap();
+        let mut r = TaskRig::new(1, WatchStoreUnit::pinned().registration())
+            .unwrap()
+            .double(OBSERVE, move |_| Ok(body.clone()))
+            .double(MAIL, move |_| mail.clone())
+            .double(WATCH_PUBLISH, |_| Ok("published".into()));
+        let (_, stream, kind) = WatchStoreUnit::boot();
+        r.tick(stream, kind).unwrap();
+        r
+    }
+
+    fn rig(snapshot: Snapshot) -> TaskRig {
+        rig_with(snapshot, Ok("sent".into()))
+    }
+
+    fn asked(r: &TaskRig, name: &str) -> usize {
+        r.requested().iter().filter(|q| q.name == name).count()
+    }
+
+    #[test_id(tn7urx2)]
+    #[test]
+    fn a_unit_going_down_from_unseen_or_ok_mails_the_operator_once_urgently() {
+        for before in [Carry::Unseen, Carry::Ok] {
+            let (next, acts) = decide(&before, &unit(false, "failed"), 7_000);
+            assert_eq!(next, Carry::Down);
+            let a = mail_of(&acts);
+            assert!(a.urgent);
+            assert_eq!(a.mailbox, MAILBOX);
+            assert_eq!(a.from, FROM);
+            assert!(a.subject.starts_with("bead store not running: "));
+            assert!(a.body.contains("systemctl --user start store.service"));
+            assert_eq!(acts[0].key, format!("{NAME}:mail:7000"));
+            assert_eq!(acts[0].deadline_ms, SEND_DEADLINE_MS);
+        }
+    }
+
+    #[test_id(tbusy8t)]
+    #[test]
+    fn a_unit_still_down_is_silent() {
+        let (next, acts) = decide(&Carry::Down, &unit(false, "inactive"), 1);
+        assert_eq!(next, Carry::Down);
+        assert!(acts.is_empty());
+    }
+
+    #[test_id(tir7bin)]
+    #[test]
+    fn a_unit_back_from_down_clears_with_one_non_urgent_note() {
+        let (next, acts) = decide(&Carry::Down, &unit(true, "active"), 9);
+        assert_eq!(next, Carry::Ok);
+        let a = mail_of(&acts);
+        assert!(!a.urgent);
+        assert_eq!(a.kind, "note");
+        assert!(a.subject.starts_with("bead store running: "));
+        assert!(a.subject.ends_with("the bead store is back"));
+    }
+
+    #[test_id(trd3iqk)]
+    #[test]
+    fn a_unit_up_with_nothing_held_down_is_silent_and_settles_on_ok() {
+        for before in [Carry::Unseen, Carry::Ok] {
+            let (next, acts) = decide(&before, &unit(true, "active"), 1);
+            assert_eq!(next, Carry::Ok);
+            assert!(acts.is_empty());
+        }
+    }
+
+    #[test_id(timq13c)]
+    #[test]
+    fn no_installed_store_changes_no_carry_and_sends_nothing() {
+        for before in [Carry::Unseen, Carry::Ok, Carry::Down] {
+            let (next, acts) = decide(&before, &Snapshot::NotInstalled, 1);
+            assert_eq!(next, before);
+            assert!(acts.is_empty());
+        }
+    }
+
+    #[test_id(ttrefwh)]
+    #[test]
+    fn active_and_activating_are_up_and_every_other_state_or_a_failed_read_is_down() {
+        let facts = |state| {
+            Ok(UnitFacts {
+                state,
+                main_pid: None,
+                exit: None,
+                since_ms: None,
+            })
+        };
+        for (state, up, word) in [
+            (UnitState::Active, true, "active"),
+            (UnitState::Activating, true, "activating"),
+            (UnitState::Inactive, false, "inactive"),
+            (UnitState::Failed, false, "failed"),
+            (UnitState::Absent, false, "absent"),
+        ] {
+            assert_eq!(snapshot_of("u", facts(state)), unit_named("u", up, word));
+        }
+        assert_eq!(
+            snapshot_of("u", Err(RuntimeError::new("no bus"))),
+            unit_named("u", false, "no bus")
+        );
+    }
+
+    #[test_id(t2iuoud)]
+    #[test]
+    fn observing_without_an_installed_store_or_a_backend_says_so() {
+        let installed = Config {
+            unit: "u".into(),
+            installed: true,
+        };
+        let absent = Config {
+            installed: false,
+            ..installed.clone()
+        };
+        assert_eq!(observe_with(&absent, None), Snapshot::NotInstalled);
+        assert_eq!(
+            observe_with(&installed, None),
+            unit_named("u", false, "no unit backend")
+        );
+    }
+
+    #[test_id(t3904hs)]
+    #[test]
+    fn a_state_written_as_the_bare_carry_reads_as_a_whole_with_nothing_held() {
+        let old: Stored = serde_json::from_str("\"Down\"").unwrap();
+        assert_eq!(old.unit, Carry::Down);
+        assert_eq!(old.watch, Watched::default());
+        let whole = Stored {
+            unit: Carry::Ok,
+            watch: Watched::default(),
+        };
+        let back: Stored = serde_json::from_str(&serde_json::to_string(&whole).unwrap()).unwrap();
+        assert_eq!(back, whole);
+    }
+
+    #[test_id(t35p54r)]
+    #[test]
+    fn going_down_publishes_the_down_condition_once_and_coming_back_withdraws_it() {
+        let down = unit(false, "failed");
+        let (held, acts) = pass(&Stored::default(), &down, 1_000);
+        assert_eq!(held.unit, Carry::Down);
+        assert_eq!(published(&acts), 1);
+        assert_eq!(held.watch.held.len(), 1);
+        assert_eq!(held.watch.held[0].id, "down");
+
+        let (again, acts) = pass(&held, &down, 2_000);
+        assert!(acts.is_empty());
+        assert_eq!(again.watch.held, held.watch.held);
+
+        let (cleared, acts) = pass(&again, &unit(true, "active"), 3_000);
+        assert_eq!(cleared.unit, Carry::Ok);
+        assert!(cleared.watch.held.is_empty());
+        assert_eq!(published(&acts), 1);
+        assert_eq!(acts.iter().filter(|a| a.name == MAIL).count(), 1);
+    }
+
+    #[test_id(tpbnhx0)]
+    #[test]
+    fn a_pass_with_no_installed_store_keeps_what_was_held() {
+        let (held, _) = pass(&Stored::default(), &unit(false, "failed"), 1_000);
+        let (next, acts) = pass(&held, &Snapshot::NotInstalled, 2_000);
+        assert_eq!(next.watch.held, held.watch.held);
+        assert_eq!(next.unit, Carry::Down);
+        assert!(acts.is_empty());
+    }
+
+    #[test_id(tvjxvws)]
+    #[test]
+    fn the_down_line_is_held_as_first_worded_while_the_unit_stays_down() {
+        let (held, _) = pass(&Stored::default(), &unit(false, "failed"), 1_000);
+        let (next, _) = pass(&held, &unit(false, "inactive"), 2_000);
+        assert_eq!(next.watch.held[0].line, held.watch.held[0].line);
+        assert!(held.watch.held[0].line.contains("'failed'"));
+    }
+
+    #[test_id(tcplt5u)]
+    #[test]
+    fn a_tick_asks_one_memory_only_observe_and_nothing_else() {
+        let r = rig(Snapshot::NotInstalled);
+        assert_eq!(r.requested().len(), 1);
+        assert_eq!(r.requested()[0].name, OBSERVE);
+        assert!(!r.requested()[0].journaled);
+    }
+
+    #[test_id(tmb5w80)]
+    #[test]
+    fn a_down_answer_requests_the_mail_and_the_topic_and_a_repeat_answer_requests_nothing() {
+        let mut r = rig(unit(false, "failed"));
+        assert_eq!(asked(&r, MAIL), 1);
+        assert_eq!(asked(&r, WATCH_PUBLISH), 1);
+        r.boot_again().unwrap();
+        assert_eq!(asked(&r, OBSERVE), 2);
+        assert_eq!(asked(&r, MAIL), 1);
+        assert_eq!(asked(&r, WATCH_PUBLISH), 1);
+    }
+
+    #[test_id(twopp95)]
+    #[test]
+    fn an_up_answer_on_a_fresh_task_requests_no_mail() {
+        let r = rig(unit(true, "active"));
+        assert_eq!(asked(&r, MAIL), 0);
+        assert_eq!(asked(&r, WATCH_PUBLISH), 0);
+    }
+
+    #[test_id(trseboz)]
+    #[test]
+    fn a_failed_mail_is_not_retried_by_the_task() {
+        let mut r = rig_with(unit(false, "failed"), Err("mail refused".into()));
+        r.advance(3_600_000).unwrap();
+        assert_eq!(asked(&r, MAIL), 1);
+    }
+
+    #[test_id(tbggj1h)]
+    #[test]
+    fn an_observe_that_times_out_acts_on_nothing() {
+        let mut r = TaskRig::new(1, WatchStoreUnit::pinned().registration())
+            .unwrap()
+            .timing_out();
+        let (_, stream, kind) = WatchStoreUnit::boot();
+        r.tick(stream, kind).unwrap();
+        let names: Vec<_> = r.requested().iter().map(|q| q.name.as_str()).collect();
+        assert_eq!(names, [OBSERVE]);
+    }
+
+    #[test_id(t35vkw9)]
+    #[test]
+    fn the_task_arms_no_interval_and_observes_only_when_delivered() {
+        let mut r = rig(Snapshot::NotInstalled);
+        r.advance(86_400_000).unwrap();
+        assert_eq!(asked(&r, OBSERVE), 1);
+    }
+}

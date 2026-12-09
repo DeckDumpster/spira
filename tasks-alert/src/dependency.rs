@@ -117,4 +117,128 @@ mod tests {
             BTreeMap::from([("sp-a".to_string(), "sp-p".to_string())])
         );
     }
+
+    use runtime::event::{CorrelationId, Event, EventId, EventKind, StreamKey};
+
+    fn row(bead: &str, by: &[&str]) -> serde_json::Value {
+        serde_json::json!({"bead_id": bead, "blocked_by": by})
+    }
+
+    fn at_stream(view: &mut Projection, stream: &str, tag: &str, body: &str) {
+        view.push(&Event {
+            id: EventId(format!("{stream}/{tag}")),
+            stream: StreamKey(stream.into()),
+            kind: EventKind::new(tag, body),
+            at: 0,
+            cause: None,
+            correlation: CorrelationId("c".into()),
+        });
+    }
+
+    #[test_id(t1lpq27)]
+    #[test]
+    fn a_prerequisite_under_any_hold_counts_as_held_whatever_its_state() {
+        assert_eq!(prerequisite_state("WORKING", true), HELD);
+        assert_eq!(prerequisite_state("WORKING", false), "WORKING");
+    }
+
+    #[test_id(to3h1oa)]
+    #[test]
+    fn a_held_prerequisite_is_not_a_live_blocker_though_it_was_working() {
+        let blocked = blocked();
+        let held = |id: &str| (id == "d").then(|| prerequisite_state("WORKING", true));
+        assert_eq!(live_blocker("b", &blocked, &held), None);
+        assert_eq!(
+            blocker_of("b", &blocked, &held),
+            Some(("d".to_string(), Some("held".to_string())))
+        );
+    }
+
+    #[test_id(tztc6gi)]
+    #[test]
+    fn a_bead_with_no_entry_has_no_blocker_and_an_unknown_state_is_reported_as_none() {
+        assert_eq!(
+            blocker_of("zz", &blocked(), &|_| Some("WORKING".into())),
+            None
+        );
+        assert_eq!(
+            blocker_of("b", &blocked(), &|_| None),
+            Some(("d".to_string(), None))
+        );
+    }
+
+    #[test_id(tvz60qd)]
+    #[test]
+    fn the_blocked_by_text_says_unknown_when_the_state_is_not_known() {
+        assert_eq!(
+            blocked_by_text("sp-d", Some("WORKING")),
+            "blocked by sp-d (WORKING)"
+        );
+        assert_eq!(blocked_by_text("sp-d", None), "blocked by sp-d (unknown)");
+    }
+
+    #[test_id(txxssy3)]
+    #[test]
+    fn the_clause_joins_each_wait_in_order_and_is_none_with_no_waits() {
+        assert_eq!(clause(&[]), None);
+        let waits = vec![
+            ("a".to_string(), "p".to_string(), "WORKING".to_string()),
+            ("b".to_string(), "q".to_string(), "SUBMITTED".to_string()),
+        ];
+        assert_eq!(
+            clause(&waits).as_deref(),
+            Some("waiting on a dependency: a waiting on p (WORKING), b waiting on q (SUBMITTED)")
+        );
+    }
+
+    #[test_id(tj00gei)]
+    #[test]
+    fn a_row_without_a_bead_id_or_with_a_non_string_prerequisite_has_no_entry() {
+        let rows = vec![
+            serde_json::json!({"blocked_by": ["sp-p"]}),
+            serde_json::json!({"bead_id": "sp-a", "blocked_by": [7]}),
+            serde_json::json!({"bead_id": "sp-b"}),
+            row("sp-c", &["sp-z"]),
+        ];
+        assert_eq!(
+            store_blocks(&rows),
+            BTreeMap::from([("sp-c".to_string(), "sp-z".to_string())])
+        );
+    }
+
+    #[test_id(t6gzxer)]
+    #[test]
+    fn the_live_states_are_exactly_the_four_a_worked_bead_passes_through() {
+        assert_eq!(LIVE, ["WORKING", "SUBMITTED", "CERTIFIED", "IN_DELIVERY"]);
+        for idle in ["READY", "BLOCKED", "LANDED", "held"] {
+            assert!(!LIVE.contains(&idle));
+        }
+    }
+
+    #[test_id(t36ro59)]
+    #[test]
+    fn batcher_refusals_from_both_batchers_are_gathered_and_the_row_covers_the_rest() {
+        let mut view = Projection::default();
+        at_stream(
+            &mut view,
+            peers::BATCHER_LOCAL.stream,
+            peers::BATCHER_LOCAL.state,
+            r#"{"repos":{"r1":{"blocked":{"sp-a":"sp-x"}}}}"#,
+        );
+        at_stream(
+            &mut view,
+            peers::BATCHER_FORGE.stream,
+            peers::BATCHER_FORGE.state,
+            r#"{"repos":{"r2":{"blocked":{"sp-b":"sp-y"}},"r3":{"blocked":{"sp-c":"sp-z"}}}}"#,
+        );
+        assert_eq!(
+            batcher_blocks(&view),
+            BTreeMap::from([
+                ("sp-a".to_string(), "sp-x".to_string()),
+                ("sp-b".to_string(), "sp-y".to_string()),
+                ("sp-c".to_string(), "sp-z".to_string()),
+            ])
+        );
+        assert!(batcher_blocks(&Projection::default()).is_empty());
+    }
 }

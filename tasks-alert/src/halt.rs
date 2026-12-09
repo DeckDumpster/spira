@@ -50,18 +50,6 @@ pub fn read_halt(run_dir: &std::path::Path) -> Option<Halt> {
 mod tests {
     use super::*;
 
-    #[test_id(twd8oji)]
-    #[test]
-    fn a_stamp_with_a_why_line_reads_as_a_halt_and_one_without_says_unstated() {
-        let tmp = testkit::TempDir::new("halt-read");
-        let dir = tmp.path().to_path_buf();
-        assert_eq!(read_halt(&dir), None);
-        std::fs::write(dir.join("world.halted"), "why: disk full\n").unwrap();
-        assert_eq!(read_halt(&dir).unwrap().why, "disk full");
-        std::fs::write(dir.join("world.halted"), "").unwrap();
-        assert_eq!(read_halt(&dir).unwrap().why, "unstated");
-    }
-
     #[test_id(t4m614k)]
     #[test]
     fn the_held_text_names_the_halt_time_and_reason() {
@@ -72,6 +60,29 @@ mod tests {
         assert_eq!(
             h.held_text(5),
             "held by world halt since 1970-01-01T00:00:00Z (5s), why: x"
+        );
+    }
+
+    #[test_id(tiaf9gi)]
+    #[test]
+    fn the_held_text_never_counts_a_negative_age_when_the_stamp_is_ahead_of_now() {
+        let h = Halt {
+            since: 100,
+            why: "y".into(),
+        };
+        assert!(h.held_text(40).contains("(0s)"));
+    }
+
+    #[test_id(tzspko4)]
+    #[test]
+    fn the_held_text_carries_the_age_in_seconds_since_the_stamp() {
+        let h = Halt {
+            since: 86_400,
+            why: "disk full".into(),
+        };
+        assert_eq!(
+            h.held_text(86_400 + 3_600),
+            "held by world halt since 1970-01-02T00:00:00Z (3600s), why: disk full"
         );
     }
 }

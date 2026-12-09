@@ -50,4 +50,38 @@ mod tests {
         let back: Alert = serde_json::from_str(&spec.input).unwrap();
         assert_eq!(back.mailbox, "box");
     }
+
+    #[test_id(ti5zr2m)]
+    #[test]
+    fn an_input_without_an_urgent_field_reads_as_not_urgent() {
+        let a: Alert = serde_json::from_str(
+            r#"{"mailbox":"m","from":"f","subject":"s","kind":"note","body":"b"}"#,
+        )
+        .unwrap();
+        assert!(!a.urgent);
+    }
+
+    #[test_id(tqq3hta)]
+    #[test]
+    fn an_urgent_alert_keeps_its_urgency_through_its_effect_input() {
+        let spec =
+            Alert::of("box", "watch", "p", "note", "l")
+                .urgent()
+                .effect("mail", "k".into(), 9);
+        let back: Alert = serde_json::from_str(&spec.input).unwrap();
+        assert!(back.urgent);
+        assert_eq!(
+            (spec.name.as_str(), spec.key.as_str(), spec.deadline_ms),
+            ("mail", "k", 9)
+        );
+    }
+
+    #[test_id(tuiqvo9)]
+    #[test]
+    fn the_heading_is_the_kind_with_its_first_letter_capitalised() {
+        let a = Alert::of("m", "f", "p", "note", "line");
+        assert_eq!(a.body, "## Note\nline\n");
+        assert_eq!(a.kind, "note");
+        assert_eq!(a.subject, "p: line");
+    }
 }

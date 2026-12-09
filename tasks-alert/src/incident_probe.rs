@@ -246,3 +246,148 @@ impl Handler for IncidentProbe {
             .collect()
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use runtime::taskrig::TaskRig;
+
+    fn config() -> Config {
+        Config {
+            run: "/nowhere/run".into(),
+        }
+    }
+
+    fn rig(config: Result<Config, String>, send: Result<String, String>) -> TaskRig {
+        let mut r = TaskRig::new(3, IncidentProbe { config }.registration())
+            .unwrap()
+            .double(OBSERVE, |_| {
+                Ok(serde_json::to_string(&Snapshot::default()).unwrap())
+            })
+            .double(SEND, move |_| send.clone());
+        let (_, stream, kind) = IncidentProbe::boot();
+        r.tick(stream, kind).unwrap();
+        r
+    }
+
+    fn sends(r: &TaskRig) -> Vec<&runtime::taskrig::Requested> {
+        r.requested().iter().filter(|q| q.name == SEND).collect()
+    }
+
+    #[test_id(t3f6uc1)]
+    #[test]
+    fn a_tick_decides_one_send_of_the_probe_note_keyed_by_the_tick() {
+        let acts = decide(&Snapshot::default(), "ev-9", &config());
+        assert_eq!(acts.len(), 1);
+        assert_eq!(acts[0].name, SEND);
+        assert_eq!(acts[0].key, "incident_probe/ev-9");
+        assert_eq!(acts[0].deadline_ms, SEND_DEADLINE_MS);
+        let s: Send = serde_json::from_str(&acts[0].input).unwrap();
+        assert_eq!(s.key, acts[0].key);
+        assert_eq!(s.mailbox, MAILBOX);
+        assert_eq!(s.subject, SUBJECT);
+        assert_eq!(s.body, BODY);
+    }
+
+    #[test_id(tin21s5)]
+    #[test]
+    fn the_send_does_not_depend_on_what_the_last_probe_was() {
+        let failed = Snapshot {
+            last_probe: Some(Probe {
+                at: 5,
+                outcome: Outcome::Failed {
+                    reason: "bd down".into(),
+                },
+            }),
+        };
+        let delivered = Snapshot {
+            last_probe: Some(Probe {
+                at: 5,
+                outcome: Outcome::Delivered { id: "m1".into() },
+            }),
+        };
+        let base = decide(&Snapshot::default(), "t", &config());
+        assert_eq!(decide(&failed, "t", &config()), base);
+        assert_eq!(decide(&delivered, "t", &config()), base);
+    }
+
+    #[test_id(trcsgla)]
+    #[test]
+    fn a_tick_asks_a_memory_only_observe_and_sends_only_once_it_is_answered() {
+        let r = rig(Ok(config()), Ok("probe delivered as m1".into()));
+        let names: Vec<_> = r.requested().iter().map(|q| q.name.as_str()).collect();
+        assert_eq!(names, [OBSERVE, SEND]);
+        assert!(!r.requested()[0].journaled);
+        assert!(r.requested()[1].journaled);
+        assert_eq!(r.requested()[0].at, 0);
+    }
+
+    #[test_id(tpb7zaf)]
+    #[test]
+    fn the_send_is_keyed_under_the_observe_answer_it_followed() {
+        let r = rig(Ok(config()), Ok("ok".into()));
+        let sent = sends(&r);
+        assert_eq!(sent.len(), 1);
+        assert!(sent[0].key.starts_with("incident_probe/"));
+        assert!(sent[0].key.len() > "incident_probe/".len());
+    }
+
+    #[test_id(thmorii)]
+    #[test]
+    fn the_task_wakes_on_the_hour_and_probes_again_not_sooner() {
+        let mut r = rig(Ok(config()), Ok("ok".into()));
+        r.advance(CADENCE_MS - 1).unwrap();
+        assert_eq!(sends(&r).len(), 1);
+        r.advance(1).unwrap();
+        assert_eq!(sends(&r).len(), 2);
+        assert_eq!(r.requested().last().unwrap().at, CADENCE_MS);
+        assert_ne!(sends(&r)[0].key, sends(&r)[1].key);
+    }
+
+    #[test_id(todgxf6)]
+    #[test]
+    fn a_failed_send_is_not_retried_before_the_next_hour() {
+        let mut r = rig(Ok(config()), Err("probe FAILED: bd down".into()));
+        r.advance(CADENCE_MS - 1).unwrap();
+        assert_eq!(sends(&r).len(), 1);
+    }
+
+    #[test_id(trot1rf)]
+    #[test]
+    fn an_observe_that_times_out_sends_nothing_that_hour() {
+        let mut r = TaskRig::new(3, IncidentProbe::new(config()).registration())
+            .unwrap()
+            .timing_out();
+        let (_, stream, kind) = IncidentProbe::boot();
+        r.tick(stream, kind).unwrap();
+        r.advance(CADENCE_MS - 1).unwrap();
+        assert!(sends(&r).is_empty());
+    }
+
+    #[test_id(t1u9f9z)]
+    #[test]
+    fn an_unresolved_config_refuses_the_send_and_says_why_on_the_wide_event() {
+        let r = rig(Err("SPIRA_RUN unset".into()), Ok("ok".into()));
+        assert!(sends(&r).is_empty());
+        assert!(r.wide_set("config.refused"));
+    }
+
+    #[test_id(tflhr6z)]
+    #[test]
+    fn a_resolved_config_sets_no_refusal() {
+        let r = rig(Ok(config()), Ok("ok".into()));
+        assert!(!r.wide_set("config.refused"));
+    }
+
+    #[test_id(tcjaqfq)]
+    #[test]
+    fn an_answer_that_is_not_a_snapshot_sends_nothing() {
+        let mut r = TaskRig::new(3, IncidentProbe::new(config()).registration())
+            .unwrap()
+            .double(OBSERVE, |_| Ok("not json".into()))
+            .double(SEND, |_| Ok("ok".into()));
+        let (_, stream, kind) = IncidentProbe::boot();
+        r.tick(stream, kind).unwrap();
+        assert!(sends(&r).is_empty());
+    }
+}

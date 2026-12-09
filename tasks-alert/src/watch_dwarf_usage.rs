@@ -209,3 +209,292 @@ impl Handler for WatchDwarfUsage {
         })
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use runtime::taskrig::TaskRig;
+    use runtime::usage::{DeviceIo, Kind};
+    use std::cell::RefCell;
+    use std::time::Duration;
+
+    #[derive(Default)]
+    struct Recorder {
+        got: RefCell<Vec<Vec<Series>>>,
+        refuse: Option<String>,
+    }
+
+    impl Exporter for Recorder {
+        fn export(&self, series: &[Series]) -> Result<(), String> {
+            if let Some(why) = &self.refuse {
+                return Err(why.clone());
+            }
+            self.got.borrow_mut().push(series.to_vec());
+            Ok(())
+        }
+    }
+
+    fn at(secs: u64) -> SystemTime {
+        SystemTime::UNIX_EPOCH + Duration::from_secs(secs)
+    }
+
+    fn dwarf() -> Sample {
+        Sample {
+            kind: Kind::Dwarf,
+            unit: "u1".into(),
+            rune: "r1".into(),
+            name: "n1".into(),
+            bead: "b1".into(),
+            repo: "p1".into(),
+            cpu_usec: 2_500_000,
+            memory_current: 100,
+            memory_peak: 200,
+            ..Sample::default()
+        }
+    }
+
+    fn names(s: &[Series]) -> Vec<&str> {
+        s.iter().map(|x| x.name.as_str()).collect()
+    }
+
+    fn label<'a>(s: &'a Series, k: &str) -> Option<&'a str> {
+        s.labels
+            .iter()
+            .find(|(key, _)| key == k)
+            .map(|(_, v)| v.as_str())
+    }
+
+    fn rig(interval_ms: u64, sample: Result<String, String>) -> TaskRig {
+        let mut r = TaskRig::new(2, WatchDwarfUsage { interval_ms }.registration())
+            .unwrap()
+            .double(SAMPLE, move |_| sample.clone());
+        let (_, stream, kind) = WatchDwarfUsage::boot();
+        r.tick(stream, kind).unwrap();
+        r
+    }
+
+    #[test_id(tlpnbc9)]
+    #[test]
+    fn a_bare_dwarf_makes_the_cpu_and_memory_series_and_no_io_disk_or_wall_series() {
+        let s = series(&[dwarf()], at(10));
+        assert_eq!(names(&s), [CPU_SECONDS, MEMORY_BYTES, MEMORY_PEAK_BYTES]);
+        assert_eq!(s[0].value, 2.5);
+        assert_eq!(s[1].value, 100.0);
+        assert_eq!(s[2].value, 200.0);
+        assert!(s.iter().all(|x| x.at == at(10)));
+    }
+
+    #[test_id(tbpdcx3)]
+    #[test]
+    fn every_series_carries_the_identity_labels_of_its_sample() {
+        let s = series(&[dwarf()], at(10));
+        for x in &s {
+            assert_eq!(label(x, "kind"), Some("dwarf"));
+            assert_eq!(label(x, "rune"), Some("r1"));
+            assert_eq!(label(x, "name"), Some("n1"));
+            assert_eq!(label(x, "bead"), Some("b1"));
+            assert_eq!(label(x, "repo"), Some("p1"));
+            assert_eq!(label(x, "unit"), Some("u1"));
+        }
+    }
+
+    #[test_id(tx5xmd1)]
+    #[test]
+    fn each_disk_makes_a_read_and_a_write_series_labelled_with_the_disk() {
+        let mut d = dwarf();
+        d.io = vec![
+            DeviceIo {
+                device: "sda".into(),
+                mount: "/m".into(),
+                role: "m".into(),
+                read_bytes: 7,
+                write_bytes: 9,
+            },
+            DeviceIo {
+                device: "sdb".into(),
+                read_bytes: 1,
+                write_bytes: 2,
+                ..DeviceIo::default()
+            },
+        ];
+        let s = series(&[d], at(0));
+        let reads: Vec<_> = s.iter().filter(|x| x.name == IO_READ_BYTES).collect();
+        let writes: Vec<_> = s.iter().filter(|x| x.name == IO_WRITE_BYTES).collect();
+        assert_eq!(reads.len(), 2);
+        assert_eq!(writes.len(), 2);
+        assert_eq!((reads[0].value, writes[0].value), (7.0, 9.0));
+        assert_eq!(label(reads[0], "device"), Some("sda"));
+        assert_eq!(label(reads[0], "mount"), Some("/m"));
+        assert_eq!(label(writes[1], "device"), Some("sdb"));
+        assert_eq!(label(writes[1], "role"), Some(""));
+    }
+
+    #[test_id(t0zemtj)]
+    #[test]
+    fn worktree_and_build_dir_series_appear_only_when_measured() {
+        let mut d = dwarf();
+        d.worktree_bytes = Some(11);
+        let s = series(&[d.clone()], at(0));
+        assert!(names(&s).contains(&WORKTREE_BYTES));
+        assert!(!names(&s).contains(&BUILD_DIR_BYTES));
+        d.build_dir_bytes = Some(0);
+        let s = series(&[d], at(0));
+        let b = s.iter().find(|x| x.name == BUILD_DIR_BYTES).unwrap();
+        assert_eq!(b.value, 0.0);
+    }
+
+    #[test_id(thw488m)]
+    #[test]
+    fn wall_seconds_is_the_age_of_the_unit_at_the_sample_and_never_negative() {
+        let mut d = dwarf();
+        d.started_ms = Some(1_000);
+        let wall = |s: Vec<Series>| s.iter().find(|x| x.name == WALL_SECONDS).unwrap().value;
+        assert_eq!(wall(series(&[d.clone()], at(11))), 10.0);
+        assert_eq!(wall(series(&[d.clone()], at(0))), 0.0);
+        d.started_ms = None;
+        assert!(!names(&series(&[d], at(11))).contains(&WALL_SECONDS));
+    }
+
+    #[test_id(twjex7t)]
+    #[test]
+    fn several_samples_each_make_their_own_series() {
+        let mut hand = dwarf();
+        hand.kind = Kind::Hand;
+        let s = series(&[dwarf(), hand], at(0));
+        assert_eq!(s.len(), 6);
+        assert_eq!(label(&s[0], "kind"), Some("dwarf"));
+        assert_eq!(label(&s[3], "kind"), Some("hand"));
+    }
+
+    #[test_id(tgzpqjc)]
+    #[test]
+    fn nothing_sampled_pushes_nothing() {
+        let rec = Recorder::default();
+        let said = push(&[], &rec, at(0)).unwrap();
+        assert_eq!(said, "no live dwarf and no hand build");
+        assert!(rec.got.borrow().is_empty());
+    }
+
+    #[test_id(t6g0loa)]
+    #[test]
+    fn a_push_counts_dwarves_hands_and_containers_apart_and_the_series_sent() {
+        let mut hand = dwarf();
+        hand.kind = Kind::Hand;
+        let mut ctr = dwarf();
+        ctr.kind = Kind::Container;
+        let rec = Recorder::default();
+        let said = push(&[dwarf(), dwarf(), hand.clone(), ctr], &rec, at(0)).unwrap();
+        assert_eq!(
+            said,
+            "2 dwarf(s) and 1 hand scope(s) and 1 container(s): 12 series pushed"
+        );
+        assert_eq!(rec.got.borrow().len(), 1);
+        assert_eq!(rec.got.borrow()[0].len(), 12);
+        let said = push(&[hand], &rec, at(0)).unwrap();
+        assert_eq!(said, "0 dwarf(s) and 1 hand scope(s): 3 series pushed");
+    }
+
+    #[test_id(tn48mxq)]
+    #[test]
+    fn a_push_the_store_refuses_is_the_error_and_not_a_count() {
+        let rec = Recorder {
+            refuse: Some("metrics push: 503".into()),
+            ..Recorder::default()
+        };
+        assert_eq!(
+            push(&[dwarf()], &rec, at(0)),
+            Err("metrics push: 503".to_string())
+        );
+    }
+
+    #[test_id(tf50hqa)]
+    #[test]
+    fn a_tick_probes_the_sample_memory_only_and_arms_the_next_tick_one_interval_on() {
+        let mut r = rig(60_000, Ok("1 dwarf(s)".into()));
+        assert_eq!(r.requested().len(), 1);
+        assert_eq!(r.requested()[0].name, SAMPLE);
+        assert!(!r.requested()[0].journaled);
+        r.advance(59_999).unwrap();
+        assert_eq!(r.requested().len(), 1);
+        r.advance(1).unwrap();
+        assert_eq!(r.requested().len(), 2);
+        assert_eq!(r.requested()[1].at, 60_000);
+    }
+
+    #[test_id(tjk71my)]
+    #[test]
+    fn the_cadence_follows_the_interval_the_task_was_built_with() {
+        let mut r = rig(5_000, Ok("x".into()));
+        r.advance(15_000).unwrap();
+        assert_eq!(r.requested().len(), 4);
+    }
+
+    #[test_id(t6hls90)]
+    #[test]
+    fn an_answered_sample_is_recorded_on_the_wide_event_and_journals_nothing_of_its_own() {
+        let r = rig(60_000, Ok("2 dwarf(s): 6 series pushed".into()));
+        assert!(r.wide_set("dwarf_usage.pushed"));
+        assert!(r.requested().iter().all(|q| q.name == SAMPLE));
+    }
+
+    #[test_id(t1dk7mi)]
+    #[test]
+    fn a_sample_that_fails_or_times_out_leaves_no_record_and_the_next_tick_still_comes() {
+        let mut failed = rig(60_000, Err("no endpoint".into()));
+        assert!(!failed.wide_set("dwarf_usage.pushed"));
+        failed.advance(60_000).unwrap();
+        assert_eq!(failed.requested().len(), 2);
+
+        let mut hung = TaskRig::new(
+            2,
+            WatchDwarfUsage {
+                interval_ms: 60_000,
+            }
+            .registration(),
+        )
+        .unwrap()
+        .timing_out();
+        let (_, stream, kind) = WatchDwarfUsage::boot();
+        hung.tick(stream, kind).unwrap();
+        assert!(!hung.wide_set("dwarf_usage.pushed"));
+        hung.advance(60_000).unwrap();
+        assert_eq!(hung.requested().len(), 2);
+    }
+
+    #[test_id(th3gyrt)]
+    #[test]
+    fn the_interval_comes_from_the_cadence_key_and_a_bad_value_refuses_naming_it() {
+        struct Set(std::collections::BTreeMap<String, String>);
+        impl task_kernel::Settings for Set {
+            fn task_config(&self) -> &std::collections::BTreeMap<String, String> {
+                &self.0
+            }
+            fn run_dir(&self) -> &std::path::Path {
+                std::path::Path::new("")
+            }
+            fn queue_dir(&self) -> &std::path::Path {
+                std::path::Path::new("")
+            }
+            fn repo_map(&self) -> &std::path::Path {
+                std::path::Path::new("")
+            }
+            fn wiki(&self) -> &std::path::Path {
+                std::path::Path::new("")
+            }
+            fn observing(&self, _: &str) -> bool {
+                false
+            }
+        }
+        let with = |v: &str| Set([(CADENCE_KEY.to_string(), v.to_string())].into());
+        assert_eq!(
+            WatchDwarfUsage::from_settings(&with("60")),
+            Ok(WatchDwarfUsage {
+                interval_ms: 60_000
+            })
+        );
+        for bad in ["0", "soon"] {
+            let e = WatchDwarfUsage::from_settings(&with(bad)).unwrap_err();
+            assert!(e.contains(CADENCE_KEY), "{e}");
+        }
+    }
+}
