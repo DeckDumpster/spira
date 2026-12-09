@@ -52,7 +52,7 @@ A handler is pure. It receives one event and a projection of its own stream, and
 - **Source-driven.** No timer of its own: the task hears an event that a **source** submits.
 
 The shared plumbing lives in four places: `tasks/a/kit.rs` (family A), `tasks::b::kit` and its `hosted!`
-macro (families B and C), `tasks-watch/src/pattern.rs` (families D and E) and the helpers in `tasks/f.rs` (families
+macro (families B and C), `tasks-watch/src/pattern.rs` (families D and E) and the helpers in `task-kernel`'s `flow.rs` (families
 F and G).
 
 ### What triggers a task
@@ -132,8 +132,8 @@ The rows are split into one slice per family so that each family's rows live in 
 | `c` | Sweeps | `tasks::b::kit` |
 | `d` | Watcher and alarm timers | `tasks-watch/src/pattern.rs` |
 | `e` | Further watchers, written in the shapes of family `d` | `tasks-watch/src/pattern.rs` |
-| `f` | Fleet and intake | helpers in `tasks/f.rs` |
-| `g` | Sources and the cockpit collector | helpers in `tasks/f.rs`, `tasks::g::cockpit` |
+| `f` | Fleet and intake | helpers in `task-kernel`'s `flow.rs` |
+| `g` | Sources and the cockpit collector | helpers in `task-kernel`'s `flow.rs`, `tasks::g::cockpit` |
 
 The catalogue below is ordered by purpose, not by letter. The letter is given with each name so the module
 can be found: `tasks/<letter>/<name with dots and hyphens as underscores>.rs`, or `watchers/<name>.rs` for

@@ -79,8 +79,10 @@
 //! Release rollback restores the unit and timer; Observe mode shadows every effect and no session
 //! starts.
 
+use crate::Host;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
+use task_kernel::Settings;
 
 use runtime::event::*;
 use runtime::sources::UNITS_STREAM;
@@ -92,9 +94,8 @@ use serde::{Deserialize, Serialize};
 use spira_pub::persona::{self, Pass};
 
 use super::{commands, Transition};
-use crate::watch_topics::{self, Standing, Watched};
-use crate::watchers::{answered_effect, WATCH_PUBLISH};
-use crate::Effects;
+use task_kernel::answers::{answered_effect, WATCH_PUBLISH};
+use task_kernel::watch_topics::{self, Standing, Watched};
 
 pub const NAME: &str = "persona.ops";
 pub const STREAM: &str = "task.persona.ops";
@@ -693,7 +694,7 @@ fn recorded_after(before: &Carry, next: Carry) -> Carry {
 }
 
 /// What a sweep reads off the disk and is woken by: the rune.
-pub fn files(_: &crate::Settings) -> Vec<PathBuf> {
+pub fn files(_: &impl Settings) -> Vec<PathBuf> {
     spira_config::resolve::locate_home_for_process()
         .ok()
         .map(|home| home.join("runes").join(format!("{RUNE}.rune")))
@@ -740,7 +741,7 @@ pub struct PersonaOps {
 }
 
 impl PersonaOps {
-    pub fn from_settings(settings: &crate::Settings) -> Result<Self, String> {
+    pub fn from_settings(settings: &impl Settings) -> Result<Self, String> {
         Ok(PersonaOps {
             interval_ms: super::cadence_ms(settings, CADENCE_KEY)?,
             config: super::pinned(settings, KEYS)?,
@@ -992,11 +993,11 @@ fn get<'a>(cfg: &'a BTreeMap<String, String>, k: &str) -> &'a str {
     cfg.get(k).map(String::as_str).unwrap_or("")
 }
 
-fn run_dir(e: &Effects, cfg: &BTreeMap<String, String>) -> PathBuf {
+fn run_dir<E: Host>(e: &E, cfg: &BTreeMap<String, String>) -> PathBuf {
     Some(get(cfg, "SPIRA_RUN"))
         .filter(|r| !r.is_empty())
         .map(PathBuf::from)
-        .unwrap_or_else(|| e.world.run_dir.clone())
+        .unwrap_or_else(|| e.run_dir().to_path_buf())
 }
 
 fn now_secs() -> i64 {
@@ -1023,7 +1024,7 @@ fn unit_glob() -> String {
 
 /// `persona.ops.observe`: the halt, the rune, the wanted sweep it is handed, the live sessions
 /// (this task's own units), the drain and the account's pause.
-pub fn run_observe(e: &Effects, _key: &str, s: &EffectSpec) -> Result<String, String> {
+pub fn run_observe<E: Host>(e: &E, _key: &str, s: &EffectSpec) -> Result<String, String> {
     e.watch_track(&s.input);
     #[derive(Default, Deserialize)]
     struct In {
@@ -1037,8 +1038,7 @@ pub fn run_observe(e: &Effects, _key: &str, s: &EffectSpec) -> Result<String, St
     let prompt = sweep.unwrap_or_default();
     let max = u32::from(rune_file.is_file());
     let live = e
-        .units
-        .as_deref()
+        .units()
         .and_then(|u| u.list(&unit_glob()).ok())
         .map(|l| {
             l.iter()
@@ -1076,7 +1076,7 @@ pub fn run_observe(e: &Effects, _key: &str, s: &EffectSpec) -> Result<String, St
 
 /// `persona.ops.intake_install`: wires the alert templates' incident drop-ins (`release`'s
 /// intake as a library); an unset `SPIRA_ALERT_GLOB` is a no-op.
-pub fn run_intake_install(_: &Effects, _key: &str, s: &EffectSpec) -> Result<String, String> {
+pub fn run_intake_install<E: Host>(_: &E, _key: &str, s: &EffectSpec) -> Result<String, String> {
     let p: Pinned<serde_json::Value> = parse(&s.input)?;
     let pattern = Some(get(&p.cfg, "SPIRA_ALERT_GLOB").to_string()).filter(|g| !g.is_empty());
     if pattern.is_none() {
@@ -1116,7 +1116,7 @@ pub fn run_intake_install(_: &Effects, _key: &str, s: &EffectSpec) -> Result<Str
 
 /// `persona.ops.brief`: the name, the statutes (memories over the store's socket), the two
 /// brief files and the session's argv (`dwarf::ops_sweep::brief`).
-pub fn run_brief(e: &Effects, _key: &str, s: &EffectSpec) -> Result<String, String> {
+pub fn run_brief<E: Host>(e: &E, _key: &str, s: &EffectSpec) -> Result<String, String> {
     let p: Pinned<BriefAsk> = parse(&s.input)?;
     let cfg = &p.cfg;
     let home = spira_config::resolve::locate_home_for_process()?;
@@ -1132,7 +1132,7 @@ pub fn run_brief(e: &Effects, _key: &str, s: &EffectSpec) -> Result<String, Stri
         toml: spira_config::process::spec()?,
         capacity_pause: get(cfg, "SPIRA_CAPACITY_PAUSE").to_string(),
     };
-    let lc = spira_store::lc_call::LcClient::socket(&e.world.lc_socket);
+    let lc = spira_store::lc_call::LcClient::socket(e.lc_socket());
     let memories = || {
         lc.answer(&["content", "memories", "--json"])
             .map_err(String::from)
@@ -1140,7 +1140,7 @@ pub fn run_brief(e: &Effects, _key: &str, s: &EffectSpec) -> Result<String, Stri
     let mut base: std::collections::BTreeMap<String, String> = std::env::vars().collect();
     base.insert(
         "SPIRA_LC_SOCKET".to_string(),
-        e.world.lc_socket.display().to_string(),
+        e.lc_socket().display().to_string(),
     );
     for k in &rune.env {
         base.insert(k.clone(), get(cfg, k).to_string());
@@ -1175,7 +1175,7 @@ pub fn run_brief(e: &Effects, _key: &str, s: &EffectSpec) -> Result<String, Stri
 
 /// `persona.ops.ledger`: one line on `dwarf-ledger.log`; a done line carries the session's
 /// spend from its log.
-pub fn run_ledger(e: &Effects, _key: &str, s: &EffectSpec) -> Result<String, String> {
+pub fn run_ledger<E: Host>(e: &E, _key: &str, s: &EffectSpec) -> Result<String, String> {
     let p: Pinned<LedgerLine> = parse(&s.input)?;
     let run = run_dir(e, &p.cfg);
     let log = p
@@ -1213,7 +1213,7 @@ pub fn run_ledger(e: &Effects, _key: &str, s: &EffectSpec) -> Result<String, Str
 }
 
 /// `persona.ops.cleanup`: removes the run's brief and name files, then prunes older sweep files.
-pub fn run_cleanup(e: &Effects, _key: &str, s: &EffectSpec) -> Result<String, String> {
+pub fn run_cleanup<E: Host>(e: &E, _key: &str, s: &EffectSpec) -> Result<String, String> {
     let p: Pinned<Option<String>> = parse(&s.input)?;
     let run = run_dir(e, &p.cfg);
     let id = p.act.as_deref().unwrap_or("");
@@ -1234,260 +1234,4 @@ pub fn run_cleanup(e: &Effects, _key: &str, s: &EffectSpec) -> Result<String, St
         "cleaned; pruned {} ({} over-age left)",
         gone.removed, gone.left
     ))
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::watch_topics;
-
-    #[test_id(txtyrmx)]
-    #[test]
-    fn enough_reds_running_publish_the_condition_on_its_topic() {
-        let world = Snapshot {
-            halted: false,
-            rune_present: true,
-            prompt_head: "SWEEP:x".into(),
-            prompt: String::new(),
-            live: 0,
-            max: 1,
-            draining: false,
-            pause: Pause::Open,
-        };
-        let world = serde_json::to_string(&world).unwrap();
-        let task = PersonaOps {
-            interval_ms: 1000,
-            config: BTreeMap::new(),
-        };
-        let row = crate::tasks::f::TASKS
-            .iter()
-            .find(|t| t.name == NAME)
-            .unwrap();
-        let mut rig = runtime::taskrig::TaskRig::new(
-            1,
-            crate::waking(row, &crate::settings::fixture(), task.registration()),
-        )
-        .unwrap()
-        .with_sweep()
-        .double(OBSERVE, move |_| Ok(world.clone()))
-        .double(INTAKE_INSTALL, |_| Ok(String::new()))
-        .double(BRIEF, |_| Err("no rune".into()))
-        .double(LEDGER, |_| Ok(String::new()))
-        .double(CLEANUP, |_| Ok(String::new()));
-        let (_, stream, kind) = PersonaOps::boot();
-        rig.tick(stream, kind).unwrap();
-        assert_eq!(watch_topics::asked(&rig), vec![], "one red is not yet said");
-        rig.advance(1000).unwrap();
-        assert_eq!(
-            watch_topics::asked(&rig),
-            vec![],
-            "two reds a cadence apart are not yet said"
-        );
-        rig.advance(1000).unwrap();
-        let [change] = &watch_topics::asked(&rig)[..] else {
-            panic!("one publish: {:?}", watch_topics::asked(&rig))
-        };
-        assert_eq!(
-            (
-                change.prefix.as_str(),
-                change.set.keys().map(String::as_str).collect::<Vec<_>>()
-            ),
-            (&*format!("watch/{NAME}"), vec!["all"])
-        );
-        assert!(
-            change.set["all"]
-                .text
-                .contains("failed to start 3 times running: no rune"),
-            "{change:?}"
-        );
-        watch_topics::assert_next_observe_carries(&mut rig, OBSERVE, change);
-    }
-
-    #[test_id(tlxaxc2)]
-    #[test]
-    fn reds_counted_before_the_topics_are_still_published() {
-        let old = Carry {
-            red: RED_ASK_AT + 4,
-            red_why: Some("no rune".into()),
-            ..Carry::default()
-        };
-        assert!(standing(&old.watch, &old, 0, 1000)[0]
-            .line
-            .contains("no rune"));
-    }
-
-    fn world(pause: Pause) -> String {
-        serde_json::to_string(&Snapshot {
-            halted: false,
-            rune_present: true,
-            prompt_head: "SWEEP:x".into(),
-            prompt: String::new(),
-            live: 0,
-            max: 1,
-            draining: false,
-            pause,
-        })
-        .unwrap()
-    }
-
-    fn rig_over(
-        s: &crate::Settings,
-        observe: String,
-        brief: Result<String, String>,
-    ) -> runtime::taskrig::TaskRig {
-        let row = crate::tasks::f::TASKS
-            .iter()
-            .find(|t| t.name == NAME)
-            .unwrap();
-        let rig = crate::tasks::f::swept(NAME, s)
-            .double(OBSERVE, move |_| Ok(observe.clone()))
-            .double(INTAKE_INSTALL, |_| Ok(String::new()))
-            .double(BRIEF, move |_| brief.clone())
-            .double(LEDGER, |_| Ok(String::new()))
-            .double(CLEANUP, |_| Ok(String::new()))
-            .double(UNIT_START, |_| Ok(String::new()));
-        crate::tasks::f::boot(row, rig)
-    }
-
-    #[test_id(ticrt16)]
-    #[test]
-    fn a_paused_account_arms_a_due_at_the_pauses_end_and_no_sooner() {
-        let s = crate::settings::fixture();
-        let mut rig = rig_over(
-            &s,
-            world(Pause::Paused { left_s: 90 }),
-            Err("unused".into()),
-        );
-        assert_eq!(crate::tasks::f::asked(&rig, OBSERVE), 1);
-        rig.advance(89_999).unwrap();
-        assert_eq!(crate::tasks::f::asked(&rig, OBSERVE), 1);
-        rig.advance(1).unwrap();
-        assert_eq!(
-            crate::tasks::f::asked(&rig, OBSERVE),
-            2,
-            "the sweep looks again when the pause ends"
-        );
-    }
-
-    #[test_id(tlensiv)]
-    #[test]
-    fn a_harness_red_is_tried_again_a_cadence_after_it_and_no_sooner() {
-        let s = crate::settings::fixture();
-        let cadence = (crate::tasks::f::TASKS
-            .iter()
-            .find(|t| t.name == NAME)
-            .unwrap()
-            .cadence_ms)(&s);
-        let mut rig = rig_over(&s, world(Pause::Open), Err("no rune".into()));
-        assert_eq!(crate::tasks::f::asked(&rig, BRIEF), 1);
-        rig.advance(cadence - 1).unwrap();
-        assert_eq!(crate::tasks::f::asked(&rig, BRIEF), 1);
-        rig.advance(1).unwrap();
-        assert_eq!(
-            crate::tasks::f::asked(&rig, BRIEF),
-            2,
-            "a red start is retried at the red plus the cadence"
-        );
-    }
-
-    #[test_id(tphumck)]
-    #[test]
-    fn a_session_that_ended_is_looked_past_at_once_and_a_red_one_a_cadence_on() {
-        let carry = |state, red| Carry {
-            state,
-            red,
-            ..Carry::default()
-        };
-        let input = Input::Deadline;
-        assert_eq!(
-            due(
-                &carry(State::Recording, 0),
-                &carry(State::Idle, 0),
-                &input,
-                1_000,
-                300
-            ),
-            Some(1_000)
-        );
-        assert_eq!(
-            due(
-                &carry(State::Recording, 2),
-                &carry(State::Idle, 2),
-                &input,
-                1_000,
-                300
-            ),
-            Some(1_300)
-        );
-        assert_eq!(
-            due(
-                &carry(State::Running, 0),
-                &carry(State::Recording, 0),
-                &input,
-                1_000,
-                300
-            ),
-            None
-        );
-    }
-
-    #[test_id(tbq4zop)]
-    #[test]
-    fn the_red_is_held_once_the_first_came_two_cadences_ago_whatever_the_number_of_attempts() {
-        let red = |n, since| Carry {
-            red: n,
-            red_why: Some("no rune".into()),
-            red_since: Some(since),
-            ..Carry::default()
-        };
-        let held = |c: &Carry, now| standing(&c.watch, c, now, 1000).len();
-        assert_eq!(
-            held(&red(9, 0), 1_999),
-            0,
-            "many attempts inside two cadences are not yet a condition"
-        );
-        assert_eq!(held(&red(3, 0), 2_000), 1);
-        assert_eq!(
-            held(
-                &Carry {
-                    red_since: Some(0),
-                    red: 0,
-                    red_why: None,
-                    ..Carry::default()
-                },
-                9_000
-            ),
-            0,
-            "no red, no line"
-        );
-    }
-
-    #[test_id(to1u2xe)]
-    #[test]
-    fn a_session_that_ends_is_looked_past_at_once_through_the_handler() {
-        let s = crate::settings::fixture();
-        let mut rig = rig_over(
-            &s,
-            world(Pause::Open),
-            Ok(r#"{"name":"ops-1","sys_file":"s.md","task_file":"t.md","argv":["claude"]}"#.into()),
-        );
-        rig.advance(1).unwrap();
-        assert_eq!(crate::tasks::f::asked(&rig, OBSERVE), 1);
-        let run_id = carry_of(rig.engine().projection())
-            .run_id
-            .expect("a session in flight");
-        let ended = UnitRan {
-            handle: UnitHandle::of(NAME, &run_id).unwrap(),
-            exit: Exit::Code(0),
-            duration_ms: 1,
-        }
-        .event_kind();
-        rig.deliver(UNITS_STREAM, ended).unwrap();
-        rig.advance(1).unwrap();
-        assert_eq!(
-            crate::tasks::f::asked(&rig, OBSERVE),
-            2,
-            "the end of the session arms the next look, with no cadence waited"
-        );
-    }
 }

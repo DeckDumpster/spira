@@ -449,6 +449,9 @@ mod tests {
         fn wiki(&self) -> &Path {
             Path::new("wiki-here")
         }
+        fn observing(&self, _: &str) -> bool {
+            false
+        }
     }
 
     struct Nowhere;

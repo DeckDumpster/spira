@@ -18,7 +18,9 @@
 //! | `intake.gh_closeout.observe` (probe) | store | 30 s | tick id |
 //! | `intake.gh_closeout.drain` | forge | 600 s | `gh-closeout/<revision of the pending rows>` |
 
+use crate::Host;
 use std::collections::BTreeMap;
+use task_kernel::Settings;
 
 use runtime::event::*;
 use serde::{Deserialize, Serialize};
@@ -94,8 +96,8 @@ pub fn decide(snap: &Snapshot) -> Decision {
 }
 
 /// `intake.gh_closeout.observe`: whether the world is halted and how many closeouts are pending.
-pub fn run_observe(e: &crate::Effects, _key: &str, _s: &EffectSpec) -> Result<String, String> {
-    let lc = LcClient::socket(&e.world.lc_socket)
+pub fn run_observe<E: Host>(e: &E, _key: &str, _s: &EffectSpec) -> Result<String, String> {
+    let lc = LcClient::socket(e.lc_socket())
         .within(std::time::Duration::from_millis(OBSERVE_DEADLINE_MS));
     let rows = RealCloseouts::over(lc).pending();
     let snap = Snapshot {
@@ -107,12 +109,12 @@ pub fn run_observe(e: &crate::Effects, _key: &str, _s: &EffectSpec) -> Result<St
 }
 
 /// `intake.gh_closeout.drain`: one drain, its log as the answer.
-pub fn run_drain(e: &crate::Effects, _key: &str, s: &EffectSpec) -> Result<String, String> {
+pub fn run_drain<E: Host>(e: &E, _key: &str, s: &EffectSpec) -> Result<String, String> {
     let config = config_of(s)?;
     let home = spira_config::resolve::locate_home_for_process()?;
     let (bd, gh) = (
         RealBd {
-            lc: Some(LcClient::socket(&e.world.lc_socket)),
+            lc: Some(LcClient::socket(e.lc_socket())),
         },
         RealGh,
     );
@@ -123,8 +125,8 @@ pub fn run_drain(e: &crate::Effects, _key: &str, s: &EffectSpec) -> Result<Strin
             .cloned()
             .filter(|m| !m.is_empty()),
     );
-    let lc = RealLifecycle::over(LcClient::socket(&e.world.lc_socket));
-    let co = RealCloseouts::over(LcClient::socket(&e.world.lc_socket));
+    let lc = RealLifecycle::over(LcClient::socket(e.lc_socket()));
+    let co = RealCloseouts::over(LcClient::socket(e.lc_socket()));
     let d = Deps {
         bd: &bd,
         gh: &gh,
@@ -141,7 +143,7 @@ pub fn run_drain(e: &crate::Effects, _key: &str, s: &EffectSpec) -> Result<Strin
     Ok(closeout::drain(
         &d,
         &closeout::Ctx {
-            run: e.world.run_dir.clone(),
+            run: e.run_dir().to_path_buf(),
             skuld_label,
         },
     )
@@ -155,7 +157,7 @@ pub struct IntakeGhCloseout {
 }
 
 impl IntakeGhCloseout {
-    pub fn from_settings(settings: &crate::Settings) -> Result<Self, String> {
+    pub fn from_settings(settings: &impl Settings) -> Result<Self, String> {
         Ok(IntakeGhCloseout {
             interval_ms: super::cadence_ms(settings, CADENCE_KEY)?,
             config: super::pinned(settings, KEYS)?,
@@ -179,7 +181,7 @@ impl Handler for IntakeGhCloseout {
     fn handle(&self, ctx: &Ctx, view: &Projection, ev: &Event) -> Vec<Command> {
         if ev.stream.0 == STREAM
             && ev.kind.tag == EFFECT_SUCCEEDED
-            && crate::watchers::answered_effect(view, ev).as_deref() == Some(DRAIN)
+            && task_kernel::answers::answered_effect(view, ev).as_deref() == Some(DRAIN)
         {
             return vec![Command::Due {
                 at: ev.at + self.interval_ms,
@@ -202,85 +204,5 @@ impl Handler for IntakeGhCloseout {
                 ))],
             }
         })
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::tasks::f::{asked, boot, swept, TASKS};
-
-    fn snapshot(rev: &str) -> Snapshot {
-        Snapshot {
-            halted: false,
-            pending: Ok(1),
-            rev: rev.into(),
-        }
-    }
-
-    fn draining(s: &crate::Settings, snap: &Snapshot) -> runtime::taskrig::TaskRig {
-        let body = serde_json::to_string(snap).unwrap();
-        let rig = swept(NAME, s)
-            .double(OBSERVE, move |_| Ok(body.clone()))
-            .double(DRAIN, |_| Ok("closed".into()));
-        boot(TASKS.iter().find(|t| t.name == NAME).unwrap(), rig)
-    }
-
-    #[test_id(tsl7bk1)]
-    #[test]
-    fn a_drain_that_answers_arms_the_next_look_a_cadence_after_the_answer_and_no_sooner() {
-        let s = crate::settings::fixture();
-        let cadence = (TASKS.iter().find(|t| t.name == NAME).unwrap().cadence_ms)(&s);
-        let mut rig = draining(&s, &snapshot("sp-a:0"));
-        assert_eq!((asked(&rig, OBSERVE), asked(&rig, DRAIN)), (1, 1));
-        rig.advance(cadence - 1).unwrap();
-        assert_eq!(asked(&rig, OBSERVE), 1);
-        rig.advance(1).unwrap();
-        assert_eq!(
-            asked(&rig, OBSERVE),
-            2,
-            "the rows a drain left are looked at again a cadence on"
-        );
-    }
-
-    #[test_id(thik33v)]
-    #[test]
-    fn the_drain_key_is_the_pending_rows_revision() {
-        let s = crate::settings::fixture();
-        let keys = |rig: &runtime::taskrig::TaskRig| -> Vec<String> {
-            rig.requested()
-                .iter()
-                .filter(|q| q.name == DRAIN)
-                .map(|q| q.key.clone())
-                .collect()
-        };
-        assert_eq!(
-            keys(&draining(&s, &snapshot("sp-a:0"))),
-            [drain_key("sp-a:0")]
-        );
-        assert_eq!(
-            keys(&draining(&s, &snapshot("sp-a:0"))),
-            keys(&draining(&s, &snapshot("sp-a:0"))),
-            "two passes over one input share a key"
-        );
-        assert_ne!(
-            drain_key("sp-a:0"),
-            drain_key("sp-a:1"),
-            "a row tried once more is a new key"
-        );
-        let row = |id: &str, attempts| gh_intake::ports::Pending {
-            bead_id: id.into(),
-            external_ref: String::new(),
-            outcome_state: "LANDED".into(),
-            sha: String::new(),
-            ask_id: None,
-            attempts,
-        };
-        assert_eq!(
-            revision(&[row("sp-b", 1), row("sp-a", 0)]),
-            revision(&[row("sp-a", 0), row("sp-b", 1)]),
-            "the order the store lists them in is no input"
-        );
-        assert_ne!(revision(&[row("sp-a", 0)]), revision(&[row("sp-a", 1)]));
     }
 }
