@@ -308,14 +308,11 @@ fn the_reconciler_hold_sweep_read_of_history_is_declared() {
 
 #[test_id(tz85u0y)]
 #[test]
-fn the_duties_planning_read_and_the_asks_moot_lifecycle_read_are_declared_in_the_real_table() {
+fn the_duties_planning_read_is_declared_in_the_real_table() {
     let (_dir, world, _) = world_told("{}");
-    let read = [
-        ("duties".to_string(), vec!["planning/".to_string()]),
-        ("asks.moot".to_string(), vec!["lifecycle/".to_string()]),
-    ]
-    .into_iter()
-    .collect();
+    let read = [("duties".to_string(), vec!["planning/".to_string()])]
+        .into_iter()
+        .collect();
     let found: Vec<Undeclared> = serde_json::from_str(
         &world
             .undeclared_in(&read, spira_runtime::tasks::all())
@@ -327,7 +324,7 @@ fn the_duties_planning_read_and_the_asks_moot_lifecycle_read_are_declared_in_the
 
 #[test_id(taj9b8p)]
 #[test]
-fn the_duties_and_asks_moot_rows_wake_on_the_prefixes_they_decide_from_and_not_on_their_looks() {
+fn the_duties_row_wakes_on_the_prefixes_it_decides_from_and_not_on_its_looks() {
     let wakes = |name: &str| {
         spira_runtime::tasks::all()
             .find(|t| t.name == name)
@@ -336,7 +333,6 @@ fn the_duties_and_asks_moot_rows_wake_on_the_prefixes_they_decide_from_and_not_o
             .prefixes()
     };
     assert_eq!(wakes("duties"), ["lifecycle/", "duties/", "batches/"]);
-    assert_eq!(wakes("asks.moot"), ["planning/"]);
 }
 
 #[test_id(tafyx8k)]

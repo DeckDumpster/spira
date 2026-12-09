@@ -26,7 +26,6 @@ Program `incident`:
 | `collapse <dup> --of <keep>` | Mark one incident a duplicate of another. |
 | `supersede-red <repo> <landing-sha> <round>` | Close that repository's open round-red incidents not re-filed since the landing, as `already-fixed-by <landing-sha>` naming the round and its green suites. |
 | `alarms-pass [--no-fallback]` | One pass of the alarms owner. |
-| `floor-cleared` | Exit 0 once the goodput rate is back at its floor. |
 | `page --no-fallback --probe <mailbox> [--interval S]` | Send a probe through the primary delivery path alone, once or every S seconds. |
 | `page --probe-health [--max-age S]` | Whether a probe succeeded within S seconds (default 7200). |
 
@@ -176,7 +175,6 @@ use the primary path alone, so `incident.probe` proves it works.
 | Both delivery paths fail | The error names both; the failed attempt keeps the message, and the `Alarms` section counts it as undelivered. |
 | Section snapshot unreadable | `alarms-pass` fails with that error and publishes nothing. |
 | `settle` cannot list its candidates | Exit 1. A skipped incident is not a failure. |
-| `floor-cleared` cannot read the section | An error, which a moot check reads as still standing. |
 
 ## How it is tested
 

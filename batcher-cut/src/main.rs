@@ -65,7 +65,7 @@ fn usage() -> ExitCode {
     eprintln!(
         "       batcher pause-set --repo R --by concierge|operator --reason TEXT [--run DIR]"
     );
-    eprintln!("       batcher pause-show (--repo R [--held-since EPOCH] | --all) [--run DIR]");
+    eprintln!("       batcher pause-show (--repo R | --all) [--run DIR]");
     eprintln!(
         "       batcher pause-lift --repo R --by concierge|operator --reason TEXT [--run DIR]"
     );
@@ -2014,7 +2014,6 @@ fn rounds(o: &Opts, pass: Pass) -> Result<(), String> {
                 by: None,
                 reason: None,
                 all: false,
-                held_since: None,
                 out: None,
                 json: false,
                 bead: None,
@@ -2084,7 +2083,6 @@ fn sifts(o: &Opts) -> Result<(), String> {
             by: None,
             reason: None,
             all: false,
-            held_since: None,
             out: None,
             json: false,
             bead: None,
@@ -2561,13 +2559,6 @@ fn pause_show(o: &Opts, out: &mut dyn std::io::Write) -> Result<(), String> {
         let files = pace::Files::new(&run, r);
         if let Some(text) = files.pause_text() {
             shown = true;
-            if o.held_since.is_some() && files.pause_set_at() == o.held_since {
-                return Err(format!(
-                    "{r}: the pause set at {} still holds ({})",
-                    o.held_since.unwrap_or_default(),
-                    text.trim()
-                ));
-            }
             let kind = if text.starts_with("hold:") {
                 "hold"
             } else {
@@ -2793,7 +2784,6 @@ mod tests {
             by: by.map(String::from),
             reason: Some("eject done".into()),
             all: false,
-            held_since: None,
             out: None,
             json: false,
             bead: None,
@@ -2805,30 +2795,6 @@ mod tests {
         std::fs::create_dir_all(f.pause_file().parent().unwrap()).unwrap();
         std::fs::write(f.pause_file(), "red:1\n").unwrap();
         f
-    }
-
-    #[test_id(tfkx6c6)]
-    #[test]
-    fn sp_plukb4_pause_show_held_since_fails_only_while_that_pause_holds() {
-        let d = testkit::TempDir::new("batcher-pause-held-since");
-        let f = red_pause(d.path());
-        let since = |n| Opts {
-            held_since: Some(n),
-            ..pause_opts(d.path(), None)
-        };
-        assert!(
-            pause_show(&since(1), &mut Vec::new()).is_err(),
-            "the pause set at 1 holds"
-        );
-        assert!(
-            pause_show(&since(2), &mut Vec::new()).is_ok(),
-            "another since is no longer this pause"
-        );
-        std::fs::remove_file(f.pause_file()).unwrap();
-        assert!(
-            pause_show(&since(1), &mut Vec::new()).is_ok(),
-            "no pause holds"
-        );
     }
 
     #[test_id(t1me1ff)]
@@ -4496,7 +4462,6 @@ mod cut_tests {
             by: None,
             reason: None,
             all: false,
-            held_since: None,
             out: None,
             json: false,
             bead: None,

@@ -127,9 +127,8 @@ the mail is read with `mail read operator` or any Maildir client on `<mail>/oper
 | The Concierge relays the operator's answer, or the ask's stated default | `reply <bead> "<text>"` | Comment on the bead, threaded mail answer, hold lifted, a live dwarf on the bead is told |
 | The ask no longer applies | `resolve <bead> "<reason>"` | The ask bead is closed with its evidence and its hold withdrawn. Refused for a work bead |
 
-The scheduler closes asks on its own in two cases, reusing the `resolve` library: an ask whose stated
-clearing condition has become true (`asks.moot`), and an ask carrying a verification command that now passes
-(`asks.verify`).
+With no one acting, an open ask is withdrawn once its work item is landed, superseded or dropped
+(`content.close`), and an ask carrying a verification command that now passes is closed (`asks.verify`).
 
 ## Reviews
 

@@ -3441,7 +3441,7 @@ impl Machine<'_> {
             .unwrap_or_default();
         let page = format!("PAUSE UNATTENDED {}: {reason}, held {held}s, {} certified waiting{evidence} — attribute and eject, then batcher pause-lift --repo {} --by concierge --reason \"<why>\"", self.repo, repo.pool.len(), self.repo);
         let key = format!("{}:pause:{since}", self.repo);
-        let body = format!("## Question\n{page}\n\n## Default\nLift the pause once the red is attributed and its members ejected.\n\n## What was read\nlaw-a-pause-releases-itself: the pause lifts on its release condition or an explicit act, and at its cap it pages. It does not say to lift this one before the red is attributed.\n\n## Class basis\nWhether a red pause stays held is policy (law-a-pause-releases-itself).\n\nMOOT-WHEN: batcher pause-show --repo {} --held-since {since}\n", self.repo);
+        let body = format!("## Question\n{page}\n\n## Default\nLift the pause once the red is attributed and its members ejected.\n\n## What was read\nlaw-a-pause-releases-itself: the pause lifts on its release condition or an explicit act, and at its cap it pages. It does not say to lift this one before the red is attributed.\n\n## Class basis\nWhether a red pause stays held is policy (law-a-pause-releases-itself).\n");
         let message = tsd::alarm::Message {
             mailbox: "operator".into(),
             subject: format!(

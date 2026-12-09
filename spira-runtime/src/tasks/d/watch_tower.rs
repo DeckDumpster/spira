@@ -65,7 +65,7 @@
 //! - **`watch.tower.drain_check`** is today's `world drain-check` (`escalate.rs:100-108`).
 //! - **`watch.tower.log`** keeps `<ISO> spira: watchtower: <msg>` (`log.rs:1-7`) in `run/watchtower.log` (unit stdout) for the swept/nominal/slow-probe lines (`mod.rs:33-77`).
 //!
-//! **Dropped:** the moot sweep (`escalate.rs:382-399`) is the same script `spira-moot-sweep-prod` runs every 15 min. It becomes [[asks-moot]] and is not repeated here.
+//! **Dropped:** the moot sweep (`escalate.rs:382-399`). An open ask is mooted only by store facts.
 //!
 //! ## Silence
 //!

@@ -57,7 +57,7 @@ Library entry points used by other crates:
 | `lcview` (`Snapshot`, `View`, `view`, `read_document`, `read_fresh_claim`, `claim_keys`) | `loom`, `spira-runtime` | The document's shape and everything derived from it |
 | `lctui` (`tree`, `layout`) and `sections` | `loom` | The navigable tree and the registry of its sections |
 | `layout::Conf` | `spira-runtime` (`cockpit.ensure`) | The cockpit's configuration, as `layout` resolves it |
-| `resolve` (`run`, `Closer`, `work_beads`) | `spira-runtime` (`asks.moot`) | Closing an ask whose condition cleared |
+| `resolve` (`work_beads`) | `spira-runtime` | The work beads an ask names |
 | `lcio` (`answer`, `client`) | `spira-runtime` | Reads from the store over its socket |
 | `health::{ages, goodput, inflight, model}` | `loom`, `watchtower` | Parsing and ageing the cockpit snapshot |
 

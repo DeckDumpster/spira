@@ -7,7 +7,6 @@
 use super::{Reads, Task};
 use crate::tasks::b::kit::{build, cadence_ms};
 
-pub mod asks_moot;
 pub mod hel_reap_stale;
 pub mod hel_reap_terminal;
 pub mod hel_sweep;
@@ -18,7 +17,6 @@ pub mod sweep_archive;
 pub mod sweep_reclaim;
 pub mod sweep_tsd;
 
-use asks_moot::AsksMoot;
 use hel_reap_stale::HelReapStale;
 use hel_reap_terminal::HelReapTerminal;
 use hel_sweep::HelSweep;
@@ -317,39 +315,6 @@ pub static TASKS: &[Task] = &[
         ],
         keys: &[mail_tidy::KEYS],
         build: build::<MailTidy>,
-    },
-    Task {
-        name: asks_moot::NAME,
-        reads: Reads::Looks {
-            wakes: &["planning/"],
-            looks: &["lifecycle/"],
-        },
-        plane: runtime::Plane::Work,
-        signal: &[],
-        boot: AsksMoot::boot,
-        cadence_ms: cadence_ms::<AsksMoot>,
-        files: |_| vec![],
-        units: |_| vec![],
-        forge: &[],
-        topics: &[],
-        period: None,
-        effects: asks_moot::EFFECTS,
-        runners: &[
-            (asks_moot::OBSERVE, |e, _, _| {
-                asks_moot::observe(&crate::tasks::b::lc(e))
-            }),
-            (asks_moot::CHECK, |_, _, s| {
-                asks_moot::check(&runtime::ports::SysProc, &s.input)
-            }),
-            (asks_moot::RESOLVE, |e, _, s| {
-                asks_moot::resolve(&crate::tasks::b::lc(e), &s.input)
-            }),
-            (asks_moot::WITHDRAW, |e, _, s| {
-                asks_moot::withdraw(&crate::tasks::b::lc(e), &s.input)
-            }),
-        ],
-        keys: &[asks_moot::KEYS],
-        build: build::<AsksMoot>,
     },
     Task {
         name: sweep_archive::NAME,
@@ -843,32 +808,6 @@ mod tests {
         let (t, _, mut rig) =
             booted_at(mail_tidy::NAME, 0, vec![json(&snap), String::new()], |r| r);
         assert_runs_at(t, &mut rig, 600_000);
-    }
-
-    #[test_id(tfznzqp)]
-    #[test]
-    fn asks_moot_asks_again_a_cadence_after_a_check_while_a_predicate_is_open_and_not_otherwise() {
-        let open = json(&asks_moot::Snapshot {
-            asks: vec![asks_moot::Ask {
-                id: "sp-a".into(),
-                pred: "false".into(),
-                works: vec![],
-            }],
-        });
-        let (t, s, mut rig) = booted_at(
-            asks_moot::NAME,
-            0,
-            vec![open, json(&asks_moot::Snapshot::default())],
-            |r| r,
-        );
-        assert_runs_at(t, &mut rig, (t.cadence_ms)(&s));
-        let before = observes(t, &rig);
-        rig.advance(3 * (t.cadence_ms)(&s)).unwrap();
-        assert_eq!(
-            observes(t, &rig),
-            before,
-            "no ask is open, so nothing is asked again"
-        );
     }
 
     #[test_id(tkl2d81)]

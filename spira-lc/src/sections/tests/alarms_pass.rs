@@ -209,7 +209,7 @@ fn lifecycle<B: Backend>(r: &Rig<B>, rate: Value, below: bool) {
 
 #[test_id(t37308x)]
 #[test]
-fn below_the_floor_is_one_standing_ask_until_the_floor_is_cleared() {
+fn below_the_floor_is_one_standing_ask() {
     let r = rig();
     let w = World::new("alarms-floor", Some("sp-ask"));
     r.apply_spec(&json!({ "apiVersion": "spira/v1", "kind": "Lifecycle", "metadata": { "name": "all" }, "spec": { "goodput_rate_floor": { "value": 150.0, "statute": "law-throughput-floor" } } }));
@@ -221,12 +221,7 @@ fn below_the_floor_is_one_standing_ask_until_the_floor_is_cleared() {
         (ask.mailbox.as_str(), ask.class.as_deref()),
         ("operator", Some("policy"))
     );
-    for want in [
-        "MOOT-WHEN: incident floor-cleared",
-        "## Class basis",
-        "## What was read",
-        "floor 150",
-    ] {
+    for want in ["## Class basis", "## What was read", "floor 150"] {
         assert!(ask.body.contains(want), "{want} missing: {}", ask.body);
     }
 
@@ -240,24 +235,6 @@ fn below_the_floor_is_one_standing_ask_until_the_floor_is_cleared() {
         );
     }
     assert_eq!(w.sent(), 1, "48 virtual hours, one ask");
-
-    assert_eq!(
-        ap::floor_cleared(&Dispatch(&r)),
-        Ok(false),
-        "40 is below the floor"
-    );
-    lifecycle(&r, json!({ "value": 150.0, "window": "24h" }), false);
-    assert_eq!(
-        ap::floor_cleared(&Dispatch(&r)),
-        Ok(true),
-        "a rate at the floor clears it"
-    );
-    lifecycle(&r, json!("WarmingUp"), false);
-    assert_eq!(
-        ap::floor_cleared(&Dispatch(&r)),
-        Ok(false),
-        "a warming rate never clears it"
-    );
 }
 
 #[test_id(tlpqjjx)]
