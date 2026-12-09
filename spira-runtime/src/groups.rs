@@ -67,3 +67,30 @@ pub fn all() -> impl Iterator<Item = &'static Task> {
 pub fn rows_of(krate: &'static str) -> impl Iterator<Item = &'static Task> {
     all().filter(move |t| ROW_CRATES.iter().any(|(n, c)| *n == t.name && *c == krate))
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test_id(tgwmzml)]
+    #[test]
+    fn a_task_that_names_its_own_module_has_its_row_under_its_crate_and_a_class_for_each_effect() {
+        assert!(!ROW_CRATES.is_empty());
+        let classed = |effect: &str| {
+            GROUP_CLASSES
+                .iter()
+                .flat_map(|c| c.iter())
+                .chain(SHARED_CLASSES)
+                .any(|(e, _)| *e == effect)
+        };
+        for (name, krate) in ROW_CRATES {
+            let row = rows_of(krate)
+                .find(|t| t.name == *name)
+                .unwrap_or_else(|| panic!("{name} has no row under {krate}"));
+            for effect in row.effects {
+                assert!(classed(effect), "{name}: {effect} has no class");
+            }
+        }
+        assert_eq!(rows_of("no_such_crate").count(), 0);
+    }
+}

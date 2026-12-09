@@ -809,7 +809,7 @@ mod tests {
         assert_eq!(due(&cfg(), &halted, 7), None);
     }
 
-    #[test_id(tg7p83e)]
+    #[test_id(tmz50pw)]
     #[test]
     fn the_cadence_is_read_from_the_settings_it_is_handed_and_a_key_they_lack_refuses_the_build() {
         let row = Row::<crate::tests::Pins, crate::tests::Nowhere>::TASK;

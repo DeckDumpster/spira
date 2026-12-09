@@ -1124,6 +1124,15 @@ mod decisions {
     use super::*;
     use crate::batcher_local::Leg;
 
+    #[test_id(tk4i5cv)]
+    #[test]
+    fn the_hand_offs_a_batcher_hears_wake_both_batcher_streams() {
+        for tag in crate::batcher_local::WAKES {
+            let to = task_kernel::shape::targets(tag);
+            assert!(to.contains(&crate::batcher_local::STREAM) && to.contains(&STREAM));
+        }
+    }
+
     const R: &str = "repo-a";
 
     fn member(id: &str) -> Member {

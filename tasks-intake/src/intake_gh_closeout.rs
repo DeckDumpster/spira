@@ -373,7 +373,7 @@ mod tests {
         assert!(matches!(&out[..], [Command::Due { at: 35_000 }]));
     }
 
-    #[test_id(tzjtu1q)]
+    #[test_id(t26ibaj)]
     #[test]
     fn a_rows_cadence_is_read_from_the_settings_it_is_handed_and_a_key_they_lack_refuses_the_build()
     {

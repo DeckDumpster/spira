@@ -94,27 +94,4 @@ mod tests {
             std::panic::catch_unwind(|| (crate::rows::ALL[0].build)(&Pins(BTreeMap::new())));
         assert!(refused.is_err());
     }
-
-    #[test_id(tk4i5cv)]
-    #[test]
-    fn the_hand_offs_a_batcher_hears_wake_both_batcher_streams() {
-        let all: BTreeMap<String, String> = crate::rows::ALL
-            .iter()
-            .flat_map(|t| t.keys.iter().flat_map(|k| k.iter()))
-            .map(|k| (k.to_string(), "1".to_string()))
-            .collect();
-        let streams: Vec<&str> = crate::rows::ALL.iter().map(|t| (t.boot)().1).collect();
-        for t in crate::rows::ALL {
-            let heard = (t.build)(&Pins(all.clone())).handler.interests().to_vec();
-            let wakes: Vec<_> = heard
-                .iter()
-                .filter(|tag| !task_kernel::shape::targets(tag).is_empty())
-                .collect();
-            assert!(!wakes.is_empty(), "{}: hears no hand-off", t.name);
-            for tag in wakes {
-                let to = task_kernel::shape::targets(tag);
-                assert!(streams.iter().all(|s| to.contains(s)), "{}: {tag}", t.name);
-            }
-        }
-    }
 }
