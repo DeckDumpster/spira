@@ -163,6 +163,9 @@ struct State {
     queue_secs: u64,
     /// Seconds of `ran=` before the first phase, which no phase counts.
     setup_secs: u64,
+    /// The measured spans of the build directory's take-on and hand-on, once each has run.
+    take_on_secs: std::cell::Cell<Option<u64>>,
+    hand_on_secs: Option<u64>,
     /// `release` or `tree`: where the branch trial's tools came from; empty when it needs none.
     tools_from: String,
     build_dir: String,
@@ -3148,7 +3151,8 @@ impl<'w, W: World> Trial<'w, W> {
         } else {
             None
         };
-        match w.target_on_tmpfs(
+        let began = w.now();
+        let prepared = w.target_on_tmpfs(
             tree,
             ctx.var("SPIRA_GATE_TARGET_ROOT"),
             &self.s.run,
@@ -3158,7 +3162,9 @@ impl<'w, W: World> Trial<'w, W> {
                 repo: &self.s.repo_name,
                 path: &self.s.path,
             },
-        ) {
+        );
+        self.s.take_on_secs.set(Some(w.now().saturating_sub(began)));
+        match prepared {
             Ok(out) => {
                 w.eprint(&out.line);
                 Ok(out.build_dir)
@@ -3169,7 +3175,7 @@ impl<'w, W: World> Trial<'w, W> {
 
     /// The two spans of `ran=` that `phases=` does not hold. `wrapup` is after the verdict
     /// (the clean, the hand-on and the lease's release), less a `--release-bins` build, which
-    /// is a phase.
+    /// is a phase. `take_on` and `hand_on` are the parts of them spent on the build directory.
     fn outside_suffix(&self, after_verdict: u64) -> String {
         let bins: u64 = (self.s.phases.iter())
             .filter(|(n, _)| n == "release-bins")
@@ -3177,7 +3183,18 @@ impl<'w, W: World> Trial<'w, W> {
             .sum();
         match (self.s.setup_secs, after_verdict.saturating_sub(bins)) {
             (0, 0) => String::new(),
-            (setup, wrapup) => format!(" outside=setup:{setup},wrapup:{wrapup}"),
+            (setup, wrapup) => {
+                let mut line = format!(" outside=setup:{setup},wrapup:{wrapup}");
+                for (name, secs) in [
+                    ("take_on", self.s.take_on_secs.get()),
+                    ("hand_on", self.s.hand_on_secs),
+                ] {
+                    if let Some(secs) = secs {
+                        line.push_str(&format!(",{name}:{secs}"));
+                    }
+                }
+                line
+            }
         }
     }
 
@@ -3395,6 +3412,7 @@ impl<'w, W: World> Trial<'w, W> {
             w.remove(&f);
         }
         if let Some(t) = &self.s.tree {
+            let began = w.now();
             w.release_target(
                 t,
                 vd.status == PASS && self.a.release_bins,
@@ -3402,6 +3420,9 @@ impl<'w, W: World> Trial<'w, W> {
                 self.s.target_cap_mib,
                 &self.s.repo_name,
             );
+            if self.s.take_on_secs.get().is_some() {
+                self.s.hand_on_secs = Some(w.now().saturating_sub(began));
+            }
             w.remove(&PathBuf::from(format!("{}.lock.holder", t.display())));
             if self.s.held_lock && vd.status != PASS && w.exists(&t.join(".git")) {
                 w.remove_worktree(&self.s.repo, t);

@@ -72,7 +72,7 @@ pub fn size(root: &Path) -> u64 {
     crate::target::size_of(&root.join(POOL))
 }
 
-/// Remove a pooled entry. It is renamed away first, so a copy being made of it sees that it
+/// Remove a pooled entry. It is renamed away first, so a clone being made of it sees that it
 /// went: a half-removed directory still at its own name would pass for whole.
 fn drop_entry(entry: &Path) -> bool {
     let going = PathBuf::from(format!(
@@ -192,15 +192,14 @@ pub fn donate(root: &Path, repo: &str, dest: &Path, commit: &str, tree: &Path) -
 }
 
 /// The pool's side of a gate that built in its builder's `folder`, which stays where it is: when
-/// the repository has no entry newer than [`REFRESH_AFTER`] and there is `room`, a copy of the
-/// folder's `debug` and record joins the pool, which is then held under `cap_mib`.
-pub fn donate_copy(
+/// the repository has no entry newer than [`REFRESH_AFTER`], a [`share_tree`] of the folder's
+/// `debug`, nested build and record joins the pool, which is then held under `cap_mib`.
+pub fn donate_shared(
     root: &Path,
     repo: &str,
     folder: &Path,
     tree: &Path,
     cap_mib: u64,
-    room: &dyn Fn(u64) -> bool,
 ) -> Option<String> {
     let fresh = entries(root, repo).last().is_some_and(|newest| {
         fs::metadata(newest)
@@ -212,20 +211,23 @@ pub fn donate_copy(
     if fresh || commit.is_empty() || !debug.join("deps").is_dir() {
         return None;
     }
-    if !room(crate::target::size_of(&debug) + crate::target::size_of(&folder.join(NESTED))) {
-        return Some("gate: no room to copy the builder's directory into the warm pool".into());
-    }
-    let copied = publish(root, repo, &commit, tree, |entry| {
-        copy_tree(&debug, &entry.join(BUILD_DIR))
-            && RECORD
-                .iter()
-                .chain([&NESTED])
-                .all(|f| !folder.join(f).exists() || copy_tree(&folder.join(f), &entry.join(f)))
-    });
-    Some(if copied {
-        bound(root, repo, cap_mib << 20)
-    } else {
-        "gate: could not copy the builder's directory into the warm pool".into()
+    let mut failed = None;
+    publish(root, repo, &commit, tree, |entry| {
+        let shared = [BUILD_DIR]
+            .iter()
+            .chain(&RECORD)
+            .chain([&NESTED])
+            .filter(|f| folder.join(f).exists())
+            .try_for_each(|f| share_tree(&folder.join(f), &entry.join(f)));
+        failed = shared.err();
+        failed.is_none()
+    })
+    .then(|| bound(root, repo, cap_mib << 20))
+    .or_else(|| {
+        let why = failed.map_or_else(|| "the entry could not be listed".into(), |e| e.to_string());
+        Some(format!(
+            "gate: the builder's directory did not join the warm pool ({why})"
+        ))
     })
 }
 
@@ -280,7 +282,7 @@ fn files_changed(tree: &Path, commit: &str) -> Option<usize> {
 #[derive(Debug, PartialEq, Eq)]
 pub enum Claim {
     /// `dest` holds the entry built from `commit` in the tree `built_in`; `kept` is the pooled
-    /// entry it was copied from, when it was the repository's last one.
+    /// entry it was shared from, when it was the repository's last one.
     Got {
         commit: String,
         built_in: PathBuf,
@@ -292,29 +294,64 @@ pub enum Claim {
     Failed(String),
 }
 
-/// Copy the directory `from` to `to`, mtimes and all: cargo judges freshness by them.
-fn copy_tree(from: &Path, to: &Path) -> bool {
-    Command::new("cp")
-        .arg("-a")
-        .arg("--reflink=auto")
-        .arg(from)
-        .arg(to)
-        .counted()
-        .status() // batch-job: copying a build directory, under the gate's own cap
-        .is_ok_and(|s| s.success())
+/// Whether cargo, rustc and the linker only ever replace this file with a new one, never write
+/// into it: compiled libraries, metadata and programs. Dep-info, split debug info, fingerprints
+/// and whatever a build script left in its `out` are rewritten in place. A file this does not
+/// know is taken to be rewritten.
+fn replaced_not_rewritten(path: &Path, mode: u32) -> bool {
+    let in_out = path
+        .ancestors()
+        .skip(1)
+        .any(|a| a.file_name().is_some_and(|n| n == "out") && is_in_build(a));
+    let compiled = path
+        .extension()
+        .is_some_and(|x| x == "rlib" || x == "rmeta" || x == "so");
+    !in_out && (compiled || mode & 0o111 != 0)
+}
+
+/// Whether `out` is a build script's `build/<unit>/out`.
+fn is_in_build(out: &Path) -> bool {
+    out.parent()
+        .and_then(Path::parent)
+        .and_then(Path::file_name)
+        .is_some_and(|n| n == "build")
+}
+
+/// Make `to` a second build directory holding what `from` holds, mtimes and all (cargo judges
+/// freshness by them), that a build in either leaves the other unchanged: a file a build replaces
+/// is hard-linked, and one a build writes into gets bytes of its own. `incremental` is a cache no
+/// gate build reads and stays behind. A link that cannot be made is an error, never a copy.
+fn share_tree(from: &Path, to: &Path) -> std::io::Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+    let named = |p: &Path, e: std::io::Error| {
+        std::io::Error::new(e.kind(), format!("{}: {e}", p.display()))
+    };
+    let meta = fs::symlink_metadata(from).map_err(|e| named(from, e))?;
+    if meta.is_dir() {
+        fs::create_dir(to).map_err(|e| named(to, e))?;
+        for entry in fs::read_dir(from).map_err(|e| named(from, e))? {
+            let name = entry.map_err(|e| named(from, e))?.file_name();
+            if name != "incremental" {
+                share_tree(&from.join(&name), &to.join(&name))?;
+            }
+        }
+    } else if meta.is_symlink() {
+        let target = fs::read_link(from).map_err(|e| named(from, e))?;
+        std::os::unix::fs::symlink(target, to).map_err(|e| named(to, e))?;
+    } else if replaced_not_rewritten(from, meta.permissions().mode()) {
+        return fs::hard_link(from, to).map_err(|e| named(to, e));
+    } else {
+        fs::copy(from, to).map_err(|e| named(to, e))?;
+    }
+    let at = meta.modified().map_err(|e| named(from, e))?;
+    set_mtime(to, at).map_err(std::io::Error::other)
 }
 
 /// Fill the empty directory `dest` from the pooled entry built nearest `tree`'s HEAD. None when
 /// `dest` holds anything already or the pool has nothing to give. The repository's last entry is
-/// copied rather than moved while there is `room` for its bytes, so a gate that is still running
-/// leaves the next one something to adopt.
-pub fn adopt(
-    root: &Path,
-    repo: &str,
-    dest: &Path,
-    tree: &Path,
-    room: &dyn Fn(u64) -> bool,
-) -> Option<Claim> {
+/// [`share_tree`]d rather than moved, so a gate that is still running leaves the next one
+/// something to adopt.
+pub fn adopt(root: &Path, repo: &str, dest: &Path, tree: &Path) -> Option<Claim> {
     if fs::read_dir(dest).ok()?.next().is_some() {
         return None;
     }
@@ -356,10 +393,10 @@ pub fn adopt(
             entry.display(),
             std::process::id()
         ));
-        let copy = entries(root, repo).len() == 1 && room(crate::target::size_of(&entry));
-        let taken = if copy {
+        let share = entries(root, repo).len() == 1;
+        let taken = if share {
             // An eviction renames the entry away before it removes a byte.
-            copy_tree(&entry, &claimed) && entry.is_dir()
+            share_tree(&entry, &claimed).is_ok() && entry.is_dir()
         } else {
             fs::rename(&entry, &claimed).is_ok()
         };
@@ -384,14 +421,14 @@ pub fn adopt(
             return Some(Claim::Got {
                 commit,
                 built_in: PathBuf::from(at),
-                kept: copy.then_some(entry),
+                kept: share.then_some(entry),
             });
         }
         let _ = fs::create_dir_all(dest);
         missed = Some(Claim::Failed(format!(
             "{}: could not be {} into {}",
             entry.display(),
-            if copy { "copied" } else { "moved" },
+            if share { "shared" } else { "moved" },
             dest.display()
         )));
     }
@@ -655,10 +692,9 @@ pub fn warm_start(
     repo: &str,
     dest: &Path,
     tree: &Path,
-    room: &dyn Fn(u64) -> bool,
     clean: &dyn Fn(&Path) -> Result<(), String>,
 ) -> Option<(Adopted, String)> {
-    let (commit, built_in, kept) = match adopt(root, repo, dest, tree, room)? {
+    let (commit, built_in, kept) = match adopt(root, repo, dest, tree)? {
         Claim::Got {
             commit,
             built_in,
@@ -733,7 +769,7 @@ pub fn bound(root: &Path, repo: &str, cap_bytes: u64) -> String {
     let before = size(root);
     let now = SystemTime::now();
     if let Some(newest) = entries(root, repo).pop() {
-        // Trimming edits the entry in place: no adoption may be copying it meanwhile.
+        // Trimming edits the entry in place: no adoption may be cloning it meanwhile.
         if let Ok(_alone) = spira_config::admission::Mutex::lock(&repo_pool(root, repo), ADOPT_LOCK)
         {
             spira_config::build_dir::trim(&newest, now, now);
@@ -836,24 +872,22 @@ mod tests {
 
     #[test_id(tkgjupb)]
     #[test]
-    fn adoption_moves_an_entry_while_another_remains_and_copies_the_last_one() {
+    fn adoption_moves_an_entry_while_another_remains_and_shares_the_last_one() {
         let t = testkit::TempDir::new("gate-warm-adopt");
         let root = t.path();
         let dirs = ["a", "b", "c", "d"].map(|n| root.join(format!("tree-{n}/debug")));
         for (d, commit) in dirs.iter().zip(["c1", "c2"]) {
             built(d);
+            fs::write(d.join("deps/libx.d"), "x").unwrap();
             assert!(donate(root, "r", d, commit, Path::new("t")));
         }
         for d in &dirs[2..] {
             fs::create_dir_all(d).unwrap();
         }
-        assert_eq!(
-            adopt(root, "r", &dirs[2], Path::new("t"), &|_| true),
-            got("c2", None)
-        );
+        assert_eq!(adopt(root, "r", &dirs[2], Path::new("t")), got("c2", None));
         let last = entries(root, "r").pop().unwrap();
         assert_eq!(
-            adopt(root, "r", &dirs[3], Path::new("t"), &|_| true),
+            adopt(root, "r", &dirs[3], Path::new("t")),
             got("c1", Some(last.clone()))
         );
         assert!(dirs[3].join("deps/libx.rlib").is_file());
@@ -861,24 +895,20 @@ mod tests {
         assert_eq!(
             mtime(&last.join("debug/deps/libx.rlib")),
             mtime(&dirs[3].join("deps/libx.rlib")),
-            "cargo judges the copy by mtime"
+            "cargo judges the clone by mtime"
         );
-    }
-
-    #[test_id(t92zlt1)]
-    #[test]
-    fn the_last_entry_is_moved_when_there_is_no_room_for_a_copy_of_it() {
-        let t = testkit::TempDir::new("gate-warm-no-room");
-        let root = t.path();
-        let (a, b) = (root.join("a/debug"), root.join("b/debug"));
-        built(&a);
-        assert!(donate(root, "r", &a, "c1", Path::new("t")));
-        fs::create_dir_all(&b).unwrap();
+        use std::os::unix::fs::MetadataExt;
+        let ino = |d: &Path, f: &str| fs::metadata(d.join(f)).unwrap().ino();
+        let pooled = last.join("debug");
         assert_eq!(
-            adopt(root, "r", &b, Path::new("t"), &|_| false),
-            got("c1", None)
+            ino(&pooled, "deps/libx.rlib"),
+            ino(&dirs[3], "deps/libx.rlib")
         );
-        assert!(entries(root, "r").is_empty());
+        assert_ne!(
+            ino(&pooled, "deps/libx.d"),
+            ino(&dirs[3], "deps/libx.d"),
+            "rustc writes into dep-info"
+        );
     }
 
     #[test_id(tr6ov39)]
@@ -915,13 +945,10 @@ mod tests {
         built(&d);
         assert!(donate(root, "a", &d, "c1", Path::new("t")));
         fs::create_dir_all(&b).unwrap();
-        assert_eq!(adopt(root, "b", &b, Path::new("t"), &|_| true), None);
+        assert_eq!(adopt(root, "b", &b, Path::new("t")), None);
         fs::create_dir_all(&a).unwrap();
         let last = entries(root, "a").pop();
-        assert_eq!(
-            adopt(root, "a", &a, Path::new("t"), &|_| true),
-            got("c1", last)
-        );
+        assert_eq!(adopt(root, "a", &a, Path::new("t")), got("c1", last));
     }
 
     #[test_id(teom45d)]
@@ -996,7 +1023,7 @@ mod tests {
         fs::remove_file(entry.join(BUILT_AT)).unwrap();
         fs::create_dir_all(&b).unwrap();
         assert!(matches!(
-            adopt(root, "r", &b, Path::new("t"), &|_| true),
+            adopt(root, "r", &b, Path::new("t")),
             Some(Claim::Discarded(_))
         ));
         assert!(!entry.exists() && !b.join("deps/libx.rlib").exists());
@@ -1011,7 +1038,7 @@ mod tests {
         built(&a);
         donate(root, "r", &a, "c1", Path::new("t"));
         built(&b);
-        assert_eq!(adopt(root, "r", &b, Path::new("t"), &|_| true), None);
+        assert_eq!(adopt(root, "r", &b, Path::new("t")), None);
         assert_eq!(entries(root, "r").len(), 1);
     }
 
@@ -1108,7 +1135,7 @@ mod tests {
         assert!(donate(&root, "r", &donor, a, tree));
         let dest = root.join("dest/debug");
         fs::create_dir_all(&dest).unwrap();
-        let (adopted, line) = warm_start(&root, "r", &dest, tree, &|_| true, &|_| Ok(())).unwrap();
+        let (adopted, line) = warm_start(&root, "r", &dest, tree, &|_| Ok(())).unwrap();
         assert_eq!(adopted, Adopted::From(a.to_string()), "{line}");
         assert!(line.contains("changed files made newer"), "{line}");
         dest
@@ -1222,7 +1249,7 @@ mod tests {
         assert!(donate(root, "r", &far, &commits[0], &tree));
         let dest = root.join("dest/debug");
         fs::create_dir_all(&dest).unwrap();
-        let got = adopt(root, "r", &dest, &tree, &|_| true);
+        let got = adopt(root, "r", &dest, &tree);
         assert!(
             matches!(&got, Some(Claim::Got { commit, .. }) if *commit == commits[1]),
             "{got:?}"
@@ -1277,7 +1304,7 @@ mod tests {
             Path::new("t"),
         );
         fs::create_dir_all(&b).unwrap();
-        let (adopted, line) = warm_start(&root, "r", &b, &tree, &|_| true, &|_| Ok(())).unwrap();
+        let (adopted, line) = warm_start(&root, "r", &b, &tree, &|_| Ok(())).unwrap();
         assert_eq!(adopted, Adopted::Discarded, "{line}");
         assert!(line.contains("discarded"), "{line}");
         assert!(b.is_dir() && fs::read_dir(&b).unwrap().next().is_none());
@@ -1362,8 +1389,7 @@ mod tests {
         let adopted_into = |slot: &str| {
             let d = root.join(slot).join("debug");
             fs::create_dir_all(&d).unwrap();
-            let (adopted, line) =
-                warm_start(&root, "r", &d, &tree, &|_| true, &|_| Ok(())).unwrap();
+            let (adopted, line) = warm_start(&root, "r", &d, &tree, &|_| Ok(())).unwrap();
             assert_eq!(adopted, Adopted::From(base.clone()), "{line}");
             assert!(line.starts_with(WARM_FROM), "{line}");
             (d, line)
@@ -1489,8 +1515,8 @@ mod tests {
 
     #[test_id(tbg4v6v)]
     #[test]
-    fn a_builders_nested_build_is_copied_into_the_pool_and_adopted_from_it() {
-        let t = testkit::TempDir::new("gate-warm-nested-copy");
+    fn a_builders_nested_build_joins_the_pool_and_is_adopted_from_it() {
+        let t = testkit::TempDir::new("gate-warm-nested-shared");
         let root = t.path().join("root");
         let (tree, _) = donor(t.path(), "builder", true);
         let mark = spira_config::build_dir::BUILT_RELEASED;
@@ -1499,10 +1525,10 @@ mod tests {
             .unwrap()
             .set_modified(released)
             .unwrap();
-        let said = donate_copy(&root, "r", &root.join("builder"), &tree, 1 << 20, &|_| true);
+        let said = donate_shared(&root, "r", &root.join("builder"), &tree, 1 << 20);
         assert!(said.is_some());
         let dest = empty_dest(&root);
-        warm_start(&root, "r", &dest, &tree, &|_| true, &|_| Ok(())).unwrap();
+        warm_start(&root, "r", &dest, &tree, &|_| Ok(())).unwrap();
         let adopted = fs::metadata(root.join("dest").join(mark)).unwrap();
         assert_eq!(adopted.modified().unwrap(), released);
         let nested = root.join("dest").join(NESTED);
@@ -1518,7 +1544,7 @@ mod tests {
         fs::remove_dir_all(root.join("a").join(NESTED)).unwrap();
         assert!(donate(&root, "r", &root.join("a/debug"), &commit, &tree));
         let dest = empty_dest(&root);
-        warm_start(&root, "r", &dest, &tree, &|_| true, &|_| Ok(())).unwrap();
+        warm_start(&root, "r", &dest, &tree, &|_| Ok(())).unwrap();
         assert!(dest.join("deps/libx.rlib").is_file());
         assert!(root.join("dest").join(NESTED).is_dir());
     }
@@ -1531,7 +1557,7 @@ mod tests {
         let (tree, commit) = donor(t.path(), "a", false);
         assert!(donate(&root, "r", &root.join("a/debug"), &commit, &tree));
         let dest = empty_dest(&root);
-        warm_start(&root, "r", &dest, &tree, &|_| true, &|_| Ok(())).unwrap();
+        warm_start(&root, "r", &dest, &tree, &|_| Ok(())).unwrap();
         assert!(dest.join("deps/libx.rlib").is_file());
         let nested = root.join("dest").join(NESTED);
         assert!(!nested.join("debug").exists());
@@ -1567,7 +1593,7 @@ mod tests {
                 true => Ok(()),
                 false => Err("no".to_string()),
             };
-            warm_start(&root, "r", &dest, &tree, &|_| false, &clean).unwrap();
+            warm_start(&root, "r", &dest, &tree, &clean).unwrap();
             let nested = root.join("dest").join(NESTED);
             assert!(!nested.join("debug/deps/libbound-aaaa.rmeta").exists());
             assert_eq!(nested.join("debug/deps/libx.rlib").is_file(), cleans);

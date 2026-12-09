@@ -361,3 +361,259 @@ fn a_gate_that_builds_nothing_leaves_its_builders_units() {
         );
     }
 }
+
+/// `gate`'s take-on alone: the tree's `debug` directory, still held by the gate.
+fn take_on(
+    t: &Path,
+    real: &Real,
+    name: &str,
+    rev: &str,
+) -> (std::path::PathBuf, std::path::PathBuf) {
+    let tree = t.join("worktree").join(name);
+    git(
+        &t.join("repo"),
+        &[
+            "worktree",
+            "add",
+            "-q",
+            "--detach",
+            tree.to_str().unwrap(),
+            rev,
+        ],
+    );
+    let lim = Limits {
+        cap_mib: 1 << 20,
+        shed_free_mib: 0,
+    };
+    let path = std::env::var("PATH").unwrap();
+    let out = real
+        .target_on_tmpfs(
+            &tree,
+            t.join("root").to_str().unwrap(),
+            t.to_str().unwrap(),
+            &lim,
+            None,
+            BuildsFor {
+                repo: "r",
+                path: &path,
+            },
+        )
+        .unwrap();
+    assert!(
+        matches!(out.build_dir, BuildDir::Warm { .. }),
+        "{}",
+        out.line
+    );
+    let debug = fs::read_link(tree.join("target/debug")).unwrap();
+    (tree, debug)
+}
+
+/// Every file under `dir`, by path relative to it.
+fn files(dir: &Path) -> Vec<std::path::PathBuf> {
+    let mut found = Vec::new();
+    let mut left = vec![dir.to_path_buf()];
+    while let Some(d) = left.pop() {
+        for e in fs::read_dir(d).unwrap().flatten() {
+            match e.file_type().unwrap() {
+                k if k.is_dir() => left.push(e.path()),
+                k if k.is_file() => found.push(e.path().strip_prefix(dir).unwrap().to_path_buf()),
+                _ => {}
+            }
+        }
+    }
+    found.sort();
+    found
+}
+
+/// What rustc and the linker produced: libraries, metadata and programs.
+fn build_outputs(debug: &Path) -> Vec<std::path::PathBuf> {
+    files(debug)
+        .into_iter()
+        .filter(|f| {
+            use std::os::unix::fs::PermissionsExt;
+            let exec = fs::metadata(debug.join(f)).unwrap().permissions().mode() & 0o111 != 0;
+            exec || f
+                .extension()
+                .is_some_and(|x| x == "rlib" || x == "rmeta" || x == "so")
+        })
+        .collect()
+}
+
+fn inode(p: &Path) -> u64 {
+    use std::os::unix::fs::MetadataExt;
+    fs::metadata(p).unwrap().ino()
+}
+
+fn pooled(t: &Path) -> std::path::PathBuf {
+    let mut entries: Vec<_> = fs::read_dir(t.join("root/warm-debug/r"))
+        .unwrap()
+        .flatten()
+        .map(|e| e.path())
+        .filter(|p| p.is_dir())
+        .collect();
+    assert_eq!(entries.len(), 1, "{entries:?}");
+    entries.pop().unwrap()
+}
+
+/// The bytes and mtime of every file under `dir`.
+fn snapshot(dir: &Path) -> Vec<(std::path::PathBuf, Vec<u8>, std::time::SystemTime)> {
+    files(dir)
+        .into_iter()
+        .map(|f| {
+            let p = dir.join(&f);
+            let at = fs::metadata(&p).unwrap().modified().unwrap();
+            (f, fs::read(&p).unwrap(), at)
+        })
+        .collect()
+}
+
+/// A library with a build script and a test, a program on it and a procedural macro, split debug
+/// info on: every kind of file a build rewrites.
+fn every_kind(repo: &Path, word: &str) {
+    write(
+        repo,
+        "Cargo.toml",
+        "[workspace]\nmembers = [\"lib\", \"bin\", \"mac\"]\nresolver = \"2\"\n[profile.dev]\nsplit-debuginfo = \"unpacked\"\nincremental = false\n",
+    );
+    for (name, extra) in [
+        ("lib", ""),
+        ("bin", "[dependencies]\nlib = { path = \"../lib\" }\n"),
+        ("mac", "[lib]\nproc-macro = true\n"),
+    ] {
+        write(
+            repo,
+            &format!("{name}/Cargo.toml"),
+            &format!(
+                "[package]\nname = \"{name}\"\nversion = \"0.1.0\"\nedition = \"2021\"\n{extra}"
+            ),
+        );
+    }
+    write(
+        repo,
+        "lib/build.rs",
+        "fn main() {\n    println!(\"cargo:rerun-if-changed=src\");\n    let out = std::env::var(\"OUT_DIR\").unwrap() + \"/word.rs\";\n    std::fs::write(out, std::fs::read_to_string(\"src/word.txt\").unwrap()).unwrap();\n}\n",
+    );
+    write(repo, "lib/src/word.txt", &format!("\"{word}\""));
+    write(
+        repo,
+        "lib/src/lib.rs",
+        "pub const WORD: &str = include!(concat!(env!(\"OUT_DIR\"), \"/word.rs\"));\n#[test]\nfn t() {}\n",
+    );
+    write(
+        repo,
+        "bin/src/main.rs",
+        &format!("fn main() {{ println!(\"{{}} {word}\", lib::WORD) }}\n"),
+    );
+    write(repo, "mac/src/lib.rs", &format!("// {word}\n"));
+}
+
+fn build_everything(tree: &Path) {
+    run(
+        tree,
+        "cargo",
+        &["build", "--offline", "--locked", "--all-targets"],
+    );
+}
+
+#[test_id(t64c2hu)]
+#[test]
+fn a_gate_adopting_the_last_pooled_directory_shares_its_build_output_with_it() {
+    let t = testkit::TempDir::new("gate-share-adopt");
+    let repo = t.path().join("repo");
+    fs::create_dir_all(&repo).unwrap();
+    workspace(&repo);
+    let first = git(&repo, &["rev-parse", "HEAD"]);
+    let real = Real::new(testkit::manifest_dir().join("../spira"));
+    gate(t.path(), &real, ".gate.r.first", &first);
+
+    let (_, one) = take_on(t.path(), &real, ".gate.r.one", &first);
+    let (_, two) = take_on(t.path(), &real, ".gate.r.two", &first);
+
+    let entry = pooled(t.path()).join("debug");
+    for dir in [&one, &two] {
+        let outputs = build_outputs(dir);
+        assert!(!outputs.is_empty());
+        for f in outputs {
+            assert_eq!(inode(&dir.join(&f)), inode(&entry.join(&f)), "{f:?}");
+        }
+    }
+}
+
+#[test_id(tdcuxlz)]
+#[test]
+fn a_gates_build_writes_into_no_file_the_pool_or_another_gate_reads() {
+    let t = testkit::TempDir::new("gate-share-isolated");
+    let repo = t.path().join("repo");
+    fs::create_dir_all(&repo).unwrap();
+    every_kind(&repo, "one");
+    write(&repo, ".gitignore", "target/\n");
+    run(&repo, "cargo", &["generate-lockfile", "--offline"]);
+    git(&repo, &["init", "-q"]);
+    git(&repo, &["add", "."]);
+    git(&repo, &["commit", "-qm", "one"]);
+    let first = git(&repo, &["rev-parse", "HEAD"]);
+    every_kind(&repo, "two");
+    git(&repo, &["commit", "-qam", "two"]);
+    let second = git(&repo, &["rev-parse", "HEAD"]);
+    let real = Real::new(testkit::manifest_dir().join("../spira"));
+
+    let tree = t.path().join("worktree/.gate.r.first");
+    git(
+        &repo,
+        &[
+            "worktree",
+            "add",
+            "-q",
+            "--detach",
+            tree.to_str().unwrap(),
+            &first,
+        ],
+    );
+    let lim = Limits {
+        cap_mib: 1 << 20,
+        shed_free_mib: 0,
+    };
+    let path = std::env::var("PATH").unwrap();
+    real.target_on_tmpfs(
+        &tree,
+        t.path().join("root").to_str().unwrap(),
+        t.path().to_str().unwrap(),
+        &lim,
+        None,
+        BuildsFor {
+            repo: "r",
+            path: &path,
+        },
+    )
+    .unwrap();
+    build_everything(&tree);
+    real.release_target(&tree, false, true, lim.cap_mib, "r");
+
+    let (_, other) = take_on(t.path(), &real, ".gate.r.other", &first);
+    let (building, built) = take_on(t.path(), &real, ".gate.r.building", &second);
+    let entry = pooled(t.path());
+    let before = (snapshot(&entry), snapshot(&other));
+    let had = snapshot(&built);
+
+    build_everything(&building);
+
+    assert!(had != snapshot(&built), "the build rewrote nothing");
+    assert_eq!(snapshot(&entry), before.0, "the pooled entry changed");
+    assert_eq!(snapshot(&other), before.1, "the other gate's units changed");
+}
+
+#[test_id(tg7vw4g)]
+#[test]
+fn a_builder_directory_gate_handing_on_to_an_empty_pool_writes_no_build_output() {
+    let (t, real, builder) = submitted("gate-share-builder");
+    let rev = builder.tip.clone();
+    let (build_dir, _) = gate_with(t.path(), &real, ".gate.r.a", &rev, Some(&builder));
+    assert_eq!(build_dir, BuildDir::Builder);
+    let entry = pooled(t.path()).join("debug");
+    let folder = builder.dir.join("debug");
+    let outputs = build_outputs(&entry);
+    assert!(!outputs.is_empty());
+    for f in outputs {
+        assert_eq!(inode(&entry.join(&f)), inode(&folder.join(&f)), "{f:?}");
+    }
+}
