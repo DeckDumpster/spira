@@ -1829,6 +1829,77 @@ pub fn reopen_cmd(args: &[String], m: &mut dyn Machine, bd: &mut dyn Bd) -> Answ
     }
 }
 
+const UNLAND_USE: &str =
+    "unland <bead-id> <actor> <why> <evidence: the check run and its result> <landing-ref commit>";
+
+/// `unland` — break-glass return of a false landing to READY: the row moves first, then the store
+/// is reopened. The machine alone decides which landings qualify.
+///
+/// Exit: 0 returned · 1 no row · 2 cannot tell, or usage · 3 refused.
+pub fn unland(args: &[String], m: &mut dyn Machine, bd: &mut dyn Bd) -> Answer {
+    let [id, actor, reason, evidence, evidence_tip] = args else {
+        return usage(UNLAND_USE);
+    };
+    if id.is_empty() {
+        return usage(UNLAND_USE);
+    }
+    let (state, version) = match show_cause(m, id) {
+        Ok(v) => (bead_field(&v, "state"), bead_field(&v, "version")),
+        Err((rc, _)) => return cannot_read(rc, "unland", id),
+    };
+    let refused = |why: String| Answer {
+        code: REFUSED,
+        stderr: format!("spira-lc unland: {id}: {why} — nothing changed\n"),
+        ..Default::default()
+    };
+    let kind = BeadEventKind::Unlanded {
+        break_glass: BreakGlass {
+            reason: reason.clone(),
+            evidence: evidence.clone(),
+            evidence_tip: evidence_tip.clone(),
+        },
+    };
+    let kind = serde_json::to_string(&kind).unwrap_or_default();
+    let (rc, out) = event(m, "bead", id, &state, &version, actor, &kind);
+    match rc {
+        APPLIED => {}
+        REFUSED if state != "LANDED" => {
+            return refused(format!(
+                "{id} is {state}, and the machine takes Unlanded from LANDED only: there is no landing to return (read the row with `spira-lc show {id}`)"
+            ))
+        }
+        // A debug value here is a compare-and-swap refusal: the row is no longer the one read.
+        REFUSED if out.contains("Some(") => {
+            return refused(format!(
+                "the row moved under the unland; read it with `spira-lc show {id}` and send it again"
+            ))
+        }
+        REFUSED => return refused(out.trim().to_string()),
+        rc => {
+            return Answer {
+                code: rc,
+                stderr: out,
+                ..Default::default()
+            }
+        }
+    }
+    let said = Answer::out(APPLIED, format!("spira-lc unland: {id} LANDED -> READY"));
+    if crate::settle::owe_reopen(id) {
+        return said;
+    }
+    match crate::reconcile_content::settle_reopen(m, bd, id) {
+        Ok(_) => said,
+        Err(e) => Answer {
+            code: CANNOT_TELL,
+            stderr: format!(
+                "spira-lc unland: {id}: the row is READY but the store reopen failed: {}; finish it with: spira-lc reopen {id}\n",
+                e.trim()
+            ),
+            ..said
+        },
+    }
+}
+
 /// The terminal event a bead closed in bd with `reason` earns on its lifecycle row:
 /// SUPERSEDED when the reason names a successor, DROPPED otherwise. Never LANDED — only
 /// the landing path may claim content reached the base.

@@ -584,11 +584,17 @@ pub enum BeadEventKind {
     },
     /// A LANDED row whose landing was reverted on the landing ref returns to REWORK at `tip`, the
     /// re-application commit on top of the revert `revert_sha`; `tip` is recorded as the ejected red
-    /// tip so submitting it unchanged is refused. The one exit from LANDED. Break-glass:
-    /// `break_glass.evidence_tip` must be `revert_sha`.
+    /// tip so submitting it unchanged is refused. Break-glass: `break_glass.evidence_tip` must be
+    /// `revert_sha`.
     Reverted {
         revert_sha: String,
         tip: String,
+        break_glass: BreakGlass,
+    },
+    /// A LANDED row whose landing was a content proof with no tip of its own, and whose
+    /// deliverable is not on the landing ref, returns to READY. Break-glass:
+    /// `break_glass.evidence_tip` is the landing-ref commit the deliverable is absent at.
+    Unlanded {
         break_glass: BreakGlass,
     },
     /// Filing has finished: an OPEN record, born before its planning writes, becomes READY.
@@ -933,6 +939,11 @@ fn record_builder_session(before: &LifecycleRow, ev: &BeadEvent, after: &mut Lif
             BeadEventKind::Reverted { revert_sha, .. } => {
                 Some(format!("{}:{revert_sha}", kind_name(&ev.kind)))
             }
+            BeadEventKind::Unlanded { break_glass } => Some(format!(
+                "{}:{}",
+                kind_name(&ev.kind),
+                break_glass.evidence_tip
+            )),
             _ => None,
         };
         if let (Some(last), Some(why)) = (after.session_ends.last_mut(), why) {
@@ -961,6 +972,26 @@ pub fn is_full_sha(tip: &str) -> bool {
         && tip
             .bytes()
             .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+}
+
+/// How a `ContentOnBase` proof starts, one per producer; a round's delivery records a bare sha.
+const CONTENT_PROOFS: [&str; 6] = [
+    "merge-tree:",
+    "ancestry:",
+    "landed:",
+    "integration:",
+    "settle-landed:",
+    "ungated:",
+];
+
+/// Why a LANDED row's landing may have carried a change of its own; `None` when it did not.
+fn landing_stands(row: &LifecycleRow) -> Option<String> {
+    if let Some(tip) = row.tip.as_deref().filter(|t| is_full_sha(t)) {
+        return Some(format!("it landed with a change of its own, tip {tip}"));
+    }
+    let reason = row.reason.as_deref().unwrap_or("");
+    (!CONTENT_PROOFS.iter().any(|p| reason.starts_with(p)))
+        .then(|| format!("its landing reason {reason:?} is not a content-on-base proof"))
 }
 
 fn apply_transition(row: &LifecycleRow, ev: &BeadEvent) -> Outcome<LifecycleRow> {
@@ -1196,6 +1227,46 @@ fn apply_transition(row: &LifecycleRow, ev: &BeadEvent) -> Outcome<LifecycleRow>
             new.ejected_red_tip = Some(tip.clone());
             new.gate_key = None;
             new.reason = Some(format!("reverted:{revert_sha}"));
+            new.version += 1;
+            Outcome::applied(new)
+        }
+        BeadEventKind::Unlanded { break_glass } => {
+            if row.state != BeadState::Landed {
+                return if row.state.is_terminal() {
+                    terminal(row)
+                } else {
+                    illegal(row, &ev.kind)
+                };
+            }
+            if let Some(why) = landing_stands(row) {
+                return Outcome::refuse(
+                    row.clone(),
+                    Refusal::LandingStands {
+                        why,
+                        exit: format!(
+                            "take the landing off the ref with `queue revert {} --by <actor> --reason <why> --round <wait|subvert>` (the Reverted exit)",
+                            row.bead_id
+                        ),
+                    },
+                );
+            }
+            let at = &break_glass.evidence_tip;
+            let missing = break_glass.gap(&ev.actor, at).or_else(|| {
+                (!is_full_sha(at)).then(|| {
+                    format!("landing-ref commit (--evidence-tip: the full sha the deliverable is absent at, got {at:?})")
+                })
+            });
+            if let Some(missing) = missing {
+                return Outcome::refuse(row.clone(), Refusal::BreakGlassIncomplete { missing });
+            }
+            let mut new = row.clone();
+            new.state = BeadState::Ready;
+            new.tip = None;
+            new.gate_key = None;
+            new.sifted_tip = None;
+            new.stack = Stack::new();
+            new.stack_depth = 0;
+            new.reason = None;
             new.version += 1;
             Outcome::applied(new)
         }
@@ -1483,6 +1554,7 @@ fn primary_transition(row: &LifecycleRow, kind: &BeadEventKind) -> Outcome<Lifec
             | BaseWithdrawn { .. }
             | Absolve { .. }
             | Reverted { .. }
+            | Unlanded { .. }
             | Rejudged { .. }
             | RejudgeRed { .. }
             | Promote
@@ -1591,6 +1663,7 @@ fn primary_transition(row: &LifecycleRow, kind: &BeadEventKind) -> Outcome<Lifec
             | BaseWithdrawn { .. }
             | Absolve { .. }
             | Reverted { .. }
+            | Unlanded { .. }
             | Rejudged { .. }
             | RejudgeRed { .. }
             | Promote
@@ -1758,6 +1831,7 @@ fn primary_transition(row: &LifecycleRow, kind: &BeadEventKind) -> Outcome<Lifec
             | Unstack { .. }
             | Absolve { .. }
             | Reverted { .. }
+            | Unlanded { .. }
             | Rejudged { .. }
             | RejudgeRed { .. }
             | Promote
@@ -1834,6 +1908,7 @@ fn primary_transition(row: &LifecycleRow, kind: &BeadEventKind) -> Outcome<Lifec
             | Unstack { .. }
             | Absolve { .. }
             | Reverted { .. }
+            | Unlanded { .. }
             | Rejudged { .. }
             | RejudgeRed { .. }
             | Promote
@@ -1935,6 +2010,7 @@ fn primary_transition(row: &LifecycleRow, kind: &BeadEventKind) -> Outcome<Lifec
             | BaseWithdrawn { .. }
             | Absolve { .. }
             | Reverted { .. }
+            | Unlanded { .. }
             | Rejudged { .. }
             | RejudgeRed { .. }
             | Promote
@@ -2062,6 +2138,7 @@ fn primary_transition(row: &LifecycleRow, kind: &BeadEventKind) -> Outcome<Lifec
             | BaseWithdrawn { .. }
             | Absolve { .. }
             | Reverted { .. }
+            | Unlanded { .. }
             | Promote
             | Reopened { .. }
             | Takeover { .. }
@@ -2108,6 +2185,7 @@ fn primary_transition(row: &LifecycleRow, kind: &BeadEventKind) -> Outcome<Lifec
                 | BaseWithdrawn { .. }
                 | Absolve { .. }
                 | Reverted { .. }
+                | Unlanded { .. }
                 | Rejudged { .. }
                 | RejudgeRed { .. }
                 | Promote
@@ -2300,6 +2378,7 @@ fn kind_name(kind: &BeadEventKind) -> &'static str {
         BeadEventKind::Absolve { .. } => "Absolve",
         BeadEventKind::Resubmit { .. } => "Resubmit",
         BeadEventKind::Reverted { .. } => "Reverted",
+        BeadEventKind::Unlanded { .. } => "Unlanded",
         BeadEventKind::Promote => "Promote",
         BeadEventKind::Takeover { .. } => "Takeover",
         BeadEventKind::TakeoverEnd { .. } => "TakeoverEnd",
@@ -2440,6 +2519,13 @@ fn edge_probes() -> Vec<BeadEventKind> {
                 evidence_tip: TIP.into(),
             },
         },
+        BeadEventKind::Unlanded {
+            break_glass: BreakGlass {
+                reason: "r".into(),
+                evidence: "e".into(),
+                evidence_tip: TIP.into(),
+            },
+        },
         BeadEventKind::Promote,
         BeadEventKind::Takeover {
             by: "op".into(),
@@ -2484,14 +2570,22 @@ pub fn legal_edges() -> Vec<LegalEdge> {
     ];
     let mut edges = BTreeSet::new();
     for state in states {
-        for from_submitted in [false, true] {
+        let content_only = format!("{}{TIP}", CONTENT_PROOFS[0]);
+        for (tip, reason) in [
+            (Some(TIP), None),
+            (Some(TIP), Some(FROM_SUBMITTED)),
+            (None, Some(content_only.as_str())),
+        ] {
+            if tip.is_none() && state != BeadState::Landed {
+                continue;
+            }
             let mut row = LifecycleRow::filed("sp-edge");
             row.state = state;
-            row.tip = Some(TIP.into());
+            row.tip = tip.map(String::from);
             row.gate_key = Some("k".into());
             row.holder = Some("h".into());
             row.lease_until = Some(1);
-            row.reason = from_submitted.then(|| FROM_SUBMITTED.to_string());
+            row.reason = reason.map(String::from);
             row.red_deny = (state == BeadState::Rework).then(|| "d".to_string());
             for kind in edge_probes() {
                 let ev = BeadEvent {
@@ -2811,6 +2905,9 @@ mod tests {
                 tip: "2222222222222222222222222222222222222222".into(),
                 break_glass: BreakGlass::default(),
             },
+            BeadEventKind::Unlanded {
+                break_glass: BreakGlass::default(),
+            },
             BeadEventKind::Promote,
             BeadEventKind::Takeover {
                 by: "op".into(),
@@ -2818,6 +2915,117 @@ mod tests {
             },
             BeadEventKind::TakeoverEnd { owner: "o".into() },
         ]
+    }
+
+    fn unland(g: BreakGlass) -> BeadEventKind {
+        BeadEventKind::Unlanded { break_glass: g }
+    }
+
+    fn landed_by_content(tip: Option<&str>, reason: &str) -> LifecycleRow {
+        let mut r = row(BeadState::Landed);
+        r.tip = tip.map(String::from);
+        r.reason = Some(reason.into());
+        r
+    }
+
+    #[test_id(thyeb23)]
+    #[test]
+    fn a_landing_with_no_tip_of_its_own_is_returned_to_ready_with_its_reason_cleared() {
+        let sha = OTHER_TIP;
+        for (tip, proof) in [
+            (None, format!("merge-tree:{sha}")),
+            (Some("abc"), format!("merge-tree:{sha}")),
+            (None, format!("ancestry:{sha}")),
+            (None, format!("landed:{sha}")),
+            (None, format!("integration:sp-i@{sha}")),
+            (None, format!("settle-landed:{sha} ancestor-of:main@{sha}")),
+            (None, "ungated:op:why:evidence=ran".into()),
+        ] {
+            let landed = landed_by_content(tip, &proof);
+            let out = send(&landed, unland(bg(TIP)));
+            assert!(out.applied, "{tip:?} {proof}: {:?}", out.refusal);
+            assert_eq!(
+                (out.row.state, out.row.version, out.row.tip, out.row.reason),
+                (BeadState::Ready, landed.version + 1, None, None)
+            );
+        }
+    }
+
+    #[test_id(tm4dhpk)]
+    #[test]
+    fn unlanding_without_complete_provenance_is_refused_naming_what_is_missing() {
+        let landed = landed_by_content(None, &format!("merge-tree:{OTHER_TIP}"));
+        let no_why = BreakGlass {
+            reason: " ".into(),
+            ..bg(TIP)
+        };
+        let no_evidence = BreakGlass {
+            evidence: String::new(),
+            ..bg(TIP)
+        };
+        for (glass, actor, field) in [
+            (bg(TIP), "", "actor"),
+            (no_why, "op", "reason"),
+            (no_evidence, "op", "evidence ("),
+            (bg("abc"), "op", "landing-ref commit"),
+            (BreakGlass::default(), "op", "reason"),
+        ] {
+            let mut e = ev(BeadState::Landed, landed.version, unland(glass));
+            e.actor = actor.into();
+            let out = apply(&landed, &e);
+            assert!(
+                matches!(&out.refusal, Some(Refusal::BreakGlassIncomplete { missing }) if missing.contains(field)),
+                "{field}: {:?}",
+                out.refusal
+            );
+            assert_eq!(out.row, landed);
+        }
+    }
+
+    #[test_id(t1cbtph)]
+    #[test]
+    fn a_landing_that_carried_a_change_of_its_own_is_refused_naming_queue_revert() {
+        let sha = OTHER_TIP.to_string();
+        for landed in [
+            landed_by_content(Some(TIP), &format!("merge-tree:{sha}")),
+            landed_by_content(None, &sha),
+            {
+                let mut r = row(BeadState::Landed);
+                r.tip = None;
+                r
+            },
+        ] {
+            let out = send(&landed, unland(bg(TIP)));
+            let Some(Refusal::LandingStands { why, exit }) = &out.refusal else {
+                panic!("{:?}: {:?}", landed.reason, out.refusal);
+            };
+            for part in ["queue revert sp-test", "--by", "--reason", "--round"] {
+                assert!(exit.contains(part), "{why}: {exit}");
+            }
+            assert_eq!(out.row, landed);
+        }
+    }
+
+    #[test_id(t20rr51)]
+    #[test]
+    fn only_a_landed_row_can_be_unlanded() {
+        let ready = row(BeadState::Ready);
+        let out = send(&ready, unland(bg(TIP)));
+        assert!(
+            matches!(out.refusal, Some(Refusal::IllegalTransition { .. })),
+            "{:?}",
+            out.refusal
+        );
+        for state in [BeadState::Dropped, BeadState::Superseded, BeadState::Done] {
+            let mut r = row(state);
+            r.reason = Some(format!("merge-tree:{OTHER_TIP}"));
+            let out = send(&r, unland(bg(TIP)));
+            assert!(
+                matches!(out.refusal, Some(Refusal::Terminal { .. })),
+                "{state:?}: {:?}",
+                out.refusal
+            );
+        }
     }
 
     fn revert(revert_sha: &str, tip: &str, g: BreakGlass) -> BeadEventKind {
@@ -3295,13 +3503,12 @@ mod tests {
             "a move that stays put is not an edge"
         );
         assert!(
-            edges
-                .iter()
-                .all(|e| !e.from.is_terminal()
-                    || (e.from == BeadState::Landed && e.event == "Reverted")),
-            "the one exit from a terminal state is a revert"
+            edges.iter().all(|e| !e.from.is_terminal()
+                || (e.from == BeadState::Landed && matches!(e.event, "Reverted" | "Unlanded"))),
+            "the exits from a terminal state are a revert and the return of a false landing"
         );
         assert!(has(BeadState::Landed, "Reverted", BeadState::Rework));
+        assert!(has(BeadState::Landed, "Unlanded", BeadState::Ready));
         assert!(edges.iter().all(|e| e.from != e.to));
         assert!(has(BeadState::Open, "Promote", BeadState::Ready));
         assert!(has(BeadState::Working, "Submit", BeadState::Submitted));

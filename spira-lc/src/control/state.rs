@@ -483,16 +483,23 @@ const BEAD_STATES: [BeadState; 11] = [
     BeadState::Done,
 ];
 
+/// A machine refusal as `event` prints it.
+pub(crate) fn refusal_text(refusal: lifecycle::Refusal) -> String {
+    match refusal {
+        lifecycle::Refusal::BreakGlassIncomplete { missing } => {
+            format!("refused: BreakGlassIncomplete: missing {missing}")
+        }
+        lifecycle::Refusal::LandingStands { why, exit } => {
+            format!("refused: LandingStands: {why}; {exit}")
+        }
+        other => format!("refused: {:?}", Some(other)),
+    }
+}
+
 fn answer(outcome: state_store::Result<Outcome>) -> (i32, String) {
     match outcome {
         Ok(Outcome::Applied { .. }) => (0, String::new()),
-        Ok(Outcome::Refused { refusal, .. }) => match refusal {
-            lifecycle::Refusal::BreakGlassIncomplete { missing } => (
-                REFUSED,
-                format!("refused: BreakGlassIncomplete: missing {missing}"),
-            ),
-            other => (REFUSED, format!("refused: {:?}", Some(other))),
-        },
+        Ok(Outcome::Refused { refusal, .. }) => (REFUSED, refusal_text(refusal)),
         Ok(Outcome::LostRace { .. }) => {
             (REFUSED, "refused: lost the race to another writer".into())
         }

@@ -103,9 +103,10 @@ States: `OPEN`, `READY`, `WORKING`, `SUBMITTED`, `CERTIFIED`, `IN_DELIVERY`, `RE
 | `READY`, `REWORK`, `WORKING` | `TakeoverEnd` | Unchanged | `dwarf direct`, verb `takeover-end`; `spira-runtime` sentinel task, raw. Machine-checked: the owner must match. |
 | `DROPPED` | `Done` | `DONE` | Machine-checked: actor `delivered-correction` only |
 | `LANDED` | `Reverted` | `REWORK` | `queue`, verb `revert`, with break-glass; the tip is the re-application commit and is recorded as the ejected red tip |
+| `LANDED` | `Unlanded` | `READY` | An operator, verb `unland`, with break-glass; the evidence tip is the landing-ref commit the deliverable is absent at. Only a landing with no full-sha tip whose reason is a `ContentOnBase` proof; any other is `LandingStands`, whose exit is `queue revert`. Clears the landing reason and reopens the planning bead. |
 
 Every pair not listed is refused: `IllegalTransition` from a live state, `Terminal` from a terminal one. The terminal states
-have two exits: `DROPPED` to `DONE`, and `LANDED` to `REWORK` by `Reverted`.
+have three exits: `DROPPED` to `DONE`, `LANDED` to `REWORK` by `Reverted`, and `LANDED` to `READY` by `Unlanded`.
 
 ## The delivery machine
 

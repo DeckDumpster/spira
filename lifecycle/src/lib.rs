@@ -83,6 +83,9 @@ pub enum Refusal {
     /// A `resubmit` is a break-glass move past the gate: it names who did it, why the normal
     /// path was bypassed, and the checks run on the very tip it admits. `missing` names the field.
     BreakGlassIncomplete { missing: String },
+    /// `unlanded` of a LANDED row whose landing carried a change of its own, or whose reason
+    /// is not a content proof. `exit` names the revert that does the job.
+    LandingStands { why: String, exit: String },
     /// An undirected `claim` while a directed claim is being prepared; `spira-lc takeover-end`
     /// lifts it when the directed claim is abandoned.
     TakenOver { by: String },

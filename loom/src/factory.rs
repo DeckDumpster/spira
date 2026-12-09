@@ -237,7 +237,12 @@ const STATIONS: &[StationDef] = &[
             "bead",
             "retire",
             "concierge · reconciler",
-            &["bead.Drop", "bead.Supersede", "bead.ContentOnBase"],
+            &[
+                "bead.Drop",
+                "bead.Supersede",
+                "bead.ContentOnBase",
+                "bead.Unlanded",
+            ],
         )
     },
     StationDef {

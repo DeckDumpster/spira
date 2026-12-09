@@ -856,13 +856,18 @@ mod tests {
         assert!(has("CERTIFIED", "GateRed", "REWORK"), "{out}");
         let terminal = ["LANDED", "DROPPED", "SUPERSEDED", "DONE"];
         let exits = |e: &&Value| terminal.iter().any(|t| e["from"] == *t);
-        let revert =
-            |e: &Value| e["from"] == "LANDED" && e["event"] == "Reverted" && e["to"] == "REWORK";
+        let exit = |event: &'static str, to: &'static str| {
+            move |e: &Value| e["from"] == "LANDED" && e["event"] == event && e["to"] == to
+        };
+        let (revert, unland) = (exit("Reverted", "REWORK"), exit("Unlanded", "READY"));
         assert!(
-            edges.iter().filter(exits).all(revert),
-            "the only exit from a terminal state is a revert: {out}"
+            edges.iter().filter(exits).all(|e| revert(e) || unland(e)),
+            "the only exits from a terminal state are a revert and a returned false landing: {out}"
         );
-        assert!(edges.iter().any(revert), "{out}");
+        assert!(
+            edges.iter().any(revert) && edges.iter().any(unland),
+            "{out}"
+        );
     }
 
     #[test_id(twtwfip)]
