@@ -254,7 +254,7 @@ mod tests {
 
     fn config() -> Config {
         Config {
-            run: "/nowhere/run".into(),
+            run: "nowhere/run".into(),
         }
     }
 

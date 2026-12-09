@@ -305,7 +305,7 @@ mod tests {
         d.io = vec![
             DeviceIo {
                 device: "sda".into(),
-                mount: "/m".into(),
+                mount: "m".into(),
                 role: "m".into(),
                 read_bytes: 7,
                 write_bytes: 9,
@@ -324,7 +324,7 @@ mod tests {
         assert_eq!(writes.len(), 2);
         assert_eq!((reads[0].value, writes[0].value), (7.0, 9.0));
         assert_eq!(label(reads[0], "device"), Some("sda"));
-        assert_eq!(label(reads[0], "mount"), Some("/m"));
+        assert_eq!(label(reads[0], "mount"), Some("m"));
         assert_eq!(label(writes[1], "device"), Some("sdb"));
         assert_eq!(label(writes[1], "role"), Some(""));
     }

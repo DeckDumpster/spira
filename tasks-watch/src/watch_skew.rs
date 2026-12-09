@@ -769,18 +769,18 @@ mod tests {
 
     fn config() -> Config {
         Config {
-            releases: "/rel".into(),
+            releases: "rel".into(),
             release_repo: "file:///relrepo".into(),
             gh_intake_repo: "intake/repo".into(),
-            gh: "/bin/gh".into(),
-            run: "/nowhere/run".into(),
-            queue_dir: "/q".into(),
+            gh: "bin/gh".into(),
+            run: "nowhere/run".into(),
+            queue_dir: "q".into(),
         }
     }
 
     fn snap(mode: Mode, running: &str, tip: &str) -> Snapshot {
         Snapshot {
-            repo: "/r/home".into(),
+            repo: "r/home".into(),
             mode,
             activated: Some("rel-1".into()),
             manifest_commit: Some(running.into()),
@@ -922,7 +922,7 @@ mod tests {
         let (_, acts) = decide(&Carry::default(), &s, 0, &config());
         let r = named(&acts, REFRESH);
         assert_eq!(r.len(), 1);
-        assert_eq!(r[0].input, "/r/home");
+        assert_eq!(r[0].input, "r/home");
         assert_eq!(r[0].key, format!("watch.skew:refresh:/r/home:{TIP}"));
         assert_eq!(r[0].deadline_ms, REFRESH_DEADLINE_MS);
         assert!(named(&acts, LOG).is_empty());
@@ -981,9 +981,9 @@ mod tests {
         let logs = named(&acts, LOG);
         assert_eq!(logs.len(), 1, "{acts:?}");
         assert!(logs[0].input.contains("has declined 3 consecutive passes"));
-        assert!(logs[0].input.contains("/r/home"));
+        assert!(logs[0].input.contains("r/home"));
         assert_eq!(logs[0].deadline_ms, WRITE_DEADLINE_MS);
-        assert_eq!(next.declined.get("/r/home"), Some(&3));
+        assert_eq!(next.declined.get("r/home"), Some(&3));
         assert_eq!(next.declined_since, Some(1_000));
     }
 
@@ -998,7 +998,7 @@ mod tests {
         };
         let (next, acts) = decide(&carry, &s, 2 * CADENCE_MS, &config());
         assert!(named(&acts, LOG).is_empty());
-        assert_eq!(next.declined.get("/r/home"), Some(&2));
+        assert_eq!(next.declined.get("r/home"), Some(&2));
     }
 
     #[test_id(t4o6wrj)]
@@ -1008,12 +1008,12 @@ mod tests {
         s.queue_lock_held = true;
         let carry = Carry {
             declined_since: Some(0),
-            declined: [("/r/home".to_string(), 3)].into(),
+            declined: [("r/home".to_string(), 3)].into(),
             ..Carry::default()
         };
         let (next, acts) = decide(&carry, &s, 3 * CADENCE_MS + 10, &config());
         assert!(named(&acts, LOG).is_empty());
-        assert_eq!(next.declined.get("/r/home"), Some(&3));
+        assert_eq!(next.declined.get("r/home"), Some(&3));
     }
 
     #[test_id(tetuhds)]
@@ -1023,12 +1023,12 @@ mod tests {
         s.queue_lock_held = true;
         let carry = Carry {
             declined_since: Some(0),
-            declined: [("/r/home".to_string(), 182)].into(),
+            declined: [("r/home".to_string(), 182)].into(),
             ..Carry::default()
         };
         let (next, acts) = decide(&carry, &s, 183 * CADENCE_MS, &config());
         assert_eq!(named(&acts, LOG).len(), 1);
-        assert_eq!(next.declined.get("/r/home"), Some(&183));
+        assert_eq!(next.declined.get("r/home"), Some(&183));
     }
 
     #[test_id(tgfapsp)]
@@ -1037,7 +1037,7 @@ mod tests {
         let s = snap(Mode::Release, RUNNING, TIP);
         let carry = Carry {
             declined_since: Some(5),
-            declined: [("/r/home".to_string(), 4)].into(),
+            declined: [("r/home".to_string(), 4)].into(),
             ..Carry::default()
         };
         let (next, _) = decide(&carry, &s, 9, &config());
@@ -1052,7 +1052,7 @@ mod tests {
         let carry = |counted: Option<u32>| Carry {
             declined_since: Some(500),
             declined: counted
-                .map(|n| ("/r/home".to_string(), n))
+                .map(|n| ("r/home".to_string(), n))
                 .into_iter()
                 .collect(),
             ..Carry::default()
@@ -1070,7 +1070,7 @@ mod tests {
         let snap = snap(Mode::Release, RUNNING, TIP);
         let carry = |n: u32| Carry {
             declined_since: Some(0),
-            declined: [("/r/home".to_string(), n)].into(),
+            declined: [("r/home".to_string(), n)].into(),
             ..Carry::default()
         };
         assert_eq!(next_alarm(&carry(3), &snap), Some(183 * CADENCE_MS));

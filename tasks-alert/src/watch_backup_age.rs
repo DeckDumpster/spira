@@ -368,7 +368,7 @@ mod tests {
             db: "a b".into(),
             max_age_s: 1000,
             lc_store_path: String::new(),
-            run: "/nowhere".into(),
+            run: "nowhere".into(),
         }
     }
 

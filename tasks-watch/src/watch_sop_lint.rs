@@ -356,7 +356,7 @@ mod tests {
 
     fn config() -> Config {
         Config {
-            db: "/nowhere/db-x".into(),
+            db: "nowhere/db-x".into(),
         }
     }
 

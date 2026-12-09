@@ -775,7 +775,7 @@ mod tests {
 
     fn config() -> Config {
         Config {
-            run: "/nowhere/run".into(),
+            run: "nowhere/run".into(),
             persona: "forger".into(),
             max_files: 10,
         }
@@ -792,7 +792,7 @@ mod tests {
     fn repo(name: &str, files: &[(&str, &str)]) -> Repo {
         Repo {
             name: name.into(),
-            path: format!("/r/{name}"),
+            path: format!("r/{name}"),
             ref_: "main".into(),
             files: files
                 .iter()

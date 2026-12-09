@@ -980,12 +980,12 @@ mod tests {
             health_timeout_s: 3,
             notify_age_s: 600,
             instance: "i".into(),
-            run: "/nowhere".into(),
-            watchers: "/nowhere/w".into(),
-            watchers_overlay: "/nowhere/o".into(),
+            run: "nowhere".into(),
+            watchers: "nowhere/w".into(),
+            watchers_overlay: "nowhere/o".into(),
             mail_readers: "r".into(),
             mail_unread_age_s: 60,
-            mail: "/nowhere/m".into(),
+            mail: "nowhere/m".into(),
         }
     }
 

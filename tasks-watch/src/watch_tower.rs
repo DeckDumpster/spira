@@ -765,7 +765,7 @@ mod tests {
         Config {
             start_timeout_s: 360,
             probe_timeout_s: 30,
-            db: "/nowhere/db".into(),
+            db: "nowhere/db".into(),
             home_repo: "home-repo".into(),
             ask_label: "ask".into(),
             snap_stale_s: STALE_S,
@@ -784,7 +784,7 @@ mod tests {
     }
 
     fn finding(reference: Option<&str>, title: &str) -> Finding {
-        let mut f = Finding::new("/nowhere/db", "home-repo", title, "body");
+        let mut f = Finding::new("nowhere/db", "home-repo", title, "body");
         f.reference = reference.map(String::from);
         f
     }
@@ -1129,7 +1129,7 @@ mod tests {
         let f: Finding = serde_json::from_str(&alarms[0].input).unwrap();
         assert_eq!(f.reference.as_deref(), Some("incident:failed-unit-u"));
         assert_eq!(f.repo, "home-repo");
-        assert_eq!(f.db, "/nowhere/db");
+        assert_eq!(f.db, "nowhere/db");
         assert!(next.escalated.contains("u"));
     }
 

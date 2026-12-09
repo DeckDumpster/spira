@@ -293,7 +293,7 @@ mod tests {
 
     fn config() -> Config {
         Config {
-            ledger: "/nowhere/ledger.tsv".into(),
+            ledger: "nowhere/ledger.tsv".into(),
             window_s: 3600,
             max_pct: 150,
         }
