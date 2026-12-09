@@ -964,3 +964,764 @@ impl Handler for InboxNotify {
             .collect()
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use runtime::taskrig::TaskRig;
+    use task_kernel::time::iso8601;
+
+    const NOW_S: u64 = 10_000;
+    const NOW_MS: u64 = NOW_S * 1000;
+
+    fn config() -> Config {
+        Config {
+            actionable: "BOOM".into(),
+            health_timeout_s: 3,
+            notify_age_s: 600,
+            instance: "i".into(),
+            run: "/nowhere".into(),
+            watchers: "/nowhere/w".into(),
+            watchers_overlay: "/nowhere/o".into(),
+            mail_readers: "r".into(),
+            mail_unread_age_s: 60,
+            mail: "/nowhere/m".into(),
+        }
+    }
+
+    fn stamped_line(ago: u64, text: &str) -> String {
+        format!("[{}] {text}", iso8601(NOW_S - ago))
+    }
+
+    fn row(name: &str, cursor: u64, unread: &[String]) -> RowView {
+        RowView {
+            name: name.into(),
+            kind: "log".into(),
+            lines: cursor + unread.len() as u64,
+            cursor,
+            unread: unread.to_vec(),
+            ..RowView::default()
+        }
+    }
+
+    fn snap_of(rows: Vec<RowView>) -> Snapshot {
+        Snapshot {
+            now: NOW_S,
+            rows,
+            mail: Some(MailInputs {
+                fingerprint: "f".into(),
+                due: vec![],
+            }),
+            ..Snapshot::default()
+        }
+    }
+
+    fn settled() -> Carry {
+        Carry {
+            mail_checked: Some(MailCheck {
+                fingerprint: "f".into(),
+                at: 0,
+            }),
+            ..Carry::default()
+        }
+    }
+
+    fn degraded(rows: &[(&str, &str)]) -> Snapshot {
+        Snapshot {
+            health: rows
+                .iter()
+                .map(|(r, why)| (r.to_string(), Health::Degraded(why.to_string())))
+                .collect(),
+            ..snap_of(vec![])
+        }
+    }
+
+    fn named<'a>(acts: &'a [EffectSpec], name: &str) -> Vec<&'a EffectSpec> {
+        acts.iter().filter(|a| a.name == name).collect()
+    }
+
+    fn offered(acts: &[EffectSpec]) -> Vec<Candidate> {
+        match named(acts, SOP_MATCH)[..] {
+            [m] => serde_json::from_str::<Offer>(&m.input).unwrap().candidates,
+            ref other => panic!("expected one {SOP_MATCH}, got {other:?}"),
+        }
+    }
+
+    fn candidate(kind: AskKind, row: &str, key: &str) -> Candidate {
+        Candidate {
+            kind,
+            row: row.into(),
+            key: key.into(),
+            payload: String::new(),
+            evidence: format!("\n{row} evidence\n"),
+        }
+    }
+
+    fn unhandled(n: usize) -> String {
+        serde_json::to_string(&vec![
+            Tried {
+                handled: false,
+                note: None
+            };
+            n
+        ])
+        .unwrap()
+    }
+
+    fn ask_of(spec: &EffectSpec) -> Ask {
+        serde_json::from_str(&spec.input).unwrap()
+    }
+
+    #[test_id(tfhmo9a)]
+    #[test]
+    fn a_first_sighted_unstamped_backlog_starts_its_clock_and_asks_nothing() {
+        let snap = snap_of(vec![row("r", 0, &["BOOM a".into()])]);
+        let (next, acts) = decide(&settled(), &snap, NOW_MS, &config());
+        assert_eq!(next.pending["r"], (1, NOW_S));
+        assert!(acts.is_empty(), "{acts:?}");
+    }
+
+    #[test_id(ti5x8et)]
+    #[test]
+    fn a_first_sighted_backlog_whose_line_is_stamped_old_enough_is_offered_at_once() {
+        let line = stamped_line(700, "BOOM a");
+        let snap = snap_of(vec![row("r", 0, std::slice::from_ref(&line))]);
+        let (next, acts) = decide(&settled(), &snap, NOW_MS, &config());
+        assert_eq!(next.pending["r"], (1, NOW_S));
+        let [c] = &offered(&acts)[..] else { panic!() };
+        assert_eq!((c.kind, c.row.as_str()), (AskKind::Backlog, "r"));
+        assert_eq!(c.key, format!("r|1|{line}\n"));
+        assert_eq!(c.payload, line);
+        assert!(c
+            .evidence
+            .contains("r — 1 actionable event(s) with no reader"));
+        let m = named(&acts, SOP_MATCH)[0];
+        assert_eq!(m.key, format!("inbox.notify:match:{NOW_S}"));
+    }
+
+    #[test_id(tynyasa)]
+    #[test]
+    fn a_stamped_backlog_younger_than_the_notify_age_is_not_offered() {
+        let snap = snap_of(vec![row("r", 0, &[stamped_line(599, "BOOM a")])]);
+        assert!(decide(&settled(), &snap, NOW_MS, &config()).1.is_empty());
+        let at_limit = snap_of(vec![row("r", 0, &[stamped_line(600, "BOOM a")])]);
+        assert_eq!(
+            offered(&decide(&settled(), &at_limit, NOW_MS, &config()).1).len(),
+            1
+        );
+    }
+
+    #[test_id(tko5mow)]
+    #[test]
+    fn an_unstamped_backlog_waits_on_the_pending_clock_then_is_offered() {
+        let snap = snap_of(vec![row("r", 0, &["BOOM a".into()])]);
+        let young = Carry {
+            pending: [("r".to_string(), (1, NOW_S - 599))].into(),
+            ..settled()
+        };
+        let (next, acts) = decide(&young, &snap, NOW_MS, &config());
+        assert!(acts.is_empty());
+        assert_eq!(next.pending, young.pending);
+        let old = Carry {
+            pending: [("r".to_string(), (1, NOW_S - 600))].into(),
+            ..settled()
+        };
+        assert_eq!(offered(&decide(&old, &snap, NOW_MS, &config()).1).len(), 1);
+    }
+
+    #[test_id(tps3y1g)]
+    #[test]
+    fn a_future_stamp_is_no_evidence_of_age_so_the_pending_clock_decides() {
+        let future = format!("[{}] BOOM a", iso8601(NOW_S + 100));
+        let snap = snap_of(vec![row("r", 0, &[future])]);
+        let carry = Carry {
+            pending: [("r".to_string(), (1, NOW_S - 700))].into(),
+            ..settled()
+        };
+        assert_eq!(
+            offered(&decide(&carry, &snap, NOW_MS, &config()).1).len(),
+            1
+        );
+    }
+
+    #[test_id(to6zsv5)]
+    #[test]
+    fn a_reader_advancing_past_the_first_actionable_line_restarts_the_clock() {
+        let snap = snap_of(vec![row("r", 1, &["BOOM b".into()])]);
+        let carry = Carry {
+            pending: [("r".to_string(), (1, 0))].into(),
+            ..settled()
+        };
+        let (next, acts) = decide(&carry, &snap, NOW_MS, &config());
+        assert_eq!(next.pending["r"], (2, NOW_S));
+        assert!(acts.is_empty());
+    }
+
+    #[test_id(tcuzw6a)]
+    #[test]
+    fn a_row_with_nothing_actionable_unread_or_no_unread_drops_its_clock() {
+        let quiet = row("r", 0, &["all well".into()]);
+        let caught_up = row("s", 4, &[]);
+        let carry = Carry {
+            pending: [("r".to_string(), (1, 5)), ("s".to_string(), (5, 5))].into(),
+            ..settled()
+        };
+        let (next, acts) = decide(&carry, &snap_of(vec![quiet, caught_up]), NOW_MS, &config());
+        assert!(next.pending.is_empty());
+        assert!(acts.is_empty());
+    }
+
+    #[test_id(t2lfela)]
+    #[test]
+    fn a_row_gone_from_the_manifest_is_forgotten_and_an_off_row_is_not_watched() {
+        let mut off = row("o", 0, &[stamped_line(900, "BOOM a")]);
+        off.kind = "off".into();
+        let carry = Carry {
+            pending: [("gone".to_string(), (1, 5))].into(),
+            ..settled()
+        };
+        let (next, acts) = decide(&carry, &snap_of(vec![off]), NOW_MS, &config());
+        assert!(next.pending.is_empty());
+        assert!(acts.is_empty());
+    }
+
+    #[test_id(t3j6vzo)]
+    #[test]
+    fn an_actionable_expression_that_does_not_compile_matches_no_line() {
+        let cfg = Config {
+            actionable: String::new(),
+            ..config()
+        };
+        let snap = snap_of(vec![row("r", 0, &[stamped_line(900, "BOOM a")])]);
+        assert!(decide(&settled(), &snap, NOW_MS, &cfg).1.is_empty());
+    }
+
+    #[test_id(tlcb9f2)]
+    #[test]
+    fn the_ask_shows_twelve_lines_and_names_the_drain_for_the_rest() {
+        let lines: Vec<String> = (0..14)
+            .map(|i| stamped_line(900, &format!("BOOM {i}")))
+            .collect();
+        let snap = snap_of(vec![row("r", 0, &lines)]);
+        let [c] = &offered(&decide(&settled(), &snap, NOW_MS, &config()).1)[..] else {
+            panic!()
+        };
+        assert!(c.evidence.contains("14 actionable event(s)"));
+        assert_eq!(
+            c.evidence
+                .lines()
+                .filter(|l| l.starts_with("    ["))
+                .count(),
+            NOTIFY_MAX
+        );
+        assert!(c
+            .evidence
+            .contains("... and 2 more — all of them: watchd drain r"));
+        assert_eq!(c.payload.lines().count(), 14);
+    }
+
+    #[test_id(t57zr5u)]
+    #[test]
+    fn a_backlog_already_asked_about_under_the_same_fingerprint_is_not_offered_again() {
+        let line = stamped_line(900, "BOOM a");
+        let snap = snap_of(vec![row("r", 0, std::slice::from_ref(&line))]);
+        let carry = Carry {
+            stamp_backlog: Some(watchd::notify::fingerprint(&format!("r|1|{line}\n"))),
+            ..settled()
+        };
+        let (next, acts) = decide(&carry, &snap, NOW_MS, &config());
+        assert!(acts.is_empty());
+        assert!(next.stamp_backlog.is_some());
+    }
+
+    #[test_id(t2pgm7z)]
+    #[test]
+    fn a_pass_with_no_stale_backlog_clears_the_backlog_stamp_so_a_recurrence_asks_again() {
+        let carry = Carry {
+            stamp_backlog: Some("old".into()),
+            stamp_health: Some("keep".into()),
+            ..settled()
+        };
+        let (next, _) = decide(&carry, &snap_of(vec![]), NOW_MS, &config());
+        assert_eq!(next.stamp_backlog, None);
+        assert_eq!(next.stamp_health, None);
+    }
+
+    #[test_id(tj29uzz)]
+    #[test]
+    fn a_degraded_row_starts_its_clock_then_is_offered_once_degraded_for_the_notify_age() {
+        let snap = degraded(&[("w", "stalled")]);
+        let (first, acts) = decide(&settled(), &snap, NOW_MS, &config());
+        assert_eq!(first.unhealthy["w"], NOW_S);
+        assert!(acts.is_empty());
+        let young = Carry {
+            unhealthy: [("w".to_string(), NOW_S - 599)].into(),
+            ..settled()
+        };
+        assert!(decide(&young, &snap, NOW_MS, &config()).1.is_empty());
+        let old = Carry {
+            unhealthy: [("w".to_string(), NOW_S - 600)].into(),
+            ..settled()
+        };
+        let (next, acts) = decide(&old, &snap, NOW_MS, &config());
+        assert_eq!(next.unhealthy["w"], NOW_S - 600);
+        let [c] = &offered(&acts)[..] else { panic!() };
+        assert_eq!((c.kind, c.row.as_str()), (AskKind::Health, "w"));
+        assert_eq!(c.key, "w|stalled\n");
+        assert!(c.evidence.contains("w — DEGRADED for"));
+        assert!(c.evidence.contains(": stalled"));
+    }
+
+    #[test_id(t0mf580)]
+    #[test]
+    fn a_degraded_rows_unit_is_named_in_the_evidence_and_the_payload() {
+        let mut snap = degraded(&[("w", "stalled")]);
+        snap.units
+            .insert("spira-w-i.service".into(), ("failed".into(), 3));
+        let old = Carry {
+            unhealthy: [("w".to_string(), 0)].into(),
+            ..settled()
+        };
+        let [c] = &offered(&decide(&old, &snap, NOW_MS, &config()).1)[..] else {
+            panic!()
+        };
+        assert!(c
+            .evidence
+            .contains("spira-w-i.service, restarted 3 time(s) by systemd"));
+        assert_eq!(
+            c.payload,
+            "w — DEGRADED: stalled\nunit spira-w-i.service is failed"
+        );
+        let bare = degraded(&[("w", "stalled")]);
+        let [c] = &offered(&decide(&old, &bare, NOW_MS, &config()).1)[..] else {
+            panic!()
+        };
+        assert!(c.payload.ends_with("unit ? is unknown"));
+    }
+
+    #[test_id(tzmyvqx)]
+    #[test]
+    fn a_row_that_recovers_or_leaves_forgets_its_degraded_clock() {
+        let carry = Carry {
+            unhealthy: [("w".to_string(), 5), ("gone".to_string(), 5)].into(),
+            ..settled()
+        };
+        let mut snap = snap_of(vec![]);
+        snap.health.insert("w".into(), Health::Ok);
+        let (next, acts) = decide(&carry, &snap, NOW_MS, &config());
+        assert!(next.unhealthy.is_empty());
+        assert!(acts.is_empty());
+    }
+
+    #[test_id(tsb5yg6)]
+    #[test]
+    fn a_halted_world_forgets_every_degraded_clock_and_offers_no_health_ask() {
+        let carry = Carry {
+            unhealthy: [("w".to_string(), 0)].into(),
+            ..settled()
+        };
+        let mut snap = degraded(&[("w", "stalled")]);
+        snap.halted = true;
+        let (next, acts) = decide(&carry, &snap, NOW_MS, &config());
+        assert!(next.unhealthy.is_empty());
+        assert!(acts.is_empty());
+    }
+
+    #[test_id(ta20bn9)]
+    #[test]
+    fn a_missing_mail_input_asks_why_with_a_probe_and_never_stamps_it() {
+        let spec = mail_check(None, None, 5).unwrap();
+        assert_eq!((spec.name.as_str(), spec.input.as_str()), (MAIL_HEALTH, ""));
+        assert_eq!(spec.deadline_ms, LONG_DEADLINE_MS);
+    }
+
+    #[test_id(t1wycko)]
+    #[test]
+    fn the_mail_check_runs_the_first_time_and_carries_what_it_saw_and_when() {
+        let mail = MailInputs {
+            fingerprint: "f".into(),
+            due: vec![40, 90, 200],
+        };
+        let spec = mail_check(None, Some(&mail), 100).unwrap();
+        assert_eq!(spec.key, "inbox.notify:mailhealth:f:90");
+        let asked: MailCheck = serde_json::from_str(&spec.input).unwrap();
+        assert_eq!(
+            asked,
+            MailCheck {
+                fingerprint: "f".into(),
+                at: 100
+            }
+        );
+    }
+
+    #[test_id(tlrvv94)]
+    #[test]
+    fn the_mail_check_is_not_repeated_while_inputs_and_due_times_are_unmoved() {
+        let checked = MailCheck {
+            fingerprint: "f".into(),
+            at: 100,
+        };
+        let mail = MailInputs {
+            fingerprint: "f".into(),
+            due: vec![50, 100, 150],
+        };
+        assert!(mail_check(Some(&checked), Some(&mail), 149).is_none());
+    }
+
+    #[test_id(tyn19cu)]
+    #[test]
+    fn a_moved_fingerprint_or_a_due_time_passed_since_the_last_check_asks_again() {
+        let checked = MailCheck {
+            fingerprint: "f".into(),
+            at: 100,
+        };
+        let moved = MailInputs {
+            fingerprint: "g".into(),
+            due: vec![],
+        };
+        assert!(mail_check(Some(&checked), Some(&moved), 101).is_some());
+        let due = MailInputs {
+            fingerprint: "f".into(),
+            due: vec![101],
+        };
+        assert!(mail_check(Some(&checked), Some(&due), 100).is_none());
+        let spec = mail_check(Some(&checked), Some(&due), 101).unwrap();
+        assert_eq!(spec.key, "inbox.notify:mailhealth:f:101");
+    }
+
+    #[test_id(tykdkaf)]
+    #[test]
+    fn an_answered_offer_with_every_candidate_unhandled_asks_the_backlog_question_once() {
+        let offer = Offer {
+            candidates: vec![
+                candidate(AskKind::Backlog, "a", "a|1|x\n"),
+                candidate(AskKind::Backlog, "b", "b|1|y\n"),
+            ],
+        };
+        let out = asks(&Carry::default(), &offer, &unhandled(2));
+        let [spec] = &out[..] else { panic!("{out:?}") };
+        assert_eq!(spec.name, ASK);
+        let ask = ask_of(spec);
+        assert_eq!(ask.kind, AskKind::Backlog);
+        assert_eq!(ask.subject, watchd::notify::BACKLOG_SUBJECT);
+        assert_eq!(
+            ask.fingerprint,
+            watchd::notify::fingerprint("a|1|x\nb|1|y\n")
+        );
+        assert!(ask.body.contains("a evidence") && ask.body.contains("b evidence"));
+        assert_eq!(
+            spec.key,
+            format!("inbox.notify:backlog:{}", ask.fingerprint)
+        );
+    }
+
+    #[test_id(trbt0ly)]
+    #[test]
+    fn a_candidate_a_sop_handled_is_left_out_of_the_question_and_its_fingerprint() {
+        let offer = Offer {
+            candidates: vec![
+                candidate(AskKind::Backlog, "a", "a|1|x\n"),
+                candidate(AskKind::Backlog, "b", "b|1|y\n"),
+            ],
+        };
+        let verdicts = serde_json::to_string(&vec![
+            Tried {
+                handled: true,
+                note: None,
+            },
+            Tried {
+                handled: false,
+                note: Some("sop said later".into()),
+            },
+        ])
+        .unwrap();
+        let out = asks(&Carry::default(), &offer, &verdicts);
+        let ask = ask_of(&out[0]);
+        assert_eq!(ask.fingerprint, watchd::notify::fingerprint("b|1|y\n"));
+        assert!(!ask.body.contains("a evidence"));
+        assert!(ask.body.contains("b evidence\n  sop said later\n"));
+    }
+
+    #[test_id(ttuez4n)]
+    #[test]
+    fn every_candidate_handled_asks_nothing() {
+        let offer = Offer {
+            candidates: vec![candidate(AskKind::Health, "w", "w|x\n")],
+        };
+        let handled = serde_json::to_string(&vec![Tried {
+            handled: true,
+            note: None,
+        }])
+        .unwrap();
+        assert!(asks(&Carry::default(), &offer, &handled).is_empty());
+    }
+
+    #[test_id(td4zubz)]
+    #[test]
+    fn an_answer_that_is_not_one_verdict_per_candidate_escalates_them_all() {
+        let offer = Offer {
+            candidates: vec![
+                candidate(AskKind::Backlog, "a", "a|1|x\n"),
+                candidate(AskKind::Health, "w", "w|x\n"),
+            ],
+        };
+        for answer in ["not json", "[]", &unhandled(1)] {
+            let out = asks(&Carry::default(), &offer, answer);
+            let kinds: Vec<AskKind> = out.iter().map(|s| ask_of(s).kind).collect();
+            assert_eq!(kinds, vec![AskKind::Backlog, AskKind::Health], "{answer}");
+        }
+    }
+
+    #[test_id(t8z1473)]
+    #[test]
+    fn a_half_whose_fingerprint_is_already_stamped_is_not_asked_but_the_other_half_is() {
+        let offer = Offer {
+            candidates: vec![
+                candidate(AskKind::Backlog, "a", "a|1|x\n"),
+                candidate(AskKind::Health, "w", "w|x\n"),
+            ],
+        };
+        let carry = Carry {
+            stamp_backlog: Some(watchd::notify::fingerprint("a|1|x\n")),
+            ..Carry::default()
+        };
+        let out = asks(&carry, &offer, &unhandled(2));
+        let [spec] = &out[..] else { panic!("{out:?}") };
+        let ask = ask_of(spec);
+        assert_eq!(ask.kind, AskKind::Health);
+        assert_eq!(ask.subject, watchd::notify::HEALTH_SUBJECT);
+    }
+
+    #[test_id(ts00p14)]
+    #[test]
+    fn an_accepted_ask_stamps_only_its_own_half() {
+        let ask = |kind| Ask {
+            kind,
+            fingerprint: "fp".into(),
+            from: String::new(),
+            subject: String::new(),
+            default: String::new(),
+            body: String::new(),
+        };
+        let b = stamped(&Carry::default(), &ask(AskKind::Backlog));
+        assert_eq!(
+            (b.stamp_backlog.as_deref(), b.stamp_health.as_deref()),
+            (Some("fp"), None)
+        );
+        let h = stamped(&Carry::default(), &ask(AskKind::Health));
+        assert_eq!(
+            (h.stamp_backlog.as_deref(), h.stamp_health.as_deref()),
+            (None, Some("fp"))
+        );
+    }
+
+    #[test_id(tiucm0d)]
+    #[test]
+    fn the_next_wake_is_when_the_earliest_clock_reaches_the_notify_age() {
+        let stamped_row = row("r", 0, &[stamped_line(100, "BOOM a")]);
+        let snap = snap_of(vec![stamped_row]);
+        assert_eq!(
+            due(&Carry::default(), &snap, NOW_MS, &config()),
+            Some((NOW_S - 100 + 600) * 1000)
+        );
+        let pending_row = row("p", 0, &["BOOM x".into()]);
+        let carry = Carry {
+            pending: [("p".to_string(), (1, NOW_S - 50))].into(),
+            unhealthy: [("w".to_string(), NOW_S - 10)].into(),
+            ..Carry::default()
+        };
+        let mut snap = snap_of(vec![pending_row]);
+        snap.health.insert("w".into(), Health::Degraded("x".into()));
+        assert_eq!(
+            due(&carry, &snap, NOW_MS, &config()),
+            Some((NOW_S - 50 + 600) * 1000)
+        );
+    }
+
+    #[test_id(ti244gv)]
+    #[test]
+    fn a_mailbox_due_time_in_the_future_is_a_wake_and_one_already_past_is_not() {
+        let mut snap = snap_of(vec![]);
+        snap.mail = Some(MailInputs {
+            fingerprint: "f".into(),
+            due: vec![NOW_S - 5, NOW_S, NOW_S + 30, NOW_S + 90],
+        });
+        assert_eq!(
+            due(&Carry::default(), &snap, NOW_MS, &config()),
+            Some((NOW_S + 30) * 1000)
+        );
+    }
+
+    #[test_id(ts6469h)]
+    #[test]
+    fn a_halted_world_has_no_degraded_wake_and_a_quiet_one_has_none_at_all() {
+        let carry = Carry {
+            unhealthy: [("w".to_string(), NOW_S - 10)].into(),
+            ..Carry::default()
+        };
+        let mut snap = degraded(&[("w", "x")]);
+        snap.halted = true;
+        assert_eq!(due(&carry, &snap, NOW_MS, &config()), None);
+        assert_eq!(
+            due(&Carry::default(), &snap_of(vec![]), NOW_MS, &config()),
+            None
+        );
+    }
+
+    #[test_id(t0ivfah)]
+    #[test]
+    fn an_off_row_and_a_row_with_nothing_actionable_set_no_wake() {
+        let mut off = row("o", 0, &[stamped_line(100, "BOOM a")]);
+        off.kind = "off".into();
+        let quiet = row("q", 0, &[stamped_line(100, "fine")]);
+        assert_eq!(
+            due(
+                &Carry::default(),
+                &snap_of(vec![off, quiet]),
+                NOW_MS,
+                &config()
+            ),
+            None
+        );
+    }
+
+    fn rig(snap: Snapshot) -> TaskRig {
+        let body = serde_json::to_string(&snap).unwrap();
+        TaskRig::new(1, InboxNotify::new(config()).registration())
+            .unwrap()
+            .double(OBSERVE, move |_| Ok(body.clone()))
+            .double(SOP_MATCH, |input| {
+                let offer: Offer = serde_json::from_str(input).unwrap();
+                Ok(serde_json::to_string(
+                    &offer
+                        .candidates
+                        .iter()
+                        .map(|_| Tried {
+                            handled: false,
+                            note: None,
+                        })
+                        .collect::<Vec<_>>(),
+                )
+                .unwrap())
+            })
+            .double(ASK, |_| Ok("asked".into()))
+            .double(MAIL_HEALTH, |_| Ok("0".into()))
+    }
+
+    fn boot() -> EventKind {
+        EventKind::new(TICK, "")
+    }
+
+    fn count(rig: &TaskRig, name: &str) -> usize {
+        rig.requested().iter().filter(|r| r.name == name).count()
+    }
+
+    fn carries(rig: &TaskRig) -> Vec<Carry> {
+        rig.journaled()
+            .iter()
+            .filter(|e| e.kind.tag == STATE)
+            .map(|e| serde_json::from_str(&e.kind.body).unwrap())
+            .collect()
+    }
+
+    #[test_id(tx3j1wf)]
+    #[test]
+    fn a_tick_probes_the_world_and_arms_the_next_tick_a_cadence_later() {
+        let mut rig = rig(snap_of(vec![]));
+        rig.tick(STREAM, boot()).unwrap();
+        assert_eq!(count(&rig, OBSERVE), 1);
+        assert!(rig.requested().iter().all(|r| !r.journaled));
+        rig.advance(CADENCE_MS).unwrap();
+        assert_eq!(count(&rig, OBSERVE), 2);
+    }
+
+    #[test_id(tgwlydb)]
+    #[test]
+    fn a_quiet_world_asks_the_mail_check_once_and_then_stays_silent() {
+        let mut rig = rig(snap_of(vec![]));
+        rig.tick(STREAM, boot()).unwrap();
+        rig.advance(3 * CADENCE_MS).unwrap();
+        assert_eq!(count(&rig, MAIL_HEALTH), 1);
+        assert_eq!(count(&rig, SOP_MATCH) + count(&rig, ASK), 0);
+        let [c] = &carries(&rig)[..] else { panic!() };
+        assert_eq!(c.mail_checked.as_ref().unwrap().fingerprint, "f");
+    }
+
+    #[test_id(tozwmfc)]
+    #[test]
+    fn a_backlog_is_escalated_only_once_its_virtual_age_reaches_the_notify_age() {
+        let mut rig = rig(snap_of(vec![row("r", 0, &["BOOM a".into()])]));
+        rig.tick(STREAM, boot()).unwrap();
+        rig.advance(300_000).unwrap();
+        assert_eq!(count(&rig, SOP_MATCH), 0);
+        rig.advance(300_000).unwrap();
+        assert_eq!(count(&rig, SOP_MATCH), 1);
+        assert_eq!(count(&rig, ASK), 1);
+    }
+
+    #[test_id(ttnwdp7)]
+    #[test]
+    fn an_accepted_ask_stamps_the_carry_so_the_standing_backlog_is_not_asked_again() {
+        let stale = row("r", 0, &["[1970-01-01T00:00:00Z] BOOM a".into()]);
+        let mut rig = rig(snap_of(vec![stale]));
+        rig.tick(STREAM, boot()).unwrap();
+        rig.advance(600_000).unwrap();
+        assert_eq!(count(&rig, ASK), 1);
+        rig.advance(3 * CADENCE_MS).unwrap();
+        assert_eq!(count(&rig, ASK), 1);
+        assert!(carries(&rig).last().unwrap().stamp_backlog.is_some());
+    }
+
+    #[test_id(tiihfyh)]
+    #[test]
+    fn a_refused_ask_leaves_the_carry_unstamped_so_the_next_pass_asks_again() {
+        let stale = row("r", 0, &["[1970-01-01T00:00:00Z] BOOM a".into()]);
+        let body = serde_json::to_string(&snap_of(vec![stale])).unwrap();
+        let mut rig = TaskRig::new(1, InboxNotify::new(config()).registration())
+            .unwrap()
+            .double(OBSERVE, move |_| Ok(body.clone()))
+            .double(SOP_MATCH, |_| Ok("no verdicts".into()))
+            .double(ASK, |_| Err("mail refused".into()))
+            .double(MAIL_HEALTH, |_| Ok("0".into()));
+        rig.tick(STREAM, boot()).unwrap();
+        rig.advance(900_000).unwrap();
+        assert!(count(&rig, ASK) >= 2, "asked {}", count(&rig, ASK));
+        assert!(carries(&rig).iter().all(|c| c.stamp_backlog.is_none()));
+    }
+
+    #[test_id(tv81gkf)]
+    #[test]
+    fn a_failed_mail_check_is_asked_again_next_tick_and_a_timed_out_observe_decides_nothing() {
+        let body = serde_json::to_string(&snap_of(vec![])).unwrap();
+        let mut rig = TaskRig::new(1, InboxNotify::new(config()).registration())
+            .unwrap()
+            .double(OBSERVE, move |_| Ok(body.clone()))
+            .double(MAIL_HEALTH, |_| Err("could not check".into()));
+        rig.tick(STREAM, boot()).unwrap();
+        rig.advance(CADENCE_MS).unwrap();
+        assert_eq!(count(&rig, MAIL_HEALTH), 2);
+        assert!(carries(&rig).is_empty());
+        let mut late = TaskRig::new(1, InboxNotify::new(config()).registration())
+            .unwrap()
+            .timing_out();
+        late.tick(STREAM, boot()).unwrap();
+        assert!(carries(&late).is_empty());
+        assert_eq!(count(&late, SOP_MATCH) + count(&late, ASK), 0);
+    }
+
+    #[test_id(tjfrcr2)]
+    #[test]
+    fn a_config_that_did_not_resolve_acts_on_no_answer() {
+        let reg = InboxNotify {
+            config: Err("SPIRA_RUN unset".into()),
+        }
+        .registration();
+        let body = serde_json::to_string(&snap_of(vec![])).unwrap();
+        let mut rig = TaskRig::new(1, reg)
+            .unwrap()
+            .double(OBSERVE, move |_| Ok(body.clone()));
+        rig.tick(STREAM, boot()).unwrap();
+        assert_eq!(count(&rig, MAIL_HEALTH), 0);
+        assert!(carries(&rig).is_empty());
+    }
+}

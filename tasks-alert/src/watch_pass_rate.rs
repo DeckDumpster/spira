@@ -283,3 +283,289 @@ impl Handler for WatchPassRate {
         )
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use runtime::taskrig::TaskRig;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::Arc;
+
+    fn config() -> Config {
+        Config {
+            ledger: "/nowhere/ledger.tsv".into(),
+            window_s: 3600,
+            max_pct: 150,
+        }
+    }
+
+    fn snap(passes: u64, landed: u64, state: Rate) -> Snapshot {
+        Snapshot {
+            readable: true,
+            passes,
+            landed,
+            pct: 0,
+            state,
+            oldest: None,
+        }
+    }
+
+    fn row(at: u64, verdict: &str) -> String {
+        format!("b\t{}\tx\ty\t{verdict}\n", iso8601(at))
+    }
+
+    fn said(acts: &[EffectSpec]) -> Vec<Alert> {
+        acts.iter()
+            .inspect(|a| assert_eq!(a.name, MAIL))
+            .map(|a| serde_json::from_str(&a.input).unwrap())
+            .collect()
+    }
+
+    fn rig(answers: Vec<Snapshot>) -> TaskRig {
+        let at = Arc::new(AtomicUsize::new(0));
+        let bodies: Vec<String> = answers
+            .iter()
+            .map(|s| serde_json::to_string(s).unwrap())
+            .collect();
+        TaskRig::new(1, WatchPassRate::new(config()).registration())
+            .unwrap()
+            .double(OBSERVE, move |_| {
+                let i = at.fetch_add(1, Ordering::SeqCst).min(bodies.len() - 1);
+                Ok(bodies[i].clone())
+            })
+            .double(MAIL, |_| Ok("sent".into()))
+    }
+
+    fn boot() -> EventKind {
+        EventKind::new(TICK, "")
+    }
+
+    fn mails(rig: &TaskRig) -> Vec<Alert> {
+        rig.requested()
+            .iter()
+            .filter(|r| r.name == MAIL)
+            .map(|r| serde_json::from_str(&r.input).unwrap())
+            .collect()
+    }
+
+    fn states(rig: &TaskRig) -> Vec<Rate> {
+        rig.journaled()
+            .iter()
+            .filter(|e| e.kind.tag == STATE)
+            .map(|e| serde_json::from_str(&e.kind.body).unwrap())
+            .collect()
+    }
+
+    #[test_id(trmchsh)]
+    #[test]
+    fn an_empty_ledger_measures_no_passes_and_is_fine() {
+        let s = measure("", &iso8601(0), 150);
+        assert_eq!((s.passes, s.landed, s.pct), (0, 0, 0));
+        assert_eq!((s.state, s.oldest, s.readable), (Rate::Ok, None, true));
+    }
+
+    #[test_id(trvwva8)]
+    #[test]
+    fn passes_with_no_landing_read_as_over_not_as_a_divide_by_zero() {
+        let ledger = row(100, "red") + &row(200, "red");
+        let s = measure(&ledger, &iso8601(0), 150);
+        assert_eq!((s.passes, s.landed, s.pct), (2, 0, 999_999));
+        assert_eq!(s.state, Rate::Over);
+    }
+
+    #[test_id(t9ctlih)]
+    #[test]
+    fn the_limit_is_exclusive_a_rate_equal_to_it_is_still_ok() {
+        let ledger = row(100, "green") + &row(200, "green") + &row(300, "red");
+        assert_eq!(measure(&ledger, &iso8601(0), 150).pct, 150);
+        assert_eq!(measure(&ledger, &iso8601(0), 150).state, Rate::Ok);
+        assert_eq!(measure(&ledger, &iso8601(0), 149).state, Rate::Over);
+    }
+
+    #[test_id(tfluwh9)]
+    #[test]
+    fn rows_before_the_window_start_are_not_counted() {
+        let ledger = row(100, "green") + &row(5000, "green") + &row(6000, "red");
+        let s = measure(&ledger, &iso8601(5000), 1000);
+        assert_eq!((s.passes, s.landed), (2, 1));
+    }
+
+    #[test_id(tsxmp0c)]
+    #[test]
+    fn only_a_fifth_column_of_green_is_a_landing_and_a_short_row_is_no_pass() {
+        let ledger = format!(
+            "{}{}b\n{}",
+            row(10, "green"),
+            row(20, "Green"),
+            row(30, "yellow")
+        );
+        let s = measure(&ledger, &iso8601(0), 1000);
+        assert_eq!((s.passes, s.landed), (3, 1));
+    }
+
+    #[test_id(tqfhgl9)]
+    #[test]
+    fn the_oldest_row_in_the_window_is_the_one_reported() {
+        let ledger = row(900, "green") + &row(400, "red") + &row(700, "green");
+        assert_eq!(measure(&ledger, &iso8601(0), 1000).oldest, Some(400));
+    }
+
+    #[test_id(taun0gd)]
+    #[test]
+    fn an_ok_snapshot_on_an_ok_carry_is_silent() {
+        assert_eq!(
+            decide(&Rate::Ok, &snap(2, 2, Rate::Ok), 5, &config()),
+            (Rate::Ok, vec![])
+        );
+    }
+
+    #[test_id(tkdkgxv)]
+    #[test]
+    fn crossing_over_mails_the_concierge_an_event_with_the_counts_window_and_limit() {
+        let (carry, acts) = decide(&Rate::Ok, &snap(7, 2, Rate::Over), 42, &config());
+        assert_eq!(carry, Rate::Over);
+        assert_eq!(acts.len(), 1);
+        assert_eq!(acts[0].key, format!("{NAME}:42"));
+        assert_eq!(acts[0].deadline_ms, MAIL_DEADLINE_MS);
+        let [a] = &said(&acts)[..] else { panic!() };
+        assert_eq!((a.mailbox.as_str(), a.from.as_str()), (MAILBOX, FROM));
+        assert_eq!(a.kind, "event");
+        assert!(
+            a.subject.starts_with(
+                "pass-rate: OVER: 7 gate pass(es) for 2 landing(s) in 3600s (limit 150%)"
+            ),
+            "{}",
+            a.subject
+        );
+    }
+
+    #[test_id(tc1uvqr)]
+    #[test]
+    fn a_standing_over_does_not_mail_again() {
+        assert_eq!(
+            decide(&Rate::Over, &snap(7, 2, Rate::Over), 5, &config()),
+            (Rate::Over, vec![])
+        );
+    }
+
+    #[test_id(tetfgmr)]
+    #[test]
+    fn falling_back_under_the_limit_mails_clear_with_the_limit() {
+        let (carry, acts) = decide(&Rate::Over, &snap(3, 3, Rate::Ok), 9, &config());
+        assert_eq!(carry, Rate::Ok);
+        let [a] = &said(&acts)[..] else { panic!() };
+        assert!(
+            a.subject
+                .starts_with("pass-rate: CLEAR: 3 gate pass(es) for 3 landing(s), back under 150%"),
+            "{}",
+            a.subject
+        );
+    }
+
+    #[test_id(t7hx9d1)]
+    #[test]
+    fn an_unreadable_window_mails_blind_every_time_and_leaves_the_carry_alone() {
+        let blind = Snapshot::default();
+        for carry in [Rate::Ok, Rate::Over] {
+            for now in [1, 2] {
+                let (next, acts) = decide(&carry, &blind, now, &config());
+                assert_eq!(next, carry);
+                let [a] = &said(&acts)[..] else { panic!() };
+                assert!(a.subject.contains("BLIND"), "{}", a.subject);
+                assert_eq!(acts[0].key, format!("{NAME}:{now}"));
+            }
+        }
+    }
+
+    #[test_id(t66k98f)]
+    #[test]
+    fn the_next_wake_is_a_second_after_the_oldest_row_leaves_the_window() {
+        let s = Snapshot {
+            oldest: Some(400),
+            ..snap(1, 1, Rate::Ok)
+        };
+        assert_eq!(due(&s, &config()), Some((400 + 3600 + 1) * 1000));
+        assert_eq!(due(&snap(0, 0, Rate::Ok), &config()), None);
+    }
+
+    #[test_id(tufxgse)]
+    #[test]
+    fn a_tick_probes_the_ledger_and_arms_the_next_tick_a_cadence_later() {
+        let mut rig = rig(vec![snap(1, 1, Rate::Ok)]);
+        rig.tick(STREAM, boot()).unwrap();
+        let probes = |r: &TaskRig| r.requested().iter().filter(|q| q.name == OBSERVE).count();
+        assert_eq!(probes(&rig), 1);
+        assert!(rig.requested().iter().all(|r| !r.journaled));
+        rig.advance(CADENCE_MS).unwrap();
+        assert_eq!(probes(&rig), 2);
+    }
+
+    #[test_id(ty9kvgl)]
+    #[test]
+    fn an_over_answer_records_over_and_mails_once_however_many_ticks_follow() {
+        let mut rig = rig(vec![snap(9, 1, Rate::Over)]);
+        rig.tick(STREAM, boot()).unwrap();
+        rig.advance(3 * CADENCE_MS).unwrap();
+        assert_eq!(states(&rig), vec![Rate::Over]);
+        assert_eq!(mails(&rig).len(), 1);
+    }
+
+    #[test_id(te5c1pp)]
+    #[test]
+    fn going_over_then_under_records_both_states_and_mails_over_then_clear() {
+        let mut rig = rig(vec![snap(9, 1, Rate::Over), snap(1, 1, Rate::Ok)]);
+        rig.tick(STREAM, boot()).unwrap();
+        rig.advance(CADENCE_MS).unwrap();
+        assert_eq!(states(&rig), vec![Rate::Over, Rate::Ok]);
+        let sent = mails(&rig);
+        assert!(sent[0].subject.contains("OVER") && sent[1].subject.contains("CLEAR"));
+    }
+
+    #[test_id(twm7box)]
+    #[test]
+    fn an_unreadable_answer_mails_blind_each_tick_and_journals_no_state() {
+        let mut rig = rig(vec![Snapshot::default()]);
+        rig.tick(STREAM, boot()).unwrap();
+        rig.advance(2 * CADENCE_MS).unwrap();
+        assert_eq!(mails(&rig).len(), 3);
+        assert!(states(&rig).is_empty());
+    }
+
+    #[test_id(tfqebe3)]
+    #[test]
+    fn a_steady_ok_answer_journals_nothing_and_mails_nothing() {
+        let mut rig = rig(vec![snap(1, 1, Rate::Ok)]);
+        rig.tick(STREAM, boot()).unwrap();
+        rig.advance(CADENCE_MS).unwrap();
+        assert!(states(&rig).is_empty() && mails(&rig).is_empty());
+    }
+
+    #[test_id(tktuzm6)]
+    #[test]
+    fn a_failed_or_timed_out_observe_decides_nothing() {
+        let mut failed = TaskRig::new(1, WatchPassRate::new(config()).registration())
+            .unwrap()
+            .double(OBSERVE, |_| Err("no".into()));
+        failed.tick(STREAM, boot()).unwrap();
+        assert!(states(&failed).is_empty() && mails(&failed).is_empty());
+        let mut late = TaskRig::new(1, WatchPassRate::new(config()).registration())
+            .unwrap()
+            .timing_out();
+        late.tick(STREAM, boot()).unwrap();
+        assert!(states(&late).is_empty() && mails(&late).is_empty());
+    }
+
+    #[test_id(ts67zhh)]
+    #[test]
+    fn a_config_that_did_not_resolve_acts_on_no_answer() {
+        let reg = WatchPassRate {
+            config: Err("SPIRA_BATCH_LEDGER unset".into()),
+        }
+        .registration();
+        let mut rig = TaskRig::new(1, reg).unwrap().double(OBSERVE, |_| {
+            Ok(serde_json::to_string(&Snapshot::default()).unwrap())
+        });
+        rig.tick(STREAM, boot()).unwrap();
+        assert!(states(&rig).is_empty() && mails(&rig).is_empty());
+    }
+}

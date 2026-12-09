@@ -354,3 +354,328 @@ impl Handler for WatchBackupAge {
         )
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use runtime::taskrig::TaskRig;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::Arc;
+
+    fn config() -> Config {
+        Config {
+            url: "s3://x".into(),
+            db: "a b".into(),
+            max_age_s: 1000,
+            lc_store_path: String::new(),
+            run: "/nowhere".into(),
+        }
+    }
+
+    fn dbs(rows: &[(&str, Db)]) -> Snapshot {
+        Snapshot::Dbs(
+            rows.iter()
+                .map(|(n, d)| (n.to_string(), d.clone()))
+                .collect(),
+        )
+    }
+
+    fn mailed(acts: &[EffectSpec]) -> Vec<Alert> {
+        acts.iter()
+            .inspect(|a| assert_eq!(a.name, MAIL))
+            .map(|a| serde_json::from_str(&a.input).unwrap())
+            .collect()
+    }
+
+    fn rig(answers: Vec<Snapshot>) -> TaskRig {
+        let at = Arc::new(AtomicUsize::new(0));
+        let bodies: Vec<String> = answers
+            .iter()
+            .map(|s| serde_json::to_string(s).unwrap())
+            .collect();
+        TaskRig::new(1, WatchBackupAge::new(config()).registration())
+            .unwrap()
+            .double(OBSERVE, move |_| {
+                let i = at.fetch_add(1, Ordering::SeqCst).min(bodies.len() - 1);
+                Ok(bodies[i].clone())
+            })
+            .double(MAIL, |_| Ok("sent".into()))
+    }
+
+    fn boot() -> EventKind {
+        EventKind::new(TICK, "")
+    }
+
+    fn mails(rig: &TaskRig) -> Vec<Alert> {
+        rig.requested()
+            .iter()
+            .filter(|r| r.name == MAIL)
+            .map(|r| serde_json::from_str(&r.input).unwrap())
+            .collect()
+    }
+
+    fn states(rig: &TaskRig) -> Vec<Carry> {
+        rig.journaled()
+            .iter()
+            .filter(|e| e.kind.tag == STATE)
+            .map(|e| serde_json::from_str(&e.kind.body).unwrap())
+            .collect()
+    }
+
+    #[test_id(tabu48w)]
+    #[test]
+    fn a_missing_stamp_is_never_and_a_non_numeric_one_is_unreadable() {
+        assert_eq!(measure_db(None, 5000, 1000), Db::Never);
+        assert_eq!(measure_db(Some("soon\n"), 5000, 1000), Db::Unreadable);
+        assert_eq!(measure_db(Some("12x"), 5000, 1000), Db::Unreadable);
+        assert_eq!(measure_db(Some(""), 5000, 1000), Db::Unreadable);
+    }
+
+    #[test_id(t5u82ah)]
+    #[test]
+    fn a_stamp_is_stale_only_strictly_past_the_limit() {
+        assert_eq!(measure_db(Some("4000"), 5000, 1000), Db::Ok { age: 1000 });
+        assert_eq!(
+            measure_db(Some("3999"), 5000, 1000),
+            Db::Stale { age: 1001 }
+        );
+    }
+
+    #[test_id(tf2xe0m)]
+    #[test]
+    fn only_the_first_field_of_a_stamp_is_the_epoch_and_a_future_stamp_is_age_zero() {
+        assert_eq!(
+            measure_db(Some("4500 uploaded ok"), 5000, 1000),
+            Db::Ok { age: 500 }
+        );
+        assert_eq!(measure_db(Some("6000"), 5000, 1000), Db::Ok { age: 0 });
+    }
+
+    #[test_id(tojoj41)]
+    #[test]
+    fn a_drill_stamp_goes_stale_after_eight_days_not_the_backup_limit() {
+        let now = 10 * 86_400;
+        assert_eq!(
+            measure_drill(Some(&(now - DRILL_STALE_S).to_string()), now),
+            Db::Ok { age: DRILL_STALE_S }
+        );
+        assert_eq!(
+            measure_drill(Some(&(now - DRILL_STALE_S - 1).to_string()), now),
+            Db::Stale {
+                age: DRILL_STALE_S + 1
+            }
+        );
+        assert_eq!(measure_drill(None, now), Db::Never);
+    }
+
+    #[test_id(thw0vka)]
+    #[test]
+    fn fresh_stores_on_an_ok_carry_stay_silent() {
+        let snap = dbs(&[("a", Db::Ok { age: 1 }), ("drill:a", Db::Ok { age: 1 })]);
+        assert_eq!(decide(&Carry::Ok, &snap, 7, &config()), (Carry::Ok, vec![]));
+    }
+
+    #[test_id(trkpc3y)]
+    #[test]
+    fn a_store_going_stale_mails_red_once_to_the_operator_with_the_limit_and_the_measure() {
+        let snap = dbs(&[("a", Db::Stale { age: 2000 }), ("b", Db::Ok { age: 5 })]);
+        let (carry, acts) = decide(&Carry::Ok, &snap, 42, &config());
+        assert_eq!(carry, Carry::Red);
+        assert_eq!(acts.len(), 1);
+        assert_eq!(acts[0].key, format!("{NAME}:42"));
+        assert_eq!(acts[0].deadline_ms, MAIL_DEADLINE_MS);
+        let [a] = &mailed(&acts)[..] else { panic!() };
+        assert_eq!((a.mailbox.as_str(), a.from.as_str()), (MAILBOX, FROM));
+        assert_eq!(a.kind, "alert");
+        assert!(
+            a.subject
+                .starts_with("lc-backup: RED: a store has no good backup within 1000s"),
+            "{}",
+            a.subject
+        );
+        assert!(a.subject.contains("a: stale 2000;b: ok 5"), "{}", a.subject);
+    }
+
+    #[test_id(tfu04t5)]
+    #[test]
+    fn a_red_carry_that_is_still_red_does_not_mail_again() {
+        let snap = dbs(&[("a", Db::Never)]);
+        assert_eq!(
+            decide(&Carry::Red, &snap, 7, &config()),
+            (Carry::Red, vec![])
+        );
+    }
+
+    #[test_id(tsl2huc)]
+    #[test]
+    fn every_store_fresh_again_on_a_red_carry_mails_clear_once() {
+        let snap = dbs(&[("a", Db::Ok { age: 3 })]);
+        let (carry, acts) = decide(&Carry::Red, &snap, 9, &config());
+        assert_eq!(carry, Carry::Ok);
+        let [a] = &mailed(&acts)[..] else { panic!() };
+        assert!(
+            a.subject
+                .starts_with("lc-backup: CLEAR: every store has a fresh backup again (a: ok 3)"),
+            "{}",
+            a.subject
+        );
+    }
+
+    #[test_id(ts7et4h)]
+    #[test]
+    fn a_never_backed_up_store_and_a_late_drill_are_both_red() {
+        for (snap, what) in [
+            (dbs(&[("a", Db::Never)]), "no good backup"),
+            (
+                dbs(&[("a", Db::Ok { age: 1 }), ("drill:a", Db::Never)]),
+                "restore drill has not passed",
+            ),
+            (
+                dbs(&[(
+                    "drill:control",
+                    Db::Stale {
+                        age: DRILL_STALE_S + 1,
+                    },
+                )]),
+                "restore drill has not passed",
+            ),
+        ] {
+            let (carry, acts) = decide(&Carry::Ok, &snap, 1, &config());
+            assert_eq!(carry, Carry::Red);
+            assert!(mailed(&acts)[0].subject.contains(what), "{snap:?}");
+        }
+    }
+
+    #[test_id(t8sihb4)]
+    #[test]
+    fn an_unconfigured_destination_or_database_is_red_and_named_in_the_mail() {
+        for (snap, named) in [
+            (Snapshot::NoDestination, "no-destination"),
+            (Snapshot::NoDatabase, "no-database"),
+        ] {
+            let (carry, acts) = decide(&Carry::Ok, &snap, 1, &config());
+            assert_eq!(carry, Carry::Red);
+            assert!(mailed(&acts)[0].subject.contains(named));
+        }
+    }
+
+    #[test_id(txyiykz)]
+    #[test]
+    fn one_unreadable_stamp_collapses_the_measure_to_unreadable() {
+        let snap = dbs(&[("a", Db::Ok { age: 1 }), ("b", Db::Unreadable)]);
+        assert_eq!(measured(&snap), "unreadable");
+        assert_eq!(decide(&Carry::Ok, &snap, 1, &config()).0, Carry::Red);
+    }
+
+    #[test_id(t9ervwz)]
+    #[test]
+    fn a_fresh_stamp_is_due_a_second_after_it_turns_stale() {
+        let snap = dbs(&[("a", Db::Ok { age: 400 })]);
+        assert_eq!(due(&snap, 5_000, &config()), Some(5_000 + 600_000 + 1_000));
+    }
+
+    #[test_id(txmm2uz)]
+    #[test]
+    fn the_earliest_of_the_backup_and_drill_expiries_is_due() {
+        let snap = dbs(&[("drill:a", Db::Ok { age: 0 }), ("a", Db::Ok { age: 900 })]);
+        assert_eq!(due(&snap, 0, &config()), Some(101_000));
+        let drill_only = dbs(&[(
+            "drill:a",
+            Db::Ok {
+                age: DRILL_STALE_S - 10,
+            },
+        )]);
+        assert_eq!(due(&drill_only, 0, &config()), Some(11_000));
+    }
+
+    #[test_id(tr7kfbn)]
+    #[test]
+    fn nothing_is_due_when_no_store_is_fresh() {
+        let snap = dbs(&[
+            ("a", Db::Stale { age: 5000 }),
+            ("b", Db::Never),
+            ("c", Db::Unreadable),
+        ]);
+        assert_eq!(due(&snap, 0, &config()), None);
+        assert_eq!(due(&Snapshot::NoDestination, 0, &config()), None);
+        assert_eq!(due(&Snapshot::NoDatabase, 0, &config()), None);
+    }
+
+    #[test_id(t8gnu3t)]
+    #[test]
+    fn a_tick_probes_the_stamps_and_arms_the_next_tick_a_cadence_later() {
+        let mut rig = rig(vec![dbs(&[("a", Db::Ok { age: 1 })])]);
+        rig.tick(STREAM, boot()).unwrap();
+        let probes = |r: &TaskRig| r.requested().iter().filter(|q| q.name == OBSERVE).count();
+        assert_eq!(probes(&rig), 1);
+        assert!(rig.requested().iter().all(|r| !r.journaled));
+        rig.advance(CADENCE_MS).unwrap();
+        assert_eq!(probes(&rig), 2);
+    }
+
+    #[test_id(tqfchyr)]
+    #[test]
+    fn a_stale_answer_records_red_and_mails_the_operator_once_across_ticks() {
+        let mut rig = rig(vec![dbs(&[("a", Db::Stale { age: 2000 })])]);
+        rig.tick(STREAM, boot()).unwrap();
+        assert_eq!(states(&rig), vec![Carry::Red]);
+        assert_eq!(mails(&rig).len(), 1);
+        rig.advance(3 * CADENCE_MS).unwrap();
+        assert_eq!(states(&rig), vec![Carry::Red]);
+        assert_eq!(mails(&rig).len(), 1);
+    }
+
+    #[test_id(tpgt83o)]
+    #[test]
+    fn a_fresh_answer_after_red_records_ok_and_mails_clear() {
+        let mut rig = rig(vec![
+            dbs(&[("a", Db::Never)]),
+            dbs(&[("a", Db::Ok { age: 1 })]),
+        ]);
+        rig.tick(STREAM, boot()).unwrap();
+        rig.advance(CADENCE_MS).unwrap();
+        assert_eq!(states(&rig), vec![Carry::Red, Carry::Ok]);
+        let sent = mails(&rig);
+        assert_eq!(sent.len(), 2);
+        assert!(sent[1].subject.contains("CLEAR"));
+    }
+
+    #[test_id(t9cysf9)]
+    #[test]
+    fn a_fresh_answer_on_a_fresh_carry_journals_no_state_and_mails_nothing() {
+        let mut rig = rig(vec![dbs(&[("a", Db::Ok { age: 1 })])]);
+        rig.tick(STREAM, boot()).unwrap();
+        rig.advance(CADENCE_MS).unwrap();
+        assert!(states(&rig).is_empty());
+        assert!(mails(&rig).is_empty());
+    }
+
+    #[test_id(typzbrr)]
+    #[test]
+    fn a_failed_or_timed_out_observe_decides_nothing() {
+        let mut failed = TaskRig::new(1, WatchBackupAge::new(config()).registration())
+            .unwrap()
+            .double(OBSERVE, |_| Err("no".into()));
+        failed.tick(STREAM, boot()).unwrap();
+        assert!(states(&failed).is_empty() && mails(&failed).is_empty());
+        let mut late = TaskRig::new(1, WatchBackupAge::new(config()).registration())
+            .unwrap()
+            .timing_out();
+        late.tick(STREAM, boot()).unwrap();
+        assert!(states(&late).is_empty() && mails(&late).is_empty());
+    }
+
+    #[test_id(txssxza)]
+    #[test]
+    fn a_config_that_did_not_resolve_acts_on_no_answer() {
+        let reg = WatchBackupAge {
+            config: Err("SPIRA_RUN unset".into()),
+        }
+        .registration();
+        let mut rig = TaskRig::new(1, reg).unwrap().double(OBSERVE, |_| {
+            Ok(serde_json::to_string(&Snapshot::NoDatabase).unwrap())
+        });
+        rig.tick(STREAM, boot()).unwrap();
+        assert!(states(&rig).is_empty() && mails(&rig).is_empty());
+    }
+}
