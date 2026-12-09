@@ -3,6 +3,9 @@
 //! repaired between observing and deciding. Each item's standing SUSPECT lines are held on
 //! `watch/bead-sweep/<id>`.
 
+mod row;
+pub use row::{TaskRow, CLASSES};
+
 use std::collections::{BTreeMap, BTreeSet};
 
 use runtime::event::*;

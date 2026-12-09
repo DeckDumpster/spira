@@ -11,7 +11,7 @@ use crate::overrides::Overrides;
 use crate::publish_backlog::PublishBacklog;
 use crate::readiness_dependents::ReadinessDependents;
 use crate::reconciler::Reconciler;
-use crate::reconciler_flow::ReconcilerFlow;
+use crate::flow_watch::ReconcilerFlow;
 use crate::supersede_duty::SupersedeDuty;
 use crate::writer_grants::WriterGrants;
 
@@ -34,7 +34,14 @@ pub struct WatcherConfigs {
     pub reconciler: Reconciler,
 }
 
-type Get<'a> = &'a dyn Fn(&str) -> Result<String, String>;
+pub type Get<'a> = &'a dyn Fn(&str) -> Result<String, String>;
+
+/// What a task reads its pinned config through: the host's lookup, and the facts it adds.
+pub struct Read<'a> {
+    pub get: Get<'a>,
+    pub home_repo: String,
+    pub run_dir: std::path::PathBuf,
+}
 
 fn positive<T: std::str::FromStr + PartialOrd + Default>(get: Get, key: &str) -> Result<T, String> {
     let raw = get(key)?;

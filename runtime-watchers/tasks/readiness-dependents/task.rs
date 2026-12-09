@@ -5,6 +5,9 @@
 //! records journals it; a look that names none moves it in memory, so a restart reads once more
 //! from the last journaled revision.
 
+mod row;
+pub use row::{TaskRow, CLASSES};
+
 use runtime::event::*;
 use runtime::rows::Part;
 use serde::{Deserialize, Serialize};

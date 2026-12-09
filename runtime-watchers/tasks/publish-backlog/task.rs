@@ -4,6 +4,9 @@
 //! is announced, in either direction, and a tick that cannot measure says so once.
 //! Topic: a condition, retained on `watch/publish-backlog/<repo>` while the repo is over or blind.
 
+mod row;
+pub use row::{TaskRow, CLASSES};
+
 use std::collections::BTreeMap;
 
 use runtime::event::*;

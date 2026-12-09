@@ -3,6 +3,9 @@
 //! Topic: a condition, retained on `watch/design-asks/all` while any page has no ask, or the
 //! pages cannot be listed.
 
+mod row;
+pub use row::{TaskRow, CLASSES};
+
 use runtime::event::*;
 use runtime::rows::Part;
 use serde::{Deserialize, Serialize};

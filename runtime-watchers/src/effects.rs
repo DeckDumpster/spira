@@ -219,7 +219,7 @@ impl Standing<'_> {
 /// Sends the note `input` holds to the Concierge, under `env`.
 pub fn concierge_note(env: Option<&mail::env::Env>, input: &str) -> Result<String, String> {
     let env = env.ok_or("no concierge mail environment configured")?;
-    let note: crate::reconciler_flow::Mail =
+    let note: crate::flow_watch::Mail =
         serde_json::from_str(input).map_err(|e| e.to_string())?;
     let args = mail::cmds::SendArgs {
         mailbox: "concierge",

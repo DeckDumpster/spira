@@ -5,6 +5,9 @@
 //! were DONE before it ran are not raised. While drafts wait on a steward the condition says so,
 //! and says they are overdue once the pass's deadline is behind it.
 
+mod row;
+pub use row::{TaskRow, CLASSES};
+
 use runtime::event::*;
 use runtime::rows::Part;
 use serde::{Deserialize, Serialize};

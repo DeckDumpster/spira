@@ -5,6 +5,9 @@
 //! `watch/cr-cadence/all` while opening the next fails; the staged review is an event on
 //! `watch/cr-cadence/event`.
 
+mod row;
+pub use row::{TaskRow, CLASSES};
+
 use cr::record::{Kind, State};
 use runtime::event::*;
 use serde::{Deserialize, Serialize};

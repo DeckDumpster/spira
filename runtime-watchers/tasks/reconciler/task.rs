@@ -2,6 +2,9 @@
 //! deadline of each queued job whose runner may have been lost. What it remembers is journaled
 //! only when it changes.
 
+mod row;
+pub use row::{TaskRow, CLASSES};
+
 use std::collections::BTreeMap;
 
 use runtime::event::*;

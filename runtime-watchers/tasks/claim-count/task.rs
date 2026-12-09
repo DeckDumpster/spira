@@ -1,6 +1,9 @@
 //! CLAIMS on the scheduler: `decide-claim-count` decides; this wires it to the journal and the
 //! store's live list, which the scheduler fetches for it.
 
+mod row;
+pub use row::{TaskRow, CLASSES};
+
 use runtime::event::*;
 use runtime::rows::Part;
 use task_kernel::decide::{Decides, Wiring};

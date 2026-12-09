@@ -4,6 +4,9 @@
 //! Topic: a condition, retained on `watch/topic-feed/broker` while it is not subscribed and no
 //! release activation is under way.
 
+mod row;
+pub use row::{TaskRow, CLASSES};
+
 use std::path::{Path, PathBuf};
 
 use runtime::event::*;

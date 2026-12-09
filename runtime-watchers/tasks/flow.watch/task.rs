@@ -7,6 +7,9 @@
 //! It keeps no period. It looks when what it reads is written, when a grace ends, and when a reading
 //! is next due to change by time alone.
 
+mod row;
+pub use row::{TaskRow, CLASSES};
+
 use std::collections::BTreeMap;
 
 use reconciler_engine::alert::{compose_alert, should_alert};

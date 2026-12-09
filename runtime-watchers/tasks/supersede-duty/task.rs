@@ -4,6 +4,9 @@
 //! IO. The writes it calls for leave as `supersede-duty.act` effects, whose outcomes come back
 //! here to be reported. Each standing request is also held on `watch/supersede-duty/<id>`.
 
+mod row;
+pub use row::{TaskRow, CLASSES};
+
 use std::collections::{BTreeMap, BTreeSet};
 
 use runtime::event::*;

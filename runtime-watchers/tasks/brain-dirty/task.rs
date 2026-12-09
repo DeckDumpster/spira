@@ -3,6 +3,9 @@
 //! the scheduler asks with the `READ` message each time the row wakes.
 //! Topic: a condition, retained on `watch/brain-dirty/all` while any path is over the limit.
 
+mod row;
+pub use row::{TaskRow, CLASSES};
+
 use runtime::event::*;
 use runtime::rows::Part;
 use task_kernel::decide::{Decides, Wiring};

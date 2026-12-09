@@ -3,6 +3,9 @@
 //! Topic: a condition, retained on `watch/forge-hook/funnel` while Funnel is not forwarding.
 //! When Funnel forwards again the listener is given its Funnel-returned cause, once per return.
 
+mod row;
+pub use row::{TaskRow, CLASSES};
+
 use runtime::event::*;
 use serde::{Deserialize, Serialize};
 

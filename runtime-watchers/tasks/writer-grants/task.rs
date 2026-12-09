@@ -3,6 +3,9 @@
 //! Topic: a condition, retained on `watch/writer-grants/all` while a grant is lacking, or unreadable
 //! with no activation under way.
 
+mod row;
+pub use row::{TaskRow, CLASSES};
+
 use runtime::event::*;
 use runtime::rows::Part;
 use serde::{Deserialize, Serialize};

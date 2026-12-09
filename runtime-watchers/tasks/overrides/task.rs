@@ -4,6 +4,9 @@
 //! so an idle tick writes no store row; the land leg's is journaled.
 //! Topic: a condition, retained on `watch/overrides/all` while the apply pass fails.
 
+mod row;
+pub use row::{TaskRow, CLASSES};
+
 use runtime::event::*;
 use runtime::rows::Part;
 use serde::{Deserialize, Serialize};
