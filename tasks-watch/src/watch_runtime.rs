@@ -765,3 +765,350 @@ pub fn next_eol(snap: &Snapshot) -> Option<u64> {
         .and_then(|d| u64::try_from(d).ok())
         .map(|d| d * 86_400_000)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use runtime::taskrig::TaskRig;
+
+    const TODAY: &str = "2026-10-21";
+
+    fn config() -> Config {
+        Config {
+            run: "/nowhere/run".into(),
+            persona: "forger".into(),
+            max_files: 10,
+        }
+    }
+
+    fn channel(stable: &str) -> String {
+        format!("[pkg.rust]\nversion = \"{stable} (abc 2026-01-01)\"\n")
+    }
+
+    fn toolchain(v: &str) -> String {
+        format!("[toolchain]\nchannel = \"{v}\"\n")
+    }
+
+    fn repo(name: &str, files: &[(&str, &str)]) -> Repo {
+        Repo {
+            name: name.into(),
+            path: format!("/r/{name}"),
+            ref_: "main".into(),
+            files: files
+                .iter()
+                .map(|(f, t)| (f.to_string(), Some(t.to_string())))
+                .collect(),
+            naming: BTreeMap::new(),
+        }
+    }
+
+    fn snap(repos: Vec<Repo>) -> Snapshot {
+        Snapshot {
+            today: TODAY.into(),
+            repos,
+            rust: Ok(channel("1.94.0")),
+            node: Err("node unreachable".into()),
+            python: Err("python unreachable".into()),
+            open_bumps: BTreeMap::new(),
+        }
+    }
+
+    fn stale_rust() -> Snapshot {
+        snap(vec![repo(
+            "old",
+            &[("rust-toolchain.toml", &toolchain("1.92.0"))],
+        )])
+    }
+
+    fn named<'a>(acts: &'a [EffectSpec], name: &str) -> Vec<&'a EffectSpec> {
+        acts.iter().filter(|a| a.name == name).collect()
+    }
+
+    fn metrics_of(acts: &[EffectSpec]) -> Metrics {
+        let m = named(acts, METRICS);
+        assert_eq!(m.len(), 1, "one metrics push a pass");
+        serde_json::from_str(&m[0].input).unwrap()
+    }
+
+    fn with_node(mut s: Snapshot, schedule: &str, index: &str) -> Snapshot {
+        s.node = Ok(serde_json::to_string(&NodeTexts {
+            schedule: schedule.into(),
+            index: index.into(),
+        })
+        .unwrap());
+        s
+    }
+
+    fn node_pinned(nvmrc: &str, schedule: &str) -> Snapshot {
+        with_node(
+            snap(vec![repo("web", &[(".nvmrc", nvmrc)])]),
+            schedule,
+            r#"[{"version":"v22.11.0","lts":"Jod"}]"#,
+        )
+    }
+
+    fn rig(snapshot: Snapshot) -> TaskRig {
+        let answer = serde_json::to_string(&snapshot).unwrap();
+        TaskRig::new(1, WatchRuntime::new(config()).registration())
+            .unwrap()
+            .double(OBSERVE, move |_| Ok(answer.clone()))
+            .double(FILE_BUMP, |_| Ok("sp-new\n".into()))
+            .double(METRICS, |_| Ok(String::new()))
+            .double(LOG, |_| Ok(String::new()))
+    }
+
+    fn tick() -> EventKind {
+        EventKind::new(TICK, "")
+    }
+
+    #[test_id(tvjzs13)]
+    #[test]
+    fn a_rust_pin_two_releases_behind_commands_one_keyed_bump_under_the_configured_persona() {
+        let (_, acts) = decide(&Carry::default(), &stale_rust(), 5_000, &config());
+        let bumps = named(&acts, FILE_BUMP);
+        assert_eq!(bumps.len(), 1);
+        assert_eq!(bumps[0].key, "watch.runtime:old:rust");
+        assert_eq!(bumps[0].deadline_ms, FILE_DEADLINE_MS);
+        let b: Bump = serde_json::from_str(&bumps[0].input).unwrap();
+        assert_eq!(b.key, "old\trust");
+        assert_eq!(b.repo, "old");
+        assert_eq!(b.persona, "forger");
+        assert_eq!(b.title, "bump rust 1.92.0 to 1.94.0");
+        assert!(b.body.contains("- rust-toolchain.toml"), "{}", b.body);
+    }
+
+    #[test_id(tc4gnbu)]
+    #[test]
+    fn a_pass_that_files_counts_it_in_its_one_metrics_push_keyed_by_the_tick_time() {
+        let (_, acts) = decide(&Carry::default(), &stale_rust(), 7_000, &config());
+        assert_eq!(
+            metrics_of(&acts),
+            Metrics {
+                cannot_check: 0,
+                filed: 1
+            }
+        );
+        let m = named(&acts, METRICS)[0];
+        assert_eq!(m.key, "watch.runtime:metrics:7000");
+        assert_eq!(m.deadline_ms, ACT_DEADLINE_MS);
+        assert!(named(&acts, LOG).is_empty());
+    }
+
+    #[test_id(ty9s073)]
+    #[test]
+    fn a_pin_on_stable_or_within_the_grace_files_nothing_and_only_pushes_metrics() {
+        let s = snap(vec![
+            repo("current", &[("rust-toolchain.toml", &toolchain("1.94.0"))]),
+            repo("grace", &[("rust-toolchain.toml", &toolchain("1.93.1"))]),
+        ]);
+        let (_, acts) = decide(&Carry::default(), &s, 0, &config());
+        assert_eq!(acts.len(), 1, "{acts:?}");
+        assert_eq!(metrics_of(&acts), Metrics::default());
+    }
+
+    #[test_id(t93vhkp)]
+    #[test]
+    fn a_pin_with_a_live_bump_open_is_not_filed_again() {
+        let mut s = stale_rust();
+        s.open_bumps.insert("old\trust".into(), "sp-live".into());
+        let (_, acts) = decide(&Carry::default(), &s, 0, &config());
+        assert!(named(&acts, FILE_BUMP).is_empty());
+        assert_eq!(metrics_of(&acts).filed, 0);
+    }
+
+    #[test_id(ttp1y6n)]
+    #[test]
+    fn an_open_bump_of_another_runtime_or_repo_does_not_stop_the_filing() {
+        let mut s = stale_rust();
+        s.open_bumps.insert("old\tnode".into(), "sp-n".into());
+        s.open_bumps.insert("other\trust".into(), "sp-o".into());
+        let (_, acts) = decide(&Carry::default(), &s, 0, &config());
+        assert_eq!(named(&acts, FILE_BUMP).len(), 1);
+    }
+
+    #[test_id(tzsk6gz)]
+    #[test]
+    fn an_upstream_that_cannot_be_read_files_nothing_and_logs_each_cannot_check_once() {
+        let mut s = stale_rust();
+        s.rust = Err("rust upstream down".into());
+        s.repos.push(repo("web", &[(".nvmrc", "18\n")]));
+        let (_, acts) = decide(&Carry::default(), &s, 9_000, &config());
+        assert!(named(&acts, FILE_BUMP).is_empty());
+        let logs = named(&acts, LOG);
+        assert_eq!(logs.len(), 2);
+        assert!(logs
+            .iter()
+            .all(|l| l.input.starts_with("runtime-watch: cannot check — ")));
+        assert!(logs[0].input.contains("old rust"), "{}", logs[0].input);
+        assert!(logs[1].input.contains("web node"), "{}", logs[1].input);
+        assert_eq!(logs[0].key, "watch.runtime:log:9000:0");
+        assert_eq!(logs[1].key, "watch.runtime:log:9000:1");
+        assert_eq!(
+            metrics_of(&acts),
+            Metrics {
+                cannot_check: 2,
+                filed: 0
+            }
+        );
+    }
+
+    #[test_id(td7re4c)]
+    #[test]
+    fn a_node_pin_past_its_end_of_life_is_filed_and_one_still_supported_is_not() {
+        let mut s = with_node(
+            snap(vec![repo("web", &[(".nvmrc", "v18.20.0\n")])]),
+            r#"{"v18":{"end":"2025-04-30"},"v22":{"end":"2027-04-30"}}"#,
+            r#"[{"version":"v22.11.0","lts":"Jod"}]"#,
+        );
+        s.repos.push(repo("ok", &[(".nvmrc", "22\n")]));
+        let (_, acts) = decide(&Carry::default(), &s, 0, &config());
+        let bumps = named(&acts, FILE_BUMP);
+        assert_eq!(bumps.len(), 1);
+        let b: Bump = serde_json::from_str(&bumps[0].input).unwrap();
+        assert_eq!(b.key, "web\tnode");
+        assert_eq!(b.title, "bump node 18.20.0 to 22.11.0");
+    }
+
+    #[test_id(t5j3i8y)]
+    #[test]
+    fn a_node_pin_the_upstream_does_not_list_is_cannot_check_not_a_filing() {
+        let s = node_pinned("17\n", r#"{"v22":{"end":"2027-04-30"}}"#);
+        let (_, acts) = decide(&Carry::default(), &s, 0, &config());
+        assert!(named(&acts, FILE_BUMP).is_empty());
+        assert_eq!(metrics_of(&acts).cannot_check, 1);
+    }
+
+    #[test_id(taw9h8e)]
+    #[test]
+    fn a_pass_files_no_more_than_max_files_bumps() {
+        let repos = ["a", "b", "c"]
+            .iter()
+            .map(|n| repo(n, &[("rust-toolchain.toml", &toolchain("1.80.0"))]))
+            .collect();
+        let cfg = Config {
+            max_files: 2,
+            ..config()
+        };
+        let (_, acts) = decide(&Carry::default(), &snap(repos), 0, &cfg);
+        assert_eq!(named(&acts, FILE_BUMP).len(), 2);
+        assert_eq!(metrics_of(&acts).filed, 2);
+    }
+
+    #[test_id(ttww7hv)]
+    #[test]
+    fn deciding_never_moves_the_ledger_only_a_successful_filing_does() {
+        let carry = Carry {
+            ledger: [("old\tnode".to_string(), "sp-1".to_string())].into(),
+        };
+        let (next, _) = decide(&carry, &stale_rust(), 0, &config());
+        assert_eq!(next, carry);
+    }
+
+    #[test_id(t254d29)]
+    #[test]
+    fn a_succeeded_filing_records_the_trimmed_bead_id_under_the_ledger_key() {
+        let (_, acts) = decide(&Carry::default(), &stale_rust(), 0, &config());
+        let spec = named(&acts, FILE_BUMP)[0].clone();
+        let next = filed(&Carry::default(), &spec, "  sp-new\n");
+        assert_eq!(
+            next.ledger.get("old\trust").map(String::as_str),
+            Some("sp-new")
+        );
+    }
+
+    #[test_id(t178705)]
+    #[test]
+    fn a_filing_that_answered_no_id_or_an_unreadable_request_leaves_the_ledger_alone() {
+        let (_, acts) = decide(&Carry::default(), &stale_rust(), 0, &config());
+        let spec = named(&acts, FILE_BUMP)[0].clone();
+        assert_eq!(filed(&Carry::default(), &spec, " \n"), Carry::default());
+        let junk = EffectSpec {
+            input: "not json".into(),
+            ..spec
+        };
+        assert_eq!(filed(&Carry::default(), &junk, "sp-x"), Carry::default());
+    }
+
+    #[test_id(tqvdt1z)]
+    #[test]
+    fn the_next_wake_is_the_start_of_the_day_the_earliest_pinned_line_ends() {
+        let s = node_pinned(
+            "22\n",
+            r#"{"v22":{"end":"2027-04-30"},"v24":{"end":"2030-04-30"}}"#,
+        );
+        let day = state_store_sqlite::dated::parse_date("2027-04-30").unwrap();
+        assert_eq!(next_eol(&s), Some(day as u64 * 86_400_000));
+    }
+
+    #[test_id(tp0j9h8)]
+    #[test]
+    fn a_line_already_past_its_end_is_not_a_wake_and_nor_is_an_unpinned_one() {
+        let past = node_pinned(
+            "18\n",
+            r#"{"v18":{"end":"2025-04-30"},"v22":{"end":"2027-04-30"}}"#,
+        );
+        assert_eq!(next_eol(&past), None);
+        assert_eq!(next_eol(&snap(vec![repo("bare", &[])])), None);
+    }
+
+    #[test_id(tm5gh1w)]
+    #[test]
+    fn a_tick_asks_one_observe_carrying_the_ledger_and_arms_the_next_tick_a_cadence_on() {
+        let mut r = rig(stale_rust());
+        r.tick(STREAM, tick()).unwrap();
+        let first = &r.requested()[0];
+        assert_eq!(first.name, OBSERVE);
+        assert!(!first.journaled);
+        assert_eq!(first.input, "{}");
+        assert_eq!(r.engine().next_timer_at(), Some(CADENCE_MS));
+    }
+
+    #[test_id(tsxo801)]
+    #[test]
+    fn an_observe_answer_with_a_stale_pin_requests_the_bump_and_the_metrics_push() {
+        let mut r = rig(stale_rust());
+        r.tick(STREAM, tick()).unwrap();
+        let names: Vec<_> = r.requested().iter().map(|q| q.name.as_str()).collect();
+        assert_eq!(names, [OBSERVE, FILE_BUMP, METRICS]);
+        assert!(r.requested()[1].journaled);
+        assert!(r.refused().is_empty());
+    }
+
+    #[test_id(tv97qt7)]
+    #[test]
+    fn a_succeeded_filing_is_carried_and_the_next_tick_hands_the_ledger_to_the_probe() {
+        let mut r = rig(stale_rust());
+        r.tick(STREAM, tick()).unwrap();
+        r.advance(CADENCE_MS).unwrap();
+        let probes: Vec<_> = r.requested().iter().filter(|q| q.name == OBSERVE).collect();
+        assert_eq!(probes.len(), 2);
+        let ledger: BTreeMap<String, String> = serde_json::from_str(&probes[1].input).unwrap();
+        assert_eq!(ledger.get("old\trust").map(String::as_str), Some("sp-new"));
+        assert!(r
+            .journaled()
+            .iter()
+            .any(|e| e.kind.tag == STATE && e.kind.body.contains("sp-new")));
+    }
+
+    #[test_id(tb2cwbh)]
+    #[test]
+    fn a_filing_that_failed_leaves_the_ledger_unwritten() {
+        let answer = serde_json::to_string(&stale_rust()).unwrap();
+        let mut r = TaskRig::new(1, WatchRuntime::new(config()).registration())
+            .unwrap()
+            .double(OBSERVE, move |_| Ok(answer.clone()))
+            .double(FILE_BUMP, |_| Err("store down".into()))
+            .double(METRICS, |_| Ok(String::new()));
+        r.tick(STREAM, tick()).unwrap();
+        assert!(r.journaled().iter().all(|e| e.kind.tag != STATE));
+    }
+
+    #[test_id(tpr56hf)]
+    #[test]
+    fn a_timed_out_probe_commands_nothing_and_carries_nothing() {
+        let mut r = rig(stale_rust()).timing_out();
+        r.tick(STREAM, tick()).unwrap();
+        assert!(r.requested().iter().all(|q| q.name == OBSERVE));
+        assert!(r.journaled().iter().all(|e| e.kind.tag != STATE));
+    }
+}

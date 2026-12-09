@@ -758,3 +758,380 @@ impl Handler for WatchSkew {
         )
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use runtime::taskrig::TaskRig;
+
+    const RUNNING: &str = "1111111111111111111111111111111111111111";
+    const TIP: &str = "2222222222222222222222222222222222222222";
+
+    fn config() -> Config {
+        Config {
+            releases: "/rel".into(),
+            release_repo: "file:///relrepo".into(),
+            gh_intake_repo: "intake/repo".into(),
+            gh: "/bin/gh".into(),
+            run: "/nowhere/run".into(),
+            queue_dir: "/q".into(),
+        }
+    }
+
+    fn snap(mode: Mode, running: &str, tip: &str) -> Snapshot {
+        Snapshot {
+            repo: "/r/home".into(),
+            mode,
+            activated: Some("rel-1".into()),
+            manifest_commit: Some(running.into()),
+            base: Some("local/main".into()),
+            tip: Some(tip.into()),
+            verify: Verify {
+                ok: true,
+                out: String::new(),
+            },
+            behind: (running != tip).then_some(2),
+            ..Snapshot::default()
+        }
+    }
+
+    fn named<'a>(acts: &'a [EffectSpec], name: &str) -> Vec<&'a EffectSpec> {
+        acts.iter().filter(|a| a.name == name).collect()
+    }
+
+    fn questions(acts: &[EffectSpec]) -> Vec<Question> {
+        named(acts, ESCALATE)
+            .iter()
+            .map(|a| serde_json::from_str(&a.input).unwrap())
+            .collect()
+    }
+
+    fn rig(s: &Snapshot) -> TaskRig {
+        let answer = serde_json::to_string(s).unwrap();
+        TaskRig::new(1, WatchSkew::new(config()).registration())
+            .unwrap()
+            .double(OBSERVE, move |_| Ok(answer.clone()))
+            .double(ESCALATE, |_| Ok("asked".into()))
+            .double(LOG, |_| Ok(String::new()))
+            .double(REFRESH, |_| Ok("refreshed".into()))
+    }
+
+    fn tick() -> EventKind {
+        EventKind::new(TICK, "")
+    }
+
+    #[test_id(te8cl44)]
+    #[test]
+    fn a_local_release_running_the_tip_commands_nothing() {
+        let (next, acts) = decide(
+            &Carry::default(),
+            &snap(Mode::Local, TIP, TIP),
+            0,
+            &config(),
+        );
+        assert!(acts.is_empty(), "{acts:?}");
+        assert_eq!(next, Carry::default());
+    }
+
+    #[test_id(t8m9sns)]
+    #[test]
+    fn a_local_release_behind_the_tip_asks_the_operator_once_per_condition() {
+        let (next, acts) = decide(
+            &Carry::default(),
+            &snap(Mode::Local, RUNNING, TIP),
+            0,
+            &config(),
+        );
+        let qs = questions(&acts);
+        assert_eq!(qs.len(), 2, "{qs:?}");
+        assert!(qs.iter().all(|q| q.from == FROM));
+        assert!(qs.iter().any(|q| q.default.contains("land-local")));
+        assert!(qs
+            .iter()
+            .any(|q| q.body.contains("LOCAL-BEHIND") && q.body.contains("2 commit(s) behind")));
+        assert!(qs.iter().any(|q| q.body.contains("LOCAL-SKEW")));
+        assert_eq!(next.escalated.len(), 2);
+        assert!(named(&acts, ESCALATE)
+            .iter()
+            .all(|a| a.deadline_ms == ESCALATE_DEADLINE_MS));
+    }
+
+    #[test_id(tq0orkv)]
+    #[test]
+    fn a_condition_already_carried_as_escalated_asks_nothing_again() {
+        let s = snap(Mode::Local, RUNNING, TIP);
+        let (carried, _) = decide(&Carry::default(), &s, 0, &config());
+        let (next, acts) = decide(&carried, &s, 3_600_000, &config());
+        assert!(acts.is_empty(), "{acts:?}");
+        assert_eq!(next, carried);
+    }
+
+    #[test_id(tj48cwe)]
+    #[test]
+    fn a_new_condition_beside_an_escalated_one_is_asked_and_the_old_one_stays_carried() {
+        let behind = snap(Mode::Local, RUNNING, TIP);
+        let (carried, _) = decide(&Carry::default(), &behind, 0, &config());
+        let mut tampered = behind.clone();
+        tampered.verify = Verify {
+            ok: false,
+            out: "hash mismatch".into(),
+        };
+        let (next, acts) = decide(&carried, &tampered, 1, &config());
+        let qs = questions(&acts);
+        assert_eq!(qs.len(), 1, "{qs:?}");
+        assert!(qs[0].body.contains("LOCAL-TAMPERED"), "{}", qs[0].body);
+        assert!(qs[0].body.contains("hash mismatch"));
+        assert_eq!(next.escalated.len(), carried.escalated.len() + 1);
+    }
+
+    #[test_id(tdf8cqo)]
+    #[test]
+    fn a_local_release_running_a_recorded_hotfix_is_not_skew() {
+        let mut s = snap(Mode::Local, RUNNING, TIP);
+        s.hotfix_line = Some(format!("RUNNING UNLANDED {RUNNING}: standing fix"));
+        let (_, acts) = decide(&Carry::default(), &s, 0, &config());
+        assert!(acts.is_empty(), "{acts:?}");
+    }
+
+    #[test_id(t32c5sf)]
+    #[test]
+    fn a_land_in_flight_silences_the_local_skew_question_but_not_the_behind_one() {
+        let mut s = snap(Mode::Local, RUNNING, TIP);
+        s.queue_lock_held = true;
+        let (_, acts) = decide(&Carry::default(), &s, 0, &config());
+        let qs = questions(&acts);
+        assert_eq!(qs.len(), 1, "{qs:?}");
+        assert!(qs[0].body.contains("LOCAL-BEHIND"));
+    }
+
+    #[test_id(tb5w5ce)]
+    #[test]
+    fn an_unresolvable_tip_in_local_mode_is_cannot_check_and_asks_nothing() {
+        let mut s = snap(Mode::Local, RUNNING, TIP);
+        s.tip = None;
+        let (next, acts) = decide(&Carry::default(), &s, 0, &config());
+        assert!(acts.is_empty(), "{acts:?}");
+        assert_eq!(next, Carry::default());
+    }
+
+    #[test_id(t3xwcmm)]
+    #[test]
+    fn a_release_behind_its_base_with_the_queue_idle_commands_one_refresh_of_the_repo_keyed_by_the_tip(
+    ) {
+        let s = snap(Mode::Release, RUNNING, TIP);
+        let (_, acts) = decide(&Carry::default(), &s, 0, &config());
+        let r = named(&acts, REFRESH);
+        assert_eq!(r.len(), 1);
+        assert_eq!(r[0].input, "/r/home");
+        assert_eq!(r[0].key, format!("watch.skew:refresh:/r/home:{TIP}"));
+        assert_eq!(r[0].deadline_ms, REFRESH_DEADLINE_MS);
+        assert!(named(&acts, LOG).is_empty());
+    }
+
+    #[test_id(t1igo2x)]
+    #[test]
+    fn a_checkout_behind_its_base_is_refreshed_too() {
+        let s = snap(Mode::Checkout, RUNNING, TIP);
+        let (_, acts) = decide(&Carry::default(), &s, 0, &config());
+        assert_eq!(named(&acts, REFRESH).len(), 1);
+    }
+
+    #[test_id(tams6wl)]
+    #[test]
+    fn a_release_running_its_base_commands_no_refresh() {
+        let s = snap(Mode::Release, TIP, TIP);
+        let (_, acts) = decide(&Carry::default(), &s, 0, &config());
+        assert!(named(&acts, REFRESH).is_empty());
+    }
+
+    #[test_id(tk6bnqj)]
+    #[test]
+    fn a_local_release_is_never_refreshed() {
+        let (_, acts) = decide(
+            &Carry::default(),
+            &snap(Mode::Local, RUNNING, TIP),
+            0,
+            &config(),
+        );
+        assert!(named(&acts, REFRESH).is_empty());
+    }
+
+    #[test_id(trfub06)]
+    #[test]
+    fn a_refresh_the_queue_lock_forbids_is_declined_and_the_decline_is_timed_from_the_first_pass() {
+        let mut s = snap(Mode::Release, RUNNING, TIP);
+        s.queue_lock_held = true;
+        let (next, acts) = decide(&Carry::default(), &s, 40_000, &config());
+        assert!(named(&acts, REFRESH).is_empty());
+        assert!(named(&acts, LOG).is_empty());
+        assert_eq!(next.declined_since, Some(40_000));
+        assert!(next.declined.is_empty());
+    }
+
+    #[test_id(t9i0cgj)]
+    #[test]
+    fn a_decline_standing_three_cadences_alarms_once_in_the_refresh_log_and_counts_them() {
+        let mut s = snap(Mode::Release, RUNNING, TIP);
+        s.queue_lock_held = true;
+        let carry = Carry {
+            declined_since: Some(1_000),
+            ..Carry::default()
+        };
+        let (next, acts) = decide(&carry, &s, 1_000 + 3 * CADENCE_MS, &config());
+        let logs = named(&acts, LOG);
+        assert_eq!(logs.len(), 1, "{acts:?}");
+        assert!(logs[0].input.contains("has declined 3 consecutive passes"));
+        assert!(logs[0].input.contains("/r/home"));
+        assert_eq!(logs[0].deadline_ms, WRITE_DEADLINE_MS);
+        assert_eq!(next.declined.get("/r/home"), Some(&3));
+        assert_eq!(next.declined_since, Some(1_000));
+    }
+
+    #[test_id(t7d0lj2)]
+    #[test]
+    fn a_decline_of_two_cadences_has_not_reached_the_alarm() {
+        let mut s = snap(Mode::Release, RUNNING, TIP);
+        s.queue_lock_held = true;
+        let carry = Carry {
+            declined_since: Some(0),
+            ..Carry::default()
+        };
+        let (next, acts) = decide(&carry, &s, 2 * CADENCE_MS, &config());
+        assert!(named(&acts, LOG).is_empty());
+        assert_eq!(next.declined.get("/r/home"), Some(&2));
+    }
+
+    #[test_id(t4o6wrj)]
+    #[test]
+    fn a_decline_already_counted_is_not_counted_or_alarmed_twice() {
+        let mut s = snap(Mode::Release, RUNNING, TIP);
+        s.queue_lock_held = true;
+        let carry = Carry {
+            declined_since: Some(0),
+            declined: [("/r/home".to_string(), 3)].into(),
+            ..Carry::default()
+        };
+        let (next, acts) = decide(&carry, &s, 3 * CADENCE_MS + 10, &config());
+        assert!(named(&acts, LOG).is_empty());
+        assert_eq!(next.declined.get("/r/home"), Some(&3));
+    }
+
+    #[test_id(tetuhds)]
+    #[test]
+    fn a_decline_alarms_again_every_180_passes_after_the_first_alarm() {
+        let mut s = snap(Mode::Release, RUNNING, TIP);
+        s.queue_lock_held = true;
+        let carry = Carry {
+            declined_since: Some(0),
+            declined: [("/r/home".to_string(), 182)].into(),
+            ..Carry::default()
+        };
+        let (next, acts) = decide(&carry, &s, 183 * CADENCE_MS, &config());
+        assert_eq!(named(&acts, LOG).len(), 1);
+        assert_eq!(next.declined.get("/r/home"), Some(&183));
+    }
+
+    #[test_id(tgfapsp)]
+    #[test]
+    fn a_decline_that_ends_clears_its_streak_and_its_start() {
+        let s = snap(Mode::Release, RUNNING, TIP);
+        let carry = Carry {
+            declined_since: Some(5),
+            declined: [("/r/home".to_string(), 4)].into(),
+            ..Carry::default()
+        };
+        let (next, _) = decide(&carry, &s, 9, &config());
+        assert_eq!(next.declined_since, None);
+        assert!(next.declined.is_empty());
+    }
+
+    #[test_id(tpqiobt)]
+    #[test]
+    fn the_next_alarm_is_the_third_cadence_after_the_decline_began_until_it_is_counted() {
+        let snap = snap(Mode::Release, RUNNING, TIP);
+        let carry = |counted: Option<u32>| Carry {
+            declined_since: Some(500),
+            declined: counted
+                .map(|n| ("/r/home".to_string(), n))
+                .into_iter()
+                .collect(),
+            ..Carry::default()
+        };
+        assert_eq!(next_alarm(&carry(None), &snap), Some(500 + 3 * CADENCE_MS));
+        assert_eq!(
+            next_alarm(&carry(Some(2)), &snap),
+            Some(500 + 3 * CADENCE_MS)
+        );
+    }
+
+    #[test_id(tem8b8n)]
+    #[test]
+    fn once_the_first_alarm_is_counted_the_next_is_a_full_180_cadences_on() {
+        let snap = snap(Mode::Release, RUNNING, TIP);
+        let carry = |n: u32| Carry {
+            declined_since: Some(0),
+            declined: [("/r/home".to_string(), n)].into(),
+            ..Carry::default()
+        };
+        assert_eq!(next_alarm(&carry(3), &snap), Some(183 * CADENCE_MS));
+        assert_eq!(next_alarm(&carry(182), &snap), Some(183 * CADENCE_MS));
+        assert_eq!(next_alarm(&carry(183), &snap), Some(363 * CADENCE_MS));
+    }
+
+    #[test_id(tljefjw)]
+    #[test]
+    fn no_standing_decline_asks_for_no_wake() {
+        let s = snap(Mode::Release, RUNNING, TIP);
+        assert_eq!(next_alarm(&Carry::default(), &s), None);
+    }
+
+    #[test_id(tnl1yfm)]
+    #[test]
+    fn a_tick_asks_one_observe_and_arms_the_next_tick_an_hour_on() {
+        let mut r = rig(&snap(Mode::Local, TIP, TIP));
+        r.tick(STREAM, tick()).unwrap();
+        assert_eq!(r.requested().len(), 1);
+        assert_eq!(r.requested()[0].name, OBSERVE);
+        assert!(!r.requested()[0].journaled);
+        assert_eq!(r.engine().next_timer_at(), Some(CADENCE_MS));
+    }
+
+    #[test_id(tzsqhly)]
+    #[test]
+    fn a_tampered_answer_requests_the_question_and_carries_it_so_the_next_hour_is_silent() {
+        let mut tampered = snap(Mode::Local, TIP, TIP);
+        tampered.verify.ok = false;
+        let mut r = rig(&tampered);
+        r.tick(STREAM, tick()).unwrap();
+        let asked = |r: &TaskRig| r.requested().iter().filter(|q| q.name == ESCALATE).count();
+        assert_eq!(asked(&r), 1);
+        assert!(r.journaled().iter().any(|e| e.kind.tag == STATE));
+        let journaled = r.trace().len();
+        r.advance(CADENCE_MS).unwrap();
+        assert_eq!(asked(&r), 1);
+        assert!(r.trace().len() >= journaled);
+        assert_eq!(
+            r.journaled().iter().filter(|e| e.kind.tag == STATE).count(),
+            1
+        );
+    }
+
+    #[test_id(tok3b0d)]
+    #[test]
+    fn a_current_answer_is_silent_beyond_its_probe_every_hour() {
+        let mut r = rig(&snap(Mode::Local, TIP, TIP));
+        r.tick(STREAM, tick()).unwrap();
+        r.advance(3 * CADENCE_MS).unwrap();
+        assert!(r.requested().iter().all(|q| q.name == OBSERVE));
+        assert!(r.journaled().iter().all(|e| e.kind.tag != STATE));
+    }
+
+    #[test_id(t90uerw)]
+    #[test]
+    fn a_timed_out_probe_commands_nothing() {
+        let mut r = rig(&snap(Mode::Local, RUNNING, TIP)).timing_out();
+        r.tick(STREAM, tick()).unwrap();
+        assert!(r.requested().iter().all(|q| q.name == OBSERVE));
+        assert!(r.journaled().iter().all(|e| e.kind.tag != STATE));
+    }
+}
