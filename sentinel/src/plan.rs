@@ -220,6 +220,9 @@ pub struct CallPlan {
     pub log: Vec<String>,
 }
 
+/// The reactive rune whose answer ends a round: the fleet ceiling and a waiting P0 never hold it.
+const MENDER: &str = "mender";
+
 #[derive(Clone)]
 struct Planner<'a> {
     w: &'a CallWorld,
@@ -418,7 +421,14 @@ impl Planner<'_> {
         };
         if let Some(raw_max) = self.w.max_live_dwarves {
             let live_all = self.live_total();
-            let max_live = if rune.reactive {
+            if rune.name == MENDER && live_all >= raw_max {
+                self.log(format!(
+                    "CHECK7 {f}: {live_all}/{raw_max} dwarf(s) live across the whole fleet — started over the fleet ceiling"
+                ));
+            }
+            let max_live = if rune.name == MENDER {
+                i64::MAX
+            } else if rune.reactive {
                 raw_max
             } else {
                 (raw_max - self.hold_count()).max(0)
@@ -545,7 +555,7 @@ impl Planner<'_> {
             .w
             .reactive_dwarves
             .iter()
-            .filter(|d| !d.bead.starts_with("sweep-"))
+            .filter(|d| !d.bead.starts_with("sweep-") && d.rune != MENDER)
             .max_by_key(|d| d.started_ms)
             .cloned();
         let Some(d) = youngest else {
@@ -744,7 +754,7 @@ pub fn plan(w: &CallWorld) -> CallPlan {
             }
             _ => {
                 if let (Some((held, ids)), Some(max)) = (&reserve, w.max_live_dwarves) {
-                    if max - p.live_total() <= *held {
+                    if r.name != MENDER && max - p.live_total() <= *held {
                         p.refuse(
                             &r.name,
                             format!("fleet slot held for waiting P0 bead(s): {ids}"),
@@ -1671,6 +1681,83 @@ mod tests {
         let named = |w: CallWorld| binding(&w).unwrap();
         assert_eq!(named(tied(4)), ("ceiling".into(), 6, 5));
         assert_eq!(named(tied(5)), ("pool".into(), 5, 5));
+    }
+
+    fn mender_fleet(live: i64, max: i64, mender_live: i64) -> CallWorld {
+        CallWorld {
+            task: vec![Rune {
+                live,
+                ..rune("builder", 1)
+            }],
+            reactive: vec![mender(1, mender_live)],
+            max_live_dwarves: Some(max),
+            urgent: Some(vec![]),
+            ..CallWorld::default()
+        }
+    }
+
+    #[test_id(tm3n0a1)]
+    #[test]
+    fn a_mender_is_called_at_the_fleet_ceiling_and_the_log_says_it_started_over() {
+        let p = plan(&mender_fleet(6, 6, 0));
+        assert_eq!(called(&p), ["mender"], "{:?}", p.log);
+        assert!(
+            p.log.iter().any(|l| l.contains(
+                "6/6 dwarf(s) live across the whole fleet — started over the fleet ceiling"
+            )),
+            "{:?}",
+            p.log
+        );
+    }
+
+    #[test_id(tm3n0a2)]
+    #[test]
+    fn a_called_mender_counts_toward_the_ceiling_and_no_builder_starts() {
+        let p = plan(&mender_fleet(5, 6, 0));
+        assert_eq!(called(&p), ["mender"], "{:?}", p.log);
+        assert!(p.uncalled.contains_key("builder"), "{:?}", p.uncalled);
+    }
+
+    #[test_id(tm3n0a3)]
+    #[test]
+    fn a_mender_is_called_though_a_waiting_p0_holds_the_last_slot() {
+        let mut w = mender_fleet(3, 4, 0);
+        w.reactive[0].uses.clear();
+        w.urgent = Some(vec![Urgent {
+            id: "sp-p0".into(),
+            p0: true,
+            express: false,
+        }]);
+        let p = plan(&w);
+        assert_eq!(called(&p), ["mender"], "{:?}", p.log);
+    }
+
+    #[test_id(tm3n0a4)]
+    #[test]
+    fn a_p0_express_preemption_never_names_a_live_mender() {
+        let mut w = mender_fleet(4, 4, 1);
+        w.reactive.push(reactive_ops(0));
+        w.urgent = Some(vec![Urgent {
+            id: "sp-x".into(),
+            p0: true,
+            express: true,
+        }]);
+        w.reactive_dwarves = vec![
+            ReactiveDwarf {
+                rune: "ops".into(),
+                bead: "sp-o".into(),
+                started_ms: 1,
+            },
+            ReactiveDwarf {
+                rune: "mender".into(),
+                bead: "sp-m".into(),
+                started_ms: 9,
+            },
+        ];
+        let p = plan(&w);
+        assert_eq!(p.preempt.map(|x| x.rune), Some("ops".to_string()));
+        w.reactive_dwarves.remove(0);
+        assert!(plan(&w).preempt.is_none());
     }
 
     fn reactive_ops(ready: i64) -> Rune {
