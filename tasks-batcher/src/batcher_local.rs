@@ -8348,15 +8348,18 @@ mod decisions {
         assert_eq!(leg_deadline_ms(&p, true, 3), 5 * 1_000 + LEG_GRACE_MS);
     }
 
-    #[test_id(tuysxps)]
+    #[test_id(thd9k2o)]
     #[test]
-    fn an_express_member_cuts_alone_and_the_pool_waits_with_its_cause() {
+    fn an_express_member_ranks_first_in_the_cut_and_nothing_is_left_out() {
         let mut repo = pooled(&["b1", "b2"]);
         repo.pool[1].express = true;
         let (selected, left) = select_split(&repo, 10);
         let (pool, _) = selected.unwrap();
-        assert!(pool.iter().any(|m| m.id == "b2"));
-        assert!(left.iter().all(|l| l.id != "b2"));
+        assert_eq!(
+            pool.iter().map(|m| m.id.as_str()).collect::<Vec<_>>(),
+            ["b2", "b1"]
+        );
+        assert!(left.is_empty());
     }
 
     #[test_id(t2dholn)]
@@ -8516,6 +8519,60 @@ mod decisions {
     }
 
     #[test_id(t9iafdm)]
+    #[test]
+    fn a_work_submitted_wake_observes_at_once_without_waiting_for_a_tick() {
+        let mut rig = rig(snap(pooled(&["b1"])));
+        rig.tick(STREAM, EventKind::new(TICK, "")).unwrap();
+        let before = rig.requested().len();
+        rig.deliver(STREAM, EventKind::new(kit::WORK_SUBMITTED, ""))
+            .unwrap();
+        assert_eq!(rig.requested()[before].name, OBSERVE);
+    }
+
+    #[test_id(tg96zmd)]
+    #[test]
+    fn a_unit_ran_for_the_carried_leg_moves_the_round_and_asks_to_land() {
+        let adopt = Repo {
+            open_round: Some(undriven_round(UNDRIVEN_GRACE_S)),
+            ..pooled(&["b1"])
+        };
+        let mut rig = rig(snap(adopt))
+            .double(CERTIFY, |_| Ok("{}".into()))
+            .double(LC_CERTIFY, |_| Ok("{}".into()))
+            .double(LAND, |_| Ok("{}".into()));
+        rig.tick(STREAM, EventKind::new(TICK, "")).unwrap();
+        let started = rig
+            .requested()
+            .iter()
+            .find(|r| r.name == CERTIFY)
+            .expect("certify leg started");
+        let unit = serde_json::from_str::<Leg>(&started.input).unwrap().unit;
+        let ran = UnitRan {
+            handle: UnitHandle::of(NAME, &unit).unwrap(),
+            exit: Exit::Code(0),
+            duration_ms: 1,
+        };
+        rig.deliver(STREAM, ran.event_kind()).unwrap();
+        let asked: Vec<&str> = rig.requested().iter().map(|r| r.name.as_str()).collect();
+        let at = |name: &str| asked.iter().rposition(|n| *n == name).expect(name);
+        assert!(at(LC_CERTIFY) < at(LAND));
+        assert_eq!(asked[at(LAND) + 1], SUPERSEDE_REDS);
+    }
+
+    #[test_id(t060x91)]
+    #[test]
+    fn an_effect_that_times_out_is_looked_at_again_a_cadence_later() {
+        let mut rig = rig(snap(pooled(&["b1"]))).timing_out();
+        rig.tick(STREAM, EventKind::new(TICK, "")).unwrap();
+        let observes = |rig: &runtime::taskrig::TaskRig| {
+            rig.requested().iter().filter(|r| r.name == OBSERVE).count()
+        };
+        let first = observes(&rig);
+        rig.advance(CADENCE_MS * 2).unwrap();
+        assert!(observes(&rig) > first);
+    }
+
+    #[test_id(tumd4v6)]
     #[test]
     fn a_tick_on_a_repo_with_nothing_to_cut_asks_only_to_observe() {
         let mut rig = rig(snap(pooled(&[])));

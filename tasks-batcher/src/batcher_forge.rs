@@ -1201,8 +1201,9 @@ mod decisions {
         });
         off.enabled = false;
         let (carry, acts) = decide(&opening(&["b1"]), &off);
-        assert_ne!(state_of(&carry), State::Opening);
-        assert!(!effects(&acts).contains(&ASSEMBLE));
+        assert_eq!(state_of(&carry), State::Disabled);
+        assert!(acts.is_empty());
+        assert!(carry.repos[R].round_key.is_none());
     }
 
     #[test_id(ttzk64a)]
@@ -1274,7 +1275,10 @@ mod decisions {
         let (carry, acts) = on_outcome(&carry, ASSEMBLE, true, &assembled_body(&[]), &leg, 6_000);
         assert!(acts.is_empty());
         assert_eq!(state_of(&carry), State::Idle);
-        assert_eq!(carry.repos[R].held_keys, std::slice::from_ref(&leg.round_key));
+        assert_eq!(
+            carry.repos[R].held_keys,
+            std::slice::from_ref(&leg.round_key)
+        );
         assert_eq!(carry.repos[R].round_key, None);
     }
 
@@ -1722,6 +1726,23 @@ mod decisions {
     }
 
     #[test_id(te77dik)]
+    #[test]
+    fn a_work_submitted_wake_observes_at_once_and_a_timed_out_leg_is_looked_at_again() {
+        let mut rig = rig(snap(pooled(&["b1"]))).timing_out();
+        rig.tick(STREAM, EventKind::new(TICK, "")).unwrap();
+        let observes = |rig: &runtime::taskrig::TaskRig| {
+            rig.requested().iter().filter(|r| r.name == OBSERVE).count()
+        };
+        let first = observes(&rig);
+        rig.advance(CADENCE_MS * 2).unwrap();
+        assert!(observes(&rig) > first);
+        let before = rig.requested().len();
+        rig.deliver(STREAM, EventKind::new(kit::WORK_SUBMITTED, ""))
+            .unwrap();
+        assert_eq!(rig.requested()[before].name, OBSERVE);
+    }
+
+    #[test_id(tj6aqfb)]
     #[test]
     fn a_failed_leg_asks_to_be_woken_a_cadence_later_and_looks_again() {
         let mut rig = rig(snap(pooled(&["b1"])));
