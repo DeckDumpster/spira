@@ -1101,6 +1101,8 @@ pub const RETIRED_SPIRA_KEYS: &[RetiredKey] = &[
     RetiredKey {
         key: "reconciler_hold_sweep_secs",
         bead: "sp-8zfpmk",
+    },
+    RetiredKey {
         key: "runtime_asks_moot_secs",
         bead: "sp-560liu",
     },
