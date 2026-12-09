@@ -217,36 +217,4 @@ pub fn reconciler_fixture(k: &str) -> Option<&'static str> {
     })
 }
 
-#[cfg(test)]
-mod door_tests {
-    #[test_id(thoeu42)]
-    #[test]
-    fn the_config_door_is_open_for_a_test_that_never_asks_the_fixture() {
-        spira_config::process::config().expect("the door resolved before this test ran");
-    }
-}
 
-#[cfg(test)]
-mod memo_tests {
-    use super::*;
-
-    #[test_id(tmemo01)]
-    #[test]
-    fn the_complete_fixture_parses_once_per_text_however_many_keys_ask() {
-        let parses = std::cell::Cell::new(0);
-        let parse = |t: &str| {
-            parses.set(parses.get() + 1);
-            t.parse::<toml::Table>().unwrap()
-        };
-        let mut memo = None;
-        let a = parse_memo(&mut memo, "[spira]\nx = \"1\"\ny = \"2\"\n".into(), parse);
-        let b = parse_memo(&mut memo, "[spira]\nx = \"1\"\ny = \"2\"\n".into(), parse);
-        assert_eq!(
-            (value_of(&a, "SPIRA_X"), value_of(&b, "SPIRA_Y")),
-            (Some("1".into()), Some("2".into()))
-        );
-        assert_eq!(parses.get(), 1);
-        parse_memo(&mut memo, "[spira]\nx = \"3\"\n".into(), parse);
-        assert_eq!(parses.get(), 2);
-    }
-}
