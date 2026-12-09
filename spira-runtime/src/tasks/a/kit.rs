@@ -1,6 +1,10 @@
-//! What every family-A task shares: the P1 shape (in `task_kernel::shape`) and the checks the acceptance tests share.
+//! What every family-A task shares lives in `task_kernel::shape` and `task_kernel::akit`; this adds
+//! what only the service knows: the registry and the files its acceptance tests read.
 
+pub use task_kernel::akit::*;
 pub use task_kernel::shape::*;
+#[cfg(test)]
+use runtime::event::*;
 
 // ---------------------------------------------------------------------------------------------
 // What the acceptance tests share.

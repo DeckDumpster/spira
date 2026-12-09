@@ -12,6 +12,7 @@ use runtime::event::{EffectSpec, EventKind, Registration};
 extern crate spira_test_id;
 
 pub mod alert;
+pub mod akit;
 pub mod answers;
 pub mod civil;
 pub mod dirs;
