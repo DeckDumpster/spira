@@ -7,77 +7,40 @@
 extern crate spira_test_id;
 
 pub mod api_budget;
-pub mod asks;
-pub mod bead_sweep;
 pub mod config;
-pub mod cr_cadence;
-pub mod deploy_verdict;
-pub mod design_asks;
 pub mod duty_rows;
 pub mod effects;
 pub mod forge;
-pub mod forge_hook;
-pub mod margin_comments;
-pub mod overrides;
-pub mod publish_backlog;
-pub mod readiness_dependents;
 pub mod reconcile_host;
-pub mod reconciler;
-pub mod reconciler_flow;
-pub mod reconciler_rows;
-pub mod review_topics;
+pub mod reconciler_config;
 pub mod row_host;
 pub mod rows;
-pub mod skuld_drafts;
 pub mod standing;
-pub mod steward_change;
-pub mod supersede_duty;
-pub mod topic_feed;
-pub mod wake_audit;
 pub mod wiki_git;
 pub mod world;
-pub mod writer_grants;
 
 pub use rows::{Config, Host, RuntimeWatchers};
 
-/// The class each of this group's effects runs under.
-pub const CLASSES: &[(&str, runtime::pools::EffectClass)] = {
-    use runtime::pools::EffectClass::*;
-    &[
-        ("asks.observe", Store),
-        ("bead-sweep.observe", Store),
-        ("bead-sweep.repair", Store),
-        ("source-disk.wiki.dirty", Git),
-        ("design-asks.observe", Host),
-        ("forge-hook.funnel-returned", Host),
-        ("cr-cadence.observe", Host),
-        ("cr-cadence.open", Host),
-        ("deploy.verdict.observe", Forge),
-        ("margin.deliver", Host),
-        ("margin.publish", Host),
-        ("operator.note", Store),
-        ("overrides.apply", Host),
-        ("readiness-dependents.look", Store),
-        ("readiness-dependents.run", Store),
-        ("publish-backlog.observe", Git),
-        ("flow.watch.mail", Store),
-        ("flow.watch.observe", Store),
-        ("flow.watch.status", Store),
-        ("reconciler.pass", Store),
-        ("hold-sweep.observe", Host),
-        ("hold-sweep.record", Host),
-        ("suspension-reminders.mail", Store),
-        ("suspension-reminders.observe", Host),
-        ("topic-feed.activating", Host),
-        ("wake-audit.reads", Store),
-        ("skuld-drafts.observe", Store),
-        ("steward-change.act", Store),
-        ("steward-change.observe", Store),
-        ("supersede-duty.act", Store),
-        ("supersede-duty.observe", Store),
-        ("writer-grants.observe", Store),
-    ]
-};
+include!(concat!(env!("OUT_DIR"), "/tasks.rs"));
+
+/// Every part's classes in one array, so the group's table is one constant.
+const fn concat_classes<const N: usize>(
+    parts: &[&[(&'static str, runtime::pools::EffectClass)]],
+) -> [(&'static str, runtime::pools::EffectClass); N] {
+    let mut out = [("", runtime::pools::EffectClass::Store); N];
+    let (mut part, mut n) = (0, 0);
+    while part < parts.len() {
+        let mut i = 0;
+        while i < parts[part].len() {
+            out[n] = parts[part][i];
+            n += 1;
+            i += 1;
+        }
+        part += 1;
+    }
+    out
+}
+
 pub use task_kernel::answers::*;
 
 /// What the sentinel call's carried state says of the task room, read without linking the call.
@@ -124,6 +87,48 @@ mod tests {
             (called.room_at_ms, called.slot_refusal.as_deref()),
             (Some(9), Some("full"))
         );
+    }
+
+    #[test_id(tgdju2f)]
+    #[test]
+    fn every_task_directory_holding_a_task_rs_is_compiled_into_the_group_beside_its_declaration() {
+        let tasks = testkit::manifest_dir().join("tasks");
+        let mut found: Vec<String> = std::fs::read_dir(&tasks)
+            .unwrap()
+            .map(|e| e.unwrap().path())
+            .filter(|d| d.join("task.rs").is_file())
+            .map(|d| d.file_name().unwrap().to_string_lossy().into_owned())
+            .collect();
+        found.sort();
+        assert!(
+            !found.is_empty(),
+            "no task directory under {}",
+            tasks.display()
+        );
+        assert_eq!(TASK_DIRECTORIES, found);
+        for dir in TASK_DIRECTORIES {
+            assert!(
+                tasks.join(dir).join("task.toml").is_file(),
+                "{dir} declares no task"
+            );
+        }
+    }
+
+    #[test_id(tvk6shz)]
+    #[test]
+    fn every_class_a_task_declares_is_in_the_group_table_once() {
+        use runtime::pools::EffectClass::{Forge, Git, Store};
+        let planted: [_; 3] =
+            concat_classes(&[&[("a.x", Store)], &[], &[("b.y", Git), ("b.z", Forge)]]);
+        assert_eq!(planted, [("a.x", Store), ("b.y", Git), ("b.z", Forge)]);
+
+        let declared: Vec<_> = CLASS_PARTS.iter().flat_map(|p| p.iter()).collect();
+        assert!(!declared.is_empty(), "no task declares a class");
+        assert_eq!(declared.len(), CLASSES.len());
+        for (name, class) in declared {
+            let held: Vec<_> = CLASSES.iter().filter(|(n, _)| n == name).collect();
+            assert_eq!(held, [&(*name, *class)], "{name}");
+        }
     }
 }
 

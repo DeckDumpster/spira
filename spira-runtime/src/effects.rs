@@ -18,7 +18,7 @@ pub struct Effects {
     pub world: task_kernel::world::World,
     pub forge: runtime_watchers::forge::Forge,
     pub mail: Option<Arc<mail::env::Env>>,
-    pub reconciler: Option<runtime_watchers::reconciler::Reconciler>,
+    pub reconciler: Option<runtime_watchers::reconciler_config::Reconciler>,
     /// The engine behind `reconciler.rows`; none refuses its pass.
     pub row_host: Option<Arc<runtime_watchers::row_host::RowHost>>,
     pub landrefs: Arc<runtime_watchers::reconcile_host::Landrefs>,
