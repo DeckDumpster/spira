@@ -570,4 +570,41 @@ mod tests {
             "a family already past its bound is not due again"
         );
     }
+
+    fn quiet<T: task_kernel::kit::Stub>(set: &[(&str, &str)], idle: &impl serde::Serialize) {
+        let idle = serde_json::to_string(idle).unwrap();
+        task_kernel::kit::testing::t2_silent::<T>(set, &idle);
+    }
+
+    #[test_id(tv89js1)]
+    #[test]
+    fn an_idle_tick_asks_for_the_observe_and_nothing_else_and_journals_nothing() {
+        quiet::<sweep_tsd::SweepTsd>(
+            &[
+                (sweep_tsd::CADENCE_KEY, "*-*-* 04:20:00"),
+                (sweep_tsd::KEEP_DAYS_KEY, "30"),
+                (sweep_tsd::BY_FAMILY_KEY, ""),
+            ],
+            &sweep_tsd::Snapshot::default(),
+        );
+        quiet::<hel_reap_stale::HelReapStale>(
+            &[
+                (hel_reap_stale::CADENCE_KEY, "3600"),
+                (hel_reap_stale::IDLE_HOURS_KEY, "48"),
+            ],
+            &hel_reap_stale::Snapshot::default(),
+        );
+        quiet::<lc_ship::LcShip>(
+            &[
+                (lc_ship::CADENCE_KEY, "2"),
+                (lc_ship::URL_KEY, "s3://off-box/lc/"),
+                (lc_ship::DIR_KEY, ""),
+            ],
+            &lc_ship::Snapshot::default(),
+        );
+        quiet::<sweep_archive::SweepArchive>(
+            &[(sweep_archive::CADENCE_KEY, "1200")],
+            &sweep_archive::Snapshot::default(),
+        );
+    }
 }

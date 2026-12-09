@@ -1178,7 +1178,7 @@ fn root_of(real: &hel::real::Real, repo: &str) -> Result<std::path::PathBuf, Str
         .ok_or_else(|| format!("repository {repo:?} has no configured checkout — refusing"))
 }
 
-/// The hel world `hel.sweep` reads and acts through: [`crate::hel_reap_stale::world`] with the
+/// The hel world `hel.sweep` reads and acts through: [`crate::hel_reap_stale::world_with`] with the
 /// pinned forge program and timeout.
 pub fn world(
     run: &std::path::Path,
