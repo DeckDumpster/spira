@@ -4618,12 +4618,12 @@ mod tests {
     fn the_prebuild_unit_runs_the_gate_beside_the_queue_with_the_repository_and_the_callers_environment(
     ) {
         let spec = prebuild_spec(
-            Path::new("/rel/bin/queue"),
+            Path::new("rel/bin/queue"),
             "spira",
             "abc123",
             vec![("SPIRA_TOML".into(), "t".into())],
         );
-        assert_eq!(spec.argv, ["/rel/bin/gate", "prebuild", "spira"]);
+        assert_eq!(spec.argv, ["rel/bin/gate", "prebuild", "spira"]);
         assert_eq!(spec.key, "spira/abc123");
         assert_eq!(spec.env, [("SPIRA_TOML".to_string(), "t".to_string())]);
     }
