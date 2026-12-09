@@ -528,6 +528,7 @@ pub struct Engine {
     ticking: BTreeMap<String, Ticking>,
     /// The wake rows the journal held at boot, applied once the store's revision is known.
     saved_wake: BTreeMap<String, String>,
+    forgotten: BTreeSet<String>,
     dirty_wake: BTreeSet<String>,
     /// Tasks that ran and keep when: the saved time is brought forward if it lags past the slack.
     dirty_ran: BTreeSet<String>,
@@ -867,6 +868,7 @@ impl Engine {
             causes: BTreeMap::new(),
             ticking,
             saved_wake: BTreeMap::new(),
+            forgotten: BTreeSet::new(),
             dirty_wake: BTreeSet::new(),
             dirty_ran: BTreeSet::new(),
             rev_pending: BTreeSet::new(),
@@ -885,7 +887,20 @@ impl Engine {
         let boot = retry.read(e.clock.as_ref(), || e.journal.boot())?;
         let mut legacy: BTreeMap<String, StateRow> = BTreeMap::new();
         let mut keyed: BTreeMap<String, BTreeMap<String, String>> = BTreeMap::new();
+        let known: BTreeSet<String> = e.regs.iter().map(|r| r.name.clone()).collect();
         for row in boot.state {
+            let owner = row
+                .task
+                .eq(SCHEDULER_TASK)
+                .then(|| row.skey.strip_prefix(WAKE_KEY_PREFIX))
+                .flatten()
+                .unwrap_or(&row.task);
+            if owner != SCHEDULER_TASK && !known.contains(owner) {
+                e.forgotten.insert(owner.to_string());
+                e.turn.tasks.insert(row.task.clone());
+                e.turn.cleared.push((row.task, row.skey));
+                continue;
+            }
             if let Some(name) = row
                 .task
                 .eq(SCHEDULER_TASK)
@@ -917,8 +932,18 @@ impl Engine {
             e.restore(&row)?;
         }
         e.restore_keyed(legacy, keyed)?;
-        let lost: Vec<String> = boot.effects.iter().map(|r| r.request_id.clone()).collect();
-        for row in boot.effects {
+        let (stale, live): (Vec<EffectRow>, Vec<EffectRow>) = boot
+            .effects
+            .into_iter()
+            .partition(|r| !known.contains(&r.task));
+        for row in stale {
+            e.forgotten.insert(row.task.clone());
+            e.turn.tasks.insert(row.task);
+            e.turn.resolved.push(row.request_id);
+        }
+        let lost: Vec<String> = live.iter().map(|r| r.request_id.clone()).collect();
+        let boot_effects = live;
+        for row in boot_effects {
             e.restore_effect(row)?;
         }
         for key in lost {
@@ -1343,6 +1368,11 @@ impl Engine {
 
     pub fn with_sink(mut self, sink: Arc<dyn WideSink>) -> Self {
         self.sink = sink;
+        for name in std::mem::take(&mut self.forgotten) {
+            let w = self.unit("boot.forgot_task", None);
+            w.set("task", name.as_str());
+            self.finish(&w);
+        }
         self
     }
 
@@ -6766,6 +6796,72 @@ mod tests {
             .with_sweep(60_000, changes.clone());
         e.start("a", EventKind::new("a", ""));
         e.run_until_idle().unwrap();
+    }
+
+    #[test_id(tjk0wsc)]
+    #[test]
+    fn boot_deletes_every_stored_row_of_a_task_the_runtime_no_longer_registers() {
+        let (clock, changes) = quiet();
+        let journal = MemJournal::new();
+        let at = 0;
+        let row = |task: &str, skey: &str| StateRow {
+            task: task.into(),
+            skey: skey.into(),
+            value: "[]".into(),
+            at,
+        };
+        journal
+            .commit(&Turn {
+                state: vec![
+                    row("gone", CARRY_KEY),
+                    row("gone", "k/1"),
+                    row(SCHEDULER_TASK, "wake/gone"),
+                    row("a", "k/1"),
+                ],
+                effects: vec![EffectRow {
+                    task: "gone".into(),
+                    ekey: "e".into(),
+                    request_id: "gone-req".into(),
+                    stream: StreamKey("gone".into()),
+                    spec: EffectSpec {
+                        name: "gone.act".into(),
+                        input: String::new(),
+                        deadline_ms: 1000,
+                        key: "e".into(),
+                    },
+                    requested_at: at,
+                    deadline_at: 1000,
+                }],
+                tasks: ["gone".to_string()].into(),
+                ..Default::default()
+            })
+            .unwrap();
+        let sink = crate::wide::MemSink::new();
+        let mut e = Engine::open(
+            journal.clone(),
+            Arc::new(clock.clone()),
+            vec![woken("a", &["a/"], false, 0, &[], false)],
+            1,
+        )
+        .unwrap()
+        .with_sweep(60_000, changes.clone())
+        .with_sink(sink.clone());
+        e.start("a", EventKind::new("a", ""));
+        e.run_until_idle().unwrap();
+        let left = journal.boot().unwrap();
+        let owners: Vec<&str> = left.state.iter().map(|r| r.task.as_str()).collect();
+        assert!(
+            !owners.contains(&"gone") && left.state.iter().all(|r| r.skey != "wake/gone"),
+            "{owners:?}"
+        );
+        assert!(left.state.iter().any(|r| r.task == "a" && r.skey == "k/1"));
+        assert!(left.effects.is_empty(), "{:?}", left.effects);
+        let named: Vec<_> = sink
+            .records()
+            .into_iter()
+            .filter(|f| f.get("unit") == Some(&"boot.forgot_task".into()))
+            .collect();
+        assert_eq!(named.len(), 1, "logged once per name");
     }
 
     #[test_id(tu3c9wk)]
