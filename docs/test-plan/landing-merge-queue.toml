@@ -91,6 +91,11 @@ id = "UC-landing-merge-queue-12"
 tier = "T1"
 statement = "The watchtower admission throttle behaves as follows: at depth ≥ engage with drain, it writes the stamp and files an incident with a stable ref. On a stall, it files a fault instead. It lifts with hysteresis. The `off` override clears it, and a halted world skips it. Depth counts only live, unlanded `CERTIFIED` records."
 
+[use_case.uncovered]
+reason = "its last covers were deleted with watchtower's and sentinel's tests and are to be rewritten under the new test rules"
+date = "2026-12-09"
+bead = "sp-rtoatn"
+
 [[use_case]]
 id = "UC-landing-merge-queue-13"
 tier = "T3"

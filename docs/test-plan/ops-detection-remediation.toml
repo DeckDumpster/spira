@@ -131,6 +131,11 @@ id = "UC-ops-detection-remediation-25"
 tier = "T1"
 statement = "The watchtower czar-outcome check escalates an open czar-trigger bead older than `UNCLAIMED_MINS` as unclaimed, and a czar-closed class that recurs after the outcome window as \"outcome not cleared\"; younger beads, beads with no recurrence, recurrences inside the window and non-czar-trigger beads stay silent; the ref is per-bead and stable; a halted world is silent."
 
+[use_case.uncovered]
+reason = "its last covers were deleted with watchtower's and sentinel's tests and are to be rewritten under the new test rules"
+date = "2026-12-09"
+bead = "sp-rtoatn"
+
 [[use_case]]
 id = "UC-ops-detection-remediation-26"
 tier = "T1"
