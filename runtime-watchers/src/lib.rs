@@ -9,8 +9,6 @@ extern crate spira_test_id;
 pub mod api_budget;
 pub mod asks;
 pub mod bead_sweep;
-pub mod brain_dirty;
-pub mod claim_count;
 pub mod config;
 pub mod cr_cadence;
 pub mod deploy_verdict;

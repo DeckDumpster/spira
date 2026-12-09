@@ -1,9 +1,8 @@
 use std::path::{Path, PathBuf};
 
 use runtime_watchers::{
-    bead_sweep, brain_dirty, claim_count, cr_cadence, deploy_verdict, design_asks, overrides,
-    readiness_dependents, reconciler, reconciler_flow, steward_change, supersede_duty,
-    writer_grants,
+    bead_sweep, cr_cadence, deploy_verdict, design_asks, overrides, readiness_dependents,
+    reconciler, reconciler_flow, steward_change, supersede_duty, writer_grants,
 };
 
 use runtime_host::sources::margin_changed::record_done;
@@ -58,20 +57,12 @@ impl runtime_watchers::Config for Settings {
         &self.watchers.design_asks
     }
 
-    fn brain_dirty(&self) -> &brain_dirty::BrainDirty {
-        &self.watchers.brain_dirty
-    }
-
     fn writer_grants(&self) -> &writer_grants::WriterGrants {
         &self.watchers.writer_grants
     }
 
     fn supersede_duty(&self) -> &supersede_duty::SupersedeDuty {
         &self.watchers.supersede_duty
-    }
-
-    fn claim_count(&self) -> &claim_count::ClaimCount {
-        &self.watchers.claim_count
     }
 
     fn bead_sweep(&self) -> &bead_sweep::BeadSweep {
@@ -154,15 +145,6 @@ impl runtime_watchers::Host for Effects {
 
     fn design_asks_snapshot(&self) -> Result<String, String> {
         watched(&self.world).design_asks_snapshot()
-    }
-
-    fn wiki_dirty(&self, spec: &runtime::EffectSpec) -> Result<String, String> {
-        let input = serde_json::json!({ "wiki": self.world.wiki }).to_string();
-        let spec = runtime::EffectSpec {
-            input,
-            ..spec.clone()
-        };
-        runtime_host::programs::ask(self.programs.as_deref(), &spec)
     }
 
     fn writer_grants_snapshot(&self) -> Result<String, String> {

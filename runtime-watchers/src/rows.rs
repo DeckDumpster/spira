@@ -25,10 +25,8 @@ pub trait Config: Settings + 'static {
     fn deploy_verdict(&self) -> &deploy_verdict::DeployVerdict;
     fn cr_cadence(&self) -> &cr_cadence::CrCadence;
     fn design_asks(&self) -> &design_asks::DesignAsks;
-    fn brain_dirty(&self) -> &brain_dirty::BrainDirty;
     fn writer_grants(&self) -> &writer_grants::WriterGrants;
     fn supersede_duty(&self) -> &supersede_duty::SupersedeDuty;
-    fn claim_count(&self) -> &claim_count::ClaimCount;
     fn bead_sweep(&self) -> &bead_sweep::BeadSweep;
     fn overrides(&self) -> &overrides::Overrides;
     fn readiness_dependents(&self) -> &readiness_dependents::ReadinessDependents;
@@ -57,8 +55,6 @@ pub trait Host: 'static {
     fn funnel_returned(&self) -> Result<String, String>;
     fn asks_snapshot(&self) -> Result<String, String>;
     fn design_asks_snapshot(&self) -> Result<String, String>;
-    /// The wiki's dirty paths, asked of the source program that reads them.
-    fn wiki_dirty(&self, spec: &runtime::EffectSpec) -> Result<String, String>;
     fn writer_grants_snapshot(&self) -> Result<String, String>;
     fn task_reads_undeclared(&self) -> Result<String, String>;
     fn supersede_snapshot(&self, known: &str) -> Result<String, String>;
@@ -82,26 +78,6 @@ pub trait Host: 'static {
 /// The service's own rows for a host whose settings are `S` and whose effects are `E`.
 pub struct RuntimeWatchers<S, E>(PhantomData<(S, E)>);
 
-/// Every directory under `root`, `root` first, outside any `.git`; empty when `root` is not a directory.
-fn dirs_under(root: &Path) -> Vec<PathBuf> {
-    let mut out = vec![];
-    let mut todo = vec![root.to_path_buf()];
-    while let Some(dir) = todo.pop() {
-        let Ok(entries) = std::fs::read_dir(&dir) else {
-            continue;
-        };
-        todo.extend(
-            entries
-                .flatten()
-                .filter(|e| e.file_name() != ".git" && e.file_type().is_ok_and(|t| t.is_dir()))
-                .map(|e| e.path()),
-        );
-        out.push(dir);
-    }
-    out.sort();
-    out
-}
-
 /// The design pages' directories: the projects directory and each project's `designs`.
 fn design_dirs<S: Config>(s: &S) -> Vec<PathBuf> {
     let projects = s.wiki().join("wiki/projects");
@@ -119,16 +95,6 @@ fn mail_dirs<S: Config>(s: &S) -> Vec<PathBuf> {
                 .flat_map(|b| [b.join("new"), b.join("cur")]),
         )
         .collect()
-}
-
-/// The brain checkout: every directory outside `.git`, and the two files a commit or an add moves.
-fn brain_files<S: Config>(s: &S) -> Vec<PathBuf> {
-    if s.wiki().as_os_str().is_empty() {
-        return vec![];
-    }
-    let mut files = dirs_under(s.wiki());
-    files.extend(["HEAD", "index"].map(|f| s.wiki().join(".git").join(f)));
-    files
 }
 
 /// The files the bead sweep decides from besides the store: each repo's integrations record, the repo map.
@@ -349,24 +315,6 @@ impl<S: Config, E: Host> RuntimeWatchers<S, E> {
             build: |s| s.design_asks().clone().registration(),
         },
         Task {
-            name: brain_dirty::NAME,
-            reads: Reads::None,
-            plane: runtime::Plane::Work,
-            signal: &[],
-            boot: brain_dirty::boot,
-            cadence_ms: |s| s.brain_dirty().interval_ms,
-            files: brain_files::<S>,
-            units: |_| vec![],
-            forge: &[],
-            topics: &[],
-            period: None,
-            wake: task_kernel::wake::keep,
-            effects: &[brain_dirty::READ, WATCH_PUBLISH],
-            runners: &[(brain_dirty::READ, |e, _, s| e.wiki_dirty(s))],
-            keys: &[&["SPIRA_RUNTIME_BRAIN_DIRTY_SECS", "SPIRA_BRAIN_DIRTY_AGE"]],
-            build: |s| brain_dirty::registration(s.brain_dirty().clone()),
-        },
-        Task {
             name: writer_grants::NAME,
             reads: Reads::None,
             plane: runtime::Plane::Work,
@@ -514,27 +462,6 @@ impl<S: Config, E: Host> RuntimeWatchers<S, E> {
             ],
             keys: &[&["SPIRA_STEWARD_DEADLINE_SECS"]],
             build: |_| steward_change::StewardChange.registration(),
-        },
-        Task {
-            name: claim_count::NAME,
-            reads: Reads::Looks {
-                wakes: &["lifecycle/", "readiness/"],
-                looks: &["locks/lifecycle/"],
-            },
-            plane: runtime::Plane::Work,
-            signal: &[],
-            boot: claim_count::boot,
-            cadence_ms: |s| s.claim_count().interval_ms,
-            files: |_| vec![],
-            units: |_| vec![],
-            forge: &[],
-            topics: &[],
-            period: None,
-            wake: task_kernel::wake::keep,
-            effects: &[WATCH_PUBLISH],
-            runners: &[],
-            keys: &[&["SPIRA_RUNTIME_CLAIM_COUNT_SECS", "SPIRA_CLAIM_PAGE_EVERY"]],
-            build: |s| claim_count::registration(s.claim_count().clone()),
         },
         Task {
             name: bead_sweep::NAME,
