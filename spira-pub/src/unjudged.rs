@@ -9,21 +9,13 @@ use serde_json::{json, Value};
 
 use crate::segment;
 
+pub use round_codes::{unjudged_exit as exit, unjudged_wait_exit as wait_exit};
+
 /// Retains a value on a topic, or with none clears it; `Ok` once the broker has taken it.
 pub type Retain<'a> = &'a dyn Fn(&str, Option<&Value>) -> Result<(), String>;
 
 pub fn topic(blocker: &str) -> String {
     format!("watch/in-force/{}", segment(blocker))
-}
-
-/// The way past the refusal, in the words of the cut's line and of the queue's.
-pub fn exit(blocker: &str) -> String {
-    format!("`queue round open` (or `round stage`) with `--carried {blocker} --evidence <text>` records who claims the running release carries {blocker}, and on what evidence")
-}
-
-/// The way past a wait on a release.
-pub fn wait_exit(commit: &str) -> String {
-    format!("a release containing {commit} becoming active readmits it")
 }
 
 fn dir(run: &Path, repo: &str) -> PathBuf {

@@ -3,7 +3,8 @@
 //! silent failure, so the row is a closed shape: an outcome outside the three is refused, a
 //! delivery names its id and a failure its reason.
 
-use serde::{Deserialize, Serialize};
+
+pub use round_codes::Message;
 use serde_json::Value;
 use std::path::Path;
 
@@ -14,20 +15,6 @@ pub enum Outcome {
     Delivered { id: String },
     DeliveredFallback,
     Failed { reason: String },
-}
-
-/// What a failed attempt would send, so a retry can send it again.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct Message {
-    pub mailbox: String,
-    pub subject: String,
-    pub kind: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub class: Option<String>,
-    #[serde(default, skip_serializing_if = "String::is_empty")]
-    pub default: String,
-    pub body: String,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

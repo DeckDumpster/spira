@@ -3,6 +3,7 @@
 //! derived from the event that caused it. History is shipped, never read back; a restart finds
 //! only what the store kept (carried state, open effects, unfired schedule rows, the halt).
 
+pub use task_names::LOST_AT_RESTART;
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::sync::Arc;
@@ -30,8 +31,6 @@ const POISON_RECHECK_MS: u64 = 300_000;
 
 /// Memory-only events a stream keeps in the projection; older ones are dropped.
 pub const LOCAL_KEEP: usize = 64;
-
-pub const LOST_AT_RESTART: &str = "lost at restart";
 
 /// Bytes of an effect's failure text its wide event keeps.
 pub const EFFECT_DETAIL_MAX: usize = 512;
