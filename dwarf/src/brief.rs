@@ -470,6 +470,13 @@ fn lint_rules_section(rules: &[Box<dyn spira_lint::Rule>]) -> Result<String, Str
     for r in rules {
         s.push_str(&format!("\n### {}\n{}\n", r.name(), r.hint()));
     }
+    s.push_str(&format!(
+        "\n### {}\n{}: {}. {}\n",
+        gate::spawn_tally::FENCE,
+        gate::spawn_tally::JUDGED_BY,
+        gate::spawn_tally::RULE,
+        gate::spawn_tally::EXITS
+    ));
     Ok(s)
 }
 
@@ -968,6 +975,19 @@ mod tests {
         let e = lint_rules_section(&[Box::new(NoText)]).unwrap_err();
         assert!(e.contains("no-text"), "{e}");
         assert!(lint_rules_section(&spira_lint::all_rules()).is_ok());
+    }
+
+    #[test_id(tnoclp4)]
+    #[test]
+    fn the_lint_brief_holds_the_text_the_spawn_tally_fence_prints_with_a_finding() {
+        let brief = lint_rules_brief().unwrap();
+        for text in [
+            gate::spawn_tally::EXITS,
+            gate::spawn_tally::RULE,
+            gate::spawn_tally::JUDGED_BY,
+        ] {
+            assert!(brief.contains(text), "{text}");
+        }
     }
 
     use super::*;

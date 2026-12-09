@@ -115,7 +115,9 @@ cut at its budget fails, unless it declares a later stage, in which case it is r
 pass is recorded. Every row runs; the exit is non-zero if any failed.
 
 Each `fence-<name>` row runs the release's `gate fence-run <name> ... --left-to-gate` and builds nothing; the
-fence's own programs (`lifecycle-guard`, `gate`) are the release's too. A finding from a check whose own source
+fence's own programs (`lifecycle-guard`, `gate`) are the release's too. The `gate` row runs `fixture-config` and not
+`spawn-tally`, which compiles: it prints that spawn-tally was not run here and that the gate judges it, as the gate and
+the round do, and its rule is in the builder's prompt. A finding from a check whose own source
 the branch changes (`lifecycle-guard/src/`, `gate/src/fixture.rs`, `spira-config/src/`) is printed with the
 changed file and passes: the gate judges it with the branch's own program. A step calling a `gate` subcommand the
 release does not list passes the same way, without the release's `gate` being started with it. A program the

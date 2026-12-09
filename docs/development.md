@@ -222,7 +222,7 @@ examined nothing fails instead of passing.
 | `lifecycle-guard` | Code that reads or writes lifecycle state by any path other than `spira-lc`. | `lifecycle-guard --gate .` |
 | `spira/build-fence.sh` | A change to a manifest or crate source that does not compile. | Run by the gate and by `work checks`; `make build` is the same compile. |
 | `gate fixture-config` | A fixture config that does not resolve against the tree's registry. | `gate fixture-config --tree . --base <rev>` |
-| `gate spawn-tally` | A program start in a library `spira-runtime` links that goes past the starts tally: not through `ports::Counted`, `ports::SysProc` or `spira_config::bounded`, and not allowed with a reason. | `gate spawn-tally --tree . --base <rev>` |
+| `gate spawn-tally` | A program start in a library `spira-runtime` links that goes past the starts tally: not through `ports::Counted`, `ports::SysProc` or `spira_config::bounded`, and not allowed with a reason. | `gate spawn-tally --tree . --base <rev>` (judged by the gate and the round, not by `work checks`) |
 | `spira/boundary.sh check` | A path that `spira/boundary` lists as shipped and the tree lacks, and a stale rendered copy of that ownership table. The table is rendered by `bash spira/boundary.sh write` into the region between the `BOUNDARY:BEGIN` and `BOUNDARY:END` markers of `docs/development.md`; amend `spira/boundary`, never the region. | `bash spira/boundary.sh check` |
 
 `gate.steps` is the definition of the gate, read from the tree under judgement. It has three directives:

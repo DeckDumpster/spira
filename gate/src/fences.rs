@@ -296,6 +296,21 @@ fn called_subcommand(element: &str, gate_var: &str) -> Option<String> {
     (!word.starts_with('-')).then(|| word.to_string())
 }
 
+fn left_line(name: &str) -> String {
+    format!(
+        "gate fence-run: {name}: {} was not run here; it is {}",
+        crate::spawn_tally::FENCE,
+        crate::spawn_tally::JUDGED_BY
+    )
+}
+
+/// An element that starts `gate spawn-tally`, a compile the gate and the round judge and a builder's pass leaves out.
+fn gate_judged(element: &str, gate_var: &str) -> bool {
+    [format!("\"${gate_var}\""), format!("\"${{{gate_var}}}\"")]
+        .iter()
+        .any(|c| element.contains(&format!("{c} {} ", crate::spawn_tally::FENCE)))
+}
+
 fn lists(usage: &str, word: &str) -> bool {
     usage.lines().any(|l| {
         let mut w = l.split_whitespace().skip_while(|w| *w != "gate");
@@ -575,25 +590,38 @@ fn run_in(
             .status()
     };
     let program = own_sources(name).filter(|_| judge.is_some());
-    let (status, excusable) = match (program, program.and_then(|p| p.subcommand), &gate_var) {
-        (Some(_), Some(sub), Some(var)) => {
-            let raw = steps
-                .iter()
-                .find(|f| f.name == name)
-                .map_or(fence.command.as_str(), |f| f.command.as_str());
+    let raw = steps
+        .iter()
+        .find(|f| f.name == name)
+        .map_or(fence.command.as_str(), |f| f.command.as_str());
+    let per_element = gate_var.as_deref().filter(|var| {
+        judge.is_some()
+            && (program.is_some_and(|p| p.subcommand.is_some())
+                || elements(raw).iter().any(|e| gate_judged(e, var)))
+    });
+    let (status, excusable) = match per_element {
+        Some(var) => {
             let prefix = fence.command.strip_suffix(raw).unwrap_or_default();
+            let sub = program.and_then(|p| p.subcommand);
             let mut last = (bash("true"), false);
             for e in elements(raw) {
+                if gate_judged(&e, var) {
+                    println!("{}", left_line(name));
+                    continue;
+                }
                 last = (bash(&format!("{prefix}{e}")), false);
                 if !matches!(&last.0, Ok(s) if s.success()) {
-                    last.1 = called_subcommand(&e, var).as_deref() == Some(sub);
+                    last.1 =
+                        sub.is_some_and(|sub| called_subcommand(&e, var).as_deref() == Some(sub));
                     break;
                 }
             }
             last
         }
-        (Some(p), None, _) => (bash(&fence.command), p.subcommand.is_none()),
-        _ => (bash(&fence.command), false),
+        None => (
+            bash(&fence.command),
+            program.is_some_and(|p| p.subcommand.is_none()),
+        ),
     };
     match status {
         Ok(s) if s.success() => 0,
@@ -1108,5 +1136,83 @@ mod tests {
             missing_program(&["sh"], system_paths::SYSTEM_PATH_MIN),
             None
         );
+    }
+
+    #[test_id(tnoclp1)]
+    #[test]
+    fn work_checks_leaves_spawn_tally_to_the_gate_and_still_runs_fixture_config() {
+        let t = testkit::TempDir::new("fence-spawn-left");
+        let (fc, st) = (t.path().join("fc"), t.path().join("st"));
+        let steps = format!(
+            "bin SPIRA_FIXTURE_BIN gate\nstep bash -c 'touch {}' && {{ \"$SPIRA_FIXTURE_BIN\" spawn-tally --tree . ; touch {}; }}\n",
+            fc.display(),
+            st.display()
+        );
+        let (_r, root, base, tip) =
+            branch_changing("fence-spawn-left-repo", &steps, "runtime/src/x.rs");
+        let path = system_paths::SYSTEM_PATH_MIN;
+        assert_eq!(fence_run_on(&root, &base, &tip, "gate", true, path), 0);
+        assert!(fc.exists() && !st.exists());
+        for f in [&fc, &st] {
+            let _ = std::fs::remove_file(f);
+        }
+        assert_eq!(fence_run_on(&root, &base, &tip, "gate", false, path), 0);
+        assert!(
+            fc.exists() && st.exists(),
+            "the gate, the submit proof and the trial run both halves"
+        );
+    }
+
+    #[test_id(tnoclp2)]
+    #[test]
+    fn a_fixture_config_finding_still_fails_the_row_beside_a_skipped_spawn_tally() {
+        let t = testkit::TempDir::new("fence-spawn-red");
+        let st = t.path().join("st");
+        let steps = format!(
+            "bin SPIRA_FIXTURE_BIN gate\nstep \"$SPIRA_FIXTURE_BIN\" fixture-config --tree . && {{ \"$SPIRA_FIXTURE_BIN\" spawn-tally --tree . ; touch {}; }}\n",
+            st.display()
+        );
+        let (_r, root, base, tip) =
+            branch_changing("fence-spawn-red-repo", &steps, "gate/src/fences.rs");
+        let path = system_paths::SYSTEM_PATH_MIN;
+        assert_eq!(fence_run_on(&root, &base, &tip, "gate", true, path), 1);
+        assert!(!st.exists());
+    }
+
+    #[test_id(tnoclp3)]
+    #[test]
+    fn the_shipped_gate_fence_row_skips_its_spawn_tally_half_and_the_round_runs_it() {
+        let d = crate::def::parse(&std::fs::read_to_string(root().join(crate::def::PATH)).unwrap())
+            .unwrap();
+        let var = &d.bins.iter().find(|b| b.package == "gate").unwrap().var;
+        let fence = list(&d, None)
+            .unwrap()
+            .into_iter()
+            .find(|f| f.name == "gate")
+            .unwrap();
+        let half = elements(&fence.command)
+            .into_iter()
+            .find(|e| gate_judged(e, var))
+            .unwrap();
+        assert!(d.command().contains(&half), "the gate string holds it");
+        let t = testkit::TempDir::new("fence-shipped-half");
+        let fc = t.path().join("fc");
+        let steps = format!(
+            "bin {var} gate\nstep bash -c 'touch {}' && {half}\n",
+            fc.display()
+        );
+        let (_r, root, base, tip) =
+            branch_changing("fence-shipped-half-repo", &steps, "runtime/src/x.rs");
+        let path = system_paths::SYSTEM_PATH_MIN;
+        assert_eq!(fence_run_on(&root, &base, &tip, "gate", true, path), 0);
+        assert!(fc.exists());
+        std::fs::remove_file(&fc).unwrap();
+        assert_eq!(fence_run_on(&root, &base, &tip, "gate", false, path), 0);
+        assert!(
+            fc.exists(),
+            "the submit proof and the trial run the whole step"
+        );
+        let line = left_line("gate");
+        assert!(line.contains("spawn-tally") && line.contains(crate::spawn_tally::JUDGED_BY));
     }
 }
