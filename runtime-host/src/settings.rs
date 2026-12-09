@@ -95,7 +95,10 @@ impl HostSettings {
                 "SPIRA_RUNTIME_STALL_LIMIT",
                 &get("SPIRA_RUNTIME_STALL_LIMIT")?,
             )?,
-            sweep_secs: positive("SPIRA_RUNTIME_SWEEP_SECS", &get("SPIRA_RUNTIME_SWEEP_SECS")?)?,
+            sweep_secs: positive(
+                "SPIRA_RUNTIME_SWEEP_SECS",
+                &get("SPIRA_RUNTIME_SWEEP_SECS")?,
+            )?,
             metrics_endpoint: Some(get("SPIRA_METRICS_ENDPOINT")?).filter(|e| !e.trim().is_empty()),
             run_dir: PathBuf::from(get("SPIRA_RUN")?),
             runtime_dir: PathBuf::new(),

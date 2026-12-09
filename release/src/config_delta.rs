@@ -574,13 +574,21 @@ pub fn complete(
                 .rev()
                 .find_map(|t| get(t, &path))
                 .and_then(Value::as_str);
-            if let (Some(live), Some(declared)) = (live, declared.as_ref()) {
-                if let Some((kept, lines)) = drop_undeclared_overrides(live, declared) {
-                    for line in lines {
-                        eprintln!("{line}");
+            match (live, declared.as_ref()) {
+                (Some(live), Some(declared)) => {
+                    if let Some((kept, lines)) = drop_undeclared_overrides(live, declared) {
+                        for line in lines {
+                            eprintln!("{line}");
+                        }
+                        d.replaced.insert(path.clone(), Value::String(kept));
                     }
-                    d.replaced.insert(path.clone(), Value::String(kept));
                 }
+                (Some(live), None) if !live.trim().is_empty() => {
+                    return Err(format!(
+                        "spira.task_mode_overrides is {live:?} but this release declares no task (no task.toml under it); nothing changed"
+                    ));
+                }
+                _ => {}
             }
         }
         if d.added.contains_key(&path)

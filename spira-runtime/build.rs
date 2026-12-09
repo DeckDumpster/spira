@@ -12,7 +12,7 @@ fn main() {
         let entry = entry.expect("a workspace entry");
         let name = entry.file_name();
         let name = name.to_string_lossy();
-        if entry.path().is_dir() && name != "target" && !name.starts_with('.') {
+        if entry.path().is_dir() && task_declaration::is_scanned(&name) {
             println!("cargo:rerun-if-changed={}", entry.path().display());
         }
     }
@@ -59,8 +59,13 @@ fn main() {
         writeln!(out, "    {g}::<Settings, Effects>::TASKS,").unwrap();
     }
     out.push_str("    DeciderRows::<Settings, Effects>::TASKS,\n");
-    out.push_str("];\n\npub static GROUP_CLASSES: &[&[(&str, runtime::pools::EffectClass)]] = &[\n");
-    let crates: BTreeSet<&str> = groups.iter().map(|g| g.split("::").next().unwrap()).collect();
+    out.push_str(
+        "];\n\npub static GROUP_CLASSES: &[&[(&str, runtime::pools::EffectClass)]] = &[\n",
+    );
+    let crates: BTreeSet<&str> = groups
+        .iter()
+        .map(|g| g.split("::").next().unwrap())
+        .collect();
     for c in crates {
         writeln!(out, "    {c}::CLASSES,").unwrap();
     }

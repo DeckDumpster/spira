@@ -2568,6 +2568,26 @@ fn verify_stages_the_task_mode_overrides_activation_would_write() {
     );
 }
 
+#[test_id(t3al6og)]
+#[test]
+fn a_release_declaring_no_task_refuses_a_live_override_by_name_and_changes_nothing() {
+    let w = world_dropping_a_task();
+    let rel = w.cfg.releases.join(A);
+    fs::remove_dir_all(rel.join("tasks")).unwrap();
+    let sc = FakeSystemctl::new(w.cfg.unit_dir.clone());
+    let e = activate_with(&w, &sc).unwrap_err();
+    assert!(
+        e.contains("task_mode_overrides") && e.contains("repo-events=observe"),
+        "{e}"
+    );
+    assert!(
+        fs::read_to_string(w.cfg.toml_spec().unwrap())
+            .unwrap()
+            .contains("repo-events=observe"),
+        "the host value is untouched"
+    );
+}
+
 fn declare_overrides_key(rel: &Path) {
     file(
         &rel.join("spira/conf.d/SPIRA_TASK_MODE_OVERRIDES"),
