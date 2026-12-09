@@ -17,11 +17,12 @@ path = "src/main.rs"
 test = false
 
 [features]
-integration = ["ports/integration", "spira-config/integration", "spira-otel/integration", "testkit/integration", "spira-test-id/integration"]
+integration = ["ports/integration", "spira-config/integration", "spira-otel/integration", "testkit/integration", "spira-test-id/integration", "conditions/integration"]
 
 [dependencies]
 # TLS off: the broker is a Unix socket.
 rumqttc = { version = "0.25.1", default-features = false }
+conditions = { path = "../conditions" }
 inotify = { version = "0.11", default-features = false }
 libc = "0.2"
 ports = { path = "../ports" }

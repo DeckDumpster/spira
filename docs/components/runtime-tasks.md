@@ -354,9 +354,9 @@ These tasks decide which rune gets a session and start it. See [dwarves-and-work
 
 **Writes or publishes:** Condition on `watch/claim-count/<id>`
 
-**Library:** none (store read)
+**Library:** `decider` (the scheduler reads the live list and hands it over)
 
-**On failure:** Reports only; a failed read is not heard and the next wake reads again.
+**On failure:** Reports only; facts the scheduler could not fetch leave what is held and the next wake reads again.
 
 ### `supersede-duty` (CORE)
 

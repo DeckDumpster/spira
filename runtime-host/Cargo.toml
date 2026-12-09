@@ -12,10 +12,11 @@ name = "runtime_host"
 path = "src/lib.rs"
 
 [features]
-integration = ["forge/integration", "gh-intake/integration", "hel/integration", "mail/integration", "reconciler-engine/integration", "spira-otel/integration", "spira-submission/integration", "watchdog/integration", "cockpit-collect/integration", "margin-client/integration", "runtime/integration", "spira-config/integration", "spira-pub/integration", "spira-store/integration", "store-view/integration", "task-kernel/integration", "spira-test-id/integration", "testkit/integration"]
+integration = ["forge/integration", "gh-intake/integration", "hel/integration", "mail/integration", "reconciler-engine/integration", "spira-otel/integration", "spira-submission/integration", "watchdog/integration", "cockpit-collect/integration", "margin-client/integration", "runtime/integration", "spira-config/integration", "spira-pub/integration", "spira-store/integration", "store-view/integration", "task-kernel/integration", "spira-test-id/integration", "testkit/integration", "decider/integration"]
 
 [dependencies]
 bytes = "1"
+decider = { path = "../decider" }
 forge = { path = "../forge" }
 gh-intake = { path = "../gh-intake" }
 hel = { path = "../hel" }

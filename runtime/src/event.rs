@@ -685,6 +685,7 @@ pub struct Ctx {
     now: u64,
     offset: u64,
     delivered: Vec<String>,
+    facts: Option<Result<decider::Facts, String>>,
     rng: std::cell::RefCell<SeededRng>,
     wide: Wide,
 }
@@ -699,6 +700,7 @@ impl Ctx {
             now,
             offset,
             delivered: Vec::new(),
+            facts: None,
             rng: std::cell::RefCell::new(SeededRng::new(seed)),
             wide,
         }
@@ -707,6 +709,16 @@ impl Ctx {
     /// What the subscriptions heard since the task's previous tick: the files that changed, once each.
     pub fn delivered(&self) -> &[String] {
         &self.delivered
+    }
+
+    /// What the scheduler fetched of the facts the task declared: `Err` is why it could not; `None` for a task that declared none.
+    pub fn facts(&self) -> Option<&Result<decider::Facts, String>> {
+        self.facts.as_ref()
+    }
+
+    pub fn with_facts(mut self, facts: Option<Result<decider::Facts, String>>) -> Self {
+        self.facts = facts;
+        self
     }
 
     pub fn with_delivered(mut self, delivered: Vec<String>) -> Self {
@@ -876,6 +888,8 @@ pub struct Registration {
     /// under one key. `None` keeps the whole carry.
     pub rows: Option<RowCodec>,
     pub wake: Option<Wake>,
+    /// The facts the scheduler fetches before each call of the handler and hands over in [`Ctx::facts`].
+    pub facts: Vec<decider::Ask>,
     /// Why the task's own config check refused the resolved values; the task then runs inert.
     pub refused: Option<String>,
 }
@@ -906,6 +920,7 @@ impl Registration {
             effects: vec![],
             rows: None,
             wake: None,
+            facts: vec![],
             refused: None,
         }
     }
@@ -938,6 +953,11 @@ impl Registration {
 
     pub fn with_wake(mut self, wake: Wake) -> Self {
         self.wake = Some(wake);
+        self
+    }
+
+    pub fn with_facts(mut self, facts: &[decider::Ask]) -> Self {
+        self.facts = facts.to_vec();
         self
     }
 

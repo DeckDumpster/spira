@@ -3,7 +3,7 @@
 use runtime::event::*;
 use serde::de::DeserializeOwned;
 
-pub const WATCH_PUBLISH: &str = "watch.publish";
+pub const WATCH_PUBLISH: &str = decider::PUBLISH;
 /// The event a mail arrival is heard as.
 pub const MAIL_ARRIVED: EventKindTag = "mail.arrived";
 /// The sentinel pass task's name.

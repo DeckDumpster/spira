@@ -70,7 +70,6 @@ pub const CLASSES: &[(&str, runtime::pools::EffectClass)] = {
         ("hold-sweep.record", Host),
         ("suspension-reminders.mail", Store),
         ("suspension-reminders.observe", Host),
-        ("claim-count.observe", Store),
         ("topic-feed.activating", Host),
         ("wake-audit.reads", Store),
         ("skuld-drafts.observe", Store),

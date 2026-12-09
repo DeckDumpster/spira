@@ -69,6 +69,7 @@ pub struct TaskRig {
     parked: BTreeSet<String>,
     delivered: u64,
     sweeping: bool,
+    facts: Option<Arc<dyn crate::facts::FactSource>>,
     sink: Arc<MemSink>,
 }
 
@@ -94,6 +95,7 @@ impl TaskRig {
             parked: BTreeSet::new(),
             delivered: 0,
             sweeping: false,
+            facts: None,
             sink,
         })
     }
@@ -107,6 +109,10 @@ impl TaskRig {
             0,
         )?
         .with_sink(self.sink.clone());
+        let engine = match &self.facts {
+            Some(source) => engine.with_facts(source.clone()),
+            None => engine,
+        };
         self.engine = if self.sweeping {
             engine.with_sweep(
                 SWEEP_MS,
@@ -118,6 +124,15 @@ impl TaskRig {
         self.parked.clear();
         self.hung.clear();
         Ok(())
+    }
+
+    /// The engine fetches the facts a task declares from `source`, as the service does.
+    pub fn with_facts(mut self, source: Arc<dyn crate::facts::FactSource>) -> Self {
+        let empty = Engine::open(MemJournal::new(), Arc::new(self.clock.clone()), vec![], 0)
+            .expect("an engine with no tasks opens");
+        self.engine = std::mem::replace(&mut self.engine, empty).with_facts(source.clone());
+        self.facts = Some(source);
+        self
     }
 
     /// The engine sweeps every [`SWEEP_MS`], as the service does: a registration's `Wake` is honoured.

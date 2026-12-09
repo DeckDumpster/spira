@@ -68,7 +68,6 @@ pub trait Host: 'static {
     fn skuld_drafts_snapshot(&self, input: &str) -> Result<String, String>;
     fn steward_change_observe(&self, asked: &steward_change::Asked) -> Result<String, String>;
     fn steward_change_act(&self, input: &str) -> Result<String, String>;
-    fn claim_count_snapshot(&self) -> Result<String, String>;
     fn sweep_snapshot(&self) -> Result<String, String>;
     fn sweep_repair(&self, input: &str) -> Result<String, String>;
     fn publish_backlog_snapshot(&self) -> Result<String, String>;
@@ -532,7 +531,7 @@ impl<S: Config, E: Host> RuntimeWatchers<S, E> {
             },
             plane: runtime::Plane::Work,
             signal: &[],
-            boot: claim_count::ClaimCount::boot,
+            boot: claim_count::boot,
             cadence_ms: |s| s.claim_count().interval_ms,
             files: |_| vec![],
             units: |_| vec![],
@@ -540,13 +539,10 @@ impl<S: Config, E: Host> RuntimeWatchers<S, E> {
             topics: &[],
             period: None,
             wake: task_kernel::wake::keep,
-            effects: &[claim_count::OBSERVE, WATCH_PUBLISH],
-            runners: &[(claim_count::OBSERVE, |e, _, s| {
-                e.watch_track(&s.input);
-                e.claim_count_snapshot()
-            })],
+            effects: &[WATCH_PUBLISH],
+            runners: &[],
             keys: &[&["SPIRA_RUNTIME_CLAIM_COUNT_SECS", "SPIRA_CLAIM_PAGE_EVERY"]],
-            build: |s| s.claim_count().clone().registration(),
+            build: |s| claim_count::registration(s.claim_count().clone()),
         },
         Task {
             name: bead_sweep::NAME,

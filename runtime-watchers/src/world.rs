@@ -28,7 +28,7 @@ use crate::reconciler_flow::{FlowSnapshot, Params, RepoVelocity, Slots, Stage, S
 use crate::review_topics::{self, SayReview};
 use crate::supersede_duty::{self, Act, Held, Reading, Verb};
 use crate::wiki_git::{exporter_run, git, git_ok_with, overrides_apply};
-use crate::{claim_count, wake_audit};
+use crate::wake_audit;
 
 /// The revisions one `event-seq --since` reads, here and in the readiness look.
 pub use task_kernel::shape::EVENT_SEQ_SPAN;
@@ -1521,42 +1521,6 @@ impl Watched<'_> {
             }
         }
         serde_json::to_string(&supersede_duty::Snapshot { held }).map_err(|e| e.to_string())
-    }
-
-    /// Every live item with a builder claim: its claim count and kept session ends, as the lifecycle row holds them.
-    pub fn claim_count_snapshot(&self) -> Result<String, String> {
-        let listed = crate::reconcile_host::lc_read(&self.lc_socket, &["list", "--live"])?; // BDQ_READ_CONSIDERED="the spira-lc lifecycle door, not a bd read"
-        let rows: Vec<Value> =
-            serde_json::from_str(&listed).map_err(|e| format!("live list unparsed: {e}"))?;
-        let mut snap = claim_count::Snapshot::default();
-        for r in &rows {
-            let id = r["bead_id"]
-                .as_str()
-                .ok_or_else(|| format!("live row without a bead_id: {r}"))?;
-            let n: u32 = match &r["builder_claims"] {
-                Value::String(s) => s
-                    .trim()
-                    .parse()
-                    .map_err(|e| format!("{id}: builder_claims {s:?} unparsed: {e}"))?,
-                Value::Number(n) => n
-                    .as_u64()
-                    .and_then(|n| u32::try_from(n).ok())
-                    .ok_or_else(|| format!("{id}: builder_claims {n} unparsed"))?,
-                other => return Err(format!("{id}: builder_claims is {other}, not a number")),
-            };
-            let ends = r["session_ends"]
-                .as_array()
-                .ok_or_else(|| format!("{id}: session_ends is {}, not a list", r["session_ends"]))?
-                .clone();
-            if n >= 1 {
-                snap.rows.push(claim_count::Claims {
-                    id: id.to_string(),
-                    n,
-                    ends,
-                });
-            }
-        }
-        serde_json::to_string(&snap).map_err(|e| e.to_string())
     }
 
     /// The store prefixes each task read that its row in the task table does not declare.
