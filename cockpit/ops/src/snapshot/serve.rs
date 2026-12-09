@@ -122,6 +122,8 @@ pub struct Env<'a> {
     pub probe: fn(&str) -> Option<Kv>,
     pub key_of: fn(&str, i64) -> Option<Key>,
     pub send: &'a Outlet<'a>,
+    /// Where the program says why it published nothing.
+    pub log: &'a dyn Fn(&str),
 }
 
 /// What one pass did.
@@ -186,21 +188,18 @@ impl Tier {
             .collect();
         let mut out = Outcome::default();
         if !env.supervised {
-            let why = format!(
-                "may_write: not the supervised instance; {WRITE_KEY} names the one writer"
-            );
-            eprintln!("cockpit-snapshot: {}: nothing published: {why}", spec.name);
+            let why =
+                format!("may_write: not the supervised instance; {WRITE_KEY} names the one writer");
+            (env.log)(&format!(
+                "cockpit-snapshot: {}: nothing published: {why}",
+                spec.name
+            ));
             out.refused = Some(why);
             return out;
         }
         let run_dir_set = !env.run_dir.as_os_str().is_empty();
         let unpublished = run_dir_set && !cockpit_collect::tiers::published(env.run_dir, spec.name);
-        out.read_again_ms = read_again_in_ms(
-            &fragments,
-            cockpit_collect::io::now(),
-            inputs::settle_until(),
-            hold,
-        );
+        out.read_again_ms = read_again_in_ms(&fragments, cockpit_collect::io::now(), hold);
         out.read_again_ms = every_pass(env, &fragments, out.read_again_ms);
 
         let carried = carry_fragments(&self.carry, &fragments);
@@ -217,7 +216,10 @@ impl Tier {
                 out.published = true;
             }
             Err(why) => {
-                eprintln!("cockpit-snapshot: {}: publish failed: {why}", spec.name);
+                (env.log)(&format!(
+                    "cockpit-snapshot: {}: publish failed: {why}",
+                    spec.name
+                ));
                 self.carry.digest = None;
                 out.failed = Some(why);
             }
@@ -226,7 +228,10 @@ impl Tier {
     }
 
     fn publish(&self, env: &Env, text: &str) -> Result<(), String> {
-        if !env.run_dir.as_os_str().is_empty() && self.spec.needs_view_dir && env.view_dir.as_os_str().is_empty() {
+        if !env.run_dir.as_os_str().is_empty()
+            && self.spec.needs_view_dir
+            && env.view_dir.as_os_str().is_empty()
+        {
             return Err(view::NO_RUNTIME_DIR.into());
         }
         if env.run_dir.as_os_str().is_empty() {
@@ -471,7 +476,9 @@ fn watch_files(run_dir: PathBuf, wakes: Arc<Wakes>, stop: Arc<AtomicBool>) {
 
 fn watch_units(
     completions: Arc<dyn runtime::units::UnitCompletions>,
-    wakes: Arc<Wakes>, stop: Arc<AtomicBool>) {
+    wakes: Arc<Wakes>,
+    stop: Arc<AtomicBool>,
+) {
     while !stop.load(Ordering::Relaxed) {
         let wait = completions
             .wake()
@@ -510,7 +517,11 @@ fn watch_topics(socket: PathBuf, wakes: Arc<Wakes>, stop: Arc<AtomicBool>) {
         }
     }
     for filter in filters {
-        let id = format!("cockpit-snapshot-{}-{}", std::process::id(), filter.replace(['/', '#', '+'], ""));
+        let id = format!(
+            "cockpit-snapshot-{}-{}",
+            std::process::id(),
+            filter.replace(['/', '#', '+'], "")
+        );
         let mirror = match spira_pub::Retained::on(&socket, filter, &id) {
             Ok(m) => m,
             Err(why) => {
@@ -524,9 +535,8 @@ fn watch_topics(socket: PathBuf, wakes: Arc<Wakes>, stop: Arc<AtomicBool>) {
             .spawn(move || {
                 let mut seen = None;
                 while !stop.load(Ordering::Relaxed) {
-                    let held = mirror.wait_for(Duration::from_secs(30), |v| {
-                        seen.as_ref() != Some(v)
-                    });
+                    let held =
+                        mirror.wait_for(Duration::from_secs(30), |v| seen.as_ref() != Some(v));
                     if let Ok(values) = held {
                         seen = Some(values);
                         wakes.wake(|t| t.topics.contains(&filter));
@@ -536,15 +546,22 @@ fn watch_topics(socket: PathBuf, wakes: Arc<Wakes>, stop: Arc<AtomicBool>) {
     }
 }
 
-fn watch_store(views: Arc<store_view::Projection>, wakes: Arc<Wakes>, stop: Arc<AtomicBool>) {
+/// What a poll of the store wakes: every tier on a reload, and on applied keys the tiers that
+/// name a prefix of one.
+fn wake_for_store(wakes: &Wakes, polled: &store_view::Polled) {
     use store_view::Polled;
-    views.run(&stop, &mut |polled| match polled {
+    match polled {
         Polled::Quiet { .. } => {}
         Polled::Reloaded { .. } => wakes.wake_all(),
-        Polled::Applied { keys, .. } => {
-            wakes.wake(|t| keys.iter().any(|k| t.store.iter().any(|p| k.starts_with(p))))
-        }
-    });
+        Polled::Applied { keys, .. } => wakes.wake(|t| {
+            keys.iter()
+                .any(|k| t.store.iter().any(|p| k.starts_with(p)))
+        }),
+    }
+}
+
+fn watch_store(views: Arc<store_view::Projection>, wakes: Arc<Wakes>, stop: Arc<AtomicBool>) {
+    views.run(&stop, &mut |polled| wake_for_store(&wakes, polled));
 }
 
 /// How long a tier may go without a pass before its pulse reads as late.
@@ -554,8 +571,7 @@ pub fn cadence_secs(spec: &TierSpec) -> Result<i64, String> {
 
 /// Whether this instance is the one the snapshot is published from.
 pub fn supervised() -> bool {
-    spira_config::process::cfg(WRITE_KEY)
-        .is_ok_and(|v| matches!(v.trim(), "1" | "true"))
+    spira_config::process::cfg(WRITE_KEY).is_ok_and(|v| matches!(v.trim(), "1" | "true"))
 }
 
 /// Runs the program until the process ends.
@@ -601,9 +617,12 @@ pub fn run() -> Result<(), String> {
     };
     {
         let (w, s) = (wakes.clone(), stop.clone());
-        spawn("cockpit-store", Box::new(move || {
-            spira_store::lc_call::as_task("store-watch", || watch_store(views, w, s))
-        }))?;
+        spawn(
+            "cockpit-store",
+            Box::new(move || {
+                spira_store::lc_call::as_task("store-watch", || watch_store(views, w, s))
+            }),
+        )?;
     }
     {
         let (r, w, s) = (run_dir.clone(), wakes.clone(), stop.clone());
@@ -615,7 +634,10 @@ pub fn run() -> Result<(), String> {
     }
     if let Ok(socket) = spira_pub::configured_socket(&cfg) {
         let (w, s) = (wakes.clone(), stop.clone());
-        spawn("cockpit-topics", Box::new(move || watch_topics(PathBuf::from(socket), w, s)))?;
+        spawn(
+            "cockpit-topics",
+            Box::new(move || watch_topics(PathBuf::from(socket), w, s)),
+        )?;
     }
     let mut handles = vec![];
     for (i, spec) in TIERS.iter().enumerate() {
@@ -630,7 +652,11 @@ pub fn run() -> Result<(), String> {
             std::thread::Builder::new()
                 .name(format!("tier-{}", spec.name))
                 .spawn(move || {
-                    tier_loop(i, spec, &run_dir, &view_dir, &edges, &broker, &wakes)
+                    let ended = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                        tier_loop(i, spec, &run_dir, &view_dir, &edges, &broker, &wakes)
+                    }));
+                    eprintln!("cockpit-snapshot: tier {} ended: {ended:?}", spec.name);
+                    std::process::exit(1)
                 })
                 .map_err(|e| e.to_string())?,
         );
@@ -639,6 +665,21 @@ pub fn run() -> Result<(), String> {
         let _ = h.join();
     }
     Err("a tier thread ended".into())
+}
+
+/// The writer's pulse: the fast tier's pass at `started_s` and the wait to its next, which is
+/// what the readers of the writer's liveness count a late run from. The other tiers write none.
+fn write_pulse(
+    run_dir: &Path,
+    spec: &TierSpec,
+    started_s: i64,
+    wait_ms: u64,
+) -> Result<(), String> {
+    if spec.name != FAST.name {
+        return Ok(());
+    }
+    let fired = started_s.max(0) as u64 * 1000;
+    spira_config::scheduler_link::record_cockpit_writer(run_dir, fired, fired + wait_ms)
 }
 
 fn tier_loop(
@@ -666,21 +707,91 @@ fn tier_loop(
             probe: view::probe,
             key_of: view::key_of,
             send: &send,
+            log: &|line| eprintln!("{line}"),
         };
-        let out = spira_store::lc_call::as_task(spira_config::scheduler_link::COCKPIT_WRITER, || {
-            tier.pass(&env, cadence)
-        });
+        let out =
+            spira_store::lc_call::as_task(spira_config::scheduler_link::COCKPIT_WRITER, || {
+                tier.pass(&env, cadence)
+            });
         let wait_ms = out
             .read_again_ms
             .map_or(cadence as u64 * 1000, |ms| ms.min(cadence as u64 * 1000));
         let due = Instant::now() + Duration::from_millis(wait_ms);
-        if spec.name == FAST.name {
-            let fired = started.max(0) as u64 * 1000;
-            let owed = fired + wait_ms;
-            if let Err(why) = spira_config::scheduler_link::record_cockpit_writer(run_dir, fired, owed) {
-                eprintln!("cockpit-snapshot: the pulse was not written: {why}");
-            }
+        if let Err(why) = write_pulse(run_dir, spec, started, wait_ms) {
+            eprintln!("cockpit-snapshot: the pulse was not written: {why}");
         }
         wakes.wait(i, due);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use store_view::Polled;
+
+    fn woken(wakes: &Wakes) -> Vec<&'static str> {
+        TIERS
+            .iter()
+            .enumerate()
+            .filter(|(i, _)| wakes.wait(*i, Instant::now()))
+            .map(|(_, t)| t.name)
+            .collect()
+    }
+
+    fn applied(keys: &[&str]) -> Polled {
+        Polled::Applied {
+            through: 1,
+            keys: keys.iter().map(|k| k.to_string()).collect(),
+        }
+    }
+
+    #[test_id(tao73k2)]
+    #[test]
+    fn a_store_key_wakes_the_tiers_that_name_its_prefix_and_no_other() {
+        let wakes = Wakes::default();
+        wake_for_store(&wakes, &applied(&["lifecycle/sp-1"]));
+        assert_eq!(woken(&wakes), ["5s", "60s", "600s"]);
+        wake_for_store(&wakes, &applied(&["asks/a"]));
+        assert_eq!(woken(&wakes), ["5s", "60s"]);
+        wake_for_store(&wakes, &applied(&["edges/e"]));
+        assert_eq!(woken(&wakes), ["60s"]);
+        wake_for_store(&wakes, &applied(&["unrelated/x"]));
+        assert!(
+            woken(&wakes).is_empty(),
+            "positive control above: a prefix no tier names wakes none"
+        );
+    }
+
+    #[test_id(tndcz07)]
+    #[test]
+    fn a_quiet_poll_wakes_nobody_and_a_reload_wakes_every_tier() {
+        let wakes = Wakes::default();
+        wake_for_store(&wakes, &Polled::Quiet { rev: 3 });
+        assert!(woken(&wakes).is_empty());
+        wake_for_store(&wakes, &Polled::Reloaded { rev: 4 });
+        assert_eq!(woken(&wakes), ["5s", "60s", "600s"]);
+    }
+
+    #[test_id(tugmh42)]
+    #[test]
+    fn a_wake_is_taken_once_and_a_wait_with_nothing_pending_ends_at_its_deadline() {
+        let wakes = Wakes::default();
+        wakes.wake(|t| t.name == "600s");
+        assert_eq!(woken(&wakes), ["600s"]);
+        assert!(woken(&wakes).is_empty());
+    }
+
+    #[test_id(tq0962s)]
+    #[test]
+    fn only_the_fast_tier_writes_the_pulse_and_it_owes_its_next_run_one_wait_on() {
+        let run = testkit::TempDir::new("snapshot-pulse");
+        write_pulse(run.path(), &SLOW, 1_900_000_000, 15_000).unwrap();
+        assert!(spira_config::scheduler_link::cockpit_writer_reply(run.path()).is_err());
+        write_pulse(run.path(), &FAST, 1_900_000_000, 15_000).unwrap();
+        let reply = spira_config::scheduler_link::cockpit_writer_reply(run.path()).unwrap();
+        assert_eq!(
+            spira_config::scheduler_link::cockpit_writer_overdue(Some(&reply), 1_900_000_020),
+            Some(5)
+        );
     }
 }

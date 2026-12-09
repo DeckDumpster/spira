@@ -83,6 +83,7 @@ mod program {
         run: testkit::TempDir,
         sent: AtomicUsize,
         link: Broker,
+        logged: Mutex<Vec<String>>,
     }
 
     impl Rig {
@@ -102,6 +103,7 @@ mod program {
                 run: testkit::TempDir::new("snapshot-program"),
                 sent: AtomicUsize::new(0),
                 link: Broker::over(publisher),
+                logged: Mutex::default(),
             }
         }
 
@@ -135,6 +137,7 @@ mod program {
                 probe,
                 key_of: |_, _| None,
                 send: &send,
+                log: &|line| self.logged.lock().unwrap().push(line.to_string()),
             };
             tier.pass(&env, 5)
         }
@@ -194,6 +197,8 @@ mod program {
             "{why}"
         );
         assert_eq!(rig.sent.load(Ordering::SeqCst), 0);
+        let logged = rig.logged.lock().unwrap().join("\n");
+        assert!(logged.contains(&why), "the reason is logged: {logged}");
         assert!(rig.broker.retained("cockpit/snapshot").is_empty());
     }
 
@@ -206,7 +211,13 @@ mod program {
         *STORE.lock().unwrap() = "v".into();
         let failed = rig.pass(&mut tier, read, true, true);
         assert!(!failed.published && failed.failed.is_some());
-        assert!(rig.pass(&mut tier, read, true, false).published, "asked again");
-        assert!(!rig.pass(&mut tier, read, true, false).published, "and then not");
+        assert!(
+            rig.pass(&mut tier, read, true, false).published,
+            "asked again"
+        );
+        assert!(
+            !rig.pass(&mut tier, read, true, false).published,
+            "and then not"
+        );
     }
 }

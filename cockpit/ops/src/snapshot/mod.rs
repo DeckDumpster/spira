@@ -104,12 +104,10 @@ pub struct Carry {
 pub const WRITE_KEY: &str = "SPIRA_RUNTIME_COCKPIT_TIER_WRITE";
 
 /// Ms from `now` until the earliest answer in `fragments` is read again: one with no values at
-/// once, one with them when it stops standing, and each answer about units when the settle
-/// after a started dwarf ends. `None` when there is no answer.
+/// once, one with them when it stops standing. `None` when there is no answer.
 pub fn read_again_in_ms(
     fragments: &BTreeMap<String, Fragment>,
     now: i64,
-    settle_until: i64,
     live_hold: i64,
 ) -> Option<u64> {
     use cockpit_collect::probes::inputs;
@@ -129,11 +127,6 @@ pub fn read_again_in_ms(
         }
     };
     let at = fragments.iter().map(again).min()?;
-    let at = if settle_until > now {
-        at.min(settle_until)
-    } else {
-        at
-    };
     Some(u64::try_from(at.max(now) - now).unwrap_or(0) * 1000)
 }
 
@@ -279,12 +272,18 @@ mod tests {
             status,
             at,
             killed: false,
-            kv: kv.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect(),
+            kv: kv
+                .iter()
+                .map(|(k, v)| (k.to_string(), v.to_string()))
+                .collect(),
         }
     }
 
     fn snap(_supervised: bool, fragments: &[(&str, Fragment)]) -> BTreeMap<String, Fragment> {
-        fragments.iter().map(|(n, f)| (n.to_string(), f.clone())).collect()
+        fragments
+            .iter()
+            .map(|(n, f)| (n.to_string(), f.clone()))
+            .collect()
     }
 
     fn kv(pairs: &[(&str, &str)]) -> Vec<(String, String)> {
@@ -320,7 +319,10 @@ mod tests {
         assert_eq!(step(Timeout, "ok"), Ok(Good));
         assert_eq!(step(Stale, "ok"), Ok(Good));
         let refused = step(Stale, "error").expect_err("stale cannot go to error");
-        assert!(refused.contains("Stale") && refused.contains("error"), "{refused}");
+        assert!(
+            refused.contains("Stale") && refused.contains("error"),
+            "{refused}"
+        );
         assert!(step(Error, "stale").is_err());
         assert!(step(Never, "stale").is_err());
     }
@@ -349,9 +351,9 @@ mod tests {
     #[test_id(typ66a4)]
     #[test]
     fn an_answer_with_no_fragments_is_never_read_again_and_one_with_no_values_at_once() {
-        assert_eq!(read_again_in_ms(&BTreeMap::new(), 100, 0, 15), None);
+        assert_eq!(read_again_in_ms(&BTreeMap::new(), 100, 15), None);
         let failed = BTreeMap::from([("cockpit.now".to_string(), frag(Error, 90, &[]))]);
-        assert_eq!(read_again_in_ms(&failed, 100, 0, 15), Some(0));
+        assert_eq!(read_again_in_ms(&failed, 100, 15), Some(0));
     }
 
     #[test_id(tyf8wnu)]
@@ -372,7 +374,11 @@ mod tests {
         assert_eq!(get("M"), Some("?"));
         assert_eq!(get("_PROBE_STATUS_c"), Some("timeout"));
         assert_eq!(get("SP_PROBE_KILLED_a"), Some("0"));
-        assert_eq!(get("_PROBE_AT_a"), Some("0"), "the time comes from the carry");
+        assert_eq!(
+            get("_PROBE_AT_a"),
+            Some("0"),
+            "the time comes from the carry"
+        );
     }
 
     #[test_id(t5qld30)]
@@ -381,7 +387,11 @@ mod tests {
         let s = snap(true, &[("cockpit.a", frag(Good, 5, &[]))]);
         let carried = BTreeMap::from([(
             "cockpit.a".to_string(),
-            FragmentCarry { at: 77, status: Good, killed: false },
+            FragmentCarry {
+                at: 77,
+                status: Good,
+                killed: false,
+            },
         )]);
         let kv = merged(&s, &carried);
         assert!(kv.contains(&("_PROBE_AT_a".to_string(), "77".to_string())));
@@ -398,8 +408,18 @@ mod tests {
     fn a_status_carried_moves_with_its_time_and_an_idle_read_changes_nothing() {
         let carry = Carry::default();
         let first = carry_fragments(&carry, &snap(true, &[("p", frag(Good, 40, &[]))]));
-        assert_eq!(first["p"], FragmentCarry { at: 40, status: Good, killed: false });
-        let held = Carry { fragments: first, digest: None };
+        assert_eq!(
+            first["p"],
+            FragmentCarry {
+                at: 40,
+                status: Good,
+                killed: false
+            }
+        );
+        let held = Carry {
+            fragments: first,
+            digest: None,
+        };
         let idle = carry_fragments(&held, &snap(true, &[("p", frag(Good, 99, &[]))]));
         assert_eq!(idle["p"].at, 40);
         let went = carry_fragments(&held, &snap(true, &[("p", frag(Timeout, 120, &[]))]));
@@ -413,12 +433,22 @@ mod tests {
         let held = Carry {
             fragments: BTreeMap::from([(
                 "p".to_string(),
-                FragmentCarry { at: 10, status: Stale, killed: false },
+                FragmentCarry {
+                    at: 10,
+                    status: Stale,
+                    killed: false,
+                },
             )]),
             digest: None,
         };
         let next = carry_fragments(&held, &snap(true, &[("p", frag(Error, 50, &[]))]));
-        assert_eq!(next["p"], FragmentCarry { at: 10, status: Stale, killed: false });
+        assert_eq!(
+            next["p"],
+            FragmentCarry {
+                at: 10,
+                status: Stale,
+                killed: false
+            }
+        );
     }
-
 }

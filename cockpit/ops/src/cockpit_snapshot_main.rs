@@ -4,7 +4,10 @@
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     if args.first().map(String::as_str) == Some("check-config") {
-        std::process::exit(spira_config::process::check_config_verb("cockpit-snapshot", &[]));
+        std::process::exit(spira_config::process::check_config_verb(
+            "cockpit-snapshot",
+            &[],
+        ));
     }
     cockpit_collect::io::bootstrap_config();
     if let Err(e) = cockpit_collect::io::try_run_dir() {

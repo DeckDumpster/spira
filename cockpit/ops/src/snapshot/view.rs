@@ -1,15 +1,16 @@
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard};
 
-use cockpit_collect::probes::inputs::{self, Inputs, Key};
 use crate::lcgather::{self, Held};
+use cockpit_collect::probes::inputs::{self, Inputs, Key};
 use spira_store::lc_call::{LcClient, LcError};
 
 pub const FAST: &str = "view";
 /// [`FAST`] as a tier names it among its probes.
 pub const FAST_PROBE: &str = "cockpit.view";
 pub const SLOW: &str = "view_slow";
-pub const NO_RUNTIME_DIR: &str = "XDG_RUNTIME_DIR is unset: the cockpit document has no runtime directory to be written to";
+pub const NO_RUNTIME_DIR: &str =
+    "XDG_RUNTIME_DIR is unset: the cockpit document has no runtime directory to be written to";
 
 /// Whether `name` (a registry name) is one of the view's groups, which [`probe`] answers
 /// and the probe library does not dispatch.
@@ -117,10 +118,7 @@ pub fn probe(name: &str) -> Option<cockpit_collect::probes::Kv> {
         FAST => (&FAST_HELD, true),
         SLOW => (&SLOW_HELD, false),
         _ => {
-            return cockpit_collect::probes::run(
-                name,
-                cockpit_collect::probes::Cfg::pinned().ok()?,
-            )
+            return cockpit_collect::probes::run(name, cockpit_collect::probes::Cfg::pinned().ok()?)
         }
     };
     let (run_dir, lc, units, pool, resolved) = {
@@ -141,9 +139,8 @@ pub fn probe(name: &str) -> Option<cockpit_collect::probes::Kv> {
         match store_view::held_read(args) {
             Some(held) => held,
             None => crate::lcio::answer(
-                lc.as_ref().ok_or_else(|| {
-                    LcError::Fault("no store socket is configured".into())
-                })?,
+                lc.as_ref()
+                    .ok_or_else(|| LcError::Fault("no store socket is configured".into()))?,
                 args,
             ),
         }
@@ -184,7 +181,7 @@ pub fn key_of(name: &str, live_hold: i64) -> Option<Key> {
     let fast = match name {
         FAST => true,
         SLOW => false,
-        _ => return inputs::key_of(name, live_hold),
+        _ => return inputs::key_of(name),
     };
     let mut i = Inputs::watched()?;
     let (supervised, run, pool) = {
@@ -206,7 +203,7 @@ pub fn key_of(name: &str, live_hold: i64) -> Option<Key> {
             i.value(now().div_euclid(live_hold.max(1)));
             return Some(i.key(hold_secs(fast, group.as_ref())));
         }
-        fast_inputs(&mut i, &run, pool.as_deref(), live_hold);
+        fast_inputs(&mut i, &run, pool.as_deref());
         i.value(retained_snapshot());
     }
     Some(i.key(hold_secs(fast, group.as_ref())))
@@ -228,8 +225,8 @@ fn hold_secs(fast: bool, group: Option<&Held>) -> i64 {
 }
 
 /// What the fast group reads besides the store.
-fn fast_inputs(i: &mut Inputs, run: &Path, pool: Option<&Path>, live_hold: i64) {
-    i.units(live_hold);
+fn fast_inputs(i: &mut Inputs, run: &Path, pool: Option<&Path>) {
+    i.units();
     i.config();
     i.file(&run.join("concierge-session"));
     i.file(&spira_world::halt_stamp_in(run));
@@ -246,7 +243,7 @@ pub fn fast_paths(run_dir: &Path) -> Vec<PathBuf> {
     let pool = round_vm::config::Config::load()
         .ok()
         .map(|c| round_vm::cli::pool_for(&c).state_dir);
-    fast_inputs(&mut i, run_dir, pool.as_deref(), 0);
+    fast_inputs(&mut i, run_dir, pool.as_deref());
     i.into_paths()
 }
 
@@ -258,31 +255,6 @@ pub fn read_again_at(name: &str, at: i64, live_hold: i64) -> i64 {
         return at + live_hold;
     }
     at + hold_secs(fast, group.as_ref())
-}
-
-/// Tells the probes that read unit states that the effect `name` moved a unit.
-pub fn unit_effect(name: &str, input: &str) {
-    use runtime::units::{
-        UNIT_RESTART, UNIT_RUN_SCOPE, UNIT_START, UNIT_START_INSTALLED, UNIT_STOP,
-    };
-    if ![
-        UNIT_START,
-        UNIT_START_INSTALLED,
-        UNIT_STOP,
-        UNIT_RESTART,
-        UNIT_RUN_SCOPE,
-    ]
-    .contains(&name)
-    {
-        return;
-    }
-    if input.contains(runtime::units::DWARF_TASK)
-        || input.contains(runtime::units::DWARF_PREFIX)
-    {
-        inputs::dwarf_started(now());
-    } else {
-        inputs::units_moved();
-    }
 }
 
 /// The claim view as the document in memory holds it; none until both groups have read.

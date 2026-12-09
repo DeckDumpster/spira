@@ -237,7 +237,8 @@ mod tests {
         );
         let (content, age) = with_scheduler("SP_AT='1000000000'\n", Some(&reply), NOW);
         assert_eq!(age, Some(3));
-        let idle = r#"{"tasks":[{"name":"cockpit-snapshot","next_due_at":null,"last_fired_at":1}]}"#;
+        let idle =
+            r#"{"tasks":[{"name":"cockpit-snapshot","next_due_at":null,"last_fired_at":1}]}"#;
         assert_eq!(
             with_scheduler("", Some(idle), NOW).1,
             Some(0),
