@@ -53,7 +53,7 @@ impl FactSource for StoreFacts {
                     let printed = self.read(&argv)?; // BDQ_READ_CONSIDERED="the decider's declared control-store read, made under its name"
                     facts.reads.insert(fact.clone(), printed);
                 }
-                Ask::WikiDirty | Ask::Carry { .. } => {}
+                Ask::WikiDirty | Ask::Published { .. } | Ask::Carry { .. } => {}
             }
         }
         Ok(facts)

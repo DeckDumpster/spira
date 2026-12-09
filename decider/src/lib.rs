@@ -25,7 +25,10 @@ pub enum Arg {
     Text(String),
     /// The scalar at the JSON pointer `pointer` of the decider's own carried state as it stands when
     /// the turn is called; `initially` before it has carried anything.
-    Carried { pointer: String, initially: String },
+    Carried {
+        pointer: String,
+        initially: String,
+    },
 }
 
 impl Arg {
@@ -52,6 +55,9 @@ pub enum Ask {
     Read { fact: String, argv: Vec<Arg> },
     /// Another task's carried state, as its stream last emitted it: [`Facts::carry`] of `task`.
     Carry { task: String },
+    /// A fact a source program publishes, named as its declaration names it, handed over as the
+    /// program printed it: [`Facts::published`] of `fact`. A turn is given one published fact.
+    Published { fact: &'static str },
 }
 
 impl Ask {
@@ -75,6 +81,7 @@ impl Ask {
     pub fn published(&self) -> Option<&'static str> {
         match self {
             Ask::WikiDirty => Some(WIKI_DIRTY),
+            Ask::Published { fact } => Some(fact),
             Ask::LiveLifecycle | Ask::Read { .. } | Ask::Carry { .. } => None,
         }
     }
@@ -112,6 +119,8 @@ pub struct Facts {
     pub reads: BTreeMap<String, String>,
     /// The latest carried state of each [`Ask::Carry`] task that has emitted one, by task name.
     pub carries: BTreeMap<String, String>,
+    /// What the source program answered for each [`Ask::Published`] fact, by its name.
+    pub published: BTreeMap<String, String>,
 }
 
 impl Facts {
@@ -121,6 +130,15 @@ impl Facts {
             .get(fact)
             .map(String::as_str)
             .ok_or_else(|| format!("{fact} is not among the reads the decider declared"))
+    }
+
+    /// The body of the published `fact`, read as `T`.
+    pub fn published<T: DeserializeOwned>(&self, fact: &str) -> Result<T, String> {
+        let body = self
+            .published
+            .get(fact)
+            .ok_or_else(|| format!("{fact} is not among the facts the decider declared"))?;
+        serde_json::from_str(body).map_err(|e| format!("{fact} is unreadable: {e}"))
     }
 
     /// The carried state of `task`; `None` before it has carried any.
@@ -355,5 +373,27 @@ mod tests {
             assert!(why.contains(key), "{why}");
         }
         assert_eq!(Idle::configure(&Values::of([("STEP_MS", "5")])), Ok(5));
+    }
+
+    #[test_id(tq5avb2)]
+    #[test]
+    fn a_published_fact_is_read_by_its_name_and_a_missing_or_unreadable_one_is_refused_by_name() {
+        let facts = Facts {
+            published: [
+                ("sweep.x".to_string(), "[1,2]".to_string()),
+                ("sweep.y".to_string(), "no".to_string()),
+            ]
+            .into(),
+            ..Facts::default()
+        };
+        assert_eq!(facts.published::<Vec<u8>>("sweep.x"), Ok(vec![1, 2]));
+        for missing in ["sweep.z", "sweep.y"] {
+            let why = facts.published::<Vec<u8>>(missing).unwrap_err();
+            assert!(why.contains(missing), "{why}");
+        }
+        assert_eq!(
+            Ask::Published { fact: "sweep.x" }.published(),
+            Some("sweep.x")
+        );
     }
 }

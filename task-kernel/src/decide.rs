@@ -129,19 +129,35 @@ impl<D: Decider> Decides<D> {
             facts: Some(Err(why)),
         };
         match ev.kind.tag.as_str() {
-            EFFECT_SUCCEEDED => match serde_json::from_str::<Wiki>(&ev.kind.body) {
-                Ok(wiki) => Turn {
+            EFFECT_SUCCEEDED if spec.name.ends_with(decider::WIKI_DIRTY) => {
+                match serde_json::from_str::<Wiki>(&ev.kind.body) {
+                    Ok(wiki) => Turn {
+                        event: decider::Event::Woke,
+                        facts: Some(Ok(Facts {
+                            wiki: Some(wiki),
+                            ..Facts::default()
+                        })),
+                    },
+                    Err(e) => {
+                        let why = format!("{} answered {:?}: {e}", spec.name, ev.kind.body);
+                        failed(why.clone(), Outcome::Failed(why))
+                    }
+                }
+            }
+            EFFECT_SUCCEEDED => {
+                let fact = self
+                    .wiring
+                    .source
+                    .and_then(|p| spec.name.strip_prefix(p)?.strip_prefix('.'))
+                    .unwrap_or(&spec.name);
+                Turn {
                     event: decider::Event::Woke,
                     facts: Some(Ok(Facts {
-                        wiki: Some(wiki),
+                        published: [(fact.to_string(), ev.kind.body.clone())].into(),
                         ..Facts::default()
                     })),
-                },
-                Err(e) => {
-                    let why = format!("{} answered {:?}: {e}", spec.name, ev.kind.body);
-                    failed(why.clone(), Outcome::Failed(why))
                 }
-            },
+            }
             EFFECT_FAILED => failed(ev.kind.body.clone(), Outcome::Failed(ev.kind.body.clone())),
             _ => failed(
                 ev.kind.body.clone(),
