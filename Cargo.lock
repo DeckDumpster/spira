@@ -683,12 +683,10 @@ dependencies = [
  "spira-otel",
  "spira-pub",
  "spira-test-id",
- "strand",
  "system-paths",
  "testkit",
  "toml",
  "tsd",
- "work",
 ]
 
 [[package]]
@@ -1795,7 +1793,6 @@ checksum = "d6f6ff9a378485b298a5286656da665ba74413d36db0979633275d2e708145d4"
 name = "release"
 version = "0.1.0"
 dependencies = [
- "bead",
  "libc",
  "runtime",
  "rustc-demangle",
@@ -1846,8 +1843,6 @@ dependencies = [
 name = "round-vm"
 version = "0.1.0"
 dependencies = [
- "batcher",
- "batcher-cut",
  "gate",
  "libc",
  "ports",
@@ -1865,7 +1860,6 @@ dependencies = [
  "spira-store",
  "spira-test-id",
  "system-paths",
- "test-registry",
  "testkit",
  "toml",
  "tsd",
@@ -1876,8 +1870,6 @@ dependencies = [
 name = "rule"
 version = "0.1.0"
 dependencies = [
- "bead",
- "release",
  "serde_json",
  "sop",
  "spira-config",

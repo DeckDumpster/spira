@@ -324,27 +324,6 @@ mod tests {
 
     const REG: &str = "spira/conf.d/SPIRA_HOME_REPO";
 
-    #[test_id(t1evqy3)]
-    #[test]
-    fn the_sp_6gsvrm_settings_file_is_caught_at_the_read_and_not_at_the_test_stub() {
-        let t = fixture("");
-        t.write(
-            "spira-runtime/src/settings.rs",
-            include_str!("../../tests/fixtures/sp6gsvrm_settings.txt"),
-        );
-        let got = run_with(&t, &[REG, ALLOW, "spira-runtime/src/settings.rs"]).unwrap();
-        assert!(
-            got.iter().any(|f| f.starts_with(
-                "config-key-registered: spira-runtime/src/settings.rs:48: SPIRA_REPO "
-            )),
-            "{got:?}"
-        );
-        assert!(
-            !got.iter().any(|f| f.contains("settings.rs:98:")),
-            "{got:?}"
-        );
-    }
-
     #[test_id(tdnx369)]
     #[test]
     fn shell_names_are_caught_in_code_and_not_in_comments() {

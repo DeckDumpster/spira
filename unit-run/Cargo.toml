@@ -15,11 +15,6 @@ name = "unit-run"
 path = "src/main.rs"
 test = false
 
-[[test]]
-name = "accounting"
-path = "tests/accounting.rs"
-required-features = ["integration"]
-
 [features]
 integration = ["spira-config/integration", "spira-otel/integration", "testkit/integration", "system-paths/integration", "tsd/integration", "spira-test-id/integration", "spira-pub/integration", "ports/integration"]
 [dependencies]

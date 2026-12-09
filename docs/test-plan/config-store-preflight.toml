@@ -56,6 +56,11 @@ id = "UC-config-store-preflight-09"
 tier = "T1"
 statement = "release verify and deploy refuse a store lacking a column spira-lc reads or writes, naming it, and report a store they cannot ask as slow or unreachable, never as a mismatch"
 
+[use_case.uncovered]
+reason = "its covering tests were deleted to be rewritten as black-box tests of the built program"
+date = "2026-12-09"
+bead = "sp-pvyq3h"
+
 [[use_case]]
 id = "UC-config-store-preflight-12"
 tier = "T1"
