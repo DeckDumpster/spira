@@ -8,11 +8,13 @@
 
 use crate::incident::{self, Finding};
 use crate::log::log;
+use runtime::units::{UnitHandle, UnitSpec, UnitState, Units};
 use spira_config::bounded::Counted as _;
 use spira_config::input_hash::sha256_hex;
 use spira_config::repos::Registry;
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::sync::Arc;
 
 pub struct Cfg {
     pub release_bin: String,
@@ -23,6 +25,9 @@ pub struct Cfg {
     /// `$SPIRA_RELEASES`: where an accepted release of the head is looked for. `None` when the
     /// box names none, and the retry only rebuilds.
     pub releases: Option<PathBuf>,
+    /// The unit manager: a rolled-back unit's state is read from it, and an activation that
+    /// restarts this check's own unit is started in a unit of its own through it.
+    pub units: Arc<dyn Units>,
 }
 
 impl Cfg {
@@ -32,6 +37,7 @@ impl Cfg {
         retry_secs: i64,
         build_timeout_secs: u64,
         releases: Option<PathBuf>,
+        units: Arc<dyn Units>,
     ) -> Result<Cfg, String> {
         Ok(Cfg {
             release_bin,
@@ -39,6 +45,7 @@ impl Cfg {
             retry_secs,
             build_timeout_secs,
             releases,
+            units,
         })
     }
 }
@@ -214,9 +221,81 @@ fn release_status(cfg: &Cfg, head: &str) -> Result<(String, String), String> {
     Ok((current, state))
 }
 
+const UNDO_MARK: &str = "UNDO INCOMPLETE:";
+
+/// The units that failed to restart on the new release and again, in the undo, on the previous
+/// one. The same failure on both releases is the host's, not the release's.
+fn host_failed_units(why: &str) -> Vec<String> {
+    let Some((activation, undo)) = why.split_once(UNDO_MARK) else {
+        return Vec::new();
+    };
+    let mut units: Vec<String> = Vec::new();
+    let mut rest = undo;
+    while let Some((before, after)) = rest.split_once(" on the previous release:") {
+        if let Some(unit) = before
+            .rsplit_once("restart ")
+            .map(|(_, u)| u.trim())
+            .filter(|u| !u.is_empty() && !u.contains(char::is_whitespace))
+        {
+            if activation.contains(&format!("{unit}: restart failed:"))
+                && !units.iter().any(|x| x == unit)
+            {
+                units.push(unit.to_string());
+            }
+        }
+        rest = after;
+    }
+    units
+}
+
+/// The first of `units` that is not active, with the state it is in.
+fn not_active(cfg: &Cfg, units: &[String]) -> Option<(String, String)> {
+    units.iter().find_map(
+        |u| match cfg.units.facts(&UnitHandle::named(u)).map(|f| f.state) {
+            Ok(UnitState::Active) => None,
+            Ok(state) => Some((u.clone(), format!("{state:?}").to_lowercase())),
+            Err(e) => Some((u.clone(), format!("unread: {e}"))),
+        },
+    )
+}
+
+const ACTIVATION_TASK: &str = "release-activate";
+
+/// Runs in the unit that carries a retried activation: takes the activation lock, and on a
+/// failed activation records it as the retry's failure, since the checking process that
+/// started it may be the unit the activation restarts.
+const RECORD_RETRY: &str = r#"lock=$1; stamp=$2; at=$3; identity=$4; secs=$5; head=$6; shift 6
+exec 9>>"$lock"
+flock -n 9 || exit 0
+err=$(timeout "$secs" "$@" 2>&1 >/dev/null); rc=$?
+[ "$rc" -eq 0 ] && exit 0
+last=$(printf '%s\n' "$err" | awk 'NF { l = $0 } END { print l }')
+printf '%s\n%s\nretry `release activate %s` failed (exit status: %s): %s' "$at" "$identity" "$head" "$rc" "$last" > "$stamp.new" && mv "$stamp.new" "$stamp"
+exit "$rc"
+"#;
+
+/// Where an activation runs.
+enum Run<'a> {
+    /// A child of this process, waited on.
+    Child,
+    /// A unit of its own that survives this process; its failure is recorded in `stamp`.
+    OwnUnit {
+        stamp: &'a Path,
+        at: &'a str,
+        identity: &'a str,
+    },
+}
+
+fn activation_live(cfg: &Cfg, head: &str) -> Option<String> {
+    let name = runtime::units::unit_name(ACTIVATION_TASK, head).ok()?;
+    let state = cfg.units.facts(&UnitHandle::named(&name)).ok()?.state;
+    matches!(state, UnitState::Active | UnitState::Activating).then_some(name)
+}
+
 /// Activate the head's built release from its own binary, under the activation lock land-local
 /// takes (`<queue dir>/<repo>/lock.activate`), and only when the release machine has it
-/// accepted (or published: an activation started and did not finish) and the head is newer
+/// accepted (or published: an activation started and did not finish; or rolled back, when
+/// `host_fault` says the rollback's undo failed the same way) and the head is newer
 /// than `current`: a hand activation of a later release does not clear the marker, and
 /// activating the head over it would roll back.
 fn retry_activate(
@@ -225,8 +304,9 @@ fn retry_activate(
     repo_dir: &Path,
     head: &str,
     (current, state, repo): (&str, &str, &str),
+    (host_fault, run): (bool, Run),
 ) -> Retry {
-    if !matches!(state, "accepted" | "published") {
+    if !(matches!(state, "accepted" | "published") || (host_fault && state == "rolled_back")) {
         return Retry::Not(format!(
             "not activated: release {head} is {state}, not accepted"
         ));
@@ -265,6 +345,22 @@ fn retry_activate(
         );
     }
     let bin = releases.join(head).join("bin/release");
+    if let Run::OwnUnit {
+        stamp,
+        at,
+        identity,
+    } = run
+    {
+        drop(lock);
+        return start_in_own_unit(
+            cfg,
+            &repo_dir.join("lock.activate"),
+            &bin,
+            head,
+            repo,
+            (stamp, at, identity),
+        );
+    }
     // batch-job: release activation restarts units and drains oneshots, bounded by timeout(1)
     let out = Command::new("timeout")
         .arg(cfg.build_timeout_secs.to_string())
@@ -285,6 +381,48 @@ fn retry_activate(
                 .unwrap_or("")
         )),
         Err(e) => Retry::Not(format!("retry could not run {}: {e}", bin.display())),
+    }
+}
+
+fn start_in_own_unit(
+    cfg: &Cfg,
+    lock: &Path,
+    bin: &Path,
+    head: &str,
+    repo: &str,
+    (stamp, at, identity): (&Path, &str, &str),
+) -> Retry {
+    let mut argv: Vec<String> = ["sh", "-c", RECORD_RETRY, "activate-retry"]
+        .map(String::from)
+        .to_vec();
+    argv.extend([
+        lock.display().to_string(),
+        stamp.display().to_string(),
+        at.to_string(),
+        identity.to_string(),
+        cfg.build_timeout_secs.to_string(),
+        head.to_string(),
+        bin.display().to_string(),
+        "activate".to_string(),
+        head.to_string(),
+        "--repo".to_string(),
+        repo.to_string(),
+    ]);
+    let spec = UnitSpec {
+        task: ACTIVATION_TASK.into(),
+        key: head.into(),
+        argv,
+        env: std::env::vars().collect(),
+        cwd: std::env::current_dir().ok(),
+    };
+    match cfg.units.start(&spec) {
+        Ok(h) => Retry::Not(format!(
+            "`release activate {head}` started in its own unit {}; the next pass reads its end from the release state",
+            h.name
+        )),
+        Err(e) => Retry::Not(format!(
+            "not activated: cannot start `release activate {head}` in a unit of its own: {e}"
+        )),
     }
 }
 
@@ -375,10 +513,25 @@ pub fn run(now: i64, queue_dir: &Path, run_dir: &Path, db: &str, home_repo: &str
                         state,
                         repo,
                     } => {
+                        let host_units = if state == "rolled_back" {
+                            host_failed_units(why)
+                        } else {
+                            Vec::new()
+                        };
+                        let waiting = not_active(cfg, &host_units);
+                        let at = format!("{head} {now}");
                         if let Some(failure) = failed_under(&stamped, head, &identity) {
                             Retry::Not(refused(cfg, &spec, &runs, failure))
-                        } else if retry_due(last, now, cfg.retry_secs) {
-                            let _ = std::fs::write(&stamp, format!("{head} {now}"));
+                        } else if let Some(unit) = activation_live(cfg, head) {
+                            Retry::Not(format!(
+                                "`release activate {head}` is still running in {unit}"
+                            ))
+                        } else if let Some((unit, unit_state)) = waiting {
+                            Retry::Not(format!(
+                                "not activated: waits for {unit} to be active (it is {unit_state}); its restart failed on the previous release too, so the fault is the host's"
+                            ))
+                        } else if !host_units.is_empty() || retry_due(last, now, cfg.retry_secs) {
+                            let _ = std::fs::write(&stamp, &at);
                             let tried = match built {
                                 Some(releases) => retry_activate(
                                     cfg,
@@ -386,6 +539,18 @@ pub fn run(now: i64, queue_dir: &Path, run_dir: &Path, db: &str, home_repo: &str
                                     &e.path(),
                                     head,
                                     (&current, &state, &repo),
+                                    if host_units.is_empty() {
+                                        (false, Run::Child)
+                                    } else {
+                                        (
+                                            true,
+                                            Run::OwnUnit {
+                                                stamp: &stamp,
+                                                at: &at,
+                                                identity: &identity,
+                                            },
+                                        )
+                                    },
                                 ),
                                 None => retry_build(cfg, &repo, head),
                             };
@@ -454,6 +619,13 @@ pub fn run(now: i64, queue_dir: &Path, run_dir: &Path, db: &str, home_repo: &str
 #[cfg(test)]
 mod tests {
     use super::*;
+    use runtime::units::UnitState;
+
+    fn scripted_units() -> Arc<dyn Units> {
+        Arc::new(runtime::units::ScriptedUnits::new(Arc::new(
+            runtime::ports::VirtualClock::new(0),
+        )))
+    }
 
     #[test_id(t4lj8r0)]
     #[test]
@@ -557,6 +729,7 @@ mod tests {
             retry_secs: 1800,
             build_timeout_secs: 5,
             releases: Some(releases.clone()),
+            units: scripted_units(),
         };
         run(1000, &queue, &run_dir, "db", "spira", &cfg);
         let got = std::fs::read_to_string(&calls).unwrap_or_default();
@@ -609,11 +782,16 @@ mod tests {
         t: testkit::TempDir,
         cfg: Cfg,
         head: String,
+        units: Arc<runtime::units::ScriptedUnits>,
         _env: testkit::EnvGuard,
     }
 
     impl NotBuilt {
         fn new(superseded: bool) -> Self {
+            Self::in_state(superseded, "accepted")
+        }
+
+        fn in_state(superseded: bool, state: &str) -> Self {
             crate::incident::recorder::start();
             let t = testkit::TempDir::new("deploy-fault-not-built");
             let (repo, old, new) = two_commits(t.path());
@@ -625,23 +803,29 @@ mod tests {
             std::fs::write(&layer, "[spira]\n").unwrap();
             let env = testkit::env(&[("SPIRA_TOML", layer.to_str())]);
             let bin = t.path().join("release");
-            testkit::write_exe(&bin, &format!("#!/bin/sh\nif [ \"$1\" = status ]; then echo '{{\"current\":\"{current}\",\"releases\":[{{\"sha\":\"{head}\",\"state\":\"accepted\"}}]}}'; exit 0; fi\necho \"$*\" >> {}\necho 'release: refused; nothing changed' >&2\nexit 1\n", t.path().join("calls").display()));
+            testkit::write_exe(&bin, &format!("#!/bin/sh\nif [ \"$1\" = status ]; then echo '{{\"current\":\"{current}\",\"releases\":[{{\"sha\":\"{head}\",\"state\":\"{state}\"}}]}}'; exit 0; fi\necho \"$*\" >> {}\necho 'release: refused; nothing changed' >&2\nexit 1\n", t.path().join("calls").display()));
             std::fs::write(
                 t.path().join("queue/spira/deploy-fault"),
                 format!("{head} release build exited 1\n"),
             )
             .unwrap();
+            let units = Arc::new(runtime::units::ScriptedUnits::new(Arc::new(
+                runtime::ports::VirtualClock::new(0),
+            )));
+            units.script(ACTIVATION_TASK, 60_000, runtime::units::Exit::Code(0));
             let cfg = Cfg {
                 release_bin: bin.display().to_string(),
                 repos: mapped("spira", &repo),
                 retry_secs: 1800,
                 build_timeout_secs: 5,
                 releases: Some(t.path().join("releases")),
+                units: units.clone(),
             };
             NotBuilt {
                 t,
                 cfg,
                 head,
+                units,
                 _env: env,
             }
         }
@@ -705,6 +889,138 @@ mod tests {
                 .write_all(text.as_bytes())
                 .unwrap();
         }
+    }
+
+    const HOST_FAULT: &str = "release activate exited 1: activating x failed, rolled back to y | spira-runtime-prod.service: restart failed: unit manager: systemd: auth: Resource temporarily unavailable (os error 11) | UNDO INCOMPLETE: | restart spira-runtime-prod.service on the previous release: systemctl --user restart spira-runtime-prod.service failed (exit status: 1)";
+    const UNIT: &str = "spira-runtime-prod.service";
+
+    impl NotBuilt {
+        fn rolled_back(why: &str, unit: Option<UnitState>) -> Self {
+            let f = Self::in_state(false, "rolled_back");
+            f.build_release();
+            std::fs::write(
+                f.t.path().join("queue/spira/deploy-fault"),
+                format!("{} {why}\n", f.head),
+            )
+            .unwrap();
+            if let Some(state) = unit {
+                f.units.install(
+                    UNIT,
+                    runtime::units::UnitFacts {
+                        state,
+                        main_pid: None,
+                        exit: None,
+                        since_ms: None,
+                    },
+                );
+            }
+            f
+        }
+
+        fn started(&self) -> Vec<String> {
+            let name = runtime::units::unit_name(ACTIVATION_TASK, &self.head).unwrap();
+            self.units.argv(&name)
+        }
+    }
+
+    #[test_id(t1hq6mw)]
+    #[test]
+    fn a_rollback_whose_undo_failed_on_the_same_unit_is_activated_once_that_unit_is_active() {
+        let f = NotBuilt::rolled_back(HOST_FAULT, Some(UnitState::Active));
+        f.pass(1000);
+        let argv = f.started();
+        let bin =
+            f.t.path()
+                .join("releases")
+                .join(&f.head)
+                .join("bin/release");
+        let want = [bin.display().to_string(), "activate".into(), f.head.clone()];
+        assert!(
+            argv.windows(3).any(|w| w == want),
+            "`release activate <head>` runs from the head's own binary in a unit: {argv:?}"
+        );
+        assert_eq!(f.ran("activate "), 0, "this process does not run it");
+        assert!(f.t.path().join("queue/spira/deploy-fault").exists());
+        assert!(
+            !f.last_alarm().contains("not accepted"),
+            "{}",
+            f.last_alarm()
+        );
+    }
+
+    #[test_id(tzgq5t9)]
+    #[test]
+    fn the_retry_of_a_rollback_is_not_a_child_of_the_checking_process() {
+        let f = NotBuilt::rolled_back(HOST_FAULT, Some(UnitState::Active));
+        f.pass(1000);
+        assert!(
+            f.units.calls().iter().any(|c| c.starts_with("start ")),
+            "{:?}",
+            f.units.calls()
+        );
+        assert_eq!(f.ran("activate "), 0);
+    }
+
+    #[test_id(t7c4v2d)]
+    #[test]
+    fn a_rollback_whose_unit_is_not_yet_active_waits_for_it_and_activates_nothing() {
+        let f = NotBuilt::rolled_back(HOST_FAULT, Some(UnitState::Activating));
+        f.pass(1000);
+        assert!(f.started().is_empty());
+        assert_eq!(f.ran("activate "), 0);
+        let alarm = f.last_alarm();
+        assert!(
+            alarm.contains(&format!("waits for {UNIT} to be active")),
+            "{alarm}"
+        );
+    }
+
+    #[test_id(tr2w7kb)]
+    #[test]
+    fn a_failed_activation_in_its_own_unit_stamps_the_failure_under_its_identity() {
+        let t = testkit::TempDir::new("deploy-fault-wrapper");
+        let (bin, stamp) = (t.path().join("release"), t.path().join("stamp"));
+        testkit::write_exe(
+            &bin,
+            "#!/bin/sh\necho first >&2\necho 'last words' >&2\nexit 3\n",
+        );
+        let o = Command::new("sh")
+            .args(["-c", RECORD_RETRY, "activate-retry"])
+            .arg(t.path().join("lock"))
+            .arg(&stamp)
+            .args(["abc 1000", "ident", "5", "abc"])
+            .arg(&bin)
+            .output()
+            .unwrap();
+        assert_eq!(o.status.code(), Some(3));
+        let text = std::fs::read_to_string(&stamp).unwrap();
+        assert_eq!(
+            failed_under(&text, "abc", "ident"),
+            Some("retry `release activate abc` failed (exit status: 3): last words")
+        );
+    }
+
+    #[test_id(tn3k8fy)]
+    #[test]
+    fn a_rolled_back_release_whose_undo_did_not_fail_is_not_activated() {
+        let why = "release activate exited 1: activating x failed, rolled back to y | spira-runtime-prod.service: restart failed: Job failed";
+        let f = NotBuilt::rolled_back(why, Some(UnitState::Active));
+        f.pass(1000);
+        assert!(f.started().is_empty());
+        assert_eq!(f.ran("activate "), 0);
+        assert!(
+            f.last_alarm().contains("is rolled_back, not accepted"),
+            "{}",
+            f.last_alarm()
+        );
+    }
+
+    #[test_id(tq9d2xe)]
+    #[test]
+    fn an_undo_failure_on_another_unit_than_the_activations_does_not_make_it_the_hosts() {
+        let why = "other.service: restart failed: x | UNDO INCOMPLETE: | restart spira-runtime-prod.service on the previous release: y";
+        assert!(host_failed_units(why).is_empty());
+        assert_eq!(host_failed_units(HOST_FAULT), [UNIT]);
     }
 
     #[test_id(tfex8g7)]
@@ -891,6 +1207,7 @@ mod tests {
                     1800,
                     5,
                     Some(at("releases")),
+                    scripted_units(),
                 )
             })
             .unwrap()
@@ -969,6 +1286,7 @@ mod tests {
             retry_secs: 1800,
             build_timeout_secs: 5,
             releases: None,
+            units: scripted_units(),
         };
         let reference = format!("incident:deploy-fault:spira:{}", f.head);
         std::fs::write(

@@ -447,6 +447,7 @@ pub fn run(check: &str, carry: &Carry) -> Result<String, String> {
                     .ok()
                     .filter(|r| !r.is_empty())
                     .map(PathBuf::from),
+                runtime::units::host(getenv("SPIRA_SYSTEMCTL").as_deref()),
             )?;
             deploy_fault::run(
                 n,
