@@ -1595,7 +1595,6 @@ pub fn run(seed: u64, script: Script) -> Result<Run, String> {
 /// One run, with `extra` laying the scenario's own doubles over the loop's.
 fn shipped_programs() -> Result<sim::programs::ShippedPrograms, String> {
     let starts = [
-        std::env::var_os("SPIRA_HOME").map(std::path::PathBuf::from),
         std::env::var_os("CARGO_MANIFEST_DIR").map(std::path::PathBuf::from),
         std::env::current_exe().ok(),
     ];
