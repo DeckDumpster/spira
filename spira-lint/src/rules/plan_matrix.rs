@@ -3,9 +3,8 @@
 //! case that loses its last cover is not refused: deleting tests writes the plan. Ported
 //! from `spira/plan-matrix-fence.sh` (sp-ufbkh). Contract: DESIGN.md.
 //!
-//! It judges the tree spira-lint walks (the gate tree, at the gate) against [`Tree::base`];
-//! the bash fence was skipped at every gate because its caller compared `SPIRA_GATE_REPO`
-//! (the repository) with the tree it sat in (the gate's worktree), and they never matched.
+//! It judges the tree spira-lint walks (the gate tree, at the gate); [`Tree::base`] is read
+//! only for the count of shell suites the fence line reports.
 
 use crate::SyncCell as Cell;
 use std::collections::BTreeMap;
