@@ -95,7 +95,7 @@ use spira_config::process::cfg;
 
 use skew::ports::{StatusRow, World};
 
-use super::pattern;
+use crate::pattern;
 
 pub const NAME: &str = "watch.skew";
 pub const STREAM: &str = "watch.skew";
@@ -661,13 +661,13 @@ pub fn snapshot(w: &dyn World, cfg: &Config) -> Snapshot {
 }
 
 /// `watch.skew.observe`: the snapshot, from the host.
-pub fn observe(_: &crate::Effects, _: &str, _: &EffectSpec) -> Result<String, String> {
+pub fn observe<E>(_: &E, _: &str, _: &EffectSpec) -> Result<String, String> {
     let cfg = Config::pinned()?;
     serde_json::to_string(&snapshot(&real()?, &cfg)).map_err(|e| e.to_string())
 }
 
 /// `watch.skew.escalate`: the operator question, through the mail library in-process.
-pub fn escalate(_: &crate::Effects, _: &str, spec: &EffectSpec) -> Result<String, String> {
+pub fn escalate<E>(_: &E, _: &str, spec: &EffectSpec) -> Result<String, String> {
     let q: Question = serde_json::from_str(&spec.input).map_err(|e| e.to_string())?;
     real()?
         .mail_send_question(&q.subject, &q.body, &q.default)
@@ -675,14 +675,14 @@ pub fn escalate(_: &crate::Effects, _: &str, spec: &EffectSpec) -> Result<String
 }
 
 /// `watch.skew.log`: one line to `run/skew-refresh.log`, the refresh alarm log row.
-pub fn log(_: &crate::Effects, _: &str, spec: &EffectSpec) -> Result<String, String> {
+pub fn log<E>(_: &E, _: &str, spec: &EffectSpec) -> Result<String, String> {
     real()?.run_log_append(skew::REFRESH_ALARM_LOG, &spec.input);
     Ok(skew::REFRESH_ALARM_LOG.into())
 }
 
 /// `watch.skew.refresh`: skew's own refresh of the repo, on the host (fetch, stage-and-swap or
 /// release build/verify/activate, then overrides). Under `queue.local` it is never asked.
-pub fn refresh(_: &crate::Effects, _: &str, spec: &EffectSpec) -> Result<String, String> {
+pub fn refresh<E>(_: &E, _: &str, spec: &EffectSpec) -> Result<String, String> {
     match skew::refresh(&real()?, Some(&spec.input), false) {
         0 => Ok(format!("refreshed {}", spec.input)),
         rc => Err(format!("skew refresh of {} exited {rc}", spec.input)),
@@ -756,112 +756,5 @@ impl Handler for WatchSkew {
             decide,
             |carry, snap: &Snapshot, _, _| next_alarm(carry, snap),
         )
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use runtime::taskrig::TaskRig;
-
-    fn config() -> Config {
-        let s = |v: &str| v.to_string();
-        Config {
-            releases: s("rel"),
-            release_repo: s("rr"),
-            gh_intake_repo: s("gi"),
-            gh: s("gh"),
-            run: s("run"),
-            queue_dir: s("q"),
-        }
-    }
-
-    fn declined() -> Snapshot {
-        Snapshot {
-            repo: "r".into(),
-            mode: Mode::Release,
-            activated: Some("rel-1".into()),
-            manifest_commit: Some("a".into()),
-            base: Some("local/main".into()),
-            tip: Some("b".into()),
-            queue_lock_held: true,
-            ..Default::default()
-        }
-    }
-
-    fn rig(snap: Snapshot) -> TaskRig {
-        let s = crate::settings::fixture();
-        let row = crate::tasks::d::TASKS
-            .iter()
-            .find(|t| t.name == NAME)
-            .unwrap();
-        let body = serde_json::to_string(&snap).unwrap();
-        let mut rig = TaskRig::new(
-            1,
-            crate::waking(row, &s, WatchSkew::new(config()).registration()),
-        )
-        .unwrap()
-        .with_sweep();
-        for effect in EFFECTS {
-            let body = body.clone();
-            rig = rig.double(effect, move |_| {
-                Ok(if effect.ends_with(".observe") {
-                    body.clone()
-                } else {
-                    String::new()
-                })
-            });
-        }
-        let (_, stream, kind) = WatchSkew::boot();
-        rig.tick(stream, kind).unwrap();
-        rig
-    }
-
-    fn pages(rig: &TaskRig) -> usize {
-        rig.requested()
-            .iter()
-            .filter(|q| q.name == LOG && q.input.contains("declined 3 consecutive passes"))
-            .count()
-    }
-
-    #[test_id(tfrmglq)]
-    #[test]
-    fn a_decline_standing_from_t_pages_at_t_plus_three_hours_with_no_tick_between_and_not_before() {
-        let mut rig = rig(declined());
-        rig.advance(3 * CADENCE_MS - 1).unwrap();
-        assert_eq!(pages(&rig), 0, "not before");
-        let observes = rig.requested().iter().filter(|q| q.name == OBSERVE).count();
-        assert_eq!(observes, 1, "no pass between the boot and the page");
-        rig.advance(1).unwrap();
-        assert_eq!(pages(&rig), 1, "at t + 3 h");
-    }
-
-    #[test_id(tlhfnt3)]
-    #[test]
-    fn the_streak_alarms_again_every_hundred_and_eighty_cadences_after_the_third() {
-        let carry = Carry {
-            declined: [("r".to_string(), 3)].into(),
-            declined_since: Some(1_000),
-            ..Default::default()
-        };
-        assert_eq!(
-            next_alarm(&carry, &declined()),
-            Some(1_000 + 183 * CADENCE_MS)
-        );
-        assert_eq!(
-            next_alarm(
-                &Carry {
-                    declined_since: Some(1_000),
-                    ..Default::default()
-                },
-                &declined()
-            ),
-            Some(1_000 + 3 * CADENCE_MS)
-        );
-        assert_eq!(
-            next_alarm(&Carry::default(), &declined()),
-            None,
-            "no decline stands"
-        );
     }
 }

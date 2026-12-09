@@ -68,7 +68,7 @@ use runtime::event::*;
 use serde::{Deserialize, Serialize};
 use spira_config::process::cfg;
 
-use super::pattern;
+use crate::{pattern, Host};
 
 pub const NAME: &str = "watch.sop_lint";
 pub const STREAM: &str = "watch.sop_lint";
@@ -237,12 +237,12 @@ pub const WORD_CAP: u64 = 250;
 
 /// The probe: the halt stamp, and the shelf over the store's `content memories --json`. A failed
 /// or unparseable read is `shelf: None`, the blind case, never an empty shelf.
-pub fn observe(e: &crate::Effects, _key: &str, _spec: &EffectSpec) -> Result<String, String> {
-    let halted = e.world.run_dir.join("world.halted").exists();
+pub fn observe<E: Host>(e: &E, _key: &str, _spec: &EffectSpec) -> Result<String, String> {
+    let halted = e.run_dir().join("world.halted").exists();
     let shelf = if halted {
         None
     } else {
-        spira_store::lc_call::LcClient::socket(&e.world.lc_socket)
+        spira_store::lc_call::LcClient::socket(e.lc_socket())
             .answer(&["content", "memories", "--json"])
             .ok()
             .and_then(|raw| sop::shelf::parse(&raw))
@@ -277,7 +277,7 @@ fn open_references() -> Vec<String> {
 
 /// The filing, in-process as `incident file <title> -` files it: deduplicated on the incident
 /// reference, held on its incident row while the content store is down.
-pub fn file_incident(_e: &crate::Effects, _key: &str, spec: &EffectSpec) -> Result<String, String> {
+pub fn file_incident<E>(_e: &E, _key: &str, spec: &EffectSpec) -> Result<String, String> {
     let f: Filing = serde_json::from_str(&spec.input)
         .map_err(|e| format!("{FILE_INCIDENT}: bad input: {e}"))?;
     incident::intake::file_payload_with(&f.title, f.body.as_bytes(), |e| {
@@ -287,11 +287,7 @@ pub fn file_incident(_e: &crate::Effects, _key: &str, spec: &EffectSpec) -> Resu
 }
 
 /// Closes the incident whose condition the lint no longer reads, cause `cleared`.
-pub fn close_incident(
-    _e: &crate::Effects,
-    _key: &str,
-    spec: &EffectSpec,
-) -> Result<String, String> {
+pub fn close_incident<E>(_e: &E, _key: &str, spec: &EffectSpec) -> Result<String, String> {
     let c: Closing = serde_json::from_str(&spec.input)
         .map_err(|e| format!("{CLOSE_INCIDENT}: bad input: {e}"))?;
     let bd = incident::real::RealBd::from_env()?;

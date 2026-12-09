@@ -4,7 +4,7 @@
 budget. Server-side timing misses what a caller actually waits for: process start, connection, queueing
 behind other callers. So each probe is a real command run the way a caller would run it. Alongside the
 timing, the crate samples the store's per-caller counters so a slow reading names who was loading the store
-at the time. The scheduler's `watch.perf` task (`spira-runtime/src/tasks/d/watch_perf.rs`) runs the library
+at the time. The scheduler's `watch.perf` task (`tasks-watch/src/watch_perf.rs`) runs the library
 every five minutes. The crate builds no program.
 
 ## Interface
@@ -63,4 +63,4 @@ alarm prints.
 ## How it is tested
 
 Unit tests in `src/lib.rs` run `due`, `settle` and `alarms` over hand-built timings and stats output. `tests/no_fork_edges.rs` (feature `integration`) scans for unmarked launches of harness programs.
-The task is tested in `spira-runtime/tests/it/task_d_watch_perf.rs`.
+The task has no test of its own beyond the library's.

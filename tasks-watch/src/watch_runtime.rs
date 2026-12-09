@@ -85,8 +85,8 @@ use runtime::event::*;
 use serde::{Deserialize, Serialize};
 use spira_config::process::cfg;
 
-use super::pattern;
-use crate::watchers::{answered_spec, carried};
+use crate::pattern;
+use task_kernel::answers::{answered_spec, carried};
 
 pub const NAME: &str = "watch.runtime";
 pub const STREAM: &str = "watch.runtime";
@@ -651,23 +651,6 @@ pub fn metrics(endpoint: Option<&str>, input: &str) -> Result<String, String> {
         "{} cannot check, {} filed",
         m.cannot_check, m.filed
     ))
-}
-
-pub fn declared() -> Vec<crate::compose::Declared> {
-    use crate::compose::{run_with, Declared, Delivery};
-    vec![Declared {
-        delivers: Delivery::Metric("spira_runtime_watch_cannot_check"),
-        drive: |hosted, _| {
-            run_with(
-                hosted,
-                METRICS,
-                &Metrics {
-                    cannot_check: 1,
-                    filed: 1,
-                },
-            )
-        },
-    }]
 }
 
 /// A `cannot check` line appended to `run/runtime-watch.log`, the `runtime-watch|log` row.

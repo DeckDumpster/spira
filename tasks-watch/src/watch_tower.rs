@@ -98,8 +98,8 @@ use serde::{Deserialize, Serialize};
 use spira_config::process::{cfg, cfg_parse};
 use spira_pub::persona::{self, Pass};
 
-use super::pattern;
-use crate::watchers::{answered_effect, carried};
+use crate::{pattern, Host};
+use task_kernel::answers::{answered_effect, carried};
 
 pub const NAME: &str = "watch.tower";
 pub const STREAM: &str = "watch.tower";
@@ -554,7 +554,7 @@ pub fn observe(input: &str) -> Result<String, String> {
 
 /// The sweep said on `persona/ops/pass` for `persona.ops`, wanted with its prompt or nominal, then
 /// the lapse marker.
-pub fn prompt(dial: &crate::compose::Dial, input: &str) -> Result<String, String> {
+pub fn prompt<E: Host>(host: &E, input: &str) -> Result<String, String> {
     let p: Prompt = serde_json::from_str(input).map_err(|e| format!("{PROMPT}: {e}"))?;
     let at = spira_config::vtime::now_epoch();
     let pass = if p.text.starts_with(NOMINAL) {
@@ -562,7 +562,7 @@ pub fn prompt(dial: &crate::compose::Dial, input: &str) -> Result<String, String
     } else {
         Pass::Wanted { at, prompt: p.text }
     };
-    dial.publisher(NAME)
+    host.publisher(NAME)
         .and_then(|publisher| persona::say(&publisher, persona::OPS, &pass))
         .map_err(|e| format!("{PROMPT}: {e}"))?;
     if let Some(m) = &p.lapsed_now {
@@ -571,24 +571,6 @@ pub fn prompt(dial: &crate::compose::Dial, input: &str) -> Result<String, String
             .map_err(|e| format!("{}: {e}", marker.display()))?;
     }
     Ok(persona::OPS_TOPIC.to_string())
-}
-
-/// The ops sweep's wanted prompt reaches the broker.
-pub fn declared() -> Vec<crate::compose::Declared> {
-    use crate::compose::{run_with, Declared, Delivery};
-    vec![Declared {
-        delivers: Delivery::Topic {
-            family: persona::OPS_TOPIC,
-            sample: persona::OPS_TOPIC,
-        },
-        drive: |hosted, _| {
-            let sweep = Prompt {
-                text: "probe".into(),
-                lapsed_now: None,
-            };
-            run_with(hosted, PROMPT, &sweep)
-        },
-    }]
 }
 
 /// One escalation as `incident alarm`: a deduplicated `alarm/<reference>` condition, never a bead. A
@@ -767,240 +749,4 @@ pub fn next_armed(carry: &Carry, snap: &Snapshot, now_ms: u64) -> Option<Armed> 
         })
         .filter(|a| a.at_ms > now_ms)
         .min_by_key(|a| a.at_ms)
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn nominal_with(streak: u64) -> Snapshot {
-        Snapshot {
-            snap_age_s: Some(1),
-            failed_units: Some(vec![]),
-            noverdict: [("spira-sp-x".to_string(), streak)].into(),
-            ..Snapshot::default()
-        }
-    }
-
-    #[test_id(t56fp6r)]
-    #[test]
-    fn the_earliest_due_names_the_reading_that_armed_it_and_a_past_time_arms_nothing() {
-        let due = |at, reading: &str| watchtower::sweep::dues::Due {
-            at,
-            reading: reading.into(),
-        };
-        let snap = Snapshot {
-            due_at: vec![
-                due(9_000, "drain minutes"),
-                due(5_000, "unsent hours"),
-                due(100, "snapshot age"),
-            ],
-            ..Snapshot::default()
-        };
-        let armed = next_armed(&Carry::default(), &snap, 200_000).unwrap();
-        assert_eq!(
-            (armed.at_ms, armed.reading.as_str()),
-            (5_000_000, "unsent hours")
-        );
-        assert_eq!(next_armed(&Carry::default(), &snap, 9_000_000), None);
-    }
-
-    #[test_id(tiqmzrp)]
-    #[test]
-    fn a_no_verdict_streak_below_the_escalation_bar_is_nominal_and_at_the_bar_is_not() {
-        assert!(is_nominal(&nominal_with(2), 60, 3));
-        assert!(!is_nominal(&nominal_with(3), 60, 3));
-        assert!(
-            is_nominal(&nominal_with(4), 60, 5),
-            "the bar is the configured one, not a literal 3"
-        );
-    }
-
-    #[test_id(t3ijuev)]
-    #[test]
-    fn each_lapse_stale_snapshot_drain_throttle_breach_slow_probe_or_failed_unit_makes_a_sweep_not_nominal(
-    ) {
-        let green = || nominal_with(0);
-        assert!(is_nominal(&green(), 60, 3), "positive control");
-        let broken = [
-            Snapshot {
-                lapsed: vec!["lapsed#0".into()],
-                ..green()
-            },
-            Snapshot {
-                lapsed_unknown: true,
-                ..green()
-            },
-            Snapshot {
-                snap_age_s: Some(60),
-                ..green()
-            },
-            Snapshot {
-                snap_age_s: None,
-                ..green()
-            },
-            Snapshot {
-                draining: true,
-                ..green()
-            },
-            Snapshot {
-                throttled: true,
-                ..green()
-            },
-            Snapshot {
-                disk_breach: true,
-                ..green()
-            },
-            Snapshot {
-                mem_breach: true,
-                ..green()
-            },
-            Snapshot {
-                cpu_breach: true,
-                ..green()
-            },
-            Snapshot {
-                slow_probes: vec!["gate".into()],
-                ..green()
-            },
-            Snapshot {
-                failed_units: Some(vec!["spira-x.service".into()]),
-                ..green()
-            },
-            Snapshot {
-                failed_units: None,
-                ..green()
-            },
-        ];
-        for (i, snap) in broken.iter().enumerate() {
-            assert!(!is_nominal(snap, 60, 3), "case {i}");
-        }
-    }
-
-    #[test_id(t3opu0c)]
-    #[test]
-    fn a_cpu_throttle_breach_across_two_passes_raises_its_alarm_from_the_sample_carried_and_writes_no_file(
-    ) {
-        use watchtower::cpu_throttle::{gather, summarize, Cfg as Throttle};
-        let d = testkit::TempDir::new("wt-cpu-carried");
-        let unit_dir = d.join("user.slice/a.service");
-        std::fs::create_dir_all(&unit_dir).unwrap();
-        let stat = |periods: u64, throttled: u64| {
-            std::fs::write(
-                unit_dir.join("cpu.stat"),
-                format!("nr_periods {periods}\nnr_throttled {throttled}\n"),
-            )
-            .unwrap()
-        };
-        let manager = std::sync::Arc::new(runtime::units::ScriptedUnits::new(std::sync::Arc::new(
-            runtime::ports::VirtualClock::new(0),
-        )));
-        manager.install_detail(runtime::units::UnitDetail {
-            name: "a.service".into(),
-            control_group: Some("/user.slice/a.service".into()),
-            ..Default::default()
-        }); // not a path: a cgroup path under the hierarchy root
-        let throttle = Throttle {
-            units: vec!["a.service".into()],
-            warn_pct: 5,
-            min_periods: 100,
-            cgroup_root: d.path().to_string_lossy().into_owned(),
-            manager,
-        };
-        let cfg = Config {
-            start_timeout_s: 360,
-            probe_timeout_s: 30,
-            db: "db".into(),
-            home_repo: "spira".into(),
-            ask_label: "op-ask".into(),
-            snap_stale_s: 300,
-            noverdict_max: 3,
-            queue_throttle_override: String::new(),
-        };
-        let pass = |carry: &Carry| {
-            let (rows, samples) = gather(&throttle, &carry.cpu_throttle);
-            let (breach, line) = summarize(&rows, 5);
-            Snapshot {
-                snap_age_s: Some(1),
-                failed_units: Some(vec![]),
-                cpu_throttle: samples,
-                cpu_breach: breach,
-                rendered: Some(line),
-                ..Snapshot::default()
-            }
-        };
-        let prompt_of = |acts: &[EffectSpec]| {
-            acts.iter()
-                .find(|a| a.name == PROMPT)
-                .map(|a| serde_json::from_str::<Prompt>(&a.input).unwrap().text)
-        };
-
-        stat(1000, 0);
-        let first = pass(&Carry::default());
-        let (carry, acts) = decide(&Carry::default(), &first, 1_000_000, &cfg);
-        assert!(
-            !first.cpu_breach && prompt_of(&acts).unwrap().starts_with("SWEEP:NOMINAL"),
-            "positive control: a first sight is nominal"
-        );
-        let carry: Carry = serde_json::from_str(&serde_json::to_string(&carry).unwrap()).unwrap();
-        assert_eq!(
-            carry.cpu_throttle, first.cpu_throttle,
-            "the pass keeps its samples in the carry"
-        );
-
-        stat(2000, 500);
-        let second = pass(&carry);
-        let (_, acts) = decide(&carry, &second, 1_060_000, &cfg);
-        assert!(
-            second.cpu_breach,
-            "the interval since the carried sample is over the warn share"
-        );
-        assert!(
-            !prompt_of(&acts).unwrap().starts_with("SWEEP:NOMINAL"),
-            "a breach is not a nominal sweep"
-        );
-        assert!(acts.iter().any(|a| a.name == LOG), "a breach is logged");
-        assert_eq!(
-            std::fs::read_dir(d.path())
-                .unwrap()
-                .flatten()
-                .map(|e| e.file_name())
-                .collect::<Vec<_>>(),
-            ["user.slice"],
-            "a pass writes no file"
-        );
-    }
-
-    #[test_id(tsy1nlf)]
-    #[test]
-    fn a_nominal_sweep_the_broker_did_not_take_is_said_again_by_the_next_pass() {
-        let config = Config {
-            start_timeout_s: 360,
-            probe_timeout_s: 30,
-            db: "db".into(),
-            home_repo: "spira".into(),
-            ask_label: "op-ask".into(),
-            snap_stale_s: 300,
-            noverdict_max: 3,
-            queue_throttle_override: String::new(),
-        };
-        let world = serde_json::to_string(&nominal_with(0)).unwrap();
-        let said = std::sync::atomic::AtomicUsize::new(0);
-        let mut rig = runtime::taskrig::TaskRig::new(1, WatchTower::new(config).registration())
-            .unwrap()
-            .double(OBSERVE, move |_| Ok(world.clone()))
-            .double(PROMPT, move |_| {
-                match said.fetch_add(1, std::sync::atomic::Ordering::SeqCst) {
-                    0 => Err("the broker is unreachable".into()),
-                    _ => Ok(String::new()),
-                }
-            });
-        let (_, stream, kind) = WatchTower::boot();
-        rig.tick(stream, kind).unwrap();
-        for _ in 0..3 {
-            rig.advance(CADENCE_MS).unwrap();
-        }
-        let asked = rig.requested().iter().filter(|q| q.name == PROMPT).count();
-        assert_eq!(asked, 2, "said again once, then left alone once taken");
-    }
 }

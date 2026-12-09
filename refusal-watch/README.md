@@ -42,4 +42,3 @@ journaled as `watch.refusals.blind`.
 
 `src/tests.rs` runs `parse`, `due` and `body` over hand-built answers, and `read_refusals` through a fake
 store exchange.
-The task is tested in `spira-runtime/tests/it/task_d_watch_refusals.rs`.

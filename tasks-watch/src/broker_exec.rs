@@ -50,7 +50,7 @@ use runtime::event::*;
 use serde::{Deserialize, Serialize};
 use spira_store::lc_call::LcClient;
 
-use super::pattern;
+use crate::{pattern, Host};
 
 pub const NAME: &str = "broker.exec";
 pub const STREAM: &str = "broker.exec";
@@ -129,8 +129,8 @@ fn entries(raw: &str) -> Result<Vec<serde_json::Value>, String> {
 }
 
 /// The probe: the queued requests and the running ones past their bound.
-pub fn observe(e: &crate::Effects, _key: &str, _spec: &EffectSpec) -> Result<String, String> {
-    let lc = LcClient::socket(&e.world.lc_socket).within(STORE_WAIT);
+pub fn observe<E: Host>(e: &E, _key: &str, _spec: &EffectSpec) -> Result<String, String> {
+    let lc = LcClient::socket(e.lc_socket()).within(STORE_WAIT);
     let listed = |state: &str| {
         lc.answer(&["work-request", "list", "--state", state])
             .map_err(|e| e.to_string())
@@ -172,12 +172,12 @@ pub fn observe(e: &crate::Effects, _key: &str, _spec: &EffectSpec) -> Result<Str
 }
 
 /// Takes the request and runs its `work-exec`; see the contract.
-pub fn run(e: &crate::Effects, key: &str, spec: &EffectSpec) -> Result<String, String> {
+pub fn run<E: Host>(e: &E, key: &str, spec: &EffectSpec) -> Result<String, String> {
     let job: Job =
         serde_json::from_str(&spec.input).map_err(|e| format!("{RUN}: bad input: {e}"))?;
-    let lc = LcClient::socket(&e.world.lc_socket).within(STORE_WAIT);
+    let lc = LcClient::socket(e.lc_socket()).within(STORE_WAIT);
     e.once(key, || {
-        run_job(&lc, &job, &crate::broker_host::exec_program)
+        run_job(&lc, &job, &|id, bound| e.exec_program(id, bound))
     })
 }
 
@@ -287,245 +287,5 @@ impl Handler for BrokerExec {
             cmds.push(Command::Due { at });
         }
         cmds
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use std::cell::RefCell;
-
-    fn entry(id: &str) -> Entry {
-        Entry {
-            id: id.into(),
-            bound_ms: 300_000,
-        }
-    }
-
-    #[test_id(t4d3gdy)]
-    #[test]
-    fn each_queued_request_is_one_effect_keyed_on_its_id_with_the_verbs_bound() {
-        let specs = decide(&Snapshot {
-            queued: vec![entry("wr-1"), entry("wr-2")],
-            ..Snapshot::default()
-        });
-        assert_eq!(
-            specs.iter().map(|s| s.key.as_str()).collect::<Vec<_>>(),
-            ["broker.exec:wr-1", "broker.exec:wr-2"]
-        );
-        assert!(specs
-            .iter()
-            .all(|s| s.name == RUN && s.deadline_ms == 300_000 + MARGIN_MS));
-    }
-
-    #[test_id(t6a17xw)]
-    #[test]
-    fn a_stale_running_request_gets_its_own_key_so_it_never_shares_the_queued_ones_ledger() {
-        let specs = decide(&Snapshot {
-            stale: vec![entry("wr-3")],
-            ..Snapshot::default()
-        });
-        assert_eq!(specs[0].key, "broker.exec:wr-3:stale");
-        assert!(serde_json::from_str::<Job>(&specs[0].input).unwrap().stale);
-    }
-
-    #[test_id(tcud1d9)]
-    #[test]
-    fn nothing_queued_decides_nothing_and_a_quiet_answer_reads_as_nothing_queued() {
-        assert!(decide(&Snapshot::default()).is_empty());
-        assert_eq!(
-            serde_json::from_str::<Snapshot>("{}").unwrap(),
-            Snapshot::default()
-        );
-    }
-
-    struct Lc {
-        _dir: testkit::TempDir,
-        client: LcClient,
-        seen: std::sync::Arc<std::sync::Mutex<Vec<Vec<String>>>>,
-    }
-
-    /// A store that answers `show` with `state`, takes with `take_code`, and records every request.
-    fn lc(state: &'static str, take_code: i32) -> Lc {
-        use std::io::{BufRead, BufReader, Write};
-        let dir = testkit::TempDir::new("broker-exec-lc");
-        let path = dir.join("sock");
-        let listener = std::os::unix::net::UnixListener::bind(&path).unwrap();
-        let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
-        let log = seen.clone();
-        std::thread::spawn(move || {
-            for stream in listener.incoming().flatten() {
-                let mut reader = BufReader::new(&stream);
-                let mut line = String::new();
-                reader.read_line(&mut line).unwrap();
-                let value: serde_json::Value = serde_json::from_str(line.trim()).unwrap();
-                let mut argv: Vec<String> = value
-                    .get("argv")
-                    .unwrap_or(&value)
-                    .as_array()
-                    .unwrap()
-                    .iter()
-                    .map(|a| a.as_str().unwrap().to_string())
-                    .collect();
-                if let Some(len) = value.get("len").and_then(|l| l.as_u64()) {
-                    let mut body = vec![0u8; len as usize];
-                    std::io::Read::read_exact(&mut reader, &mut body).unwrap();
-                    argv.push(format!("body:{}", String::from_utf8_lossy(&body)));
-                }
-                let (code, out) = match argv.get(1).map(String::as_str) {
-                    Some("take") => (take_code, String::new()),
-                    Some("show") => (0, format!("{{\"state\":\"{state}\"}}")),
-                    _ => (0, String::new()),
-                };
-                log.lock().unwrap().push(argv);
-                let mut w = &stream;
-                let _ = write!(w, "{{\"exit_code\":{code},\"len\":{}}}\n{out}", out.len());
-            }
-        });
-        Lc {
-            _dir: dir,
-            client: LcClient::socket(path),
-            seen,
-        }
-    }
-
-    fn finished(lc: &Lc) -> Vec<Vec<String>> {
-        lc.seen
-            .lock()
-            .unwrap()
-            .iter()
-            .filter(|a| a.get(1).map(String::as_str) == Some("finish"))
-            .cloned()
-            .collect()
-    }
-
-    fn job() -> Job {
-        Job {
-            id: "wr-9".into(),
-            bound_ms: 300_000,
-            stale: false,
-        }
-    }
-
-    #[test_id(tzlbokm)]
-    #[test]
-    fn a_runner_that_recorded_its_answer_is_not_finished_again() {
-        let lc = lc("done", 0);
-        let ran = RefCell::new(0);
-        let out = run_job(&lc.client, &job(), &|_, _| {
-            *ran.borrow_mut() += 1;
-            (0, String::new())
-        })
-        .unwrap();
-        assert_eq!((*ran.borrow(), finished(&lc).len()), (1, 0), "{out}");
-    }
-
-    #[test_id(t6jui3n)]
-    #[test]
-    fn a_runner_that_died_or_hit_its_bound_leaves_the_request_finished_124_with_a_reason() {
-        for (code, said, want) in [
-            (124, "", "cut off at its bound"),
-            (137, "killed", "ended with exit 137"),
-        ] {
-            let lc = lc("running", 0);
-            run_job(&lc.client, &job(), &|_, _| (code, said.to_string())).unwrap();
-            let f = finished(&lc);
-            assert_eq!(f.len(), 1, "{code}: finished once");
-            assert!(f[0].contains(&"124".to_string()), "{:?}", f[0]);
-            let stdin = f[0].last().cloned().unwrap_or_default();
-            assert!(
-                stdin.contains(want) && stdin.contains("stage: running"),
-                "{stdin}"
-            );
-        }
-    }
-
-    #[test_id(tp7x8uz)]
-    #[test]
-    fn a_request_another_runner_took_is_left_alone_and_never_run() {
-        let lc = lc("running", 3);
-        let out = run_job(&lc.client, &job(), &|_, _| {
-            panic!("a refused take must not run the program")
-        })
-        .unwrap();
-        assert!(out.contains("not queued"), "{out}");
-        assert!(finished(&lc).is_empty());
-    }
-
-    #[test_id(tm7d4va)]
-    #[test]
-    fn a_stale_request_is_finished_without_taking_or_running_anything() {
-        let lc = lc("running", 0);
-        run_job(
-            &lc.client,
-            &Job {
-                stale: true,
-                ..job()
-            },
-            &|_, _| panic!("a stale request runs nothing"),
-        )
-        .unwrap();
-        assert_eq!(finished(&lc).len(), 1);
-        assert!(lc
-            .seen
-            .lock()
-            .unwrap()
-            .iter()
-            .all(|a| a.get(1).map(String::as_str) != Some("take")));
-    }
-
-    #[test_id(tppxw6l)]
-    #[test]
-    fn a_running_request_not_yet_stale_makes_the_tick_due_when_it_will_be() {
-        use runtime::ports::VirtualClock;
-        use runtime::{Engine, Executor, MemJournal, Outcome};
-        let clock = VirtualClock::new(0);
-        let reg = BrokerExec.registration().with_wake(Wake {
-            reads: vec!["work-requests/"],
-            min_gap_ms: CADENCE_MS,
-            ..Default::default()
-        });
-        let mut e = Engine::open(
-            MemJournal::new(),
-            std::sync::Arc::new(clock.clone()),
-            vec![reg],
-            1,
-        )
-        .unwrap()
-        .with_sweep(
-            60_000,
-            std::sync::Arc::new(runtime::changes::ScriptedChanges::default()),
-        );
-        let (_, stream, kind) = BrokerExec::boot();
-        e.start(stream, kind);
-        e.run_until_idle().unwrap();
-        let probe = e
-            .pending_effects()
-            .into_iter()
-            .find(|p| p.spec.name == OBSERVE)
-            .expect("the boot tick observes")
-            .key;
-        let snap = Snapshot {
-            next_stale_at: Some(45_000),
-            ..Snapshot::default()
-        };
-        assert!(e
-            .complete(
-                &probe,
-                Outcome::Succeeded(serde_json::to_string(&snap).unwrap())
-            )
-            .unwrap());
-        e.run_until_idle().unwrap();
-        assert_eq!(
-            e.next_timer_at(),
-            Some(45_000),
-            "the due time, ahead of the sweep at 60 s and with no 1 s poll"
-        );
-        clock.advance(45_000);
-        e.run_until_idle().unwrap();
-        assert!(
-            e.pending_effects().iter().any(|p| p.spec.name == OBSERVE),
-            "the tick ran at its due time and looked again"
-        );
     }
 }

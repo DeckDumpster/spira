@@ -2506,14 +2506,12 @@ dependencies = [
  "reconciler",
  "reconciler-engine",
  "reconciler-flow",
- "refusal-watch",
  "release",
  "ring",
  "round-vm",
  "rumqttc",
  "runtime",
  "runtime-host",
- "runtime-watch",
  "rustls",
  "rustls-pemfile",
  "sentinel",
@@ -2522,8 +2520,6 @@ dependencies = [
  "sha2",
  "sift",
  "sim",
- "skew",
- "sop",
  "spira-claim",
  "spira-config",
  "spira-lc",
@@ -2543,6 +2539,7 @@ dependencies = [
  "tasks-intake",
  "tasks-sentinel",
  "tasks-sweeps",
+ "tasks-watch",
  "testenv",
  "testkit",
  "tokio",
@@ -2924,6 +2921,31 @@ dependencies = [
  "store-view",
  "task-kernel",
  "tsd",
+]
+
+[[package]]
+name = "tasks-watch"
+version = "0.1.0"
+dependencies = [
+ "incident",
+ "perf-watch",
+ "reconciler-engine",
+ "refusal-watch",
+ "runtime",
+ "runtime-watch",
+ "serde",
+ "serde_json",
+ "skew",
+ "sop",
+ "spira-config",
+ "spira-otel",
+ "spira-pub",
+ "spira-store",
+ "spira-test-id",
+ "state-store-sqlite",
+ "store-view",
+ "task-kernel",
+ "watchtower",
 ]
 
 [[package]]

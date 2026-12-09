@@ -64,8 +64,8 @@ use std::collections::BTreeMap;
 use runtime::event::*;
 use serde::{Deserialize, Serialize};
 
-use super::pattern;
-use crate::watchers::{answered_spec, carried};
+use crate::pattern;
+use task_kernel::answers::{answered_spec, carried};
 
 pub const NAME: &str = "watch.refusals";
 pub const STREAM: &str = "watch.refusals";
@@ -308,7 +308,7 @@ impl Handler for WatchRefusals {
         if ev.kind.tag == EFFECT_FAILED {
             // An unreadable answer is "could not check", journaled, never a green pass; the store's
             // tally still filling is one, asked again a cadence later.
-            return if crate::watchers::answers_observe(view, ev, OBSERVE) {
+            return if task_kernel::answers::answers_observe(view, ev, OBSERVE) {
                 vec![
                     Command::Emit(EventKind::new(BLIND, &ev.kind.body)),
                     Command::Due {

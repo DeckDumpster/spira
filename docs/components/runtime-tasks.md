@@ -52,7 +52,7 @@ A handler is pure. It receives one event and a projection of its own stream, and
 - **Source-driven.** No timer of its own: the task hears an event that a **source** submits.
 
 The shared plumbing lives in four places: `tasks/a/kit.rs` (family A), `tasks::b::kit` and its `hosted!`
-macro (families B and C), `tasks/d/pattern.rs` (families D and E) and the helpers in `task-kernel`'s `flow.rs` (families
+macro (families B and C), `tasks-watch/src/pattern.rs` (families D and E) and the helpers in `task-kernel`'s `flow.rs` (families
 F and G).
 
 ### What triggers a task
@@ -130,8 +130,8 @@ The rows are split into one slice per family so that each family's rows live in 
 | `a` | Loop core: dispatch, gating, rounds, landing | `tasks/a/kit.rs` |
 | `b` | Reconcilers and alarms | `tasks::b::kit` |
 | `c` | Sweeps | `tasks::b::kit` |
-| `d` | Watcher and alarm timers | `tasks/d/pattern.rs` |
-| `e` | Further watchers, written in the shapes of family `d` | `tasks/d/pattern.rs` |
+| `d` | Watcher and alarm timers | `tasks-watch/src/pattern.rs` |
+| `e` | Further watchers, written in the shapes of family `d` | `tasks-watch/src/pattern.rs` |
 | `f` | Fleet and intake | helpers in `task-kernel`'s `flow.rs` |
 | `g` | Sources and the cockpit collector | helpers in `task-kernel`'s `flow.rs`, `tasks::g::cockpit` |
 
