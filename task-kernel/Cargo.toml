@@ -20,6 +20,7 @@ serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["preserve_order"] }
 spira-config = { path = "../spira-config" }
 spira-pub = { path = "../spira-pub" }
+system-paths = { path = "../system-paths" }
 
 [dev-dependencies]
 spira-test-id = { path = "../spira-test-id" }

@@ -1,4 +1,0 @@
-# test-registry deny-list at=1795898913 rows=3
-disabled	suite:test-conf-watch.sh	sp-x22nuk	1795911707
-disabled	test:t1d7q02	sp-xt3jdc	1796357139
-disabled	test:t8g40bl	sp-kz147l	1796394677
