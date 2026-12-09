@@ -3,6 +3,7 @@
 #[cfg(test)]
 #[macro_use]
 extern crate spira_test_id;
+pub mod acl;
 pub mod broker;
 mod source_text;
 pub mod stall;

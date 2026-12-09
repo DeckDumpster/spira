@@ -2,15 +2,12 @@
 
 #[macro_use]
 extern crate spira_test_id;
-use std::ffi::CString;
-use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
 const REPO: &str = "[repo.r]\npath = \"/x\"\nmode = \"queue.local\"\nbase = \"local/main\"\n";
-const ACL: &std::ffi::CStr = c"system.posix_acl_access";
 
 fn fixture(dir: &Path) -> PathBuf {
     let target = dir.join("target.toml");
@@ -32,61 +29,6 @@ fn set_base(dir: &Path, target: &Path) -> Command {
 
 fn mode(p: &Path) -> u32 {
     std::fs::metadata(p).unwrap().mode() & 0o7777
-}
-
-fn c_path(p: &Path) -> CString {
-    CString::new(p.as_os_str().as_bytes()).unwrap()
-}
-
-/// `u::rw-, u:<self>:r--, g::---, m::r--, o::---`, which shows as mode 0640.
-fn named_user_acl() -> Vec<u8> {
-    let none = u32::MAX;
-    // SAFETY: getuid cannot fail.
-    let own = unsafe { libc::getuid() };
-    let mut v = 2u32.to_le_bytes().to_vec();
-    for (tag, perm, id) in [
-        (0x01u16, 6u16, none),
-        // Own uid: a sandbox's user namespace maps no other.
-        (0x02, 4, own),
-        (0x04, 0, none),
-        (0x10, 4, none),
-        (0x20, 0, none),
-    ] {
-        v.extend(tag.to_le_bytes());
-        v.extend(perm.to_le_bytes());
-        v.extend(id.to_le_bytes());
-    }
-    v
-}
-
-/// False when the temp filesystem refuses POSIX ACLs.
-fn set_acl(p: &Path, acl: &[u8]) -> bool {
-    // SAFETY: NUL-terminated strings and a value of the stated length.
-    let rc = unsafe {
-        libc::setxattr(
-            c_path(p).as_ptr(),
-            ACL.as_ptr(),
-            acl.as_ptr().cast(),
-            acl.len(),
-            0,
-        )
-    };
-    rc == 0
-}
-
-fn acl_of(p: &Path) -> Option<Vec<u8>> {
-    let mut buf = vec![0u8; 1024];
-    // SAFETY: NUL-terminated strings and a buffer of the stated length.
-    let n = unsafe {
-        libc::getxattr(
-            c_path(p).as_ptr(),
-            ACL.as_ptr(),
-            buf.as_mut_ptr().cast(),
-            buf.len(),
-        )
-    };
-    buf.truncate(usize::try_from(n).ok()?);
-    Some(buf)
 }
 
 /// Makes every `fsetxattr` in the child fail with `EPERM`.
@@ -150,22 +92,21 @@ fn the_set_verb_keeps_the_files_permission_bits() {
 fn the_set_verb_keeps_the_files_access_acl_on_the_file_and_its_backup() {
     let d = testkit::TempDir::new("config-access-acl");
     let target = fixture(d.path());
-    let acl = named_user_acl();
-    if !set_acl(&target, &acl) {
-        eprintln!("NOT CHECKED: this filesystem refuses POSIX ACLs");
+    let acl = testkit::acl::named_user();
+    if !testkit::acl::set(&target, testkit::acl::ACCESS, &acl) {
         return;
     }
 
     assert!(set_base(d.path(), &target).status().unwrap().success());
 
-    assert_eq!(acl_of(&target), Some(acl.clone()));
+    assert_eq!(testkit::acl::access(&target), Some(acl.clone()));
     assert_eq!(mode(&target), 0o640);
     let backup = std::fs::read_dir(d.path())
         .unwrap()
         .map(|e| e.unwrap().path())
         .find(|p| p.to_string_lossy().contains("target.toml.bak."))
         .expect("a backup");
-    assert_eq!(acl_of(&backup), Some(acl));
+    assert_eq!(testkit::acl::access(&backup), Some(acl));
 }
 
 #[test_id(tsxnriy)]
@@ -173,25 +114,14 @@ fn the_set_verb_keeps_the_files_access_acl_on_the_file_and_its_backup() {
 fn a_file_without_an_acl_does_not_gain_the_directorys_default_one() {
     let d = testkit::TempDir::new("config-access-default-acl");
     let target = fixture(d.path());
-    let acl = named_user_acl();
-    // SAFETY: NUL-terminated strings and a value of the stated length.
-    let rc = unsafe {
-        libc::setxattr(
-            c_path(d.path()).as_ptr(),
-            c"system.posix_acl_default".as_ptr(),
-            acl.as_ptr().cast(),
-            acl.len(),
-            0,
-        )
-    };
-    if rc != 0 {
-        eprintln!("NOT CHECKED: this filesystem refuses POSIX ACLs");
+    let acl = testkit::acl::named_user();
+    if !testkit::acl::set(d.path(), testkit::acl::DEFAULT, &acl) {
         return;
     }
 
     assert!(set_base(d.path(), &target).status().unwrap().success());
 
-    assert_eq!(acl_of(&target), None);
+    assert_eq!(testkit::acl::access(&target), None);
     assert_eq!(mode(&target), 0o640);
 }
 
@@ -200,8 +130,8 @@ fn a_file_without_an_acl_does_not_gain_the_directorys_default_one() {
 fn the_set_verb_refuses_when_the_acl_cannot_be_applied_and_leaves_the_file_alone() {
     let d = testkit::TempDir::new("config-access-refused");
     let target = fixture(d.path());
-    if !set_acl(&target, &named_user_acl()) {
-        eprintln!("NOT CHECKED: this filesystem refuses POSIX ACLs");
+    let acl = testkit::acl::named_user();
+    if !testkit::acl::set(&target, testkit::acl::ACCESS, &acl) {
         return;
     }
     let inode = std::fs::metadata(&target).unwrap().ino();
