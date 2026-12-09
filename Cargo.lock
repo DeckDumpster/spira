@@ -148,6 +148,7 @@ dependencies = [
  "batcher-pure",
  "forge",
  "lifecycle",
+ "source-reads",
  "spira-config",
  "spira-test-id",
  "testkit",
@@ -171,6 +172,7 @@ dependencies = [
  "serde_json",
  "sha2",
  "sift",
+ "source-reads",
  "spira-config",
  "spira-lint",
  "spira-otel",
@@ -737,6 +739,7 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2",
+ "source-reads",
  "spira-config",
  "spira-desired-state",
  "spira-otel",
@@ -2438,6 +2441,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "source-reads"
+version = "0.1.0"
+dependencies = [
+ "spira-test-id",
+ "testkit",
+]
+
+[[package]]
 name = "spin"
 version = "0.9.9"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2554,6 +2565,7 @@ dependencies = [
  "regex",
  "serde",
  "serde_json",
+ "source-reads",
  "spira-config",
  "spira-otel",
  "spira-store",

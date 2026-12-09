@@ -1,0 +1,14 @@
+[package]
+name = "source-reads"
+license.workspace = true
+version = "0.1.0"
+edition = "2021"
+autotests = false
+description = "source-reads — which tree paths each workspace crate's sources read, found from the sources themselves."
+
+[features]
+integration = ["spira-test-id/integration", "testkit/integration"]
+
+[dev-dependencies]
+spira-test-id = { path = "../spira-test-id" }
+testkit = { path = "../testkit" }

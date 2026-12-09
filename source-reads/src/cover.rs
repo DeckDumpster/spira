@@ -269,7 +269,7 @@ impl<'a> Covered<'a> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::lex::rust::classify;
+    use crate::rust::classify;
 
     fn covered(src: &str) -> Vec<&str> {
         let cl = classify(src.as_bytes());

@@ -1,12 +1,17 @@
 experimental = ["wrapper-scripts"]
 [profile.default]
-slow-timeout = { period = "5s", terminate-after = 2 }
+slow-timeout = { period = "5s", terminate-after = 6 }
 status-level = "skip"
 [scripts.wrapper.stall-capture]
-command = { command-line = "debug/stall-capture", relative-to = "target" }
+command = { command-line = "debug/stall-capture 5 2", relative-to = "target" }
+[scripts.wrapper.stall-capture-tests]
+command = { command-line = "debug/stall-capture 60 2", relative-to = "target" }
 [[profile.default.scripts]]
-filter = "all()"
+filter = "not kind(test)"
 run-wrapper = "stall-capture"
+[[profile.default.scripts]]
+filter = "kind(test)"
+run-wrapper = "stall-capture-tests"
 [[profile.default.overrides]]
 filter = "kind(test)"
-slow-timeout = { period = "60s", terminate-after = 2 }
+slow-timeout = { period = "60s", terminate-after = 6 }
