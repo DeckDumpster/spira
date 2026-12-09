@@ -4,7 +4,7 @@
 (when the sentinel task last fired, how old the bead mirror is, the newest gate results, which builders have
 gone silent) into named alert causes, debounces them so one bad sample raises nothing, and describes the
 writes that announce them. It repairs nothing. It has no program of its own: the scheduler's
-`heimdall.watch` task (`tasks-reconcile/src/reconcile_heimdall.rs`) gathers the readings, calls the
+`heimdall.watch` task (`tasks-reconcile/tasks/heimdall.watch/`) gathers the readings, calls the
 pure functions here and performs the writes through the lifecycle store, the broker and the mail library.
 
 ## Interface

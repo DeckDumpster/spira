@@ -4,7 +4,7 @@
 budget. Server-side timing misses what a caller actually waits for: process start, connection, queueing
 behind other callers. So each probe is a real command run the way a caller would run it. Alongside the
 timing, the crate samples the store's per-caller counters so a slow reading names who was loading the store
-at the time. The scheduler's `watch.perf` task (`tasks-watch/src/watch_perf.rs`) runs the library
+at the time. The scheduler's `watch.perf` task (`tasks-watch/tasks/watch.perf/`) runs the library
 every five minutes. The crate builds no program.
 
 ## Interface

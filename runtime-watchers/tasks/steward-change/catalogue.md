@@ -1,0 +1,11 @@
+### `steward-change`
+
+**Trigger:** Store change under `lifecycle/`, `planning/` only
+
+**Reads:** Every SUBMITTED, CERTIFIED and IN_DELIVERY row the brief at its tip selects, and each landed item among what changed or is still owed: steward facts, title, priority, repo
+
+**Writes or publishes:** Files a steward pass per selected tip (`steward-change.act`); condition on `watch/steward-change/<item>` once `SPIRA_STEWARD_DEADLINE_SECS` passes with no verdict; records each selected landing with whether it had captures
+
+**Library:** `git` for the brief and the diff
+
+**On failure:** An express or hand-landed item is passed after LANDED and never held; the landing paths, not this task, keep a tip out.

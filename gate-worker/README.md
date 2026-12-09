@@ -35,4 +35,4 @@ A gate that cannot be started, or is killed, yields `NO_VERDICT`; the landing pa
 ## How it is tested
 
 `src/tests.rs` covers the classification of each exit status and the lock wait. The queue is tested in
-`landing-pass` and the task in `tasks-sentinel/src/gate_worker.rs`.
+`landing-pass` and the task in `tasks-sentinel/tasks/gate.worker/`.

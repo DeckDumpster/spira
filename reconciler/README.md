@@ -3,7 +3,7 @@
 `reconciler` holds the deterministic duties of the host: for each gap between what the host should look
 like and what it does look like, a row of the reconciler's one engine (`rows`, below) takes one bounded
 step, or, when it declares none, hands the gap to Ops after grace. The library is run in-process by the
-scheduler's `reconciler` task (`runtime-watchers/src/reconciler_rows.rs`); there is no program.
+scheduler's `reconciler` task (`runtime-watchers/tasks/reconciler/`); there is no program.
 Two standing duties sit beside the rows: the hold sweep and the suspension reminders, each its own scheduler task
 (`hold-sweep`, `suspension-reminders`). Hysteresis and the engine come from `reconciler-engine`; desired values come
 from `desired-state`.
