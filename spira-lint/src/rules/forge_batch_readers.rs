@@ -135,8 +135,7 @@ impl Rule for ForgeBatchReaders {
     }
 
     fn hint(&self) -> &'static str {
-        "a forge batch's state is its record: ask `queue batch show --repo <r>`, whose `forge.*` lines \
-carry the verdict's last look at the PR. Never read the open, prepared or forge-state file."
+        "Ask `queue batch show --repo <r>` for a forge batch's state; its `forge.*` lines carry the verdict's last look at the PR."
     }
 }
 

@@ -209,10 +209,7 @@ impl Rule for PayloadArgv {
     }
 
     fn hint(&self) -> &'static str {
-        "A JSON-named payload handed to python3/jq/awk through argv or the environment crosses \
-MAX_ARG_STRLEN (128 KiB) silently: the exec dies, the caller reads empty output, and empty \
-reads as \"nothing to do\" (law-payloads-go-on-stdin). Pass it on stdin, or write it to a \
-temp file and pass the PATH. A genuine exception belongs in spira/payload-argv-lint-allow."
+        "Pass a JSON payload to python3, jq or awk on stdin, or write it to a temp file and pass the path."
     }
 }
 

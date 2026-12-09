@@ -80,8 +80,7 @@ impl Rule for CockpitNoRoundFiles {
     }
 
     fn hint(&self) -> &'static str {
-        "a progress file is a second record of the pass and disagrees with the batch row. Read the \
-pass (number, phase, reds) from the batch row through spira-lc; add the field there if it is missing."
+        "Read a pass's number, phase and reds from the batch row through spira-lc, adding the field there if it is missing."
     }
 }
 

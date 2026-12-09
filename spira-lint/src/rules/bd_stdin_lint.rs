@@ -90,8 +90,7 @@ impl Rule for BdStdinLint {
     }
 
     fn hint(&self) -> &'static str {
-        "A bare \"-\" body stores the literal dash and discards the heredoc. Use the stdin \
-forms instead: bd note <id> --stdin <<'EOF'  /  bd create <title> --body-file - <<'EOF'"
+        "Give bd a body on stdin with its stdin forms: `bd note <id> --stdin <<'EOF'` and `bd create <title> --body-file - <<'EOF'`."
     }
 }
 

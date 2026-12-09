@@ -82,8 +82,7 @@ impl Rule for WikiAddFence {
     }
 
     fn hint(&self) -> &'static str {
-        "A blanket git-add on the wiki checkout sweeps another actor's uncommitted work into \
-the commit. Use wiki-commit.sh — it stages each file explicitly."
+        "Commit to the wiki with wiki-commit.sh, which stages each file explicitly."
     }
 }
 

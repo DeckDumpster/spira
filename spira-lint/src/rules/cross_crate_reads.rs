@@ -11,10 +11,6 @@ const NAME: &str = "cross-crate-reads";
 const ROOT: &str = "Cargo.toml";
 const MAP_FILE: &str = "spira-config/src/readers.rs";
 const MANIFEST_DIR: &str = concat!("CARGO_MANIFEST", "_DIR");
-const HINT: &str = "a change to a file selects the crates that depend on its owner and the ones \
-spira_config::readers names; a test that reads it from anywhere else is not run for that change \
-until the path has a row there.";
-
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum Tok {
     Word(String),
@@ -569,7 +565,7 @@ impl Rule for CrossCrateReads {
     }
 
     fn hint(&self) -> &'static str {
-        HINT
+        "Give a path a test reads from outside its owner crate a row in spira_config::readers, so a change to it selects that test."
     }
 }
 

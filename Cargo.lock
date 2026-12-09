@@ -561,6 +561,7 @@ dependencies = [
  "signal-hook",
  "spira-claim",
  "spira-config",
+ "spira-lint",
  "spira-otel",
  "spira-pub",
  "spira-store",

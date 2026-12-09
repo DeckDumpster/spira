@@ -80,9 +80,7 @@ impl Rule for LcServeNoSpawn {
     }
 
     fn hint(&self) -> &'static str {
-        "lc-serve starts no child process: every start in spira-lc goes through spira-lc/src/proc.rs, which refuses \
-while serving. Build the command with `proc::command`, `proc::bounded` or `proc::bounded_for`, and a process port with `proc::sys`; there is no \
-allow file and no marker."
+        "Start a child from spira-lc through spira-lc/src/proc.rs: `proc::command`, `proc::bounded` or `proc::bounded_for`, and `proc::sys` for a process port."
     }
 }
 

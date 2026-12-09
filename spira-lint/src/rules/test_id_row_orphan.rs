@@ -95,9 +95,7 @@ impl Rule for TestIdRowOrphan {
     }
 
     fn hint(&self) -> &'static str {
-        "A deny-list row names a test by its id. A tip that deletes that test leaves the row \
-pointing at nothing; clear the row first, or keep the test. A bead may delete its own disabled \
-test: its landing clears the row."
+        "Clear a deny-list row before deleting the test it names by id, or keep the test; a bead may delete its own disabled test."
     }
 
     fn checked(&self) -> Option<(usize, String)> {

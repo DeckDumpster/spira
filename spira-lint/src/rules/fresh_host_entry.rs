@@ -234,9 +234,7 @@ impl Rule for FreshHostEntry {
     }
 
     fn hint(&self) -> &'static str {
-        "Operator entry points run before anything is installed: find binaries in the script's own \
-release (dirname \"$0\"/../bin on PATH, or conf.sh sourced first), source every file that defines a \
-function the script calls, and give SPIRA_TOML / SPIRA_RELEASES the default the installer writes."
+        "Find binaries from an operator entry point in the script's own release (dirname \"$0\"/../bin on PATH, or conf.sh sourced first), source every file that defines a function it calls, and default SPIRA_TOML / SPIRA_RELEASES to what the installer writes."
     }
 }
 

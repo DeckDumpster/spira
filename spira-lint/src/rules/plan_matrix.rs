@@ -183,7 +183,7 @@ impl Rule for PlanMatrix {
     }
 
     fn hint(&self) -> &'static str {
-        "a Rust test names an undeclared use-case id, or a catalogue cannot be loaded: declare the id in docs/test-plan/<area>.toml, or name a declared one"
+        "Name in a Rust test only a use-case id declared in docs/test-plan/<area>.toml, declaring a new one there."
     }
 }
 

@@ -106,8 +106,7 @@ impl Rule for IncidentCauseLint {
     }
 
     fn hint(&self) -> &'static str {
-        "Every SPIRA_INCIDENT_REF filing site declares SPIRA_INCIDENT_CAUSE beside it, so the \
-census taxonomy can tell causes apart instead of collapsing into \"unrecorded\"."
+        "Declare SPIRA_INCIDENT_CAUSE beside every SPIRA_INCIDENT_REF filing site."
     }
 }
 

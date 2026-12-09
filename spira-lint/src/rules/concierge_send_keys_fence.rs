@@ -109,9 +109,7 @@ impl Rule for ConciergeSendKeysFence {
     }
 
     fn hint(&self) -> &'static str {
-        "Signal the Concierge by publishing on a topic it subscribes to, or by mail. Never type \
-into its pane: keystrokes land inside a person's half-written message. Only \
-the mail deliverer may call `concierge.sh wake`, which holds until the input line is empty."
+        "Signal the Concierge by publishing on a topic it subscribes to, or by mail; only the mail deliverer calls `concierge.sh wake`."
     }
 }
 
