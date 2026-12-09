@@ -283,6 +283,7 @@ impl<S: Pinned, E: 'static> Composition<S, E> {
             .with_sweep(s.host().sweep_secs * 1000, changes)
             .with_facts(Arc::new(crate::facts::StoreFacts {
                 lc_socket: lc_socket.clone(),
+                bound: crate::facts::FETCH_BOUND,
             }));
         startup.enter("declare_tasks");
         self.declare_tasks(&mut engine);

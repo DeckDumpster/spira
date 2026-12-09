@@ -154,6 +154,7 @@ fn a_turn_publishes_the_item_at_the_threshold_and_the_store_records_the_schedule
         .expect("the row boots")
         .with_facts(Arc::new(StoreFacts {
             lc_socket: store.socket.clone(),
+            bound: runtime_host::facts::FETCH_BOUND,
         }))
         .double(runtime_watchers::WATCH_PUBLISH, |_| Ok(String::new()));
     rig.tick(claim_count::STREAM, EventKind::new(claim_count::TICK, ""))

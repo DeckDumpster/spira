@@ -84,6 +84,35 @@ fn marked(tree: &Tree) -> Result<Vec<Marked>, LintError> {
     Ok(out)
 }
 
+/// The package every normal or build dependency of `manifest` names, whatever it is renamed to and whichever target it is for.
+fn linked(manifest: &toml::Table) -> Vec<String> {
+    fn named(deps: Option<&toml::Value>) -> Vec<String> {
+        deps.and_then(|d| d.as_table())
+            .into_iter()
+            .flatten()
+            .map(|(key, spec)| {
+                spec.get("package")
+                    .and_then(|p| p.as_str())
+                    .unwrap_or(key)
+                    .to_string()
+            })
+            .collect()
+    }
+    let mut out = vec![];
+    for kind in ["dependencies", "build-dependencies"] {
+        out.extend(named(manifest.get(kind)));
+        for target in manifest
+            .get("target")
+            .and_then(|t| t.as_table())
+            .into_iter()
+            .flatten()
+        {
+            out.extend(named(target.1.get(kind)));
+        }
+    }
+    out
+}
+
 impl Rule for DeciderPure {
     fn name(&self) -> &'static str {
         NAME
@@ -98,8 +127,7 @@ impl Rule for DeciderPure {
         let names: BTreeSet<&str> = crates.iter().map(|c| c.name.as_str()).collect();
         let mut out = Vec::new();
         for c in &crates {
-            let deps = c.manifest.get("dependencies").and_then(|d| d.as_table());
-            for dep in deps.into_iter().flat_map(|d| d.keys()) {
+            for dep in linked(&c.manifest) {
                 if !names.contains(dep.as_str()) && !PURE_DEPENDENCIES.contains(&dep.as_str()) {
                     out.push(Finding {
                         rule: NAME,
@@ -204,6 +232,21 @@ mod tests {
         let got = run(&t, &["decider/Cargo.toml", "decide-x/Cargo.toml"]);
         assert_eq!(got.len(), 1, "{got:?}");
         assert!(got[0].contains("`tokio`"), "{got:?}");
+    }
+
+    #[test_id(tr8w2ng)]
+    #[test]
+    fn a_dependency_through_a_build_table_a_target_table_or_a_rename_is_found() {
+        for table in [
+            "[build-dependencies]\ntokio = \"1\"\n",
+            "[target.'cfg(unix)'.dependencies]\nlibc = \"0.2\"\n",
+            "[target.'cfg(unix)'.build-dependencies]\nlibc = \"0.2\"\n",
+            "[dependencies]\nplain = { package = \"ureq\", version = \"2\" }\n",
+        ] {
+            let t = TempDir::new("dp-tables");
+            let got = crate_with(&t, &format!("{MARKER}\n{table}"), "fn f() {}\n");
+            assert_eq!(got.len(), 1, "{table}: {got:?}");
+        }
     }
 
     #[test_id(tz9p5bh)]

@@ -1,13 +1,18 @@
 //! The facts a decider declared, fetched from the lifecycle store's door for the scheduler.
 
 use std::path::PathBuf;
+use std::time::Duration;
 
 use decider::{Ask, Facts, LiveItem};
 use runtime::facts::FactSource;
 use serde_json::Value;
 
+/// How long the scheduler waits on the store for one fetch before the decider is told it is unavailable.
+pub const FETCH_BOUND: Duration = Duration::from_secs(5);
+
 pub struct StoreFacts {
     pub lc_socket: PathBuf,
+    pub bound: Duration,
 }
 
 impl StoreFacts {
@@ -16,7 +21,10 @@ impl StoreFacts {
     fn read(&self, argv: &[&str]) -> Result<String, String> {
         match store_view::held_read(argv) {
             Some(held) => held.map_err(|e| e.to_string()),
-            None => task_kernel::world::lc_call(&self.lc_socket, argv).map_err(|e| e.to_string()),
+            None => {
+                let client = spira_store::lc_call::LcClient::socket(&self.lc_socket);
+                task_kernel::world::lc_bounded(&client, self.bound, Duration::ZERO, argv)
+            }
         }
     }
 
@@ -69,4 +77,86 @@ fn live_item(r: &Value) -> Result<LiveItem, String> {
         builder_claims,
         session_ends,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn row(extra: &str) -> String {
+        format!(r#"[{{"bead_id":"sp-a",{extra}}}]"#)
+    }
+
+    #[test_id(tx6d4kq)]
+    #[test]
+    fn a_claim_count_is_read_from_a_string_or_a_number_and_the_session_ends_come_with_it() {
+        for claims in [r#""4""#, "4"] {
+            let items = live_items(&row(&format!(
+                r#""builder_claims":{claims},"session_ends":[{{"claim":1}}]"#
+            )))
+            .expect("a well-formed row");
+            assert_eq!(
+                (
+                    items[0].id.as_str(),
+                    items[0].builder_claims,
+                    items[0].session_ends.len()
+                ),
+                ("sp-a", 4, 1),
+                "{claims}"
+            );
+        }
+    }
+
+    #[test_id(tn3v8yc)]
+    #[test]
+    fn a_row_the_store_printed_malformed_refuses_the_whole_list_naming_the_row() {
+        for (listed, said) in [
+            ("not json".to_string(), "live list unparsed"),
+            (
+                r#"[{"builder_claims":1,"session_ends":[]}]"#.into(),
+                "without a bead_id",
+            ),
+            (
+                row(r#""builder_claims":"x","session_ends":[]"#),
+                "sp-a: builder_claims",
+            ),
+            (
+                row(r#""builder_claims":-1,"session_ends":[]"#),
+                "sp-a: builder_claims",
+            ),
+            (
+                row(r#""builder_claims":null,"session_ends":[]"#),
+                "not a number",
+            ),
+            (
+                row(r#""builder_claims":1,"session_ends":"none""#),
+                "not a list",
+            ),
+        ] {
+            let why = live_items(&listed).expect_err(&listed);
+            assert!(why.contains(said), "{listed}: {why}");
+        }
+    }
+
+    #[test_id(tk9p2wb)]
+    #[test]
+    fn a_store_that_never_answers_is_unavailable_to_the_decider_within_the_bound() {
+        let dir = testkit::TempDir::new("facts-silent");
+        let socket = dir.join("lc.sock");
+        let listener = std::os::unix::net::UnixListener::bind(&socket).expect("binds");
+        let held = std::thread::spawn(move || {
+            let (stream, _) = listener.accept().expect("a call arrives");
+            let mut sink = std::io::sink();
+            let _ = std::io::copy(&mut &stream, &mut sink);
+        });
+        let facts = StoreFacts {
+            lc_socket: socket,
+            bound: Duration::from_millis(200),
+        };
+        let why = facts
+            .fetch("t", &[Ask::LiveLifecycle])
+            .expect_err("no answer");
+        assert!(why.contains("store unavailable"), "{why}");
+        drop(held);
+    }
 }
