@@ -26,7 +26,7 @@ const ALLOW_FILE: &str = "spira-lint/loop-blocking-allow";
 const OFFLOAD_FILE: &str = "runtime/src/offload.rs";
 const LOOP_MODULES: &[&str] = &[
     "runtime/src/host.rs",
-    "spira-runtime/src/notify.rs",
+    "runtime-host/src/notify.rs",
     "spira-runtime/src/main.rs",
 ];
 const HANDLER_MODULES: &[&str] = &[
@@ -73,7 +73,9 @@ fn kind_of(path: &str) -> Kind {
 }
 
 fn in_scope(path: &str) -> bool {
-    (path.starts_with("runtime/src/") || path.starts_with("spira-runtime/src/"))
+    (path.starts_with("runtime/src/")
+        || path.starts_with("runtime-host/src/")
+        || path.starts_with("spira-runtime/src/"))
         && path.ends_with(".rs")
 }
 
