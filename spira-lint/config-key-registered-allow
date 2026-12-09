@@ -401,7 +401,7 @@ SPIRA_REPO spira-config/src/repos.rs
 SPIRA_REPO spira-config/src/resolve.rs
 SPIRA_REPO spira-lint/src/rules/config_literal_fallback.rs
 SPIRA_REPO spira-runtime/src/tasks/a/sentinel_pass.rs
-SPIRA_REPO spira-runtime/src/tasks/d/watch_skew.rs
+SPIRA_REPO tasks-watch/src/watch_skew.rs
 SPIRA_REPO spira/build.sh
 SPIRA_REPO spira/conf.sh
 SPIRA_REPO spira/deploy.sh
