@@ -184,7 +184,12 @@ fn a_verdict_on_a_doc_review_is_refused_until_the_comment_read_is_recorded() {
         "{}",
         unpublished.stderr
     );
-    assert_eq!(f.retained()["kind"], "opened", "nothing was said");
+    assert_eq!(
+        f.retained()["kind"],
+        "opened",
+        "nothing was said: {}",
+        unpublished.stderr
+    );
 
     f.comment("c-1");
     f.comment("c-2");
@@ -198,7 +203,9 @@ fn a_verdict_on_a_doc_review_is_refused_until_the_comment_read_is_recorded() {
     let v = f.retained();
     assert_eq!(
         (&v["kind"], &v["surface"], &v["read_through"]),
-        (&"approved".into(), &"doc".into(), &"c-2".into())
+        (&"approved".into(), &"doc".into(), &"c-2".into()),
+        "{}",
+        o.stderr
     );
 }
 
