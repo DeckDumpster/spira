@@ -61,12 +61,11 @@ impl Rule for WorkspaceLicense {
     fn check(&self, tree: &Tree) -> Result<Vec<Finding>, LintError> {
         crate::scope(tree, self)?;
         let root = parse(ROOT, &tree.read_text(ROOT))?;
-        let members: BTreeSet<&str> = root
-            .get("workspace")
-            .and_then(|w| w.get("members"))
-            .and_then(|m| m.as_array())
-            .map(|m| m.iter().filter_map(|m| m.as_str()).collect())
-            .unwrap_or_default();
+        let members: BTreeSet<String> = tree
+            .workspace_members(&root)
+            .unwrap_or_default()
+            .into_iter()
+            .collect();
         if members.is_empty() {
             return Err(LintError::Refused(format!(
                 "{ROOT} has no [workspace] members — nothing to judge"
@@ -292,5 +291,39 @@ mod tests {
             "{:?}",
             found.iter().map(|f| f.to_string()).collect::<Vec<_>>()
         );
+    }
+
+    #[test_id(t0l7z4w)]
+    #[test]
+    fn glob_members_with_an_exclude_judge_exactly_the_crate_directories() {
+        let t = TempDir::new("wslic-glob");
+        let lic = apache();
+        let files = [
+            (
+                ROOT,
+                "[workspace]\nmembers = [\"*\", \"cockpit/*\"]\nexclude = [\"skip\"]\n",
+            ),
+            ("a/Cargo.toml", SILENT),
+            ("cockpit/ops/Cargo.toml", SILENT),
+            ("skip/Cargo.toml", SILENT),
+            ("nodir/readme.md", "x\n"),
+            ("LICENSE", lic.as_str()),
+            ("NOTICE", NOTICE),
+        ];
+        for (path, text) in &files {
+            t.write(path, text);
+        }
+        let tree = Tree::from_paths(
+            t.path(),
+            files.iter().map(|(p, _)| *p),
+            std::iter::empty::<&str>(),
+        );
+        let got: Vec<String> = WorkspaceLicense
+            .check(&tree)
+            .unwrap()
+            .iter()
+            .map(|f| f.path.clone())
+            .collect();
+        assert_eq!(got, ["a/Cargo.toml", "cockpit/ops/Cargo.toml"], "{got:?}");
     }
 }

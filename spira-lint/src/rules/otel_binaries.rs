@@ -63,17 +63,14 @@ impl Rule for OtelBinaries {
             .read_text(ROOT)
             .parse()
             .map_err(|e| LintError::Refused(format!("{ROOT}: {e}")))?;
-        let members: BTreeSet<String> = root
-            .get("workspace")
-            .and_then(|w| w.get("members"))
-            .and_then(|m| m.as_array())
+        let members: BTreeSet<String> = tree
+            .workspace_members(&root)
             .ok_or_else(|| {
                 LintError::Refused(format!(
                     "{ROOT} has no [workspace] members — nothing to judge"
                 ))
             })?
-            .iter()
-            .filter_map(|m| m.as_str().map(str::to_string))
+            .into_iter()
             .collect();
 
         let mut uninstrumented = BTreeSet::new();
@@ -176,5 +173,39 @@ mod tests {
             got[0].contains("which now has 0 — remove the line"),
             "{got:?}"
         );
+    }
+
+    #[test_id(t6f76i8)]
+    #[test]
+    fn glob_members_with_an_exclude_judge_exactly_the_crate_directories() {
+        let t = crate::testutil::TempDir::new("otel-glob");
+        let files = [
+            (
+                ROOT,
+                "[workspace]\nmembers = [\"*\", \"cockpit/*\"]\nexclude = [\"skip\"]\n",
+            ),
+            ("a/Cargo.toml", "[package]\nname = \"a\"\n"),
+            ("a/src/main.rs", "fn main() {}\n"),
+            ("cockpit/ops/Cargo.toml", "[package]\nname = \"ops\"\n"),
+            ("cockpit/ops/src/main.rs", "fn main() {}\n"),
+            ("skip/Cargo.toml", "[package]\nname = \"skip\"\n"),
+            ("skip/src/main.rs", "fn main() {}\n"),
+            ("nodir/src/main.rs", "fn main() {}\n"),
+        ];
+        for (path, text) in &files {
+            t.write(path, text);
+        }
+        let tree = Tree::from_paths(
+            t.path(),
+            files.iter().map(|(p, _)| *p),
+            std::iter::empty::<&str>(),
+        );
+        let got: Vec<String> = OtelBinaries
+            .check(&tree)
+            .unwrap()
+            .iter()
+            .map(|f| f.path.clone())
+            .collect();
+        assert_eq!(got, ["a/Cargo.toml", "cockpit/ops/Cargo.toml"], "{got:?}");
     }
 }

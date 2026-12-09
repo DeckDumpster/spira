@@ -332,6 +332,42 @@ impl Tree {
             .map(|b| String::from_utf8_lossy(b).into_owned())
     }
 
+    /// The member directories the root manifest's `[workspace]` names, patterns and `exclude`
+    /// resolved against the walk as cargo resolves them against the disk; `None` when it has no
+    /// `members` array.
+    pub fn workspace_members(&self, root: &toml::Table) -> Option<Vec<String>> {
+        let (members, exclude) = spira_config::reach::workspace_patterns(root)?;
+        let subdirs = |dir: &str| -> Vec<String> {
+            let prefix = if dir.is_empty() {
+                String::new()
+            } else {
+                format!("{dir}/")
+            };
+            let mut out: Vec<String> = self
+                .entries
+                .iter()
+                .filter_map(|e| e.path.strip_prefix(prefix.as_str())?.split_once('/'))
+                .map(|(d, _)| d.to_string())
+                .collect();
+            out.dedup();
+            out
+        };
+        let has_manifest = |dir: &str| {
+            let path = if dir.is_empty() {
+                "Cargo.toml".to_string()
+            } else {
+                format!("{dir}/Cargo.toml")
+            };
+            self.entry(&path).is_some()
+        };
+        Some(spira_config::reach::resolve_members(
+            &members,
+            &exclude,
+            &subdirs,
+            &has_manifest,
+        ))
+    }
+
     /// The tree's config delta: the base file and every fragment the tree lists, merged.
     pub fn delta_text(&self) -> Result<Option<String>, String> {
         let mut parts: Vec<(String, String)> = self
