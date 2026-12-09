@@ -1,5 +1,7 @@
 //! `two-plane` — the control plane holds no planning data, and calls a lifecycle record a
 //! lifecycle record, never a bead. The planes are joined only by bead id. Contract: DESIGN.md.
+//!
+//! Existing findings are counted per name in `spira-lint/two-plane-allow`, which only shrinks.
 
 use std::collections::BTreeSet;
 use std::sync::OnceLock;
@@ -56,17 +58,14 @@ fn control_rust(path: &str) -> bool {
                 .is_some_and(|d| d.starts_with("state-store")))
 }
 
-/// One finding before the allow list: `what` is the allow-list key after `<path>:`.
 struct Hit {
     line: usize,
-    what: String,
     message: String,
 }
 
-fn hit(line: usize, what: impl Into<String>, message: impl Into<String>) -> Hit {
+fn hit(line: usize, message: impl Into<String>) -> Hit {
     Hit {
         line,
-        what: what.into(),
         message: message.into(),
     }
 }
@@ -148,7 +147,7 @@ fn rust_sql_hits(c: &rust::Classified) -> Vec<Hit> {
                 continue;
             };
             if seen.insert((line, w)) {
-                out.push(hit(line, w, found));
+                out.push(hit(line, found));
             }
         }
     }
@@ -172,18 +171,13 @@ fn vocabulary_hits(c: &rust::Classified) -> Vec<Hit> {
             let prefix = &m[1];
             out.push(hit(
                 c.line_of(at),
-                format!("\"{prefix}\""),
                 format!("key literal \"{prefix}…\": {VOCABULARY}"),
             ));
         }
     }
     for m in ty.captures_iter(&code) {
         let at = m.get(1).expect("group").start();
-        out.push(hit(
-            c.line_of(at),
-            &m[1],
-            format!("type {}: {VOCABULARY}", &m[1]),
-        ));
+        out.push(hit(c.line_of(at), format!("type {}: {VOCABULARY}", &m[1])));
     }
     out
 }
@@ -282,11 +276,7 @@ fn record_hits(tree: &Tree) -> Result<Vec<(String, Hit)>, LintError> {
             if planning(&f) {
                 out.push((
                     path.clone(),
-                    hit(
-                        line,
-                        format!("{ty}.{f}"),
-                        format!("record {ty} carries planning field {f}"),
-                    ),
+                    hit(line, format!("record {ty} carries planning field {f}")),
                 ));
             }
         }
@@ -294,49 +284,22 @@ fn record_hits(tree: &Tree) -> Result<Vec<(String, Hit)>, LintError> {
     Ok(out)
 }
 
-/// The allow list: `<path>:<what> <removed-by>` per line, `<removed-by>` being the work item
-/// that removes the entry.
-struct Allow(Vec<(usize, String, String)>);
-
-impl Allow {
-    fn parse(text: &str) -> Result<Allow, LintError> {
-        let mut out = Vec::new();
-        for (i, l) in text.lines().enumerate() {
-            let n = i + 1;
-            let t = l.trim_start();
-            if t.is_empty() || t.starts_with('#') {
-                continue;
-            }
-            let mut it = l.split_whitespace();
-            let by = (it.next(), it.next(), it.next());
-            let (Some(entry), Some(_)) = (
-                by.0,
-                by.1.filter(|b| {
-                    b.strip_prefix("sp-").is_some_and(|id| !id.is_empty())
-                        || (*b == "kept" && by.2.is_some())
-                }),
-            ) else {
-                return Err(LintError::BadAllow {
-                    file: ALLOW_FILE.into(),
-                    line: n,
-                    reason: format!(
-                        "{l:?} is not `<path>:<what> <work-item-id>` or `<path>:<what> kept <why>`"
-                    ),
-                });
-            };
-            let Some((path, what)) = entry
-                .split_once(':')
-                .filter(|(p, w)| !p.is_empty() && !w.is_empty())
-            else {
-                return Err(LintError::BadAllow {
-                    file: ALLOW_FILE.into(),
-                    line: n,
-                    reason: format!("{entry:?} is not `<path>:<what>`"),
-                });
-            };
-            out.push((n, path.to_string(), what.to_string()));
-        }
-        Ok(Allow(out))
+/// The `what` of the hit whose message is `m`.
+fn what_of(m: &str) -> String {
+    let upto = |r: &str, end: char| r.split(end).next().unwrap_or_default().to_string();
+    if let Some(r) = m.strip_prefix("reads or writes edge table ") {
+        upto(r, ':')
+    } else if let Some(r) = m.strip_prefix("carries planning field ") {
+        upto(r, ' ')
+    } else if let Some(r) = m.strip_prefix("key literal \"") {
+        format!("\"{}\"", upto(r, '…'))
+    } else if let Some(r) = m.strip_prefix("type ") {
+        upto(r, ':')
+    } else if let Some(r) = m.strip_prefix("record ") {
+        let (ty, f) = r.split_once(" carries planning field ").unwrap_or((r, ""));
+        format!("{ty}.{f}")
+    } else {
+        String::new()
     }
 }
 
@@ -349,13 +312,20 @@ impl Rule for TwoPlane {
         Some(ALLOW_FILE)
     }
 
+    fn allows_sites(&self) -> bool {
+        true
+    }
+
+    fn allowance_key(&self, f: &Finding) -> String {
+        what_of(&f.message)
+    }
+
     fn applies_to(&self, e: &Entry) -> bool {
         control_rust(&e.path)
     }
 
     fn check(&self, tree: &Tree) -> Result<Vec<Finding>, LintError> {
         let files = crate::scope(tree, self)?;
-        let allow = Allow::parse(&tree.read_text(ALLOW_FILE))?;
         let mut hits: Vec<(String, Hit)> = record_hits(tree)?;
         for e in files {
             let Some(src) = tree.content(e) else { continue };
@@ -367,31 +337,15 @@ impl Rule for TwoPlane {
                     .map(|h| (e.path.clone(), h)),
             );
         }
-        let mut used = BTreeSet::new();
-        let mut out = Vec::new();
-        for (path, h) in hits {
-            match allow.0.iter().find(|(_, p, w)| *p == path && *w == h.what) {
-                Some((n, ..)) => {
-                    used.insert(*n);
-                }
-                None => out.push(Finding {
-                    rule: NAME,
-                    path,
-                    line: Some(h.line),
-                    message: h.message,
-                }),
-            }
-        }
-        for (n, p, w) in allow.0.iter().filter(|(n, ..)| !used.contains(n)) {
-            out.push(Finding {
+        Ok(hits
+            .into_iter()
+            .map(|(path, h)| Finding {
                 rule: NAME,
-                path: ALLOW_FILE.into(),
-                line: Some(*n),
-                message: format!("lists {p}:{w}, which no longer has a finding — remove the line (the list only shrinks)"),
-            });
-        }
-        out.sort_by(|a, b| (&a.path, a.line).cmp(&(&b.path, b.line)));
-        Ok(out)
+                path,
+                line: Some(h.line),
+                message: h.message,
+            })
+            .collect())
     }
 
     fn hint(&self) -> &'static str {
@@ -399,7 +353,8 @@ impl Rule for TwoPlane {
 bd holds the bead's title, body, labels, priority, type, comments and its dependency and parent edges. \
 Read planning data through spira-lc's planning verbs instead of copying it, and name control-plane \
 records lifecycle/<id> / LifecycleRecord. A new control-plane record type is registered in \
-spira-lint/two-plane-records."
+spira-lint/two-plane-records. Existing findings are counted as `<count> <what>` in \
+spira-lint/two-plane-allow, which only shrinks."
     }
 }
 
@@ -428,9 +383,9 @@ mod tests {
             .chain(extra.iter().copied())
             .collect();
         let tree = Tree::from_paths(t.path(), files, std::iter::empty::<&str>());
-        TwoPlane
-            .check(&tree)
-            .map(|v| v.iter().map(|f| f.to_string()).collect())
+        let mut found = crate::check_allowed(&tree, &TwoPlane)?;
+        found.sort_by(|a, b| (&a.path, a.line).cmp(&(&b.path, b.line)));
+        Ok(found.iter().map(|f| f.to_string()).collect())
     }
 
     #[test_id(tkt7wli)]
@@ -524,37 +479,87 @@ mod tests {
 
     #[test_id(tcua9ta)]
     #[test]
-    fn an_allowlisted_finding_passes_and_a_stale_line_is_reported() {
+    fn an_allowed_finding_passes_and_a_stale_count_is_reported() {
         let t = fixture("tp-allow");
         let q = "spira-lc/src/q.rs";
         t.write(q, "fn a() { q(\"SELECT bead_id FROM edge_dep\"); }\n");
-        t.write(ALLOW_FILE, "# header\nspira-lc/src/q.rs:edge_dep sp-x1\n");
+        t.write(ALLOW_FILE, "# header\n1 edge_dep\n");
         assert_eq!(run(&t, &[q]).unwrap(), Vec::<String>::new());
-        t.write(
-            ALLOW_FILE,
-            "spira-lc/src/q.rs:edge_dep sp-x1\nspira-lc/src/q.rs:title sp-x1\n",
-        );
+        t.write(ALLOW_FILE, "1 edge_dep\n1 title\n");
         assert_eq!(
             run(&t, &[q]).unwrap(),
-            ["two-plane: spira-lint/two-plane-allow:2: lists spira-lc/src/q.rs:title, which no longer has a finding — remove the line (the list only shrinks)"]
+            ["two-plane: spira-lint/two-plane-allow:2: allows 1 sites of title, which now has 0 — remove the line (the list only shrinks)"]
         );
+        t.write(ALLOW_FILE, "2 edge_dep\n");
+        assert_eq!(
+            run(&t, &[q]).unwrap(),
+            ["two-plane: spira-lint/two-plane-allow:1: allows 2 sites of edge_dep, which now has 1 — lower it to 1 (the list only shrinks)"]
+        );
+        t.write(ALLOW_FILE, "1 edge_dep\n");
         t.write(
-            ALLOW_FILE,
-            "spira-lc/src/q.rs:edge_dep kept a reason in words\n",
+            "spira-lc/src/r.rs",
+            "fn b() { q(\"DELETE FROM edge_dep\"); }\n",
         );
-        assert_eq!(run(&t, &[q]).unwrap(), Vec::<String>::new());
-        for bad in [
-            "spira-lc/src/q.rs:edge_dep\n",
-            "spira-lc/src/q.rs:edge_dep kept\n",
-            "spira-lc/src/q.rs:edge_dep sp-\n",
-            "spira-lc/src/q.rs edge_dep sp-x1\n",
-        ] {
+        let got = run(&t, &[q, "spira-lc/src/r.rs"]).unwrap();
+        assert_eq!(got.len(), 2, "{got:?}");
+        assert!(
+            got.iter().all(|f| f.ends_with("(1 allowed, 2 found)")),
+            "{got:?}"
+        );
+        for bad in ["spira-lc/src/q.rs:edge_dep sp-x1\n", "0 edge_dep\n"] {
             t.write(ALLOW_FILE, bad);
             assert!(
                 matches!(run(&t, &[q]), Err(LintError::BadAllow { line: 1, .. })),
                 "{bad:?}"
             );
         }
+    }
+
+    #[test_id(tpj60en)]
+    #[test]
+    fn an_allowed_file_moved_to_a_new_path_needs_no_edit_to_the_allow_file() {
+        let t = fixture("tp-move");
+        let src = "const T: &str = \"bead/\";\n";
+        t.write(ALLOW_FILE, "1 \"bead/\"\n");
+        t.write("spira-lc/src/control/bridge/topics.rs", src);
+        assert!(run(&t, &["spira-lc/src/control/bridge/topics.rs"])
+            .unwrap()
+            .is_empty());
+        t.remove("spira-lc/src/control/bridge/topics.rs");
+        t.write("spira-lc/src/broker/topics.rs", src);
+        assert_eq!(
+            run(&t, &["spira-lc/src/broker/topics.rs"]).unwrap(),
+            Vec::<String>::new()
+        );
+    }
+
+    #[test_id(txpj6k4)]
+    #[test]
+    fn every_hit_is_keyed_by_its_what() {
+        let t = fixture("tp-key-of");
+        t.write(
+            RECORD,
+            "pub struct LifeRow {\n    pub id: String,\n    pub parent: String,\n}\n",
+        );
+        let src = "fn a() { q(\"SELECT bead_id, title FROM edge_dep\"); }\nconst P: &str = \"beads/\";\npub struct BeadRow;\n";
+        let c = rust::classify(src.as_bytes());
+        let tree = Tree::from_paths(t.path(), [RECORD, RECORDS_FILE], std::iter::empty::<&str>());
+        let keys: Vec<String> = rust_sql_hits(&c)
+            .into_iter()
+            .chain(vocabulary_hits(&c))
+            .chain(record_hits(&tree).unwrap().into_iter().map(|(_, h)| h))
+            .map(|h| what_of(&h.message))
+            .collect();
+        assert_eq!(
+            keys,
+            [
+                "title",
+                "edge_dep",
+                "\"beads/\"",
+                "BeadRow",
+                "LifeRow.parent"
+            ]
+        );
     }
 
     #[test_id(tje7rbb)]
