@@ -1194,11 +1194,6 @@ pub fn rules_without_text(rules: &[Box<dyn Rule>]) -> Vec<&'static str> {
         .collect()
 }
 
-/// Every rule's name and text, in rule order.
-pub fn rule_texts() -> Vec<(&'static str, &'static str)> {
-    all_rules().iter().map(|r| (r.name(), r.hint())).collect()
-}
-
 /// [`run`], refused when any of those results was read from a git that did not answer.
 pub fn judge(tree: &Tree, rules: &[Box<dyn Rule>]) -> Result<Vec<RuleResult>, LintError> {
     let results = run(tree, rules);
@@ -1676,8 +1671,21 @@ mod tests {
 
     #[test_id(tmoj5vn)]
     #[test]
-    fn a_finding_is_followed_by_its_rules_own_text() {
-        let t = Tree::from_paths(Path::new("nowhere"), ["a"], Vec::<String>::new());
+    fn a_planted_finding_is_followed_by_its_rules_own_text() {
+        let t = testutil::TempDir::new("hint-after-finding");
+        t.write(
+            "a/src/lib.rs",
+            "fn f() {\n    let _ = env!(\"CARGO_BIN_EXE_x\");\n}\n",
+        );
+        t.write(
+            "a/Cargo.toml",
+            "[package]\nname = \"a\"\n\n[features]\nintegration = []\n\n[dependencies]\nd = { path = \"../d\" }\n",
+        );
+        let tree = Tree::from_paths(
+            t.path(),
+            ["a/src/lib.rs", "a/Cargo.toml"],
+            std::iter::empty::<&str>(),
+        );
         for name in ["compile-time-path", "integration-closed"] {
             let rule: Vec<Box<dyn Rule>> = all_rules()
                 .into_iter()
@@ -1685,7 +1693,11 @@ mod tests {
                 .collect();
             let text = rule[0].hint();
             assert!(!text.is_empty());
-            let r = &run(&t, &rule)[0];
+            let r = &run(&tree, &rule)[0];
+            assert!(
+                r.outcome.as_ref().is_ok_and(|v| !v.is_empty()),
+                "positive control: {name} found the planted offender"
+            );
             assert_eq!(hint_line(r), format!("{name}: {text}"));
         }
     }

@@ -453,8 +453,11 @@ pub const LINT_RULES_MAX_BYTES: usize = 25_000;
 
 /// Every spira-lint rule of this release, by name, each followed by the text lint prints with its findings.
 pub fn lint_rules_brief() -> Result<String, String> {
-    let rules = spira_lint::all_rules();
-    let blank = spira_lint::rules_without_text(&rules);
+    lint_rules_section(&spira_lint::all_rules())
+}
+
+fn lint_rules_section(rules: &[Box<dyn spira_lint::Rule>]) -> Result<String, String> {
+    let blank = spira_lint::rules_without_text(rules);
     if !blank.is_empty() {
         return Err(format!(
             "spira-lint rules with no text: {}",
@@ -464,7 +467,7 @@ pub fn lint_rules_brief() -> Result<String, String> {
     let mut s = String::from(
         "## The craft spira-lint holds this repository to\n\nEach rule below can refuse your work; write to it from the first line.\n",
     );
-    for r in &rules {
+    for r in rules {
         s.push_str(&format!("\n### {}\n{}\n", r.name(), r.hint()));
     }
     Ok(s)
@@ -940,6 +943,33 @@ pub fn render_memories(
 
 #[cfg(test)]
 mod tests {
+    struct NoText;
+    impl spira_lint::Rule for NoText {
+        fn name(&self) -> &'static str {
+            "no-text"
+        }
+        fn hint(&self) -> &'static str {
+            ""
+        }
+        fn applies_to(&self, _: &spira_lint::Entry) -> bool {
+            true
+        }
+        fn check(
+            &self,
+            _: &spira_lint::Tree,
+        ) -> Result<Vec<spira_lint::Finding>, spira_lint::LintError> {
+            Ok(Vec::new())
+        }
+    }
+
+    #[test_id(t0r29vl)]
+    #[test]
+    fn a_rule_with_no_text_refuses_the_brief_and_is_named() {
+        let e = lint_rules_section(&[Box::new(NoText)]).unwrap_err();
+        assert!(e.contains("no-text"), "{e}");
+        assert!(lint_rules_section(&spira_lint::all_rules()).is_ok());
+    }
+
     use super::*;
 
     fn tmpdir(n: &str) -> testkit::TempDir {

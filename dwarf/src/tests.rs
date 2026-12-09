@@ -4258,13 +4258,13 @@ pub(crate) mod verdict_run {
 
     #[test_id(tdlpxm2)]
     #[test]
-    fn the_lint_rule_section_is_at_most_25000_bytes() {
-        let section = crate::brief::lint_rules_brief().unwrap();
-        assert!(
-            section.len() <= crate::brief::LINT_RULES_MAX_BYTES && crate::brief::LINT_RULES_MAX_BYTES == 25_000,
-            "{} bytes",
-            section.len()
-        );
+    fn the_lint_rule_section_of_a_spira_task_brief_is_at_most_25000_bytes() {
+        let task = task_brief_in(&BlockedLc("sp-dep"), "spira");
+        let at = task
+            .find("## The craft spira-lint holds")
+            .expect("positive control: the section is in the brief");
+        let bytes = task.len() - at;
+        assert!(bytes <= 25_000, "{bytes} bytes");
     }
 
     #[test_id(txcfrj4)]
