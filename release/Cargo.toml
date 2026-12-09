@@ -25,6 +25,7 @@ test-bins = ["spira-config", "spira-runtime"]
 [features]
 integration = ["runtime/integration", "spira-config/integration", "spira-store/integration", "spira-otel/integration", "state-store/integration", "system-paths/integration", "testkit/integration", "spira-test-id/integration", "spira-pub/integration", "spira-lint/integration"]
 [dependencies]
+task-declaration = { path = "../task-declaration" }
 system-paths = { path = "../system-paths" }
 sha2 = { version = "0.10", features = ["compress"] }
 toml = "0.8"

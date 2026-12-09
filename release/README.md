@@ -208,9 +208,8 @@ Details of those steps that an operator meets:
   unit likewise finishes its run from the old release.
 - **Removed keys.** A key the release removes is deleted from the document at this activation unless the
   release being replaced still declares it, in which case it is held, because that release's running
-  processes would refuse a document without it. A release that stops registering a scheduler task lists it
-  under `removed_tasks`, and activation drops that entry from `spira.task_modes`; an entry there that names a
-  task the release neither registers nor lists is a refusal that names the entry. A `renamed` entry carries
+  processes would refuse a document without it. Activation reads the release's `task.toml` declarations and
+  drops from `spira.task_mode_overrides` each entry naming a task the release does not declare, printing a line that names it. A `renamed` entry carries
   the operator's value to the new key.
 - **The channel plugin** is installed by running the new release's `spira-install --channel-plugin`, and only
   when `spira/claude-plugins` differs in bytes from the release that was current before, or cannot be

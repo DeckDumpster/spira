@@ -8,7 +8,6 @@ use runtime::socket::SocketJournal;
 use runtime::FileMarker;
 use runtime_host::dial::Dial;
 use runtime_host::notify::Notifier;
-use runtime_host::Pinned;
 use spira_runtime::compose::{compose, Edges};
 use spira_runtime::Settings;
 use std::time::Duration;

@@ -2327,25 +2327,6 @@ fn a_delta_naming_a_placeholder_path_is_refused_and_the_shipped_one_is_clean() {
         "the ledger path derives from the install's run dir"
     );
 }
-#[test_id(tjs59o8)]
-#[test]
-fn the_shipped_delta_declares_the_deleted_watch_tasks_removed() {
-    let d = config_delta::load(&spira_config::resolve::checkout_root_for_process().unwrap())
-        .unwrap()
-        .expect("the tree ships a delta");
-    for t in [
-        "watch.perf_happy",
-        "watch.spill_key",
-        "watch.statute_audit",
-        "sweep.repo_contract",
-    ] {
-        assert!(
-            d.removed_tasks.iter().any(|r| r == t),
-            "{t} missing from removed_tasks"
-        );
-    }
-}
-
 #[test_id(tv75ar0)]
 #[test]
 fn a_release_whose_two_changes_each_retire_a_key_in_their_own_fragment_loads_both() {
@@ -2354,17 +2335,16 @@ fn a_release_whose_two_changes_each_retire_a_key_in_their_own_fragment_loads_bot
     file(&tree.join(config_delta::DELTA_PATH), "[spira]\nk = 1\n");
     file(
         &tree.join("spira/config-delta.d/sp-a.toml"),
-        "removed = [\"spira.x\"]\nremoved_tasks = [\"t.a\"]\n",
+        "removed = [\"spira.x\"]\n",
     );
     file(
         &tree.join("spira/config-delta.d/sp-b.toml"),
-        "removed = [\"spira.y\"]\nremoved_tasks = [\"t.b\"]\n",
+        "removed = [\"spira.y\"]\n",
     );
     let d = config_delta::load(&tree)
         .unwrap()
         .expect("the tree ships a delta");
     assert_eq!(d.removed, ["spira.x", "spira.y"]);
-    assert_eq!(d.removed_tasks, ["t.a", "t.b"]);
     file(
         &tree.join("spira/config-delta.d/sp-c.toml"),
         "[spira]\nk = 2\n",
@@ -2422,10 +2402,10 @@ fn a_delta_value_of_the_wrong_type_is_refused_at_load_naming_the_key_and_file() 
 /// The scheduler consolidation's production delta: activation carries every key a task pins.
 /// A box whose config and running release know none of this tree's keys still converges, so
 /// every REQUIRED key is declared (`complete` refuses one that is not), the values pass the
-/// release's own validation, every task runs in act (ruling D4) and the units run on systemd.
-#[test_id(ttui1g8)]
+/// release's own validation, no task is overridden and the units run on systemd.
+#[test_id(t2nx2di)]
 #[test]
-fn the_shipped_delta_carries_every_required_key_with_every_task_in_act_on_systemd() {
+fn the_shipped_delta_carries_every_required_key_on_systemd_with_no_task_overridden() {
     let tree = spira_config::resolve::checkout_root_for_process().unwrap();
     let d = config_delta::load(&tree)
         .unwrap()
@@ -2440,24 +2420,14 @@ fn the_shipped_delta_carries_every_required_key_with_every_task_in_act_on_system
     let done = done
         .unwrap_or_else(|e| panic!("{e}"))
         .expect("a completed delta");
-    assert!(
-        !d.added.contains_key("spira.task_modes"),
-        "a retirement never rewrites a task_modes line; the registry default carries it"
-    );
     assert_eq!(
         d.added.get("spira.units"),
         Some(&toml::Value::String("systemd".into()))
     );
-    let modes = done
-        .added
-        .get("spira.task_modes")
-        .and_then(|v| v.as_str())
-        .expect("task_modes completes from the registry default");
-    let pairs: Vec<&str> = modes.split_whitespace().collect();
-    assert!(pairs.len() >= 79, "every task is named: {}", pairs.len());
-    assert!(
-        pairs.iter().all(|p| p.ends_with("=act")),
-        "every task runs in act: {modes}"
+    assert_eq!(
+        done.added.get("spira.task_mode_overrides"),
+        Some(&toml::Value::String(String::new())),
+        "no task is overridden unless the operator says so"
     );
 }
 
@@ -2564,72 +2534,20 @@ fn completion_leaves_a_key_the_config_already_sets() {
     );
 }
 
-/// sp-rdldh2: a release that registers a new scheduler task ships its mode in the
-/// `SPIRA_TASK_MODES` default, but a live `spira.task_modes` written before the task existed
-/// wins over the default, and the new runtime refuses to start without a mode for every task.
-/// Completion adds the default's mode for each task the live value lacks and keeps the live
-/// modes for the rest.
-#[test_id(tb9zrf1)]
+/// What verify hands pre-activate is what activation would write: a live override naming a task
+/// the release does not declare is gone from the staged config, and one naming a declared task stays.
+#[test_id(t1lzjx5)]
 #[test]
-fn completion_gives_a_task_the_live_task_modes_lacks_its_release_default_mode() {
-    let tmp = TempDir::new("complete-task-modes");
-    let tree = |root: &Path, default: &str| {
-        file(
-            &root.join("spira/conf.d/SPIRA_TASK_MODES"),
-            &format!("TYPE=string\nDOC=modes\nDEFAULT<<'SPIRA_CONF_DEFAULT_EOF'\n    : \"${{SPIRA_TASK_MODES:={default}}}\"\nSPIRA_CONF_DEFAULT_EOF\n"),
-        );
-        root.to_path_buf()
-    };
-    let active = tree(&tmp.path().join("old"), "heartbeat=act watch.ami_stale=act");
-    let new = tree(
-        &tmp.path().join("new"),
-        "heartbeat=act watch.ami_stale=act watch.throughput=act",
-    );
-    let live: toml::Table = "[spira]\ntask_modes = \"heartbeat=act watch.ami_stale=observe\"\n"
-        .parse()
-        .unwrap();
-    let d = config_delta::complete(std::slice::from_ref(&live), &new, Some(&active), None)
-        .unwrap()
-        .expect("a delta that completes task_modes");
-    let (_, post, undo) = config_delta::apply(std::slice::from_ref(&live), &d, &[], true).unwrap();
-    assert_eq!(
-        post[0]["spira"]["task_modes"].as_str(),
-        Some("heartbeat=act watch.ami_stale=observe watch.throughput=act"),
-        "the new task takes the release default; the live override stands"
-    );
-    let (_, back, _) = config_delta::apply(&post, &undo, &[], false).unwrap();
-    assert_eq!(
-        back[0], live,
-        "a rollback puts the live value back as it was"
-    );
-    assert!(
-        config_delta::complete(&post, &new, Some(&active), None)
-            .unwrap()
-            .is_none(),
-        "a complete value is left alone"
-    );
-}
-
-/// What verify hands pre-activate is what activation would write: a task the release registers
-/// reaches the staged `task_modes`, and a live task the release does not register still refuses.
-#[test_id(tcgnxek)]
-#[test]
-fn verify_stages_the_task_modes_activation_would_write() {
+fn verify_stages_the_task_mode_overrides_activation_would_write() {
     let w = World::with_git(FakeGit::default());
     let rel = w.cfg.releases.join("new");
-    let release_default = |modes: &str| {
-        file(
-            &rel.join("spira/conf.d/SPIRA_TASK_MODES"),
-            &format!("TYPE=string\nDOC=modes\nDEFAULT<<'SPIRA_CONF_DEFAULT_EOF'\n    : \"${{SPIRA_TASK_MODES:={modes}}}\"\nSPIRA_CONF_DEFAULT_EOF\n"),
-        );
-    };
-    release_default("heartbeat=act new.task=act");
+    declare_overrides_key(&rel);
+    declare_task(&rel, "heartbeat");
     exe(&rel.join("bin/spira-config"), "#!/bin/sh\nexit 0\n");
-    file(&rel.join("spira/config-delta.toml"), "removed_tasks = []\n");
     let toml = Path::new(&w.cfg.toml_spec().unwrap()).to_path_buf();
     file(
         &toml,
-        "[spira]\nid_prefix = \"sp\"\ntask_modes = \"heartbeat=observe\"\n",
+        "[spira]\nid_prefix = \"sp\"\ntask_mode_overrides = \"heartbeat=observe gone.task=act\"\n",
     );
     let (dir, spec) = verify::staged_config(&w.cfg, &rel)
         .unwrap()
@@ -2645,18 +2563,22 @@ fn verify_stages_the_task_modes_activation_would_write() {
         .find(|t| t.get("spira").is_some())
         .unwrap();
     assert_eq!(
-        staged["spira"]["task_modes"].as_str(),
-        Some("heartbeat=observe new.task=act")
+        staged["spira"]["task_mode_overrides"].as_str(),
+        Some("heartbeat=observe")
     );
+}
 
+fn declare_overrides_key(rel: &Path) {
     file(
-        &toml,
-        "[spira]\nid_prefix = \"sp\"\ntask_modes = \"heartbeat=act gone.task=act\"\n",
+        &rel.join("spira/conf.d/SPIRA_TASK_MODE_OVERRIDES"),
+        "TYPE=string\nDOC=overrides\nDEFAULT<<'SPIRA_CONF_DEFAULT_EOF'\n    : \"${SPIRA_TASK_MODE_OVERRIDES:=}\"\nSPIRA_CONF_DEFAULT_EOF\n",
     );
-    let e = verify::staged_config(&w.cfg, &rel).unwrap_err();
-    assert!(
-        e.contains("gone.task=act") && e.contains("removed_tasks"),
-        "{e}"
+}
+
+fn declare_task(rel: &Path, name: &str) {
+    file(
+        &rel.join(format!("tasks/{name}/task.toml")),
+        &format!("name = \"{name}\"\nmode = \"act\"\n"),
     );
 }
 
@@ -3882,17 +3804,14 @@ fn a_release_whose_content_read_is_refused_is_rolled_back_and_the_error_names_th
     );
 }
 
-/// Release `A` registering only `heartbeat`, over a host whose `spira.task_modes` also names
-/// `repo-events`; `delta` is the release's config delta.
-fn world_dropping_a_task(delta: &str) -> World {
+/// Release `A` declaring only `heartbeat`, over a host whose `spira.task_mode_overrides` also names
+/// `repo-events`.
+fn world_dropping_a_task() -> World {
     let w = world_activating_a_changed_unit();
     let rel = w.cfg.releases.join(A);
-    file(
-        &rel.join("spira/conf.d/SPIRA_TASK_MODES"),
-        "TYPE=string\nDOC=modes\nDEFAULT<<'SPIRA_CONF_DEFAULT_EOF'\n    : \"${SPIRA_TASK_MODES:=heartbeat=act}\"\nSPIRA_CONF_DEFAULT_EOF\n",
-    );
+    declare_overrides_key(&rel);
+    declare_task(&rel, "heartbeat");
     exe(&rel.join("bin/spira-config"), "#!/bin/sh\nexit 0\n");
-    file(&rel.join("spira/config-delta.toml"), delta);
     let m = Manifest {
         commit: A.into(),
         built: None,
@@ -3902,47 +3821,25 @@ fn world_dropping_a_task(delta: &str) -> World {
     fs::write(rel.join("MANIFEST"), m.render()).unwrap();
     file(
         Path::new(&w.cfg.toml_spec().unwrap()),
-        "[spira]\nid_prefix = \"sp\"\ntask_modes = \"heartbeat=act repo-events=act\"\n",
+        "[spira]\nid_prefix = \"sp\"\ntask_mode_overrides = \"heartbeat=observe repo-events=observe\"\n",
     );
     w
 }
 
-#[test_id(t1h5qc3)]
+#[test_id(tlrsyow)]
 #[test]
-fn a_release_that_drops_a_task_the_host_task_modes_names_activates_with_the_entry_gone() {
-    let w = world_dropping_a_task("removed_tasks = [\"repo-events\"]\n");
+fn a_release_that_drops_a_task_the_host_overrides_name_activates_with_the_entry_gone_and_says_so() {
+    let w = world_dropping_a_task();
     let sc = FakeSystemctl::new(w.cfg.unit_dir.clone());
     activate_with(&w, &sc).unwrap();
     let cfg = fs::read_to_string(w.cfg.toml_spec().unwrap()).unwrap();
     assert!(
-        cfg.contains("task_modes = \"heartbeat=act\"") && !cfg.contains("repo-events"),
+        cfg.contains("task_mode_overrides = \"heartbeat=observe\"") && !cfg.contains("repo-events"),
         "{cfg}"
     );
     assert_eq!(
         sc.state("spira-tool-prod.service").unwrap().active,
         "active"
-    );
-}
-
-#[test_id(tfb92mu)]
-#[test]
-fn a_release_that_drops_a_task_without_declaring_it_removed_is_refused_naming_the_entry() {
-    let w = world_dropping_a_task("");
-    let sc = FakeSystemctl::new(w.cfg.unit_dir.clone());
-    let e = activate_with(&w, &sc).unwrap_err();
-    assert!(
-        e.contains("repo-events") && e.contains("removed_tasks"),
-        "{e}"
-    );
-    assert!(
-        fs::read_to_string(w.cfg.toml_spec().unwrap())
-            .unwrap()
-            .contains("repo-events=act"),
-        "the host value is untouched"
-    );
-    assert!(
-        !w.cfg.releases.join("current").exists(),
-        "current did not move"
     );
 }
 

@@ -1829,6 +1829,7 @@ dependencies = [
  "spira-test-id",
  "state-store",
  "system-paths",
+ "task-declaration",
  "testkit",
  "toml",
 ]

@@ -362,8 +362,8 @@ reading order see [concepts](concepts.md); for how they fit on one machine see
   [lifecycle](components/lifecycle.md)
 - **Missed wake-up**: a store change found only by the periodic sweep, reported as `wake.sweep_found`.
   [runtime](../runtime/README.md)
-- **Mode (observe / act)**: per task, whether effects are recorded as shadowed or run; set in
-  `SPIRA_TASK_MODES`, with no default. [runtime tasks](components/runtime-tasks.md)
+- **Mode (observe / act)**: per task, whether effects are recorded as shadowed or run; declared
+  in the task's `task.toml`, overridden by `SPIRA_TASK_MODE_OVERRIDES`. [runtime tasks](components/runtime-tasks.md)
 - **`model-bin`**: the release directory of links to the programs a dwarf's agent may call.
   [release](../release/README.md)
 - **Named refusal**: a read error with a stable leading name, returned in place of an empty answer.
