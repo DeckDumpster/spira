@@ -12,7 +12,7 @@ name = "runtime_watchers"
 path = "src/lib.rs"
 
 [features]
-integration = ["bead/integration", "cr/integration", "design-review/integration", "margin-client/integration", "reconciler/integration", "reconciler-engine/integration", "reconciler-flow/integration", "release/integration", "runtime/integration", "sentinel/integration", "spira-test-id/integration", "spira-config/integration", "spira-otel/integration", "spira-pub/integration", "spira-world/integration", "spira-store/integration", "task-kernel/integration"]
+integration = ["bead/integration", "cr/integration", "design-review/integration", "margin-client/integration", "reconciler/integration", "reconciler-engine/integration", "reconciler-flow/integration", "release/integration", "runtime/integration", "sentinel/integration", "spira-test-id/integration", "spira-config/integration", "spira-otel/integration", "spira-pub/integration", "spira-world/integration", "spira-store/integration", "task-kernel/integration", "tsd/integration"]
 
 [dependencies]
 bead = { path = "../bead" }
@@ -33,6 +33,7 @@ spira-pub = { path = "../spira-pub" }
 spira-store = { path = "../spira-store" }
 spira-world = { path = "../spira-world" }
 task-kernel = { path = "../task-kernel" }
+tsd = { path = "../tsd" }
 
 [dev-dependencies]
 spira-test-id = { path = "../spira-test-id" }

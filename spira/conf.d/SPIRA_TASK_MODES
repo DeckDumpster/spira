@@ -1,6 +1,6 @@
 TYPE=string
 GROUP=runtime
-DOC=Each spira-runtime task as name=observe|act. Observe runs a task's probes and records its writes without running them. Every task must be named, and every pending row (spira-runtime tasks::pending()) may be named ahead of its port.
+DOC=Each spira-runtime task as name=observe|act. Observe runs a task's probes and records its writes without running them. Every task a group crate declares must be named, and a name no composed group declares is refused.
 DEFAULT<<'SPIRA_CONF_DEFAULT_EOF'
     # Each spira-runtime task as name=observe|act; every task must be named, or the runtime refuses to start.
     : "${SPIRA_TASK_MODES:=

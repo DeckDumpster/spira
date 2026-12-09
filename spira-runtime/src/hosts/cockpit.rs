@@ -1,19 +1,6 @@
-//! Family G, the cockpit and Concierge: the rows and code live in `tasks_cockpit`; this is the
-//! service's instance of them, with the I/O of the `mail.arrived` and `submission` sources.
+use crate::Effects;
 
-pub use tasks_cockpit::*;
-
-pub use crate::sources;
-
-use super::Task;
-use crate::{Effects, Settings};
-
-pub mod mail_arrived;
-pub mod submission;
-
-pub static TASKS: &[Task] = Cockpit::<Settings, Effects>::TASKS;
-
-impl Host for Effects {
+impl tasks_cockpit::Host for Effects {
     fn run_dir(&self) -> &std::path::Path {
         &self.world.run_dir
     }
@@ -43,7 +30,7 @@ impl Host for Effects {
     }
 
     fn send_alert(&self, input: &str) -> Result<String, String> {
-        super::e::alert::send(self, input)
+        tasks_alert::alert::send(self, input)
     }
 }
 
@@ -55,6 +42,6 @@ pub fn declared() -> Vec<crate::compose::Declared> {
             family: spira_pub::topics::COCKPIT_SNAPSHOT,
             sample: spira_pub::topics::COCKPIT_SNAPSHOT,
         },
-        drive: |h, _| h.run(cockpit_tier_60s::PUBLISH, "SP_PROBE=1\n").map(|_| ()),
+        drive: |h, _| h.run(tasks_cockpit::cockpit_tier_60s::PUBLISH, "SP_PROBE=1\n").map(|_| ()),
     }]
 }

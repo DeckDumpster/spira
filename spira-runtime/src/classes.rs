@@ -2,7 +2,7 @@
 //! effects it names and a slow class cannot take the permits another class needs.
 //!
 //! A task with a contract names each effect's class in the Class column of its Act table (the
-//! `//! ## Act` section of its file under `tasks/`); [`CLASSES`] holds that column, and
+//! `//! ## Act` section of its module in the group crate); [`CLASSES`] holds that column, and
 //! `every_act_table_row_agrees_with_the_class_table` fails when the two drift. The core
 //! watchers and the shared effects have no table, so their rows here are the route: a read of
 //! the lifecycle store or mail through it is `store`, a forge call `forge`, a unit verb `unit`,

@@ -46,7 +46,7 @@ pub fn start(lc_socket: &Path) -> Result<(Arc<Projection>, Arc<ChangeTable>), St
 }
 
 fn scheduler_projection(client: LcClient) -> Result<Projection, String> {
-    Ok(Projection::configured(client)?.with_prefixes(&crate::tasks::watched_prefixes()))
+    Ok(Projection::configured(client)?.with_prefixes(&crate::groups::watched_prefixes()))
 }
 
 fn install(views: Projection) -> Result<(Arc<Projection>, Arc<ChangeTable>), String> {

@@ -1,13 +1,6 @@
-//! Family F, intake and persona: the rows and code live in `tasks_intake`; this is the service's instance of them.
+use crate::Effects;
 
-pub use tasks_intake::*;
-
-use super::Task;
-use crate::{Effects, Settings};
-
-pub static TASKS: &[Task] = Intake::<Settings, Effects>::TASKS;
-
-impl Host for Effects {
+impl tasks_intake::Host for Effects {
     fn run_dir(&self) -> &std::path::Path {
         &self.world.run_dir
     }
@@ -21,7 +14,7 @@ impl Host for Effects {
     }
 
     fn home_repo_root(&self) -> Result<String, String> {
-        super::e::watch_transitions::repo_root(&self.world.repo_map, &self.world.home_repo)
+        tasks_alert::watch_transitions::repo_root(&self.world.repo_map, &self.world.home_repo)
     }
 
     fn git_read(dir: &std::path::Path, args: &[&str]) -> Result<Vec<u8>, String> {
@@ -84,7 +77,7 @@ pub fn declared_duties() -> Vec<crate::compose::Declared> {
                 holds: "composition-due",
             },
             drive: |hosted, drive| {
-                open_and_mark(hosted, drive, duties::MARK_DUE, "composition-due")
+                open_and_mark(hosted, drive, tasks_intake::duties::MARK_DUE, "composition-due")
             },
         },
         Declared {
@@ -94,7 +87,7 @@ pub fn declared_duties() -> Vec<crate::compose::Declared> {
                 holds: "composition-overdue",
             },
             drive: |hosted, drive| {
-                open_and_mark(hosted, drive, duties::MARK_OVERDUE, "composition-overdue")
+                open_and_mark(hosted, drive, tasks_intake::duties::MARK_OVERDUE, "composition-overdue")
             },
         },
     ]
@@ -133,29 +126,6 @@ pub fn declared_issue_topic() -> Vec<crate::compose::Declared> {
             family: "issue/<repo>/<n>",
             sample: "issue/probe/1",
         },
-        drive: |h, _| crate::compose::publish_topic(h, intake_gh::PUBLISH, "issue/probe/1"),
+        drive: |h, _| crate::compose::publish_topic(h, tasks_intake::intake_gh::PUBLISH, "issue/probe/1"),
     }]
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::api_budget::{calls, CACHED, FAILED, FRESH};
-
-    #[test_id(tkvm79c)]
-    #[test]
-    fn a_github_answer_is_counted_fresh_cached_or_failed_by_its_status() {
-        let caller = "f-count-test";
-        for status in [Some(200), Some(304), Some(500), None] {
-            <Effects as Host>::count_api_call(caller, status);
-        }
-        assert_eq!(
-            (
-                calls(caller, FRESH),
-                calls(caller, CACHED),
-                calls(caller, FAILED)
-            ),
-            (1, 1, 2)
-        );
-    }
 }

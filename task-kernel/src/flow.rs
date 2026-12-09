@@ -32,7 +32,7 @@ pub fn pinned(settings: &impl Settings, keys: &[&str]) -> Result<BTreeMap<String
 
 fn setting(settings: &impl Settings, key: &str) -> Result<String, String> {
     settings.task_config().get(key).cloned().ok_or_else(|| {
-        format!("{key} is not in the settings (no row of tasks::all() declares it) — refusing")
+        format!("{key} is not in the settings (no row of a composed group declares it) — refusing")
     })
 }
 

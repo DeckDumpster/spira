@@ -17,7 +17,7 @@ path = "tests/no_fork_edges.rs"
 required-features = ["integration"]
 
 [features]
-integration = ["cockpit-ops/integration", "release/integration", "runtime/integration", "spira-config/integration", "spira-store/integration", "spira-otel/integration", "spira-runtime/integration", "store-view/integration", "testkit/integration", "tsd/integration", "spira-test-id/integration", "spira-pub/integration"]
+integration = ["cockpit-ops/integration", "release/integration", "runtime/integration", "spira-config/integration", "spira-store/integration", "spira-otel/integration", "spira-runtime/integration", "store-view/integration", "testkit/integration", "tsd/integration", "spira-test-id/integration", "spira-pub/integration", "tasks-alert/integration"]
 [dependencies]
 spira-config = { path = "../spira-config" }
 spira-store = { path = "../spira-store" }
@@ -28,6 +28,7 @@ spira-pub = { path = "../spira-pub" }
 cockpit-ops = { path = "../cockpit/ops" }
 release = { path = "../release" }
 spira-runtime = { path = "../spira-runtime" }
+tasks-alert = { path = "../tasks-alert" }
 # axum for the routing, tokio for the process deadline. The deadline is not decoration: a
 # query that overruns is KILLED rather than awaited, and `kill_on_drop` on a tokio child is
 # what makes dropping the timed-out future actually end the `bd` process.

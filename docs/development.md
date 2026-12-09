@@ -304,17 +304,20 @@ prints a config spec with a tree's delta applied, for testing a tree under its o
 
 ### Adding a scheduler task
 
-A task is one row of type `tasks::Task` in a family file under `spira-runtime/src/tasks/`.
+A task is one row of type `task_kernel::Task`, declared in the `TASKS` list of the group crate that owns its
+logic (`tasks-<group>/src/lib.rs`, or `runtime-watchers/src/rows.rs`). Nothing central lists every task: the
+service composes its groups in `spira-runtime/src/groups.rs`, so a row in a composed group is a task that boots.
 
 1. Write the handler as a pure function from an event and the task's own history to commands. It does no
    input or output; anything outside the process is an effect with a runner.
 2. Add the row: `name`, `reads` (the store prefixes that should wake it), `plane` and `signal` (which
    effects run through a halt), `boot`, `cadence_ms`, `effects` and `runners`, `keys`, and `build`. A row in
-   a family slice is a task that boots; there is no second list.
+   its group is a task that boots; there is no second list. What the row asks of the service's effects or
+   settings is a method of the group's `Host` (or `Config`) trait, implemented in `spira-runtime/src/hosts/`.
 3. Name the task in the default of `SPIRA_TASK_MODES` as `observe` or `act`. The scheduler refuses to start
    with a task missing from that key.
-4. Give every effect a double in `sim::doubles::TASK_EFFECTS`. A test in `spira-runtime` compares that
-   table with the task table, so an effect without a double fails.
+4. Give every effect a double in `sim::doubles::TASK_EFFECTS`. That table is the simulator's list of the effects
+   it answers.
 5. Test the handler with `TaskRig`, under virtual time and with no process.
 
 `spira-runtime check-config` proves every key the task table reads resolves. To remove a task,

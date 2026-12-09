@@ -159,7 +159,7 @@ impl Hosted {
             self.clock.clone(),
             store,
             (
-                crate::tasks::watched_files(settings),
+                crate::groups::watched_files(settings),
                 settings.topics.clone(),
             ),
             forge,
@@ -174,7 +174,7 @@ impl Hosted {
     ) -> crate::sources::forge_hook::Admit {
         crate::sources::forge_hook::Admit {
             repos,
-            kinds: crate::tasks::forge_kinds(settings),
+            kinds: crate::groups::forge_kinds(settings),
             catchup: self.catchup.clone(),
             counts: self.forge_counts.clone(),
         }
@@ -292,13 +292,13 @@ pub fn components() -> Vec<Component> {
         component("pr topic publishers", crate::pr_topics::declared()),
         component(
             "issue topic publisher",
-            crate::tasks::f::declared_issue_topic(),
+            crate::hosts::intake::declared_issue_topic(),
         ),
         component("watch topic publisher", crate::watch_topics::declared()),
-        component("cockpit snapshot publisher", crate::tasks::g::declared()),
+        component("cockpit snapshot publisher", crate::hosts::cockpit::declared()),
         component(
             "heimdall alarm publisher",
-            crate::tasks::b::declared::reconcile_heimdall(),
+            crate::hosts::reconcile::declared::reconcile_heimdall(),
         ),
         component("operator mail", crate::watcher_declared::deploy_verdict()),
         component(
@@ -313,41 +313,41 @@ pub fn components() -> Vec<Component> {
             crate::watcher_declared::topic_feed(),
         ),
         component("sources", crate::sources::forge_hook::declared()),
-        component("archive sweep", crate::tasks::c::archive_declared()),
-        component("watch.runtime", crate::tasks::d::declared::watch_runtime()),
-        component("watch.perf", crate::tasks::d::declared::watch_perf()),
-        component("watch.tower", crate::tasks::d::declared::watch_tower()),
+        component("archive sweep", crate::hosts::sweeps::archive_declared()),
+        component("watch.runtime", crate::hosts::watch::declared::watch_runtime()),
+        component("watch.perf", crate::hosts::watch::declared::watch_perf()),
+        component("watch.tower", crate::hosts::watch::declared::watch_tower()),
         component(
             "watch.dwarf_usage",
-            crate::tasks::e::dwarf_usage_declared(),
+            crate::hosts::alert::dwarf_usage_declared(),
         ),
         component(
             "watch.unit_usage",
-            crate::tasks::e::unit_usage_declared(),
+            crate::hosts::alert::unit_usage_declared(),
         ),
         component(
             "watch.transitions",
-            crate::tasks::e::transitions_declared(),
+            crate::hosts::alert::transitions_declared(),
         ),
-        component("gate.worker", crate::tasks::a::gate_worker_declared()),
-        component("sentinel.call", crate::tasks::a::sentinel_call_declared()),
-        component("sentinel.pass", crate::tasks::a::sentinel_pass_declared()),
+        component("gate.worker", crate::hosts::sentinel::gate_worker_declared()),
+        component("sentinel.call", crate::hosts::sentinel::sentinel_call_declared()),
+        component("sentinel.pass", crate::hosts::sentinel::sentinel_pass_declared()),
         component(
             "flow.watch status",
             crate::watcher_declared::reconciler_flow_status(),
         ),
-        component("duties", crate::tasks::f::declared_duties()),
+        component("duties", crate::hosts::intake::declared_duties()),
         component(
             "batcher.local pause ask",
-            crate::tasks::a::batcher_local_declared(),
+            crate::hosts::batcher::batcher_local_declared(),
         ),
         component(
             "incident.alarms",
-            crate::tasks::b::declared::incident_alarms(),
+            crate::hosts::reconcile::declared::incident_alarms(),
         ),
         component(
             "incident.probe",
-            crate::tasks::e::incident_probe_declared(),
+            crate::hosts::alert::incident_probe_declared(),
         ),
         component("status board", vec![]),
         component("vm pool", vec![]),

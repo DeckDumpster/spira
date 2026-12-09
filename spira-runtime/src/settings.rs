@@ -63,7 +63,7 @@ pub struct Settings {
     pub units: String,
     /// Effects of each class running at once (S3).
     pub pool_caps: runtime::pools::PoolCaps,
-    /// Every key a row of `tasks::all()` declares, with the value `from_lookup` read for it: what
+    /// Every key a row of `groups::all()` declares, with the value `from_lookup` read for it: what
     /// a row's `build` pins, so a task is built from the `Settings` it is handed and never reaches
     /// for the process's config itself.
     pub task_config: std::collections::BTreeMap<String, String>,
@@ -127,7 +127,7 @@ fn num<T: std::str::FromStr + PartialOrd + Default>(key: &str, raw: &str) -> Res
 
 impl Settings {
     /// The keys the service reads for itself and for what its tasks share (the journal, the
-    /// world, the forge). A task's own keys are on its row in `tasks::all()`.
+    /// world, the forge). A task's own keys are on its row in `groups::all()`.
     pub const SERVICE_KEYS: &'static [&'static str] = &[
         "SPIRA_LC_SOCKET",
         "SPIRA_VICTORIALOGS_URL",
@@ -170,7 +170,7 @@ impl Settings {
         for k in Self::SERVICE_KEYS
             .iter()
             .chain(crate::sources::KEYS)
-            .chain(crate::tasks::all().flat_map(|t| t.keys.iter().flat_map(|ks| ks.iter())))
+            .chain(crate::groups::all().flat_map(|t| t.keys.iter().flat_map(|ks| ks.iter())))
         {
             if !out.contains(k) {
                 out.push(k);
@@ -409,7 +409,7 @@ impl Settings {
                 "SPIRA_UNITS is empty — it names the unit backend, and there is no fallback".into(),
             );
         }
-        let task_config = crate::tasks::all()
+        let task_config = crate::groups::all()
             .flat_map(|t| t.keys.iter().flat_map(|ks| ks.iter()))
             .map(|k| Ok((k.to_string(), get(k)?)))
             .collect::<Result<_, String>>()?;
@@ -454,9 +454,9 @@ impl Settings {
             lc_socket: PathBuf::from(socket),
             victorialogs_url,
         };
-        settings.topics = crate::tasks::declared_topics(&settings);
+        settings.topics = crate::groups::declared_topics(&settings);
         crate::modes::apply(
-            crate::tasks::all().map(|t| (t.build)(&settings)).collect(),
+            crate::groups::all().map(|t| (t.build)(&settings)).collect(),
             &settings.task_modes,
         )?;
         Ok(settings)

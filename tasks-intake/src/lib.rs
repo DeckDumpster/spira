@@ -98,6 +98,7 @@ impl<S: Settings + 'static, E: Host> Intake<S, E> {
                 }),
             ],
             keys: &[duties::KEYS],
+            wake: |_, w| runtime::Wake { keys: true, ..w },
             build: |s| {
                 duties::Duties {
                     releases: s
@@ -133,6 +134,7 @@ impl<S: Settings + 'static, E: Host> Intake<S, E> {
                 (intake_gh::PUBLISH, intake_gh::run_publish),
             ],
             keys: &[intake_gh::KEYS],
+            wake: |_, w| runtime::Wake { keys: true, ..w },
             build: |s| {
                 refuse(intake_gh::NAME, intake_gh::IntakeGh::from_settings(s)).registration()
             },
@@ -163,6 +165,7 @@ impl<S: Settings + 'static, E: Host> Intake<S, E> {
                 (intake_gh_closeout::DRAIN, intake_gh_closeout::run_drain),
             ],
             keys: &[intake_gh_closeout::KEYS],
+            wake: task_kernel::wake::keep,
             build: |s| {
                 refuse(
                     intake_gh_closeout::NAME,
@@ -192,6 +195,7 @@ impl<S: Settings + 'static, E: Host> Intake<S, E> {
                 (incident_file::RUN, incident_file::run_file),
             ],
             keys: &[incident_file::KEYS],
+            wake: task_kernel::wake::keep,
             build: |s| {
                 refuse(
                     incident_file::NAME,
@@ -225,6 +229,7 @@ impl<S: Settings + 'static, E: Host> Intake<S, E> {
                 (persona_ops::CLEANUP, persona_ops::run_cleanup),
             ],
             keys: &[persona_ops::KEYS],
+            wake: task_kernel::wake::keep,
             build: |s| {
                 refuse(persona_ops::NAME, persona_ops::PersonaOps::from_settings(s)).registration()
             },
@@ -254,6 +259,7 @@ impl<S: Settings + 'static, E: Host> Intake<S, E> {
                 (trigger_groom::FILE, trigger_groom::run_file),
             ],
             keys: &[trigger_groom::KEYS],
+            wake: task_kernel::wake::keep,
             build: |s| {
                 refuse(
                     trigger_groom::NAME,
@@ -280,6 +286,7 @@ impl<S: Settings + 'static, E: Host> Intake<S, E> {
                 (trigger_warden::FILE, trigger_warden::run_file),
             ],
             keys: &[trigger_warden::KEYS],
+            wake: task_kernel::wake::keep,
             build: |s| {
                 refuse(
                     trigger_warden::NAME,
@@ -310,6 +317,7 @@ impl<S: Settings + 'static, E: Host> Intake<S, E> {
                 (trigger_mimir::FILE, trigger_mimir::run_file),
             ],
             keys: &[trigger_mimir::KEYS],
+            wake: task_kernel::wake::keep,
             build: |s| {
                 refuse(
                     trigger_mimir::NAME,
@@ -343,6 +351,7 @@ impl<S: Settings + 'static, E: Host> Intake<S, E> {
                 (intake_filings::ACK, intake_filings::run_ack),
             ],
             keys: &[intake_filings::KEYS],
+            wake: task_kernel::wake::keep,
             build: |s| {
                 refuse(
                     intake_filings::NAME,
@@ -375,6 +384,7 @@ impl<S: Settings + 'static, E: Host> Intake<S, E> {
                 (intake_kit_bump::AMEND, intake_kit_bump::run_amend),
             ],
             keys: &[intake_kit_bump::KEYS],
+            wake: task_kernel::wake::keep,
             build: |s| {
                 refuse(
                     intake_kit_bump::NAME,

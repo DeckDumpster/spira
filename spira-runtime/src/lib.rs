@@ -12,6 +12,8 @@ pub mod duty_rows;
 #[cfg(any(test, feature = "integration"))]
 pub mod fixture;
 pub mod forge;
+pub mod groups;
+pub mod hosts;
 pub use tasks_sentinel::held_inputs;
 pub mod modes;
 pub use runtime_host::notify;
@@ -26,7 +28,6 @@ pub mod sink;
 pub mod sources;
 pub mod status;
 pub mod store;
-pub mod tasks;
 pub use tasks_landing::unpublished;
 pub mod waits;
 pub mod watch_topics;
@@ -44,65 +45,45 @@ use runtime::{EffectSpec, Engine, Journal, Marker, Registration, Value, WideSink
 
 pub use settings::Settings;
 
-/// Every task in `tasks::all()`, in family order, each in the mode `SPIRA_TASK_MODES` gives it,
+/// Every task of the composed groups, in boot order, each in the mode `SPIRA_TASK_MODES` gives it,
 /// on its row's plane, with its row's signal effects and the shared ones let through a halt.
 /// `Settings::from_lookup` refuses a table that does not name every task exactly.
 pub fn registrations(s: &Settings) -> Vec<Registration> {
     modes::apply(
-        tasks::all().map(|t| registration(t, s)).collect(),
+        groups::all().map(|t| registration(t, s)).collect(),
         &s.task_modes,
     )
     .expect("Settings::from_lookup checked the task modes")
 }
 
 /// Row `t`'s registration as `registrations` builds it, before its mode is applied.
-pub fn registration(t: &tasks::Task, s: &Settings) -> Registration {
+pub fn registration(t: &groups::Task, s: &Settings) -> Registration {
     waking(
         t,
         s,
         (t.build)(s)
             .with_plane(t.plane)
             .with_signal_effects(t.signal)
-            .with_signal_effects(tasks::SIGNAL_EFFECTS)
+            .with_signal_effects(groups::SIGNAL_EFFECTS)
             .with_effects(t.effects),
     )
 }
 
 /// `reg` with the wake its row declares: the store prefixes and files it decides from, and its period if its duty is one.
-pub fn waking(t: &tasks::Task, s: &Settings, reg: Registration) -> Registration {
+pub fn waking(t: &groups::Task, s: &Settings, reg: Registration) -> Registration {
     reg.with_wake(wake(t, s))
 }
 
 /// The wake row `t` declares under `s`.
-pub fn wake(t: &tasks::Task, s: &Settings) -> runtime::Wake {
-    let arrivals = if t.name == tasks::c::lc_ship::NAME {
-        (t.files)(s)
-    } else {
-        vec![]
-    };
+pub fn wake(t: &groups::Task, s: &Settings) -> runtime::Wake {
     let ignored = if (t.files)(s).contains(&s.world.run_dir) {
-        let mut ignored = tasks::a::idle_writes(s);
-        ignored.extend(tasks::published_files(s));
+        let mut ignored = vec![s.world.run_dir.join(watchdog::RESTARTS_FILE)];
+        ignored.extend(groups::published_files(s));
         ignored
     } else {
         vec![]
     };
-    let base = runtime::Wake {
-        // The landing leg's end retires the overrides it landed; the row's gap paces its files.
-        units_past_gap: t.name == watchers::overrides::NAME,
-        keys: [
-            tasks::f::duties::NAME,
-            tasks::f::intake_gh::NAME,
-            tasks::a::publish::NAME,
-        ]
-        .contains(&t.name),
-        ..task_kernel::wake::of(t, s, arrivals, ignored)
-    };
-    if t.name == watchers::reconciler::NAME {
-        row_host::wake_of(s, base)
-    } else {
-        base
-    }
+    task_kernel::wake::of(t, s, vec![], ignored)
 }
 
 /// The control socket's submit: one `Submit` on the host's channel, answered once the host has
@@ -146,7 +127,7 @@ pub use task_kernel::CARRY_BYTES;
 
 /// Tells the engine every row's tick and runs none: a row runs when one of its causes delivers.
 pub fn declare_tasks(engine: &mut Engine) {
-    for t in tasks::all() {
+    for t in groups::all() {
         let (_, stream, kind) = (t.boot)();
         engine.declare(t.name, stream, kind);
     }
@@ -157,7 +138,7 @@ pub fn declare_tasks(engine: &mut Engine) {
 pub fn start_causes(engine: &mut Engine, s: &Settings, rev: u64) {
     use runtime::Executor;
     declare_tasks(engine);
-    let files = sources::files::at_start(&tasks::watched_files(s));
+    let files = sources::files::at_start(&groups::watched_files(s));
     let store = runtime::StoreChanged {
         rev,
         keys: vec![],
@@ -398,7 +379,7 @@ pub struct Effects {
     /// The publishers of `pr/<repo>/<n>`, one per task that reads a pull request.
     pub pr_topics: pr_topics::PrPublishers,
     /// What publish last read from each repo's forge.
-    pub publish_kept: tasks::a::publish::edge::Kept,
+    pub publish_kept: tasks_landing::publish::edge::Kept,
     /// intake.gh's `issue/<repo>/<n>` publisher, built at its first use, as each of `pr_topics` is.
     pub issue_topics: OnceLock<Option<resident_topics::ResidentTopics>>,
     /// The broker the ops view reads `cockpit/snapshot` from; `None` is the configured one, as
@@ -819,7 +800,7 @@ impl Effects {
     fn unit(&self, spec: &EffectSpec) -> Result<String, String> {
         let units = self.units.as_deref().ok_or("no unit manager configured")?;
         let done = runtime::units::effect(units, &spec.name, &spec.input)?;
-        tasks::g::cockpit::view::unit_effect(&spec.name, &spec.input);
+        tasks_cockpit::cockpit::view::unit_effect(&spec.name, &spec.input);
         Ok(done)
     }
 
@@ -843,7 +824,7 @@ pub type Runner = task_kernel::Runner<Effects>;
 
 fn routes() -> &'static std::collections::BTreeMap<&'static str, Runner> {
     static ROUTES: OnceLock<std::collections::BTreeMap<&'static str, Runner>> = OnceLock::new();
-    ROUTES.get_or_init(tasks::routes)
+    ROUTES.get_or_init(groups::routes)
 }
 
 impl EffectRunner for Effects {

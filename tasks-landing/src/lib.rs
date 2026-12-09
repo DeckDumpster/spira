@@ -69,6 +69,8 @@ fn queue_files<S: Settings>(s: &S) -> Vec<std::path::PathBuf> {
 pub struct Landing<S, E>(PhantomData<(S, E)>);
 
 impl<S: Settings + 'static, E: Host> Landing<S, E> {
+    pub const TASKS: &'static [Task<S, E>] = &[Self::QUEUE_STEP, Self::PUBLISH, Self::LANDING];
+
     pub const QUEUE_STEP: Task<S, E> = Task {
         name: queue_step::NAME,
         reads: Reads::Only(&["batches/", "lifecycle/"]),
@@ -107,6 +109,7 @@ impl<S: Settings + 'static, E: Host> Landing<S, E> {
             ]
         },
         keys: &[queue_step::KEYS],
+        wake: task_kernel::wake::keep,
         build: |s| queue_step::QueueStep::from_settings(s).registration(),
     };
 
@@ -146,6 +149,7 @@ impl<S: Settings + 'static, E: Host> Landing<S, E> {
             ]
         },
         keys: &[publish::KEYS],
+        wake: |_, w| runtime::Wake { keys: true, ..w },
         build: |s| publish::Publish::from_settings(s).registration(),
     };
 
@@ -185,6 +189,7 @@ impl<S: Settings + 'static, E: Host> Landing<S, E> {
             ]
         },
         keys: &[landing::KEYS],
+        wake: task_kernel::wake::keep,
         build: |s| landing::Landing::from_settings(s).registration(),
     };
 }

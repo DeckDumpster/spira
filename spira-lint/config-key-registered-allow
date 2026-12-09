@@ -236,7 +236,6 @@ SPIRA_HOME spira-otel/src/fixture.rs
 SPIRA_HOME tasks-batcher/src/batcher_local.rs
 SPIRA_HOME tasks-sentinel/src/gate_worker.rs
 SPIRA_HOME tasks-sentinel/src/sentinel_pass.rs
-SPIRA_HOME spira-runtime/src/tasks/d/acceptance.rs
 SPIRA_HOME spira/conf.sh
 SPIRA_HOME spira/deploy.sh
 SPIRA_HOME spira/hooks/session.sh

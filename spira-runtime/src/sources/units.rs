@@ -1,4 +1,4 @@
-//! The real `unit.ran` source (`tasks::g::unit_ran`): every run the unit manager reports ended is
+//! The real `unit.ran` source (`tasks_cockpit::unit_ran`): every run the unit manager reports ended is
 //! submitted once, through `runtime::sources::UnitRanSource`, on the stream of the task its unit
 //! name names ([`stream_of`]), or on `units` for a unit no booted task owns. On Linux the
 //! manager is the systemd user manager over D-Bus; elsewhere it is the child-process backend,
@@ -13,7 +13,7 @@ use runtime::ports::Clock;
 use runtime::sources::UnitRanSource;
 use runtime::units::{RanOutput, UnitCompletions, UnitRan, Wake};
 
-use crate::tasks::g::unit_ran::NAME;
+use tasks_cockpit::unit_ran::NAME;
 
 /// How often the source drains a backend that has no wake to wait on, and retries a failed drain.
 pub const DRAIN_EVERY: Duration = Duration::from_millis(500);
@@ -64,10 +64,10 @@ pub fn scripted(units: Arc<runtime::units::ScriptedUnits>, clock: Arc<dyn Clock>
     UnitRanSource::scripted(NAME, units, clock).routed(stream_of)
 }
 
-/// The stream of the booted task named `task` (`tasks::all()`), where its `unit.ran` lands so
+/// The stream of the booted task named `task` (`groups::all()`), where its `unit.ran` lands so
 /// the commands its handler answers with land on its own stream too.
 pub fn stream_of(task: &str) -> Option<String> {
-    crate::tasks::all()
+    crate::groups::all()
         .find(|t| t.name == task)
         .map(|t| t.stream().to_string())
 }

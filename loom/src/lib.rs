@@ -69,7 +69,7 @@ pub struct Config {
     /// The `units-install` that lists the enable manifest: the declared unit set the units page scopes to.
     pub units_install: String,
     /// The bounds `watch.transitions` judges by, pinned once; the refusal when they cannot be.
-    pub transitions: Result<spira_runtime::tasks::e::watch_transitions::Config, String>,
+    pub transitions: Result<tasks_alert::watch_transitions::Config, String>,
 }
 
 pub mod confwatch;
@@ -106,7 +106,7 @@ impl Config {
                 Some(u) => u,
                 None => spira_config::release_env::tool("units-install")?,
             },
-            transitions: spira_runtime::tasks::e::watch_transitions::Config::pinned(),
+            transitions: tasks_alert::watch_transitions::Config::pinned(),
         })
     }
 }

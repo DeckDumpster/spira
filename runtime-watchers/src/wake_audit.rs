@@ -66,7 +66,7 @@ fn undeclared_pairs(found: &[Undeclared]) -> Vec<String> {
 }
 
 fn undeclared_text(pairs: &[String]) -> (String, Vec<String>) {
-    let head = format!("WAKE-MISSED reads: {} (task prefix) read and not declared by the row; declare each in the row's reads in spira-runtime/src/tasks*.rs, as a wake when the row decides from it, or as a look when the row reads it only while carrying out an act:", pairs.len());
+    let head = format!("WAKE-MISSED reads: {} (task prefix) read and not declared by the row; declare each in the row's reads, in the group crate that declares the row, as a wake when the row decides from it, or as a look when the row reads it only while carrying out an act:", pairs.len());
     let (mut text, total, mut named) = (head, pairs.len(), Vec::new());
     for (n, pair) in pairs.iter().enumerate() {
         if text.len() + pair.len() > UNDECLARED_LIST_BYTES {
@@ -131,7 +131,7 @@ fn reads_line(fresh: &[&SweepFound]) -> String {
     } else {
         changed.into_iter().collect::<Vec<_>>().join(", ")
     };
-    format!("WAKE-MISSED reads: the store moved to rev {rev} and no declared read named the change; found on the one-minute sweep by {}; changed prefixes: {changed}. Fix those rows' reads in spira-runtime/src/tasks*.rs.", tasks.join(", "))
+    format!("WAKE-MISSED reads: the store moved to rev {rev} and no declared read named the change; found on the one-minute sweep by {}; changed prefixes: {changed}. Fix those rows' reads in the group crate that declares the row.", tasks.join(", "))
 }
 
 impl WakeAudit {
@@ -256,6 +256,29 @@ impl Handler for WakeAudit {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test_id(tsjbtlq)]
+    #[test]
+    fn a_missed_read_is_declared_in_the_group_crate_that_declares_the_row() {
+        let (head, _) = undeclared_text(&["sentinel-pass history/".to_string()]);
+        let found = SweepFound {
+            task: "t".into(),
+            count: 1,
+            rev: 2,
+            reads: vec!["a/".into()],
+            lost: false,
+            changed: vec![],
+        };
+        let line = reads_line(&[&found]);
+        for text in [head, line] {
+            assert!(
+                text.contains("group crate that declares the row"),
+                "{text}"
+            );
+            assert!(!text.contains("src/tasks"), "{text}");
+        }
+    }
+
     use crate::rigs::*;
     use runtime::taskrig::TaskRig;
 

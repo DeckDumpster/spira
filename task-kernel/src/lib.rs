@@ -140,7 +140,7 @@ pub struct Task<S: 'static, E: 'static> {
     pub plane: runtime::Plane,
     /// The task's effects on the signal plane: those whose only act is to page, send mail or
     /// publish a signal, run through a halt; every other effect is held. No signal effect
-    /// may write the lifecycle store, start a unit or touch git ([`signal_violations`]).
+    /// may write the lifecycle store, start a unit or touch git.
     pub signal: &'static [&'static str],
     /// The tick a cause wakes it with, until the handler arms another body: (id, stream, kind). Starting the process runs none.
     pub boot: fn() -> (&'static str, &'static str, EventKind),
@@ -157,6 +157,8 @@ pub struct Task<S: 'static, E: 'static> {
     pub topics: &'static [&'static str],
     /// Its period, for a task whose duty is a period; `None` runs no tick because time passed.
     pub period: Option<Period<S>>,
+    /// What the row's wake adds to the one its other declarations make: [`wake::keep`] adds none.
+    pub wake: fn(&S, runtime::Wake) -> runtime::Wake,
     /// Every effect or probe name the handler can ask for.
     pub effects: &'static [&'static str],
     /// The runners of the effects this task alone emits; an effect several tasks emit is in `SHARED`.
@@ -210,6 +212,7 @@ pub(crate) mod row_fixture {
             forge: &[],
             topics: &[],
             period: None,
+            wake: wake::keep,
             effects: &[],
             runners: &[],
             keys: &[],

@@ -56,3 +56,43 @@ pub fn apply(
         .collect()
 }
 
+
+#[cfg(test)]
+mod tests {
+    use crate::fixture::lookup;
+    use crate::Settings;
+
+    fn shipped_default() -> String {
+        let home = spira_config::resolve::locate_home_for_process().expect("this tree's home");
+        let text = std::fs::read_to_string(home.join("conf.d").join(crate::modes::KEY))
+            .expect("the shipped key");
+        let (_, after) = text.split_once(":=\n").expect("the shipped default opens");
+        let (table, _) = after.split_once("\n}\"").expect("the shipped default closes");
+        table.to_string()
+    }
+
+    #[test_id(tfb9h6k)]
+    #[test]
+    fn the_composed_groups_register_exactly_the_tasks_the_shipped_modes_table_names() {
+        let shipped = shipped_default();
+        let base = lookup("7");
+        let settings = Settings::from_lookup(&|k| {
+            if k == crate::modes::KEY {
+                Ok(shipped.clone())
+            } else {
+                base(k)
+            }
+        })
+        .expect("the shipped table names every task the groups register and no other");
+        let mut registered: Vec<String> = crate::registrations(&settings)
+            .into_iter()
+            .map(|r| r.name)
+            .collect();
+        registered.sort();
+        let named: Vec<String> = crate::modes::parse(&shipped)
+            .expect("the shipped table parses")
+            .into_keys()
+            .collect();
+        assert_eq!(registered, named);
+    }
+}
