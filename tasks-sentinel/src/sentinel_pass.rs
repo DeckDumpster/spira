@@ -2401,3 +2401,17 @@ pub fn phase_metric<E: Host>(e: &E, input: &str) -> Result<String, String> {
         .map_err(|e| e.to_string())?;
     Ok("sentinel-phase".into())
 }
+
+#[cfg(test)]
+mod landing_unit_tests {
+    use super::*;
+
+    #[test_id(thuc0sg)]
+    #[test]
+    fn the_declared_landing_run_unit_is_the_one_the_landing_leg_runs_as() {
+        assert_eq!(
+            Ok(LANDING_RUN_UNIT.to_string()),
+            runtime::units::unit_name(NAME, LANDING_KEY).map_err(|e| e.to_string())
+        );
+    }
+}
