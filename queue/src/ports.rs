@@ -519,6 +519,19 @@ pub trait Scripts {
         handle: &Path,
         deny_list: &Path,
     ) -> RunOut;
+    /// Runs the registered round checks of a repository with a check policy on a round VM,
+    /// each leaving `check.<name>.result` and `check.<name>.out` in `results`.
+    #[allow(clippy::too_many_arguments)]
+    fn policy_round_vm(
+        &self,
+        tree: &Path,
+        results: &Path,
+        run: &spira_config::check_policy::RoundRun,
+        round: (&str, &str),
+        wall_secs: u64,
+        handle: &Path,
+        deny_list: &Path,
+    ) -> RunOut;
     fn pass_alive(&self, pid: u32) -> bool;
     /// `rebase-stale <id> <repo>` for every id, bounded-parallel: (id, result) in input order.
     fn rebase_stale(&self, ids: &[String], repo: &str) -> Vec<(String, RunOut)>;

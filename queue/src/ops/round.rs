@@ -4307,6 +4307,221 @@ fn refuse_ejected_in_tree(
     FAIL
 }
 
+/// Each registered round check's own result in `results`: the names that went red, and those
+/// that left no verdict (a missing or unreadable result is no verdict).
+pub(super) fn check_verdicts(
+    results: &Path,
+    p: &spira_config::check_policy::CheckPolicy,
+) -> (Vec<String>, Vec<String>) {
+    let (mut reds, mut unjudged) = (Vec::new(), Vec::new());
+    for check in &p.round_check {
+        let status = fs::read_to_string(
+            results.join(spira_config::check_policy::RoundRun::result_file(&check.name)),
+        )
+        .ok()
+        .and_then(|t| t.split_whitespace().next().map(str::to_string));
+        match status.as_deref() {
+            Some("ok") => {}
+            Some("red") => reds.push(check.name.clone()),
+            _ => unjudged.push(check.name.clone()),
+        }
+    }
+    (reds, unjudged)
+}
+
+/// What a pass of the registered round checks was earned under, read when the pass started.
+pub(super) struct PolicyPass {
+    pub(super) identity: String,
+    pub(super) record: Vec<String>,
+    pub(super) fixtures: Vec<(String, String)>,
+}
+
+/// The registered round checks of the repository, or why they cannot be read; a repository
+/// with no policy has neither.
+pub(super) type PolicyRead = Result<Option<spira_config::check_policy::CheckPolicy>, String>;
+
+/// What a native pass of the registered round checks decided before the common ending.
+struct Native {
+    reds: Vec<String>,
+    ran: usize,
+    timings: Timings,
+    earned: Option<PolicyPass>,
+}
+
+/// The refusal to treat `head`'s tree as certified under `policy`, or `None` when a recorded
+/// pass of the registered round checks for that tree is in force.
+fn round_evidence_gap(
+    w: &World,
+    c: &Ctx,
+    policy: &spira_config::check_policy::CheckPolicy,
+    tree: Option<&str>,
+) -> Option<String> {
+    let Some(tree) = tree else {
+        return Some("the round head's tree cannot be read".into());
+    };
+    match super::land::round_cert(w, &c.r.name, &c.s, tree) {
+        Some(cert) if cert.source == gate::cert::Source::Round => {
+            super::land::evidence_gap(policy, &cert)
+        }
+        _ => Some(format!(
+            "no pass of the registered round checks is recorded for tree {tree} under round identity {}; run `queue round certify <batch>` to earn it",
+            policy.round_identity()
+        )),
+    }
+}
+
+/// A pass that has no verdict because the registered policy or a fixture cannot be trusted: the
+/// operator's to repair, so no member is counted against it.
+fn no_verdict_pass(w: &World, label: &str, c: &Ctx, batch: &str, why: &str) -> i32 {
+    warn_unrecorded(
+        w,
+        label,
+        batch,
+        "the incomplete pass",
+        pass_verdict_event(w, batch, &Verdict::Incomplete(&bounded_text(why)), false),
+    );
+    say_fault(w, why);
+    w.err(format!(
+        "queue {label}: {why}; the round is not judged, no check ran and no member is implicated"
+    ));
+    infra_pass(w, label, c, batch, why)
+}
+
+/// Runs the registered round checks on the round's head, once each, on a round VM. The tree's
+/// own declaration is never consulted.
+#[allow(clippy::too_many_arguments)]
+fn native_round_pass(
+    w: &World,
+    by: &str,
+    label: &str,
+    c: &Ctx,
+    batch: &str,
+    wt: &Path,
+    policy: &PolicyRead,
+    reuse: bool,
+    over: &mut Option<Cut>,
+) -> Result<Native, i32> {
+    let p = match policy {
+        Ok(Some(p)) => p,
+        Ok(None) => unreachable!("a native pass is of a repository with a policy"),
+        Err(e) => {
+            return Err(no_verdict_pass(
+                w,
+                label,
+                c,
+                batch,
+                &format!("the registered check policy of {} cannot be read: {e}; the tree's own declaration is never run in its place", c.r.name),
+            ))
+        }
+    };
+    let identity = p.round_identity();
+    if reuse {
+        return Ok(Native {
+            reds: vec![],
+            ran: p.round_check.len(),
+            timings: Timings {
+                suites_s: 0,
+                build_s: 0,
+            },
+            earned: None,
+        });
+    }
+    let fixtures = p.verify_round_fixtures().map_err(|e| {
+        no_verdict_pass(
+            w,
+            label,
+            c,
+            batch,
+            &format!("{e}; the fixture is the host's, so no check started and nothing is charged to a member"),
+        )
+    })?;
+    let results = rounds_dir(c).join(format!("{batch}.results"));
+    spira_config::red_pass::keep(
+        &results,
+        &spira_config::red_pass::dir(&rounds_dir(c), batch),
+    );
+    let _ = fs::remove_dir_all(&results);
+    let _ = fs::create_dir_all(&results);
+    let deny_path = results.join(DENY_LIST);
+    if let Err(e) = w
+        .scripts
+        .deny_list(w.clock.now())
+        .and_then(|text| write_atomic(&deny_path, &text))
+    {
+        say_fault(w, &format!("the deny list could not be resolved: {e}"));
+        return Err(deny_list_unresolved(w, by, label, c, batch, &e));
+    }
+    let began = w.clock.now();
+    let out = w.scripts.policy_round_vm(
+        wt,
+        &results,
+        &p.round_run(),
+        (batch, &c.r.name),
+        c.s.round_wall_secs,
+        &handle_of(c, batch),
+        &deny_path,
+    );
+    let _ = fs::remove_file(handle_of(c, batch));
+    let wall = w.clock.now().saturating_sub(began);
+    if let Some(why) = ci_entry_cut(&results, out.rc, wall, c.s.round_wall_secs) {
+        warn_unrecorded(
+            w,
+            label,
+            batch,
+            "the incomplete pass",
+            pass_verdict_event(w, batch, &Verdict::Incomplete(&bounded_text(&why)), false),
+        );
+        say_fault(w, &why);
+        w.err(format!(
+            "queue {label}: {why}; the round is not judged\n{}",
+            tail(&format!("{}{}", out.out, out.err), 40)
+        ));
+        *over = Some(Cut {
+            unreached: 0,
+            why: Some(why),
+        });
+        return Err(FAULT);
+    }
+    if out.rc == VM_LOST {
+        say_fault(w, "vm-lost: the round VM died under the pass");
+        return Err(lost_vm_pass(w, label, batch, &out.err));
+    }
+    let (reds, unjudged) = check_verdicts(&results, p);
+    if !unjudged.is_empty() {
+        let why = format!(
+            "round check {} left no verdict (round-vm exited {}){}",
+            unjudged.join(","),
+            out.rc,
+            round_fault(&results).map_or_else(String::new, |f| format!(": {}", f.cause))
+        );
+        warn_unrecorded(
+            w,
+            label,
+            batch,
+            "the incomplete pass",
+            pass_verdict_event(w, batch, &Verdict::Incomplete(&bounded_text(&why)), false),
+        );
+        let shown = tail(&format!("{}{}", out.out, out.err), 40);
+        w.err(format!("queue {label}: {why}; the round is not judged\n{shown}"));
+        say_fault(w, &why);
+        return Err(faulted_pass(w, by, label, c, batch, &format!("{why}\n{shown}")));
+    }
+    let record = p.round_check_record();
+    Ok(Native {
+        earned: reds.is_empty().then_some(PolicyPass {
+            identity,
+            record,
+            fixtures,
+        }),
+        reds,
+        ran: p.round_check.len(),
+        timings: Timings {
+            suites_s: wall,
+            build_s: 0,
+        },
+    })
+}
+
 #[allow(clippy::too_many_arguments)]
 fn certify_pass(
     w: &World,
@@ -4326,8 +4541,10 @@ fn certify_pass(
         w.err(format!("queue {label}: --attest needs --ran <n> with n > 0 — nothing ran; a vacuous pass is not a certificate"));
         return FAIL;
     }
+    let policy: PolicyRead = super::land::round_policy(w, &c.r.name);
+    let native = !matches!(policy, Ok(None));
 
-    let (head, wt, run_id, pass, rerun, base) = {
+    let (head, wt, run_id, pass, rerun, base, reuse) = {
         let _g = match lock(w, label, c) {
             Ok(g) => g,
             // A busy lock keeps its own exit (LOCK_BUSY), so a caller retries on the code.
@@ -4383,10 +4600,40 @@ fn certify_pass(
                 }
             }
         }
+        let head_tree = w.git.rev_parse(&wt, "HEAD^{tree}");
+        let mut stale_green = false;
+        let mut reuse = false;
+        if native {
+            match &policy {
+                Err(e) if attest.is_some() || phase_of(w, batch) == "green" => {
+                    w.err(format!("queue {label}: {e} — refused, nothing changed"));
+                    return FAIL;
+                }
+                Err(_) | Ok(None) => {}
+                Ok(Some(p)) => {
+                    let gap = round_evidence_gap(w, c, p, head_tree.as_deref());
+                    if let (Some(a), Some(gap)) = (attest, &gap) {
+                        w.err(format!(
+                            "queue {label}: --attest {a} --ran {} is refused: {} has registered round checks, and --ran alone is no evidence of them: {gap}. `queue round certify {batch}` (without --attest) runs the registered round checks and records the pass",
+                            attested_ran.unwrap_or(0),
+                            c.r.name
+                        ));
+                        return FAIL;
+                    }
+                    if attest.is_none() && phase_of(w, batch) == "green" {
+                        if let Some(gap) = &gap {
+                            stale_green = true;
+                            w.err(format!("queue {label}: round {batch} is green, but its evidence is not in force: {gap}; running the current round checks on it"));
+                        }
+                    }
+                    reuse = attest.is_none() && gap.is_none();
+                }
+            }
+        }
         // A round the lifecycle already holds GREEN was certified; what is missing (the
         // certificate, after a lost reply) is completed without running the pass again: a
         // verified result is never redone (law-a-lost-verified-result-is-data-loss; r-auto-22).
-        if phase_of(w, batch) == "green" {
+        if phase_of(w, batch) == "green" && !stale_green {
             if save(w, label, c, &kv).is_err() {
                 return FAIL;
             }
@@ -4403,6 +4650,8 @@ fn certify_pass(
                 "re-certify of a GREEN round",
                 (ran, 0),
                 &pass_runner_in_round(w, batch, &rounds_dir(c).join(format!("{batch}.results"))),
+                None,
+                &policy,
                 None,
             );
         }
@@ -4432,8 +4681,7 @@ fn certify_pass(
         }
         let members = render_members(&kv.members());
         set(&mut kv, PASS_MEMBERS, &members);
-        let head_tree = w.git.rev_parse(&wt, "HEAD^{tree}");
-        let rerun = (attest.is_none() && !gate::own::declares_own_testenv(&wt))
+        let rerun = (attest.is_none() && !native && !gate::own::declares_own_testenv(&wt))
             .then(|| {
                 round_rerun::step_to_rerun(&round_rerun::Prior {
                     trees: kv.get(PASS_TREES).unwrap_or(""),
@@ -4457,7 +4705,7 @@ fn certify_pass(
             None => w.err(format!("queue {label}: WARNING — the tree of this pass of {batch} could not be read; the round record does not name it")),
         }
         let ride = Ride::with(w, &kv);
-        let started = start_pass_with(w, batch, &head, false, &ride);
+        let started = start_pass_with(w, batch, &head, stale_green, &ride);
         if let Err((rc, out)) = started {
             w.err(format!(
                 "queue {label}: spira-lc refused to start the round {batch} (rc={rc}): {out}"
@@ -4470,7 +4718,7 @@ fn certify_pass(
         mark_running(c, batch);
         let pass = w.lc.batch_pass(batch).map(|(n, _)| n);
         let base = kv.get("base").unwrap_or("").to_string();
-        (head, wt, run_id, pass, rerun, base)
+        (head, wt, run_id, pass, rerun, base, reuse)
     };
 
     let mut reds: Vec<String> = Vec::new();
@@ -4479,7 +4727,23 @@ fn certify_pass(
         suites_s: 0,
         build_s: 0,
     };
-    if attest.is_none() && gate::own::declares_own_testenv(&wt) {
+    let mut earned = None;
+    if attest.is_none() && native {
+        let n = match native_round_pass(w, by, label, c, batch, &wt, &policy, reuse, over) {
+            Ok(n) => n,
+            Err(rc) => return rc,
+        };
+        (reds, ran, timings, earned) = (n.reds, n.ran, n.timings, n.earned);
+        if !reds.is_empty() {
+            let results = rounds_dir(c).join(format!("{batch}.results"));
+            for r in &reds {
+                let out = results.join(spira_config::check_policy::RoundRun::output_file(r));
+                if out.exists() {
+                    w.out(format!("red-output={}", out.display()));
+                }
+            }
+        }
+    } else if attest.is_none() && gate::own::declares_own_testenv(&wt) {
         let results = rounds_dir(c).join(format!("{batch}.results"));
         spira_config::red_pass::keep(
             &results,
@@ -4919,7 +5183,17 @@ fn certify_pass(
 
     // The pass is the evidence: its certificate is written before the lifecycle is asked, so no
     // lost or refused reply can discard what the corpus proved.
-    if let Err(rc) = write_round_certificate(w, label, c, path, batch, &head, &who) {
+    if let Err(rc) = write_round_certificate(
+        w,
+        label,
+        c,
+        path,
+        batch,
+        &head,
+        &who,
+        &policy,
+        earned.as_ref(),
+    ) {
         return rc;
     }
     let mut judged = kv.clone();
@@ -4962,11 +5236,13 @@ fn certify_pass(
         (ran, wall),
         &runner,
         rerun.as_ref().map(|(step, of)| (step.as_str(), *of)),
+        &policy,
+        earned.as_ref(),
     )
 }
 
 /// The (repo, tree) certificate a green full-corpus pass earns. Rewriting it is harmless.
-fn write_round_certificate(
+pub(super) fn write_round_certificate(
     w: &World,
     label: &str,
     c: &Ctx,
@@ -4974,12 +5250,31 @@ fn write_round_certificate(
     batch: &str,
     head: &str,
     who: &str,
+    policy: &PolicyRead,
+    earned: Option<&PolicyPass>,
 ) -> Result<String, i32> {
     let Some(tree) = w.git.rev_parse(path, &format!("{head}^{{tree}}")) else {
         w.err(format!(
             "queue {label}: cannot resolve {head}^{{tree}} — nothing can say what was judged"
         ));
         return Err(FAIL);
+    };
+    let (suites, identity, fixtures) = match (policy, earned) {
+        (Ok(None), _) => ("full-corpus".to_string(), "-".to_string(), vec![]),
+        (Ok(Some(_)), Some(e)) => (e.record.join(","), e.identity.clone(), e.fixtures.clone()),
+        (Ok(Some(p)), None) => {
+            return match round_evidence_gap(w, c, p, Some(&tree)) {
+                None => Ok(tree),
+                Some(gap) => {
+                    w.err(format!("queue {label}: no pass of the registered round checks stands for {head}'s tree {tree}: {gap} — no certificate written"));
+                    Err(FAIL)
+                }
+            }
+        }
+        (Err(e), _) => {
+            w.err(format!("queue {label}: {e} — no certificate written"));
+            return Err(FAIL);
+        }
     };
     let cert = gate::cert::Cert {
         source: gate::cert::Source::Round,
@@ -4991,9 +5286,9 @@ fn write_round_certificate(
         when: w.clock.stamp(),
         at: w.clock.now(),
         harness: "-".into(),
-        suites: "full-corpus".into(),
-        policy: "-".into(),
-        fixtures: vec![],
+        suites,
+        policy: identity,
+        fixtures,
     };
     let verdicts = gate::cert::verdicts_dir(w.var("SPIRA_VERDICTS").as_deref(), &c.s.run);
     if let Err(e) = gate::cert::write(&verdicts, &cert) {
@@ -5021,8 +5316,11 @@ fn finish_green(
     (ran, wall): (usize, u64),
     runner: &Runner,
     rerun: Option<(&str, usize)>,
+    policy: &PolicyRead,
+    earned: Option<&PolicyPass>,
 ) -> i32 {
-    let tree = match write_round_certificate(w, label, c, path, batch, head, who) {
+    let tree = match write_round_certificate(w, label, c, path, batch, head, who, policy, earned)
+    {
         Ok(t) => t,
         Err(rc) => return rc,
     };
@@ -5115,6 +5413,34 @@ fn ci_entry_red_as_default_tiers(wt: &Path, suites: &str) -> Result<String, Stri
         }
     }
     Ok(out.join(","))
+}
+
+/// The suites an eject forces on the ejected member's next gate under a check policy: the gate
+/// checks among those named. A round check is a known name that no gate is made to run.
+fn gate_suites_of(
+    policy: &spira_config::check_policy::CheckPolicy,
+    suites: &str,
+) -> Result<String, String> {
+    let named: Vec<&str> = suites.split(',').filter(|s| !s.is_empty()).collect();
+    let (gate, round) = (policy.check_names(), policy.round_check_names());
+    let unknown: Vec<&str> = named
+        .iter()
+        .copied()
+        .filter(|n| !gate.iter().chain(&round).any(|k| k == n))
+        .collect();
+    if !unknown.is_empty() {
+        return Err(format!(
+            "--suites names {} which the registered check policy does not know; gate checks: {}; round checks: {}",
+            unknown.join(","),
+            gate.join(" "),
+            round.join(" ")
+        ));
+    }
+    Ok(named
+        .into_iter()
+        .filter(|n| gate.iter().any(|g| g == n))
+        .collect::<Vec<_>>()
+        .join(","))
 }
 
 /// Suites an eject forces on the recertification must be ones testenv runs for the round's tree;
@@ -5250,16 +5576,34 @@ fn eject(
         return FAIL;
     }
     let wt = worktree_of(&kv);
-    let mapped = match ci_entry_red_as_default_tiers(&wt, suites) {
-        Ok(m) => m,
+    let policy = match super::land::round_policy(w, &c.r.name) {
+        Ok(p) => p,
         Err(e) => {
             w.err(format!("queue {label}: {e} — nothing changed"));
             return FAIL;
         }
     };
+    let mapped = match &policy {
+        Some(p) => match gate_suites_of(p, suites) {
+            Ok(m) => m,
+            Err(e) => {
+                w.err(format!("queue {label}: {e} — nothing changed"));
+                return FAIL;
+            }
+        },
+        None => match ci_entry_red_as_default_tiers(&wt, suites) {
+            Ok(m) => m,
+            Err(e) => {
+                w.err(format!("queue {label}: {e} — nothing changed"));
+                return FAIL;
+            }
+        },
+    };
     let suites = mapped.as_str();
-    if let Err(rc) = known_forced_suites(w, label, &wt, suites) {
-        return rc;
+    if policy.is_none() {
+        if let Err(rc) = known_forced_suites(w, label, &wt, suites) {
+            return rc;
+        }
     }
     let old_head = kv.get("head").unwrap_or("").to_string();
     let base_sha = kv.get("base").unwrap_or("").to_string();

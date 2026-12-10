@@ -336,6 +336,38 @@ impl CheckPolicy {
     }
 }
 
+/// What one round pass runs: the round checks and the fixtures they name, as the queue hands
+/// them to `round-vm run --policy-run`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RoundRun {
+    pub checks: Vec<Check>,
+    pub fixtures: Vec<Fixture>,
+}
+
+impl RoundRun {
+    /// Each check's own result, `<status> <secs> <rc>` with status `ok`, `red` or `fault`, in
+    /// the results directory of the pass.
+    pub fn result_file(check: &str) -> String {
+        format!("check.{check}.result")
+    }
+
+    /// Each check's own output beside its result.
+    pub fn output_file(check: &str) -> String {
+        format!("check.{check}.out")
+    }
+}
+
+impl CheckPolicy {
+    /// The pass the round checks make: each round check, and the fixtures they name.
+    pub fn round_run(&self) -> RoundRun {
+        RoundRun {
+            checks: self.round_check.clone(),
+            fixtures: self.round_named_fixtures().into_iter().cloned().collect(),
+        }
+    }
+}
+
 /// The digest to register for a file or a directory: a file's is its content's SHA-256; a
 /// directory's covers every relative path and every file's content, in path order. A symlink
 /// is refused, since it would let the fixture change without its content changing.

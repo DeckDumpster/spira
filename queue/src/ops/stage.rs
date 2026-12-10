@@ -8,7 +8,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use super::round::{
-    assemble, certify, csv, finish, handle_of, live_records, local_ctx, lock, mark_running,
+    assemble, certify, check_verdicts, csv, finish, handle_of, live_records, local_ctx, lock, mark_running,
     phase_of, phase_reds, record_of, rounds_dir, set, snapshot_deny_list, suite_statuses, tail,
     unjudgeable, Ride, BLOCKING, BUILD_RED, DENY_LIST, LC_ACTOR, UNIT_RED,
 };
@@ -500,6 +500,10 @@ pub fn stage_test(w: &World, by: &str, repo: Option<&str>) -> i32 {
         ));
         return FAIL;
     };
+    let policy = super::land::round_policy(w, &c.r.name);
+    if !matches!(policy, Ok(None)) {
+        return stage_test_native(w, by, &c, &path, (&batch, &head), &wt, policy);
+    }
     let results = results_dir(&c, &batch);
     let _ = fs::remove_dir_all(&results);
     let _ = fs::create_dir_all(rounds_dir(&c));
@@ -607,6 +611,161 @@ pub fn stage_test(w: &World, by: &str, repo: Option<&str>) -> i32 {
         "queue {label}: staged round {batch} is GREEN at {head} (tree {tree})"
     ));
     OK
+}
+
+/// A staged pass of a repository with a check policy: the registered round checks run on the
+/// staged head, and the identity they were read under is kept for the promotion to compare.
+fn stage_test_native(
+    w: &World,
+    by: &str,
+    c: &Ctx,
+    path: &Path,
+    (batch, head): (&str, &str),
+    wt: &Path,
+    policy: super::round::PolicyRead,
+) -> i32 {
+    let label = "round stage-test";
+    let fault = |why: String| -> i32 {
+        let _g = match lock(w, label, c) {
+            Ok(g) => g,
+            Err(rc) => return rc,
+        };
+        let mut kv = match under_test(w, c, batch, head) {
+            Ok(kv) => kv,
+            Err(rc) => return rc,
+        };
+        set_staged_phase(w, &mut kv, "fault");
+        let _ = write_atomic(&c.queue_file(STAGED), &kv.render());
+        w.err(format!(
+            "queue {label}: {why}; the staged round is not judged, no check ran and no member is implicated"
+        ));
+        super::round::FAULT
+    };
+    let p = match policy {
+        Ok(Some(p)) => p,
+        Ok(None) => unreachable!("a native staged pass is of a repository with a policy"),
+        Err(e) => {
+            return fault(format!(
+                "the registered check policy of {} cannot be read: {e}; the tree's own declaration is never run in its place",
+                c.r.name
+            ))
+        }
+    };
+    let identity = p.round_identity();
+    let fixtures = match p.verify_round_fixtures() {
+        Ok(f) => f,
+        Err(e) => return fault(e),
+    };
+    let results = results_dir(c, batch);
+    let _ = fs::remove_dir_all(&results);
+    let _ = fs::create_dir_all(rounds_dir(c));
+    let deny_path = match snapshot_deny_list(w, c, batch, &results, None) {
+        Ok(d) => d,
+        Err(e) => return unsnapshotted(w, c, batch, head, &e),
+    };
+    let out = w.scripts.policy_round_vm(
+        wt,
+        &results,
+        &p.round_run(),
+        (batch, &c.r.name),
+        c.s.round_wall_secs,
+        &handle_of(c, batch),
+        &deny_path,
+    );
+    let _ = fs::remove_file(handle_of(c, batch));
+    let (reds, unjudged) = check_verdicts(&results, &p);
+    if !unjudged.is_empty() {
+        return fault(format!(
+            "round check {} left no verdict (round-vm exited {}){}",
+            unjudged.join(","),
+            out.rc,
+            tail(&out.err, 20)
+        ));
+    }
+    let _g = match lock(w, label, c) {
+        Ok(g) => g,
+        Err(rc) => return rc,
+    };
+    let mut kv = match under_test(w, c, batch, head) {
+        Ok(kv) => kv,
+        Err(rc) => return rc,
+    };
+    if !reds.is_empty() {
+        set(&mut kv, "red", &reds.join(","));
+        set_staged_phase(w, &mut kv, "red");
+        let _ = write_atomic(&c.queue_file(STAGED), &kv.render());
+        w.out(format!(
+            "queue {label}: staged round {batch} is RED at {head}: {}",
+            reds.join(",")
+        ));
+        w.out(format!("red={}", reds.join(",")));
+        return FAIL;
+    }
+    let Some(tree) = w.git.rev_parse(path, &format!("{head}^{{tree}}")) else {
+        w.err(format!(
+            "queue {label}: cannot resolve {head}^{{tree}} — nothing can say what was judged"
+        ));
+        return FAIL;
+    };
+    set(&mut kv, "tested_tree", &tree);
+    set(&mut kv, TESTED_IDENTITY, &identity);
+    set(&mut kv, TESTED_CHECKS, &p.round_check_record().join(","));
+    set(
+        &mut kv,
+        TESTED_FIXTURES,
+        &fixtures
+            .iter()
+            .map(|(n, d)| format!("{n}={d}"))
+            .collect::<Vec<_>>()
+            .join(" "),
+    );
+    set(&mut kv, "ran", &p.round_check.len().to_string());
+    set_staged_phase(w, &mut kv, "green");
+    if let Err(e) = write_atomic(&c.queue_file(STAGED), &kv.render()) {
+        w.err(format!(
+            "queue {label}: cannot write the staged record: {e}"
+        ));
+        return FAIL;
+    }
+    round_event(
+        w,
+        &c.s.run,
+        "stage-green",
+        &c.r.name,
+        batch,
+        by,
+        &[("head", head.to_string()), ("tree", tree.to_string())],
+    );
+    w.out(format!(
+        "queue {label}: staged round {batch} is GREEN at {head} (tree {tree}) under round identity {identity}"
+    ));
+    OK
+}
+
+const TESTED_IDENTITY: &str = "tested_identity";
+const TESTED_CHECKS: &str = "tested_checks";
+const TESTED_FIXTURES: &str = "tested_fixtures";
+
+/// The staged pass a promotion may attest, as earned: its checks and fixtures as recorded, and
+/// whether the identity it ran under is the one in force.
+fn staged_evidence(kv: &Kv) -> super::round::PolicyPass {
+    super::round::PolicyPass {
+        identity: kv.get(TESTED_IDENTITY).unwrap_or("").to_string(),
+        record: kv
+            .get(TESTED_CHECKS)
+            .unwrap_or("")
+            .split(',')
+            .filter(|c| !c.is_empty())
+            .map(str::to_string)
+            .collect(),
+        fixtures: kv
+            .get(TESTED_FIXTURES)
+            .unwrap_or("")
+            .split_whitespace()
+            .filter_map(|f| f.split_once('='))
+            .map(|(n, d)| (n.to_string(), d.to_string()))
+            .collect(),
+    }
 }
 
 /// The staged record still testing `batch` at `head`; the caller holds the lock.
@@ -773,7 +932,7 @@ pub fn promote(w: &World, by: &str, repo: Option<&str>) -> i32 {
         return FAIL;
     }
     let repo_name = c.r.name.clone();
-    let (batch, head, members, attested_from) = {
+    let (batch, head, members, attested_from, staged_earned) = {
         let _g = match lock(w, label, &c) {
             Ok(g) => g,
             // A busy lock keeps its own exit (LOCK_BUSY), so a caller retries on the code.
@@ -919,6 +1078,24 @@ pub fn promote(w: &World, by: &str, repo: Option<&str>) -> i32 {
         let tested = (kv.get("phase") == Some("green"))
             .then(|| kv.get("tested_tree").unwrap_or("").to_string())
             .filter(|t| !t.is_empty());
+        let policy = super::land::round_policy(w, &repo_name);
+        let tested = match (&policy, tested) {
+            (Ok(None), t) => t,
+            (Ok(Some(p)), Some(t)) => {
+                let earned = staged_evidence(&kv);
+                if earned.identity == p.round_identity() {
+                    Some(t)
+                } else {
+                    w.out(format!("queue {label}: the staged pass of {batch} ran under round identity {}, and {} is in force — it is not attested; the promoted round gets a pass of its own", earned.identity, p.round_identity()));
+                    None
+                }
+            }
+            (Ok(Some(_)), None) => None,
+            (Err(e), _) => {
+                w.out(format!("queue {label}: {e} — the staged pass is not attested; the promoted round gets a pass of its own"));
+                None
+            }
+        };
         let attested_from = tested.filter(|t| *t == tree).map(|t| {
             (
                 t,
@@ -961,7 +1138,8 @@ pub fn promote(w: &World, by: &str, repo: Option<&str>) -> i32 {
             .iter()
             .map(|m| serde_json::json!({"id": m.id, "tip": m.tip}))
             .collect();
-        (batch, head, members, attested_from)
+        let staged_earned = staged_evidence(&kv);
+        (batch, head, members, attested_from, staged_earned)
     };
 
     let answer = |attested: bool| {
@@ -970,6 +1148,22 @@ pub fn promote(w: &World, by: &str, repo: Option<&str>) -> i32 {
     match attested_from {
         Some((tree, tested_head, staged_ran)) => {
             w.out(format!("queue {label}: {batch}'s tree {tree} is the tree its staged pass at {tested_head} judged — attesting that pass"));
+            if let Ok(Some(p)) = &super::land::round_policy(w, &repo_name) {
+                let earned = &staged_earned;
+                if let Err(rc) = super::round::write_round_certificate(
+                    w,
+                    label,
+                    &c,
+                    &path,
+                    &batch,
+                    &head,
+                    &actor(w),
+                    &Ok(Some(p.clone())),
+                    Some(earned),
+                ) {
+                    return rc;
+                }
+            }
             let rc = certify(
                 w,
                 by,
