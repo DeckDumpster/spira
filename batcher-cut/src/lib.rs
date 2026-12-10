@@ -97,6 +97,7 @@ pub fn env_from_cfg(home: PathBuf, run: PathBuf, round_vm: Option<PathBuf>) -> R
     let var = |k: &str| std::env::var(k).ok();
     Ok(Env {
         lc_rows: Default::default(),
+        lc_handed: Default::default(),
         home: home.clone(),
         run: run.clone(),
         queue_dir: PathBuf::from(cfg("SPIRA_QUEUE_DIR")?),

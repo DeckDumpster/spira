@@ -360,3 +360,28 @@ fn list_batches_prints_the_pr_of_a_members_delivery_in_the_round() {
         "a delivery of another round is not this round's pr"
     );
 }
+
+/// The queue's record of who ejected each member is listed beside the round, once it has one.
+#[test_id(tj3ey9b)]
+#[test]
+fn list_batches_names_who_the_queue_recorded_as_ejecting_each_member() {
+    let r = Rig::new();
+    open_round(&r);
+    let shown = |r: &Rig| {
+        let (rc, out) = r.lc(&["list", "--batches"]);
+        assert_eq!(rc, 0, "{out}");
+        serde_json::from_str::<serde_json::Value>(&out).unwrap()[0].clone()
+    };
+    assert!(shown(&r).get("queue_ejected").is_none());
+    set_round_fields(
+        &r,
+        serde_json::json!({"ejected": "sp-a sp-b ", "ejected_by": "- batcher "}),
+    );
+    assert_eq!(
+        shown(&r)["queue_ejected"],
+        serde_json::json!([
+            {"bead_id": "sp-a", "by": "-"},
+            {"bead_id": "sp-b", "by": "batcher"},
+        ])
+    );
+}
