@@ -3590,7 +3590,7 @@ mod decisions {
     fn the_publish_hand_off_goes_to_the_stream_the_kernel_targets() {
         assert_eq!(
             [PUBLISH_STREAM],
-            task_kernel::shape::targets(task_names::PUBLISH_WANTED)
+            task_kernel::shape::targets(task_kernel::shape::PUBLISH_WANTED)
         );
     }
 }
