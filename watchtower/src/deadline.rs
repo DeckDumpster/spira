@@ -12,22 +12,18 @@ use std::time::{Duration, Instant};
 
 struct State {
     probe: Duration,
-    pass_end: Option<Instant>,
     slow: Vec<String>,
 }
 
 static STATE: Mutex<State> = Mutex::new(State {
     probe: Duration::from_secs(30),
-    pass_end: None,
     slow: Vec::new(),
 });
 
-/// `pass` is the whole-pass budget: no probe is allowed past it, so the sum of slow probes
-/// cannot reach the unit's start timeout.
-pub fn init(probe: Duration, pass: Duration) {
+/// Gives every probe `probe` and forgets the slow ones of the pass before.
+pub fn init(probe: Duration) {
     let mut s = STATE.lock().unwrap();
     s.probe = probe;
-    s.pass_end = Some(Instant::now() + pass);
     s.slow.clear();
 }
 
@@ -37,12 +33,7 @@ pub fn slow_probes() -> Vec<String> {
 }
 
 fn limit() -> Duration {
-    let s = STATE.lock().unwrap();
-    let left = s
-        .pass_end
-        .map(|e| e.saturating_duration_since(Instant::now()))
-        .unwrap_or(s.probe);
-    s.probe.min(left).max(Duration::from_secs(1))
+    STATE.lock().unwrap().probe.max(Duration::from_secs(1))
 }
 
 /// `Command::output` bounded by the probe deadline. On expiry the child's whole process

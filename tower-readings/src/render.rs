@@ -3,8 +3,8 @@
 //! it can be unit-tested against a hand-built `SweepData` fixture, the same reason the bash
 //! hoisted its own renderers above `main()`.
 
-use super::collect::{Drain, SweepData};
-use crate::log::now_iso;
+use crate::data::{Drain, SweepData};
+use crate::time::fmt_iso;
 
 fn secs(v: &str) -> String {
     if v == "?" {
@@ -54,7 +54,7 @@ fn throttle_section(d: &SweepData) -> String {
             "!! THROTTLED since {since}\n   Builder admission held (depth={}, drain was {} ago). Lifts automatically.\n   Override: SPIRA_QUEUE_THROTTLE_OVERRIDE=off in {toml}\n",
             d.throttle.depth.as_deref().unwrap_or("?"),
             d.throttle.drain.as_deref().unwrap_or("?"),
-            toml = spira_config::FILE_NAME
+            toml = d.config_file
         )
     } else if d.throttle.override_off {
         "   throttle: OVERRIDE OFF (SPIRA_QUEUE_THROTTLE_OVERRIDE=off)\n".to_string()
@@ -198,7 +198,7 @@ absence alone. File through `work`, in this order, for each finding:
 4. Never use `bd`, `bdq` or `BEADS_DIR`. If `work` refuses, put the refusal in your final line.
 "#,
         sp_mid = '\u{b7}',
-        now = now_iso(),
+        now = fmt_iso(d.now),
         halt = halt_section(d),
         slow = slow_section(d),
         drain = drain_section(d),
@@ -210,7 +210,7 @@ absence alone. File through `work`, in this order, for each finding:
         gate_wait_label = format!("longest gate wait, {}", d.gate_win_label),
         gate_wait_disp = gate_wait_disp(d),
         oldest_br = d.gate_wait.oldest_branch,
-        gate_build_disp = crate::gate_wait::disp(d.gate_build_p90),
+        gate_build_disp = disp(d.gate_build_p90),
         nv_label = format!("worst no-verdict streak, {}", d.nv_win_label),
         nv_worst = d.nv_worst,
         nv_worst_key = nv_worst_key,
@@ -286,12 +286,19 @@ absence alone. File through `work`, in this order, for each finding:
 }
 
 fn gate_wait_disp(d: &SweepData) -> String {
-    crate::gate_wait::disp(d.gate_wait.oldest_wait)
+    disp(d.gate_wait.oldest_wait)
 }
 
 fn failed_units_disp(d: &SweepData) -> String {
     match &d.failed_units {
         Some(v) => v.len().to_string(),
+        None => "?".to_string(),
+    }
+}
+
+fn disp(oldest_wait: Option<i64>) -> String {
+    match oldest_wait {
+        Some(w) => format!("{w}s"),
         None => "?".to_string(),
     }
 }

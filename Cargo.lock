@@ -481,6 +481,7 @@ dependencies = [
  "task-kernel",
  "task-names",
  "testkit",
+ "tower-readings",
  "unit-model",
 ]
 
@@ -2480,6 +2481,29 @@ dependencies = [
 ]
 
 [[package]]
+name = "source-tower"
+version = "0.1.0"
+dependencies = [
+ "cockpit-ops",
+ "landing-pass",
+ "ports",
+ "release",
+ "runtime",
+ "serde",
+ "serde_json",
+ "spira-config",
+ "spira-otel",
+ "spira-pub",
+ "spira-store",
+ "spira-test-id",
+ "strand",
+ "system-paths",
+ "testkit",
+ "tower-readings",
+ "watchtower",
+]
+
+[[package]]
 name = "spin"
 version = "0.9.9"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3235,7 +3259,6 @@ dependencies = [
  "store-view",
  "task-declaration",
  "task-kernel",
- "watchtower",
 ]
 
 [[package]]
@@ -3494,6 +3517,17 @@ name = "tower-layer"
 version = "0.3.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "121c2a6cda46980bb0fcd1647ffaf6cd3fc79a013de288782836f6df9c48780e"
+
+[[package]]
+name = "tower-readings"
+version = "0.1.0"
+dependencies = [
+ "decider",
+ "serde",
+ "serde_json",
+ "spira-test-id",
+ "watchtower-dues",
+]
 
 [[package]]
 name = "tower-service"
@@ -3826,6 +3860,7 @@ dependencies = [
  "strand",
  "system-paths",
  "testenv",
+ "tower-readings",
  "watchtower-dues",
 ]
 
