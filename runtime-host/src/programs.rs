@@ -2,7 +2,7 @@
 //! program of an older release never answers it, and exits when the scheduler's end closes. A
 //! message that finds the program exited or late fails naming it; the next one starts it again.
 //! A message sent while every started instance of its program is busy starts one more, so a long
-//! run never holds a short one up.
+//! run never holds a short one up; once answered, an instance beyond the one kept waiting exits.
 
 use std::collections::BTreeMap;
 use std::io::{BufRead, BufReader, Write};
@@ -137,7 +137,7 @@ struct Running {
 
 pub struct Hosted {
     spawn: Arc<dyn Spawn>,
-    /// Each program's started instances that wait for a message.
+    /// Each program's started instance that waits for a message, at most one once a burst ends.
     programs: BTreeMap<String, Mutex<Vec<Running>>>,
     effects: BTreeMap<String, Vec<String>>,
     ids: AtomicU64,
@@ -298,7 +298,19 @@ impl Programs for Hosted {
             Err(Failure::Said(why)) => (Reply::Failed(why), true),
         };
         if alive {
-            idle.lock().unwrap_or_else(|e| e.into_inner()).push(running);
+            let mut waiting = idle.lock().unwrap_or_else(|e| e.into_inner());
+            if waiting.is_empty() {
+                waiting.push(running);
+            } else {
+                drop(waiting);
+                let Running {
+                    to,
+                    from,
+                    mut child,
+                } = running;
+                drop((to, from));
+                child.stop(EXIT_GRACE);
+            }
         }
         answer
     }
@@ -514,6 +526,19 @@ mod tests {
         );
         assert_eq!(program.started.load(Ordering::SeqCst), 2);
         assert!(matches!(busy.join().unwrap(), Reply::Failed(why) if why.contains("deadline")));
+    }
+
+    #[test_id(tdqx5fj)]
+    #[test]
+    fn an_instance_answered_while_another_waits_is_stopped_and_one_is_kept() {
+        let (host, program) = hosted(&[Does::Answers]);
+        host.start();
+        host.start();
+        assert_eq!(program.started.load(Ordering::SeqCst), 2);
+        assert!(matches!(host.ask(&message(2_000)), Reply::Answered(_)));
+        assert_eq!(host.programs["source-fixture"].lock().unwrap().len(), 1);
+        assert!(matches!(host.ask(&message(2_000)), Reply::Answered(_)));
+        assert_eq!(program.started.load(Ordering::SeqCst), 2);
     }
 
     #[test_id(tq1c6xd)]

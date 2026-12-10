@@ -131,6 +131,7 @@ impl Spawn for Program {
             reason = "test scaffolding: the host's own spawn is what the test replaces"
         )]
         let child = std::process::Command::new(testkit::bin_exe(program))
+            .env_clear()
             .envs(self.env.iter().map(|(k, v)| (*k, v.as_str())))
             .stdin(std::process::Stdio::from(std::os::fd::OwnedFd::from(
                 theirs,
@@ -183,6 +184,7 @@ fn run_hour(up: bool) -> (Said, bool) {
                 toml.to_string_lossy().into_owned(),
             ),
             ("SPIRA_HOME", home.to_string_lossy().into_owned()),
+            ("PATH", std::env::var("PATH").unwrap_or_default()),
         ],
         up,
     };

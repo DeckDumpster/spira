@@ -2408,4 +2408,67 @@ mod decision_tests {
         let asked: Vec<&str> = rig.requested().iter().map(|q| q.name.as_str()).collect();
         assert_eq!(asked, [OBSERVE]);
     }
+
+    /// A host that answers the hold write with `wrote` and keeps what it was asked and said.
+    struct Lifting {
+        wrote: Result<String, String>,
+        asked: std::sync::Mutex<Vec<EffectSpec>>,
+        said: std::sync::Mutex<Vec<String>>,
+    }
+
+    impl Host for Lifting {
+        fn run_dir(&self) -> &Path {
+            Path::new("run-here")
+        }
+        fn lc_socket(&self) -> &Path {
+            Path::new("sock-here")
+        }
+        fn metrics_endpoint(&self) -> Option<&str> {
+            None
+        }
+        fn units(&self) -> Option<&dyn units::Units> {
+            None
+        }
+        fn held_registry(&self, _: &Path, _: &Path) -> spira_config::repos::Registry {
+            unreachable!("a lift reads no registry")
+        }
+        fn unit(&self, _: &EffectSpec) -> Result<String, String> {
+            unreachable!("a lift starts no unit")
+        }
+    }
+
+    impl Needs for Lifting {
+        fn say_stop(&self, said: (String, Option<serde_json::Value>)) {
+            self.said.lock().unwrap().push(said.0);
+        }
+        fn hold_write(&self, spec: &EffectSpec) -> Result<String, String> {
+            self.asked.lock().unwrap().push(spec.clone());
+            self.wrote.clone()
+        }
+    }
+
+    #[test_id(tv0mwof)]
+    #[test]
+    fn a_lift_asks_for_the_hold_write_with_its_input_and_says_the_stop_whatever_the_write_answered()
+    {
+        let input = serde_json::json!({ "id": "h1", "band": band(false), "at_ms": 5 }).to_string();
+        let spec = EffectSpec::keyed(HOLD_LIFT, "k", input.clone(), 4_000);
+        for wrote in [Ok("lifted h1".to_string()), Err("refused".to_string())] {
+            let host = Lifting {
+                wrote: wrote.clone(),
+                asked: Default::default(),
+                said: Default::default(),
+            };
+            assert_eq!(hold_lift(&host, "k", &spec), wrote);
+            let asked = host.asked.lock().unwrap().clone();
+            assert_eq!(
+                asked
+                    .iter()
+                    .map(|a| (a.name.as_str(), a.input.as_str(), a.deadline_ms))
+                    .collect::<Vec<_>>(),
+                [(HOLD_WRITE, input.as_str(), 4_000)]
+            );
+            assert_eq!(*host.said.lock().unwrap(), [spira_pub::topics::stop("h1")]);
+        }
+    }
 }

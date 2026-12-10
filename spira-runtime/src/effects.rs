@@ -190,4 +190,19 @@ mod tests {
             .unwrap();
         assert!(settle_until() > 0, "a dwarf's start begins the settle");
     }
+
+    #[test_id(tl1nl1b)]
+    #[test]
+    fn an_observe_a_program_runs_has_the_state_it_carries_tracked_and_one_carrying_none_does_not() {
+        let carried = r#"{"prefix":"watch/row","published":{"all":"held"}}"#;
+        for (input, tracked) in [(carried, true), (r#"{"cfg":{}}"#, false)] {
+            let e = Effects {
+                programs: Some(Arc::new(Runs)),
+                ..Effects::default()
+            };
+            e.run("k", &EffectSpec::keyed("row.observe", "k", input, 1_000))
+                .unwrap();
+            assert_eq!(e.watch_topics.get().is_some(), tracked, "{input}");
+        }
+    }
 }
