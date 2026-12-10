@@ -175,12 +175,36 @@ fn the_snapshots_own_clocks_are_the_undriven_grace_the_pause_lift_and_the_cut_ho
     };
     let grace_out = NOW + (UNDRIVEN_GRACE_S - 5) * 1000;
     assert_eq!(look(undriven.clone()), Some(grace_out));
+    let aged = Repo {
+        open_round: Some(undriven_round(UNDRIVEN_GRACE_S)),
+        ..pooled(&["b1"])
+    };
+    assert_eq!(
+        look(aged),
+        Some(NOW + LEG_START_GRACE_MS),
+        "adopted: only its leg's clock"
+    );
     let paused = Repo {
         paused: Some("red".into()),
         paused_since: Some(secs - 50),
         ..pooled(&["b1"])
     };
-    assert_eq!(look(paused), Some(NOW + 50_000));
+    assert_eq!(look(paused.clone()), Some(NOW + 50_000));
+    let spent = kept(&[(
+        R,
+        RepoCarry {
+            pace: Pace {
+                pause_lifts: pace::PAUSE_LIFTS_MAX,
+                ..Pace::default()
+            },
+            ..RepoCarry::default()
+        },
+    )]);
+    assert_eq!(
+        observed_with(&p, &spent, paused).next_wake_ms,
+        None,
+        "a pause past its own lifts waits for no lift"
+    );
     let held = Repo {
         paused: Some("hold: x".into()),
         paused_since: Some(secs - 50),
