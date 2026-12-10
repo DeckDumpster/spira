@@ -2455,6 +2455,27 @@ dependencies = [
 ]
 
 [[package]]
+name = "source-host"
+version = "0.1.0"
+dependencies = [
+ "deciders",
+ "install",
+ "libc",
+ "ports",
+ "reconciler",
+ "release",
+ "runtime",
+ "serde",
+ "serde_json",
+ "spira-config",
+ "spira-ctrl",
+ "spira-otel",
+ "spira-test-id",
+ "testkit",
+ "unit-run",
+]
+
+[[package]]
 name = "source-reads"
 version = "0.1.0"
 dependencies = [

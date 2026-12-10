@@ -2794,15 +2794,16 @@ pub const REMEDIES_LANE: &str = "remedies";
 /// Why a pass must take no step: the world is halted, or the remedies lane is stopped on every
 /// registered repo (cutover mode holds it while the halt stamp is lifted).
 fn held(cfg: &Config) -> Option<String> {
-    if world_halted(cfg) {
+    held_in(&cfg.spira_run)
+}
+
+/// [`held`] for the run directory `run`.
+pub fn held_in(run: &Path) -> Option<String> {
+    if run.join("world.halted").exists() {
         return Some("reconciler: skipped — world is halted".to_string());
     }
-    spira_config::scoped_stop::skip_if_stopped_registered(
-        &cfg.spira_run,
-        "reconciler",
-        REMEDIES_LANE,
-    )
-    .unwrap_or_else(|e| Some(format!("reconciler: refused — {e}")))
+    spira_config::scoped_stop::skip_if_stopped_registered(run, "reconciler", REMEDIES_LANE)
+        .unwrap_or_else(|e| Some(format!("reconciler: refused — {e}")))
 }
 
 /// Everything one pass reads, for a caller that decides elsewhere.
