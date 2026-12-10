@@ -50,9 +50,7 @@ pub trait Outside: 'static {
     ) -> Result<String, String>;
     /// What publish last read from each repo's forge.
     fn publish_kept(&self) -> &publish::edge::Kept;
-    fn registry(&self) -> Result<spira_config::repos::Registry, String> {
-        queue_step::edge::registry()
-    }
+    fn registry(&self) -> Result<spira_config::repos::Registry, String>;
     /// One forge verb in `repo`.
     fn forge(
         &self,
@@ -60,18 +58,14 @@ pub trait Outside: 'static {
         verb: &str,
         args: &[&str],
         input: Option<&[u8]>,
-    ) -> Result<forge::client::Reply, String> {
-        queue_step::edge::forge_call(repo, verb, args, input)
-    }
+    ) -> Result<forge::client::Reply, String>;
     /// One git command in `dir`: its stdout, or why it failed.
     fn git(
         &self,
         dir: &Path,
         args: &[&str],
         deadline: std::time::Duration,
-    ) -> Result<String, String> {
-        queue_step::edge::git(dir, args, deadline)
-    }
+    ) -> Result<String, String>;
 }
 
 fn run_files<S: Settings>(s: &S) -> Vec<std::path::PathBuf> {

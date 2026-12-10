@@ -1245,7 +1245,6 @@ pub fn next_due(carry: &Carry, now_ms: u64) -> Option<u64> {
         .min()
 }
 
-/// Whether this wake is a cause to read the forge. A land-ref move and a process's first read are the probe's to see.
 /// The pull-request topics `carry` holds open, which the observe hands to the publisher.
 fn open_topics(carry: &Carry) -> pr_topics::Topics {
     carry
@@ -1255,6 +1254,7 @@ fn open_topics(carry: &Carry) -> pr_topics::Topics {
         .collect()
 }
 
+/// Whether this wake is a cause to read the forge. A land-ref move and a process's first read are the probe's to see.
 fn reads_the_forge(ctx: &Ctx, carry: &Carry, ev: &Event) -> bool {
     let due = |at: u64| at != 0 && at <= ev.at;
     ev.kind.tag == PUBLISH_WANTED

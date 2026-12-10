@@ -69,11 +69,8 @@ impl Env {
         let run_dir = PathBuf::from(cfg("SPIRA_RUN")?);
         let lc_socket = PathBuf::from(cfg("SPIRA_LC_SOCKET")?);
         let lc = LcClient::socket(lc_socket.clone());
-        let batches_on_store = match cfg("SPIRA_LC_LIFECYCLE_ON_STORE")?.trim() {
-            "0" => false,
-            "1" => true,
-            _ => return Err("SPIRA_LC_LIFECYCLE_ON_STORE must be 0 or 1".into()),
-        };
+        let batches_on_store =
+            spira_config::process::cfg_parse::<u8>("SPIRA_LC_LIFECYCLE_ON_STORE")? != 0;
         let hold_lc = lc.within(std::time::Duration::from_secs(5));
         Ok(Env {
             clock,

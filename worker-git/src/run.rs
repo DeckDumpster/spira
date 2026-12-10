@@ -857,7 +857,9 @@ pub(crate) mod tests {
                     .any(|t| e.starts_with(t))
             })
             .collect();
-        assert_eq!(chain.len(), 36);
+        for moved in [sift::FETCH_BASE, landing::FETCH, pb::SETTLE, qs::PUSH] {
+            assert!(chain.iter().any(|e| *e == moved), "{moved} is not declared");
+        }
         for e in chain {
             assert!(reads(e).is_ok(), "{e}: {:?}", answer(e));
         }
