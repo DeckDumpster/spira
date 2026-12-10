@@ -1,3 +1,4 @@
 name = "fixture-keys"
 mode = "act"
 wakes = ["fixture-keys/"]
+reads = ["fixture-keys-look/"]

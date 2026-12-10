@@ -65,6 +65,14 @@ pub enum Duty {
 }
 
 impl Duty {
+    pub const ALL: [Duty; 5] = [
+        Duty::Heartbeat,
+        Duty::Sampler,
+        Duty::Probe,
+        Duty::Poll,
+        Duty::Backstop,
+    ];
+
     /// The variant's name in `task_kernel::Duty`.
     pub fn variant(self) -> &'static str {
         match self {
@@ -100,6 +108,16 @@ pub enum Pool {
 }
 
 impl Pool {
+    pub const ALL: [Pool; 7] = [
+        Pool::Store,
+        Pool::Unit,
+        Pool::Git,
+        Pool::Forge,
+        Pool::Host,
+        Pool::Container,
+        Pool::Broker,
+    ];
+
     /// The variant's name in `runtime::pools::EffectClass`.
     pub fn variant(self) -> &'static str {
         match self {

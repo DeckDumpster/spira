@@ -61,6 +61,7 @@ pub fn rows_source(krate: &str, deciders: &[&Declaration]) -> Result<String, Str
             ),
             None => "None".to_string(),
         };
+        let periodic = d.period.is_some();
         writeln!(
             out,
             "        task_kernel::Task {{\n\
@@ -79,7 +80,7 @@ pub fn rows_source(krate: &str, deciders: &[&Declaration]) -> Result<String, Str
              \x20           effects: {effects},\n\
              \x20           runners: &[],\n\
              \x20           keys: &[{keys}],\n\
-             \x20           build: |s| task_kernel::decide::registration_on::<{krate}::{module}::Decide>({name:?}, {stream}, {tick}, {keys}, {effects}, task_kernel::Settings::task_config(s)),\n\
+             \x20           build: |s| task_kernel::decide::registration_on::<{krate}::{module}::Decide>({name:?}, {stream}, {tick}, {periodic}, {keys}, {effects}, task_kernel::Settings::task_config(s)),\n\
              \x20       }},",
             name = d.name,
             effects = list(&d.effects),

@@ -369,7 +369,7 @@ pub fn registration<D: Decider + Default + 'static>(
     effects: &[&str],
     config: &BTreeMap<String, String>,
 ) -> Registration {
-    registration_on::<D>(name, None, None, keys, effects, config)
+    registration_on::<D>(name, None, None, false, keys, effects, config)
 }
 
 /// [`registration`] for a decider declared on `stream` and `tick` rather than the ones its name
@@ -378,6 +378,7 @@ pub fn registration_on<D: Decider + Default + 'static>(
     name: &str,
     stream: Option<&str>,
     tick: Option<&str>,
+    periodic: bool,
     keys: &[&str],
     effects: &[&str],
     config: &BTreeMap<String, String>,
@@ -392,7 +393,12 @@ pub fn registration_on<D: Decider + Default + 'static>(
         .filter(|a| a.published().is_none())
         .cloned()
         .collect();
-    match configured::<D>(keys, config) {
+    match configured::<D>(keys, config).and_then(|c| {
+        if periodic && D::period_ms(&c) == 0 {
+            return Err(format!("{name}: it declares a period and its length is zero — refusing"));
+        }
+        Ok(c)
+    }) {
         Ok(configured) => Registration::new(name, Decides::new(decider, configured, wiring)),
         Err(why) => Registration::new(name, Refused).with_refused(Some(why)),
     }
@@ -412,9 +418,16 @@ pub fn min_gap_ms<D: Decider>(keys: &[&str], config: &BTreeMap<String, String>) 
     configured::<D>(keys, config).map_or(0, |c| D::min_gap_ms(&c))
 }
 
-/// The period of the decider `D` declared with `keys`; zero for one whose config is refused.
+/// What a refused decider's period is: long enough that it is not woken to take no turn.
+pub const REFUSED_PERIOD_MS: u64 = u32::MAX as u64;
+
+/// The period of the decider `D` declared with `keys`.
 pub fn period_ms<D: Decider>(keys: &[&str], config: &BTreeMap<String, String>) -> u64 {
-    configured::<D>(keys, config).map_or(0, |c| D::period_ms(&c))
+    configured::<D>(keys, config)
+        .map(|c| D::period_ms(&c))
+        .ok()
+        .filter(|p| *p > 0)
+        .unwrap_or(REFUSED_PERIOD_MS)
 }
 
 /// The files and directories the decider `D` watches, resolved under the roots `s` knows. A root

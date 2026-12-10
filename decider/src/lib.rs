@@ -411,8 +411,8 @@ pub trait Decider: Send + Sync {
     /// watched, as if it were in [`WATCHES`](Self::WATCHES).
     const ARRIVALS: &'static [Watch] = &[];
 
-    /// The keys under the declaration's `reads` that moved since the previous turn arrive in
-    /// [`Input::delivered`].
+    /// The keys under the declaration's `wakes` that moved since the previous turn arrive in
+    /// [`Input::delivered`]; those under its `reads` wake nothing and arrive in none.
     const DELIVERS_KEYS: bool = false;
 
     /// A declared unit's end wakes the decider after its delay only, never held back by
@@ -431,7 +431,8 @@ pub trait Decider: Send + Sync {
         0
     }
 
-    /// The period of a decider whose `row.toml` declares one, from its config.
+    /// The period of a decider whose `row.toml` declares one, from its config; zero is no period,
+    /// which refuses the decider. It is read for no decider whose `row.toml` declares none.
     fn period_ms(_config: &Self::Config) -> u64 {
         0
     }

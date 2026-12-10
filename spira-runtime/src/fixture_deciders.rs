@@ -288,6 +288,7 @@ mod tests {
             rev: 2,
             keys: vec![
                 "fixture-keys/a".into(),
+                "fixture-keys-look/c".into(),
                 "other/x".into(),
                 "fixture/b".into(),
             ],
@@ -310,6 +311,38 @@ mod tests {
             "it woke, and a row declaring no keys is told none"
         );
         assert!(!(named("fixture-echo").wake)(&s, Default::default()).keys);
+    }
+
+    #[test_id(tfg044r)]
+    #[test]
+    fn a_period_whose_length_the_decider_gives_as_zero_refuses_the_row_and_wakes_it_on_none() {
+        let zero = pinned(&[("FIXTURE_PERIOD_MS", "0")]);
+        let row = named("fixture-period");
+        let why = (row.build)(&zero).refused.expect("it refuses");
+        assert!(why.contains("fixture-period") && why.contains("period"), "{why}");
+        let every = row.period.expect("declared").every;
+        assert_eq!(every(&zero), task_kernel::decide::REFUSED_PERIOD_MS);
+        assert_eq!(every(&pinned(&[])), task_kernel::decide::REFUSED_PERIOD_MS);
+        assert!((row.build)(&pinned(&[("FIXTURE_PERIOD_MS", "5")])).refused.is_none());
+    }
+
+    #[test_id(t6hgkwe)]
+    #[test]
+    fn every_duty_and_pool_a_declaration_names_is_one_the_row_and_the_engine_have() {
+        use task_kernel::Duty;
+        let kernel = |d: Duty| match d {
+            Duty::Heartbeat => "Heartbeat",
+            Duty::Sampler => "Sampler",
+            Duty::Probe => "Probe",
+            Duty::Poll => "Poll",
+            Duty::Backstop => "Backstop",
+        };
+        let declared: Vec<_> = task_declaration::Duty::ALL.iter().map(|d| d.variant()).collect();
+        let named: Vec<_> = [Duty::Heartbeat, Duty::Sampler, Duty::Probe, Duty::Poll, Duty::Backstop].map(kernel).into();
+        assert_eq!(declared, named);
+        let pools: Vec<_> = task_declaration::Pool::ALL.iter().map(|p| p.variant().to_string()).collect();
+        let classes: Vec<_> = EffectClass::ALL.iter().map(|c| format!("{c:?}")).collect();
+        assert_eq!(pools, classes);
     }
 
     #[test_id(tmcdtd5)]

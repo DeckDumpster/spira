@@ -44,7 +44,7 @@ task, its mode, what wakes and what it reads, its effects and config keys. The d
 (`Decider` consts) says the rest of what wakes it: `WATCHES`, `ARRIVALS` (watched, and a removal there
 wakes nothing), `Watch::EachRepo` (one directory for each registered repository), `UNIT_KEYS` and
 `UNITS` (units whose end wakes it, by config key and by fixed name), `UNITS_PAST_GAP` (a unit's end waits
-no gap), `DELIVERS_KEYS` (the keys under `reads` that moved arrive in `Input::delivered`) and `period_ms`.
+no gap), `DELIVERS_KEYS` (the keys under `wakes` that moved arrive in `Input::delivered`) and `period_ms`.
 
 What a release in force cannot read lives in `row.toml` beside `task.toml`, which no reader of
 `task.toml` opens:
