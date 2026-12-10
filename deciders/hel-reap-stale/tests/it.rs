@@ -10,7 +10,7 @@ use runtime::taskrig::TaskRig;
 use runtime_host::facts::{StoreFacts, FETCH_BOUND};
 use testkit::lc_store::LcStore;
 
-use super::registration_with_row;
+use super::registration_with_boot;
 
 const DECLARATION: &str = include_str!("../task.toml");
 const ROW: &str = include_str!("../row.toml");
@@ -18,7 +18,7 @@ const STATE: &str = "hel.reap_stale.state";
 const OBSERVE: &str = "hel.reap_stale.observe";
 
 fn rig(store: &LcStore, seen: Arc<Mutex<Vec<ObserveIn>>>) -> (TaskRig, &'static str, runtime::event::EventKind) {
-    let (_, reg, (stream, tick)) = registration_with_row::<Decide>(
+    let (_, reg, (stream, tick)) = registration_with_boot::<Decide>(
         DECLARATION,
         ROW,
         &[

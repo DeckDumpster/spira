@@ -10,7 +10,7 @@ use runtime::taskrig::TaskRig;
 use runtime_host::facts::{StoreFacts, FETCH_BOUND};
 use testkit::lc_store::LcStore;
 
-use super::{reads_and_undeclared, registration_with_row};
+use super::{reads_and_undeclared, registration_with_boot};
 
 const DECLARATION: &str = include_str!("../task.toml");
 const ROW: &str = include_str!("../row.toml");
@@ -25,7 +25,7 @@ fn rig(
     &'static str,
     EventKind,
 ) {
-    let (declared, reg, (stream, tick)) = registration_with_row::<deciders::hel_sweep::Decide>(
+    let (declared, reg, (stream, tick)) = registration_with_boot::<deciders::hel_sweep::Decide>(
         DECLARATION,
         ROW,
         &[

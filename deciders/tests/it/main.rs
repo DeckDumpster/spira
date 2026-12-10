@@ -19,7 +19,7 @@ pub fn registration<D: decider::Decider + Default + 'static>(
 
 /// [`registration`] for a decider whose `row.toml` is `row`: it journals on the stream the row
 /// names and is woken by the tick the row names, as the scheduler composes it.
-pub fn registration_with_row<D: decider::Decider + Default + 'static>(
+pub fn registration_with_boot<D: decider::Decider + Default + 'static>(
     declaration: &str,
     row: &str,
     config: &[(&str, &str)],
