@@ -139,6 +139,9 @@ pub struct Carry {
     /// What the feed said when the current run of unanswered feeds was last reported.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
+    /// Epoch milliseconds the next sweep is due; `None` until the first, so a start sweeps.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sweep_at: Option<u64>,
 }
 
 fn comment_key(comment: &str) -> String {
@@ -252,9 +255,9 @@ fn page(next: &mut Carry, line: Option<String>, now_ms: u64) -> Option<Change> {
 pub struct Decide;
 
 impl Decide {
-    /// The overdue feed paged, or else the sweep: each failed act asked again, one past its
-    /// attempts dropped and reported, and what the topics hold said again.
-    fn woke(&self, input: &Input<'_, Carry, Config>) -> (Carry, Vec<Effect>, Option<u64>) {
+    /// The overdue feed paged, and the sweep when it is due: each failed act asked again, one
+    /// past its attempts dropped and reported, and what the topics hold said again.
+    fn woke(&self, input: &Input<'_, Carry, Config>) -> (Carry, Vec<Effect>) {
         let (carry, now_ms) = (input.carried, input.now_ms);
         let mut next = carry.clone();
         let mut effects = vec![];
@@ -270,8 +273,11 @@ impl Decide {
                     .unwrap_or_default()
             );
             effects.extend(page(&mut next, Some(line), now_ms).map(Effect::Publish));
-            return (next, effects, Some(now_ms + input.config.sweep_ms));
         }
+        if carry.sweep_at.is_some_and(|due| now_ms < due) {
+            return (next, effects);
+        }
+        next.sweep_at = Some(now_ms + input.config.sweep_ms);
         for (key, f) in std::mem::take(&mut next.failed) {
             if f.attempts >= MAX_ATTEMPTS {
                 let line = format!("margin act {key} failed {} times and is dropped until the next restart reads it again", f.attempts);
@@ -283,11 +289,7 @@ impl Decide {
         }
         effects.extend(say_again(&next.watch.published, now_ms));
         effects.extend(page(&mut next, None, now_ms).map(Effect::Publish));
-        let wake = page_due(&next)
-            .into_iter()
-            .chain([now_ms + input.config.sweep_ms])
-            .min();
-        (next, effects, wake)
+        (next, effects)
     }
 
     fn heard(
@@ -295,7 +297,7 @@ impl Decide {
         input: &Input<'_, Carry, Config>,
         tag: &str,
         body: &str,
-    ) -> (Carry, Vec<Effect>, Option<u64>) {
+    ) -> (Carry, Vec<Effect>) {
         let (carry, now_ms) = (input.carried, input.now_ms);
         let mut next = carry.clone();
         match tag {
@@ -307,17 +309,17 @@ impl Decide {
                     .map(|c| acts(&c).iter().map(Spec::request).collect())
                     .unwrap_or_default();
                 effects.extend(page(&mut next, None, now_ms).map(Effect::Publish));
-                (next, effects, None)
+                (next, effects)
             }
             MARGIN_UNREACHABLE => match serde_json::from_str::<Unreachable>(body) {
                 Ok(u) if !carry.paged => {
                     next.unreachable = Some(u.since_ms);
                     next.error = Some(u.error);
-                    (next, vec![], Some(u.since_ms + UNREACHABLE_PAGE_MS))
+                    (next, vec![])
                 }
-                _ => (next, vec![], None),
+                _ => (next, vec![]),
             },
-            _ => (next, vec![], None),
+            _ => (next, vec![]),
         }
     }
 
@@ -327,20 +329,21 @@ impl Decide {
         name: &str,
         asked: &str,
         outcome: &Outcome,
-    ) -> (Carry, Vec<Effect>, Option<u64>) {
+    ) -> (Carry, Vec<Effect>) {
         let carry = input.carried;
         let mut next = carry.clone();
         let Some(spec) = Spec::of(name, asked) else {
-            return (next, vec![], None);
+            return (next, vec![]);
         };
         if let Outcome::Succeeded(_) = outcome {
             next.failed.remove(&spec.key);
-            return (next, vec![], None);
+            return (next, vec![]);
         }
         let attempts = carry.failed.get(&spec.key).map_or(0, |f| f.attempts) + 1;
         next.failed
             .insert(spec.key.clone(), Failed { spec, attempts });
-        (next, vec![], Some(input.now_ms + input.config.sweep_ms))
+        next.sweep_at = Some(input.now_ms + input.config.sweep_ms);
+        (next, vec![])
     }
 }
 
@@ -362,7 +365,7 @@ impl Decider for Decide {
 
     fn decide(&self, input: &Input<'_, Carry, Config>) -> Decision<Carry> {
         let carry = input.carried;
-        let (mut next, effects, next_wake_ms) = match input.event {
+        let (mut next, mut effects) = match input.event {
             Event::Woke => self.woke(input),
             Event::Heard { tag, body } => self.heard(input, tag, body),
             Event::Answered { asked, outcome } => match (asked.name.as_str(), outcome) {
@@ -378,15 +381,22 @@ impl Decider for Decide {
                     (
                         carry.clone(),
                         again.map(Effect::Publish).into_iter().collect(),
-                        None,
                     )
                 }
                 (name, outcome) => self.answered(input, name, &asked.input, outcome),
             },
         };
-        if next != *carry {
+        let swept_only = Carry {
+            sweep_at: carry.sweep_at,
+            ..next.clone()
+        };
+        if swept_only != *carry {
             next.rev = carry.rev + 1;
+        } else if next != *carry {
+            // When the next sweep is due is not worth a journal row: a restart sweeps at once.
+            effects.push(Effect::CarryUnjournaled);
         }
+        let next_wake_ms = page_due(&next).into_iter().chain(next.sweep_at).min();
         Decision {
             effects,
             carry: next,

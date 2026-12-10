@@ -242,10 +242,26 @@ fn the_wake_past_the_grace_pages_the_run_still_standing_and_holds_it() {
         pages[0].set["all"].text,
         "margin feed unreachable since 1970-01-01T00:00:10Z: refused"
     );
-    assert!(requests(&d).is_empty(), "a page is not a sweep");
     let before = turn(Event::Woke, &standing, 100_000);
     assert!(!before.carry.paged && changes(&before).is_empty());
     assert_eq!(before.next_wake_ms, Some(100_000 + SWEEP_MS));
+    let failing = turn(
+        answered(DELIVER, &delivery("c1"), Outcome::Failed("x".into())),
+        &standing,
+        180_000,
+    )
+    .carry;
+    let paging = turn(Event::Woke, &failing, 190_000);
+    assert!(paging.carry.paged, "the page falls due first");
+    assert!(requests(&paging).is_empty(), "the sweep is not due yet");
+    assert_eq!(paging.next_wake_ms, Some(180_000 + SWEEP_MS));
+    let both = turn(Event::Woke, &failing, 210_000);
+    assert!(both.carry.paged);
+    assert_eq!(
+        requests(&both).len(),
+        1,
+        "a page due with the sweep does not delay it"
+    );
 }
 
 #[test_id(tkcfkuv)]
@@ -321,7 +337,12 @@ fn a_sweep_asks_failed_acts_again_drops_one_past_the_attempt_limit_and_wakes_a_s
         .get_mut("margin-comments:comment:dead")
         .unwrap()
         .attempts = MAX_ATTEMPTS;
-    let d = turn(Event::Woke, &carry, 50);
+    let due = carry.sweep_at.expect("a failure arms the sweep");
+    assert_eq!(due, 1 + SWEEP_MS);
+    let early = turn(Event::Woke, &carry, due - 1);
+    assert!(early.effects.is_empty(), "the sweep keeps its own time");
+    assert_eq!(early.next_wake_ms, Some(due));
+    let d = turn(Event::Woke, &carry, due);
     let asked: Vec<String> = requests(&d).into_iter().map(|r| r.key).collect();
     assert_eq!(asked, ["margin-comments:comment:again"]);
     assert_eq!(
@@ -332,7 +353,7 @@ fn a_sweep_asks_failed_acts_again_drops_one_past_the_attempt_limit_and_wakes_a_s
     assert_eq!(said.len(), 1, "{said:?}");
     let event = said[0].event.as_ref().expect("a report");
     assert!(format!("{event:?}").contains("dead failed 20 times"));
-    assert_eq!(d.next_wake_ms, Some(50 + SWEEP_MS));
+    assert_eq!(d.next_wake_ms, Some(due + SWEEP_MS));
 }
 
 #[test_id(t2979tl)]
@@ -375,4 +396,25 @@ fn a_publish_lost_at_a_restart_is_said_again_unless_the_row_moved_past_it() {
     assert_eq!(d.carry, carry);
     let moved = turn(lost, &Carry::default(), 9);
     assert!(moved.effects.is_empty());
+}
+
+#[test_id(tfd66wy)]
+#[test]
+fn a_sweep_that_moves_only_its_own_time_hands_the_carry_on_unjournaled() {
+    let quiet = Carry {
+        rev: 3,
+        ..Carry::default()
+    };
+    let d = turn(Event::Woke, &quiet, 1_000);
+    assert_eq!(d.carry.sweep_at, Some(1_000 + SWEEP_MS));
+    assert_eq!(d.carry.rev, 3, "no new revision for the sweep's time alone");
+    assert_eq!(d.effects, [Effect::CarryUnjournaled]);
+    assert_eq!(d.next_wake_ms, Some(1_000 + SWEEP_MS));
+    let failed = turn(
+        answered(DELIVER, &delivery("c1"), Outcome::Failed("x".into())),
+        &d.carry,
+        2_000,
+    );
+    assert_eq!(failed.carry.rev, 4);
+    assert!(!failed.effects.contains(&Effect::CarryUnjournaled));
 }
