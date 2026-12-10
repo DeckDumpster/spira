@@ -22,12 +22,12 @@ use std::time::Duration;
 use crate::pace::{CutError, CutKind};
 use batcher::core::{Member, MergeResult};
 use batcher::pathattr::{Fault, ResolutionPaths};
-use lifecycle::bead::{certifies_nothing, BeadState};
-use spira_config::results_retention::RoundsScope;
-use spira_config::round_ended::ROUND_UNJUDGED;
 pub use batcher_pure::cut::{
     mark_bars_tip, Cause, HeldEject, LeftOut, MergeConflict, BATCHER_ACTOR, EJECT_HELD,
 };
+use lifecycle::bead::{certifies_nothing, BeadState};
+use spira_config::results_retention::RoundsScope;
+use spira_config::round_ended::ROUND_UNJUDGED;
 use spira_config::round_reads;
 
 /// Where a repo's landed branch goes — `repo_land`'s `queue`/`queue.forge` alias normalizes
@@ -269,6 +269,18 @@ pub fn lcq_held(env: &Env, args: &[&str]) -> Result<String, String> {
     }
 }
 
+/// `spira-lc show <id>`, from the held lifecycle rows when the process keeps the store's watch: a
+/// row carries the `state` and `stack` that `show` does.
+fn show_bead(env: &Env, id: &str) -> Result<String, String> {
+    match store_view::shared().and_then(|views| views.show(id)) {
+        Some(shown) => Ok(shown
+            .map_err(|e| format!("could not say: {e}"))?
+            .value
+            .to_string()),
+        None => lcq(env, &["show", id]),
+    }
+}
+
 /// An answer as the `spira-lc` child's was read: its stdout when it applied; otherwise its exit
 /// and the last line it said.
 fn lc_answer(
@@ -398,14 +410,29 @@ pub fn lc_probe(env: &Env) -> Result<(), String> {
 /// also read as unstacked — never a hard error a round must refuse over, since `lc_probe`
 /// already proved the machine reachable — but is said loudly on stderr.
 fn read_stack(env: &Env, id: &str) -> BTreeMap<String, String> {
-    let row = match lc_rows_of(env, &[id.to_string()]) {
-        Ok(rows) => rows.into_iter().next(),
-        Err(e) => {
-            eprintln!(
-                "batcher: LIFECYCLE: spira-lc list --ids {id} failed (read as unstacked): {e}"
-            );
-            return BTreeMap::new();
+    let row = if handed(env).is_some() {
+        match lc_rows_of(env, &[id.to_string()]) {
+            Ok(rows) => rows.into_iter().next(),
+            Err(e) => {
+                eprintln!(
+                    "batcher: LIFECYCLE: spira-lc list --ids {id} failed (read as unstacked): {e}"
+                );
+                return BTreeMap::new();
+            }
         }
+    } else {
+        let out = match show_bead(env, id) {
+            Ok(o) => o,
+            Err(e) => {
+                eprintln!("batcher: LIFECYCLE: spira-lc show {id} failed (read as unstacked): {e}");
+                return BTreeMap::new();
+            }
+        };
+        let Ok(v) = serde_json::from_str::<serde_json::Value>(&out) else {
+            eprintln!("batcher: LIFECYCLE: spira-lc show {id}: unparsed reply (read as unstacked)");
+            return BTreeMap::new();
+        };
+        v.get("bead").cloned()
     };
     let stack = match row.as_ref().and_then(|r| r.get("stack")) {
         Some(serde_json::Value::String(s)) => {
@@ -4397,10 +4424,19 @@ pub fn added_lines(repo: &Repo, base_sha: &str, tip: &str) -> String {
 
 /// Members of `ids` whose lifecycle row carries a red gate verdict that bars its tip and whose gate has not passed, as `(id, tip, the row's mark)`.
 pub fn gate_red_rows(env: &Env, ids: &[String]) -> Vec<(String, String, String)> {
-    lc_rows_of(env, ids)
-        .unwrap_or_default()
-        .iter()
-        .filter_map(|row| gate_red_of(row.get("bead_id")?.as_str()?, row))
+    if handed(env).is_some() {
+        return lc_rows_of(env, ids)
+            .unwrap_or_default()
+            .iter()
+            .filter_map(|row| gate_red_of(row.get("bead_id")?.as_str()?, row))
+            .collect();
+    }
+    ids.iter()
+        .filter_map(|id| {
+            let row =
+                serde_json::from_str::<serde_json::Value>(&lcq(env, &["show", id]).ok()?).ok()?;
+            gate_red_of(id, row.get("bead")?)
+        })
         .collect()
 }
 

@@ -313,4 +313,23 @@ fn a_tick_over_an_open_round_holding_a_gate_red_member_reads_the_store_only_as_d
         [bl::NAME],
         "{read}"
     );
+    let read_prefixes: Vec<&str> = read[bl::NAME]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|p| p.as_str())
+        .collect();
+    assert_eq!(
+        read_prefixes,
+        [
+            "batch-ids/",
+            "batches/",
+            "batches/spira/",
+            "deliveries/",
+            "lifecycle/",
+            "planning/",
+            "readiness/"
+        ],
+        "the prefixes the declared facts read, and no others"
+    );
 }

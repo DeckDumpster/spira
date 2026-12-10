@@ -113,3 +113,21 @@ fn an_observe_that_asked_after_a_bead_the_facts_did_not_hold_decides_nothing_and
 fn rc_is_idle(k: &Kept) -> bool {
     k.carry.repos.is_empty()
 }
+
+#[test_id(t57fe0z)]
+#[test]
+fn a_round_carried_this_turn_whose_fact_is_still_empty_is_neither_certified_landed_nor_forgotten() {
+    let (carry, unit) = certifying_b1();
+    let reads = declared(&carry);
+    assert_eq!(reads[&round_fact(0)][3], "B1");
+    let empty = Repo {
+        live_legs: Some(vec![unit]),
+        ..super::carried::unlisted()
+    };
+    let d = observed(&carry, empty);
+    let asked = names(&d);
+    for effect in [CERTIFY, LC_CERTIFY, LAND] {
+        assert!(!asked.contains(&effect.to_string()), "{asked:?}");
+    }
+    assert!(!no_batch(&d.carry), "the round is still the carry's");
+}
