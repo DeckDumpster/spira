@@ -617,7 +617,10 @@ mod tests {
     fn say(input: &Input<'_, Log, ()>) -> String {
         let event = match input.event {
             DEvent::Woke => "woke".to_string(),
-            DEvent::Answered { asked, outcome } => format!("{} {outcome:?}", asked.name),
+            DEvent::Answered { asked, outcome } => match decider::store_argv(&asked.input) {
+                Some(argv) => format!("{} {outcome:?} argv={argv:?}", asked.name),
+                None => format!("{} {outcome:?}", asked.name),
+            },
             DEvent::Heard { tag, body } => format!("heard {tag} {body}"),
         };
         let facts = match input.facts {
@@ -735,6 +738,48 @@ mod tests {
         assert_eq!(
             turns(&rig, "t")[1],
             "t.write Failed(\"disk full\") delivered=[] reads={} peer=Ok(None)"
+        );
+    }
+
+    const CREATE: [&str; 5] = ["create", "--title", "t", "--body-file", "-"];
+    const BODY: &str = "first line\nsecond line\n";
+
+    struct Files;
+
+    impl Plan for Files {
+        fn acts(event: &DEvent, _: &Log) -> Vec<Effect> {
+            match event {
+                DEvent::Woke => vec![Effect::Request(Request::store_call_with_body(
+                    "row:1", &CREATE, BODY, 1_000,
+                ))],
+                _ => vec![],
+            }
+        }
+    }
+
+    #[test_id(ts808b3)]
+    #[test]
+    fn a_store_call_with_a_body_reaches_the_store_with_its_argv_and_body_and_its_answer_names_the_argv() {
+        let (reg, stream, tick) = rig_of::<Files>("t", &[decider::STORE_CALL]);
+        let reached = Arc::new(Mutex::new(vec![]));
+        let seen = reached.clone();
+        let mut rig = TaskRig::new(1, reg)
+            .unwrap()
+            .double(decider::STORE_CALL, move |input| {
+                seen.lock()
+                    .unwrap()
+                    .push((decider::store_argv(input), decider::store_body(input)));
+                Ok("sp-new".into())
+            });
+        rig.tick(stream, tick).unwrap();
+        let argv: Vec<String> = CREATE.map(String::from).to_vec();
+        assert_eq!(
+            *reached.lock().unwrap(),
+            [(Some(argv.clone()), Some(BODY.to_string()))]
+        );
+        assert_eq!(
+            turns(&rig, "t")[1],
+            format!("store.call Succeeded(\"sp-new\") argv={argv:?} delivered=[] reads={{}} peer=Ok(None)")
         );
     }
 

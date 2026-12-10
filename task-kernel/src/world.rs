@@ -165,6 +165,7 @@ pub fn lc_bounded(
     total: std::time::Duration,
     spent: std::time::Duration,
     argv: &[&str],
+    stdin: Option<&str>,
 ) -> Result<String, String> {
     use spira_store::lc_call::LcError;
     let left = total.saturating_sub(spent);
@@ -175,7 +176,12 @@ pub fn lc_bounded(
             argv.join(" ")
         ));
     }
-    client.at_most(left).answer(argv).map_err(|e| match e {
+    let client = client.at_most(left);
+    let reply = match stdin {
+        Some(body) => client.call_stdin(argv, body),
+        None => client.call(argv),
+    };
+    reply.and_then(|r| r.into_answer()).map_err(|e| match e {
         LcError::NotRunning(m) | LcError::Fault(m) => format!("store unavailable: {m}"),
         LcError::ReadEnded(m) => format!("read ended at the store's read limit: {m}"),
         e => e.to_string(),
@@ -209,6 +215,7 @@ impl World {
                 total,
                 self.time.since(began),
                 argv,
+                None,
             );
         }
         lc_call(&self.lc_socket, argv).map_err(|e| {
