@@ -417,6 +417,12 @@ pub enum Watch {
         root: Root,
         under: &'static str,
     },
+    /// The path under the root, when the declared config key's value is not empty.
+    IfSet {
+        key: &'static str,
+        root: Root,
+        path: &'static str,
+    },
     /// The repository map.
     RepoMap,
     /// Each registered repository's `<common>/worktrees`.

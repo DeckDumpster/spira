@@ -163,23 +163,40 @@ impl task_kernel::Settings for Pins {
     }
 }
 
-#[test_id(ttq3rt5)]
+#[test_id(ty60ovz)]
 #[test]
-fn the_row_wakes_on_the_run_directory_each_stores_drill_directory_and_the_control_stores() {
+fn the_row_wakes_on_the_run_directory_each_stores_drill_directory_and_the_control_stores_only_when_it_has_one() {
     let run = testkit::TempDir::new("backup-age-watch");
-    let pins = Pins {
-        config: config().into_iter().map(|(k, v)| (k.to_string(), v.to_string())).collect(),
+    let pins = |store: &str| Pins {
+        config: config()
+            .into_iter()
+            .map(|(k, v)| (k.to_string(), if k == "SPIRA_LC_STORE_PATH" { store } else { v }.to_string()))
+            .collect(),
         run: run.path().to_path_buf(),
     };
-    let files = task_kernel::decide::watched::<deciders::watch_backup_age::Decide, _>(&pins);
-    for expected in [
-        run.path().to_path_buf(),
-        run.path().join("lc-backup/a"),
-        run.path().join("lc-backup/b"),
-        run.path().join("lc-backup/control"),
-    ] {
-        assert!(files.contains(&expected), "{expected:?} in {files:?}");
+    let watched = |p: &Pins| task_kernel::decide::watched::<deciders::watch_backup_age::Decide, _>(p);
+    let without = watched(&pins(""));
+    for expected in [run.path().to_path_buf(), run.path().join("lc-backup/a"), run.path().join("lc-backup/b")] {
+        assert!(without.contains(&expected), "{expected:?} in {without:?}");
     }
-    let unset = Pins { run: std::path::PathBuf::new(), ..pins };
-    assert!(task_kernel::decide::watched::<deciders::watch_backup_age::Decide, _>(&unset).is_empty());
+    assert!(!without.contains(&run.path().join("lc-backup/control")), "{without:?}");
+    assert!(watched(&pins("store")).contains(&run.path().join("lc-backup/control")));
+    let unset = Pins { run: std::path::PathBuf::new(), ..pins("store") };
+    assert!(watched(&unset).is_empty());
+}
+
+#[test_id(t82d6al)]
+#[test]
+fn a_fresh_stamp_wakes_the_row_the_second_after_it_turns_stale_and_the_read_that_follows_mails_red() {
+    let fresh = dbs(&[("a", Db::Ok { age: 7_190 })]);
+    let stale = dbs(&[("a", Db::Stale { age: 7_201 })]);
+    let mut rig = rig(vec![fresh, stale]);
+    let (stream, tick) = boot();
+    rig.tick(stream, tick).unwrap();
+    assert_eq!((asked(&rig, OBSERVE), mails(&rig).len()), (1, 0));
+    rig.advance(10_999).unwrap();
+    assert_eq!(asked(&rig, OBSERVE), 1, "the stamp is not stale yet");
+    rig.advance(1).unwrap();
+    assert_eq!(asked(&rig, OBSERVE), 2, "woken at the moment it turns stale, not a cadence later");
+    assert_eq!(mails(&rig).len(), 1);
 }

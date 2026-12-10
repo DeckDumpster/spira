@@ -11,6 +11,7 @@ pub const OBSERVE: &str = "watch.backup_age.observe";
 pub const MAIL: &str = "watch.backup_age.mail";
 const MAX_AGE_KEY: &str = "SPIRA_LC_BACKUP_MAX_AGE";
 const DB_KEY: &str = "SPIRA_LC_BACKUP_DB";
+const STORE_KEY: &str = "SPIRA_LC_STORE_PATH";
 pub const CADENCE_MS: u64 = 900_000;
 const OBSERVE_DEADLINE_MS: u64 = 5_000;
 const MAIL_DEADLINE_MS: u64 = 10_000;
@@ -127,7 +128,11 @@ impl Decider for Decide {
             root: Root::Run,
             under: "lc-backup",
         },
-        Watch::File(Root::Run, "lc-backup/control"),
+        Watch::IfSet {
+            key: STORE_KEY,
+            root: Root::Run,
+            path: "lc-backup/control",
+        },
     ];
 
     fn min_gap_ms(_: &Config) -> u64 {
