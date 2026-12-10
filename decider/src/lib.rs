@@ -391,6 +391,8 @@ pub enum Root {
     Wiki,
     Run,
     Queue,
+    /// The harness's own home: what a release ships beside its binaries.
+    Home,
 }
 
 /// What on disk wakes a decider when it changes.

@@ -469,11 +469,12 @@ fn resolve<S: crate::Settings>(
 ) -> Vec<PathBuf> {
     let root = |root: Root| -> Option<PathBuf> {
         let dir = match root {
-            Root::Wiki => s.wiki(),
-            Root::Run => s.run_dir(),
-            Root::Queue => s.queue_dir(),
+            Root::Wiki => s.wiki().to_path_buf(),
+            Root::Run => s.run_dir().to_path_buf(),
+            Root::Queue => s.queue_dir().to_path_buf(),
+            Root::Home => spira_config::resolve::locate_home_for_process().unwrap_or_default(),
         };
-        Some(dir.to_path_buf()).filter(|d| !d.as_os_str().is_empty())
+        Some(dir).filter(|d| !d.as_os_str().is_empty())
     };
     let keyed = |key: &str| -> Option<PathBuf> {
         let value = s.task_config().get(key)?;
@@ -2042,6 +2043,48 @@ mod tests {
             "{:?}",
             rig.journaled()
         );
+    }
+
+    #[derive(Default)]
+    struct WatchingHome;
+
+    impl Decider for WatchingHome {
+        type State = ();
+        type Config = ();
+        const WATCHES: &'static [Watch] = &[Watch::File(Root::Home, "runes/x.rune")];
+
+        fn configure(_: &Values) -> Result<(), String> {
+            Ok(())
+        }
+
+        fn declares(&self) -> &[Ask] {
+            &[]
+        }
+
+        fn decide(&self, _: &Input<'_, (), ()>) -> Decision<()> {
+            Decision {
+                effects: vec![],
+                carry: (),
+                next_wake_ms: None,
+            }
+        }
+    }
+
+    #[test_id(thm3f7a)]
+    #[test]
+    fn a_decider_watches_a_file_under_the_harness_home_and_none_where_no_home_is_named() {
+        let home = testkit::TempDir::new("decider-home");
+        let named = testkit::env(&[
+            ("SPIRA_HOME", Some(&home.path().to_string_lossy())),
+            ("SPIRA_RELEASE", None),
+        ]);
+        assert_eq!(
+            watched::<WatchingHome, _>(&Unset),
+            [home.path().join("runes").join("x.rune")]
+        );
+        drop(named);
+        let _unnamed = testkit::env(&[("SPIRA_HOME", None), ("SPIRA_RELEASE", None)]);
+        assert!(watched::<WatchingHome, _>(&Unset).is_empty());
     }
 
     struct Unset;
