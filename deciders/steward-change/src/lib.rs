@@ -94,14 +94,14 @@ pub struct Row {
 }
 
 /// What the observe is asked: the rows in flight, the landed rows among what moved or is owed,
-/// the pairs already known unselected, and what the row has published.
+/// and the pairs already known unselected. What the row has published rides beside them, as
+/// [`conditions::asked_with`] puts it.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Asked {
     pub flying: Vec<Row>,
     pub landed: Vec<Row>,
     pub unselected: Vec<String>,
-    pub watch: String,
 }
 
 /// One tip the steward is owed on, or one selected landing.
@@ -404,12 +404,15 @@ impl Decide {
             flying: flying.into_iter().filter(|r| r.tip.is_some()).collect(),
             landed,
             unselected: carry.unselected.clone(),
-            watch: conditions::carried(NAME, &carry.watch.published),
         };
         let observe = Effect::Probe(request(
             OBSERVE,
             String::new(),
-            serde_json::to_string(&asked).unwrap_or_default(),
+            conditions::asked_with(
+                serde_json::to_value(&asked).unwrap_or_default(),
+                NAME,
+                &carry.watch.published,
+            ),
             OBSERVE_DEADLINE_MS,
         ));
         let wake = (!next.moved.is_empty()).then_some(input.now_ms);

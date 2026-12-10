@@ -26,18 +26,7 @@ impl<S: Config, E: Host + HostBinding> TaskRow<S, E> {
         period: None,
         wake: task_kernel::wake::keep,
         effects: &[OBSERVE, ACT, WATCH_PUBLISH],
-        runners: &[
-            (OBSERVE, |e, _, s| {
-                let asked: Asked = serde_json::from_str(&s.input).unwrap_or_default();
-                e.watch_track(if asked.watch.is_empty() {
-                    &s.input
-                } else {
-                    &asked.watch
-                });
-                e.steward_change_observe(&asked)
-            }),
-            (ACT, |e, _, s| e.steward_change_act(&s.input)),
-        ],
+        runners: &[(ACT, |e, _, s| e.steward_change_act(&s.input))],
         keys: &[&["SPIRA_STEWARD_DEADLINE_SECS"]],
         build: |_| registration(),
     };

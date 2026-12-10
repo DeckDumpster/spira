@@ -2,7 +2,7 @@
 
 **Trigger:** 900 s
 
-**Reads:** Each registered repository's landing ref and, when its sha moved since the last pass, the `.github/workflows` files at that ref, through git
+**Reads:** Each registered repository's landing ref and, when its sha moved since the last pass, the `.github/workflows` files at that ref, through git in `worker-git`
 
 **Writes or publishes:** Condition on `watch/ci-spill-guard/<repo>` while a workflow's `provision` step has no `spill: ec2-only`, or the repository has no landing ref
 

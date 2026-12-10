@@ -2,11 +2,14 @@
 //! in-runner refusals it made there.
 
 use runtime::event::EffectSpec;
+use runtime_watchers::steward_change;
+use tasks_alert::{watch_ci_spill, watch_throughput, watch_transitions};
 use tasks_batcher::batcher_forge::{self as bf, edge as forge};
 use tasks_batcher::batcher_local::{self as bl, edge as local};
 use tasks_landing::{landing, publish as pb, queue_step as qs};
 use tasks_sentinel::{gate_worker, sift};
 use tasks_sweeps::roundvm_section;
+use tasks_watch::watch_skew;
 
 use crate::env::Env;
 
@@ -244,7 +247,41 @@ pub const TABLE: &[(&str, Runner)] = &[
     (qs::RECORD, |env, input| {
         step(env, qs::RECORD, input, qs::edge::record)
     }),
+    (watch_skew::OBSERVE, |_, _| watch_skew::observe()),
+    (watch_skew::REFRESH, |_, input| watch_skew::refresh(input)),
+    (watch_ci_spill::OBSERVE, |env, input| {
+        watch_ci_spill::observe(&env.repo_map, &env.home_repo, input)
+    }),
+    (steward_change::OBSERVE, steward_observe),
+    (watch_throughput::OBSERVE, |env, input| {
+        env.alerted.throughput_snapshot(input)
+    }),
+    (watch_throughput::CLEAR, |env, input| {
+        env.alerted.clear_round_records(input)
+    }),
+    (watch_transitions::OBSERVE, |env, input| {
+        env.alerted.transitions_snapshot(input)
+    }),
 ];
+
+/// steward-change's observe over the program's store, checkouts and git, at the program's time.
+fn steward_observe(env: &Env, input: &str) -> Result<String, String> {
+    let asked: steward_change::Asked = serde_json::from_str(input).unwrap_or_default();
+    let allowed = (env.pins)("SPIRA_STEWARD_DEADLINE_SECS")?;
+    let git = |dir: &std::path::Path, args: &[&str]| env.git_read(dir, args);
+    let at = steward_change::Looking {
+        lc: &env.lc,
+        run: &env.run_dir,
+        repo_of: &*env.checkout_of,
+        git: &git,
+        allowed_secs: allowed
+            .trim()
+            .parse()
+            .map_err(|_| format!("SPIRA_STEWARD_DEADLINE_SECS is not a valid value: {allowed:?}"))?,
+        now_secs: (env.clock.now_ms() / 1000) as i64,
+    };
+    steward_change::observe(&asked, &at)
+}
 
 /// The deadline `acts` gives `effect`: the one the scheduler sent it under.
 fn deadline(acts: &[(&str, u64)], effect: &str) -> u64 {
@@ -374,6 +411,15 @@ pub(crate) mod tests {
             forge: Box::new(|_, verb, _, _| Err(format!("no forge here for {verb}"))),
             batches_on_store: false,
             publish_kept: Default::default(),
+            repo_map: run.join("repos"),
+            home_repo: REPO.into(),
+            checkout_of: Box::new(|repo| {
+                Ok((repo == REPO).then(|| (CHECKOUT.into(), "local/main".to_string())))
+            }),
+            alerted: tasks_alert::world::Alerted::new(task_kernel::world::World {
+                run_dir: run.to_path_buf(),
+                ..Default::default()
+            }),
         }
     }
 
@@ -443,6 +489,111 @@ pub(crate) mod tests {
                 stderr: vec![],
             })
         }
+    }
+
+    /// git in the checkout of `app`, whose tip `TIP` is ahead of `BASE` on `local/main` and
+    /// changes `cli/main.rs`, with a brief at the tip that lists `cli/`.
+    struct Ahead;
+
+    const TIP: &str = "tip1";
+    const BASE: &str = "base0";
+
+    impl Proc for Ahead {
+        fn run(&self, spec: &ProcSpec) -> Result<ProcOutput, String> {
+            let asked = spec.args.join(" ");
+            let brief = format!("show {TIP}:.spira/product.md");
+            let out = match asked.strip_prefix(&format!("-C {CHECKOUT} ")) {
+                Some(a) if a == format!("ls-tree --name-only {TIP} -- .spira/product.md") => {
+                    ".spira/product.md\n".to_string()
+                }
+                Some(a) if a == brief => "## Surfaces\n- Cli: served by `cli/`\n".to_string(),
+                Some(a) if a == format!("merge-base local/main {TIP}") => format!("{BASE}\n"),
+                Some(a) if a == format!("diff --name-only --no-renames {BASE}..{TIP}") => {
+                    "cli/main.rs\n".to_string()
+                }
+                _ => return Err(format!("no such git read: {asked}")),
+            };
+            Ok(ProcOutput {
+                code: Some(0),
+                stdout: out.into_bytes(),
+                stderr: vec![],
+            })
+        }
+    }
+
+    /// The store: `sp-sub` is a P1 item of `app` with no steward facts.
+    struct Store;
+
+    impl spira_store::lc_call::Transport for Store {
+        fn exchange(
+            &self,
+            argv: &[String],
+            _: Option<&str>,
+            _: std::time::Duration,
+        ) -> Result<spira_store::lc_call::Reply, String> {
+            let out = match argv.iter().map(String::as_str).collect::<Vec<_>>()[..] {
+                ["content", "show", "sp-sub", "--json"] => {
+                    r#"[{"title":"A change","priority":1,"labels":["repo:app"]}]"#
+                }
+                ["fact", "list", "--ids", "sp-sub", ..] => "[]",
+                _ => return Err(format!("no such store read: {argv:?}")),
+            };
+            Ok(spira_store::lc_call::Reply {
+                out: out.into(),
+                ..Default::default()
+            })
+        }
+    }
+
+    #[test_id(t8lmhzg)]
+    #[test]
+    fn a_submitted_tip_ahead_of_the_brief_is_read_through_the_programs_git_as_an_item_owed_a_pass() {
+        use steward_change::{Asked, Item, Row, Snapshot};
+        let root = testkit::TempDir::new("git-steward-observe");
+        let mut env = env(root.path(), &Arc::default());
+        env.proc = Arc::new(Ahead);
+        env.lc = spira_store::lc_call::LcClient::over(Arc::new(Store), true);
+        env.pins = Box::new(|k| match k {
+            "SPIRA_STEWARD_DEADLINE_SECS" => Ok("3600".into()),
+            _ => Err(format!("{k} is not pinned here")),
+        });
+        let since = NOW_MS / 1000 - 60;
+        let asked = Asked {
+            flying: vec![Row {
+                bead_id: "sp-sub".into(),
+                state: "SUBMITTED".into(),
+                tip: Some(TIP.into()),
+                since: Some(since as i64),
+                express: false,
+            }],
+            ..Asked::default()
+        };
+
+        let said = run(
+            &env,
+            steward_change::OBSERVE,
+            &serde_json::to_string(&asked).unwrap(),
+        )
+        .unwrap();
+
+        let snap: Snapshot = serde_json::from_str(&said).unwrap();
+        assert_eq!(
+            snap,
+            Snapshot {
+                items: vec![Item {
+                    id: "sp-sub".into(),
+                    tip: TIP.into(),
+                    base: BASE.into(),
+                    repo: REPO.into(),
+                    title: "A change".into(),
+                    priority: 1,
+                    ready_ms: since * 1000,
+                    due_ms: (since + 3600) * 1000,
+                    ..Item::default()
+                }],
+                ..Snapshot::default()
+            }
+        );
     }
 
     #[test_id(t6jmcnv)]

@@ -85,7 +85,14 @@
     "queue.step.eject",
     "queue.step.reconcile",
     "queue.step.sweep",
-    "queue.step.record"
+    "queue.step.record",
+    "watch.skew.observe",
+    "watch.skew.refresh",
+    "watch.ci_spill.observe",
+    "steward-change.observe",
+    "watch.throughput.observe",
+    "watch.throughput.clear",
+    "watch.transitions.observe"
   ],
   "default_answers": {
     "gate.worker.observe": "{\"inbox\":[],\"claimed\":{},\"running_by_repo\":{},\"free_slots\":0}",
@@ -166,6 +173,13 @@
     "queue.step.eject": "{}",
     "queue.step.reconcile": "{}",
     "queue.step.sweep": "{}",
-    "queue.step.record": "{}"
+    "queue.step.record": "{}",
+    "watch.skew.observe": "{}",
+    "watch.skew.refresh": "{}",
+    "watch.ci_spill.observe": "{}",
+    "steward-change.observe": "{}",
+    "watch.throughput.observe": "{}",
+    "watch.throughput.clear": "{}",
+    "watch.transitions.observe": "{}"
   }
 }
