@@ -6,8 +6,11 @@
 #[macro_use]
 extern crate spira_test_id;
 
+pub mod activation;
+pub mod alert;
 pub mod age;
 pub mod ask;
+pub mod dependency;
 pub mod facts;
 pub mod iso8601;
 pub mod text;

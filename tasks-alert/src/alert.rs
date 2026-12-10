@@ -2,7 +2,7 @@
 //! `mail::cmds::send`. `operator.note` and `concierge_note` fix their kind and From, so neither
 //! can carry these.
 
-pub use task_kernel::alert::Alert;
+pub use task_kernel::alert::{Alert, AlertEffect};
 
 /// Sends `input` (an [`Alert`]) under the Concierge's mail environment `env`, without a tracking
 /// bead.
