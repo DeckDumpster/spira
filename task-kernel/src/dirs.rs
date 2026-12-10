@@ -29,13 +29,7 @@ pub fn repo_map_files(s: &impl Settings) -> Vec<std::path::PathBuf> {
 
 /// Each registered repository's `<common>/worktrees`: an entry made or removed there is a tree made or gone.
 pub fn worktree_dirs<S>(_: &S) -> Vec<std::path::PathBuf> {
-    let Ok(home) = spira_config::resolve::locate_home_for_process() else {
-        return vec![];
-    };
-    worktree_dirs_in(&spira_config::repos::Registry::from_env(
-        std::env::vars().collect(),
-        &home,
-    ))
+    crate::topics::registry().map_or_else(Vec::new, |reg| worktree_dirs_in(&reg))
 }
 
 pub fn worktree_dirs_in(reg: &spira_config::repos::Registry) -> Vec<std::path::PathBuf> {

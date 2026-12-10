@@ -29,6 +29,11 @@ name = "content_close"
 path = "tasks/content.close/it.rs"
 required-features = ["integration"]
 
+[[test]]
+name = "lifecycle_section"
+path = "tasks/lifecycle.section/it.rs"
+required-features = ["integration"]
+
 [features]
 integration = ["decider/integration", "deciders/integration", "incident/integration", "mail/integration", "reconciler-engine/integration", "runtime/integration", "spira-config/integration", "spira-store/integration", "task-kernel/integration", "spira-test-id/integration", "tsd/integration", "task-declaration/integration", "runtime-host/integration", "testkit/integration"]
 

@@ -43,7 +43,8 @@ Keys of a loop world (`loopworld::Script`):
 | `until` | Virtual milliseconds at which the run stops. Required. |
 | `goal` | `<bead>:<STATE>` the run must end in. |
 | `publish` | The repository publishes by pull request; the run must open one at the last landing's head. |
-| `[[bead]]` | `id`, `at`, `priority`, `file` (what its change touches), `submits` (offsets into a session), `blocks`. |
+| `[[bead]]` | `id`, `at`, `priority`, `file` (what its change touches), `submits` (offsets into a session), `blocks`, `repo` (the home repository when absent), `certified` (filed already CERTIFIED at its tip). |
+| `[[repo]]` | A repository besides the home one: `name`, `lands` (`"local"` or `"forge"`), `expects_batch` (the run must see a batch asked for, holding every bead the scenario files in it; forge only). |
 | `max_concurrent` | How many sessions of the rune may run at once. |
 | `stopped_until` | Until when the repository's rounds lane is stopped. |
 | `[[verdict]]` | A pass or red written by a gate outside the loop at a time. |
@@ -71,15 +72,24 @@ double: the base is `quiet_service()`, the unit effects go to a `ScriptedUnits` 
 return through the service's own `unit.ran` source, and the doubles for the call, screening, batching and
 publishing tasks answer from one in-memory lifecycle store.
 
+The scheduler's facts come from the same world (`storefacts::WorldFacts`). Each store read a task declares is
+answered by its call, not by the task that declares it, with the fields and the filtering the store's own call
+gives: `list` (`--live`, `--state`, `--ids`, `--hold`, `--repo`, `--bare`, `--batches`), `claimable`,
+`event-seq`, `journal open-effects` (the run's own journal), `rc list` of the open rounds, `history` of a bead the
+world does not file, and `content` and `plan` reads of the beads the scenario files. Published facts still come
+from the doubles of the source programs. A call the world does not model is refused, never answered as empty. The
+repositories every task sees are the scenario's (`[[repo]]` and the home one), and nothing in the world reads the
+process's configuration for them.
+
 That store's rows move only through `lifecycle::bead::apply`, so a move the real store would refuse is refused
 here and recorded. Dwarf sessions, the round's corpus pass and its certify leg are scripted units with fixed
 virtual durations. The test registry (`registryworld`) is the real registry file and verbs under a directory of
 the run's own. A `CountingProc` that refuses every spawn is planted behind an effect so the run can prove no
 process started.
 
-The run fails if any process was spawned, any effect had no double, the goal row is not in its state, a
-scripted flip, lift or look was not seen, or `publish` is set and no pull request was opened at the last
-landing's head.
+The run fails if any process was spawned, any effect had no double, a declared fact was not answered, the goal
+row is not in its state, a scripted flip, lift or look was not seen, a repository that expects a batch saw none
+asked for, or `publish` is set and no pull request was opened at the last landing's head.
 
 ### Call worlds
 
@@ -96,6 +106,7 @@ resource line with `expect_calls` and `expect_bound`.
 | a production locator is set | `refusing to run a scenario while a production locator is set: ...` with the `env -u` words | unset them |
 | a scenario that fails to parse | `loop scenario: ...` or `call scenario: ...` naming the key | fix the file |
 | a loop world misses its goal or expectations | `seed <N>: <why>` | read the kept `exec.log` |
+| a task declares a store call the world does not model | `seed <N>: <task>: the fact <fact> is not answered by the world: <why>` | model the call in `storefacts`, or stop declaring it |
 
 When a loop run fails, or `--keep` is given, the run directory is kept and its path is printed as
 `sim: run directory kept at <dir>`. A seed not given on the command line is taken from the clock and printed;
@@ -104,12 +115,14 @@ When a loop run fails, or `--keep` is given, the run directory is kept and its p
 ## How it is tested
 
 Unit tests in `src/` cover scenario lookup, the production-locator refusal, the marker guard on removing a run
-directory, and the fixture settings.
+directory, the fixture settings, and the source of facts (a task whose call the world does not model fails the
+run; two tasks declaring one call are given one answer).
 
 `tests/scenarios.rs` is the simulation's one test program, behind the `integration` feature, with no
 harness of its own (`testkit::scenarios` speaks nextest's protocol). Its list is read from the scenario files
 under `scenarios/` when it starts: a file with a top-level `id = "t…"` is one test, listed as
 `<path without .toml, / as ::>::<id>`, and a file without one is only for `sim run`. Each test runs in its own
 process. A scenario names a `driver`, and the program plays it with the built `sim run <file>` under an explicit
-minimal environment; or it names a `check`, a function compiled into the program, for what a driver cannot
+minimal environment, and a passing loop scenario's output must hold neither `has no source of facts` nor
+`SPIRA_TOML is not set`; or it names a `check`, a function compiled into the program, for what a driver cannot
 assert. Adding or editing a scenario compiles nothing. The program depends on `testkit` alone.
