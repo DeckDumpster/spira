@@ -50,18 +50,27 @@ fn moot_line(id: &str, fact: &str) -> String {
         .collect()
 }
 
-/// The work beads an ask names on its own `work-bead:<id>` labels.
-fn work_beads(row: &Value) -> Vec<String> {
-    let mut named: Vec<String> = row["labels"]
-        .as_array()
-        .into_iter()
-        .flatten()
+/// The work beads an ask names on its own `work-bead:<id>` labels; why they cannot be read when
+/// the row's `labels` is not a list.
+fn work_beads(row: &Value) -> Result<Vec<String>, String> {
+    let labels = match &row["labels"] {
+        Value::Null => return Ok(vec![]),
+        Value::Array(labels) => labels,
+        other => {
+            return Err(format!(
+                "ask {}: labels is not a list: {other}",
+                row["id"].as_str().unwrap_or_default()
+            ))
+        }
+    };
+    let mut named: Vec<String> = labels
+        .iter()
         .filter_map(|l| l.as_str()?.strip_prefix("work-bead:"))
         .filter(|w| !w.is_empty())
         .map(str::to_string)
         .collect();
     named.dedup();
-    named
+    Ok(named)
 }
 
 /// Each `wiki/projects/<project>/designs/<page>.md` that `text` names, once.
@@ -79,10 +88,9 @@ fn design_pages(text: &str) -> BTreeSet<&str> {
         .collect()
 }
 
-/// The leading capitals of a state read: `LANDED`, and not the words after it.
+/// No outgoing transition, for any actor: the whole state is one of these.
 fn terminal(state: &str) -> bool {
-    let head: String = state.chars().take_while(char::is_ascii_uppercase).collect();
-    matches!(head.as_str(), "LANDED" | "SUPERSEDED" | "DROPPED" | "DONE")
+    matches!(state, "LANDED" | "SUPERSEDED" | "DROPPED" | "DONE")
 }
 
 fn states(printed: &str) -> Result<BTreeMap<String, String>, String> {
@@ -99,13 +107,13 @@ fn moot_facts(
     rows: &[Value],
     states: &BTreeMap<String, String>,
     pages: &[Page],
-) -> Vec<(String, String)> {
+) -> Result<Vec<(String, String)>, String> {
     let mut facts = vec![];
     for row in rows {
         let Some(ask) = row["id"].as_str() else {
             continue;
         };
-        for item in work_beads(row) {
+        for item in work_beads(row)? {
             if let Some(state) = states.get(&item).filter(|s| terminal(s)) {
                 facts.push((ask.to_string(), format!("its item {item} is {state}")));
             }
@@ -119,7 +127,7 @@ fn moot_facts(
             }
         }
     }
-    facts
+    Ok(facts)
 }
 
 /// What the topics hold after this pass, each condition's id being "<ask id> <fact>". One is
@@ -225,12 +233,21 @@ impl Decide {
         let (Ok((rows, states)), Ok(seen)) = (read, serde_json::from_str::<Observed>(body)) else {
             return unchanged(input, None);
         };
+        let Ok(named) = rows
+            .iter()
+            .map(work_beads)
+            .collect::<Result<Vec<_>, _>>()
+            .map(|beads| beads.into_iter().flatten().collect::<BTreeSet<String>>())
+        else {
+            return unchanged(input, None);
+        };
         let open: BTreeSet<String> = rows
             .iter()
             .filter_map(|r| r["id"].as_str().map(str::to_string))
             .collect();
-        let named: BTreeSet<String> = rows.iter().flat_map(work_beads).collect();
-        let moot = moot_facts(&rows, &states, &seen.pages);
+        let Ok(moot) = moot_facts(&rows, &states, &seen.pages) else {
+            return unchanged(input, None);
+        };
         let mut next = carry.clone();
         next.ids = named.iter().cloned().collect::<Vec<_>>().join(",");
         let change = next

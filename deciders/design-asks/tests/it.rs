@@ -78,6 +78,7 @@ fn case(store: &LcStore, mail: &testkit::TempDir, observed: Observed, open: &str
             ("SPIRA_MAIL", &mail.path().display().to_string()),
         ],
     );
+    assert_eq!(declared.mode, task_declaration::Mode::Act);
     let (_, stream, tick) = task_kernel::decide::boot(&declared.name);
     let asked = Arc::new(Mutex::new(vec![]));
     let plan_reads = Arc::new(Mutex::new(vec![]));

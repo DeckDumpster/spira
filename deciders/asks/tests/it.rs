@@ -85,6 +85,7 @@ fn case(
             ("SPIRA_ASK_LABEL", LABEL),
         ],
     );
+    assert_eq!(declared.mode, task_declaration::Mode::Act);
     let (_, stream, tick) = task_kernel::decide::boot(&declared.name);
     let (asked, states) = (Arc::new(Mutex::new(vec![])), Arc::new(Mutex::new(vec![])));
     let log = asked.clone();
@@ -185,6 +186,8 @@ fn an_ask_naming_a_page_the_program_reads_as_approved_is_published_once() {
     run_wakes(&mut c);
     let sent = publishes(&c.rig);
     assert_eq!(sent.len(), 1, "{:?}", c.rig.requested());
+    let first = c.states.lock().unwrap()[0].clone();
+    assert_eq!(first.last(), Some(&Arg::text("")));
     let (_, held) = sent[0]["set"].as_object().unwrap().iter().next().unwrap();
     assert!(
         held["text"]

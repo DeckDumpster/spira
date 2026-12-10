@@ -168,12 +168,12 @@ fn a_line_is_cut_in_the_fact_never_in_the_command() {
     let line = moot_line("ask-1", &"x".repeat(500));
     assert_eq!(line.chars().count(), LINE_CHARS);
     assert!(line.starts_with("MOOT ASK ask-1: resolve ask-1 \"<what decided it>\" — "));
-    let long = format!("LANDED{}", " and more".repeat(100));
-    let long_state = facts(&[ask("ask-1", &["sp-x"], "")], &[("sp-x", &long)]);
-    let d = turn(&observed(vec![]), Ok(&long_state), &carry("sp-x"), NOW);
+    let item = format!("sp-{}", "x".repeat(500));
+    let long_item = facts(&[ask("ask-1", &[&item], "")], &[(&item, "LANDED")]);
+    let d = turn(&observed(vec![]), Ok(&long_item), &carry(&item), NOW);
     let (set, _) = said(&d);
     assert_eq!(set[0].chars().count(), LINE_CHARS, "{set:?}");
-    assert!(set[0].starts_with("MOOT ASK ask-1: resolve ask-1 \"<what decided it>\" — its item"));
+    assert!(set[0].starts_with("MOOT ASK ask-1: resolve ask-1 \"<what decided it>\" — its item sp-xxx"));
 }
 
 #[test_id(t1bd3sf)]
@@ -317,4 +317,40 @@ fn carry_of(journaled: &Carry, ids: &str) -> Carry {
         ids: ids.into(),
         watch: journaled.watch.clone(),
     }
+}
+
+
+#[test_id(toul0br)]
+#[test]
+fn a_state_that_is_not_one_of_the_terminal_names_whole_settles_nothing() {
+    let open = [ask("ask-1", &["sp-x"], "")];
+    for state in ["LANDED (unlanded)", "LANDED-ish", "landed", "WORKING"] {
+        let f = facts(&open, &[("sp-x", state)]);
+        let d = turn(&observed(vec![]), Ok(&f), &carry("sp-x"), NOW);
+        assert_eq!(said(&d), (vec![], vec![]), "{state}");
+    }
+    for state in ["LANDED", "SUPERSEDED", "DROPPED", "DONE"] {
+        let f = facts(&open, &[("sp-x", state)]);
+        let d = turn(&observed(vec![]), Ok(&f), &carry("sp-x"), NOW);
+        assert_eq!(said(&d).0.len(), 1, "{state}");
+    }
+}
+
+
+#[test_id(tr8wgj9)]
+#[test]
+fn an_ask_whose_labels_are_not_a_list_changes_nothing() {
+    let good = ask("ask-1", &["sp-x"], "");
+    let held = turn(
+        &observed(vec![]),
+        Ok(&facts(std::slice::from_ref(&good), &[("sp-x", "LANDED")])),
+        &carry("sp-x"),
+        NOW,
+    );
+    assert_eq!(said(&held).0.len(), 1);
+    let bad = json!({"id": "ask-2", "labels": "work-bead:sp-x", "description": ""});
+    let f = facts(&[good, bad], &[("sp-x", "LANDED")]);
+    let d = turn(&observed(vec![]), Ok(&f), &held.carry, NOW + 1);
+    assert!(d.effects.is_empty());
+    assert_eq!((d.carry, d.next_wake_ms), (held.carry, None));
 }
