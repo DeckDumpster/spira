@@ -1,0 +1,6 @@
+name = "readiness-dependents"
+mode = "act"
+wakes = ["lifecycle/"]
+reads = ["planning/", "readiness/"]
+effects = ["store.call"]
+keys = ["SPIRA_RUNTIME_READINESS_DEPENDENTS_SECS"]
