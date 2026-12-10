@@ -1422,6 +1422,8 @@ struct Script {
     calls: Vec<String>,
     /// The argv each unit was last started with, by unit name.
     argvs: BTreeMap<String, Vec<String>>,
+    /// The environment each unit was last started with, by unit name.
+    envs: BTreeMap<String, Vec<(String, String)>>,
     ended: VecDeque<(UnitRan, RanOutput)>,
     /// Live runs no reader is following: a restarted reader knows nothing of them until it follows them.
     unwatched: BTreeSet<String>,
@@ -1505,6 +1507,11 @@ impl ScriptedUnits {
         lock(&self.s).argvs.get(name).cloned().unwrap_or_default()
     }
 
+    /// The environment unit `name` was last started with; empty for one never started.
+    pub fn env(&self, name: &str) -> Vec<(String, String)> {
+        lock(&self.s).envs.get(name).cloned().unwrap_or_default()
+    }
+
     /// Every call that changes a unit, in order, as `<verb> <unit>`.
     pub fn calls(&self) -> Vec<String> {
         lock(&self.s).calls.clone()
@@ -1569,6 +1576,7 @@ impl ScriptedUnits {
         let out = out(&s);
         s.calls.push(format!("{verb} {}", h.name));
         s.argvs.insert(h.name.clone(), spec.argv.clone());
+        s.envs.insert(h.name.clone(), spec.env.clone());
         s.unwatched.remove(&h.name);
         s.live.insert(
             h.name.clone(),
@@ -2423,6 +2431,14 @@ mod systemd {
             out
         }
 
+        fn output_if(&self, take: bool, name: &str) -> RanOutput {
+            if take {
+                self.output_of(name)
+            } else {
+                RanOutput::default()
+            }
+        }
+
         /// A `JobRemoved` that is a run's only end: a start that never ran, or a failure of a unit
         /// not seen live and not just closed.
         fn job_end(&self, m: &Msg) -> Option<UnitRan> {
@@ -2867,7 +2883,11 @@ mod systemd {
         }
 
         fn ran(&self) -> Result<Vec<UnitRan>> {
-            Ok(self.ended()?.into_iter().map(|(r, _)| r).collect())
+            Ok(self
+                .drain(false)?
+                .into_iter()
+                .map(|(r, _)| r)
+                .collect())
         }
 
         /// A held lock, a failed read, or a signal that ends a run, starts one not yet read, or
@@ -2908,6 +2928,14 @@ mod systemd {
         /// Every unit's end, a task's or an installed one's: a run closed by its properties, or a
         /// start job that ended without one.
         fn ended(&self) -> Result<Vec<(UnitRan, RanOutput)>> {
+            self.drain(true)
+        }
+    }
+
+    impl<B: Bus> SystemdUnits<B> {
+        /// The ends the bus has said. Only a drain that `take`s their output reads and removes the
+        /// capture files, so a reader that discards output leaves them to the one that routes it.
+        fn drain(&self, take: bool) -> Result<Vec<(UnitRan, RanOutput)>> {
             let mut bus = lock(&self.bus);
             let mut t = lock(&self.tracker);
             let mut said = lock(&self.said);
@@ -2921,7 +2949,7 @@ mod systemd {
                     }
                     Some("JobRemoved") => {
                         if let Some(r) = self.job_end(&m) {
-                            let o = self.output_of(&r.handle.name);
+                            let o = self.output_if(take, &r.handle.name);
                             out.push((r, o));
                         }
                         continue;
@@ -2967,7 +2995,7 @@ mod systemd {
                 let duration_ms = r
                     .started_us
                     .map_or(0, |s| r.ended_us.saturating_sub(s) / 1000);
-                let o = self.output_of(&r.unit);
+                let o = self.output_if(take, &r.unit);
                 out.push((
                     UnitRan {
                         handle: UnitHandle::named(&r.unit),
@@ -5233,6 +5261,40 @@ mod tests {
                 !out.exists() && !err.exists(),
                 "the capture files go once read"
             );
+        }
+
+        #[test_id(tjdtpnm)]
+        #[test]
+        fn a_reader_that_drops_output_leaves_the_capture_files_to_the_one_that_routes_them() {
+            let dir = testkit::TempDir::new("units-scope-reader");
+            let (starter, reader) = (Fake::default(), Fake::default());
+            let router = starter
+                .units()
+                .with_capture_dir(Some(dir.path().to_path_buf()));
+            let started = router
+                .run_scope(&ScopeSpec::new(spec("build", "k", &["bin/cargo"])))
+                .unwrap();
+            let name = &started.unit.name;
+            let (out, err) = (
+                dir.path().join(format!("{name}.stdout")),
+                dir.path().join(format!("{name}.stderr")),
+            );
+            std::fs::write(&out, "certified").unwrap();
+            std::fs::write(&err, "warned").unwrap();
+            let path = unit_run::dbus::unit_object_path(name);
+            for f in [&starter, &reader] {
+                run(f, &path, 3, 1_000_000, 2_000_000, "inactive");
+            }
+            let dropped = reader
+                .units()
+                .with_capture_dir(Some(dir.path().to_path_buf()))
+                .ran()
+                .unwrap();
+            assert_eq!(dropped.len(), 1, "the reader saw the end");
+            let ended = router.ended().unwrap();
+            assert_eq!(ended.len(), 1);
+            assert_eq!(ended[0].1.stdout_tail.as_deref(), Some("certified"));
+            assert_eq!(ended[0].1.stderr_tail.as_deref(), Some("warned"));
         }
 
         #[test_id(tt4dhak)]

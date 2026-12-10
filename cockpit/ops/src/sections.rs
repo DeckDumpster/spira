@@ -11,7 +11,7 @@ pub struct Section {
     pub view_field: &'static str,
 }
 
-pub const SECTIONS: [Section; 13] = [
+pub const SECTIONS: [Section; 14] = [
     Section {
         key: "decide",
         view_field: "decide",
@@ -19,6 +19,10 @@ pub const SECTIONS: [Section; 13] = [
     Section {
         key: "duties",
         view_field: "duties",
+    },
+    Section {
+        key: "programs",
+        view_field: "programs",
     },
     Section {
         key: "drift",
@@ -176,6 +180,7 @@ mod tests {
             ..Default::default()
         };
         v.decide = vec![item()];
+        v.programs.lines = vec!["worker-git stopped 2h ago: exit status: 3".into()];
         v.drift = vec!["sp-d".into()];
         v.epics = vec![crate::lcview::EpicRow {
             repo: "r".into(),

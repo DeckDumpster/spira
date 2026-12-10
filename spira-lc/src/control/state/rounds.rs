@@ -738,6 +738,9 @@ pub(super) fn list_batches<B: Backend>(
             if !queue_ejected.is_empty() {
                 shown["queue_ejected"] = Value::Array(queue_ejected);
             }
+            if !r.round.is_empty() {
+                shown["round"] = json!(r.round);
+            }
             out.push(shown);
         }
         Ok(out)

@@ -262,6 +262,22 @@ pub struct LifecycleRow {
     /// through a claim and its release; dropped when the row moves anywhere else.
     #[serde(default)]
     pub red_deny: Option<String>,
+    /// The candidate a `Rejected` event sent back and the check that judged it red; kept through
+    /// a claim and its release, dropped when the row moves anywhere else.
+    #[serde(default)]
+    pub rejected: Option<Rejection>,
+}
+
+/// What the pre-submit checks said of a rejected candidate: the check's name, its last output
+/// line and a reference to the full output.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct Rejection {
+    pub tip: String,
+    pub check: String,
+    #[serde(default)]
+    pub message: Option<String>,
+    #[serde(default)]
+    pub output_ref: Option<String>,
 }
 
 /// Who reserved the row (`by`) and the session that must end the reservation (`owner`).
@@ -330,6 +346,7 @@ impl LifecycleRow {
             ask_since: None,
             takeover: None,
             red_deny: None,
+            rejected: None,
         }
     }
 }
@@ -407,6 +424,16 @@ pub enum BeadEventKind {
     HolderDead,
     Submit {
         tip: String,
+    },
+    /// A WORKING row's candidate `tip` was judged red by the pre-submit check `check`: back to
+    /// REWORK, the tip barred, the diagnostics kept on the row as [`LifecycleRow::rejected`].
+    Rejected {
+        tip: String,
+        check: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        message: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        output_ref: Option<String>,
     },
     Done {
         delivers: String,
@@ -879,6 +906,7 @@ pub fn apply(row: &LifecycleRow, ev: &BeadEvent) -> Outcome<LifecycleRow> {
     };
     if out.applied && moved_off_the_red {
         out.row.red_deny = None;
+        out.row.rejected = None;
     }
     if out.applied && row.takeover.is_some() && out.row.takeover == row.takeover {
         let kept = matches!(
@@ -1020,6 +1048,7 @@ fn apply_transition(row: &LifecycleRow, ev: &BeadEvent) -> Outcome<LifecycleRow>
     }
 
     if let BeadEventKind::Submit { tip }
+    | BeadEventKind::Rejected { tip, .. }
     | BeadEventKind::Resubmit { tip, .. }
     | BeadEventKind::Restack { tip, .. } = &ev.kind
     {
@@ -1407,6 +1436,7 @@ fn apply_transition(row: &LifecycleRow, ev: &BeadEvent) -> Outcome<LifecycleRow>
         | BeadEventKind::GateRed { .. }
         | BeadEventKind::Reopened { .. }
         | BeadEventKind::Rejudged { .. }
+        | BeadEventKind::Rejected { .. }
         | BeadEventKind::RejudgeRed { .. }
         | BeadEventKind::GateInfra { .. }
         | BeadEventKind::GateNothing { .. }
@@ -1592,6 +1622,7 @@ fn primary_transition(row: &LifecycleRow, kind: &BeadEventKind) -> Outcome<Lifec
             | Reverted { .. }
             | Unlanded { .. }
             | Rejudged { .. }
+            | Rejected { .. }
             | RejudgeRed { .. }
             | Promote
             | Reopened { .. }
@@ -1632,6 +1663,27 @@ fn primary_transition(row: &LifecycleRow, kind: &BeadEventKind) -> Outcome<Lifec
                 new.holder = None;
                 new.persona = None;
                 new.lease_until = None;
+                new.version += 1;
+                Outcome::applied(new)
+            }
+            Rejected {
+                tip,
+                check,
+                message,
+                output_ref,
+            } => {
+                let mut new = row.clone();
+                new.state = BeadState::Rework;
+                new.ejected_red_tip = Some(tip.clone());
+                new.rejected = Some(Rejection {
+                    tip: tip.clone(),
+                    check: check.clone(),
+                    message: message.clone(),
+                    output_ref: output_ref.clone(),
+                });
+                new.reason = Some(format!("rejected: {check}"));
+                new.stack = Stack::new();
+                new.stack_depth = 0;
                 new.version += 1;
                 Outcome::applied(new)
             }
@@ -1871,6 +1923,7 @@ fn primary_transition(row: &LifecycleRow, kind: &BeadEventKind) -> Outcome<Lifec
             | Reverted { .. }
             | Unlanded { .. }
             | Rejudged { .. }
+            | Rejected { .. }
             | RejudgeRed { .. }
             | Promote
             | Takeover { .. }
@@ -1949,6 +2002,7 @@ fn primary_transition(row: &LifecycleRow, kind: &BeadEventKind) -> Outcome<Lifec
             | Reverted { .. }
             | Unlanded { .. }
             | Rejudged { .. }
+            | Rejected { .. }
             | RejudgeRed { .. }
             | Promote
             | Reopened { .. }
@@ -2052,6 +2106,7 @@ fn primary_transition(row: &LifecycleRow, kind: &BeadEventKind) -> Outcome<Lifec
             | Reverted { .. }
             | Unlanded { .. }
             | Rejudged { .. }
+            | Rejected { .. }
             | RejudgeRed { .. }
             | Promote
             | Reopened { .. }
@@ -2151,6 +2206,7 @@ fn primary_transition(row: &LifecycleRow, kind: &BeadEventKind) -> Outcome<Lifec
             Release
             | HolderDead
             | Submit { .. }
+            | Rejected { .. }
             | Done { .. }
             | GatePass { .. }
             | GateRed { .. }
@@ -2229,6 +2285,7 @@ fn primary_transition(row: &LifecycleRow, kind: &BeadEventKind) -> Outcome<Lifec
                 | Reverted { .. }
                 | Unlanded { .. }
                 | Rejudged { .. }
+                | Rejected { .. }
                 | RejudgeRed { .. }
                 | Promote
                 | Reopened { .. }
@@ -2388,6 +2445,7 @@ fn kind_name(kind: &BeadEventKind) -> &'static str {
         BeadEventKind::Release => "Release",
         BeadEventKind::HolderDead => "HolderDead",
         BeadEventKind::Submit { .. } => "Submit",
+        BeadEventKind::Rejected { .. } => "Rejected",
         BeadEventKind::Done { .. } => "Done",
         BeadEventKind::GatePass { .. } => "GatePass",
         BeadEventKind::GateRed { .. } => "GateRed",
@@ -2537,6 +2595,12 @@ fn edge_probes() -> Vec<BeadEventKind> {
         BeadEventKind::Unstack {
             stack: Stack::new(),
             stack_depth: 0,
+        },
+        BeadEventKind::Rejected {
+            tip: TIP.into(),
+            check: "probe".into(),
+            message: None,
+            output_ref: None,
         },
         BeadEventKind::BaseWithdrawn {
             prereq: "sp-base".into(),
@@ -4392,6 +4456,54 @@ mod tests {
             assert!(
                 !go(&one, 0).applied && !go(&Stack::new(), 1).applied,
                 "depth 0 means no stack"
+            );
+        }
+    }
+
+    #[test_id(tej76r8)]
+    #[test]
+    fn a_rejection_is_legal_only_from_working_and_keeps_the_tip_and_diagnostics() {
+        let rejected = || BeadEventKind::Rejected {
+            tip: OTHER_TIP.into(),
+            check: "lint".into(),
+            message: Some("3 errors".into()),
+            output_ref: Some("logs/lint.txt".into()),
+        };
+        for state in ALL_STATES {
+            let mut r = row(state);
+            r.stack = Stack::from([("sp-a".to_string(), "a1".to_string())]);
+            r.stack_depth = 1;
+            r.holder = Some("dwarf".into());
+            let out = apply(&r, &ev(state, 0, rejected()));
+            if state != BeadState::Working {
+                assert!(!out.applied, "{state:?} must refuse a rejection");
+                continue;
+            }
+            assert!(out.applied);
+            let (new, want) = (out.row, rejected());
+            let BeadEventKind::Rejected {
+                tip,
+                check,
+                message,
+                output_ref,
+            } = want
+            else {
+                unreachable!()
+            };
+            assert_eq!(new.state, BeadState::Rework);
+            assert_eq!(
+                new.rejected,
+                Some(Rejection {
+                    tip: tip.clone(),
+                    check,
+                    message,
+                    output_ref
+                })
+            );
+            assert_eq!(new.ejected_red_tip, Some(tip));
+            assert_eq!(
+                (new.holder, new.stack, new.stack_depth),
+                (None, Stack::new(), 0)
             );
         }
     }

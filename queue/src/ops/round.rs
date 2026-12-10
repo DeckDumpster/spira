@@ -4992,6 +4992,8 @@ fn write_round_certificate(
         at: w.clock.now(),
         harness: "-".into(),
         suites: "full-corpus".into(),
+        policy: "-".into(),
+        fixtures: vec![],
     };
     let verdicts = gate::cert::verdicts_dir(w.var("SPIRA_VERDICTS").as_deref(), &c.s.run);
     if let Err(e) = gate::cert::write(&verdicts, &cert) {

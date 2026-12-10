@@ -36,6 +36,7 @@
     "cr-cadence.observe": "{}",
     "mail.wake.observe": "{}",
     "cockpit.ensure.observe": "{}",
-    "concierge.ensure.observe": "{}"
+    "concierge.ensure.observe": "{}",
+    "incident.probe.send": "{}"
   }
 }

@@ -813,6 +813,12 @@ impl World for Real {
             }
         }
     }
+    fn check_policy(
+        &self,
+        repo_name: &str,
+    ) -> Result<Option<spira_config::check_policy::CheckPolicy>, String> {
+        spira_config::check_policy::read(repo_name)
+    }
     fn certify_par_live(&self) -> Option<u64> {
         let p = spira_config::discover(None)?;
         let doc = spira_config::load(&p).ok()?;
@@ -1496,13 +1502,17 @@ impl World for Real {
             return Ok(TargetOutcome {
                 line: format!("gate: no tmpfs for the build (/tmp is not one and SPIRA_GATE_TARGET_ROOT is unset) — {} builds in the tree", tree.display()),
                 build_dir: BuildDir::Cold { builder: BuilderMiss::None, pool: PoolMiss::NoTmpfs },
+                prebuild_wait_secs: None,
             });
         };
         let trees = tree.parent().unwrap_or(Path::new("/"));
         let held = |name: &str| target::held_by_gate(Path::new(run), name);
         let p = target::prepare(&root, trees, tree, lim, &target::free_mib, &held)?;
         let mut line = format!("gate: build on {}", p.dir.display());
+        let waiting = Instant::now();
+        let mut prebuild_wait_secs = None;
         if let Some(commit) = crate::warm::await_prebuild(&root, repo, tree) {
+            prebuild_wait_secs = Some(waiting.elapsed().as_secs());
             line.push_str(&format!("\ngate: waited for the prebuild of {commit}"));
         }
         let builder = builder.filter(|b| {
@@ -1594,7 +1604,11 @@ impl World for Real {
                 p.evicted.len()
             ));
         }
-        Ok(TargetOutcome { line, build_dir })
+        Ok(TargetOutcome {
+            line,
+            build_dir,
+            prebuild_wait_secs,
+        })
     }
     fn prebuild_claim(
         &self,

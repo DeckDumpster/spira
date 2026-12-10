@@ -1335,6 +1335,7 @@ fn born_submit_audit(id: &str, tip: &str, at: i64, actor: &str) -> Audit {
 }
 
 mod asks;
+mod attempts;
 #[cfg(test)]
 pub(crate) mod counting;
 mod direct;
@@ -1344,8 +1345,11 @@ mod incoming;
 mod mending;
 mod readiness;
 mod rounds;
+mod submits;
 
 pub use asks::{AskClose, AskRecord};
+pub use attempts::STALE_REFUSED;
+pub use attempts::{AttemptMove, AttemptRecord, NewAttempt, Reserved};
 pub use direct::{Carrier, Edge, RepoSet};
 pub use duties::{DutyFilter, DutyMove, DutyRecord, NewDuty};
 #[cfg(test)]
@@ -1355,6 +1359,7 @@ pub use mending::MendRecord;
 pub use mending::{MendingRecord, Move, Stepped};
 pub use readiness::{Judged, Pass};
 pub use rounds::{Cut, Ran, Turned, Withdrawn};
+pub use submits::{Observed, Prepared, Settled};
 
 #[cfg(test)]
 mod tests;

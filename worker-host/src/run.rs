@@ -50,7 +50,7 @@ pub const TABLE: &[(&str, Runner)] = &[
         sentinel_call::unit_start(&*env.calling, env.units()?, input)
     }),
     (sentinel_call::PREEMPT, |env, input| {
-        sentinel_call::preempt(&env.run_dir, env.units()?, input)
+        sentinel_call::preempt(&env.run_dir, env.units()?, env.calling.attempts(), input)
     }),
     (sentinel_call::HOLD_WRITE, |env, input| {
         sentinel_call::hold_write(&env.run_dir, input)
@@ -144,6 +144,7 @@ mod tests {
 
     use runtime::units::{UnitFacts, UnitHandle, UnitProps, UnitSpec, Units};
     use sentinel_call::{Calling, Capacity};
+    use tasks_sentinel::attempts::Attempts;
 
     use super::*;
 
@@ -197,9 +198,41 @@ mod tests {
     struct Calls {
         run: PathBuf,
         home: PathBuf,
+        attempts: Reserving,
+    }
+
+    /// Attempts held in memory: what a start reserves and marks.
+    #[derive(Default)]
+    struct Reserving(Mutex<Vec<(String, String)>>);
+
+    impl Attempts for Reserving {
+        fn reserve(&self, _: &str, _: &str, slot: &str) -> Result<String, String> {
+            let mut held = self.0.lock().unwrap();
+            let id = format!("at-{}", held.len() + 1);
+            held.push((id.clone(), slot.to_string()));
+            Ok(id)
+        }
+        fn started(&self, _: &str) -> Result<(), String> {
+            Ok(())
+        }
+        fn running(&self, _: &str) -> Result<(), String> {
+            Ok(())
+        }
+        fn cancel(&self, _: &str) -> Result<(), String> {
+            Ok(())
+        }
+        fn settle(&self, _: &str, _: &str, _: &str) -> Result<(), String> {
+            Ok(())
+        }
+        fn open(&self) -> Result<Vec<tasks_sentinel::attempts::Attempt>, String> {
+            Ok(vec![])
+        }
     }
 
     impl Calling for Calls {
+        fn attempts(&self) -> &dyn Attempts {
+            &self.attempts
+        }
         fn run_dir(&self) -> &Path {
             &self.run
         }
@@ -273,6 +306,7 @@ mod tests {
             calling: Box::new(Calls {
                 run: run.clone(),
                 home,
+                attempts: Reserving::default(),
             }),
             exec: Box::new(|_, _| unreachable!("no work request is run here")),
             overrides_held: Default::default(),
@@ -343,6 +377,7 @@ mod tests {
             env: vec![
                 ("SPIRA_RELEASE".into(), "rel".into()),
                 ("SPIRA_REQUIRE_EXPRESS".into(), "1".into()),
+                (sentinel_call::ATTEMPT_ENV.into(), "at-1".into()),
             ],
             cwd: None,
         };

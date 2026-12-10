@@ -16,6 +16,8 @@ use crate::view_reads;
 
 /// The hold file's write of a [`HOLD_LIFT`], which the host program runs.
 pub const HOLD_WRITE: &str = "sentinel-call.hold_write";
+/// The environment variable that names a session's attempt; its claim binds the attempt to the claim's fence.
+pub const ATTEMPT_ENV: &str = "DWARF_ATTEMPT";
 /// The prefix every dwarf unit the binary started carries; still counted while any is live.
 pub const DWARF_PREFIX: &str = units::DWARF_PREFIX;
 
@@ -601,6 +603,17 @@ pub fn observe<E: Host>(e: &E, input: &str) -> Result<String, String> {
     if let Some(runes) = &req.recheck {
         return recheck(e, runes);
     }
+    if let Some(units) = e.units() {
+        let attempts = crate::attempts::LcAttempts::socket(e.lc_socket());
+        match crate::attempts::reconcile(&attempts, units, (now_ms() / 1000) as i64) {
+            Ok(done) if done.unanswered.is_empty() => {}
+            Ok(done) => eprintln!(
+                "{NAME}: attempts not answered this pass: {}",
+                done.unanswered.join(", ")
+            ),
+            Err(e) => eprintln!("{NAME}: attempt reconciliation: {e}"),
+        }
+    }
     let pinned = &req.pinned;
     let Gathered {
         run,
@@ -900,20 +913,41 @@ pub trait Calling {
     fn cpu_weight(&self) -> Result<u64, String>;
     /// The command that reaps the session's containers when the unit ends.
     fn stop_post(&self) -> Result<Vec<String>, String>;
+    /// The control store's attempts, where each start is reserved before it is sent.
+    fn attempts(&self) -> &dyn crate::attempts::Attempts;
+    /// The executor the unit starts on, as the attempt records it.
+    fn worker(&self) -> String {
+        "local".into()
+    }
 }
 
 /// [`Calling`] over this process's config, environment and run directory `0`.
-pub struct ProcessCalling(pub PathBuf);
+pub struct ProcessCalling {
+    run: PathBuf,
+    attempts: crate::attempts::LcAttempts,
+}
+
+impl ProcessCalling {
+    pub fn new(run: PathBuf, lc_socket: &Path) -> Self {
+        ProcessCalling {
+            run,
+            attempts: crate::attempts::LcAttempts::socket(lc_socket),
+        }
+    }
+}
 
 impl Calling for ProcessCalling {
+    fn attempts(&self) -> &dyn crate::attempts::Attempts {
+        &self.attempts
+    }
     fn run_dir(&self) -> &Path {
-        &self.0
+        &self.run
     }
     fn skew(&self) -> Option<String> {
         skew()
     }
     fn capacity(&self, rune: &str) -> Capacity {
-        capacity_of_rune(&self.0, rune, (now_ms() / 1000) as i64)
+        capacity_of_rune(&self.run, rune, (now_ms() / 1000) as i64)
     }
     fn home(&self) -> Result<PathBuf, String> {
         spira_config::resolve::locate_home_for_process()
@@ -972,6 +1006,14 @@ pub fn unit_start(
     if start.require_express {
         env.push(("SPIRA_REQUIRE_EXPRESS".into(), "1".into()));
     }
+    let slot = units::UnitHandle::of(NAME, &start.key)
+        .map_err(|e| format!("{UNIT_START} {}: {e}", start.rune))?
+        .name;
+    let attempt = c
+        .attempts()
+        .reserve(&start.rune, &c.worker(), &slot)
+        .map_err(|e| format!("{UNIT_START} {}: no attempt reserved: {e} — not calling", start.rune))?;
+    env.push((ATTEMPT_ENV.into(), attempt.clone()));
     let unit = UnitSpec {
         task: NAME.into(),
         key: start.key.clone(),
@@ -990,12 +1032,21 @@ pub fn unit_start(
         props: start_props(&timeout, c.cpu_weight()?, c.stop_post()?)?,
     })
     .map_err(|e| e.to_string())?;
-    units::effect(unitp, units::UNIT_START, &input)
+    let started = units::effect(unitp, units::UNIT_START, &input)?;
+    c.attempts()
+        .started(&attempt)
+        .map_err(|e| format!("{UNIT_START} {}: attempt {attempt} not marked started: {e}", start.rune))?;
+    Ok(started)
 }
 
 /// `sentinel-call.preempt`: stop the unit the reactive dwarf on `bead` runs in, found by the pid
 /// its pidfile under `run` names.
-pub fn preempt(run: &Path, unitp: &dyn units::Units, input: &str) -> Result<String, String> {
+pub fn preempt(
+    run: &Path,
+    unitp: &dyn units::Units,
+    attempts: &dyn crate::attempts::Attempts,
+    input: &str,
+) -> Result<String, String> {
     let p: Preempt = serde_json::from_str(input).map_err(|e| format!("{PREEMPT}: {e}"))?;
     let home = spira_config::resolve::locate_home_for_process()?;
     let unit_name = spira_config::runes::rune_get(&home, &p.rune, "RUNE_NAME", &p.rune);
@@ -1014,6 +1065,7 @@ pub fn preempt(run: &Path, unitp: &dyn units::Units, input: &str) -> Result<Stri
         .into_iter()
         .find(|d| d.main_pid == Some(pid))
         .ok_or_else(|| format!("{PREEMPT}: no live unit runs pid {pid} for {}", p.bead))?;
+    crate::attempts::cancel_slot(attempts, &unit.name)?;
     unitp
         .stop(&units::UnitHandle::named(&unit.name))
         .map_err(|e| e.to_string())?;

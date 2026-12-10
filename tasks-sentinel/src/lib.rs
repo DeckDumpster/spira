@@ -10,6 +10,7 @@ use std::path::Path;
 
 include!(concat!(env!("OUT_DIR"), "/task_modules.rs"));
 pub mod acts;
+pub mod attempts;
 pub mod gate_worker;
 pub mod submission_provision;
 pub mod sweep_target;

@@ -8239,6 +8239,14 @@ mod tests {
         }
     }
 
+    #[test_id(tvy5q6o)]
+    #[test]
+    fn the_session_door_admits_the_verbs_the_service_serves_and_no_others() {
+        use spira_store::session_door as door;
+        assert_eq!(door::BOUND_VERBS, BOUND_VERBS);
+        assert_eq!(door::LANE_VERBS, LANE_VERBS);
+    }
+
     #[test_id(tr1ciu7)]
     #[test]
     fn every_allow_row_names_a_known_verb() {

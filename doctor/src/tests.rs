@@ -575,6 +575,24 @@ fn rust_repo(f: &Fake, name: &str, checkout_ref: &str, gate: DefinitionAnswer) {
     f.gate_defs.borrow_mut().insert(name.into(), Ok(gate));
 }
 
+#[test_id(tk8iv0c)]
+#[test]
+fn gate_compile_check_accepts_a_repository_gated_by_a_registered_policy() {
+    let f = Fake::default();
+    rust_repo(
+        &f,
+        "a",
+        "origin/main",
+        answer("push", DefinitionSource::Policy, "testenv", false),
+    );
+    let out = check_gate_compile_check(&f);
+    assert!(
+        out.len() == 1 && out[0].level == Level::Ok && out[0].msg.contains("check policy"),
+        "{:?}",
+        out.iter().map(|l| &l.msg).collect::<Vec<_>>()
+    );
+}
+
 #[test_id(tdi4fzz)]
 #[test]
 fn gate_compile_check_forge_landed_repo_is_ok() {

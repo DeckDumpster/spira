@@ -2449,7 +2449,7 @@ impl<'a> Run<'a> {
             pilgrim_site::allow_server(&mut argv, name);
         }
         let mut login = String::new();
-        let (prog, args, spec_env) = {
+        let (prog, args, mut spec_env) = {
             // The model runs bound to this bead under the restricted environment (design
             // §3.5; replaces the work-env.sh wrapper process, sp-zpaq0): same allow-list,
             // now applied in-process rather than through a subprocess and `env -i`.
@@ -2513,6 +2513,8 @@ impl<'a> Run<'a> {
             work,
             self.s.claude_config_dir.as_deref(),
         );
+        let door = self.open_door(&bead, &child)?;
+        spec_env.insert("SPIRA_LC_SOCKET".into(), door.path().display().to_string());
         let spec = SessionSpec {
             prog,
             args,
@@ -2538,6 +2540,7 @@ impl<'a> Run<'a> {
             feed.started(launched, sessions);
         }
         let rc = self.d.launcher.run(&spec, &self.stop);
+        drop(door);
         let exited = self.now();
         // Before any teardown: the heartbeat is still beating, and nothing may follow the exit.
         if let Some(feed) = &self.s.feed {
@@ -2551,6 +2554,41 @@ impl<'a> Run<'a> {
         self.s.session_rc = rc;
         self.log(&format!("{}: {bead} session exited rc={rc}", self.f()));
         Ok(())
+    }
+
+    /// The session's own address for the lifecycle service: it carries this item's requests as this
+    /// rune and answers nothing once dropped.
+    fn open_door(
+        &self,
+        bead: &str,
+        child: &std::collections::BTreeMap<String, String>,
+    ) -> Result<spira_store::session_door::SessionDoor, Abort> {
+        let refuse = |why: String| Abort::Harness(format!("{}: {bead}: {why}", self.f()));
+        let key = |k: &str| {
+            child
+                .get(k)
+                .or_else(|| self.conf.v.get(k))
+                .filter(|v| !v.is_empty())
+                .cloned()
+        };
+        let service = key("SPIRA_LC_SOCKET").ok_or_else(|| {
+            refuse("SPIRA_LC_SOCKET is unset: no address to give the session".into())
+        })?;
+        let prefix = key("SPIRA_ID_PREFIX").ok_or_else(|| {
+            refuse(
+                "SPIRA_ID_PREFIX is unset: the session's item cannot be told from another".into(),
+            )
+        })?;
+        spira_store::session_door::SessionDoor::open(
+            &self.run_dir().join(format!("{bead}.door.sock")),
+            std::path::Path::new(&service),
+            spira_store::session_door::Binding {
+                item: bead.to_string(),
+                persona: self.rune.name.clone(),
+                is_item_id: Box::new(move |s| bead::looks_like_bead_id(&prefix, s)),
+            },
+        )
+        .map_err(refuse)
     }
 
     /// Lease this session's owned build directory and point every build at it (sp-ke0uk8):

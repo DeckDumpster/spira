@@ -1,0 +1,283 @@
+//! The attempt machine: one start of a dwarf session on an executor slot. An attempt is
+//! RESERVED before its start is sent, STARTED once the executor answered, RUNNING once the
+//! session is known to run (it claimed, or the executor reports it live), CANCELLING while a
+//! stop awaits confirmation, and ends in one terminal state, which is the only place its slot
+//! is released. A move that repeats one already made is [`repeats`], not a refusal: the caller
+//! answers it with the first outcome and writes nothing.
+
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, serde::Serialize, serde::Deserialize,
+)]
+pub enum AttemptState {
+    Reserved,
+    Started,
+    Running,
+    Cancelling,
+    Completed,
+    Failed,
+    Cancelled,
+    /// A later attempt took the slot over: nothing of this one is released.
+    Superseded,
+}
+
+impl AttemptState {
+    pub fn is_terminal(self) -> bool {
+        matches!(
+            self,
+            AttemptState::Completed
+                | AttemptState::Failed
+                | AttemptState::Cancelled
+                | AttemptState::Superseded
+        )
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            AttemptState::Reserved => "RESERVED",
+            AttemptState::Started => "STARTED",
+            AttemptState::Running => "RUNNING",
+            AttemptState::Cancelling => "CANCELLING",
+            AttemptState::Completed => "COMPLETED",
+            AttemptState::Failed => "FAILED",
+            AttemptState::Cancelled => "CANCELLED",
+            AttemptState::Superseded => "SUPERSEDED",
+        }
+    }
+
+    #[allow(clippy::should_implement_trait)]
+    pub fn from_str(s: &str) -> Option<Self> {
+        Some(match s {
+            "RESERVED" => AttemptState::Reserved,
+            "STARTED" => AttemptState::Started,
+            "RUNNING" => AttemptState::Running,
+            "CANCELLING" => AttemptState::Cancelling,
+            "COMPLETED" => AttemptState::Completed,
+            "FAILED" => AttemptState::Failed,
+            "CANCELLED" => AttemptState::Cancelled,
+            "SUPERSEDED" => AttemptState::Superseded,
+            _ => return None,
+        })
+    }
+}
+
+/// A claim's fencing token, ordered: a later claim's is greater.
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, serde::Serialize, serde::Deserialize,
+)]
+pub struct FenceToken {
+    pub main: u64,
+    pub sub: u32,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct AttemptRow {
+    pub attempt_id: String,
+    pub rune: String,
+    pub worker: String,
+    /// The executor allocation this attempt holds.
+    pub slot: String,
+    /// The item the session claimed and the fence of that claim; both set by the Claimed event.
+    pub bead: Option<String>,
+    pub fence: Option<FenceToken>,
+    pub state: AttemptState,
+    /// What ended it, once terminal.
+    pub outcome: Option<String>,
+}
+
+impl AttemptRow {
+    pub fn reserve(
+        attempt_id: impl Into<String>,
+        rune: impl Into<String>,
+        worker: impl Into<String>,
+        slot: impl Into<String>,
+    ) -> Self {
+        AttemptRow {
+            attempt_id: attempt_id.into(),
+            rune: rune.into(),
+            worker: worker.into(),
+            slot: slot.into(),
+            bead: None,
+            fence: None,
+            state: AttemptState::Reserved,
+            outcome: None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub enum AttemptEvent {
+    /// The executor answered the start.
+    Started,
+    /// The session is running: the executor reports it live, or it claimed.
+    Running,
+    /// The session claimed `bead` under `fence`.
+    Claimed { bead: String, fence: FenceToken },
+    /// A stop is asked for and awaits confirmation.
+    Cancel,
+    /// The executor confirmed the invocation ended: the only move that releases the slot.
+    Settle { to: AttemptState, why: String },
+    /// A later attempt now holds the slot.
+    Supersede,
+}
+
+impl AttemptEvent {
+    pub fn name(&self) -> &'static str {
+        match self {
+            AttemptEvent::Started => "Started",
+            AttemptEvent::Running => "Running",
+            AttemptEvent::Claimed { .. } => "Claimed",
+            AttemptEvent::Cancel => "Cancel",
+            AttemptEvent::Settle { .. } => "Settle",
+            AttemptEvent::Supersede => "Supersede",
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub enum AttemptRefusal {
+    /// The attempt already ended; `state` is where.
+    Terminal { state: String },
+    /// A claim fence other than the one the attempt is bound to.
+    FenceBound { held: FenceToken, given: FenceToken },
+    /// A `Settle` into a state that is not terminal.
+    NotTerminal { to: String },
+    /// An event carrying a fence older than the allocation's current attempt.
+    StaleFence {
+        given: Option<FenceToken>,
+        held_by: Option<String>,
+    },
+}
+
+pub struct Applied {
+    pub row: AttemptRow,
+    pub refusal: Option<AttemptRefusal>,
+}
+
+/// Whether the row is already where `ev` would leave it, so the move is answered and not made.
+pub fn repeats(row: &AttemptRow, ev: &AttemptEvent) -> bool {
+    match ev {
+        AttemptEvent::Started => row.state >= AttemptState::Started,
+        AttemptEvent::Running => row.state >= AttemptState::Running,
+        AttemptEvent::Claimed { bead, fence } => {
+            row.bead.as_deref() == Some(bead) && row.fence == Some(*fence)
+        }
+        AttemptEvent::Cancel => row.state >= AttemptState::Cancelling,
+        AttemptEvent::Settle { .. } | AttemptEvent::Supersede => row.state.is_terminal(),
+    }
+}
+
+/// Applies `ev`; a refusal leaves the row as it was.
+pub fn apply(row: &AttemptRow, ev: &AttemptEvent) -> Result<AttemptRow, AttemptRefusal> {
+    let mut next = row.clone();
+    match ev {
+        AttemptEvent::Settle { to, why } => {
+            if !to.is_terminal() || *to == AttemptState::Superseded {
+                return Err(AttemptRefusal::NotTerminal {
+                    to: to.as_str().into(),
+                });
+            }
+            refuse_terminal(row)?;
+            next.state = *to;
+            next.outcome = Some(why.clone());
+        }
+        AttemptEvent::Supersede => {
+            refuse_terminal(row)?;
+            next.state = AttemptState::Superseded;
+            next.outcome = Some("a later attempt holds the slot".into());
+        }
+        AttemptEvent::Cancel => {
+            refuse_terminal(row)?;
+            next.state = AttemptState::Cancelling;
+        }
+        AttemptEvent::Started => {
+            refuse_terminal(row)?;
+            next.state = AttemptState::Started;
+        }
+        AttemptEvent::Running => {
+            refuse_terminal(row)?;
+            next.state = AttemptState::Running;
+        }
+        AttemptEvent::Claimed { bead, fence } => {
+            refuse_terminal(row)?;
+            if let Some(held) = row.fence {
+                return Err(AttemptRefusal::FenceBound {
+                    held,
+                    given: *fence,
+                });
+            }
+            next.bead = Some(bead.clone());
+            next.fence = Some(*fence);
+            next.state = next.state.max(AttemptState::Running);
+        }
+    }
+    Ok(next)
+}
+
+fn refuse_terminal(row: &AttemptRow) -> Result<(), AttemptRefusal> {
+    if row.state.is_terminal() {
+        return Err(AttemptRefusal::Terminal {
+            state: row.state.as_str().into(),
+        });
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn row() -> AttemptRow {
+        AttemptRow::reserve("at-1", "builder", "w", "slot")
+    }
+
+    fn settle(to: AttemptState) -> AttemptEvent {
+        AttemptEvent::Settle {
+            to,
+            why: "ended".into(),
+        }
+    }
+
+    #[test_id(twufhp5)]
+    #[test]
+    fn a_settled_attempt_takes_no_second_terminal_state_and_the_move_is_a_repeat() {
+        let done = apply(&row(), &settle(AttemptState::Completed)).unwrap();
+        assert!(repeats(&done, &settle(AttemptState::Cancelled)));
+        assert_eq!(
+            apply(&done, &settle(AttemptState::Cancelled)),
+            Err(AttemptRefusal::Terminal {
+                state: "COMPLETED".into()
+            })
+        );
+    }
+
+    #[test_id(tnv26hl)]
+    #[test]
+    fn a_claim_binds_one_fence_and_a_second_fence_is_refused() {
+        let first = AttemptEvent::Claimed {
+            bead: "sp-a".into(),
+            fence: FenceToken { main: 5, sub: 0 },
+        };
+        let bound = apply(&row(), &first).unwrap();
+        assert_eq!(bound.state, AttemptState::Running);
+        assert!(repeats(&bound, &first));
+        let other = AttemptEvent::Claimed {
+            bead: "sp-a".into(),
+            fence: FenceToken { main: 9, sub: 0 },
+        };
+        assert!(matches!(
+            apply(&bound, &other),
+            Err(AttemptRefusal::FenceBound { .. })
+        ));
+    }
+
+    #[test_id(ti388vr)]
+    #[test]
+    fn a_settle_into_a_live_or_superseded_state_is_refused() {
+        for to in [AttemptState::Running, AttemptState::Superseded] {
+            assert!(matches!(
+                apply(&row(), &settle(to)),
+                Err(AttemptRefusal::NotTerminal { .. })
+            ));
+        }
+    }
+}

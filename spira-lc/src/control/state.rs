@@ -24,10 +24,12 @@ pub fn is_verb(verb: &str) -> bool {
         || cascades::VERBS.contains(&verb)
         || asks::VERBS.contains(&verb)
         || duties::VERBS.contains(&verb)
+        || attempts::VERBS.contains(&verb)
         || mending::VERBS.contains(&verb)
         || conditions::VERBS.contains(&verb)
         || incidents::VERBS.contains(&verb)
         || incoming::VERBS.contains(&verb)
+        || submits::VERBS.contains(&verb)
 }
 
 /// What one call carries besides its argv: the clock it is judged at and the request id its
@@ -54,10 +56,12 @@ pub fn run<B: Backend>(store: &Store<B>, args: &[String], call: &Call) -> (i32, 
         Some(v) if cascades::VERBS.contains(&v) => cascades::run(store, args, call),
         Some(v) if asks::VERBS.contains(&v) => asks::run(store, args, call),
         Some(v) if duties::VERBS.contains(&v) => duties::run(store, args, call),
+        Some(v) if attempts::VERBS.contains(&v) => attempts::run(store, args, call),
         Some(v) if mending::VERBS.contains(&v) => mending::run(store, args, call),
         Some(v) if conditions::VERBS.contains(&v) => conditions::run(store, args, call),
         Some(v) if incidents::VERBS.contains(&v) => incidents::run(store, args, call),
         Some(v) if incoming::VERBS.contains(&v) => incoming::run(store, args, call),
+        Some(v) if submits::VERBS.contains(&v) => submits::run(store, args, call),
         Some("promote-filed") => promote(store, rest, call),
         other => (
             CANNOT_TELL,
@@ -200,6 +204,7 @@ const LISTED: &[&str] = &[
     "bead_id",
     "state",
     "tip",
+    "gate_key",
     "holder",
     "persona",
     "lease_until",
@@ -615,7 +620,17 @@ fn event<B: Backend>(store: &Store<B>, args: &[String], call: &Call) -> (i32, St
     };
     let req = Request::new(call.request, &actor, "lc.event");
     let outcome = match &ev.kind {
-        BeadEventKind::Claim { .. } => store.claim(key, &ev, &req).map(|(o, _)| o),
+        BeadEventKind::Claim { .. } => {
+            let claimed = store.claim(key, &ev, &req);
+            let note = match (&claimed, flag(args, "--attempt")) {
+                (Ok((Outcome::Applied { .. }, Some(fence))), Some(attempt)) => {
+                    attempts::bind_claim(store, &attempt, key, fence, call)
+                }
+                _ => None,
+            };
+            let (code, text) = answer(claimed.map(|(o, _)| o));
+            return (code, note.map_or(text.clone(), |n| format!("{text}\n{n}")));
+        }
         BeadEventKind::Renew { .. } => match store.holder_fence(key) {
             Ok(Some(fence)) => store.renew_lease(key, &fence, &ev, &req),
             Ok(None) => unfenced_renew(store, key, &ev, &req),
@@ -825,6 +840,7 @@ fn fill_missing_repo<B: Backend>(
 }
 
 mod asks;
+mod attempts;
 mod cascades;
 mod conditions;
 mod duties;
@@ -832,6 +848,7 @@ mod incidents;
 mod incoming;
 mod mending;
 mod rounds;
+mod submits;
 
 /// `promote-filed <id> [--actor A]`: filing has finished, so the OPEN record becomes READY. A record
 /// already past OPEN is left as it is.

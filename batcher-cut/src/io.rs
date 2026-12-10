@@ -22,12 +22,12 @@ use std::time::Duration;
 use crate::pace::{CutError, CutKind};
 use batcher::core::{Member, MergeResult};
 use batcher::pathattr::{Fault, ResolutionPaths};
-use lifecycle::bead::{certifies_nothing, BeadState};
-use spira_config::results_retention::RoundsScope;
-use spira_config::round_ended::ROUND_UNJUDGED;
 pub use batcher_pure::cut::{
     mark_bars_tip, Cause, HeldEject, LeftOut, MergeConflict, BATCHER_ACTOR, EJECT_HELD,
 };
+use lifecycle::bead::{certifies_nothing, BeadState};
+use spira_config::results_retention::RoundsScope;
+use spira_config::round_ended::ROUND_UNJUDGED;
 use spira_config::round_reads;
 
 /// Where a repo's landed branch goes — `repo_land`'s `queue`/`queue.forge` alias normalizes
@@ -76,6 +76,8 @@ pub struct Env {
     pub lc_rows: std::sync::Arc<std::sync::Mutex<Option<Vec<serde_json::Value>>>>,
     /// The same rows as the scheduler listed them for this observe; read before any other source.
     pub lc_handed: std::sync::Arc<std::sync::Mutex<Option<Vec<serde_json::Value>>>>,
+    /// The store reads the decider handed an observe as facts: while it is set, those reads are answered from it, never from the store.
+    pub handed: std::sync::Arc<std::sync::Mutex<Option<std::sync::Arc<crate::handed::Handed>>>>,
     pub home: PathBuf,
     pub run: PathBuf,
     pub queue_dir: PathBuf,
@@ -339,9 +341,36 @@ pub fn lc_rows(env: &Env) -> Result<Vec<serde_json::Value>, String> {
     Ok(rows)
 }
 
+/// The facts handed to the observe now running, if one is.
+pub fn handed(env: &Env) -> Option<std::sync::Arc<crate::handed::Handed>> {
+    env.handed.lock().unwrap_or_else(|e| e.into_inner()).clone()
+}
+
 pub fn lc_rows_of(env: &Env, ids: &[String]) -> Result<Vec<serde_json::Value>, String> {
     if ids.is_empty() {
         return Ok(Vec::new());
+    }
+    if let Some(handed) = handed(env) {
+        let pool = env
+            .lc_handed
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
+            .unwrap_or_default();
+        let wanted = |r: &&serde_json::Value| {
+            r.get("bead_id")
+                .and_then(|i| i.as_str())
+                .is_some_and(|i| ids.iter().any(|w| w == i))
+        };
+        let mut rows: Vec<serde_json::Value> = pool.iter().filter(wanted).cloned().collect();
+        let rest: Vec<String> = ids
+            .iter()
+            .filter(|i| !rows.iter().any(|r| r["bead_id"] == **i))
+            .cloned()
+            .collect();
+        rows.extend(handed.rows_of(&rest)?);
+        rows.sort_by(|a, b| a["bead_id"].as_str().cmp(&b["bead_id"].as_str()));
+        return Ok(rows);
     }
     if let Some(views) = store_view::shared() {
         let q = store_view::RowQuery {
@@ -381,18 +410,31 @@ pub fn lc_probe(env: &Env) -> Result<(), String> {
 /// also read as unstacked — never a hard error a round must refuse over, since `lc_probe`
 /// already proved the machine reachable — but is said loudly on stderr.
 fn read_stack(env: &Env, id: &str) -> BTreeMap<String, String> {
-    let out = match show_bead(env, id) {
-        Ok(o) => o,
-        Err(e) => {
-            eprintln!("batcher: LIFECYCLE: spira-lc show {id} failed (read as unstacked): {e}");
-            return BTreeMap::new();
+    let row = if handed(env).is_some() {
+        match lc_rows_of(env, &[id.to_string()]) {
+            Ok(rows) => rows.into_iter().next(),
+            Err(e) => {
+                eprintln!(
+                    "batcher: LIFECYCLE: spira-lc list --ids {id} failed (read as unstacked): {e}"
+                );
+                return BTreeMap::new();
+            }
         }
+    } else {
+        let out = match show_bead(env, id) {
+            Ok(o) => o,
+            Err(e) => {
+                eprintln!("batcher: LIFECYCLE: spira-lc show {id} failed (read as unstacked): {e}");
+                return BTreeMap::new();
+            }
+        };
+        let Ok(v) = serde_json::from_str::<serde_json::Value>(&out) else {
+            eprintln!("batcher: LIFECYCLE: spira-lc show {id}: unparsed reply (read as unstacked)");
+            return BTreeMap::new();
+        };
+        v.get("bead").cloned()
     };
-    let Ok(v) = serde_json::from_str::<serde_json::Value>(&out) else {
-        eprintln!("batcher: LIFECYCLE: spira-lc show {id}: unparsed reply (read as unstacked)");
-        return BTreeMap::new();
-    };
-    let stack = match v.get("bead").and_then(|b| b.get("stack")) {
+    let stack = match row.as_ref().and_then(|r| r.get("stack")) {
         Some(serde_json::Value::String(s)) => {
             serde_json::from_str::<serde_json::Value>(s).unwrap_or(serde_json::Value::Null)
         }
@@ -4382,6 +4424,13 @@ pub fn added_lines(repo: &Repo, base_sha: &str, tip: &str) -> String {
 
 /// Members of `ids` whose lifecycle row carries a red gate verdict that bars its tip and whose gate has not passed, as `(id, tip, the row's mark)`.
 pub fn gate_red_rows(env: &Env, ids: &[String]) -> Vec<(String, String, String)> {
+    if handed(env).is_some() {
+        return lc_rows_of(env, ids)
+            .unwrap_or_default()
+            .iter()
+            .filter_map(|row| gate_red_of(row.get("bead_id")?.as_str()?, row))
+            .collect();
+    }
     ids.iter()
         .filter_map(|id| {
             let row =
@@ -4673,7 +4722,7 @@ pub struct OpenRound {
 }
 
 /// The suite names of a round record's `red` value.
-fn red_suites_of(red: &str) -> Vec<String> {
+pub(crate) fn red_suites_of(red: &str) -> Vec<String> {
     red.split(',')
         .map(str::trim)
         .filter(|s| !s.is_empty())
@@ -4682,12 +4731,12 @@ fn red_suites_of(red: &str) -> Vec<String> {
 }
 
 /// The bead ids of a round record's `ejected` value: space-separated, as `queue round eject` writes it.
-fn ejected_of(ejected: &str) -> Vec<String> {
+pub(crate) fn ejected_of(ejected: &str) -> Vec<String> {
     ejected.split_whitespace().map(String::from).collect()
 }
 
 /// `members` as `queue round status` writes them, `id:tip` apiece, split into ids and tips.
-fn split_members(members: &str) -> (Vec<String>, Vec<String>) {
+pub(crate) fn split_members(members: &str) -> (Vec<String>, Vec<String>) {
     members
         .split_whitespace()
         .map(|m| m.split_once(':').map_or((m, ""), |(i, t)| (i, t)))
@@ -4702,6 +4751,9 @@ pub fn open_rounds(env: &Env, repo: &Repo) -> Result<Vec<OpenRound>, String> {
 }
 
 fn open_rounds_named(env: &Env, repo: &str) -> Result<Vec<OpenRound>, String> {
+    if let Some(handed) = handed(env) {
+        return handed.open_rounds(repo, spira_config::vtime::now_epoch());
+    }
     if let Some(views) = store_view::shared() {
         let now = spira_config::vtime::now_epoch();
         return views
@@ -6112,6 +6164,7 @@ pub fn lifecycle_tests_env(dir: &Path) -> Env {
         git_email: "t@t".into(),
         lc_rows: Default::default(),
         lc_handed: Default::default(),
+        handed: Default::default(),
         lc_bin: None,
         lc_timeout: 5,
         verdicts: dir.join("verdicts"),

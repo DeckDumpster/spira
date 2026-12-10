@@ -2,7 +2,7 @@ use super::kit::*;
 use super::*;
 
 /// The repo as the observe reads it with no unit of this task listed by the manager.
-fn unlisted() -> Repo {
+pub(super) fn unlisted() -> Repo {
     Repo {
         live_legs: Some(vec![]),
         ..pooled(&[])

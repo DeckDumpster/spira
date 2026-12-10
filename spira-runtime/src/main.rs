@@ -215,7 +215,8 @@ async fn serve(
     .with_repin(repin.clone())
     .with_waits(tasks_landing::waits_of)
     .with_verb(Arc::new(tasks_sentinel::status_verbs::answer))
-    .with_forge_catchup(hosted.catchup.status.clone());
+    .with_forge_catchup(hosted.catchup.status.clone())
+    .with_programs(programs.clone());
     runtime_host::status::spawn_control(&settings.host.control_socket, control)?;
     notifier.ready();
     let opts = hosted.serve_opts(

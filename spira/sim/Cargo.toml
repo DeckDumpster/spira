@@ -23,7 +23,7 @@ harness = false
 required-features = ["integration"]
 
 [features]
-integration = ["lifecycle/integration", "runtime/integration", "sim/integration", "spira-config/integration", "spira-otel/integration", "spira-runtime/integration", "testkit/integration", "batcher-cut/integration", "test-registry/integration", "tasks-batcher/integration", "tasks-landing/integration", "tasks-sentinel/integration", "spira-test-id/integration", "runtime-watchers/integration", "task-kernel/integration", "decider/integration", "runtime-host/integration"]
+integration = ["lifecycle/integration", "runtime/integration", "sim/integration", "spira-config/integration", "spira-otel/integration", "spira-runtime/integration", "testkit/integration", "batcher-cut/integration", "test-registry/integration", "tasks-batcher/integration", "tasks-landing/integration", "tasks-sentinel/integration", "spira-test-id/integration", "runtime-watchers/integration", "task-kernel/integration", "decider/integration", "runtime-host/integration", "spira-pub/integration"]
 [dependencies]
 spira-otel = { path = "../../spira-otel" }
 serde_json = { version = "1", features = ["preserve_order"] }
@@ -43,6 +43,7 @@ runtime-watchers = { path = "../../runtime-watchers" }
 task-kernel = { path = "../../task-kernel" }
 decider = { path = "../../decider" }
 runtime-host = { path = "../../runtime-host" }
+spira-pub = { path = "../../spira-pub" }
 
 [dev-dependencies]
 spira-test-id = { path = "../../spira-test-id" }

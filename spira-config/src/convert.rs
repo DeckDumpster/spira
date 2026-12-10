@@ -272,6 +272,7 @@ pub fn repo_sections(
                 forge: None,
                 gate_mode: None,
                 existing_issues: None,
+                check_policy: None,
             },
         );
     }

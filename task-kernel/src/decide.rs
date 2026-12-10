@@ -677,13 +677,15 @@ impl<D: Decider> Handler for Decides<D> {
             (None, Some(Ok(facts))) => Ok(facts),
             (None, Some(Err(why))) => Err(why.as_str()),
         };
-        let decision = self.decider.decide(&Input {
-            event: &event,
-            now_ms: ctx.now(),
-            facts,
-            delivered: ctx.delivered(),
-            carried: &carried_state,
-            config: &self.config,
+        let decision = decider::in_turn(self.wiring.stream, || {
+            self.decider.decide(&Input {
+                event: &event,
+                now_ms: ctx.now(),
+                facts,
+                delivered: ctx.delivered(),
+                carried: &carried_state,
+                config: &self.config,
+            })
         });
         self.commands(&decision, &carried_state, ctx.now())
     }

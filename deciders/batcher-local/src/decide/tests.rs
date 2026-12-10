@@ -6,6 +6,7 @@ use unit_model::Exit;
 mod assemble;
 mod carried;
 mod cut;
+mod facts;
 mod images;
 mod kit;
 mod landing;
