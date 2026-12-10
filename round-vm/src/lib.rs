@@ -7,6 +7,7 @@ pub mod alarm;
 pub mod ci_yield;
 pub mod cli;
 pub mod config;
+pub mod executor;
 pub mod host;
 pub mod load;
 pub mod machine;

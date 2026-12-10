@@ -56,7 +56,9 @@ mod tests {
         let p = dir.path().join("spira.toml");
         std::fs::write(
             &p,
-            format!("[spira]\nid_prefix = \"sp\"\n[repo.r]\npath = \"/p\"\nmode = \"push\"\n{line}"),
+            format!(
+                "[spira]\nid_prefix = \"sp\"\n[repo.r]\npath = \"/p\"\nmode = \"push\"\n{line}"
+            ),
         )
         .unwrap();
         p
@@ -77,9 +79,16 @@ mod tests {
         let plain = dir.path().join("plain");
         std::fs::write(&plain, "x").unwrap();
         let gone = dir.path().join("gone");
-        for bad in ["adapter.sh", gone.to_str().unwrap(), plain.to_str().unwrap()] {
+        for bad in [
+            "adapter.sh",
+            gone.to_str().unwrap(),
+            plain.to_str().unwrap(),
+        ] {
             let e = read_in(&doc(&dir, Some(bad)), "r").unwrap_err();
-            assert!(e.contains("repo.r.round_executor") && e.contains(bad), "{e}");
+            assert!(
+                e.contains("repo.r.round_executor") && e.contains(bad),
+                "{e}"
+            );
         }
     }
 
