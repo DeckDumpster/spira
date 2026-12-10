@@ -2,4 +2,3 @@ name = "inbox-backlog"
 mode = "act"
 effects = ["source-watchers.rows", "source-watchers.ask"]
 keys = ["SPIRA_NOTIFY_AGE"]
-signal = ["source-watchers.ask"]

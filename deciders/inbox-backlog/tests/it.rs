@@ -101,19 +101,17 @@ fn the_messages_the_rows_send_are_the_ones_their_declarations_name_for_the_progr
 
 #[test_id(te3b3l9)]
 #[test]
-fn the_ask_a_declaration_names_as_signal_is_let_through_a_halt_and_the_fact_read_is_not() {
+fn the_ask_a_declaration_names_as_signal_is_let_through_a_halt_and_one_it_does_not_name_is_held() {
     use runtime::event::Plane;
-    let (declared, reg) = registration::<deciders::inbox_backlog::Decide>(BACKLOG, &[("SPIRA_NOTIFY_AGE", "60")]);
+    let config = [("SPIRA_NOTIFY_AGE", "60")];
+    let fixture = format!("{BACKLOG}signal = [{ASK:?}]\n");
+    let (declared, signalled) = registration::<deciders::inbox_backlog::Decide>(&fixture, &config);
     assert_eq!(declared.signal, [ASK]);
-    assert_eq!(reg.plane_of(ASK), Plane::Signal);
-    assert_eq!(reg.plane_of(ROWS), Plane::Work);
-    let undeclared = task_kernel::decide::registration::<deciders::inbox_backlog::Decide>(
-        &declared.name,
-        &["SPIRA_NOTIFY_AGE"],
-        &[ROWS, ASK],
-        &[("SPIRA_NOTIFY_AGE".to_string(), "60".to_string())].into(),
-    );
-    assert_eq!(undeclared.plane_of(ASK), Plane::Work);
+    assert_eq!(signalled.plane_of(ASK), Plane::Signal);
+    assert_eq!(signalled.plane_of(ROWS), Plane::Work);
+    let (shipped, held) = registration::<deciders::inbox_backlog::Decide>(BACKLOG, &config);
+    assert!(shipped.signal.is_empty());
+    assert_eq!(held.plane_of(ASK), Plane::Work);
 }
 
 #[test_id(tipvz38)]
@@ -187,7 +185,10 @@ fn a_candidate_a_sop_handled_is_not_asked_about_and_an_attempt_still_running_is_
         }]),
     ]);
     run_to(&mut w, 100);
-    assert!(w.program.sent(SOP_RESULT).len() >= 3, "it read the attempt until it ended");
+    assert!(
+        w.program.sent(SOP_RESULT).len() >= 3,
+        "it read the attempt until it ended"
+    );
     assert!(asks(&w).is_empty(), "{:?}", asks(&w));
 }
 
@@ -207,7 +208,9 @@ fn a_candidate_no_sop_handled_is_asked_with_what_was_tried_once_the_attempt_ends
     assert_eq!(w.program.sent(SOP_MATCH).len(), 1);
     let asked = asks(&w);
     assert_eq!(asked.len(), 1, "{asked:?}");
-    assert!(asked[0].body.contains("tried before escalating: restart-pool"));
+    assert!(asked[0]
+        .body
+        .contains("tried before escalating: restart-pool"));
 }
 
 #[test_id(t9g6vxa)]

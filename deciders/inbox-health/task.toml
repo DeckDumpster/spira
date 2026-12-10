@@ -2,4 +2,3 @@ name = "inbox-health"
 mode = "act"
 effects = ["source-watchers.health", "source-watchers.ask"]
 keys = ["SPIRA_NOTIFY_AGE"]
-signal = ["source-watchers.ask"]
