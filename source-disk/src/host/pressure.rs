@@ -278,10 +278,7 @@ pub fn read(env: &Env, input: &str) -> Result<String, String> {
     let tmp_floor_mib = (env.getenv)("SPIRA_TMPFS_SHED_FREE_MIB")
         .and_then(|v| v.parse().ok())
         .unwrap_or(TMP_FLOOR_MIB);
-    let meminfo = (env.getenv)("SPIRA_MEMINFO_PATH").map_or_else(
-        || Path::new(system_paths::PROC).join("meminfo"),
-        PathBuf::from,
-    );
+    let meminfo = watchtower::process::meminfo_path();
     let psi_dir = psi_dir(env);
     let seen = Seen {
         tmp: tmp(

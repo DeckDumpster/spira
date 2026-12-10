@@ -2223,7 +2223,6 @@ dependencies = [
  "strand",
  "system-paths",
  "tsd",
- "watchtower",
 ]
 
 [[package]]

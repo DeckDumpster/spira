@@ -116,11 +116,12 @@ pub fn pass(now: u64, cfg: &Cfg) -> Result<String, String> {
 /// conditions check ran them after its probes.
 pub fn publish(run: &Path, now: u64) -> Result<String, String> {
     let getenv = crate::process::getenv;
-    let psi_dir = getenv("SPIRA_PSI_DIR").unwrap_or_else(|| DEFAULT_PSI_DIR.into());
-    if let Some(line) = publish_pressure(now, run, Path::new(&psi_dir)) {
+    let psi_dir = getenv("SPIRA_PSI_DIR");
+    let pressure_dir = psi_dir.clone().unwrap_or_else(|| DEFAULT_PSI_DIR.into());
+    if let Some(line) = publish_pressure(now, run, Path::new(&pressure_dir)) {
         crate::log::log(&line);
     }
-    cfg_of(run, getenv("SPIRA_TMP_PROBE_PATH"), getenv("SPIRA_PSI_DIR")).and_then(|c| pass(now, &c))
+    cfg_of(run, getenv("SPIRA_TMP_PROBE_PATH"), psi_dir).and_then(|c| pass(now, &c))
 }
 
 /// This process outlives its passes, so it keeps one publisher: it stays connected and

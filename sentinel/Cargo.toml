@@ -6,7 +6,7 @@ edition = "2021"
 description = "sentinel — the library the scheduler's sentinel tasks link: the work-graph model, the pass checks, the dwarf call plan and the ask to the Concierge."
 
 [features]
-integration = ["dwarf/integration", "hel/integration", "mail/integration", "reconciler-engine/integration", "runtime/integration", "spira-claim/integration", "spira-config/integration", "spira-store/integration", "spira-desired-state/integration", "strand/integration", "tsd/integration", "watchtower/integration", "system-paths/integration"]
+integration = ["dwarf/integration", "hel/integration", "mail/integration", "reconciler-engine/integration", "runtime/integration", "spira-claim/integration", "spira-config/integration", "spira-store/integration", "spira-desired-state/integration", "strand/integration", "tsd/integration", "system-paths/integration"]
 [dependencies]
 system-paths = { path = "../system-paths" }
 dwarf = { path = "../dwarf" }
@@ -20,7 +20,6 @@ runtime = { path = "../runtime" }
 tsd = { path = "../tsd" }
 mail = { path = "../mail" }
 strand = { path = "../strand" }
-watchtower = { path = "../watchtower" }
 spira-desired-state = { path = "../desired-state" }
 reconciler-engine = { path = "../reconciler-engine" }
 
