@@ -5,8 +5,8 @@ use std::path::Path;
 use std::sync::{Arc, Mutex, OnceLock};
 
 use deciders::hold_sweep::{
-    stem, Answer, CaseCall, CaseOp, CaseRef, CaseState, CaseView, Filing, Observed, Record, Start,
-    Sweep, VerdictKind,
+    stem, Answer, CaseCall, CaseOp, CaseState, CaseView, Filing, Observed, Record, Start, Sweep,
+    VerdictKind,
 };
 use reconciler::hold_sweep::{Filing as Bead, FilingKind};
 use spira_config::hold_diagnosis::{self as diagnosis, Case, Kind};
@@ -297,6 +297,8 @@ impl Hold<'_> {
 
 #[cfg(test)]
 mod tests {
+    use deciders::hold_sweep::CaseRef;
+
     use super::*;
 
     fn case(session: &str) -> Case {
