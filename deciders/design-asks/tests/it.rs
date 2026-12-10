@@ -69,13 +69,13 @@ struct Case {
     plan_reads: Arc<Mutex<Vec<Vec<decider::Arg>>>>,
 }
 
-fn case(store: &LcStore, observed: Observed, open: &str) -> Case {
+fn case(store: &LcStore, mail: &testkit::TempDir, observed: Observed, open: &str) -> Case {
     let (declared, reg) = registration::<deciders::design_asks::Decide>(
         DECLARATION,
         &[
             ("SPIRA_RUNTIME_DESIGN_ASKS_SECS", &INTERVAL_SECS.to_string()),
             ("SPIRA_ASK_LABEL", LABEL),
-            ("SPIRA_MAIL", "/mail.invalid"),
+            ("SPIRA_MAIL", &mail.path().display().to_string()),
         ],
     );
     let (_, stream, tick) = task_kernel::decide::boot(&declared.name);
@@ -130,7 +130,7 @@ fn a_draft_page_no_ask_names_is_published_once_and_the_store_reads_are_the_tasks
         pages: vec![page("draft")],
         ..Observed::default()
     };
-    let mut c = case(&store, observed, &open_asks(&["nothing about the page"]));
+    let mut c = case(&store, &testkit::TempDir::new("design-asks-mail"), observed, &open_asks(&["nothing about the page"]));
     run_wakes(&mut c);
     let sent = publishes(&c.rig);
     assert_eq!(sent.len(), 1, "{:?}", c.rig.requested());
@@ -167,7 +167,7 @@ fn a_page_an_open_ask_names_is_published_for_no_condition() {
         pages: vec![page("draft")],
         ..Observed::default()
     };
-    let mut c = case(&store, observed, &open_asks(&["review wiki/projects/p/designs/layout.md"]));
+    let mut c = case(&store, &testkit::TempDir::new("design-asks-mail"), observed, &open_asks(&["review wiki/projects/p/designs/layout.md"]));
     run_wakes(&mut c);
     assert!(publishes(&c.rig).is_empty(), "{:?}", c.rig.requested());
 }
@@ -186,7 +186,7 @@ fn a_condition_journaled_before_the_move_and_still_held_is_not_published_again()
         "held": [{"id": "wiki/projects/p/designs/layout.md/draft", "subject": "all", "line": line}],
         "published": {"all": {"level": "P2", "text": line, "since": 1, "at": 1}},
     }});
-    let mut c = case(&store, observed, &open_asks(&[]));
+    let mut c = case(&store, &testkit::TempDir::new("design-asks-mail"), observed, &open_asks(&[]));
     c.rig
         .deliver(
             c.stream,
