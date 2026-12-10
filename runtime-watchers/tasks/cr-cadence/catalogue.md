@@ -6,6 +6,6 @@
 
 **Writes or publishes:** Stages the next review the morning after the last closes; conditions on `watch/cr-cadence/cr-<n>` (stale review) and `/all` (opening failed); an event on `/event` when one is staged
 
-**Library:** `cr`
+**Library:** `deciders::cr_cadence` (the decider); `cr` for the records the observe reads
 
 **On failure:** A failed open is held as a condition and retried on a later tick.

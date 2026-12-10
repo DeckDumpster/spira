@@ -112,7 +112,6 @@ pub const TABLE: &[(&str, Runner)] = &[
     }),
     (incident_alarms::PAGE, mail::alarm),
     (incident_alarms::FLOOR_ASK, mail::alarm),
-    (deciders::batcher_local::PAUSE_ASK, mail::alarm),
     (mail_reconcile::INBOX, mail::inbox),
     (mail_reconcile::MARK, mail::mark),
     (runtime_watchers::reconcile_host::MAIL, mail::reconciler),

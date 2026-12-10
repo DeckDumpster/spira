@@ -69,7 +69,7 @@ The service's own keys follow. Each task row and each source adds its own; `chec
 | `SPIRA_TASK_MODE_OVERRIDES` | `name=observe` or `name=act` for each task to run in other than its declared mode, separated by commas or spaces; empty by default |
 | `SPIRA_RUNTIME_STALL_LIMIT` | stalls of one handler call before its stream is quarantined |
 | `SPIRA_RUNTIME_SWEEP_SECS` | sweep interval; also the cadence of several watchers |
-| `SPIRA_RUNTIME_HEARTBEAT_URL`, `SPIRA_RUNTIME_HEARTBEAT_SECS` | the heartbeat task |
+| `SPIRA_RUNTIME_HEARTBEAT_URL`, `SPIRA_RUNTIME_HEARTBEAT_SECS` | the heartbeat check |
 | `SPIRA_POOL_CAP_STORE`, `_UNIT`, `_GIT`, `_FORGE`, `_HOST`, `_CONTAINER`; `SPIRA_RUNTIME_BROKER_CAP` | effect class caps |
 | `SPIRA_VICTORIALOGS_URL`, `SPIRA_METRICS_ENDPOINT` | where journal history and metrics are shipped |
 | `SPIRA_HOME_REPO`, `SPIRA_REPO_MAP`, `SPIRA_QUEUE_DIR` | repositories and queues |
@@ -218,7 +218,7 @@ certificate, the margin source without a URL, and the context source unless
 
 ### Watchers
 
-The rows of `runtime-watchers` other than `heartbeat` are watchers. A watcher's handler is pure. On its tick it requests an
+The rows of `runtime-watchers` are watchers; `wake-audit` and `topic-feed` below are engine checks, run by the engine and reported under `checks`. A watcher's handler is pure. On its tick it requests an
 observe effect; the runner takes a snapshot (`runtime-watchers`' `world.rs` reads files under `<run>` and the store socket;
 `wiki_git.rs` runs bounded git, tmux and script children; `forge.rs` asks the forge); the handler decides
 from the snapshot and its saved state and requests `watch.publish`.
@@ -260,7 +260,7 @@ process says it again. A broker that cannot be reached is not an effect failure.
 
 ### Heartbeat
 
-The task `heartbeat` runs every `SPIRA_RUNTIME_HEARTBEAT_SECS`. It requests the probe `heartbeat.ping`, an
+The engine check `heartbeat` (reported under `checks` in `scheduler status`, never among its tasks) runs every `SPIRA_RUNTIME_HEARTBEAT_SECS`. It requests the probe `heartbeat.ping`, an
 HTTP GET with a deadline of half a beat clamped to 0.5 to 10 seconds, only when another task's events have
 advanced since the last beat. Its timer is memory-only.
 

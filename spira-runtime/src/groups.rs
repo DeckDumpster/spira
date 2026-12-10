@@ -30,7 +30,6 @@ const SIGNAL_EFFECTS: &[&str] = &[WATCH_PUBLISH];
 
 /// The class of the effects no single group owns.
 const SHARED_CLASSES: &[(&str, runtime::pools::EffectClass)] = &[
-    ("heartbeat.ping", runtime::pools::EffectClass::Host),
     (WATCH_PUBLISH, runtime::pools::EffectClass::Host),
     (STORE_CALL, runtime::pools::EffectClass::Store),
     (units::UNIT_FACTS, runtime::pools::EffectClass::Unit),

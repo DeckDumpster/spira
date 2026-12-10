@@ -45,6 +45,9 @@ pub enum Alarm {
         /// Ask the intake only when its own state file says the reference is due.
         #[serde(default)]
         if_due: bool,
+        /// Not exempt from fenrir: a finding nobody acts on escalates.
+        #[serde(default)]
+        escalates: bool,
     },
     Clear {
         references: Vec<String>,
@@ -60,29 +63,24 @@ impl Alarm {
             reference: reference.into(),
             cause: cause.into(),
             if_due: false,
+            escalates: false,
         }
     }
 
     /// Raises only when the intake's state says the reference is due.
-    pub fn if_due(self) -> Alarm {
-        match self {
-            Alarm::Raise {
-                title,
-                body,
-                priority,
-                reference,
-                cause,
-                ..
-            } => Alarm::Raise {
-                title,
-                body,
-                priority,
-                reference,
-                cause,
-                if_due: true,
-            },
-            clear => clear,
+    pub fn if_due(mut self) -> Alarm {
+        if let Alarm::Raise { if_due, .. } = &mut self {
+            *if_due = true;
         }
+        self
+    }
+
+    /// Raises a finding that escalates while nobody acts on it.
+    pub fn escalates(mut self) -> Alarm {
+        if let Alarm::Raise { escalates, .. } = &mut self {
+            *escalates = true;
+        }
+        self
     }
 
     /// The request that carries it out, keyed by what it names and when it was asked.

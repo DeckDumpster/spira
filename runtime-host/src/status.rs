@@ -62,7 +62,12 @@ pub fn document(s: &SchedulerStatus, waits: Waits) -> serde_json::Value {
         .iter()
         .map(|c| serde_json::json!({ "class": c.class, "depth": c.depth, "refusals": c.refusals }))
         .collect();
-    serde_json::json!({ "schema": SCHEMA, "at": s.at, "passed_at": s.passed_at, "halted": s.halted, "held": s.held, "tasks": tasks, "classes": classes })
+    let checks: Vec<_> = s
+        .checks
+        .iter()
+        .map(|c| serde_json::json!({ "name": c.name, "last_run_at": c.last_run_at, "outcome": c.outcome, "next_due_at": c.next_due_at }))
+        .collect();
+    serde_json::json!({ "schema": SCHEMA, "at": s.at, "passed_at": s.passed_at, "halted": s.halted, "held": s.held, "tasks": tasks, "checks": checks, "classes": classes })
 }
 
 /// [`document`] with only the rows of `names`, and no class rows.

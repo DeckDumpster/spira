@@ -24,7 +24,6 @@
     "incident.probe.send",
     "incident.alarms.page",
     "incident.alarms.floor_ask",
-    "batcher.local.pause_ask",
     "mail.answers.inbox",
     "mail.answers.mark",
     "reconciler.mail"

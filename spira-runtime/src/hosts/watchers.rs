@@ -5,14 +5,6 @@ use runtime_watchers::effects::{self, Standing};
 use crate::{Effects, Settings};
 
 impl runtime_watchers::Config for Settings {
-    fn heartbeat_secs(&self) -> u64 {
-        self.heartbeat_secs
-    }
-
-    fn ping_deadline_ms(&self) -> u64 {
-        Settings::ping_deadline_ms(self)
-    }
-
     fn sweep_secs(&self) -> u64 {
         self.host.sweep_secs
     }
@@ -23,6 +15,15 @@ impl runtime_watchers::Config for Settings {
 
     fn watchers(&self) -> &runtime_watchers::config::WatcherConfigs {
         &self.watchers
+    }
+}
+
+impl runtime_watchers::checks::wake_audit::HostBinding for Effects {
+    fn task_reads_undeclared(&self) -> Result<String, String> {
+        runtime_watchers::checks::wake_audit::task_reads_undeclared(
+            &self.world.lc_socket,
+            crate::groups::all(),
+        )
     }
 }
 
@@ -48,7 +49,6 @@ impl Effects {
             world: &self.world,
             forge: &self.forge,
             mail: Some(self.reconciler_mail()),
-            landrefs: &self.landrefs,
             memo: &self.memo,
             seams: &self.seams,
             reconciling: &self.reconciling,

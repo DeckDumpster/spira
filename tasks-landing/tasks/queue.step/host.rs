@@ -15,6 +15,13 @@ impl tasks_landing::queue_step::Needs for Effects {
         vars: Vec<(String, String)>,
         cwd: Option<PathBuf>,
     ) -> Result<String, String> {
-        tasks_batcher::batcher_local::edge::start_unit(self, task, key, argv, vars, cwd)
+        tasks_batcher::batcher_local::edge::start_unit(
+            self.units.as_deref(),
+            task,
+            key,
+            argv,
+            vars,
+            cwd,
+        )
     }
 }

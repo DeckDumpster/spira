@@ -1,0 +1,21 @@
+{
+  "program": "source-reconciler",
+  "facts": [
+    "ancestry.read",
+    "merges.read",
+    "stranded.read",
+    "states.read"
+  ],
+  "effects": [
+    "reconciler.main-health.read",
+    "reconciler.queue.eject",
+    "reconciler.forge.rerun"
+  ],
+  "default_answers": {
+    "ancestry.read": "{}",
+    "merges.read": "{}",
+    "stranded.read": "{}",
+    "states.read": "{}",
+    "reconciler.main-health.read": "{}"
+  }
+}

@@ -120,7 +120,7 @@ pub fn alarm(env: &Env, input: &str) -> Result<String, String> {
         .base
         .clone()
         .ok_or("no mail environment configured")?;
-    send(&Delivery::over(base, env.lc.clone(), &env.run_dir)?, input)
+    send(&Delivery::of(base, env.lc.clone(), &env.run_dir)?, input)
 }
 
 /// `mail.answers.mark`: the step the input names, marked in the reply ledger.

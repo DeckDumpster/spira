@@ -15,7 +15,7 @@ impl<S: Config, E: Host> TaskRow<S, E> {
         reads: Reads::None,
         plane: runtime::Plane::Work,
         signal: &[],
-        boot: CrCadence::boot,
+        boot,
         cadence_ms: |s| s.watchers().tasks.cr_cadence.interval_ms,
         files: |s| dirs_to_depth(&s.run_dir().join("cr"), 1),
         units: |_| vec![],
@@ -31,7 +31,7 @@ impl<S: Config, E: Host> TaskRow<S, E> {
             "SPIRA_CR_OPEN_HOUR",
             "SPIRA_CR_STALE_DAYS",
         ]],
-        build: |s| s.watchers().tasks.cr_cadence.clone().registration(),
+        build: |s| registration(s.watchers().tasks.cr_cadence.clone()),
     };
 }
 

@@ -1,0 +1,36 @@
+[package]
+name = "source-reconciler"
+license.workspace = true
+version = "0.1.0"
+edition = "2021"
+publish = false
+autotests = false
+description = "source-reconciler — the source program that reads git, the forge and the broker for the reconciler's last rows (batch ancestry, branch merges, the landing ref's fences, stranded workflow runs, retained bead states) and runs the steps they take; it answers the scheduler one message at a time on a local socket and exits when the scheduler is gone."
+
+[lib]
+name = "source_reconciler"
+path = "src/lib.rs"
+
+[[bin]]
+name = "source-reconciler"
+path = "src/main.rs"
+test = false
+
+[features]
+integration = ["deciders/integration", "ports/integration", "reconciler/integration", "reconciler-engine/integration", "runtime/integration", "spira-config/integration", "spira-otel/integration", "spira-pub/integration", "spira-test-id/integration", "testkit/integration"]
+
+[dependencies]
+deciders = { path = "../deciders" }
+ports = { path = "../ports" }
+reconciler = { path = "../reconciler" }
+reconciler-engine = { path = "../reconciler-engine" }
+runtime = { path = "../runtime" }
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", features = ["preserve_order"] }
+spira-config = { path = "../spira-config" }
+spira-otel = { path = "../spira-otel" }
+spira-pub = { path = "../spira-pub" }
+
+[dev-dependencies]
+spira-test-id = { path = "../spira-test-id" }
+testkit = { path = "../testkit" }

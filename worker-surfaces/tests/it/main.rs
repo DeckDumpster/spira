@@ -16,7 +16,7 @@ use spira_runtime::{Effects, Settings};
 
 const WORKER: &str = "worker-surfaces";
 const TASK: &str = "mail.wake";
-const OTHER_TASK: &str = runtime::heartbeat::NAME;
+const OTHER_TASK: &str = runtime::heartbeat::CHECK;
 const MAILBOX: &str = "operator";
 
 struct World {

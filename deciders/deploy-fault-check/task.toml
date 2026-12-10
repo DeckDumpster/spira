@@ -1,0 +1,4 @@
+name = "deploy-fault-check"
+mode = "act"
+effects = ["source-disk.deploy.faults", "sentinel-pass.deploy", "sentinel-pass.alarm"]
+keys = []

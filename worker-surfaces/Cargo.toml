@@ -25,10 +25,9 @@ path = "tests/it/main.rs"
 required-features = ["integration"]
 
 [features]
-integration = ["spira-test-id/integration", "testkit/integration", "runtime/integration", "spira-config/integration", "spira-otel/integration", "deciders/integration", "mail/integration", "ports/integration", "reconciler/integration", "reconciler-engine/integration", "runtime-host/integration", "runtime-watchers/integration", "spira-store/integration", "system-paths/integration", "task-kernel/integration", "tasks-alert/integration", "tasks-cockpit/integration", "tasks-intake/integration", "tasks-reconcile/integration", "tasks-sentinel/integration", "spira-runtime/integration"]
+integration = ["spira-test-id/integration", "testkit/integration", "runtime/integration", "spira-config/integration", "spira-otel/integration", "mail/integration", "ports/integration", "reconciler/integration", "reconciler-engine/integration", "runtime-host/integration", "runtime-watchers/integration", "spira-store/integration", "system-paths/integration", "task-kernel/integration", "tasks-alert/integration", "tasks-cockpit/integration", "tasks-intake/integration", "tasks-reconcile/integration", "tasks-sentinel/integration", "spira-runtime/integration"]
 
 [dependencies]
-deciders = { path = "../deciders" }
 mail = { path = "../mail" }
 ports = { path = "../ports" }
 reconciler = { path = "../reconciler" }

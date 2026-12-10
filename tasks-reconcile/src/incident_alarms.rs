@@ -350,9 +350,8 @@ pub struct Delivery {
 }
 
 impl Delivery {
-    /// Delivery under the mail environment `env`, through the store at `lc` and the attempt rows
-    /// under `run_dir`.
-    pub fn over(
+    /// Delivery through the mail environment `env`, the store behind `lc` and the run directory.
+    pub fn of(
         env: mail::env::Env,
         lc: spira_store::lc_call::LcClient,
         run_dir: &std::path::Path,

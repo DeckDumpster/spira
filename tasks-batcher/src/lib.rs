@@ -12,11 +12,6 @@ pub fn repin_hold(engine: &runtime::Engine, key: &str) -> Option<&'static str> {
         .then_some("the batcher to finish the round it is driving")
 }
 
-/// What every batcher asks of the host's effects.
-pub trait Host: 'static {
-    fn refs(&self) -> &spira_pub::refs::RefBus;
-}
-
 #[cfg(test)]
 mod rows {
     use crate::tests::{Nowhere, Pins};
@@ -31,7 +26,6 @@ extern crate spira_test_id;
 mod tests {
     use std::collections::BTreeMap;
 
-    use super::*;
     use std::path::Path;
 
     pub(crate) struct Pins(BTreeMap<String, String>);
@@ -59,9 +53,26 @@ mod tests {
 
     pub(crate) struct Nowhere;
 
-    impl Host for Nowhere {
-        fn refs(&self) -> &spira_pub::refs::RefBus {
-            unreachable!()
+    #[test_id(t6i4ame)]
+    #[test]
+    fn each_row_effect_is_run_by_a_shipped_program_except_the_unit_ones_the_host_serves() {
+        let shipped: Vec<String> = runtime::programs::declared(&testkit::manifest_dir().join(".."))
+            .unwrap()
+            .into_iter()
+            .flat_map(|d| d.effects)
+            .collect();
+        for t in crate::rows::ALL {
+            assert!(
+                t.runners.is_empty(),
+                "{}: runs effects in the scheduler",
+                t.name
+            );
+            let unrun: Vec<&&str> = t
+                .effects
+                .iter()
+                .filter(|e| !shipped.iter().any(|s| s == *e) && !e.starts_with("unit."))
+                .collect();
+            assert!(unrun.is_empty(), "{}: no program runs {unrun:?}", t.name);
         }
     }
 
