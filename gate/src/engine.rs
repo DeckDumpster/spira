@@ -248,11 +248,15 @@ fn after_gate_steps(out: &str) -> String {
 /// The command that runs the failing tests of a red unit test phase once more; empty for any other red.
 fn red_rerun_command(comp: &Composition, out: &str) -> String {
     let Composition::Unit {
-        crates, targets, ..
+        crates,
+        targets,
+        read_check,
+        ..
     } = comp
     else {
         return String::new();
     };
+    let crates = &compose::built_crates(crates, *read_check);
     let failed = parse::failed_tests(out);
     let nextest: Vec<String> = parse::failed_nextest(out)
         .into_iter()
@@ -305,7 +309,9 @@ fn narrowed_rerun(out: &str, tests: &[String], whole: &str, comp: &Composition) 
         return whole.to_string();
     }
     let crates = match comp {
-        Composition::Unit { crates, .. } => &crates[..],
+        Composition::Unit {
+            crates, read_check, ..
+        } => &compose::built_crates(crates, *read_check)[..],
         _ => &[],
     };
     compose::judge_rerun_command(&binaries, crates)
@@ -4661,7 +4667,14 @@ pub fn run_composed<W: World>(
                 }
             }
             out.push_str(&format!("\ngate: phase '{name}' failed (exit {r}): {c}"));
-            if let (Composition::Unit { crates, .. }, "test") = (comp, name) {
+            if let (
+                Composition::Unit {
+                    crates, read_check, ..
+                },
+                "test",
+            ) = (comp, name)
+            {
+                let crates = &compose::built_crates(crates, *read_check);
                 let mut reruns = parse::cargo_reruns(&o);
                 if reruns.is_empty() {
                     let failed = parse::failed_tests(&o);

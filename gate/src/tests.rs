@@ -3549,6 +3549,13 @@ fn a_narrowed_unit_gate_on_a_decider_path_runs_the_read_check_and_fails_when_it_
         "{}",
         f.verdict_line()
     );
+    assert!(
+        f.stderr()
+            .lines()
+            .any(|l| l.contains("gate: reproduce") && l.contains("-p spira-runtime")),
+        "{}",
+        f.stderr()
+    );
 }
 
 #[test_id(tj9up2l)]
