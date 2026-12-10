@@ -52,6 +52,8 @@ struct Fake {
     resolve: RefCell<Result<Outcome, String>>,
     ancestor: Cell<bool>,
     blobs: RefCell<HashMap<String, Vec<u8>>>,
+    /// Files present but with no execute bit.
+    not_exec: RefCell<HashSet<PathBuf>>,
     bash_n_bad: RefCell<HashSet<Vec<u8>>>,
     beads: RefCell<String>,
     skew: Cell<i32>,
@@ -334,6 +336,7 @@ impl Fake {
             }]))),
             ancestor: Cell::new(false),
             blobs: RefCell::new(HashMap::new()),
+            not_exec: RefCell::new(HashSet::new()),
             bash_n_bad: RefCell::new(HashSet::new()),
             beads: RefCell::new(String::new()),
             skew: Cell::new(0),
@@ -732,7 +735,7 @@ impl World for Fake {
         self.readable(&p).then_some(p)
     }
     fn runnable(&self, p: &Path) -> bool {
-        self.files.borrow().contains_key(p)
+        self.files.borrow().contains_key(p) && !self.not_exec.borrow().contains(p)
     }
     fn exists(&self, p: &Path) -> bool {
         if p.ends_with(".git") {
@@ -8428,7 +8431,8 @@ fn want() -> String {
 }
 
 /// A tree that builds spira-lint, whose closure is spira-lint + spira-config (its normal
-/// dependency) — not gate, a member outside it — against a release that has spira-lint.
+/// dependency) — not gate, a member outside it — against a release that has spira-lint. Its
+/// Cargo.lock moves the version of a crate spira-config resolves.
 fn release_fake() -> Fake {
     let f = tree_owned(Some(STEPS), Some(STEPS));
     f.metadata.borrow_mut().insert(
@@ -8442,6 +8446,16 @@ fn release_fake() -> Fake {
     f.files
         .borrow_mut()
         .insert(PathBuf::from("rel/bin/spira-lint"), "#!release".into());
+    let members: [(&str, &[&str]); 3] = [
+        ("spira-lint", &["spira-config"]),
+        ("spira-config", &["toml"]),
+        ("gate", &["spira-config"]),
+    ];
+    locks(
+        &f,
+        lockfile(&members, &[("toml", "0.8.0")]),
+        lockfile(&members, &[("toml", "0.8.1")]),
+    );
     f
 }
 
@@ -8508,8 +8522,8 @@ fn a_diff_inside_the_tools_closure_builds_the_tools_from_the_tree() {
     }
 }
 
-/// A unit trial that builds its tools from its tree: spira-config is in the closure of both
-/// spira-lint and lifecycle-guard.
+/// A unit trial that builds its tools from its tree: spira-config is in spira-lint's closure.
+/// lifecycle-guard is a tool the change does not affect, so it is the release's.
 fn tree_tools_unit_fake() -> Fake {
     let steps = format!("{STEPS}bin SPIRA_GUARD_BIN lifecycle-guard\n");
     let f = tree_owned(Some(&steps), Some(&steps));
@@ -8521,9 +8535,12 @@ fn tree_tools_unit_fake() -> Fake {
             ("spira-lint", &["spira-config"]),
             ("spira-config", &[]),
             ("queue", &["spira-config"]),
-            ("lifecycle-guard", &["spira-config"]),
+            ("lifecycle-guard", &[]),
         ])),
     );
+    f.files
+        .borrow_mut()
+        .insert(PathBuf::from("rel/bin/lifecycle-guard"), "#!release".into());
     f
 }
 
@@ -8553,13 +8570,12 @@ fn a_unit_trials_tools_phase_runs_the_build_phases_first_command() {
     let build = first_unit_build(&cmds);
     assert_eq!(without_tool_proofs(tools), build, "{cmds:?}");
     assert!(
-        build.ends_with("-p lifecycle-guard -p queue -p spira-config -p spira-lint --bins"),
+        build.ends_with("-p queue -p spira-config -p spira-lint --bins"),
         "{build}"
     );
     assert!(
-        gate_log(&f).contains(
-            " tools=spira-lint:tree(spira-config/src/lib.rs),lifecycle-guard:tree(spira-config/src/lib.rs) "
-        ),
+        gate_log(&f)
+            .contains(" tools=spira-lint:tree(spira-config/src/lib.rs),lifecycle-guard:release "),
         "{}",
         gate_log(&f)
     );
@@ -8587,9 +8603,8 @@ fn tools_reused_from_the_same_tree_leave_the_build_command_unchanged() {
         "no tools phase: {cmds:?}"
     );
     assert!(
-        cmds.iter().any(
-            |c| c.ends_with("-p lifecycle-guard -p queue -p spira-config -p spira-lint --bins")
-        ),
+        cmds.iter()
+            .any(|c| c.ends_with("-p queue -p spira-config -p spira-lint --bins")),
         "{cmds:?}"
     );
 }
@@ -8956,6 +8971,26 @@ fn a_release_lacking_one_of_several_tools_refuses_naming_it_and_builds_nothing()
     );
 }
 
+/// A release tool present but not executable is refused the same way.
+#[test_id(tj4sjpf)]
+#[test]
+fn a_release_tool_that_is_not_executable_refuses_naming_it_and_builds_nothing() {
+    let f = four_tools_fake(&FOUR_TOOLS);
+    f.not_exec
+        .borrow_mut()
+        .insert(PathBuf::from("rel/bin/lifecycle-guard"));
+    touch(&f, &["spira/a-fence.sh"]);
+    assert_eq!(f.run(), NOVERDICT, "{}", f.stderr());
+    assert!(!built(&f), "{:?}", f.cmds.borrow());
+    let l = f.verdict_line();
+    assert!(l.contains("reason=tools-unattributed"), "{l}");
+    let out = format!("{}{l}", f.stderr());
+    assert!(
+        out.contains("rel/bin lacks lifecycle-guard (absent or not executable)"),
+        "{out}"
+    );
+}
+
 /// A Cargo.lock with an `external` entry for each version given, and `members` (name, deps).
 fn lockfile(members: &[(&str, &[&str])], external: &[(&str, &str)]) -> Vec<u8> {
     let mut s = String::from("version = 4\n");
@@ -9052,6 +9087,31 @@ fn a_lockfile_change_to_a_tools_own_entries_builds_that_tool_from_the_tree() {
     assert!(
         log.contains(" tools=spira-lint:release,testenv:release,lifecycle-guard:tree(Cargo.lock),gate:release "),
         "{log}"
+    );
+}
+
+/// A Cargo.lock that cannot be read on one side builds every tool from the tree, and the record
+/// says it was unreadable, not changed.
+#[test_id(t5abh92)]
+#[test]
+fn an_unreadable_lockfile_builds_the_tools_from_the_tree_naming_it_unreadable() {
+    let f = four_tools_fake(&FOUR_TOOLS);
+    touch(&f, &["Cargo.lock"]);
+    f.blobs.borrow_mut().insert(
+        format!("{MERGE_SHA}:Cargo.lock"),
+        lockfile(&LOCK_MEMBERS, &[]),
+    );
+    assert_eq!(f.run(), PASS, "{}", f.stderr());
+    let log = gate_log(&f);
+    assert!(
+        log.contains(" tools=spira-lint:tree(Cargo.lock-unreadable),testenv:tree(Cargo.lock-unreadable),lifecycle-guard:tree(Cargo.lock-unreadable),gate:tree(Cargo.lock-unreadable) "),
+        "{log}"
+    );
+    assert!(
+        f.stderr()
+            .contains(&format!("gate: cannot read Cargo.lock at {BASE}")),
+        "{}",
+        f.stderr()
     );
 }
 

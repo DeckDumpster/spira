@@ -2864,23 +2864,33 @@ impl<'w, W: World> Trial<'w, W> {
             };
             let dirs: Vec<String> = closure.iter().map(|m| m.dir.clone()).collect();
             let names: Vec<&str> = closure.iter().map(|m| m.name.as_str()).collect();
-            let lock_moved = || match &locks {
-                Some((Some(b), Some(r))) => {
-                    let a = toolkey::lock_entries(b, &names, &workspace);
-                    let z = toolkey::lock_entries(r, &names, &workspace);
-                    if let Err(e) = a.as_ref().and(z.as_ref()) {
-                        self.w.eprint(&format!("gate: {p}: {e}"));
+            let lock_unread = std::cell::Cell::new(false);
+            let lock_moved = || {
+                let entries = |lock: &Option<String>| {
+                    let e = toolkey::lock_entries(lock.as_deref()?, &names, &workspace);
+                    e.map_err(|e| self.w.eprint(&format!("gate: {p}: {e}")))
+                        .ok()
+                };
+                match locks.as_ref().map(|(b, r)| (entries(b), entries(r))) {
+                    Some((Some(a), Some(z))) => a != z,
+                    _ => {
+                        lock_unread.set(true);
+                        true
                     }
-                    !matches!((a, z), (Ok(a), Ok(z)) if a == z)
                 }
-                _ => true,
             };
-            let source = match toolkey::first_source_touch(changed, &dirs, lock_moved) {
+            let touched = toolkey::first_source_touch(changed, &dirs, lock_moved);
+            let source = match touched {
                 Some(c) => {
+                    let why = if c == toolkey::LOCK && lock_unread.get() {
+                        format!("{c}-unreadable")
+                    } else {
+                        c.to_string()
+                    };
                     self.w.eprint(&format!(
-                        "gate: tool {p} built from the tree ({c} is in its source)"
+                        "gate: tool {p} built from the tree ({why} is in its source)"
                     ));
-                    toolkey::Source::Tree(c.to_string())
+                    toolkey::Source::Tree(why)
                 }
                 None => {
                     self.w.eprint(&format!(
