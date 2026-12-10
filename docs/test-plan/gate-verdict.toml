@@ -216,3 +216,13 @@ bead = "sp-rtoatn"
 id = "UC-gate-verdict-25"
 tier = "T2"
 statement = "Metering. Every verdict reached after the lock writes one `gate.log` row (rc, waited, ran). Preflight refusals write none. The EXIT trap is disarmed so a verdict is never metered twice, and a `set -e` death or signal is still metered once."
+
+[[use_case]]
+id = "UC-gate-verdict-26"
+tier = "T1"
+statement = "A gate judge session still running at its deadline is killed with every call it started in a session of its own, says it missed its deadline, and gives no verdict."
+
+[use_case.uncovered]
+reason = "its unit test raced a 0.5s wall-clock deadline against a shell agent's start and flipped under gate load; deleted on the operator's ruling, to be rewritten with the gate crate's tests"
+date = "2026-12-10"
+bead = "sp-xxraog"
