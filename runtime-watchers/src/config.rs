@@ -78,7 +78,9 @@ impl WatcherConfigs {
         };
         let values: std::collections::BTreeMap<String, String> = reconciler::Config::KEYS
             .iter()
-            .chain(&["SPIRA_LC_PASSWORD_FILE"])
+            .chain(&[
+                "SPIRA_LC_PASSWORD_FILE",
+            ])
             .map(|k| Ok((k.to_string(), get(k)?)))
             .collect::<Result<_, String>>()?;
         reconciler::Config::from_lookup(
