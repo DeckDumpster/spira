@@ -1,9 +1,11 @@
 //! One effect, run whole: the runner each task ran in the scheduler, with the store calls and
 //! in-runner refusals it made there.
 
+use runtime::event::EffectSpec;
 use tasks_batcher::batcher_forge::{self as bf, edge as forge};
 use tasks_batcher::batcher_local::{self as bl, edge as local};
-use tasks_sentinel::gate_worker;
+use tasks_landing::{landing, publish as pb, queue_step as qs};
+use tasks_sentinel::{gate_worker, sift};
 use tasks_sweeps::roundvm_section;
 
 use crate::env::Env;
@@ -144,7 +146,128 @@ pub const TABLE: &[(&str, Runner)] = &[
     (bf::NOTE_LEFT_OUT, |env, input| {
         forge::note_left_out(&env.batcher(), input)
     }),
+    (sift::OBSERVE, |env, input| {
+        sift::observe(&env.sift(), input)
+    }),
+    (sift::FETCH_BASE, |env, input| {
+        sift::fetch_base(&env.refs, input)
+    }),
+    (sift::SEND_BACK, |env, input| {
+        sift::send_back(&env.sift(), input, deadline(sift::ACTS, sift::SEND_BACK))
+    }),
+    (landing::OBSERVE, |env, _| landing::observe(env)),
+    (landing::FETCH, |env, input| {
+        landing::fetch(&env.refs, input)
+    }),
+    (landing::DELIVER_PR_MERGED, |_, input| {
+        landing::deliver_pr_merged(input)
+    }),
+    (landing::DELIVER_BY_CONTENT, |_, input| {
+        landing::deliver_by_content(input)
+    }),
+    (landing::REOPEN, |_, input| landing::reopen(input)),
+    (landing::EVENT, |env, input| landing::event(env, input)),
+    (landing::REBASE, |env, input| {
+        landing::rebase_branch(&env.refs, input)
+    }),
+    (landing::CONFINE, |_, input| landing::confine(input)),
+    (landing::FORCE_PUSH, |env, input| {
+        landing::force_push(&env.refs, input)
+    }),
+    (landing::PR_CREATE, |_, input| landing::pr_create(input)),
+    (landing::PR_AUTOMERGE, |_, input| {
+        landing::pr_automerge(input)
+    }),
+    (pb::OBSERVE, |env, input| {
+        publish(env, pb::OBSERVE, input, pb::edge::observe)
+    }),
+    (pb::PUSH_BRANCH, |env, input| {
+        publish(env, pb::PUSH_BRANCH, input, pb::edge::push_branch)
+    }),
+    (pb::PUSH_FORGE, |env, input| {
+        publish(env, pb::PUSH_FORGE, input, pb::edge::push_forge)
+    }),
+    (pb::PR_CREATE, |env, input| {
+        publish(env, pb::PR_CREATE, input, pb::edge::pr_create)
+    }),
+    (pb::PR_CLOSE, |env, input| {
+        publish(env, pb::PR_CLOSE, input, pb::edge::pr_close)
+    }),
+    (pb::CANCEL_RUNS, |env, input| {
+        publish(env, pb::CANCEL_RUNS, input, pb::edge::cancel_runs)
+    }),
+    (pb::RETIRE, |env, input| {
+        publish(env, pb::RETIRE, input, pb::edge::retire)
+    }),
+    (pb::RERUN, |env, input| {
+        publish(env, pb::RERUN, input, pb::edge::rerun)
+    }),
+    (pb::RECORD, |env, input| {
+        publish(env, pb::RECORD, input, pb::edge::record)
+    }),
+    (pb::SETTLE, |env, input| {
+        publish(env, pb::SETTLE, input, pb::edge::settle)
+    }),
+    (pb::START_CI, |env, input| {
+        publish(env, pb::START_CI, input, pb::edge::start_ci)
+    }),
+    (qs::OBSERVE, |env, input| {
+        step(env, qs::OBSERVE, input, qs::edge::observe)
+    }),
+    (qs::FORGE_READ, |env, input| {
+        step(env, qs::FORGE_READ, input, qs::edge::forge_read)
+    }),
+    (qs::PUSH, |env, input| {
+        step(env, qs::PUSH, input, qs::edge::push)
+    }),
+    (qs::PR_CLOSE, |env, input| {
+        step(env, qs::PR_CLOSE, input, qs::edge::pr_close)
+    }),
+    (qs::CANCEL_RUNS, |env, input| {
+        step(env, qs::CANCEL_RUNS, input, qs::edge::cancel_runs)
+    }),
+    (qs::RERUN, |env, input| {
+        step(env, qs::RERUN, input, qs::edge::rerun)
+    }),
+    (qs::JUDGEMENT, |env, input| {
+        step(env, qs::JUDGEMENT, input, qs::edge::judgement)
+    }),
+    (qs::EJECT, |env, input| {
+        step(env, qs::EJECT, input, qs::edge::eject)
+    }),
+    (qs::RECONCILE, |env, input| {
+        step(env, qs::RECONCILE, input, qs::edge::reconcile)
+    }),
+    (qs::SWEEP, |env, input| {
+        step(env, qs::SWEEP, input, qs::edge::sweep)
+    }),
+    (qs::RECORD, |env, input| {
+        step(env, qs::RECORD, input, qs::edge::record)
+    }),
 ];
+
+/// The deadline `acts` gives `effect`: the one the scheduler sent it under.
+fn deadline(acts: &[(&str, u64)], effect: &str) -> u64 {
+    acts.iter()
+        .find(|(n, _)| *n == effect)
+        .map_or(runtime::programs::DEADLINE_MAX_MS, |(_, ms)| *ms)
+}
+
+type Edge = fn(&Env, &str, &EffectSpec) -> Result<String, String>;
+
+/// One of publish's runners on the effect `name` asked with `input`.
+fn publish(env: &Env, name: &str, input: &str, runner: Edge) -> Result<String, String> {
+    runner(env, name, &spec(pb::ACTS, name, input))
+}
+
+/// One of queue.step's runners on the effect `name` asked with `input`.
+fn step(env: &Env, name: &str, input: &str, runner: Edge) -> Result<String, String> {
+    runner(env, name, &spec(qs::ACTS, name, input))
+}
+
+fn spec(acts: &[(&str, u64)], name: &str, input: &str) -> EffectSpec {
+    EffectSpec::keyed(name, name, input, deadline(acts, name))
+}
 
 /// The effect `name` on `input`; an effect the program does not run is refused by name.
 pub fn run(env: &Env, name: &str, input: &str) -> Result<String, String> {
@@ -239,6 +362,18 @@ pub(crate) mod tests {
             send_ask: Box::new(|_| Err("no mail here".into())),
             raise_alarm: Box::new(|_| Err("no incident here".into())),
             clear_alarm: Box::new(|_| Err("no incident here".into())),
+            queue_dir: run.join("queue"),
+            lc_socket: run.join("no-store.sock"),
+            registry: Box::new(|| {
+                Ok(spira_config::repos::Registry::new(
+                    Some(&format!("{REPO}|{CHECKOUT}|queue.local|local/main\n")),
+                    &Default::default(),
+                    Path::new("no-home"),
+                ))
+            }),
+            forge: Box::new(|_, verb, _, _| Err(format!("no forge here for {verb}"))),
+            batches_on_store: false,
+            publish_kept: Default::default(),
         }
     }
 
@@ -291,6 +426,84 @@ pub(crate) mod tests {
             .unwrap_or_default();
         v.sort();
         v
+    }
+
+    /// Every command, answered with success and no output.
+    struct Obliging(Said);
+
+    impl Proc for Obliging {
+        fn run(&self, spec: &ProcSpec) -> Result<ProcOutput, String> {
+            self.0
+                .lock()
+                .unwrap()
+                .push(format!("{} {}", spec.prog, spec.args.join(" ")));
+            Ok(ProcOutput {
+                code: Some(0),
+                stdout: vec![],
+                stderr: vec![],
+            })
+        }
+    }
+
+    #[test_id(t6jmcnv)]
+    #[test]
+    fn a_green_publish_pr_is_settled_by_pushing_its_head_closing_it_and_removing_its_records() {
+        let root = testkit::TempDir::new("git-publish-settle");
+        let pushed: Said = Arc::default();
+        let forged: Said = Arc::default();
+        let mut env = env(root.path(), &Arc::default());
+        env.proc = Arc::new(Obliging(pushed.clone()));
+        let asked = forged.clone();
+        env.forge = Box::new(move |dir, verb, args, _| {
+            asked
+                .lock()
+                .unwrap()
+                .push(format!("{} {verb} {}", dir.display(), args.join(" ")));
+            let out = match verb {
+                "pr-state" => "open\n",
+                "check-status" => "green\n",
+                _ => "",
+            };
+            Ok(::forge::client::Reply {
+                code: 0,
+                out: out.into(),
+                err: String::new(),
+            })
+        });
+        let records = env.queue_dir.join(REPO);
+        std::fs::create_dir_all(&records).unwrap();
+        std::fs::write(
+            records.join("publish"),
+            "pr=42\nhead=h1\nbase=b0\nbranch=spira/publish/7\nremote=forge\nforge_branch=main\n",
+        )
+        .unwrap();
+        for f in ["publish-red-streak", "publish-fault-retries", "batch"] {
+            std::fs::write(records.join(f), "1\n").unwrap();
+        }
+        let settle = serde_json::json!({"repo": REPO, "pr": 42}).to_string();
+
+        let said = run(&env, pb::SETTLE, &settle).unwrap();
+
+        let settled: pb::edge::Settled = serde_json::from_str(&said).unwrap();
+        assert!(settled.settled && settled.why.is_empty(), "{said}");
+        assert_eq!(
+            *pushed.lock().unwrap(),
+            [format!("git -C {CHECKOUT} push forge h1:refs/heads/main")]
+        );
+        assert_eq!(
+            *forged.lock().unwrap(),
+            [
+                format!("{CHECKOUT} pr-state 42"),
+                format!("{CHECKOUT} check-status 42 spira/publish/7"),
+                format!("{CHECKOUT} pr-close 42"),
+            ]
+        );
+        assert_eq!(names(&records), ["batch", "lock"]);
+        let log = std::fs::read_to_string(root.path().join("landing.log")).unwrap();
+        assert!(
+            log.contains("QUEUE PUBLISH_GREEN") && log.contains("pr=42 head=h1"),
+            "{log}"
+        );
     }
 
     #[test_id(t5bs0zn)]
@@ -613,6 +826,39 @@ pub(crate) mod tests {
             .collect();
         assert_eq!(batchers.len(), 40);
         for e in batchers {
+            assert!(reads(e).is_ok(), "{e}: {:?}", answer(e));
+        }
+    }
+
+    #[test_id(twbnz1p)]
+    #[test]
+    fn the_doubles_answer_to_each_landing_chain_effect_reads_as_what_its_task_reads() {
+        let declared = runtime::programs::declared(&testkit::manifest_dir().join("..")).unwrap();
+        let ours = declared.iter().find(|d| d.program == crate::NAME).unwrap();
+        let answer = |e: &str| ours.default_answers.get(e).cloned().unwrap_or_default();
+        let reads = |e: &str| -> Result<(), serde_json::Error> {
+            let a = answer(e);
+            match e {
+                sift::OBSERVE => serde_json::from_str::<sift::Snapshot>(&a).map(drop),
+                landing::OBSERVE => serde_json::from_str::<landing::Snapshot>(&a).map(drop),
+                pb::OBSERVE => serde_json::from_str::<pb::Snapshot>(&a).map(drop),
+                pb::SETTLE => serde_json::from_str::<pb::edge::Settled>(&a).map(drop),
+                qs::OBSERVE => serde_json::from_str::<qs::Snapshot>(&a).map(drop),
+                qs::FORGE_READ => serde_json::from_str::<qs::ForgeAnswer>(&a).map(drop),
+                _ => serde_json::from_str::<serde_json::Value>(&a).map(drop),
+            }
+        };
+        let chain: Vec<&String> = ours
+            .effects
+            .iter()
+            .filter(|e| {
+                ["sift.", "landing.", "publish.", "queue.step."]
+                    .iter()
+                    .any(|t| e.starts_with(t))
+            })
+            .collect();
+        assert_eq!(chain.len(), 36);
+        for e in chain {
             assert!(reads(e).is_ok(), "{e}: {:?}", answer(e));
         }
     }

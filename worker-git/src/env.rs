@@ -1,4 +1,4 @@
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use batcher_cut::io;
@@ -15,10 +15,17 @@ type Said = Box<dyn Fn(&str) -> Result<String, String> + Send + Sync>;
 type FindRepo = Box<dyn Fn(&io::Env, &str) -> Result<io::Repo, String> + Send + Sync>;
 type Land = Box<dyn Fn(&io::Env, &io::Repo, &str) -> Result<io::LandRun, String> + Send + Sync>;
 type Rounds = Box<dyn Fn(&str) -> Result<Vec<io::OpenRound>, String> + Send + Sync>;
+type Forge = Box<
+    dyn Fn(&Path, &str, &[&str], Option<&[u8]>) -> Result<forge::client::Reply, String>
+        + Send
+        + Sync,
+>;
 
 /// Everything a runner reaches outside itself through, so a test hands it fakes.
 pub struct Env {
     pub run_dir: PathBuf,
+    pub queue_dir: PathBuf,
+    pub lc_socket: PathBuf,
     pub lc: LcClient,
     pub clock: Arc<dyn Clock>,
     pub proc: Arc<dyn Proc>,
@@ -41,6 +48,14 @@ pub struct Env {
     pub send_ask: Said,
     pub raise_alarm: Said,
     pub clear_alarm: Said,
+    /// The registry of repositories, read again for each request.
+    pub registry: Make<spira_config::repos::Registry>,
+    /// One forge verb in a repository.
+    pub forge: Forge,
+    /// Whether the batch machine is served from the control store.
+    pub batches_on_store: bool,
+    /// What publish last read from each repo's forge, kept for the life of the program.
+    pub publish_kept: tasks_landing::publish::edge::Kept,
 }
 
 impl Env {
@@ -52,7 +67,13 @@ impl Env {
     ) -> Result<Env, String> {
         use spira_config::process::cfg;
         let run_dir = PathBuf::from(cfg("SPIRA_RUN")?);
-        let lc = LcClient::socket(PathBuf::from(cfg("SPIRA_LC_SOCKET")?));
+        let lc_socket = PathBuf::from(cfg("SPIRA_LC_SOCKET")?);
+        let lc = LcClient::socket(lc_socket.clone());
+        let batches_on_store = match cfg("SPIRA_LC_LIFECYCLE_ON_STORE")?.trim() {
+            "0" => false,
+            "1" => true,
+            _ => return Err("SPIRA_LC_LIFECYCLE_ON_STORE must be 0 or 1".into()),
+        };
         let hold_lc = lc.within(std::time::Duration::from_secs(5));
         Ok(Env {
             clock,
@@ -89,7 +110,13 @@ impl Env {
             send_ask: ask_delivery(&lc, &run_dir),
             raise_alarm: Box::new(edge::alarm),
             clear_alarm: Box::new(edge::clear),
+            registry: Box::new(tasks_landing::queue_step::edge::registry),
+            forge: Box::new(tasks_landing::queue_step::edge::forge_call),
+            batches_on_store,
+            publish_kept: Default::default(),
+            queue_dir: PathBuf::from(cfg("SPIRA_QUEUE_DIR")?),
             run_dir,
+            lc_socket,
             lc,
         })
     }
@@ -107,6 +134,15 @@ impl Env {
             send_ask: &*self.send_ask,
             raise_alarm: &*self.raise_alarm,
             clear_alarm: &*self.clear_alarm,
+        }
+    }
+
+    /// sift's ports.
+    pub fn sift(&self) -> tasks_sentinel::sift::Ports<'_> {
+        tasks_sentinel::sift::Ports {
+            lc_socket: &self.lc_socket,
+            run_dir: &self.run_dir,
+            refs: &self.refs,
         }
     }
 
@@ -135,4 +171,70 @@ fn ask_delivery(lc: &LcClient, run_dir: &std::path::Path) -> Said {
         let delivery = tasks_reconcile::incident_alarms::Delivery::of(env, lc.clone(), &run_dir)?;
         tasks_reconcile::incident_alarms::send(&delivery, input)
     })
+}
+
+impl tasks_landing::Outside for Env {
+    fn run_dir(&self) -> &Path {
+        &self.run_dir
+    }
+
+    fn queue_dir(&self) -> &Path {
+        &self.queue_dir
+    }
+
+    fn lc_socket(&self) -> &Path {
+        &self.lc_socket
+    }
+
+    fn refs(&self) -> &spira_pub::refs::RefBus {
+        &self.refs
+    }
+
+    fn batches_on_store(&self) -> bool {
+        self.batches_on_store
+    }
+
+    fn start_unit(
+        &self,
+        task: &str,
+        key: &str,
+        argv: Vec<String>,
+        vars: Vec<(String, String)>,
+        cwd: Option<PathBuf>,
+    ) -> Result<String, String> {
+        edge::start_unit(self.units.as_deref(), task, key, argv, vars, cwd)
+    }
+
+    fn publish_kept(&self) -> &tasks_landing::publish::edge::Kept {
+        &self.publish_kept
+    }
+
+    fn registry(&self) -> Result<spira_config::repos::Registry, String> {
+        (self.registry)()
+    }
+
+    fn forge(
+        &self,
+        repo: &Path,
+        verb: &str,
+        args: &[&str],
+        input: Option<&[u8]>,
+    ) -> Result<forge::client::Reply, String> {
+        (self.forge)(repo, verb, args, input)
+    }
+
+    fn git(
+        &self,
+        dir: &Path,
+        args: &[&str],
+        deadline: std::time::Duration,
+    ) -> Result<String, String> {
+        tasks_landing::queue_step::edge::git_through(
+            &*self.proc,
+            Path::new("git"),
+            dir,
+            args,
+            deadline,
+        )
+    }
 }

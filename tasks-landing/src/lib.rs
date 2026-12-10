@@ -22,17 +22,56 @@ pub fn waits_of(task: &str, body: &str) -> Option<Vec<runtime::engine::Wait>> {
     }
 }
 
-/// What every landing task asks of the host's effects.
+/// What the landing rows' runners in the scheduler ask of its effects.
 pub trait Host: 'static {
+    /// The store's socket.
+    fn lc_socket(&self) -> &Path;
+    fn mail(&self) -> Option<&mail::env::Env>;
+    fn pr_publish(&self, task: &str, input: &str) -> Result<String, String>;
+}
+
+/// What the landing runners the git program runs reach outside themselves through.
+pub trait Outside: 'static {
     fn run_dir(&self) -> &Path;
     fn queue_dir(&self) -> &Path;
     /// The store's socket.
     fn lc_socket(&self) -> &Path;
     fn refs(&self) -> &spira_pub::refs::RefBus;
-    fn mail(&self) -> Option<&mail::env::Env>;
-    /// Hands the open pull-request topics `task` holds to the publisher.
-    fn pr_track(&self, task: &str, open: task_kernel::pr_told::Topics);
-    fn pr_publish(&self, task: &str, input: &str) -> Result<String, String>;
+    /// Whether the batch machine is served from the control store.
+    fn batches_on_store(&self) -> bool;
+    /// Starts one unit leg of `task`.
+    fn start_unit(
+        &self,
+        task: &str,
+        key: &str,
+        argv: Vec<String>,
+        vars: Vec<(String, String)>,
+        cwd: Option<std::path::PathBuf>,
+    ) -> Result<String, String>;
+    /// What publish last read from each repo's forge.
+    fn publish_kept(&self) -> &publish::edge::Kept;
+    fn registry(&self) -> Result<spira_config::repos::Registry, String> {
+        queue_step::edge::registry()
+    }
+    /// One forge verb in `repo`.
+    fn forge(
+        &self,
+        repo: &Path,
+        verb: &str,
+        args: &[&str],
+        input: Option<&[u8]>,
+    ) -> Result<forge::client::Reply, String> {
+        queue_step::edge::forge_call(repo, verb, args, input)
+    }
+    /// One git command in `dir`: its stdout, or why it failed.
+    fn git(
+        &self,
+        dir: &Path,
+        args: &[&str],
+        deadline: std::time::Duration,
+    ) -> Result<String, String> {
+        queue_step::edge::git(dir, args, deadline)
+    }
 }
 
 fn run_files<S: Settings>(s: &S) -> Vec<std::path::PathBuf> {
@@ -90,22 +129,12 @@ mod tests {
     pub(crate) struct Nowhere;
 
     impl Host for Nowhere {
-        fn run_dir(&self) -> &Path {
-            Path::new("run-here")
-        }
-        fn queue_dir(&self) -> &Path {
-            Path::new("queue-here")
-        }
         fn lc_socket(&self) -> &Path {
             Path::new("sock-here")
-        }
-        fn refs(&self) -> &spira_pub::refs::RefBus {
-            unreachable!("no row is run here")
         }
         fn mail(&self) -> Option<&mail::env::Env> {
             None
         }
-        fn pr_track(&self, _: &str, _: task_kernel::pr_told::Topics) {}
         fn pr_publish(&self, _: &str, _: &str) -> Result<String, String> {
             unreachable!("no row is run here")
         }

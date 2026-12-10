@@ -6,6 +6,8 @@
 #[macro_use]
 extern crate spira_test_id;
 
+mod sift_fetch;
+
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
