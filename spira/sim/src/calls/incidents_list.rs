@@ -7,6 +7,7 @@ pub(crate) fn answer(_at: &Asked, argv: &[&str]) -> Option<Result<String, String
         return None;
     };
     Some(match args {
+        // not-a-lifecycle-list: the incident rows
         ["list"] => Ok("[]".into()),
         _ => Err(format!("incidents {args:?} is not modelled")),
     })
