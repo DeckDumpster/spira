@@ -25,40 +25,41 @@ path = "tests/it/main.rs"
 required-features = ["integration"]
 
 [features]
-integration = ["spira-test-id/integration", "testkit/integration", "batcher/integration", "deciders/integration", "lifecycle/integration", "release/integration", "store-view/integration", "testenv/integration", "watchtower/integration", "landing-pass/integration", "ports/integration", "round-vm/integration", "runtime/integration", "spira-config/integration", "spira-otel/integration", "spira-pub/integration", "spira-store/integration", "tasks-sentinel/integration", "tasks-sweeps/integration", "batcher-cut/integration", "mail/integration", "spira-runtime/integration", "runtime-host/integration", "forge/integration", "tasks-landing/integration", "cockpit-collect/integration", "install/integration", "queue/integration", "spira-world/integration", "tasks-watch/integration", "runtime-watchers/integration", "task-kernel/integration", "incident/integration"]
+integration = ["spira-test-id/integration", "testkit/integration", "batcher/integration", "deciders/integration", "lifecycle/integration", "release/integration", "store-view/integration", "testenv/integration", "watchtower/integration", "landing-pass/integration", "ports/integration", "round-vm/integration", "runtime/integration", "spira-config/integration", "spira-otel/integration", "spira-pub/integration", "spira-store/integration", "tasks-sentinel/integration", "tasks-sweeps/integration", "batcher-cut/integration", "mail/integration", "spira-runtime/integration", "runtime-host/integration", "forge/integration", "tasks-landing/integration", "cockpit-collect/integration", "install/integration", "queue/integration", "spira-world/integration", "tasks-watch/integration", "tasks-batcher/integration", "runtime-watchers/integration", "task-kernel/integration", "incident/integration"]
 
 [dependencies]
 incident = { path = "../incident" }
 batcher = { path = "../batcher" }
 batcher-cut = { path = "../batcher-cut" }
 cockpit-collect = { path = "../cockpit-collect" }
-deciders = { path = "../deciders" }
 install = { path = "../install" }
 queue = { path = "../queue" }
+release = { path = "../release" }
+serde = { version = "1", features = ["derive"] }
 spira-world = { path = "../spira-world" }
 forge = { path = "../forge" }
 landing-pass = { path = "../landing-pass" }
-lifecycle = { path = "../lifecycle" }
 mail = { path = "../mail" }
 ports = { path = "../ports" }
-release = { path = "../release" }
 round-vm = { path = "../round-vm" }
 runtime = { path = "../runtime" }
 runtime-watchers = { path = "../runtime-watchers" }
-serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["preserve_order"] }
 spira-config = { path = "../spira-config" }
 spira-otel = { path = "../spira-otel" }
 spira-pub = { path = "../spira-pub" }
 spira-store = { path = "../spira-store" }
-store-view = { path = "../store-view" }
 task-kernel = { path = "../task-kernel" }
+watchtower = { path = "../watchtower" }
 testenv = { path = "../testenv" }
+store-view = { path = "../store-view" }
+lifecycle = { path = "../lifecycle" }
+deciders = { path = "../deciders" }
+tasks-batcher = { path = "../tasks-batcher" }
 tasks-landing = { path = "../tasks-landing" }
 tasks-sentinel = { path = "../tasks-sentinel" }
 tasks-sweeps = { path = "../tasks-sweeps" }
 tasks-watch = { path = "../tasks-watch" }
-watchtower = { path = "../watchtower" }
 
 [dev-dependencies]
 runtime-host = { path = "../runtime-host" }

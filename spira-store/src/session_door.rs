@@ -76,8 +76,12 @@ pub struct SessionDoor {
     accepting: Option<std::thread::JoinHandle<()>>,
 }
 
+/// Runs before a `work submit` is relayed; its refusal is the submit's, and nothing is applied.
+pub type BeforeSubmit = Box<dyn Fn() -> Result<(), String> + Send + Sync>;
+
 struct Shared {
     binding: Binding,
+    before_submit: Option<BeforeSubmit>,
     upstream: PathBuf,
     shut: Arc<AtomicBool>,
     made: Mutex<BTreeSet<String>>,
@@ -86,6 +90,16 @@ struct Shared {
 impl SessionDoor {
     /// Listens on `path` (owner only), relaying admitted requests to the service at `upstream`.
     pub fn open(path: &Path, upstream: &Path, binding: Binding) -> Result<SessionDoor, String> {
+        Self::open_with(path, upstream, binding, None)
+    }
+
+    /// [`open`](Self::open), with a step that must succeed before a `work submit` is relayed.
+    pub fn open_with(
+        path: &Path,
+        upstream: &Path,
+        binding: Binding,
+        before_submit: Option<BeforeSubmit>,
+    ) -> Result<SessionDoor, String> {
         if let Some(dir) = path.parent() {
             std::fs::create_dir_all(dir)
                 .map_err(|e| format!("the session door cannot make {}: {e}", dir.display()))?;
@@ -103,6 +117,7 @@ impl SessionDoor {
         let shut = Arc::new(AtomicBool::new(false));
         let shared = Arc::new(Shared {
             binding,
+            before_submit,
             upstream: upstream.to_path_buf(),
             shut: Arc::clone(&shut),
             made: Mutex::new(BTreeSet::new()),
@@ -208,6 +223,13 @@ fn relay(shared: &Shared, client: UnixStream) {
     }
     if shared.shut.load(Ordering::SeqCst) {
         return;
+    }
+    if let (Some(sync), [work, _, verb, ..]) = (&shared.before_submit, request.argv.as_slice()) {
+        if work == "work" && verb == "submit" {
+            if let Err(why) = sync() {
+                return reply(&client, REFUSED, &refusal(&shared.binding, &why));
+            }
+        }
     }
     let Ok(mut service) = UnixStream::connect(&shared.upstream) else {
         return;

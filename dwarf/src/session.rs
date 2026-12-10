@@ -32,6 +32,7 @@ pub struct Stop {
     /// Epoch at which a wait on a harness-owned slot began (0: not waiting).
     pub harness_wait: AtomicI64,
     sent_back: std::sync::Mutex<Option<String>>,
+    executor_failure: std::sync::Mutex<Option<String>>,
     signaller: Signaller,
 }
 
@@ -68,6 +69,19 @@ impl Stop {
     /// The state and reason the heartbeat saw when it stopped the session.
     pub fn sent_back_why(&self) -> Option<String> {
         self.sent_back
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
+    }
+    /// The executor could not place the session, or lost it: its own message, first one kept.
+    pub fn fail_executor(&self, why: &str) {
+        self.executor_failure
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get_or_insert_with(|| why.to_string());
+    }
+    pub fn executor_failure(&self) -> Option<String> {
+        self.executor_failure
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .clone()
@@ -205,78 +219,90 @@ impl RealLauncher {
                 ),
             }
         }
-        let mut child = match cmd.counted().spawn() {
-            Ok(c) => c,
-            Err(e) => {
-                note(&spec.log, &format!("cannot start {}: {e}", spec.prog));
-                return 127;
-            }
-        };
-        stop.pgid.store(child.id() as i32, Ordering::SeqCst);
-        if stop.signalled().is_some() {
-            stop.kill_session();
+        supervise(spec, stop, clock, cmd, marks)
+    }
+}
+
+/// Runs `cmd` as the session in a group of its own until it ends, counting the cap against the
+/// time `clock` says is not spent compiling; its exit code (124 at the cap).
+pub fn supervise(
+    spec: &SessionSpec,
+    stop: &Stop,
+    clock: &dyn SessionClock,
+    mut cmd: std::process::Command,
+    marks: Option<PathBuf>,
+) -> i32 {
+    let mut child = match cmd.counted().spawn() {
+        Ok(c) => c,
+        Err(e) => {
+            note(&spec.log, &format!("cannot start {}: {e}", spec.prog));
+            return 127;
         }
-        let start = clock.now();
-        let mut last = start;
-        let mut compiled = Duration::ZERO;
-        let mut timed_out = false;
-        let mut forwarded = false;
-        let mut signalled_at: Option<Instant> = None;
-        let code = loop {
-            match child.try_wait() {
-                Ok(Some(s)) => break util::exit_code(s),
-                Ok(None) => {}
-                Err(_) => break 1,
-            }
-            let now = clock.now();
-            if let Some(m) = marks.as_deref().filter(|m| clock.compiling(m)) {
-                let before = compiled.as_secs();
-                compiled += now - last;
-                if compiled.as_secs() != before {
-                    let _ = util::write_atomic(
-                        &m.join(compile_clock::COMPILED_SECS_FILE),
-                        compiled.as_secs().to_string().as_bytes(),
-                    );
-                }
-            }
-            last = now;
-            let elapsed = now - start;
-            if let Some(cap) = spec.timeout.filter(|_| !timed_out) {
-                if elapsed - compiled >= Duration::from_secs(cap) {
-                    timed_out = true;
-                    note(
-                        &spec.log,
-                        &format!(
-                            "session cap of {cap}s reached: {}s elapsed, {}s of them compiling",
-                            elapsed.as_secs(),
-                            compiled.as_secs()
-                        ),
-                    );
-                    stop.kill_session();
-                }
-            }
-            if !forwarded && stop.signalled().is_some() {
-                let at = *signalled_at.get_or_insert_with(Instant::now);
-                let halted = spec.halted.as_ref().is_some_and(|h| h.exists());
-                let waiting = halted
-                    && at.elapsed() < Duration::from_secs(crate::checkpoint::BOUNDARY_WAIT_SECS)
-                    && !crate::checkpoint::at_boundary(&crate::checkpoint::trace_tail(&spec.log));
-                if !waiting {
-                    forwarded = true;
-                    stop.kill_session();
-                }
-            }
-            clock.pause(Duration::from_millis(100));
-        };
-        stop.pgid.store(0, Ordering::SeqCst);
-        if let Some(marks) = &marks {
-            let _ = std::fs::remove_dir_all(marks);
+    };
+    stop.pgid.store(child.id() as i32, Ordering::SeqCst);
+    if stop.signalled().is_some() {
+        stop.kill_session();
+    }
+    let start = clock.now();
+    let mut last = start;
+    let mut compiled = Duration::ZERO;
+    let mut timed_out = false;
+    let mut forwarded = false;
+    let mut signalled_at: Option<Instant> = None;
+    let code = loop {
+        match child.try_wait() {
+            Ok(Some(s)) => break util::exit_code(s),
+            Ok(None) => {}
+            Err(_) => break 1,
         }
-        if timed_out {
-            124
-        } else {
-            code
+        let now = clock.now();
+        if let Some(m) = marks.as_deref().filter(|m| clock.compiling(m)) {
+            let before = compiled.as_secs();
+            compiled += now - last;
+            if compiled.as_secs() != before {
+                let _ = util::write_atomic(
+                    &m.join(compile_clock::COMPILED_SECS_FILE),
+                    compiled.as_secs().to_string().as_bytes(),
+                );
+            }
         }
+        last = now;
+        let elapsed = now - start;
+        if let Some(cap) = spec.timeout.filter(|_| !timed_out) {
+            if elapsed - compiled >= Duration::from_secs(cap) {
+                timed_out = true;
+                note(
+                    &spec.log,
+                    &format!(
+                        "session cap of {cap}s reached: {}s elapsed, {}s of them compiling",
+                        elapsed.as_secs(),
+                        compiled.as_secs()
+                    ),
+                );
+                stop.kill_session();
+            }
+        }
+        if !forwarded && stop.signalled().is_some() {
+            let at = *signalled_at.get_or_insert_with(Instant::now);
+            let halted = spec.halted.as_ref().is_some_and(|h| h.exists());
+            let waiting = halted
+                && at.elapsed() < Duration::from_secs(crate::checkpoint::BOUNDARY_WAIT_SECS)
+                && !crate::checkpoint::at_boundary(&crate::checkpoint::trace_tail(&spec.log));
+            if !waiting {
+                forwarded = true;
+                stop.kill_session();
+            }
+        }
+        clock.pause(Duration::from_millis(100));
+    };
+    stop.pgid.store(0, Ordering::SeqCst);
+    if let Some(marks) = &marks {
+        let _ = std::fs::remove_dir_all(marks);
+    }
+    if timed_out {
+        124
+    } else {
+        code
     }
 }
 
@@ -317,13 +343,7 @@ pub trait Beat: Send + Sync {
     }
     /// How long `p` has been running at beat `now`, in seconds; `None` when unreadable.
     fn age_secs(&self, p: &Proc, _now: i64) -> Option<i64> {
-        // SAFETY: sysconf reads a constant.
-        let hz = u64::try_from(unsafe { libc::sysconf(libc::_SC_CLK_TCK) }).ok()?;
-        age_from(
-            &std::fs::read_to_string(format!("{}/uptime", system_paths::PROC)).ok()?,
-            p.start,
-            hz,
-        )
+        local_age_secs(p)
     }
     /// Renew the claim's lease to `lease_until` (epoch seconds), once per beat while the
     /// session runs: the lifecycle row's `spira-lc renew` (sp-2jf0a). False ends the
@@ -406,6 +426,17 @@ pub fn descendants(agent: i32) -> Vec<Proc> {
         walk(pid, &mut out);
     }
     out
+}
+
+/// How long a process of this host has been running, in seconds.
+pub fn local_age_secs(p: &Proc) -> Option<i64> {
+    // SAFETY: sysconf reads a constant.
+    let hz = u64::try_from(unsafe { libc::sysconf(libc::_SC_CLK_TCK) }).ok()?;
+    age_from(
+        &std::fs::read_to_string(format!("{}/uptime", system_paths::PROC)).ok()?,
+        p.start,
+        hz,
+    )
 }
 
 /// Seconds since a process that started `start` ticks after boot, from `/proc/uptime`'s text.
