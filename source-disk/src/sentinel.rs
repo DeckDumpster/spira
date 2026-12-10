@@ -28,6 +28,8 @@ pub trait Repos {
     fn is_pr(&self, name: &str) -> Result<bool, String>;
     /// The ref `name` lands on.
     fn landref(&self, name: &str) -> Option<String>;
+    /// Every registered repository whose work lands by push, with its root.
+    fn push_roots(&self) -> Result<Vec<(String, String)>, String>;
 }
 
 pub trait Git {
@@ -35,6 +37,8 @@ pub trait Git {
     /// The sha `refname` names in `repo`.
     fn ref_sha(&self, repo: &str, refname: &str) -> Option<String>;
     fn is_ancestor(&self, repo: &str, tip: &str, onto: &str) -> bool;
+    /// The bead id of each `spira/<id>` branch the checkout at `root` holds.
+    fn spira_branches(&self, root: &str) -> Vec<String>;
 }
 
 /// The repo map and git as the harness has them.
@@ -67,6 +71,16 @@ impl Repos for Real {
     fn landref(&self, name: &str) -> Option<String> {
         spira_config::repos::landref(&Real::registry().ok()?, name)
     }
+
+    fn push_roots(&self) -> Result<Vec<(String, String)>, String> {
+        let reg = Real::registry()?;
+        Ok(reg
+            .all()
+            .into_iter()
+            .filter(|n| reg.land(n) == "push")
+            .filter_map(|n| reg.root(&n).map(|r| (n, r)))
+            .collect())
+    }
 }
 
 impl Git for Real {
@@ -80,6 +94,12 @@ impl Git for Real {
 
     fn is_ancestor(&self, repo: &str, tip: &str, onto: &str) -> bool {
         watchtower::git::is_ancestor(Some(repo), tip, onto)
+    }
+
+    fn spira_branches(&self, root: &str) -> Vec<String> {
+        spira_config::git_refs::spira_tips(Path::new(root))
+            .map(|tips| tips.into_keys().collect())
+            .unwrap_or_default()
     }
 }
 
@@ -195,6 +215,40 @@ pub fn alarms_held(env: &Env) -> Result<String, String> {
         &HeldSeen {
             noted: noted(&run_dir(env)?),
         },
+    )
+}
+
+/// `stack-conflicts.read`: each prerequisite's stack-conflict marker, as its recorded tip and age.
+pub fn stack_conflicts(env: &Env) -> Result<String, String> {
+    use spira_config::stack_conflict as markers;
+    let run = run_dir(env)?;
+    said(
+        "stack-conflicts.read",
+        &deciders::queue_starved::Seen {
+            report_secs: markers::REPORT_AGE.as_secs(),
+            markers: markers::marked(&run)
+                .into_iter()
+                .filter_map(|p| {
+                    let (tip, age) = markers::recorded(&run, &p)?;
+                    Some((p, (tip, age.as_secs())))
+                })
+                .collect(),
+        },
+    )
+}
+
+/// `push-branches.read`: each bead whose `spira/<id>` branch a push-mode repository holds, and the
+/// repositories holding it.
+pub fn push_branches(env: &Env) -> Result<String, String> {
+    let mut branches: std::collections::BTreeMap<String, Vec<String>> = Default::default();
+    for (name, root) in env.repos.push_roots()? {
+        for id in env.git.spira_branches(&root) {
+            branches.entry(id).or_default().push(name.clone());
+        }
+    }
+    said(
+        "push-branches.read",
+        &deciders::pilgrimage_close::Seen { branches },
     )
 }
 
@@ -357,6 +411,13 @@ mod tests {
         fn landref(&self, _: &str) -> Option<String> {
             Some("origin/main".into())
         }
+        fn push_roots(&self) -> Result<Vec<(String, String)>, String> {
+            Ok(self
+                .roots()?
+                .into_iter()
+                .filter(|(n, _)| !self.pr.iter().any(|p| p == n))
+                .collect())
+        }
     }
 
     impl Git for Fixture {
@@ -368,6 +429,13 @@ mod tests {
         }
         fn is_ancestor(&self, _: &str, tip: &str, onto: &str) -> bool {
             onto == "origin/main" && self.landed.iter().any(|t| t == tip)
+        }
+        fn spira_branches(&self, root: &str) -> Vec<String> {
+            self.refs
+                .iter()
+                .filter(|(r, _)| r == root)
+                .filter_map(|(_, n)| Some(n.strip_prefix("refs/heads/spira/")?.to_string()))
+                .collect()
         }
     }
 
@@ -525,6 +593,46 @@ mod tests {
                 ("sp-none", None, false)
             ]
         );
+    }
+
+    #[test_id(tdxcjqb)]
+    #[test]
+    fn every_push_mode_repository_branch_is_listed_with_the_repositories_holding_it_and_pr_ones_are_left_out() {
+        let dir = testkit::TempDir::new("source-push-branches");
+        let mut f = fixture(dir.path());
+        f.refs = vec![
+            ("root-a".into(), "refs/heads/spira/sp-a".into()),
+            ("root-a".into(), "refs/heads/spira/sp-b".into()),
+            ("root-b".into(), "refs/heads/spira/sp-b".into()),
+            ("root-a".into(), "refs/heads/other".into()),
+        ];
+        f.pr = vec!["beta".into()];
+        let seen: deciders::pilgrimage_close::Seen =
+            serde_json::from_str(&with(&f, push_branches).unwrap()).unwrap();
+        assert_eq!(
+            seen.branches,
+            [
+                ("sp-a".to_string(), vec!["alpha".to_string()]),
+                ("sp-b".to_string(), vec!["alpha".to_string()]),
+            ]
+            .into()
+        );
+    }
+
+    #[test_id(tha4e2u)]
+    #[test]
+    fn each_stack_conflict_marker_is_read_as_its_recorded_tip_and_age_with_the_age_that_reports_it() {
+        let dir = testkit::TempDir::new("source-stack-conflicts");
+        let f = fixture(dir.path());
+        let none: deciders::queue_starved::Seen =
+            serde_json::from_str(&with(&f, stack_conflicts).unwrap()).unwrap();
+        assert!(none.markers.is_empty());
+        spira_config::stack_conflict::record(dir.path(), "sp-p", "tip1");
+        let seen: deciders::queue_starved::Seen =
+            serde_json::from_str(&with(&f, stack_conflicts).unwrap()).unwrap();
+        assert_eq!(seen.report_secs, spira_config::stack_conflict::REPORT_AGE.as_secs());
+        assert_eq!(seen.markers.keys().collect::<Vec<_>>(), ["sp-p"]);
+        assert_eq!(seen.markers["sp-p"].0, "tip1");
     }
 
     #[test_id(t1ocvcr)]

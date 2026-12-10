@@ -1,0 +1,8 @@
+TYPE=string
+GROUP=lifecycle
+DOC=WHO A COMPLETED EPIC IS ANNOUNCED TO (comma-separated addresses); empty means the operator.
+DEFAULT<<'SPIRA_CONF_DEFAULT_EOF'
+    # WHO A COMPLETED EPIC IS ANNOUNCED TO (comma-separated addresses: the operator, `bead:<id>`
+    # or `log`). Empty means the operator.
+    : "${SPIRA_DEFAULT_WATCHERS:=}"
+SPIRA_CONF_DEFAULT_EOF
