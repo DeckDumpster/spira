@@ -766,25 +766,6 @@ fn check2_takeovers(rows: &[LifecycleRow], snap: &Snapshot, acts: &mut Vec<Act>)
     }
 }
 
-/// A builder stacked on a tip a round or gate found red is stopped, its branch kept.
-fn check2_doomed(lc: &[sentinel::model::LcRow], acts: &mut Vec<Act>) {
-    for (id, prereq, tip) in sentinel::pass_checks::doomed(lc) {
-        let text =
-            format!("stopped: stacked on {prereq} at {tip}, which a round or gate found red");
-        acts.push(act(
-            STOP_DOOMED,
-            format!("{id}:{prereq}:{tip}"),
-            Write {
-                id,
-                label: prereq,
-                cause: tip,
-                text,
-                ..Write::default()
-            },
-        ));
-    }
-}
-
 /// `lib.sh spira_event`'s act: one incident event line. `cause` carries the
 /// finding's remembered subject, so a failed effect can be forgotten.
 fn event(f: &Finding, title: &str, detail: &str) -> Act {
@@ -1166,7 +1147,6 @@ pub fn decide(carry: &Carry, snap: &Snapshot) -> (Carry, Vec<Act>) {
         if !snap.skip_reclaim {
             check2(rows, &lc, snap, now, &mut acts);
             check2_takeovers(rows, snap, &mut acts);
-            check2_doomed(&lc, &mut acts);
         }
     }
     if let Some(rows) = &snap.rows {
