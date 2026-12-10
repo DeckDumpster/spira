@@ -248,8 +248,6 @@ impl Phases {
         let name = match self.current {
             "scheduler" => "spira_observe_phase_seconds_scheduler",
             "dwell" => "spira_observe_phase_seconds_dwell",
-            "blocked" => "spira_observe_phase_seconds_blocked",
-            "open_rounds" => "spira_observe_phase_seconds_open_rounds",
             "mark_landed" => "spira_observe_phase_seconds_mark_landed",
             "mark_gated" => "spira_observe_phase_seconds_mark_gated",
             _ => "",
@@ -321,24 +319,6 @@ pub fn bead_ids(subjects: &str, prefix: &str) -> BTreeSet<String> {
         })
         .map(|w| w.trim_end_matches('.').to_string())
         .collect()
-}
-
-fn round_unended(state: &str) -> bool {
-    !matches!(state, "LANDED" | "SETTLED" | "ABANDONED" | "DISCARDED")
-}
-
-/// Per repo, batches short of a terminal state in any phase; a row naming no repo is skipped.
-pub fn open_rounds_by_repo(batches: &[Value]) -> BTreeMap<String, u64> {
-    let mut by = BTreeMap::new();
-    for b in batches {
-        let (Some(repo), Some(state)) = (b["repo"].as_str(), b["state"].as_str()) else {
-            continue;
-        };
-        if round_unended(state) {
-            *by.entry(repo.to_string()).or_default() += 1;
-        }
-    }
-    by
 }
 
 /// Per repo: rounds cut over the batch rows' day, how each ended, and how many ended inside
@@ -467,12 +447,6 @@ fn as_u64(v: &Value) -> Option<u64> {
 
 
 impl Alerted {
-    fn open_rounds(&self) -> Option<BTreeMap<String, u64>> {
-        Some(open_rounds_by_repo(
-            self.lc_json(&["list", "--batches"]).ok()?.as_array()?,
-        ))
-    }
-
     /// The rows waiting to land: SUBMITTED, CERTIFIED and IN_DELIVERY.
     pub fn waiting_rows(&self) -> Result<Value, String> {
         Ok(Value::Array(
@@ -873,7 +847,7 @@ impl Alerted {
                 format!("{part} had not answered in its bound of {} s (the {} phase; {seen}{waited})", total.as_secs(), phases.current)
             };
             let seen = self.run_volume.last().unwrap_or_default();
-            let blind = crate::watch_transitions::Snapshot { not_store: !store, activated_at: seen.last_activation(), activation: seen.current_activation(), maintenance: seen.maintenance.clone(), halt: seen.halt.clone(), ..crate::watch_transitions::blind(&why) };
+            let blind = crate::watch_transitions::Snapshot { not_store: !store, activated_at: seen.last_activation(), activation: seen.current_activation(), maintenance: seen.maintenance_seen(), halt: seen.halt.clone(), ..crate::watch_transitions::blind(&why) };
             serde_json::to_string(&blind).map_err(|e| e.to_string())
         })
     }
@@ -1010,23 +984,10 @@ impl Alerted {
             p.window_s,
             scheduler.as_deref(),
         );
-        phase("blocked");
         if snap.readable {
-            match self.listed_rows(&["list", "--state", "SUBMITTED,CERTIFIED"]) {
-                // BDQ_READ_CONSIDERED="LcClient is the spira-lc door; no bdq"
-                Ok(rows) => snap.blocked = crate::dependency::store_blocks(&rows),
-                Err(why) => {
-                    snap = wt::Snapshot {
-                        activated_at: snap.activated_at,
-                        activation: facts.current_activation(),
-                        maintenance: facts.maintenance.clone(),
-                        ..wt::blind(&format!("spira-lc list: {why}"))
-                    }
-                }
-            }
+            snap.activation = facts.current_activation();
+            snap.maintenance = facts.maintenance_seen();
         }
-        phase("open_rounds");
-        snap.open_rounds = self.open_rounds();
         snap.halt = facts.halt.clone();
         phase("mark_landed");
         wt::mark_landed(&mut snap, &|repo, tip| {

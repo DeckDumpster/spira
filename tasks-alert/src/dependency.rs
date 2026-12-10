@@ -1,40 +1,16 @@
-//! The rule for "waiting on a live dependency" is watcher-pure's; here are the reads that feed
-//! it. The bead → prerequisite map is each lifecycle row's `blocked_by` plus the batchers' refusals,
-//! whose entry wins. The row covers a bead no batcher has pooled.
+//! The rule for "waiting on a live dependency" is watcher-pure's, and the read of each lifecycle
+//! row's `blocked_by` the transitions decider's; the batchers' refusals reach a decider as their
+//! carries.
 
-use std::collections::BTreeMap;
-
-use runtime::event::Projection;
-
-use crate::peers;
-
+pub use deciders::watch_transitions::store_blocks;
 pub use watcher_pure::dependency::{
     blocked_by_text, blocker_of, clause, live_blocker, prerequisite_state, HELD, LIVE,
 };
 
-/// Every pool member either batcher refused, mapped to its first unlanded prerequisite.
-pub fn batcher_blocks(view: &Projection) -> BTreeMap<String, String> {
-    [peers::BATCHER_LOCAL, peers::BATCHER_FORGE]
-        .iter()
-        .flat_map(|b| peers::batcher_carry(b, view).repos.into_values())
-        .flat_map(|rc| rc.blocked)
-        .collect()
-}
-
-/// Each lifecycle row's bead mapped to the first prerequisite its `blocked_by` names.
-pub fn store_blocks(rows: &[serde_json::Value]) -> BTreeMap<String, String> {
-    rows.iter()
-        .filter_map(|r| {
-            Some((
-                r["bead_id"].as_str()?.to_string(),
-                r["blocked_by"].get(0)?.as_str()?.to_string(),
-            ))
-        })
-        .collect()
-}
-
 #[cfg(test)]
 mod tests {
+    use std::collections::BTreeMap;
+
     use super::*;
 
     fn blocked() -> BTreeMap<String, String> {
@@ -75,21 +51,8 @@ mod tests {
         );
     }
 
-    use runtime::event::{CorrelationId, Event, EventId, EventKind, StreamKey};
-
     fn row(bead: &str, by: &[&str]) -> serde_json::Value {
         serde_json::json!({"bead_id": bead, "blocked_by": by})
-    }
-
-    fn at_stream(view: &mut Projection, stream: &str, tag: &str, body: &str) {
-        view.push(&Event {
-            id: EventId(format!("{stream}/{tag}")),
-            stream: StreamKey(stream.into()),
-            kind: EventKind::new(tag, body),
-            at: 0,
-            cause: None,
-            correlation: CorrelationId("c".into()),
-        });
     }
 
     #[test_id(t1lpq27)]
@@ -172,30 +135,4 @@ mod tests {
         }
     }
 
-    #[test_id(t36ro59)]
-    #[test]
-    fn batcher_refusals_from_both_batchers_are_gathered_and_the_row_covers_the_rest() {
-        let mut view = Projection::default();
-        at_stream(
-            &mut view,
-            peers::BATCHER_LOCAL.stream,
-            peers::BATCHER_LOCAL.state,
-            r#"{"repos":{"r1":{"blocked":{"sp-a":"sp-x"}}}}"#,
-        );
-        at_stream(
-            &mut view,
-            peers::BATCHER_FORGE.stream,
-            peers::BATCHER_FORGE.state,
-            r#"{"repos":{"r2":{"blocked":{"sp-b":"sp-y"}},"r3":{"blocked":{"sp-c":"sp-z"}}}}"#,
-        );
-        assert_eq!(
-            batcher_blocks(&view),
-            BTreeMap::from([
-                ("sp-a".to_string(), "sp-x".to_string()),
-                ("sp-b".to_string(), "sp-y".to_string()),
-                ("sp-c".to_string(), "sp-z".to_string()),
-            ])
-        );
-        assert!(batcher_blocks(&Projection::default()).is_empty());
-    }
 }
