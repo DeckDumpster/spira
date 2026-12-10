@@ -3081,6 +3081,7 @@ dependencies = [
  "batcher",
  "batcher-cut",
  "bead",
+ "decider",
  "deciders",
  "forge",
  "landing-pass",

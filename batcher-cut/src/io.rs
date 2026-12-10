@@ -307,6 +307,10 @@ fn lc_answer(
 /// pool and the sifted tips are filters of it. A row outside those states is read by id through
 /// `lc_rows_of`, never by listing the store.
 pub fn lc_rows(env: &Env) -> Result<Vec<serde_json::Value>, String> {
+    let mut held = env.lc_rows.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(rows) = held.as_ref() {
+        return Ok(rows.clone());
+    }
     if let Some(views) = store_view::shared() {
         let q = store_view::RowQuery {
             states: &["SUBMITTED", "CERTIFIED"],
@@ -317,10 +321,6 @@ pub fn lc_rows(env: &Env) -> Result<Vec<serde_json::Value>, String> {
                 .map(|r| r.value)
                 .map_err(|e| format!("could not say: {e}"));
         }
-    }
-    let mut held = env.lc_rows.lock().unwrap_or_else(|e| e.into_inner());
-    if let Some(rows) = held.as_ref() {
-        return Ok(rows.clone());
     }
     let rows: Vec<serde_json::Value> =
         serde_json::from_str(&lcq(env, &["list", "--state", "SUBMITTED,CERTIFIED"])?)

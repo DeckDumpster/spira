@@ -1,0 +1,496 @@
+//! `batcher.local` on the decider contract: the observe request reads what is outside the
+//! store, the store reads arrive as facts, and each leg, git action, write and hand-off is an
+//! effect asked for.
+
+use std::collections::BTreeMap;
+
+use batcher_pure::pace;
+use decider::{
+    Arg, Asked, Decider, Decision, Effect, Event, Facts, Input, Outcome, Request, Row, Values,
+};
+use task_names::{CUT_WANTED, LOST_AT_RESTART, WORK_SUBMITTED};
+use unit_model::{
+    EventKind, RanOutput, UnitFacts, UnitHandle, UnitRan, UnitState, UNIT_FACTS, UNIT_RAN,
+};
+
+use super::{
+    decide_with, notes, on_outcome, on_ran_seeing, Act, Carry, Leg, Policy, Repo, RepoCarry, Round,
+    Snapshot, State, ACTS, CADENCE_MS, EFFECTS, EMITS, KEYS, LEG_MISSING_OBSERVES,
+    LEG_START_GRACE_MS, NAME, OBSERVE, OBSERVE_DEADLINE_MS, OUTCOME_WAIT_MS, STREAM,
+    UNDRIVEN_GRACE_S, VOID_GRACE_MS,
+};
+
+/// The fact name of the SUBMITTED and CERTIFIED rows, handed to the observe.
+pub const POOL: &str = "pool";
+/// The fact name of the rounds the store holds, open ones and those opened this second.
+pub const BATCHES: &str = "batches";
+/// The fact name of the effects the scheduler has asked for and not had answered.
+pub const OPEN_EFFECTS: &str = "open-effects";
+/// The stream the publish task listens on; `queue.step.publish_wanted` is handed to it.
+pub const PUBLISH_STREAM: &str = "task.publish";
+/// How long a `unit.facts` read may take.
+pub const FACTS_DEADLINE_MS: u64 = 10_000;
+/// What the store calls a round that has ended.
+const ENDED: [&str; 2] = ["LANDED", "ABANDONED"];
+
+/// What the observe request is asked: the keys pinned at start, the facts the store gave, and the
+/// state it reads for.
+#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct ObserveIn {
+    pub pinned: BTreeMap<String, String>,
+    pub enabled: bool,
+    pub now_ms: u64,
+    /// The rows of SUBMITTED and CERTIFIED beads as the store listed them; `None` when it could not.
+    pub pool: Option<String>,
+    pub carry: Carry,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Config {
+    pub pinned: BTreeMap<String, String>,
+    pub policy: Policy,
+    /// Whether the home repository is admitted: `SPIRA_BATCHER_ENABLE` is not `0`.
+    pub enabled: bool,
+}
+
+pub struct Decide {
+    asks: Vec<decider::Ask>,
+}
+
+impl Default for Decide {
+    fn default() -> Self {
+        let read = |fact: &str, argv: &[&str]| {
+            decider::Ask::read(fact, argv.iter().map(|a| Arg::text(a)).collect())
+        };
+        Decide {
+            asks: vec![
+                read(POOL, &["list", "--state", "SUBMITTED,CERTIFIED"]),
+                read(BATCHES, &["list", "--batches", "--window", "1"]),
+                read(OPEN_EFFECTS, &["journal", "open-effects"]),
+            ],
+        }
+    }
+}
+
+fn deadline_of(effect: &str) -> u64 {
+    ACTS.iter()
+        .find(|(name, _)| *name == effect)
+        .map(|(_, ms)| *ms)
+        .unwrap_or_else(|| {
+            panic!("{NAME}: decide asked for {effect}, which its Act table does not name")
+        })
+}
+
+fn effect(act: Act) -> Vec<Effect> {
+    if EMITS.contains(&act.effect.as_str()) {
+        return vec![Effect::Emit {
+            stream: PUBLISH_STREAM.into(),
+            tag: act.effect,
+            body: act.input,
+        }];
+    }
+    let deadline_ms = deadline_of(&act.effect);
+    vec![Effect::Request(Request {
+        name: act.effect,
+        key: act.key,
+        input: act.input,
+        deadline_ms,
+    })]
+}
+
+/// The first time after `now_ms` (the snapshot's clock) that a clock only the snapshot shows changes what `decide` does:
+/// an open round's undriven grace, a pause's own-lift bound, a cut hold's end.
+pub fn snapshot_look(policy: &Policy, rc: &RepoCarry, repo: &Repo, now_ms: u64) -> Option<u64> {
+    let undriven = repo
+        .open_round
+        .as_ref()
+        .filter(|o| !o.driven && o.phase == "opened" && o.age_secs < UNDRIVEN_GRACE_S)
+        .map(|o| now_ms + (UNDRIVEN_GRACE_S - o.age_secs) * 1000);
+    let own_lift = repo
+        .paused
+        .as_deref()
+        .filter(|text| !text.starts_with("hold:") && rc.pace.pause_lifts < pace::PAUSE_LIFTS_MAX)
+        .zip(repo.paused_since)
+        .map(|(_, since)| (since + policy.pause_lift_s) * 1000);
+    let cut_hold = repo.cut_hold_until.map(|until| until * 1000);
+    [undriven, own_lift, cut_hold]
+        .into_iter()
+        .flatten()
+        .filter(|at| *at > now_ms)
+        .min()
+}
+
+/// The first time after `now_ms` that a clock the carry holds runs out: each leg's start grace, its observe-miss spacing and
+/// deadline, a waiting round's outcome bound, a stacked round's void grace, an orphan's wait, and the snapshot's look.
+pub fn next_due(policy: &Policy, carry: &Carry, now_ms: u64) -> Option<u64> {
+    let mut at = vec![];
+    for rc in carry.repos.values() {
+        at.push(rc.look_at_ms);
+        if let Some(since) = rc.pace.orphan.first().map(|_| rc.pace.orphan_since_ms) {
+            at.push(since + policy.orphan_wait_s * 1000);
+        }
+        for r in rc.rounds() {
+            if r.leg.is_some() && leg_state(r.state) {
+                at.push(r.leg_at_ms + LEG_START_GRACE_MS);
+                at.push(
+                    r.leg_at_ms
+                        + super::leg_deadline_ms(
+                            policy,
+                            r.state == State::Attributing,
+                            r.members.len(),
+                        )
+                        + 1,
+                );
+                if r.leg_missing > 0 && r.leg_missing < LEG_MISSING_OBSERVES {
+                    at.push(now_ms + CADENCE_MS);
+                }
+            }
+            if r.stacked {
+                at.push(r.leg_at_ms + VOID_GRACE_MS + 1);
+            }
+            if let Some(w) = r.waiting.filter(|w| w.state == r.state) {
+                at.push(w.since_ms + OUTCOME_WAIT_MS + 1);
+                at.push(w.since_ms + VOID_GRACE_MS + 1);
+            }
+        }
+    }
+    at.into_iter().filter(|at| *at > now_ms).min()
+}
+
+fn leg_state(state: State) -> bool {
+    matches!(
+        state,
+        State::Corpus | State::Attributing | State::Certifying
+    )
+}
+
+/// The unit keys of the legs the carry has in flight: each is read through `unit.facts` on a
+/// tick, so a leg whose `unit.ran` was lost still ends.
+pub fn legs(carry: &Carry) -> Vec<String> {
+    let rounds = carry
+        .repos
+        .values()
+        .flat_map(|rc| rc.rounds())
+        .filter(|r| leg_state(r.state))
+        .filter_map(|r| r.leg);
+    rounds
+        .chain(
+            carry
+                .repos
+                .values()
+                .flat_map(|rc| rc.images.values().filter_map(|w| w.unit.clone())),
+        )
+        .collect()
+}
+
+fn facts_probe(key: &str) -> Option<Effect> {
+    let handle = UnitHandle::of(NAME, key).ok()?;
+    Some(Effect::Probe(Request {
+        name: UNIT_FACTS.into(),
+        key: format!("{UNIT_FACTS}/{}", handle.name),
+        input: serde_json::to_string(&handle).ok()?,
+        deadline_ms: FACTS_DEADLINE_MS,
+    }))
+}
+
+/// The run `body` (a `unit.facts` answer) reports for the unit `input` names, once it has ended.
+fn ran_from_facts(input: &str, body: &str) -> Option<UnitRan> {
+    let handle: UnitHandle = serde_json::from_str(input).ok()?;
+    let facts: UnitFacts = serde_json::from_str(body).ok()?;
+    let ended = matches!(facts.state, UnitState::Inactive | UnitState::Failed);
+    Some(UnitRan {
+        handle,
+        exit: facts.exit.filter(|_| ended)?,
+        duration_ms: 0,
+    })
+}
+
+/// The rounds the store listed, by batch id.
+fn listed_rounds(facts: &Facts) -> Result<BTreeMap<String, serde_json::Value>, String> {
+    let body = facts.read(BATCHES)?;
+    let rows: Vec<serde_json::Value> =
+        serde_json::from_str(body).map_err(|e| format!("{BATCHES} is unreadable: {e}"))?;
+    Ok(rows
+        .into_iter()
+        .filter_map(|r| Some((r["batch_id"].as_str()?.to_string(), r)))
+        .collect())
+}
+
+fn ended(row: &serde_json::Value) -> bool {
+    row["state"].as_str().is_some_and(|s| ENDED.contains(&s))
+}
+
+/// The round `batch` of `repo` as the store lists it now, when it is open; the store's list
+/// names who ejected nobody, so each ejection is read as the batcher's own.
+fn round_now(facts: Result<&Facts, &str>, repo: &str, batch: &str) -> Option<Round> {
+    let rounds = listed_rounds(facts.ok()?).ok()?;
+    let row = rounds
+        .get(batch)
+        .filter(|r| r["repo"] == repo && !ended(r))?;
+    let text = |v: &serde_json::Value, k: &str| v[k].as_str().unwrap_or_default().to_string();
+    let members = row["members"].as_array().cloned().unwrap_or_default();
+    let ejected: Vec<String> = row["ejected"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .map(|e| text(e, "bead_id"))
+        .collect();
+    Some(Round {
+        id: batch.to_string(),
+        members: members.iter().map(|m| text(m, "bead_id")).collect(),
+        tips: members.iter().map(|m| text(m, "tip")).collect(),
+        head: text(row, "head"),
+        ejected_by: vec![batcher_pure::cut::BATCHER_ACTOR.to_string(); ejected.len()],
+        ejected,
+        ..Round::default()
+    })
+}
+
+/// The batch whose leg `ran` ends, when the carry holds one.
+fn leg_batch(carry: &Carry, ran: &UnitRan) -> Option<(String, String)> {
+    let key = ran.key_for(NAME)?;
+    carry.repos.iter().find_map(|(repo, rc)| {
+        rc.rounds()
+            .into_iter()
+            .find(|r| r.leg.as_deref() == Some(key.as_str()) && leg_state(r.state))
+            .and_then(|r| r.batch)
+            .map(|b| (repo.clone(), b))
+    })
+}
+
+/// The names of the effects of this task asked for and not answered, by the repo each one's
+/// input names.
+fn flying(facts: &Facts) -> Result<BTreeMap<String, Vec<String>>, String> {
+    let body = facts.read(OPEN_EFFECTS)?;
+    let rows: Vec<serde_json::Value> =
+        serde_json::from_str(body).map_err(|e| format!("{OPEN_EFFECTS} is unreadable: {e}"))?;
+    let mut by_repo: BTreeMap<String, Vec<String>> = BTreeMap::new();
+    for row in rows.iter().filter(|r| r["stream"] == STREAM) {
+        let (Some(name), Some(input)) =
+            (row["spec"]["name"].as_str(), row["spec"]["input"].as_str())
+        else {
+            continue;
+        };
+        if let Ok(leg) = serde_json::from_str::<Leg>(input) {
+            by_repo.entry(leg.repo).or_default().push(name.to_string());
+        }
+    }
+    Ok(by_repo)
+}
+
+impl Decide {
+    fn unchanged(&self, input: &Input<'_, Carry, Config>) -> Decision<Carry> {
+        Decision {
+            effects: vec![],
+            carry: input.carried.clone(),
+            next_wake_ms: next_due(&input.config.policy, input.carried, input.now_ms),
+        }
+    }
+
+    fn observe(&self, input: &Input<'_, Carry, Config>) -> Effect {
+        let ask = ObserveIn {
+            pinned: input.config.pinned.clone(),
+            enabled: input.config.enabled,
+            now_ms: input.now_ms,
+            pool: input
+                .facts
+                .ok()
+                .and_then(|f| f.read(POOL).ok())
+                .map(str::to_string),
+            carry: input.carried.clone(),
+        };
+        Effect::Probe(Request {
+            name: OBSERVE.into(),
+            key: OBSERVE.into(),
+            input: serde_json::to_string(&ask).unwrap_or_default(),
+            deadline_ms: OBSERVE_DEADLINE_MS,
+        })
+    }
+
+    /// The tick: observe, and read each leg in flight so that a lost `unit.ran` still ends it.
+    fn wake(&self, input: &Input<'_, Carry, Config>) -> Decision<Carry> {
+        let mut decision = self.unchanged(input);
+        decision.effects.push(self.observe(input));
+        decision
+            .effects
+            .extend(legs(input.carried).iter().filter_map(|k| facts_probe(k)));
+        decision
+    }
+
+    fn stepped(
+        &self,
+        input: &Input<'_, Carry, Config>,
+        next: Carry,
+        acts: Vec<Act>,
+        look_again: bool,
+    ) -> Decision<Carry> {
+        let due = next_due(&input.config.policy, &next, input.now_ms);
+        Decision {
+            effects: acts.into_iter().flat_map(effect).collect(),
+            carry: next,
+            next_wake_ms: if look_again { Some(input.now_ms) } else { due },
+        }
+    }
+
+    fn ran(
+        &self,
+        input: &Input<'_, Carry, Config>,
+        ran: &UnitRan,
+        out: &RanOutput,
+    ) -> Decision<Carry> {
+        let carry = input.carried;
+        let ended = leg_batch(carry, ran).is_some_and(|(repo, batch)| {
+            input
+                .facts
+                .ok()
+                .and_then(|f| listed_rounds(f).ok())
+                .and_then(|rounds| rounds.get(&batch).map(|r| r["repo"] == repo && ended(r)))
+                .unwrap_or(false)
+        });
+        if ended {
+            return self.unchanged(input);
+        }
+        let seen = |repo: &str, batch: &str| round_now(input.facts, repo, batch);
+        match on_ran_seeing(carry, ran, out, input.now_ms, &seen) {
+            Some((next, acts)) => self.stepped(input, next, acts, true),
+            None => self.unchanged(input),
+        }
+    }
+
+    fn observed(&self, input: &Input<'_, Carry, Config>, body: &str) -> Decision<Carry> {
+        let Ok(mut snap) = serde_json::from_str::<Snapshot>(body) else {
+            eprintln!("{NAME}: observe answered something that is not a snapshot");
+            return Decision {
+                next_wake_ms: Some(input.now_ms + CADENCE_MS),
+                ..self.unchanged(input)
+            };
+        };
+        let mut flying = match input.facts.map_err(str::to_string).and_then(flying) {
+            Ok(f) => Some(f),
+            Err(why) => {
+                eprintln!("{NAME}: the effects in flight are unknown: {why}");
+                None
+            }
+        };
+        for (name, repo) in &mut snap.repos {
+            repo.in_flight = flying.as_mut().map(|f| f.remove(name).unwrap_or_default());
+        }
+        let policy = &input.config.policy;
+        let (mut next, acts) = decide_with(policy, input.carried, &snap);
+        for (name, repo) in &snap.repos {
+            if let Some(rc) = next.repos.get_mut(name) {
+                rc.look_at_ms = snapshot_look(policy, rc, repo, snap.now_ms)
+                    .map_or(0, |at| input.now_ms + (at - snap.now_ms));
+            }
+        }
+        for line in notes(input.carried, &next) {
+            eprintln!("{line}");
+        }
+        self.stepped(input, next, acts, false)
+    }
+
+    fn answered(
+        &self,
+        input: &Input<'_, Carry, Config>,
+        asked: &Asked,
+        outcome: &Outcome,
+    ) -> Decision<Carry> {
+        let lost = matches!(
+            outcome,
+            Outcome::TimedOut {
+                lost_at_restart: true
+            }
+        );
+        let name = asked.name.as_str();
+        let mut decision = match (name, outcome) {
+            (UNIT_FACTS, Outcome::Succeeded(body)) => match ran_from_facts(&asked.input, body) {
+                Some(ran) => self.ran(input, &ran, &RanOutput::default()),
+                None => self.unchanged(input),
+            },
+            (UNIT_FACTS, _) => self.unchanged(input),
+            (OBSERVE, Outcome::Succeeded(body)) => self.observed(input, body),
+            (OBSERVE, _) => {
+                eprintln!("{NAME}: observe did not succeed: {outcome:?}");
+                self.unchanged(input)
+            }
+            (effect, _) if EFFECTS.contains(&effect) => {
+                match serde_json::from_str::<Leg>(&asked.input) {
+                    Ok(leg) => {
+                        let (ok, body) = match outcome {
+                            Outcome::Succeeded(body) => (true, body.as_str()),
+                            Outcome::Failed(why) => (false, why.as_str()),
+                            Outcome::TimedOut { lost_at_restart } => (
+                                false,
+                                if *lost_at_restart {
+                                    LOST_AT_RESTART
+                                } else {
+                                    "timed out"
+                                },
+                            ),
+                        };
+                        let (next, acts) =
+                            on_outcome(input.carried, effect, ok, body, &leg, input.now_ms);
+                        self.stepped(input, next, acts, false)
+                    }
+                    Err(_) => self.unchanged(input),
+                }
+            }
+            _ => self.unchanged(input),
+        };
+        let failed = matches!(outcome, Outcome::Failed(_) | Outcome::TimedOut { .. });
+        if failed && !lost && name != UNIT_FACTS {
+            let retry = input.now_ms + CADENCE_MS;
+            decision.next_wake_ms = Some(decision.next_wake_ms.map_or(retry, |at| at.min(retry)));
+        }
+        decision
+    }
+}
+
+impl Decider for Decide {
+    type State = Carry;
+    type Config = Config;
+    const ROWS: &'static [Row] = &[Row::Map("repos")];
+    const HEARS: &'static [&'static str] = &[WORK_SUBMITTED, CUT_WANTED, UNIT_RAN];
+
+    fn configure(values: &Values) -> Result<Config, String> {
+        let pinned: BTreeMap<String, String> = KEYS
+            .iter()
+            .map(|k| values.get(k).map(|v| (k.to_string(), v.to_string())))
+            .collect::<Result<_, _>>()?;
+        Ok(Config {
+            policy: Policy::pinned(&pinned),
+            enabled: pinned
+                .get("SPIRA_BATCHER_ENABLE")
+                .is_some_and(|v| v.trim() != "0"),
+            pinned,
+        })
+    }
+
+    fn declares(&self) -> &[decider::Ask] {
+        &self.asks
+    }
+
+    fn decide(&self, input: &Input<'_, Carry, Config>) -> Decision<Carry> {
+        match input.event {
+            Event::Woke => self.wake(input),
+            Event::Heard { tag, body } if tag == UNIT_RAN => {
+                let kind = EventKind::new(UNIT_RAN, body);
+                match UnitRan::from_event_kind(&kind) {
+                    Some(ran) => self.ran(
+                        input,
+                        &ran,
+                        &RanOutput::from_event_kind(&kind).unwrap_or_default(),
+                    ),
+                    None => self.unchanged(input),
+                }
+            }
+            Event::Heard { tag, .. } if tag == WORK_SUBMITTED || tag == CUT_WANTED => {
+                let mut decision = self.unchanged(input);
+                decision.effects.push(self.observe(input));
+                decision
+            }
+            Event::Heard { .. } => self.unchanged(input),
+            Event::Answered { asked, outcome } => self.answered(input, asked, outcome),
+        }
+    }
+}
