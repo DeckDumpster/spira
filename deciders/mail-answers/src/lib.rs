@@ -227,7 +227,8 @@ fn request(name: &str, j: &Job, deadline_ms: u64) -> Request {
     }
 }
 
-fn mail_prefix(mailbox: &str) -> String {
+/// The topic prefix of a mailbox's retained unread mail.
+pub fn mail_prefix(mailbox: &str) -> String {
     format!("mail/{mailbox}")
 }
 

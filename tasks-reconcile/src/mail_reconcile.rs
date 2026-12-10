@@ -31,10 +31,6 @@ pub fn boot() -> (&'static str, &'static str, EventKind) {
     ("mail.answers/boot", STREAM, EventKind::new(TICK, ""))
 }
 
-fn mail_prefix(mailbox: &str) -> String {
-    format!("mail/{mailbox}")
-}
-
 /// The ledger directory under the run dir (`main.rs`'s `<SPIRA_RUN>/mail-reconcile`).
 fn ledger(e: &impl crate::Host) -> std::path::PathBuf {
     ledger_under(e.run_dir())
