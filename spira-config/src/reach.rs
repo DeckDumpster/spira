@@ -420,6 +420,58 @@ mod tests {
         );
     }
 
+    #[test_id(t7hgrzz)]
+    #[test]
+    fn a_new_top_level_crate_is_a_member_with_no_edit_to_the_root_manifest() {
+        let root = testkit::manifest_dir().parent().unwrap().to_path_buf();
+        let t = testkit::TempDir::new("spira-config-reach-new-crate");
+        std::fs::copy(root.join("Cargo.toml"), t.path().join("Cargo.toml")).unwrap();
+        std::fs::create_dir_all(t.path().join("brand-new-crate")).unwrap();
+        std::fs::write(
+            t.path().join("brand-new-crate/Cargo.toml"),
+            "[package]\nname = \"brand-new-crate\"\n",
+        )
+        .unwrap();
+        let manifest: toml::Table = std::fs::read_to_string(t.path().join("Cargo.toml"))
+            .unwrap()
+            .parse()
+            .unwrap();
+        let members = disk_members(t.path(), &manifest).unwrap();
+        assert!(
+            members.iter().any(|m| m == "brand-new-crate"),
+            "brand-new-crate is not a member of the root manifest's workspace: {members:?}"
+        );
+    }
+
+    #[test_id(t90926c)]
+    #[test]
+    fn every_top_level_directory_a_member_pattern_matches_without_a_crate_is_excluded() {
+        let root = testkit::manifest_dir().parent().unwrap().to_path_buf();
+        let manifest: toml::Table = std::fs::read_to_string(root.join("Cargo.toml"))
+            .unwrap()
+            .parse()
+            .unwrap();
+        let (members, exclude) = workspace_members::workspace_patterns(&manifest).unwrap();
+        let mut crateless: Vec<String> = std::fs::read_dir(&root)
+            .unwrap()
+            .flatten()
+            .filter(|e| e.path().is_dir() && !e.path().join("Cargo.toml").is_file())
+            .map(|e| e.file_name().to_string_lossy().to_string())
+            .collect();
+        crateless.extend(["bin", "model-bin", "target", "wiki"].map(String::from));
+        let mut unexcluded: Vec<&String> = crateless
+            .iter()
+            .filter(|d| members.iter().any(|m| !m.contains('/') && glob_match(m, d)))
+            .filter(|d| !exclude.contains(d))
+            .collect();
+        unexcluded.sort();
+        unexcluded.dedup();
+        assert!(
+            unexcluded.is_empty(),
+            "cargo refuses a member pattern matching a directory with no Cargo.toml; exclude these: {unexcluded:?}"
+        );
+    }
+
     #[test_id(t5tb9jm)]
     #[test]
     fn a_crate_the_members_do_not_name_is_found_outside_the_workspace() {
