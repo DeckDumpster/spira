@@ -12,7 +12,7 @@ use decider::{
 use runtime::event::*;
 use runtime::rows::Part;
 
-use crate::answers::{answered_spec, carried, lost_at_restart};
+use crate::answers::{answered_spec, carried, lost_at_restart, spec_of};
 use crate::watch_topics;
 
 /// Where a decider's turns and carry live on the journal.
@@ -52,10 +52,17 @@ impl<D: Decider> Decides<D> {
             decider,
             config,
             wiring,
-            interests: [wiring.wake, wiring.heard, EFFECT_SUCCEEDED, EFFECT_FAILED, EFFECT_TIMED_OUT]
-                .into_iter()
-                .chain(D::HEARS.iter().map(|t| interned(t.to_string())))
-                .collect(),
+            interests: [
+                wiring.wake,
+                wiring.heard,
+                EFFECT_SUCCEEDED,
+                EFFECT_FAILED,
+                EFFECT_TIMED_OUT,
+                EFFECT_SHADOWED,
+            ]
+            .into_iter()
+            .chain(D::HEARS.iter().map(|t| interned(t.to_string())))
+            .collect(),
         }
     }
 
@@ -99,6 +106,19 @@ impl<D: Decider> Decides<D> {
         if ev.kind.tag == self.wiring.wake {
             return reads.is_empty().then_some(Turn {
                 event: decider::Event::Woke,
+                facts: None,
+            });
+        }
+        if ev.kind.tag == EFFECT_SHADOWED {
+            let spec = spec_of(ev).filter(|s| reads.iter().all(|r| r.name != s.name))?;
+            return Some(Turn {
+                event: decider::Event::Answered {
+                    asked: Asked {
+                        name: spec.name,
+                        input: spec.input,
+                    },
+                    outcome: Outcome::Shadowed,
+                },
                 facts: None,
             });
         }
@@ -759,6 +779,107 @@ mod tests {
             "{:?}",
             rig.journaled()
         );
+    }
+
+    /// Asks for `t.write` once when woken with nothing carried, carrying a marker; records each
+    /// turn's event beside the marker that turn was handed.
+    #[derive(Default)]
+    struct Remembers;
+
+    #[derive(Default, PartialEq, serde::Serialize, serde::Deserialize)]
+    struct Remembered {
+        marker: Option<String>,
+        turns: Vec<(String, Option<String>)>,
+    }
+
+    impl Decider for Remembers {
+        type State = Remembered;
+        type Config = ();
+
+        fn configure(_: &Values) -> Result<(), String> {
+            Ok(())
+        }
+
+        fn declares(&self) -> &[Ask] {
+            &[]
+        }
+
+        fn decide(&self, input: &Input<'_, Remembered, ()>) -> Decision<Remembered> {
+            let mut turns = input.carried.turns.clone();
+            turns.push((format!("{:?}", input.event), input.carried.marker.clone()));
+            let first = matches!(input.event, DEvent::Woke) && input.carried.marker.is_none();
+            Decision {
+                effects: if first { vec![ask("t.write")] } else { vec![] },
+                carry: Remembered {
+                    marker: Some("in flight".into()),
+                    turns,
+                },
+                next_wake_ms: None,
+            }
+        }
+    }
+
+    fn remembered(rig: &TaskRig) -> Vec<(String, Option<String>)> {
+        rig.journaled()
+            .iter()
+            .rev()
+            .find(|e| e.kind.tag == "t.state")
+            .map(|e| {
+                serde_json::from_str::<Remembered>(&e.kind.body)
+                    .unwrap()
+                    .turns
+            })
+            .unwrap_or_default()
+    }
+
+    fn remembering(mode: Mode) -> (TaskRig, &'static str, EventKind) {
+        let reg =
+            registration::<Remembers>("t", &[], &["t.write"], &BTreeMap::new()).with_mode(mode);
+        let (_, stream, tick) = boot("t");
+        (TaskRig::new(1, reg).unwrap(), stream, tick)
+    }
+
+    #[test_id(toohigs)]
+    #[test]
+    fn a_request_shadowed_under_observe_is_answered_shadowed_once_with_the_carry_intact() {
+        let (mut rig, stream, tick) = remembering(Mode::Observe);
+        rig.tick(stream, tick).unwrap();
+        let shadowed = rig.shadowed();
+        assert_eq!(
+            shadowed
+                .iter()
+                .map(|s| (s.name.as_str(), s.input.as_str()))
+                .collect::<Vec<_>>(),
+            [("t.write", "in")]
+        );
+        assert!(rig.requested().is_empty(), "{:?}", rig.requested());
+        let answered = DEvent::Answered {
+            asked: Asked {
+                name: "t.write".into(),
+                input: "in".into(),
+            },
+            outcome: Outcome::Shadowed,
+        };
+        assert_eq!(
+            remembered(&rig),
+            [
+                (format!("{:?}", DEvent::Woke), None),
+                (format!("{answered:?}"), Some("in flight".to_string())),
+            ]
+        );
+    }
+
+    #[test_id(t639l43)]
+    #[test]
+    fn a_request_held_by_a_halt_under_act_is_not_answered_shadowed() {
+        let (mut rig, stream, tick) = remembering(Mode::Act);
+        rig.deliver(HALT_STREAM, EventKind::new(SCHEDULER_HALTED, "test"))
+            .unwrap();
+        rig.tick(stream, tick).unwrap();
+        assert!(rig.requested().is_empty(), "{:?}", rig.requested());
+        assert!(rig.shadowed().is_empty());
+        assert!(rig.journaled().iter().any(|e| e.kind.tag == EFFECT_HELD));
+        assert_eq!(remembered(&rig), [(format!("{:?}", DEvent::Woke), None)]);
     }
 
     struct Hears;
