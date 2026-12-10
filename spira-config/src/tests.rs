@@ -1155,3 +1155,38 @@ fn every_export_key_is_registered() {
         "EXPORT_KEYS names keys the registry does not declare: {unregistered:?}"
     );
 }
+
+#[test_id(tt1jqob)]
+#[test]
+fn a_persona_naming_an_unregistered_executor_is_refused_naming_both() {
+    let e = validate("[persona.builder]\nmodel = \"m\"\nexecutor = \"far\"\n").unwrap_err();
+    assert!(
+        e.contains("persona.builder.executor") && e.contains("\"far\""),
+        "{e}"
+    );
+}
+
+#[test_id(t2vcesh)]
+#[test]
+fn a_persona_naming_local_or_a_registered_executor_validates() {
+    validate("[persona.builder]\nmodel = \"m\"\nexecutor = \"local\"\n").unwrap();
+    let dir = testkit::TempDir::new("executor-adapter");
+    let adapter = dir.join("adapter").display().to_string();
+    let doc = validate(&format!(
+        "[executor.far]\ncommand = [\"{adapter}\", \"--zone\", \"a\"]\n\n[persona.builder]\nmodel = \"m\"\nexecutor = \"far\"\n"
+    ))
+    .unwrap();
+    assert_eq!(doc.persona["builder"].executor.as_deref(), Some("far"));
+    assert_eq!(doc.executor["far"].command[0], adapter);
+}
+
+#[test_id(txy1wgz)]
+#[test]
+fn local_cannot_be_registered_and_an_adapter_is_an_absolute_program() {
+    let e = validate("[executor.local]\ncommand = [\"/x\"]\n").unwrap_err();
+    assert!(e.contains("executor.local"), "{e}");
+    let e = validate("[executor.far]\ncommand = [\"adapter\"]\n").unwrap_err();
+    assert!(e.contains("executor.far.command"), "{e}");
+    let e = validate("[executor.far]\n").unwrap_err();
+    assert!(e.contains("executor.far.command"), "{e}");
+}

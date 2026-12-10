@@ -247,6 +247,34 @@ session ran to its own end and left the bead open (unlanded, no progress, not ju
 session's own, for example 124 at the wall cap. A sweep exits 0 when its session's outcome is unlanded or
 killed, otherwise with the session's code.
 
+**Executors.** `persona.<rune>.executor` names where the rune's item sessions run: `local` (the default, a
+process on this host) or an `[executor.<name>]` registered in the config document, whose `command` is an
+adapter program the deployment supplies. Dwarf still claims, renders the brief, keeps the lease, reads the
+trace, judges and tears down the same way for both. The adapter is run as `<command…> <verb> <request.json>`,
+the request being the JSON file `<run>/<bead>.executor.json` (owner-only): `executor`, `bead`, `persona`,
+`repo`, `branch`, `commit` (the branch tip the session starts from), `worktree`, `run_dir`, `store_address`
+(the session's own door to the lifecycle service), `log`, `failure_file`, `compile_marks`, `system_prompt`,
+`task`, `prog`, `args` and `env`. It holds no forge credential and no agent sign-in secret; signing in on the
+worker is the adapter's setup. Every path in it must be valid inside the session's environment, so the brief is
+byte-identical on every executor.
+
+| Verb | The adapter owes |
+|---|---|
+| `prepare` | The environment: the item's worktree at `commit`; `store_address` reachable, and nothing else of the service. |
+| `run` | The session: the task on stdin, the agent's output on stdout and stderr (dwarf appends it to `<run>/<bead>.log`), its exit code as the adapter's own. TERM ends the whole session tree. Mail and amendment hooks run as on `local`. |
+| `sync` | Every commit the session made is on `branch` in `repo`, and the item's worktree follows it. Only that branch is written. Run before a `work submit` of the session is relayed and when the session ends. |
+| `procs` | One JSON object per line for each process under the agent: `pid`, `start` (epoch seconds), `wchar` or null, `argv`. The heartbeat's stillness reading. |
+| `compiling` | Exit 0 while a compile the session started runs, else 1. Compile time is left out of the session cap. |
+| `stop` | Ends the session tree if it still runs. |
+
+A step other than `run` is cut at `STEP_DEADLINE_SECS`; `procs` and `compiling` at five seconds. An adapter
+that cannot prepare, start or keep the session writes why to `failure_file`. A non-empty file is the executor's
+failure whatever the adapter exits with: dwarf asks the adapter to `stop`, closes the session's door, ends the
+run as a harness failure carrying the adapter's message, and the item is released with no attempt charged.
+A failed `sync` is the same failure. The cap (124) and a stop (128 plus the signal) are reported by dwarf
+itself from the adapter's process. `dwarf/tests/fixtures/executor-adapter.sh` is a fixture adapter, used by
+`dwarf/tests/executor.rs`; it places the session in its own namespaces when the host allows them.
+
 **Sweep.** `--sweep` runs the persona with no bead: the same capacity checks, an identity file whose lease a
 side thread renews, the statutes plus the given prompt (or the rune's prompt) as the brief, and a `done`
 line. `ops_sweep.rs` exposes the same steps separately so the scheduler can run the session as its own unit.
