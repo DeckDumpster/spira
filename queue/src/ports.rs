@@ -935,6 +935,9 @@ pub trait ConfigStore {
         land: &str,
         base: &str,
     ) -> Result<(), String>;
+    /// The gate-owned paths registered for `name` (`spira_config::gate_owned`); Err when the
+    /// registration cannot be read.
+    fn gate_owned(&self, name: &str) -> Result<Vec<String>, String>;
 }
 
 pub trait Clock {
