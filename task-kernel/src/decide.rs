@@ -481,8 +481,18 @@ impl<D: Decider> Handler for Decides<D> {
         let event = turn.event;
         let carried_state: D::State = carried(view, &ev.stream, self.wiring.state);
         let none = Facts::default();
+        let merged;
         let facts = match (&turn.facts, ctx.facts()) {
-            (Some(Ok(facts)), _) => Ok(facts),
+            (Some(Ok(published)), Some(Ok(read))) => {
+                merged = Facts {
+                    wiki: published.wiki.clone(),
+                    published: published.published.clone(),
+                    ..read.clone()
+                };
+                Ok(&merged)
+            }
+            (Some(Ok(_)), Some(Err(why))) => Err(why.as_str()),
+            (Some(Ok(facts)), None) => Ok(facts),
             (Some(Err(why)), _) => Err(why.as_str()),
             (None, None) => Ok(&none),
             (None, Some(Ok(facts))) => Ok(facts),
@@ -1201,6 +1211,30 @@ mod tests {
             seen.iter().all(|asks| asks.len() == 1),
             "a peer's carry is read from the scheduler, not the source: {seen:?}"
         );
+    }
+
+    struct ReadsAndPublished;
+
+    impl Plan for ReadsAndPublished {
+        fn asks() -> Vec<Ask> {
+            vec![
+                Ask::read("seq", vec![Arg::text("event-seq")]),
+                Ask::Published { fact: "sweep.x" },
+            ]
+        }
+    }
+
+    #[test_id(t0tlxi3)]
+    #[test]
+    fn a_turn_on_a_published_answer_is_also_given_the_store_reads_the_decider_declared() {
+        let (reg, stream, tick) = rig_of::<ReadsAndPublished>("t", &["src.sweep.x"]);
+        let mut rig = TaskRig::new(1, reg)
+            .unwrap()
+            .with_facts(Arc::new(Source(Mutex::new(vec![]))))
+            .double("src.sweep.x", |_| Ok("{\"n\":1}".into()));
+        rig.tick(stream, tick).unwrap();
+        let turn = turns(&rig, "t").pop().expect("the published answer is a turn");
+        assert!(turn.contains("reads={\"seq\""), "{turn}");
     }
 
     #[test_id(tc9o24e)]
