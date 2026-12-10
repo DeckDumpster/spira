@@ -23,8 +23,6 @@ pub const MENDS: &str = "mends/";
 /// Each GitHub bead's pending issue closeout, `gh-closeout/<bead>`: written in the txn that
 /// moves the bead to LANDED, SUPERSEDED or DROPPED, deleted once the issue is settled.
 pub const GH_CLOSEOUTS: &str = "gh-closeout/";
-/// What the reconciler's row engine keeps per gap, `reconciler/rows/<component of the row name>`.
-pub const RECONCILER_ROWS: &str = "reconciler/rows/";
 /// Each incident raised and not yet filed, `incidents/<component of the bounded reference>`.
 pub const INCIDENTS: &str = "incidents/";
 pub const BATCHES: &str = "batches/";
@@ -147,10 +145,6 @@ pub fn work_request(id: &str) -> String {
 
 pub fn work_request_index(state: &str) -> String {
     format!("{WORK_REQUEST_INDEX}{state}/")
-}
-
-pub fn reconciler_row(row: &str) -> String {
-    format!("{RECONCILER_ROWS}{}", component(row))
 }
 
 pub fn gh_closeout(id: &str) -> String {

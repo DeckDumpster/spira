@@ -10,7 +10,6 @@ use task_kernel::Settings;
 /// What a row reads of the settings beyond [`Settings`]: each watcher's own pinned config.
 pub trait Config: Settings + 'static {
     fn sweep_secs(&self) -> u64;
-    fn reconciler_backstop_secs(&self) -> u64;
     fn watchers(&self) -> &crate::config::WatcherConfigs;
 }
 

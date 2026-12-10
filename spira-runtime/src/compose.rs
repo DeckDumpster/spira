@@ -4,7 +4,6 @@
 
 use std::sync::Arc;
 
-use reconciler_engine::table::Incidents;
 use runtime::engine::StatusBoard;
 use runtime::host::{ServeOpts, TurnHook};
 use runtime::ports::Clock;
@@ -33,7 +32,6 @@ pub struct Edges {
     pub logs: LogSink,
     pub log_queue: usize,
     pub debug: bool,
-    pub incidents: Box<dyn Incidents>,
     pub vm_pool: Option<Arc<round_vm::pool::Pool>>,
     /// Where the engine marks the handler call in progress.
     pub marker: Arc<dyn Marker>,
@@ -72,14 +70,6 @@ pub fn compose(settings: &Settings, edges: Edges) -> Hosted {
     )));
     let operator_mail = runtime_watchers::effects::operator_env(edges.mail.clone());
     let concierge_mail = runtime_watchers::effects::concierge_env(edges.mail);
-    let row_host = runtime_watchers::row_host::RowHost::over(
-        settings.reconciler_table,
-        settings.reconciler_rows.clone(),
-        &settings.host.lc_socket,
-        settings.host.metrics_endpoint.as_deref(),
-        edges.clock.clone(),
-        edges.incidents,
-    );
     let effects = Arc::new(Effects {
         heartbeat_url: settings.heartbeat_url.clone(),
         dial: edges.dial.clone(),
@@ -90,7 +80,6 @@ pub fn compose(settings: &Settings, edges: Edges) -> Hosted {
         forge: settings.watchers.forge.clone(),
         mail: Some(Arc::new(operator_mail)),
         reconciler: Some(settings.watchers.reconciler.clone()),
-        row_host: Some(Arc::new(row_host)),
         concierge_mail: Some(Arc::new(concierge_mail)),
         units: Some(edges.units.units()),
         board: Some(board.clone()),
