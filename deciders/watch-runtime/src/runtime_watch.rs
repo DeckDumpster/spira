@@ -1,12 +1,17 @@
 //! A repo pinning a language release upstream no longer supports gets exactly one open bump
 //! bead per runtime. An upstream source that cannot be read is "cannot check", never support.
 
-#[cfg(test)]
-#[macro_use]
-extern crate spira_test_id;
 use std::collections::BTreeMap;
 
-pub mod real;
+/// The upstream documents the scheduler's probe fetches.
+pub mod urls {
+    pub const RUST_URL: &str = "https://static.rust-lang.org/dist/channel-rust-stable.toml";
+    pub const NODE_SCHEDULE_URL: &str =
+        "https://raw.githubusercontent.com/nodejs/Release/main/schedule.json";
+    pub const NODE_INDEX_URL: &str = "https://nodejs.org/dist/index.json";
+    pub const PYTHON_URL: &str = "https://endoflife.date/api/python.json";
+}
+
 #[cfg(test)]
 mod tests;
 

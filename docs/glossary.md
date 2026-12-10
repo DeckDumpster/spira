@@ -80,7 +80,7 @@ reading order see [concepts](concepts.md); for how they fit on one machine see
 - **Call world**: a `driver = "calls"` scenario: the call decision played pass by pass.
   [simulator](components/simulator.md)
 - **Cannot check**: in intake, an unreadable upstream document or pin; never treated as supported.
-  [runtime-watch](../runtime-watch/README.md)
+  [watch.runtime](../deciders/watch-runtime/README.md)
 - **Cannot tell**: exit code 2: the store could not answer or the answer was lost. A read may be repeated,
   a write only under the same request id; it never means "no". [stores](components/stores.md)
 - **Capacity pause**: the shared record that the agent account's usage window is spent, with its reset time.
@@ -397,7 +397,7 @@ reading order see [concepts](concepts.md); for how they fit on one machine see
 - **Phase**: the part of a round pass: `build`, then `suites`. [rounds and landing](components/rounds-and-landing.md)
 - **Pilgrimage**: the repeated customer-style walk of a shipped feature until one walk is clean; it walks
   the real system: a deployed site, or the production installation read-only. [pilgrimage](../pilgrimage/README.md)
-- **Pin**: a language version named in one of a repository's pin files. [runtime-watch](../runtime-watch/README.md)
+- **Pin**: a language version named in one of a repository's pin files. [watch.runtime](../deciders/watch-runtime/README.md)
 - **Pinned settings / re-pin**: configuration the scheduler reads once at start, and rereading one key in
   the running loop. [spira-runtime](../spira-runtime/README.md)
 - **Place**: where a round pass ran: a round machine or the host. [round-vm](../round-vm/README.md)
