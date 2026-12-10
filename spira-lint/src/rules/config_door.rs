@@ -18,6 +18,7 @@ const OWN_SOURCE: &str = "spira-lint/src/rules/config_door.rs";
 /// Files whose `toml::from_str` parses a document that is not the config.
 const EXEMPT_TOML_FROM_STR: &[&str] = &[
     "desired-state/src/store.rs",
+    "gate/src/toolkey.rs",
     "spira-lint/src/rules/lockfile_lint.rs",
     "spira-lint/src/rules/integration_opt_in.rs",
     "spira-lint/src/rules/dep_features_aligned.rs",
@@ -186,6 +187,7 @@ mod tests {
     fn an_exempt_file_still_may_not_resolve_the_path() {
         let got = run(&[(
             "desired-state/src/store.rs",
+    "gate/src/toolkey.rs",
             "fn f() { let _ = p.join(\"spira@toml\"); }\n",
         )]);
         assert_eq!(got.len(), 1, "{got:?}");
