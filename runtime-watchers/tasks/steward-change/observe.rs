@@ -1,0 +1,290 @@
+//! What `steward-change`'s observe and act do: the reads outside the store the decider is
+//! answered with (git, the brief at each tip, the item's content and steward facts, the captures
+//! on disk), and the pass filing, the landing record and its metric.
+
+use std::path::{Path, PathBuf};
+
+use bead::steward::{Change, Pass, Target};
+use spira_config::change_pass::{self, Facts};
+use spira_config::fact_kind::{
+    STEWARD_LANDED, STEWARD_PASS, STEWARD_SKIPPED, STEWARD_VERDICT, STEWARD_WANTED,
+};
+use spira_otel::metrics::{MetricsSink, Point};
+use spira_store::lc_call::LcClient;
+
+use super::{Action, Asked, Blind, Item, Row, Snapshot, NAME};
+
+/// A repository's checkout and landing ref; `None` when it has no checkout.
+pub type RepoOf<'a> = dyn Fn(&str) -> Result<Option<(PathBuf, String)>, String> + 'a;
+
+pub struct Looking<'a> {
+    pub lc: &'a LcClient,
+    pub run: &'a Path,
+    pub repo_of: &'a RepoOf<'a>,
+    /// `SPIRA_STEWARD_DEADLINE_SECS`.
+    pub allowed_secs: u64,
+    pub now_secs: i64,
+}
+
+fn git(checkout: &Path, args: &[&str]) -> Result<String, String> {
+    let out = spira_config::bounded::bounded("git")
+        .arg("-C")
+        .arg(checkout)
+        .args(args)
+        .output()
+        .map_err(|e| format!("git {args:?}: {e}"))?;
+    if !out.status.success() {
+        return Err(format!(
+            "git {args:?}: {}",
+            String::from_utf8_lossy(&out.stderr).trim()
+        ));
+    }
+    Ok(String::from_utf8_lossy(&out.stdout).into_owned())
+}
+
+struct Content {
+    title: String,
+    priority: u8,
+    repo: Option<String>,
+}
+
+impl Looking<'_> {
+    fn content(&self, id: &str) -> Result<Content, String> {
+        let text = self
+            .lc
+            .answer(&["content", "show", id, "--json"])
+            .map_err(|e| e.to_string())?;
+        let at = text.find(['[', '{']).ok_or("content show: no JSON")?;
+        let v: serde_json::Value =
+            serde_json::from_str(&text[at..]).map_err(|e| format!("content show: {e}"))?;
+        let row = v.as_array().and_then(|a| a.first()).unwrap_or(&v);
+        Ok(Content {
+            title: row["title"].as_str().unwrap_or_default().to_string(),
+            priority: row["priority"].as_u64().map_or(2, |p| p.min(3) as u8),
+            repo: row["labels"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .find_map(|l| l.as_str()?.strip_prefix("repo:"))
+                .map(str::to_string),
+        })
+    }
+
+    fn facts(&self, id: &str) -> Result<Facts, String> {
+        let kinds = change_pass::KINDS.map(|k| k.to_string()).join(",");
+        let said = self
+            .lc
+            .answer(&["fact", "list", "--ids", id, "--kinds", &kinds])
+            .map_err(|e| e.to_string())?;
+        change_pass::facts_from_list(&said)
+    }
+
+    /// The commit the tip's diff is taken from, when the brief at the tip selects that diff.
+    fn selects(&self, repo: &str, tip: &str) -> Result<Option<String>, String> {
+        let Some((checkout, land_ref)) = (self.repo_of)(repo)? else {
+            return Ok(None);
+        };
+        let Some(brief) = bead::steward::brief_in(&checkout, tip)? else {
+            return Ok(None);
+        };
+        let base = git(&checkout, &["merge-base", &land_ref, tip])?
+            .trim()
+            .to_string();
+        let range = format!("{base}..{tip}");
+        let changed: Vec<String> =
+            git(&checkout, &["diff", "--name-only", "--no-renames", &range])? // BDQ_READ_CONSIDERED="git diff, no bead store"
+                .lines()
+                .map(str::to_string)
+                .collect();
+        Ok(change_pass::select(&brief, &changed).map(|_| base))
+    }
+
+    fn item(&self, id: &str, tip: &str, facts: &Facts, content: Content) -> Item {
+        let pass = change_pass::at(facts, STEWARD_PASS, tip);
+        let mut words = pass.unwrap_or_default().split_whitespace();
+        let (pass_id, ready) = (words.next(), words.next().and_then(|w| w.parse().ok()));
+        let ready: i64 = ready.unwrap_or(self.now_secs);
+        Item {
+            id: id.to_string(),
+            tip: tip.to_string(),
+            repo: content.repo.unwrap_or_default(),
+            title: content.title,
+            priority: content.priority,
+            ready_ms: ready.max(0) as u64 * 1000,
+            due_ms: (ready.max(0) as u64 + self.allowed_secs) * 1000,
+            pass: pass_id.map(str::to_string),
+            judged: change_pass::at(facts, STEWARD_VERDICT, tip).is_some(),
+            recorded: change_pass::at(facts, STEWARD_LANDED, tip).is_some(),
+            captures: !change_pass::captured(self.run, id, tip).is_empty(),
+            ..Item::default()
+        }
+    }
+
+    fn in_flight(&self, row: &Row, asked: &Asked, snap: &mut Snapshot) -> Result<(), String> {
+        let Some(tip) = row.tip.as_deref().filter(|t| !t.is_empty()) else {
+            return Ok(());
+        };
+        let pair = format!("{} {tip}", row.bead_id);
+        if asked.unselected.contains(&pair) {
+            snap.unselected.push(pair);
+            return Ok(());
+        }
+        let content = self.content(&row.bead_id)?;
+        let selected = match content.repo.as_deref() {
+            Some(repo) => self.selects(repo, tip)?,
+            None => None,
+        };
+        let Some(base) = selected else {
+            snap.unselected.push(pair);
+            return Ok(());
+        };
+        let facts = self.facts(&row.bead_id)?;
+        let mut item = self.item(&row.bead_id, tip, &facts, content);
+        if item.pass.is_none() {
+            let since = row.since.unwrap_or(self.now_secs).max(0) as u64;
+            item.ready_ms = since * 1000;
+            item.due_ms = (since + self.allowed_secs) * 1000;
+        }
+        item.base = base;
+        item.express = row.express;
+        snap.items.push(item);
+        Ok(())
+    }
+
+    /// A landed item the landing paths marked. A mark names what landed only when its tip is the
+    /// row's or is on the landing ref: the item may have been reworked off an earlier one.
+    fn landed(&self, row: &Row, snap: &mut Snapshot) -> Result<(), String> {
+        let id = row.bead_id.as_str();
+        let content = self.content(id)?;
+        let checkout = match content.repo.as_deref() {
+            Some(repo) => (self.repo_of)(repo)?,
+            None => None,
+        };
+        let on_base = |tip: &str| {
+            checkout.as_ref().is_some_and(|(at, land_ref)| {
+                git(at, &["merge-base", "--is-ancestor", tip, land_ref]).is_ok()
+            })
+        };
+        let facts = self.facts(id)?;
+        let marks = [STEWARD_SKIPPED, STEWARD_WANTED, STEWARD_VERDICT].map(|k| k.as_str());
+        let Some(tip) = facts
+            .iter()
+            .rev()
+            .filter(|(k, _)| marks.contains(&k.as_str()))
+            .filter_map(|(_, cause)| cause.split_whitespace().next())
+            .find(|tip| row.tip.as_deref() == Some(*tip) || on_base(tip))
+        else {
+            return Ok(());
+        };
+        let skipped = change_pass::skipped(&facts).filter(|(skipped, _)| *skipped == tip);
+        let filed_with_item = facts
+            .iter()
+            .any(|(k, cause)| k == STEWARD_PASS.as_str() && cause == change_pass::FILED_WITH_ITEM);
+        let mut item = self.item(id, tip, &facts, content);
+        item.base = skipped.map_or_else(String::new, |(_, base)| base.to_string());
+        item.landed = true;
+        item.read_after = skipped.is_some() && !filed_with_item;
+        snap.items.push(item);
+        Ok(())
+    }
+}
+
+/// Each in-flight tip the decider names, and each landing among what it read moved or owed.
+pub fn observe(asked: &Asked, at: &Looking) -> Result<String, String> {
+    let mut snap = Snapshot::default();
+    for row in &asked.flying {
+        if at.in_flight(row, asked, &mut snap).is_err() {
+            if !row.express {
+                let since = row.since.unwrap_or_default().max(0) as u64;
+                snap.blind.push(Blind {
+                    id: row.bead_id.clone(),
+                    tip: row.tip.clone().unwrap_or_default(),
+                    due_ms: (since + at.allowed_secs) * 1000,
+                });
+            }
+            snap.unreadable.push(row.bead_id.clone());
+        }
+    }
+    for row in &asked.landed {
+        if at.landed(row, &mut snap).is_err() {
+            snap.unreadable.push(row.bead_id.clone());
+        }
+    }
+    serde_json::to_string(&snap).map_err(|e| e.to_string())
+}
+
+fn dispatch(item: &Item, at: &Looking) -> Result<(), String> {
+    if change_pass::at(&at.facts(&item.id)?, STEWARD_PASS, &item.tip).is_some() {
+        return Ok(());
+    }
+    let ready = item.ready_ms / 1000;
+    let body = Pass {
+        target: Target::Item(item.id.clone()),
+        repo: item.repo.clone(),
+        ready: ready as i64,
+        change: Some(Change {
+            tip: item.tip.clone(),
+            base: item.base.clone(),
+        }),
+    }
+    .body();
+    let short: String = item.tip.chars().take(10).collect();
+    let title = format!("Steward pass: {} {short}", item.id);
+    let request = bead::steward::filing(&title, &item.repo, item.priority);
+    let filed = at
+        .lc
+        .call_stdin(&request, &body)
+        .map_err(|e| e.to_string())?;
+    if filed.code != 0 {
+        return Err(format!("work file {title:?}: {}", filed.why()));
+    }
+    let pass = filed
+        .out
+        .lines()
+        .rev()
+        .map(str::trim)
+        .find(|l| !l.is_empty())
+        .ok_or("work file printed no id")?;
+    fact(
+        at,
+        &item.id,
+        STEWARD_PASS.as_str(),
+        &format!("{} {pass} {ready} {}", item.tip, item.base),
+    )
+}
+
+fn fact(at: &Looking, id: &str, kind: &str, cause: &str) -> Result<(), String> {
+    at.lc
+        .answer(&[
+            "fact", "add", id, "--kind", kind, "--actor", NAME, "--cause", cause,
+        ])
+        .map(|_| ())
+        .map_err(|e| e.to_string())
+}
+
+/// One selected landing, by product and whether it had captures.
+pub fn count_landed(sink: &MetricsSink, product: &str, captures: bool) {
+    let captures = if captures { "yes" } else { "no" };
+    sink.push(
+        &[Point::Count {
+            name: "spira_steward_landed",
+            value: 1,
+        }],
+        &[("product", product), ("captures", captures)],
+    );
+}
+
+/// Files the owed pass, or records the selected landing; `count` is the telemetry of one.
+pub fn act(action: &Action, at: &Looking, count: &dyn Fn(&str, bool)) -> Result<String, String> {
+    match action {
+        Action::Dispatch(item) => dispatch(item, at)?,
+        Action::Landed(item) => {
+            let captures = if item.captures { "yes" } else { "no" };
+            let cause = format!("{} captures={captures}", item.tip);
+            fact(at, &item.id, STEWARD_LANDED.as_str(), &cause)?;
+            count(&item.repo, item.captures);
+        }
+    }
+    Ok("done".into())
+}
+
