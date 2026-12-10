@@ -276,8 +276,10 @@ fn an_issue_delivery_wakes_the_decider_with_the_forge_it_declares() {
 #[test]
 fn a_halted_snapshot_decides_nothing_and_leaves_the_carry() {
     let mut s = snap(Some(ExistingIssues::File), vec![issue(1)]);
-    s.halted = true;
+    s.accept = vec![accept(1, true)];
     let carry = seen(&[7]);
+    assert_eq!(names(&observed(&carry, &s)), [FILE_WORK], "the same read, not halted, files");
+    s.halted = true;
     let d = observed(&carry, &s);
     assert!(d.effects.is_empty(), "{:?}", d.effects);
     assert_eq!(d.carry, carry);
@@ -294,6 +296,7 @@ fn a_halted_pass_ends_no_condition_and_keeps_what_was_held() {
     let mut carry = seen(&[]);
     carry.watch.held = vec![held.clone()];
     let mut s = snap(Some(ExistingIssues::File), vec![]);
+    assert!(observed(&carry, &s).carry.watch.held.is_empty(), "a pass that is not halted ends it");
     s.halted = true;
     let d = observed(&carry, &s);
     assert_eq!(d.carry.watch.held, [held]);
@@ -399,6 +402,8 @@ fn an_issue_from_an_author_who_cannot_file_work_is_recorded_untrusted_digested_a
 #[test]
 fn a_pull_request_is_never_filed() {
     let mut pr = issue(4);
+    let by_a_stranger = snap(Some(ExistingIssues::FromNow), vec![pr.clone()]);
+    assert_eq!(names(&observed(&seen(&[]), &by_a_stranger)), [FILE_UNTRUSTED, DIGEST]);
     pr.is_pr = true;
     let d = observed(&seen(&[]), &snap(Some(ExistingIssues::FromNow), vec![pr]));
     assert!(requests(&d).is_empty());
@@ -444,9 +449,11 @@ fn a_promoted_untrusted_record_is_closed_and_its_issue_filed_as_work() {
 fn an_accept_by_a_login_without_access_leaves_an_untrusted_record_alone() {
     let mut s = snap(Some(ExistingIssues::FromNow), vec![issue(6)]);
     s.store = vec![known("u-1", "github-untrusted:org/repo#6", "READY")];
-    s.accept = vec![accept(6, false)];
     let mut carry = seen(&[6]);
     carry.untrusted.insert(SLUG.into(), vec![6]);
+    s.accept = vec![accept(6, true)];
+    assert_eq!(names(&observed(&carry, &s)), [CLOSE_PROMOTED, FILE_WORK], "with access it is promoted");
+    s.accept = vec![accept(6, false)];
     let d = observed(&carry, &s);
     assert!(requests(&d).is_empty(), "{:?}", names(&d));
     assert_eq!(d.carry.untrusted[SLUG], [6]);
@@ -653,6 +660,17 @@ fn a_reopened_issue_with_no_answer_from_github_keeps_its_carry_and_asks_nothing(
     s.store = vec![known("b-9", "github:org/repo#9", "LANDED")];
     let d = observed(&seen(&[9]), &s);
     assert!(requests(&d).is_empty(), "{:?}", names(&d));
+    s.reopens = vec![Reopened {
+        slug: SLUG.into(),
+        number: 9,
+        at: 500,
+        at_text: "then".into(),
+        actor: "maint".into(),
+        has_access: true,
+        hidden: false,
+        comments: vec![],
+    }];
+    assert_eq!(names(&observed(&seen(&[9]), &s)), [FILE_WORK], "answered, the reopen is filed");
     assert_eq!(d.carry.seen[SLUG], [9]);
 }
 
