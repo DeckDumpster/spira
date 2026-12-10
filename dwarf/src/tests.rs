@@ -207,6 +207,14 @@ pub(crate) mod verdict_run {
         claimed_raw: &str,
         f: impl FnOnce(&mut Run) -> T,
     ) -> T {
+        let mut vars = vars;
+        vars.entry("SPIRA_LC_SOCKET".into())
+            .and_modify(|v| {
+                if v.is_empty() {
+                    *v = "w/lc.sock".into()
+                }
+            })
+            .or_insert_with(|| "w/lc.sock".into());
         let original = vars.clone();
         let conf = Conf::new(
             &Snapshot {
@@ -1571,6 +1579,7 @@ pub(crate) mod verdict_run {
                     spira_config::release_env::MODEL_BIN_OVERRIDE_ENV,
                     &bin.display().to_string(),
                 );
+                r.conf.run = w.join("run");
                 r.session(&w).map_err(|a| format!("{a:?}"))
             },
         );
@@ -2237,6 +2246,7 @@ pub(crate) mod verdict_run {
                     spira_config::release_env::MODEL_BIN_OVERRIDE_ENV,
                     &bin.display().to_string(),
                 );
+                r.conf.run = root.join("run");
                 r.session(root).map_err(|a| format!("{a:?}"))
             },
         );
@@ -2260,6 +2270,24 @@ pub(crate) mod verdict_run {
         );
         let ops = session_env_signed(root.path(), "ops", &over, None);
         assert!(!ops.contains_key("CLAUDE_CONFIG_DIR"), "{ops:?}");
+    }
+
+    #[test_id(t5pg2t3)]
+    #[test]
+    fn a_session_is_given_its_own_door_and_never_the_services_socket() {
+        let root = testkit::TempDir::new("dwarf-door-env");
+        let env = session_env_signed(root.path(), "builder", &builder_names(None), None);
+        let given = env
+            .get("SPIRA_LC_SOCKET")
+            .expect("the session is given a socket");
+        assert_eq!(
+            given,
+            &root.join("run/sp-x.door.sock").display().to_string()
+        );
+        assert!(
+            !root.join("run/sp-x.door.sock").exists(),
+            "the door closes with the session"
+        );
     }
 
     #[test_id(t9kj8q5)]
@@ -2818,6 +2846,7 @@ pub(crate) mod verdict_run {
                 );
                 r.d.env.set("GH_TOKEN", "secret");
                 r.d.env.set("GITHUB_TOKEN", "secret");
+                r.conf.run = w.join("run");
                 (
                     r.session(&w).map_err(|a| format!("{a:?}")),
                     r.run_dir().join("dwarf-empty-gh"),
@@ -4420,6 +4449,7 @@ pub(crate) mod verdict_run {
                     spira_config::release_env::MODEL_BIN_OVERRIDE_ENV,
                     &bin.display().to_string(),
                 );
+                r.conf.run = w.join("run");
                 r.session(&w).map_err(|a| format!("{a:?}")).unwrap();
                 now.store(T0 + 354, Ordering::SeqCst);
                 r.teardown(0);

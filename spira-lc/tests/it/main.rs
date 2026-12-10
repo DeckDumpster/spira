@@ -5,6 +5,7 @@
 extern crate spira_test_id;
 
 mod cli;
+mod door;
 mod serve;
 
 use std::path::PathBuf;
