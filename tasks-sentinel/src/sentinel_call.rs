@@ -605,7 +605,14 @@ pub fn observe<E: Host>(e: &E, input: &str) -> Result<String, String> {
     }
     if let Some(units) = e.units() {
         let attempts = crate::attempts::LcAttempts::socket(e.lc_socket());
-        let _ = crate::attempts::reconcile(&attempts, units, (now_ms() / 1000) as i64);
+        match crate::attempts::reconcile(&attempts, units, (now_ms() / 1000) as i64) {
+            Ok(done) if done.unanswered.is_empty() => {}
+            Ok(done) => eprintln!(
+                "{NAME}: attempts not answered this pass: {}",
+                done.unanswered.join(", ")
+            ),
+            Err(e) => eprintln!("{NAME}: attempt reconciliation: {e}"),
+        }
     }
     let pinned = &req.pinned;
     let Gathered {
@@ -1034,7 +1041,12 @@ pub fn unit_start(
 
 /// `sentinel-call.preempt`: stop the unit the reactive dwarf on `bead` runs in, found by the pid
 /// its pidfile under `run` names.
-pub fn preempt(run: &Path, unitp: &dyn units::Units, input: &str) -> Result<String, String> {
+pub fn preempt(
+    run: &Path,
+    unitp: &dyn units::Units,
+    attempts: &dyn crate::attempts::Attempts,
+    input: &str,
+) -> Result<String, String> {
     let p: Preempt = serde_json::from_str(input).map_err(|e| format!("{PREEMPT}: {e}"))?;
     let home = spira_config::resolve::locate_home_for_process()?;
     let unit_name = spira_config::runes::rune_get(&home, &p.rune, "RUNE_NAME", &p.rune);
@@ -1053,6 +1065,7 @@ pub fn preempt(run: &Path, unitp: &dyn units::Units, input: &str) -> Result<Stri
         .into_iter()
         .find(|d| d.main_pid == Some(pid))
         .ok_or_else(|| format!("{PREEMPT}: no live unit runs pid {pid} for {}", p.bead))?;
+    crate::attempts::cancel_slot(attempts, &unit.name)?;
     unitp
         .stop(&units::UnitHandle::named(&unit.name))
         .map_err(|e| e.to_string())?;

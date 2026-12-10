@@ -4,7 +4,7 @@
 
 use std::time::Duration;
 
-use runtime::units::{Exit, UnitHandle, UnitState, Units};
+use runtime::units::{is_live_dwarf, Exit, UnitHandle, Units};
 use serde::Deserialize;
 use spira_store::lc_call::LcClient;
 
@@ -28,6 +28,8 @@ pub trait Attempts: Send + Sync {
     fn reserve(&self, rune: &str, worker: &str, slot: &str) -> Result<String, String>;
     fn started(&self, id: &str) -> Result<(), String>;
     fn running(&self, id: &str) -> Result<(), String>;
+    /// Asks for the attempt's stop; the executor's confirmation settles it.
+    fn cancel(&self, id: &str) -> Result<(), String>;
     fn settle(&self, id: &str, to: &str, why: &str) -> Result<(), String>;
     /// Every attempt not yet terminal.
     fn open(&self) -> Result<Vec<Attempt>, String>;
@@ -57,8 +59,10 @@ impl LcAttempts {
 }
 
 impl Attempts for LcAttempts {
+    /// A start retried under the same key finds its own reserved attempt, whose start never got
+    /// an answer, instead of a second one.
     fn reserve(&self, rune: &str, worker: &str, slot: &str) -> Result<String, String> {
-        let out = self.ask(&[
+        let args = [
             "reserve-attempt",
             "--rune",
             rune,
@@ -66,10 +70,18 @@ impl Attempts for LcAttempts {
             worker,
             "--slot",
             slot,
-        ])?;
-        serde_json::from_str::<Attempt>(&out)
+        ];
+        let r = self.0.call(&args).map_err(|e| e.to_string())?;
+        if r.code == 0 {
+            return serde_json::from_str::<Attempt>(&r.out)
+                .map(|a| a.attempt_id)
+                .map_err(|e| format!("reserve-attempt: {e}"));
+        }
+        self.open()?
+            .into_iter()
+            .find(|a| a.slot == slot && a.state == "RESERVED")
             .map(|a| a.attempt_id)
-            .map_err(|e| format!("reserve-attempt: {e}"))
+            .ok_or_else(|| format!("spira-lc reserve-attempt exited {}: {}", r.code, r.why()))
     }
 
     fn started(&self, id: &str) -> Result<(), String> {
@@ -78,6 +90,10 @@ impl Attempts for LcAttempts {
 
     fn running(&self, id: &str) -> Result<(), String> {
         self.ask(&["run-attempt", id]).map(|_| ())
+    }
+
+    fn cancel(&self, id: &str) -> Result<(), String> {
+        self.ask(&["cancel-attempt", id]).map(|_| ())
     }
 
     fn settle(&self, id: &str, to: &str, why: &str) -> Result<(), String> {
@@ -97,19 +113,20 @@ impl Attempts for LcAttempts {
     }
 }
 
+/// Asks the stop of the attempt that holds `slot`, if one is open: the unit's stop then settles it.
+pub fn cancel_slot(attempts: &dyn Attempts, slot: &str) -> Result<(), String> {
+    match attempts.open()?.into_iter().find(|a| a.slot == slot) {
+        Some(a) => attempts.cancel(&a.attempt_id),
+        None => Ok(()),
+    }
+}
+
 /// What one reconciliation pass did, by attempt.
 #[derive(Debug, Default, PartialEq, Eq)]
 pub struct Reconciled {
     pub steps: Vec<(String, String)>,
     /// Attempts the executor or the store could not answer for this pass, tried again next.
     pub unanswered: Vec<String>,
-}
-
-fn live(state: UnitState) -> bool {
-    matches!(
-        state,
-        UnitState::Active | UnitState::Activating | UnitState::Deactivating
-    )
 }
 
 /// Reads each non-terminal attempt's invocation from the executor and takes the one idempotent step
@@ -129,7 +146,7 @@ pub fn reconcile(
                 continue;
             }
         };
-        let step = match (a.state.as_str(), live(facts.state)) {
+        let step = match (a.state.as_str(), is_live_dwarf(&a.slot, facts.state)) {
             ("RESERVED" | "STARTED", true) => Some(("run", attempts.running(&a.attempt_id))),
             ("RESERVED", false) if now_s - a.reserved_at < RESERVED_GRACE_S => None,
             ("RESERVED", false) => Some((

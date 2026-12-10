@@ -300,3 +300,79 @@ fn a_claims_event_binds_the_attempt_to_the_claims_fence_and_a_later_claim_does_n
     let (rc, _) = r.lc(&["bind-attempt", &a, "--bead", "sp-x", "--fence", "999999.0"]);
     assert_eq!(rc, 3, "an attempt keeps the first fence it was bound to");
 }
+
+#[test_id(tj492v6)]
+#[test]
+fn a_claim_naming_an_unknown_attempt_stands_and_says_the_attempt_was_not_bound() {
+    let r = Rig::new();
+    assert_eq!(
+        r.lc(&["create-bead", "sp-x", "--repo", "spira", "--ready"])
+            .0,
+        0
+    );
+    let kind = r#"{"Claim":{"holder":"dwarf-x@1.2","lease_until":9999999999,"stack":{},"stack_depth":0,"stack_max_depth":4,"persona":null,"directed":null,"account":null}}"#;
+    let (rc, out) = r.lc(&[
+        "event",
+        "bead",
+        "sp-x",
+        "--expect",
+        "READY",
+        "--version",
+        "0",
+        "--actor",
+        "dwarf-x",
+        "--kind",
+        kind,
+        "--attempt",
+        "at-99999999",
+    ]);
+    assert_eq!(rc, 0, "the claim stands: {out}");
+    assert!(out.contains("attempt at-99999999 not bound"), "{out}");
+}
+
+#[test_id(ti49yed)]
+#[test]
+fn a_refused_stale_event_is_counted_and_open_attempts_are_counted_by_state() {
+    let r = Rig::new();
+    let a = r.reserve("unit-a", None);
+    r.json(&["bind-attempt", &a, "--bead", "sp-x", "--fence", "5.0"]);
+    r.reserve("unit-a", Some(&a));
+    let before = crate::control::store::STALE_REFUSED.load(std::sync::atomic::Ordering::Relaxed);
+    assert_eq!(
+        r.lc(&[
+            "settle-attempt",
+            &a,
+            "--to",
+            "COMPLETED",
+            "--why",
+            "late",
+            "--fence",
+            "5.0"
+        ])
+        .0,
+        3
+    );
+    let after = crate::control::store::STALE_REFUSED.load(std::sync::atomic::Ordering::Relaxed);
+    assert_eq!(after, before + 1);
+    let open: Vec<_> =
+        r.s.open_attempts()
+            .unwrap()
+            .iter()
+            .map(|a| a.row.state)
+            .collect();
+    let series =
+        crate::store_gauges::attempt_series(&open, after, std::time::SystemTime::UNIX_EPOCH);
+    let value = |state: &str| {
+        series
+            .iter()
+            .find(|s| s.labels.iter().any(|(_, v)| v == state))
+            .map(|s| s.value)
+    };
+    assert_eq!(
+        (value("RESERVED"), value("RUNNING")),
+        (Some(1.0), Some(0.0))
+    );
+    assert!(series
+        .iter()
+        .any(|s| s.name == crate::store_gauges::ATTEMPT_STALE_REFUSED && s.value == after as f64));
+}

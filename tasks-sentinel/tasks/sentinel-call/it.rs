@@ -187,10 +187,11 @@ mod attempts {
 
     const START: &str = r#"{"rune":"builder","key":"builder-7-1","require_express":false}"#;
 
-    /// A unit manager whose start lands and whose reply is then lost, once.
+    /// A unit manager whose next start lands and whose reply is then lost, or is refused before it lands.
     struct DropsStartReply {
         inner: Arc<ScriptedUnits>,
         drop_next: std::sync::atomic::AtomicBool,
+        refuse_next: std::sync::atomic::AtomicBool,
     }
 
     impl Units for DropsStartReply {
@@ -198,6 +199,14 @@ mod attempts {
             self.start_with(spec, &UnitProps::default())
         }
         fn start_with(&self, spec: &UnitSpec, props: &UnitProps) -> runtime::Result<UnitHandle> {
+            if self
+                .refuse_next
+                .swap(false, std::sync::atomic::Ordering::SeqCst)
+            {
+                return Err(runtime::RuntimeError::refused(
+                    "the executor was unreachable",
+                ));
+            }
             let h = self.inner.start_with(spec, props)?;
             if self
                 .drop_next
@@ -284,6 +293,7 @@ mod attempts {
             units: DropsStartReply {
                 inner: scripted.clone(),
                 drop_next: true.into(),
+                refuse_next: false.into(),
             },
             calls: Calls {
                 run,
@@ -333,6 +343,29 @@ mod attempts {
             [],
             "a second pass changes nothing"
         );
+    }
+
+    #[test_id(tp8zidu)]
+    #[test]
+    fn a_start_retried_after_the_executor_could_not_be_reached_reuses_its_reserved_attempt() {
+        let w = world("attempt-retry");
+        w.units
+            .drop_next
+            .store(false, std::sync::atomic::Ordering::SeqCst);
+        w.units
+            .refuse_next
+            .store(true, std::sync::atomic::Ordering::SeqCst);
+        sc::unit_start(&w.calls, &w.units, START).unwrap_err();
+        let first = open(&w);
+        sc::unit_start(&w.calls, &w.units, START).unwrap();
+        let [a] = &open(&w)[..] else {
+            panic!("one open attempt")
+        };
+        assert_eq!(
+            a.attempt_id, first[0].attempt_id,
+            "the retry is the same attempt"
+        );
+        assert_eq!(a.state, "STARTED");
     }
 
     #[test_id(tf3d8vq)]

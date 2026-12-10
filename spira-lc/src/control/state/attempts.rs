@@ -181,14 +181,15 @@ fn refusal(id: &str, verb: &str, r: &AttemptRefusal) -> String {
     }
 }
 
-/// The session's applied claim names its attempt: binds `attempt` to the claim's fence.
+/// The session's applied claim names its attempt: binds `attempt` to the claim's fence. Says why
+/// when it does not; the claim stands either way.
 pub fn bind_claim<B: Backend>(
     store: &Store<B>,
     attempt: &str,
     bead: &str,
     fence: &state_store::Fence,
     call: &Call,
-) -> state_store::Result<()> {
+) -> Option<String> {
     let token = FenceToken {
         main: fence.token.main,
         sub: fence.token.sub,
@@ -198,9 +199,18 @@ pub fn bind_claim<B: Backend>(
         fence: token,
     };
     let req = Request::new(&format!("{}/bind", call.request), ACTOR, "lc.attempt");
-    store
-        .attempt_event(attempt, &ev, Some(token), call.now, &req)
-        .map(|_| ())
+    match store.attempt_event(attempt, &ev, Some(token), call.now, &req) {
+        Ok(AttemptMove::Moved { .. }) => None,
+        Ok(AttemptMove::NoAttempt) => Some(format!(
+            "attempt {attempt} not bound: {}",
+            no_attempt(attempt).1
+        )),
+        Ok(AttemptMove::Refused(r)) => Some(format!(
+            "attempt {attempt} not bound: {}",
+            refusal(attempt, "Claimed", &r)
+        )),
+        Err(e) => Some(format!("attempt {attempt} not bound: {e}")),
+    }
 }
 
 /// `bind-attempt <id> --bead B --fence MAIN.SUB`: the session's claim names the attempt.

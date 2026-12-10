@@ -617,14 +617,17 @@ fn event<B: Backend>(store: &Store<B>, args: &[String], call: &Call) -> (i32, St
     };
     let req = Request::new(call.request, &actor, "lc.event");
     let outcome = match &ev.kind {
-        BeadEventKind::Claim { .. } => store.claim(key, &ev, &req).and_then(|(o, fence)| {
-            match (&o, fence, flag(args, "--attempt")) {
-                (Outcome::Applied { .. }, Some(fence), Some(attempt)) => {
-                    attempts::bind_claim(store, &attempt, key, &fence, call).map(|_| o)
+        BeadEventKind::Claim { .. } => {
+            let claimed = store.claim(key, &ev, &req);
+            let note = match (&claimed, flag(args, "--attempt")) {
+                (Ok((Outcome::Applied { .. }, Some(fence))), Some(attempt)) => {
+                    attempts::bind_claim(store, &attempt, key, fence, call)
                 }
-                _ => Ok(o),
-            }
-        }),
+                _ => None,
+            };
+            let (code, text) = answer(claimed.map(|(o, _)| o));
+            return (code, note.map_or(text.clone(), |n| format!("{text}\n{n}")));
+        }
         BeadEventKind::Renew { .. } => match store.holder_fence(key) {
             Ok(Some(fence)) => store.renew_lease(key, &fence, &ev, &req),
             Ok(None) => unfenced_renew(store, key, &ev, &req),
