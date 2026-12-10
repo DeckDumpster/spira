@@ -5,6 +5,7 @@ use std::sync::OnceLock;
 
 use runtime::units;
 use runtime_host::Composition;
+use runtime_host::facts::STORE_CALL;
 use task_kernel::answers::WATCH_PUBLISH;
 
 use crate::{Effects, Settings};
@@ -14,10 +15,14 @@ pub type Task = task_kernel::Task<Settings, Effects>;
 
 include!(concat!(env!("OUT_DIR"), "/declared.rs"));
 
-/// Effects more than one task emits and the scheduler runs: the watch publish. The unit
-/// manager's verbs are the host program's.
-static SHARED: &[(&str, crate::effects::Runner)] =
-    &[(WATCH_PUBLISH, |e, _, s| e.watch_publish(&s.input))];
+/// Effects more than one task emits and the scheduler runs: the watch publish and the store
+/// call. The unit manager's verbs are the host program's.
+static SHARED: &[(&str, crate::effects::Runner)] = &[
+    (WATCH_PUBLISH, |e, _, s| e.watch_publish(&s.input)),
+    (STORE_CALL, |e, _, s| {
+        runtime_host::facts::store_call(&e.world.lc_socket, runtime_host::facts::FETCH_BOUND, &s.input)
+    }),
+];
 
 /// Effects that run through a halt whichever task asks for them: a watch topic is how a stopped
 /// world still reaches the Concierge.
@@ -27,6 +32,7 @@ const SIGNAL_EFFECTS: &[&str] = &[WATCH_PUBLISH];
 const SHARED_CLASSES: &[(&str, runtime::pools::EffectClass)] = &[
     ("heartbeat.ping", runtime::pools::EffectClass::Host),
     (WATCH_PUBLISH, runtime::pools::EffectClass::Host),
+    (STORE_CALL, runtime::pools::EffectClass::Store),
     (units::UNIT_FACTS, runtime::pools::EffectClass::Unit),
     (
         units::UNIT_START_INSTALLED,
@@ -85,5 +91,16 @@ mod tests {
             }
         }
         assert_eq!(rows_of("no_such_crate").count(), 0);
+    }
+
+    #[test_id(t4dfol6)]
+    #[test]
+    fn a_store_call_has_a_runner_and_the_store_class_and_the_store_rows_declare_it() {
+        assert!(SHARED.iter().any(|(e, _)| *e == STORE_CALL));
+        assert!(SHARED_CLASSES.contains(&(STORE_CALL, runtime::pools::EffectClass::Store)));
+        for name in ["junk-row", "hold-lift", "epic-edges"] {
+            let row = all().find(|t| t.name == name).unwrap_or_else(|| panic!("no row {name}"));
+            assert!(row.effects.contains(&STORE_CALL), "{name}");
+        }
     }
 }

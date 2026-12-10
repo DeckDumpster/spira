@@ -10,6 +10,17 @@ use serde_json::Value;
 /// How long the scheduler waits on the store for one fetch before the decider is told it is unavailable.
 pub const FETCH_BOUND: Duration = Duration::from_secs(5);
 
+pub use decider::STORE_CALL;
+
+/// Runs the [`STORE_CALL`] request `input` on the store at `socket`, held to `bound`; the answer is what the call printed.
+pub fn store_call(socket: &std::path::Path, bound: Duration, input: &str) -> Result<String, String> {
+    let argv = decider::store_argv(input)
+        .ok_or_else(|| format!("{STORE_CALL} was asked with {input:?}, which is no argv"))?;
+    let argv: Vec<&str> = argv.iter().map(String::as_str).collect();
+    let client = spira_store::lc_call::LcClient::socket(socket);
+    task_kernel::world::lc_bounded(&client, bound, Duration::ZERO, &argv)
+}
+
 pub struct StoreFacts {
     pub lc_socket: PathBuf,
     pub bound: Duration,
@@ -95,6 +106,18 @@ fn live_item(r: &Value) -> Result<LiveItem, String> {
 
 #[cfg(test)]
 mod tests {
+    #[test_id(t07m3rc)]
+    #[test]
+    fn a_store_call_with_no_argv_is_refused_by_name_before_the_store_is_reached() {
+        let refused = super::store_call(
+            std::path::Path::new("absent.sock"),
+            std::time::Duration::from_millis(10),
+            "[]",
+        );
+        let why = refused.expect_err("no argv is no call");
+        assert!(why.contains("store.call") && why.contains("no argv"), "{why}");
+    }
+
     use super::*;
 
     fn row(extra: &str) -> String {
