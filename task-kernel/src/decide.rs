@@ -22,6 +22,8 @@ pub struct Wiring {
     pub wake: EventKindTag,
     /// The tag its carried state is emitted under.
     pub state: EventKindTag,
+    /// The tag a heard event is handed on to the decider's own stream under.
+    pub heard: EventKindTag,
     /// The source program that publishes the facts the decider asks for with [`Ask::published`];
     /// none for a decider whose facts the scheduler fetches itself.
     pub source: Option<&'static str>,
@@ -49,7 +51,7 @@ impl<D: Decider> Decides<D> {
             decider,
             config,
             wiring,
-            interests: [wiring.wake, EFFECT_SUCCEEDED, EFFECT_FAILED, EFFECT_TIMED_OUT]
+            interests: [wiring.wake, wiring.heard, EFFECT_SUCCEEDED, EFFECT_FAILED, EFFECT_TIMED_OUT]
                 .into_iter()
                 .chain(D::HEARS.iter().map(|t| interned(t.to_string())))
                 .collect(),
@@ -76,6 +78,13 @@ impl<D: Decider> Decides<D> {
     }
 
     fn turn(&self, view: &Projection, ev: &Event) -> Option<Turn> {
+        if ev.kind.tag == self.wiring.heard {
+            let (tag, body) = serde_json::from_str(&ev.kind.body).ok()?;
+            return Some(Turn {
+                event: decider::Event::Heard { tag, body },
+                facts: None,
+            });
+        }
         if D::HEARS.contains(&ev.kind.tag.as_str()) {
             return Some(Turn {
                 event: decider::Event::Heard {
@@ -205,6 +214,7 @@ impl Wiring {
             stream: interned(format!("watch.{name}")),
             wake: interned(format!("{name}.tick")),
             state: interned(format!("{name}.state")),
+            heard: interned(format!("{name}.heard")),
             source: source.map(|s| interned(s.to_string())),
         }
     }
@@ -332,8 +342,18 @@ impl<D: Decider> Handler for Decides<D> {
     }
 
     fn handle(&self, ctx: &Ctx, view: &Projection, ev: &Event) -> Vec<Command> {
-        if ev.stream.0 != self.wiring.stream && !D::HEARS.contains(&ev.kind.tag.as_str()) {
-            return vec![];
+        if ev.stream.0 != self.wiring.stream {
+            if !D::HEARS.contains(&ev.kind.tag.as_str()) {
+                return vec![];
+            }
+            let heard = (&ev.kind.tag, &ev.kind.body);
+            return vec![Command::EmitTo {
+                stream: StreamKey(self.wiring.stream.to_string()),
+                kind: EventKind::new(
+                    self.wiring.heard,
+                    &serde_json::to_string(&heard).unwrap_or_default(),
+                ),
+            }];
         }
         if ev.kind.tag == self.wiring.wake {
             let reads = self.reads();
@@ -864,6 +884,72 @@ mod tests {
         rig.tick(stream, tick).unwrap();
         rig.advance(120_000).unwrap();
         assert_eq!(turns(&rig, "t").len(), 2, "{:?}", rig.journaled());
+    }
+
+    struct HearsAndAsks;
+
+    impl Plan for HearsAndAsks {
+        const HEARS: &'static [&'static str] = &["x.ping"];
+        fn acts(event: &DEvent, _: &Log) -> Vec<Effect> {
+            match event {
+                DEvent::Heard { .. } => vec![ask("t.write")],
+                _ => vec![],
+            }
+        }
+    }
+
+    #[test_id(t3l0hrd)]
+    #[test]
+    fn a_heard_turn_on_another_stream_keeps_its_carry_and_requests_on_the_deciders_own_stream() {
+        let (reg, _, _) = rig_of::<HearsAndAsks>("t", &["t.write"]);
+        let (peer, _, _) = rig_of::<Plain>("peer", &[]);
+        let mut rig = TaskRig::among(1, vec![reg, peer])
+            .unwrap()
+            .double("t.write", |_| Ok("done".into()));
+        rig.deliver("watch.peer", EventKind::new("x.ping", "hello")).unwrap();
+        let turns = turns(&rig, "t");
+        assert_eq!(
+            first_words(turns.clone()),
+            ["heard x.ping", "t.write Succeeded(\"done\")"],
+            "{:?}",
+            rig.journaled()
+        );
+        let journal = rig.journaled();
+        let own = |tag: &str, stream: &str| {
+            journal.iter().filter(|e| e.kind.tag == tag && e.stream.0 == stream).count()
+        };
+        assert_eq!(own("t.state", "watch.t"), states(&rig, "t"));
+        assert_eq!(states(&rig, "t"), 2);
+        assert_eq!(own("t.state", "watch.peer"), 0);
+        assert_eq!(own(EFFECT_REQUESTED, "watch.peer"), 0);
+        assert_eq!(own(EFFECT_REQUESTED, "watch.t"), 1);
+        assert_eq!(states(&rig, "peer"), 0);
+    }
+
+    struct HearsAndWakes;
+
+    impl Plan for HearsAndWakes {
+        const HEARS: &'static [&'static str] = &["x.poke"];
+        fn wakes_at(input: &Input<'_, Log, ()>) -> Option<u64> {
+            matches!(input.event, DEvent::Heard { .. }).then_some(input.now_ms + 60_000)
+        }
+    }
+
+    #[test_id(t3l0hwk)]
+    #[test]
+    fn a_heard_turn_on_another_stream_that_asks_to_wake_later_is_woken_then() {
+        let (reg, _, _) = rig_of::<HearsAndWakes>("t", &[]);
+        let reg = reg.with_wake(runtime::event::Wake::default());
+        let (peer, _, _) = rig_of::<Plain>("peer", &[]);
+        let mut rig = TaskRig::among(1, vec![reg, peer]).unwrap().with_sweep();
+        rig.deliver("watch.peer", EventKind::new("x.poke", "p")).unwrap();
+        rig.advance(120_000).unwrap();
+        assert_eq!(
+            first_words(turns(&rig, "t")),
+            ["heard x.poke", "woke delivered=[]"],
+            "{:?}",
+            rig.journaled()
+        );
     }
 
     struct Unset;
