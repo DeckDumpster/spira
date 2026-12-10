@@ -4,27 +4,40 @@
 //! it; the deciding is the decider's.
 
 mod build_cpu;
-mod deploy_faults;
-mod drift;
-mod leftovers;
-mod failed_units;
-mod oom;
-mod release_currency;
 mod cold_overlap;
-mod disk;
-mod pressure;
-mod release_store;
-mod units_releases;
 mod content_drift;
+mod deploy_faults;
+mod disk;
+mod drift;
+mod failed_units;
+mod leftovers;
+mod oom;
+mod pressure;
+mod release_currency;
+mod release_store;
 mod rowless;
+mod units_releases;
 
 use crate::sentinel::Env;
 
 /// The facts this module answers, by the name the program publishes them under.
 #[cfg(test)]
-pub const FACTS: &[&str] = &[[[[[
-    release_store::FACT, units_releases::FACT, build_cpu::FACT, deploy_faults::FACT, [release_store::FACT, drift::FACT, leftovers::FACT, [
-    release_store::FACT, release_currency::FACT, failed_units::FACT, oom::FACT, pressure::FACT, disk::FACT, cold_overlap::FACT, rowless::FACT, content_drift::FACT];
+pub const FACTS: &[&str] = &[
+    release_store::FACT,
+    units_releases::FACT,
+    build_cpu::FACT,
+    deploy_faults::FACT,
+    drift::FACT,
+    leftovers::FACT,
+    release_currency::FACT,
+    failed_units::FACT,
+    oom::FACT,
+    pressure::FACT,
+    disk::FACT,
+    cold_overlap::FACT,
+    rowless::FACT,
+    content_drift::FACT,
+];
 
 /// The answer to `fact`, when it is one of the host checks'.
 pub fn answer(env: &Env, fact: &str, input: &str) -> Option<Result<String, String>> {

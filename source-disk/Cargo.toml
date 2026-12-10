@@ -25,15 +25,7 @@ path = "tests/it/main.rs"
 required-features = ["integration"]
 
 [features]
-<<<<<<< HEAD
-<<<<<<< HEAD
-integration = ["release/integration", "spira-store/integration", "strand/integration", "watchtower/integration", "deciders/integration", "spira-test-id/integration", "testkit/integration", "decider/integration", "task-kernel/integration", "runtime/integration", "spira-config/integration", "ports/integration", "spira-otel/integration", "system-paths/integration"]
-=======
-integration = ["release/integration", "spira-store/integration", "strand/integration", "watchtower/integration", "deciders/integration", "spira-test-id/integration", "testkit/integration", "decider/integration", "task-kernel/integration", "runtime/integration", "spira-config/integration", "ports/integration", "spira-otel/integration", "install/integration", "testenv/integration", "hel/integration"]
->>>>>>> 8e8185142a (sp-1kzjcy: drift-check and session-leftover-check decide over source-disk's readings)
-=======
-integration = ["release/integration", "spira-store/integration", "strand/integration", "watchtower/integration", "deciders/integration", "spira-test-id/integration", "testkit/integration", "decider/integration", "task-kernel/integration", "runtime/integration", "spira-config/integration", "ports/integration", "spira-otel/integration", "system-paths/integration"]
->>>>>>> c3322227f7 (sp-1kzjcy: pressure-check, disk-room-check and cold-overlap-check decide over source-disk's readings)
+integration = ["release/integration", "spira-store/integration", "strand/integration", "watchtower/integration", "deciders/integration", "spira-test-id/integration", "testkit/integration", "decider/integration", "task-kernel/integration", "runtime/integration", "spira-config/integration", "ports/integration", "spira-otel/integration", "system-paths/integration", "install/integration", "testenv/integration", "hel/integration"]
 
 [dependencies]
 decider = { path = "../decider" }

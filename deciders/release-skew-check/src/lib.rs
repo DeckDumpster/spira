@@ -260,6 +260,7 @@ mod tests {
             reference,
             cause,
             if_due,
+            ..
         }] = &alarms(&d)[..]
         else {
             panic!("{:?}", d.effects)
