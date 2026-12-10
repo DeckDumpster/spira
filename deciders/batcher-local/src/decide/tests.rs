@@ -3,20 +3,16 @@ use super::*;
 use decider::Facts;
 use unit_model::Exit;
 
+mod assemble;
+mod cut;
+mod kit;
+mod landing;
+mod leg_end;
+
+use kit::*;
+
 const R: &str = "repo-a";
 const NOW: u64 = 1_000_000_000;
-
-fn config() -> Config {
-    let pinned: BTreeMap<String, String> = KEYS
-        .iter()
-        .map(|k| (k.to_string(), "1".to_string()))
-        .collect();
-    Config {
-        policy: Policy::pinned(&pinned),
-        enabled: true,
-        pinned,
-    }
-}
 
 fn facts(batches: &str, open: &str) -> Facts {
     Facts {
@@ -28,17 +24,6 @@ fn facts(batches: &str, open: &str) -> Facts {
         .into(),
         ..Facts::default()
     }
-}
-
-fn turn(event: Event, carried: &Kept, facts: &Facts) -> Decision<Kept> {
-    Decide::default().decide(&Input {
-        event: &event,
-        now_ms: NOW,
-        facts: Ok(facts),
-        delivered: &[],
-        carried,
-        config: &config(),
-    })
 }
 
 fn answered(name: &str, input: &str, outcome: Outcome) -> Event {
@@ -59,20 +44,6 @@ fn member(id: &str) -> Member {
         sifted_tip: Some(format!("tip-{id}")),
         ..Default::default()
     }
-}
-
-fn snapshot() -> String {
-    let repo = Repo {
-        pool: vec![member("b1")],
-        base_sha: "base0".into(),
-        ..Repo::default()
-    };
-    let snap = Snapshot {
-        repos: [(R.to_string(), repo)].into(),
-        now_ms: NOW,
-        ..Snapshot::default()
-    };
-    serde_json::to_string(&snap).unwrap()
 }
 
 fn names(d: &Decision<Kept>) -> Vec<String> {
@@ -98,58 +69,6 @@ fn leg_asked(d: &Decision<Kept>, name: &str) -> Leg {
     serde_json::from_str(&r.input).unwrap()
 }
 
-/// A round of `b1` whose certify leg is running, as the machine carries it.
-fn certifying() -> (Kept, String) {
-    let none = facts("[]", "[]");
-    let cut = turn(
-        answered(OBSERVE, "", Outcome::Succeeded(snapshot())),
-        &Kept::default(),
-        &none,
-    );
-    let assemble = leg_asked(&cut, ASSEMBLE);
-    let assembled = Assembled {
-        merged: vec![("b1".into(), "tip-b1".into())],
-        wt: "wt0".into(),
-        base: "base0".into(),
-        ..Assembled::default()
-    };
-    let input = serde_json::to_string(&assemble).unwrap();
-    let merged = turn(
-        answered(
-            ASSEMBLE,
-            &input,
-            Outcome::Succeeded(serde_json::to_string(&assembled).unwrap()),
-        ),
-        &cut.carry,
-        &none,
-    );
-    let open = leg_asked(&merged, ROUND_OPEN);
-    let opened = Opened {
-        batch: "B1".into(),
-        ..Opened::default()
-    };
-    let started = turn(
-        answered(
-            ROUND_OPEN,
-            &serde_json::to_string(&open).unwrap(),
-            Outcome::Succeeded(serde_json::to_string(&opened).unwrap()),
-        ),
-        &merged.carry,
-        &none,
-    );
-    let unit = leg_asked(&started, CERTIFY).unit;
-    (started.carry, unit)
-}
-
-fn ran_body(unit: &str) -> String {
-    let ran = UnitRan {
-        handle: UnitHandle::of(NAME, unit).unwrap(),
-        exit: Exit::Code(0),
-        duration_ms: 1,
-    };
-    serde_json::to_string(&ran).unwrap()
-}
-
 fn listed(state: &str) -> String {
     listed_ejecting(state, serde_json::json!([]))
 }
@@ -169,11 +88,8 @@ fn listed_ejecting(state: &str, ejected: serde_json::Value) -> String {
 #[test_id(tl6d5ms)]
 #[test]
 fn a_unit_ran_whose_round_the_facts_show_as_settled_changes_nothing() {
-    let (carry, unit) = certifying();
-    let heard = || Event::Heard {
-        tag: UNIT_RAN.into(),
-        body: ran_body(&unit),
-    };
+    let (carry, unit) = certifying_b1();
+    let heard = || ran_heard(&unit, Exit::Code(0), "");
     let open = turn(heard(), &carry, &facts(&listed("CI_RUNNING"), "[]"));
     assert_ne!(open.carry, carry, "an open round moves on its leg's end");
     assert!(
@@ -191,12 +107,8 @@ fn a_unit_ran_whose_round_the_facts_show_as_settled_changes_nothing() {
 #[test_id(tc1bn3r)]
 #[test]
 fn a_tick_with_a_leg_already_in_flight_asks_for_no_second_leg() {
-    let none = facts("[]", "[]");
-    let cut = turn(
-        answered(OBSERVE, "", Outcome::Succeeded(snapshot())),
-        &Kept::default(),
-        &none,
-    );
+    let none = quiet();
+    let cut = turn(observe_answer(pooled(&["b1"])), &Kept::default(), &none);
     assert!(names(&cut).contains(&ASSEMBLE.to_string()));
     let flying = serde_json::json!([{
         "task": NAME,
@@ -207,7 +119,7 @@ fn a_tick_with_a_leg_already_in_flight_asks_for_no_second_leg() {
     .to_string();
     let again = |carried: &Kept, open: &str| {
         names(&turn(
-            answered(OBSERVE, "", Outcome::Succeeded(snapshot())),
+            observe_answer(pooled(&["b1"])),
             carried,
             &facts("[]", open),
         ))
@@ -234,9 +146,9 @@ fn a_tick_with_a_leg_already_in_flight_asks_for_no_second_leg() {
 #[test_id(tr7u2xe)]
 #[test]
 fn a_wake_asks_the_observe_with_the_pool_the_store_listed_and_reads_each_leg_in_flight() {
-    let (carry, unit) = certifying();
+    let (carry, unit) = certifying_b1();
     let pool = r#"[{"bead_id":"b1"}]"#;
-    let mut f = facts("[]", "[]");
+    let mut f = quiet();
     f.reads.insert(POOL.into(), pool.into());
     let woke = turn(Event::Woke, &carry, &f);
     assert_eq!(names(&woke), [OBSERVE, UNIT_FACTS]);
@@ -272,7 +184,7 @@ fn a_hand_off_asks_the_observe_at_once_and_the_enabled_key_is_read_when_the_deci
                 body: String::new(),
             },
             &Kept::default(),
-            &facts("[]", "[]"),
+            &quiet(),
         );
         assert_eq!(names(&heard), [OBSERVE], "{tag}");
     }
@@ -320,8 +232,8 @@ fn the_round_now_is_the_open_one_the_store_lists_with_who_ejected_each_member() 
 #[test_id(turayb1)]
 #[test]
 fn a_leg_that_timed_out_is_looked_at_again_a_cadence_later() {
-    let (carry, _) = certifying();
-    let none = facts("[]", "[]");
+    let (carry, _) = certifying_b1();
+    let none = quiet();
     let input = serde_json::to_string(&Leg {
         repo: R.into(),
         ..Leg::default()

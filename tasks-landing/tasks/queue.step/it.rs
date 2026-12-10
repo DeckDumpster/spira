@@ -356,3 +356,95 @@ fn what_the_decider_tells_of_a_pull_request_and_what_it_holds_on_the_held_row_is
         );
     }
 }
+
+/// The carry the decider makes of a red batch of `r` read at 1 000 ms, with `q` holding none.
+fn judging_carry() -> qs::Carry {
+    use decider::{Asked, Decider, Event, Input, Outcome};
+    let batch = qs::OpenBatch {
+        id: "b1".into(),
+        version: 3,
+        pr: Some(41),
+        branch: "queue/b1".into(),
+        sealed_head: HEAD.into(),
+        batcher_owned: true,
+        owner: "batcher".into(),
+        ..qs::OpenBatch::default()
+    };
+    let repo = |open_batch| qs::Repo {
+        mode: "queue.local".into(),
+        lc_ok: true,
+        base_sha: "base1".into(),
+        open_batch,
+        ..qs::Repo::default()
+    };
+    let reads = qs::RepoReads {
+        batch: Some(qs::ForgePlan::Read(qs::Reads {
+            pr: "41".into(),
+            branch: "queue/b1".into(),
+            batcher_owned: true,
+            held: None,
+            check_when_ended: false,
+        })),
+        ..qs::RepoReads::default()
+    };
+    let ask = qs::ForgeAsk {
+        snapshot: qs::Snapshot {
+            repos: [
+                ("r".to_string(), repo(Some(batch))),
+                ("q".to_string(), repo(None)),
+            ]
+            .into(),
+            world_running: true,
+            batches_on_store: true,
+        },
+        repos: [
+            ("r".to_string(), reads),
+            ("q".to_string(), qs::RepoReads::default()),
+        ]
+        .into(),
+    };
+    let red = qs::RepoAnswer {
+        pr_state: Some("OPEN".into()),
+        status: Some("red".into()),
+        ..qs::RepoAnswer::default()
+    };
+    let event = Event::Answered {
+        asked: Asked {
+            name: qs::FORGE_READ.into(),
+            input: serde_json::to_string(&ask).unwrap(),
+        },
+        outcome: Outcome::Succeeded(
+            serde_json::to_string(&qs::ForgeAnswer {
+                repos: [("r".to_string(), red)].into(),
+            })
+            .unwrap(),
+        ),
+    };
+    qs::Decide::default()
+        .decide(&Input {
+            event: &event,
+            now_ms: 1_000,
+            facts: Err("a forge answer reads no store fact"),
+            delivered: &[],
+            carried: &qs::Carry::default(),
+            config: &qs::Config::default(),
+        })
+        .carry
+}
+
+#[test_id(tte48kn)]
+#[test]
+fn the_task_table_shows_one_wait_per_waiting_repo_of_the_carry_and_one_fault_for_a_body_it_cannot_read(
+) {
+    let body = serde_json::to_string(&judging_carry()).unwrap();
+    let waits = tasks_landing::waits_of(qs::NAME, &body).expect("queue.step reads its waits");
+    let seen: Vec<_> = waits
+        .iter()
+        .map(|w| (w.on.as_str(), w.repo.as_deref(), w.since_ms))
+        .collect();
+    assert_eq!(seen, [("unit", Some("r"), Some(1_000))]);
+    assert_eq!(tasks_landing::waits_of(qs::NAME, ""), Some(vec![]));
+    let unreadable = tasks_landing::waits_of(qs::NAME, "{not json").unwrap();
+    let ids: Vec<&str> = unreadable.iter().map(|w| w.id.as_str()).collect();
+    assert_eq!(ids, ["carry unreadable"]);
+}
