@@ -6,10 +6,10 @@ use std::collections::BTreeMap;
 
 use runtime::event::{fnv1a, EffectSpec, Event, Projection};
 use serde::{Deserialize, Serialize};
-use serde_json::{json, Value};
+use serde_json::Value;
 pub use conditions::{
-    bounded, counted, cut, digest_id, level, prefix, resend, settle, settle_levelled, Change,
-    Condition, Published, Report, Standing, LINE_BYTES,
+    asked_with, bounded, carried, carried_under, counted, cut, digest_id, level, prefix, resend,
+    settle, settle_levelled, Carried, Change, Condition, Published, Report, Standing, LINE_BYTES,
 };
 
 use crate::answers::{answered_spec, lost_at_restart, WATCH_PUBLISH};
@@ -134,18 +134,11 @@ pub fn say_again(row: &str, published: &Published, now_ms: u64) -> Option<Effect
     (!input.is_empty()).then(|| {
         EffectSpec::keyed(
             WATCH_PUBLISH,
-            format!("watch/{row}/{now_ms}/held"),
+            conditions::held_key(row, now_ms),
             input,
             PUBLISH_DEADLINE_MS,
         )
     })
-}
-
-/// What an observe was last told had been published under `prefix`.
-#[derive(Serialize, Deserialize)]
-pub struct Carried<V> {
-    pub prefix: String,
-    pub published: BTreeMap<String, V>,
 }
 
 /// The effect that publishes `change`. Its key is the change's own: a shared one would have the
@@ -215,33 +208,6 @@ pub fn again(view: &Projection, ev: &Event, published: &Published) -> Option<Eff
     resend(&lost, published).map(|change| effect(&change, ev.at))
 }
 
-/// What `row`'s observe is asked with; empty when it has published nothing.
-pub fn carried(row: &str, published: &Published) -> String {
-    carried_under(&prefix(row), published.clone())
-}
-
-/// [`carried`] for any prefix and payload.
-pub fn carried_under<V: Serialize>(prefix: &str, published: BTreeMap<String, V>) -> String {
-    if published.is_empty() {
-        return String::new();
-    }
-    serde_json::to_string(&Carried {
-        prefix: prefix.to_string(),
-        published,
-    })
-    .unwrap_or_default()
-}
-
-/// The observe input `input` of a row that also takes parameters, carrying what the row last
-/// published when it has published anything.
-pub fn asked_with(mut input: serde_json::Value, row: &str, published: &Published) -> String {
-    if !published.is_empty() {
-        input["prefix"] = json!(prefix(row));
-        input["published"] = json!(published);
-    }
-    input.to_string()
-}
-
 /// Whether an observe's input carries anything a row published.
 pub fn carries(input: &str) -> bool {
     serde_json::from_str::<Carried<Value>>(input).is_ok()
@@ -251,6 +217,7 @@ pub fn carries(input: &str) -> bool {
 mod tests {
     use super::*;
     use crate::fixture::{event, requested, view};
+    use serde_json::json;
 
     fn standing(id: &str, subject: &str, line: &str) -> Standing {
         Standing {

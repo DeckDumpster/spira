@@ -324,14 +324,6 @@ impl Action {
     }
 }
 
-/// What the row has published, as the observe is asked with it; empty when it has published nothing.
-fn watched(published: &conditions::Published) -> String {
-    if published.is_empty() {
-        return String::new();
-    }
-    serde_json::json!({ "prefix": conditions::prefix(NAME), "published": published }).to_string()
-}
-
 pub struct Decide {
     asks: Vec<Ask>,
 }
@@ -404,7 +396,7 @@ impl Decide {
             flying: flying.into_iter().filter(|r| r.tip.is_some()).collect(),
             landed,
             unselected: carry.unselected.clone(),
-            watch: watched(&carry.watch.published),
+            watch: conditions::carried(NAME, &carry.watch.published),
         };
         let observe = Effect::Probe(request(
             OBSERVE,

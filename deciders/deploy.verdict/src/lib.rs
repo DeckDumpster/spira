@@ -379,15 +379,12 @@ fn request(name: &str, key: String, input: String, deadline_ms: u64) -> Request 
 
 /// What the row has published, said again: the publisher may have lost it.
 fn say_again(published: &conditions::Published, now_ms: u64) -> Option<Effect> {
-    (!published.is_empty()).then(|| {
-        let input = serde_json::json!({
-            "prefix": conditions::prefix(WATCH_ROW),
-            "published": published,
-        });
+    let input = conditions::carried(WATCH_ROW, published);
+    (!input.is_empty()).then(|| {
         Effect::Request(request(
             PUBLISH,
-            format!("watch/{WATCH_ROW}/{now_ms}/held"),
-            input.to_string(),
+            conditions::held_key(WATCH_ROW, now_ms),
+            input,
             PUBLISH_DEADLINE_MS,
         ))
     })

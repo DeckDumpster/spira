@@ -291,5 +291,8 @@ fn the_config_reads_the_cadence_in_seconds_and_the_stale_age_in_days() {
             stale_days: 14
         })
     );
-    assert!(Decide::configure(&Values::of([(INTERVAL_KEY, "0"), (STALE_KEY, "14")])).is_err());
+    for (interval, stale) in [("0", "14"), ("300", "0"), ("300", "x")] {
+        let refused = Decide::configure(&Values::of([(INTERVAL_KEY, interval), (STALE_KEY, stale)]));
+        assert!(refused.is_err(), "{interval} {stale}");
+    }
 }

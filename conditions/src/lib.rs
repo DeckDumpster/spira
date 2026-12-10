@@ -158,6 +158,45 @@ pub fn resend(lost: &Change, published: &Published) -> Option<Change> {
     (!change.set.is_empty() || !change.clear.is_empty()).then_some(change)
 }
 
+/// The key of the publish that says again what `row` holds, at `now_ms`.
+pub fn held_key(row: &str, now_ms: u64) -> String {
+    format!("watch/{row}/{now_ms}/held")
+}
+
+/// What an observe was last told had been published under `prefix`.
+#[derive(Serialize, Deserialize)]
+pub struct Carried<V> {
+    pub prefix: String,
+    pub published: BTreeMap<String, V>,
+}
+
+/// What `row`'s observe is asked with; empty when it has published nothing.
+pub fn carried(row: &str, published: &Published) -> String {
+    carried_under(&prefix(row), published.clone())
+}
+
+/// [`carried`] for any prefix and payload.
+pub fn carried_under<V: Serialize>(prefix: &str, published: BTreeMap<String, V>) -> String {
+    if published.is_empty() {
+        return String::new();
+    }
+    serde_json::to_string(&Carried {
+        prefix: prefix.to_string(),
+        published,
+    })
+    .unwrap_or_default()
+}
+
+/// The observe input `input` of a row that also takes parameters, carrying what the row last
+/// published when it has published anything.
+pub fn asked_with(mut input: serde_json::Value, row: &str, published: &Published) -> String {
+    if !published.is_empty() {
+        input["prefix"] = serde_json::json!(prefix(row));
+        input["published"] = serde_json::json!(published);
+    }
+    input.to_string()
+}
+
 /// One condition a row holds, with the line it was first said with: a line rebuilt each pass
 /// would move with its ages, and the value with it.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

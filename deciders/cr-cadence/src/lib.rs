@@ -164,16 +164,6 @@ fn staged_line(out: &str) -> String {
     format!("CR {number} staged (scheduled): seal with cr seal --review {number}")
 }
 
-/// The observe's input: the carry, with what the row has published when it has published anything.
-fn observe_input(carry: &Carry) -> String {
-    let mut input = serde_json::to_value(carry).unwrap_or_default();
-    if !carry.watch.published.is_empty() {
-        input["prefix"] = serde_json::json!(conditions::prefix(NAME));
-        input["published"] = serde_json::json!(carry.watch.published);
-    }
-    input.to_string()
-}
-
 fn request(name: &str, key: String, input: String, deadline_ms: u64) -> Request {
     Request {
         name: name.to_string(),
@@ -254,13 +244,9 @@ impl Decider for Decide {
     type Config = Config;
 
     fn configure(values: &Values) -> Result<Config, String> {
-        let stale_days = values.get(STALE_KEY)?;
         Ok(Config {
             interval_ms: values.positive::<u64>(INTERVAL_KEY)? * 1000,
-            stale_days: stale_days
-                .trim()
-                .parse()
-                .map_err(|_| format!("{STALE_KEY} must be a number of days, got {stale_days:?}"))?,
+            stale_days: values.positive(STALE_KEY)?,
         })
     }
 
@@ -275,7 +261,11 @@ impl Decider for Decide {
                 effects: vec![Effect::Probe(request(
                     OBSERVE,
                     String::new(),
-                    observe_input(carry),
+                    conditions::asked_with(
+                        serde_json::to_value(carry).unwrap_or_default(),
+                        NAME,
+                        &carry.watch.published,
+                    ),
                     OBSERVE_DEADLINE_MS,
                 ))],
                 carry: carry.clone(),

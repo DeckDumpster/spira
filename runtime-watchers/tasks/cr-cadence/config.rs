@@ -1,11 +1,11 @@
-use deciders::cr_cadence::Config;
+use decider::{Decider, Values};
+use deciders::cr_cadence::{Config, Decide, INTERVAL_KEY, STALE_KEY};
+
 use crate::config::Read;
 
 pub type Pinned = Config;
 
 pub fn read(r: &Read) -> Result<Pinned, String> {
-    Ok(Config {
-        interval_ms: r.secs("SPIRA_RUNTIME_CR_CADENCE_SECS")? * 1000,
-        stale_days: r.secs("SPIRA_CR_STALE_DAYS")?,
-    })
+    let (interval, stale) = ((r.get)(INTERVAL_KEY)?, (r.get)(STALE_KEY)?);
+    Decide::configure(&Values::of([(INTERVAL_KEY, interval.as_str()), (STALE_KEY, stale.as_str())]))
 }
