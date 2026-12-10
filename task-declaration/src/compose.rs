@@ -11,27 +11,6 @@ fn list(items: &[String]) -> String {
     format!("&[{}]", quoted.join(", "))
 }
 
-/// `runtime::ForgeKind` variants for the snake-case kinds `kinds` names; a kind that is none
-/// fails the build that compiles them.
-fn forge_kinds(kinds: &[String]) -> String {
-    let variants: Vec<String> = kinds
-        .iter()
-        .map(|k| {
-            let camel: String = k
-                .split('_')
-                .map(|w| {
-                    let mut c = w.chars();
-                    c.next()
-                        .map(|f| f.to_ascii_uppercase().to_string() + c.as_str())
-                        .unwrap_or_default()
-                })
-                .collect();
-            format!("runtime::ForgeKind::{camel}")
-        })
-        .collect();
-    format!("&[{}]", variants.join(", "))
-}
-
 /// One `#[path]` module for each decider, over the `src/lib.rs` of its directory under `root`.
 pub fn modules_source(root: &Path, deciders: &[&Declaration]) -> Result<String, String> {
     let mut out = String::new();
@@ -76,7 +55,7 @@ pub fn rows_source(krate: &str, deciders: &[&Declaration]) -> Result<String, Str
              \x20           cadence_ms: |s| task_kernel::decide::min_gap_ms::<{krate}::{module}::Decide>({name:?}, {keys}, task_kernel::Settings::task_config(s)),\n\
              \x20           files: task_kernel::decide::watched::<{krate}::{module}::Decide, S>,\n\
              \x20           units: |_| vec![],\n\
-             \x20           forge: {forge},\n\
+             \x20           forge: &[],\n\
              \x20           topics: &[],\n\
              \x20           period: None,\n\
              \x20           wake: task_kernel::wake::keep,\n\
@@ -87,7 +66,6 @@ pub fn rows_source(krate: &str, deciders: &[&Declaration]) -> Result<String, Str
              \x20       }},",
             name = d.name,
             effects = list(&d.effects),
-            forge = forge_kinds(&d.forge),
             keys = list(&d.keys),
             module = module_ident(dir),
         )
