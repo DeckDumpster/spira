@@ -301,20 +301,11 @@ pub fn gate_timeout(timeout: Option<&str>) -> u64 {
         .unwrap_or(2700)
 }
 
-fn fnv1a(text: &str) -> u64 {
-    let mut hash: u64 = 0xcbf29ce484222325;
-    for byte in text.bytes() {
-        hash ^= u64::from(byte);
-        hash = hash.wrapping_mul(0x100000001b3);
-    }
-    hash
-}
-
 /// Where slot `slot`'s `leg` for `job` writes its output and its status.
 pub fn leg_paths(run_dir: &str, slot: usize, leg: &str, job: &Job) -> (String, String) {
     let base = format!(
         "{run_dir}/gate-worker/legs/{slot}/{leg}-{:016x}",
-        fnv1a(&job.key())
+        conditions::fnv1a(&job.key())
     );
     (format!("{base}.out"), format!("{base}.rc"))
 }
@@ -579,6 +570,7 @@ fn answered(
             match check_tip(&sj.job, Some(body.trim()).filter(|t| !t.is_empty())) {
                 TipCheck::Proceed => {
                     acts.push(leg_start(config, &slot.env, sj.slot, "gate", &sj.job));
+                    slot.env.clear();
                     slot.state = State::Gating;
                 }
                 TipCheck::Gone | TipCheck::Moved => {

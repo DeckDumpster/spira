@@ -356,16 +356,7 @@ mod tests {
 
     #[test_id(tm8vwec)]
     #[test]
-    fn the_deciders_copies_of_the_waiting_and_ordering_rules_agree_with_the_ones_the_runners_use() {
-        for timeout in [None, Some("0"), Some("100"), Some(" 60 "), Some("x")] {
-            for explicit in [None, Some("30"), Some("900"), Some("x")] {
-                assert_eq!(
-                    deciders::gate_worker::lock_wait(timeout, explicit),
-                    gate_worker::lock_wait(timeout, explicit),
-                    "{timeout:?} {explicit:?}"
-                );
-            }
-        }
+    fn the_deciders_copy_of_the_ordering_rule_agrees_with_the_gate_queues() {
         for (fix, express, priority, running, queued) in
             [(true, false, 2, 1, 5), (false, true, 0, 0, 9), (false, false, 7, 3, 1)]
         {

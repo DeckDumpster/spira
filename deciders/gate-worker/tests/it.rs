@@ -110,7 +110,11 @@ fn a_woken_worker_claims_the_queued_job_and_asks_its_branch_tip() {
         .clone();
     assert_eq!(claim.key, job().key());
     assert_eq!(count(&rig, gw::TIP), 1);
-    assert_eq!(count(&rig, gw::UNIT_START), 1, "a matching tip starts the gate leg");
+    assert_eq!(
+        count(&rig, gw::UNIT_START),
+        1,
+        "a matching tip starts the gate leg"
+    );
 }
 
 #[test_id(t04qpm1)]
@@ -136,7 +140,11 @@ fn a_gate_journaled_as_running_by_the_previous_runtime_is_taken_up_again_and_com
         .map(|q| q.key.clone())
         .collect();
     assert_eq!(done, [format!("done/{}", job().key())]);
-    assert_eq!(count(&rig, gw::CLAIM), 0, "the held job is not claimed again");
+    assert_eq!(
+        count(&rig, gw::CLAIM),
+        0,
+        "the held job is not claimed again"
+    );
 }
 
 #[test_id(ttpdod3)]
@@ -169,4 +177,55 @@ fn a_leg_still_running_at_the_restart_is_left_alone_and_filed_when_it_ends() {
     woken(&mut rig, stream, &tick);
     assert_eq!(count(&rig, gw::COMPLETE), 1);
     assert_eq!(count(&rig, gw::RETAIN_OUTPUT), 0, "a pass keeps no output");
+}
+
+/// One slot as the previous runtime journaled it in `state`, with the job of `healthy` and no
+/// base environment (a slot of that release has none).
+fn rows_of(state: &str) -> Vec<StateRow> {
+    let slot = format!(
+        r#"{{"state":"{state}","job":{{"repo":"r","branch":"b","tip":"t1","bead":"sp-x","fix":false,"priority":1,"enqueued_ms":0}},"started_ms":10}}"#
+    );
+    [("slot/0000", slot), ("width", "2".to_string())]
+        .into_iter()
+        .map(|(skey, value)| StateRow {
+            task: gw::NAME.into(),
+            skey: skey.into(),
+            value,
+            at: 0,
+        })
+        .collect()
+}
+
+#[test_id(tbd729h)]
+#[test]
+fn a_slot_journaled_waiting_on_an_answer_is_recovered_once_it_has_waited_too_long_after_the_restart(
+) {
+    for state in ["claimed", "filing", "dropped"] {
+        let snapshot: Shared = Arc::new(Mutex::new(gw::Snapshot {
+            run_dir: "run/x".into(),
+            ..gw::Snapshot::default()
+        }));
+        let (mut rig, stream, tick) = rig(&snapshot);
+        rig.journal
+            .commit(&Turn {
+                state: rows_of(state),
+                tasks: [gw::NAME.to_string()].into(),
+                ..Turn::default()
+            })
+            .expect("the rows are stored");
+        let (_, reg) = registration::<gw::Decide>(DECLARATION, CONFIG);
+        rig.reopen(reg).expect("the runtime restarts");
+        woken(&mut rig, stream, &tick);
+        assert_eq!(count(&rig, gw::RECOVER), 0, "{state}: not yet");
+        rig.advance(gw::STUCK_MS + 1_000).expect("time passes");
+        woken(&mut rig, stream, &tick);
+        let recovered: Vec<_> = rig
+            .requested()
+            .iter()
+            .filter(|q| q.name == gw::RECOVER)
+            .map(|q| q.key.clone())
+            .collect();
+        assert_eq!(recovered, ["0"], "{state}");
+        assert_eq!(count(&rig, gw::COMPLETE), 0, "{state}");
+    }
 }

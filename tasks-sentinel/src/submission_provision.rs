@@ -256,12 +256,6 @@ pub fn firewall_open(ports: &Ports, input: &str) -> Result<String, String> {
         .map(|_| format!("opened {port}/tcp on {}", f.iface))
 }
 
-/// Asks the scheduler's `submission` source to reload, which reads its config anew: a stamp in the
-/// directory the source watches. Only that source reloads; any other name is refused.
-pub fn unit_restart(run_dir: &std::path::Path, at_ms: u64, input: &str) -> Result<String, String> {
-    task_kernel::submission::request_reload(run_dir, input.trim(), at_ms)
-}
-
 #[cfg(test)]
 mod tests {
     use deciders::submission_provision as decider;
@@ -288,13 +282,4 @@ mod tests {
         assert_eq!(decider::DIR, format!("~/{}", library::DIR));
     }
 
-    #[test_id(tyjggrz)]
-    #[test]
-    fn a_restart_asked_of_the_program_leaves_a_stamp_for_the_source_and_refuses_another_source() {
-        let run = testkit::TempDir::new("provision-restart");
-        crate::submission_provision::unit_restart(run.path(), 5, "submission\n").unwrap();
-        assert!(task_kernel::submission::reload_dir(run.path()).join("5").is_file());
-        let refused = crate::submission_provision::unit_restart(run.path(), 6, "mail.arrived").unwrap_err();
-        assert!(refused.contains("refused"), "{refused}");
-    }
 }

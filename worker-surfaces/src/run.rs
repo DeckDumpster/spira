@@ -43,9 +43,6 @@ pub const TABLE: &[(&str, Runner)] = &[
     (provision::FIREWALL_OPEN, |env, input| {
         provision::firewall_open(&ports(env), input)
     }),
-    (provision::UNIT_RESTART, |env, input| {
-        provision::unit_restart(&env.run_dir, env.clock.now_ms(), input)
-    }),
     (margin::COMMENT, |env, input| {
         Watched(&env.world).margin_comment(input)
     }),

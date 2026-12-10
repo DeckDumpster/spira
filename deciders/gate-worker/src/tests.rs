@@ -160,7 +160,10 @@ fn a_carry_grows_to_the_slots_but_never_shrinks_past_a_slot_holding_a_job() {
         panic!()
     };
     assert_eq!(
-        serde_json::from_str::<Carry>(&probe.input).unwrap().slots.len(),
+        serde_json::from_str::<Carry>(&probe.input)
+            .unwrap()
+            .slots
+            .len(),
         3
     );
 }
@@ -255,7 +258,9 @@ fn while_a_host_round_is_open_only_an_express_job_is_claimed() {
     snap.inbox.push(express.clone());
     let d = observed(&carry(vec![Slot::default()]), &snap);
     assert_eq!(requests(&d)[0].key, express.key());
-    assert!(startable_now(true, true) && !startable_now(false, true) && startable_now(false, false));
+    assert!(
+        startable_now(true, true) && !startable_now(false, true) && startable_now(false, false)
+    );
 }
 
 #[test_id(taq8kwi)]
@@ -361,7 +366,12 @@ fn a_passing_leg_is_filed_without_keeping_its_output() {
     );
     let filing: Filing = serde_json::from_str(&complete.input).unwrap();
     assert_eq!(
-        (filing.rc, filing.started_ms, filing.finished_ms, filing.out_path),
+        (
+            filing.rc,
+            filing.started_ms,
+            filing.finished_ms,
+            filing.out_path
+        ),
         (Some(0), 10, NOW, leg_paths("run-pin", 0, "gate", &j).0)
     );
     assert_eq!(d.carry.slots[0].state, State::Filing);
@@ -426,7 +436,10 @@ fn a_slot_waiting_on_an_answer_is_recovered_once_it_has_not_moved_for_the_stuck_
     let past = observed_at(&first.carry, &snapshot(vec![], 0), 1_000 + STUCK_MS + 1);
     assert_eq!(names(&past), [RECOVER]);
     assert_eq!(
-        (requests(&past)[0].key.as_str(), requests(&past)[0].input.as_str()),
+        (
+            requests(&past)[0].key.as_str(),
+            requests(&past)[0].input.as_str()
+        ),
         ("0", "0")
     );
     assert_eq!(past.carry.slots[0], Slot::default());
@@ -527,8 +540,7 @@ fn a_leg_unit_is_read_by_the_unit_manager_as_the_start_it_asks_for_with_the_cpu_
     let j = job("r", "b", "abc");
     let mut config = config(1);
     config.cpu_weight = Some(40);
-    let Effect::Request(start) =
-        leg_start(&config, &[("A".into(), "1".into())], 0, "gate", &j)
+    let Effect::Request(start) = leg_start(&config, &[("A".into(), "1".into())], 0, "gate", &j)
     else {
         panic!()
     };
@@ -545,6 +557,25 @@ fn a_leg_unit_is_read_by_the_unit_manager_as_the_start_it_asks_for_with_the_cpu_
         serde_json::from_str::<serde_json::Value>(&again).unwrap(),
         serde_json::from_str::<serde_json::Value>(&start.input).unwrap()
     );
+}
+
+#[test_id(tivdc4c)]
+#[test]
+fn the_environment_a_claim_recorded_is_the_legs_and_is_dropped_from_the_carry_once_the_leg_is_asked_for(
+) {
+    let j = job("r", "b", "abc");
+    let mut claimed = slot(State::Claimed, &j);
+    claimed.env = vec![("PATH".into(), "rel/bin".into())];
+    let carried = Carry {
+        slots: vec![claimed],
+    };
+    let d = answer(&carried, TIP, &j, 0, Outcome::Succeeded("abc".into()));
+    let Some(Effect::Request(start)) = d.effects.first() else {
+        panic!("{:?}", d.effects)
+    };
+    assert!(start.input.contains("rel/bin"), "{}", start.input);
+    assert_eq!(d.carry.slots[0].state, State::Gating);
+    assert!(d.carry.slots[0].env.is_empty());
 }
 
 #[test_id(t7s0g4l)]
@@ -717,7 +748,7 @@ fn a_leg_writes_under_its_slot_and_a_slot_is_read_back_from_its_unit_key() {
     assert_ne!(leg_paths("run", 3, "gate", &job("r", "b", "other")).0, out);
     assert_eq!(slot_of_leg(&leg_key(3, "gate", &j)), Some(3));
     assert_eq!(slot_of_leg("x/gate"), None);
-    assert_eq!(fnv1a(&j.key()), runtime::event::fnv1a(&j.key()));
+    assert_eq!(conditions::fnv1a(&j.key()), runtime::event::fnv1a(&j.key()));
 }
 
 #[test_id(tev5hd8)]
@@ -754,7 +785,10 @@ fn an_observe_that_failed_or_timed_out_asks_to_look_again_and_changes_nothing() 
         },
         NOW,
     );
-    assert_eq!((unreadable.effects, unreadable.next_wake_ms), (vec![], None));
+    assert_eq!(
+        (unreadable.effects, unreadable.next_wake_ms),
+        (vec![], None)
+    );
 }
 
 #[test_id(tb2o6qd)]
@@ -796,11 +830,15 @@ fn the_slots_the_certify_key_names_and_the_lock_wait_folded_from_the_timeout_are
         (3, "r", 200, Some(30))
     );
     assert_eq!(
-        Decide::configure(&values("3", "100", "900")).unwrap().lock_wait,
+        Decide::configure(&values("3", "100", "900"))
+            .unwrap()
+            .lock_wait,
         900
     );
     assert_eq!(
-        Decide::configure(&values("3", "100", "30")).unwrap().lock_wait,
+        Decide::configure(&values("3", "100", "30"))
+            .unwrap()
+            .lock_wait,
         200
     );
     assert_eq!(
@@ -847,7 +885,11 @@ fn a_carry_is_kept_as_one_row_per_slot_in_use_and_the_width_and_reads_back_whole
     .into();
     let read: Carry = serde_json::from_str(&join_slots(&old)).unwrap();
     assert_eq!(
-        (read.slots.len(), read.slots[0].state, read.slots[0].leg_started),
+        (
+            read.slots.len(),
+            read.slots[0].state,
+            read.slots[0].leg_started
+        ),
         (2, State::Gating, true)
     );
     assert!(read.slots[0].env.is_empty());

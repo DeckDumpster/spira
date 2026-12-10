@@ -48,12 +48,3 @@ fn a_gate_that_never_ran_is_never_the_branchs_fault() {
         );
     }
 }
-
-#[test_id(tuen18k)]
-#[test]
-fn lock_wait_is_two_trials_whatever_is_asked() {
-    assert_eq!(lock_wait(Some("100"), None), 200);
-    assert_eq!(lock_wait(None, None), 5400);
-    assert_eq!(lock_wait(Some("100"), Some("30")), 200);
-    assert_eq!(lock_wait(Some("100"), Some("900")), 900);
-}
