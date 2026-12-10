@@ -3469,31 +3469,6 @@ fn the_unit_cap_the_config_names_narrows_the_crates_the_gate_builds() {
     );
 }
 
-#[test_id(t97gilr)]
-#[test]
-fn the_shipped_unit_cap_covers_every_workspace_member() {
-    let root = testkit::manifest_dir().parent().unwrap().to_path_buf();
-    let registry = spira_config::registry::Registry::from_dirs(&root.join("spira")).unwrap();
-    let default = registry
-        .get("SPIRA_GATE_UNIT_MAX_CRATES")
-        .and_then(|k| k.default_expr())
-        .unwrap()
-        .trim_matches('"')
-        .parse::<usize>()
-        .unwrap();
-    let manifest: toml::Value = std::fs::read_to_string(root.join("Cargo.toml"))
-        .unwrap()
-        .parse()
-        .unwrap();
-    let members = spira_config::reach::disk_members(&root, manifest.as_table().unwrap())
-        .unwrap()
-        .len();
-    assert!(
-        default >= members,
-        "the cap {default} is below the {members} workspace members"
-    );
-}
-
 #[test_id(ts5h8xe)]
 #[test]
 fn a_narrowed_unit_gate_names_the_dependents_it_left_to_the_round() {

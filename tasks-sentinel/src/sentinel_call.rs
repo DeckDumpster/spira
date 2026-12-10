@@ -14,6 +14,8 @@ use task_kernel::decide::{Decides, Wiring};
 
 use crate::view_reads;
 
+/// The hold file's write of a [`HOLD_LIFT`], which the host program runs.
+pub const HOLD_WRITE: &str = "sentinel-call.hold_write";
 /// The prefix every dwarf unit the binary started carries; still counted while any is live.
 pub const DWARF_PREFIX: &str = units::DWARF_PREFIX;
 
@@ -25,6 +27,7 @@ pub fn registration(pinned: BTreeMap<String, String>) -> Registration {
         stream: STREAM,
         wake: TICK,
         state: STATE,
+        heard: "sentinel-call.heard",
         source: None,
     };
     Registration::new(
@@ -230,6 +233,14 @@ fn capacity_ends(run: &Path, rune: &str, dirs: &[PathBuf], now_s: i64) -> Option
     match sentinel::capacity::rune_pause_state(&run.join("capacity-pause"), rune, dirs, now_s) {
         sentinel::capacity::PauseState::Paused { until, .. } => Some(until).filter(|u| *u > now_s),
         _ => None,
+    }
+}
+
+/// The pause of `rune`: its own config directories' when it signs in from them, else the default.
+fn capacity_of_rune(run: &Path, rune: &str, now_s: i64) -> Capacity {
+    match own_dirs([&rune.to_string()]).remove(rune) {
+        Some(dirs) => capacity_of_dirs(run, rune, &dirs, now_s),
+        None => capacity_of(run, now_s),
     }
 }
 
@@ -849,14 +860,15 @@ fn scan_pidfiles(run: &Path, snap: &mut Snapshot, rune_name: &dyn Fn(&str) -> St
     });
 }
 
-/// The dwarf call's unit properties, and the reap of its session's containers when the unit ends.
+/// The dwarf call's unit properties, and `stop_post`, the reap of its session's containers, when
+/// the unit ends.
 fn start_props(
     timeout: &str,
     cpu_weight: u64,
-    release: Option<&str>,
+    stop_post: Vec<String>,
 ) -> Result<units::UnitProps, String> {
     Ok(units::UnitProps {
-        exec_stop_post: vec![spira_config::session_containers::stop_post(release)?],
+        exec_stop_post: vec![stop_post],
         ..units::dwarf_props(timeout, cpu_weight)?
     })
 }
@@ -887,17 +899,87 @@ fn recheck<E: Host>(e: &E, runes: &[String]) -> Result<String, String> {
     serde_json::to_string(&read).map_err(|e| e.to_string())
 }
 
-/// `sentinel-call.unit_start`: the dwarf for one rune, as a unit under the naming rule.
-pub fn unit_start<E: Host>(e: &E, spec: &EffectSpec) -> Result<String, String> {
-    let start: Start =
-        serde_json::from_str(&spec.input).map_err(|e| format!("{UNIT_START}: {e}"))?;
-    if let Some(stale) = start.stale(now_ms()) {
-        return Err(stale);
+/// What a dwarf's start reads of the process, each read again when the start is asked so a world
+/// that halted since the probe calls nobody.
+pub trait Calling {
+    fn run_dir(&self) -> &Path;
+    fn skew(&self) -> Option<String>;
+    fn capacity(&self, rune: &str) -> Capacity;
+    fn home(&self) -> Result<PathBuf, String>;
+    fn dwarf(&self) -> Result<String, String>;
+    fn unit_env(&self) -> Result<Vec<(String, String)>, String>;
+    fn cpu_weight(&self) -> Result<u64, String>;
+    /// The command that reaps the session's containers when the unit ends.
+    fn stop_post(&self) -> Result<Vec<String>, String>;
+}
+
+/// [`Calling`] over this process's config, environment and run directory `0`.
+pub struct ProcessCalling(pub PathBuf);
+
+impl Calling for ProcessCalling {
+    fn run_dir(&self) -> &Path {
+        &self.0
     }
-    let home = spira_config::resolve::locate_home_for_process()?;
-    let dwarf = spira_config::release_env::tool("dwarf")
+    fn skew(&self) -> Option<String> {
+        skew()
+    }
+    fn capacity(&self, rune: &str) -> Capacity {
+        capacity_of_rune(&self.0, rune, (now_ms() / 1000) as i64)
+    }
+    fn home(&self) -> Result<PathBuf, String> {
+        spira_config::resolve::locate_home_for_process()
+    }
+    fn dwarf(&self) -> Result<String, String> {
+        spira_config::release_env::tool("dwarf")
+    }
+    fn unit_env(&self) -> Result<Vec<(String, String)>, String> {
+        spira_config::release_env::dwarf_unit_env()
+    }
+    fn cpu_weight(&self) -> Result<u64, String> {
+        spira_config::process::build_cpu_weight()
+    }
+    fn stop_post(&self) -> Result<Vec<String>, String> {
+        spira_config::session_containers::stop_post_for_process()
+    }
+}
+
+/// `sentinel-call.unit_start`: the dwarf for one rune, as a unit under the naming rule, refused
+/// when the world, the release, the account's capacity or the rune no longer allow it.
+pub fn unit_start(
+    c: &dyn Calling,
+    unitp: &dyn units::Units,
+    input: &str,
+) -> Result<String, String> {
+    let start: Start = serde_json::from_str(input).map_err(|e| format!("{UNIT_START}: {e}"))?;
+    match world_of(c.run_dir()) {
+        World::Running => {}
+        w => {
+            return Err(format!(
+                "{UNIT_START} {}: the world is {w:?} — not calling",
+                start.rune
+            ))
+        }
+    }
+    if let Some(s) = c.skew() {
+        return Err(format!("{UNIT_START} {}: RELEASE SKEW — {s}", start.rune));
+    }
+    if c.capacity(&start.rune) != Capacity::Clear {
+        return Err(format!(
+            "{UNIT_START} {}: the account's capacity is paused or unreadable — not calling",
+            start.rune
+        ));
+    }
+    let home = c.home()?;
+    if !spira_config::runes::runes_dir(&home)
+        .join(format!("{}.rune", start.rune))
+        .is_file()
+    {
+        return Err(format!("{UNIT_START} {}: no rune in the runes", start.rune));
+    }
+    let dwarf = c
+        .dwarf()
         .map_err(|e| format!("{UNIT_START} {}: {e} — not calling", start.rune))?;
-    let mut env = spira_config::release_env::dwarf_unit_env()?;
+    let mut env = c.unit_env()?;
     if start.require_express {
         env.push(("SPIRA_REQUIRE_EXPRESS".into(), "1".into()));
     }
@@ -916,31 +998,19 @@ pub fn unit_start<E: Host>(e: &E, spec: &EffectSpec) -> Result<String, String> {
     let timeout = spira_config::runes::rune_get(&home, &start.rune, "RUNE_TIMEOUT_SECONDS", "3600");
     let input = serde_json::to_string(&units::StartSpec {
         unit,
-        props: start_props(
-            &timeout,
-            spira_config::process::build_cpu_weight()?,
-            std::env::var(spira_config::RELEASE_ENV).ok().as_deref(),
-        )?,
+        props: start_props(&timeout, c.cpu_weight()?, c.stop_post()?)?,
     })
     .map_err(|e| e.to_string())?;
-    e.unit(&EffectSpec::keyed(
-        units::UNIT_START,
-        spec.key.clone(),
-        input,
-        spec.deadline_ms,
-    ))
+    units::effect(unitp, units::UNIT_START, &input)
 }
 
 /// `sentinel-call.preempt`: stop the unit the reactive dwarf on `bead` runs in, found by the pid
-/// its pidfile names.
-pub fn preempt<E: Host>(e: &E, input: &str) -> Result<String, String> {
+/// its pidfile under `run` names.
+pub fn preempt(run: &Path, unitp: &dyn units::Units, input: &str) -> Result<String, String> {
     let p: Preempt = serde_json::from_str(input).map_err(|e| format!("{PREEMPT}: {e}"))?;
-    let unitp = e.units().ok_or("no unit manager configured")?;
     let home = spira_config::resolve::locate_home_for_process()?;
     let unit_name = spira_config::runes::rune_get(&home, &p.rune, "RUNE_NAME", &p.rune);
-    let pidfile = e
-        .run_dir()
-        .join(format!("dwarf-{unit_name}-{}.pid", p.bead));
+    let pidfile = run.join(format!("dwarf-{unit_name}-{}.pid", p.bead));
     let pid: u32 = std::fs::read_to_string(&pidfile)
         .map_err(|err| format!("{PREEMPT}: {}: {err}", pidfile.display()))?
         .split_whitespace()
@@ -986,15 +1056,26 @@ pub fn preempt_log<E: Host>(e: &E, input: &str) -> Result<String, String> {
     Ok(path.display().to_string())
 }
 
-/// `sentinel-call.hold_lift`: lifts one hold on the band that cleared, recording the reading. A hold
-/// already lifted by this act is not an error, so a retried act is harmless.
-pub fn hold_lift<E: Host + Needs>(e: &E, input: &str) -> Result<String, String> {
+/// `sentinel-call.hold_lift`: the hold file's write is [`hold_write`], run where the host runs it;
+/// the hold's standing is said on its `stop/` topic whatever the write answered.
+pub fn hold_lift<E: Host + Needs>(e: &E, key: &str, spec: &EffectSpec) -> Result<String, String> {
+    let l: HoldLift = serde_json::from_str(&spec.input).map_err(|e| format!("{HOLD_LIFT}: {e}"))?;
+    let lifted = e.hold_write(&EffectSpec::keyed(
+        HOLD_WRITE,
+        key,
+        spec.input.clone(),
+        spec.deadline_ms,
+    ));
+    e.say_stop(spira_pub::standing::hold_now(e.run_dir(), &l.id));
+    lifted
+}
+
+/// Lifts one hold on the band that cleared, recording the reading. A hold already lifted by this
+/// act is not an error, so a retried act is harmless.
+pub fn hold_write(run: &Path, input: &str) -> Result<String, String> {
     let l: HoldLift = serde_json::from_str(input).map_err(|e| format!("{HOLD_LIFT}: {e}"))?;
-    let run = &e.run_dir();
     let band = serde_json::from_value(l.band).map_err(|e| format!("{HOLD_LIFT}: {e}"))?;
-    let lifted = holds::lift(run, &l.id, LiftedBy::Pressure(band), l.at_ms);
-    e.say_stop(spira_pub::standing::hold_now(run, &l.id));
-    match lifted {
+    match holds::lift(run, &l.id, LiftedBy::Pressure(band), l.at_ms) {
         Ok(_) => Ok(format!("lifted {} on a clear host/pressure reading", l.id)),
         Err(err) if holds::lifted(run)?.iter().any(|x| x.hold.id == l.id) => {
             Ok(format!("{} was already lifted ({err})", l.id))
@@ -1022,6 +1103,8 @@ pub fn metric<E: Host>(e: &E, input: &str) -> Result<String, String> {
 pub trait Needs: 'static {
     /// A stop a task lifted, said on its `stop/` topic.
     fn say_stop(&self, said: (String, Option<serde_json::Value>));
+    /// [`HOLD_WRITE`], run by the program that runs it.
+    fn hold_write(&self, spec: &EffectSpec) -> Result<String, String>;
 }
 
 /// This task's row for a host whose settings are `S` and whose effects are `E`.
@@ -1050,11 +1133,9 @@ impl<S: task_kernel::Settings + 'static, E: crate::Host + Needs> Row<S, E> {
         effects: EFFECTS,
         runners: &[
             (OBSERVE, |e, _, s| observe(e, &s.input)),
-            (UNIT_START, |e, _, s| unit_start(e, s)),
-            (PREEMPT, |e, _, s| preempt(e, &s.input)),
             (PREEMPT_LOG, |e, _, s| preempt_log(e, &s.input)),
             (METRIC, |e, _, s| metric(e, &s.input)),
-            (HOLD_LIFT, |e, _, s| hold_lift(e, &s.input)),
+            (HOLD_LIFT, hold_lift),
         ],
         keys: &[KEYS],
         wake: task_kernel::wake::keep,
@@ -1196,5 +1277,72 @@ mod tests {
         s.express_ready = Some(0);
         s.ready_by_rune.insert("x".into(), None);
         assert!(!answered(true, &s));
+    }
+
+    fn band(cpu_over: bool) -> serde_json::Value {
+        serde_json::json!({"cpu": 0.5, "io": 0.1, "cpu_over": cpu_over, "io_over": false, "at": 3})
+    }
+
+    /// A host that answers the hold write with `wrote` and keeps what it was asked and said.
+    struct Lifting {
+        wrote: Result<String, String>,
+        asked: std::sync::Mutex<Vec<EffectSpec>>,
+        said: std::sync::Mutex<Vec<String>>,
+    }
+
+    impl Host for Lifting {
+        fn run_dir(&self) -> &Path {
+            Path::new("run-here")
+        }
+        fn lc_socket(&self) -> &Path {
+            Path::new("sock-here")
+        }
+        fn metrics_endpoint(&self) -> Option<&str> {
+            None
+        }
+        fn units(&self) -> Option<&dyn units::Units> {
+            None
+        }
+        fn held_registry(&self, _: &Path, _: &Path) -> spira_config::repos::Registry {
+            unreachable!("a lift reads no registry")
+        }
+        fn unit(&self, _: &EffectSpec) -> Result<String, String> {
+            unreachable!("a lift starts no unit")
+        }
+    }
+
+    impl Needs for Lifting {
+        fn say_stop(&self, said: (String, Option<serde_json::Value>)) {
+            self.said.lock().unwrap().push(said.0);
+        }
+        fn hold_write(&self, spec: &EffectSpec) -> Result<String, String> {
+            self.asked.lock().unwrap().push(spec.clone());
+            self.wrote.clone()
+        }
+    }
+
+    #[test_id(tv0mwof)]
+    #[test]
+    fn a_lift_asks_for_the_hold_write_with_its_input_and_says_the_stop_whatever_the_write_answered()
+    {
+        let input = serde_json::json!({ "id": "h1", "band": band(false), "at_ms": 5 }).to_string();
+        let spec = EffectSpec::keyed(HOLD_LIFT, "k", input.clone(), 4_000);
+        for wrote in [Ok("lifted h1".to_string()), Err("refused".to_string())] {
+            let host = Lifting {
+                wrote: wrote.clone(),
+                asked: Default::default(),
+                said: Default::default(),
+            };
+            assert_eq!(hold_lift(&host, "k", &spec), wrote);
+            let asked = host.asked.lock().unwrap().clone();
+            assert_eq!(
+                asked
+                    .iter()
+                    .map(|a| (a.name.as_str(), a.input.as_str(), a.deadline_ms))
+                    .collect::<Vec<_>>(),
+                [(HOLD_WRITE, input.as_str(), 4_000)]
+            );
+            assert_eq!(*host.said.lock().unwrap(), [spira_pub::topics::stop("h1")]);
+        }
     }
 }

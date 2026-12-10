@@ -195,7 +195,6 @@ fn start_input(rune: &str, key: &str) -> String {
         rune: rune.into(),
         key: key.into(),
         require_express: false,
-        checked_at_ms: 0,
     })
     .unwrap()
 }
@@ -914,21 +913,4 @@ fn a_passs_observe_answered_while_the_starts_wait_on_the_recheck_is_not_taken_fo
     assert_eq!(d.carry, pending);
     let d = rechecked(&clear_for(&["builder"]), &pending, NOW + 6);
     assert_eq!(called_now(&d), ["builder"]);
-}
-
-#[test_id(tjv848w)]
-#[test]
-fn a_start_is_stale_once_its_recheck_is_more_than_a_cadence_old() {
-    let d = rechecked(
-        &clear_for(&["builder"]),
-        &observed(&snap(&[("builder", 1)]), &observing(), NOW).carry,
-        NOW + 5,
-    );
-    let start: Start = serde_json::from_str(&requests(&d, UNIT_START)[0].input).unwrap();
-    assert_eq!(start.checked_at_ms, NOW + 5);
-    assert_eq!(start.stale(NOW + 5 + CADENCE_MS), None);
-    assert_eq!(
-        start.stale(NOW + 5 + CADENCE_MS + 1_000).as_deref(),
-        Some("sentinel-call.unit_start builder: re-checked 61s ago — not calling")
-    );
 }

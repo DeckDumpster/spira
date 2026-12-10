@@ -96,34 +96,6 @@ impl Standing<'_> {
         serde_json::to_string(&read(&cfg, &input)).map_err(|e| e.to_string())
     }
 
-    /// Runs `act` once per request id: a restart re-issues an effect that has no outcome, and a
-    /// remedy or a mail must not go twice for it. The act does not run unless the store says it has not.
-    pub fn once(
-        &self,
-        key: &str,
-        act: impl FnOnce() -> Result<String, String>,
-    ) -> Result<String, String> {
-        let lc = spira_store::lc_call::LcClient::socket(&self.world.lc_socket);
-        match lc
-            .answer(&["journal", "has-done", key])
-            .map_err(|e| format!("effect {key}: cannot tell whether it already ran: {e}"))?
-            .trim()
-        {
-            "true" => return Ok(format!("effect {key} already ran")),
-            "false" => {}
-            other => {
-                return Err(format!(
-                "effect {key}: cannot tell whether it already ran: the store answered {other:?}"
-            ))
-            }
-        }
-        let out = act()?;
-        if let Err(e) = lc.answer(&["journal", "done", key]) {
-            eprintln!("spira-runtime: effect {key} ran, but the store did not record it: {e}");
-        }
-        Ok(out)
-    }
-
     pub fn log_line(&self, line: &str) {
         use std::io::Write;
         let stamp = reconciler_engine::clock::iso_of(

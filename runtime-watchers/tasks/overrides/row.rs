@@ -9,7 +9,7 @@ use super::*;
 
 pub struct TaskRow<S, E>(PhantomData<(S, E)>);
 
-impl<S: Config + SettingsBinding, E: Host + HostBinding> TaskRow<S, E> {
+impl<S: Config + SettingsBinding, E: Host> TaskRow<S, E> {
     pub const TASK: Task<S, E> = Task {
         name: NAME,
         reads: Reads::None,
@@ -27,7 +27,7 @@ impl<S: Config + SettingsBinding, E: Host + HostBinding> TaskRow<S, E> {
             ..w
         },
         effects: &[APPLY, WATCH_PUBLISH],
-        runners: &[(APPLY, |e, _, _| e.overrides_apply())],
+        runners: &[],
         keys: &[&["SPIRA_RUNTIME_OVERRIDES_SECS", "SPIRA_OVERRIDES"]],
         build: |s| s.watchers().tasks.overrides.clone().registration(),
     };

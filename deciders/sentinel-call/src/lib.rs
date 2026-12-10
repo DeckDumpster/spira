@@ -468,23 +468,6 @@ pub struct Start {
     pub rune: String,
     pub key: String,
     pub require_express: bool,
-    /// When the re-check allowed it.
-    #[serde(default)]
-    pub checked_at_ms: u64,
-}
-
-impl Start {
-    /// Why this start may no longer run at `now_ms`: its re-check is more than a cadence old,
-    /// as one held through a scheduler halt is. The next pass decides it again.
-    pub fn stale(&self, now_ms: u64) -> Option<String> {
-        (now_ms > self.checked_at_ms.saturating_add(CADENCE_MS)).then(|| {
-            format!(
-                "{UNIT_START} {}: re-checked {}s ago — not calling",
-                self.rune,
-                now_ms.saturating_sub(self.checked_at_ms) / 1000
-            )
-        })
-    }
 }
 
 /// What a start must still find just before it is asked for, read by an observe asked with
@@ -747,7 +730,7 @@ impl Decide {
         let Some(recheck) = recheck else {
             return;
         };
-        for mut start in starts {
+        for start in starts {
             let Ok(unit) = unit_model::unit_name(NAME, &start.key) else {
                 continue;
             };
@@ -767,7 +750,6 @@ impl Decide {
                 .in_flight
                 .insert(unit.clone(), start.rune.clone());
             turn.carry.legs.insert(unit.clone(), Leg::Started);
-            start.checked_at_ms = now_ms;
             turn.request(UNIT_START, &unit, json(&start));
         }
     }
@@ -863,7 +845,6 @@ impl Decide {
                 rune: c.rune.clone(),
                 key: format!("{}-{now_ms}-{n}", c.rune),
                 require_express: c.require_express,
-                checked_at_ms: 0,
             })
             .filter(|s| unit_model::unit_name(NAME, &s.key).is_ok())
             .collect();

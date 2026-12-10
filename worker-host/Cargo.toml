@@ -1,0 +1,49 @@
+[package]
+name = "worker-host"
+license.workspace = true
+version = "0.1.0"
+edition = "2021"
+publish = false
+autotests = false
+description = "worker-host — the host program that starts, stops and reads systemd units and runs the commands tasks run for the scheduler: it blocks on a local socket, runs one effect per message and exits when the scheduler is gone."
+
+[package.metadata.spira]
+test-bins = ["worker-host", "spira-lc", "spira-config"]
+
+[lib]
+name = "worker_host"
+path = "src/lib.rs"
+
+[[bin]]
+name = "worker-host"
+path = "src/main.rs"
+test = false
+
+[[test]]
+name = "it"
+path = "tests/it/main.rs"
+required-features = ["integration"]
+
+[features]
+integration = ["spira-test-id/integration", "testkit/integration", "runtime/integration", "spira-config/integration", "spira-otel/integration", "spira-store/integration", "tasks-sentinel/integration", "tasks-intake/integration", "tasks-watch/integration", "tasks-alert/integration", "tasks-reconcile/integration", "runtime-watchers/integration", "spira-runtime/integration", "runtime-host/integration", "task-kernel/integration"]
+
+[dependencies]
+runtime = { path = "../runtime" }
+serde_json = { version = "1", features = ["preserve_order"] }
+spira-config = { path = "../spira-config" }
+spira-otel = { path = "../spira-otel" }
+spira-store = { path = "../spira-store" }
+runtime-watchers = { path = "../runtime-watchers" }
+tasks-alert = { path = "../tasks-alert" }
+tasks-intake = { path = "../tasks-intake" }
+tasks-reconcile = { path = "../tasks-reconcile" }
+tasks-sentinel = { path = "../tasks-sentinel" }
+tasks-watch = { path = "../tasks-watch" }
+
+[dev-dependencies]
+runtime-host = { path = "../runtime-host" }
+spira-runtime = { path = "../spira-runtime" }
+spira-test-id = { path = "../spira-test-id" }
+task-kernel = { path = "../task-kernel" }
+testkit = { path = "../testkit" }
+toml = "0.8"
