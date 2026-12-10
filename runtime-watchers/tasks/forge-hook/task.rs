@@ -1,126 +1,59 @@
-//! Whether Tailscale Funnel forwards the webhook path to the `forge.changed` listener.
-//! Driven by `funnel.state`, which the source submits from `tailscaled`'s own notifications; no timer.
-//! Topic: a condition, retained on `watch/forge-hook/funnel` while Funnel is not forwarding.
-//! When Funnel forwards again the listener is given its Funnel-returned cause, once per return.
+//! `forge-hook`'s row: its decision is the `forge-hook` decider's, called on the decider contract;
+//! here is the runner that tells the listener's catch-up source Funnel returned.
 
 mod row;
+pub use deciders::forge_hook::{
+    Carry, Decide, BOOT, FUNNEL_RETURNED, FUNNEL_STREAM, HEARD, NAME, STATE_TAG, STREAM, SUBJECT,
+};
 pub use row::{TaskRow, CLASSES};
 
 use runtime::event::*;
-use serde::{Deserialize, Serialize};
+use task_kernel::decide::{Decides, Wiring};
 
 use super::carried;
-use task_kernel::watch_topics::{self, Watched};
 
-pub const NAME: &str = "forge-hook";
-pub const STREAM: &str = "task.forge-hook";
-pub const BOOT: EventKindTag = "forge-hook.boot";
-pub const STATE_TAG: EventKindTag = "forge-hook.state";
-pub const FUNNEL_RETURNED: &str = "forge-hook.funnel-returned";
-pub const SUBJECT: &str = "funnel";
-
-const RETURNED_DEADLINE_MS: u64 = 10_000;
-
-/// Carried between events as the body of the latest state event.
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Carry {
-    /// What the last `funnel.state` said; `None` before the first.
-    pub forwarding: Option<bool>,
-    /// The returns met, which keys each cause apart.
-    pub returns: u64,
-    /// Counts state changes: the carry is written on whichever stream the event came from, and the newest is the highest.
-    pub rev: u64,
-    pub watch: Watched,
+pub fn registration() -> Registration {
+    let wiring = Wiring {
+        stream: STREAM,
+        wake: BOOT,
+        state: STATE_TAG,
+        heard: HEARD,
+        source: None,
+    };
+    Registration::new(NAME, Resumed(Decides::new(Decide, (), wiring)))
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct ForgeHook;
-
-impl ForgeHook {
-    pub fn registration(self) -> Registration {
-        Registration::new(NAME, self)
-    }
-
-    pub fn boot() -> (&'static str, &'static str, EventKind) {
-        ("forge-hook/boot", STREAM, EventKind::new(BOOT, ""))
-    }
+pub fn boot() -> (&'static str, &'static str, EventKind) {
+    ("forge-hook/boot", STREAM, EventKind::new(BOOT, ""))
 }
 
-fn line(why: &str) -> String {
-    format!("FUNNEL: forge.changed is not reached through Funnel as intended: {why}")
-}
+/// Hands the decider the newest carry when an earlier release left it on the Funnel source's
+/// stream, which the row then wrote its carry to, and moves it onto the row's own stream.
+struct Resumed<H>(H);
 
-/// The carry after `state`, the publish it asks for, and the cause to give the listener if this is Funnel coming back.
-fn decide(
-    carry: &Carry,
-    state: &FunnelState,
-    at: u64,
-) -> (Carry, Option<EffectSpec>, Option<EffectSpec>) {
-    let mut next = carry.clone();
-    next.forwarding = Some(state.forwarding);
-    let held = (!state.forwarding).then(|| next.watch.kept(SUBJECT, SUBJECT, || line(&state.why)));
-    let publish = next.watch.pass(NAME, held.into_iter().collect(), at);
-    let returned = state.forwarding && carry.forwarding == Some(false);
-    if returned {
-        next.returns += 1;
-    }
-    let cause = returned.then(|| {
-        EffectSpec::keyed(
-            FUNNEL_RETURNED,
-            format!("{NAME}:returned:{}", next.returns),
-            "",
-            RETURNED_DEADLINE_MS,
-        )
-    });
-    (next, publish, cause)
-}
-
-impl Handler for ForgeHook {
+impl<H: Handler> Handler for Resumed<H> {
     fn interests(&self) -> &[EventKindTag] {
-        &[
-            BOOT,
-            FUNNEL_STATE,
-            EFFECT_SUCCEEDED,
-            EFFECT_FAILED,
-            EFFECT_TIMED_OUT,
-        ]
+        self.0.interests()
     }
 
-    fn handle(&self, _ctx: &Ctx, view: &Projection, ev: &Event) -> Vec<Command> {
-        let carry = [StreamKey(STREAM.into()), StreamKey(FUNNEL_STREAM.into())]
-            .iter()
-            .map(|s| carried::<Carry>(view, s, STATE_TAG))
-            .max_by_key(|c| c.rev)
-            .unwrap_or_default();
-        if let Some(again) = watch_topics::again(view, ev, &carry.watch.published) {
-            return vec![Command::Effect(again)];
+    fn handle(&self, ctx: &Ctx, view: &Projection, ev: &Event) -> Vec<Command> {
+        if ev.stream.0 != STREAM {
+            return self.0.handle(ctx, view, ev);
         }
-        match ev.kind.tag.as_str() {
-            BOOT => watch_topics::say_again(NAME, &carry.watch.published, ev.at)
-                .map(Command::Effect)
-                .into_iter()
-                .collect(),
-            FUNNEL_STATE => {
-                let Some(state) = FunnelState::parse(&ev.kind.body) else {
-                    return vec![];
-                };
-                let (mut next, publish, cause) = decide(&carry, &state, ev.at);
-                let mut cmds: Vec<Command> = publish
-                    .into_iter()
-                    .chain(cause)
-                    .map(Command::Effect)
-                    .collect();
-                if next != carry {
-                    next.rev = carry.rev + 1;
-                    cmds.push(Command::Emit(EventKind::new(
-                        STATE_TAG,
-                        &serde_json::to_string(&next).unwrap_or_default(),
-                    )));
-                }
-                cmds
-            }
-            _ => vec![],
+        let own: Carry = carried(view, &ev.stream, STATE_TAG);
+        let left: Carry = carried(view, &StreamKey(FUNNEL_STREAM.into()), STATE_TAG);
+        if left.rev <= own.rev {
+            return self.0.handle(ctx, view, ev);
         }
+        let moved = EventKind::new(STATE_TAG, &serde_json::to_string(&left).unwrap_or_default());
+        let mut resumed = view.clone();
+        resumed.push(&Event {
+            kind: moved.clone(),
+            ..ev.clone()
+        });
+        let mut cmds = vec![Command::Emit(moved)];
+        cmds.extend(self.0.handle(ctx, &resumed, ev));
+        cmds
     }
 }
 
@@ -133,6 +66,11 @@ pub trait HostBinding: crate::Host {
 mod tests {
     use super::*;
     use crate::rigs::*;
+    use runtime::taskrig::TaskRig;
+
+    fn rig() -> TaskRig {
+        watching(registration(), "unused", String::new).double(FUNNEL_RETURNED, |_| Ok(String::new()))
+    }
 
     fn state(forwarding: bool, why: &str) -> EventKind {
         FunnelState {
@@ -142,104 +80,48 @@ mod tests {
         .kind()
     }
 
-    fn rig() -> runtime::taskrig::TaskRig {
-        watching(ForgeHook.registration(), "unused", String::new)
-            .double(FUNNEL_RETURNED, |_| Ok(String::new()))
-    }
-
-    #[test_id(t5uyt6q)]
+    #[test_id(t8z75wt)]
     #[test]
-    fn funnel_down_publishes_the_condition_with_its_reason() {
+    fn the_sources_state_reaches_the_decider_and_its_cause_reaches_the_listener_once_a_return() {
         let mut rig = rig();
-        rig.deliver(FUNNEL_STREAM, state(false, "no route"))
-            .unwrap();
-        let pubs = publishes(&rig);
-        assert_eq!(pubs.len(), 1);
-        assert!(pubs[0].to_string().contains("no route"));
-        assert_eq!(set_subjects(&rig), vec!["funnel".to_string()]);
-        assert_eq!(asked(&rig, FUNNEL_RETURNED), 0);
-    }
-
-    #[test_id(tvv3m2a)]
-    #[test]
-    fn funnel_forwarding_from_the_start_says_nothing() {
-        let mut rig = rig();
-        rig.deliver(FUNNEL_STREAM, state(true, "")).unwrap();
-        assert!(rig.requested().is_empty());
-    }
-
-    #[test_id(tuepb5o)]
-    #[test]
-    fn funnel_returning_clears_the_condition_and_gives_the_listener_its_cause_once() {
-        let mut rig = rig();
-        rig.deliver(FUNNEL_STREAM, state(false, "down")).unwrap();
+        rig.deliver(FUNNEL_STREAM, state(false, "no route")).unwrap();
+        assert!(publishes(&rig)[0].to_string().contains("no route"));
         rig.deliver(FUNNEL_STREAM, state(true, "")).unwrap();
         assert_eq!(asked(&rig, FUNNEL_RETURNED), 1);
-        let cleared = publishes(&rig).last().unwrap()["clear"].to_string();
-        assert!(cleared.contains("funnel"), "{cleared}");
         rig.deliver(FUNNEL_STREAM, state(true, "")).unwrap();
         assert_eq!(asked(&rig, FUNNEL_RETURNED), 1);
     }
 
-    #[test_id(t0ah24o)]
+    #[test_id(tikq1sx)]
     #[test]
-    fn each_return_is_keyed_apart() {
+    fn a_carry_an_earlier_release_left_on_the_sources_stream_is_resumed_and_moved_onto_the_rows_own() {
         let mut rig = rig();
-        for _ in 0..2 {
-            rig.deliver(FUNNEL_STREAM, state(false, "down")).unwrap();
-            rig.deliver(FUNNEL_STREAM, state(true, "")).unwrap();
-        }
+        let left = Carry {
+            forwarding: Some(false),
+            returns: 3,
+            rev: 4,
+            ..Carry::default()
+        };
+        rig.deliver(
+            FUNNEL_STREAM,
+            EventKind::new(STATE_TAG, &serde_json::to_string(&left).unwrap()),
+        )
+        .unwrap();
+        rig.deliver(FUNNEL_STREAM, state(true, "")).unwrap();
         let keys: Vec<_> = rig
             .requested()
             .iter()
             .filter(|q| q.name == FUNNEL_RETURNED)
             .map(|q| q.key.clone())
             .collect();
-        assert_eq!(keys.len(), 2);
-        assert_ne!(keys[0], keys[1]);
-    }
-
-    #[test_id(tz8c33g)]
-    #[test]
-    fn a_state_body_that_does_not_parse_is_ignored() {
-        let mut rig = rig();
-        rig.deliver(FUNNEL_STREAM, EventKind::new(FUNNEL_STATE, "nope"))
-            .unwrap();
-        assert!(rig.requested().is_empty());
-    }
-
-    #[test_id(tk6j41u)]
-    #[test]
-    fn a_boot_says_again_what_was_published() {
-        let mut rig = rig();
-        rig.deliver(FUNNEL_STREAM, state(false, "down")).unwrap();
-        let before = publishes(&rig).len();
-        rig.tick(STREAM, EventKind::new(BOOT, "")).unwrap();
-        assert_eq!(publishes(&rig).len(), before + 1);
-    }
-
-    #[test_id(tsw8nog)]
-    #[test]
-    fn a_boot_with_nothing_published_asks_for_nothing() {
-        let mut rig = rig();
-        rig.tick(STREAM, EventKind::new(BOOT, "")).unwrap();
-        assert!(rig.requested().is_empty());
-    }
-
-    #[test_id(txi637d)]
-    #[test]
-    fn decide_counts_a_return_only_after_a_not_forwarding_state() {
-        let carry = Carry {
-            forwarding: Some(false),
-            ..Default::default()
-        };
-        let up = FunnelState {
-            forwarding: true,
-            why: String::new(),
-        };
-        let (next, _, cause) = decide(&carry, &up, 5);
-        assert_eq!((next.returns, cause.is_some()), (1, true));
-        let (next, _, cause) = decide(&Carry::default(), &up, 5);
-        assert_eq!((next.returns, cause.is_some()), (0, false));
+        assert_eq!(keys, ["forge-hook:returned:4"]);
+        let own: Vec<Carry> = rig
+            .journaled()
+            .iter()
+            .filter(|e| e.stream.0 == STREAM && e.kind.tag == STATE_TAG)
+            .map(|e| serde_json::from_str(&e.kind.body).unwrap())
+            .collect();
+        assert_eq!(own.first().map(|c| c.rev), Some(4), "{own:?}");
+        assert!(own.last().unwrap().rev > 4);
     }
 }

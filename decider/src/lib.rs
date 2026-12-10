@@ -254,6 +254,17 @@ impl Request {
             deadline_ms,
         }
     }
+
+    /// [`store_call`](Self::store_call) whose `body` the store reads as the call's stdin, as
+    /// `create --body-file -` and `note --stdin` do; the body never enters the argv.
+    pub fn store_call_with_body(key: &str, argv: &[&str], body: &str, deadline_ms: u64) -> Request {
+        Request {
+            name: STORE_CALL.to_string(),
+            key: key.to_string(),
+            input: serde_json::json!({ "argv": argv, "body": body }).to_string(),
+            deadline_ms,
+        }
+    }
 }
 
 /// The argv of a [`STORE_CALL`] request's input, as the scheduler runs it and an answer names it.
@@ -264,6 +275,12 @@ pub fn store_argv(input: &str) -> Option<Vec<String>> {
         .iter()
         .map(|a| a.as_str().map(str::to_string))
         .collect()
+}
+
+/// The body a [`STORE_CALL`] request's input hands the store as stdin; `None` for a call without one.
+pub fn store_body(input: &str) -> Option<String> {
+    let v: serde_json::Value = serde_json::from_str(input).ok()?;
+    v.get("body")?.as_str().map(str::to_string)
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

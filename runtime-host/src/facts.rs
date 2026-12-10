@@ -12,13 +12,15 @@ pub const FETCH_BOUND: Duration = Duration::from_secs(5);
 
 pub use decider::STORE_CALL;
 
-/// Runs the [`STORE_CALL`] request `input` on the store at `socket`, held to `bound`; the answer is what the call printed.
+/// Runs the [`STORE_CALL`] request `input` on the store at `socket`, held to `bound`, with its body
+/// as the call's stdin; the answer is what the call printed.
 pub fn store_call(socket: &std::path::Path, bound: Duration, input: &str) -> Result<String, String> {
     let argv = decider::store_argv(input)
         .ok_or_else(|| format!("{STORE_CALL} was asked with {input:?}, which is no argv"))?;
     let argv: Vec<&str> = argv.iter().map(String::as_str).collect();
+    let body = decider::store_body(input);
     let client = spira_store::lc_call::LcClient::socket(socket);
-    task_kernel::world::lc_bounded(&client, bound, Duration::ZERO, &argv)
+    task_kernel::world::lc_bounded(&client, bound, Duration::ZERO, &argv, body.as_deref())
 }
 
 pub struct StoreFacts {
@@ -34,7 +36,7 @@ impl StoreFacts {
             Some(held) => held.map_err(|e| e.to_string()),
             None => {
                 let client = spira_store::lc_call::LcClient::socket(&self.lc_socket);
-                task_kernel::world::lc_bounded(&client, self.bound, Duration::ZERO, argv)
+                task_kernel::world::lc_bounded(&client, self.bound, Duration::ZERO, argv, None)
             }
         }
     }
@@ -172,6 +174,52 @@ mod tests {
         ] {
             let why = live_items(&listed).expect_err(&listed);
             assert!(why.contains(said), "{listed}: {why}");
+        }
+    }
+
+    fn recording_store(socket: &std::path::Path) -> std::thread::JoinHandle<(Vec<String>, Option<String>)> {
+        use std::io::{BufRead, Read, Write};
+        let listener = std::os::unix::net::UnixListener::bind(socket).expect("binds");
+        std::thread::spawn(move || {
+            let (stream, _) = listener.accept().expect("a call arrives");
+            let mut reader = std::io::BufReader::new(&stream);
+            let mut head = String::new();
+            reader.read_line(&mut head).expect("a head line");
+            let head: Value = serde_json::from_str(&head).expect("the head is json");
+            let (argv, len) = match &head {
+                Value::Array(_) => (head.clone(), None),
+                _ => (head["argv"].clone(), head["len"].as_u64()),
+            };
+            let argv = serde_json::from_value(argv).expect("an argv");
+            let body = len.map(|n| {
+                let mut bytes = vec![0; n as usize];
+                reader.read_exact(&mut bytes).expect("the body");
+                String::from_utf8(bytes).expect("utf8 body")
+            });
+            (&stream)
+                .write_all(b"{\"exit_code\":0,\"len\":2}\nok")
+                .expect("answers");
+            (argv, body)
+        })
+    }
+
+    #[test_id(t1ardt8)]
+    #[test]
+    fn a_store_call_with_a_body_hands_the_store_the_argv_and_the_body_as_stdin_and_one_without_hands_none() {
+        let dir = testkit::TempDir::new("facts-body");
+        let argv = ["create", "--title", "t", "--body-file", "-"];
+        let body = "first line\nsecond line\n";
+        for (input, stdin) in [
+            (decider::Request::store_call_with_body("k", &argv, body, 1_000).input, Some(body)),
+            (decider::Request::store_call("k", &argv, 1_000).input, None),
+        ] {
+            let socket = dir.join(if stdin.is_some() { "body.sock" } else { "bare.sock" });
+            let store = recording_store(&socket);
+            let answer = store_call(&socket, Duration::from_secs(5), &input);
+            let (reached, read) = store.join().expect("the store recorded the call");
+            assert_eq!(answer.as_deref(), Ok("ok"), "{input}");
+            assert_eq!(reached, argv, "{input}");
+            assert_eq!(read.as_deref(), stdin, "{input}");
         }
     }
 

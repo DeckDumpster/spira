@@ -1,26 +1,32 @@
 use crate::world::Watched;
-use std::path::Path;
-use task_kernel::world::lc_call;
-
-/// `answer` with `activating` set from the release component's activation record. An answer that
-/// is no snapshot, or holds no error, is passed on as it is.
-fn beside_activation(answer: String, run_dir: &Path) -> Result<String, String> {
-    use crate::writer_grants::Snapshot;
-    let Some(mut snap) = serde_json::from_str::<Snapshot>(&answer)
-        .ok()
-        .filter(|s| s.error.is_some())
-    else {
-        return Ok(answer);
-    };
-    snap.activating = release::waiting::query(&run_dir.join("release"))?.is_some();
-    serde_json::to_string(&snap).map_err(|e| e.to_string())
-}
 
 impl Watched<'_> {
-    /// lc-serve's kept verdict on the content writer's grants, as the `writer-grants` verb answers it,
-    /// and whether an activation is under way when it holds an error.
-    pub fn writer_grants_snapshot(&self) -> Result<String, String> {
-        let answer = lc_call(&self.lc_socket, &["writer-grants"]).map_err(|e| e.to_string())?;
-        beside_activation(answer, &self.run_dir)
+    /// Whether the release component records an activation under way, as `true` or `false`.
+    pub fn writer_grants_activating(&self) -> Result<String, String> {
+        let waiting = release::waiting::query(&self.run_dir.join("release"))?;
+        Ok(waiting.is_some().to_string())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use task_kernel::world::World;
+
+    #[test_id(tk3mtyi)]
+    #[test]
+    fn an_activation_under_way_is_answered_true_and_none_false() {
+        let dir = testkit::TempDir::new("writer-grants-activating");
+        let state = dir.path().join("release");
+        std::fs::create_dir_all(&state).unwrap();
+        let world = World {
+            run_dir: dir.path().to_path_buf(),
+            ..Default::default()
+        };
+        assert_eq!(Watched(&world).writer_grants_activating(), Ok("false".into()));
+        let held = release::waiting::begin(&state, "abc", &[]).expect("the record is taken");
+        assert_eq!(Watched(&world).writer_grants_activating(), Ok("true".into()));
+        drop(held);
+        assert_eq!(Watched(&world).writer_grants_activating(), Ok("false".into()));
     }
 }
