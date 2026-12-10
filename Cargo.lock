@@ -3995,6 +3995,30 @@ dependencies = [
 ]
 
 [[package]]
+name = "worker-github"
+version = "0.1.0"
+dependencies = [
+ "gh-intake",
+ "ports",
+ "runtime",
+ "runtime-host",
+ "runtime-watchers",
+ "serde_json",
+ "spira-config",
+ "spira-otel",
+ "spira-runtime",
+ "spira-store",
+ "spira-test-id",
+ "task-kernel",
+ "tasks-intake",
+ "tasks-landing",
+ "tasks-sentinel",
+ "tasks-watch",
+ "testkit",
+ "toml",
+]
+
+[[package]]
 name = "worker-housekeeping"
 version = "0.1.0"
 dependencies = [
