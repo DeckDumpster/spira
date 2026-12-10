@@ -490,7 +490,14 @@ pub mod edge {
             seen.images_present = carried
                 .repos
                 .get(&name)
-                .map(|rc| super::images_held(rc, &host_holds_image))
+                .map(|rc| {
+                    super::images_held(rc, &|tag, want| match &want.executor {
+                        Some(_) => spira_config::release_env::tool("round-vm").is_ok_and(|rv| {
+                            executor_holds_image(&rv, &name, &repo.path, &want.tip)
+                        }),
+                        None => host_holds_image(tag),
+                    })
+                })
                 .unwrap_or_default();
             seen.image_trees = image_trees(&env.run, &name);
             seen.recuts = overrides(&env.run, &name, carried.repos.get(&name));
@@ -524,6 +531,22 @@ pub mod edge {
             .args(round_vm::host::image_exists_args(tag))
             .output()
             .is_ok_and(|o| o.status.success())
+    }
+
+    /// Whether the round executor `repo` names holds the image `rev` needs, by `round_vm image-check`;
+    /// an answer that cannot be read is not a yes.
+    pub fn executor_holds_image(round_vm: &str, repo: &str, tree: &Path, rev: &str) -> bool {
+        // batch-job: the executor's adapter reaches another host, so the check is allowed past the 5 s call bound
+        spira_config::bounded::bounded_for(round_vm, "30s")
+            .args(["image-check", "--repo", repo, "--tree"])
+            .arg(tree)
+            .args(["--rev", rev])
+            .output()
+            .is_ok_and(|o| image_check_says_present(o.status.success(), &o.stdout))
+    }
+
+    pub(crate) fn image_check_says_present(exited_ok: bool, stdout: &[u8]) -> bool {
+        exited_ok && String::from_utf8_lossy(stdout).trim() == "present"
     }
 
     /// An unreadable unit is an error, never "not running": its checkout may be in use.
@@ -1275,9 +1298,14 @@ pub mod edge {
             .iter()
             .filter_map(|r| Some((r.id.clone(), r.image.clone()?)))
             .collect();
+        let executors = refused
+            .iter()
+            .filter_map(|r| Some((r.id.clone(), r.executor.clone()?)))
+            .collect();
         Opened {
             refused: refused.into_iter().map(|r| (r.id, r.kind, r.why)).collect(),
             images,
+            executors,
             ..Opened::default()
         }
     }
@@ -1866,6 +1894,38 @@ mod wiring {
         assert_eq!(
             [PUBLISH_STREAM],
             task_kernel::shape::targets(task_kernel::shape::PUBLISH_WANTED)
+        );
+    }
+}
+
+#[cfg(test)]
+mod executor_tests {
+    use super::edge::*;
+
+
+    #[test_id(tjma26m)]
+    #[test]
+    fn only_a_clean_present_answer_is_a_yes() {
+        assert!(image_check_says_present(true, b"present\n"));
+        for (ok, said) in [
+            (true, "absent t1 executor=a"),
+            (true, ""),
+            (false, "present"),
+        ] {
+            assert!(!image_check_says_present(ok, said.as_bytes()), "{ok} {said:?}");
+        }
+    }
+
+    #[test_id(tarsrhq)]
+    #[test]
+    fn a_refusal_naming_an_executor_reaches_the_machine_as_its_own_wait() {
+        let out = "refused=sp-a kind=image-absent image=t1 executor=adapter-x why=sp-a: needs it\nrefused=sp-b kind=image-absent image=t2 why=sp-b: needs it\n";
+        let opened = opened_refusing(batcher_cut::io::parse_refused(out));
+        assert_eq!(opened.images["sp-a"], "t1");
+        assert_eq!(opened.images["sp-b"], "t2");
+        assert_eq!(
+            opened.executors.into_iter().collect::<Vec<_>>(),
+            [("sp-a".to_string(), "adapter-x".to_string())]
         );
     }
 }
