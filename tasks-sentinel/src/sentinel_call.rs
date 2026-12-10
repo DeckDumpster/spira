@@ -1050,3 +1050,43 @@ fn sentinel_call_files<S: task_kernel::Settings>(s: &S) -> Vec<std::path::PathBu
     files.dedup();
     files
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test_id(tze8sha)]
+    #[test]
+    fn the_stream_state_and_call_wanted_tags_are_the_ones_the_shape_routes_and_watchers_read() {
+        use task_kernel::shape;
+        assert_eq!(
+            (STREAM, STATE, CALL_WANTED),
+            (
+                shape::SENTINEL_CALL_STREAM,
+                shape::SENTINEL_CALL_STATE,
+                shape::CALL_WANTED
+            )
+        );
+    }
+
+    #[test_id(t89i27h)]
+    #[test]
+    fn a_reading_is_carried_only_when_every_claim_answered() {
+        let mut s = Snapshot {
+            ready_by_rune: [("builder".to_string(), Some(1))].into(),
+            urgent: Some(vec![]),
+            express_ready: Some(0),
+            ..Snapshot::default()
+        };
+        assert!(answered(true, &s));
+        assert!(!answered(false, &s));
+        s.urgent = None;
+        assert!(!answered(true, &s));
+        s.urgent = Some(vec![]);
+        s.express_ready = None;
+        assert!(!answered(true, &s));
+        s.express_ready = Some(0);
+        s.ready_by_rune.insert("x".into(), None);
+        assert!(!answered(true, &s));
+    }
+}

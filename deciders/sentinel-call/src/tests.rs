@@ -732,3 +732,28 @@ fn the_next_wake_is_the_soonest_of_a_snooze_a_capacity_pause_and_a_marker_still_
         "a time already reached is not a wake"
     );
 }
+
+#[test_id(twcqai2)]
+#[test]
+fn the_bulk_ready_lines_carry_each_runes_best_rank() {
+    let r = plan::parse_ranks("builder 3 1 0 0\nbatcher 1 0 0 2\nspike 0\n");
+    assert_eq!(r["builder"], rank(true, 0).unwrap());
+    assert_eq!(r["batcher"], rank(false, 2).unwrap());
+    assert!(!r.contains_key("spike"));
+}
+
+#[test_id(t0w0bgq)]
+#[test]
+fn a_reading_holds_only_while_its_revision_inputs_deadline_and_reader_stand() {
+    let at = ReadAt {
+        rev: 5,
+        local: "L".into(),
+        until_s: Some(100),
+        reader: 42,
+    };
+    assert!(at.holds_for(5, "L", 99, 42));
+    assert!(!at.holds_for(5, "L", 100, 42));
+    assert!(!at.holds_for(6, "L", 99, 42));
+    assert!(!at.holds_for(5, "M", 99, 42));
+    assert!(!at.holds_for(5, "L", 99, 43));
+}
