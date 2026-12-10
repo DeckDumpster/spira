@@ -12,12 +12,14 @@ mod run;
 pub mod site;
 
 use std::io::{BufRead, Write};
+use std::sync::Arc;
 
 use ports::{Clock, WallClock};
 use runtime::programs::{Request, Response};
+use watcher_pure::facts::Offer;
 
 pub use facts::{health, mail, rows};
-pub use run::{ask, mail_check, sop_match};
+pub use run::{ask, mail_check, tried, Attempts};
 
 pub const NAME: &str = watcher_pure::facts::PROGRAM;
 
@@ -35,8 +37,11 @@ pub trait World {
     fn answer(&self, fact: &str, input: &str) -> Result<String, String>;
 }
 
-/// The rows, units, mail and tools of this host.
-pub struct Real;
+/// The rows, units, mail and tools of this host, and the SOP attempts it has started.
+#[derive(Default)]
+pub struct Real {
+    pub attempts: Arc<Attempts>,
+}
 
 fn context() -> Result<watchd::context::Context, String> {
     watchd::context::home_dir().and_then(|h| watchd::context::load(&h))
@@ -56,7 +61,26 @@ impl World for Real {
             }
             watcher_pure::facts::MAIL => mail(),
             watcher_pure::facts::ASK => ask(input),
-            watcher_pure::facts::SOP_MATCH => sop_match(&context()?, input),
+            watcher_pure::facts::SOP_MATCH => {
+                let offer: Offer = serde_json::from_str(input)
+                    .map_err(|e| format!("sop_match: bad input: {e}"))?;
+                let ctx = context()?;
+                let started = self.attempts.start(move || {
+                    let ops = watchd::ops::Real::new(
+                        ctx.systemctl.clone(),
+                        ctx.systemctl_override.as_deref(),
+                    );
+                    tried(&ops, &ctx, &offer)
+                });
+                serde_json::to_string(&started).map_err(|e| e.to_string())
+            }
+            watcher_pure::facts::SOP_RESULT => {
+                let id: u64 = input
+                    .trim()
+                    .parse()
+                    .map_err(|_| format!("sop_result: {input:?} is not an attempt id"))?;
+                serde_json::to_string(&self.attempts.result(id)).map_err(|e| e.to_string())
+            }
             watcher_pure::facts::MAIL_CHECK => mail_check(&context()?),
             _ => Err(format!("{NAME} publishes no fact {fact:?}")),
         }
@@ -210,7 +234,7 @@ mod tests {
         let ours = found.iter().find(|d| d.program == NAME).unwrap();
         let mut named: Vec<&str> = ours.facts.iter().map(String::as_str).collect();
         named.sort_unstable();
-        let mut want: Vec<&str> = [ROWS, HEALTH, MAIL, ASK, SOP_MATCH, MAIL_CHECK]
+        let mut want: Vec<&str> = [ROWS, HEALTH, MAIL, ASK, SOP_MATCH, SOP_RESULT, MAIL_CHECK]
             .iter()
             .map(|m| m.strip_prefix("source-watchers.").unwrap())
             .collect();
@@ -219,6 +243,7 @@ mod tests {
         serde_json::from_str::<Rows>(&ours.default_answers["rows"]).unwrap();
         serde_json::from_str::<HealthFacts>(&ours.default_answers["health"]).unwrap();
         serde_json::from_str::<MailFacts>(&ours.default_answers["mail"]).unwrap();
-        serde_json::from_str::<Vec<Tried>>(&ours.default_answers["sop_match"]).unwrap();
+        serde_json::from_str::<Started>(&ours.default_answers["sop_match"]).unwrap();
+        serde_json::from_str::<Attempt>(&ours.default_answers["sop_result"]).unwrap();
     }
 }

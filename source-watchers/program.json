@@ -1,12 +1,13 @@
 {
   "program": "source-watchers",
-  "facts": ["rows", "health", "mail", "ask", "sop_match", "mail_check"],
+  "facts": ["rows", "health", "mail", "ask", "sop_match", "sop_result", "mail_check"],
   "default_answers": {
     "rows": "{\"rows\":[]}",
     "health": "{\"halted\":false,\"units\":{},\"health\":{}}",
     "mail": "{\"inputs\":null}",
     "ask": "asked",
-    "sop_match": "[]",
+    "sop_match": "{\"id\":1}",
+    "sop_result": "{\"Done\":[]}",
     "mail_check": "0"
   }
 }

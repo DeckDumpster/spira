@@ -11,6 +11,7 @@ pub const HEALTH: &str = "source-watchers.health";
 pub const MAIL: &str = "source-watchers.mail";
 pub const ASK: &str = "source-watchers.ask";
 pub const SOP_MATCH: &str = "source-watchers.sop_match";
+pub const SOP_RESULT: &str = "source-watchers.sop_result";
 pub const MAIL_CHECK: &str = "source-watchers.mail_check";
 
 /// The longest a message to the program may wait: the most the scheduler allows.
@@ -132,6 +133,22 @@ pub struct Tried {
     pub note: Option<String>,
 }
 
+/// The answer to `sop_match`: the attempt was started under this id, and runs on after the answer.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Started {
+    pub id: u64,
+}
+
+/// The answer to `sop_result`, which asks how the attempt of an id stands.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Attempt {
+    Pending,
+    /// The verdicts, in offer order.
+    Done(Vec<Tried>),
+    /// The program has no such attempt: it was started again since, or the result was taken.
+    Unknown,
+}
+
 /// What the SOP match hands back to the decider that offered: the offer and a verdict for each
 /// candidate.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -157,7 +174,7 @@ mod tests {
     #[test_id(tvj7qtj)]
     #[test]
     fn each_message_is_named_for_the_program_that_runs_it() {
-        for name in [ROWS, HEALTH, MAIL, ASK, SOP_MATCH, MAIL_CHECK] {
+        for name in [ROWS, HEALTH, MAIL, ASK, SOP_MATCH, SOP_RESULT, MAIL_CHECK] {
             assert!(name.starts_with(&format!("{PROGRAM}.")), "{name}");
         }
     }

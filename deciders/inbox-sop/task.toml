@@ -1,4 +1,4 @@
 name = "inbox-sop"
 mode = "act"
-effects = ["source-watchers.sop_match"]
+effects = ["source-watchers.sop_match", "source-watchers.sop_result"]
 keys = []

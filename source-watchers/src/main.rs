@@ -26,7 +26,7 @@ fn main() {
         BufReader::new(socket),
         to,
         &source_watchers::ProgramClock,
-        &source_watchers::Real,
+        &source_watchers::Real::default(),
     );
     if let Err(e) = &served {
         eprintln!("source-watchers: {e}"); // loop-safe: no event loop here
