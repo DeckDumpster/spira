@@ -1989,11 +1989,6 @@ pub mod edge {
         Ok("{}".into())
     }
 
-    /// Files the unattended-pause ask through the alarms delivery path, as the floor ask is filed.
-    pub fn pause_ask(e: &impl Needs, _: &str, spec: &EffectSpec) -> Result<String, String> {
-        e.send_ask(&spec.input)
-    }
-
     /// `incident alarm` on the hold's reference, as `watch.tower` raises its own.
     pub fn pause_alarm(e: &impl Needs, _: &str, spec: &EffectSpec) -> Result<String, String> {
         let db = spira_config::process::cfg("SPIRA_DB")?;
@@ -2088,8 +2083,6 @@ pub mod edge {
 /// What this task needs of the host beyond the group's `Host`.
 pub trait Needs: 'static {
     fn units(&self) -> Option<&dyn runtime::units::Units>;
-    /// Files an operator ask through the host's alarm delivery; `input` is an [`Ask`].
-    fn send_ask(&self, input: &str) -> Result<String, String>;
     /// Raises an `incident alarm` from a serialised finding.
     fn raise_alarm(&self, input: &str) -> Result<String, String>;
     /// Ends the alarm condition `reference`.
@@ -2103,9 +2096,6 @@ pub struct Row<S, E>(std::marker::PhantomData<(S, E)>);
 impl Needs for crate::tests::Nowhere {
     fn units(&self) -> Option<&dyn runtime::units::Units> {
         None
-    }
-    fn send_ask(&self, _: &str) -> Result<String, String> {
-        unreachable!()
     }
     fn raise_alarm(&self, _: &str) -> Result<String, String> {
         unreachable!()
@@ -2178,7 +2168,6 @@ impl<S: task_kernel::Settings + 'static, E: crate::Host + Needs> Row<S, E> {
                 (SUPERSEDE_REDS, x::supersede_reds),
                 (CLEAR_LANDED, x::clear_landed),
                 (PAUSE, x::pause),
-                (PAUSE_ASK, x::pause_ask),
                 (PAUSE_ALARM, x::pause_alarm),
                 (PAUSE_CLEAR, x::pause_clear),
                 (KEEP_CERTIFY_OUTPUT, x::keep_certify_output),

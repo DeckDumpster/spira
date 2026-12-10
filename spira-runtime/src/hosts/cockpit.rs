@@ -2,12 +2,6 @@ use runtime::EffectSpec;
 
 use crate::Effects;
 
-impl tasks_cockpit::Host for Effects {
-    fn units(&self) -> Option<std::sync::Arc<dyn runtime::units::Units>> {
-        self.units.clone()
-    }
-}
-
 impl Effects {
     /// One `unit.*` effect (`spec.name`) on the configured unit manager, through
     /// `runtime::units::effect`, so the host and the simulator answer it the same way.

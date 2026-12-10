@@ -613,7 +613,12 @@ pub fn decide(cfg: &Cfg, carry: &Carry, input: &Input<Snapshot>, now_ms: u64) ->
 
 /// The ledger directory under the run dir (`main.rs`'s `<SPIRA_RUN>/mail-reconcile`).
 fn ledger(e: &impl crate::Host) -> std::path::PathBuf {
-    e.run_dir().join("mail-reconcile")
+    ledger_under(e.run_dir())
+}
+
+/// The reply ledger under `run_dir`.
+pub fn ledger_under(run_dir: &std::path::Path) -> std::path::PathBuf {
+    run_dir.join("mail-reconcile")
 }
 
 /// The unread mail of each mailbox `readers` registers. `new/` is listed first, so a message
@@ -680,10 +685,6 @@ pub fn run(e: &(impl crate::Host + Needs), spec: &runtime::EffectSpec) -> Result
     };
     let mut refused = false;
     let out = match spec.name.as_str() {
-        MARK => {
-            mail::reconcile::mark(&ledger(e), &j.key, &j.step);
-            Ok(())
-        }
         NOTE => bd().and_then(|bd| {
             mail::bead::note(
                 &bd,
@@ -719,7 +720,6 @@ pub fn run(e: &(impl crate::Host + Needs), spec: &runtime::EffectSpec) -> Result
         .map_or(Ok(()), Err),
         ANSWER => mail::lc::answer_ask(&lc, &j.bead, &j.para, &j.actor, "mail", &j.key)
             .map_or(Ok(()), Err),
-        INBOX => mail::reconcile::inbox_row(e.mail_root(), &j.subject, &j.text),
         other => Err(format!("{NAME}: no runner for {other}")),
     };
     out.map(|_| {
@@ -847,8 +847,6 @@ impl<S: task_kernel::Settings + 'static, E: crate::Host + Needs> Row<S, E> {
             (CLOSE, |e, _, s| run(e, s)),
             (LIFT, |e, _, s| run(e, s)),
             (ANSWER, |e, _, s| run(e, s)),
-            (INBOX, |e, _, s| run(e, s)),
-            (MARK, |e, _, s| run(e, s)),
             (PUBLISH, |e, _, s| run(e, s)),
         ],
         keys: &[KEYS],

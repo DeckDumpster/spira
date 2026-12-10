@@ -10,8 +10,6 @@
 //! The `pr/<repo>/<n>` topics are the publishing tasks': `queue.step` and `publish`.
 
 pub mod config;
-mod effects;
-pub use effects::operator_note;
 mod reads;
 mod row;
 mod runs;
@@ -461,11 +459,6 @@ impl Handler for DeployVerdict {
         }
         cmds
     }
-}
-
-/// What this task asks of the host's effects.
-pub trait HostBinding: crate::Host {
-    fn operator_note(&self, input: &str) -> Result<String, String>;
 }
 
 #[cfg(test)]

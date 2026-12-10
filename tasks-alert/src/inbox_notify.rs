@@ -986,10 +986,8 @@ impl<S: task_kernel::Settings + 'static, E: crate::Host> Row<S, E> {
         effects: EFFECTS,
         runners: &[
             (OBSERVE, |e, _, _| observe(e.units())),
-            (ASK, |_, _, s| ask(&s.input)),
             (SOP_MATCH, |_, _, s| sop_match(&s.input)),
             (SOP_APPLIED, |_, _, s| sop_applied(&s.input)),
-            (CONCIERGE_NOTE, |_, _, s| concierge_note(&s.input)),
             (MAIL_HEALTH, |_, _, _| mail_health()),
         ],
         keys: &[KEYS],

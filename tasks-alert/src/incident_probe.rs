@@ -159,7 +159,12 @@ pub fn observe() -> Result<String, String> {
 /// `alarms_pass::probe` through the primary path alone, in-process: the mail environment and
 /// `bdq` as `incident page` built them (`incident/src/main.rs:257-262`). Refuses any mailbox but
 /// the probe's own; the outcome body is the line the loop printed.
-pub fn send(e: &(impl crate::Host + Needs), input: &str) -> Result<String, String> {
+pub fn send(
+    env: Option<&mail::env::Env>,
+    clock: &dyn runtime::ports::Clock,
+    run_dir: &std::path::Path,
+    input: &str,
+) -> Result<String, String> {
     let s: Send = serde_json::from_str(input).map_err(|e| format!("{SEND}: bad input: {e}"))?;
     if s.mailbox != MAILBOX {
         return Err(format!(
@@ -167,17 +172,14 @@ pub fn send(e: &(impl crate::Host + Needs), input: &str) -> Result<String, Strin
             s.mailbox
         ));
     }
-    let env = e
-        .base_mail()
-        .ok_or("no mail environment configured")?
-        .clone();
+    let env = env.ok_or("no mail environment configured")?.clone();
     let bd = mail::bead::BdCli::configured(env.bd_conn_retries)?;
     let primary = incident::alarms_pass::MailPrimary { env, bd };
     let host = incident::intake::hostname();
     match incident::alarms_pass::probe_primary(
         &primary,
-        &runtime::ports::WallClock,
-        e.run_dir(),
+        clock,
+        run_dir,
         &host,
         &s.mailbox,
     ) {
@@ -249,16 +251,10 @@ impl Handler for IncidentProbe {
 
 // ---- the task's row ----
 
-/// What this task needs of the host beyond the group's `Host`.
-pub trait Needs: 'static {
-    /// The mail environment `incident.probe` sends under.
-    fn base_mail(&self) -> Option<&mail::env::Env>;
-}
-
 /// This task's row for a host whose settings are `S` and whose effects are `E`.
 pub struct Row<S, E>(std::marker::PhantomData<(S, E)>);
 
-impl<S: task_kernel::Settings + 'static, E: crate::Host + Needs> Row<S, E> {
+impl<S: task_kernel::Settings + 'static, E: crate::Host> Row<S, E> {
     pub const TASK: task_kernel::Task<S, E> = task_kernel::Task {
         name: NAME,
         reads: task_kernel::Reads::None,
@@ -276,10 +272,7 @@ impl<S: task_kernel::Settings + 'static, E: crate::Host + Needs> Row<S, E> {
             |_| CADENCE_MS,
         )),
         effects: EFFECTS,
-        runners: &[
-            (OBSERVE, |_, _, _| observe()),
-            (SEND, |e, _, s| send(e, &s.input)),
-        ],
+        runners: &[(OBSERVE, |_, _, _| observe())],
         keys: &[KEYS],
         wake: task_kernel::wake::keep,
         build: |_| IncidentProbe::pinned().registration(),

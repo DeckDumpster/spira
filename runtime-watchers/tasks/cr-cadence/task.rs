@@ -316,12 +316,6 @@ impl Handler for CrCadence {
     }
 }
 
-/// What this task asks of the host's effects.
-pub trait HostBinding: crate::Host {
-    fn cr_cadence_snapshot(&self, input: &str) -> Result<String, String>;
-    fn cr_open(&self) -> Result<String, String>;
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;

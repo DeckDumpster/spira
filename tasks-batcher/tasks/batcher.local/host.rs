@@ -5,11 +5,6 @@ impl tasks_batcher::batcher_local::Needs for Effects {
         self.units.as_deref()
     }
 
-    fn send_ask(&self, input: &str) -> Result<String, String> {
-        use tasks_reconcile::incident_alarms::{send, Delivery};
-        send(&Delivery::over(self)?, input)
-    }
-
     fn raise_alarm(&self, input: &str) -> Result<String, String> {
         tasks_watch::watch_tower::alarm(input)
     }

@@ -8,7 +8,7 @@ use super::*;
 
 pub struct TaskRow<S, E>(PhantomData<(S, E)>);
 
-impl<S: Config, E: Host + HostBinding> TaskRow<S, E> {
+impl<S: Config, E: Host> TaskRow<S, E> {
     pub const TASK: Task<S, E> = Task {
         name: NAME,
         reads: Reads::None,
@@ -23,9 +23,7 @@ impl<S: Config, E: Host + HostBinding> TaskRow<S, E> {
         period: None,
         wake: task_kernel::wake::keep,
         effects: &[OBSERVE, OPERATOR_NOTE, WATCH_PUBLISH],
-        runners: &[
-            (OPERATOR_NOTE, |e, _, s| e.operator_note(&s.input)),
-        ],
+        runners: &[],
         keys: &[&["SPIRA_PR_DEPLOY_GIVEUP"]],
         build: |s| s.watchers().tasks.deploy_verdict.clone().registration(),
     };

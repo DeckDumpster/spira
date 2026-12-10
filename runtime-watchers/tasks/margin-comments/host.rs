@@ -1,19 +1,26 @@
 use crate::Effects;
-use runtime_host::sources::margin_changed::record_done;
-use runtime_watchers::margin_comments::HostBinding;
-use runtime_watchers::world::Watched;
+use runtime_watchers::margin_comments::{reads, HostBinding};
 
 impl HostBinding for Effects {
     fn margin_deliver(&self, input: &str) -> Result<String, String> {
-        Watched(&self.world).margin_deliver(&|t, v| self.say_review(t, v), &record_done, input)
+        self.margin(reads::COMMENT, input)
     }
 
     fn margin_publish(&self, input: &str) -> Result<String, String> {
-        Watched(&self.world).margin_publish(&|t, v| self.say_review(t, v), &record_done, input)
+        self.margin(reads::UNSEAL, input)
     }
 }
 
 impl Effects {
+    fn margin(&self, read: &str, input: &str) -> Result<String, String> {
+        let ask = |effect: &str, input: &str| {
+            let spec =
+                runtime::EffectSpec::keyed(effect, effect, input, reads::PROGRAM_DEADLINE_MS);
+            runtime_host::programs::ask(self.programs.as_deref(), &spec)
+        };
+        reads::run(&ask, &|t, v| self.say_review(t, v), read, input)
+    }
+
     fn say_review(&self, topic: &str, value: &serde_json::Value) -> Result<(), String> {
         runtime_watchers::margin_comments::review_topics::say(
             &|n| self.dial.publisher(n),

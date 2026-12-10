@@ -350,13 +350,13 @@ pub struct Delivery {
 }
 
 impl Delivery {
-    /// Delivery through the edges `e` was composed with: its mail environment, store socket and run directory.
-    pub fn over(e: &(impl crate::Host + Needs)) -> Result<Delivery, String> {
-        let env = e
-            .base_mail()
-            .ok_or("no mail environment configured")?
-            .clone();
-        let (lc, run_dir) = (crate::lc(e), e.run_dir());
+    /// Delivery under the mail environment `env`, through the store at `lc` and the attempt rows
+    /// under `run_dir`.
+    pub fn over(
+        env: mail::env::Env,
+        lc: spira_store::lc_call::LcClient,
+        run_dir: &std::path::Path,
+    ) -> Result<Delivery, String> {
         let bd = mail::bead::BdCli::configured(env.bd_conn_retries)?;
         let fallback = incident::alarms_pass::MaildirFallback {
             mail_root: env.mail_root.clone(),
@@ -512,15 +512,10 @@ task_kernel::hosted!(
 
 // ---- the task's row ----
 
-/// What this task needs of the host beyond the group's `Host`.
-pub trait Needs: 'static {
-    fn base_mail(&self) -> Option<&mail::env::Env>;
-}
-
 /// This task's row for a host whose settings are `S` and whose effects are `E`.
 pub struct Row<S, E>(std::marker::PhantomData<(S, E)>);
 
-impl<S: task_kernel::Settings + 'static, E: crate::Host + Needs> Row<S, E> {
+impl<S: task_kernel::Settings + 'static, E: crate::Host> Row<S, E> {
     pub const TASK: task_kernel::Task<S, E> = task_kernel::Task {
         name: NAME,
         reads: task_kernel::Reads::Only(&["telemetry/sections/"]),
@@ -538,8 +533,6 @@ impl<S: task_kernel::Settings + 'static, E: crate::Host + Needs> Row<S, E> {
             (OBSERVE, |e, _, _| {
                 observe_with(&crate::lc(e), e.run_dir(), now_ms())
             }),
-            (PAGE, |e, _, s| send(&Delivery::over(e)?, &s.input)),
-            (FLOOR_ASK, |e, _, s| send(&Delivery::over(e)?, &s.input)),
             (ATTEMPT, |e, _, s| attempt(e.run_dir(), &s.input)),
             (PUBLISH, |e, _, s| publish(&crate::lc(e), &s.input)),
         ],
@@ -547,13 +540,6 @@ impl<S: task_kernel::Settings + 'static, E: crate::Host + Needs> Row<S, E> {
         wake: task_kernel::wake::keep,
         build: task_kernel::kit::build::<IncidentAlarms, S>,
     };
-}
-
-#[cfg(test)]
-impl Needs for crate::tests::Nowhere {
-    fn base_mail(&self) -> Option<&mail::env::Env> {
-        None
-    }
 }
 
 /// The class each of this task's effects runs under.

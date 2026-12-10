@@ -1,0 +1,43 @@
+{
+  "program": "worker-surfaces",
+  "effects": [
+    "submission-provision.observe",
+    "submission-provision.cert_renew",
+    "submission-provision.config_set",
+    "submission-provision.password_write",
+    "submission-provision.firewall_open",
+    "margin.comment",
+    "margin.unseal",
+    "margin.done",
+    "cr-cadence.observe",
+    "cr-cadence.open",
+    "mail.wake.observe",
+    "mail.wake.wake",
+    "cockpit.ensure.observe",
+    "concierge.ensure.observe",
+    "concierge.ensure.alert",
+    "operator.note",
+    "duties.mail",
+    "flow.watch.mail",
+    "watch.backup_age.mail",
+    "watch.store_unit.mail",
+    "inbox.notify.ask",
+    "inbox.notify.concierge_note",
+    "incident.probe.send",
+    "incident.alarms.page",
+    "incident.alarms.floor_ask",
+    "batcher.local.pause_ask",
+    "mail.answers.inbox",
+    "mail.answers.mark",
+    "reconciler.mail"
+  ],
+  "default_answers": {
+    "submission-provision.observe": "{}",
+    "margin.comment": "{\"note\":\"\",\"say\":null}",
+    "margin.unseal": "{\"note\":\"\",\"say\":null}",
+    "cr-cadence.observe": "{}",
+    "mail.wake.observe": "{}",
+    "cockpit.ensure.observe": "{}",
+    "concierge.ensure.observe": "{}"
+  }
+}

@@ -8,8 +8,6 @@
 //! is next due to change by time alone.
 
 pub mod config;
-mod effects;
-pub use effects::concierge_note;
 mod reads;
 mod row;
 pub use row::{TaskRow, CLASSES};
@@ -595,7 +593,6 @@ impl Handler for ReconcilerFlow {
 pub trait HostBinding: crate::Host {
     fn flow_snapshot(&self, input: &str) -> Result<String, String>;
     fn flow_status(&self, input: &str) -> Result<String, String>;
-    fn concierge_note(&self, input: &str) -> Result<String, String>;
 }
 
 #[cfg(test)]

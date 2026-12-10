@@ -9,7 +9,7 @@ use super::*;
 
 pub struct TaskRow<S, E>(PhantomData<(S, E)>);
 
-impl<S: Config, E: Host + HostBinding> TaskRow<S, E> {
+impl<S: Config, E: Host> TaskRow<S, E> {
     pub const TASK: Task<S, E> = Task {
         name: NAME,
         reads: Reads::None,
@@ -24,13 +24,7 @@ impl<S: Config, E: Host + HostBinding> TaskRow<S, E> {
         period: None,
         wake: task_kernel::wake::keep,
         effects: &[OBSERVE, OPEN, WATCH_PUBLISH],
-        runners: &[
-            (OBSERVE, |e, _, s| {
-                e.watch_track(&s.input);
-                e.cr_cadence_snapshot(&s.input)
-            }),
-            (OPEN, |e, _, _| e.cr_open()),
-        ],
+        runners: &[],
         keys: &[&[
             "SPIRA_RUNTIME_CR_CADENCE_SECS",
             "SPIRA_CR_TZ",

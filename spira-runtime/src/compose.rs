@@ -70,7 +70,6 @@ pub fn compose(settings: &Settings, edges: Edges) -> Hosted {
         settings.host.metrics_endpoint.as_deref(),
         "spira-runtime",
     )));
-    let base_mail = Arc::new(edges.mail.clone());
     let operator_mail = runtime_watchers::effects::operator_env(edges.mail.clone());
     let concierge_mail = runtime_watchers::effects::concierge_env(edges.mail);
     let row_host = runtime_watchers::row_host::RowHost::over(
@@ -93,7 +92,6 @@ pub fn compose(settings: &Settings, edges: Edges) -> Hosted {
         reconciler: Some(settings.watchers.reconciler.clone()),
         row_host: Some(Arc::new(row_host)),
         concierge_mail: Some(Arc::new(concierge_mail)),
-        base_mail: Some(base_mail),
         units: Some(edges.units.units()),
         board: Some(board.clone()),
         forge_catchup: Some(catchup.clone()),

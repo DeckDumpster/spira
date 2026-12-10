@@ -213,7 +213,7 @@ impl<S: task_kernel::Settings + 'static, E: 'static> Row<S, E> {
         topics: &[],
         period: None,
         effects: EFFECTS,
-        runners: &[(OBSERVE, |_, _, _| observe())],
+        runners: &[],
         keys: &[],
         wake: task_kernel::wake::keep,
         build: |_| CockpitEnsure.registration(),

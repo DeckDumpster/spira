@@ -22,8 +22,6 @@ pub trait Host: 'static {
     fn run_dir(&self) -> &std::path::Path;
     fn metrics_endpoint(&self) -> Option<&str>;
     fn units(&self) -> Option<&dyn runtime::units::Units>;
-    /// The mail environment `alert` sends under.
-    fn concierge_mail(&self) -> Option<&mail::env::Env>;
     /// Records that an observe read the world, for the host's watch topics.
     fn watch_track(&self, input: &str);
 }

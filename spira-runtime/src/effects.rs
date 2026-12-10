@@ -34,8 +34,6 @@ pub struct Effects {
     pub enabled: OnceLock<String>,
     pub reconciling: AtomicBool,
     pub concierge_mail: Option<Arc<mail::env::Env>>,
-    /// The mail environment as the process was given it: alarm asks and probes go under it.
-    pub base_mail: Option<Arc<mail::env::Env>>,
     /// The unit manager every `unit.*` effect runs on: `SystemdUnits` on Linux, `ProcessUnits`
     /// elsewhere (chosen in `main.rs`), `ScriptedUnits` in tests.
     pub units: Option<Arc<dyn runtime::units::Units>>,
