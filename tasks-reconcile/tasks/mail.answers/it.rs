@@ -155,9 +155,9 @@ fn a_step_the_ledger_records_is_not_asked_again_on_the_next_wake_and_a_complete_
             })
             .map_err(|e| e.to_string())
         })
-        .double(mail_answers::CLOSE, |input| step(input))
-        .double(mail_answers::LIFT, |input| step(input))
-        .double(mail_answers::ANSWER, |input| step(input))
+        .double(mail_answers::CLOSE, step)
+        .double(mail_answers::LIFT, step)
+        .double(mail_answers::ANSWER, step)
         .double(mail_answers::MARK, move |input| {
             let job: mail_answers::Job = serde_json::from_str(input).map_err(|e| e.to_string())?;
             written.lock().unwrap().insert(job.step);
