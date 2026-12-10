@@ -66,6 +66,8 @@ impl WorldFacts {
             ["content", "list", rest @ ..] => self.content_list(rest),
             ["plan", "items", rest @ ..] => self.plan_items(rest),
             ["plan", "edges", rest @ ..] => self.plan_edges(rest),
+            ["mend-watch", "--times"] => Ok(String::new()),
+            ["ops-refusals", window] => self.ops_refusals(window),
             other => Err(format!("the call {other:?} is not modelled")),
         }
     }
@@ -323,6 +325,18 @@ impl WorldFacts {
             (None, Some(_)) => Ok("[]".into()),
             _ => Err("content list of every bead is not modelled".into()),
         }
+    }
+
+    /// The world records refusals as text only, so it answers the tally only while it has none.
+    fn ops_refusals(&self, window: &str) -> Result<String, String> {
+        if !window.parse::<u64>().is_ok_and(|w| (1..=86_400).contains(&w)) {
+            return Err(format!("ops-refusals {window} is not modelled"));
+        }
+        let refused = self.world.lc().refused.len();
+        if refused > 0 {
+            return Err(format!("the classes of {refused} refusals are not modelled"));
+        }
+        Ok(json!({ "now": self.world.now() / 1000, "classes": [] }).to_string())
     }
 
     fn plan_items(&self, args: &[&str]) -> Result<String, String> {
@@ -677,6 +691,10 @@ mod tests {
                 &["plan", "items", "--type", "task", "--open"],
                 &seen,
             ),
+            fixture("mends", "list", &["mend-watch", "--times"], &seen),
+            fixture("mends_seen", "list", &["mend-watch", "--seen", "f"], &seen),
+            fixture("refusals", "list", &["ops-refusals", "86400"], &seen),
+            fixture("fortnight", "list", &["ops-refusals", "1209600"], &seen),
         ];
         run_with_fixtures(7, script(), tasks, |d, _| d).expect("the run");
         let told = seen.lock().unwrap().clone();
@@ -684,6 +702,10 @@ mod tests {
         assert_eq!(by("epics"), Ok("{\"items\":[]}".to_string()));
         assert_eq!(by("asks"), Ok("[]".to_string()));
         assert!(by("tasks").is_err_and(|why| why.contains("not modelled")));
+        assert_eq!(by("mends"), Ok(String::new()));
+        assert!(by("mends_seen").is_err_and(|why| why.contains("not modelled")));
+        assert!(by("refusals").is_ok_and(|a| a.contains("\"classes\":[]")));
+        assert!(by("fortnight").is_err_and(|why| why.contains("not modelled")));
     }
 
     #[test_id(t7mvpjp)]
