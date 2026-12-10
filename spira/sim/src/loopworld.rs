@@ -20,6 +20,7 @@ use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex, MutexGuard};
 
 use crate::registryworld::{self, Registry};
+use crate::storefacts::{Unanswered, WorldFacts};
 use lifecycle::bead::{BeadEvent, BeadEventKind, BeadState, HoldKind, LifecycleRow};
 use lifecycle::reason::{GateRedReason, HoldCause};
 use runtime::host::{EffectRunner, VirtualDriver};
@@ -34,7 +35,7 @@ use runtime_host::composition::Composition;
 use serde::Deserialize;
 use sim::doubles::Doubles;
 use spira_runtime::{groups, registrations, Effects, Settings};
-use tasks_batcher::batcher_local as bl;
+use tasks_batcher::{batcher_forge as bf, batcher_local as bl};
 use tasks_landing::{publish as pb, queue_step as qs};
 use tasks_sentinel::{sentinel_call as sc, sift};
 
@@ -85,6 +86,33 @@ pub struct Bead {
     /// The beads that must finish, or stand certified and not known red, before this one is offered.
     #[serde(default)]
     pub blocks: Vec<String>,
+    /// The repository the bead belongs to; the home repository when empty.
+    #[serde(default)]
+    pub repo: String,
+    /// The bead is filed already CERTIFIED at its tip, as a gate outside the loop leaves it.
+    #[serde(default)]
+    pub certified: bool,
+}
+
+/// How a repository of the scenario lands its rounds.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Lands {
+    #[default]
+    Local,
+    Forge,
+}
+
+/// A repository of the scenario besides the home one.
+#[derive(Clone, Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RepoSpec {
+    pub name: String,
+    #[serde(default)]
+    pub lands: Lands,
+    /// The run must see a batch asked for, holding every bead the scenario files in this repository.
+    #[serde(default)]
+    pub expects_batch: bool,
 }
 
 impl Bead {
@@ -96,6 +124,8 @@ impl Bead {
             file: String::new(),
             submits: default_submits(),
             blocks: Vec::new(),
+            repo: String::new(),
+            certified: false,
         }
     }
 
@@ -104,6 +134,14 @@ impl Bead {
             &self.id
         } else {
             &self.file
+        }
+    }
+
+    pub fn repo(&self) -> &str {
+        if self.repo.is_empty() {
+            REPO
+        } else {
+            &self.repo
         }
     }
 }
@@ -196,6 +234,9 @@ pub struct Script {
     pub publish: bool,
     #[serde(default, rename = "bead")]
     pub beads: Vec<Bead>,
+    /// The repositories besides the home one.
+    #[serde(default, rename = "repo")]
+    pub repos: Vec<RepoSpec>,
     #[serde(default = "one")]
     pub max_concurrent: u32,
     /// Until when (virtual ms) the repo's `rounds` lane is stopped (a scoped stop).
@@ -233,6 +274,31 @@ pub fn parse(text: &str) -> Result<Script, String> {
         if !s.beads.iter().any(|x| x.id == b) && !s.flips.iter().any(|f| f.follow_on == b) {
             return Err(format!(
                 "loop scenario: goal {g:?} names no bead the scenario files or a flip files"
+            ));
+        }
+    }
+    let mut named = vec![REPO];
+    for r in &s.repos {
+        if named.contains(&r.name.as_str()) || r.name.is_empty() {
+            return Err(format!(
+                "loop scenario: repo {:?} repeats, is empty, or is the home repository {REPO}",
+                r.name
+            ));
+        }
+        named.push(&r.name);
+    }
+    if let Some(b) = s.beads.iter().find(|b| !named.contains(&b.repo())) {
+        return Err(format!(
+            "loop scenario: bead {} names the repo {}, which the scenario does not declare",
+            b.id,
+            b.repo()
+        ));
+    }
+    for r in s.repos.iter().filter(|r| r.expects_batch) {
+        if r.lands != Lands::Forge || !s.beads.iter().any(|b| b.repo() == r.name) {
+            return Err(format!(
+                "loop scenario: repo {} expects a batch, so it lands by the forge and files a bead",
+                r.name
             ));
         }
     }
@@ -366,6 +432,71 @@ pub struct Lc {
     pub reds: Vec<(u64, String, String)>,
     /// The registry rows a landing cleared, with when.
     pub cleared: Vec<(u64, Vec<String>)>,
+    /// The repository of each bead the scenario filed.
+    pub repos: BTreeMap<String, String>,
+    /// Every round and forge batch the store holds, in the order they were opened.
+    pub rounds_log: Vec<Round>,
+    /// Every forge batch asked for: the repository and the beads it was asked to hold.
+    pub forge_asked: Vec<(String, Vec<String>)>,
+}
+
+/// A round or a forge batch as the store records it.
+#[derive(Clone, Debug)]
+pub struct Round {
+    pub id: String,
+    pub repo: String,
+    pub members: Vec<(String, String)>,
+    pub opened_ms: u64,
+    pub state: &'static str,
+    pub head: String,
+    pub forge: bool,
+    pub pr: Option<u64>,
+}
+
+impl Round {
+    pub fn ended(&self) -> bool {
+        matches!(self.state, "LANDED" | "ABANDONED")
+    }
+}
+
+impl Lc {
+    /// The repository of `id`: the home one unless the scenario filed it elsewhere.
+    pub fn repo_of(&self, id: &str) -> &str {
+        self.repos.get(id).map_or(REPO, String::as_str)
+    }
+
+    fn end_round(&mut self, id: &str, state: &'static str) {
+        if let Some(r) = self.rounds_log.iter_mut().find(|r| r.id == id) {
+            r.state = state;
+        }
+    }
+
+    /// The bead certified at its tip, by the gate's own moves: claimed, submitted, passed.
+    fn certify_filed(&mut self, now: u64, id: &str) {
+        let tip = tip_of(id, 0);
+        let kinds = [
+            BeadEventKind::Claim {
+                holder: "sim/seed".into(),
+                lease_until: (now / 1000) as i64 + 600,
+                stack: Default::default(),
+                stack_depth: 0,
+                stack_max_depth: 0,
+                persona: None,
+                directed: None,
+                account: None,
+            },
+            BeadEventKind::Submit { tip: tip.clone() },
+            BeadEventKind::GatePass {
+                tip,
+                gate_key: format!("gate:{id}"),
+            },
+        ];
+        for kind in kinds {
+            if self.apply(now, id, "sim/seed", kind).is_err() {
+                return;
+            }
+        }
+    }
 }
 
 impl Lc {
@@ -452,7 +583,16 @@ impl Lc {
         ready.sort_by_key(|(at, _)| *at);
         for (at, d) in ready {
             match d {
-                Due::File(id) => self.file(at, &id),
+                Due::File(id) => {
+                    let bead = script.beads.iter().find(|b| b.id == id);
+                    if let Some(b) = bead {
+                        self.repos.insert(id.clone(), b.repo().to_string());
+                    }
+                    self.file(at, &id);
+                    if bead.is_some_and(|b| b.certified) {
+                        self.certify_filed(at, &id);
+                    }
+                }
                 Due::Submit { bead, actor, n } => {
                     let session = self.sessions.get(&bead).copied().unwrap_or(1) - 1;
                     let per = script
@@ -557,7 +697,7 @@ impl Lc {
 
     /// The stack a claim of `id` would carry, or `None` while a blocker is neither finished nor
     /// stackable (certified or in a round, and not known red).
-    fn stack_for(&self, script: &Script, id: &str) -> Option<lifecycle::bead::Stack> {
+    pub(crate) fn stack_for(&self, script: &Script, id: &str) -> Option<lifecycle::bead::Stack> {
         let mut stack = lifecycle::bead::Stack::new();
         for blocker in script
             .beads
@@ -793,6 +933,7 @@ fn sift_observe(w: &World) -> Result<String, String> {
         .rows
         .values()
         .filter(|r| matches!(r.state, BeadState::Submitted | BeadState::Certified))
+        .filter(|r| lc.repo_of(&r.bead_id) == REPO)
         .collect();
     let mut repo = sift::Repo {
         rows: rows.iter().map(|r| pool_row(r)).collect(),
@@ -873,25 +1014,43 @@ fn sift_send_back(w: &World, input: &str) -> Result<String, String> {
 
 // --- batcher.local ------------------------------------------------------------------------------
 
-fn batcher_observe(w: &World, input: &str) -> Result<String, String> {
-    let carry = parse_json::<bl::ObserveIn>(bl::OBSERVE, input)?.carry;
-    let held = carry.repos.get(REPO).and_then(|rc| rc.batch.clone());
-    let lc = w.lc();
-    let pool = lc
-        .rows
-        .values()
-        .filter(|r| matches!(r.state, BeadState::Submitted | BeadState::Certified))
-        .map(|r| bl::Member {
-            id: r.bead_id.clone(),
-            state: r.state.as_str().into(),
-            version: r.version,
-            tip: r.tip.clone().unwrap_or_default(),
-            sifted_tip: r.sifted_tip.clone(),
-            title: r.bead_id.clone(),
-            priority: w.bead(&r.bead_id).map_or(2, |b| b.priority),
-            ..bl::Member::default()
+/// The pool the decider handed the observe: the rows of `list --state SUBMITTED,CERTIFIED` as the
+/// store printed them, of the beads in `repo`.
+fn handed_pool(script: &Script, repo: &str, pool: Option<&str>) -> Result<Vec<bl::Member>, String> {
+    let printed = pool.ok_or("the observe was handed no pool: its fact was not fetched")?;
+    let rows: Vec<serde_json::Value> = parse_json("the handed pool", printed)?;
+    let text = |r: &serde_json::Value, k: &str| r[k].as_str().map(str::to_string);
+    rows.iter()
+        .filter(|r| r["repo"].as_str() == Some(repo))
+        .map(|r| {
+            let id = text(r, "bead_id").ok_or("a handed pool row has no bead_id")?;
+            let version = text(r, "version")
+                .ok_or_else(|| format!("{id}: a handed pool row has no version"))?
+                .parse()
+                .map_err(|e| format!("{id}: version: {e}"))?;
+            Ok(bl::Member {
+                state: text(r, "state").ok_or_else(|| format!("{id}: no state"))?,
+                version,
+                tip: text(r, "tip").unwrap_or_default(),
+                sifted_tip: text(r, "sifted_tip"),
+                title: id.clone(),
+                priority: script
+                    .beads
+                    .iter()
+                    .find(|b| b.id == id)
+                    .map_or(2, |b| b.priority),
+                id,
+                ..bl::Member::default()
+            })
         })
-        .collect();
+        .collect()
+}
+
+fn batcher_observe(w: &World, input: &str) -> Result<String, String> {
+    let asked = parse_json::<bl::ObserveIn>(bl::OBSERVE, input)?;
+    let held = asked.carry.repos.get(REPO).and_then(|rc| rc.batch.clone());
+    let pool = handed_pool(&w.script, REPO, asked.pool.as_deref())?;
+    let lc = w.lc();
     let open_round = lc.round.as_ref().map(|(id, m)| {
         let gate_red = m
             .iter()
@@ -934,7 +1093,7 @@ fn batcher_observe(w: &World, input: &str) -> Result<String, String> {
 /// landed bead or an earlier member touched conflicts, and the cut resolves that conflict into
 /// the round (every conflict in this world is mechanical), so every member is merged.
 fn batcher_assemble(_w: &World, input: &str) -> Result<String, String> {
-    let leg: bl::Leg = parse_json(bl::ASSEMBLE, input)?;
+    let leg: bl::Leg = parse_json("assemble", input)?;
     json(&bl::Assembled {
         merged: leg.members.clone(),
         wt: format!("sim/wt/{}", bl::digest(&leg.round_key)),
@@ -952,6 +1111,17 @@ pub fn batcher_round_open(w: &World, input: &str) -> Result<String, String> {
     lc.rounds += 1;
     let batch = format!("round-{}", lc.rounds);
     lc.opened.push(leg.members.clone());
+    let opened_ms = w.now();
+    lc.rounds_log.push(Round {
+        id: batch.clone(),
+        repo: leg.repo.clone(),
+        members: leg.members.clone(),
+        opened_ms,
+        state: "OPEN",
+        head: BASE.into(),
+        forge: false,
+        pr: None,
+    });
     lc.round_wt = leg.wt;
     lc.round = Some((batch.clone(), leg.members));
     json(&bl::Opened {
@@ -1251,6 +1421,7 @@ fn batcher_land(w: &World, input: &str) -> Result<String, String> {
             lc.cleared.push((now, activated));
         }
     }
+    lc.end_round(&leg.batch, "LANDED");
     lc.lands.push(leg.members.clone());
     lc.round = None;
     json(&bl::Landed {
@@ -1288,7 +1459,10 @@ fn batcher_eject_gate_red(w: &World, input: &str) -> Result<String, String> {
 }
 
 fn batcher_abandon(w: &World) -> Result<String, String> {
-    w.lc().round = None;
+    let mut lc = w.lc();
+    if let Some((batch, _)) = lc.round.take() {
+        lc.end_round(&batch, "ABANDONED");
+    }
     Ok("{}".into())
 }
 
@@ -1328,6 +1502,71 @@ fn queue_step_observe(w: &World) -> Result<String, String> {
         repos: [(REPO.to_string(), repo)].into(),
         world_running: true,
         ..qs::Snapshot::default()
+    })
+}
+
+// --- batcher.forge ------------------------------------------------------------------------------
+
+/// Every forge repository's pool, from the pool the decider handed the observe.
+fn batcher_forge_observe(w: &World, input: &str) -> Result<String, String> {
+    let asked = parse_json::<bf::ObserveIn>(bf::OBSERVE, input)?;
+    let mut repos = BTreeMap::new();
+    for spec in w.script.repos.iter().filter(|r| r.lands == Lands::Forge) {
+        let mut pool = handed_pool(&w.script, &spec.name, asked.pool.as_deref())?;
+        for m in &mut pool {
+            m.sifted_tip = Some(m.tip.clone());
+        }
+        repos.insert(
+            spec.name.clone(),
+            bf::Repo {
+                branch_tips: pool.iter().map(|m| (m.id.clone(), m.tip.clone())).collect(),
+                pool,
+                base_sha: BASE.into(),
+                base_confirmed: true,
+                ..bf::Repo::default()
+            },
+        );
+    }
+    json(&bf::Snapshot {
+        repos,
+        now_ms: w.now(),
+        ..Default::default()
+    })
+}
+
+/// `batch_open`: the forge's batch for the round, opened as a pull request and recorded as the store
+/// records it. One batch is open in a repository at a time.
+fn batcher_forge_batch_open(w: &World, input: &str) -> Result<String, String> {
+    let leg: bl::Leg = parse_json(bf::BATCH_OPEN, input)?;
+    let now = w.now();
+    let mut lc = w.lc();
+    if lc
+        .rounds_log
+        .iter()
+        .any(|r| r.forge && r.repo == leg.repo && !r.ended())
+    {
+        return Err(format!("a batch of {} is already open", leg.repo));
+    }
+    lc.forge_asked.push((
+        leg.repo.clone(),
+        leg.members.iter().map(|(id, _)| id.clone()).collect(),
+    ));
+    let n = lc.rounds_log.len() + 1;
+    let (pr, head) = (200 + n as u64, main_after(n));
+    lc.rounds_log.push(Round {
+        id: format!("forge-{n}"),
+        repo: leg.repo,
+        members: leg.members,
+        opened_ms: now,
+        state: "OPEN",
+        head: head.clone(),
+        forge: true,
+        pr: Some(pr),
+    });
+    json(&bf::Opened {
+        pr: pr.to_string(),
+        head,
+        ..bf::Opened::default()
     })
 }
 
@@ -1460,6 +1699,9 @@ const WORLD: &[(&str, WorldDouble)] = &[
     (bl::ABANDON, |w, _| batcher_abandon(w)),
     (bl::WITHDRAW, batcher_withdraw),
     (bl::EJECT_GATE_RED, batcher_eject_gate_red),
+    (bf::OBSERVE, |w, input| batcher_forge_observe(w, input)),
+    (bf::ASSEMBLE, batcher_assemble),
+    (bf::BATCH_OPEN, batcher_forge_batch_open),
     (qs::OBSERVE, |w, _| queue_step_observe(w)),
     (pb::OBSERVE, |w, _| publish_observe(w)),
     (pb::PUSH_BRANCH, publish_push_branch),
@@ -1561,6 +1803,10 @@ pub struct Run {
     pub exec_log: Vec<String>,
     pub spawned: u64,
     pub wall: std::time::Duration,
+    /// The forge batches asked for: the repository and the beads each was asked to hold.
+    pub forge_asked: Vec<(String, Vec<String>)>,
+    /// The declared facts the world could not answer.
+    pub unanswered_facts: Vec<Unanswered>,
 }
 
 /// The settings [`run_with`] boots the service with: the loop's batcher wall, then the script's own.
@@ -1577,42 +1823,6 @@ pub fn settings_for(script: &Script) -> Result<Settings, String> {
 
 /// The store's revision as the scheduler's in-process copy would hold it: one for each move of any row.
 /// Family a keeps no period, so the loop wakes its rows each step, standing in for the files they watch.
-/// `publish`'s declared store reads, answered from the world: the open round as the one batch
-/// row, and no effect in flight beyond what its carry asks. Any other task's reads are refused,
-/// as they were before a source existed.
-struct PublishFacts(Arc<World>);
-
-impl runtime::facts::FactSource for PublishFacts {
-    fn fetch(&self, task: &str, asks: &[decider::Ask]) -> Result<decider::Facts, String> {
-        if task != pb::NAME {
-            return Err(format!("the sim answers no store read of {task}"));
-        }
-        let mut facts = decider::Facts::default();
-        for ask in asks {
-            let decider::Ask::Read { fact, .. } = ask else {
-                return Err(format!("{task}: the sim answers only store reads, not {ask:?}"));
-            };
-            let printed = match fact.as_str() {
-                pb::BATCHES => json(
-                    &self
-                        .0
-                        .lc()
-                        .round
-                        .iter()
-                        .map(|(batch, _)| {
-                            serde_json::json!({"batch": batch, "repo": REPO, "state": "OPEN"})
-                        })
-                        .collect::<Vec<_>>(),
-                )?,
-                pb::OPEN_EFFECTS => "[]".to_string(),
-                other => return Err(format!("{task}: the sim answers no read {other}")),
-            };
-            facts.reads.insert(fact.clone(), printed);
-        }
-        Ok(facts)
-    }
-}
-
 struct StoreRev(Arc<World>);
 
 impl runtime::changes::Changes for StoreRev {
@@ -1657,13 +1867,47 @@ fn shipped_programs() -> Result<sim::programs::ShippedPrograms, String> {
     Err(why)
 }
 
+/// The repositories of the scenario as the registry lists them: the home repository, which lands by
+/// local rounds, and each one the scenario declares.
+fn scenario_registry(script: &Script) -> spira_config::repos::Registry {
+    let mut map = format!("{REPO}|sim/repo/{REPO}|queue.local\n");
+    for r in &script.repos {
+        let land = match r.lands {
+            Lands::Local => "queue.local",
+            Lands::Forge => "queue.forge",
+        };
+        map.push_str(&format!("{}|sim/repo/{}|{land}\n", r.name, r.name));
+    }
+    let env = BTreeMap::from([("SPIRA_HOME_REPO".to_string(), REPO.to_string())]);
+    spira_config::repos::Registry::new(Some(&map), &env, std::path::Path::new("sim/home"))
+}
+
+/// A task the scenario adds to the service's own: its registration, and the event on its stream
+/// that gives it a first turn.
+pub struct Fixture {
+    pub reg: runtime::Registration,
+    pub stream: String,
+    pub tick: runtime::EventKind,
+}
+
 /// One run, with `extra` laying the scenario's own doubles over the loop's.
 pub fn run_with(
     seed: u64,
     script: Script,
     extra: impl FnOnce(Doubles, &Arc<World>) -> Doubles,
 ) -> Result<Run, String> {
+    run_with_fixtures(seed, script, vec![], extra)
+}
+
+/// [`run_with`] with `fixtures` registered beside the service's tasks.
+pub fn run_with_fixtures(
+    seed: u64,
+    script: Script,
+    fixtures: Vec<Fixture>,
+    extra: impl FnOnce(Doubles, &Arc<World>) -> Doubles,
+) -> Result<Run, String> {
     let began = std::time::Instant::now();
+    let _registry = task_kernel::topics::scoped_registry(scenario_registry(&script));
     let until = script.until;
     let clock = VirtualClock::new(0);
     let c: Arc<dyn Clock> = Arc::new(clock.clone());
@@ -1717,12 +1961,23 @@ pub fn run_with(
         log: Mutex::new(vec![]),
     });
     let journal: Arc<dyn Journal> = MemJournal::new();
-    let mut engine = Engine::open(journal.clone(), c.clone(), registrations(&settings), seed)
+    let facts = Arc::new(WorldFacts::new(world.clone(), journal.clone()));
+    let mut regs = registrations(&settings);
+    let ticks: Vec<(String, runtime::EventKind)> = fixtures
+        .iter()
+        .map(|f| (f.stream.clone(), f.tick.clone()))
+        .collect();
+    regs.extend(fixtures.into_iter().map(|f| f.reg));
+    let mut engine = Engine::open(journal.clone(), c.clone(), regs, seed)
         .map_err(|e| format!("the service's registrations: {e:?}"))?
         .with_sweep(MIN, Arc::new(StoreRev(world.clone())))
-        .with_facts(Arc::new(PublishFacts(world.clone())));
+        .with_facts(facts.clone());
     let rev = runtime::changes::Changes::rev(&StoreRev(world.clone())).unwrap_or(0);
     spira_runtime::start_causes(&mut engine, &settings, rev);
+    for (i, (stream, tick)) in ticks.into_iter().enumerate() {
+        runtime::Executor::submit(&mut engine, &format!("fixture-{i}"), &stream, tick)
+            .map_err(|e| format!("the fixture's first turn: {e:?}"))?;
+    }
     let mut sources = Sources::default();
     sources
         .register(Box::new(spira_runtime::scripted_unit_ran(
@@ -1772,6 +2027,8 @@ pub fn run_with(
         exec_log,
         spawned: world.proc.spawned(),
         wall: began.elapsed(),
+        forge_asked: lc.forge_asked.clone(),
+        unanswered_facts: facts.unanswered(),
     })
 }
 
@@ -1896,6 +2153,12 @@ impl Run {
         if let Some(e) = self.unanswered().first() {
             return Some(format!("an effect had no double: {e}"));
         }
+        if let Some(u) = self.unanswered_facts.first() {
+            return Some(format!(
+                "{}: the fact {} is not answered by the world: {}",
+                u.task, u.fact, u.why
+            ));
+        }
         if let Some(g) = &script.goal {
             let (bead, state) = crate::rundir::parse_bead_state(g).ok()?;
             let at = self.rows.get(&bead).map(|r| r.state.as_str().to_string());
@@ -1905,6 +2168,26 @@ impl Run {
         }
         if let Some(why) = self.registry_missed(script) {
             return Some(why);
+        }
+        for r in script.repos.iter().filter(|r| r.expects_batch) {
+            let mut want: Vec<&str> = script
+                .beads
+                .iter()
+                .filter(|b| b.repo == r.name)
+                .map(|b| b.id.as_str())
+                .collect();
+            want.sort_unstable();
+            let asked = self.forge_asked.iter().any(|(repo, members)| {
+                let mut got: Vec<&str> = members.iter().map(String::as_str).collect();
+                got.sort_unstable();
+                *repo == r.name && got == want
+            });
+            if !asked {
+                return Some(format!(
+                    "no batch was asked for {} holding {want:?}: asked {:?}",
+                    r.name, self.forge_asked
+                ));
+            }
         }
         if script.publish {
             let head = main_after(self.lands.len());
@@ -2034,5 +2317,81 @@ mod quiet_service_tests {
             ask(&d, "in.no.row"),
             Err("no runner for effect in.no.row".into())
         );
+    }
+}
+
+#[cfg(test)]
+mod scenario_repos_tests {
+    use super::*;
+
+    const TWO: &str = "driver = \"loop\"\nuntil = 1000\n[[repo]]\nname = \"far\"\nlands = \"forge\"\nexpects_batch = true\n[[bead]]\nid = \"sp-far\"\nrepo = \"far\"\ncertified = true\n";
+
+    #[test_id(tgbn1mv)]
+    #[test]
+    fn the_registry_a_task_sees_lists_the_scenario_repositories_by_how_they_land_and_reads_no_process_config(
+    ) {
+        let _env = testkit::env(&[
+            ("SPIRA_TOML", None),
+            ("SPIRA_HOME", None),
+            ("SPIRA_RELEASE", None),
+        ]);
+        let reg = scenario_registry(&parse(TWO).expect("a scenario"));
+        assert_eq!(reg.all(), [REPO, "far"]);
+        assert_eq!(
+            (reg.land(REPO), reg.land("far")),
+            ("queue.local".to_string(), "queue".to_string())
+        );
+    }
+
+    #[test_id(tfalnsu)]
+    #[test]
+    fn a_bead_in_a_repository_the_scenario_does_not_declare_or_a_batch_expected_of_a_local_one_is_refused(
+    ) {
+        let undeclared = TWO.replace("repo = \"far\"\ncertified", "repo = \"other\"\ncertified");
+        let why = parse(&undeclared).expect_err("undeclared");
+        assert!(why.contains("sp-far") && why.contains("other"), "{why}");
+        let local = TWO.replace("lands = \"forge\"", "lands = \"local\"");
+        let why = parse(&local).expect_err("local");
+        assert!(why.contains("expects a batch"), "{why}");
+    }
+}
+
+#[cfg(test)]
+mod handed_pool_tests {
+    use super::*;
+
+    fn script() -> Script {
+        parse("driver = \"loop\"\nuntil = 1000\n[[bead]]\nid = \"sp-a\"\npriority = 0\n")
+            .expect("a scenario")
+    }
+
+    #[test_id(t2zjgv8)]
+    #[test]
+    fn the_pool_is_built_from_the_rows_the_decider_handed_and_a_missing_pool_is_refused() {
+        let handed = r#"[{"bead_id":"sp-a","state":"CERTIFIED","version":"3","tip":"t1","sifted_tip":"t1","repo":"spira"},
+            {"bead_id":"sp-z","state":"SUBMITTED","version":"1","tip":"t2","sifted_tip":null,"repo":"spira"},
+            {"bead_id":"sp-o","state":"CERTIFIED","version":"1","tip":"t3","sifted_tip":"t3","repo":"elsewhere"}]"#;
+        let pool = handed_pool(&script(), REPO, Some(handed)).expect("a pool");
+        let seen: Vec<_> = pool
+            .iter()
+            .map(|m| {
+                (
+                    m.id.as_str(),
+                    m.state.as_str(),
+                    m.version,
+                    m.priority,
+                    m.sifted_tip.as_deref(),
+                )
+            })
+            .collect();
+        assert_eq!(
+            seen,
+            [
+                ("sp-a", "CERTIFIED", 3, 0, Some("t1")),
+                ("sp-z", "SUBMITTED", 1, 2, None)
+            ]
+        );
+        let why = handed_pool(&script(), REPO, None).expect_err("no pool");
+        assert!(why.contains("no pool"), "{why}");
     }
 }

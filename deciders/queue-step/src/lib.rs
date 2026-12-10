@@ -1267,7 +1267,7 @@ const OPEN_STATES: [&str; 12] = [
     "REBUILDING",
 ];
 const OPEN_MAX: usize = 512;
-const FORGE_PHASE: &str = "forge.phase";
+pub const FORGE_PHASE: &str = "forge.phase";
 const UNIT_FACTS_DEADLINE_MS: u64 = 10_000;
 
 /// What the observe is asked: the open pull-request topics the carry holds, for the publisher,
