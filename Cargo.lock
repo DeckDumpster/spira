@@ -204,6 +204,7 @@ dependencies = [
 name = "bead"
 version = "0.1.0"
 dependencies = [
+ "drafts",
  "regex",
  "serde_json",
  "sha2",
@@ -528,6 +529,15 @@ dependencies = [
  "spira-test-id",
  "system-paths",
  "testkit",
+]
+
+[[package]]
+name = "drafts"
+version = "0.1.0"
+dependencies = [
+ "serde_json",
+ "sha2",
+ "spira-test-id",
 ]
 
 [[package]]

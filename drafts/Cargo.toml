@@ -1,0 +1,21 @@
+[package]
+name = "drafts"
+license.workspace = true
+version = "0.1.0"
+edition = "2021"
+autotests = false
+description = "drafts — a Skuld request's drafts read from its notes and metadata: what became of each, and which await the steward. Pure, so the bead CLI, spira-lc and a decider read it alike."
+
+[lib]
+name = "drafts"
+path = "src/lib.rs"
+
+[features]
+integration = ["spira-test-id/integration"]
+
+[dependencies]
+serde_json = { version = "1", features = ["preserve_order"] }
+sha2 = { version = "0.10", features = ["compress"] }
+
+[dev-dependencies]
+spira-test-id = { path = "../spira-test-id" }
