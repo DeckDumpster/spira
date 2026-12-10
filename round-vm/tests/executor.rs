@@ -74,7 +74,7 @@ impl Fixture {
         }
         testkit::write_exe(
             f.adapter(),
-            &format!("{ADAPTER}").replacen(
+            &ADAPTER.to_string().replacen(
                 "EX=\"$1\"; shift",
                 &format!("EX={:?}", f.executor()),
                 1,
