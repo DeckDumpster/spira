@@ -19,6 +19,7 @@ mod hand_land;
 mod rebase;
 mod revert;
 mod round;
+mod round_policy;
 mod round_store;
 mod steward;
 mod transport;
@@ -741,6 +742,9 @@ struct FScripts {
     /// `image_check` answers by rev; a rev not listed is present.
     image_check: RefCell<BTreeMap<String, ImageCheck>>,
     repo_testenv: RefCell<RunOut>,
+    /// The exit each registered round check ends with (absent = 0), and how often each ran.
+    policy_rc: RefCell<BTreeMap<String, i32>>,
+    policy_runs: RefCell<BTreeMap<String, usize>>,
     /// The status `ci.result` carries when it is not the one the exit code implies.
     repo_ci_status: RefCell<Option<String>>,
     /// The entry never reached its verdict, so no `ci.result` is left.
@@ -1075,6 +1079,54 @@ impl Scripts for FScripts {
             fs::write(results.join("ci.result"), format!("{status} 1 1\n")).unwrap();
         }
         out
+    }
+    #[allow(clippy::too_many_arguments)]
+    fn policy_round_vm(
+        &self,
+        tree: &Path,
+        results: &Path,
+        run: &spira_config::check_policy::RoundRun,
+        round: (&str, &str),
+        wall_secs: u64,
+        handle: &Path,
+        deny_list: &Path,
+    ) -> RunOut {
+        self.calls.borrow_mut().push(format!(
+            "policy-round-vm {} checks={} fixtures={} round={}/{} wall={wall_secs} deny={}",
+            tree.display(),
+            run.checks.iter().map(|c| c.name.as_str()).collect::<Vec<_>>().join(","),
+            run.fixtures.iter().map(|f| f.name.as_str()).collect::<Vec<_>>().join(","),
+            round.0,
+            round.1,
+            deny_list.display()
+        ));
+        fs::write(handle, "777").unwrap();
+        if let Some(f) = self.during_vm.borrow().as_ref() {
+            f();
+        }
+        fs::create_dir_all(results).unwrap();
+        let mut red = false;
+        for c in &run.checks {
+            *self.policy_runs.borrow_mut().entry(c.name.clone()).or_default() += 1;
+            let rc = self.policy_rc.borrow().get(&c.name).copied().unwrap_or(0);
+            red |= rc != 0;
+            let status = if rc == 0 { "ok" } else { "red" };
+            fs::write(
+                results.join(spira_config::check_policy::RoundRun::result_file(&c.name)),
+                format!("{status} 1 {rc}\n"),
+            )
+            .unwrap();
+            fs::write(
+                results.join(spira_config::check_policy::RoundRun::output_file(&c.name)),
+                format!("{} output\n", c.name),
+            )
+            .unwrap();
+        }
+        RunOut {
+            rc: i32::from(red),
+            out: String::new(),
+            err: String::new(),
+        }
     }
     fn stop_round_legs(&self, repo: &str, batch: &str) -> Result<Vec<String>, String> {
         let call = self.stop_round_legs_calls.get() + 1;
