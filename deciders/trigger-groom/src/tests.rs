@@ -41,30 +41,69 @@ fn skip(s: &Snapshot) -> String {
     }
 }
 
-fn turn(event: Event, delivered: &[String], carried: &Carry, now_ms: u64) -> Decision<Carry> {
-    let facts = Facts::default();
+fn turn_on(event: Event, delivered: &[String], carried: &Carry, now_ms: u64, facts: &Facts) -> Decision<Carry> {
     Decide.decide(&Input {
         event: &event,
         now_ms,
-        facts: Ok(&facts),
+        facts: Ok(facts),
         delivered,
         carried,
         config: &config(),
     })
 }
 
-fn looked(s: &Snapshot, carried: &Carry) -> Decision<Carry> {
-    turn(
+fn turn(event: Event, delivered: &[String], carried: &Carry, now_ms: u64) -> Decision<Carry> {
+    turn_on(event, delivered, carried, now_ms, &Facts::default())
+}
+
+fn reading(s: &Snapshot) -> Reading {
+    Reading {
+        halted: s.halted,
+        lane_admitted: s.lane_admitted,
+        landings_since_lastpass: s.landings_since_lastpass,
+        home_repo: s.home_repo.clone(),
+    }
+}
+
+/// The store rows a snapshot's counts stand for: the trigger beads (`open_triggers` of them, each
+/// with a READY row) and other READY rows up to `live_owing`; an unreadable count is a list that is no list.
+fn facts_of(s: &Snapshot) -> Facts {
+    let open = match &s.open_triggers {
+        Ok(n) => serde_json::Value::Array((0..*n).map(|i| serde_json::json!({"id": format!("t-{i}")})).collect()),
+        Err(_) => serde_json::Value::String("not a list".into()),
+    };
+    let live = match &s.live_owing {
+        Ok(owing) => {
+            let triggers = s.open_triggers.as_ref().copied().unwrap_or(0);
+            let ids = (0..triggers).map(|i| format!("t-{i}")).chain((triggers..*owing).map(|i| format!("w-{i}")));
+            serde_json::Value::Array(ids.map(|id| serde_json::json!({"bead_id": id, "state": "READY", "holds": []})).collect())
+        }
+        Err(_) => serde_json::Value::String("not a list".into()),
+    };
+    let text = |v: serde_json::Value| match v {
+        serde_json::Value::String(s) => s,
+        v => v.to_string(),
+    };
+    Facts {
+        reads: [(OPEN.to_string(), text(open)), (LIVE.to_string(), text(live))].into(),
+        ..Facts::default()
+    }
+}
+
+/// The turn the look's answer calls: the reading outside the store, and the store rows `s` stands for.
+fn looked(s: &Snapshot, _carried: &Carry) -> Decision<Carry> {
+    turn_on(
         Event::Answered {
             asked: Asked {
                 name: OBSERVE.into(),
                 input: String::new(),
             },
-            outcome: Outcome::Succeeded(serde_json::to_string(s).unwrap()),
+            outcome: Outcome::Succeeded(serde_json::to_string(&reading(s)).unwrap()),
         },
         &[],
-        carried,
+        &Carry { lastpass: s.lastpass },
         NOW_MS,
+        &facts_of(s),
     )
 }
 

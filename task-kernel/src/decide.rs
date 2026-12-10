@@ -387,18 +387,20 @@ pub fn registration_on<D: Decider + Default + 'static>(
     let decider = D::default();
     let wiring = Wiring::derived(name, source_of(name, decider.declares(), effects).as_deref())
         .on(stream, tick);
-    let asks: Vec<Ask> = decider
-        .declares()
-        .iter()
-        .filter(|a| a.published().is_none())
-        .cloned()
-        .collect();
-    match configured::<D>(keys, config).and_then(|c| {
+    let settled = configured::<D>(keys, config).and_then(|c| {
         if periodic && D::period_ms(&c) == 0 {
             return Err(format!("{name}: it declares a period and its length is zero — refusing"));
         }
         Ok(c)
-    }) {
+    });
+    let asks: Vec<Ask> = match &settled {
+        Ok(c) => decider.declares_for(c),
+        Err(_) => decider.declares().to_vec(),
+    }
+    .into_iter()
+    .filter(|a| a.published().is_none())
+    .collect();
+    match settled {
         Ok(configured) => Registration::new(name, Decides::new(decider, configured, wiring)),
         Err(why) => Registration::new(name, Refused).with_refused(Some(why)),
     }
@@ -509,6 +511,7 @@ fn resolve<S: crate::Settings>(
                         .collect::<Vec<_>>()
                 }))
             }
+            Watch::Under { key, path } => out.extend(keyed(key).map(|d| d.join(path))),
             Watch::IfSet { key, root: r, path } => {
                 if s.task_config().get(key).is_some_and(|v| !v.is_empty()) {
                     out.extend(root(r).map(|d| d.join(path)))
@@ -597,7 +600,7 @@ macro_rules! forge_of {
 fn declared_keys<D: Decider>(name: &str, keys: &[&str]) {
     let paths = D::WATCHES.iter().filter_map(|w| match w {
         Watch::Path(k) | Watch::PathTree(k) | Watch::PathTreeTo(k, _) => Some(*k),
-        Watch::EachWord { key, .. } | Watch::IfSet { key, .. } => Some(*key),
+        Watch::EachWord { key, .. } | Watch::IfSet { key, .. } | Watch::Under { key, .. } => Some(*key),
         _ => None,
     });
     for key in D::UNIT_KEYS.iter().copied().chain(paths) {

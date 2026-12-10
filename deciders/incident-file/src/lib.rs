@@ -1,18 +1,21 @@
-//! What `incident.file` decides: whether the unfiled incident rows the look found hold one a pass
-//! files now, and when to look again. The look is the answer to [`OBSERVE`]; the pass is a request
-//! the store worker runs.
+//! What `incident.file` decides: whether the unfiled incident rows hold one a pass files now, and
+//! when to look again. The rows are a declared fact; what lanes each refused row's repository
+//! admits now is the answer to [`OBSERVE`], asked only while a row stands refused; the pass is a
+//! request a program runs.
 
 use std::collections::BTreeMap;
 
-use decider::{Decider, Decision, Effect, Event, Input, Outcome, Request, Values};
+use decider::{Arg, Ask, Decider, Decision, Effect, Event, Facts, Input, Outcome, Request, Values};
 use incident_pure::file::{self, Phase};
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
 
 pub const NAME: &str = "incident.file";
 pub const STREAM: &str = "task.incident.file";
 pub const TICK: &str = "incident.file.tick";
 pub const STATE: &str = "incident.file.state";
 
+pub const INCIDENTS: &str = "incidents";
 pub const OBSERVE: &str = "incident.file.observe";
 pub const RUN: &str = "incident.file.run";
 pub const EFFECTS: &[&str] = &[OBSERVE, RUN];
@@ -58,10 +61,56 @@ impl Waiting {
     }
 }
 
-/// What [`OBSERVE`] answers.
+/// What the decision is made from: every row that waits, with what its repository admits now.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Snapshot {
     pub rows: Vec<Waiting>,
+}
+
+/// What [`OBSERVE`] is asked with: the pinned config and the refused rows as the store lists them.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Look {
+    pub config: BTreeMap<String, String>,
+    pub rows: Vec<Value>,
+}
+
+/// What [`OBSERVE`] answers: the lanes each asked row's repository admits now, by the row's key; a
+/// repository the map does not name has none.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Lanes(pub BTreeMap<String, Option<String>>);
+
+/// One row `incidents list` printed: its key, what it waits on and the row itself.
+struct Listed {
+    key: String,
+    waiting: Waiting,
+    row: Value,
+}
+
+fn listed(facts: Result<&Facts, &str>) -> Result<Vec<Listed>, String> {
+    let printed = facts
+        .map_err(|why| format!("facts unavailable ({why})"))?
+        .read(INCIDENTS)?;
+    let start = printed.find(['[', '{']).unwrap_or(printed.len());
+    let Value::Array(rows) = serde_json::from_str::<Value>(&printed[start..])
+        .map_err(|e| format!("incidents list: not JSON: {e}"))?
+    else {
+        return Err("incidents list: not an array".into());
+    };
+    let listed = rows
+        .into_iter()
+        .map(|row| Listed {
+            key: row["key"].as_str().unwrap_or_default().to_string(),
+            waiting: Waiting {
+                state: row["state"].as_str().unwrap_or_default().to_string(),
+                retry_at: row["retry_at"].as_i64(),
+                claim_until: row["claim"]["until"].as_i64(),
+                lanes: row["lanes"].as_str().map(str::to_string),
+                lanes_now: None,
+            },
+            row,
+        })
+        .collect::<Vec<_>>();
+    Ok(listed)
 }
 
 /// What [`RUN`] answers.
@@ -115,8 +164,20 @@ pub struct Config {
     pub pinned: BTreeMap<String, String>,
 }
 
-#[derive(Default)]
-pub struct Decide;
+pub struct Decide {
+    asks: Vec<Ask>,
+}
+
+impl Default for Decide {
+    fn default() -> Self {
+        Decide {
+            asks: vec![Ask::read(
+                INCIDENTS,
+                ["incidents", "list"].map(Arg::text).to_vec(),
+            )],
+        }
+    }
+}
 
 fn input(config: &Config) -> String {
     serde_json::to_string(&config.pinned).unwrap_or_default()
@@ -127,6 +188,31 @@ fn quiet(next_wake_ms: Option<u64>) -> Decision<()> {
         effects: vec![],
         carry: (),
         next_wake_ms,
+    }
+}
+
+/// The turn that judges the rows `rows` stands for, `lanes` saying what each refused row's
+/// repository admits now.
+fn judged(config: &Config, rows: Vec<Listed>, lanes: &Lanes, now: u64) -> Decision<()> {
+    let rows = rows
+        .into_iter()
+        .map(|l| Waiting {
+            lanes_now: lanes.0.get(&l.key).cloned().flatten(),
+            ..l.waiting
+        })
+        .collect();
+    match judge(&Snapshot { rows }, now) {
+        Verdict::File => Decision {
+            effects: vec![Effect::Request(Request {
+                name: RUN.into(),
+                key: NAME.into(),
+                input: input(config),
+                deadline_ms: RUN_DEADLINE_MS,
+            })],
+            carry: (),
+            next_wake_ms: None,
+        },
+        Verdict::Wait(at) => quiet(at),
     }
 }
 
@@ -146,22 +232,35 @@ impl Decider for Decide {
         Ok(Config { pinned })
     }
 
-    fn declares(&self) -> &[decider::Ask] {
-        &[]
+    fn declares(&self) -> &[Ask] {
+        &self.asks
     }
 
     fn decide(&self, input_: &Input<'_, (), Config>) -> Decision<()> {
         let now = input_.now_ms;
+        let config = input_.config;
         match input_.event {
-            Event::Woke => Decision {
-                effects: vec![Effect::Probe(Request {
-                    name: OBSERVE.into(),
-                    key: OBSERVE.into(),
-                    input: input(input_.config),
-                    deadline_ms: OBSERVE_DEADLINE_MS,
-                })],
-                carry: (),
-                next_wake_ms: None,
+            Event::Woke => match listed(input_.facts) {
+                Err(_) => quiet(Some(now + AFTER_FAILURE_MS)),
+                Ok(rows) if rows.iter().any(|l| l.waiting.state == "refused") => Decision {
+                    effects: vec![Effect::Probe(Request {
+                        name: OBSERVE.into(),
+                        key: OBSERVE.into(),
+                        input: serde_json::to_string(&Look {
+                            config: config.pinned.clone(),
+                            rows: rows
+                                .iter()
+                                .filter(|l| l.waiting.state == "refused")
+                                .map(|l| l.row.clone())
+                                .collect(),
+                        })
+                        .unwrap_or_default(),
+                        deadline_ms: OBSERVE_DEADLINE_MS,
+                    })],
+                    carry: (),
+                    next_wake_ms: None,
+                },
+                Ok(rows) => judged(config, rows, &Lanes::default(), now),
             },
             Event::Answered {
                 asked,
@@ -177,21 +276,13 @@ impl Decider for Decide {
             Event::Answered {
                 asked,
                 outcome: Outcome::Succeeded(body),
-            } if asked.name == OBSERVE => match serde_json::from_str::<Snapshot>(body) {
-                Ok(snap) => match judge(&snap, now) {
-                    Verdict::File => Decision {
-                        effects: vec![Effect::Request(Request {
-                            name: RUN.into(),
-                            key: NAME.into(),
-                            input: input(input_.config),
-                            deadline_ms: RUN_DEADLINE_MS,
-                        })],
-                        carry: (),
-                        next_wake_ms: None,
-                    },
-                    Verdict::Wait(at) => quiet(at),
-                },
-                Err(_) => quiet(None),
+            } if asked.name == OBSERVE => match (
+                serde_json::from_str::<Lanes>(body),
+                listed(input_.facts),
+            ) {
+                (Ok(lanes), Ok(rows)) => judged(config, rows, &lanes, now),
+                (Ok(_), Err(_)) => quiet(Some(now + AFTER_FAILURE_MS)),
+                (Err(_), _) => quiet(None),
             },
             Event::Answered { .. } | Event::Heard { .. } => quiet(None),
         }

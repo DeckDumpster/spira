@@ -1,0 +1,6 @@
+name = "intake.filings"
+mode = "act"
+wakes = ["lifecycle/"]
+reads = ["planning/", "readiness/"]
+effects = ["intake.filings.observe", "intake.filings.file", "intake.filings.append", "intake.filings.ack", "watch.publish"]
+keys = ["SPIRA_RUNTIME_INTAKE_FILINGS_SECS", "SPIRA_FILINGS_HOSTS", "SPIRA_METRICS_ENDPOINT"]

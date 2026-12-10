@@ -1,0 +1,9 @@
+stream = "task.intake.gh"
+
+[pools]
+"intake.gh.observe" = "forge"
+"intake.gh.file_work" = "store"
+"intake.gh.file_untrusted" = "store"
+"intake.gh.digest" = "store"
+"intake.gh.unverifiable" = "store"
+"intake.gh.publish" = "host"

@@ -6,6 +6,6 @@
 
 **Writes or publishes:** Comments on, and closes, the issue of each bead recorded as landed, superseded or dropped; removes the row
 
-**Library:** `gh-intake`; the decision is the `intake-gh-closeout` decider
+**Library:** `deciders`; `gh-intake` in `worker-github`, which runs the drain and the halt look
 
 **On failure:** A failed forge call leaves the row for the next tick. None pending, or a halted world, ends the tick.

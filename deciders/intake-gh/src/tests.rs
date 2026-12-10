@@ -409,11 +409,12 @@ fn an_issue_the_store_already_tracks_is_noted_once_and_not_filed_again() {
     let mut s = snap(Some(ExistingIssues::FromNow), vec![issue(5)]);
     s.store = vec![known("b-1", "github:org/repo#5", "WORKING")];
     let d = observed(&seen(&[]), &s);
-    assert_eq!(names(&d), [NOTE_SEEN]);
-    let note = only(&d, NOTE_SEEN);
+    assert_eq!(names(&d), [decider::STORE_CALL]);
+    let note = only(&d, decider::STORE_CALL);
     assert_eq!(note.key, "b-1/github:org/repo#5");
-    let said: Note = act(&note);
-    assert!(said.text.contains("Seen again at intake: github:org/repo#5"), "{}", said.text);
+    assert_eq!(decider::store_argv(&note.input).unwrap(), ["content", "note", "b-1", "--stdin"]);
+    let text = decider::store_body(&note.input).unwrap();
+    assert!(text.contains("Seen again at intake: github:org/repo#5"), "{text}");
     assert_eq!(d.carry.seen[SLUG], [5]);
     assert!(requests(&observed(&d.carry, &s)).is_empty());
 }
@@ -427,11 +428,17 @@ fn a_promoted_untrusted_record_is_closed_and_its_issue_filed_as_work() {
     let mut carry = seen(&[6]);
     carry.untrusted.insert(SLUG.into(), vec![6]);
     let d = observed(&carry, &s);
-    assert_eq!(names(&d), [CLOSE_PROMOTED, FILE_WORK]);
-    let close = only(&d, CLOSE_PROMOTED);
+    assert_eq!(names(&d), [decider::STORE_CALL, FILE_WORK]);
+    let close = only(&d, decider::STORE_CALL);
     assert_eq!(close.key, "u-1");
-    let said: Close = act(&close);
-    assert_eq!(said.reason, "Promoted: spira:accept applied by trusted login (maint)");
+    assert_eq!(
+        decider::store_argv(&close.input).unwrap(),
+        ["close", "u-1", "--reason-file", "-", "--actor", "gh-intake"]
+    );
+    assert_eq!(
+        decider::store_body(&close.input).unwrap(),
+        "Promoted: spira:accept applied by trusted login (maint)"
+    );
     assert_eq!(d.carry.filing[SLUG], [6]);
     assert!(!d.carry.seen[SLUG].contains(&6));
     assert!(d.carry.untrusted[SLUG].is_empty());
@@ -445,7 +452,7 @@ fn an_accept_by_a_login_without_access_leaves_an_untrusted_record_alone() {
     let mut carry = seen(&[6]);
     carry.untrusted.insert(SLUG.into(), vec![6]);
     s.accept = vec![accept(6, true)];
-    assert_eq!(names(&observed(&carry, &s)), [CLOSE_PROMOTED, FILE_WORK], "with access it is promoted");
+    assert_eq!(names(&observed(&carry, &s)), [decider::STORE_CALL, FILE_WORK], "with access it is promoted");
     s.accept = vec![accept(6, false)];
     let d = observed(&carry, &s);
     assert!(requests(&d).is_empty(), "{:?}", names(&d));
@@ -978,7 +985,7 @@ fn a_refusal_over_the_topic_bound_is_held_losing_its_middle_and_keeping_the_exit
 #[test]
 fn an_answer_that_failed_or_timed_out_is_looked_at_again_at_the_earlier_of_a_retry_and_a_due_ahead() {
     let failed = |carry: &Carry, outcome| {
-        turn_with(answer(NOTE_SEEN, "", outcome), carry, 100, Ok(&Facts::default()), &[])
+        turn_with(answer(decider::STORE_CALL, "", outcome), carry, 100, Ok(&Facts::default()), &[])
     };
     let mut carry = Carry::default();
     assert_eq!(failed(&carry, Outcome::Failed("no".into())).next_wake_ms, Some(100 + RETRY_MS));
@@ -995,9 +1002,9 @@ fn an_answer_that_failed_or_timed_out_is_looked_at_again_at_the_earlier_of_a_ret
 #[test]
 fn a_lost_observe_a_success_or_a_request_lost_at_restart_asks_for_nothing_it_did_not_ask_for_before() {
     let ask = |name, outcome| turn_with(answer(name, "", outcome), &seen(&[1]), 100, Ok(&Facts::default()), &[]);
-    let ok = ask(NOTE_SEEN, Outcome::Succeeded("noted".into()));
+    let ok = ask(decider::STORE_CALL, Outcome::Succeeded("noted".into()));
     assert!(ok.effects.is_empty() && ok.next_wake_ms.is_none());
-    let lost = ask(NOTE_SEEN, Outcome::TimedOut { lost_at_restart: true });
+    let lost = ask(decider::STORE_CALL, Outcome::TimedOut { lost_at_restart: true });
     assert!(lost.effects.is_empty() && lost.next_wake_ms.is_none());
     let observe_failed = ask(OBSERVE, Outcome::Failed("no token".into()));
     assert_eq!(observe_failed.next_wake_ms, Some(100 + RETRY_MS));
@@ -1067,7 +1074,7 @@ fn the_carry_keeps_the_rows_it_was_stored_as_and_the_decider_declares_the_effect
     let mut rows = fields.clone();
     rows.sort_unstable();
     assert_eq!(keys, rows);
-    for effect in [OBSERVE, FILE_WORK, FILE_UNTRUSTED, NOTE_SEEN, CLOSE_PROMOTED, DIGEST, UNVERIFIABLE, PUBLISH] {
+    for effect in [OBSERVE, FILE_WORK, FILE_UNTRUSTED, decider::STORE_CALL, DIGEST, UNVERIFIABLE, PUBLISH] {
         assert!(EFFECTS.contains(&effect));
     }
     let refused = Decide::configure(&Values::of([("SPIRA_SCOPE_LABEL", "x")]));

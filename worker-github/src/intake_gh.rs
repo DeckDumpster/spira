@@ -1,53 +1,15 @@
-//! `intake.gh`'s row: the decision is the `intake-gh` decider's, called on the decider contract.
-//! Here are the observe, which reads GitHub, the page cache, git config and the registry for it,
-//! and the runners that file, note, close, mail and publish what it asks for.
+//! `intake.gh`'s requests: the observe, which reads GitHub, the page cache, git config and the
+//! registry; the filings; the operator's mail; and the issue topics' publish.
 
 use std::collections::BTreeMap;
+use std::path::Path;
 
-use decider::Decider;
-pub use deciders::intake_gh::*;
-use crate::Host;
+use deciders::intake_gh::*;
 use gh_intake::logic as gh;
 use gh_intake::ports::ExistingIssues as Registered;
-use runtime::event::*;
 use serde::{Deserialize, Serialize};
-use task_kernel::decide::{Decides, Wiring};
-
-/// The decider on its own stream, with the store reads it declares made by the scheduler.
-pub fn registration(pinned: BTreeMap<String, String>) -> Registration {
-    let decide = Decide::default();
-    let asks = decide.declares().to_vec();
-    let wiring = Wiring {
-        stream: STREAM,
-        wake: TICK,
-        state: STATE,
-        heard: "intake.gh.heard",
-        source: None,
-    };
-    Registration::new(NAME, Decides::new(decide, Config(pinned), wiring))
-        .with_facts(&asks)
-        .with_rows(runtime::row_codec!(STREAM, STATE, ROW_PARTS))
-}
-
-pub fn boot() -> (&'static str, &'static str, EventKind) {
-    ("intake.gh/boot", STREAM, EventKind::new(TICK, ""))
-}
 
 const CALL_TIMEOUT_S: u64 = 5;
-
-const ROW_PARTS: &[runtime::rows::Part] = &[
-    runtime::rows::Part::Map { name: "seen", drop: &[] },
-    runtime::rows::Part::Map { name: "filing", drop: &[] },
-    runtime::rows::Part::Map { name: "digested", drop: &[] },
-    runtime::rows::Part::Map { name: "refused", drop: &[] },
-    runtime::rows::Part::Field("last_ok_hour"),
-    runtime::rows::Part::Field("watch"),
-    runtime::rows::Part::Map { name: "open", drop: &[] },
-    runtime::rows::Part::Map { name: "untrusted", drop: &[] },
-    runtime::rows::Part::Map { name: "warned", drop: &[] },
-    runtime::rows::Part::Field("look_at"),
-    runtime::rows::Part::Field("asking"),
-];
 
 // ── runners ─────────────────────────────────────────────────────────────────────────────────
 
@@ -57,10 +19,6 @@ fn parse<T: serde::de::DeserializeOwned>(input: &str) -> Result<Pinned<T>, Strin
 
 fn get<'a>(cfg: &'a BTreeMap<String, String>, k: &str) -> &'a str {
     cfg.get(k).map(String::as_str).unwrap_or("")
-}
-
-fn bd() -> Result<gh_intake::real::RealBd, String> {
-    Ok(gh_intake::real::RealBd::default())
 }
 
 fn mail(cfg: &BTreeMap<String, String>) -> gh_intake::real::RealMail {
@@ -285,7 +243,7 @@ struct HeldPage {
 
 impl DiskPages {
     fn file(&self, url: &str) -> std::path::PathBuf {
-        self.0.join(format!("{:016x}.json", fnv1a(url)))
+        self.0.join(format!("{:016x}.json", runtime::event::fnv1a(url)))
     }
 }
 
@@ -801,16 +759,16 @@ pub fn trust_answers(
     (accept, hidden)
 }
 
-fn file<E: Host>(
-    e: &E,
-    s: &EffectSpec,
+fn file(
+    lc_socket: &Path,
+    input: &str,
     labels: impl Fn(&BTreeMap<String, String>, &Filing) -> (String, String),
     body: impl Fn(&Filing) -> String,
 ) -> Result<String, String> {
     use gh_intake::real::Filed;
-    let p: Pinned<Filing> = parse(&s.input)?;
+    let p: Pinned<Filing> = parse(input)?;
     let known = gh_intake::real::by_ref_on(
-        &spira_store::lc_call::LcClient::socket(e.lc_socket()),
+        &spira_store::lc_call::LcClient::socket(lc_socket),
         &p.act.ext_ref,
     )?;
     // A reopen's filing succeeds the beads it names; any other bead means it is already filed.
@@ -825,7 +783,7 @@ fn file<E: Host>(
     }
     let (labels, priority) = labels(&p.cfg, &p.act);
     let store = gh_intake::real::RealBd {
-        lc: Some(spira_store::lc_call::LcClient::socket(e.lc_socket())),
+        lc: Some(spira_store::lc_call::LcClient::socket(lc_socket)),
     };
     match store.create_or_refused(
         &p.act.title,
@@ -851,8 +809,8 @@ fn work_body(f: &Filing) -> String {
 }
 
 /// `intake.gh.file_work`: a work bead for a trusted issue, an error when its ref is already filed.
-pub fn run_file_work<E: Host>(e: &E, _key: &str, s: &EffectSpec) -> Result<String, String> {
-    file(e, s, |cfg, f| {
+pub fn run_file_work(lc_socket: &Path, input: &str) -> Result<String, String> {
+    file(lc_socket, input, |cfg, f| {
         (
             gh::work_labels(
                 get(cfg, "SPIRA_SCOPE_LABEL"),
@@ -865,39 +823,19 @@ pub fn run_file_work<E: Host>(e: &E, _key: &str, s: &EffectSpec) -> Result<Strin
 }
 
 /// `intake.gh.file_untrusted`: the untrusted record, refused when it already exists.
-pub fn run_file_untrusted<E: Host>(e: &E, _key: &str, s: &EffectSpec) -> Result<String, String> {
+pub fn run_file_untrusted(lc_socket: &Path, input: &str) -> Result<String, String> {
     file(
-        e,
-        s,
+        lc_socket,
+        input,
         |_, _| (gh::UNTRUSTED_LABEL.to_string(), "4".to_string()),
         |f| gh::untrusted_body(&f.ext_ref, &f.author, &f.text),
     )
 }
 
-/// `intake.gh.note_seen`: the re-ingest note on the bead already tracking the ref.
-pub fn run_note_seen<E: Host>(_: &E, _key: &str, s: &EffectSpec) -> Result<String, String> {
-    use gh_intake::ports::Bd;
-    let p: Pinned<Note> = parse(&s.input)?;
-    bd()?
-        .note(&p.act.id, &p.act.text)
-        .then(|| format!("noted {}", p.act.id))
-        .ok_or_else(|| format!("could not note {}", p.act.id))
-}
-
-/// `intake.gh.close_promoted`: closes the untrusted record through the lifecycle machine.
-pub fn run_close_promoted<E: Host>(_: &E, _key: &str, s: &EffectSpec) -> Result<String, String> {
-    use gh_intake::ports::Bd;
-    let p: Pinned<Close> = parse(&s.input)?;
-    bd()?
-        .close(&p.act.id, &p.act.reason)
-        .then(|| format!("closed {}", p.act.id))
-        .ok_or_else(|| format!("could not close {}", p.act.id))
-}
-
 /// `intake.gh.digest`: one operator note per slug listing its new untrusted issues.
-pub fn run_digest<E: Host>(_: &E, _key: &str, s: &EffectSpec) -> Result<String, String> {
+pub fn run_digest(input: &str) -> Result<String, String> {
     use gh_intake::ports::Mail;
-    let p: Pinned<Digest> = parse(&s.input)?;
+    let p: Pinned<Digest> = parse(input)?;
     if p.act.items.is_empty() {
         return Err("an empty digest is not sent".into());
     }
@@ -909,9 +847,9 @@ pub fn run_digest<E: Host>(_: &E, _key: &str, s: &EffectSpec) -> Result<String, 
 }
 
 /// `intake.gh.unverifiable`: the operator note naming a login whose membership GitHub hides.
-pub fn run_unverifiable<E: Host>(_: &E, _key: &str, s: &EffectSpec) -> Result<String, String> {
+pub fn run_unverifiable(input: &str) -> Result<String, String> {
     use gh_intake::ports::Mail;
-    let p: Pinned<Unverifiable> = parse(&s.input)?;
+    let p: Pinned<Unverifiable> = parse(input)?;
     let (subject, body) = gh::unverifiable_note(&p.act.login, &p.act.slug);
     mail(&p.cfg)
         .send_operator_note(&subject, body.as_bytes())
@@ -919,149 +857,11 @@ pub fn run_unverifiable<E: Host>(_: &E, _key: &str, s: &EffectSpec) -> Result<St
         .ok_or_else(|| format!("could not send: {subject}"))
 }
 
-/// `intake.gh.publish`: the issues that changed, each retained on its own topic. The first
-/// publish connects, so `publisher/intake.gh` reads up.
-pub fn run_publish<E: Needs>(e: &E, _key: &str, s: &EffectSpec) -> Result<String, String> {
-    e.issue_connect();
-    e.issue_publish(&s.input)
-}
 
-// ---- the task's row ----
-
-/// What this task needs of the host beyond the group's `Host`.
-pub trait Needs: 'static {
-    fn issue_connect(&self);
-    fn issue_publish(&self, input: &str) -> Result<String, String>;
-}
-
-/// This task's row for a host whose settings are `S` and whose effects are `E`.
-pub struct Row<S, E>(std::marker::PhantomData<(S, E)>);
-
-impl<S: task_kernel::Settings + 'static, E: crate::Host + Needs> Row<S, E> {
-    pub const TASK: task_kernel::Task<S, E> = task_kernel::Task {
-        name: NAME,
-        reads: task_kernel::Reads::Only(&["planning/", "lifecycle/"]),
-        plane: runtime::Plane::Work,
-        signal: &[],
-        boot,
-        cadence_ms: |_| WAKE_GAP_MS,
-        files: |_| vec![],
-        units: |_| vec![],
-        forge: task_kernel::forge_of!(Decide),
-        topics: &[],
-        period: None,
-        effects: EFFECTS,
-        runners: &[
-            (FILE_WORK, run_file_work),
-            (FILE_UNTRUSTED, run_file_untrusted),
-            (NOTE_SEEN, run_note_seen),
-            (CLOSE_PROMOTED, run_close_promoted),
-            (DIGEST, run_digest),
-            (UNVERIFIABLE, run_unverifiable),
-            (PUBLISH, run_publish),
-        ],
-        keys: &[KEYS],
-        wake: |_, w| runtime::Wake { keys: true, ..w },
-        build: |s| registration(task_kernel::shape::pin(s, NAME, KEYS)),
-    };
-}
-
-/// The class each of this task's effects runs under.
-pub const CLASSES: &[(&str, runtime::pools::EffectClass)] = &[
-    (
-        "intake.gh.close_promoted",
-        runtime::pools::EffectClass::Store,
-    ),
-    ("intake.gh.digest", runtime::pools::EffectClass::Store),
-    (
-        "intake.gh.file_untrusted",
-        runtime::pools::EffectClass::Store,
-    ),
-    ("intake.gh.file_work", runtime::pools::EffectClass::Store),
-    ("intake.gh.note_seen", runtime::pools::EffectClass::Store),
-    ("intake.gh.observe", runtime::pools::EffectClass::Forge),
-    ("intake.gh.publish", runtime::pools::EffectClass::Host),
-    ("intake.gh.unverifiable", runtime::pools::EffectClass::Store),
-];
-
-#[cfg(test)]
-impl Needs for crate::tests::Nowhere {
-    fn issue_connect(&self) {}
-    fn issue_publish(&self, _: &str) -> Result<String, String> {
-        unreachable!("no row is run here")
-    }
-}
-
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::tests::{Nowhere, Pins};
-
-    #[test_id(tvhtwr9)]
-    #[test]
-    fn the_row_wakes_on_the_issue_deliveries_the_decider_declares_and_on_the_store_it_reads() {
-        let row = Row::<Pins, Nowhere>::TASK;
-        assert_eq!(row.forge, [runtime::ForgeKind::Issue]);
-        assert!(matches!(
-            row.reads,
-            task_kernel::Reads::Only(prefixes) if prefixes == ["planning/", "lifecycle/"]
-        ));
-        let woken = (row.wake)(&Pins(BTreeMap::new()), runtime::Wake::default());
-        assert!(woken.keys, "a store change wakes the run");
-    }
-
-    #[test_id(tawdwf2)]
-    #[test]
-    fn the_observe_reads_a_reopen_only_for_an_issue_the_decider_names_settled() {
-        struct Recording(std::cell::RefCell<Vec<String>>);
-        impl gh_intake::ports::Http for Recording {
-            fn get(&self, url: &str, _timeout_secs: u64) -> Result<(u16, Vec<u8>), String> {
-                self.0.borrow_mut().push(url.to_string());
-                Ok((200, b"[]".to_vec()))
-            }
-        }
-        let issue = gh_intake::model::GhIssue {
-            number: 7,
-            title: String::new(),
-            body: String::new(),
-            login: String::new(),
-            user_type: String::new(),
-            labels: vec![],
-            association: String::new(),
-            reopened: true,
-        };
-        let http = Recording(Default::default());
-        let none = reopen_answers(&http, "api", "o/r", std::slice::from_ref(&issue), &[]);
-        assert_eq!(none, Ok(vec![]));
-        assert!(http.0.borrow().is_empty(), "an unsettled reopen costs no call");
-
-        let other_repo = Settled { slug: "o/other".into(), number: 7, last_write: 0 };
-        reopen_answers(&http, "api", "o/r", std::slice::from_ref(&issue), &[other_repo]).unwrap();
-        assert!(http.0.borrow().is_empty(), "another repository's settled issue names none here");
-
-        let named = Settled { slug: "o/r".into(), number: 7, last_write: 0 };
-        reopen_answers(&http, "api", "o/r", std::slice::from_ref(&issue), &[named]).unwrap();
-        assert_eq!(http.0.borrow().len(), 1);
-        assert!(http.0.borrow()[0].contains("issues/7/events"));
-    }
-
-    #[test_id(tsc2igk)]
-    #[test]
-    fn a_publish_connects_the_issue_publisher_before_it_publishes() {
-        struct Told(std::cell::RefCell<Vec<String>>);
-        impl Needs for Told {
-            fn issue_connect(&self) {
-                self.0.borrow_mut().push("connect".into());
-            }
-            fn issue_publish(&self, input: &str) -> Result<String, String> {
-                self.0.borrow_mut().push(format!("publish {input}"));
-                Ok("published".into())
-            }
-        }
-        let told = Told(Default::default());
-        let spec = EffectSpec::keyed(PUBLISH, "k", "topics", 1_000);
-        assert_eq!(run_publish(&told, "k", &spec), Ok("published".into()));
-        assert_eq!(*told.0.borrow(), ["connect", "publish topics"]);
-    }
+/// `intake.gh.publish`: the issues that changed, each retained on its own topic.
+pub fn run_publish(topics: Option<&runtime_host::resident_topics::ResidentTopics>, input: &str) -> Result<String, String> {
+    topics.map_or_else(
+        || Ok("not published: no broker configured".into()),
+        |t| t.publish(input),
+    )
 }

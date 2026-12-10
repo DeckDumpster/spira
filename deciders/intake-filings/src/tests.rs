@@ -4,7 +4,7 @@ use decider::{Facts, LiveItem};
 const NOW: u64 = 1_000_000;
 const CADENCE_MS: u64 = 60_000;
 
-fn config(observing: bool) -> Config {
+fn config() -> Config {
     let values = Values::of(KEYS.iter().map(|k| {
         let v = match *k {
             CADENCE_KEY => "60",
@@ -13,10 +13,7 @@ fn config(observing: bool) -> Config {
         };
         (*k, v)
     }));
-    Config {
-        observing,
-        ..Decide::configure(&values).unwrap()
-    }
+    Decide::configure(&values).unwrap()
 }
 
 fn host() -> Host {
@@ -82,7 +79,7 @@ fn turn_with(
 }
 
 fn turn(carried: &Carry, event: &Event) -> Decision<Carry> {
-    turn_with(&config(false), carried, event, Ok(&live(&[])))
+    turn_with(&config(), carried, event, Ok(&live(&[])))
 }
 
 fn observed(s: &Snapshot) -> Event {
@@ -188,7 +185,7 @@ fn a_new_filing_is_filed_as_a_bead_keyed_by_host_and_file_and_carried_in_flight(
 #[test]
 fn a_filing_of_a_class_whose_carried_bead_is_open_is_appended_to_it() {
     let d = turn_with(
-        &config(false),
+        &config(),
         &with_bead(),
         &observed(&snap(vec![outboxed("f1", "c")])),
         Ok(&live(&["bd-1"])),
@@ -282,11 +279,11 @@ fn a_filing_that_does_not_parse_alarms_once_and_is_not_applied() {
 #[test]
 fn a_bead_whose_openness_cannot_be_told_holds_the_filing_and_alarms_once() {
     let s = observed(&snap(vec![outboxed("f1", "c")]));
-    let d = turn_with(&config(false), &with_bead(), &s, Err("store down"));
+    let d = turn_with(&config(), &with_bead(), &s, Err("store down"));
     assert!(requests(&d).is_empty());
     assert!(d.carry.alarmed.contains("h/f1"));
     assert!(format!("{:?}", d.effects).contains("cannot tell whether its bead is open: store down"));
-    let again = turn_with(&config(false), &d.carry, &s, Err("store down"));
+    let again = turn_with(&config(), &d.carry, &s, Err("store down"));
     assert!(again.effects.is_empty());
 }
 
@@ -348,9 +345,17 @@ fn an_apply_that_failed_or_timed_out_alarms_names_why_and_is_asked_for_again_a_c
 #[test]
 fn a_task_that_only_observes_does_not_keep_the_filing_in_flight() {
     let seen = observed(&snap(vec![outboxed("f1", "c")]));
-    let d = turn_with(&config(true), &Carry::default(), &seen, Ok(&live(&[])));
+    let d = turn_with(&config(), &Carry::default(), &seen, Ok(&live(&[])));
     assert_eq!(requests(&d), [(FILE, "h/f1")]);
-    assert!(d.carry.inflight.is_empty());
+    assert_eq!(d.carry.inflight.len(), 1);
+    let asked = d.effects.iter().find_map(|e| match e {
+        Effect::Request(r) => Some(Asked { name: r.name.clone(), input: r.input.clone() }),
+        _ => None,
+    });
+    let shadowed = Event::Answered { asked: asked.unwrap(), outcome: Outcome::Shadowed };
+    let after = turn_with(&config(), &d.carry, &shadowed, Ok(&live(&[])));
+    assert!(after.carry.inflight.is_empty() && after.carry.applied.is_empty());
+    assert!(after.effects.is_empty());
 }
 
 #[test_id(tczg1sy)]
@@ -375,8 +380,8 @@ fn an_answer_that_is_no_snapshot_or_a_failed_observe_asks_for_nothing() {
 #[test_id(tzj0pyg)]
 #[test]
 fn the_cadence_is_a_positive_number_of_seconds_and_every_pinned_key_must_be_declared() {
-    assert_eq!(config(false).cadence_ms, CADENCE_MS);
-    assert_eq!(Decide::min_gap_ms(&config(false)), CADENCE_MS);
+    assert_eq!(config().cadence_ms, CADENCE_MS);
+    assert_eq!(Decide::min_gap_ms(&config()), CADENCE_MS);
     assert!(Decide::configure(&Values::of([(CADENCE_KEY, "0")])).is_err());
     let missing = Values::of(KEYS.iter().filter(|k| **k != "SPIRA_FILINGS_HOSTS").map(|k| (*k, "1")));
     assert!(Decide::configure(&missing).is_err());

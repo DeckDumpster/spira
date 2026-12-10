@@ -95,17 +95,7 @@ pub const TABLE: &[(&str, Runner)] = &[
         runtime_watchers::deploy_verdict::OPERATOR_NOTE,
         mail::deploy_note,
     ),
-    (tasks_intake::duties::MAIL, |env, input| {
-        tasks_intake::duties::mail(input, &|subject, body| {
-            mail::operator(
-                env,
-                tasks_intake::duties::OPERATOR_FROM,
-                subject,
-                body,
-                false,
-            )
-        })
-    }),
+    (deciders::duties::MAIL, mail::duty_overdue),
     (runtime_watchers::flow_watch::MAIL, mail::flow_note),
     (incident_probe::SEND, |env, input| {
         incident_probe::send(env.mails.base.as_ref(), &*env.clock, &env.run_dir, input)

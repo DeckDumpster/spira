@@ -1,0 +1,11 @@
+stream = "task.intake.filings"
+
+[period]
+duty = "poll"
+why = "the outboxes are on other hosts, read over ssh"
+
+[pools]
+"intake.filings.observe" = "host"
+"intake.filings.file" = "store"
+"intake.filings.append" = "store"
+"intake.filings.ack" = "host"

@@ -1,0 +1,5 @@
+stream = "task.duties"
+
+[pools]
+"duties.release" = "store"
+"duties.mail" = "host"
