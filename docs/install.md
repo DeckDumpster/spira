@@ -143,8 +143,11 @@ Three optional answers register the home repository in the same step: `home_repo
 when omitted). Any other registered `[spira]` key may be given as an answer and is validated like the rest.
 
 A persona's table, `[persona.<name>]`, carries `model` (required: a persona with no model is refused),
-`tools`, `labels`, `reactive`, `uses`, `single_flight`, `system_prompt`, `escalation_model` and a `lease`
-sub-table. The model a running dwarf uses is the one in this table, not the one in the rune file. A
+`tools`, `labels`, `reactive`, `uses`, `single_flight`, `system_prompt`, `escalation_model`, `agent` and a `lease`
+sub-table. The model a running dwarf uses is the one in this table, not the one in the rune file. `agent` names the
+program that persona's sessions run (an absolute path, or a bare name found on `PATH`), called with the arguments
+and stream-JSON output `SPIRA_AGENT` is; unset, the persona runs `SPIRA_AGENT`. A persona's agent that does not
+exist is refused by name and never replaced by `SPIRA_AGENT`; `concierge` takes none. A
 `[publish.<name>]` table carries
 `remote` (`none` publishes nowhere), `branch` and `mode` (`pr` opens a pull request, `push` fast-forwards
 the green head and calls no forge API).
