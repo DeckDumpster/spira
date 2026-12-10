@@ -1,4 +1,4 @@
-//! CHECK 6's twelve watchtower detectors: each one's `watchtower` library entry, its
+//! CHECK 6's six watchtower detectors: each one's `watchtower` library entry, its
 //! configuration read through the one config door. A key that does not resolve refuses that
 //! one check naming the key, never the process. A halted world skips every check.
 
@@ -10,22 +10,15 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use watchtower::process::{getenv, getenv_i64};
 use watchtower::{
-    conditions, czar_outcome, deploy_fault, dolt_drop, drift, git, lock_holders, pr_stall, probes,
-    release_skew, sccache_wedge, session_leftover, slow_query, throttle,
+    conditions, deploy_fault, drift, probes, release_skew, sccache_wedge, session_leftover,
 };
 
 /// The checks, in the order CHECK 6 ran them (`dispatch.rs`).
-pub const CHECKS: [&str; 12] = [
-    "throttle-check",
-    "czar-outcome-check",
-    "pr-stall-check",
-    "lock-holders-check",
+pub const CHECKS: [&str; 6] = [
     "release-skew-check",
     "deploy-fault-check",
     "sccache-wedge-check",
     "conditions-check",
-    "slow-query-check",
-    "dolt-drop-check",
     "drift-check",
     "session-leftover-check",
 ];
@@ -145,79 +138,13 @@ fn dir_entries(dir: &Path) -> Vec<PathBuf> {
     all
 }
 
-/// The checkout the queue checks read refs in: the home repository's.
-fn queue_checkout() -> Result<String, String> {
-    watchtower::seams::mapped_checkout(&watchtower::seams::registry()?, &reg("SPIRA_HOME_REPO")?)
-}
-
-fn registered_roots() -> Vec<PathBuf> {
-    let Ok(reg) = watchtower::seams::registry() else {
-        return vec![];
-    };
-    reg.all()
-        .into_iter()
-        .filter_map(|n| reg.root(&n))
-        .map(PathBuf::from)
-        .collect()
-}
-
 /// The inputs `check` decides from. An `Err` is a key that does not resolve: that check is run, and says so.
 fn watch(check: &str, run: &Path) -> Result<Watch, String> {
-    let stall_mins = || reg_i64("SPIRA_QUEUE_THROTTLE_STALL_MINS");
     let w = Watch {
         rows: true,
         ..Watch::default()
     };
     Ok(match check {
-        "throttle-check" => {
-            let stamp = getenv("SPIRA_THROTTLE_STAMP")
-                .map(PathBuf::from)
-                .unwrap_or_else(|| run.join("queue-throttled"));
-            let w = Watch {
-                refs: vec![PathBuf::from(queue_checkout()?)],
-                ..w
-            };
-            w.files([stamp])
-                .value(reg_i64("SPIRA_QUEUE_THROTTLE_DEPTH_AT")?)
-                .value(reg_i64("SPIRA_QUEUE_THROTTLE_RELEASE_AT")?)
-                .value(stall_mins()?)
-                .value(reg("SPIRA_QUEUE_THROTTLE_OVERRIDE")?)
-                .value(getenv("SPIRA_TC_LAND_REF").unwrap_or_default())
-                .due(stall_mins()? * 60)
-        }
-        "czar-outcome-check" => {
-            let (outcome, unclaimed) = (
-                reg_i64("SPIRA_CZAR_OUTCOME_MINS")?,
-                reg_i64("SPIRA_CZAR_UNCLAIMED_MINS")?,
-            );
-            w.value(outcome)
-                .value(unclaimed)
-                .value(reg("SPIRA_CZAR_LABEL")?)
-                .value(reg_i64("SPIRA_CZAR_OUTCOME_LOOKBACK_HOURS")?)
-                .due(outcome.min(unclaimed) * 60)
-        }
-        "pr-stall-check" => {
-            let mins = reg_i64("SPIRA_PR_STALL_MINS")?;
-            let w = Watch {
-                refs: registered_roots(),
-                ..w
-            };
-            w.files([PathBuf::from(reg("SPIRA_REPO_MAP")?)])
-                .value(mins)
-                .due(mins.min(30) * 60)
-        }
-        "lock-holders-check" => {
-            let queue = PathBuf::from(reg("SPIRA_QUEUE_DIR")?);
-            let locks = watchtower::lock_holders::lock_files(run, &queue);
-            let w = Watch {
-                refs: vec![PathBuf::from(queue_checkout()?)],
-                ..w
-            };
-            w.files(locks)
-                .files(dir_entries(&queue))
-                .value(stall_mins()?)
-                .due(stall_mins()? * 60)
-        }
         "release-skew-check" => {
             let max = getenv_i64("SPIRA_RELEASE_SKEW_MAX_SECS", 3600);
             Watch {
@@ -276,31 +203,6 @@ fn watch(check: &str, run: &Path) -> Result<Watch, String> {
                 .value(reg_i64("SPIRA_RELEASE_STALE_SECS")?)
                 .value(reg_i64("SPIRA_DISK_FLOOR_PCT")?)
                 .due(reg_i64("SPIRA_PSI_SUSTAIN_SECS")?.max(60))
-        }
-        "slow-query-check" => {
-            let log = getenv("SPIRA_SLOW_QUERY_LOG")
-                .map(PathBuf::from)
-                .unwrap_or_else(|| run.join("slow-queries.log"));
-            Watch::default()
-                .files([
-                    log,
-                    run.join("slow-queries.offset"),
-                    run.join("slow-queries.quiet-since"),
-                ])
-                .value(reg("SPIRA_SLOW_QUERY_MS")?)
-                .value(reg("SPIRA_METRICS_ENDPOINT")?)
-                // A spent retry budget arrives in the metrics store, which no file shows.
-                .due(60)
-        }
-        "dolt-drop-check" => {
-            let log = getenv("SPIRA_DOLT_LOG")
-                .map(PathBuf::from)
-                .unwrap_or_else(|| run.join("dolt-beads.log"));
-            Watch::default()
-                .files([log])
-                .value(getenv_i64("SPIRA_DOLT_DROP_WINDOW_MINS", 5))
-                .value(getenv_i64("SPIRA_DOLT_DROP_PER_MIN", 30))
-                .due(HOLD_SECS)
         }
         "drift-check" => {
             let target =
@@ -404,28 +306,6 @@ pub fn run(check: &str, carry: &Carry) -> Result<String, String> {
     DETECTOR_RUNS.fetch_add(1, Ordering::SeqCst);
     let n = now();
     match check {
-        "throttle-check" => throttle_check(n, &run)?,
-        "czar-outcome-check" => {
-            let cfg = czar_outcome::Cfg {
-                outcome_mins: reg_i64("SPIRA_CZAR_OUTCOME_MINS")?,
-                unclaimed_mins: reg_i64("SPIRA_CZAR_UNCLAIMED_MINS")?,
-                label: reg("SPIRA_CZAR_LABEL")?,
-                lookback_hours: reg_i64("SPIRA_CZAR_OUTCOME_LOOKBACK_HOURS")?,
-            };
-            czar_outcome::run(
-                n,
-                &client()?,
-                &run,
-                &reg("SPIRA_DB")?,
-                &reg("SPIRA_HOME_REPO")?,
-                &cfg,
-            );
-        }
-        "pr-stall-check" => {
-            let cfg = pr_stall::Cfg::from_mins(reg_i64("SPIRA_PR_STALL_MINS")?);
-            pr_stall::run(n, &run, &reg("SPIRA_DB")?, &reg("SPIRA_HOME_REPO")?, &cfg);
-        }
-        "lock-holders-check" => return lock_holders_check(n, &run),
         "release-skew-check" => {
             let cfg = release_skew::Cfg {
                 systemctl: getenv("SPIRA_SYSTEMCTL"),
@@ -488,38 +368,6 @@ pub fn run(check: &str, carry: &Carry) -> Result<String, String> {
                 )?
             ))
         }
-        "slow-query-check" => {
-            let log = getenv("SPIRA_SLOW_QUERY_LOG")
-                .map(PathBuf::from)
-                .unwrap_or_else(|| run.join("slow-queries.log"));
-            let threshold_ms = reg("SPIRA_SLOW_QUERY_MS")?
-                .trim()
-                .parse::<u64>()
-                .map_err(|e| format!("SPIRA_SLOW_QUERY_MS: {e}"))?;
-            slow_query::run(
-                n,
-                &run,
-                &log,
-                &reg("SPIRA_DB")?,
-                &reg("SPIRA_HOME_REPO")?,
-                threshold_ms,
-                &reg("SPIRA_METRICS_ENDPOINT")?,
-            );
-        }
-        "dolt-drop-check" => {
-            let log = getenv("SPIRA_DOLT_LOG")
-                .map(PathBuf::from)
-                .unwrap_or_else(|| run.join("dolt-beads.log"));
-            dolt_drop::run(
-                n,
-                &log,
-                &run,
-                &getenv("SPIRA_DB").unwrap_or_default(),
-                &getenv("SPIRA_HOME_REPO").unwrap_or_else(|| "spira".into()),
-                getenv_i64("SPIRA_DOLT_DROP_WINDOW_MINS", 5).max(1) as usize,
-                getenv_i64("SPIRA_DOLT_DROP_PER_MIN", 30).max(1) as usize,
-            );
-        }
         "drift-check" => {
             let bdi = drift::BdiCfg::read(reg)?;
             drift::run(
@@ -536,67 +384,6 @@ pub fn run(check: &str, carry: &Carry) -> Result<String, String> {
         other => return Err(format!("{other} is not one of CHECK 6's watchtower checks")),
     }
     Ok(format!("watchtower: {check} ran"))
-}
-
-fn throttle_check(n: i64, run: &Path) -> Result<(), String> {
-    let (db, home_repo) = (reg("SPIRA_DB")?, reg("SPIRA_HOME_REPO")?);
-    let cfg = throttle::Cfg {
-        depth_at: reg_i64("SPIRA_QUEUE_THROTTLE_DEPTH_AT")?,
-        release_at: reg_i64("SPIRA_QUEUE_THROTTLE_RELEASE_AT")?,
-        stall_mins: reg_i64("SPIRA_QUEUE_THROTTLE_STALL_MINS")?,
-    };
-    let stamp = getenv("SPIRA_THROTTLE_STAMP")
-        .map(PathBuf::from)
-        .unwrap_or_else(|| run.join("queue-throttled"));
-    let repo = queue_checkout()?;
-    let land_ref = getenv("SPIRA_TC_LAND_REF").or_else(|| git::spira_landref(&repo));
-    let override_off = reg("SPIRA_QUEUE_THROTTLE_OVERRIDE")? == "off";
-    let ctx = throttle::Ctx {
-        run,
-        db: &db,
-        home_repo: &home_repo,
-        stamp: &stamp,
-        override_off,
-        repo: Some(&repo),
-        land_ref: land_ref.as_deref(),
-        bus: Default::default(),
-    };
-    throttle::run(n, &cfg, &ctx);
-    Ok(())
-}
-
-fn lock_holders_check(n: i64, run: &Path) -> Result<String, String> {
-    let stall_mins = reg_i64("SPIRA_QUEUE_THROTTLE_STALL_MINS")?;
-    let repo = queue_checkout()?;
-    let land_ref = getenv("SPIRA_TC_LAND_REF").or_else(|| git::spira_landref(&repo));
-    let Some(depth) = throttle::compute_depth(Some(&repo), land_ref.as_deref()) else {
-        return Ok(
-            "watchtower: lock-holders-check skipped — spira-lc is unreachable, depth unknown"
-                .into(),
-        );
-    };
-    let since = throttle::minutes_since_last_landed(n);
-    if depth == 0 || since.is_some_and(|m| m < stall_mins) {
-        lock_holders::unstalled(run);
-        return Ok(format!(
-            "watchtower: lock-holders-check — no stall (depth={depth} since_land={}m)",
-            throttle::disp(since)
-        ));
-    }
-    let queue_dir = PathBuf::from(reg("SPIRA_QUEUE_DIR")?);
-    let (db, home_repo) = (reg("SPIRA_DB")?, reg("SPIRA_HOME_REPO")?);
-    let ctx = lock_holders::Ctx {
-        run,
-        queue_dir: &queue_dir,
-        db: &db,
-        home_repo: &home_repo,
-        lc: &client()?,
-    };
-    lock_holders::run(
-        &format!("depth {depth}, no landing for {}m", throttle::disp(since)),
-        &ctx,
-    );
-    Ok("watchtower: lock-holders-check ran".into())
 }
 
 fn conditions_check(n: i64, run: &Path, carry: &mut probes::Carry) -> Result<String, String> {

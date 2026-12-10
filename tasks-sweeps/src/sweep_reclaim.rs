@@ -810,22 +810,10 @@ pub fn repos(world: &task_kernel::world::World) -> Vec<Repo> {
 
 // ---- the task's row ----
 
-/// What this task needs of the host beyond the group's `Host`.
-pub trait Needs: 'static {
-    fn repos(&self) -> Vec<Repo>;
-}
-
-#[cfg(test)]
-impl Needs for crate::tests::Nowhere {
-    fn repos(&self) -> Vec<Repo> {
-        vec![]
-    }
-}
-
 /// This task's row for a host whose settings are `S` and whose effects are `E`.
 pub struct Row<S, E>(std::marker::PhantomData<(S, E)>);
 
-impl<S: task_kernel::Settings + 'static, E: Needs> Row<S, E> {
+impl<S: task_kernel::Settings + 'static, E: 'static> Row<S, E> {
     pub const TASK: task_kernel::Task<S, E> = task_kernel::Task {
         name: NAME,
         reads: task_kernel::Reads::None,
@@ -839,26 +827,7 @@ impl<S: task_kernel::Settings + 'static, E: Needs> Row<S, E> {
         topics: &[],
         period: None,
         effects: EFFECTS,
-        runners: &[
-            (OBSERVE, |e, _, _| {
-                observe(
-                    &Pinned::read(&crate::pinned)?,
-                    with_wiki(e.repos(), &crate::pinned("SPIRA_WIKI")?),
-                )
-            }),
-            (REMOVE_TMP, |_, _, s| {
-                remove_tmp(&Pinned::read(&crate::pinned)?, &s.input)
-            }),
-            (TRIM_CACHE, |_, _, s| {
-                trim_cache(&Pinned::read(&crate::pinned)?, &s.input)
-            }),
-            (CAP_LOG, |_, _, s| {
-                cap_log(&Pinned::read(&crate::pinned)?, &s.input)
-            }),
-            (MAINTAIN, |_, _, s| {
-                maintain(&runtime::ports::SysProc, &s.input)
-            }),
-        ],
+        runners: &[],
         keys: &[KEYS],
         wake: task_kernel::wake::keep,
         build: task_kernel::kit::build::<SweepReclaim, S>,

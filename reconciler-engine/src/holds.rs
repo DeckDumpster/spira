@@ -3,7 +3,7 @@
 //! stands in for the lifecycle store and the mailboxes.
 //!
 //! The sweep never lifts an `ask`, a `poison` or a `wait`: it routes the first two to someone who can decide, and the
-//! reconciler's hold-lift row lifts an elapsed wait.
+//! `hold-lift` decider lifts an elapsed wait.
 //! A tripped breaker and a poison hold are first given to an agent to diagnose
 //! ([`Env::diagnosis`]); the sweep acts on its verdict, and sends today's message only when none
 //! arrives, saying why. A missing timestamp is never old — a hold with no recorded `since` gets

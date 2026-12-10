@@ -17,30 +17,26 @@ pub enum Duty {
     BatchLanded,
     QueueMergeable,
     StrandedRuns,
-    JunkRow,
     Disk,
     Cockpit,
     Release,
     UntaggedImages,
     QueueLockAge,
-    EpicEdges,
     MainHealth,
 }
 
 impl Duty {
-    pub const ALL: [Duty; 13] = [
+    pub const ALL: [Duty; 11] = [
         Duty::Units,
         Duty::LcOrphans,
         Duty::BatchLanded,
         Duty::QueueMergeable,
         Duty::StrandedRuns,
-        Duty::JunkRow,
         Duty::Disk,
         Duty::Cockpit,
         Duty::Release,
         Duty::UntaggedImages,
         Duty::QueueLockAge,
-        Duty::EpicEdges,
         Duty::MainHealth,
     ];
 
@@ -51,13 +47,11 @@ impl Duty {
             Duty::BatchLanded => "batch-landed",
             Duty::QueueMergeable => "queue-mergeable",
             Duty::StrandedRuns => "queue-stranded-runs",
-            Duty::JunkRow => "junk-row",
             Duty::Disk => "disk",
             Duty::Cockpit => "cockpit",
             Duty::Release => "release",
             Duty::UntaggedImages => "untagged-images",
             Duty::QueueLockAge => "queue-lock-age",
-            Duty::EpicEdges => "epic-edges",
             Duty::MainHealth => "main-health",
         }
     }
@@ -70,13 +64,11 @@ impl Duty {
             Duty::BatchLanded => "batches",
             Duty::QueueMergeable => "certified-branches",
             Duty::StrandedRuns => "ci-jobs",
-            Duty::JunkRow => "ready-rows",
             Duty::Disk => "disk",
             Duty::Cockpit => "cockpit",
             Duty::Release => "release-checkout",
             Duty::UntaggedImages => "untagged-images",
             Duty::QueueLockAge => "queue-locks",
-            Duty::EpicEdges => "epic-edges",
             Duty::MainHealth => "main-branch",
         }
     }
@@ -97,10 +89,8 @@ impl Duty {
             Duty::BatchLanded => "land-batch",
             Duty::QueueMergeable => "eject-branch",
             Duty::StrandedRuns => "rerun-job",
-            Duty::JunkRow => "drop-row",
             Duty::Disk => "prune-path",
             Duty::Cockpit => "rebuild-cockpit",
-            Duty::EpicEdges => "convert-edge",
             Duty::Release | Duty::UntaggedImages | Duty::QueueLockAge | Duty::MainHealth => {
                 "none declared"
             }
@@ -115,13 +105,11 @@ impl Duty {
             Duty::BatchLanded => "unlanded green batches",
             Duty::QueueMergeable => "unmergeable certified branches",
             Duty::StrandedRuns => "stranded jobs",
-            Duty::JunkRow => "junk rows",
             Duty::Disk => "percentage points under the floor",
             Duty::Cockpit => "missing sessions or dashboards",
             Duty::Release => "checkouts off the activated release",
             Duty::UntaggedImages => "dangling images over the cap",
             Duty::QueueLockAge => "queue locks past their bound",
-            Duty::EpicEdges => "blocks edges onto open epics",
             Duty::MainHealth => "fences red on the landing ref",
         }
     }
@@ -261,47 +249,4 @@ fn judge_by_shrinkage(awaiting: &Awaiting, now: f64) -> Judgement {
     } else {
         Judgement::Ineffectual
     }
-}
-
-/// A wait whose recorded time has passed.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct ElapsedWait {
-    pub bead: String,
-    pub until: u64,
-}
-
-/// The hold-lift row: an elapsed wait the no-progress breaker has not tripped is lifted, one hold a step.
-pub fn hold_lift_row(
-    observe: impl Fn() -> Result<Vec<ElapsedWait>, String> + Send + 'static,
-    mut lift: impl FnMut(&ElapsedWait) + Send + 'static,
-    judge_after_ms: u64,
-) -> Parts {
-    let seen: Arc<Mutex<Vec<ElapsedWait>>> = Arc::default();
-    let stepping = seen.clone();
-    Parts::named("hold-lift")
-        .desired(|| Some(json!(0)))
-        .observe(move || match observe() {
-            Ok(waits) => {
-                let size = waits.len();
-                *seen.lock().unwrap_or_else(|p| p.into_inner()) = waits;
-                Observation::Known(json!(size))
-            }
-            Err(why) => Observation::Unknown(why),
-        })
-        .gap(|_, observed| observed.as_f64().unwrap_or(f64::NAN))
-        .step("holds", move |gap| {
-            if let Some(wait) = stepping.lock().unwrap_or_else(|p| p.into_inner()).first() {
-                lift(wait);
-            }
-            Stepped {
-                label: "lift-wait".into(),
-                expected_gap: (gap - 1.0).max(0.0),
-                horizon_ms: judge_after_ms,
-            }
-        })
-        .judge(judge_by_shrinkage)
-        .reads(Reads {
-            backstop: true,
-            ..reads_of("hold-lift")
-        })
 }

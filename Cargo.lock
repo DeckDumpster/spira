@@ -2439,15 +2439,20 @@ name = "source-disk"
 version = "0.1.0"
 dependencies = [
  "decider",
+ "deciders",
  "ports",
+ "release",
  "runtime",
  "serde",
  "serde_json",
  "spira-config",
  "spira-otel",
+ "spira-store",
  "spira-test-id",
+ "strand",
  "task-kernel",
  "testkit",
+ "watchtower",
 ]
 
 [[package]]
@@ -3153,6 +3158,7 @@ version = "0.1.0"
 dependencies = [
  "bead",
  "cockpit-collect",
+ "deciders",
  "dwarf",
  "gate-worker",
  "hel",
@@ -3178,7 +3184,9 @@ dependencies = [
  "task-declaration",
  "task-kernel",
  "testenv",
+ "testkit",
  "tsd",
+ "watchtower",
 ]
 
 [[package]]
@@ -4027,6 +4035,26 @@ dependencies = [
  "system-paths",
  "testkit",
  "tsd",
+]
+
+[[package]]
+name = "worker-housekeeping"
+version = "0.1.0"
+dependencies = [
+ "hel",
+ "ports",
+ "runtime",
+ "serde_json",
+ "spira-config",
+ "spira-otel",
+ "spira-pub",
+ "spira-store",
+ "spira-test-id",
+ "store-view",
+ "task-kernel",
+ "tasks-sentinel",
+ "tasks-sweeps",
+ "testkit",
 ]
 
 [[package]]

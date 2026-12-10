@@ -19,6 +19,11 @@ pub use conditions::{Change, Condition, Published};
 /// The name a [`Effect::Publish`] runs under, as an [`Asked`] names it.
 pub const PUBLISH: &str = "watch.publish";
 
+/// The name of the one request that makes a write to the control store: its input is the
+/// `spira-lc` call's argv as a JSON object `{"argv": [...]}`, the verb first and the actor
+/// wherever the verb takes it.
+pub const STORE_CALL: &str = "store.call";
+
 /// One argument of a control-store call a decider declares.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Arg {
@@ -238,6 +243,29 @@ pub struct Request {
     pub deadline_ms: u64,
 }
 
+impl Request {
+    /// A write to the control store: the `spira-lc` call `argv`, run by the scheduler under the
+    /// decider's name.
+    pub fn store_call(key: &str, argv: &[&str], deadline_ms: u64) -> Request {
+        Request {
+            name: STORE_CALL.to_string(),
+            key: key.to_string(),
+            input: serde_json::json!({ "argv": argv }).to_string(),
+            deadline_ms,
+        }
+    }
+}
+
+/// The argv of a [`STORE_CALL`] request's input, as the scheduler runs it and an answer names it.
+pub fn store_argv(input: &str) -> Option<Vec<String>> {
+    let v: serde_json::Value = serde_json::from_str(input).ok()?;
+    v.get("argv")?
+        .as_array()?
+        .iter()
+        .map(|a| a.as_str().map(str::to_string))
+        .collect()
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Effect {
     /// Take the broker to this set of held conditions.
@@ -361,6 +389,20 @@ mod tests {
             config: &10,
         });
         assert_eq!((got.carry, got.next_wake_ms), (5, Some(1_010)));
+    }
+
+    #[test_id(tdmk2t6)]
+    #[test]
+    fn a_store_call_carries_its_argv_whole_and_the_argv_reads_back_from_its_input() {
+        let argv = ["unhold", "sp-a b", "wait", "reconciler"];
+        let request = Request::store_call("row:1", &argv, 5_000);
+        assert_eq!(
+            (request.name.as_str(), request.key.as_str(), request.deadline_ms),
+            (STORE_CALL, "row:1", 5_000)
+        );
+        assert_eq!(store_argv(&request.input), Some(argv.map(String::from).to_vec()));
+        assert_eq!(store_argv(r#"{"argv":[1]}"#), None);
+        assert_eq!(store_argv("not json"), None);
     }
 
     #[test_id(tt64x7u)]

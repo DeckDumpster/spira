@@ -1848,26 +1848,10 @@ pub fn sweep_world(e: &impl crate::Host) -> Result<hel::real::Real, String> {
 
 // ---- the task's row ----
 
-/// What this task needs of the host beyond the group's `Host`.
-pub trait Needs: 'static {
-    fn refs(&self) -> &spira_pub::refs::RefBus;
-    fn units(&self) -> Option<&dyn runtime::units::Units>;
-}
-
-#[cfg(test)]
-impl Needs for crate::tests::Nowhere {
-    fn refs(&self) -> &spira_pub::refs::RefBus {
-        unreachable!("no row is run here")
-    }
-    fn units(&self) -> Option<&dyn runtime::units::Units> {
-        None
-    }
-}
-
 /// This task's row for a host whose settings are `S` and whose effects are `E`.
 pub struct Row<S, E>(std::marker::PhantomData<(S, E)>);
 
-impl<S: task_kernel::Settings + 'static, E: crate::Host + Needs> Row<S, E> {
+impl<S: task_kernel::Settings + 'static, E: crate::Host> Row<S, E> {
     pub const TASK: task_kernel::Task<S, E> = task_kernel::Task {
         name: NAME,
         reads: task_kernel::Reads::Looks {
@@ -1889,41 +1873,12 @@ impl<S: task_kernel::Settings + 'static, E: crate::Host + Needs> Row<S, E> {
         period: None,
         effects: EFFECTS,
         runners: &[
-            (OBSERVE, |e, _, s| {
-                observe(
-                    &sweep_world(e)?,
-                    &crate::lc(e),
-                    e.refs(),
-                    &Pinned::read(&crate::pinned)?,
-                    &s.input,
-                    store_view::shared().and_then(|v| v.claim_rev()),
-                )
-            }),
-            (PR_TIP, |e, _, s| pr_tip(&sweep_world(e)?, &s.input)),
-            (SEND, |e, _, s| {
-                send(
-                    &sweep_world(e)?,
-                    &crate::lc(e),
-                    e.units(),
-                    &Pinned::read(&crate::pinned)?,
-                    &crate::pinned("SPIRA_RELEASE")?,
-                    &s.input,
-                )
-            }),
             (CONTENT_ON_BASE, |e, _, s| {
                 content_on_base(&sweep_world(e)?, &crate::lc(e), &s.input)
             }),
             (CLOSE_ON_LAND, |e, _, s| {
                 close_on_land(&sweep_world(e)?, &crate::lc(e), &s.input)
             }),
-            (ARCHIVE, |e, _, s| archive(&sweep_world(e)?, &s.input)),
-            (FREE_WORKTREE, |e, _, s| {
-                destroy_worktree(&sweep_world(e)?, FREE_WORKTREE, &s.input)
-            }),
-            (ORPHAN_WORKTREE, |e, _, s| {
-                destroy_worktree(&sweep_world(e)?, ORPHAN_WORKTREE, &s.input)
-            }),
-            (PRUNE, |e, _, s| prune(&sweep_world(e)?, &s.input)),
         ],
         keys: &[KEYS],
         wake: task_kernel::wake::keep,
