@@ -6,10 +6,10 @@ impl tasks_batcher::batcher_local::Needs for Effects {
     }
 
     fn raise_alarm(&self, input: &str) -> Result<String, String> {
-        tasks_watch::watch_tower::alarm(input)
+        tasks_batcher::batcher_local::edge::alarm(input)
     }
 
     fn clear_alarm(&self, reference: &str) -> Result<String, String> {
-        tasks_watch::watch_tower::clear(reference)
+        tasks_batcher::batcher_local::edge::clear(reference)
     }
 }

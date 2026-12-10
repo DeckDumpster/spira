@@ -1,5 +1,5 @@
-//! watchtower as a library: the sweep's gather, render and escalations and the sentinel's
-//! detectors, called in-process by the scheduler's `watch.tower` task and the sentinel's pass.
+//! watchtower as a library: the readings the sweep takes and the sentinel's detectors, which the
+//! sentinel's pass calls in-process.
 
 pub mod branch_guard;
 pub mod conditions;

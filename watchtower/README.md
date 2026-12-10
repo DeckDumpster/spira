@@ -6,8 +6,8 @@ persona works from. It runs twelve narrow detectors, each of which either applie
 remedy or raises an alarm through the `incident` library. And it publishes the `Host` section, the
 host's contribution to the goodput
 loop, and applies the steps that loop chooses. Two hosts call the library: the sentinel's pass runs the
-detectors every pass (`sentinel/src/tower.rs`), and the scheduler's `watch.tower` task runs the sweep every
-30 minutes (`tasks-watch/tasks/watch.tower/`). The crate builds no program.
+detectors every pass (`sentinel/src/tower.rs`), and the scheduler hosts the `source-tower` program, which gathers the sweep's readings, and one decider per
+escalation (`deciders/`). The crate builds no program.
 
 ## Interface
 
@@ -95,9 +95,9 @@ References all begin `incident:`, for example `incident:queue-throttle-stall`,
 
 ### The sweep
 
-`sweep::collect` gathers every field under a per-probe deadline, so one slow source cannot stall the whole
+`source-tower`'s `gather::collect` gathers every field under a per-probe deadline, so one slow source cannot stall the whole
 reading; a field that could not be read renders as `?`, never as zero. `render` lays the fields out as
-text. The `watch.tower` task decides, and says the answer retained on `persona/ops/pass`: when nothing needs
+text. The `report` decider says the answer retained on `persona/ops/pass`: when nothing needs
 attention it is `nominal`; otherwise it is `wanted` with the full reading as its prompt, and the task raises what `escalate::thresholds` finds (a
 drain that has not finished, the oldest unsent outbound message, unadopted refs, a pending hotfix, batches
 stranded or open too long, closed beads stranded, a silent or slow gate, and a rune reporting idle while
@@ -185,7 +185,7 @@ declined by `ctrl_gate` before its detector acts.
 | A probe passes its deadline | The field renders `?`, the sweep logs `slow probe(s) rendered ?`, and an escalation that needs the field neither raises nor clears. |
 | World halted | Every detector logs `<check> skipped — world is halted`. The sweep still gathers, logs `halted since ... — sweep skipped`, writes nothing, raises nothing and clears nothing. |
 | A config key does not resolve when building the sweep | The sweep is refused, naming the key. |
-| The sweep cannot be said on the broker | The `watch.tower.prompt` effect fails and the lapse marker does not advance. |
+| The sweep cannot be said on the broker | The `source-tower.prompt` request fails and the lapse marker does not advance. |
 | The incident library cannot raise (broker refuses, lock busy, bead store port unavailable) | `watchtower: not filing <title>: <error>`. Nothing is kept by the detector; a standing condition is raised again on a later pass because the alarm was not recorded. |
 | A finding's cause is suspended in the control file | Logged and not raised. |
 | A clear fails | `<reference> ended but was not cleared: <error>`; the alarm stays listed and is tried again. |

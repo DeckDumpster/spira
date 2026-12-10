@@ -21,7 +21,7 @@
 //! # Observe
 //!
 //! `persona.ops.observe` returns a [`Snapshot`]: `halted` (the world's halt), `rune_present`
-//! (`runes/ops.rune`), `prompt_head` and `prompt` (the sweep `watch.tower` last said it wants on
+//! (`runes/ops.rune`), `prompt_head` and `prompt` (the sweep the `report` decider last said it wants on
 //! `persona/ops/pass`, carried; empty when it said nominal or nothing), `live` and `max` (`live` from the scheduler's own unit table, S6
 //! `unit.facts`; `RUNE_SINGLE_FLIGHT`), `draining` (`world.draining`) and `pause` (the capacity
 //! pause: open, paused, or unknown, which fails closed).

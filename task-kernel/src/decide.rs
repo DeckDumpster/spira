@@ -138,19 +138,35 @@ impl<D: Decider> Decides<D> {
             facts: Some(Err(why)),
         };
         match ev.kind.tag.as_str() {
-            EFFECT_SUCCEEDED => match serde_json::from_str::<Wiki>(&ev.kind.body) {
-                Ok(wiki) => Turn {
+            EFFECT_SUCCEEDED if spec.name.ends_with(decider::WIKI_DIRTY) => {
+                match serde_json::from_str::<Wiki>(&ev.kind.body) {
+                    Ok(wiki) => Turn {
+                        event: decider::Event::Woke,
+                        facts: Some(Ok(Facts {
+                            wiki: Some(wiki),
+                            ..Facts::default()
+                        })),
+                    },
+                    Err(e) => {
+                        let why = format!("{} answered {:?}: {e}", spec.name, ev.kind.body);
+                        failed(why.clone(), Outcome::Failed(why))
+                    }
+                }
+            }
+            EFFECT_SUCCEEDED => {
+                let fact = self
+                    .wiring
+                    .source
+                    .and_then(|p| spec.name.strip_prefix(p)?.strip_prefix('.'))
+                    .unwrap_or(&spec.name);
+                Turn {
                     event: decider::Event::Woke,
                     facts: Some(Ok(Facts {
-                        wiki: Some(wiki),
+                        published: [(fact.to_string(), ev.kind.body.clone())].into(),
                         ..Facts::default()
                     })),
-                },
-                Err(e) => {
-                    let why = format!("{} answered {:?}: {e}", spec.name, ev.kind.body);
-                    failed(why.clone(), Outcome::Failed(why))
                 }
-            },
+            }
             EFFECT_FAILED => failed(ev.kind.body.clone(), Outcome::Failed(ev.kind.body.clone())),
             _ => failed(
                 ev.kind.body.clone(),
@@ -403,6 +419,36 @@ mod tests {
         let refused = std::panic::catch_unwind(|| source_of("d", &asks, &["watch.publish"]));
         let why = *refused.unwrap_err().downcast::<String>().unwrap();
         assert!(why.contains("wiki.dirty") && why.starts_with("d:"), "{why}");
+    }
+
+    fn answered(tag: &str, body: &str) -> Event {
+        Event {
+            id: EventId("e".into()),
+            stream: StreamKey("s".into()),
+            kind: EventKind::new(tag, body),
+            at: 0,
+            cause: None,
+            correlation: CorrelationId("c".into()),
+        }
+    }
+
+    fn reading(name: &str) -> EffectSpec {
+        EffectSpec::keyed(name.to_string(), name.to_string(), "", 1_000)
+    }
+
+    #[test_id(tpb4k2m)]
+    #[test]
+    fn a_sources_answer_reaches_the_decider_as_the_fact_named_without_the_program_and_a_wiki_answer_as_the_wiki() {
+        let decides = Decides::new(Scripted::<Plain>::default(), (), Wiring::derived("d", Some("src")));
+        let published = decides.answer_to_read(&answered(EFFECT_SUCCEEDED, "{\"n\":1}"), reading("src.sweep.drain"));
+        let facts = published.facts.unwrap().unwrap();
+        assert_eq!(facts.published.get("sweep.drain").map(String::as_str), Some("{\"n\":1}"));
+        assert!(facts.wiki.is_none());
+        let wiki = decides.answer_to_read(&answered(EFFECT_SUCCEEDED, "not a wiki"), reading("src.wiki.dirty"));
+        let why = wiki.facts.unwrap().unwrap_err();
+        assert!(why.contains("src.wiki.dirty"), "{why}");
+        let down = decides.answer_to_read(&answered(EFFECT_FAILED, "gone"), reading("src.sweep.drain"));
+        assert_eq!(down.facts.unwrap().unwrap_err(), "gone");
     }
 
     #[test_id(twyl67s)]

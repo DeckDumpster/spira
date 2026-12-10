@@ -885,7 +885,7 @@ mod tests {
 
     const DOC: &str = r#"{"schema":1,"at":1000000,"halted":true,"held":3,"tasks":[
         {"name":"sentinel-call","mode":"act","state":null,"last_fired_at":940000,"last_due_at":940000,"lag_ms":1200,"next_due_at":1060000,"last_outcome":"succeeded","in_flight":false},
-        {"name":"watch.tower","mode":"observe","state":null,"last_fired_at":null,"last_due_at":null,"lag_ms":null,"next_due_at":900000,"last_outcome":null,"in_flight":true}
+        {"name":"watch.skew","mode":"observe","state":null,"last_fired_at":null,"last_due_at":null,"lag_ms":null,"next_due_at":900000,"last_outcome":null,"in_flight":true}
     ],"classes":[]}"#;
 
     #[test_id(thxvv10)]
