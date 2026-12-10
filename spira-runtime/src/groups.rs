@@ -15,12 +15,16 @@ pub type Task = task_kernel::Task<Settings, Effects>;
 
 include!(concat!(env!("OUT_DIR"), "/declared.rs"));
 
-/// Effects more than one task emits and the scheduler runs: the watch publish and the store
-/// call. The unit manager's verbs are the host program's.
+/// Effects the scheduler runs itself: the watch publish and the store call, and the reload of the
+/// scheduler's own `submission` source, a counter bumped inside this process. The unit manager's
+/// verbs are the host program's.
 static SHARED: &[(&str, crate::effects::Runner)] = &[
     (WATCH_PUBLISH, |e, _, s| e.watch_publish(&s.input)),
     (STORE_CALL, |e, _, s| {
         runtime_host::facts::store_call(&e.world.lc_socket, runtime_host::facts::FETCH_BOUND, &s.input)
+    }),
+    (tasks_sentinel::submission_provision::UNIT_RESTART, |_, _, s| {
+        runtime_host::sources::submission::reload(s.input.trim())
     }),
 ];
 
@@ -94,6 +98,22 @@ mod tests {
         }
     }
 
+    #[test_id(t7t5qtj)]
+    #[test]
+    fn the_submission_restart_is_the_schedulers_own_reload_of_that_source_and_of_no_other() {
+        use tasks_sentinel::submission_provision::{SUBMISSION_SOURCE, UNIT_RESTART};
+        let ask = |source: &str| {
+            COMPOSITION.run(
+                &Effects::default(),
+                "restart/2026-12-09",
+                &runtime::EffectSpec::keyed(UNIT_RESTART, "restart/2026-12-09", source, 30_000),
+            )
+        };
+        let reloaded = ask(SUBMISSION_SOURCE).expect("the source reloads");
+        assert!(reloaded.contains(SUBMISSION_SOURCE), "{reloaded}");
+        assert!(ask("mail.arrived").unwrap_err().contains("refused"));
+    }
+
     #[test_id(tgwmzml)]
     #[test]
     fn a_task_that_names_its_own_module_has_its_row_under_its_crate_and_a_class_for_each_effect() {
@@ -124,6 +144,22 @@ mod tests {
         for name in ["junk-row", "hold-lift", "epic-edges"] {
             let row = all().find(|t| t.name == name).unwrap_or_else(|| panic!("no row {name}"));
             assert!(row.effects.contains(&STORE_CALL), "{name}");
+        }
+    }
+
+    #[test_id(tpo7wq2)]
+    #[test]
+    fn the_ops_persona_is_composed_from_its_decider_directory_and_woken_by_what_it_declares() {
+        let row = all()
+            .find(|t| t.name == "persona.ops")
+            .expect("the decider's directory composes the row");
+        assert!(ROW_CRATES.iter().all(|(name, _)| *name != "persona.ops"));
+        let (_, stream, tick) = (row.boot)();
+        assert_eq!((stream, tick.tag.as_str()), ("task.persona.ops", "ops.tick"));
+        assert_eq!(row.topics, ["world/state", "stop/#", "persona/ops/pass"]);
+        assert_eq!(row.period.map(|p| p.why), None);
+        for effect in ["persona.ops.observe", "persona.ops.brief", "unit.start", "unit.stop"] {
+            assert!(row.effects.contains(&effect), "{effect}");
         }
     }
 }

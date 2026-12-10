@@ -11,6 +11,7 @@ pub mod design_pages;
 pub mod dwarf_usage;
 pub mod env;
 pub mod exec;
+pub mod persona_ops;
 pub mod run;
 pub mod unit_usage;
 

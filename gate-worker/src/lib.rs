@@ -6,18 +6,6 @@
 extern crate spira_test_id;
 use landing_pass::model::{GateRun, GATE_NOVERDICT};
 
-/// A gate lock holder may legitimately run two full trials, so a waiter waits for both.
-pub fn lock_wait(timeout: Option<&str>, explicit: Option<&str>) -> u64 {
-    let t: u64 = timeout
-        .and_then(|v| v.trim().parse().ok())
-        .filter(|n| *n > 0)
-        .unwrap_or(2700);
-    let floor = 2 * t;
-    explicit
-        .and_then(|v| v.trim().parse::<u64>().ok())
-        .map_or(floor, |e| e.max(floor))
-}
-
 /// The one place a status is read as a verdict. Only a status the gate itself chose may
 /// reach `Fail`: not finding the gate, being unable to start it, or its being killed says
 /// nothing about the branch, so each is NO_VERDICT.

@@ -386,6 +386,14 @@ pub enum Row {
     Map(&'static str),
 }
 
+/// How a decider keeps a carry whose rows are not whole fields or entries: `split` writes the rows
+/// and `join` reads them back, and a journal written under the same rows resumes as it was.
+#[derive(Clone, Copy)]
+pub struct Codec {
+    pub split: fn(&str) -> BTreeMap<String, String>,
+    pub join: fn(&BTreeMap<String, String>) -> String,
+}
+
 /// Where a path a decider watches is rooted.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Root {
@@ -393,6 +401,8 @@ pub enum Root {
     Wiki,
     Run,
     Queue,
+    /// The harness's own home: what a release ships beside its binaries.
+    Home,
 }
 
 /// What on disk wakes a decider when it changes.
@@ -412,6 +422,16 @@ pub enum Watch {
     /// The directory at the path the declared config key holds and the directories below it down
     /// to this many levels.
     PathTreeTo(&'static str, usize),
+    /// Each path of the whitespace-separated list the declared config key holds.
+    PathList(&'static str),
+    /// The directory `<root>/<under>` and the directories below it down to this many levels.
+    UnderTo(Root, &'static str, usize),
+    /// `<root>/<under>/<n>` for each `n` below the number the declared config key holds.
+    Numbered(Root, &'static str, &'static str),
+    /// The file or directory at this path under `$HOME`.
+    Home(&'static str),
+    /// The file or directory at this path under the system configuration directory.
+    System(&'static str),
     /// For each whitespace-separated word of the declared config key's value, the directory of that
     /// name under `<root>/<under>`.
     EachWord {
@@ -466,6 +486,9 @@ pub trait Decider: Send + Sync {
     /// How the scheduler stores `State`: the top-level fields it keeps as rows of their own. Empty
     /// keeps the whole state as one row.
     const ROWS: &'static [Row] = &[];
+
+    /// How the carry is kept as rows when [`ROWS`](Self::ROWS) cannot say it; it replaces `ROWS`.
+    const CODEC: Option<Codec> = None;
 
     /// What on disk wakes the decider besides what its declaration says wakes it.
     const WATCHES: &'static [Watch] = &[];
