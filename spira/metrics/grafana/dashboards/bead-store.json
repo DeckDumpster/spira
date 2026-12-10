@@ -1069,24 +1069,6 @@
             "type": "prometheus",
             "uid": "${DS_VM}"
           },
-          "expr": "spira_observe_phase_seconds_blocked{operation=\"watch.transitions\"}",
-          "legendFormat": "blocked",
-          "refId": "C"
-        },
-        {
-          "datasource": {
-            "type": "prometheus",
-            "uid": "${DS_VM}"
-          },
-          "expr": "spira_observe_phase_seconds_open_rounds{operation=\"watch.transitions\"}",
-          "legendFormat": "open_rounds",
-          "refId": "D"
-        },
-        {
-          "datasource": {
-            "type": "prometheus",
-            "uid": "${DS_VM}"
-          },
           "expr": "spira_observe_phase_seconds_mark_landed{operation=\"watch.transitions\"}",
           "legendFormat": "mark_landed",
           "refId": "E"
