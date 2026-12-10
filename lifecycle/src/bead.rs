@@ -4720,6 +4720,50 @@ mod tests {
         assert_eq!(out.row.state, BeadState::Certified);
     }
 
+    #[test_id(tnou0sz)]
+    #[test]
+    fn a_certified_member_resubmitted_at_its_mended_tip_is_submitted_there_and_withdraws_its_stack()
+    {
+        let (old, mended) = ("1".repeat(40), "2".repeat(40));
+        let mut r = row(BeadState::Certified);
+        r.tip = Some(old.clone());
+        r.gate_key = Some("k1".into());
+        let out = apply(
+            &r,
+            &ev(
+                BeadState::Certified,
+                r.version,
+                BeadEventKind::Submit {
+                    tip: mended.clone(),
+                },
+            ),
+        );
+        assert!(out.applied);
+        assert_eq!(out.row.state, BeadState::Submitted);
+        assert_eq!(out.row.tip.as_deref(), Some(mended.as_str()));
+        assert_eq!(out.row.gate_key, None);
+
+        let mut stacked = row(BeadState::Certified);
+        stacked.tip = Some("3".repeat(40));
+        stacked.stack.insert("sp-a".into(), old.clone());
+        let out = apply(
+            &stacked,
+            &ev(
+                BeadState::Certified,
+                stacked.version,
+                BeadEventKind::BaseWithdrawn {
+                    prereq: "sp-a".into(),
+                    tip: old.clone(),
+                },
+            ),
+        );
+        assert_eq!(out.row.state, BeadState::Rework);
+        assert_eq!(
+            out.row.reason.as_deref(),
+            Some(format!("base_withdrawn: sp-a {old}").as_str())
+        );
+    }
+
     #[test_id(tqam8mt)]
     #[test]
     fn absolving_a_rounds_red_leaves_an_ejected_red_at_another_tip_standing() {

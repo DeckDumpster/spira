@@ -16010,3 +16010,117 @@ fn a_certify_is_held_on_the_tips_a_pass_start_last_ran() {
     );
     assert_eq!(passes_and_menders(&t, &batch).0, passes);
 }
+
+const MENDED: &str = "dddddddddddddddddddddddddddddddddddddddd";
+
+/// A round `name` of sp-a (certified at `a`) and sp-b (certified at `b`) on the real lifecycle
+/// machine, opened and cut; sp-a's branch has been mended past its recorded tip.
+fn mended_round(t: &T, name: &str, a: &str, b: &str) {
+    use super::verdict::on_spira_lcs_rules::{lc_bead, rules_lc};
+    let lc = rules_lc(t);
+    lc_bead(&lc, "sp-a", a, true);
+    lc_bead(&lc, "sp-b", b, true);
+    *t.lc.rules.borrow_mut() = Some(lc);
+    let members = format!("sp-a:{a},sp-b:{b}");
+    assert_eq!(
+        t.run(&["round", "open", "--members", &members, "--name", name]),
+        0,
+        "{}",
+        t.err()
+    );
+    let rules = t.lc.rules.borrow();
+    rules
+        .as_ref()
+        .unwrap()
+        .cut(name, "spira", "h1", "b0", &members, "test", None)
+        .expect("cut");
+    t.git.set("refs/heads/spira/sp-a", MENDED);
+    t.git.set("refs/heads/spira/sp-b", b);
+}
+
+fn row_of(t: &T, id: &str) -> (String, Option<String>) {
+    let rules = t.lc.rules.borrow();
+    let row = rules.as_ref().unwrap().bead_row(id).unwrap();
+    (row.state, row.tip)
+}
+
+fn assert_mended_member_resubmitted(t: &T, b: &str) {
+    assert_eq!(
+        row_of(t, "sp-a"),
+        ("SUBMITTED".to_string(), Some(MENDED.to_string()))
+    );
+    assert_eq!(
+        row_of(t, "sp-b"),
+        ("CERTIFIED".to_string(), Some(b.to_string())),
+        "a member whose branch did not move is certified at its tip, as before"
+    );
+}
+
+#[test_id(tl3bq8v)]
+#[test]
+fn a_member_mended_in_a_round_abandoned_uncharged_returns_submitted_at_its_branch_tip() {
+    let (a, b) = ("a".repeat(40), "b".repeat(40));
+    let t = round_world();
+    mended_round(&t, "hand-1", &a, &b);
+    let argv = [
+        "round",
+        "abandon",
+        "hand-1",
+        "--reason",
+        "flips",
+        "--cause",
+        "round-flip-limit",
+    ];
+    assert_eq!(t.run(&argv), 0, "{}", t.err());
+    assert_mended_member_resubmitted(&t, &b);
+}
+
+#[test_id(tf7ymwk)]
+#[test]
+fn a_member_mended_in_a_round_abandoned_charged_returns_submitted_at_its_branch_tip() {
+    let (a, b) = ("a".repeat(40), "b".repeat(40));
+    let t = round_world();
+    mended_round(&t, "hand-1", &a, &b);
+    let argv = [
+        "round", "abandon", "hand-1", "--reason", "red", "--cause", "red",
+    ];
+    assert_eq!(t.run(&argv), 0, "{}", t.err());
+    assert_mended_member_resubmitted(&t, &b);
+}
+
+#[test_id(tp2xnzc)]
+#[test]
+fn a_member_mended_in_a_round_voided_with_its_parent_returns_submitted_at_its_branch_tip() {
+    use super::verdict::on_spira_lcs_rules::{lc_bead, rules_lc};
+    let (a, b) = ("a".repeat(40), "b".repeat(40));
+    let t = concurrent_world();
+    let lc = rules_lc(&t);
+    lc_bead(&lc, "sp-a", &a, true);
+    lc_bead(&lc, "sp-b", &b, true);
+    *t.lc.rules.borrow_mut() = Some(lc);
+    let cut = |name: &str, head: &str, base: &str, member: &str| {
+        let rules = t.lc.rules.borrow();
+        rules
+            .as_ref()
+            .unwrap()
+            .cut(name, "spira", head, base, member, "test", None)
+            .unwrap_or_else(|e| panic!("cut {name}: {e:?}"));
+    };
+    let (ma, mb) = (format!("sp-a:{a}"), format!("sp-b:{b}"));
+    open_and_certify(&t, &ma, "r-1");
+    cut("r-1", "h1", "b0", &ma);
+    open_and_certify(&t, &mb, "r-2");
+    cut("r-2", "h2", "h1", &mb);
+    t.git.set("refs/heads/spira/sp-a", &"c".repeat(40));
+    t.git.set("refs/heads/spira/sp-b", MENDED);
+    assert_eq!(
+        t.run(&["round", "abandon", "r-1", "--reason", "red", "--cause", "red"]),
+        0,
+        "{}",
+        t.err()
+    );
+    assert_eq!(
+        row_of(&t, "sp-b"),
+        ("SUBMITTED".to_string(), Some(MENDED.to_string()))
+    );
+}
