@@ -118,19 +118,13 @@ impl runtime::facts::FactSource for ContentFacts {
     }
 }
 
-/// The prefixes the store recorded the decider `name` reading, and the ones its declaration names
+/// The prefixes the store recorded `declared`'s task reading, and the ones its declaration names
 /// as its reads.
 pub fn reads_against_declared(
     store: &testkit::lc_store::LcStore,
     declared: &task_declaration::Declaration,
 ) -> (std::collections::BTreeSet<String>, std::collections::BTreeSet<String>) {
-    let read: serde_json::Value =
-        serde_json::from_str(&store.ok(&["task-reads"])).expect("task-reads is json");
-    let recorded = read[declared.name.as_str()]
-        .as_array()
-        .unwrap_or_else(|| panic!("no read recorded under {}: {read}", declared.name))
-        .iter()
-        .filter_map(|p| p.as_str().map(str::to_string))
-        .collect();
-    (recorded, declared.reads.iter().cloned().collect())
+    let (read, _) = reads_and_undeclared(store, declared);
+    assert!(!read.is_empty(), "no read recorded under {}", declared.name);
+    (read.into_iter().collect(), declared.reads.iter().cloned().collect())
 }

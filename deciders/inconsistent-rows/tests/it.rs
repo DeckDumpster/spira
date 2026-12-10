@@ -52,3 +52,62 @@ fn a_working_row_with_no_holder_and_a_ready_row_with_one_are_carried_as_findings
     let (read, declared) = reads_against_declared(&store, &declared);
     assert_eq!(read, declared);
 }
+
+/// The planted rows on the first fetch, the store's own after it.
+struct PlantedThenServed {
+    planted: ContentFacts,
+    served: StoreFacts,
+    fetched: std::sync::atomic::AtomicBool,
+}
+
+impl runtime::facts::FactSource for PlantedThenServed {
+    fn fetch(&self, task: &str, asks: &[decider::Ask]) -> Result<decider::Facts, String> {
+        if self.fetched.swap(true, std::sync::atomic::Ordering::SeqCst) {
+            self.served.fetch(task, asks)
+        } else {
+            self.planted.fetch(task, asks)
+        }
+    }
+}
+
+#[test_id(tub4a67)]
+#[test]
+fn the_rows_a_served_store_keeps_agree_with_their_holders_and_clear_a_carried_finding() {
+    let store = LcStore::serving("inconsistent-rows-it-real");
+    store.claimed("sp-working", 1);
+    store.ok(&["create-bead", "sp-ready", "--repo", "spira", "--ready"]);
+    let (declared, reg) = registration::<deciders::inconsistent_rows::Decide>(DECLARATION, &[]);
+    let (_, stream, tick) = task_kernel::decide::boot(&declared.name);
+    let served = || StoreFacts {
+        lc_socket: store.socket().to_path_buf(),
+        bound: FETCH_BOUND,
+    };
+    let mut rig = TaskRig::new(1, reg)
+        .expect("the row boots")
+        .with_facts(Arc::new(PlantedThenServed {
+            planted: ContentFacts {
+                store: served(),
+                beads: "[]".into(),
+                claimable: String::new(),
+                by_id: None,
+                by_parent: None,
+                live: Some(ROWS.into()),
+            },
+            served: served(),
+            fetched: Default::default(),
+        }));
+    rig.tick(stream, tick.clone()).expect("the planted tick runs");
+    rig.advance(deciders::sentinel_wire::EVERY_MS).expect("a pass passes");
+    rig.tick(stream, tick).expect("the served tick runs");
+    let carried: Vec<String> = rig
+        .journaled()
+        .into_iter()
+        .filter(|e| e.kind.tag == "inconsistent-rows.state")
+        .map(|e| e.kind.body.clone())
+        .collect();
+    assert_eq!(carried.len(), 2, "{carried:?}");
+    assert!(carried[0].contains("sp-first"), "{carried:?}");
+    assert!(!carried[1].contains("sp-"), "{carried:?}");
+    let (read, declared) = reads_against_declared(&store, &declared);
+    assert_eq!(read, declared);
+}

@@ -24,7 +24,7 @@ Library modules:
 | `ask`, `edge`, `model` | Sending a question by mail, strand and incident edges, and parsers for bead and lifecycle rows. |
 
 Config keys read (by the planner's inputs and the checks): `SPIRA_MAX_DWARVES`, the resource-class limits,
-the queue throttle flag and its override, `SPIRA_EPIC_LABELS`, `SPIRA_REFLECT_RECUR_HITS`, `SPIRA_REFLECT_RECUR_DAYS`
+the queue throttle flag and its override, `SPIRA_REFLECT_RECUR_HITS`, `SPIRA_REFLECT_RECUR_DAYS`
 and the scope label. The planner's fill cap defaults to 4 starts per rune per pass.
 
 ## State it owns
@@ -81,10 +81,10 @@ left open with a note and the next pass retries. An announced epic that gains an
 cleared.
 
 **Reflection.** Reflection is the fallback for a stall no deterministic check explains.
-`deciders/reflect-judge` says yes only when the plan has zero ready beads, none in progress, some open,
-and nothing moved in the graph this pass, and at most once per cooldown period; an unknown ready count is
-never judged. The task does not count as open a bead under a manual hold inside its review-by time. It keys on movement in the graph, not on whether the pass wrote anything, so a futile write
-cannot mute it. `reflect::run` then builds a prompt from the content of up to 25 open plan beads and the
+`deciders/reflect-judge` says yes only when the plan has zero ready beads, none in progress and some
+open, at most once per `SPIRA_INFERENCE_EVERY`; an unknown ready count is never judged. It sees no other
+decider's acts, so a reclaim or a close reaches it as changed rows on its next wake. It does not count
+as open a bead under a manual hold inside its review-by time. `reflect::run` then builds a prompt from the content of up to 25 open plan beads and the
 live held rows (at most 40) and runs the judgement model with a deny-list of tools and a 600-second cap.
 A line beginning `ESCALATE:` becomes a question to the operator, with the proposed check as its default.
 A line beginning `CHECK:` is appended to the ledger `SPIRA_REFLECT_LEDGER`; one that recurs
