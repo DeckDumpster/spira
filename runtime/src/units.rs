@@ -28,8 +28,9 @@ use crate::{Result, RuntimeError};
 pub use unit_model::{
     digest, escape, parse_unit_name, repo_stem_prefix, round_stem, tail, unescape, unit_name, Exit,
     NameRefused, RanOutput, UnitDetail, UnitFacts, UnitHandle, UnitRan, UnitState, NAME_MAX,
-    PREFIX, SUFFIX, TAIL_MAX, UNIT_FACTS, UNIT_RAN, UNIT_STOP,
+    PREFIX, SUFFIX, TAIL_MAX, UNIT_FACTS, UNIT_LIVE_DWARVES, UNIT_LIVE_ROUNDS, UNIT_RAN, UNIT_STOP,
 };
+pub use unit_model::{LiveDwarves, RoundAsk, RoundLive, RoundsAsk, RoundsLive};
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct UnitSpec {
@@ -470,7 +471,9 @@ pub const EFFECTS: [&str; 5] = [
 ];
 /// The rest [`effect`] answers. Not in [`EFFECTS`] until a task needs one: the simulator's
 /// registry names a double for every effect it lists.
-pub const EXTENDED_EFFECTS: [&str; 7] = [
+pub const EXTENDED_EFFECTS: [&str; 9] = [
+    UNIT_LIVE_DWARVES,
+    UNIT_LIVE_ROUNDS,
     UNIT_DETAIL,
     UNIT_LIST,
     UNIT_TIMERS,
@@ -533,6 +536,10 @@ pub fn effect(units: &dyn Units, name: &str, input: &str) -> std::result::Result
         UNIT_RUN_SCOPE => out(&units
             .run_scope(&arg::<ScopeSpec>(name, input)?)
             .map_err(|e| e.0)?),
+        UNIT_LIVE_DWARVES => out(&LiveDwarves {
+            live: live_dwarf_count(units)?,
+        }),
+        UNIT_LIVE_ROUNDS => out(&live_rounds(units, &arg::<RoundsAsk>(name, input)?)),
         _ => Err(format!("{name} is not a unit effect")),
     }
 }
@@ -751,6 +758,46 @@ pub fn live_repo_round_units(
         ],
         &|_| false,
     )
+}
+
+/// How many dwarf units are live, by the one rule [`is_live_dwarf`] states.
+pub fn live_dwarf_count(units: &dyn Units) -> std::result::Result<usize, String> {
+    let mut live = BTreeSet::new();
+    for glob in dwarf_globs() {
+        let listed = units
+            .list(&glob)
+            .map_err(|e| format!("cannot list {glob}: {}", e.0))?;
+        live.extend(
+            listed
+                .into_iter()
+                .filter(|d| is_live_dwarf(&d.name, d.state))
+                .map(|d| d.name),
+        );
+    }
+    Ok(live.len())
+}
+
+/// Whether each round asked about has a live leg or pass scope. A round whose units cannot be
+/// listed is answered live, with the reason: a round that may be running is never called idle.
+pub fn live_rounds(units: &dyn Units, ask: &RoundsAsk) -> RoundsLive {
+    RoundsLive {
+        rounds: ask
+            .rounds
+            .iter()
+            .map(|r| match live_round_units(units, &r.repo, &r.batch, &|_| false) {
+                Ok(live) => RoundLive {
+                    batch: r.batch.clone(),
+                    live: !live.is_empty(),
+                    unread: None,
+                },
+                Err(why) => RoundLive {
+                    batch: r.batch.clone(),
+                    live: true,
+                    unread: Some(why),
+                },
+            })
+            .collect(),
+    }
 }
 
 /// The live scopes `round`'s passes run `round-vm` in: a pass, apart from the legs that drive it.
@@ -3525,6 +3572,63 @@ mod tests {
             live_round_units(&u, "spira", "spira-C", &|_| false).unwrap(),
             vec![leg.name]
         );
+    }
+
+    #[test_id(trx9yf4)]
+    #[test]
+    fn the_live_dwarves_are_counted_by_the_one_rule_whichever_way_a_dwarf_is_named() {
+        let u = ScriptedUnits::new(Arc::new(VirtualClock::new(0)));
+        let up = |state| UnitFacts {
+            state,
+            main_pid: Some(7),
+            exit: None,
+            since_ms: Some(0),
+        };
+        u.install("spira-dwarf-a.service", up(UnitState::Active));
+        u.install("spira-dwarf-b.service", up(UnitState::Deactivating));
+        u.install("spira-dwarf-c.service", up(UnitState::Inactive));
+        u.install("spira-worker-k.service", up(UnitState::Active));
+        u.script(DWARF_TASK, 3_600_000, Exit::Code(0));
+        u.start(&spec(DWARF_TASK, "builder-1-1", &["x"])).unwrap();
+        assert_eq!(live_dwarf_count(&u), Ok(3));
+        let answered = effect(&u, UNIT_LIVE_DWARVES, "").unwrap();
+        assert_eq!(serde_json::from_str::<LiveDwarves>(&answered).unwrap().live, 3);
+        assert!(live_dwarf_count(&*unreachable("no bus")).is_err());
+    }
+
+    #[test_id(t73e0is)]
+    #[test]
+    fn a_round_is_answered_live_when_a_leg_or_scope_runs_and_when_its_units_cannot_be_listed() {
+        let u = ScriptedUnits::new(Arc::new(VirtualClock::new(0)));
+        u.install(
+            &format!("{}.scope", round_scope_unit("r", "b1", "7-1")),
+            UnitFacts {
+                state: UnitState::Active,
+                main_pid: Some(7),
+                exit: None,
+                since_ms: Some(0),
+            },
+        );
+        let ask = RoundsAsk {
+            rounds: ["b1", "b2"]
+                .map(|b| RoundAsk {
+                    repo: "r".into(),
+                    batch: b.into(),
+                })
+                .to_vec(),
+        };
+        let answered: RoundsLive = serde_json::from_str(
+            &effect(&u, UNIT_LIVE_ROUNDS, &serde_json::to_string(&ask).unwrap()).unwrap(),
+        )
+        .unwrap();
+        let seen: Vec<(&str, bool, bool)> = answered
+            .rounds
+            .iter()
+            .map(|r| (r.batch.as_str(), r.live, r.unread.is_some()))
+            .collect();
+        assert_eq!(seen, [("b1", true, false), ("b2", false, false)]);
+        let blind = live_rounds(&*unreachable("no bus"), &ask);
+        assert!(blind.rounds.iter().all(|r| r.live && r.unread.is_some()), "{blind:?}");
     }
 
     #[test_id(tlkadm7)]

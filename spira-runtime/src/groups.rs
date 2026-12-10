@@ -33,6 +33,8 @@ const SHARED_CLASSES: &[(&str, runtime::pools::EffectClass)] = &[
     (WATCH_PUBLISH, runtime::pools::EffectClass::Host),
     (STORE_CALL, runtime::pools::EffectClass::Store),
     (units::UNIT_FACTS, runtime::pools::EffectClass::Unit),
+    (units::UNIT_LIVE_DWARVES, runtime::pools::EffectClass::Unit),
+    (units::UNIT_LIVE_ROUNDS, runtime::pools::EffectClass::Unit),
     (
         units::UNIT_START_INSTALLED,
         runtime::pools::EffectClass::Unit,

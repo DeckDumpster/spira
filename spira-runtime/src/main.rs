@@ -59,13 +59,7 @@ fn main() {
 
 fn run(check_only: bool) -> Result<(), Stamped> {
     check()?;
-    let mut settings = Settings::load()?;
-    settings.reconciler_rows = runtime_watchers::duty_rows::source(
-        &settings.watchers.reconciler,
-        &settings.world,
-        &settings.host.run_dir,
-        settings.reconciler_backstop_secs * 1000,
-    )?;
+    let settings = Settings::load()?;
     if check_only {
         let mode = settings
             .host

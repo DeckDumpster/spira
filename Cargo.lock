@@ -2067,7 +2067,6 @@ dependencies = [
  "toml",
  "tsd",
  "tsd-lifecycle-export",
- "unit-run",
  "ureq",
 ]
 
