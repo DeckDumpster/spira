@@ -6983,3 +6983,40 @@ fn a_pattern_member_list_ships_the_bins_of_each_crate_it_matches() {
     }
     assert_eq!(crate::workspace::expected_bins(t.path()).unwrap(), ["tool"]);
 }
+
+#[test_id(tvp1ent)]
+#[test]
+fn verify_refuses_a_release_that_declares_a_program_it_does_not_ship_and_passes_one_that_declares_none(
+) {
+    let w = World::with_git(FakeGit::default());
+    let rel = w.cfg.releases.join(A);
+    fs::create_dir_all(&rel).unwrap();
+    let seal = || {
+        let m = Manifest {
+            commit: A.into(),
+            built: None,
+            repo: None,
+            entries: Manifest::scan(&rel).unwrap(),
+        };
+        fs::write(rel.join("MANIFEST"), m.render()).unwrap();
+    };
+    let o = verify::VerifyOpts {
+        pre_activate: true,
+        system_dirs: vec![],
+        nix: &FakeNix::default(),
+    };
+    seal();
+    let p = verify::verify(&w.cfg, A, &o).unwrap();
+    assert!(!p.iter().any(|p| p.starts_with("programs:")), "{p:?}");
+    file(
+        &rel.join("source-fixture/program.json"),
+        r#"{"program":"source-fixture"}"#,
+    );
+    seal();
+    let p = verify::verify(&w.cfg, A, &o).unwrap();
+    assert!(
+        p.iter()
+            .any(|p| p.starts_with("programs: source-fixture: cannot start")),
+        "{p:?}"
+    );
+}

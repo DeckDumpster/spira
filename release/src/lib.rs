@@ -20,6 +20,7 @@ pub mod install;
 pub mod intake;
 pub mod machine;
 pub mod manifest;
+pub mod programs;
 pub mod prune;
 pub mod repo;
 pub mod round_recert;
