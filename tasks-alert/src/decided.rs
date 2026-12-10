@@ -1,13 +1,11 @@
-//! A decider registered as one row of this group: its rows are the decider's own (the whole
-//! carry as one when it declares none), and a config value it refuses stops that row alone
-//! rather than the start.
+//! A decider registered as one row of this group: a config value it refuses stops that row
+//! alone, as the group's rows did before they decided on the contract, rather than the start.
 
 use std::collections::BTreeMap;
 
-use decider::{Decider, Row};
+use decider::Decider;
 use runtime::event::*;
-use runtime::rows::Part;
-use task_kernel::decide::{Decides, Wiring};
+use task_kernel::decide::{join, split, Decides, Wiring};
 
 struct Refused;
 
@@ -49,28 +47,4 @@ pub fn registration<D: Decider + Default + 'static>(
     Registration::new(name, Decides::new(decide, config, wiring))
         .with_facts(&asks)
         .with_rows(rows)
-}
-
-fn parts<D: Decider>() -> Vec<Part> {
-    D::ROWS
-        .iter()
-        .map(|r| match *r {
-            Row::Field(name) => Part::Field(name),
-            Row::Map(name) => Part::Map { name, drop: &[] },
-        })
-        .collect()
-}
-
-fn split<D: Decider>(body: &str) -> BTreeMap<String, String> {
-    if D::ROWS.is_empty() {
-        return runtime::rows::split_whole(body);
-    }
-    runtime::rows::split(body, &parts::<D>())
-}
-
-fn join<D: Decider>(rows: &BTreeMap<String, String>) -> String {
-    if D::ROWS.is_empty() {
-        return runtime::rows::join_whole(rows);
-    }
-    runtime::rows::join(rows, &parts::<D>())
 }
