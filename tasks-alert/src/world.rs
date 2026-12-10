@@ -9,7 +9,7 @@ use std::sync::{Arc, Mutex};
 
 use serde_json::Value;
 use task_kernel::world::{
-    lc_call, map_rows, run_within_noting, strings, ObserveTime, World,
+    map_rows, run_within_noting, strings, ObserveTime, World,
 };
 
 use crate::halt::read_halt;
@@ -459,13 +459,6 @@ impl Alerted {
         Some(open_rounds_by_repo(
             self.lc_json(&["list", "--batches"]).ok()?.as_array()?,
         ))
-    }
-
-    /// The control store's newest revision and its oldest unshipped one, as lc-serve's
-    /// `ship-status` verb answers them.
-    pub fn ship_head(&self) -> Result<crate::watch_off_box::ShipHead, String> {
-        let text = lc_call(&self.lc_socket, &["ship-status"]).map_err(|e| e.to_string())?;
-        crate::watch_off_box::ShipHead::parse(&text)
     }
 
     /// The rows waiting to land: SUBMITTED, CERTIFIED and IN_DELIVERY.
