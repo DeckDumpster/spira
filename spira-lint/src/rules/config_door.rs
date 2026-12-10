@@ -187,7 +187,6 @@ mod tests {
     fn an_exempt_file_still_may_not_resolve_the_path() {
         let got = run(&[(
             "desired-state/src/store.rs",
-    "gate/src/toolkey.rs",
             "fn f() { let _ = p.join(\"spira@toml\"); }\n",
         )]);
         assert_eq!(got.len(), 1, "{got:?}");
