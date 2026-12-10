@@ -80,66 +80,66 @@ pub fn verify(cfg: &Config, sha: &str, o: &VerifyOpts) -> Result<Vec<String>, St
             Ok(envs) => problems.extend(deps_problems(&rel, &envs[2].1, o.nix)),
             Err(e) => problems.push(format!("deps: cannot build the release's own PATH: {e}")),
         }
-        let pa = rel.join("spira/pre-activate.sh");
-        if !fsutil::is_executable(&pa) {
-            problems.push(format!(
-                "{} is missing; refusing an unverifiable release",
-                pa.display()
-            ));
-        } else {
-            match pre_activate_env(cfg, &rel) {
-                Ok(envs) => {
-                    // batch-job: this runs whatever its caller names, as long as that takes
-                    let mut cmd = Command::new(&pa);
-                    cmd.arg(&rel);
-                    for (k, v) in &envs {
-                        cmd.env(k, v);
+        match pre_activate_env(cfg, &rel) {
+            Ok(envs) => {
+                let mut envs = envs.to_vec();
+                let scratch = match staged_config(cfg, &rel) {
+                    Ok(Some((dir, spec))) => {
+                        envs.push(("SPIRA_TOML".to_string(), spec));
+                        Some(dir)
                     }
-                    let scratch = match staged_config(cfg, &rel) {
-                        Ok(Some((dir, spec))) => {
-                            cmd.env("SPIRA_TOML", spec);
-                            Some(dir)
-                        }
-                        Ok(None) => None,
-                        Err(e) => {
-                            problems.push(format!(
-                                "cannot apply the release's config delta for pre-activate: {e}"
-                            ));
-                            return Ok(problems);
-                        }
-                    };
-                    let res = cmd.counted().output();
-                    if let Some(d) = scratch {
-                        let _ = std::fs::remove_dir_all(d);
+                    Ok(None) => None,
+                    Err(e) => {
+                        problems.push(format!(
+                            "cannot apply the release's config delta for pre-activate: {e}"
+                        ));
+                        return Ok(problems);
                     }
-                    match res {
-                        Ok(out) if out.status.success() => {}
-                        Ok(out) => {
-                            let err = String::from_utf8_lossy(&out.stderr);
-                            let tail: Vec<&str> = err
-                                .lines()
-                                .rev()
-                                .take(10)
-                                .collect::<Vec<_>>()
-                                .into_iter()
-                                .rev()
-                                .collect();
-                            problems.push(format!(
-                                "pre-activate failed ({}): {}",
-                                out.status,
-                                tail.join(" | ")
-                            ));
-                        }
-                        Err(e) => problems.push(format!("cannot run {}: {e}", pa.display())),
-                    }
+                };
+                problems.extend(pre_activate_script(&rel, &envs));
+                problems.extend(crate::programs::problems(
+                    &rel,
+                    &envs,
+                    crate::programs::LIMITS,
+                ));
+                if let Some(d) = scratch {
+                    let _ = std::fs::remove_dir_all(d);
                 }
-                Err(e) => problems.push(format!(
-                    "cannot build the release's own PATH for pre-activate: {e}"
-                )),
             }
+            Err(e) => problems.push(format!(
+                "cannot build the release's own PATH for pre-activate: {e}"
+            )),
         }
     }
     Ok(problems)
+}
+
+fn pre_activate_script(rel: &Path, envs: &[(String, String)]) -> Vec<String> {
+    let pa = rel.join("spira/pre-activate.sh");
+    if !fsutil::is_executable(&pa) {
+        return vec![format!(
+            "{} is missing; refusing an unverifiable release",
+            pa.display()
+        )];
+    }
+    // batch-job: this runs whatever its caller names, as long as that takes
+    let mut cmd = Command::new(&pa);
+    cmd.arg(rel);
+    cmd.envs(envs.iter().map(|(k, v)| (k, v)));
+    match cmd.counted().output() {
+        Ok(out) if out.status.success() => vec![],
+        Ok(out) => {
+            let err = String::from_utf8_lossy(&out.stderr);
+            let mut tail: Vec<&str> = err.lines().rev().take(10).collect();
+            tail.reverse();
+            vec![format!(
+                "pre-activate failed ({}): {}",
+                out.status,
+                tail.join(" | ")
+            )]
+        }
+        Err(e) => vec![format!("cannot run {}: {e}", pa.display())],
+    }
 }
 
 /// The dependency check, against the env `rel`'s own flake builds. The build is linked in a

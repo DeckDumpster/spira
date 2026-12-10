@@ -14,13 +14,18 @@ path = "src/lib.rs"
 name = "release"
 path = "src/main.rs"
 
+[[test]]
+name = "programs"
+path = "tests/programs.rs"
+required-features = ["integration"]
+
 [[bin]]
 name = "round-recert"
 path = "src/bin/round-recert.rs"
 test = false
 
 [package.metadata.spira]
-test-bins = ["spira-config", "spira-runtime"]
+test-bins = ["spira-config", "spira-runtime", "source-disk", "source-host", "source-reconciler", "source-strand", "source-tower", "source-watchers", "worker-git", "worker-github", "worker-host", "worker-housekeeping", "worker-surfaces"]
 
 [features]
 integration = ["runtime/integration", "spira-config/integration", "spira-store/integration", "spira-otel/integration", "state-store/integration", "system-paths/integration", "testkit/integration", "spira-test-id/integration", "spira-pub/integration", "spira-lint/integration", "task-declaration/integration"]
