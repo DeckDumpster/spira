@@ -2672,11 +2672,23 @@ impl<S: task_kernel::Settings + 'static, E: crate::Host> Row<S, E> {
 /// The class each of this task's effects runs under.
 pub const CLASSES: &[(&str, runtime::pools::EffectClass)] = &[
     ("sentinel-pass.alarm", runtime::pools::EffectClass::Store),
-    ("sentinel-pass.condition", runtime::pools::EffectClass::Store),
+    (
+        "sentinel-pass.condition",
+        runtime::pools::EffectClass::Store,
+    ),
     ("sentinel-pass.deploy", runtime::pools::EffectClass::Host),
-    ("sentinel-pass.host_section", runtime::pools::EffectClass::Host),
-    ("sentinel-pass.sccache_note", runtime::pools::EffectClass::Host),
-    ("sentinel-pass.unit_restart", runtime::pools::EffectClass::Unit),
+    (
+        "sentinel-pass.host_section",
+        runtime::pools::EffectClass::Host,
+    ),
+    (
+        "sentinel-pass.sccache_note",
+        runtime::pools::EffectClass::Host,
+    ),
+    (
+        "sentinel-pass.unit_restart",
+        runtime::pools::EffectClass::Unit,
+    ),
     ("sentinel-pass.ask", runtime::pools::EffectClass::Store),
     (
         "sentinel-pass.content_label",
@@ -2775,7 +2787,7 @@ mod runner_tests {
         assert!(set_stamp(&held, r#""lift""#).is_err());
     }
 
-    struct RunAt(std::path::PathBuf);
+    struct RunAt(std::path::PathBuf, Option<units::ScriptedUnits>);
 
     impl Host for RunAt {
         fn run_dir(&self) -> &std::path::Path {
@@ -2788,7 +2800,7 @@ mod runner_tests {
             None
         }
         fn units(&self) -> Option<&dyn runtime::units::Units> {
-            None
+            self.1.as_ref().map(|u| u as &dyn runtime::units::Units)
         }
         fn held_registry(
             &self,
@@ -2800,6 +2812,67 @@ mod runner_tests {
         fn unit(&self, _: &EffectSpec) -> Result<String, String> {
             Err("no units".into())
         }
+    }
+
+    #[test_id(tozvcmq)]
+    #[test]
+    fn a_unit_restart_restarts_the_named_unit_and_one_the_manager_refuses_fails_the_effect() {
+        let scripted =
+            units::ScriptedUnits::new(std::sync::Arc::new(runtime::ports::VirtualClock::new(0)));
+        scripted.install(
+            "spira-sccache.service",
+            units::UnitFacts {
+                state: units::UnitState::Active,
+                main_pid: None,
+                exit: None,
+                since_ms: None,
+            },
+        );
+        let host = RunAt(std::path::PathBuf::new(), Some(scripted));
+        let restart = |unit: &str| {
+            let r = deciders::host_checks_wire::Restart { unit: unit.into() };
+            unit_restart(&host, &serde_json::to_string(&r).unwrap())
+        };
+        assert_eq!(
+            restart("spira-sccache.service"),
+            Ok("spira-sccache.service restarted".into())
+        );
+        assert!(restart("spira-absent.service").is_err());
+        assert_eq!(
+            host.1.as_ref().unwrap().calls(),
+            [
+                "restart spira-sccache.service",
+                "restart spira-absent.service"
+            ]
+        );
+        let none = RunAt(std::path::PathBuf::new(), None);
+        let r = deciders::host_checks_wire::Restart {
+            unit: "spira-sccache.service".into(),
+        };
+        assert!(unit_restart(&none, &serde_json::to_string(&r).unwrap()).is_err());
+    }
+
+    #[test_id(txslge7)]
+    #[test]
+    fn an_sccache_note_appends_its_answer_to_the_run_directorys_ledger() {
+        let dir = testkit::TempDir::new("sccache-note");
+        let host = RunAt(dir.path().to_path_buf(), None);
+        let note = |at: u64, wedged: bool| {
+            let n = deciders::host_checks_wire::SccacheNote {
+                at,
+                wedged,
+                named: "spira-gate-a".into(),
+            };
+            sccache_note(&host, &serde_json::to_string(&n).unwrap())
+        };
+        assert_eq!(note(100, true), Ok("wedged".into()));
+        assert_eq!(note(101, false), Ok("healthy".into()));
+        let ledger =
+            std::fs::read_to_string(spira_config::gate_death::ledger_sccache(dir.path())).unwrap();
+        assert_eq!(
+            ledger,
+            "100\twedged\tspira-gate-a\n101\thealthy\tspira-gate-a\n"
+        );
     }
 
     #[test_id(t5k340k)]
@@ -2820,7 +2893,10 @@ mod runner_tests {
                 dir: repo.display().to_string(),
                 head: head.into(),
             };
-            deploy(&RunAt(run.clone()), &serde_json::to_string(&act).unwrap())
+            deploy(
+                &RunAt(run.clone(), None),
+                &serde_json::to_string(&act).unwrap(),
+            )
         };
         std::fs::write(&files[0], "beef01 a.service: restart failed\n").unwrap();
         for f in &files[1..] {
