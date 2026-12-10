@@ -240,9 +240,12 @@ said. The exit status is the first non-zero one, except that a step's "could not
 ### Tools
 
 A trial's tools must provably be the tree's own or the active release's. The choice is made per run and per
-`bin` package: a tool's source is the workspace members it is built from (the package and its normal and
-build dependencies), the workspace-wide build inputs (root `Cargo.toml`, the toolchain pin, `.cargo/`), and
-the `Cargo.lock` entries its build resolves. A tool whose source the branch touches is built from the tree;
+`bin` package: a tool's source is the files its build reads: in the workspace members it is built from (the package and its normal and
+build dependencies), their `.rs` sources, `Cargo.toml`, and any file a source includes (`include_str!`, `include_bytes!`,
+`include!`, `path =`); not their `tests/`, `benches/` or `examples/` files, markdown or `task.toml` unless included or read by a closure
+source from outside its crate. A member with a build script of its own, or an include whose path is not a literal, counts whole. The
+workspace-wide build inputs (root `Cargo.toml`, the toolchain pin, `.cargo/`) and
+the `Cargo.lock` entries its build resolves count too. A tool whose source the branch touches is built from the tree;
 every other is the release's, so a branch that changes only `runtime/` rebuilds the tools built from
 `runtime` and not `spira-lint`. A `Cargo.lock` change counts for a tool only when the lock entries reached
 from its members (workspace members outside its closure left out) differ between base and branch, so a

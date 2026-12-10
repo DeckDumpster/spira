@@ -3,11 +3,13 @@
 //! A gate run takes each `bin` tool from the active release unless the tree under test changes
 //! that tool's own source: the workspace packages in its dependency closure (normal and build
 //! dependencies, not dev) and the workspace-wide build inputs: root `Cargo.toml`, the toolchain
-//! pin, `.cargo/`, and the `Cargo.lock` entries its build resolves.
+//! pin, `.cargo/`, and the `Cargo.lock` entries its build resolves. Within a member only what its
+//! compile reads counts: not its tests, benches, examples, markdown or `task.toml` unless a source
+//! includes them.
 
 use crate::compose::Member;
 use std::collections::BTreeSet;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 pub use spira_config::input_hash::ROOT_INPUTS;
 
@@ -32,33 +34,198 @@ pub fn closure<'m>(members: &'m [Member], pkgs: &[String]) -> Result<Vec<&'m Mem
     Ok(members.iter().filter(|m| seen.contains(&m.name)).collect())
 }
 
-/// `rel` lies inside one of `dirs` (or is one), or is a root input.
-pub fn covered(rel: &str, dirs: &[String]) -> bool {
+/// One closure member's directory and what its compile reads there beyond `.rs` sources and
+/// `Cargo.toml`: the files its sources include, or every file when it cannot be told.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Compiled {
+    pub dir: String,
+    pub includes: BTreeSet<String>,
+    pub everything: bool,
+}
+
+const TEST_DIRS: [&str; 3] = ["tests", "benches", "examples"];
+
+impl Compiled {
+    /// A member read as a whole directory.
+    pub fn whole(dir: &str) -> Compiled {
+        Compiled {
+            dir: dir.to_string(),
+            everything: true,
+            ..Compiled::default()
+        }
+    }
+
+    /// The member at `dir` in the tree at `tree`: its includes found from the sources, and all of
+    /// it when it has a build script of its own or an include whose path is not a literal.
+    pub fn scan(tree: &Path, dir: &str) -> Compiled {
+        let mut c = Compiled {
+            dir: dir.to_string(),
+            everything: dir.is_empty() || tree.join(dir).join("build.rs").is_file(),
+            ..Compiled::default()
+        };
+        let mut files = Vec::new();
+        rs_files(tree, dir, &mut files);
+        for f in files {
+            let Ok(text) = std::fs::read_to_string(tree.join(&f)) else {
+                c.everything = true;
+                continue;
+            };
+            let here = f.rsplit_once('/').map_or("", |(d, _)| d);
+            let (lits, opaque) = include_literals(&text);
+            c.everything |= opaque;
+            for l in lits {
+                let rel = l.strip_prefix('/').unwrap_or(&l);
+                if rel.len() == l.len() {
+                    c.includes.insert(normal(&format!("{here}/{l}")));
+                }
+                c.includes.insert(normal(&format!("{dir}/{rel}")));
+            }
+        }
+        c
+    }
+
+    fn reads(&self, rel: &str) -> bool {
+        if !(self.dir.is_empty() || rel == self.dir || rel.starts_with(&format!("{}/", self.dir))) {
+            return false;
+        }
+        let inside = rel
+            .strip_prefix(self.dir.as_str())
+            .map_or(rel, |r| r.trim_start_matches('/'));
+        let top = inside.split('/').next().unwrap_or("");
+        if self.includes.contains(rel) {
+            return true;
+        }
+        if self.everything {
+            return true;
+        }
+        if TEST_DIRS.contains(&top) && inside.contains('/') {
+            return false;
+        }
+        let inert = inside.ends_with(".md") || inside.rsplit('/').next() == Some("task.toml");
+        !inert
+    }
+}
+
+fn rs_files(tree: &Path, rel: &str, out: &mut Vec<String>) {
+    let Ok(rd) = std::fs::read_dir(tree.join(rel)) else {
+        return;
+    };
+    for e in rd.flatten() {
+        let name = e.file_name().to_string_lossy().into_owned();
+        let at = if rel.is_empty() {
+            name.clone()
+        } else {
+            format!("{rel}/{name}")
+        };
+        match e.file_type() {
+            Ok(t) if t.is_dir() && name != "target" && !name.starts_with('.') => {
+                rs_files(tree, &at, out)
+            }
+            Ok(t) if t.is_file() && name.ends_with(".rs") => out.push(at),
+            _ => {}
+        }
+    }
+}
+
+fn normal(path: &str) -> String {
+    let mut out: Vec<&str> = Vec::new();
+    for part in path.split('/') {
+        match part {
+            "" | "." => {}
+            ".." => {
+                out.pop();
+            }
+            p => out.push(p),
+        }
+    }
+    out.join("/")
+}
+
+fn literal(rest: &str) -> Option<(&str, &str)> {
+    let rest = rest.trim_start().strip_prefix('"')?;
+    rest.split_once('"')
+}
+
+/// The string-literal paths a source names in `include_str!`, `include_bytes!`, `include!` and
+/// `path = "…"`, and whether one of those names a path that is not a literal (and not the build's
+/// own generated output), which leaves the source's reads unknown.
+fn include_literals(text: &str) -> (Vec<String>, bool) {
+    let mut lits = Vec::new();
+    let mut opaque = false;
+    for marker in ["include_str!", "include_bytes!", "include!"] {
+        for (at, _) in text.match_indices(marker) {
+            let arg = text[at + marker.len()..]
+                .trim_start()
+                .trim_start_matches(['(', '[', '{'])
+                .trim_start();
+            if let Some((l, _)) = literal(arg) {
+                lits.push(l.to_string());
+            } else if arg.starts_with("concat!") {
+                let call: &str = arg.split(')').next().unwrap_or(arg);
+                if call.contains("\"OUT_DIR\"") {
+                    continue;
+                }
+                match arg
+                    .split_once("\"CARGO_MANIFEST_DIR\"")
+                    .and_then(|(_, r)| r.trim_start().strip_prefix(')'))
+                    .and_then(|r| r.trim_start().strip_prefix(','))
+                    .and_then(literal)
+                {
+                    Some((l, _)) => lits.push(l.to_string()),
+                    None => opaque = true,
+                }
+            } else {
+                opaque = true;
+            }
+        }
+    }
+    for (at, _) in text.match_indices("path") {
+        let before = text[..at].chars().next_back();
+        if before.is_some_and(|c| c.is_alphanumeric() || c == '_') {
+            continue;
+        }
+        let Some(rest) = text[at + 4..].trim_start().strip_prefix('=') else {
+            continue;
+        };
+        if let Some((l, _)) = literal(rest) {
+            lits.push(l.to_string());
+        }
+    }
+    (lits, opaque)
+}
+
+/// `rel` is a root input, a file one of `members` compiles, or a path a closure source reads
+/// outside its own directory (`reads`).
+pub fn covered(rel: &str, members: &[Compiled], reads: &[String]) -> bool {
     ROOT_INPUTS
         .iter()
         .any(|r| rel == *r || rel.starts_with(&format!("{r}/")))
-        || dirs
-            .iter()
-            .any(|d| d.is_empty() || rel == d || rel.starts_with(&format!("{d}/")))
+        || members.iter().any(|m| m.reads(rel))
+        || reads.iter().any(|r| source_reads::reads_path(r, rel))
 }
 
 /// The first of `changed` that a tool's build reads, if any, counting `Cargo.lock` as read.
-pub fn first_touched<'c>(changed: &'c [String], dirs: &[String]) -> Option<&'c str> {
-    first_source_touch(changed, dirs, || true)
+pub fn first_touched<'c>(
+    changed: &'c [String],
+    members: &[Compiled],
+    reads: &[String],
+) -> Option<&'c str> {
+    first_source_touch(changed, members, reads, || true)
 }
 
 /// The first of `changed` that a tool's build reads, if any; `Cargo.lock` counts only when
 /// `lock_moved` says the tool's own entries in it changed.
 pub fn first_source_touch<'c>(
     changed: &'c [String],
-    dirs: &[String],
+    members: &[Compiled],
+    reads: &[String],
     mut lock_moved: impl FnMut() -> bool,
 ) -> Option<&'c str> {
     changed.iter().map(String::as_str).find(|c| {
         if *c == LOCK {
             lock_moved()
         } else {
-            covered(c, dirs)
+            covered(c, members, reads)
         }
     })
 }
@@ -150,5 +317,73 @@ impl Choice {
             })
             .collect::<Vec<_>>()
             .join(",")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn tree(files: &[(&str, &str)]) -> testkit::TempDir {
+        let t = testkit::TempDir::new("toolkey");
+        for (p, c) in files {
+            let at = t.path().join(p);
+            std::fs::create_dir_all(at.parent().unwrap()).unwrap();
+            std::fs::write(at, c).unwrap();
+        }
+        t
+    }
+
+    fn reads(t: &testkit::TempDir, dir: &str, rel: &str) -> bool {
+        covered(rel, &[Compiled::scan(t.path(), dir)], &[])
+    }
+
+    #[test_id(tw3kb7a)]
+    #[test]
+    fn a_compile_reads_sources_and_manifest_but_not_docs_task_toml_or_test_targets() {
+        let t = tree(&[("c/src/lib.rs", "fn f() {}")]);
+        for p in ["c/src/lib.rs", "c/src/new.rs", "c/Cargo.toml", "c/data.json"] {
+            assert!(reads(&t, "c", p), "{p}");
+        }
+        for p in [
+            "c/README.md",
+            "c/x/task.toml",
+            "c/tests/support/a.rs",
+            "c/benches/b.rs",
+            "c/examples/e.rs",
+        ] {
+            assert!(!reads(&t, "c", p), "{p}");
+        }
+    }
+
+    #[test_id(tf5ye1j)]
+    #[test]
+    fn a_file_a_source_includes_is_read_wherever_it_lies() {
+        let t = tree(&[(
+            "c/src/lib.rs",
+            "const A: &str = include_str!(\"../README.md\");\n#[path = \"../tests/h.rs\"] mod h;\nconst B: &[u8] = include_bytes!(concat!(env!(\"CARGO_MANIFEST_DIR\"), \"/x/task.toml\"));\ninclude!(concat!(env!(\"OUT_DIR\"), \"/gen.rs\"));",
+        )]);
+        for p in ["c/README.md", "c/tests/h.rs", "c/x/task.toml"] {
+            assert!(reads(&t, "c", p), "{p}");
+        }
+        assert!(!reads(&t, "c", "c/other.md"));
+    }
+
+    #[test_id(tn9dq0u)]
+    #[test]
+    fn an_include_that_names_no_literal_or_a_build_script_reads_the_whole_crate() {
+        let t = tree(&[("a/src/lib.rs", "include_str!(PATH);")]);
+        assert!(reads(&t, "a", "a/README.md"));
+        let t = tree(&[("b/build.rs", "fn main() {}"), ("b/src/lib.rs", "")]);
+        assert!(reads(&t, "b", "b/data/x.md"));
+    }
+
+    #[test_id(tm2sz8v)]
+    #[test]
+    fn a_path_a_closure_source_reads_outside_its_crate_counts() {
+        let t = tree(&[("c/src/lib.rs", "")]);
+        let m = [Compiled::scan(t.path(), "c")];
+        assert!(covered("d/task.toml", &m, &["d".to_string()]));
+        assert!(!covered("d/task.toml", &m, &[]));
     }
 }
