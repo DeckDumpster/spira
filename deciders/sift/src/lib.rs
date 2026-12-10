@@ -6,6 +6,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use decider::{Arg, Ask, Asked, Decider, Decision, Effect, Event, Input, Outcome as Answer, Request, Values};
 use serde::{Deserialize, Serialize};
+pub use task_names::WORK_SUBMITTED;
 use task_names::Act;
 
 pub const NAME: &str = "sift";
@@ -811,7 +812,7 @@ impl Decide {
                     let body = serde_json::json!({ "id": w.id, "tip": w.tip }).to_string();
                     effects.extend(HANDOFF.iter().map(|stream| Effect::Emit {
                         stream: stream.to_string(),
-                        tag: task_names::WORK_SUBMITTED.into(),
+                        tag: WORK_SUBMITTED.into(),
                         body: body.clone(),
                     }));
                 }
