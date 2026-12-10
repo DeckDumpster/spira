@@ -1770,7 +1770,10 @@ mod tests {
         };
         let (a, b) = (root.join("a/debug"), root.join("b/debug"));
         let out = donor.join("target/debug/build/serde_core-1111111111111111/out");
-        let source = "/cargo/registry/src/index-0f/serde_core-1.0.0/src/lib.rs";
+        let source = t
+            .path()
+            .join("cargo/registry/src/index-0f/serde_core-1.0.0/src/lib.rs");
+        let source = source.to_str().unwrap();
         fs::create_dir_all(&out).unwrap();
         fs::write(out.join("private.rs"), "x").unwrap();
         let build = a.join("build/serde_core-1111111111111111");
