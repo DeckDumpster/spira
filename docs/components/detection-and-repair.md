@@ -56,7 +56,7 @@ disk on a fixed cadence regardless of any finding.
 
 | Crate | What it does | Document |
 |---|---|---|
-| `reconciler-engine` | The row engine, hysteresis, alert rules and the hold sweep, as a library | [README](../../reconciler-engine/README.md) |
+| `reconciler-engine` | The row engine, hysteresis and alert rules, as a library | [README](../../reconciler-engine/README.md) |
 | `reconciler` | One row per host duty, each taking one step or handing its gap to Ops; the hold sweep and reminders | [README](../../reconciler/README.md) |
 | `reconciler-flow` | Flow invariants: backlog, velocity, dwell, rework, round health | [README](../../reconciler-flow/README.md) |
 | `desired-state` | The desired-state composite and the section schemas | [README](../../desired-state/README.md) |

@@ -1,0 +1,6 @@
+name = "landing-stale"
+mode = "act"
+wakes = ["lifecycle/"]
+reads = ["lifecycle/", "planning/", "readiness/"]
+effects = ["source-disk.landing.read", "sentinel-pass.ask"]
+keys = ["SPIRA_LAND_STALE", "SPIRA_LAND_ESCALATE_EVERY"]

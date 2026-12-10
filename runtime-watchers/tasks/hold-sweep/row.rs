@@ -18,7 +18,7 @@ impl<S: Config, E: Host + HostBinding> TaskRow<S, E> {
         },
         plane: runtime::Plane::Work,
         signal: &[],
-        boot: HoldSweep::boot,
+        boot,
         cadence_ms: |_| 0,
         files: |s| vec![spira_config::hold_diagnosis::dir(s.run_dir())],
         units: |_| vec![],
@@ -26,10 +26,13 @@ impl<S: Config, E: Host + HostBinding> TaskRow<S, E> {
         topics: &[SPIRA_BRANCH_TOPICS],
         period: None,
         wake: task_kernel::wake::keep,
-        effects: &[OBSERVE, RECORD],
+        effects: &[OBSERVE, RECORD, START, CASE, FILE, MAIL, decider::STORE_CALL],
         runners: &[
-            (OBSERVE, |e, _, s| e.hold_sweep_observe(&s.input)),
+            (OBSERVE, |e, _, _| e.hold_sweep_observe()),
             (RECORD, |e, _, s| e.hold_sweep_record(&s.input)),
+            (START, |e, _, s| e.hold_sweep_start(&s.input)),
+            (CASE, |e, _, s| e.hold_sweep_case(&s.input)),
+            (FILE, |e, _, s| e.hold_sweep_file(&s.input)),
         ],
         keys: &[
             &[
@@ -40,15 +43,18 @@ impl<S: Config, E: Host + HostBinding> TaskRow<S, E> {
             ::reconciler::Config::KEYS,
         ],
         build: |s| {
-            HoldSweep {
-                values: s.watchers().reconciler.values.clone(),
-            }
-            .registration()
+            registration(s.watchers().tasks.hold_sweep.clone())
         },
     };
 }
 
 pub const CLASSES: &[(&str, runtime::pools::EffectClass)] = {
     use runtime::pools::EffectClass::*;
-    &[("hold-sweep.observe", Host), ("hold-sweep.record", Host)]
+    &[
+        ("hold-sweep.case", Host),
+        ("hold-sweep.file", Host),
+        ("hold-sweep.observe", Host),
+        ("hold-sweep.record", Host),
+        ("hold-sweep.start", Host),
+    ]
 };
