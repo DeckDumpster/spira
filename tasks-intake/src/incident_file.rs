@@ -49,10 +49,6 @@ fn env_of(config: &BTreeMap<String, String>) -> Env {
     env
 }
 
-fn state_of(state: spira_store::incident::State) -> &'static str {
-    state.as_str()
-}
-
 /// `incident.file.observe`: the unfiled rows, from the store view.
 pub fn run_observe<E: Host>(e: &E, _key: &str, s: &EffectSpec) -> Result<String, String> {
     let env = env_of(&config_of(s)?);
@@ -64,7 +60,7 @@ pub fn run_observe<E: Host>(e: &E, _key: &str, s: &EffectSpec) -> Result<String,
     let rows = incident::real::rows_listed(&reply.out)?
         .into_iter()
         .map(|(_, row)| Waiting {
-            state: state_of(row.state).into(),
+            state: row.state.as_str().into(),
             retry_at: row.retry_at,
             claim_until: row.claim.as_ref().map(|c| c.until),
             lanes: row.lanes.clone(),
@@ -156,5 +152,20 @@ mod tests {
     #[test]
     fn the_batch_key_the_decider_pins_is_the_one_the_pass_reads() {
         assert_eq!(BATCH_KEY, intake::BATCH_KEY);
+    }
+
+    #[test_id(tk59pk6)]
+    #[test]
+    fn each_state_a_row_can_be_in_is_one_the_decider_files_when_its_cause_has_come() {
+        use spira_store::incident::State;
+        for state in [State::Pending, State::Filing, State::Refused, State::Unread] {
+            let rows = vec![Waiting {
+                state: state.as_str().into(),
+                lanes: Some("then".into()),
+                lanes_now: Some("now".into()),
+                ..Waiting::default()
+            }];
+            assert_eq!(judge(&Snapshot { rows }, 1_000), Verdict::File, "{state:?}");
+        }
     }
 }

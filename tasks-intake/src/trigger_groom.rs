@@ -193,4 +193,20 @@ mod tests {
     fn the_pass_topic_the_decider_hears_is_the_one_the_groomer_says_its_pass_on() {
         assert_eq!(PASS_TOPIC, spira_pub::persona::GROOM_TOPIC);
     }
+
+    #[test_id(t9hs78w)]
+    #[test]
+    fn a_finished_pass_the_persona_says_is_heard_as_the_last_pass_in_the_form_the_scheduler_delivers_it() {
+        let payload = serde_json::to_string(&spira_pub::persona::Pass::Finished {
+            at: 777,
+            session: "s".into(),
+        })
+        .unwrap();
+        let delivery = TopicChanged {
+            topic: PASS_TOPIC.into(),
+            payload,
+        }
+        .delivery();
+        assert_eq!(heard_pass(0, PASS_TOPIC, &[delivery]), 777);
+    }
 }

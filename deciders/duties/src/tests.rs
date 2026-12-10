@@ -466,3 +466,31 @@ fn a_failed_request_a_heard_event_and_an_unknown_answer_ask_for_nothing() {
     let succeeded = answered(MARK_DUE, "", &serde_json::to_string(&due).unwrap());
     assert_eq!(turn(&w, succeeded, &[], &Carry::default(), NOW_MS).effects.len(), 1);
 }
+
+#[test_id(tslji6h)]
+#[test]
+fn a_page_that_left_duties_out_is_walked_on_from_its_last_and_none_of_its_topics_are_cleared_until_it_is_whole() {
+    let mut first = world(vec![waiting_on("d1", "LANDED")]);
+    first.items = vec![("it", "LANDED")];
+    first.next = Some("d1");
+    let held = Carry {
+        held: [("gone".to_string(), Held { owner: "o".into(), version: 1, topic: json!({"state": "DUE"}) })].into(),
+        ..carry("it")
+    };
+    let d = boot(&first, &held);
+    assert_eq!(marks(&d).len(), 1);
+    assert_eq!((d.carry.after.as_str(), d.next_wake_ms), ("d1", Some(NOW_MS)));
+    assert!(publishes(&d).is_empty() && d.carry.held.contains_key("gone"));
+    let mut second = world(vec![waiting_on("d2", "LANDED")]);
+    second.items = vec![("it", "LANDED")];
+    let d = boot(&second, &d.carry);
+    assert_eq!(marks(&d), [(MARK_DUE.to_string(), "duties/d2/due/3".to_string())]);
+    assert_eq!(d.carry.after, NO_CURSOR);
+    assert!(publishes(&d).is_empty() && d.carry.held.contains_key("gone"));
+    assert_eq!(boot(&world(vec![]), &d.carry).carry.held.len(), 0);
+    assert_eq!(Carry::default().after, NO_CURSOR);
+    let after = Decide::default().declares().iter().any(|a| {
+        matches!(a, Ask::Read { fact, argv } if fact == OPEN && argv.contains(&Arg::carried("/after", NO_CURSOR)))
+    });
+    assert!(after);
+}

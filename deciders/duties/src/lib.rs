@@ -38,6 +38,8 @@ pub const WORKING: &str = "working";
 pub const STATES: &str = "states";
 /// What the states read is asked with while no item is waited on.
 pub const NO_IDS: &str = "none";
+/// What the open read is asked after while it reads from the first duty: it sorts before any id.
+pub const NO_CURSOR: &str = ".";
 
 pub const RELEASE_DEADLINE_MS: u64 = 30_000;
 const ACT_DEADLINE_MS: u64 = 15_000;
@@ -230,13 +232,25 @@ pub struct Held {
 }
 
 /// What the decider keeps between turns.
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Carry {
     /// What this task last published on each duty's topic, by duty id; a cleared topic is absent.
     pub held: BTreeMap<String, Held>,
     /// The items the next turn's states read asks for, comma-joined; [`NO_IDS`] for none.
     pub ids: Option<String>,
+    /// The duty the next turn's open read is asked after; [`NO_CURSOR`] for the first page.
+    pub after: String,
+}
+
+impl Default for Carry {
+    fn default() -> Self {
+        Carry {
+            held: BTreeMap::new(),
+            ids: None,
+            after: NO_CURSOR.to_string(),
+        }
+    }
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -254,7 +268,16 @@ impl Default for Decide {
         let read = |fact: &str, argv: &[&str]| Ask::read(fact, argv.iter().map(|a| Arg::text(a)).collect());
         Decide {
             asks: vec![
-                read(OPEN, &["list-duties", "--limit", PAGE]),
+                Ask::read(
+                    OPEN,
+                    vec![
+                        Arg::text("list-duties"),
+                        Arg::text("--limit"),
+                        Arg::text(PAGE),
+                        Arg::text("--after"),
+                        Arg::carried("/after", NO_CURSOR), // not a path: a JSON pointer into the carry
+                    ],
+                ),
                 read(ROUNDS, &["list", "--batches", "--window", "1"]),
                 read(WORKING, &["list", "--state", "WORKING", "--limit", "1"]),
                 Ask::read(
@@ -271,8 +294,8 @@ impl Default for Decide {
     }
 }
 
-/// The open duties the store answered, and whether the page left some out.
-fn open_duties(facts: &Facts) -> Result<(Vec<Duty>, bool), String> {
+/// The open duties the store answered, and the duty the page after it is asked after.
+fn open_duties(facts: &Facts) -> Result<(Vec<Duty>, Option<String>), String> {
     let page: Value = serde_json::from_str(facts.read(OPEN)?).map_err(|e| format!("{OPEN}: {e}"))?;
     let duties = page["duties"]
         .as_array()
@@ -280,7 +303,7 @@ fn open_duties(facts: &Facts) -> Result<(Vec<Duty>, bool), String> {
         .flatten()
         .filter_map(|d| serde_json::from_value(d.clone()).ok())
         .collect();
-    Ok((duties, !page["next"].is_null()))
+    Ok((duties, page["next"].as_str().map(str::to_string)))
 }
 
 /// How many batches stand open in each repository.
@@ -384,7 +407,7 @@ impl Decide {
         let Ok(facts) = input.facts else {
             return quiet(carry);
         };
-        let (Ok((open, truncated)), Ok(rounds), Ok(working), Ok(states)) =
+        let (Ok((open, after)), Ok(rounds), Ok(working), Ok(states)) =
             (open_duties(facts), open_rounds(facts), working(facts), states(facts))
         else {
             return quiet(carry);
@@ -446,7 +469,9 @@ impl Decide {
                 }
             }
         }
-        if !truncated {
+        let whole = after.is_none() && carry.after == NO_CURSOR;
+        next.after = after.clone().unwrap_or_else(|| NO_CURSOR.to_string());
+        if whole {
             let open_ids: BTreeSet<&str> = open.iter().map(|d| d.duty_id.as_str()).collect();
             let closed: Vec<(String, Held)> = next
                 .held
@@ -499,7 +524,7 @@ impl Decide {
         Decision {
             effects: plan.effects,
             carry: next,
-            next_wake_ms: if unread { Some(now_ms) } else { timer },
+            next_wake_ms: if unread || after.is_some() { Some(now_ms) } else { timer },
         }
     }
 

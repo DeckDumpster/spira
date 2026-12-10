@@ -24,7 +24,7 @@ fn pinned() -> BTreeMap<String, String> {
 #[test]
 fn a_duty_whose_release_is_active_is_marked_due_and_the_store_records_the_reads_under_the_task() {
     let store = LcStore::serving("duties-it");
-    store.ok(&[
+    let made: serde_json::Value = serde_json::from_str(&store.ok(&[
         "create-duty",
         "--owner",
         "owner-x",
@@ -34,7 +34,13 @@ fn a_duty_whose_release_is_active_is_marked_due_and_the_store_records_the_reads_
         "1",
         "--when",
         "release-active=r1",
-    ]);
+    ]))
+    .expect("create-duty answers the duty");
+    let key = format!(
+        "duties/{}/due/{}",
+        made["duty_id"].as_str().unwrap(),
+        made["version"]
+    );
     let mut rig = TaskRig::new(1, d::registration(&pinned()))
         .expect("the row boots")
         .with_facts(Arc::new(StoreFacts {
@@ -47,8 +53,23 @@ fn a_duty_whose_release_is_active_is_marked_due_and_the_store_records_the_reads_
     let (_, stream, tick) = d::boot();
     rig.tick(stream, tick).expect("the tick runs");
     let asked: Vec<String> = rig.requested().iter().map(|q| q.name.clone()).collect();
-    assert!(asked.contains(&d::MARK_DUE.to_string()), "no mark-due asked: {asked:?}");
-    let release = rig.requested().iter().find(|q| q.name == d::RELEASE).expect("release").clone();
+    assert!(
+        asked.contains(&d::MARK_DUE.to_string()),
+        "no mark-due asked: {asked:?}"
+    );
+    let due = rig
+        .requested()
+        .iter()
+        .find(|q| q.name == d::MARK_DUE)
+        .expect("mark-due")
+        .clone();
+    assert_eq!(due.key, key);
+    let release = rig
+        .requested()
+        .iter()
+        .find(|q| q.name == d::RELEASE)
+        .expect("release")
+        .clone();
     let ask: d::ReleaseAsk = serde_json::from_str(&release.input).expect("the ask is json");
     assert_eq!(ask.releases, "releases-pinned");
     let read: serde_json::Value =
