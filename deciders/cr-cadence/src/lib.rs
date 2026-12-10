@@ -5,9 +5,7 @@
 //! review is an event on `watch/cr-cadence/event`.
 
 use conditions::{digest_id, report, resend, Standing, Watching};
-use decider::{
-    Ask, Decider, Decision, Effect, Event, Input, Outcome, Request, Values, PUBLISH,
-};
+use decider::{Ask, Decider, Decision, Effect, Event, Input, Outcome, Request, Values, PUBLISH};
 use serde::{Deserialize, Serialize};
 
 pub const NAME: &str = "cr-cadence";
@@ -152,9 +150,11 @@ fn after_open(watch: &Watching, failure: Option<(&str, &str)>) -> Vec<Standing> 
         .filter(|h| !h.id.starts_with(OPEN_FAILED))
         .cloned()
         .collect();
-    held.extend(failure.map(|(why, line)| {
-        watch.kept(&digest_id(OPEN_FAILED, why), "all", || line.to_string())
-    }));
+    held.extend(
+        failure.map(|(why, line)| {
+            watch.kept(&digest_id(OPEN_FAILED, why), "all", || line.to_string())
+        }),
+    );
     held
 }
 
@@ -210,7 +210,9 @@ impl Decide {
         let (carry, now_ms) = (input.carried, input.now_ms);
         if let Outcome::Succeeded(out) = outcome {
             let mut next = carry.clone();
-            let change = next.watch.pass(NAME, after_open(&carry.watch, None), now_ms);
+            let change = next
+                .watch
+                .pass(NAME, after_open(&carry.watch, None), now_ms);
             let mut effects = vec![Effect::Publish(report(NAME, &staged_line(out), now_ms))];
             effects.extend(change.map(Effect::Publish));
             return Decision {
@@ -273,7 +275,12 @@ impl Decider for Decide {
             };
         };
         match (asked.name.as_str(), outcome) {
-            (PUBLISH, Outcome::TimedOut { lost_at_restart: true }) => {
+            (
+                PUBLISH,
+                Outcome::TimedOut {
+                    lost_at_restart: true,
+                },
+            ) => {
                 let again = serde_json::from_str(&asked.input)
                     .ok()
                     .and_then(|lost| resend(&lost, &carry.watch.published));

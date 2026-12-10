@@ -1,24 +1,24 @@
-//! `steward-change` through the scheduler's own call path: its row's registration, the engine
-//! fetching the lifecycle reads it declares from a served `spira-lc` store under the task's name,
-//! and its git read answered by a double of the observe.
-
-#[macro_use]
-extern crate spira_test_id;
+//! `steward-change` through the scheduler's own call path: the decider composed as the scheduler
+//! composes one, the engine fetching the lifecycle reads it declares from a served `spira-lc`
+//! store under the task's name, and its git read answered by a double of the observe.
 
 use std::sync::Arc;
 
 use decider::{Ask, Facts};
-use runtime::event::EventKind;
+use deciders::steward_change as sc;
 use runtime::facts::FactSource;
 use runtime::taskrig::TaskRig;
 use runtime_host::facts::{StoreFacts, FETCH_BOUND};
-use runtime_watchers::steward_change as sc;
 use testkit::lc_store::LcStore;
 
 const TIP: &str = "0123456789abcdef";
 
-/// The store's facts, with the owed item's state read as LANDED: the served fixture cannot take
-/// an item into LANDED, which asks a content store it does not have.
+use super::registration;
+
+const DECLARATION: &str = "name = \"steward-change\"\nmode = \"act\"\n";
+
+/// The store's facts, its row of the owed item marked LANDED at a tip: the served fixture cannot
+/// take an item into LANDED, which asks a content store it does not have.
 struct Landed {
     store: StoreFacts,
     id: &'static str,
@@ -27,8 +27,18 @@ struct Landed {
 impl FactSource for Landed {
     fn fetch(&self, task: &str, asks: &[Ask]) -> Result<Facts, String> {
         let mut facts = self.store.fetch(task, asks)?;
-        let landed = serde_json::json!([{"bead_id": self.id, "state": "LANDED", "tip": TIP}]);
-        facts.reads.insert("states".into(), landed.to_string());
+        let states = facts.read("states")?;
+        let mut rows: Vec<serde_json::Value> =
+            serde_json::from_str(states).map_err(|e| format!("states: {e}"))?;
+        let Some(row) = rows.iter_mut().find(|r| r["bead_id"] == self.id) else {
+            return Ok(facts);
+        };
+        assert_eq!(row["state"], "READY", "the row is the store's own");
+        row["state"] = "LANDED".into();
+        row["tip"] = TIP.into();
+        facts
+            .reads
+            .insert("states".into(), serde_json::Value::from(rows).to_string());
         Ok(facts)
     }
 }
@@ -61,7 +71,8 @@ fn a_landed_item_in_the_facts_is_recorded_through_its_act_and_the_store_records_
 ) {
     let store = LcStore::serving("steward-change-it");
     store.ok(&["create-bead", "sp-landed", "--repo", "spira", "--ready"]);
-    let mut rig = TaskRig::new(1, sc::registration())
+    let (declared, reg) = registration::<sc::Decide>(DECLARATION, &[]);
+    let mut rig = TaskRig::new(1, reg)
         .expect("the row boots")
         .with_facts(Arc::new(Landed {
             store: StoreFacts {
@@ -73,16 +84,36 @@ fn a_landed_item_in_the_facts_is_recorded_through_its_act_and_the_store_records_
         .double(sc::OBSERVE, git_read)
         .double(sc::ACT, |_| Ok("done".into()))
         .double("watch.publish", |_| Ok(String::new()));
-    let owed = serde_json::json!({"through": 0, "owing": ["sp-landed"], "since": "0", "until": "10000", "ids": "sp-landed"});
-    rig.deliver(sc::STREAM, EventKind::new(sc::STATE, &owed.to_string()))
-        .expect("the carry is journaled");
-    let (_, stream, tick) = sc::boot();
-    rig.tick(stream, tick).expect("the tick runs");
+    let (_, stream, tick) = task_kernel::decide::boot(&declared.name);
+    rig.tick(stream, tick.clone())
+        .expect("the first turn reads the head");
+    store.ok(&[
+        "event",
+        "bead",
+        "sp-landed",
+        "--expect",
+        "READY",
+        "--version",
+        "0",
+        "--actor",
+        "t",
+        "--kind",
+        r#"{"Hold":{"kind":"Manual","cause":"manual-hold","detail":"t"}}"#,
+    ]);
+    rig.tick(stream, tick)
+        .expect("the next turn reads what moved");
+    rig.advance(0)
+        .expect("the moved item's state is read at once");
     let acts: Vec<(String, sc::Action)> = rig
         .requested()
         .iter()
         .filter(|q| q.name == sc::ACT)
-        .map(|q| (q.key.clone(), serde_json::from_str(&q.input).expect("an act is json")))
+        .map(|q| {
+            (
+                q.key.clone(),
+                serde_json::from_str(&q.input).expect("an act is json"),
+            )
+        })
         .collect();
     assert_eq!(acts.len(), 1, "{:?}", rig.requested());
     assert_eq!(acts[0].0, format!("steward-change:landed:sp-landed:{TIP}"));

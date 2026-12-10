@@ -34,7 +34,7 @@ pub const IN_FLIGHT: [&str; 3] = ["SUBMITTED", "CERTIFIED", "IN_DELIVERY"];
 const OBSERVE_DEADLINE_MS: u64 = 120_000;
 const ACT_DEADLINE_MS: u64 = 300_000;
 /// The most revisions one read of what moved covers, as the store's other readers take.
-const EVENT_SEQ_SPAN: u64 = 10_000;
+pub const EVENT_SEQ_SPAN: u64 = 10_000;
 const HEAD: &str = "head";
 const MOVED: &str = "moved";
 const FLYING: &str = "flying";
@@ -198,11 +198,7 @@ fn unread(b: &Blind) -> String {
 }
 
 /// The carry after `snap`, what is to be done about it, and the condition effect if one moved.
-fn judged(
-    carry: &Carry,
-    snap: &Snapshot,
-    now_ms: u64,
-) -> (Carry, Vec<Action>, Option<Change>) {
+fn judged(carry: &Carry, snap: &Snapshot, now_ms: u64) -> (Carry, Vec<Action>, Option<Change>) {
     let mut next = carry.clone();
     next.unselected = snap.unselected.clone();
     let mut actions = Vec::new();
@@ -350,8 +346,14 @@ impl Default for Decide {
 
 /// The carry `next` after `carry`, journaled only when something is owed or held: any other write
 /// moves the head the next read sees.
-fn kept(carry: &Carry, next: Carry, mut effects: Vec<Effect>, wake: Option<u64>) -> Decision<Carry> {
-    let journaled = carry.through.is_none() || next.watch != carry.watch || next.owing != carry.owing;
+fn kept(
+    carry: &Carry,
+    next: Carry,
+    mut effects: Vec<Effect>,
+    wake: Option<u64>,
+) -> Decision<Carry> {
+    let journaled =
+        carry.through.is_none() || next.watch != carry.watch || next.owing != carry.owing;
     if next != *carry && !journaled {
         effects.push(Effect::CarryUnjournaled);
     }
@@ -364,7 +366,11 @@ fn kept(carry: &Carry, next: Carry, mut effects: Vec<Effect>, wake: Option<u64>)
 
 impl Decide {
     /// A woken turn: what moved, and the observe asked about the rows the facts name.
-    fn woke(&self, input: &Input<'_, Carry, Config>, facts: &Facts) -> Result<Decision<Carry>, String> {
+    fn woke(
+        &self,
+        input: &Input<'_, Carry, Config>,
+        facts: &Facts,
+    ) -> Result<Decision<Carry>, String> {
         let carry = input.carried;
         let (through, keys) = match carry.through {
             None => (seq(HEAD, facts.read(HEAD)?)?.0, vec![]),
@@ -375,7 +381,9 @@ impl Decide {
         let read: BTreeSet<&str> = carry.ids.split(',').filter(|s| !s.is_empty()).collect();
         let landed: Vec<Row> = rows(STATES, facts.read(STATES)?)?
             .into_iter()
-            .filter(|r| read.contains(r.bead_id.as_str()) && !in_flight.contains(r.bead_id.as_str()))
+            .filter(|r| {
+                read.contains(r.bead_id.as_str()) && !in_flight.contains(r.bead_id.as_str())
+            })
             .filter(|r| r.state.starts_with("LANDED"))
             .collect();
         let mut moved: BTreeSet<String> = carry
@@ -446,6 +454,17 @@ impl Decider for Decide {
     type State = Carry;
     type Config = Config;
 
+    const ROWS: &'static [decider::Row] = &[
+        decider::Row::Field("through"),
+        decider::Row::Field("unselected"),
+        decider::Row::Field("owing"),
+        decider::Row::Field("watch"),
+        decider::Row::Field("moved"),
+        decider::Row::Field("since"),
+        decider::Row::Field("until"),
+        decider::Row::Field("ids"),
+    ];
+
     fn configure(_: &Values) -> Result<Config, String> {
         Ok(Config)
     }
@@ -457,14 +476,22 @@ impl Decider for Decide {
     fn decide(&self, input: &Input<'_, Carry, Config>) -> Decision<Carry> {
         let carry = input.carried;
         let Event::Answered { asked, outcome } = input.event else {
-            let woke = input.facts.map_err(str::to_string).and_then(|f| self.woke(input, f));
+            let woke = input
+                .facts
+                .map_err(str::to_string)
+                .and_then(|f| self.woke(input, f));
             return woke.unwrap_or_else(|_| {
                 let next = carry.clone().with_reads();
                 kept(carry, next, vec![], Some(input.now_ms + CADENCE_MS))
             });
         };
         match (asked.name.as_str(), outcome) {
-            (PUBLISH, Outcome::TimedOut { lost_at_restart: true }) => Decision {
+            (
+                PUBLISH,
+                Outcome::TimedOut {
+                    lost_at_restart: true,
+                },
+            ) => Decision {
                 effects: serde_json::from_str(&asked.input)
                     .ok()
                     .and_then(|lost| resend(&lost, &carry.watch.published))

@@ -130,8 +130,7 @@ impl Watched<'_> {
                 }
             }
         };
-        serde_json::to_string(&snapshot(&reviews, due_at))
-            .map_err(|e| e.to_string())
+        serde_json::to_string(&snapshot(&reviews, due_at)).map_err(|e| e.to_string())
     }
 
     /// Stages the next scheduled review with `cr`; its stdout is the answer and its stderr the failure.

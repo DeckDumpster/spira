@@ -2049,7 +2049,6 @@ dependencies = [
  "reconciler-flow",
  "release",
  "runtime",
- "runtime-host",
  "sentinel",
  "serde",
  "serde_json",

@@ -6,7 +6,10 @@ const TIP: &str = "abcdef0123456789";
 fn store(head: u64, moved: &[&str], flying: serde_json::Value, states: serde_json::Value) -> Facts {
     Facts {
         reads: [
-            (HEAD.to_string(), serde_json::json!({ "seq": head, "keys": [] }).to_string()),
+            (
+                HEAD.to_string(),
+                serde_json::json!({ "seq": head, "keys": [] }).to_string(),
+            ),
             (
                 MOVED.to_string(),
                 serde_json::json!({ "seq": head, "keys": moved }).to_string(),
@@ -51,7 +54,12 @@ fn answered(name: &str, input: &str, outcome: Outcome) -> Event {
 fn looked(snap: &Snapshot, carry: &Carry, now_ms: u64) -> Decision<Carry> {
     let body = serde_json::to_string(snap).unwrap();
     let facts = Facts::default();
-    turn(answered(OBSERVE, "", Outcome::Succeeded(body)), carry, Ok(&facts), now_ms)
+    turn(
+        answered(OBSERVE, "", Outcome::Succeeded(body)),
+        carry,
+        Ok(&facts),
+        now_ms,
+    )
 }
 
 fn item(id: &str) -> Item {
@@ -128,7 +136,11 @@ fn the_first_wake_reads_through_the_head_asks_about_each_in_flight_tip_and_journ
         {"bead_id": "sp-b", "state": "CERTIFIED", "tip": "", "since": 5, "express": "true"},
         {"bead_id": "sp-c", "state": "IN_DELIVERY", "tip": "c1", "express": true},
     ]);
-    let d = woke(&Carry::default(), &store(42, &["ignored"], flying, serde_json::json!([])), 0);
+    let d = woke(
+        &Carry::default(),
+        &store(42, &["ignored"], flying, serde_json::json!([])),
+        0,
+    );
     let ask = asked(&d);
     assert_eq!(
         ask.flying
@@ -141,7 +153,10 @@ fn the_first_wake_reads_through_the_head_asks_about_each_in_flight_tip_and_journ
     assert!(ask.landed.is_empty());
     assert_eq!(d.carry.through, Some(42));
     assert!(d.carry.moved.is_empty(), "the first read is the head alone");
-    assert_eq!((d.carry.since.as_str(), d.carry.until.as_str()), ("42", "10042"));
+    assert_eq!(
+        (d.carry.since.as_str(), d.carry.until.as_str()),
+        ("42", "10042")
+    );
     assert!(!unjournaled(&d), "the first carry is journaled");
     assert_eq!(d.next_wake_ms, None);
     let declared: Vec<String> = Decide::default()
@@ -149,8 +164,15 @@ fn the_first_wake_reads_through_the_head_asks_about_each_in_flight_tip_and_journ
         .iter()
         .map(|a| format!("{a:?}"))
         .collect();
-    assert!(declared.iter().any(|a| a.contains("/since") && a.contains("/until")), "{declared:?}");
-    assert!(declared.iter().any(|a| a.contains("SUBMITTED,CERTIFIED,IN_DELIVERY")));
+    assert!(
+        declared
+            .iter()
+            .any(|a| a.contains("/since") && a.contains("/until")),
+        "{declared:?}"
+    );
+    assert!(declared
+        .iter()
+        .any(|a| a.contains("SUBMITTED,CERTIFIED,IN_DELIVERY")));
     assert!(declared.iter().any(|a| a.contains("/ids")));
 }
 
@@ -161,8 +183,16 @@ fn what_moved_is_carried_unjournaled_to_have_its_state_read_at_once() {
     let mut carry = carried(10);
     carry.owing = vec!["sp-o".into()];
     let carry = carry.with_reads();
-    let d = woke(&carry, &store(20, &["sp-m", "sp-f"], flying, serde_json::json!([])), 7_000);
-    assert_eq!(d.carry.moved, ["sp-m"], "an in-flight id is read as in flight");
+    let d = woke(
+        &carry,
+        &store(20, &["sp-m", "sp-f"], flying, serde_json::json!([])),
+        7_000,
+    );
+    assert_eq!(
+        d.carry.moved,
+        ["sp-m"],
+        "an in-flight id is read as in flight"
+    );
     assert_eq!(d.carry.ids, "sp-m,sp-o");
     assert_eq!((d.carry.through, d.carry.since.as_str()), (Some(20), "20"));
     assert!(unjournaled(&d), "a moved head alone is not journaled");
@@ -182,7 +212,11 @@ fn a_landed_row_among_the_ids_read_is_asked_about_and_the_rest_are_done_with() {
     ]);
     let d = woke(&carry, &store(20, &[], serde_json::json!([]), states), 0);
     assert_eq!(
-        asked(&d).landed.iter().map(|r| r.bead_id.as_str()).collect::<Vec<_>>(),
+        asked(&d)
+            .landed
+            .iter()
+            .map(|r| r.bead_id.as_str())
+            .collect::<Vec<_>>(),
         ["sp-l"],
         "only an id it asked about, and only a landed one"
     );
@@ -198,7 +232,11 @@ fn a_submitted_tip_with_no_pass_or_verdict_is_dispatched_under_a_key_naming_item
     assert_eq!(acts.len(), 1);
     assert_eq!(acts[0].0, format!("steward-change:pass:a:{TIP}"));
     assert_eq!(acts[0].1, Action::Dispatch(item("a")));
-    assert_eq!(d.next_wake_ms, Some(1_000), "it wakes at the pass's deadline");
+    assert_eq!(
+        d.next_wake_ms,
+        Some(1_000),
+        "it wakes at the pass's deadline"
+    );
 }
 
 #[test_id(tcedrbo)]
@@ -210,7 +248,11 @@ fn a_tip_with_a_pass_filed_or_a_verdict_or_an_express_item_is_owed_nothing() {
     judged.judged = true;
     let mut express = item("c");
     express.express = true;
-    let d = looked(&snap(vec![filed, judged, express, item("d")]), &carried(7), 0);
+    let d = looked(
+        &snap(vec![filed, judged, express, item("d")]),
+        &carried(7),
+        0,
+    );
     assert_eq!(
         acts(&d).iter().map(|(k, _)| k.as_str()).collect::<Vec<_>>(),
         [format!("steward-change:pass:d:{TIP}")]
@@ -224,7 +266,13 @@ fn a_landed_item_is_recorded_and_owed_journaled_until_it_is() {
     landed.landed = true;
     landed.express = true;
     let d = looked(&snap(vec![landed.clone()]), &carried(7), 0);
-    assert_eq!(acts(&d), vec![(format!("steward-change:landed:a:{TIP}"), Action::Landed(landed.clone()))]);
+    assert_eq!(
+        acts(&d),
+        vec![(
+            format!("steward-change:landed:a:{TIP}"),
+            Action::Landed(landed.clone())
+        )]
+    );
     assert_eq!(d.carry.owing, ["a"]);
     assert_eq!(d.carry.ids, "a");
     assert!(!unjournaled(&d), "what is owed is journaled");
@@ -252,7 +300,10 @@ fn a_tip_past_its_deadline_with_no_verdict_is_held_overdue_with_the_priority_wor
     let d = looked(&snap(vec![item("a")]), &carried(7), 1_000);
     let set = &published(&d)[0].set;
     let line = &set["a"].text;
-    assert!(line.contains("OVERDUE") && line.contains("do P- thing"), "{line}");
+    assert!(
+        line.contains("OVERDUE") && line.contains("do P- thing"),
+        "{line}"
+    );
     assert!(line.contains("none filed"));
     assert_eq!(d.next_wake_ms, None);
     let inside = looked(&snap(vec![item("a")]), &carried(7), 999);
@@ -323,7 +374,12 @@ fn an_observe_that_failed_has_its_landed_rows_read_again_a_cadence_later() {
             lost_at_restart: false,
         },
     ] {
-        let d = turn(answered(OBSERVE, &input, outcome), &carried(7), Ok(&facts), 1_000);
+        let d = turn(
+            answered(OBSERVE, &input, outcome),
+            &carried(7),
+            Ok(&facts),
+            1_000,
+        );
         assert_eq!(d.carry.moved, ["sp-l"]);
         assert_eq!(d.carry.ids, "sp-l");
         assert_eq!(d.next_wake_ms, Some(1_000 + CADENCE_MS));
@@ -340,8 +396,15 @@ fn facts_the_scheduler_could_not_fetch_change_nothing_but_the_reads_and_wake_a_c
         ..Carry::default()
     };
     let d = turn(Event::Woke, &journaled_before, Err("store down"), 2_000);
-    assert!(d.effects.iter().all(|e| *e == Effect::CarryUnjournaled), "{:?}", d.effects);
-    assert_eq!((d.carry.since.as_str(), d.carry.ids.as_str()), ("9", "sp-o"));
+    assert!(
+        d.effects.iter().all(|e| *e == Effect::CarryUnjournaled),
+        "{:?}",
+        d.effects
+    );
+    assert_eq!(
+        (d.carry.since.as_str(), d.carry.ids.as_str()),
+        ("9", "sp-o")
+    );
     assert_eq!(d.next_wake_ms, Some(2_000 + CADENCE_MS));
     let mut broken = quiet(3);
     broken.reads.insert(FLYING.into(), "not json".into());
@@ -357,7 +420,13 @@ fn a_publish_lost_at_restart_is_said_again_for_what_is_still_held() {
     let lost = serde_json::to_string(&published(&d)[0]).unwrap();
     let facts = Facts::default();
     let again = turn(
-        answered(PUBLISH, &lost, Outcome::TimedOut { lost_at_restart: true }),
+        answered(
+            PUBLISH,
+            &lost,
+            Outcome::TimedOut {
+                lost_at_restart: true,
+            },
+        ),
         &d.carry,
         Ok(&facts),
         1_001,
@@ -370,7 +439,8 @@ fn a_publish_lost_at_restart_is_said_again_for_what_is_still_held() {
 #[test]
 fn the_observe_is_asked_with_what_the_row_published_and_an_unparsable_answer_changes_nothing() {
     let held = looked(&snap(vec![item("a")]), &carried(7), 1_000).carry;
-    let watch: serde_json::Value = serde_json::from_str(&asked(&woke(&held, &quiet(7), 0)).watch).unwrap();
+    let watch: serde_json::Value =
+        serde_json::from_str(&asked(&woke(&held, &quiet(7), 0)).watch).unwrap();
     assert_eq!(watch["prefix"], "watch/steward-change");
     assert!(watch["published"]["a"].is_object());
     let facts = Facts::default();
@@ -380,5 +450,8 @@ fn the_observe_is_asked_with_what_the_row_published_and_an_unparsable_answer_cha
         Ok(&facts),
         2_000,
     );
-    assert_eq!((d.effects.len(), &d.carry, d.next_wake_ms), (0, &held, None));
+    assert_eq!(
+        (d.effects.len(), &d.carry, d.next_wake_ms),
+        (0, &held, None)
+    );
 }

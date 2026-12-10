@@ -345,10 +345,7 @@ fn judge(cfg: &Config, carry: &Carry, snap: &Snapshot, now: u64) -> (Carry, Said
         .filter_map(|(repo, rc)| rc.acceptance_red.as_ref().map(|red| (repo, red)));
     held.extend(acceptance.map(|(repo, red)| {
         c.watch.kept(
-            &format!(
-                "acceptance-red/{}",
-                digest_id("acc", &red.lines.join("\n"))
-            ),
+            &format!("acceptance-red/{}", digest_id("acc", &red.lines.join("\n"))),
             repo,
             || acceptance_line(repo, red),
         )
@@ -456,7 +453,12 @@ impl Decider for Decide {
             return self.woke(input);
         };
         match (asked.name.as_str(), outcome) {
-            (PUBLISH, Outcome::TimedOut { lost_at_restart: true }) => unchanged(
+            (
+                PUBLISH,
+                Outcome::TimedOut {
+                    lost_at_restart: true,
+                },
+            ) => unchanged(
                 serde_json::from_str(&asked.input)
                     .ok()
                     .and_then(|lost| resend(&lost, &carry.watch.published))

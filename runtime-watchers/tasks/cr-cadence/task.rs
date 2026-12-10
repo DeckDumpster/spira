@@ -5,8 +5,8 @@ pub mod config;
 mod reads;
 mod row;
 pub use deciders::cr_cadence::{
-    Carry, Decide, Kind, ReviewObs, Snapshot, State, NAME, OBSERVE, OPEN, OPEN_CALL_SECS, STATE_TAG,
-    STREAM, TICK,
+    Carry, Decide, Kind, ReviewObs, Snapshot, State, NAME, OBSERVE, OPEN, OPEN_CALL_SECS,
+    STATE_TAG, STREAM, TICK,
 };
 pub use row::{TaskRow, CLASSES};
 

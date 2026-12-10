@@ -33,7 +33,11 @@ fn answered(name: &str, input: &str, outcome: Outcome) -> Event {
 
 fn look(snap: &Snapshot, carry: &Carry, now_s: u64) -> Decision<Carry> {
     let body = serde_json::to_string(snap).unwrap();
-    turn(answered(OBSERVE, "", Outcome::Succeeded(body)), carry, now_s)
+    turn(
+        answered(OBSERVE, "", Outcome::Succeeded(body)),
+        carry,
+        now_s,
+    )
 }
 
 fn run(conclusion: &str, id: u64) -> Run {
@@ -182,9 +186,16 @@ fn a_red_deploy_notes_the_operator_under_a_key_of_its_note_and_holds_a_condition
     assert_eq!(said.len(), 1);
     assert_eq!(said[0].1.subject, "DEPLOY FAILED [r] abcdefghi");
     assert!(said[0].1.body.contains("failure in 2m5s"));
-    assert!(said[0].0.starts_with("deploy.verdict:note:10:"), "{}", said[0].0);
+    assert!(
+        said[0].0.starts_with("deploy.verdict:note:10:"),
+        "{}",
+        said[0].0
+    );
     let set = &published(&d)[0].set;
-    assert!(set["r"].text.contains("step x failed http://run"), "{set:?}");
+    assert!(
+        set["r"].text.contains("step x failed http://run"),
+        "{set:?}"
+    );
     assert_eq!(
         d.carry.repos["r"].deploy_red.as_ref().unwrap().lines,
         ["step x failed"]
@@ -299,7 +310,9 @@ fn a_tip_move_queues_the_new_tip_but_the_first_tip_seen_or_one_judged_queues_not
     assert_eq!(moved.next_wake_ms, Some((9 + GIVEUP + 1) * 1000));
     let mut judged = first;
     judged.repos.get_mut("r").unwrap().judged.push("t3".into());
-    assert!(look(&tip("t3"), &judged, 9).carry.repos["r"].deploys.is_empty());
+    assert!(look(&tip("t3"), &judged, 9).carry.repos["r"]
+        .deploys
+        .is_empty());
     let again = look(&tip("t4"), &moved.carry, 10).carry;
     let requeued = look(&tip("t2"), &again, 11).carry;
     assert_eq!(requeued.repos["r"].deploys.len(), 2, "t2 is already queued");
@@ -349,7 +362,11 @@ fn a_red_acceptance_run_is_held_until_a_newer_green_one_and_told_to_nobody() {
     assert!(published(&same).is_empty());
     let mut older = s.clone();
     older.repos[0].1.acceptance = Some(DeployRun::Completed(run("success", 7)));
-    assert_eq!(look(&older, &d.carry, 65).carry.watch.held.len(), 1, "no newer run");
+    assert_eq!(
+        look(&older, &d.carry, 65).carry.watch.held.len(),
+        1,
+        "no newer run"
+    );
     s.repos[0].1.acceptance = Some(DeployRun::Completed(run("success", 8)));
     let green = look(&s, &d.carry, 70);
     assert!(green.carry.watch.held.is_empty());
@@ -361,13 +378,22 @@ fn a_red_acceptance_run_is_held_until_a_newer_green_one_and_told_to_nobody() {
 fn a_red_line_is_cut_before_its_url() {
     let mut r = run("failure", 5);
     r.failed = vec!["x".repeat(5_000)];
-    let d = look(&obs("abcdefghijkl", DeployRun::Completed(r)), &queued("abcdefghijkl", 0), 10);
+    let d = look(
+        &obs("abcdefghijkl", DeployRun::Completed(r)),
+        &queued("abcdefghijkl", 0),
+        10,
+    );
     let line = &d.carry.watch.held[0].line;
-    assert!(line.ends_with(" http://run") && line.len() <= LINE_BYTES + 8, "{line}");
+    assert!(
+        line.ends_with(" http://run") && line.len() <= LINE_BYTES + 8,
+        "{line}"
+    );
     let mut bare = run("failure", 6);
     bare.failed = vec![];
     let d = look(&obs("b", DeployRun::Completed(bare)), &queued("b", 0), 10);
-    assert!(d.carry.watch.held[0].line.contains("no failure annotation on the run"));
+    assert!(d.carry.watch.held[0]
+        .line
+        .contains("no failure annotation on the run"));
 }
 
 #[test_id(trb6yna)]
@@ -376,7 +402,13 @@ fn a_publish_lost_at_restart_is_said_again_for_what_is_still_held() {
     let d = red_deploy();
     let lost = serde_json::to_string(&published(&d)[0]).unwrap();
     let again = turn(
-        answered(PUBLISH, &lost, Outcome::TimedOut { lost_at_restart: true }),
+        answered(
+            PUBLISH,
+            &lost,
+            Outcome::TimedOut {
+                lost_at_restart: true,
+            },
+        ),
         &d.carry,
         11,
     );
@@ -397,7 +429,10 @@ fn a_failed_or_unparsable_observe_changes_nothing_where_a_parsed_one_would() {
         },
     ] {
         let d = turn(answered(OBSERVE, "", outcome), &carry, 5);
-        assert_eq!((d.effects.len(), &d.carry, d.next_wake_ms), (0, &carry, None));
+        assert_eq!(
+            (d.effects.len(), &d.carry, d.next_wake_ms),
+            (0, &carry, None)
+        );
     }
 }
 

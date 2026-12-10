@@ -287,4 +287,3 @@ pub fn act(action: &Action, at: &Looking, count: &dyn Fn(&str, bool)) -> Result<
     }
     Ok("done".into())
 }
-

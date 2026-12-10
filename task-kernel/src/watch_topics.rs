@@ -4,13 +4,13 @@
 
 use std::collections::BTreeMap;
 
-use runtime::event::{fnv1a, EffectSpec, Event, Projection};
-use serde::{Deserialize, Serialize};
-use serde_json::Value;
 pub use conditions::{
     asked_with, bounded, carried, carried_under, counted, cut, digest_id, level, prefix, resend,
     settle, settle_levelled, Carried, Change, Condition, Published, Report, Standing, LINE_BYTES,
 };
+use runtime::event::{fnv1a, EffectSpec, Event, Projection};
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
 
 use crate::answers::{answered_spec, lost_at_restart, WATCH_PUBLISH};
 
@@ -643,12 +643,18 @@ mod tests {
         row.pass("r", held.clone(), 5_000);
         let mut decider: conditions::Watching =
             serde_json::from_str(&serde_json::to_string(&row).unwrap()).unwrap();
-        assert_eq!((&decider.held, &decider.published), (&row.held, &row.published));
+        assert_eq!(
+            (&decider.held, &decider.published),
+            (&row.held, &row.published)
+        );
         let mut more = held;
         more.push(standing("c", "t", "z"));
         let by_row = row.pass("r", more.clone(), 9_000).expect("a change");
         let by_decider = decider.pass("r", more, 9_000).expect("a change");
         assert_eq!(by_row.input, serde_json::to_string(&by_decider).unwrap());
-        assert_eq!(serde_json::to_value(&row).unwrap(), serde_json::to_value(&decider).unwrap());
+        assert_eq!(
+            serde_json::to_value(&row).unwrap(),
+            serde_json::to_value(&decider).unwrap()
+        );
     }
 }

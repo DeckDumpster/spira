@@ -90,11 +90,15 @@ fn a_wake_asks_for_the_reviews_with_the_carry_and_what_it_published_and_arms_no_
         anchor: Some(5),
         ..Carry::default()
     };
-    carry.watch.pass(NAME, vec![Standing {
-        id: "stale/1".into(),
-        subject: "cr-001".into(),
-        line: "CR 001 open 20 days".into(),
-    }], 1_000);
+    carry.watch.pass(
+        NAME,
+        vec![Standing {
+            id: "stale/1".into(),
+            subject: "cr-001".into(),
+            line: "CR 001 open 20 days".into(),
+        }],
+        1_000,
+    );
     let d = turn(Event::Woke, &carry, 9_000);
     let asked = requests(&d, OBSERVE);
     assert_eq!(asked.len(), 1, "{:?}", d.effects);
@@ -170,7 +174,11 @@ fn a_live_review_at_the_limit_is_not_stale() {
         STALE * DAY * 1000,
     );
     assert!(published(&d).is_empty() && d.carry.watch.held.is_empty());
-    assert_eq!(d.next_wake_ms, Some((STALE * DAY + 1) * 1000), "it wakes when it goes stale");
+    assert_eq!(
+        d.next_wake_ms,
+        Some((STALE * DAY + 1) * 1000),
+        "it wakes when it goes stale"
+    );
 }
 
 #[test_id(tjd72hw)]
@@ -214,11 +222,19 @@ fn a_failed_open_is_held_on_all_forgets_the_request_and_wakes_a_cadence_later() 
 #[test]
 fn an_open_that_timed_out_is_held_as_timed_out_and_a_later_success_clears_it() {
     let d = turn(
-        answered(OPEN, "", Outcome::TimedOut { lost_at_restart: false }),
+        answered(
+            OPEN,
+            "",
+            Outcome::TimedOut {
+                lost_at_restart: false,
+            },
+        ),
         &Carry::default(),
         7_000,
     );
-    assert!(published(&d)[0].set["all"].text.ends_with("failed: timed out"));
+    assert!(published(&d)[0].set["all"]
+        .text
+        .ends_with("failed: timed out"));
     let ok = turn(
         answered(OPEN, "", Outcome::Succeeded("007 u".into())),
         &d.carry,
@@ -257,11 +273,20 @@ fn a_publish_lost_at_restart_is_said_again_for_what_is_still_held() {
     );
     let lost = serde_json::to_string(&published(&d)[0]).unwrap();
     let again = turn(
-        answered(PUBLISH, &lost, Outcome::TimedOut { lost_at_restart: true }),
+        answered(
+            PUBLISH,
+            &lost,
+            Outcome::TimedOut {
+                lost_at_restart: true,
+            },
+        ),
         &d.carry,
         20 * DAY * 1000 + 5,
     );
-    assert_eq!(published(&again)[0].set.keys().collect::<Vec<_>>(), ["cr-001"]);
+    assert_eq!(
+        published(&again)[0].set.keys().collect::<Vec<_>>(),
+        ["cr-001"]
+    );
     assert_eq!(again.carry, d.carry);
 }
 
@@ -276,7 +301,10 @@ fn an_unparsable_or_failed_observe_changes_nothing_where_a_parsed_one_would() {
         Outcome::Failed("down".into()),
     ] {
         let d = turn(answered(OBSERVE, "", outcome), &carry, 1_000);
-        assert_eq!((d.effects.len(), &d.carry, d.next_wake_ms), (0, &carry, None));
+        assert_eq!(
+            (d.effects.len(), &d.carry, d.next_wake_ms),
+            (0, &carry, None)
+        );
     }
 }
 
@@ -292,7 +320,8 @@ fn the_config_reads_the_cadence_in_seconds_and_the_stale_age_in_days() {
         })
     );
     for (interval, stale) in [("0", "14"), ("300", "0"), ("300", "x")] {
-        let refused = Decide::configure(&Values::of([(INTERVAL_KEY, interval), (STALE_KEY, stale)]));
+        let refused =
+            Decide::configure(&Values::of([(INTERVAL_KEY, interval), (STALE_KEY, stale)]));
         assert!(refused.is_err(), "{interval} {stale}");
     }
 }
