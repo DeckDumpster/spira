@@ -265,13 +265,6 @@ fn a_wake_the_store_alone_brings_reads_offline_and_any_other_cause_or_a_due_reac
     assert!(asked(woke(&ahead, &["store:planning/sp-1"])));
 }
 
-#[test_id(tth5hah)]
-#[test]
-fn an_issue_delivery_wakes_the_decider_with_the_forge_it_declares() {
-    assert_eq!(Decide::FORGE, [ForgeKind::Issue]);
-    assert!(!woke(&Carry::default(), &["forge:issue"]).effects.is_empty());
-}
-
 #[test_id(tr22tqc)]
 #[test]
 fn a_halted_snapshot_decides_nothing_and_leaves_the_carry() {

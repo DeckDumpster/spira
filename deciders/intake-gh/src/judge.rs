@@ -29,13 +29,8 @@ fn find<'a>(store: &'a [KnownRef], ext_ref: &str) -> Option<&'a KnownRef> {
     store.iter().find(|k| k.ext_ref == ext_ref)
 }
 
-/// The pure decision over one snapshot: the next carry and the acts.
-///
-/// `logic::ingest_repo`'s rules, in its order, over answers the probe already has. Two
-/// differences, both forced by the seen file becoming carried state: the first read of a slug
-/// is the read with no carried set (the old file's absence), so it baselines even when the
-/// store already holds refs for it; and a settled number joins the set, so a tracked ref is
-/// noted once, not every tick. An effect's outcome settles nothing: only the store's ref does.
+/// The next carry and the acts for one snapshot. An effect's outcome settles nothing: only the
+/// store's ref does.
 pub fn judge(carry: &Carry, snap: &Snapshot) -> (Carry, Vec<Act>, Option<String>) {
     let mut next = carry.clone();
     let mut acts = vec![];
@@ -481,9 +476,7 @@ pub(crate) fn publication(changed: &Topics, now: u64) -> Option<Act> {
     })
 }
 
-/// The post-check `logic::ingest_repo` ran after filing, run on the next tick's snapshot: every
-/// work bead that carries no `scope` label, which no rune can claim. A settled bead needs no
-/// claim.
+/// The in-flight work beads that carry no `scope` label, which no rune can claim.
 pub fn unclaimable(snap: &Snapshot, scope: &str) -> Vec<String> {
     snap.store
         .iter()
@@ -496,9 +489,7 @@ pub fn unclaimable(snap: &Snapshot, scope: &str) -> Vec<String> {
         .collect()
 }
 
-/// What the topics hold after a pass over `snap` whose decision `refused`, with `left` the
-/// unclaimable beads and the line that names them; `next` is the carry that decision left. A halted
-/// pass judges nothing, so it ends nothing.
+/// What the topics hold after a pass; a halted pass judges nothing, so it ends nothing.
 pub(crate) fn standing(
     watch: &Watching,
     snap: &Snapshot,
@@ -564,8 +555,8 @@ fn held_backlogs(
     }).collect()
 }
 
-/// One condition per bead repo with refused filings. Built from carried facts alone, so it moves
-/// only when the set of refs does; `watch.kept` would go on naming the old set.
+/// One condition per bead repo with refused filings, built from carried facts alone so its line
+/// moves only when the set of refs does.
 fn refused_filings(unfiled: &BTreeMap<String, Refusal>) -> Vec<Standing> {
     let mut by_repo: BTreeMap<&str, Vec<(&str, &Refusal)>> = BTreeMap::new();
     for (ext_ref, r) in unfiled {
@@ -598,10 +589,7 @@ pub(crate) fn keeping_the_end(line: String) -> String {
     format!("{}{GAP}{}", &line[..head], &line[tail..])
 }
 
-/// How long after this pass the next must run for something it left undone, or none: the reset a
-/// rate-limited answer names (a retry spacing when it names none or one already past), the alarm
-/// 3 h after the last good read until it has been raised, a failed read, and a carried-open
-/// number the page lacks and no answer settled.
+/// How long after this pass the next must run for something it left undone, or none.
 pub(crate) fn look_after_ms(next: &Carry, snap: &Snapshot, alarmed: bool) -> Option<u64> {
     let mut waits = vec![];
     for t in &snap.targets {

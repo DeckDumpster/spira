@@ -1,11 +1,6 @@
 //! `intake.gh`'s row: the decision is the `intake-gh` decider's, called on the decider contract.
 //! Here are the observe, which reads GitHub, the page cache, git config and the registry for it,
 //! and the runners that file, note, close, mail and publish what it asks for.
-//!
-//! The observe is a request the decider makes with the store's refs it was handed as a fact;
-//! every GitHub answer is counted on `spira_gh_api_calls` as `intake.gh`, and each open-issue page
-//! is asked with the ETag of that URL's last 200, a 304 being decided as the body kept beside it
-//! on disk under the run directory.
 
 use std::collections::BTreeMap;
 
@@ -969,7 +964,7 @@ impl<S: task_kernel::Settings + 'static, E: crate::Host + Needs> Row<S, E> {
         cadence_ms: |_| WAKE_GAP_MS,
         files: |_| vec![],
         units: |_| vec![],
-        forge: &[runtime::ForgeKind::Issue],
+        forge: task_kernel::forge_of!(Decide),
         topics: &[],
         period: None,
         effects: EFFECTS,
@@ -1018,6 +1013,20 @@ impl Needs for crate::tests::Nowhere {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::tests::{Nowhere, Pins};
+
+    #[test_id(tvhtwr9)]
+    #[test]
+    fn the_row_wakes_on_the_issue_deliveries_the_decider_declares_and_on_the_store_it_reads() {
+        let row = Row::<Pins, Nowhere>::TASK;
+        assert_eq!(row.forge, [runtime::ForgeKind::Issue]);
+        assert!(matches!(
+            row.reads,
+            task_kernel::Reads::Only(prefixes) if prefixes == ["planning/", "lifecycle/"]
+        ));
+        let woken = (row.wake)(&Pins(BTreeMap::new()), runtime::Wake::default());
+        assert!(woken.keys, "a store change wakes the run");
+    }
 
     #[test_id(tsc2igk)]
     #[test]
