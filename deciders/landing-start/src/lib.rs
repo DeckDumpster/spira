@@ -65,6 +65,14 @@ pub struct Config {
     pub log_keep: u64,
 }
 
+/// `SPIRA_LAND_MAXSEC`: seconds, or 0 for a leg with no runtime cap.
+fn max_secs(values: &Values) -> Result<u64, String> {
+    let raw = values.get("SPIRA_LAND_MAXSEC")?;
+    raw.trim()
+        .parse()
+        .map_err(|_| format!("SPIRA_LAND_MAXSEC must be a whole number of seconds, got {raw:?}"))
+}
+
 /// What the start's runner is handed.
 #[derive(Serialize)]
 struct Start {
@@ -99,7 +107,7 @@ impl Decider for Decide {
 
     fn configure(values: &Values) -> Result<Config, String> {
         Ok(Config {
-            max_secs: values.positive("SPIRA_LAND_MAXSEC")?,
+            max_secs: max_secs(values)?,
             log_cap_mb: values.positive("SPIRA_LANDING_LOG_CAP_MB")?,
             log_keep: values.positive("SPIRA_LANDING_LOG_KEEP")?,
         })
@@ -177,7 +185,7 @@ mod tests {
     const CERTIFIED: &str = r#"[{"bead_id":"sp-a","state":"CERTIFIED"}]"#;
     const NOTHING: &str = r#"[{"bead_id":"sp-a","state":"WORKING"},{"bead_id":"sp-b","state":"LANDED"}]"#;
 
-    fn turn(seen: &Seen, rows: &str) -> Decision<()> {
+    fn turn_with(seen: &Seen, rows: &str, config: &Config) -> Decision<()> {
         let facts = Facts {
             reads: [(ROWS.to_string(), rows.to_string())].into(),
             published: [(FACT.to_string(), serde_json::to_string(seen).unwrap())].into(),
@@ -189,8 +197,12 @@ mod tests {
             facts: Ok(&facts),
             delivered: &[],
             carried: &(),
-            config: &config(),
+            config,
         })
+    }
+
+    fn turn(seen: &Seen, rows: &str) -> Decision<()> {
+        turn_with(seen, rows, &config())
     }
 
     fn starts(d: &Decision<()>) -> Vec<serde_json::Value> {
@@ -310,5 +322,41 @@ mod tests {
             let why = Decide::configure(&Values::of(rest)).err().expect("refused");
             assert!(why.contains(key), "{why}");
         }
+    }
+
+    #[test_id(tar7a1w)]
+    #[test]
+    fn a_pinned_runtime_cap_of_zero_still_starts_the_leg_with_no_cap() {
+        let uncapped = Config {
+            max_secs: 0,
+            ..config()
+        };
+        let d = turn_with(&idle(), CERTIFIED, &uncapped);
+        assert_eq!(
+            starts(&d),
+            [serde_json::json!({"max_secs": 0, "log_cap_mb": 7, "log_keep": 3})]
+        );
+        let all = [
+            ("SPIRA_LAND_MAXSEC", "0"),
+            ("SPIRA_LANDING_LOG_CAP_MB", "32"),
+            ("SPIRA_LANDING_LOG_KEEP", "8"),
+        ];
+        assert_eq!(Decide::configure(&Values::of(all)).map(|c| c.max_secs), Ok(0));
+        let why = Decide::configure(&Values::of([all[1], all[2], ("SPIRA_LAND_MAXSEC", "soon")]))
+            .err()
+            .expect("refused");
+        assert!(why.contains("SPIRA_LAND_MAXSEC"), "{why}");
+    }
+
+    #[test_id(t4926yp)]
+    #[test]
+    fn a_start_and_the_next_deny_list_expiry_are_both_asked_for_in_one_turn() {
+        let seen = Seen {
+            deny_expiry_ms: Some(NOW_MS + 5_000),
+            ..idle()
+        };
+        let d = turn(&seen, CERTIFIED);
+        assert_eq!(starts(&d).len(), 1);
+        assert_eq!(d.next_wake_ms, Some(NOW_MS + 5_000));
     }
 }
