@@ -3147,6 +3147,7 @@ dependencies = [
  "queue",
  "round-vm",
  "runtime",
+ "runtime-host",
  "sentinel",
  "serde",
  "serde_json",
