@@ -172,12 +172,12 @@ fn a_plan_whose_remote_moved_to_another_ancestor_of_the_head_writes_nothing() {
     assert_eq!(f.remote_tip(), f.a);
     f.moved_by_the_second_clone(&f.b);
     let said = f.push_forge(&f.plan(&f.a, &f.c)).unwrap();
-    assert_eq!(said.outcome.as_str(), "dropped", "{said:?}");
     assert_eq!(
         f.remote_tip(),
         f.b,
         "C is a fast-forward of B, and was not pushed"
     );
+    assert_eq!(said.outcome.as_str(), "dropped", "{said:?}");
     assert_eq!((f.settled_records(), f.push_lines()), (0, 0));
 }
 
@@ -187,12 +187,12 @@ fn a_plan_the_landing_ref_the_lane_or_the_evidence_has_left_writes_nothing() {
     let f = fixture();
     let d = commit(&f.checkout, "d", "spira: land sp-d");
     let said = f.push_forge(&f.plan(&f.a, &f.c)).unwrap();
-    assert_eq!(said.outcome.as_str(), "dropped", "{said:?}");
     assert_eq!(
         f.remote_tip(),
         f.a,
         "the landing ref is at {d}, not the plan's head"
     );
+    assert_eq!(said.outcome.as_str(), "dropped", "{said:?}");
 
     let f = fixture();
     spira_config::scoped_stop::pause_repo(
@@ -206,15 +206,15 @@ fn a_plan_the_landing_ref_the_lane_or_the_evidence_has_left_writes_nothing() {
     )
     .unwrap();
     let said = f.push_forge(&f.plan(&f.a, &f.c)).unwrap();
-    assert_eq!(said.outcome.as_str(), "held", "{said:?}");
     assert_eq!(f.remote_tip(), f.a);
+    assert_eq!(said.outcome.as_str(), "held", "{said:?}");
 
     let f = fixture();
     std::fs::remove_file(f.run.join("local-pass/full-suite").join(&f.c)).unwrap();
     let said = f.push_forge(&f.plan(&f.a, &f.c)).unwrap();
+    assert_eq!(f.remote_tip(), f.a);
     assert_eq!(said.outcome.as_str(), "missing", "{said:?}");
     assert!(said.command.contains("evidence-full-suite"), "{said:?}");
-    assert_eq!(f.remote_tip(), f.a);
     assert_eq!(f.settled_records(), 0);
 }
 
