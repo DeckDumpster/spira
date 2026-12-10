@@ -407,7 +407,8 @@ pub trait Decider: Send + Sync {
         0
     }
 
-    /// Reads the values of the keys the declaration names; a value it refuses stops the start.
+    /// Reads the values of the keys the declaration names; a value it refuses registers the task
+    /// refused, naming the reason, and it takes no turn while every other task runs.
     fn configure(values: &Values) -> Result<Self::Config, String>;
 
     /// The facts a turn is given.

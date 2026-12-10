@@ -143,7 +143,7 @@ impl<S: task_kernel::Settings + 'static, E: crate::Host> Row<S, E> {
         plane: runtime::Plane::Work,
         signal: &[],
         boot,
-        cadence_ms: |s| task_kernel::decide::min_gap_ms::<Decide>(NAME, KEYS, s.task_config()),
+        cadence_ms: |s| task_kernel::decide::min_gap_ms::<Decide>(KEYS, s.task_config()),
         files: |_| vec![],
         units: |_| vec![],
         forge: &[],

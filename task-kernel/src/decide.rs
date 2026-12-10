@@ -273,16 +273,33 @@ pub fn join<D: Decider>(rows: &BTreeMap<String, String>) -> String {
     runtime::rows::join(rows, &parts::<D>())
 }
 
-/// The values of `keys` among `config`, for the decider `name`'s [`Decider::configure`].
-fn configured<D: Decider>(name: &str, keys: &[&str], config: &BTreeMap<String, String>) -> D::Config {
-    let values = keys.iter().map(|k| {
-        let value = config.get(*k).map(String::as_str);
-        (
-            *k,
-            value.unwrap_or_else(|| panic!("{name}: {k} is not in the settings — refusing")),
-        )
-    });
-    D::configure(&Values::of(values)).unwrap_or_else(|e| panic!("{name}: {e}"))
+/// The values of `keys` among `config` handed to the decider's [`Decider::configure`], or why the
+/// decider is refused: a key the settings lack or a value it refuses.
+fn configured<D: Decider>(
+    keys: &[&str],
+    config: &BTreeMap<String, String>,
+) -> Result<D::Config, String> {
+    let mut values = vec![];
+    for k in keys {
+        let value = config
+            .get(*k)
+            .ok_or_else(|| format!("{k} is not in the settings — refusing"))?;
+        values.push((*k, value.as_str()));
+    }
+    D::configure(&Values::of(values))
+}
+
+/// What a decider whose config is refused registers as: it hears nothing and takes no turn.
+struct Refused;
+
+impl Handler for Refused {
+    fn interests(&self) -> &[EventKindTag] {
+        &[]
+    }
+
+    fn handle(&self, _: &Ctx, _: &Projection, _: &Event) -> Vec<Command> {
+        vec![]
+    }
 }
 
 /// The source program a decider's reads go to: the program whose message one of its declared
@@ -301,8 +318,8 @@ fn source_of(name: &str, asks: &[Ask], effects: &[&str]) -> Option<String> {
 }
 
 /// The registration of the decider `D` declared as `name` with `keys` and `effects`: its config
-/// keys' values are taken from `config` and handed to [`Decider::configure`], whose refusal stops
-/// the start naming the task.
+/// keys' values are taken from `config` and handed to [`Decider::configure`]. A refused config
+/// registers the task refused, with the reason, and it takes no turn.
 pub fn registration<D: Decider + Default + 'static>(
     name: &str,
     keys: &[&str],
@@ -310,15 +327,18 @@ pub fn registration<D: Decider + Default + 'static>(
     config: &BTreeMap<String, String>,
 ) -> Registration {
     declared_keys::<D>(name, keys);
-    let configured = configured::<D>(name, keys, config);
     let decider = D::default();
+    let wiring = Wiring::derived(name, source_of(name, decider.declares(), effects).as_deref());
+    let configured = match configured::<D>(keys, config) {
+        Ok(configured) => configured,
+        Err(why) => return Registration::new(name, Refused).with_refused(Some(why)),
+    };
     let asks: Vec<Ask> = decider
         .declares()
         .iter()
         .filter(|a| a.published().is_none())
         .cloned()
         .collect();
-    let wiring = Wiring::derived(name, source_of(name, decider.declares(), effects).as_deref());
     Registration::new(name, Decides::new(decider, configured, wiring))
         .with_facts(&asks)
         .with_rows(RowCodec {
@@ -330,9 +350,10 @@ pub fn registration<D: Decider + Default + 'static>(
         })
 }
 
-/// The least time between two turns of the decider `D` declared as `name` with `keys`.
-pub fn min_gap_ms<D: Decider>(name: &str, keys: &[&str], config: &BTreeMap<String, String>) -> u64 {
-    D::min_gap_ms(&configured::<D>(name, keys, config))
+/// The least time between two turns of the decider `D` declared as `name` with `keys`; zero for
+/// one whose config is refused, which [`registration`] registers to take no turn.
+pub fn min_gap_ms<D: Decider>(keys: &[&str], config: &BTreeMap<String, String>) -> u64 {
+    configured::<D>(keys, config).map_or(0, |c| D::min_gap_ms(&c))
 }
 
 /// The files and directories the decider `D` watches, resolved under the roots `s` knows. A root
@@ -701,6 +722,94 @@ mod tests {
         })
     }
 
+    #[derive(Default)]
+    struct Stepped;
+
+    impl Decider for Stepped {
+        type State = Log;
+        type Config = u64;
+
+        fn configure(values: &Values) -> Result<u64, String> {
+            values.positive("STEP_MS")
+        }
+
+        fn declares(&self) -> &[Ask] {
+            &[]
+        }
+
+        fn decide(&self, input: &Input<'_, Log, u64>) -> Decision<Log> {
+            Decision {
+                effects: vec![ask("stepped.write")],
+                carry: Log {
+                    turns: vec!["turned".into()],
+                    through: *input.config,
+                },
+                next_wake_ms: Some(input.now_ms + *input.config),
+            }
+        }
+    }
+
+    fn stepped(name: &str, config: &[(&str, &str)]) -> Registration {
+        let config = config
+            .iter()
+            .map(|(k, v)| (k.to_string(), v.to_string()))
+            .collect();
+        registration::<Stepped>(name, &["STEP_MS"], &["stepped.write"], &config)
+    }
+
+    #[test_id(tqqotiz)]
+    #[test]
+    fn a_value_configure_refuses_or_a_key_the_settings_lack_registers_the_task_refused_naming_it() {
+        let rig = TaskRig::among(
+            1,
+            vec![
+                stepped("zero", &[("STEP_MS", "0")]),
+                stepped("absent", &[]),
+                stepped("fine", &[("STEP_MS", "5")]),
+            ],
+        )
+        .unwrap();
+        let refused: BTreeMap<String, Option<String>> = rig
+            .engine()
+            .status()
+            .tasks
+            .into_iter()
+            .map(|t| (t.name, t.refused))
+            .collect();
+        assert_eq!(
+            refused["zero"].as_deref(),
+            Some("STEP_MS must be a positive integer, got \"0\"")
+        );
+        assert_eq!(
+            refused["absent"].as_deref(),
+            Some("STEP_MS is not in the settings — refusing")
+        );
+        assert_eq!(refused["fine"], None);
+        assert_eq!(min_gap_ms::<Stepped>(&["STEP_MS"], &BTreeMap::new()), 0);
+    }
+
+    struct Quiet;
+
+    impl Plan for Quiet {}
+
+    #[test_id(tjo44qp)]
+    #[test]
+    fn a_decider_whose_config_is_refused_takes_no_turn_while_the_others_take_theirs() {
+        let healthy = registration::<Scripted<Quiet>>("healthy", &[], &[], &BTreeMap::new());
+        let mut rig = TaskRig::among(1, vec![stepped("refused", &[("STEP_MS", "0")]), healthy])
+            .unwrap()
+            .double("stepped.write", |_| Ok("written".into()));
+        for name in ["refused", "healthy"] {
+            let (_, stream, tick) = boot(name);
+            rig.tick(stream, tick).unwrap();
+        }
+        rig.advance(60_000).unwrap();
+        rig.run_until_idle().unwrap();
+        assert_eq!(first_words(turns(&rig, "healthy")), ["woke delivered=[]"]);
+        assert_eq!(states(&rig, "refused"), 0);
+        assert!(rig.requested().is_empty(), "{:?}", rig.requested().len());
+    }
+
     struct Asks;
 
     impl Plan for Asks {
@@ -996,13 +1105,10 @@ mod tests {
 
     #[test_id(thsgffg)]
     #[test]
-    fn a_unit_key_the_settings_lack_or_the_declaration_omits_stops_the_row_naming_task_and_key() {
+    fn a_unit_key_the_settings_lack_refuses_the_row_and_one_the_declaration_omits_stops_it_naming_the_key() {
         let row = composed!(Scripted<OnUnit>, &["UNIT_KEY"]);
-        let why = std::panic::catch_unwind(|| (row.build)(&crate::fixture::Pins::of(&[])))
-            .err()
-            .map(|e| *e.downcast::<String>().unwrap())
-            .unwrap();
-        assert!(why.starts_with("t:") && why.contains("UNIT_KEY"), "{why}");
+        let why = (row.build)(&crate::fixture::Pins::of(&[])).refused.unwrap();
+        assert!(why.contains("UNIT_KEY"), "{why}");
         let undeclared = composed!(Scripted<OnUnit>, &[]);
         let why = std::panic::catch_unwind(|| {
             (undeclared.build)(&crate::fixture::Pins::of(&[("UNIT_KEY", "u")]))
@@ -1063,11 +1169,8 @@ mod tests {
         rig.deliver_files(&["elsewhere/file"]).unwrap();
         rig.advance(120_000).unwrap();
         assert_eq!(turns(&rig, "t").len() - before, 1);
-        let why = std::panic::catch_unwind(|| (row.build)(&crate::fixture::Pins::of(&[])))
-            .err()
-            .map(|e| *e.downcast::<String>().unwrap())
-            .unwrap();
-        assert!(why.starts_with("t:") && why.contains("WATCH_KEY"), "{why}");
+        let why = (row.build)(&crate::fixture::Pins::of(&[])).refused.unwrap();
+        assert!(why.contains("WATCH_KEY"), "{why}");
     }
 
     struct Deep;
