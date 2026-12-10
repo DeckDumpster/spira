@@ -11,20 +11,31 @@ pub(super) fn config_with(policy: Policy) -> Config {
     }
 }
 
-pub(super) fn turn_with(
-    policy: &Policy,
+/// `event` decided at `now_ms` under `config`.
+pub(super) fn turn_at(
+    config: &Config,
+    now_ms: u64,
     event: Event,
     carried: &Kept,
     facts: &Facts,
 ) -> Decision<Kept> {
     Decide::default().decide(&Input {
         event: &event,
-        now_ms: NOW,
+        now_ms,
         facts: Ok(facts),
         delivered: &[],
         carried,
-        config: &config_with(policy.clone()),
+        config,
     })
+}
+
+pub(super) fn turn_with(
+    policy: &Policy,
+    event: Event,
+    carried: &Kept,
+    facts: &Facts,
+) -> Decision<Kept> {
+    turn_at(&config_with(policy.clone()), NOW, event, carried, facts)
 }
 
 pub(super) fn turn(event: Event, carried: &Kept, facts: &Facts) -> Decision<Kept> {
@@ -52,16 +63,63 @@ pub(super) fn members(ids: &[&str]) -> Vec<(String, String)> {
 
 /// The observe answered with a snapshot of `repo` at [`NOW`].
 pub(super) fn observe_answer(repo: Repo) -> Event {
-    let snap = Snapshot {
+    observe_answer_at(repo, NOW)
+}
+
+pub(super) fn observe_answer_at(repo: Repo, now_ms: u64) -> Event {
+    snapshot_answer(Snapshot {
         repos: [(R.to_string(), repo)].into(),
-        now_ms: NOW,
+        now_ms,
         ..Snapshot::default()
-    };
+    })
+}
+
+pub(super) fn snapshot_answer(snap: Snapshot) -> Event {
     answered(
         OBSERVE,
         "",
         Outcome::Succeeded(serde_json::to_string(&snap).unwrap()),
     )
+}
+
+/// `repo` observed at `now_ms`, the snapshot read at the same time.
+pub(super) fn observed_at(
+    policy: &Policy,
+    carried: &Kept,
+    repo: Repo,
+    now_ms: u64,
+) -> Decision<Kept> {
+    turn_at(
+        &config_with(policy.clone()),
+        now_ms,
+        observe_answer_at(repo, now_ms),
+        carried,
+        &quiet(),
+    )
+}
+
+/// A tick at `now_ms`: what the decision says of when to look next.
+pub(super) fn woke_at(policy: &Policy, carried: &Kept, now_ms: u64) -> Option<u64> {
+    turn_at(
+        &config_with(policy.clone()),
+        now_ms,
+        Event::Woke,
+        carried,
+        &quiet(),
+    )
+    .next_wake_ms
+}
+
+pub(super) fn kept(repos: &[(&str, RepoCarry)]) -> Kept {
+    Kept {
+        carry: Carry {
+            repos: repos
+                .iter()
+                .map(|(r, c)| (r.to_string(), c.clone()))
+                .collect(),
+        },
+        ..Kept::default()
+    }
 }
 
 pub(super) fn observed_with(policy: &Policy, carried: &Kept, repo: Repo) -> Decision<Kept> {

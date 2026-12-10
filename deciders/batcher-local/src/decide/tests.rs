@@ -4,10 +4,16 @@ use decider::Facts;
 use unit_model::Exit;
 
 mod assemble;
+mod carried;
 mod cut;
+mod images;
 mod kit;
 mod landing;
 mod leg_end;
+mod next_look;
+mod selection;
+mod table;
+mod undriven;
 
 use kit::*;
 
