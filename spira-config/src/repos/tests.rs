@@ -1069,3 +1069,16 @@ fn same_repo_reads_a_checkout_and_its_linked_worktree_without_git() {
     assert!(same_repo(&s(&main), &s(&wt)));
     assert!(!same_repo(&s(&main), &s(&other)));
 }
+
+#[test_id(t2zcqtq)]
+#[test]
+fn the_checkout_a_repo_map_file_gives_a_repo_is_read_from_the_file_and_an_unmapped_one_is_refused()
+{
+    const ROOT: &str = "mapped-root"; // not a path: a repo-map field read back verbatim, never opened
+    let (t, map) = map_holding(&format!("alpha | {ROOT} | push\n"));
+    assert_eq!(root_in_map(&map, "alpha"), Ok(ROOT.to_string()));
+    let ghost = root_in_map(&map, "ghost").unwrap_err();
+    assert!(ghost.contains("ghost"), "{ghost}");
+    let missing = root_in_map(&t.path().join("no-map"), "alpha").unwrap_err();
+    assert!(missing.contains("no-map"), "{missing}");
+}

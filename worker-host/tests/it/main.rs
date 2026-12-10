@@ -9,6 +9,7 @@
 extern crate spira_test_id;
 
 mod backup_age;
+mod off_box;
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
