@@ -1,6 +1,6 @@
 //! A product host writes findings as JSON filings under `<home>/filings/outbox`. Each filing
 //! becomes one builder bead per (host, class): filed when none is open, appended to when one is.
-//! This crate reads, parses and words filings; the scheduler's `intake.filings` task decides.
+//! This crate reads and parses filings and acts on them; the scheduler's `intake.filings` task decides.
 
 #[cfg(test)]
 #[macro_use]
@@ -88,33 +88,10 @@ pub fn parse_filing(json: &str) -> Result<Filing, String> {
     })
 }
 
-pub fn new_bead_body(host: &Host, name: &str, f: &Filing) -> String {
-    let build = if f.body.contains("## Build") {
-        String::new()
-    } else {
-        "\n\n## Build\n\nAct on the findings listed above in this repo, then confirm the producing check reports none of them.".into()
-    };
-    format!(
-        "{}{build}\n\nCollected from {}: {name}\n",
-        f.body.trim_end(),
-        host.name
-    )
-}
-
-pub fn append_body(host: &Host, name: &str, f: &Filing) -> String {
-    format!(
-        "## Filing {name} from {}\n\n{}\n",
-        host.name,
-        f.body.trim_end()
-    )
-}
-
 pub trait World {
     fn list(&self, h: &Host) -> Result<Vec<String>, String>;
     fn read(&self, h: &Host, name: &str) -> Result<String, String>;
     fn ack(&self, h: &Host, name: &str) -> Result<(), String>;
-    /// True when `id` exists and is not in a terminal state.
-    fn is_open(&self, id: &str) -> Result<bool, String>;
     fn file(&self, f: &Filing, body: &str) -> Result<String, String>;
     fn append(&self, id: &str, body: &str, note: &str) -> Result<(), String>;
 }

@@ -5,7 +5,7 @@ a deployed product; its own checks write each finding as a JSON file, a **filing
 The harness cannot be reached from those hosts, so it pulls: it reads each outbox over ssh, turns each filing
 into a builder bead or an addition to one, and acknowledges the filing on the host only after the bead holds
 it. The `intake.filings` task in `spira-runtime` decides what to do with each filing and calls the library to
-read, word and write it. The library calls `ssh`, and the lifecycle store through `LcClient` and
+read and write it. The library calls `ssh`, and the lifecycle store through `LcClient` and
 `bead::door`. The crate builds no program.
 
 ## Interface
@@ -13,7 +13,7 @@ read, word and write it. The library calls `ssh`, and the lifecycle store throug
 Config key: `SPIRA_FILINGS_HOSTS`, whitespace-separated `NAME=SSH_TARGET:HOME` entries, where `HOME` is an
 absolute directory on that host.
 
-Library entry points: `parse_hosts`, `parse_filing`, `new_bead_body`, `append_body`, the `World` trait, and
+Library entry points: `parse_hosts`, `parse_filing`, the `World` trait, and
 `real::Real`, which implements `World` over ssh and the store.
 
 On the host, the contract is a directory layout:

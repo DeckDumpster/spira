@@ -230,9 +230,6 @@ mod tests {
                 .push(format!("{}/{name}", h.name));
             Ok(())
         }
-        fn is_open(&self, id: &str) -> Result<bool, String> {
-            Ok(id == "sp-open")
-        }
         fn file(&self, _: &filings_collect::Filing, _: &str) -> Result<String, String> {
             unreachable!("filing is the scheduler's store write")
         }
@@ -393,7 +390,6 @@ mod tests {
         let input = intake_filings::ObserveInput {
             config: [("SPIRA_FILINGS_HOSTS".to_string(), HOSTS.to_string())].into(),
             skip: Default::default(),
-            beads: ["sp-open".to_string(), "sp-gone".to_string()].into(),
         };
         let said = run(
             &e,
@@ -430,11 +426,6 @@ mod tests {
                         },
                     ])
                 )]
-                .into(),
-                open: [
-                    ("sp-gone".to_string(), Ok(false)),
-                    ("sp-open".to_string(), Ok(true)),
-                ]
                 .into(),
             }
         );
