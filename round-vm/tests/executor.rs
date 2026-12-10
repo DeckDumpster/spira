@@ -26,12 +26,21 @@ run)
   echo "the pass log"
   d=round-work/.runtime/spira/batch-results
   mkdir -p $d; echo ok > $d/a.result
-  echo "runner said this" > round-runner.out ;;
+  echo "runner said this" > round-runner.out
+  touch "$EX/running"
+  # waits-on: the marker a fetch leaves while the run is on, or the stop marker; cap 600 tries
+  if [ -e "$EX/hold-run" ]; then
+    n=0; while [ ! -e "$EX/fetched-during-run" ] && [ ! -e "$EX/stopped" ] && [ $n -lt 600 ]; do n=$((n+1)); sleep 0.05; done
+  fi
+  rm -f "$EX/running" ;;
+stop) touch "$EX/stopped" ;;
 attr)
+  [ -e "$EX/attr-exits-255" ] && exit 255
   cat > "$EX/attr-$a_name.json"
   d="$EX/work/attr-results/${a_name#attr-}"
   mkdir -p "$d"; echo ok > "$d/a.result" ;;
 fetch)
+  [ -e "$EX/running" ] && touch "$EX/fetched-during-run"
   src="$EX/work/$a_path"
   [ -e "$src" ] || exit 66
   case $a_path in */) cp -r "$src". "$a_into/" ;; *) cp "$src" "$a_into/" ;; esac ;;
@@ -67,18 +76,23 @@ impl Fixture {
         for d in [
             f.executor(),
             f.executor().join("work"),
-            f.controller(),
+            f.controller().join("bin"),
             f.executor().join("images"),
         ] {
             std::fs::create_dir_all(d).unwrap();
         }
         testkit::write_exe(
-            f.adapter(),
-            &ADAPTER.to_string().replacen(
-                "EX=\"$1\"; shift",
-                &format!("EX={:?}", f.executor()),
-                1,
+            f.controller().join("bin/podman"),
+            &format!(
+                "#!/bin/sh\necho \"$@\" >> {:?}\nexit 0\n",
+                f.controller().join("podman-calls")
             ),
+        );
+        testkit::write_exe(
+            f.adapter(),
+            &ADAPTER
+                .to_string()
+                .replacen("EX=\"$1\"; shift", &format!("EX={:?}", f.executor()), 1),
         );
         let (run, state) = (f.dir.path().join("run"), f.state());
         let config = testkit::config_fixture::fixture(
@@ -131,7 +145,11 @@ impl Fixture {
 
     fn command(&self, args: &[&str]) -> Command {
         let testenv = testkit::bin_exe("testenv");
-        let path = format!("{}:/usr/bin:/bin", testenv.parent().unwrap().display());
+        let path = format!(
+            "{}:{}:/usr/bin:/bin",
+            self.controller().join("bin").display(),
+            testenv.parent().unwrap().display()
+        );
         let mut c = Command::new(testkit::bin_exe("round-vm"));
         c.args(args)
             .env_clear()
@@ -228,9 +246,6 @@ fn an_image_only_the_executor_holds_is_present_and_the_pass_runs_and_returns_the
 fn an_image_only_the_controller_holds_is_absent_naming_the_tag_and_the_executor() {
     let f = Fixture::new("exec-absent");
     let tag = f.tag();
-    put(&f.controller(), &tag);
-    std::fs::create_dir_all(f.controller().join("images")).unwrap();
-    put(&f.controller().join("images"), &tag);
     let out = f.image_check(REPO);
     let line = String::from_utf8_lossy(&out.stdout).trim().to_string();
     assert_eq!(
@@ -247,6 +262,10 @@ fn an_image_only_the_controller_holds_is_absent_naming_the_tag_and_the_executor(
         said(&out)
     );
     assert!(!f.calls().contains("\nrun "), "{}", f.calls());
+    assert!(
+        !f.controller().join("podman-calls").exists(),
+        "the controller's container store was asked"
+    );
 }
 
 #[test_id(tvqylf0)]
@@ -254,16 +273,13 @@ fn an_image_only_the_controller_holds_is_absent_naming_the_tag_and_the_executor(
 fn a_repository_with_no_executor_asks_the_host_store_not_the_adapter() {
     let f = Fixture::new("exec-none");
     let out = f.image_check("unlisted");
-    assert!(
-        String::from_utf8_lossy(&out.stdout).starts_with("absent "),
+    assert_eq!(
+        String::from_utf8_lossy(&out.stdout).trim(),
+        "present",
         "{}",
         said(&out)
     );
-    assert!(
-        !String::from_utf8_lossy(&out.stdout).contains("executor="),
-        "{}",
-        said(&out)
-    );
+    assert!(f.controller().join("podman-calls").exists());
     assert_eq!(f.calls(), "");
 }
 
@@ -359,4 +375,122 @@ fn an_attribution_rerun_for_the_repository_runs_through_the_adapter() {
         "{body}"
     );
     assert!(f.calls().contains("prepare attr-j1"), "{}", f.calls());
+}
+
+#[test_id(tdso1x0)]
+#[test]
+fn results_are_fetched_while_the_pass_is_still_running() {
+    let f = Fixture::new("exec-streaming");
+    let tag = f.tag();
+    put(&f.executor().join("images"), &tag);
+    put(&f.executor(), "hold-run");
+    let (tree, results) = (f.tree(), f.results());
+    let out = f
+        .command(&[
+            "run",
+            tree.to_str().unwrap(),
+            "--round-repo",
+            REPO,
+            "--suites",
+            "a",
+            "--results-dir",
+            results.to_str().unwrap(),
+        ])
+        .env("SPIRA_ROUND_VM_STREAM_SECS", "1")
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(0), "{}", said(&out));
+    assert!(
+        f.executor().join("fetched-during-run").exists(),
+        "{}",
+        f.calls()
+    );
+    assert!(results.join("a.result").is_file());
+}
+
+#[test_id(tvhjhi0)]
+#[test]
+fn a_signalled_run_stops_the_pass_on_the_executor() {
+    let f = Fixture::new("exec-stop");
+    let tag = f.tag();
+    put(&f.executor().join("images"), &tag);
+    put(&f.executor(), "hold-run");
+    let (tree, results) = (f.tree(), f.results());
+    let mut child = testkit::ChildGuard::spawn(&mut f.command(&[
+        "run",
+        tree.to_str().unwrap(),
+        "--round-repo",
+        REPO,
+        "--suites",
+        "a",
+        "--results-dir",
+        results.to_str().unwrap(),
+    ]));
+    testkit::polled("the pass starts on the executor", || {
+        f.executor().join("running").exists().then_some(())
+    });
+    let sent = Command::new("kill")
+        .args(["-TERM", &child.id().to_string()])
+        .status()
+        .unwrap();
+    assert!(sent.success());
+    testkit::polled("the executor is told to stop", || {
+        f.executor().join("stopped").exists().then_some(())
+    });
+    child.kill();
+    assert!(f.calls().contains("stop "), "{}", f.calls());
+}
+
+#[test_id(tml3emt)]
+#[test]
+fn an_executor_unreachable_at_prepare_ends_the_pass_before_it_runs() {
+    let f = Fixture::new("exec-down-prepare");
+    let tag = f.tag();
+    put(&f.executor().join("images"), &tag);
+    put(&f.executor(), "down-at-prepare");
+    let out = f.run(&[]);
+    assert_eq!(out.status.code(), Some(2), "{}", said(&out));
+    assert!(
+        said(&out).contains("is unreachable") && said(&out).contains(f.adapter().to_str().unwrap()),
+        "{}",
+        said(&out)
+    );
+    assert!(!f.calls().contains("\nrun "), "{}", f.calls());
+}
+
+#[test_id(t6urrze)]
+#[test]
+fn an_attribution_rerun_whose_adapter_exits_255_is_a_fault_not_a_verdict() {
+    let f = Fixture::new("exec-attr-255");
+    let tag = f.tag();
+    put(&f.executor().join("images"), &tag);
+    put(&f.executor(), "attr-exits-255");
+    let spool = f.dir.path().join("spool");
+    for d in ["req", "res"] {
+        std::fs::create_dir_all(spool.join(d)).unwrap();
+    }
+    let branch = testkit::git(&f.tree(), &["rev-parse", "HEAD"]);
+    std::fs::write(
+        spool.join("req/j1.req"),
+        format!("branch={branch}\nsuites=a\nbuild=artifacts\n"),
+    )
+    .unwrap();
+    let (tree, results) = (f.tree(), f.results());
+    let mut child = testkit::ChildGuard::spawn(&mut f.command(&[
+        "run",
+        tree.to_str().unwrap(),
+        "--round-repo",
+        REPO,
+        "--results-dir",
+        results.to_str().unwrap(),
+        "--attr-spool",
+        spool.to_str().unwrap(),
+        "--no-corpus",
+    ]));
+    let done = testkit::polled("the rerun finishes", || {
+        std::fs::read_to_string(spool.join("res/j1.done")).ok()
+    });
+    put(&spool, "close");
+    child.kill();
+    assert_eq!(done.trim(), "rc=2");
 }

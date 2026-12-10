@@ -294,6 +294,7 @@ impl Remote for ExecutorRemote {
             Some(Duration::from_secs(24 * 3600)),
         ) {
             Ok(_) => Ok(0),
+            Err(Fail::Exited(255, said)) => Err(ex.said("attr", Fail::Exited(255, said))),
             Err(Fail::Exited(rc, _)) => Ok(rc),
             Err(f) => Err(ex.said("attr", f)),
         }
@@ -328,8 +329,8 @@ impl Host for ExecutorHost<'_> {
     fn image_tag(&self, tree: &Path, commit: &str) -> Result<String, String> {
         self.inner.image_tag(tree, commit)
     }
-    fn image_present(&self, tag: &str) -> bool {
-        self.executor.image(tag).unwrap_or(false)
+    fn image_present(&self, _tag: &str) -> bool {
+        unreachable!("a pass on an executor asks the executor, never this host's store")
     }
     fn mirror_ref(&self, tree: &Path, branch: &str, as_ref: &str) -> Result<String, String> {
         let tree_arg = tree.to_string_lossy();

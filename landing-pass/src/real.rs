@@ -1283,7 +1283,9 @@ fn parse_image_check(out: &str) -> ImageCheck {
                     executor: executor.to_string(),
                 }
             }
-            None if !said.trim().is_empty() => ImageCheck::Absent(said.trim().to_string()),
+            None if !said.trim().is_empty() && !said.trim().starts_with("executor=") => {
+                ImageCheck::Absent(said.trim().to_string())
+            }
             _ => {
                 ImageCheck::Unreadable(format!("unrecognised image-check answer {:?}", out.trim()))
             }
@@ -3012,5 +3014,31 @@ mod context_tests {
         ]);
         let (s, _) = parse_context("run=/nonexistent\0", &home).unwrap();
         assert_eq!(s.text_only, ["notes/", "X.txt"]);
+    }
+}
+
+#[cfg(test)]
+mod image_check_answer_tests {
+    use super::*;
+
+    #[test_id(tcg1bn9)]
+    #[test]
+    fn the_image_check_answer_names_the_executor_that_lacks_the_image() {
+        assert_eq!(parse_image_check("present\n"), ImageCheck::Present);
+        assert_eq!(
+            parse_image_check("absent f2656\n"),
+            ImageCheck::Absent("f2656".into())
+        );
+        assert_eq!(
+            parse_image_check("absent f2656 executor=adapter-x\n"),
+            ImageCheck::ExecutorAbsent {
+                tag: "f2656".into(),
+                executor: "adapter-x".into()
+            }
+        );
+        assert!(matches!(
+            parse_image_check("absent  executor=adapter-x\n"),
+            ImageCheck::Unreadable(_)
+        ));
     }
 }

@@ -161,7 +161,9 @@ fn parse_image_check(out: &str) -> ImageCheck {
                     executor: executor.to_string(),
                 }
             }
-            None if !said.trim().is_empty() => ImageCheck::Absent(said.trim().to_string()),
+            None if !said.trim().is_empty() && !said.trim().starts_with("executor=") => {
+                ImageCheck::Absent(said.trim().to_string())
+            }
             _ => {
                 ImageCheck::Unreadable(format!("unrecognised image-check answer {:?}", out.trim()))
             }
