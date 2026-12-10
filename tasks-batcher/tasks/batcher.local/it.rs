@@ -38,10 +38,9 @@ fn served() -> LcStore {
 fn world(open: Option<bl::Round>) -> impl Fn(&str) -> Result<String, String> + Send + Sync {
     move |input| {
         let asked: bl::ObserveIn = serde_json::from_str(input).map_err(|e| e.to_string())?;
-        let rows: Vec<serde_json::Value> = serde_json::from_str(
-            asked.pool.as_deref().ok_or("no pool was handed over")?,
-        )
-        .map_err(|e| e.to_string())?;
+        let rows: Vec<serde_json::Value> =
+            serde_json::from_str(asked.pool.as_deref().ok_or("no pool was handed over")?)
+                .map_err(|e| e.to_string())?;
         let pool = rows
             .iter()
             .map(|r| {
@@ -135,14 +134,19 @@ fn a_unit_ran_for_the_certify_leg_of_the_round_the_queue_holds_asks_to_certify_a
         .iter()
         .find(|r| r.name == bl::CERTIFY)
         .expect("the certify leg is started");
-    let unit = serde_json::from_str::<bl::Leg>(&started.input).unwrap().unit;
+    let unit = serde_json::from_str::<bl::Leg>(&started.input)
+        .unwrap()
+        .unit;
     let ran = UnitRan {
         handle: UnitHandle::of(bl::NAME, &unit).unwrap(),
         exit: Exit::Code(0),
         duration_ms: 1,
     };
-    rig.deliver(stream, EventKind::new(runtime::units::UNIT_RAN, &ran_body(&ran)))
-        .expect("the leg's end is heard");
+    rig.deliver(
+        stream,
+        EventKind::new(runtime::units::UNIT_RAN, &ran_body(&ran)),
+    )
+    .expect("the leg's end is heard");
     let asked: Vec<&str> = rig.requested().iter().map(|r| r.name.as_str()).collect();
     let at = |name: &str| asked.iter().rposition(|n| *n == name).expect(name);
     assert!(at(bl::LC_CERTIFY) < at(bl::LAND), "{asked:?}");

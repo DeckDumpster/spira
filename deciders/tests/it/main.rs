@@ -23,7 +23,11 @@ pub fn registration<D: decider::Decider + Default + 'static>(
     let reg = task_kernel::decide::registration::<D>(
         &declared.name,
         &keys,
-        &declared.effects.iter().map(String::as_str).collect::<Vec<_>>(),
+        &declared
+            .effects
+            .iter()
+            .map(String::as_str)
+            .collect::<Vec<_>>(),
         &config,
     );
     let signal: Vec<&'static str> = declared
