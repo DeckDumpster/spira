@@ -919,7 +919,8 @@ pub fn unjudged_reference(repo: &str) -> String {
 pub struct NoOutcome {
     pub batch: String,
     pub head: String,
-    pub members: Vec<(String, String)>,
+    /// `core::round_key` of the members at their tips.
+    pub members: String,
     /// The pause this end wrote was seen standing and the machine has not lifted it since.
     #[serde(default)]
     pub pause_seen: bool,
@@ -3141,12 +3142,11 @@ impl Machine<'_> {
         {
             return;
         }
-        if open.red
-            && open.phase == "attributing"
-            && self.adoptable(open, repo)
-            && !self.attribution_refused(open, repo)
-        {
-            self.adopt_red(open, st, repo);
+        if open.red && open.phase == "attributing" && self.adoptable(open, repo) {
+            // A refused round is not redriven either: that would be a retry with no changed input.
+            if !self.attribution_refused(open, repo) {
+                self.adopt_red(open, st, repo);
+            }
             return;
         }
         let unfit = unfit_of(open, repo);
@@ -3227,6 +3227,7 @@ impl Machine<'_> {
             .cloned()
             .zip(open.tips.iter().cloned())
             .collect();
+        let members = core::round_key(&members);
         let Some(i) = self
             .rc
             .no_outcome
@@ -3267,7 +3268,7 @@ impl Machine<'_> {
         let entry = NoOutcome {
             batch,
             head: self.rc.head.clone(),
-            members: self.rc.members.clone(),
+            members: core::round_key(&self.rc.members),
             ..NoOutcome::default()
         };
         self.rc.no_outcome.retain(|n| (&n.batch, &n.head) != (&entry.batch, &entry.head));

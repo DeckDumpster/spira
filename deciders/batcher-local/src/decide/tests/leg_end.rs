@@ -355,6 +355,34 @@ fn changed_members_admit_one_more_attribution() {
     assert_eq!(leg_asked(&d, CORPUS).why, ATTRIBUTE);
 }
 
+#[test_id(twugyae)]
+#[test]
+fn a_refused_round_left_standing_past_the_orphan_wait_and_the_pause_bound_is_not_redriven() {
+    let policy = Policy::default();
+    let (mut carry, _) = ended_with_no_outcome();
+    let since = NOW / 1000;
+    let mut written = 0;
+    for (step, paused) in [
+        (0, Some(since)),
+        (1, Some(since)),
+        (2, Some(since)),
+        (3, None),
+    ] {
+        let at = NOW + step * policy.orphan_wait_s * 1000;
+        let d = observed_at(&policy, &carry, red_listed(red_round(), paused), at);
+        for refused in [CORPUS, REDRIVE, ABANDON] {
+            assert!(
+                !names(&d).contains(&refused.to_string()),
+                "step {step}: {:?}",
+                names(&d)
+            );
+        }
+        written += pauses(&d);
+        carry = d.carry;
+    }
+    assert_eq!(written, 1, "only the machine's own lift past its bound");
+}
+
 #[test_id(tp1v7ub)]
 #[test]
 fn a_pause_the_machine_lifted_itself_does_not_admit_another_attribution() {
