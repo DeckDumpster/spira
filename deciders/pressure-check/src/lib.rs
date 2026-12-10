@@ -172,7 +172,7 @@ pub fn reading(seen: &Seen, progress: Option<Progress>, cfg: &Config) -> Reading
         let used = u.size_mib - u.avail_mib;
         if let Some(total) = u
             .mem_total_mib
-            .filter(|t| u.tmpfs && used > t * cfg.held_max_pct / 100)
+            .filter(|t| *t > 0 && u.tmpfs && used > t * cfg.held_max_pct / 100)
         {
             standing.push(cond(
                 "tmp-held",
