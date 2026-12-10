@@ -3160,6 +3160,7 @@ dependencies = [
  "task-declaration",
  "task-kernel",
  "testenv",
+ "testkit",
  "tsd",
  "watchtower",
 ]

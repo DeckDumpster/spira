@@ -95,9 +95,7 @@ fn said(fact: &str, seen: &impl serde::Serialize) -> Result<String, String> {
 
 /// The queue throttle's stamp file.
 pub fn stamp_path(env: &Env, run: &Path) -> PathBuf {
-    (env.getenv)("SPIRA_THROTTLE_STAMP")
-        .map(PathBuf::from)
-        .unwrap_or_else(|| run.join("queue-throttled"))
+    deciders::sentinel_wire::stamp_path((env.getenv)("SPIRA_THROTTLE_STAMP"), run)
 }
 
 /// Whether a certified row's tip is on the land ref: none when the row names no real tip.

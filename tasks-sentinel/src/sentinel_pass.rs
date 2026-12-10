@@ -69,6 +69,8 @@
 //! | `sentinel-pass.incident_event` (lib.sh `event` seam: `queue.starved`, `holds.rs:113-119`) | store | 5 s | `(kind, target, title)` | already asked while the finding stands |
 //! | `sentinel-pass.reflect` (`unit.start` of the reflect leg over the ids, `judge.rs:76-92`) | unit | 10 s | cooldown window | in cooldown; progressed > 0 |
 //! | `sentinel-pass.phase_metric` (`tsd-write --family sentinel-phase`, `pass.rs:177-207`) | host (in-process otel) | 1 s | `(pass, check)` | — |
+//! | `sentinel-pass.alarm` (an incident raised or its held references cleared, for the six checks that left the probe: `throttle-check`, `czar-outcome-check`, `pr-stall-check`, `lock-holders-check`, `slow-query-check`, `dolt-drop-check`) | store | 30 s | `(reference, now)` | the intake's own state says the reference is not due |
+//! | `sentinel-pass.throttle` (the queue throttle's stamp written or removed, its topic said) | host | 30 s | `(engage or lift, now)` | — |
 //! | emits `call.wanted` to [[sentinel-call]] | — (Emit) | — | pass id | — |
 //!
 //! ## States
@@ -2457,10 +2459,15 @@ pub fn alarm<E: Host>(e: &E, input: &str) -> Result<String, String> {
 
 /// `sentinel-pass.throttle`: the queue throttle's stamp written or removed, and said on its topic.
 pub fn throttle<E: Host>(e: &E, input: &str) -> Result<String, String> {
+    let named = watchtower::process::getenv("SPIRA_THROTTLE_STAMP");
+    set_stamp(
+        &deciders::sentinel_wire::stamp_path(named, e.run_dir()),
+        input,
+    )
+}
+
+fn set_stamp(stamp: &std::path::Path, input: &str) -> Result<String, String> {
     use deciders::sentinel_wire::Throttle;
-    let stamp = std::env::var("SPIRA_THROTTLE_STAMP")
-        .map(std::path::PathBuf::from)
-        .unwrap_or_else(|_| e.run_dir().join("queue-throttled"));
     let to = spira_pub::report::Reporter {
         bus: Default::default(),
         name: "throttle".into(),
@@ -2472,13 +2479,14 @@ pub fn throttle<E: Host>(e: &E, input: &str) -> Result<String, String> {
             since_land_m,
         } => {
             let body = format!("since={since} depth={depth} since_land={since_land_m}m\n");
-            std::fs::write(&stamp, body).map_err(|e| format!("{THROTTLE}: {e}"))?;
-            let said = serde_json::json!({"since": since, "depth": depth, "since_land_m": since_land_m});
+            std::fs::write(stamp, body).map_err(|e| format!("{THROTTLE}: {e}"))?;
+            let said =
+                serde_json::json!({"since": since, "depth": depth, "since_land_m": since_land_m});
             to.say(spira_pub::topics::QUEUE_THROTTLE, Some(&said));
             Ok("engaged".into())
         }
         Throttle::Lift => {
-            match std::fs::remove_file(&stamp) {
+            match std::fs::remove_file(stamp) {
                 Ok(()) => to.say(spira_pub::topics::QUEUE_THROTTLE, None),
                 Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
                 Err(e) => return Err(format!("{THROTTLE}: {e}")),
@@ -2615,10 +2623,7 @@ pub const CLASSES: &[(&str, runtime::pools::EffectClass)] = &[
         runtime::pools::EffectClass::Store,
     ),
     ("sentinel-pass.strand", runtime::pools::EffectClass::Store),
-    (
-        "sentinel-pass.throttle",
-        runtime::pools::EffectClass::Host,
-    ),
+    ("sentinel-pass.throttle", runtime::pools::EffectClass::Host),
     (
         "sentinel-pass.watchtower",
         runtime::pools::EffectClass::Host,
@@ -2635,6 +2640,41 @@ mod landing_unit_tests {
             Ok(LANDING_RUN_UNIT.to_string()),
             runtime::units::unit_name(NAME, LANDING_KEY).map_err(|e| e.to_string())
         );
+    }
+}
+
+#[cfg(test)]
+mod runner_tests {
+    use super::*;
+
+    fn engage() -> String {
+        r#"{"engage":{"since":"2026-01-01T00:00:00Z","depth":9,"since_land_m":4}}"#.into()
+    }
+
+    #[test_id(trz692x)]
+    #[test]
+    fn an_engage_writes_the_stamp_and_a_lift_removes_it_and_a_lift_with_none_is_not_a_failure() {
+        let dir = testkit::TempDir::new("throttle-stamp");
+        let stamp = dir.path().join("queue-throttled");
+        assert_eq!(set_stamp(&stamp, &engage()), Ok("engaged".into()));
+        assert_eq!(
+            std::fs::read_to_string(&stamp).unwrap(),
+            "since=2026-01-01T00:00:00Z depth=9 since_land=4m\n"
+        );
+        assert_eq!(set_stamp(&stamp, r#""lift""#), Ok("lifted".into()));
+        assert!(!stamp.exists());
+        assert_eq!(set_stamp(&stamp, r#""lift""#), Ok("lifted".into()));
+    }
+
+    #[test_id(t01jdrb)]
+    #[test]
+    fn a_stamp_that_cannot_be_written_or_removed_fails_the_effect() {
+        let dir = testkit::TempDir::new("throttle-stamp-fail");
+        let stamp = dir.path().join("absent").join("queue-throttled");
+        assert!(set_stamp(&stamp, &engage()).is_err());
+        let held = dir.path().join("held");
+        std::fs::create_dir_all(held.join("inner")).unwrap();
+        assert!(set_stamp(&held, r#""lift""#).is_err());
     }
 }
 

@@ -258,6 +258,11 @@ pub struct QueueSeen {
 
 /// CERTIFIED beads whose branch still exists and whose tip is not yet on the land ref. A stale row
 /// (branch gone, or tip already merged) does not count.
+/// Where the queue throttle's stamp is: the path the environment names, else `queue-throttled` in `run`.
+pub fn stamp_path(named: Option<String>, run: &std::path::Path) -> std::path::PathBuf {
+    named.map_or_else(|| run.join("queue-throttled"), std::path::PathBuf::from)
+}
+
 pub fn depth(rows: &[Certified], seen: &[Branch]) -> i64 {
     rows.iter()
         .filter(|b| {

@@ -13,5 +13,6 @@ and the ids to look up are not known when the reads are declared, so the check k
 carry, sets them on its first wake and on each hour's turn, and decides on the wake after, a second
 later. The held alarms come from `source-disk`.
 
-At most the newest hundred trigger beads have a state read, as the lifecycle list takes at most a
-hundred ids a call; an older one reads as having no state and is left alone.
+The lifecycle list takes at most a hundred ids a call, so the check declares five state reads and
+reads the newest five hundred trigger beads' states; one older than that reads as having no state and
+is left alone.

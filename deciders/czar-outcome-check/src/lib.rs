@@ -17,12 +17,13 @@ const LABEL: &str = "SPIRA_CZAR_LABEL";
 const LOOKBACK_HOURS: &str = "SPIRA_CZAR_OUTCOME_LOOKBACK_HOURS";
 const OPEN: &str = "open";
 const CLOSED: &str = "closed";
-const STATES: &str = "states";
+const STATES: [&str; STATE_CALLS] = ["states.0", "states.1", "states.2", "states.3", "states.4"];
+/// The state reads declared: the lifecycle list takes `IDS_PER_CALL` ids a call.
+const STATE_CALLS: usize = 5;
 /// Stands for a label no bead carries, and a window that holds no closed bead, until the carry holds the real ones.
 const NO_LABEL: &str = "-";
 const NO_WINDOW: &str = "9999-12-31T00:00:00Z";
 const NO_IDS: &str = "none";
-/// The lifecycle list takes this many ids a call.
 const IDS_PER_CALL: usize = 100;
 /// The wake that follows a turn that only set what the next reads need.
 const SETTLE_MS: u64 = 1_000;
@@ -41,7 +42,7 @@ pub struct Config {
 pub struct Carry {
     pub label: String,
     pub closed_after: String,
-    pub ids: String,
+    pub ids: Vec<String>,
 }
 
 #[derive(Clone, Debug)]
@@ -66,22 +67,23 @@ impl Default for Decide {
         );
         closed.push(Arg::carried("/closed_after", NO_WINDOW)); // not a path: a JSON pointer into the carry
         closed.extend(text(&["--json", "--brief"]));
-        let mut states = text(&["list", "--ids"]);
-        states.push(Arg::carried("/ids", NO_IDS)); // not a path: a JSON pointer into the carry
-        Decide {
-            asks: vec![
-                Ask::read(
-                    OPEN,
-                    with(
-                        &["content", "list", "--label"],
-                        label(),
-                        &["--limit", "0", "--json", "--brief"],
-                    ),
+        let mut asks = vec![
+            Ask::read(
+                OPEN,
+                with(
+                    &["content", "list", "--label"],
+                    label(),
+                    &["--limit", "0", "--json", "--brief"],
                 ),
-                Ask::read(CLOSED, closed),
-                Ask::read(STATES, states),
-            ],
+            ),
+            Ask::read(CLOSED, closed),
+        ];
+        for (i, name) in STATES.iter().enumerate() {
+            let mut argv = text(&["list", "--ids"]);
+            argv.push(Arg::carried(&format!("/ids/{i}"), NO_IDS)); // not a path: a JSON pointer into the carry
+            asks.push(Ask::read(name, argv));
         }
+        Decide { asks }
     }
 }
 
@@ -186,8 +188,13 @@ fn beads_of(facts: &Facts) -> Result<Vec<TriggerBead>, String> {
             }
         }
     }
-    let listed: Vec<serde_json::Value> = serde_json::from_str(facts.read(STATES)?)
-        .map_err(|e| format!("cannot read lifecycle state ({e})"))?;
+    let mut listed: Vec<serde_json::Value> = vec![];
+    for name in STATES {
+        listed.extend(
+            serde_json::from_str::<Vec<serde_json::Value>>(facts.read(name)?)
+                .map_err(|e| format!("cannot read lifecycle state ({e})"))?,
+        );
+    }
     let states: BTreeMap<&str, &str> = listed
         .iter()
         .filter_map(|r| Some((r["bead_id"].as_str()?, r["state"].as_str()?)))
@@ -202,8 +209,8 @@ fn beads_of(facts: &Facts) -> Result<Vec<TriggerBead>, String> {
     Ok(merged)
 }
 
-/// The ids whose states the next turn reads: the newest of the beads, most a call takes.
-fn ids_of(beads: &[TriggerBead]) -> String {
+/// The ids whose states the next turn reads, newest first, in the calls the state reads declare.
+fn ids_of(beads: &[TriggerBead]) -> Vec<String> {
     let mut newest: Vec<&TriggerBead> = beads.iter().collect();
     newest.sort_by(|a, b| {
         b.created_at
@@ -212,14 +219,14 @@ fn ids_of(beads: &[TriggerBead]) -> String {
     });
     let ids: BTreeSet<&str> = newest
         .iter()
-        .take(IDS_PER_CALL)
+        .take(IDS_PER_CALL * STATE_CALLS)
         .map(|b| b.id.as_str())
         .collect();
-    if ids.is_empty() {
-        NO_IDS.to_string()
-    } else {
-        ids.into_iter().collect::<Vec<_>>().join(",")
-    }
+    ids.into_iter()
+        .collect::<Vec<_>>()
+        .chunks(IDS_PER_CALL)
+        .map(|c| c.join(","))
+        .collect()
 }
 
 /// The start of the window of closed beads, an hour's boundary as a store view holds its answer.
@@ -389,7 +396,7 @@ mod tests {
         Carry {
             label: "czar-trigger".into(),
             closed_after: window_of(&cfg(), NOW_S),
-            ids: "sp-a,sp-b".into(),
+            ids: vec!["sp-a,sp-b".into()],
         }
     }
 
@@ -424,7 +431,14 @@ mod tests {
             .insert(OPEN.into(), format!("warning: slow\n[{}]", open.join(",")));
         f.reads
             .insert(CLOSED.into(), format!("[{}]", closed.join(",")));
-        f.reads.insert(STATES.into(), state_rows(states));
+        for (i, name) in STATES.iter().enumerate() {
+            let rows = if i == 0 {
+                state_rows(states)
+            } else {
+                "[]".into()
+            };
+            f.reads.insert((*name).into(), rows);
+        }
         f
     }
 
@@ -570,14 +584,14 @@ mod tests {
             Carry {
                 label: "czar-trigger".into(),
                 closed_after: window_of(&cfg(), NOW_S),
-                ids: String::new(),
+                ids: vec![],
             }
         );
         assert!(first.effects.is_empty());
         assert_eq!(first.next_wake_ms, Some(NOW_S as u64 * 1000 + SETTLE_MS));
         let beads = [bead("sp-a", CLASS, 90, None), bead("sp-b", CLASS, 80, None)];
         let second = turn(&first.carry, &facts(&beads, &[], &[]), &Event::Woke);
-        assert_eq!(second.carry.ids, "sp-a,sp-b");
+        assert_eq!(second.carry.ids, ["sp-a,sp-b"]);
         assert!(second.effects.is_empty());
         let third = turn(&second.carry, &facts(&beads, &[], &[]), &Event::Woke);
         let [Effect::Probe(p)] = &third.effects[..] else {
@@ -598,22 +612,31 @@ mod tests {
         assert!(d.effects.is_empty(), "{:?}", d.effects);
     }
 
-    #[test_id(tascj3d)]
+    #[test_id(tibc5ec)]
     #[test]
-    fn a_hundred_and_one_beads_read_the_states_of_the_newest_hundred() {
-        let beads: Vec<TriggerBead> = (0..101)
-            .map(|i| TriggerBead {
-                id: format!("sp-{i:03}"),
-                state: String::new(),
-                external_ref: String::new(),
-                created_at: iso_utc(NOW_S - 1000 + i),
-                closed_at: String::new(),
-            })
-            .collect();
-        let ids = ids_of(&beads);
-        assert_eq!(ids.split(',').count(), 100);
-        assert!(!ids.contains("sp-000") && ids.contains("sp-100"));
-        assert_eq!(ids_of(&[]), NO_IDS);
+    fn beads_past_a_calls_hundred_ids_are_read_in_the_next_call_and_only_the_oldest_past_the_calls_declared_are_left(
+    ) {
+        let beads = |n: i64| -> Vec<TriggerBead> {
+            (0..n)
+                .map(|i| TriggerBead {
+                    id: format!("sp-{i:03}"),
+                    state: String::new(),
+                    external_ref: String::new(),
+                    created_at: iso_utc(NOW_S - 1000 + i),
+                    closed_at: String::new(),
+                })
+                .collect()
+        };
+        let two = ids_of(&beads(101));
+        assert_eq!(
+            two.iter().map(|c| c.split(',').count()).collect::<Vec<_>>(),
+            [100, 1]
+        );
+        assert!(two.iter().any(|c| c.contains("sp-000")));
+        let all = ids_of(&beads(501)).join(",");
+        assert_eq!(all.split(',').count(), 500);
+        assert!(!all.contains("sp-000") && all.contains("sp-500"));
+        assert!(ids_of(&[]).is_empty());
     }
 
     #[test_id(t54tffm)]
