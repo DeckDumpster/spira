@@ -43,6 +43,7 @@ fn answer(clock: &dyn Clock, env: &Env, request: &Request) -> Result<String, Str
             wiki_dirty(&serde_json::json!({ "wiki": wiki }).to_string())
         }
         decider::WIKI_DIRTY => wiki_dirty(&request.input),
+        host::landing::FACT => host::landing::read(env, request.now_ms),
         "queue.read" => sentinel::queue_read(env, &request.input),
         "repo.branches" => sentinel::repo_branches(env, &request.input),
         "alarms.held" => sentinel::alarms_held(env),
@@ -193,6 +194,7 @@ mod tests {
         let mut answered: Vec<String> = [
             "alarms.held",
             "dolt-log.read",
+            host::landing::FACT,
             "queue.read",
             "repo.branches",
             "slow-query.read",
@@ -226,5 +228,6 @@ mod tests {
         serde_json::from_str::<deciders::sentinel_wire::DoltSeen>(wire("dolt-log.read")).unwrap();
         serde_json::from_str::<deciders::queue_starved::Seen>(wire("stack-conflicts.read")).unwrap();
         serde_json::from_str::<deciders::pilgrimage_close::Seen>(wire("push-branches.read")).unwrap();
+        serde_json::from_str::<deciders::landing_start::Seen>(wire(host::landing::FACT)).unwrap();
     }
 }

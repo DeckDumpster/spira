@@ -483,11 +483,11 @@ impl<D: Decider> Handler for Decides<D> {
         let none = Facts::default();
         let merged;
         let facts = match (&turn.facts, ctx.facts()) {
-            (Some(Ok(published)), Some(Ok(read))) => {
+            (Some(Ok(published)), Some(Ok(fetched))) => {
                 merged = Facts {
-                    wiki: published.wiki.clone(),
                     published: published.published.clone(),
-                    ..read.clone()
+                    wiki: published.wiki.clone().or_else(|| fetched.wiki.clone()),
+                    ..fetched.clone()
                 };
                 Ok(&merged)
             }
@@ -623,9 +623,14 @@ mod tests {
         };
         let facts = match input.facts {
             Ok(f) => format!(
-                " reads={:?} peer={:?}",
+                " reads={:?} peer={:?}{}",
                 f.reads,
-                f.carry::<Log>("peer").map(|c| c.map(|l| l.turns))
+                f.carry::<Log>("peer").map(|c| c.map(|l| l.turns)),
+                if f.published.is_empty() {
+                    String::new()
+                } else {
+                    format!(" published={:?}", f.published)
+                }
             ),
             Err(why) => format!(" facts-err={why}"),
         };
@@ -1213,30 +1218,6 @@ mod tests {
         );
     }
 
-    struct ReadsAndPublished;
-
-    impl Plan for ReadsAndPublished {
-        fn asks() -> Vec<Ask> {
-            vec![
-                Ask::read("seq", vec![Arg::text("event-seq")]),
-                Ask::Published { fact: "sweep.x" },
-            ]
-        }
-    }
-
-    #[test_id(t0tlxi3)]
-    #[test]
-    fn a_turn_on_a_published_answer_is_also_given_the_store_reads_the_decider_declared() {
-        let (reg, stream, tick) = rig_of::<ReadsAndPublished>("t", &["src.sweep.x"]);
-        let mut rig = TaskRig::new(1, reg)
-            .unwrap()
-            .with_facts(Arc::new(Source(Mutex::new(vec![]))))
-            .double("src.sweep.x", |_| Ok("{\"n\":1}".into()));
-        rig.tick(stream, tick).unwrap();
-        let turn = turns(&rig, "t").pop().expect("the published answer is a turn");
-        assert!(turn.contains("reads={\"seq\""), "{turn}");
-    }
-
     #[test_id(tc9o24e)]
     #[test]
     fn another_tasks_carry_is_handed_over_as_that_task_last_carried_it() {
@@ -1257,6 +1238,32 @@ mod tests {
             turns(&rig, "t")[0].ends_with("peer=Ok(None)"),
             "before the peer has carried anything there is none, and after two turns of it, both"
         );
+    }
+
+    struct ReadsAndPublished;
+
+    impl Plan for ReadsAndPublished {
+        fn asks() -> Vec<Ask> {
+            vec![
+                Ask::read("seq", vec![Arg::text("event-seq")]),
+                Ask::Published { fact: "landing.read" },
+            ]
+        }
+    }
+
+    #[test_id(tuc65kb)]
+    #[test]
+    fn a_turn_woken_by_a_sources_answer_is_also_given_the_reads_the_decider_declared() {
+        let (reg, stream, tick) = rig_of::<ReadsAndPublished>("t", &["src.landing.read"]);
+        let mut rig = TaskRig::new(1, reg)
+            .unwrap()
+            .with_facts(Arc::new(Source(Mutex::new(vec![]))))
+            .double("src.landing.read", |_| Ok("{\"n\":1}".into()));
+        rig.tick(stream, tick).unwrap();
+        let turn = turns(&rig, "t").pop().unwrap();
+        assert!(turn.starts_with("woke "), "{turn}");
+        assert!(turn.contains("reads={\"seq\""), "{turn}");
+        assert!(turn.contains("published={\"landing.read\": \"{\\\"n\\\":1}\"}"), "{turn}");
     }
 
     fn states(rig: &TaskRig, name: &str) -> usize {
