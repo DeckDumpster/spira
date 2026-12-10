@@ -3658,10 +3658,10 @@ fn owning_checks(t: &T, how: Owns) {
                 .insert("spira".into(), Ok(vec!["ci/checks.toml".into()]));
         }
         Owns::OwnLine => {
-            t.git
-                .files
-                .borrow_mut()
-                .insert("b0:gate.steps".into(), "step true\nown ci/checks.toml\n".into());
+            t.git.files.borrow_mut().insert(
+                "b0:gate.steps".into(),
+                "step true\nown ci/checks.toml\n".into(),
+            );
             for id in ["sp-a", "sp-s"] {
                 content_row(t, id, &[]);
             }
@@ -3737,7 +3737,10 @@ fn open_keeps_a_submitted_member_out_when_the_registration_or_its_diff_cannot_be
     t.lc_row("sp-s", "SUBMITTED", "ts", 100);
     assert_ne!(t.run(&["round", "open", "--members", "sp-s"]), 0);
     let line = refused_line(&t);
-    assert!(line.contains("could not be read") && line.contains("repo.spira.gate_owned: broken"), "{line}");
+    assert!(
+        line.contains("could not be read") && line.contains("repo.spira.gate_owned: broken"),
+        "{line}"
+    );
 
     let t = round_world();
     owning_checks(&t, Owns::Registered);
@@ -3745,7 +3748,10 @@ fn open_keeps_a_submitted_member_out_when_the_registration_or_its_diff_cannot_be
     t.lc_row("sp-s", "SUBMITTED", "ts", 100);
     assert_ne!(t.run(&["round", "open", "--members", "sp-s"]), 0);
     let line = refused_line(&t);
-    assert!(line.contains("changed paths") && line.contains("could not be read"), "{line}");
+    assert!(
+        line.contains("changed paths") && line.contains("could not be read"),
+        "{line}"
+    );
 }
 
 #[test_id(ty61dty)]
@@ -3756,10 +3762,18 @@ fn stage_refuses_a_submitted_member_changing_an_owned_path_and_admits_it_once_ce
         owning_checks(&t, how);
         t.lc_row("sp-s", "SUBMITTED", "ts", 100);
         t.git.stat("local/main", "ts", &[("ci/checks.toml", 1, 0)]);
-        assert_eq!(t.run(&["round", "open", "--members", "sp-a:ta"]), 0, "{}", t.err());
+        assert_eq!(
+            t.run(&["round", "open", "--members", "sp-a:ta"]),
+            0,
+            "{}",
+            t.err()
+        );
         t.git.ancestor("ta", "merged-ta");
         t.git.ancestor("merged-ta", "merged-ts");
-        t.git.trees.borrow_mut().insert("merged-ts".into(), T_ROUND.into());
+        t.git
+            .trees
+            .borrow_mut()
+            .insert("merged-ts".into(), T_ROUND.into());
         let _ = t.out();
         assert_ne!(t.run(&["round", "stage", "--members", "sp-s:ts"]), 0);
         let line = refused_line(&t);

@@ -37,7 +37,9 @@ pub fn show(name: &str, t: &Targets) -> Result<String, String> {
     registered_table("own show", name, t)?;
     let paths = stored(name, t)?;
     if paths.is_empty() {
-        return Err(format!("repo own show: {name} has no gate-owned paths registered"));
+        return Err(format!(
+            "repo own show: {name} has no gate-owned paths registered"
+        ));
     }
     Ok(paths.join("\n"))
 }
@@ -71,7 +73,7 @@ mod tests {
         let toml = d.path().join("spira.toml");
         std::fs::write(
             &toml,
-            format!("[spira]\nid_prefix = \"sp\"\n[repo.r]\npath = \"/srv/r\"\nmode = \"{mode}\"\nlanes = [\"plan\"]\n"),
+            format!("[spira]\nid_prefix = \"sp\"\n[repo.r]\npath = \"{}\"\nmode = \"{mode}\"\nlanes = [\"plan\"]\n", d.path().join("r").display()),
         )
         .unwrap();
         let t = Targets {
@@ -98,7 +100,11 @@ mod tests {
         set("r", &paths(&["a"]), &b.t).unwrap();
         assert_eq!(show("r", &b.t).unwrap(), "a", "a replace, not a merge");
         rm("r", &b.t).unwrap();
-        assert!(!text(&b).contains("gate_owned") && text(&b).contains("[repo.r]"), "{}", text(&b));
+        assert!(
+            !text(&b).contains("gate_owned") && text(&b).contains("[repo.r]"),
+            "{}",
+            text(&b)
+        );
         assert!(show("r", &b.t).unwrap_err().contains("no gate-owned paths"));
         assert!(rm("r", &b.t).unwrap_err().contains("no gate-owned paths"));
     }
@@ -108,8 +114,9 @@ mod tests {
     fn each_refusal_names_the_repository_and_leaves_the_document_unchanged() {
         let b = doc("queue.local");
         let before = text(&b);
+        let abs = format!("{}abs", std::path::MAIN_SEPARATOR);
         for (bad, named) in [
-            (paths(&["/abs"]), "\"/abs\""),
+            (paths(&[&abs]), abs.as_str()),
             (paths(&["a/../b"]), "a/../b"),
             (paths(&["a b"]), "a b"),
             (paths(&["x", "x"]), "\"x\""),
@@ -149,12 +156,16 @@ mod tests {
     #[test]
     fn a_list_that_cannot_be_read_is_an_error_never_an_empty_list() {
         let b = doc("queue.local");
-        for bad in ["gate_owned = \"ci\"\n", "gate_owned = [\"/abs\"]\n"] {
+        let abs = format!("{}abs", std::path::MAIN_SEPARATOR);
+        for bad in [
+            "gate_owned = \"ci\"\n".to_string(),
+            format!("gate_owned = [\"{abs}\"]\n"),
+        ] {
             std::fs::write(&b.toml, format!("{}{bad}", text(&b))).unwrap();
             let e = gate_owned::read_in(&b.toml, "r").unwrap_err();
             assert!(e.contains("repo.r.gate_owned"), "{e}");
             assert!(crate::load(&b.toml).is_err());
-            std::fs::write(&b.toml, text(&b).replace(bad, "")).unwrap();
+            std::fs::write(&b.toml, text(&b).replace(&bad, "")).unwrap();
         }
         assert!(gate_owned::read_in(&b.toml, "other").unwrap().is_empty());
     }

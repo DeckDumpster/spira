@@ -128,14 +128,16 @@ pub fn owned(
     registered: Result<Vec<String>, String>,
     steps: Result<Option<String>, String>,
 ) -> Result<Vec<String>, String> {
-    let registered =
-        registered.map_err(|e| format!("the registered gate-owned paths could not be read: {e}"))?;
+    let registered = registered
+        .map_err(|e| format!("the registered gate-owned paths could not be read: {e}"))?;
     let steps = steps.map_err(|e| format!("{PATH} on the landing ref could not be read: {e}"))?;
     let lines = match steps {
         None => Vec::new(),
-        Some(text) => parse(&text)
-            .map_err(|e| format!("{PATH} on the landing ref does not read: {e}"))?
-            .own,
+        Some(text) => {
+            parse(&text)
+                .map_err(|e| format!("{PATH} on the landing ref does not read: {e}"))?
+                .own
+        }
     };
     Ok(spira_config::gate_owned::union(&registered, &lines))
 }
@@ -435,7 +437,8 @@ mod tests {
 
     #[test_id(thy03dg)]
     #[test]
-    fn owned_is_the_registered_paths_and_the_landing_refs_own_lines_and_names_what_it_cannot_read() {
+    fn owned_is_the_registered_paths_and_the_landing_refs_own_lines_and_names_what_it_cannot_read()
+    {
         let reg = || Ok(vec!["ci/checks.toml".to_string(), "gate/".to_string()]);
         let steps = || Ok(Some("step a\nown gate/\nown queue/\n".to_string()));
         assert_eq!(
@@ -445,13 +448,26 @@ mod tests {
         assert_eq!(owned(reg(), Ok(None)).unwrap(), ["ci/checks.toml", "gate/"]);
         assert!(owned(Ok(vec![]), Ok(None)).unwrap().is_empty());
         let e = owned(Err("boom".into()), Ok(None)).unwrap_err();
-        assert!(e.contains("registered gate-owned paths") && e.contains("boom"), "{e}");
+        assert!(
+            e.contains("registered gate-owned paths") && e.contains("boom"),
+            "{e}"
+        );
         let e = owned(reg(), Err("no git".into())).unwrap_err();
-        assert!(e.contains("could not be read") && e.contains("no git"), "{e}");
+        assert!(
+            e.contains("could not be read") && e.contains("no git"),
+            "{e}"
+        );
         let e = owned(reg(), Ok(Some("step a\nbogus\n".into()))).unwrap_err();
         assert!(e.contains("does not read") && e.contains("bogus"), "{e}");
         assert_eq!(
-            touched(&owned(reg(), steps()).unwrap(), &["README.md".into(), "ci/checks.toml".into(), "queue/a.rs".into()]),
+            touched(
+                &owned(reg(), steps()).unwrap(),
+                &[
+                    "README.md".into(),
+                    "ci/checks.toml".into(),
+                    "queue/a.rs".into()
+                ]
+            ),
             ["ci/checks.toml", "queue/a.rs"]
         );
     }

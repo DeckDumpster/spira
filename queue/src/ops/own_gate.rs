@@ -33,7 +33,9 @@ impl<'a> OwnGate<'a> {
         self.owned.get_or_init(|| {
             gate::def::owned(
                 self.w.config.gate_owned(&self.c.r.name),
-                self.w.git.read_at(self.path, self.base_sha, gate::def::PATH),
+                self.w
+                    .git
+                    .read_at(self.path, self.base_sha, gate::def::PATH),
             )
         })
     }

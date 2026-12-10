@@ -102,9 +102,13 @@ mod tests {
     #[test_id(tas9gxp)]
     #[test]
     fn a_path_is_refused_by_the_rules_of_an_own_line_naming_the_repository_and_the_path() {
-        for bad in ["", "/abs", "../x", "a/../b", "a b"] {
+        let abs = format!("{}abs", std::path::MAIN_SEPARATOR);
+        for bad in ["", abs.as_str(), "../x", "a/../b", "a b"] {
             let e = validate("r", &[bad.to_string()]).unwrap_err();
-            assert!(e.contains("repo.r.gate_owned") && e.contains(&format!("{bad:?}")), "{e}");
+            assert!(
+                e.contains("repo.r.gate_owned") && e.contains(&format!("{bad:?}")),
+                "{e}"
+            );
         }
         let e = validate("r", &["a".into(), "a".into()]).unwrap_err();
         assert!(e.contains("\"a\"") && e.contains("twice"), "{e}");
@@ -126,7 +130,10 @@ mod tests {
     fn only_a_queue_local_repository_takes_a_list() {
         assert!(refusal_for_mode("r", "queue.local").is_none());
         for m in ["pr", "queue.forge", "push", "hold"] {
-            assert!(refusal_for_mode("r", m).unwrap().contains("repo own rm r"), "{m}");
+            assert!(
+                refusal_for_mode("r", m).unwrap().contains("repo own rm r"),
+                "{m}"
+            );
         }
     }
 }

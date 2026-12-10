@@ -1100,10 +1100,14 @@ fn gate_detail(reg: &Registry, name: &str, path: &Path, land: &str) -> Result<St
     .map_err(|e| format!("{TESTENV_DECL} on {land} does not parse: {e}"))?;
     match source {
         GateSource::Steps => Ok(format!("gate.steps on {land}")),
-        GateSource::Testenv { tiers, build_tier } if !owned.is_empty() && tiers.is_empty() && !build_tier => Err(format!(
-            "certifies nothing: {TESTENV_DECL} on {land} declares no tier its gate would run{}",
-            owns_exit()
-        )),
+        GateSource::Testenv { tiers, build_tier }
+            if !owned.is_empty() && tiers.is_empty() && !build_tier =>
+        {
+            Err(format!(
+                "certifies nothing: {TESTENV_DECL} on {land} declares no tier its gate would run{}",
+                owns_exit()
+            ))
+        }
         GateSource::Testenv { tiers, build_tier } => Ok(format!(
             "testenv default tiers: {}{}",
             tiers.join(", "),
@@ -1119,7 +1123,11 @@ fn gate_detail(reg: &Registry, name: &str, path: &Path, land: &str) -> Result<St
         }
         GateSource::Nothing { .. } => Err(format!(
             "certifies nothing: {land} has no gate.steps and no ci_entry in {TESTENV_DECL}{}",
-            if owned.is_empty() { String::new() } else { owns_exit() }
+            if owned.is_empty() {
+                String::new()
+            } else {
+                owns_exit()
+            }
         )),
     }
 }
@@ -1449,7 +1457,8 @@ mod tests {
 
     #[test_id(th4p0zk)]
     #[test]
-    fn a_repository_with_gate_owned_paths_and_no_gate_of_its_own_fails_the_gate_piece_saying_how_to_give_it_one() {
+    fn a_repository_with_gate_owned_paths_and_no_gate_of_its_own_fails_the_gate_piece_saying_how_to_give_it_one(
+    ) {
         let f = fx();
         let t = registered(&f);
         let _env = testkit::env(&[("SPIRA_TOML", Some(f.toml.to_str().unwrap()))]);

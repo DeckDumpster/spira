@@ -6364,7 +6364,13 @@ mod gate_own_tests {
             forge: PathBuf::from("forge"),
             land: Land::Local,
         };
-        Fx { _dir: dir, repo, toml, ci, docs }
+        Fx {
+            _dir: dir,
+            repo,
+            toml,
+            ci,
+            docs,
+        }
     }
 
     fn check(f: &Fx, rows: Vec<PoolRow>) -> (Vec<String>, Vec<(String, Cause)>) {
@@ -6385,7 +6391,8 @@ mod gate_own_tests {
 
     #[test_id(tfw5dqj)]
     #[test]
-    fn a_registered_path_leaves_out_a_submitted_change_to_it_until_it_is_certified_with_no_gate_steps() {
+    fn a_registered_path_leaves_out_a_submitted_change_to_it_until_it_is_certified_with_no_gate_steps(
+    ) {
         let f = fixture(&[], Some("ci/checks.toml"));
         let (kept, left) = check(
             &f,
@@ -6417,20 +6424,36 @@ mod gate_own_tests {
 
     #[test_id(trvv0hu)]
     #[test]
-    fn an_unreadable_registration_and_an_unreadable_diff_each_leave_out_a_submitted_member_naming_the_cause() {
+    fn an_unreadable_registration_and_an_unreadable_diff_each_leave_out_a_submitted_member_naming_the_cause(
+    ) {
         let f = fixture(&[], Some("ci/checks.toml"));
-        let (kept, left) = check(&f, vec![pool("sp-nodiff", &"0".repeat(40), true), pool("sp-docs", &f.docs, true)]);
+        let (kept, left) = check(
+            &f,
+            vec![
+                pool("sp-nodiff", &"0".repeat(40), true),
+                pool("sp-docs", &f.docs, true),
+            ],
+        );
         assert_eq!(kept, ["sp-docs"]);
         assert!(paths(&left[0].1)[0].contains("changed paths could not be read"));
         let mut text = std::fs::read_to_string(&f.toml).unwrap();
-        text = text.replace("gate_owned = [\"ci/checks.toml\"]", "gate_owned = [\"/abs\"]");
+        text = text.replace(
+            "gate_owned = [\"ci/checks.toml\"]",
+            "gate_owned = [\"/abs\"]",
+        );
         std::fs::write(&f.toml, text).unwrap();
         let (kept, left) = check(
             &f,
-            vec![pool("sp-docs", &f.docs, true), pool("sp-certified", &f.docs, false)],
+            vec![
+                pool("sp-docs", &f.docs, true),
+                pool("sp-certified", &f.docs, false),
+            ],
         );
         assert_eq!(kept, ["sp-certified"]);
         let why = &paths(&left[0].1)[0];
-        assert!(why.contains("registered gate-owned paths") && why.contains("repo.r.gate_owned"), "{why}");
+        assert!(
+            why.contains("registered gate-owned paths") && why.contains("repo.r.gate_owned"),
+            "{why}"
+        );
     }
 }

@@ -1326,9 +1326,13 @@ fn validate_value(
                 }
             }
             if let Some(owned) = table.get(gate_owned::FIELD) {
-                let paths: Vec<String> = owned.clone().try_into().map_err(|e: toml::de::Error| {
-                    format!("repo.{name}.{}: not a list of paths: {e}", gate_owned::FIELD)
-                })?;
+                let paths: Vec<String> =
+                    owned.clone().try_into().map_err(|e: toml::de::Error| {
+                        format!(
+                            "repo.{name}.{}: not a list of paths: {e}",
+                            gate_owned::FIELD
+                        )
+                    })?;
                 gate_owned::validate(name, &paths)?;
                 if let Some(refusal) = table
                     .get("mode")
