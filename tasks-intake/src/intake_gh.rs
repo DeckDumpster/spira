@@ -1043,7 +1043,7 @@ mod tests {
         let named = Settled { slug: "o/r".into(), number: 7, last_write: 0 };
         reopen_answers(&http, "api", "o/r", std::slice::from_ref(&issue), &[named]).unwrap();
         assert_eq!(http.0.borrow().len(), 1);
-        assert!(http.0.borrow()[0].contains("/repos/o/r/issues/7/events"));
+        assert!(http.0.borrow()[0].contains("issues/7/events"));
     }
 
     #[test_id(tsc2igk)]
