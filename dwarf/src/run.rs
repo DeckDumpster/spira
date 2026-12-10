@@ -74,6 +74,8 @@ pub struct Deps<'a> {
 /// Everything learned along the way — dwarf.sh's globals, now fields.
 #[derive(Debug, Default)]
 pub struct State {
+    /// `persona.<rune>.agent`: the program this rune's sessions run; `None` runs `SPIRA_AGENT`.
+    pub own_agent: Option<String>,
     /// The rune's configured Claude config directory, once `main` has found a sign-in in it.
     pub claude_config_dir: Option<PathBuf>,
     /// Why each directed claim attempt was turned away, for the refusal the launcher reports.
@@ -722,6 +724,7 @@ impl<'a> Run<'a> {
         let acct = crate::capacity::Account {
             rune: self.f(),
             dir: self.s.claude_config_dir.as_deref(),
+            agent: self.s.own_agent.as_deref(),
         };
         let v =
             crate::capacity::check_and_probe(&self.conf, self.d.exec, self.now(), &acct, &self.bus);
@@ -763,6 +766,7 @@ impl<'a> Run<'a> {
             self.log(line);
         }
         self.s.claude_config_dir = signed.map(|s| s.dir);
+        self.s.own_agent = spira_config::persona_agent(&self.conf.s("SPIRA_TOML"), self.f())?;
         Ok(())
     }
 
@@ -2320,19 +2324,18 @@ impl<'a> Run<'a> {
         Ok(a)
     }
 
-    fn agent_bin(&self) -> String {
+    /// The program this rune's sessions run: its own `agent`, which must exist and is never
+    /// replaced, else `SPIRA_AGENT`.
+    pub(crate) fn agent_bin(&self) -> Result<String, String> {
+        let path = self.d.env.child().get("PATH").cloned().unwrap_or_default();
+        if let Some(own) = &self.s.own_agent {
+            return conf::resolve_own_agent(self.f(), own, &path);
+        }
         let agent = self.conf.agent();
         if agent.contains('/') {
-            return agent;
+            return Ok(agent);
         }
-        let path = self.d.env.child().get("PATH").cloned().unwrap_or_default();
-        for d in path.split(':').filter(|d| !d.is_empty()) {
-            let p = Path::new(d).join(&agent);
-            if is_executable(&p) {
-                return p.display().to_string();
-            }
-        }
-        agent
+        Ok(crate::escape::find_on_path(&path, &agent, is_executable).unwrap_or(agent))
     }
 
     pub(crate) fn session(&mut self, work: &Path) -> Result<(), Abort> {
@@ -2438,8 +2441,8 @@ impl<'a> Run<'a> {
         let task_file = self.run_dir().join(format!("{bead}.task.md"));
         let mut argv = self.claude_argv(&sys_file).map_err(Abort::Harness)?;
         argv.extend(self.checkpoint_args(work, &task_file));
+        let agent = self.agent_bin().map_err(Abort::Harness)?;
         self.s.session_started = true;
-        let agent = self.agent_bin();
         let child = env.child();
         let site = (self.rune.name == pilgrim_site::RUNE)
             .then(|| {

@@ -230,6 +230,15 @@ fn sign_in() -> Result<Option<std::path::PathBuf>, String> {
     Ok(signed.map(|s| s.dir))
 }
 
+/// The program the judgement call runs: the sentinel's own `agent`, which must exist and is never
+/// replaced, else `SPIRA_AGENT`.
+fn agent(get: &dyn Fn(&str) -> Result<String, String>) -> Result<String, String> {
+    match spira_config::persona_agent(&spira_config::process::spec()?, RUNE)? {
+        Some(own) => dwarf::conf::resolve_own_agent(RUNE, &own, &std::env::var("PATH").unwrap_or_default()),
+        None => Some(get("SPIRA_AGENT")?).filter(|a| !a.is_empty()).ok_or_else(|| "SPIRA_AGENT is empty: name the agent program, or unset it for the registry default".into()),
+    }
+}
+
 impl Cfg {
     /// From the one config door; a key that does not resolve refuses the run naming it.
     pub fn resolve() -> Result<Cfg, String> {
@@ -242,7 +251,7 @@ impl Cfg {
             })
         };
         Ok(Cfg {
-            agent: Some(get("SPIRA_AGENT")?).filter(|a| !a.is_empty()).ok_or("SPIRA_AGENT is empty: name the agent program, or unset it for the registry default")?,
+            agent: agent(&get)?,
             claude_config_dir: sign_in()?,
             model: get("SPIRA_REFLECT_MODEL")?,
             design: get("SPIRA_DESIGN").unwrap_or_default(),

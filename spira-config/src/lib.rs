@@ -1007,6 +1007,16 @@ impl PersonaSection {
             Some(ClaudeConfigDirs::Many(ds)) => ds.iter().map(std::path::PathBuf::from).collect(),
         }
     }
+
+    /// What this rune's capacity pauses are kept per: its config directories, else its own agent
+    /// program on the default sign-in; empty when it shares the installation's pause.
+    pub fn pause_scopes(&self) -> Vec<std::path::PathBuf> {
+        let dirs = self.claude_config_dirs();
+        match (&self.agent, dirs.is_empty()) {
+            (Some(a), true) => vec![claude_usage::agent_scope(a)],
+            _ => dirs,
+        }
+    }
 }
 
 /// `persona.<persona>.agent` from the document at `spec`: `None` when the persona sets none and

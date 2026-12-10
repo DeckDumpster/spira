@@ -202,7 +202,7 @@ pub fn run(
     if let Some(line) = &gate {
         sink.out(&util::log_line(now, line));
     }
-    let capacity_left = match crate::conf::persona_claude_config_dirs(
+    let capacity_left = match crate::conf::persona_accounts(
         rune,
         &conf.s(spira_config::process::TOML_ENV),
     ) {
@@ -213,14 +213,8 @@ pub fn run(
             ));
             Some("?".to_string())
         }
-        Ok(dirs) => {
-            let accts: Vec<crate::capacity::Account> = if dirs.is_empty() {
-                vec![crate::capacity::Account { rune, dir: None }]
-            } else {
-                dirs.iter()
-                    .map(|d| crate::capacity::Account { rune, dir: Some(d) })
-                    .collect()
-            };
+        Ok(who) => {
+            let accts = crate::capacity::accounts(rune, &who);
             let mut states = vec![];
             for acct in &accts {
                 let cv =

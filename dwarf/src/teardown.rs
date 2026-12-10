@@ -761,15 +761,16 @@ impl Run<'_> {
             }
             NoteKey::Capacity => {
                 let at: i64 = reset.trim().parse().unwrap_or(0);
-                let dir = self.s.claude_config_dir.as_deref();
-                let pause = crate::capacity::Account {
+                let account = crate::capacity::Account {
                     rune: self.f(),
-                    dir,
-                }
-                .pause_file(&self.conf);
+                    dir: self.s.claude_config_dir.as_deref(),
+                    agent: self.s.own_agent.as_deref(),
+                };
+                let pause = account.pause_file(&self.conf);
+                let scope = account.scope();
                 if let Some(line) = crate::capacity::pause_set_in(
                     &pause,
-                    dir,
+                    scope.as_deref(),
                     &self.conf.ledger(),
                     self.now(),
                     self.conf.capacity_backoff(),
