@@ -273,6 +273,7 @@ pub fn repo_sections(
                 gate_mode: None,
                 existing_issues: None,
                 check_policy: None,
+                round_executor: None,
             },
         );
     }

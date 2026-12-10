@@ -22,7 +22,7 @@ The program is `round-vm`.
 | `template <tree-dir> [--ref REV] [--toolchain V]`, `template --adopt <vmid>` | build a new template whose test image is built on it, or adopt an existing one |
 | `refresh <tree-dir>` | the unattended form of `template`: build only if the template lacks the tree's image, then repoint and recycle |
 | `recipe-sha [--tree DIR]` | the hash of everything a round image is built from |
-| `image-check --tree DIR --rev SHA` | `present` or `absent <tag>`: whether this host's store holds the image the revision needs |
+| `image-check --repo NAME --tree DIR --rev SHA` | `present` or `absent <tag>`: whether the place `NAME`'s rounds run holds the image the revision needs; `absent <tag> executor=<adapter>` when the repository names a round executor |
 | `preflight-plan (--force \| --tree DIR --base REF --head REF)` | which image checks a diff requires |
 
 `release` exits 0 only once the machine is destroyed and verified gone, and 1 otherwise. `status` prints exactly
@@ -43,7 +43,7 @@ Flags of `run`:
 | `--on-red CMD` | run CMD with a suite's name the moment that suite goes red |
 | `--ci-entry CMD (--ci-image IMG [--ci-workdir DIR] \| --ci-on-host)` | judge a repository that is not the harness by its own CI entry point, in its image or, with `--ci-on-host`, on the VM itself with what the VM carries |
 | `--only STEP` | after set-up run that one step whole and nothing else |
-| `--place host` | run on this host or not at all; `host` is the only value, and any other is a usage error |
+| `--place host` | run on this host or not at all; `host` is the only value, and any other is a usage error; refused for a repository that names a round executor |
 
 Exit codes of `run`:
 
@@ -132,6 +132,55 @@ foreign pass names no `--round-repo`. `host` is the only value `--place` takes.
 
 Where the pass ran, and why, is written to `runner.place` beside the results as four lines: `place`, `why`,
 `io_full_avg300` and `cpu_some_avg300`.
+
+### A round executor
+
+A `[repo.<name>]` table may set `round_executor` to the absolute path of an adapter program: the
+deployment's own, reaching another host. Set with `spira-config set repo.<name>.round_executor <path> <file>`
+and read through `spira-config`; a path that is relative, missing or not executable is refused, naming the
+key and the path, when a round operation needs it. `run` and `image-check` find it from `--round-repo` and
+`--repo`, the same setting, so they cannot disagree. Absent, the placement above is unchanged.
+
+For such a repository every operation below goes to the adapter. The pass never takes the host slot, never
+leases a machine and never reads this host's container store; there is no fallback to either. The
+image tag is still computed here from the tree. `round-vm` keeps the judging, the results handling and the
+round's record; the adapter owns placement and transport. `runner.place` reads `place=executor`, its `why`
+names the adapter, and the pass row's place is `executor`. `--place host` is refused, naming itself and
+`round_executor`. An absent image ends the pass with exit 3 (`IMAGE-ABSENT`), naming the executor and the
+tag; an unreachable executor ends it with exit 2 and no verdict, naming the executor. `batcher.local` builds
+nothing on this host for an executor's absent image; it readmits the members once `image-check` says
+`present`.
+
+The adapter is run as `<adapter> <verb> --round <name> [flags]`. `<name>` identifies the run (`round-<pid>`)
+and is the same in every call of one run. The adapter answers by exit status:
+
+| Status | Meaning |
+|---|---|
+| 0 | done |
+| 69 | the executor is unreachable. Every verb uses this and nothing else for "cannot reach the host", so that it is told apart from every other failure |
+| 66 | `fetch` only: nothing at that path |
+| anything else | the verb failed; its stderr is shown. For `run` and `attr` the status is the pass's own exit code, except 69 and 255 (which `round-vm` reads as a fault of the adapter, never as a verdict) |
+
+| Verb | Flags and input | Output |
+|---|---|---|
+| `image` | `--tag TAG` | stdout `present` or `absent`: whether the executor holds `localhost/spira-testenv:TAG` |
+| `prepare` | `--name NAME --tree DIR --commit SHA` | none. Makes the exact commit `SHA` of the git checkout at `DIR` (on the controller) available to the executor as checkout `NAME`. Called with `round` for the pass's commit, `base` for the landing ref the pass is judged against (when there is one) and `attr-<job>` for each attribution rerun |
+| `clear` | none | none. Drops results an earlier pass left where this one's are fetched from |
+| `run` | the job as JSON on stdin | the pass's log on stdout and stderr, which `round-vm` shows on its own stderr; the exit status is the pass's. Runs the round on checkout `round` in the adapter's own working directory |
+| `attr` | `--name attr-<job>`, the job as JSON on stdin | exit status of the rerun on checkout `attr-<job>`; its results are fetched from `attr-results/<job>/` |
+| `fetch` | `--path REL --into DIR` | copies what the executor holds at `REL` into the existing local directory `DIR`: a `REL` ending in `/` is a directory whose contents go in, any other is one file. Called while `run` is still going and again after it, for results, logs, the time series and the binaries. Status 66 when `REL` does not exist |
+| `stop` | none | none. Ends the pass in flight; called when `round-vm` is signalled or gives up on a pass |
+| `release` | none | none. Drops every checkout this run prepared; called once when the run ends |
+
+`REL` is relative to the home the pass runs in on the executor: `round-work/.runtime/spira/batch-results/` for
+the results, `round-bins/` for the binaries, `round-work/.runtime/spira/tsd/` for the time series, and the
+files `round-runner.out`, `round-batch.out`, `round-batch.err` and `round-setup.log`, the same layout a
+pass on a machine leaves. The `run` job carries `commit`, `suites`, `maxpar`, `toolchain`, `cache_home`,
+`testenv_registry`, `setup_alarm_secs`, `cap_secs`, `testenv_limits`, `pids_limit`, `post_guard_secs`, `lint`,
+`image_tag`, `ci_entry`, `ci_image`, `ci_workdir`, `fences`, `deny_list`, `only`, `round_batch` and `members`;
+the `attr` job carries `job`, `name`, `suites`, `build` and `toolchain`, with the `build` word of the spool
+protocol. Binaries are installed only when the tree the executor reports having built is exactly the tree
+that was sent, as for any pass.
 
 ### A pass on the host
 

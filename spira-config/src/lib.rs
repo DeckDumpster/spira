@@ -110,6 +110,7 @@ pub mod results_retention;
 pub mod retire;
 pub mod room;
 pub mod round_ended;
+pub mod round_executor;
 pub mod round_reads;
 pub mod round_step;
 pub mod rune_file;
@@ -825,6 +826,10 @@ pub struct RepoSection {
     /// checkout. Read it with [`check_policy::read`]; absent, the tree owns its gate.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub check_policy: Option<check_policy::CheckPolicy>,
+    /// The absolute path of the adapter program that runs this repository's rounds on another
+    /// host. Absent: the built-in placement. Read it with [`round_executor`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub round_executor: Option<String>,
 }
 
 /// `[repo.<name>] existing_issues`.
