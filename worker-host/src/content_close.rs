@@ -121,7 +121,7 @@ pub fn close(env: &Env, input: &str) -> Result<String, String> {
 mod tests {
     use super::*;
 
-    #[test_id(tdx0000)]
+    #[test_id(tmt75nq)]
     #[test]
     fn the_dry_run_parses_each_would_close_and_would_withdraw_line_and_skips_the_rest() {
         let out = "scanning\nwould close sp-1 (landed)\n  would withdraw ask ask-2 (work item sp-1 LANDED)\nwould close sp-3\nnoise would close sp-9 (x)\n";

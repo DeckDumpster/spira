@@ -32,7 +32,7 @@ pub const INCIDENTS: &str = "incidents";
 pub const FIXES: &str = "fixes";
 /// The rows of the successors a superseded fix names, a hop at a time.
 pub const HOPS: [&str; MAX_HOPS] = ["hop1", "hop2", "hop3"];
-/// The content rows of every fix and successor read, which name each one's repository.
+/// The content rows of every fix and successor, whose `repo:` label names the repository it landed in.
 pub const FIX_CONTENT: &str = "fix_content";
 /// A superseded fix's successor is followed this far.
 pub const MAX_HOPS: usize = 3;
@@ -163,6 +163,9 @@ pub struct LookFix {
     pub id: String,
     /// The bead whose landing is read: `id`, or the successor it was superseded by.
     pub target: String,
+    /// The repository `target` landed in: its `repo:` label, blank when it has none (the home
+    /// repository), and none when the store lists no such bead.
+    pub repo: Option<String>,
     pub by: Option<String>,
     pub state: String,
 }
@@ -623,6 +626,18 @@ fn looked(facts: &Facts) -> Result<Look, String> {
             lifecycle.insert(text(&r, "bead_id"), (text(&r, "state"), text(&r, "reason")));
         }
     }
+    let mut repos: BTreeMap<String, String> = BTreeMap::new();
+    for r in rows(facts, FIX_CONTENT)? {
+        let repo = r
+            .get("labels")
+            .and_then(serde_json::Value::as_array)
+            .into_iter()
+            .flatten()
+            .filter_map(|l| l.as_str()?.strip_prefix("repo:"))
+            .next()
+            .unwrap_or_default();
+        repos.insert(text(&r, "id"), repo.to_string());
+    }
     let follow = |fix: &str| -> LookFix {
         let (mut target, mut by, mut hops) = (fix.to_string(), None, 0);
         let state = loop {
@@ -647,6 +662,7 @@ fn looked(facts: &Facts) -> Result<Look, String> {
         };
         LookFix {
             id: fix.to_string(),
+            repo: repos.get(&target).cloned(),
             target,
             by,
             state,
@@ -700,6 +716,14 @@ impl Decide {
             asks.push(Ask::read(hop, by(from, Pick::Successors)));
             from = hop;
         }
+        let mut content = text(&["content", "list", "--all", "--limit", "0", "--json", "--brief", "--id"]);
+        content.push(Arg::Ids(
+            std::iter::once(FIXES)
+                .chain(HOPS)
+                .map(|fact| (fact.to_string(), Pick::Rows))
+                .collect(),
+        ));
+        asks.push(Ask::read(FIX_CONTENT, content));
         Decide { asks }
     }
 

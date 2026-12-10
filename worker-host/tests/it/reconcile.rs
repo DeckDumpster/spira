@@ -131,3 +131,22 @@ fn with_the_program_not_running_each_request_fails_naming_it_and_a_request_no_pr
         "{other}: {ran:?}"
     );
 }
+
+#[test_id(tj5d8wq)]
+#[test]
+fn the_content_observe_reads_a_halted_world_as_halted_refuses_an_unknown_input_and_asks_the_served_store_for_the_dry_run(
+) {
+    let w = world(true);
+    let dry = ask(&w, "content.close.observe", "since:3 sp-a").unwrap_or_else(|e| e);
+    assert!(
+        dry.contains("reconcile-content"),
+        "the served store was asked for the dry run: {dry}"
+    );
+    for bad in ["nonsense", "since:x", "since:3 -r"] {
+        let why = ask(&w, "content.close.observe", bad).unwrap_err();
+        assert!(why.contains("unknown input"), "{bad}: {why}");
+    }
+    std::fs::write(w.run.join("world.halted"), "").unwrap();
+    let halted = ask(&w, "content.close.observe", "since:3").expect("a halted world is answered");
+    assert!(halted.contains("\"world_halted\":true"), "{halted}");
+}

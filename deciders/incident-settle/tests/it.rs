@@ -8,7 +8,7 @@ use std::sync::{Arc, Mutex};
 
 use decider::{Ask, Decider, Facts};
 use deciders::incident_settle::{
-    Decide, Detector, Landing, Look, Reading, Readings, CADENCE_KEY, FIXES, HOPS, INCIDENTS, LOG,
+    Decide, Detector, Landing, Look, Reading, Readings, CADENCE_KEY, FIXES, FIX_CONTENT, HOPS, INCIDENTS, LOG,
     NAME, OBSERVE, RELEASES_KEY,
 };
 use runtime::event::{EventKind, Registration};
@@ -73,6 +73,10 @@ impl runtime::facts::FactSource for Rows {
         for hop in HOPS {
             f.reads.insert(hop.into(), "[]".into());
         }
+        f.reads.insert(
+            FIX_CONTENT.into(),
+            r#"[{"id":"sp-fix","labels":["repo:repo-pin"]}]"#.into(),
+        );
         Ok(f)
     }
 }
@@ -95,6 +99,9 @@ fn landed_quiet(input: &str) -> Result<String, String> {
 }
 
 type Writes = Arc<Mutex<Vec<Vec<String>>>>;
+
+/// A store call's argv and what the store answered.
+type Called = (Vec<String>, Result<String, String>);
 
 /// The row over those rows, the program answering the observe and the log, and each store call
 /// answered by `store`.
@@ -185,8 +192,13 @@ fn a_wake_decides_from_the_incident_and_fix_rows_it_is_handed_and_asks_the_store
     let observe = rig.requested().iter().find(|r| r.name == OBSERVE).expect("the program is asked");
     let look: Look = serde_json::from_str(&observe.input).unwrap();
     assert_eq!(
-        (look.incidents[0].id.as_str(), look.incidents[0].fixes[0].target.as_str(), look.incidents[0].fixes[0].state.as_str()),
-        ("sp-inc", "sp-fix", "LANDED"),
+        (
+            look.incidents[0].id.as_str(),
+            look.incidents[0].fixes[0].target.as_str(),
+            look.incidents[0].fixes[0].state.as_str(),
+            look.incidents[0].fixes[0].repo.as_deref(),
+        ),
+        ("sp-inc", "sp-fix", "LANDED", Some("repo-pin")),
         "the rows the scheduler read are what the program is handed"
     );
     assert_eq!(
@@ -255,4 +267,49 @@ fn the_close_reaches_a_served_store_as_the_scheduler_runs_it_and_a_refusal_reope
     let refusal = answers[0].clone().expect_err("the served store has no such incident to close");
     assert!(refusal.contains("sp-inc"), "the store names the bead it refused: {refusal}");
     assert_eq!(requested(&rig, LOG), 0, "a refused close logs nothing");
+}
+
+/// A reading whose detector still fires after the fix landed: the persisting alarm's note and label.
+fn firing(input: &str) -> Result<String, String> {
+    let look: Look = serde_json::from_str(input).map_err(|e| e.to_string())?;
+    let incidents = look
+        .incidents
+        .iter()
+        .map(|i| Reading {
+            id: i.id.clone(),
+            landings: i.fixes.iter().map(|_| Landing::InForce("abc123".into())).collect(),
+            detector: Detector::Firing("u.service is failed".into()),
+            fired: "settle-fired:pin".into(),
+            ..Reading::default()
+        })
+        .collect();
+    serde_json::to_string(&Readings { incidents }).map_err(|e| e.to_string())
+}
+
+#[test_id(tb9r3xq)]
+#[test]
+fn a_persisting_alarm_asks_the_served_store_for_a_note_and_a_label_it_has_the_verbs_for() {
+    let store = LcStore::serving("incident-settle-note");
+    let socket = store.socket().to_path_buf();
+    let label_socket = socket.clone();
+    let answers: Arc<Mutex<Vec<Called>>> = Arc::default();
+    let kept = answers.clone();
+    let (rig, _, _) = rig_with(move |input| {
+        let answer = runtime::ports::task_scope::as_task(NAME, || store_call(&socket, FETCH_BOUND, input));
+        kept.lock().unwrap().push((decider::store_argv(input).ok_or("no argv")?, answer.clone()));
+        answer
+    });
+    let mut rig = rig.double(OBSERVE, firing);
+    let (stream, tick) = boot();
+    rig.tick(stream, tick).expect("the tick runs");
+    let answers = answers.lock().unwrap();
+    assert_eq!(answers.len(), 1, "the label waits on a note the store took: {answers:?}");
+    let (argv, answer) = &answers[0];
+    assert_eq!(argv[..3], ["content", "note", "sp-inc"]);
+    let why = answer.clone().expect_err("the served store has no content writer");
+    assert!(why.contains("`bd note`"), "the store maps the verb to bd's note: {why}");
+    let label = serde_json::json!({"argv": ["content", "label", "add", "sp-inc", "settle-fired:pin"]}).to_string();
+    let why = runtime::ports::task_scope::as_task(NAME, || store_call(&label_socket, FETCH_BOUND, &label))
+        .expect_err("the served store has no content database");
+    assert!(why.contains("no content writer"), "the label verb reaches the content writer: {why}");
 }

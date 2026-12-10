@@ -59,6 +59,7 @@ fn split(incs: &[Inc]) -> (Look, Readings) {
                     .map(|f| LookFix {
                         id: f.id.clone(),
                         target: f.by.clone().unwrap_or(f.id.clone()),
+                        repo: Some(String::new()),
                         by: f.by.clone(),
                         state: f.state.clone(),
                     })
@@ -213,6 +214,7 @@ fn facts(incidents: &str, fixes: &str, hops: [&str; 3]) -> Facts {
     for (hop, rows) in HOPS.iter().zip(hops) {
         f.reads.insert(hop.to_string(), rows.into());
     }
+    f.reads.insert(FIX_CONTENT.into(), "[]".into());
     f
 }
 
@@ -227,10 +229,14 @@ const INCIDENT_ROWS: &str = r#"[
 #[test]
 fn a_wake_hands_the_program_the_open_incidents_and_their_fixes_from_the_declared_facts() {
     let c = at(&[("i1", Phase::Waiting)]);
-    let given = facts(
+    let mut given = facts(
         INCIDENT_ROWS,
         r#"[{"bead_id":"f1","state":"SUPERSEDED","reason":"sp-f2"}]"#,
         [r#"[{"bead_id":"sp-f2","state":"LANDED","reason":""}]"#, "[]", "[]"],
+    );
+    given.reads.insert(
+        FIX_CONTENT.into(),
+        r#"[{"id":"sp-f2","labels":["repo:other","x"]},{"id":"f1","labels":[]}]"#.into(),
     );
     let d = turn_on(&config(), &c, &Event::Woke, &given);
     assert_eq!((&d.carry, d.next_wake_ms), (&c, None));
@@ -253,6 +259,7 @@ fn a_wake_hands_the_program_the_open_incidents_and_their_fixes_from_the_declared
                 fixes: vec![LookFix {
                     id: "f1".into(),
                     target: "sp-f2".into(),
+                    repo: Some("other".into()),
                     by: Some("sp-f2".into()),
                     state: "LANDED".into(),
                 }],
@@ -338,7 +345,7 @@ fn the_declared_reads_chain_the_incidents_to_their_fixes_and_each_hop_to_the_nex
         })
         .collect();
     let facts: Vec<&str> = reads.iter().map(|(f, _)| *f).collect();
-    assert_eq!(facts, [INCIDENTS, FIXES, "hop1", "hop2", "hop3"]);
+    assert_eq!(facts, [INCIDENTS, FIXES, "hop1", "hop2", "hop3", FIX_CONTENT]);
     assert!(reads[0].1.contains(&decider::Arg::text("pin-label")));
     assert_eq!(
         reads[1].1.last(),
@@ -351,6 +358,12 @@ fn the_declared_reads_chain_the_incidents_to_their_fixes_and_each_hop_to_the_nex
     assert_eq!(
         reads[4].1.last(),
         Some(&decider::Arg::Ids(vec![("hop2".into(), Pick::Successors)]))
+    );
+    assert_eq!(
+        reads[5].1.last(),
+        Some(&decider::Arg::Ids(
+            [FIXES, "hop1", "hop2", "hop3"].map(|f| (f.to_string(), Pick::Rows)).to_vec()
+        ))
     );
     assert_eq!(Decide::for_config(&config()).unwrap().declares()[0], Decide::labelled("incident").declares()[0]);
 }
@@ -806,6 +819,7 @@ fn the_readings_and_the_look_make_the_snapshot_a_fix_the_program_stopped_at_ends
                 .map(|id| LookFix {
                     id: id.into(),
                     target: id.into(),
+                    repo: None,
                     by: None,
                     state: "WORKING".into(),
                 })
