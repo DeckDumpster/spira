@@ -50,8 +50,8 @@ pub mod edge {
         Created, Looked, ObserveIn, Observed, Pr, Pub, PublishRec, Repo, Settled, Snapshot, Trail,
         MERGE, PHASE,
     };
-    use crate::queue_step::edge::{forge, forge_call, git, moving, queue_kv, registry, root};
-    use crate::Host;
+    use crate::queue_step::edge::{forge, forge_call, git, moving, queue_kv, root};
+    use crate::{Host, Outside};
     use runtime::event::EffectSpec;
 
     fn input(spec: &EffectSpec) -> Result<Pub, String> {
@@ -263,11 +263,7 @@ pub mod edge {
     /// The probe: per `queue.local` repo, its record, its PR on the forge and the two heads. The
     /// forge is asked on `read`, for a land ref that moved and for a repo not read yet; a repo
     /// with nothing new to decide from is left out. The rounds and the effects in flight are facts.
-    pub fn observe<E: Host + super::Needs>(
-        e: &E,
-        _: &str,
-        spec: &EffectSpec,
-    ) -> Result<String, String> {
+    pub fn observe<E: Outside>(e: &E, _: &str, spec: &EffectSpec) -> Result<String, String> {
         let ask: ObserveIn = serde_json::from_str(&spec.input).unwrap_or_default();
         let wanted = ask.read;
         let kept = || {
@@ -279,8 +275,7 @@ pub mod edge {
         if wanted {
             kept().clear();
         }
-        e.pr_track(super::NAME, ask.tracked);
-        let reg = registry()?;
+        let reg = e.registry()?;
         let mut snap = Snapshot {
             world_running: !e.run_dir().join("world.halted").exists(),
             ..Snapshot::default()
@@ -297,7 +292,7 @@ pub mod edge {
             let head_sha =
                 match spira_config::git_refs::sha_of(std::path::Path::new(&dir), &landref) {
                     Some(sha) => sha,
-                    None => git(&dir, &["rev-parse", &landref], Duration::from_secs(10))?,
+                    None => e.git(&dir, &["rev-parse", &landref], Duration::from_secs(10))?,
                 };
             let target = spira_config::repos::publish_forge(&reg, &name, &BTreeMap::new());
             let publish_mode = match spira_config::repos::publish_mode(&reg, &name) {
@@ -358,7 +353,7 @@ pub mod edge {
             let fix_forward_live = queue_kv(e, &name, "publish-red")
                 .and_then(|kv| kv.get("bead").cloned())
                 .is_some_and(|bead| {
-                    crate::queue_step::edge::lc(e)
+                    crate::queue_step::edge::lc(e.lc_socket())
                         .answer(&["show", &bead])
                         .ok()
                         .is_some_and(|o| super::fix_forward_live(&o))
@@ -397,9 +392,9 @@ pub mod edge {
     }
 
     /// The head pushed to a fresh `spira/publish/<stamp>` branch; answers the branch.
-    pub fn push_branch<E: Host>(e: &E, _: &str, spec: &EffectSpec) -> Result<String, String> {
+    pub fn push_branch<E: Outside>(e: &E, _: &str, spec: &EffectSpec) -> Result<String, String> {
         let p = input(spec)?;
-        let reg = registry()?;
+        let reg = e.registry()?;
         let (remote, _) = target(&reg, &p.repo)?;
         let branch = format!("spira/publish/{}", spira_config::vtime::now_epoch());
         let dir = root(&reg, &p.repo)?;
@@ -410,7 +405,7 @@ pub mod edge {
             &format!("refs/remotes/{remote}/{branch}"),
             &p.head,
             || {
-                git(
+                e.git(
                     &dir,
                     &["push", &remote, &format!("{}:refs/heads/{branch}", p.head)],
                     Duration::from_secs(55),
@@ -421,9 +416,9 @@ pub mod edge {
     }
 
     /// `publish_mode = push`: the forge branch fast-forwarded to the head (`:224-245`).
-    pub fn push_forge<E: Host>(e: &E, _: &str, spec: &EffectSpec) -> Result<String, String> {
+    pub fn push_forge<E: Outside>(e: &E, _: &str, spec: &EffectSpec) -> Result<String, String> {
         let p = input(spec)?;
-        let reg = registry()?;
+        let reg = e.registry()?;
         let (remote, branch) = target(&reg, &p.repo)?;
         let dir = root(&reg, &p.repo)?;
         moving(
@@ -433,7 +428,7 @@ pub mod edge {
             &format!("refs/remotes/{remote}/{branch}"),
             &p.head,
             || {
-                git(
+                e.git(
                     &dir,
                     &["push", &remote, &format!("{}:refs/heads/{branch}", p.head)],
                     Duration::from_secs(55),
@@ -444,12 +439,12 @@ pub mod edge {
     }
 
     /// The publish PR from the pushed branch onto the forge branch, preflighted.
-    pub fn pr_create<E: Host>(_: &E, _: &str, spec: &EffectSpec) -> Result<String, String> {
+    pub fn pr_create<E: Outside>(e: &E, _: &str, spec: &EffectSpec) -> Result<String, String> {
         let p = input(spec)?;
-        let reg = registry()?;
+        let reg = e.registry()?;
         let dir = root(&reg, &p.repo)?;
         let (_, forge_branch) = target(&reg, &p.repo)?;
-        let pre = forge_call(&dir, "pr-preflight", &[&p.branch], None)?;
+        let pre = e.forge(&dir, "pr-preflight", &[&p.branch], None)?;
         if !pre.ok() {
             return Err(format!("pr-preflight {}: {}", p.branch, pre.err.trim()));
         }
@@ -458,15 +453,16 @@ pub mod edge {
         } else {
             format!("{}..{}", p.base, p.head)
         };
-        let subjects = git(
-            &dir,
-            &["log", "--format=%s", &range],
-            Duration::from_secs(10),
-        )
-        .unwrap_or_default();
+        let subjects = e
+            .git(
+                &dir,
+                &["log", "--format=%s", &range],
+                Duration::from_secs(10),
+            )
+            .unwrap_or_default();
         let body = format!("Publish queue: {} landed on the local base since the last publish, for {}.\n\nThese commits already fast-forwarded the base locally; CI here is confirmation, not the gate. A red run files a fix-forward bead — it never rolls back production.\n\n{}", p.head, p.repo, subjects.lines().map(|s| format!("- {s}\n")).collect::<String>());
         let title = super::pr_title(&p.head, &p.repo);
-        let r = forge_call(
+        let r = e.forge(
             &dir,
             "pr-create",
             &[&p.branch, &forge_branch, &title],
@@ -489,10 +485,10 @@ pub mod edge {
         json(&Created { pr })
     }
 
-    pub fn pr_close<E: Host>(_: &E, _: &str, spec: &EffectSpec) -> Result<String, String> {
+    pub fn pr_close<E: Outside>(e: &E, _: &str, spec: &EffectSpec) -> Result<String, String> {
         let p = input(spec)?;
-        let r = forge_call(
-            &root(&registry()?, &p.repo)?,
+        let r = e.forge(
+            &root(&e.registry()?, &p.repo)?,
             "pr-close",
             &[&p.pr.to_string()],
             None,
@@ -504,7 +500,7 @@ pub mod edge {
 
     /// Removes the record only while it still names `p.pr`, under the queue lock: a missing record
     /// or one naming another PR is left alone, so a retry never deletes the next PR's record.
-    pub fn retire<E: Host>(e: &E, _: &str, spec: &EffectSpec) -> Result<String, String> {
+    pub fn retire<E: Outside>(e: &E, _: &str, spec: &EffectSpec) -> Result<String, String> {
         use queue::lock::Acquire;
         let p = input(spec)?;
         let _held = match queue::lock::try_lock_as(e.queue_dir(), &p.repo, "publish.retire") {
@@ -539,20 +535,20 @@ pub mod edge {
         Ok("{}".into())
     }
 
-    pub fn cancel_runs<E: Host>(_: &E, _: &str, spec: &EffectSpec) -> Result<String, String> {
+    pub fn cancel_runs<E: Outside>(e: &E, _: &str, spec: &EffectSpec) -> Result<String, String> {
         let p = input(spec)?;
-        let dir = root(&registry()?, &p.repo)?;
+        let dir = root(&e.registry()?, &p.repo)?;
         queue::ops::helpers::cancel_branch_runs(&forge()?, &dir, &p.branch, "publish")
             .then(|| "{}".to_string())
             .ok_or_else(|| format!("{}: not every run on {} was cancelled", p.repo, p.branch))
     }
 
     /// The publish branch's run, re-run once; the record then says `rerun=1`.
-    pub fn rerun<E: Host>(e: &E, _: &str, spec: &EffectSpec) -> Result<String, String> {
+    pub fn rerun<E: Outside>(e: &E, _: &str, spec: &EffectSpec) -> Result<String, String> {
         let p = input(spec)?;
-        let dir = root(&registry()?, &p.repo)?;
+        let dir = root(&e.registry()?, &p.repo)?;
         rerun_with(
-            &|verb, args| forge_call(&dir, verb, args, None),
+            &|verb, args| e.forge(&dir, verb, args, None),
             e.queue_dir(),
             e.run_dir(),
             &p,
@@ -627,10 +623,10 @@ pub mod edge {
     }
 
     /// The publish branch's gate started by dispatch (every suite), once; the record then says `ci_started`.
-    pub fn start_ci<E: Host>(e: &E, k: &str, spec: &EffectSpec) -> Result<String, String> {
+    pub fn start_ci<E: Outside>(e: &E, k: &str, spec: &EffectSpec) -> Result<String, String> {
         let p = input(spec)?;
-        let dir = root(&registry()?, &p.repo)?;
-        let r = forge_call(&dir, "dispatch", &[&p.branch, ""], None)?;
+        let dir = root(&e.registry()?, &p.repo)?;
+        let r = e.forge(&dir, "dispatch", &[&p.branch, ""], None)?;
         if !r.ok() {
             return Err(format!("dispatch {}: {}", p.branch, r.err.trim()));
         }
@@ -641,10 +637,10 @@ pub mod edge {
     /// A whole record carries what queue's `settle_publish` refuses one without (`remote`,
     /// `forge_branch`) and the `members` its red path files the fix-forward for, as
     /// `queue publish` and `queue publish-settle`'s adoption wrote them.
-    pub fn record<E: Host>(e: &E, _: &str, spec: &EffectSpec) -> Result<String, String> {
+    pub fn record<E: Outside>(e: &E, _: &str, spec: &EffectSpec) -> Result<String, String> {
         let mut p = input(spec)?;
         let fresh = if p.record.is_empty() || p.record.contains_key("adopt") {
-            let reg = registry()?;
+            let reg = e.registry()?;
             let dir = root(&reg, &p.repo)?;
             let (remote, forge_branch) = target(&reg, &p.repo)?;
             if p.record.contains_key("adopt") {
@@ -707,7 +703,7 @@ pub mod edge {
 
     /// The members of base..head: land commits, and beads the store records LANDED at a tip in
     /// the range (queue's `range_members`).
-    fn range_members<E: Host>(
+    fn range_members<E: Outside>(
         e: &E,
         dir: &std::path::Path,
         base: &str,
@@ -726,7 +722,7 @@ pub mod edge {
         )?);
         let lc = queue::real::RealLc {
             bin: None,
-            client: Some(crate::queue_step::edge::lc(e)),
+            client: Some(crate::queue_step::edge::lc(e.lc_socket())),
         };
         let ok = |args: &[&str]| git(dir, args, Duration::from_secs(10)).is_ok();
         let in_range = |t: &str| {
@@ -814,7 +810,7 @@ pub mod edge {
     /// PR's state and its CI; the decider says from them whether to merge. The merge fast-forwards
     /// the forge branch to the record's head, closes the PR and retires the record, and a refused
     /// fast-forward is an error with the record left for a hand look.
-    pub fn settle<E: Host>(e: &E, _: &str, spec: &EffectSpec) -> Result<String, String> {
+    pub fn settle<E: Outside>(e: &E, _: &str, spec: &EffectSpec) -> Result<String, String> {
         use queue::lock::Acquire;
         let p = input(spec)?;
         let merging = p.record.get(PHASE).map(String::as_str) == Some(MERGE);
@@ -842,7 +838,7 @@ pub mod edge {
         }
     }
 
-    fn look<E: Host>(e: &E, p: &Pub) -> Result<String, String> {
+    fn look<E: Outside>(e: &E, p: &Pub) -> Result<String, String> {
         let record = queue::records::read_kv(&e.queue_dir().join(&p.repo).join("publish"))?;
         let fields: Option<BTreeMap<String, String>> =
             record.as_ref().map(|kv| kv.lines.iter().cloned().collect());
@@ -856,12 +852,14 @@ pub mod edge {
             .and_then(|r| r.get("branch").cloned())
             .filter(|b| !b.is_empty());
         if let Some(branch) = branch {
-            let dir = root(&registry()?, &p.repo)?;
+            let dir = root(&e.registry()?, &p.repo)?;
             let pr = p.pr.to_string();
-            seen.pr_state = forge_call(&dir, "pr-state", &[&pr], None)?
+            seen.pr_state = e
+                .forge(&dir, "pr-state", &[&pr], None)?
                 .stdout()
                 .unwrap_or_default();
-            seen.status = forge_call(&dir, "check-status", &[&pr, &branch], None)?
+            seen.status = e
+                .forge(&dir, "check-status", &[&pr, &branch], None)?
                 .stdout()
                 .unwrap_or_default();
         }
@@ -869,7 +867,7 @@ pub mod edge {
     }
 
     /// Only the PR and head the look saw: a record that moved since is left alone.
-    fn merge<E: Host>(e: &E, p: &Pub) -> Result<String, String> {
+    fn merge<E: Outside>(e: &E, p: &Pub) -> Result<String, String> {
         let qdir = e.queue_dir().join(&p.repo);
         let Some(kv) = queue::records::read_kv(&qdir.join("publish"))? else {
             return waits("no publish record");
@@ -884,9 +882,9 @@ pub mod edge {
         if pr.trim_start_matches('#') != p.pr.to_string() || head != p.head {
             return waits("the record moved since it was looked at");
         }
-        let dir = root(&registry()?, &p.repo)?;
-        moving(e, &p.repo, &dir, &format!("refs/remotes/{remote}/{forge_branch}"), &head, || git(&dir, &["push", &remote, &format!("{head}:refs/heads/{forge_branch}")], Duration::from_secs(55))).map_err(|why| format!("publish PR {pr} green but {remote}/{forge_branch} would not fast-forward to {head}: {why}"))?;
-        let closed = forge_call(&dir, "pr-close", &[&pr], None)?;
+        let dir = root(&e.registry()?, &p.repo)?;
+        moving(e, &p.repo, &dir, &format!("refs/remotes/{remote}/{forge_branch}"), &head, || e.git(&dir, &["push", &remote, &format!("{head}:refs/heads/{forge_branch}")], Duration::from_secs(55))).map_err(|why| format!("publish PR {pr} green but {remote}/{forge_branch} would not fast-forward to {head}: {why}"))?;
+        let closed = e.forge(&dir, "pr-close", &[&pr], None)?;
         for f in ["publish", "publish-red-streak", "publish-fault-retries"] {
             let _ = std::fs::remove_file(qdir.join(f));
         }
@@ -937,22 +935,10 @@ pub fn fix_forward_live(show_json: &str) -> bool {
         .is_some_and(|r| !r.terminal())
 }
 
-/// What this task needs of the host beyond the group's `Host`.
-pub trait Needs: 'static {
-    fn publish_kept(&self) -> &edge::Kept;
-}
-
 /// This task's row for a host whose settings are `S` and whose effects are `E`.
 pub struct Row<S, E>(std::marker::PhantomData<(S, E)>);
 
-#[cfg(test)]
-impl Needs for crate::tests::Nowhere {
-    fn publish_kept(&self) -> &edge::Kept {
-        unreachable!("no row is run here")
-    }
-}
-
-impl<S: task_kernel::Settings + 'static, E: crate::Host + Needs> Row<S, E> {
+impl<S: task_kernel::Settings + 'static, E: crate::Host> Row<S, E> {
     pub const TASK: task_kernel::Task<S, E> = task_kernel::Task {
         name: NAME,
         reads: task_kernel::Reads::Only(&["batches/", "lifecycle/", "planning/", "readiness/"]),
@@ -973,18 +959,7 @@ impl<S: task_kernel::Settings + 'static, E: crate::Host + Needs> Row<S, E> {
         runners: {
             use edge as x;
             &[
-                (OBSERVE, x::observe::<E>),
-                (PUSH_BRANCH, x::push_branch::<E>),
-                (PUSH_FORGE, x::push_forge::<E>),
-                (PR_CREATE, x::pr_create::<E>),
-                (PR_CLOSE, x::pr_close::<E>),
-                (CANCEL_RUNS, x::cancel_runs::<E>),
-                (RETIRE, x::retire::<E>),
-                (RERUN, x::rerun::<E>),
-                (RECORD, x::record::<E>),
                 (NOTIFY, x::notify::<E>),
-                (SETTLE, x::settle::<E>),
-                (START_CI, x::start_ci::<E>),
                 (PR_TOPIC, |e, _, s| e.pr_publish(NAME, &s.input)),
             ]
         },

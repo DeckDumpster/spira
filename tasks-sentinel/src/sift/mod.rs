@@ -2,8 +2,8 @@
 //! the runners that read git, the identity pages and the registry for it and make the writes it
 //! asks for.
 
-use crate::Host;
 use std::collections::BTreeMap;
+use std::path::Path;
 
 mod sifts;
 use decider::Decider;
@@ -50,8 +50,15 @@ const ROW_PARTS: &[runtime::rows::Part] = &[
 
 // The runners.
 
-fn client<E: Host>(e: &E, deadline_ms: u64) -> LcClient {
-    LcClient::socket(e.lc_socket()).within(std::time::Duration::from_millis(deadline_ms))
+/// What the runners the git program runs reach outside themselves through.
+pub struct Ports<'a> {
+    pub lc_socket: &'a Path,
+    pub run_dir: &'a Path,
+    pub refs: &'a spira_pub::refs::RefBus,
+}
+
+fn client(socket: &Path, deadline_ms: u64) -> LcClient {
+    LcClient::socket(socket).within(std::time::Duration::from_millis(deadline_ms))
 }
 
 fn registry(pinned: &BTreeMap<String, String>) -> Result<spira_config::repos::Registry, String> {
@@ -62,7 +69,7 @@ fn registry(pinned: &BTreeMap<String, String>) -> Result<spira_config::repos::Re
 
 /// `sift.observe`: every screened repository's facts. A repository that cannot be read is left
 /// out (its pass waits); when none can be, the probe fails.
-pub fn observe<E: Host + Needs>(e: &E, input: &str) -> Result<String, String> {
+pub fn observe(e: &Ports, input: &str) -> Result<String, String> {
     let req: ObserveIn = serde_json::from_str(input).map_err(|e| format!("{OBSERVE}: {e}"))?;
     let pool = req.pool.as_deref().ok_or_else(|| {
         format!(
@@ -79,14 +86,14 @@ pub fn observe<E: Host + Needs>(e: &E, input: &str) -> Result<String, String> {
         .get("SPIRA_LC_TIMEOUT")
         .and_then(|v| v.trim().parse::<u64>().ok())
         .unwrap_or(5);
-    let lc = client(e, secs * 1000);
+    let lc = client(e.lc_socket, secs * 1000);
     let views = store_view::Projection::hot(lc.clone())?;
     let reg = registry(&req.pinned)?;
     let run = req
         .pinned
         .get("SPIRA_RUN")
         .map(std::path::PathBuf::from)
-        .unwrap_or_else(|| e.run_dir().to_path_buf());
+        .unwrap_or_else(|| e.run_dir.to_path_buf());
     let pin = |k: &str| req.pinned.get(k).cloned().unwrap_or_default();
     let (wiki, projects) = (pin("SPIRA_WIKI"), pin("SPIRA_IDENTITY_PROJECTS"));
     let reads = sifts::Reads {
@@ -96,7 +103,7 @@ pub fn observe<E: Host + Needs>(e: &E, input: &str) -> Result<String, String> {
         wiki: &wiki,
         identity_projects: &projects,
         work: run.join("sift"),
-        refs: e.refs(),
+        refs: e.refs,
         pool,
         now_ms: req.now_ms,
     };
@@ -141,15 +148,17 @@ pub fn fetch_base(refs: &spira_pub::refs::RefBus, input: &str) -> Result<String,
     sifts::fetch_repo_base(refs, &reg, input, local).map(|()| format!("fetched {input}"))
 }
 
-pub fn note<E: Host>(e: &E, spec: &EffectSpec) -> Result<String, String> {
+pub fn note<E: crate::Host>(e: &E, spec: &EffectSpec) -> Result<String, String> {
     let w = write_of(&spec.input, NOTE)?;
-    sifts::lc_note(&client(e, spec.deadline_ms), &w.id, &w.text).map(|()| format!("noted {}", w.id))
+    sifts::lc_note(&client(e.lc_socket(), spec.deadline_ms), &w.id, &w.text)
+        .map(|()| format!("noted {}", w.id))
 }
 
-pub fn send_back<E: Host>(e: &E, spec: &EffectSpec) -> Result<String, String> {
-    let w = write_of(&spec.input, SEND_BACK)?;
-    let lc = client(e, spec.deadline_ms);
-    sifts::keep_sift_logs(&lc, e.run_dir(), &w.id, &w.text);
+/// `sift.send_back`: the send-back's logs copied into the run directory, then the send-back.
+pub fn send_back(e: &Ports, input: &str, deadline_ms: u64) -> Result<String, String> {
+    let w = write_of(input, SEND_BACK)?;
+    let lc = client(e.lc_socket, deadline_ms);
+    sifts::keep_sift_logs(&lc, e.run_dir, &w.id, &w.text);
     sifts::lc_gate_red(&lc, &w.id, &w.tip, &w.text)?;
     let fact = if w.brief.is_empty() {
         Ok(())
@@ -165,10 +174,15 @@ pub fn send_back<E: Host>(e: &E, spec: &EffectSpec) -> Result<String, String> {
     Ok(format!("sent {} back", w.id))
 }
 
-pub fn record_pass<E: Host>(e: &E, spec: &EffectSpec) -> Result<String, String> {
+pub fn record_pass<E: crate::Host>(e: &E, spec: &EffectSpec) -> Result<String, String> {
     let w = write_of(&spec.input, RECORD_PASS)?;
     let mut said = Vec::new();
-    sifts::lc_sifted(&client(e, spec.deadline_ms), &w.id, &w.tip, &mut said)?;
+    sifts::lc_sifted(
+        &client(e.lc_socket(), spec.deadline_ms),
+        &w.id,
+        &w.tip,
+        &mut said,
+    )?;
     Ok(String::from_utf8_lossy(&said).trim().to_string()).map(|s| {
         if s.is_empty() {
             format!("sifted {} at {}", w.id, w.tip)
@@ -178,23 +192,18 @@ pub fn record_pass<E: Host>(e: &E, spec: &EffectSpec) -> Result<String, String> 
     })
 }
 
-pub fn supersede<E: Host>(e: &E, spec: &EffectSpec) -> Result<String, String> {
+pub fn supersede<E: crate::Host>(e: &E, spec: &EffectSpec) -> Result<String, String> {
     let w = write_of(&spec.input, SUPERSEDE)?;
-    sifts::lc_supersede(&client(e, spec.deadline_ms), &w.id, &w.keeper)
+    sifts::lc_supersede(&client(e.lc_socket(), spec.deadline_ms), &w.id, &w.keeper)
         .map(|()| format!("{} superseded by {}", w.id, w.keeper))
 }
 
 // ---- the task's row ----
 
-/// What this task needs of the host beyond the group's `Host`.
-pub trait Needs: 'static {
-    fn refs(&self) -> &spira_pub::refs::RefBus;
-}
-
 /// This task's row for a host whose settings are `S` and whose effects are `E`.
 pub struct Row<S, E>(std::marker::PhantomData<(S, E)>);
 
-impl<S: task_kernel::Settings + 'static, E: crate::Host + Needs> Row<S, E> {
+impl<S: task_kernel::Settings + 'static, E: crate::Host> Row<S, E> {
     pub const TASK: task_kernel::Task<S, E> = task_kernel::Task {
         name: NAME,
         reads: task_kernel::Reads::Looks {
@@ -221,10 +230,7 @@ impl<S: task_kernel::Settings + 'static, E: crate::Host + Needs> Row<S, E> {
         period: None,
         effects: EFFECTS,
         runners: &[
-            (OBSERVE, |e, _, s| observe(e, &s.input)),
-            (FETCH_BASE, |e, _, s| fetch_base(e.refs(), &s.input)),
             (NOTE, |e, _, s| note(e, s)),
-            (SEND_BACK, |e, _, s| send_back(e, s)),
             (RECORD_PASS, |e, _, s| record_pass(e, s)),
             (SUPERSEDE, |e, _, s| supersede(e, s)),
         ],

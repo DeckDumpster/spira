@@ -4149,6 +4149,7 @@ name = "worker-git"
 version = "0.1.0"
 dependencies = [
  "batcher-cut",
+ "forge",
  "landing-pass",
  "mail",
  "ports",
@@ -4163,6 +4164,7 @@ dependencies = [
  "spira-store",
  "spira-test-id",
  "tasks-batcher",
+ "tasks-landing",
  "tasks-reconcile",
  "tasks-sentinel",
  "tasks-sweeps",

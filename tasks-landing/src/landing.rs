@@ -773,7 +773,7 @@ fn leg_of(input: &str, effect: &str) -> Result<Leg, String> {
 /// The snapshot: every pr-mode repository's `spira/*` branches, each with its bead (content
 /// over the store's content door, state from the lifecycle rows), its pull request's state,
 /// whether its content is already on the base, and whether a live dwarf still holds it.
-pub fn observe<E: Host>(e: &E) -> Result<String, String> {
+pub fn observe<E: crate::Outside>(e: &E) -> Result<String, String> {
     let enabled = spira_config::process::cfg("SPIRA_BATCHER_FORGE_ENABLE")?;
     let forge_enabled = matches!(enabled.trim(), "1" | "true" | "yes");
     if !forge_enabled {
@@ -1102,7 +1102,7 @@ pub fn reopen(input: &str) -> Result<String, String> {
 }
 
 /// `spira_event <kind> <id> <title> <detail>`: `bead::event::emit`, in this process.
-pub fn event<E: Host>(e: &E, input: &str) -> Result<String, String> {
+pub fn event<E: crate::Outside>(e: &E, input: &str) -> Result<String, String> {
     let leg = leg_of(input, EVENT)?;
     let now = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -1446,20 +1446,9 @@ impl<S: task_kernel::Settings + 'static, E: Host + Needs> Row<S, E> {
         period: None,
         effects: EFFECTS,
         runners: &[
-            (OBSERVE, |e, _, _| observe(e)),
-            (FETCH, |e, _, s| fetch(e.refs(), &s.input)),
-            (DELIVER_PR_MERGED, |_, _, s| deliver_pr_merged(&s.input)),
-            (DELIVER_BY_CONTENT, |_, _, s| deliver_by_content(&s.input)),
-            (REOPEN, |_, _, s| reopen(&s.input)),
-            (EVENT, |e, _, s| event(e, &s.input)),
             (NOTE, |_, _, s| note(&s.input)),
             (BUMP_REQUEUE, |_, _, s| bump_requeue(&s.input)),
             (ASK, |e, _, s| ask(e, &s.input)),
-            (REBASE, |e, _, s| rebase_branch(e.refs(), &s.input)),
-            (CONFINE, |_, _, s| confine(&s.input)),
-            (FORCE_PUSH, |e, _, s| force_push(e.refs(), &s.input)),
-            (PR_CREATE, |_, _, s| pr_create(&s.input)),
-            (PR_AUTOMERGE, |_, _, s| pr_automerge(&s.input)),
         ],
         keys: &[KEYS],
         wake: task_kernel::wake::keep,
