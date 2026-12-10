@@ -10,6 +10,9 @@ use serde::{Deserialize, Serialize};
 use task_names::{Act, EventKindTag, Shape};
 use unit_model::{Exit, RanOutput, UnitHandle, UnitRan};
 
+mod decide;
+pub use decide::*;
+
 pub const NAME: &str = "batcher.local";
 pub const STREAM: &str = task_names::BATCHER_LOCAL_STREAM;
 pub const TICK: EventKindTag = "batcher.local.tick";

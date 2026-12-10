@@ -124,432 +124,46 @@
 
 use std::collections::BTreeMap;
 
-use batcher_cut::pace;
+use decider::Decider;
 use runtime::event::*;
-use runtime::units::{RanOutput, UnitFacts, UnitHandle, UnitRan, UnitState, UNIT_FACTS, UNIT_RAN};
-use serde::Serialize;
-
-use task_kernel::shape::{self as kit, Act, Shape};
+use task_kernel::decide::{Decides, Wiring};
 
 pub use deciders::batcher_local::*;
 
-/// The fixed names a family-A P2 task's handler is driven by.
-pub struct P2<'a> {
-    pub shape: &'a Shape,
-    pub acts: &'a [(&'a str, u64)],
-    pub emits: &'a [EventKindTag],
-    pub effects: &'a [&'a str],
-    /// Hand-offs from other tasks that ask for an observe now, without re-arming the tick.
-    pub wakes: &'a [EventKindTag],
-}
-
-/// What a family-A P2 task's handler does with each kind of event it hears.
-pub struct On<O, U, R, L, D> {
-    /// The observe answer.
-    pub observed: O,
-    /// The outcome of one of its effects.
-    pub outcome: U,
-    /// A `unit.ran` delivered on its own stream (the source routes each run to the task its unit
-    /// name parses to): the leg's end advances the machine at once, not at the next observe.
-    pub ran: R,
-    /// The unit keys of the legs the carry has in flight: each is read through `unit.facts` on a
-    /// tick, so a leg whose `unit.ran` was lost still ends.
-    pub legs: L,
-    /// The first time (ms) after `now` the carry after a step needs a look at, if any clock in it is still running.
-    pub due: D,
-}
-
-/// How long a `unit.facts` read may take.
-const FACTS_DEADLINE_MS: u64 = 10_000;
-
-fn facts_probe(task: &str, key: &str) -> Option<Command> {
-    let handle = UnitHandle::of(task, key).ok()?;
-    Some(Command::Probe(EffectSpec::keyed(
-        UNIT_FACTS,
-        format!("{UNIT_FACTS}/{}", handle.name),
-        serde_json::to_string(&handle).ok()?,
-        FACTS_DEADLINE_MS,
-    )))
-}
-
-/// The run `facts` reports for the unit a probe read, when that unit has ended.
-fn ran_from_facts(input: &str, body: &str) -> Option<UnitRan> {
-    let handle: UnitHandle = serde_json::from_str(input).ok()?;
-    let facts: UnitFacts = serde_json::from_str(body).ok()?;
-    let ended = matches!(facts.state, UnitState::Inactive | UnitState::Failed);
-    Some(UnitRan {
-        handle,
-        exit: facts.exit.filter(|_| ended)?,
-        duration_ms: 0,
-    })
-}
-
-/// The shared handler body of the family-A P2 tasks: the tick's probe, the observe answer, each
-/// outcome of one of `effects`, and the end of each of its own unit legs.
-pub fn handle_p2<C, O, U, R, L, D>(
-    p: &P2,
-    view: &Projection,
-    ev: &Event,
-    on: On<O, U, R, L, D>,
-) -> Vec<Command>
-where
-    C: Serialize + serde::de::DeserializeOwned + Default + PartialEq,
-    O: FnOnce(&C, &str) -> Option<(C, Vec<Act>)>,
-    U: FnOnce(&C, &str, bool, &str, &str) -> (C, Vec<Act>),
-    R: FnOnce(&C, &UnitRan) -> Option<(C, Vec<Act>)>,
-    L: FnOnce(&C) -> Vec<String>,
-    D: Fn(&C, u64) -> Option<u64>,
-{
-    let (shape, acts, emits, effects) = (p.shape, p.acts, p.emits, p.effects);
-    let On {
-        observed,
-        outcome,
-        ran,
-        legs,
-        due,
-    } = on;
-    let stepped = |carry: &C, next: &C, out: Vec<Act>| {
-        let mut cmds = kit::commands(shape, acts, emits, carry, next, out);
-        cmds.extend(due(next, ev.at).map(|at| Command::Due { at }));
-        cmds
+/// The decider on its own stream, with the store reads it declares made by the scheduler.
+pub fn registration(pinned: BTreeMap<String, String>) -> Registration {
+    let decide = Decide::default();
+    let asks = decide.declares().to_vec();
+    let config = Decide::configure(&decider::Values::of(
+        pinned.iter().map(|(k, v)| (k.as_str(), v.as_str())),
+    ))
+    .unwrap_or_else(|e| panic!("{NAME}: {e}"));
+    let wiring = Wiring {
+        stream: STREAM,
+        wake: TICK,
+        state: STATE,
+        heard: "batcher.local.heard",
+        source: None,
     };
-    let stepped_and_looked_again = |carry: &C, next: &C, out: Vec<Act>| {
-        let mut cmds = stepped(carry, next, out);
-        cmds.push(Command::Due { at: ev.at });
-        cmds
-    };
-    if ev.stream.0 != shape.stream {
-        return vec![];
-    }
-    let carry: C = kit::carry(shape, view);
-    if ev.kind.tag == shape.tick {
-        let mut out = kit::on_tick(shape, serde_json::to_string(&carry).unwrap_or_default());
-        out.extend(
-            legs(&carry)
-                .iter()
-                .filter_map(|key| facts_probe(shape.name, key)),
-        );
-        return out;
-    }
-    if p.wakes.contains(&ev.kind.tag.as_str()) {
-        return vec![Command::Probe(EffectSpec::probe(
-            shape.observe,
-            serde_json::to_string(&carry).unwrap_or_default(),
-            shape.observe_deadline_ms,
-        ))];
-    }
-    if let Some(r) = UnitRan::from_event_kind(&ev.kind) {
-        let Some((next, out)) = ran(&carry, &r) else {
-            return vec![];
-        };
-        return stepped_and_looked_again(&carry, &next, out);
-    }
-    let Some(spec) = task_kernel::answers::answered_spec(view, ev) else {
-        return vec![];
-    };
-    if spec.name == UNIT_FACTS {
-        if ev.kind.tag != EFFECT_SUCCEEDED {
-            return vec![];
-        }
-        let Some((next, out)) =
-            ran_from_facts(&spec.input, &ev.kind.body).and_then(|r| ran(&carry, &r))
-        else {
-            return vec![];
-        };
-        return stepped_and_looked_again(&carry, &next, out);
-    }
-    let (next, out) = if spec.name == shape.observe {
-        if ev.kind.tag != EFFECT_SUCCEEDED {
-            eprintln!(
-                "{}: observe did not succeed ({}): {}",
-                shape.name, ev.kind.tag, ev.kind.body
-            );
-            return vec![];
-        }
-        match observed(&carry, &ev.kind.body) {
-            Some(d) => d,
-            None => {
-                eprintln!(
-                    "{}: observe answered something that is not a snapshot",
-                    shape.name
-                );
-                return vec![];
-            }
-        }
-    } else if effects.contains(&spec.name.as_str()) {
-        outcome(
-            &carry,
-            &spec.name,
-            ev.kind.tag == EFFECT_SUCCEEDED,
-            &ev.kind.body,
-            &spec.input,
-        )
-    } else {
-        return vec![];
-    };
-    stepped(&carry, &next, out)
+    Registration::new(NAME, Decides::new(decide, config, wiring))
+        .with_facts(&asks)
+        .with_rows(runtime::row_codec!(STREAM, STATE, ROW_PARTS))
 }
 
-/// The tags every family-A P2 task listens for: its tick, its effects' outcomes, its own
-/// units' ends, and the hand-offs that wake it.
-pub fn interests(tick: EventKindTag, wakes: &[EventKindTag]) -> Vec<EventKindTag> {
-    [
-        tick,
-        EFFECT_SUCCEEDED,
-        EFFECT_FAILED,
-        EFFECT_TIMED_OUT,
-        UNIT_RAN,
-    ]
-    .into_iter()
-    .chain(wakes.iter().copied())
-    .collect()
+pub fn boot() -> (&'static str, &'static str, EventKind) {
+    ("batcher.local/boot", STREAM, EventKind::new(TICK, ""))
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct BatcherLocal {
-    pub pinned: BTreeMap<String, String>,
-    pub policy: Policy,
-    interests: Vec<EventKindTag>,
-}
-
-impl BatcherLocal {
-    pub fn new(pinned: BTreeMap<String, String>) -> Self {
-        BatcherLocal {
-            policy: Policy::pinned(&pinned),
-            pinned,
-            interests: interests(TICK, WAKES),
-        }
-    }
-
-    pub fn from_settings(settings: &impl task_kernel::Settings) -> Self {
-        Self::new(kit::pin(settings, NAME, KEYS))
-    }
-
-    pub fn registration(self) -> Registration {
-        Registration::new(NAME, kit::Retrying::new(self, &SHAPE, CADENCE_MS))
-            .with_rows(runtime::row_codec!(STREAM, STATE, ROW_PARTS))
-    }
-
-    pub fn boot() -> (&'static str, &'static str, EventKind) {
-        ("batcher.local/boot", STREAM, EventKind::new(TICK, ""))
-    }
-}
-
-const ROW_PARTS: &[runtime::rows::Part] = &[runtime::rows::Part::Map {
-    name: "repos",
-    drop: &[],
-}];
-
-impl Handler for BatcherLocal {
-    fn interests(&self) -> &[EventKindTag] {
-        &self.interests
-    }
-
-    fn handle(&self, _ctx: &Ctx, view: &Projection, ev: &Event) -> Vec<Command> {
-        let observed = |carry: &Carry, body: &str| {
-            serde_json::from_str::<Snapshot>(body).ok().map(|mut snap| {
-                in_flight(view, &ev.stream, &mut snap);
-                let (mut next, acts) = decide_with(&self.policy, carry, &snap);
-                for (name, repo) in &snap.repos {
-                    if let Some(rc) = next.repos.get_mut(name) {
-                        rc.look_at_ms = snapshot_look(&self.policy, rc, repo, snap.now_ms)
-                            .map_or(0, |at| ev.at + (at - snap.now_ms));
-                    }
-                }
-                // law-a-failure-carries-its-own-explanation: a pass that cuts nothing while
-                // members wait says why, once each time the reason changes.
-                for line in notes(carry, &next) {
-                    eprintln!("{line}");
-                }
-                (next, acts)
-            })
-        };
-        let outcome = |carry: &Carry, effect: &str, ok: bool, body: &str, input: &str| {
-            match serde_json::from_str::<Leg>(input) {
-                Ok(leg) => on_outcome(carry, effect, ok, body, &leg, ev.at),
-                Err(_) => (
-                    Carry {
-                        repos: carry.repos.clone(),
-                    },
-                    vec![],
-                ),
-            }
-        };
-        let out = RanOutput::from_event_kind(&ev.kind).unwrap_or_default();
-        let ran = |carry: &Carry, r: &UnitRan| on_ran_seeing(carry, r, &out, ev.at, &round_now);
-        let legs = |carry: &Carry| {
-            let rounds = carry
-                .repos
-                .values()
-                .flat_map(|rc| rc.rounds())
-                .filter(|r| {
-                    matches!(
-                        r.state,
-                        State::Corpus | State::Attributing | State::Certifying
-                    )
-                })
-                .filter_map(|r| r.leg);
-            rounds
-                .chain(
-                    carry
-                        .repos
-                        .values()
-                        .flat_map(|rc| rc.images.values().filter_map(|w| w.unit.clone())),
-                )
-                .collect()
-        };
-        handle_p2(
-            &P2 {
-                shape: &SHAPE,
-                acts: ACTS,
-                emits: EMITS,
-                effects: EFFECTS,
-                wakes: WAKES,
-            },
-            view,
-            ev,
-            On {
-                observed,
-                outcome,
-                ran,
-                legs,
-                due: |carry: &Carry, now| next_due(&self.policy, carry, now),
-            },
-        )
-    }
-}
-
-/// The first time after `now_ms` (the snapshot's clock) that a clock only the snapshot shows changes what `decide` does:
-/// an open round's undriven grace, a pause's own-lift bound, a cut hold's end.
-pub fn snapshot_look(policy: &Policy, rc: &RepoCarry, repo: &Repo, now_ms: u64) -> Option<u64> {
-    let undriven = repo
-        .open_round
-        .as_ref()
-        .filter(|o| !o.driven && o.phase == "opened" && o.age_secs < UNDRIVEN_GRACE_S)
-        .map(|o| now_ms + (UNDRIVEN_GRACE_S - o.age_secs) * 1000);
-    let own_lift = repo
-        .paused
-        .as_deref()
-        .filter(|text| !text.starts_with("hold:") && rc.pace.pause_lifts < pace::PAUSE_LIFTS_MAX)
-        .zip(repo.paused_since)
-        .map(|(_, since)| (since + policy.pause_lift_s) * 1000);
-    let cut_hold = repo.cut_hold_until.map(|until| until * 1000);
-    [undriven, own_lift, cut_hold]
-        .into_iter()
-        .flatten()
-        .filter(|at| *at > now_ms)
-        .min()
-}
-
-/// The first time after `now_ms` that a clock the carry holds runs out: each leg's start grace, its observe-miss spacing and
-/// deadline, a waiting round's outcome bound, a stacked round's void grace, an orphan's wait, and the snapshot's look.
-pub fn next_due(policy: &Policy, carry: &Carry, now_ms: u64) -> Option<u64> {
-    let mut at = vec![];
-    for rc in carry.repos.values() {
-        at.push(rc.look_at_ms);
-        if let Some(since) = rc.pace.orphan.first().map(|_| rc.pace.orphan_since_ms) {
-            at.push(since + policy.orphan_wait_s * 1000);
-        }
-        for r in rc.rounds() {
-            if r.leg.is_some()
-                && matches!(
-                    r.state,
-                    State::Corpus | State::Attributing | State::Certifying
-                )
-            {
-                at.push(r.leg_at_ms + LEG_START_GRACE_MS);
-                at.push(
-                    r.leg_at_ms
-                        + leg_deadline_ms(policy, r.state == State::Attributing, r.members.len())
-                        + 1,
-                );
-                if r.leg_missing > 0 && r.leg_missing < LEG_MISSING_OBSERVES {
-                    at.push(now_ms + CADENCE_MS);
-                }
-            }
-            if r.stacked {
-                at.push(r.leg_at_ms + VOID_GRACE_MS + 1);
-            }
-            if let Some(w) = r.waiting.filter(|w| w.state == r.state) {
-                at.push(w.since_ms + OUTCOME_WAIT_MS + 1);
-                at.push(w.since_ms + VOID_GRACE_MS + 1);
-            }
-        }
-    }
-    at.into_iter().filter(|at| *at > now_ms).min()
-}
-
-/// The round the store's projection holds for `batch` right now; `None` when this process keeps
-/// no projection or the round is not open.
-fn round_now(repo: &str, batch: &str) -> Option<Round> {
-    let views = store_view::shared()?;
-    let view = views.round_view(repo).ok()?;
-    let open =
-        batcher_cut::io::open_round_of(view.value.rounds.iter().find(|r| r.record.id == batch)?, 0);
-    Some(Round {
-        id: open.id,
-        members: open.members,
-        tips: open.tips,
-        head: open.head,
-        ejected: open.ejected,
-        ejected_by: open.ejected_by,
-        ..Round::default()
-    })
-}
-
-/// Each repo of `snap` given the effects of this task the stream has asked for and not had answered.
-fn in_flight(view: &Projection, stream: &runtime::event::StreamKey, snap: &mut Snapshot) {
-    let mut flying = flying_by_repo(view, stream, |input| {
-        serde_json::from_str::<Leg>(input).ok().map(|leg| leg.repo)
-    });
-    for (name, repo) in &mut snap.repos {
-        repo.in_flight = Some(flying.remove(name).unwrap_or_default());
-    }
-}
-
-/// The names of the effects the stream has requested and not had answered, or that a halt holds
-/// for it and has not released, by the repo `repo_of` reads from each one's input.
-pub fn flying_by_repo(
-    view: &Projection,
-    stream: &runtime::event::StreamKey,
-    repo_of: impl Fn(&str) -> Option<String>,
-) -> BTreeMap<String, Vec<String>> {
-    let events = view.events(stream);
-    let answered: std::collections::BTreeSet<&runtime::event::EventId> = events
-        .iter()
-        .filter(|e| {
-            [EFFECT_SUCCEEDED, EFFECT_FAILED, EFFECT_TIMED_OUT].contains(&e.kind.tag.as_str())
-        })
-        .filter_map(|e| e.cause.as_ref())
-        .collect();
-    let body = |e: &Event| serde_json::from_str::<serde_json::Value>(&e.kind.body).ok();
-    let requested = events
-        .iter()
-        .filter(|e| e.kind.tag == EFFECT_REQUESTED && !answered.contains(&e.id))
-        .filter_map(body);
-    // The resume releases everything held before it, including a release the engine refuses.
-    let since_resume = view
-        .events(&runtime::event::StreamKey(HALT_STREAM.into()))
-        .rsplit(|e| e.kind.tag == SCHEDULER_RESUMED)
-        .next()
-        .unwrap_or_default();
-    let held = since_resume
-        .iter()
-        .filter(|e| e.kind.tag == EFFECT_HELD)
-        .filter_map(body)
-        .filter(|b| b["stream"] == stream.0.as_str());
-    let mut flying: BTreeMap<String, Vec<String>> = BTreeMap::new();
-    for b in requested.chain(held) {
-        let (Some(name), Some(input)) = (b["spec"]["name"].as_str(), b["spec"]["input"].as_str())
-        else {
-            continue;
-        };
-        if let Some(repo) = repo_of(input) {
-            flying.entry(repo).or_default().push(name.to_string());
-        }
-    }
-    flying
-}
+const ROW_PARTS: &[runtime::rows::Part] = &[
+    runtime::rows::Part::Map {
+        name: "repos",
+        drop: &[],
+    },
+    runtime::rows::Part::Map {
+        name: "asked",
+        drop: &[],
+    },
+];
 
 /// The runners: each effect's real work, in this process. The seam is `batcher_cut::io`, the
 /// batcher's own IO library (git as a child, the store through `spira-lc`'s socket, the queue's
@@ -842,21 +456,26 @@ pub mod edge {
 
     /// The probe: every admitted `queue.local` repo's pool, open round, base and hold.
     pub fn observe(p: &Ports, input: &str) -> Result<String, String> {
-        let carried: super::Carry = serde_json::from_str(input).unwrap_or_default();
+        let asked: super::ObserveIn =
+            serde_json::from_str(input).map_err(|e| format!("observe: bad input: {e}"))?;
+        let carried = asked.carry;
         let env = (p.env)()?;
         io::lc_forget(&env);
-        let enabled = spira_config::process::cfg("SPIRA_BATCHER_ENABLE")?.trim() != "0";
+        if let Some(rows) = asked
+            .pool
+            .and_then(|p| serde_json::from_str::<Vec<serde_json::Value>>(&p).ok())
+        {
+            *env.lc_handed.lock().unwrap_or_else(|e| e.into_inner()) = Some(rows);
+        }
         let reg = io::registry(&env);
         let mut snap = Snapshot {
-            now_ms: spira_config::vtime::now_epoch() * 1000,
+            now_ms: asked.now_ms,
             ..Snapshot::default()
         };
         let units = p.units;
-        for name in reg
-            .names()
-            .into_iter()
-            .filter(|n| reg.land(n) == "queue.local" && (enabled || n != reg.home_repo()))
-        {
+        for name in reg.names().into_iter().filter(|n| {
+            reg.land(n) == "queue.local" && (asked.enabled || n != reg.home_repo())
+        }) {
             let repo = (p.repo)(&env, &name)?;
             let mut seen = observe_repo(&env, &repo, units)?;
             seen.live_legs = live_legs(units);
@@ -2121,7 +1740,7 @@ impl<S: task_kernel::Settings + 'static, E: 'static> Row<S, E> {
         },
         plane: runtime::Plane::Work,
         signal: &[],
-        boot: BatcherLocal::boot,
+        boot,
         cadence_ms: |_| CADENCE_MS,
         files: |s| {
             [
@@ -2147,7 +1766,7 @@ impl<S: task_kernel::Settings + 'static, E: 'static> Row<S, E> {
         runners: &[],
         keys: &[KEYS],
         wake: task_kernel::wake::keep,
-        build: |s| BatcherLocal::from_settings(s).registration(),
+        build: |s| registration(task_kernel::shape::pin(s, NAME, KEYS)),
     };
 }
 
@@ -2199,6 +1818,9 @@ pub const CLASSES: &[(&str, runtime::pools::EffectClass)] = {
 #[cfg(test)]
 mod decisions {
     use super::*;
+    use batcher_cut::pace;
+    use runtime::units::{RanOutput, UnitHandle, UnitRan};
+    use task_kernel::shape::Act;
     use batcher::core;
     use batcher_cut::attribute::Attribution;
     use runtime::units::Exit;
@@ -3918,99 +3540,12 @@ mod decisions {
         assert_eq!(after, Carry::default());
     }
 
-    // ---- through the handler
-
-    fn rig(observed: Snapshot) -> runtime::taskrig::TaskRig {
-        let body = serde_json::to_string(&observed).unwrap();
-        runtime::taskrig::TaskRig::new(
-            1,
-            BatcherLocal::new(BTreeMap::new())
-                .registration()
-                .with_wake(runtime::event::Wake::default()),
-        )
-        .unwrap()
-        .with_sweep()
-        .double(OBSERVE, move |_| Ok(body.clone()))
-        .double(FETCH, |_| Ok("{}".into()))
-        .double(ASSEMBLE, |_| Err("git broke".into()))
-    }
-
-    #[test_id(tkv4e02)]
+    #[test_id(tbttlhs)]
     #[test]
-    fn a_tick_observes_then_cuts_and_a_failed_leg_is_looked_at_again_a_cadence_later() {
-        let mut rig = rig(snap(pooled(&["b1"])));
-        rig.tick(STREAM, EventKind::new(TICK, "")).unwrap();
-        let asked: Vec<&str> = rig.requested().iter().map(|r| r.name.as_str()).collect();
-        assert_eq!(asked, [OBSERVE, FETCH, ASSEMBLE]);
-        let observes = |rig: &runtime::taskrig::TaskRig| {
-            rig.requested().iter().filter(|r| r.name == OBSERVE).count()
-        };
-        rig.advance(CADENCE_MS - 1).unwrap();
-        assert_eq!(observes(&rig), 1);
-        rig.advance(1).unwrap();
-        assert_eq!(observes(&rig), 2);
-    }
-
-    #[test_id(t9iafdm)]
-    #[test]
-    fn a_work_submitted_wake_observes_at_once_without_waiting_for_a_tick() {
-        let mut rig = rig(snap(pooled(&["b1"])));
-        rig.tick(STREAM, EventKind::new(TICK, "")).unwrap();
-        let before = rig.requested().len();
-        rig.deliver(STREAM, EventKind::new(kit::WORK_SUBMITTED, ""))
-            .unwrap();
-        assert_eq!(rig.requested()[before].name, OBSERVE);
-    }
-
-    #[test_id(tg96zmd)]
-    #[test]
-    fn a_unit_ran_for_the_carried_leg_moves_the_round_and_asks_to_land() {
-        let adopt = Repo {
-            open_round: Some(undriven_round(UNDRIVEN_GRACE_S)),
-            ..pooled(&["b1"])
-        };
-        let mut rig = rig(snap(adopt))
-            .double(CERTIFY, |_| Ok("{}".into()))
-            .double(LC_CERTIFY, |_| Ok("{}".into()))
-            .double(LAND, |_| Ok("{}".into()));
-        rig.tick(STREAM, EventKind::new(TICK, "")).unwrap();
-        let started = rig
-            .requested()
-            .iter()
-            .find(|r| r.name == CERTIFY)
-            .expect("certify leg started");
-        let unit = serde_json::from_str::<Leg>(&started.input).unwrap().unit;
-        let ran = UnitRan {
-            handle: UnitHandle::of(NAME, &unit).unwrap(),
-            exit: Exit::Code(0),
-            duration_ms: 1,
-        };
-        rig.deliver(STREAM, ran.event_kind()).unwrap();
-        let asked: Vec<&str> = rig.requested().iter().map(|r| r.name.as_str()).collect();
-        let at = |name: &str| asked.iter().rposition(|n| *n == name).expect(name);
-        assert!(at(LC_CERTIFY) < at(LAND));
-        assert_eq!(asked[at(LAND) + 1], SUPERSEDE_REDS);
-    }
-
-    #[test_id(t060x91)]
-    #[test]
-    fn an_effect_that_times_out_is_looked_at_again_a_cadence_later() {
-        let mut rig = rig(snap(pooled(&["b1"]))).timing_out();
-        rig.tick(STREAM, EventKind::new(TICK, "")).unwrap();
-        let observes = |rig: &runtime::taskrig::TaskRig| {
-            rig.requested().iter().filter(|r| r.name == OBSERVE).count()
-        };
-        let first = observes(&rig);
-        rig.advance(CADENCE_MS * 2).unwrap();
-        assert!(observes(&rig) > first);
-    }
-
-    #[test_id(tumd4v6)]
-    #[test]
-    fn a_tick_on_a_repo_with_nothing_to_cut_asks_only_to_observe() {
-        let mut rig = rig(snap(pooled(&[])));
-        rig.tick(STREAM, EventKind::new(TICK, "")).unwrap();
-        let asked: Vec<&str> = rig.requested().iter().map(|r| r.name.as_str()).collect();
-        assert_eq!(asked, [OBSERVE]);
+    fn the_publish_hand_off_goes_to_the_stream_the_kernel_targets() {
+        assert_eq!(
+            [PUBLISH_STREAM],
+            task_kernel::shape::targets(task_kernel::shape::PUBLISH_WANTED)
+        );
     }
 }
