@@ -32,9 +32,9 @@
 //! - **`broker.exec.run`** takes the request (`work-request take`, queued to running, refused when
 //!   not queued), runs `timeout -k 5 <bound> spira-lc work-exec <id>`, then reads the record. A runner
 //!   that recorded its answer is done. One that did not (killed, crashed, cut off at its bound) has
-//!   the request finished with exit 124 and a reason naming how the runner ended. The effect runs
-//!   under `Effects::once` on the request id, so a restart does not run a request twice; a request
-//!   already taken is refused by the store whether or not the ledger survived.
+//!   the request finished with exit 124 and a reason naming how the runner ended. The host program
+//!   runs it, once per request id, so a restart does not run a request twice; a request already
+//!   taken is refused by the store whether or not the ledger survived.
 //!
 //! ## Silence
 //!
@@ -44,6 +44,7 @@
 //!
 //! Observe mode shadows `run`: requests stay queued and the `work` clients wait out their bound.
 
+use std::path::Path;
 use std::time::Duration;
 
 use runtime::event::*;
@@ -92,23 +93,29 @@ pub struct Job {
     pub stale: bool,
 }
 
+impl Job {
+    /// The run's key: the request id, and `:stale` for a stale one.
+    pub fn key(&self) -> String {
+        if self.stale {
+            format!("{NAME}:{}:stale", self.id)
+        } else {
+            format!("{NAME}:{}", self.id)
+        }
+    }
+}
+
 /// One effect per queued request and per stale one, each keyed on the request id.
 pub fn decide(snap: &Snapshot) -> Vec<EffectSpec> {
     let job = |e: &Entry, stale: bool| {
-        let key = if stale {
-            format!("{NAME}:{}:stale", e.id)
-        } else {
-            format!("{NAME}:{}", e.id)
-        };
-        let input = serde_json::to_string(&Job {
+        let job = Job {
             id: e.id.clone(),
             bound_ms: e.bound_ms,
             stale,
-        })
-        .unwrap_or_default();
+        };
+        let input = serde_json::to_string(&job).unwrap_or_default();
         EffectSpec::keyed(
             RUN,
-            key,
+            job.key(),
             input,
             if stale {
                 MARGIN_MS
@@ -171,18 +178,45 @@ pub fn observe<E: Host>(e: &E, _key: &str, _spec: &EffectSpec) -> Result<String,
     .map_err(|e| e.to_string())
 }
 
-/// Takes the request and runs its `work-exec`; see the contract.
-pub fn run<E: Host + Needs>(e: &E, key: &str, spec: &EffectSpec) -> Result<String, String> {
-    let job: Job =
-        serde_json::from_str(&spec.input).map_err(|e| format!("{RUN}: bad input: {e}"))?;
-    let lc = LcClient::socket(e.lc_socket()).within(STORE_WAIT);
-    e.once(key, || {
-        run_job(&lc, &job, &|id, bound| e.exec_program(id, bound))
+/// Takes the request and runs its `work-exec` through `exec`, once per [`Job::key`]; see the
+/// contract.
+pub fn run(lc_socket: &Path, input: &str, exec: Exec) -> Result<String, String> {
+    let job: Job = serde_json::from_str(input).map_err(|e| format!("{RUN}: bad input: {e}"))?;
+    let lc = LcClient::socket(lc_socket).within(STORE_WAIT);
+    once(&LcClient::socket(lc_socket), &job.key(), || {
+        run_job(&lc, &job, exec)
     })
 }
 
+/// Runs `act` once per request `key`: a restart re-issues an effect that has no outcome, and the
+/// act does not run unless the store says it has not.
+fn once(
+    lc: &LcClient,
+    key: &str,
+    act: impl FnOnce() -> Result<String, String>,
+) -> Result<String, String> {
+    match lc
+        .answer(&["journal", "has-done", key])
+        .map_err(|e| format!("effect {key}: cannot tell whether it already ran: {e}"))?
+        .trim()
+    {
+        "true" => return Ok(format!("effect {key} already ran")),
+        "false" => {}
+        other => {
+            return Err(format!(
+                "effect {key}: cannot tell whether it already ran: the store answered {other:?}"
+            ))
+        }
+    }
+    let out = act()?;
+    if let Err(e) = lc.answer(&["journal", "done", key]) {
+        eprintln!("broker.exec: effect {key} ran, but the store did not record it: {e}");
+    }
+    Ok(out)
+}
+
 /// How the runner ended: its exit code and what it printed. 124 is the bound.
-type Exec<'a> = &'a dyn Fn(&str, u64) -> (i32, String);
+pub type Exec<'a> = &'a dyn Fn(&str, u64) -> (i32, String);
 
 fn run_job(lc: &LcClient, job: &Job, exec: Exec) -> Result<String, String> {
     if job.stale {
@@ -292,22 +326,10 @@ impl Handler for BrokerExec {
 
 // ---- the task's row ----
 
-/// What this task needs of the host beyond the group's `Host`.
-pub trait Needs: 'static {
-    /// Runs `act` once per request `key`: a restart re-issues an effect that has no outcome.
-    fn once(
-        &self,
-        key: &str,
-        act: impl FnOnce() -> Result<String, String>,
-    ) -> Result<String, String>;
-    /// Runs the work request `id` to its bound: its exit code and what it printed.
-    fn exec_program(&self, id: &str, bound_ms: u64) -> (i32, String);
-}
-
 /// This task's row for a host whose settings are `S` and whose effects are `E`.
 pub struct Row<S, E>(std::marker::PhantomData<(S, E)>);
 
-impl<S: task_kernel::Settings + 'static, E: Host + Needs> Row<S, E> {
+impl<S: task_kernel::Settings + 'static, E: Host> Row<S, E> {
     pub const TASK: task_kernel::Task<S, E> = task_kernel::Task {
         name: NAME,
         reads: task_kernel::Reads::Only(&["work-requests/", "work-request-index/"]),
@@ -321,7 +343,7 @@ impl<S: task_kernel::Settings + 'static, E: Host + Needs> Row<S, E> {
         topics: &[],
         period: None,
         effects: EFFECTS,
-        runners: &[(OBSERVE, observe), (RUN, run)],
+        runners: &[(OBSERVE, observe)],
         keys: &[KEYS],
         wake: task_kernel::wake::keep,
         build: |_| BrokerExec.registration(),
@@ -544,32 +566,12 @@ mod tests {
     #[test_id(t4rksxj)]
     #[test]
     fn a_run_with_unreadable_input_fails_before_touching_the_store() {
-        struct NoHost;
-        impl Host for NoHost {
-            fn run_dir(&self) -> &std::path::Path {
-                unreachable!()
-            }
-            fn lc_socket(&self) -> &std::path::Path {
-                unreachable!()
-            }
-            fn metrics_endpoint(&self) -> Option<&str> {
-                unreachable!()
-            }
-        }
-        impl Needs for NoHost {
-            fn once(
-                &self,
-                _: &str,
-                _: impl FnOnce() -> Result<String, String>,
-            ) -> Result<String, String> {
-                unreachable!()
-            }
-            fn exec_program(&self, _: &str, _: u64) -> (i32, String) {
-                unreachable!()
-            }
-        }
-        let spec = EffectSpec::keyed(RUN, "k", "not json", 1);
-        let err = run(&NoHost, "k", &spec).unwrap_err();
+        let err = run(
+            std::path::Path::new("no-store.sock"),
+            "not json",
+            &|_, _| unreachable!(),
+        )
+        .unwrap_err();
         assert!(err.starts_with("broker.exec.run: bad input"), "{err}");
     }
 }

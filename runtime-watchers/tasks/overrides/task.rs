@@ -5,7 +5,6 @@
 //! Topic: a condition, retained on `watch/overrides/all` while the apply pass fails.
 
 pub mod config;
-mod reads;
 mod row;
 pub use row::{TaskRow, CLASSES};
 
@@ -144,11 +143,6 @@ impl Handler for Overrides {
         cmds.extend(change.map(Command::Effect));
         cmds
     }
-}
-
-/// What this task asks of the host's effects.
-pub trait HostBinding: crate::Host {
-    fn overrides_apply(&self) -> Result<String, String>;
 }
 
 /// What this task reads of the host's settings.

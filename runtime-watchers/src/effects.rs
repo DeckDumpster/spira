@@ -2,7 +2,7 @@
 //! duties, the mail environments of the operator and the Concierge, and the heartbeat's ping.
 
 use std::sync::atomic::AtomicBool;
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use crate::forge::Forge;
@@ -21,8 +21,6 @@ pub struct Standing<'a> {
     pub landrefs: &'a Arc<Landrefs>,
     pub memo: &'a Arc<Mutex<::reconciler::Memo>>,
     pub seams: &'a Option<::reconciler::Seams>,
-    pub bus: &'a Option<String>,
-    pub enabled: &'a OnceLock<String>,
     pub reconciling: &'a AtomicBool,
 }
 
@@ -42,20 +40,11 @@ impl Standing<'_> {
                 .cloned()
                 .ok_or_else(|| format!("{k} unknown"))
         };
-        let instance = pinned("SPIRA_INSTANCE")?;
-        let enabled = self
-            .enabled
-            .get_or_init(|| {
-                install::bootstrap::manifest_from_env(&instance)
-                    .map(|m| m.enable(&instance).join("\n"))
-                    .unwrap_or_default()
-            })
-            .clone();
         let min_age = pinned("SPIRA_STRANDED_RUNNER_MIN_AGE")?
             .trim()
             .parse()
             .unwrap_or(0);
-        let mut host = crate::reconcile_host::RuntimeHost::new(
+        let host = crate::reconcile_host::RuntimeHost::new(
             self.world.clone(),
             self.forge.clone(),
             self.mail.clone(),
@@ -63,10 +52,8 @@ impl Standing<'_> {
             pinned("SPIRA_RUNES")?,
             min_age,
             at,
-            enabled,
             self.landrefs.clone(),
         );
-        host.bus = self.bus.clone();
         let cfg = ::reconciler::Config::from_lookup(
             &pinned,
             match self.seams.clone() {
@@ -79,9 +66,7 @@ impl Standing<'_> {
             reconciler_engine::clock::iso_of(at),
         )?
         .with_host(Arc::new(host));
-        let mut cfg = cfg.with_memo(self.memo.clone());
-        cfg.skip_units = crate::duty_rows::own_skip_units(&instance);
-        Ok(cfg)
+        Ok(cfg.with_memo(self.memo.clone()))
     }
 
     /// One look of a standing duty, serialised as an `Observation`: only the part `read` fills.
@@ -94,34 +79,6 @@ impl Standing<'_> {
             serde_json::from_str(input).map_err(|e| e.to_string())?;
         let cfg = self.standing_config(&input)?;
         serde_json::to_string(&read(&cfg, &input)).map_err(|e| e.to_string())
-    }
-
-    /// Runs `act` once per request id: a restart re-issues an effect that has no outcome, and a
-    /// remedy or a mail must not go twice for it. The act does not run unless the store says it has not.
-    pub fn once(
-        &self,
-        key: &str,
-        act: impl FnOnce() -> Result<String, String>,
-    ) -> Result<String, String> {
-        let lc = spira_store::lc_call::LcClient::socket(&self.world.lc_socket);
-        match lc
-            .answer(&["journal", "has-done", key])
-            .map_err(|e| format!("effect {key}: cannot tell whether it already ran: {e}"))?
-            .trim()
-        {
-            "true" => return Ok(format!("effect {key} already ran")),
-            "false" => {}
-            other => {
-                return Err(format!(
-                "effect {key}: cannot tell whether it already ran: the store answered {other:?}"
-            ))
-            }
-        }
-        let out = act()?;
-        if let Err(e) = lc.answer(&["journal", "done", key]) {
-            eprintln!("spira-runtime: effect {key} ran, but the store did not record it: {e}");
-        }
-        Ok(out)
     }
 
     pub fn log_line(&self, line: &str) {

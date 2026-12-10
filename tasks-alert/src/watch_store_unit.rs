@@ -263,12 +263,7 @@ impl<S: task_kernel::Settings + 'static, E: crate::Host> Row<S, E> {
         topics: &[],
         period: None,
         effects: EFFECTS,
-        runners: &[
-            (OBSERVE, |e, _, s| {
-                e.watch_track(&s.input);
-                observe(e.units())
-            }),
-        ],
+        runners: &[],
         keys: &[KEYS],
         wake: task_kernel::wake::keep,
         build: |_| WatchStoreUnit::pinned().registration(),

@@ -151,6 +151,15 @@ impl ShippedPrograms {
     pub fn program(&self, name: &str) -> Option<&ProgramDouble> {
         self.0.get(name)
     }
+
+    /// These programs, running none of `answered`: a world that answers those effects with
+    /// doubles of its own keeps them.
+    pub fn without(mut self, answered: &[&str]) -> Self {
+        for program in self.0.values_mut() {
+            program.effects.retain(|e| !answered.contains(&e.as_str()));
+        }
+        self
+    }
 }
 
 impl Programs for ShippedPrograms {
@@ -236,9 +245,13 @@ mod tests {
         assert_eq!(programs.ask(&message), Reply::Answered("done".into()));
         let other = EffectSpec {
             name: "task.other".into(),
-            ..spec
+            ..spec.clone()
         };
         assert!(route(&programs, &other, 5).is_none());
+        let kept = ShippedPrograms::of(root.path())
+            .unwrap()
+            .without(&["task.act"]);
+        assert!(route(&kept, &spec, 5).is_none());
     }
 
     #[test_id(ti8fxqm)]

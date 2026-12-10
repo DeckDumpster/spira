@@ -1,12 +1,11 @@
-//! The reconciler's reads, in this process. Systemd answers over D-Bus from one snapshot per
-//! pass, disk usage comes from statvfs, the store over the lc socket, the forge over HTTP, the
-//! runes and the repo map from `spira_config`. A read with no in-process form is not here.
+//! The reconciler's reads, in this process: the live dwarves from systemd over D-Bus, the store
+//! over the lc socket, the forge over HTTP, the runes and the repo map from `spira_config`. A
+//! read with no in-process form is not here.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::ffi::CString;
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use reconciler::{Host, Mail, Ref};
@@ -30,7 +29,6 @@ pub struct Landrefs(Mutex<BTreeMap<String, (Instant, String)>>);
 
 struct Units {
     active: BTreeMap<String, String>,
-    files: BTreeMap<String, String>,
 }
 
 fn read_units(bus: Option<&str>) -> Result<Units, String> {
@@ -50,25 +48,7 @@ fn read_units(bus: Option<&str>) -> Result<Units, String> {
             }
         }
     }
-    let mut files = BTreeMap::new();
-    let listed = conn.call(SYSTEMD, MANAGER_PATH, MANAGER, "ListUnitFiles", None)?;
-    let Some(Val::Arr(entries)) = listed.first() else {
-        return Err("ListUnitFiles: unexpected reply".into());
-    };
-    for e in entries {
-        if let Val::Struct(f) = e {
-            if let (Some(path), Some(state)) = (
-                f.first().and_then(Val::as_str),
-                f.get(1).and_then(Val::as_str),
-            ) {
-                files.insert(
-                    path.rsplit('/').next().unwrap_or(path).to_string(),
-                    state.to_string(),
-                );
-            }
-        }
-    }
-    Ok(Units { active, files })
+    Ok(Units { active })
 }
 
 /// One lifecycle request for the reconciler: a read the view holds is answered from it (a stale
@@ -88,12 +68,7 @@ pub struct RuntimeHost {
     pub runes: String,
     pub stranded_min_age: u64,
     pub now: u64,
-    /// The installer's enabled set; fixed for the life of the process, so computed once.
-    pub enabled: String,
     pub landrefs: Arc<Landrefs>,
-    /// The user manager's bus socket; `None` finds it from the environment.
-    pub bus: Option<String>,
-    units: OnceLock<Result<Units, String>>,
 }
 
 impl RuntimeHost {
@@ -106,7 +81,6 @@ impl RuntimeHost {
         runes: String,
         stranded_min_age: u64,
         now: u64,
-        enabled: String,
         landrefs: Arc<Landrefs>,
     ) -> RuntimeHost {
         RuntimeHost {
@@ -117,18 +91,8 @@ impl RuntimeHost {
             runes,
             stranded_min_age,
             now,
-            enabled,
             landrefs,
-            bus: None,
-            units: OnceLock::new(),
         }
-    }
-
-    fn units(&self) -> Result<&Units, String> {
-        self.units
-            .get_or_init(|| read_units(self.bus.as_deref()))
-            .as_ref()
-            .map_err(Clone::clone)
     }
 
     /// The repository registry from the map and home repo this service pinned at start, not from a
@@ -150,19 +114,6 @@ impl RuntimeHost {
         cache.insert(name.to_string(), (Instant::now(), value.clone()));
         value
     }
-}
-
-/// Free percent of a filesystem the way `df -kP` reports it: available over total, in 1 KiB blocks.
-pub fn free_pct(path: &str) -> Option<i64> {
-    let c = CString::new(path).ok()?;
-    let mut s: libc::statvfs = unsafe { std::mem::zeroed() };
-    if unsafe { libc::statvfs(c.as_ptr(), &mut s) } != 0 {
-        return None;
-    }
-    let frsize = s.f_frsize as u128;
-    let total = s.f_blocks as u128 * frsize / 1024;
-    let avail = s.f_bavail as u128 * frsize / 1024;
-    (total > 0).then(|| (avail * 100 / total) as i64)
 }
 
 /// Live dwarf units now, from the user manager's own listing.
@@ -200,60 +151,6 @@ pub const MAIL_DEADLINE_MS: u64 = 10_000;
 pub type SendMail = Arc<dyn Fn(&Mail) -> Result<(), String> + Send + Sync>;
 
 impl Host for RuntimeHost {
-    fn unit_listing(&self) -> Result<(), String> {
-        self.units().map(|_| ())
-    }
-
-    fn unit_state(&self, verb: &str, unit: &str) -> Result<String, String> {
-        let units = self.units()?;
-        let word = match verb {
-            "is-active" => units
-                .active
-                .get(unit)
-                .cloned()
-                .unwrap_or_else(|| "inactive".into()),
-            "is-enabled" => match units.files.get(unit) {
-                Some(state) => state.clone(),
-                None => {
-                    let mut conn = Conn::connect(
-                        &self
-                            .bus
-                            .as_deref()
-                            .map_or_else(bus_path, |b| Ok(b.to_string()))?,
-                    )?;
-                    let reply = conn.call(
-                        SYSTEMD,
-                        MANAGER_PATH,
-                        MANAGER,
-                        "GetUnitFileState",
-                        Some(unit),
-                    )?;
-                    reply
-                        .first()
-                        .and_then(Val::as_str)
-                        .map(str::to_string)
-                        .ok_or_else(|| format!("GetUnitFileState {unit}: no state in reply"))?
-                }
-            },
-            other => return Err(format!("no in-process read for systemctl {other}")),
-        };
-        if reconciler::is_state_word(&word) {
-            Ok(word)
-        } else {
-            Err(format!(
-                "systemd {verb} {unit}: unrecognised state {word:?}"
-            ))
-        }
-    }
-
-    fn list_enable(&self) -> String {
-        self.enabled.clone()
-    }
-
-    fn free_pct(&self, path: &str) -> Option<i64> {
-        free_pct(path)
-    }
-
     fn lc(&self, argv: &[&str]) -> Result<String, String> {
         lc_read(&self.world.lc_socket, argv)
     }
@@ -331,27 +228,10 @@ impl Host for RuntimeHost {
         read_ref_in(repo, name)
     }
 
-    fn tmux_server(&self) -> Option<Option<String>> {
-        spira_config::cockpit_hooks::server_identity().map(Some)
-    }
-
     fn round_legs_live(&self, repo: &str, batch: &str) -> bool {
         runtime::units::SystemdUnits::connect(std::sync::Arc::new(runtime::ports::WallClock))
             .map_err(|e| e.0)
             .and_then(|u| runtime::units::live_round_units(&u, repo, batch, &|_| false))
             .map_or(true, |live| !live.is_empty())
-    }
-
-    fn head_branch(&self, path: &Path) -> Option<String> {
-        spira_config::git_refs::head_branch(path)
-    }
-
-    fn activation(&self) -> Result<Option<reconciler::Activation>, String> {
-        release::waiting::query(&self.world.run_dir.join("release")).map(|w| {
-            w.map(|w| reconciler::Activation {
-                sha: w.sha,
-                units: w.units,
-            })
-        })
     }
 }

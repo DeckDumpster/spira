@@ -1,6 +1,6 @@
 #### `reconciler` (CORE)
 
-**Trigger:** a pass runs on a change a row declares; a backstop pass (`Duty::Backstop`) when no pass of any cause has run for `SPIRA_RUNTIME_RECONCILER_BACKSTOP_SECS`, which finds what a lost event hid, free disk and untagged images included; wakes on `lifecycle/`, `readiness/`, `batches/`, `planning/`, `gates/`; a `forge.changed` job delivery, whose queued kind arms a deadline `SPIRA_STRANDED_RUNNER_MIN_AGE` later and whose started or completed kind disarms it
+**Trigger:** a pass runs on a change a row declares; a backstop pass (`Duty::Backstop`) when no pass of any cause has run for `SPIRA_RUNTIME_RECONCILER_BACKSTOP_SECS`, which finds what a lost event hid; wakes on `lifecycle/`, `readiness/`, `batches/`, `planning/`, `gates/`; a `forge.changed` job delivery, whose queued kind arms a deadline `SPIRA_STRANDED_RUNNER_MIN_AGE` later and whose started or completed kind disarms it
 
 **Reads:** The rows' own observations
 

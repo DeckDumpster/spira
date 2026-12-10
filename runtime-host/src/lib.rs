@@ -7,7 +7,6 @@
 #[macro_use]
 extern crate spira_test_id;
 
-pub mod broker_host;
 pub mod composition;
 pub mod dial;
 pub mod facts;
