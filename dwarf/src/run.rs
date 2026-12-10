@@ -127,6 +127,8 @@ pub struct State {
     /// `committed` forever and never lands in NoProgress no matter how many more sessions
     /// add nothing (sp-iku03, sp-al5ng).
     pub session_start_tip: String,
+    /// The registered executor this persona's sessions run on; `None` is `local`.
+    pub executor: Option<crate::executor::Registered>,
     pub lc_model_restricted: bool,
     /// The raise time of an ask hold a directed claim found already on the row.
     pub inherited_ask: Option<i64>,
@@ -1551,6 +1553,8 @@ impl<'a> Run<'a> {
         self.d.env.set("BEAD_ID", &bead);
         self.d.env.set("SPIRA_MAIL", &mail);
         self.d.env.set("SPIRA_MAIL_FROM", &self.rune.mail_from());
+        self.s.executor = crate::executor::resolve(&self.rune.name, &self.conf.s(spira_config::process::TOML_ENV))
+            .map_err(|e| Abort::Harness(format!("{}: {bead}: {e}", self.f())))?;
         self.s.feed = self.open_session_feed();
         self.start_heartbeat(sc);
         self.phase("building");
@@ -2513,7 +2517,8 @@ impl<'a> Run<'a> {
             work,
             self.s.claude_config_dir.as_deref(),
         );
-        let door = self.open_door(&bead, &child)?;
+        let request = crate::executor::request_path(self.run_dir(), &bead);
+        let door = self.open_door(&bead, &child, &request)?;
         spec_env.insert("SPIRA_LC_SOCKET".into(), door.path().display().to_string());
         let spec = SessionSpec {
             prog,
@@ -2539,7 +2544,27 @@ impl<'a> Run<'a> {
         if let Some(feed) = &self.s.feed {
             feed.started(launched, sessions);
         }
-        let rc = self.d.launcher.run(&spec, &self.stop);
+        let rc = match &self.s.executor {
+            None => self.d.launcher.run(&spec, &self.stop),
+            Some(exec) => {
+                let read = |p: &Path| std::fs::read_to_string(p).unwrap_or_default();
+                crate::executor::AdapterLauncher {
+                    exec: exec.clone(),
+                    place: crate::executor::Placement {
+                        bead: bead.clone(),
+                        persona: self.rune.name.clone(),
+                        repo: self.s.repo.clone(),
+                        branch: self.s.branch.clone(),
+                        commit: self.s.session_start_tip.clone(),
+                        store_address: door.path().to_path_buf(),
+                        run_dir: self.run_dir().to_path_buf(),
+                        system_prompt: read(&sys_file),
+                        task: read(&spec.stdin_file),
+                    },
+                }
+                .run(&spec, &self.stop)
+            }
+        };
         drop(door);
         let exited = self.now();
         // Before any teardown: the heartbeat is still beating, and nothing may follow the exit.
@@ -2551,6 +2576,9 @@ impl<'a> Run<'a> {
         self.s.session_wall_s = Some((exited - launched).max(0));
         // Interrupted: bash's trap ran before `SESSION_RC=$rc`, so SESSION_RC stays 0.
         self.check_stop()?;
+        if let Some(why) = self.stop.executor_failure() {
+            return Err(Abort::Harness(format!("{}: {bead}: {why}", self.f())));
+        }
         self.s.session_rc = rc;
         self.log(&format!("{}: {bead} session exited rc={rc}", self.f()));
         Ok(())
@@ -2562,6 +2590,7 @@ impl<'a> Run<'a> {
         &self,
         bead: &str,
         child: &std::collections::BTreeMap<String, String>,
+        request: &Path,
     ) -> Result<spira_store::session_door::SessionDoor, Abort> {
         let refuse = |why: String| Abort::Harness(format!("{}: {bead}: {why}", self.f()));
         let key = |k: &str| {
@@ -2579,7 +2608,7 @@ impl<'a> Run<'a> {
                 "SPIRA_ID_PREFIX is unset: the session's item cannot be told from another".into(),
             )
         })?;
-        spira_store::session_door::SessionDoor::open(
+        spira_store::session_door::SessionDoor::open_with(
             &self.run_dir().join(format!("{bead}.door.sock")),
             std::path::Path::new(&service),
             spira_store::session_door::Binding {
@@ -2587,6 +2616,10 @@ impl<'a> Run<'a> {
                 persona: self.rune.name.clone(),
                 is_item_id: Box::new(move |s| bead::looks_like_bead_id(&prefix, s)),
             },
+            self.s
+                .executor
+                .clone()
+                .map(|e| crate::executor::sync_before_submit(e, request.to_path_buf())),
         )
         .map_err(refuse)
     }
@@ -2951,6 +2984,7 @@ impl<'a> Run<'a> {
                 self.conf.run.clone(),
             )),
             repo: self.s.repo.clone(),
+            executor: self.s.executor.clone(),
             overlap: (self.rune.builds && !self.conf.s("SPIRA_MAIL").is_empty()).then(|| {
                 std::sync::Mutex::new(crate::overlap::Notifier::new(
                     &self.conf.s("SPIRA_MAIL"),
@@ -2995,6 +3029,8 @@ pub struct RealBeat<'a> {
     pub feed: Option<Arc<SessionFeed>>,
     pub usage: std::sync::Mutex<Option<crate::usage_tail::UsageTail>>,
     pub repo: PathBuf,
+    /// The registered executor the session runs on: its processes are read from there.
+    pub executor: Option<crate::executor::Registered>,
     /// Present for a persona that builds, which is the one that writes branch code.
     pub overlap: Option<std::sync::Mutex<crate::overlap::Notifier>>,
 }
@@ -3018,6 +3054,18 @@ pub fn usage_tail_for(
 }
 
 impl Beat for RealBeat<'_> {
+    fn descendants(&self, agent: i32) -> Vec<session::Proc> {
+        match &self.executor {
+            None => session::descendants(agent),
+            Some(e) => e.procs(&crate::executor::request_path(&self.run, &self.bead)),
+        }
+    }
+    fn age_secs(&self, p: &session::Proc, now: i64) -> Option<i64> {
+        match &self.executor {
+            None => session::local_age_secs(p),
+            Some(_) => i64::try_from(p.start).ok().map(|s| (now - s).max(0)),
+        }
+    }
     fn now(&self) -> i64 {
         (self.clock)()
     }
