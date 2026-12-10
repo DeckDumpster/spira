@@ -4,7 +4,7 @@
 
 **Reads:** The live lifecycle rows, the open content rows, and the `stack-conflicts.read` fact of `source-disk`: each prerequisite's marker tip and age
 
-**Writes or publishes:** `sentinel-act.incident_event` with a `queue.starved` event for each standing finding, once
+**Writes or publishes:** `sentinel-pass.incident_event` with a `queue.starved` event for each standing finding, once
 
 **Library:** `decider`
 

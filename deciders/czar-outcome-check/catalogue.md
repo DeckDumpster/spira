@@ -4,7 +4,7 @@
 
 **Reads:** The czar-trigger beads open or closed inside the lookback window and their lifecycle states from the store, and the `alarms.held` fact of `source-disk`
 
-**Writes or publishes:** Incidents `incident:czar-unclaimed-<id>` and `incident:czar-not-cleared-<id>`, cleared when the condition ends (`sentinel-act.alarm`)
+**Writes or publishes:** Incidents `incident:czar-unclaimed-<id>` and `incident:czar-not-cleared-<id>`, cleared when the condition ends (`sentinel-pass.alarm`)
 
 **Library:** `deciders` (the decision), `sentinel-wire` (the messages); `source-disk` (the read)
 

@@ -12,7 +12,7 @@ use crate::sentinel_wire::{
 
 pub const NAME: &str = "dead-holder-reclaim";
 const ROWS: &str = "rows";
-pub const STOP_HOLDER: &str = "sentinel-act.stop_holder";
+pub const STOP_HOLDER: &str = "sentinel-pass.stop_holder";
 const STOP_MS: u64 = 30_000;
 const HOLDER_DEAD: &str = "\"HolderDead\"";
 
@@ -49,7 +49,7 @@ fn waiting(r: &LcRow) -> bool {
 
 /// The WORKING rows not held `wait` whose lease expired more than `grace` ago, or expired at all
 /// with no live holder, or whose holder's session is provably gone, each with the seconds since the
-/// lease ended and whether the holder is alive. A row whose holder `alive` cannot tell is not one.
+/// lease ended and whether the holder is alive. A holder `alive` cannot tell counts as dead.
 pub fn stale_leases<'a>(
     rows: &'a [LcRow],
     now: i64,
@@ -60,7 +60,7 @@ pub fn stale_leases<'a>(
     rows.iter()
         .filter(|r| r.state == "WORKING" && !waiting(r))
         .filter_map(|r| {
-            let lives = alive(&r.bead_id)?;
+            let lives = alive(&r.bead_id).unwrap_or(false);
             let past = now - r.lease_until.unwrap_or(now);
             let session_gone = r.holder.as_deref().is_some_and(gone);
             (session_gone
@@ -278,6 +278,15 @@ mod tests {
         let got = requests(&d);
         assert_eq!(got.len(), 3, "{:?}", d.effects);
         assert!(decider::store_body(&got[2].input).unwrap().contains("session is gone"));
+    }
+
+    #[test_id(tmq4ez8)]
+    #[test]
+    fn a_holder_the_source_could_not_tell_is_reclaimed_once_its_lease_has_lapsed() {
+        let rows = [working("sp-a", NOW_S - 600, "[]")];
+        let untold = Liveness::default();
+        let d = turn_with(&config(), Ok(&facts(&rows, &untold)));
+        assert_eq!(requests(&d).len(), 3, "{:?}", d.effects);
     }
 
     #[test_id(tojael1)]

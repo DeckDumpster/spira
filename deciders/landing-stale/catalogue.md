@@ -4,7 +4,7 @@
 
 **Reads:** The live lifecycle rows, and the `landing.read` fact of `source-disk`: the landing unit's state and the age since it last ended, the rejudge view and the `landing.log` tail
 
-**Writes or publishes:** `sentinel-act.ask` of "Spira is landing nothing", once per `SPIRA_LAND_ESCALATE_EVERY`
+**Writes or publishes:** `sentinel-pass.ask` of "Spira is landing nothing", once per `SPIRA_LAND_ESCALATE_EVERY`
 
 **Library:** `decider`
 

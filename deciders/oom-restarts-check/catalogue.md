@@ -4,7 +4,7 @@
 
 **Reads:** The `oom.read` fact of `source-disk`: each restarting unit's restart count and latest result, and the hold window
 
-**Writes or publishes:** Condition `incident:oom-killed-<unit>` while a unit was OOM-killed within the hold window, cleared once the window has passed (`sentinel-act.condition`)
+**Writes or publishes:** Condition `incident:oom-killed-<unit>` while a unit was OOM-killed within the hold window, cleared once the window has passed (`sentinel-pass.condition`)
 
 **Library:** `deciders` (the decision), `host-checks-wire` (the conditions); `source-disk` (the read)
 

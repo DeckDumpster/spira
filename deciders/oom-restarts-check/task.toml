@@ -1,4 +1,4 @@
 name = "oom-restarts-check"
 mode = "act"
-effects = ["source-disk.oom.read", "sentinel-act.condition"]
+effects = ["source-disk.oom.read", "sentinel-pass.condition"]
 keys = ["SPIRA_CONDITIONS_MAX_FILE"]

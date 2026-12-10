@@ -4,7 +4,7 @@
 
 **Reads:** The live lifecycle rows
 
-**Writes or publishes:** `sentinel-act.stop_doomed` for each builder stacked on a prerequisite at a tip found red
+**Writes or publishes:** `sentinel-pass.stop_doomed` for each builder stacked on a prerequisite at a tip found red
 
 **Library:** `decider`
 

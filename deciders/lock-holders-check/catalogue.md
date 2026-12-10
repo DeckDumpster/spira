@@ -4,7 +4,7 @@
 
 **Reads:** The certified rows, the newest landing and the open rounds from the store, and the `queue.read` fact of `source-disk`: branches, the lock files' holders and the held alarms
 
-**Writes or publishes:** Incident `incident:queue-lock-holders` while the queue is stalled with locks held, cleared when the stall ends (`sentinel-act.alarm`)
+**Writes or publishes:** Incident `incident:queue-lock-holders` while the queue is stalled with locks held, cleared when the stall ends (`sentinel-pass.alarm`)
 
 **Library:** `deciders` (the decision), `sentinel-wire` (the messages); `source-disk` (the read)
 

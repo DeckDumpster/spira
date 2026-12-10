@@ -4,7 +4,7 @@
 
 **Reads:** The `release-store.read` fact of `source-disk`: how many release trees the store holds
 
-**Writes or publishes:** Condition `incident:release-store-growth` while the store is over its keep and slack, cleared when it is not (`sentinel-act.condition`)
+**Writes or publishes:** Condition `incident:release-store-growth` while the store is over its keep and slack, cleared when it is not (`sentinel-pass.condition`)
 
 **Library:** `deciders` (the decision), `host-checks-wire` (the conditions); `source-disk` (the read)
 

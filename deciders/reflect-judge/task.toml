@@ -2,5 +2,5 @@ name = "reflect-judge"
 mode = "act"
 wakes = ["lifecycle/", "planning/", "readiness/"]
 reads = ["lifecycle/", "readiness/", "locks/lifecycle/", "planning/"]
-effects = ["sentinel-act.reflect"]
+effects = ["sentinel-pass.reflect"]
 keys = ["SPIRA_SCOPE_LABEL", "SPIRA_SKIP_RECLAIM", "SPIRA_INFERENCE_EVERY"]

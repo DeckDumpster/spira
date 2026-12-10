@@ -83,7 +83,7 @@ pub enum Standing {
     Cannot(String),
 }
 
-/// The `sentinel-act.deploy` request.
+/// The `sentinel-pass.deploy` request.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Act {

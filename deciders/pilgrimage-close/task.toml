@@ -2,5 +2,5 @@ name = "pilgrimage-close"
 mode = "act"
 wakes = ["lifecycle/", "planning/", "readiness/"]
 reads = ["lifecycle/", "planning/", "readiness/"]
-effects = ["source-disk.push-branches.read", "sentinel-act.pilgrimage_close"]
+effects = ["source-disk.push-branches.read", "sentinel-pass.pilgrimage_close"]
 keys = ["SPIRA_EPIC_LABELS", "SPIRA_DEFAULT_WATCHERS", "SPIRA_OPERATOR_ACTOR"]

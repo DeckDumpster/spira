@@ -21,15 +21,15 @@ pub const LANDING_TASK: &str = "landing-start";
 /// The task the reflect leg's unit is named for.
 pub const REFLECT_TASK: &str = "reflect-judge";
 
-pub const CONTENT_LABEL: &str = "sentinel-act.content_label";
-pub const RECOMPUTE_BLOCKED: &str = "sentinel-act.recompute_blocked";
-pub const STOP_HOLDER: &str = "sentinel-act.stop_holder";
-pub const STOP_DOOMED: &str = "sentinel-act.stop_doomed";
-pub const LANDING_START: &str = "sentinel-act.landing_start";
-pub const PILGRIMAGE_CLOSE: &str = "sentinel-act.pilgrimage_close";
-pub const ASK: &str = "sentinel-act.ask";
-pub const INCIDENT_EVENT: &str = "sentinel-act.incident_event";
-pub const REFLECT: &str = "sentinel-act.reflect";
+pub const CONTENT_LABEL: &str = "sentinel-pass.content_label";
+pub const RECOMPUTE_BLOCKED: &str = "sentinel-pass.recompute_blocked";
+pub const STOP_HOLDER: &str = "sentinel-pass.stop_holder";
+pub const STOP_DOOMED: &str = "sentinel-pass.stop_doomed";
+pub const LANDING_START: &str = "sentinel-pass.landing_start";
+pub const PILGRIMAGE_CLOSE: &str = "sentinel-pass.pilgrimage_close";
+pub const ASK: &str = "sentinel-pass.ask";
+pub const INCIDENT_EVENT: &str = "sentinel-pass.incident_event";
+pub const REFLECT: &str = "sentinel-pass.reflect";
 pub const ALARM: &str = deciders::sentinel_wire::ALARM;
 pub const THROTTLE: &str = deciders::sentinel_wire::THROTTLE;
 pub const CONDITION: &str = deciders::host_checks_wire::CONDITION;
@@ -106,7 +106,7 @@ fn landing_handle() -> Result<units::UnitHandle, String> {
     units::UnitHandle::of(LANDING_TASK, LANDING_KEY).map_err(|e| e.to_string())
 }
 
-/// `sentinel-act.content_label`: a label added or removed through the store's content door.
+/// `sentinel-pass.content_label`: a label added or removed through the store's content door.
 pub fn content_label(site: &Site, input: &str) -> Result<String, String> {
     let w = write_of(input, CONTENT_LABEL)?;
     let op = if w.op == "add" { "add" } else { "remove" };
@@ -116,7 +116,7 @@ pub fn content_label(site: &Site, input: &str) -> Result<String, String> {
     )
 }
 
-/// `sentinel-act.recompute_blocked` (bd `recompute-blocked`): the store's content door does
+/// `sentinel-pass.recompute_blocked` (bd `recompute-blocked`): the store's content door does
 /// not serve the verb, so it is refused naming it, never a bd child.
 pub fn recompute_blocked() -> Result<String, String> {
     Err(format!(
@@ -125,7 +125,7 @@ pub fn recompute_blocked() -> Result<String, String> {
 }
 
 
-/// `sentinel-act.pilgrimage_close`: CHECK 1's delivery, then the close. Every subscriber is
+/// `sentinel-pass.pilgrimage_close`: CHECK 1's delivery, then the close. Every subscriber is
 /// told first; one that cannot be reached leaves the epic open with a note and fails the
 /// effect, so the marker drops and the next pass retries.
 pub fn pilgrimage_close(site: &Site, input: &str) -> Result<String, String> {
@@ -181,7 +181,7 @@ pub fn pilgrimage_close(site: &Site, input: &str) -> Result<String, String> {
     .map(|_| w.subject.clone())
 }
 
-/// `sentinel-act.ask`: one question to the Concierge, in-process over the mail library.
+/// `sentinel-pass.ask`: one question to the Concierge, in-process over the mail library.
 /// `subject`, `text` (the body), `cause` (the default) and `id` (the bead it is about).
 pub fn ask(input: &str) -> Result<String, String> {
     let w = write_of(input, ASK)?;
@@ -201,7 +201,7 @@ fn concierge_question(w: &Write) -> sentinel::ask::Mail<'_> {
     }
 }
 
-/// `sentinel-act.incident_event`: one `events.log` line, in-process; fails if it is not written.
+/// `sentinel-pass.incident_event`: one `events.log` line, in-process; fails if it is not written.
 pub fn incident_event(input: &str) -> Result<String, String> {
     let w = write_of(input, INCIDENT_EVENT)?;
     sentinel::edge::incident_event(&w.kind, &w.id, &w.subject, &w.text)
@@ -224,7 +224,7 @@ pub fn reflect_ids(args: impl IntoIterator<Item = String>) -> Vec<String> {
         .collect()
 }
 
-/// `sentinel-act.reflect`: CHECK 8's inference leg as a unit (`spira-runtime reflect <ids>`),
+/// `sentinel-pass.reflect`: CHECK 8's inference leg as a unit (`spira-runtime reflect <ids>`),
 /// appending to `$SPIRA_RUN/reflect.log`; one model call runs for minutes.
 pub fn reflect(site: &Site, input: &str) -> Result<String, String> {
     let w = write_of(input, REFLECT)?;
@@ -261,7 +261,7 @@ pub fn reflect(site: &Site, input: &str) -> Result<String, String> {
     units::effect(manager, units::UNIT_START, &input)
 }
 
-/// `sentinel-act.stop_holder`: hel stops whatever still works in the bead's worktree.
+/// `sentinel-pass.stop_holder`: hel stops whatever still works in the bead's worktree.
 pub fn stop_holder(site: &Site, input: &str) -> Result<String, String> {
     let w = write_of(input, STOP_HOLDER)?;
     let units = site.units.ok_or("no unit manager configured")?;
@@ -269,7 +269,7 @@ pub fn stop_holder(site: &Site, input: &str) -> Result<String, String> {
         .map(|()| format!("stopped the holder of {}", w.id))
 }
 
-/// `sentinel-act.stop_doomed`: both rows re-read live; one no longer WORKING on that stack, or a
+/// `sentinel-pass.stop_doomed`: both rows re-read live; one no longer WORKING on that stack, or a
 /// prerequisite no longer red at that tip, is refused, a stop already pending is left alone, else the dwarf's heartbeat is asked to stop.
 pub fn stop_doomed(site: &Site, input: &str) -> Result<String, String> {
     let w = write_of(input, STOP_DOOMED)?;
@@ -304,7 +304,7 @@ pub fn stop_doomed(site: &Site, input: &str) -> Result<String, String> {
     dwarf::stop::request(run, &w.id, &w.text, now)
 }
 
-/// `sentinel-act.landing_start`: the landing leg as a unit under the naming rule.
+/// `sentinel-pass.landing_start`: the landing leg as a unit under the naming rule.
 pub fn landing_start(site: &Site, input: &str) -> Result<String, String> {
     let manager = site.units.ok_or("no unit manager configured")?;
     if matches!(
@@ -321,7 +321,7 @@ pub fn landing_start(site: &Site, input: &str) -> Result<String, String> {
             w.log_keep as usize,
         ) {
             if err.kind() != std::io::ErrorKind::NotFound {
-                eprintln!("sentinel-pass: landing.log rotation failed: {err}");
+                eprintln!("landing.log rotation failed: {err}");
             }
         }
     }
@@ -366,7 +366,7 @@ pub fn landing_props(w: &Write, run_dir: &std::path::Path) -> units::UnitProps {
     }
 }
 
-/// `sentinel-act.alarm`: an incident raised or its held references cleared, as the deciders ask.
+/// `sentinel-pass.alarm`: an incident raised or its held references cleared, as the deciders ask.
 pub fn alarm(site: &Site, input: &str) -> Result<String, String> {
     use deciders::sentinel_wire::Alarm;
     use watchtower::incident::{self, Finding};
@@ -416,7 +416,7 @@ pub fn alarm(site: &Site, input: &str) -> Result<String, String> {
     }
 }
 
-/// `sentinel-act.throttle`: the queue throttle's stamp written or removed, and said on its topic.
+/// `sentinel-pass.throttle`: the queue throttle's stamp written or removed, and said on its topic.
 pub fn throttle(site: &Site, input: &str) -> Result<String, String> {
     let named = watchtower::process::getenv("SPIRA_THROTTLE_STAMP");
     set_stamp(
@@ -455,7 +455,7 @@ fn set_stamp(stamp: &std::path::Path, input: &str) -> Result<String, String> {
     }
 }
 
-/// `sentinel-act.condition`: a host check's standing condition raised unless an unfinished bead
+/// `sentinel-pass.condition`: a host check's standing condition raised unless an unfinished bead
 /// holds it, or a cleared one ended with the beads that held it.
 pub fn condition(site: &Site, input: &str) -> Result<String, String> {
     use deciders::host_checks_wire::{CondAct, DEDUPED, HELD, NOTED};
@@ -496,7 +496,7 @@ pub fn condition(site: &Site, input: &str) -> Result<String, String> {
     }
 }
 
-/// `sentinel-act.unit_restart`: one unit restarted through the host's unit manager.
+/// `sentinel-pass.unit_restart`: one unit restarted through the host's unit manager.
 pub fn unit_restart(site: &Site, input: &str) -> Result<String, String> {
     let r: deciders::host_checks_wire::Restart =
         serde_json::from_str(input).map_err(|e| format!("{UNIT_RESTART}: {e}"))?;
@@ -507,7 +507,7 @@ pub fn unit_restart(site: &Site, input: &str) -> Result<String, String> {
         .map_err(|e| format!("{UNIT_RESTART}: {}: {}", r.unit, e.0))
 }
 
-/// `sentinel-act.sccache_note`: the sccache server's health in the gate-death ledger.
+/// `sentinel-pass.sccache_note`: the sccache server's health in the gate-death ledger.
 pub fn sccache_note(site: &Site, input: &str) -> Result<String, String> {
     let n: deciders::host_checks_wire::SccacheNote =
         serde_json::from_str(input).map_err(|e| format!("{SCCACHE_NOTE}: {e}"))?;
@@ -520,7 +520,7 @@ pub fn sccache_note(site: &Site, input: &str) -> Result<String, String> {
     Ok(if n.wedged { "wedged" } else { "healthy" }.into())
 }
 
-/// `sentinel-act.deploy`: a landing deploy retried, or a marker the release in force carries cleared.
+/// `sentinel-pass.deploy`: a landing deploy retried, or a marker the release in force carries cleared.
 pub fn deploy(site: &Site, input: &str) -> Result<String, String> {
     use deciders::deploy_fault_check::{Act, Answer};
     use std::path::{Path, PathBuf};
@@ -560,7 +560,7 @@ pub fn deploy(site: &Site, input: &str) -> Result<String, String> {
     serde_json::to_string(&answer).map_err(|err| format!("{DEPLOY}: {err}"))
 }
 
-/// `sentinel-act.host_section`: the pressure band published, then the host section.
+/// `sentinel-pass.host_section`: the pressure band published, then the host section.
 pub fn host_section(site: &Site) -> Result<String, String> {
     let now = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)

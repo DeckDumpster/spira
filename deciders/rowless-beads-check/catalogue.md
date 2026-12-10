@@ -4,7 +4,7 @@
 
 **Reads:** The `rowless.read` fact of `source-disk`: the open beads, among those the decider's plan names, with no lifecycle row
 
-**Writes or publishes:** Condition `incident:lifecycle-rowless-beads` while any stand past the sustain, cleared when a sweep finds none (`sentinel-act.condition`)
+**Writes or publishes:** Condition `incident:lifecycle-rowless-beads` while any stand past the sustain, cleared when a sweep finds none (`sentinel-pass.condition`)
 
 **Library:** `deciders` (the decision), `host-checks-wire` (the conditions); `source-disk` (the store calls)
 

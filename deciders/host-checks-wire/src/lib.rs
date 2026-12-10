@@ -13,15 +13,15 @@ use crate::sentinel_wire::{read, ACT_DEADLINE_MS, EVERY_MS};
 
 /// The request that raises a standing condition unless an unfinished bead already holds its
 /// reference, or clears one that stopped standing and closes the beads that held it.
-pub const CONDITION: &str = "sentinel-act.condition";
+pub const CONDITION: &str = "sentinel-pass.condition";
 /// The request that restarts one unit.
-pub const UNIT_RESTART: &str = "sentinel-act.unit_restart";
+pub const UNIT_RESTART: &str = "sentinel-pass.unit_restart";
 /// The request that notes the sccache server's health in the gate-death ledger.
-pub const SCCACHE_NOTE: &str = "sentinel-act.sccache_note";
+pub const SCCACHE_NOTE: &str = "sentinel-pass.sccache_note";
 /// The request that retries a failed landing deploy, or clears a marker the release in force carries.
-pub const DEPLOY: &str = "sentinel-act.deploy";
+pub const DEPLOY: &str = "sentinel-pass.deploy";
 /// The request that publishes the pressure band and the host section.
-pub const HOST_SECTION: &str = "sentinel-act.host_section";
+pub const HOST_SECTION: &str = "sentinel-pass.host_section";
 
 /// The longest a deploy retry may run: a release build or activation is bounded at thirty minutes
 /// by the runner, and this leaves it a minute over that to report.

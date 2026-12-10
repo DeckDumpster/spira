@@ -1,4 +1,4 @@
 name = "session-leftover-check"
 mode = "act"
-effects = ["source-disk.leftovers.read", "sentinel-act.alarm"]
+effects = ["source-disk.leftovers.read", "sentinel-pass.alarm"]
 keys = []

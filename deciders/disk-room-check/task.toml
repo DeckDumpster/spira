@@ -1,4 +1,4 @@
 name = "disk-room-check"
 mode = "act"
-effects = ["source-disk.disk.read", "sentinel-act.condition"]
+effects = ["source-disk.disk.read", "sentinel-pass.condition"]
 keys = ["SPIRA_DISK_FLOOR_PCT", "SPIRA_DISK_FILL_HOURS", "SPIRA_CONDITIONS_MAX_FILE"]

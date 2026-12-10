@@ -1,4 +1,4 @@
 name = "content-drift-check"
 mode = "act"
-effects = ["source-disk.content-drift.read", "sentinel-act.condition"]
+effects = ["source-disk.content-drift.read", "sentinel-pass.condition"]
 keys = ["SPIRA_CONDITIONS_MAX_FILE"]

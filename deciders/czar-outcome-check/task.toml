@@ -1,5 +1,5 @@
 name = "czar-outcome-check"
 mode = "act"
 reads = ["lifecycle/", "planning/", "readiness/"]
-effects = ["source-disk.alarms.held", "sentinel-act.alarm"]
+effects = ["source-disk.alarms.held", "sentinel-pass.alarm"]
 keys = ["SPIRA_CZAR_OUTCOME_MINS", "SPIRA_CZAR_UNCLAIMED_MINS", "SPIRA_CZAR_LABEL", "SPIRA_CZAR_OUTCOME_LOOKBACK_HOURS"]

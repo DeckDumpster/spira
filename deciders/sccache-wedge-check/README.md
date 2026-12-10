@@ -5,7 +5,7 @@ out. A live build unit with processes whose cgroup CPU counter has not moved for
 `SPIRA_SCCACHE_WEDGE_MINS` is the stall: the check asks for a restart of the server's unit, and
 when the restart has answered files `incident:sccache-wedge` naming the flat units and whether the
 restart took. A reading with no flat unit clears the held incident. Every reading notes the
-server's health in the gate-death ledger (`sentinel-act.sccache_note`).
+server's health in the gate-death ledger (`sentinel-pass.sccache_note`).
 
 `source-disk` lists the live (active, activating, deactivating) `spira-*` build units — round and
 gate scopes, dwarves, gate workers and batchers — that have a cgroup, and answers each one's

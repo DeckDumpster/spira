@@ -11,7 +11,7 @@ use testkit::lc_store::LcStore;
 use super::{reads_and_undeclared, registration, ContentFacts};
 
 const DECLARATION: &str = include_str!("../task.toml");
-const REFLECT: &str = "sentinel-act.reflect";
+const REFLECT: &str = "sentinel-pass.reflect";
 
 #[test_id(tq0tcph)]
 #[test]

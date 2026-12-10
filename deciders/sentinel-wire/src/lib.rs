@@ -25,9 +25,9 @@ pub const LIVENESS: &str = "liveness.read";
 pub const LIVENESS_READ: &str = "source-disk.liveness.read";
 
 /// The request that raises or clears an incident alarm.
-pub const ALARM: &str = "sentinel-act.alarm";
+pub const ALARM: &str = "sentinel-pass.alarm";
 /// The request that writes or removes the queue-throttle stamp and says it on its topic.
-pub const THROTTLE: &str = "sentinel-act.throttle";
+pub const THROTTLE: &str = "sentinel-pass.throttle";
 
 /// The least time between two turns of a check: the sentinel pass's own cadence, which they ran in.
 pub const EVERY_MS: u64 = 120_000;

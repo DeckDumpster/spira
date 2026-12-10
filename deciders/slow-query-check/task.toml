@@ -1,4 +1,4 @@
 name = "slow-query-check"
 mode = "act"
-effects = ["source-disk.slow-query.read", "sentinel-act.alarm"]
+effects = ["source-disk.slow-query.read", "sentinel-pass.alarm"]
 keys = ["SPIRA_SLOW_QUERY_MS", "SPIRA_METRICS_ENDPOINT"]

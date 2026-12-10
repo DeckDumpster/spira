@@ -13,7 +13,7 @@ use testkit::lc_store::LcStore;
 use super::registration;
 
 const DECLARATION: &str = include_str!("../task.toml");
-const STOP: &str = "sentinel-act.stop_holder";
+const STOP: &str = "sentinel-pass.stop_holder";
 
 /// A WORKING row held by `dwarf-1`.
 fn working(store: &LcStore, id: &str) {

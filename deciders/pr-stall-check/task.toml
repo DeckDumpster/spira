@@ -1,5 +1,5 @@
 name = "pr-stall-check"
 mode = "act"
 reads = ["lifecycle/"]
-effects = ["source-disk.repo.branches", "sentinel-act.alarm"]
+effects = ["source-disk.repo.branches", "sentinel-pass.alarm"]
 keys = ["SPIRA_PR_STALL_MINS"]

@@ -1,4 +1,4 @@
 name = "release-skew-check"
 mode = "act"
-effects = ["source-disk.units.releases", "sentinel-act.alarm"]
+effects = ["source-disk.units.releases", "sentinel-pass.alarm"]
 keys = []

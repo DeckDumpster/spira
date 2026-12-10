@@ -10,7 +10,7 @@ use crate::sentinel_wire::EVERY_MS;
 
 pub const NAME: &str = "doomed-stop";
 const ROWS: &str = "rows";
-const STOP: &str = "sentinel-act.stop_doomed";
+const STOP: &str = "sentinel-pass.stop_doomed";
 const DEADLINE_MS: u64 = 5_000;
 
 /// What the stop's runner is handed: the doomed bead, the red prerequisite and the tip.
