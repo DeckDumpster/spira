@@ -4,7 +4,7 @@ use super::*;
 
 fn config() -> Config {
     Config {
-        readers: readers("operator=concierge.sh wake\nbuilder=reader --now\n"),
+        readers: readers("operator=wake-operator now\nbuilder=reader --now\n"),
         mail_root: "mail".into(),
         settle_ms: 5_000,
         settle_event_ms: 20_000,
@@ -90,7 +90,7 @@ fn a_mailbox_with_unread_mail_wakes_its_reader_once_with_the_script_line() {
     assert_eq!(wake[0].key, "mail.wake/operator/0");
     assert_eq!(wake[0].deadline_ms, WAKE_DEADLINE_MS);
     let w: Wake = serde_json::from_str(&wake[0].input).unwrap();
-    assert_eq!(&w.argv[..2], ["concierge.sh", "wake"]);
+    assert_eq!(&w.argv[..2], ["wake-operator", "now"]);
     assert_eq!(
         w.argv[2],
         "You have 2 unread messages in operator, oldest 7s old — mail list operator --unread"
