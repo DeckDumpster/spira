@@ -1,7 +1,19 @@
 {
   "program": "source-disk",
-  "facts": ["wiki.dirty"],
+  "facts": [
+    "wiki.dirty",
+    "queue.read",
+    "repo.branches",
+    "alarms.held",
+    "slow-query.read",
+    "dolt-log.read"
+  ],
   "default_answers": {
-    "wiki.dirty": "{\"wiki\":\"\",\"not_repo\":false,\"dirty\":[]}"
+    "wiki.dirty": "{\"wiki\":\"\",\"not_repo\":false,\"dirty\":[]}",
+    "queue.read": "{\"rows\":[],\"stamped\":false,\"noted\":[],\"holders\":[],\"lock_files\":0}",
+    "repo.branches": "{\"found\":[],\"noted\":[]}",
+    "alarms.held": "{\"noted\":[]}",
+    "slow-query.read": "{\"log\":null,\"spent\":{\"Ok\":[]},\"noted\":[]}",
+    "dolt-log.read": "{\"present\":false,\"drops\":[],\"spans\":{\"Ok\":[]},\"window_mins\":5,\"per_min\":30,\"noted\":[]}"
   }
 }

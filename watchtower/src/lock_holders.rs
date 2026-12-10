@@ -1,13 +1,8 @@
-//! Names what a stalled queue is blocked on: each held landing, gate or queue lock, from the
-//! record its locker wrote when it took it. Held-ness is a non-blocking `flock` probe; no
-//! process table or fd walk. A held lock whose recorded holder is dead, or that has no
-//! record, is a leaked-lock suspect.
+//! What holds the queue's landing, gate and queue locks, from the record its locker wrote when it
+//! took them. Held-ness is a non-blocking `flock` probe; no process table or fd walk. A held lock
+//! whose recorded holder is dead, or that has no record, is a leaked-lock suspect.
 
-use crate::incident::{self, Finding};
-use crate::lc;
-use crate::log::log;
 use spira_config::admission;
-use spira_store::lc_call::LcClient;
 use std::collections::BTreeSet;
 use std::fs;
 use std::os::unix::fs::OpenOptionsExt;
@@ -133,81 +128,4 @@ pub fn holders(locks: &[PathBuf]) -> Vec<Holder> {
         .collect();
     out.sort_by(|a, b| a.lock.cmp(&b.lock));
     out
-}
-
-pub fn render(hs: &[Holder]) -> String {
-    let mut s = String::new();
-    for h in hs {
-        let lock = h.lock.display();
-        match (h.pid, h.suspect()) {
-            (None, _) => s.push_str(&format!("{lock}  held, no holder record  LEAKED-LOCK SUSPECT (the locker wrote no record; `fuser -v {lock}` names the holder)\n")),
-            (Some(pid), false) => s.push_str(&format!("{lock}  pid {pid}  {}\n", h.who)),
-            (Some(pid), true) => s.push_str(&format!(
-                "{lock}  pid {pid}  {}  LEAKED-LOCK SUSPECT (the lock outlived its recorded holder, so a process it started still holds the descriptor; `fuser -v {lock}` names it)\n",
-                h.who
-            )),
-        }
-    }
-    s
-}
-
-pub struct Ctx<'a> {
-    pub run: &'a Path,
-    pub queue_dir: &'a Path,
-    pub db: &'a str,
-    pub home_repo: &'a str,
-    pub lc: &'a LcClient,
-}
-
-const REFERENCE: &str = "incident:queue-lock-holders";
-
-/// The stall ended: ends the alarm that named the holders.
-pub fn unstalled(run_dir: &Path) {
-    incident::clear_ended(run_dir, |r| r == REFERENCE);
-}
-
-/// The repository whose queue a live `round` verb holds; its open round accounts for the hold.
-fn round_repo<'a>(h: &'a Holder, queue_dir: &Path) -> Option<&'a str> {
-    let dir = h.lock.parent()?;
-    if h.suspect() || !h.who.starts_with("round ") || dir.parent() != Some(queue_dir) {
-        return None;
-    }
-    dir.file_name()?.to_str()
-}
-
-/// Called only once a stall is established. The alarm belongs to the stall: once raised it
-/// stands until [`unstalled`], whatever later passes find held.
-pub fn run(stalled_for: &str, ctx: &Ctx) {
-    if incident::noted(ctx.run).iter().any(|r| r == REFERENCE) {
-        return;
-    }
-    let locks = lock_files(ctx.run, ctx.queue_dir);
-    let hs = holders(&locks);
-    if hs.is_empty() {
-        log(&format!("watchtower: lock-holders-check — stalled ({stalled_for}) but none of {} lock files is held", locks.len()));
-        return;
-    }
-    let rounds: Option<Vec<&str>> = hs.iter().map(|h| round_repo(h, ctx.queue_dir)).collect();
-    if let Some(repos) = rounds {
-        // A hung round is cut by certify's own bound, not by this alarm.
-        let Some(open) = lc::open_round_repos_on(ctx.lc) else {
-            log("watchtower: lock-holders-check — cannot tell whether a round is open; nothing raised this pass");
-            return;
-        };
-        if repos.iter().all(|r| open.contains(*r)) {
-            log(&format!("watchtower: lock-holders-check — stalled ({stalled_for}); every held lock is an open round's own"));
-            return;
-        }
-    }
-    let suspects = hs.iter().filter(|h| h.suspect()).count();
-    log(&format!("watchtower: lock-holders-check — stalled ({stalled_for}); {} holder(s), {suspects} suspect", hs.len()));
-    let body = format!(
-        "The queue has stalled ({stalled_for}). Held landing/gate lock files and their recorded holders:\n\n{}\nA suspect lock outlived its recorded holder: a process the holder started inherited the descriptor; killing it releases the lock.\n",
-        render(&hs)
-    );
-    let f = Finding::new(ctx.db, ctx.home_repo, "QUEUE STALL: lock holders", &body)
-        .priority(if suspects > 0 { 1 } else { 2 })
-        .reference(REFERENCE)
-        .cause("queue-lock-holders");
-    incident::alarm(&f);
 }
