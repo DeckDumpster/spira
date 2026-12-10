@@ -145,15 +145,37 @@ mod tests {
         assert!(programs.0.lock().unwrap().is_empty());
     }
 
-    /// The lines the issue publisher logged for the connects it was asked to make.
-    fn connects_asked_on_turns(turns: usize) -> usize {
-        let logged = Arc::new(Mutex::new(0usize));
+    struct Github;
+
+    impl Programs for Github {
+        fn names(&self) -> Vec<String> {
+            vec!["github".into()]
+        }
+
+        fn runs(&self, _: &str, _: &str) -> bool {
+            true
+        }
+
+        fn ask(&self, _: &Message) -> Reply {
+            Reply::Answered("{}".into())
+        }
+    }
+
+    fn intake_observe() -> EffectSpec {
+        EffectSpec::keyed(tasks_intake::intake_gh::OBSERVE, "k", "{}", 1_000)
+    }
+
+    #[test_id(tqi9c3x)]
+    #[test]
+    fn an_idle_intake_turn_answered_by_a_program_connects_the_issue_publisher_once() {
+        let socket = testkit::TempDir::new("issue-connect");
+        let connects = Arc::new(Mutex::new(0usize));
         let dial = {
-            let logged = logged.clone();
+            let (connects, socket) = (connects.clone(), socket.path().join("no-broker"));
             runtime_host::dial::Dial::new(move |name| {
-                let counted = logged.clone();
+                let counted = connects.clone();
                 let mut options = spira_pub::Options::new(
-                    testkit::TempDir::new("issue-connect").path().join("no-broker"),
+                    socket.clone(),
                     Arc::new(runtime::ports::VirtualClock::new(0)),
                     Box::new(ports::SeededRng::new(1)),
                 );
@@ -166,37 +188,28 @@ mod tests {
                 spira_pub::Publisher::with(name, options)
             })
         };
-        struct Github;
-        impl Programs for Github {
-            fn names(&self) -> Vec<String> {
-                vec!["github".into()]
-            }
-            fn runs(&self, _: &str, _: &str) -> bool {
-                true
-            }
-            fn ask(&self, _: &Message) -> Reply {
-                Reply::Answered("{}".into())
-            }
-        }
         let e = Effects {
             dial,
             programs: Some(Arc::new(Github)),
             ..Effects::default()
         };
-        let spec = EffectSpec::keyed(tasks_intake::intake_gh::OBSERVE, "k", "{}", 1_000);
-        for _ in 0..turns {
-            e.run("k", &spec).unwrap();
-        }
-        drop(e);
-        let asked = *logged.lock().unwrap();
-        asked
+        e.run("k", &intake_observe()).unwrap();
+        assert_eq!(*connects.lock().unwrap(), 1);
+        e.run("k", &intake_observe()).unwrap();
+        assert_eq!(*connects.lock().unwrap(), 1);
     }
 
-    #[test_id(tqi9c3x)]
+    #[test_id(t8k2vme)]
     #[test]
-    fn an_idle_intake_turn_answered_by_a_program_connects_the_issue_publisher_once() {
-        assert_eq!(connects_asked_on_turns(1), 1);
-        assert_eq!(connects_asked_on_turns(2), 1);
+    fn an_intake_turn_with_no_broker_configured_still_succeeds() {
+        let e = Effects {
+            dial: runtime_host::dial::Dial::new(|_| {
+                Err(spira_pub::PubError::Config("no broker here".into()))
+            }),
+            programs: Some(Arc::new(Github)),
+            ..Effects::default()
+        };
+        assert_eq!(e.run("k", &intake_observe()), Ok("{}".into()));
     }
 
     /// Runs every effect it is asked for by name, answering a dwarf unit's handle.
