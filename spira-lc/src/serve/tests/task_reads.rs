@@ -137,3 +137,16 @@ fn a_write_records_none_of_its_own_store_reads_and_a_read_still_does() {
     rig.call_argv(Some("t"), &["list"]);
     assert_eq!(rig.set("t").unwrap().0, ["lifecycle/"]);
 }
+
+#[test_id(tzgredc)]
+#[test]
+fn the_dry_run_of_requeue_orphans_records_its_reads_and_the_apply_records_none() {
+    let rig = Rig::new(&["lifecycle/sp-1"]);
+    rig.call_argv(
+        Some("t"),
+        &["requeue-orphans", "--actor", "reconciler", "--apply", "--only", "sp-1"],
+    );
+    assert_eq!(rig.set("t"), None, "an apply writes, and a write's reads are the store's own");
+    rig.call_argv(Some("t"), &["requeue-orphans", "--actor", "reconciler"]);
+    assert_eq!(rig.set("t").unwrap().0, ["lifecycle/"]);
+}

@@ -1854,6 +1854,7 @@ fn only_reads(argv: &[String]) -> bool {
             .is_some_and(|(verb, rest)| match verb.as_str() {
                 "content" => crate::content::check(rest) == Ok(crate::content::Kind::Read),
                 "plan" => crate::plan::is_read(rest),
+                "requeue-orphans" => !rest.iter().any(|a| a == "--apply"),
                 _ => false,
             })
 }
