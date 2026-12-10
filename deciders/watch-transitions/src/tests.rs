@@ -545,3 +545,5 @@ fn a_pull_request_status_names_each_state_in_snake_case_and_defaults_to_unread()
     }
     assert_eq!(PrRead::default().status, PrStatus::Unread);
 }
+
+mod decisions;

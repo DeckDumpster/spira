@@ -536,7 +536,8 @@ impl<D: Decider> Handler for Decides<D> {
                 };
                 Ok(&merged)
             }
-            (Some(Ok(facts)), _) => Ok(facts),
+            (Some(Ok(_)), Some(Err(why))) => Err(why.as_str()),
+            (Some(Ok(facts)), None) => Ok(facts),
             (Some(Err(why)), _) => Err(why.as_str()),
             (None, None) => Ok(&none),
             (None, Some(Ok(facts))) => Ok(facts),

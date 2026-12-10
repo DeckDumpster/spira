@@ -6156,6 +6156,52 @@ fn requeue_stranded(w: &World, label: &str, id: &str, tip: &str) -> Option<Strin
     None
 }
 
+/// A member released from a round returns at its branch tip when a mender moved it past the tip
+/// the round recorded: `Submit` voids a certification at the old tip and the gate judges the
+/// new one. Returns the tip it resubmitted at.
+fn resubmit_moved_branch(
+    w: &World,
+    label: &str,
+    path: &Path,
+    id: &str,
+    recorded: &str,
+) -> Option<String> {
+    let Some(branch) = w.git.rev_parse(path, &format!("refs/heads/spira/{id}")) else {
+        w.err(format!("queue {label}: cannot read spira/{id}: it is released at {recorded} without knowing whether its branch moved"));
+        return None;
+    };
+    if branch == recorded {
+        return None;
+    }
+    let kind = serde_json::json!({"Submit": {"tip": branch}}).to_string();
+    for _ in 0..2 {
+        let Some(row) = w.lc.bead_row(id) else {
+            w.err(format!("queue {label}: cannot read {id}'s row: its branch is at {branch}, released at {recorded}"));
+            return None;
+        };
+        if row.tip.as_deref() != Some(recorded) {
+            return None;
+        }
+        let (state, version) = w.lc.bead_state(id)?;
+        if !matches!(state.as_str(), "CERTIFIED" | "SUBMITTED") {
+            return None;
+        }
+        match w.lc.bead_event(id, &state, &version, LC_ACTOR, &kind) {
+            Ok(()) => return Some(branch),
+            Err((rc, e)) => {
+                if w.lc
+                    .bead_state(id)
+                    .is_some_and(|(s, v)| s == state && v == version)
+                {
+                    w.err(format!("queue {label}: {id} was released at {recorded} but its branch is at {branch}, and the resubmit was refused (rc={rc}): {e}"));
+                    return None;
+                }
+            }
+        }
+    }
+    None
+}
+
 fn abandon(
     w: &World,
     by: &str,
@@ -6406,6 +6452,15 @@ fn close_abandoned(
                 .unwrap_or_else(|| "unknown".into());
         if state == "IN_DELIVERY" {
             state = requeue_stranded(w, label, &m.id, &m.tip).unwrap_or(state);
+        }
+        if matches!(state.as_str(), "CERTIFIED" | "SUBMITTED") {
+            if let Some(tip) = resubmit_moved_branch(w, label, path, &m.id, &m.tip) {
+                state = "SUBMITTED".into();
+                w.out(format!(
+                    "queue {label}: {}: branch moved past {} during the round — resubmitted at {tip}",
+                    m.id, m.tip
+                ));
+            }
         }
         w.out(format!("queue {label}: {}: {state}", m.id));
     }

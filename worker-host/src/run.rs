@@ -4,7 +4,7 @@
 use runtime::units;
 use runtime_watchers::wiki_git;
 use runtime_watchers::world::Watched;
-use runtime_watchers::{design_asks, writer_grants};
+use runtime_watchers::writer_grants;
 use tasks_alert::{
     incident_probe, watch_backup_age, watch_dwarf_usage, watch_store_unit, watch_unit_usage,
 };
@@ -97,8 +97,8 @@ pub const TABLE: &[(&str, Runner)] = &[
     (incident_probe::OBSERVE, |_env, _input| {
         incident_probe::observe()
     }),
-    (design_asks::OBSERVE, |env, _input| {
-        Watched(&env.world()).design_asks_snapshot()
+    (deciders::design_asks::OBSERVE, |env, input| {
+        crate::design_pages::observe(&env.wiki, &env.mail, &env.run_dir, input)
     }),
     (writer_grants::OBSERVE, |env, _input| {
         Watched(&env.world()).writer_grants_activating()
@@ -508,8 +508,8 @@ mod tests {
         let root = testkit::TempDir::new("host-design-asks");
         let units = Arc::new(Started::default());
         let e = env(root.path(), &units);
-        let said = run(&e, design_asks::OBSERVE, "").unwrap();
-        let snap: design_asks::Snapshot = serde_json::from_str(&said).unwrap();
+        let said = run(&e, deciders::design_asks::OBSERVE, "").unwrap();
+        let snap: deciders::design_asks::Observed = serde_json::from_str(&said).unwrap();
         let why = snap.failure.unwrap();
         let projects = e.wiki.join("wiki/projects");
         assert!(

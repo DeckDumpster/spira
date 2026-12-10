@@ -82,6 +82,15 @@ fn listed_row(r: &Row) -> Value {
     out
 }
 
+/// A content bead as `content list` prints it.
+fn listed_bead(b: &Bead) -> Value {
+    json!({
+        "id": b.id, "labels": b.labels, "issue_type": b.issue_type,
+        "status": if b.open { "open" } else { "blocked" },
+        "priority": b.priority, "title": b.title,
+    })
+}
+
 /// The facts the store would give for `s`, with the sentinel call's carry `called`.
 fn facts_of(s: &Snapshot, called: Option<Value>) -> Facts {
     let rows: Vec<Value> = s.rows.iter().map(listed_row).collect();
@@ -90,9 +99,11 @@ fn facts_of(s: &Snapshot, called: Option<Value>) -> Facts {
         .iter()
         .map(|(i, st)| json!({"bead_id": i, "state": st}))
         .collect();
+    let content: Vec<Value> = s.content.iter().map(listed_bead).collect();
     Facts {
         reads: [
             (ROWS.to_string(), Value::from(rows).to_string()),
+            (CONTENT.to_string(), Value::from(content).to_string()),
             (TERMINAL.to_string(), Value::from(terminal).to_string()),
         ]
         .into(),
@@ -106,7 +117,6 @@ fn facts_of(s: &Snapshot, called: Option<Value>) -> Facts {
 
 fn files_of(s: &Snapshot) -> String {
     serde_json::to_string(&Files {
-        content: s.content.clone(),
         stops: s.stops.clone(),
         reserved: s.reserved.clone(),
         carried: s.carried.clone(),
@@ -855,4 +865,74 @@ fn a_publish_lost_at_a_restart_is_said_again() {
         NOW_MS,
     );
     assert_eq!(changes(&again), [change]);
+}
+
+#[test_id(t64joww)]
+#[test]
+fn the_turn_after_a_repair_reports_it_from_the_declared_content_read() {
+    let mut b = bead("sp-new", &["repo:spira"]);
+    b.priority = 1;
+    let s = snap(vec![], vec![b]);
+    let repaired = Repaired {
+        ids: vec!["sp-new".into()],
+        ..Repaired::default()
+    };
+    let said: Vec<String> = changes(&judged(&s, None, &repaired))
+        .iter()
+        .flat_map(|c| c.event.iter().map(|e| e.text.clone()))
+        .collect();
+    assert!(
+        said.iter()
+            .any(|l| l.contains("REPAIRED sp-new") && l.contains("priority 1, repo spira")),
+        "{said:?}"
+    );
+}
+
+#[test_id(tc11nog)]
+#[test]
+fn a_content_read_that_cannot_be_parsed_decides_nothing() {
+    let s = snap(vec![row("sp-a", "READY", 1.0)], vec![bead("sp-a", &[])]);
+    for printed in ["{", "{}", ""] {
+        let mut facts = facts_of(&s, None);
+        facts.reads.insert(CONTENT.into(), printed.into());
+        let d = turn(
+            answered(OBSERVE, "", Outcome::Succeeded(files_of(&s))),
+            &Carry::default(),
+            Ok(&facts),
+            NOW_MS,
+        );
+        assert!(d.effects.is_empty() && d.carry == Carry::default(), "{printed:?}");
+    }
+    let mut facts = facts_of(&s, None);
+    facts.reads.remove(CONTENT);
+    let d = turn(
+        answered(OBSERVE, "", Outcome::Succeeded(files_of(&s))),
+        &Carry::default(),
+        Ok(&facts),
+        NOW_MS,
+    );
+    assert!(d.effects.is_empty() && d.carry == Carry::default());
+}
+
+#[test_id(tykcbhe)]
+#[test]
+fn the_declared_content_read_is_every_live_status_with_no_limit() {
+    let asked = Decide::default().asks;
+    let Some(Ask::Read { argv, .. }) = asked
+        .iter()
+        .find(|a| matches!(a, Ask::Read { fact, .. } if fact == CONTENT))
+    else {
+        panic!("no content read declared");
+    };
+    let words: Vec<String> = argv
+        .iter()
+        .map(|a| match a {
+            Arg::Text(t) => t.clone(),
+            Arg::Carried { .. } => panic!("carried"),
+        })
+        .collect();
+    assert_eq!(
+        words,
+        ["content", "list", "--status", "open,in_progress,blocked,deferred", "--json", "--limit", "0"]
+    );
 }

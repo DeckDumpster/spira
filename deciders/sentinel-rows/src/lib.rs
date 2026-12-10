@@ -14,6 +14,25 @@ pub struct LcRow {
     pub known_red: bool,
     /// Each prerequisite the row is stacked on, with the tip it was stacked at.
     pub stack_tips: BTreeMap<String, String>,
+    pub holder: Option<String>,
+    pub holds: Vec<String>,
+    pub reason: Option<String>,
+    /// The detail the row's manual hold was raised with.
+    pub hold_review: Option<String>,
+}
+
+impl LcRow {
+    /// The epoch second until which the row is deliberately parked at `now_s`: held manually and
+    /// not yet due for review.
+    pub fn parked_until(&self, now_s: i64) -> Option<i64> {
+        crate::bead_sweep::hold_review_of(
+            &self.holds,
+            self.reason.as_deref().unwrap_or_default(),
+            self.hold_review.as_deref(),
+        )
+        .map(|(due, _)| due)
+        .filter(|due| *due > now_s)
+    }
 }
 
 /// Dolt prints columns as strings, so a field is read as a string or as its native JSON type.
@@ -25,6 +44,24 @@ fn scalar(v: Option<&Value>) -> Option<String> {
         Value::Bool(b) => Some(b.to_string()),
         other => Some(other.to_string()),
     }
+}
+
+/// The `holds` column: an array, or a string holding one.
+fn holds_of(v: Option<&Value>) -> Vec<String> {
+    let listed = match v {
+        Some(Value::Array(a)) => a.clone(),
+        Some(Value::String(s)) if !s.trim().is_empty() => {
+            match serde_json::from_str::<Value>(s) {
+                Ok(Value::Array(a)) => a,
+                _ => Vec::new(),
+            }
+        }
+        _ => Vec::new(),
+    };
+    listed
+        .into_iter()
+        .filter_map(|x| x.as_str().map(str::to_string))
+        .collect()
 }
 
 /// The `stack` column: an object, or a string holding one.
@@ -57,6 +94,12 @@ pub fn parse_rows(printed: &str) -> Result<Vec<LcRow>, String> {
                 .into_iter()
                 .filter_map(|(k, t)| Some((k, t.as_str()?.to_string())))
                 .collect(),
+            holder: scalar(r.get("holder")).filter(|h| !h.is_empty()),
+            holds: holds_of(r.get("holds")),
+            reason: scalar(r.get("reason")).filter(|x| !x.is_empty()),
+            hold_review: r
+                .get("manual_hold")
+                .and_then(|m| scalar(m.get("detail"))),
         })
         .filter(|r| !r.bead_id.is_empty())
         .collect())

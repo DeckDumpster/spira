@@ -47,6 +47,8 @@ fn answer(clock: &dyn Clock, env: &Env, request: &Request) -> Result<String, Str
         "queue.read" => sentinel::queue_read(env, &request.input),
         "repo.branches" => sentinel::repo_branches(env, &request.input),
         "alarms.held" => sentinel::alarms_held(env),
+        "stack-conflicts.read" => sentinel::stack_conflicts(env),
+        "push-branches.read" => sentinel::push_branches(env),
         "slow-query.read" => sentinel::slow_query_read(env, &request.input),
         "dolt-log.read" => sentinel::dolt_log_read(env),
         other => host::answer(env, other, &request.input)
@@ -196,6 +198,8 @@ mod tests {
             "queue.read",
             "repo.branches",
             "slow-query.read",
+            "stack-conflicts.read",
+            "push-branches.read",
             decider::WIKI_DIRTY,
         ]
         .iter()
@@ -222,6 +226,8 @@ mod tests {
         serde_json::from_str::<deciders::sentinel_wire::HeldSeen>(wire("alarms.held")).unwrap();
         serde_json::from_str::<deciders::sentinel_wire::SlowSeen>(wire("slow-query.read")).unwrap();
         serde_json::from_str::<deciders::sentinel_wire::DoltSeen>(wire("dolt-log.read")).unwrap();
+        serde_json::from_str::<deciders::queue_starved::Seen>(wire("stack-conflicts.read")).unwrap();
+        serde_json::from_str::<deciders::pilgrimage_close::Seen>(wire("push-branches.read")).unwrap();
         serde_json::from_str::<deciders::landing_start::Seen>(wire(host::landing::FACT)).unwrap();
     }
 }

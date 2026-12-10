@@ -1,0 +1,9 @@
+TYPE=string
+GROUP=reclaim
+DOC=WHETHER THE SENTINEL'S STUCK-WORK DETECTORS ARE OFF. 1: the plan's blocked flags are not recomputed and a stuck plan is not judged. 0: both run.
+DEFAULT<<'SPIRA_CONF_DEFAULT_EOF'
+    # WHETHER THE SENTINEL'S STUCK-WORK DETECTORS ARE OFF. 1: the recompute of a starved plan's
+    # blocked flags and the judgement of a stuck plan do not run (a test world that must not
+    # touch its own rows sets it). 0: both run.
+    : "${SPIRA_SKIP_RECLAIM:=0}"
+SPIRA_CONF_DEFAULT_EOF

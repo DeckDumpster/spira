@@ -1,0 +1,329 @@
+use super::*;
+use decider::Facts;
+
+const NOW_S: i64 = 10_000;
+const NOW_MS: u64 = NOW_S as u64 * 1_000;
+
+fn pinned() -> BTreeMap<String, String> {
+    [
+        (CADENCE_KEY, "3600"),
+        (THRESHOLD_KEY, "5"),
+        ("SPIRA_SCOPE_LABEL", "scope-x"),
+        ("SPIRA_GROOMER_LABEL", "groom-x"),
+        ("SPIRA_RUN", "run-x"),
+    ]
+    .map(|(k, v)| (k.to_string(), v.to_string()))
+    .into()
+}
+
+fn config() -> Config {
+    let given = pinned();
+    let values = Values::of(KEYS.iter().map(|k| (*k, given.get(*k).map_or("v", |v| v.as_str()))));
+    Decide::configure(&values).expect("the keys are declared")
+}
+
+fn snap() -> Snapshot {
+    Snapshot {
+        halted: false,
+        open_triggers: Ok(0),
+        lane_admitted: true,
+        lastpass: 0,
+        live_owing: Ok(3),
+        landings_since_lastpass: 2,
+        home_repo: "home-x".into(),
+    }
+}
+
+fn skip(s: &Snapshot) -> String {
+    match judge(s, &pinned(), NOW_S) {
+        Verdict::Skip(why) => why,
+        Verdict::File(_) => "file".into(),
+    }
+}
+
+fn turn(event: Event, delivered: &[String], carried: &Carry, now_ms: u64) -> Decision<Carry> {
+    let facts = Facts::default();
+    Decide.decide(&Input {
+        event: &event,
+        now_ms,
+        facts: Ok(&facts),
+        delivered,
+        carried,
+        config: &config(),
+    })
+}
+
+fn looked(s: &Snapshot, carried: &Carry) -> Decision<Carry> {
+    turn(
+        Event::Answered {
+            asked: Asked {
+                name: OBSERVE.into(),
+                input: String::new(),
+            },
+            outcome: Outcome::Succeeded(serde_json::to_string(s).unwrap()),
+        },
+        &[],
+        carried,
+        NOW_MS,
+    )
+}
+
+fn finished(topic: &str, at: u64) -> String {
+    let payload = serde_json::json!({"state": "finished", "at": at, "session": "s"}).to_string();
+    format!(
+        "topic:{}",
+        serde_json::json!({"topic": topic, "payload": payload})
+    )
+}
+
+#[test_id(trfrh9k)]
+#[test]
+fn a_halted_world_opens_nothing_before_anything_else_is_read() {
+    let s = Snapshot {
+        halted: true,
+        open_triggers: Err("x".into()),
+        ..snap()
+    };
+    assert_eq!(skip(&s), "halted");
+    let d = looked(&s, &Carry::default());
+    assert!(d.effects.is_empty());
+    let running = Snapshot {
+        halted: false,
+        open_triggers: Ok(0),
+        ..s
+    };
+    assert_eq!(looked(&running, &Carry::default()).effects.len(), 1);
+}
+
+#[test_id(tznhopt)]
+#[test]
+fn an_unreadable_or_open_trigger_count_skips() {
+    let unreadable = Snapshot {
+        open_triggers: Err("down".into()),
+        ..snap()
+    };
+    assert_eq!(skip(&unreadable), "unreadable");
+    let open = Snapshot {
+        open_triggers: Ok(1),
+        ..snap()
+    };
+    assert_eq!(skip(&open), "open");
+}
+
+#[test_id(texpo2v)]
+#[test]
+fn a_lane_that_is_not_admitted_skips() {
+    let s = Snapshot {
+        lane_admitted: false,
+        ..snap()
+    };
+    assert_eq!(skip(&s), "lane");
+}
+
+#[test_id(tm6bh7y)]
+#[test]
+fn a_threshold_the_config_lacks_or_garbles_skips_as_unreadable() {
+    let mut c = pinned();
+    c.remove(THRESHOLD_KEY);
+    assert_eq!(judge(&snap(), &c, NOW_S), Verdict::Skip("unreadable".into()));
+    c.insert(THRESHOLD_KEY.into(), "many".into());
+    assert_eq!(judge(&snap(), &c, NOW_S), Verdict::Skip("unreadable".into()));
+}
+
+#[test_id(tndc3kn)]
+#[test]
+fn a_score_under_the_threshold_skips_and_one_at_it_files() {
+    let under = Snapshot {
+        live_owing: Ok(2),
+        ..snap()
+    };
+    assert_eq!(skip(&under), "score");
+    assert_eq!(skip(&snap()), "file");
+}
+
+#[test_id(tmdfafn)]
+#[test]
+fn an_unreadable_owing_count_scores_as_zero_so_only_landings_count() {
+    let s = Snapshot {
+        live_owing: Err("x".into()),
+        landings_since_lastpass: 5,
+        ..snap()
+    };
+    assert_eq!(score(&s), 5);
+    assert_eq!(skip(&s), "file");
+}
+
+#[test_id(tavm9rj)]
+#[test]
+fn a_pass_inside_the_cooldown_holds_the_filing_and_one_a_cooldown_ago_does_not() {
+    let inside = Snapshot {
+        lastpass: NOW_S - 3599,
+        ..snap()
+    };
+    assert_eq!(skip(&inside), "cooldown");
+    let held = looked(&inside, &Carry { lastpass: inside.lastpass });
+    assert!(held.effects.is_empty());
+    let ended = Snapshot {
+        lastpass: NOW_S - 3600,
+        ..snap()
+    };
+    assert_eq!(skip(&ended), "file");
+}
+
+#[test_id(tqe5stb)]
+#[test]
+fn a_score_at_its_bound_opens_one_groom_item_keyed_on_the_pass_it_follows() {
+    let s = Snapshot {
+        lastpass: NOW_S - 3600,
+        ..snap()
+    };
+    let d = looked(&s, &Carry::default());
+    let [Effect::Request(r)] = &d.effects[..] else {
+        panic!("expected one request: {:?}", d.effects)
+    };
+    assert_eq!(
+        (r.name.as_str(), r.key.as_str(), r.deadline_ms),
+        (FILE, "groom-trigger/6400", DEADLINE_MS)
+    );
+    let filing: Filing = serde_json::from_str(&r.input).unwrap();
+    assert_eq!(filing.dedup, "scope-x,groom-x");
+    assert_eq!(filing.bead.title, TITLE);
+    assert_eq!(d.next_wake_ms, None);
+}
+
+#[test_id(tco11iv)]
+#[test]
+fn a_filing_carries_the_labels_persona_and_home_repo_the_config_names() {
+    let Verdict::File(bead) = judge(&snap(), &pinned(), NOW_S) else {
+        panic!("expected a filing");
+    };
+    assert_eq!((bead.kind.as_str(), bead.priority, bead.body.as_str()), ("task", 3, BODY));
+    assert_eq!(
+        bead.labels,
+        ["scope-x", "groom-x", "delivers:note:run-x/groom.log", "groom-trigger"]
+    );
+    assert_eq!(bead.persona.as_deref(), Some("groomer"));
+    assert_eq!(bead.repo.as_deref(), Some("home-x"));
+    let none = Snapshot {
+        home_repo: String::new(),
+        ..snap()
+    };
+    let Verdict::File(bead) = judge(&none, &pinned(), NOW_S) else {
+        panic!("expected a filing");
+    };
+    assert_eq!(bead.repo, None);
+}
+
+#[test_id(ttub35r)]
+#[test]
+fn the_labels_a_trigger_dedups_on_drop_an_empty_scope() {
+    let mut c = pinned();
+    assert_eq!(dedup_labels(&c, "SPIRA_GROOMER_LABEL"), "scope-x,groom-x");
+    c.insert("SPIRA_SCOPE_LABEL".into(), String::new());
+    assert_eq!(dedup_labels(&c, "SPIRA_GROOMER_LABEL"), "groom-x");
+    assert_eq!(dedup_list(&c, "SPIRA_GROOMER_LABEL"), ["groom-x"]);
+}
+
+#[test_id(tkiit0u)]
+#[test]
+fn the_wake_for_the_cooldown_end_is_asked_for_only_while_a_pass_exists_and_the_score_holds() {
+    let held = Snapshot {
+        lastpass: 9_000,
+        ..snap()
+    };
+    assert_eq!(due(&held, &pinned(), NOW_MS), Some(NOW_MS + 2_600 * 1000));
+    assert_eq!(looked(&held, &Carry { lastpass: 9_000 }).next_wake_ms, Some(NOW_MS + 2_600_000));
+    let never = Snapshot {
+        lastpass: 0,
+        ..snap()
+    };
+    assert_eq!(due(&never, &pinned(), NOW_MS), None);
+    let low = Snapshot {
+        lastpass: 9_000,
+        live_owing: Ok(0),
+        ..snap()
+    };
+    assert_eq!(due(&low, &pinned(), NOW_MS), None);
+    let ended = Snapshot {
+        lastpass: 6_400,
+        ..snap()
+    };
+    assert_eq!(due(&ended, &pinned(), NOW_MS), None);
+    let mut c = pinned();
+    c.remove(THRESHOLD_KEY);
+    assert_eq!(due(&held, &c, NOW_MS), None);
+}
+
+#[test_id(ts2u4ct)]
+#[test]
+fn the_latest_finished_pass_on_the_topic_is_the_last_pass_and_never_moves_it_back() {
+    let heard = [
+        finished(PASS_TOPIC, 50),
+        finished(PASS_TOPIC, 90),
+        finished(PASS_TOPIC, 70),
+    ];
+    assert_eq!(heard_pass(10, PASS_TOPIC, &heard), 90);
+    assert_eq!(heard_pass(200, PASS_TOPIC, &heard), 200);
+}
+
+#[test_id(tk12cit)]
+#[test]
+fn a_pass_on_another_topic_or_one_not_finished_is_not_heard() {
+    let wanted = format!(
+        "topic:{}",
+        serde_json::json!({
+            "topic": PASS_TOPIC,
+            "payload": serde_json::json!({"state": "wanted", "at": 99, "prompt": "p"}).to_string(),
+        })
+    );
+    let heard = [
+        finished("persona/mimir/pass", 80),
+        wanted,
+        "not a topic".into(),
+    ];
+    assert_eq!(heard_pass(7, PASS_TOPIC, &heard), 7);
+}
+
+#[test_id(t4c7xv0)]
+#[test]
+fn a_wake_probes_with_the_pass_it_heard_carries_it_and_asks_again_a_cadence_on() {
+    let d = turn(Event::Woke, &[finished(PASS_TOPIC, 90)], &Carry { lastpass: 10 }, 4_000);
+    let [Effect::Probe(p)] = &d.effects[..] else {
+        panic!("expected one probe: {:?}", d.effects)
+    };
+    assert_eq!((p.name.as_str(), p.deadline_ms), (OBSERVE, DEADLINE_MS));
+    let look: Look = serde_json::from_str(&p.input).unwrap();
+    assert_eq!((look.lastpass, look.config), (90, config().pinned));
+    assert_eq!(d.carry, Carry { lastpass: 90 });
+    assert_eq!(d.next_wake_ms, Some(4_000 + 3_600_000));
+}
+
+#[test_id(t1fetwm)]
+#[test]
+fn an_unreadable_look_a_failed_one_and_a_heard_event_ask_for_nothing_and_keep_the_carry() {
+    let kept = Carry { lastpass: 5 };
+    for event in [
+        Event::Answered {
+            asked: Asked {
+                name: OBSERVE.into(),
+                input: String::new(),
+            },
+            outcome: Outcome::Succeeded("not json".into()),
+        },
+        Event::Answered {
+            asked: Asked {
+                name: OBSERVE.into(),
+                input: String::new(),
+            },
+            outcome: Outcome::Failed("down".into()),
+        },
+        Event::Heard {
+            tag: "x".into(),
+            body: String::new(),
+        },
+    ] {
+        let d = turn(event, &[], &kept, NOW_MS);
+        assert_eq!((d.effects.len(), d.next_wake_ms, d.carry.clone()), (0, None, kept.clone()));
+    }
+    assert_eq!(looked(&snap(), &kept).effects.len(), 1);
+}

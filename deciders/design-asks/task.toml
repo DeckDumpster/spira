@@ -1,0 +1,5 @@
+name = "design-asks"
+mode = "act"
+wakes = ["planning/", "lifecycle/"]
+effects = ["design-asks.observe", "watch.publish"]
+keys = ["SPIRA_RUNTIME_DESIGN_ASKS_SECS", "SPIRA_ASK_LABEL", "SPIRA_MAIL"]
