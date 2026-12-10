@@ -1,0 +1,42 @@
+# The section schema's decisions: the bead's own gate reports any branch in them no test takes.
+[[scope]]
+path = "desired-state-pure/src/section.rs"
+functions = [
+    "admit",
+    "admit_publish",
+    "registered",
+    "parse_section",
+    "parse_step",
+    "parse_duration",
+    "parse_rfc3339",
+    "freshness",
+    "caught_up",
+    "flow_name",
+    "duration_field",
+    "Window::parse",
+    "Section::numeric",
+]
+
+[[scope]]
+path = "desired-state-pure/src/distance.rs"
+functions = ["lex", "parse", "Parser::expr", "Parser::term", "Parser::factor", "Expr::eval"]
+
+[[scope]]
+path = "desired-state-pure/src/sections/lifecycle.rs"
+functions = ["check_spec", "check_status"]
+
+[[scope]]
+path = "desired-state-pure/src/sections/dwarf_fleet.rs"
+functions = ["check_spec", "check_status"]
+
+[[scope]]
+path = "desired-state-pure/src/sections/gate.rs"
+functions = ["check_spec", "check_status"]
+
+[[scope]]
+path = "desired-state-pure/src/sections/host.rs"
+functions = ["check_spec", "check_status"]
+
+[[scope]]
+path = "desired-state-pure/src/sections/alarms.rs"
+functions = ["check_spec", "check_status"]

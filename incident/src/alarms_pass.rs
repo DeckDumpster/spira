@@ -7,30 +7,23 @@
 
 use std::path::{Path, PathBuf};
 
-use reconciler_engine::alert::{classify_escalation, EscalationClass};
 use reconciler_engine::lc::Lc;
 use runtime::ports::Clock;
 use serde_json::{json, Value};
-use spira_desired_state::section::{
-    parse_rfc3339, parse_section, ConditionStatus, Freshness, Section,
-};
-use spira_desired_state::sections::{self, alarms, lifecycle};
-use spira_desired_state::store::format_rfc3339;
-use tsd::alarm::{Attempt, Message, Outcome};
+use spira_desired_state::sections::alarms;
+use tsd::alarm::{Attempt, Outcome};
 
 use crate::attempts;
-use crate::page::{self, Candidate, Decision, Row, Verdict};
+use crate::page::{self, Candidate, Row, Verdict};
+
+pub use incident_pure::alarms_pass::*;
 
 pub const FROM: &str = "Alarms <alarms@spira>";
-/// The attempt kinds this component records.
-pub const PAGE: &str = "page";
-pub const FLOOR: &str = "floor";
 pub const PROBE: &str = "probe";
 pub const CALLER: &str = "alarms";
 pub const PROBE_CALLER: &str = "alarms-probe";
 pub const PAGES_STATE: &str = "alarms-pages.tsv";
 pub const FLOOR_STATE: &str = "alarms-floor.tsv";
-pub const TARGET_LATENCY_S: u64 = 300;
 
 /// The primary path: `mail send`, which files a tracking bead for an operator ask.
 pub trait Primary {
@@ -214,97 +207,6 @@ pub fn deliver(
     }
 }
 
-/// A section as the snapshot shows it, and its freshness.
-pub struct Seen {
-    pub section: Section,
-    pub fresh: bool,
-}
-
-impl Seen {
-    fn reference(&self) -> String {
-        format!("{}/{}", self.section.kind, self.section.metadata.name)
-    }
-
-    fn open(&self) -> impl Iterator<Item = &spira_desired_state::section::Condition> {
-        self.section
-            .status
-            .conditions
-            .iter()
-            .filter(|c| c.status == ConditionStatus::True)
-    }
-}
-
-/// Every section the snapshot lists, parsed, with its freshness.
-pub fn seen(snap: &Value) -> Vec<Seen> {
-    let items = snap
-        .get("sections")
-        .and_then(Value::as_array)
-        .cloned()
-        .unwrap_or_default();
-    items
-        .iter()
-        .filter_map(|i| {
-            let section = parse_section(i.get("section")?).ok()?;
-            let fresh = serde_json::from_value::<Freshness>(i.get("freshness")?.clone()).ok()?
-                == Freshness::Fresh;
-            Some(Seen { section, fresh })
-        })
-        .collect()
-}
-
-fn class_of(section: &str) -> Option<String> {
-    let kind = sections::lookup(section.split_once('/').map_or(section, |(k, _)| k))?;
-    Some(
-        match classify_escalation(kind.escalation?)? {
-            EscalationClass::Permissions => "permissions",
-            EscalationClass::Policy => "policy",
-            EscalationClass::Destructive => "destructive",
-        }
-        .into(),
-    )
-}
-
-fn condition_fact(c: &spira_desired_state::section::Condition, now: u64) -> String {
-    let age = parse_rfc3339(&c.last_transition_time)
-        .map_or("unknown".into(), |t| format!("{}s", now.saturating_sub(t)));
-    format!("condition: {} — {} (open {age})", c.type_, c.reason)
-}
-
-/// The pages for conditions declared page-on-raise.
-pub fn raised(seen: &[Seen], now: u64) -> Vec<Candidate> {
-    let mut out = Vec::new();
-    for s in seen.iter().filter(|s| s.section.kind != alarms::NAME) {
-        let Some(kind) = sections::lookup(&s.section.kind) else {
-            continue;
-        };
-        for c in s
-            .open()
-            .filter(|c| kind.condition(&c.type_).is_some_and(|d| d.page_on_raise))
-        {
-            let r = s.reference();
-            let decision = Decision {
-                question: format!("{} is raised on {r}: what should be done?", c.type_),
-                default: "The Concierge works it from the runbook entry.".into(),
-            };
-            let mut cand = Candidate::new(
-                &r,
-                c.last_transition_time.clone(),
-                vec![c.type_.clone()],
-                decision,
-            );
-            cand.class = class_of(&r);
-            cand.key = c.key.clone();
-            cand.runbook = Some(c.runbook.clone()).filter(|b| !b.is_empty());
-            cand.facts = vec![condition_fact(c, now)];
-            if !s.fresh {
-                cand.facts.push("the section is stale".into());
-            }
-            out.push(cand);
-        }
-    }
-    out
-}
-
 fn read_rows(path: &Path) -> Vec<Row> {
     page::parse(&std::fs::read_to_string(path).unwrap_or_default())
 }
@@ -312,23 +214,6 @@ fn read_rows(path: &Path) -> Vec<Row> {
 fn write_rows(path: &Path, rows: &[Row]) {
     if let Err(e) = std::fs::write(path, page::render(rows)) {
         eprintln!("incident: page state not saved at {}: {e}", path.display());
-    }
-}
-
-/// What a page sends.
-pub fn message_of(c: &Candidate) -> Message {
-    Message {
-        mailbox: if c.class.is_some() {
-            "operator"
-        } else {
-            "concierge"
-        }
-        .into(),
-        subject: c.subject(),
-        kind: "question".into(),
-        class: c.class.clone(),
-        default: c.decision.default.clone(),
-        body: c.body(),
     }
 }
 
@@ -356,10 +241,6 @@ fn page_all(p: &Ports, cfg: &Config, cands: &[Candidate], now: u64, report: &mut
         }
     }
     write_rows(&path, &rows);
-}
-
-fn numeric(s: &Section, field: &str) -> Option<f64> {
-    s.status.fields.get(field)?.get("value")?.as_f64()
 }
 
 fn floor(p: &Ports, cfg: &Config, seen: &[Seen], now: u64, report: &mut Report) {
@@ -394,163 +275,24 @@ fn floor(p: &Ports, cfg: &Config, seen: &[Seen], now: u64, report: &mut Report) 
     report.floor = Some(binding);
 }
 
-/// The floor's standing ask while the Lifecycle section is below its floor: the binding
-/// condition it is filed under, and what it sends. `None` when the floor holds.
-pub fn floor_ask(seen: &[Seen]) -> Option<(String, Message)> {
-    let lc = seen.iter().find(|s| {
-        s.section.kind == lifecycle::NAME && s.section.metadata.name == lifecycle::SECTION
-    });
-    let below = lc.is_some_and(|s| s.open().any(|c| c.type_ == lifecycle::BELOW_FLOOR));
-    let lc = lc.filter(|_| below)?;
-    let binding = lifecycle::BELOW_FLOOR.to_string();
-    let rate = numeric(&lc.section, "goodput_rate_24h")
-        .map_or("unmeasured".into(), |v| format!("{v:.1}/day"));
-    let floor = lc
-        .section
-        .spec
-        .get("goodput_rate_floor")
-        .map_or("undeclared".into(), |t| t.value.to_string());
-    let evidence = format!("goodput rate (24 h, unhalted): {rate}, floor {floor}\n");
-    let default = "The world runs below the floor while the binding constraint is structural, and law-throughput-floor is amended to say so.";
-    let body = format!(
-        "## Question\nThe 24 h goodput rate is below the floor (law-throughput-floor). Does the world run below the floor while its binding constraint is structural?\n\n## Default\n{default}\n\n## Evidence\n{evidence}\n## What was read\nlaw-a-landing-stall-starts-a-repair, which replaced law-throughput-floor: it says what a stall starts and that a low daily rate halts nothing, not whether a rate below this floor is accepted while its cause is structural.\n\n## Class basis\nWhether the world runs below a statute's floor is policy (law-throughput-floor).\n"
-    );
-    let m = Message {
-        mailbox: "operator".into(),
-        subject: "goodput below the floor".into(),
-        kind: "question".into(),
-        class: Some("policy".into()),
-        default: default.into(),
-        body,
-    };
-    Some((binding, m))
-}
-
-fn level(v: f64) -> Value {
-    json!({ "value": v, "window": "level" })
-}
-
-fn day(v: u64) -> Value {
-    json!({ "value": v as f64, "window": "24h" })
-}
-
-fn condition(prev: Option<&Section>, type_: &str, on: bool, reason: &str, now: u64) -> Value {
-    let status = if on { "True" } else { "False" };
-    let want = if on {
-        ConditionStatus::True
-    } else {
-        ConditionStatus::False
-    };
-    let since = prev
-        .and_then(|s| {
-            s.status
-                .conditions
-                .iter()
-                .find(|c| c.type_ == type_ && c.status == want)
-        })
-        .map_or_else(|| format_rfc3339(now), |c| c.last_transition_time.clone());
-    json!({ "type": type_, "status": status, "reason": reason, "lastTransitionTime": since })
-}
-
-/// One undelivered alarm as the Alarms section lists it.
-#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-pub struct Undelivered {
-    pub reference: String,
-    pub kind: String,
-    pub at: u64,
-}
-
 /// The attempt record's reading at `now`: what reached no one, and the 24 h counts.
-#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-pub struct AttemptReading {
-    pub undelivered: Vec<Undelivered>,
-    pub attempts: u64,
-    pub delivered: u64,
-    pub failed: u64,
-    pub pages: u64,
-}
-
-impl AttemptReading {
-    pub fn of(all: &[Attempt], now: u64) -> AttemptReading {
-        let open = attempts::undelivered(all, now);
-        let n = attempts::counts(all, now, PAGE);
-        AttemptReading {
-            undelivered: open
-                .iter()
-                .map(|a| Undelivered {
-                    reference: a.reference.clone(),
-                    kind: a.kind.clone(),
-                    at: a.at,
-                })
-                .collect(),
-            attempts: n.attempts,
-            delivered: n.delivered,
-            failed: n.failed,
-            pages: n.pages,
-        }
+pub fn attempt_reading(all: &[Attempt], now: u64) -> AttemptReading {
+    let open = attempts::undelivered(all, now);
+    let n = attempts::counts(all, now, PAGE);
+    AttemptReading {
+        undelivered: open
+            .iter()
+            .map(|a| Undelivered {
+                reference: a.reference.clone(),
+                kind: a.kind.clone(),
+                at: a.at,
+            })
+            .collect(),
+        attempts: n.attempts,
+        delivered: n.delivered,
+        failed: n.failed,
+        pages: n.pages,
     }
-}
-
-/// The Alarms section as the snapshot shows it.
-pub fn previous(seen: &[Seen]) -> Option<&Section> {
-    seen.iter()
-        .find(|s| s.section.kind == alarms::NAME && s.section.metadata.name == alarms::SECTION)
-        .map(|s| &s.section)
-}
-
-/// The second at which the Alarms section next reaches its target latency: its recorded
-/// observation plus the latency while that is inside it, otherwise a publish this pass starts it from `now`.
-pub fn republish_at(seen: &[Seen], now: u64) -> u64 {
-    let observed =
-        previous(seen).and_then(|s| s.metadata.observed_at.as_deref().and_then(parse_rfc3339));
-    observed
-        .filter(|at| now.saturating_sub(*at) < TARGET_LATENCY_S)
-        .unwrap_or(now)
-        + TARGET_LATENCY_S
-}
-
-/// The Alarms section's status for this pass, and whether it is unchanged from `prev` and
-/// observed inside the target latency (so it is not published).
-pub fn status_of(prev: Option<&Section>, reading: &AttemptReading, now: u64) -> (Value, bool) {
-    let open = &reading.undelivered;
-    let status = json!({
-        "observedGeneration": prev.and_then(|s| s.metadata.generation).unwrap_or(0),
-        "conditions": [
-            condition(prev, alarms::UNDELIVERED, !open.is_empty(), &format!("{} alarm(s) reached no one", open.len()), now),
-        ],
-        alarms::UNDELIVERED_OPEN: level(open.len() as f64),
-        "attempts_24h": day(reading.attempts),
-        "delivered_24h": day(reading.delivered),
-        "failed_24h": day(reading.failed),
-        "pages_sent_24h": day(reading.pages),
-        "undelivered": open.iter().map(|a| json!({ "reference": a.reference, "kind": a.kind, "at": format_rfc3339(a.at) })).collect::<Vec<_>>(),
-    });
-    let unchanged = prev.is_some_and(|s| {
-        let was = serde_json::to_value(&s.status).unwrap_or(Value::Null);
-        let kept = s
-            .metadata
-            .observed_at
-            .as_deref()
-            .and_then(parse_rfc3339)
-            .is_some_and(|t| now.saturating_sub(t) < TARGET_LATENCY_S);
-        kept && was == status
-    });
-    (status, unchanged)
-}
-
-/// The Alarms section document for `status`, observed at `now`.
-pub fn section_body(status: &Value, now: u64) -> Value {
-    json!({
-        "apiVersion": "spira/v1",
-        "kind": alarms::NAME,
-        "metadata": { "name": alarms::SECTION, "owner": alarms::OWNER, "observedAt": format_rfc3339(now), "target_latency": "5m", "max_age": "15m" },
-        "status": status,
-        "distance": { "fn": alarms::UNDELIVERED_OPEN, "open": 0.5, "close": 0.25 },
-        "actions": [{
-            "name": alarms::RETRY_DELIVERY, "class": "local", "step": "one failed alarm", "moves": alarms::UNDELIVERED_OPEN,
-            "addresses": [alarms::UNDELIVERED], "expected_effect": -1.0, "horizon": "10m",
-        }],
-    })
 }
 
 /// `section publish-status` of `body` against revision `rev`.
@@ -581,7 +323,7 @@ fn publish(
     report: &mut Report,
     now: u64,
 ) -> Result<(), String> {
-    let reading = AttemptReading::of(&tsd::alarm::read(&cfg.run_dir), now);
+    let reading = attempt_reading(&tsd::alarm::read(&cfg.run_dir), now);
     report.undelivered_open = reading.undelivered.len();
     let prev = previous(seen);
     let (status, unchanged) = status_of(prev, &reading, now);

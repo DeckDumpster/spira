@@ -9,7 +9,7 @@ use std::sync::Arc;
 
 use runtime::changes::{AppliedRev, Changes};
 use spira_store::lc_call::LcClient;
-use store_view::Projection;
+use store_view::{Polled, Projection};
 
 /// The revision of the store the in-process copy has applied, set by the `store.changed` source.
 #[derive(Default)]
@@ -68,9 +68,79 @@ fn install(views: Projection) -> Result<(Arc<Projection>, Arc<ChangeTable>), Str
     Ok((views, Arc::new(table)))
 }
 
+/// The revision a view's watch last reported reaching; a wait on it is woken by each report.
+#[derive(Default)]
+pub struct Reached {
+    held: std::sync::Mutex<Option<u64>>,
+    moved: std::sync::Condvar,
+}
+
+impl Reached {
+    /// Records `rev` as reached when it is past the one held, and wakes every wait.
+    pub fn reach(&self, rev: u64) {
+        let mut held = self.held.lock().unwrap_or_else(|p| p.into_inner());
+        if held.is_none_or(|h| h < rev) {
+            *held = Some(rev);
+        }
+        self.moved.notify_all();
+    }
+
+    /// Records the revision a step of the watch reached, whichever way it advanced the view.
+    pub fn note(&self, polled: &Polled) {
+        match polled {
+            Polled::Quiet { rev } | Polled::Reloaded { rev } => self.reach(*rev),
+            Polled::Applied { through, .. } => self.reach(*through),
+        }
+    }
+
+    /// Returns once the view has reached `wanted`, at once when it already has; fails naming the
+    /// revision held and the one wanted when it has not within `bound`.
+    pub fn wait_for(&self, wanted: u64, bound: std::time::Duration) -> Result<(), String> {
+        let held = self.held.lock().unwrap_or_else(|p| p.into_inner());
+        // clock-safe: caps a wait that the view's report ends
+        let (held, _) = self
+            .moved
+            .wait_timeout_while(held, bound, |h| h.is_none_or(|h| h < wanted))
+            .unwrap_or_else(|p| p.into_inner());
+        match *held {
+            Some(h) if h >= wanted => Ok(()),
+            _ => Err(format!(
+                "the view holds revision {held:?}, not {wanted}, after {bound:?}"
+            )),
+        }
+    }
+}
+
 /// The watch thread of [`run`]; dropping it asks the thread to stop.
 pub struct Store {
     stop: Arc<AtomicBool>,
+    reached: Arc<Reached>,
+}
+
+impl Store {
+    /// Keeps `views` current on a bare watch thread, installing nothing.
+    pub fn watch(views: Arc<Projection>) -> Result<Store, String> {
+        let stop = Arc::new(AtomicBool::new(false));
+        let reached = Arc::new(Reached::default());
+        if let Some(rev) = views.loaded_rev() {
+            reached.reach(rev);
+        }
+        let (flag, seen) = (stop.clone(), reached.clone());
+        std::thread::Builder::new()
+            .name("store-watch".into())
+            .spawn(move || {
+                spira_store::lc_call::as_task("store-watch", || {
+                    views.run(&flag, &mut |polled| seen.note(polled))
+                })
+            })
+            .map_err(|e| format!("store watch thread: {e}"))?;
+        Ok(Store { stop, reached })
+    }
+
+    /// [`Reached::wait_for`] on the revisions this watch reports.
+    pub fn wait_for(&self, wanted: u64, bound: std::time::Duration) -> Result<(), String> {
+        self.reached.wait_for(wanted, bound)
+    }
 }
 
 impl Drop for Store {
@@ -83,15 +153,7 @@ impl Drop for Store {
 /// that keeps a projection current without a host.
 pub fn run(views: Projection) -> Result<Store, String> {
     let (views, _) = install(views)?;
-    let stop = Arc::new(AtomicBool::new(false));
-    let flag = stop.clone();
-    std::thread::Builder::new()
-        .name("store-watch".into())
-        .spawn(move || {
-            spira_store::lc_call::as_task("store-watch", || views.run(&flag, &mut |_| {}))
-        })
-        .map_err(|e| format!("store watch thread: {e}"))?;
-    Ok(Store { stop })
+    Store::watch(views)
 }
 
 /// Waits for the store to say it is serving: a `serve/spira-lc` publication other than the last
@@ -138,5 +200,32 @@ impl Serving {
         Arc::new(move |ms| {
             self.wait(std::time::Duration::from_millis(ms));
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use spira_test_id::test_id;
+
+    #[test_id(tuoviol)]
+    #[test]
+    fn every_report_the_view_makes_wakes_a_wait_for_the_revision_it_names() {
+        for (rev, polled) in [
+            (3, Polled::Quiet { rev: 3 }),
+            (4, Polled::Reloaded { rev: 4 }),
+            (
+                5,
+                Polled::Applied {
+                    through: 5,
+                    keys: vec![],
+                },
+            ),
+        ] {
+            let reached = Reached::default();
+            assert!(reached.wait_for(rev, std::time::Duration::ZERO).is_err());
+            reached.note(&polled);
+            assert_eq!(reached.wait_for(rev, std::time::Duration::ZERO), Ok(()));
+        }
     }
 }

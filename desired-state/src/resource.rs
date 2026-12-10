@@ -8,10 +8,7 @@ use std::fmt;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-/// The schema version every kind here is published at. A breaking change to any one kind's
-/// spec ships as a new version plus an explicit migration, not a silent reinterpretation of
-/// this constant.
-pub const API_VERSION: &str = "spira/v1";
+pub use crate::section::API_VERSION;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]

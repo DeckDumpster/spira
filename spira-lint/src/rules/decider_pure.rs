@@ -15,7 +15,7 @@ pub struct DeciderPure;
 
 const NAME: &str = "decider-pure";
 /// The crates outside the marked ones that a decider's crate may depend on: they hold data, parse it and hash it.
-const PURE_DEPENDENCIES: &[&str] = &["serde", "serde_json", "sha2"];
+const PURE_DEPENDENCIES: &[&str] = &["serde", "serde_json", "serde_path_to_error", "sha2"];
 
 fn naming_re() -> &'static Regex {
     static R: OnceLock<Regex> = OnceLock::new();
@@ -336,5 +336,15 @@ mod tests {
             .map(|f| f.to_string())
             .collect();
         assert_eq!(found, Vec::<String>::new());
+    }
+
+    #[test_id(totgs7e)]
+    #[test]
+    fn the_parse_helper_that_names_a_refused_field_is_a_pure_dependency_beside_serde() {
+        let t = TempDir::new("dp-parse");
+        let manifest = format!("{MARKER}\n[dependencies]\nserde_json = \"1\"\nserde_path_to_error = \"0.1\"\nureq = \"2\"\n");
+        let got = crate_with(&t, &manifest, "fn f() {}\n");
+        assert_eq!(got.len(), 1, "{got:?}");
+        assert!(got[0].contains("`ureq`"), "{got:?}");
     }
 }

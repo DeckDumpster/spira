@@ -240,6 +240,32 @@ fn runs_on_the_store(effects: &Effects, effect: &str) -> bool {
         && groups::COMPOSITION.routes().contains_key(effect)
 }
 
+/// Waits until the in-process view holds every section the store holds, woken by the view's
+/// own report of the revision it reached. The rig's clock reaches a row's next publish before the
+/// watch reports the last one, which the service's clock does not.
+fn view_holds_the_sections(client: &LcClient, views: &runtime_host::store::Store) {
+    let printed = spira_store::lc_call::as_task("", || client.answer(&["section", "snapshot"]))
+        .expect("the store answers its sections");
+    let snapshot: serde_json::Value = serde_json::from_str(&printed).expect("sections are json");
+    let Some(written) = snapshot["sections"]
+        .as_array()
+        .expect("the snapshot lists sections")
+        .iter()
+        .map(|s| {
+            s["section"]["metadata"]["resourceVersion"]
+                .as_str()
+                .and_then(|r| r.parse::<u64>().ok())
+                .expect("a held section has a revision")
+        })
+        .max()
+    else {
+        return;
+    };
+    views
+        .wait_for(written, FETCH_BOUND)
+        .expect("the view reaches the store's sections");
+}
+
 /// What the check finds wrong with the tasks it ran, one line each naming the task and the read.
 fn findings(
     covered: &[(String, Vec<Ask>)],
@@ -345,15 +371,17 @@ fn every_store_read_a_task_declares_falls_under_a_prefix_its_row_declares() {
         units: Some(Arc::new(ScriptedUnits::new(Arc::new(VirtualClock::new(0))))),
         ..Effects::default()
     });
-    let _views = runtime_host::store::run(
-        store_view::Projection::new(
-            LcClient::socket(store.socket()),
-            std::time::Duration::from_secs(3600),
-            Arc::new(std::time::Instant::now),
+    let views = Arc::new(
+        runtime_host::store::run(
+            store_view::Projection::new(
+                LcClient::socket(store.socket()),
+                std::time::Duration::from_secs(3600),
+                Arc::new(std::time::Instant::now),
+            )
+            .with_prefixes(&groups::COMPOSITION.watched_prefixes(&settings)),
         )
-        .with_prefixes(&groups::COMPOSITION.watched_prefixes(&settings)),
-    )
-    .expect("the store views install");
+        .expect("the store views install"),
+    );
     let carried = Arc::new(Mutex::new(BTreeMap::new()));
     let mut covered = vec![];
     let mut made = BTreeMap::new();
@@ -392,8 +420,11 @@ fn every_store_read_a_task_declares_falls_under_a_prefix_its_row_declares() {
             .filter(|e| runs_on_the_store(&effects, e))
         {
             let (effects, carried) = (effects.clone(), carried.clone());
+            let client = LcClient::socket(store.socket());
+            let views = views.clone();
             rig = rig.double(name, move |input| {
                 let ran = effects.run_for_task(task, "", &EffectSpec::keyed(name, "", input, 0));
+                view_holds_the_sections(&client, &views);
                 carried
                     .lock()
                     .unwrap()
@@ -528,5 +559,81 @@ fn the_check_names_a_planted_unmade_refused_unrecorded_and_undeclared_read() {
             "bare planning/",
             "refused lifecycle/",
         ]
+    );
+}
+
+/// The revision the store holds now, as a view read afresh from it reports.
+fn store_rev(store: &LcStore) -> u64 {
+    let fresh = store_view::Projection::new(
+        LcClient::socket(store.socket()),
+        std::time::Duration::from_secs(3600),
+        Arc::new(std::time::Instant::now),
+    );
+    fresh.load().expect("the store loads");
+    fresh.loaded_rev().expect("a loaded view holds a revision")
+}
+
+fn watched(store: &LcStore) -> runtime_host::store::Store {
+    let views = store_view::Projection::new(
+        LcClient::socket(store.socket()),
+        std::time::Duration::from_secs(3600),
+        Arc::new(std::time::Instant::now),
+    );
+    runtime_host::store::Store::watch(Arc::new(views)).expect("the watch starts")
+}
+
+#[test_id(tkf608w)]
+#[test]
+fn a_wait_begun_before_the_write_ends_when_the_views_watch_reports_it() {
+    let _env = testkit::env_read();
+    let store = LcStore::serving("decider-reads-wait");
+    let views = Arc::new(watched(&store));
+    views
+        .wait_for(store_rev(&store), FETCH_BOUND)
+        .expect("the view loads what the store holds");
+    let wanted = store_rev(&store) + 1;
+    let (began, begun) = std::sync::mpsc::channel();
+    let waiter = {
+        let views = views.clone();
+        std::thread::spawn(move || {
+            began.send(()).expect("the writer listens");
+            views.wait_for(wanted, FETCH_BOUND)
+        })
+    };
+    begun.recv().expect("the waiter begins");
+    store.ok(&["create-bead", "sp-wait-written", "--repo", "spira", "--ready"]);
+    assert_eq!(waiter.join().expect("the waiter ends"), Ok(()));
+}
+
+#[test_id(tt9hrd8)]
+#[test]
+fn a_wait_for_a_revision_the_view_already_holds_returns_without_another_report() {
+    let _env = testkit::env_read();
+    let store = LcStore::serving("decider-reads-held");
+    let views = watched(&store);
+    let held = store_rev(&store);
+    views
+        .wait_for(held, FETCH_BOUND)
+        .expect("the view loads what the store holds");
+    assert_eq!(views.wait_for(held, std::time::Duration::ZERO), Ok(()));
+}
+
+#[test_id(t8mivla)]
+#[test]
+fn a_wait_for_a_revision_the_view_never_reaches_fails_naming_the_held_and_the_wanted() {
+    let _env = testkit::env_read();
+    let store = LcStore::serving("decider-reads-never");
+    let views = watched(&store);
+    let held = store_rev(&store);
+    views
+        .wait_for(held, FETCH_BOUND)
+        .expect("the view loads what the store holds");
+    let wanted = held + 1000;
+    let failed = views
+        .wait_for(wanted, std::time::Duration::from_millis(50))
+        .expect_err("no write moves the view that far");
+    assert!(
+        failed.contains(&format!("revision Some({held}), not {wanted}")),
+        "{failed}"
     );
 }

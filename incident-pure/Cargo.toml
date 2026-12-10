@@ -5,7 +5,7 @@ version = "0.1.0"
 edition = "2021"
 publish = false
 autotests = false
-description = "incident-pure — what `incident` decides without reading or writing anything: whether an open incident closes, persists with Ops or waits, from what its fixes, their landings and its detector read. The `incident settle` command and the incident.settle decider both decide with it. It does no input or output."
+description = "incident-pure — what `incident` decides without reading or writing anything: whether an open incident closes, persists with Ops or waits, from what its fixes, their landings and its detector read; and what the alarms pass pages, asks and publishes from the store's sections. The `incident` commands and the incident.settle and incident.alarms deciders decide with it. It does no input or output."
 
 [package.metadata.spira]
 decider-crate = true
@@ -15,7 +15,15 @@ name = "incident_pure"
 path = "src/lib.rs"
 
 [features]
-integration = ["spira-test-id/integration"]
+integration = ["desired-state-pure/integration", "reconciler-pure/integration", "round-codes/integration", "spira-test-id/integration"]
+
+[dependencies]
+desired-state-pure = { path = "../desired-state-pure" }
+reconciler-pure = { path = "../reconciler-pure" }
+round-codes = { path = "../round-codes" }
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", features = ["preserve_order"] }
+sha2 = { version = "0.10", features = ["compress"] }
 
 [dev-dependencies]
 spira-test-id = { path = "../spira-test-id" }

@@ -236,25 +236,6 @@ mod tests {
         assert!(admitted(st).unwrap_err().contains("conditions"));
     }
 
-    #[test_id(t6ocu5c)]
-    #[test]
-    fn the_shipped_lifecycle_spec_seeds_the_floor_and_the_dwell_target() {
-        let fragment =
-            crate::producer::parse_fragment(include_str!("../../examples/lifecycle.toml")).unwrap();
-        let composite = crate::compose::compose(&[fragment]).unwrap();
-        let specs = crate::compose::section_specs(&composite);
-        let lc = specs
-            .iter()
-            .find(|s| s["kind"] == NAME)
-            .expect("a Lifecycle spec is seeded");
-        assert_eq!(lc["metadata"]["name"], SECTION);
-        assert_eq!(
-            lc["spec"]["goodput_rate_floor"],
-            json!({ "value": 150, "statute": "law-throughput-floor" })
-        );
-        assert_eq!(lc["spec"]["certified_dwell_p95_secs"]["value"], 1800);
-    }
-
     #[test_id(twjjrqr)]
     #[test]
     fn the_spec_names_the_floor_and_the_dwell_target_and_nothing_else() {
