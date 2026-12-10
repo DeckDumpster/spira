@@ -2438,12 +2438,15 @@ pub fn alarm<E: Host>(e: &E, input: &str) -> Result<String, String> {
             reference,
             cause,
             if_due,
+            escalates,
         } => {
             let cfg = spira_config::process::cfg;
-            let found = Finding::new(&cfg("SPIRA_DB")?, &cfg("SPIRA_HOME_REPO")?, &title, &body)
-                .priority(priority)
-                .reference(&reference)
-                .cause(cause);
+            let mut found =
+                Finding::new(&cfg("SPIRA_DB")?, &cfg("SPIRA_HOME_REPO")?, &title, &body)
+                    .priority(priority)
+                    .reference(&reference)
+                    .cause(cause);
+            found.fenrir_exempt = !escalates;
             let raised = if if_due {
                 let now = std::time::SystemTime::now()
                     .duration_since(std::time::UNIX_EPOCH)

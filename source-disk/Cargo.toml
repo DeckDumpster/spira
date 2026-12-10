@@ -25,11 +25,17 @@ path = "tests/it/main.rs"
 required-features = ["integration"]
 
 [features]
+<<<<<<< HEAD
 integration = ["release/integration", "spira-store/integration", "strand/integration", "watchtower/integration", "deciders/integration", "spira-test-id/integration", "testkit/integration", "decider/integration", "task-kernel/integration", "runtime/integration", "spira-config/integration", "ports/integration", "spira-otel/integration", "system-paths/integration"]
+=======
+integration = ["release/integration", "spira-store/integration", "strand/integration", "watchtower/integration", "deciders/integration", "spira-test-id/integration", "testkit/integration", "decider/integration", "task-kernel/integration", "runtime/integration", "spira-config/integration", "ports/integration", "spira-otel/integration", "install/integration", "testenv/integration", "hel/integration"]
+>>>>>>> 8e8185142a (sp-1kzjcy: drift-check and session-leftover-check decide over source-disk's readings)
 
 [dependencies]
 decider = { path = "../decider" }
 deciders = { path = "../deciders" }
+hel = { path = "../hel" }
+install = { path = "../install" }
 release = { path = "../release" }
 spira-store = { path = "../spira-store" }
 strand = { path = "../strand" }
@@ -42,6 +48,7 @@ spira-config = { path = "../spira-config" }
 spira-otel = { path = "../spira-otel" }
 system-paths = { path = "../system-paths" }
 task-kernel = { path = "../task-kernel" }
+testenv = { path = "../testenv" }
 
 [dev-dependencies]
 spira-test-id = { path = "../spira-test-id" }

@@ -4,6 +4,8 @@
 
 mod build_cpu;
 mod deploy_faults;
+mod drift;
+mod leftovers;
 mod release_store;
 mod units_releases;
 
@@ -11,12 +13,8 @@ use crate::sentinel::Env;
 
 /// The facts this module answers, by the name the program publishes them under.
 #[cfg(test)]
-pub const FACTS: &[&str] = &[
-    release_store::FACT,
-    units_releases::FACT,
-    build_cpu::FACT,
-    deploy_faults::FACT,
-];
+pub const FACTS: &[&str] = &[[
+    release_store::FACT, units_releases::FACT, build_cpu::FACT, deploy_faults::FACT, [release_store::FACT, drift::FACT, leftovers::FACT];
 
 /// The answer to `fact`, when it is one of the host checks'.
 pub fn answer(env: &Env, fact: &str, input: &str) -> Option<Result<String, String>> {
@@ -26,6 +24,8 @@ pub fn answer(env: &Env, fact: &str, input: &str) -> Option<Result<String, Strin
         units_releases::FACT => units_releases::read(env),
         build_cpu::FACT => build_cpu::read(env),
         deploy_faults::FACT => deploy_faults::read(env),
+        drift::FACT => drift::read(env),
+        leftovers::FACT => leftovers::read(env),
         _ => return None,
     })
 }
@@ -43,6 +43,8 @@ pub fn parses(fact: &str, body: &str) -> Result<(), String> {
         units_releases::FACT => as_::<deciders::release_skew_check::Seen>(body),
         build_cpu::FACT => as_::<deciders::sccache_wedge_check::Seen>(body),
         deploy_faults::FACT => as_::<deciders::deploy_fault_check::Seen>(body),
+        drift::FACT => as_::<deciders::drift_check::Seen>(body),
+        leftovers::FACT => as_::<deciders::session_leftover_check::Seen>(body),
         other => Err(format!("{other} is not a host fact")),
     }
 }
