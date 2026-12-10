@@ -15,6 +15,11 @@ name = "tasks_alert"
 path = "src/lib.rs"
 
 [[test]]
+name = "incident_probe"
+path = "tasks/incident.probe/it.rs"
+required-features = ["integration"]
+
+[[test]]
 name = "watch_off_box"
 path = "tasks/watch.off_box/it.rs"
 required-features = ["integration"]
