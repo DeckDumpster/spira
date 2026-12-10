@@ -18,7 +18,7 @@ use deciders::strand_check::{
 use ports::{Clock, WallClock};
 use runtime::programs::{Request, Response};
 
-pub use real::Real;
+pub use real::{record, Real};
 
 pub const NAME: &str = PROGRAM;
 

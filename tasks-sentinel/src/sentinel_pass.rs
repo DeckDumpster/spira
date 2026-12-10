@@ -194,8 +194,7 @@ pub const HOST_SECTION: &str = deciders::host_checks_wire::HOST_SECTION;
 /// `OnUnitActiveSec=2min`. The task row has no first-boot delay, so the old timer's
 /// `OnBootSec=180s` is not modelled: the boot tick arms the first pass one cadence later.
 pub const CADENCE_MS: u64 = 120_000;
-/// The pass budget (`SPIRA_SENTINEL_PASS_TARGET_SECS`, 60 s) is the probe deadline: the probe also runs
-/// CHECK 2b's strand classification.
+/// The pass budget (`SPIRA_SENTINEL_PASS_TARGET_SECS`, 60 s) is the probe deadline.
 pub const OBSERVE_DEADLINE_MS: u64 = 60_000;
 
 pub const ACTS: &[(&str, u64)] = &[

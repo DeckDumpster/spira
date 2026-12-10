@@ -88,19 +88,24 @@ impl Host for Real {
     }
 
     fn record(&self, episodes: &Episodes) -> Result<(), String> {
-        let st: strand::state::State = episodes
-            .iter()
-            .map(|(k, e)| {
-                (
-                    k.clone(),
-                    strand::model::StateEntry {
-                        first: e.first,
-                        acted: e.acted,
-                        escalated: e.escalated,
-                    },
-                )
-            })
-            .collect();
-        strand::check::record(&config()?, &st)
+        record(&config()?, episodes)
     }
+}
+
+/// Writes the decider's episodes where `strand condition` and `strand report` read them.
+pub fn record(cfg: &strand::config::Config, episodes: &Episodes) -> Result<(), String> {
+    let st: strand::state::State = episodes
+        .iter()
+        .map(|(k, e)| {
+            (
+                k.clone(),
+                strand::model::StateEntry {
+                    first: e.first,
+                    acted: e.acted,
+                    escalated: e.escalated,
+                },
+            )
+        })
+        .collect();
+    strand::check::record(cfg, &st)
 }

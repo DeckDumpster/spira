@@ -193,3 +193,60 @@ fn the_classification_is_handed_on_row_for_row_with_whether_unrostered_beads_wer
     assert!(!w.unrostered_judged);
     assert_eq!((w.snooze_end_s, w.diagnosis_lapse_s), (Some(70), Some(80)));
 }
+
+#[test_id(tfz71tb)]
+#[test]
+fn the_kinds_and_partition_the_decider_matches_on_are_the_ones_strand_classifies() {
+    assert_eq!(deciders::strand_check::UNROSTERED, strand::unrostered::PART);
+    assert_eq!(
+        deciders::strand_check::STALE_BLOCKED,
+        strand::classify::STALE_BLOCKED
+    );
+}
+
+#[test_id(tviivsb)]
+#[test]
+fn recorded_episodes_are_what_strand_condition_answers_from() {
+    let run = testkit::TempDir::new("source-strand-record");
+    let cfg = strand::config::Config {
+        run: Some(run.to_path_buf()),
+        ..strand::config::Config::test_fixture()
+    };
+    let standing = Episodes::from([(
+        "spira,plan:stuck:sp-x".to_string(),
+        Episode {
+            first: 10,
+            acted: 0,
+            escalated: 70,
+        },
+    )]);
+    record(&cfg, &standing).unwrap();
+    assert_eq!(
+        strand::check::condition_exit(&cfg, "spira,plan:stuck:sp-x"),
+        0
+    );
+    assert_eq!(
+        strand::state::load(&cfg.state_path().unwrap())["spira,plan:stuck:sp-x"].escalated,
+        70
+    );
+    record(&cfg, &Episodes::new()).unwrap();
+    assert_eq!(
+        strand::check::condition_exit(&cfg, "spira,plan:stuck:sp-x"),
+        strand::check::CONDITION_ENDED,
+        "an episode no longer recorded has ended"
+    );
+}
+
+#[test_id(tf0y7oz)]
+#[test]
+fn the_doubles_default_answers_read_as_the_decider_reads_them() {
+    let declared =
+        std::fs::read_to_string(testkit::manifest_dir().join(runtime::programs::DECLARATION_FILE))
+            .unwrap();
+    let declaration: runtime::programs::Declaration = serde_json::from_str(&declared).unwrap();
+    let classified: Classified =
+        serde_json::from_str(&declaration.default_answers[CLASSIFIED]).unwrap();
+    assert!(classified.strands.is_empty() && classified.unrostered_judged);
+    let raised: Raised = serde_json::from_str(&declaration.default_answers[ESCALATE]).unwrap();
+    assert!(matches!(raised, Raised::Escalated { .. }));
+}
