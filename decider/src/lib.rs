@@ -404,6 +404,8 @@ pub enum Watch {
     TreeTo(Root, usize),
     /// The file or directory at the path the declared config key holds.
     Path(&'static str),
+    /// The path under the directory the declared config key holds, when the key is not empty.
+    PathUnder(&'static str, &'static str),
     /// The directory at the path the declared config key holds and every directory under it,
     /// outside `.git`.
     PathTree(&'static str),
@@ -425,6 +427,10 @@ pub enum Watch {
     },
     /// The repository map.
     RepoMap,
+    /// Each file of the configuration the process was started with.
+    ConfigLayers,
+    /// The directory of the default tmux socket for the scheduler's user.
+    TmuxSocketDir,
     /// Each registered repository's `<common>/worktrees`.
     Worktrees,
     /// For each registered repository, the directory of its name under `<root>/<under>`; `under`
@@ -496,6 +502,11 @@ pub trait Decider: Send + Sync {
     /// The tags of the events, whatever stream carries them, that wake the decider with
     /// [`Event::Heard`].
     const HEARS: &'static [&'static str] = &[];
+
+    /// The paths the decider's config names that wake it besides [`WATCHES`](Self::WATCHES).
+    fn watched_paths(_config: &Self::Config) -> Vec<std::path::PathBuf> {
+        Vec::new()
+    }
 
     /// The least time between two turns of the decider, from its config; zero for none.
     fn min_gap_ms(_config: &Self::Config) -> u64 {

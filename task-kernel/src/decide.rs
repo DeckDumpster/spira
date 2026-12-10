@@ -459,6 +459,11 @@ fn watched_in<D: Decider, S: crate::Settings>(
 ) -> Vec<PathBuf> {
     let mut out = resolve(D::WATCHES, s, reg);
     out.extend(resolve(D::ARRIVALS, s, reg));
+    let config = s.task_config();
+    let values = Values::of(config.iter().map(|(k, v)| (k.as_str(), v.as_str())));
+    if let Ok(config) = D::configure(&values) {
+        out.extend(D::watched_paths(&config));
+    }
     out
 }
 
@@ -490,6 +495,15 @@ fn resolve<S: crate::Settings>(
             ),
             Watch::File(r, path) => out.extend(root(r).map(|d| d.join(path))),
             Watch::Path(key) => out.extend(keyed(key)),
+            Watch::PathUnder(key, under) => out.extend(keyed(key).map(|d| d.join(under))),
+            Watch::ConfigLayers => out.extend(
+                spira_config::process::spec()
+                    .unwrap_or_default()
+                    .split(':')
+                    .filter(|l| !l.is_empty())
+                    .map(PathBuf::from),
+            ),
+            Watch::TmuxSocketDir => out.push(spira_config::cockpit_hooks::socket_dir()),
             Watch::PathTree(key) => {
                 out.extend(keyed(key).iter().flat_map(|d| crate::dirs::dirs_under(d)))
             }
@@ -595,7 +609,9 @@ macro_rules! forge_of {
 /// path that its declaration does not list among its `keys`.
 fn declared_keys<D: Decider>(name: &str, keys: &[&str]) {
     let paths = D::WATCHES.iter().filter_map(|w| match w {
-        Watch::Path(k) | Watch::PathTree(k) | Watch::PathTreeTo(k, _) => Some(*k),
+        Watch::Path(k) | Watch::PathUnder(k, _) | Watch::PathTree(k) | Watch::PathTreeTo(k, _) => {
+            Some(*k)
+        }
         Watch::EachWord { key, .. } | Watch::IfSet { key, .. } => Some(*key),
         _ => None,
     });
@@ -1476,6 +1492,60 @@ mod tests {
         assert_eq!(turns(&rig, "t").len() - before, 1);
         let why = (row.build)(&crate::fixture::Pins::of(&[])).refused.unwrap();
         assert!(why.contains("WATCH_KEY"), "{why}");
+    }
+
+    struct Rooted;
+
+    impl Decider for Rooted {
+        type State = u32;
+        type Config = String;
+
+        const WATCHES: &'static [Watch] = &[
+            Watch::PathUnder("DIR_KEY", "bin"),
+            Watch::ConfigLayers,
+            Watch::TmuxSocketDir,
+        ];
+
+        fn watched_paths(config: &String) -> Vec<PathBuf> {
+            vec![PathBuf::from(config).join("named")]
+        }
+
+        fn configure(values: &Values) -> Result<String, String> {
+            values.get("NAME_KEY").map(str::to_string)
+        }
+
+        fn declares(&self) -> &[Ask] {
+            &[]
+        }
+
+        fn decide(&self, input: &Input<'_, u32, String>) -> Decision<u32> {
+            Decision { effects: vec![], carry: *input.carried, next_wake_ms: None }
+        }
+    }
+
+    #[test_id(t9g7er9)]
+    #[test]
+    fn a_decider_watches_under_a_keys_directory_the_config_layers_the_tmux_socket_directory_and_the_paths_its_config_names(
+    ) {
+        let _env = testkit::env(&[("SPIRA_TOML", Some("a.toml:b.toml")), ("TMUX_TMPDIR", Some("tmx"))]);
+        let pins = crate::fixture::Pins::of(&[("DIR_KEY", "rel"), ("NAME_KEY", "boxes")]);
+        let files = watched::<Rooted, _>(&pins);
+        let socket = files.iter().find(|f| f.starts_with("tmx")).expect("the socket directory");
+        assert!(socket.file_name().is_some_and(|n| n.to_string_lossy().starts_with("tmux-")), "{files:?}");
+        let others: Vec<_> = files.iter().filter(|f| *f != socket).cloned().collect();
+        assert_eq!(
+            others,
+            [
+                PathBuf::from("rel/bin"),
+                PathBuf::from("a.toml"),
+                PathBuf::from("b.toml"),
+                PathBuf::from("boxes/named"),
+            ]
+        );
+        let unset = watched::<Rooted, _>(&crate::fixture::Pins::of(&[("DIR_KEY", ""), ("NAME_KEY", "boxes")]));
+        assert!(!unset.contains(&PathBuf::from("bin")), "{unset:?}");
+        let refused = watched::<Rooted, _>(&crate::fixture::Pins::of(&[("DIR_KEY", "rel")]));
+        assert!(!refused.iter().any(|f| f.ends_with("named")), "{refused:?}");
     }
 
     struct PerWord;
