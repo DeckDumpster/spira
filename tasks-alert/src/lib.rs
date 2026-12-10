@@ -20,7 +20,6 @@ include!(concat!(env!("OUT_DIR"), "/task_modules.rs"));
 /// What the alert tasks ask of the host's effects.
 pub trait Host: 'static {
     fn run_dir(&self) -> &std::path::Path;
-    fn metrics_endpoint(&self) -> Option<&str>;
     fn units(&self) -> Option<&dyn runtime::units::Units>;
     /// The mail environment `alert` sends under.
     fn concierge_mail(&self) -> Option<&mail::env::Env>;

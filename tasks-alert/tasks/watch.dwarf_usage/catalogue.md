@@ -2,7 +2,7 @@
 
 **Trigger:** Cadence `SPIRA_RUNTIME_DWARF_USAGE_SECS`
 
-**Reads:** Each live dwarf unit's control-group counters and the size of its worktree and build directory
+**Reads:** Each live dwarf unit's control-group counters and the size of its worktree and build directory, through `worker-host`
 
 **Writes or publishes:** Pushes the sample to the metrics store
 
