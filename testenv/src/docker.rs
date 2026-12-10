@@ -588,7 +588,20 @@ impl ContainerRuntime for Docker {
             if !dir.exists() {
                 return true;
             }
-            let image = state.lock().unwrap().images.values().next().cloned();
+            let image = state
+                .lock()
+                .unwrap()
+                .images
+                .values()
+                .next()
+                .cloned()
+                .or_else(|| {
+                    let o = cli.query(&args(&["image", "ls", "-q"]), None);
+                    o.ok()
+                        .then(|| o.output.lines().next().map(|l| l.trim().to_string()))
+                        .flatten()
+                        .filter(|l| !l.is_empty())
+                });
             if let Some(image) = image {
                 let mount = format!("{}:{HELPER_MOUNT}", dir.display());
                 let (upper, work) = (
@@ -599,6 +612,8 @@ impl ContainerRuntime for Docker {
                     &args(&[
                         "run",
                         "--rm",
+                        "--label",
+                        &format!("{OWNER_LABEL}=run-dir-removal"),
                         "--network",
                         "none",
                         "--entrypoint",
@@ -834,6 +849,22 @@ pub mod scripted {
                         .map(|(n, _)| n.as_str())
                         .collect();
                     ok(&hits.join("\n"))
+                }
+                ["run", "--rm", ..] => {
+                    let mount = flag(a, "-v").unwrap_or("");
+                    let host = Path::new(mount.split(':').next().unwrap_or(""));
+                    for sub in ["upper", "work"] {
+                        let dir = host.join(sub);
+                        if let Ok(c) = std::ffi::CString::new(dir.as_os_str().as_encoded_bytes()) {
+                            // SAFETY: a NUL-terminated path; the mode is the daemon's namespace giving the directory back.
+                            unsafe { libc::chmod(c.as_ptr(), 0o700) };
+                        }
+                        let _ = fs::remove_dir_all(&dir);
+                    }
+                    ok("")
+                }
+                ["image", "ls", "-q"] => {
+                    ok(&d.images.values().cloned().collect::<Vec<_>>().join("\n"))
                 }
                 ["volume", "rm", "-f", name] => {
                     d.volumes.retain(|(n, _)| n != name);
@@ -1325,17 +1356,37 @@ mod tests {
     #[test_id(tyswv9q)]
     #[test]
     fn a_run_directory_a_mapped_user_owns_is_removed_through_the_daemon_and_never_podman() {
+        use std::os::unix::fs::PermissionsExt;
         let s = Scripted::new();
         let root = testkit::TempDir::new("docker-tree-remover");
         let d = docker(&s);
         d.check_backend(&["i".to_string()], root.path()).unwrap();
-        let tree = root.join("runs/x");
-        fs::create_dir_all(&tree).unwrap();
-        assert!((d.tree_remover())(&tree));
-        assert!(!tree.exists());
+        let plain = root.join("runs/plain");
+        fs::create_dir_all(&plain).unwrap();
+        assert!((d.tree_remover())(&plain));
         assert!(
             !s.calls().iter().any(|c| c[0] == "run"),
             "a directory the host can remove needs no helper container"
+        );
+        let owned = root.join("runs/owned");
+        fs::create_dir_all(owned.join("upper/sub")).unwrap();
+        fs::write(owned.join("upper/sub/f"), "x").unwrap();
+        fs::set_permissions(owned.join("upper"), fs::Permissions::from_mode(0o000)).unwrap();
+        assert!((d.tree_remover())(&owned), "removed through the daemon");
+        assert!(!owned.exists());
+        let helper = s
+            .calls()
+            .into_iter()
+            .find(|c| c[0] == "run")
+            .expect("a helper container");
+        assert!(
+            helper.contains(&format!("{OWNER_LABEL}=run-dir-removal")),
+            "{helper:?}"
+        );
+        assert!(helper.contains(&"sha256:aaaa".to_string()), "{helper:?}");
+        assert_eq!(
+            crate::util::PODMAN_COMMANDS.load(std::sync::atomic::Ordering::SeqCst),
+            0
         );
     }
 }

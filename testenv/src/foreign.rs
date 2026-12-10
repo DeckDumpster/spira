@@ -456,12 +456,6 @@ pub struct Bound {
 /// How old an unreferenced run directory must be before the reaper takes it: past any tier's cap.
 pub const STALE_RUN_AGE: Duration = Duration::from_secs(3600);
 
-/// Remove a run directory, handing what a plain removal cannot take to Podman's user namespace.
-/// True when nothing is left.
-pub fn remove_run_dir(run: &Path) -> bool {
-    (crate::runtime::podman_tree_remover())(run)
-}
-
 /// Removes the run directory on every exit from a tier's run, including a panic.
 struct RunDirGuard(PathBuf, crate::runtime::TreeRemover);
 
@@ -512,13 +506,30 @@ pub fn reap_stale_runs(
     dry: bool,
     busy: &dyn Fn(&Path) -> bool,
 ) -> Vec<(PathBuf, u64)> {
+    reap_stale_runs_with(
+        root,
+        min_age,
+        dry,
+        busy,
+        &*crate::runtime::podman_tree_remover(),
+    )
+}
+
+/// [`reap_stale_runs`] removing through `remove`: the selected backend's, not Podman's.
+pub fn reap_stale_runs_with(
+    root: &Path,
+    min_age: Duration,
+    dry: bool,
+    busy: &dyn Fn(&Path) -> bool,
+    remove: &dyn Fn(&Path) -> bool,
+) -> Vec<(PathBuf, u64)> {
     let mut out = Vec::new();
     for (path, age) in run_dirs(root) {
         if !is_stale(age, min_age, false) || busy(&path) {
             continue;
         }
         let bytes = crate::reap::size_of(&path);
-        if dry || remove_run_dir(&path) {
+        if dry || remove(&path) {
             out.push((path, bytes));
         }
     }

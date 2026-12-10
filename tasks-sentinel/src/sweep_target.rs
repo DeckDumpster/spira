@@ -182,7 +182,9 @@ pub fn remove_foreign_run(input: &str) -> Result<String, String> {
         ));
     }
     let bytes = testenv::reap::size_of(path);
-    if testenv::foreign::remove_run_dir(path) {
+    let removed = testenv::runtime::declared_tree_remover()
+        .map_err(|e| format!("{REMOVE_FOREIGN_RUN}: {e}"))?;
+    if removed(path) {
         Ok(bytes.to_string())
     } else {
         Err(format!(
@@ -288,16 +290,22 @@ mod tests {
                 );
             }
         }
-        let ours: Vec<Candidate> = [("b", 90, false, 4), ("a", 90, false, 4), ("c", 10, false, 9), ("d", 99, true, 9), ("e", 50, false, 1)]
-            .into_iter()
-            .map(|(id, idle_secs, busy, bytes)| Candidate {
-                id: id.into(),
-                target: String::new(),
-                idle_secs,
-                busy,
-                bytes,
-            })
-            .collect();
+        let ours: Vec<Candidate> = [
+            ("b", 90, false, 4),
+            ("a", 90, false, 4),
+            ("c", 10, false, 9),
+            ("d", 99, true, 9),
+            ("e", 50, false, 1),
+        ]
+        .into_iter()
+        .map(|(id, idle_secs, busy, bytes)| Candidate {
+            id: id.into(),
+            target: String::new(),
+            idle_secs,
+            busy,
+            bytes,
+        })
+        .collect();
         let theirs: Vec<testenv::reap::IdleTarget> = ours
             .iter()
             .map(|c| testenv::reap::IdleTarget {

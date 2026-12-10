@@ -1117,6 +1117,9 @@ mod admission_wait {
         )
     }
 
+    /// A repository with the harness's own `spira/` suite directory and no declaration of its own.
+    const FIXTURE_REPO: &str = "<fixture repo>";
+
     fn foreign_run_on(
         name: &str,
         tier_extra: &str,
@@ -1166,11 +1169,17 @@ mod admission_wait {
         for d in [&repo.join(".spira"), &harness.join("spira"), &owner] {
             fs::create_dir_all(d).unwrap();
         }
-        fs::write(
-            repo.join(".spira/testenv.toml"),
-            format!("image = \"i\"\n[tier.gate]\nargv = [\"x\"]\n{tier_extra}"),
-        )
-        .unwrap();
+        if tier_extra == FIXTURE_REPO {
+            fs::remove_dir_all(repo.join(".spira")).unwrap();
+            fs::create_dir_all(repo.join("spira")).unwrap();
+            fs::write(repo.join("spira/test-a.sh"), "").unwrap();
+        } else {
+            fs::write(
+                repo.join(".spira/testenv.toml"),
+                format!("image = \"i\"\n[tier.gate]\nargv = [\"x\"]\n{tier_extra}"),
+            )
+            .unwrap();
+        }
         fs::write(repo.join("f"), "1").unwrap();
         git(&repo, "git init -q -b main && git add . && git commit -qm base && git checkout -qb topic && echo 2 > f && git add . && git commit -qm topic && git checkout -q main");
         let deny_file = root.join("deny-list");
@@ -1277,8 +1286,11 @@ mod admission_wait {
             assert!(run.seen.contains(verdict), "rc {rc}: {}", run.seen);
             assert!(s.called(&["create"]) && s.called(&["start", "-a"]));
             assert!(s.container_names().is_empty(), "{:?}", s.container_names());
-            let at: Vec<_> = s.calls().into_iter().map(|c| c[0].clone()).collect();
-            assert!(!at.iter().any(|v| v.contains("podman")), "{at:?}");
+            assert_eq!(
+                crate::util::PODMAN_COMMANDS.load(Ordering::SeqCst),
+                0,
+                "podman is never called"
+            );
         }
     }
 
@@ -1444,8 +1456,23 @@ mod admission_wait {
     fn the_fixture_path_on_docker_is_a_container_backend_fault_that_starts_nothing() {
         let s = Scripted::new();
         let rt = crate::docker::Docker::with_cli(s.clone());
-        assert!(crate::runtime::ContainerRuntime::fixture_supported(&rt).is_err());
-        assert!(s.calls().is_empty());
+        let run = foreign_run_via(
+            "testenv-docker-fixture",
+            FIXTURE_REPO,
+            None,
+            &[],
+            &crate::fixture::fake::NO_HOST,
+            &|_| Ok(None),
+            &["--suites", "unit-tests"],
+            &rt,
+        );
+        assert!(
+            run.seen.contains("VERDICT FAULT rc=2")
+                && run.seen.contains("reason=container-backend"),
+            "{}",
+            run.seen
+        );
+        assert!(s.calls().is_empty(), "{:?}", s.calls());
     }
 
     fn policy_of(text: &str) -> spira_config::check_policy::CheckPolicy {

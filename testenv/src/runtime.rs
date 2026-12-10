@@ -308,6 +308,12 @@ pub fn podman_tree_remover() -> TreeRemover {
     })
 }
 
+/// The run-directory remover of the backend the config file selects.
+pub fn declared_tree_remover() -> Result<TreeRemover, String> {
+    let scratch_root = crate::worktree::scratch_root_declared()?;
+    Ok(select(Default::default(), Default::default(), scratch_root)?.tree_remover())
+}
+
 /// The runtime the config file selects: Podman, or the rootless Docker daemon it names.
 pub fn select(
     exe: PathBuf,
