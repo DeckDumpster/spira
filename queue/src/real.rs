@@ -3321,6 +3321,13 @@ impl ConfigStore for RealConfig {
         let (mk, bk) = (format!("repo.{name}.mode"), format!("repo.{name}.base"));
         spira_config::set_paths_in_file(toml, &[(&mk, mode), (&bk, base)])
     }
+    fn check_policy(
+        &self,
+        toml: &Path,
+        name: &str,
+    ) -> Result<Option<spira_config::check_policy::CheckPolicy>, String> {
+        spira_config::check_policy::read_in(toml, name)
+    }
     fn set_legacy_map_row(
         &self,
         map: &Path,

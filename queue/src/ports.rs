@@ -927,6 +927,12 @@ pub trait ConfigStore {
     fn repo_row(&self, toml: &Path, name: &str) -> Result<(String, String), String>;
     /// Write `[repo.<name>] mode` and `base` (validated, atomic).
     fn set_repo_row(&self, toml: &Path, name: &str, mode: &str, base: &str) -> Result<(), String>;
+    /// The check policy registered for `name`: `Err` when it cannot be read, never an absent one.
+    fn check_policy(
+        &self,
+        toml: &Path,
+        name: &str,
+    ) -> Result<Option<spira_config::check_policy::CheckPolicy>, String>;
     /// The legacy map's land/base columns for `name` (spira_config::legacy_map), atomic.
     fn set_legacy_map_row(
         &self,

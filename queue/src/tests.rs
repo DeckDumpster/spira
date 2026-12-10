@@ -2382,6 +2382,13 @@ impl ConfigStore for FConfig {
             .insert(name.into(), (m.into(), b.into()));
         Ok(())
     }
+    fn check_policy(
+        &self,
+        toml: &Path,
+        name: &str,
+    ) -> Result<Option<spira_config::check_policy::CheckPolicy>, String> {
+        spira_config::check_policy::read_in(toml, name)
+    }
     fn set_legacy_map_row(&self, _: &Path, name: &str, l: &str, b: &str) -> Result<(), String> {
         if self.legacy_fail.get() {
             return Err("legacy map write failed".into());

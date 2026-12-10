@@ -104,10 +104,15 @@ fn round_green(w: &World, c: &Ctx, path: &Path, head: &str) -> bool {
     let Some(tree) = w.git.rev_parse(path, &format!("{head}^{{tree}}")) else {
         return false;
     };
-    gate::cert::path(&super::land::verdicts_dir(w, &c.s), &c.r.name, &tree)
-        .and_then(|p| w.env.read_file(&p).ok())
-        .and_then(|text| gate::cert::certifies(&text, &c.r.name, &tree))
-        .is_some_and(|cert| matches!(cert.source, gate::cert::Source::Round))
+    let Ok(policy) = super::land::round_policy(w, &c.r.name) else {
+        return false;
+    };
+    super::land::round_cert(w, &c.r.name, &c.s, &tree).is_some_and(|cert| {
+        matches!(cert.source, gate::cert::Source::Round)
+            && policy
+                .as_ref()
+                .is_none_or(|p| super::land::evidence_gap(p, &cert).is_none())
+    })
 }
 
 pub(super) fn ids(members: &[Member]) -> String {

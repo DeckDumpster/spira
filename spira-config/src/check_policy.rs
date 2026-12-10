@@ -87,6 +87,11 @@ fn is_digest(d: &str) -> bool {
 }
 
 impl Check {
+    /// The digest of this check's whole definition, as a round certificate records it.
+    pub fn digest(&self) -> String {
+        sha256_hex(serde_json::json!(self).to_string().as_bytes())
+    }
+
     fn validate(&self, at: &str, fixtures: &BTreeSet<&str>) -> Result<(), String> {
         if self.argv.is_empty() {
             return Err(format!("{at}.argv: check {} has an empty argv", self.name));
@@ -228,6 +233,17 @@ impl CheckPolicy {
 
     pub fn round_check_named(&self, name: &str) -> Option<&Check> {
         self.round_check.iter().find(|c| c.name == name)
+    }
+
+    /// What a round certificate records of the checks that ran: `name@<digest>` for each.
+    pub fn round_check_record(&self) -> Vec<String> {
+        let mut r: Vec<String> = self
+            .round_check
+            .iter()
+            .map(|c| format!("{}@{}", c.name, c.digest()))
+            .collect();
+        r.sort();
+        r
     }
 
     pub fn round_check_names(&self) -> Vec<String> {
