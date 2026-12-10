@@ -16,7 +16,7 @@ pub(crate) fn answer(at: &Asked, argv: &[&str]) -> Option<Result<String, String>
 fn list(at: &Asked, args: &[&str]) -> Result<String, String> {
     if let Some(unmodelled) = args
         .iter()
-        .find(|a| matches!(**a, "--delivery" | "--after" | "--limit" | "--batch"))
+        .find(|a| matches!(**a, "--delivery" | "--after" | "--batch"))
     {
         return Err(format!("list {unmodelled} is not modelled"));
     }
@@ -49,6 +49,10 @@ fn list(at: &Asked, args: &[&str]) -> Result<String, String> {
         ));
     }
     let lc = at.world.lc();
+    let limit = flag(args, "--limit")
+        .map(|l| l.parse::<usize>().map_err(|e| format!("--limit {l:?}: {e}")))
+        .transpose()?
+        .unwrap_or(usize::MAX);
     let rows: Vec<Value> = lc
         .rows
         .values()
@@ -64,6 +68,7 @@ fn list(at: &Asked, args: &[&str]) -> Result<String, String> {
                 && repo.is_none_or(|x| lc.repo_of(&r.bead_id) == x)
                 && (!live || !r.state.is_terminal())
         })
+        .take(limit)
         .map(|r| row_json(at.world, &lc, r, !bare))
         .collect();
     Ok(Value::Array(rows).to_string())
@@ -133,5 +138,19 @@ mod tests {
         assert!(told(&["list", "--live", "--delivery"])
             .is_err_and(|why| why.ends_with("list --delivery is not modelled")));
         assert_eq!(told(&["list", "--batches"]), Ok("[]".to_string()));
+    }
+
+    #[test_id(tl5dkpv)]
+    #[test]
+    fn a_limit_keeps_the_first_rows_of_the_filter_and_one_that_is_no_number_is_refused() {
+        let count = |a: Result<String, String>| {
+            serde_json::from_str::<Vec<serde_json::Value>>(&a.unwrap()).unwrap().len()
+        };
+        let read = |limit: &'static str| {
+            told(&["list", "--state", "READY", "--bare", "--limit", limit])
+        };
+        assert_eq!(count(read("1")), 1);
+        assert_eq!(count(read("0")), 0);
+        assert!(told(&["list", "--state", "READY", "--limit", "x"]).is_err());
     }
 }
