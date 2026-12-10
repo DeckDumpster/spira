@@ -177,7 +177,7 @@ pub enum Job {
         action: Action,
         fallback: Option<NoVerdict>,
         case: Option<CaseRef>,
-        at: Step,
+        at: Box<Step>,
         ahead: Vec<Step>,
     },
 }
@@ -656,7 +656,7 @@ impl Decide {
                         match self.missing(&mut pass, cfg, &held, &candidate, no_verdict) {
                             Visit::Skip => pass.idx += 1,
                             Visit::Run(job, effect) => {
-                                pass.job = Some(job);
+                                pass.job = Some(*job);
                                 carry.pass = Some(pass);
                                 return self.carrying(carry, vec![effect], None);
                             }
@@ -672,10 +672,10 @@ impl Decide {
                 mut ahead,
             } => {
                 let held = pass.held[pass.idx].clone();
-                let closing = matches!(at, Step::Close);
+                let closing = matches!(*at, Step::Close);
                 match said {
                     Err(e) if !closing => {
-                        let why = match &at {
+                        let why = match &*at {
                             Step::Store { wrap: Some(w), .. } => format!("{w}{e}"),
                             _ => e,
                         };
@@ -693,7 +693,7 @@ impl Decide {
                             action,
                             fallback,
                             case,
-                            at: next,
+                            at: Box::new(next),
                             ahead,
                         });
                         carry.pass = Some(pass);
@@ -788,7 +788,7 @@ enum Visit {
     /// Nothing is asked for; the next hold is judged.
     Skip,
     /// A request is in flight, and the job says what its answer is for.
-    Run(Job, Effect),
+    Run(Box<Job>, Effect),
 }
 
 impl Decide {
@@ -805,7 +805,7 @@ impl Decide {
             match self.visit(&mut pass, &carry.sweep, input.config, &held) {
                 Visit::Skip => pass.idx += 1,
                 Visit::Run(job, effect) => {
-                    pass.job = Some(job);
+                    pass.job = Some(*job);
                     carry.pass = Some(pass);
                     return self.carrying(carry, vec![effect], None);
                 }
@@ -907,7 +907,7 @@ impl Decide {
                             deadline,
                         };
                         let effect = request(START, pass.key(), json(&start), STEP_DEADLINE_MS);
-                        Visit::Run(Job::Start { candidate, deadline }, effect)
+                        Visit::Run(Box::new(Job::Start { candidate, deadline }), effect)
                     }
                     Err(e) => self.missing(
                         pass,
@@ -1006,13 +1006,13 @@ impl Decide {
                 let at = steps.remove(0);
                 let effect = pass.ask(&at, case.as_ref());
                 Visit::Run(
-                    Job::Act {
+                    Box::new(Job::Act {
                         action,
                         fallback,
                         case,
-                        at,
+                        at: Box::new(at),
                         ahead: steps,
-                    },
+                    }),
                     effect,
                 )
             }
