@@ -169,13 +169,19 @@ fn world() -> World {
 /// The two rows run through the engine for an hour of virtual time, with the program running or
 /// never started.
 fn run_rows(w: &World, running: bool) -> Said {
+    drive(w, running, &[TASK, OTHER_TASK], None)
+}
+
+/// `rows` run through the engine for an hour of virtual time, after the service is asked for
+/// `asked`, with the program running or never started.
+fn drive(w: &World, running: bool, rows: &[&str], asked: Option<runtime::EffectSpec>) -> Said {
     let home = spira_config::resolve::locate_home_for_process().unwrap();
     let settings = settings();
     let registrations: Vec<_> = spira_runtime::registrations(&settings)
         .into_iter()
-        .filter(|r| r.name == TASK || r.name == OTHER_TASK)
+        .filter(|r| rows.contains(&r.name.as_str()))
         .collect();
-    assert_eq!(registrations.len(), 2);
+    assert_eq!(registrations.len(), rows.len());
     let bin = testkit::bin_exe(WORKER);
     let once = Once {
         dir: bin.parent().unwrap().to_path_buf(),
@@ -209,11 +215,14 @@ fn run_rows(w: &World, running: bool) -> Said {
         .expect("the engine opens")
         .with_sweep(60_000, Arc::new(Rev));
     spira_runtime::start_causes(&mut engine, &settings, 0);
+    if let Some(spec) = asked {
+        let _ = runtime::host::EffectRunner::run(&*logged, &spec.key, &spec);
+    }
     let mut driver = VirtualDriver::new(engine, clock, logged.clone());
     let until = now_ms + 3_600_000;
     loop {
         let more = driver.step(until).expect("the loop runs");
-        for name in [TASK, OTHER_TASK] {
+        for name in rows {
             driver.engine_mut().wake(name);
         }
         if !more {
@@ -263,6 +272,61 @@ fn the_service_claims_a_queued_gate_job_through_the_running_program_and_fails_th
     assert!(why.contains(WORKER), "{why}");
     assert!(asked(&said, CLAIM).is_empty(), "{said:#?}");
     assert_eq!(w.gate("inbox"), queued, "the queue is untouched");
+    assert!(
+        !asked(&said, runtime::heartbeat::PING).is_empty(),
+        "the other task's row still ran: {said:#?}"
+    );
+}
+
+/// What batcher.local asks to keep a certify leg's output, as its machine asks it.
+fn keep_certify_output() -> runtime::EffectSpec {
+    use tasks_batcher::batcher_local as bl;
+    let kept = bl::certify_output_file("round-1", 2);
+    let leg = bl::Leg {
+        repo: HOME_REPO.into(),
+        key: kept.clone(),
+        why: "gate: no verdict, no suite\n".into(),
+        ..Default::default()
+    };
+    runtime::EffectSpec::keyed(
+        bl::KEEP_CERTIFY_OUTPUT,
+        kept,
+        serde_json::to_string(&leg).unwrap(),
+        5_000,
+    )
+}
+
+#[test_id(t2u2uox)]
+#[test]
+fn batcher_local_keeps_a_certify_output_through_the_running_program_and_fails_naming_it_when_it_is_not_running(
+) {
+    use tasks_batcher::batcher_local::KEEP_CERTIFY_OUTPUT;
+
+    let w = world();
+    let kept = w.root.path().join("run/rounds/round-1.certify-2.out");
+    let said = drive(&w, true, &[OTHER_TASK], Some(keep_certify_output()));
+    assert_eq!(
+        asked(&said, KEEP_CERTIFY_OUTPUT)
+            .first()
+            .map(|(_, _, r)| r.clone()),
+        Some(Ok("{}".into())),
+        "{said:#?}"
+    );
+    assert_eq!(
+        std::fs::read_to_string(&kept).unwrap(),
+        "gate: no verdict, no suite\n"
+    );
+
+    let w = world();
+    let kept = w.root.path().join("run/rounds/round-1.certify-2.out");
+    let said = drive(&w, false, &[OTHER_TASK], Some(keep_certify_output()));
+    let why = asked(&said, KEEP_CERTIFY_OUTPUT)
+        .first()
+        .and_then(|(_, _, r)| r.as_ref().err())
+        .unwrap_or_else(|| panic!("{said:#?}"))
+        .clone();
+    assert!(why.contains(WORKER), "{why}");
+    assert!(!kept.exists(), "nothing is written");
     assert!(
         !asked(&said, runtime::heartbeat::PING).is_empty(),
         "the other task's row still ran: {said:#?}"

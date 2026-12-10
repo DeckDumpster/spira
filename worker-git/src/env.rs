@@ -1,14 +1,20 @@
 use std::path::PathBuf;
 use std::sync::Arc;
 
+use batcher_cut::io;
 use runtime::ports::{Clock, Proc};
 use spira_store::lc_call::LcClient;
+use tasks_batcher::batcher_local::edge;
 use tasks_sentinel::gate_worker;
 
 type Pins = Box<dyn Fn(&str) -> Result<String, String> + Send + Sync>;
 type RepoRoot = Box<dyn Fn(&str) -> Result<Option<String>, String> + Send + Sync>;
 type Hold = Box<dyn Fn(&str, &str) -> Result<(), String> + Send + Sync>;
 type Make<T> = Box<dyn Fn() -> Result<T, String> + Send + Sync>;
+type Said = Box<dyn Fn(&str) -> Result<String, String> + Send + Sync>;
+type FindRepo = Box<dyn Fn(&io::Env, &str) -> Result<io::Repo, String> + Send + Sync>;
+type Land = Box<dyn Fn(&io::Env, &io::Repo, &str) -> Result<io::LandRun, String> + Send + Sync>;
+type Rounds = Box<dyn Fn(&str) -> Result<Vec<io::OpenRound>, String> + Send + Sync>;
 
 /// Everything a runner reaches outside itself through, so a test hands it fakes.
 pub struct Env {
@@ -26,6 +32,15 @@ pub struct Env {
     pub hold: Hold,
     /// The VM pool's config, read again for each section read.
     pub vm_config: Make<round_vm::config::Config>,
+    /// The batchers' seam, built again for each request.
+    pub batcher_env: Make<io::Env>,
+    pub find_repo: FindRepo,
+    pub refs: spira_pub::refs::RefBus,
+    pub round_land: Land,
+    pub rounds: Rounds,
+    pub send_ask: Said,
+    pub raise_alarm: Said,
+    pub clear_alarm: Said,
 }
 
 impl Env {
@@ -40,8 +55,6 @@ impl Env {
         let lc = LcClient::socket(PathBuf::from(cfg("SPIRA_LC_SOCKET")?));
         let hold_lc = lc.within(std::time::Duration::from_secs(5));
         Ok(Env {
-            run_dir,
-            lc,
             clock,
             proc: Arc::new(runtime::ports::SysProc),
             pins: Box::new(cfg),
@@ -68,7 +81,33 @@ impl Env {
                 }
             }),
             vm_config: Box::new(round_vm::config::Config::load),
+            batcher_env: Box::new(edge::env),
+            find_repo: Box::new(batcher_cut::find_repo),
+            refs: spira_pub::refs::RefBus::configured("ref-moves"),
+            round_land: Box::new(io::round_land),
+            rounds: Box::new(edge::fresh_rounds),
+            send_ask: ask_delivery(&lc, &run_dir),
+            raise_alarm: Box::new(edge::alarm),
+            clear_alarm: Box::new(edge::clear),
+            run_dir,
+            lc,
         })
+    }
+
+    /// The batchers' ports.
+    pub fn batcher(&self) -> edge::Ports<'_> {
+        edge::Ports {
+            run: &self.run_dir,
+            env: &*self.batcher_env,
+            repo: &*self.find_repo,
+            units: self.units.as_deref(),
+            refs: &self.refs,
+            land: &*self.round_land,
+            rounds: &*self.rounds,
+            send_ask: &*self.send_ask,
+            raise_alarm: &*self.raise_alarm,
+            clear_alarm: &*self.clear_alarm,
+        }
     }
 
     /// The gate worker's ports, read at this request's time.
@@ -85,4 +124,16 @@ impl Env {
             hold: &*self.hold,
         }
     }
+}
+
+/// Files an ask through the alarms delivery, over the mail environment this process loads; with
+/// none, each ask is refused saying why.
+fn ask_delivery(lc: &LcClient, run_dir: &std::path::Path) -> Said {
+    let delivery = mail::env::Env::load()
+        .map_err(|e| format!("mail environment: {e}"))
+        .and_then(|env| tasks_reconcile::incident_alarms::Delivery::of(env, lc.clone(), run_dir));
+    Box::new(move |input| match &delivery {
+        Ok(d) => tasks_reconcile::incident_alarms::send(d, input),
+        Err(why) => Err(why.clone()),
+    })
 }

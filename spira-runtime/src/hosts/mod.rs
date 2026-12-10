@@ -2,7 +2,6 @@
 //! composition drives of the group's components.
 
 pub mod alert;
-pub mod batcher;
 pub mod cockpit;
 pub mod intake;
 pub mod landing;

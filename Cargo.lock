@@ -4060,7 +4060,9 @@ dependencies = [
 name = "worker-git"
 version = "0.1.0"
 dependencies = [
+ "batcher-cut",
  "landing-pass",
+ "mail",
  "ports",
  "round-vm",
  "runtime",
@@ -4072,6 +4074,8 @@ dependencies = [
  "spira-runtime",
  "spira-store",
  "spira-test-id",
+ "tasks-batcher",
+ "tasks-reconcile",
  "tasks-sentinel",
  "tasks-sweeps",
  "testkit",

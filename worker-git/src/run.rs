@@ -1,6 +1,8 @@
 //! One effect, run whole: the runner each task ran in the scheduler, with the store calls and
 //! in-runner refusals it made there.
 
+use tasks_batcher::batcher_forge::{self as bf, edge as forge};
+use tasks_batcher::batcher_local::{self as bl, edge as local};
 use tasks_sentinel::gate_worker;
 use tasks_sweeps::roundvm_section;
 
@@ -41,6 +43,106 @@ pub const TABLE: &[(&str, Runner)] = &[
             env.lc.clone(),
             env.clock.now_ms() / 1000,
         )
+    }),
+    (bl::OBSERVE, |env, input| {
+        local::observe(&env.batcher(), input)
+    }),
+    (bl::FETCH, |env, input| local::fetch(&env.batcher(), input)),
+    (bl::ASSEMBLE, |env, input| {
+        local::assemble(&env.batcher(), input)
+    }),
+    (bl::ROUND_OPEN, |env, input| {
+        local::round_open(&env.batcher(), input)
+    }),
+    (bl::CORPUS, |env, input| {
+        local::corpus(&env.batcher(), input)
+    }),
+    (bl::STAGE, |env, input| local::stage(&env.batcher(), input)),
+    (bl::STAGE_TEST, |env, input| {
+        local::stage_test(&env.batcher(), input)
+    }),
+    (bl::NOTE_LEFT_OUT, |env, input| {
+        local::note_left_out(&env.batcher(), input)
+    }),
+    (bl::EJECT, |env, input| local::eject(&env.batcher(), input)),
+    (bl::EJECT_GATE_RED, |env, input| {
+        local::eject_gate_red(&env.batcher(), input)
+    }),
+    (bl::WITHDRAW, |env, input| {
+        local::withdraw(&env.batcher(), input)
+    }),
+    (bl::REBASE_STALE, |env, input| {
+        local::rebase_stale(&env.batcher(), input)
+    }),
+    (bl::CERTIFY, |env, input| {
+        local::certify(&env.batcher(), input)
+    }),
+    (bl::LC_CERTIFY, |env, input| {
+        local::lc_certify(&env.batcher(), input)
+    }),
+    (bl::LAND, |env, input| local::land(&env.batcher(), input)),
+    (bl::ABANDON, |env, input| {
+        local::abandon(&env.batcher(), input)
+    }),
+    (bl::PROMOTE, |env, input| {
+        local::promote(&env.batcher(), input)
+    }),
+    (bl::REDRIVE, |env, input| {
+        local::redrive(&env.batcher(), input)
+    }),
+    (bl::FILE, |env, input| local::file(&env.batcher(), input)),
+    (bl::SUPERSEDE_REDS, |env, input| {
+        local::supersede_reds(&env.batcher(), input)
+    }),
+    (bl::CLEAR_LANDED, |env, input| {
+        local::clear_landed(&env.batcher(), input)
+    }),
+    (bl::PAUSE, |env, input| local::pause(&env.batcher(), input)),
+    (bl::PAUSE_ASK, |env, input| {
+        local::pause_ask(&env.batcher(), input)
+    }),
+    (bl::PAUSE_ALARM, |env, input| {
+        local::pause_alarm(&env.batcher(), input)
+    }),
+    (bl::PAUSE_CLEAR, |env, input| {
+        local::pause_clear(&env.batcher(), input)
+    }),
+    (bl::KEEP_CERTIFY_OUTPUT, |env, input| {
+        local::keep_certify_output(&env.batcher(), input)
+    }),
+    (bl::STOP_SCOPES, |env, input| {
+        local::stop_scopes(&env.batcher(), input)
+    }),
+    (bl::IMAGE_BUILD, |env, input| {
+        local::image_build(&env.batcher(), input)
+    }),
+    (bl::IMAGE_CLEAN, |env, input| {
+        local::image_clean(&env.batcher(), input)
+    }),
+    (bl::IMAGE_REWORK, |env, input| {
+        local::image_rework(&env.batcher(), input)
+    }),
+    (bf::OBSERVE, |env, input| {
+        forge::observe(&env.batcher(), input)
+    }),
+    (bf::ARM, |env, input| forge::arm(&env.batcher(), input)),
+    (bf::FETCH, |env, input| forge::fetch(&env.batcher(), input)),
+    (bf::ASSEMBLE, |env, input| {
+        forge::assemble(&env.batcher(), input)
+    }),
+    (bf::WITHDRAW, |env, input| {
+        forge::withdraw(&env.batcher(), input)
+    }),
+    (bf::SHOTS, |env, input| forge::shots(&env.batcher(), input)),
+    (bf::BATCH_OPEN, |env, input| {
+        forge::batch_open(&env.batcher(), input)
+    }),
+    (bf::FILE, |env, input| forge::file(&env.batcher(), input)),
+    (bf::VERDICT_WRITE, |env, input| {
+        forge::verdict_write(&env.batcher(), input)
+    }),
+    (bf::NOTE_LEFT_OUT, |env, input| {
+        forge::note_left_out(&env.batcher(), input)
     }),
 ];
 
@@ -119,7 +221,29 @@ pub(crate) mod tests {
                 Ok(())
             }),
             vm_config: Box::new(|| Err("no VM pool is configured here".into())),
+            batcher_env: Box::new(|| Ok(batcher_cut::io::lifecycle_tests_env(Path::new(".")))),
+            find_repo: Box::new(|_, name| {
+                (name == REPO)
+                    .then(|| batcher_cut::io::Repo {
+                        name: REPO.into(),
+                        path: CHECKOUT.into(),
+                        base: "main".into(),
+                        forge: "forge".into(),
+                        land: batcher_cut::io::Land::Local,
+                    })
+                    .ok_or_else(|| format!("{name}: the registry has no row for it"))
+            }),
+            refs: spira_pub::refs::RefBus::off(),
+            round_land: Box::new(|_, _, _| Err("no queue here".into())),
+            rounds: Box::new(|_| Err("no store here".into())),
+            send_ask: Box::new(|_| Err("no mail here".into())),
+            raise_alarm: Box::new(|_| Err("no incident here".into())),
+            clear_alarm: Box::new(|_| Err("no incident here".into())),
         }
+    }
+
+    fn leg_of(leg: &bl::Leg) -> String {
+        serde_json::to_string(leg).unwrap()
     }
 
     fn queued(run: &Path, deaths: &[&str]) -> Job {
@@ -316,6 +440,123 @@ pub(crate) mod tests {
             "{kept}"
         );
         assert_eq!(std::fs::read_to_string(&kept).unwrap(), out);
+    }
+
+    #[test_id(tm61j1t)]
+    #[test]
+    fn a_landing_the_queue_refuses_base_moved_answers_the_base_the_rebuilt_round_records() {
+        let root = testkit::TempDir::new("git-land-base-moved");
+        let mut env = env(root.path(), &Arc::default());
+        let asked: Said = Arc::default();
+        let landed = asked.clone();
+        env.round_land = Box::new(move |_, repo, batch| {
+            landed
+                .lock()
+                .unwrap()
+                .push(format!("queue round land {batch} {}", repo.name));
+            Ok(batcher_cut::io::LandRun {
+                outcome: batcher_cut::io::LandOutcome::Refused,
+                refusal: "base moved: rebuilt on base7".into(),
+                code: Some(batcher_cut::io::LAND_BASE_MOVED_EXIT),
+            })
+        });
+        env.rounds = Box::new(|repo| {
+            assert_eq!(repo, REPO);
+            Ok(vec![batcher_cut::io::OpenRound {
+                id: "round-1".into(),
+                base: "base7".into(),
+                ..Default::default()
+            }])
+        });
+        let leg = bl::Leg {
+            repo: REPO.into(),
+            batch: "round-1".into(),
+            ..Default::default()
+        };
+        let said = run(&env, bl::LAND, &leg_of(&leg)).unwrap();
+        let landed: bl::Landed = serde_json::from_str(&said).unwrap();
+        assert_eq!(
+            landed,
+            bl::Landed {
+                base_moved: Some("base7".into()),
+                ..Default::default()
+            }
+        );
+        assert_eq!(
+            *asked.lock().unwrap(),
+            [format!("queue round land round-1 {REPO}")]
+        );
+    }
+
+    #[test_id(tldm5dw)]
+    #[test]
+    fn a_landing_whose_rebuilt_round_cannot_be_read_is_refused_naming_the_round() {
+        let root = testkit::TempDir::new("git-land-unread");
+        let mut env = env(root.path(), &Arc::default());
+        env.round_land = Box::new(|_, _, _| {
+            Ok(batcher_cut::io::LandRun {
+                outcome: batcher_cut::io::LandOutcome::Refused,
+                refusal: "base moved".into(),
+                code: Some(batcher_cut::io::LAND_BASE_MOVED_EXIT),
+            })
+        });
+        let leg = bl::Leg {
+            repo: REPO.into(),
+            batch: "round-1".into(),
+            ..Default::default()
+        };
+        let why = run(&env, bl::LAND, &leg_of(&leg)).unwrap_err();
+        assert_eq!(
+            why,
+            "round round-1 was refused base-moved and its record carries no base: no store here"
+        );
+    }
+
+    #[test_id(t7mhf7r)]
+    #[test]
+    fn a_certify_legs_output_is_kept_under_the_run_dirs_rounds() {
+        let root = testkit::TempDir::new("git-keep-output");
+        let env = env(root.path(), &Arc::default());
+        let leg = bl::Leg {
+            repo: REPO.into(),
+            key: "run/rounds/certify-round-1.out".into(),
+            why: "gate: VERDICT=FAIL suite=unit\n".into(),
+            ..Default::default()
+        };
+        assert_eq!(
+            run(&env, bl::KEEP_CERTIFY_OUTPUT, &leg_of(&leg)),
+            Ok("{}".into())
+        );
+        let kept = root.path().join("rounds/certify-round-1.out");
+        assert_eq!(std::fs::read_to_string(kept).unwrap(), leg.why);
+    }
+
+    #[test_id(tm96hm2)]
+    #[test]
+    fn a_pause_ask_goes_through_the_delivery_and_its_refusal_is_the_effects() {
+        let root = testkit::TempDir::new("git-pause-ask");
+        let mut env = env(root.path(), &Arc::default());
+        assert_eq!(run(&env, bl::PAUSE_ASK, "{}"), Err("no mail here".into()));
+        env.send_ask = Box::new(|input| Ok(format!("asked {input}")));
+        assert_eq!(run(&env, bl::PAUSE_ASK, "{}"), Ok("asked {}".into()));
+    }
+
+    #[test_id(t4cjeop)]
+    #[test]
+    fn a_forge_batch_for_an_unregistered_repo_is_refused_before_any_forge_call() {
+        let root = testkit::TempDir::new("git-forge-unregistered");
+        let env = env(root.path(), &Arc::default());
+        let leg = bl::Leg {
+            repo: "elsewhere".into(),
+            ..Default::default()
+        };
+        for effect in [bf::ARM, bf::BATCH_OPEN, bf::SHOTS] {
+            assert_eq!(
+                run(&env, effect, &leg_of(&leg)),
+                Err("elsewhere: the registry has no row for it".into()),
+                "{effect}"
+            );
+        }
     }
 
     #[test_id(tg35hi6)]
