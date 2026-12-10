@@ -117,7 +117,7 @@ One template has no key file and is therefore never started by `dwarf`: `reviewe
 | `spira/hooks/statute-check-hook.sh` | before every tool call | Runs the statute check on the proposed action. |
 | `spira/script-running-guard.sh` | before every tool call | Refuses an in-place write to a script that is running. |
 | `dwarf search-fence` | before every tool call | Refuses a recursive search of the run directory. |
-| `dwarf bash-stdin` | before shell calls | Rewrites a command that would leave the shell reading its own input, so it cannot hang. |
+| `dwarf bash-stdin` | before shell calls | Wraps a heredoc-bearing command in a brace group reading `/dev/null`, so a stray read gets end of file and no builtin is added for the client to refuse. |
 | `spira/hooks/dwarf-mail-deliver.sh` | after every tool call | Moves new mail for the dwarf into the session as added context. |
 | `habits` | after edits; at stop | Reports findings on changed lines (runes with `RUNE_HABITS=1`). |
 | `spira/hooks/commit-msg` | git commit | Refuses a message citing a bead id the store does not hold. |
