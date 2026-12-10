@@ -295,6 +295,7 @@ delta lists added keys in document shape (`[spira]`, `[repo.*]` tables), the lis
 | Two fragments set one key to different values | Error naming both files. |
 | A table against a non-table, or any disagreement under `renamed` | Error. |
 | `removed` | Unioned. |
+| `removed_tasks` | Discarded: nothing reads it, so it never conflicts and a fold drops it. |
 | A fragment sets a key the base lists in `removed` | The key is revived: dropped from `removed`, unless a fragment also removes it. |
 | A key ends up both set and in `removed` | The set value is dropped. |
 

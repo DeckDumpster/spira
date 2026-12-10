@@ -216,6 +216,9 @@ fn normalized(text: &str) -> Result<toml::Value, String> {
         }
     }
     let mut v: toml::Value = text.parse().map_err(|e: toml::de::Error| e.to_string())?;
+    if let toml::Value::Table(t) = &mut v {
+        t.remove("removed_tasks");
+    }
     sort(&mut v);
     Ok(v)
 }
@@ -569,6 +572,29 @@ mod tests {
             1,
             "a fold that drops the fragment's entry is an edit"
         );
+    }
+
+    #[test_id(tq9f05s)]
+    #[test]
+    fn a_fold_may_keep_or_drop_the_base_removed_tasks_but_not_a_removed_entry() {
+        const BASE: &str = "removed_tasks = [\"t.one\"]\nremoved = [\"spira.a\"]\n";
+        const KEPT: &str = "removed_tasks = [\"t.one\"]\nremoved = [\"spira.a\", \"spira.b\"]\n";
+        const DROPPED: &str = "removed = [\"spira.a\", \"spira.b\"]\n";
+        const LOST: &str = "removed_tasks = [\"t.one\"]\nremoved = [\"spira.b\"]\n";
+        let t = TempDir::new("folded-removed-tasks");
+        let check = |fold: &'static str| {
+            t.write(DELTA, fold);
+            let commits: &'static [(&str, &str, &str, &str)] =
+                Box::leak(Box::new([("F", FOLD_ST, fold, BASE)]));
+            ConfigDeltaFolded
+                .check(&folded_tree(&t, FOLD_ST, BASE, FRAG_A, commits))
+                .unwrap()
+                .len()
+        };
+        assert_eq!(check(KEPT), 0);
+        assert_eq!(check(DROPPED), 0);
+        assert_eq!(check(LOST), 1);
+        assert_eq!(check("removed = []\n"), 1);
     }
 
     #[test_id(t1yefca)]

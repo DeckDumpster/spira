@@ -6,6 +6,9 @@
 //! then owns the key: two fragments that differ, a table against a non-table, and any conflict
 //! under `renamed` stay errors. Folding writes the replacement over the base line.
 //!
+//! A top-level `removed_tasks` in any file is discarded: nothing reads it, so it never
+//! conflicts and neither the merge nor a fold keeps it.
+//!
 //! A fragment setting a key the base file removes revives it, dropping the base's `removed`
 //! entry, unless a fragment also removes that key.
 
@@ -16,6 +19,7 @@ use toml::Value;
 pub const DELTA_FILE: &str = "config-delta.toml";
 pub const DELTA_DIR: &str = "config-delta.d";
 const UNION_LISTS: [&str; 1] = ["removed"];
+const DISCARDED_KEY: &str = "removed_tasks";
 
 /// The fragment paths under `<spira_dir>/config-delta.d`, sorted.
 pub fn fragment_paths(spira_dir: &Path) -> Result<Vec<PathBuf>, String> {
@@ -166,6 +170,9 @@ fn merge_table(
     name: &str,
 ) -> Result<(), String> {
     for (k, v) in from {
+        if prefix.is_empty() && k == DISCARDED_KEY {
+            continue;
+        }
         let path = if prefix.is_empty() {
             k.clone()
         } else {
@@ -250,6 +257,7 @@ pub fn fold_fragments(spira_dir: &Path) -> Result<Vec<String>, String> {
         let frag: toml_edit::DocumentMut = text.parse().map_err(|e| format!("{name}: {e}"))?;
         fold_table(doc.as_table_mut(), frag.as_table(), true);
     }
+    drop_discarded(&mut doc);
     unremove(&mut doc, &revived_keys(&parts)?);
     drop_retired_additions(&mut doc);
     let tmp = base.with_extension("toml.tmp");
@@ -260,6 +268,31 @@ pub fn fold_fragments(spira_dir: &Path) -> Result<Vec<String>, String> {
         std::fs::remove_file(p).map_err(|e| format!("cannot remove {}: {e}", p.display()))?;
     }
     Ok(parts.into_iter().skip(1).map(|(n, _)| n).collect())
+}
+
+/// Removes `removed_tasks`, passing the comment lines above it to the entry that follows.
+fn drop_discarded(doc: &mut toml_edit::DocumentMut) {
+    let table = doc.as_table_mut();
+    let Some(prefix) = table
+        .key(DISCARDED_KEY)
+        .and_then(|k| k.leaf_decor().prefix().cloned())
+    else {
+        return;
+    };
+    table.remove(DISCARDED_KEY);
+    let first = table.iter().next().map(|(k, _)| k.to_string());
+    if let Some(first) = first {
+        if let Some(mut key) = table.key_mut(&first) {
+            let own = key
+                .leaf_decor()
+                .prefix()
+                .and_then(|p| p.as_str())
+                .unwrap_or("")
+                .to_string();
+            let lead = prefix.as_str().unwrap_or("");
+            key.leaf_decor_mut().set_prefix(format!("{lead}{own}"));
+        }
+    }
 }
 
 fn unremove(doc: &mut toml_edit::DocumentMut, revived: &[String]) {
@@ -309,6 +342,9 @@ fn remove_at(table: &mut toml_edit::Table, tables: &[&str], leaf: &str) {
 
 fn fold_table(into: &mut toml_edit::Table, from: &toml_edit::Table, top: bool) {
     for (k, item) in from.iter() {
+        if top && k == DISCARDED_KEY {
+            continue;
+        }
         match item {
             toml_edit::Item::Table(t) => {
                 let dst = into
@@ -370,10 +406,7 @@ mod tests {
         let text = merge_delta_texts(&[
             part("config-delta.toml", "[spira]\nk = 1\n"),
             part("config-delta.d/a.toml", "removed = [\"spira.x\"]\n"),
-            part(
-                "config-delta.d/b.toml",
-                "removed = [\"spira.y\"]\n",
-            ),
+            part("config-delta.d/b.toml", "removed = [\"spira.y\"]\n"),
         ])
         .unwrap()
         .unwrap();
@@ -388,6 +421,54 @@ mod tests {
         assert_eq!(list("removed"), ["spira.x", "spira.y"]);
         assert_eq!(v["spira"]["k"].as_integer(), Some(1));
         assert!(crate::delta_added(&text).is_ok());
+    }
+
+    const TASKS_BASE: &str = "# kept\nremoved_tasks = [\"t.one\"]\nremoved = [\"spira.x\"]\n";
+    const TASKS_A: &str = "removed_tasks = [\"t.one\", \"t.two\"]\n";
+    const TASKS_B: &str = "removed_tasks = [\"t.one\", \"t.three\"]\n[spira]\nk = 1\n";
+
+    fn tasks_parts() -> Vec<(String, String)> {
+        vec![
+            part("config-delta.toml", TASKS_BASE),
+            part("config-delta.d/a.toml", TASKS_A),
+            part("config-delta.d/b.toml", TASKS_B),
+        ]
+    }
+
+    #[test_id(tpnlp3v)]
+    #[test]
+    fn differing_removed_tasks_lists_never_conflict_and_are_not_merged() {
+        let text = merge_delta_texts(&tasks_parts()).unwrap().unwrap();
+        let v: Value = text.parse().unwrap();
+        assert!(v.get("removed_tasks").is_none(), "{text}");
+        assert_eq!(v["spira"]["k"].as_integer(), Some(1));
+        assert!(crate::delta_added(&text).is_ok());
+    }
+
+    #[test_id(t48eh0f)]
+    #[test]
+    fn folding_drops_removed_tasks_keeps_the_rest_and_is_idempotent() {
+        let dir = testkit::TempDir::new("fold-removed-tasks");
+        let spira = dir.path();
+        std::fs::create_dir_all(spira.join(DELTA_DIR)).unwrap();
+        std::fs::write(spira.join(DELTA_FILE), TASKS_BASE).unwrap();
+        std::fs::write(spira.join(DELTA_DIR).join("a.toml"), TASKS_A).unwrap();
+        std::fs::write(spira.join(DELTA_DIR).join("b.toml"), TASKS_B).unwrap();
+        let before = delta_text(spira).unwrap().unwrap();
+        fold_fragments(spira).unwrap();
+        let folded = std::fs::read_to_string(spira.join(DELTA_FILE)).unwrap();
+        assert!(!folded.contains("removed_tasks"), "{folded}");
+        assert!(
+            folded.contains("# kept") && folded.contains("spira.x") && folded.contains("k = 1")
+        );
+        assert!(fragment_paths(spira).unwrap().is_empty());
+        let norm = |t: &str| t.parse::<Value>().unwrap();
+        assert_eq!(norm(&before), norm(&delta_text(spira).unwrap().unwrap()));
+        fold_fragments(spira).unwrap();
+        assert_eq!(
+            folded,
+            std::fs::read_to_string(spira.join(DELTA_FILE)).unwrap()
+        );
     }
 
     #[test_id(t732p1y)]
