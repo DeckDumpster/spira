@@ -2803,7 +2803,6 @@ dependencies = [
  "task-declaration",
  "task-kernel",
  "tasks-batcher",
- "tasks-intake",
  "tasks-landing",
  "tasks-reconcile",
  "tasks-sentinel",
@@ -3163,35 +3162,6 @@ dependencies = [
  "testkit",
  "tsd",
  "watchtower",
-]
-
-[[package]]
-name = "tasks-intake"
-version = "0.1.0"
-dependencies = [
- "decider",
- "deciders",
- "duty",
- "filings-collect",
- "gh-intake",
- "groomer",
- "incident",
- "mimir-trigger",
- "reconciler-engine",
- "release",
- "runtime",
- "runtime-host",
- "serde",
- "serde_json",
- "spira-config",
- "spira-pub",
- "spira-store",
- "spira-test-id",
- "store-view",
- "strand",
- "task-declaration",
- "task-kernel",
- "testkit",
 ]
 
 [[package]]
@@ -4187,19 +4157,21 @@ dependencies = [
 name = "worker-github"
 version = "0.1.0"
 dependencies = [
+ "deciders",
  "gh-intake",
  "ports",
  "runtime",
  "runtime-host",
  "runtime-watchers",
+ "serde",
  "serde_json",
  "spira-config",
  "spira-otel",
+ "spira-pub",
  "spira-runtime",
  "spira-store",
  "spira-test-id",
  "task-kernel",
- "tasks-intake",
  "tasks-landing",
  "tasks-sentinel",
  "tasks-watch",
@@ -4215,7 +4187,9 @@ dependencies = [
  "deciders",
  "dwarf",
  "filings-collect",
+ "groomer",
  "incident",
+ "mimir-trigger",
  "release",
  "runtime",
  "runtime-host",
@@ -4229,8 +4203,8 @@ dependencies = [
  "spira-store",
  "spira-test-id",
  "state-store-sqlite",
+ "store-view",
  "task-kernel",
- "tasks-intake",
  "tasks-reconcile",
  "tasks-sentinel",
  "tasks-sweeps",
@@ -4268,6 +4242,7 @@ version = "0.1.0"
 dependencies = [
  "cockpit-ops",
  "deciders",
+ "duty",
  "incident",
  "mail",
  "ports",
@@ -4286,7 +4261,6 @@ dependencies = [
  "spira-test-id",
  "system-paths",
  "task-kernel",
- "tasks-intake",
  "tasks-reconcile",
  "tasks-sentinel",
  "testkit",

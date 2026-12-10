@@ -1,0 +1,5 @@
+stream = "task.trigger.warden"
+
+[pools]
+"trigger.warden.observe" = "store"
+"trigger.warden.file" = "store"

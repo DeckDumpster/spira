@@ -258,3 +258,76 @@ pub fn declared_wake<D: decider::Decider>(
         ..Default::default()
     }
 }
+
+/// Declared facts handed over as given: each ask whose fact is named gets its text, and every ask
+/// is kept so a test reads what the decider asked for.
+#[derive(Default)]
+pub struct Given {
+    pub reads: Vec<(&'static str, String)>,
+    pub asked: std::sync::Mutex<Vec<decider::Ask>>,
+}
+
+impl Given {
+    pub fn of(reads: &[(&'static str, &str)]) -> Given {
+        Given {
+            reads: reads.iter().map(|(f, t)| (*f, t.to_string())).collect(),
+            ..Given::default()
+        }
+    }
+}
+
+impl runtime::facts::FactSource for Given {
+    fn fetch(&self, _: &str, asks: &[decider::Ask]) -> Result<decider::Facts, String> {
+        self.asked.lock().unwrap().extend(asks.iter().cloned());
+        let mut facts = decider::Facts::default();
+        for ask in asks {
+            if let decider::Ask::Read { fact, .. } = ask {
+                if let Some((_, text)) = self.reads.iter().find(|(f, _)| f == fact) {
+                    facts.reads.insert(fact.clone(), text.clone());
+                }
+            }
+        }
+        Ok(facts)
+    }
+}
+
+/// [`registration_with_row`] with every key the declaration names pinned to `1` but those `set`.
+pub fn registered<D: decider::Decider + Default + 'static>(
+    declaration: &str,
+    row: &str,
+    set: &[(&str, &str)],
+) -> (task_declaration::Declaration, runtime::event::Registration) {
+    let keys = task_declaration::parse(declaration)
+        .expect("the declaration parses")
+        .keys;
+    let config: Vec<(&str, &str)> = keys
+        .iter()
+        .map(|k| {
+            let v = set.iter().find(|(s, _)| s == k).map_or("1", |(_, v)| *v);
+            (k.as_str(), v)
+        })
+        .collect();
+    registration_with_row::<D>(declaration, row, &config)
+}
+
+/// A rig over `reg` with its facts given, and the stream and tick the declaration journals on.
+pub fn rig_of(
+    declared: &task_declaration::Declaration,
+    reg: runtime::event::Registration,
+    given: std::sync::Arc<Given>,
+) -> (runtime::taskrig::TaskRig, String, runtime::event::EventKind) {
+    let (_, stream, tick) = task_kernel::decide::boot_on(
+        &declared.name,
+        declared.stream.as_deref(),
+        declared.tick.as_deref(),
+    );
+    let rig = runtime::taskrig::TaskRig::new(1, reg)
+        .expect("the row boots")
+        .with_facts(given);
+    (rig, stream.to_string(), tick)
+}
+
+/// What the rig was asked for, by name.
+pub fn names(rig: &runtime::taskrig::TaskRig) -> Vec<String> {
+    rig.requested().iter().map(|r| r.name.clone()).collect()
+}

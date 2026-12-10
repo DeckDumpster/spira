@@ -7,7 +7,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use conditions::{fnv1a, Change};
-use decider::{Arg, Ask, Asked, Decider, Decision, Effect, Event, Facts, Input, Outcome, Request, Row, Values, PUBLISH};
+use decider::{Arg, Ask, Asked, Decider, Decision, Effect, Event, Facts, Input, Outcome, Request, Row, Values, Watch, PUBLISH, STORE_CALL};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
@@ -16,10 +16,8 @@ pub const STREAM: &str = "task.duties";
 pub const TICK: &str = "duties.tick";
 pub const STATE: &str = "duties.state";
 pub const RELEASE: &str = "duties.release";
-pub const MARK_DUE: &str = "duties.mark-due";
-pub const MARK_OVERDUE: &str = "duties.mark-overdue";
 pub const MAIL: &str = "duties.mail";
-pub const EFFECTS: &[&str] = &[RELEASE, MARK_DUE, MARK_OVERDUE, MAIL, PUBLISH];
+pub const EFFECTS: &[&str] = &[RELEASE, STORE_CALL, MAIL, PUBLISH];
 pub const READS: &[&str] = &["lifecycle/", "duties/", "batches/"];
 pub const KEYS: &[&str] = &["SPIRA_RELEASES"];
 /// The most recent commits of the active release read for the items it names: one `git log`.
@@ -152,14 +150,6 @@ pub struct ReleaseLook {
     pub items: BTreeSet<String>,
     /// The asked items some commit of the whole history names.
     pub named: BTreeSet<String>,
-}
-
-/// What [`MARK_DUE`] and [`MARK_OVERDUE`] answer.
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(default)]
-pub struct Marked {
-    pub moved: bool,
-    pub duty: Duty,
 }
 
 /// What the keys a turn was woken by moved.
@@ -367,8 +357,12 @@ fn publish(duty: &Duty, value: Option<Value>, now_ms: u64) -> Effect {
     })
 }
 
-fn mark_due(d: &Duty) -> Effect {
-    request(MARK_DUE, format!("{NAME}/{}/due/{}", d.duty_id, d.version), d, ACT_DEADLINE_MS)
+fn mark(d: &Duty, as_: &str) -> Effect {
+    Effect::Request(Request::store_call(
+        &format!("{NAME}/{}/{as_}/{}", d.duty_id, d.version),
+        &["mark-duty", &d.duty_id, "--as", as_],
+        ACT_DEADLINE_MS,
+    ))
 }
 
 /// What a turn calls for.
@@ -381,7 +375,7 @@ struct Plan {
 impl Plan {
     fn due(&mut self, d: &Duty, holds: bool) {
         if holds && self.marked.insert(d.duty_id.clone()) {
-            self.effects.push(mark_due(d));
+            self.effects.push(mark(d, "due"));
         }
     }
 }
@@ -500,12 +494,7 @@ impl Decide {
             deadline = Some(now_s);
         }
         for d in passed.into_iter().take(OVERDUE_BATCH) {
-            plan.effects.push(request(
-                MARK_OVERDUE,
-                format!("{NAME}/{}/overdue/{}", d.duty_id, d.version),
-                d,
-                ACT_DEADLINE_MS,
-            ));
+            plan.effects.push(mark(d, "overdue"));
         }
         if !judge.is_empty() {
             plan.effects.push(request(
@@ -562,16 +551,14 @@ impl Decide {
         }
     }
 
-    /// The topic and the mail a mark that moved calls for.
+    /// The topic and the mail a mark that moved calls for; a mark the machine refused arrives as
+    /// a failure and calls for nothing.
     fn marked(&self, input: &Input<'_, Carry, Config>, overdue: bool, body: &str) -> Decision<Carry> {
         let carry = input.carried;
-        let Ok(marked) = serde_json::from_str::<Marked>(body) else {
+        let Ok(duty) = serde_json::from_str::<Duty>(body) else {
             return quiet(carry);
         };
-        if !marked.moved {
-            return quiet(carry);
-        }
-        let duty = &marked.duty;
+        let duty = &duty;
         let state = if overdue { "OVERDUE" } else { "DUE" };
         let value = duty.topic_value(state);
         let mut next = carry.clone();
@@ -593,6 +580,15 @@ impl Decide {
     }
 }
 
+/// Whether the `mark-duty` call asked was for overdue; `None` for any other store call.
+fn marked_as(input: &str) -> Option<bool> {
+    let argv = decider::store_argv(input)?;
+    match argv.as_slice() {
+        [verb, _, flag, as_] if verb == "mark-duty" && flag == "--as" => Some(as_ == "overdue"),
+        _ => None,
+    }
+}
+
 fn held(duty: &Duty, topic: Value) -> Held {
     Held {
         owner: duty.owner.clone(),
@@ -606,6 +602,8 @@ impl Decider for Decide {
     type Config = Config;
 
     const ROWS: &'static [Row] = &[Row::Map("held"), Row::Field("ids")];
+    const WATCHES: &'static [Watch] = &[Watch::PathUnder("SPIRA_RELEASES", "current")];
+    const DELIVERS_KEYS: bool = true;
 
     fn min_gap_ms(_: &Config) -> u64 {
         STEP_MS
@@ -629,8 +627,10 @@ impl Decider for Decide {
                 outcome: Outcome::Succeeded(body),
             } => match asked.name.as_str() {
                 RELEASE => self.released(input, asked, body),
-                MARK_DUE => self.marked(input, false, body),
-                MARK_OVERDUE => self.marked(input, true, body),
+                STORE_CALL => match marked_as(&asked.input) {
+                    Some(overdue) => self.marked(input, overdue, body),
+                    None => quiet(input.carried),
+                },
                 _ => quiet(input.carried),
             },
             Event::Answered { .. } | Event::Heard { .. } => quiet(input.carried),

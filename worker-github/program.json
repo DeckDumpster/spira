@@ -4,11 +4,18 @@
     "intake.gh.observe",
     "intake.gh_closeout.drain",
     "watch.runtime.observe",
-    "deploy.verdict.observe"
+    "deploy.verdict.observe",
+    "intake.gh.file_work",
+    "intake.gh.file_untrusted",
+    "intake.gh.digest",
+    "intake.gh.unverifiable",
+    "intake.gh.publish",
+    "intake.gh_closeout.observe"
   ],
   "default_answers": {
     "intake.gh.observe": "{}",
     "watch.runtime.observe": "{}",
-    "deploy.verdict.observe": "{}"
+    "deploy.verdict.observe": "{}",
+    "intake.gh_closeout.observe": "{}"
   }
 }
