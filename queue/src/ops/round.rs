@@ -5242,6 +5242,7 @@ fn certify_pass(
 }
 
 /// The (repo, tree) certificate a green full-corpus pass earns. Rewriting it is harmless.
+#[allow(clippy::too_many_arguments)]
 pub(super) fn write_round_certificate(
     w: &World,
     label: &str,
