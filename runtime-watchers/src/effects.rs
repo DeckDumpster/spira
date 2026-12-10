@@ -7,13 +7,11 @@ use std::time::Duration;
 
 use crate::forge::Forge;
 use crate::reconciler_config::Reconciler;
-use crate::row_host::RowHost;
 use task_kernel::world::World;
 
 /// What a standing duty reads of its host: the pieces of the host's effects it runs over.
 pub struct Standing<'a> {
     pub reconciler: &'a Option<Reconciler>,
-    pub row_host: &'a Option<Arc<RowHost>>,
     pub world: &'a World,
     pub forge: &'a Forge,
     pub mail: Option<crate::reconcile_host::SendMail>,

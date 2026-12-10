@@ -1,17 +1,17 @@
 # reconciler
 
 `reconciler` holds the deterministic duties of the host: for each gap between what the host should look
-like and what it does look like, a row of the reconciler's one engine (`rows`, below) takes one bounded
-step, or, when it declares none, hands the gap to Ops after grace. The library is run in-process by the
-scheduler's `reconciler` task (`runtime-watchers/tasks/reconciler/`); there is no program.
-One standing duty sits beside the rows: the hold sweep, its own scheduler task (`hold-sweep`). Hysteresis and the engine come from `reconciler-engine`; desired values come
-from `desired-state`.
+like and what it does look like, a decider on the scheduler (`deciders/<name>/`) takes one bounded
+step, or hands the gap to Ops after grace. The library supplies what those deciders and the programs
+under them read and run; there is no program and no `reconciler` task.
+One standing duty sits beside them: the hold sweep, its own scheduler task (`hold-sweep`). Hysteresis comes from
+`reconciler-engine`; desired values come from `desired-state`.
 
 ## Interface
 
 Library entry points used by the scheduler: `Config`, `Seams`, `Host` (a trait for in-process reads),
 `checks_of`, `observe_holds`, `hold_record`, `sweep_holds`,
-`perform_remedy`, `rows`.
+`perform_remedy`.
 
 Config keys read by `Config::from_lookup`: `SPIRA_RUN`, `SPIRA_RECONCILER_GRACE_SECS`,
 `SPIRA_RECONCILER_SHADOW_KINDS`, `SPIRA_MAX_DWARVES`, `SPIRA_MAX_LIVE_DWARVES`, `SPIRA_QUEUE_DIR`,
@@ -32,11 +32,11 @@ The hold sweep carries its own state in its task's journaled book (`hold-sweep.j
 
 ## How it works
 
-### Rows
+### Deciders
 
-The engine (`reconciler_engine::table::Engine`) hosts no row now. Every duty it once held is a decider on the scheduler (`deciders/<name>/`): `fleet` and `lc-orphans` among them, each handed the unit facts it needs by the host program (`unit.live_dwarves`, `unit.live_rounds`) rather than reading the unit manager.
+Every duty is a decider on the scheduler (`deciders/<name>/`): `fleet` and `lc-orphans` among them, each handed the unit facts it needs by the host program (`unit.live_dwarves`, `unit.live_rounds`) rather than reading the unit manager.
 
-`junk-row`, `hold-lift` and `epic-edges` are not rows of this engine: each is a decider on the scheduler (`deciders/<name>/`), taking one step per turn from the store and handing a gap it cannot close to an incident. Nor are the host rows `units`, `disk`, `cockpit`, `release`, `untagged-images` and `queue-lock-age`: each is a decider over what the `source-host` program reads, which also runs their steps. `batch-landed`, `queue-mergeable`, `queue-stranded-runs`, `main-health` and
+`junk-row`, `hold-lift` and `epic-edges` take one step per turn from the store and hand a gap they cannot close to an incident. `units`, `disk`, `cockpit`, `release`, `untagged-images` and `queue-lock-age` are deciders over what the `source-host` program reads, which also runs their steps. `batch-landed`, `queue-mergeable`, `queue-stranded-runs`, `main-health` and
 `transition-topics` are deciders over what the `source-reconciler` program reads of git, the forge and the broker;
 `observe_main_health` is the fence read it runs.
 
@@ -61,4 +61,4 @@ has passed, or whose owner has landed, get one reminder each.
 Unit tests in `src/lib.rs` cover each observer against a fake `Host` or stand-in programs created with
 `testkit` and `perform_remedy`. `hold_sweep.rs` carries its own unit tests with
 recorded store answers. `tests/no_fork_edges.rs` (feature `integration`) checks the source for unmarked
-launches of harness programs; remedy programs are the marked exception. The scheduler-hosted rows are driven by the simulator's tests under `sim/tests/`, including the six moved checks. Remedies against a real unit manager, forge or container store are not exercised.
+launches of harness programs; remedy programs are the marked exception. The deciders are driven by their own tests and the simulator's under `sim/tests/`. Remedies against a real unit manager, forge or container store are not exercised.

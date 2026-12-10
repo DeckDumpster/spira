@@ -374,7 +374,6 @@ fn dispatch_watermark(args: &[String]) -> Option<(i32, String)> {
 enum Kind {
     Lifecycle,
     Closeout,
-    ReconcilerRow,
     GitFact,
     WorkRequest,
     Primitive,
@@ -386,8 +385,6 @@ fn kind_of(verb: &str) -> Option<Kind> {
         Some(Kind::Lifecycle)
     } else if verb == super::gh_closeout::VERB {
         Some(Kind::Closeout)
-    } else if verb == super::reconciler_rows::VERB {
-        Some(Kind::ReconcilerRow)
     } else if verb == super::git_facts::VERB {
         Some(Kind::GitFact)
     } else if verb == super::work_requests::VERB {
@@ -475,7 +472,6 @@ fn serve_on<B: state_store::Backend>(store: &Store<B>, args: &[String]) -> Optio
             }
         }
         Kind::Closeout => super::gh_closeout::run(store, args, &call_request_id()),
-        Kind::ReconcilerRow => super::reconciler_rows::run(store, args, &call_request_id()),
         Kind::GitFact => super::git_facts::run(
             store,
             args,
@@ -556,6 +552,13 @@ fn sections_on<B: state_store::Backend>(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test_id(tn9s0et)]
+    #[test]
+    fn the_retired_row_engine_verb_is_not_served_while_a_served_verb_is() {
+        assert!(kind_of("gh-closeout").is_some(), "the matcher finds a served verb");
+        assert!(kind_of("reconciler-row").is_none());
+    }
 
     /// The fixture config the served options are read from, and the slow-query log in `dir`. The
     /// guard is exclusive, so no two of these stores stamp the writer's holder at once.

@@ -354,6 +354,11 @@ pub const MIGRATIONS: &[&[&str]] = &[
         "DROP TABLE m10_asks",
         "DROP TABLE m10_newest",
     ],
+    // 11 (sp-wlwjbn): the row engine's per-row records under `reconciler/rows/` are dropped from
+    // `latest`; nothing reads them once the deciders carry their own state. History is untouched.
+    &[
+        "DELETE FROM latest WHERE key >= CAST('reconciler/rows/' AS BLOB) AND key < CAST('reconciler/rows0' AS BLOB)",
+    ],
 ];
 
 #[cfg(test)]

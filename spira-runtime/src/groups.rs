@@ -52,7 +52,7 @@ pub static COMPOSITION: Composition<Settings, Effects> = Composition {
     classes: GROUP_CLASSES,
     shared_classes: SHARED_CLASSES,
     declared: DECLARED,
-    extra_forge_kinds: |s| runtime_watchers::row_host::forge_kinds(&s.reconciler_rows),
+    extra_forge_kinds: |_| Default::default(),
     unit_ran: task_kernel::unit_ran::NAME,
     repin_hold: tasks_batcher::repin_hold,
     routes: OnceLock::new(),

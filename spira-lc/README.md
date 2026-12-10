@@ -71,7 +71,7 @@ Primitive verbs read or write one row. Everything else is built from them.
 | Mending | `mending pickup\|event\|mend\|carry\|tips\|sweep\|close-ended\|list`, `mend-watch` | The mending rows |
 | Readiness and claims | `claimable`, `publish-readiness`, `mark-rejudge` | What may be claimed now |
 | Incoming hold | `incoming-hold set --owner O --why T --review-by ISO`, `show`, `off`, `lift <id> --actor A` | The switch under which every row born `READY` or `SUBMITTED`, or promoted, is written already held; `world hold-incoming` and `release-incoming` are its callers |
-| Conditions and incidents | `condition set\|clear\|ack\|silence\|list`, `incidents raise\|claim\|record\|retry\|list`, `gh-closeout pending\|show\|done\|asked\|failed`, `reconciler-row list\|put\|delete` | Standing conditions each watcher keeps, incidents awaiting filing, the closing of external issues, and the row engine's record of each gap it stepped |
+| Conditions and incidents | `condition set\|clear\|ack\|silence\|list`, `incidents raise\|claim\|record\|retry\|list`, `gh-closeout pending\|show\|done\|asked\|failed` | Standing conditions each watcher keeps, incidents awaiting filing, the closing of external issues |
 | Desired state | `section get\|list\|snapshot\|apply-spec\|publish-status`, `lock show\|acquire\|renew\|release`, `publish-section lifecycle` | Spec and status sections and locks; JSON answers |
 | Content door | `content list\|show\|search\|dep ...\|label ...\|comments ...\|note\|close\|update\|create\|set-state\|kv ...\|remember\|forget\|recall ...`, `plan items\|edges\|children\|inflow\|repo-labels\|watermark\|stamp\|schema` | Reads and an allow-listed set of narrow writes on the planning store, as SQL |
 | Work layer | `work <bead> <verb> ...`, `work-request`, `work-exec <id>`, `work-run` | What a dwarf may do, checked against its persona |
@@ -152,7 +152,7 @@ key has a revision, and a write names the revision it expects.
 | `events/<rev>` | The audit log: one entry per attempted transition, refusals included |
 | `history/<id>/...`, `facts/<bead>/<request>` | Per-bead history entries and facts (attempts, poison, kept logs) |
 | `stays/`, `edges/`, `refusals/`, `landed/at/` (each with a cursor) | Tallies folded from the audit log, which answer the `ops-*` views without reading the log |
-| `conditions/<owner>/<key>`, `incidents/...`, `gh-closeout/<bead>`, `reconciler/rows/<row>` | Watcher conditions, incidents, external-issue closings, the row engine's record |
+| `conditions/<owner>/<key>`, `incidents/...`, `gh-closeout/<bead>` | Watcher conditions, incidents, external-issue closings |
 | `runtime/...` | The scheduler's journal: state, effects, schedule, done and poison marks |
 | `work-requests/<id>` and its index | Recorded work verbs waiting for the scheduler to run them |
 | `git-facts/<kind>/...`, `topics/<family>`, `planning/watermark`, `planning-closed` | Cached git answers, the topic tap, and the planning store's high-water mark |
