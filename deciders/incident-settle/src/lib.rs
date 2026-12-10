@@ -688,7 +688,7 @@ impl Decide {
         let mut incidents = text(&["content", "list", "--limit", "0", "--json"]);
         incidents.extend(
             nonwork_pure::status_args(nonwork_pure::Kind::Incident, nonwork_pure::Which::Open)
-                .map(|a| Arg::Text(a)),
+                .map(Arg::Text),
         );
         incidents.extend([Arg::text("--label-any"), Arg::text(label)]);
         let mut asks = vec![
