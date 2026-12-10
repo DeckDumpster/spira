@@ -58,6 +58,11 @@ pub fn parses(fact: &str, body: &str) -> Result<(), String> {
     }
 }
 
+/// The unit manager the host checks read.
+fn units(env: &Env) -> std::sync::Arc<dyn runtime::units::Units> {
+    runtime::units::host((env.getenv)("SPIRA_SYSTEMCTL").as_deref())
+}
+
 fn said(fact: &str, seen: &impl serde::Serialize) -> Result<String, String> {
     serde_json::to_string(seen).map_err(|e| format!("{fact}: {e}"))
 }

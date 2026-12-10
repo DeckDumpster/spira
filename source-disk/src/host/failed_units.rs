@@ -55,7 +55,7 @@ pub fn read(env: &Env, input: &str) -> Result<String, String> {
     } else {
         serde_json::from_str(input).map_err(|e| format!("{FACT} input: {e}"))?
     };
-    let units = runtime::units::host((env.getenv)("SPIRA_SYSTEMCTL").as_deref());
+    let units = super::units(env);
     let failed = watchtower::failed_units::gather(&*units);
     super::said(
         FACT,

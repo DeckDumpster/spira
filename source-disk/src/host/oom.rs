@@ -34,7 +34,7 @@ pub fn read(env: &Env) -> Result<String, String> {
     let hold_secs = (env.getenv)("SPIRA_OOM_HOLD_SECS")
         .and_then(|v| v.parse().ok())
         .unwrap_or(21600);
-    let units = runtime::units::host((env.getenv)("SPIRA_SYSTEMCTL").as_deref());
+    let units = super::units(env);
     super::said(FACT, &seen(&*units, &glob, hold_secs))
 }
 

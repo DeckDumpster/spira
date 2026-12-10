@@ -112,7 +112,7 @@ pub fn read(env: &Env) -> Result<String, String> {
         Seen::default()
     } else {
         let glob = (env.cfg)("SPIRA_RELEASE_CURRENCY_UNITS")?;
-        let units = runtime::units::host((env.getenv)("SPIRA_SYSTEMCTL").as_deref());
+        let units = super::units(env);
         seen(&*units, &releases, &glob, &process_exe)
     };
     super::said(FACT, &seen)
