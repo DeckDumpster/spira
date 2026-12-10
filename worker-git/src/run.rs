@@ -925,6 +925,14 @@ pub(crate) mod tests {
         assert_eq!(run(&env, bl::PAUSE_ASK, "{}"), Ok("asked {}".into()));
     }
 
+    #[test_id(t6ai04r)]
+    #[test]
+    fn landings_ask_runs_through_the_table_and_a_mail_that_cannot_open_is_its_refusal() {
+        let root = testkit::TempDir::new("git-landing-ask");
+        let env = env(root.path(), &Arc::default());
+        assert_eq!(run(&env, landing::ASK, "{}"), Err("no mail here".into()));
+    }
+
     #[test_id(t4cjeop)]
     #[test]
     fn a_forge_batch_for_an_unregistered_repo_is_refused_before_any_forge_call() {
