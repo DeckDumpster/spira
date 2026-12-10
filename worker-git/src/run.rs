@@ -268,7 +268,12 @@ pub const TABLE: &[(&str, Runner)] = &[
 fn steward_observe(env: &Env, input: &str) -> Result<String, String> {
     let asked: steward_change::Asked = serde_json::from_str(input).unwrap_or_default();
     let allowed = (env.pins)("SPIRA_STEWARD_DEADLINE_SECS")?;
-    let git = |dir: &std::path::Path, args: &[&str]| env.git_read(dir, args);
+    let bound = spira_config::bounded::CALL_TIMEOUT_SECS
+        .parse()
+        .map(std::time::Duration::from_secs)
+        .map_err(|e| format!("CALL_TIMEOUT_SECS: {e}"))?;
+    let git =
+        |dir: &std::path::Path, args: &[&str]| tasks_landing::Outside::git(env, dir, args, bound);
     let at = steward_change::Looking {
         lc: &env.lc,
         run: &env.run_dir,
@@ -979,6 +984,55 @@ pub(crate) mod tests {
         for e in batchers {
             assert!(reads(e).is_ok(), "{e}: {:?}", answer(e));
         }
+    }
+
+    #[test_id(texdxdq)]
+    #[test]
+    fn the_doubles_answer_to_each_watcher_observe_reads_as_its_tasks_snapshot_and_skews_asks_for_nothing(
+    ) {
+        let declared = runtime::programs::declared(&testkit::manifest_dir().join("..")).unwrap();
+        let ours = declared.iter().find(|d| d.program == crate::NAME).unwrap();
+        let answer = |e: &str| ours.default_answers.get(e).cloned().unwrap_or_default();
+        let reads = |e: &str| -> Result<(), serde_json::Error> {
+            let a = answer(e);
+            match e {
+                watch_skew::OBSERVE => serde_json::from_str::<watch_skew::Snapshot>(&a).map(drop),
+                watch_ci_spill::OBSERVE => {
+                    serde_json::from_str::<watch_ci_spill::Snapshot>(&a).map(drop)
+                }
+                steward_change::OBSERVE => {
+                    serde_json::from_str::<steward_change::Snapshot>(&a).map(drop)
+                }
+                watch_throughput::OBSERVE => {
+                    serde_json::from_str::<watch_throughput::Snapshot>(&a).map(drop)
+                }
+                watch_transitions::OBSERVE => {
+                    serde_json::from_str::<watch_transitions::Snapshot>(&a).map(drop)
+                }
+                other => panic!("{other} is not an observe"),
+            }
+        };
+        for e in [
+            watch_skew::OBSERVE,
+            watch_ci_spill::OBSERVE,
+            steward_change::OBSERVE,
+            watch_throughput::OBSERVE,
+            watch_transitions::OBSERVE,
+        ] {
+            assert!(reads(e).is_ok(), "{e}: {:?}", answer(e));
+        }
+        let quiet: watch_skew::Snapshot =
+            serde_json::from_str(&answer(watch_skew::OBSERVE)).unwrap();
+        let config = watch_skew::Config {
+            releases: "rel".into(),
+            release_repo: "file:releases".into(),
+            gh_intake_repo: "intake/repo".into(),
+            gh: "gh".into(),
+            run: "run".into(),
+            queue_dir: "q".into(),
+        };
+        let (_, acts) = watch_skew::decide(&Default::default(), &quiet, 0, &config);
+        assert!(acts.is_empty(), "{acts:?}");
     }
 
     #[test_id(twbnz1p)]

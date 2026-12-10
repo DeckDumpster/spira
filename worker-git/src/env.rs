@@ -163,25 +163,6 @@ impl Env {
         }
     }
 
-    /// One git read in `dir`, bounded as `spira_config::bounded` bounds it: its stdout, or why not.
-    pub fn git_read(&self, dir: &Path, args: &[&str]) -> Result<String, String> {
-        let mut argv = vec!["-C".to_string(), dir.display().to_string()];
-        argv.extend(args.iter().map(|a| a.to_string()));
-        let out = self.proc.run(&runtime::ports::ProcSpec {
-            prog: "git".into(),
-            args: argv,
-            stdin: vec![],
-            deadline: std::time::Duration::from_secs(5),
-        })?;
-        if out.code != Some(0) {
-            return Err(format!(
-                "git {args:?}: {}",
-                String::from_utf8_lossy(&out.stderr).trim()
-            ));
-        }
-        Ok(String::from_utf8_lossy(&out.stdout).into_owned())
-    }
-
     /// sift's ports.
     pub fn sift(&self) -> tasks_sentinel::sift::Ports<'_> {
         tasks_sentinel::sift::Ports {

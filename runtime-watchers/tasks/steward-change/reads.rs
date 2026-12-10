@@ -11,7 +11,14 @@ impl Watched<'_> {
         let now_secs = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .map_or(0, |d| d.as_secs() as i64);
-        let at = Looking::on_host(&client, &self.run_dir, now_secs)?;
+        let at = Looking {
+            lc: &client,
+            run: &self.run_dir,
+            repo_of: &bead::steward::checkout_of,
+            git: &super::observe::git,
+            allowed_secs: spira_config::process::cfg_parse("SPIRA_STEWARD_DEADLINE_SECS")?,
+            now_secs,
+        };
         act(&action, &at, &|product, captures| {
             count_landed(&sink, product, captures)
         })

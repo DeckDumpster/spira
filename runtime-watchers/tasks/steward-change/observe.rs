@@ -30,21 +30,8 @@ pub struct Looking<'a> {
     pub now_secs: i64,
 }
 
-impl<'a> Looking<'a> {
-    /// The host's checkouts and git, over the store `lc` and the run directory `run`, at `now_secs`.
-    pub fn on_host(lc: &'a LcClient, run: &'a Path, now_secs: i64) -> Result<Looking<'a>, String> {
-        Ok(Looking {
-            lc,
-            run,
-            repo_of: &bead::steward::checkout_of,
-            git: &git,
-            allowed_secs: spira_config::process::cfg_parse("SPIRA_STEWARD_DEADLINE_SECS")?,
-            now_secs,
-        })
-    }
-}
-
-fn git(checkout: &Path, args: &[&str]) -> Result<String, String> {
+/// One git read in a checkout on the host, bounded.
+pub(super) fn git(checkout: &Path, args: &[&str]) -> Result<String, String> {
     let out = spira_config::bounded::bounded("git")
         .arg("-C")
         .arg(checkout)
