@@ -926,7 +926,7 @@ pub mod edge {
         repo: &batcher_cut::io::Repo,
         r: &io::OpenRound,
     ) -> Option<RedRecord> {
-        if !r.red || r.red_suites.is_empty() {
+        if !r.red || r.phase != "attributing" || r.red_suites.is_empty() {
             return None;
         }
         let evidence = io::red_named(&env.run, &r.id, &r.red_suites);
