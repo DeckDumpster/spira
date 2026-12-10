@@ -11,6 +11,7 @@ members = [
     "task-declaration",
     "source-disk",
     "worker-housekeeping",
+    "worker-host",
     "unify",
     "ports",
     "system-paths",

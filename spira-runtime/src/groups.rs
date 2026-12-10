@@ -14,16 +14,10 @@ pub type Task = task_kernel::Task<Settings, Effects>;
 
 include!(concat!(env!("OUT_DIR"), "/declared.rs"));
 
-/// Effects more than one task emits: the watch publish, and the unit manager's verbs
-/// (`runtime::units::EFFECTS`), each run on `Effects::units`.
-static SHARED: &[(&str, crate::effects::Runner)] = &[
-    (WATCH_PUBLISH, |e, _, s| e.watch_publish(&s.input)),
-    (units::UNIT_START, |e, _, s| e.unit(s)),
-    (units::UNIT_STOP, |e, _, s| e.unit(s)),
-    (units::UNIT_RESTART, |e, _, s| e.unit(s)),
-    (units::UNIT_FACTS, |e, _, s| e.unit(s)),
-    (units::UNIT_START_INSTALLED, |e, _, s| e.unit(s)),
-];
+/// Effects more than one task emits and the scheduler runs: the watch publish. The unit
+/// manager's verbs are the host program's.
+static SHARED: &[(&str, crate::effects::Runner)] =
+    &[(WATCH_PUBLISH, |e, _, s| e.watch_publish(&s.input))];
 
 /// Effects that run through a halt whichever task asks for them: a watch topic is how a stopped
 /// world still reaches the Concierge.

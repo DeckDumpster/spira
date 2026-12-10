@@ -41,7 +41,6 @@ pub struct Effects {
     pub units: Option<Arc<dyn runtime::units::Units>>,
     /// The VM pool the cockpit document's VM rows are read from; none reads as an error row.
     pub vm_pool: Option<Arc<round_vm::pool::Pool>>,
-    pub overrides_held: runtime_watchers::wiki_git::Held,
     /// Where the gate worker's moves of the gate queue are said, built at its first use.
     pub gate_say: OnceLock<landing_pass::gateq::Say>,
     /// The publisher of `ref/<repo>/<refname>` for the refs this process moves.
@@ -69,7 +68,12 @@ impl EffectRunner for Effects {
     fn run(&self, key: &str, spec: &EffectSpec) -> Result<String, String> {
         let programs = self.programs.as_deref();
         if programs.is_some_and(|p| runtime::programs::route(p, spec, 0).is_some()) {
-            return runtime_host::programs::ask(programs, spec);
+            self.watch_track(&spec.input);
+            let said = runtime_host::programs::ask(programs, spec);
+            if said.is_ok() {
+                self.unit_moved(spec);
+            }
+            return said;
         }
         COMPOSITION.run(self, key, spec)
     }

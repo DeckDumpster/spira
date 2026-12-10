@@ -542,40 +542,42 @@ fn shows_closed(lc: &spira_store::lc_call::LcClient, id: &str) -> bool {
     spira_config::nonwork::row_closed(spira_config::nonwork::Kind::Ask, row)
 }
 
-/// Every act's runner, by `spec.name`. The check is the one child that stays: the operator's
-/// `bash -c <cmd>`, bounded, through `runtime::ports::Proc`.
+/// The runner of [`CHECK`]: the operator's `bash -c <cmd>`, bounded, through `proc`. A command
+/// that could not run reads as the bound's exit, 124.
+pub fn check(proc: &dyn runtime::ports::Proc, input: &str) -> Result<String, String> {
+    let j: Job = serde_json::from_str(input).unwrap_or_default();
+    if j.cmd.trim().is_empty() {
+        return Err(format!("{}: an empty VERIFY command is refused", j.id));
+    }
+    let out = proc.run(&runtime::ports::ProcSpec {
+        prog: "bash".into(),
+        args: vec!["-c".into(), j.cmd.clone()],
+        stdin: vec![],
+        deadline: std::time::Duration::from_secs(j.timeout_secs.max(1)),
+    });
+    let (rc, output) = match out {
+        Ok(o) => (
+            o.code.unwrap_or(124),
+            format!(
+                "{}{}",
+                String::from_utf8_lossy(&o.stdout),
+                String::from_utf8_lossy(&o.stderr)
+            ),
+        ),
+        Err(why) => (124, why),
+    };
+    serde_json::to_string(&CheckOutcome {
+        id: j.id,
+        rc,
+        output,
+    })
+    .map_err(|e| e.to_string())
+}
+
+/// The store acts' runner, by `spec.name`.
 pub fn run(e: &impl crate::Host, spec: &runtime::EffectSpec) -> Result<String, String> {
-    use runtime::ports::Proc;
     let j: Job = serde_json::from_str(&spec.input).unwrap_or_default();
     match spec.name.as_str() {
-        CHECK => {
-            if j.cmd.trim().is_empty() {
-                return Err(format!("{}: an empty VERIFY command is refused", j.id));
-            }
-            let out = runtime::ports::SysProc.run(&runtime::ports::ProcSpec {
-                prog: "bash".into(),
-                args: vec!["-c".into(), j.cmd.clone()],
-                stdin: vec![],
-                deadline: std::time::Duration::from_secs(j.timeout_secs.max(1)),
-            });
-            let (rc, output) = match out {
-                Ok(o) => (
-                    o.code.unwrap_or(124),
-                    format!(
-                        "{}{}",
-                        String::from_utf8_lossy(&o.stdout),
-                        String::from_utf8_lossy(&o.stderr)
-                    ),
-                ),
-                Err(why) => (124, why),
-            };
-            serde_json::to_string(&CheckOutcome {
-                id: j.id,
-                rc,
-                output,
-            })
-            .map_err(|e| e.to_string())
-        }
         CLOSE => close(&crate::lc(e), &j),
         WITHDRAW => {
             let client = crate::lc(e);
@@ -656,7 +658,6 @@ impl<S: task_kernel::Settings + 'static, E: crate::Host + Needs> Row<S, E> {
                 e.watch_track(&s.input);
                 observe(e, e.ask_label())
             }),
-            (CHECK, |e, _, s| run(e, s)),
             (CLOSE, |e, _, s| run(e, s)),
             (WITHDRAW, |e, _, s| run(e, s)),
         ],
