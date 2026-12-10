@@ -7,12 +7,20 @@ publish = false
 autotests = false
 description = "tasks-reconcile — the scheduler's reconcile tasks: asks.verify, incident.alarms, incident.settle, mail.reconcile and the content and section reconcilers."
 
+[package.metadata.spira]
+test-bins = ["spira-config", "spira-lc"]
+
 [lib]
 name = "tasks_reconcile"
 path = "src/lib.rs"
 
+[[test]]
+name = "content_close"
+path = "tasks/content.close/it.rs"
+required-features = ["integration"]
+
 [features]
-integration = ["decider/integration", "deciders/integration", "incident/integration", "mail/integration", "reconciler-engine/integration", "runtime/integration", "spira-config/integration", "spira-store/integration", "task-kernel/integration", "spira-test-id/integration", "tsd/integration", "task-declaration/integration"]
+integration = ["decider/integration", "deciders/integration", "incident/integration", "mail/integration", "reconciler-engine/integration", "runtime/integration", "spira-config/integration", "spira-store/integration", "task-kernel/integration", "spira-test-id/integration", "tsd/integration", "task-declaration/integration", "runtime-host/integration", "testkit/integration"]
 
 [build-dependencies]
 task-declaration = { path = "../task-declaration" }
@@ -32,4 +40,6 @@ task-kernel = { path = "../task-kernel" }
 tsd = { path = "../tsd" }
 
 [dev-dependencies]
+runtime-host = { path = "../runtime-host" }
 spira-test-id = { path = "../spira-test-id" }
+testkit = { path = "../testkit" }
