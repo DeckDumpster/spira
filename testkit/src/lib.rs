@@ -1698,3 +1698,20 @@ pub mod otlp {
 /// `spira/testlib/complete.toml` carries the same value as `lc_max_read_ms` for every test-started
 /// serve; a spira-config test pins the two.
 pub const LOADED_HOST_MAX_READ_MS: u64 = 120_000;
+
+pub fn mkdirs(dirs: &[PathBuf]) {
+    for dir in dirs {
+        std::fs::create_dir_all(dir).unwrap();
+    }
+}
+
+/// `probe` retried until it answers; the thing waited on is another process, so only its answer ends the wait.
+pub fn polled<T>(what: &str, mut probe: impl FnMut() -> Option<T>) -> T {
+    for _ in 0..6000 {
+        if let Some(found) = probe() {
+            return found;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(5)); // clock-safe: a 30 s cap on a served process answering
+    }
+    panic!("{what}");
+}

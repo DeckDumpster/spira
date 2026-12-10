@@ -1267,5 +1267,15 @@ pub fn registry_env(
     env
 }
 
+/// The checkout `repo` has in the repo map file `repo_map`.
+pub fn root_in_map(repo_map: &Path, repo: &str) -> Result<String, String> {
+    let text =
+        std::fs::read_to_string(repo_map).map_err(|e| format!("{}: {e}", repo_map.display()))?;
+    let env = BTreeMap::from([("SPIRA_HOME_REPO".to_string(), repo.to_string())]);
+    Registry::new(Some(&text), &env, Path::new("/"))
+        .root(repo)
+        .ok_or_else(|| format!("repo map has no checkout for {repo}"))
+}
+
 #[cfg(test)]
 mod tests;

@@ -4,8 +4,9 @@ use std::sync::Arc;
 use batcher_cut::io;
 use runtime::ports::{Clock, Proc};
 use spira_store::lc_call::LcClient;
-use tasks_batcher::batcher_local::edge;
 use tasks_sentinel::gate_worker;
+
+use crate::batcher_local as edge;
 
 type Pins = Box<dyn Fn(&str) -> Result<String, String> + Send + Sync>;
 type RepoRoot = Box<dyn Fn(&str) -> Result<Option<String>, String> + Send + Sync>;
@@ -65,7 +66,7 @@ pub struct Env {
     pub checkout_of: CheckoutOf,
     /// The world the throughput and transitions watchers read, with the run-volume reads they
     /// keep between passes, for the life of the program.
-    pub alerted: tasks_alert::world::Alerted,
+    pub alerted: crate::alerted::Alerted,
 }
 
 impl Env {
@@ -143,7 +144,7 @@ impl Env {
             forge: Box::new(tasks_landing::queue_step::edge::forge_call),
             batches_on_store,
             publish_kept: Default::default(),
-            alerted: tasks_alert::world::Alerted::new(world),
+            alerted: crate::alerted::Alerted::new(world),
             checkout_of: Box::new(runtime_watchers::steward_change::checkout_of),
             repo_map,
             home_repo,

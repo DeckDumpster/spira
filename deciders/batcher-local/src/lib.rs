@@ -1,6 +1,6 @@
 //! What `batcher.local` decides: its round state machine, the state it carries, its legs, its
-//! policy and the entry points the scheduler calls. It does no input or output; the contract is
-//! in `tasks-batcher`'s `batcher_local` module.
+//! policy and the entry points the scheduler calls. It does no input or output; `contract.md`
+//! beside it is the contract, and `worker-git` runs its requests.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -1237,7 +1237,7 @@ pub struct Ask {
     pub binding: Option<String>,
 }
 
-/// Everything one act of this task (and of `tasks-batcher`'s `batcher_forge`) carries as its input.
+/// Everything one act of this task (and of `batcher.forge`) carries as its input.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Leg {
     pub repo: String,

@@ -1146,3 +1146,24 @@ fn the_hold_releases_of_every_stalled_repos_oldest_bead_are_asked_in_turn_until_
     };
     assert_eq!(asked_after(&both, second), None);
 }
+
+mod halt {
+    use super::*;
+
+    #[test_id(tf2f3n8)]
+    #[test]
+    fn the_held_text_names_the_halt_time_its_age_in_seconds_and_its_reason() {
+        let halt = Halt { since: 86_400, why: "disk full".into() };
+        assert_eq!(
+            halt.held_text(86_400 + 3_600),
+            "held by world halt since 1970-01-02T00:00:00Z (3600s), why: disk full"
+        );
+    }
+
+    #[test_id(tmzvcmt)]
+    #[test]
+    fn the_held_text_never_counts_a_negative_age_when_the_stamp_is_ahead_of_now() {
+        let halt = Halt { since: 100, why: "y".into() };
+        assert!(halt.held_text(40).contains("(0s)"));
+    }
+}

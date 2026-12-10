@@ -447,6 +447,14 @@ pub enum Watch {
         root: Root,
         path: &'static str,
     },
+    /// The directory at the path the declared config key holds, else the one under the root, and
+    /// the directories below it down to this many levels.
+    PathOrTreeTo {
+        key: &'static str,
+        root: Root,
+        under: &'static str,
+        depth: usize,
+    },
     /// The repository map.
     RepoMap,
     /// Each file of the configuration the process was started with.
@@ -603,10 +611,17 @@ mod tests {
         let argv = ["unhold", "sp-a b", "wait", "reconciler"];
         let request = Request::store_call("row:1", &argv, 5_000);
         assert_eq!(
-            (request.name.as_str(), request.key.as_str(), request.deadline_ms),
+            (
+                request.name.as_str(),
+                request.key.as_str(),
+                request.deadline_ms
+            ),
             (STORE_CALL, "row:1", 5_000)
         );
-        assert_eq!(store_argv(&request.input), Some(argv.map(String::from).to_vec()));
+        assert_eq!(
+            store_argv(&request.input),
+            Some(argv.map(String::from).to_vec())
+        );
         assert_eq!(store_argv(r#"{"argv":[1]}"#), None);
         assert_eq!(store_argv("not json"), None);
     }

@@ -11,7 +11,7 @@ use serde_json::{json, Value};
 use spira_store::lc_call::LcClient;
 use store_view::Projection;
 
-use tasks_alert::watch_transitions as wt;
+use worker_git::transitions as wt;
 
 use crate::stuck::num;
 
@@ -663,7 +663,7 @@ pub async fn gather(
                 &wt::RunFacts::read(&run, &releases),
                 &cfg_repo,
                 &ask,
-                &tasks_alert::world::repo_ancestor(&repo_map, &cfg_repo),
+                &worker_git::alerted::repo_ancestor(&repo_map, &cfg_repo),
                 window,
                 spira_config::ticked::status().ok().as_deref(),
             )

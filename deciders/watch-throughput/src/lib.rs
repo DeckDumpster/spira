@@ -47,8 +47,8 @@
 //! row's bound are counted (`and N more`), not named. A dependency wait is a report on
 //! `watch/throughput/event`, not a condition.
 //!
-//! It does no input or output: the observe, the filing, the close and the clear are
-//! `tasks-alert`'s runners. The batchers' refusals arrive as their carries, and the live rows, the
+//! It does no input or output: the observe and the clear are `worker-git`'s, the filing and the
+//! close `worker-surfaces`'s. The batchers' refusals arrive as their carries, and the live rows, the
 //! idle prerequisites' rows and the day's rounds as declared reads. The prerequisites are read by
 //! the ids the last turn carried: until that read covers every idle prerequisite the turn carries
 //! them and asks the observe again, and no wait is judged on a state not read. A bead that would stall
@@ -999,6 +999,15 @@ impl Decider for Decide {
     type State = Carry;
     type Config = Config;
 
+    const WATCHES: &'static [decider::Watch] = &[
+        decider::Watch::File(decider::Root::Run, "release/machine"),
+        decider::Watch::File(decider::Root::Run, "store-maintenance.json"),
+        decider::Watch::TreeTo(decider::Root::Queue, 1),
+        decider::Watch::RepoMap,
+    ];
+
+    const TOPICS: &'static [&'static str] = &["ref/@land", "world/state"];
+
     const ROWS: &'static [Row] = &[
         Row::Field("asking"),
         Row::Field("blind"),
@@ -1012,6 +1021,10 @@ impl Decider for Decide {
         Row::Field("conditions"),
         Row::Map("published"),
     ];
+
+    fn min_gap_ms(_: &Config) -> u64 {
+        CADENCE_MS
+    }
 
     fn configure(values: &Values) -> Result<Config, String> {
         let number = |key: &str| -> Result<u64, String> {

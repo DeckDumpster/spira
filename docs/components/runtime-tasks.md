@@ -153,11 +153,10 @@ Each group crate declares its own rows in its `TASKS` list; the service composes
 | Letter | Group crate | Shared kit |
 |---|---|---|
 | `CORE` | `runtime-watchers`: the service's own watchers; its `checks` module holds the engine checks (`heartbeat`, `topic-feed`, `wake-audit`), which are no task | `runtime-watchers/src/` |
-| `a` | `tasks-sentinel`, `tasks-batcher`, `tasks-landing`: dispatch, gating, rounds, landing | `task-kernel`'s `akit.rs` |
+| `a` | `tasks-sentinel`, `tasks-landing`: dispatch, gating, rounds, landing | `task-kernel`'s `akit.rs` |
 | `b` | `tasks-reconcile`: reconcilers and alarms | `task-kernel`'s `kit.rs` |
 | `c` | `tasks-sweeps` | `task-kernel`'s `kit.rs` |
 | `d` | `tasks-watch`: watcher and alarm timers | `task-kernel`'s `pattern.rs` |
-| `e` | `tasks-alert`: further watchers, written in the shapes of `d` | `task-kernel`'s `pattern.rs` |
 | `f` | `tasks-intake`: fleet and intake | `task-kernel`'s `flow.rs` |
 
 ## Where a task's page lives
