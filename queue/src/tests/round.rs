@@ -3452,6 +3452,11 @@ fn open_keeps_an_unresolved_conflict_as_a_pending_member_with_its_hunk_a_merge_r
             "{id}: a mender bead names the row: {:?}",
             t.lib.calls.borrow()
         );
+        assert!(
+            t.lc.has(&format!("mending-bind {batch} 0 merge:{id} sp-mend")),
+            "{id}: the filed item is bound to its row: {:?}",
+            t.lc.calls.borrow()
+        );
     }
     assert!(
         !t.lc.has("hold")
@@ -11190,6 +11195,11 @@ fn a_mender_calls_carries_a_failure_spec_its_verbs_can_read() {
     assert_eq!(spec["batch"], batch.as_str());
     assert_eq!(spec["pass"], 1);
     assert_eq!(spec["suite"], "test-z.sh");
+    assert!(
+        t.lc.has(&format!("mending-bind {batch} 1 test-z.sh sp-fix1")),
+        "the filed item is bound to its row: {:?}",
+        t.lc.calls.borrow()
+    );
     assert_eq!(
         spec["output"],
         format!(

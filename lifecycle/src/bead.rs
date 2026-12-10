@@ -6166,6 +6166,42 @@ mod tests {
         }
     }
 
+    #[test]
+    fn a_retired_item_is_dropped_with_its_text_unless_it_is_in_delivery() {
+        for state in [BeadState::Ready, BeadState::Rework, BeadState::Working] {
+            let out = apply(
+                &row(state),
+                &ev(
+                    state,
+                    0,
+                    BeadEventKind::Retire {
+                        why: "ended".into(),
+                    },
+                ),
+            );
+            assert!(out.applied, "{state:?}");
+            assert_eq!(out.row.state, BeadState::Dropped);
+            assert_eq!(out.row.reason.as_deref(), Some("ended"));
+        }
+        for state in [
+            BeadState::Submitted,
+            BeadState::Certified,
+            BeadState::Dropped,
+        ] {
+            let out = apply(
+                &row(state),
+                &ev(
+                    state,
+                    0,
+                    BeadEventKind::Retire {
+                        why: "ended".into(),
+                    },
+                ),
+            );
+            assert!(!out.applied, "{state:?}");
+        }
+    }
+
     #[test_id(tfivixs)]
     #[test]
     fn every_hold_cause_holds_a_ready_bead_and_is_recorded() {
