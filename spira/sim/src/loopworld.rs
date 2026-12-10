@@ -1577,6 +1577,42 @@ pub fn settings_for(script: &Script) -> Result<Settings, String> {
 
 /// The store's revision as the scheduler's in-process copy would hold it: one for each move of any row.
 /// Family a keeps no period, so the loop wakes its rows each step, standing in for the files they watch.
+/// `publish`'s declared store reads, answered from the world: the open round as the one batch
+/// row, and no effect in flight beyond what its carry asks. Any other task's reads are refused,
+/// as they were before a source existed.
+struct PublishFacts(Arc<World>);
+
+impl runtime::facts::FactSource for PublishFacts {
+    fn fetch(&self, task: &str, asks: &[decider::Ask]) -> Result<decider::Facts, String> {
+        if task != pb::NAME {
+            return Err(format!("the sim answers no store read of {task}"));
+        }
+        let mut facts = decider::Facts::default();
+        for ask in asks {
+            let decider::Ask::Read { fact, .. } = ask else {
+                return Err(format!("{task}: the sim answers only store reads, not {ask:?}"));
+            };
+            let printed = match fact.as_str() {
+                pb::BATCHES => json(
+                    &self
+                        .0
+                        .lc()
+                        .round
+                        .iter()
+                        .map(|(batch, _)| {
+                            serde_json::json!({"batch": batch, "repo": REPO, "state": "OPEN"})
+                        })
+                        .collect::<Vec<_>>(),
+                )?,
+                pb::OPEN_EFFECTS => "[]".to_string(),
+                other => return Err(format!("{task}: the sim answers no read {other}")),
+            };
+            facts.reads.insert(fact.clone(), printed);
+        }
+        Ok(facts)
+    }
+}
+
 struct StoreRev(Arc<World>);
 
 impl runtime::changes::Changes for StoreRev {
@@ -1683,7 +1719,8 @@ pub fn run_with(
     let journal: Arc<dyn Journal> = MemJournal::new();
     let mut engine = Engine::open(journal.clone(), c.clone(), registrations(&settings), seed)
         .map_err(|e| format!("the service's registrations: {e:?}"))?
-        .with_sweep(MIN, Arc::new(StoreRev(world.clone())));
+        .with_sweep(MIN, Arc::new(StoreRev(world.clone())))
+        .with_facts(Arc::new(PublishFacts(world.clone())));
     let rev = runtime::changes::Changes::rev(&StoreRev(world.clone())).unwrap_or(0);
     spira_runtime::start_causes(&mut engine, &settings, rev);
     let mut sources = Sources::default();
