@@ -204,6 +204,7 @@ dependencies = [
 name = "bead"
 version = "0.1.0"
 dependencies = [
+ "drafts",
  "regex",
  "serde_json",
  "sha2",
@@ -470,6 +471,7 @@ dependencies = [
  "conditions",
  "cut-limits",
  "decider",
+ "drafts",
  "incident-pure",
  "nonwork-pure",
  "reconciler-pure",
@@ -529,6 +531,15 @@ dependencies = [
  "spira-test-id",
  "system-paths",
  "testkit",
+]
+
+[[package]]
+name = "drafts"
+version = "0.1.0"
+dependencies = [
+ "serde_json",
+ "sha2",
+ "spira-test-id",
 ]
 
 [[package]]
@@ -2673,6 +2684,7 @@ dependencies = [
  "serde_json",
  "serde_path_to_error",
  "sha2",
+ "spira-claim",
  "spira-config",
  "spira-desired-state",
  "spira-otel",

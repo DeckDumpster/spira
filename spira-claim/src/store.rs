@@ -152,6 +152,17 @@ impl Store {
         ))
     }
 
+    /// A store whose requests `lc` answers itself, holding no view of the process's own.
+    pub fn answered_by(lc: LcClient, timeout: Duration) -> Store {
+        Store {
+            lc,
+            lc_bin: String::new(),
+            timeout,
+            views: None,
+            readiness_alert: process_alert(),
+        }
+    }
+
     /// A store sharing what every other one in this process holds.
     pub(crate) fn of_process(lc: LcClient, lc_bin: String, timeout: Duration) -> Store {
         Store {

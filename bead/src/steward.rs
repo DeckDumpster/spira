@@ -4,146 +4,12 @@
 
 use std::path::Path;
 
-use sha2::{Digest, Sha256};
-
-use crate::{draft_key, DraftMark};
+pub use drafts::{digest, recorded, unjudged, Call, Called, Verdict, PASS_KEY};
 
 pub const RUNE: &str = "steward";
 /// The task that files the pass on a submitted tip.
 pub const DISPATCHER: &str = "steward-change";
 const FITS_HEADING: &str = "## Fits with";
-/// The request-metadata key naming the pass dispatched for it ([`Called`]).
-pub const PASS_KEY: &str = "steward_pass";
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Call {
-    Fits,
-    FitsWith,
-    Return,
-}
-
-impl Call {
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Call::Fits => "fits",
-            Call::FitsWith => "fits-with",
-            Call::Return => "return",
-        }
-    }
-
-    pub fn parse(s: &str) -> Option<Call> {
-        [Call::Fits, Call::FitsWith, Call::Return]
-            .into_iter()
-            .find(|c| c.as_str() == s)
-    }
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Verdict {
-    pub call: Call,
-    /// The digest of the draft text it judged: a redraft needs a fresh verdict.
-    pub draft: String,
-    /// The `## Fits with` text of a fits-with, or what a return says the draft missed.
-    pub text: String,
-}
-
-impl Verdict {
-    pub fn encode(&self) -> String {
-        serde_json::json!({ "call": self.call.as_str(), "draft": self.draft, "text": self.text })
-            .to_string()
-    }
-
-    pub fn decode(s: &str) -> Option<Verdict> {
-        let v: serde_json::Value = serde_json::from_str(s).ok()?;
-        let field = |k: &str| v[k].as_str().map(str::to_string);
-        Some(Verdict {
-            call: Call::parse(&field("call")?)?,
-            draft: field("draft")?,
-            text: field("text")?,
-        })
-    }
-}
-
-pub fn recorded(
-    metadata: &serde_json::Map<String, serde_json::Value>,
-    title: &str,
-) -> Option<Verdict> {
-    metadata
-        .get(&draft_key(DraftMark::Verdict, title))
-        .and_then(|v| v.as_str())
-        .and_then(Verdict::decode)
-}
-
-/// The drafts of a request neither filed nor declined whose current text has no verdict.
-pub fn unjudged(notes: &str, metadata: &serde_json::Map<String, serde_json::Value>) -> Vec<String> {
-    crate::draft_dispositions(notes, metadata)
-        .into_iter()
-        .filter(|(title, d)| {
-            *d == crate::Disposition::Unfiled
-                && recorded(metadata, title).map(|v| v.draft)
-                    != crate::draft_body(notes, title).map(|d| digest(&d.body))
-        })
-        .map(|(title, _)| title)
-        .collect()
-}
-
-/// What [`PASS_KEY`] records: the pass, when its drafts were ready, and which drafts it was
-/// called for, so a redraft calls a new one and a repeated `work done` does not.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Called {
-    pub pass: String,
-    pub ready: i64,
-    pub drafts: String,
-}
-
-impl Called {
-    pub fn encode(&self) -> String {
-        format!("{}@{}@{}", self.pass, self.ready, self.drafts)
-    }
-
-    pub fn recorded(metadata: &serde_json::Map<String, serde_json::Value>) -> Option<Called> {
-        let mut parts = metadata.get(PASS_KEY)?.as_str()?.splitn(3, '@');
-        Some(Called {
-            pass: parts.next()?.to_string(),
-            ready: parts.next()?.parse().ok()?,
-            drafts: parts.next()?.to_string(),
-        })
-    }
-
-    /// The identity of the drafts a pass is called for.
-    pub fn drafts_of(notes: &str, titles: &[String]) -> String {
-        let mut each: Vec<String> = titles
-            .iter()
-            .map(|t| {
-                let text = crate::draft_body(notes, t)
-                    .map(|d| d.body)
-                    .unwrap_or_default();
-                format!("{t}\n{}", digest(&text))
-            })
-            .collect();
-        each.sort();
-        digest(&each.join("\n"))
-    }
-}
-
-/// A draft's own text: what comes before its `Open:` line.
-fn own_text(body: &str) -> String {
-    body.replace("\r\n", "\n")
-        .lines()
-        .take_while(|l| !l.starts_with("Open:"))
-        .collect::<Vec<_>>()
-        .join("\n")
-        .trim()
-        .to_string()
-}
-
-pub fn digest(body: &str) -> String {
-    Sha256::digest(own_text(body).as_bytes())
-        .iter()
-        .take(16)
-        .map(|b| format!("{b:02x}"))
-        .collect()
-}
 
 pub fn with_section(body: &str, section: &str) -> String {
     format!(
@@ -525,6 +391,7 @@ impl Pass {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::{draft_key, DraftMark};
 
     const BRIEF: &str = "## Conventions\n- tables use the shared helper\n- ids are \"opaque\"\n";
 
