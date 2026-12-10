@@ -13,6 +13,19 @@ use std::os::fd::AsRawFd;
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 
+#[cfg(test)]
+thread_local!(static SAID: std::cell::RefCell<Vec<String>> = const { std::cell::RefCell::new(Vec::new()) });
+
+/// A line fence-run prints for its caller; tests read it back to explain an exit.
+macro_rules! said {
+    ($($a:tt)*) => {{
+        let line = format!($($a)*);
+        eprintln!("{line}");
+        #[cfg(test)]
+        SAID.with(|s| s.borrow_mut().push(line));
+    }};
+}
+
 /// The package whose step the round runs as its own lint, never as a listed fence.
 pub const LINT_PACKAGE: &str = "spira-lint";
 
@@ -173,7 +186,7 @@ pub fn run_main(args: &[String]) -> i32 {
     match spira_config::release_env::child_path_env_for_process() {
         Ok(envs) => run_with(args, &envs, trees.as_deref()),
         Err(e) => {
-            eprintln!("gate fence-run: {e}");
+            said!("gate fence-run: {e}");
             2
         }
     }
@@ -193,19 +206,19 @@ fn run_with(args: &[String], envs: &[(String, String)], trees: Option<&Path>) ->
             "--base" => base = it.next().cloned(),
             n if !n.starts_with('-') && name.is_none() => name = Some(n.to_string()),
             _ => {
-                eprintln!("{USAGE}");
+                said!("{USAGE}");
                 return 2;
             }
         }
     }
     let (Some(name), Some(repo), Some(tip), Some(base)) = (name, repo, tip, base) else {
-        eprintln!("{USAGE}");
+        said!("{USAGE}");
         return 2;
     };
     let checkout = match Checkout::of(&repo, &tip, &name, trees) {
         Ok(c) => c,
         Err(e) => {
-            eprintln!("gate fence-run: cannot check out {tip} in {repo}: {e}");
+            said!("gate fence-run: cannot check out {tip} in {repo}: {e}");
             return 2;
         }
     };
@@ -362,7 +375,9 @@ impl Checkout {
             None => {
                 let root = std::env::temp_dir();
                 sweep(&root);
-                root.join(format!("{TREE_PREFIX}{}-{name}", std::process::id()))
+                static RUNS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+                let run = RUNS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                root.join(format!("{TREE_PREFIX}{}-{run}-{name}", std::process::id()))
             }
         };
         let held = claim(&tree).map_err(|e| format!("{}: {e}", tree.display()))?;
@@ -450,7 +465,7 @@ impl Drop for Checkout {
             return;
         }
         if let Err(e) = std::fs::remove_dir_all(&self.tree) {
-            eprintln!("gate fence-run: cannot remove {}: {e}", self.tree.display());
+            said!("gate fence-run: cannot remove {}: {e}", self.tree.display());
         }
     }
 }
@@ -463,12 +478,21 @@ fn flock(f: &File, how: libc::c_int) -> std::io::Result<()> {
     }
 }
 
-/// Makes `tree` and locks it. A sweep may remove the directory between the two, so the lock
-/// counts only once the path still names the locked directory.
+/// Makes `tree` and locks it. A sweep may remove the directory before it is opened or after it
+/// is locked, so the lock counts only once the path still names the locked directory.
 fn claim(tree: &Path) -> std::io::Result<File> {
+    claim_with(tree, || {})
+}
+
+fn claim_with(tree: &Path, mut after_create: impl FnMut()) -> std::io::Result<File> {
     loop {
         std::fs::create_dir_all(tree)?;
-        let held = File::open(tree)?;
+        after_create();
+        let held = match File::open(tree) {
+            Ok(f) => f,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(e) => return Err(e),
+        };
         flock(&held, libc::LOCK_EX)?;
         if std::fs::metadata(tree).is_ok_and(|m| held.metadata().is_ok_and(|h| h.ino() == m.ino()))
         {
@@ -486,12 +510,27 @@ fn sweep(root: &Path) {
         .flatten()
         .filter(|e| e.file_name().to_string_lossy().starts_with(TREE_PREFIX))
     {
-        let Ok(held) = File::open(entry.path()) else {
-            continue;
-        };
-        if flock(&held, libc::LOCK_EX | libc::LOCK_NB).is_ok() {
-            let _ = std::fs::remove_dir_all(entry.path());
+        if let Ok(opened) = File::open(entry.path()) {
+            sweep_opened(&entry.path(), &opened);
         }
+    }
+}
+
+/// `opened` was opened at `path` some time ago. Its lock is the owner's only while the path
+/// still names it: a path re-made since is another run's, and not this lock's to remove.
+fn sweep_opened(path: &Path, opened: &File) {
+    if !opened.metadata().is_ok_and(|m| m.is_dir())
+        || flock(opened, libc::LOCK_EX | libc::LOCK_NB).is_err()
+    {
+        return;
+    }
+    let names_opened = std::fs::metadata(path).is_ok_and(|m| {
+        opened
+            .metadata()
+            .is_ok_and(|o| o.ino() == m.ino() && o.dev() == m.dev())
+    });
+    if names_opened {
+        let _ = std::fs::remove_dir_all(path);
     }
 }
 
@@ -508,7 +547,7 @@ fn run_in(
     let own = match std::env::current_exe() {
         Ok(exe) => format!("'{}'", exe.display().to_string().replace('\'', r"'\''")),
         Err(e) => {
-            eprintln!("gate fence-run: cannot name the running gate: {e}");
+            said!("gate fence-run: cannot name the running gate: {e}");
             return 2;
         }
     };
@@ -551,13 +590,13 @@ fn run_in(
     let fences = match fences {
         Ok(f) => f,
         Err(e) => {
-            eprintln!("gate fence-run: {e}");
+            said!("gate fence-run: {e}");
             return 2;
         }
     };
     let Some(fence) = fences.iter().find(|f| f.name == name) else {
         let known: Vec<&str> = fences.iter().map(|f| f.name.as_str()).collect();
-        eprintln!(
+        said!(
             "gate fence-run: {name} is not a fence of this tree; its fences: {}",
             known.join(" ")
         );
@@ -626,7 +665,7 @@ fn run_in(
     match status {
         Ok(s) if s.success() => 0,
         Ok(s) if s.code() == Some(crate::engine::NOVERDICT) => {
-            eprintln!(
+            said!(
                 "gate fence-run: {name} refused (exit {}); no verdict",
                 crate::engine::NOVERDICT
             );
@@ -634,7 +673,7 @@ fn run_in(
         }
         Ok(_) => red(name, base, envs, judge.filter(|_| excusable), &read_bins),
         Err(e) => {
-            eprintln!("gate fence-run: cannot run {name}: {e}");
+            said!("gate fence-run: cannot run {name}: {e}");
             2
         }
     }
@@ -658,7 +697,7 @@ fn red(
         .unwrap_or_default();
     let names: Vec<&str> = read_bins.iter().map(String::as_str).collect();
     if let Some(program) = missing_program(&names, &path) {
-        eprintln!("gate fence-run: refusing, {name} reads {program}, which is in none of {path}; no verdict");
+        said!("gate fence-run: refusing, {name} reads {program}, which is in none of {path}; no verdict");
         return 2;
     }
     let Some(judge) = judge else { return 1 };
@@ -773,7 +812,32 @@ mod tests {
         (t, root, tip)
     }
 
-    fn fence_run(root: &str, tip: &str, name: &str) -> i32 {
+    /// An exit with the lines fence-run said on the way to it, so a mismatch explains itself.
+    struct Exit(i32, Vec<String>);
+
+    impl PartialEq<i32> for Exit {
+        fn eq(&self, other: &i32) -> bool {
+            self.0 == *other
+        }
+    }
+
+    impl std::fmt::Debug for Exit {
+        fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            write!(f, "{} (fence-run said: {:?})", self.0, self.1)
+        }
+    }
+
+    fn observed(run: impl FnOnce() -> i32) -> Exit {
+        SAID.with(|s| s.borrow_mut().clear());
+        let code = run();
+        Exit(code, SAID.with(|s| std::mem::take(&mut *s.borrow_mut())))
+    }
+
+    fn fence_run(root: &str, tip: &str, name: &str) -> Exit {
+        observed(|| fence_run_unobserved(root, tip, name))
+    }
+
+    fn fence_run_unobserved(root: &str, tip: &str, name: &str) -> i32 {
         run_with(
             &[
                 name.into(),
@@ -833,6 +897,82 @@ mod tests {
                 .unwrap();
             assert_eq!(got.code(), Some(rc), "{name}: {half}");
         }
+    }
+
+    #[test_id(tn45azc)]
+    #[test]
+    fn a_sweep_that_opened_a_tree_before_its_path_was_re_made_leaves_the_live_run_its_tree() {
+        let t = testkit::TempDir::new("fence-sweep-remade");
+        let tree = t.path().join(format!("{TREE_PREFIX}1-gate"));
+        let _old = claim(&tree).unwrap();
+        let listed = File::open(&tree).unwrap();
+        drop(_old);
+        std::fs::remove_dir_all(&tree).unwrap();
+        let _live = claim(&tree).unwrap();
+        std::fs::write(tree.join("marker"), "live").unwrap();
+        sweep_opened(&tree, &listed);
+        assert_eq!(
+            std::fs::read_to_string(tree.join("marker")).unwrap(),
+            "live"
+        );
+    }
+
+    #[test_id(t2eqiv3)]
+    #[test]
+    fn a_tree_swept_after_it_is_made_and_before_it_is_locked_is_made_again_by_its_run() {
+        let t = testkit::TempDir::new("fence-sweep-unlocked");
+        let tree = t.path().join(format!("{TREE_PREFIX}1-gate"));
+        let mut swept = false;
+        let held = claim_with(&tree, || {
+            if !std::mem::replace(&mut swept, true) {
+                sweep(t.path());
+                assert!(!tree.exists(), "the sweep took the unlocked tree");
+            }
+        })
+        .unwrap();
+        assert!(swept && tree.is_dir());
+        drop(held);
+    }
+
+    // Real bash and git: concurrent runs of one fence name in one process.
+    #[test_id(t87rdfx)]
+    #[test]
+    fn two_runs_of_the_fence_named_gate_at_once_each_return_their_own_exit() {
+        let own = std::env::current_exe().unwrap().display().to_string();
+        let steps = |want: &str| {
+            format!("bin SPIRA_FIXTURE_BIN gate\nstep test \"$SPIRA_FIXTURE_BIN\" = '{want}'\n")
+        };
+        let (_a, root_a, tip_a) = repo_with_fences("fence-par-a", &steps(&own));
+        let (_b, root_b, tip_b) = repo_with_fences("fence-par-b", &steps("nonesuch"));
+        for _ in 0..6 {
+            let go = std::sync::Barrier::new(2);
+            let (a, b) = std::thread::scope(|s| {
+                let a = s.spawn(|| {
+                    go.wait();
+                    fence_run(&root_a, &tip_a, "gate")
+                });
+                let b = s.spawn(|| {
+                    go.wait();
+                    fence_run(&root_b, &tip_b, "gate")
+                });
+                (a.join().unwrap(), b.join().unwrap())
+            });
+            assert_eq!(a, 0);
+            assert_eq!(b, 1);
+        }
+    }
+
+    #[test_id(tfclrjo)]
+    #[test]
+    fn a_mismatched_exit_of_two_carries_the_line_fence_run_said() {
+        let (_t, root, tip) = repo_with_fences("fence-said", "step bash spira/ok.sh\n");
+        let got = fence_run(&root, &tip, "nonesuch");
+        assert_eq!(got, 2);
+        let shown = format!("{got:?}");
+        assert!(
+            shown.contains("nonesuch is not a fence of this tree"),
+            "{shown}"
+        );
     }
 
     // Real bash and git: which binary a fence process is handed.
@@ -920,7 +1060,18 @@ mod tests {
     }
 
     /// `gate fence-run` as `work checks` (`left`) or the submit proof and the round's trial run it.
-    fn fence_run_on(root: &str, base: &str, tip: &str, name: &str, left: bool, path: &str) -> i32 {
+    fn fence_run_on(root: &str, base: &str, tip: &str, name: &str, left: bool, path: &str) -> Exit {
+        observed(|| fence_run_on_unobserved(root, base, tip, name, left, path))
+    }
+
+    fn fence_run_on_unobserved(
+        root: &str,
+        base: &str,
+        tip: &str,
+        name: &str,
+        left: bool,
+        path: &str,
+    ) -> i32 {
         let mut args: Vec<String> = [name, "--repo", root, "--tip", tip, "--base", base]
             .map(String::from)
             .to_vec();
@@ -946,6 +1097,7 @@ mod tests {
     const GUARD_STEPS: &str =
         "bin SPIRA_GUARD_BIN lifecycle-guard\nstep \"$SPIRA_GUARD_BIN\" --gate .\n";
 
+    // Real bash and git: fence-run checks out a clone and runs the fence in it.
     #[test_id(tcbabrl)]
     #[test]
     fn a_guard_finding_on_a_branch_that_leaves_the_guards_source_alone_fails_the_row() {
@@ -957,6 +1109,7 @@ mod tests {
         );
     }
 
+    // Real bash and git: fence-run checks out a clone and runs the fence in it.
     #[test_id(t85910t)]
     #[test]
     fn a_guard_finding_on_a_branch_that_changes_the_guards_source_passes_the_row_for_the_gate() {
@@ -980,6 +1133,7 @@ mod tests {
         );
     }
 
+    // Real bash and git: fence-run checks out a clone and runs the fence in it.
     #[test_id(tydxkwk)]
     #[test]
     fn a_finding_is_still_red_for_the_submit_proof_and_the_round_trial_when_the_source_changed() {
@@ -995,6 +1149,7 @@ mod tests {
         );
     }
 
+    // Real bash and git: fence-run checks out a clone and runs the fence in it.
     #[test_id(tupgars)]
     #[test]
     fn an_unreadable_diff_excuses_no_finding() {
@@ -1011,6 +1166,7 @@ mod tests {
         assert_eq!(changed_own_source("lifecycle-guard", Err("x".into())), None);
     }
 
+    // Real bash and git: fence-run checks out a clone and runs the fence in it.
     #[test_id(tu5bset)]
     #[test]
     fn a_fixture_config_finding_is_left_to_the_gate_only_when_its_source_changed() {
@@ -1049,6 +1205,7 @@ mod tests {
         }
     }
 
+    // Real bash and git: fence-run checks out a clone and runs the fence in it.
     #[test_id(t8yz69h)]
     #[test]
     fn a_finding_of_the_other_half_of_the_gate_fence_is_never_left_to_the_gate() {
@@ -1079,6 +1236,7 @@ mod tests {
         assert!(!lists("  gate fixture-config\n", "fixture"));
     }
 
+    // Real bash and git: fence-run checks out a clone and runs the fence in it.
     #[test_id(tzldb0l)]
     #[test]
     fn a_step_calling_a_subcommand_the_released_gate_lacks_passes_and_never_starts_the_gate_with_it(
@@ -1113,6 +1271,7 @@ mod tests {
         assert_eq!(unlisted_subcommand("\"$V\" -h | grep x", "V"), None);
     }
 
+    // Real bash and git: fence-run checks out a clone and runs the fence in it.
     #[test_id(tzvs00w)]
     #[test]
     fn a_released_program_that_is_missing_is_a_refusal_naming_it_not_a_finding() {
@@ -1138,6 +1297,7 @@ mod tests {
         );
     }
 
+    // Real bash and git: fence-run checks out a clone and runs the fence in it.
     #[test_id(tnoclp1)]
     #[test]
     fn work_checks_leaves_spawn_tally_to_the_gate_and_still_runs_fixture_config() {
@@ -1163,6 +1323,7 @@ mod tests {
         );
     }
 
+    // Real bash and git: fence-run checks out a clone and runs the fence in it.
     #[test_id(tnoclp2)]
     #[test]
     fn a_fixture_config_finding_still_fails_the_row_beside_a_skipped_spawn_tally() {
@@ -1179,6 +1340,7 @@ mod tests {
         assert!(!st.exists());
     }
 
+    // Real bash and git: fence-run checks out a clone and runs the fence in it.
     #[test_id(tnoclp3)]
     #[test]
     fn the_shipped_gate_fence_row_skips_its_spawn_tally_half_and_the_round_runs_it() {
