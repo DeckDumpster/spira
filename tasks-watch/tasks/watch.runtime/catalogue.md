@@ -1,6 +1,6 @@
 #### `watch.runtime` (d)
 
-**Trigger:** a change under `lifecycle/` or to a land ref; the start of the day a pinned release line ends
+**Trigger:** a change under `lifecycle/` or to a land ref; the start of the day a pinned release line ends; a 21600 s poll, the upstream tables not pushing
 
 **Reads:** Each repository's pinned Rust, Node and Python lines; upstream support tables over HTTP
 

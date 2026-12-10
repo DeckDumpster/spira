@@ -311,7 +311,11 @@ impl<S: task_kernel::Settings + 'static, E: crate::Host> Row<S, E> {
         units: |_| vec![],
         forge: &[],
         topics: &[task_kernel::topics::ALL_REF_TOPICS],
-        period: None,
+        period: Some(task_kernel::Period::new(
+            task_kernel::Duty::Poll,
+            "the upstream support tables cannot push here",
+            |_| CADENCE_MS,
+        )),
         effects: EFFECTS,
         runners: &[
             (FILE_BUMP, |_, _, s| file_bump(&s.input)),

@@ -83,7 +83,7 @@ fn a_turn_over_a_node_line_past_its_end_of_life_asks_its_one_bump_and_the_store_
     assert!(
         reads
             .get(watch_runtime::NAME)
-            .is_some_and(|p| !p.is_empty()),
+            .is_some_and(|p| p.iter().any(|k| k.starts_with("lifecycle/"))),
         "{reads:?}"
     );
 }

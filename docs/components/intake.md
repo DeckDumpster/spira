@@ -28,7 +28,7 @@ The tasks that drive them:
 | `intake.gh` | an issue delivery; no period | `gh_intake::logic`, `model`, `real` | `seen`, `filing`, `digested`, `refused`, `open`, `last_ok_hour` |
 | `intake.gh_closeout` | `SPIRA_RUNTIME_GH_CLOSEOUT_SECS` (default 120) | `gh_intake::closeout` | None |
 | `intake.filings` | `SPIRA_RUNTIME_INTAKE_FILINGS_SECS` (default 600) | `filings_collect` | `beads`, `applied`, `alarmed` |
-| `watch.runtime` | A change under `lifecycle/` or to a land ref, the day a pinned line ends; no period | the `watch.runtime` decider | `ledger`: (repository, runtime) to bead id |
+| `watch.runtime` | A change under `lifecycle/` or to a land ref, the day a pinned line ends, and a 6 hour poll of the upstream tables | the `watch.runtime` decider | `ledger`: (repository, runtime) to bead id |
 
 Each task runs in the mode its `task.toml` declares, and `SPIRA_TASK_MODE_OVERRIDES` can set one to `observe` or `act`. In `observe` a task runs its probe and
 records the writes it would have made without making them.
