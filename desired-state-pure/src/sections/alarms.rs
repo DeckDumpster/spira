@@ -79,34 +79,3 @@ pub const KIND: SectionKind = SectionKind {
     check_spec,
     check_status,
 };
-
-#[cfg(test)]
-mod tests {
-    use serde_json::json;
-
-    use super::*;
-
-    #[test_id(tbiseez)]
-    #[test]
-    fn the_shipped_alarms_spec_seeds_zero_undelivered_under_its_statute() {
-        let fragment =
-            crate::producer::parse_fragment(include_str!("../../examples/alarms.toml")).unwrap();
-        let composite = crate::compose::compose(&[fragment]).unwrap();
-        let specs = crate::compose::section_specs(&composite);
-        let a = specs
-            .iter()
-            .find(|s| s["kind"] == NAME)
-            .expect("an Alarms spec is seeded");
-        assert_eq!(a["metadata"]["name"], SECTION);
-        assert_eq!(
-            a["spec"][UNDELIVERED_OPEN],
-            json!({ "value": 0, "statute": "law-answers-need-a-delivery-path" })
-        );
-        assert!(check_spec(&json!({ "undelivered": { "value": 0.0, "statute": "x" } })).is_err());
-        assert!(
-            !KIND.condition(RECONCILER_PASS_STALE).unwrap().page_on_raise,
-            "the dead-man condition is declared for decoding only"
-        );
-        assert!(!KIND.condition(UNDELIVERED).unwrap().page_on_raise);
-    }
-}

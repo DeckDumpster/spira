@@ -218,31 +218,4 @@ mod tests {
         let r = admit_publish(&parse_section(&section(st)).unwrap()).unwrap_err();
         assert!(r.rule.contains("io_full_avg60"), "{r:?}");
     }
-
-    #[test_id(to0h4w4)]
-    #[test]
-    fn the_shipped_spec_seeds_the_three_targets_and_the_distance_follows_them() {
-        let fragment =
-            crate::producer::parse_fragment(include_str!("../../examples/host.toml")).unwrap();
-        let composite = crate::compose::compose(&[fragment]).unwrap();
-        let specs = crate::compose::section_specs(&composite);
-        let s = specs
-            .iter()
-            .find(|s| s["kind"] == NAME)
-            .expect("a Host spec is seeded");
-        assert_eq!(s["metadata"]["name"], SECTION);
-        for (key, want) in [
-            (SCRATCH_SPEC, 0.30),
-            (WORKTREES_SPEC, 0.20),
-            (IO_SPEC, 40.0),
-        ] {
-            let target = s["spec"][key]["value"].as_f64().unwrap();
-            assert_eq!(target, want);
-            assert!(
-                DISTANCE.contains(&target.to_string()),
-                "the distance literal {DISTANCE:?} follows the spec's {target}"
-            );
-        }
-        assert!(check_spec(&json!({ "scratch_free": { "value": 0.3, "statute": "x" } })).is_err());
-    }
 }

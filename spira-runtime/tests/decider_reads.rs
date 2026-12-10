@@ -240,6 +240,37 @@ fn runs_on_the_store(effects: &Effects, effect: &str) -> bool {
         && groups::COMPOSITION.routes().contains_key(effect)
 }
 
+/// Waits until the in-process view holds every section the store holds. The rig's clock reaches a
+/// row's next publish before the watch reports the last one, which the service's clock does not.
+fn view_holds_the_sections(client: &LcClient) {
+    let printed = spira_store::lc_call::as_task("", || client.answer(&["section", "snapshot"]))
+        .expect("the store answers its sections");
+    let snapshot: serde_json::Value = serde_json::from_str(&printed).expect("sections are json");
+    let written = snapshot["sections"]
+        .as_array()
+        .expect("the snapshot lists sections")
+        .iter()
+        .map(|s| {
+            s["section"]["metadata"]["resourceVersion"]
+                .as_str()
+                .and_then(|r| r.parse::<u64>().ok())
+                .expect("a held section has a revision")
+        })
+        .max()
+        .unwrap_or(0);
+    let view = store_view::shared().expect("the store views are installed");
+    let asked = std::time::Instant::now();
+    while view.loaded_rev() < Some(written) {
+        assert!(
+            asked.elapsed() < FETCH_BOUND,
+            "the view is at {:?}, not {written}, after {FETCH_BOUND:?}",
+            view.loaded_rev()
+        );
+        // waits-on: the view's watch applying the section's write; cap FETCH_BOUND
+        std::thread::sleep(std::time::Duration::from_millis(1));
+    }
+}
+
 /// What the check finds wrong with the tasks it ran, one line each naming the task and the read.
 fn findings(
     covered: &[(String, Vec<Ask>)],
@@ -392,8 +423,10 @@ fn every_store_read_a_task_declares_falls_under_a_prefix_its_row_declares() {
             .filter(|e| runs_on_the_store(&effects, e))
         {
             let (effects, carried) = (effects.clone(), carried.clone());
+            let client = LcClient::socket(store.socket());
             rig = rig.double(name, move |input| {
                 let ran = effects.run_for_task(task, "", &EffectSpec::keyed(name, "", input, 0));
+                view_holds_the_sections(&client);
                 carried
                     .lock()
                     .unwrap()

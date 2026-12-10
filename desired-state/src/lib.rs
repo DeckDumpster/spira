@@ -9,10 +9,11 @@
 #[macro_use]
 extern crate spira_test_id;
 pub mod compose;
-pub mod distance;
 pub mod producer;
 pub mod resource;
-pub mod section;
-pub mod sections;
+#[cfg(test)]
+mod shipped_specs;
 pub mod store;
 pub mod telemetry;
+
+pub use desired_state_pure::{distance, section, sections};

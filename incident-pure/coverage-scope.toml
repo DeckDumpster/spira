@@ -1,0 +1,9 @@
+# The alarms decision: its page rule and what it reads from the sections. The bead's own gate
+# reports any branch in them no test takes.
+[[scope]]
+path = "incident-pure/src/page.rs"
+functions = ["Candidate::new", "Candidate::identity", "Candidate::body", "parse", "render", "decide", "sent"]
+
+[[scope]]
+path = "incident-pure/src/alarms_pass.rs"
+functions = ["seen", "raised", "condition"]

@@ -1,46 +1,8 @@
 # The section schema's decisions: the bead's own gate reports any branch in them no test takes.
 [[scope]]
-path = "desired-state/src/section.rs"
-functions = [
-    "admit",
-    "admit_publish",
-    "registered",
-    "parse_section",
-    "parse_step",
-    "parse_duration",
-    "parse_rfc3339",
-    "freshness",
-    "caught_up",
-    "flow_name",
-    "duration_field",
-    "Window::parse",
-    "Section::numeric",
-]
-
-[[scope]]
-path = "desired-state/src/distance.rs"
-functions = ["lex", "parse", "Parser::expr", "Parser::term", "Parser::factor", "Expr::eval"]
-
-[[scope]]
 path = "desired-state/src/resource.rs"
 functions = ["check_resource"]
 
 [[scope]]
 path = "desired-state/src/compose.rs"
 functions = ["section_specs", "publish_specs"]
-
-[[scope]]
-path = "desired-state/src/sections/lifecycle.rs"
-functions = ["check_spec", "check_status"]
-
-[[scope]]
-path = "desired-state/src/sections/dwarf_fleet.rs"
-functions = ["check_spec", "check_status"]
-
-[[scope]]
-path = "desired-state/src/sections/gate.rs"
-functions = ["check_spec", "check_status"]
-
-[[scope]]
-path = "desired-state/src/sections/host.rs"
-functions = ["check_spec", "check_status"]
