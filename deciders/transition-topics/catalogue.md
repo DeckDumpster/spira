@@ -2,7 +2,7 @@
 
 **Trigger:** A change under `lifecycle/`, and its own wake at the reconciler backstop
 
-**Reads:** The store's live records and the ended ones it followed; `source-reconciler.states.read` for the retained `bead/<id>/state` values
+**Reads:** The store's live records and the ended ones it followed (`lifecycle/`, with `planning/` and `readiness/` read by the list's per-record joins); `source-reconciler.states.read` for the retained `bead/<id>/state` values
 
 **Writes or publishes:** `spira-lc republish-state` of one bead, through `store.call`; an incident `reconciler:transition-topics`
 

@@ -474,6 +474,7 @@ dependencies = [
  "round-codes",
  "runtime",
  "runtime-host",
+ "runtime-watchers",
  "serde",
  "serde_json",
  "sim",
