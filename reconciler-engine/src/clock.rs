@@ -77,4 +77,13 @@ mod tests {
         assert!((iso_of(before)..=iso_of(after)).contains(&iso), "{iso}");
         assert!(before > 1_700_000_000);
     }
+
+    #[test_id(tjz3ydi)]
+    #[test]
+    fn the_pure_stamp_the_flow_judgement_names_instants_with_matches_the_clock() {
+        let leap = [0, 1_709_164_799, 1_709_164_800, 951_782_400 + 5, 4_102_444_799];
+        for secs in leap.into_iter().chain((0..2_000).map(|n| n * 1_234_567)) {
+            assert_eq!(reconciler_pure::clock::iso_of(secs), iso_of(secs), "{secs}");
+        }
+    }
 }

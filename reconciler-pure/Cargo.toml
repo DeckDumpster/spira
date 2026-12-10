@@ -1,0 +1,24 @@
+[package]
+name = "reconciler-pure"
+license.workspace = true
+version = "0.1.0"
+edition = "2021"
+publish = false
+autotests = false
+description = "reconciler-pure — what the reconciler's invariants and the flow decider judge without touching anything: hysteresis over raw readings, when a gap alerts and what it says, the flow invariants' raw readings and its status rows. It does no input or output."
+
+[package.metadata.spira]
+decider-crate = true
+
+[lib]
+name = "reconciler_pure"
+path = "src/lib.rs"
+
+[features]
+integration = ["spira-test-id/integration"]
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+
+[dev-dependencies]
+spira-test-id = { path = "../spira-test-id" }

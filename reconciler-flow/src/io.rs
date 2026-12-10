@@ -10,7 +10,6 @@ use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::{Arc, Mutex, OnceLock};
 
-use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::core::{
@@ -18,6 +17,7 @@ use crate::core::{
     DWELL_REGRESSION_PERCENTILE, DWELL_REGRESSION_STATES,
 };
 use reconciler_engine::core::RawStatus;
+pub use reconciler_pure::flow::{DwellReading, StateDwell};
 
 /// One duckdb -json -c invocation, parsed. Empty stdout (a `SELECT` with no matching rows in
 /// an old duckdb, or a query that legitimately returns nothing) is `Ok(vec![])`, not an
@@ -299,18 +299,6 @@ fn percentile_of(dwells: &[(String, f64)], percentile: f64) -> f64 {
     tsd::query::quantile(&v, percentile).unwrap_or(0.0)
 }
 
-/// One (machine, state)'s dwell reading, as [`crate::core::DwellObserved`] takes it.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-pub struct DwellReading {
-    pub machine: String,
-    pub state: String,
-    pub p95_seconds: f64,
-    pub n: u64,
-    pub baseline_p95_seconds: f64,
-    pub baseline_n: u64,
-    /// (key, stay seconds) from the current window, slowest first.
-    pub slowest: Vec<(String, f64)>,
-}
 
 /// The p95 whole stay of every bead and batch dwell state: those that ended in the current window,
 /// against those that ended in the `baseline_hours` before it, so a slow window cannot raise its
@@ -731,17 +719,6 @@ pub fn rework_metrics(rows: &[Value], now: u64, window_hours: f64) -> (u64, u64,
 /// How many of the current window's longest dwells a reading names.
 const SLOWEST_NAMED: usize = 3;
 
-/// One lifecycle state's dwell reading, as [`crate::core::DwellRegressionObserved`] takes it.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-pub struct StateDwell {
-    pub state: String,
-    pub p90_seconds: f64,
-    pub n: u64,
-    pub baseline_p90_seconds: f64,
-    pub baseline_n: u64,
-    /// (bead id, dwell seconds) from the current window, slowest first.
-    pub slowest: Vec<(String, f64)>,
-}
 
 /// The p90 whole bead stay per lifecycle state: stays that ended in the current window, against
 /// those that ended in the `baseline_hours` before it. A state no bead has ever left is absent;

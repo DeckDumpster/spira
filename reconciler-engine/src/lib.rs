@@ -8,9 +8,8 @@
 #[cfg(test)]
 #[macro_use]
 extern crate spira_test_id;
-pub mod alert;
+pub use reconciler_pure::{alert, core};
 pub mod clock;
-pub mod core;
 pub mod decision;
 pub mod effect;
 pub mod holds;
