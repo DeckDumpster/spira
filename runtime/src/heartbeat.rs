@@ -123,4 +123,29 @@ mod tests {
         assert_eq!(check.outcome.as_deref(), Some("ok"));
         assert!(check.next_due_at.is_some());
     }
+
+    #[test_id(t3vvrk1)]
+    #[test]
+    fn a_registration_not_marked_a_check_is_listed_among_the_tasks_and_not_the_checks() {
+        let beat = |name: &str| {
+            Registration::new(
+                name,
+                Heartbeat {
+                    interval_ms: PERIOD_MS,
+                    ping_deadline_ms: 5_000,
+                },
+            )
+        };
+        let rig = TaskRig::among(1, vec![beat("a-task"), beat("a-check").as_check()]).unwrap();
+        let status = rig.engine().status();
+        let names = |v: Vec<&String>| v.into_iter().cloned().collect::<Vec<_>>();
+        assert_eq!(
+            names(status.tasks.iter().map(|t| &t.name).collect()),
+            ["a-task"]
+        );
+        assert_eq!(
+            names(status.checks.iter().map(|c| &c.name).collect()),
+            ["a-check"]
+        );
+    }
 }

@@ -102,3 +102,72 @@ pub fn run<H: wake_audit::HostBinding>(
     }
 }
 
+#[cfg(test)]
+mod tests {
+    use std::cell::RefCell;
+    use std::path::Path;
+
+    use super::*;
+
+    #[derive(Default)]
+    struct Host {
+        asked: RefCell<Vec<String>>,
+    }
+
+    impl crate::Host for Host {
+        fn run_dir(&self) -> &Path {
+            Path::new("run-dir-not-a-release")
+        }
+
+        fn ping(&self, _: &runtime::EffectSpec) -> Result<String, String> {
+            self.asked.borrow_mut().push("ping".into());
+            Ok("pinged".into())
+        }
+
+        fn watch_track(&self, input: &str) {
+            self.asked.borrow_mut().push(format!("track {input}"));
+        }
+    }
+
+    impl wake_audit::HostBinding for Host {
+        fn task_reads_undeclared(&self) -> Result<String, String> {
+            self.asked.borrow_mut().push("reads".into());
+            Ok("[]".into())
+        }
+    }
+
+    fn spec(name: &str, input: &str) -> runtime::EffectSpec {
+        runtime::EffectSpec::keyed(name, name, input, 1_000)
+    }
+
+    #[test_id(t8jn1ew)]
+    #[test]
+    fn a_checks_effect_is_run_by_the_host_and_classed_and_any_other_is_left_to_the_task_table() {
+        let host = Host::default();
+        assert_eq!(
+            run(&host, &spec(heartbeat::PING, "3")),
+            Some(Ok("pinged".into()))
+        );
+        assert_eq!(
+            run(&host, &spec(wake_audit::READS, "held")),
+            Some(Ok("[]".into()))
+        );
+        assert_eq!(*host.asked.borrow(), ["ping", "track held", "reads"]);
+        assert!(run(&host, &spec("sweep.tsd.observe", "")).is_none());
+        assert_eq!(
+            class(wake_audit::READS),
+            Some(runtime::pools::EffectClass::Store)
+        );
+        assert_eq!(
+            class(heartbeat::PING),
+            Some(runtime::pools::EffectClass::Host)
+        );
+        assert_eq!(class("sweep.tsd.observe"), None);
+        for effect in effects() {
+            assert!(
+                class(effect).is_some() || effect == task_kernel::answers::WATCH_PUBLISH,
+                "{effect} is a check's effect with no class of the check's"
+            );
+        }
+    }
+}

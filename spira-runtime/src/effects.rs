@@ -72,7 +72,8 @@ impl EffectRunner for Effects {
             }
             return said;
         }
-        runtime_watchers::checks::run(self, spec).unwrap_or_else(|| COMPOSITION.run(self, key, spec))
+        runtime_watchers::checks::run(self, spec)
+            .unwrap_or_else(|| COMPOSITION.run(self, key, spec))
     }
 
     fn run_for_task(&self, task: &str, key: &str, spec: &EffectSpec) -> Result<String, String> {

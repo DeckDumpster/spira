@@ -7,6 +7,7 @@ use std::sync::{Arc, Mutex};
 use runtime::engine::StatusBoard;
 use runtime::host::{EffectRunner, VirtualDriver};
 use runtime::ports::{Clock, VirtualClock};
+use runtime::Executor;
 use runtime::{Engine, MemJournal};
 use runtime_host::status::Control;
 use spira_runtime::{Effects, Settings};
@@ -95,6 +96,13 @@ fn the_status_lists_the_engine_checks_with_their_runs_and_none_among_its_tasks_a
     .with_status_board(board.clone());
     spira_runtime::start_causes(&mut engine, &settings, 0);
     let until = clock.now_ms() + 10 * MINUTE_MS;
+    let feed = runtime::TopicFeed {
+        up: false,
+        why: "socket closed".into(),
+    };
+    engine
+        .submit("feed-lost", runtime::TOPIC_STREAM, feed.kind())
+        .expect("the feed loss is accepted");
     let mut driver = VirtualDriver::new(engine, clock.clone(), logged.clone());
     while driver.step(until).expect("the loop runs") {}
 
@@ -122,7 +130,7 @@ fn the_status_lists_the_engine_checks_with_their_runs_and_none_among_its_tasks_a
         !tasks.is_empty() && CHECKS.iter().all(|c| !tasks.contains(&c.to_string())),
         "{tasks:?}"
     );
-    for name in ["heartbeat", "wake-audit"] {
+    for name in CHECKS {
         let c = status["checks"]
             .as_array()
             .unwrap()
@@ -135,7 +143,20 @@ fn the_status_lists_the_engine_checks_with_their_runs_and_none_among_its_tasks_a
     }
 
     let said = logged.said.lock().unwrap().clone();
-    let reads: Vec<_> = said.iter().filter(|(n, _)| n == "wake-audit.reads").collect();
+    assert!(
+        said.iter()
+            .any(|(n, r)| n == "topic-feed.activating" && r.as_deref() == Ok("none")),
+        "the lost feed asked whether an activation is under way: {said:#?}"
+    );
+    let report = spira_runtime::check_report(&settings);
+    assert!(
+        CHECKS.iter().all(|c| !report.contains(&format!("{c}="))),
+        "check-config lists a check as a task: {report}"
+    );
+    let reads: Vec<_> = said
+        .iter()
+        .filter(|(n, _)| n == "wake-audit.reads")
+        .collect();
     assert!(
         !reads.is_empty() && reads.iter().all(|(_, r)| r.is_ok()),
         "the audit's question to the served store is answered: {said:#?}"
