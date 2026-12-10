@@ -26,19 +26,30 @@ pub const ALL_REF_TOPICS: &str = "ref/#";
 /// The MQTT filters row `t` subscribes to. The registry is read when the row is built, so a
 /// repository added later is heard from the next restart.
 pub fn topic_filters<S, E>(t: &Task<S, E>) -> Vec<String> {
-    let reg = t
-        .topics
+    filters_in(t.topics, registry_for(t).as_ref())
+}
+
+fn registry_for<S, E>(t: &Task<S, E>) -> Option<spira_config::repos::Registry> {
+    t.topics
         .iter()
         .any(|f| [LAND_REF_TOPICS, PUBLISH_REF_TOPICS].contains(f))
         .then(registry)
-        .flatten();
-    filters_in(t.topics, reg.as_ref())
+        .flatten()
 }
 
 /// What row `t` subscribes to: its topics, and the end of each unit it declares.
 pub fn topics_for<S, E>(t: &Task<S, E>, s: &S) -> Vec<String> {
+    topics_in(t, s, registry_for(t).as_ref())
+}
+
+/// [`topics_for`] over the registry `reg`.
+pub(crate) fn topics_in<S, E>(
+    t: &Task<S, E>,
+    s: &S,
+    reg: Option<&spira_config::repos::Registry>,
+) -> Vec<String> {
     let units = (t.units)(s);
-    topic_filters(t)
+    filters_in(t.topics, reg)
         .into_iter()
         .chain(units.iter().map(|u| spira_pub::units::filter(u)))
         .collect()
