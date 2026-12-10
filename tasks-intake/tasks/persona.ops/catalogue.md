@@ -4,7 +4,7 @@
 
 **Reads:** The wanted sweep and its prompt from `persona/ops/pass` (each message, carried), the pause state, the world halt, the ops rune
 
-**Writes or publishes:** Installs alert intake, writes the session brief, starts the ops session as a transient unit, stops it at the deadline, appends the ledger, prunes old sweep logs; condition on `watch/persona.ops/all` while the harness is red
+**Writes or publishes:** Through `worker-host`: installs alert intake, writes the session brief, starts the ops session as a transient unit, stops it at the deadline, appends the ledger, prunes old sweep logs; condition on `watch/persona.ops/all` while the harness is red
 
 **Library:** `dwarf` (`ops_sweep`), `release`
 

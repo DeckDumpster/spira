@@ -1,4 +1,4 @@
-//! The `spira-lc work-exec` process broker.exec launches; task modules launch none themselves.
+//! The `spira-lc work-exec` process `broker.exec.run` launches.
 
 use std::time::Duration;
 

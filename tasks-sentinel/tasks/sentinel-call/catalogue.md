@@ -4,7 +4,7 @@
 
 **Reads:** World halt and drain, release skew, capacity pause, live dwarves per rune from the unit manager, ready work per rune from the claim view, urgent and express work, the queue throttle stamp
 
-**Writes or publishes:** Starts one transient unit per call (`sentinel-call.unit_start`); may stop the youngest reactive dwarf to free a slot for express work (`preempt`, logged by `preempt_log`); a metric per call
+**Writes or publishes:** Starts one transient unit per call (`sentinel-call.unit_start`, in `worker-host`); may stop the youngest reactive dwarf to free a slot for express work (`preempt`, logged by `preempt_log`); a metric per call
 
 **Library:** `sentinel` (its pure plan)
 
