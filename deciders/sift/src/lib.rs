@@ -5,11 +5,12 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use decider::{
-    Arg, Ask, Asked, Decider, Decision, Effect, Event, Input, Outcome as Answer, Request, Root, Values, Watch,
+    Arg, Ask, Asked, Decider, Decision, Effect, Event, Input, Outcome as Answer, Request, Root,
+    Values, Watch,
 };
 use serde::{Deserialize, Serialize};
-pub use task_names::WORK_SUBMITTED;
 use task_names::Act;
+pub use task_names::WORK_SUBMITTED;
 
 pub const NAME: &str = "sift";
 pub const STREAM: &str = "task.sift";
@@ -187,7 +188,9 @@ pub fn record(id: &str, from: Sifted, to: Sifted) -> Result<Sifted, String> {
         return Ok(to);
     }
     if to == Sifted::Unrecorded {
-        return Err(format!("{id} is {from:?}; nothing moves a bead back to unrecorded"));
+        return Err(format!(
+            "{id} is {from:?}; nothing moves a bead back to unrecorded"
+        ));
     }
     Err(format!("{id} is {from:?}; it cannot become {to:?}"))
 }
@@ -310,7 +313,13 @@ impl Repo {
     /// The pool the screen judges from these facts.
     pub fn pool(&self) -> Vec<Cand> {
         let shown: BTreeSet<String> = self.items.keys().cloned().collect();
-        select_pool(&self.rows, &self.outside, &self.branch_tips, &shown, &self.stack)
+        select_pool(
+            &self.rows,
+            &self.outside,
+            &self.branch_tips,
+            &shown,
+            &self.stack,
+        )
     }
 
     /// The open round's members as the screen takes them.
@@ -524,10 +533,9 @@ impl Screen<'_> {
                 Ok(Some(text)) => findings.push(("policy-violation", text)),
                 Ok(None) => {}
                 Err(e) if e.starts_with(INFRA_FAULT) => continue,
-                Err(e) => findings.push((
-                    "policy-violation",
-                    format!("identity check refused: {e}"),
-                )),
+                Err(e) => {
+                    findings.push(("policy-violation", format!("identity check refused: {e}")))
+                }
             }
             if findings.is_empty() {
                 let _ = self.set(&c.id, Sifted::Screened, &c.tip);
@@ -610,7 +618,8 @@ pub fn screen(carry: &Carry, snap: &Snapshot) -> (Carry, Vec<Act>) {
         }
         if !repo.fetched {
             acts.push(
-                Act::new(FETCH_BASE, format!("{name}:{}", repo.read_at_ms)).with_input(name.clone()),
+                Act::new(FETCH_BASE, format!("{name}:{}", repo.read_at_ms))
+                    .with_input(name.clone()),
             );
             continue;
         }
@@ -838,7 +847,11 @@ impl Decide {
                         (None, _) => {}
                     }
                 } else {
-                    settle(if ok { Outcome::Applied } else { Outcome::Failed(why) });
+                    settle(if ok {
+                        Outcome::Applied
+                    } else {
+                        Outcome::Failed(why)
+                    });
                 }
             }
             _ => {}

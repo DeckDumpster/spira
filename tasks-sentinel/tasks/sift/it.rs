@@ -64,7 +64,14 @@ fn pinned() -> std::collections::BTreeMap<String, String> {
 fn a_turn_over_a_store_holding_one_submitted_item_records_its_pass_hands_it_to_the_batchers_and_the_store_records_the_read_under_the_task(
 ) {
     let store = LcStore::serving("sift-it");
-    store.ok(&["create-bead", "sp-one", "--repo", "spira", "--submitted-tip", "abc"]);
+    store.ok(&[
+        "create-bead",
+        "sp-one",
+        "--repo",
+        "spira",
+        "--submitted-tip",
+        "abc",
+    ]);
     let mut rig = TaskRig::new(1, sift::registration(pinned()))
         .expect("the row boots")
         .with_facts(Arc::new(StoreFacts {
@@ -82,7 +89,10 @@ fn a_turn_over_a_store_holding_one_submitted_item_records_its_pass_hands_it_to_t
         .map(|q| serde_json::from_str(&q.input).expect("a pass input is json"))
         .collect();
     assert_eq!(
-        passes.iter().map(|w| (w.id.as_str(), w.tip.as_str())).collect::<Vec<_>>(),
+        passes
+            .iter()
+            .map(|w| (w.id.as_str(), w.tip.as_str()))
+            .collect::<Vec<_>>(),
         [("sp-one", "abc")],
         "{:?}",
         rig.requested()
@@ -100,7 +110,11 @@ fn a_turn_over_a_store_holding_one_submitted_item_records_its_pass_hands_it_to_t
         recorded < handed,
         "work.submitted came before the pass was recorded"
     );
-    assert!(journal[handed].kind.body.contains("\"tip\":\"abc\""), "{}", journal[handed].kind.body);
+    assert!(
+        journal[handed].kind.body.contains("\"tip\":\"abc\""),
+        "{}",
+        journal[handed].kind.body
+    );
     let read: serde_json::Value =
         serde_json::from_str(&store.ok(&["task-reads"])).expect("task-reads is json");
     assert!(

@@ -119,6 +119,26 @@ fn input_of<'a>(d: &'a Decision<Carry>, name: &str) -> &'a str {
         .unwrap_or_else(|| panic!("no {name} asked for in {:?}", d.effects))
 }
 
+/// `repo` with one clean candidate `z` beside its own: what the screen still passes while it
+/// leaves the others out.
+fn beside_z(mut repo: Repo) -> Repo {
+    let z = self::repo(&[("z", "tz")]);
+    repo.rows.extend(z.rows);
+    repo.branch_tips.extend(z.branch_tips);
+    repo.items.extend(z.items);
+    repo.candidates.insert(
+        "z".into(),
+        Candidate {
+            base: "base1".into(),
+            patch_id: Some("patch-z".into()),
+            ..Candidate::default()
+        },
+    );
+    repo
+}
+
+const Z_PASSED: [(&str, &str); 1] = [(RECORD_PASS, "z:tz:Sifted")];
+
 fn conflicting() -> Repo {
     let mut repo = repo(&[("a", "t1")]);
     repo.candidates.get_mut("a").unwrap().stacked_on = vec!["pre".into()];
@@ -137,24 +157,32 @@ fn a_wake_asks_for_the_observe_with_the_pool_the_store_listed_and_the_time_it_wa
     assert_eq!(names(&d), [OBSERVE]);
     let ask: ObserveIn = serde_json::from_str(input_of(&d, OBSERVE)).unwrap();
     assert_eq!(ask.pool.as_deref(), Some("[{\"bead_id\":\"a\"}]"));
-    assert_eq!((ask.now_ms, ask.pinned["SPIRA_RUN"].as_str()), (NOW, "run-pinned"));
+    assert_eq!(
+        (ask.now_ms, ask.pinned["SPIRA_RUN"].as_str()),
+        (NOW, "run-pinned")
+    );
     assert!(matches!(&d.effects[0], Effect::Probe(r) if r.deadline_ms == OBSERVE_DEADLINE_MS));
     assert_eq!(d.next_wake_ms, None);
 }
 
 #[test_id(ts4kc5k)]
 #[test]
-fn a_pool_that_could_not_be_read_is_handed_to_the_observe_as_the_reason_so_its_refusal_is_journaled() {
+fn a_pool_that_could_not_be_read_is_handed_to_the_observe_as_the_reason_so_its_refusal_is_journaled(
+) {
     let d = turn_with(Event::Woke, &Carry::default(), Err("store down"));
     assert_eq!(names(&d), [OBSERVE]);
     let ask: ObserveIn = serde_json::from_str(input_of(&d, OBSERVE)).unwrap();
-    assert_eq!((ask.pool, ask.unread.as_deref()), (None, Some("store down")));
+    assert_eq!(
+        (ask.pool, ask.unread.as_deref()),
+        (None, Some("store down"))
+    );
     assert_eq!(d.carry, Carry::default());
 }
 
 #[test_id(tq6zv0e)]
 #[test]
-fn an_observe_that_failed_or_timed_out_looks_again_a_cadence_later_and_one_lost_at_a_restart_does_not() {
+fn an_observe_that_failed_or_timed_out_looks_again_a_cadence_later_and_one_lost_at_a_restart_does_not(
+) {
     for outcome in [
         Answer::Failed("no git".into()),
         Answer::TimedOut {
@@ -185,6 +213,10 @@ fn a_quiet_pass_over_an_empty_pool_asks_for_nothing_and_carries_nothing() {
     let d = observed(&snap(repo(&[])), &Carry::default());
     assert!(d.effects.is_empty());
     assert_eq!(d.carry, Carry::default());
+    assert_eq!(
+        asked(&observed(&snap(repo(&[("a", "t1")])), &Carry::default())).len(),
+        1
+    );
 }
 
 #[test_id(t0vd9ra)]
@@ -195,6 +227,12 @@ fn a_repo_with_an_empty_pool_does_nothing_even_when_its_base_was_not_fetched() {
     let d = observed(&snap(empty), &Carry::default());
     assert!(d.effects.is_empty());
     assert_eq!(d.carry, Carry::default());
+    let mut unfetched = repo(&[("a", "t1")]);
+    unfetched.fetched = false;
+    assert_eq!(
+        names(&observed(&snap(unfetched), &Carry::default())),
+        [FETCH_BASE]
+    );
 }
 
 #[test_id(tx5hb1n)]
@@ -211,9 +249,15 @@ fn a_repo_whose_base_was_not_fetched_asks_for_the_fetch_and_screens_nothing() {
 #[test_id(tj7cg4s)]
 #[test]
 fn a_fetched_base_wakes_the_decider_to_ask_for_the_observe_again() {
-    let d = turn(answered(FETCH_BASE, "repo", Answer::Succeeded("fetched".into())), &Carry::default());
+    let d = turn(
+        answered(FETCH_BASE, "repo", Answer::Succeeded("fetched".into())),
+        &Carry::default(),
+    );
     assert_eq!(names(&d), [OBSERVE]);
-    let refused = turn(answered(FETCH_BASE, "repo", Answer::Failed("no remote".into())), &Carry::default());
+    let refused = turn(
+        answered(FETCH_BASE, "repo", Answer::Failed("no remote".into())),
+        &Carry::default(),
+    );
     assert!(refused.effects.is_empty());
 }
 
@@ -245,7 +289,9 @@ fn a_recorded_pass_hands_work_submitted_to_both_batchers_at_the_tip_it_passed() 
         .effects
         .iter()
         .filter_map(|e| match e {
-            Effect::Emit { stream, tag, body } => Some((stream.as_str(), tag.as_str(), body.as_str())),
+            Effect::Emit { stream, tag, body } => {
+                Some((stream.as_str(), tag.as_str(), body.as_str()))
+            }
             _ => None,
         })
         .collect();
@@ -273,7 +319,10 @@ fn a_recorded_pass_hands_work_submitted_to_both_batchers_at_the_tip_it_passed() 
 fn a_pass_already_recorded_at_the_tip_is_not_recorded_again() {
     let mut recorded = repo(&[("a", "t1")]);
     recorded.rows[0].sifted_tip = Some("t1".into());
-    assert!(observed(&snap(recorded), &Carry::default()).effects.is_empty());
+    assert_eq!(
+        asked(&observed(&snap(beside_z(recorded)), &Carry::default())),
+        Z_PASSED
+    );
 }
 
 #[test_id(tr8ew5q)]
@@ -281,10 +330,16 @@ fn a_pass_already_recorded_at_the_tip_is_not_recorded_again() {
 fn a_candidate_whose_row_is_held_or_ejected_at_its_tip_is_not_screened() {
     let mut held = repo(&[("a", "t1")]);
     held.rows[0].holds = vec!["ask".into()];
-    assert!(observed(&snap(held), &Carry::default()).effects.is_empty());
+    assert_eq!(
+        asked(&observed(&snap(beside_z(held)), &Carry::default())),
+        Z_PASSED
+    );
     let mut ejected = repo(&[("a", "t1")]);
     ejected.rows[0].ejected_red_tip = Some("t1".into());
-    assert!(observed(&snap(ejected), &Carry::default()).effects.is_empty());
+    assert_eq!(
+        asked(&observed(&snap(beside_z(ejected)), &Carry::default())),
+        Z_PASSED
+    );
 }
 
 #[test_id(tm9xk2d)]
@@ -292,7 +347,10 @@ fn a_candidate_whose_row_is_held_or_ejected_at_its_tip_is_not_screened() {
 fn a_candidate_whose_branch_moved_past_its_recorded_tip_is_not_screened() {
     let mut moved = repo(&[("a", "t1")]);
     moved.branch_tips.insert("a".into(), "t2".into());
-    assert!(observed(&snap(moved), &Carry::default()).effects.is_empty());
+    assert_eq!(
+        asked(&observed(&snap(beside_z(moved)), &Carry::default())),
+        Z_PASSED
+    );
 }
 
 #[test_id(tc3ns7j)]
@@ -301,10 +359,16 @@ fn two_candidates_with_one_patch_supersede_the_later_by_id_under_the_earlier() {
     let mut twins = repo(&[("a", "t1"), ("b", "t2")]);
     twins.candidates.get_mut("b").unwrap().patch_id = Some("patch0".into());
     let d = observed(&snap(twins), &Carry::default());
-    assert!(asked(&d).contains(&(SUPERSEDE, "b:superseded-by:a")), "{:?}", d.effects);
+    assert!(
+        asked(&d).contains(&(SUPERSEDE, "b:superseded-by:a")),
+        "{:?}",
+        d.effects
+    );
     let w: Write = serde_json::from_str(input_of(&d, SUPERSEDE)).unwrap();
     assert_eq!((w.id.as_str(), w.keeper.as_str()), ("b", "a"));
-    assert!(!asked(&d).iter().any(|(n, k)| *n == RECORD_PASS && k.starts_with("b:")));
+    assert!(!asked(&d)
+        .iter()
+        .any(|(n, k)| *n == RECORD_PASS && k.starts_with("b:")));
 }
 
 #[test_id(tw0fq4h)]
@@ -321,7 +385,11 @@ fn a_duplicate_of_an_open_round_member_is_superseded_under_that_member() {
         },
     );
     let d = observed(&snap(round), &Carry::default());
-    assert!(asked(&d).contains(&(SUPERSEDE, "z:superseded-by:a0")), "{:?}", d.effects);
+    assert!(
+        asked(&d).contains(&(SUPERSEDE, "z:superseded-by:a0")),
+        "{:?}",
+        d.effects
+    );
 }
 
 #[test_id(ty7bd1m)]
@@ -351,7 +419,14 @@ fn a_member_stacked_on_an_item_outside_the_pool_that_is_held_or_whose_tip_moved_
         ..pool_row("o", "x")
     }];
     outside.stack = BTreeMap::from([("a".to_string(), vec!["o".to_string()])]);
-    assert_eq!(outside.pool().iter().map(|c| c.id.as_str()).collect::<Vec<_>>(), ["b"]);
+    assert_eq!(
+        outside
+            .pool()
+            .iter()
+            .map(|c| c.id.as_str())
+            .collect::<Vec<_>>(),
+        ["b"]
+    );
     let mut moved = repo(&[("a", "t1"), ("b", "t2")]);
     moved.branch_tips.insert("a".into(), "other".into());
     moved.stack = BTreeMap::from([("b".to_string(), vec!["a".to_string()])]);
@@ -361,7 +436,13 @@ fn a_member_stacked_on_an_item_outside_the_pool_that_is_held_or_whose_tip_moved_
 #[test_id(ta2gh6r)]
 #[test]
 fn the_pool_reads_submitted_and_certified_rows_at_their_live_tip_with_a_content_row_and_no_other() {
-    let mut mixed = repo(&[("a", "t1"), ("b", "t2"), ("c", "t3"), ("d", "t4"), ("e", "t5")]);
+    let mut mixed = repo(&[
+        ("a", "t1"),
+        ("b", "t2"),
+        ("c", "t3"),
+        ("d", "t4"),
+        ("e", "t5"),
+    ]);
     mixed.rows[1].state = "REWORK".into();
     mixed.rows[0].state = "CERTIFIED".into();
     mixed.rows[3].ejected_red_tip = Some("t4".into());
@@ -374,7 +455,13 @@ fn the_pool_reads_submitted_and_certified_rows_at_their_live_tip_with_a_content_
 #[test_id(tf6pn3c)]
 #[test]
 fn only_a_manual_or_operator_hold_leaves_a_bead_in_the_screen() {
-    for (hold, screened) in [("manual", true), ("operator", true), ("ask", false), ("wait", false), ("", false)] {
+    for (hold, screened) in [
+        ("manual", true),
+        ("operator", true),
+        ("ask", false),
+        ("wait", false),
+        ("", false),
+    ] {
         let mut one = repo(&[("a", "t1")]);
         one.rows[0].holds = vec![hold.into()];
         assert_eq!(!one.pool().is_empty(), screened, "{hold:?}");
@@ -389,11 +476,23 @@ fn a_candidate_stacked_on_a_prerequisite_in_rework_is_noted_and_its_send_back_wa
     let w: Write = serde_json::from_str(input_of(&d, NOTE)).unwrap();
     assert!(w.text.contains("pre"), "{}", w.text);
     let held = &d.carry.pending["a:t1:note"];
-    assert_eq!((held.effect.as_str(), held.key.as_str()), (SEND_BACK, "a:t1:GateRed"));
+    assert_eq!(
+        (held.effect.as_str(), held.key.as_str()),
+        (SEND_BACK, "a:t1:GateRed")
+    );
     let back: Write = serde_json::from_str(&held.input).unwrap();
-    assert_eq!((back.text.as_str(), back.brief.as_str()), ("suites-failed", w.text.as_str()));
+    assert_eq!(
+        (back.text.as_str(), back.brief.as_str()),
+        ("suites-failed", w.text.as_str())
+    );
     assert_eq!(d.carry.sent["a"].outcome, Outcome::Pending);
-    assert_eq!((d.carry.sent["a"].tip.as_str(), d.carry.sent["a"].base.as_str()), ("t1", "base1"));
+    assert_eq!(
+        (
+            d.carry.sent["a"].tip.as_str(),
+            d.carry.sent["a"].base.as_str()
+        ),
+        ("t1", "base1")
+    );
     assert_eq!(d.carry.beads["a"], (Sifted::SentBack(1), "t1".to_string()));
 }
 
@@ -407,7 +506,10 @@ fn the_send_back_is_made_only_after_its_note_succeeded() {
         ..Write::default()
     })
     .unwrap();
-    let d = turn(answered(NOTE, &note, Answer::Succeeded("noted a".into())), &waiting);
+    let d = turn(
+        answered(NOTE, &note, Answer::Succeeded("noted a".into())),
+        &waiting,
+    );
     assert_eq!(asked(&d), [(SEND_BACK, "a:t1:GateRed")]);
     assert!(d.carry.pending.is_empty());
     assert!(matches!(&d.effects[0], Effect::Request(r) if r.deadline_ms == 10_000));
@@ -423,20 +525,44 @@ fn a_note_that_failed_holds_the_send_back_back_and_records_the_failure() {
         ..Write::default()
     })
     .unwrap();
-    let failed = turn(answered(NOTE, &note, Answer::Failed("store down".into())), &waiting);
+    let failed = turn(
+        answered(NOTE, &note, Answer::Failed("store down".into())),
+        &waiting,
+    );
     assert!(failed.effects.is_empty());
     assert!(failed.carry.pending.is_empty());
-    assert_eq!(failed.carry.sent["a"].outcome, Outcome::Failed("store down".into()));
+    assert_eq!(
+        failed.carry.sent["a"].outcome,
+        Outcome::Failed("store down".into())
+    );
     let slow = turn(
-        answered(NOTE, &note, Answer::TimedOut { lost_at_restart: false }),
+        answered(
+            NOTE,
+            &note,
+            Answer::TimedOut {
+                lost_at_restart: false,
+            },
+        ),
         &waiting,
     );
-    assert_eq!(slow.carry.sent["a"].outcome, Outcome::Failed("timed out after 10000 ms".into()));
+    assert_eq!(
+        slow.carry.sent["a"].outcome,
+        Outcome::Failed("timed out after 10000 ms".into())
+    );
     let lost = turn(
-        answered(NOTE, &note, Answer::TimedOut { lost_at_restart: true }),
+        answered(
+            NOTE,
+            &note,
+            Answer::TimedOut {
+                lost_at_restart: true,
+            },
+        ),
         &waiting,
     );
-    assert_eq!(lost.carry, waiting, "a write lost at a restart may have landed: it is not reported as refused");
+    assert_eq!(
+        lost.carry, waiting,
+        "a write lost at a restart may have landed: it is not reported as refused"
+    );
 }
 
 #[test_id(tz8rq2g)]
@@ -449,17 +575,33 @@ fn a_send_back_that_ended_settles_its_attempt_as_applied_or_failed() {
         ..Write::default()
     })
     .unwrap();
-    let ok = turn(answered(SEND_BACK, &sent, Answer::Succeeded("sent a back".into())), &waiting);
+    let ok = turn(
+        answered(SEND_BACK, &sent, Answer::Succeeded("sent a back".into())),
+        &waiting,
+    );
     assert_eq!(ok.carry.sent["a"].outcome, Outcome::Applied);
-    let moved = turn(answered(SEND_BACK, &sent, Answer::Failed("a moved since screening".into())), &waiting);
-    assert_eq!(moved.carry.sent["a"].outcome, Outcome::Failed("a moved since screening".into()));
+    let moved = turn(
+        answered(
+            SEND_BACK,
+            &sent,
+            Answer::Failed("a moved since screening".into()),
+        ),
+        &waiting,
+    );
+    assert_eq!(
+        moved.carry.sent["a"].outcome,
+        Outcome::Failed("a moved since screening".into())
+    );
     let other = serde_json::to_string(&Write {
         id: "a".into(),
         tip: "t0".into(),
         ..Write::default()
     })
     .unwrap();
-    let old = turn(answered(SEND_BACK, &other, Answer::Succeeded("x".into())), &waiting);
+    let old = turn(
+        answered(SEND_BACK, &other, Answer::Succeeded("x".into())),
+        &waiting,
+    );
     assert_eq!(old.carry.sent["a"].outcome, Outcome::Pending);
 }
 
@@ -467,6 +609,8 @@ fn a_send_back_that_ended_settles_its_attempt_as_applied_or_failed() {
 #[test]
 fn a_send_back_already_attempted_at_the_same_tip_and_base_is_not_made_again() {
     let first = observed(&snap(conflicting()), &Carry::default()).carry;
+    let first_effects = observed(&snap(conflicting()), &Carry::default());
+    assert_eq!(names(&first_effects), [NOTE]);
     let again = observed(&snap(conflicting()), &first);
     assert!(again.effects.is_empty(), "{:?}", again.effects);
     assert_eq!(again.carry.sent, first.sent);
@@ -498,10 +642,24 @@ fn a_record_of_a_send_back_for_a_bead_no_longer_in_its_repo_is_forgotten() {
 fn an_identity_check_that_could_not_run_holds_the_candidate_out_with_no_request() {
     let mut unread = repo(&[("a", "t1")]);
     unread.identity_pages = None;
-    assert!(observed(&snap(unread), &Carry::default()).effects.is_empty());
+    assert!(observed(&snap(unread), &Carry::default())
+        .effects
+        .is_empty());
+    let mut other = repo(&[("a", "t1")]);
+    other.identity_pages = None;
+    let held_out = observed(&snap(beside_z(other)), &Carry::default());
+    assert!(
+        held_out.effects.is_empty(),
+        "no page could be read, so no candidate is judged"
+    );
+    let ok = observed(&snap(beside_z(repo(&[("a", "t1")]))), &Carry::default());
+    assert_eq!(asked(&ok), [(RECORD_PASS, "a:t1:Sifted"), Z_PASSED[0]]);
     let mut fault = repo(&[("a", "t1")]);
     fault.candidates.get_mut("a").unwrap().identity_error = Some(format!("{INFRA_FAULT}no pages"));
-    assert!(observed(&snap(fault), &Carry::default()).effects.is_empty());
+    assert_eq!(
+        asked(&observed(&snap(beside_z(fault)), &Carry::default())),
+        Z_PASSED
+    );
 }
 
 #[test_id(ts6bx3o)]
@@ -512,12 +670,21 @@ fn an_identity_gap_or_a_refused_identity_check_is_sent_back_like_any_other_findi
     let d = observed(&snap(gap), &Carry::default());
     assert_eq!(names(&d), [NOTE]);
     let w: Write = serde_json::from_str(input_of(&d, NOTE)).unwrap();
-    assert!(w.text.contains("[policy-violation] names a person"), "{}", w.text);
+    assert!(
+        w.text.contains("[policy-violation] names a person"),
+        "{}",
+        w.text
+    );
     let mut refused = repo(&[("a", "t1")]);
     refused.candidates.get_mut("a").unwrap().identity_error = Some("a page is unreadable".into());
     let d = observed(&snap(refused), &Carry::default());
     let w: Write = serde_json::from_str(input_of(&d, NOTE)).unwrap();
-    assert!(w.text.contains("identity check refused: a page is unreadable"), "{}", w.text);
+    assert!(
+        w.text
+            .contains("identity check refused: a page is unreadable"),
+        "{}",
+        w.text
+    );
 }
 
 #[test_id(ti0ap8z)]
@@ -529,7 +696,11 @@ fn a_bead_that_declares_a_target_with_no_verdict_is_sent_back_for_it() {
         .insert("a".into(), "Target: wall < 10 s\nnothing else".into());
     let d = observed(&snap(targeted), &Carry::default());
     let w: Write = serde_json::from_str(input_of(&d, NOTE)).unwrap();
-    assert!(w.text.contains("declares target [wall < 10 s]"), "{}", w.text);
+    assert!(
+        w.text.contains("declares target [wall < 10 s]"),
+        "{}",
+        w.text
+    );
 }
 
 #[test_id(tj3qe6f)]
@@ -538,9 +709,17 @@ fn a_target_is_read_as_met_when_a_verdict_names_it_and_a_short_needs_a_follow_on
     let with = |verdict: &str| format!("Target: x < 1\n{verdict}");
     assert_eq!(target_gap("no target at all"), None);
     assert_eq!(target_gap(&with("TARGET VERDICT: MET [x < 1] 0.5")), None);
-    assert_eq!(target_gap(&with("TARGET VERDICT: SHORT [x < 1] 2 follow-on: sp-f")), None);
-    assert_eq!(target_gap(&with("TARGET VERDICT: SHORT [x < 1] 2 escalation: sp-e")), None);
-    assert!(target_gap(&with("TARGET VERDICT: SHORT [x < 1] 2")).unwrap().contains("SHORT"));
+    assert_eq!(
+        target_gap(&with("TARGET VERDICT: SHORT [x < 1] 2 follow-on: sp-f")),
+        None
+    );
+    assert_eq!(
+        target_gap(&with("TARGET VERDICT: SHORT [x < 1] 2 escalation: sp-e")),
+        None
+    );
+    assert!(target_gap(&with("TARGET VERDICT: SHORT [x < 1] 2"))
+        .unwrap()
+        .contains("SHORT"));
     assert!(target_gap("Target: x < 1").unwrap().contains("no verdict"));
 }
 
@@ -549,12 +728,15 @@ fn a_target_is_read_as_met_when_a_verdict_names_it_and_a_short_needs_a_follow_on
 fn a_candidate_whose_trial_merge_or_git_read_failed_passes_unscreened_with_no_request() {
     let mut failed = repo(&[("a", "t1")]);
     failed.candidates.get_mut("a").unwrap().error = Some("merge-tree: bad object".into());
-    let d = observed(&snap(failed), &Carry::default());
-    assert!(d.effects.is_empty(), "{:?}", d.effects);
-    assert!(d.carry.beads.is_empty());
+    let d = observed(&snap(beside_z(failed)), &Carry::default());
+    assert_eq!(asked(&d), Z_PASSED, "{:?}", d.effects);
+    assert!(!d.carry.beads.contains_key("a"));
     let mut unread = repo(&[("a", "t1")]);
     unread.candidates.get_mut("a").unwrap().patch_id = None;
-    assert!(observed(&snap(unread), &Carry::default()).effects.is_empty());
+    assert_eq!(
+        asked(&observed(&snap(beside_z(unread)), &Carry::default())),
+        Z_PASSED
+    );
 }
 
 #[test_id(tq1ys5t)]
@@ -562,7 +744,10 @@ fn a_candidate_whose_trial_merge_or_git_read_failed_passes_unscreened_with_no_re
 fn a_branch_that_conflicts_with_the_base_is_passed_for_the_cut_to_resolve_and_not_sent_back() {
     let mut clash = repo(&[("a", "t1")]);
     clash.candidates.get_mut("a").unwrap().conflicts = vec!["src/x.rs".into()];
-    assert_eq!(asked(&observed(&snap(clash), &Carry::default())), [(RECORD_PASS, "a:t1:Sifted")]);
+    assert_eq!(
+        asked(&observed(&snap(clash), &Carry::default())),
+        [(RECORD_PASS, "a:t1:Sifted")]
+    );
 }
 
 #[test_id(tx9dn2h)]
@@ -570,14 +755,22 @@ fn a_branch_that_conflicts_with_the_base_is_passed_for_the_cut_to_resolve_and_no
 fn a_bead_with_no_base_read_for_any_candidate_is_left_unscreened() {
     let mut baseless = repo(&[("a", "t1")]);
     baseless.candidates.get_mut("a").unwrap().base = String::new();
-    assert!(observed(&snap(baseless), &Carry::default()).effects.is_empty());
+    assert!(observed(&snap(baseless), &Carry::default())
+        .effects
+        .is_empty());
+    assert_eq!(
+        asked(&observed(&snap(repo(&[("a", "t1")])), &Carry::default())).len(),
+        1
+    );
 }
 
 #[test_id(tb7lv3a)]
 #[test]
 fn a_bead_sent_back_the_cap_of_times_is_held_out_as_capped_and_not_noted_again() {
     let mut carry = Carry::default();
-    carry.beads.insert("a".into(), (Sifted::SentBack(SEND_BACK_CAP), "old".into()));
+    carry
+        .beads
+        .insert("a".into(), (Sifted::SentBack(SEND_BACK_CAP), "old".into()));
     let d = observed(&snap(conflicting()), &carry);
     assert!(d.effects.is_empty(), "{:?}", d.effects);
     assert_eq!(d.carry.beads["a"], (Sifted::Capped, "t1".to_string()));
@@ -590,7 +783,9 @@ fn a_bead_sent_back_the_cap_of_times_is_held_out_as_capped_and_not_noted_again()
 #[test]
 fn a_bead_sent_back_below_the_cap_counts_up_one_step_to_the_next_send_back() {
     let mut carry = Carry::default();
-    carry.beads.insert("a".into(), (Sifted::SentBack(1), "old".into()));
+    carry
+        .beads
+        .insert("a".into(), (Sifted::SentBack(1), "old".into()));
     let d = observed(&snap(conflicting()), &carry);
     assert_eq!(d.carry.beads["a"], (Sifted::SentBack(2), "t1".to_string()));
 }
@@ -601,8 +796,14 @@ fn the_wake_for_a_timed_wait_is_its_end_measured_from_the_observe_s_read() {
     let mut waiting = repo(&[]);
     waiting.wait_ends_s = Some(20);
     waiting.read_at_ms = 12_000;
-    assert_eq!(observed(&snap(waiting), &Carry::default()).next_wake_ms, Some(NOW + 8_000));
-    assert_eq!(observed(&snap(repo(&[])), &Carry::default()).next_wake_ms, None);
+    assert_eq!(
+        observed(&snap(waiting), &Carry::default()).next_wake_ms,
+        Some(NOW + 8_000)
+    );
+    assert_eq!(
+        observed(&snap(repo(&[])), &Carry::default()).next_wake_ms,
+        None
+    );
 }
 
 #[test_id(tk2ez7m)]
@@ -642,7 +843,9 @@ fn every_move_of_the_table_is_made_and_every_other_is_refused_naming_the_state()
     assert_eq!(MOVES.len(), 21);
     assert!(record("b", Sifted::Screened, Sifted::SentBack(2)).is_err());
     assert!(record("b", Sifted::Capped, Sifted::SentBack(1)).is_err());
-    assert!(record("b", Sifted::Screened, Sifted::Unrecorded).unwrap_err().contains("unrecorded"));
+    assert!(record("b", Sifted::Screened, Sifted::Unrecorded)
+        .unwrap_err()
+        .contains("unrecorded"));
 }
 
 #[test_id(tm0vy4j)]
@@ -675,6 +878,15 @@ fn the_screen_walks_a_bead_through_each_move_of_the_table_as_its_findings_come_a
 #[test_id(tt3gb5u)]
 #[test]
 fn the_stub_that_answers_nothing_asks_for_no_effect_and_wakes_no_one() {
-    let d = turn(Event::Heard { tag: "x".into(), body: String::new() }, &Carry::default());
-    assert_eq!((d.effects.len(), d.next_wake_ms, d.carry), (0, None, Carry::default()));
+    let d = turn(
+        Event::Heard {
+            tag: "x".into(),
+            body: String::new(),
+        },
+        &Carry::default(),
+    );
+    assert_eq!(
+        (d.effects.len(), d.next_wake_ms, d.carry),
+        (0, None, Carry::default())
+    );
 }

@@ -67,7 +67,9 @@ pub fn observe<E: Host + Needs>(e: &E, input: &str) -> Result<String, String> {
     let pool = req.pool.as_deref().ok_or_else(|| {
         format!(
             "{OBSERVE}: the pool could not be read: {}",
-            req.unread.as_deref().unwrap_or("the scheduler handed over none")
+            req.unread
+                .as_deref()
+                .unwrap_or("the scheduler handed over none")
         )
     })?;
     let pool: Vec<serde_json::Value> = serde_json::from_str(pool)
@@ -243,7 +245,11 @@ pub const CLASSES: &[(&str, runtime::pools::EffectClass)] = &[
 ];
 
 fn row_files<S: task_kernel::Settings>(s: &S) -> Vec<std::path::PathBuf> {
-    [task_kernel::decide::watched::<Decide, S>(s), identity_files(s)].concat()
+    [
+        task_kernel::decide::watched::<Decide, S>(s),
+        identity_files(s),
+    ]
+    .concat()
 }
 
 fn identity_files<S: task_kernel::Settings>(s: &S) -> Vec<std::path::PathBuf> {
@@ -386,7 +392,8 @@ mod tests {
 
     #[test_id(tx2fk6h)]
     #[test]
-    fn the_names_the_decider_shares_with_the_machine_the_kit_and_the_batchers_are_the_ones_they_use() {
+    fn the_names_the_decider_shares_with_the_machine_the_kit_and_the_batchers_are_the_ones_they_use(
+    ) {
         assert_eq!(u32::from(SEND_BACK_CAP), sift::SEND_BACK_CAP);
         assert_eq!(INFRA_FAULT, sift::INFRA_FAULT);
         assert_eq!(
@@ -413,14 +420,20 @@ mod tests {
             "Target: a\nTarget: b\nTARGET VERDICT: MET [a] 1\nTARGET VERDICT: SHORT [a] 3",
         ];
         for text in texts {
-            assert_eq!(target_gap(text), spira_config::target::gap(text), "{text:?}");
+            assert_eq!(
+                target_gap(text),
+                spira_config::target::gap(text),
+                "{text:?}"
+            );
         }
     }
 
     #[test_id(tf0ga4s)]
     #[test]
     fn a_hold_leaves_a_bead_in_the_screen_exactly_when_the_store_reads_it_as_manual() {
-        for hold in ["manual", "operator", "ask", "wait", "poison", "", "odd", "Manual"] {
+        for hold in [
+            "manual", "operator", "ask", "wait", "poison", "", "odd", "Manual",
+        ] {
             let manual = spira_store::lc_state::hold_kind(hold)
                 .map(|k| k.as_str())
                 .is_some_and(|k| k == "manual");
