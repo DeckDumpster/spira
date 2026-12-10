@@ -66,6 +66,9 @@ pub struct Registered {
     pub lc_store_path: String,
     pub repo_map: String,
     pub broker_socket: String,
+    pub deploy_adapter: String,
+    /// Why `deploy_adapter` could not be read, when it could not.
+    pub deploy_adapter_refusal: String,
     /// Why `broker_socket` could not be read, when it could not.
     pub broker_socket_refusal: String,
 }
@@ -93,6 +96,10 @@ pub struct Config {
     repo_map: String,
     broker_socket: String,
     pub broker_socket_refusal: String,
+    /// `SPIRA_DEPLOY_ADAPTER`: the adapter that names a release's unit files; empty is the built-in renderer.
+    pub deploy_adapter: String,
+    /// Why `deploy_adapter` could not be read, when it could not: an activation then refuses.
+    pub deploy_adapter_refusal: String,
     /// `spira.hotfix_alert_hours` from the host config document — `SPIRA_HOTFIX_ALERT_HOURS`
     /// is not a registered key, so this one field is still read from the typed document
     /// rather than `cfg_parse` (see [`Config::hotfix_alert_hours`]).
@@ -146,6 +153,8 @@ impl Config {
             .map(|p| spira_config::load(&p))
             .transpose()?;
         let broker_socket = cfg(spira_config::broker::SOCKET_KEY);
+        // An active registry older than the key refuses it; only a switch needs the answer.
+        let deploy_adapter = cfg(crate::deploy::KEY);
         let reg = Registered {
             releases: cfg("SPIRA_RELEASES")?,
             run: cfg("SPIRA_RUN")?,
@@ -165,6 +174,8 @@ impl Config {
             lc_password_file: cfg("SPIRA_LC_PASSWORD_FILE")?,
             lc_store_path: cfg("SPIRA_LC_STORE_PATH")?,
             repo_map: cfg("SPIRA_REPO_MAP")?,
+            deploy_adapter_refusal: deploy_adapter.as_ref().err().cloned().unwrap_or_default(),
+            deploy_adapter: deploy_adapter.unwrap_or_default(),
             // An active registry older than the key refuses it. That must not refuse every
             // release command: only placing the broker's config needs it, and says why.
             broker_socket_refusal: broker_socket.as_ref().err().cloned().unwrap_or_default(),
@@ -237,6 +248,8 @@ impl Config {
             repo_map: reg.repo_map.clone(),
             broker_socket: reg.broker_socket.clone(),
             broker_socket_refusal: reg.broker_socket_refusal.clone(),
+            deploy_adapter: reg.deploy_adapter.clone(),
+            deploy_adapter_refusal: reg.deploy_adapter_refusal.clone(),
             hotfix_alert_hours_toml,
             lc_system_mode: false,
         })

@@ -14,6 +14,7 @@ extern crate spira_test_id;
 mod cells;
 pub use release::spira_env::NIX_GC_UNIT_TASK;
 
+pub mod adapter;
 pub mod bdi_drift;
 pub mod bootstrap;
 pub mod broker;

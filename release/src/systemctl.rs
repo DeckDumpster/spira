@@ -148,6 +148,12 @@ pub trait Systemctl {
     /// `activate::switch` retiring a unit whose template's gate has closed. Idempotent: a
     /// unit that was never enabled, or already stopped, is not an error.
     fn disable_now(&self, unit: &str) -> Result<(), String>;
+    /// `systemctl --user is-enabled`: whether the unit is enabled to start on its own.
+    fn is_enabled(&self, unit: &str) -> Result<bool, String>;
+    /// `systemctl --user enable <unit>`.
+    fn enable(&self, unit: &str) -> Result<(), String>;
+    /// `systemctl --user enable --now <unit>`.
+    fn enable_now(&self, unit: &str) -> Result<(), String>;
     /// Names of the failed units matching `glob`.
     fn list_failed(&self, _glob: &str) -> Result<Vec<String>, String> {
         Ok(Vec::new())
@@ -352,6 +358,24 @@ impl Systemctl for RealSystemctl {
     }
     fn disable_now(&self, unit: &str) -> Result<(), String> {
         self.run(&["disable", "--now", unit]).map(|_| ())
+    }
+    fn is_enabled(&self, unit: &str) -> Result<bool, String> {
+        let out = spira_config::bounded::bounded_for(&self.program, &self.call_secs)
+            .args(["--user", "is-enabled", unit])
+            .output()
+            .map_err(|e| format!("cannot run {}: {e}", self.program))?;
+        let said = String::from_utf8_lossy(&out.stdout).trim().to_string();
+        match said.as_str() {
+            "enabled" | "enabled-runtime" | "static" | "alias" | "linked" | "generated" => Ok(true),
+            "disabled" | "masked" | "not-found" | "indirect" | "" => Ok(false),
+            other => Err(format!("{unit}: is-enabled said {other:?}")),
+        }
+    }
+    fn enable(&self, unit: &str) -> Result<(), String> {
+        self.run(&["enable", unit]).map(|_| ())
+    }
+    fn enable_now(&self, unit: &str) -> Result<(), String> {
+        self.run(&["enable", "--now", unit]).map(|_| ())
     }
     fn reset_failed(&self, unit: &str) -> Result<(), String> {
         self.run(&["reset-failed", unit]).map(|_| ())

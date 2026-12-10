@@ -15,6 +15,11 @@ name = "release"
 path = "src/main.rs"
 
 [[test]]
+name = "adapter"
+path = "tests/adapter.rs"
+required-features = ["integration"]
+
+[[test]]
 name = "programs"
 path = "tests/programs.rs"
 required-features = ["integration"]

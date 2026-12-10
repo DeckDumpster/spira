@@ -273,6 +273,14 @@ fn run_main() -> ExitCode {
         return ExitCode::from(1);
     }
 
+    if mode.is_none() {
+        let adapter = bootstrap::declared(release::deploy::KEY).unwrap_or_default();
+        if let Err(e) = install::adapter::refuse("units-install", &adapter) {
+            eprintln!("{e}");
+            return ExitCode::from(1);
+        }
+    }
+
     // Every registered reader mailbox exists before units that read them start (sp-xp0u2:
     // an upgrade re-renders through here alone and never made them).
     if mode.is_none() {

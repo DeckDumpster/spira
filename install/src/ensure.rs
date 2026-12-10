@@ -19,6 +19,21 @@ pub struct Report {
     pub errors: Vec<String>,
 }
 
+/// What [`run_under`] did.
+pub enum Under {
+    Ran(Report),
+    /// A deployment adapter owns the units: nothing was written; the line says so.
+    Aside(String),
+}
+
+/// [`run`], unless the deployment adapter `adapter` (`SPIRA_DEPLOY_ADAPTER`) owns the units.
+pub fn run_under(ctx: &Ctx, retire: bool, adapter: &str) -> Result<Under, String> {
+    Ok(match crate::adapter::aside("unit-ensure", adapter)? {
+        Some(line) => Under::Aside(line),
+        None => Under::Ran(run(ctx, retire)),
+    })
+}
+
 pub fn run(ctx: &Ctx, retire: bool) -> Report {
     let mut r = Report::default();
     let rendered = match render_all(ctx) {
@@ -568,5 +583,161 @@ pub(crate) mod tests {
         sc.enable_fails.borrow_mut().clear();
         assert_eq!(run(&ctx, false).enabled_started, [DEFERRED]);
         assert_eq!(listed(), "");
+    }
+
+    /// A unit directory holding one installed unit, templates for two more, and a deployment
+    /// adapter on disk; what each writer does to the directory is then compared with before.
+    struct Owned {
+        _base: testkit::TempDir,
+        unit_dir: std::path::PathBuf,
+        tmpl_dir: std::path::PathBuf,
+        adapter: String,
+    }
+
+    impl Owned {
+        fn new() -> Owned {
+            let base = td();
+            let unit_dir = base.join("units");
+            let tmpl_dir = base.join("templates");
+            std::fs::create_dir_all(&unit_dir).unwrap();
+            std::fs::create_dir_all(&tmpl_dir).unwrap();
+            std::fs::write(
+                tmpl_dir.join("spira-example.service"),
+                "[Service]\nExecStart=/bin/true\n",
+            )
+            .unwrap();
+            std::fs::write(
+                tmpl_dir.join("spira-example.timer"),
+                "[Unit]\nUnit=spira-example.service\n",
+            )
+            .unwrap();
+            std::fs::write(
+                unit_dir.join("spira-dropped-prod.service"),
+                "[Service]\nExecStart=/bin/true\n",
+            )
+            .unwrap();
+            let adapter = base.join("adapter");
+            testkit::write_exe(&adapter, "#!/bin/sh\nexit 0\n");
+            Owned {
+                adapter: adapter.display().to_string(),
+                _base: base,
+                unit_dir,
+                tmpl_dir,
+            }
+        }
+
+        fn listing(&self) -> Vec<(String, String)> {
+            let mut files: Vec<_> = std::fs::read_dir(&self.unit_dir)
+                .unwrap()
+                .flatten()
+                .map(|e| {
+                    (
+                        e.file_name().to_string_lossy().into_owned(),
+                        std::fs::read_to_string(e.path()).unwrap_or_default(),
+                    )
+                })
+                .collect();
+            files.sort();
+            files
+        }
+    }
+
+    fn untouched(sc: &FakeSystemctl) {
+        assert_eq!(sc.reloads.get(), 0);
+        assert!(sc.restarts.borrow().is_empty());
+        assert!(sc.enabled_now.borrow().is_empty());
+        assert!(sc.disabled_now.borrow().is_empty());
+        assert!(sc.disabled.borrow().is_empty());
+    }
+
+    #[test_id(tn2d7ra)]
+    #[test]
+    fn unit_ensure_under_an_adapter_writes_enables_and_removes_nothing_and_says_so() {
+        let o = Owned::new();
+        let (manifest, h, sc, no_suspend) = (
+            tiny_manifest(),
+            host(),
+            FakeSystemctl::default(),
+            |_: &str| false,
+        );
+        let ctx = Ctx {
+            unit_dir: &o.unit_dir,
+            templates_dir: &o.tmpl_dir,
+            host: &h,
+            manifest: &manifest,
+            systemctl: &sc,
+            suspended: &no_suspend,
+            world_halted: false,
+        };
+        let before = o.listing();
+
+        let said = match run_under(&ctx, true, &o.adapter).unwrap() {
+            Under::Aside(line) => line,
+            Under::Ran(_) => panic!("unit-ensure wrote units under an adapter"),
+        };
+
+        assert!(
+            said.contains("owns the units") && said.contains(&o.adapter),
+            "{said}"
+        );
+        assert_eq!(o.listing(), before);
+        untouched(&sc);
+        let Under::Ran(r) = run_under(&ctx, true, "").unwrap() else {
+            panic!("the built-in renderer is the default");
+        };
+        assert_eq!(r.installed.len(), 2, "control: with no adapter it installs");
+        assert_eq!(r.retired, ["spira-dropped-prod.service"]);
+    }
+
+    #[test_id(tq8f3yc)]
+    #[test]
+    fn units_install_refuses_while_an_adapter_owns_the_units_and_names_release_activate() {
+        let o = Owned::new();
+        let e = crate::adapter::refuse("units-install", &o.adapter).unwrap_err();
+        assert!(e.contains("release activate <sha>"), "{e}");
+        assert_eq!(crate::adapter::refuse("units-install", ""), Ok(()));
+        let e = crate::adapter::refuse("units-install", "relative/adapter").unwrap_err();
+        assert!(e.contains("SPIRA_DEPLOY_ADAPTER"), "{e}");
+    }
+
+    #[test_id(tj6w1pe)]
+    #[test]
+    fn spira_installs_unit_phase_installs_no_unit_while_an_adapter_owns_the_units() {
+        use crate::orchestrate::{phase_4_units, Phase4};
+        let o = Owned::new();
+        let (manifest, h, sc, no_suspend) = (
+            tiny_manifest(),
+            host(),
+            FakeSystemctl::default(),
+            |_: &str| false,
+        );
+        let before = o.listing();
+        let phase = |adapter: &str| {
+            phase_4_units(
+                &o.unit_dir,
+                &o.tmpl_dir,
+                &h,
+                &manifest,
+                &sc,
+                &no_suspend,
+                false,
+                adapter,
+            )
+        };
+
+        let Ok(Phase4::Aside(line)) = phase(&o.adapter) else {
+            panic!("the unit phase installed under an adapter");
+        };
+
+        assert!(line.contains("release activate <sha>"), "{line}");
+        assert_eq!(o.listing(), before);
+        untouched(&sc);
+        let Ok(Phase4::Installed(r)) = phase("") else {
+            panic!("the built-in renderer is the default");
+        };
+        assert!(
+            !r.written.is_empty(),
+            "control: with no adapter it installs"
+        );
     }
 }
