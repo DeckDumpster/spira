@@ -946,11 +946,16 @@ fn labelled_test_commands(
     cmds
 }
 
-/// The one test [`READ_CHECK_ID`] names, in the crate that holds it.
-fn read_check_command() -> String {
+/// The one test [`READ_CHECK_ID`] names, over the build phase's own selection so it resolves the
+/// features that build did and compiles nothing.
+fn read_check_command(crates: &[String]) -> String {
     format!(
         "{AROUND} cargo {} -E 'test({READ_CHECK_ID})'",
-        tier::integration_words(NEXTEST_CONFIG, None, &format!("-p {RUNTIME}"))
+        tier::integration_words(
+            NEXTEST_CONFIG,
+            None,
+            pkgs(&built_crates(crates, true)).trim()
+        )
     )
 }
 
@@ -980,7 +985,7 @@ pub fn unit_test_phase_with(
     );
     let mut commands = labelled_test_commands(crates, targets, deny);
     if read_check {
-        commands.push(("read-check", read_check_command()));
+        commands.push(("read-check", read_check_command(crates)));
     }
     for (label, c) in commands {
         test.push_str(&format!(
@@ -1626,19 +1631,18 @@ mod tests {
                 let (crates, build, test) = phase(mode, path, 1);
                 assert!(!crates.contains(&"spira-runtime".to_string()), "{crates:?}");
                 assert!(build.1.contains("-p spira-runtime"), "{path}: {}", build.1);
+                let read = test
+                    .1
+                    .split("; ")
+                    .find(|c| c.contains(READ_CHECK_ID))
+                    .unwrap_or_else(|| panic!("{path}: {}", test.1));
                 assert!(
-                    test.1.contains(&format!(
-                        "-p spira-runtime --test '*' -E 'test({READ_CHECK_ID})'"
-                    )),
-                    "{path}: {}",
-                    test.1
+                    read.contains(&format!("--test '*' -E 'test({READ_CHECK_ID})'")),
+                    "{path}: {read}"
                 );
-                assert_eq!(
-                    test.1.matches("-p spira-runtime").count(),
-                    1,
-                    "only the one test runs: {}",
-                    test.1
-                );
+                for p in build_selection(&build.1) {
+                    assert!(read.contains(&format!("-p {p} ")), "{path}: {p}: {read}");
+                }
             }
             let (_, build, test) = phase(mode, "plain/src/lib.rs", 1);
             assert!(!test.1.contains(READ_CHECK_ID), "{}", test.1);
@@ -1647,6 +1651,49 @@ mod tests {
             assert!(crates.contains(&"spira-runtime".to_string()));
             assert!(!test.1.contains(READ_CHECK_ID), "{}", test.1);
         }
+    }
+
+    #[test_id(tejzggo)]
+    #[test]
+    fn the_read_check_compiles_nothing_for_it_selects_what_the_build_phase_built() {
+        let crates: Vec<String> = ["deciders", tier::UNIFIER_PACKAGE]
+            .into_iter()
+            .map(String::from)
+            .collect();
+        let [build, test] = unit_commands_with(
+            &crates,
+            &[],
+            Targets {
+                lib: true,
+                bin: false,
+                test: true,
+            },
+            true,
+            4,
+            &Default::default(),
+        );
+        let read = test
+            .1
+            .split("; ")
+            .find(|c| c.contains(READ_CHECK_ID))
+            .unwrap();
+        let built = build_selection(&build.1);
+        assert!(built.contains(&"spira-runtime".to_string()), "{built:?}");
+        for p in &built {
+            assert!(read.contains(&format!("-p {p} ")), "{p}: {read}");
+        }
+        assert!(
+            read.contains(&format!("-p {} ", tier::UNIFIER_PACKAGE)),
+            "{read}"
+        );
+    }
+
+    fn build_selection(build: &str) -> Vec<String> {
+        let line = build.split(" && ").last().unwrap();
+        line.split(" -p ")
+            .skip(1)
+            .map(|p| p.split_whitespace().next().unwrap().to_string())
+            .collect()
     }
 
     #[test_id(tp2d7ss)]
