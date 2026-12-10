@@ -114,6 +114,7 @@ pub const CLASSES: &[(&str, runtime::pools::EffectClass)] = &[
 mod tests {
     use super::*;
     use runtime::taskrig::TaskRig;
+    use std::collections::BTreeMap;
     use task_kernel::answers::WATCH_PUBLISH;
 
     fn unit_named(name: &str, up: bool, state: &str) -> Snapshot {
@@ -166,6 +167,76 @@ mod tests {
             observe_with(&installed, None),
             unit_named("u", false, "no unit backend")
         );
+    }
+
+    struct Pinned(BTreeMap<String, String>);
+
+    impl task_kernel::Settings for Pinned {
+        fn task_config(&self) -> &BTreeMap<String, String> {
+            &self.0
+        }
+        fn run_dir(&self) -> &std::path::Path {
+            std::path::Path::new("")
+        }
+        fn queue_dir(&self) -> &std::path::Path {
+            std::path::Path::new("")
+        }
+        fn repo_map(&self) -> &std::path::Path {
+            std::path::Path::new("")
+        }
+        fn wiki(&self) -> &std::path::Path {
+            std::path::Path::new("")
+        }
+        fn observing(&self, _: &str) -> bool {
+            false
+        }
+    }
+
+    struct Nowhere;
+
+    impl crate::Host for Nowhere {
+        fn run_dir(&self) -> &std::path::Path {
+            std::path::Path::new("")
+        }
+        fn units(&self) -> Option<&dyn Units> {
+            None
+        }
+        fn watch_track(&self, _: &str) {}
+    }
+
+    fn ended(rig: &mut TaskRig, unit: &str) -> usize {
+        let observes = |rig: &TaskRig| rig.requested().iter().filter(|q| q.name == OBSERVE).count();
+        let before = observes(rig);
+        let delivery = runtime::event::TopicChanged {
+            topic: spira_pub::units::topic(unit),
+            payload: "ended".into(),
+        };
+        rig.deliver(runtime::event::TOPIC_STREAM, delivery.kind())
+            .unwrap();
+        rig.advance(120_000).unwrap();
+        observes(rig) - before
+    }
+
+    #[test_id(tnzbqrl)]
+    #[test]
+    fn the_end_of_the_unit_the_config_names_wakes_the_row_to_observe_and_another_units_does_not() {
+        let s = Pinned(BTreeMap::from([(
+            UNIT_KEY.to_string(),
+            "store-b.service".to_string(),
+        )]));
+        let task = Row::<Pinned, Nowhere>::TASK;
+        assert_eq!((task.units)(&s), ["store-b.service"]);
+        let wake = task_kernel::wake::of(&task, &s, vec![], vec![]);
+        let up = serde_json::to_string(&unit_named("store-b.service", true, "active")).unwrap();
+        let mut rig = TaskRig::new(1, (task.build)(&s).with_wake(wake))
+            .unwrap()
+            .with_sweep()
+            .double(OBSERVE, move |_| Ok(up.clone()))
+            .double(WATCH_PUBLISH, |_| Ok("published".into()));
+        let (_, stream, tick) = (task.boot)();
+        rig.tick(stream, tick).unwrap();
+        assert_eq!(ended(&mut rig, "store-a.service"), 0);
+        assert_eq!(ended(&mut rig, "store-b.service"), 1);
     }
 
     #[test_id(tpiivme)]
