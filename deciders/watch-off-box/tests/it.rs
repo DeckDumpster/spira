@@ -118,7 +118,7 @@ fn the_directory_alone_declares_the_stream_the_store_pool_of_the_observe_and_the
 fn a_change_in_the_ship_directory_wakes_the_row_to_observe_and_a_change_elsewhere_does_not() {
     let run = testkit::TempDir::new("off-box-wake");
     let ship = run.path().join("elsewhere");
-    super::mkdirs(&[ship.join("queue/snapshot"), run.path().join("lc-ship/queue/snapshot")]);
+    testkit::mkdirs(&[ship.join("queue/snapshot"), run.path().join("lc-ship/queue/snapshot")]);
     let observed = |ship_dir: &str, changed: std::path::PathBuf| {
         let pairs = config(ship_dir);
         let pins: Vec<(&str, &str)> = pairs.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
@@ -191,7 +191,7 @@ fn a_shipped_revision_older_than_the_stores_head_past_its_bound_holds_the_lag_me
 /// The served store's head, and when its shipper first saw a revision waiting: `ship-status`
 /// asked until it names one.
 fn waiting(store: &LcStore) -> (u64, u64) {
-    super::polled("the served shipper never named a revision waiting", || {
+    testkit::polled("the served shipper never named a revision waiting", || {
         let said: serde_json::Value =
             serde_json::from_str(&store.ok(&["ship-status"])).expect("ship-status is json");
         Some((said["head"].as_u64()?, said["oldest_unshipped"]["since_ms"].as_u64()?))

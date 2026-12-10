@@ -138,7 +138,7 @@ fn the_directory_alone_declares_the_stream_the_pools_of_the_filing_and_the_close
 #[test]
 fn a_change_to_the_halt_topic_the_release_records_or_the_repo_map_wakes_the_row_and_another_file_does_not() {
     let run = testkit::TempDir::new("throughput-wake");
-    super::mkdirs(&[run.path().join("queue/spira")]);
+    testkit::mkdirs(&[run.path().join("queue/spira")]);
     let pairs = config("600");
     let pins: Vec<(&str, &str)> = pairs.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
     let pins = Pins::of(&pins, run.path());
