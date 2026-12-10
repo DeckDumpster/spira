@@ -61,7 +61,7 @@ use serde::{Deserialize, Serialize};
 pub use watcher_pure::activation::{restart_overrun, Activation};
 use watcher_pure::iso8601::stamp;
 
-pub mod dependency;
+pub use watcher_pure::dependency;
 
 pub const NAME: &str = "watch.throughput";
 pub const STREAM: &str = "watch.throughput";

@@ -3137,6 +3137,7 @@ dependencies = [
  "task-kernel",
  "testkit",
  "tsd",
+ "watcher-pure",
 ]
 
 [[package]]

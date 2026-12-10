@@ -1,5 +1,5 @@
-//! The rule for "waiting on a live dependency" is the throughput decider's; here are the reads
-//! that feed it. The bead → prerequisite map is each lifecycle row's `blocked_by` plus the batchers' refusals,
+//! The rule for "waiting on a live dependency" is watcher-pure's; here are the reads that feed
+//! it. The bead → prerequisite map is each lifecycle row's `blocked_by` plus the batchers' refusals,
 //! whose entry wins. The row covers a bead no batcher has pooled.
 
 use std::collections::BTreeMap;
@@ -8,7 +8,7 @@ use runtime::event::Projection;
 
 use crate::peers;
 
-pub use deciders::watch_throughput::dependency::{
+pub use watcher_pure::dependency::{
     blocked_by_text, blocker_of, clause, live_blocker, prerequisite_state, HELD, LIVE,
 };
 
