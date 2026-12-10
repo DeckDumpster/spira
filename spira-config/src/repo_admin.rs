@@ -73,7 +73,7 @@ pub struct Targets {
     pub toml: Option<PathBuf>,
 }
 
-fn layers(spec: &Path) -> Vec<PathBuf> {
+pub(crate) fn layers(spec: &Path) -> Vec<PathBuf> {
     spec.to_string_lossy()
         .split(':')
         .filter(|p| !p.is_empty())
@@ -81,7 +81,7 @@ fn layers(spec: &Path) -> Vec<PathBuf> {
         .collect()
 }
 
-fn declares(file: &Path, table: &str, name: &str) -> bool {
+pub(crate) fn declares(file: &Path, table: &str, name: &str) -> bool {
     std::fs::read_to_string(file)
         .ok()
         .and_then(|t| t.parse::<toml::Value>().ok())
@@ -90,7 +90,7 @@ fn declares(file: &Path, table: &str, name: &str) -> bool {
 
 /// The one file of a `base:override` spec a write of `[<table>.<name>]` goes to: the last layer
 /// declaring it, else the last layer, the one this installation owns.
-fn write_layer(spec: &Path, table: &str, name: &str) -> PathBuf {
+pub(crate) fn write_layer(spec: &Path, table: &str, name: &str) -> PathBuf {
     let all = layers(spec);
     let declaring = all.iter().rev().find(|f| declares(f, table, name));
     declaring
@@ -639,7 +639,7 @@ fn not_imported(verb: &str, name: &str, t: &Targets) -> String {
 }
 
 /// The toml carrying `[repo.<name>]` and the table as a row; refuses an unregistered name.
-fn registered_table<'a>(
+pub(crate) fn registered_table<'a>(
     verb: &str,
     name: &str,
     t: &'a Targets,
@@ -690,6 +690,13 @@ pub fn set(name: &str, field: &str, value: &str, t: &Targets) -> Result<(String,
         "queue" => {
             let q = Queue::parse(value)
                 .ok_or_else(|| format!("repo set: queue must be local or forge, not {value:?}"))?;
+            if crate::check_policy::read_in(toml, name)?.is_some() {
+                return Err(format!(
+                    "repo set: {}",
+                    crate::check_policy::refusal_for_mode(name, q.mode())
+                        .expect("a queue mode refuses a policy")
+                ));
+            }
             land = q.mode().to_string();
             (row.land, "mode", land.clone())
         }
@@ -1056,6 +1063,17 @@ fn show(repo: &Path, land_ref: &str, rel: &str) -> Option<String> {
 
 fn gate_detail(reg: &Registry, name: &str, path: &Path, land: &str) -> Result<String, String> {
     use crate::gate_source::{resolve, GateSource};
+    match crate::check_policy::read(name) {
+        Err(e) => return Err(format!("the registered check policy cannot be read: {e}")),
+        Ok(Some(p)) => {
+            return Ok(format!(
+                "the operator's check policy {} ({} checks)",
+                p.identity(),
+                p.check.len()
+            ))
+        }
+        Ok(None) => {}
+    }
     let declaration = show(path, land, TESTENV_DECL);
     let mode = reg.land(name);
     let column = reg.gate(name).unwrap_or_default();
@@ -1396,6 +1414,19 @@ mod tests {
             .into_iter()
             .find(|p| !p.ok)
             .map(|p| p.name)
+    }
+
+    #[test_id(tbxhk5u)]
+    #[test]
+    fn the_gate_source_of_a_repository_with_a_policy_is_the_policy_and_needs_no_declaration() {
+        let f = fx();
+        let table = serde_json::json!({"path": fx_checkout(&f), "mode": "push", "base": "local/main", "lanes": ["plan"]});
+        crate::set_paths_in_file(&f.toml, &[("repo.fixture", &table.to_string())]).unwrap();
+        let policy = "[[check]]\nname = \"lint\"\nargv = [\"x\"]\nimage = \"i\"\n";
+        crate::repo_policy::set("fixture", "home", policy, &both(&f)).unwrap();
+        let _env = testkit::env(&[("SPIRA_TOML", Some(f.toml.to_str().unwrap()))]);
+        let detail = gate_detail(&reg(&f), "fixture", f._d.path(), "local/main").unwrap();
+        assert!(detail.contains("the operator's check policy"), "{detail}");
     }
 
     #[test_id(txwf3lf)]

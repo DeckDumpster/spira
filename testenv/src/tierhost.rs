@@ -128,6 +128,7 @@ mod tests {
             workdir: "work".into(),
             env: vec![("K".into(), "it's".into())],
             mounts: vec![],
+            ro_mounts: vec![],
             overlays: vec![],
             argv: vec!["deploy/ci.sh".into(), "all".into()],
             timeout: None,

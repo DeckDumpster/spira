@@ -13,6 +13,8 @@ pub struct KeyInputs<'a> {
     pub bead: &'a str,
     pub ejected: &'a str,
     pub deny: &'a str,
+    /// The identity of the operator's check policy in force; empty when the tree owns its gate.
+    pub policy: &'a str,
 }
 
 /// `gate_key_hash` over the hashed inputs, byte-compatible with the bash.
@@ -20,9 +22,14 @@ pub fn gate_key(k: &KeyInputs) -> String {
     let files_h = sha256_hex(k.files.as_bytes());
     let cmd_h = sha256_hex(k.cmd.as_bytes());
     let deny_h = sha256_hex(k.deny.as_bytes());
+    let policy = if k.policy.is_empty() {
+        String::new()
+    } else {
+        format!(" policy={}", k.policy)
+    };
     sha256_hex(
         format!(
-            "{} {} {} {} {} bead={} ejected={} deny={}\n",
+            "{} {} {} {} {} bead={} ejected={} deny={}{policy}\n",
             k.repo, k.tree, files_h, cmd_h, k.harness_h, k.bead, k.ejected, deny_h
         )
         .as_bytes(),
@@ -63,6 +70,16 @@ pub fn cached_suites(entry: &str) -> String {
         .to_string()
 }
 
+/// The policy identity an entry records; empty for an entry reached under the tree's own gate.
+pub fn entry_policy(entry: &str) -> String {
+    entry
+        .lines()
+        .filter_map(|l| l.strip_prefix("policy="))
+        .next_back()
+        .unwrap_or("")
+        .to_string()
+}
+
 /// The file written on a PASS.
 pub fn render_entry(
     when: &str,
@@ -97,6 +114,7 @@ mod tests {
             bead: "sp-a",
             ejected: "",
             deny: "",
+            policy: "",
         }
     }
 
@@ -147,6 +165,10 @@ mod tests {
             },
             KeyInputs {
                 deny: "disabled\tp a::b\t-\t-\n",
+                ..base()
+            },
+            KeyInputs {
+                policy: "abc",
                 ..base()
             },
             KeyInputs {

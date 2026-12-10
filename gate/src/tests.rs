@@ -136,6 +136,7 @@ struct Fake {
     publish_discards: Cell<bool>,
     // ---- composition (sp-2ghui)
     mode: RefCell<Result<GateMode, String>>,
+    policy: RefCell<Result<Option<spira_config::check_policy::CheckPolicy>, String>>,
     touched: RefCell<Result<Vec<Changed>, String>>,
     /// `cargo metadata` JSON by the revision the tree holds (the last checkout).
     metadata: RefCell<HashMap<String, Result<String, String>>>,
@@ -401,6 +402,7 @@ impl Fake {
             clock: Cell::new(1_000_000),
             signal: Cell::new(false),
             mode: RefCell::new(Ok(GateMode::Suites)),
+            policy: RefCell::new(Ok(None)),
             touched: RefCell::new(Ok(Vec::new())),
             metadata: RefCell::new(HashMap::new()),
             unit_runs: RefCell::new(HashMap::new()),
@@ -1251,6 +1253,12 @@ impl World for Fake {
     }
     fn gate_mode(&self, _: &str) -> Result<GateMode, String> {
         self.mode.borrow().clone()
+    }
+    fn check_policy(
+        &self,
+        _: &str,
+    ) -> Result<Option<spira_config::check_policy::CheckPolicy>, String> {
+        self.policy.borrow().clone()
     }
     fn cargo_metadata(&self, _: &Path, _: &str, _: &str) -> Result<String, String> {
         let at = self.checkouts.borrow().last().cloned().unwrap_or_default();
@@ -2139,6 +2147,7 @@ fn key_for(f: &Fake, ejected: &str, bead: &str) -> String {
         bead,
         ejected,
         deny: "",
+        policy: "",
     })
 }
 
@@ -6525,6 +6534,7 @@ fn a_cached_pass_and_a_syntax_only_pass_certify_too() {
         bead: "none",
         ejected: "",
         deny: "",
+        policy: "",
     });
     f.files.borrow_mut().insert(
         PathBuf::from(format!("{RUN}/verdicts/{k}")),
@@ -8899,7 +8909,10 @@ fn the_tools_closure_follows_build_dependencies_and_not_dev_ones() {
     let c = closure(&ms, &["lint".into()]).unwrap();
     let dirs: Vec<String> = c.iter().map(|m| m.dir.clone()).collect();
     assert_eq!(dirs, ["lint", "config", "leaf"]);
-    let compiled: Vec<_> = dirs.iter().map(|d| crate::toolkey::Compiled::whole(d)).collect();
+    let compiled: Vec<_> = dirs
+        .iter()
+        .map(|d| crate::toolkey::Compiled::whole(d))
+        .collect();
     let touched = |p: &str| first_touched(&[p.to_string()], &compiled, &[]).is_some();
     assert!(
         touched("leaf/src/lib.rs")
@@ -9098,13 +9111,17 @@ fn deep_tools_fake() -> Fake {
 #[test]
 fn a_readme_only_branch_leaves_every_tool_the_releases_and_builds_none() {
     let f = deep_tools_fake();
-    touch(&f, &["deciders/fleet/README.md", "deciders/claim-count/task.toml"]);
+    touch(
+        &f,
+        &["deciders/fleet/README.md", "deciders/claim-count/task.toml"],
+    );
     assert_eq!(f.run(), PASS, "{}", f.stderr());
     assert!(!built(&f), "{:?}", f.cmds.borrow());
     let log = gate_log(&f);
     assert!(
-        log.contains(" tools=spira-lint:release,testenv:release,lifecycle-guard:release,gate:release ")
-            && !log.contains("tools:"),
+        log.contains(
+            " tools=spira-lint:release,testenv:release,lifecycle-guard:release,gate:release "
+        ) && !log.contains("tools:"),
         "{log}"
     );
 }
@@ -11581,4 +11598,251 @@ fn a_cold_unit_and_a_warm_one_within_the_threshold_write_no_explanation() {
         assert!(!meter(f).contains("rebuilt_"), "{}", meter(f));
         assert!(tsd_row(f).get("rebuilt").is_none());
     }
+}
+
+// ------------------------------------------------------------ an operator-registered check policy
+
+const POLICY_LINT: &str =
+    "[[check]]\nname = \"lint\"\nargv = [\"registered-lint\"]\nimage = \"i\"\n";
+
+fn policy_of(text: &str) -> spira_config::check_policy::CheckPolicy {
+    spira_config::check_policy::CheckPolicy::parse("spira", text).unwrap()
+}
+
+/// A repository with a registered policy and a tree that declares nothing at all.
+fn policy_gated(text: &str) -> Fake {
+    let f = hex_fake();
+    *f.policy.borrow_mut() = Ok(Some(policy_of(text)));
+    f.ctx.borrow_mut().as_mut().unwrap().gate_cmd = String::new();
+    f
+}
+
+fn red_policy_check(f: &Fake) {
+    f.runs
+        .borrow_mut()
+        .insert(MERGE_SHA.into(), (1, String::new()));
+    f.tier_events
+        .borrow_mut()
+        .insert(MERGE_SHA.into(), "1 suite lint RED\n".into());
+    f.tier_events
+        .borrow_mut()
+        .insert(BASE.into(), "1 suite lint ok\n".into());
+}
+
+#[test_id(tz8q1kn)]
+#[test]
+fn a_failing_registered_check_fails_a_tree_with_no_declaration() {
+    let f = policy_gated(POLICY_LINT);
+    red_policy_check(&f);
+    assert_eq!(f.run(), FAIL, "{}", f.stderr());
+    let line = f.full_verdict_line();
+    assert!(
+        line.contains("reason=branch-red")
+            && line.contains("suite=lint")
+            && line.contains(" ran=policy:lint"),
+        "{line}"
+    );
+    assert!(
+        testenv_calls(&f)[0].contains("\"$SPIRA_GATE_REPO_NAME\""),
+        "{:?}",
+        testenv_calls(&f)
+    );
+    assert_eq!(f.env_of(0, "SPIRA_GATE_REPO_NAME"), "spira");
+}
+
+#[test_id(tqm7bd3)]
+#[test]
+fn a_failing_registered_check_fails_a_tree_that_brings_its_own_passing_gate() {
+    let f = policy_gated(POLICY_LINT);
+    red_policy_check(&f);
+    f.blobs
+        .borrow_mut()
+        .insert(format!("{MERGE_SHA}:gate.steps"), b"step true\n".to_vec());
+    f.blobs.borrow_mut().insert(
+        format!("{MERGE_SHA}:.spira/testenv.toml"),
+        b"ci_entry = \"x\"\ndefault = [\"other\"]\n[tier.other]\ncmd = \"true\"\n".to_vec(),
+    );
+    assert_eq!(f.run(), FAIL, "{}", f.stderr());
+    assert!(
+        f.verdict_line().contains("suite=lint"),
+        "{}",
+        f.verdict_line()
+    );
+    assert!(
+        f.cmds.borrow().iter().all(|c| !c.contains("step true")),
+        "{:?}",
+        f.cmds.borrow()
+    );
+}
+
+#[test_id(tlr0w6e)]
+#[test]
+fn a_registered_check_red_on_the_landing_ref_too_is_base_fail() {
+    let f = policy_gated(POLICY_LINT);
+    for rev in [MERGE_SHA, BASE] {
+        f.runs.borrow_mut().insert(rev.into(), (1, String::new()));
+        f.tier_events
+            .borrow_mut()
+            .insert(rev.into(), "1 suite lint RED\n".into());
+    }
+    assert_eq!(f.run(), BASEFAIL, "{}", f.stderr());
+    assert_eq!(f.checkouts.borrow().last().map(String::as_str), Some(BASE));
+}
+
+/// A second gate over the same facts, handed what the first one wrote.
+fn after_a_pass_under(first: &Fake, second_policy: &str, tree: &str) -> (i32, String) {
+    assert_eq!(first.run(), PASS, "{}", first.stderr());
+    let second = policy_gated(second_policy);
+    *second.merge.borrow_mut() = Merge::Clean(tree.into());
+    second.clock.set(1_000_100);
+    for (p, c) in first.written.borrow().iter() {
+        second.files.borrow_mut().insert(p.clone(), c.clone());
+    }
+    let rc = second.run();
+    (rc, second.full_verdict_line())
+}
+
+#[test_id(tcn4vs9)]
+#[test]
+fn a_registered_pass_is_answered_from_the_cache_until_the_policy_or_the_tree_changes() {
+    let held = policy_gated(POLICY_LINT);
+    held.ctx.borrow_mut().as_mut().unwrap().land = "hold".into();
+    let changed_for_hold = POLICY_LINT.replace("registered-lint", "other-lint");
+    let (rc, line) = after_a_pass_under(&held, &changed_for_hold, HEX_TREE);
+    assert_eq!(rc, PASS);
+    assert!(
+        line.contains("reason=pass"),
+        "a tip held under another policy is judged again: {line}"
+    );
+    let (rc, line) = after_a_pass_under(&policy_gated(POLICY_LINT), POLICY_LINT, HEX_TREE);
+    assert_eq!(rc, PASS);
+    assert!(line.contains("reason=cached"), "{line}");
+
+    let changed = POLICY_LINT.replace("registered-lint", "registered-lint\", \"--strict");
+    let (rc, line) = after_a_pass_under(&policy_gated(POLICY_LINT), &changed, HEX_TREE);
+    assert_eq!(rc, PASS);
+    assert!(
+        line.contains("reason=pass"),
+        "a changed check is judged again: {line}"
+    );
+
+    let other_tree = "fedcba9876543210fedcba9876543210fedcba98";
+    let (rc, line) = after_a_pass_under(&policy_gated(POLICY_LINT), POLICY_LINT, other_tree);
+    assert_eq!(rc, PASS);
+    assert!(
+        line.contains("reason=pass"),
+        "a different tree is judged again: {line}"
+    );
+}
+
+fn fixture_policy(path: &std::path::Path, digest: &str) -> String {
+    format!(
+        "[[check]]\nname = \"lint\"\nargv = [\"registered-lint\"]\nimage = \"i\"\nfixtures = [\"data\"]\n[[fixture]]\nname = \"data\"\npath = \"{}\"\nsha256 = \"{digest}\"\n",
+        path.display()
+    )
+}
+
+#[test_id(txe5hj2)]
+#[test]
+fn a_changed_registered_fixture_digest_alone_makes_the_next_gate_judge_again() {
+    let d = testkit::TempDir::new("gate-policy-digest");
+    std::fs::write(d.path().join("data"), "one").unwrap();
+    let one = spira_config::check_policy::digest_path(&d.path().join("data")).unwrap();
+    let first = policy_gated(&fixture_policy(&d.path().join("data"), &one));
+    assert_eq!(first.run(), PASS, "{}", first.stderr());
+    std::fs::write(d.path().join("data"), "two").unwrap();
+    let two = spira_config::check_policy::digest_path(&d.path().join("data")).unwrap();
+    let second = policy_gated(&fixture_policy(&d.path().join("data"), &two));
+    second.clock.set(1_000_100);
+    for (p, c) in first.written.borrow().iter() {
+        second.files.borrow_mut().insert(p.clone(), c.clone());
+    }
+    assert_eq!(second.run(), PASS, "{}", second.stderr());
+    assert!(
+        second.verdict_line().contains("reason=pass"),
+        "{}",
+        second.verdict_line()
+    );
+}
+
+#[test_id(t3wy0au)]
+#[test]
+fn a_fixture_of_another_digest_is_no_verdict_naming_it_and_no_check_starts() {
+    let d = testkit::TempDir::new("gate-policy-fixture");
+    std::fs::write(d.path().join("data"), "content").unwrap();
+    let wrong = "1".repeat(64);
+    let f = policy_gated(&fixture_policy(&d.path().join("data"), &wrong));
+    assert_eq!(f.run(), NOVERDICT, "{}", f.stderr());
+    let actual = spira_config::check_policy::digest_path(&d.path().join("data")).unwrap();
+    assert!(
+        f.verdict_line().contains("reason=fixture"),
+        "{}",
+        f.verdict_line()
+    );
+    assert!(
+        f.stderr().contains("fixture data")
+            && f.stderr().contains(&wrong)
+            && f.stderr().contains(&actual),
+        "{}",
+        f.stderr()
+    );
+    assert!(testenv_calls(&f).is_empty() && cert_written(&f).is_none());
+    let missing = policy_gated(&fixture_policy(&d.path().join("gone"), &wrong));
+    assert_eq!(missing.run(), NOVERDICT);
+    assert!(missing.stderr().contains("fixture data") && testenv_calls(&missing).is_empty());
+}
+
+#[test_id(ty1ml7p)]
+#[test]
+fn a_policy_that_cannot_be_read_is_no_verdict_and_the_trees_own_tiers_do_not_run() {
+    let f = testenv_gated(DECLARED_CI);
+    *f.policy.borrow_mut() = Err("surprise field".into());
+    assert_eq!(f.run(), NOVERDICT, "{}", f.stderr());
+    assert!(
+        f.verdict_line().contains("reason=policy"),
+        "{}",
+        f.verdict_line()
+    );
+    assert!(f.stderr().contains("surprise field"), "{}", f.stderr());
+    assert!(testenv_calls(&f).is_empty() && f.cmds.borrow().is_empty());
+}
+
+#[test_id(th6ps2c)]
+#[test]
+fn a_pass_records_the_policy_identity_and_each_fixtures_digest_in_its_certificate_and_line() {
+    let d = testkit::TempDir::new("gate-policy-cert");
+    std::fs::write(d.path().join("data"), "content").unwrap();
+    let digest = spira_config::check_policy::digest_path(&d.path().join("data")).unwrap();
+    let text = fixture_policy(&d.path().join("data"), &digest);
+    let f = policy_gated(&text);
+    assert_eq!(f.run(), PASS, "{}", f.stderr());
+    let id = policy_of(&text).identity();
+    assert!(
+        f.full_verdict_line()
+            .ends_with(&format!(" ran=policy:lint policy={id}")),
+        "{}",
+        f.full_verdict_line()
+    );
+    let cert = crate::cert::certifies(&cert_written(&f).unwrap(), "spira", HEX_TREE).unwrap();
+    assert_eq!(cert.policy, id);
+    assert_eq!(cert.fixtures, [("data".to_string(), digest)]);
+    assert!(f
+        .written
+        .borrow()
+        .iter()
+        .any(|(_, c)| c.contains(&format!("policy={id}\ncompose="))));
+}
+
+#[test_id(tj3kv8z)]
+#[test]
+fn the_definition_of_a_policy_repository_names_the_policy_and_needs_no_declaration() {
+    use spira_config::gate_source::DefinitionSource;
+    let f = policy_gated(POLICY_LINT);
+    let a = crate::engine::definition_answer(&f, Some("spira")).unwrap();
+    assert_eq!(a.source, DefinitionSource::Policy);
+    assert!(a.command.contains("testenv"), "{}", a.command);
+    *f.policy.borrow_mut() = Err("surprise".into());
+    assert!(crate::engine::definition_answer(&f, Some("spira"))
+        .unwrap_err()
+        .contains("surprise"));
 }

@@ -512,6 +512,7 @@ pub fn check_gate_compile_check(w: &dyn World) -> Vec<Line> {
             )
         };
         match w.gate_definition(Path::new(&home), &name) {
+            Ok(a) if a.source == DefinitionSource::Policy => out.push(ok(format!("{name}: gate runs its operator-registered check policy"))),
             Ok(a) if a.source != DefinitionSource::Tree && matches!(a.land.as_str(), "queue.forge" | "queue" | "pr") => {
                 out.push(ok(format!("{name}: lands through its forge CI ({}); spira's gate is not its compile check", a.land)))
             }

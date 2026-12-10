@@ -412,6 +412,7 @@ fn real_main() -> ExitCode {
         env: &env,
         config: config.as_ref(),
         repo_root: &repo_root,
+        policy: &spira_config::check_policy::read,
         settings,
         stdin: &stdin,
         out: &out,

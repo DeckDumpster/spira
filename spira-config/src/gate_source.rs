@@ -27,6 +27,8 @@ pub enum DefinitionSource {
     Tree,
     Column,
     Testenv,
+    /// The operator's registered check policy.
+    Policy,
 }
 
 /// What `gate --definition --json` prints and doctor reads.

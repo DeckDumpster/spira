@@ -813,6 +813,12 @@ impl World for Real {
             }
         }
     }
+    fn check_policy(
+        &self,
+        repo_name: &str,
+    ) -> Result<Option<spira_config::check_policy::CheckPolicy>, String> {
+        spira_config::check_policy::read(repo_name)
+    }
     fn certify_par_live(&self) -> Option<u64> {
         let p = spira_config::discover(None)?;
         let doc = spira_config::load(&p).ok()?;
