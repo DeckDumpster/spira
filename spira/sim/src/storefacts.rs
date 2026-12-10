@@ -5,7 +5,7 @@
 use std::sync::{Arc, Mutex};
 
 use decider::{Arg, Ask, Facts, LiveItem};
-use lifecycle::bead::{BeadState, LifecycleRow};
+use lifecycle::bead::{BeadState, HoldKind, LifecycleRow};
 use runtime::facts::FactSource;
 use runtime::journal::Journal;
 use serde_json::{json, Value};
@@ -335,7 +335,7 @@ impl WorldFacts {
             .lc()
             .rows
             .values()
-            .filter(|r| r.holds.iter().any(|h| h.as_str() == "ask"))
+            .filter(|r| r.holds.contains(&HoldKind::Ask))
             .count();
         if held > 0 {
             return Err(format!("the asks of {held} beads held on one are not modelled"));
