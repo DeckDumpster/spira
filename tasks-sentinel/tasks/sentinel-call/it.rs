@@ -217,3 +217,38 @@ fn a_start_held_through_a_scheduler_halt_is_refused_by_its_runner_when_released(
         "{refused}"
     );
 }
+
+#[test_id(tc6fjub)]
+#[test]
+fn a_call_wanted_heard_from_another_tasks_stream_is_observed_and_its_answers_reach_the_carry_it_left(
+) {
+    let mut rig = TaskRig::new(1, sc::registration(pinned()))
+        .expect("the row boots")
+        .double(sc::OBSERVE, |_| {
+            let snap = sc::Snapshot {
+                roster: vec!["builder".into()],
+                runes: [("builder".to_string(), sc::RuneCfg::default())].into(),
+                ready_by_rune: [("builder".to_string(), Some(1))].into(),
+                urgent: Some(vec![]),
+                express_ready: Some(0),
+                max_live: Some(4),
+                max_dwarves: Some(4),
+                ..sc::Snapshot::default()
+            };
+            serde_json::to_string(&snap).map_err(|e| e.to_string())
+        })
+        .double(sc::UNIT_START, |_| Ok("started".into()))
+        .double(sc::METRIC, |_| Ok("pushed".into()));
+    rig.deliver(
+        "task.sentinel-pass",
+        runtime::event::EventKind::new(sc::CALL_WANTED, ""),
+    )
+    .expect("the call.wanted lands");
+    let asked: Vec<&str> = rig.requested().iter().map(|q| q.name.as_str()).collect();
+    assert_eq!(
+        asked,
+        [sc::OBSERVE, sc::OBSERVE, sc::UNIT_START, sc::METRIC],
+        "the pass's observe, its re-check, the start and its count: {:?}",
+        rig.requested()
+    );
+}
