@@ -3096,6 +3096,7 @@ dependencies = [
  "system-paths",
  "task-names",
  "testkit",
+ "watcher-pure",
 ]
 
 [[package]]

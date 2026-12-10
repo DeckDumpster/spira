@@ -6,6 +6,7 @@
 #[macro_use]
 extern crate spira_test_id;
 
+pub mod activation;
 pub mod age;
 pub mod ask;
 pub mod facts;

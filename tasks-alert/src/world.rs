@@ -19,14 +19,6 @@ use crate::watch_throughput::{
 };
 use crate::watch_throughput as wtp;
 
-/// The work plane's halt as the throughput decider reads it.
-pub fn halt_of(h: &crate::halt::Halt) -> wtp::Halt {
-    wtp::Halt {
-        since: h.since,
-        why: h.why.clone(),
-    }
-}
-
 /// A store maintenance as the throughput decider reads it, with whether its owner lives.
 pub fn maintenance_of(m: &spira_world::freeze::Maintenance, owner_alive: bool) -> wtp::Maintenance {
     wtp::Maintenance {
@@ -523,8 +515,7 @@ impl Alerted {
             |i| i.file(&self.run_dir.join("world.halted")),
             || Ok(read_halt(&self.run_dir)),
         )
-        .unwrap_or_default()
-        .map(|h| halt_of(&h));
+        .unwrap_or_default();
         let releases = held_on(
             "throughput releases",
             &self.run_dir,
@@ -538,11 +529,7 @@ impl Alerted {
             .and_then(crate::activation::last_activation_in);
         let activation = releases
             .as_deref()
-            .and_then(crate::activation::current_activation_in)
-            .map(|a| wtp::Activation {
-                sha: a.sha,
-                since: a.since,
-            });
+            .and_then(crate::activation::current_activation_in);
         let maintenance = held_on(
             "throughput maintenance",
             &self.run_dir,

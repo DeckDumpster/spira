@@ -58,6 +58,7 @@ use decider::{
     PUBLISH,
 };
 use serde::{Deserialize, Serialize};
+pub use watcher_pure::activation::{restart_overrun, Activation};
 use watcher_pure::iso8601::stamp;
 
 pub mod dependency;
@@ -120,13 +121,6 @@ impl Halt {
     }
 }
 
-/// A release activation whose store restart may still be under way.
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Activation {
-    pub sha: String,
-    pub since: u64,
-}
-
 /// A store maintenance whose hold is on, and whether the process that owns it is still alive.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Maintenance {
@@ -138,14 +132,9 @@ pub struct Maintenance {
     pub owner_alive: bool,
 }
 
-/// The page for an unreadable store whose activation restart has outrun its bound.
-pub fn restart_overrun(a: &Activation, bound_s: u64, why: &str) -> String {
-    format!("P0 BLIND: the store restart for activation {} since {} outran its bound {bound_s}s ({why}), so landing stalls are not being checked", a.sha.chars().take(12).collect::<String>(), stamp(a.since))
-}
-
 /// The one page for a maintenance whose owning process is gone with the hold still on.
 pub fn maintenance_orphaned(m: &Maintenance) -> String {
-    format!("P0 BLIND: store maintenance by {} since {} is orphaned (pid {} gone); run world thaw-store", m.owner, stamp(m.since), m.pid)
+    watcher_pure::activation::maintenance_orphaned(&m.owner, m.since, m.pid)
 }
 
 fn request(name: &str, key: String, input: String, deadline_ms: u64) -> Effect {

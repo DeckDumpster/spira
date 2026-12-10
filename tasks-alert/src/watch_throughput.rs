@@ -217,39 +217,4 @@ mod tests {
         let asked: Vec<_> = built.requested().iter().map(|q| q.name.as_str()).collect();
         assert_eq!(asked, [OBSERVE]);
     }
-
-    #[test_id(t4sfyp0)]
-    #[test]
-    fn the_deciders_copies_of_the_kits_wording_are_the_kits_own() {
-        let a = task_kernel::activation::Activation {
-            sha: "0123456789abcdef".into(),
-            since: 1_709_164_800,
-        };
-        let ours = Activation {
-            sha: a.sha.clone(),
-            since: a.since,
-        };
-        assert_eq!(
-            restart_overrun(&ours, 120, "down"),
-            task_kernel::activation::restart_overrun(&a, 120, "down")
-        );
-        let m = spira_world::freeze::Maintenance {
-            owner: "world".into(),
-            why: "compact".into(),
-            since: 1_709_164_800,
-            pid: 7,
-        };
-        assert_eq!(
-            maintenance_orphaned(&crate::world::maintenance_of(&m, false)),
-            task_kernel::activation::maintenance_orphaned(&m)
-        );
-        let h = crate::halt::Halt {
-            since: 1_709_164_800,
-            why: "x".into(),
-        };
-        assert_eq!(
-            crate::world::halt_of(&h).held_text(1_709_164_900),
-            h.held_text(1_709_164_900)
-        );
-    }
 }
