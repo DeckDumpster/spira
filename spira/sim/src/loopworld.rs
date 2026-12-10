@@ -2094,7 +2094,16 @@ pub fn run_with_fixtures(
             wall: began.elapsed(),
             forge_asked: lc.forge_asked.clone(),
             unanswered_facts: facts.unanswered(),
-            idle: causes::idle(&tasks, &causes::turns(&sink)),
+            idle: causes::idle(&tasks, &causes::turns(&sink))
+                .into_iter()
+                .filter(|line| {
+                    fixture_names.is_empty()
+                        || fixture_names.iter().any(|n| {
+                            line.strip_prefix(n.as_str())
+                                .is_some_and(|r| r.starts_with(':'))
+                        })
+                })
+                .collect(),
             turns: causes::turns(&sink),
             undeclared: causes::named_requests(&tasks, &programs.undeclared()),
             unread: unread
@@ -2110,7 +2119,11 @@ pub fn run_with_fixtures(
         }
     };
     let run = snapshot(vec![]);
-    let wait = causes::timed_wait_ms(&tasks, &causes::turns(&sink));
+    let wait = if fixture_names.is_empty() {
+        causes::timed_wait_ms(&tasks, &causes::turns(&sink))
+    } else {
+        0
+    };
     if wait == 0 {
         return Ok(Run {
             unread: watch.take(),
@@ -2759,6 +2772,29 @@ mod declared_causes_tests {
             !run.idle.iter().any(|i| i.starts_with("fixture-")),
             "{:?}",
             run.idle
+        );
+    }
+
+    #[test_id(t6cvkkj)]
+    #[test]
+    fn a_run_with_fixtures_does_not_wait_out_the_service_tasks_timed_causes_and_a_bare_run_does() {
+        let fixtures = vec![woken_by("fixture-a", Wake::default())];
+        let probe = run_with_fixtures(7, script(), fixtures, |d, _| d).expect("the run");
+        assert!(
+            !probe.turns.contains_key("heartbeat"),
+            "{:?}",
+            probe.turns.keys()
+        );
+        assert!(
+            probe.idle.iter().all(|i| i.starts_with("fixture-")),
+            "{:?}",
+            probe.idle
+        );
+        let bare = run(7, script()).expect("the run");
+        assert!(
+            bare.turns.contains_key("heartbeat"),
+            "{:?}",
+            bare.turns.keys()
         );
     }
 }
