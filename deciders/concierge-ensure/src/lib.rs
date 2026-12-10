@@ -1,7 +1,7 @@
 use std::collections::BTreeSet;
 use std::path::Path;
 
-use decider::{Ask, Decider, Decision, Effect, Event, Input, Outcome, Request, Values};
+use decider::{Ask, Decider, Decision, Effect, Event, Input, Outcome, Request, Root, Values, Watch};
 use serde::{Deserialize, Serialize};
 
 pub const NAME: &str = "concierge.ensure";
@@ -15,6 +15,14 @@ pub const START: &str = "unit.start_installed";
 pub const ALERT: &str = "concierge.ensure.alert";
 pub const SERVICE: &str = "concierge.service";
 pub const SCOPE: &str = "spira-concierge-session.scope";
+pub const RUN_KEY: &str = "SPIRA_RUN";
+pub const SETTINGS_KEY: &str = "SPIRA_CLIENT_SETTINGS";
+pub const RELEASES_KEY: &str = "SPIRA_RELEASES";
+pub const CONTROL_DIR_KEY: &str = "SPIRA_SUB_CONTROL_DIR";
+/// The session record `session-hook` keeps in the run directory.
+pub const RECORD_FILE: &str = "concierge-session";
+/// The control socket of the Concierge's `spira-sub run`, under the control directory.
+pub const SUB_SOCKET: &str = "concierge.sock";
 /// Touched in the run directory when the session's pane dies.
 pub const CLAUDE_EXITED: &str = "concierge-claude-exited";
 pub const CADENCE_MS: u64 = 600_000;
@@ -35,7 +43,7 @@ pub struct Look {
     pub sub_socket: String,
 }
 
-/// The session record `session-hook` keeps in the run directory.
+/// The session record `session-hook` keeps.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Record {
     pub id: String,
@@ -341,14 +349,38 @@ impl Decider for Decide {
     type State = Carry;
     type Config = Config;
 
+    const WATCHES: &'static [Watch] = &[
+        Watch::File(Root::Run, RECORD_FILE),
+        Watch::File(Root::Run, CLAUDE_EXITED),
+        Watch::Path(SETTINGS_KEY),
+        Watch::Path(RELEASES_KEY),
+    ];
+    const UNITS: &'static [&'static str] = &[SERVICE, SCOPE];
+
     fn min_gap_ms(_: &Config) -> u64 {
         0
     }
 
-    fn configure(_: &Values) -> Result<Config, String> {
-        Err(format!(
-            "{NAME} is built with the control socket its row resolves, not configured from keys"
-        ))
+    fn configure(values: &Values) -> Result<Config, String> {
+        let run = values.get(RUN_KEY)?;
+        let control = values.get(CONTROL_DIR_KEY)?;
+        if control.is_empty() {
+            return Err(format!(
+                "{CONTROL_DIR_KEY} is empty: spira-sub has nowhere to keep its socket"
+            ));
+        }
+        Ok(Config {
+            look: Look {
+                run: run.to_string(),
+                settings: values.get(SETTINGS_KEY)?.to_string(),
+                releases: values.get(RELEASES_KEY)?.to_string(),
+                sub_socket: Path::new(run)
+                    .join(control)
+                    .join(SUB_SOCKET)
+                    .display()
+                    .to_string(),
+            },
+        })
     }
 
     fn declares(&self) -> &[Ask] {

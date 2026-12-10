@@ -1,0 +1,4 @@
+name = "sweep.target"
+mode = "act"
+effects = ["sweep.target.observe", "sweep.target.remove_target", "sweep.target.remove_foreign_run", "sweep.target.remove_hand_target"]
+keys = ["SPIRA_REAP_DISK_FLOOR_GIB", "SPIRA_REAP_IDLE_SECS", "SPIRA_RUN", "SPIRA_HAND_TARGET_ROOTS", "SPIRA_HAND_TARGET_IDLE_SECS"]

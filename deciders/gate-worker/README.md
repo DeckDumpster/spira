@@ -1,0 +1,17 @@
+# gate.worker
+
+Drains the local gate queue, `SPIRA_CERTIFY_PAR` slots at once, and files one verdict per job.
+A wake asks `worker-git` to observe (the queue, the host's gate admission, whether a host round
+is open and how each started leg ended). From that snapshot an idle slot claims the next job
+(fix branches, then express, then priority, then the repository running the fewest, then the
+oldest; only an express job while a host round is open), the claim asks the branch's tip, a tip
+that matches starts the gate as a transient unit keyed by its slot, and one that moved or is gone
+discards the claim. A leg that ended is filed: a verdict that is not PASS keeps its output first.
+A leg whose start was refused is filed as not started. A slot waiting on an answer for two
+minutes is recovered, and a request that fails or times out (not one lost at a restart) wakes it
+again 30 s on. A filed verdict wakes it at once. A request lost at a restart changes nothing: a
+leg that was running is observed again and filed once.
+
+The carry is the slots, kept as one row per slot in use (`slot/0003`) and the pool's width, the
+rows the earlier release wrote; a slot also keeps the base environment its claiming snapshot gave,
+for the leg it starts.

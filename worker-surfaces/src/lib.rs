@@ -6,8 +6,11 @@
 #[macro_use]
 extern crate spira_test_id;
 
+pub mod cockpit_ensure;
+pub mod concierge_ensure;
 pub mod env;
 pub mod mail;
+pub mod mail_wake;
 pub mod run;
 
 use std::io::{BufRead, Write};
