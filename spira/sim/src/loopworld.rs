@@ -2115,11 +2115,7 @@ pub fn run_with_fixtures(
         }
     };
     let run = snapshot(vec![]);
-    let wait = if fixture_names.is_empty() {
-        causes::timed_wait_ms(&tasks, &causes::turns(&sink))
-    } else {
-        0
-    };
+    let wait = causes::timed_wait_ms(&audited, &causes::turns(&sink));
     if wait == 0 {
         return Ok(Run {
             unread: watch.take(),
@@ -2792,5 +2788,18 @@ mod declared_causes_tests {
             "{:?}",
             bare.turns.keys()
         );
+    }
+
+    #[test_id(tmz5kuy)]
+    #[test]
+    fn a_fixture_whose_only_cause_is_a_period_past_the_run_is_waited_for_and_given_its_turn() {
+        let slow = Wake {
+            period_ms: Some(300_000),
+            ..Wake::default()
+        };
+        let run = run_with_fixtures(7, script(), vec![woken_by("fixture-slow", slow)], |d, _| d)
+            .expect("the run");
+        assert!(run.turns.contains_key("fixture-slow"), "{:?}", run.turns);
+        assert_eq!(run.idle, Vec::<String>::new());
     }
 }
