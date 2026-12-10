@@ -74,6 +74,12 @@
     "flow.watch.observe": "{\"now\":0,\"halted\":true,\"export\":{\"Err\":\"world is halted\"},\"velocity_floor\":null,\"dwell_limit\":null,\"backlog\":{\"Err\":\"world is halted\"},\"baseline\":{\"Err\":\"world is halted\"},\"velocity\":{\"Err\":\"world is halted\"},\"stage\":{\"Err\":\"world is halted\"},\"slots\":{\"Err\":\"world is halted\"},\"sentinel\":{\"Err\":\"world is halted\"},\"next_change\":null}",
     "sentinel-pass.host_section": "{}",
     "sentinel-pass.landing_start": "{}",
-    "sentinel-pass.sccache_note": "{}"
+    "sentinel-pass.sccache_note": "{}",
+    "hold-sweep.observe": "{\"halted\":true,\"seed\":null,\"mailboxes\":[],\"cases\":{}}",
+    "hold-sweep.start": "{}",
+    "hold-sweep.case": "{}",
+    "hold-sweep.file": "{}",
+    "hold-sweep.record": "{}",
+    "flow.watch.status": "{}"
   }
 }

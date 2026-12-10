@@ -35,6 +35,8 @@
     "mail.wake.observe": "{}",
     "cockpit.ensure.observe": "{}",
     "concierge.ensure.observe": "{}",
-    "incident.probe.send": "{}"
+    "incident.probe.send": "{}",
+    "margin.deliver": "{\"note\":\"\",\"say\":null}",
+    "margin.publish": "{\"note\":\"\",\"say\":null}"
   }
 }
