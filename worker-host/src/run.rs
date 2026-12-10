@@ -630,7 +630,7 @@ mod tests {
         table.sort_unstable();
         assert_eq!(named, table);
         let units = Arc::new(Started::default());
-        let other = run(&env(root.path(), &units), "asks.verify.close", "").unwrap_err();
+        let other = run(&env(root.path(), &units), "lifecycle.section.close", "").unwrap_err();
         assert!(other.contains("runs no effect"), "{other}");
     }
 }

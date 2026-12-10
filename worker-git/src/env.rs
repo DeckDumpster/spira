@@ -4,8 +4,9 @@ use std::sync::Arc;
 use batcher_cut::io;
 use runtime::ports::{Clock, Proc};
 use spira_store::lc_call::LcClient;
-use tasks_batcher::batcher_local::edge;
 use tasks_sentinel::gate_worker;
+
+use crate::batcher_local as edge;
 
 type Pins = Box<dyn Fn(&str) -> Result<String, String> + Send + Sync>;
 type RepoRoot = Box<dyn Fn(&str) -> Result<Option<String>, String> + Send + Sync>;

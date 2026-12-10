@@ -1,0 +1,177 @@
+//! `batcher.forge`'s requests. The cut, the corpus and the withdrawals are [`crate::batcher_local`]'s;
+//! the forge's own are the queue's arming, the shots and the PR.
+
+use batcher_cut::io;
+
+use bf::{ObserveIn, Opened, Repo, Snapshot};
+use deciders::batcher_forge as bf;
+use deciders::batcher_local::Leg;
+
+use crate::batcher_local::{leg, Ports};
+
+fn json<T: serde::Serialize>(v: &T) -> Result<String, String> {
+    serde_json::to_string(v).map_err(|e| e.to_string())
+}
+
+/// One repo's pool read, as the probe puts it in the snapshot.
+pub fn pool_snapshot(env: &io::Env, repo: &io::Repo) -> Result<Repo, String> {
+    let (certified, left_out) = io::certified_pool_left_out(env, repo)?;
+    Ok(Repo {
+        conditions_over: io::conditions_over(env, repo),
+        ..bf::observed_repo(certified, left_out, None, io::resolve_base_sha(repo)?)
+    })
+}
+
+/// The probe: every `queue` repo's certified pool, read from the rows the store listed for the
+/// decider; the open batches are the decider's own facts.
+pub fn observe(p: &Ports, input: &str) -> Result<String, String> {
+    let asked: ObserveIn =
+        serde_json::from_str(input).map_err(|e| format!("observe: bad input: {e}"))?;
+    let env = (p.env)()?;
+    io::lc_forget(&env);
+    if let Some(rows) = asked
+        .pool
+        .and_then(|p| serde_json::from_str::<Vec<serde_json::Value>>(&p).ok())
+    {
+        *env.lc_handed.lock().unwrap_or_else(|e| e.into_inner()) = Some(rows);
+    }
+    let reg = io::registry(&env);
+    let mut snap = Snapshot {
+        now_ms: asked.now_ms,
+        ..Snapshot::default()
+    };
+    for name in reg.names().into_iter().filter(|n| reg.land(n) == "queue") {
+        let repo = (p.repo)(&env, &name)?;
+        snap.repos.insert(name, pool_snapshot(&env, &repo)?);
+    }
+    json(&snap)
+}
+
+pub fn note_left_out(p: &Ports, input: &str) -> Result<String, String> {
+    crate::batcher_local::note_left_out(p, input)
+}
+
+/// `forge pr-arm-queue`: the repo's merge queue is armed before a batch settles.
+pub fn arm(p: &Ports, input: &str) -> Result<String, String> {
+    let (env, leg) = ((p.env)()?, leg(bf::ARM, input)?);
+    io::forge_arm_queue(&(p.repo)(&env, &leg.repo)?)?;
+    Ok("{}".into())
+}
+
+pub fn fetch(p: &Ports, input: &str) -> Result<String, String> {
+    crate::batcher_local::fetch(p, input)
+}
+
+pub fn assemble(p: &Ports, input: &str) -> Result<String, String> {
+    crate::batcher_local::assemble(p, input)
+}
+
+pub fn withdraw(p: &Ports, input: &str) -> Result<String, String> {
+    crate::batcher_local::withdraw(p, input)
+}
+
+/// `testenv shots` for the opened PR's head, posted on the PR as a comment; best effort.
+pub fn shots(p: &Ports, input: &str) -> Result<String, String> {
+    let (env, leg) = ((p.env)()?, leg(bf::SHOTS, input)?);
+    let loom = spira_config::process::cfg("SPIRA_LOOM_ADDR").ok();
+    post_shots(&env, &(p.repo)(&env, &leg.repo)?, &leg, loom.as_deref())
+}
+
+/// [`shots`] on a resolved repo.
+pub fn post_shots(
+    env: &io::Env,
+    repo: &io::Repo,
+    leg: &Leg,
+    loom: Option<&str>,
+) -> Result<String, String> {
+    let section = io::batch_shots_section(
+        &env.testenv_bin,
+        &env.run,
+        loom,
+        &repo.name,
+        &leg.base,
+        &leg.head,
+    );
+    if !section.is_empty() {
+        io::forge_pr_comment(repo, &leg.pr, &section)?;
+    }
+    Ok(section)
+}
+
+/// The batch PR (`open_round_pr`) for the round the decider asks to open; nothing is opened
+/// while a member moved since the round was built, and the answer names them.
+pub fn batch_open(p: &Ports, input: &str) -> Result<String, String> {
+    let (env, leg) = ((p.env)()?, leg(bf::BATCH_OPEN, input)?);
+    let repo = (p.repo)(&env, &leg.repo)?;
+    json(&open_pr(&env, &repo, &leg)?)
+}
+
+/// [`batch_open`] on a resolved repo.
+pub fn open_pr(env: &io::Env, repo: &io::Repo, leg: &Leg) -> Result<Opened, String> {
+    let members: Vec<batcher::core::Member> = leg
+        .members
+        .iter()
+        .map(|(id, tip)| batcher::core::Member {
+            id: id.clone(),
+            tip: tip.clone(),
+            title: String::new(),
+            priority: None,
+            express: false,
+            base_fix: false,
+            certified_at: 0,
+            stack: Default::default(),
+            blocked_by: vec![],
+            provisional: false,
+            entangled: vec![],
+        })
+        .collect();
+    let moved = io::moved_members(repo, &leg.base, &members);
+    if !moved.is_empty() {
+        return Ok(Opened {
+            moved,
+            ..Opened::default()
+        });
+    }
+    let head = io::head_of(std::path::Path::new(&leg.wt))?;
+    // No shots here: a capture outlives this effect's deadline; `shots` comments them later.
+    let (pr, armed) = batcher_cut::open_round_pr(
+        env,
+        repo,
+        &members,
+        &head,
+        "",
+        spira_config::vtime::now_epoch(),
+        None,
+        None,
+        None,
+    )?;
+    if let Err(e) = armed {
+        eprintln!(
+            "batcher.forge {}: PR {pr} opened, auto-merge not armed ({e}) — the reconciler arms it",
+            leg.repo
+        );
+    }
+    Ok(Opened {
+        pr,
+        head,
+        ..Opened::default()
+    })
+}
+
+/// The judgement a twice-red round files against its members.
+pub fn file(p: &Ports, input: &str) -> Result<String, String> {
+    let (env, leg) = ((p.env)()?, leg(bf::FILE, input)?);
+    let repo = (p.repo)(&env, &leg.repo)?;
+    let j = batcher::core::Judgement {
+        source: batcher::core::RedSource::Local,
+        suites: vec![],
+    };
+    let ids: Vec<String> = leg.members.iter().map(|(id, _)| id.clone()).collect();
+    io::file_judgement(&env, &repo, &j, &ids, &leg.why, None)
+}
+
+pub fn verdict_write(p: &Ports, input: &str) -> Result<String, String> {
+    let (env, leg) = ((p.env)()?, leg(bf::VERDICT_WRITE, input)?);
+    io::write_local_verdict(&env, &leg.repo, &leg.bead, &leg.why);
+    Ok("{}".into())
+}
