@@ -7,9 +7,12 @@ use crate::storefacts::Asked;
 use lifecycle::bead::HoldKind;
 
 pub(crate) fn answer(at: &Asked, argv: &[&str]) -> Option<Result<String, String>> {
-    let ["plan", "items", "--label", _, "--status", "open", "--full"] = argv else {
+    let ["plan", "items", "--label", _, filter @ ..] = argv else {
         return None;
     };
+    if filter.len() != 3 || filter[0] != "--status" || filter[1] != "open" || filter[2] != "--full" {
+        return None;
+    }
     let held = at
         .world
         .lc()
