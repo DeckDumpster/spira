@@ -757,7 +757,7 @@ struct Batcher {
 }
 
 /// Every pool member either batcher refused, mapped to its first unlanded prerequisite.
-fn batcher_blocks(facts: Result<&Facts, &str>) -> BTreeMap<String, String> {
+pub fn batcher_blocks(facts: Result<&Facts, &str>) -> BTreeMap<String, String> {
     let Ok(facts) = facts else {
         return BTreeMap::new();
     };

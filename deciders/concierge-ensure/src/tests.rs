@@ -197,6 +197,19 @@ fn a_start_lost_at_a_restart_is_not_a_refusal_and_a_start_that_timed_out_is() {
     assert!(d.carry.started.as_ref().unwrap().start_failed);
 }
 
+#[test_id(tcdh7qj)]
+#[test]
+fn a_start_shadowed_under_observe_is_not_a_refusal() {
+    let started = look(&Carry::default(), &snap(Observation::default()), 1).carry;
+    let d = turn(&started, &answered(START, Outcome::Shadowed), 2);
+    assert!(!d.carry.started.as_ref().unwrap().start_failed);
+    assert!(
+        d.effects.iter().all(|e| !matches!(e, Effect::Request(_))),
+        "{:?}",
+        d.effects
+    );
+}
+
 #[test_id(teazgoi)]
 #[test]
 fn an_unconfirmed_session_is_mailed_once_through_the_alert_effect_and_looked_at_again_a_cadence_on() {

@@ -299,7 +299,7 @@ pub fn turn<C>(
                     reading: Reading::Unreadable(format!("{} failed: {why}", row.read)),
                     steps: vec![],
                 },
-                Outcome::TimedOut { .. } => Judged {
+                Outcome::TimedOut { .. } | Outcome::Shadowed => Judged {
                     reading: Reading::Unreadable(format!("{} gave no answer", row.read)),
                     steps: vec![],
                 },

@@ -325,8 +325,11 @@ impl Inputs for Live {
 
     fn items(&self, ids: &[String]) -> Result<Vec<serde_json::Value>, String> {
         let ids: Vec<&str> = ids.iter().map(String::as_str).collect();
-        crate::bd::store(|sql, _| {
-            crate::plan::items_held(sql, &ids).map_err(crate::content_sql::Failure::Store)
+        crate::plan::items_held(&ids, &|missing| {
+            crate::bd::store(|sql, db| {
+                crate::plan::fetch_items(sql, db, missing)
+                    .map_err(crate::content_sql::Failure::Store)
+            })
         })
     }
 

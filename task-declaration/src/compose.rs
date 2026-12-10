@@ -52,7 +52,7 @@ pub fn rows_source(krate: &str, deciders: &[&Declaration]) -> Result<String, Str
              \x20           plane: runtime::Plane::Work,\n\
              \x20           signal: {signal},\n\
              \x20           boot: || task_kernel::decide::boot({name:?}),\n\
-             \x20           cadence_ms: |s| task_kernel::decide::min_gap_ms::<{krate}::{module}::Decide>({name:?}, {keys}, task_kernel::Settings::task_config(s)),\n\
+             \x20           cadence_ms: |s| task_kernel::decide::min_gap_ms::<{krate}::{module}::Decide>({keys}, task_kernel::Settings::task_config(s)),\n\
              \x20           files: task_kernel::decide::watched::<{krate}::{module}::Decide, S>,\n\
              \x20           units: task_kernel::decide::units::<{krate}::{module}::Decide, S>,\n\
              \x20           forge: task_kernel::forge_of!({krate}::{module}::Decide),\n\

@@ -259,3 +259,18 @@ fn a_refused_pool_read_kind_leaves_only_this_leg_and_is_not_remembered() {
     assert!(rc(&d.carry).refused.is_empty());
     assert_eq!(rc(&d.carry).members, members(&["b1"]));
 }
+
+#[test_id(tvc0md2)]
+#[test]
+fn an_assemble_or_a_round_open_shadowed_under_observe_ends_the_cut_and_is_not_asked_again() {
+    let assemble = reply(&round_cut(&["b1"]), ASSEMBLE, Outcome::Shadowed);
+    assert!(assemble.effects.is_empty(), "{:?}", names(&assemble));
+    assert_eq!(state_of(&assemble.carry), State::Idle);
+    let open = reply(&round_assembled(&["b1"]), ROUND_OPEN, Outcome::Shadowed);
+    assert!(
+        !names(&open).contains(&ROUND_OPEN.to_string()),
+        "{:?}",
+        names(&open)
+    );
+    assert_eq!(state_of(&open.carry), State::Idle);
+}

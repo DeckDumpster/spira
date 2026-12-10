@@ -61,9 +61,13 @@ pub fn answered_request_at(view: &Projection, ev: &Event) -> Option<u64> {
 
 /// The spec of the effect that `ev` is the outcome of, when its stream requested one.
 pub fn answered_spec(view: &Projection, ev: &Event) -> Option<EffectSpec> {
-    let requested = answered_request(view, ev)?;
+    spec_of(answered_request(view, ev)?)
+}
+
+/// The spec an `effect.requested` or `effect.shadowed` event carries.
+pub fn spec_of(request: &Event) -> Option<EffectSpec> {
     serde_json::from_value(
-        serde_json::from_str::<serde_json::Value>(&requested.kind.body).ok()?["spec"].clone(),
+        serde_json::from_str::<serde_json::Value>(&request.kind.body).ok()?["spec"].clone(),
     )
     .ok()
 }

@@ -81,7 +81,7 @@ fn names(d: &Decision<Carry>) -> Vec<&str> {
     d.effects
         .iter()
         .map(|e| match e {
-            Effect::Request(r) | Effect::Probe(r) => r.name.as_str(),
+            Effect::Request(r) | Effect::Probe(r) | Effect::Quiet(r) => r.name.as_str(),
             Effect::Emit { tag, .. } => tag.as_str(),
             Effect::Publish(_) => "publish",
             Effect::CarryUnjournaled => "carry-unjournaled",
@@ -418,6 +418,24 @@ fn a_start_that_failed_ends_its_leg_and_is_recorded_with_its_detail_and_counted_
     assert_eq!((last.ok, last.detail.as_deref()), (false, Some("no slot")));
     assert!(requests(&d, METRIC)[0].input.contains("failed"));
     assert_eq!(d.next_wake_ms, Some(NOW + CADENCE_MS));
+}
+
+#[test_id(tm237fx)]
+#[test]
+fn a_start_shadowed_under_observe_moves_no_leg_and_is_neither_recorded_nor_counted() {
+    let carried = started("builder", "builder-1-0");
+    let d = turn(
+        answered(
+            UNIT_START,
+            &start_input("builder", "builder-1-0"),
+            Outcome::Shadowed,
+        ),
+        &carried,
+        NOW,
+    );
+    assert_eq!(d.carry.legs, carried.legs);
+    assert_eq!(d.carry.last_start, carried.last_start);
+    assert!(requests(&d, METRIC).is_empty());
 }
 
 #[test_id(ty4q1fj)]

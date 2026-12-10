@@ -74,9 +74,9 @@ publishing tasks answer from one in-memory lifecycle store.
 
 The scheduler's facts come from the same world (`storefacts::WorldFacts`). Each store read a task declares is
 answered by its call, not by the task that declares it, with the fields and the filtering the store's own call
-gives: `list` (`--live`, `--state`, `--ids`, `--hold`, `--repo`, `--bare`, `--batches`), `claimable`,
-`event-seq`, `journal open-effects` (the run's own journal), `rc list` of the open rounds, `history` of a bead the
-world does not file, and `content` and `plan` reads of the beads the scenario files. Published facts still come
+gives. Each modelled call is one file under `src/calls/`, holding its answer and the tests that pin it; `build.rs`
+lists the files, so a call is modelled by adding its file and changed by editing only that file, and the
+directory is the list of what the world answers. Published facts still come
 from the doubles of the source programs. A call the world does not model is refused, never answered as empty. The
 repositories every task sees are the scenario's (`[[repo]]` and the home one), and nothing in the world reads the
 process's configuration for them.
@@ -106,7 +106,7 @@ resource line with `expect_calls` and `expect_bound`.
 | a production locator is set | `refusing to run a scenario while a production locator is set: ...` with the `env -u` words | unset them |
 | a scenario that fails to parse | `loop scenario: ...` or `call scenario: ...` naming the key | fix the file |
 | a loop world misses its goal or expectations | `seed <N>: <why>` | read the kept `exec.log` |
-| a task declares a store call the world does not model | `seed <N>: <task>: the fact <fact> is not answered by the world: <why>` | model the call in `storefacts`, or stop declaring it |
+| a task declares a store call the world does not model | `seed <N>: <task>: the fact <fact> is not answered by the world: <why>` | model the call in a file of its own under `src/calls/`, or stop declaring it |
 
 When a loop run fails, or `--keep` is given, the run directory is kept and its path is printed as
 `sim: run directory kept at <dir>`. A seed not given on the command line is taken from the clock and printed;
@@ -116,7 +116,8 @@ When a loop run fails, or `--keep` is given, the run directory is kept and its p
 
 Unit tests in `src/` cover scenario lookup, the production-locator refusal, the marker guard on removing a run
 directory, the fixture settings, and the source of facts (a task whose call the world does not model fails the
-run; two tasks declaring one call are given one answer).
+run; two tasks declaring one call are given one answer; no place names a task). Each call's own tests sit in its
+file under `src/calls/`.
 
 `tests/scenarios.rs` is the simulation's one test program, behind the `integration` feature, with no
 harness of its own (`testkit::scenarios` speaks nextest's protocol). Its list is read from the scenario files

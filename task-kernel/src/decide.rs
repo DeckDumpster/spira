@@ -12,7 +12,7 @@ use decider::{
 use runtime::event::*;
 use runtime::rows::Part;
 
-use crate::answers::{answered_spec, carried, lost_at_restart};
+use crate::answers::{answered_spec, carried, lost_at_restart, spec_of};
 use crate::watch_topics;
 
 /// Where a decider's turns and carry live on the journal.
@@ -52,10 +52,17 @@ impl<D: Decider> Decides<D> {
             decider,
             config,
             wiring,
-            interests: [wiring.wake, wiring.heard, EFFECT_SUCCEEDED, EFFECT_FAILED, EFFECT_TIMED_OUT]
-                .into_iter()
-                .chain(D::HEARS.iter().map(|t| interned(t.to_string())))
-                .collect(),
+            interests: [
+                wiring.wake,
+                wiring.heard,
+                EFFECT_SUCCEEDED,
+                EFFECT_FAILED,
+                EFFECT_TIMED_OUT,
+                EFFECT_SHADOWED,
+            ]
+            .into_iter()
+            .chain(D::HEARS.iter().map(|t| interned(t.to_string())))
+            .collect(),
         }
     }
 
@@ -99,6 +106,19 @@ impl<D: Decider> Decides<D> {
         if ev.kind.tag == self.wiring.wake {
             return reads.is_empty().then_some(Turn {
                 event: decider::Event::Woke,
+                facts: None,
+            });
+        }
+        if ev.kind.tag == EFFECT_SHADOWED {
+            let spec = spec_of(ev).filter(|s| reads.iter().all(|r| r.name != s.name))?;
+            return Some(Turn {
+                event: decider::Event::Answered {
+                    asked: Asked {
+                        name: spec.name,
+                        input: spec.input,
+                    },
+                    outcome: Outcome::Shadowed,
+                },
                 facts: None,
             });
         }
@@ -198,6 +218,9 @@ impl<D: Decider> Decides<D> {
                     Command::Effect(EffectSpec::keyed(&r.name, &r.key, &r.input, r.deadline_ms))
                 }
                 Effect::Probe(r) => Command::Probe(EffectSpec::probe(&r.name, &r.input, r.deadline_ms)),
+                Effect::Quiet(r) => {
+                    Command::Quiet(EffectSpec::keyed(&r.name, &r.key, &r.input, r.deadline_ms))
+                }
                 Effect::Emit { stream, tag, body } => Command::EmitTo {
                     stream: StreamKey(stream.clone()),
                     kind: EventKind::new(interned(tag.clone()), body),
@@ -273,16 +296,33 @@ pub fn join<D: Decider>(rows: &BTreeMap<String, String>) -> String {
     runtime::rows::join(rows, &parts::<D>())
 }
 
-/// The values of `keys` among `config`, for the decider `name`'s [`Decider::configure`].
-fn configured<D: Decider>(name: &str, keys: &[&str], config: &BTreeMap<String, String>) -> D::Config {
-    let values = keys.iter().map(|k| {
-        let value = config.get(*k).map(String::as_str);
-        (
-            *k,
-            value.unwrap_or_else(|| panic!("{name}: {k} is not in the settings — refusing")),
-        )
-    });
-    D::configure(&Values::of(values)).unwrap_or_else(|e| panic!("{name}: {e}"))
+/// The values of `keys` among `config` handed to the decider's [`Decider::configure`], or why the
+/// decider is refused: a key the settings lack or a value it refuses.
+fn configured<D: Decider>(
+    keys: &[&str],
+    config: &BTreeMap<String, String>,
+) -> Result<D::Config, String> {
+    let mut values = vec![];
+    for k in keys {
+        let value = config
+            .get(*k)
+            .ok_or_else(|| format!("{k} is not in the settings — refusing"))?;
+        values.push((*k, value.as_str()));
+    }
+    D::configure(&Values::of(values))
+}
+
+/// What a decider whose config is refused registers as: it hears nothing and takes no turn.
+struct Refused;
+
+impl Handler for Refused {
+    fn interests(&self) -> &[EventKindTag] {
+        &[]
+    }
+
+    fn handle(&self, _: &Ctx, _: &Projection, _: &Event) -> Vec<Command> {
+        vec![]
+    }
 }
 
 /// The source program a decider's reads go to: the program whose message one of its declared
@@ -301,8 +341,8 @@ fn source_of(name: &str, asks: &[Ask], effects: &[&str]) -> Option<String> {
 }
 
 /// The registration of the decider `D` declared as `name` with `keys` and `effects`: its config
-/// keys' values are taken from `config` and handed to [`Decider::configure`], whose refusal stops
-/// the start naming the task.
+/// keys' values are taken from `config` and handed to [`Decider::configure`]. A refused config
+/// registers the task refused, with the reason, and it takes no turn.
 pub fn registration<D: Decider + Default + 'static>(
     name: &str,
     keys: &[&str],
@@ -310,29 +350,32 @@ pub fn registration<D: Decider + Default + 'static>(
     config: &BTreeMap<String, String>,
 ) -> Registration {
     declared_keys::<D>(name, keys);
-    let configured = configured::<D>(name, keys, config);
     let decider = D::default();
+    let wiring = Wiring::derived(name, source_of(name, decider.declares(), effects).as_deref());
     let asks: Vec<Ask> = decider
         .declares()
         .iter()
         .filter(|a| a.published().is_none())
         .cloned()
         .collect();
-    let wiring = Wiring::derived(name, source_of(name, decider.declares(), effects).as_deref());
-    Registration::new(name, Decides::new(decider, configured, wiring))
-        .with_facts(&asks)
-        .with_rows(RowCodec {
-            stream: wiring.stream,
-            also: &[],
-            tag: wiring.state,
-            split: split::<D>,
-            join: join::<D>,
-        })
+    match configured::<D>(keys, config) {
+        Ok(configured) => Registration::new(name, Decides::new(decider, configured, wiring)),
+        Err(why) => Registration::new(name, Refused).with_refused(Some(why)),
+    }
+    .with_facts(&asks)
+    .with_rows(RowCodec {
+        stream: wiring.stream,
+        also: &[],
+        tag: wiring.state,
+        split: split::<D>,
+        join: join::<D>,
+    })
 }
 
-/// The least time between two turns of the decider `D` declared as `name` with `keys`.
-pub fn min_gap_ms<D: Decider>(name: &str, keys: &[&str], config: &BTreeMap<String, String>) -> u64 {
-    D::min_gap_ms(&configured::<D>(name, keys, config))
+/// The least time between two turns of the decider `D` declared as `name` with `keys`; zero for
+/// one whose config is refused, which [`registration`] registers to take no turn.
+pub fn min_gap_ms<D: Decider>(keys: &[&str], config: &BTreeMap<String, String>) -> u64 {
+    configured::<D>(keys, config).map_or(0, |c| D::min_gap_ms(&c))
 }
 
 /// The files and directories the decider `D` watches, resolved under the roots `s` knows. A root
@@ -702,6 +745,108 @@ mod tests {
         })
     }
 
+    #[derive(Default)]
+    struct Stepped;
+
+    impl Decider for Stepped {
+        type State = Log;
+        type Config = u64;
+
+        fn configure(values: &Values) -> Result<u64, String> {
+            values.positive("STEP_MS")
+        }
+
+        fn declares(&self) -> &[Ask] {
+            &[]
+        }
+
+        fn decide(&self, input: &Input<'_, Log, u64>) -> Decision<Log> {
+            Decision {
+                effects: match input.event {
+                    DEvent::Woke => vec![ask("stepped.write")],
+                    _ => vec![],
+                },
+                carry: Log {
+                    turns: vec!["turned".into()],
+                    through: *input.config,
+                },
+                next_wake_ms: None,
+            }
+        }
+    }
+
+    fn stepped(name: &str, config: &[(&str, &str)]) -> Registration {
+        let config = config
+            .iter()
+            .map(|(k, v)| (k.to_string(), v.to_string()))
+            .collect();
+        registration::<Stepped>(name, &["STEP_MS"], &["stepped.write"], &config)
+    }
+
+    #[test_id(tqqotiz)]
+    #[test]
+    fn a_value_configure_refuses_or_a_key_the_settings_lack_registers_the_task_refused_naming_it() {
+        let rig = TaskRig::among(
+            1,
+            vec![
+                stepped("zero", &[("STEP_MS", "0")]),
+                stepped("absent", &[]),
+                stepped("fine", &[("STEP_MS", "5")]),
+            ],
+        )
+        .unwrap();
+        let refused: BTreeMap<String, Option<String>> = rig
+            .engine()
+            .status()
+            .tasks
+            .into_iter()
+            .map(|t| (t.name, t.refused))
+            .collect();
+        assert_eq!(
+            refused["zero"].as_deref(),
+            Some("STEP_MS must be a positive integer, got \"0\"")
+        );
+        assert_eq!(
+            refused["absent"].as_deref(),
+            Some("STEP_MS is not in the settings — refusing")
+        );
+        assert_eq!(refused["fine"], None);
+        assert_eq!(min_gap_ms::<Stepped>(&["STEP_MS"], &BTreeMap::new()), 0);
+    }
+
+    #[test_id(tjo44qp)]
+    #[test]
+    fn a_decider_whose_config_is_refused_takes_no_turn_while_the_others_take_theirs() {
+        let mut rig = TaskRig::among(
+            1,
+            vec![
+                stepped("refused", &[("STEP_MS", "0")]),
+                stepped("fine", &[("STEP_MS", "5")]),
+            ],
+        )
+        .unwrap()
+        .double("stepped.write", |_| Ok("written".into()));
+        for name in ["refused", "fine"] {
+            let (_, stream, tick) = boot(name);
+            rig.tick(stream, tick).unwrap();
+        }
+        rig.advance(60_000).unwrap();
+        rig.run_until_idle().unwrap();
+        assert_eq!(turns(&rig, "fine"), ["turned"]);
+        assert_eq!(states(&rig, "refused"), 0);
+        let asked: Vec<&str> = rig.requested().iter().map(|q| q.key.as_str()).collect();
+        assert_eq!(asked, ["stepped.write:k"]);
+        let written = |stream: &str| -> Vec<String> {
+            rig.journaled()
+                .iter()
+                .filter(|e| e.stream.0 == stream && !e.kind.tag.ends_with(".tick"))
+                .map(|e| e.kind.tag.clone())
+                .collect()
+        };
+        assert!(!written("watch.fine").is_empty());
+        assert_eq!(written("watch.refused"), Vec::<String>::new());
+    }
+
     struct Asks;
 
     impl Plan for Asks {
@@ -821,6 +966,161 @@ mod tests {
             "{:?}",
             rig.journaled()
         );
+    }
+
+    /// Asks for `t.write` once when woken with nothing carried, carrying a marker; records each
+    /// turn's event beside the marker that turn was handed.
+    #[derive(Default)]
+    struct Remembers;
+
+    #[derive(Default, PartialEq, serde::Serialize, serde::Deserialize)]
+    struct Remembered {
+        marker: Option<String>,
+        turns: Vec<(String, Option<String>)>,
+    }
+
+    impl Decider for Remembers {
+        type State = Remembered;
+        type Config = ();
+
+        fn configure(_: &Values) -> Result<(), String> {
+            Ok(())
+        }
+
+        fn declares(&self) -> &[Ask] {
+            &[]
+        }
+
+        fn decide(&self, input: &Input<'_, Remembered, ()>) -> Decision<Remembered> {
+            let mut turns = input.carried.turns.clone();
+            turns.push((format!("{:?}", input.event), input.carried.marker.clone()));
+            let first = matches!(input.event, DEvent::Woke) && input.carried.marker.is_none();
+            Decision {
+                effects: if first { vec![ask("t.write")] } else { vec![] },
+                carry: Remembered {
+                    marker: Some("in flight".into()),
+                    turns,
+                },
+                next_wake_ms: None,
+            }
+        }
+    }
+
+    fn remembered(rig: &TaskRig) -> Vec<(String, Option<String>)> {
+        rig.journaled()
+            .iter()
+            .rev()
+            .find(|e| e.kind.tag == "t.state")
+            .map(|e| {
+                serde_json::from_str::<Remembered>(&e.kind.body)
+                    .unwrap()
+                    .turns
+            })
+            .unwrap_or_default()
+    }
+
+    fn remembering(mode: Mode) -> (TaskRig, &'static str, EventKind) {
+        let reg =
+            registration::<Remembers>("t", &[], &["t.write"], &BTreeMap::new()).with_mode(mode);
+        let (_, stream, tick) = boot("t");
+        (TaskRig::new(1, reg).unwrap(), stream, tick)
+    }
+
+    #[test_id(toohigs)]
+    #[test]
+    fn a_request_shadowed_under_observe_is_answered_shadowed_once_with_the_carry_intact() {
+        let (mut rig, stream, tick) = remembering(Mode::Observe);
+        rig.tick(stream, tick).unwrap();
+        let shadowed = rig.shadowed();
+        assert_eq!(
+            shadowed
+                .iter()
+                .map(|s| (s.name.as_str(), s.input.as_str()))
+                .collect::<Vec<_>>(),
+            [("t.write", "in")]
+        );
+        assert!(rig.requested().is_empty(), "{:?}", rig.requested());
+        let answered = DEvent::Answered {
+            asked: Asked {
+                name: "t.write".into(),
+                input: "in".into(),
+            },
+            outcome: Outcome::Shadowed,
+        };
+        assert_eq!(
+            remembered(&rig),
+            [
+                (format!("{:?}", DEvent::Woke), None),
+                (format!("{answered:?}"), Some("in flight".to_string())),
+            ]
+        );
+    }
+
+    #[test_id(t639l43)]
+    #[test]
+    fn a_request_held_by_a_halt_under_act_is_not_answered_shadowed() {
+        let (mut rig, stream, tick) = remembering(Mode::Act);
+        rig.deliver(HALT_STREAM, EventKind::new(SCHEDULER_HALTED, "test"))
+            .unwrap();
+        rig.tick(stream, tick).unwrap();
+        assert!(rig.requested().is_empty(), "{:?}", rig.requested());
+        assert!(rig.shadowed().is_empty());
+        assert!(rig.journaled().iter().any(|e| e.kind.tag == EFFECT_HELD));
+        assert_eq!(remembered(&rig), [(format!("{:?}", DEvent::Woke), None)]);
+    }
+
+    struct AsksAgainOnce;
+
+    impl Plan for AsksAgainOnce {
+        fn acts(event: &DEvent, log: &Log) -> Vec<Effect> {
+            match event {
+                DEvent::Woke => vec![ask("t.write")],
+                DEvent::Answered { .. } if log.turns.len() == 1 => vec![ask("t.write")],
+                _ => vec![],
+            }
+        }
+    }
+
+    #[test_id(tt047ml)]
+    #[test]
+    fn a_request_asked_on_a_shadowed_turn_is_shadowed_and_answered_in_turn_until_none_is_asked() {
+        let (reg, stream, tick) = rig_of::<AsksAgainOnce>("t", &["t.write"]);
+        let mut rig = TaskRig::new(1, reg.with_mode(Mode::Observe)).unwrap();
+        rig.tick(stream, tick).unwrap();
+        assert_eq!(rig.shadowed().len(), 2, "{:?}", rig.shadowed());
+        let shadowed = "t.write Shadowed delivered=[] reads={} peer=Ok(None)";
+        assert_eq!(
+            turns(&rig, "t"),
+            [
+                "woke delivered=[] reads={} peer=Ok(None)",
+                shadowed,
+                shadowed
+            ]
+        );
+    }
+
+    struct ReadsDrain;
+
+    impl Plan for ReadsDrain {
+        fn asks() -> Vec<Ask> {
+            vec![Ask::Published {
+                fact: "sweep.drain",
+            }]
+        }
+    }
+
+    #[test_id(t7qqvug)]
+    #[test]
+    fn a_source_read_shadowed_under_observe_is_not_answered_to_the_decider() {
+        let (reg, stream, tick) = rig_of::<ReadsDrain>("t", &["src.sweep.drain"]);
+        let mut rig = TaskRig::new(1, reg.with_mode(Mode::Observe)).unwrap();
+        rig.tick(stream, tick).unwrap();
+        let shadowed = rig.shadowed();
+        assert_eq!(
+            shadowed.iter().map(|s| s.name.as_str()).collect::<Vec<_>>(),
+            ["src.sweep.drain"]
+        );
+        assert!(turns(&rig, "t").is_empty(), "{:?}", turns(&rig, "t"));
     }
 
     struct Hears;
@@ -997,13 +1297,10 @@ mod tests {
 
     #[test_id(thsgffg)]
     #[test]
-    fn a_unit_key_the_settings_lack_or_the_declaration_omits_stops_the_row_naming_task_and_key() {
+    fn a_unit_key_the_settings_lack_refuses_the_row_and_one_the_declaration_omits_stops_it_naming_the_key() {
         let row = composed!(Scripted<OnUnit>, &["UNIT_KEY"]);
-        let why = std::panic::catch_unwind(|| (row.build)(&crate::fixture::Pins::of(&[])))
-            .err()
-            .map(|e| *e.downcast::<String>().unwrap())
-            .unwrap();
-        assert!(why.starts_with("t:") && why.contains("UNIT_KEY"), "{why}");
+        let why = (row.build)(&crate::fixture::Pins::of(&[])).refused.unwrap();
+        assert!(why.contains("UNIT_KEY"), "{why}");
         let undeclared = composed!(Scripted<OnUnit>, &[]);
         let why = std::panic::catch_unwind(|| {
             (undeclared.build)(&crate::fixture::Pins::of(&[("UNIT_KEY", "u")]))
@@ -1064,11 +1361,8 @@ mod tests {
         rig.deliver_files(&["elsewhere/file"]).unwrap();
         rig.advance(120_000).unwrap();
         assert_eq!(turns(&rig, "t").len() - before, 1);
-        let why = std::panic::catch_unwind(|| (row.build)(&crate::fixture::Pins::of(&[])))
-            .err()
-            .map(|e| *e.downcast::<String>().unwrap())
-            .unwrap();
-        assert!(why.starts_with("t:") && why.contains("WATCH_KEY"), "{why}");
+        let why = (row.build)(&crate::fixture::Pins::of(&[])).refused.unwrap();
+        assert!(why.contains("WATCH_KEY"), "{why}");
     }
 
     struct Deep;
@@ -1311,6 +1605,117 @@ mod tests {
         assert!(turn.starts_with("woke "), "{turn}");
         assert!(turn.contains("reads={\"seq\""), "{turn}");
         assert!(turn.contains("published={\"landing.read\": \"{\\\"n\\\":1}\"}"), "{turn}");
+    }
+
+    struct Quiets;
+
+    impl Plan for Quiets {
+        fn acts(event: &DEvent, _: &Log) -> Vec<Effect> {
+            match event {
+                DEvent::Woke => vec![
+                    Effect::Quiet(Request {
+                        name: "t.quiet".into(),
+                        key: "t.quiet:k".into(),
+                        input: "in".into(),
+                        deadline_ms: 1_000,
+                    }),
+                    ask("t.write"),
+                    Effect::Probe(Request {
+                        name: "t.look".into(),
+                        key: String::new(),
+                        input: String::new(),
+                        deadline_ms: 1_000,
+                    }),
+                ],
+                _ => vec![],
+            }
+        }
+    }
+
+    fn quiets_rig(reg: Registration) -> TaskRig {
+        TaskRig::new(1, reg)
+            .unwrap()
+            .double("t.quiet", |_| Ok("t.quiet done".into()))
+            .double("t.write", |_| Ok("t.write done".into()))
+            .double("t.look", |_| Ok("t.look done".into()))
+    }
+
+    fn quiets_registration() -> (Registration, &'static str, EventKind) {
+        rig_of::<Quiets>("t", &["t.quiet", "t.write", "t.look"])
+    }
+
+    fn requests_of(rig: &TaskRig, name: &str) -> Vec<bool> {
+        rig.requested()
+            .iter()
+            .filter(|r| r.name == name)
+            .map(|r| r.journaled)
+            .collect()
+    }
+
+    fn journaled_effects_naming(rig: &TaskRig, name: &str) -> Vec<String> {
+        rig.journaled()
+            .iter()
+            .filter(|e| e.kind.tag.starts_with("effect.") && e.kind.body.contains(name))
+            .map(|e| e.kind.tag.to_string())
+            .collect()
+    }
+
+    fn answer_turns_of(rig: &TaskRig, name: &str) -> Vec<String> {
+        turns(rig, "t")
+            .into_iter()
+            .filter(|t| t.starts_with(&format!("{name} ")))
+            .collect()
+    }
+
+    #[test_id(tngzyxa)]
+    #[test]
+    fn a_quiet_write_under_act_runs_once_and_its_answer_reaches_the_decider_unjournaled() {
+        let (reg, stream, tick) = quiets_registration();
+        let mut rig = quiets_rig(reg);
+        rig.tick(stream, tick).unwrap();
+        assert_eq!(requests_of(&rig, "t.quiet"), [false]);
+        assert_eq!(
+            answer_turns_of(&rig, "t.quiet"),
+            ["t.quiet Succeeded(\"t.quiet done\") delivered=[] reads={} peer=Ok(None)"]
+        );
+        assert_eq!(
+            journaled_effects_naming(&rig, "t.write"),
+            [EFFECT_REQUESTED, EFFECT_SUCCEEDED]
+        );
+        assert_eq!(journaled_effects_naming(&rig, "t.quiet"), Vec::<String>::new());
+    }
+
+    #[test_id(t3cnq80)]
+    #[test]
+    fn a_quiet_write_under_observe_is_withheld_unanswered_and_unjournaled_while_a_request_is_shadowed() {
+        let (reg, stream, tick) = quiets_registration();
+        let mut rig = quiets_rig(reg.with_mode(Mode::Observe));
+        rig.tick(stream, tick).unwrap();
+        assert_eq!(requests_of(&rig, "t.look"), [false]);
+        assert_eq!(answer_turns_of(&rig, "t.look").len(), 1);
+        assert_eq!(journaled_effects_naming(&rig, "t.write"), [EFFECT_SHADOWED]);
+        assert_eq!(requests_of(&rig, "t.quiet"), Vec::<bool>::new());
+        assert_eq!(answer_turns_of(&rig, "t.quiet"), Vec::<String>::new());
+        assert_eq!(journaled_effects_naming(&rig, "t.quiet"), Vec::<String>::new());
+    }
+
+    #[test_id(tcn865h)]
+    #[test]
+    fn a_quiet_work_write_under_a_halt_is_withheld_unanswered_and_unjournaled_while_a_probe_runs() {
+        let (reg, stream, tick) = quiets_registration();
+        let mut rig = quiets_rig(reg);
+        rig.deliver(HALT_STREAM, EventKind::new(SCHEDULER_HALTED, "test"))
+            .unwrap();
+        rig.tick(stream, tick).unwrap();
+        assert_eq!(requests_of(&rig, "t.look"), [false]);
+        assert_eq!(
+            answer_turns_of(&rig, "t.look"),
+            ["t.look Succeeded(\"t.look done\") delivered=[] reads={} peer=Ok(None)"]
+        );
+        assert_eq!(journaled_effects_naming(&rig, "t.write"), [EFFECT_HELD]);
+        assert_eq!(requests_of(&rig, "t.quiet"), Vec::<bool>::new());
+        assert_eq!(answer_turns_of(&rig, "t.quiet"), Vec::<String>::new());
+        assert_eq!(journaled_effects_naming(&rig, "t.quiet"), Vec::<String>::new());
     }
 
     fn states(rig: &TaskRig, name: &str) -> usize {

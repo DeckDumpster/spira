@@ -755,16 +755,8 @@ impl Decide {
     }
 
     /// A start's answer moves its leg and is recorded and counted; one lost at a restart may
-    /// have started, so the next observe says what runs.
+    /// have started and one shadowed did not run, so for either the next observe says what runs.
     fn start_answered(&self, now_ms: u64, turn: &mut Turn, asked: &Asked, outcome: &Outcome) {
-        if matches!(
-            outcome,
-            Outcome::TimedOut {
-                lost_at_restart: true
-            }
-        ) {
-            return;
-        }
         let Ok(start) = serde_json::from_str::<Start>(&asked.input) else {
             return;
         };
@@ -772,7 +764,13 @@ impl Decide {
         let (trigger, detail) = match outcome {
             Outcome::Succeeded(_) => (LegTrigger::StartOk, None),
             Outcome::Failed(why) => (LegTrigger::StartFailed, Some(why.clone())),
-            Outcome::TimedOut { .. } => (LegTrigger::StartFailed, Some("timed out".to_string())),
+            Outcome::TimedOut {
+                lost_at_restart: false,
+            } => (LegTrigger::StartFailed, Some("timed out".to_string())),
+            Outcome::TimedOut {
+                lost_at_restart: true,
+            }
+            | Outcome::Shadowed => return,
         };
         if let Some(unit) = &unit {
             turn.step_leg(unit, trigger);

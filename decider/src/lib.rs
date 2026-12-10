@@ -173,6 +173,8 @@ pub enum Outcome {
     TimedOut {
         lost_at_restart: bool,
     },
+    /// It was not run: the task observes, and the scheduler recorded the request instead.
+    Shadowed,
 }
 
 /// What woke the decider.
@@ -291,6 +293,10 @@ pub enum Effect {
     /// A read whose answer is never journaled and whose repeat changes nothing; it is
     /// asked under its name and answered like any request.
     Probe(Request),
+    /// A write whose answer is never journaled and whose repeat changes nothing. Unlike a
+    /// probe it runs only where a request would run now: under Observe, or a halt that holds
+    /// its plane, it is not run and not answered, so the next poll asks again.
+    Quiet(Request),
     /// An event on another task's stream, which wakes it.
     Emit {
         stream: String,
@@ -407,7 +413,8 @@ pub trait Decider: Send + Sync {
         0
     }
 
-    /// Reads the values of the keys the declaration names; a value it refuses stops the start.
+    /// Reads the values of the keys the declaration names; a value it refuses registers the task
+    /// refused, naming the reason, and it takes no turn while every other task runs.
     fn configure(values: &Values) -> Result<Self::Config, String>;
 
     /// The facts a turn is given.

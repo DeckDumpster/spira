@@ -634,6 +634,7 @@ impl Decide {
             Outcome::Succeeded(body) => Ok(body.trim().to_string()),
             Outcome::Failed(why) => Err(why.clone()),
             Outcome::TimedOut { .. } => Err(format!("{name} timed out")),
+            Outcome::Shadowed => Err(format!("{name}: {}", task_names::SHADOWED)),
         };
         let now = pass.now_secs;
         match job {
