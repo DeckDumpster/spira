@@ -13,6 +13,7 @@ pub mod dwarf_usage;
 pub mod env;
 pub mod exec;
 pub mod flow_watch;
+pub mod hold_sweep;
 pub mod run;
 pub mod unit_usage;
 pub mod writer_grants;

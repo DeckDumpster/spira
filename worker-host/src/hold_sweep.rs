@@ -1,6 +1,9 @@
-use std::path::Path;
+//! `hold-sweep.observe`, `.start`, `.case`, `.file` and `.record`: what the sweep decides from
+//! besides the store, the diagnosis cases it keeps, and what it files.
 
-use crate::effects::Standing;
+use std::path::Path;
+use std::sync::{Arc, Mutex, OnceLock};
+
 use deciders::hold_sweep::{
     stem, Answer, CaseCall, CaseOp, CaseState, CaseView, Filing, Observed, Record, Start, Sweep,
     VerdictKind,
@@ -8,6 +11,44 @@ use deciders::hold_sweep::{
 use reconciler::hold_sweep::{Filing as Bead, FilingKind};
 use spira_config::hold_diagnosis::{self as diagnosis, Case, Kind};
 use spira_store::history::{claims_of, history_lines};
+use task_kernel::world::{lc_call, World};
+
+/// The reconciler's git lookups, kept between requests for the life of the program.
+fn memo() -> Arc<Mutex<::reconciler::Memo>> {
+    static MEMO: OnceLock<Arc<Mutex<::reconciler::Memo>>> = OnceLock::new();
+    MEMO.get_or_init(Default::default).clone()
+}
+
+/// The reconciler's host in this process: the store over the lc socket and the refs on disk. A
+/// mail is the scheduler's request to the program that delivers mail, never this one's.
+struct ProgramHost {
+    lc_socket: std::path::PathBuf,
+}
+
+impl ::reconciler::Host for ProgramHost {
+    fn lc(&self, argv: &[&str]) -> Result<String, String> {
+        lc_call(&self.lc_socket, argv).map_err(|e| e.to_string())
+    }
+
+    fn send_mail(&self, _: &::reconciler::Mail) -> Result<(), String> {
+        Err("no mail sender configured".into())
+    }
+
+    fn ref_sha(&self, repo: &Path, name: &str) -> ::reconciler::Ref {
+        spira_config::git_refs::read_ref_in(repo, name)
+    }
+}
+
+/// What the sweep's requests are run over: the world's run directory, mail and store.
+pub struct Hold<'a>(pub &'a World);
+
+impl std::ops::Deref for Hold<'_> {
+    type Target = World;
+
+    fn deref(&self) -> &World {
+        self.0
+    }
+}
 
 /// What an earlier release kept of the sweep, in a file under the run directory.
 const STATE_FILE: &str = "hold-sweep.json";
@@ -54,15 +95,45 @@ fn names_under(dir: &Path, wanted: impl Fn(&Path) -> Option<String>) -> Vec<Stri
     names
 }
 
-impl Standing<'_> {
-    fn hold_sweep_config(&self, at_secs: u64) -> Result<::reconciler::Config, String> {
-        self.standing_config(at_secs)
+impl Hold<'_> {
+    fn hold_sweep_config(&self, at: u64) -> Result<::reconciler::Config, String> {
+        let home = spira_config::resolve::locate_home_for_process()?
+            .to_string_lossy()
+            .into_owned();
+        let cfg = ::reconciler::Config::from_lookup(
+            &spira_config::process::cfg,
+            ::reconciler::Seams::production()?,
+            self.run_dir.clone(),
+            home,
+            at,
+            reconciler_engine::clock::iso_of(at),
+        )?
+        .with_host(Arc::new(ProgramHost {
+            lc_socket: self.lc_socket.clone(),
+        }));
+        Ok(cfg.with_memo(memo()))
+    }
+
+    fn log_line(&self, line: &str) {
+        use std::io::Write;
+        let stamp = reconciler_engine::clock::iso_of(
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |d| d.as_secs()),
+        );
+        if let Ok(mut f) = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(self.run_dir.join("reconciler.log"))
+        {
+            let _ = writeln!(f, "{stamp} spira: {line}");
+        }
     }
 
     /// What the sweep decides from besides the store: whether the world is halted, the cases and
     /// answers of diagnosing agents, the mailboxes, and the state an earlier release kept.
     pub fn hold_sweep_observe(&self) -> Result<String, String> {
-        let run = &self.world.run_dir;
+        let run = &self.run_dir;
         if let Some(why) = ::reconciler::held_in(run) {
             self.log_line(&why);
             return serde_json::to_string(&Observed {
@@ -78,13 +149,16 @@ impl Standing<'_> {
         .into_iter()
         .map(|name| {
             let path = diagnosis::dir(run).join(&name);
-            (name.trim_end_matches(CASE_SUFFIX).to_string(), view_of(&path))
+            (
+                name.trim_end_matches(CASE_SUFFIX).to_string(),
+                view_of(&path),
+            )
         })
         .collect();
         let seed: Option<Sweep> = std::fs::read_to_string(run.join(STATE_FILE))
             .ok()
             .and_then(|s| serde_json::from_str(&s).ok());
-        let mailboxes = names_under(&self.world.mail, |p| {
+        let mailboxes = names_under(&self.mail, |p| {
             p.join("new")
                 .is_dir()
                 .then(|| p.file_name().map(|n| n.to_string_lossy().into_owned()))?
@@ -103,7 +177,7 @@ impl Standing<'_> {
     pub fn hold_sweep_start(&self, input: &str) -> Result<String, String> {
         let s: Start = serde_json::from_str(input).map_err(|e| e.to_string())?;
         let cfg = self.hold_sweep_config(s.now)?;
-        let run = &self.world.run_dir;
+        let run = &self.run_dir;
         let (bead, trigger, id) = (&s.case.bead, &s.case.trigger, &s.case.id);
         let path = diagnosis::case_path(run, bead, trigger, id);
         let case = Case {
@@ -162,7 +236,7 @@ impl Standing<'_> {
     pub fn hold_sweep_case(&self, input: &str) -> Result<String, String> {
         let call: CaseCall = serde_json::from_str(input).map_err(|e| e.to_string())?;
         let path = diagnosis::case_path(
-            &self.world.run_dir,
+            &self.run_dir,
             &call.case.bead,
             &call.case.trigger,
             &call.case.id,
@@ -193,16 +267,13 @@ impl Standing<'_> {
     }
 
     pub fn hold_sweep_record(&self, input: &str) -> Result<String, String> {
-        let r = self.reconciler.as_ref().ok_or("no reconciler configured")?;
         let rec: Record = serde_json::from_str(input).map_err(|e| e.to_string())?;
-        let endpoint = r
-            .values
-            .get("SPIRA_METRICS_ENDPOINT")
-            .cloned()
+        let endpoint = Some(spira_config::process::cfg("SPIRA_METRICS_ENDPOINT")?)
             .filter(|e| !e.trim().is_empty());
         let store = tsd::store::Pusher::new(endpoint);
         let now_iso = reconciler_engine::clock::iso_of(rec.at / 1000);
-        let release = ::reconciler::release_of(&r.home);
+        let home = spira_config::resolve::locate_home_for_process()?;
+        let release = ::reconciler::release_of(&home.to_string_lossy());
         for e in &rec.events {
             reconciler_engine::effect::append_event(
                 &store,
