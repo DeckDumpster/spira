@@ -116,12 +116,28 @@ pub struct Boot {
     pub schedules: Vec<ScheduleRow>,
 }
 
+/// Hears a boot's reads one by one: the read about to be asked, then each that answered.
+pub trait BootReads: Send + Sync {
+    fn asking(&self, read: &str);
+    fn answered(&self);
+}
+
+impl BootReads for () {
+    fn asking(&self, _: &str) {}
+    fn answered(&self) {}
+}
+
 /// `record` ships history and is read by nobody; `commit` is the one write that must hold, and is
 /// idempotent on its keys, so a turn that failed may be sent again.
 pub trait Journal: Send + Sync {
     /// Ship `ev` to the event history, best effort, ahead of the turn's commit.
     fn record(&self, ev: &Event);
     fn boot(&self) -> Result<Boot>;
+    /// [`Journal::boot`], telling `reads` of each read it makes of the store.
+    fn boot_heard(&self, reads: &dyn BootReads) -> Result<Boot> {
+        let _ = reads;
+        self.boot()
+    }
     fn commit(&self, turn: &Turn) -> Result<()>;
     fn poison(&self, p: &Poison) -> Result<()>;
     fn poisoned(&self, stream: &StreamKey) -> Result<Option<Poison>>;
