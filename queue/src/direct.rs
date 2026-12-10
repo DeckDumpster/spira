@@ -49,7 +49,7 @@ pub trait Ground {
     fn fetch(&self, dir: &Path, remote: &str, branch: &str) -> Result<(), String>;
     /// `head` to `branch`, taking effect only if the branch is at `expect` at the remote.
     fn push_leased(&self, dir: &Path, plan: &Plan) -> Result<(), String>;
-    /// How many beads the range from `expect` to `head` landed.
+    /// How many beads the range from `expect` to `head` landed, the store consulted.
     fn members(&self, dir: &Path, expect: &str, head: &str) -> Result<usize, String>;
     fn fix_forward_live(&self, bead: &str) -> bool;
     /// `grep -l -F` for `needle` at `rev`, limited to the files matching the glob pathspec.
@@ -397,12 +397,12 @@ fn evidence<G: Ground + ?Sized>(
     g: &G,
     plan: &Plan,
     dir: &Path,
+    range: &[RangeCommit],
     over: Option<&Override>,
 ) -> Result<Result<Evidence, Missing>, String> {
     if full_suite(g, &plan.head) {
         return Ok(Ok(Evidence::Recorded));
     }
-    let range = g.log_range(dir, &format!("{}..{}", plan.expect, plan.head))?;
     let first_parent: std::collections::BTreeMap<_, _> = range
         .iter()
         .map(|c| (c.sha.as_str(), c.parents.first().map(String::as_str)))
@@ -553,12 +553,17 @@ pub fn apply<G: Ground + ?Sized>(
             head: plan.head.clone(),
         }));
     }
-    if g.members(&dir, &plan.expect, &plan.head)? == 0 {
+    let range = g.log_range(&dir, &format!("{}..{}", plan.expect, plan.head))?;
+    let landed = range
+        .iter()
+        .any(|c| crate::publish_range::land_id(&c.subject).is_some())
+        || g.members(&dir, &plan.expect, &plan.head)? > 0;
+    if !landed {
         return Ok(Outcome::Missing(Missing::NoBead {
             range: format!("{}..{}", plan.expect, plan.head),
         }));
     }
-    let overridden = match evidence(g, plan, &dir, over)? {
+    let overridden = match evidence(g, plan, &dir, &range, over)? {
         Ok(Evidence::Recorded) => None,
         Ok(Evidence::Overridden(why)) => Some(why),
         Err(missing) => return Ok(Outcome::Missing(missing)),
