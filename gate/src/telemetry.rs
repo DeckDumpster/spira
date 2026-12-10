@@ -934,6 +934,7 @@ mod tests {
     #[test]
     fn branch_types_follow_the_unit_composition() {
         let unit = Composition::Unit {
+            read_check: false,
             touched: vec!["gate".into()],
             crates: vec!["gate".into()],
             targets: Default::default(),

@@ -357,6 +357,7 @@ mod tests {
         );
         let comp = crate::compose::gate_string(
             &crate::compose::Composition::Unit {
+                read_check: false,
                 touched: vec![],
                 crates: vec![],
                 targets: Default::default(),
@@ -380,6 +381,7 @@ mod tests {
         let d = checked_in();
         let unit = crate::compose::gate_string(
             &crate::compose::Composition::Unit {
+                read_check: false,
                 touched: vec![],
                 crates: vec![],
                 targets: Default::default(),
@@ -735,6 +737,7 @@ mod tests {
         // It is a fence of every composition: the unit composition drops only the build fence.
         let unit = crate::compose::gate_string(
             &crate::compose::Composition::Unit {
+                read_check: false,
                 touched: Vec::new(),
                 crates: Vec::new(),
                 targets: Default::default(),
