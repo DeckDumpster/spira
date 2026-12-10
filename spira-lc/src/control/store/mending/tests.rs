@@ -1029,8 +1029,17 @@ fn bound() -> Rig {
     r.fail("test-a.sh");
     r.ok(&["create-bead", "sp-m", "--repo", "spira", "--ready"]);
     r.ok(&[
-        "mending", "bind", "b-1", "--pass", "1", "--suite", "test-a.sh", "--bead", "sp-m",
-        "--actor", "queue",
+        "mending",
+        "bind",
+        "b-1",
+        "--pass",
+        "1",
+        "--suite",
+        "test-a.sh",
+        "--bead",
+        "sp-m",
+        "--actor",
+        "queue",
     ]);
     r
 }
@@ -1045,7 +1054,10 @@ fn an_expired_failure_retires_its_ready_mender_item_with_the_expiry_as_its_reaso
     let row = bead_row(&r, "sp-m");
     assert_eq!(row.state, lifecycle::bead::BeadState::Dropped);
     assert!(
-        row.reason.as_deref().unwrap().starts_with("mender expired at"),
+        row.reason
+            .as_deref()
+            .unwrap()
+            .starts_with("mender expired at"),
         "{row:?}"
     );
     assert!(!offered(&r, "sp-m"));
@@ -1056,7 +1068,13 @@ fn an_expired_failure_retires_its_ready_mender_item_with_the_expiry_as_its_reaso
 fn a_failure_closed_with_its_batch_retires_its_mender_item() {
     let r = bound();
     let v = r.round_version();
-    r.event("batch", "b-1", "CI_RUNNING", v, r#"{"Abandon":{"reason":"stopped"}}"#);
+    r.event(
+        "batch",
+        "b-1",
+        "CI_RUNNING",
+        v,
+        r#"{"Abandon":{"reason":"stopped"}}"#,
+    );
     r.ok(&["mending", "close-ended", "--actor", "concierge"]);
     let row = bead_row(&r, "sp-m");
     assert_eq!(row.state, lifecycle::bead::BeadState::Dropped);
@@ -1073,9 +1091,17 @@ fn a_menders_own_return_retires_its_item() {
     let r = bound();
     r.pickup("test-a.sh", "600");
     r.ok(&[
-        "mending", "event", "b-1", "--pass", "1", "--suite", "test-a.sh", "--kind",
+        "mending",
+        "event",
+        "b-1",
+        "--pass",
+        "1",
+        "--suite",
+        "test-a.sh",
+        "--kind",
         r#"{"Return":{"at":0,"diagnosis":"sp-a breaks it","members":["sp-a"]}}"#,
-        "--actor", "mender",
+        "--actor",
+        "mender",
     ]);
     let row = bead_row(&r, "sp-m");
     assert_eq!(row.state, lifecycle::bead::BeadState::Dropped);
@@ -1096,10 +1122,22 @@ fn a_binding_made_after_the_failure_ended_retires_the_item_at_once() {
     r.ok(&["mending", "sweep", "--actor", "sweeper"]);
     r.ok(&["create-bead", "sp-m", "--repo", "spira", "--ready"]);
     r.ok(&[
-        "mending", "bind", "b-1", "--pass", "1", "--suite", "test-a.sh", "--bead", "sp-m",
-        "--actor", "queue",
+        "mending",
+        "bind",
+        "b-1",
+        "--pass",
+        "1",
+        "--suite",
+        "test-a.sh",
+        "--bead",
+        "sp-m",
+        "--actor",
+        "queue",
     ]);
-    assert_eq!(bead_row(&r, "sp-m").state, lifecycle::bead::BeadState::Dropped);
+    assert_eq!(
+        bead_row(&r, "sp-m").state,
+        lifecycle::bead::BeadState::Dropped
+    );
 }
 
 #[test_id(tkhlltu)]
@@ -1107,12 +1145,24 @@ fn a_binding_made_after_the_failure_ended_retires_the_item_at_once() {
 fn a_still_mending_failure_keeps_its_ready_item_and_a_second_session_reaches_it() {
     let r = bound();
     r.pickup("test-a.sh", "600");
-    assert_eq!(bead_row(&r, "sp-m").state, lifecycle::bead::BeadState::Ready);
+    assert_eq!(
+        bead_row(&r, "sp-m").state,
+        lifecycle::bead::BeadState::Ready
+    );
     assert_eq!(r.ok(&["mending", "sweep", "--actor", "sweeper"]), "0");
     assert!(offered(&r, "sp-m"));
     assert_eq!(r.row_state("test-a.sh"), MendingState::Mending);
     r.ok(&[
-        "mending", "event", "b-1", "--pass", "1", "--suite", "test-a.sh", "--kind",
-        r#"{"TriageEnded":{"at":0}}"#, "--actor", "mender",
+        "mending",
+        "event",
+        "b-1",
+        "--pass",
+        "1",
+        "--suite",
+        "test-a.sh",
+        "--kind",
+        r#"{"TriageEnded":{"at":0}}"#,
+        "--actor",
+        "mender",
     ]);
 }

@@ -298,7 +298,9 @@ impl MendingRow {
             text => format!("{what}; partial diagnosis: {text}"),
         };
         Some(if self.expired {
-            let at = self.deadline.map_or("an unrecorded deadline".into(), |d| d.to_string());
+            let at = self
+                .deadline
+                .map_or("an unrecorded deadline".into(), |d| d.to_string());
             with(format!("mender expired at {at}"), said)
         } else if let Some(partial) = said.strip_suffix(BATCH_CLOSED) {
             with(
