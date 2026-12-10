@@ -15,6 +15,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use runtime_host::programs::{Child, Hosted, Spawn, Started};
 use spira_runtime::{groups, Effects, Settings};
 
+mod decider_reads;
+
 const WORKER: &str = "worker-housekeeping";
 const FAMILY: &str = "zz-engine-path";
 const DAY_SECS: u64 = 86_400;
