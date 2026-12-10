@@ -95,7 +95,7 @@ fn no_attempt(id: &str) -> (i32, String) {
     (1, format!("no attempt {id}"))
 }
 
-fn request<'a>(call: &'a Call) -> Request {
+fn request(call: &Call) -> Request {
     Request::new(call.request, ACTOR, "lc.attempt")
 }
 

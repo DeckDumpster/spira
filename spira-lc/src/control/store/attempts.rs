@@ -466,7 +466,7 @@ fn judge(
     if let Some(r) = stale(row, slot, ev, fence) {
         return Judged::Refuse(r);
     }
-    if attempt::repeats(&row, ev) {
+    if attempt::repeats(row, ev) {
         return Judged::Repeat;
     }
     match attempt::apply(row, ev) {
