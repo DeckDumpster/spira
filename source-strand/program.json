@@ -1,0 +1,16 @@
+{
+  "program": "source-strand",
+  "facts": [
+    "classified"
+  ],
+  "effects": [
+    "strand.escalate",
+    "strand.alarm",
+    "strand.ended",
+    "strand.record"
+  ],
+  "default_answers": {
+    "classified": "{\"strands\":[],\"unrostered_judged\":true}",
+    "strand.escalate": "{\"escalated\":{\"said\":\"escalated by the double\"}}"
+  }
+}

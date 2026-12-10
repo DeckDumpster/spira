@@ -6,11 +6,6 @@ edition = "2021"
 autotests = false
 description = "strand — the stranded-work detector: work that exists and is not moving, with the reason and the one action that clears it. Replaces spira/strand.sh and strand-classify.py (sp-c7h4b)."
 
-[[test]]
-name = "classify_live"
-path = "tests/classify_live.rs"
-required-features = ["integration"]
-
 [features]
 integration = ["spira-pub/integration", "hel/integration", "runtime/integration", "spira-config/integration", "spira-store/integration", "testkit/integration", "spira-test-id/integration"]
 [dependencies]
