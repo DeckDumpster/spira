@@ -9,6 +9,7 @@ extern crate spira_test_id;
 pub mod ci_spill;
 pub mod env;
 pub mod run;
+pub mod steward_change;
 
 use std::io::{BufRead, Write};
 

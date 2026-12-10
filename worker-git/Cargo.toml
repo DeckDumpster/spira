@@ -29,6 +29,7 @@ integration = ["deciders/integration", "spira-test-id/integration", "testkit/int
 
 [dependencies]
 batcher-cut = { path = "../batcher-cut" }
+bead = { path = "../bead" }
 forge = { path = "../forge" }
 landing-pass = { path = "../landing-pass" }
 mail = { path = "../mail" }

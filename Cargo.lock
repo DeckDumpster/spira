@@ -4203,6 +4203,7 @@ name = "worker-git"
 version = "0.1.0"
 dependencies = [
  "batcher-cut",
+ "bead",
  "deciders",
  "forge",
  "landing-pass",

@@ -12,7 +12,7 @@ use spira_config::fact_kind::{
 use spira_otel::metrics::{MetricsSink, Point};
 use spira_store::lc_call::LcClient;
 
-use super::{Action, Asked, Blind, Item, Row, Snapshot, NAME};
+pub use deciders::steward_change::{Action, Asked, Blind, Item, Row, Snapshot, ACT, NAME, OBSERVE};
 
 /// A repository's checkout and landing ref; `None` when it has no checkout.
 pub type RepoOf<'a> = dyn Fn(&str) -> Result<Option<(PathBuf, String)>, String> + 'a;
@@ -30,21 +30,30 @@ pub struct Looking<'a> {
     pub now_secs: i64,
 }
 
-/// One git read in a checkout on the host, bounded.
-pub(super) fn git(checkout: &Path, args: &[&str]) -> Result<String, String> {
-    let out = spira_config::bounded::bounded("git")
-        .arg("-C")
-        .arg(checkout)
-        .args(args)
-        .output()
-        .map_err(|e| format!("git {args:?}: {e}"))?;
-    if !out.status.success() {
-        return Err(format!(
-            "git {args:?}: {}",
-            String::from_utf8_lossy(&out.stderr).trim()
-        ));
-    }
-    Ok(String::from_utf8_lossy(&out.stdout).into_owned())
+/// Runs `with` over a look at the program's store, checkouts and git, at the program's time.
+pub fn looking<T>(
+    env: &crate::env::Env,
+    with: impl FnOnce(&Looking) -> Result<T, String>,
+) -> Result<T, String> {
+    let allowed = (env.pins)(deciders::steward_change::DEADLINE_KEY)?;
+    let bound = spira_config::bounded::CALL_TIMEOUT_SECS
+        .parse()
+        .map(std::time::Duration::from_secs)
+        .map_err(|e| format!("CALL_TIMEOUT_SECS: {e}"))?;
+    let git = |dir: &Path, args: &[&str]| tasks_landing::Outside::git(env, dir, args, bound);
+    with(&Looking {
+        lc: &env.lc,
+        run: &env.run_dir,
+        repo_of: &*env.checkout_of,
+        git: &git,
+        allowed_secs: allowed.trim().parse().map_err(|_| {
+            format!(
+                "{} is not a valid value: {allowed:?}",
+                deciders::steward_change::DEADLINE_KEY
+            )
+        })?,
+        now_secs: (env.clock.now_ms() / 1000) as i64,
+    })
 }
 
 struct Content {

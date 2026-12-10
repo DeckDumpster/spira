@@ -468,6 +468,10 @@ impl Decider for Decide {
         decider::Row::Field("ids"),
     ];
 
+    fn min_gap_ms(_: &Config) -> u64 {
+        CADENCE_MS
+    }
+
     fn configure(_: &Values) -> Result<Config, String> {
         Ok(Config)
     }

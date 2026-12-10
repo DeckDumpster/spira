@@ -137,7 +137,7 @@ impl Env {
             batches_on_store,
             publish_kept: Default::default(),
             alerted: tasks_alert::world::Alerted::new(world),
-            checkout_of: Box::new(runtime_watchers::steward_change::checkout_of),
+            checkout_of: Box::new(bead::steward::checkout_of),
             repo_map,
             home_repo,
             queue_dir,

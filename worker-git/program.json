@@ -90,6 +90,7 @@
     "watch.skew.refresh",
     "watch.ci_spill.observe",
     "steward-change.observe",
+    "steward-change.act",
     "watch.throughput.observe",
     "watch.throughput.clear",
     "watch.transitions.observe"
@@ -178,6 +179,7 @@
     "watch.skew.refresh": "refreshed home",
     "watch.ci_spill.observe": "{\"repos\":[]}",
     "steward-change.observe": "{}",
+    "steward-change.act": "done",
     "watch.throughput.observe": "{\"readable\":true,\"landings\":[],\"repos\":[],\"unlanded\":[],\"records\":{\"clear\":[],\"held\":[]},\"halt\":null,\"activated_at\":null,\"why\":\"\"}",
     "watch.throughput.clear": "cleared 0 of 0; 0 refused",
     "watch.transitions.observe": "{\"readable\":true,\"not_store\":false,\"why\":\"\",\"horizon\":0,\"beads\":[],\"gate_slots_free\":0,\"last\":{}}"
