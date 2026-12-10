@@ -283,7 +283,6 @@ impl<B: Backend> Store<B> {
         attempt: &str,
         fence: &Fence,
         rejection: &Rejection,
-        actor: &str,
         at: i64,
         req: &Request,
     ) -> Result<Outcome> {
@@ -315,7 +314,7 @@ impl<B: Backend> Store<B> {
                     message: rejection.message.clone(),
                     output_ref: rejection.output_ref.clone(),
                 },
-                actor: actor.into(),
+                actor: req.actor.clone(),
                 at: Some(at),
             };
             let out = bead::apply(&cur.value.row, &ev);

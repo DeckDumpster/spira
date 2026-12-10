@@ -120,5 +120,5 @@ fn reject<B: Backend>(store: &Store<B>, args: &[String], call: &Call) -> (i32, S
         token,
     };
     let req = Request::new(call.request, &actor, "lc.reject-attempt");
-    answer(store.reject_attempt(id, &attempt, &fence, &rejection, &actor, call.now, &req))
+    answer(store.reject_attempt(id, &attempt, &fence, &rejection, call.now, &req))
 }
