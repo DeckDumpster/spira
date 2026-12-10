@@ -8,6 +8,7 @@ use tasks_sentinel::gate_worker;
 type Pins = Box<dyn Fn(&str) -> Result<String, String> + Send + Sync>;
 type RepoRoot = Box<dyn Fn(&str) -> Result<Option<String>, String> + Send + Sync>;
 type Hold = Box<dyn Fn(&str, &str) -> Result<(), String> + Send + Sync>;
+type Make<T> = Box<dyn Fn() -> Result<T, String> + Send + Sync>;
 
 /// Everything a runner reaches outside itself through, so a test hands it fakes.
 pub struct Env {
@@ -23,6 +24,8 @@ pub struct Env {
     pub say: landing_pass::gateq::Say,
     pub repo_root: RepoRoot,
     pub hold: Hold,
+    /// The VM pool's config, read again for each section read.
+    pub vm_config: Make<round_vm::config::Config>,
 }
 
 impl Env {
@@ -64,6 +67,7 @@ impl Env {
                     Err(format!("spira-lc hold exited {}: {}", r.code, r.why()))
                 }
             }),
+            vm_config: Box::new(round_vm::config::Config::load),
         })
     }
 

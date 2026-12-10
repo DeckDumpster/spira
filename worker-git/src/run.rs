@@ -33,10 +33,14 @@ pub const TABLE: &[(&str, Runner)] = &[
         gate_worker::complete(&env.gate(), input)
     }),
     (roundvm_section::OBSERVE, |env, _| {
-        roundvm_section::observe(env.clock.now_ms() / 1000)
+        roundvm_section::observe(&(env.vm_config)()?, env.clock.now_ms() / 1000)
     }),
     (roundvm_section::PUBLISH, |env, _| {
-        roundvm_section::publish(env.lc.clone(), env.clock.now_ms() / 1000)
+        roundvm_section::publish(
+            &(env.vm_config)()?,
+            env.lc.clone(),
+            env.clock.now_ms() / 1000,
+        )
     }),
 ];
 
@@ -114,6 +118,7 @@ pub(crate) mod tests {
                     .push(format!("hold {bead}: {why}"));
                 Ok(())
             }),
+            vm_config: Box::new(|| Err("no VM pool is configured here".into())),
         }
     }
 
@@ -254,6 +259,91 @@ pub(crate) mod tests {
             1,
             "no git is run for an unregistered repo"
         );
+    }
+
+    #[test_id(tx6x2pp)]
+    #[test]
+    fn a_discarded_claim_is_dropped_and_a_recovered_one_goes_back_to_the_inbox() {
+        let root = testkit::TempDir::new("git-gate-drop");
+        let dir = root.path();
+        let said: Said = Arc::default();
+        let env = env(dir, &said);
+        let gate = dir.join("gate-worker");
+        let job = queued(dir, &[]);
+        run(&env, gate_worker::CLAIM, &slot_job(&job)).unwrap();
+        assert_eq!(
+            run(&env, gate_worker::RECOVER, "0"),
+            Ok("slot 0 recovered".into())
+        );
+        assert_eq!(names(&gate.join("inbox")).len(), 1);
+        assert!(names(&gate.join("claimed/0")).is_empty());
+
+        run(&env, gate_worker::CLAIM, &slot_job(&job)).unwrap();
+        assert_eq!(
+            run(&env, gate_worker::DISCARD, &slot_job(&job)),
+            Ok(format!("slot 0 dropped {REPO}.feature.abc123"))
+        );
+        assert!(names(&gate.join("inbox")).is_empty() && names(&gate.join("claimed/0")).is_empty());
+        let again = run(&env, gate_worker::DISCARD, &slot_job(&job)).unwrap_err();
+        assert!(
+            again.contains("does not hold") && again.ends_with("refused"),
+            "{again}"
+        );
+        let phases: Vec<String> = said
+            .lock()
+            .unwrap()
+            .iter()
+            .filter_map(|s| s.rsplit(' ').next().map(String::from))
+            .collect();
+        assert_eq!(
+            phases,
+            ["\"claimed\"", "\"queued\"", "\"claimed\"", "\"dropped\""]
+        );
+    }
+
+    #[test_id(ty2rx6i)]
+    #[test]
+    fn a_red_gates_whole_output_is_kept_beside_the_queue() {
+        let root = testkit::TempDir::new("git-gate-output");
+        let dir = root.path();
+        let env = env(dir, &Arc::default());
+        let job = queued(dir, &[]);
+        run(&env, gate_worker::CLAIM, &slot_job(&job)).unwrap();
+        let out = "building\ngate: VERDICT=FAIL suite=unit\n";
+        let kept = run(&env, gate_worker::RETAIN_OUTPUT, &ended(dir, &job, 1, out)).unwrap();
+        assert!(
+            kept.starts_with(&dir.join("gate-worker/output").display().to_string()),
+            "{kept}"
+        );
+        assert_eq!(std::fs::read_to_string(&kept).unwrap(), out);
+    }
+
+    #[test_id(tg35hi6)]
+    #[test]
+    fn a_section_read_or_publish_with_no_pool_config_is_refused_with_the_loaders_reason() {
+        let root = testkit::TempDir::new("git-roundvm");
+        let env = env(root.path(), &Arc::default());
+        for effect in [roundvm_section::OBSERVE, roundvm_section::PUBLISH] {
+            assert_eq!(
+                run(&env, effect, ""),
+                Err("no VM pool is configured here".into())
+            );
+        }
+    }
+
+    #[test_id(tpdreyg)]
+    #[test]
+    fn the_doubles_answers_read_as_an_empty_queue_and_an_hour_with_no_passes() {
+        let declared = runtime::programs::declared(&testkit::manifest_dir().join("..")).unwrap();
+        let ours = declared.iter().find(|d| d.program == crate::NAME).unwrap();
+        let answer = |e: &str| ours.default_answers.get(e).cloned().unwrap_or_default();
+        let queue: gate_worker::Snapshot =
+            serde_json::from_str(&answer(gate_worker::OBSERVE)).unwrap();
+        assert!(queue.inbox.is_empty() && queue.claimed.is_empty());
+        for effect in [roundvm_section::OBSERVE, roundvm_section::PUBLISH] {
+            let hour: round_vm::section::Reading = serde_json::from_str(&answer(effect)).unwrap();
+            assert_eq!(hour.passes, 0);
+        }
     }
 
     #[test_id(thhj2ft)]

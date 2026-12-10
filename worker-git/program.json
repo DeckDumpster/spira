@@ -12,7 +12,8 @@
     "roundvm.section.publish"
   ],
   "default_answers": {
-    "gate.worker.observe": "{}",
-    "roundvm.section.observe": "{}"
+    "gate.worker.observe": "{\"inbox\":[],\"claimed\":{},\"running_by_repo\":{},\"free_slots\":0}",
+    "roundvm.section.observe": "{\"passes\":0,\"infra_incomplete_share\":0.0,\"over_cap_share\":0.0,\"slots_in_use\":[]}",
+    "roundvm.section.publish": "{\"passes\":0,\"infra_incomplete_share\":0.0,\"over_cap_share\":0.0,\"slots_in_use\":[]}"
   }
 }

@@ -118,19 +118,19 @@ pub fn decide(cfg: &Cfg, carry: &Carry, input: &Input<Snapshot>, now_ms: u64) ->
 }
 
 /// The runner of [`OBSERVE`]: the hour's reading, as JSON.
-pub fn observe(now_secs: u64) -> Result<String, String> {
-    let reading = round_vm::section::read(&round_vm::config::Config::load()?, now_secs)?;
+pub fn observe(cfg: &round_vm::config::Config, now_secs: u64) -> Result<String, String> {
+    let reading = round_vm::section::read(cfg, now_secs)?;
     serde_json::to_string(&reading).map_err(|e| e.to_string())
 }
 
-/// The runner of [`PUBLISH`]: `round_vm::section::publish` over the scheduler's store client;
-/// answers with the reading it published.
-pub fn publish(lc: spira_store::lc_call::LcClient, now_secs: u64) -> Result<String, String> {
-    let reading = round_vm::section::publish(
-        &round_vm::config::Config::load()?,
-        &round_vm::section::SpiraLc(lc),
-        now_secs,
-    )?;
+/// The runner of [`PUBLISH`]: `round_vm::section::publish` over the store client; answers with
+/// the reading it published.
+pub fn publish(
+    cfg: &round_vm::config::Config,
+    lc: spira_store::lc_call::LcClient,
+    now_secs: u64,
+) -> Result<String, String> {
+    let reading = round_vm::section::publish(cfg, &round_vm::section::SpiraLc(lc), now_secs)?;
     serde_json::to_string(&reading).map_err(|e| e.to_string())
 }
 
