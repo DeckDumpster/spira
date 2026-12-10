@@ -30,7 +30,10 @@ pub enum Arg {
     Text(String),
     /// The scalar at the JSON pointer `pointer` of the decider's own carried state as it stands when
     /// the turn is called; `initially` before it has carried anything.
-    Carried { pointer: String, initially: String },
+    Carried {
+        pointer: String,
+        initially: String,
+    },
 }
 
 impl Arg {
@@ -301,6 +304,31 @@ pub enum Watch {
     File(Root, &'static str),
     /// Every directory under the root, outside `.git`.
     Tree(Root),
+    /// The root and the directories below it down to this many levels.
+    TreeTo(Root, usize),
+    /// The file or directory at the path the declared config key holds.
+    Path(&'static str),
+    /// The directory at the path the declared config key holds and every directory under it,
+    /// outside `.git`.
+    PathTree(&'static str),
+    /// The directory at the path the declared config key holds and the directories below it down
+    /// to this many levels.
+    PathTreeTo(&'static str, usize),
+    /// The repository map.
+    RepoMap,
+    /// Each registered repository's `<common>/worktrees`.
+    Worktrees,
+}
+
+/// The kinds of forge change a decider can declare, as the scheduler's forge deliveries reduce to.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ForgeKind {
+    Issue,
+    PullRequest,
+    Check,
+    Push,
+    JobQueued,
+    JobLeftQueue,
 }
 
 pub trait Decider: Send + Sync {
@@ -314,6 +342,18 @@ pub trait Decider: Send + Sync {
 
     /// What on disk wakes the decider besides what its declaration says wakes it.
     const WATCHES: &'static [Watch] = &[];
+
+    /// The MQTT filters whose messages wake the decider, each turn carrying them in
+    /// [`Input::delivered`]. `ref/@land` and `ref/@publish` stand for each registered
+    /// repository's ref.
+    const TOPICS: &'static [&'static str] = &[];
+
+    /// The declared config keys that each hold the name of an installed unit whose end wakes the
+    /// decider.
+    const UNIT_KEYS: &'static [&'static str] = &[];
+
+    /// The forge kinds whose change wakes the decider.
+    const FORGE: &'static [ForgeKind] = &[];
 
     /// The tags of the events, whatever stream carries them, that wake the decider with
     /// [`Event::Heard`].
@@ -382,10 +422,17 @@ mod tests {
         let argv = ["unhold", "sp-a b", "wait", "reconciler"];
         let request = Request::store_call("row:1", &argv, 5_000);
         assert_eq!(
-            (request.name.as_str(), request.key.as_str(), request.deadline_ms),
+            (
+                request.name.as_str(),
+                request.key.as_str(),
+                request.deadline_ms
+            ),
             (STORE_CALL, "row:1", 5_000)
         );
-        assert_eq!(store_argv(&request.input), Some(argv.map(String::from).to_vec()));
+        assert_eq!(
+            store_argv(&request.input),
+            Some(argv.map(String::from).to_vec())
+        );
         assert_eq!(store_argv(r#"{"argv":[1]}"#), None);
         assert_eq!(store_argv("not json"), None);
     }

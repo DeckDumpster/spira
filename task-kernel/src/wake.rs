@@ -2,7 +2,7 @@
 
 use std::path::PathBuf;
 
-use crate::topics::topics_for;
+use crate::topics::{topics_for, topics_in};
 use crate::{Duty, Settings, Task};
 
 /// The wake a row's other declarations make, unchanged.
@@ -17,6 +17,28 @@ pub fn of<S: Settings, E>(
     arrivals: Vec<PathBuf>,
     ignored: Vec<PathBuf>,
 ) -> runtime::Wake {
+    let topics = topics_for(t, s);
+    wake_with(t, s, arrivals, ignored, topics)
+}
+
+/// [`of`] with the topics of the registry `reg` spelled out for `ref/@land` and `ref/@publish`.
+pub fn of_in<S: Settings, E>(
+    t: &Task<S, E>,
+    s: &S,
+    arrivals: Vec<PathBuf>,
+    ignored: Vec<PathBuf>,
+    reg: Option<&spira_config::repos::Registry>,
+) -> runtime::Wake {
+    wake_with(t, s, arrivals, ignored, topics_in(t, s, reg))
+}
+
+fn wake_with<S: Settings, E>(
+    t: &Task<S, E>,
+    s: &S,
+    arrivals: Vec<PathBuf>,
+    ignored: Vec<PathBuf>,
+    topics: Vec<String>,
+) -> runtime::Wake {
     let base = runtime::Wake {
         reads: t.reads.prefixes().to_vec(),
         files: (t.files)(s),
@@ -24,7 +46,7 @@ pub fn of<S: Settings, E>(
         ignored,
         units: (t.units)(s),
         forge: t.forge.to_vec(),
-        topics: topics_for(t, s),
+        topics,
         min_gap_ms: (t.cadence_ms)(s),
         period_ms: t
             .period

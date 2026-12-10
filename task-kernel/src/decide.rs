@@ -5,8 +5,9 @@ use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::Mutex;
 
+pub use decider::Decider;
 use decider::{
-    Ask, Asked, Decider, Decision, Effect, Facts, Input, Outcome, Root, Row, Values, Watch, Wiki,
+    Ask, Asked, Decision, Effect, Facts, Input, Outcome, Root, Row, Values, Watch, Wiki,
 };
 use runtime::event::*;
 use runtime::rows::Part;
@@ -49,10 +50,15 @@ impl<D: Decider> Decides<D> {
             decider,
             config,
             wiring,
-            interests: [wiring.wake, EFFECT_SUCCEEDED, EFFECT_FAILED, EFFECT_TIMED_OUT]
-                .into_iter()
-                .chain(D::HEARS.iter().map(|t| interned(t.to_string())))
-                .collect(),
+            interests: [
+                wiring.wake,
+                EFFECT_SUCCEEDED,
+                EFFECT_FAILED,
+                EFFECT_TIMED_OUT,
+            ]
+            .into_iter()
+            .chain(D::HEARS.iter().map(|t| interned(t.to_string())))
+            .collect(),
         }
     }
 
@@ -171,7 +177,9 @@ impl<D: Decider> Decides<D> {
                 Effect::Request(r) => {
                     Command::Effect(EffectSpec::keyed(&r.name, &r.key, &r.input, r.deadline_ms))
                 }
-                Effect::Probe(r) => Command::Probe(EffectSpec::probe(&r.name, &r.input, r.deadline_ms)),
+                Effect::Probe(r) => {
+                    Command::Probe(EffectSpec::probe(&r.name, &r.input, r.deadline_ms))
+                }
                 Effect::Emit { stream, tag, body } => Command::EmitTo {
                     stream: StreamKey(stream.clone()),
                     kind: EventKind::new(interned(tag.clone()), body),
@@ -245,7 +253,11 @@ fn join<D: Decider>(rows: &BTreeMap<String, String>) -> String {
 }
 
 /// The values of `keys` among `config`, for the decider `name`'s [`Decider::configure`].
-fn configured<D: Decider>(name: &str, keys: &[&str], config: &BTreeMap<String, String>) -> D::Config {
+fn configured<D: Decider>(
+    name: &str,
+    keys: &[&str],
+    config: &BTreeMap<String, String>,
+) -> D::Config {
     let values = keys.iter().map(|k| {
         let value = config.get(*k).map(String::as_str);
         (
@@ -265,7 +277,9 @@ fn source_of(name: &str, asks: &[Ask], effects: &[&str]) -> Option<String> {
         let program = effects
             .iter()
             .find_map(|e| e.strip_suffix(fact)?.strip_suffix('.'))
-            .unwrap_or_else(|| panic!("{name}: it asks for {fact}, which no declared effect reads — refusing"));
+            .unwrap_or_else(|| {
+                panic!("{name}: it asks for {fact}, which no declared effect reads — refusing")
+            });
         source = Some(program.to_string());
     }
     source
@@ -280,6 +294,7 @@ pub fn registration<D: Decider + Default + 'static>(
     effects: &[&str],
     config: &BTreeMap<String, String>,
 ) -> Registration {
+    declared_keys::<D>(name, keys);
     let configured = configured::<D>(name, keys, config);
     let decider = D::default();
     let asks: Vec<Ask> = decider
@@ -288,7 +303,10 @@ pub fn registration<D: Decider + Default + 'static>(
         .filter(|a| a.published().is_none())
         .cloned()
         .collect();
-    let wiring = Wiring::derived(name, source_of(name, decider.declares(), effects).as_deref());
+    let wiring = Wiring::derived(
+        name,
+        source_of(name, decider.declares(), effects).as_deref(),
+    );
     Registration::new(name, Decides::new(decider, configured, wiring))
         .with_facts(&asks)
         .with_rows(RowCodec {
@@ -306,8 +324,16 @@ pub fn min_gap_ms<D: Decider>(name: &str, keys: &[&str], config: &BTreeMap<Strin
 }
 
 /// The files and directories the decider `D` watches, resolved under the roots `s` knows. A root
-/// the settings leave empty names none.
+/// the settings leave empty names none, and neither does a config key they leave empty or lack:
+/// [`registration`] is what refuses a key the settings lack.
 pub fn watched<D: Decider, S: crate::Settings>(s: &S) -> Vec<PathBuf> {
+    watched_in::<D, S>(s, crate::topics::registry().as_ref())
+}
+
+fn watched_in<D: Decider, S: crate::Settings>(
+    s: &S,
+    reg: Option<&spira_config::repos::Registry>,
+) -> Vec<PathBuf> {
     let root = |root: Root| -> Option<PathBuf> {
         let dir = match root {
             Root::Wiki => s.wiki(),
@@ -316,14 +342,98 @@ pub fn watched<D: Decider, S: crate::Settings>(s: &S) -> Vec<PathBuf> {
         };
         Some(dir.to_path_buf()).filter(|d| !d.as_os_str().is_empty())
     };
+    let keyed = |key: &str| -> Option<PathBuf> {
+        let value = s.task_config().get(key)?;
+        Some(PathBuf::from(value)).filter(|p| !p.as_os_str().is_empty())
+    };
     let mut out = vec![];
     for watch in D::WATCHES {
         match *watch {
             Watch::Tree(r) => out.extend(root(r).iter().flat_map(|d| crate::dirs::dirs_under(d))),
+            Watch::TreeTo(r, depth) => out.extend(
+                root(r)
+                    .iter()
+                    .flat_map(|d| crate::dirs::dirs_to_depth(d, depth)),
+            ),
             Watch::File(r, path) => out.extend(root(r).map(|d| d.join(path))),
+            Watch::Path(key) => out.extend(keyed(key)),
+            Watch::PathTree(key) => {
+                out.extend(keyed(key).iter().flat_map(|d| crate::dirs::dirs_under(d)))
+            }
+            Watch::PathTreeTo(key, depth) => out.extend(
+                keyed(key)
+                    .iter()
+                    .flat_map(|d| crate::dirs::dirs_to_depth(d, depth)),
+            ),
+            Watch::RepoMap => out.extend(
+                crate::dirs::repo_map_files(s)
+                    .into_iter()
+                    .filter(|p| !p.as_os_str().is_empty()),
+            ),
+            Watch::Worktrees => {
+                out.extend(reg.iter().flat_map(|r| crate::dirs::worktree_dirs_in(r)))
+            }
         }
     }
     out
+}
+
+/// The installed units whose end wakes the decider `D`, each named by the value of the config key
+/// that declares it.
+pub fn units<D: Decider, S: crate::Settings>(s: &S) -> Vec<String> {
+    D::UNIT_KEYS
+        .iter()
+        .filter_map(|k| s.task_config().get(*k))
+        .filter(|u| !u.is_empty())
+        .cloned()
+        .collect()
+}
+
+/// How many forge kinds the decider `D` declares.
+pub const fn forge_len<D: Decider>() -> usize {
+    D::FORGE.len()
+}
+
+/// The forge kinds the decider `D` declares, as the scheduler's wake names them.
+pub const fn forge_kinds<D: Decider, const N: usize>() -> [runtime::ForgeKind; N] {
+    let mut out = [runtime::ForgeKind::Issue; N];
+    let mut i = 0;
+    while i < N {
+        out[i] = match D::FORGE[i] {
+            decider::ForgeKind::Issue => runtime::ForgeKind::Issue,
+            decider::ForgeKind::PullRequest => runtime::ForgeKind::PullRequest,
+            decider::ForgeKind::Check => runtime::ForgeKind::Check,
+            decider::ForgeKind::Push => runtime::ForgeKind::Push,
+            decider::ForgeKind::JobQueued => runtime::ForgeKind::JobQueued,
+            decider::ForgeKind::JobLeftQueue => runtime::ForgeKind::JobLeftQueue,
+        };
+        i += 1;
+    }
+    out
+}
+
+/// The forge kinds of the decider type `$d`, as a static slice of the row's kind.
+#[macro_export]
+macro_rules! forge_of {
+    ($d:ty) => {{
+        const N: usize = $crate::decide::forge_len::<$d>();
+        const KINDS: [runtime::ForgeKind; N] = $crate::decide::forge_kinds::<$d, N>();
+        &KINDS as &'static [runtime::ForgeKind]
+    }};
+}
+
+/// Refuses, naming the task and the key, a config key the decider `D` uses to name a unit or a
+/// path that its declaration does not list among its `keys`.
+fn declared_keys<D: Decider>(name: &str, keys: &[&str]) {
+    let paths = D::WATCHES.iter().filter_map(|w| match w {
+        Watch::Path(k) | Watch::PathTree(k) | Watch::PathTreeTo(k, _) => Some(*k),
+        _ => None,
+    });
+    for key in D::UNIT_KEYS.iter().copied().chain(paths) {
+        if !keys.contains(&key) {
+            panic!("{name}: {key} names a unit or a path and is not among its declared keys — refusing");
+        }
+    }
 }
 
 impl<D: Decider> Handler for Decides<D> {
@@ -409,6 +519,10 @@ mod tests {
 
     trait Plan: Send + Sync + 'static {
         const HEARS: &'static [&'static str] = &[];
+        const TOPICS: &'static [&'static str] = &[];
+        const UNIT_KEYS: &'static [&'static str] = &[];
+        const FORGE: &'static [decider::ForgeKind] = &[];
+        const WATCHES: &'static [Watch] = &[];
         fn asks() -> Vec<Ask> {
             vec![]
         }
@@ -458,6 +572,10 @@ mod tests {
         type State = Log;
         type Config = ();
         const HEARS: &'static [&'static str] = P::HEARS;
+        const TOPICS: &'static [&'static str] = P::TOPICS;
+        const UNIT_KEYS: &'static [&'static str] = P::UNIT_KEYS;
+        const FORGE: &'static [decider::ForgeKind] = P::FORGE;
+        const WATCHES: &'static [Watch] = P::WATCHES;
 
         fn configure(_: &Values) -> Result<(), String> {
             Ok(())
@@ -601,8 +719,10 @@ mod tests {
     ) {
         let (reg, _, _) = rig_of::<Hears>("t", &[]);
         let mut rig = TaskRig::new(1, reg).unwrap();
-        rig.deliver("mail", EventKind::new("mail.arrived", "from-a")).unwrap();
-        rig.deliver("mail", EventKind::new("mail.read", "ignored")).unwrap();
+        rig.deliver("mail", EventKind::new("mail.arrived", "from-a"))
+            .unwrap();
+        rig.deliver("mail", EventKind::new("mail.read", "ignored"))
+            .unwrap();
         assert_eq!(
             turns(&rig, "t"),
             ["heard mail.arrived from-a delivered=[] reads={} peer=Ok(None)"]
@@ -623,10 +743,257 @@ mod tests {
             topic: "a/b".into(),
             payload: "p1".into(),
         };
-        rig.deliver(runtime::event::TOPIC_STREAM, delivery.kind()).unwrap();
+        rig.deliver(runtime::event::TOPIC_STREAM, delivery.kind())
+            .unwrap();
         rig.advance(120_000).unwrap();
-        let wanted = format!("woke delivered={:?} reads={{}} peer=Ok(None)", [delivery.delivery()]);
+        let wanted = format!(
+            "woke delivered={:?} reads={{}} peer=Ok(None)",
+            [delivery.delivery()]
+        );
         assert_eq!(turns(&rig, "t").last(), Some(&wanted));
+    }
+
+    /// The row the build composes for a decider of type `$d` declared with `$keys`.
+    macro_rules! composed {
+        ($d:ty, $keys:expr) => {
+            crate::Task::<crate::fixture::Pins, ()> {
+                name: "t",
+                reads: crate::Reads::None,
+                plane: runtime::Plane::Work,
+                signal: &[],
+                boot: || crate::decide::boot("t"),
+                cadence_ms: |_| 0,
+                files: crate::decide::watched::<$d, crate::fixture::Pins>,
+                units: crate::decide::units::<$d, crate::fixture::Pins>,
+                forge: crate::forge_of!($d),
+                topics: <$d as Decider>::TOPICS,
+                period: None,
+                wake: crate::wake::keep,
+                effects: &[],
+                runners: &[],
+                keys: &[$keys],
+                build: |s| registration::<$d>("t", $keys, &[], crate::Settings::task_config(s)),
+            }
+        };
+    }
+
+    fn heard_by(
+        row: &crate::Task<crate::fixture::Pins, ()>,
+        pins: &crate::fixture::Pins,
+        reg: Option<&spira_config::repos::Registry>,
+    ) -> TaskRig {
+        let wake = crate::wake::of_in(row, pins, vec![], vec![], reg);
+        let mut rig = TaskRig::new(1, (row.build)(pins).with_wake(wake))
+            .unwrap()
+            .with_sweep();
+        let (_, stream, tick) = (row.boot)();
+        rig.tick(stream, tick).unwrap();
+        rig
+    }
+
+    fn delivered_topic(rig: &mut TaskRig, topic: &str, payload: &str) -> usize {
+        let before = turns(rig, "t").len();
+        let delivery = runtime::event::TopicChanged {
+            topic: topic.into(),
+            payload: payload.into(),
+        };
+        rig.deliver(runtime::event::TOPIC_STREAM, delivery.kind())
+            .unwrap();
+        rig.advance(120_000).unwrap();
+        turns(rig, "t").len() - before
+    }
+
+    struct OnTopic;
+
+    impl Plan for OnTopic {
+        const TOPICS: &'static [&'static str] = &["a/+"];
+    }
+
+    #[test_id(tf5ejm3)]
+    #[test]
+    fn a_decider_declaring_a_topic_filter_is_woken_by_a_matching_message_with_its_payload() {
+        let pins = crate::fixture::Pins::of(&[]);
+        let row = composed!(Scripted<OnTopic>, &[]);
+        let mut rig = heard_by(&row, &pins, None);
+        assert_eq!(delivered_topic(&mut rig, "a/b", "p1"), 1);
+        let delivery = runtime::event::TopicChanged {
+            topic: "a/b".into(),
+            payload: "p1".into(),
+        };
+        let wanted = format!(
+            "woke delivered={:?} reads={{}} peer=Ok(None)",
+            [delivery.delivery()]
+        );
+        assert_eq!(turns(&rig, "t").last(), Some(&wanted));
+        assert_eq!(delivered_topic(&mut rig, "z/b", "p2"), 0);
+    }
+
+    struct OnLand;
+
+    impl Plan for OnLand {
+        const TOPICS: &'static [&'static str] = &[crate::topics::LAND_REF_TOPICS];
+    }
+
+    #[test_id(tqsbg1f)]
+    #[test]
+    fn a_decider_declaring_the_land_ref_is_woken_by_either_of_two_registered_repositories() {
+        let dir = testkit::TempDir::new("decide-land-ref");
+        let mut rows = vec![];
+        for name in ["one", "two"] {
+            let root = dir.path().join(name);
+            std::fs::create_dir_all(&root).unwrap();
+            testkit::git(&root, &["init", "-q", "-b", "main"]);
+            testkit::git(&root, &["commit", "-q", "--allow-empty", "-m", "x"]);
+            rows.push(format!("{name} | {} | push | main | | | ", root.display()));
+        }
+        let reg = spira_config::repos::Registry::new(
+            Some(&rows.join("\n")),
+            &BTreeMap::new(),
+            dir.path(),
+        );
+        let pins = crate::fixture::Pins::of(&[]);
+        let row = composed!(Scripted<OnLand>, &[]);
+        let mut rig = heard_by(&row, &pins, Some(&reg));
+        for repo in ["one", "two"] {
+            let topic = spira_pub::refs::topic(repo, "refs/heads/main");
+            assert_eq!(delivered_topic(&mut rig, &topic, "p"), 1, "{topic}");
+        }
+        let other = spira_pub::refs::topic("three", "refs/heads/main");
+        assert_eq!(delivered_topic(&mut rig, &other, "p"), 0);
+    }
+
+    struct OnUnit;
+
+    impl Plan for OnUnit {
+        const UNIT_KEYS: &'static [&'static str] = &["UNIT_KEY"];
+    }
+
+    #[test_id(te0hugx)]
+    #[test]
+    fn a_decider_declaring_a_unit_by_config_key_is_woken_by_that_units_end_and_no_others() {
+        let pins = crate::fixture::Pins::of(&[("UNIT_KEY", "u")]);
+        let row = composed!(Scripted<OnUnit>, &["UNIT_KEY"]);
+        assert_eq!((row.units)(&pins), ["u"]);
+        let mut rig = heard_by(&row, &pins, None);
+        assert_eq!(
+            delivered_topic(&mut rig, &spira_pub::units::topic("u"), "ended"),
+            1
+        );
+        assert_eq!(
+            delivered_topic(&mut rig, &spira_pub::units::topic("v"), "ended"),
+            0
+        );
+    }
+
+    #[test_id(thsgffg)]
+    #[test]
+    fn a_unit_key_the_settings_lack_or_the_declaration_omits_stops_the_row_naming_task_and_key() {
+        let row = composed!(Scripted<OnUnit>, &["UNIT_KEY"]);
+        let why = std::panic::catch_unwind(|| (row.build)(&crate::fixture::Pins::of(&[])))
+            .err()
+            .map(|e| *e.downcast::<String>().unwrap())
+            .unwrap();
+        assert!(why.starts_with("t:") && why.contains("UNIT_KEY"), "{why}");
+        let undeclared = composed!(Scripted<OnUnit>, &[]);
+        let why = std::panic::catch_unwind(|| {
+            (undeclared.build)(&crate::fixture::Pins::of(&[("UNIT_KEY", "u")]))
+        })
+        .err()
+        .map(|e| *e.downcast::<String>().unwrap())
+        .unwrap();
+        assert!(why.starts_with("t:") && why.contains("UNIT_KEY"), "{why}");
+    }
+
+    struct OnPullRequest;
+
+    impl Plan for OnPullRequest {
+        const FORGE: &'static [decider::ForgeKind] = &[decider::ForgeKind::PullRequest];
+    }
+
+    #[test_id(tym2nt7)]
+    #[test]
+    fn a_decider_declaring_a_forge_kind_is_woken_by_that_kind_and_not_by_another() {
+        let pins = crate::fixture::Pins::of(&[]);
+        let row = composed!(Scripted<OnPullRequest>, &[]);
+        assert_eq!(row.forge, [runtime::ForgeKind::PullRequest]);
+        let mut rig = heard_by(&row, &pins, None);
+        let mut forge = |kind| {
+            let before = turns(&rig, "t").len();
+            let change = runtime::event::ForgeChanged {
+                repository: "r".into(),
+                kind,
+                number: Some(1),
+            };
+            rig.deliver(runtime::event::FORGE_STREAM, change.kind())
+                .unwrap();
+            rig.advance(120_000).unwrap();
+            turns(&rig, "t").len() - before
+        };
+        assert_eq!(forge(runtime::ForgeKind::PullRequest), 1);
+        assert_eq!(forge(runtime::ForgeKind::Push), 0);
+    }
+
+    struct OnPath;
+
+    impl Plan for OnPath {
+        const WATCHES: &'static [Watch] = &[Watch::Path("WATCH_KEY")];
+    }
+
+    #[test_id(t6rzhqz)]
+    #[test]
+    fn a_decider_watching_the_path_of_a_config_key_is_woken_by_a_change_to_it_and_refused_without_the_key(
+    ) {
+        let pins = crate::fixture::Pins::of(&[("WATCH_KEY", "watched/file")]);
+        let row = composed!(Scripted<OnPath>, &["WATCH_KEY"]);
+        assert_eq!((row.files)(&pins), [PathBuf::from("watched/file")]);
+        let mut rig = heard_by(&row, &pins, None);
+        let before = turns(&rig, "t").len();
+        rig.deliver_files(&["watched/file"]).unwrap();
+        rig.advance(120_000).unwrap();
+        assert_eq!(turns(&rig, "t").len() - before, 1);
+        rig.deliver_files(&["elsewhere/file"]).unwrap();
+        rig.advance(120_000).unwrap();
+        assert_eq!(turns(&rig, "t").len() - before, 1);
+        let why = std::panic::catch_unwind(|| (row.build)(&crate::fixture::Pins::of(&[])))
+            .err()
+            .map(|e| *e.downcast::<String>().unwrap())
+            .unwrap();
+        assert!(why.starts_with("t:") && why.contains("WATCH_KEY"), "{why}");
+    }
+
+    struct Deep;
+
+    impl Plan for Deep {
+        const WATCHES: &'static [Watch] = &[
+            Watch::PathTreeTo("TREE_KEY", 1),
+            Watch::RepoMap,
+            Watch::Worktrees,
+        ];
+    }
+
+    #[test_id(t89ojlm)]
+    #[test]
+    fn a_tree_to_a_depth_holds_the_root_and_its_children_and_the_map_and_worktrees_are_watched() {
+        let dir = testkit::TempDir::new("decide-tree-depth");
+        let root = dir.path().join("root");
+        std::fs::create_dir_all(root.join("child/grandchild")).unwrap();
+        let repo = dir.path().join("repo");
+        std::fs::create_dir_all(&repo).unwrap();
+        testkit::git(&repo, &["init", "-q", "-b", "main"]);
+        let reg = spira_config::repos::Registry::new(
+            Some(&format!("one | {} | push | main | | | ", repo.display())),
+            &BTreeMap::new(),
+            dir.path(),
+        );
+        let pins = crate::fixture::Pins::of(&[("TREE_KEY", root.to_str().unwrap())]);
+        let found = watched_in::<Scripted<Deep>, _>(&pins, Some(&reg));
+        assert!(
+            found.contains(&root) && found.contains(&root.join("child")),
+            "{found:?}"
+        );
+        assert!(!found.contains(&root.join("child/grandchild")), "{found:?}");
+        assert!(found.contains(&PathBuf::from("map")), "{found:?}");
+        assert!(found.contains(&repo.join(".git/worktrees")), "{found:?}");
     }
 
     struct Plain;
@@ -656,7 +1023,8 @@ mod tests {
 
     #[test_id(t6ne4n4)]
     #[test]
-    fn an_event_a_decider_emits_onto_another_tasks_stream_reaches_the_decider_that_declares_its_tag() {
+    fn an_event_a_decider_emits_onto_another_tasks_stream_reaches_the_decider_that_declares_its_tag(
+    ) {
         let (sender, stream, tick) = rig_of::<Pings>("t", &[]);
         let (peer, _, _) = rig_of::<Listens>("peer", &[]);
         let mut rig = TaskRig::among(1, vec![sender, peer]).unwrap();
@@ -674,7 +1042,11 @@ mod tests {
             vec![
                 Ask::read(
                     "seq",
-                    vec![Arg::text("event-seq"), Arg::text("--since"), Arg::carried("/through", "0")], // not a path: a JSON pointer into the carry
+                    vec![
+                        Arg::text("event-seq"),
+                        Arg::text("--since"),
+                        Arg::carried("/through", "0"),
+                    ], // not a path: a JSON pointer into the carry
                 ),
                 Ask::carry("peer"),
             ]
@@ -709,7 +1081,13 @@ mod tests {
             Ask::Read { argv, .. } => argv.clone(),
             other => panic!("{other:?}"),
         };
-        let with = |through: &str| vec![Arg::text("event-seq"), Arg::text("--since"), Arg::text(through)];
+        let with = |through: &str| {
+            vec![
+                Arg::text("event-seq"),
+                Arg::text("--since"),
+                Arg::text(through),
+            ]
+        };
         assert_eq!(
             (seen.len(), argv(0), argv(1)),
             (2, with("0"), with("1")),
@@ -779,7 +1157,12 @@ mod tests {
             ["woke delivered=[]", "t.write Succeeded(\"the"],
             "the answered turn was handed the woken turn's kept carry"
         );
-        assert_eq!(states(&rig, "t"), 1, "only the answered turn journals: {:?}", rig.journaled());
+        assert_eq!(
+            states(&rig, "t"),
+            1,
+            "only the answered turn journals: {:?}",
+            rig.journaled()
+        );
     }
 
     #[test_id(ttwzmji)]
@@ -837,7 +1220,8 @@ mod tests {
         rig.tick(stream, tick).unwrap();
         rig.boot_again().unwrap();
         assert_eq!(states(&rig, "t"), 1);
-        rig.reopen(rig_of::<KeepsTheSecondWake>("t", &[]).0).unwrap();
+        rig.reopen(rig_of::<KeepsTheSecondWake>("t", &[]).0)
+            .unwrap();
         rig.boot_again().unwrap();
         rig.deliver(stream, EventKind::new("x.poke", "p")).unwrap();
         assert_eq!(
