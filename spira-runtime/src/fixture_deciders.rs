@@ -147,8 +147,8 @@ mod tests {
                 .iter()
                 .map(|(k, v)| (k.to_string(), v.to_string()))
                 .collect(),
-            run: "/fixture/run".into(),
-            queue: "/fixture/queue".into(),
+            run: "fixture/run".into(),
+            queue: "fixture/queue".into(),
         }
     }
 
@@ -374,13 +374,13 @@ mod tests {
     #[test]
     fn a_composed_row_that_declares_arrivals_is_woken_by_a_file_arriving_and_not_by_one_taken_away()
     {
-        let s = pinned(&[("FIXTURE_DIR", "/fixture/arrivals")]);
+        let s = pinned(&[("FIXTURE_DIR", "fixture/arrivals")]);
         let row = named("fixture-arrivals");
-        assert_eq!((row.files)(&s), [PathBuf::from("/fixture/arrivals")]);
+        assert_eq!((row.files)(&s), [PathBuf::from("fixture/arrivals")]);
         let mut rig = declared("fixture-arrivals", &s);
         rig.deliver(
             runtime::FILE_STREAM,
-            files(&["/fixture/arrivals/a"], &["/fixture/arrivals/a"]),
+            files(&["fixture/arrivals/a"], &["fixture/arrivals/a"]),
         )
         .unwrap();
         rig.advance(60_000).unwrap();
@@ -388,7 +388,7 @@ mod tests {
             turns(&rig, "fixture-arrivals").is_empty(),
             "a removal wakes nothing"
         );
-        rig.deliver(runtime::FILE_STREAM, files(&["/fixture/arrivals/b"], &[]))
+        rig.deliver(runtime::FILE_STREAM, files(&["fixture/arrivals/b"], &[]))
             .unwrap();
         rig.advance(60_000).unwrap();
         assert_eq!(
@@ -414,16 +414,16 @@ mod tests {
         let under = |dir: &'static str| names.iter().map(move |n| PathBuf::from(dir).join(n));
         assert_eq!(
             (named("fixture-repos").files)(&s),
-            under("/fixture/run/fixture-rounds")
-                .chain(under("/fixture/queue"))
+            under("fixture/run/fixture-rounds")
+                .chain(under("fixture/queue"))
                 .collect::<Vec<_>>()
         );
         let mut rig = declared("fixture-repos", &s);
         rig.deliver(
             runtime::FILE_STREAM,
             files(
-                &["/fixture/run/fixture-rounds/two/r1"],
-                &["/fixture/run/fixture-rounds/two/r1"],
+                &["fixture/run/fixture-rounds/two/r1"],
+                &["fixture/run/fixture-rounds/two/r1"],
             ),
         )
         .unwrap();
@@ -433,7 +433,7 @@ mod tests {
             1,
             "a removal under it is a change"
         );
-        rig.deliver(runtime::FILE_STREAM, files(&["/fixture/queue/two/q1"], &[]))
+        rig.deliver(runtime::FILE_STREAM, files(&["fixture/queue/two/q1"], &[]))
             .unwrap();
         rig.advance(60_000).unwrap();
         assert_eq!(turns(&rig, "fixture-repos").len(), 2);
