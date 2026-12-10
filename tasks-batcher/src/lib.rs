@@ -56,12 +56,11 @@ mod tests {
     #[test_id(t6i4ame)]
     #[test]
     fn each_row_effect_is_run_by_a_shipped_program_except_the_unit_ones_the_host_serves() {
-        let shipped: Vec<String> =
-            runtime::programs::declared(&Path::new(env!("CARGO_MANIFEST_DIR")).join(".."))
-                .unwrap()
-                .into_iter()
-                .flat_map(|d| d.effects)
-                .collect();
+        let shipped: Vec<String> = runtime::programs::declared(&testkit::manifest_dir().join(".."))
+            .unwrap()
+            .into_iter()
+            .flat_map(|d| d.effects)
+            .collect();
         for t in crate::rows::ALL {
             assert!(
                 t.runners.is_empty(),
