@@ -174,16 +174,9 @@ impl runtime::changes::Changes for Rev {
     }
 }
 
-/// The two rows run through the engine for ten minutes of virtual time, with the program running
-/// or never started.
-fn run_rows(w: &World, running: bool) -> Said {
+/// The program as the service hosts it: started once with `w`'s config, or never when `running` is false.
+fn hosted(w: &World, running: bool) -> Hosted {
     let home = spira_config::resolve::locate_home_for_process().unwrap();
-    let settings = settings(w);
-    let registrations: Vec<_> = spira_runtime::registrations(&settings)
-        .into_iter()
-        .filter(|r| r.name == TASK || r.name == OTHER_TASK)
-        .collect();
-    assert_eq!(registrations.len(), 2);
     let bin = testkit::bin_exe(WORKER);
     let once = Once {
         dir: bin.parent().unwrap().to_path_buf(),
@@ -200,7 +193,19 @@ fn run_rows(w: &World, running: bool) -> Said {
     };
     let declared = runtime::programs::declared(&testkit::manifest_dir().join("..")).unwrap();
     let ours = declared.into_iter().find(|d| d.program == WORKER).unwrap();
-    let programs = Hosted::new([WORKER.to_string()], Arc::new(once)).running(WORKER, ours.effects);
+    Hosted::new([WORKER.to_string()], Arc::new(once)).running(WORKER, ours.effects)
+}
+
+/// The two rows run through the engine for ten minutes of virtual time, with the program running
+/// or never started.
+fn run_rows(w: &World, running: bool) -> Said {
+    let settings = settings(w);
+    let registrations: Vec<_> = spira_runtime::registrations(&settings)
+        .into_iter()
+        .filter(|r| r.name == TASK || r.name == OTHER_TASK)
+        .collect();
+    assert_eq!(registrations.len(), 2);
+    let programs = hosted(w, running);
     let logged = Arc::new(Logged {
         effects: Effects {
             programs: Some(Arc::new(programs)),
@@ -266,4 +271,40 @@ fn the_service_wakes_a_reader_once_through_the_running_program_and_fails_naming_
         !asked(&said, runtime::heartbeat::PING).is_empty(),
         "the other task's row still ran: {said:#?}"
     );
+}
+
+/// One request for `name` run by the service's `Effects` over the program, running or not.
+fn ask(running: bool, name: &str, input: &str) -> Result<String, String> {
+    let w = world();
+    let effects = Effects {
+        programs: Some(Arc::new(hosted(&w, running))),
+        ..Effects::default()
+    };
+    runtime::host::EffectRunner::run(
+        &effects,
+        "k",
+        &runtime::EffectSpec::keyed(name, "k", input, 30_000),
+    )
+}
+
+#[test_id(tj3qv8d)]
+#[test]
+fn the_throughput_filing_and_close_are_answered_by_the_running_program_and_fail_naming_it_when_it_is_not(
+) {
+    for name in [
+        deciders::watch_throughput::FILE,
+        deciders::watch_throughput::CLOSE,
+    ] {
+        let answered = ask(true, name, "not a request").unwrap_err();
+        assert!(
+            answered.contains(name),
+            "the program's own refusal names the effect: {answered}"
+        );
+        assert!(!answered.contains("not running"), "{answered}");
+        let down = ask(false, name, "not a request").unwrap_err();
+        assert!(
+            down.contains(WORKER) && down.contains("not running"),
+            "{down}"
+        );
+    }
 }
