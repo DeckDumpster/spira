@@ -97,7 +97,7 @@ fn a_state_local_main_journaled_is_what_the_first_turn_resumes() {
         .into_iter()
         .filter(|e| e.kind.tag == STATE)
         .map(|e| e.kind.body.clone())
-        .last()
+        .next_back()
         .expect("a state");
     let last: serde_json::Value = serde_json::from_str(&state).unwrap();
     assert_eq!(last["cursors"]["one"], "spira/sp-a", "{last}");
