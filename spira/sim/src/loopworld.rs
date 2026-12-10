@@ -1016,7 +1016,7 @@ fn sift_send_back(w: &World, input: &str) -> Result<String, String> {
 
 /// The pool the decider handed the observe: the rows of `list --state SUBMITTED,CERTIFIED` as the
 /// store printed them, of the beads in `repo`.
-fn handed_pool(w: &World, repo: &str, pool: Option<&str>) -> Result<Vec<bl::Member>, String> {
+fn handed_pool(script: &Script, repo: &str, pool: Option<&str>) -> Result<Vec<bl::Member>, String> {
     let printed = pool.ok_or("the observe was handed no pool: its fact was not fetched")?;
     let rows: Vec<serde_json::Value> = parse_json("the handed pool", printed)?;
     let text = |r: &serde_json::Value, k: &str| r[k].as_str().map(str::to_string);
@@ -1034,7 +1034,11 @@ fn handed_pool(w: &World, repo: &str, pool: Option<&str>) -> Result<Vec<bl::Memb
                 tip: text(r, "tip").unwrap_or_default(),
                 sifted_tip: text(r, "sifted_tip"),
                 title: id.clone(),
-                priority: w.bead(&id).map_or(2, |b| b.priority),
+                priority: script
+                    .beads
+                    .iter()
+                    .find(|b| b.id == id)
+                    .map_or(2, |b| b.priority),
                 id,
                 ..bl::Member::default()
             })
@@ -1045,7 +1049,7 @@ fn handed_pool(w: &World, repo: &str, pool: Option<&str>) -> Result<Vec<bl::Memb
 fn batcher_observe(w: &World, input: &str) -> Result<String, String> {
     let asked = parse_json::<bl::ObserveIn>(bl::OBSERVE, input)?;
     let held = asked.carry.repos.get(REPO).and_then(|rc| rc.batch.clone());
-    let pool = handed_pool(w, REPO, asked.pool.as_deref())?;
+    let pool = handed_pool(&w.script, REPO, asked.pool.as_deref())?;
     let lc = w.lc();
     let open_round = lc.round.as_ref().map(|(id, m)| {
         let gate_red = m
@@ -1508,7 +1512,7 @@ fn batcher_forge_observe(w: &World, input: &str) -> Result<String, String> {
     let asked = parse_json::<bf::ObserveIn>(bf::OBSERVE, input)?;
     let mut repos = BTreeMap::new();
     for spec in w.script.repos.iter().filter(|r| r.lands == Lands::Forge) {
-        let mut pool = handed_pool(w, &spec.name, asked.pool.as_deref())?;
+        let mut pool = handed_pool(&w.script, &spec.name, asked.pool.as_deref())?;
         for m in &mut pool {
             m.sifted_tip = Some(m.tip.clone());
         }
@@ -2349,5 +2353,45 @@ mod scenario_repos_tests {
         let local = TWO.replace("lands = \"forge\"", "lands = \"local\"");
         let why = parse(&local).expect_err("local");
         assert!(why.contains("expects a batch"), "{why}");
+    }
+}
+
+#[cfg(test)]
+mod handed_pool_tests {
+    use super::*;
+
+    fn script() -> Script {
+        parse("driver = \"loop\"\nuntil = 1000\n[[bead]]\nid = \"sp-a\"\npriority = 0\n")
+            .expect("a scenario")
+    }
+
+    #[test_id(t2zjgv8)]
+    #[test]
+    fn the_pool_is_built_from_the_rows_the_decider_handed_and_a_missing_pool_is_refused() {
+        let handed = r#"[{"bead_id":"sp-a","state":"CERTIFIED","version":"3","tip":"t1","sifted_tip":"t1","repo":"spira"},
+            {"bead_id":"sp-z","state":"SUBMITTED","version":"1","tip":"t2","sifted_tip":null,"repo":"spira"},
+            {"bead_id":"sp-o","state":"CERTIFIED","version":"1","tip":"t3","sifted_tip":"t3","repo":"elsewhere"}]"#;
+        let pool = handed_pool(&script(), REPO, Some(handed)).expect("a pool");
+        let seen: Vec<_> = pool
+            .iter()
+            .map(|m| {
+                (
+                    m.id.as_str(),
+                    m.state.as_str(),
+                    m.version,
+                    m.priority,
+                    m.sifted_tip.as_deref(),
+                )
+            })
+            .collect();
+        assert_eq!(
+            seen,
+            [
+                ("sp-a", "CERTIFIED", 3, 0, Some("t1")),
+                ("sp-z", "SUBMITTED", 1, 2, None)
+            ]
+        );
+        let why = handed_pool(&script(), REPO, None).expect_err("no pool");
+        assert!(why.contains("no pool"), "{why}");
     }
 }

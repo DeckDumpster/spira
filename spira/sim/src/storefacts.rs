@@ -378,6 +378,7 @@ impl FactSource for WorldFacts {
                         .map_err(|why| self.refuse(task, fact, why))?;
                     facts.reads.insert(fact.clone(), printed);
                 }
+                // Published facts come from the source programs' doubles, carries from the scheduler.
                 Ask::WikiDirty | Ask::Published { .. } | Ask::Carry { .. } => {}
             }
         }
@@ -610,5 +611,100 @@ mod tests {
         let source = include_str!("storefacts.rs");
         let code = source.split("#[cfg(test)]").next().unwrap_or_default();
         assert!(!code.contains("first-reader") && !code.contains("second-reader"));
+    }
+
+    struct Registered(Arc<Mutex<Vec<Vec<String>>>>);
+
+    impl Handler for Registered {
+        fn interests(&self) -> &[EventKindTag] {
+            &[TICK]
+        }
+
+        fn handle(&self, _: &Ctx, _: &Projection, _: &Event) -> Vec<Command> {
+            let names = task_kernel::topics::registry().map(|r| r.all());
+            self.0
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .push(names.unwrap_or_default());
+            vec![]
+        }
+    }
+
+    #[test_id(tc95khk)]
+    #[test]
+    fn a_decider_reads_the_scenario_registry_from_inside_its_turn() {
+        let _env = testkit::env(&[("SPIRA_TOML", None)]);
+        let seen = Arc::new(Mutex::new(vec![]));
+        let fixture = Fixture {
+            reg: Registration::new("registry-reader", Registered(seen.clone())),
+            stream: "registry-reader.stream".into(),
+            tick: EventKind::new(TICK, ""),
+        };
+        run_with_fixtures(7, script(), vec![fixture], |d, _| d).expect("the run");
+        let seen = seen.lock().unwrap().clone();
+        assert_eq!(seen, [[crate::loopworld::REPO.to_string()]]);
+    }
+
+    #[test_id(tdqonkq)]
+    #[test]
+    fn the_world_answers_empty_only_for_what_it_has_none_of_and_refuses_the_rest_of_the_same_verbs()
+    {
+        let seen = Seen::default();
+        let tasks = vec![
+            fixture(
+                "epics",
+                "list",
+                &["plan", "items", "--type", "epic", "--open"],
+                &seen,
+            ),
+            fixture(
+                "asks",
+                "list",
+                &[
+                    "content",
+                    "list",
+                    "--limit",
+                    "0",
+                    "--json",
+                    "--label-any",
+                    "ask",
+                ],
+                &seen,
+            ),
+            fixture(
+                "tasks",
+                "list",
+                &["plan", "items", "--type", "task", "--open"],
+                &seen,
+            ),
+        ];
+        run_with_fixtures(7, script(), tasks, |d, _| d).expect("the run");
+        let told = seen.lock().unwrap().clone();
+        let by = |who: &str| told.iter().find(|(n, _)| n == who).expect(who).1.clone();
+        assert_eq!(by("epics"), Ok("{\"items\":[]}".to_string()));
+        assert_eq!(by("asks"), Ok("[]".to_string()));
+        assert!(by("tasks").is_err_and(|why| why.contains("not modelled")));
+    }
+
+    #[test_id(t7mvpjp)]
+    #[test]
+    fn a_repository_that_expects_a_batch_the_run_never_asks_for_fails_the_run_naming_it() {
+        let scenario = "driver = \"loop\"\nuntil = 60000\n[[repo]]\nname = \"far\"\nlands = \"forge\"\nexpects_batch = true\n[[bead]]\nid = \"sp-far\"\nrepo = \"far\"\n";
+        let script = parse(scenario).expect("a scenario");
+        let run = crate::loopworld::run(7, script.clone()).expect("the run");
+        let missed = run.missed(&script).expect("no batch was asked for");
+        assert!(
+            missed.contains("far") && missed.contains("sp-far"),
+            "{missed}"
+        );
+        let certified =
+            parse(&scenario.replace("repo = \"far\"\n", "repo = \"far\"\ncertified = true\n"))
+                .expect("a scenario");
+        let run = crate::loopworld::run(7, certified.clone()).expect("the run");
+        assert_eq!(
+            run.forge_asked,
+            [("far".to_string(), vec!["sp-far".to_string()])]
+        );
+        assert_eq!(run.missed(&certified), None);
     }
 }
