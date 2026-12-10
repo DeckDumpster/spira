@@ -95,7 +95,7 @@ fn main() {
     )
     .unwrap();
 
-    out.push_str("impl<S: Configs, E: Hosts> RuntimeWatchers<S, E> {\n    pub const TASKS: &'static [task_kernel::Task<S, E>] = &[\n        rows::HeartbeatRow::<S, E>::TASK,\n");
+    out.push_str("impl<S: Configs, E: Hosts> RuntimeWatchers<S, E> {\n    pub const TASKS: &'static [task_kernel::Task<S, E>] = &[\n");
     for t in &tasks {
         writeln!(out, "        {}::TaskRow::<S, E>::TASK,", t.module).unwrap();
     }

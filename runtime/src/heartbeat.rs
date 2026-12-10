@@ -6,7 +6,7 @@ use crate::event::*;
 pub const STREAM: &str = "runtime.heartbeat";
 pub const HEARTBEAT: EventKindTag = "heartbeat";
 pub const PING: &str = "heartbeat.ping";
-pub const NAME: &str = "heartbeat";
+pub const CHECK: &str = "heartbeat";
 
 pub struct Heartbeat {
     pub interval_ms: u64,
@@ -15,7 +15,7 @@ pub struct Heartbeat {
 
 impl Heartbeat {
     pub fn registration(self) -> Registration {
-        Registration::new(NAME, self)
+        Registration::new(CHECK, self)
     }
 
     /// The first beat, handed to `Engine::start` each time the process starts.
@@ -90,7 +90,7 @@ mod tests {
         let before = pings(&rig).len();
         rig.advance(PERIOD_MS).unwrap();
         assert_eq!(pings(&rig).len(), before);
-        assert_eq!(rig.engine().status().checks[0].name, NAME);
+        assert_eq!(rig.engine().status().checks[0].name, CHECK);
     }
 
     #[test_id(tnrnk2d)]
@@ -118,7 +118,7 @@ mod tests {
         let status = rig.engine().status();
         assert!(status.tasks.is_empty(), "{:?}", status.tasks);
         let check = &status.checks[0];
-        assert_eq!(check.name, NAME);
+        assert_eq!(check.name, CHECK);
         assert!(check.last_run_at.is_some());
         assert_eq!(check.outcome.as_deref(), Some("ok"));
         assert!(check.next_due_at.is_some());

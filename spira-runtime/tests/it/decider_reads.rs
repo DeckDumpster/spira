@@ -7,7 +7,7 @@ use std::sync::Arc;
 
 use runtime::taskrig::TaskRig;
 use runtime_host::facts::{StoreFacts, FETCH_BOUND};
-use runtime_watchers::wake_audit;
+use runtime_watchers::checks::wake_audit;
 use spira_runtime::groups;
 use testkit::lc_store::LcStore;
 

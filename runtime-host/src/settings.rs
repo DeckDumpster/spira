@@ -37,6 +37,10 @@ pub trait Pinned: task_kernel::Settings + Send + Sync + 'static {
     fn host(&self) -> &HostSettings;
     /// Names the configuration this process ran on: two records with one hash ran on one.
     fn hash(&self) -> String;
+    /// The checks the engine runs for itself, which are no task.
+    fn checks(&self) -> Vec<crate::composition::Check> {
+        Vec::new()
+    }
 }
 
 impl HostSettings {

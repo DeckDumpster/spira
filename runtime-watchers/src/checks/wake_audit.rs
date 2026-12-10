@@ -6,16 +6,13 @@
 //! retained condition `watch/wake-audit/reads` that the probe `wake-audit.reads` keeps current,
 //! that clears when nothing is undeclared and that a restart does not raise again. The other causes are events on `watch/wake-audit/event`.
 
-mod reads;
-mod row;
-pub use row::{TaskRow, CLASSES};
-
 use std::collections::BTreeMap;
 
 use runtime::event::*;
 use serde::{Deserialize, Serialize};
 
-use super::{answers_observe, carried};
+use crate::{answers_observe, carried};
+use task_kernel::answers::WATCH_PUBLISH;
 use task_kernel::watch_topics::{self, Published};
 
 pub const STREAM: &str = WAKE_AUDIT_STREAM;
@@ -25,6 +22,7 @@ pub const HELD: EventKindTag = "wake-audit.reads-held";
 pub const NAME: &str = "wake-audit";
 pub const READS: &str = "wake-audit.reads";
 const READS_DEADLINE_MS: u64 = 30_000;
+pub const EFFECTS: &[&str] = &[READS, WATCH_PUBLISH];
 
 /// A store prefix a task read that its row's declared reads do not cover.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -257,9 +255,34 @@ impl Handler for WakeAudit {
     }
 }
 
-/// What this task asks of the host's effects.
+/// What the audit asks of the host's effects.
 pub trait HostBinding: crate::Host {
     fn task_reads_undeclared(&self) -> Result<String, String>;
+}
+
+/// The store prefixes each task read that its row in the task table does not declare.
+pub fn task_reads_undeclared<'a, S: 'static, E: 'static>(
+    lc_socket: &std::path::Path,
+    rows: impl Iterator<Item = &'a task_kernel::Task<S, E>>,
+) -> Result<String, String> {
+    let said = crate::reconcile_host::lc_read(lc_socket, &["task-reads"])?; // BDQ_READ_CONSIDERED="the spira-lc store door, not a bd read"
+    let read: BTreeMap<String, Vec<String>> =
+        serde_json::from_str(&said).map_err(|e| format!("task-reads unparsed: {e}"))?;
+    undeclared_in(&read, rows)
+}
+
+pub fn undeclared_in<'a, S: 'static, E: 'static>(
+    read: &BTreeMap<String, Vec<String>>,
+    rows: impl Iterator<Item = &'a task_kernel::Task<S, E>>,
+) -> Result<String, String> {
+    let rows: Vec<&task_kernel::Task<S, E>> = rows.collect();
+    let declared = |task: &str| {
+        rows.iter()
+            .find(|t| t.name == task)
+            .filter(|t| !matches!(t.reads, task_kernel::Reads::Undeclarable(_)))
+            .map(|t| t.reads.declared())
+    };
+    serde_json::to_string(&undeclared(read, declared)).map_err(|e| e.to_string())
 }
 
 #[cfg(test)]
