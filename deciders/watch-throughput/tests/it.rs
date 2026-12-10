@@ -138,7 +138,7 @@ fn the_directory_alone_declares_the_stream_the_pools_of_the_filing_and_the_close
 #[test]
 fn a_change_to_the_halt_topic_the_release_records_or_the_repo_map_wakes_the_row_and_another_file_does_not() {
     let run = testkit::TempDir::new("throughput-wake");
-    std::fs::create_dir_all(run.path().join("queue/spira")).unwrap();
+    super::mkdirs(&[run.path().join("queue/spira")]);
     let pairs = config("600");
     let pins: Vec<(&str, &str)> = pairs.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
     let pins = Pins::of(&pins, run.path());
@@ -238,10 +238,10 @@ fn a_stall_past_its_bound_asks_one_filing_keyed_by_the_episode_and_asks_it_no_mo
 fn an_episode_the_earlier_release_filed_is_not_filed_again_and_its_unclosed_incident_is_closed_once() {
     let (declared, reg) = composed("600");
     let (stream, tick) = boot(&declared);
-    let filed = format!(r#"{{"stalled":{{"r":0}}}}"#);
+    let filed = r#"{"stalled":{"r":0}}"#;
     let mut resumed = stalled_rig(vec![reg], stalled_snapshot());
     resumed.advance(10_000_000).unwrap();
-    resumed.deliver(stream, EventKind::new(STATE, &filed)).unwrap();
+    resumed.deliver(stream, EventKind::new(STATE, filed)).unwrap();
     resumed.tick(stream, tick.clone()).unwrap();
     assert_eq!(asked(&resumed, FILE), 0, "{:?}", resumed.requested());
 

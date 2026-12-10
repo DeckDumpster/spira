@@ -217,9 +217,7 @@ impl<D: Decider> Decides<D> {
                 Effect::Request(r) => {
                     Command::Effect(EffectSpec::keyed(&r.name, &r.key, &r.input, r.deadline_ms))
                 }
-                Effect::Probe(r) => {
-                    Command::Probe(EffectSpec::probe(&r.name, &r.input, r.deadline_ms))
-                }
+                Effect::Probe(r) => Command::Probe(EffectSpec::probe(&r.name, &r.input, r.deadline_ms)),
                 Effect::Quiet(r) => {
                     Command::Quiet(EffectSpec::keyed(&r.name, &r.key, &r.input, r.deadline_ms))
                 }
@@ -356,9 +354,7 @@ fn source_of(name: &str, asks: &[Ask], effects: &[&str]) -> Option<String> {
         let program = effects
             .iter()
             .find_map(|e| e.strip_suffix(fact)?.strip_suffix('.'))
-            .unwrap_or_else(|| {
-                panic!("{name}: it asks for {fact}, which no declared effect reads — refusing")
-            });
+            .unwrap_or_else(|| panic!("{name}: it asks for {fact}, which no declared effect reads — refusing"));
         source = Some(program.to_string());
     }
     source
@@ -389,11 +385,8 @@ pub fn registration_on<D: Decider + Default + 'static>(
 ) -> Registration {
     declared_keys::<D>(name, keys);
     let decider = D::default();
-    let wiring = Wiring::derived(
-        name,
-        source_of(name, decider.declares(), effects).as_deref(),
-    )
-    .on(stream, tick);
+    let wiring = Wiring::derived(name, source_of(name, decider.declares(), effects).as_deref())
+        .on(stream, tick);
     let asks: Vec<Ask> = decider
         .declares()
         .iter()
@@ -409,9 +402,7 @@ pub fn registration_on<D: Decider + Default + 'static>(
     };
     match configured::<D>(keys, config).and_then(|c| {
         if periodic && D::period_ms(&c) == 0 {
-            return Err(format!(
-                "{name}: it declares a period and its length is zero — refusing"
-            ));
+            return Err(format!("{name}: it declares a period and its length is zero — refusing"));
         }
         Ok(c)
     }) {
@@ -510,11 +501,7 @@ fn resolve<S: crate::Settings>(
                     .iter()
                     .flat_map(|d| crate::dirs::dirs_to_depth(d, depth)),
             ),
-            Watch::EachWord {
-                key,
-                root: r,
-                under,
-            } => {
+            Watch::EachWord { key, root: r, under } => {
                 let base = root(r).map(|d| d.join(under));
                 let words = s.task_config().get(key).cloned().unwrap_or_default();
                 out.extend(base.iter().flat_map(|b| {
@@ -534,12 +521,7 @@ fn resolve<S: crate::Settings>(
                     .iter()
                     .flat_map(|d| crate::dirs::dirs_to_depth(&d.join(under), depth)),
             ),
-            Watch::PathOrTreeTo {
-                key,
-                root: r,
-                under,
-                depth,
-            } => out.extend(
+            Watch::PathOrTreeTo { key, root: r, under, depth } => out.extend(
                 keyed(key)
                     .or_else(|| root(r).map(|d| d.join(under)))
                     .iter()
@@ -736,31 +718,16 @@ mod tests {
 
     #[test_id(tpb4k2m)]
     #[test]
-    fn a_sources_answer_reaches_the_decider_as_the_fact_named_without_the_program_and_a_wiki_answer_as_the_wiki(
-    ) {
-        let decides = Decides::new(
-            Scripted::<Plain>::default(),
-            (),
-            Wiring::derived("d", Some("src")),
-        );
-        let published = decides.answer_to_read(
-            &answered(EFFECT_SUCCEEDED, "{\"n\":1}"),
-            reading("src.sweep.drain"),
-        );
+    fn a_sources_answer_reaches_the_decider_as_the_fact_named_without_the_program_and_a_wiki_answer_as_the_wiki() {
+        let decides = Decides::new(Scripted::<Plain>::default(), (), Wiring::derived("d", Some("src")));
+        let published = decides.answer_to_read(&answered(EFFECT_SUCCEEDED, "{\"n\":1}"), reading("src.sweep.drain"));
         let facts = published.facts.unwrap().unwrap();
-        assert_eq!(
-            facts.published.get("sweep.drain").map(String::as_str),
-            Some("{\"n\":1}")
-        );
+        assert_eq!(facts.published.get("sweep.drain").map(String::as_str), Some("{\"n\":1}"));
         assert!(facts.wiki.is_none());
-        let wiki = decides.answer_to_read(
-            &answered(EFFECT_SUCCEEDED, "not a wiki"),
-            reading("src.wiki.dirty"),
-        );
+        let wiki = decides.answer_to_read(&answered(EFFECT_SUCCEEDED, "not a wiki"), reading("src.wiki.dirty"));
         let why = wiki.facts.unwrap().unwrap_err();
         assert!(why.contains("src.wiki.dirty"), "{why}");
-        let down =
-            decides.answer_to_read(&answered(EFFECT_FAILED, "gone"), reading("src.sweep.drain"));
+        let down = decides.answer_to_read(&answered(EFFECT_FAILED, "gone"), reading("src.sweep.drain"));
         assert_eq!(down.facts.unwrap().unwrap_err(), "gone");
     }
 
@@ -1067,8 +1034,7 @@ mod tests {
 
     #[test_id(ts808b3)]
     #[test]
-    fn a_store_call_with_a_body_reaches_the_store_with_its_argv_and_body_and_its_answer_names_the_argv(
-    ) {
+    fn a_store_call_with_a_body_reaches_the_store_with_its_argv_and_body_and_its_answer_names_the_argv() {
         let (reg, stream, tick) = rig_of::<Files>("t", &[decider::STORE_CALL]);
         let reached = Arc::new(Mutex::new(vec![]));
         let seen = reached.clone();
@@ -1296,10 +1262,8 @@ mod tests {
     ) {
         let (reg, _, _) = rig_of::<Hears>("t", &[]);
         let mut rig = TaskRig::new(1, reg).unwrap();
-        rig.deliver("mail", EventKind::new("mail.arrived", "from-a"))
-            .unwrap();
-        rig.deliver("mail", EventKind::new("mail.read", "ignored"))
-            .unwrap();
+        rig.deliver("mail", EventKind::new("mail.arrived", "from-a")).unwrap();
+        rig.deliver("mail", EventKind::new("mail.read", "ignored")).unwrap();
         assert_eq!(
             turns(&rig, "t"),
             ["heard mail.arrived from-a delivered=[] reads={} peer=Ok(None)"]
@@ -1320,13 +1284,9 @@ mod tests {
             topic: "a/b".into(),
             payload: "p1".into(),
         };
-        rig.deliver(runtime::event::TOPIC_STREAM, delivery.kind())
-            .unwrap();
+        rig.deliver(runtime::event::TOPIC_STREAM, delivery.kind()).unwrap();
         rig.advance(120_000).unwrap();
-        let wanted = format!(
-            "woke delivered={:?} reads={{}} peer=Ok(None)",
-            [delivery.delivery()]
-        );
+        let wanted = format!("woke delivered={:?} reads={{}} peer=Ok(None)", [delivery.delivery()]);
         assert_eq!(turns(&rig, "t").last(), Some(&wanted));
     }
 
@@ -1464,8 +1424,7 @@ mod tests {
 
     #[test_id(thsgffg)]
     #[test]
-    fn a_unit_key_the_settings_lack_refuses_the_row_and_one_the_declaration_omits_stops_it_naming_the_key(
-    ) {
+    fn a_unit_key_the_settings_lack_refuses_the_row_and_one_the_declaration_omits_stops_it_naming_the_key() {
         let row = composed!(Scripted<OnUnit>, &["UNIT_KEY"]);
         let why = (row.build)(&crate::fixture::Pins::of(&[])).refused.unwrap();
         assert!(why.contains("UNIT_KEY"), "{why}");
@@ -1537,34 +1496,19 @@ mod tests {
 
     impl Plan for PerWord {
         const WATCHES: &'static [Watch] = &[
-            Watch::EachWord {
-                key: "WORDS_KEY",
-                root: Root::Run,
-                under: "each",
-            },
-            Watch::IfSet {
-                key: "MAYBE_KEY",
-                root: Root::Run,
-                path: "maybe",
-            },
+            Watch::EachWord { key: "WORDS_KEY", root: Root::Run, under: "each" },
+            Watch::IfSet { key: "MAYBE_KEY", root: Root::Run, path: "maybe" },
         ];
     }
 
     #[test_id(ttwsfjj)]
     #[test]
-    fn a_decider_watches_a_directory_for_each_word_of_a_key_and_a_path_only_while_another_key_is_set(
-    ) {
+    fn a_decider_watches_a_directory_for_each_word_of_a_key_and_a_path_only_while_another_key_is_set() {
         let row = composed!(Scripted<PerWord>, &["WORDS_KEY", "MAYBE_KEY"]);
         let files = |words: &str, maybe: &str| {
-            (row.files)(&crate::fixture::Pins::of(&[
-                ("WORDS_KEY", words),
-                ("MAYBE_KEY", maybe),
-            ]))
+            (row.files)(&crate::fixture::Pins::of(&[("WORDS_KEY", words), ("MAYBE_KEY", maybe)]))
         };
-        assert_eq!(
-            files("a b", ""),
-            [PathBuf::from("run/each/a"), PathBuf::from("run/each/b")]
-        );
+        assert_eq!(files("a b", ""), [PathBuf::from("run/each/a"), PathBuf::from("run/each/b")]);
         assert_eq!(
             files(" a ", "x"),
             [PathBuf::from("run/each/a"), PathBuf::from("run/maybe")]
@@ -1587,10 +1531,7 @@ mod tests {
         let pins = crate::fixture::Pins::of(&[("TREE_KEY", root.to_str().unwrap())]);
         let row = composed!(Scripted<Deep>, &["TREE_KEY"]);
         let files = (row.files)(&pins);
-        assert!(
-            files.contains(&root) && files.contains(&root.join("child")),
-            "{files:?}"
-        );
+        assert!(files.contains(&root) && files.contains(&root.join("child")), "{files:?}");
         assert!(!files.contains(&root.join("child/grandchild")), "{files:?}");
         assert!(files.contains(&PathBuf::from("map")), "{files:?}");
         let mut rig = heard_by(&row, &pins, None);
@@ -1687,8 +1628,7 @@ mod tests {
         let row = composed!(Scripted<OnTree>, &["TREE_KEY"]);
         let mut rig = heard_by(&row, &pins, None);
         let before = turns(&rig, "t").len();
-        rig.deliver_files(&[root.join("a/b").to_str().unwrap()])
-            .unwrap();
+        rig.deliver_files(&[root.join("a/b").to_str().unwrap()]).unwrap();
         rig.advance(120_000).unwrap();
         assert_eq!(turns(&rig, "t").len() - before, 1);
         let undeclared = composed!(Scripted<OnTree>, &[]);
@@ -1739,8 +1679,7 @@ mod tests {
 
     #[test_id(t6ne4n4)]
     #[test]
-    fn an_event_a_decider_emits_onto_another_tasks_stream_reaches_the_decider_that_declares_its_tag(
-    ) {
+    fn an_event_a_decider_emits_onto_another_tasks_stream_reaches_the_decider_that_declares_its_tag() {
         let (sender, stream, tick) = rig_of::<Pings>("t", &[]);
         let (peer, _, _) = rig_of::<Listens>("peer", &[]);
         let mut rig = TaskRig::among(1, vec![sender, peer]).unwrap();
@@ -1758,11 +1697,7 @@ mod tests {
             vec![
                 Ask::read(
                     "seq",
-                    vec![
-                        Arg::text("event-seq"),
-                        Arg::text("--since"),
-                        Arg::carried("/through", "0"),
-                    ], // not a path: a JSON pointer into the carry
+                    vec![Arg::text("event-seq"), Arg::text("--since"), Arg::carried("/through", "0")], // not a path: a JSON pointer into the carry
                 ),
                 Ask::carry("peer"),
             ]
@@ -1797,13 +1732,7 @@ mod tests {
             Ask::Read { argv, .. } => argv.clone(),
             other => panic!("{other:?}"),
         };
-        let with = |through: &str| {
-            vec![
-                Arg::text("event-seq"),
-                Arg::text("--since"),
-                Arg::text(through),
-            ]
-        };
+        let with = |through: &str| vec![Arg::text("event-seq"), Arg::text("--since"), Arg::text(through)];
         assert_eq!(
             (seen.len(), argv(0), argv(1)),
             (2, with("0"), with("1")),
@@ -1843,9 +1772,7 @@ mod tests {
         fn asks() -> Vec<Ask> {
             vec![
                 Ask::read("seq", vec![Arg::text("event-seq")]),
-                Ask::Published {
-                    fact: "landing.read",
-                },
+                Ask::Published { fact: "landing.read" },
             ]
         }
     }
@@ -1862,10 +1789,7 @@ mod tests {
         let turn = turns(&rig, "t").pop().unwrap();
         assert!(turn.starts_with("woke "), "{turn}");
         assert!(turn.contains("reads={\"seq\""), "{turn}");
-        assert!(
-            turn.contains("published={\"landing.read\": \"{\\\"n\\\":1}\"}"),
-            "{turn}"
-        );
+        assert!(turn.contains("published={\"landing.read\": \"{\\\"n\\\":1}\"}"), "{turn}");
     }
 
     struct Quiets;
@@ -1943,16 +1867,12 @@ mod tests {
             journaled_effects_naming(&rig, "t.write"),
             [EFFECT_REQUESTED, EFFECT_SUCCEEDED]
         );
-        assert_eq!(
-            journaled_effects_naming(&rig, "t.quiet"),
-            Vec::<String>::new()
-        );
+        assert_eq!(journaled_effects_naming(&rig, "t.quiet"), Vec::<String>::new());
     }
 
     #[test_id(t3cnq80)]
     #[test]
-    fn a_quiet_write_under_observe_is_withheld_unanswered_and_unjournaled_while_a_request_is_shadowed(
-    ) {
+    fn a_quiet_write_under_observe_is_withheld_unanswered_and_unjournaled_while_a_request_is_shadowed() {
         let (reg, stream, tick) = quiets_registration();
         let mut rig = quiets_rig(reg.with_mode(Mode::Observe));
         rig.tick(stream, tick).unwrap();
@@ -1961,10 +1881,7 @@ mod tests {
         assert_eq!(journaled_effects_naming(&rig, "t.write"), [EFFECT_SHADOWED]);
         assert_eq!(requests_of(&rig, "t.quiet"), Vec::<bool>::new());
         assert_eq!(answer_turns_of(&rig, "t.quiet"), Vec::<String>::new());
-        assert_eq!(
-            journaled_effects_naming(&rig, "t.quiet"),
-            Vec::<String>::new()
-        );
+        assert_eq!(journaled_effects_naming(&rig, "t.quiet"), Vec::<String>::new());
     }
 
     #[test_id(tcn865h)]
@@ -1983,10 +1900,7 @@ mod tests {
         assert_eq!(journaled_effects_naming(&rig, "t.write"), [EFFECT_HELD]);
         assert_eq!(requests_of(&rig, "t.quiet"), Vec::<bool>::new());
         assert_eq!(answer_turns_of(&rig, "t.quiet"), Vec::<String>::new());
-        assert_eq!(
-            journaled_effects_naming(&rig, "t.quiet"),
-            Vec::<String>::new()
-        );
+        assert_eq!(journaled_effects_naming(&rig, "t.quiet"), Vec::<String>::new());
     }
 
     fn states(rig: &TaskRig, name: &str) -> usize {
@@ -2025,12 +1939,7 @@ mod tests {
             ["woke delivered=[]", "t.write Succeeded(\"the"],
             "the answered turn was handed the woken turn's kept carry"
         );
-        assert_eq!(
-            states(&rig, "t"),
-            1,
-            "only the answered turn journals: {:?}",
-            rig.journaled()
-        );
+        assert_eq!(states(&rig, "t"), 1, "only the answered turn journals: {:?}", rig.journaled());
     }
 
     #[test_id(ttwzmji)]
@@ -2088,8 +1997,7 @@ mod tests {
         rig.tick(stream, tick).unwrap();
         rig.boot_again().unwrap();
         assert_eq!(states(&rig, "t"), 1);
-        rig.reopen(rig_of::<KeepsTheSecondWake>("t", &[]).0)
-            .unwrap();
+        rig.reopen(rig_of::<KeepsTheSecondWake>("t", &[]).0).unwrap();
         rig.boot_again().unwrap();
         rig.deliver(stream, EventKind::new("x.poke", "p")).unwrap();
         assert_eq!(
@@ -2138,8 +2046,7 @@ mod tests {
         let mut rig = TaskRig::among(1, vec![reg, peer])
             .unwrap()
             .double("t.write", |_| Ok("done".into()));
-        rig.deliver("watch.peer", EventKind::new("x.ping", "hello"))
-            .unwrap();
+        rig.deliver("watch.peer", EventKind::new("x.ping", "hello")).unwrap();
         let turns = turns(&rig, "t");
         assert_eq!(
             first_words(turns.clone()),
@@ -2149,10 +2056,7 @@ mod tests {
         );
         let journal = rig.journaled();
         let own = |tag: &str, stream: &str| {
-            journal
-                .iter()
-                .filter(|e| e.kind.tag == tag && e.stream.0 == stream)
-                .count()
+            journal.iter().filter(|e| e.kind.tag == tag && e.stream.0 == stream).count()
         };
         assert_eq!(own("t.state", "watch.t"), states(&rig, "t"));
         assert_eq!(states(&rig, "t"), 2);
@@ -2178,8 +2082,7 @@ mod tests {
         let reg = reg.with_wake(runtime::event::Wake::default());
         let (peer, _, _) = rig_of::<Plain>("peer", &[]);
         let mut rig = TaskRig::among(1, vec![reg, peer]).unwrap().with_sweep();
-        rig.deliver("watch.peer", EventKind::new("x.poke", "p"))
-            .unwrap();
+        rig.deliver("watch.peer", EventKind::new("x.poke", "p")).unwrap();
         rig.advance(120_000).unwrap();
         assert_eq!(
             first_words(turns(&rig, "t")),

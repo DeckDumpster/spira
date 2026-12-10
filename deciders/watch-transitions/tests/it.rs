@@ -98,7 +98,7 @@ fn the_directory_alone_declares_the_stream_the_wakes_the_reads_and_no_period() {
 #[test]
 fn a_change_to_a_round_record_the_gate_files_the_releases_the_repo_map_or_the_halt_topic_wakes_it() {
     let run = testkit::TempDir::new("transitions-wake");
-    std::fs::create_dir_all(run.path().join("rounds-pace")).unwrap();
+    super::mkdirs(&[run.path().join("rounds-pace")]);
     let pairs: Vec<(String, String)> = config()
         .into_iter()
         .map(|(k, v)| match k.as_str() {

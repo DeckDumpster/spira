@@ -216,3 +216,20 @@ pub fn declared_wake<D: decider::Decider>(
         ..Default::default()
     }
 }
+
+pub(crate) fn mkdirs(dirs: &[std::path::PathBuf]) {
+    for dir in dirs {
+        std::fs::create_dir_all(dir).unwrap();
+    }
+}
+
+/// `probe` retried until it answers; the thing waited on is another process, so only its answer ends the wait.
+pub(crate) fn polled<T>(what: &str, mut probe: impl FnMut() -> Option<T>) -> T {
+    for _ in 0..6000 {
+        if let Some(found) = probe() {
+            return found;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(5)); // clock-safe: a 30 s cap on a served process answering
+    }
+    panic!("{what}");
+}

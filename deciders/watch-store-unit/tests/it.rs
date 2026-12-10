@@ -20,7 +20,7 @@ const ROW: &str = include_str!("../row.toml");
 const UNIT: &str = "store-b.service";
 
 fn config() -> Vec<(&'static str, &'static str)> {
-    vec![(UNIT_KEY, UNIT), ("SPIRA_DOLT_DATA", "/data")]
+    vec![(UNIT_KEY, UNIT), ("SPIRA_DOLT_DATA", "data")]
 }
 
 fn composed() -> (task_declaration::Declaration, Registration) {

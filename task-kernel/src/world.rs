@@ -83,11 +83,7 @@ impl ObserveTime {
         self.now().saturating_duration_since(at)
     }
 
-    pub fn wait<T>(
-        &self,
-        rx: &std::sync::mpsc::Receiver<T>,
-        span: std::time::Duration,
-    ) -> Option<T> {
+    pub fn wait<T>(&self, rx: &std::sync::mpsc::Receiver<T>, span: std::time::Duration) -> Option<T> {
         match &self.lapse {
             Some(lapse) => {
                 lapse(span);
@@ -155,7 +151,10 @@ pub fn run_within_noting<T: Send + 'static>(
 }
 
 /// One call to the control store through the shared client, which sends it again through a restart.
-pub fn lc_call(socket: &Path, argv: &[&str]) -> Result<String, spira_store::lc_call::LcError> {
+pub fn lc_call(
+    socket: &Path,
+    argv: &[&str],
+) -> Result<String, spira_store::lc_call::LcError> {
     spira_store::lc_call::LcClient::socket(socket).answer(argv)
 }
 
@@ -205,6 +204,7 @@ pub fn strings(v: &Value) -> Vec<String> {
         .unwrap_or_default()
 }
 
+
 impl World {
     /// One spira-lc call, held to the observe's bound when it has one; an error names the command
     /// and what the store said.
@@ -253,4 +253,5 @@ impl World {
         };
         serde_json::from_str(&text).map_err(|e| format!("{} unparsed: {e}", argv[0]))
     }
+
 }
