@@ -20,6 +20,8 @@ pub const NAME: &str = "transition-topics";
 pub const REPUBLISH_VERB: &str = "republish-state";
 const LIVE: &str = "live";
 const ENDED: &str = "ended";
+/// What stands for no id in the read of ended records: an empty `--ids` would ask for every record.
+const NO_ID: &str = "none";
 /// A commit wakes the row as its own publish is still on the way: it is not lost until this old.
 const IN_FLIGHT_SECS: i64 = 2;
 /// How long a republished value has to be heard back before the step is judged.
@@ -34,7 +36,7 @@ const ROW: hysteresis::Row = hysteresis::Row {
 /// Carried between turns: the gap's history, when the values awaited were asked for, the records
 /// followed (live, and ended ones still owed their message), the last one stepped on, and the ended
 /// ids the next turn reads.
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Carry {
     pub keep: Keep,
@@ -42,6 +44,18 @@ pub struct Carry {
     pub followed: BTreeSet<String>,
     pub stepped: String,
     pub ended: String,
+}
+
+impl Default for Carry {
+    fn default() -> Self {
+        Carry {
+            keep: Keep::default(),
+            asked_ms: 0,
+            followed: BTreeSet::new(),
+            stepped: String::new(),
+            ended: NO_ID.to_string(),
+        }
+    }
 }
 
 pub struct Decide {
@@ -58,7 +72,7 @@ impl Default for Decide {
                     vec![
                         Arg::text("list"),
                         Arg::text("--ids"),
-                        Arg::carried("/ended", ""), // not a path: a JSON pointer into the carry
+                        Arg::carried("/ended", NO_ID), // not a path: a JSON pointer into the carry
                     ],
                 ),
             ],
@@ -165,9 +179,13 @@ fn compare(
         .map(|(id, _)| id)
         .chain(&follow)
         .collect();
+    let ended = match next.into_iter().cloned().collect::<Vec<_>>().join(",") {
+        none if none.is_empty() => NO_ID.to_string(),
+        ids => ids,
+    };
     Ok(Looked {
         stale: out_stale,
-        ended: next.into_iter().cloned().collect::<Vec<_>>().join(","),
+        ended,
         followed: follow,
     })
 }
@@ -538,7 +556,16 @@ mod tests {
         let Ask::Read { argv, .. } = &d.declares()[1] else {
             panic!()
         };
-        assert_eq!(argv[2], Arg::carried("/ended", "")); // not a path: a JSON pointer into the carry
+        assert_eq!(argv[2], Arg::carried("/ended", NO_ID)); // not a path: a JSON pointer into the carry
+        assert_eq!(Carry::default().ended, NO_ID);
+    }
+
+    #[test_id(tizy79r)]
+    #[test]
+    fn a_turn_that_follows_nothing_reads_no_ended_record_next() {
+        let f = facts(json!([]), json!([]));
+        let d = looked(&Carry::default(), NOW_S * 1000, &states(&[]), &f);
+        assert_eq!(d.carry.ended, NO_ID);
     }
 
     #[test_id(tftv45t)]
