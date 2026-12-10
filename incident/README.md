@@ -6,7 +6,7 @@ crate gives every finding a reference, and keeps one open bead per reference how
 repeat becomes a recurrence note, a recent closure is reopened, and a filing that cannot reach the bead
 store is kept on a row and retried. It also owns the lighter sink, the retained alarm topic, the pass that
 pages on a raised condition, and the rule by which an incident closes
-itself. Detectors link the library (`refusal-watch`, `watchtower`, `gate`, `landing-pass`,
+itself. Detectors link the library (`watchtower`, `gate`, `landing-pass`,
 `spira-lc`, the scheduler); the `incident` program gives the same verbs to shells and to the Ops persona
 through the `work` tool.
 
