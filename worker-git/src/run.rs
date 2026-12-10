@@ -1,9 +1,9 @@
 //! One effect, run whole: the runner each task ran in the scheduler, with the store calls and
 //! in-runner refusals it made there.
 
+use deciders::{watch_throughput, watch_transitions};
 use runtime::event::EffectSpec;
 use runtime_watchers::steward_change;
-use deciders::{watch_throughput, watch_transitions};
 use tasks_batcher::batcher_forge::{self as bf, edge as forge};
 use tasks_batcher::batcher_local::{self as bl, edge as local};
 use tasks_landing::{landing, publish as pb, queue_step as qs};

@@ -54,7 +54,6 @@ pub fn landing_ref(repo: &str) -> String {
     spira_config::repos::landref(&reg, repo).unwrap_or_else(|| "local/main".into())
 }
 
-
 /// The commit the release `current` names was built from; `None` when there is no such link
 /// or its MANIFEST cannot be read.
 fn in_effect_commit(releases_dir: &std::path::Path) -> Option<String> {
@@ -86,7 +85,6 @@ fn releases_in_effect(
     out.extend(newest_activated.filter(|s| !out.contains(s)));
     out
 }
-
 
 /// The gate each SUBMITTED bead is in, from the queued and claimed jobs and the gate's admission
 /// leases (`who` is the job's branch); `host_round_open` is the host round slot's state. A claimed job with no lease is still waiting for a slot.
@@ -385,12 +383,11 @@ pub fn unanswered_run(input: &str) -> Result<String, String> {
     serde_json::to_string(&unanswered_at(&pinned()?, &ask)).map_err(|e| e.to_string())
 }
 
-
 #[cfg(test)]
 mod tests {
     use super::*;
 
-#[test_id(t8lpx4h)]
+    #[test_id(t8lpx4h)]
     #[test]
     fn the_releases_in_force_are_the_one_current_names_and_the_newest_activated() {
         use release::machine::{Release, ReleaseEvent, ReleaseState};
@@ -419,7 +416,7 @@ mod tests {
         assert!(releases_in_effect(&[], None).is_empty());
     }
 
-#[test_id(tjeqgpu)]
+    #[test_id(tjeqgpu)]
     #[test]
     fn the_observe_asks_for_a_dwell_after_zero_with_a_current_release_else_after_the_recorded_activation(
     ) {
@@ -462,7 +459,7 @@ mod tests {
         assert!(recorded.readable && recorded.beads.is_empty());
     }
 
-#[test_id(t8z6k78)]
+    #[test_id(t8z6k78)]
     #[test]
     fn a_queued_job_is_queued_a_claimed_one_with_a_lease_runs_and_a_done_one_is_not_gated() {
         use landing_pass::gateq::{Job, Where};

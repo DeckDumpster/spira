@@ -12,7 +12,9 @@ use task_kernel::world::{map_rows, run_within_noting, ObserveTime, World};
 
 use crate::halt::read_halt;
 use deciders::watch_throughput as wtp;
-use deciders::watch_throughput::{LastLanding, Records, RepoLanding, Snapshot as ThroughputSnapshot};
+use deciders::watch_throughput::{
+    LastLanding, Records, RepoLanding, Snapshot as ThroughputSnapshot,
+};
 
 /// What the throughput observe's store calls share: the deadline less a margin for the rest of the observe.
 const THROUGHPUT_STORE_BOUND: std::time::Duration =
@@ -64,10 +66,7 @@ impl Deref for Alerted {
 }
 
 type RunVolumeRead = Arc<
-    dyn Fn(&Path, &Path) -> crate::transitions::RunFacts
-        + Send
-        + Sync
-        + std::panic::RefUnwindSafe,
+    dyn Fn(&Path, &Path) -> crate::transitions::RunFacts + Send + Sync + std::panic::RefUnwindSafe,
 >;
 
 /// How long the observe waits for its run-volume reads before it goes on with what the last ones found.
