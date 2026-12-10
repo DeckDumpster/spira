@@ -1,7 +1,6 @@
 //! The duty rows over the real world: each observes through the same readers the structural
 //! pass's checks used and steps through the remedy the check named.
 
-use std::collections::BTreeSet;
 use std::sync::Arc;
 
 use reconciler_engine::table::Parts;
@@ -9,12 +8,10 @@ use reconciler_engine::table::Parts;
 use super::duties::{duty_row, Duty};
 use crate::{Check, Config};
 
-/// Where a row finds the world each time it looks: a configuration read afresh, and the
-/// repositories whose queued-job deadline has fallen due.
+/// Where a row finds the world each time it looks: a configuration read afresh.
 #[derive(Clone)]
 pub struct World {
     pub config: Arc<dyn Fn() -> Result<Config, String> + Send + Sync>,
-    pub stranded_due: Arc<dyn Fn() -> BTreeSet<String> + Send + Sync>,
 }
 
 impl World {
@@ -28,16 +25,9 @@ impl World {
     }
 
     fn checks(&self, duty: Duty) -> Result<Vec<Check>, String> {
-        let mut cfg = self.acting()?;
+        let cfg = self.acting()?;
         Ok(match duty {
             Duty::LcOrphans => vec![crate::observe_lc_orphans(&cfg)],
-            Duty::BatchLanded => crate::observe_landed_batches(&cfg),
-            Duty::QueueMergeable => crate::observe_queue_mergeable(&cfg),
-            Duty::StrandedRuns => {
-                cfg.stranded_due = (self.stranded_due)();
-                crate::observe_queue_stranded_runs(&cfg)
-            }
-            Duty::MainHealth => crate::observe_main_health(&cfg),
         })
     }
 

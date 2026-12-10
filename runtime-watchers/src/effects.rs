@@ -6,7 +6,6 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use crate::forge::Forge;
-use crate::reconcile_host::Landrefs;
 use crate::reconciler_config::Reconciler;
 use crate::row_host::RowHost;
 use task_kernel::world::World;
@@ -18,7 +17,6 @@ pub struct Standing<'a> {
     pub world: &'a World,
     pub forge: &'a Forge,
     pub mail: &'a Option<Arc<mail::env::Env>>,
-    pub landrefs: &'a Arc<Landrefs>,
     pub memo: &'a Arc<Mutex<::reconciler::Memo>>,
     pub seams: &'a Option<::reconciler::Seams>,
     pub reconciling: &'a AtomicBool,
@@ -40,20 +38,7 @@ impl Standing<'_> {
                 .cloned()
                 .ok_or_else(|| format!("{k} unknown"))
         };
-        let min_age = pinned("SPIRA_STRANDED_RUNNER_MIN_AGE")?
-            .trim()
-            .parse()
-            .unwrap_or(0);
-        let host = crate::reconcile_host::RuntimeHost::new(
-            self.world.clone(),
-            self.forge.clone(),
-            self.mail.clone(),
-            r.home.clone().into(),
-            pinned("SPIRA_RUNES")?,
-            min_age,
-            at,
-            self.landrefs.clone(),
-        );
+        let host = crate::reconcile_host::RuntimeHost::new(self.world.clone(), self.mail.clone());
         let cfg = ::reconciler::Config::from_lookup(
             &pinned,
             match self.seams.clone() {

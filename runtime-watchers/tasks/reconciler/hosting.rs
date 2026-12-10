@@ -7,9 +7,8 @@ use std::collections::BTreeSet;
 use reconciler_engine::table::Reads;
 use runtime::engine::{FORGE_KIND_PREFIX, STORE_KEYS_OVERFLOW, STORE_KEY_PREFIX};
 use runtime::event::*;
-use runtime::ForgeKind;
 
-use super::{Reconciler, STREAM, TICK};
+use super::{STREAM, TICK};
 use crate::row_host::{PassIn, PassOut, Woken};
 
 pub const PASS: &str = "reconciler.pass";
@@ -18,9 +17,8 @@ pub const PASS: &str = "reconciler.pass";
 const PASS_DEADLINE_MS: u64 = 280_000;
 
 /// The `reconciler` registration with `reads` hosted; `act` is whether the task runs in `Act` mode.
-pub fn hosting(inner: Reconciler, act: bool, reads: &[Reads]) -> Registration {
-    let rows = Rows::of(act, reads);
-    Registration::new(super::NAME, Hosting { inner, rows }).with_rows(Reconciler::row_codec())
+pub fn hosting(act: bool, reads: &[Reads]) -> Registration {
+    Registration::new(super::NAME, Rows::of(act, reads))
 }
 
 /// What the handler needs of the registered rows.
@@ -66,34 +64,11 @@ impl Rows {
         out
     }
 
-    fn pass(
-        &self,
-        view: &Projection,
-        stream: &StreamKey,
-        at: u64,
-        tick: bool,
-        woken: Vec<Woken>,
-    ) -> Vec<Command> {
+    fn pass(&self, at: u64, tick: bool, woken: Vec<Woken>) -> Vec<Command> {
         if !self.act {
             return vec![];
         }
-        let stranded: BTreeSet<String> = Reconciler::book(view, stream)
-            .stranded
-            .iter()
-            .filter(|(_, due)| **due <= at)
-            .map(|(key, _)| super::slug_of(key).to_string())
-            .collect();
-        let mut woken = woken;
-        if !stranded.is_empty() {
-            woken.push(Woken::Forge(ForgeKind::JobQueued.as_str().to_string()));
-        }
-        let input = serde_json::to_string(&PassIn {
-            at,
-            tick,
-            woken,
-            stranded,
-        })
-        .unwrap_or_default();
+        let input = serde_json::to_string(&PassIn { at, tick, woken }).unwrap_or_default();
         vec![Command::Probe(EffectSpec::probe(
             PASS,
             input,
@@ -101,11 +76,16 @@ impl Rows {
         ))]
     }
 
+}
+
+impl Handler for Rows {
+    fn interests(&self) -> &[EventKindTag] {
+        &[TICK, EFFECT_SUCCEEDED, EFFECT_FAILED, EFFECT_TIMED_OUT]
+    }
+
     fn handle(&self, ctx: &Ctx, view: &Projection, ev: &Event) -> Vec<Command> {
         match ev.kind.tag.as_str() {
-            TICK if ev.stream.0 == STREAM => {
-                self.pass(view, &ev.stream, ev.at, true, self.woken(ctx.delivered()))
-            }
+            TICK if ev.stream.0 == STREAM => self.pass(ev.at, true, self.woken(ctx.delivered())),
             EFFECT_SUCCEEDED if ev.stream.0 == STREAM && crate::answers_observe(view, ev, PASS) => {
                 let Ok(out) = serde_json::from_str::<PassOut>(&ev.kind.body) else {
                     return vec![];
@@ -122,12 +102,7 @@ impl Rows {
                         r#"{"rune":"reconciler"}"#,
                     ),
                 });
-                let forgotten = out
-                    .stranded_settled
-                    .then(|| Reconciler::forget_read(view, ev))
-                    .flatten();
                 call.into_iter()
-                    .chain(forgotten)
                     .chain(out.due.map(|at| Command::Due { at }))
                     .collect()
             }
@@ -136,45 +111,10 @@ impl Rows {
     }
 }
 
-/// The structural reconciler with the row engine beside it.
-pub struct Hosting {
-    inner: Reconciler,
-    rows: Rows,
-}
-
-impl Handler for Hosting {
-    fn interests(&self) -> &[EventKindTag] {
-        &[
-            TICK,
-            FORGE_CHANGED,
-            super::JOB_QUEUED,
-            super::JOB_LEFT_QUEUE,
-            EFFECT_SUCCEEDED,
-            EFFECT_FAILED,
-            EFFECT_TIMED_OUT,
-        ]
-    }
-
-    fn handle(&self, ctx: &Ctx, view: &Projection, ev: &Event) -> Vec<Command> {
-        let mut cmds = self.inner.handle(ctx, view, ev);
-        cmds.extend(self.rows.handle(ctx, view, ev));
-        cmds
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::reconciler::{Book, Reconciler, JOB_QUEUED, STATE};
     use crate::scene::*;
-
-    fn inner() -> Reconciler {
-        Reconciler {
-            values: Default::default(),
-            home: "home".into(),
-            stranded_min_age_ms: 600_000,
-        }
-    }
 
     fn reads() -> Vec<Reads> {
         vec![Reads {
@@ -199,10 +139,7 @@ mod tests {
     }
 
     fn hosted(act: bool) -> impl Handler {
-        Hosting {
-            inner: inner(),
-            rows: rows(act),
-        }
+        rows(act)
     }
 
     fn unit_ran(unit: &str) -> String {
@@ -219,16 +156,7 @@ mod tests {
     #[test_id(t8q5onc)]
     #[test]
     fn a_task_with_no_rows_or_in_observe_mode_asks_nothing_on_a_tick() {
-        for h in [
-            Hosting {
-                inner: inner(),
-                rows: rows(false),
-            },
-            Hosting {
-                inner: inner(),
-                rows: Rows::of(true, &[]),
-            },
-        ] {
+        for h in [rows(false), Rows::of(true, &[])] {
             let mut s = Scene::on(STREAM);
             let tick = s.hear(TICK, "", 1_000);
             assert!(probes(&run(&h, &s, &tick, &["a.rs"])).is_empty());
@@ -281,19 +209,6 @@ mod tests {
             .is_empty());
     }
 
-    #[test_id(tpuffqg)]
-    #[test]
-    fn a_deadline_that_has_fallen_due_adds_a_job_queued_wake_and_names_its_repository() {
-        let book = Book {
-            stranded: [("o/r#7".to_string(), 500), ("p/q#1".to_string(), 9_000)].into(),
-        };
-        let mut s = Scene::on(STREAM).carrying(STATE, &serde_json::to_string(&book).unwrap());
-        let tick = s.hear(TICK, "", 1_000);
-        let asked = pass_in(&run(&hosted(true), &s, &tick, &[]));
-        assert_eq!(asked.stranded, ["o/r".to_string()].into());
-        assert_eq!(asked.woken, vec![Woken::Forge("job_queued".into())]);
-    }
-
     #[test_id(t5ord27)]
     #[test]
     fn a_pass_answer_arms_the_row_deadline_it_reports() {
@@ -339,34 +254,6 @@ mod tests {
         assert!(run(&hosted(true), &s, &done, &[]).is_empty());
     }
 
-    #[test_id(tguygoa)]
-    #[test]
-    fn a_settled_stranded_read_forgets_the_deadlines_it_covered() {
-        let book = Book {
-            stranded: [("o/r#7".to_string(), 500)].into(),
-        };
-        let mut s = Scene::on(STREAM).carrying(STATE, &serde_json::to_string(&book).unwrap());
-        let asked = PassIn {
-            at: 1_000,
-            stranded: ["o/r".to_string()].into(),
-            ..PassIn::default()
-        };
-        let spec = EffectSpec::probe(PASS, serde_json::to_string(&asked).unwrap(), 1);
-        let out = serde_json::to_string(&PassOut {
-            stranded_settled: true,
-            ..PassOut::default()
-        })
-        .unwrap();
-        let done = s.outcome(&spec, EFFECT_SUCCEEDED, &out, 1_000);
-        assert_eq!(
-            emits(&run(&hosted(true), &s, &done, &[]))[0].body,
-            r#"{"stranded":{}}"#
-        );
-        let unsettled = serde_json::to_string(&PassOut::default()).unwrap();
-        let done = s.outcome(&spec, EFFECT_SUCCEEDED, &unsettled, 1_000);
-        assert!(emits(&run(&hosted(true), &s, &done, &[])).is_empty());
-    }
-
     #[test_id(t7hxv72)]
     #[test]
     fn a_failed_or_unreadable_pass_answer_does_nothing() {
@@ -376,19 +263,6 @@ mod tests {
         assert!(run(&hosted(true), &s, &done, &[]).is_empty());
         let done = s.outcome(&spec, EFFECT_SUCCEEDED, "junk", 1_000);
         assert!(run(&hosted(true), &s, &done, &[]).is_empty());
-    }
-
-    #[test_id(tln6js5)]
-    #[test]
-    fn the_hosted_task_still_arms_a_queued_jobs_deadline() {
-        let mut s = Scene::on(STREAM);
-        let body = serde_json::to_string(&crate::reconciler::JobDeadline {
-            key: "o/r#1".into(),
-            due: 4_000,
-        })
-        .unwrap();
-        let ev = s.hear(JOB_QUEUED, &body, 1_000);
-        assert_eq!(dues(&run(&hosted(true), &s, &ev, &[])), vec![4_000]);
     }
 
     #[test_id(t5uqg7y)]

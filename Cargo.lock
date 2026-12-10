@@ -1750,7 +1750,6 @@ dependencies = [
  "spira-config",
  "spira-desired-state",
  "spira-otel",
- "spira-pub",
  "spira-store",
  "store-view",
  "tsd",

@@ -14,7 +14,6 @@ use serde::{Deserialize, Serialize};
 use spira_store::lc_call::LcClient;
 
 const ROW_VERB: &str = "reconciler-row";
-const STRANDED_ROW: &str = "queue-stranded-runs";
 
 type Build = Arc<dyn Fn(&Links) -> Vec<Box<dyn Row>> + Send + Sync + RefUnwindSafe>;
 
@@ -25,10 +24,9 @@ pub struct RowSource {
     links: Links,
 }
 
-/// What a pass hands the rows (the repositories whose queued-job deadline is due) and what the rows hand back (builder calls asked for).
+/// What the rows hand back to a pass: the builder calls asked for.
 #[derive(Clone, Default)]
 pub struct Links {
-    pub stranded: Arc<Mutex<BTreeSet<String>>>,
     pub calls: Arc<AtomicU64>,
 }
 
@@ -140,8 +138,6 @@ pub struct PassIn {
     /// Whether the task's own tick asked, which is what the backstop period is counted on.
     pub tick: bool,
     pub woken: Vec<Woken>,
-    #[serde(default)]
-    pub stranded: BTreeSet<String>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -154,9 +150,6 @@ pub struct PassOut {
     /// Builder calls the fleet row asked for; the handler asks the scheduler for them.
     #[serde(default)]
     pub calls: u64,
-    /// The stranded-run row read what it was asked and found nothing left to do.
-    #[serde(default)]
-    pub stranded_settled: bool,
 }
 
 fn woken_wake(woken: &Woken) -> Wake {
@@ -269,14 +262,7 @@ impl RowHost {
             return Err("the engine did not start".into());
         };
         let mut out = PassOut::default();
-        *self
-            .source
-            .links
-            .stranded
-            .lock()
-            .unwrap_or_else(|p| p.into_inner()) = input.stranded.clone();
         let mut merge = |report: reconciler_engine::table::PassReport| {
-            out.stranded_settled |= report.satisfied.iter().any(|r| r == STRANDED_ROW);
             out.ran.extend(report.ran);
             out.stepped.extend(report.stepped);
             out.errors

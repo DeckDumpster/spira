@@ -147,12 +147,6 @@ pub struct Config {
     pub memo: Arc<std::sync::Mutex<Memo>>,
     /// Epoch seconds at which a condition this pass saw only time will change: the observers arm them, the pass reports the next.
     pub deadlines: Arc<std::sync::Mutex<Vec<u64>>>,
-    /// Seconds a job may sit queued before its runner is judged gone.
-    pub stranded_min_age: u64,
-    /// Seconds a stranded run's rerun waits for its cancel.
-    pub cancel_wait_secs: u64,
-    /// The lowercase `owner/name` of each repository whose queued-job deadline has fallen due: the only ones the stranded-run check reads.
-    pub stranded_due: std::collections::BTreeSet<String>,
 }
 
 pub const MAIN_REF: &str = "local/main";
@@ -187,16 +181,6 @@ pub struct Mail {
 pub trait Host: Send + Sync {
     /// One spira-lc verb; `Err` on a refusal or a store that does not answer.
     fn lc(&self, argv: &[&str]) -> Result<String, String>;
-    /// `<bead> <tip> <epoch>` per CERTIFIED bead with a `spira/<bead>` branch in `repo`.
-    fn certified_list(&self, repo: &Path) -> String;
-    /// `rune task|reactive|partitions|for-labels ...` and `repo landref <name>`.
-    fn config(&self, argv: &[&str]) -> String;
-    /// `Err` when a listing it reads did not answer: nothing can be said of stranded runs.
-    fn stranded_runners(&self, repo: &Path) -> Result<String, String>;
-    /// The lowercase `owner/name` the forge knows `repo` by; `None` when it has no forge remote.
-    fn forge_slug(&self, _repo: &Path) -> Option<String> {
-        None
-    }
     fn send_mail(&self, mail: &Mail) -> Result<(), String>;
     /// Files an incident-lane bead; the id.
     fn file_incident(
@@ -269,8 +253,6 @@ impl Config {
         "SPIRA_INSTANCE",
         "SPIRA_NO_PROGRESS_BREAKER_CLAIMS",
         "SPIRA_NO_PROGRESS_BREAKER_WINDOW_MINUTES",
-        "SPIRA_STRANDED_RUNNER_MIN_AGE",
-        "SPIRA_RECONCILER_CANCEL_WAIT_SECS",
         "SPIRA_HOLD_DIAGNOSIS_DEADLINE_SECS",
         "SPIRA_HOLD_DIAGNOSIS_FALLBACK",
         "SPIRA_WARDEN_LABEL",
@@ -365,9 +347,6 @@ impl Config {
             lc_client: None,
             memo: Arc::default(),
             deadlines: Arc::default(),
-            stranded_min_age: parsed::<u64>(get, "SPIRA_STRANDED_RUNNER_MIN_AGE")?,
-            cancel_wait_secs: parsed::<u64>(get, "SPIRA_RECONCILER_CANCEL_WAIT_SECS")?,
-            stranded_due: Default::default(),
             seams,
             spira_run,
             spira_home,
@@ -443,13 +422,6 @@ impl Config {
                 }
             }
             other => other,
-        }
-    }
-
-    fn ref_sha(&self, repo: &Path, name: &str) -> Option<String> {
-        match self.ref_read(repo, name) {
-            Ref::Sha(s) => Some(s),
-            _ => None,
         }
     }
 
@@ -529,37 +501,6 @@ impl Config {
         let answer = ask()?;
         self.hold(&key, answer.clone());
         Some(answer)
-    }
-
-    fn certified_list(&self, repo: &Path) -> String {
-        match &self.host {
-            Some(h) => h.certified_list(repo),
-            None => run_cmd(
-                &self.seams.queue_helpers,
-                &["certified-list", &repo.to_string_lossy()],
-            ),
-        }
-    }
-
-    fn config(&self, argv: &[&str]) -> String {
-        match &self.host {
-            Some(h) => h.config(argv),
-            None => run_cmd(&self.seams.spira_config, argv),
-        }
-    }
-
-    fn stranded_runners(&self, repo: &Path) -> Result<String, String> {
-        match &self.host {
-            Some(h) => h.stranded_runners(repo),
-            None => run_cmd_stdout(
-                &self.seams.forge,
-                &["stranded-runners", &repo.to_string_lossy()],
-            ),
-        }
-    }
-
-    fn forge_slug(&self, repo: &Path) -> Option<String> {
-        self.host.as_ref()?.forge_slug(repo)
     }
 
     pub fn send_mail(&self, mail: &Mail) -> Result<(), String> {
@@ -919,33 +860,6 @@ fn repo_root(name: &str, repo_map: &Option<PathBuf>) -> Option<PathBuf> {
         .map(|(_, p)| p)
 }
 
-fn repo_map_names(repo_map: &Option<PathBuf>) -> Vec<String> {
-    let mut names: Vec<String> = repo_map_rows(repo_map)
-        .into_iter()
-        .map(|(n, _)| n)
-        .collect();
-    names.sort();
-    names.dedup();
-    names
-}
-
-fn queue_repo_names(queue_dir: &Path) -> Vec<String> {
-    let mut out = Vec::new();
-    let entries = match fs::read_dir(queue_dir) {
-        Ok(e) => e,
-        Err(_) => return out,
-    };
-    for entry in entries.flatten() {
-        if entry.path().is_dir() {
-            if let Some(name) = entry.file_name().to_str() {
-                out.push(name.to_string());
-            }
-        }
-    }
-    out.sort();
-    out
-}
-
 /// The words systemd names a unit's file and active states by; any other answer is unreadable.
 pub fn is_state_word(word: &str) -> bool {
     const KNOWN: &[&str] = &[
@@ -968,191 +882,6 @@ pub fn is_state_word(word: &str) -> bool {
     KNOWN.contains(&word)
 }
 
-// ──────────────────────────────────────────────────────────────────────────────
-// Queue: structural checks
-// ──────────────────────────────────────────────────────────────────────────────
-
-fn branch_mergeable(git: &str, repo: &Path, base: &str, branch: &str) -> Option<bool> {
-    let out = spira_config::bounded::bounded(git)
-        .arg("-C")
-        .arg(repo)
-        .args([
-            "-c",
-            &format!("attr.tree={base}"),
-            "merge-tree",
-            "--write-tree",
-            "--no-messages",
-            base,
-            branch,
-        ])
-        .stderr(Stdio::null())
-        .output()
-        .ok()?;
-    let text = String::from_utf8_lossy(&out.stdout);
-    let first = text.lines().next().unwrap_or("");
-    let tree_id = first.len() >= 40 && first.bytes().all(|b| b.is_ascii_hexdigit());
-    match out.status.code() {
-        Some(0) if tree_id => Some(true),
-        Some(1) if tree_id => Some(false),
-        _ => None,
-    }
-}
-
-fn mergeable_remembered(cfg: &Config, repo: &Path, base: &str, branch: &str) -> Option<bool> {
-    let key = cfg
-        .ref_sha(repo, base)
-        .zip(cfg.ref_sha(repo, &format!("refs/heads/{branch}")))
-        .map(|(b, t)| format!("merge:{}:{b}:{t}", repo.display()));
-    cfg.remembered(key, || {
-        branch_mergeable(&cfg.seams.git, repo, base, branch).map(|m| m.to_string())
-    })
-    .map(|m| m == "true")
-}
-
-fn observe_queue_mergeable(cfg: &Config) -> Vec<Check> {
-    let mut checks = Vec::new();
-    for repo_name in queue_repo_names(&cfg.queue_dir) {
-        let repo_path = match repo_root(&repo_name, &cfg.repo_map) {
-            Some(p) => p,
-            None => continue,
-        };
-        let base = cfg.config(&["repo", "landref", &repo_name]);
-        let base = base.trim();
-        if base.is_empty() {
-            continue;
-        }
-        let out = cfg.certified_list(&repo_path);
-        for line in out.lines() {
-            let Some(id) = line.split_whitespace().next() else {
-                continue;
-            };
-            let branch = format!("spira/{id}");
-            let branch = branch.as_str();
-            let key = format!("queue-mergeable:{}:{}", repo_name, id);
-            let raw = match mergeable_remembered(cfg, &repo_path, base, branch) {
-                None => RawStatus::Unobservable {
-                    reason: format!("cannot read {} in {}", branch, repo_name),
-                },
-                Some(true) => RawStatus::Satisfied,
-                Some(false) => RawStatus::Gap {
-                    desired: format!("{} merges onto {}", branch, base),
-                    observed: "conflict".into(),
-                    since_hint: None,
-                },
-            };
-            checks.push(Check {
-                key,
-                raw,
-                remedy: Remedy::Command {
-                    program: cfg.seams.queue.clone(),
-                    args: vec![
-                        "eject".into(),
-                        id.to_string(),
-                        "--reason".into(),
-                        "reconciler: certified branch no longer merges onto its base — needs rebase".into(),
-                        repo_name.clone(),
-                    ],
-                },
-            });
-        }
-    }
-    checks
-}
-
-const STRANDED_RUN_PREFIX: &str = "queue-stranded-run:";
-
-struct StrandedRun {
-    run: String,
-    job: String,
-    label: String,
-    queued: String,
-    runner: String,
-}
-
-fn stranded_runs(out: &str) -> Vec<StrandedRun> {
-    let mut runs: Vec<StrandedRun> = Vec::new();
-    for line in out.lines().filter(|l| l.starts_with("STRANDED ")) {
-        let field = |name: &str| {
-            line.split_whitespace()
-                .find_map(|w| w.strip_prefix(name))
-                .unwrap_or_default()
-                .to_string()
-        };
-        let run = field("run=");
-        if run.is_empty() || runs.iter().any(|r| r.run == run) {
-            continue;
-        }
-        let job = line
-            .split_once("job=\"")
-            .and_then(|(_, rest)| rest.split_once("\" label="))
-            .map(|(j, _)| j.to_string())
-            .unwrap_or_default();
-        runs.push(StrandedRun {
-            run,
-            job,
-            label: field("label="),
-            queued: field("queued="),
-            runner: field("runner="),
-        });
-    }
-    runs
-}
-
-fn observe_queue_stranded_runs(cfg: &Config) -> Vec<Check> {
-    let mut checks = Vec::new();
-    for repo_name in repo_map_names(&cfg.repo_map) {
-        let Some(repo_path) = repo_root(&repo_name, &cfg.repo_map) else {
-            continue;
-        };
-        if !cfg
-            .forge_slug(&repo_path)
-            .is_some_and(|slug| cfg.stranded_due.contains(&slug))
-        {
-            continue;
-        }
-        let repo_str = repo_path.to_string_lossy().to_string();
-        let out = match cfg.stranded_runners(&repo_path) {
-            Ok(out) => out,
-            Err(reason) => {
-                checks.push(Check {
-                    key: format!("queue-stranded-runs:{repo_name}"),
-                    raw: RawStatus::Unobservable {
-                        reason: format!(
-                            "cannot tell whether {repo_name} has stranded runs: {reason}"
-                        ),
-                    },
-                    remedy: Remedy::Escalate,
-                });
-                continue;
-            }
-        };
-        for StrandedRun {
-            run,
-            job,
-            label,
-            queued,
-            runner,
-        } in stranded_runs(&out)
-        {
-            let waited = queued.trim_end_matches('s').parse::<u64>().unwrap_or(0);
-            checks.push(Check {
-                key: format!("{STRANDED_RUN_PREFIX}{repo_name}:{run}"),
-                raw: RawStatus::Gap {
-                    desired: "every queued job's runner label is carried by an online runner".into(),
-                    observed: format!("run {run} queued on {label}, runner gone"),
-                    since_hint: Some(cfg.now_secs.saturating_sub(waited.max(cfg.grace_secs))),
-                },
-                remedy: Remedy::Noted {
-                    note: format!("repo={repo_name} run={run} job=\"{job}\" label={label} queued={queued} runner={runner}"),
-                    program: cfg.seams.forge.clone(),
-                    args: vec!["workflow-rerun".into(), repo_str.clone(), run, WAIT_CANCEL_FLAG.into(), cfg.cancel_wait_secs.to_string()],
-                },
-            });
-        }
-    }
-    checks
-}
-
 fn orphan_reading(out: &str) -> RawStatus {
     let Ok(v) = serde_json::from_str::<serde_json::Value>(out.trim()) else {
         return RawStatus::Unobservable {
@@ -1173,127 +902,6 @@ fn orphan_reading(out: &str) -> RawStatus {
         observed: ids.join(" "),
         since_hint: None,
     }
-}
-
-const LANDED_BATCH_PREFIX: &str = "batch-landed:";
-
-struct GreenBatch {
-    id: String,
-    repo: String,
-    version: String,
-    head: String,
-}
-
-fn green_batches(out: &str) -> Option<Vec<GreenBatch>> {
-    let v: serde_json::Value = serde_json::from_str(out.trim()).ok()?;
-    let text = |b: &serde_json::Value, k: &str| match b.get(k) {
-        Some(serde_json::Value::String(s)) => Some(s.clone()),
-        Some(n @ serde_json::Value::Number(_)) => Some(n.to_string()),
-        _ => None,
-    };
-    Some(
-        v.as_array()?
-            .iter()
-            .filter(|b| b.get("state").and_then(|s| s.as_str()) == Some("GREEN"))
-            .filter_map(|b| {
-                Some(GreenBatch {
-                    id: text(b, "batch_id")?,
-                    repo: text(b, "repo")?,
-                    version: text(b, "version")?,
-                    head: text(b, "head")?,
-                })
-            })
-            .filter(|g| !g.head.is_empty())
-            .collect(),
-    )
-}
-
-fn head_on_ref(cfg: &Config, repo: &Path, head: &str, landref: &str) -> Option<bool> {
-    let key = cfg
-        .ref_sha(repo, landref)
-        .map(|l| format!("anc:{}:{head}:{l}", repo.display()));
-    cfg.remembered(key, || {
-        head_on_ref_asked(cfg, repo, head, landref).map(|a| a.to_string())
-    })
-    .map(|a| a == "true")
-}
-
-fn head_on_ref_asked(cfg: &Config, repo: &Path, head: &str, landref: &str) -> Option<bool> {
-    let status = spira_config::bounded::bounded(&cfg.seams.git)
-        .args([
-            "-C",
-            &repo.to_string_lossy(),
-            "merge-base",
-            "--is-ancestor",
-            head,
-            landref,
-        ])
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .status()
-        .ok()?;
-    match status.code() {
-        Some(0) => Some(true),
-        Some(1) => Some(false),
-        _ => None,
-    }
-}
-
-fn observe_landed_batches(cfg: &Config) -> Vec<Check> {
-    let out = cfg
-        .lc(&["list", "--batches", "--window", "1"])
-        .unwrap_or_default();
-    let Some(greens) = green_batches(&out) else {
-        return vec![Check {
-            key: "batch-landed".into(),
-            raw: RawStatus::Unobservable {
-                reason: "spira-lc list --batches gave no readable answer".into(),
-            },
-            remedy: Remedy::Escalate,
-        }];
-    };
-    let mut checks = Vec::new();
-    for g in greens {
-        let Some(repo_path) = repo_root(&g.repo, &cfg.repo_map) else {
-            continue;
-        };
-        let landref = cfg.config(&["repo", "landref", &g.repo]);
-        let landref = landref.trim();
-        if landref.is_empty() {
-            continue;
-        }
-        let raw = match head_on_ref(cfg, &repo_path, &g.head, landref) {
-            None => RawStatus::Unobservable {
-                reason: format!("cannot compare {} with {} in {}", g.head, landref, g.repo),
-            },
-            Some(false) => RawStatus::Satisfied,
-            Some(true) => RawStatus::Gap {
-                desired: format!("batch {} LANDED", g.id),
-                observed: format!("GREEN with head {} already on {}", g.head, landref),
-                since_hint: None,
-            },
-        };
-        checks.push(Check {
-            key: format!("{LANDED_BATCH_PREFIX}{}:{}", g.repo, g.id),
-            raw,
-            remedy: Remedy::Command {
-                program: cfg.seams.spira_lc.clone(),
-                args: vec![
-                    "land".into(),
-                    g.id.clone(),
-                    "--expect".into(),
-                    "GREEN".into(),
-                    "--version".into(),
-                    g.version.clone(),
-                    "--actor".into(),
-                    "reconciler".into(),
-                    "--sha".into(),
-                    g.head.clone(),
-                ],
-            },
-        });
-    }
-    checks
 }
 
 fn observe_lc_orphans(cfg: &Config) -> Check {

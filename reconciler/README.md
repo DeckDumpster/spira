@@ -16,7 +16,7 @@ Library entry points used by the scheduler: `Config`, `Seams`, `Host` (a trait f
 Config keys read by `Config::from_lookup`: `SPIRA_RUN`, `SPIRA_RECONCILER_GRACE_SECS`,
 `SPIRA_RECONCILER_SHADOW_KINDS`, `SPIRA_MAX_DWARVES`, `SPIRA_MAX_LIVE_DWARVES`, `SPIRA_QUEUE_DIR`,
 `SPIRA_REPO_MAP`, `SPIRA_RELEASES`, `SPIRA_MAIL`, `SPIRA_INSTANCE`,
-`SPIRA_STRANDED_RUNNER_MIN_AGE`, `SPIRA_MAIN_HEALTH_ACTIVATION_GRACE_SECS`,
+`SPIRA_MAIN_HEALTH_ACTIVATION_GRACE_SECS`,
 `SPIRA_MAIN_HEALTH_FENCE_DEADLINE_SECS`, `SPIRA_NO_PROGRESS_BREAKER_CLAIMS`, `SPIRA_NO_PROGRESS_BREAKER_WINDOW_MINUTES`, `SPIRA_METRICS_ENDPOINT`.
 
 The scheduler's cadence key is `SPIRA_RUNTIME_RECONCILER_BACKSTOP_SECS`, the longest a pass may be put off.
@@ -42,18 +42,10 @@ built by `rows::duties` (`duty_row`) over the same observers the checks used, or
 |---|---|---|
 | `fleet` | builders short of the claimable work, bounded by `SPIRA_MAX_LIVE_DWARVES` | one call of the scheduler for builders |
 | `lc-orphans` | items in delivery with no open batch | `spira-lc requeue-orphans --apply --only <item>` |
-| `batch-landed` | green batches whose head is on the land ref | `spira-lc land` of one batch |
-| `queue-mergeable` | certified branches that no longer merge | `queue eject` of one branch |
-| `queue-stranded-runs` | CI jobs stranded with no runner; the forge is asked only for a repository whose queued-job deadline is due | `forge` rerun of one job |
-| `main-health` | a landing ref failing the fence | none declared: the gap is handed to Ops once it has stood `SPIRA_RECONCILER_GRACE_SECS` |
 
-`junk-row`, `hold-lift` and `epic-edges` are not rows of this engine: each is a decider on the scheduler (`deciders/<name>/`), taking one step per turn from the store and handing a gap it cannot close to an incident. Nor are the host rows `units`, `disk`, `cockpit`, `release`, `untagged-images` and `queue-lock-age`: each is a decider over what the `source-host` program reads, which also runs their steps.
-
-One more row, `transition-topics` (`rows::transitions`), backs up the store's publisher. Its gap is the number of
-recorded transitions whose retained `bead/<id>/state` value is not their message, judged over every live record and
-every ended one this process saw live and has not heard end, or whose topic says live or `DROPPED`. One step is `spira-lc republish-state` of one bead. A commit
-younger than two seconds is still on its way, and the retained values are unknown, not stale, while the broker is not
-mirrored.
+`junk-row`, `hold-lift` and `epic-edges` are not rows of this engine: each is a decider on the scheduler (`deciders/<name>/`), taking one step per turn from the store and handing a gap it cannot close to an incident. Nor are the host rows `units`, `disk`, `cockpit`, `release`, `untagged-images` and `queue-lock-age`: each is a decider over what the `source-host` program reads, which also runs their steps. `batch-landed`, `queue-mergeable`, `queue-stranded-runs`, `main-health` and
+`transition-topics` are deciders over what the `source-reconciler` program reads of git, the forge and the broker;
+`observe_main_health` is the fence read it runs.
 
 `perform_remedy` carries the acts out. Remedy steps that are `spira-lc` verbs the store serves go over the store's
 socket; the rest run as bounded child programs.
