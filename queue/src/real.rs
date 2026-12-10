@@ -379,6 +379,31 @@ impl Git for RealGit {
             c
         })
     }
+    fn remote_tip(
+        &self,
+        repo: &Path,
+        remote: &str,
+        branch: &str,
+    ) -> Result<Option<String>, String> {
+        let o = git(repo)
+            .args(["ls-remote", "--exit-code", remote])
+            .arg(format!("refs/heads/{branch}"))
+            .stdin(Stdio::null())
+            .counted()
+            .output()
+            .map_err(|e| e.to_string())?;
+        match o.status.code() {
+            Some(0) => Ok(String::from_utf8_lossy(&o.stdout)
+                .split_whitespace()
+                .next()
+                .map(str::to_string)),
+            Some(2) => Ok(None),
+            _ => Err(format!(
+                "ls-remote {remote} {branch}: {}",
+                String::from_utf8_lossy(&o.stderr).trim()
+            )),
+        }
+    }
     fn log_range(&self, repo: &Path, range: &str) -> Result<Vec<RangeCommit>, String> {
         let o = git(repo)
             .args(["log", "-z", "--format=%H%x1f%P%x1f%s", range])
@@ -1195,6 +1220,34 @@ impl Lib for RealLib {
             &["-q".to_string(), remote.to_string(), refspec.to_string()],
         )
         .stderr(Stdio::null()))
+    }
+    fn push_leased(
+        &self,
+        path: &Path,
+        remote: &str,
+        refspec: &str,
+        branch: &str,
+        expect: &str,
+    ) -> Result<(), String> {
+        let o = crate::ops::helpers::git_push_cmd(
+            path,
+            &[
+                "-q".to_string(),
+                format!("--force-with-lease=refs/heads/{branch}:{expect}"),
+                remote.to_string(),
+                refspec.to_string(),
+            ],
+        )
+        .stdin(Stdio::null())
+        .output()
+        .map_err(|e| e.to_string())?;
+        if o.status.success() {
+            return Ok(());
+        }
+        Err(format!(
+            "push {refspec} to {remote}: {}",
+            String::from_utf8_lossy(&o.stderr).trim()
+        ))
     }
     fn rebase(&self, branch: &str, onto: &str, path: &Path, name: &str) -> Result<(), String> {
         let (rc, why) = self.answer(

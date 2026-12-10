@@ -178,6 +178,9 @@ pub trait Git {
     /// `symbolic-ref -q --short HEAD`.
     fn current_branch(&self, repo: &Path) -> Option<String>;
     fn fetch(&self, repo: &Path, remote: &str, branch: &str) -> Result<(), String>;
+    /// The tip of `branch` as the remote itself reports it (`ls-remote`); `None` when it has none.
+    fn remote_tip(&self, repo: &Path, remote: &str, branch: &str)
+        -> Result<Option<String>, String>;
     /// `log -z --format=%H%x1f%P%x1f%s <range>`, newest first.
     fn log_range(&self, repo: &Path, range: &str) -> Result<Vec<RangeCommit>, String>;
     /// `cat-file -e <sha>^{commit}`.
@@ -341,6 +344,15 @@ pub trait Lib {
     ) -> Divergence;
     /// R12: `spira_git_push <path> -q <remote> <refspec>`.
     fn push(&self, path: &Path, remote: &str, refspec: &str) -> bool;
+    /// `refspec` pushed so that it takes effect only if `branch` is at `expect` at the remote.
+    fn push_leased(
+        &self,
+        path: &Path,
+        remote: &str,
+        refspec: &str,
+        branch: &str,
+        expect: &str,
+    ) -> Result<(), String>;
     /// R13: Ok, or Err(REBASE_FAILURE).
     fn rebase(&self, branch: &str, onto: &str, path: &Path, name: &str) -> Result<(), String>;
     fn land_subject(&self, id: &str) -> String;

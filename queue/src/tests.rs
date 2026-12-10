@@ -26,6 +26,23 @@ mod verdict;
 
 // ------------------------------------------------------------------------------- fakes
 
+#[allow(
+    clippy::disallowed_methods,
+    reason = "test scaffolding: a real bare remote the fakes talk to"
+)]
+fn bare_git(dir: &Path, args: &[&str]) -> Result<String, String> {
+    let o = std::process::Command::new("git")
+        .arg("-C")
+        .arg(dir)
+        .args(args)
+        .output()
+        .map_err(|e| e.to_string())?;
+    if o.status.success() {
+        return Ok(String::from_utf8_lossy(&o.stdout).trim().to_string());
+    }
+    Err(String::from_utf8_lossy(&o.stderr).trim().to_string())
+}
+
 #[derive(Default)]
 struct FGit {
     refs: RefCell<BTreeMap<String, String>>,
@@ -74,6 +91,10 @@ struct FGit {
     materialise: Cell<bool>,
     /// A sha `worktree_add_detached` refuses to check out.
     add_refused: RefCell<Option<String>>,
+    /// A bare repository standing for the remote: `remote_tip` and `push_leased` go to it.
+    real_remote: RefCell<Option<PathBuf>>,
+    /// Run once, after the next fetch has read the remote.
+    after_fetch: RefCell<Option<Box<dyn FnOnce()>>>,
     /// The sha `revert_onto` answers for a commit; a commit not listed answers `rv-<commit>`.
     revert_shas: RefCell<BTreeMap<String, String>>,
     /// Commits whose revert conflicts, with the paths named.
@@ -149,10 +170,31 @@ impl Git for FGit {
     fn current_branch(&self, _: &Path) -> Option<String> {
         self.current.borrow().clone()
     }
+    fn remote_tip(&self, _: &Path, remote: &str, branch: &str) -> Result<Option<String>, String> {
+        self.calls
+            .borrow_mut()
+            .push(format!("remote_tip {remote} {branch}"));
+        if let Some(dir) = self.real_remote.borrow().as_ref() {
+            return Ok(bare_git(
+                dir,
+                &[
+                    "rev-parse",
+                    "--verify",
+                    "-q",
+                    &format!("refs/heads/{branch}"),
+                ],
+            )
+            .ok());
+        }
+        Ok(self.get(&format!("refs/remotes/{remote}/{branch}")))
+    }
     fn fetch(&self, _: &Path, remote: &str, branch: &str) -> Result<(), String> {
         self.calls
             .borrow_mut()
             .push(format!("fetch {remote} {branch}"));
+        if let Some(moved) = self.after_fetch.borrow_mut().take() {
+            moved();
+        }
         if let Some((refname, sha)) = self.arrives.borrow().clone() {
             self.set(&refname, &sha);
         }
@@ -462,6 +504,8 @@ struct FLib {
     diverged: Cell<bool>,
     cannot_check: Cell<bool>,
     push_ok: Cell<bool>,
+    /// A bare repository standing for the remote: `push_leased` goes to it.
+    real_remote: RefCell<Option<PathBuf>>,
     /// What `create_bug` answers (None: bd created nothing).
     bug_id: RefCell<Option<String>>,
     /// When set, what `create_bug` fails with, whatever `bug_id` holds.
@@ -595,6 +639,30 @@ impl Lib for FLib {
     fn push(&self, _: &Path, remote: &str, refspec: &str) -> bool {
         self.log(format!("push {remote} {refspec}"));
         self.push_ok.get()
+    }
+    fn push_leased(
+        &self,
+        path: &Path,
+        remote: &str,
+        refspec: &str,
+        branch: &str,
+        expect: &str,
+    ) -> Result<(), String> {
+        self.log(format!("push {remote} {refspec}"));
+        self.log(format!("lease {branch} {expect}"));
+        if let Some(dir) = self.real_remote.borrow().as_ref() {
+            let _ = path;
+            let lease = format!("--force-with-lease=refs/heads/{branch}:{expect}");
+            return bare_git(
+                dir,
+                &["push", "-q", &lease, &dir.to_string_lossy(), refspec],
+            )
+            .map(|_| ());
+        }
+        self.push_ok
+            .get()
+            .then_some(())
+            .ok_or_else(|| "push refused".into())
     }
     fn rebase(&self, br: &str, onto: &str, _: &Path, _: &str) -> Result<(), String> {
         self.log(format!("rebase {br} {onto}"));
@@ -2598,6 +2666,7 @@ impl T {
             diverged: Cell::new(false),
             cannot_check: Cell::new(false),
             push_ok: Cell::new(true),
+            real_remote: RefCell::new(None),
             bug_id: RefCell::new(Some("sp-fix1".into())),
             bug_not_filed: RefCell::default(),
             amend_ok: Cell::new(true),
