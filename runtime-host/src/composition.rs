@@ -151,11 +151,7 @@ impl<S: Pinned, E: 'static> Composition<S, E> {
         let mut all: Vec<&'static str> = self
             .all()
             .flat_map(|t| t.reads.prefixes().iter().copied())
-            .chain(
-                s.checks()
-                    .into_iter()
-                    .flat_map(|c| c.reg.wake.unwrap_or_default().reads),
-            )
+            .chain(s.checks().into_iter().flat_map(|c| c.reg.wake.unwrap_or_default().reads))
             .collect();
         all.sort_unstable();
         all.dedup();
@@ -167,11 +163,7 @@ impl<S: Pinned, E: 'static> Composition<S, E> {
         let mut all: Vec<PathBuf> = self
             .all()
             .flat_map(|t| (t.files)(s))
-            .chain(
-                s.checks()
-                    .into_iter()
-                    .flat_map(|c| c.reg.wake.unwrap_or_default().files),
-            )
+            .chain(s.checks().into_iter().flat_map(|c| c.reg.wake.unwrap_or_default().files))
             .collect();
         all.sort_unstable();
         all.dedup();
@@ -205,7 +197,11 @@ impl<S: Pinned, E: 'static> Composition<S, E> {
     pub fn routes(&self) -> &BTreeMap<&'static str, Runner<E>> {
         self.routes.get_or_init(|| {
             let mut out = BTreeMap::new();
-            for (name, r) in self.all().flat_map(|t| t.runners.iter()).chain(self.shared) {
+            for (name, r) in self
+                .all()
+                .flat_map(|t| t.runners.iter())
+                .chain(self.shared)
+            {
                 out.entry(*name).or_insert(*r);
             }
             out

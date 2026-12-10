@@ -837,10 +837,13 @@ pub fn fragment(p: &Page) -> String {
 mod tests {
     use super::*;
 
-    fn drawn(lines: &[&str]) -> String {
-        let snap = Snapshot::default();
-        let mut view = lcview::view(&snap);
-        view.programs.lines = lines.iter().map(|l| l.to_string()).collect();
+    fn drawn(programs: Result<&str, &str>) -> String {
+        let mut snap = Snapshot::default();
+        match lcview::stopped_programs(programs.map(String::from).map_err(String::from)) {
+            Ok(p) => snap.programs_stopped = p,
+            Err(e) => snap.programs_error = Some(e),
+        }
+        let view = lcview::view(&snap);
         let flight =
             Flight::from_snapshot(&cockpit_ops::health::model::Snapshot::parse(""), None, 60);
         let page = Page {
@@ -854,11 +857,16 @@ mod tests {
         main_html(&page)
     }
 
+    const STOPPED: &str = r#"[{"name":"worker-git","kind":"worker","state":"stopped","how":"exit status: 3","since":1000},{"name":"source-net","kind":"source","state":"running"}]"#;
+
     #[test_id(tusd3bw)]
     #[test]
-    fn the_overview_names_a_stopped_program_and_adds_no_line_when_all_run() {
-        let stopped = drawn(&["worker-git stopped 2h ago: exit status: 3"]);
-        assert!(stopped.contains("worker-git stopped 2h ago"), "{stopped}");
-        assert!(!drawn(&[]).contains("<span class=k>programs</span>"));
+    fn the_overview_names_a_stopped_program_adds_no_line_when_all_run_and_says_unknown_when_unread()
+    {
+        let stopped = drawn(Ok(STOPPED));
+        assert!(stopped.contains("worker-git stopped"), "{stopped}");
+        assert!(!stopped.contains("source-net"));
+        assert!(!drawn(Ok("[]")).contains("<span class=k>programs</span>"));
+        assert!(drawn(Err("no answer")).contains("programs unknown"));
     }
 }

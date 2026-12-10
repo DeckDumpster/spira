@@ -233,11 +233,15 @@ impl Hosted {
         self.programs
             .iter()
             .map(|(program, idle)| {
-                let gone = idle
-                    .lock()
-                    .unwrap_or_else(|e| e.into_inner())
-                    .iter_mut()
-                    .find_map(|r| r.child.exited());
+                let gone = {
+                    let mut idle = idle.lock().unwrap_or_else(|e| e.into_inner());
+                    let ended: Vec<_> = idle.iter_mut().map(|r| r.child.exited()).collect();
+                    ended
+                        .iter()
+                        .all(Option::is_some)
+                        .then(|| ended.into_iter().flatten().next())
+                        .flatten()
+                };
                 if let Some(how) = gone {
                     self.stopped(program, &how);
                 }

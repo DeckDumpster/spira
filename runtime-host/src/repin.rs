@@ -31,8 +31,7 @@ struct State {
 }
 
 /// Settings read again over the keys a re-pin took, in the process's own environment.
-pub type Reload<S> =
-    Arc<dyn Fn(&dyn Fn(&str) -> Result<String, String>) -> Result<S, String> + Send + Sync>;
+pub type Reload<S> = Arc<dyn Fn(&dyn Fn(&str) -> Result<String, String>) -> Result<S, String> + Send + Sync>;
 
 pub struct Repin<S: 'static, E: 'static> {
     composition: &'static Composition<S, E>,
@@ -181,12 +180,7 @@ impl<S: Pinned, E: 'static> Repin<S, E> {
             .collect();
         let refused: Vec<String> = rebuilt
             .iter()
-            .filter(|(name, _)| {
-                status
-                    .tasks
-                    .iter()
-                    .any(|t| t.name == *name && t.refused.is_none())
-            })
+            .filter(|(name, _)| status.tasks.iter().any(|t| t.name == *name && t.refused.is_none()))
             .filter_map(|(name, reg)| Some(format!("{name}: {}", reg.refused.as_ref()?)))
             .collect();
         if !refused.is_empty() {
@@ -381,15 +375,10 @@ mod tests {
 
     #[test_id(t293pow)]
     #[test]
-    fn a_re_pin_to_a_value_the_task_refuses_is_not_taken_and_waits_naming_the_task_and_the_reason()
-    {
+    fn a_re_pin_to_a_value_the_task_refuses_is_not_taken_and_waits_naming_the_task_and_the_reason() {
         let mut engine = engine_at("1");
         for (wanted, held, waits) in [
-            (
-                "0",
-                "1",
-                "re-pin refused: stepped: STEP must be a positive integer, got \"0\"",
-            ),
+            ("0", "1", "re-pin refused: stepped: STEP must be a positive integer, got \"0\""),
             ("2", "2", ""),
         ] {
             let repin = repin("1", wanted);

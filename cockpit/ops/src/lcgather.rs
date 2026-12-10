@@ -2246,4 +2246,41 @@ mod tests {
         write_document(&view, &held("halted"), &held("halted"), 0).unwrap();
         assert!(std::fs::read_to_string(&path).unwrap().contains("halted"));
     }
+
+    #[test]
+    fn the_programs_the_scheduler_reports_stopped_are_gathered_and_a_scheduler_that_cannot_be_asked_leaves_them_unknown(
+    ) {
+        let dir = testkit::TempDir::new("gather-programs");
+        let sock = dir.path().join("control.sock");
+        let listener = std::os::unix::net::UnixListener::bind(&sock).unwrap();
+        std::thread::spawn(move || {
+            let _ = runtime::socket::answer(&listener, &|argv| {
+                assert_eq!(argv, ["scheduler", "programs"]);
+                Ok(r#"[{"name":"worker-git","kind":"worker","state":"stopped","how":"exit status: 3","since":5000}]"#.to_string())
+            });
+        });
+        let lc = |_: &[&str]| Ok("[]".to_string());
+        let path = sock.display().to_string();
+        let answers = |key: &str| {
+            if key == "SPIRA_RUNTIME_SOCKET" {
+                Ok(path.clone())
+            } else {
+                Err(format!("{key} is not declared"))
+            }
+        };
+        let mut asked = Env {
+            cfg: &answers,
+            ..env(dir.path(), &lc)
+        };
+        let mut s = Snapshot::default();
+        gather_programs(&asked, &mut s);
+        assert_eq!(s.programs_error, None);
+        assert_eq!(s.programs_stopped.len(), 1);
+        assert_eq!(s.programs_stopped[0].name, "worker-git");
+        asked.cfg = &undeclared;
+        let mut s = Snapshot::default();
+        gather_programs(&asked, &mut s);
+        assert!(s.programs_error.is_some() && s.programs_stopped.is_empty());
+        assert!(crate::lcview::view(&s).programs.lines[0].contains("unknown"));
+    }
 }
