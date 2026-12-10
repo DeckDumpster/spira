@@ -489,6 +489,11 @@ fn resolve<S: crate::Settings>(
                     .flat_map(|d| crate::dirs::dirs_to_depth(d, depth)),
             ),
             Watch::File(r, path) => out.extend(root(r).map(|d| d.join(path))),
+            Watch::SubTreeTo(r, under, depth) => out.extend(
+                root(r)
+                    .iter()
+                    .flat_map(|d| crate::dirs::dirs_to_depth(&d.join(under), depth)),
+            ),
             Watch::Path(key) => out.extend(keyed(key)),
             Watch::PathTree(key) => {
                 out.extend(keyed(key).iter().flat_map(|d| crate::dirs::dirs_under(d)))
@@ -1500,6 +1505,22 @@ mod tests {
             [PathBuf::from("run/each/a"), PathBuf::from("run/maybe")]
         );
         assert!(files("", "").is_empty());
+    }
+
+    struct Beneath;
+
+    impl Plan for Beneath {
+        const WATCHES: &'static [Watch] = &[Watch::SubTreeTo(Root::Run, "sub", 1)];
+    }
+
+    #[test_id(tqzu8io)]
+    #[test]
+    fn a_decider_watches_the_directory_under_a_root_it_names() {
+        let row = composed!(Scripted<Beneath>, &[]);
+        assert_eq!(
+            (row.files)(&crate::fixture::Pins::of(&[])),
+            [PathBuf::from("run/sub")]
+        );
     }
 
     struct Deep;

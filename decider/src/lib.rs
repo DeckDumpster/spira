@@ -423,6 +423,8 @@ pub enum Watch {
         root: Root,
         path: &'static str,
     },
+    /// The directory `<root>/<under>` and the directories below it down to this many levels.
+    SubTreeTo(Root, &'static str, usize),
     /// The repository map.
     RepoMap,
     /// Each registered repository's `<common>/worktrees`.

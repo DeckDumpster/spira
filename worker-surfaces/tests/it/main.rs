@@ -5,6 +5,8 @@
 #[macro_use]
 extern crate spira_test_id;
 
+mod cr_cadence;
+
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
@@ -266,4 +268,144 @@ fn the_service_wakes_a_reader_once_through_the_running_program_and_fails_naming_
         !asked(&said, runtime::heartbeat::PING).is_empty(),
         "the other task's row still ran: {said:#?}"
     );
+}
+
+/// What an effect the test keeps instead of sending answers: `None` leaves it to the service.
+pub(crate) type Keep =
+    dyn Fn(&runtime::EffectSpec) -> Option<Result<String, String>> + Send + Sync;
+
+struct Kept {
+    effects: Effects,
+    said: std::sync::Mutex<Said>,
+    keep: Box<Keep>,
+}
+
+impl runtime::host::EffectRunner for Kept {
+    fn run(&self, key: &str, spec: &runtime::EffectSpec) -> Result<String, String> {
+        let said = (self.keep)(spec).unwrap_or_else(|| self.effects.run(key, spec));
+        self.said
+            .lock()
+            .unwrap()
+            .push((spec.name.clone(), spec.input.clone(), said.clone()));
+        said
+    }
+
+    fn class(&self, spec: &runtime::EffectSpec) -> runtime::pools::EffectClass {
+        self.effects.class(spec)
+    }
+}
+
+pub(crate) fn fixture(key: &str) -> String {
+    let fixture: toml::Table = spira_config::process::complete_fixture_text()
+        .parse()
+        .expect("complete.toml parses");
+    fixture["spira"][spira_config::registry::field_of(key)]
+        .as_str()
+        .unwrap_or_else(|| panic!("{key} has no value in the complete fixture"))
+        .to_string()
+}
+
+/// The task `task` and another run through the engine for ten minutes of virtual time with the
+/// program running or never started. `config` is what both the scheduler and the program read
+/// for each key it names; `facts` answers what the task asks the store for.
+pub(crate) fn hour_of(
+    task: &str,
+    running: bool,
+    run: &std::path::Path,
+    config: &[(&str, &str)],
+    facts: Option<Arc<dyn runtime::facts::FactSource>>,
+    keep: Box<Keep>,
+) -> Said {
+    let root = testkit::TempDir::new("surfaces-engine-path");
+    let mut pairs = vec![
+        ("SPIRA_RUN", run.to_string_lossy().into_owned()),
+        (
+            "SPIRA_LC_SOCKET",
+            root.path().join("no-store.sock").to_string_lossy().into_owned(),
+        ),
+        ("SPIRA_METRICS_ENDPOINT", String::new()),
+    ];
+    pairs.extend(config.iter().map(|(k, v)| (*k, v.to_string())));
+    let borrowed: Vec<(&str, &str)> = pairs.iter().map(|(k, v)| (*k, v.as_str())).collect();
+    let toml = spira_config::process::fixture_toml(root.path(), &borrowed);
+    let home = spira_config::resolve::locate_home_for_process().unwrap();
+    let settings = Settings::from_lookup(&|k| {
+        if let Some((_, v)) = config.iter().find(|(key, _)| *key == k) {
+            return Ok(v.to_string());
+        }
+        Ok(match k {
+            "SPIRA_TASK_MODE_OVERRIDES" => String::new(),
+            "SPIRA_POOL_CAP_CONTAINER" => "2".into(),
+            "SPIRA_LC_LIFECYCLE_ON_STORE" => "0".into(),
+            "SPIRA_RUNTIME_HEARTBEAT_URL" => String::new(),
+            "SPIRA_ASK_LABEL" => fixture(k),
+            k if k.ends_with("_CALENDAR") => fixture(k),
+            _ => "300".into(),
+        })
+    })
+    .expect("the settings resolve");
+    let registrations: Vec<_> = spira_runtime::registrations(&settings)
+        .into_iter()
+        .filter(|r| r.name == task || r.name == OTHER_TASK)
+        .collect();
+    assert_eq!(registrations.len(), 2, "{task} and {OTHER_TASK} are rows");
+    let bin = testkit::bin_exe(WORKER);
+    let once = Once {
+        dir: bin.parent().unwrap().to_path_buf(),
+        env: vec![
+            (
+                spira_config::process::TOML_ENV,
+                toml.to_string_lossy().into_owned(),
+            ),
+            ("SPIRA_HOME", home.to_string_lossy().into_owned()),
+            ("HOME", root.path().to_string_lossy().into_owned()),
+            ("PATH", std::env::var("PATH").unwrap_or_default()),
+        ],
+        started: AtomicBool::new(!running),
+    };
+    let declared = runtime::programs::declared(&testkit::manifest_dir().join("..")).unwrap();
+    let ours = declared.into_iter().find(|d| d.program == WORKER).unwrap();
+    let programs = Hosted::new([WORKER.to_string()], Arc::new(once)).running(WORKER, ours.effects);
+    let kept = Arc::new(Kept {
+        effects: Effects {
+            world: task_kernel::world::World {
+                run_dir: run.to_path_buf(),
+                ..Default::default()
+            },
+            programs: Some(Arc::new(programs)),
+            ..Effects::default()
+        },
+        said: Default::default(),
+        keep,
+    });
+    let now_ms = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_millis() as u64;
+    let clock = VirtualClock::new(now_ms);
+    let mut engine = Engine::open(MemJournal::new(), Arc::new(clock.clone()), registrations, 7)
+        .expect("the engine opens")
+        .with_sweep(60_000, Arc::new(Rev));
+    if let Some(facts) = facts {
+        engine = engine.with_facts(facts);
+    }
+    spira_runtime::start_causes(&mut engine, &settings, 0);
+    let mut driver = VirtualDriver::new(engine, clock, kept.clone());
+    let until = now_ms + 600_000;
+    loop {
+        let more = driver.step(until).expect("the loop runs");
+        for name in [task, OTHER_TASK] {
+            driver.engine_mut().wake(name);
+        }
+        if !more {
+            break;
+        }
+    }
+    let said = kept.said.lock().unwrap().clone();
+    said
+}
+
+/// That the other task's row asked for its ping after the entry at `from`.
+pub(crate) fn other_task_ran_after(said: &Said, from: usize) -> bool {
+    said[from..].iter().any(|(n, _, _)| n == runtime::heartbeat::PING)
 }

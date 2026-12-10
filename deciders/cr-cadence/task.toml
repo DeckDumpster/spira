@@ -1,0 +1,4 @@
+name = "cr-cadence"
+mode = "act"
+effects = ["cr-cadence.observe", "cr-cadence.open"]
+keys = ["SPIRA_RUNTIME_CR_CADENCE_SECS", "SPIRA_CR_TZ", "SPIRA_CR_OPEN_HOUR", "SPIRA_CR_STALE_DAYS"]

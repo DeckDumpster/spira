@@ -62,12 +62,10 @@ pub const TABLE: &[(&str, Runner)] = &[
             input,
         )
     }),
-    (runtime_watchers::cr_cadence::OBSERVE, |env, input| {
-        Watched(&env.world).cr_cadence_snapshot(input)
+    (deciders::cr_cadence::OBSERVE, |env, input| {
+        crate::cr_cadence::snapshot(&env.world, input)
     }),
-    (runtime_watchers::cr_cadence::OPEN, |env, _| {
-        Watched(&env.world).cr_open()
-    }),
+    (deciders::cr_cadence::OPEN, |_, _| crate::cr_cadence::open()),
     (mail_wake::OBSERVE, |env, input| {
         mail_wake::observe(input, now(env))
     }),

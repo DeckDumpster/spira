@@ -4306,6 +4306,7 @@ dependencies = [
 name = "worker-surfaces"
 version = "0.1.0"
 dependencies = [
+ "cr",
  "deciders",
  "mail",
  "ports",

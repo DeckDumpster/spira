@@ -1,0 +1,49 @@
+// The cr-cadence engine path: its row, composed from its directory's declaration, asks the running
+// surfaces program for the review records and the epoch the next review is due, and a program that
+// is not running fails the read by name while another task still runs.
+
+use deciders::cr_cadence as cadence;
+
+use crate::{hour_of, other_task_ran_after, WORKER};
+
+/// Pinned away from the shipped default, so a key the row does not read is seen.
+const CONFIG: &[(&str, &str)] = &[
+    (cadence::INTERVAL_KEY, "17"),
+    (cadence::STALE_KEY, "9"),
+    ("SPIRA_CR_TZ", "UTC"),
+    ("SPIRA_CR_OPEN_HOUR", "6"),
+];
+
+fn run_dir(root: &testkit::TempDir) -> std::path::PathBuf {
+    let run = root.path().join("run");
+    std::fs::create_dir_all(run.join("cr")).unwrap();
+    run
+}
+
+#[test_id(taiz77f)]
+#[test]
+fn the_running_program_reads_the_review_records_and_the_epoch_the_next_is_due_and_nothing_is_opened_before_it() {
+    let root = testkit::TempDir::new("cr-cadence-up");
+    let said = hour_of(cadence::NAME, true, &run_dir(&root), CONFIG, None, Box::new(|_| None));
+    let observed: Vec<_> = said.iter().filter(|(n, _, _)| n == cadence::OBSERVE).collect();
+    assert!(!observed.is_empty(), "{said:#?}");
+    let body = observed[0].2.as_ref().unwrap_or_else(|e| panic!("{e}: {said:#?}"));
+    let snap: cadence::Snapshot = serde_json::from_str(body).expect("the answer is a snapshot");
+    assert!(snap.reviews.is_empty() && snap.due_at > 0, "{body}");
+    assert!(said.iter().all(|(n, _, _)| n != cadence::OPEN), "{said:#?}");
+}
+
+#[test_id(tik31wz)]
+#[test]
+fn with_the_program_not_running_the_read_fails_naming_it_nothing_is_opened_and_another_task_runs() {
+    let root = testkit::TempDir::new("cr-cadence-down");
+    let said = hour_of(cadence::NAME, false, &run_dir(&root), CONFIG, None, Box::new(|_| None));
+    let read = said
+        .iter()
+        .position(|(n, _, _)| n == cadence::OBSERVE)
+        .expect("the read was asked");
+    let why = said[read].2.as_ref().unwrap_err();
+    assert!(why.contains(WORKER), "{why}");
+    assert!(said.iter().all(|(n, _, _)| n != cadence::OPEN), "{said:#?}");
+    assert!(other_task_ran_after(&said, read), "{said:#?}");
+}
