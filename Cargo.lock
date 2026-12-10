@@ -2799,7 +2799,6 @@ dependencies = [
  "task-declaration",
  "task-kernel",
  "tasks-alert",
- "tasks-batcher",
  "tasks-cockpit",
  "tasks-intake",
  "tasks-landing",
@@ -2820,6 +2819,7 @@ version = "0.1.0"
 dependencies = [
  "batcher-cut",
  "decider",
+ "deciders",
  "lifecycle",
  "runtime",
  "runtime-host",
@@ -2833,7 +2833,6 @@ dependencies = [
  "spira-runtime",
  "spira-test-id",
  "task-kernel",
- "tasks-batcher",
  "tasks-landing",
  "tasks-sentinel",
  "test-registry",
@@ -3162,39 +3161,6 @@ dependencies = [
  "testkit",
  "tsd",
  "watcher-pure",
-]
-
-[[package]]
-name = "tasks-batcher"
-version = "0.1.0"
-dependencies = [
- "batcher",
- "batcher-cut",
- "bead",
- "decider",
- "deciders",
- "forge",
- "landing-pass",
- "lifecycle",
- "queue",
- "release",
- "round-vm",
- "runtime",
- "runtime-host",
- "serde",
- "serde_json",
- "spira-config",
- "spira-pub",
- "spira-store",
- "spira-test-id",
- "store-view",
- "system-paths",
- "task-declaration",
- "task-kernel",
- "testenv",
- "testkit",
- "tsd",
- "watchtower",
 ]
 
 [[package]]
@@ -4202,16 +4168,20 @@ dependencies = [
 name = "worker-git"
 version = "0.1.0"
 dependencies = [
+ "batcher",
  "batcher-cut",
  "deciders",
  "forge",
  "landing-pass",
+ "lifecycle",
  "mail",
  "ports",
+ "release",
  "round-vm",
  "runtime",
  "runtime-host",
  "runtime-watchers",
+ "serde",
  "serde_json",
  "spira-config",
  "spira-otel",
@@ -4219,16 +4189,18 @@ dependencies = [
  "spira-runtime",
  "spira-store",
  "spira-test-id",
+ "store-view",
  "task-kernel",
  "tasks-alert",
- "tasks-batcher",
  "tasks-landing",
  "tasks-reconcile",
  "tasks-sentinel",
  "tasks-sweeps",
  "tasks-watch",
+ "testenv",
  "testkit",
  "toml",
+ "watchtower",
 ]
 
 [[package]]

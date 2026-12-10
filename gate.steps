@@ -42,7 +42,7 @@ own batcher/
 own batcher-cut/
 own queue/
 own round-vm/
-own tasks-batcher/src/batcher_local.rs
+own worker-git/src/batcher_local.rs
 
 bin SPIRA_LINT_BIN spira-lint
 # The suite runner is the tree's own (sp-isom7): how a tree's suites are staged and launched —
