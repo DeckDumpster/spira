@@ -9,7 +9,7 @@ rebase-stale, redrive and stopping a round's scopes; land, promote, eject, aband
 a forge batch's opening, arming and shots. Their legs start here as transient units.
 
 It also runs the landing chain's outside work: `sift`'s observe, base fetch and send-back (with
-its log copy); `landing`'s observe, fetch, deliveries, reopen, event, rebase, confine, force-push
+its log copy); `landing`'s observe, fetch, deliveries, reopen, event, ask (the concierge's mail), rebase, confine, force-push
 and pull-request create and automerge; `publish`'s observe, pushes, pull-request create and close,
 run cancel and rerun, CI start, record, retire and settle; and `queue.step`'s observe, forge read,
 push, pull-request close, run cancel and rerun, the record, and the queue binary's judgement,

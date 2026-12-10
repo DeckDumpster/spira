@@ -1,7 +1,6 @@
 //! What the service gives each task group: the group's host trait over `Effects`, and what the
 //! composition drives of the group's components.
 
-pub mod alert;
 pub mod cockpit;
 pub mod landing;
 pub mod reconcile;

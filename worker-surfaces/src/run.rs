@@ -3,13 +3,12 @@
 
 use runtime_watchers::margin_comments::reads as margin;
 use runtime_watchers::world::Watched;
-use tasks_alert::{alert, incident_probe, watch_store_unit};
-use tasks_cockpit::{cockpit_ensure, concierge_ensure, mail_wake};
 use tasks_reconcile::{incident_alarms, mail_reconcile};
 use tasks_sentinel::submission_provision as provision;
 
+use crate::alert;
 use crate::env::Env;
-use crate::mail;
+use crate::{cockpit_ensure, concierge_ensure, mail, mail_wake};
 
 /// One effect's runner: the environment and the request's input in, the reply out.
 pub type Runner = fn(&Env, &str) -> Result<String, String>;
@@ -68,27 +67,29 @@ pub const TABLE: &[(&str, Runner)] = &[
     (runtime_watchers::cr_cadence::OPEN, |env, _| {
         Watched(&env.world).cr_open()
     }),
-    (mail_wake::OBSERVE, |env, input| {
+    (deciders::mail_wake::OBSERVE, |env, input| {
         mail_wake::observe(input, now(env))
     }),
-    (mail_wake::WAKE, |env, input| {
+    (deciders::mail_wake::WAKE, |env, input| {
         mail_wake::wake(&*env.proc, input)
     }),
-    (cockpit_ensure::OBSERVE, |_, _| cockpit_ensure::observe()),
-    (concierge_ensure::OBSERVE, |env, input| {
+    (deciders::cockpit_ensure::OBSERVE, |_, _| {
+        cockpit_ensure::observe()
+    }),
+    (deciders::concierge_ensure::OBSERVE, |env, input| {
         let units = env
             .units
             .as_deref()
-            .map_err(|e| format!("{}: {e}", concierge_ensure::OBSERVE))?;
+            .map_err(|e| format!("{}: {e}", deciders::concierge_ensure::OBSERVE))?;
         concierge_ensure::observe(Some(units), input)
     }),
-    (concierge_ensure::ALERT, |env, input| {
+    (deciders::concierge_ensure::ALERT, |env, input| {
         alert::send(env.mails.concierge.as_ref(), input)
     }),
     (deciders::watch_backup_age::MAIL, |env, input| {
         alert::send(env.mails.concierge.as_ref(), input)
     }),
-    (watch_store_unit::MAIL, |env, input| {
+    (deciders::watch_store_unit::MAIL, |env, input| {
         alert::send(env.mails.concierge.as_ref(), input)
     }),
     (
@@ -97,8 +98,14 @@ pub const TABLE: &[(&str, Runner)] = &[
     ),
     (deciders::duties::MAIL, mail::duty_overdue),
     (runtime_watchers::flow_watch::MAIL, mail::flow_note),
-    (incident_probe::SEND, |env, input| {
-        incident_probe::send(env.mails.base.as_ref(), &*env.clock, &env.run_dir, input)
+    (deciders::incident_probe::SEND, |env, input| {
+        crate::incident_probe::send(env.mails.base.as_ref(), &*env.clock, &env.run_dir, input)
+    }),
+    (deciders::watch_throughput::FILE, |_env, input| {
+        crate::throughput::file(input)
+    }),
+    (deciders::watch_throughput::CLOSE, |_env, input| {
+        crate::throughput::close(input)
     }),
     (incident_alarms::PAGE, mail::alarm),
     (incident_alarms::FLOOR_ASK, mail::alarm),
@@ -245,14 +252,14 @@ pub(crate) mod tests {
     fn a_wake_runs_the_readers_command_with_the_unread_count_in_its_last_word() {
         let root = testkit::TempDir::new("surfaces-wake");
         let said: Said = Arc::default();
-        let wake = mail_wake::Wake {
+        let wake = deciders::mail_wake::Wake {
             mailbox: "operator".into(),
             attempt: 0,
             argv: vec!["wake-me".into(), "2 unread messages in operator".into()],
         };
         let reply = run(
             &env(root.path(), &said, &[]),
-            mail_wake::WAKE,
+            deciders::mail_wake::WAKE,
             &serde_json::to_string(&wake).unwrap(),
         );
         assert_eq!(reply, Ok("operator: wake sent (attempt 1)".into()));
@@ -444,7 +451,7 @@ pub(crate) mod tests {
     fn a_concierge_observe_with_no_unit_manager_is_refused_rather_than_read_as_no_holder() {
         let root = testkit::TempDir::new("surfaces-no-units");
         let env = env(root.path(), &Arc::default(), &[]);
-        let why = run(&env, concierge_ensure::OBSERVE, "{}").unwrap_err();
+        let why = run(&env, deciders::concierge_ensure::OBSERVE, "{}").unwrap_err();
         assert!(why.contains("no unit manager in this test"), "{why}");
     }
 

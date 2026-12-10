@@ -1,0 +1,4 @@
+name = "gate.worker"
+mode = "act"
+effects = ["gate.worker.observe", "gate.worker.tip", "gate.worker.claim", "gate.worker.discard", "gate.worker.retain_output", "gate.worker.complete", "gate.worker.recover", "unit.start"]
+keys = ["SPIRA_CERTIFY_PAR", "SPIRA_GATE_TIMEOUT", "SPIRA_GATE_LOCK_WAIT", "SPIRA_RUN", "SPIRA_BUILD_CPU_WEIGHT"]

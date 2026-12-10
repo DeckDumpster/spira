@@ -1,0 +1,4 @@
+stream = "watch.off_box"
+
+[pools]
+"watch.off_box.observe" = "store"

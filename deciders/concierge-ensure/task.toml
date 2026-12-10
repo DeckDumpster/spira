@@ -1,0 +1,5 @@
+name = "concierge.ensure"
+mode = "act"
+effects = ["concierge.ensure.observe", "unit.start_installed", "concierge.ensure.alert"]
+signal = ["concierge.ensure.alert"]
+keys = ["SPIRA_RUN", "SPIRA_CLIENT_SETTINGS", "SPIRA_RELEASES", "SPIRA_SUB_CONTROL_DIR"]

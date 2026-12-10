@@ -1,0 +1,4 @@
+stream = "task.submission-provision"
+
+[pools]
+"submission-provision.observe" = "store"

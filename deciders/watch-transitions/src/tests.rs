@@ -713,3 +713,156 @@ fn the_observes_marks_follow_a_bead_only_while_its_tip_is_the_one_the_dwell_name
         d.effects
     );
 }
+
+mod marks {
+    use super::*;
+
+    fn waiting_bead(id: &str, repo: &str, state: &str) -> Bead {
+        Bead { id: id.into(), repo: repo.into(), state: state.into(), since: 1, ..Default::default() }
+    }
+
+    fn snapshot(beads: Vec<Bead>) -> Snapshot {
+        Snapshot { readable: true, horizon: 90_000, beads, ..Default::default() }
+    }
+
+    fn landing(at: i64, commit: &str) -> serde_json::Value {
+        serde_json::json!({"at": at, "commit": commit})
+    }
+
+    #[test_id(t3e3yd6)]
+    #[test]
+    fn a_task_owners_beat_is_now_less_how_far_past_due_it_is() {
+        assert_eq!(task_owner(Some(30), 100), Owner { beat: Some(70), failed: None });
+        assert_eq!(task_owner(Some(500), 100).beat, Some(0));
+        assert_eq!(task_owner(None, 100), Owner::default());
+    }
+
+    #[test_id(tqp55x7)]
+    #[test]
+    fn a_standing_pause_makes_the_cut_owner_fail_naming_the_reason_and_each_repo_has_its_own_owner() {
+        let owner = pace_owner(Some(9), Some("  disk full \n"));
+        assert_eq!(owner.failed.as_deref(), Some("paused: disk full"));
+        assert_eq!(pace_owner(Some(9), None).failed, None);
+        let owners =
+            pace_owners_of(&[("a".into(), None), ("b".into(), Some("x".into()))], Some(4));
+        assert_eq!(owners[0].0, "SUBMITTED→IN_DELIVERY a");
+        assert_eq!(owners[0].1.beat, Some(4));
+        assert_eq!(owners[1].1.failed.as_deref(), Some("paused: x"));
+    }
+
+    #[test_id(t7aklx2)]
+    #[test]
+    fn only_a_waiting_bead_whose_tip_is_on_the_landing_ref_is_marked_landed() {
+        let mut s = snapshot(vec![
+            waiting_bead("a", "r", "SUBMITTED"),
+            waiting_bead("b", "r", "CERTIFIED"),
+            waiting_bead("c", "r", "SUBMITTED"),
+            waiting_bead("d", "r", "WORKING"),
+        ]);
+        for (b, tip) in s.beads.iter_mut().zip(["t1", "t2", "t3", "t4"]) {
+            b.tip = Some(tip.into());
+        }
+        mark_landed(&mut s, &|_, tip| match tip {
+            "t1" => Ok(true),
+            "t2" => Ok(false),
+            "t3" => Err("no git".into()),
+            _ => Ok(true),
+        });
+        let landed: Vec<bool> = s.beads.iter().map(|b| b.landed).collect();
+        assert_eq!(landed, [true, false, false, false]);
+    }
+
+    #[test_id(tvpsmrr)]
+    #[test]
+    fn a_submitted_bead_takes_its_gate_else_its_tips_backoff_and_no_other_state_takes_either() {
+        let mut s = snapshot(vec![
+            waiting_bead("a", "r", "SUBMITTED"),
+            waiting_bead("b", "r", "SUBMITTED"),
+            waiting_bead("c", "r", "SUBMITTED"),
+            waiting_bead("d", "r", "CERTIFIED"),
+        ]);
+        s.beads[1].tip = Some("tb".into());
+        let gates = BTreeMap::from([
+            ("a".to_string(), Gating::Queued),
+            ("d".to_string(), Gating::Queued),
+        ]);
+        mark_gated(&mut s, &gates, &[("tb".into(), 77)]);
+        let gated: Vec<Option<Gating>> = s.beads.iter().map(|b| b.gate.clone()).collect();
+        assert_eq!(gated, [Some(Gating::Queued), Some(Gating::BackingOff { until: 77 }), None, None]);
+    }
+
+    #[test_id(t4h7plu)]
+    #[test]
+    fn a_pull_request_repos_waiting_beads_are_marked_and_filled_with_what_the_landing_carry_read() {
+        let mut s = snapshot(vec![
+            waiting_bead("a", "pr", "SUBMITTED"),
+            waiting_bead("b", "plain", "SUBMITTED"),
+            waiting_bead("c", "pr", "WORKING"),
+        ]);
+        mark_prs(&mut s, &|repo| repo == "pr");
+        assert!(s.beads[0].pr.is_some() && s.beads[1].pr.is_none() && s.beads[2].pr.is_none());
+        let read = PrRead { number: 2, status: PrStatus::Green, since: 9 };
+        fill_prs(&mut s, &BTreeMap::from([("a".to_string(), read)]), &BTreeMap::new());
+        assert_eq!(s.beads[0].pr.as_ref().unwrap().read, Some(read));
+        assert!(s.beads[1].pr.is_none());
+    }
+
+    #[test_id(tfjjmk2)]
+    #[test]
+    fn a_dwell_answer_becomes_a_snapshot_with_a_deliver_tabled_as_a_cut_and_a_part_missing_is_refused_naming_it(
+    ) {
+        let dwell = serde_json::json!({
+            "beads": [{"id": "b", "repo": "r", "state": "READY", "since": 5}],
+            "horizon": 7,
+            "last": {"r": {"Deliver": 40, "Claim": -3, "Submit": null}}
+        });
+        let s = snapshot_of(&dwell, Some(9), BTreeMap::new()).unwrap();
+        assert!(s.readable && s.horizon == 7 && s.activated_at == Some(9));
+        assert_eq!(s.last["r"]["Cut"], 40);
+        assert_eq!(s.last["r"]["Claim"], 0);
+        assert!(!s.last["r"].contains_key("Submit"));
+        for (answer, named) in [
+            (serde_json::json!({"horizon": 1, "last": {}}), "no beads"),
+            (serde_json::json!({"beads": [], "last": {}}), "no horizon"),
+            (serde_json::json!({"beads": [], "horizon": 1}), "no last"),
+            (serde_json::json!({"beads": [{"id": 3}], "horizon": 1, "last": {}}), "unparsed"),
+        ] {
+            let why = snapshot_of(&answer, None, BTreeMap::new()).unwrap_err();
+            assert!(why.contains(named), "{why}");
+        }
+    }
+
+    #[test_id(tl0yqpr)]
+    #[test]
+    fn activation_is_owed_from_the_oldest_landing_no_release_in_effect_contains() {
+        let in_effect = vec!["rel1".to_string()];
+        let landed = [landing(10, "old"), landing(20, "new")];
+        let only_old: Ancestor = &|c, _| Ok(c == "old");
+        assert_eq!(oldest_unreleased(&landed, &in_effect, None, only_old), Some(20));
+        let newest: Ancestor = &|c, _| Ok(c == "new");
+        assert_eq!(oldest_unreleased(&landed, &in_effect, None, newest), None);
+        let untestable: Ancestor = &|_, _| Err("no git".into());
+        assert_eq!(oldest_unreleased(&[landing(10, "c")], &in_effect, Some(99), untestable), Some(10));
+    }
+
+    #[test_id(to0k0rt)]
+    #[test]
+    fn with_no_release_in_effect_or_no_commit_a_landing_is_judged_by_the_recorded_activation() {
+        let anc: Ancestor = &|_, _| Ok(true);
+        let landed = [landing(10, ""), landing(30, "")];
+        assert_eq!(oldest_unreleased(&landed, &["r".into()], Some(20), anc), Some(30));
+        assert_eq!(oldest_unreleased(&landed, &[], Some(5), anc), Some(10));
+        assert_eq!(oldest_unreleased(&landed, &[], None, anc), Some(10));
+        assert_eq!(oldest_unreleased(&landed, &[], Some(30), anc), None);
+    }
+
+    #[test_id(t0mjfui)]
+    #[test]
+    fn phases_name_their_part_and_only_the_store_reads_blame_the_store() {
+        assert!(part_of("blocked", "").1 && part_of("open_rounds", "").1);
+        assert!(!part_of("scheduler", "").1);
+        assert_eq!(part_of("mark_landed", "r"), ("landed ancestry (git on repo r)".to_string(), false));
+        assert_eq!(part_of("mark_landed", "").0, "landed ancestry (git)");
+        assert_eq!(part_of("whatever", "").0, "the observe's own start");
+    }
+}

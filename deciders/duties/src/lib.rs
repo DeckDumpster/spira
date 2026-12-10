@@ -602,7 +602,7 @@ impl Decider for Decide {
     type Config = Config;
 
     const ROWS: &'static [Row] = &[Row::Map("held"), Row::Field("ids")];
-    const WATCHES: &'static [Watch] = &[Watch::Under { key: "SPIRA_RELEASES", path: "current" }];
+    const WATCHES: &'static [Watch] = &[Watch::PathUnder("SPIRA_RELEASES", "current")];
     const DELIVERS_KEYS: bool = true;
 
     fn min_gap_ms(_: &Config) -> u64 {

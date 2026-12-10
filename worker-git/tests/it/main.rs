@@ -39,6 +39,7 @@ fn settings() -> Settings {
             "SPIRA_LC_LIFECYCLE_ON_STORE" => "0".into(),
             "SPIRA_RUNTIME_HEARTBEAT_URL" => String::new(),
             "SPIRA_CERTIFY_PAR" => "1".into(),
+            "SPIRA_TRANSITIONS_TASK_BOUND" => "60".into(),
             k if k.ends_with("_CALENDAR") => fixture["spira"][spira_config::registry::field_of(k)]
                 .as_str()
                 .ok_or_else(|| format!("{k} has no value in the complete fixture"))?
@@ -210,6 +211,27 @@ impl Programs for Canned {
     }
 }
 
+/// The program as the service hosts it: started once with `w`'s config, or never when `running` is false.
+fn hosted(w: &World, running: bool) -> Hosted {
+    let home = spira_config::resolve::locate_home_for_process().unwrap();
+    let bin = testkit::bin_exe(WORKER);
+    let start = Once {
+        dir: bin.parent().unwrap().to_path_buf(),
+        env: vec![
+            (
+                spira_config::process::TOML_ENV,
+                w.toml.to_string_lossy().into_owned(),
+            ),
+            ("SPIRA_HOME", home.to_string_lossy().into_owned()),
+            ("PATH", std::env::var("PATH").unwrap_or_default()),
+        ],
+        started: AtomicBool::new(!running),
+    };
+    let declared = runtime::programs::declared(&testkit::manifest_dir().join("..")).unwrap();
+    let ours = declared.into_iter().find(|d| d.program == WORKER).unwrap();
+    Hosted::new([WORKER.to_string()], Arc::new(start)).running(WORKER, ours.effects)
+}
+
 /// `rows` run through the engine for an hour of virtual time, with the program running or never
 /// started; `once` answers in the program's place, and `then` submits what the world says next
 /// after each step.
@@ -232,7 +254,6 @@ fn drive_with(
     once: BTreeMap<String, String>,
     then: &mut dyn FnMut(&Said) -> Vec<Submit>,
 ) -> Said {
-    let home = spira_config::resolve::locate_home_for_process().unwrap();
     let settings = settings();
     let mut registrations: Vec<_> = spira_runtime::registrations(&settings)
         .into_iter()
@@ -245,22 +266,7 @@ fn drive_with(
         .chain(extra.iter().map(|r| r.name.clone()))
         .collect();
     registrations.extend(extra);
-    let bin = testkit::bin_exe(WORKER);
-    let start = Once {
-        dir: bin.parent().unwrap().to_path_buf(),
-        env: vec![
-            (
-                spira_config::process::TOML_ENV,
-                w.toml.to_string_lossy().into_owned(),
-            ),
-            ("SPIRA_HOME", home.to_string_lossy().into_owned()),
-            ("PATH", std::env::var("PATH").unwrap_or_default()),
-        ],
-        started: AtomicBool::new(!running),
-    };
-    let declared = runtime::programs::declared(&testkit::manifest_dir().join("..")).unwrap();
-    let ours = declared.into_iter().find(|d| d.program == WORKER).unwrap();
-    let program = Hosted::new([WORKER.to_string()], Arc::new(start)).running(WORKER, ours.effects);
+    let program = hosted(w, running);
     let programs = Canned {
         program,
         once: Mutex::new(once),
@@ -470,4 +476,125 @@ fn batcher_local_keeps_a_refused_landings_output_through_the_running_program_and
             .any(|(n, _, _)| n == runtime::heartbeat::PING),
         "the other task's row still ran after the failure: {said:#?}"
     );
+}
+
+/// One request for `name` run by the service's `Effects` over the program, running or not.
+fn ask(running: bool, name: &str, input: &str) -> Result<String, String> {
+    ask_in(&world(), running, name, input)
+}
+
+fn ask_in(w: &World, running: bool, name: &str, input: &str) -> Result<String, String> {
+    let effects = Effects {
+        programs: Some(Arc::new(hosted(w, running))),
+        ..Effects::default()
+    };
+    runtime::host::EffectRunner::run(
+        &effects,
+        "k",
+        &runtime::EffectSpec::keyed(name, "k", input, 30_000),
+    )
+}
+
+#[test_id(tq0b6xe)]
+#[test]
+fn the_transitions_and_throughput_requests_are_answered_by_the_running_program_and_fail_naming_it_when_it_is_not(
+) {
+    use deciders::{watch_throughput as throughput, watch_transitions as transitions};
+    for name in [
+        transitions::OBSERVE,
+        transitions::LOG_APPEND,
+        transitions::UNANSWERED,
+        throughput::OBSERVE,
+        throughput::CLEAR,
+    ] {
+        let answered = ask(true, name, "not a request");
+        if let Err(why) = &answered {
+            assert!(!why.contains("not running"), "{name}: {why}");
+        }
+        let down = ask(false, name, "not a request").unwrap_err();
+        assert!(
+            down.contains(WORKER) && down.contains("not running"),
+            "{name}: {down}"
+        );
+    }
+}
+
+#[test_id(tp5ys9k)]
+#[test]
+fn the_transitions_row_asks_its_observe_of_the_running_program_and_with_it_stopped_the_other_row_still_runs(
+) {
+    let rows = [deciders::watch_transitions::NAME, OTHER_TASK];
+    let w = world();
+    let named = BTreeMap::from([
+        (
+            spira_config::process::TOML_ENV.to_string(),
+            w.toml.to_string_lossy().into_owned(),
+        ),
+        (
+            "SPIRA_HOME".to_string(),
+            spira_config::resolve::locate_home_for_process()
+                .unwrap()
+                .to_string_lossy()
+                .into_owned(),
+        ),
+        (
+            "PATH".to_string(),
+            std::env::var("PATH").unwrap_or_default(),
+        ),
+    ]);
+    spira_config::process::config_with(&named).expect("the scheduler's config resolves");
+    let said = drive(&w, true, &rows, BTreeMap::new(), &mut |_| vec![]);
+    let observe = asked(&said, deciders::watch_transitions::OBSERVE);
+    assert!(!observe.is_empty(), "{said:#?}");
+    if let Err(why) = &observe[0].2 {
+        assert!(!why.contains("not running"), "{why}");
+    }
+    let said = drive(&w, false, &rows, BTreeMap::new(), &mut |_| vec![]);
+    let why = asked(&said, deciders::watch_transitions::OBSERVE)
+        .first()
+        .and_then(|(_, _, r)| r.as_ref().err())
+        .unwrap_or_else(|| panic!("{said:#?}"));
+    assert!(why.contains(WORKER), "{why}");
+    assert!(
+        !asked(&said, runtime::heartbeat::PING).is_empty(),
+        "{said:#?}"
+    );
+}
+
+#[test_id(tr8fd1w)]
+#[test]
+fn the_running_program_appends_a_log_line_and_answers_what_stood_when_an_observe_went_unanswered() {
+    let w = world();
+    let path = ask_in(
+        &w,
+        true,
+        deciders::watch_transitions::LOG_APPEND,
+        "one line",
+    )
+    .unwrap();
+    assert_eq!(
+        std::fs::read_to_string(&path).unwrap(),
+        "one line\n",
+        "{path}"
+    );
+    assert!(
+        path.starts_with(&w.root.path().join("run").to_string_lossy().into_owned()),
+        "{path}"
+    );
+    let asked = deciders::watch_transitions::Unasked {
+        asked_at_ms: 1_000,
+        at_ms: 2_000,
+        why: "timed out".into(),
+        timed_out: false,
+    };
+    let answer = ask_in(
+        &w,
+        true,
+        deciders::watch_transitions::UNANSWERED,
+        &serde_json::to_string(&asked).unwrap(),
+    )
+    .unwrap();
+    let stood: deciders::watch_transitions::Unanswered = serde_json::from_str(&answer).unwrap();
+    assert_eq!(stood.activation, None);
+    assert_eq!(stood.maintenance, None);
 }

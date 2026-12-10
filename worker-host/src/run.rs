@@ -5,7 +5,6 @@ use runtime::units;
 use runtime_watchers::wiki_git;
 use runtime_watchers::world::Watched;
 use runtime_watchers::writer_grants;
-use tasks_alert::{incident_probe, watch_store_unit};
 use deciders::{duties, incident_file, intake_filings, trigger_groom, trigger_mimir, trigger_warden};
 
 use crate::persona_ops;
@@ -55,22 +54,48 @@ pub const TABLE: &[(&str, Runner)] = &[
     (sentinel_call::HOLD_WRITE, |env, input| {
         sentinel_call::hold_write(&env.run_dir, input)
     }),
-    (acts::CONTENT_LABEL, |env, input| acts::content_label(&env.site(), input)),
-    (acts::RECOMPUTE_BLOCKED, |_env, _input| acts::recompute_blocked()),
-    (acts::STOP_HOLDER, |env, input| acts::stop_holder(&env.site(), input)),
-    (acts::STOP_DOOMED, |env, input| acts::stop_doomed(&env.site(), input)),
-    (acts::LANDING_START, |env, input| acts::landing_start(&env.site(), input)),
-    (acts::PILGRIMAGE_CLOSE, |env, input| acts::pilgrimage_close(&env.site(), input)),
+    (acts::CONTENT_LABEL, |env, input| {
+        acts::content_label(&env.site(), input)
+    }),
+    (acts::RECOMPUTE_BLOCKED, |_env, _input| {
+        acts::recompute_blocked()
+    }),
+    (acts::STOP_HOLDER, |env, input| {
+        acts::stop_holder(&env.site(), input)
+    }),
+    (acts::STOP_DOOMED, |env, input| {
+        acts::stop_doomed(&env.site(), input)
+    }),
+    (acts::LANDING_START, |env, input| {
+        acts::landing_start(&env.site(), input)
+    }),
+    (acts::PILGRIMAGE_CLOSE, |env, input| {
+        acts::pilgrimage_close(&env.site(), input)
+    }),
     (acts::ASK, |_env, input| acts::ask(input)),
-    (acts::INCIDENT_EVENT, |_env, input| acts::incident_event(input)),
-    (acts::REFLECT, |env, input| acts::reflect(&env.site(), input)),
+    (acts::INCIDENT_EVENT, |_env, input| {
+        acts::incident_event(input)
+    }),
+    (acts::REFLECT, |env, input| {
+        acts::reflect(&env.site(), input)
+    }),
     (acts::ALARM, |env, input| acts::alarm(&env.site(), input)),
-    (acts::THROTTLE, |env, input| acts::throttle(&env.site(), input)),
-    (acts::CONDITION, |env, input| acts::condition(&env.site(), input)),
-    (acts::UNIT_RESTART, |env, input| acts::unit_restart(&env.site(), input)),
-    (acts::SCCACHE_NOTE, |env, input| acts::sccache_note(&env.site(), input)),
+    (acts::THROTTLE, |env, input| {
+        acts::throttle(&env.site(), input)
+    }),
+    (acts::CONDITION, |env, input| {
+        acts::condition(&env.site(), input)
+    }),
+    (acts::UNIT_RESTART, |env, input| {
+        acts::unit_restart(&env.site(), input)
+    }),
+    (acts::SCCACHE_NOTE, |env, input| {
+        acts::sccache_note(&env.site(), input)
+    }),
     (acts::DEPLOY, |env, input| acts::deploy(&env.site(), input)),
-    (acts::HOST_SECTION, |env, _input| acts::host_section(&env.site())),
+    (acts::HOST_SECTION, |env, _input| {
+        acts::host_section(&env.site())
+    }),
     (persona_ops::OBSERVE, |env, input| {
         persona_ops::run_observe(&env.place(), input)
     }),
@@ -95,8 +120,11 @@ pub const TABLE: &[(&str, Runner)] = &[
     (runtime_watchers::overrides::APPLY, |env, _input| {
         wiki_git::overrides_apply(&env.overrides_dir, &env.overrides_held)
     }),
-    (watch_store_unit::OBSERVE, |env, _input| {
-        watch_store_unit::observe(env.units.as_deref())
+    (deciders::watch_store_unit::OBSERVE, |env, _input| {
+        crate::store_unit::observe(env.units.as_deref())
+    }),
+    (deciders::watch_off_box::OBSERVE, |env, _input| {
+        crate::off_box::observe(&env.run_dir)
     }),
     (deciders::watch_dwarf_usage::SAMPLE, |env, _input| {
         crate::dwarf_usage::sample(&env.usage_roots, env.metrics_endpoint.as_deref())
@@ -111,8 +139,8 @@ pub const TABLE: &[(&str, Runner)] = &[
     (deciders::watch_backup_age::OBSERVE, |_env, _input| {
         crate::backup_age::observe()
     }),
-    (incident_probe::OBSERVE, |_env, _input| {
-        incident_probe::observe()
+    (deciders::incident_probe::OBSERVE, |_env, _input| {
+        crate::incident_probe::observe()
     }),
     (deciders::design_asks::OBSERVE, |env, input| {
         crate::design_pages::observe(&env.wiki, &env.mail, &env.run_dir, input)
@@ -141,7 +169,7 @@ pub const TABLE: &[(&str, Runner)] = &[
     (duties::RELEASE, |env, input| {
         let ask: duties::ReleaseAsk =
             serde_json::from_str(input).map_err(|e| format!("{}: bad input: {e}", duties::RELEASE))?;
-        let repo = tasks_alert::watch_transitions::repo_root(&env.repo_map, &env.home_repo)?;
+        let repo = spira_config::repos::root_in_map(&env.repo_map, &env.home_repo)?;
         crate::duties_release::release(
             &ask,
             &crate::duties_release::Disk {

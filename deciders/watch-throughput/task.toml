@@ -1,0 +1,6 @@
+name = "watch.throughput"
+mode = "act"
+wakes = ["lifecycle/", "batches/", "deliveries/", "planning/"]
+reads = ["locks/lifecycle/", "readiness/", "incidents/", "history/"]
+effects = ["watch.throughput.observe", "watch.throughput.file", "watch.throughput.clear", "watch.throughput.close", "watch.publish"]
+keys = ["SPIRA_THROUGHPUT_STALL_SECS", "SPIRA_THROUGHPUT_ABANDON_COUNT", "SPIRA_THROUGHPUT_ABANDON_WINDOW", "SPIRA_THROUGHPUT_RATIO_MIN_PCT", "SPIRA_THROUGHPUT_RATIO_MIN_RUNS", "SPIRA_THROUGHPUT_PASSED_GRACE", "SPIRA_ACTIVATION_STORE_BOUND", "SPIRA_ID_PREFIX"]

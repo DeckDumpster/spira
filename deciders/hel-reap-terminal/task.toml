@@ -1,0 +1,18 @@
+name = "hel.reap_terminal"
+mode = "act"
+wakes = ["lifecycle/", "planning/", "readiness/", "deliveries/"]
+reads = ["locks/lifecycle/"]
+effects = [
+    "hel.reap_terminal.observe",
+    "hel.reap_terminal.destroy_worktree",
+    "hel.reap_terminal.remove_scratch",
+    "hel.reap_terminal.prune",
+]
+keys = [
+    "SPIRA_RUNTIME_HEL_REAP_TERMINAL_CALENDAR",
+    "SPIRA_RUNTIME_HEL_REAP_TERMINAL_JITTER_SECS",
+    "SPIRA_SCRATCH_MAX_AGE_HOURS",
+    "SPIRA_RUN",
+    "SPIRA_REAPLOG",
+    "SPIRA_RELEASE",
+]

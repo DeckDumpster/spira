@@ -345,6 +345,9 @@ pub fn holder_names(run: &Path) -> Option<std::sync::Arc<Vec<String>>> {
     Some(names)
 }
 
+/// Why a worktree is held when the holder records cannot be listed: with none readable, none is known dead.
+pub const HOLDERS_UNREADABLE: &str = "holder records unreadable";
+
 /// lib.sh `holder_alive <id>`: a live process is working this bead — a hold pidfile (pid
 /// only, the holder can be anything), a hold unit record whose unit lives, OR a dwarf whose
 /// lease is still running. All satisfy the SAME predicate the reaper reads.

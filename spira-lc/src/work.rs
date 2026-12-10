@@ -14,6 +14,8 @@ use lifecycle::reason::HoldCause;
 use crate::content_sql;
 use crate::{flag, CANNOT_TELL, REFUSED};
 
+pub mod submit_steps;
+
 pub fn dispatch(args: &[String]) -> (i32, String) {
     let Some(bead_id) = args.first() else {
         return (CANNOT_TELL, "work: missing <bead-id>".into());
@@ -357,6 +359,42 @@ fn cmd_ack(bead_id: &str, args: &[String]) -> (i32, String) {
     }
 }
 
+/// The refusals a submit gives before it judges the branch: the row's state, and for the
+/// session at its own worktree its rune's exits and an unanswered amendment, then a tip the
+/// rounds already ejected.
+fn submit_preflight(
+    bead_id: &str,
+    row: &bead::LifecycleRow,
+    tip: &str,
+    actor: &str,
+    in_session: bool,
+) -> Option<(i32, String)> {
+    if let Some(refusal) = submit_state_refusal(row, tip) {
+        return Some(refusal);
+    }
+    if in_session {
+        if let Some(refusal) = working_exit_refusal("submit", "SUBMITTED", row, actor) {
+            return Some(refusal);
+        }
+        if let Some(refusal) = unanswered_amendment_refusal(bead_id) {
+            return Some(refusal);
+        }
+    }
+    if row.ejected_red_tip.as_deref() == Some(tip) {
+        let round = ejected_reasons(bead_id, tip);
+        let gate = if round.is_none() {
+            gate_red_at(bead_id, tip)
+        } else {
+            None
+        };
+        return Some((
+            REFUSED,
+            red_tip_refusal(bead_id, tip, round.as_deref(), gate.as_ref()),
+        ));
+    }
+    None
+}
+
 fn cmd_submit(bead_id: &str, args: &[String]) -> (i32, String) {
     let actor = match require_actor(args) {
         Ok(a) => a,
@@ -375,83 +413,83 @@ fn cmd_submit(bead_id: &str, args: &[String]) -> (i32, String) {
         }
         Err(e) => return (CANNOT_TELL, format!("cannot tell: {e:?}")),
     };
-    if let Some(refusal) = submit_state_refusal(&row, &tip) {
+    if let Some(refusal) = submit_preflight(bead_id, &row, &tip, &actor, true) {
         return refusal;
-    }
-    if let Some(refusal) = working_exit_refusal("submit", "SUBMITTED", &row, &actor) {
-        return refusal;
-    }
-    if let Some(refusal) = unanswered_amendment_refusal(bead_id) {
-        return refusal;
-    }
-    if row.ejected_red_tip.as_deref() == Some(tip.as_str()) {
-        let round = ejected_reasons(bead_id, &tip);
-        let gate = if round.is_none() {
-            gate_red_at(bead_id, &tip)
-        } else {
-            None
-        };
-        return (
-            REFUSED,
-            red_tip_refusal(bead_id, &tip, round.as_deref(), gate.as_ref()),
-        );
     }
     let run = spira_config::process::cfg("SPIRA_RUN")
         .ok()
         .filter(|r| !r.is_empty())
         .map(std::path::PathBuf::from);
-    let gates = || -> Option<(i32, String)> {
-        if let Some(refusal) = lint_refusal(bead_id, &tip, &actor) {
-            return Some(refusal);
-        }
-        if let Some(run) = &run {
-            let repo = match submit_repo(bead_id) {
-                Ok(r) => r,
-                Err(refusal) => return Some(refusal),
+    let gates =
+        |prep: &submit_steps::Preparation| -> Result<Vec<submit_steps::Evidence>, (i32, String)> {
+            let mut evidence = Vec::new();
+            let mut passed = |check: &str, summary: String, output_ref: Option<String>| {
+                evidence.push(submit_steps::Evidence {
+                    check: check.to_string(),
+                    tree: prep.tree.clone(),
+                    exit: 0,
+                    summary,
+                    output_ref,
+                })
             };
-            let checkout = repo_checkout(&repo);
-            if let Some((root, landref)) = &checkout {
-                let record = |cause: &str| {
-                    crate::facts::append(&[crate::facts::fact_of(
-                        bead_id,
-                        spira_config::fact_kind::SUITE_DROPPED,
-                        cause,
-                        &actor,
-                        crate::db::now_epoch(),
-                    )])
+            if let Some(refusal) = lint_refusal(bead_id, &tip, &actor) {
+                return Err(refusal);
+            }
+            passed("lint", "compile-and-lint passed".into(), None);
+            if let Some(run) = &run {
+                let repo = submit_repo(bead_id)?;
+                let checkout = repo_checkout(&repo);
+                if let Some((root, landref)) = &checkout {
+                    let record = |cause: &str| {
+                        crate::facts::append(&[crate::facts::fact_of(
+                            bead_id,
+                            spira_config::fact_kind::SUITE_DROPPED,
+                            cause,
+                            &actor,
+                            crate::db::now_epoch(),
+                        )])
+                    };
+                    if let Err(e) = spira_config::proof::drop_deleted_suites(
+                        run, bead_id, root, landref, &record,
+                    ) {
+                        return Err((CANNOT_TELL, format!("cannot tell: {e}")));
+                    }
+                }
+                let runner = |check: &str, secs: u64| {
+                    let Some((program, args)) = check_invocation(
+                        check,
+                        &tip,
+                        &repo,
+                        checkout.as_ref().map(|(r, l)| (r.as_str(), l.as_str())),
+                    ) else {
+                        return (CANNOT_TELL, format!("{check} is a fence and {repo} names no checkout or landing ref to run it in"));
+                    };
+                    // batch-job: one check by its own runner, bounded by what is left of the submit's budget
+                    crate::bd::tool(program, &args, None, &actor, secs)
                 };
-                if let Err(e) =
-                    spira_config::proof::drop_deleted_suites(run, bead_id, root, landref, &record)
+                let owed = owed_tiers(&tip, &repo, &actor)?;
+                if let Some(refusal) =
+                    proof_refusal(run, bead_id, &tip, &owed, PROOF_BUDGET_SECS, &runner)
                 {
-                    return Some((CANNOT_TELL, format!("cannot tell: {e}")));
+                    return Err(refusal);
+                }
+                let mut ran = spira_config::proof::failing(run, bead_id);
+                ran.extend(owed);
+                ran.sort();
+                ran.dedup();
+                for check in ran.iter().filter(|c| !left_to_round(c)) {
+                    let summary = spira_config::proof::recorded_summary(run, bead_id, &tip, check)
+                        .unwrap_or_default();
+                    let output = spira_config::proof::run_output_path(run, bead_id, &tip, check)
+                        .ok()
+                        .map(|p| p.display().to_string());
+                    passed(check, summary, output);
                 }
             }
-            let runner = |check: &str, secs: u64| {
-                let Some((program, args)) = check_invocation(
-                    check,
-                    &tip,
-                    &repo,
-                    checkout.as_ref().map(|(r, l)| (r.as_str(), l.as_str())),
-                ) else {
-                    return (CANNOT_TELL, format!("{check} is a fence and {repo} names no checkout or landing ref to run it in"));
-                };
-                // batch-job: one check by its own runner, bounded by what is left of the submit's budget
-                crate::bd::tool(program, &args, None, &actor, secs)
-            };
-            let owed = match owed_tiers(&tip, &repo, &actor) {
-                Ok(o) => o,
-                Err(refusal) => return Some(refusal),
-            };
-            if let Some(refusal) =
-                proof_refusal(run, bead_id, &tip, &owed, PROOF_BUDGET_SECS, &runner)
-            {
-                return Some(refusal);
-            }
-        }
-        record_target_verdict(bead_id, "submit", args)
-            .and_then(|()| record_unit_red_on_base(bead_id, args))
-            .err()
-    };
+            record_target_verdict(bead_id, "submit", args)?;
+            record_unit_red_on_base(bead_id, args)?;
+            Ok(evidence)
+        };
     let build_dir = flag(args, "--build-dir").filter(|d| !d.is_empty());
     let repo = submit_repo(bead_id).ok();
     let checkout = repo.as_deref().and_then(live_checkout);
@@ -461,10 +499,11 @@ fn cmd_submit(bead_id: &str, args: &[String]) -> (i32, String) {
             read: &|id| crate::plane::bead(id).map_err(|e| format!("{e:?}")),
             in_flight: &|id| repo.as_deref().is_some_and(|r| sibling_in_flight(id, r)),
             known: &mut |ids| crate::callers::Bd::known(&mut crate::bd::LiveBd, ids),
-            apply: &|kind| crate::plane::apply(bead_id, &actor, kind),
+            call: &crate::plane::call,
         },
-        &row,
+        bead_id,
         &tip,
+        &actor,
         gates,
     );
     let done = with_pair_advice(done, || {
@@ -485,6 +524,117 @@ fn cmd_submit(bead_id: &str, args: &[String]) -> (i32, String) {
         }
     }
     done
+}
+
+/// The checkout, ports and answer a submit step of the verbs runs against: the live ones.
+fn live_ports(
+    bead_id: &str,
+) -> Result<(Option<SubmitCheckout>, Option<String>), submit_steps::Outcome> {
+    let repo = submit_repo(bead_id).map_err(submit_steps::Outcome::of_refusal)?;
+    Ok((live_checkout(&repo), Some(repo)))
+}
+
+/// `submit-prepare <id> --tip T --actor A`: the preparation, or the outcome that ends the submit.
+pub(crate) fn submit_prepare_verb(args: &[String]) -> (i32, String) {
+    let (Some(id), Some(tip), Some(actor)) =
+        (args.first(), flag(args, "--tip"), flag(args, "--actor"))
+    else {
+        return (
+            CANNOT_TELL,
+            "submit-prepare: <id>, --tip and --actor are required".into(),
+        );
+    };
+    match crate::plane::bead(id) {
+        Ok(Some(row)) => {
+            if let Some(refusal) = submit_preflight(id, &row, &tip, &actor, false) {
+                return submit_steps::Outcome::of_refusal(refusal).verb_answer();
+            }
+        }
+        Ok(None) => return (CANNOT_TELL, format!("submit-prepare: no bead row for {id}")),
+        Err(e) => return (CANNOT_TELL, format!("cannot tell: {e:?}")),
+    }
+    let (checkout, repo) = match live_ports(id) {
+        Ok(p) => p,
+        Err(out) => return out.verb_answer(),
+    };
+    if checkout.is_none() {
+        return submit_steps::Outcome::unavailable(
+            "cannot tell: this repository names no checkout or landing ref to prepare against",
+        )
+        .verb_answer();
+    }
+    let mut ports = SubmitPorts {
+        checkout,
+        read: &|id| crate::plane::bead(id).map_err(|e| format!("{e:?}")),
+        in_flight: &|b| repo.as_deref().is_some_and(|r| sibling_in_flight(b, r)),
+        known: &mut |ids| crate::callers::Bd::known(&mut crate::bd::LiveBd, ids),
+        call: &crate::plane::call,
+    };
+    match submit_steps::prepare(&mut ports, id, &tip) {
+        Ok(p) => (
+            0,
+            serde_json::json!({"outcome": "ready", "preparation": p}).to_string(),
+        ),
+        Err(out) => out.verb_answer(),
+    }
+}
+
+/// What `submit-apply` reads on stdin.
+#[derive(serde::Deserialize)]
+struct ApplyInput {
+    preparation: submit_steps::Preparation,
+    #[serde(default)]
+    evidence: Vec<submit_steps::Evidence>,
+}
+
+/// `submit-apply <id> --attempt ID --actor A [--end-on-reject] --json <input>`.
+pub(crate) fn submit_apply_verb(args: &[String]) -> (i32, String) {
+    let (Some(id), Some(attempt), Some(actor), Some(body)) = (
+        args.first(),
+        flag(args, "--attempt"),
+        flag(args, "--actor"),
+        flag(args, "--json"),
+    ) else {
+        return (
+            CANNOT_TELL,
+            "submit-apply: <id>, --attempt and --actor are required, with the preparation and evidence as JSON on stdin".into(),
+        );
+    };
+    let input: ApplyInput = match serde_json::from_str(&body) {
+        Ok(i) => i,
+        Err(e) => {
+            return (
+                CANNOT_TELL,
+                format!("submit-apply: the preparation and evidence on stdin did not parse: {e}"),
+            )
+        }
+    };
+    if input.preparation.bead_id != *id {
+        return (
+            CANNOT_TELL,
+            format!(
+                "submit-apply: the preparation is for {}, not {id}",
+                input.preparation.bead_id
+            ),
+        );
+    }
+    let (checkout, _) = match live_ports(id) {
+        Ok(p) => p,
+        Err(out) => return out.verb_answer(),
+    };
+    let ask = submit_steps::ApplyAsk {
+        attempt: &attempt,
+        actor: &actor,
+        end_on_reject: args.iter().any(|a| a == "--end-on-reject"),
+    };
+    submit_steps::apply(
+        checkout.as_ref(),
+        &crate::plane::call,
+        &input.preparation,
+        &input.evidence,
+        &ask,
+    )
+    .verb_answer()
 }
 
 /// A successful submit's answer with its advice appended; the exit code is the submit's own.
@@ -816,49 +966,48 @@ struct SubmitPorts<'a> {
     read: &'a dyn Fn(&str) -> Result<Option<bead::LifecycleRow>, String>,
     in_flight: &'a dyn Fn(&str) -> bool,
     known: &'a mut spira_config::cite::Lookup<'a>,
-    apply: &'a dyn Fn(BeadEventKind) -> (i32, String),
+    call: &'a dyn Fn(&[String]) -> (i32, String),
 }
 
-/// Judges the stack and branch of `tip`, runs `gates`, then records the submit. The answer is
-/// paired with the stack it was judged on.
+/// Prepares `tip`, runs `gates` once for the evidence, then applies it under a fresh attempt. A
+/// landing base that advanced meanwhile discards the preparation, which is judged again once
+/// against the new base; the evidence, bound to the same tree, is applied as it is. The answer is
+/// paired with the stack the submit kept.
 fn submit_tip(
-    ports: SubmitPorts<'_>,
-    row: &bead::LifecycleRow,
+    mut ports: SubmitPorts<'_>,
+    bead_id: &str,
     tip: &str,
-    gates: impl FnOnce() -> Option<(i32, String)>,
+    actor: &str,
+    gates: impl FnOnce(&submit_steps::Preparation) -> Result<Vec<submit_steps::Evidence>, (i32, String)>,
 ) -> ((i32, String), bead::Stack) {
-    let git = ports.checkout.as_ref().map(|c| c.git.as_ref());
-    let judged = match held_stack(row, tip, git, ports.read) {
-        Ok(judged) => judged,
-        Err(refusal) => return (refusal, row.stack.clone()),
+    let none = bead::Stack::new();
+    let mut prep = match submit_steps::prepare(&mut ports, bead_id, tip) {
+        Ok(p) => p,
+        Err(out) => return (out.work_answer(), none),
     };
-    let stack = judged.stack.clone();
-    let tips = match stack_evidence(&row.bead_id, &judged, ports.read) {
-        Ok(tips) => tips,
-        Err(refusal) => return (refusal, stack),
+    let evidence = match gates(&prep) {
+        Ok(e) => e,
+        Err(refusal) => return (refusal, none),
     };
-    let refused = ports
-        .checkout
-        .as_ref()
-        .and_then(|c| branch_refusal(c, &row.bead_id, tip, &tips, ports.in_flight, ports.known));
-    if let Some(refusal) = refused.or_else(gates) {
-        return (refusal, stack);
+    let call = ports.call;
+    let apply = |checkout: Option<&SubmitCheckout>, prep: &submit_steps::Preparation| {
+        let attempt = crate::control::served::request_id();
+        let ask = submit_steps::ApplyAsk {
+            attempt: &attempt,
+            actor,
+            end_on_reject: false,
+        };
+        submit_steps::apply(checkout, call, prep, &evidence, &ask)
+    };
+    let mut out = apply(ports.checkout.as_ref(), &prep);
+    if matches!(&out, submit_steps::Outcome::Invalidated { moved, .. } if moved == "base") {
+        prep = match submit_steps::prepare(&mut ports, bead_id, tip) {
+            Ok(p) => p,
+            Err(refused) => return (refused.work_answer(), none),
+        };
+        out = apply(ports.checkout.as_ref(), &prep);
     }
-    if judged.stack != row.stack {
-        let (code, out) = (ports.apply)(BeadEventKind::Unstack {
-            stack: judged.stack,
-            stack_depth: judged.stack_depth,
-        });
-        if code != 0 {
-            return ((code, out), stack);
-        }
-    }
-    (
-        (ports.apply)(BeadEventKind::Submit {
-            tip: tip.to_string(),
-        }),
-        stack,
-    )
+    (out.work_answer(), prep.observed.stack())
 }
 
 /// The row with only the recorded prerequisites whose tip `tip` holds, and the depth of what is
@@ -6233,9 +6382,10 @@ mod tests {
                 read: &|id| plane.bead(id).map_err(|e| format!("{e:?}")),
                 in_flight: &|_| false,
                 known: &mut |ids| Ok(ids.to_vec()),
-                apply: &|kind| plane.apply(SIB_OWN, "dwarf-1", &kind),
+                call: &|a| plane.read(a),
             };
-            submit_tip(ports, &self.row(SIB_OWN), SUBMITTED_TIP, || gate).0
+            let gated = |_: &submit_steps::Preparation| gate.map_or(Ok(Vec::new()), Err);
+            submit_tip(ports, SIB_OWN, SUBMITTED_TIP, "dwarf-1", gated).0
         }
 
         fn recorded(&self) -> (bead::BeadState, Vec<(String, String)>, u32) {
@@ -6342,6 +6492,66 @@ mod tests {
         assert_eq!(code, 0, "{text}");
         assert_eq!(w.recorded(), (bead::BeadState::Submitted, vec![], 0));
         assert!(w.merge_checked(), "{:?}", w.git_calls.borrow());
+    }
+
+    #[test_id(tvcg1sy)]
+    #[test]
+    fn a_landing_base_that_advances_during_the_checks_is_prepared_again_once_without_rerunning_them(
+    ) {
+        let w = Stacked::new(&[], &[]);
+        let bases = std::rc::Rc::new(std::cell::Cell::new(0));
+        let merge_trials = std::rc::Rc::new(std::cell::Cell::new(0));
+        let (git_bases, git_trials) = (bases.clone(), merge_trials.clone());
+        let git = move |a: &[&str]| -> (i32, String) {
+            match a {
+                ["rev-parse", "--verify", "--end-of-options", what] if *what == "local/main" => {
+                    let n = git_bases.get();
+                    git_bases.set(n + 1);
+                    (0, format!("{}\n", tip_of(if n < 2 { 'b' } else { 'c' })))
+                }
+                _ if a.contains(&"merge-tree") => {
+                    git_trials.set(git_trials.get() + 1);
+                    (0, format!("{TREE}\n"))
+                }
+                ["merge-base", ..] => (0, "fork\n".into()),
+                ["log", ..] => (
+                    0,
+                    format!("{SUBMITTED_TIP}\x1fsp-own: mine\x1fsp-own: mine\x1e"),
+                ),
+                _ => (0, format!("{TREE}\n")),
+            }
+        };
+        let plane = crate::plane::Plane(&w.store);
+        let ports = SubmitPorts {
+            checkout: Some(SubmitCheckout {
+                landref: "local/main".into(),
+                base_fq: "local/main".into(),
+                remote: None,
+                prefix: Ok("sp".into()),
+                git: Box::new(git),
+                fetch: Box::new(no_fetch),
+            }),
+            read: &|id| plane.bead(id).map_err(|e| format!("{e:?}")),
+            in_flight: &|_| false,
+            known: &mut |ids| Ok(ids.to_vec()),
+            call: &|a| plane.read(a),
+        };
+        let ran = std::cell::Cell::new(0);
+        let gates = |prep: &submit_steps::Preparation| {
+            ran.set(ran.get() + 1);
+            bases.set(2);
+            Ok(vec![submit_steps::Evidence {
+                check: "lint".into(),
+                tree: prep.tree.clone(),
+                exit: 0,
+                summary: "ok".into(),
+                output_ref: None,
+            }])
+        };
+        let (code, text) = submit_tip(ports, SIB_OWN, SUBMITTED_TIP, "dwarf-1", gates).0;
+        assert_eq!(code, 0, "{text}");
+        assert_eq!((ran.get(), merge_trials.get()), (1, 2));
+        assert_eq!(w.recorded().0, bead::BeadState::Submitted);
     }
 
     #[test_id(tvzzdnq)]

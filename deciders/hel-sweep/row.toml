@@ -1,0 +1,12 @@
+stream = "task.hel.sweep"
+
+[pools]
+"hel.sweep.observe" = "store"
+"hel.sweep.pr_tip" = "forge"
+"hel.sweep.send" = "git"
+"hel.sweep.content_on_base" = "store"
+"hel.sweep.close_on_land" = "store"
+"hel.sweep.archive" = "git"
+"hel.sweep.free_worktree" = "git"
+"hel.sweep.orphan_worktree" = "git"
+"hel.sweep.prune" = "git"

@@ -1,0 +1,5 @@
+name = "watch.off_box"
+mode = "act"
+wakes = ["lifecycle/", "planning/", "batches/", "readiness/", "deliveries/"]
+effects = ["watch.off_box.observe", "watch.publish"]
+keys = ["SPIRA_LC_BACKUP_URL", "SPIRA_LC_SHIP_DIR", "SPIRA_LC_SHIP_MAX_AGE_SECS", "SPIRA_LC_SHIP_SNAPSHOT_SECS", "SPIRA_LC_SHIP_SECS", "SPIRA_RUN"]

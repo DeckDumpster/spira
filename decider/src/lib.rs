@@ -8,6 +8,8 @@
 #[macro_use]
 extern crate spira_test_id;
 
+pub mod calendar;
+
 use std::collections::BTreeMap;
 use std::str::FromStr;
 
@@ -384,6 +386,14 @@ pub enum Row {
     Map(&'static str),
 }
 
+/// How a decider keeps a carry whose rows are not whole fields or entries: `split` writes the rows
+/// and `join` reads them back, and a journal written under the same rows resumes as it was.
+#[derive(Clone, Copy)]
+pub struct Codec {
+    pub split: fn(&str) -> BTreeMap<String, String>,
+    pub join: fn(&BTreeMap<String, String>) -> String,
+}
+
 /// Where a path a decider watches is rooted.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Root {
@@ -406,12 +416,24 @@ pub enum Watch {
     TreeTo(Root, usize),
     /// The file or directory at the path the declared config key holds.
     Path(&'static str),
+    /// The path under the directory the declared config key holds, when the key is not empty.
+    PathUnder(&'static str, &'static str),
     /// The directory at the path the declared config key holds and every directory under it,
     /// outside `.git`.
     PathTree(&'static str),
     /// The directory at the path the declared config key holds and the directories below it down
     /// to this many levels.
     PathTreeTo(&'static str, usize),
+    /// Each path of the whitespace-separated list the declared config key holds.
+    PathList(&'static str),
+    /// The directory `<root>/<under>` and the directories below it down to this many levels.
+    UnderTo(Root, &'static str, usize),
+    /// `<root>/<under>/<n>` for each `n` below the number the declared config key holds.
+    Numbered(Root, &'static str, &'static str),
+    /// The file or directory at this path under `$HOME`.
+    Home(&'static str),
+    /// The file or directory at this path under the system configuration directory.
+    System(&'static str),
     /// For each whitespace-separated word of the declared config key's value, the directory of that
     /// name under `<root>/<under>`.
     EachWord {
@@ -419,19 +441,26 @@ pub enum Watch {
         root: Root,
         under: &'static str,
     },
-    /// The path under the directory the declared config key holds.
-    Under {
-        key: &'static str,
-        path: &'static str,
-    },
     /// The path under the root, when the declared config key's value is not empty.
     IfSet {
         key: &'static str,
         root: Root,
         path: &'static str,
     },
+    /// The directory at the path the declared config key holds, else the one under the root, and
+    /// the directories below it down to this many levels.
+    PathOrTreeTo {
+        key: &'static str,
+        root: Root,
+        under: &'static str,
+        depth: usize,
+    },
     /// The repository map.
     RepoMap,
+    /// Each file of the configuration the process was started with.
+    ConfigLayers,
+    /// The directory of the default tmux socket for the scheduler's user.
+    TmuxSocketDir,
     /// Each registered repository's `<common>/worktrees`.
     Worktrees,
     /// For each registered repository, the directory of its name under `<root>/<under>`; `under`
@@ -470,6 +499,9 @@ pub trait Decider: Send + Sync {
     /// keeps the whole state as one row.
     const ROWS: &'static [Row] = &[];
 
+    /// How the carry is kept as rows when [`ROWS`](Self::ROWS) cannot say it; it replaces `ROWS`.
+    const CODEC: Option<Codec> = None;
+
     /// What on disk wakes the decider besides what its declaration says wakes it.
     const WATCHES: &'static [Watch] = &[];
 
@@ -503,6 +535,11 @@ pub trait Decider: Send + Sync {
     /// The tags of the events, whatever stream carries them, that wake the decider with
     /// [`Event::Heard`].
     const HEARS: &'static [&'static str] = &[];
+
+    /// The paths the decider's config names that wake it besides [`WATCHES`](Self::WATCHES).
+    fn watched_paths(_config: &Self::Config) -> Vec<std::path::PathBuf> {
+        Vec::new()
+    }
 
     /// The least time between two turns of the decider, from its config; zero for none.
     fn min_gap_ms(_config: &Self::Config) -> u64 {
@@ -580,10 +617,17 @@ mod tests {
         let argv = ["unhold", "sp-a b", "wait", "reconciler"];
         let request = Request::store_call("row:1", &argv, 5_000);
         assert_eq!(
-            (request.name.as_str(), request.key.as_str(), request.deadline_ms),
+            (
+                request.name.as_str(),
+                request.key.as_str(),
+                request.deadline_ms
+            ),
             (STORE_CALL, "row:1", 5_000)
         );
-        assert_eq!(store_argv(&request.input), Some(argv.map(String::from).to_vec()));
+        assert_eq!(
+            store_argv(&request.input),
+            Some(argv.map(String::from).to_vec())
+        );
         assert_eq!(store_argv(r#"{"argv":[1]}"#), None);
         assert_eq!(store_argv("not json"), None);
     }

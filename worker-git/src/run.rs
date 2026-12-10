@@ -1,9 +1,9 @@
 //! One effect, run whole: the runner each task ran in the scheduler, with the store calls and
 //! in-runner refusals it made there.
 
+use deciders::{watch_throughput, watch_transitions};
 use runtime::event::EffectSpec;
 use runtime_watchers::steward_change;
-use tasks_alert::{watch_throughput, watch_transitions};
 use tasks_batcher::batcher_forge::{self as bf, edge as forge};
 use tasks_batcher::batcher_local::{self as bl, edge as local};
 use tasks_landing::{landing, publish as pb, queue_step as qs};
@@ -158,7 +158,7 @@ pub const TABLE: &[(&str, Runner)] = &[
     (sift::SEND_BACK, |env, input| {
         sift::send_back(&env.sift(), input, deadline(sift::ACTS, sift::SEND_BACK))
     }),
-    (landing::OBSERVE, |env, _| landing::observe(env)),
+    (landing::OBSERVE, |env, input| landing::observe(env, input)),
     (landing::FETCH, |env, input| {
         landing::fetch(&env.refs, input)
     }),
@@ -170,6 +170,9 @@ pub const TABLE: &[(&str, Runner)] = &[
     }),
     (landing::REOPEN, |_, input| landing::reopen(input)),
     (landing::EVENT, |env, input| landing::event(env, input)),
+    (landing::ASK, |env, input| {
+        landing::ask(&(env.concierge_mail)()?, input)
+    }),
     (landing::REBASE, |env, input| {
         landing::rebase_branch(&env.refs, input)
     }),
@@ -261,6 +264,12 @@ pub const TABLE: &[(&str, Runner)] = &[
     }),
     (watch_transitions::OBSERVE, |env, input| {
         env.alerted.transitions_snapshot(input)
+    }),
+    (watch_transitions::LOG_APPEND, |_, input| {
+        crate::transitions::log_append(&crate::transitions::pinned()?, input)
+    }),
+    (watch_transitions::UNANSWERED, |_, input| {
+        crate::transitions::unanswered_run(input)
     }),
 ];
 
@@ -401,6 +410,7 @@ pub(crate) mod tests {
             round_land: Box::new(|_, _, _| Err("no queue here".into())),
             rounds: Box::new(|_| Err("no store here".into())),
             send_ask: Box::new(|_| Err("no mail here".into())),
+            concierge_mail: Box::new(|| Err("no mail here".into())),
             raise_alarm: Box::new(|_| Err("no incident here".into())),
             clear_alarm: Box::new(|_| Err("no incident here".into())),
             queue_dir: run.join("queue"),
@@ -420,7 +430,7 @@ pub(crate) mod tests {
             checkout_of: Box::new(|repo| {
                 Ok((repo == REPO).then(|| (CHECKOUT.into(), "local/main".to_string())))
             }),
-            alerted: tasks_alert::world::Alerted::new(task_kernel::world::World {
+            alerted: crate::alerted::Alerted::new(task_kernel::world::World {
                 run_dir: run.to_path_buf(),
                 ..Default::default()
             }),
@@ -919,6 +929,14 @@ pub(crate) mod tests {
         assert_eq!(run(&env, bl::PAUSE_ASK, "{}"), Err("no mail here".into()));
         env.send_ask = Box::new(|input| Ok(format!("asked {input}")));
         assert_eq!(run(&env, bl::PAUSE_ASK, "{}"), Ok("asked {}".into()));
+    }
+
+    #[test_id(t6ai04r)]
+    #[test]
+    fn landings_ask_runs_through_the_table_and_a_mail_that_cannot_open_is_its_refusal() {
+        let root = testkit::TempDir::new("git-landing-ask");
+        let env = env(root.path(), &Arc::default());
+        assert_eq!(run(&env, landing::ASK, "{}"), Err("no mail here".into()));
     }
 
     #[test_id(t4cjeop)]
