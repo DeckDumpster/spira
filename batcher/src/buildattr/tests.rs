@@ -134,3 +134,40 @@ fn a_defined_here_note_names_the_definitions_path_and_item_matched_on_the_whole_
     let elsewhere = "+++ b/task-kernel/src/other.rs\n+pub fn min_gap_ms(a: u64, b: u64) -> u64 {\n";
     assert_eq!(changed_definition(elsewhere, &at.file, &at.item), None);
 }
+
+#[test_id(toxfii5)]
+#[test]
+fn an_error_whose_note_names_a_definition_is_tied_only_to_the_member_that_changed_it() {
+    let e = &compile_errors(E0061)[0];
+    let diff = |file: &str, line: &str| format!("+++ b/{file}\n{line}\n");
+    let diffs = vec![
+        (
+            "b1".to_string(),
+            diff(
+                "tasks-intake/src/intake_filings.rs",
+                "+let gap = min_gap_ms(a, b);",
+            ),
+        ),
+        (
+            "b2".to_string(),
+            diff(
+                "task-kernel/src/decide.rs",
+                "+pub fn min_gap_ms(a: u64, b: u64) -> u64 {",
+            ),
+        ),
+        (
+            "b3".to_string(),
+            diff(
+                "task-kernel/src/decide.rs",
+                "+pub fn min_gap_ms_floor(a: u64) -> u64 {",
+            ),
+        ),
+    ];
+    assert_eq!(
+        definition_ties(e, &diffs),
+        [(
+            "b2".to_string(),
+            "+pub fn min_gap_ms(a: u64, b: u64) -> u64 {".to_string()
+        )]
+    );
+}

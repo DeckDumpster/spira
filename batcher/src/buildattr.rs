@@ -104,6 +104,27 @@ pub fn changed_definition(diff: &str, file: &str, item: &str) -> Option<String> 
     None
 }
 
+/// The members whose diff (whole `git diff` text) changed the definition of an item the error
+/// names: through its `defined here` note, or an item its message quotes at the error's own path.
+/// Each member comes with its first such changed line.
+pub fn definition_ties(e: &CompileError, diffs: &[(Id, String)]) -> Vec<(Id, String)> {
+    let named: Vec<(&str, String)> = e
+        .defined
+        .iter()
+        .map(|d| (d.file.as_str(), d.item.clone()))
+        .chain(quoted(&e.message).into_iter().map(|i| (e.file.as_str(), i)))
+        .collect();
+    diffs
+        .iter()
+        .filter_map(|(id, diff)| {
+            named
+                .iter()
+                .find_map(|(file, item)| changed_definition(diff, file, item))
+                .map(|line| (id.clone(), line))
+        })
+        .collect()
+}
+
 fn quoted(message: &str) -> Vec<String> {
     let mut out = Vec::new();
     for q in ['`', '\''] {

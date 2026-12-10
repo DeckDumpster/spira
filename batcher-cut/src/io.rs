@@ -22,12 +22,12 @@ use std::time::Duration;
 use crate::pace::{CutError, CutKind};
 use batcher::core::{Member, MergeResult};
 use batcher::pathattr::{Fault, ResolutionPaths};
-use lifecycle::bead::{certifies_nothing, BeadState};
-use spira_config::results_retention::RoundsScope;
-use spira_config::round_ended::ROUND_UNJUDGED;
 pub use batcher_pure::cut::{
     mark_bars_tip, Cause, HeldEject, LeftOut, MergeConflict, BATCHER_ACTOR, EJECT_HELD,
 };
+use lifecycle::bead::{certifies_nothing, BeadState};
+use spira_config::results_retention::RoundsScope;
+use spira_config::round_ended::ROUND_UNJUDGED;
 use spira_config::round_reads;
 
 /// Where a repo's landed branch goes — `repo_land`'s `queue`/`queue.forge` alias normalizes
@@ -3384,6 +3384,46 @@ fn red_test_results(results: &Path) -> Vec<(&'static str, serde_json::Value)> {
         (v["verdict"] == "red").then_some((stage, v))
     })
     .collect()
+}
+
+/// What a red round's kept results name: each red suite, and under the test phases their failed
+/// test ids.
+pub fn red_named(run: &Path, batch: &str, suites: &[String]) -> String {
+    let mut parts = vec![format!("red suites: {}", suites.join(", "))];
+    for (stage, v) in red_test_results(&round_results_dir(run, batch)) {
+        let failed: Vec<&str> = v["failed"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|n| n.as_str())
+            .collect();
+        if !failed.is_empty() {
+            parts.push(format!("{stage} failed: {}", failed.join(", ")));
+        }
+    }
+    parts.join("; ")
+}
+
+/// The kept output of the round's `workspace-build` step.
+pub fn workspace_build_output(run: &Path, batch: &str) -> Option<String> {
+    fs::read_to_string(round_results_dir(run, batch).join("workspace-build.out")).ok()
+}
+
+/// What `tip` changed against its merge-base with `base`, as `git diff` prints it.
+pub fn member_diff(repo: &Path, base: &str, tip: &str) -> Option<String> {
+    let git = |args: &[&str]| {
+        let o = crate::gitport::output(
+            spira_config::bounded::bounded("git")
+                .arg("-C")
+                .arg(repo)
+                .args(args),
+        )
+        .ok()
+        .filter(|o| o.status.success())?;
+        Some(String::from_utf8_lossy(&o.stdout).into_owned())
+    };
+    let mb = git(&["merge-base", base, tip])?;
+    git(&["diff", mb.trim(), tip])
 }
 
 fn test_phase_evidence(results: &Path) -> Vec<String> {

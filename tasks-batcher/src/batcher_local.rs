@@ -176,7 +176,7 @@ pub mod edge {
     use batcher_cut::pace;
     use runtime::units::{ScopeSpec, UnitSpec, UNIT_RUN_SCOPE, UNIT_START};
 
-    use super::{Assembled, Landed, Leg, Member, Opened, Promoted, Repo, Round, Snapshot};
+    use super::{Assembled, Landed, Leg, Member, BuildTie, Opened, Promoted, RedRecord, Repo, Round, Snapshot};
 
     /// Each gate-red row's mark, followed by where the gate recorded the failure when it did.
     pub(super) fn with_failing(
@@ -897,6 +897,7 @@ pub mod edge {
         driven: bool,
         unfit: Option<String>,
         gate_red: Vec<(String, String, String)>,
+        red_record: Option<RedRecord>,
     ) -> Round {
         Round {
             id: r.id,
@@ -914,7 +915,40 @@ pub mod edge {
             unfit,
             phase: r.phase,
             gate_red,
+            red_record,
         }
+    }
+
+    /// What a red round's kept results and its members' diffs tie to a member. None until the round
+    /// is red, and when its results cannot be read.
+    pub fn red_record_of(
+        env: &Env,
+        repo: &batcher_cut::io::Repo,
+        r: &io::OpenRound,
+    ) -> Option<RedRecord> {
+        if !r.red || r.red_suites.is_empty() {
+            return None;
+        }
+        let evidence = io::red_named(&env.run, &r.id, &r.red_suites);
+        let mut build = Vec::new();
+        if r.red_suites.iter().any(|s| s == batcher::drive::WORKSPACE_BUILD) && r.members.len() > 1 {
+            let diffs: Option<Vec<(String, String)>> = r
+                .members
+                .iter()
+                .zip(&r.tips)
+                .map(|(id, tip)| Some((id.clone(), io::member_diff(&repo.path, &r.base, tip)?)))
+                .collect();
+            if let (Some(out), Some(diffs)) = (io::workspace_build_output(&env.run, &r.id), diffs) {
+                for e in batcher::buildattr::compile_errors(&out) {
+                    build.push(BuildTie {
+                        error: format!("{}: {} at {}:{}", e.head, e.message, e.file, e.line),
+                        note: e.defined.as_ref().map_or(String::new(), |d| format!("{}:{}", d.file, d.line)),
+                        tied: batcher::buildattr::definition_ties(&e, &diffs),
+                    });
+                }
+            }
+        }
+        Some(RedRecord { evidence, suites: r.red_suites.clone(), build })
     }
 
     fn observe_repo(
@@ -940,7 +974,8 @@ pub mod edge {
             let gate_red = with_failing(io::gate_red_rows(env, &r.members), |id, tip| {
                 queue.failing_at(&repo.name, &format!("spira/{id}"), tip)
             });
-            round_of(r, driven, unfit, gate_red)
+            let red_record = red_record_of(env, repo, &r);
+            round_of(r, driven, unfit, gate_red, red_record)
         });
         let open_round = open.next();
         let open_above: Vec<Round> = open.collect();
