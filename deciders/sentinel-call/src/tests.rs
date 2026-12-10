@@ -98,6 +98,14 @@ fn requests<'a>(d: &'a Decision<Carry>, name: &str) -> Vec<&'a Request> {
         .collect()
 }
 
+/// The runes whose start the turn asked for.
+fn called_now(d: &Decision<Carry>) -> Vec<String> {
+    requests(d, UNIT_START)
+        .iter()
+        .map(|r| serde_json::from_str::<Start>(&r.input).unwrap().rune)
+        .collect()
+}
+
 /// The runes the pass decided to call, waiting on the re-check.
 fn called(d: &Decision<Carry>) -> Vec<String> {
     d.carry.starting.iter().map(|s| s.rune.clone()).collect()
@@ -106,19 +114,30 @@ fn called(d: &Decision<Carry>) -> Vec<String> {
 /// A re-check that finds every one of `runes` still startable.
 fn clear_for(runes: &[&str]) -> Recheck {
     Recheck {
-        capacity_by_rune: runes
+        runes: runes
             .iter()
-            .map(|r| (r.to_string(), Capacity::Clear))
+            .map(|r| (r.to_string(), RuneCfg::default()))
             .collect(),
-        rune_files: runes.iter().map(|r| r.to_string()).collect(),
         ..Recheck::default()
     }
+}
+
+fn recheck_input(runes: &[&str]) -> String {
+    serde_json::to_string(&ObserveIn {
+        recheck: Some(runes.iter().map(|r| r.to_string()).collect()),
+        ..ObserveIn::default()
+    })
+    .unwrap()
 }
 
 fn rechecked(recheck: &Recheck, carried: &Carry, now_ms: u64) -> Decision<Carry> {
     let body = serde_json::to_string(recheck).unwrap();
     turn(
-        answered(RECHECK, "", Outcome::Succeeded(body)),
+        answered(
+            OBSERVE,
+            &recheck_input(&["builder"]),
+            Outcome::Succeeded(body),
+        ),
         carried,
         now_ms,
     )
@@ -175,6 +194,7 @@ fn start_input(rune: &str, key: &str) -> String {
         rune: rune.into(),
         key: key.into(),
         require_express: false,
+        checked_at_ms: 0,
     })
     .unwrap()
 }
@@ -288,9 +308,12 @@ fn a_pass_with_nothing_to_call_returns_to_idle_and_records_the_room() {
 fn a_rune_with_ready_work_is_started_once_under_a_unit_named_for_the_pass() {
     let d = observed(&snap(&[("builder", 1)]), &observing(), NOW);
     assert_eq!(d.carry.state, State::Starting);
-    assert_eq!(names(&d), [RECHECK]);
-    let asked: RecheckIn = serde_json::from_str(&requests(&d, RECHECK)[0].input).unwrap();
-    assert_eq!(asked.runes, ["builder"]);
+    assert_eq!(names(&d), [OBSERVE]);
+    let asked: ObserveIn = serde_json::from_str(&requests(&d, OBSERVE)[0].input).unwrap();
+    assert_eq!(
+        (asked.recheck, asked.pinned, asked.claimable),
+        (Some(vec!["builder".to_string()]), config().pinned, None)
+    );
     let d = rechecked(&clear_for(&["builder"]), &d.carry, NOW + 5);
     assert_eq!(d.carry.state, State::Idle);
     assert!(d.carry.starting.is_empty());
@@ -530,7 +553,7 @@ fn a_full_fleet_with_a_p0_express_bead_waiting_preempts_the_youngest_reactive_dw
         express: true,
     }]);
     let d = observed(&s, &observing(), NOW);
-    assert_eq!(names(&d), [PREEMPT, PREEMPT_LOG, RECHECK]);
+    assert_eq!(names(&d), [PREEMPT, PREEMPT_LOG, OBSERVE]);
     let preempt: Preempt = serde_json::from_str(&requests(&d, PREEMPT)[0].input).unwrap();
     assert_eq!(
         (
@@ -819,14 +842,14 @@ fn a_start_the_recheck_refuses_is_not_asked_for_and_is_recorded_and_counted_fail
         ),
         (
             Recheck {
-                capacity_by_rune: BTreeMap::new(),
+                capacity: Capacity::Unknown,
                 ..clear.clone()
             },
             "the account's capacity is paused or unreadable — not calling",
         ),
         (
             Recheck {
-                rune_files: BTreeSet::new(),
+                runes: BTreeMap::new(),
                 ..clear.clone()
             },
             "no rune in the runes",
@@ -852,7 +875,11 @@ fn a_start_the_recheck_refuses_is_not_asked_for_and_is_recorded_and_counted_fail
 fn a_recheck_that_could_not_read_starts_nothing_and_looks_again_a_cadence_later() {
     let pending = observed(&snap(&[("builder", 1)]), &observing(), NOW).carry;
     let d = turn(
-        answered(RECHECK, "", Outcome::Failed("no run dir".into())),
+        answered(
+            OBSERVE,
+            &recheck_input(&["builder"]),
+            Outcome::Failed("no run dir".into()),
+        ),
         &pending,
         NOW + 5,
     );
@@ -875,4 +902,32 @@ fn a_wake_while_the_starts_wait_on_the_recheck_asks_for_nothing_and_a_stray_rech
     let d = rechecked(&clear_for(&["builder"]), &Carry::default(), NOW);
     assert!(d.effects.is_empty(), "{:?}", d.effects);
     assert_eq!(d.carry, Carry::default());
+}
+
+#[test_id(t261hb7)]
+#[test]
+fn a_passs_observe_answered_while_the_starts_wait_on_the_recheck_is_not_taken_for_it() {
+    let pending = observed(&snap(&[("builder", 1)]), &observing(), NOW).carry;
+    let d = observed(&snap(&[("builder", 1)]), &pending, NOW + 5);
+    assert!(d.effects.is_empty(), "{:?}", d.effects);
+    assert_eq!(d.carry, pending);
+    let d = rechecked(&clear_for(&["builder"]), &pending, NOW + 6);
+    assert_eq!(called_now(&d), ["builder"]);
+}
+
+#[test_id(tjv848w)]
+#[test]
+fn a_start_is_stale_once_its_recheck_is_more_than_a_cadence_old() {
+    let d = rechecked(
+        &clear_for(&["builder"]),
+        &observed(&snap(&[("builder", 1)]), &observing(), NOW).carry,
+        NOW + 5,
+    );
+    let start: Start = serde_json::from_str(&requests(&d, UNIT_START)[0].input).unwrap();
+    assert_eq!(start.checked_at_ms, NOW + 5);
+    assert_eq!(start.stale(NOW + 5 + CADENCE_MS), None);
+    assert_eq!(
+        start.stale(NOW + 5 + CADENCE_MS + 1_000).as_deref(),
+        Some("sentinel-call.unit_start builder: re-checked 61s ago — not calling")
+    );
 }

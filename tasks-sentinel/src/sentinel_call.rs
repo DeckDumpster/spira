@@ -598,6 +598,9 @@ pub fn local_key<E: Host>(e: &E, pinned: &BTreeMap<String, String>) -> Result<St
 /// `sentinel-call.observe`: the world, the fleet, the runes and the machine's ready counts.
 pub fn observe<E: Host>(e: &E, input: &str) -> Result<String, String> {
     let req: ObserveIn = serde_json::from_str(input).unwrap_or_default();
+    if let Some(runes) = &req.recheck {
+        return recheck(e, runes);
+    }
     let pinned = &req.pinned;
     let Gathered {
         run,
@@ -858,33 +861,27 @@ fn start_props(
     })
 }
 
-/// `sentinel-call.recheck`: what a start must still find, read just before it.
-pub fn recheck<E: Host>(e: &E, input: &str) -> Result<String, String> {
-    let asked: RecheckIn = serde_json::from_str(input).map_err(|e| format!("{RECHECK}: {e}"))?;
+/// What a start of each of `runes` must still find, read just before it.
+fn recheck<E: Host>(e: &E, runes: &[String]) -> Result<String, String> {
     let run = e.run_dir().to_path_buf();
     let runes_dir = spira_config::resolve::locate_home_for_process()
         .map(|home| spira_config::runes::runes_dir(&home))?;
     let now_s = (now_ms() / 1000) as i64;
-    let own = own_dirs(&asked.runes);
     let read = Recheck {
         world: world_of(&run),
         skew: skew(),
-        capacity_by_rune: asked
-            .runes
-            .iter()
-            .map(|r| {
-                let capacity = match own.get(r) {
-                    Some(dirs) => capacity_of_dirs(&run, r, dirs, now_s),
-                    None => capacity_of(&run, now_s),
-                };
-                (r.clone(), capacity)
+        capacity: capacity_of(&run, now_s),
+        capacity_by_rune: own_dirs(runes)
+            .into_iter()
+            .map(|(r, dirs)| {
+                let capacity = capacity_of_dirs(&run, &r, &dirs, now_s);
+                (r, capacity)
             })
             .collect(),
-        rune_files: asked
-            .runes
+        runes: runes
             .iter()
             .filter(|r| runes_dir.join(format!("{r}.rune")).is_file())
-            .cloned()
+            .map(|r| (r.clone(), RuneCfg::default()))
             .collect(),
     };
     serde_json::to_string(&read).map_err(|e| e.to_string())
@@ -894,6 +891,9 @@ pub fn recheck<E: Host>(e: &E, input: &str) -> Result<String, String> {
 pub fn unit_start<E: Host>(e: &E, spec: &EffectSpec) -> Result<String, String> {
     let start: Start =
         serde_json::from_str(&spec.input).map_err(|e| format!("{UNIT_START}: {e}"))?;
+    if let Some(stale) = start.stale(now_ms()) {
+        return Err(stale);
+    }
     let home = spira_config::resolve::locate_home_for_process()?;
     let dwarf = spira_config::release_env::tool("dwarf")
         .map_err(|e| format!("{UNIT_START} {}: {e} — not calling", start.rune))?;
@@ -1050,7 +1050,6 @@ impl<S: task_kernel::Settings + 'static, E: crate::Host + Needs> Row<S, E> {
         effects: EFFECTS,
         runners: &[
             (OBSERVE, |e, _, s| observe(e, &s.input)),
-            (RECHECK, |e, _, s| recheck(e, &s.input)),
             (UNIT_START, |e, _, s| unit_start(e, s)),
             (PREEMPT, |e, _, s| preempt(e, &s.input)),
             (PREEMPT_LOG, |e, _, s| preempt_log(e, &s.input)),
@@ -1068,7 +1067,6 @@ pub const CLASSES: &[(&str, runtime::pools::EffectClass)] = &[
     ("sentinel-call.hold_lift", runtime::pools::EffectClass::Host),
     ("sentinel-call.metric", runtime::pools::EffectClass::Host),
     ("sentinel-call.observe", runtime::pools::EffectClass::Store),
-    ("sentinel-call.recheck", runtime::pools::EffectClass::Host),
     (
         "sentinel-call.preempt_log",
         runtime::pools::EffectClass::Host,

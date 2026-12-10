@@ -2,7 +2,7 @@
 //! which overload hold to lift, why it refuses, and when to look again. The reads outside the
 //! store are the observe probe's answer; the store's claim view is a declared fact.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 
 use decider::{Arg, Ask, Asked, Decider, Decision, Effect, Event, Input, Outcome, Request, Values};
 use serde::{Deserialize, Serialize};
@@ -19,8 +19,6 @@ pub const CALL_WANTED: &str = "call.wanted";
 /// Why the call refused, said when the reason changes.
 pub const REFUSED: &str = "sentinel-call.refused";
 pub const OBSERVE: &str = "sentinel-call.observe";
-/// Reads again, just before the starts, what a start must still find.
-pub const RECHECK: &str = "sentinel-call.recheck";
 pub const UNIT_START: &str = "sentinel-call.unit_start";
 pub const PREEMPT: &str = "sentinel-call.preempt";
 pub const PREEMPT_LOG: &str = "sentinel-call.preempt_log";
@@ -40,15 +38,7 @@ pub const ACTS: &[(&str, u64)] = &[
     (METRIC, 1_000),
     (HOLD_LIFT, 1_000),
 ];
-pub const EFFECTS: &[&str] = &[
-    OBSERVE,
-    RECHECK,
-    UNIT_START,
-    PREEMPT,
-    PREEMPT_LOG,
-    METRIC,
-    HOLD_LIFT,
-];
+pub const EFFECTS: &[&str] = &[OBSERVE, UNIT_START, PREEMPT, PREEMPT_LOG, METRIC, HOLD_LIFT];
 /// The config keys the observe reads the world with.
 pub const KEYS: &[&str] = &[
     "SPIRA_RUN",
@@ -237,6 +227,8 @@ pub enum Trigger {
     UnitRanForeign,
     ProbeOk,
     ProbeFailed,
+    RecheckOk,
+    RecheckFailed,
     NoCalls,
     Calls,
 }
@@ -254,8 +246,8 @@ pub static TABLE: &[(State, Trigger, State)] = &[
     (State::Observing, Trigger::ProbeFailed, State::Idle),
     (State::Deciding, Trigger::NoCalls, State::Idle),
     (State::Deciding, Trigger::Calls, State::Starting),
-    (State::Starting, Trigger::ProbeOk, State::Idle),
-    (State::Starting, Trigger::ProbeFailed, State::Idle),
+    (State::Starting, Trigger::RecheckOk, State::Idle),
+    (State::Starting, Trigger::RecheckFailed, State::Idle),
 ];
 
 /// One started dwarf unit's own leg.
@@ -476,25 +468,36 @@ pub struct Start {
     pub rune: String,
     pub key: String,
     pub require_express: bool,
+    /// When the re-check allowed it.
+    #[serde(default)]
+    pub checked_at_ms: u64,
 }
 
-/// The runes the re-check reads for.
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(default)]
-pub struct RecheckIn {
-    pub runes: Vec<String>,
+impl Start {
+    /// Why this start may no longer run at `now_ms`: its re-check is more than a cadence old,
+    /// as one held through a scheduler halt is. The next pass decides it again.
+    pub fn stale(&self, now_ms: u64) -> Option<String> {
+        (now_ms > self.checked_at_ms.saturating_add(CADENCE_MS)).then(|| {
+            format!(
+                "{UNIT_START} {}: re-checked {}s ago — not calling",
+                self.rune,
+                now_ms.saturating_sub(self.checked_at_ms) / 1000
+            )
+        })
+    }
 }
 
-/// What a start must still find just before it is asked for.
+/// What a start must still find just before it is asked for, read by an observe asked with
+/// [`ObserveIn::recheck`]. Its fields are the snapshot's own, so a snapshot reads as one.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Recheck {
     pub world: World,
     pub skew: Option<String>,
-    /// Each rune's account; one not read is not clear.
+    pub capacity: Capacity,
     pub capacity_by_rune: BTreeMap<String, Capacity>,
     /// The runes whose rune file is there.
-    pub rune_files: BTreeSet<String>,
+    pub runes: BTreeMap<String, RuneCfg>,
 }
 
 /// Why `rune` may not be started on what the re-check read, or `None` when it may.
@@ -508,12 +511,12 @@ pub fn start_refusal(rune: &str, r: &Recheck) -> Option<String> {
     if let Some(s) = &r.skew {
         return Some(format!("{UNIT_START} {rune}: RELEASE SKEW — {s}"));
     }
-    if r.capacity_by_rune.get(rune) != Some(&Capacity::Clear) {
+    if r.capacity_by_rune.get(rune).unwrap_or(&r.capacity) != &Capacity::Clear {
         return Some(format!(
             "{UNIT_START} {rune}: the account's capacity is paused or unreadable — not calling"
         ));
     }
-    (!r.rune_files.contains(rune)).then(|| format!("{UNIT_START} {rune}: no rune in the runes"))
+    (!r.runes.contains_key(rune)).then(|| format!("{UNIT_START} {rune}: no rune in the runes"))
 }
 
 /// What a `preempt` asks the runner to stop, and its log line.
@@ -534,13 +537,15 @@ pub struct HoldLift {
 }
 
 /// The observe's input: the config it reads the world with, the claim answers it may reuse,
-/// and the claim view the scheduler fetched for this turn.
+/// and the claim view the scheduler fetched for this turn; or, for the re-check, the runes
+/// about to be started.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct ObserveIn {
     pub pinned: BTreeMap<String, String>,
     pub reading: Option<Reading>,
     pub claimable: Option<String>,
+    pub recheck: Option<Vec<String>>,
 }
 
 /// The config keys' values, handed to the observe.
@@ -640,6 +645,11 @@ impl Turn {
     }
 }
 
+/// Whether `asked` was the re-check rather than a pass's observe.
+fn rechecking(asked: &Asked) -> bool {
+    serde_json::from_str::<ObserveIn>(&asked.input).is_ok_and(|o| o.recheck.is_some())
+}
+
 fn json<T: Serialize>(v: &T) -> String {
     serde_json::to_string(v).unwrap_or_default()
 }
@@ -658,6 +668,7 @@ impl Decide {
                 .ok()
                 .and_then(|f| f.read(CLAIMABLE).ok())
                 .map(str::to_string),
+            recheck: None,
         };
         turn.effects.push(Effect::Probe(Request {
             name: OBSERVE.into(),
@@ -696,20 +707,20 @@ impl Decide {
             turn.wakes.push(input.now_ms + CADENCE_MS);
         }
         match asked.name.as_str() {
-            OBSERVE => self.observed(input.now_ms, turn, outcome),
-            RECHECK => self.rechecked(input.now_ms, turn, outcome),
+            OBSERVE if rechecking(asked) => self.rechecked(input.now_ms, turn, outcome),
+            OBSERVE => self.observed(input, turn, outcome),
             UNIT_START => self.start_answered(input.now_ms, turn, asked, outcome),
             _ => {}
         }
     }
 
-    fn observed(&self, now_ms: u64, turn: &mut Turn, outcome: &Outcome) {
+    fn observed(&self, input: &Input<'_, Carry, Config>, turn: &mut Turn, outcome: &Outcome) {
         let snap = match outcome {
             Outcome::Succeeded(body) => serde_json::from_str::<Snapshot>(body).ok(),
             _ => None,
         };
         match snap {
-            Some(snap) if turn.step(Trigger::ProbeOk) => self.pass(now_ms, turn, &snap),
+            Some(snap) if turn.step(Trigger::ProbeOk) => self.pass(input, turn, &snap),
             Some(_) => {}
             None => {
                 turn.step(Trigger::ProbeFailed);
@@ -725,9 +736,9 @@ impl Decide {
             _ => None,
         };
         let trigger = if recheck.is_some() {
-            Trigger::ProbeOk
+            Trigger::RecheckOk
         } else {
-            Trigger::ProbeFailed
+            Trigger::RecheckFailed
         };
         if !turn.step(trigger) {
             return;
@@ -736,7 +747,7 @@ impl Decide {
         let Some(recheck) = recheck else {
             return;
         };
-        for start in starts {
+        for mut start in starts {
             let Ok(unit) = unit_model::unit_name(NAME, &start.key) else {
                 continue;
             };
@@ -756,6 +767,7 @@ impl Decide {
                 .in_flight
                 .insert(unit.clone(), start.rune.clone());
             turn.carry.legs.insert(unit.clone(), Leg::Started);
+            start.checked_at_ms = now_ms;
             turn.request(UNIT_START, &unit, json(&start));
         }
     }
@@ -796,7 +808,8 @@ impl Decide {
 
     /// One pass over what the observe read: the holds to lift, the dwarf to preempt and the
     /// runes to call, each started once the re-check allows it.
-    fn pass(&self, now_ms: u64, turn: &mut Turn, snap: &Snapshot) {
+    fn pass(&self, input: &Input<'_, Carry, Config>, turn: &mut Turn, snap: &Snapshot) {
+        let now_ms = input.now_ms;
         let p = plan::plan(&call_world(snap));
         let before = turn.carry.clone();
         let next = &mut turn.carry;
@@ -850,6 +863,7 @@ impl Decide {
                 rune: c.rune.clone(),
                 key: format!("{}-{now_ms}-{n}", c.rune),
                 require_express: c.require_express,
+                checked_at_ms: 0,
             })
             .filter(|s| unit_model::unit_name(NAME, &s.key).is_ok())
             .collect();
@@ -857,12 +871,16 @@ impl Decide {
         turn.carry.starting = starts;
         if runes.is_empty() {
             turn.step(Trigger::NoCalls);
-        } else {
-            turn.step(Trigger::Calls);
+        } else if turn.step(Trigger::Calls) {
+            let recheck = ObserveIn {
+                pinned: input.config.pinned.clone(),
+                recheck: Some(runes),
+                ..ObserveIn::default()
+            };
             turn.effects.push(Effect::Probe(Request {
-                name: RECHECK.into(),
-                key: RECHECK.into(),
-                input: json(&RecheckIn { runes }),
+                name: OBSERVE.into(),
+                key: OBSERVE.into(),
+                input: json(&recheck),
                 deadline_ms: OBSERVE_DEADLINE_MS,
             }));
         }

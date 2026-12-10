@@ -1,6 +1,6 @@
 //! `sentinel-call` through the scheduler's own call path: its row as the host composes it, the
 //! engine fetching the claim view it declares from a served `spira-lc` store, and the reads
-//! outside the store answered by doubles of the observe and the re-check.
+//! outside the store answered by a double of the observe.
 
 #[macro_use]
 extern crate spira_test_id;
@@ -13,9 +13,21 @@ use tasks_sentinel::sentinel_call as sc;
 use testkit::lc_store::LcStore;
 
 /// A running world with room for one builder, whose ready count is the READY rows of the claim
-/// view the decider handed over.
+/// view the decider handed over; the re-check reads the same world.
 fn running_world_with_room(input: &str) -> Result<String, String> {
     let asked: sc::ObserveIn = serde_json::from_str(input).map_err(|e| e.to_string())?;
+    let mut snap = sc::Snapshot {
+        roster: vec!["builder".into()],
+        runes: [("builder".to_string(), sc::RuneCfg::default())].into(),
+        urgent: Some(vec![]),
+        express_ready: Some(0),
+        max_live: Some(4),
+        max_dwarves: Some(4),
+        ..sc::Snapshot::default()
+    };
+    if asked.recheck.is_some() {
+        return serde_json::to_string(&snap).map_err(|e| e.to_string());
+    }
     let view: serde_json::Value = serde_json::from_str(
         asked
             .claimable
@@ -29,31 +41,8 @@ fn running_world_with_room(input: &str) -> Result<String, String> {
         .iter()
         .filter(|b| b["row"]["state"] == "READY")
         .count();
-    let snap = sc::Snapshot {
-        roster: vec!["builder".into()],
-        ready_by_rune: [("builder".to_string(), Some(ready as u32))].into(),
-        urgent: Some(vec![]),
-        express_ready: Some(0),
-        max_live: Some(4),
-        max_dwarves: Some(4),
-        ..sc::Snapshot::default()
-    };
+    snap.ready_by_rune = [("builder".to_string(), Some(ready as u32))].into();
     serde_json::to_string(&snap).map_err(|e| e.to_string())
-}
-
-/// A re-check that finds every rune it is asked about still startable.
-fn still_startable(input: &str) -> Result<String, String> {
-    let asked: sc::RecheckIn = serde_json::from_str(input).map_err(|e| e.to_string())?;
-    let read = sc::Recheck {
-        capacity_by_rune: asked
-            .runes
-            .iter()
-            .map(|r| (r.clone(), sc::Capacity::Clear))
-            .collect(),
-        rune_files: asked.runes.into_iter().collect(),
-        ..sc::Recheck::default()
-    };
-    serde_json::to_string(&read).map_err(|e| e.to_string())
 }
 
 fn pinned() -> std::collections::BTreeMap<String, String> {
@@ -76,7 +65,6 @@ fn a_turn_over_a_store_holding_one_ready_item_starts_its_runes_dwarf_and_the_sto
             bound: runtime_host::facts::FETCH_BOUND,
         }))
         .double(sc::OBSERVE, running_world_with_room)
-        .double(sc::RECHECK, still_startable)
         .double(sc::UNIT_START, |_| Ok("started".into()))
         .double(sc::METRIC, |_| Ok("pushed".into()));
     let (_, stream, tick) = sc::boot();
@@ -148,4 +136,84 @@ fn a_paused_account_is_noted_only_in_memory_and_looked_at_again_when_the_pause_e
         "not looked at again when the pause ended"
     );
     assert!(rig.requested().iter().all(|q| q.name != sc::UNIT_START));
+}
+
+/// A host the runner may not touch: a start it refuses before acting reaches none of it.
+struct Untouched;
+
+impl tasks_sentinel::Host for Untouched {
+    fn run_dir(&self) -> &std::path::Path {
+        unreachable!("the runner read the run directory")
+    }
+    fn lc_socket(&self) -> &std::path::Path {
+        unreachable!("the runner asked for the store")
+    }
+    fn metrics_endpoint(&self) -> Option<&str> {
+        unreachable!("the runner asked for the metrics endpoint")
+    }
+    fn units(&self) -> Option<&dyn runtime::units::Units> {
+        unreachable!("the runner asked for the unit manager")
+    }
+    fn held_registry(
+        &self,
+        _: &std::path::Path,
+        _: &std::path::Path,
+    ) -> spira_config::repos::Registry {
+        unreachable!("the runner read the registry")
+    }
+    fn unit(&self, _: &runtime::event::EffectSpec) -> Result<String, String> {
+        unreachable!("the runner started a unit")
+    }
+}
+
+#[test_id(tk3b55c)]
+#[test]
+fn a_start_held_through_a_scheduler_halt_is_refused_by_its_runner_when_released() {
+    use runtime::event::{EffectSpec, EventKind, HALT_STREAM, SCHEDULER_HALTED, SCHEDULER_RESUMED};
+    const HALT_MS: u64 = 120_000;
+    let answers = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let said = answers.clone();
+    let mut rig = TaskRig::new(1, sc::registration(pinned()))
+        .expect("the row boots")
+        .double(sc::OBSERVE, |_| {
+            let snap = sc::Snapshot {
+                roster: vec!["builder".into()],
+                runes: [("builder".to_string(), sc::RuneCfg::default())].into(),
+                ready_by_rune: [("builder".to_string(), Some(1))].into(),
+                urgent: Some(vec![]),
+                express_ready: Some(0),
+                max_live: Some(4),
+                max_dwarves: Some(4),
+                ..sc::Snapshot::default()
+            };
+            serde_json::to_string(&snap).map_err(|e| e.to_string())
+        })
+        .double(sc::UNIT_START, move |input| {
+            let answer = sc::unit_start(
+                &Untouched,
+                &EffectSpec::keyed(sc::UNIT_START, "held", input, 10_000),
+            );
+            said.lock().unwrap().push(answer.clone());
+            answer
+        })
+        .double(sc::METRIC, |_| Ok("pushed".into()));
+    rig.deliver(HALT_STREAM, EventKind::new(SCHEDULER_HALTED, "test"))
+        .expect("the halt lands");
+    let (_, stream, tick) = sc::boot();
+    rig.tick(stream, tick).expect("the tick runs");
+    assert!(
+        answers.lock().unwrap().is_empty(),
+        "a start ran while halted"
+    );
+    rig.advance(HALT_MS).expect("the clock runs");
+    rig.deliver(HALT_STREAM, EventKind::new(SCHEDULER_RESUMED, ""))
+        .expect("the resume lands");
+    let answers = answers.lock().unwrap().clone();
+    assert!(!answers.is_empty(), "the held start was not released");
+    let refused = answers[0].clone().expect_err("a stale start was run");
+    assert!(
+        refused.starts_with("sentinel-call.unit_start builder: re-checked ")
+            && refused.ends_with("s ago — not calling"),
+        "{refused}"
+    );
 }

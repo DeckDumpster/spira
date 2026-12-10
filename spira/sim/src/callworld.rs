@@ -128,10 +128,10 @@ fn matches_bound(want: &str, got: &str) -> bool {
     w.len() == g.len() && w.iter().zip(&g).all(|(w, g)| *w == "*" || w == g)
 }
 
-/// The decider's turn on `name`'s answer `body`, from `carried`.
+/// The decider's turn on the observe asked with `asked`, which read `snap`, from `carried`.
 fn answered(
-    name: &str,
-    body: String,
+    asked: &sc::ObserveIn,
+    snap: &sc::Snapshot,
     carried: &sc::Carry,
     now_ms: u64,
 ) -> decider::Decision<sc::Carry> {
@@ -139,10 +139,10 @@ fn answered(
     sc::Decide::default().decide(&decider::Input {
         event: &decider::Event::Answered {
             asked: decider::Asked {
-                name: name.into(),
-                input: String::new(),
+                name: sc::OBSERVE.into(),
+                input: serde_json::to_string(asked).unwrap_or_default(),
             },
-            outcome: decider::Outcome::Succeeded(body),
+            outcome: decider::Outcome::Succeeded(serde_json::to_string(snap).unwrap_or_default()),
         },
         now_ms,
         facts: Ok(&decider::Facts::default()),
@@ -152,37 +152,22 @@ fn answered(
     })
 }
 
-/// The decider's turns on an observe that read `snap`, from `carry` as it observes, and on a
-/// re-check that finds every rune it calls still startable.
+/// The decider's turns on an observe that read `snap`, from `carry` as it observes, and on the
+/// re-check that reads the same world.
 fn observed(carry: &sc::Carry, snap: &sc::Snapshot, now_ms: u64) -> decider::Decision<sc::Carry> {
     let carried = sc::Carry {
         state: sc::State::Observing,
         ..carry.clone()
     };
-    let pass = answered(
-        sc::OBSERVE,
-        serde_json::to_string(snap).unwrap_or_default(),
-        &carried,
-        now_ms,
-    );
-    let runes: Vec<String> = pass.carry.starting.iter().map(|s| s.rune.clone()).collect();
-    if runes.is_empty() {
+    let pass = answered(&sc::ObserveIn::default(), snap, &carried, now_ms);
+    if pass.carry.starting.is_empty() {
         return pass;
     }
-    let clear = sc::Recheck {
-        capacity_by_rune: runes
-            .iter()
-            .map(|r| (r.clone(), sc::Capacity::Clear))
-            .collect(),
-        rune_files: runes.into_iter().collect(),
-        ..sc::Recheck::default()
+    let recheck = sc::ObserveIn {
+        recheck: Some(pass.carry.starting.iter().map(|s| s.rune.clone()).collect()),
+        ..sc::ObserveIn::default()
     };
-    answered(
-        sc::RECHECK,
-        serde_json::to_string(&clear).unwrap_or_default(),
-        &pass.carry,
-        now_ms,
-    )
+    answered(&recheck, snap, &pass.carry, now_ms)
 }
 
 /// Plays the passes in order; the fleet carries from one to the next, a call counting as live.
