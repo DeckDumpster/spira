@@ -1,10 +1,10 @@
 # bead-sweep
 
 Classifies every live bead as OK, BLOCKED, HELD, ASK or SUSPECT. A wake asks `bead-sweep.observe`,
-the row's runner, for the live content beads and what lies in files: scoped stops and reservations,
-open integrations, and the repositories that land by pull request. The row reads the content beads'
-bd status through the non-work scope and hands each over judged open or not, so the decider
-compares no bd status. The turn that hears the observe is given its declared reads: the lifecycle
+the row's runner, for what lies in files: scoped stops and reservations, open integrations, and the
+repositories that land by pull request. The turn that hears the observe is given its declared
+reads: the live content beads (every live bd status, no limit; the decider judges which are open
+through `nonwork-pure`, the non-work scope, and compares no bd status), the lifecycle
 rows in the swept states, the rows of the beads named that hold no live row (`list --ids` with the
 ids it carried), and the sentinel call's carry, which says what the scheduler judged of the task
 room. It judges the world once the ids read covers every bead named without a live row; when they
