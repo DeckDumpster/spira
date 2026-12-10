@@ -385,3 +385,26 @@ fn list_batches_names_who_the_queue_recorded_as_ejecting_each_member() {
         ])
     );
 }
+
+/// The queue's own record of the round (worktree, reds, opening time) is listed beside it, so a
+/// reader of `list --batches` need not ask the queue for it.
+#[test_id(t245tkg)]
+#[test]
+fn list_batches_carries_the_queues_own_record_of_the_round() {
+    let r = Rig::new();
+    open_round(&r);
+    let shown = |r: &Rig| {
+        let (rc, out) = r.lc(&["list", "--batches"]);
+        assert_eq!(rc, 0, "{out}");
+        serde_json::from_str::<serde_json::Value>(&out).unwrap()[0].clone()
+    };
+    assert!(shown(&r).get("round").is_none());
+    set_round_fields(
+        &r,
+        serde_json::json!({"worktree": "/wt/b-1", "red": "unit", "opened": "1700000000"}),
+    );
+    assert_eq!(
+        shown(&r)["round"],
+        serde_json::json!({"worktree": "/wt/b-1", "red": "unit", "opened": "1700000000"})
+    );
+}

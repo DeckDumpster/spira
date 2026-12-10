@@ -200,6 +200,7 @@ const LISTED: &[&str] = &[
     "bead_id",
     "state",
     "tip",
+    "gate_key",
     "holder",
     "persona",
     "lease_until",

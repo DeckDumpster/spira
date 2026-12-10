@@ -16,7 +16,7 @@ pub(crate) fn answer(at: &Asked, argv: &[&str]) -> Option<Result<String, String>
 fn list(at: &Asked, args: &[&str]) -> Result<String, String> {
     if let Some(unmodelled) = args
         .iter()
-        .find(|a| matches!(**a, "--delivery" | "--after" | "--batch"))
+        .find(|a| matches!(**a, "--delivery" | "--after"))
     {
         return Err(format!("list {unmodelled} is not modelled"));
     }
@@ -81,13 +81,15 @@ fn batches(at: &Asked, args: &[&str]) -> Result<String, String> {
         .transpose()?;
     let lc = at.world.lc();
     let now = at.world.now();
+    let only = flag(args, "--batch");
     let mut rounds: Vec<&crate::loopworld::Round> = lc
         .rounds_log
         .iter()
+        .filter(|r| only.is_none_or(|id| r.id == id))
         .filter(|r| window.is_none_or(|w| !r.ended() || r.opened_ms + w * 1000 >= now))
         .collect();
     rounds.sort_by(|a, b| (b.opened_ms, &b.id).cmp(&(a.opened_ms, &a.id)));
-    if window.is_none() {
+    if window.is_none() && only.is_none() {
         rounds.truncate(SHOWN);
     }
     Ok(Value::Array(
@@ -138,6 +140,10 @@ mod tests {
         assert!(told(&["list", "--live", "--delivery"])
             .is_err_and(|why| why.ends_with("list --delivery is not modelled")));
         assert_eq!(told(&["list", "--batches"]), Ok("[]".to_string()));
+        assert_eq!(
+            told(&["list", "--batches", "--batch", "none"]),
+            Ok("[]".to_string())
+        );
     }
 
     #[test_id(tl5dkpv)]

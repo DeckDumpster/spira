@@ -464,6 +464,12 @@ pub struct Snapshot {
     /// The beads test-registry rows name that the lifecycle reports LANDED.
     #[serde(default)]
     pub registry_landed: Vec<String>,
+    /// Every bead the observe asked the lifecycle rows of.
+    #[serde(default)]
+    pub rows_asked: Vec<String>,
+    /// The beads whose rows the observe was handed; what it asked beyond them it did not see.
+    #[serde(default)]
+    pub rows_covered: Vec<String>,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]

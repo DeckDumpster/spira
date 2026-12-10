@@ -14,7 +14,7 @@ use unit_model::{
 };
 
 use super::{
-    decide_with, digest, notes, on_outcome, on_ran_seeing, Act, Carry, Leg, Policy, Repo,
+    decide_with, digest, lifecycle_driven, notes, on_outcome, on_ran_seeing, Act, Carry, Leg, Policy, Repo,
     RepoCarry, Round, Snapshot, State, ACTS, CADENCE_MS, EFFECTS, EMITS, KEYS,
     LEG_MISSING_OBSERVES, LEG_START_GRACE_MS, NAME, OBSERVE, OBSERVE_DEADLINE_MS, OUTCOME_WAIT_MS,
     STREAM, UNDRIVEN_GRACE_S, VOID_GRACE_MS,
@@ -26,6 +26,16 @@ pub const POOL: &str = "pool";
 pub const BATCHES: &str = "batches";
 /// The fact name of the effects the scheduler has asked for and not had answered.
 pub const OPEN_EFFECTS: &str = "open-effects";
+/// The fact name of the lifecycle rows of the beads the last observe asked after beyond the pool.
+pub const ROWS_FACT: &str = "rows";
+/// How many carried rounds are read by id each turn; a round past them is read when an earlier one has settled.
+pub const ROUND_SLOTS: usize = 8;
+/// What a carried argument stands for before there is anything to read.
+pub const NONE: &str = "none";
+/// The fact name of the carried round in slot `slot`.
+pub fn round_fact(slot: usize) -> String {
+    format!("round-{slot}")
+}
 /// The stream the publish task listens on; `queue.step.publish_wanted` is handed to it.
 pub const PUBLISH_STREAM: &str = "task.publish";
 /// How long a `unit.facts` read may take.
@@ -42,7 +52,72 @@ pub struct ObserveIn {
     pub now_ms: u64,
     /// The rows of SUBMITTED and CERTIFIED beads as the store listed them; `None` when it could not.
     pub pool: Option<String>,
+    /// The rounds the store holds, open ones and those opened this second, as listed.
+    #[serde(default)]
+    pub batches: Option<String>,
+    /// The rows of `rows_for`, as listed; `None` when the store could not.
+    #[serde(default)]
+    pub rows: Option<String>,
+    #[serde(default)]
+    pub rows_for: Vec<String>,
+    /// Each carried round the store listed by id, as it listed it.
+    #[serde(default)]
+    pub shown: BTreeMap<String, String>,
     pub carry: Carry,
+}
+
+/// What the next turn's facts are asked of, taken from this turn's carry: the store reads whose
+/// argument is a bead or a round.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct Want {
+    /// The beads whose rows are read, comma-joined.
+    pub rows: String,
+    /// The carried rounds read by id, padded to [`ROUND_SLOTS`].
+    pub rounds: Vec<String>,
+}
+
+impl Default for Want {
+    fn default() -> Self {
+        Want {
+            rows: NONE.into(),
+            rounds: vec![NONE.into(); ROUND_SLOTS],
+        }
+    }
+}
+
+impl Want {
+    fn of(carry: &Carry, ids: &[String]) -> Want {
+        let mut rounds: Vec<String> = carry
+            .repos
+            .values()
+            .flat_map(|rc| rc.rounds())
+            .filter(|r| lifecycle_driven(r.state))
+            .filter_map(|r| r.batch)
+            .collect();
+        rounds.sort();
+        rounds.dedup();
+        rounds.truncate(ROUND_SLOTS);
+        rounds.resize(ROUND_SLOTS, NONE.into());
+        let mut ids: Vec<&str> = ids.iter().map(String::as_str).collect();
+        ids.sort();
+        ids.dedup();
+        Want {
+            rows: if ids.is_empty() {
+                NONE.into()
+            } else {
+                ids.join(",")
+            },
+            rounds,
+        }
+    }
+
+    fn row_ids(&self) -> Vec<String> {
+        self.rows
+            .split(',')
+            .filter(|i| *i != NONE)
+            .map(String::from)
+            .collect()
+    }
 }
 
 /// The carry, and the requests asked for and not yet answered: a request a halt holds is in none
@@ -53,6 +128,8 @@ pub struct Kept {
     pub carry: Carry,
     #[serde(default)]
     pub asked: BTreeMap<String, Flight>,
+    #[serde(default)]
+    pub want: Want,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -78,13 +155,25 @@ impl Default for Decide {
         let read = |fact: &str, argv: &[&str]| {
             decider::Ask::read(fact, argv.iter().map(|a| Arg::text(a)).collect())
         };
-        Decide {
-            asks: vec![
-                read(POOL, &["list", "--state", "SUBMITTED,CERTIFIED"]),
-                read(BATCHES, &["list", "--batches", "--window", "1"]),
-                read(OPEN_EFFECTS, &["journal", "open-effects"]),
-            ],
-        }
+        let by_carry = |fact: &str, argv: &[&str], pointer: &str| {
+            let mut argv: Vec<Arg> = argv.iter().map(|a| Arg::text(a)).collect();
+            argv.push(Arg::carried(pointer, NONE)); // not a path: a JSON pointer into the carry
+            decider::Ask::read(fact, argv)
+        };
+        let mut asks = vec![
+            read(POOL, &["list", "--state", "SUBMITTED,CERTIFIED"]),
+            read(BATCHES, &["list", "--batches", "--window", "1"]),
+            read(OPEN_EFFECTS, &["journal", "open-effects"]),
+            by_carry(ROWS_FACT, &["list", "--ids"], "/want/rows"),
+        ];
+        asks.extend((0..ROUND_SLOTS).map(|slot| {
+            by_carry(
+                &round_fact(slot),
+                &["list", "--batches", "--batch"],
+                &format!("/want/rounds/{slot}"), // not a path: a JSON pointer into the carry
+            )
+        }));
+        Decide { asks }
     }
 }
 
@@ -318,15 +407,30 @@ impl Decide {
     }
 
     fn observe(&self, input: &Input<'_, Kept, Config>) -> Effect {
+        let fact = |name: &str| {
+            input
+                .facts
+                .ok()
+                .and_then(|f| f.read(name).ok())
+                .map(str::to_string)
+        };
         let ask = ObserveIn {
             pinned: input.config.pinned.clone(),
             enabled: input.config.enabled,
             now_ms: input.now_ms,
-            pool: input
-                .facts
-                .ok()
-                .and_then(|f| f.read(POOL).ok())
-                .map(str::to_string),
+            pool: fact(POOL),
+            batches: fact(BATCHES),
+            rows: fact(ROWS_FACT),
+            rows_for: input.carried.want.row_ids(),
+            shown: input
+                .carried
+                .want
+                .rounds
+                .iter()
+                .enumerate()
+                .filter(|(_, batch)| *batch != NONE)
+                .filter_map(|(slot, batch)| Some((batch.clone(), fact(&round_fact(slot))?)))
+                .collect(),
             carry: input.carried.carry.clone(),
         };
         Effect::Probe(Request {
@@ -355,6 +459,7 @@ impl Decide {
         next: Carry,
         acts: Vec<Act>,
         look_again: bool,
+        rows: &[String],
     ) -> Decision<Kept> {
         let due = next_due(&input.config.policy, &next, input.now_ms);
         let mut asked = input.carried.asked.clone();
@@ -370,7 +475,11 @@ impl Decide {
         }
         Decision {
             effects: acts.into_iter().flat_map(effect).collect(),
-            carry: Kept { carry: next, asked },
+            carry: Kept {
+                want: Want::of(&next, rows),
+                carry: next,
+                asked,
+            },
             next_wake_ms: if look_again { Some(input.now_ms) } else { due },
         }
     }
@@ -395,7 +504,7 @@ impl Decide {
         }
         let seen = |repo: &str, batch: &str| round_now(input.facts, repo, batch);
         match on_ran_seeing(carry, ran, out, input.now_ms, &seen) {
-            Some((next, acts)) => self.stepped(input, next, acts, true),
+            Some((next, acts)) => self.stepped(input, next, acts, true, &input.carried.want.row_ids()),
             None => self.unchanged(input),
         }
     }
@@ -408,6 +517,17 @@ impl Decide {
                 ..self.unchanged(input)
             };
         };
+        let wanted = Want::of(&input.carried.carry, &snap.rows_asked);
+        if snap.rows_asked.iter().any(|id| !snap.rows_covered.contains(id)) {
+            let mut waiting = self.unchanged(input);
+            waiting.next_wake_ms = Some(if wanted.rows == input.carried.want.rows {
+                input.now_ms + CADENCE_MS
+            } else {
+                input.now_ms
+            });
+            waiting.carry.want = wanted;
+            return waiting;
+        }
         let mut flying = match input.facts.map_err(str::to_string).and_then(flying) {
             Ok(f) => Some(f),
             Err(why) => {
@@ -436,7 +556,7 @@ impl Decide {
         for line in notes(&input.carried.carry, &next) {
             eprintln!("{line}");
         }
-        self.stepped(input, next, acts, false)
+        self.stepped(input, next, acts, false, &snap.rows_asked)
     }
 
     fn answered(
@@ -484,7 +604,7 @@ impl Decide {
                         };
                         let (next, acts) =
                             on_outcome(&input.carried.carry, effect, ok, body, &leg, input.now_ms);
-                        self.stepped(input, next, acts, false)
+                        self.stepped(input, next, acts, false, &input.carried.want.row_ids())
                     }
                     Err(_) => self.unchanged(input),
                 }
@@ -507,7 +627,7 @@ impl Decide {
 impl Decider for Decide {
     type State = Kept;
     type Config = Config;
-    const ROWS: &'static [Row] = &[Row::Map("repos"), Row::Map("asked")];
+    const ROWS: &'static [Row] = &[Row::Map("repos"), Row::Map("asked"), Row::Field("want")];
     const HEARS: &'static [&'static str] = &[WORK_SUBMITTED, CUT_WANTED, UNIT_RAN];
 
     fn configure(values: &Values) -> Result<Config, String> {
