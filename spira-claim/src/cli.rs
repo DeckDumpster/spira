@@ -1777,6 +1777,20 @@ fn cmd_republish_dependents(a: &Args, env: &Env) -> Outcome {
     }
 }
 
+/// [`republish_dependents`] on a store its caller made: the control store's own verb, which
+/// reaches the lifecycle service in-process.
+pub fn republish_changed(st: &Store, changed: &[String]) -> Result<usize, String> {
+    let mut stdin = std::io::empty();
+    let none = |_: &str| None;
+    let env = Env {
+        stdin: &mut stdin,
+        config: store::load_config()?,
+        lookup: &none,
+    };
+    let a = Args::parse(&["--changed".to_string(), changed.join(",")])?;
+    republish_dependents(&a, &env, st)
+}
+
 fn republish_dependents(a: &Args, env: &Env, st: &Store) -> Result<usize, String> {
     let changed = ready::split_csv(a.get("--changed").unwrap_or(""));
     let mut judged = st.dependents_of(&changed)?;

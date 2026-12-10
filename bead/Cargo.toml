@@ -30,8 +30,9 @@ path = "tests/door_contract.rs"
 required-features = ["integration"]
 
 [features]
-integration = ["spira-config/integration", "spira-store/integration", "spira-otel/integration", "strand/integration", "testkit/integration", "system-paths/integration", "spira-test-id/integration"]
+integration = ["drafts/integration", "spira-config/integration", "spira-store/integration", "spira-otel/integration", "strand/integration", "testkit/integration", "system-paths/integration", "spira-test-id/integration"]
 [dependencies]
+drafts = { path = "../drafts" }
 system-paths = { path = "../system-paths" }
 spira-otel = { path = "../spira-otel" }
 regex = "1"

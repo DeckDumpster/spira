@@ -221,7 +221,7 @@ mod tests {
     #[test]
     fn a_dependency_that_does_input_or_output_is_found_and_a_marked_crate_is_not() {
         let t = TempDir::new("dp-deps");
-        let manifest = format!("{MARKER}\n[dependencies]\ndecider = {{ path = \"../decider\" }}\nserde = \"1\"\ntokio = \"1\"\n");
+        let manifest = format!("{MARKER}\n[dependencies]\ndecider = {{ path = \"../decider\" }}\nserde = \"1\"\nsha2 = \"0.10\"\ntokio = \"1\"\n");
         t.write(
             "decider/Cargo.toml",
             "[package]\nname = \"decider\"\n\n[package.metadata.spira]\ndecider-crate = true\n",

@@ -10,7 +10,7 @@ use runtime::ports::{Clock, VirtualClock};
 use runtime::Executor;
 use runtime::{Engine, MemJournal};
 use runtime_host::status::Control;
-use spira_runtime::{Effects, Settings};
+use spira_runtime::Effects;
 use testkit::lc_store::LcStore;
 
 const CHECKS: [&str; 3] = ["heartbeat", "topic-feed", "wake-audit"];
@@ -45,37 +45,13 @@ impl EffectRunner for Logged {
     }
 }
 
-pub(crate) fn settings_over(store: &LcStore, run: &std::path::Path) -> Settings {
-    let fixture: toml::Table = spira_config::process::complete_fixture_text()
-        .parse()
-        .expect("complete.toml parses");
-    Settings::from_lookup(&|k| {
-        Ok(match k {
-            "SPIRA_TASK_MODE_OVERRIDES" => String::new(),
-            "SPIRA_POOL_CAP_CONTAINER" => "2".into(),
-            "SPIRA_LC_LIFECYCLE_ON_STORE" => "0".into(),
-            "SPIRA_RUNTIME_HEARTBEAT_URL" => String::new(),
-            "SPIRA_RUNTIME_HEARTBEAT_SECS" => "60".into(),
-            "SPIRA_RUNTIME_SWEEP_SECS" => "60".into(),
-            "SPIRA_LC_SOCKET" => store.socket().to_string_lossy().into_owned(),
-            "SPIRA_RUN" => run.to_string_lossy().into_owned(),
-            k if k.ends_with("_CALENDAR") => fixture["spira"][spira_config::registry::field_of(k)]
-                .as_str()
-                .ok_or_else(|| format!("{k} has no value in the complete fixture"))?
-                .to_string(),
-            _ => "300".into(),
-        })
-    })
-    .expect("the settings resolve")
-}
-
 #[test_id(t1bznok)]
 #[test]
 fn the_status_lists_the_engine_checks_with_their_runs_and_none_among_its_tasks_and_a_check_reaches_the_store(
 ) {
     let store = LcStore::serving("engine-checks");
     let root = testkit::TempDir::new("engine-checks");
-    let settings = settings_over(&store, root.path());
+    let settings = crate::settings::settings_over(&store, root.path());
     let logged = Arc::new(Logged {
         effects: Effects {
             world: settings.world.clone(),

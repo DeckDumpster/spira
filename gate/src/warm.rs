@@ -623,6 +623,143 @@ fn purge_units(dir: &Path, bound_by: impl Fn(&str) -> bool) -> usize {
     hashes.len()
 }
 
+/// Make the paths a downloaded package's kept fingerprint, dep-info and build-script record name
+/// under `from` (the tree that built `dir`) name `to`. Its `OUT_DIR` lies under the builder's
+/// tree, whose own directory is gone, so cargo would call the unit's inputs missing and rebuild
+/// it and everything above it. Mtimes are kept. Returns the files rewritten.
+pub fn rehome_downloaded_units(dir: &Path, from: &Path, to: &Path) -> Result<usize, String> {
+    let (from, to) = (
+        from.as_os_str().as_encoded_bytes(),
+        to.as_os_str().as_encoded_bytes(),
+    );
+    let Ok(rd) = fs::read_dir(dir.join("deps")) else {
+        return Ok(0);
+    };
+    let mut packages = std::collections::BTreeSet::new();
+    for e in rd.flatten() {
+        let path = e.path();
+        if path.extension().is_none_or(|x| x != "d") {
+            continue;
+        }
+        let stem = path.file_stem().and_then(|s| s.to_str()).unwrap_or("");
+        if let (Some((pkg, _)), Ok(text)) = (stem.rsplit_once('-'), fs::read_to_string(&path)) {
+            if downloaded(&text) {
+                packages.insert(pkg.to_string());
+            }
+        }
+    }
+    let of_package = |name: &str| {
+        name.rsplit_once('-').is_some_and(|(pkg, h)| {
+            packages.contains(pkg) && h.bytes().all(|b| b.is_ascii_hexdigit())
+        })
+    };
+    let list = |sub: &str| {
+        fs::read_dir(dir.join(sub))
+            .into_iter()
+            .flatten()
+            .flatten()
+            .collect::<Vec<_>>()
+    };
+    let mut files = Vec::new();
+    for e in list("deps") {
+        let name = e.file_name().to_string_lossy().into_owned();
+        if name.strip_suffix(".d").is_some_and(of_package) {
+            files.push((e.path(), true));
+        }
+    }
+    for (sub, binary) in [(".fingerprint", true), ("build", false)] {
+        for unit in list(sub)
+            .into_iter()
+            .filter(|e| of_package(&e.file_name().to_string_lossy()))
+        {
+            for f in fs::read_dir(unit.path()).into_iter().flatten().flatten() {
+                let name = f.file_name().to_string_lossy().into_owned();
+                let text = name == "output" || name == "root-output" || name.ends_with(".d");
+                if binary && name.starts_with("dep-") {
+                    files.push((f.path(), false));
+                } else if !binary && text {
+                    files.push((f.path(), true));
+                }
+            }
+        }
+    }
+    let mut rewritten = 0;
+    for (path, text) in files {
+        let named = |e: &dyn std::fmt::Display| format!("{}: {e}", path.display());
+        let bytes = fs::read(&path).map_err(|e| named(&e))?;
+        let moved = if text {
+            replace_prefix(&bytes, from, to)
+        } else {
+            rehome_dep_info(&bytes, from, to).map_err(|e| named(&e))?
+        };
+        if moved != bytes {
+            let at = fs::metadata(&path)
+                .and_then(|m| m.modified())
+                .map_err(|e| named(&e))?;
+            fs::write(&path, moved).map_err(|e| named(&e))?;
+            set_mtime(&path, at)?;
+            rewritten += 1;
+        }
+    }
+    Ok(rewritten)
+}
+
+/// Whether `from` starts a path at `at` in `bytes`: not the front of a longer name.
+fn starts_path(bytes: &[u8], at: usize, from: &[u8]) -> bool {
+    bytes[at..].starts_with(from)
+        && bytes
+            .get(at + from.len())
+            .is_none_or(|b| !(b.is_ascii_alphanumeric() || b"-_.".contains(b)))
+}
+
+fn replace_prefix(bytes: &[u8], from: &[u8], to: &[u8]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if starts_path(bytes, i, from) {
+            out.extend_from_slice(to);
+            i += from.len();
+        } else {
+            out.push(bytes[i]);
+            i += 1;
+        }
+    }
+    out
+}
+
+/// Cargo's dep-info file holds each path as a little-endian `u32` length and its bytes. A path
+/// of `from` is rewritten with its length; one with no length that spans it is an error.
+fn rehome_dep_info(bytes: &[u8], from: &[u8], to: &[u8]) -> Result<Vec<u8>, String> {
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if starts_path(bytes, i, from) {
+            let spanned = out
+                .len()
+                .checked_sub(4)
+                .map(|at| {
+                    (
+                        at,
+                        u32::from_le_bytes(out[at..].try_into().unwrap()) as usize,
+                    )
+                })
+                .filter(|(_, len)| *len >= from.len() && i + len <= bytes.len());
+            let Some((at, len)) = spanned else {
+                return Err("a path of the building tree has no length that spans it".into());
+            };
+            out.truncate(at);
+            out.extend_from_slice(&((to.len() + len - from.len()) as u32).to_le_bytes());
+            out.extend_from_slice(to);
+            out.extend_from_slice(&bytes[i + from.len()..i + len]);
+            i += len;
+        } else {
+            out.push(bytes[i]);
+            i += 1;
+        }
+    }
+    Ok(out)
+}
+
 const CARGO_DOWNLOADS: [&str; 2] = [
     "/registry/src/",  // not a path: a part of cargo's download layout
     "/git/checkouts/", // not a path: a part of cargo's download layout
@@ -846,6 +983,11 @@ pub fn warm_start(
             purge_path_bound_units(dest, &built_in)
                 + purge_path_bound_units(&beside.join(NESTED).join(BUILD_DIR), &built_in)
         };
+        if built_in != tree {
+            for d in [dest.to_path_buf(), beside.join(NESTED).join(BUILD_DIR)] {
+                rehome_downloaded_units(&d, &built_in, tree)?;
+            }
+        }
         clean(beside)?;
         Ok((counts, bound))
     });
@@ -1608,6 +1750,112 @@ mod tests {
         assert!(!d.join("deps/member-cccc.d").exists());
     }
 
+    #[test_id(ttt1t0x)]
+    #[test]
+    fn a_downloaded_packages_build_output_resolves_from_the_adopting_tree_once_the_donors_is_gone()
+    {
+        let t = testkit::TempDir::new("gate-warm-rehome");
+        let root = t.path().join("root");
+        let tree = t.path().join("adopter");
+        fs::create_dir_all(&tree).unwrap();
+        git(&tree, &["init", "-q"]);
+        fs::write(tree.join("f"), "1").unwrap();
+        git(&tree, &["add", "."]);
+        git(&tree, &["commit", "-qm", "base"]);
+        let base = git(&tree, &["rev-parse", "HEAD"]);
+        let donor = t.path().join("donor");
+        let link = |tree: &Path, dest: &Path| {
+            fs::create_dir_all(tree.join("target")).unwrap();
+            std::os::unix::fs::symlink(dest, tree.join("target/debug")).unwrap();
+        };
+        let (a, b) = (root.join("a/debug"), root.join("b/debug"));
+        let out = donor.join("target/debug/build/serde_core-1111111111111111/out");
+        let source = t
+            .path()
+            .join("cargo/registry/src/index-0f/serde_core-1.0.0/src/lib.rs");
+        let source = source.to_str().unwrap();
+        fs::create_dir_all(&out).unwrap();
+        fs::write(out.join("private.rs"), "x").unwrap();
+        let build = a.join("build/serde_core-1111111111111111");
+        fs::create_dir_all(a.join("deps")).unwrap();
+        fs::create_dir_all(a.join(".fingerprint/serde_core-2222222222222222")).unwrap();
+        fs::create_dir_all(build.join("out")).unwrap();
+        fs::write(build.join("out/private.rs"), "x").unwrap();
+        let named = out.join("private.rs");
+        fs::write(
+            a.join("deps/serde_core-2222222222222222.d"),
+            format!(
+                "deps/x: {source} {}\n\n# env-dep:OUT_DIR={}\n",
+                named.display(),
+                out.display()
+            ),
+        )
+        .unwrap();
+        fs::write(a.join("deps/libserde_core-2222222222222222.rlib"), "x").unwrap();
+        let mut info = vec![1u8];
+        for path in [source, named.to_str().unwrap()] {
+            info.extend((path.len() as u32).to_le_bytes());
+            info.extend(path.as_bytes());
+            info.push(0);
+        }
+        fs::write(
+            a.join(".fingerprint/serde_core-2222222222222222/dep-lib-serde_core"),
+            &info,
+        )
+        .unwrap();
+        fs::write(
+            build.join("output"),
+            format!("cargo:rustc-link-search=native={}\n", out.display()),
+        )
+        .unwrap();
+        assert!(donate(&root, "r", &a, &base, &donor));
+        fs::remove_dir_all(&donor).unwrap();
+
+        fs::create_dir_all(&b).unwrap();
+        link(&tree, &b);
+        let (adopted, line) = warm_start(&root, "r", &b, &tree, &|_| Ok(())).unwrap();
+        assert_eq!(adopted, Adopted::From(base), "{line}");
+
+        let named_by = |bytes: &[u8]| {
+            let text = String::from_utf8_lossy(bytes).into_owned();
+            text.split(|c: char| c.is_whitespace() || c == '=' || c.is_control())
+                .filter(|w| w.contains("/build/"))
+                .map(|w| {
+                    PathBuf::from(
+                        w.trim_start_matches(|c: char| !c.is_ascii_alphanumeric() && c != '/'),
+                    )
+                })
+                .filter(|p| p.is_absolute())
+                .collect::<Vec<_>>()
+        };
+        let mut seen = 0;
+        for f in [
+            "deps/serde_core-2222222222222222.d",
+            ".fingerprint/serde_core-2222222222222222/dep-lib-serde_core",
+            "build/serde_core-1111111111111111/output",
+        ] {
+            for p in named_by(&fs::read(b.join(f)).unwrap()) {
+                seen += 1;
+                assert!(p.starts_with(&tree), "{f} names {}", p.display());
+                let file = if p.extension().is_some() {
+                    p
+                } else {
+                    p.join("private.rs")
+                };
+                assert!(
+                    file.is_file(),
+                    "{f} names {}, which does not resolve",
+                    file.display()
+                );
+            }
+        }
+        assert!(
+            seen >= 4,
+            "the fixture names paths of the donor's tree: {seen}"
+        );
+        assert!(b.join("deps/libserde_core-2222222222222222.rlib").is_file());
+    }
+
     #[test_id(tcr032r)]
     #[test]
     fn only_units_whose_compile_read_the_donors_path_are_purged() {
@@ -1898,6 +2146,46 @@ mod tests {
             assert!(nested.is_dir(), "the tree's link still resolves");
             fs::remove_dir_all(root.join("dest")).unwrap();
         }
+    }
+
+    #[test_id(ta9iujs)]
+    #[test]
+    fn a_nested_downloaded_unit_is_rehomed_and_a_sibling_trees_path_is_left_alone() {
+        let t = testkit::TempDir::new("gate-warm-nested-rehome");
+        let root = t.path().join("root");
+        let elsewhere = t.path().join("w/.gate.h.a");
+        let sibling = t.path().join("w/.gate.h.a2");
+        let (tree, commit) = donor(t.path(), "a", true);
+        let deps = root.join("a").join(NESTED).join("debug/deps");
+        let (own, other) = (elsewhere.join("out"), sibling.join("out"));
+        fs::write(
+            deps.join("reg-aaaa.d"),
+            format!(
+                "x: c/registry/src/i/reg/src/lib.rs {}\n\n# env-dep:OUT_DIR={}\n",
+                own.display(),
+                other.display()
+            ),
+        )
+        .unwrap();
+        assert!(donate(
+            &root,
+            "r",
+            &root.join("a/debug"),
+            &commit,
+            &elsewhere
+        ));
+        let dest = empty_dest(&root);
+        warm_start(&root, "r", &dest, &tree, &|_| Ok(())).unwrap();
+        let text = fs::read_to_string(root.join("dest").join(NESTED).join("debug/deps/reg-aaaa.d"))
+            .unwrap();
+        assert!(
+            text.contains(&format!("{}\n", tree.join("out").display())),
+            "{text}"
+        );
+        assert!(
+            text.contains(&format!("OUT_DIR={}\n", other.display())),
+            "{text}"
+        );
     }
 
     #[test_id(tiffd0i)]
