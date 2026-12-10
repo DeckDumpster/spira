@@ -91,7 +91,7 @@ mod tests {
             "tcp://127.0.0.1:2375",
             "unix://rel/sock",
             "unix://",
-            "/run/docker.sock",
+            "run/docker.sock",
         ] {
             let e = Backend::parse("docker", bad).unwrap_err();
             assert!(e.contains(DOCKER_HOST_KEY), "{bad}: {e}");

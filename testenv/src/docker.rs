@@ -21,6 +21,8 @@ pub const OWNER_LABEL: &str = "spira.testenv.owner";
 /// What a tier's record is named, beside its log.
 pub const TIER_RECORD: &str = "container-backend";
 const CHECK_RECORD: &str = "container-backend.check.json";
+// not a path: the mount point inside the throwaway container that removes a run directory
+const HELPER_MOUNT: &str = "/d";
 const DAEMON_ID: &str = "{{.ID}}";
 
 /// The Docker client, bound to one endpoint.
@@ -38,7 +40,7 @@ pub trait DockerCli: Send + Sync {
         deadline: Option<Instant>,
     ) -> i32;
     /// Removes `container` once `bound` has passed, from a process of its own that outlives `testenv`.
-    fn watchdog(&self, container: &str, bound: Duration);
+    fn watchdog(&self, container: &str, bound: Duration) -> Result<(), String>;
 }
 
 /// The client on `PATH`. Nothing but the endpoint it is given chooses the daemon.
@@ -82,9 +84,15 @@ impl ProcDocker {
         c
     }
 
-    pub fn watchdog_command(&self, container: &str, bound: Duration) -> Command {
+    pub fn watchdog_command(
+        &self,
+        container: &str,
+        bound: Duration,
+        env: Vec<(String, String)>,
+    ) -> Command {
         // batch-job: bounded by `timeout`, which ends it when the container ends or `bound` passes
         let mut c = Command::new("sh");
+        c.envs(env);
         c.args([
             "-c",
             r#"timeout "$1" docker -H "$2" wait "$3" >/dev/null 2>&1; docker -H "$2" rm -f "$3" >/dev/null 2>&1"#,
@@ -136,16 +144,18 @@ impl DockerCli for ProcDocker {
         runtime::run_bounded(self.command(args), out, timeout, deadline)
     }
 
-    fn watchdog(&self, container: &str, bound: Duration) {
+    fn watchdog(&self, container: &str, bound: Duration) -> Result<(), String> {
         use std::os::unix::process::CommandExt;
-        let _ = self
-            .watchdog_command(container, bound)
+        let env = spira_config::release_env::child_path_env_for_process()?;
+        self.watchdog_command(container, bound, env)
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::null())
             .process_group(0)
             .counted()
-            .spawn();
+            .spawn()
+            .map(drop)
+            .map_err(|e| e.to_string())
     }
 }
 
@@ -416,7 +426,13 @@ impl Docker {
         let _ = fs::write(record_file, format!("{tier_record}\n"));
         if req.ends_itself {
             if let Some(end) = req.container_end(Instant::now()) {
-                self.cli.watchdog(name, end);
+                if let Err(e) = self.cli.watchdog(name, end) {
+                    self.ask(&["rm", "-f", name]);
+                    return Err(self.unfit(
+                        &format!("cannot arm the container's end ({e})"),
+                        "A tier that cannot end itself is not started",
+                    ));
+                }
             }
         }
         let rc = self.cli.run(
@@ -574,7 +590,11 @@ impl ContainerRuntime for Docker {
             }
             let image = state.lock().unwrap().images.values().next().cloned();
             if let Some(image) = image {
-                let mount = format!("{}:/d", dir.display());
+                let mount = format!("{}:{HELPER_MOUNT}", dir.display());
+                let (upper, work) = (
+                    format!("{HELPER_MOUNT}/upper"),
+                    format!("{HELPER_MOUNT}/work"),
+                );
                 cli.query(
                     &args(&[
                         "run",
@@ -587,8 +607,8 @@ impl ContainerRuntime for Docker {
                         &mount,
                         &image,
                         "-rf",
-                        "/d/upper",
-                        "/d/work",
+                        &upper,
+                        &work,
                     ]),
                     None,
                 );
@@ -861,12 +881,13 @@ pub mod scripted {
             }
         }
 
-        fn watchdog(&self, container: &str, bound: Duration) {
+        fn watchdog(&self, container: &str, bound: Duration) -> Result<(), String> {
             self.daemon
                 .lock()
                 .unwrap()
                 .watchdogs
                 .push((container.into(), bound));
+            Ok(())
         }
     }
 }
@@ -904,7 +925,7 @@ mod tests {
         let a = args(&["info"]);
         for c in [
             cli.command(&a),
-            cli.watchdog_command("c", Duration::from_secs(9)),
+            cli.watchdog_command("c", Duration::from_secs(9), vec![]),
         ] {
             let envs: BTreeMap<_, _> = c
                 .get_envs()
@@ -931,7 +952,7 @@ mod tests {
     fn the_watchdog_is_a_process_of_its_own_that_ends_the_container_at_its_bound() {
         let root = testkit::TempDir::new("docker-watchdog");
         let cli = ProcDocker::new(scripted::ENDPOINT, root.path()).unwrap();
-        let c = cli.watchdog_command("tier-1", Duration::from_secs(95));
+        let c = cli.watchdog_command("tier-1", Duration::from_secs(95), vec![]);
         assert_eq!(c.get_program(), "sh");
         let a = argv(&c);
         assert!(
@@ -1021,16 +1042,16 @@ mod tests {
         RunRequest {
             name: name.into(),
             image: "i".into(),
-            mount: "/tree".into(),
-            workdir: "/w".into(),
+            mount: "tree".into(),
+            workdir: "w".into(),
             env: vec![("K".into(), "V".into())],
-            mounts: vec![("/cargo".into(), "/c".into())],
-            ro_mounts: vec![("/fix".into(), "/f".into())],
+            mounts: vec![("cargo".into(), "c".into())],
+            ro_mounts: vec![("fix".into(), "f".into())],
             overlays: vec![runtime::Overlay {
-                lower: "/low".into(),
-                upper: "/up".into(),
-                work: "/wk".into(),
-                ctr: "/t".into(),
+                lower: "low".into(),
+                upper: "up".into(),
+                work: "wk".into(),
+                ctr: "t".into(),
             }],
             argv: vec!["x".into()],
             timeout: Some(Duration::from_secs(30)),
@@ -1063,14 +1084,8 @@ mod tests {
         };
         assert_eq!(at("--pids-limit").as_deref(), Some("777"));
         assert_eq!(at("--cpus").as_deref(), Some("3"));
-        assert_eq!(at("-w").as_deref(), Some("/w"));
-        for want in [
-            "/tree:/w:Z",
-            "/cargo:/c:z",
-            "/fix:/f:ro,z",
-            "t-gate-ov0:/t",
-            "K=V",
-        ] {
+        assert_eq!(at("-w").as_deref(), Some("w"));
+        for want in ["tree:w:Z", "cargo:c:z", "fix:f:ro,z", "t-gate-ov0:t", "K=V"] {
             assert!(create.contains(&want.to_string()), "{want} in {create:?}");
         }
         assert!(
@@ -1101,7 +1116,7 @@ mod tests {
             .unwrap();
         assert!(overlay
             .iter()
-            .any(|x| x.starts_with("o=lowerdir=/low,upperdir=/up,workdir=/wk")));
+            .any(|x| x.starts_with("o=lowerdir=low,upperdir=up,workdir=wk")));
     }
 
     #[test_id(tsyi68i)]
@@ -1303,7 +1318,7 @@ mod tests {
         assert_eq!(d.testenv(&args(&["up"]), None).rc, 127);
         d.testenv_detached(&args(&["down"]));
         assert_eq!(d.exec(&ExecRequest::new("c", &["x"])).rc, 127);
-        assert!(d.copy_out("c", "/x", Path::new("/y"), None).is_err());
+        assert!(d.copy_out("c", "x", Path::new("y"), None).is_err());
         assert!(s.calls().is_empty(), "{:?}", s.calls());
     }
 
