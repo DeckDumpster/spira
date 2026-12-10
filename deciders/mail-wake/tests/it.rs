@@ -6,12 +6,14 @@
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use deciders::mail_wake::{Arrived, Decide, Look, Unread, Wake, ARRIVED, OBSERVE, WAKE};
-use runtime::event::{Plane, Registration};
+use runtime::event::{EffectSpec, Plane, Registration, HALT_STREAM, SCHEDULER_HALTED};
+use runtime::host::{EffectRunner, Submit, VirtualDriver};
+use runtime::ports::VirtualClock;
 use runtime::taskrig::TaskRig;
-use runtime::EventKind;
+use runtime::{Engine, EventKind, MemJournal};
 
 use super::registration_with_row;
 
@@ -174,4 +176,63 @@ fn a_wake_in_flight_in_the_journal_is_not_woken_again_and_a_waiting_look_resumes
     let wakes = named(&waiting, WAKE);
     assert_eq!(wakes.len(), 1, "{:?}", waiting.requested());
     assert_eq!(wakes[0].key, "mail.wake/reader-box/2");
+}
+
+#[derive(Default)]
+struct Ran(Mutex<Vec<String>>);
+
+impl EffectRunner for Ran {
+    fn run(&self, _: &str, spec: &EffectSpec) -> Result<String, String> {
+        self.0.lock().unwrap().push(spec.name.clone());
+        if spec.name == OBSERVE {
+            unread(1)
+        } else {
+            Ok("sent".into())
+        }
+    }
+}
+
+/// The requests that run when a mailbox's mail arrives while the scheduler is halted.
+fn ran_under_a_halt(declaration: &str) -> Vec<String> {
+    let (_, reg) = registration_with_row::<Decide>(declaration, ROW, &config());
+    let clock = VirtualClock::new(0);
+    let engine = Engine::open(MemJournal::new(), Arc::new(clock.clone()), vec![reg], 1).unwrap();
+    let ran = Arc::new(Ran::default());
+    let mut driver = VirtualDriver::new(engine, clock, ran.clone());
+    driver
+        .submit(Submit::new("halt", HALT_STREAM, EventKind::new(SCHEDULER_HALTED, "test")))
+        .unwrap();
+    driver.submit(Submit::new("arrival", "mail/reader-box", arrival(false))).unwrap();
+    driver.run_until(60_000).unwrap();
+    assert!(driver.engine().is_halted());
+    let ran = ran.0.lock().unwrap().clone();
+    ran
+}
+
+#[test_id(tpkzv4t)]
+#[test]
+fn under_a_halt_a_reader_is_still_looked_at_and_woken_and_without_the_declaration_it_is_not() {
+    assert_eq!(ran_under_a_halt(DECLARATION)[..2], [OBSERVE, WAKE]);
+    let held = DECLARATION.lines().filter(|l| !l.starts_with("signal")).collect::<Vec<_>>().join("\n");
+    assert_ne!(held, DECLARATION.trim_end(), "the shipped declaration names the requests as signal");
+    assert_eq!(ran_under_a_halt(&held), [OBSERVE], "a look is asked, the wake is held");
+}
+
+#[test_id(tizhs64)]
+#[test]
+fn a_config_the_decider_cannot_read_refuses_the_row_by_name_and_leaves_no_mailbox_watched() {
+    let bad: Vec<(&str, &str)> = config()
+        .into_iter()
+        .map(|(k, v)| (k, if k == "SPIRA_MAIL_WAKE_BACKOFF" { "soon" } else { v }))
+        .collect();
+    let (_, reg) = registration_with_row::<Decide>(DECLARATION, ROW, &bad);
+    assert!(reg.refused.as_deref().is_some_and(|why| why.contains("SPIRA_MAIL_WAKE_BACKOFF")), "{:?}", reg.refused);
+    let pins = Pins(bad.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect());
+    assert!(task_kernel::decide::watched::<Decide, _>(&pins).is_empty());
+    let mut rig = TaskRig::new(1, reg).unwrap();
+    let (stream, tick) = boot();
+    rig.tick(stream, tick).unwrap();
+    rig.deliver("mail/reader-box", arrival(false)).unwrap();
+    rig.advance(60_000).unwrap();
+    assert!(rig.requested().is_empty());
 }

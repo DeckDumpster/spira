@@ -39,3 +39,21 @@ pub fn observe() -> Result<String, String> {
     let obs = observe_at(&cockpit_ops::layout::Conf::from_env()?);
     serde_json::to_string(&obs).map_err(|e| e.to_string())
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test_id(tm5d2gc)]
+    #[test]
+    fn the_release_the_row_watches_is_the_one_the_observe_resolves_and_refuses_without() {
+        let _env = testkit::env(&[(deciders::cockpit_ensure::RELEASE_KEY, None)]);
+        let why = cockpit_ops::layout::Conf::from_env()
+            .err()
+            .expect("no release, no conf");
+        assert!(why.contains(deciders::cockpit_ensure::RELEASE_KEY), "{why}");
+        assert!(observe()
+            .unwrap_err()
+            .contains(deciders::cockpit_ensure::RELEASE_KEY));
+    }
+}

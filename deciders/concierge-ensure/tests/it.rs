@@ -9,9 +9,13 @@ use deciders::concierge_ensure::{
     Decide, Holder, Look, Observation, Reading, ReadingState, Snapshot, ALERT, FIRST_LOOK_MS, OBSERVE,
     SCOPE, SERVICE, START,
 };
-use runtime::event::{Plane, Registration};
+use std::sync::{Arc, Mutex};
+
+use runtime::event::{EffectSpec, Plane, Registration, HALT_STREAM, SCHEDULER_HALTED};
+use runtime::host::{EffectRunner, Submit, VirtualDriver};
+use runtime::ports::VirtualClock;
 use runtime::taskrig::TaskRig;
-use runtime::EventKind;
+use runtime::{Engine, EventKind, MemJournal};
 
 use super::registration_with_row;
 
@@ -177,4 +181,49 @@ fn a_start_alert_and_reading_mail_the_earlier_release_journaled_are_not_sent_aga
     control.deliver(stream, EventKind::new(JOURNALED_STATE, &unsent)).unwrap();
     control.tick(stream, tick).unwrap();
     assert_eq!(asked(&control, ALERT), 2, "what the journal had not yet mailed is mailed: {:?}", control.requested());
+}
+
+#[derive(Default)]
+struct Ran(Mutex<Vec<String>>);
+
+impl EffectRunner for Ran {
+    fn run(&self, _: &str, spec: &EffectSpec) -> Result<String, String> {
+        self.0.lock().unwrap().push(spec.name.clone());
+        if spec.name == OBSERVE {
+            Ok(snapshot())
+        } else {
+            Ok(String::new())
+        }
+    }
+}
+
+/// The requests that run once the scheduler is halted, after a first look that was asked and not
+/// yet answered when the halt came.
+fn ran_after_a_halt(declaration: &str) -> Vec<String> {
+    let (_, reg) = registration_with_row::<Decide>(declaration, ROW, &config());
+    let clock = VirtualClock::new(0);
+    let engine = Engine::open(MemJournal::new(), Arc::new(clock.clone()), vec![reg], 1).unwrap();
+    let (stream, tick) = boot();
+    let mut before = VirtualDriver::new(engine, clock.clone(), Arc::new(Ran::default()))
+        .with_held([OBSERVE.to_string()]);
+    before.engine_mut().start(stream, tick);
+    before.run_until(FIRST_LOOK_MS + 1).unwrap();
+    let ran = Arc::new(Ran::default());
+    let mut halted = VirtualDriver::new(before.into_engine(), clock, ran.clone());
+    halted
+        .submit(Submit::new("halt", HALT_STREAM, EventKind::new(SCHEDULER_HALTED, "test")))
+        .unwrap();
+    halted.run_until(FIRST_LOOK_MS + 60_000).unwrap();
+    assert!(halted.engine().is_halted());
+    let ran = ran.0.lock().unwrap().clone();
+    ran
+}
+
+#[test_id(tx24mll)]
+#[test]
+fn an_alert_decided_during_a_halt_is_still_sent_and_without_the_declaration_it_is_held() {
+    assert_eq!(ran_after_a_halt(DECLARATION), [OBSERVE, ALERT]);
+    let held = DECLARATION.lines().filter(|l| !l.starts_with("signal")).collect::<Vec<_>>().join("\n");
+    assert_ne!(held, DECLARATION.trim_end(), "the shipped declaration names the alert as signal");
+    assert_eq!(ran_after_a_halt(&held), [OBSERVE]);
 }
