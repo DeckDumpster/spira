@@ -368,11 +368,7 @@ mod tests {
     fn a_declaration_with_no_group_is_a_decider_and_is_named_for_its_directory() {
         let dir = TempDir::new("task-declaration-decider");
         let root = dir.path().to_path_buf();
-        write(
-            &root,
-            "idle/task.toml",
-            "name = \"idle.one\"\nmode = \"act\"\n",
-        );
+        write(&root, "idle/task.toml", "name = \"idle.one\"\nmode = \"act\"\n");
         write(
             &root,
             "held/task.toml",

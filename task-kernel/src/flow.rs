@@ -223,23 +223,12 @@ mod tests {
     #[test]
     fn a_tick_probes_with_the_input_and_arms_the_next_tick_one_period_on() {
         let ev = event("t.stream", "t.tick", "", 1_000, "tick", None);
-        let out = CYCLE.handle(
-            500,
-            &view(std::slice::from_ref(&ev)),
-            &ev,
-            || "in".into(),
-            |_| vec![],
-        );
+        let out = CYCLE.handle(500, &view(std::slice::from_ref(&ev)), &ev, || "in".into(), |_| vec![]);
         assert_eq!(
             show(&out),
             ["probe t.observe|t.observe|in|9", "timer 1500 t.tick "]
         );
-        let out = CYCLE.on_cause(
-            &view(std::slice::from_ref(&ev)),
-            &ev,
-            || "in".into(),
-            |_| vec![],
-        );
+        let out = CYCLE.on_cause(&view(std::slice::from_ref(&ev)), &ev, || "in".into(), |_| vec![]);
         assert_eq!(show(&out), ["probe t.observe|t.observe|in|9"]);
     }
 

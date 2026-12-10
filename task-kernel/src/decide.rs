@@ -50,15 +50,10 @@ impl<D: Decider> Decides<D> {
             decider,
             config,
             wiring,
-            interests: [
-                wiring.wake,
-                EFFECT_SUCCEEDED,
-                EFFECT_FAILED,
-                EFFECT_TIMED_OUT,
-            ]
-            .into_iter()
-            .chain(D::HEARS.iter().map(|t| interned(t.to_string())))
-            .collect(),
+            interests: [wiring.wake, EFFECT_SUCCEEDED, EFFECT_FAILED, EFFECT_TIMED_OUT]
+                .into_iter()
+                .chain(D::HEARS.iter().map(|t| interned(t.to_string())))
+                .collect(),
         }
     }
 
@@ -177,9 +172,7 @@ impl<D: Decider> Decides<D> {
                 Effect::Request(r) => {
                     Command::Effect(EffectSpec::keyed(&r.name, &r.key, &r.input, r.deadline_ms))
                 }
-                Effect::Probe(r) => {
-                    Command::Probe(EffectSpec::probe(&r.name, &r.input, r.deadline_ms))
-                }
+                Effect::Probe(r) => Command::Probe(EffectSpec::probe(&r.name, &r.input, r.deadline_ms)),
                 Effect::Emit { stream, tag, body } => Command::EmitTo {
                     stream: StreamKey(stream.clone()),
                     kind: EventKind::new(interned(tag.clone()), body),
@@ -253,11 +246,7 @@ fn join<D: Decider>(rows: &BTreeMap<String, String>) -> String {
 }
 
 /// The values of `keys` among `config`, for the decider `name`'s [`Decider::configure`].
-fn configured<D: Decider>(
-    name: &str,
-    keys: &[&str],
-    config: &BTreeMap<String, String>,
-) -> D::Config {
+fn configured<D: Decider>(name: &str, keys: &[&str], config: &BTreeMap<String, String>) -> D::Config {
     let values = keys.iter().map(|k| {
         let value = config.get(*k).map(String::as_str);
         (
@@ -277,9 +266,7 @@ fn source_of(name: &str, asks: &[Ask], effects: &[&str]) -> Option<String> {
         let program = effects
             .iter()
             .find_map(|e| e.strip_suffix(fact)?.strip_suffix('.'))
-            .unwrap_or_else(|| {
-                panic!("{name}: it asks for {fact}, which no declared effect reads — refusing")
-            });
+            .unwrap_or_else(|| panic!("{name}: it asks for {fact}, which no declared effect reads — refusing"));
         source = Some(program.to_string());
     }
     source
@@ -303,10 +290,7 @@ pub fn registration<D: Decider + Default + 'static>(
         .filter(|a| a.published().is_none())
         .cloned()
         .collect();
-    let wiring = Wiring::derived(
-        name,
-        source_of(name, decider.declares(), effects).as_deref(),
-    );
+    let wiring = Wiring::derived(name, source_of(name, decider.declares(), effects).as_deref());
     Registration::new(name, Decides::new(decider, configured, wiring))
         .with_facts(&asks)
         .with_rows(RowCodec {
@@ -327,7 +311,11 @@ pub fn min_gap_ms<D: Decider>(name: &str, keys: &[&str], config: &BTreeMap<Strin
 /// the settings leave empty names none, and neither does a config key they leave empty or lack:
 /// [`registration`] is what refuses a key the settings lack.
 pub fn watched<D: Decider, S: crate::Settings>(s: &S) -> Vec<PathBuf> {
-    watched_in::<D, S>(s, crate::topics::registry().as_ref())
+    let reg = D::WATCHES
+        .contains(&Watch::Worktrees)
+        .then(crate::topics::registry)
+        .flatten();
+    watched_in::<D, S>(s, reg.as_ref())
 }
 
 fn watched_in<D: Decider, S: crate::Settings>(
@@ -719,10 +707,8 @@ mod tests {
     ) {
         let (reg, _, _) = rig_of::<Hears>("t", &[]);
         let mut rig = TaskRig::new(1, reg).unwrap();
-        rig.deliver("mail", EventKind::new("mail.arrived", "from-a"))
-            .unwrap();
-        rig.deliver("mail", EventKind::new("mail.read", "ignored"))
-            .unwrap();
+        rig.deliver("mail", EventKind::new("mail.arrived", "from-a")).unwrap();
+        rig.deliver("mail", EventKind::new("mail.read", "ignored")).unwrap();
         assert_eq!(
             turns(&rig, "t"),
             ["heard mail.arrived from-a delivered=[] reads={} peer=Ok(None)"]
@@ -743,13 +729,9 @@ mod tests {
             topic: "a/b".into(),
             payload: "p1".into(),
         };
-        rig.deliver(runtime::event::TOPIC_STREAM, delivery.kind())
-            .unwrap();
+        rig.deliver(runtime::event::TOPIC_STREAM, delivery.kind()).unwrap();
         rig.advance(120_000).unwrap();
-        let wanted = format!(
-            "woke delivered={:?} reads={{}} peer=Ok(None)",
-            [delivery.delivery()]
-        );
+        let wanted = format!("woke delivered={:?} reads={{}} peer=Ok(None)", [delivery.delivery()]);
         assert_eq!(turns(&rig, "t").last(), Some(&wanted));
     }
 
@@ -964,36 +946,103 @@ mod tests {
     struct Deep;
 
     impl Plan for Deep {
-        const WATCHES: &'static [Watch] = &[
-            Watch::PathTreeTo("TREE_KEY", 1),
-            Watch::RepoMap,
-            Watch::Worktrees,
-        ];
+        const WATCHES: &'static [Watch] = &[Watch::PathTreeTo("TREE_KEY", 1), Watch::RepoMap];
     }
 
-    #[test_id(t89ojlm)]
+    #[test_id(tmhew72)]
     #[test]
-    fn a_tree_to_a_depth_holds_the_root_and_its_children_and_the_map_and_worktrees_are_watched() {
+    fn a_tree_to_a_depth_holds_the_root_and_its_children_and_the_repository_map_wakes_it() {
         let dir = testkit::TempDir::new("decide-tree-depth");
         let root = dir.path().join("root");
         std::fs::create_dir_all(root.join("child/grandchild")).unwrap();
-        let repo = dir.path().join("repo");
-        std::fs::create_dir_all(&repo).unwrap();
-        testkit::git(&repo, &["init", "-q", "-b", "main"]);
+        let pins = crate::fixture::Pins::of(&[("TREE_KEY", root.to_str().unwrap())]);
+        let row = composed!(Scripted<Deep>, &["TREE_KEY"]);
+        let files = (row.files)(&pins);
+        assert!(files.contains(&root) && files.contains(&root.join("child")), "{files:?}");
+        assert!(!files.contains(&root.join("child/grandchild")), "{files:?}");
+        assert!(files.contains(&PathBuf::from("map")), "{files:?}");
+        let mut rig = heard_by(&row, &pins, None);
+        for (changed, turned) in [
+            (root.join("child"), 1),
+            (root.join("child/grandchild/f"), 0),
+            (PathBuf::from("map"), 1),
+        ] {
+            let before = turns(&rig, "t").len();
+            rig.deliver_files(&[changed.to_str().unwrap()]).unwrap();
+            rig.advance(120_000).unwrap();
+            assert_eq!(turns(&rig, "t").len() - before, turned, "{changed:?}");
+        }
+    }
+
+    struct Worktrees;
+
+    impl Plan for Worktrees {
+        const WATCHES: &'static [Watch] = &[Watch::Worktrees];
+    }
+
+    #[test_id(t2d0clx)]
+    #[test]
+    fn each_registered_repositorys_worktrees_directory_is_watched() {
+        let dir = testkit::TempDir::new("decide-worktrees");
+        let mut rows = vec![];
+        for name in ["one", "two"] {
+            let root = dir.path().join(name);
+            std::fs::create_dir_all(&root).unwrap();
+            testkit::git(&root, &["init", "-q", "-b", "main"]);
+            rows.push(format!("{name} | {} | push | main | | | ", root.display()));
+        }
         let reg = spira_config::repos::Registry::new(
-            Some(&format!("one | {} | push | main | | | ", repo.display())),
+            Some(&rows.join("\n")),
             &BTreeMap::new(),
             dir.path(),
         );
+        let pins = crate::fixture::Pins::of(&[]);
+        let files = watched_in::<Scripted<Worktrees>, _>(&pins, Some(&reg));
+        let wanted: Vec<PathBuf> = ["one", "two"]
+            .iter()
+            .map(|n| dir.path().join(n).join(".git/worktrees"))
+            .collect();
+        assert_eq!(files, wanted);
+    }
+
+    struct OnTree;
+
+    impl Plan for OnTree {
+        const WATCHES: &'static [Watch] = &[Watch::PathTree("TREE_KEY")];
+    }
+
+    #[test_id(tybci7b)]
+    #[test]
+    fn a_tree_at_a_config_keys_path_wakes_the_decider_and_its_key_must_be_declared() {
+        let dir = testkit::TempDir::new("decide-path-tree");
+        let root = dir.path().join("root");
+        std::fs::create_dir_all(root.join("a/b")).unwrap();
         let pins = crate::fixture::Pins::of(&[("TREE_KEY", root.to_str().unwrap())]);
-        let found = watched_in::<Scripted<Deep>, _>(&pins, Some(&reg));
-        assert!(
-            found.contains(&root) && found.contains(&root.join("child")),
-            "{found:?}"
-        );
-        assert!(!found.contains(&root.join("child/grandchild")), "{found:?}");
-        assert!(found.contains(&PathBuf::from("map")), "{found:?}");
-        assert!(found.contains(&repo.join(".git/worktrees")), "{found:?}");
+        let row = composed!(Scripted<OnTree>, &["TREE_KEY"]);
+        let mut rig = heard_by(&row, &pins, None);
+        let before = turns(&rig, "t").len();
+        rig.deliver_files(&[root.join("a/b").to_str().unwrap()]).unwrap();
+        rig.advance(120_000).unwrap();
+        assert_eq!(turns(&rig, "t").len() - before, 1);
+        let undeclared = composed!(Scripted<OnTree>, &[]);
+        let why = std::panic::catch_unwind(|| (undeclared.build)(&pins))
+            .err()
+            .map(|e| *e.downcast::<String>().unwrap())
+            .unwrap();
+        assert!(why.starts_with("t:") && why.contains("TREE_KEY"), "{why}");
+    }
+
+    struct EveryForge;
+
+    impl Plan for EveryForge {
+        const FORGE: &'static [decider::ForgeKind] = &decider::ForgeKind::ALL;
+    }
+
+    #[test_id(tqs6qhb)]
+    #[test]
+    fn the_forge_kinds_a_decider_can_declare_are_the_ones_the_scheduler_delivers() {
+        let row = composed!(Scripted<EveryForge>, &[]);
+        assert_eq!(row.forge, runtime::ForgeKind::ALL);
     }
 
     struct Plain;
@@ -1023,8 +1072,7 @@ mod tests {
 
     #[test_id(t6ne4n4)]
     #[test]
-    fn an_event_a_decider_emits_onto_another_tasks_stream_reaches_the_decider_that_declares_its_tag(
-    ) {
+    fn an_event_a_decider_emits_onto_another_tasks_stream_reaches_the_decider_that_declares_its_tag() {
         let (sender, stream, tick) = rig_of::<Pings>("t", &[]);
         let (peer, _, _) = rig_of::<Listens>("peer", &[]);
         let mut rig = TaskRig::among(1, vec![sender, peer]).unwrap();
@@ -1042,11 +1090,7 @@ mod tests {
             vec![
                 Ask::read(
                     "seq",
-                    vec![
-                        Arg::text("event-seq"),
-                        Arg::text("--since"),
-                        Arg::carried("/through", "0"),
-                    ], // not a path: a JSON pointer into the carry
+                    vec![Arg::text("event-seq"), Arg::text("--since"), Arg::carried("/through", "0")], // not a path: a JSON pointer into the carry
                 ),
                 Ask::carry("peer"),
             ]
@@ -1081,13 +1125,7 @@ mod tests {
             Ask::Read { argv, .. } => argv.clone(),
             other => panic!("{other:?}"),
         };
-        let with = |through: &str| {
-            vec![
-                Arg::text("event-seq"),
-                Arg::text("--since"),
-                Arg::text(through),
-            ]
-        };
+        let with = |through: &str| vec![Arg::text("event-seq"), Arg::text("--since"), Arg::text(through)];
         assert_eq!(
             (seen.len(), argv(0), argv(1)),
             (2, with("0"), with("1")),
@@ -1157,12 +1195,7 @@ mod tests {
             ["woke delivered=[]", "t.write Succeeded(\"the"],
             "the answered turn was handed the woken turn's kept carry"
         );
-        assert_eq!(
-            states(&rig, "t"),
-            1,
-            "only the answered turn journals: {:?}",
-            rig.journaled()
-        );
+        assert_eq!(states(&rig, "t"), 1, "only the answered turn journals: {:?}", rig.journaled());
     }
 
     #[test_id(ttwzmji)]
@@ -1220,8 +1253,7 @@ mod tests {
         rig.tick(stream, tick).unwrap();
         rig.boot_again().unwrap();
         assert_eq!(states(&rig, "t"), 1);
-        rig.reopen(rig_of::<KeepsTheSecondWake>("t", &[]).0)
-            .unwrap();
+        rig.reopen(rig_of::<KeepsTheSecondWake>("t", &[]).0).unwrap();
         rig.boot_again().unwrap();
         rig.deliver(stream, EventKind::new("x.poke", "p")).unwrap();
         assert_eq!(

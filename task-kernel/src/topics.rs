@@ -43,7 +43,7 @@ pub fn topics_for<S, E>(t: &Task<S, E>, s: &S) -> Vec<String> {
 }
 
 /// [`topics_for`] over the registry `reg`.
-pub fn topics_in<S, E>(
+pub(crate) fn topics_in<S, E>(
     t: &Task<S, E>,
     s: &S,
     reg: Option<&spira_config::repos::Registry>,

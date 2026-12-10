@@ -22,7 +22,8 @@ pub fn of<S: Settings, E>(
 }
 
 /// [`of`] with the topics of the registry `reg` spelled out for `ref/@land` and `ref/@publish`.
-pub fn of_in<S: Settings, E>(
+#[cfg(test)]
+pub(crate) fn of_in<S: Settings, E>(
     t: &Task<S, E>,
     s: &S,
     arrivals: Vec<PathBuf>,

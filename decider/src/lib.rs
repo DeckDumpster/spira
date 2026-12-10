@@ -30,10 +30,7 @@ pub enum Arg {
     Text(String),
     /// The scalar at the JSON pointer `pointer` of the decider's own carried state as it stands when
     /// the turn is called; `initially` before it has carried anything.
-    Carried {
-        pointer: String,
-        initially: String,
-    },
+    Carried { pointer: String, initially: String },
 }
 
 impl Arg {
@@ -331,6 +328,17 @@ pub enum ForgeKind {
     JobLeftQueue,
 }
 
+impl ForgeKind {
+    pub const ALL: [ForgeKind; 6] = [
+        ForgeKind::Issue,
+        ForgeKind::PullRequest,
+        ForgeKind::Check,
+        ForgeKind::Push,
+        ForgeKind::JobQueued,
+        ForgeKind::JobLeftQueue,
+    ];
+}
+
 pub trait Decider: Send + Sync {
     type State: Default + PartialEq + Serialize + DeserializeOwned;
     /// The decider's config keys' values, read once at start.
@@ -422,17 +430,10 @@ mod tests {
         let argv = ["unhold", "sp-a b", "wait", "reconciler"];
         let request = Request::store_call("row:1", &argv, 5_000);
         assert_eq!(
-            (
-                request.name.as_str(),
-                request.key.as_str(),
-                request.deadline_ms
-            ),
+            (request.name.as_str(), request.key.as_str(), request.deadline_ms),
             (STORE_CALL, "row:1", 5_000)
         );
-        assert_eq!(
-            store_argv(&request.input),
-            Some(argv.map(String::from).to_vec())
-        );
+        assert_eq!(store_argv(&request.input), Some(argv.map(String::from).to_vec()));
         assert_eq!(store_argv(r#"{"argv":[1]}"#), None);
         assert_eq!(store_argv("not json"), None);
     }
