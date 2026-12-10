@@ -1823,17 +1823,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "refusal-watch"
-version = "0.1.0"
-dependencies = [
- "incident",
- "serde_json",
- "spira-store",
- "spira-test-id",
- "testkit",
-]
-
-[[package]]
 name = "regex"
 version = "1.13.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3333,11 +3322,13 @@ dependencies = [
 name = "tasks-watch"
 version = "0.1.0"
 dependencies = [
+ "decider",
+ "deciders",
  "incident",
  "perf-watch",
  "reconciler-engine",
- "refusal-watch",
  "runtime",
+ "runtime-host",
  "runtime-watch",
  "serde",
  "serde_json",
@@ -3351,6 +3342,7 @@ dependencies = [
  "store-view",
  "task-declaration",
  "task-kernel",
+ "testkit",
 ]
 
 [[package]]

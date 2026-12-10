@@ -35,7 +35,7 @@ remedied.
 
 | Sink | What it is | Used by |
 |---|---|---|
-| Incident bead | A work item, one per reference, deduplicated by [incident](../../incident/README.md) | `refusal-watch`, `reconciler` rows, and the gate and landing crates |
+| Incident bead | A work item, one per reference, deduplicated by [incident](../../incident/README.md) | the `watch.refusals` task, `reconciler` rows, and the gate and landing crates |
 | Alarm topic | A retained value on `alarm/<key>`, standing while the condition is true | `watchtower` (every finding, through `incident`'s `alarm`), `heimdall`, `strand` for `unrostered` only (`alarm/strand/...`) |
 | Condition | A record under `conditions/heimdall/<key>` in the control store | `heimdall` |
 | Mail | One message per gap streak or episode | `flow.watch` to the Concierge; `strand` (every kind but `unrostered`), `watchd`, the alarms pass and heimdall's broker page to the operator |
@@ -65,7 +65,7 @@ disk on a fixed cadence regardless of any finding.
 | `strand` | Why work is not moving, per partition; dwarf liveness probes | [README](../../strand/README.md) |
 | `watchtower` | The Ops sweep, twelve host detectors raising alarms, the `Host` section | [README](../../watchtower/README.md) |
 | `perf-watch` | Times read commands end to end against a budget | [README](../../perf-watch/README.md) |
-| `refusal-watch` | Repeated refused lifecycle events become incidents | [README](../../refusal-watch/README.md) |
+| `watch.refusals` | Repeated refused lifecycle events become incidents | [README](../../deciders/watch-refusals/README.md) |
 | `watchd` | Read cursors over watched logs; unread backlog becomes an operator ask | [README](../../watchd/README.md) |
 | `incident` | One bead per reference, alarm topics, self-closing, operator pages | [README](../../incident/README.md) |
 | `census` | Ranks failure classes; hides those with a remedy in flight | [README](../../census/README.md) |
@@ -103,7 +103,7 @@ detector acts and what every other observer does. Four words mark an observer th
 | Czar outcome not holding | `watchtower` `czar-outcome`: alarm | none |
 | Scheduler not running | outside this group; see [runtime](runtime.md) | none |
 | Broker down | `heimdall` `broker-down`: condition and one operator mail | none |
-| Repeated refused events | `refusal-watch`: incident bead | none |
+| Repeated refused events | `watch.refusals`: incident bead | none |
 | Unread actionable log lines | `watchd notify`: operator mail | none |
 | A hold nobody is acting on | `reconciler` hold sweep | none |
 

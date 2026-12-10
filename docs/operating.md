@@ -375,7 +375,7 @@ What the common findings mean:
 | `disk-room`, `pressure`, `oom-restarts` | watchtower | A standing host condition. | `<run>/watchtower.log`, `persona/ops/pass` |
 | `STRANDED <kind> <id>` (mail) | strand | Ready work has not moved past its grace period. | `strand report` |
 | An incident filed by a reconciler row | reconciler | A row's step did not close its gap, or it declares none and the gap stood past grace. | `<run>/reconciler.log` |
-| Refused-event incident | refusal-watch | One lifecycle event is being refused repeatedly. | `spira-lc history <bead-id>` |
+| Refused-event incident | watch.refusals | One lifecycle event is being refused repeatedly. | `spira-lc history <bead-id>` |
 
 Some detectors only observe as shipped: kinds listed in `spira.reconciler_shadow_kinds` are logged and not
 acted on. A task set to `observe` in `spira.task_mode_overrides` records what it would have done. The owner of each
