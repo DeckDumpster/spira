@@ -293,6 +293,7 @@ pub fn run(w: &dyn World, repos: &[Repo], opts: Opts) -> Tally {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::time::Duration;
 
     const H: u64 = 3600;
 
