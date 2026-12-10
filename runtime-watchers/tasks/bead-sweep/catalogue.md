@@ -1,11 +1,11 @@
 #### `bead-sweep` (CORE)
 
-**Trigger:** Cadence `SPIRA_RUNTIME_BEAD_SWEEP_SECS`; early wake on `lifecycle/`, `readiness/`, `planning/`
+**Trigger:** Cadence `SPIRA_RUNTIME_BEAD_SWEEP_SECS`; early wake on `lifecycle/`, `readiness/`, `planning/`; its decider's wake at the next threshold crossed by time alone
 
-**Reads:** One snapshot classifying every live bead as OK, BLOCKED, HELD, ASK or SUSPECT
+**Reads:** The live lifecycle rows, and the rows of the beads named without a live row, as the decider's declared reads; the sentinel call's carry; the live content beads (their bd status judged through the non-work scope), scoped stops, integrations and the repo map through its observe
 
 **Writes or publishes:** Repairs an open bead that has no lifecycle row; conditions on `watch/bead-sweep/<id>`
 
-**Library:** `sentinel`, `bead`
+**Library:** `deciders::bead_sweep` (the decider)
 
-**On failure:** Failures are not heard, except a timeout; the next tick reads again.
+**On failure:** A failed read, observe or repair decides nothing; the next wake reads again.

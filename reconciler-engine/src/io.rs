@@ -3,17 +3,16 @@
 //! time series. Every function here does exactly one read or one write — the diff and
 //! hysteresis logic that decides what to persist lives in [`crate::core`], not here.
 
-use std::collections::BTreeMap;
 use std::fs;
 use std::path::Path;
 
-use serde::{Deserialize, Serialize};
+use serde::Serialize;
 use serde_json::Value;
 use tsd::store::Pusher;
 
-use crate::core::{HysteresisState, RawStatus, Verdict};
+use crate::core::Verdict;
+pub use reconciler_pure::record::{status_record, AlertedSinceMap, StateMap, StatusRecord};
 
-pub type StateMap = BTreeMap<String, HysteresisState>;
 
 /// Loads the persisted hysteresis state. A missing or unparsable file is an empty map —
 /// the first pass after a fresh install or a corrupt file starts every invariant's streak
@@ -30,11 +29,6 @@ pub fn save_state(path: &Path, state: &StateMap) -> std::io::Result<()> {
     fs::write(path, json)
 }
 
-/// Which streak (`since`) each invariant last alerted for — the persisted half of
-/// [`crate::alert::should_alert`]'s dedup, shared by every caller of the alert path
-/// (reconciler-flow among them) instead of each keeping its own copy of this file
-/// format.
-pub type AlertedSinceMap = BTreeMap<String, u64>;
 
 /// A missing or unparsable file is "nothing alerted yet" — the same fail-safe reading
 /// [`load_state`] gives HysteresisState: it can only cost one redundant alert, never
@@ -51,41 +45,6 @@ pub fn save_alerted(path: &Path, state: &AlertedSinceMap) -> std::io::Result<()>
     fs::write(path, json)
 }
 
-/// One `reconciler-status` row, owned so a decision made in one place can be pushed from another.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-pub struct StatusRecord {
-    pub key: String,
-    pub status: String,
-    pub desired: Option<String>,
-    pub observed: Option<String>,
-    pub reason: Option<String>,
-    pub since: Option<u64>,
-    pub is_gap: bool,
-    pub just_closed: bool,
-    pub remedy_failed: bool,
-}
-
-pub fn status_record(key: &str, verdict: &Verdict) -> StatusRecord {
-    let (status, desired, observed, reason) = match &verdict.status {
-        RawStatus::Satisfied => ("satisfied", None, None, None),
-        RawStatus::Gap {
-            desired, observed, ..
-        } => ("gap", Some(desired.clone()), Some(observed.clone()), None),
-        RawStatus::Unobservable { reason } => ("unobservable", None, None, Some(reason.clone())),
-        RawStatus::Deliberate { reason } => ("deliberate", None, None, Some(reason.clone())),
-    };
-    StatusRecord {
-        key: key.to_string(),
-        status: status.to_string(),
-        desired,
-        observed,
-        reason,
-        since: verdict.since,
-        is_gap: verdict.is_gap,
-        just_closed: verdict.just_closed,
-        remedy_failed: verdict.remedy_failed,
-    }
-}
 
 /// Pushes one row per invariant per pass to the `reconciler-status` family — every resource's
 /// status is recorded every pass, not only when it changes, so a gap in the series itself is
@@ -112,7 +71,7 @@ pub fn push<T: Serialize>(store: &Pusher, family: &str, now_iso: &str, record: &
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::core::step;
+    use crate::core::{step, HysteresisState, RawStatus};
 
     #[test_id(t8p8cqg)]
     #[test]

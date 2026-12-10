@@ -14,10 +14,7 @@ pub fn now_iso() -> String {
     iso_of(now_secs())
 }
 
-/// `YYYY-MM-DDTHH:MM:SSZ` for a UTC epoch-seconds value, computed in-process.
-pub fn iso_of(secs: u64) -> String {
-    task_kernel::time::iso8601(secs)
-}
+pub use reconciler_pure::clock::iso_of;
 
 /// The epoch seconds of a UTC `YYYY-MM-DDTHH:MM:SS` stamp (any fraction or zone suffix is ignored); `None` when it is not one.
 pub fn epoch_of_iso(iso: &str) -> Option<u64> {
