@@ -489,8 +489,10 @@ fn a_page_that_left_duties_out_is_walked_on_from_its_last_and_none_of_its_topics
     assert!(publishes(&d).is_empty() && d.carry.held.contains_key("gone"));
     assert_eq!(boot(&world(vec![]), &d.carry).carry.held.len(), 0);
     assert_eq!(Carry::default().after, NO_CURSOR);
-    let after = Decide::default().declares().iter().any(|a| {
-        matches!(a, Ask::Read { fact, argv } if fact == OPEN && argv.contains(&Arg::carried("/after", NO_CURSOR)))
-    });
+    let cursor = Arg::carried("/after", NO_CURSOR); // not a path: a JSON pointer into the carry
+    let after = Decide::default()
+        .declares()
+        .iter()
+        .any(|a| matches!(a, Ask::Read { fact, argv } if fact == OPEN && argv.contains(&cursor)));
     assert!(after);
 }
