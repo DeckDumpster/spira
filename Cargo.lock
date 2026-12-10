@@ -2445,6 +2445,7 @@ dependencies = [
  "ports",
  "release",
  "runtime",
+ "sentinel",
  "serde",
  "serde_json",
  "spira-config",
@@ -3077,6 +3078,7 @@ dependencies = [
  "system-paths",
  "task-names",
  "testkit",
+ "watcher-pure",
 ]
 
 [[package]]
@@ -3091,6 +3093,8 @@ name = "tasks-alert"
 version = "0.1.0"
 dependencies = [
  "cockpit-collect",
+ "decider",
+ "deciders",
  "incident",
  "install",
  "landing-pass",
@@ -3100,6 +3104,7 @@ dependencies = [
  "release",
  "round-vm",
  "runtime",
+ "runtime-host",
  "serde",
  "serde_json",
  "spira-config",
@@ -3114,6 +3119,7 @@ dependencies = [
  "task-kernel",
  "testkit",
  "tsd",
+ "watcher-pure",
 ]
 
 [[package]]

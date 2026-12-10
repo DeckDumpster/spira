@@ -7,18 +7,29 @@ publish = false
 autotests = false
 description = "tasks-alert — family E's alert and condition-watcher tasks: alert, incident.probe and the backup-age, CI-spill, dwarf-usage, off-box, store-unit, throughput, transitions and unit-usage watchers."
 
+[package.metadata.spira]
+test-bins = ["spira-config", "spira-lc"]
+
 [lib]
 name = "tasks_alert"
 path = "src/lib.rs"
 
+[[test]]
+name = "watch_off_box"
+path = "tasks/watch.off_box/it.rs"
+required-features = ["integration"]
+
 [features]
-integration = ["cockpit-collect/integration", "install/integration", "lifecycle/integration", "queue/integration", "round-vm/integration", "spira-store/integration", "store-view/integration", "incident/integration", "landing-pass/integration", "spira-otel/integration", "mail/integration", "release/integration", "runtime/integration", "spira-config/integration", "spira-pub/integration", "spira-test-id/integration", "spira-world/integration", "state-store-sqlite/integration", "task-kernel/integration", "task-declaration/integration", "testkit/integration", "tsd/integration"]
+integration = ["cockpit-collect/integration", "decider/integration", "deciders/integration", "runtime-host/integration", "install/integration", "lifecycle/integration", "queue/integration", "round-vm/integration", "spira-store/integration", "store-view/integration", "incident/integration", "landing-pass/integration", "spira-otel/integration", "mail/integration", "release/integration", "runtime/integration", "spira-config/integration", "spira-pub/integration", "spira-test-id/integration", "spira-world/integration", "state-store-sqlite/integration", "task-kernel/integration", "task-declaration/integration", "testkit/integration", "tsd/integration", "watcher-pure/integration"]
 
 [build-dependencies]
 task-declaration = { path = "../task-declaration" }
 
 [dependencies]
 cockpit-collect = { path = "../cockpit-collect" }
+decider = { path = "../decider" }
+deciders = { path = "../deciders" }
+watcher-pure = { path = "../watcher-pure" }
 install = { path = "../install" }
 lifecycle = { path = "../lifecycle" }
 queue = { path = "../queue" }
@@ -41,5 +52,6 @@ spira-otel = { path = "../spira-otel" }
 tsd = { path = "../tsd" }
 
 [dev-dependencies]
+runtime-host = { path = "../runtime-host" }
 spira-test-id = { path = "../spira-test-id" }
 testkit = { path = "../testkit" }

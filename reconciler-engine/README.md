@@ -17,7 +17,6 @@ Library modules:
 | `effect` | `kind_of`, `is_shadowed`, `PendingEffect`, `measure`, `append_event` | Remedy telemetry and effect measurement. |
 | `io` | `load_state`, `save_state`, `append_status`, `load_alerted`, `save_alerted` | State files and the status time series. |
 | `paths` | `main_health_tree`, `flow_state`, ... | File names under the run directory. |
-| `holds` | `Kind`, `Hold`, `decide`, `sweep`, `Breaker`, `Env` | The hold sweep rule. |
 | `mail` | `send`, `Message`, `FROM` | Mail to the Concierge through the mail library, in-process. |
 | `clock` | `Clock` | The wall clock, injected. |
 
@@ -56,31 +55,15 @@ on later passes, and a new streak alerts again. `classify_escalation` accepts ex
 operator escalation, `permissions`, `policy` and `destructive`; anything else returns `None` and the caller
 routes the matter to the Concierge.
 
-### The hold sweep
-
-`holds::sweep` visits every held bead once. `decide` acts per kind at a fixed threshold:
-
-| Hold kind | Action | When |
-|---|---|---|
-| `Wait` | `lift-wait` (`decide` names it; the `hold-lift` decider takes it, the sweep does not) | the wait's recorded time has passed |
-| `Wait` | `trip-breaker` | the bead has the configured number of no-progress exits inside the window |
-| `Ask` | `raise-ask` | no question was delivered and the sweep has not acted in 24 h |
-| `Ask` | `resurface-ask` | the newest delivered question is 24 h old and not yet resurfaced |
-| `Poison` | `diagnose-poison` | the hold is 24 h old and not yet diagnosed |
-| `Operator` | `remind-manual` | the hold is 72 h old, and again every 72 h |
-
-The sweep never lifts an ask or a poison, nor a wait. A hold with no recorded start time gets no time-based action.
-
 ## How it fails
 
 - State files that are missing or unparsable load as empty. A lost pending effect loses one measurement,
   never a remedy or an escalation.
 - A failed push to the time series is dropped; no pass depends on it.
-- `Breaker::new` refuses a zero claim count or window, and the sweep then reports each wait as skipped with
-  `no-progress breaker unconfigured, wait not lifted`.
 
 ## How it is tested
 
-Each pure module has a `tests.rs` beside it (`core`, `holds`) driven by hand-built states; no clock, file or socket is needed.
-`holds` tests use an in-memory `Env`. `tests/no_fork_edges.rs` (feature `integration`) checks that no unmarked launch of
+Each pure module has a `tests.rs` beside it (`core`) driven by hand-built states; no clock, file or socket is needed.
+`tests/no_fork_edges.rs` (feature `integration`) checks that no unmarked launch of
+another harness program exists in the source.
 another harness program exists in the source.
