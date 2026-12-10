@@ -882,6 +882,36 @@ fn cmd_repo_rm(args: &[String]) -> ExitCode {
     }
 }
 
+fn cmd_repo_policy(reg: &Registry, args: &[String]) -> ExitCode {
+    use spira_config::repo_policy as policy;
+    const USAGE: &str = "usage: spira-config repo policy set <name> < policy.toml | show <name> | list | rm <name> | digest <path>";
+    let t = repo_targets();
+    let result: Result<String, String> = match args.iter().map(String::as_str).collect::<Vec<_>>()[..]
+    {
+        ["set", name] => std::io::read_to_string(std::io::stdin())
+            .map_err(|e| format!("repo policy set: stdin: {e}"))
+            .and_then(|text| policy::set(name, reg.home_repo(), &text, &t))
+            .map(|identity| format!("repo policy set: {name}: identity {identity}")),
+        ["show", name] => policy::show(name, &t),
+        ["list"] => policy::list(&t).map(|l| l.join("\n")),
+        ["rm", name] => policy::rm(name, &t).map(|()| format!("repo policy rm: {name}: removed")),
+        ["digest", path] => policy::digest(Path::new(path)),
+        _ => Err(USAGE.to_string()),
+    };
+    match result {
+        Ok(out) => {
+            if !out.is_empty() {
+                println!("{out}");
+            }
+            ExitCode::SUCCESS
+        }
+        Err(e) => {
+            eprintln!("{e}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
 fn cmd_repo_check(reg: &Registry, args: &[String]) -> ExitCode {
     let names: Vec<String> = match args.first().map(String::as_str) {
         Some("--all") => reg.all(),
@@ -958,6 +988,7 @@ fn cmd_repo(args: &[String]) -> ExitCode {
         Some("set") => cmd_repo_set(&args[1..]),
         Some("rm") => cmd_repo_rm(&args[1..]),
         Some("import") => cmd_repo_import(&args[1..]),
+        Some("policy") => cmd_repo_policy(&reg, &args[1..]),
         Some("publish") => cmd_repo_publish(&reg, &args[1..]),
         Some("check") => cmd_repo_check(&reg, &args[1..]),
         Some("home-repo") => {

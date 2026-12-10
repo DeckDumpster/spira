@@ -50,6 +50,7 @@ pub mod broker;
 pub mod build;
 pub mod build_dir;
 pub mod change_pass;
+pub mod check_policy;
 pub mod cite;
 pub mod claude_channel;
 pub mod claude_signin;
@@ -102,6 +103,7 @@ pub mod release_env;
 pub mod release_skew;
 pub mod rename;
 pub mod repo_admin;
+pub mod repo_policy;
 pub mod repos;
 pub mod resolve;
 pub mod results_retention;
@@ -804,6 +806,10 @@ pub struct RepoSection {
     /// What intake does with the issues already open at its first read of this repository.
     /// Absent is no choice, and intake waits for one. Read it with [`repo_existing_issues`].
     pub existing_issues: Option<ExistingIssues>,
+    /// The operator's check policy for this repository: what the gate runs, outside every
+    /// checkout. Read it with [`check_policy::read`]; absent, the tree owns its gate.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub check_policy: Option<check_policy::CheckPolicy>,
 }
 
 /// `[repo.<name>] existing_issues`.
@@ -1303,6 +1309,16 @@ fn validate_value(
             let Some(table) = table.as_table_mut() else {
                 continue;
             };
+            if let Some(policy) = table.get(check_policy::FIELD) {
+                check_policy::CheckPolicy::from_value(name, policy.clone())?;
+                if let Some(refusal) = table
+                    .get("mode")
+                    .and_then(|m| m.as_str())
+                    .and_then(|m| check_policy::refusal_for_mode(name, m))
+                {
+                    return Err(refusal);
+                }
+            }
             for retired in RETIRED_REPO_KEYS {
                 if table.remove(retired.key).is_some() {
                     warnings.push(format!(

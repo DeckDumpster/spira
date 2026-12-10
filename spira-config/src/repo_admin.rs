@@ -73,7 +73,7 @@ pub struct Targets {
     pub toml: Option<PathBuf>,
 }
 
-fn layers(spec: &Path) -> Vec<PathBuf> {
+pub(crate) fn layers(spec: &Path) -> Vec<PathBuf> {
     spec.to_string_lossy()
         .split(':')
         .filter(|p| !p.is_empty())
@@ -81,7 +81,7 @@ fn layers(spec: &Path) -> Vec<PathBuf> {
         .collect()
 }
 
-fn declares(file: &Path, table: &str, name: &str) -> bool {
+pub(crate) fn declares(file: &Path, table: &str, name: &str) -> bool {
     std::fs::read_to_string(file)
         .ok()
         .and_then(|t| t.parse::<toml::Value>().ok())
@@ -90,7 +90,7 @@ fn declares(file: &Path, table: &str, name: &str) -> bool {
 
 /// The one file of a `base:override` spec a write of `[<table>.<name>]` goes to: the last layer
 /// declaring it, else the last layer, the one this installation owns.
-fn write_layer(spec: &Path, table: &str, name: &str) -> PathBuf {
+pub(crate) fn write_layer(spec: &Path, table: &str, name: &str) -> PathBuf {
     let all = layers(spec);
     let declaring = all.iter().rev().find(|f| declares(f, table, name));
     declaring
@@ -639,7 +639,7 @@ fn not_imported(verb: &str, name: &str, t: &Targets) -> String {
 }
 
 /// The toml carrying `[repo.<name>]` and the table as a row; refuses an unregistered name.
-fn registered_table<'a>(
+pub(crate) fn registered_table<'a>(
     verb: &str,
     name: &str,
     t: &'a Targets,
@@ -690,6 +690,13 @@ pub fn set(name: &str, field: &str, value: &str, t: &Targets) -> Result<(String,
         "queue" => {
             let q = Queue::parse(value)
                 .ok_or_else(|| format!("repo set: queue must be local or forge, not {value:?}"))?;
+            if crate::check_policy::read_in(toml, name)?.is_some() {
+                return Err(format!(
+                    "repo set: {}",
+                    crate::check_policy::refusal_for_mode(name, q.mode())
+                        .expect("a queue mode refuses a policy")
+                ));
+            }
             land = q.mode().to_string();
             (row.land, "mode", land.clone())
         }
