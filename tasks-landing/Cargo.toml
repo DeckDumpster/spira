@@ -19,6 +19,11 @@ name = "queue_step"
 path = "tasks/queue.step/it.rs"
 required-features = ["integration"]
 
+[[test]]
+name = "publish"
+path = "tasks/publish/it.rs"
+required-features = ["integration"]
+
 [features]
 integration = ["bead/integration", "decider/integration", "deciders/integration", "forge/integration", "hel/integration", "mail/integration", "landing-pass/integration", "queue/integration", "runtime/integration", "spira-config/integration", "spira-pub/integration", "spira-store/integration", "spira-test-id/integration", "store-view/integration", "task-kernel/integration", "task-declaration/integration", "runtime-host/integration", "testkit/integration"]
 

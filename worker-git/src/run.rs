@@ -480,9 +480,20 @@ pub(crate) mod tests {
         for f in ["publish-red-streak", "publish-fault-retries", "batch"] {
             std::fs::write(records.join(f), "1\n").unwrap();
         }
-        let settle = serde_json::json!({"repo": REPO, "pr": 42}).to_string();
+        let phase = |phase: &str| {
+            serde_json::json!({"repo": REPO, "pr": 42, "head": "h1", "record": {"phase": phase}})
+                .to_string()
+        };
 
-        let said = run(&env, pb::SETTLE, &settle).unwrap();
+        let looked: pb::Looked =
+            serde_json::from_str(&run(&env, pb::SETTLE, &phase(pb::LOOK)).unwrap()).unwrap();
+        assert_eq!(
+            (looked.pr_state.trim(), looked.status.trim()),
+            ("open", "green"),
+            "{looked:?}"
+        );
+        assert!(pushed.lock().unwrap().is_empty(), "a look merges nothing");
+        let said = run(&env, pb::SETTLE, &phase(pb::MERGE)).unwrap();
 
         let settled: pb::edge::Settled = serde_json::from_str(&said).unwrap();
         assert!(settled.settled && settled.why.is_empty(), "{said}");
