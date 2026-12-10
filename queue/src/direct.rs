@@ -197,7 +197,7 @@ impl Settled {
         )
     }
 
-    fn render(&self, at: u64, logged: bool) -> String {
+    fn render(&self, at: u64) -> String {
         let mut kv = Kv::default();
         for (k, v) in [
             ("repo", self.repo.as_str()),
@@ -206,26 +206,28 @@ impl Settled {
             ("from", &self.from),
             ("to", &self.to),
             ("at", &at.to_string()),
-            ("logged", if logged { "1" } else { "0" }),
         ] {
             kv.push(k, v);
         }
         kv.render()
     }
 
-    fn parse(kv: &Kv) -> Option<(Settled, bool)> {
+    fn parse(kv: &Kv) -> Option<Settled> {
         let f = |k: &str| kv.get(k).map(str::to_string);
-        Some((
-            Settled {
-                repo: f("repo")?,
-                remote: f("remote")?,
-                branch: f("branch")?,
-                from: f("from")?,
-                to: f("to")?,
-            },
-            kv.get("logged") == Some("1"),
-        ))
+        Some(Settled {
+            repo: f("repo")?,
+            remote: f("remote")?,
+            branch: f("branch")?,
+            from: f("from")?,
+            to: f("to")?,
+        })
     }
+}
+
+/// The directory the tree certificates are in, `$SPIRA_VERDICTS` or `<run>/verdicts`, for a
+/// process that is not handed an environment of its own.
+pub fn process_verdicts_dir(run: &Path) -> PathBuf {
+    gate::cert::verdicts_dir(std::env::var("SPIRA_VERDICTS").ok().as_deref(), run)
 }
 
 /// Where a repository's settled publications are recorded, one file each.
@@ -240,23 +242,21 @@ pub fn settled_of(queue_dir: &Path, repo: &str) -> Vec<Settled> {
         .flatten()
         .flatten()
         .filter_map(|e| records::read_kv(&e.path()).ok().flatten())
-        .filter_map(|kv| Settled::parse(&kv).map(|(s, _)| s))
+        .filter_map(|kv| Settled::parse(&kv))
         .collect();
     found.sort_by(|a, b| (&a.to, &a.from).cmp(&(&b.to, &b.from)));
     found
 }
 
+/// Records the publication as settled and logs it; false when it was already recorded.
 fn settle<G: Ground + ?Sized>(g: &G, plan: &Plan) -> Result<bool, String> {
     let done = Settled::of(plan);
     let path = settled_dir(g.queue_dir(), &plan.repo).join(done.file());
-    let known = records::read_kv(&path)?.and_then(|kv| Settled::parse(&kv));
-    if known.as_ref().is_some_and(|(_, logged)| *logged) {
+    if records::read_kv(&path)?.is_some() {
         return Ok(false);
     }
     let at = g.now();
-    if known.is_none() {
-        records::write_atomic(&path, &done.render(at, false))?;
-    }
+    records::write_atomic(&path, &done.render(at))?;
     crate::ops::landing_log(
         g.run_dir(),
         &format!(
@@ -264,15 +264,14 @@ fn settle<G: Ground + ?Sized>(g: &G, plan: &Plan) -> Result<bool, String> {
             plan.repo, plan.remote, plan.branch, plan.expect, plan.head
         ),
     );
-    records::write_atomic(&path, &done.render(at, true))?;
-    Ok(known.is_none())
+    Ok(true)
 }
 
 fn is_settled<G: Ground + ?Sized>(g: &G, plan: &Plan) -> Result<bool, String> {
     let path = settled_dir(g.queue_dir(), &plan.repo).join(Settled::of(plan).file());
     Ok(records::read_kv(&path)?
         .and_then(|kv| Settled::parse(&kv))
-        .is_some_and(|(_, logged)| logged))
+        .is_some())
 }
 
 /// The first hold on `head`, if any. A red marker whose fix-forward has closed is removed, so
@@ -581,5 +580,300 @@ pub fn apply<G: Ground + ?Sized>(
             Ok(Remote::Expected) => Err(why),
             Err(read) => Err(format!("{why}; the remote could not be read: {read}")),
         },
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::cell::RefCell;
+
+    use super::*;
+
+    const A: &str = "a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0";
+    const B: &str = "b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0";
+    const C: &str = "c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0";
+
+    fn tree_of(sha: &str) -> String {
+        sha.replace('0', "1")
+    }
+
+    /// A remote at `remote`, a landing ref at `C` over `B` over `A`, and the calls made on it.
+    struct Fake {
+        dir: testkit::TempDir,
+        remote: RefCell<String>,
+        reads_deny_list: bool,
+        snapshot: Result<String, String>,
+        calls: RefCell<Vec<String>>,
+    }
+
+    impl Fake {
+        fn new() -> Fake {
+            Fake {
+                dir: testkit::TempDir::new("direct-engine"),
+                remote: RefCell::new(A.into()),
+                reads_deny_list: false,
+                snapshot: Ok("deny".into()),
+                calls: RefCell::default(),
+            }
+        }
+
+        fn plan() -> Plan {
+            Plan {
+                repo: "r".into(),
+                remote: "origin".into(),
+                branch: "main".into(),
+                expect: A.into(),
+                head: C.into(),
+            }
+        }
+
+        fn lint_landed(&self, sha: &str) {
+            let cert = gate::cert::Cert::lint_only("r", tree_of(sha), sha, "sp-x", "t".into(), 1);
+            gate::cert::write(&self.verdicts_dir(), &cert).unwrap();
+        }
+
+        fn pass(&self, sha: &str) {
+            local_pass::record(self.run_dir(), Kind::FullSuite, sha, "t", "now").unwrap();
+        }
+
+        fn said(&self, what: &str) -> usize {
+            self.calls
+                .borrow()
+                .iter()
+                .filter(|c| c.starts_with(what))
+                .count()
+        }
+    }
+
+    impl Ground for Fake {
+        fn run_dir(&self) -> &Path {
+            self.dir.path()
+        }
+        fn queue_dir(&self) -> &Path {
+            self.dir.path()
+        }
+        fn verdicts_dir(&self) -> PathBuf {
+            self.dir.path().join("verdicts")
+        }
+        fn now(&self) -> u64 {
+            7
+        }
+        fn target(&self, _: &str) -> Result<Target, String> {
+            Ok(Target {
+                dir: self.dir.path().to_path_buf(),
+                remote: "origin".into(),
+                branch: "main".into(),
+                push_mode: true,
+                unpublished: false,
+                landref: Some("local/main".into()),
+            })
+        }
+        fn rev(&self, _: &Path, rev: &str) -> Result<Option<String>, String> {
+            Ok(match rev {
+                "local/main" => Some(C.into()),
+                r => r.strip_suffix("^{tree}").map(tree_of),
+            })
+        }
+        fn ancestor(&self, _: &Path, a: &str, b: &str) -> Result<bool, String> {
+            let order = [A, B, C];
+            let at = |s: &str| order.iter().position(|o| *o == s);
+            Ok(at(a) <= at(b))
+        }
+        fn log_range(&self, _: &Path, _: &str) -> Result<Vec<RangeCommit>, String> {
+            Ok(vec![
+                RangeCommit {
+                    sha: C.into(),
+                    parents: vec![B.into()],
+                    subject: "spira: land sp-c".into(),
+                },
+                RangeCommit {
+                    sha: B.into(),
+                    parents: vec![A.into()],
+                    subject: "spira: land sp-b".into(),
+                },
+            ])
+        }
+        fn remote_tip(&self, _: &Path, _: &str, _: &str) -> Result<Option<String>, String> {
+            Ok(Some(self.remote.borrow().clone()))
+        }
+        fn fetch(&self, _: &Path, _: &str, _: &str) -> Result<(), String> {
+            Ok(())
+        }
+        fn push_leased(&self, _: &Path, plan: &Plan) -> Result<(), String> {
+            self.calls.borrow_mut().push(format!("push {}", plan.head));
+            if *self.remote.borrow() != plan.expect {
+                return Err("stale info".into());
+            }
+            *self.remote.borrow_mut() = plan.head.clone();
+            Ok(())
+        }
+        fn members(&self, _: &Path, _: &str, _: &str) -> Result<usize, String> {
+            Ok(0)
+        }
+        fn fix_forward_live(&self, _: &str) -> bool {
+            true
+        }
+        fn grep_files(&self, _: &Path, _: &str, _: &str, _: &str) -> Result<Vec<String>, String> {
+            Ok(if self.reads_deny_list {
+                vec![".github/workflows/ci.yml".into()]
+            } else {
+                vec![]
+            })
+        }
+        fn read_at(&self, _: &Path, _: &str, _: &str) -> Result<Option<String>, String> {
+            Ok(Some("run: echo ${{ vars.SPIRA_TEST_DENY_LIST }}".into()))
+        }
+        fn deny_snapshot(&self, _: u64) -> Result<String, String> {
+            self.snapshot.clone()
+        }
+        fn variable_set(&self, _: &Path, name: &str, value: &str) -> Result<(), String> {
+            self.calls
+                .borrow_mut()
+                .push(format!("variable {name}={value}"));
+            Ok(())
+        }
+    }
+
+    #[test_id(tqgijfu)]
+    #[test]
+    fn a_head_landed_by_lint_has_its_evidence_only_when_every_landing_since_a_pass_is_certified() {
+        let f = Fake::new();
+        let plan = Fake::plan();
+        let missing = apply(&f, &plan, None).unwrap();
+        assert!(
+            matches!(missing, Outcome::Missing(Missing::Evidence { .. })),
+            "{missing:?}"
+        );
+        f.lint_landed(C);
+        assert!(
+            matches!(apply(&f, &plan, None).unwrap(), Outcome::Missing(_)),
+            "B is not certified"
+        );
+        f.lint_landed(B);
+        assert!(matches!(
+            apply(&f, &plan, None).unwrap(),
+            Outcome::Settled { .. }
+        ));
+        assert_eq!(*f.remote.borrow(), C);
+    }
+
+    #[test_id(tdd4qwx)]
+    #[test]
+    fn a_pass_on_an_earlier_commit_ends_the_walk_of_lint_certificates() {
+        let f = Fake::new();
+        f.lint_landed(C);
+        f.pass(B);
+        assert!(matches!(
+            apply(&f, &Fake::plan(), None).unwrap(),
+            Outcome::Settled { .. }
+        ));
+    }
+
+    #[test_id(trp8xp9)]
+    #[test]
+    fn a_publication_is_settled_once_whoever_settles_it_and_again_adds_nothing() {
+        let f = Fake::new();
+        f.pass(C);
+        for fresh in [true, false, false] {
+            assert_eq!(
+                apply(&f, &Fake::plan(), None).unwrap(),
+                Outcome::Settled {
+                    fresh,
+                    overridden: None
+                }
+            );
+        }
+        assert_eq!(f.said("push"), 1);
+        assert_eq!(settled_of(f.queue_dir(), "r").len(), 1);
+        let log = std::fs::read_to_string(f.run_dir().join("landing.log")).unwrap();
+        assert_eq!(log.matches("QUEUE PUBLISH_PUSH").count(), 1, "{log}");
+    }
+
+    #[test_id(tmytn3z)]
+    #[test]
+    fn the_deny_list_variable_is_written_before_the_update_and_a_snapshot_that_fails_writes_nothing(
+    ) {
+        let mut f = Fake::new();
+        f.pass(C);
+        f.reads_deny_list = true;
+        apply(&f, &Fake::plan(), None).unwrap();
+        assert_eq!(
+            *f.calls.borrow(),
+            ["variable SPIRA_TEST_DENY_LIST=deny", &format!("push {C}")]
+        );
+
+        let mut f = Fake::new();
+        f.pass(C);
+        f.reads_deny_list = true;
+        f.snapshot = Err("registry busy".into());
+        let why = apply(&f, &Fake::plan(), None).unwrap_err();
+        assert!(
+            why.contains("registry busy") && why.contains("nothing pushed"),
+            "{why}"
+        );
+        assert!(f.calls.borrow().is_empty());
+        assert_eq!(*f.remote.borrow(), A);
+        assert!(settled_of(f.queue_dir(), "r").is_empty());
+    }
+
+    #[test_id(tckvz4a)]
+    #[test]
+    fn an_override_stands_in_for_a_pass_only_with_a_logged_reason() {
+        let f = Fake::new();
+        let over = Override {
+            reason: Some("the ci is the only runner here".into()),
+            who: "me".into(),
+        };
+        let out = apply(&f, &Fake::plan(), Some(&over)).unwrap();
+        assert!(
+            matches!(
+                out,
+                Outcome::Settled {
+                    overridden: Some(_),
+                    ..
+                }
+            ),
+            "{out:?}"
+        );
+        let log = std::fs::read_to_string(f.run_dir().join("landing.log")).unwrap();
+        assert!(log.contains("QUEUE PUBLISH_OVERRIDE"), "{log}");
+    }
+
+    #[test_id(t0kzccq)]
+    #[test]
+    fn a_remote_that_moved_to_another_ancestor_of_the_head_drops_the_plan_and_pushes_nothing() {
+        let f = Fake::new();
+        f.pass(C);
+        *f.remote.borrow_mut() = B.into();
+        assert_eq!(
+            apply(&f, &Fake::plan(), None).unwrap(),
+            Outcome::Dropped(Moved::Remote {
+                expected: A.into(),
+                actual: B.into()
+            })
+        );
+        assert_eq!(f.said("push"), 0);
+    }
+
+    #[test_id(tdcnn4x)]
+    #[test]
+    fn a_stopped_publish_lane_holds_the_plan_and_nothing_is_pushed() {
+        let f = Fake::new();
+        f.pass(C);
+        spira_config::scoped_stop::pause_repo(
+            f.run_dir(),
+            "r",
+            &["publish".to_string()],
+            "test",
+            "held",
+            "world stop",
+            1,
+        )
+        .unwrap();
+        assert!(matches!(
+            apply(&f, &Fake::plan(), None).unwrap(),
+            Outcome::Held(Hold::Stopped(_))
+        ));
+        assert_eq!(f.said("push"), 0);
     }
 }

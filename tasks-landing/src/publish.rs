@@ -464,6 +464,15 @@ pub mod edge {
         }
     }
 
+    /// A git command that failed with nothing on stderr found nothing, as `rev-parse -q` and `grep -l`
+    /// do; any other failure is one the caller cannot go on from.
+    fn silent_is_none(answer: Result<String, String>) -> Result<Option<String>, String> {
+        match answer {
+            Err(why) if why.starts_with("git ") && why.trim_end().ends_with(':') => Ok(None),
+            answer => answer.map(Some),
+        }
+    }
+
     /// The landing runners' host, as the direct publication reads and writes it.
     struct Direct<'a, E> {
         e: &'a E,
@@ -484,7 +493,7 @@ pub mod edge {
             self.e.queue_dir()
         }
         fn verdicts_dir(&self) -> std::path::PathBuf {
-            self.e.run_dir().join("verdicts")
+            queue::direct::process_verdicts_dir(self.e.run_dir())
         }
         fn now(&self) -> u64 {
             spira_config::vtime::now_epoch()
@@ -502,7 +511,7 @@ pub mod edge {
             })
         }
         fn rev(&self, dir: &std::path::Path, rev: &str) -> Result<Option<String>, String> {
-            Ok(self.git(dir, &["rev-parse", "--verify", "-q", rev]).ok())
+            silent_is_none(self.git(dir, &["rev-parse", "--verify", "-q", rev]))
         }
         fn ancestor(&self, dir: &std::path::Path, a: &str, b: &str) -> Result<bool, String> {
             self.git(dir, &["rev-list", "-n", "1", a, &format!("^{b}")])
@@ -583,17 +592,25 @@ pub mod edge {
             needle: &str,
             glob: &str,
         ) -> Result<Vec<String>, String> {
-            match self.git(
+            silent_is_none(self.git(
                 dir,
-                &["grep", "-l", "-F", "-e", needle, rev, "--", &format!(":(glob){glob}")],
-            ) {
-                Ok(out) => Ok(out
+                &[
+                    "grep",
+                    "-l",
+                    "-F",
+                    "-e",
+                    needle,
+                    rev,
+                    "--",
+                    &format!(":(glob){glob}"),
+                ],
+            ))
+            .map(|out| {
+                out.unwrap_or_default()
                     .lines()
                     .filter_map(|l| l.strip_prefix(&format!("{rev}:")).map(String::from))
-                    .collect()),
-                Err(why) if why.trim_end().ends_with(':') => Ok(vec![]),
-                Err(why) => Err(why),
-            }
+                    .collect()
+            })
         }
         fn read_at(
             &self,
@@ -601,7 +618,12 @@ pub mod edge {
             rev: &str,
             path: &str,
         ) -> Result<Option<String>, String> {
-            Ok(self.git(dir, &["show", &format!("{rev}:{path}")]).ok())
+            match self.git(dir, &["show", &format!("{rev}:{path}")]) {
+                Err(why) if why.contains("does not exist") || why.contains("exists on disk") => {
+                    Ok(None)
+                }
+                shown => shown.map(Some),
+            }
         }
         fn deny_snapshot(&self, at: u64) -> Result<String, String> {
             queue::real::deny_list_snapshot(at)

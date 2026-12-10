@@ -8409,3 +8409,71 @@ fn publish_whose_reply_was_lost_settles_once_and_a_second_publish_adds_nothing()
     assert_eq!(std::fs::read_dir(t.qfile("published")).unwrap().count(), 1);
     assert_eq!(t.landing_log().matches("QUEUE PUBLISH_PUSH").count(), 1);
 }
+
+fn push_mode_world() -> T {
+    let t = T::new(LandMode::QueueLocal);
+    publishable(&t);
+    t.lib.r.borrow_mut().publish_mode = spira_config::PublishMode::Push;
+    t
+}
+
+#[test_id(t1btm7e)]
+#[test]
+fn a_push_mode_publish_with_no_pass_is_refused_naming_the_command_and_pushes_nothing_unless_overridden(
+) {
+    let t = push_mode_world();
+    fs::remove_file(t.lib.s.run.join("local-pass/full-suite/m3")).unwrap();
+    assert_eq!(t.run(&["publish"]), 1, "{}", t.out());
+    assert!(
+        t.err().contains("refusing to publish m3") && t.err().contains("evidence-full-suite"),
+        "{}",
+        t.err()
+    );
+    assert!(!t.lib.has("push "), "{:?}", t.lib.calls.borrow());
+
+    t.env.vars.borrow_mut().insert(
+        spira_config::local_pass::OVERRIDE_ENV.into(),
+        "local round impossible, box is down".into(),
+    );
+    assert_eq!(t.run(&["publish"]), 0, "{}", t.err());
+    assert!(t.out().contains("OVERRIDDEN"), "{}", t.out());
+    assert!(t.lib.has("push origin m3:refs/heads/main"));
+    let log = t.landing_log();
+    assert!(
+        log.contains("QUEUE PUBLISH_OVERRIDE") && log.contains("QUEUE PUBLISH_PUSH"),
+        "{log}"
+    );
+}
+
+#[test_id(t6348gl)]
+#[test]
+fn a_push_mode_publish_of_a_head_landed_by_lint_goes_ahead_and_a_stopped_lane_or_an_open_record_holds_it(
+) {
+    let t = push_mode_world();
+    fs::remove_file(t.lib.s.run.join("local-pass/full-suite/m3")).unwrap();
+    for (sha, tree) in [("m3", "3"), ("r", "4"), ("m1", "5")] {
+        let tree = tree.repeat(40);
+        t.git.commits.borrow_mut().insert(sha.into());
+        t.git.trees.borrow_mut().insert(sha.into(), tree.clone());
+        let cert = gate::cert::Cert::lint_only("spira", tree, sha, "sp-x", "t".into(), 1);
+        gate::cert::write(&t.lib.s.run.join("verdicts"), &cert).unwrap();
+    }
+    *t.git.log.borrow_mut() = vec![
+        RangeCommit {
+            sha: "m3".into(),
+            parents: vec!["m1".into()],
+            subject: "spira: land sp-b".into(),
+        },
+        RangeCommit {
+            sha: "m1".into(),
+            parents: vec!["f0".into()],
+            subject: "spira: land sp-a".into(),
+        },
+    ];
+    fs::write(t.qfile("publish"), "pr=9\n").unwrap();
+    assert_eq!(t.run(&["publish"]), 1, "{}", t.out());
+    assert!(t.err().contains("already open"), "{}", t.err());
+    fs::remove_file(t.qfile("publish")).unwrap();
+    assert_eq!(t.run(&["publish"]), 0, "{}\n{}", t.out(), t.err());
+    assert!(t.lib.has("push origin m3:refs/heads/main"));
+}
