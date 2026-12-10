@@ -86,7 +86,9 @@ impl runtime::facts::FactSource for ContentFacts {
                 _ => None,
             };
             if word != "content" {
-                facts.reads.extend(self.store.fetch(task, std::slice::from_ref(ask))?.reads);
+                facts
+                    .reads
+                    .extend(self.store.fetch(task, std::slice::from_ref(ask))?.reads);
             }
             if let (decider::Ask::Read { fact, .. }, Some(text)) = (ask, fixture) {
                 facts.reads.insert(fact.clone(), text.clone());
@@ -101,10 +103,16 @@ impl runtime::facts::FactSource for ContentFacts {
 pub fn reads_against_declared(
     store: &testkit::lc_store::LcStore,
     declared: &task_declaration::Declaration,
-) -> (std::collections::BTreeSet<String>, std::collections::BTreeSet<String>) {
+) -> (
+    std::collections::BTreeSet<String>,
+    std::collections::BTreeSet<String>,
+) {
     let (read, _) = reads_and_undeclared(store, declared);
     assert!(!read.is_empty(), "no read recorded under {}", declared.name);
-    (read.into_iter().collect(), declared.reads.iter().cloned().collect())
+    (
+        read.into_iter().collect(),
+        declared.reads.iter().cloned().collect(),
+    )
 }
 
 /// [`registration`] for a decider whose `row.toml` is `row`: it journals and wakes on the stream
@@ -196,8 +204,11 @@ pub fn rig_of(
     reg: runtime::event::Registration,
     given: std::sync::Arc<Given>,
 ) -> (runtime::taskrig::TaskRig, String, runtime::event::EventKind) {
-    let (_, stream, tick) =
-        task_kernel::decide::boot_on(&declared.name, declared.stream.as_deref(), declared.tick.as_deref());
+    let (_, stream, tick) = task_kernel::decide::boot_on(
+        &declared.name,
+        declared.stream.as_deref(),
+        declared.tick.as_deref(),
+    );
     let rig = runtime::taskrig::TaskRig::new(1, reg)
         .expect("the row boots")
         .with_facts(given);
