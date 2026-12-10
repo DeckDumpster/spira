@@ -240,7 +240,7 @@ fn observe_with_no_store(input: &str) -> Result<String, String> {
         .into_iter()
         .map(|r| {
             let gate_red = batcher_cut::io::gate_red_rows(&env, &r.members);
-            bl::edge::round_of(r, false, None, gate_red)
+            bl::edge::round_of(r, false, None, gate_red, None)
         });
     let snap = bl::Snapshot {
         repos: [(
