@@ -190,3 +190,241 @@ impl Hosted {
 fn refs(dial: Dial) -> spira_pub::refs::RefBus {
     spira_pub::refs::RefBus::with(move || dial.publisher("ref-moves"))
 }
+
+#[cfg(test)]
+mod tests {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    use std::sync::Arc;
+
+    use runtime::journal::{Boot, BootReads, Poison, Turn};
+    use runtime::ports::{Clock, VirtualClock};
+    use runtime::{Engine, Journal, MemJournal, NullMarker, NullSink, RuntimeError, StreamKey};
+    use runtime_host::composition::{
+        EngineEdges, Startup, StoreReady, JOURNAL_BOOT_BOUND, JOURNAL_CALL, START_BOUND,
+    };
+
+    use crate::groups::COMPOSITION;
+    use crate::Settings;
+
+    /// A store on a virtual clock: it refuses every read until `up_at`, each read then takes
+    /// `read_ms`, and after `answers` reads in one boot it stops answering.
+    struct Store {
+        clock: VirtualClock,
+        up_at: u64,
+        pages: u64,
+        read_ms: u64,
+        answers: u64,
+        inner: Arc<MemJournal>,
+    }
+
+    impl Store {
+        fn answering(clock: &VirtualClock) -> Self {
+            Store {
+                clock: clock.clone(),
+                up_at: 0,
+                pages: 1,
+                read_ms: 0,
+                answers: u64::MAX,
+                inner: MemJournal::new(),
+            }
+        }
+
+        fn read(&self, n: u64) -> runtime::Result<()> {
+            if self.clock.now_ms() < self.up_at {
+                return Err(RuntimeError::cannot_tell(
+                    "cannot tell: spira-lc is not answering on d/sock: Connection refused",
+                ));
+            }
+            self.clock.advance(self.read_ms);
+            if n >= self.answers {
+                return Err(RuntimeError::cannot_tell(
+                    "cannot tell: spira-lc took the journal request but its reply was lost (no reply)",
+                ));
+            }
+            Ok(())
+        }
+    }
+
+    impl Journal for Store {
+        fn record(&self, _: &runtime::Event) {}
+        fn boot(&self) -> runtime::Result<Boot> {
+            self.boot_heard(&())
+        }
+        fn boot_heard(&self, reads: &dyn BootReads) -> runtime::Result<Boot> {
+            let names = (0..self.pages)
+                .map(|p| match p {
+                    0 => "journal state".to_string(),
+                    p => format!("journal state --after k{p}"),
+                })
+                .chain(["journal open-effects".into(), "journal due".into()]);
+            for (n, name) in names.enumerate() {
+                reads.asking(&name);
+                self.read(n as u64)?;
+                reads.answered();
+            }
+            Ok(Boot::default())
+        }
+        fn commit(&self, t: &Turn) -> runtime::Result<()> {
+            self.inner.commit(t)
+        }
+        fn poison(&self, p: &Poison) -> runtime::Result<()> {
+            self.inner.poison(p)
+        }
+        fn poisoned(&self, s: &StreamKey) -> runtime::Result<Option<Poison>> {
+            self.inner.poisoned(s)
+        }
+        fn poisoned_all(&self) -> runtime::Result<Vec<Poison>> {
+            self.inner.poisoned_all()
+        }
+    }
+
+    /// Wakes at `up_at`, the store's restart, or when the wait it is given runs out; counts its waits.
+    fn ready_at(clock: &VirtualClock, up_at: u64, waits: Arc<AtomicU64>) -> StoreReady {
+        let clock = clock.clone();
+        Arc::new(move |ms| {
+            waits.fetch_add(1, Ordering::SeqCst);
+            let now = clock.now_ms();
+            clock.advance_to(up_at.max(now).min(now + ms));
+        })
+    }
+
+    /// The store views' own client retries on this, not on the wall clock: no view store answers here.
+    #[derive(Default)]
+    struct ViewsPace(AtomicU64);
+
+    impl spira_store::lifecycle_row::Pace for ViewsPace {
+        fn now(&self) -> std::time::Duration {
+            std::time::Duration::from_millis(self.0.load(Ordering::SeqCst))
+        }
+        fn sleep(&self, d: std::time::Duration) {
+            self.0.fetch_add(d.as_millis() as u64, Ordering::SeqCst);
+        }
+    }
+
+    fn start(store: Store, waits: Arc<AtomicU64>) -> Result<Engine, String> {
+        let settings = Settings::from_lookup(&crate::fixture::lookup("7")).expect("settings");
+        let clock = store.clock.clone();
+        let startup = Arc::new(Startup::new(
+            START_BOUND,
+            JOURNAL_BOOT_BOUND,
+            ready_at(&clock, store.up_at, waits),
+        ));
+        let pace = Arc::new(ViewsPace::default());
+        spira_store::lc_call::paced(pace, || {
+            COMPOSITION.start_engine(
+                &settings,
+                EngineEdges {
+                    journal: Arc::new(store),
+                    clock: Arc::new(clock),
+                    marker: Arc::new(NullMarker),
+                    sink: Arc::new(NullSink),
+                },
+                Arc::default(),
+                &startup,
+            )
+        })
+        .map(|(engine, _)| engine)
+    }
+
+    #[test_id(tr2gsho)]
+    #[test]
+    fn a_store_that_first_answers_after_twenty_seconds_still_starts_the_scheduler() {
+        let clock = VirtualClock::new(0);
+        let store = Store {
+            up_at: 30_000,
+            ..Store::answering(&clock)
+        };
+        let waits = Arc::new(AtomicU64::new(0));
+        start(store, waits.clone()).expect("the scheduler starts once the store answers");
+        assert_eq!(
+            clock.now_ms(),
+            30_000,
+            "woken by the store, not by an interval"
+        );
+        assert!(waits.load(Ordering::SeqCst) >= 1);
+    }
+
+    #[test_id(t52fbkm)]
+    #[test]
+    fn state_pages_each_in_time_but_over_twenty_seconds_together_still_start_the_scheduler() {
+        let clock = VirtualClock::new(0);
+        let store = Store {
+            pages: 6,
+            read_ms: JOURNAL_CALL.as_millis() as u64 - 1_000,
+            ..Store::answering(&clock)
+        };
+        start(store, Arc::default()).expect("a boot whose every read answers in time starts");
+        assert_eq!(clock.now_ms(), 8 * 4_000);
+    }
+
+    #[test_id(tb16owr)]
+    #[test]
+    fn a_store_that_never_answers_is_given_up_at_the_journal_bound_naming_what_boot_waited_on() {
+        let clock = VirtualClock::new(0);
+        let store = Store {
+            read_ms: JOURNAL_CALL.as_millis() as u64,
+            answers: 0,
+            ..Store::answering(&clock)
+        };
+        let err = start(store, Arc::default())
+            .err()
+            .expect("a silent store fails the start");
+        assert_eq!(clock.now_ms(), JOURNAL_BOOT_BOUND.as_millis() as u64);
+        assert!(err.contains("startup, journal boot:"), "{err}");
+        assert!(err.contains("12 attempt(s)"), "{err}");
+        assert!(
+            err.contains("0 journal read(s) answered, waiting on `journal state`"),
+            "{err}"
+        );
+    }
+
+    #[test_id(tfd9gde)]
+    #[test]
+    fn a_store_that_stops_answering_mid_boot_names_the_reads_it_answered_and_the_one_outstanding() {
+        let clock = VirtualClock::new(0);
+        let store = Store {
+            pages: 4,
+            read_ms: 1_000,
+            answers: 2,
+            ..Store::answering(&clock)
+        };
+        let err = start(store, Arc::default())
+            .err()
+            .expect("a store that stops answering fails the start");
+        assert!(
+            err.contains("2 journal read(s) answered, waiting on `journal state --after k2`"),
+            "{err}"
+        );
+    }
+
+    #[test_id(tl8da8o)]
+    #[test]
+    fn a_store_that_answers_at_once_starts_the_scheduler_without_waiting() {
+        let clock = VirtualClock::new(0);
+        let waits = Arc::new(AtomicU64::new(0));
+        start(Store::answering(&clock), waits.clone()).expect("starts");
+        assert_eq!(clock.now_ms(), 0);
+        assert_eq!(waits.load(Ordering::SeqCst), 0);
+    }
+
+    #[test_id(toykxe3)]
+    #[test]
+    fn the_start_bound_holds_the_journal_bound_and_a_call_and_fits_inside_the_units_start_timeout()
+    {
+        let unit = std::fs::read_to_string(
+            testkit::manifest_dir().join("../systemd/spira-runtime.service"),
+        )
+        .expect("the unit");
+        let timeout: u64 = unit
+            .lines()
+            .find_map(|l| l.strip_prefix("TimeoutStartSec="))
+            .expect("the unit names its start timeout")
+            .parse()
+            .expect("whole seconds");
+        assert!(JOURNAL_BOOT_BOUND + JOURNAL_CALL < START_BOUND);
+        assert!(
+            START_BOUND.as_secs() < timeout,
+            "{START_BOUND:?} vs {timeout} s"
+        );
+    }
+}

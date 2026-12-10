@@ -94,3 +94,49 @@ pub fn run(views: Projection) -> Result<Store, String> {
     Ok(Store { stop })
 }
 
+/// Waits for the store to say it is serving: a `serve/spira-lc` publication other than the last
+/// one this has seen, which the store makes each time it starts answering.
+pub struct Serving {
+    mirror: Option<spira_pub::Retained>,
+    seen: std::sync::Mutex<Option<Vec<u8>>>,
+}
+
+impl Serving {
+    /// Over `mirror`; with none, a wait is its deadline alone.
+    pub fn on(mirror: Result<spira_pub::Retained, String>) -> Self {
+        let mirror = mirror
+            .inspect_err(|e| eprintln!("spira-runtime: the store's start goes unheard: {e}"))
+            .ok();
+        Serving {
+            mirror,
+            seen: Default::default(),
+        }
+    }
+
+    /// Whether the store said it is serving within `wait`.
+    pub fn wait(&self, wait: std::time::Duration) -> bool {
+        let Some(mirror) = &self.mirror else {
+            // waits-on: no publication can be heard, so the deadline alone; cap `wait`
+            std::thread::sleep(wait);
+            return false;
+        };
+        let topic = spira_pub::topics::SERVE_LC;
+        let last = self.seen.lock().unwrap_or_else(|p| p.into_inner()).clone();
+        let said = mirror.wait_for(wait, |v| {
+            v.get(topic).is_some_and(|now| Some(now) != last.as_ref())
+        });
+        match said {
+            Ok(values) => {
+                *self.seen.lock().unwrap_or_else(|p| p.into_inner()) = values.get(topic).cloned();
+                true
+            }
+            Err(_) => false,
+        }
+    }
+
+    pub fn ready(self) -> crate::composition::StoreReady {
+        Arc::new(move |ms| {
+            self.wait(std::time::Duration::from_millis(ms));
+        })
+    }
+}

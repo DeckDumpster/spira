@@ -148,8 +148,12 @@ so it can publish it again.
    from the loop thread at most once per half of that.
 5. The sink and the journal client are built. Journal history is shipped to the log store by a separate
    thread and never read back.
-6. The engine is opened on a worker thread under a deadline: twice the longest sleep, or 20 seconds with no
-   watchdog. The journal is asked for at most half of it, retrying from 250 ms up to 1 s apart.
+6. The engine is opened on a worker thread under a 100 second deadline, inside the unit's 120 second
+   `TimeoutStartSec`; systemd arms the watchdog only once `READY=1` is sent, so it never cuts a start. The
+   journal is waited for up to 60 seconds, the longest an activation waits for a restarted store's first
+   answer. Each read keeps its 5 second deadline; a read that fails sooner waits out the rest of its 5 seconds
+   for the store to say it is serving (a `serve/spira-lc` publication not yet heard), and is asked again
+   as soon as it does.
 7. If `<run>/world.halted` exists, the engine is halted before its first effect.
 8. The store views are installed and loaded, and the sweep is armed.
 9. Each task is declared to the engine, which runs none of them. A task runs when a cause of its own delivers:
@@ -348,7 +352,7 @@ An effect whose input is over 1 MiB is refused, not held.
 |---|---|---|
 | A key unresolved or empty where required, a container cap over its ceiling, or an override naming no declared task | exit 1 at start naming the key or task | setting the key |
 | `XDG_RUNTIME_DIR` unset | exit 1: the marker cannot be opened | a user session |
-| The store does not answer at boot | a stamped line naming the step (`journal boot`, `store::start`, `declare_tasks`); exit 1; the unit restarts | the store service running |
+| The store does not answer at boot | after 60 s of journal boot, or 100 s in all, a stamped line naming the step (`journal boot`, `store::start`, `declare_tasks`), how many journal reads the last boot attempt had answered and the read it was waiting on; exit 1; the unit restarts | the store service running |
 | The store answers "cannot tell" on a commit | the turn is retried 50 to 500 ms apart with a `journal.retry` record | the store answering |
 | The store refuses a commit | the stream is quarantined under the handler name `scheduler` | fixing the refused row |
 | Store views cannot be installed | `no store views, no store change wakes a task`; no `store.changed`; other causes still run their rows | restart |
