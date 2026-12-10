@@ -17,6 +17,9 @@ pub const FIELD: &str = "check_policy";
 pub struct CheckPolicy {
     #[serde(default)]
     pub check: Vec<Check>,
+    /// The checks a round of the repository runs on its head; a `queue.local` policy has them.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub round_check: Vec<Check>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub fixture: Vec<Fixture>,
 }
@@ -49,22 +52,28 @@ pub struct Fixture {
     pub sha256: String,
 }
 
-/// The landing modes whose verdict is not what lands a change.
-pub fn refused_mode(mode: &str) -> Option<&'static str> {
-    match mode {
-        "pr" => Some("the forge's CI decides what lands on a pr repository"),
-        "queue.forge" => Some("the forge's CI decides what lands on a queue.forge repository"),
-        "queue.local" => Some("a queue.local round admits items no gate has passed, so the gate alone would not bind what lands"),
-        _ => None,
-    }
-}
-
-pub fn refusal_for_mode(repo: &str, mode: &str) -> Option<String> {
-    refused_mode(mode).map(|why| {
-        format!(
-            "repo.{repo}.{FIELD}: refused on a {mode} repository: {why}; remove it with `spira-config repo policy rm {repo}` first"
-        )
-    })
+/// Why `policy` may not stand on a repository of landing mode `mode`, or `None`.
+pub fn refusal(repo: &str, mode: &str, policy: &CheckPolicy) -> Option<String> {
+    let at = format!("repo.{repo}.{FIELD}");
+    let why = match mode {
+        "pr" => "the forge's CI decides what lands on a pr repository",
+        "queue.forge" => "the forge's CI decides what lands on a queue.forge repository",
+        "queue.local" if policy.check.is_empty() || policy.round_check.is_empty() => {
+            return Some(format!(
+                "{at}: a queue.local policy needs both gate checks (`[[check]]`) and round checks (`[[round_check]]`): the gate judges each candidate and the round certifies what lands"
+            ))
+        }
+        "queue.local" => return None,
+        _ if !policy.round_check.is_empty() => {
+            return Some(format!(
+                "{at}.round_check: refused on a {mode} repository: only a queue.local round runs round checks; remove them, or change the repository's mode first"
+            ))
+        }
+        _ => return None,
+    };
+    Some(format!(
+        "{at}: refused on a {mode} repository: {why}; remove it with `spira-config repo policy rm {repo}` first"
+    ))
 }
 
 fn word(n: &str) -> bool {
@@ -148,21 +157,32 @@ impl CheckPolicy {
             ));
         }
         let fixtures = self.validate_fixtures(&at)?;
-        let mut names = BTreeSet::new();
-        for (i, c) in self.check.iter().enumerate() {
-            if !word(&c.name) {
+        for (field, list) in [("check", &self.check), ("round_check", &self.round_check)] {
+            let mut names = BTreeSet::new();
+            for (i, c) in list.iter().enumerate() {
+                if !word(&c.name) {
+                    return Err(format!(
+                        "{at}.{field}[{i}].name: {:?} is not a plain word",
+                        c.name
+                    ));
+                }
+                if !names.insert(c.name.as_str()) {
+                    return Err(format!(
+                        "{at}.{field}[{i}].name: {:?} is declared twice",
+                        c.name
+                    ));
+                }
+                c.validate(&format!("{at}.{field}[{i}]"), &fixtures)?;
+            }
+        }
+        for (i, r) in self.round_check.iter().enumerate() {
+            if let Some(g) = self.check_named(&r.name).filter(|g| *g != r) {
                 return Err(format!(
-                    "{at}.check[{i}].name: {:?} is not a plain word",
-                    c.name
+                    "{at}.round_check[{i}].name: {:?} is also a gate check, with another definition ({}); one name is one check",
+                    r.name,
+                    if g.argv != r.argv { "argv" } else { "other fields" }
                 ));
             }
-            if !names.insert(c.name.as_str()) {
-                return Err(format!(
-                    "{at}.check[{i}].name: {:?} is declared twice",
-                    c.name
-                ));
-            }
-            c.validate(&format!("{at}.check[{i}]"), &fixtures)?;
         }
         Ok(())
     }
@@ -206,14 +226,30 @@ impl CheckPolicy {
         self.check.iter().map(|c| c.name.clone()).collect()
     }
 
+    pub fn round_check_named(&self, name: &str) -> Option<&Check> {
+        self.round_check.iter().find(|c| c.name == name)
+    }
+
+    pub fn round_check_names(&self) -> Vec<String> {
+        self.round_check.iter().map(|c| c.name.clone()).collect()
+    }
+
     pub fn fixture_named(&self, name: &str) -> Option<&Fixture> {
         self.fixture.iter().find(|f| f.name == name)
     }
 
-    /// The fixtures some check names, in name order.
+    /// The fixtures some gate check names, in name order.
     pub fn named_fixtures(&self) -> Vec<&Fixture> {
-        let named: BTreeSet<&str> = self
-            .check
+        self.fixtures_of(&self.check)
+    }
+
+    /// The fixtures some round check names, in name order.
+    pub fn round_named_fixtures(&self) -> Vec<&Fixture> {
+        self.fixtures_of(&self.round_check)
+    }
+
+    fn fixtures_of(&self, checks: &[Check]) -> Vec<&Fixture> {
+        let named: BTreeSet<&str> = checks
             .iter()
             .flat_map(|c| c.fixtures.iter().map(String::as_str))
             .collect();
@@ -229,10 +265,19 @@ impl CheckPolicy {
     /// Which policy a verdict was reached under: a digest over every gate check and the
     /// registered digests of the fixtures they name. A fixture's host path is not part of it.
     pub fn identity(&self) -> String {
-        let mut checks: Vec<&Check> = self.check.iter().collect();
+        Self::digest_of(&self.check, self.named_fixtures())
+    }
+
+    /// Which round checks a round pass was earned under: a digest over every round check and the
+    /// registered digests of the fixtures they name, so a change to the gate checks alone leaves it.
+    pub fn round_identity(&self) -> String {
+        Self::digest_of(&self.round_check, self.round_named_fixtures())
+    }
+
+    fn digest_of(list: &[Check], named: Vec<&Fixture>) -> String {
+        let mut checks: Vec<&Check> = list.iter().collect();
         checks.sort_by(|a, b| a.name.cmp(&b.name));
-        let fixtures: Vec<(&str, &str)> = self
-            .named_fixtures()
+        let fixtures: Vec<(&str, &str)> = named
             .into_iter()
             .map(|f| (f.name.as_str(), f.sha256.as_str()))
             .collect();
@@ -249,7 +294,16 @@ impl CheckPolicy {
     /// `(name, digest)` for the certificate, or the first fixture that is missing, unreadable or
     /// of another digest.
     pub fn verify_fixtures(&self) -> Result<Vec<(String, String)>, String> {
-        self.named_fixtures()
+        Self::verify(self.named_fixtures())
+    }
+
+    /// [`verify_fixtures`](Self::verify_fixtures) for the fixtures the round checks name.
+    pub fn verify_round_fixtures(&self) -> Result<Vec<(String, String)>, String> {
+        Self::verify(self.round_named_fixtures())
+    }
+
+    fn verify(named: Vec<&Fixture>) -> Result<Vec<(String, String)>, String> {
+        named
             .into_iter()
             .map(|f| match digest_path(Path::new(&f.path)) {
                 Ok(d) if d == f.sha256 => Ok((f.name.clone(), d)),
@@ -402,12 +456,55 @@ mod tests {
 
     #[test_id(tg252gn)]
     #[test]
-    fn a_pr_or_queue_repository_refuses_a_policy_and_names_the_way_out() {
-        for m in ["pr", "queue.forge", "queue.local"] {
-            assert!(refusal_for_mode("r", m)
-                .unwrap()
-                .contains("repo policy rm r"));
+    fn a_pr_or_forge_repository_refuses_a_policy_and_names_the_way_out() {
+        let p = CheckPolicy::parse("r", GOOD).unwrap();
+        for m in ["pr", "queue.forge"] {
+            assert!(refusal("r", m, &p).unwrap().contains("repo policy rm r"));
         }
-        assert!(refusal_for_mode("r", "push").is_none() && refusal_for_mode("r", "hold").is_none());
+        assert!(refusal("r", "push", &p).is_none() && refusal("r", "hold", &p).is_none());
+    }
+
+    const WITH_ROUND: &str = "[[round_check]]\nname = \"full\"\nargv = [\"make\", \"all\"]\nimage = \"img\"\nfixtures = [\"data\"]\n";
+
+    #[test]
+    fn a_queue_local_policy_needs_both_lists_and_only_it_takes_round_checks() {
+        let gate_only = CheckPolicy::parse("r", GOOD).unwrap();
+        let both = CheckPolicy::parse("r", &format!("{GOOD}{WITH_ROUND}")).unwrap();
+        let e = refusal("r", "queue.local", &gate_only).unwrap();
+        assert!(e.contains("round_check"), "{e}");
+        let round_only = CheckPolicy {
+            check: vec![],
+            ..both.clone()
+        };
+        assert!(refusal("r", "queue.local", &round_only).is_some());
+        assert!(refusal("r", "queue.local", &both).is_none());
+        let e = refusal("r", "push", &both).unwrap();
+        assert!(e.contains("round_check") && e.contains("push"), "{e}");
+        assert!(refusal("r", "pr", &both).unwrap().contains("repo policy rm r"));
+    }
+
+    #[test]
+    fn the_round_identity_moves_with_round_checks_and_their_fixtures_not_the_gate_checks() {
+        let base = CheckPolicy::parse("r", &format!("{GOOD}{WITH_ROUND}")).unwrap();
+        let mut gate = base.clone();
+        gate.check[0].argv.push("x".into());
+        let mut round = base.clone();
+        round.round_check[0].argv.push("x".into());
+        let mut digest = base.clone();
+        digest.fixture[0].sha256 = "1".repeat(64);
+        assert_eq!(base.round_identity(), gate.round_identity());
+        assert_ne!(base.round_identity(), round.round_identity());
+        assert_ne!(base.round_identity(), digest.round_identity());
+        assert_ne!(base.identity(), gate.identity());
+        assert_eq!(base.identity(), round.identity());
+    }
+
+    #[test]
+    fn a_name_in_both_lists_is_one_check() {
+        let same = GOOD.replace("[[fixture]]", "[[round_check]]\nname = \"lint\"\nargv = [\"sh\", \"-c\", \"true\"]\nimage = \"img\"\nfixtures = [\"data\"]\n[[fixture]]");
+        CheckPolicy::parse("r", &same).unwrap();
+        let other = same.replace("round_check]]\nname = \"lint\"\nargv = [\"sh\", \"-c\", \"true\"]", "round_check]]\nname = \"lint\"\nargv = [\"sh\"]");
+        let e = CheckPolicy::parse("r", &other).unwrap_err();
+        assert!(e.contains("round_check[0].name"), "{e}");
     }
 }

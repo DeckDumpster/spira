@@ -1310,11 +1310,11 @@ fn validate_value(
                 continue;
             };
             if let Some(policy) = table.get(check_policy::FIELD) {
-                check_policy::CheckPolicy::from_value(name, policy.clone())?;
+                let policy = check_policy::CheckPolicy::from_value(name, policy.clone())?;
                 if let Some(refusal) = table
                     .get("mode")
                     .and_then(|m| m.as_str())
-                    .and_then(|m| check_policy::refusal_for_mode(name, m))
+                    .and_then(|m| check_policy::refusal(name, m, &policy))
                 {
                     return Err(refusal);
                 }

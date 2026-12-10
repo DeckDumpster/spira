@@ -24,10 +24,10 @@ pub fn set(name: &str, home: &str, text: &str, t: &Targets) -> Result<String, St
             "repo policy set: {name} is the home repository, which is judged by its own gate and corpus"
         ));
     }
-    if let Some(refusal) = check_policy::refusal_for_mode(name, &row.land) {
+    let policy = CheckPolicy::parse(name, text).map_err(|e| format!("repo policy set: {e}"))?;
+    if let Some(refusal) = check_policy::refusal(name, &row.land, &policy) {
         return Err(format!("repo policy set: {refusal}"));
     }
-    let policy = CheckPolicy::parse(name, text).map_err(|e| format!("repo policy set: {e}"))?;
     let json = serde_json::to_string(&policy).map_err(|e| e.to_string())?;
     let target = crate::repo_admin::write_layer(toml, "repo", name);
     crate::set_paths_in_file(&target, &[(&path_of(name), &json)])?;
@@ -40,6 +40,9 @@ pub fn show(name: &str, t: &Targets) -> Result<String, String> {
     let policy = stored(name, t)?
         .ok_or_else(|| format!("repo policy show: {name} has no check policy registered"))?;
     let mut out = format!("repo: {name}\nidentity: {}\n", policy.identity());
+    if !policy.round_check.is_empty() {
+        out.push_str(&format!("round identity: {}\n", policy.round_identity()));
+    }
     for f in &policy.fixture {
         out.push_str(&format!(
             "fixture {} sha256 {} path {}\n",
@@ -188,7 +191,7 @@ mod tests {
     #[test_id(ton8a1q)]
     #[test]
     fn a_repository_whose_verdict_is_not_what_lands_refuses_a_policy() {
-        for mode in ["pr", "queue.forge", "queue.local"] {
+        for mode in ["pr", "queue.forge"] {
             let b = doc(mode);
             let before = text(&b);
             let e = set("r", "home", POLICY, &b.t).unwrap_err();
@@ -198,6 +201,28 @@ mod tests {
         let b = doc("push");
         let e = set("r", "r", POLICY, &b.t).unwrap_err();
         assert!(e.contains("home repository"), "{e}");
+    }
+
+    const ROUND: &str = "[[round_check]]\nname = \"full\"\nargv = [\"make\"]\nimage = \"img\"\n";
+
+    #[test]
+    fn a_queue_local_policy_needs_both_lists_and_a_push_repository_takes_no_round_checks() {
+        let b = doc("queue.local");
+        let before = text(&b);
+        let e = set("r", "home", POLICY, &b.t).unwrap_err();
+        assert!(e.contains("round_check") && e.contains("queue.local"), "{e}");
+        let round_only = ROUND.to_string();
+        let e = set("r", "home", &round_only, &b.t).unwrap_err();
+        assert!(e.contains("repo.r.check_policy.check"), "{e}");
+        assert_eq!(text(&b), before);
+        let id = set("r", "home", &format!("{POLICY}{ROUND}"), &b.t).unwrap();
+        assert!(show("r", &b.t).unwrap().contains(&id));
+
+        let b = doc("push");
+        let before = text(&b);
+        let e = set("r", "home", &format!("{POLICY}{ROUND}"), &b.t).unwrap_err();
+        assert!(e.contains("round_check") && e.contains("push"), "{e}");
+        assert_eq!(text(&b), before);
     }
 
     #[test_id(tw7668u)]
