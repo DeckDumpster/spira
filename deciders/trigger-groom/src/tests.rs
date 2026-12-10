@@ -366,3 +366,52 @@ fn an_unreadable_look_a_failed_one_and_a_heard_event_ask_for_nothing_and_keep_th
     }
     assert_eq!(looked(&snap(), &kept).effects.len(), 1);
 }
+
+fn rows(open: &str, live: &str) -> Facts {
+    Facts {
+        reads: [(OPEN.to_string(), open.to_string()), (LIVE.to_string(), live.to_string())].into(),
+        ..Facts::default()
+    }
+}
+
+#[test_id(tc6u1ho)]
+#[test]
+fn a_trigger_bead_counts_open_only_while_its_row_is_before_the_builders_handoff_and_unpoisoned() {
+    let open = r#"[{"id":"a"},{"id":"b"},{"id":"c"},{"id":"d"}]"#;
+    let live = r#"[
+        {"bead_id":"a","state":"WORKING"},
+        {"bead_id":"b","state":"LANDED"},
+        {"bead_id":"c","state":"READY","holds":["poison"]},
+        {"bead_id":"z","state":"READY"}
+    ]"#;
+    assert_eq!(open_triggers(Ok(&rows(open, live))), Ok(1));
+    assert_eq!(open_triggers(Ok(&rows("[]", "not read"))), Ok(0), "no bead is no read of the rows");
+}
+
+#[test_id(tf3a7sn)]
+#[test]
+fn an_answer_that_is_not_a_list_or_names_a_hold_that_is_no_name_is_an_error_and_never_zero() {
+    assert!(open_triggers(Ok(&rows("{}", "[]"))).is_err());
+    assert!(open_triggers(Ok(&rows(r#"[{"id":"a"}]"#, "{}"))).is_err());
+    let odd = r#"[{"bead_id":"a","state":"READY","holds":[1]}]"#;
+    assert!(open_triggers(Ok(&rows(r#"[{"id":"a"}]"#, odd))).is_err());
+    assert!(live_owing(Ok(&rows("[]", odd))).is_err());
+    assert!(open_triggers(Err("no facts")).is_err());
+}
+
+#[test_id(tj9d4wr)]
+#[test]
+fn the_rows_owing_the_builder_are_the_ready_working_and_rework_ones() {
+    let live = r#"[{"bead_id":"a","state":"READY"},{"bead_id":"b","state":"WORKING"},
+        {"bead_id":"c","state":"REWORK"},{"bead_id":"d","state":"CERTIFIED"}]"#;
+    assert_eq!(live_owing(Ok(&rows("[]", live))), Ok(3));
+}
+
+#[test_id(tq2x8ke)]
+#[test]
+fn the_open_read_is_asked_under_the_dedup_labels_the_config_pins_and_the_live_read_beside_it() {
+    let asks = trigger_asks(&pinned(), "SPIRA_GROOMER_LABEL");
+    let label = dedup_labels(&pinned(), "SPIRA_GROOMER_LABEL");
+    assert!(matches!(&asks[0], Ask::Read { fact, argv } if fact == OPEN && argv.contains(&Arg::Text(label.clone()))));
+    assert!(matches!(&asks[1], Ask::Read { fact, .. } if fact == LIVE));
+}

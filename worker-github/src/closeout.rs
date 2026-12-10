@@ -40,3 +40,28 @@ pub fn mail_bin(input: &str) -> Option<String> {
         .remove("SPIRA_MAIL_BIN")
         .filter(|m| !m.is_empty())
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test_id(tx4b9ma)]
+    #[test]
+    fn the_halt_look_reads_the_marker_in_the_run_directory() {
+        let run = testkit::TempDir::new("closeout-halt");
+        assert_eq!(observe(run.path()), Ok(r#"{"halted":false}"#.into()));
+        std::fs::write(run.path().join("world.halted"), "").unwrap();
+        assert_eq!(observe(run.path()), Ok(r#"{"halted":true}"#.into()));
+    }
+
+    #[test_id(ty7r2ne)]
+    #[test]
+    fn the_mail_program_a_drain_pins_is_the_one_it_names_and_an_empty_one_is_none() {
+        assert_eq!(
+            mail_bin(r#"{"SPIRA_MAIL_BIN":"mailer-x"}"#),
+            Some("mailer-x".into())
+        );
+        assert_eq!(mail_bin(r#"{"SPIRA_MAIL_BIN":""}"#), None);
+        assert_eq!(mail_bin("not json"), None);
+    }
+}

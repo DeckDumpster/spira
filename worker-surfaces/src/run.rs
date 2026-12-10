@@ -375,6 +375,38 @@ pub(crate) mod tests {
         assert!(concierge[0].contains("row stuck"), "{}", concierge[0]);
     }
 
+    #[test_id(tk6e3ub)]
+    #[test]
+    fn an_overdue_duty_is_mailed_to_the_operator_naming_its_owner_item_and_deadline() {
+        let root = testkit::TempDir::new("surfaces-duty");
+        let mut env = env(root.path(), &Arc::default(), &[]);
+        env.mails = mails(root.path());
+        let duty = deciders::duties::Duty {
+            duty_id: "du-1".into(),
+            owner: "builder-7".into(),
+            item: Some("sp-abc".into()),
+            deadline: 86_400,
+            text: "land the fix".into(),
+            state: "WAITING".into(),
+            ..Default::default()
+        };
+        run(
+            &env,
+            deciders::duties::MAIL,
+            &serde_json::to_string(&duty).unwrap(),
+        )
+        .unwrap();
+        let operator = delivered(root.path(), "operator");
+        assert_eq!(operator.len(), 1, "{operator:?}");
+        for part in [
+            "Duty overdue: du-1 on sp-abc",
+            "builder-7 owes: land the fix",
+            "1970-01-02",
+        ] {
+            assert!(operator[0].contains(part), "{part}: {}", operator[0]);
+        }
+    }
+
     #[test_id(t4il2cz)]
     #[test]
     fn a_reply_is_filed_in_the_concierges_inbox_and_its_step_marked_in_the_ledger() {

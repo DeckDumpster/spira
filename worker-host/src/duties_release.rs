@@ -83,3 +83,73 @@ pub fn release(ask: &ReleaseAsk, rel: &dyn Releases) -> Result<String, String> {
     }
     serde_json::to_string(&out).map_err(|e| e.to_string())
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    struct Disked {
+        active: Option<Active>,
+        history: &'static [&'static str],
+    }
+
+    impl Releases for Disked {
+        fn active(&self) -> Option<Active> {
+            self.active.clone()
+        }
+        fn items(&self, _: &str) -> Result<BTreeSet<String>, String> {
+            Ok(self.history.iter().take(1).map(|s| s.to_string()).collect())
+        }
+        fn names(&self, _: &str, item: &str) -> Result<bool, String> {
+            Ok(self.history.contains(&item))
+        }
+    }
+
+    #[test_id(tz8m3kb)]
+    #[test]
+    fn the_release_look_reads_the_window_and_the_named_items_only_for_the_active_release_and_when_asked(
+    ) {
+        let disk = Disked {
+            active: Some(Active {
+                name: "r".into(),
+                commit: "c".into(),
+            }),
+            history: &["a-1", "b-2"],
+        };
+        let ask = ReleaseAsk {
+            window: true,
+            named: vec!["b-2".into(), "z-9".into()],
+            ..ReleaseAsk::default()
+        };
+        let look: ReleaseLook = serde_json::from_str(&release(&ask, &disk).unwrap()).unwrap();
+        assert_eq!(look.items, ["a-1".to_string()].into());
+        assert_eq!(look.named, ["b-2".to_string()].into());
+        let bare: ReleaseLook =
+            serde_json::from_str(&release(&ReleaseAsk::default(), &disk).unwrap()).unwrap();
+        assert_eq!((bare.items.len(), bare.named.len()), (0, 0));
+        let none = Disked {
+            active: None,
+            history: &["a-1"],
+        };
+        let look: ReleaseLook = serde_json::from_str(&release(&ask, &none).unwrap()).unwrap();
+        assert_eq!(look, ReleaseLook::default());
+    }
+
+    #[test_id(tg5v7ya)]
+    #[test]
+    fn the_commits_subjects_name_items_by_their_hyphenated_tokens_through_the_git_read_it_is_given()
+    {
+        fn log(_: &std::path::Path, _: &[&str]) -> Result<Vec<u8>, String> {
+            Ok(b"sp-abc: fix it (see sp-def)\nno item here\n".to_vec())
+        }
+        let disk = Disk {
+            releases: "r".into(),
+            repo: "x".into(),
+            git: log,
+        };
+        assert_eq!(
+            disk.items("c").unwrap(),
+            ["sp-abc".to_string(), "sp-def".to_string()].into()
+        );
+    }
+}

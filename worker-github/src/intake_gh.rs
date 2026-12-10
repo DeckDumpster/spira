@@ -67,10 +67,12 @@ fn probe_targets(
         .iter_mut()
         .filter(|t| t.root_ok && !seen.contains_key(&t.slug))
     {
-        t.existing_issues = repo.existing_issues(&t.bead_repo)?.map(|choice| match choice {
-            Registered::File => ExistingIssues::File,
-            Registered::FromNow => ExistingIssues::FromNow,
-        });
+        t.existing_issues = repo
+            .existing_issues(&t.bead_repo)?
+            .map(|choice| match choice {
+                Registered::File => ExistingIssues::File,
+                Registered::FromNow => ExistingIssues::FromNow,
+            });
     }
     file_first_reads(&targets, seen);
     Ok(targets)
@@ -214,14 +216,7 @@ pub fn observe(p: &ObservePorts, input: &str) -> Result<String, String> {
             .collect())
     };
     let probed = probe(
-        &targets,
-        &http,
-        &held,
-        &api,
-        &input,
-        now,
-        p.now_secs,
-        &by_ref,
+        &targets, &http, &held, &api, &input, now, p.now_secs, &by_ref,
     )?;
     serde_json::to_string(&probed.snapshot(halted, targets, now, input.offline))
         .map_err(|e| e.to_string())
@@ -243,7 +238,8 @@ struct HeldPage {
 
 impl DiskPages {
     fn file(&self, url: &str) -> std::path::PathBuf {
-        self.0.join(format!("{:016x}.json", runtime::event::fnv1a(url)))
+        self.0
+            .join(format!("{:016x}.json", runtime::event::fnv1a(url)))
     }
 }
 
@@ -668,7 +664,10 @@ pub fn reopen_answers(
 ) -> Result<Vec<Reopened>, String> {
     let mut out = vec![];
     for i in issues.iter().filter(|i| i.reopened) {
-        let Some(settled) = settled.iter().find(|s| s.slug == slug && s.number == i.number) else {
+        let Some(settled) = settled
+            .iter()
+            .find(|s| s.slug == slug && s.number == i.number)
+        else {
             continue;
         };
         let ext_ref = format!("github:{slug}#{}", i.number);
@@ -810,16 +809,21 @@ fn work_body(f: &Filing) -> String {
 
 /// `intake.gh.file_work`: a work bead for a trusted issue, an error when its ref is already filed.
 pub fn run_file_work(lc_socket: &Path, input: &str) -> Result<String, String> {
-    file(lc_socket, input, |cfg, f| {
-        (
-            gh::work_labels(
-                get(cfg, "SPIRA_SCOPE_LABEL"),
-                get(cfg, "SPIRA_SKULD_LABEL"),
-                &f.bead_repo,
-            ),
-            get(cfg, "SPIRA_GH_INTAKE_PRIORITY").to_string(),
-        )
-    }, work_body)
+    file(
+        lc_socket,
+        input,
+        |cfg, f| {
+            (
+                gh::work_labels(
+                    get(cfg, "SPIRA_SCOPE_LABEL"),
+                    get(cfg, "SPIRA_SKULD_LABEL"),
+                    &f.bead_repo,
+                ),
+                get(cfg, "SPIRA_GH_INTAKE_PRIORITY").to_string(),
+            )
+        },
+        work_body,
+    )
 }
 
 /// `intake.gh.file_untrusted`: the untrusted record, refused when it already exists.
@@ -857,11 +861,86 @@ pub fn run_unverifiable(input: &str) -> Result<String, String> {
         .ok_or_else(|| format!("could not send: {subject}"))
 }
 
-
 /// `intake.gh.publish`: the issues that changed, each retained on its own topic.
-pub fn run_publish(topics: Option<&runtime_host::resident_topics::ResidentTopics>, input: &str) -> Result<String, String> {
+pub fn run_publish(
+    topics: Option<&runtime_host::resident_topics::ResidentTopics>,
+    input: &str,
+) -> Result<String, String> {
     topics.map_or_else(
         || Ok("not published: no broker configured".into()),
         |t| t.publish(input),
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    struct Recording(std::cell::RefCell<Vec<String>>);
+
+    impl gh_intake::ports::Http for Recording {
+        fn get(&self, url: &str, _timeout_secs: u64) -> Result<(u16, Vec<u8>), String> {
+            self.0.borrow_mut().push(url.to_string());
+            Ok((200, b"[]".to_vec()))
+        }
+    }
+
+    fn reopened(number: u64) -> gh_intake::model::GhIssue {
+        gh_intake::model::GhIssue {
+            number,
+            title: String::new(),
+            body: String::new(),
+            login: String::new(),
+            user_type: String::new(),
+            labels: vec![],
+            association: String::new(),
+            reopened: true,
+        }
+    }
+
+    #[test_id(tn2f6hy)]
+    #[test]
+    fn a_reopen_is_read_only_for_an_issue_of_this_repository_the_decider_names_settled() {
+        let http = Recording(Default::default());
+        let issue = reopened(7);
+        assert_eq!(
+            reopen_answers(&http, "api", "o/r", std::slice::from_ref(&issue), &[]),
+            Ok(vec![])
+        );
+        let elsewhere = Settled {
+            slug: "o/other".into(),
+            number: 7,
+            last_write: 0,
+        };
+        reopen_answers(
+            &http,
+            "api",
+            "o/r",
+            std::slice::from_ref(&issue),
+            &[elsewhere],
+        )
+        .unwrap();
+        assert!(
+            http.0.borrow().is_empty(),
+            "an unsettled or foreign reopen costs no call"
+        );
+        let named = Settled {
+            slug: "o/r".into(),
+            number: 7,
+            last_write: 0,
+        };
+        reopen_answers(&http, "api", "o/r", std::slice::from_ref(&issue), &[named]).unwrap();
+        assert_eq!(http.0.borrow().len(), 1);
+        assert!(http.0.borrow()[0].contains("issues/7/events"));
+    }
+
+    #[test_id(tw8p1cj)]
+    #[test]
+    fn an_empty_digest_is_refused_and_a_filing_whose_input_is_unreadable_is_refused_by_name() {
+        let input =
+            serde_json::json!({ "cfg": {}, "act": { "slug": "o/r", "items": [] } }).to_string();
+        assert!(run_digest(&input).unwrap_err().contains("empty digest"));
+        let socket = std::path::Path::new("no-store.sock");
+        assert!(run_file_work(socket, "nope").unwrap_err().contains(NAME));
+    }
 }

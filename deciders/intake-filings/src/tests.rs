@@ -397,3 +397,21 @@ fn a_carry_journaled_before_acknowledgements_were_kept_resumes_with_none_asked()
     let d = turn(&carry, &observed(&snap(vec![outboxed("f1", "c")])));
     assert_eq!(requests(&d), [(ACK, "h/f1")]);
 }
+
+#[test_id(tm4n6xd)]
+#[test]
+fn every_carry_field_survives_the_declared_rows() {
+    let mut carry = Carry {
+        beads: [("h/c".to_string(), "sp-1".to_string())].into(),
+        applied: ["h/a".to_string()].into(),
+        inflight: [("h/i".to_string(), "file".to_string())].into(),
+        acking: ["h/k".to_string()].into(),
+        alarmed: ["h/l".to_string()].into(),
+        watch: Default::default(),
+    };
+    carry.watch.seeded = true;
+    let body = serde_json::to_string(&carry).unwrap();
+    let rows = task_kernel::decide::split::<Decide>(&body);
+    let back: Carry = serde_json::from_str(&task_kernel::decide::join::<Decide>(&rows)).unwrap();
+    assert_eq!(back, carry);
+}
