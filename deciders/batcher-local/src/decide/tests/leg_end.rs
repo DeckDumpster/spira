@@ -45,20 +45,14 @@ fn a_certify_that_ends_green_with_a_round_below_waits_to_land() {
     let stacked = stacked();
     let upper = leg_asked(&stacked, CERTIFY).unit;
     let lower = rc(&stacked.carry).rounds()[0].leg.clone().unwrap();
-    let waits = turn_with(
-        &Policy::default(),
+    let waits = turn(
         ran_heard(&upper, Exit::Code(0), ""),
         &stacked.carry,
         &quiet(),
     );
     assert_eq!(rc(&waits.carry).rounds()[1].state, State::Certified);
     assert!(waits.effects.is_empty(), "{:?}", names(&waits));
-    let lower_green = turn_with(
-        &Policy::default(),
-        ran_heard(&lower, Exit::Code(0), ""),
-        &waits.carry,
-        &quiet(),
-    );
+    let lower_green = turn(ran_heard(&lower, Exit::Code(0), ""), &waits.carry, &quiet());
     assert_eq!(key_of(&lower_green, LAND), "B1");
     let landed = reply(&lower_green, LAND, Outcome::Succeeded("{}".into()));
     let next = observed(&landed.carry, pooled(&[]));
@@ -147,12 +141,12 @@ fn a_run_that_is_no_carried_leg_changes_nothing() {
         }
     };
     for (task, key) in [(NAME, "some-other-leg"), ("other.task", "x")] {
-        let d = turn_with(&Policy::default(), heard(task, key), &carry, &quiet());
+        let d = turn(heard(task, key), &carry, &quiet());
         assert!(d.effects.is_empty(), "{task} {key}: {:?}", names(&d));
         assert_eq!(d.carry, carry, "{task} {key}");
     }
     let own = rc(&carry).leg.clone().unwrap();
-    let d = turn_with(&Policy::default(), heard(NAME, &own), &carry, &quiet());
+    let d = turn(heard(NAME, &own), &carry, &quiet());
     assert_eq!(
         names(&d),
         [LC_CERTIFY, LAND],
@@ -169,21 +163,15 @@ fn a_leg_started_for_an_earlier_head_than_the_store_lists_has_its_result_discard
     r.head = "h-old".into();
     let unit = r.leg.clone().unwrap();
     let listed_at = |head: &str| {
-        let row = serde_json::json!([{
-            "batch_id": "B1",
-            "repo": R,
-            "state": "CI_RUNNING",
-            "head": head,
-            "members": [{"batch_id": "B1", "bead_id": "b1", "tip": "tip-b1"}],
-            "queue_ejected": [],
-        }]);
-        facts(&row.to_string(), "[]")
+        let mut rows: serde_json::Value = serde_json::from_str(&listed("CI_RUNNING")).unwrap();
+        rows[0]["head"] = head.into();
+        facts(&rows.to_string(), "[]")
     };
     let green = || ran_heard(&unit, Exit::Code(0), "");
-    let moved = turn_with(&Policy::default(), green(), &carry, &listed_at("h-new"));
+    let moved = turn(green(), &carry, &listed_at("h-new"));
     assert!(moved.effects.is_empty(), "{:?}", names(&moved));
     assert_eq!(moved.carry, carry);
-    let same = turn_with(&Policy::default(), green(), &carry, &listed_at("h-old"));
+    let same = turn(green(), &carry, &listed_at("h-old"));
     assert_eq!(names(&same), [LC_CERTIFY, LAND]);
 }
 

@@ -27,6 +27,10 @@ pub(super) fn turn_with(
     })
 }
 
+pub(super) fn turn(event: Event, carried: &Kept, facts: &Facts) -> Decision<Kept> {
+    turn_with(&Policy::default(), event, carried, facts)
+}
+
 /// No round listed and no effect in flight but those the carry remembers asking for.
 pub(super) fn quiet() -> Facts {
     facts("[]", "[]")
@@ -46,19 +50,22 @@ pub(super) fn members(ids: &[&str]) -> Vec<(String, String)> {
         .collect()
 }
 
-pub(super) fn observed_with(policy: &Policy, carried: &Kept, repo: Repo) -> Decision<Kept> {
+/// The observe answered with a snapshot of `repo` at [`NOW`].
+pub(super) fn observe_answer(repo: Repo) -> Event {
     let snap = Snapshot {
         repos: [(R.to_string(), repo)].into(),
         now_ms: NOW,
         ..Snapshot::default()
     };
-    let body = serde_json::to_string(&snap).unwrap();
-    turn_with(
-        policy,
-        answered(OBSERVE, "", Outcome::Succeeded(body)),
-        carried,
-        &quiet(),
+    answered(
+        OBSERVE,
+        "",
+        Outcome::Succeeded(serde_json::to_string(&snap).unwrap()),
     )
+}
+
+pub(super) fn observed_with(policy: &Policy, carried: &Kept, repo: Repo) -> Decision<Kept> {
+    turn_with(policy, observe_answer(repo), carried, &quiet())
 }
 
 pub(super) fn observed(carried: &Kept, repo: Repo) -> Decision<Kept> {
@@ -92,12 +99,7 @@ pub(super) fn answer(
     input: &str,
     outcome: Outcome,
 ) -> Decision<Kept> {
-    turn_with(
-        &Policy::default(),
-        answered(effect, input, outcome),
-        carried,
-        &quiet(),
-    )
+    turn(answered(effect, input, outcome), carried, &quiet())
 }
 
 /// `effect`, as `asked` asked for it, answered with `outcome` against `asked`'s carry.
@@ -150,6 +152,13 @@ pub(super) fn round_certifying(ids: &[&str]) -> Decision<Kept> {
     reply(&round_assembled(ids), ROUND_OPEN, ok(&named("B1")))
 }
 
+/// `b1`'s round certifying, and its certify leg's unit.
+pub(super) fn certifying_b1() -> (Kept, String) {
+    let carry = round_certifying(&["b1"]).carry;
+    let unit = rc(&carry).leg.clone().expect("a certify leg");
+    (carry, unit)
+}
+
 pub(super) fn rc(k: &Kept) -> &RepoCarry {
     k.carry.repos.get(R).expect("a carry for the repo")
 }
@@ -179,12 +188,7 @@ pub(super) fn ran_heard(unit: &str, exit: Exit, said: &str) -> Event {
 /// The unit of the repo's carried leg ended with `exit`, having written `said`.
 pub(super) fn leg_ran(carried: &Kept, exit: Exit, said: &str) -> Decision<Kept> {
     let unit = rc(carried).leg.clone().expect("a carried leg");
-    turn_with(
-        &Policy::default(),
-        ran_heard(&unit, exit, said),
-        carried,
-        &quiet(),
-    )
+    turn(ran_heard(&unit, exit, said), carried, &quiet())
 }
 
 pub(super) fn round_attributing(ids: &[&str]) -> Kept {
