@@ -8,6 +8,7 @@ use std::collections::BTreeMap;
 use decider::{Arg, Ask, Decider, Decision, Effect, Event, Facts, Input, Outcome, Request, Values};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use tower_readings::time::fmt_iso;
 
 pub const NAME: &str = "watch.refusals";
 pub const STREAM: &str = "watch.refusals";
@@ -158,32 +159,13 @@ fn due<'a>(classes: &'a [Class], cfg: &Config, carry: &Carry, now: i64) -> Vec<&
     d
 }
 
-fn iso(epoch: i64) -> String {
-    let (days, rem) = (epoch.div_euclid(86400), epoch.rem_euclid(86400));
-    let z = days + 719468;
-    let era = z.div_euclid(146097);
-    let doe = z.rem_euclid(146097);
-    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365;
-    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
-    let mp = (5 * doy + 2) / 153;
-    let d = doy - (153 * mp + 2) / 5 + 1;
-    let m = if mp < 10 { mp + 3 } else { mp - 9 };
-    let y = yoe + era * 400 + i64::from(m <= 2);
-    format!(
-        "{y:04}-{m:02}-{d:02}T{:02}:{:02}:{:02}Z",
-        rem / 3600,
-        rem % 3600 / 60,
-        rem % 60
-    )
-}
-
 fn body(c: &Class, cfg: &Config) -> String {
     let mut b = format!(
         "{} refused `{}` events from state {} with refusal `{}` in the last {}s (baseline {}).\n\nCaller: {}\nFirst: {}\nLast: {}\n\nExamples (newest first):\n",
-        c.n, c.event, c.from_state, c.refusal, cfg.window_secs, cfg.baseline, c.actor, iso(c.first_at), iso(c.last_at)
+        c.n, c.event, c.from_state, c.refusal, cfg.window_secs, cfg.baseline, c.actor, fmt_iso(c.first_at), fmt_iso(c.last_at)
     );
     for (bead, at) in &c.examples {
-        b.push_str(&format!("- {bead} at {}\n", iso(*at)));
+        b.push_str(&format!("- {bead} at {}\n", fmt_iso(*at)));
     }
     b.push_str("\nFind why the caller repeats a move the machine refuses and fix the caller or the machine; `spira-lc ops-bead <bead>` shows the whole timeline.\n");
     b

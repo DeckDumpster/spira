@@ -179,7 +179,26 @@ pub const CLASSES: &[(&str, runtime::pools::EffectClass)] = &[
 
 #[cfg(test)]
 mod tests {
+    use std::sync::Arc;
+
+    use decider::{Ask, Facts};
+    use runtime::facts::FactSource;
+    use runtime::taskrig::TaskRig;
+
     use super::*;
+
+    /// The store as it answers the declared read: one mending past its deadline.
+    struct Overdue;
+
+    impl FactSource for Overdue {
+        fn fetch(&self, _: &str, _: &[Ask]) -> Result<Facts, String> {
+            let line = "MEND-WATCH OVERDUE bat#3#unit is MENDING 60s past its deadline; the sweep did not return it";
+            Ok(Facts {
+                reads: [(MEND_WATCH.to_string(), line.to_string())].into(),
+                ..Facts::default()
+            })
+        }
+    }
 
     fn config() -> Config {
         Config {
@@ -201,5 +220,41 @@ mod tests {
         let err = lift_stop(&config(), &|_| said.set(true), "{").unwrap_err();
         assert!(err.starts_with("watch.mend.lift_stop"), "{err}");
         assert!(!said.get());
+    }
+
+    #[test_id(tuopnzn)]
+    #[test]
+    fn the_row_hands_its_declared_read_to_the_decider_and_logs_what_it_decides() {
+        let stops = serde_json::to_string(&Stops::default()).unwrap();
+        let mut rig = TaskRig::new(3, registration(Ok(config())))
+            .unwrap()
+            .with_facts(Arc::new(Overdue))
+            .double(OBSERVE, move |_| Ok(stops.clone()))
+            .double(LOG_APPEND, |_| Ok("logged".into()));
+        rig.advance(1_000_000_000).unwrap();
+        let (_, stream, tick) = boot();
+        rig.tick(stream, tick).unwrap();
+        let logged: Vec<&str> = rig
+            .requested()
+            .iter()
+            .filter(|q| q.name == LOG_APPEND)
+            .map(|q| q.input.as_str())
+            .collect();
+        assert_eq!(
+            logged,
+            ["MEND-WATCH OVERDUE bat#3#unit is MENDING 60s past its deadline; the sweep did not return it"]
+        );
+    }
+
+    #[test_id(tygxru6)]
+    #[test]
+    fn an_unresolved_config_registers_the_row_refused_naming_why() {
+        assert_eq!(
+            registration(Err("SPIRA_RUN unset".into()))
+                .refused
+                .as_deref(),
+            Some("SPIRA_RUN unset")
+        );
+        assert_eq!(registration(Ok(config())).refused, None);
     }
 }
