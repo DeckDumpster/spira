@@ -93,12 +93,19 @@ pub fn file(
     input: &str,
     guard: fn(&Result<u64, String>) -> Result<(), String>,
 ) -> Result<String, String> {
+    file_on(&LcClient::socket(p.lc_socket), input, guard)
+}
+
+fn file_on(
+    lc: &LcClient,
+    input: &str,
+    guard: fn(&Result<u64, String>) -> Result<(), String>,
+) -> Result<String, String> {
     let f: Filing = serde_json::from_str(input).map_err(|e| format!("file input: {e}"))?;
-    let lc = LcClient::socket(p.lc_socket);
-    guard(&obs::open_trigger_count_on(&lc, &f.dedup))?;
+    guard(&obs::open_trigger_count_on(lc, &f.dedup))?;
     let b = &f.bead;
     groomer::trigger::file(
-        &lc,
+        lc,
         &groomer::trigger::Filing {
             title: &b.title,
             kind: &b.kind,
@@ -111,3 +118,100 @@ pub fn file(
     )
 }
 
+
+#[cfg(test)]
+mod tests {
+    use std::sync::{Arc, Mutex};
+    use std::time::Duration;
+
+    use spira_store::lc_call::{Reply, Transport};
+
+    use super::*;
+
+    /// A store holding the trigger beads and live rows it is given; every call is kept.
+    struct Store {
+        beads: &'static str,
+        live: &'static str,
+        calls: Mutex<Vec<Vec<String>>>,
+    }
+
+    impl Transport for Store {
+        fn exchange(&self, argv: &[String], _: Option<&str>, _: Duration) -> Result<Reply, String> {
+            self.calls.lock().unwrap().push(argv.to_vec());
+            let out = if argv.first().map(String::as_str) == Some("content") {
+                self.beads
+            } else {
+                self.live
+            };
+            Ok(Reply {
+                out: out.into(),
+                ..Reply::default()
+            })
+        }
+    }
+
+    fn filing() -> String {
+        serde_json::to_string(&Filing {
+            bead: groom::Bead {
+                title: "t".into(),
+                kind: "task".into(),
+                priority: 3,
+                labels: vec![],
+                body: "b".into(),
+                persona: Some("groomer".into()),
+                repo: None,
+            },
+            dedup: "spira,groomer".into(),
+        })
+        .unwrap()
+    }
+
+    const OPEN_ONE: &str = r#"[{"id":"sp-open"}]"#;
+    const READY_ONE: &str = r#"[{"bead_id":"sp-open","state":"READY"}]"#;
+
+    fn refused(store: Store, guard: fn(&Result<u64, String>) -> Result<(), String>) -> (String, usize) {
+        let store = Arc::new(store);
+        let lc = LcClient::over(store.clone(), true);
+        let why = file_on(&lc, &filing(), guard).unwrap_err();
+        let creates = store
+            .calls
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|c| c.iter().any(|a| a == "create"))
+            .count();
+        (why, creates)
+    }
+
+    #[test_id(ttdkmh6)]
+    #[test]
+    fn a_trigger_whose_open_item_appeared_after_its_decision_files_nothing_whichever_trigger_files() {
+        for guard in [guard as fn(&_) -> _, warden_guard] {
+            let (why, creates) = refused(
+                Store { beads: OPEN_ONE, live: READY_ONE, calls: Mutex::default() },
+                guard,
+            );
+            assert!(why.contains("already open"), "{why}");
+            assert_eq!(creates, 0);
+        }
+    }
+
+    #[test_id(tsmr9rg)]
+    #[test]
+    fn a_recount_that_cannot_be_read_files_nothing() {
+        let (why, creates) = refused(
+            Store { beads: "not json", live: "[]", calls: Mutex::default() },
+            guard,
+        );
+        assert!(why.contains("cannot count open triggers"), "{why}");
+        assert_eq!(creates, 0);
+    }
+
+    #[test_id(t72d6k2)]
+    #[test]
+    fn only_a_readable_zero_passes_the_guard_and_the_wardens_names_its_sweep() {
+        assert_eq!(guard(&Ok(0)), Ok(()));
+        assert!(guard(&Ok(1)).is_err() && guard(&Err("x".into())).is_err());
+        assert!(warden_guard(&Ok(2)).unwrap_err().contains("a sweep is open or unreadable"));
+    }
+}
