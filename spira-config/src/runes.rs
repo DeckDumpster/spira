@@ -986,6 +986,7 @@ mod tests {
                 system_prompt: None,
                 escalation_model: None,
                 claude_config_dir: None,
+                executor: None,
             },
         );
         assert_eq!(
@@ -1015,6 +1016,7 @@ mod tests {
                 system_prompt: None,
                 escalation_model: None,
                 claude_config_dir: None,
+                executor: None,
             },
         );
         assert_eq!(

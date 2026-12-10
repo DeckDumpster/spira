@@ -2257,6 +2257,62 @@ pub(crate) mod verdict_run {
         envs[0].clone()
     }
 
+    #[test_id(toh56uc)]
+    #[test]
+    fn a_registered_executor_that_cannot_prepare_ends_the_session_as_a_harness_failure_and_local_never_launches(
+    ) {
+        let _otel = OTEL.lock().unwrap_or_else(|e| e.into_inner());
+        let root = testkit::TempDir::new("dwarf-executor-fails");
+        let adapter = root.join("adapter");
+        testkit::write_exe(
+            &adapter,
+            "#!/bin/sh\necho \"no worker is free\" >&2\nexit 9\n",
+        );
+        let over = format!(
+            "[executor.far]\ncommand = [\"{}\"]\n[persona.builder]\nmodel = \"claude-x\"\nexecutor = \"far\"\n",
+            adapter.display()
+        );
+        let cap = Capture(Default::default());
+        let mut vars = super::super::complete_vars();
+        vars.insert("SPIRA_REPO".into(), "shared".into());
+        vars.insert("SPIRA_TOML".into(), spec_over(root.path(), &over));
+        let cwd = std::env::current_dir().unwrap();
+        let res = with_run_launching(
+            vars,
+            &NoBd,
+            Dirty(vec![]),
+            &Lc,
+            &|| 0,
+            &Seams(Default::default()),
+            &Mute::default(),
+            &cap,
+            "",
+            |r| {
+                r.s.logf = Some(root.join("log"));
+                r.rune = Rune::from_vars("builder", &Default::default());
+                r.s.executor =
+                    crate::executor::resolve("builder", &r.conf.s(spira_config::process::TOML_ENV)).unwrap();
+                let bin = root.join("model-bin");
+                std::fs::create_dir_all(&bin).unwrap();
+                testkit::write_exe(bin.join("work"), "#!/bin/sh\n");
+                r.d.env.set(
+                    spira_config::release_env::MODEL_BIN_OVERRIDE_ENV,
+                    &bin.display().to_string(),
+                );
+                r.conf.run = root.join("run");
+                r.session(root.path())
+            },
+        );
+        std::env::set_current_dir(cwd).unwrap();
+        match res {
+            Err(crate::run::Abort::Harness(m)) => {
+                assert!(m.contains("no worker is free") && m.contains("far"), "{m}")
+            }
+            other => panic!("{other:?}"),
+        }
+        assert!(cap.0.lock().unwrap().is_empty(), "nothing started on local");
+    }
+
     #[test_id(twlsmsg)]
     #[test]
     fn a_builder_session_signs_in_from_its_runes_configured_directory_and_ops_does_not() {
