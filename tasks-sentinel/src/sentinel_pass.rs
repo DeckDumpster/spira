@@ -5,15 +5,15 @@
 //! `spira-releases/current/`. CHECK 7 is not this task's: it hands off to [[sentinel-call]].
 //!
 //! **Code vs catalogue.** No `dwarf-launch` child exists (the call is [[sentinel-call]]'s
-//! `systemd-run`); the pass *does* start a long leg the catalogue omits: CHECK 6 dispatches
-//! `landing-pass land` as transient unit `spira-landing` (`dispatch.rs:238-300`), distinct from
+//! `systemd-run`); the pass hosts the runner of the long leg the `landing-start` decider asks for:
+//! `landing-pass land` as transient unit `spira-landing`, distinct from
 //! the `landing-pass --pass` timer ([[landing]]). Also forks the reflect leg (`judge.rs:82`) and `bash -c` lib.sh seams (`main.rs:62`, `holds.rs:113-119`).
 //!
 //! ## Tick
 //!
 //! Every 2 min, first at boot+180 s (`spira-sentinel-prod.timer`; the port arms the first pass at
 //! boot+2 min, since a task row carries one cadence and no first-boot delay); single-flight (today oneshot,
-//! `TimeoutStartSec=900`). Also woken by `unit.ran(spira-landing)` (CHECK 6's leg finished).
+//! `TimeoutStartSec=900`). Also woken by `unit.ran(spira-landing)` (the landing leg finished).
 //! Budget warning at `SPIRA_SENTINEL_PASS_TARGET_SECS` (`pass.rs:541-549`) becomes the probe deadline.
 //!
 //! ## Observe — `sentinel-pass.observe` (probe, 15 s)
@@ -28,9 +28,7 @@
 //! | `holder_alive[id]` | `hel holder-alive <id>` (`detect.rs:345-349`) | hel library `holder_alive` |
 //! | `session_gone[holder]` | `spira_config::session::session_gone` (`lifecycle.rs:336`) | library, unchanged |
 //! | `landing_status` | `$SPIRA_RUN/landing.status`, `landing.progress` (`dispatch.rs:177-236`) | the `landing` task's carried state / `unit.ran` body (unverified shape) |
-//! | `landing_active` | `systemctl is-active spira-landing` (`dispatch.rs:58-71`) | `unit.facts` |
 //! | `pilgrimages` | the epic check (`pass.rs:554-570`) | pilgrimage library verb |
-//! | `skew`, `world` | `release_skew` (`call.rs:467-485`) | library |
 //! | `inference_last` | `$SPIRA_RUN/inference.cooldown` (`judge.rs:54-59`) | carried state |
 //!
 //! Before any CAS write the row is re-read live: `spira-lc show` (`lifecycle.rs:223-235`) → `LcClient::show`.
@@ -44,7 +42,7 @@
 //! starved (`pass.rs:591-607`); 6 landing dispatch (`dispatch.rs:177-300`);
 //! 3b queue waiters (`waiters.rs:120-215`); 3c open children (`open_children.rs:116`), red trackers
 //! (`red_trackers.rs:34-52`); 7 → `call.wanted`; 8 judgement (`judge.rs:47-95`, `should_judge`).
-//! Carry: `inference_last`, `land_escalated_at` (`dispatch.rs:141-145`), `roster_warned`
+//! Carry: `inference_last`, `roster_warned`
 //! (`pass.rs:658-684`), `starved_asked`, `recomputed`. Fixtures: `sentinel/src/tests.rs` (1,310 lines) and each module's tests.
 //!
 //! ## Act
@@ -59,9 +57,9 @@
 //! | `sentinel-pass.recompute_blocked` (`bd recompute-blocked`, `pass.rs:600`) | store | 30 s (unverified) | pass id | not starved; inputs unchanged since the last recompute |
 //! | `sentinel-pass.stop_holder` (`hel stop-holder`, `lifecycle.rs:364-366`) | unit (`unit.stop`) | 30 s | bead id | holder still alive after stop → no reclaim |
 //! | `sentinel-pass.stop_doomed` (`dwarf::stop::request`; requested by the `doomed-stop` decider, run here) | store | 5 s | `(bead, prereq, tip)` | row no longer WORKING on that stack; stop already pending |
-//! | `sentinel-pass.landing_start` (`unit.start` of `spira-landing` → `landing-pass land`, `RuntimeMaxSec=SPIRA_LAND_MAXSEC`, `dispatch.rs:241-290`) | unit | 10 s | unit name `SPIRA_LAND_UNIT` | already active; skew |
+//! | `sentinel-pass.landing_start` (`unit.start` of `spira-landing` → `landing-pass land`, `RuntimeMaxSec` from the request; requested by the `landing-start` decider, run here) | unit | 10 s | unit name | already active |
 //! | `sentinel-pass.pilgrimage_close` (`pass.rs:555`) | store | 30 s (unverified) | pass id | — |
-//! | `sentinel-pass.ask` (`mail send concierge --kind question`, `pass.rs:258-293`; land escalation `dispatch.rs:135-163`) | store | 5 s | subject; refused while an open ask carries it (`pass.rs:300-327`) | cooldown `SPIRA_LAND_ESCALATE_EVERY` |
+//! | `sentinel-pass.ask` (`mail send concierge --kind question`; the land escalation is requested by the `landing-stale` decider, run here) | store | 5 s | subject; refused while an open ask carries it | — |
 //! | `sentinel-pass.incident_event` (lib.sh `event` seam: `queue.starved`, `holds.rs:113-119`) | store | 5 s | `(kind, target, title)` | already asked while the finding stands |
 //! | `sentinel-pass.reflect` (`unit.start` of the reflect leg over the ids, `judge.rs:76-92`) | unit | 10 s | cooldown window | in cooldown; progressed > 0 |
 //! | `sentinel-pass.phase_metric` (`tsd-write --family sentinel-phase`, `pass.rs:177-207`) | host (in-process otel) | 1 s | `(pass, check)` | — |
@@ -104,8 +102,8 @@
 //! the epic check, the reflect leg, `mail`, `bash -c lib.sh` (probe +
 //! seams). Keys (`cfg.rs:224-247,425-476`): `SPIRA_RUN`, `SPIRA_DB`, `SPIRA_SCOPE_LABEL`,
 //! `SPIRA_ASK_LABEL`, `SPIRA_NO_LOOP_LABEL`, `SPIRA_QUEUE_WAIT_LABEL`, `SPIRA_OPEN_CHILDREN_LABEL`,
-//! `SPIRA_RED_TRACKER_LABEL`, `SPIRA_WORK_CLOSE_TYPES`, `SPIRA_RECLAIM_GRACE_SECS`, `SPIRA_LAND_MAXSEC`,
-//! `SPIRA_LAND_UNIT`, `SPIRA_LAND_STALE`, `SPIRA_LAND_ESCALATE_EVERY`, `SPIRA_INFERENCE_EVERY`,
+//! `SPIRA_RED_TRACKER_LABEL`, `SPIRA_WORK_CLOSE_TYPES`, `SPIRA_RECLAIM_GRACE_SECS`,
+//! `SPIRA_INFERENCE_EVERY`,
 //! `SPIRA_SENTINEL_PASS_TARGET_SECS`, `SPIRA_SKIP_RECLAIM`, `SPIRA_REPO_MAP`, `SPIRA_GH`, `SPIRA_BATCH_MAXPAR`.
 //!
 //! ## The port
@@ -119,9 +117,7 @@
 //! `inconsistent`, journaled when it changes); 2d (`pass_checks::stale_ask_holds`, the
 //! `AskWithdrawn` event and the ask label off; `stale_conflicts` and `starvation` as
 //! `queue.starved` events, each asked for once while it stands: the carry's `starved_asked`);
-//! 3 (`should_recompute`, once per change of its inputs: the carry's `recomputed`); 6 (the landing leg as a unit under
-//! `landing_props` — `RuntimeMaxSec=SPIRA_LAND_MAXSEC`, output appended to `landing.log`, as
-//! `systemd-run` started it — matched back by `UnitRan::key_for`); 3b (queue waiters); 3c (`open_children` over the claimable rows in scope plus the
+//! 3 (`should_recompute`, once per change of its inputs: the carry's `recomputed`); 3b (queue waiters); 3c (`open_children` over the claimable rows in scope plus the
 //! claim's ready answer, `landed_red_trackers` closed); 7's hand-off; and 8
 //! (`should_judge` with the carry's cooldown, the leg `spira-runtime reflect <ids>`, in
 //! `sentinel::reflect`, started as a unit appending to `reflect.log`).
@@ -149,7 +145,7 @@ use spira_config::fact_kind::{self, FactKind};
 use spira_config::git_refs;
 use spira_store::lc_call::{LcClient, ThreadReads};
 
-use crate::held_inputs::{held_registry, stamp};
+use crate::held_inputs::held_registry;
 use crate::hold_review;
 use crate::sentinel_call::{self, ReadAt};
 use crate::view_reads;
@@ -161,7 +157,7 @@ pub const TICK: EventKindTag = "sentinel-pass.tick";
 pub const STATE: EventKindTag = "sentinel-pass.state";
 /// CHECK 7's hand-off to [`crate::sentinel_call`], emitted instead of running the call.
 pub const CALL_WANTED: EventKindTag = crate::sentinel_call::CALL_WANTED;
-/// The landing leg CHECK 6 starts as a transient unit: its key under the naming rule.
+/// The landing leg `landing-start` has started as a transient unit: its key under the naming rule.
 pub const LANDING_UNIT: &str = "spira-landing";
 pub const LANDING_KEY: &str = "landing";
 /// The unit the landing leg runs as: [`NAME`] and [`LANDING_KEY`] under the naming rule.
@@ -261,18 +257,12 @@ pub const KEYS: &[&str] = &[
     "SPIRA_RED_TRACKER_LABEL",
     "SPIRA_WORK_CLOSE_TYPES",
     "SPIRA_RECLAIM_GRACE_SECS",
-    "SPIRA_LAND_MAXSEC",
-    "SPIRA_LANDING_LOG_CAP_MB",
-    "SPIRA_LANDING_LOG_KEEP",
-    "SPIRA_LAND_STALE",
-    "SPIRA_LAND_ESCALATE_EVERY",
     "SPIRA_REPO_MAP",
     "SPIRA_GH",
     "SPIRA_BATCH_MAXPAR",
     "SPIRA_OPERATOR_ACTOR",
 ];
 pub const UNREGISTERED: &[&str] = &[
-    "SPIRA_LAND_UNIT",
     "SPIRA_INFERENCE_EVERY",
     "SPIRA_SENTINEL_PASS_TARGET_SECS",
     "SPIRA_SKIP_RECLAIM",
@@ -367,37 +357,17 @@ pub struct Snapshot {
     pub beads: Option<Vec<Bead>>,
     pub ready_raw: Vec<String>,
     pub rows: Option<Vec<LifecycleRow>>,
-    /// REWORK items whose gate red was judged under a deny list no longer in force.
-    pub rejudge: Vec<String>,
-    /// When the next deny-list row lapses, unix ms, while a REWORK red could be overturned by it.
-    pub deny_expiry_ms: Option<u64>,
     pub plan_ready: Option<u32>,
     pub live: Vec<String>,
     pub holder_alive: BTreeMap<String, bool>,
     pub session_gone: BTreeMap<String, bool>,
     pub landing_status: Option<LandingStatus>,
-    pub landing_active: bool,
     pub pilgrimages: Vec<String>,
-    pub skew: Option<String>,
-    pub world_running: bool,
     pub now_ms: u64,
     /// `SPIRA_RECLAIM_GRACE_SECS`, as pinned.
     pub reclaim_grace_secs: u64,
     /// `SPIRA_SKIP_RECLAIM=1`: the reaper is off.
     pub skip_reclaim: bool,
-    /// `SPIRA_LAND_MAXSEC`, as pinned: the landing leg's `RuntimeMaxSec`.
-    pub land_maxsec: u64,
-    /// `SPIRA_LANDING_LOG_CAP_MB` and `SPIRA_LANDING_LOG_KEEP`, as pinned: the landing log's rotation.
-    pub land_log_cap_mb: u64,
-    pub land_log_keep: u64,
-    /// Seconds since the landing unit's last run ended; `None` when none is known to have.
-    pub land_age_secs: Option<u64>,
-    /// `SPIRA_LAND_STALE`, as pinned: the age past which a leg that is not running is an escalation.
-    pub land_stale_secs: u64,
-    /// `SPIRA_LAND_ESCALATE_EVERY`, as pinned: the floor between two land escalations.
-    pub land_escalate_every_secs: u64,
-    /// The last lines of `$SPIRA_RUN/landing.log`, quoted in the escalation.
-    pub land_log_tail: String,
     pub labels: Labels,
     /// CHECK 1: each epic's children whose push-mode branch is live and not LANDED in the
     /// lifecycle record (`spira/<child>` in `<repo>`), for the complete epics only.
@@ -482,7 +452,6 @@ pub struct Finding {
 pub struct Carry {
     pub state: State,
     pub inference_last_ms: Option<u64>,
-    pub land_escalated_at_ms: Option<u64>,
     pub roster_warned: Vec<String>,
     /// CHECK 1's completion markers (`spira.landed.<epic>` in the script's kv): an epic is
     /// announced once, and a marker is dropped when the epic grows again or its close failed.
@@ -1022,119 +991,12 @@ fn check3c(v: &sentinel::pass_checks::View, snap: &Snapshot, acts: &mut Vec<Act>
     }
 }
 
-/// The subject every land escalation carries; the open-ask dedup matches on it.
-pub const LAND_ESCALATE_SUBJECT: &str = "Spira is landing nothing";
-const LAND_ESCALATE_DEFAULT: &str =
-    "run `landing-pass land` by hand to see the failure, then file the fix as a bead";
-
-/// The ask a stale landing leg sends.
-pub fn land_escalation(age_secs: u64, log_tail: &str) -> Write {
-    let subject =
-        format!("{LAND_ESCALATE_SUBJECT} — nothing has completed a landing pass in {age_secs}s");
-    let text = format!(
-        "## Question\n{subject}\n\n## Default\n{LAND_ESCALATE_DEFAULT}\n\nevery finished branch in every repository is standing unlanded until this is fixed; dwarves go on working and closing beads, so the board will read as healthy while nothing reaches a base branch\n\n--- landing.log (tail) ---\n{}\n",
-        log_tail.trim_end_matches('\n')
-    );
-    Write {
-        subject,
-        text,
-        cause: LAND_ESCALATE_DEFAULT.into(),
-        ..Write::default()
-    }
-}
-
-/// Unreadable rows count as landable work: a leg that finds nothing is cheap, a skipped one is not.
-fn landable_work(snap: &Snapshot) -> bool {
-    !snap.rejudge.is_empty()
-        || snap.rows.as_ref().is_none_or(|rows| {
-            rows.iter()
-                .any(|r| matches!(r.state.as_str(), "SUBMITTED" | "CERTIFIED" | "IN_DELIVERY"))
-        })
-}
-
-/// From `spira-lc list` rows and the deny list in force: the items to judge again, and the next
-/// time a row lapsing could add one. An item the landing pass would leave alone (held, or its
-/// branch off the red's tip) is not counted: it would start the pass with nothing to do.
-pub fn rejudge_view(
-    listed: &str,
-    at_tip: impl Fn(&str, &str) -> bool,
-    deny: impl FnOnce(u64) -> Result<String, String>,
-    now_secs: u64,
-) -> (Vec<String>, Option<u64>) {
-    let raw: Vec<serde_json::Value> = serde_json::from_str(listed.trim()).unwrap_or_default();
-    let held = |r: &sentinel::model::LcRow| {
-        let expired = r
-            .reason
-            .as_deref()
-            .is_some_and(|w| spira_store::lc_state::wait_expired(w, now_secs as i64));
-        r.holds
-            .iter()
-            .filter(|h| !(expired && *h == "wait"))
-            .any(|h| spira_store::lc_state::hold_kind(h).map(|k| k.as_str()) != Some("manual"))
-    };
-    let rows = sentinel::model::parse_lc_rows(listed).unwrap_or_default();
-    let reds: Vec<(&str, &str)> = rows
-        .iter()
-        .filter(|r| {
-            r.state == "REWORK"
-                && !held(r)
-                && r.tip.as_deref().is_some_and(|t| at_tip(&r.bead_id, t))
-        })
-        .filter_map(|r| {
-            Some((
-                r.bead_id.as_str(),
-                raw.iter().find(|v| v["bead_id"] == r.bead_id.as_str())?["red_deny"]
-                    .as_str()
-                    .filter(|d| !d.is_empty())?,
-            ))
-        })
-        .collect();
-    if reds.is_empty() {
-        return (vec![], None);
-    }
-    let read = deny(now_secs)
-        .and_then(|text| spira_config::unit_tier::DenyList::parse(&text).map(|list| (text, list)));
-    match read {
-        Ok((text, list)) => (
-            reds.into_iter()
-                .filter(|(id, red)| list.judged_id(id) != *red)
-                .map(|(id, _)| id.to_string())
-                .collect(),
-            spira_config::unit_tier::next_expiry(&text, now_secs).map(|until| until * 1000),
-        ),
-        Err(e) => {
-            eprintln!("{NAME}: cannot read the deny list: {e}");
-            (vec![], None)
-        }
-    }
-}
-
-/// CHECK 6's second trigger: landable work, no leg running and none completed within `SPIRA_LAND_STALE`.
-fn land_escalate(carry: &Carry, next: &mut Carry, snap: &Snapshot, acts: &mut Vec<Act>) {
-    let Some(age) = snap.land_age_secs else {
-        return;
-    };
-    if snap.landing_active || age <= snap.land_stale_secs || !landable_work(snap) {
-        return;
-    }
-    let since = carry
-        .land_escalated_at_ms
-        .map_or(u64::MAX, |at| snap.now_ms.saturating_sub(at) / 1000);
-    if since < snap.land_escalate_every_secs {
-        return;
-    }
-    let w = land_escalation(age, &snap.land_log_tail);
-    acts.push(act(ASK, format!("stale-landing:{}", snap.now_ms / 1000), w));
-    next.land_escalated_at_ms = Some(snap.now_ms);
-}
-
 /// The checks in today's order (1, 2, 2b, 2c, 2d, 3, 6, 3b, 3c, 7, 8), from the snapshot alone.
 pub fn decide(carry: &Carry, snap: &Snapshot) -> (Carry, Vec<Act>) {
     use sentinel::pass_checks::{self as pc, Judge};
     let mut acts = vec![];
     let mut next = carry.clone();
     let now = (snap.now_ms / 1000) as i64;
-    let mut landing = false;
     let beads: Vec<sentinel::model::Bead> = snap.beads.iter().flatten().map(model_bead).collect();
     // CHECK 1.
     if snap.beads.is_some() {
@@ -1179,21 +1041,6 @@ pub fn decide(carry: &Carry, snap: &Snapshot) -> (Carry, Vec<Act>) {
         }
         next.recomputed = inputs;
     }
-    // CHECK 6: the landing leg, unless one is in flight or this is not the current release.
-    if snap.world_running && snap.skew.is_none() && !snap.landing_active && landable_work(snap) {
-        acts.push(act(
-            LANDING_START,
-            LANDING_UNIT,
-            Write {
-                max_secs: snap.land_maxsec,
-                log_cap_mb: snap.land_log_cap_mb,
-                log_keep: snap.land_log_keep,
-                ..Write::default()
-            },
-        ));
-        landing = true;
-    }
-    land_escalate(carry, &mut next, snap, &mut acts);
     // CHECK 3b and 3c.
     if let (Some(rows), Some(content)) = (&snap.rows, &snap.beads) {
         check3b(content, rows, &lc, snap, &mut acts);
@@ -1241,9 +1088,7 @@ pub fn decide(carry: &Carry, snap: &Snapshot) -> (Carry, Vec<Act>) {
             },
         ));
     }
-    next.state = if landing {
-        State::AwaitingLanding
-    } else if acts.is_empty() {
+    next.state = if acts.is_empty() {
         State::Idle
     } else {
         State::Acting
@@ -1296,7 +1141,6 @@ impl SentinelPass {
 const ROW_PARTS: &[runtime::rows::Part] = &[
     runtime::rows::Part::Field("state"),
     runtime::rows::Part::Field("inference_last_ms"),
-    runtime::rows::Part::Field("land_escalated_at_ms"),
     runtime::rows::Part::Field("roster_warned"),
     runtime::rows::Part::Field("announced"),
     runtime::rows::Part::Field("inconsistent"),
@@ -1383,16 +1227,6 @@ pub fn next_due(snap: &Snapshot, next: &Carry) -> Option<u64> {
         }
         at.extend(parked_until(row, (now / 1000) as i64).map(|due| due as u64 * 1000));
     }
-    if let Some(age) = snap
-        .land_age_secs
-        .filter(|_| !snap.landing_active && landable_work(snap))
-    {
-        at.push(match next.land_escalated_at_ms {
-            Some(last) if age > snap.land_stale_secs => last + snap.land_escalate_every_secs * 1000,
-            _ => now + (snap.land_stale_secs + 1).saturating_sub(age) * 1000,
-        });
-    }
-    at.extend(snap.deny_expiry_ms);
     at.extend(
         next.inference_last_ms
             .map(|last| last + snap.inference_every_secs * 1000),
@@ -1507,56 +1341,6 @@ fn landing_handle() -> Result<units::UnitHandle, String> {
     units::UnitHandle::of(NAME, LANDING_KEY).map_err(|e| e.to_string())
 }
 
-/// The last 30 lines of `landing.log`, read again only when the file's inode, length or mtime moves.
-pub fn land_log_tail(run: &std::path::Path) -> String {
-    let key = stamp(|i| i.file(&run.join("landing.log")));
-    git_refs::held(run, "sentinel-pass landing.log tail", &key, || {
-        Ok(read_land_log_tail(run))
-    })
-    .unwrap_or_default()
-}
-
-fn read_land_log_tail(run: &std::path::Path) -> String {
-    use std::io::{Read, Seek, SeekFrom};
-    const WINDOW: u64 = 64 * 1024;
-    let read = || -> std::io::Result<Vec<u8>> {
-        let mut f = std::fs::File::open(run.join("landing.log"))?;
-        let len = f.metadata()?.len();
-        let from = len.saturating_sub(WINDOW);
-        f.seek(SeekFrom::Start(from))?;
-        let mut bytes = Vec::with_capacity((len - from) as usize);
-        f.read_to_end(&mut bytes)?;
-        if from > 0 {
-            bytes.drain(
-                ..bytes
-                    .iter()
-                    .position(|b| *b == b'\n')
-                    .map_or(bytes.len(), |i| i + 1),
-            );
-        }
-        Ok(bytes)
-    };
-    match read() {
-        Ok(bytes) => {
-            let text = String::from_utf8_lossy(&bytes);
-            let lines: Vec<&str> = text.lines().collect();
-            lines[lines.len().saturating_sub(30)..].join("\n")
-        }
-        Err(_) => "(no landing log — the worker has never written one)".into(),
-    }
-}
-
-/// Whether `refs/heads/spira/<child>` is in `root`: the ref files when they say, else git; asked again only when a ref of `root` moves.
-fn branch_tip(root: &std::path::Path, id: &str) -> Option<String> {
-    let name = format!("refs/heads/spira/{id}");
-    git_refs::sha_of(root, &name).or_else(|| {
-        crate::gate_worker::git_out(root, &["rev-parse", "--verify", "--quiet", &name], 10)
-            .ok()
-            .filter(|(code, _, _)| *code == Some(0))
-            .map(|(_, out, _)| out.trim().to_string())
-    })
-}
-
 fn push_branch_present(root: &std::path::Path, child: &str) -> bool {
     let name = format!("refs/heads/spira/{child}");
     let ask = || {
@@ -1636,21 +1420,11 @@ pub fn observe<E: Host>(e: &E, input: &str) -> Result<String, String> {
         now_ms: std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .map_or(0, |d| d.as_millis() as u64),
-        world_running: !run.join("world.halted").is_file() && !run.join("world.draining").is_file(),
         reclaim_grace_secs: pin("SPIRA_RECLAIM_GRACE_SECS")
             .trim()
             .parse()
             .unwrap_or(10_800),
         skip_reclaim: env("SPIRA_SKIP_RECLAIM").as_deref() == Some("1"),
-        land_maxsec: pin("SPIRA_LAND_MAXSEC").trim().parse().unwrap_or(0),
-        land_log_cap_mb: pin("SPIRA_LANDING_LOG_CAP_MB").trim().parse().unwrap_or(32),
-        land_log_keep: pin("SPIRA_LANDING_LOG_KEEP").trim().parse().unwrap_or(8),
-        land_stale_secs: pin("SPIRA_LAND_STALE").trim().parse().unwrap_or(1_800),
-        land_escalate_every_secs: pin("SPIRA_LAND_ESCALATE_EVERY")
-            .trim()
-            .parse()
-            .unwrap_or(3_600),
-        land_log_tail: land_log_tail(&run),
         labels: Labels {
             queue_wait: pin("SPIRA_QUEUE_WAIT_LABEL"),
             ask: pin("SPIRA_ASK_LABEL"),
@@ -1667,11 +1441,6 @@ pub fn observe<E: Host>(e: &E, input: &str) -> Result<String, String> {
             .unwrap_or(3_600),
         ..Snapshot::default()
     };
-    snap.skew = std::env::var(spira_config::RELEASE_ENV)
-        .ok()
-        .filter(|r| !r.is_empty())
-        .and_then(|r| spira_config::release_skew::skew(std::path::Path::new(&r)))
-        .map(|s| s.describe());
     let home = spira_config::resolve::locate_home_for_process().ok();
     let reg = home.as_ref().map(|h| {
         held_registry(
@@ -1690,20 +1459,6 @@ pub fn observe<E: Host>(e: &E, input: &str) -> Result<String, String> {
         &["list", "--live"],
     )
     .ok();
-    let at_tip = |id: &str, tip: &str| {
-        reg.as_ref().is_some_and(|reg| {
-            reg.names()
-                .into_iter()
-                .filter_map(|n| reg.root(&n))
-                .any(|root| branch_tip(std::path::Path::new(&root), id).as_deref() == Some(tip))
-        })
-    };
-    (snap.rejudge, snap.deny_expiry_ms) = rejudge_view(
-        listed.as_deref().unwrap_or_default(),
-        at_tip,
-        spira_config::unit_tier::registry_deny_list,
-        snap.now_ms / 1000,
-    );
     let listed_raises = crate::hold_review::manual_raises(listed.as_deref().unwrap_or_default());
     let mut rows = listed.and_then(|t| sentinel::model::parse_lc_rows(&t).ok());
     let live_ids: Vec<String> = rows.iter().flatten().map(|r| r.bead_id.clone()).collect();
@@ -1871,22 +1626,6 @@ pub fn observe<E: Host>(e: &E, input: &str) -> Result<String, String> {
         );
         (o.code == 0).then(|| o.out.trim().parse().ok()).flatten()
     });
-    let unitp = e.units().ok_or("no unit manager configured")?;
-    let facts = unitp.facts(&landing_handle()?);
-    snap.landing_active = matches!(
-        facts.as_ref().map(|f| f.state),
-        Ok(units::UnitState::Active | units::UnitState::Activating)
-    );
-    snap.land_age_secs = facts
-        .ok()
-        .filter(|f| {
-            matches!(
-                f.state,
-                units::UnitState::Inactive | units::UnitState::Failed
-            ) && f.exit.is_some()
-        })
-        .and_then(|f| f.since_ms)
-        .map(|at| snap.now_ms.saturating_sub(at) / 1000);
     serde_json::to_string(&snap).map_err(|e| e.to_string())
 }
 
@@ -2256,7 +1995,7 @@ pub fn landing_start<E: Host>(e: &E, spec: &EffectSpec) -> Result<String, String
     ))
 }
 
-/// The properties CHECK 6's `systemd-run` gave the landing leg (`sentinel/src/dispatch.rs`):
+/// The properties `systemd-run` gave the landing leg (`sentinel/src/dispatch.rs`):
 /// `RuntimeMaxSec=SPIRA_LAND_MAXSEC` (none when it is 0) and both streams appended to
 /// `$SPIRA_RUN/landing.log`, the tail the land escalation quotes.
 pub fn landing_props(w: &Write, run_dir: &std::path::Path) -> units::UnitProps {
@@ -2638,6 +2377,19 @@ mod landing_unit_tests {
             runtime::units::unit_name(NAME, LANDING_KEY).map_err(|e| e.to_string())
         );
     }
+
+    #[test_id(tlk0w1d)]
+    #[test]
+    fn the_landing_start_decider_requests_the_unit_this_runner_starts_and_wakes_on_its_end() {
+        use ::decider::Decider;
+        use deciders::{landing_stale, landing_start};
+        assert_eq!(landing_start::UNIT, LANDING_UNIT);
+        assert_eq!(landing_start::START, LANDING_START);
+        assert_eq!(landing_stale::ASK, ASK);
+        let ended = [spira_pub::units::topic(LANDING_RUN_UNIT)];
+        assert_eq!(landing_start::Decide::TOPICS, ended);
+        assert_eq!(landing_stale::Decide::TOPICS, ended);
+    }
 }
 
 #[cfg(test)]
@@ -2801,6 +2553,7 @@ mod runner_tests {
 #[cfg(test)]
 mod decision_tests {
     use super::*;
+    use deciders::landing_stale;
     use runtime::taskrig::TaskRig;
 
     fn row(id: &str, state: &str) -> LifecycleRow {
@@ -2816,11 +2569,8 @@ mod decision_tests {
         Snapshot {
             rows: Some(vec![]),
             beads: Some(vec![]),
-            world_running: true,
             now_ms: 1_000_000,
             reclaim_grace_secs: 60,
-            land_stale_secs: 600,
-            land_escalate_every_secs: 3_600,
             inference_every_secs: 900,
             ..Snapshot::default()
         }
@@ -2862,50 +2612,6 @@ mod decision_tests {
         let (next, acts) = decide(&Carry::default(), &snap());
         assert!(acts.is_empty(), "{acts:?}");
         assert_eq!(next.state, State::Idle);
-    }
-
-    #[test_id(t0ythfw)]
-    #[test]
-    fn a_submitted_row_starts_the_landing_leg_with_its_pinned_limits_and_waits_for_it() {
-        let mut s = snap();
-        s.rows = Some(vec![row("b1", "SUBMITTED")]);
-        s.land_maxsec = 900;
-        s.land_log_cap_mb = 7;
-        s.land_log_keep = 3;
-        let (next, acts) = decide(&Carry::default(), &s);
-        assert_eq!(effects(&acts), [LANDING_START]);
-        assert_eq!(acts[0].key, LANDING_UNIT);
-        let w: Write = serde_json::from_str(&acts[0].input).unwrap();
-        assert_eq!((w.max_secs, w.log_cap_mb, w.log_keep), (900, 7, 3));
-        assert_eq!(next.state, State::AwaitingLanding);
-    }
-
-    #[test_id(tecfyue)]
-    #[test]
-    fn no_landing_leg_starts_while_one_runs_or_the_world_is_halted_or_skewed() {
-        let mut s = snap();
-        s.rows = Some(vec![row("b1", "CERTIFIED")]);
-        for mutate in [
-            (|s: &mut Snapshot| s.landing_active = true) as fn(&mut Snapshot),
-            |s| s.world_running = false,
-            |s| s.skew = Some("old release".into()),
-        ] {
-            let mut t = s.clone();
-            mutate(&mut t);
-            assert!(decide(&Carry::default(), &t).1.is_empty());
-        }
-    }
-
-    #[test_id(t08yus0)]
-    #[test]
-    fn rows_that_could_not_be_read_count_as_landable_work_and_a_rejudge_does_too() {
-        let mut s = snap();
-        s.rows = None;
-        assert_eq!(effects(&decide(&Carry::default(), &s).1), [LANDING_START]);
-        s.rows = Some(vec![row("b", "OPEN")]);
-        assert!(decide(&Carry::default(), &s).1.is_empty());
-        s.rejudge = vec!["b".into()];
-        assert_eq!(effects(&decide(&Carry::default(), &s).1), [LANDING_START]);
     }
 
     #[test_id(thvzwr5)]
@@ -3022,82 +2728,18 @@ mod decision_tests {
         assert_eq!(next.recomputed, None);
     }
 
-    fn stale_landing() -> Snapshot {
-        let mut s = snap();
-        s.rows = Some(vec![row("b1", "SUBMITTED")]);
-        s.landing_active = true;
-        s.land_age_secs = Some(601);
-        s.land_log_tail = "boom\n".into();
-        s
-    }
-
-    #[test_id(t9kulbr)]
-    #[test]
-    fn a_landing_not_completed_for_longer_than_the_stale_limit_escalates_with_the_log_tail() {
-        let (next, acts) = decide(
-            &Carry::default(),
-            &Snapshot {
-                landing_active: false,
-                ..stale_landing()
-            },
-        );
-        let ask = acts
-            .iter()
-            .find(|a| a.effect == ASK)
-            .expect("an escalation");
-        assert_eq!(ask.key, "stale-landing:1000");
-        assert!(ask.input.contains("boom"));
-        assert_eq!(next.land_escalated_at_ms, Some(1_000_000));
-    }
-
-    #[test_id(te0y2k3)]
-    #[test]
-    fn a_land_escalation_is_not_repeated_within_its_floor_and_is_again_after_it() {
-        let s = Snapshot {
-            landing_active: false,
-            land_age_secs: Some(9_000),
-            now_ms: 10_000_000,
-            ..stale_landing()
-        };
-        let sent = Carry {
-            land_escalated_at_ms: Some(10_000_000 - 3_599_000),
-            ..Carry::default()
-        };
-        assert!(!effects(&decide(&sent, &s).1).contains(&ASK));
-        let due = Carry {
-            land_escalated_at_ms: Some(10_000_000 - 3_600_000),
-            ..Carry::default()
-        };
-        assert!(effects(&decide(&due, &s).1).contains(&ASK));
-    }
-
-    #[test_id(t0kh1i6)]
-    #[test]
-    fn no_land_escalation_while_a_leg_runs_under_the_limit_or_with_nothing_to_land() {
-        let running = stale_landing();
-        assert!(!effects(&decide(&Carry::default(), &running).1).contains(&ASK));
-        let young = Snapshot {
-            landing_active: false,
-            land_age_secs: Some(600),
-            ..stale_landing()
-        };
-        assert!(!effects(&decide(&Carry::default(), &young).1).contains(&ASK));
-        let nothing = Snapshot {
-            landing_active: false,
-            rows: Some(vec![]),
-            ..stale_landing()
-        };
-        assert!(!effects(&decide(&Carry::default(), &nothing).1).contains(&ASK));
-    }
-
     #[test_id(t5e3hyf)]
     #[test]
     fn the_escalation_ask_names_its_age_quotes_the_log_and_trims_the_trailing_newline() {
-        let w = land_escalation(900, "line one\nline two\n");
-        assert!(w.subject.contains("900s"), "{}", w.subject);
-        assert!(w.text.ends_with("line two\n"), "{:?}", w.text);
-        assert!(!w.text.ends_with("\n\n"));
-        assert_eq!(w.cause, LAND_ESCALATE_DEFAULT);
+        let input = serde_json::to_string(&landing_stale::escalation(900, "line one\nline two\n"))
+            .unwrap();
+        let w = write_of(&input, ASK).unwrap();
+        let mail = concierge_question(&w);
+        assert!(mail.subject.starts_with(landing_stale::SUBJECT), "{}", mail.subject);
+        assert!(mail.subject.contains("900s"), "{}", mail.subject);
+        assert!(mail.body.ends_with("line two\n"), "{:?}", mail.body);
+        assert!(!mail.body.ends_with("\n\n"));
+        assert_eq!(mail.default, landing_stale::DEFAULT);
     }
 
     #[test_id(tnhp17j)]
@@ -3126,101 +2768,18 @@ mod decision_tests {
         assert_eq!(next_due(&snap(), &Carry::default()), None);
     }
 
-    #[test_id(tna06fn)]
-    #[test]
-    fn a_stale_landing_wakes_the_pass_when_it_turns_stale_then_when_it_may_escalate_again() {
-        let s = Snapshot {
-            landing_active: false,
-            land_age_secs: Some(100),
-            ..stale_landing()
-        };
-        assert_eq!(next_due(&s, &Carry::default()), Some(1_000_000 + 501_000));
-        let stale = Snapshot {
-            land_age_secs: Some(700),
-            ..s
-        };
-        let carry = Carry {
-            land_escalated_at_ms: Some(2_000_000),
-            ..Carry::default()
-        };
-        assert_eq!(next_due(&stale, &carry), Some(2_000_000 + 3_600_000));
-    }
-
     #[test_id(thp2ejd)]
     #[test]
     fn a_wake_that_is_not_after_now_is_never_asked_for() {
-        let mut s = snap();
-        s.deny_expiry_ms = Some(1_000_000);
-        assert_eq!(next_due(&s, &Carry::default()), None);
-        s.deny_expiry_ms = Some(1_000_001);
-        assert_eq!(next_due(&s, &Carry::default()), Some(1_000_001));
-    }
-
-    fn listed(red_deny: &str) -> String {
-        serde_json::json!([
-            {"bead_id": "r1", "state": "REWORK", "holds": [], "tip": "t1", "red_deny": red_deny},
-            {"bead_id": "ok", "state": "READY", "holds": []}
-        ])
-        .to_string()
-    }
-
-    fn judged_under_empty() -> String {
-        spira_config::unit_tier::DenyList::parse("")
-            .unwrap()
-            .judged_id("r1")
-    }
-
-    #[test_id(t3ntvpe)]
-    #[test]
-    fn a_red_judged_under_another_deny_list_is_judged_again_and_one_under_the_same_is_not() {
-        let at_tip = |_: &str, t: &str| t == "t1";
-        let (ids, _) = rejudge_view(&listed("old-list"), at_tip, |_| Ok(String::new()), 100);
-        assert_eq!(ids, ["r1"]);
-        let (ids, _) = rejudge_view(
-            &listed(&judged_under_empty()),
-            at_tip,
-            |_| Ok(String::new()),
-            100,
-        );
-        assert!(ids.is_empty());
-    }
-
-    #[test_id(tqh0jdt)]
-    #[test]
-    fn a_red_off_its_tip_or_held_is_not_judged_again_and_the_deny_list_is_not_even_read() {
-        let off_tip = |_: &str, _: &str| false;
-        let denied = |_: u64| -> Result<String, String> { panic!("the deny list was read") };
+        let at = |last| Carry {
+            inference_last_ms: Some(last),
+            ..Carry::default()
+        };
+        assert_eq!(next_due(&snap(), &at(1_000_000 - 900_000)), None);
         assert_eq!(
-            rejudge_view(&listed("old"), off_tip, denied, 100),
-            (vec![], None)
+            next_due(&snap(), &at(1_000_000 - 899_999)),
+            Some(1_000_001)
         );
-        let held = serde_json::json!([{"bead_id": "r1", "state": "REWORK", "holds": ["ask"],
-            "tip": "t1", "red_deny": "old"}])
-        .to_string();
-        assert_eq!(
-            rejudge_view(&held, |_, _| true, denied, 100),
-            (vec![], None)
-        );
-    }
-
-    #[test_id(tccn4cy)]
-    #[test]
-    fn a_deny_list_that_cannot_be_read_judges_nothing_again_and_names_no_expiry() {
-        let out = rejudge_view(
-            &listed("old"),
-            |_, _| true,
-            |_| Err("no registry".into()),
-            100,
-        );
-        assert_eq!(out, (vec![], None));
-    }
-
-    #[test_id(txw3s03)]
-    #[test]
-    fn the_deny_list_s_next_lapse_is_returned_in_milliseconds() {
-        let text = "disabled\ttest:t0aaaaa\twhy\t500\n";
-        let (_, next) = rejudge_view(&listed("old"), |_, _| true, |_| Ok(text.into()), 100);
-        assert_eq!(next, Some(500_000));
     }
 
     #[test_id(tdflgge)]
@@ -3247,23 +2806,10 @@ mod decision_tests {
         TaskRig::new(1, SentinelPass::new(BTreeMap::new()).registration())
             .unwrap()
             .double(OBSERVE, move |_| Ok(json.clone()))
-            .double(LANDING_START, |_| Ok("started".into()))
     }
 
     fn asked(rig: &TaskRig, name: &str) -> usize {
         rig.requested().iter().filter(|q| q.name == name).count()
-    }
-
-    #[test_id(t356ta7)]
-    #[test]
-    fn a_tick_observes_and_a_snapshot_with_landable_work_starts_the_landing_leg() {
-        let mut s = snap();
-        s.rows = Some(vec![row("b1", "SUBMITTED")]);
-        let mut rig = rig(&s);
-        let (_, stream, kind) = SentinelPass::boot();
-        rig.tick(stream, kind).unwrap();
-        assert_eq!(asked(&rig, OBSERVE), 1);
-        assert_eq!(asked(&rig, LANDING_START), 1);
     }
 
     #[test_id(tosavsk)]
