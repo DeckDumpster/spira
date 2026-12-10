@@ -374,11 +374,13 @@ fn a_merged_round_opens_a_batch_keyed_by_the_round() {
         &cut.carry,
         &unreadable,
     );
-    assert_eq!(
-        names(&blind),
-        [BATCH_OPEN],
-        "with the store silent, the open's own refusal of a second batch holds"
+    assert!(
+        blind.effects.is_empty(),
+        "no open while the store cannot say which batch is open: {:?}",
+        names(&blind)
     );
+    assert_eq!(state_of(&blind.carry), State::Opening);
+    assert_eq!(blind.next_wake_ms, Some(NOW + CADENCE_MS));
 }
 
 #[test_id(to6yltf)]
@@ -559,23 +561,12 @@ fn an_opened_batch_is_open_and_asks_for_shots_at_the_opened_head() {
     );
 }
 
-#[test_id(t0yl10g)]
+#[test_id(tihb5qz)]
 #[test]
-fn a_pending_open_stays_opening_until_the_observe_sees_its_pr_and_adopts_the_batch() {
+fn the_observe_adopts_an_open_batch_whose_pr_holds_the_rounds_members_and_asks_no_second_open() {
     let open = opening(&["b1"]);
-    let pending = turn(
-        answer(
-            &open,
-            BATCH_OPEN,
-            Outcome::Succeeded(r#"{"pending":true}"#.into()),
-        ),
-        &open.carry,
-        &none(),
-    );
-    assert_eq!(state_of(&pending.carry), State::Opening);
-    assert!(pending.effects.is_empty());
     let with_pr = facts(&[batch_row(Some("9"), "b1:tip-b1")], "[]");
-    let adopted = turn(observed(pooled(&["b1"])), &pending.carry, &with_pr);
+    let adopted = turn(observed(pooled(&["b1"])), &open.carry, &with_pr);
     assert_eq!(state_of(&adopted.carry), State::Open);
     assert!(!names(&adopted).contains(&BATCH_OPEN.to_string()));
     let refused = step(State::Open, Trigger::BatchOpen).unwrap_err();
@@ -603,6 +594,11 @@ fn a_refused_open_writes_a_red_verdict_and_forgets_the_round() {
         "refused to open — b1 changed since the round was built (new patches); rebuild and retest"
     );
     assert_eq!(state_of(&moved.carry), State::Idle);
+    assert_eq!(
+        moved.next_wake_ms,
+        Some(NOW + CADENCE_MS),
+        "looked at again"
+    );
     let no_pr = refused(Outcome::Succeeded("{}".into()));
     assert_eq!(names(&no_pr), [VERDICT_WRITE]);
     assert_eq!(state_of(&no_pr.carry), State::Idle);

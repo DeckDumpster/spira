@@ -6,6 +6,7 @@
 extern crate spira_test_id;
 
 use std::collections::BTreeMap;
+use std::path::Path;
 use std::sync::Arc;
 
 use runtime::taskrig::TaskRig;
@@ -16,11 +17,37 @@ use testkit::lc_store::LcStore;
 
 const REPO: &str = "spira";
 
-fn pinned() -> BTreeMap<String, String> {
-    bf::KEYS
-        .iter()
-        .map(|k| (k.to_string(), "1".to_string()))
-        .collect()
+/// The host's settings: each key the row declares read as `1`.
+struct Pins(BTreeMap<String, String>);
+
+impl task_kernel::Settings for Pins {
+    fn task_config(&self) -> &BTreeMap<String, String> {
+        &self.0
+    }
+    fn run_dir(&self) -> &Path {
+        Path::new("run")
+    }
+    fn queue_dir(&self) -> &Path {
+        Path::new("queue")
+    }
+    fn repo_map(&self) -> &Path {
+        Path::new("repos.json")
+    }
+    fn wiki(&self) -> &Path {
+        Path::new("wiki")
+    }
+    fn observing(&self, _: &str) -> bool {
+        false
+    }
+}
+
+fn pins() -> Pins {
+    Pins(
+        bf::KEYS
+            .iter()
+            .map(|k| (k.to_string(), "1".to_string()))
+            .collect(),
+    )
 }
 
 /// A store holding one CERTIFIED item and one SUBMITTED one.
@@ -100,7 +127,7 @@ fn assembled(input: &str) -> Result<String, String> {
 fn a_tick_over_a_store_holding_one_certified_item_asks_to_open_its_batch_and_the_store_records_the_reads_under_the_task(
 ) {
     let store = served();
-    let mut rig = TaskRig::new(1, bf::registration(pinned()))
+    let mut rig = TaskRig::new(1, (bf::Row::<Pins, ()>::TASK.build)(&pins()))
         .expect("the row boots")
         .with_facts(Arc::new(StoreFacts {
             lc_socket: store.socket().to_path_buf(),

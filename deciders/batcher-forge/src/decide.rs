@@ -10,16 +10,13 @@ use decider::{
 use task_names::{CUT_WANTED, LOST_AT_RESTART, WORK_SUBMITTED};
 
 use super::{
-    decide_with, on_outcome, Act, Batch, Carry, Leg, Policy, Snapshot, ACTS, CADENCE_MS, EFFECTS,
-    EMITS, KEYS, NAME, OBSERVE, OBSERVE_DEADLINE_MS, STREAM,
+    decide_with, on_outcome, Act, Batch, Carry, Leg, Opened, Policy, Snapshot, ACTS, CADENCE_MS,
+    EFFECTS, EMITS, KEYS, NAME, OBSERVE, OBSERVE_DEADLINE_MS, STREAM,
 };
+pub use crate::batcher_local::{Flight, OPEN_EFFECTS, POOL};
 
-/// The fact name of the SUBMITTED and CERTIFIED rows, handed to the observe.
-pub const POOL: &str = "pool";
 /// The fact name of every repository's open rounds, read as `queue.step` reads them.
 pub const BATCHES: &str = crate::queue_step::BATCHES;
-/// The fact name of the effects the scheduler has asked for and not had answered.
-pub const OPEN_EFFECTS: &str = "open-effects";
 
 /// What the observe request is asked: the turn's time and the pool rows the store listed.
 #[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -37,12 +34,6 @@ pub struct Kept {
     pub carry: Carry,
     #[serde(default)]
     pub asked: BTreeMap<String, Flight>,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-pub struct Flight {
-    pub repo: String,
-    pub effect: String,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -143,6 +134,16 @@ fn flying(facts: &Facts) -> Result<BTreeMap<String, Vec<String>>, String> {
         }
     }
     Ok(by_repo)
+}
+
+/// An open answered with the members that moved, which opened nothing: a refusal, looked at again
+/// like a failed one.
+fn refused_open(effect: &str, outcome: &Outcome) -> bool {
+    let Outcome::Succeeded(body) = outcome else {
+        return false;
+    };
+    effect == super::BATCH_OPEN
+        && serde_json::from_str::<Opened>(body).is_ok_and(|o| !o.moved.is_empty())
 }
 
 impl Decide {
@@ -264,11 +265,11 @@ impl Decide {
                                 },
                             ),
                         };
-                        // An open about to be asked for is decided against the batch the store
-                        // records; when it cannot say, the open's own refusal of a second batch holds.
-                        let open = open_batches(input.facts)
-                            .ok()
-                            .and_then(|mut o| o.remove(&leg.repo));
+                        let open = open_batches(input.facts);
+                        let recorded = match &open {
+                            Ok(o) => Ok(o.get(&leg.repo)),
+                            Err(why) => Err(why.as_str()),
+                        };
                         let (next, acts) = on_outcome(
                             &input.carried.carry,
                             effect,
@@ -276,9 +277,13 @@ impl Decide {
                             body,
                             &leg,
                             input.now_ms,
-                            open.as_ref(),
+                            recorded,
                         );
-                        self.stepped(input, next, acts)
+                        let mut decision = self.stepped(input, next, acts);
+                        if open.is_err() || refused_open(effect, outcome) {
+                            decision.next_wake_ms = Some(input.now_ms + CADENCE_MS);
+                        }
+                        decision
                     }
                     Err(_) => self.unchanged(input),
                 }

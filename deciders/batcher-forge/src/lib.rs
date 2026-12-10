@@ -261,12 +261,12 @@ pub struct Opened {
     pub pr: String,
     #[serde(default)]
     pub head: String,
-    /// The round's batch is recorded and has no PR yet: neither opened nor refused.
-    #[serde(default)]
-    pub pending: bool,
     #[serde(default)]
     pub moved: Vec<String>,
 }
+
+/// A repository's open batch as the store records it, or why the store could not say.
+pub type Recorded<'a> = Result<Option<&'a Batch>, &'a str>;
 
 pub fn step(state: State, event: Trigger) -> Result<State, String> {
     table_step(NAME, TABLE, state, event)
@@ -295,8 +295,15 @@ impl Machine<'_> {
     }
 
     /// The round's batch: adopted when `open` is its batch with a PR, waited on while that batch
-    /// has none, otherwise asked for.
-    fn open(&mut self, open: Option<&Batch>) {
+    /// has none or the store cannot say, otherwise asked for.
+    fn open(&mut self, open: Recorded) {
+        let open = match open {
+            Ok(open) => open,
+            Err(why) => {
+                eprintln!("{NAME} {}: the open is not asked for while the store cannot say which batch is open: {why}", self.repo);
+                return;
+            }
+        };
         match open.filter(|b| same_members(&self.rc.members, b.members.iter().map(String::as_str)))
         {
             Some(b) if b.pr != 0 => {
@@ -490,7 +497,7 @@ impl Machine<'_> {
         }
     }
 
-    fn outcome(&mut self, effect: &str, ok: bool, body: &str, leg: &Leg, open: Option<&Batch>) {
+    fn outcome(&mut self, effect: &str, ok: bool, body: &str, leg: &Leg, open: Recorded) {
         let lost = !ok && body == task_names::LOST_AT_RESTART;
         match (self.rc.state, effect) {
             (State::Assembling, ASSEMBLE) if lost => self.acts.push(leg.act(effect)),
@@ -511,9 +518,7 @@ impl Machine<'_> {
                 } else {
                     Opened::default()
                 };
-                if o.pending {
-                    // `observe` waits on the record.
-                } else if !o.moved.is_empty() {
+                if !o.moved.is_empty() {
                     self.go(Trigger::MovedOrForeign);
                     self.verdict("red", &refused_moved(&o.moved));
                     self.reset();
@@ -537,7 +542,7 @@ impl Machine<'_> {
         }
     }
 
-    fn assembled(&mut self, a: Assembled, leg: &Leg, ok: bool, open: Option<&Batch>) {
+    fn assembled(&mut self, a: Assembled, leg: &Leg, ok: bool, open: Recorded) {
         if !a.base.is_empty() && self.rc.base_moved.as_ref().map(|b| &b.0) != Some(&a.base) {
             self.rc.base_moved = Some((a.base.clone(), self.now_ms));
         }
@@ -634,7 +639,7 @@ fn on_outcome(
     body: &str,
     leg: &Leg,
     now_ms: u64,
-    open: Option<&Batch>,
+    open: Recorded,
 ) -> (Carry, Vec<Act>) {
     let mut next = carry.clone();
     if effect == NOTE_LEFT_OUT {
