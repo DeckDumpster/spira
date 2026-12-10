@@ -274,10 +274,9 @@ fn steward_observe(env: &Env, input: &str) -> Result<String, String> {
         run: &env.run_dir,
         repo_of: &*env.checkout_of,
         git: &git,
-        allowed_secs: allowed
-            .trim()
-            .parse()
-            .map_err(|_| format!("SPIRA_STEWARD_DEADLINE_SECS is not a valid value: {allowed:?}"))?,
+        allowed_secs: allowed.trim().parse().map_err(|_| {
+            format!("SPIRA_STEWARD_DEADLINE_SECS is not a valid value: {allowed:?}")
+        })?,
         now_secs: (env.clock.now_ms() / 1000) as i64,
     };
     steward_change::observe(&asked, &at)
@@ -547,7 +546,8 @@ pub(crate) mod tests {
 
     #[test_id(t8lmhzg)]
     #[test]
-    fn a_submitted_tip_ahead_of_the_brief_is_read_through_the_programs_git_as_an_item_owed_a_pass() {
+    fn a_submitted_tip_ahead_of_the_brief_is_read_through_the_programs_git_as_an_item_owed_a_pass()
+    {
         use steward_change::{Asked, Item, Row, Snapshot};
         let root = testkit::TempDir::new("git-steward-observe");
         let mut env = env(root.path(), &Arc::default());

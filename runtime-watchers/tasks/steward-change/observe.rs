@@ -103,16 +103,15 @@ impl Looking<'_> {
             return Ok(None);
         };
         let git = |args: &[&str]| (self.git)(&checkout, args);
-        let Some(brief) = change_pass::read_brief(tip, &git)? else {
+        let Some(brief) = change_pass::read_brief(tip, git)? else {
             return Ok(None);
         };
         let base = git(&["merge-base", &land_ref, tip])?.trim().to_string();
         let range = format!("{base}..{tip}");
-        let changed: Vec<String> =
-            git(&["diff", "--name-only", "--no-renames", &range])? // BDQ_READ_CONSIDERED="git diff, no bead store"
-                .lines()
-                .map(str::to_string)
-                .collect();
+        let changed: Vec<String> = git(&["diff", "--name-only", "--no-renames", &range])? // BDQ_READ_CONSIDERED="git diff, no bead store"
+            .lines()
+            .map(str::to_string)
+            .collect();
         Ok(change_pass::select(&brief, &changed).map(|_| base))
     }
 
