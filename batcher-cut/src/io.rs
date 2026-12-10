@@ -3386,6 +3386,46 @@ fn red_test_results(results: &Path) -> Vec<(&'static str, serde_json::Value)> {
     .collect()
 }
 
+/// What a red round's kept results name: each red suite, and under the test phases their failed
+/// test ids.
+pub fn red_named(run: &Path, batch: &str, suites: &[String]) -> String {
+    let mut parts = vec![format!("red suites: {}", suites.join(", "))];
+    for (stage, v) in red_test_results(&round_results_dir(run, batch)) {
+        let failed: Vec<&str> = v["failed"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|n| n.as_str())
+            .collect();
+        if !failed.is_empty() {
+            parts.push(format!("{stage} failed: {}", failed.join(", ")));
+        }
+    }
+    parts.join("; ")
+}
+
+/// The kept output of the round's `workspace-build` step.
+pub fn workspace_build_output(run: &Path, batch: &str) -> Option<String> {
+    fs::read_to_string(round_results_dir(run, batch).join("workspace-build.out")).ok()
+}
+
+/// What `tip` changed against its merge-base with `base`, as `git diff` prints it.
+pub fn member_diff(repo: &Path, base: &str, tip: &str) -> Option<String> {
+    let git = |args: &[&str]| {
+        let o = crate::gitport::output(
+            spira_config::bounded::bounded("git")
+                .arg("-C")
+                .arg(repo)
+                .args(args),
+        )
+        .ok()
+        .filter(|o| o.status.success())?;
+        Some(String::from_utf8_lossy(&o.stdout).into_owned())
+    };
+    let mb = git(&["merge-base", base, tip])?;
+    git(&["diff", mb.trim(), tip])
+}
+
 fn test_phase_evidence(results: &Path) -> Vec<String> {
     let mut lines = Vec::new();
     for (stage, v) in red_test_results(results) {
@@ -6184,5 +6224,65 @@ mod handed_rows_tests {
         let row = serde_json::json!({"bead_id": "b1", "state": "CERTIFIED", "sifted_tip": "t1"});
         *env.lc_handed.lock().unwrap() = Some(vec![row]);
         assert_eq!(sifted_tips(&env).unwrap()["b1"], "t1");
+    }
+}
+
+#[cfg(test)]
+mod red_record_reads {
+    use super::*;
+    use spira_test_id::test_id;
+
+    fn git(dir: &Path, args: &[&str]) -> String {
+        let o = std::process::Command::new("git")
+            .arg("-C")
+            .arg(dir)
+            .args(["-c", "user.name=t", "-c", "user.email=t@t"])
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(
+            o.status.success(),
+            "{args:?}: {}",
+            String::from_utf8_lossy(&o.stderr)
+        );
+        String::from_utf8_lossy(&o.stdout).trim().to_string()
+    }
+
+    #[test_id(tr0wk9a)]
+    #[test]
+    fn a_members_diff_is_read_against_its_merge_base_and_the_kept_red_names_its_failed_tests() {
+        let dir = testkit::TempDir::new("red-record-reads");
+        let repo = dir.path().join("repo");
+        std::fs::create_dir(&repo).unwrap();
+        git(&repo, &["init", "-q", "-b", "main"]);
+        std::fs::write(repo.join("a.rs"), "pub fn gap(a: u64, b: u64, c: u64) {}\n").unwrap();
+        git(&repo, &["add", "."]);
+        git(&repo, &["commit", "-qm", "base"]);
+        git(&repo, &["checkout", "-qb", "m1"]);
+        std::fs::write(repo.join("a.rs"), "pub fn gap(a: u64, b: u64) {}\n").unwrap();
+        git(&repo, &["commit", "-qam", "m1"]);
+        let tip = git(&repo, &["rev-parse", "HEAD"]);
+        git(&repo, &["checkout", "-q", "main"]);
+        std::fs::write(repo.join("b.rs"), "x\n").unwrap();
+        git(&repo, &["add", "."]);
+        git(&repo, &["commit", "-qm", "moved"]);
+        let diff = member_diff(&repo, "main", &tip).expect("a diff");
+        assert!(
+            diff.contains("+++ b/a.rs") && diff.contains("+pub fn gap(a: u64, b: u64) {}"),
+            "{diff}"
+        );
+        assert!(!diff.contains("b.rs"), "{diff}");
+
+        let results = round_results_dir(dir.path(), "B1");
+        std::fs::create_dir_all(&results).unwrap();
+        std::fs::write(
+            results.join("unit.json"),
+            r#"{"verdict":"red","failed":["tm688r1","tkpcut1"]}"#,
+        )
+        .unwrap();
+        assert_eq!(
+            red_named(dir.path(), "B1", &["unit-tests".into()]),
+            "red suites: unit-tests; unit-tests failed: tm688r1, tkpcut1"
+        );
     }
 }

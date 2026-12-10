@@ -487,3 +487,88 @@ fn an_attribution_leg_the_unit_facts_show_exited_waits_for_its_own_unit_ran_and_
     assert_eq!(state_of(&d.carry), State::Certifying);
     assert_eq!(rc(&d.carry).members, members(&["b1"]));
 }
+
+fn recorded(record: RedRecord, ids: &[&str]) -> Round {
+    Round {
+        members: ids.iter().map(|i| i.to_string()).collect(),
+        tips: ids.iter().map(|i| format!("tip-{i}")).collect(),
+        red_record: Some(record),
+        ..red_round()
+    }
+}
+
+fn attributed_with_no_outcome(round: Round) -> Decision<Kept> {
+    let adopted = observed(&Kept::default(), red_listed(round.clone(), None));
+    assert_eq!(leg_asked(&adopted, CORPUS).why, ATTRIBUTE);
+    let ended = leg_ran(&adopted.carry, Exit::Code(0), "");
+    observed(&ended.carry, red_listed(round, None))
+}
+
+fn e0061(tied: &[(&str, &str)]) -> BuildTie {
+    BuildTie {
+        error: "error[E0061]: this function takes 3 arguments but 2 were supplied at tasks-intake/src/intake_filings.rs:180".into(),
+        note: "task-kernel/src/decide.rs:42".into(),
+        tied: tied.iter().map(|(m, l)| (m.to_string(), l.to_string())).collect(),
+    }
+}
+
+const MIN_GAP: &str = "+pub fn min_gap_ms(a: u64, b: u64) -> u64 {";
+
+#[test_id(tntgi70)]
+#[test]
+fn a_one_member_red_round_whose_attribution_ended_with_no_outcome_ejects_its_member_and_pauses_nothing() {
+    let record = RedRecord {
+        evidence: "unit-tests failed: tm688r1, tkpcut1".into(),
+        suites: vec!["unit-tests".into()],
+        build: vec![],
+    };
+    let d = attributed_with_no_outcome(recorded(record, &["b1"]));
+    let eject = leg_asked(&d, EJECT);
+    let held = eject.held.expect("the eject carries its reason");
+    assert_eq!(held.id, "b1");
+    assert!(held.reason.contains("tm688r1") && held.reason.contains("only change"), "{}", held.reason);
+    assert_eq!(held.csv, "unit-tests");
+    assert_eq!(asked(&d, PAUSE), 0);
+}
+
+#[test_id(tqxn4su)]
+#[test]
+fn a_build_red_tied_to_one_members_changed_definition_ejects_that_member_and_certifies_the_rest() {
+    let record = RedRecord {
+        evidence: "error[E0061]".into(),
+        suites: vec!["workspace-build".into()],
+        build: vec![e0061(&[("b2", MIN_GAP)]); 3],
+    };
+    let round = recorded(record, &["b1", "b2", "b3"]);
+    let d = attributed_with_no_outcome(round.clone());
+    let held = leg_asked(&d, EJECT).held.expect("held");
+    assert_eq!(held.id, "b2");
+    for quoted in ["E0061", "task-kernel/src/decide.rs:42", MIN_GAP] {
+        assert!(held.reason.contains(quoted), "{}", held.reason);
+    }
+    assert_eq!(asked(&d, PAUSE), 0);
+    let gone = reply(&d, EJECT, Outcome::Succeeded("{}".into()));
+    assert_eq!(state_of(&gone.carry), State::Certifying);
+    assert_eq!(rc(&gone.carry).members, members(&["b1", "b3"]));
+}
+
+#[test_id(tf654ji)]
+#[test]
+fn a_build_red_tied_to_two_members_or_to_none_still_pauses_with_no_outcome() {
+    for ties in [
+        vec![e0061(&[("b1", MIN_GAP), ("b2", MIN_GAP)])],
+        vec![e0061(&[("b1", MIN_GAP)]), e0061(&[("b2", MIN_GAP)])],
+        vec![e0061(&[])],
+    ] {
+        let record = RedRecord {
+            evidence: "error[E0061]".into(),
+            suites: vec!["workspace-build".into()],
+            build: ties,
+        };
+        let round = recorded(record, &["b1", "b2", "b3"]);
+        let adopted = observed(&Kept::default(), red_listed(round, None));
+        let ended = leg_ran(&adopted.carry, Exit::Code(0), "");
+        assert_eq!(asked(&ended, EJECT), 0);
+        assert!(leg_asked(&ended, PAUSE).why.contains("with no outcome"));
+    }
+}

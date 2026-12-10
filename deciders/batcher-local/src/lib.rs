@@ -341,6 +341,36 @@ pub struct Round {
     /// Members whose own gate went red while the round holds them, as `(id, tip, the gate's mark)`.
     #[serde(default)]
     pub gate_red: Vec<(String, String, String)>,
+    /// What the host read of the round's red from its kept results and its members' diffs.
+    #[serde(default)]
+    pub red_record: Option<RedRecord>,
+}
+
+/// What a red round's own record says, read by the host: the red named, and for a build red each
+/// compile error with the members whose diff changed the definition it names.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RedRecord {
+    /// The red suites and phases with their red test ids, or the build's first error line.
+    pub evidence: String,
+    /// The red suites, as `queue round eject --suites` names them.
+    #[serde(default)]
+    pub suites: Vec<String>,
+    /// One entry per compile error of a `workspace-build` red.
+    #[serde(default)]
+    pub build: Vec<BuildTie>,
+}
+
+/// A compile error and the members it is tied to.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BuildTie {
+    /// The error's line with the place it is at.
+    pub error: String,
+    /// Where the error's `defined here` note points, `<path>:<line>`; empty with no note.
+    #[serde(default)]
+    pub note: String,
+    /// Each member whose diff changed the named definition, with its changed line.
+    #[serde(default)]
+    pub tied: Vec<(String, String)>,
 }
 
 /// One admitted `queue.local` repository.
@@ -834,6 +864,9 @@ pub struct RepoCarry {
     /// The gate reds recorded against the round's members, `(id, tip, the gate's mark)`: evidence a pass ends on, never a reason to stop one.
     #[serde(default)]
     pub gate_red: Vec<(String, String, String)>,
+    /// The open round's red record as the host last read it.
+    #[serde(default)]
+    pub red_record: Option<RedRecord>,
     /// The batch the last reconcile dropped because the lifecycle had already settled it.
     #[serde(default)]
     pub reconciled: Option<String>,
@@ -1087,6 +1120,7 @@ impl RepoCarry {
             landing_base: self.landing_base.clone(),
             waiting: self.waiting,
             gate_red: self.gate_red.clone(),
+            red_record: self.red_record.clone(),
             recut: self.recut.clone(),
             ..RepoCarry::default()
         }
@@ -1132,6 +1166,7 @@ impl RepoCarry {
             landing_base: round.landing_base.clone(),
             waiting: round.waiting,
             gate_red: round.gate_red.clone(),
+            red_record: round.red_record.clone(),
             recut: round.recut.clone(),
             ..self
         }
@@ -2453,6 +2488,7 @@ impl Machine<'_> {
             .filter(|(_, _, mark)| cut::mark_bars_tip(mark))
             .cloned()
             .collect();
+        self.rc.red_record = open.red_record.clone();
     }
 
     /// Ejects, ahead of any attribution and before another pass starts, each member whose own gate
@@ -3279,6 +3315,58 @@ impl Machine<'_> {
         );
     }
 
+    /// The attribution ended with no verdict: the member the round's own record ties to the red is
+    /// ejected and the rest are certified again. True when it asked for the eject.
+    pub fn eject_the_one_the_record_ties(&mut self) -> bool {
+        let Some((id, reason)) = self.tied_member() else {
+            return false;
+        };
+        eprintln!("{NAME} {}: attribution ended with no outcome; ejecting {id}: {reason}", self.repo);
+        let csv = self.rc.red_record.as_ref().map(|r| r.suites.join(",")).unwrap_or_default();
+        self.hold_eject(cut::HeldEject {
+            id,
+            reason,
+            csv,
+            said: String::new(),
+        });
+        true
+    }
+
+    /// The one member the record ties to the red, and the evidence that ties it.
+    pub fn tied_member(&self) -> Option<(String, String)> {
+        let record = self.rc.red_record.as_ref();
+        if let [(id, _)] = self.rc.members.as_slice() {
+            let named = record.map(|r| r.evidence.clone()).filter(|e| !e.is_empty())?;
+            return Some((
+                id.clone(),
+                format!("{named}; {id} is the round's only change against its base"),
+            ));
+        }
+        let ties = &record?.build;
+        let first = ties.first()?;
+        let id = &first.tied.first()?.0;
+        let same = ties
+            .iter()
+            .all(|t| matches!(t.tied.as_slice(), [(m, _)] if m == id))
+            && self.rc.members.iter().any(|(m, _)| m == id);
+        if !same {
+            return None;
+        }
+        let mut lines: Vec<String> = ties
+            .iter()
+            .map(|t| {
+                let line = &t.tied[0].1;
+                if t.note.is_empty() {
+                    format!("{} changed by {id}: {line}", t.error)
+                } else {
+                    format!("{} (defined here: {}) changed by {id}: {line}", t.error, t.note)
+                }
+            })
+            .collect();
+        lines.dedup();
+        Some((id.clone(), format!("workspace-build red tied to {id}: {}", lines.join("; "))))
+    }
+
     /// Keeps the identity of the attribution now ending with no outcome.
     pub fn record_no_outcome(&mut self) {
         let Some(batch) = self.rc.batch.clone() else {
@@ -3316,6 +3404,7 @@ impl Machine<'_> {
     }
 
     pub fn adopt(&mut self, open: &Round, st: &pace::State, repo: &Repo) {
+        self.rc.red_record = open.red_record.clone();
         self.rc.base = open.base.clone();
         self.rc.landing_base = repo.base_sha.clone();
         self.rc.pace = Pace::of(
@@ -3819,6 +3908,7 @@ impl Machine<'_> {
                         "local corpus red — held before reaching CI: {why}"
                     ));
                 }
+                None if self.eject_the_one_the_record_ties() => {}
                 None => {
                     self.go(Trigger::RerunBlocked);
                     let said = out

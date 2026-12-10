@@ -18,12 +18,50 @@ pub struct CompileError {
     pub message: String,
     pub file: String,
     pub line: u32,
+    /// Where the error's `note: … defined here` points, when it has one.
+    pub defined: Option<Defined>,
+}
+
+/// The item a `defined here` note points at: its file, line and identifier.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Defined {
+    pub file: String,
+    pub line: u32,
+    pub item: String,
+}
+
+/// `file:line:col` of a `--> ` location line.
+fn location(l: &str) -> Option<(String, u32, usize)> {
+    let at = l.trim_start().strip_prefix("--> ")?;
+    let mut p = at.rsplitn(3, ':');
+    let col = p.next()?.parse().ok()?;
+    let line = p.next()?.parse().ok()?;
+    Some((p.next()?.to_string(), line, col))
+}
+
+/// The identifier starting at the note's column, read from the snippet line rustc prints under it.
+fn defined_here(block: &[&str]) -> Option<Defined> {
+    let note = block
+        .iter()
+        .position(|l| l.starts_with("note: ") && l.trim_end().ends_with(" defined here"))?;
+    let rest = &block[note + 1..];
+    let (file, line, col) = rest.first().and_then(|l| location(l))?;
+    let source = rest.iter().find_map(|l| {
+        let (gutter, code) = l.split_once('|')?;
+        (gutter.trim() == line.to_string()).then(|| code.strip_prefix(' ').unwrap_or(code))
+    })?;
+    let item: String = source
+        .chars()
+        .skip(col.checked_sub(1)?)
+        .take_while(|c| c.is_alphanumeric() || *c == '_')
+        .collect();
+    (!item.is_empty()).then_some(Defined { file, line, item })
 }
 
 pub fn compile_errors(stderr: &str) -> Vec<CompileError> {
+    let lines: Vec<&str> = stderr.lines().collect();
     let mut out = Vec::new();
-    let mut lines = stderr.lines().peekable();
-    while let Some(l) = lines.next() {
+    for (i, l) in lines.iter().enumerate() {
         let Some(rest) = l.strip_prefix("error") else {
             continue;
         };
@@ -33,23 +71,58 @@ pub fn compile_errors(stderr: &str) -> Vec<CompileError> {
         if !(head.is_empty() || (head.starts_with('[') && head.ends_with(']'))) {
             continue;
         }
-        let at = lines
-            .by_ref()
-            .take(3)
-            .find_map(|n| n.trim_start().strip_prefix("--> ").map(str::to_string));
-        let Some(at) = at else { continue };
-        let mut p = at.rsplitn(3, ':');
-        let (_col, line, file) = (p.next(), p.next().and_then(|n| n.parse().ok()), p.next());
-        if let (Some(line), Some(file)) = (line, file) {
-            out.push(CompileError {
-                head: format!("error{head}"),
-                message: message.to_string(),
-                file: file.to_string(),
-                line,
-            });
-        }
+        let after = &lines[i + 1..];
+        let Some((file, line, _)) = after.iter().take(3).find_map(|n| location(n)) else {
+            continue;
+        };
+        let end = after
+            .iter()
+            .position(|n| n.starts_with("error") || n.starts_with("warning"))
+            .unwrap_or(after.len());
+        out.push(CompileError {
+            head: format!("error{head}"),
+            message: message.to_string(),
+            file,
+            line,
+            defined: defined_here(&after[..end]),
+        });
     }
     out
+}
+
+/// The added line of `diff` (whole `git diff` text) in `file` that defines `item`, matched on
+/// the whole identifier.
+pub fn changed_definition(diff: &str, file: &str, item: &str) -> Option<String> {
+    let mut current = "";
+    for l in diff.lines() {
+        if let Some(f) = l.strip_prefix("+++ ") {
+            current = f.strip_prefix("b/").unwrap_or(f);
+        } else if current == file && l.starts_with('+') && has_word(l, item) && defines(l, item) {
+            return Some(l.to_string());
+        }
+    }
+    None
+}
+
+/// The members whose diff (whole `git diff` text) changed the definition of an item the error
+/// names: through its `defined here` note, or an item its message quotes at the error's own path.
+/// Each member comes with its first such changed line.
+pub fn definition_ties(e: &CompileError, diffs: &[(Id, String)]) -> Vec<(Id, String)> {
+    let named: Vec<(&str, String)> = e
+        .defined
+        .iter()
+        .map(|d| (d.file.as_str(), d.item.clone()))
+        .chain(quoted(&e.message).into_iter().map(|i| (e.file.as_str(), i)))
+        .collect();
+    diffs
+        .iter()
+        .filter_map(|(id, diff)| {
+            named
+                .iter()
+                .find_map(|(file, item)| changed_definition(diff, file, item))
+                .map(|line| (id.clone(), line))
+        })
+        .collect()
 }
 
 fn quoted(message: &str) -> Vec<String> {
