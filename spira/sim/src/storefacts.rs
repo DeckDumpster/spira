@@ -12,6 +12,9 @@ use serde_json::{json, Value};
 
 use crate::loopworld::{Lc, World, BASE, RUNE};
 
+/// The store server's grant verdict before its startup check has run: the world holds no content store.
+const WRITER_GRANTS_UNCHECKED: &str = r#"{"checked_at":null,"writer":false,"missing":[],"error":null}"#;
+
 /// A declared fact the world could not answer: the task, the fact it declared, and why.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Unanswered {
@@ -73,6 +76,7 @@ impl WorldFacts {
             ["mend-watch", "--times"] => Ok(String::new()),
             ["list-asks", "--state", "OPEN"] => self.open_asks(),
             ["ops-refusals", window] => self.ops_refusals(window),
+            ["writer-grants"] => Ok(WRITER_GRANTS_UNCHECKED.to_string()),
             ["requeue-orphans", "--actor", _] => self.requeue_orphans(),
             other => Err(format!("the call {other:?} is not modelled")),
         }
@@ -738,6 +742,7 @@ mod tests {
             fixture("mends_seen", "list", &["mend-watch", "--seen", "f"], &seen),
             fixture("refusals", "list", &["ops-refusals", "86400"], &seen),
             fixture("fortnight", "list", &["ops-refusals", "1209600"], &seen),
+            fixture("grants", "list", &["writer-grants"], &seen),
             fixture("orphans", "list", &["requeue-orphans", "--actor", "reconciler"], &seen),
             fixture("orphans_applied", "list", &["requeue-orphans", "--actor", "reconciler", "--apply"], &seen),
         ];
@@ -752,6 +757,7 @@ mod tests {
         assert!(by("mends_seen").is_err_and(|why| why.contains("not modelled")));
         assert!(by("refusals").is_ok_and(|a| a.contains("\"classes\":[]")));
         assert!(by("fortnight").is_err_and(|why| why.contains("not modelled")));
+        assert!(by("grants").is_ok_and(|a| a.contains("\"checked_at\":null")));
         assert_eq!(by("orphans"), Ok(r#"{"orphans":[],"repos":{}}"#.to_string()));
         assert!(by("orphans_applied").is_err_and(|why| why.contains("not modelled")));
     }

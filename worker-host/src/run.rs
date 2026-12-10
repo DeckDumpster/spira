@@ -101,7 +101,7 @@ pub const TABLE: &[(&str, Runner)] = &[
         Watched(&env.world()).design_asks_snapshot()
     }),
     (writer_grants::OBSERVE, |env, _input| {
-        Watched(&env.world()).writer_grants_snapshot()
+        Watched(&env.world()).writer_grants_activating()
     }),
     (intake_filings::OBSERVE, |env, input| {
         intake_filings::observe(&*env.filings, input)
