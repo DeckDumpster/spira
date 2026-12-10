@@ -2272,6 +2272,91 @@ pub(crate) mod verdict_run {
         assert!(!ops.contains_key("CLAUDE_CONFIG_DIR"), "{ops:?}");
     }
 
+    /// A launcher whose session asks `door` three things while it runs: its own item, another
+    /// item, and its own item as another persona. Each answer's exit code is kept.
+    struct Asks(Mutex<Vec<i64>>);
+    impl Launcher for Asks {
+        fn run(&self, spec: &SessionSpec, _: &Stop) -> i32 {
+            use std::io::{Read, Write};
+            for argv in [
+                ["work", "sp-x", "show", ""],
+                ["work", "sp-y", "show", ""],
+                ["work", "sp-x", "done", "--actor"],
+            ] {
+                let argv: Vec<&str> = argv.iter().copied().filter(|a| !a.is_empty()).collect();
+                let argv = if argv.last() == Some(&"--actor") {
+                    [argv, vec!["steward"]].concat()
+                } else {
+                    argv
+                };
+                let mut s =
+                    std::os::unix::net::UnixStream::connect(&spec.env["SPIRA_LC_SOCKET"]).unwrap();
+                s.write_all(format!("{}\n", serde_json::json!(argv)).as_bytes())
+                    .unwrap();
+                let mut answer = String::new();
+                s.read_to_string(&mut answer).unwrap();
+                let head: serde_json::Value =
+                    serde_json::from_str(answer.lines().next().unwrap()).unwrap();
+                self.0
+                    .lock()
+                    .unwrap()
+                    .push(head["exit_code"].as_i64().unwrap());
+            }
+            0
+        }
+    }
+
+    #[test_id(tgv9gaz)]
+    #[test]
+    fn a_session_asks_the_service_only_for_its_own_item_as_its_own_rune() {
+        let _otel = OTEL.lock().unwrap_or_else(|e| e.into_inner());
+        let root = testkit::TempDir::new("dwarf-door-asks");
+        let service = std::os::unix::net::UnixListener::bind(root.join("lc.sock")).unwrap();
+        let reached = std::thread::spawn(move || {
+            use std::io::{BufRead, Write};
+            let (mut s, _) = service.accept().unwrap();
+            let mut line = String::new();
+            std::io::BufReader::new(&s).read_line(&mut line).unwrap();
+            s.write_all(b"{\"exit_code\":0,\"len\":0}\n").unwrap();
+            line
+        });
+        let mut vars = super::super::complete_vars();
+        vars.insert("SPIRA_REPO".into(), "shared".into());
+        vars.insert(
+            "SPIRA_LC_SOCKET".into(),
+            root.join("lc.sock").display().to_string(),
+        );
+        let asks = Asks(Default::default());
+        let cwd = std::env::current_dir().unwrap();
+        let res = with_run_launching(
+            vars,
+            &NoBd,
+            Dirty(vec![]),
+            &Lc,
+            &|| 0,
+            &Seams(Default::default()),
+            &Mute::default(),
+            &asks,
+            "",
+            |r| {
+                r.s.logf = Some(root.join("log"));
+                r.conf.run = root.join("run");
+                let bin = root.join("model-bin");
+                std::fs::create_dir_all(&bin).unwrap();
+                testkit::write_exe(bin.join("work"), "#!/bin/sh\n");
+                r.d.env.set(
+                    spira_config::release_env::MODEL_BIN_OVERRIDE_ENV,
+                    &bin.display().to_string(),
+                );
+                r.session(root.path()).map_err(|a| format!("{a:?}"))
+            },
+        );
+        std::env::set_current_dir(cwd).unwrap();
+        res.unwrap();
+        assert_eq!(*asks.0.lock().unwrap(), vec![0, 3, 3]);
+        assert_eq!(reached.join().unwrap().trim(), r#"["work","sp-x","show"]"#);
+    }
+
     #[test_id(t5pg2t3)]
     #[test]
     fn a_session_is_given_its_own_door_and_never_the_services_socket() {

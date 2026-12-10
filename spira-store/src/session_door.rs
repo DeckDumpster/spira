@@ -17,7 +17,7 @@ use std::sync::{Arc, Mutex};
 const MAX_BODY: u64 = 16 << 20;
 const CANNOT_TELL: i32 = 2;
 
-const BOUND_VERBS: &[&str] = &[
+pub const BOUND_VERBS: &[&str] = &[
     "show",
     "note",
     "submit",
@@ -33,7 +33,7 @@ const BOUND_VERBS: &[&str] = &[
     "verdict",
 ];
 
-const LANE_VERBS: &[&str] = &[
+pub const LANE_VERBS: &[&str] = &[
     "ask",
     "read",
     "list",
@@ -577,6 +577,19 @@ mod tests {
     }
 
     #[test_id(txa2xgp)]
+    #[test]
+    fn a_request_that_arrives_as_the_door_closes_is_not_applied() {
+        let mut rig = rig(answered("", ""));
+        let mut early = UnixStream::connect(&rig.path).unwrap();
+        drop(rig.door.take());
+        let _ = early.write_all(&argv_line(&["work", "sp-a", "show"]));
+        let mut said = Vec::new();
+        let _ = early.read_to_end(&mut said);
+        assert!(said.is_empty(), "{said:?}");
+        assert!(rig.seen.try_recv().is_err());
+    }
+
+    #[test_id(te68rxy)]
     #[test]
     fn a_door_that_has_closed_answers_nothing_and_applies_nothing() {
         let mut rig = rig(answered("", ""));
