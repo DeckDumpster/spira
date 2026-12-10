@@ -6166,6 +6166,7 @@ mod tests {
         }
     }
 
+    #[test_id(tvm9bhd)]
     #[test]
     fn a_retired_item_is_dropped_with_its_text_unless_it_is_in_delivery() {
         for state in [BeadState::Ready, BeadState::Rework, BeadState::Working] {
