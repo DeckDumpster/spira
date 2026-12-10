@@ -85,6 +85,7 @@ fn a_green_round_no_pass_drives_is_landed_on_its_pass() {
     assert_eq!(state_of(&d.carry), State::Landing);
 }
 
+#[test_id(te2qnbt)]
 #[test]
 fn a_green_round_whose_evidence_is_no_longer_in_force_is_certified_again_not_landed() {
     let green = Round {

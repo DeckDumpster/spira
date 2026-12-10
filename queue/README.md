@@ -233,6 +233,30 @@ and pages on the second, an over-cap pass is certified once more and then report
 the round left open. A member aboard several consecutive faulted passes is ejected. If the landing ref moved
 during the pass, the tree is rebuilt once and judged again.
 
+### A round of a repository with a check policy
+
+A `queue.local` repository with a check policy (`spira-config repo policy`) is certified by its operator's
+**round checks**, never by the tree. `round certify` runs each registered round check once on the round's
+head, on a round VM (`round-vm run --policy-run`), whatever `.spira/testenv.toml` the tree declares or omits.
+Each check leaves its own result and output (`check.<name>.result`, `check.<name>.out`); a red names the
+registered check, and `round eject --suites` accepts that name. The ejected member's next gate runs the gate
+checks only: a round check is never forced into a gate. A fixture that is missing or of another digest, or a
+policy that cannot be read, is a pass with no verdict that names the cause: no check starts and no member is
+counted or ejected. Over-cap, lost-VM and deny-list handling are those of a `ci_entry` round.
+
+A green pass records in the tree certificate the round identity (`policy=`), each fixture's name and digest
+(`fixture=`), the checks that ran (`suites=`, `name@digest` each), and the head and tree. The identity is the
+one read when the pass started. Every place that accepts round evidence requires a recorded pass of all the
+registered round checks for that exact tree under the identity in force: `round land`, `land-local`,
+`hand-land`, `round certify --attest` (`--ran N` alone is refused, naming `round certify <batch>`),
+`round certify` on a round that is already green, and `round stage-test` / `promote` (a staged pass runs the
+round checks and is attested only if its identity is still in force; otherwise the promoted round gets a
+pass of its own). A new commit with the same tree keeps its evidence. A green round whose identity is no
+longer in force is refused at landing, naming what changed; `round certify` then runs the current round
+checks on it (the lifecycle accepts `PassStarted` from `GREEN`), and the batcher does this without a person.
+`SPIRA_LAND_UNGATED` still lands and is recorded as ungated; a change wholly on the text-only list still
+lands on its lint. A repository with no policy is unchanged.
+
 ### Ejecting and attributing
 
 A red round is not sent back whole. The caller, normally `batcher-cut`, finds which member owns each red and

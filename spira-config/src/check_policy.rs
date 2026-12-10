@@ -529,6 +529,7 @@ mod tests {
 
     const WITH_ROUND: &str = "[[round_check]]\nname = \"full\"\nargv = [\"make\", \"all\"]\nimage = \"img\"\nfixtures = [\"data\"]\n";
 
+    #[test_id(tx5qoiu)]
     #[test]
     fn a_queue_local_policy_needs_both_lists_and_only_it_takes_round_checks() {
         let gate_only = CheckPolicy::parse("r", GOOD).unwrap();
@@ -546,6 +547,7 @@ mod tests {
         assert!(refusal("r", "pr", &both).unwrap().contains("repo policy rm r"));
     }
 
+    #[test_id(tc71qc4)]
     #[test]
     fn the_round_identity_moves_with_round_checks_and_their_fixtures_not_the_gate_checks() {
         let base = CheckPolicy::parse("r", &format!("{GOOD}{WITH_ROUND}")).unwrap();
@@ -562,6 +564,7 @@ mod tests {
         assert_eq!(base.identity(), round.identity());
     }
 
+    #[test_id(tk9c2c1)]
     #[test]
     fn a_name_in_both_lists_is_one_check() {
         let same = GOOD.replace("[[fixture]]", "[[round_check]]\nname = \"lint\"\nargv = [\"sh\", \"-c\", \"true\"]\nimage = \"img\"\nfixtures = [\"data\"]\n[[fixture]]");

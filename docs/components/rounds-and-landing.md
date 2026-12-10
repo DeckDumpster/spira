@@ -147,6 +147,16 @@ Within a pass, each suite or step leaves a result whose first word is passing (`
 | `forge` | the single seam onto the forge | [README](../../forge/README.md) |
 | `broker` | narrow, audited access to forge data and short-lived credentials | [README](../../broker/README.md) |
 
+## A repository with a check policy
+
+A `queue.local` repository may register, with `spira-config repo policy`, fast gate checks and full round
+checks, and fixtures with registered digests. Its round runs each registered round check once on a round VM
+(never the tree's declaration, which a member could rewrite), records a pass in the tree certificate under
+the round identity and the fixtures' digests, and lands only on such a pass for the exact tree under the
+identity in force. A change to the registered round checks or fixtures makes a green round unlandable until
+`round certify` runs the current ones on it; a change to the gate checks alone does not. See `queue`'s
+README, "A round of a repository with a check policy".
+
 ## Contracts with other groups
 
 What this group needs:

@@ -205,6 +205,7 @@ mod tests {
 
     const ROUND: &str = "[[round_check]]\nname = \"full\"\nargv = [\"make\"]\nimage = \"img\"\n";
 
+    #[test_id(tetfg4c)]
     #[test]
     fn a_queue_local_policy_needs_both_lists_and_a_push_repository_takes_no_round_checks() {
         let b = doc("queue.local");

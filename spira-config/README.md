@@ -116,11 +116,21 @@ sha256 = "<64 hex digits>"    # what `repo policy digest <path>` prints
 The policy lives in `[repo.<name>.check_policy]`, outside every checkout. It is refused, naming the
 repository and the field, when it is written and when it is read, if it has an unknown field, a duplicate or
 undeclared name, an empty check list or `argv`, a malformed digest, or a check that has both `needs` and
-`fixtures`. It is refused on a repository whose verdict is not what lands a change (`pr`, `queue.forge`,
-`queue.local`) and on the home repository; changing a repository's mode to a refused one while it has a policy
+`fixtures`. It is refused on a repository whose verdict is not what lands a change (`pr`, `queue.forge`)
+and on the home repository; changing a repository's mode to a refused one while it has a policy
 is refused too, and the refusal names `repo policy rm`. A policy that cannot be read is an error for every
 reader; none falls back to the tree's declaration. A directory's digest covers every relative path and every
 file's content; a symlink is refused.
+
+A `queue.local` repository's policy has two independent lists: `[[check]]`, the fast gate checks each
+candidate passes, and `[[round_check]]`, the full round checks of the combined round, of the same shape and
+drawing on the same fixtures. A check may be in either list or both; a name in both is one check and must
+be declared alike. `repo policy set` refuses a `queue.local` policy with either list empty, and round checks
+on any other mode, naming the field. The **round identity** (`show` prints it as `round identity`) is a digest
+over the round checks and the registered digests of the fixtures they name, so changing only the gate checks
+leaves round evidence valid, and the reverse. A round of such a repository is certified by running every
+round check, and lands only on a recorded pass of them for its tree under the identity in force
+(see `queue`'s README).
 
 A check whose `argv` runs a script from the candidate's tree leaves that script in the candidate's hands:
 the policy fixes what runs, not what a script of the tree does.

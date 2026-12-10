@@ -99,6 +99,7 @@ fn runs(t: &T, check: &str) -> usize {
         .unwrap_or(0)
 }
 
+#[test_id(tw1dxk7)]
 #[test]
 fn a_failing_round_check_is_red_whatever_the_member_declares_and_nothing_lands() {
     for declares in [true, false] {
@@ -131,6 +132,7 @@ fn a_failing_round_check_is_red_whatever_the_member_declares_and_nothing_lands()
     }
 }
 
+#[test_id(t3vmyw5)]
 #[test]
 fn the_slow_round_check_runs_once_in_the_round_and_the_round_lands_without_an_attest() {
     let (t, doc) = policy_world();
@@ -154,6 +156,7 @@ fn the_slow_round_check_runs_once_in_the_round_and_the_round_lands_without_an_at
     assert_eq!(runs(&t, "slow"), 1, "landing earned nothing again");
 }
 
+#[test_id(tndnqq6)]
 #[test]
 fn a_green_round_lands_only_under_the_round_checks_and_fixture_digests_in_force() {
     let (t, doc) = policy_world();
@@ -209,6 +212,7 @@ fn a_green_round_lands_only_under_the_round_checks_and_fixture_digests_in_force(
     assert!(t.err().contains("no round GREEN"), "{}", t.err());
 }
 
+#[test_id(tzeoume)]
 #[test]
 fn a_changed_round_check_makes_certify_run_the_current_checks_on_the_green_round_and_it_lands() {
     let (t, doc) = policy_world();
@@ -224,6 +228,7 @@ fn a_changed_round_check_makes_certify_run_the_current_checks_on_the_green_round
     assert_eq!(t.landed_ref().as_deref(), Some("merged-tb"));
 }
 
+#[test_id(tpzegzg)]
 #[test]
 fn a_certify_of_a_green_round_under_the_checks_in_force_earns_nothing_again() {
     let (t, _doc) = policy_world();
@@ -233,6 +238,7 @@ fn a_certify_of_a_green_round_under_the_checks_in_force_earns_nothing_again() {
     assert_eq!(runs(&t, "slow"), 1);
 }
 
+#[test_id(t6ztnbd)]
 #[test]
 fn attest_with_ran_alone_is_refused_until_a_pass_of_the_round_checks_is_recorded() {
     let (t, _doc) = policy_world();
@@ -249,6 +255,7 @@ fn attest_with_ran_alone_is_refused_until_a_pass_of_the_round_checks_is_recorded
     assert_eq!(runs(&t, "slow"), 1);
 }
 
+#[test_id(t1la6t0)]
 #[test]
 fn a_fixture_of_another_digest_is_a_pass_with_no_verdict_and_no_member_is_ejected() {
     let (t, doc) = policy_world();
@@ -263,6 +270,7 @@ fn a_fixture_of_another_digest_is_a_pass_with_no_verdict_and_no_member_is_ejecte
     assert!(!gate::cert::path(&t.s().run.join("verdicts"), "spira", super::round::T_ROUND).unwrap().exists());
 }
 
+#[test_id(tzrcgot)]
 #[test]
 fn a_member_ejected_on_a_round_check_red_is_gated_next_by_the_gate_checks_only() {
     let (t, _doc) = policy_world();
@@ -285,6 +293,7 @@ fn a_member_ejected_on_a_round_check_red_is_gated_next_by_the_gate_checks_only()
     assert!(!t.lib.has("bead_reopen sp-b eject-red slow"));
 }
 
+#[test_id(t5mlcju)]
 #[test]
 fn a_staged_pass_is_attested_at_promotion_only_while_its_identity_is_in_force() {
     for changed in [false, true] {

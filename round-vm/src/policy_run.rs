@@ -152,6 +152,7 @@ mod tests {
         p.round_run()
     }
 
+    #[test_id(tusovzo)]
     #[test]
     fn a_check_runs_in_its_image_with_its_fixture_read_only_and_leaves_its_own_result() {
         let d = testkit::TempDir::new("policy-run-entry");
@@ -169,6 +170,7 @@ mod tests {
         assert!(e.contains("rm -rf \"$fx\""), "the staged fixtures are removed");
     }
 
+    #[test_id(tndltoc)]
     #[test]
     fn a_policy_run_is_the_vm_entry_run_in_the_clone_and_takes_no_ci_entry() {
         let d = testkit::TempDir::new("policy-run-args");
@@ -190,6 +192,7 @@ mod tests {
         assert!(e.contains("--policy-run") && e.contains("--ci-entry"), "{e}");
     }
 
+    #[test_id(t8t3qtr)]
     #[test]
     fn staging_verifies_the_copy_that_is_pushed_and_refuses_another_digest() {
         let d = testkit::TempDir::new("policy-run-stage");
