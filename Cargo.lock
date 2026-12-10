@@ -907,6 +907,7 @@ name = "hel"
 version = "1.0.0"
 dependencies = [
  "cockpit-collect",
+ "deciders",
  "forge",
  "runtime",
  "serde_json",
@@ -1820,17 +1821,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "ed2bf2547551a7053d6fdfafda3f938979645c44812fbfcda098faae3f1a362d"
 dependencies = [
  "bitflags",
-]
-
-[[package]]
-name = "refusal-watch"
-version = "0.1.0"
-dependencies = [
- "incident",
- "serde_json",
- "spira-store",
- "spira-test-id",
- "testkit",
 ]
 
 [[package]]
@@ -3308,6 +3298,8 @@ version = "0.1.0"
 dependencies = [
  "bead",
  "ctx-meter",
+ "decider",
+ "deciders",
  "hel",
  "inotify",
  "install",
@@ -3317,6 +3309,7 @@ dependencies = [
  "ring",
  "round-vm",
  "runtime",
+ "runtime-host",
  "serde",
  "serde_json",
  "sha2",
@@ -3330,6 +3323,7 @@ dependencies = [
  "store-view",
  "task-declaration",
  "task-kernel",
+ "testkit",
  "tsd",
 ]
 
@@ -3337,11 +3331,13 @@ dependencies = [
 name = "tasks-watch"
 version = "0.1.0"
 dependencies = [
+ "decider",
+ "deciders",
  "incident",
  "perf-watch",
  "reconciler-engine",
- "refusal-watch",
  "runtime",
+ "runtime-host",
  "runtime-watch",
  "serde",
  "serde_json",
@@ -3355,6 +3351,7 @@ dependencies = [
  "store-view",
  "task-declaration",
  "task-kernel",
+ "testkit",
 ]
 
 [[package]]

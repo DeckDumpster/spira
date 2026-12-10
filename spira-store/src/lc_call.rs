@@ -260,7 +260,7 @@ pub fn is_read(argv: &[String]) -> bool {
     matches!(
         a.as_slice(),
         [
-            "show" | "list" | "history" | "stats" | "claimable" | "topics",
+            "show" | "list" | "history" | "stats" | "claimable" | "topics" | "ops-refusals",
             ..
         ] | [
             "content",
@@ -1490,6 +1490,7 @@ mod tests {
             &["fact", "list", "--ids", "x"],
             &["journal", "has-done", "x"],
             &["task-reads"],
+            &["ops-refusals", "86400"],
         ] {
             assert!(is_read(&s(r)), "{r:?}");
         }
