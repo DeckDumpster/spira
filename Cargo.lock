@@ -1067,6 +1067,12 @@ dependencies = [
 name = "incident-pure"
 version = "0.1.0"
 dependencies = [
+ "desired-state-pure",
+ "reconciler-pure",
+ "round-codes",
+ "serde",
+ "serde_json",
+ "sha2",
  "spira-test-id",
 ]
 

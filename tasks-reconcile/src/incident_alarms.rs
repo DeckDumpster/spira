@@ -332,7 +332,7 @@ pub fn observe(o: &Observed) -> Result<String, String> {
     )
     .map_err(|e| format!("section snapshot answered non-JSON: {e}"))?;
     let attempts =
-        incident::alarms_pass::AttemptReading::of(&tsd::alarm::read(o.run_dir), o.now_ms / 1000);
+        incident::alarms_pass::attempt_reading(&tsd::alarm::read(o.run_dir), o.now_ms / 1000);
     serde_json::to_string(&Snapshot {
         section_snapshot,
         attempts,
