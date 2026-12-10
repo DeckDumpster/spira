@@ -2247,6 +2247,7 @@ mod tests {
         assert!(std::fs::read_to_string(&path).unwrap().contains("halted"));
     }
 
+    #[test_id(tzb7ue5)]
     #[test]
     fn the_programs_the_scheduler_reports_stopped_are_gathered_and_a_scheduler_that_cannot_be_asked_leaves_them_unknown(
     ) {
