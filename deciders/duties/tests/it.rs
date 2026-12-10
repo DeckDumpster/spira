@@ -1,0 +1,118 @@
+//! `duties` through the scheduler's own call path: the task composed from its decider's directory
+//! alone, the engine fetching the open duties from a served `spira-lc` store, and the marks it
+//! asks for run on that store as the plain control-store write they are.
+
+use std::sync::Arc;
+
+use deciders::duties as duties;
+use runtime::taskrig::TaskRig;
+use runtime_host::facts::{store_call, StoreFacts, FETCH_BOUND};
+use testkit::lc_store::LcStore;
+
+use super::{names, registered, rig_of, Given};
+
+const DECLARATION: &str = include_str!("../task.toml");
+const ROW: &str = include_str!("../row.toml");
+const FAR: &str = "4102444800";
+
+fn served(store: &LcStore, releases: &str) -> (TaskRig, String, runtime::event::EventKind) {
+    let (declared, reg) = registered::<duties::Decide>(DECLARATION, ROW, &[("SPIRA_RELEASES", releases)]);
+    let socket = store.socket().to_path_buf();
+    let facts = StoreFacts { lc_socket: socket.clone(), bound: FETCH_BOUND };
+    let (rig, stream, tick) = rig_of(&declared, reg, Arc::new(Given::default()));
+    let rig = rig
+        .with_facts(Arc::new(facts))
+        .double("store.call", move |input| store_call(&socket, FETCH_BOUND, input))
+        .double(duties::MAIL, |_| Ok("sent".into()))
+        .double(decider::PUBLISH, |_| Ok(String::new()))
+        .double(duties::RELEASE, |_| Ok("{}".into()));
+    (rig, stream, tick)
+}
+
+fn duty(store: &LcStore, deadline: &str, condition: &str) -> String {
+    let made = store.ok(&[
+        "create-duty", "--owner", "o", "--deadline", deadline, "--text", "do it", "--item", "it", "--when", condition,
+    ]);
+    serde_json::from_str::<serde_json::Value>(&made).unwrap()["duty_id"]
+        .as_str()
+        .unwrap()
+        .to_string()
+}
+
+#[test_id(tdu6s0e)]
+#[test]
+fn the_task_registers_from_its_directory_alone_and_its_marks_are_store_calls_a_served_store_answers() {
+    let store = LcStore::serving("duties-it");
+    let idle = duty(&store, FAR, "fleet-idle");
+    let late = duty(&store, "0", "release-active=none");
+    let (mut rig, stream, tick) = served(&store, "releases-here");
+    rig.tick(&stream, tick).expect("the wake runs");
+    rig.advance(0).expect("the turn runs");
+    let asked = names(&rig);
+    assert_eq!(asked.iter().filter(|n| *n == "store.call").count(), 2, "{asked:?}");
+    assert!(asked.contains(&duties::MAIL.to_string()), "an overdue duty is mailed: {asked:?}");
+    let listed = store.ok(&["list-duties"]);
+    let rows: Vec<serde_json::Value> =
+        serde_json::from_str::<serde_json::Value>(&listed).unwrap()["duties"].as_array().unwrap().clone();
+    let state = |id: &str| rows.iter().find(|d| d["duty_id"] == id).cloned().unwrap();
+    assert_eq!(state(&idle)["state"], "DUE");
+    assert_eq!(state(&late)["overdue"], true);
+}
+
+#[test_id(tq3m8yw)]
+#[test]
+fn a_mark_the_store_refuses_is_answered_as_a_failure_and_asks_for_nothing_more() {
+    let store = LcStore::serving("duties-refused");
+    let idle = duty(&store, FAR, "fleet-idle");
+    store.ok(&["mark-duty", &idle, "--as", "due"]);
+    let (mut rig, stream, tick) = served(&store, "releases-here");
+    rig.tick(&stream, tick).expect("the wake runs");
+    rig.advance(0).expect("the turn runs");
+    assert!(!names(&rig).contains(&duties::MAIL.to_string()), "{:?}", names(&rig));
+}
+
+struct Pinned(std::collections::BTreeMap<String, String>);
+
+impl task_kernel::Settings for Pinned {
+    fn task_config(&self) -> &std::collections::BTreeMap<String, String> {
+        &self.0
+    }
+    fn run_dir(&self) -> &std::path::Path {
+        std::path::Path::new("")
+    }
+    fn queue_dir(&self) -> &std::path::Path {
+        std::path::Path::new("")
+    }
+    fn repo_map(&self) -> &std::path::Path {
+        std::path::Path::new("")
+    }
+    fn wiki(&self) -> &std::path::Path {
+        std::path::Path::new("")
+    }
+    fn observing(&self, _: &str) -> bool {
+        false
+    }
+}
+
+#[test_id(t1h5x7b)]
+#[test]
+fn the_current_link_under_the_releases_directory_is_the_file_it_wakes_on_and_a_duty_waiting_on_a_release_asks_the_disk() {
+    let releases = testkit::TempDir::new("duties-releases");
+    let dir = releases.path().to_string_lossy().to_string();
+    let pinned = Pinned([("SPIRA_RELEASES".to_string(), dir.clone())].into());
+    let files = task_kernel::decide::watched::<duties::Decide, _>(&pinned);
+    assert_eq!(files, [releases.path().join("current")]);
+    let store = LcStore::serving("duties-release");
+    duty(&store, FAR, "release-active=r1");
+    let (mut rig, stream, tick) = served(&store, &dir);
+    rig.tick(&stream, tick).expect("the wake runs");
+    rig.advance(0).expect("the turn runs");
+    let asks: Vec<_> = rig
+        .requested()
+        .iter()
+        .filter(|r| r.name == duties::RELEASE)
+        .map(|r| serde_json::from_str::<duties::ReleaseAsk>(&r.input).unwrap())
+        .collect();
+    assert_eq!(asks.len(), 1, "{:?}", names(&rig));
+    assert_eq!(asks[0].releases, dir);
+}
