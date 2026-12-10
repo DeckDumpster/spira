@@ -147,7 +147,22 @@ pub fn registration(pinned: BTreeMap<String, String>) -> Registration {
     };
     Registration::new(NAME, Decides::new(decide, config, wiring))
         .with_facts(&asks)
-        .with_rows(runtime::row_codec!(STREAM, STATE, ROW_PARTS))
+        .with_rows(runtime::event::RowCodec {
+            stream: STREAM,
+            also: &[],
+            tag: STATE,
+            split: |b| runtime::rows::split(b, ROW_PARTS),
+            join: |r| restored(&runtime::rows::join(r, ROW_PARTS)),
+        })
+}
+
+/// A carry as the journal's rows restore it, with every field the decider's declared reads point
+/// into present: a journal written before `want` was a row has none, and its reads would be refused.
+fn restored(joined: &str) -> String {
+    serde_json::from_str::<Kept>(joined)
+        .ok()
+        .and_then(|kept| serde_json::to_string(&kept).ok())
+        .unwrap_or_else(|| joined.to_string())
 }
 
 pub fn boot() -> (&'static str, &'static str, EventKind) {
@@ -163,6 +178,7 @@ const ROW_PARTS: &[runtime::rows::Part] = &[
         name: "asked",
         drop: &[],
     },
+    runtime::rows::Part::Field("want"),
 ];
 
 /// The runners: each effect's real work, in this process. The seam is `batcher_cut::io`, the
@@ -484,7 +500,11 @@ pub mod edge {
             reg.land(n) == "queue.local" && (asked.enabled || n != reg.home_repo())
         }) {
             let repo = (p.repo)(&env, &name)?;
-            let mut seen = observe_repo(&env, &repo, units)?;
+            let mut seen = match observe_repo(&env, &repo, units) {
+                Ok(seen) => seen,
+                Err(_) if !handed.unhanded().is_empty() => break,
+                Err(why) => return Err(why),
+            };
             seen.live_legs = live_legs(units);
             seen.scoped_batches = units.and_then(|u| scoped_batches_in(u, &name, &carried));
             seen.images_present = carried
@@ -1887,6 +1907,57 @@ pub const CLASSES: &[(&str, runtime::pools::EffectClass)] = {
 #[cfg(test)]
 mod wiring {
     use super::*;
+
+    fn pinned() -> BTreeMap<String, String> {
+        KEYS.iter().map(|k| (k.to_string(), "1".to_string())).collect()
+    }
+
+    fn restart(kept: &Kept) -> String {
+        let rows = registration(pinned()).rows.expect("batcher.local keeps its carry as rows");
+        let written = (rows.split)(&serde_json::to_string(kept).unwrap());
+        (rows.join)(&written)
+    }
+
+    fn handed_after(restored: &str) -> Result<Vec<Vec<decider::Arg>>, String> {
+        let asks = Decide::default().declares().to_vec();
+        let settled = runtime::facts::settle(&asks, Some(restored), |_| None)?;
+        Ok(settled
+            .fetch
+            .into_iter()
+            .filter_map(|a| match a {
+                decider::Ask::Read { argv, .. } => Some(argv),
+                _ => None,
+            })
+            .collect())
+    }
+
+    #[test_id(tr3s7ar)]
+    #[test]
+    fn a_carry_restored_after_a_restart_still_settles_every_declared_read_with_the_want_it_kept() {
+        let mut kept = Kept::default();
+        kept.want = Want {
+            rows: "sp-a,sp-b".into(),
+            rounds: vec!["B1".into(); ROUND_SLOTS],
+        };
+        let reads = handed_after(&restart(&kept)).expect("a restored carry settles");
+        let text = |a: &decider::Arg| format!("{a:?}");
+        assert!(reads.iter().any(|argv| argv.iter().any(|a| text(a).contains("sp-a,sp-b"))), "{reads:?}");
+        assert!(reads.iter().any(|argv| argv.iter().any(|a| text(a).contains("B1"))), "{reads:?}");
+    }
+
+    #[test_id(tn0w4nt)]
+    #[test]
+    fn a_journal_written_before_want_was_kept_restores_to_a_carry_that_wants_nothing_yet() {
+        let before = r#"{"repos":{},"asked":{}}"#;
+        let rows = registration(pinned()).rows.expect("rows");
+        let written = (rows.split)(before);
+        assert!(!written.contains_key("want"));
+        let reads = handed_after(&(rows.join)(&written)).expect("a carry without want settles");
+        assert!(
+            reads.iter().flatten().any(|a| format!("{a:?}").contains(NONE)),
+            "{reads:?}"
+        );
+    }
 
     #[test_id(tbttlhs)]
     #[test]
