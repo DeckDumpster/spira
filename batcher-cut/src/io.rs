@@ -22,12 +22,12 @@ use std::time::Duration;
 use crate::pace::{CutError, CutKind};
 use batcher::core::{Member, MergeResult};
 use batcher::pathattr::{Fault, ResolutionPaths};
-pub use batcher_pure::cut::{
-    mark_bars_tip, Cause, HeldEject, LeftOut, MergeConflict, BATCHER_ACTOR, EJECT_HELD,
-};
 use lifecycle::bead::{certifies_nothing, BeadState};
 use spira_config::results_retention::RoundsScope;
 use spira_config::round_ended::ROUND_UNJUDGED;
+pub use batcher_pure::cut::{
+    mark_bars_tip, Cause, HeldEject, LeftOut, MergeConflict, BATCHER_ACTOR, EJECT_HELD,
+};
 use spira_config::round_reads;
 
 /// Where a repo's landed branch goes — `repo_land`'s `queue`/`queue.forge` alias normalizes
@@ -74,6 +74,8 @@ impl Hypervisor {
 pub struct Env {
     /// The lifecycle rows one repo step reads: fetched once by `lc_rows`, dropped by `lc_forget`.
     pub lc_rows: std::sync::Arc<std::sync::Mutex<Option<Vec<serde_json::Value>>>>,
+    /// The same rows as the scheduler listed them for this observe; read before any other source.
+    pub lc_handed: std::sync::Arc<std::sync::Mutex<Option<Vec<serde_json::Value>>>>,
     pub home: PathBuf,
     pub run: PathBuf,
     pub queue_dir: PathBuf,
@@ -307,8 +309,12 @@ fn lc_answer(
 /// pool and the sifted tips are filters of it. A row outside those states is read by id through
 /// `lc_rows_of`, never by listing the store.
 pub fn lc_rows(env: &Env) -> Result<Vec<serde_json::Value>, String> {
-    let mut held = env.lc_rows.lock().unwrap_or_else(|e| e.into_inner());
-    if let Some(rows) = held.as_ref() {
+    if let Some(rows) = env
+        .lc_handed
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .as_ref()
+    {
         return Ok(rows.clone());
     }
     if let Some(views) = store_view::shared() {
@@ -321,6 +327,10 @@ pub fn lc_rows(env: &Env) -> Result<Vec<serde_json::Value>, String> {
                 .map(|r| r.value)
                 .map_err(|e| format!("could not say: {e}"));
         }
+    }
+    let mut held = env.lc_rows.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(rows) = held.as_ref() {
+        return Ok(rows.clone());
     }
     let rows: Vec<serde_json::Value> =
         serde_json::from_str(&lcq(env, &["list", "--state", "SUBMITTED,CERTIFIED"])?)
@@ -6061,6 +6071,7 @@ pub fn lifecycle_tests_env(dir: &Path) -> Env {
         git_name: "t".into(),
         git_email: "t@t".into(),
         lc_rows: Default::default(),
+        lc_handed: Default::default(),
         lc_bin: None,
         lc_timeout: 5,
         verdicts: dir.join("verdicts"),
@@ -6154,5 +6165,24 @@ mod flip_filing_tests {
             file_judgement(env, repo, &j, &[], "ev", None).unwrap();
         });
         assert_eq!(persona(&args), "batcher", "{args:?}");
+    }
+}
+
+#[cfg(test)]
+mod handed_rows_tests {
+    use super::*;
+    use spira_test_id::test_id;
+
+    #[test_id(tx0hd3a)]
+    #[test]
+    fn rows_the_scheduler_handed_over_are_the_pool_a_read_sees_and_none_handed_is_a_read_of_the_store(
+    ) {
+        let env = lifecycle_tests_env(Path::new("scratch"));
+        assert!(sifted_tips(&env)
+            .unwrap_err()
+            .contains("no spira-lc program"));
+        let row = serde_json::json!({"bead_id": "b1", "state": "CERTIFIED", "sifted_tip": "t1"});
+        *env.lc_handed.lock().unwrap() = Some(vec![row]);
+        assert_eq!(sifted_tips(&env).unwrap()["b1"], "t1");
     }
 }

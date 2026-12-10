@@ -836,13 +836,11 @@ fn in_flight(view: &Projection, stream: &StreamKey, snap: &mut Snapshot) {
 pub mod edge {
     use batcher_cut::io;
 
+    use super::{Batch, Opened, Repo, Snapshot};
     use crate::batcher_local::{
-        edge::{env, leg},
+        edge::{leg, Ports},
         Leg,
     };
-    use super::{Batch, Opened, Repo, Snapshot};
-    use crate::Host;
-    use runtime::EffectSpec;
 
     fn json<T: serde::Serialize>(v: &T) -> Result<String, String> {
         serde_json::to_string(v).map_err(|e| e.to_string())
@@ -858,8 +856,8 @@ pub mod edge {
     }
 
     /// The probe: every `queue` repo's certified pool and open batch PR.
-    pub fn observe(_: &impl Host, _: &str, _: &EffectSpec) -> Result<String, String> {
-        let env = env()?;
+    pub fn observe(p: &Ports, _: &str) -> Result<String, String> {
+        let env = (p.env)()?;
         io::lc_forget(&env);
         let reg = io::registry(&env);
         let enabled = spira_config::process::cfg("SPIRA_BATCHER_FORGE_ENABLE")?.trim() != "0";
@@ -869,7 +867,7 @@ pub mod edge {
             ..Snapshot::default()
         };
         for name in reg.names().into_iter().filter(|n| reg.land(n) == "queue") {
-            let repo = batcher_cut::find_repo(&env, &name)?;
+            let repo = (p.repo)(&env, &name)?;
             let read = pool_snapshot(&env, &repo)?;
             let open_batch = io::read_open_batch(&env, &name)?.map(|b| Batch {
                 pr: b.pr.trim_start_matches('#').parse().unwrap_or_default(),
@@ -881,39 +879,34 @@ pub mod edge {
         json(&snap)
     }
 
-    pub fn note_left_out(e: &impl Host, k: &str, spec: &EffectSpec) -> Result<String, String> {
-        crate::batcher_local::edge::note_left_out(e, k, spec)
+    pub fn note_left_out(p: &Ports, input: &str) -> Result<String, String> {
+        crate::batcher_local::edge::note_left_out(p, input)
     }
 
     /// `forge pr-arm-queue`: the repo's merge queue is armed before a batch settles.
-    pub fn arm(_: &impl Host, _: &str, spec: &EffectSpec) -> Result<String, String> {
-        let (env, leg) = (env()?, leg(spec)?);
-        io::forge_arm_queue(&batcher_cut::find_repo(&env, &leg.repo)?)?;
+    pub fn arm(p: &Ports, input: &str) -> Result<String, String> {
+        let (env, leg) = ((p.env)()?, leg(super::ARM, input)?);
+        io::forge_arm_queue(&(p.repo)(&env, &leg.repo)?)?;
         Ok("{}".into())
     }
 
-    pub fn fetch(e: &impl Host, k: &str, spec: &EffectSpec) -> Result<String, String> {
-        crate::batcher_local::edge::fetch(e, k, spec)
+    pub fn fetch(p: &Ports, input: &str) -> Result<String, String> {
+        crate::batcher_local::edge::fetch(p, input)
     }
 
-    pub fn assemble(e: &impl Host, k: &str, spec: &EffectSpec) -> Result<String, String> {
-        crate::batcher_local::edge::assemble(e, k, spec)
+    pub fn assemble(p: &Ports, input: &str) -> Result<String, String> {
+        crate::batcher_local::edge::assemble(p, input)
     }
 
-    pub fn withdraw(e: &impl Host, k: &str, spec: &EffectSpec) -> Result<String, String> {
-        crate::batcher_local::edge::withdraw(e, k, spec)
+    pub fn withdraw(p: &Ports, input: &str) -> Result<String, String> {
+        crate::batcher_local::edge::withdraw(p, input)
     }
 
     /// `testenv shots` for the opened PR's head, posted on the PR as a comment; best effort.
-    pub fn shots(_: &impl Host, _: &str, spec: &EffectSpec) -> Result<String, String> {
-        let (env, leg) = (env()?, leg(spec)?);
+    pub fn shots(p: &Ports, input: &str) -> Result<String, String> {
+        let (env, leg) = ((p.env)()?, leg(super::SHOTS, input)?);
         let loom = spira_config::process::cfg("SPIRA_LOOM_ADDR").ok();
-        post_shots(
-            &env,
-            &batcher_cut::find_repo(&env, &leg.repo)?,
-            &leg,
-            loom.as_deref(),
-        )
+        post_shots(&env, &(p.repo)(&env, &leg.repo)?, &leg, loom.as_deref())
     }
 
     /// [`shots`] on a resolved repo.
@@ -954,9 +947,9 @@ pub mod edge {
     /// asked again after a restart may have succeeded; pending while their batch has no PR yet.
     /// Refused when a member moved since the round was built or the head carries a non-member's
     /// commits.
-    pub fn batch_open(_: &impl Host, _: &str, spec: &EffectSpec) -> Result<String, String> {
-        let (env, leg) = (env()?, leg(spec)?);
-        let repo = batcher_cut::find_repo(&env, &leg.repo)?;
+    pub fn batch_open(p: &Ports, input: &str) -> Result<String, String> {
+        let (env, leg) = ((p.env)()?, leg(super::BATCH_OPEN, input)?);
+        let repo = (p.repo)(&env, &leg.repo)?;
         json(&open_or_adopt(
             &env,
             &repo,
@@ -1035,9 +1028,9 @@ pub mod edge {
     }
 
     /// The judgement a twice-red round files against its members.
-    pub fn file(_: &impl Host, _: &str, spec: &EffectSpec) -> Result<String, String> {
-        let (env, leg) = (env()?, leg(spec)?);
-        let repo = batcher_cut::find_repo(&env, &leg.repo)?;
+    pub fn file(p: &Ports, input: &str) -> Result<String, String> {
+        let (env, leg) = ((p.env)()?, leg(super::FILE, input)?);
+        let repo = (p.repo)(&env, &leg.repo)?;
         let j = batcher::core::Judgement {
             source: batcher::core::RedSource::Local,
             suites: vec![],
@@ -1046,8 +1039,8 @@ pub mod edge {
         io::file_judgement(&env, &repo, &j, &ids, &leg.why, None)
     }
 
-    pub fn verdict_write(_: &impl Host, _: &str, spec: &EffectSpec) -> Result<String, String> {
-        let (env, leg) = (env()?, leg(spec)?);
+    pub fn verdict_write(p: &Ports, input: &str) -> Result<String, String> {
+        let (env, leg) = ((p.env)()?, leg(super::VERDICT_WRITE, input)?);
         io::write_local_verdict(&env, &leg.repo, &leg.bead, &leg.why);
         Ok("{}".into())
     }
@@ -1058,7 +1051,7 @@ pub mod edge {
 /// This task's row for a host whose settings are `S` and whose effects are `E`.
 pub struct Row<S, E>(std::marker::PhantomData<(S, E)>);
 
-impl<S: task_kernel::Settings + 'static, E: crate::Host> Row<S, E> {
+impl<S: task_kernel::Settings + 'static, E: 'static> Row<S, E> {
     pub const TASK: task_kernel::Task<S, E> = task_kernel::Task {
         name: NAME,
         reads: task_kernel::Reads::Looks {
@@ -1081,21 +1074,7 @@ impl<S: task_kernel::Settings + 'static, E: crate::Host> Row<S, E> {
         topics: &[task_kernel::topics::ALL_REF_TOPICS],
         period: None,
         effects: EFFECTS,
-        runners: {
-            use edge as x;
-            &[
-                (OBSERVE, x::observe),
-                (ARM, x::arm),
-                (FETCH, x::fetch),
-                (ASSEMBLE, x::assemble),
-                (WITHDRAW, x::withdraw),
-                (SHOTS, x::shots),
-                (BATCH_OPEN, x::batch_open),
-                (FILE, x::file),
-                (VERDICT_WRITE, x::verdict_write),
-                (NOTE_LEFT_OUT, x::note_left_out),
-            ]
-        },
+        runners: &[],
         keys: &[KEYS],
         wake: task_kernel::wake::keep,
         build: |s| BatcherForge::from_settings(s).registration(),

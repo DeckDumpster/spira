@@ -17,7 +17,7 @@ impl<S: Config, E: Host + HostBinding> TaskRow<S, E> {
         },
         plane: runtime::Plane::Work,
         signal: &[],
-        boot: StewardChange::boot,
+        boot,
         cadence_ms: |_| CADENCE_MS,
         files: |_| vec![],
         units: |_| vec![],
@@ -39,7 +39,7 @@ impl<S: Config, E: Host + HostBinding> TaskRow<S, E> {
             (ACT, |e, _, s| e.steward_change_act(&s.input)),
         ],
         keys: &[&["SPIRA_STEWARD_DEADLINE_SECS"]],
-        build: |_| StewardChange.registration(),
+        build: |_| registration(),
     };
 }
 

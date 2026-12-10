@@ -18,10 +18,7 @@ fn main() {
     let (mut modules, mut tests) = (String::new(), String::new());
     for dir in &dirs {
         println!("cargo:rerun-if-changed={}", dir.display());
-        let name = dir
-            .file_name()
-            .expect("a directory has a name")
-            .to_string_lossy();
+        let name = dir.file_name().expect("a directory has a name").to_string_lossy();
         modules.push_str(&module_line(&root, &name, true));
         let it = dir.join("tests/it.rs");
         if it.is_file() {

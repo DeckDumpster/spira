@@ -220,28 +220,23 @@ fn ended(row: &serde_json::Value) -> bool {
     row["state"].as_str().is_some_and(|s| ENDED.contains(&s))
 }
 
-/// The round `batch` of `repo` as the store lists it now, when it is open; the store's list
-/// names who ejected nobody, so each ejection is read as the batcher's own.
+/// The round `batch` of `repo` as the store lists it now, when it is open.
 fn round_now(facts: Result<&Facts, &str>, repo: &str, batch: &str) -> Option<Round> {
     let rounds = listed_rounds(facts.ok()?).ok()?;
     let row = rounds
         .get(batch)
         .filter(|r| r["repo"] == repo && !ended(r))?;
     let text = |v: &serde_json::Value, k: &str| v[k].as_str().unwrap_or_default().to_string();
-    let members = row["members"].as_array().cloned().unwrap_or_default();
-    let ejected: Vec<String> = row["ejected"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .map(|e| text(e, "bead_id"))
-        .collect();
+    let each = |k: &str| row[k].as_array().cloned().unwrap_or_default();
+    let members = each("members");
+    let ejected = each("queue_ejected");
     Some(Round {
         id: batch.to_string(),
         members: members.iter().map(|m| text(m, "bead_id")).collect(),
         tips: members.iter().map(|m| text(m, "tip")).collect(),
         head: text(row, "head"),
-        ejected_by: vec![batcher_pure::cut::BATCHER_ACTOR.to_string(); ejected.len()],
-        ejected,
+        ejected: ejected.iter().map(|e| text(e, "bead_id")).collect(),
+        ejected_by: ejected.iter().map(|e| text(e, "by")).collect(),
         ..Round::default()
     })
 }

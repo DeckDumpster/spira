@@ -147,13 +147,17 @@ fn ran_body(unit: &str) -> String {
 }
 
 fn listed(state: &str) -> String {
+    listed_ejecting(state, serde_json::json!([]))
+}
+
+fn listed_ejecting(state: &str, ejected: serde_json::Value) -> String {
     serde_json::json!([{
         "batch_id": "B1",
         "repo": R,
         "state": state,
         "head": "head0",
         "members": [{"batch_id": "B1", "bead_id": "b1", "tip": "tip-b1"}],
-        "ejected": [],
+        "queue_ejected": ejected,
     }])
     .to_string()
 }
@@ -257,4 +261,25 @@ fn a_hand_off_asks_the_observe_at_once_and_the_enabled_key_is_read_when_the_deci
     };
     assert!(Decide::configure(&keys("1")).unwrap().enabled);
     assert!(!Decide::configure(&keys(" 0 ")).unwrap().enabled);
+}
+
+#[test_id(tv5k1qz)]
+#[test]
+fn the_round_now_is_the_open_one_the_store_lists_with_who_ejected_each_member() {
+    let ejected = serde_json::json!([
+        {"bead_id": "b2", "by": "batcher"},
+        {"bead_id": "b3", "by": "an-operator"},
+    ]);
+    let facts = facts(&listed_ejecting("CI_RUNNING", ejected), "[]");
+    let round = round_now(Ok(&facts), R, "B1").expect("an open round");
+    assert_eq!(
+        (round.head.as_str(), round.members.clone(), round.tips.clone()),
+        ("head0", vec!["b1".to_string()], vec!["tip-b1".to_string()])
+    );
+    assert_eq!(round.ejected, ["b2", "b3"]);
+    assert_eq!(round.ejected_by, ["batcher", "an-operator"]);
+    assert!(lost_only_to_batcher(&[("b2".into(), "t".into())], &round));
+    assert!(!lost_only_to_batcher(&[("b3".into(), "t".into())], &round));
+    assert!(round_now(Ok(&facts), R, "B2").is_none());
+    assert!(round_now(Ok(&facts), "other", "B1").is_none());
 }

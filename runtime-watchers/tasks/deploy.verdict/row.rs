@@ -14,7 +14,7 @@ impl<S: Config, E: Host + HostBinding> TaskRow<S, E> {
         reads: Reads::None,
         plane: runtime::Plane::Work,
         signal: &[OPERATOR_NOTE],
-        boot: DeployVerdict::boot,
+        boot,
         cadence_ms: |_| CADENCE_MS,
         files: |_| vec![],
         units: |_| vec![],
@@ -27,7 +27,7 @@ impl<S: Config, E: Host + HostBinding> TaskRow<S, E> {
             (OPERATOR_NOTE, |e, _, s| e.operator_note(&s.input)),
         ],
         keys: &[&["SPIRA_PR_DEPLOY_GIVEUP"]],
-        build: |s| s.watchers().tasks.deploy_verdict.clone().registration(),
+        build: |s| registration(s.watchers().tasks.deploy_verdict.clone()),
     };
 }
 
