@@ -83,18 +83,23 @@ fn a_pending_closeout_is_drained_keyed_by_its_rows_and_attempts_with_the_pinned_
     let pinned: BTreeMap<String, String> = serde_json::from_str(&r.input).unwrap();
     assert_eq!(pinned, config().pinned);
     assert_eq!(pinned["SPIRA_SKULD_LABEL"], "pinned");
+    assert_eq!(d.next_wake_ms, None);
 }
 
 #[test_id(txw0nze)]
 #[test]
 fn a_halted_world_drains_nothing() {
-    let d = turn(&observed(true), Ok(&pending(&[("a", 0)])));
+    let facts = pending(&[("a", 0)]);
+    assert_eq!(requests(&turn(&observed(false), Ok(&facts))).len(), 1);
+    let d = turn(&observed(true), Ok(&facts));
     assert!(d.effects.is_empty());
+    assert_eq!(d.next_wake_ms, None);
 }
 
 #[test_id(tjg7zd9)]
 #[test]
 fn nothing_pending_or_pending_unreadable_drains_nothing() {
+    assert_eq!(requests(&turn(&observed(false), Ok(&pending(&[("a", 0)])))).len(), 1);
     assert!(turn(&observed(false), Ok(&pending(&[]))).effects.is_empty());
     let unreadable = Facts {
         reads: [(PENDING.to_string(), "not rows".to_string())].into(),
@@ -149,6 +154,7 @@ fn an_observe_that_failed_or_answered_nothing_readable_asks_for_nothing_and_no_w
         },
         outcome: Outcome::Succeeded("not json".into()),
     };
+    assert_eq!(requests(&turn(&observed(false), Ok(&pending(&[("a", 0)])))).len(), 1);
     for ev in [failed, garbled] {
         let d = turn(&ev, Ok(&pending(&[("a", 0)])));
         assert!((d.effects.is_empty(), d.next_wake_ms) == (true, None));

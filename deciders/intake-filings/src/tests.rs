@@ -181,6 +181,7 @@ fn a_new_filing_is_filed_as_a_bead_keyed_by_host_and_file_and_carried_in_flight(
     assert_eq!((apply.key.as_str(), apply.bead), ("h/c", None));
     assert!(apply.body.ends_with("Collected from h: f1\n"));
     assert_eq!(d.carry.inflight["h/f1"], "h/c");
+    assert_eq!(d.next_wake_ms, None);
 }
 
 #[test_id(t854wbb)]
@@ -254,6 +255,8 @@ fn an_ack_that_succeeded_changes_nothing_and_wakes_nothing() {
         acking: ["h/f1".to_string()].into(),
         ..Carry::default()
     };
+    let failed = turn(&carry, &ack_end(Outcome::Failed("ssh".into())));
+    assert_eq!(failed.next_wake_ms, Some(NOW + CADENCE_MS));
     let d = turn(&carry, &ack_end(Outcome::Succeeded("h/f1".into())));
     assert_eq!((d.carry, d.next_wake_ms), (carry, None));
 }
@@ -294,6 +297,8 @@ fn a_host_whose_outbox_could_not_be_read_or_was_not_listed_leaves_the_carry_alon
         applied: ["h/f1".to_string()].into(),
         ..Carry::default()
     };
+    let readable = turn(&carry, &observed(&snap(vec![outboxed("f1", "c")])));
+    assert_eq!(requests(&readable), [(ACK, "h/f1")]);
     let mut s = snap(vec![]);
     s.outbox.insert("h".into(), Err("ssh".into()));
     let d = turn(&carry, &observed(&s));
@@ -359,6 +364,8 @@ fn an_answer_that_is_no_snapshot_or_a_failed_observe_asks_for_nothing() {
         asked: Asked { name: OBSERVE.into(), input: String::new() },
         outcome: Outcome::Failed("ssh".into()),
     };
+    let filed = turn(&Carry::default(), &observed(&snap(vec![outboxed("f1", "c")])));
+    assert_eq!(requests(&filed), [(FILE, "h/f1")]);
     for ev in [junk, failed] {
         let d = turn(&Carry::default(), &ev);
         assert_eq!((d.effects.len(), d.next_wake_ms, d.carry), (0, None, Carry::default()));
