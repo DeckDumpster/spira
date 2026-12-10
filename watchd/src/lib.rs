@@ -1,6 +1,6 @@
 //! `watchd` as a library: the manifest, the log+cursor contract, and `notify`'s pure parts
 //! (the actionable filter, the fingerprint, the age format, the ask texts) that the scheduler's
-//! `inbox.notify` task reuses. The `watchd` binary is a face over these modules.
+//! `source-watchers` program and `inbox-*` deciders reuse. The `watchd` binary is a face over these modules.
 
 #[cfg(test)]
 #[macro_use]

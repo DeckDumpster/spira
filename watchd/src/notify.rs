@@ -16,20 +16,13 @@ use crate::ops::Ops;
 use crate::paths;
 use crate::sop_run::{self, Verdict};
 
-/// How many actionable lines of one watcher go into an ask — the evidence is read in a
-/// pane, so a three-hundred-line backlog would bury the decision it is evidence for.
-pub const NOTIFY_MAX: usize = 12;
+pub use watcher_pure::text::{
+    fingerprint, BACKLOG_DEFAULT, BACKLOG_SUBJECT, BACKLOG_WHY, HEALTH_DEFAULT, HEALTH_SUBJECT, HEALTH_WHY,
+    NOTIFY_MAX,
+};
 
-/// The backlog ask (`escalate`): subject, default and why, as mailed.
 pub const BACKLOG_STAMP: &str = "notify.escalated";
 pub const HEALTH_STAMP: &str = "notify-health.escalated";
-pub const BACKLOG_SUBJECT: &str = "Events a watcher produced have reached no reader";
-pub const BACKLOG_DEFAULT: &str = "read them below and act on them here — nothing has been marked read, so the next session to latch still gets them; if a line of this kind is never worth waking anyone for, narrow SPIRA_ACTIONABLE rather than lengthening SPIRA_NOTIFY_AGE";
-pub const BACKLOG_WHY: &str = "delivery of a watcher's events otherwise depends on a session existing to drain them, and a session hook fires at a session boundary — so an event produced while nothing is running waits for the next session to open, which for a headless agent never comes. Nothing else will surface these.";
-/// The health ask (`notify_health`): subject, default and why, as mailed.
-pub const HEALTH_SUBJECT: &str = "A watcher has stopped producing events";
-pub const HEALTH_DEFAULT: &str = "restart the unit named above (`watchd restart <name>` prints the command), then read the last line above. A unit that restarts without ever becoming active is usually a second copy started by hand holding its lock — retiring that copy is the fix. If the watcher is meant to be stopped, take its row out of the manifest.";
-pub const HEALTH_WHY: &str = "a watcher that is not running produces no events, and a watcher producing no events is indistinguishable from one with nothing to say. Nothing else escalates this: the other half of `notify` reports events that WERE produced, so the failure that stops production is exactly the one it cannot see.";
 
 /// The `X-Spira-Condition` of an operator alarm, by its subject: the escalation stamp that
 /// stands while the condition does.
@@ -59,18 +52,6 @@ pub fn condition_exit(run: &str, name: &str) -> i32 {
     }
 }
 
-/// FNV-1a 64-bit, hex-encoded — a stable, dependency-free fingerprint for the escalation
-/// dedupe stamps (`_wd_ask`'s `cksum`, which is not reproduced bit-for-bit here because
-/// nothing outside this binary ever reads the stamp file's content; only its own next run
-/// does, so any stable hash of the same key values is equivalent).
-pub fn fingerprint(s: &str) -> String {
-    let mut h: u64 = 0xcbf29ce484222325;
-    for b in s.as_bytes() {
-        h ^= *b as u64;
-        h = h.wrapping_mul(0x100000001b3);
-    }
-    format!("{h:016x}")
-}
 
 /// Suppressed while `key`'s fingerprint is unchanged, so a standing condition asks once
 /// rather than once per pass. The fingerprint is written only after the ask was accepted —

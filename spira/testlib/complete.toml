@@ -177,7 +177,6 @@ hel.reap_stale=act
 hel.reap_terminal=act
 hel.sweep=act
 hold-sweep=act
-inbox.notify=act
 incident.alarms=act
 incident.file=act
 incident.probe=act

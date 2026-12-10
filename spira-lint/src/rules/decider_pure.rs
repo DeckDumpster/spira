@@ -276,6 +276,7 @@ mod tests {
             "task-names",
             "tower-readings",
             "unit-model",
+            "watcher-pure",
             "watchtower-dues",
         ] {
             files.push(format!("{dir}/Cargo.toml"));
@@ -300,6 +301,7 @@ mod tests {
                 "task-names",
                 "tower-readings",
                 "unit-model",
+                "watcher-pure",
                 "watchtower-dues"
             ],
             "the walk must reach the decider crates for its silence to mean anything"
