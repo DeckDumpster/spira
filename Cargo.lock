@@ -3189,6 +3189,8 @@ dependencies = [
 name = "tasks-intake"
 version = "0.1.0"
 dependencies = [
+ "decider",
+ "deciders",
  "duty",
  "dwarf",
  "filings-collect",
@@ -3199,6 +3201,7 @@ dependencies = [
  "reconciler-engine",
  "release",
  "runtime",
+ "runtime-host",
  "serde",
  "serde_json",
  "spira-config",
@@ -3209,6 +3212,7 @@ dependencies = [
  "strand",
  "task-declaration",
  "task-kernel",
+ "testkit",
 ]
 
 [[package]]
