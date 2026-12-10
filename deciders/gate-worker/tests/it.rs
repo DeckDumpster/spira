@@ -15,7 +15,7 @@ const CONFIG: &[(&str, &str)] = &[
     ("SPIRA_CERTIFY_PAR", "2"),
     ("SPIRA_GATE_TIMEOUT", "600"),
     ("SPIRA_GATE_LOCK_WAIT", ""),
-    ("SPIRA_RUN", "/run/x"),
+    ("SPIRA_RUN", "run/x"),
     ("SPIRA_BUILD_CPU_WEIGHT", ""),
 ];
 
@@ -86,7 +86,7 @@ fn ended(rc: i32) -> gw::Snapshot {
                 reason: None,
             },
         )]),
-        run_dir: "/run/x".into(),
+        run_dir: "run/x".into(),
         ..gw::Snapshot::default()
     }
 }
@@ -97,7 +97,7 @@ fn a_woken_worker_claims_the_queued_job_and_asks_its_branch_tip() {
     let snapshot: Shared = Arc::new(Mutex::new(gw::Snapshot {
         inbox: vec![job()],
         free_slots: 1,
-        run_dir: "/run/x".into(),
+        run_dir: "run/x".into(),
         ..gw::Snapshot::default()
     }));
     let (mut rig, stream, tick) = rig(&snapshot);
@@ -150,7 +150,7 @@ fn a_leg_still_running_at_the_restart_is_left_alone_and_filed_when_it_ends() {
                 ..gw::Leg::default()
             },
         )]),
-        run_dir: "/run/x".into(),
+        run_dir: "run/x".into(),
         ..gw::Snapshot::default()
     }));
     let (mut rig, stream, tick) = rig(&snapshot);

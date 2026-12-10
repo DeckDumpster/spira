@@ -165,8 +165,8 @@ fn a_foreign_run_is_removed_at_the_stale_age_when_not_busy_and_whatever_the_disk
 #[test]
 fn a_hand_target_is_keyed_by_its_path_and_when_it_was_written_so_a_rebuild_is_a_new_removal() {
     let hand = |written_at| HandTarget {
-        path: "/work/x/target".into(),
-        guard: "/work/x/guard".into(),
+        path: "work/x/target".into(),
+        guard: "work/x/guard".into(),
         written_at,
         bytes: 5,
     };
@@ -175,8 +175,8 @@ fn a_hand_target_is_keyed_by_its_path_and_when_it_was_written_so_a_rebuild_is_a_
     let first = observed(&s);
     s.hand_stale = vec![hand(200)];
     let rebuilt = observed(&s);
-    assert_eq!(keys(&first), ["/work/x/target@100"]);
-    assert_eq!(keys(&rebuilt), ["/work/x/target@200"]);
+    assert_eq!(keys(&first), ["work/x/target@100"]);
+    assert_eq!(keys(&rebuilt), ["work/x/target@200"]);
     assert_eq!(
         (
             requests(&first)[0].name.as_str(),
@@ -194,7 +194,7 @@ fn foreign_runs_hand_targets_and_idle_targets_are_acted_on_in_that_order() {
     let mut s = snap(10, vec![cand("sp-a", 99_999, 50 * GIB)]);
     s.foreign_stale = vec![run("fc/a/runs/1", 4_000, false)];
     s.hand_stale = vec![HandTarget {
-        path: "/h/target".into(),
+        path: "h/target".into(),
         written_at: 7,
         ..HandTarget::default()
     }];

@@ -9,8 +9,8 @@ const DECLARATION: &str = include_str!("../task.toml");
 const CONFIG: &[(&str, &str)] = &[
     ("SPIRA_REAP_DISK_FLOOR_GIB", "50"),
     ("SPIRA_REAP_IDLE_SECS", "21600"),
-    ("SPIRA_RUN", "/run/x"),
-    ("SPIRA_HAND_TARGET_ROOTS", "/hand"),
+    ("SPIRA_RUN", "run/x"),
+    ("SPIRA_HAND_TARGET_ROOTS", "hand"),
     ("SPIRA_HAND_TARGET_IDLE_SECS", "3600"),
 ];
 

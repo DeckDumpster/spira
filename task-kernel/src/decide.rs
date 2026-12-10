@@ -1547,11 +1547,11 @@ mod tests {
         let cache = dir.path().join("run/cache");
         std::fs::create_dir_all(cache.join("repo/runs")).unwrap();
         let pins = crate::fixture::Pins::of(&[
-            ("ROOTS_KEY", "/a/one  /b/two"),
+            ("ROOTS_KEY", "a/one  b/two"),
             ("SLOTS_KEY", "3"),
         ]);
         let files = resolve(<Listed as Plan>::WATCHES, &pins, None);
-        for path in ["/a/one", "/b/two"] {
+        for path in ["a/one", "b/two"] {
             assert!(files.contains(&PathBuf::from(path)), "{path} in {files:?}");
         }
         let legs: Vec<PathBuf> = (0..3).map(|n| PathBuf::from("run/legs").join(n.to_string())).collect();
