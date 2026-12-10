@@ -5,8 +5,8 @@ use crate::Host;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
-pub use deciders::sentinel_call::*;
 use decider::Decider;
+pub use deciders::sentinel_call::*;
 use runtime::event::*;
 use runtime::units::{self, UnitRan, UnitSpec};
 use spira_config::holds::{self, LiftedBy};
