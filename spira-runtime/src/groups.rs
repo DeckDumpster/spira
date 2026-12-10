@@ -5,6 +5,7 @@ use std::sync::OnceLock;
 
 use runtime::units;
 use runtime_host::Composition;
+use runtime_host::facts::STORE_CALL;
 use task_kernel::answers::WATCH_PUBLISH;
 
 use crate::{Effects, Settings};
@@ -18,6 +19,9 @@ include!(concat!(env!("OUT_DIR"), "/declared.rs"));
 /// (`runtime::units::EFFECTS`), each run on `Effects::units`.
 static SHARED: &[(&str, crate::effects::Runner)] = &[
     (WATCH_PUBLISH, |e, _, s| e.watch_publish(&s.input)),
+    (STORE_CALL, |e, _, s| {
+        runtime_host::facts::store_call(&e.world.lc_socket, runtime_host::facts::FETCH_BOUND, &s.input)
+    }),
     (units::UNIT_START, |e, _, s| e.unit(s)),
     (units::UNIT_STOP, |e, _, s| e.unit(s)),
     (units::UNIT_RESTART, |e, _, s| e.unit(s)),
@@ -33,6 +37,7 @@ const SIGNAL_EFFECTS: &[&str] = &[WATCH_PUBLISH];
 const SHARED_CLASSES: &[(&str, runtime::pools::EffectClass)] = &[
     ("heartbeat.ping", runtime::pools::EffectClass::Host),
     (WATCH_PUBLISH, runtime::pools::EffectClass::Host),
+    (STORE_CALL, runtime::pools::EffectClass::Store),
     (units::UNIT_FACTS, runtime::pools::EffectClass::Unit),
     (
         units::UNIT_START_INSTALLED,

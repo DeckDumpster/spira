@@ -28,27 +28,24 @@ pub struct Declared {
 }
 
 /// The duties that are rows of the engine.
-pub const DUTY_ROWS: [&str; 16] = [
+pub const DUTY_ROWS: [&str; 13] = [
     "units",
     "fleet",
     "lc-orphans",
     "batch-landed",
     "queue-mergeable",
     "queue-stranded-runs",
-    "junk-row",
     "disk",
-    "hold-lift",
     "cockpit",
     "release",
     "untagged-images",
     "queue-lock-age",
-    "epic-edges",
     "main-health",
     transitions::NAME,
 ];
 
 /// One entry per row.
-pub const DECLARED: [Declared; 16] = [
+pub const DECLARED: [Declared; 13] = [
     Declared {
         row: "units",
         desired: &[Desired::Config(&["SPIRA_RELEASES"])],
@@ -114,19 +111,7 @@ pub const DECLARED: [Declared; 16] = [
         ],
     },
     Declared {
-        row: "junk-row",
-        desired: &[Desired::Prefixes(&["lifecycle/"])],
-    },
-    Declared {
         row: transitions::NAME,
-        desired: &[Desired::Prefixes(&["lifecycle/"])],
-    },
-    Declared {
-        row: "epic-edges",
-        desired: &[Desired::Prefixes(&["planning/"])],
-    },
-    Declared {
-        row: "hold-lift",
         desired: &[Desired::Prefixes(&["lifecycle/"])],
     },
     Declared {
