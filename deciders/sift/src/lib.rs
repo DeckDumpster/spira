@@ -4,7 +4,9 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use decider::{Arg, Ask, Asked, Decider, Decision, Effect, Event, Input, Outcome as Answer, Request, Values};
+use decider::{
+    Arg, Ask, Asked, Decider, Decision, Effect, Event, Input, Outcome as Answer, Request, Root, Values, Watch,
+};
 use serde::{Deserialize, Serialize};
 pub use task_names::WORK_SUBMITTED;
 use task_names::Act;
@@ -123,6 +125,8 @@ pub struct ObserveIn {
     pub pinned: BTreeMap<String, String>,
     /// What `list --state SUBMITTED,CERTIFIED` printed; `None` when the scheduler handed none over.
     pub pool: Option<String>,
+    /// Why the scheduler could not read the pool, when it could not.
+    pub unread: Option<String>,
     pub now_ms: u64,
 }
 
@@ -741,29 +745,25 @@ fn wait_due(snap: &Snapshot, now_ms: u64) -> Option<u64> {
 
 impl Decide {
     fn observe(&self, input: &Input<'_, Carry, Config>) -> Decision<Carry> {
-        let (effects, next_wake_ms) = match input.facts {
-            Err(_) => (vec![], Some(input.now_ms + CADENCE_MS)),
-            Ok(facts) => {
-                let ask = ObserveIn {
-                    pinned: input.config.pinned.clone(),
-                    pool: facts.read(POOL).ok().map(str::to_string),
-                    now_ms: input.now_ms,
-                };
-                (
-                    vec![Effect::Probe(Request {
-                        name: OBSERVE.into(),
-                        key: OBSERVE.into(),
-                        input: serde_json::to_string(&ask).unwrap_or_default(),
-                        deadline_ms: OBSERVE_DEADLINE_MS,
-                    })],
-                    None,
-                )
-            }
+        let (pool, unread) = match input.facts {
+            Ok(facts) => (facts.read(POOL).ok().map(str::to_string), None),
+            Err(why) => (None, Some(why.to_string())),
+        };
+        let ask = ObserveIn {
+            pinned: input.config.pinned.clone(),
+            pool,
+            unread,
+            now_ms: input.now_ms,
         };
         Decision {
-            effects,
+            effects: vec![Effect::Probe(Request {
+                name: OBSERVE.into(),
+                key: OBSERVE.into(),
+                input: serde_json::to_string(&ask).unwrap_or_default(),
+                deadline_ms: OBSERVE_DEADLINE_MS,
+            })],
             carry: input.carried.clone(),
-            next_wake_ms,
+            next_wake_ms: None,
         }
     }
 
@@ -862,6 +862,7 @@ impl Decide {
 impl Decider for Decide {
     type State = Carry;
     type Config = Config;
+    const WATCHES: &'static [Watch] = &[Watch::RepoMap, Watch::TreeTo(Root::Wiki, 0)];
 
     fn min_gap_ms(_: &Config) -> u64 {
         CADENCE_MS

@@ -142,13 +142,14 @@ fn a_wake_asks_for_the_observe_with_the_pool_the_store_listed_and_the_time_it_wa
     assert_eq!(d.next_wake_ms, None);
 }
 
-#[test_id(t8m4ct2)]
+#[test_id(ts4kc5k)]
 #[test]
-fn a_pool_that_could_not_be_read_asks_for_no_observe_and_looks_again_a_cadence_later() {
+fn a_pool_that_could_not_be_read_is_handed_to_the_observe_as_the_reason_so_its_refusal_is_journaled() {
     let d = turn_with(Event::Woke, &Carry::default(), Err("store down"));
-    assert!(d.effects.is_empty());
+    assert_eq!(names(&d), [OBSERVE]);
+    let ask: ObserveIn = serde_json::from_str(input_of(&d, OBSERVE)).unwrap();
+    assert_eq!((ask.pool, ask.unread.as_deref()), (None, Some("store down")));
     assert_eq!(d.carry, Carry::default());
-    assert_eq!(d.next_wake_ms, Some(NOW + CADENCE_MS));
 }
 
 #[test_id(tq6zv0e)]

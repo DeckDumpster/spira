@@ -64,10 +64,12 @@ fn registry(pinned: &BTreeMap<String, String>) -> Result<spira_config::repos::Re
 /// out (its pass waits); when none can be, the probe fails.
 pub fn observe<E: Host + Needs>(e: &E, input: &str) -> Result<String, String> {
     let req: ObserveIn = serde_json::from_str(input).map_err(|e| format!("{OBSERVE}: {e}"))?;
-    let pool = req
-        .pool
-        .as_deref()
-        .ok_or_else(|| format!("{OBSERVE}: the scheduler handed over no pool"))?;
+    let pool = req.pool.as_deref().ok_or_else(|| {
+        format!(
+            "{OBSERVE}: the pool could not be read: {}",
+            req.unread.as_deref().unwrap_or("the scheduler handed over none")
+        )
+    })?;
     let pool: Vec<serde_json::Value> = serde_json::from_str(pool)
         .map_err(|e| format!("{OBSERVE}: the pool is unreadable: {e}"))?; // BDQ_READ_CONSIDERED="the decider's declared control-store read, handed over"
     let secs = req
@@ -207,14 +209,7 @@ impl<S: task_kernel::Settings + 'static, E: crate::Host + Needs> Row<S, E> {
         signal: &[],
         boot,
         cadence_ms: |_| CADENCE_MS,
-        files: |s| {
-            [
-                task_kernel::dirs::repo_map_files(s),
-                vec![s.wiki().to_path_buf()],
-                identity_files(s),
-            ]
-            .concat()
-        },
+        files: row_files::<S>,
         units: |_| vec![],
         forge: &[],
         topics: &[
@@ -247,6 +242,10 @@ pub const CLASSES: &[(&str, runtime::pools::EffectClass)] = &[
     ("sift.supersede", runtime::pools::EffectClass::Store),
 ];
 
+fn row_files<S: task_kernel::Settings>(s: &S) -> Vec<std::path::PathBuf> {
+    [task_kernel::decide::watched::<Decide, S>(s), identity_files(s)].concat()
+}
+
 fn identity_files<S: task_kernel::Settings>(s: &S) -> Vec<std::path::PathBuf> {
     let Some(rel) = s
         .task_config()
@@ -261,6 +260,63 @@ fn identity_files<S: task_kernel::Settings>(s: &S) -> Vec<std::path::PathBuf> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    struct Wiki {
+        wiki: std::path::PathBuf,
+        config: BTreeMap<String, String>,
+    }
+
+    impl task_kernel::Settings for Wiki {
+        fn task_config(&self) -> &BTreeMap<String, String> {
+            &self.config
+        }
+        fn run_dir(&self) -> &std::path::Path {
+            std::path::Path::new("run")
+        }
+        fn queue_dir(&self) -> &std::path::Path {
+            std::path::Path::new("queue")
+        }
+        fn repo_map(&self) -> &std::path::Path {
+            std::path::Path::new("map-of-repos")
+        }
+        fn wiki(&self) -> &std::path::Path {
+            &self.wiki
+        }
+        fn observing(&self, _: &str) -> bool {
+            false
+        }
+    }
+
+    #[test_id(tq4mb9y)]
+    #[test]
+    fn a_change_to_the_repository_map_the_wiki_or_an_identity_project_directory_wakes_the_row() {
+        let dir = testkit::TempDir::new("sift-watch");
+        let wiki = dir.path().join("wiki");
+        std::fs::create_dir_all(wiki.join("proj/one/deep")).unwrap();
+        std::fs::create_dir_all(wiki.join("other")).unwrap();
+        let settings = |projects: &str| Wiki {
+            wiki: wiki.clone(),
+            config: [("SPIRA_IDENTITY_PROJECTS".to_string(), projects.to_string())].into(),
+        };
+        let files = |s: &Wiki| {
+            let mut f = row_files(s);
+            f.sort();
+            f
+        };
+        assert_eq!(
+            files(&settings("proj")),
+            [
+                wiki.clone(),
+                wiki.join("proj"),
+                wiki.join("proj/one"),
+                std::path::PathBuf::from("map-of-repos"),
+            ]
+        );
+        assert_eq!(
+            files(&settings("")),
+            [wiki.clone(), std::path::PathBuf::from("map-of-repos")]
+        );
+    }
 
     /// `sift::machine::Sifted` standing at `s`: the events that lead there.
     fn machine_at(id: &str, s: Sifted) -> sift::machine::Sifted {
