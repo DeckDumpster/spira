@@ -4144,11 +4144,19 @@ pub fn tools_for<W: World>(
     };
     t.build = match comp {
         Composition::Unit {
-            crates, test_bins, ..
-        } => compose::unit_build_commands(crates, test_bins, &t.pkgs, jobs)
-            .into_iter()
-            .next()
-            .map(|bins| bins + &built.tool_proofs()),
+            crates,
+            test_bins,
+            read_check,
+            ..
+        } => compose::unit_build_commands(
+            &compose::built_crates(crates, *read_check),
+            test_bins,
+            &t.pkgs,
+            jobs,
+        )
+        .into_iter()
+        .next()
+        .map(|bins| bins + &built.tool_proofs()),
         _ => built.tools_command(jobs),
     };
     Ok(Some(t))
@@ -4528,16 +4536,28 @@ pub fn run_composed<W: World>(
             crates,
             targets,
             test_bins,
+            read_check,
             ..
         } => {
-            let [_, test] =
-                compose::unit_commands_with(crates, test_bins, *targets, jobs, &limits.deny);
+            let [_, test] = compose::unit_commands_with(
+                crates,
+                test_bins,
+                *targets,
+                *read_check,
+                jobs,
+                &limits.deny,
+            );
             let tree_tools = tools.map_or(&[][..], |t| &t.pkgs);
-            compose::unit_build_commands(crates, test_bins, tree_tools, jobs)
-                .into_iter()
-                .map(|c| ("build", c))
-                .chain([test])
-                .collect()
+            compose::unit_build_commands(
+                &compose::built_crates(crates, *read_check),
+                test_bins,
+                tree_tools,
+                jobs,
+            )
+            .into_iter()
+            .map(|c| ("build", c))
+            .chain([test])
+            .collect()
         }
         _ => Vec::new(),
     };

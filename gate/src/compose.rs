@@ -106,6 +106,8 @@ pub enum Composition {
         dropped: Vec<String>,
         /// The workspace crates `crates` declare in `test-bins`, sorted: built before the tests run.
         test_bins: Vec<String>,
+        /// The store-read check runs although the cap dropped its crate ([`READ_CHECK_ID`]).
+        read_check: bool,
     },
     /// The gate string with suites off: nothing buildable changed. Under `gate_mode = fences`
     /// every unforced trial composes this, and the string has lost its suites step
@@ -373,25 +375,41 @@ pub fn compose(
             test_bins: test_bins_of(&all, members),
             crates: all,
             dropped: Vec::new(),
+            read_check: false,
         };
     }
     unit_of(touched, readers, members, forces.unit_cap)
 }
 
 const SIM: &str = "spira-sim";
+const RUNTIME: &str = "spira-runtime";
 const DECLARATION: &str = "task-declaration";
 
-/// A touched crate declares a decider or task (it depends on the declaration crate) and the
-/// simulation, which runs the composed declarations, depends on it: the cap never drops the
-/// simulation's tests for it.
-fn declares_for_sim(touched: &BTreeSet<String>, members: &[Member]) -> bool {
+/// The `#[test_id]` of the check that every store read a task declares falls under a prefix its
+/// row declares; nextest names a test by its id, so the filter holds wherever the test lives.
+pub const READ_CHECK_ID: &str = "tm688r1";
+
+/// `crates` and, when the read check runs, the crate it lives in: what the build compiles.
+pub fn built_crates(crates: &[String], read_check: bool) -> Vec<String> {
+    let mut all = crates.to_vec();
+    if read_check {
+        all.push(RUNTIME.into());
+        all.sort();
+        all.dedup();
+    }
+    all
+}
+
+/// A touched crate declares a decider or task (it depends on the declaration crate) and `reached`
+/// depends on it: the cap never drops `reached`'s tests for it.
+fn declares_reaching(touched: &BTreeSet<String>, members: &[Member], reached: &str) -> bool {
     touched.iter().any(|t| {
         members
             .iter()
             .any(|m| &m.name == t && m.deps.iter().any(|d| d == DECLARATION))
             && with_transitive_dependents(&BTreeSet::from([t.clone()]), members)
                 .iter()
-                .any(|c| c == SIM)
+                .any(|c| c == reached)
     })
 }
 
@@ -418,10 +436,12 @@ fn unit_of(
             crates = within(touched.iter().cloned().collect());
         }
     }
-    if declares_for_sim(&touched, members) && !crates.iter().any(|c| c == SIM) {
+    if declares_reaching(&touched, members, SIM) && !crates.iter().any(|c| c == SIM) {
         crates.push(SIM.into());
         crates.sort();
     }
+    let read_check =
+        declares_reaching(&touched, members, RUNTIME) && !crates.iter().any(|c| c == RUNTIME);
     touched.extend(readers.iter().cloned());
     let dropped = full.into_iter().filter(|c| !crates.contains(c)).collect();
     // After the cap: the unifier is no part of what is tested.
@@ -429,9 +449,10 @@ fn unit_of(
     Composition::Unit {
         touched: touched.into_iter().collect(),
         targets: targets_of(&crates, members),
-        test_bins: test_bins_of(&crates, members),
+        test_bins: test_bins_of(&built_crates(&crates, read_check), members),
         crates,
         dropped,
+        read_check,
     }
 }
 
@@ -925,6 +946,14 @@ fn labelled_test_commands(
     cmds
 }
 
+/// The one test [`READ_CHECK_ID`] names, in the crate that holds it.
+fn read_check_command() -> String {
+    format!(
+        "{AROUND} cargo {} -E 'test({READ_CHECK_ID})'",
+        tier::integration_words(NEXTEST_CONFIG, None, &format!("-p {RUNTIME}"))
+    )
+}
+
 /// The line a bracketed test command prints with its own wall seconds ([`crate::parse::test_split`]).
 pub const SUBSTEP_MARK: &str = "gate-substep";
 
@@ -935,10 +964,25 @@ pub fn unit_test_phase(
     deny: &tier::DenyList,
     tail: &str,
 ) -> String {
+    unit_test_phase_with(crates, targets, false, deny, tail)
+}
+
+/// [`unit_test_phase`], with the store-read check run after the tiers when `read_check`.
+pub fn unit_test_phase_with(
+    crates: &[String],
+    targets: Targets,
+    read_check: bool,
+    deny: &tier::DenyList,
+    tail: &str,
+) -> String {
     let mut test = format!(
         "{AROUND} cargo nextest --version >/dev/null 2>&1 || {{ echo 'gate: the test sandbox could not start cargo nextest — refusing to judge unit tests without it'; exit {NO_NEXTEST_RC}; }}; _g_rc=0",
     );
-    for (label, c) in labelled_test_commands(crates, targets, deny) {
+    let mut commands = labelled_test_commands(crates, targets, deny);
+    if read_check {
+        commands.push(("read-check", read_check_command()));
+    }
+    for (label, c) in commands {
         test.push_str(&format!(
             "; _g_t=$SECONDS; {c}{tail}; _g_r=$?; echo \"{SUBSTEP_MARK} {label} secs=$((SECONDS-_g_t))\"; [ \"$_g_rc\" -ne 0 ] || _g_rc=$_g_r"
         ));
@@ -959,7 +1003,7 @@ pub fn unit_commands(
     jobs: u64,
     deny: &tier::DenyList,
 ) -> [(&'static str, String); 2] {
-    unit_commands_with(crates, &[], targets, jobs, deny)
+    unit_commands_with(crates, &[], targets, false, jobs, deny)
 }
 
 /// [`unit_commands`], its build phase first building every `--bins` of `test_bins` ([`unit_build_argvs`]), with no tools of the tree's.
@@ -967,11 +1011,13 @@ pub fn unit_commands_with(
     crates: &[String],
     test_bins: &[String],
     targets: Targets,
+    read_check: bool,
     jobs: u64,
     deny: &tier::DenyList,
 ) -> [(&'static str, String); 2] {
-    let test = unit_test_phase(crates, targets, deny, "");
-    let build = unit_build_commands(crates, test_bins, &[], jobs).join(" && ");
+    let test = unit_test_phase_with(crates, targets, read_check, deny, "");
+    let build =
+        unit_build_commands(&built_crates(crates, read_check), test_bins, &[], jobs).join(" && ");
     [("build", build), ("test", test)]
 }
 
@@ -1541,6 +1587,68 @@ mod tests {
         }
     }
 
+    #[test_id(tgvvf0h)]
+    #[test]
+    fn a_change_to_a_declaring_crate_runs_the_read_check_whatever_the_cap() {
+        let w = sim_ws();
+        let phase = |mode, path: &str, cap| {
+            let c = compose(
+                mode,
+                &Forces {
+                    unit_cap: Some(cap),
+                    ..Forces::default()
+                },
+                &ch(&[path]),
+                Ok(&w),
+            );
+            let Composition::Unit {
+                crates,
+                targets,
+                test_bins,
+                read_check,
+                ..
+            } = c
+            else {
+                panic!("not unit")
+            };
+            let [build, test] = unit_commands_with(
+                &crates,
+                &test_bins,
+                targets,
+                read_check,
+                4,
+                &Default::default(),
+            );
+            (crates, build, test)
+        };
+        for mode in [GateMode::Unit, GateMode::Fences] {
+            for path in ["deciders/hold/src/lib.rs", "tasks-watch/src/lib.rs"] {
+                let (crates, build, test) = phase(mode, path, 1);
+                assert!(!crates.contains(&"spira-runtime".to_string()), "{crates:?}");
+                assert!(build.1.contains("-p spira-runtime"), "{path}: {}", build.1);
+                assert!(
+                    test.1.contains(&format!(
+                        "-p spira-runtime --test '*' -E 'test({READ_CHECK_ID})'"
+                    )),
+                    "{path}: {}",
+                    test.1
+                );
+                assert_eq!(
+                    test.1.matches("-p spira-runtime").count(),
+                    1,
+                    "only the one test runs: {}",
+                    test.1
+                );
+            }
+            let (_, build, test) = phase(mode, "plain/src/lib.rs", 1);
+            assert!(!test.1.contains(READ_CHECK_ID), "{}", test.1);
+            assert!(!build.1.contains("spira-runtime"), "{}", build.1);
+            let (crates, _, test) = phase(mode, "deciders/hold/src/lib.rs", 200);
+            assert!(crates.contains(&"spira-runtime".to_string()));
+            assert!(!test.1.contains(READ_CHECK_ID), "{}", test.1);
+        }
+    }
+
     #[test_id(tp2d7ss)]
     #[test]
     fn the_composition_table() {
@@ -1550,6 +1658,7 @@ mod tests {
             (
                 &["gate/src/engine.rs"],
                 Unit {
+                    read_check: false,
                     touched: vec!["gate".into()],
                     crates: vec!["gate".into()],
                     targets: Targets::default(),
@@ -1560,6 +1669,7 @@ mod tests {
             (
                 &["gate/src/engine.rs", "docs/x.md", "spira/test-gate.sh"],
                 Unit {
+                    read_check: false,
                     touched: vec!["gate".into()],
                     crates: vec!["gate".into()],
                     targets: Targets::default(),
@@ -1570,6 +1680,7 @@ mod tests {
             (
                 &["gate/DESIGN.md"],
                 Unit {
+                    read_check: false,
                     touched: vec!["gate".into()],
                     crates: vec!["gate".into()],
                     targets: Targets::default(),
@@ -1580,6 +1691,7 @@ mod tests {
             (
                 &["cockpit/ops/src/main.rs"],
                 Unit {
+                    read_check: false,
                     touched: vec!["ops".into()],
                     crates: vec!["ops".into()],
                     targets: Targets::default(),
@@ -1590,6 +1702,7 @@ mod tests {
             (
                 &["cockpit/ops/capture.sh"],
                 Unit {
+                    read_check: false,
                     touched: vec!["ops".into()],
                     crates: vec!["ops".into()],
                     targets: Targets::default(),
@@ -1613,6 +1726,7 @@ mod tests {
             (
                 &["systemd/spira-gate.service", "spira/deps.toml"],
                 Unit {
+                    read_check: false,
                     touched: vec!["release".into()],
                     crates: vec!["release".into()],
                     targets: Targets::default(),
@@ -1623,6 +1737,7 @@ mod tests {
             (
                 &["systemd/dolt-tmp-prune.service"],
                 Unit {
+                    read_check: false,
                     touched: vec!["release".into()],
                     crates: vec!["release".into()],
                     targets: Targets::default(),
@@ -1633,6 +1748,7 @@ mod tests {
             (
                 &["spira/conf.d/SPIRA_BATCH_MAXPAR"],
                 Unit {
+                    read_check: false,
                     touched: vec![
                         "dwarf".into(),
                         "gate".into(),
@@ -1657,6 +1773,7 @@ mod tests {
             (
                 &["spira/config-delta.d/sp-x.toml", "spira/config-delta.toml"],
                 Unit {
+                    read_check: false,
                     touched: vec![
                         "dwarf".into(),
                         "gate".into(),
@@ -1681,6 +1798,7 @@ mod tests {
             (
                 &["spira/conf.d/X", "gate/src/x.rs"],
                 Unit {
+                    read_check: false,
                     touched: vec![
                         "dwarf".into(),
                         "gate".into(),
@@ -2120,6 +2238,7 @@ mod tests {
         assert_eq!(Composition::Fences.label(), "fences");
         assert!(Composition::Fences.suites_off());
         let u = Composition::Unit {
+            read_check: false,
             touched: vec![],
             crates: vec![],
             targets: Targets::default(),
@@ -2300,7 +2419,14 @@ mod tests {
             )
         );
         let sel = ["batcher-cut".to_string()];
-        let [b, _] = unit_commands_with(&sel, &["gate".to_string()], ALL, 4, &Default::default());
+        let [b, _] = unit_commands_with(
+            &sel,
+            &["gate".to_string()],
+            ALL,
+            false,
+            4,
+            &Default::default(),
+        );
         let (bins, tests) = b.1.split_once(" && ").unwrap();
         assert_eq!(
             bins,
@@ -2732,7 +2858,7 @@ mod tests {
         };
         assert_eq!(crates, &["spira-config", "watchtower"]);
         assert_eq!(test_bins, &["spira-config", "spira-lc", "testenv"]);
-        let [b, t] = unit_commands_with(crates, test_bins, *targets, 4, &Default::default());
+        let [b, t] = unit_commands_with(crates, test_bins, *targets, false, 4, &Default::default());
         let (bins, tests) = b.1.split_once(" && ").unwrap();
         assert!(bins.starts_with("CARGO_BUILD_JOBS=4 cargo build --timings --features integration --config profile.dev.incremental=false "), "{}", b.1);
         for p in [
@@ -2845,6 +2971,7 @@ mod tests {
             &["gate".into()],
             &["queue".into()],
             ALL,
+            false,
             4,
             &Default::default(),
         );
@@ -2905,6 +3032,7 @@ mod tests {
 
     fn unit_c() -> Composition {
         Composition::Unit {
+            read_check: false,
             touched: vec!["tsd".into()],
             crates: vec!["tsd".into()],
             targets: Targets::default(),
