@@ -1,7 +1,8 @@
 //! A task whose declared facts read the store reads only under the prefixes its row declares.
-//! Every row of the composed table that declares a store fact is ticked against a served store
-//! holding the records a read can join, and each prefix the store recorded for it is judged by
-//! the wake audit's own rule against the row's reads.
+//! Every row of the composed table that declares a store fact runs, behind the in-process view
+//! the service keeps and with its store calls carried out, against a served store holding the
+//! records a read can join, and each prefix the store recorded for it is judged by the wake
+//! audit's own rule against the row's reads.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex};
@@ -9,16 +10,20 @@ use std::sync::{Arc, Mutex};
 use decider::{Arg, Ask, Facts};
 use runtime::facts::FactSource;
 use runtime::taskrig::TaskRig;
-use runtime_host::facts::{StoreFacts, FETCH_BOUND};
+use runtime_host::facts::{store_call, StoreFacts, FETCH_BOUND, STORE_CALL};
 use runtime_watchers::checks::wake_audit;
 use spira_runtime::groups;
+use spira_store::lc_call::{as_task, LcClient};
 use testkit::lc_store::LcStore;
 
-const SEEDED_PREFIXES: [&str; 3] = ["deliveries/", "planning/", "readiness/"];
+/// Kinds a task reads only from the store itself: the in-process view holds lifecycle and readiness.
+const SEEDED_PREFIXES: [&str; 3] = ["deliveries/", "locks/lifecycle/", "planning/"];
+/// Past the grace and backstop `crate::settings()` gives every row, so a row that raises has raised.
+const PAST_EVERY_GRACE_MS: u64 = 3_600_000;
 /// Verbs the test store cannot answer: they read the content store, or a tally the store's age fills.
 const REFUSABLE_VERBS: [&str; 3] = ["content", "plan", "ops-refusals"];
 /// Verbs that read no key until the store holds a row of their kind.
-const KEYLESS_VERBS: [&str; 3] = ["event-seq", "mend-watch", "journal"];
+const KEYLESS_VERBS: [&str; 5] = ["event-seq", "mend-watch", "journal", "rc", "audits"];
 
 /// The prefixes each task read, as the store recorded them.
 fn read_by_task(store: &LcStore) -> BTreeMap<String, Vec<String>> {
@@ -41,7 +46,8 @@ fn event(store: &LcStore, id: &str, expect: &str, version: u32, kind: &str) {
     ]);
 }
 
-/// Live items with a kept session and a delivered member of an open round; returns the ids.
+/// Live items with a kept session, a delivered member of an open round, a WORKING item, and READY
+/// work both blocked on it and claimable; returns the ids a carry names.
 fn seed(store: &LcStore) -> Vec<String> {
     store.claimed("sp-seed-claimed", 1);
     store.ok(&[
@@ -80,6 +86,29 @@ fn seed(store: &LcStore) -> Vec<String> {
         "--actor",
         "t",
     ]);
+    store.ok(&[
+        "create-bead",
+        "sp-seed-working",
+        "--repo",
+        "spira",
+        "--ready",
+    ]);
+    event(
+        store,
+        "sp-seed-working",
+        "READY",
+        0,
+        r#"{"Claim":{"holder":"dwarf-2","lease_until":4102444800,"persona":"builder"}}"#,
+    );
+    for (id, blocker) in [
+        ("sp-seed-blocked", Some("sp-seed-working")),
+        ("sp-seed-free", None),
+    ] {
+        store.ok(&["create-bead", id, "--repo", "spira", "--ready"]);
+        let mut inputs = vec!["set-claim-inputs", id, "--label", "spira"];
+        inputs.extend(blocker.iter().flat_map(|b| ["--block", *b]));
+        store.ok(&inputs);
+    }
     vec!["sp-seed-claimed".into(), "sp-seed-member".into()]
 }
 
@@ -88,6 +117,8 @@ fn seed(store: &LcStore) -> Vec<String> {
 struct Made {
     fact: String,
     verb: String,
+    /// The in-process view answered it, so it never reached the store.
+    held: bool,
     answer: Result<(), String>,
 }
 
@@ -132,17 +163,24 @@ impl FactSource for Recording {
     fn fetch(&self, task: &str, asks: &[Ask]) -> Result<Facts, String> {
         let mut out = Facts::default();
         for ask in asks {
-            let (fact, verb, one) = match ask {
-                Ask::LiveLifecycle => ("live".to_string(), "list".to_string(), ask.clone()),
+            let (fact, texts, one) = match ask {
+                Ask::LiveLifecycle => (
+                    "live".to_string(),
+                    vec!["list".to_string(), "--live".to_string()],
+                    ask.clone(),
+                ),
                 Ask::Read { fact, argv } => {
                     let argv = self.named(fact, argv);
-                    let verb = match argv.first() {
-                        Some(Arg::Text(t)) => t.clone(),
-                        _ => String::new(),
-                    };
+                    let texts = argv
+                        .iter()
+                        .map_while(|a| match a {
+                            Arg::Text(t) => Some(t.clone()),
+                            Arg::Carried { .. } => None,
+                        })
+                        .collect();
                     (
                         fact.clone(),
-                        verb,
+                        texts,
                         Ask::Read {
                             fact: fact.clone(),
                             argv,
@@ -151,10 +189,14 @@ impl FactSource for Recording {
                 }
                 _ => continue,
             };
+            let verb = texts.first().cloned().unwrap_or_default();
+            let texts: Vec<&str> = texts.iter().map(String::as_str).collect();
+            let held = store_view::held_read(&texts).is_some();
             let got = self.inner.fetch(task, std::slice::from_ref(&one));
             self.made.lock().unwrap().push(Made {
                 fact,
                 verb,
+                held,
                 answer: got.as_ref().map(|_| ()).map_err(Clone::clone),
             });
             if let Ok(f) = got {
@@ -195,6 +237,7 @@ fn findings(
         }
         let keyed = tried.iter().any(|m| {
             m.answer.is_ok()
+                && !m.held
                 && !REFUSABLE_VERBS.contains(&m.verb.as_str())
                 && !KEYLESS_VERBS.contains(&m.verb.as_str())
         });
@@ -216,6 +259,16 @@ fn every_store_read_a_task_declares_falls_under_a_prefix_its_row_declares() {
     let store = LcStore::serving("decider-reads");
     let ids = seed(&store);
     let settings = crate::settings();
+    let _views = runtime_host::store::run(
+        store_view::Projection::new(
+            LcClient::socket(store.socket()),
+            std::time::Duration::from_secs(3600),
+            Arc::new(std::time::Instant::now),
+        )
+        .with_prefixes(&groups::COMPOSITION.watched_prefixes(&settings)),
+    )
+    .expect("the store views install");
+    let carried = Arc::new(Mutex::new(BTreeSet::new()));
     let mut covered = vec![];
     let mut made = BTreeMap::new();
     for row in groups::all() {
@@ -242,13 +295,23 @@ fn every_store_read_a_task_declares_falls_under_a_prefix_its_row_declares() {
             made: Mutex::new(vec![]),
         });
         let (_, stream, tick) = (row.boot)();
+        let (task, socket, carried) = (row.name, store.socket().to_path_buf(), carried.clone());
         let mut rig = TaskRig::new(1, reg)
             .expect("the row boots")
-            .with_facts(source.clone());
+            .with_facts(source.clone())
+            .double(STORE_CALL, move |input| {
+                carried.lock().unwrap().insert(task);
+                as_task(task, || store_call(&socket, FETCH_BOUND, input))
+            });
         rig.tick(stream, tick).expect("the tick runs");
+        rig.advance(PAST_EVERY_GRACE_MS).expect("the row runs on");
         made.insert(row.name.to_string(), source.made.lock().unwrap().clone());
         covered.push((row.name.to_string(), asks));
     }
+    assert!(
+        carried.lock().unwrap().contains("fleet"),
+        "fleet raises its unread live count past the grace, so the check carried out a store call"
+    );
     let read = read_by_task(&store);
     let seen: BTreeSet<&str> = read
         .values()
@@ -306,6 +369,7 @@ fn the_check_names_a_planted_unmade_refused_unrecorded_and_undeclared_read() {
         vec![Made {
             fact: "live".into(),
             verb: verb.into(),
+            held: false,
             answer,
         }]
     };
