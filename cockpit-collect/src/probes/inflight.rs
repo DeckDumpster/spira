@@ -35,21 +35,18 @@ struct Dwarves<'a> {
 
 pub fn inflight_keys(_cfg: &Cfg) -> Kv {
     let spec = spira_config::process::spec().ok();
-    let doc = spec
-        .as_deref()
-        .and_then(|s| spira_config::load(Path::new(s)).ok());
     let attempts = || super::lc::verb(&["list-attempts"]);
-    let model = |rune: &str| {
-        doc.as_ref()
-            .and_then(|d| d.persona.get(rune))
-            .map(|p| p.model.clone())
-            .filter(|m| !m.is_empty())
-    };
+    let model = |rune: &str| persona_model(spec.as_deref(), rune);
     let src = Dwarves {
         attempts: &attempts,
         model: &model,
     };
     inflight_keys_with(&io::run_dir(), &src, round_rows)
+}
+
+/// `persona.<rune>.model` of the config `spec` names; `None` when it does not resolve.
+fn persona_model(spec: Option<&str>, rune: &str) -> Option<String> {
+    dwarf::conf::persona_model(rune, spec?).ok()
 }
 
 fn inflight_keys_with(run: &Path, src: &Dwarves, rounds: impl FnOnce() -> Option<Vec<Row>>) -> Kv {
@@ -361,6 +358,32 @@ mod tests {
             get(&kv, "SP_INFLIGHT_ROW0"),
             "dwarf|sp-lost|builder w-9 slot-7 running claude-x|700||"
         );
+    }
+
+    #[test_id(tpm4k2x)]
+    #[test]
+    fn the_model_is_the_personas_resolved_model_and_absent_when_none_resolves() {
+        let dir = testkit::TempDir::new("inflight-model");
+        let spec = dir.path().join("config.toml");
+        std::fs::write(
+            &spec,
+            "[persona.builder]\nmodel = \"claude-z\"\n[persona.warden]\nmodel = \"\"\n",
+        )
+        .unwrap();
+        let spec = spec.to_str();
+        assert_eq!(persona_model(spec, "builder").as_deref(), Some("claude-z"));
+        assert_eq!(persona_model(spec, "warden"), None);
+        assert_eq!(persona_model(spec, "ops"), None);
+        assert_eq!(persona_model(None, "builder"), None);
+    }
+
+    #[test_id(tm1f0ed)]
+    #[test]
+    fn one_malformed_attempt_record_makes_the_dwarves_a_question_mark_not_fewer() {
+        let good = attempt("a1", "builder", "slot-1", "RUNNING", Some("sp-one"));
+        let bad = attempt("a2", "builder", "slot-2", "LIMBO", Some("sp-two"));
+        let kv = Fixture::new("inflight-malformed", Some(answer(&[good, bad]))).pass();
+        assert_eq!(get(&kv, "SP_INFLIGHT_DWARF_N"), "?");
     }
 
     #[test_id(tt0p4m4)]
