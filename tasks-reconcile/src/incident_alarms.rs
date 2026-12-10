@@ -356,7 +356,15 @@ impl Delivery {
             .base_mail()
             .ok_or("no mail environment configured")?
             .clone();
-        let (lc, run_dir) = (crate::lc(e), e.run_dir());
+        Delivery::of(env, crate::lc(e), e.run_dir())
+    }
+
+    /// Delivery through the mail environment `env`, the store behind `lc` and the run directory.
+    pub fn of(
+        env: mail::env::Env,
+        lc: spira_store::lc_call::LcClient,
+        run_dir: &std::path::Path,
+    ) -> Result<Delivery, String> {
         let bd = mail::bead::BdCli::configured(env.bd_conn_retries)?;
         let fallback = incident::alarms_pass::MaildirFallback {
             mail_root: env.mail_root.clone(),
