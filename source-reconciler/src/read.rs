@@ -15,9 +15,6 @@ use reconciler::Seams;
 use reconciler_engine::core::RawStatus;
 use spira_config::git_refs::Ref;
 
-/// Answers held at most this many; past it they are all asked again.
-const MEMO_MAX: usize = 2048;
-
 /// Everything outside the program a reading or a step goes through.
 pub trait Host: Sync {
     /// Why no step may be taken now, if one may not.
@@ -46,7 +43,7 @@ pub trait Host: Sync {
     fn run(&self, program: &str, args: &[&str]) -> Result<(), String>;
     fn seams(&self) -> Result<Seams, String>;
     /// Answers kept between messages, keyed by the shas that decide them.
-    fn memo(&self) -> &Mutex<BTreeMap<String, bool>>;
+    fn memo(&self) -> &Mutex<reconciler::Memo>;
 }
 
 /// The answer for `key`, asked only when none is held; a key-less question is always asked.
@@ -56,17 +53,12 @@ fn remembered(
     ask: impl FnOnce() -> Option<bool>,
 ) -> Option<bool> {
     let Some(key) = key else { return ask() };
-    let mut memo = host.memo().lock().unwrap_or_else(|p| p.into_inner());
-    if let Some(held) = memo.get(&key) {
-        return Some(*held);
+    let memo = || host.memo().lock().unwrap_or_else(|p| p.into_inner());
+    if let Some(held) = memo().get(&key) {
+        return Some(held == "true");
     }
-    drop(memo);
     let answer = ask()?;
-    memo = host.memo().lock().unwrap_or_else(|p| p.into_inner());
-    if memo.len() >= MEMO_MAX {
-        memo.clear();
-    }
-    memo.insert(key, answer);
+    memo().insert(key, answer.to_string());
     Some(answer)
 }
 
@@ -295,9 +287,8 @@ pub fn states(host: &dyn Host) -> Result<StatesSeen, String> {
 /// The host the program runs on.
 #[derive(Default)]
 pub struct Real {
-    memo: Mutex<BTreeMap<String, bool>>,
-    /// The reconciler's own answers for the fences' reads, kept across messages.
-    fence_memo: std::sync::Arc<Mutex<reconciler::Memo>>,
+    /// Answers kept across messages, the fences' reads among them.
+    memo: std::sync::Arc<Mutex<reconciler::Memo>>,
     retained: OnceLock<Result<spira_pub::Retained, String>>,
 }
 
@@ -389,8 +380,7 @@ impl Host for Real {
     }
 
     fn fences(&self) -> Result<Vec<(String, RawStatus)>, String> {
-        let cfg =
-            reconciler::Config::from_process(self.seams()?)?.with_memo(self.fence_memo.clone());
+        let cfg = reconciler::Config::from_process(self.seams()?)?.with_memo(self.memo.clone());
         Ok(reconciler::observe_main_health(&cfg)
             .into_iter()
             .map(|c| (c.key, c.raw))
@@ -418,7 +408,7 @@ impl Host for Real {
         Seams::production()
     }
 
-    fn memo(&self) -> &Mutex<BTreeMap<String, bool>> {
+    fn memo(&self) -> &Mutex<reconciler::Memo> {
         &self.memo
     }
 }

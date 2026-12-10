@@ -28,7 +28,7 @@ pub struct Fake {
     /// A program whose every run fails.
     pub failing: Option<String>,
     pub calls: Mutex<Vec<String>>,
-    pub memo: Mutex<BTreeMap<String, bool>>,
+    pub memo: Mutex<reconciler::Memo>,
 }
 
 impl Fake {
@@ -144,7 +144,7 @@ impl Host for Fake {
         Ok(Seams::bare())
     }
 
-    fn memo(&self) -> &Mutex<BTreeMap<String, bool>> {
+    fn memo(&self) -> &Mutex<reconciler::Memo> {
         &self.memo
     }
 }

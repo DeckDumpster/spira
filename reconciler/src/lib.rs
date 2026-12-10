@@ -213,11 +213,11 @@ pub struct Memo {
 }
 
 impl Memo {
-    fn get(&self, key: &str) -> Option<&String> {
+    pub fn get(&self, key: &str) -> Option<&String> {
         self.held.get(key)
     }
 
-    fn insert(&mut self, key: String, value: String) {
+    pub fn insert(&mut self, key: String, value: String) {
         if let Some(held) = self.held.get_mut(&key) {
             *held = value;
             return;
