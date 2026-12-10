@@ -156,6 +156,12 @@ fn an_unreadable_list_during_an_activation_leaves_what_stands_held() {
 fn nothing_is_held_before_the_servers_startup_check() {
     let d = woke(&Snapshot::default(), &Carry::default(), NOW_MS);
     assert!(d.effects.is_empty());
+    let checked = Snapshot {
+        checked_at: Some(1),
+        missing: vec!["beads".into()],
+        ..Snapshot::default()
+    };
+    assert_eq!(changes(&woke(&checked, &Carry::default(), NOW_MS)).len(), 1);
     let errored = Snapshot {
         error: Some("not yet".into()),
         ..Snapshot::default()
@@ -185,6 +191,7 @@ fn a_verdict_that_changes_nothing_publishes_nothing() {
         &Carry::default(),
         NOW_MS,
     );
+    assert_eq!(changes(&held).len(), 1);
     let d = woke(
         &snap(|s| s.missing = vec!["t".into()]),
         &held.carry,
@@ -298,14 +305,25 @@ fn a_publish_lost_with_a_stopping_process_is_said_again_while_still_held() {
 
 #[test_id(tl8zuqa)]
 #[test]
-fn the_decider_asks_the_stores_verdict_and_reads_its_interval_from_the_declared_key() {
+fn the_decider_asks_the_stores_verdict_and_wakes_at_the_interval_of_its_declared_key() {
     assert_eq!(
         Decide::default().declares(),
         [Ask::read(VERDICT, vec![Arg::text("writer-grants")])]
     );
-    assert_eq!(
-        Decide::configure(&Values::of([(INTERVAL_KEY, "90")])),
-        Ok(Config { interval_ms: 90_000 })
-    );
+    let config = Decide::configure(&Values::of([(INTERVAL_KEY, "90")])).unwrap();
+    assert_eq!(config, Config { interval_ms: 90_000 });
     assert!(Decide::configure(&Values::of([(INTERVAL_KEY, "0")])).is_err());
+    let facts = Facts {
+        reads: [(VERDICT.to_string(), serde_json::to_string(&snap(|_| {})).unwrap())].into(),
+        ..Facts::default()
+    };
+    let d = Decide::default().decide(&Input {
+        event: &Event::Woke,
+        now_ms: NOW_MS,
+        facts: Ok(&facts),
+        delivered: &[],
+        carried: &Carry::default(),
+        config: &config,
+    });
+    assert_eq!(d.next_wake_ms, Some(NOW_MS + 90_000));
 }

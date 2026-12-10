@@ -80,7 +80,7 @@ mod tests {
         .kind()
     }
 
-    #[test_id(t5uyt6q)]
+    #[test_id(t8z75wt)]
     #[test]
     fn the_sources_state_reaches_the_decider_and_its_cause_reaches_the_listener_once_a_return() {
         let mut rig = rig();
@@ -92,7 +92,7 @@ mod tests {
         assert_eq!(asked(&rig, FUNNEL_RETURNED), 1);
     }
 
-    #[test_id(tk6j41u)]
+    #[test_id(tikq1sx)]
     #[test]
     fn a_carry_an_earlier_release_left_on_the_sources_stream_is_resumed_and_moved_onto_the_rows_own() {
         let mut rig = rig();

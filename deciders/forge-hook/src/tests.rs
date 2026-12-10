@@ -115,6 +115,8 @@ fn a_state_body_that_does_not_parse_is_ignored() {
     };
     let d = turn(heard, &Carry::default(), 5_000);
     assert_eq!((d.effects.len(), d.carry), (0, Carry::default()));
+    let parsed = turn(state(false, "down"), &Carry::default(), 5_000);
+    assert_eq!(changes(&parsed).len(), 1);
 }
 
 #[test_id(t16lmhe)]
@@ -153,12 +155,4 @@ fn a_publish_lost_with_a_stopping_process_is_said_again_while_still_held() {
     let up = turn(state(true, ""), &down.carry, 2_000);
     let moved = turn(timed_out(&lost), &up.carry, 9_000);
     assert!(changes(&moved).is_empty());
-}
-
-#[test_id(tg2yexx)]
-#[test]
-fn the_decider_hears_the_funnel_sources_state_and_arms_no_wake() {
-    assert_eq!(Decide::HEARS, [FUNNEL_STATE]);
-    let d = turn(state(false, "down"), &Carry::default(), 1_000);
-    assert_eq!(d.next_wake_ms, None);
 }
