@@ -197,7 +197,8 @@ mod tests {
     fn a_ready_bead_blocking_on_a_queued_bead_gets_the_label_and_a_wait_hold() {
         let rs = rows(&[("sp-b", "CERTIFIED"), ("sp-a", "READY")]);
         let a = bead("sp-a", &[], &["sp-b"]);
-        let got = argvs(&changes(&rs, std::slice::from_ref(&a), "queue-wait", &[a.clone()]));
+        let ready = [a.clone()];
+        let got = argvs(&changes(&rs, &[a], "queue-wait", &ready));
         assert_eq!(
             got,
             [
