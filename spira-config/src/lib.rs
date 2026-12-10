@@ -1009,6 +1009,16 @@ impl PersonaSection {
     }
 }
 
+/// `persona.<persona>.agent` from the document at `spec`: `None` when the persona sets none and
+/// runs the installation's `SPIRA_AGENT`. A document that cannot be read is an `Err`, never `None`.
+pub fn persona_agent(spec: &str, persona: &str) -> Result<Option<String>, String> {
+    if spec.is_empty() {
+        return Err("SPIRA_TOML is not set — it names the one source of config".into());
+    }
+    let doc = load(std::path::Path::new(spec))?;
+    Ok(doc.persona.get(persona).and_then(|p| p.agent.clone()))
+}
+
 /// The JSON Schema for [`SpiraToml`] against this process's registry ([`json_schema_with`]).
 pub fn json_schema() -> Result<schemars::schema::RootSchema, String> {
     Ok(json_schema_with(registry::for_process()?))

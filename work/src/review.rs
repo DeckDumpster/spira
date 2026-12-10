@@ -85,6 +85,36 @@ pub fn persona_model(persona: &str, spec: &str) -> Result<String, String> {
         .ok_or_else(|| format!("persona.{persona}.model is not declared in {spec}"))
 }
 
+#[derive(Debug)]
+pub enum AgentErr {
+    Unset,
+    Config(String),
+}
+
+/// The program `work review` runs for `persona`: the persona's own `agent`, which must resolve in
+/// `dirs` and is never replaced by the installation's; else the installation's `SPIRA_AGENT`.
+pub fn reviewer_agent(
+    persona: &str,
+    spec: &str,
+    installation: Result<String, String>,
+    dirs: &[std::path::PathBuf],
+) -> Result<String, AgentErr> {
+    use crate::trusted::resolve;
+    match spira_config::persona_agent(spec, persona).map_err(AgentErr::Config)? {
+        Some(own) => resolve(&own, dirs)
+            .map(|p| p.display().to_string())
+            .ok_or_else(|| {
+                AgentErr::Config(format!(
+                    "persona.{persona}.agent {own:?} does not resolve to a program"
+                ))
+            }),
+        None => match installation.map_err(AgentErr::Config)? {
+            a if a.is_empty() => Err(AgentErr::Unset),
+            a => Ok(resolve(&a, dirs).map(|p| p.display().to_string()).unwrap_or(a)),
+        },
+    }
+}
+
 pub enum Outcome {
     Findings(String),
     TimedOut,
@@ -239,5 +269,50 @@ pub fn run(
                 out,
             )),
         },
+    }
+}
+
+#[cfg(test)]
+mod agent_tests {
+    use super::*;
+
+    fn spec_with(dir: &testkit::TempDir, body: &str) -> String {
+        let f = dir.join("conf.toml");
+        std::fs::write(&f, format!("[spira]\nid_prefix = \"sp\"\n{body}")).unwrap();
+        f.display().to_string()
+    }
+
+    fn program(dir: &testkit::TempDir, name: &str) {
+        testkit::write_exe(dir.join(name), "#!/bin/sh\n");
+    }
+
+    #[test_id(tm34oey)]
+    #[test]
+    fn a_persona_that_names_an_agent_reviews_with_it_and_one_that_does_not_uses_the_installations() {
+        let t = testkit::TempDir::new("review-agent");
+        program(&t, "own-agent");
+        program(&t, "installed-agent");
+        let spec = spec_with(
+            &t,
+            "[persona.builder]\nmodel = \"m\"\nagent = \"own-agent\"\n[persona.ops]\nmodel = \"m\"\n",
+        );
+        let dirs = [t.path().to_path_buf()];
+        let own = reviewer_agent("builder", &spec, Ok("installed-agent".into()), &dirs).unwrap();
+        assert_eq!(own, t.join("own-agent").display().to_string());
+        let other = reviewer_agent("ops", &spec, Ok("installed-agent".into()), &dirs).unwrap();
+        assert_eq!(other, t.join("installed-agent").display().to_string());
+    }
+
+    #[test_id(tdg249a)]
+    #[test]
+    fn a_persona_agent_that_does_not_resolve_is_refused_by_name_and_never_replaced() {
+        let t = testkit::TempDir::new("review-agent-missing");
+        program(&t, "installed-agent");
+        let spec = spec_with(&t, "[persona.builder]\nmodel = \"m\"\nagent = \"absent-agent\"\n");
+        let dirs = [t.path().to_path_buf()];
+        match reviewer_agent("builder", &spec, Ok("installed-agent".into()), &dirs) {
+            Err(AgentErr::Config(e)) => assert!(e.contains("absent-agent"), "{e}"),
+            _ => panic!("a missing persona agent must be refused"),
+        }
     }
 }
