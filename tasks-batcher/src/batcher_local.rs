@@ -1863,6 +1863,7 @@ pub const CLASSES: &[(&str, runtime::pools::EffectClass)] = {
 #[cfg(test)]
 mod decisions {
     use super::*;
+    use batcher_cut::pace;
     use runtime::units::{RanOutput, UnitHandle, UnitRan};
     use task_kernel::shape::Act;
     use batcher::core;
@@ -3582,5 +3583,14 @@ mod decisions {
         let (after, acts) = on_outcome(&Carry::default(), LAND, true, "{}", &Leg::on(R), NOW);
         assert!(acts.is_empty());
         assert_eq!(after, Carry::default());
+    }
+
+    #[test_id(tbttlhs)]
+    #[test]
+    fn the_publish_hand_off_goes_to_the_stream_the_kernel_targets() {
+        assert_eq!(
+            [PUBLISH_STREAM],
+            task_kernel::shape::targets(task_names::PUBLISH_WANTED)
+        );
     }
 }

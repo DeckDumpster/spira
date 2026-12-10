@@ -3090,6 +3090,7 @@ dependencies = [
  "release",
  "round-vm",
  "runtime",
+ "runtime-host",
  "serde",
  "serde_json",
  "spira-config",
@@ -3101,6 +3102,7 @@ dependencies = [
  "task-declaration",
  "task-kernel",
  "testenv",
+ "testkit",
  "tsd",
  "watchtower",
 ]

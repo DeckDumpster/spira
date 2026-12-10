@@ -874,7 +874,7 @@ fn sift_send_back(w: &World, input: &str) -> Result<String, String> {
 // --- batcher.local ------------------------------------------------------------------------------
 
 fn batcher_observe(w: &World, input: &str) -> Result<String, String> {
-    let carry: bl::Carry = parse_json(bl::OBSERVE, input)?;
+    let carry = parse_json::<bl::ObserveIn>(bl::OBSERVE, input)?.carry;
     let held = carry.repos.get(REPO).and_then(|rc| rc.batch.clone());
     let lc = w.lc();
     let pool = lc

@@ -7,12 +7,20 @@ publish = false
 autotests = false
 description = "tasks-batcher — the scheduler's batcher tasks: batcher.local and batcher.forge."
 
+[package.metadata.spira]
+test-bins = ["spira-config", "spira-lc"]
+
 [lib]
 name = "tasks_batcher"
 path = "src/lib.rs"
 
+[[test]]
+name = "batcher_local"
+path = "tasks/batcher.local/it.rs"
+required-features = ["integration"]
+
 [features]
-integration = ["batcher/integration", "batcher-cut/integration", "bead/integration", "forge/integration", "lifecycle/integration", "round-vm/integration", "spira-store/integration", "store-view/integration", "system-paths/integration", "tsd/integration", "watchtower/integration", "landing-pass/integration", "queue/integration", "release/integration", "testenv/integration", "runtime/integration", "spira-config/integration", "spira-pub/integration", "task-kernel/integration", "spira-test-id/integration", "decider/integration", "deciders/integration", "task-declaration/integration"]
+integration = ["batcher/integration", "batcher-cut/integration", "bead/integration", "forge/integration", "lifecycle/integration", "round-vm/integration", "spira-store/integration", "store-view/integration", "system-paths/integration", "tsd/integration", "watchtower/integration", "landing-pass/integration", "queue/integration", "release/integration", "testenv/integration", "runtime/integration", "spira-config/integration", "spira-pub/integration", "task-kernel/integration", "spira-test-id/integration", "decider/integration", "deciders/integration", "runtime-host/integration", "testkit/integration", "task-declaration/integration"]
 
 [build-dependencies]
 task-declaration = { path = "../task-declaration" }
@@ -43,4 +51,6 @@ tsd = { path = "../tsd" }
 watchtower = { path = "../watchtower" }
 
 [dev-dependencies]
+runtime-host = { path = "../runtime-host" }
 spira-test-id = { path = "../spira-test-id" }
+testkit = { path = "../testkit" }
