@@ -15025,6 +15025,28 @@ fn a_refused_logs_fact_is_reported_and_leaves_the_eject_done() {
         .any(|c| c.contains("eject-member") && c.contains("sp-b")));
 }
 
+#[test_id(tr5c1j7)]
+#[test]
+fn an_eject_the_lifecycle_refuses_names_no_logs_on_the_item() {
+    let t = round_world();
+    keep_days(&t);
+    t.lc.eject_refused.set(true);
+    let batch = eject_world_with_out(&t, "test-b.sh");
+    let eject = [
+        "round",
+        "eject",
+        &batch,
+        "sp-b",
+        "--reason",
+        "red",
+        "--red",
+        "--suites",
+        "test-b.sh",
+    ];
+    assert_ne!(t.run(&eject), 0);
+    assert!(logs_facts(&t, "sp-b").is_empty());
+}
+
 #[test_id(t53pj44)]
 #[test]
 fn a_unit_tests_ejects_kept_evidence_holds_each_red_phases_whole_output() {
