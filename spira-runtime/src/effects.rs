@@ -51,8 +51,6 @@ pub struct Effects {
     /// The watch rows' publisher, built at its first use; `None` when the configuration names
     /// no broker.
     pub watch_topics: OnceLock<Option<runtime_host::watch_topics::WatchTopics>>,
-    /// The sentinel's tower checks' memory from pass to pass.
-    pub tower: sentinel::tower::Carry,
     /// The alert rows' world and the run-volume reads it keeps between passes.
     pub alerted: tasks_alert::world::Alerted,
     /// The source programs the scheduler hosts, which a message to one is sent to.
@@ -71,7 +69,8 @@ impl EffectRunner for Effects {
             }
             return said;
         }
-        COMPOSITION.run(self, key, spec)
+        runtime_watchers::checks::run(self, spec)
+            .unwrap_or_else(|| COMPOSITION.run(self, key, spec))
     }
 
     fn run_for_task(&self, task: &str, key: &str, spec: &EffectSpec) -> Result<String, String> {
@@ -79,7 +78,7 @@ impl EffectRunner for Effects {
     }
 
     fn class(&self, spec: &EffectSpec) -> runtime::pools::EffectClass {
-        COMPOSITION.class(spec)
+        runtime_watchers::checks::class(&spec.name).unwrap_or_else(|| COMPOSITION.class(spec))
     }
 }
 

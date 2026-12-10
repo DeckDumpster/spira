@@ -158,6 +158,170 @@ pub fn resend(lost: &Change, published: &Published) -> Option<Change> {
     (!change.set.is_empty() || !change.clear.is_empty()).then_some(change)
 }
 
+/// The key of the publish that says again what `row` holds, at `now_ms`.
+pub fn held_key(row: &str, now_ms: u64) -> String {
+    format!("watch/{row}/{now_ms}/held")
+}
+
+/// What an observe was last told had been published under `prefix`.
+#[derive(Serialize, Deserialize)]
+pub struct Carried<V> {
+    pub prefix: String,
+    pub published: BTreeMap<String, V>,
+}
+
+/// What `row`'s observe is asked with; empty when it has published nothing.
+pub fn carried(row: &str, published: &Published) -> String {
+    carried_under(&prefix(row), published.clone())
+}
+
+/// [`carried`] for any prefix and payload.
+pub fn carried_under<V: Serialize>(prefix: &str, published: BTreeMap<String, V>) -> String {
+    if published.is_empty() {
+        return String::new();
+    }
+    serde_json::to_string(&Carried {
+        prefix: prefix.to_string(),
+        published,
+    })
+    .unwrap_or_default()
+}
+
+/// The observe input `input` of a row that also takes parameters, carrying what the row last
+/// published when it has published anything.
+pub fn asked_with(mut input: serde_json::Value, row: &str, published: &Published) -> String {
+    if !published.is_empty() {
+        input["prefix"] = serde_json::json!(prefix(row));
+        input["published"] = serde_json::json!(published);
+    }
+    input.to_string()
+}
+
+/// One condition a row holds, with the line it was first said with: a line rebuilt each pass
+/// would move with its ages, and the value with it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Standing {
+    pub id: String,
+    pub subject: String,
+    pub line: String,
+}
+
+/// The 64-bit FNV-1a hash of `plain`.
+pub fn fnv1a(plain: &str) -> u64 {
+    plain.bytes().fold(0xcbf2_9ce4_8422_2325u64, |h, b| {
+        (h ^ b as u64).wrapping_mul(0x0100_0000_01b3)
+    })
+}
+
+/// A condition's id for free `text`, such as an error: an id is never cut, so it must be short.
+pub fn digest_id(prefix: &str, text: &str) -> String {
+    format!("{prefix}{:016x}", fnv1a(text))
+}
+
+/// What a row's conditions may weigh. The carry holds each line twice, in `held` and joined in
+/// `published`, and is one row of the store's 65,535-byte column.
+const HELD_BYTES: usize = 16 * 1024;
+pub const LINE_BYTES: usize = 1024;
+
+pub fn cut(line: &mut String, most: usize) {
+    if line.len() > most {
+        let end = (0..=most)
+            .rev()
+            .find(|i| line.is_char_boundary(*i))
+            .unwrap_or(0);
+        line.truncate(end);
+        line.push('…');
+    }
+}
+
+const MORE: &str = "more/";
+
+/// How many conditions `c` stands for, when it is the count of those past the bound.
+pub fn counted(c: &Standing) -> Option<usize> {
+    c.id.strip_prefix(MORE).and_then(|n| n.parse().ok())
+}
+
+/// `held` inside [`HELD_BYTES`]: long lines are cut, and the conditions past the bound become a
+/// last one counting them, on their subject if they share one, else on `all`.
+pub fn bounded(held: Vec<Standing>) -> Vec<Standing> {
+    let (mut kept, mut over, mut spent) = (vec![], Vec::<Standing>::new(), 0);
+    for mut c in held {
+        cut(&mut c.line, LINE_BYTES);
+        // The JSON around a condition and its published value.
+        let cost = c.id.len() + 2 * (c.subject.len() + c.line.len()) + 128;
+        if over.is_empty() && spent + cost <= HELD_BYTES {
+            spent += cost;
+            kept.push(c);
+        } else {
+            over.push(c);
+        }
+    }
+    if let Some(first) = over.first() {
+        let subject = if over.iter().all(|c| c.subject == first.subject) {
+            first.subject.clone()
+        } else {
+            "all".into()
+        };
+        let n: usize = over.iter().map(|c| counted(c).unwrap_or(1)).sum();
+        kept.push(Standing {
+            id: format!("{MORE}{n}"),
+            subject,
+            line: format!("and {n} more"),
+        });
+    }
+    kept
+}
+
+/// Each subject's line: the lines of its conditions joined in the order of `held`.
+pub fn lines(held: &[Standing]) -> BTreeMap<String, String> {
+    let mut lines: BTreeMap<String, String> = BTreeMap::new();
+    for c in held {
+        lines
+            .entry(c.subject.clone())
+            .and_modify(|text| *text = format!("{text}; {}", c.line))
+            .or_insert_with(|| c.line.clone());
+    }
+    lines
+}
+
+/// A row's conditions as it carries them: what holds, each with its line, and what it published.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Watching {
+    pub held: Vec<Standing>,
+    pub published: Published,
+    /// For a row that reads only what moved: whether it has read everything once for these.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub seeded: bool,
+}
+
+impl Watching {
+    /// The condition `id` on `subject`: with the line it is already held with, else `line`.
+    pub fn kept(&self, id: &str, subject: &str, line: impl FnOnce() -> String) -> Standing {
+        self.find(id, subject).cloned().unwrap_or_else(|| Standing {
+            id: id.into(),
+            subject: subject.into(),
+            line: line(),
+        })
+    }
+
+    /// The condition `id` on `subject` if it is already held.
+    pub fn find(&self, id: &str, subject: &str) -> Option<&Standing> {
+        self.held
+            .iter()
+            .find(|h| h.id == id && h.subject == subject)
+    }
+
+    /// The pass at `now_ms` over everything that holds, [`bounded`]: moves `published` on and
+    /// returns the change that takes the broker there, if anything changed.
+    pub fn pass(&mut self, row: &str, held: Vec<Standing>, now_ms: u64) -> Option<Change> {
+        self.held = bounded(held);
+        let (next, change) = settle(row, &self.published, lines(&self.held), now_ms);
+        self.published = next;
+        change
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

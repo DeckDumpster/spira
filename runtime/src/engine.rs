@@ -239,6 +239,16 @@ pub struct TaskStatus {
     pub stalled: Option<String>,
 }
 
+/// An engine check's report: when it last ran, how that ended and when it is next due.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct CheckStatus {
+    pub name: String,
+    pub last_run_at: Option<u64>,
+    /// `ok`, or the reason the last run failed; none before its first run.
+    pub outcome: Option<String>,
+    pub next_due_at: Option<u64>,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct ClassStatus {
     pub class: String,
@@ -266,6 +276,7 @@ pub struct SchedulerStatus {
     pub halted: bool,
     pub held: usize,
     pub tasks: Vec<TaskStatus>,
+    pub checks: Vec<CheckStatus>,
     pub classes: Vec<ClassStatus>,
 }
 
@@ -1268,7 +1279,7 @@ impl Engine {
 
     pub fn status(&self) -> SchedulerStatus {
         let rows: Vec<&ScheduleRow> = self.scheduler.rows().chain(self.timers.values()).collect();
-        let tasks = self
+        let mut tasks: Vec<TaskStatus> = self
             .regs
             .iter()
             .map(|r| {
@@ -1321,6 +1332,23 @@ impl Engine {
                 }
             })
             .collect();
+        let is_check = |name: &str| self.regs.iter().any(|r| r.check && r.name == name);
+        let checks = tasks
+            .iter()
+            .filter(|t| is_check(&t.name))
+            .map(|t| CheckStatus {
+                name: t.name.clone(),
+                last_run_at: t.last_fired_at,
+                outcome: t.last_outcome.map(|o| match (o, &t.last_failure) {
+                    (LastOutcome::Failed | LastOutcome::TimedOut, Some(f)) => f.detail.clone(),
+                    (LastOutcome::Failed, None) => "failed".into(),
+                    (LastOutcome::TimedOut, None) => "timed out".into(),
+                    _ => "ok".into(),
+                }),
+                next_due_at: t.next_due_at,
+            })
+            .collect();
+        tasks.retain(|t| !is_check(&t.name));
         let mut classes: BTreeMap<String, ClassStatus> = self
             .refusals
             .iter()
@@ -1353,6 +1381,7 @@ impl Engine {
             halted: self.halted,
             held: self.held.len(),
             tasks,
+            checks,
             classes: classes.into_values().collect(),
         }
     }

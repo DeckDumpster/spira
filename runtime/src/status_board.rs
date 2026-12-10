@@ -64,6 +64,7 @@ mod tests {
             halted: false,
             held: 0,
             tasks: vec![],
+            checks: vec![],
             classes: vec![],
         }
     }

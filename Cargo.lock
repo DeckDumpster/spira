@@ -2048,6 +2048,7 @@ dependencies = [
  "cockpit-ops",
  "cr",
  "decider",
+ "deciders",
  "design-review",
  "mail",
  "margin-client",
@@ -2231,7 +2232,6 @@ dependencies = [
  "strand",
  "system-paths",
  "tsd",
- "watchtower",
 ]
 
 [[package]]
@@ -2447,6 +2447,8 @@ version = "0.1.0"
 dependencies = [
  "decider",
  "deciders",
+ "hel",
+ "install",
  "ports",
  "release",
  "runtime",
@@ -2457,7 +2459,9 @@ dependencies = [
  "spira-store",
  "spira-test-id",
  "strand",
+ "system-paths",
  "task-kernel",
+ "testenv",
  "testkit",
  "watchtower",
 ]
@@ -3126,6 +3130,7 @@ dependencies = [
  "task-declaration",
  "task-kernel",
  "testenv",
+ "testkit",
  "tsd",
  "watchtower",
 ]
@@ -4118,7 +4123,9 @@ dependencies = [
 name = "worker-git"
 version = "0.1.0"
 dependencies = [
+ "batcher-cut",
  "landing-pass",
+ "mail",
  "ports",
  "round-vm",
  "runtime",
@@ -4130,6 +4137,8 @@ dependencies = [
  "spira-runtime",
  "spira-store",
  "spira-test-id",
+ "tasks-batcher",
+ "tasks-reconcile",
  "tasks-sentinel",
  "tasks-sweeps",
  "testkit",

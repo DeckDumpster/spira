@@ -73,6 +73,7 @@ mod tests {
     fn modes(s: &Settings) -> std::collections::BTreeMap<String, runtime::Mode> {
         crate::registrations(s)
             .into_iter()
+            .filter(|r| !r.check)
             .map(|r| (r.name.clone(), r.mode))
             .collect()
     }

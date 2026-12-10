@@ -48,6 +48,12 @@ pub struct Composition<S: 'static, E: 'static> {
     pub routes: OnceLock<BTreeMap<&'static str, Runner<E>>>,
 }
 
+/// A check the engine runs for itself: its registration and the tick it is declared with.
+pub struct Check {
+    pub reg: Registration,
+    pub boot: (&'static str, &'static str, runtime::EventKind),
+}
+
 /// What the engine is opened over.
 pub struct EngineEdges {
     pub journal: Arc<dyn Journal>,
@@ -65,11 +71,13 @@ impl<S: Pinned, E: 'static> Composition<S, E> {
     /// on its row's plane, with its row's signal effects and the shared ones let through a halt.
     /// The settings' constructor refuses a declared task no group has a row for, and a row nothing declares.
     pub fn registrations(&self, s: &S) -> Vec<Registration> {
-        crate::modes::apply(
+        let mut regs = crate::modes::apply(
             self.all().map(|t| self.registration(t, s)).collect(),
             &s.host().effective_modes,
         )
-        .expect("the settings checked the task modes")
+        .expect("the settings checked the task modes");
+        regs.extend(s.checks().into_iter().map(|c| c.reg.as_check()));
+        regs
     }
 
     /// Row `t`'s registration as `registrations` builds it, before its mode is applied.
@@ -101,11 +109,15 @@ impl<S: Pinned, E: 'static> Composition<S, E> {
         task_kernel::wake::of(t, s, vec![], ignored)
     }
 
-    /// Tells the engine every row's tick and runs none: a row runs when one of its causes delivers.
-    pub fn declare_tasks(&self, engine: &mut Engine) {
+    /// Tells the engine every row's tick and every check's, and runs none: each runs when one of its causes delivers.
+    pub fn declare_tasks(&self, engine: &mut Engine, s: &S) {
         for t in self.all() {
             let (_, stream, kind) = (t.boot)();
             engine.declare(t.name, stream, kind);
+        }
+        for c in s.checks() {
+            let (_, stream, kind) = c.boot;
+            engine.declare(&c.reg.name, stream, kind);
         }
     }
 
@@ -113,7 +125,7 @@ impl<S: Pinned, E: 'static> Composition<S, E> {
     /// row's tick, each declared file once, and the store views' first load at `rev`.
     pub fn start_causes(&self, engine: &mut Engine, s: &S, rev: u64) {
         use runtime::Executor;
-        self.declare_tasks(engine);
+        self.declare_tasks(engine, s);
         let files = crate::sources::files::at_start(&self.watched_files(s));
         let store = runtime::StoreChanged {
             rev,
@@ -130,10 +142,11 @@ impl<S: Pinned, E: 'static> Composition<S, E> {
     }
 
     /// The prefixes every `Only` row declares, each once: what the store's projection must keep current.
-    pub fn watched_prefixes(&self) -> Vec<&'static str> {
+    pub fn watched_prefixes(&self, s: &S) -> Vec<&'static str> {
         let mut all: Vec<&'static str> = self
             .all()
             .flat_map(|t| t.reads.prefixes().iter().copied())
+            .chain(s.checks().into_iter().flat_map(|c| c.reg.wake.unwrap_or_default().reads))
             .collect();
         all.sort_unstable();
         all.dedup();
@@ -142,7 +155,11 @@ impl<S: Pinned, E: 'static> Composition<S, E> {
 
     /// Every file and directory any row declares under `s`, each once: what the files source must watch.
     pub fn watched_files(&self, s: &S) -> Vec<PathBuf> {
-        let mut all: Vec<PathBuf> = self.all().flat_map(|t| (t.files)(s)).collect();
+        let mut all: Vec<PathBuf> = self
+            .all()
+            .flat_map(|t| (t.files)(s))
+            .chain(s.checks().into_iter().flat_map(|c| c.reg.wake.unwrap_or_default().files))
+            .collect();
         all.sort_unstable();
         all.dedup();
         all
@@ -266,7 +283,7 @@ impl<S: Pinned, E: 'static> Composition<S, E> {
         let engine = engine.with_status_board(board);
         startup.enter("store::start");
         let lc_socket = &s.host().lc_socket;
-        let store = store::start(lc_socket, &self.watched_prefixes())
+        let store = store::start(lc_socket, &self.watched_prefixes(s))
             .map(|(views, table)| (views, table, lc_socket.clone()))
             .inspect_err(|e| {
                 eprintln!(
@@ -287,7 +304,7 @@ impl<S: Pinned, E: 'static> Composition<S, E> {
                 bound: crate::facts::FETCH_BOUND,
             }));
         startup.enter("declare_tasks");
-        self.declare_tasks(&mut engine);
+        self.declare_tasks(&mut engine, s);
         Ok((engine, store))
     }
 }

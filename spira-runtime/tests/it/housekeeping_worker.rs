@@ -16,6 +16,7 @@ use runtime_host::programs::{Child, Hosted, Spawn, Started};
 use spira_runtime::{groups, Effects, Settings};
 
 mod decider_reads;
+mod engine_checks;
 
 const WORKER: &str = "worker-housekeeping";
 const FAMILY: &str = "zz-engine-path";

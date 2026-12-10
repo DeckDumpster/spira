@@ -35,12 +35,7 @@ fn run_on(client: &LcClient, args: &[&str]) -> Option<String> {
 }
 
 /// `content list <args>`'s JSON payload — bd's own rows, through the store's content door —
-/// any warning lines before it skipped; `None` when the store did not answer.
-pub fn content_list(client: &LcClient, args: &[&str]) -> Option<String> {
-    content_list_read(client, args).ok()
-}
-
-/// `content_list`, with the store's own text when it did not answer.
+/// any warning lines before it skipped; the store's own text when it did not answer.
 pub fn content_list_read(client: &LcClient, args: &[&str]) -> Result<String, String> {
     let argv: Vec<&str> = ["content", "list"]
         .iter()

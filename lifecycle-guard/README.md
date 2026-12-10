@@ -98,7 +98,7 @@ function is not a finding; the same read anywhere else in the same file still is
 
 | File | Function | What it is |
 |---|---|---|
-| `watchtower/src/probes.rs` | `rowless_beads` | The probe that reports beads the planning store holds open with no lifecycle row |
+| `source-disk/src/host/rowless.rs` | `open_ids` | The reading that lists the beads the planning store holds open, for `rowless-beads-check` to find those with no lifecycle row |
 
 The exemption is by exact file and exact function name. A function of the same name in another file, or a
 function whose name only begins the same way, is still held to the rule. The control is exempt because its

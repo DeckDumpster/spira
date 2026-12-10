@@ -57,6 +57,18 @@ impl runtime_host::Pinned for Settings {
         &self.host
     }
 
+    fn checks(&self) -> Vec<runtime_host::Check> {
+        runtime_watchers::checks::registrations(&runtime_watchers::checks::CheckConfig {
+            heartbeat_secs: self.heartbeat_secs,
+            ping_deadline_ms: self.ping_deadline_ms(),
+            sweep_secs: self.host.sweep_secs,
+            run_dir: self.world.run_dir.clone(),
+        })
+        .into_iter()
+        .map(|(reg, boot)| runtime_host::Check { reg, boot })
+        .collect()
+    }
+
     /// FNV-1a over the pinned values, so two records with one hash ran on one configuration.
     fn hash(&self) -> String {
         let (h, w) = (&self.host, &self.watchers);
@@ -97,6 +109,8 @@ impl Settings {
     /// The keys the service reads for what its tasks share (the world, the forge); the host's own
     /// are `HostSettings::KEYS`, and a task's own are on its row in `groups::all()`.
     pub const SERVICE_KEYS: &'static [&'static str] = &[
+        "SPIRA_RUNTIME_HEARTBEAT_URL",
+        "SPIRA_RUNTIME_HEARTBEAT_SECS",
         "SPIRA_LC_LIFECYCLE_ON_STORE",
         "SPIRA_QUEUE_DIR",
         "SPIRA_REPO_MAP",
