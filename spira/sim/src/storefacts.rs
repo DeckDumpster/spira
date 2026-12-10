@@ -5,7 +5,7 @@
 use std::sync::{Arc, Mutex};
 
 use decider::{Arg, Ask, Facts, LiveItem};
-use lifecycle::bead::{BeadState, LifecycleRow};
+use lifecycle::bead::{BeadState, HoldKind, LifecycleRow};
 use runtime::facts::FactSource;
 use runtime::journal::Journal;
 use serde_json::{json, Value};
@@ -70,6 +70,7 @@ impl WorldFacts {
             ["plan", "items", rest @ ..] => self.plan_items(rest),
             ["plan", "edges", rest @ ..] => self.plan_edges(rest),
             ["mend-watch", "--times"] => Ok(String::new()),
+            ["list-asks", "--state", "OPEN"] => self.open_asks(),
             ["ops-refusals", window] => self.ops_refusals(window),
             ["writer-grants"] => Ok(WRITER_GRANTS_UNCHECKED.to_string()),
             ["requeue-orphans", "--actor", _] => self.requeue_orphans(),
@@ -330,6 +331,21 @@ impl WorldFacts {
             (None, Some(_)) => Ok("[]".into()),
             _ => Err("content list of every bead is not modelled".into()),
         }
+    }
+
+    /// The world keeps no ask rows, so it answers only while no bead is held on an ask.
+    fn open_asks(&self) -> Result<String, String> {
+        let held = self
+            .world
+            .lc()
+            .rows
+            .values()
+            .filter(|r| r.holds.iter().any(|&h| h == HoldKind::Ask))
+            .count();
+        if held > 0 {
+            return Err(format!("the asks of {held} beads held on one are not modelled"));
+        }
+        Ok("[]".into())
     }
 
     /// The world records refusals as text only, so it answers the tally only while it has none.
@@ -715,6 +731,7 @@ mod tests {
                 &seen,
             ),
             fixture("mends", "list", &["mend-watch", "--times"], &seen),
+            fixture("open_asks", "list", &["list-asks", "--state", "OPEN"], &seen),
             fixture("mends_seen", "list", &["mend-watch", "--seen", "f"], &seen),
             fixture("refusals", "list", &["ops-refusals", "86400"], &seen),
             fixture("fortnight", "list", &["ops-refusals", "1209600"], &seen),
@@ -729,6 +746,7 @@ mod tests {
         assert_eq!(by("asks"), Ok("[]".to_string()));
         assert!(by("tasks").is_err_and(|why| why.contains("not modelled")));
         assert_eq!(by("mends"), Ok(String::new()));
+        assert_eq!(by("open_asks"), Ok("[]".to_string()));
         assert!(by("mends_seen").is_err_and(|why| why.contains("not modelled")));
         assert!(by("refusals").is_ok_and(|a| a.contains("\"classes\":[]")));
         assert!(by("fortnight").is_err_and(|why| why.contains("not modelled")));
