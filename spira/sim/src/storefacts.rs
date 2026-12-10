@@ -67,6 +67,7 @@ impl WorldFacts {
             ["plan", "items", rest @ ..] => self.plan_items(rest),
             ["plan", "edges", rest @ ..] => self.plan_edges(rest),
             ["mend-watch", "--times"] => Ok(String::new()),
+            ["gh-closeout", "pending"] => Ok("[]".into()),
             ["ops-refusals", window] => self.ops_refusals(window),
             ["requeue-orphans", "--actor", _] => self.requeue_orphans(),
             other => Err(format!("the call {other:?} is not modelled")),
@@ -719,6 +720,8 @@ mod tests {
             fixture("fortnight", "list", &["ops-refusals", "1209600"], &seen),
             fixture("orphans", "list", &["requeue-orphans", "--actor", "reconciler"], &seen),
             fixture("orphans_applied", "list", &["requeue-orphans", "--actor", "reconciler", "--apply"], &seen),
+            fixture("closeouts", "list", &["gh-closeout", "pending"], &seen),
+            fixture("closeout_shown", "list", &["gh-closeout", "show", "b"], &seen),
         ];
         run_with_fixtures(7, script(), tasks, |d, _| d).expect("the run");
         let told = seen.lock().unwrap().clone();
@@ -732,6 +735,8 @@ mod tests {
         assert!(by("fortnight").is_err_and(|why| why.contains("not modelled")));
         assert_eq!(by("orphans"), Ok(r#"{"orphans":[],"repos":{}}"#.to_string()));
         assert!(by("orphans_applied").is_err_and(|why| why.contains("not modelled")));
+        assert_eq!(by("closeouts"), Ok("[]".to_string()));
+        assert!(by("closeout_shown").is_err_and(|why| why.contains("not modelled")));
     }
 
     #[test_id(t7mvpjp)]
