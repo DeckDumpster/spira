@@ -67,6 +67,34 @@ fn open_epoch_held(
     Ok(epoch)
 }
 
+/// The review records as the decider reads them, with the blocker as `cr` names it.
+fn snapshot(records: &[cr::record::Review], due_at: u64) -> cr_cadence::Snapshot {
+    use cr::record::{Kind, State};
+    let state = |s: State| match s {
+        State::Staged => cr_cadence::State::Staged,
+        State::Open => cr_cadence::State::Open,
+        State::Published => cr_cadence::State::Published,
+        State::Closed => cr_cadence::State::Closed,
+    };
+    cr_cadence::Snapshot {
+        reviews: records
+            .iter()
+            .map(|r| cr_cadence::ReviewObs {
+                number: r.number,
+                kind: match r.kind {
+                    Kind::Scheduled => cr_cadence::Kind::Scheduled,
+                    Kind::OnDemand => cr_cadence::Kind::OnDemand,
+                },
+                state: state(r.state),
+                staged_at: r.staged_at,
+                closed_at: r.closed_at,
+            })
+            .collect(),
+        due_at,
+        blocker: cr::record::scheduled_blocker(records).map(|(n, s)| (n, state(s))),
+    }
+}
+
 impl Watched<'_> {
     /// Every review and the epoch the next scheduled one is due. An unset or malformed zone or hour is an
     /// `Err` naming its key.
@@ -102,7 +130,7 @@ impl Watched<'_> {
                 }
             }
         };
-        serde_json::to_string(&cr_cadence::Snapshot::from_records(&reviews, due_at))
+        serde_json::to_string(&snapshot(&reviews, due_at))
             .map_err(|e| e.to_string())
     }
 

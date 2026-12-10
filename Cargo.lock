@@ -2038,6 +2038,7 @@ dependencies = [
  "cockpit-ops",
  "cr",
  "decider",
+ "deciders",
  "design-review",
  "mail",
  "margin-client",
