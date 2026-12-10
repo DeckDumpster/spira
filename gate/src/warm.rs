@@ -131,6 +131,16 @@ pub fn announce_prebuild(root: &Path, repo: &str, commit: &str) -> std::io::Resu
 /// When a prebuild of a commit `tree` holds has not handed on yet, wait for it to end: the gate
 /// would otherwise compile the same units beside it. The commit waited for.
 pub fn await_prebuild(root: &Path, repo: &str, tree: &Path) -> Option<String> {
+    await_prebuild_noting(root, repo, tree, || {})
+}
+
+/// [`await_prebuild`], calling `waiting` once the prebuild is seen running and before the wait.
+pub fn await_prebuild_noting(
+    root: &Path,
+    repo: &str,
+    tree: &Path,
+    waiting: impl FnOnce(),
+) -> Option<String> {
     let target = read_trimmed(&repo_pool(root, repo).join(PREBUILD_TARGET));
     if target.is_empty()
         || is_prebuild_tree(tree)
@@ -139,7 +149,11 @@ pub fn await_prebuild(root: &Path, repo: &str, tree: &Path) -> Option<String> {
     {
         return None;
     }
-    // A prebuild that died or failed holds no lock, and this returns at once.
+    // A prebuild that died or failed holds no lock: there is nothing to wait for.
+    if crate::target::lock_free(&repo_pool(root, repo).join(PREBUILD_LOCK)) {
+        return None;
+    }
+    waiting();
     prebuild_lock(root, repo).ok().map(|_| target)
 }
 
@@ -1121,7 +1135,10 @@ mod tests {
     fn evict_oldest_removes_one_unclaimed_entry_of_any_repository_oldest_first() {
         let t = testkit::TempDir::new("gate-warm-evict");
         let root = t.path();
-        assert!(evict_oldest(root).is_none(), "an absent pool has nothing to evict");
+        assert!(
+            evict_oldest(root).is_none(),
+            "an absent pool has nothing to evict"
+        );
         for (i, repo) in ["a", "b"].into_iter().enumerate() {
             let d = root.join(format!("t{i}/debug"));
             built(&d);
@@ -1283,8 +1300,8 @@ mod tests {
         let waiter = {
             let (root, tree, order) = (root.clone(), tree.clone(), order.clone());
             std::thread::spawn(move || {
-                entering.send(()).unwrap();
-                let waited_for = await_prebuild(&root, "r", &tree);
+                let waited_for =
+                    await_prebuild_noting(&root, "r", &tree, || entering.send(()).unwrap());
                 order.lock().unwrap().push("returned");
                 waited_for
             })
@@ -1294,6 +1311,17 @@ mod tests {
         drop(held);
         assert_eq!(waiter.join().unwrap(), Some(head));
         assert_eq!(*order.lock().unwrap(), ["released", "returned"]);
+    }
+
+    #[test_id(tdp4w9z)]
+    #[test]
+    fn a_prebuild_that_holds_no_lock_is_no_wait() {
+        let t = testkit::TempDir::new("gate-warm-await-dead");
+        let (tree, head) = donor(t.path(), "unused", true);
+        let root = t.path().join("pool");
+        drop(prebuild_lock(&root, "r").unwrap());
+        announce_prebuild(&root, "r", &head).unwrap();
+        assert_eq!(await_prebuild(&root, "r", &tree), None);
     }
 
     #[test_id(tp1hq7b)]
@@ -2015,6 +2043,10 @@ mod tests {
         let line = bound(root, "r", 3 << 20);
         assert_eq!(entries(root, "r"), vec![newest], "{line}");
         assert!(size(root) <= 3 << 20 && size(root) > 0, "{line}");
+        assert!(
+            line.contains(&format!(", {} MiB after", size(root) >> 20)),
+            "the size the line reports is the one on disk: {line}"
+        );
         let line = bound(root, "r", 1 << 20);
         assert_eq!(size(root), 0, "{line}");
         assert!(line.contains("emptied"), "{line}");

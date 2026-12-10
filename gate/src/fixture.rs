@@ -474,7 +474,11 @@ mod tests {
         git(&["checkout", "-q", "main"]);
         std::fs::write(
             &f,
-            base.replacen("runtime_socket = ", "planted_twice = \"2\"\nruntime_socket = ", 1),
+            base.replacen(
+                "runtime_socket = ",
+                "planted_twice = \"2\"\nruntime_socket = ",
+                1,
+            ),
         )
         .unwrap();
         commit("the landing ref defines it too, far from the tip's line");
