@@ -23,7 +23,7 @@ harness = false
 required-features = ["integration"]
 
 [features]
-integration = ["lifecycle/integration", "runtime/integration", "sim/integration", "spira-config/integration", "spira-otel/integration", "spira-runtime/integration", "testkit/integration", "batcher-cut/integration", "test-registry/integration", "tasks-batcher/integration", "tasks-landing/integration", "tasks-sentinel/integration", "spira-test-id/integration", "runtime-watchers/integration", "task-kernel/integration", "decider/integration", "runtime-host/integration", "spira-pub/integration"]
+integration = ["lifecycle/integration", "runtime/integration", "sim/integration", "spira-config/integration", "spira-otel/integration", "spira-runtime/integration", "testkit/integration", "batcher-cut/integration", "test-registry/integration", "tasks-landing/integration", "tasks-sentinel/integration", "spira-test-id/integration", "runtime-watchers/integration", "task-kernel/integration", "decider/integration", "deciders/integration", "runtime-host/integration", "spira-pub/integration"]
 [dependencies]
 spira-otel = { path = "../../spira-otel" }
 serde_json = { version = "1", features = ["preserve_order"] }
@@ -36,12 +36,12 @@ lifecycle = { path = "../../lifecycle" }
 spira-config = { path = "../../spira-config" }
 batcher-cut = { path = "../../batcher-cut" }
 test-registry = { path = "../../test-registry" }
-tasks-batcher = { path = "../../tasks-batcher" }
 tasks-landing = { path = "../../tasks-landing" }
 tasks-sentinel = { path = "../../tasks-sentinel" }
 runtime-watchers = { path = "../../runtime-watchers" }
 task-kernel = { path = "../../task-kernel" }
 decider = { path = "../../decider" }
+deciders = { path = "../../deciders" }
 runtime-host = { path = "../../runtime-host" }
 spira-pub = { path = "../../spira-pub" }
 
