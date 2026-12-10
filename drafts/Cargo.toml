@@ -6,6 +6,9 @@ edition = "2021"
 autotests = false
 description = "drafts — a Skuld request's drafts read from its notes and metadata: what became of each, and which await the steward. Pure, so the bead CLI, spira-lc and a decider read it alike."
 
+[package.metadata.spira]
+decider-crate = true
+
 [lib]
 name = "drafts"
 path = "src/lib.rs"
