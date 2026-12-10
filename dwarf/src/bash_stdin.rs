@@ -5,6 +5,8 @@ use serde_json::{json, Value};
 
 /// The PreToolUse rewrite for a heredoc-bearing Bash call; `None` leaves the call alone.
 /// Only those are rewritten, so a client that refuses rewrites refuses no other call.
+/// The command runs in a brace group whose stdin is `/dev/null`: no builtin that evaluates
+/// its arguments, the same shell, and a command's own redirect still wins.
 pub fn hook_output(raw: &str) -> Option<String> {
     let mut payload: Value = serde_json::from_str(raw).ok()?;
     if payload["tool_name"] != "Bash" {
@@ -12,7 +14,7 @@ pub fn hook_output(raw: &str) -> Option<String> {
     }
     let mut input = payload.get_mut("tool_input")?.take();
     let command = input["command"].as_str().filter(|c| c.contains("<<"))?;
-    input["command"] = Value::String(format!("exec 0</dev/null\n{command}"));
+    input["command"] = Value::String(format!("{{ {command}\n}} </dev/null"));
     Some(
         json!({"hookSpecificOutput": {"hookEventName": "PreToolUse", "updatedInput": input}})
             .to_string(),
@@ -37,7 +39,7 @@ mod tests {
         assert_eq!(
             out,
             json!({"hookSpecificOutput": {"hookEventName": "PreToolUse", "updatedInput": {
-                "command": format!("exec 0</dev/null\n{HEREDOC}"), "timeout": 7000, "description": "write a file"}}}),
+                "command": format!("{{ {HEREDOC}\n}} </dev/null"), "timeout": 7000, "description": "write a file"}}}),
         );
     }
 

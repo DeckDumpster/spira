@@ -1728,9 +1728,85 @@ fn the_bash_stdin_hook_reads_stdin_prints_the_rewrite_and_always_exits_zero() {
     assert_eq!(
         serde_json::from_str::<serde_json::Value>(&out).unwrap()["hookSpecificOutput"]
             ["updatedInput"],
-        serde_json::json!({"command": "exec 0</dev/null\ncat <<E\nE"}),
+        serde_json::json!({"command": "{ cat <<E\nE\n} </dev/null"}),
     );
     assert_eq!(run("not json <<"), (Some(0), String::new()));
+}
+
+#[test_id(tb5d1n0)]
+#[test]
+fn a_rewritten_heredoc_call_runs_with_stdin_at_end_of_file_and_otherwise_as_written() {
+    let rewrite = |command: &str| -> String {
+        let payload = serde_json::json!({"tool_name": "Bash", "tool_input": {"command": command}});
+        let mut child = Command::new(testkit::bin_exe("dwarf"))
+            .arg("bash-stdin")
+            .env_clear()
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        std::io::Write::write_all(&mut child.stdin.take().unwrap(), payload.to_string().as_bytes())
+            .unwrap();
+        let out = child.wait_with_output().unwrap();
+        let v: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+        v["hookSpecificOutput"]["updatedInput"]["command"].as_str().unwrap().to_string()
+    };
+    // The shell's stdin is a pipe held open and never written, so a read of it blocks.
+    let run = |dir: &Path, command: &str, tail: &str| -> (Option<i32>, String) {
+        let mut child = Command::new("bash")
+            .arg("-c")
+            .arg(format!("{command}\n{tail}"))
+            .current_dir(dir)
+            .env_clear()
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        let held = child.stdin.take().unwrap();
+        let (tx, rx) = std::sync::mpsc::channel();
+        let pid = child.id();
+        std::thread::spawn(move || {
+            let _ = tx.send(child.wait_with_output());
+        });
+        let out = match rx.recv_timeout(std::time::Duration::from_secs(if command.contains("</dev/null") { 20 } else { 3 })) { // clock-safe: caps the wait for the shell to finish
+            Ok(o) => o.unwrap(),
+            Err(_) => {
+                let _ = Command::new("kill").arg("-9").arg(pid.to_string()).status();
+                drop(held);
+                panic!("the call blocked reading its inherited stdin: {command}");
+            }
+        };
+        drop(held);
+        (out.status.code(), String::from_utf8(out.stdout).unwrap())
+    };
+    let d = TempDir::new("bash-stdin-run");
+
+    let probe = "cat <<'INPUT'\nSPIRA_HEREDOC_PROBE\nINPUT";
+    let rewritten = rewrite(probe);
+    for banned in ["exec", "eval", "source"] {
+        assert!(
+            !rewritten.split_whitespace().any(|w| w == banned),
+            "the client's guard would refuse {banned}: {rewritten}"
+        );
+    }
+    assert_eq!(run(&d, &rewritten, "").1, "SPIRA_HEREDOC_PROBE\n");
+
+    let bare = "cat; cat > out <<'EOF'\nbody\nEOF";
+    assert_eq!(run(&d, &rewrite(bare), "").0, Some(0));
+    assert_eq!(std::fs::read_to_string(d.join("out")).unwrap(), "body\n");
+    let blocked = std::panic::catch_unwind(|| run(&d, bare, ""));
+    assert!(blocked.is_err(), "unrewritten, the bare cat blocks on the held pipe");
+
+    let body = "it's \"q\" `b` $HOME $(x)\nexec 0</dev/null\n\\ end";
+    let cmd = format!("cat > exact <<'EOF'\n{body}\nEOF");
+    run(&d, &rewrite(&cmd), "");
+    assert_eq!(std::fs::read_to_string(d.join("exact")).unwrap(), format!("{body}\n"));
+
+    std::fs::create_dir(d.join("sub")).unwrap();
+    let cmd = "cd sub\ncat > /dev/null <<'EOF'\nx\nEOF\nfalse";
+    let (code, out) = run(&d, &rewrite(cmd), "echo \"rc=$? $(basename \"$PWD\")\"");
+    assert_eq!((code, out.as_str()), (Some(0), "rc=1 sub\n"));
+    assert_eq!(run(&d, &rewrite("cat <<E\nE\nexit 3"), "").0, Some(3));
 }
 
 #[test_id(tsjo916)]
