@@ -202,3 +202,30 @@ impl Serving {
         })
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use spira_test_id::test_id;
+
+    #[test_id(tuoviol)]
+    #[test]
+    fn every_report_the_view_makes_wakes_a_wait_for_the_revision_it_names() {
+        for (rev, polled) in [
+            (3, Polled::Quiet { rev: 3 }),
+            (4, Polled::Reloaded { rev: 4 }),
+            (
+                5,
+                Polled::Applied {
+                    through: 5,
+                    keys: vec![],
+                },
+            ),
+        ] {
+            let reached = Reached::default();
+            assert!(reached.wait_for(rev, std::time::Duration::ZERO).is_err());
+            reached.note(&polled);
+            assert_eq!(reached.wait_for(rev, std::time::Duration::ZERO), Ok(()));
+        }
+    }
+}

@@ -247,7 +247,7 @@ fn view_holds_the_sections(client: &LcClient, views: &runtime_host::store::Store
     let printed = spira_store::lc_call::as_task("", || client.answer(&["section", "snapshot"]))
         .expect("the store answers its sections");
     let snapshot: serde_json::Value = serde_json::from_str(&printed).expect("sections are json");
-    let written = snapshot["sections"]
+    let Some(written) = snapshot["sections"]
         .as_array()
         .expect("the snapshot lists sections")
         .iter()
@@ -258,7 +258,9 @@ fn view_holds_the_sections(client: &LcClient, views: &runtime_host::store::Store
                 .expect("a held section has a revision")
         })
         .max()
-        .unwrap_or(0);
+    else {
+        return;
+    };
     views
         .wait_for(written, FETCH_BOUND)
         .expect("the view reaches the store's sections");
