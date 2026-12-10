@@ -27,10 +27,12 @@ use serde::{Deserialize, Serialize};
 
 use gh_intake::closeout::{self, Deps};
 use gh_intake::ports::Closeouts;
-use gh_intake::real::{RealBd, RealCloseouts, RealGh, RealGit, RealLifecycle, RealMail, RealRepo};
+use gh_intake::real::RealCloseouts;
 use spira_store::lc_call::LcClient;
 
-use super::trigger_groom::{config_input, config_of, halted};
+#[cfg(test)]
+use super::trigger_groom::config_of;
+use super::trigger_groom::{config_input, halted};
 use super::Cycle;
 
 pub const NAME: &str = "intake.gh_closeout";
@@ -108,46 +110,31 @@ pub fn run_observe<E: Host>(e: &E, _key: &str, _s: &EffectSpec) -> Result<String
     serde_json::to_string(&snap).map_err(|e| e.to_string())
 }
 
-/// `intake.gh_closeout.drain`: one drain, its log as the answer.
-pub fn run_drain<E: Host>(e: &E, _key: &str, s: &EffectSpec) -> Result<String, String> {
-    let config = config_of(s)?;
-    let home = spira_config::resolve::locate_home_for_process()?;
-    let (bd, gh) = (
-        RealBd {
-            lc: Some(LcClient::socket(e.lc_socket())),
-        },
-        RealGh,
-    );
-    let repo = RealRepo::new(home.to_string_lossy().into_owned());
-    let mail = RealMail::new(
-        config
-            .get("SPIRA_MAIL_BIN")
-            .cloned()
-            .filter(|m| !m.is_empty()),
-    );
-    let lc = RealLifecycle::over(LcClient::socket(e.lc_socket()));
-    let co = RealCloseouts::over(LcClient::socket(e.lc_socket()));
-    let d = Deps {
-        bd: &bd,
-        gh: &gh,
-        git: &RealGit,
-        repo: &repo,
-        mail: &mail,
-        lc: &lc,
-        co: &co,
-    };
+/// `intake.gh_closeout.drain`: one drain over `d`, its log as the answer. `input` is the pinned
+/// config the task asked with.
+pub fn drain(d: &Deps, run: &std::path::Path, input: &str) -> Result<String, String> {
+    let config: BTreeMap<String, String> =
+        serde_json::from_str(input).map_err(|e| format!("observe input: {e}"))?;
     let skuld_label = config
         .get("SPIRA_SKULD_LABEL")
         .cloned()
         .ok_or("SPIRA_SKULD_LABEL is not in the pinned config — refusing")?;
     Ok(closeout::drain(
-        &d,
+        d,
         &closeout::Ctx {
-            run: e.run_dir().to_path_buf(),
+            run: run.to_path_buf(),
             skuld_label,
         },
     )
     .join("\n"))
+}
+
+/// The mail program a drain's input pins, if it names one.
+pub fn mail_bin(input: &str) -> Option<String> {
+    serde_json::from_str::<BTreeMap<String, String>>(input)
+        .ok()?
+        .remove("SPIRA_MAIL_BIN")
+        .filter(|m| !m.is_empty())
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -234,7 +221,7 @@ impl<S: task_kernel::Settings + 'static, E: crate::Host> Row<S, E> {
         topics: task_kernel::topics::HEARS_WORLD,
         period: None,
         effects: EFFECTS,
-        runners: &[(OBSERVE, run_observe), (DRAIN, run_drain)],
+        runners: &[(OBSERVE, run_observe)],
         keys: &[KEYS],
         wake: task_kernel::wake::keep,
         build: |s| crate::refuse(NAME, IntakeGhCloseout::from_settings(s)).registration(),

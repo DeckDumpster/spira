@@ -68,6 +68,7 @@ impl EffectRunner for Effects {
     fn run(&self, key: &str, spec: &EffectSpec) -> Result<String, String> {
         let programs = self.programs.as_deref();
         if programs.is_some_and(|p| runtime::programs::route(p, spec, 0).is_some()) {
+            // The publisher lives here, so what a row last published is held here too.
             self.watch_track(&spec.input);
             let said = runtime_host::programs::ask(programs, spec);
             if let Ok(answer) = &said {

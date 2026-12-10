@@ -29,17 +29,3 @@ impl tasks_landing::Host for Effects {
         self.pr_topics.publish(task, input)
     }
 }
-
-/// What the watchers read of the landing group.
-pub struct Landed;
-
-impl runtime_watchers::world::Landing for Landed {
-    fn rev(
-        &self,
-        git: &std::path::Path,
-        repo: &std::path::Path,
-        name: &str,
-    ) -> Result<String, String> {
-        tasks_landing::unpublished::rev(git, repo, name)
-    }
-}

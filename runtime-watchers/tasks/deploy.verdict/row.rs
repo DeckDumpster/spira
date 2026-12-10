@@ -24,7 +24,6 @@ impl<S: Config, E: Host + HostBinding> TaskRow<S, E> {
         wake: task_kernel::wake::keep,
         effects: &[OBSERVE, OPERATOR_NOTE, WATCH_PUBLISH],
         runners: &[
-            (OBSERVE, |e, _, s| e.pr_snapshot(&s.input)),
             (OPERATOR_NOTE, |e, _, s| e.operator_note(&s.input)),
         ],
         keys: &[&["SPIRA_PR_DEPLOY_GIVEUP"]],

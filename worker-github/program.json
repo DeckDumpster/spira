@@ -1,0 +1,14 @@
+{
+  "program": "worker-github",
+  "effects": [
+    "intake.gh.observe",
+    "intake.gh_closeout.drain",
+    "watch.runtime.observe",
+    "deploy.verdict.observe"
+  ],
+  "default_answers": {
+    "intake.gh.observe": "{}",
+    "watch.runtime.observe": "{}",
+    "deploy.verdict.observe": "{}"
+  }
+}
