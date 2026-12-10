@@ -34,7 +34,9 @@ pub struct Env {
     pub home: Option<PathBuf>,
     pub clock: Arc<dyn Clock>,
     pub proc: Arc<dyn Proc>,
-    pub units: Option<Arc<dyn runtime::units::Units>>,
+    /// The unit manager, or why there is none: a read that needs it refuses with that reason
+    /// rather than reading every unit as absent.
+    pub units: Result<Arc<dyn runtime::units::Units>, String>,
     pub mails: Mails,
     pub world: task_kernel::world::World,
 }
@@ -44,7 +46,7 @@ impl Env {
     /// mail environment, the unit manager the scheduler would have used, and the real clock.
     pub fn pinned(
         clock: Arc<dyn Clock>,
-        units: Option<Arc<dyn runtime::units::Units>>,
+        units: Result<Arc<dyn runtime::units::Units>, String>,
     ) -> Result<Env, String> {
         use spira_config::process::cfg;
         let run_dir = PathBuf::from(cfg("SPIRA_RUN")?);

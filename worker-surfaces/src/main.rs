@@ -14,7 +14,7 @@ fn serve() -> Result<(), String> {
             runtime::units::from_value_for_start(clock.clone(), Some(&v)).map_err(|e| e.to_string())
         })
         .map(|b| b.units())
-        .ok();
+        .map_err(|e| format!("unit manager: {e}"));
     let env = worker_surfaces::Env::pinned(clock, units)?;
     // SAFETY: the scheduler starts this program with its end of the socket as descriptor 0.
     let socket = UnixStream::from(unsafe { OwnedFd::from_raw_fd(0) });

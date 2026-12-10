@@ -76,7 +76,11 @@ pub const TABLE: &[(&str, Runner)] = &[
     }),
     (cockpit_ensure::OBSERVE, |_, _| cockpit_ensure::observe()),
     (concierge_ensure::OBSERVE, |env, input| {
-        concierge_ensure::observe(env.units.as_deref(), input)
+        let units = env
+            .units
+            .as_deref()
+            .map_err(|e| format!("{}: {e}", concierge_ensure::OBSERVE))?;
+        concierge_ensure::observe(Some(units), input)
     }),
     (concierge_ensure::ALERT, |env, input| {
         alert::send(env.mails.concierge.as_ref(), input)
@@ -190,7 +194,7 @@ pub(crate) mod tests {
             home: Some(root.join("home")),
             clock: Arc::new(At),
             proc: Arc::new(TailnetDown(said.clone())),
-            units: None,
+            units: Err("no unit manager in this test".into()),
             mails: Mails::default(),
             world: task_kernel::world::World {
                 run_dir: root.join("run"),
@@ -302,6 +306,129 @@ pub(crate) mod tests {
                 "{effect}"
             );
         }
+    }
+
+    /// A mail environment over a scratch maildir under `root`, with the note and alert kinds.
+    fn mails(root: &Path) -> Mails {
+        let kinds = root.join("kinds");
+        std::fs::create_dir_all(&kinds).unwrap();
+        for kind in ["note", "alert"] {
+            let heading = if kind == "note" { "Note" } else { "Alert" };
+            std::fs::write(
+                kinds.join(format!("{kind}.md")),
+                format!("---\n---\n\n## {heading}\n\nsay it\n"),
+            )
+            .unwrap();
+        }
+        Mails::over(::mail::env::Env {
+            mail_root: root.join("mail"),
+            kinds_dir: kinds,
+            index_file: root.join("index"),
+            mute: false,
+            loom_budget_ms: 1000,
+            repeat_window_s: 3600,
+            tidy_fresh_s: 0,
+            id_prefix: "sp".into(),
+            ask_label: String::new(),
+            db: String::new(),
+            bd_conn_retries: 0,
+            operator_actor: "op".into(),
+            run_dir: root.join("run"),
+            home: root.to_path_buf(),
+            mail_from: None,
+            lint_considered: None,
+            repeat_considered: None,
+            operator_considered: None,
+            statute_guards: String::new(),
+            statute_considered: None,
+            allow_blocking: false,
+            bead_id: None,
+            lock_timeout_ms: 1000,
+            condition: None,
+        })
+    }
+
+    fn delivered(root: &Path, mailbox: &str) -> Vec<String> {
+        ::mail::maildir::unread_entries(&root.join("mail").join(mailbox))
+            .iter()
+            .map(|f| std::fs::read_to_string(f).unwrap())
+            .collect()
+    }
+
+    #[test_id(te4vtmq)]
+    #[test]
+    fn a_deploy_note_reaches_the_operator_and_a_reconciler_mail_the_mailbox_it_names() {
+        let root = testkit::TempDir::new("surfaces-mail");
+        let mut env = env(root.path(), &Arc::default(), &[]);
+        env.mails = mails(root.path());
+        let note = r#"{"subject":"deploy failed","body":"pr 7 never went live"}"#;
+        run(&env, runtime_watchers::deploy_verdict::OPERATOR_NOTE, note).unwrap();
+        let operator = delivered(root.path(), "operator");
+        assert_eq!(operator.len(), 1, "{operator:?}");
+        assert!(
+            operator[0].contains("deploy failed") && operator[0].contains("pr 7 never went live"),
+            "{}",
+            operator[0]
+        );
+        let m = reconciler::Mail {
+            mailbox: "concierge".into(),
+            subject: "row stuck".into(),
+            kind: "note".into(),
+            default: None,
+            class: None,
+            bead: None,
+            body: "## Note\nlook\n".into(),
+        };
+        run(
+            &env,
+            runtime_watchers::reconcile_host::MAIL,
+            &serde_json::to_string(&m).unwrap(),
+        )
+        .unwrap();
+        let concierge = delivered(root.path(), "concierge");
+        assert_eq!(concierge.len(), 1, "{concierge:?}");
+        assert!(concierge[0].contains("row stuck"), "{}", concierge[0]);
+    }
+
+    #[test_id(t4il2cz)]
+    #[test]
+    fn a_reply_is_filed_in_the_concierges_inbox_and_its_step_marked_in_the_ledger() {
+        let root = testkit::TempDir::new("surfaces-answers");
+        let env = env(root.path(), &Arc::default(), &[]);
+        let job = |step: &str| {
+            serde_json::to_string(&mail_reconcile::Job {
+                key: "m1".into(),
+                step: step.into(),
+                subject: "an answer".into(),
+                text: "yes".into(),
+                ..Default::default()
+            })
+            .unwrap()
+        };
+        assert_eq!(
+            run(&env, mail_reconcile::INBOX, &job("inbox")),
+            Ok("m1/inbox".into())
+        );
+        let inbox = delivered(root.path(), "concierge");
+        assert!(
+            inbox.len() == 1 && inbox[0].contains("an answer"),
+            "{inbox:?}"
+        );
+        assert_eq!(
+            run(&env, mail_reconcile::MARK, &job("close")),
+            Ok("m1/close".into())
+        );
+        let ledger = mail_reconcile::ledger_under(&root.path().join("run"));
+        assert!(std::fs::read_dir(&ledger).unwrap().next().is_some());
+    }
+
+    #[test_id(td7qaml)]
+    #[test]
+    fn a_concierge_observe_with_no_unit_manager_is_refused_rather_than_read_as_no_holder() {
+        let root = testkit::TempDir::new("surfaces-no-units");
+        let env = env(root.path(), &Arc::default(), &[]);
+        let why = run(&env, concierge_ensure::OBSERVE, "{}").unwrap_err();
+        assert!(why.contains("no unit manager in this test"), "{why}");
     }
 
     #[test_id(tw3uvmo)]
