@@ -2148,6 +2148,46 @@ mod tests {
         }
     }
 
+    #[test_id(ta9iujs)]
+    #[test]
+    fn a_nested_downloaded_unit_is_rehomed_and_a_sibling_trees_path_is_left_alone() {
+        let t = testkit::TempDir::new("gate-warm-nested-rehome");
+        let root = t.path().join("root");
+        let elsewhere = t.path().join("w/.gate.h.a");
+        let sibling = t.path().join("w/.gate.h.a2");
+        let (tree, commit) = donor(t.path(), "a", true);
+        let deps = root.join("a").join(NESTED).join("debug/deps");
+        let (own, other) = (elsewhere.join("out"), sibling.join("out"));
+        fs::write(
+            deps.join("reg-aaaa.d"),
+            format!(
+                "x: c/registry/src/i/reg/src/lib.rs {}\n\n# env-dep:OUT_DIR={}\n",
+                own.display(),
+                other.display()
+            ),
+        )
+        .unwrap();
+        assert!(donate(
+            &root,
+            "r",
+            &root.join("a/debug"),
+            &commit,
+            &elsewhere
+        ));
+        let dest = empty_dest(&root);
+        warm_start(&root, "r", &dest, &tree, &|_| Ok(())).unwrap();
+        let text = fs::read_to_string(root.join("dest").join(NESTED).join("debug/deps/reg-aaaa.d"))
+            .unwrap();
+        assert!(
+            text.contains(&format!("{}\n", tree.join("out").display())),
+            "{text}"
+        );
+        assert!(
+            text.contains(&format!("OUT_DIR={}\n", other.display())),
+            "{text}"
+        );
+    }
+
     #[test_id(tiffd0i)]
     #[test]
     fn a_finished_tree_donates_the_directory_its_link_points_at() {
