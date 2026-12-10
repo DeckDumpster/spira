@@ -476,6 +476,7 @@ dependencies = [
  "serde",
  "serde_json",
  "sim",
+ "source-watchers",
  "spira-test-id",
  "task-declaration",
  "task-kernel",
@@ -483,6 +484,7 @@ dependencies = [
  "testkit",
  "tower-readings",
  "unit-model",
+ "watcher-pure",
 ]
 
 [[package]]
@@ -2505,6 +2507,22 @@ dependencies = [
 ]
 
 [[package]]
+name = "source-watchers"
+version = "0.1.0"
+dependencies = [
+ "ports",
+ "runtime",
+ "serde",
+ "serde_json",
+ "spira-config",
+ "spira-otel",
+ "spira-test-id",
+ "testkit",
+ "watchd",
+ "watcher-pure",
+]
+
+[[package]]
 name = "spin"
 version = "0.9.9"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2677,7 +2695,6 @@ dependencies = [
  "duty",
  "incident",
  "install",
- "landing-pass",
  "mail",
  "ports",
  "reconciler",
@@ -2848,6 +2865,7 @@ dependencies = [
  "system-paths",
  "testkit",
  "tsd",
+ "watcher-pure",
 ]
 
 [[package]]
@@ -3054,7 +3072,6 @@ dependencies = [
  "task-kernel",
  "testkit",
  "tsd",
- "watchd",
 ]
 
 [[package]]
@@ -3819,6 +3836,7 @@ dependencies = [
  "system-paths",
  "testkit",
  "tsd",
+ "watcher-pure",
 ]
 
 [[package]]
@@ -3835,6 +3853,15 @@ dependencies = [
  "system-paths",
  "testkit",
  "tsd",
+]
+
+[[package]]
+name = "watcher-pure"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
+ "spira-test-id",
 ]
 
 [[package]]
@@ -4055,6 +4082,28 @@ dependencies = [
  "system-paths",
  "testkit",
  "tsd",
+]
+
+[[package]]
+name = "worker-git"
+version = "0.1.0"
+dependencies = [
+ "landing-pass",
+ "ports",
+ "round-vm",
+ "runtime",
+ "runtime-host",
+ "serde_json",
+ "spira-config",
+ "spira-otel",
+ "spira-pub",
+ "spira-runtime",
+ "spira-store",
+ "spira-test-id",
+ "tasks-sentinel",
+ "tasks-sweeps",
+ "testkit",
+ "toml",
 ]
 
 [[package]]

@@ -21,8 +21,6 @@
     "flow.watch.mail",
     "watch.backup_age.mail",
     "watch.store_unit.mail",
-    "inbox.notify.ask",
-    "inbox.notify.concierge_note",
     "incident.probe.send",
     "incident.alarms.page",
     "incident.alarms.floor_ask",

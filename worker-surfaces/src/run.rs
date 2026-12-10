@@ -3,7 +3,7 @@
 
 use runtime_watchers::margin_comments::reads as margin;
 use runtime_watchers::world::Watched;
-use tasks_alert::{alert, inbox_notify, incident_probe, watch_backup_age, watch_store_unit};
+use tasks_alert::{alert, incident_probe, watch_backup_age, watch_store_unit};
 use tasks_cockpit::{cockpit_ensure, concierge_ensure, mail_wake};
 use tasks_reconcile::{incident_alarms, mail_reconcile};
 use tasks_sentinel::submission_provision as provision;
@@ -107,10 +107,6 @@ pub const TABLE: &[(&str, Runner)] = &[
         })
     }),
     (runtime_watchers::flow_watch::MAIL, mail::flow_note),
-    (inbox_notify::ASK, |_, input| inbox_notify::ask(input)),
-    (inbox_notify::CONCIERGE_NOTE, |_, input| {
-        inbox_notify::concierge_note(input)
-    }),
     (incident_probe::SEND, |env, input| {
         incident_probe::send(env.mails.base.as_ref(), &*env.clock, &env.run_dir, input)
     }),

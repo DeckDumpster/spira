@@ -1,4 +1,4 @@
-//! Family E: `alert`, `inbox.notify`, `incident.probe` and the backup-age, CI-spill, dwarf-usage,
+//! Family E: `alert`, `incident.probe` and the backup-age, CI-spill, dwarf-usage,
 //! off-box, store-unit, throughput, transitions and unit-usage watchers. Each module
 //! is one task, its doc comment the task's contract (`wiki/projects/spira/designs/tasks/<task>.md`);
 //! each task's own module holds its row.

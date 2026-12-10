@@ -70,7 +70,8 @@
 #   lc-ship                            task watch.off_box
 #   ci-spill-guard                     task watch.ci_spill
 #   alarms-probe                       task incident.probe
-#   notify (the timer)                 task inbox.notify
+#   notify (the timer)                 deciders inbox-backlog, inbox-health, inbox-mail and inbox-sop,
+#                                      reading the rows through the program source-watchers
 #
 # Retired (P5): queue-watch (sp-kq4cll), stranded-runner (sp-eb13o2), dwarf-watch (sp-k4y7ax),
 # concierge-guard and its log row (it re-armed the inbox waiter

@@ -6,6 +6,6 @@
 
 **Writes or publishes:** The `VmPool/pool` section in the store, only when the reading changed or the last publish is older than half the section's maximum age
 
-**Library:** `round-vm`
+**Library:** `round-vm`; the read and publish run in the `worker-git` program
 
 **On failure:** A failed publish is asked again on the next tick that measures a difference.
