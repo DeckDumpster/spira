@@ -384,7 +384,17 @@ pub fn registration_on<D: Decider + Default + 'static>(
     config: &BTreeMap<String, String>,
 ) -> Registration {
     declared_keys::<D>(name, keys);
-    let decider = D::default();
+    let configured = configured::<D>(keys, config).and_then(|c| {
+        if periodic && D::period_ms(&c) == 0 {
+            return Err(format!("{name}: it declares a period and its length is zero — refusing"));
+        }
+        Ok(c)
+    });
+    let decider = configured
+        .as_ref()
+        .ok()
+        .and_then(D::for_config)
+        .unwrap_or_default();
     let wiring = Wiring::derived(name, source_of(name, decider.declares(), effects).as_deref())
         .on(stream, tick);
     let asks: Vec<Ask> = decider
@@ -393,12 +403,7 @@ pub fn registration_on<D: Decider + Default + 'static>(
         .filter(|a| a.published().is_none())
         .cloned()
         .collect();
-    match configured::<D>(keys, config).and_then(|c| {
-        if periodic && D::period_ms(&c) == 0 {
-            return Err(format!("{name}: it declares a period and its length is zero — refusing"));
-        }
-        Ok(c)
-    }) {
+    match configured {
         Ok(configured) => Registration::new(name, Decides::new(decider, configured, wiring)),
         Err(why) => Registration::new(name, Refused).with_refused(Some(why)),
     }

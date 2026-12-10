@@ -124,16 +124,17 @@ impl FactSource for WorldFacts {
                         .map_err(|why| self.refuse(task, "live lifecycle", why))?
                 }
                 Ask::Read { fact, argv } => {
-                    let argv = argv
-                        .iter()
-                        .map(|a| match a {
-                            Arg::Text(t) => Ok(t.as_str()),
+                    let mut owned: Vec<String> = vec![];
+                    for a in argv {
+                        match a {
+                            Arg::Text(t) => owned.push(t.clone()),
                             Arg::Carried { pointer, .. } => {
-                                Err(format!("{pointer} reached the world unresolved"))
+                                return Err(self.refuse(task, fact, format!("{pointer} reached the world unresolved")))
                             }
-                        })
-                        .collect::<Result<Vec<_>, _>>()
-                        .map_err(|why| self.refuse(task, fact, why))?;
+                            Arg::Ids(picks) => owned.push(decider::ids_of(picks, &facts.reads).join(",")),
+                        }
+                    }
+                    let argv: Vec<&str> = owned.iter().map(String::as_str).collect();
                     let printed = self
                         .answer(&argv)
                         .map_err(|why| self.refuse(task, fact, why))?;

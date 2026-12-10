@@ -193,7 +193,25 @@ impl FactSource for Recording {
                     ask.clone(),
                 ),
                 Ask::Read { fact, argv } => {
-                    let argv = self.named(fact, argv);
+                    let mut argv = self.named(fact, argv);
+                    let mut none = false;
+                    for a in argv.iter_mut() {
+                        if let Arg::Ids(picks) = a {
+                            let ids = decider::ids_of(picks, &out.reads);
+                            none |= ids.is_empty();
+                            *a = Arg::text(&ids.join(","));
+                        }
+                    }
+                    if none {
+                        out.reads.insert(fact.clone(), "[]".into());
+                        self.made.lock().unwrap().push(Made {
+                            fact: fact.clone(),
+                            verb: "list".into(),
+                            held: true,
+                            answer: Ok(()),
+                        });
+                        continue;
+                    }
                     (
                         fact.clone(),
                         argv.clone(),
@@ -209,7 +227,7 @@ impl FactSource for Recording {
                 .iter()
                 .map(|a| match a {
                     Arg::Text(t) => Some(t.as_str()),
-                    Arg::Carried { .. } => None,
+                    Arg::Carried { .. } | Arg::Ids(_) => None,
                 })
                 .collect();
             let verb = resolved
