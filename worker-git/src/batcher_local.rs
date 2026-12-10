@@ -319,7 +319,11 @@ pub fn observe(p: &Ports, input: &str) -> Result<String, String> {
         .filter(|n| reg.land(n) == "queue.local" && (asked.enabled || n != reg.home_repo()))
     {
         let repo = (p.repo)(&env, &name)?;
-        let mut seen = observe_repo(&env, &repo, units)?;
+        let mut seen = match observe_repo(&env, &repo, units) {
+            Ok(seen) => seen,
+            Err(_) if !handed.unhanded().is_empty() => continue,
+            Err(why) => return Err(why),
+        };
         seen.live_legs = live_legs(units);
         seen.scoped_batches = units.and_then(|u| scoped_batches_in(u, &name, &carried));
         seen.images_present = carried

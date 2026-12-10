@@ -195,3 +195,49 @@ fn a_tick_over_an_open_round_holding_a_gate_red_member_reads_the_store_only_as_d
         "the prefixes the declared facts read, and no others"
     );
 }
+
+fn last_observe(rig: &TaskRig) -> bl::ObserveIn {
+    let asked = rig
+        .requested()
+        .iter()
+        .rev()
+        .find(|r| r.name == bl::OBSERVE)
+        .expect("an observe was asked");
+    serde_json::from_str(&asked.input).expect("the observe's input")
+}
+
+#[test_id(tr7s1de)]
+#[test]
+fn a_tick_after_a_restart_hands_the_observe_every_store_read_the_decider_declared() {
+    let store = served();
+    let mut rig = rig(&store, None);
+    let (_, stream, tick) = bl::boot();
+    rig.tick(stream, tick.clone()).expect("the first tick runs");
+    rig.reopen(bl::registration(pinned()))
+        .expect("the row boots again");
+    rig.tick(stream, tick)
+        .expect("the tick after the restart runs");
+    let observed = last_observe(&rig);
+    assert!(observed.pool.is_some(), "{observed:?}");
+    assert!(observed.batches.is_some(), "{observed:?}");
+    assert!(observed.rows.is_some(), "{observed:?}");
+}
+
+struct Unreachable;
+
+impl runtime::facts::FactSource for Unreachable {
+    fn fetch(&self, _: &str, _: &[decider::Ask]) -> Result<decider::Facts, String> {
+        Err("the store did not answer".into())
+    }
+}
+
+#[test_id(tf0r5ee)]
+#[test]
+fn a_tick_whose_facts_could_not_be_fetched_sends_no_observe() {
+    let store = served();
+    let mut rig = rig(&store, None).with_facts(Arc::new(Unreachable));
+    let (_, stream, tick) = bl::boot();
+    rig.tick(stream, tick).expect("the tick runs");
+    let asked: Vec<&str> = rig.requested().iter().map(|r| r.name.as_str()).collect();
+    assert!(!asked.contains(&bl::OBSERVE), "{asked:?}");
+}

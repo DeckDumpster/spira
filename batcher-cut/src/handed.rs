@@ -91,6 +91,14 @@ impl Handed {
             .collect()
     }
 
+    /// The ids a read asked for whose rows were never handed.
+    pub fn unhanded(&self) -> Vec<String> {
+        self.asked()
+            .into_iter()
+            .filter(|id| !self.rows.contains_key(id) && !self.covered.contains(id))
+            .collect()
+    }
+
     /// The ids whose rows were handed, found or not.
     pub fn covered(&self) -> Vec<String> {
         self.covered.iter().cloned().collect()

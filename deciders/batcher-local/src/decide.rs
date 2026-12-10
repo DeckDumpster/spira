@@ -178,6 +178,11 @@ impl Default for Decide {
     }
 }
 
+/// The line a turn logs when its facts could not be fetched, the fetch's reason as it came.
+pub fn unavailable_line(why: &str) -> String {
+    format!("{NAME}: facts unavailable, no observe asked: {why}")
+}
+
 fn deadline_of(effect: &str) -> u64 {
     ACTS.iter()
         .find(|(name, _)| *name == effect)
@@ -407,14 +412,16 @@ impl Decide {
         }
     }
 
-    fn observe(&self, input: &Input<'_, Kept, Config>) -> Effect {
-        let fact = |name: &str| {
-            input
-                .facts
-                .ok()
-                .and_then(|f| f.read(name).ok())
-                .map(str::to_string)
+    /// The observe the turn's facts can ask for; with none fetched there is nothing to ask it of.
+    fn observe(&self, input: &Input<'_, Kept, Config>) -> Option<Effect> {
+        let facts = match input.facts {
+            Ok(facts) => facts,
+            Err(why) => {
+                eprintln!("{}", unavailable_line(why));
+                return None;
+            }
         };
+        let fact = |name: &str| facts.read(name).ok().map(str::to_string);
         let ask = ObserveIn {
             pinned: input.config.pinned.clone(),
             enabled: input.config.enabled,
@@ -434,18 +441,30 @@ impl Decide {
                 .collect(),
             carry: input.carried.carry.clone(),
         };
-        Effect::Probe(Request {
+        Some(Effect::Probe(Request {
             name: OBSERVE.into(),
             key: OBSERVE.into(),
             input: serde_json::to_string(&ask).unwrap_or_default(),
             deadline_ms: OBSERVE_DEADLINE_MS,
-        })
+        }))
+    }
+
+    /// `unchanged`, and a look a cadence later when the turn's facts were not fetched.
+    fn observing(&self, input: &Input<'_, Kept, Config>) -> Decision<Kept> {
+        let mut decision = self.unchanged(input);
+        match self.observe(input) {
+            Some(observe) => decision.effects.push(observe),
+            None => {
+                let retry = input.now_ms + CADENCE_MS;
+                decision.next_wake_ms = Some(decision.next_wake_ms.map_or(retry, |at| at.min(retry)));
+            }
+        }
+        decision
     }
 
     /// The tick: observe, and read each leg in flight so that a lost `unit.ran` still ends it.
     fn wake(&self, input: &Input<'_, Kept, Config>) -> Decision<Kept> {
-        let mut decision = self.unchanged(input);
-        decision.effects.push(self.observe(input));
+        let mut decision = self.observing(input);
         decision.effects.extend(
             legs(&input.carried.carry)
                 .iter()
@@ -684,9 +703,7 @@ impl Decider for Decide {
                 }
             }
             Event::Heard { tag, .. } if tag == WORK_SUBMITTED || tag == CUT_WANTED => {
-                let mut decision = self.unchanged(input);
-                decision.effects.push(self.observe(input));
-                decision
+                self.observing(input)
             }
             Event::Heard { .. } => self.unchanged(input),
             Event::Answered { asked, outcome } => self.answered(input, asked, outcome),
