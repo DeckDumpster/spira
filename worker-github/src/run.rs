@@ -57,14 +57,8 @@ pub const TABLE: &[(&str, Runner)] = &[
         };
         intake_gh_closeout::drain(&deps, &env.run_dir, input)
     }),
-    (watch_runtime::OBSERVE, |env, input| {
-        watch_runtime::observe(
-            input,
-            &(env.registry)()?,
-            &env.lc,
-            &*env.proc,
-            env.clock.now_ms() / 1000,
-        )
+    (watch_runtime::OBSERVE, |env, _| {
+        watch_runtime::observe(&(env.registry)()?, &*env.proc)
     }),
     (runtime_watchers::deploy_verdict::OBSERVE, |env, input| {
         Watched(&env.world).pr_snapshot(&env.forge, &Landed, input)
@@ -314,8 +308,7 @@ pub(crate) mod tests {
         let said: Said = Arc::default();
         let reply = run(&env(root.path(), &said), watch_runtime::OBSERVE, "{}").unwrap();
         let snap: watch_runtime::Snapshot = serde_json::from_str(&reply).unwrap();
-        assert_eq!(snap.today, "2026-10-21");
-        assert!(snap.repos.is_empty() && snap.open_bumps.is_empty());
+        assert!(snap.repos.is_empty());
         assert_eq!(snap.rust, Ok("rust table".into()));
         let node: serde_json::Value = serde_json::from_str(snap.node.as_ref().unwrap()).unwrap();
         assert_eq!(

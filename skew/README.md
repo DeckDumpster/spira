@@ -3,7 +3,7 @@
 `skew` answers whether the harness that is running is the harness that should be running. Two things can
 drift apart: the activated release and the latest published one, and the harness's own repository and a copy
 of it vendored into another repository. Each drift lets work pass a gate and never take effect. The
-scheduler's skew task links the library; the gate calls `skew foreign`; the landing pass calls
+scheduler's `watch.skew` decider decides over the same check and refresh, which live in the `deciders` crate's `watch-skew` directory and which this crate re-exports; the gate calls `skew foreign`; the landing pass calls
 `skew refresh`; the deploy script calls `skew check`. `skew` itself calls `git`, `release`, the forge's
 command-line client, the overrides script and the `mail` crate.
 

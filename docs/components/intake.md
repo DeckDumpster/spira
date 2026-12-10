@@ -20,7 +20,6 @@ stream. The runtime machinery behind this is described in [runtime.md](runtime.m
 |---|---|---|
 | `gh-intake` | Author triage for GitHub issues, the bead text, and the write-back that comments on and closes an issue when its work settles. | [README](../../gh-intake/README.md) |
 | `filings-collect` | Reading product hosts' filing outboxes over ssh, one bead per host and class, acknowledgement after apply. | [README](../../filings-collect/README.md) |
-| `runtime-watch` | Pin readers for Rust, Node and Python, upstream support parsers, one bump bead per repository and runtime. | [README](../../runtime-watch/README.md) |
 
 The tasks that drive them:
 
@@ -29,7 +28,7 @@ The tasks that drive them:
 | `intake.gh` | an issue delivery; no period | `gh_intake::logic`, `model`, `real` | `seen`, `filing`, `digested`, `refused`, `open`, `last_ok_hour` |
 | `intake.gh_closeout` | `SPIRA_RUNTIME_GH_CLOSEOUT_SECS` (default 120) | `gh_intake::closeout` | None |
 | `intake.filings` | `SPIRA_RUNTIME_INTAKE_FILINGS_SECS` (default 600) | `filings_collect` | `beads`, `applied`, `alarmed` |
-| `watch.runtime` | Fixed, 6 hours | `runtime_watch` | `ledger`: (repository, runtime) to bead id |
+| `watch.runtime` | A change under `lifecycle/` or to a land ref, the day a pinned line ends; no period | the `watch.runtime` decider | `ledger`: (repository, runtime) to bead id |
 
 Each task runs in the mode its `task.toml` declares, and `SPIRA_TASK_MODE_OVERRIDES` can set one to `observe` or `act`. In `observe` a task runs its probe and
 records the writes it would have made without making them.
@@ -135,13 +134,13 @@ retried silently and named only in the tick's event.
 ## Runtimes out of support
 
 `watch.runtime.observe` reads, for every registered repository with a path and a base ref, the eight pin
-files at the base ref, the files naming each pin, and the live bump bead for each runtime. It also fetches the
-upstream support documents for Rust, Node and Python. `decide` runs `runtime_watch::pass` over that snapshot
-and requests one `watch.runtime.file_bump` per stale repository and runtime that has no live bump, at most 10
-per tick.
+files at the base ref and the files naming each pin. It also fetches the upstream support documents for Rust,
+Node and Python. The `watch.runtime` decider, called with the store's live beads as a declared read, runs
+`runtime_watch::pass` over that snapshot, judging end of life at the turn's time, and requests one
+`watch.runtime.file_bump` per stale repository and runtime that has no live bump, at most 10 per turn.
 
-A live bump is the ledgered bead if the store shows it not terminal, otherwise any live bead of the repository
-whose title names the runtime and a bump word. The ledger gains the new bead's id when the filing succeeds.
+A live bump is the ledgered bead if it is among the store's live beads, otherwise any live bead of the
+repository whose title names the runtime and a bump word. The ledger gains the new bead's id when the filing succeeds.
 Each tick also pushes two metrics, and appends one line per case it could not check to
 `<run>/runtime-watch.log`, because "cannot check" must not read as "supported".
 

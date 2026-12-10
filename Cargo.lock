@@ -2033,15 +2033,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "runtime-watch"
-version = "0.1.0"
-dependencies = [
- "serde_json",
- "spira-test-id",
- "testkit",
-]
-
-[[package]]
 name = "runtime-watchers"
 version = "0.1.0"
 dependencies = [
@@ -2394,6 +2385,7 @@ dependencies = [
 name = "skew"
 version = "1.0.0"
 dependencies = [
+ "deciders",
  "forge",
  "libc",
  "mail",
@@ -3329,7 +3321,6 @@ dependencies = [
  "reconciler-engine",
  "runtime",
  "runtime-host",
- "runtime-watch",
  "serde",
  "serde_json",
  "skew",
