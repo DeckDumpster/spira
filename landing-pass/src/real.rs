@@ -1276,9 +1276,18 @@ impl Beads for RealBeads {
 fn parse_image_check(out: &str) -> ImageCheck {
     match out.trim().split_once(' ') {
         None if out.trim() == "present" => ImageCheck::Present,
-        Some(("absent", tag)) if !tag.trim().is_empty() => {
-            ImageCheck::Absent(tag.trim().to_string())
-        }
+        Some(("absent", said)) => match said.trim().split_once(" executor=") {
+            Some((tag, executor)) if !tag.is_empty() && !executor.is_empty() => {
+                ImageCheck::ExecutorAbsent {
+                    tag: tag.to_string(),
+                    executor: executor.to_string(),
+                }
+            }
+            None if !said.trim().is_empty() => ImageCheck::Absent(said.trim().to_string()),
+            _ => {
+                ImageCheck::Unreadable(format!("unrecognised image-check answer {:?}", out.trim()))
+            }
+        },
         _ => ImageCheck::Unreadable(format!("unrecognised image-check answer {:?}", out.trim())),
     }
 }
@@ -1817,7 +1826,7 @@ impl Tools for RealTools {
     fn pressure(&self) -> String {
         pressure_in(Path::new(system_paths::PROC_PRESSURE))
     }
-    fn image_check(&self, tree: &Path, rev: &str) -> ImageCheck {
+    fn image_check(&self, repo: &str, tree: &Path, rev: &str) -> ImageCheck {
         let round_vm = match spira_config::release_env::tool("round-vm") {
             Ok(r) => r,
             Err(e) => return ImageCheck::Unreadable(e),
@@ -1825,7 +1834,14 @@ impl Tools for RealTools {
         // batch-job: git archive and a tag computation, hang-guarded at 60 s
         // FORK-EDGE: machine leg round-vm (image-check)
         match std::process::Command::new("timeout")
-            .args(["60", round_vm.as_str(), "image-check", "--tree"])
+            .args([
+                "60",
+                round_vm.as_str(),
+                "image-check",
+                "--repo",
+                repo,
+                "--tree",
+            ])
             .arg(tree)
             .args(["--rev", rev])
             .stdin(Stdio::null())

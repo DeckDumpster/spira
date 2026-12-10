@@ -154,9 +154,18 @@ fn answered(cmd: &mut Command) -> Result<(Option<i32>, String), String> {
 fn parse_image_check(out: &str) -> ImageCheck {
     match out.trim().split_once(' ') {
         None if out.trim() == "present" => ImageCheck::Present,
-        Some(("absent", tag)) if !tag.trim().is_empty() => {
-            ImageCheck::Absent(tag.trim().to_string())
-        }
+        Some(("absent", said)) => match said.trim().split_once(" executor=") {
+            Some((tag, executor)) if !tag.is_empty() && !executor.is_empty() => {
+                ImageCheck::ExecutorAbsent {
+                    tag: tag.to_string(),
+                    executor: executor.to_string(),
+                }
+            }
+            None if !said.trim().is_empty() => ImageCheck::Absent(said.trim().to_string()),
+            _ => {
+                ImageCheck::Unreadable(format!("unrecognised image-check answer {:?}", out.trim()))
+            }
+        },
         _ => ImageCheck::Unreadable(format!("unrecognised image-check answer {:?}", out.trim())),
     }
 }
@@ -1849,7 +1858,7 @@ impl Scripts for RealScripts {
             .map(|t| t.trim().to_string())
             .filter(|t| !t.is_empty())
     }
-    fn image_check(&self, tree: &Path, rev: &str) -> ImageCheck {
+    fn image_check(&self, repo: &str, tree: &Path, rev: &str) -> ImageCheck {
         let round_vm = match spira_config::release_env::tool("round-vm") {
             Ok(r) => r,
             Err(e) => return ImageCheck::Unreadable(e),
@@ -1857,7 +1866,14 @@ impl Scripts for RealScripts {
         // batch-job: git archive and a tag computation, hang-guarded at 60 s
         // FORK-EDGE: machine leg round-vm (image-check)
         match Command::new("timeout")
-            .args(["60", round_vm.as_str(), "image-check", "--tree"])
+            .args([
+                "60",
+                round_vm.as_str(),
+                "image-check",
+                "--repo",
+                repo,
+                "--tree",
+            ])
             .arg(tree)
             .args(["--rev", rev])
             .stdin(Stdio::null())
@@ -3510,6 +3526,13 @@ mod tests {
             ImageCheck::Unreadable(_)
         ));
         assert!(matches!(parse_image_check(""), ImageCheck::Unreadable(_)));
+        assert_eq!(
+            parse_image_check("absent f2656 executor=/opt/adapter\n"),
+            ImageCheck::ExecutorAbsent {
+                tag: "f2656".into(),
+                executor: "/opt/adapter".into()
+            }
+        );
     }
 
     fn crate_tree(root: &Path, a_bytes: &str) {

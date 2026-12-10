@@ -253,9 +253,10 @@ impl<'a> Pass<'a> {
         if !touched {
             return false;
         }
-        match self.tools.image_check(&repo.path, tip) {
+        match self.tools.image_check(&repo.name, &repo.path, tip) {
             ImageCheck::Present => return false,
             ImageCheck::Absent(tag) => self.log(&format!("CHECK6 {id}: {br} at {tip} needs testenv image {tag}, absent from this host — left SUBMITTED for the round to certify once batcher.local builds it")),
+            ImageCheck::ExecutorAbsent { tag, executor } => self.log(&format!("CHECK6 {id}: {br} at {tip} needs testenv image {tag}, absent from round executor {executor} — left SUBMITTED for the round to certify once the executor holds it")),
             ImageCheck::Unreadable(e) => self.log(&format!("CHECK6 {id}: {br} at {tip}: cannot check its testenv image ({e}) — left SUBMITTED; the next pass asks again")),
         }
         self.files.back_off(

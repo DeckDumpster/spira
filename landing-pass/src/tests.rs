@@ -441,6 +441,8 @@ struct FakeTools {
     /// The `image_check` answer, and the revs it was asked about.
     image: RefCell<ImageCheck>,
     image_checks: RefCell<Vec<String>>,
+    /// The repository each image check named.
+    image_repos: RefCell<Vec<String>>,
     /// tip → what `lint` answers (default: passed), and the tips it was asked about.
     lints: RefCell<HashMap<String, (i32, String)>>,
     lint_calls: RefCell<Vec<String>>,
@@ -480,7 +482,8 @@ impl Tools for FakeTools {
     fn pressure(&self) -> String {
         self.pressure.borrow().clone()
     }
-    fn image_check(&self, _: &Path, rev: &str) -> ImageCheck {
+    fn image_check(&self, repo: &str, _: &Path, rev: &str) -> ImageCheck {
+        self.image_repos.borrow_mut().push(repo.into());
         self.image_checks.borrow_mut().push(rev.into());
         self.image.borrow().clone()
     }
@@ -3583,8 +3586,8 @@ impl Tools for Injecting<'_> {
     fn pressure(&self) -> String {
         self.t.pressure()
     }
-    fn image_check(&self, tree: &Path, rev: &str) -> ImageCheck {
-        self.t.image_check(tree, rev)
+    fn image_check(&self, repo: &str, tree: &Path, rev: &str) -> ImageCheck {
+        self.t.image_check(repo, tree, rev)
     }
     fn gate(&self, a: &str, b: &str, c: &str, d: &str) -> (i32, String) {
         self.t.gate(a, b, c, d)
@@ -3957,6 +3960,26 @@ fn a_local_tip_changing_a_tag_input_whose_image_is_absent_is_left_submitted_and_
         gated,
         "inside the backoff the tip is not gated again"
     );
+}
+
+#[test_id(tc7yt73)]
+#[test]
+fn an_image_the_round_executor_lacks_leaves_the_tip_submitted_naming_the_executor_and_asks_for_its_repository(
+) {
+    let h = image_world(
+        LandMode::QueueLocal,
+        ImageCheck::ExecutorAbsent {
+            tag: "tagz".into(),
+            executor: "/opt/adapter".into(),
+        },
+        &["spira/deps.toml"],
+    );
+    h.run();
+    assert!(h.lc.certified.borrow().is_empty());
+    assert!(h.logged(
+        "needs testenv image tagz, absent from round executor /opt/adapter — left SUBMITTED"
+    ));
+    assert_eq!(*h.tools.image_repos.borrow(), vec!["spira".to_string()]);
 }
 
 #[test_id(t01ivfi)]
