@@ -500,6 +500,11 @@ fn resolve<S: crate::Settings>(
                     .iter()
                     .flat_map(|d| crate::dirs::dirs_to_depth(d, depth)),
             ),
+            Watch::UnderTo(r, under, depth) => out.extend(
+                root(r)
+                    .iter()
+                    .flat_map(|d| crate::dirs::dirs_to_depth(&d.join(under), depth)),
+            ),
             Watch::File(r, path) => out.extend(root(r).map(|d| d.join(path))),
             Watch::Path(key) => out.extend(keyed(key)),
             Watch::PathUnder(key, under) => out.extend(keyed(key).map(|d| d.join(under))),
@@ -524,11 +529,6 @@ fn resolve<S: crate::Settings>(
                     .get(key)
                     .into_iter()
                     .flat_map(|v| v.split_whitespace().map(PathBuf::from)),
-            ),
-            Watch::UnderTo(r, under, depth) => out.extend(
-                root(r)
-                    .iter()
-                    .flat_map(|d| crate::dirs::dirs_to_depth(&d.join(under), depth)),
             ),
             Watch::Numbered(r, under, key) => {
                 let count: usize = s

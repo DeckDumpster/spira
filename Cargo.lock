@@ -4267,9 +4267,11 @@ dependencies = [
 name = "worker-housekeeping"
 version = "0.1.0"
 dependencies = [
+ "deciders",
  "hel",
  "ports",
  "runtime",
+ "serde",
  "serde_json",
  "spira-config",
  "spira-otel",

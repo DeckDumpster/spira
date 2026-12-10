@@ -1,6 +1,6 @@
 //! What `hel.sweep` decides: each `spira/*` branch's fate in one repository at a time (keep, send,
 //! archive, free its worktree, close on land), the pass it carries and the effects it asks for. It
-//! does no input or output; the observe and the effect runners are in `tasks-sweeps`'s `hel_sweep`.
+//! does no input or output; the observe and the effect runners are in `worker-housekeeping`'s `hel_sweep`.
 
 use std::collections::{BTreeMap, BTreeSet};
 

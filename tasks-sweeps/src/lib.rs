@@ -8,17 +8,11 @@ extern crate spira_test_id;
 
 include!(concat!(env!("OUT_DIR"), "/task_modules.rs"));
 
-/// What every sweep that reads the run directory, the store or the held registry asks of the host's effects.
+/// What every sweep that reads the run directory or the store asks of the host's effects.
 pub trait Host: 'static {
     fn run_dir(&self) -> &std::path::Path;
     /// The store's socket.
     fn lc_socket(&self) -> &std::path::Path;
-    /// The registry of repositories under `home`, built again only when what it reads moved.
-    fn held_registry(
-        &self,
-        run: &std::path::Path,
-        home: &std::path::Path,
-    ) -> spira_config::repos::Registry;
 }
 
 /// The store client the runners reach lc-serve through: the host's socket, with the socket client's 5 s deadline.
@@ -77,9 +71,6 @@ mod tests {
         }
         fn lc_socket(&self) -> &Path {
             Path::new("sock-here")
-        }
-        fn held_registry(&self, _: &Path, _: &Path) -> spira_config::repos::Registry {
-            unreachable!("no row is run here")
         }
     }
 

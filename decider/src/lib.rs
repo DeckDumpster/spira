@@ -8,6 +8,8 @@
 #[macro_use]
 extern crate spira_test_id;
 
+pub mod calendar;
+
 use std::collections::BTreeMap;
 use std::str::FromStr;
 
