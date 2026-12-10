@@ -3,7 +3,7 @@
 
 use runtime::event::EffectSpec;
 use runtime_watchers::steward_change;
-use tasks_alert::{watch_ci_spill, watch_throughput, watch_transitions};
+use tasks_alert::{watch_throughput, watch_transitions};
 use tasks_batcher::batcher_forge::{self as bf, edge as forge};
 use tasks_batcher::batcher_local::{self as bl, edge as local};
 use tasks_landing::{landing, publish as pb, queue_step as qs};
@@ -249,8 +249,8 @@ pub const TABLE: &[(&str, Runner)] = &[
     }),
     (watch_skew::OBSERVE, |_, _| watch_skew::observe()),
     (watch_skew::REFRESH, |_, input| watch_skew::refresh(input)),
-    (watch_ci_spill::OBSERVE, |env, input| {
-        watch_ci_spill::observe(&env.repo_map, &env.home_repo, input)
+    (deciders::watch_ci_spill::OBSERVE, |env, input| {
+        crate::ci_spill::observe(&env.repo_map, &env.home_repo, input)
     }),
     (steward_change::OBSERVE, steward_observe),
     (watch_throughput::OBSERVE, |env, input| {
@@ -1008,8 +1008,8 @@ pub(crate) mod tests {
             let a = answer(e);
             match e {
                 watch_skew::OBSERVE => serde_json::from_str::<watch_skew::Snapshot>(&a).map(drop),
-                watch_ci_spill::OBSERVE => {
-                    serde_json::from_str::<watch_ci_spill::Snapshot>(&a).map(drop)
+                deciders::watch_ci_spill::OBSERVE => {
+                    serde_json::from_str::<deciders::watch_ci_spill::Snapshot>(&a).map(drop)
                 }
                 steward_change::OBSERVE => {
                     serde_json::from_str::<steward_change::Snapshot>(&a).map(drop)
@@ -1025,7 +1025,7 @@ pub(crate) mod tests {
         };
         for e in [
             watch_skew::OBSERVE,
-            watch_ci_spill::OBSERVE,
+            deciders::watch_ci_spill::OBSERVE,
             steward_change::OBSERVE,
             watch_throughput::OBSERVE,
             watch_transitions::OBSERVE,

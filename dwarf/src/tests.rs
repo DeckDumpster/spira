@@ -207,6 +207,14 @@ pub(crate) mod verdict_run {
         claimed_raw: &str,
         f: impl FnOnce(&mut Run) -> T,
     ) -> T {
+        let mut vars = vars;
+        vars.entry("SPIRA_LC_SOCKET".into())
+            .and_modify(|v| {
+                if v.is_empty() {
+                    *v = "w/lc.sock".into()
+                }
+            })
+            .or_insert_with(|| "w/lc.sock".into());
         let original = vars.clone();
         let conf = Conf::new(
             &Snapshot {
@@ -1571,6 +1579,7 @@ pub(crate) mod verdict_run {
                     spira_config::release_env::MODEL_BIN_OVERRIDE_ENV,
                     &bin.display().to_string(),
                 );
+                r.conf.run = w.join("run");
                 r.session(&w).map_err(|a| format!("{a:?}"))
             },
         );
@@ -2237,6 +2246,7 @@ pub(crate) mod verdict_run {
                     spira_config::release_env::MODEL_BIN_OVERRIDE_ENV,
                     &bin.display().to_string(),
                 );
+                r.conf.run = root.join("run");
                 r.session(root).map_err(|a| format!("{a:?}"))
             },
         );
@@ -2260,6 +2270,109 @@ pub(crate) mod verdict_run {
         );
         let ops = session_env_signed(root.path(), "ops", &over, None);
         assert!(!ops.contains_key("CLAUDE_CONFIG_DIR"), "{ops:?}");
+    }
+
+    /// A launcher whose session asks `door` three things while it runs: its own item, another
+    /// item, and its own item as another persona. Each answer's exit code is kept.
+    struct Asks(Mutex<Vec<i64>>);
+    impl Launcher for Asks {
+        fn run(&self, spec: &SessionSpec, _: &Stop) -> i32 {
+            use std::io::{Read, Write};
+            for argv in [
+                ["work", "sp-x", "show", ""],
+                ["work", "sp-y", "show", ""],
+                ["work", "sp-x", "done", "--actor"],
+            ] {
+                let argv: Vec<&str> = argv.iter().copied().filter(|a| !a.is_empty()).collect();
+                let argv = if argv.last() == Some(&"--actor") {
+                    [argv, vec!["steward"]].concat()
+                } else {
+                    argv
+                };
+                let mut s =
+                    std::os::unix::net::UnixStream::connect(&spec.env["SPIRA_LC_SOCKET"]).unwrap();
+                s.write_all(format!("{}\n", serde_json::json!(argv)).as_bytes())
+                    .unwrap();
+                let mut answer = String::new();
+                s.read_to_string(&mut answer).unwrap();
+                let head: serde_json::Value =
+                    serde_json::from_str(answer.lines().next().unwrap()).unwrap();
+                self.0
+                    .lock()
+                    .unwrap()
+                    .push(head["exit_code"].as_i64().unwrap());
+            }
+            0
+        }
+    }
+
+    #[test_id(tgv9gaz)]
+    #[test]
+    fn a_session_asks_the_service_only_for_its_own_item_as_its_own_rune() {
+        let _otel = OTEL.lock().unwrap_or_else(|e| e.into_inner());
+        let root = testkit::TempDir::new("dwarf-door-asks");
+        let service = std::os::unix::net::UnixListener::bind(root.join("lc.sock")).unwrap();
+        let reached = std::thread::spawn(move || {
+            use std::io::{BufRead, Write};
+            let (mut s, _) = service.accept().unwrap();
+            let mut line = String::new();
+            std::io::BufReader::new(&s).read_line(&mut line).unwrap();
+            s.write_all(b"{\"exit_code\":0,\"len\":0}\n").unwrap();
+            line
+        });
+        let mut vars = super::super::complete_vars();
+        vars.insert("SPIRA_REPO".into(), "shared".into());
+        vars.insert(
+            "SPIRA_LC_SOCKET".into(),
+            root.join("lc.sock").display().to_string(),
+        );
+        let asks = Asks(Default::default());
+        let cwd = std::env::current_dir().unwrap();
+        let res = with_run_launching(
+            vars,
+            &NoBd,
+            Dirty(vec![]),
+            &Lc,
+            &|| 0,
+            &Seams(Default::default()),
+            &Mute::default(),
+            &asks,
+            "",
+            |r| {
+                r.s.logf = Some(root.join("log"));
+                r.conf.run = root.join("run");
+                let bin = root.join("model-bin");
+                std::fs::create_dir_all(&bin).unwrap();
+                testkit::write_exe(bin.join("work"), "#!/bin/sh\n");
+                r.d.env.set(
+                    spira_config::release_env::MODEL_BIN_OVERRIDE_ENV,
+                    &bin.display().to_string(),
+                );
+                r.session(root.path()).map_err(|a| format!("{a:?}"))
+            },
+        );
+        std::env::set_current_dir(cwd).unwrap();
+        res.unwrap();
+        assert_eq!(*asks.0.lock().unwrap(), vec![0, 3, 3]);
+        assert_eq!(reached.join().unwrap().trim(), r#"["work","sp-x","show"]"#);
+    }
+
+    #[test_id(t5pg2t3)]
+    #[test]
+    fn a_session_is_given_its_own_door_and_never_the_services_socket() {
+        let root = testkit::TempDir::new("dwarf-door-env");
+        let env = session_env_signed(root.path(), "builder", &builder_names(None), None);
+        let given = env
+            .get("SPIRA_LC_SOCKET")
+            .expect("the session is given a socket");
+        assert_eq!(
+            given,
+            &root.join("run/sp-x.door.sock").display().to_string()
+        );
+        assert!(
+            !root.join("run/sp-x.door.sock").exists(),
+            "the door closes with the session"
+        );
     }
 
     #[test_id(t9kj8q5)]
@@ -2818,6 +2931,7 @@ pub(crate) mod verdict_run {
                 );
                 r.d.env.set("GH_TOKEN", "secret");
                 r.d.env.set("GITHUB_TOKEN", "secret");
+                r.conf.run = w.join("run");
                 (
                     r.session(&w).map_err(|a| format!("{a:?}")),
                     r.run_dir().join("dwarf-empty-gh"),
@@ -4420,6 +4534,7 @@ pub(crate) mod verdict_run {
                     spira_config::release_env::MODEL_BIN_OVERRIDE_ENV,
                     &bin.display().to_string(),
                 );
+                r.conf.run = w.join("run");
                 r.session(&w).map_err(|a| format!("{a:?}")).unwrap();
                 now.store(T0 + 354, Ordering::SeqCst);
                 r.teardown(0);

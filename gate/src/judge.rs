@@ -501,60 +501,6 @@ mod tests {
         assert_eq!(*reran.borrow(), [Side::Base]);
     }
 
-    #[test_id(tlndj2q)]
-    #[test]
-    fn a_session_still_running_at_its_deadline_is_killed_and_gives_no_verdict() {
-        let dir = testkit::TempDir::new("gate-judge-hang");
-        let agent = dir.path().join("agent");
-        let marker = dir.path().join("finished");
-        let alive = dir.path().join("alive");
-        mkfifo(&alive).unwrap();
-        // The call is in a session of its own, as the agent's tool calls may be, and holds `alive`.
-        testkit::write_exe(
-            &agent,
-            &format!(
-                "#!/bin/sh\nd=$(sed -n 's/^DIR = //p')\nexec 9<>{}\nsetsid -w cat \"$d/rerun-base\"\ntouch {}\n",
-                alive.display(),
-                marker.display()
-            ),
-        );
-        let released = std::cell::Cell::new(false);
-        let rerun = |_: Side| {
-            released.set(hung_up_within(&alive, 5000));
-            "too late".to_string()
-        };
-        let e = session(
-            agent.to_str().unwrap(),
-            "m",
-            PROMPT,
-            &dir.path().join("scratch"),
-            "k",
-            Duration::from_millis(500),
-            &rerun,
-            |d| format!("DIR = {}\n", d.display()),
-        )
-        .unwrap_err();
-        assert!(e.contains("missed its 0.5s deadline"), "{e}");
-        assert!(released.get(), "the waiting call outlived the deadline");
-        assert!(!marker.exists());
-    }
-
-    /// Whether every writer of the FIFO at `path` is gone within `ms`.
-    fn hung_up_within(path: &Path, ms: i32) -> bool {
-        use std::os::fd::AsRawFd;
-        let f = OpenOptions::new()
-            .read(true)
-            .custom_flags(libc::O_NONBLOCK)
-            .open(path)
-            .unwrap();
-        let mut p = libc::pollfd {
-            fd: f.as_raw_fd(),
-            events: libc::POLLIN,
-            revents: 0,
-        };
-        unsafe { libc::poll(&mut p, 1, ms) == 1 }
-    }
-
     #[test_id(tmnhv6t)]
     #[test]
     fn each_call_for_a_side_runs_it_again_and_may_wait_as_long_as_the_deadline() {

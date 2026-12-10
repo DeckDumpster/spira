@@ -52,6 +52,19 @@ The line has the form `gate: VERDICT=<verdict> reason=<reason> branch=<b> repo=<
 The message that explains the verdict is printed before this line, which is always the last one. The two
 verdicts printed outside the engine (`cgroup-unavailable` and `exit-101`) carry no `ran` field.
 
+For a repository with an operator-registered check policy (`spira-config repo policy`), the gate runs every
+registered check through `testenv` on the candidate merged onto its landing ref, and nothing the candidate
+changes in its tree (`gate.steps`, `.spira/testenv.toml`, the repo-map gate column) chooses, adds or removes
+one. Each fixture is checked against its registered digest before any check starts; a fixture that is
+missing, unreadable or of another digest is `NO_VERDICT reason=fixture`, naming it and both digests, and a
+policy that cannot be read is `NO_VERDICT reason=policy`; neither falls back to the tree. The base trial
+runs the same policy on the landing ref. The policy's identity (a digest over the checks and the digests of
+the fixtures they name) is part of the verdict key, the cached verdict, the tree certificate (with each
+fixture's name and digest) and the verdict line (`ran=policy:<checks> policy=<identity>`), so a cached pass or
+red counts only while the identity in force equals the recorded one. `gate --definition --json` reports
+`source` `policy`. A check whose `argv` runs a script from the candidate's tree leaves that script in the
+candidate's hands. A repository with no policy is gated as before.
+
 Config keys it reads include `SPIRA_REPO_MAP`, `SPIRA_GATE_BUDGET`, `SPIRA_GATE_DEADLINE`,
 `SPIRA_GATE_TIMEOUT`, `SPIRA_GATE_LOCK_WAIT`, `SPIRA_GATE_BUILD_STALL`, `SPIRA_GATE_UNIT_MAX_CRATES`,
 `SPIRA_GATE_TARGET_CAP_MIB`, `SPIRA_GATE_TARGET_ROOT`, `SPIRA_GATE_CPU_QUOTA`, `SPIRA_GATE_LOG`,
@@ -111,7 +124,7 @@ section), `unitrecord`, `testevents` and `real` (used by [`gate-diag`](../gate-d
 | `<target root>/<gate worktree name>/` | The worktree's build directories (`debug`, `release`, `tree-tools`, `spawn-tally`), which `target/` links to. `<target root>` is `SPIRA_GATE_TARGET_ROOT`, a RAM-backed filesystem. |
 | `<target root>/warm-debug/<repo>/` | Up to two `debug` build directories handed on by finished gates, each with its `spawn-tally` build and the commit it was built from. |
 | `$CARGO_HOME/spira-spawn-tally/<content hash>/clippy.toml` | The `spawn-tally` fence's clippy config, as clippy reads it. Never rewritten. |
-| `<run>/gate.log` (or `SPIRA_GATE_LOG`) | One line per gate: time, repo, branch, `waited=`, `ran=`, `rc=`, reason, `compose=`, `phases=<phase>:<secs>,…` (`judge` is each gate judge session's wall, `judge-rerun` the wall of its reruns within it), `tools=<package>:release` or `<package>:tree(<first touched path or unreadable input>)` per `bin` package, comma-separated, `test_clock=`, and when they apply `outside=setup:<secs>,wrapup:<secs>[,take_on:<secs>][,hand_on:<secs>]` (the seconds of `ran=` no phase holds: before the first phase, and after the verdict; `take_on` and `hand_on` are the measured spans, within them, of preparing the build directory and of releasing it, absent for a gate that prepared none), `slowest_step=`, `reruns=`, `out=`, and `rebuilt_<phase>=` ([Why a kept directory compiled](#why-a-kept-directory-compiled)). |
+| `<run>/gate.log` (or `SPIRA_GATE_LOG`) | One line per gate: time, repo, branch, `waited=`, `ran=`, `rc=`, reason, `compose=`, `phases=<phase>:<secs>,…` (`judge` is each gate judge session's wall, `judge-rerun` the wall of its reruns within it), `tools=<package>:release` or `<package>:tree(<first touched path or unreadable input>)` per `bin` package, comma-separated, `test_clock=`, and when they apply `outside=setup:<secs>,wrapup:<secs>[,take_on:<secs>][,hand_on:<secs>][,prebuild_wait:<secs>]` (the seconds of `ran=` no phase holds: before the first phase, and after the verdict; `take_on` and `hand_on` are the measured spans, within them, of preparing the build directory and of releasing it, absent for a gate that prepared none; `prebuild_wait` is the part of the setup a gate spent waiting for a running `gate prebuild` of a commit its tree holds, left out of `take_on` and present only on a gate that waited), `slowest_step=`, `reruns=`, `out=`, and `rebuilt_<phase>=` ([Why a kept directory compiled](#why-a-kept-directory-compiled)). |
 | `<run>/tsd/gate-out-<time>.log` | The whole output of a gate that did not pass, cut to its last mebibyte; the newest 50 are kept. The `out=` field of the log line names it. |
 
 ## How it works

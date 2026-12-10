@@ -5,9 +5,7 @@ use runtime::units;
 use runtime_watchers::wiki_git;
 use runtime_watchers::world::Watched;
 use runtime_watchers::writer_grants;
-use tasks_alert::{
-    incident_probe, watch_backup_age, watch_dwarf_usage, watch_store_unit, watch_unit_usage,
-};
+use tasks_alert::{incident_probe, watch_store_unit};
 use tasks_intake::intake_filings;
 
 use crate::persona_ops;
@@ -100,18 +98,18 @@ pub const TABLE: &[(&str, Runner)] = &[
     (watch_store_unit::OBSERVE, |env, _input| {
         watch_store_unit::observe(env.units.as_deref())
     }),
-    (watch_dwarf_usage::SAMPLE, |env, _input| {
-        watch_dwarf_usage::sample(&env.usage_roots, env.metrics_endpoint.as_deref())
+    (deciders::watch_dwarf_usage::SAMPLE, |env, _input| {
+        crate::dwarf_usage::sample(&env.usage_roots, env.metrics_endpoint.as_deref())
     }),
-    (watch_unit_usage::SAMPLE, |env, _input| {
-        watch_unit_usage::sample(
+    (deciders::watch_unit_usage::SAMPLE, |env, _input| {
+        crate::unit_usage::sample(
             &env.usage_roots,
             env.metrics_endpoint.as_deref(),
             &env.unit_usage,
         )
     }),
-    (watch_backup_age::OBSERVE, |_env, _input| {
-        watch_backup_age::observe()
+    (deciders::watch_backup_age::OBSERVE, |_env, _input| {
+        crate::backup_age::observe()
     }),
     (incident_probe::OBSERVE, |_env, _input| {
         incident_probe::observe()
@@ -534,13 +532,13 @@ mod tests {
         let units = Arc::new(Started::default());
         let e = env(root.path(), &units);
         manager_at(root.path(), 1_000_000);
-        let first = run(&e, watch_unit_usage::SAMPLE, "").unwrap_err();
+        let first = run(&e, deciders::watch_unit_usage::SAMPLE, "").unwrap_err();
         assert!(
             first.contains("metrics endpoint is not configured"),
             "{first}"
         );
         manager_at(root.path(), 4_000_000);
-        run(&e, watch_unit_usage::SAMPLE, "").unwrap_err();
+        run(&e, deciders::watch_unit_usage::SAMPLE, "").unwrap_err();
         let series = e
             .unit_usage
             .lock()
@@ -549,7 +547,7 @@ mod tests {
         let total = series
             .iter()
             .find(|s| {
-                s.name == watch_unit_usage::CPU_SECONDS
+                s.name == crate::unit_usage::CPU_SECONDS
                     && s.labels.iter().any(|(k, v)| k == "class" && v == "_total")
             })
             .unwrap();

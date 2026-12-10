@@ -4713,6 +4713,8 @@ impl T {
             at: 1,
             harness: harness.into(),
             suites: "-".into(),
+            policy: "-".into(),
+            fixtures: vec![],
         };
         gate::cert::write(&self.s().run.join("verdicts"), &c).unwrap();
     }
@@ -4940,6 +4942,8 @@ fn land_local_honours_spira_verdicts_as_the_gate_does() {
         at: 1,
         harness: "-".into(),
         suites: "-".into(),
+        policy: "-".into(),
+        fixtures: vec![],
     };
     gate::cert::write(&v, &c).unwrap();
     assert_eq!(

@@ -1988,3 +1988,350 @@ fn plane_gate_red_answers_a_reopen_that_barred_the_tip_and_not_one_that_did_not(
         assert_eq!(answer["red"].is_object(), bars_tip, "{id}: {out}");
     }
 }
+
+use crate::control::store::submits::{Kept, Reason};
+use crate::control::store::{Observed, Prepared, Settled};
+
+const TIP_B: &str = "89abcdef0123456789abcdef0123456789abcdef";
+
+/// A WORKING `sp-a` that stacked on `sp-p` and `sp-q` (both submitted at `TIP`), and its fence.
+fn stacked_working(s: &Store<MemBackend>) -> state_store::Fence {
+    for p in ["sp-p", "sp-q"] {
+        assert!(!s
+            .create(
+                p,
+                Some("harness"),
+                Some(TIP),
+                100,
+                &req(&format!("create-{p}"))
+            )
+            .unwrap());
+        let gate = spira_config::edges::gate(BeadState::Certified, Some(TIP), false);
+        let put = state_store::Txn::new().put(
+            &keys::gate(p),
+            crate::control::store::gate_object(p, &gate).unwrap(),
+        );
+        s.contract().txn(&put, &req(&format!("gate-{p}"))).unwrap();
+    }
+    created(s, "sp-a");
+    let kind = BeadEventKind::Claim {
+        holder: "dwarf-1".into(),
+        lease_until: 200,
+        stack: Stack::from([("sp-p".into(), TIP.into()), ("sp-q".into(), TIP.into())]),
+        stack_depth: 1,
+        stack_max_depth: 4,
+        persona: None,
+        directed: None,
+        account: None,
+    };
+    let (out, fence) = s
+        .claim(
+            "sp-a",
+            &ev(BeadState::Ready, 0, kind, "dwarf-1", 101),
+            &req("claim-a"),
+        )
+        .unwrap();
+    assert!(matches!(out, Outcome::Applied { .. }), "{out:?}");
+    fence.unwrap()
+}
+
+/// What preparation saw of `sp-a` now, keeping the stack's prerequisites named in `keep`.
+fn prepared(
+    s: &Store<MemBackend>,
+    attempt: &str,
+    fence: &state_store::Fence,
+    keep: &[&str],
+) -> Prepared {
+    let kept = keep
+        .iter()
+        .map(|p| {
+            let r = s.record(p).unwrap().unwrap();
+            (
+                p.to_string(),
+                Kept {
+                    tip: r.value.row.tip.clone().unwrap(),
+                    rev: r.mod_rev,
+                },
+            )
+        })
+        .collect();
+    Prepared {
+        attempt: attempt.into(),
+        tip: TIP_B.into(),
+        observed: Observed {
+            fence: fence.token,
+            record_rev: s.record("sp-a").unwrap().unwrap().mod_rev,
+            stack_depth: 1,
+            kept,
+        },
+    }
+}
+
+fn history_events(s: &Store<MemBackend>) -> Vec<String> {
+    s.history("sp-a", Some("bead"))
+        .unwrap()
+        .iter()
+        .filter(|c| c.audit.applied)
+        .map(|c| c.audit.event.clone())
+        .collect()
+}
+
+#[test_id(tv6xl95)]
+#[test]
+fn a_prepared_submit_writes_the_narrowed_stack_and_one_submit_and_a_replay_adds_none() {
+    let (s, _, _) = fresh();
+    let fence = stacked_working(&s);
+    let p = prepared(&s, "attempt-1", &fence, &["sp-p"]);
+    let first = s
+        .submit_prepared("sp-a", &p, "dwarf-1", 150, &req("apply-1"))
+        .unwrap();
+    let Settled::Applied { receipt } = &first else {
+        panic!("{first:?}");
+    };
+    assert_eq!(
+        (receipt.tip.as_str(), &receipt.stack),
+        (TIP_B, &Stack::from([("sp-p".to_string(), TIP.to_string())]))
+    );
+    assert_eq!(receipt.observed, p.observed);
+    let row = s.record("sp-a").unwrap().unwrap().value.row;
+    assert_eq!(
+        (
+            row.state,
+            row.tip.as_deref(),
+            row.stack.keys().cloned().collect::<Vec<_>>()
+        ),
+        (BeadState::Submitted, Some(TIP_B), vec!["sp-p".to_string()])
+    );
+    assert!(
+        s.holder_fence("sp-a").unwrap().is_none(),
+        "the claim's lock is given up"
+    );
+    let again = s
+        .submit_prepared("sp-a", &p, "dwarf-1", 160, &req("apply-2"))
+        .unwrap();
+    assert_eq!(again, first);
+    let submits = history_events(&s).iter().filter(|e| *e == "Submit").count();
+    assert_eq!(submits, 1);
+}
+
+#[test_id(tcvb8hr)]
+#[test]
+fn a_prepared_submit_names_the_observation_that_moved_and_writes_nothing() {
+    for moved in ["holder", "record", "prerequisite"] {
+        let (s, _, clock) = fresh();
+        let fence = stacked_working(&s);
+        let p = prepared(&s, "attempt-1", &fence, &["sp-p"]);
+        let want = match moved {
+            "holder" => {
+                clock.advance(5_000);
+                let v = s.record("sp-a").unwrap().unwrap().value.row.version;
+                let dead = ev(
+                    BeadState::Working,
+                    v,
+                    BeadEventKind::HolderDead,
+                    "reaper",
+                    205,
+                );
+                s.apply("sp-a", &dead, &req("dead")).unwrap();
+                let v = s.record("sp-a").unwrap().unwrap().value.row.version;
+                let kind = claim("dwarf-2", 400);
+                let (out, _) = s
+                    .claim(
+                        "sp-a",
+                        &ev(BeadState::Ready, v, kind, "dwarf-2", 206),
+                        &req("claim-b"),
+                    )
+                    .unwrap();
+                assert!(matches!(out, Outcome::Applied { .. }), "{out:?}");
+                Reason::Holder
+            }
+            "record" => {
+                let v = s.record("sp-a").unwrap().unwrap().value.row.version;
+                let phase = BeadEventKind::Phase {
+                    phase: lifecycle::bead::DwarfPhase::Building,
+                };
+                s.apply(
+                    "sp-a",
+                    &ev(BeadState::Working, v, phase, "dwarf-1", 120),
+                    &req("phase"),
+                )
+                .unwrap();
+                Reason::Record
+            }
+            _ => {
+                let v = s.record("sp-p").unwrap().unwrap().value.row.version;
+                let resubmit = BeadEventKind::Submit { tip: TIP_B.into() };
+                let out = s
+                    .apply(
+                        "sp-p",
+                        &ev(BeadState::Submitted, v, resubmit, "x", 120),
+                        &req("move-p"),
+                    )
+                    .unwrap();
+                assert!(matches!(out, Outcome::Applied { .. }), "{out:?}");
+                Reason::Prerequisite { id: "sp-p".into() }
+            }
+        };
+        let before = s.record("sp-a").unwrap().unwrap();
+        let out = s
+            .submit_prepared("sp-a", &p, "dwarf-1", 150, &req("apply-1"))
+            .unwrap();
+        assert_eq!(out, Settled::Refused { reason: want }, "{moved}");
+        let after = s.record("sp-a").unwrap().unwrap();
+        assert_eq!(
+            (after.mod_rev, &after.value.row.stack),
+            (before.mod_rev, &before.value.row.stack),
+            "{moved}"
+        );
+        assert!(
+            !history_events(&s).contains(&"Submit".to_string()),
+            "{moved}"
+        );
+        let replay = s
+            .submit_prepared(
+                "sp-a",
+                &prepared(&s, "attempt-1", &fence, &["sp-p"]),
+                "dwarf-1",
+                151,
+                &req("apply-2"),
+            )
+            .unwrap();
+        assert_eq!(replay, out, "a refused attempt answers its refusal again");
+    }
+}
+
+#[test_id(tmlt2ax)]
+#[test]
+fn an_apply_whose_answer_was_dropped_is_read_by_its_attempt_as_applied() {
+    let (s, b, clock) = fresh();
+    let fence = stacked_working(&s);
+    assert_eq!(s.settled("attempt-1").unwrap(), None);
+    let p = prepared(&s, "attempt-1", &fence, &["sp-p", "sp-q"]);
+    let dropped = s
+        .submit_prepared("sp-a", &p, "dwarf-1", 150, &req("apply-1"))
+        .unwrap();
+    let head = s.contract().head().unwrap();
+    let restarted = open(&b, &clock);
+    let read = restarted.settled("attempt-1").unwrap().unwrap();
+    assert_eq!(read, dropped);
+    assert!(matches!(read, Settled::Applied { ref receipt } if receipt.rev == head));
+}
+
+#[test_id(t9wo9jk)]
+#[test]
+fn a_rejection_under_an_attempt_that_already_holds_another_answer_is_refused() {
+    let (s, _, _) = fresh();
+    let fence = stacked_working(&s);
+    let p = prepared(&s, "attempt-1", &fence, &["sp-p", "sp-q"]);
+    s.submit_prepared("sp-a", &p, "dwarf-1", 150, &req("apply-1"))
+        .unwrap();
+    let rejection = lifecycle::bead::Rejection {
+        tip: TIP_B.into(),
+        check: "lint".into(),
+        message: None,
+        output_ref: None,
+    };
+    let out = s
+        .reject_attempt(
+            "sp-a",
+            "attempt-1",
+            &fence,
+            &rejection,
+            151,
+            &req("reject-1"),
+        )
+        .unwrap();
+    assert!(matches!(out, Outcome::Refused { .. }), "{out:?}");
+    let other = s
+        .reject_attempt(
+            "sp-a",
+            "attempt-2",
+            &fence,
+            &rejection,
+            152,
+            &req("reject-2"),
+        )
+        .unwrap();
+    assert!(matches!(other, Outcome::LockLost { .. }), "{other:?}");
+    assert_eq!(
+        s.record("sp-a").unwrap().unwrap().value.row.state,
+        BeadState::Submitted
+    );
+}
+
+#[test_id(tchplmb)]
+#[test]
+fn a_rejection_sends_working_back_to_rework_with_its_diagnostics_and_gives_the_lock_up() {
+    let (s, _, _) = fresh();
+    let fence = stacked_working(&s);
+    let rejection = lifecycle::bead::Rejection {
+        tip: TIP_B.into(),
+        check: "lint".into(),
+        message: Some("2 errors".into()),
+        output_ref: Some("logs/lint".into()),
+    };
+    let out = s
+        .reject_attempt(
+            "sp-a",
+            "attempt-1",
+            &fence,
+            &rejection,
+            150,
+            &req("reject-1"),
+        )
+        .unwrap();
+    assert!(matches!(out, Outcome::Applied { .. }), "{out:?}");
+    let row = s.record("sp-a").unwrap().unwrap().value.row;
+    assert_eq!(
+        (
+            row.state,
+            row.rejected.as_ref(),
+            row.ejected_red_tip.as_deref()
+        ),
+        (BeadState::Rework, Some(&rejection), Some(TIP_B))
+    );
+    assert!(s.holder_fence("sp-a").unwrap().is_none());
+    let replay = s
+        .reject_attempt(
+            "sp-a",
+            "attempt-1",
+            &fence,
+            &rejection,
+            151,
+            &req("reject-2"),
+        )
+        .unwrap();
+    assert_eq!(replay, out);
+    assert!(matches!(
+        s.settled("attempt-1").unwrap(),
+        Some(Settled::Rejected { .. })
+    ));
+}
+
+#[test_id(ttbwqos)]
+#[test]
+fn a_rejection_fenced_on_a_lapsed_claim_is_lock_lost_and_leaves_the_row() {
+    let (s, _, clock) = fresh();
+    let fence = stacked_working(&s);
+    clock.advance(500_000);
+    let before = s.record("sp-a").unwrap().unwrap();
+    let rejection = lifecycle::bead::Rejection {
+        tip: TIP_B.into(),
+        check: "lint".into(),
+        message: None,
+        output_ref: None,
+    };
+    let out = s
+        .reject_attempt(
+            "sp-a",
+            "attempt-1",
+            &fence,
+            &rejection,
+            150,
+            &req("reject-1"),
+        )
+        .unwrap();
+    assert!(matches!(out, Outcome::LockLost { .. }), "{out:?}");
+    assert_eq!(s.record("sp-a").unwrap().unwrap().mod_rev, before.mod_rev);
+    assert_eq!(s.settled("attempt-1").unwrap(), None);
+}

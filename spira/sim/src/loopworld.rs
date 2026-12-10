@@ -1999,6 +1999,11 @@ pub fn run_with_fixtures(
     );
     regs.extend(fixtures.into_iter().map(|f| f.reg));
     let tasks = Declared::of(&regs);
+    let audited: Vec<Declared> = tasks
+        .iter()
+        .filter(|t| fixture_names.is_empty() || fixture_names.contains(&t.name))
+        .cloned()
+        .collect();
     let sink = runtime::wide::MemSink::new();
     let mut engine = Engine::open(journal.clone(), c.clone(), regs, seed)
         .map_err(|e| format!("the service's registrations: {e:?}"))?
@@ -2094,7 +2099,7 @@ pub fn run_with_fixtures(
             wall: began.elapsed(),
             forge_asked: lc.forge_asked.clone(),
             unanswered_facts: facts.unanswered(),
-            idle: causes::idle(&tasks, &causes::turns(&sink)),
+            idle: causes::idle(&audited, &causes::turns(&sink)),
             turns: causes::turns(&sink),
             undeclared: causes::named_requests(&tasks, &programs.undeclared()),
             unread: unread
@@ -2110,7 +2115,7 @@ pub fn run_with_fixtures(
         }
     };
     let run = snapshot(vec![]);
-    let wait = causes::timed_wait_ms(&tasks, &causes::turns(&sink));
+    let wait = causes::timed_wait_ms(&audited, &causes::turns(&sink));
     if wait == 0 {
         return Ok(Run {
             unread: watch.take(),
@@ -2760,5 +2765,41 @@ mod declared_causes_tests {
             "{:?}",
             run.idle
         );
+    }
+
+    #[test_id(t6cvkkj)]
+    #[test]
+    fn a_run_with_fixtures_does_not_wait_out_the_service_tasks_timed_causes_and_a_bare_run_does() {
+        let fixtures = vec![woken_by("fixture-a", Wake::default())];
+        let probe = run_with_fixtures(7, script(), fixtures, |d, _| d).expect("the run");
+        assert!(
+            !probe.turns.contains_key("heartbeat"),
+            "{:?}",
+            probe.turns.keys()
+        );
+        assert!(
+            probe.idle.iter().all(|i| i.starts_with("fixture-")),
+            "{:?}",
+            probe.idle
+        );
+        let bare = run(7, script()).expect("the run");
+        assert!(
+            bare.turns.contains_key("heartbeat"),
+            "{:?}",
+            bare.turns.keys()
+        );
+    }
+
+    #[test_id(tmz5kuy)]
+    #[test]
+    fn a_fixture_whose_only_cause_is_a_period_past_the_run_is_waited_for_and_given_its_turn() {
+        let slow = Wake {
+            period_ms: Some(300_000),
+            ..Wake::default()
+        };
+        let run = run_with_fixtures(7, script(), vec![woken_by("fixture-slow", slow)], |d, _| d)
+            .expect("the run");
+        assert!(run.turns.contains_key("fixture-slow"), "{:?}", run.turns);
+        assert_eq!(run.idle, Vec::<String>::new());
     }
 }

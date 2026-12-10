@@ -2,6 +2,9 @@
 //! `GET /api/ops` for the Spira ops dashboard, and `/units`, the per-unit run history. Every one reads the lifecycle read model or
 //! the collector's snapshot files; none reads `bd`.
 
+#[cfg(test)]
+#[macro_use]
+extern crate spira_test_id;
 pub mod dwarves;
 pub mod factory;
 pub mod forge_rounds;

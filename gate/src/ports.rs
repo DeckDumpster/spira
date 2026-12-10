@@ -71,6 +71,8 @@ pub struct BuildsFor<'a> {
 pub struct TargetOutcome {
     pub line: String,
     pub build_dir: crate::telemetry::BuildDir,
+    /// Seconds spent waiting for a running prebuild; the caller leaves them out of `take_on`.
+    pub prebuild_wait_secs: Option<u64>,
 }
 
 /// The build directory a bead's builder submitted from, which a unit gate builds in when it can lease it.
@@ -271,6 +273,12 @@ pub trait World {
     /// `[repo.<name>] gate_mode`, read through the spira-config library; Ok(Suites) when no
     /// configuration document is in force, Err(why) when one is and it does not validate.
     fn gate_mode(&self, repo_name: &str) -> Result<GateMode, String>;
+    /// The check policy the operator registered for `repo_name`; `Err` when it cannot be read,
+    /// which is never the same as `Ok(None)`.
+    fn check_policy(
+        &self,
+        repo_name: &str,
+    ) -> Result<Option<spira_config::check_policy::CheckPolicy>, String>;
     /// `cargo metadata --format-version 1 --no-deps --offline` in `tree` with `path` as PATH →
     /// stdout, or Err(stderr).
     fn cargo_metadata(&self, tree: &Path, path: &str, home: &str) -> Result<String, String>;

@@ -767,6 +767,12 @@ pub struct Snapshot {
     pub duties: Vec<DutyRow>,
     #[serde(default)]
     pub duties_error: Option<String>,
+    /// The source and worker programs the scheduler last saw stopped.
+    #[serde(default)]
+    pub programs_stopped: Vec<StoppedProgram>,
+    /// Why the scheduler's programs could not be read; they are then unknown, never all running.
+    #[serde(default)]
+    pub programs_error: Option<String>,
     /// The gate's latest run per bead, from the run row the gate writes; absent when unread.
     #[serde(default)]
     pub gate_runs: BTreeMap<String, GateRun>,
@@ -975,6 +981,67 @@ fn duties_view(s: &Snapshot) -> DutiesView {
             .min_by(|a, b| (a.opened_at, &a.id).cmp(&(b.opened_at, &b.id)))
             .cloned(),
         error: None,
+    }
+}
+
+/// A hosted program the scheduler last saw stopped, and when.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StoppedProgram {
+    pub name: String,
+    pub kind: String,
+    pub how: String,
+    pub since_ms: u64,
+}
+
+/// The stopped programs in the scheduler's `scheduler programs` reply, or why it says nothing.
+pub fn stopped_programs(reply: Result<String, String>) -> Result<Vec<StoppedProgram>, String> {
+    let rows: Vec<serde_json::Value> =
+        serde_json::from_str(&reply?).map_err(|e| format!("scheduler programs: {e}"))?;
+    let mut stopped = vec![];
+    for r in rows {
+        let field = |k: &str| r[k].as_str().map(str::to_string);
+        let state = field("state").ok_or("scheduler programs: a row without a state")?;
+        if state != "stopped" {
+            continue;
+        }
+        stopped.push(StoppedProgram {
+            name: field("name").ok_or("scheduler programs: a row without a name")?,
+            kind: field("kind").unwrap_or_default(),
+            how: field("how").unwrap_or_default(),
+            since_ms: r["since"].as_u64().unwrap_or(0),
+        });
+    }
+    Ok(stopped)
+}
+
+/// What both operator surfaces say of the hosted programs: a line for each stopped one, none when
+/// nothing is stopped, and one saying so when the scheduler could not be read.
+#[derive(Debug, Clone, Default, Serialize)]
+pub struct ProgramsView {
+    pub lines: Vec<String>,
+}
+
+fn programs_view(s: &Snapshot) -> ProgramsView {
+    if let Some(e) = s.programs_error.as_ref().filter(|_| !s.not_running) {
+        return ProgramsView {
+            lines: vec![format!("programs unknown: {e}")],
+        };
+    }
+    ProgramsView {
+        lines: s
+            .programs_stopped
+            .iter()
+            .map(|p| {
+                let since = (s.now - (p.since_ms / 1000) as i64).max(0);
+                format!(
+                    "{} {} stopped {} ago: {}",
+                    p.kind,
+                    p.name,
+                    age(since),
+                    p.how
+                )
+            })
+            .collect(),
     }
 }
 
@@ -1423,6 +1490,8 @@ pub struct View {
     /// The open duties the operator is owed; never absent, `?` with `error` when unread.
     #[serde(default)]
     pub duties: DutiesView,
+    #[serde(default)]
+    pub programs: ProgramsView,
     pub menders: Vec<SmMender>,
     /// Open epics, as the server rolled them up, ordered by repo then name.
     pub epics: Vec<EpicRow>,
@@ -2638,6 +2707,7 @@ pub fn view(s: &Snapshot) -> View {
         .collect();
     v.decide_error = s.asks_error.clone().filter(|_| !s.not_running);
     v.duties = duties_view(s);
+    v.programs = programs_view(s);
     let mut nx: Vec<&Row> = pool
         .iter()
         .copied()
@@ -5875,5 +5945,51 @@ BATCH
     fn a_stored_row_without_repo_does_not_parse() {
         let row = serde_json::json!({"id":"sp-a","state":"READY","holder":null,"holds":[],"reason":null,"updated_at":1,"since":1,"lease_until":null});
         assert!(serde_json::from_value::<Row>(row).is_err());
+    }
+
+    const STATUS: &str = r#"[{"name":"source-disk","kind":"source","state":"waiting","requests":0,"how":null,"since":null,"observed_at":9},{"name":"worker-git","kind":"worker","state":"stopped","requests":0,"how":"worker-git exited: exit status: 3","since":1000000,"observed_at":9},{"name":"source-net","kind":"source","state":"running","requests":2,"how":null,"since":null,"observed_at":9}]"#;
+
+    fn seen(reply: Result<String, String>) -> Snapshot {
+        let mut s = Snapshot {
+            now: 1_000 + 7_200,
+            ..Default::default()
+        };
+        match stopped_programs(reply) {
+            Ok(p) => s.programs_stopped = p,
+            Err(e) => s.programs_error = Some(e),
+        }
+        s
+    }
+
+    #[test_id(t3xg71l)]
+    #[test]
+    fn the_view_names_a_stopped_program_and_since_when_and_adds_no_line_when_none_is_stopped() {
+        let v = view(&seen(Ok(STATUS.into())));
+        assert_eq!(v.programs.lines.len(), 1, "{:?}", v.programs.lines);
+        let line = &v.programs.lines[0];
+        assert!(
+            line.contains("worker-git")
+                && line.contains("2h ago")
+                && line.contains("exit status: 3"),
+            "{line}"
+        );
+        assert!(view(&seen(Ok("[]".into()))).programs.lines.is_empty());
+    }
+
+    #[test_id(teowl9l)]
+    #[test]
+    fn the_view_says_the_programs_are_unknown_when_the_status_cannot_be_read() {
+        for bad in [
+            Err("the scheduler is not answering".to_string()),
+            Ok("not json".to_string()),
+        ] {
+            let v = view(&seen(bad));
+            assert_eq!(v.programs.lines.len(), 1);
+            assert!(
+                v.programs.lines[0].contains("unknown"),
+                "{:?}",
+                v.programs.lines
+            );
+        }
     }
 }

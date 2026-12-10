@@ -6,11 +6,14 @@
 #[macro_use]
 extern crate spira_test_id;
 
+pub mod backup_age;
 pub mod design_pages;
+pub mod dwarf_usage;
 pub mod env;
 pub mod exec;
 pub mod persona_ops;
 pub mod run;
+pub mod unit_usage;
 
 use std::io::{BufRead, Write};
 

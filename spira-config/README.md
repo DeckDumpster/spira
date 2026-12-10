@@ -51,6 +51,7 @@ A `file` argument of `-` means standard input. Verbs that write refuse a path co
 | Refs | `landref`, `landrefs`, `ref-remote`, `ref-branch`, `qualify-base-ref` |
 | Publishing | `publish`, `publish-forge`, `publishes-nowhere` |
 | Change | `add`, `set`, `rm`, `import` |
+| Check policy | `policy set\|show\|list\|rm\|digest` |
 | Verify | `check`, `containment-check` |
 
 ### Library entry points
@@ -90,6 +91,39 @@ A `file` argument of `-` means standard input. Verbs that write refuse a path co
 - In a release being built: `<release>/spira/conf.d.index` and `<release>/model-bin/`.
 - Under the run directory: `local-pass/<kind>/<sha>` markers, admission slot leases and build-directory
   leases, each owned by the small module that writes it.
+
+### The check policy of a repository
+
+`spira-config repo policy set <name>` reads a check policy on stdin and replaces the repository's whole policy
+in one write; `show <name>` prints the policy, its identity and each fixture's registered digest; `list`
+prints every repository that has one; `rm <name>` removes it and keeps the registration; `digest <path>`
+prints the digest to register for a file or a directory. `repo rm` removes the policy with the registration.
+
+```
+[[check]]
+name = "lint"                 # a plain word
+argv = ["cargo", "clippy"]    # not empty
+image = "rust:1"
+env = { K = "v" }             # optional; so are timeout (seconds) and needs
+fixtures = ["corpus"]         # the fixtures this check reads, by name
+
+[[fixture]]
+name = "corpus"
+path = "/srv/fixtures/corpus" # a file or a directory on the host
+sha256 = "<64 hex digits>"    # what `repo policy digest <path>` prints
+```
+
+The policy lives in `[repo.<name>.check_policy]`, outside every checkout. It is refused, naming the
+repository and the field, when it is written and when it is read, if it has an unknown field, a duplicate or
+undeclared name, an empty check list or `argv`, a malformed digest, or a check that has both `needs` and
+`fixtures`. It is refused on a repository whose verdict is not what lands a change (`pr`, `queue.forge`,
+`queue.local`) and on the home repository; changing a repository's mode to a refused one while it has a policy
+is refused too, and the refusal names `repo policy rm`. A policy that cannot be read is an error for every
+reader; none falls back to the tree's declaration. A directory's digest covers every relative path and every
+file's content; a symlink is refused.
+
+A check whose `argv` runs a script from the candidate's tree leaves that script in the candidate's hands:
+the policy fixes what runs, not what a script of the tree does.
 
 ## How it works
 

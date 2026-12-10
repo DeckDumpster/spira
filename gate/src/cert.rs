@@ -56,6 +56,10 @@ pub struct Cert {
     /// sha256 of the gate's harness (gate.sh, exclude.sh, the skew binary, the gate binary); `-` for a round.
     pub harness: String,
     pub suites: String,
+    /// The identity of the check policy the verdict was reached under; `-` when the tree owned its gate.
+    pub policy: String,
+    /// Each registered fixture a check read, with the digest it matched.
+    pub fixtures: Vec<(String, String)>,
 }
 
 impl Cert {
@@ -72,6 +76,8 @@ impl Cert {
             at,
             harness: "-".into(),
             suites: "lint".into(),
+            policy: "-".into(),
+            fixtures: vec![],
         }
     }
 }
@@ -114,7 +120,7 @@ fn one_line(s: &str) -> String {
 }
 
 pub fn render(c: &Cert) -> String {
-    format!(
+    let mut text = format!(
         "verdict={}\nsource={}\ntree={}\nrepo={}\nrev={}\nbranch={}\nby={}\nwhen={}\nat={}\nharness={}\nsuites={}\n",
         c.source.verdict(),
         c.source.word(),
@@ -127,7 +133,18 @@ pub fn render(c: &Cert) -> String {
         c.at,
         one_line(&c.harness),
         one_line(&c.suites),
-    )
+    );
+    if c.policy != "-" {
+        text.push_str(&format!("policy={}\n", one_line(&c.policy)));
+        for (name, digest) in &c.fixtures {
+            text.push_str(&format!(
+                "fixture={} {}\n",
+                one_line(name),
+                one_line(digest)
+            ));
+        }
+    }
+    text
 }
 
 /// Parse a certificate. None unless `verdict=` and `source=` are a matched pair (PASS/gate,
@@ -162,6 +179,13 @@ pub fn parse(text: &str) -> Option<Cert> {
         at: get("at").and_then(|a| a.parse().ok()).unwrap_or(0),
         harness: or("harness"),
         suites: or("suites"),
+        policy: or("policy"),
+        fixtures: text
+            .lines()
+            .filter_map(|l| l.strip_prefix("fixture="))
+            .filter_map(|f| f.split_once(' '))
+            .map(|(n, d)| (n.to_string(), d.to_string()))
+            .collect(),
     })
 }
 
@@ -221,6 +245,8 @@ mod tests {
             at: 3,
             harness: "-".into(),
             suites: "lint".into(),
+            policy: "-".into(),
+            fixtures: vec![],
         };
         let text = render(&c);
         assert!(text.contains("verdict=LINT\nsource=lint-only\n"));

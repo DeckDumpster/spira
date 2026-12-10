@@ -84,6 +84,7 @@ States: `OPEN`, `READY`, `WORKING`, `SUBMITTED`, `CERTIFIED`, `IN_DELIVERY`, `RE
 | `SUBMITTED`, `CERTIFIED` | `Restack` | `SUBMITTED` | `queue`, raw, after rebasing a bead onto a moved prerequisite |
 | `WORKING` | `StackOn` | `WORKING` | `work stack-on`, after the builder merged a submitted sibling's tip into its branch. Records the whole stack and its depth; refused above the depth cap. |
 | `WORKING` | `Unstack` | `WORKING` | `work submit`, ahead of `Submit`, for the prerequisites whose recorded tip the submitted tip does not hold. Removal only. |
+| `WORKING` | `Rejected` | `REWORK` | `spira-lc reject-attempt`, fenced on the claim: the candidate tip is barred, the check and its diagnostics stay on the row, the claim lock is released in the same txn. |
 | `SUBMITTED`, `CERTIFIED` | `BaseWithdrawn` | `REWORK` | `spira-lc`, after an event withdrew the tip a row's stack names (a gate red, a new tip, a drop). The reason reads `base_withdrawn: <prereq> <tip>`. |
 | `SUBMITTED`, `CERTIFIED` | `Sifted` | Unchanged | `spira-runtime` sift task and `batcher-cut`, raw |
 | `IN_DELIVERY` | `Delivered` | `LANDED` | `spira-lc land`, for each member still in the batch (called by `queue`) |

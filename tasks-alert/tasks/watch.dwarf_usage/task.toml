@@ -1,3 +1,0 @@
-name = "watch.dwarf_usage"
-mode = "act"
-group = "tasks_alert::watch_dwarf_usage"

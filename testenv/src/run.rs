@@ -25,6 +25,7 @@ use crate::warm;
 use crate::worktree;
 use spira_config::admission;
 use spira_config::bounded::Counted as _;
+use spira_config::check_policy::CheckPolicy;
 use spira_config::SpiraToml;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fs;
@@ -278,6 +279,16 @@ pub fn fixture_fault_text(session: &str, message: &str, reason: &str, steps: &st
     format!("FIXTURE-FAULT: {head} ({session} session): {message}\n{steps}\n")
 }
 
+pub type PolicyReader<'a> = dyn Fn(&str) -> Result<Option<CheckPolicy>, String> + Sync + 'a;
+
+/// What a run of a registered repository's own tiers is told to run.
+enum Entry {
+    /// The tree's declaration text.
+    Tree(String),
+    /// The operator's policy, whose fixtures matched their digests when the run began.
+    Policy(CheckPolicy),
+}
+
 pub struct Deps<'a> {
     pub rt: &'a dyn ContainerRuntime,
     /// Where a foreign tier that declares `needs` runs.
@@ -289,6 +300,9 @@ pub struct Deps<'a> {
     /// A registered repository's checkout by name: the repo-map the other tools read, not
     /// only `[repo.*]` in spira.toml.
     pub repo_root: &'a (dyn Fn(&str) -> Option<PathBuf> + Sync),
+    /// The check policy the operator registered for a repository: `Err` when it cannot be read,
+    /// which is never the same as `Ok(None)`.
+    pub policy: &'a PolicyReader<'a>,
     /// Loaded once at the true top level (`main`), per Ryan 2026-10-05: one source of
     /// config. Pure logic (`run`, `report`, `warm_refill`, `warm_sweep`, ...) reads this
     /// field, never the environment or `spira_config::process::cfg` directly — which is
@@ -539,20 +553,28 @@ fn handed_deny_list(
 fn run_foreign(
     args: &RunArgs,
     deps: &Deps,
-    text: &str,
+    entry: &Entry,
     tree: &str,
     wt: &Path,
     subject: &Subject,
     started: &std::cell::RefCell<Option<PathBuf>>,
 ) -> Finish {
     let (s, repo) = (&deps.settings, subject.repo.as_str());
-    let decl = match foreign::Decl::parse(text) {
-        Ok(d) => d,
-        Err(e) => {
-            stderr(&format!("batch: {e}"));
-            return Finish::fault(2, "test-entry-invalid", 0);
-        }
+    let (decl, text, source) = match entry {
+        Entry::Tree(text) => match foreign::Decl::parse(text) {
+            Ok(d) => (d, text.clone(), foreign::DECL.to_string()),
+            Err(e) => {
+                stderr(&format!("batch: {e}"));
+                return Finish::fault(2, "test-entry-invalid", 0);
+            }
+        },
+        Entry::Policy(p) => (
+            foreign::Decl::from_policy(p),
+            format!("policy {}", p.identity()),
+            format!("the check policy of {repo}"),
+        ),
     };
+    let text = text.as_str();
     let exists = |n: &str| decl.known(n);
     let picked = match &args.suites {
         Some(SuitesArg::List(l)) => selection::from_list(l, &exists),
@@ -564,8 +586,7 @@ fn run_foreign(
         Err(selection::UnknownSuite(n)) => {
             stderr(&format!("batch: unknown suite: {n}"));
             stderr(&format!(
-                "batch: suite must be a tier declared in {}: {}",
-                foreign::DECL,
+                "batch: suite must be a tier declared in {source}: {}",
                 decl.tier.keys().cloned().collect::<Vec<_>>().join(", ")
             ));
             return Finish::fault(2, "unknown-suite", 0);
@@ -1386,6 +1407,20 @@ fn run_recorded(
             return Finish::fault(2, "repo", 0);
         }
     };
+    let policy = match (deps.policy)(&repo.name) {
+        Ok(p) => p,
+        Err(e) => {
+            deps.log(&format!(
+                "the check policy of {} cannot be read ({e}); the tree's own declaration is never run in its place",
+                repo.name
+            ));
+            return Finish::fault(2, "policy", 0);
+        }
+    };
+    if let Some(Err(e)) = policy.as_ref().map(CheckPolicy::verify_fixtures) {
+        deps.log(&format!("{e}; no check started"));
+        return Finish::fault(2, "fixture", 0);
+    }
     let Some(base) = landref(&repo, deps) else {
         stderr(&format!(
             "batch: cannot resolve the base ref for {}",
@@ -1499,15 +1534,18 @@ fn run_recorded(
         scratch: &s.scratch_root,
         slots: s.scratch_slots,
     };
-    let decl_text = match foreign::read_declaration_with(&repo.path, br, git) {
-        foreign::Declaration::Text(t) => Some(t),
-        foreign::Declaration::Absent => None,
-        foreign::Declaration::Unreadable { repo, why } => {
-            stderr(&format!("batch: {}", foreign::unreadable(br, &repo, &why)));
-            return Finish::fault(2, "declaration", 0);
-        }
+    let entry = match policy {
+        Some(p) => Some(Entry::Policy(p)),
+        None => match foreign::read_declaration_with(&repo.path, br, git) {
+            foreign::Declaration::Text(t) => Some(Entry::Tree(t)),
+            foreign::Declaration::Absent => None,
+            foreign::Declaration::Unreadable { repo, why } => {
+                stderr(&format!("batch: {}", foreign::unreadable(br, &repo, &why)));
+                return Finish::fault(2, "declaration", 0);
+            }
+        },
     };
-    let share_tree = decl_text.as_ref().and_then(|_| {
+    let share_tree = entry.as_ref().and_then(|_| {
         foreign::share_tree(
             &spira_config::foreign_cache::root(&s.run),
             &repo.name,
@@ -1556,8 +1594,8 @@ fn run_recorded(
 
     // ---- a registered repository other than the harness: its own declared tiers ------
     let has_suite_dir = git(&repo.path, &["cat-file", "-e", &format!("{br}:spira")]).is_ok();
-    match decl_text {
-        Some(text) => {
+    match entry {
+        Some(entry) => {
             let Some(lease) = admit(admission::Pool::Test) else {
                 return Finish::fault(2, "interrupted", 0);
             };
@@ -1565,7 +1603,7 @@ fn run_recorded(
             if lease.waited > 0 {
                 deps.log(&format!("queue-wait={}s pool=test", lease.waited));
             }
-            return run_foreign(args, deps, &text, &tree, &wt.path, subject, started);
+            return run_foreign(args, deps, &entry, &tree, &wt.path, subject, started);
         }
         None if !has_suite_dir => {
             stderr(&format!(

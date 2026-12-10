@@ -28,4 +28,8 @@ pub trait Ports {
     /// Every registered repository but the home repo.
     fn product_repos(&self) -> Vec<String>;
     fn registered(&self, repo: &str) -> bool;
+    /// The identity of the check policy the operator registered for `repo`; `Err` when it cannot be read.
+    fn policy(&self, _repo: &str) -> Result<Option<String>, String> {
+        Ok(None)
+    }
 }

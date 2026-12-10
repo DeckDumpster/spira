@@ -371,6 +371,12 @@ pub fn tree(v: &View) -> Vec<Node> {
 
     out.push(waiting_node(v));
     out.push(duties_node(v));
+    out.extend(v.programs.lines.iter().map(|l| {
+        Node::new(
+            "programs",
+            format!("{YEL}{B}PROGRAMS{R} {RED}{}{R}", cut(l, 120)),
+        )
+    }));
 
     // DRIFT is an alarm, not a section (per Ryan 2026-10-09): beads whose own commit is on the
     // base while the lifecycle still says READY/REWORK. The content-on-base reconciler closes
@@ -3131,5 +3137,23 @@ mod tests {
         let c = clip(&s, 8);
         assert_eq!(strip(&c).chars().count(), 8);
         assert!(c.ends_with(R));
+    }
+
+    #[test_id(ttntvtc)]
+    #[test]
+    fn the_pane_draws_a_line_for_a_stopped_program_none_when_all_run_and_one_when_unknown() {
+        let drawn = |lines: &[&str]| {
+            let mut v = three_duties_one_overdue();
+            v.programs.lines = lines.iter().map(|l| l.to_string()).collect();
+            text(&layout(&v, &Ui::default(), 160, 77))
+                .into_iter()
+                .filter(|l| l.contains("PROGRAMS"))
+                .collect::<Vec<_>>()
+        };
+        let stopped = drawn(&["worker-git stopped 2h ago: exit status: 3"]);
+        assert_eq!(stopped.len(), 1, "{stopped:#?}");
+        assert!(stopped[0].contains("worker-git") && stopped[0].contains("2h ago"));
+        assert!(drawn(&[]).is_empty());
+        assert!(drawn(&["programs unknown: no answer"])[0].contains("unknown"));
     }
 }

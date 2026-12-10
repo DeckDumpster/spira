@@ -1,0 +1,600 @@
+//! The lifecycle service's address for one session: it carries only the requests that session
+//! may make, as its own persona on its own item, and answers nothing once it is dropped.
+//!
+//! A request is forwarded byte for byte and its answer is relayed byte for byte, so a body,
+//! `caller`, `task` and `request_id` arrive as sent and a replay under one `request_id` is the
+//! same request to the service.
+
+use crate::lc_call::{queued_id, DEADLINE, RECORD_WAIT, REFUSED};
+use std::collections::BTreeSet;
+use std::io::{BufRead, BufReader, Read, Write};
+use std::os::unix::net::{UnixListener, UnixStream};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+
+/// The service's bound on one request's body.
+const MAX_BODY: u64 = 16 << 20;
+const CANNOT_TELL: i32 = 2;
+
+pub const BOUND_VERBS: &[&str] = &[
+    "show",
+    "note",
+    "submit",
+    "done",
+    "blocked",
+    "file-followup",
+    "split",
+    "superseded-by",
+    "stack-on",
+    "ack",
+    "logs",
+    "cite-check",
+    "verdict",
+];
+
+pub const LANE_VERBS: &[&str] = &[
+    "ask",
+    "read",
+    "list",
+    "search",
+    "open-items",
+    "note-on",
+    "label-add",
+    "label-remove",
+    "dep-add",
+    "relate",
+    "reopen",
+    "close-other",
+    "file",
+    "groom",
+    "incident",
+    "sop",
+    "census",
+    "queue",
+    "landing-pass",
+    "strand",
+    "fence",
+    "hel",
+    "mender",
+    "pass-done",
+];
+
+const UNIT_RED_ON_BASE: &str = "--unit-red-on-base";
+const TARGET_EXIT_FLAGS: &[&str] = &["--follow-on", "--escalation"];
+
+/// What a session is: the item it holds, the persona it runs as, and how an item id is told.
+pub struct Binding {
+    pub item: String,
+    pub persona: String,
+    pub is_item_id: Box<dyn Fn(&str) -> bool + Send + Sync>,
+}
+
+pub struct SessionDoor {
+    path: PathBuf,
+    shut: Arc<AtomicBool>,
+    accepting: Option<std::thread::JoinHandle<()>>,
+}
+
+struct Shared {
+    binding: Binding,
+    upstream: PathBuf,
+    shut: Arc<AtomicBool>,
+    made: Mutex<BTreeSet<String>>,
+}
+
+impl SessionDoor {
+    /// Listens on `path` (owner only), relaying admitted requests to the service at `upstream`.
+    pub fn open(path: &Path, upstream: &Path, binding: Binding) -> Result<SessionDoor, String> {
+        if let Some(dir) = path.parent() {
+            std::fs::create_dir_all(dir)
+                .map_err(|e| format!("the session door cannot make {}: {e}", dir.display()))?;
+        }
+        let _ = std::fs::remove_file(path);
+        let listener = UnixListener::bind(path)
+            .map_err(|e| format!("the session door cannot listen on {}: {e}", path.display()))?;
+        std::fs::set_permissions(path, std::os::unix::fs::PermissionsExt::from_mode(0o600))
+            .map_err(|e| {
+                format!(
+                    "the session door {} cannot be made private: {e}",
+                    path.display()
+                )
+            })?;
+        let shut = Arc::new(AtomicBool::new(false));
+        let shared = Arc::new(Shared {
+            binding,
+            upstream: upstream.to_path_buf(),
+            shut: Arc::clone(&shut),
+            made: Mutex::new(BTreeSet::new()),
+        });
+        let accepting = std::thread::spawn(move || {
+            for stream in listener.incoming() {
+                if shared.shut.load(Ordering::SeqCst) {
+                    return;
+                }
+                let Ok(stream) = stream else { continue };
+                let shared = Arc::clone(&shared);
+                std::thread::spawn(move || relay(&shared, stream));
+            }
+        });
+        Ok(SessionDoor {
+            path: path.to_path_buf(),
+            shut,
+            accepting: Some(accepting),
+        })
+    }
+
+    pub fn path(&self) -> &Path {
+        &self.path
+    }
+}
+
+impl Drop for SessionDoor {
+    fn drop(&mut self) {
+        self.shut.store(true, Ordering::SeqCst);
+        let woke = wake(&self.path);
+        if let Some(t) = self.accepting.take().filter(|_| woke) {
+            let _ = t.join();
+        }
+        let _ = std::fs::remove_file(&self.path);
+    }
+}
+
+fn wake(path: &Path) -> bool {
+    UnixStream::connect(path).is_ok_and(|s| s.set_read_timeout(Some(DEADLINE)).is_ok())
+}
+
+struct Request {
+    line: String,
+    argv: Vec<String>,
+    body: Vec<u8>,
+}
+
+enum Unreadable {
+    Silent,
+    Bad(String),
+}
+
+fn read_request(client: &UnixStream) -> Result<Request, Unreadable> {
+    let mut reader = BufReader::new(client.take(MAX_BODY + 1));
+    let mut line = String::new();
+    if reader.read_line(&mut line).unwrap_or(0) == 0 {
+        return Err(Unreadable::Silent);
+    }
+    let bad = |why: String| Unreadable::Bad(format!("bad request: {why}"));
+    let head: serde_json::Value =
+        serde_json::from_str(line.trim()).map_err(|e| bad(e.to_string()))?;
+    let (argv, len) = match &head {
+        serde_json::Value::Array(_) => (head.clone(), None),
+        serde_json::Value::Object(o) => {
+            let len = match o.get("len") {
+                None => None,
+                Some(l) => Some(l.as_u64().ok_or_else(|| bad("len is a number".into()))?),
+            };
+            (o.get("argv").cloned().unwrap_or_default(), len)
+        }
+        _ => {
+            return Err(bad(
+                "a request is an argv array or an {argv, len} object".into()
+            ))
+        }
+    };
+    let argv: Vec<String> = serde_json::from_value(argv).map_err(|e| bad(e.to_string()))?;
+    let mut body = Vec::new();
+    if let Some(n) = len {
+        if n > MAX_BODY {
+            return Err(bad(format!(
+                "a {n}-byte body is over the {MAX_BODY}-byte bound"
+            )));
+        }
+        body = vec![0u8; n as usize];
+        reader
+            .read_exact(&mut body)
+            .map_err(|e| bad(format!("the {n}-byte body: {e}")))?;
+    }
+    Ok(Request { line, argv, body })
+}
+
+fn relay(shared: &Shared, client: UnixStream) {
+    let _ = client.set_read_timeout(Some(DEADLINE));
+    let _ = client.set_write_timeout(Some(DEADLINE));
+    let request = match read_request(&client) {
+        Ok(r) => r,
+        Err(Unreadable::Silent) => return,
+        Err(Unreadable::Bad(why)) => return reply(&client, CANNOT_TELL, &why),
+    };
+    if let Err(why) = judge(shared, &request.argv) {
+        return reply(&client, REFUSED, &refusal(&shared.binding, &why));
+    }
+    if shared.shut.load(Ordering::SeqCst) {
+        return;
+    }
+    let Ok(mut service) = UnixStream::connect(&shared.upstream) else {
+        return;
+    };
+    let _ = service.set_write_timeout(Some(DEADLINE));
+    let _ = service.set_read_timeout(Some(RECORD_WAIT));
+    let sent = service
+        .write_all(request.line.as_bytes())
+        .and_then(|()| service.write_all(&request.body));
+    if sent.is_err() {
+        return;
+    }
+    let mut answer = Vec::new();
+    if service.read_to_end(&mut answer).is_err() || answer.is_empty() {
+        return;
+    }
+    if request.argv.first().map(String::as_str) == Some("work") {
+        if let Some(id) = queued_in(&answer) {
+            shared
+                .made
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .insert(id);
+        }
+    }
+    let _ = (&client).write_all(&answer);
+}
+
+fn queued_in(answer: &[u8]) -> Option<String> {
+    let nl = answer.iter().position(|b| *b == b'\n')?;
+    let head: serde_json::Value = serde_json::from_slice(&answer[..nl]).ok()?;
+    if head["exit_code"].as_i64()? != 0 {
+        return None;
+    }
+    let len = head["len"].as_u64()? as usize;
+    let out = std::str::from_utf8(answer.get(nl + 1..nl + 1 + len)?).ok()?;
+    queued_id(out).map(str::to_string)
+}
+
+fn reply(client: &UnixStream, code: i32, text: &str) {
+    let head = serde_json::json!({"exit_code": code, "len": text.len()});
+    let _ = (&*client).write_all(format!("{head}\n{text}").as_bytes());
+}
+
+fn refusal(b: &Binding, why: &str) -> String {
+    format!(
+        "refused: {why}. This session holds {item} as {persona}: it may run `work` verbs on {item} as {persona}, and read a request it made with `work-request show <id>`; nothing was applied.",
+        item = b.item,
+        persona = b.persona
+    )
+}
+
+/// Why `argv` is not a request this session may make, or `Ok`.
+fn judge(shared: &Shared, argv: &[String]) -> Result<(), String> {
+    let b = &shared.binding;
+    match argv.first().map(String::as_str) {
+        Some("work-request") => match argv {
+            [_, show, id] if show == "show" => {
+                let made = shared.made.lock().unwrap_or_else(|e| e.into_inner());
+                if made.contains(id) {
+                    Ok(())
+                } else {
+                    Err(format!("request {id} was not made by this session"))
+                }
+            }
+            _ => Err("only `work-request show <id>` is open to a session".into()),
+        },
+        Some("work") => judge_work(b, &argv[1..]),
+        other => Err(format!(
+            "{} is not a `work` request",
+            other.map_or("an empty request".to_string(), |v| format!("`{v}`"))
+        )),
+    }
+}
+
+fn judge_work(b: &Binding, rest: &[String]) -> Result<(), String> {
+    let [slot, verb, args @ ..] = rest else {
+        return Err("a `work` request names an item and a verb".into());
+    };
+    let bound = BOUND_VERBS.contains(&verb.as_str());
+    if !bound && !LANE_VERBS.contains(&verb.as_str()) {
+        return Err(format!("`work {verb}` is not a `work` verb"));
+    }
+    let own = slot.eq_ignore_ascii_case(&b.item);
+    if !own && !(slot == "-" && !bound) {
+        return Err(format!(
+            "`work {verb}` names {slot}, which is not this session's item"
+        ));
+    }
+    for (i, a) in args.iter().enumerate() {
+        let flag_for =
+            |flag: &str| a == flag && args.get(i + 1).map(String::as_str) != Some(&b.persona);
+        if flag_for("--actor") {
+            return Err(format!(
+                "`--actor` names a persona other than {}",
+                b.persona
+            ));
+        }
+        if matches!(verb.as_str(), "file-followup" | "split") && flag_for("--for") {
+            return Err(format!("`--for` names a persona other than {}", b.persona));
+        }
+    }
+    if bound && verb != "verdict" {
+        if let Some(other) = foreign_item(b, verb, args) {
+            return Err(format!(
+                "`work {verb}` names {other}, which is not this session's item"
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// The first argument of a bound verb naming an item other than the session's, outside the
+/// trailing `--stdin <text> --actor <persona>` the client appends and the places a verb names a
+/// second item by design.
+fn foreign_item<'a>(b: &Binding, verb: &str, args: &'a [String]) -> Option<&'a str> {
+    let mut args = args;
+    if let [rest @ .., flag, _] = args {
+        if flag == "--actor" {
+            args = rest;
+        }
+    }
+    if let [rest @ .., flag, _] = args {
+        if flag == "--stdin" {
+            args = rest;
+        }
+    }
+    args.iter().enumerate().find_map(|(i, a)| {
+        let prev = i.checked_sub(1).map(|p| args[p].as_str());
+        let by_design = (i == 0 && matches!(verb, "superseded-by" | "stack-on"))
+            || (verb == "submit" && prev == Some(UNIT_RED_ON_BASE))
+            || (verb == "file-followup" && prev == Some("--blocks"))
+            || (matches!(verb, "submit" | "done")
+                && prev.is_some_and(|p| TARGET_EXIT_FLAGS.contains(&p)));
+        (!by_design && (b.is_item_id)(a) && !a.eq_ignore_ascii_case(&b.item)).then_some(a.as_str())
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::mpsc;
+
+    struct Rig {
+        door: Option<SessionDoor>,
+        _dir: testkit::TempDir,
+        path: PathBuf,
+        seen: mpsc::Receiver<Vec<u8>>,
+    }
+
+    fn answered(stdout: &str, stderr: &str) -> Vec<u8> {
+        let head = serde_json::json!({
+            "exit_code": 0, "len": stdout.len(), "err_len": stderr.len(), "read_ended": true
+        });
+        format!("{head}\n{stdout}{stderr}").into_bytes()
+    }
+
+    /// A service that keeps what each request sent, byte for byte, and answers `answer` to a
+    /// `work` request and a bare `queued wr-7` receipt when asked to `file`.
+    fn rig(answer: Vec<u8>) -> Rig {
+        let dir = testkit::TempDir::new("session-door");
+        let upstream = dir.join("lc.sock");
+        let service = UnixListener::bind(&upstream).unwrap();
+        let (tx, seen) = mpsc::channel();
+        std::thread::spawn(move || {
+            for stream in service.incoming() {
+                let mut stream = stream.unwrap();
+                let mut got = Vec::new();
+                let mut line = Vec::new();
+                let mut reader = BufReader::new(&mut stream);
+                reader.read_until(b'\n', &mut line).unwrap();
+                got.extend_from_slice(&line);
+                let head: serde_json::Value = serde_json::from_slice(&line).unwrap();
+                if let Some(n) = head.get("len").and_then(serde_json::Value::as_u64) {
+                    let mut body = vec![0u8; n as usize];
+                    reader.read_exact(&mut body).unwrap();
+                    got.extend_from_slice(&body);
+                }
+                let reply = if line.windows(4).any(|w| w == b"file") {
+                    answered("queued wr-7", "")
+                } else {
+                    answer.clone()
+                };
+                tx.send(got).unwrap();
+                stream.write_all(&reply).unwrap();
+            }
+        });
+        let path = dir.join("door.sock");
+        let door = SessionDoor::open(
+            &path,
+            &upstream,
+            Binding {
+                item: "sp-a".into(),
+                persona: "builder".into(),
+                is_item_id: Box::new(|s| s.starts_with("sp-")),
+            },
+        )
+        .unwrap();
+        Rig {
+            _dir: dir,
+            door: Some(door),
+            path,
+            seen,
+        }
+    }
+
+    fn send(path: &Path, request: &[u8]) -> Vec<u8> {
+        let mut s = UnixStream::connect(path).unwrap();
+        s.write_all(request).unwrap();
+        let mut out = Vec::new();
+        s.read_to_end(&mut out).unwrap();
+        out
+    }
+
+    fn argv_line(argv: &[&str]) -> Vec<u8> {
+        format!("{}\n", serde_json::json!(argv)).into_bytes()
+    }
+
+    fn refused(answer: &[u8]) -> String {
+        let text = String::from_utf8_lossy(answer).into_owned();
+        assert!(text.starts_with("{\"exit_code\":3,"), "{text}");
+        text
+    }
+
+    #[test_id(tuoaw57)]
+    #[test]
+    fn a_plain_argv_request_and_its_answer_cross_the_door_byte_for_byte() {
+        let answer = answered("out\n", "err\n");
+        let rig = rig(answer.clone());
+        let request = argv_line(&["work", "sp-a", "show"]);
+        assert_eq!(send(&rig.path, &request), answer);
+        assert_eq!(rig.seen.recv().unwrap(), request);
+    }
+
+    #[test_id(taj52lf)]
+    #[test]
+    fn an_object_head_with_a_body_caller_task_and_request_id_crosses_the_door_unchanged() {
+        let answer = answered("noted", "");
+        let rig = rig(answer.clone());
+        let body = "a body\nof two lines";
+        let head = serde_json::json!({
+            "argv": ["work", "sp-a", "note", "-", "--stdin", "x", "--actor", "builder"],
+            "len": body.len(),
+            "caller": {"SPIRA_CZAR_STAGE_X": "1"},
+            "task": "a-task",
+            "request_id": "req-1",
+        });
+        let request = format!("{head}\n{body}").into_bytes();
+        assert_eq!(send(&rig.path, &request), answer);
+        assert_eq!(rig.seen.recv().unwrap(), request);
+        assert_eq!(
+            send(&rig.path, &request),
+            answer,
+            "a replay is the same request"
+        );
+        assert_eq!(rig.seen.recv().unwrap(), request);
+    }
+
+    #[test_id(t8e3u6f)]
+    #[test]
+    fn a_note_on_another_item_is_refused_with_exit_3_and_never_reaches_the_service() {
+        let rig = rig(answered("", ""));
+        let said = refused(&send(
+            &rig.path,
+            &argv_line(&["work", "sp-b", "note", "hi"]),
+        ));
+        assert!(
+            said.contains("sp-b") && said.contains("sp-a") && said.contains("builder"),
+            "{said}"
+        );
+        let own = argv_line(&["work", "sp-a", "show"]);
+        send(&rig.path, &own);
+        assert_eq!(
+            rig.seen.recv().unwrap(),
+            own,
+            "the refused request sent nothing before it"
+        );
+    }
+
+    #[test_id(tuallqk)]
+    #[test]
+    fn another_persona_and_a_verb_that_is_not_work_are_refused() {
+        let rig = rig(answered("", ""));
+        for argv in [
+            &["work", "sp-a", "done", "--actor", "steward"][..],
+            &[
+                "work",
+                "sp-a",
+                "file-followup",
+                "t",
+                "--for",
+                "steward",
+                "--actor",
+                "builder",
+            ],
+            &["event", "sp-a", "drop"],
+            &["content", "list"],
+            &["work-request", "show", "wr-1"],
+            &["work", "-", "show"],
+            &["work", "sp-a", "unheard-of"],
+        ] {
+            refused(&send(&rig.path, &argv_line(argv)));
+        }
+        let own = argv_line(&["work", "sp-a", "show"]);
+        send(&rig.path, &own);
+        assert_eq!(
+            rig.seen.recv().unwrap(),
+            own,
+            "no refused request reached the service"
+        );
+    }
+
+    #[test_id(tyj0ada)]
+    #[test]
+    fn a_second_item_named_by_design_is_carried_and_one_named_elsewhere_is_not() {
+        let rig = rig(answered("", ""));
+        for argv in [
+            &[
+                "work",
+                "sp-a",
+                "superseded-by",
+                "sp-b",
+                "--actor",
+                "builder",
+            ][..],
+            &[
+                "work",
+                "sp-a",
+                "done",
+                "--follow-on",
+                "sp-b",
+                "--actor",
+                "builder",
+            ],
+            &[
+                "work", "sp-a", "note", "-", "--stdin", "see sp-b", "--actor", "builder",
+            ],
+            &["work", "-", "list", "--ids", "sp-b", "--actor", "builder"],
+            &[
+                "work", "sp-a", "note-on", "sp-b", "hi", "--actor", "builder",
+            ],
+        ] {
+            let request = argv_line(argv);
+            send(&rig.path, &request);
+            assert_eq!(rig.seen.recv().unwrap(), request);
+        }
+        refused(&send(
+            &rig.path,
+            &argv_line(&["work", "sp-a", "note", "sp-b"]),
+        ));
+    }
+
+    #[test_id(toi9q08)]
+    #[test]
+    fn a_recorded_request_is_read_only_by_the_session_that_made_it() {
+        let rig = rig(answered("shown", ""));
+        let made = argv_line(&["work", "sp-a", "file-followup", "t"]);
+        assert!(String::from_utf8_lossy(&send(&rig.path, &made)).contains("queued wr-7"));
+        rig.seen.recv().unwrap();
+        let mine = argv_line(&["work-request", "show", "wr-7"]);
+        send(&rig.path, &mine);
+        assert_eq!(rig.seen.recv().unwrap(), mine);
+        refused(&send(
+            &rig.path,
+            &argv_line(&["work-request", "show", "wr-8"]),
+        ));
+    }
+
+    #[test_id(txa2xgp)]
+    #[test]
+    fn a_request_that_arrives_as_the_door_closes_is_not_applied() {
+        let mut rig = rig(answered("", ""));
+        let mut early = UnixStream::connect(&rig.path).unwrap();
+        drop(rig.door.take());
+        let _ = early.write_all(&argv_line(&["work", "sp-a", "show"]));
+        let mut said = Vec::new();
+        let _ = early.read_to_end(&mut said);
+        assert!(said.is_empty(), "{said:?}");
+        assert!(rig.seen.try_recv().is_err());
+    }
+
+    #[test_id(te68rxy)]
+    #[test]
+    fn a_door_that_has_closed_answers_nothing_and_applies_nothing() {
+        let mut rig = rig(answered("", ""));
+        drop(rig.door.take());
+        assert!(UnixStream::connect(&rig.path).is_err());
+        assert!(rig.seen.try_recv().is_err());
+    }
+}

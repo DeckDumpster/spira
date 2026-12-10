@@ -135,8 +135,50 @@ struct Running {
     child: Box<dyn Child>,
 }
 
+/// What the host last saw of one program: requests in flight, and how and when it ended unless
+/// it has been started since.
+#[derive(Default)]
+struct Seen {
+    busy: usize,
+    stopped: Option<Stop>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Stop {
+    pub how: String,
+    pub at_ms: u64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum State {
+    Waiting,
+    Running(usize),
+    Stopped(Stop),
+}
+
+/// One hosted program as the status document lists it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Row {
+    pub program: String,
+    pub kind: &'static str,
+    pub state: State,
+}
+
+fn kind_of(program: &str) -> &'static str {
+    if program.starts_with("worker-") {
+        "worker"
+    } else {
+        "source"
+    }
+}
+
+fn now_ms() -> u64 {
+    runtime::ports::Clock::now_ms(&runtime::ports::WallClock)
+}
+
 pub struct Hosted {
     spawn: Arc<dyn Spawn>,
+    seen: BTreeMap<String, Mutex<Seen>>,
     /// Each program's started instance that waits for a message, at most one once a burst ends.
     programs: BTreeMap<String, Mutex<Vec<Running>>>,
     effects: BTreeMap<String, Vec<String>>,
@@ -145,8 +187,13 @@ pub struct Hosted {
 
 impl Hosted {
     pub fn new(programs: impl IntoIterator<Item = String>, spawn: Arc<dyn Spawn>) -> Hosted {
+        let programs: Vec<String> = programs.into_iter().collect();
         Hosted {
             spawn,
+            seen: programs
+                .iter()
+                .map(|p| (p.clone(), Mutex::new(Seen::default())))
+                .collect(),
             programs: programs
                 .into_iter()
                 .map(|p| (p, Mutex::new(vec![])))
@@ -165,6 +212,54 @@ impl Hosted {
         self
     }
 
+    fn seen(&self, program: &str) -> Option<std::sync::MutexGuard<'_, Seen>> {
+        self.seen
+            .get(program)
+            .map(|m| m.lock().unwrap_or_else(|e| e.into_inner()))
+    }
+
+    fn stopped(&self, program: &str, how: &str) {
+        if let Some(mut seen) = self.seen(program) {
+            seen.stopped.get_or_insert(Stop {
+                how: how.to_string(),
+                at_ms: now_ms(),
+            });
+        }
+    }
+
+    /// Every hosted program with the state the host last saw it in. A waiting instance that has
+    /// exited since is seen to have by this look.
+    pub fn rows(&self) -> Vec<Row> {
+        self.programs
+            .iter()
+            .map(|(program, idle)| {
+                let gone = {
+                    let mut idle = idle.lock().unwrap_or_else(|e| e.into_inner());
+                    let ended: Vec<_> = idle.iter_mut().map(|r| r.child.exited()).collect();
+                    ended
+                        .iter()
+                        .all(Option::is_some)
+                        .then(|| ended.into_iter().flatten().next())
+                        .flatten()
+                };
+                if let Some(how) = gone {
+                    self.stopped(program, &how);
+                }
+                let seen = self.seen(program).expect("a seen record per program");
+                let state = match (&seen.stopped, seen.busy) {
+                    (_, n) if n > 0 => State::Running(n),
+                    (Some(stop), _) => State::Stopped(stop.clone()),
+                    _ => State::Waiting,
+                };
+                Row {
+                    program: program.clone(),
+                    kind: kind_of(program),
+                    state,
+                }
+            })
+            .collect()
+    }
+
     /// Starts every program and returns. Nothing waits for one to answer; a program that cannot be
     /// started is started again by the message that finds it missing.
     pub fn start(&self) -> Vec<String> {
@@ -172,7 +267,10 @@ impl Hosted {
         for (program, idle) in &self.programs {
             match self.launch(program) {
                 Ok(running) => idle.lock().unwrap_or_else(|e| e.into_inner()).push(running),
-                Err(why) => failed.push(why),
+                Err(why) => {
+                    self.stopped(program, &why);
+                    failed.push(why)
+                }
             }
         }
         failed
@@ -187,6 +285,9 @@ impl Hosted {
             .socket
             .try_clone()
             .map_err(|e| format!("{program}: {e}"))?;
+        if let Some(mut seen) = self.seen(program) {
+            seen.stopped = None;
+        }
         Ok(Running {
             to: started.socket,
             from: BufReader::new(from),
@@ -283,20 +384,37 @@ impl Programs for Hosted {
         let mut running = match waiting {
             Some(mut running) => {
                 if let Some(how) = running.child.exited() {
+                    self.stopped(&m.program, &how);
                     return Reply::Failed(format!("{} exited: {how}", m.program));
                 }
                 running
             }
             None => match self.launch(&m.program) {
                 Ok(running) => running,
-                Err(why) => return Reply::Failed(why),
+                Err(why) => {
+                    self.stopped(&m.program, &why);
+                    return Reply::Failed(why);
+                }
             },
         };
+        if let Some(mut seen) = self.seen(&m.program) {
+            seen.busy += 1;
+        }
         let (answer, alive) = match self.send(&m.program, &mut running, m) {
             Ok(ok) => (Reply::Answered(ok), true),
             Err(Failure::Ended(why)) => (Reply::Failed(why), false),
             Err(Failure::Said(why)) => (Reply::Failed(why), true),
         };
+        if let Some(mut seen) = self.seen(&m.program) {
+            seen.busy -= 1;
+        }
+        if let (Reply::Failed(why), false) = (&answer, alive) {
+            let others = !idle.lock().unwrap_or_else(|e| e.into_inner()).is_empty()
+                || self.seen(&m.program).is_some_and(|s| s.busy > 0);
+            if !others {
+                self.stopped(&m.program, why);
+            }
+        }
         if alive {
             let mut waiting = idle.lock().unwrap_or_else(|e| e.into_inner());
             if waiting.is_empty() {
@@ -597,5 +715,69 @@ mod tests {
         )
         .unwrap();
         assert_eq!(of_release_bin(&bin).unwrap().names(), ["fixture-source"]);
+    }
+
+    fn state(host: &Hosted) -> State {
+        host.rows().remove(0).state
+    }
+
+    #[test_id(tit11nw)]
+    #[test]
+    fn a_hosted_program_is_listed_waiting_running_in_flight_stopped_with_its_status_and_waiting_once_restarted(
+    ) {
+        let (host, _) = hosted(&[Does::DiesOnTheFirst, Does::Silent, Does::Answers]);
+        let host = Arc::new(host);
+        assert_eq!(host.rows()[0].kind, "source");
+        assert_eq!(state(&host), State::Waiting);
+        let Reply::Failed(_) = host.ask(&message(2_000)) else {
+            panic!("it died");
+        };
+        let State::Stopped(stop) = state(&host) else {
+            panic!("it died on its first message");
+        };
+        assert!(stop.how.contains("exit status: 3"), "{}", stop.how);
+        assert!(stop.at_ms > 0);
+        let in_flight = {
+            let host = host.clone();
+            std::thread::spawn(move || host.ask(&message(300)))
+        };
+        // waits-on: the host counting the request in flight; cap the request's deadline
+        while state(&host) != State::Running(1) {
+            std::thread::yield_now();
+        }
+        assert!(matches!(in_flight.join().unwrap(), Reply::Failed(_)));
+        assert!(matches!(host.ask(&message(2_000)), Reply::Answered(_)));
+        assert_eq!(state(&host), State::Waiting);
+    }
+
+    #[test_id(t4vj2jn)]
+    #[test]
+    fn an_instance_beyond_the_first_that_exits_after_a_burst_is_not_a_stop() {
+        let (host, _) = hosted(&[Does::Answers]);
+        host.start();
+        host.start();
+        assert!(matches!(host.ask(&message(2_000)), Reply::Answered(_)));
+        assert_eq!(state(&host), State::Waiting);
+    }
+
+    #[test_id(temq3vr)]
+    #[test]
+    fn a_program_whose_binary_is_absent_is_listed_stopped_with_the_reason() {
+        let bin = testkit::TempDir::new("absent-binary");
+        let host = Hosted::new(
+            ["worker-absent".to_string()],
+            Arc::new(Binaries(bin.path().to_path_buf())),
+        );
+        assert_eq!(host.start().len(), 1);
+        let row = host.rows().remove(0);
+        assert_eq!(row.kind, "worker");
+        let State::Stopped(stop) = row.state else {
+            panic!("never started");
+        };
+        assert!(
+            stop.how.contains("worker-absent could not be started"),
+            "{}",
+            stop.how
+        );
     }
 }

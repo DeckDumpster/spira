@@ -1,0 +1,4 @@
+name = "watch.unit_usage"
+mode = "act"
+effects = ["watch.unit_usage.sample"]
+keys = ["SPIRA_METRICS_ENDPOINT"]

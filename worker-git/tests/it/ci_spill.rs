@@ -2,9 +2,9 @@
 // ref, and the program the host starts reads them from a fixture checkout whose one workflow has a
 // provision step with no spill.
 
-use tasks_alert::watch_ci_spill::{self as ci_spill, WatchCiSpill};
+use deciders::watch_ci_spill as ci_spill;
 
-use super::{asked, drive_with, World, HOME_REPO, OTHER_TASK, WORKER};
+use super::{asked, drive, World, HOME_REPO, OTHER_TASK, WORKER};
 
 const WORKFLOW: &str = ".github/workflows/w.yml";
 
@@ -48,25 +48,13 @@ fn fixture() -> (World, std::path::PathBuf) {
 }
 
 fn observed(running: bool) -> super::Said {
-    let (w, map) = fixture();
-    let row = WatchCiSpill::new(ci_spill::Config {
-        repo_map: map.to_string_lossy().into_owned(),
-    })
-    .registration();
-    let mut booted = false;
-    drive_with(
+    let (w, _map) = fixture();
+    drive(
         &w,
         running,
-        &[OTHER_TASK],
-        vec![row],
+        &[ci_spill::NAME, OTHER_TASK],
         Default::default(),
-        &mut |_| {
-            if std::mem::replace(&mut booted, true) {
-                return vec![];
-            }
-            let (key, stream, tick) = WatchCiSpill::boot();
-            vec![runtime::host::Submit::new(key, stream, tick)]
-        },
+        &mut |_| vec![],
     )
 }
 
