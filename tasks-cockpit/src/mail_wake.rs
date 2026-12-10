@@ -190,7 +190,7 @@ mod tests {
     #[test_id(t948ks0)]
     #[test]
     fn the_decider_reads_reader_lines_as_the_mail_crate_does_and_keeps_only_those_with_a_command() {
-        let text = "# c\n\na = x y\na = z\nb =\nc\n = q\nd=w\n";
+        let text = "# c\n\na = x y\na = z\nb =\nc\n = q\nd=w\n\te\t=\tcmd  # not a comment\n  # indented comment\nf=g=h\n";
         let theirs: BTreeMap<String, String> = mail::maildir::reader_entries(text)
             .into_iter()
             .filter(|(_, cmd)| !cmd.is_empty())
@@ -328,6 +328,27 @@ mod tests {
             assert_eq!(named(&r, WAKE).len(), 2);
             assert_eq!(named(&r, WAKE)[1].key, "mail.wake/operator/1");
         }
+    }
+
+    #[test_id(thtctfv)]
+    #[test]
+    fn an_arrival_of_an_event_kind_settles_for_the_event_window_and_any_other_for_the_settle_window() {
+        let mut r = rig(pending(), true);
+        let seen = named(&r, OBSERVE).len();
+        let arrival = |kind_event| {
+            let a = Arrived { mailbox: "operator".into(), kind_event };
+            EventKind::new(ARRIVED, &serde_json::to_string(&a).expect("json"))
+        };
+        r.deliver("mail/operator", arrival(true)).expect("deliver");
+        r.advance(999).expect("advance");
+        assert_eq!(named(&r, OBSERVE).len(), seen);
+        r.advance(1).expect("advance");
+        assert_eq!(named(&r, OBSERVE).len(), seen + 1, "the event window is SPIRA_MAIL_SETTLE_EVENT");
+        r.deliver("mail/operator", arrival(false)).expect("deliver");
+        r.advance(49_999).expect("advance");
+        assert_eq!(named(&r, OBSERVE).len(), seen + 1);
+        r.advance(1).expect("advance");
+        assert_eq!(named(&r, OBSERVE).len(), seen + 2, "the settle window is SPIRA_MAIL_SETTLE");
     }
 
     #[test_id(t9jvxrc)]
