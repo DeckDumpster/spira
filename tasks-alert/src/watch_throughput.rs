@@ -143,6 +143,29 @@ mod tests {
             .collect()
     }
 
+    /// The store's rows for a stalled `b1` behind the live `dep`.
+    struct Rows;
+
+    impl runtime::facts::FactSource for Rows {
+        fn fetch(&self, _: &str, asks: &[decider::Ask]) -> Result<decider::Facts, String> {
+            let rows = |fact: &str| match fact {
+                LIVE_ROWS => serde_json::json!([
+                    {"bead_id": "b1", "state": "SUBMITTED", "repo": "r", "since": "8000", "holds": "[]", "blocked_by": []},
+                    {"bead_id": "dep", "state": "SUBMITTED", "repo": "q", "since": "9000", "holds": "[]", "blocked_by": []},
+                ]),
+                _ => serde_json::json!([]),
+            };
+            let reads = asks.iter().filter_map(|a| match a {
+                decider::Ask::Read { fact, .. } => Some((fact.clone(), rows(fact).to_string())),
+                _ => None,
+            });
+            Ok(decider::Facts {
+                reads: reads.collect(),
+                ..Default::default()
+            })
+        }
+    }
+
     #[derive(Default)]
     struct ForgeBlocking;
 
@@ -196,15 +219,9 @@ mod tests {
     fn stalled_among(among: Vec<Registration>) -> (Vec<String>, TaskRig) {
         let snap = Snapshot {
             readable: true,
-            states: BTreeMap::from([("dep".to_string(), "SUBMITTED".to_string())]),
+            released: BTreeMap::from([("b1".to_string(), None)]),
             landings: vec![RepoLanding {
                 repo: "r".into(),
-                waiting: 1,
-                oldest: Some(Waiting {
-                    bead: "b1".into(),
-                    since: Some(8_000),
-                }),
-                beads: vec!["b1".into()],
                 ..Default::default()
             }],
             ..Default::default()
@@ -215,6 +232,7 @@ mod tests {
         regs.extend(among);
         let mut rig = TaskRig::among(1, regs)
             .unwrap()
+            .with_facts(std::sync::Arc::new(Rows))
             .double(OBSERVE, move |_| Ok(body.clone()))
             .double(FILE, |_| Ok("filed".into()));
         rig.advance(10_000_000).unwrap();
