@@ -23,7 +23,11 @@ pub fn registration<D: decider::Decider + Default + 'static>(
     let reg = task_kernel::decide::registration::<D>(
         &declared.name,
         &keys,
-        &declared.effects.iter().map(String::as_str).collect::<Vec<_>>(),
+        &declared
+            .effects
+            .iter()
+            .map(String::as_str)
+            .collect::<Vec<_>>(),
         &config,
     );
     let signal: Vec<&'static str> = declared
@@ -33,4 +37,27 @@ pub fn registration<D: decider::Decider + Default + 'static>(
         .collect();
     let reg = reg.with_signal_effects(&signal);
     (declared, reg)
+}
+
+/// The prefixes the store recorded `declared`'s task reading, and those of them that start with
+/// no prefix its declaration names as a wake or a read, by the wake audit's own rule.
+pub fn reads_and_undeclared(
+    store: &testkit::lc_store::LcStore,
+    declared: &task_declaration::Declaration,
+) -> (Vec<String>, Vec<String>) {
+    let mut read: BTreeMap<String, Vec<String>> =
+        serde_json::from_str(&store.ok(&["task-reads"])).expect("task-reads is json");
+    read.retain(|task, _| *task == declared.name);
+    let named: Vec<&'static str> = declared
+        .wakes
+        .iter()
+        .chain(&declared.reads)
+        .map(|p| &*Box::leak(p.clone().into_boxed_str()))
+        .collect();
+    let undeclared =
+        runtime_watchers::checks::wake_audit::undeclared(&read, |_| Some(named.clone()))
+            .into_iter()
+            .map(|u| u.prefix)
+            .collect();
+    (read.remove(&declared.name).unwrap_or_default(), undeclared)
 }
