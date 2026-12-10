@@ -61,3 +61,8 @@ required-features = ["integration"]
 name = "intake_filings"
 path = "tasks/intake.filings/it.rs"
 required-features = ["integration"]
+
+[[test]]
+name = "duties"
+path = "tasks/duties/it.rs"
+required-features = ["integration"]

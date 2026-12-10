@@ -147,3 +147,14 @@ pub const CLASSES: &[(&str, runtime::pools::EffectClass)] = &[
     ("incident.file.run", runtime::pools::EffectClass::Store),
 ];
 
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test_id(t8fewtd)]
+    #[test]
+    fn the_batch_key_the_decider_pins_is_the_one_the_pass_reads() {
+        assert_eq!(BATCH_KEY, intake::BATCH_KEY);
+    }
+}

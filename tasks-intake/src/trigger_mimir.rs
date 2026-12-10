@@ -122,4 +122,10 @@ mod tests {
         assert!(may_file(&Ok(1)).is_err());
         assert!(may_file(&Err("down".into())).is_err());
     }
+
+    #[test_id(t7pjo96)]
+    #[test]
+    fn the_pass_topic_the_decider_hears_is_the_one_mimir_says_its_pass_on() {
+        assert_eq!(PASS_TOPIC, spira_pub::persona::MIMIR_TOPIC);
+    }
 }

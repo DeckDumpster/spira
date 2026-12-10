@@ -188,6 +188,7 @@ mod tests {
             .contains("cannot count open triggers (down)"));
     }
 
+    #[test_id(t91ifz6)]
     #[test]
     fn the_pass_topic_the_decider_hears_is_the_one_the_groomer_says_its_pass_on() {
         assert_eq!(PASS_TOPIC, spira_pub::persona::GROOM_TOPIC);
