@@ -18,6 +18,17 @@ pub const DUTY_OPEN: &str = "duty-open/";
 pub const DUTY_BY_ITEM: &str = "duty-by-item/";
 pub const DUTY_BY_OWNER: &str = "duty-by-owner/";
 pub const DUTY_BY_DEADLINE: &str = "duty-by-deadline/";
+/// Each attempt, `attempts/<id>`; the allocator behind the id is [`ATTEMPT_SEQ`]. The attempts not
+/// yet terminal also have an empty row under [`ATTEMPT_OPEN`], so reconciliation reads those alone.
+pub const ATTEMPTS: &str = "attempts/";
+pub const ATTEMPT_SEQ: &str = "attempts-seq";
+pub const ATTEMPT_OPEN: &str = "attempt-open/";
+/// The executor allocation of each slot, `allocations/<slot>`: the one attempt that holds it.
+pub const ALLOCATIONS: &str = "allocations/";
+/// What happened to an attempt, `attempt-audit/<id>/<n>`, refusals and releases included.
+pub const ATTEMPT_AUDIT: &str = "attempt-audit/";
+/// What a session said, `attempt-output/<id>/<n>`, kept under the attempt that said it.
+pub const ATTEMPT_OUTPUT: &str = "attempt-output/";
 /// Each member branch a mend moved, by bead: what a second mender must build on.
 pub const MENDS: &str = "mends/";
 /// Each GitHub bead's pending issue closeout, `gh-closeout/<bead>`: written in the txn that
@@ -109,6 +120,22 @@ pub fn delivery(id: &str) -> String {
 
 pub fn ask(id: &str) -> String {
     format!("{ASKS}{id}")
+}
+
+pub fn attempt(id: &str) -> String {
+    format!("{ATTEMPTS}{id}")
+}
+
+pub fn allocation(slot: &str) -> String {
+    format!("{ALLOCATIONS}{}", component(slot))
+}
+
+pub fn attempt_audit(id: &str) -> String {
+    format!("{ATTEMPT_AUDIT}{id}/")
+}
+
+pub fn attempt_output(id: &str) -> String {
+    format!("{ATTEMPT_OUTPUT}{id}/")
 }
 
 pub fn duty(id: &str) -> String {
