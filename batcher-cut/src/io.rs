@@ -4848,7 +4848,7 @@ pub fn round_certifiable(env: &Env, repo: &Repo, batch: &str) -> Result<(), Stri
 /// corpus or the tree's declaration, certify them. A policy that cannot be read governs too, so no
 /// other certification stands in for it.
 pub fn policy_governs(repo: &Repo) -> bool {
-    !matches!(spira_config::check_policy::read(&repo.name), Ok(None))
+    spira_config::check_policy::read(&repo.name).map_or(true, |p| p.is_some_and(|p| p.governs_rounds()))
 }
 
 /// Why a green round's evidence is not a pass of the registered round checks in force, or `None`
@@ -4859,7 +4859,7 @@ pub fn round_evidence_stale(env: &Env, repo: &Repo, round: &OpenRound) -> Option
         return None;
     }
     let policy = match spira_config::check_policy::read(&repo.name) {
-        Ok(Some(p)) if !p.round_check.is_empty() => p,
+        Ok(Some(p)) if p.governs_rounds() => p,
         Ok(_) => return None,
         Err(e) => return Some(format!("the registered check policy cannot be read: {e}")),
     };

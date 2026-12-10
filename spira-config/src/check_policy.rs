@@ -231,6 +231,11 @@ impl CheckPolicy {
         self.check.iter().map(|c| c.name.clone()).collect()
     }
 
+    /// Whether the round checks, not the tree or an attestation, certify this repository's rounds.
+    pub fn governs_rounds(&self) -> bool {
+        !self.round_check.is_empty()
+    }
+
     pub fn round_check_named(&self, name: &str) -> Option<&Check> {
         self.round_check.iter().find(|c| c.name == name)
     }

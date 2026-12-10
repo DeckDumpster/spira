@@ -334,3 +334,32 @@ fn a_staged_pass_is_attested_at_promotion_only_while_its_identity_is_in_force() 
         }
     }
 }
+
+#[test_id(tvp48ro)]
+#[test]
+fn a_policy_with_no_round_checks_leaves_the_rounds_of_the_repository_as_they_were() {
+    let mut t = round_world();
+    let toml = t.dir.join("operator.toml");
+    fs::write(
+        &toml,
+        "[spira]\nid_prefix = \"sp\"\n[repo.spira]\npath = \"/srv/r\"\nmode = \"push\"\nlanes = [\"plan\"]\n",
+    )
+    .unwrap();
+    spira_config::repo_policy::set(
+        "spira",
+        "home",
+        "[[check]]\nname = \"fast\"\nargv = [\"true\"]\nimage = \"img\"\n",
+        &spira_config::repo_admin::Targets {
+            map: None,
+            toml: Some(toml.clone()),
+        },
+    )
+    .unwrap();
+    t.lib.toml = Some(toml);
+    *t.scripts.round_vm_results.borrow_mut() = vec![("test-a.sh".into(), "ok 3 1 fp p e 0".into())];
+    let batch = open(&t, "sp-a:ta,sp-b:tb");
+    assert_eq!(t.run(&["round", "certify", &batch]), 0, "{}", t.err());
+    assert_eq!(runs(&t, "fast"), 0);
+    assert!(t.scripts.calls.borrow().iter().any(|c| c.starts_with("round-vm ")));
+    assert_eq!(t.run(&["round", "land", &batch]), 0, "{}", t.err());
+}

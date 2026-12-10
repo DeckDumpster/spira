@@ -4309,7 +4309,7 @@ fn refuse_ejected_in_tree(
 
 /// Each registered round check's own result in `results`: the names that went red, and those
 /// that left no verdict (a missing or unreadable result is no verdict).
-pub(super) fn check_verdicts(
+fn check_verdicts(
     results: &Path,
     p: &spira_config::check_policy::CheckPolicy,
 ) -> (Vec<String>, Vec<String>) {
@@ -4327,6 +4327,47 @@ pub(super) fn check_verdicts(
         }
     }
     (reds, unjudged)
+}
+
+/// What a run of the registered round checks did: the round VM's own account, the checks that
+/// went red and those that left no verdict.
+pub(super) struct Ran {
+    pub(super) out: crate::ports::RunOut,
+    pub(super) reds: Vec<String>,
+    pub(super) unjudged: Vec<String>,
+    pub(super) wall: u64,
+}
+
+/// Runs every registered round check on `wt` on a round VM and reads each one's own result from
+/// `results`; the one run both a round's pass and a staged round's pass make.
+pub(super) fn run_round_checks(
+    w: &World,
+    c: &Ctx,
+    batch: &str,
+    wt: &Path,
+    p: &spira_config::check_policy::CheckPolicy,
+    results: &Path,
+    deny_path: &Path,
+) -> Ran {
+    let began = w.clock.now();
+    let out = w.scripts.policy_round_vm(
+        wt,
+        results,
+        &p.round_run(),
+        (batch, &c.r.name),
+        c.s.round_wall_secs,
+        &handle_of(c, batch),
+        deny_path,
+    );
+    let _ = fs::remove_file(handle_of(c, batch));
+    let wall = w.clock.now().saturating_sub(began);
+    let (reds, unjudged) = check_verdicts(results, p);
+    Ran {
+        out,
+        reds,
+        unjudged,
+        wall,
+    }
 }
 
 /// What a pass of the registered round checks was earned under, read when the pass started.
@@ -4451,18 +4492,12 @@ fn native_round_pass(
         say_fault(w, &format!("the deny list could not be resolved: {e}"));
         return Err(deny_list_unresolved(w, by, label, c, batch, &e));
     }
-    let began = w.clock.now();
-    let out = w.scripts.policy_round_vm(
-        wt,
-        &results,
-        &p.round_run(),
-        (batch, &c.r.name),
-        c.s.round_wall_secs,
-        &handle_of(c, batch),
-        &deny_path,
-    );
-    let _ = fs::remove_file(handle_of(c, batch));
-    let wall = w.clock.now().saturating_sub(began);
+    let Ran {
+        out,
+        reds,
+        unjudged,
+        wall,
+    } = run_round_checks(w, c, batch, wt, p, &results, &deny_path);
     if let Some(why) = ci_entry_cut(&results, out.rc, wall, c.s.round_wall_secs) {
         warn_unrecorded(
             w,
@@ -4486,7 +4521,6 @@ fn native_round_pass(
         say_fault(w, "vm-lost: the round VM died under the pass");
         return Err(lost_vm_pass(w, label, batch, &out.err));
     }
-    let (reds, unjudged) = check_verdicts(&results, p);
     if !unjudged.is_empty() {
         let why = format!(
             "round check {} left no verdict (round-vm exited {}){}",

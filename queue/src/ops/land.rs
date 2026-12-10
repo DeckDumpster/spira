@@ -207,7 +207,8 @@ pub fn round_cert(
         .and_then(|text| gate::cert::certifies(&text, repo, tree))
 }
 
-/// The check policy registered for `repo`; `Err` when it cannot be read, never an absent one.
+/// The registered policy whose round checks govern `repo`'s rounds, or `None` when none does;
+/// `Err` when it cannot be read, never an absent one.
 pub fn round_policy(
     w: &World,
     repo: &str,
@@ -217,6 +218,7 @@ pub fn round_policy(
         Some(toml) => w
             .config
             .check_policy(&toml, repo)
+            .map(|p| p.filter(|p| p.governs_rounds()))
             .map_err(|e| format!("the registered check policy of {repo} cannot be read: {e}")),
     }
 }

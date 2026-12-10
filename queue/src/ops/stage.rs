@@ -8,8 +8,8 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use super::round::{
-    assemble, certify, check_verdicts, csv, finish, handle_of, live_records, local_ctx, lock, mark_running,
-    phase_of, phase_reds, record_of, rounds_dir, set, snapshot_deny_list, suite_statuses, tail,
+    assemble, certify, csv, finish, handle_of, live_records, local_ctx, lock, mark_running,
+    phase_of, phase_reds, record_of, rounds_dir, run_round_checks, set, snapshot_deny_list, suite_statuses, tail,
     unjudgeable, Ride, BLOCKING, BUILD_RED, DENY_LIST, LC_ACTOR, UNIT_RED,
 };
 use super::{
@@ -663,17 +663,12 @@ fn stage_test_native(
         Ok(d) => d,
         Err(e) => return unsnapshotted(w, c, batch, head, &e),
     };
-    let out = w.scripts.policy_round_vm(
-        wt,
-        &results,
-        &p.round_run(),
-        (batch, &c.r.name),
-        c.s.round_wall_secs,
-        &handle_of(c, batch),
-        &deny_path,
-    );
-    let _ = fs::remove_file(handle_of(c, batch));
-    let (reds, unjudged) = check_verdicts(&results, &p);
+    let super::round::Ran {
+        out,
+        reds,
+        unjudged,
+        ..
+    } = run_round_checks(w, c, batch, wt, &p, &results, &deny_path);
     if !unjudged.is_empty() {
         return fault(format!(
             "round check {} left no verdict (round-vm exited {}){}",
