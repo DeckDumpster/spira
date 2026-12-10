@@ -643,8 +643,11 @@ pub async fn gather(
             cfg.repo_map.clone(),
         );
         let snap = tokio::task::spawn_blocking(move || {
-            let ask = |argv: &[&str]| -> Result<Value, String> {
-                let r = lc.call(argv).map_err(|e| e.to_string())?;
+            let ask = |window: u64, after: u64| -> Result<Option<Value>, String> {
+                let (window, after) = (window.to_string(), after.to_string());
+                let r = lc
+                    .call(&["dwell", "--window", &window, "--landed-after", &after])
+                    .map_err(|e| e.to_string())?;
                 if r.code != 0 {
                     return Err(format!(
                         "exited {}: {}",
@@ -652,7 +655,9 @@ pub async fn gather(
                         r.why().chars().take(300).collect::<String>()
                     ));
                 }
-                serde_json::from_str(&r.out).map_err(|e| e.to_string())
+                serde_json::from_str(&r.out)
+                    .map(Some)
+                    .map_err(|e| e.to_string())
             };
             wt::observe(
                 &wt::RunFacts::read(&run, &releases),

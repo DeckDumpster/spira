@@ -447,7 +447,7 @@ fn a_log_line_the_log_would_not_take_is_forgotten_so_the_next_pass_writes_it() {
 
 #[test_id(tygggpr)]
 #[test]
-fn it_declares_the_peer_carries_and_the_two_unchained_store_reads() {
+fn it_declares_the_peer_carries_and_the_store_reads() {
     let d = Decide::default();
     let asks = d.declares();
     for task in [BATCHER_LOCAL, "batcher.forge", LANDING] {
@@ -470,6 +470,11 @@ fn it_declares_the_peer_carries_and_the_two_unchained_store_reads() {
         Some(text(&["list", "--state", "SUBMITTED,CERTIFIED"]))
     );
     assert_eq!(argv(BATCHES), Some(text(&["list", "--batches"])));
+    let mut dwell = text(&["dwell", "--window"]);
+    dwell.push(decider::Arg::carried("/dwell_window", "0"));
+    dwell.push(decider::Arg::text("--landed-after"));
+    dwell.push(decider::Arg::carried("/dwell_after", "0"));
+    assert_eq!(argv(DWELL), Some(dwell));
 }
 
 #[test_id(t1d482e)]
@@ -547,3 +552,116 @@ fn a_pull_request_status_names_each_state_in_snake_case_and_defaults_to_unread()
 }
 
 mod decisions;
+
+/// The dwell answer of a store holding `s1` SUBMITTED past the cut bound and `dep` WORKING.
+fn dwell_answer() -> String {
+    serde_json::json!({
+        "beads": [
+            {"id": "s1", "repo": "a", "state": "SUBMITTED", "since": NOW - 1_000},
+            {"id": "dep", "repo": "a", "state": "WORKING", "since": NOW - 100},
+        ],
+        "horizon": NOW - 3_000,
+        "last": {},
+        "landed_after": {},
+    })
+    .to_string()
+}
+
+/// The facts a quiet world declares, with the dwell it fetched.
+fn facts_with_dwell() -> Facts {
+    let mut f = facts();
+    f.reads.insert(DWELL.to_string(), dwell_answer());
+    f
+}
+
+/// What the observe answers when it hands the decider no beads: the release records' `--landed-after` only.
+fn marks_only(after: u64) -> Snapshot {
+    Snapshot {
+        readable: true,
+        dwell_after: Some(after),
+        ..Default::default()
+    }
+}
+
+fn no_effect_of_judging(d: &Decision<Carry>) {
+    assert!(published(d).is_empty(), "{:?}", d.effects);
+    assert!(requested(d, LOG_APPEND).is_empty(), "{:?}", d.effects);
+    assert!(
+        d.effects.iter().all(|e| matches!(e, Effect::CarryUnjournaled)),
+        "{:?}",
+        d.effects
+    );
+}
+
+#[test_id(tej30mz)]
+#[test]
+fn a_dwell_asked_with_another_landed_after_than_the_release_records_give_judges_nothing_and_the_next_rests_on_theirs(
+) {
+    let carried = Carry {
+        dwell_window: cfg().window_s(),
+        dwell_after: 5,
+        ..Carry::default()
+    };
+    let stale = call(
+        observed(&marks_only(9)),
+        &facts_with_dwell(),
+        &carried,
+        NOW_MS,
+    );
+    no_effect_of_judging(&stale);
+    assert_eq!(
+        (stale.carry.dwell_window, stale.carry.dwell_after),
+        (cfg().window_s(), 9)
+    );
+    assert_eq!(stale.next_wake_ms, Some(NOW_MS));
+    let fresh = call(
+        observed(&marks_only(9)),
+        &facts_with_dwell(),
+        &stale.carry,
+        NOW_MS,
+    );
+    let page = published(&fresh).concat();
+    assert!(
+        page.contains("P0 STALL SUBMITTED→IN_DELIVERY (a)"),
+        "{page}"
+    );
+}
+
+#[test_id(tl6y3n6)]
+#[test]
+fn the_first_turn_after_boot_asks_a_dwell_with_no_window_so_it_judges_nothing_until_the_configured_one_is_carried(
+) {
+    let boot = Carry::default();
+    let stale = call(
+        observed(&marks_only(0)),
+        &facts_with_dwell(),
+        &boot,
+        NOW_MS,
+    );
+    no_effect_of_judging(&stale);
+    assert_eq!(stale.carry.dwell_window, cfg().window_s());
+    assert_eq!(stale.next_wake_ms, Some(NOW_MS));
+    let judged = call(
+        observed(&marks_only(0)),
+        &facts_with_dwell(),
+        &stale.carry,
+        NOW_MS,
+    );
+    assert!(
+        published(&judged).concat().contains("P0 STALL"),
+        "{:?}",
+        judged.effects
+    );
+}
+
+#[test_id(t4tztqz)]
+#[test]
+fn a_dwell_that_could_not_be_read_at_the_right_window_is_blind_naming_it() {
+    let carried = Carry {
+        dwell_window: cfg().window_s(),
+        ..Carry::default()
+    };
+    let d = call(observed(&marks_only(0)), &facts(), &carried, NOW_MS);
+    let page = published(&d).concat();
+    assert!(page.contains("spira-lc dwell:"), "{page}");
+}
