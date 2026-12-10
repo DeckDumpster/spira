@@ -5,3 +5,4 @@ pub mod callworld;
 pub mod loopworld;
 pub mod registryworld;
 pub mod rundir;
+pub mod storefacts;

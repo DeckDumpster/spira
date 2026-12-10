@@ -83,16 +83,10 @@ fn tune(env: &mut incident::intake::Env, reference: String) {
 
 // ---- the task's row ----
 
-/// What this task needs of the host beyond the group's `Host`.
-pub trait Needs: 'static {
-    fn throughput_snapshot(&self, input: &str) -> Result<String, String>;
-    fn clear_round_records(&self, input: &str) -> Result<String, String>;
-}
-
 /// This task's row for a host whose settings are `S` and whose effects are `E`.
 pub struct Row<S, E>(std::marker::PhantomData<(S, E)>);
 
-impl<S: task_kernel::Settings + 'static, E: crate::Host + Needs> Row<S, E> {
+impl<S: task_kernel::Settings + 'static, E: crate::Host> Row<S, E> {
     pub const TASK: task_kernel::Task<S, E> = task_kernel::Task {
         name: NAME,
         reads: task_kernel::Reads::Looks {
@@ -113,12 +107,7 @@ impl<S: task_kernel::Settings + 'static, E: crate::Host + Needs> Row<S, E> {
         period: None,
         effects: EFFECTS,
         runners: &[
-            (OBSERVE, |e, _, s| {
-                e.watch_track(&s.input);
-                e.throughput_snapshot(&s.input)
-            }),
             (FILE, |_, _, s| file(&s.input)),
-            (CLEAR, |e, _, s| e.clear_round_records(&s.input)),
             (CLOSE, |_, _, s| close(&s.input)),
         ],
         keys: &[KEYS],

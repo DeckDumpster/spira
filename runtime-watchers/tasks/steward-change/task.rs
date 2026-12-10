@@ -8,7 +8,8 @@ pub use deciders::steward_change::{
     Action, Asked, Blind, Carry, Decide, Item, Row, Snapshot, ACT, CADENCE_MS, NAME, OBSERVE,
     STATE, STREAM, TICK,
 };
-pub use observe::{act, count_landed, observe, Looking, RepoOf};
+pub use bead::steward::checkout_of;
+pub use observe::{act, count_landed, observe, Git, Looking, RepoOf};
 pub use row::{TaskRow, CLASSES};
 
 use decider::Decider;
@@ -87,7 +88,6 @@ impl<H: Handler> Handler for Annotated<H> {
 
 /// What this task asks of the host's effects.
 pub trait HostBinding: crate::Host {
-    fn steward_change_observe(&self, asked: &Asked) -> Result<String, String>;
     fn steward_change_act(&self, input: &str) -> Result<String, String>;
 }
 
