@@ -1053,6 +1053,7 @@ name = "incident"
 version = "1.0.0"
 dependencies = [
  "bead",
+ "decider",
  "incident-pure",
  "lifecycle",
  "mail",
@@ -1079,6 +1080,7 @@ dependencies = [
 name = "incident-pure"
 version = "0.1.0"
 dependencies = [
+ "decider",
  "desired-state-pure",
  "reconciler-pure",
  "round-codes",

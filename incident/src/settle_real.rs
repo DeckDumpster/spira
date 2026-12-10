@@ -66,36 +66,7 @@ pub fn host_units() -> Result<Box<dyn runtime::units::Units>, String> {
     }
 }
 
-pub fn blocks_of(bead: &serde_json::Value) -> Vec<String> {
-    let id = bead.get("id").and_then(|v| v.as_str()).unwrap_or("");
-    let mut out: Vec<String> = bead
-        .get("dependencies")
-        .and_then(|d| d.as_array())
-        .map(|a| {
-            a.iter()
-                .filter(|d| {
-                    d.get("dep_type")
-                        .or_else(|| d.get("type"))
-                        .and_then(|t| t.as_str())
-                        == Some("blocks")
-                })
-                .filter(|d| {
-                    d.get("issue_id")
-                        .and_then(|i| i.as_str())
-                        .is_none_or(|i| i == id)
-                })
-                .filter_map(|d| {
-                    d.get("depends_on_id")
-                        .and_then(|i| i.as_str())
-                        .map(str::to_string)
-                })
-                .collect()
-        })
-        .unwrap_or_default();
-    out.sort();
-    out.dedup();
-    out
-}
+pub use decider::{blocks_of, is_bead_id};
 
 /// A commit-message pattern matching `id` as a whole bead id, not a prefix of another.
 pub fn id_pattern(id: &str) -> String {
@@ -115,14 +86,6 @@ fn git(root: &str, args: &[&str]) -> Result<(i32, String), String> {
         out.status.code().unwrap_or(-1),
         String::from_utf8_lossy(&out.stdout).trim().to_string(),
     ))
-}
-
-pub fn is_bead_id(s: &str) -> bool {
-    s.len() > 3
-        && s.starts_with("sp-")
-        && s[3..]
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || b == b'.')
 }
 
 impl RealSettler<'_> {
@@ -158,7 +121,10 @@ impl RealSettler<'_> {
 }
 
 /// The checkout and landing ref of `repo`.
-pub fn place(registry: &spira_config::repos::Registry, repo: &str) -> Result<(String, String), String> {
+pub fn place(
+    registry: &spira_config::repos::Registry,
+    repo: &str,
+) -> Result<(String, String), String> {
     let root = registry
         .root(repo)
         .ok_or_else(|| format!("repo {repo} has no checkout"))?;
@@ -244,12 +210,7 @@ impl Settler for RealSettler<'_> {
 
     fn fix_state(&self, fix: &str) -> Result<FixState, String> {
         match spira_store::lc_state::row(fix)? {
-            Some(r) if matches!(r.state.as_str(), "LANDED" | "DONE") => Ok(FixState::Landed),
-            Some(r) if r.state == "SUPERSEDED" => match r.reason.filter(|b| is_bead_id(b)) {
-                Some(by) => Ok(FixState::Superseded { by }),
-                None => Err("superseded with no successor recorded".into()),
-            },
-            Some(r) => Ok(FixState::Unlanded(r.state)),
+            Some(r) => crate::settle::fix_state_of(&r.state, r.reason.as_deref().unwrap_or("")),
             None => Err("no lifecycle row".into()),
         }
     }
@@ -275,7 +236,12 @@ impl Settler for RealSettler<'_> {
     }
 
     fn clearing(&self, c: &Candidate) -> Result<Option<String>, String> {
-        clearing_in(&self.units, &c.labels, c.external_ref.as_deref(), c.filed_at)
+        clearing_in(
+            &self.units,
+            &c.labels,
+            c.external_ref.as_deref(),
+            c.filed_at,
+        )
     }
 
     fn close(&self, id: &str, evidence: &str) -> Result<(), String> {
@@ -336,7 +302,9 @@ pub fn clearing_in(
     external_ref: Option<&str>,
     filed_at: Option<u64>,
 ) -> Result<Option<String>, String> {
-    if spira_store::incident::Clear::of_labels(labels) != crate::clear::by(crate::clear::UNIT_DETECTOR) {
+    if spira_store::incident::Clear::of_labels(labels)
+        != crate::clear::by(crate::clear::UNIT_DETECTOR)
+    {
         return Ok(None);
     }
     let unit = external_ref

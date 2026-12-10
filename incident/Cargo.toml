@@ -15,6 +15,7 @@ required-features = ["integration"]
 integration = ["lifecycle/integration", "spira-pub/integration", "bead/integration", "mail/integration", "reconciler-engine/integration", "runtime/integration", "spira-config/integration", "spira-store/integration", "spira-desired-state/integration", "spira-world/integration", "testkit/integration", "tsd/integration", "system-paths/integration", "spira-test-id/integration", "incident-pure/integration"]
 [dependencies]
 incident-pure = { path = "../incident-pure" }
+decider = { path = "../decider" }
 spira-pub = { path = "../spira-pub" }
 system-paths = { path = "../system-paths" }
 bead = { path = "../bead" }

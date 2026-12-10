@@ -269,19 +269,9 @@ impl pure::Settler for Observed<'_> {
     fn fix_state(&self, fix: &str) -> Result<pure::FixState, String> {
         let f = self.fix(fix)?;
         match &f.by {
-            Some(by) if f.id == fix => return Ok(pure::FixState::Superseded { by: by.clone() }),
-            _ if f.state == "SUPERSEDED" => {
-                return Ok(pure::FixState::Superseded {
-                    by: fix.to_string(),
-                })
-            }
-            _ => {}
+            Some(by) if f.id == fix => Ok(pure::FixState::Superseded { by: by.clone() }),
+            _ => pure::fix_state_of(&f.state, if f.state == "SUPERSEDED" { fix } else { "" }),
         }
-        Ok(if matches!(f.state.as_str(), "LANDED" | "DONE") {
-            pure::FixState::Landed
-        } else {
-            pure::FixState::Unlanded(f.state.clone())
-        })
     }
     fn landing_on_base(&self, fix: &str) -> Result<pure::Landing, String> {
         match &self.fix(fix)?.landing {
@@ -643,21 +633,19 @@ fn looked(facts: &Facts) -> Result<Look, String> {
         let state = loop {
             match lifecycle.get(&target) {
                 None => break "unknown: no lifecycle row".to_string(),
-                Some((state, reason)) if state == "SUPERSEDED" => {
-                    if !decider::is_bead_id(reason) {
-                        break "unknown: superseded with no successor recorded".to_string();
+                Some((state, reason)) => match pure::fix_state_of(state, reason) {
+                    Err(_) => break "unknown: superseded with no successor recorded".to_string(),
+                    Ok(pure::FixState::Superseded { .. }) if hops >= MAX_HOPS => {
+                        break "SUPERSEDED".to_string()
                     }
-                    if hops >= MAX_HOPS {
-                        break "SUPERSEDED".to_string();
+                    Ok(pure::FixState::Superseded { by: by_next }) => {
+                        hops += 1;
+                        by = Some(by_next.clone());
+                        target = by_next;
                     }
-                    hops += 1;
-                    by = Some(reason.clone());
-                    target = reason.clone();
-                }
-                Some((state, _)) if matches!(state.as_str(), "LANDED" | "DONE") => {
-                    break "LANDED".to_string()
-                }
-                Some((state, _)) => break state.clone(),
+                    Ok(pure::FixState::Landed) => break "LANDED".to_string(),
+                    Ok(pure::FixState::Unlanded(state)) => break state,
+                },
             }
         };
         LookFix {
