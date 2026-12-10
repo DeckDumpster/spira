@@ -373,6 +373,26 @@ mod tests {
         );
     }
 
+    #[test_id(t6x8jdq)]
+    #[test]
+    fn a_dwell_is_answered_from_the_worlds_items_with_the_windows_horizon_and_the_landings_after() {
+        let told =
+            probe::told(&["dwell", "--window", "600", "--landed-after", "0"]).expect("an answer");
+        let dwell: serde_json::Value = serde_json::from_str(&told).expect("json");
+        let bead = dwell["beads"]
+            .as_array()
+            .and_then(|b| b.iter().find(|b| b["id"] == "sp-a"))
+            .unwrap_or_else(|| panic!("the world's item is not dwelling: {told}"));
+        assert!(
+            bead["since"].is_number() && bead["state"].is_string(),
+            "{told}"
+        );
+        assert_eq!(dwell["window_s"], 600);
+        assert!(dwell["horizon"].is_number(), "{told}");
+        assert!(dwell["last"].is_object(), "{told}");
+        assert!(dwell["landed_after"].is_object(), "{told}");
+    }
+
     #[test_id(thq36cb)]
     #[test]
     fn two_tasks_declaring_the_same_modelled_call_are_given_the_same_answer_and_neither_is_named_by_the_source(

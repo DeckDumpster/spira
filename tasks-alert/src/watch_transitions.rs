@@ -210,13 +210,14 @@ impl RunFacts {
     }
 }
 
-/// The snapshot of the lifecycle control store (`dwell` through `lc`), the release machine
-/// records as `facts` read them. Anything unreadable, or no
-/// release ever recorded, is BLIND rather than an empty table.
+/// What the observe knows outside the store, over the dwell `dwell(window, landed_after)` hands it:
+/// the release machine records as `facts` read them, and git on that dwell's tips and landings. No
+/// dwell handed (`Ok(None)`) leaves the snapshot's beads to the decider's declared read. Anything
+/// unreadable, or no release ever recorded, is BLIND rather than an empty table.
 pub fn observe(
     facts: &RunFacts,
     release_repo: &str,
-    lc: &dyn Fn(&[&str]) -> Result<serde_json::Value, String>,
+    dwell: &dyn Fn(u64, u64) -> Result<Option<serde_json::Value>, String>,
     ancestor: Ancestor,
     window_s: u64,
     scheduler: Option<&str>,
@@ -248,33 +249,31 @@ pub fn observe(
         ..blind(why)
     };
     let in_effect = releases_in_effect(&releases, current.as_ref());
-    let window = window_s.to_string();
     let after = if current.is_some() {
         0
     } else {
         recorded.unwrap_or(0)
-    }
-    .to_string();
-    let argv = [
-        "dwell",
-        "--window",
-        window.as_str(),
-        "--landed-after",
-        after.as_str(),
-    ];
-    let dwell = match lc(&argv) {
-        Ok(v) => v,
-        Err(e) => return blind(&format!("spira-lc dwell: {e}")),
     };
-    let landed = dwell["landed_after"][release_repo]
-        .as_array()
-        .map_or(&[][..], Vec::as_slice);
-    let unreleased = oldest_unreleased(landed, &in_effect, recorded, ancestor);
-    let landed_after = unreleased
-        .map(|at| (release_repo.to_string(), at))
-        .into_iter()
-        .collect();
-    let mut snap = snapshot_of(&dwell, recorded, landed_after).unwrap_or_else(|e| blind(&e));
+    let mut snap = match dwell(window_s, after) {
+        Err(e) => return blind(&format!("spira-lc dwell: {e}")),
+        Ok(None) => Snapshot {
+            readable: true,
+            activated_at: recorded,
+            ..Default::default()
+        },
+        Ok(Some(d)) => {
+            let landed = d["landed_after"][release_repo]
+                .as_array()
+                .map_or(&[][..], Vec::as_slice);
+            let unreleased = oldest_unreleased(landed, &in_effect, recorded, ancestor);
+            let landed_after = unreleased
+                .map(|at| (release_repo.to_string(), at))
+                .into_iter()
+                .collect();
+            snapshot_of(&d, recorded, landed_after).unwrap_or_else(|e| blind(&e))
+        }
+    };
+    snap.dwell_after = Some(after);
     let now = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |d| d.as_secs());
@@ -386,22 +385,10 @@ pub fn open_at_timeout(run: &Path, requested_at_ms: u64, now_ms: u64) -> (String
                         None => repo = w,
                     }
                 }
-                let into = |ms: Option<&u64>, since: u64| {
-                    ms.map(|m| m.saturating_sub(since) as f64 / 1000.0)
-                };
-                let since = at.get("since").copied();
-                let open = since.map(|s| now_ms.saturating_sub(s) as f64 / 1000.0);
-                let parts = since
-                    .filter(|_| phase == "dwell")
-                    .zip(open)
-                    .map(|(s, open)| {
-                        DwellParts::of(
-                            open,
-                            into(at.get("call_from"), s),
-                            into(at.get("call_to"), s),
-                        )
-                    });
-                let (part, store) = open_part(phase, repo, parts.as_ref());
+                let open = at
+                    .get("since")
+                    .map(|s| now_ms.saturating_sub(*s) as f64 / 1000.0);
+                let (part, store) = part_of(phase, repo);
                 let waited = began.saturating_sub(requested_at_ms) as f64 / 1000.0;
                 let mut said = format!("{part} was open");
                 if let Some(open) = open {
@@ -410,9 +397,6 @@ pub fn open_at_timeout(run: &Path, requested_at_ms: u64, now_ms: u64) -> (String
                 said.push_str(&format!(
                     " (the request waited {waited:.2} s before the observe started"
                 ));
-                if let Some(p) = parts {
-                    said.push_str(&format!("; dwell: {}", p.describe()));
-                }
                 said.push(')');
                 (said, store)
             }
@@ -756,6 +740,49 @@ mod tests {
         assert!(releases_in_effect(&[], None).is_empty());
     }
 
+    #[test_id(tjeqgpu)]
+    #[test]
+    fn the_observe_asks_for_a_dwell_after_zero_with_a_current_release_else_after_the_recorded_activation(
+    ) {
+        use release::machine::{Release, ReleaseEvent, ReleaseState};
+        let releases = vec![Release {
+            sha: "old".into(),
+            events: vec![ReleaseEvent {
+                to: ReleaseState::Activated,
+                reason: String::new(),
+                at: 700,
+                restarted: vec![],
+            }],
+        }];
+        let run = |current: Option<&str>| {
+            let facts = RunFacts {
+                releases: Some(Ok(releases.clone())),
+                current: current.map(String::from),
+                ..Default::default()
+            };
+            let asked = std::cell::RefCell::new(vec![]);
+            let snap = observe(
+                &facts,
+                "rel",
+                &|window, after| {
+                    asked.borrow_mut().push((window, after));
+                    Ok(None)
+                },
+                &|_, _| Ok(false),
+                1800,
+                None,
+            );
+            (snap, asked.into_inner())
+        };
+        let (current, asked) = run(Some("cur"));
+        assert_eq!(asked, vec![(1800, 0)]);
+        assert_eq!(current.dwell_after, Some(0));
+        let (recorded, asked) = run(None);
+        assert_eq!(asked, vec![(1800, 700)]);
+        assert_eq!(recorded.dwell_after, Some(700));
+        assert!(recorded.readable && recorded.beads.is_empty());
+    }
+
     #[test_id(t8z6k78)]
     #[test]
     fn a_queued_job_is_queued_a_claimed_one_with_a_lease_runs_and_a_done_one_is_not_gated() {
@@ -797,33 +824,6 @@ mod tests {
         assert_eq!(open["b5"], Gating::Queued);
         let closed = gates_of(&jobs, &[lease], false);
         assert_eq!(closed["b1"], Gating::Queued);
-    }
-
-    #[test_id(tfs2o5a)]
-    #[test]
-    fn an_open_dwell_is_a_store_read_only_while_the_stores_answer_is_awaited() {
-        let waiting = DwellParts::of(10.0, Some(2.0), None);
-        assert_eq!(waiting.held, Held::Answer);
-        assert_eq!(
-            open_part("dwell", "", Some(&waiting)),
-            ("store read: dwell".into(), true)
-        );
-        let after = DwellParts::of(10.0, Some(2.0), Some(6.0));
-        assert_eq!(after.held, Held::After);
-        assert!(!open_part("dwell", "", Some(&after)).1);
-        let before = DwellParts::of(10.0, None, None);
-        assert_eq!(before.held, Held::RunVolume);
-        assert!(!open_part("dwell", "", Some(&before)).1);
-    }
-
-    #[test_id(tmdxs1y)]
-    #[test]
-    fn dwell_parts_add_up_to_the_open_time_and_a_call_is_clamped_inside_it() {
-        let p = DwellParts::of(10.0, Some(2.0), Some(6.0));
-        assert_eq!((p.run_volume, p.answer, p.other), (2.0, 4.0, 4.0));
-        let late = DwellParts::of(5.0, Some(9.0), None);
-        assert_eq!((late.run_volume, late.answer, late.other), (5.0, 0.0, 0.0));
-        assert!(p.describe().contains("waiting on the answer 4.00 s"));
     }
 
     #[test_id(tgmh3cx)]

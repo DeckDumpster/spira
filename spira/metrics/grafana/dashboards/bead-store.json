@@ -1060,15 +1060,6 @@
             "type": "prometheus",
             "uid": "${DS_VM}"
           },
-          "expr": "spira_observe_phase_seconds_dwell{operation=\"watch.transitions\"}",
-          "legendFormat": "dwell",
-          "refId": "B"
-        },
-        {
-          "datasource": {
-            "type": "prometheus",
-            "uid": "${DS_VM}"
-          },
           "expr": "spira_observe_phase_seconds_mark_landed{operation=\"watch.transitions\"}",
           "legendFormat": "mark_landed",
           "refId": "E"
@@ -1108,33 +1099,6 @@
           "expr": "spira_observe_phase_seconds_open{operation=\"watch.transitions\"}",
           "legendFormat": "open",
           "refId": "I"
-        },
-        {
-          "datasource": {
-            "type": "prometheus",
-            "uid": "${DS_VM}"
-          },
-          "expr": "spira_observe_phase_seconds_dwell_run_volume{operation=\"watch.transitions\"}",
-          "legendFormat": "dwell_run_volume",
-          "refId": "J"
-        },
-        {
-          "datasource": {
-            "type": "prometheus",
-            "uid": "${DS_VM}"
-          },
-          "expr": "spira_observe_phase_seconds_dwell_answer{operation=\"watch.transitions\"}",
-          "legendFormat": "dwell_answer",
-          "refId": "K"
-        },
-        {
-          "datasource": {
-            "type": "prometheus",
-            "uid": "${DS_VM}"
-          },
-          "expr": "spira_observe_phase_seconds_dwell_other{operation=\"watch.transitions\"}",
-          "legendFormat": "dwell_other",
-          "refId": "L"
         }
       ]
     },
@@ -1190,6 +1154,38 @@
           },
           "expr": "sum by (cause) (label_replace(label_replace(sum_over_time(spira_runtime_task_runs_total[$__interval]), \"cause\", \"deadline\", \"cause\", \"timer\"), \"cause\", \"other\", \"cause\", \"boot|period|event|sweep|look|backstop\"))",
           "legendFormat": "{{cause}}",
+          "refId": "A"
+        }
+      ]
+    },
+    {
+      "id": 34,
+      "type": "timeseries",
+      "title": "watch.transitions dwell read: store seconds",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${DS_VM}"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 147,
+        "w": 24,
+        "h": 8
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "s"
+        },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${DS_VM}"
+          },
+          "expr": "sum by (caller) (sum_over_time(spira_lc_request_seconds{verb=\"dwell\",task=\"watch.transitions\"}[$__interval]))",
+          "legendFormat": "{{caller}}",
           "refId": "A"
         }
       ]

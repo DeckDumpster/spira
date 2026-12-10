@@ -213,8 +213,6 @@ struct Phases {
     detail: String,
     before_start: Option<f64>,
     asked_at_ms: u64,
-    call_from: Option<std::time::Instant>,
-    call_to: Option<std::time::Instant>,
     time: ObserveTime,
 }
 
@@ -227,8 +225,6 @@ impl Phases {
             detail: String::new(),
             before_start: None,
             asked_at_ms: 0,
-            call_from: None,
-            call_to: None,
             time: time.clone(),
         }
     }
@@ -240,7 +236,6 @@ impl Phases {
     fn enter(&mut self, next: &'static str) {
         let name = match self.current {
             "scheduler" => "spira_observe_phase_seconds_scheduler",
-            "dwell" => "spira_observe_phase_seconds_dwell",
             "mark_landed" => "spira_observe_phase_seconds_mark_landed",
             "mark_gated" => "spira_observe_phase_seconds_mark_gated",
             _ => "",
@@ -250,21 +245,6 @@ impl Phases {
         }
         self.current = next;
         self.since = self.time.now();
-        self.call_from = None;
-        self.call_to = None;
-    }
-
-    fn dwell_parts(&self) -> Option<crate::watch_transitions::DwellParts> {
-        let into = |at: Option<std::time::Instant>| {
-            at.map(|t| t.saturating_duration_since(self.since).as_secs_f64())
-        };
-        (self.current == "dwell").then(|| {
-            crate::watch_transitions::DwellParts::of(
-                self.elapsed().as_secs_f64(),
-                into(self.call_from),
-                into(self.call_to),
-            )
-        })
     }
 }
 
@@ -555,8 +535,8 @@ impl Alerted {
         Ok(out)
     }
 
-    /// The waits at every lifecycle state for `watch.transitions`: `spira-lc dwell` over the
-    /// control store, and the newest activation among the release machine records. Anything
+    /// What `watch.transitions` reads outside the store: the release machine records, the
+    /// scheduler, and git on the tips and landings of the dwell it is handed. Anything
     /// unreadable, or no release ever recorded, answers BLIND rather than an empty table.
     pub fn transitions_snapshot(&self, input: &str) -> Result<String, String> {
         let bounded = self.within((self.time.now(), crate::watch_transitions::STORE_BOUND));
@@ -599,23 +579,19 @@ impl Alerted {
             move || world.transitions_phases(&text, &track, &*enter),
             || {
                 let seen = progress.lock().unwrap_or_else(|e| e.into_inner()).clone();
-                self.push_phase_durations(&seen, self.time.since(began), true);
+                self.push_phase_durations(&seen, self.time.since(began));
                 pushed_early.store(true, std::sync::atomic::Ordering::SeqCst);
             },
         );
         let phases = progress.lock().unwrap_or_else(|e| e.into_inner()).clone();
         if answered.is_some() || !pushed_early.load(std::sync::atomic::Ordering::SeqCst) {
-            self.push_phase_durations(&phases, self.time.since(began), answered.is_none());
+            self.push_phase_durations(&phases, self.time.since(began));
         }
         answered.unwrap_or_else(|| {
             use crate::watch_transitions as wt;
-            let parts = phases.dwell_parts();
-            let (part, store) = wt::open_part(phases.current, &phases.detail, parts.as_ref());
+            let (part, store) = wt::part_of(phases.current, &phases.detail);
             let open = phases.elapsed().as_secs_f64();
-            let seen = match &parts {
-                Some(p) => format!("open {open:.2} s; {}", p.describe()),
-                None => format!("open {open:.2} s"),
-            };
+            let seen = format!("open {open:.2} s");
             let waited = phases.before_start.map_or(String::new(), |b| format!(", the request waited {b:.2} s before the worker started"));
             let why = if store {
                 format!("store unavailable: the {} phase of the observe ({part}) had not answered in its bound of {} s ({seen}{waited})", phases.current, total.as_secs())
@@ -628,7 +604,7 @@ impl Alerted {
         })
     }
 
-    fn push_phase_durations(&self, phases: &Phases, bounded: std::time::Duration, timed_out: bool) {
+    fn push_phase_durations(&self, phases: &Phases, bounded: std::time::Duration) {
         let mut points: Vec<spira_otel::metrics::Point> = phases
             .done
             .iter()
@@ -653,20 +629,6 @@ impl Alerted {
             name: "spira_observe_phase_seconds_open",
             value: phases.elapsed().as_secs_f64(),
         });
-        if let Some(parts) = phases.dwell_parts().filter(|_| timed_out) {
-            points.push(spira_otel::metrics::Point::Gauge {
-                name: "spira_observe_phase_seconds_dwell_run_volume",
-                value: parts.run_volume,
-            });
-            points.push(spira_otel::metrics::Point::Gauge {
-                name: "spira_observe_phase_seconds_dwell_answer",
-                value: parts.answer,
-            });
-            points.push(spira_otel::metrics::Point::Gauge {
-                name: "spira_observe_phase_seconds_dwell_other",
-                value: parts.other,
-            });
-        }
         let sink = spira_otel::metrics::MetricsSink::for_component(
             self.metrics_endpoint.as_deref(),
             "spira-runtime",
@@ -699,6 +661,8 @@ impl Alerted {
             release_repo: String,
             #[serde(default)]
             asked_at_ms: u64,
+            #[serde(default)]
+            dwell: Option<Value>,
         }
         let p: P =
             serde_json::from_str(input).map_err(|e| format!("transitions params unparsed: {e}"))?;
@@ -721,41 +685,23 @@ impl Alerted {
         let mark = |name: &str, repo: &str, at: &str| {
             let _ = marks.send(format!("{began_ms} {name} {repo} {at}"));
         };
-        let dwell_since = std::cell::Cell::new(0u64);
         let phase = |name: &'static str| {
             progress
                 .lock()
                 .unwrap_or_else(|e| e.into_inner())
                 .enter(name);
-            let since = wall_ms();
-            dwell_since.set(since);
-            mark(name, "", &format!("since={since}"));
+            mark(name, "", &format!("since={}", wall_ms()));
             enter(name);
         };
         let ancestor = repo_ancestor(&self.repo_map, &p.release_repo);
+        let facts = self.run_volume.facts(&self.run_dir, &p.releases);
         phase("scheduler");
         let scheduler = spira_config::ticked::status_at(&self.control_socket).ok();
-        phase("dwell");
-        let facts = self.run_volume.facts(&self.run_dir, &p.releases);
+        phase("mark_landed");
         let mut snap = wt::observe(
             &facts,
             &p.release_repo,
-            &|argv| {
-                let called = wall_ms();
-                let since = dwell_since.get();
-                progress.lock().unwrap_or_else(|e| e.into_inner()).call_from =
-                    Some(self.time.now());
-                mark("dwell", "", &format!("since={since} call_from={called}"));
-                enter("dwell_call");
-                let answer = self.lc_json(argv);
-                progress.lock().unwrap_or_else(|e| e.into_inner()).call_to = Some(self.time.now());
-                mark(
-                    "dwell",
-                    "",
-                    &format!("since={since} call_from={called} call_to={}", wall_ms()),
-                );
-                answer
-            },
+            &|_, _| Ok(p.dwell.clone()),
             &ancestor,
             p.window_s,
             scheduler.as_deref(),
@@ -765,7 +711,6 @@ impl Alerted {
             snap.maintenance = facts.maintenance_seen();
         }
         snap.halt = facts.halt.clone();
-        phase("mark_landed");
         wt::mark_landed(&mut snap, &|repo, tip| {
             let (named, root) = match wt::repo_root(&self.repo_map, repo) {
                 Ok(root) => (repo, root),

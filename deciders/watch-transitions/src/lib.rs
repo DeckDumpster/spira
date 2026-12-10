@@ -50,9 +50,12 @@
 
 //!
 //! It does no input or output. A wake asks the observe (`watch.transitions.observe`, run by
-//! `worker-git`) for the dwell and what lies outside the store; the rows' `blocked_by` and the open
-//! rounds are declared store reads, and the batchers' refusals and the landing task's pull request
-//! reads are their carries, declared facts. An observe that fails or times out is followed by
+//! `worker-git`) for what lies outside the store: the release records, the scheduler, and git on the
+//! tips and landed commits of the dwell the wake was handed. The dwell, the rows' `blocked_by` and the
+//! open rounds are declared store reads, and the batchers' refusals and the landing task's pull request
+//! reads are their carries, declared facts. The dwell is asked with the window and `--landed-after`
+//! the carry holds; the observe's answer carries the release records' value and judges nothing
+//! until the dwell was asked with it. An observe that fails or times out is followed by
 //! `watch.transitions.unanswered`, which reads the activation window, the maintenance and the
 //! observe's phase marker. The log line and the publish are requests.
 
@@ -364,6 +367,10 @@ pub struct Snapshot {
     /// Per repo, rounds in flight in any phase; `None` when they could not be counted.
     #[serde(default)]
     pub open_rounds: Option<BTreeMap<String, u64>>,
+    /// The `--landed-after` the release records give. Set, it marks a snapshot whose beads, horizon
+    /// and last the declared dwell supplies, the observe's beads only carrying its marks.
+    #[serde(default)]
+    pub dwell_after: Option<u64>,
     /// Per edge, the owner that acts when the edge's bound expires.
     #[serde(default)]
     pub owners: BTreeMap<String, Owner>,
@@ -534,6 +541,9 @@ pub struct Carry {
     pub halted: String,
     /// The last time a halt was seen: no edge's wait counts from before it.
     pub resumed_at: u64,
+    /// The window and `--landed-after` the next dwell is asked with; the observe's answer sets them.
+    pub dwell_window: u64,
+    pub dwell_after: u64,
     /// The conditions standing, in line order, and what is held on the broker for them.
     pub conditions: Vec<Standing>,
     pub published: Published,
@@ -1241,6 +1251,7 @@ pub fn snapshot_of(
         maintenance: None,
         landed_after,
         open_rounds: None,
+        dwell_after: None,
         owners: BTreeMap::new(),
         halt: None,
         landing_quiet_s: None,
@@ -1437,7 +1448,6 @@ pub fn part_of(phase: &str, repo: &str) -> (String, bool) {
     };
     match phase {
         "scheduler" => ("the scheduler's status".into(), false),
-        "dwell" => ("store read: dwell".into(), true),
         "blocked" => ("store read: the prerequisite list".into(), true),
         "open_rounds" => ("store read: the open-rounds list".into(), true),
         "mark_landed" => (format!("landed ancestry (git{git})"), false),
@@ -1446,69 +1456,6 @@ pub fn part_of(phase: &str, repo: &str) -> (String, bool) {
             false,
         ),
         _ => ("the observe's own start".into(), false),
-    }
-}
-
-/// Where the seconds of an open `dwell` went: the run-volume files read before the store call, the call
-/// itself, and the rest.
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub struct DwellParts {
-    pub run_volume: f64,
-    pub answer: f64,
-    pub other: f64,
-    pub held: Held,
-}
-
-/// Which part of an open `dwell` is the one running.
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub enum Held {
-    RunVolume,
-    Answer,
-    After,
-}
-
-impl DwellParts {
-    /// From seconds into the phase: when it has been open, and when the call began and ended.
-    pub fn of(open: f64, call_from: Option<f64>, call_to: Option<f64>) -> Self {
-        let Some(from) = call_from.map(|f| f.min(open)) else {
-            return DwellParts {
-                run_volume: open,
-                answer: 0.0,
-                other: 0.0,
-                held: Held::RunVolume,
-            };
-        };
-        let to = call_to.map_or(open, |t| t.clamp(from, open));
-        DwellParts {
-            run_volume: from,
-            answer: to - from,
-            other: open - to,
-            held: if call_to.is_none() {
-                Held::Answer
-            } else {
-                Held::After
-            },
-        }
-    }
-
-    pub fn describe(&self) -> String {
-        format!(
-            "run-volume reads {:.2} s, waiting on the answer {:.2} s, other {:.2} s",
-            self.run_volume, self.answer, self.other
-        )
-    }
-}
-
-/// The part a phase is, with an open `dwell` told apart by which of its parts held: only the store's
-/// answer is a store read.
-pub fn open_part(phase: &str, repo: &str, parts: Option<&DwellParts>) -> (String, bool) {
-    match (phase, parts) {
-        ("dwell", Some(p)) => match p.held {
-            Held::Answer => ("store read: dwell".into(), true),
-            Held::After => ("the dwell phase after the call answered".into(), false),
-            Held::RunVolume => ("the run-volume reads of the dwell phase".into(), false),
-        },
-        _ => part_of(phase, repo),
     }
 }
 
@@ -1754,6 +1701,8 @@ pub use crate::watch_throughput::BATCHERS;
 pub const LANDING: &str = "landing";
 /// The declared read of the waiting rows' `blocked_by`.
 pub const BLOCKED: &str = "blocked";
+/// The declared read of every waiting record and the landings, `spira-lc dwell`.
+pub const DWELL: &str = "dwell";
 /// The declared read of the rounds, for the open ones per repo.
 pub const BATCHES: &str = "batches";
 
@@ -1906,10 +1855,19 @@ fn carried<T: serde::de::DeserializeOwned>(facts: Result<&Facts, &str>, task: &s
 }
 
 /// What the observe is asked: the time, the audit window, the gate slots, the release records
-/// and repo, and what is published.
-pub fn observe_input(cfg: &Config, now_ms: u64, published: &Published) -> String {
+/// and repo, what is published, and the dwell this turn fetched (`null` when it could not).
+pub fn observe_input(
+    cfg: &Config,
+    now_ms: u64,
+    published: &Published,
+    facts: Result<&Facts, &str>,
+) -> String {
+    let dwell = facts
+        .ok()
+        .and_then(|f| f.read(DWELL).ok())
+        .and_then(|text| serde_json::from_str::<serde_json::Value>(text).ok());
     conditions::asked_with(
-        serde_json::json!({ "now": now_ms / 1000, "window_s": cfg.window_s(), "certify_par": cfg.certify_par, "releases": cfg.releases, "release_repo": cfg.release_repo, "asked_at_ms": now_ms }),
+        serde_json::json!({ "now": now_ms / 1000, "window_s": cfg.window_s(), "certify_par": cfg.certify_par, "releases": cfg.releases, "release_repo": cfg.release_repo, "asked_at_ms": now_ms, "dwell": dwell }),
         TAG,
         published,
     )
@@ -1929,6 +1887,11 @@ impl Default for Decide {
             text(&["list", "--state", "SUBMITTED,CERTIFIED"]),
         ));
         asks.push(Ask::read(BATCHES, text(&["list", "--batches"])));
+        let mut dwell = text(&["dwell", "--window"]);
+        dwell.push(decider::Arg::carried("/dwell_window", "0")); // not a path: a JSON pointer into the carry
+        dwell.push(decider::Arg::text("--landed-after"));
+        dwell.push(decider::Arg::carried("/dwell_after", "0")); // not a path: a JSON pointer into the carry
+        asks.push(Ask::read(DWELL, dwell));
         Decide { asks }
     }
 }
@@ -1943,6 +1906,58 @@ fn judged(was: &Carry, snap: Snapshot, input: &Input<'_, Carry, Config>) -> Deci
         carry,
         next_wake_ms,
     }
+}
+
+/// `snap` with the beads, horizon and last the dwell answers; each bead keeps the marks the observe
+/// made of the same tip.
+pub fn with_dwell(mut snap: Snapshot, dwell: &serde_json::Value) -> Result<Snapshot, String> {
+    let fresh = snapshot_of(dwell, None, BTreeMap::new())?;
+    let marked: BTreeMap<&str, &Bead> = snap.beads.iter().map(|b| (b.id.as_str(), b)).collect();
+    let beads = fresh
+        .beads
+        .into_iter()
+        .map(|mut b| {
+            if let Some(m) = marked.get(b.id.as_str()).filter(|m| m.tip == b.tip) {
+                (b.landed, b.gate, b.pr) = (m.landed, m.gate.clone(), m.pr.clone());
+            }
+            b
+        })
+        .collect();
+    snap.beads = beads;
+    snap.horizon = fresh.horizon;
+    snap.last = fresh.last;
+    Ok(snap)
+}
+
+/// Judges a snapshot on this turn's dwell, once that was asked with the configured window and the
+/// release records' `--landed-after`; else carries them and wakes at once.
+fn dwelt(was: &Carry, snap: Snapshot, after: u64, input: &Input<'_, Carry, Config>) -> Decision<Carry> {
+    let (window, now_ms) = (input.config.window_s(), input.now_ms);
+    if (was.dwell_window, was.dwell_after) != (window, after) {
+        return Decision {
+            effects: vec![Effect::CarryUnjournaled],
+            carry: Carry {
+                dwell_window: window,
+                dwell_after: after,
+                ..was.clone()
+            },
+            next_wake_ms: Some(now_ms),
+        };
+    }
+    let read = input
+        .facts
+        .map_err(str::to_string)
+        .and_then(|f| f.read(DWELL).map(str::to_string))
+        .and_then(|text| serde_json::from_str::<serde_json::Value>(&text).map_err(|e| e.to_string()))
+        .and_then(|dwell| with_dwell(snap.clone(), &dwell));
+    let snap = read.unwrap_or_else(|why| Snapshot {
+        activated_at: snap.activated_at,
+        activation: snap.activation.clone(),
+        maintenance: snap.maintenance.clone(),
+        halt: snap.halt.clone(),
+        ..blind(&format!("spira-lc dwell: {why}"))
+    });
+    judged(was, snap, input)
 }
 
 fn unanswered_after(asked: &Asked, why: String, timed_out: bool, now_ms: u64) -> Effect {
@@ -1976,6 +1991,8 @@ impl Decider for Decide {
         decider::Row::Map("working_from"),
         decider::Row::Field("halted"),
         decider::Row::Field("resumed_at"),
+        decider::Row::Field("dwell_window"),
+        decider::Row::Field("dwell_after"),
         decider::Row::Field("conditions"),
         decider::Row::Map("published"),
         decider::Row::Field("logged"),
@@ -2007,7 +2024,7 @@ impl Decider for Decide {
                 let observe = Request {
                     name: OBSERVE.into(),
                     key: OBSERVE.into(),
-                    input: observe_input(cfg, now_ms, &was.published),
+                    input: observe_input(cfg, now_ms, &was.published, input.facts),
                     deadline_ms: DEADLINE_MS,
                 };
                 return decided(next, vec![Effect::Probe(observe)]);
@@ -2022,7 +2039,10 @@ impl Decider for Decide {
         };
         match (asked.name.as_str(), outcome) {
             (OBSERVE, Outcome::Succeeded(body)) => match serde_json::from_str::<Snapshot>(body) {
-                Ok(snap) => judged(was, snap, input),
+                Ok(snap) => match snap.dwell_after {
+                    Some(after) if snap.readable => dwelt(was, snap, after, input),
+                    _ => judged(was, snap, input),
+                },
                 Err(e) => again(format!("the observe answer did not parse: {e}"), false),
             },
             (OBSERVE, Outcome::Failed(body)) => again(
