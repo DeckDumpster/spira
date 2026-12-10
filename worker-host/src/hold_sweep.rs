@@ -5,8 +5,8 @@ use std::path::Path;
 use std::sync::{Arc, Mutex, OnceLock};
 
 use deciders::hold_sweep::{
-    stem, Answer, CaseCall, CaseOp, CaseState, CaseView, Filing, Observed, Record, Start, Sweep,
-    VerdictKind,
+    stem, Answer, CaseCall, CaseOp, CaseRef, CaseState, CaseView, Filing, Observed, Record, Start,
+    Sweep, VerdictKind,
 };
 use reconciler::hold_sweep::{Filing as Bead, FilingKind};
 use spira_config::hold_diagnosis::{self as diagnosis, Case, Kind};
@@ -31,7 +31,7 @@ impl ::reconciler::Host for ProgramHost {
     }
 
     fn send_mail(&self, _: &::reconciler::Mail) -> Result<(), String> {
-        Err("no mail sender configured".into())
+        Err("a reconciler mail is the decider's reconciler.mail request, which this program does not send".into())
     }
 
     fn ref_sha(&self, repo: &Path, name: &str) -> ::reconciler::Ref {
@@ -345,6 +345,58 @@ mod tests {
         let view = view_of(&path);
         assert!(view.case.unwrap_err().contains("not a hold-diagnosis case"));
         assert_eq!(view.answer, Ok(None));
+    }
+
+    fn called(dir: &testkit::TempDir, op: CaseOp) -> Result<String, String> {
+        let world = World {
+            run_dir: dir.path().to_path_buf(),
+            ..World::default()
+        };
+        let call = CaseCall {
+            case: CaseRef {
+                bead: "sp-x".into(),
+                trigger: "breaker".into(),
+                id: "7".into(),
+            },
+            op,
+        };
+        Hold(&world).hold_sweep_case(&serde_json::to_string(&call).unwrap())
+    }
+
+    #[test_id(t7zsjvz)]
+    #[test]
+    fn a_step_marked_is_recorded_once_in_the_case_and_closing_the_case_removes_it() {
+        let dir = testkit::TempDir::new("hold-sweep-case");
+        let path = diagnosis::case_path(dir.path(), "sp-x", "breaker", "7");
+        let open = Case {
+            done: vec![],
+            ..case("sp-diag")
+        };
+        diagnosis::write_case(&path, &open).unwrap();
+        assert_eq!(called(&dir, CaseOp::Mark("note".into())), Ok("note".into()));
+        assert_eq!(called(&dir, CaseOp::Mark("note".into())), Ok("note".into()));
+        assert_eq!(view_of(&path).case.unwrap().done, ["note"]);
+        assert_eq!(called(&dir, CaseOp::Close), Ok("sp-x-breaker-7".into()));
+        assert!(!path.exists());
+    }
+
+    #[test_id(tbcp2zw)]
+    #[test]
+    fn a_request_the_program_cannot_read_fails_naming_why_and_touches_no_case() {
+        let dir = testkit::TempDir::new("hold-sweep-junk-call");
+        let world = World {
+            run_dir: dir.path().to_path_buf(),
+            ..World::default()
+        };
+        for run in [
+            Hold(&world).hold_sweep_case("{"),
+            Hold(&world).hold_sweep_start("{"),
+            Hold(&world).hold_sweep_file("{"),
+            Hold(&world).hold_sweep_record("{"),
+        ] {
+            assert!(run.is_err());
+        }
+        assert!(!diagnosis::dir(dir.path()).exists());
     }
 
     #[test_id(t5frzx3)]

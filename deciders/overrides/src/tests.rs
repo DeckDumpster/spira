@@ -54,7 +54,7 @@ fn held(why: &str) -> Carry {
 #[test]
 fn a_wake_probes_one_pass_and_asks_again_after_the_interval() {
     let d = turn(&Carry::default(), &Event::Woke, &[]);
-    let [Effect::Probe(r)] = &d.effects[..] else {
+    let [Effect::Probe(r), Effect::CarryUnjournaled] = &d.effects[..] else {
         panic!("{:?}", d.effects);
     };
     assert_eq!((r.name.as_str(), r.deadline_ms), (APPLY, 120_000));
@@ -160,13 +160,13 @@ fn a_pass_a_stopped_process_lost_or_a_shadowed_one_changes_nothing_either_way() 
 #[test]
 fn a_wake_says_again_what_is_held_and_a_wake_with_nothing_held_says_nothing() {
     let d = turn(&held("bad"), &Event::Woke, &[]);
-    let [_, Effect::Request(again)] = &d.effects[..] else {
+    let [_, _, Effect::Request(again)] = &d.effects[..] else {
         panic!("{:?}", d.effects);
     };
     assert_eq!(again.name, PUBLISH);
     assert_eq!(again.key, held_key(NAME, NOW));
     assert!(again.input.contains("apply pass failed: bad"));
-    assert_eq!(turn(&Carry::default(), &Event::Woke, &[]).effects.len(), 1);
+    assert_eq!(turn(&Carry::default(), &Event::Woke, &[]).effects.len(), 2);
 }
 
 #[test_id(tbnzz2y)]
@@ -190,4 +190,35 @@ fn a_publish_lost_at_restart_is_said_again_only_while_it_is_still_held() {
     };
     assert_eq!(published(&turn(&before, &event, &[])).len(), 1);
     assert!(turn(&Carry::default(), &event, &[]).effects.is_empty());
+}
+
+#[test_id(tuf1yn3)]
+#[test]
+fn a_wake_inside_the_deadline_of_the_pass_it_asked_for_probes_again_only_after_it_and_a_land_leg_always_asks() {
+    let first = turn(&Carry::default(), &Event::Woke, &[]);
+    assert_eq!(first.carry.probing_until, NOW + 120_000);
+    let inside = turn(&first.carry, &Event::Woke, &[]);
+    assert!(inside.effects.is_empty(), "{:?}", inside.effects);
+    assert_eq!(inside.next_wake_ms, Some(NOW + INTERVAL_MS));
+    let landed = turn(&first.carry, &Event::Woke, &[landing_ended()]);
+    assert!(matches!(&landed.effects[..], [Effect::Request(_)]), "{:?}", landed.effects);
+    let past = Carry {
+        probing_until: NOW,
+        ..Carry::default()
+    };
+    assert!(matches!(&turn(&past, &Event::Woke, &[]).effects[0], Effect::Probe(_)));
+    let answered = turn(&first.carry, &applied(Outcome::Succeeded(String::new())), &[]);
+    assert_eq!(answered.carry.probing_until, 0);
+    assert_eq!(answered.effects, [Effect::CarryUnjournaled]);
+}
+
+#[test_id(t7k19cl)]
+#[test]
+fn the_wait_on_a_pass_is_never_journaled_with_the_state() {
+    let held = Carry {
+        probing_until: 9,
+        ..Carry::default()
+    };
+    let rows = |c: &Carry| task_kernel::decide::split::<Decide>(&serde_json::to_string(c).unwrap());
+    assert_eq!(rows(&held), rows(&Carry::default()));
 }

@@ -25,6 +25,13 @@ const SUBJECT: &str = "all";
 #[serde(default)]
 pub struct Carry {
     pub watch: Watching,
+    /// When the pass a probe asked for stops being waited on; held in memory only, as the probe is.
+    #[serde(skip_serializing_if = "is_zero")]
+    pub probing_until: u64,
+}
+
+fn is_zero(n: &u64) -> bool {
+    *n == 0
 }
 
 pub struct Config {
@@ -60,11 +67,15 @@ impl Decide {
     fn woke(&self, input: &Input<'_, Carry, Config>) -> Decision<Carry> {
         let (at, carry) = (input.now_ms, input.carried);
         let apply = |key: String| request(key, APPLY, String::new(), APPLY_DEADLINE_MS);
-        let mut effects = vec![if land_leg_ended(input.delivered) {
-            Effect::Request(apply(format!("{NAME}:land:{at}")))
-        } else {
-            Effect::Probe(apply(format!("{NAME}:apply:{at}")))
-        }];
+        let mut next = carry.clone();
+        let mut effects = vec![];
+        if land_leg_ended(input.delivered) {
+            effects.push(Effect::Request(apply(format!("{NAME}:land:{at}"))));
+        } else if at >= carry.probing_until {
+            effects.push(Effect::Probe(apply(format!("{NAME}:apply:{at}"))));
+            next.probing_until = at + APPLY_DEADLINE_MS;
+            effects.push(Effect::CarryUnjournaled);
+        }
         let held = carried(NAME, &carry.watch.published);
         if !held.is_empty() {
             effects.push(Effect::Request(request(
@@ -76,7 +87,7 @@ impl Decide {
         }
         Decision {
             effects,
-            carry: carry.clone(),
+            carry: next,
             next_wake_ms: Some(at + input.config.interval_ms),
         }
     }
@@ -99,10 +110,17 @@ impl Decide {
                 })
             })
             .collect();
-        let mut next = carry.clone();
+        let mut next = Carry {
+            probing_until: 0,
+            ..carry.clone()
+        };
         let change = next.watch.pass(NAME, held, input.now_ms);
+        let mut effects: Vec<Effect> = change.map(Effect::Publish).into_iter().collect();
+        if effects.is_empty() && next != *carry {
+            effects.push(Effect::CarryUnjournaled);
+        }
         Decision {
-            effects: change.map(Effect::Publish).into_iter().collect(),
+            effects,
             carry: next,
             next_wake_ms: None,
         }

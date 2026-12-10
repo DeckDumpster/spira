@@ -123,3 +123,18 @@ fn the_state_the_earlier_release_journaled_is_resumed_so_a_held_failure_is_said_
     let cleared = said.last().unwrap();
     assert_eq!(cleared["clear"].as_array().map(Vec::len), Some(1), "{said:?}");
 }
+
+#[test_id(t7veld1)]
+#[test]
+fn a_pass_still_inside_its_deadline_is_not_asked_for_again_by_the_next_wake() {
+    let (declared, reg) = registered();
+    let (_, stream, tick) = task_kernel::decide::boot(&declared.name);
+    let mut rig = TaskRig::new(1, reg)
+        .unwrap()
+        .hanging(ov::APPLY)
+        .double(ov::PUBLISH, |_| Ok(String::new()));
+    rig.tick(stream, tick).unwrap();
+    assert_eq!(asked(&rig, ov::APPLY), 1);
+    rig.advance(GAP_MS).unwrap();
+    assert_eq!(asked(&rig, ov::APPLY), 1, "{:?}", rig.requested());
+}
