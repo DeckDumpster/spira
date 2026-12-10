@@ -6,10 +6,15 @@
 #[macro_use]
 extern crate spira_test_id;
 
+pub mod alerted;
 pub mod ci_spill;
+pub mod batcher_forge;
+pub mod batcher_local;
 pub mod env;
+pub mod halt;
 pub mod run;
 pub mod steward_change;
+pub mod transitions;
 
 use std::io::{BufRead, Write};
 

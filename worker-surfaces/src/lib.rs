@@ -7,11 +7,17 @@
 extern crate spira_test_id;
 
 pub mod cr_cadence;
+pub mod alert;
+pub mod cockpit_ensure;
+pub mod concierge_ensure;
 pub mod env;
+pub mod incident_probe;
 pub mod mail;
 pub mod margin_comments;
 pub mod review_topics;
+pub mod mail_wake;
 pub mod run;
+pub mod throughput;
 
 use std::io::{BufRead, Write};
 

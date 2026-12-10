@@ -1,0 +1,5 @@
+name = "mail.wake"
+mode = "act"
+effects = ["mail.wake.observe", "mail.wake.wake"]
+signal = ["mail.wake.observe", "mail.wake.wake"]
+keys = ["SPIRA_MAIL_READERS", "SPIRA_MAIL", "SPIRA_MAIL_SETTLE", "SPIRA_MAIL_SETTLE_EVENT", "SPIRA_MAIL_WAKE_BACKOFF"]

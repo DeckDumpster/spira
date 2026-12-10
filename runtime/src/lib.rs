@@ -6,7 +6,7 @@
 #[macro_use]
 extern crate spira_test_id;
 pub mod bridge;
-pub mod calendar;
+pub use decider::calendar;
 pub mod changes;
 pub mod conformance;
 pub mod engine;

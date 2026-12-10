@@ -68,17 +68,14 @@ pub fn compose(settings: &Settings, edges: Edges) -> Hosted {
         settings.host.metrics_endpoint.as_deref(),
         "spira-runtime",
     )));
-    let operator_mail = edges.mail.clone().for_operator();
-    let concierge_mail = edges.mail.for_concierge();
+    let operator_mail = edges.mail.for_operator();
     let effects = Arc::new(Effects {
         heartbeat_url: settings.heartbeat_url.clone(),
         dial: edges.dial.clone(),
         refs: refs(edges.dial.clone()),
         pr_topics: runtime_host::pr_topics::PrPublishers::dialing(edges.dial),
         world: settings.world.clone(),
-        alerted: tasks_alert::world::Alerted::new(settings.world.clone()),
         mail: Some(Arc::new(operator_mail)),
-        concierge_mail: Some(Arc::new(concierge_mail)),
         units: Some(edges.units.units()),
         board: Some(board.clone()),
         forge_catchup: Some(catchup.clone()),

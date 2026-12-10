@@ -15,7 +15,11 @@ pub mod exec;
 pub mod flow_watch;
 pub mod hold_sweep;
 pub mod overrides;
+pub mod incident_probe;
+pub mod off_box;
+pub mod persona_ops;
 pub mod run;
+pub mod store_unit;
 pub mod unit_usage;
 pub mod writer_grants;
 

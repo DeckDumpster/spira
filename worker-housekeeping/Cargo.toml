@@ -20,12 +20,14 @@ path = "src/main.rs"
 test = false
 
 [features]
-integration = ["spira-test-id/integration", "testkit/integration", "runtime/integration", "spira-config/integration", "ports/integration", "spira-otel/integration", "tasks-sweeps/integration", "tasks-sentinel/integration", "hel/integration", "spira-pub/integration", "spira-store/integration", "store-view/integration", "task-kernel/integration"]
+integration = ["deciders/integration", "spira-test-id/integration", "testkit/integration", "runtime/integration", "spira-config/integration", "ports/integration", "spira-otel/integration", "tasks-sweeps/integration", "tasks-sentinel/integration", "hel/integration", "spira-pub/integration", "spira-store/integration", "store-view/integration", "task-kernel/integration"]
 
 [dependencies]
+deciders = { path = "../deciders" }
 hel = { path = "../hel" }
 ports = { path = "../ports" }
 runtime = { path = "../runtime" }
+serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["preserve_order"] }
 spira-config = { path = "../spira-config" }
 spira-otel = { path = "../spira-otel" }

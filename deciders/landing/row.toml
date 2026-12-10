@@ -1,0 +1,13 @@
+stream = "task.landing"
+
+[pools]
+"landing.observe" = "store"
+"landing.deliver_pr_merged" = "store"
+"landing.deliver_by_content" = "store"
+"landing.reopen" = "store"
+"landing.ask" = "store"
+"landing.rebase" = "git"
+"landing.confine" = "git"
+"landing.force_push" = "git"
+"landing.pr_create" = "forge"
+"landing.pr_automerge" = "forge"

@@ -12,11 +12,17 @@ use crate::control::store::{Observed, Prepared, Settled, Store};
 use crate::{flag, CANNOT_TELL, REFUSED};
 
 /// The verbs this module answers.
-pub const VERBS: &[&str] = &["submit-prepared", "submit-attempt", "reject-attempt"];
+pub const VERBS: &[&str] = &[
+    "submit-observe",
+    "submit-prepared",
+    "submit-attempt",
+    "reject-attempt",
+];
 
 pub fn run<B: Backend>(store: &Store<B>, args: &[String], call: &Call) -> (i32, String) {
     let rest = &args[1..];
     match args.first().map(String::as_str) {
+        Some("submit-observe") => observe(store, rest),
         Some("submit-prepared") => submit(store, rest, call),
         Some("submit-attempt") => attempt(store, rest),
         Some("reject-attempt") => reject(store, rest, call),
@@ -80,11 +86,34 @@ fn submit<B: Backend>(store: &Store<B>, args: &[String], call: &Call) -> (i32, S
     }
 }
 
+/// `submit-observe <id>`: the row, fence and revisions a submit is prepared against.
+fn observe<B: Backend>(store: &Store<B>, args: &[String]) -> (i32, String) {
+    let Some(id) = args.first() else {
+        return (CANNOT_TELL, "submit-observe: missing <id>".into());
+    };
+    match store.observe(id) {
+        Ok(Some(o)) => (0, serde_json::to_string(&o).unwrap_or_default()),
+        Ok(None) => (CANNOT_TELL, format!("work submit: no bead row for {id}")),
+        Err(e) => unavailable(e),
+    }
+}
+
 /// `submit-attempt <attempt>`: `{"answer": "applied"|"refused"|"rejected"|"not_applied", ...}`.
+/// `submit-attempt <id> <attempt>`: the same record as one of the four submit outcomes.
 fn attempt<B: Backend>(store: &Store<B>, args: &[String]) -> (i32, String) {
-    let Some(attempt) = args.first() else {
+    let Some(attempt) = args.last() else {
         return (CANNOT_TELL, "submit-attempt: missing <attempt>".into());
     };
+    if args.len() == 2 {
+        let out = match store.settled(attempt) {
+            Ok(Some(s)) => crate::work::submit_steps::outcome_of_settled(&s),
+            Ok(None) => crate::work::submit_steps::Outcome::unavailable(format!(
+                "no apply is recorded under attempt {attempt}; it never committed, so apply it again under the same attempt"
+            )),
+            Err(e) => crate::work::submit_steps::Outcome::unavailable(format!("unavailable: {e}")),
+        };
+        return out.verb_answer();
+    }
     match store.settled(attempt) {
         Ok(Some(s)) => (0, serde_json::to_string(&s).unwrap_or_default()),
         Ok(None) => (0, r#"{"answer":"not_applied"}"#.into()),

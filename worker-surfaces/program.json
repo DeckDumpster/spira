@@ -21,6 +21,8 @@
     "watch.backup_age.mail",
     "watch.store_unit.mail",
     "incident.probe.send",
+    "watch.throughput.file",
+    "watch.throughput.close",
     "incident.alarms.page",
     "incident.alarms.floor_ask",
     "mail.answers.inbox",

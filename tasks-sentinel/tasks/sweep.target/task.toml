@@ -1,3 +1,0 @@
-name = "sweep.target"
-mode = "act"
-group = "tasks_sentinel::sweep_target"

@@ -1,0 +1,5 @@
+name = "incident.probe"
+mode = "act"
+effects = ["incident.probe.observe", "incident.probe.send"]
+signal = ["incident.probe.observe", "incident.probe.send"]
+keys = ["SPIRA_RUN"]

@@ -1,3 +1,0 @@
-name = "cockpit.ensure"
-mode = "act"
-group = "tasks_cockpit::cockpit_ensure"

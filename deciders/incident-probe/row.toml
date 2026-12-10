@@ -1,0 +1,6 @@
+[period]
+duty = "probe"
+why = "an hourly end-to-end probe mail, with nothing to wake on"
+
+[pools]
+"incident.probe.send" = "store"

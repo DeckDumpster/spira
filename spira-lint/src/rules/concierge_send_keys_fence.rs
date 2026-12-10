@@ -19,7 +19,7 @@ const KEYS_ALLOWED: &[&str] = &["concierge.sh", "cockpit/"];
 /// verb.
 const WAKE_ALLOWED: &[&str] = &[
     "concierge.sh",
-    "tasks-cockpit/src/mail_wake.rs",
+    "worker-surfaces/src/mail_wake.rs",
     "spira/conf.sh",
     "spira/conf.d/",
     "spira/config-delta.toml",
@@ -135,7 +135,10 @@ mod tests {
     fn a_wake_caller_is_flagged_and_the_documented_callers_are_not() {
         let rogue = b"#!/usr/bin/env bash\nconcierge.sh wake \"hi\"\n\"$CONCIERGE\" wake x\n";
         assert_eq!(scan("spira/rogue.sh", rogue).len(), 2);
-        assert!(scan("tasks-cockpit/src/mail_wake.rs", rogue).is_empty());
+        assert!(scan("worker-surfaces/src/mail_wake.rs", rogue).is_empty());
+        for other in ["worker-surfaces/src/run.rs", "worker-surfaces/src/mail.rs"] {
+            assert_eq!(scan(other, rogue).len(), 2, "{other}");
+        }
     }
 
     #[test_id(tnboo4t)]
@@ -143,7 +146,8 @@ mod tests {
     fn a_rust_wake_call_is_flagged_outside_the_mail_wake_task() {
         let rogue = b"Command::new(c).arg(\"wake\").arg(line);\n";
         assert_eq!(scan("spira-runtime/src/other.rs", rogue).len(), 1);
-        assert!(scan("tasks-cockpit/src/mail_wake.rs", rogue).is_empty());
+        assert_eq!(scan("worker-surfaces/src/run.rs", rogue).len(), 1);
+        assert!(scan("worker-surfaces/src/mail_wake.rs", rogue).is_empty());
     }
 
     #[test_id(tymiac8)]

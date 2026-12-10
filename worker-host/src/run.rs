@@ -2,8 +2,9 @@
 //! in-runner refusals it made there.
 
 use runtime::units;
-use tasks_alert::{incident_probe, watch_store_unit};
-use tasks_intake::{intake_filings, persona_ops};
+use tasks_intake::intake_filings;
+
+use crate::persona_ops;
 use tasks_reconcile::asks_verify;
 use tasks_sentinel::acts;
 use tasks_sentinel::sentinel_call;
@@ -116,8 +117,11 @@ pub const TABLE: &[(&str, Runner)] = &[
     (deciders::overrides::APPLY, |env, _input| {
         crate::overrides::apply(&env.overrides_dir, &env.overrides_held)
     }),
-    (watch_store_unit::OBSERVE, |env, _input| {
-        watch_store_unit::observe(env.units.as_deref())
+    (deciders::watch_store_unit::OBSERVE, |env, _input| {
+        crate::store_unit::observe(env.units.as_deref())
+    }),
+    (deciders::watch_off_box::OBSERVE, |env, _input| {
+        crate::off_box::observe(&env.run_dir)
     }),
     (deciders::watch_dwarf_usage::SAMPLE, |env, _input| {
         crate::dwarf_usage::sample(&env.usage_roots, env.metrics_endpoint.as_deref())
@@ -132,8 +136,8 @@ pub const TABLE: &[(&str, Runner)] = &[
     (deciders::watch_backup_age::OBSERVE, |_env, _input| {
         crate::backup_age::observe()
     }),
-    (incident_probe::OBSERVE, |_env, _input| {
-        incident_probe::observe()
+    (deciders::incident_probe::OBSERVE, |_env, _input| {
+        crate::incident_probe::observe()
     }),
     (deciders::design_asks::OBSERVE, |env, input| {
         crate::design_pages::observe(&env.wiki, &env.mail, &env.run_dir, input)

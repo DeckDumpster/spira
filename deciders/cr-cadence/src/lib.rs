@@ -247,7 +247,7 @@ impl Decider for Decide {
     type State = Carry;
     type Config = Config;
 
-    const WATCHES: &'static [Watch] = &[Watch::SubTreeTo(Root::Run, "cr", 1)];
+    const WATCHES: &'static [Watch] = &[Watch::UnderTo(Root::Run, "cr", 1)];
 
     fn min_gap_ms(config: &Config) -> u64 {
         config.interval_ms

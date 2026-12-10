@@ -1359,7 +1359,7 @@ pub use mending::MendRecord;
 pub use mending::{MendingRecord, Move, Stepped};
 pub use readiness::{Judged, Pass};
 pub use rounds::{Cut, Ran, Turned, Withdrawn};
-pub use submits::{Observed, Prepared, Settled};
+pub use submits::{Kept, Observation, Observed, Prepared, Reason, Receipt, Settled};
 
 #[cfg(test)]
 mod tests;

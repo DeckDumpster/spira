@@ -1,0 +1,25 @@
+name = "hel.sweep"
+mode = "act"
+wakes = ["lifecycle/", "planning/", "readiness/", "deliveries/"]
+reads = ["locks/lifecycle/"]
+effects = [
+    "hel.sweep.observe",
+    "hel.sweep.pr_tip",
+    "hel.sweep.send",
+    "hel.sweep.content_on_base",
+    "hel.sweep.close_on_land",
+    "hel.sweep.archive",
+    "hel.sweep.free_worktree",
+    "hel.sweep.orphan_worktree",
+    "hel.sweep.prune",
+]
+keys = [
+    "SPIRA_RUNTIME_HEL_SWEEP_BUDGET_SECS",
+    "SPIRA_RUN",
+    "SPIRA_REAPLOG",
+    "SPIRA_SUBMITTED_LABEL",
+    "SPIRA_GH",
+    "SPIRA_GH_TIMEOUT",
+    "SPIRA_RELEASE",
+    "SPIRA_HEL_PACE_MS",
+]

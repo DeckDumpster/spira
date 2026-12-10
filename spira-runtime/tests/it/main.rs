@@ -7,7 +7,7 @@ extern crate spira_test_id;
 
 use std::sync::Arc;
 
-use runtime::host::VirtualDriver;
+use runtime::host::{EffectRunner, VirtualDriver};
 use runtime::ports::{Clock, VirtualClock};
 use runtime::{Engine, MemJournal};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -269,4 +269,66 @@ fn the_service_prunes_a_family_through_the_running_program_and_fails_the_request
             .any(|(n, _)| n == &format!("{OTHER_TASK}.observe")),
         "the other task's row was asked after the prune failed: {said:#?}"
     );
+}
+
+fn sweep_requests() -> [runtime::EffectSpec; 2] {
+    let target = r#"{"repo":"no-such-repo","id":"sp-x","br":"spira/sp-x","tip":"abc"}"#;
+    ["hel.sweep.content_on_base", "hel.sweep.close_on_land"]
+        .map(|name| runtime::EffectSpec::keyed(name, "sp-x:abc", target, 5_000))
+}
+
+fn effects_over(w: &World, bin: &std::path::Path, start: bool) -> (Effects, Arc<AtomicBool>) {
+    let home = spira_config::resolve::locate_home_for_process().unwrap();
+    let gone = Arc::new(AtomicBool::new(false));
+    let once = Once {
+        dir: bin.to_path_buf(),
+        env: vec![
+            (
+                spira_config::process::TOML_ENV,
+                w.toml.to_string_lossy().into_owned(),
+            ),
+            ("SPIRA_HOME", home.to_string_lossy().into_owned()),
+        ],
+        gone: gone.clone(),
+        started: AtomicBool::new(!start),
+    };
+    let programs = Hosted::new([WORKER.to_string()], Arc::new(once));
+    let programs = programs.running(
+        WORKER,
+        groups::all()
+            .flat_map(|t| t.effects.iter().map(|e| e.to_string()))
+            .filter(|e| e.starts_with("hel.sweep.")),
+    );
+    (
+        Effects {
+            programs: Some(Arc::new(programs)),
+            ..Effects::default()
+        },
+        gone,
+    )
+}
+
+#[test_id(thsw8pr)]
+#[test]
+fn hel_sweeps_two_scheduler_run_requests_are_answered_by_the_running_program_and_fail_naming_it_when_it_is_not() {
+    let w = world();
+    let bin = testkit::bin_exe(WORKER);
+    let bin = bin.parent().unwrap();
+
+    let (effects, _gone) = effects_over(&w, bin, true);
+    for spec in sweep_requests() {
+        let why = effects.run(&spec.key, &spec).unwrap_err();
+        assert!(
+            why.contains("no configured checkout"),
+            "the program answered {}: {why}",
+            spec.name
+        );
+    }
+
+    let (effects, gone) = effects_over(&w, bin, false);
+    gone.store(true, Ordering::SeqCst);
+    for spec in sweep_requests() {
+        let why = effects.run(&spec.key, &spec).unwrap_err();
+        assert!(why.contains(WORKER), "{}: {why}", spec.name);
+    }
 }

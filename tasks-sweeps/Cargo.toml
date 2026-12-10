@@ -5,7 +5,7 @@ version = "0.1.0"
 edition = "2021"
 publish = false
 autotests = false
-description = "tasks-sweeps — the scheduler's sweep tasks: hel.sweep, hel.reap_stale, hel.reap_terminal, lc.ship, mail.tidy, the round-VM section, sweep.archive, sweep.reclaim and sweep.tsd."
+description = "tasks-sweeps — the scheduler's sweep tasks: lc.ship, mail.tidy, the round-VM section, sweep.archive, sweep.reclaim and sweep.tsd."
 
 [package.metadata.spira]
 test-bins = ["spira-config", "spira-lc"]
@@ -13,11 +13,6 @@ test-bins = ["spira-config", "spira-lc"]
 [lib]
 name = "tasks_sweeps"
 path = "src/lib.rs"
-
-[[test]]
-name = "hel_sweep"
-path = "tasks/hel.sweep/it.rs"
-required-features = ["integration"]
 
 [features]
 integration = ["bead/integration", "decider/integration", "deciders/integration", "ctx-meter/integration", "hel/integration", "install/integration", "mail/integration", "reclaim/integration", "round-vm/integration", "runtime/integration", "spira-config/integration", "spira-otel/integration", "spira-pub/integration", "spira-store/integration", "spira-test-id/integration", "spira-world/integration", "state-store-sqlite/integration", "store-view/integration", "task-kernel/integration", "task-declaration/integration", "tsd/integration", "runtime-host/integration", "testkit/integration"]

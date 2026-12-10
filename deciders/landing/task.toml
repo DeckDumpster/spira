@@ -1,0 +1,17 @@
+name = "landing"
+mode = "act"
+wakes = ["lifecycle/", "planning/"]
+reads = ["deliveries/", "readiness/", "locks/lifecycle/"]
+effects = [
+  "landing.observe",
+  "landing.deliver_pr_merged",
+  "landing.deliver_by_content",
+  "landing.reopen",
+  "landing.ask",
+  "landing.rebase",
+  "landing.confine",
+  "landing.force_push",
+  "landing.pr_create",
+  "landing.pr_automerge",
+]
+keys = ["SPIRA_PR_REFRESH_MAX", "SPIRA_HOME_REPO"]

@@ -192,6 +192,18 @@ pub fn record_deny_list(
     Ok(path)
 }
 
+/// The summary line a run of `check` at `tip` was recorded with.
+pub fn recorded_summary(run: &Path, bead: &str, tip: &str, check: &str) -> Option<String> {
+    if !valid_tip(tip) || !valid_check(check) {
+        return None;
+    }
+    let text =
+        fs::read_to_string(bead_dir(run, bead).ok()?.join("pass").join(tip).join(check)).ok()?;
+    text.lines()
+        .find_map(|l| l.strip_prefix("summary="))
+        .map(String::from)
+}
+
 /// Proven: a run recorded at exactly this tip, exit 0.
 pub fn proven(run: &Path, bead: &str, tip: &str, check: &str) -> bool {
     if !valid_tip(tip) || !valid_check(check) {

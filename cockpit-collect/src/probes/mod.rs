@@ -281,11 +281,9 @@ impl DwarfProc {
     }
 }
 
-/// What the unit manager's live dwarves amount to: those found, and whether any may be missing
-/// because the rows that would name it could not be read.
+/// What the unit manager's live dwarves amount to.
 struct Live {
     dwarves: Vec<DwarfProc>,
-    complete: bool,
     /// The held matches differ from the last pass's.
     changed: bool,
 }
@@ -316,7 +314,6 @@ fn unit_dwarves(
     held.retain(|key, lease| live.contains(key) && lease.is_file());
     let mut saved = None;
     let mut working = None;
-    let mut complete = true;
     for key in &live {
         if held.contains_key(key) {
             continue;
@@ -338,14 +335,11 @@ fn unit_dwarves(
             .map(|r| lease_of(r, &format!("sweep-{pid}")))
             .find(|p| p.is_file());
         if found.is_none() {
-            match working.get_or_insert_with(working_rows) {
-                Some(rows) => {
-                    let mine = rows.iter().filter(|(holder, _)| *holder == pid);
-                    found = mine
-                        .flat_map(|(_, bead)| runes.iter().map(move |r| lease_of(r, bead)))
-                        .find(|p| p.is_file());
-                }
-                None => complete = false,
+            if let Some(rows) = working.get_or_insert_with(working_rows) {
+                let mine = rows.iter().filter(|(holder, _)| *holder == pid);
+                found = mine
+                    .flat_map(|(_, bead)| runes.iter().map(move |r| lease_of(r, bead)))
+                    .find(|p| p.is_file());
             }
         }
         if let Some(lease) = found {
@@ -363,7 +357,6 @@ fn unit_dwarves(
     dwarves.sort_by(|a, b| a.record.cmp(&b.record));
     Ok(Live {
         dwarves,
-        complete,
         changed,
     })
 }
@@ -425,7 +418,6 @@ fn now_keys_with(cfg: &Cfg, run: &Path, src: &Sources, held: &mut Held) -> Kv {
                 .into_iter()
                 .map(DwarfProc::of_pidfile)
                 .collect(),
-            complete: true,
             changed: false,
         }),
     };
