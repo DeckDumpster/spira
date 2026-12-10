@@ -692,10 +692,10 @@ fn the_cut_of_all_repos_is_owned_only_when_every_waiting_repo_has_a_beating_batc
 #[test_id(tmn2gk2)]
 #[test]
 fn a_round_progress_is_a_beat_and_a_stalled_detail_is_a_failed_action() {
-    let heard = |progress: serde_json::Value| {
+    let heard_payload = |payload: String| {
         let message = runtime::event::TopicChanged {
             topic: "round/a/b1".into(),
-            payload: serde_json::json!({ "progress": progress }).to_string(),
+            payload,
         }
         .delivery();
         Decide::default()
@@ -710,6 +710,9 @@ fn a_round_progress_is_a_beat_and_a_stalled_detail_is_a_failed_action() {
             .carry
             .round
     };
+    let heard = |progress: serde_json::Value| {
+        heard_payload(serde_json::json!({ "progress": progress }).to_string())
+    };
     assert_eq!(
         heard(serde_json::json!({"updated_at": 55, "detail": "cutting"})),
         Some(beating(55))
@@ -717,6 +720,8 @@ fn a_round_progress_is_a_beat_and_a_stalled_detail_is_a_failed_action() {
     let failed = heard(serde_json::json!({"updated_at": 55, "detail": "stalled: gate"})).unwrap();
     assert_eq!(failed.failed.as_deref(), Some("stalled: gate"));
     assert_eq!(heard(serde_json::json!({"detail": "x"})), None);
+    assert_eq!(heard(serde_json::json!("not an object")), None);
+    assert_eq!(heard_payload("not json".into()), None);
 }
 
 // ---- rows over their bound ----
