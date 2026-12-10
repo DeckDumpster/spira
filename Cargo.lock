@@ -4235,11 +4235,12 @@ dependencies = [
 name = "worker-github"
 version = "0.1.0"
 dependencies = [
+ "deciders",
  "gh-intake",
  "ports",
  "runtime",
  "runtime-host",
- "runtime-watchers",
+ "serde",
  "serde_json",
  "spira-config",
  "spira-otel",
@@ -4253,6 +4254,7 @@ dependencies = [
  "tasks-watch",
  "testkit",
  "toml",
+ "ureq",
 ]
 
 [[package]]

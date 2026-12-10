@@ -42,7 +42,6 @@ impl Effects {
         Standing {
             reconciler: &self.reconciler,
             world: &self.world,
-            forge: &self.forge,
             mail: Some(self.reconciler_mail()),
             memo: &self.memo,
             seams: &self.seams,

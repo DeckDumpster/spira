@@ -6,6 +6,6 @@
 
 **Writes or publishes:** A note to the operator for a failed or not-live deploy (signal plane); condition on `watch/deploy-verdict/<repo>` until a later deploy succeeds
 
-**Library:** `deciders::deploy_verdict` (the decider); `World` and `forge` for the observe
+**Library:** `deciders::deploy_verdict` (the decider); `worker-github` (the observe)
 
 **On failure:** Gives up on a deploy verdict after `SPIRA_PR_DEPLOY_GIVEUP`. A successful deploy is a topic only, never mail.

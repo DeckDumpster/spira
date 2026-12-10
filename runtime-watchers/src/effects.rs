@@ -4,7 +4,6 @@
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use crate::forge::Forge;
 use crate::reconciler_config::Reconciler;
 use task_kernel::world::World;
 
@@ -12,7 +11,6 @@ use task_kernel::world::World;
 pub struct Standing<'a> {
     pub reconciler: &'a Option<Reconciler>,
     pub world: &'a World,
-    pub forge: &'a Forge,
     pub mail: Option<crate::reconcile_host::SendMail>,
     pub memo: &'a Arc<Mutex<::reconciler::Memo>>,
     pub seams: &'a Option<::reconciler::Seams>,

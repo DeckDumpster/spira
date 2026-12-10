@@ -77,7 +77,6 @@ pub fn compose(settings: &Settings, edges: Edges) -> Hosted {
         pr_topics: runtime_host::pr_topics::PrPublishers::dialing(edges.dial),
         world: settings.world.clone(),
         alerted: tasks_alert::world::Alerted::new(settings.world.clone()),
-        forge: settings.watchers.forge.clone(),
         mail: Some(Arc::new(operator_mail)),
         reconciler: Some(settings.watchers.reconciler.clone()),
         concierge_mail: Some(Arc::new(concierge_mail)),

@@ -2,7 +2,6 @@
 //! store through spira-lc's socket. No process is launched here; the wiki's git is `wiki_git`.
 
 use std::ops::Deref;
-use std::path::Path;
 
 use serde_json::Value;
 use task_kernel::world::{lc_call, World};
@@ -19,20 +18,6 @@ impl Deref for Watched<'_> {
     fn deref(&self) -> &World {
         self.0
     }
-}
-
-/// What the deploy watcher takes from the landing group.
-pub trait Landing: Sync {
-    /// The commit a ref names in `repo` (`unpublished::rev`).
-    fn rev(&self, git: &Path, repo: &Path, name: &str) -> Result<String, String>;
-}
-
-pub(crate) fn registry() -> Result<spira_config::repos::Registry, String> {
-    let home = spira_config::resolve::locate_home_for_process()?;
-    Ok(spira_config::repos::Registry::from_env(
-        Default::default(),
-        &home,
-    ))
 }
 
 /// The `items` of the `{watermark, items}` object a `spira-lc plan items` door printed, skipping

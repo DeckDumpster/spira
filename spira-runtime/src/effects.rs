@@ -16,7 +16,6 @@ pub struct Effects {
     /// How every publisher this runs reaches the broker.
     pub dial: runtime_host::dial::Dial,
     pub world: task_kernel::world::World,
-    pub forge: runtime_watchers::forge::Forge,
     pub mail: Option<Arc<mail::env::Env>>,
     pub reconciler: Option<runtime_watchers::reconciler_config::Reconciler>,
     /// What the reconciler has asked git, by the shas that decided the answer.

@@ -90,7 +90,7 @@ pub const TABLE: &[(&str, Runner)] = &[
         alert::send(env.mails.concierge.as_ref(), input)
     }),
     (
-        runtime_watchers::deploy_verdict::OPERATOR_NOTE,
+        deciders::deploy_verdict::OPERATOR_NOTE,
         mail::deploy_note,
     ),
     (tasks_intake::duties::MAIL, |env, input| {
@@ -290,7 +290,7 @@ pub(crate) mod tests {
         let note = r#"{"subject":"s","body":"b"}"#;
         let env = env(root.path(), &Arc::default(), &[]);
         for effect in [
-            runtime_watchers::deploy_verdict::OPERATOR_NOTE,
+            deciders::deploy_verdict::OPERATOR_NOTE,
             runtime_watchers::flow_watch::MAIL,
         ] {
             assert_eq!(
@@ -355,7 +355,7 @@ pub(crate) mod tests {
         let mut env = env(root.path(), &Arc::default(), &[]);
         env.mails = mails(root.path());
         let note = r#"{"subject":"deploy failed","body":"pr 7 never went live"}"#;
-        run(&env, runtime_watchers::deploy_verdict::OPERATOR_NOTE, note).unwrap();
+        run(&env, deciders::deploy_verdict::OPERATOR_NOTE, note).unwrap();
         let operator = delivered(root.path(), "operator");
         assert_eq!(operator.len(), 1, "{operator:?}");
         assert!(

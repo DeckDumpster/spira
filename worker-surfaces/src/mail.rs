@@ -60,7 +60,7 @@ pub fn operator(
 
 /// `operator.note`: the deploy verdict `input` holds, folded into the operator's digest.
 pub fn deploy_note(env: &Env, input: &str) -> Result<String, String> {
-    let note: runtime_watchers::deploy_verdict::Note =
+    let note: deciders::deploy_verdict::Note =
         serde_json::from_str(input).map_err(|e| e.to_string())?;
     operator(
         env,

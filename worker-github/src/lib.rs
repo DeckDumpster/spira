@@ -6,7 +6,10 @@
 #[macro_use]
 extern crate spira_test_id;
 
+pub mod api_budget;
+pub mod deploy_verdict;
 pub mod env;
+pub mod forge;
 pub mod run;
 
 use std::io::{BufRead, Write};

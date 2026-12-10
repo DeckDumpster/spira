@@ -37,21 +37,7 @@ pub struct Env {
     /// The closeout ports, mailing through the program the request pins.
     pub closeout: Of<Option<String>, ClosePorts>,
     pub world: task_kernel::world::World,
-    pub forge: runtime_watchers::forge::Forge,
-}
-
-/// What `deploy.verdict` reads of the landing group.
-pub struct Landed;
-
-impl runtime_watchers::world::Landing for Landed {
-    fn rev(
-        &self,
-        git: &std::path::Path,
-        repo: &std::path::Path,
-        name: &str,
-    ) -> Result<String, String> {
-        tasks_landing::unpublished::rev(git, repo, name)
-    }
+    pub forge: crate::forge::Forge,
 }
 
 impl Env {
@@ -68,7 +54,7 @@ impl Env {
             lc_socket: PathBuf::from(cfg("SPIRA_LC_SOCKET")?),
             ..Default::default()
         };
-        let forge = runtime_watchers::forge::Forge {
+        let forge = crate::forge::Forge {
             api: cfg("SPIRA_GH_API")?,
             token: cfg("SPIRA_BROKER_GH_TOKEN")?,
             gh_config_dir: cfg("SPIRA_BROKER_GH_CONFIG_DIR")?,

@@ -11,9 +11,23 @@ use std::time::Duration;
 
 use serde::Deserialize;
 use serde_json::Value;
+use task_kernel::git_read::bounded;
 
 use crate::api_budget;
-use crate::wiki_git::gh_auth_token;
+
+/// `gh auth token` under `config_dir` (when set); the exit code and stdout.
+fn gh_auth_token(
+    gh: &str,
+    config_dir: &str,
+    deadline: Duration,
+) -> Result<(Option<i32>, Vec<u8>), String> {
+    let mut cmd = std::process::Command::new(gh);
+    cmd.args(["auth", "token"]);
+    if !config_dir.is_empty() {
+        cmd.env("GH_CONFIG_DIR", config_dir);
+    }
+    bounded(cmd, deadline).map(|(code, out, _)| (code, out))
+}
 
 const CALL_TIMEOUT: Duration = Duration::from_secs(5);
 const PAGE_SIZE: usize = 100;

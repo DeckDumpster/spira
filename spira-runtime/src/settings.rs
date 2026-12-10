@@ -66,14 +66,13 @@ impl runtime_host::Pinned for Settings {
     fn hash(&self) -> String {
         let (h, w) = (&self.host, &self.watchers);
         let text = format!(
-            "{}\n{}\n{}\n{:?}\n{}\n{}\n{:?}\n{:?}\n{:?}\n{:?}\n{:?}\n{}\n{:?}\n{}\n{}",
+            "{}\n{}\n{}\n{:?}\n{}\n{}\n{:?}\n{:?}\n{:?}\n{:?}\n{}\n{:?}\n{}\n{}",
             self.heartbeat_url,
             self.heartbeat_secs,
             h.stall_limit,
             h.metrics_endpoint,
             h.run_dir.display(),
             h.lc_socket.display(),
-            w.forge,
             w.reconciler,
             w.tasks,
             self.world,
@@ -114,10 +113,6 @@ impl Settings {
         "SPIRA_FLOW_VELOCITY_FLOOR",
         "SPIRA_FLOW_DWELL_LIMIT_SECS",
         "SPIRA_ROUND_VM_STATE_DIR",
-        "SPIRA_GH_API",
-        "SPIRA_BROKER_GH_TOKEN",
-        "SPIRA_BROKER_GH_CONFIG_DIR",
-        "SPIRA_GH",
     ];
 
     /// Every key `from_lookup` may read, each once: the host's, the service's, the real sources'

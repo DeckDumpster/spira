@@ -1,14 +1,12 @@
 //! What the watcher rows pin at start: the forge client and the reconciler's values every row of
 //! the family shares, and each task's own config, read through the task's `config.rs`.
 
-use crate::forge::Forge;
 use crate::reconciler_config::Reconciler;
 use crate::TaskConfigs;
 
 /// Every watcher row's config: the shared parts, and each task's.
 #[derive(Clone, Debug, PartialEq)]
 pub struct WatcherConfigs {
-    pub forge: Forge,
     pub reconciler: Reconciler,
     pub tasks: TaskConfigs,
 }
@@ -68,14 +66,6 @@ impl WatcherConfigs {
             home_repo: home_repo.to_string(),
             run_dir: run_dir.to_path_buf(),
         };
-        let forge = Forge {
-            api: get("SPIRA_GH_API")?,
-            token: get("SPIRA_BROKER_GH_TOKEN")?,
-            gh_config_dir: get("SPIRA_BROKER_GH_CONFIG_DIR")?,
-            gh: get("SPIRA_GH")?,
-            metrics_endpoint: Some(get("SPIRA_METRICS_ENDPOINT")?).filter(|e| !e.trim().is_empty()),
-            ..Forge::default()
-        };
         let values: std::collections::BTreeMap<String, String> = reconciler::Config::KEYS
             .iter()
             .chain(&[
@@ -96,7 +86,6 @@ impl WatcherConfigs {
             home: String::new(),
         };
         Ok(WatcherConfigs {
-            forge,
             reconciler,
             tasks: TaskConfigs::read(&r)?,
         })

@@ -1,12 +1,20 @@
 use super::runs::{acceptance_failure_lines_from, acceptance_run_from, deploy_run_from};
-use crate::deploy_verdict::{self, DeployRun, RepoObs};
+use super::{DeployRun, RepoObs};
 use crate::forge::{self, failure_lines_from, slug, Forge, Get};
-use crate::wiki_git::git_ok_with;
-use crate::world::{registry, Landing, Watched};
+use deciders::deploy_verdict;
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
-use task_kernel::world::{map_rows, MapRow};
+use task_kernel::git_read::git_ok_with;
+use task_kernel::world::{map_rows, MapRow, World};
+
+/// What the deploy watcher takes from the landing group: the commit a ref names in `repo`.
+pub type Rev<'a> = dyn Fn(&Path, &Path, &str) -> Result<String, String> + 'a;
+
+fn registry() -> Result<spira_config::repos::Registry, String> {
+    let home = spira_config::resolve::locate_home_for_process()?;
+    Ok(spira_config::repos::Registry::from_env(Default::default(), &home))
+}
 
 #[derive(Default)]
 pub struct PrTarget {
@@ -78,7 +86,7 @@ fn pr_targets(
 /// `None` for a repo that publishes nowhere. Nothing is fetched; a ref that cannot be read is
 /// reported, because its landings get no verdict until it can.
 fn published_to(
-    landing: &dyn Landing,
+    rev: &Rev,
     reg: &spira_config::repos::Registry,
     git: &Path,
     r: &MapRow,
@@ -94,8 +102,7 @@ fn published_to(
         );
         return None;
     };
-    let tip = landing
-        .rev(
+    let tip = rev(
             git,
             Path::new(&r.path),
             &format!("refs/remotes/{remote}/{branch}"),
@@ -225,39 +232,37 @@ fn keeping_red(
     targets
 }
 
-impl Watched<'_> {
-    /// The forge tips and deploy runs of the mapped repositories, for the carry in `input`.
-    pub fn pr_snapshot(
-        &self,
-        forge: &Forge,
-        landing: &dyn Landing,
-        input: &str,
-    ) -> Result<String, String> {
-        let carry: deploy_verdict::Carry = serde_json::from_str(input).unwrap_or_default();
-        let rows = fs::read_to_string(&self.repo_map)
-            .map(|t| map_rows(&t))
-            .map_err(|e| format!("{}: {e}", self.repo_map.display()))?;
-        let git = self.git_bin.as_deref().unwrap_or(Path::new("git"));
-        let reg = registry()
-            .inspect_err(|e| eprintln!("deploy.verdict: no forge tip is read: {e}"))
-            .ok();
-        let reg = reg.map(|r| match &self.git_bin {
-            Some(bin) => r.with_git(bin.clone()),
-            None => r,
-        });
-        let home = reg
-            .as_ref()
-            .map_or(self.home_repo.as_str(), |reg| reg.home_repo());
-        let mapped: Vec<String> = rows.iter().map(|r| r.name.clone()).collect();
-        let targets = pr_targets(rows, home, &|r| {
-            reg.as_ref()
-                .and_then(|reg| published_to(landing, reg, git, r))
-        });
-        let targets = keeping_red(targets, &mapped, &carry);
-        pr_snapshot_from(&targets, forge, &carry, &|repo, spec| {
-            git_ok_with(git, repo, &["cat-file", "blob", spec])
-                .ok()
-                .map(|out| String::from_utf8_lossy(&out).into_owned())
-        })
-    }
+/// The forge tips and deploy runs of the mapped repositories, for the carry in `input`.
+pub fn pr_snapshot(
+    world: &World,
+    forge: &Forge,
+    rev: &Rev,
+    input: &str,
+) -> Result<String, String> {
+    let carry: deploy_verdict::Carry = serde_json::from_str(input).unwrap_or_default();
+    let rows = fs::read_to_string(&world.repo_map)
+        .map(|t| map_rows(&t))
+        .map_err(|e| format!("{}: {e}", world.repo_map.display()))?;
+    let git = world.git_bin.as_deref().unwrap_or(Path::new("git"));
+    let reg = registry()
+        .inspect_err(|e| eprintln!("deploy.verdict: no forge tip is read: {e}"))
+        .ok();
+    let reg = reg.map(|r| match &world.git_bin {
+        Some(bin) => r.with_git(bin.clone()),
+        None => r,
+    });
+    let home = reg
+        .as_ref()
+        .map_or(world.home_repo.as_str(), |reg| reg.home_repo());
+    let mapped: Vec<String> = rows.iter().map(|r| r.name.clone()).collect();
+    let targets = pr_targets(rows, home, &|r| {
+        reg.as_ref()
+            .and_then(|reg| published_to(rev, reg, git, r))
+    });
+    let targets = keeping_red(targets, &mapped, &carry);
+    pr_snapshot_from(&targets, forge, &carry, &|repo, spec| {
+        git_ok_with(git, repo, &["cat-file", "blob", spec])
+            .ok()
+            .map(|out| String::from_utf8_lossy(&out).into_owned())
+    })
 }
