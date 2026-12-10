@@ -60,7 +60,7 @@ fn event(store: &LcStore, id: &str, expect: &str, version: u32, kind: &str) {
 }
 
 /// Live items with a kept session, a delivered member of an open round, a WORKING item, and READY
-/// work both blocked on it and claimable; returns the ids a carry names.
+/// work blocked on it, carried by it, and claimable; returns the ids a carry names.
 fn seed(store: &LcStore) -> Vec<String> {
     store.claimed("sp-seed-claimed", 1);
     store.ok(&[
@@ -115,6 +115,7 @@ fn seed(store: &LcStore) -> Vec<String> {
     );
     for (id, blocker) in [
         ("sp-seed-blocked", Some("sp-seed-working")),
+        ("sp-seed-carried", None),
         ("sp-seed-free", None),
     ] {
         store.ok(&["create-bead", id, "--repo", "spira", "--ready"]);
@@ -122,6 +123,7 @@ fn seed(store: &LcStore) -> Vec<String> {
         inputs.extend(blocker.iter().flat_map(|b| ["--block", *b]));
         store.ok(&inputs);
     }
+    store.ok(&["set-carrier", "sp-seed-carried", "--by", "sp-seed-working"]);
     vec!["sp-seed-claimed".into(), "sp-seed-member".into()]
 }
 
@@ -225,8 +227,8 @@ impl FactSource for Recording {
 
 /// Whether the service runs `effect` on the store in its own process, where a read it makes is
 /// the task's; a hosted program's reads carry no task.
-fn runs_on_the_store(effect: &str) -> bool {
-    groups::COMPOSITION.class(&EffectSpec::keyed(effect, "", "", 0)) == EffectClass::Store
+fn runs_on_the_store(effects: &Effects, effect: &str) -> bool {
+    effects.class(&EffectSpec::keyed(effect, "", "", 0)) == EffectClass::Store
         && groups::COMPOSITION.routes().contains_key(effect)
 }
 
@@ -280,6 +282,21 @@ fn findings(
 fn every_store_read_a_task_declares_falls_under_a_prefix_its_row_declares() {
     let store = LcStore::serving("decider-reads");
     let ids = seed(&store);
+    let view: serde_json::Value =
+        serde_json::from_str(&store.ok(&["claimable"])).expect("the claim view is json");
+    let verdicts: BTreeMap<&str, &str> = view["beads"]
+        .as_array()
+        .expect("the claim view lists beads")
+        .iter()
+        .filter_map(|b| Some((b["bead_id"].as_str()?, b["verdict"].as_str()?)))
+        .collect();
+    for (id, verdict) in [
+        ("sp-seed-blocked", "blocked"),
+        ("sp-seed-carried", "carried"),
+        ("sp-seed-free", "claimable"),
+    ] {
+        assert_eq!(verdicts.get(id), Some(&verdict), "{view}");
+    }
     let run = testkit::TempDir::new("decider-reads-run");
     let settings = crate::engine_checks::settings_over(&store, run.path());
     let effects = Arc::new(Effects {
@@ -327,7 +344,12 @@ fn every_store_read_a_task_declares_falls_under_a_prefix_its_row_declares() {
         let mut rig = TaskRig::new(1, reg)
             .expect("the row boots")
             .with_facts(source.clone());
-        for name in row.effects.iter().copied().filter(|e| runs_on_the_store(e)) {
+        for name in row
+            .effects
+            .iter()
+            .copied()
+            .filter(|e| runs_on_the_store(&effects, e))
+        {
             let (effects, carried) = (effects.clone(), carried.clone());
             rig = rig.double(name, move |input| {
                 let ran = effects.run_for_task(task, "", &EffectSpec::keyed(name, "", input, 0));
