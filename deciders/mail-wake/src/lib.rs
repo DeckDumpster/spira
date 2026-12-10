@@ -269,6 +269,14 @@ impl Decider for Decide {
     type Config = Config;
     const HEARS: &'static [&'static str] = &[ARRIVED];
 
+    fn watched_paths(config: &Config) -> Vec<std::path::PathBuf> {
+        config
+            .readers
+            .keys()
+            .flat_map(|m| ["new", "cur"].map(|d| Path::new(&config.mail_root).join(m).join(d)))
+            .collect()
+    }
+
     fn min_gap_ms(config: &Config) -> u64 {
         config.gap_ms()
     }

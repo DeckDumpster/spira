@@ -1,4 +1,4 @@
-### `mail.wake` (g)
+### `mail.wake`
 
 **Trigger:** `mail.arrived` for a mailbox with a wake command; the look it armed for the end of a settle window or a back-off step; a change to a registered mailbox's `new` or `cur`, which looks at every mailbox; whole row on the signal plane
 

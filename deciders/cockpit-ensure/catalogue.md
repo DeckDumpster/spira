@@ -1,4 +1,4 @@
-### `cockpit.ensure` (g)
+### `cockpit.ensure`
 
 **Trigger:** No period. First look 120 s after the first wake, then on a change to a file it watches or an end of its unit, looks at least 60 s apart
 

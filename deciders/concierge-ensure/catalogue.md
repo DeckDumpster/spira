@@ -1,4 +1,4 @@
-### `concierge.ensure` (g)
+### `concierge.ensure`
 
 **Trigger:** Its inputs moving; at least 600 s apart, the first look 60 s after the first wake
 

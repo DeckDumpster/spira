@@ -2800,7 +2800,6 @@ dependencies = [
  "task-kernel",
  "tasks-alert",
  "tasks-batcher",
- "tasks-cockpit",
  "tasks-intake",
  "tasks-landing",
  "tasks-reconcile",
@@ -3195,26 +3194,6 @@ dependencies = [
  "testkit",
  "tsd",
  "watchtower",
-]
-
-[[package]]
-name = "tasks-cockpit"
-version = "0.1.0"
-dependencies = [
- "cockpit-ops",
- "decider",
- "deciders",
- "mail",
- "release",
- "runtime",
- "serde",
- "serde_json",
- "spira-config",
- "spira-sub",
- "spira-test-id",
- "task-declaration",
- "task-kernel",
- "testkit",
 ]
 
 [[package]]
@@ -4310,11 +4289,13 @@ dependencies = [
 name = "worker-surfaces"
 version = "0.1.0"
 dependencies = [
+ "cockpit-ops",
  "deciders",
  "mail",
  "ports",
  "reconciler",
  "reconciler-engine",
+ "release",
  "runtime",
  "runtime-host",
  "runtime-watchers",
@@ -4323,11 +4304,11 @@ dependencies = [
  "spira-otel",
  "spira-runtime",
  "spira-store",
+ "spira-sub",
  "spira-test-id",
  "system-paths",
  "task-kernel",
  "tasks-alert",
- "tasks-cockpit",
  "tasks-intake",
  "tasks-reconcile",
  "tasks-sentinel",

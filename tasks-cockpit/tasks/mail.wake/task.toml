@@ -1,3 +1,0 @@
-name = "mail.wake"
-mode = "act"
-group = "tasks_cockpit::mail_wake"
