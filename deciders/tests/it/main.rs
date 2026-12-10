@@ -17,6 +17,48 @@ pub fn registration<D: decider::Decider + Default + 'static>(
     registration_with_row::<D>(declaration, "", config)
 }
 
+/// [`registration`] for a decider whose `row.toml` is `row`: it journals on the stream the row
+/// names and is woken by the tick the row names, as the scheduler composes it.
+pub fn registration_with_row<D: decider::Decider + Default + 'static>(
+    declaration: &str,
+    row: &str,
+    config: &[(&str, &str)],
+) -> (
+    task_declaration::Declaration,
+    runtime::event::Registration,
+    (&'static str, runtime::event::EventKind),
+) {
+    let mut declared = task_declaration::parse(declaration).expect("the declaration parses");
+    task_declaration::parse_row(&mut declared, row).expect("the row parses");
+    let keys: Vec<&str> = declared.keys.iter().map(String::as_str).collect();
+    let config: BTreeMap<String, String> = config
+        .iter()
+        .map(|(k, v)| (k.to_string(), v.to_string()))
+        .collect();
+    let effects: Vec<&str> = declared.effects.iter().map(String::as_str).collect();
+    let signal: Vec<&'static str> = declared
+        .signal
+        .iter()
+        .map(|s| &*Box::leak(s.clone().into_boxed_str()))
+        .collect();
+    let reg = task_kernel::decide::registration_on::<D>(
+        &declared.name,
+        declared.stream.as_deref(),
+        declared.tick.as_deref(),
+        declared.period.is_some(),
+        &keys,
+        &effects,
+        &config,
+    )
+    .with_signal_effects(&signal);
+    let (_, stream, tick) = task_kernel::decide::boot_on(
+        &declared.name,
+        declared.stream.as_deref(),
+        declared.tick.as_deref(),
+    );
+    (declared, reg, (stream, tick))
+}
+
 /// The prefixes the store recorded `declared`'s task reading, and those of them that start with
 /// no prefix its declaration names as a wake or a read, by the wake audit's own rule.
 pub fn reads_and_undeclared(
