@@ -48,6 +48,7 @@ spira-otel = { path = "../spira-otel" }
 spira-pub = { path = "../spira-pub" }
 spira-store = { path = "../spira-store" }
 task-kernel = { path = "../task-kernel" }
+decider = { path = "../decider" }
 deciders = { path = "../deciders" }
 tasks-batcher = { path = "../tasks-batcher" }
 tasks-landing = { path = "../tasks-landing" }
