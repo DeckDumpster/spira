@@ -199,3 +199,42 @@ fn a_reply_half_applied_when_the_scheduler_restarted_is_finished_with_each_step_
     };
     assert_eq!([CLOSE, LIFT, ANSWER].map(|n| steps(n).len()), [1, 1, 1], "{:?}", made.lock().unwrap());
 }
+
+#[test_id(t4p7o39)]
+#[test]
+fn the_published_mail_and_sequence_the_earlier_release_journaled_are_what_the_first_pass_observes_over() {
+    use runtime::journal::{Journal, StateRow, Turn};
+    let (stream, tick) = boot();
+    let mut rig = TaskRig::new(1, row())
+        .expect("the row boots")
+        .double(OBSERVE, |_| Ok(serde_json::to_string(&Snapshot::default()).unwrap_or_default()));
+    let state = |skey: &str, value: &str| StateRow {
+        task: NAME.into(),
+        skey: skey.into(),
+        value: value.into(),
+        at: 0,
+    };
+    rig.journal
+        .commit(&Turn {
+            state: vec![
+                state("published/ann/m1", r#"{"key":"ann/m1","value":{"subject":"hello"}}"#),
+                state("seq", "7"),
+            ],
+            tasks: [NAME.to_string()].into(),
+            ..Turn::default()
+        })
+        .expect("the carry is stored");
+    rig.reopen(row()).expect("the runtime restarts");
+    rig.tick(stream, tick).expect("the first pass runs");
+    let observe = rig
+        .requested()
+        .iter()
+        .find(|q| q.name == OBSERVE)
+        .map(|q| serde_json::from_str::<ObserveIn>(&q.input).expect("an observe input is json"))
+        .expect("the pass observes");
+    assert_eq!(
+        observe.published.get("ann").and_then(|m| m.get("m1")),
+        Some(&serde_json::json!({"subject": "hello"})),
+        "the observe is handed what the earlier release published"
+    );
+}
