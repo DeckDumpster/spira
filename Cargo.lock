@@ -3155,6 +3155,8 @@ name = "tasks-cockpit"
 version = "0.1.0"
 dependencies = [
  "cockpit-ops",
+ "decider",
+ "deciders",
  "mail",
  "release",
  "runtime",
@@ -3165,6 +3167,7 @@ dependencies = [
  "spira-test-id",
  "task-declaration",
  "task-kernel",
+ "testkit",
 ]
 
 [[package]]
