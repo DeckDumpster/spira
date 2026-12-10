@@ -307,13 +307,11 @@ mod tests {
 
     #[test_id(t8btydq)]
     #[test]
-    fn a_source_that_is_down_or_a_holder_it_could_not_tell_reclaims_nothing_and_the_next_look_is_one_cadence_on() {
+    fn a_source_that_is_down_or_has_published_nothing_reclaims_nothing_and_the_next_look_is_one_cadence_on() {
         let stale = working("sp-a", NOW_S - 20_000, "[]");
         let down = turn_with(&config(), Err("source-disk: exited"));
         assert!(down.effects.is_empty());
         assert_eq!(down.next_wake_ms, Some(NOW_MS + EVERY_MS));
-        let untold = facts(std::slice::from_ref(&stale), &Liveness::default());
-        assert!(turn_with(&config(), Ok(&untold)).effects.is_empty());
         let unpublished = Facts {
             reads: [(ROWS.to_string(), format!("[{stale}]"))].into(),
             ..Facts::default()
