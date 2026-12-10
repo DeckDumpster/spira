@@ -118,6 +118,119 @@ mod tests {
         }]
     }
 
+    /// One SOP whose `MATCH:` is "FAIL" and whose `RUN:` tool exits with `exit`.
+    struct OneSop {
+        exit: i32,
+    }
+
+    const SOP: &str = "MATCH: FAIL\nSYMPTOM: s\nCHECK: c\nFIX: f\nRUN: recert\nDEADLINE: 60";
+
+    impl watchd::ops::Ops for OneSop {
+        fn is_active(&self, units: &[String]) -> Vec<String> {
+            units.iter().map(|_| "?".into()).collect()
+        }
+        fn show(&self, _: &[String]) -> std::collections::HashMap<String, (String, String)> {
+            Default::default()
+        }
+        fn spira_unit(&self, _: &str, _: &str, _: &str) -> String {
+            "?".into()
+        }
+        fn orphan_lock(&self, _: &str) -> Option<String> {
+            None
+        }
+        fn mail_ask(&self, _: &str, _: &str, _: &str, _: &str) -> Result<(), String> {
+            Ok(())
+        }
+        fn mail_health(&self) -> i32 {
+            0
+        }
+        fn sop_match(&self, payload: &str) -> Result<Vec<watchd::ops::SopMatch>, String> {
+            Ok(payload
+                .contains("FAIL")
+                .then(|| watchd::ops::SopMatch {
+                    slug: "sop-recert".into(),
+                    runs: true,
+                })
+                .into_iter()
+                .collect())
+        }
+        fn sop_show(&self, _: &str) -> Result<String, String> {
+            Ok(SOP.into())
+        }
+        fn run_tool(&self, _: &str, _: &[String], _: u64) -> watchd::ops::ToolRun {
+            watchd::ops::ToolRun::Exited {
+                code: self.exit,
+                output: String::new(),
+            }
+        }
+        fn sop_applied(&self, _: &str, _: &watchd::ops::Target, _: &str, _: &str) -> Result<(), String> {
+            Ok(())
+        }
+        fn mail_concierge(&self, _: &str, _: &str, _: &str) -> Result<(), String> {
+            Ok(())
+        }
+    }
+
+    fn offer_of(payloads: &[&str]) -> Offer {
+        Offer {
+            from: watcher_pure::facts::AskKind::Backlog,
+            candidates: payloads
+                .iter()
+                .enumerate()
+                .map(|(i, p)| watcher_pure::facts::Candidate {
+                    kind: watcher_pure::facts::AskKind::Backlog,
+                    row: format!("r{i}"),
+                    key: format!("r{i}|1|{p}\n"),
+                    payload: p.to_string(),
+                    evidence: String::new(),
+                })
+                .collect(),
+        }
+    }
+
+    #[test_id(tsbsgb3)]
+    #[test]
+    fn an_attempt_hands_back_one_verdict_per_candidate_in_offer_order_as_the_sop_run_decided() {
+        let dir = testkit::TempDir::new("source-watchers-tried");
+        let ctx = watchd::context::Context {
+            run: dir.path().display().to_string(),
+            watchers: String::new(),
+            watchers_overlay: String::new(),
+            conf_file: String::new(),
+            actionable: "FAIL".into(),
+            health_timeout: "1".into(),
+            notify_age: "1800".into(),
+            id_prefix: String::new(),
+            placeholders: Default::default(),
+            systemctl: "systemctl".into(),
+            systemctl_override: None,
+            instance: "prod".into(),
+            now: 0,
+        };
+        let attempts = Arc::new(Attempts::default());
+        let verdicts = |exit: i32| {
+            let ctx = ctx.clone();
+            let started = attempts.start(move || {
+                tried(&OneSop { exit }, &ctx, &offer_of(&["FAIL one", "quiet", "FAIL two"]))
+            });
+            attempts.await_end(started.id);
+            let Attempt::Done(tried) = attempts.result(started.id) else {
+                panic!("the attempt ended");
+            };
+            tried
+        };
+        let ran = verdicts(0);
+        assert_eq!(
+            ran.iter().map(|t| (t.handled, t.note.is_some())).collect::<Vec<_>>(),
+            [(true, false), (false, false), (true, false)]
+        );
+        let failed = verdicts(1);
+        assert!(!failed[0].handled);
+        let note = failed[0].note.as_deref().unwrap_or_default();
+        assert!(note.contains("sop-recert") && note.contains("exit code 1"), "{note}");
+        assert_eq!((failed[1].handled, failed[1].note.is_some()), (false, false));
+    }
+
     #[test_id(td9kb0v)]
     #[test]
     fn an_attempt_that_is_still_running_is_pending_and_its_verdicts_are_handed_over_once_it_ends() {
