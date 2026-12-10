@@ -340,20 +340,22 @@ impl WorldFacts {
         Ok(json!({ "now": self.world.now() / 1000, "classes": [] }).to_string())
     }
 
-    /// Which batch a delivered bead is in is not modelled, so the world answers no orphans only
-    /// while it holds no bead in delivery.
+    /// A bead in delivery that no open round names. The world keeps no record of the rounds a
+    /// requeue would spare, so it names none.
     fn requeue_orphans(&self) -> Result<String, String> {
-        let delivering = self
-            .world
-            .lc()
+        let lc = self.world.lc();
+        let orphans: Vec<&str> = lc
             .rows
             .values()
             .filter(|r| r.state == BeadState::InDelivery)
-            .count();
-        if delivering > 0 {
-            return Err(format!("the orphans among {delivering} beads in delivery are not modelled"));
-        }
-        Ok(json!({ "orphans": [], "repos": {} }).to_string())
+            .filter(|r| {
+                !lc.rounds_log
+                    .iter()
+                    .any(|round| !round.ended() && round.members.iter().any(|(id, _)| *id == r.bead_id))
+            })
+            .map(|r| r.bead_id.as_str())
+            .collect();
+        Ok(json!({ "orphans": orphans, "repos": {} }).to_string())
     }
 
     fn plan_items(&self, args: &[&str]) -> Result<String, String> {

@@ -2,7 +2,9 @@
 //! claimable, within the ceiling's headroom. The claim view arrives as a fact and the live count
 //! as the host program's answer; the step is a call asked of the sentinel call.
 
-use decider::{Arg, Ask, Asked, Decider, Decision, Effect, Event, Input, Outcome, Request, Row, Values};
+use decider::{
+    Arg, Ask, Asked, Decider, Decision, Effect, Event, Input, Outcome, Request, Row, Values,
+};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use unit_model::{LiveDwarves, UNIT_LIVE_DWARVES};
@@ -73,7 +75,9 @@ fn live_count(outcome: &Outcome) -> Result<i64, String> {
             .map(|l| l.live as i64)
             .map_err(|e| format!("worker-host: {UNIT_LIVE_DWARVES} answered {body:?}: {e}")),
         Outcome::Failed(why) => Err(format!("worker-host: {UNIT_LIVE_DWARVES}: {why}")),
-        Outcome::TimedOut { .. } => Err(format!("worker-host: {UNIT_LIVE_DWARVES} was not answered")),
+        Outcome::TimedOut { .. } => {
+            Err(format!("worker-host: {UNIT_LIVE_DWARVES} was not answered"))
+        }
     }
 }
 
@@ -121,7 +125,12 @@ impl Decide {
         }
     }
 
-    fn answered(&self, input: &Input<'_, Carry, Config>, asked: &Asked, outcome: &Outcome) -> Decision<Carry> {
+    fn answered(
+        &self,
+        input: &Input<'_, Carry, Config>,
+        asked: &Asked,
+        outcome: &Outcome,
+    ) -> Decision<Carry> {
         if asked.name == UNIT_LIVE_DWARVES {
             return self.counted(input, outcome);
         }
@@ -183,8 +192,11 @@ mod tests {
     use crate::row_hysteresis::fixture::*;
 
     fn config(ceiling: &str) -> Config {
-        Decide::configure(&values(&[(CEILING_KEY, ceiling), ("SPIRA_MAX_DWARVES", "9")]))
-            .expect("the fixture's values are good")
+        Decide::configure(&values(&[
+            (CEILING_KEY, ceiling),
+            ("SPIRA_MAX_DWARVES", "9"),
+        ]))
+        .expect("the fixture's values are good")
     }
 
     fn view(judged: usize, held: usize) -> String {
@@ -194,7 +206,9 @@ mod tests {
         beads.extend((0..held).map(|i| {
             serde_json::json!({"bead_id": format!("sp-h{i}"), "verdict": "claimable", "row": {"holds": ["wait"]}})
         }));
-        beads.push(serde_json::json!({"bead_id": "sp-b", "verdict": "blocked", "row": {"holds": []}}));
+        beads.push(
+            serde_json::json!({"bead_id": "sp-b", "verdict": "blocked", "row": {"holds": []}}),
+        );
         serde_json::json!({"beads": beads}).to_string()
     }
 
@@ -236,7 +250,9 @@ mod tests {
         d.effects
             .iter()
             .filter_map(|e| match e {
-                Effect::Emit { stream, tag, body } => Some((stream.clone(), tag.clone(), body.clone())),
+                Effect::Emit { stream, tag, body } => {
+                    Some((stream.clone(), tag.clone(), body.clone()))
+                }
                 _ => None,
             })
             .collect()
@@ -245,12 +261,26 @@ mod tests {
     #[test_id(t1tsghq)]
     #[test]
     fn three_claimable_with_four_live_under_a_ceiling_of_six_asks_one_builder_call() {
-        let d = counted(1_000, &Carry::default(), Ok(&facts(3)), live(4), &config("6"));
+        let d = counted(
+            1_000,
+            &Carry::default(),
+            Ok(&facts(3)),
+            live(4),
+            &config("6"),
+        );
         assert_eq!(
             emitted(&d),
-            [("task.sentinel-call".into(), "call.wanted".into(), r#"{"rune":"reconciler"}"#.into())]
+            [(
+                "task.sentinel-call".into(),
+                "call.wanted".into(),
+                r#"{"rune":"reconciler"}"#.into()
+            )]
         );
-        let awaiting = d.carry.keep.awaiting.expect("the step awaits its judgement");
+        let awaiting = d
+            .carry
+            .keep
+            .awaiting
+            .expect("the step awaits its judgement");
         assert_eq!(awaiting.expected_gap, 0.0);
         assert_eq!(awaiting.by_ms, 1_000 + BACKSTOP_MS);
     }
@@ -260,23 +290,54 @@ mod tests {
     fn a_live_count_the_host_program_did_not_deliver_asks_for_nothing_and_names_the_program() {
         for outcome in [
             Outcome::Failed("worker-host is not running".into()),
-            Outcome::TimedOut { lost_at_restart: false },
+            Outcome::TimedOut {
+                lost_at_restart: false,
+            },
             Outcome::Succeeded("{}".into()),
         ] {
-            let d = counted(1_000, &Carry::default(), Ok(&facts(3)), outcome, &config("6"));
-            assert!(emitted(&d).is_empty() && d.carry.keep.awaiting.is_none(), "{:?}", d.effects);
+            let d = counted(
+                1_000,
+                &Carry::default(),
+                Ok(&facts(3)),
+                outcome,
+                &config("6"),
+            );
+            assert!(
+                emitted(&d).is_empty() && d.carry.keep.awaiting.is_none(),
+                "{:?}",
+                d.effects
+            );
             assert!(d.carry.keep.unreadable.is_some());
         }
-        let unread = live_count(&Outcome::TimedOut { lost_at_restart: false }).unwrap_err();
+        let unread = live_count(&Outcome::TimedOut {
+            lost_at_restart: false,
+        })
+        .unwrap_err();
         assert!(unread.contains("worker-host"), "{unread}");
     }
 
     #[test_id(td56ie1)]
     #[test]
     fn a_fleet_at_the_ceiling_asks_for_nothing() {
-        let d = counted(1_000, &Carry::default(), Ok(&facts(3)), live(6), &config("6"));
-        assert!(emitted(&d).is_empty() && d.carry.keep.awaiting.is_none(), "{:?}", d.effects);
-        let over = counted(1_000, &Carry::default(), Ok(&facts(3)), live(9), &config("6"));
+        let d = counted(
+            1_000,
+            &Carry::default(),
+            Ok(&facts(3)),
+            live(6),
+            &config("6"),
+        );
+        assert!(
+            emitted(&d).is_empty() && d.carry.keep.awaiting.is_none(),
+            "{:?}",
+            d.effects
+        );
+        let over = counted(
+            1_000,
+            &Carry::default(),
+            Ok(&facts(3)),
+            live(9),
+            &config("6"),
+        );
         assert!(emitted(&over).is_empty());
     }
 
@@ -284,7 +345,13 @@ mod tests {
     #[test]
     fn no_ceiling_set_leaves_only_the_judged_claimable_work_to_start() {
         assert_eq!(config("").ceiling, i64::MAX);
-        let d = counted(1_000, &Carry::default(), Ok(&facts(2)), live(40), &config(""));
+        let d = counted(
+            1_000,
+            &Carry::default(),
+            Ok(&facts(2)),
+            live(40),
+            &config(""),
+        );
         assert_eq!(emitted(&d).len(), 1);
         assert!(Decide::configure(&values(&[(CEILING_KEY, "six")])).is_err());
     }
@@ -298,7 +365,13 @@ mod tests {
         };
         let d = counted(1_000, &Carry::default(), Ok(&bad), live(1), &config("6"));
         assert!(emitted(&d).is_empty());
-        let none = counted(1_000, &Carry::default(), Err("store down"), live(1), &config("6"));
+        let none = counted(
+            1_000,
+            &Carry::default(),
+            Err("store down"),
+            live(1),
+            &config("6"),
+        );
         assert!(emitted(&none).is_empty());
     }
 
@@ -312,7 +385,10 @@ mod tests {
         assert!(closed.carry.keep.steps.is_empty() && closed.carry.keep.ineffectual == 0);
         let stood = counted(by, &first.carry, Ok(&facts(3)), live(4), &cfg);
         assert_eq!(stood.carry.keep.ineffectual, 1);
-        assert!(stood.carry.keep.steps[0].judged.as_ref().is_some_and(|j| !j.effective));
+        assert!(stood.carry.keep.steps[0]
+            .judged
+            .as_ref()
+            .is_some_and(|j| !j.effective));
     }
 
     #[test_id(tn8s0f3)]

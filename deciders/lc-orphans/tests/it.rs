@@ -47,7 +47,10 @@ fn run(live: Result<&'static str, &'static str>) -> Vec<Vec<String>> {
             live.map(str::to_string).map_err(str::to_string)
         })
         .double("store.call", move |input| {
-            record.lock().unwrap().push(decider::store_argv(input).unwrap_or_default());
+            record
+                .lock()
+                .unwrap()
+                .push(decider::store_argv(input).unwrap_or_default());
             Ok(String::new())
         });
     rig.tick(stream, tick).expect("the tick runs");
@@ -62,9 +65,18 @@ fn an_orphan_is_requeued_with_the_round_the_host_program_says_is_live_spared() {
     let applied = run(Ok(r#"{"rounds":[{"batch":"b1","live":true}]}"#));
     assert_eq!(
         applied,
-        [["requeue-orphans", "--actor", "reconciler", "--apply", "--only", "sp-a", "--live-round", "b1"]
-            .map(String::from)
-            .to_vec()]
+        [[
+            "requeue-orphans",
+            "--actor",
+            "reconciler",
+            "--apply",
+            "--only",
+            "sp-a",
+            "--live-round",
+            "b1"
+        ]
+        .map(String::from)
+        .to_vec()]
     );
 }
 

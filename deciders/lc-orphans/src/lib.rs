@@ -30,18 +30,28 @@ impl Default for Decide {
         Decide {
             asks: vec![Ask::read(
                 DRY_RUN,
-                ["requeue-orphans", "--actor", ACTOR].map(decider::Arg::text).to_vec(),
+                ["requeue-orphans", "--actor", ACTOR]
+                    .map(decider::Arg::text)
+                    .to_vec(),
             )],
         }
     }
 }
 
-/// Carried between turns: the row's history, and the orphan the pending apply is for.
+/// The orphan a probe of the host program was asked for, and the probe's input, which its answer
+/// repeats.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Pending {
+    pub only: String,
+    pub asked: String,
+}
+
+/// Carried between turns: the row's history, and the probe whose answer is awaited.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Carry {
     pub keep: Keep,
-    pub only: Option<String>,
+    pub pending: Option<Pending>,
 }
 
 /// The orphans the dry run named, and the rounds they are in, each with its repository.
@@ -69,13 +79,23 @@ fn dry_run(printed: &str) -> Result<Orphans, String> {
         })
         .collect();
     Ok(Orphans {
-        ids: orphans.iter().filter_map(|o| o.as_str().map(str::to_string)).collect(),
+        ids: orphans
+            .iter()
+            .filter_map(|o| o.as_str().map(str::to_string))
+            .collect(),
         rounds,
     })
 }
 
 fn apply(now: u64, only: &str, spared: &[&str]) -> Effect {
-    let mut argv = vec!["requeue-orphans", "--actor", ACTOR, "--apply", "--only", only];
+    let mut argv = vec![
+        "requeue-orphans",
+        "--actor",
+        ACTOR,
+        "--apply",
+        "--only",
+        only,
+    ];
     for batch in spared {
         argv.extend(["--live-round", batch]);
     }
@@ -97,7 +117,10 @@ fn spared<'a>(asked: &'a RoundsAsk, outcome: &Outcome) -> Vec<&'a str> {
         .iter()
         .filter(|r| {
             delivered.as_ref().is_none_or(|d| {
-                d.rounds.iter().find(|l| l.batch == r.batch).is_none_or(|l| l.live)
+                d.rounds
+                    .iter()
+                    .find(|l| l.batch == r.batch)
+                    .is_none_or(|l| l.live)
             })
         })
         .map(|r| r.batch.as_str())
@@ -108,7 +131,7 @@ impl Decide {
     fn woke(&self, input: &Input<'_, Carry, Limits>) -> Decision<Carry> {
         let (now, limits) = (input.now_ms, input.config);
         let mut keep = input.carried.keep.clone();
-        let mut only = None;
+        let mut pending = input.carried.pending.clone();
         let mut first = None;
         let reading = match input.facts {
             Err(why) => Reading::Unreadable(why.to_string()),
@@ -122,39 +145,59 @@ impl Decide {
         };
         let (effects, due) = hysteresis::advance(&mut keep, now, reading, &ROW, limits, |_| {
             let (id, rounds) = first?;
-            only = Some(id.clone());
-            Some(if rounds.is_empty() {
-                apply(now, &id, &[])
-            } else {
-                Effect::Probe(Request {
-                    name: UNIT_LIVE_ROUNDS.into(),
-                    key: format!("{NAME}:{now}:live"),
-                    input: serde_json::to_string(&RoundsAsk { rounds }).unwrap_or_default(),
-                    deadline_ms: LIVE_DEADLINE_MS,
-                })
-            })
+            if rounds.is_empty() {
+                return Some(apply(now, &id, &[]));
+            }
+            let asked = serde_json::to_string(&RoundsAsk { rounds }).unwrap_or_default();
+            pending = Some(Pending {
+                only: id,
+                asked: asked.clone(),
+            });
+            Some(Effect::Probe(Request {
+                name: UNIT_LIVE_ROUNDS.into(),
+                key: format!("{NAME}:{now}:live"),
+                input: asked,
+                deadline_ms: LIVE_DEADLINE_MS,
+            }))
         });
         Decision {
             effects,
-            carry: Carry { keep, only },
+            carry: Carry { keep, pending },
             next_wake_ms: Some(due),
         }
     }
 
-    fn answered(&self, input: &Input<'_, Carry, Limits>, asked: &Asked, outcome: &Outcome) -> Decision<Carry> {
+    fn answered(
+        &self,
+        input: &Input<'_, Carry, Limits>,
+        asked: &Asked,
+        outcome: &Outcome,
+    ) -> Decision<Carry> {
         let mut keep = input.carried.keep.clone();
         let mut effects = vec![];
         if asked.name == UNIT_LIVE_ROUNDS {
             let rounds: RoundsAsk = serde_json::from_str(&asked.input).unwrap_or_default();
-            if let Some(only) = &input.carried.only {
-                effects.push(apply(input.now_ms, only, &spared(&rounds, outcome)));
+            if let Some(p) = input
+                .carried
+                .pending
+                .as_ref()
+                .filter(|p| p.asked == asked.input)
+            {
+                effects.push(apply(input.now_ms, &p.only, &spared(&rounds, outcome)));
             }
         } else if hysteresis::is_raise(&asked.input) && !matches!(outcome, Outcome::Succeeded(_)) {
             keep.handoff_refused();
         }
         Decision {
             effects,
-            carry: Carry { keep, only: None },
+            carry: Carry {
+                keep,
+                pending: input
+                    .carried
+                    .pending
+                    .clone()
+                    .filter(|p| p.asked != asked.input),
+            },
             next_wake_ms: None,
         }
     }
@@ -221,7 +264,10 @@ mod tests {
         Asked {
             name: UNIT_LIVE_ROUNDS.into(),
             input: serde_json::to_string(&RoundsAsk {
-                rounds: vec![RoundAsk { repo: "r".into(), batch: "b1".into() }],
+                rounds: vec![RoundAsk {
+                    repo: "r".into(),
+                    batch: "b1".into(),
+                }],
             })
             .unwrap(),
         }
@@ -231,7 +277,10 @@ mod tests {
     fn heard(outcome: Outcome) -> Vec<Vec<String>> {
         let first = woke(1_000, &Carry::default(), Ok(&facts(&one_orphan())));
         let d = Decide::default().decide(&Input {
-            event: &Event::Answered { asked: live_asked(), outcome },
+            event: &Event::Answered {
+                asked: live_asked(),
+                outcome,
+            },
             now_ms: 1_001,
             facts: Ok(&Facts::default()),
             delivered: &[],
@@ -243,7 +292,13 @@ mod tests {
 
     fn answer(live: Option<bool>) -> Outcome {
         let rounds = live
-            .map(|live| vec![unit_model::RoundLive { batch: "b1".into(), live, unread: None }])
+            .map(|live| {
+                vec![unit_model::RoundLive {
+                    batch: "b1".into(),
+                    live,
+                    unread: None,
+                }]
+            })
             .unwrap_or_default();
         Outcome::Succeeded(serde_json::to_string(&RoundsLive { rounds }).unwrap())
     }
@@ -252,7 +307,14 @@ mod tests {
         vec![words.iter().map(|w| w.to_string()).collect()]
     }
 
-    const APPLY: [&str; 6] = ["requeue-orphans", "--actor", "reconciler", "--apply", "--only", "sp-a"];
+    const APPLY: [&str; 6] = [
+        "requeue-orphans",
+        "--actor",
+        "reconciler",
+        "--apply",
+        "--only",
+        "sp-a",
+    ];
 
     #[test_id(tpsa6rv)]
     #[test]
@@ -263,11 +325,66 @@ mod tests {
         };
         assert_eq!(p.name, UNIT_LIVE_ROUNDS);
         let asked: RoundsAsk = serde_json::from_str(&p.input).unwrap();
-        assert_eq!(asked.rounds, [RoundAsk { repo: "r".into(), batch: "b1".into() }]);
-        assert_eq!(d.carry.only.as_deref(), Some("sp-a"));
+        assert_eq!(
+            asked.rounds,
+            [RoundAsk {
+                repo: "r".into(),
+                batch: "b1".into()
+            }]
+        );
+        assert_eq!(
+            d.carry.pending.as_ref().map(|p| p.only.as_str()),
+            Some("sp-a")
+        );
     }
 
     #[test_id(t0iuz49)]
+    #[test]
+    fn a_second_wake_before_the_answer_leaves_the_orphan_the_answer_is_for_in_the_carry() {
+        let first = woke(1_000, &Carry::default(), Ok(&facts(&one_orphan())));
+        let other = facts(r#"{"orphans":["sp-z","sp-a"],"repos":{"b1":"r"}}"#);
+        let second = woke(1_500, &first.carry, Ok(&other));
+        assert!(second.effects.is_empty(), "{:?}", second.effects);
+        assert_eq!(second.carry.pending, first.carry.pending);
+        let answered = Decide::default().decide(&Input {
+            event: &Event::Answered {
+                asked: live_asked(),
+                outcome: answer(Some(false)),
+            },
+            now_ms: 1_501,
+            facts: Ok(&Facts::default()),
+            delivered: &[],
+            carried: &second.carry,
+            config: &limits(),
+        });
+        assert_eq!(calls(&answered.effects), argv(&APPLY));
+        assert_eq!(answered.carry.pending, None);
+    }
+
+    #[test_id(tf2dx8r)]
+    #[test]
+    fn an_answer_to_a_probe_other_than_the_one_awaited_applies_nothing() {
+        let first = woke(1_000, &Carry::default(), Ok(&facts(&one_orphan())));
+        let stale = Asked {
+            name: UNIT_LIVE_ROUNDS.into(),
+            input: r#"{"rounds":[]}"#.into(),
+        };
+        let d = Decide::default().decide(&Input {
+            event: &Event::Answered {
+                asked: stale,
+                outcome: answer(Some(false)),
+            },
+            now_ms: 1_001,
+            facts: Ok(&Facts::default()),
+            delivered: &[],
+            carried: &first.carry,
+            config: &limits(),
+        });
+        assert!(d.effects.is_empty(), "{:?}", d.effects);
+        assert_eq!(d.carry.pending, first.carry.pending);
+    }
+
+    #[test_id(t6gsdo9)]
     #[test]
     fn a_round_the_host_program_says_is_live_is_spared_by_the_apply() {
         let mut want = APPLY.to_vec();
@@ -281,8 +398,16 @@ mod tests {
         let mut want = APPLY.to_vec();
         want.extend(["--live-round", "b1"]);
         assert_eq!(heard(answer(None)), argv(&want));
-        assert_eq!(heard(Outcome::Failed("worker-host is not running".into())), argv(&want));
-        assert_eq!(heard(Outcome::TimedOut { lost_at_restart: false }), argv(&want));
+        assert_eq!(
+            heard(Outcome::Failed("worker-host is not running".into())),
+            argv(&want)
+        );
+        assert_eq!(
+            heard(Outcome::TimedOut {
+                lost_at_restart: false
+            }),
+            argv(&want)
+        );
     }
 
     #[test_id(teo4o16)]
@@ -294,7 +419,11 @@ mod tests {
     #[test_id(tjuypui)]
     #[test]
     fn an_orphan_in_no_known_round_is_applied_with_no_probe() {
-        let d = woke(1_000, &Carry::default(), Ok(&facts(r#"{"orphans":["sp-a"],"repos":{}}"#)));
+        let d = woke(
+            1_000,
+            &Carry::default(),
+            Ok(&facts(r#"{"orphans":["sp-a"],"repos":{}}"#)),
+        );
         assert_eq!(calls(&d.effects), argv(&APPLY));
     }
 
@@ -303,7 +432,11 @@ mod tests {
     fn a_dry_run_that_cannot_be_read_applies_nothing_and_is_handed_on_past_the_grace() {
         for printed in ["", "not json", r#"{"repos":{}}"#] {
             let d = woke(1_000, &Carry::default(), Ok(&facts(printed)));
-            assert!(d.effects.is_empty() && d.carry.keep.awaiting.is_none(), "{printed}: {:?}", d.effects);
+            assert!(
+                d.effects.is_empty() && d.carry.keep.awaiting.is_none(),
+                "{printed}: {:?}",
+                d.effects
+            );
             let later = woke(1_000 + GRACE_MS, &d.carry, Ok(&facts(printed)));
             assert_eq!(incidents(&later.effects).len(), 1, "{printed}");
         }
@@ -314,7 +447,11 @@ mod tests {
     #[test_id(ts5ewm1)]
     #[test]
     fn no_orphan_is_no_step() {
-        let d = woke(1_000, &Carry::default(), Ok(&facts(r#"{"orphans":[],"repos":{}}"#)));
+        let d = woke(
+            1_000,
+            &Carry::default(),
+            Ok(&facts(r#"{"orphans":[],"repos":{}}"#)),
+        );
         assert!(d.effects.is_empty() && d.carry.keep == Keep::default());
     }
 
@@ -328,7 +465,10 @@ mod tests {
         for _ in 0..4 * HANDOFF as usize {
             let d = woke(at, &carried, Ok(&f));
             raised.extend(incidents(&d.effects));
-            carried = Carry { only: None, ..d.carry };
+            carried = Carry {
+                pending: None,
+                ..d.carry
+            };
             at += 10 * BACKSTOP_MS;
         }
         assert_eq!(raised.len(), 1, "{raised:?}");

@@ -28,7 +28,9 @@ fn claims(judged: usize) -> String {
     serde_json::json!({"beads": beads}).to_string()
 }
 
-fn rig(live: Result<&'static str, &'static str>) -> (TaskRig, &'static str, runtime::event::EventKind) {
+fn rig(
+    live: Result<&'static str, &'static str>,
+) -> (TaskRig, &'static str, runtime::event::EventKind) {
     let (declared, reg) = registration::<deciders::fleet::Decide>(
         DECLARATION,
         &[
@@ -76,5 +78,8 @@ fn a_host_program_that_does_not_answer_leaves_the_fleet_alone() {
     rig.tick(stream, tick).expect("the tick runs");
     rig.advance(0).expect("the turn runs");
     assert!(calls(&rig).is_empty());
-    assert!(rig.requested().iter().any(|r| r.name == "unit.live_dwarves"));
+    assert!(rig
+        .requested()
+        .iter()
+        .any(|r| r.name == "unit.live_dwarves"));
 }
