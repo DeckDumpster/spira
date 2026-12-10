@@ -29,23 +29,36 @@ fn pinned() -> BTreeMap<String, String> {
 struct Refs {
     store: StoreFacts,
     held: String,
+    /// Each lifecycle row the store printed is marked DONE: the served fixture cannot take an
+    /// item into a terminal state, which asks a content store it does not have.
+    done: bool,
 }
 
 impl FactSource for Refs {
     fn fetch(&self, task: &str, asks: &[Ask]) -> Result<Facts, String> {
-        let mut facts = self
-            .store
-            .fetch(task, asks)
-            .or_else(|_| Ok::<_, String>(Facts::default()))?;
+        let mut facts = self.store.fetch(task, asks).or_else(|_| {
+            let rest: Vec<Ask> = asks
+                .iter()
+                .filter(|a| !matches!(a, Ask::Read { fact, .. } if fact == g::REFS))
+                .cloned()
+                .collect();
+            self.store.fetch(task, &rest)
+        })?;
         facts
             .reads
             .entry(g::REFS.into())
             .or_insert_with(|| self.held.clone());
+        if let Some(printed) = facts.reads.get_mut(g::LIFECYCLE).filter(|_| self.done) {
+            let mut rows: Vec<serde_json::Value> =
+                serde_json::from_str(printed).map_err(|e| e.to_string())?;
+            rows.iter_mut().for_each(|r| r["state"] = "DONE".into());
+            *printed = serde_json::Value::from(rows).to_string();
+        }
         Ok(facts)
     }
 }
 
-fn rig(store: &LcStore) -> TaskRig {
+fn rig_holding(store: &LcStore, held: &str, done: bool) -> TaskRig {
     TaskRig::new(1, g::registration(pinned()))
         .expect("the row boots")
         .with_facts(Arc::new(Refs {
@@ -53,8 +66,13 @@ fn rig(store: &LcStore) -> TaskRig {
                 lc_socket: store.socket().to_path_buf(),
                 bound: runtime_host::facts::FETCH_BOUND,
             },
-            held: r#"{"items":[]}"#.into(),
+            held: held.into(),
+            done,
         }))
+}
+
+fn rig(store: &LcStore) -> TaskRig {
+    rig_holding(store, r#"{"items":[]}"#, false)
 }
 
 /// One open issue by an author whose access GitHub vouches for, on a repository whose existing
@@ -131,6 +149,90 @@ fn an_open_issue_from_a_trusted_author_is_filed_as_work_and_the_store_records_th
     assert!(
         prefixes.contains("planning/"),
         "no read recorded under {}: {read}",
+        g::NAME
+    );
+}
+
+/// The open issue 1, reopened, with the work bead the store holds for it.
+fn a_reopened_issue_with_one_bead(input: &str) -> Result<String, String> {
+    let asked: g::ObserveIn = serde_json::from_str(input).map_err(|e| e.to_string())?;
+    let reopens = asked
+        .settled
+        .iter()
+        .map(|s| g::Reopened {
+            slug: s.slug.clone(),
+            number: s.number,
+            at: 1_000_000_000_000,
+            at_text: "later".into(),
+            actor: "maintainer".into(),
+            has_access: true,
+            hidden: false,
+            comments: vec![],
+        })
+        .collect();
+    let snap = g::Snapshot {
+        halted: false,
+        targets: vec![g::Target {
+            slug: SLUG.into(),
+            bead_repo: "brepo".into(),
+            root_ok: true,
+            existing_issues: Some(g::ExistingIssues::File),
+        }],
+        store: vec![g::KnownRef {
+            id: "sp-gh1".into(),
+            ext_ref: "github:org/repo#1".into(),
+            labels: vec![],
+            state: String::new(),
+            updated_at: 0,
+        }],
+        now: 1_000,
+        pages: [(
+            SLUG.to_string(),
+            g::Pages::Issues(vec![g::GhIssue {
+                number: 1,
+                title: "a bug".into(),
+                body: "it breaks".into(),
+                author: "maintainer".into(),
+                is_pr: false,
+                reopened: true,
+            }]),
+        )]
+        .into(),
+        accept: vec![],
+        contributor_hidden: vec![],
+        reopens,
+        closed: vec![],
+        offline: false,
+    };
+    serde_json::to_string(&snap).map_err(|e| e.to_string())
+}
+
+#[test_id(tp8fihf)]
+#[test]
+fn a_reopened_issues_terminal_bead_is_read_from_the_store_under_the_task_and_the_issue_is_filed_again(
+) {
+    let store = LcStore::serving("intake-gh-reopen-it");
+    store.ok(&["create-bead", "sp-gh1", "--repo", "spira", "--ready"]);
+    let held = r#"{"items":[{"id":"sp-gh1","external_ref":"github:org/repo#1","labels":[]}]}"#;
+    let mut rig = rig_holding(&store, held, true)
+        .double(g::OBSERVE, a_reopened_issue_with_one_bead)
+        .double(g::FILE_WORK, |_| Ok("filed".into()))
+        .double(g::PUBLISH, |_| Ok("published".into()));
+    let (_, stream, tick) = g::boot();
+    rig.tick(stream, tick).expect("the tick runs");
+    rig.advance(1).expect("the decider's own next turn runs");
+    let filed = rig
+        .requested()
+        .iter()
+        .find(|q| q.name == g::FILE_WORK)
+        .expect("the reopened issue is filed again");
+    let pinned: g::Pinned<g::Filing> = serde_json::from_str(&filed.input).expect("a pinned filing");
+    assert_eq!(pinned.act.reopen_of, ["sp-gh1"]);
+    let read: serde_json::Value =
+        serde_json::from_str(&store.ok(&["task-reads"])).expect("task-reads is json");
+    assert!(
+        read[g::NAME].to_string().contains("lifecycle/"),
+        "no lifecycle read recorded under {}: {read}",
         g::NAME
     );
 }

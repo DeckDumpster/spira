@@ -220,7 +220,7 @@ fn the_ref_read_asks_the_store_for_every_github_ref_and_nothing_else() {
         argv,
         &["plan", "items", "--external-prefix", "github", "--full"].map(decider::Arg::text)
     );
-    assert_eq!(asks.len(), 1);
+    assert_eq!(asks.len(), 2);
 }
 
 #[test_id(tu71v0e)]
@@ -642,6 +642,136 @@ fn a_reopened_issue_whose_beads_have_settled_is_filed_again_naming_the_earlier_b
     let note = f.reopen.expect("the reopen is told");
     assert_eq!((note.actor.as_str(), note.at_text.as_str(), note.comments.len()), ("maint", "then", 1));
     assert_eq!(d.carry.filing[SLUG], [9]);
+}
+
+fn facts_of(refs: serde_json::Value, rows: serde_json::Value) -> Facts {
+    let mut facts = refs_fact(refs);
+    facts.reads.insert(LIFECYCLE.to_string(), rows.to_string());
+    facts
+}
+
+fn reopened_nine() -> (Snapshot, Reopened) {
+    let mut i = issue(9);
+    i.reopened = true;
+    let mut s = snap(Some(ExistingIssues::FromNow), vec![i]);
+    s.store = vec![known("b-9", "github:org/repo#9", ""), known("b-8", "github:org/repo#9", "")];
+    let reopen = Reopened {
+        slug: SLUG.into(),
+        number: 9,
+        at: 500,
+        at_text: "then".into(),
+        actor: "maint".into(),
+        has_access: true,
+        hidden: false,
+        comments: vec![],
+    };
+    (s, reopen)
+}
+
+fn both_beads() -> serde_json::Value {
+    serde_json::json!([
+        {"id": "b-9", "external_ref": "github:org/repo#9", "labels": []},
+        {"id": "b-8", "external_ref": "github:org/repo#9", "labels": []},
+    ])
+}
+
+fn both_rows(state: &str) -> serde_json::Value {
+    serde_json::json!([
+        {"bead_id": "b-9", "state": "LANDED", "updated_at": "200"},
+        {"bead_id": "b-8", "state": state, "updated_at": "100"},
+    ])
+}
+
+fn observed_with(carry: &Carry, s: &Snapshot, facts: &Facts) -> Decision<Carry> {
+    let event = answer(OBSERVE, "", Outcome::Succeeded(serde_json::to_string(s).unwrap()));
+    turn_with(event, carry, NOW_MS, Ok(facts), &[])
+}
+
+fn asking(ids: &str) -> Carry {
+    Carry { asking: ids.into(), ..seen(&[9]) }
+}
+
+#[test_id(t28ls3a)]
+#[test]
+fn a_reopened_issue_whose_beads_are_all_terminal_in_the_declared_read_is_filed_again_oldest_first() {
+    let (mut s, reopen) = reopened_nine();
+    s.reopens = vec![reopen];
+    let facts = facts_of(both_beads(), both_rows("DONE"));
+    let d = observed_with(&asking("b-8,b-9"), &s, &facts);
+    let f: Filing = act(&only(&d, FILE_WORK));
+    assert_eq!(f.reopen_of, ["b-8", "b-9"]);
+    assert_eq!(d.carry.filing[SLUG], [9]);
+}
+
+#[test_id(tc5ayi9)]
+#[test]
+fn the_turn_that_first_sees_a_reopen_names_none_to_read_files_nothing_and_asks_for_its_own_next_turn() {
+    let (s, reopen) = reopened_nine();
+    let first = turn_with(
+        Event::Woke,
+        &seen(&[9]),
+        NOW_MS,
+        Ok(&facts_of(both_beads(), serde_json::json!([]))),
+        &[],
+    );
+    let Effect::Probe(p) = &first.effects[0] else { panic!("{:?}", first.effects) };
+    assert!(serde_json::from_str::<ObserveIn>(&p.input).unwrap().settled.is_empty());
+
+    let facts = facts_of(both_beads(), serde_json::json!([]));
+    let mut s = s;
+    s.reopens = vec![];
+    let d = observed_with(&seen(&[9]), &s, &facts);
+    assert!(names(&d).is_empty(), "{:?}", names(&d));
+    assert_eq!(d.carry.asking, "b-8,b-9");
+    assert_eq!(d.next_wake_ms, Some(NOW_MS));
+
+    let asks = Decide::default().declares().to_vec();
+    let own = serde_json::to_string(&d.carry).unwrap();
+    let settled = runtime::facts::settle(&asks, Some(&own), |_| None).unwrap();
+    let decider::Ask::Read { argv, .. } = &settled.fetch[1] else { panic!("{:?}", settled.fetch) };
+    assert_eq!(argv, &["list", "--ids", "b-8,b-9"].map(decider::Arg::text));
+
+    let facts = facts_of(both_beads(), both_rows("LANDED"));
+    let next = turn_with(Event::Woke, &d.carry, NOW_MS, Ok(&facts), &[]);
+    let Effect::Probe(p) = &next.effects[0] else { panic!("{:?}", next.effects) };
+    let named = serde_json::from_str::<ObserveIn>(&p.input).unwrap().settled;
+    assert_eq!(named, [Settled { slug: SLUG.into(), number: 9, last_write: 200 }]);
+
+    s.reopens = vec![reopen];
+    let filed = observed_with(&d.carry, &s, &facts);
+    assert_eq!(names(&filed), [FILE_WORK]);
+    assert_eq!(filed.next_wake_ms, None);
+}
+
+#[test_id(t66ilgf)]
+#[test]
+fn a_reopened_issue_with_a_bead_in_flight_in_the_declared_read_is_tracked_and_no_reopen_is_named() {
+    let (s, _) = reopened_nine();
+    let facts = facts_of(both_beads(), both_rows("WORKING"));
+    let woke = turn_with(Event::Woke, &asking("b-8,b-9"), NOW_MS, Ok(&facts), &[]);
+    let Effect::Probe(p) = &woke.effects[0] else { panic!("{:?}", woke.effects) };
+    assert!(serde_json::from_str::<ObserveIn>(&p.input).unwrap().settled.is_empty());
+    let d = observed_with(&asking("b-8,b-9"), &s, &facts);
+    assert!(!names(&d).contains(&FILE_WORK), "{:?}", names(&d));
+    assert!(names(&d).is_empty(), "{:?}", names(&d));
+    assert!(d.carry.filing.get(SLUG).is_none_or(|f| f.is_empty()));
+}
+
+#[test_id(teblxil)]
+#[test]
+fn a_failed_declared_read_leaves_the_reopen_for_a_later_turn_and_decides_the_rest() {
+    let (mut s, reopen) = reopened_nine();
+    s.reopens = vec![reopen];
+    let Pages::Issues(page) = s.pages.get_mut(SLUG).unwrap() else { panic!() };
+    page.push(issue(10));
+    s.accept = vec![accept(10, true)];
+    let mut facts = refs_fact(both_beads());
+    facts.reads.insert(LIFECYCLE.into(), "not json".into());
+    let carry = Carry { seen: BTreeMap::from([(SLUG.to_string(), vec![9])]), ..asking("b-8,b-9") };
+    let d = observed_with(&carry, &s, &facts);
+    let filed: Vec<_> = requests(&d).iter().filter(|r| r.name == FILE_WORK).map(|r| r.key.clone()).collect();
+    assert_eq!(filed, ["github:org/repo#10"]);
+    assert_eq!(d.next_wake_ms, Some(NOW_MS + RETRY_MS));
 }
 
 #[test_id(tlcy52b)]

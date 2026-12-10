@@ -2,7 +2,7 @@
 
 Which open GitHub issues of each registered repository become work, which are recorded as
 untrusted and told to the operator, which tracked ones are noted, and which promoted records are
-closed. A woken turn is given the store's GitHub refs as a fact and asks the observe
+closed. A woken turn is given the store's GitHub refs, and the lifecycle rows of a reopened issue's beads, as facts and asks the observe
 (`intake.gh.observe`, a request the group's runner answers from GitHub, the page cache on disk,
 git config and the registry) about every target, handing it the refs and what the carry holds of
 each slug; a wake the store alone brought asks it to read offline. From the answer it asks for

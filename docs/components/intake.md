@@ -48,7 +48,8 @@ answer the decision will need, so that `decide` makes no calls:
   `github-untrusted:<slug>#<n>`), one point lookup each through the store's `content ref` verb;
 - for each such issue, the trust answer: whether the author has access, or who applied `spira:accept` and
   whether that login has access, and whether a login's organisation membership is hidden;
-- for each reopened issue with beads, each bead's lifecycle row, and once all are terminal the reopen event,
+- for each reopened issue the decider names as having all its beads terminal (it reads their lifecycle rows
+  as a declared fact, whose ids it carries from the turn that first saw the reopen), the reopen event,
   the reopen actor's access and the comments since the close;
 - for each issue that was open last tick and is missing now, how it closed (at most 30 lookups per probe, and
   none started more than 45 s after the first).

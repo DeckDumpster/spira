@@ -23,7 +23,6 @@ pub struct ClosePorts {
 /// Everything a runner reaches outside itself through, so a test hands it fakes.
 pub struct Env {
     pub run_dir: PathBuf,
-    pub lc: LcClient,
     pub clock: Arc<dyn Clock>,
     pub proc: Arc<dyn Proc>,
     /// The home checkout the repositories are registered under.
@@ -81,7 +80,6 @@ impl Env {
         let close_lc = lc.clone();
         Ok(Env {
             run_dir,
-            lc,
             clock,
             proc: Arc::new(runtime::ports::SysProc),
             home: Box::new(spira_config::resolve::locate_home_for_process),
