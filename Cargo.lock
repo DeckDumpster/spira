@@ -3152,6 +3152,8 @@ name = "tasks-landing"
 version = "0.1.0"
 dependencies = [
  "bead",
+ "decider",
+ "deciders",
  "forge",
  "hel",
  "landing-pass",

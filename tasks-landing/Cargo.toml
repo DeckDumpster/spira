@@ -12,13 +12,15 @@ name = "tasks_landing"
 path = "src/lib.rs"
 
 [features]
-integration = ["bead/integration", "forge/integration", "hel/integration", "mail/integration", "landing-pass/integration", "queue/integration", "runtime/integration", "spira-config/integration", "spira-pub/integration", "spira-store/integration", "spira-test-id/integration", "store-view/integration", "task-kernel/integration", "task-declaration/integration"]
+integration = ["bead/integration", "decider/integration", "deciders/integration", "forge/integration", "hel/integration", "mail/integration", "landing-pass/integration", "queue/integration", "runtime/integration", "spira-config/integration", "spira-pub/integration", "spira-store/integration", "spira-test-id/integration", "store-view/integration", "task-kernel/integration", "task-declaration/integration"]
 
 [build-dependencies]
 task-declaration = { path = "../task-declaration" }
 
 [dependencies]
 bead = { path = "../bead" }
+decider = { path = "../decider" }
+deciders = { path = "../deciders" }
 forge = { path = "../forge" }
 hel = { path = "../hel" }
 landing-pass = { path = "../landing-pass" }
