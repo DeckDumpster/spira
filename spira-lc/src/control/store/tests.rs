@@ -2203,16 +2203,60 @@ fn a_prepared_submit_names_the_observation_that_moved_and_writes_nothing() {
 #[test_id(tmlt2ax)]
 #[test]
 fn an_apply_whose_answer_was_dropped_is_read_by_its_attempt_as_applied() {
-    let (s, _, _) = fresh();
+    let (s, b, clock) = fresh();
     let fence = stacked_working(&s);
     assert_eq!(s.settled("attempt-1").unwrap(), None);
     let p = prepared(&s, "attempt-1", &fence, &["sp-p", "sp-q"]);
-    let _dropped = s
+    let dropped = s
         .submit_prepared("sp-a", &p, "dwarf-1", 150, &req("apply-1"))
         .unwrap();
-    let read = s.settled("attempt-1").unwrap().unwrap();
-    assert_eq!(read, _dropped);
-    assert!(matches!(read, Settled::Applied { ref receipt } if receipt.rev > 0));
+    let head = s.contract().head().unwrap();
+    let restarted = open(&b, &clock);
+    let read = restarted.settled("attempt-1").unwrap().unwrap();
+    assert_eq!(read, dropped);
+    assert!(matches!(read, Settled::Applied { ref receipt } if receipt.rev == head));
+}
+
+#[test_id(t9wo9jk)]
+#[test]
+fn a_rejection_under_an_attempt_that_already_holds_another_answer_is_refused() {
+    let (s, _, _) = fresh();
+    let fence = stacked_working(&s);
+    let p = prepared(&s, "attempt-1", &fence, &["sp-p", "sp-q"]);
+    s.submit_prepared("sp-a", &p, "dwarf-1", 150, &req("apply-1"))
+        .unwrap();
+    let rejection = lifecycle::bead::Rejection {
+        tip: TIP_B.into(),
+        check: "lint".into(),
+        message: None,
+        output_ref: None,
+    };
+    let out = s
+        .reject_attempt(
+            "sp-a",
+            "attempt-1",
+            &fence,
+            &rejection,
+            151,
+            &req("reject-1"),
+        )
+        .unwrap();
+    assert!(matches!(out, Outcome::Refused { .. }), "{out:?}");
+    let other = s
+        .reject_attempt(
+            "sp-a",
+            "attempt-2",
+            &fence,
+            &rejection,
+            152,
+            &req("reject-2"),
+        )
+        .unwrap();
+    assert!(matches!(other, Outcome::LockLost { .. }), "{other:?}");
+    assert_eq!(
+        s.record("sp-a").unwrap().unwrap().value.row.state,
+        BeadState::Submitted
+    );
 }
 
 #[test_id(tchplmb)]

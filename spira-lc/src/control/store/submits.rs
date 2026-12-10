@@ -134,8 +134,12 @@ impl<B: Backend> Store<B> {
             let (cur, item) = cur;
             let sub = sub_request(req, &format!("submit/{n}"), serde_json::Value::Null);
             let refuse = |reason: Reason| -> Result<Option<Settled>> {
+                let mut t = Txn::new();
+                if matches!(reason, Reason::Machine { .. }) {
+                    t = t.when(Compare::ModRev(key.clone(), Some(cur.mod_rev)));
+                }
                 let s = Settled::Refused { reason };
-                let t = self.settle_attempt(&p.attempt, &s, Txn::new())?;
+                let t = self.settle_attempt(&p.attempt, &s, t)?;
                 Ok(self.contract.txn(&t, &sub)?.succeeded.then_some(s))
             };
             if let Some(reason) = self.moved(id, &cur, p)? {
@@ -288,14 +292,26 @@ impl<B: Backend> Store<B> {
     ) -> Result<Outcome> {
         let key = keys::lifecycle(id);
         for n in 0..MERGE_ATTEMPTS {
-            if let Some(Settled::Rejected { rev, .. }) = self.settled(attempt)? {
-                let record = self
-                    .record_at(id, rev)?
-                    .ok_or(Error::NotFound { key: key.clone() })?;
-                return Ok(Outcome::Applied {
-                    rev,
-                    record: Box::new(record.value),
-                });
+            match self.settled(attempt)? {
+                Some(Settled::Rejected { rev, .. }) => {
+                    let record = self
+                        .record_at(id, rev)?
+                        .ok_or(Error::NotFound { key: key.clone() })?;
+                    return Ok(Outcome::Applied {
+                        rev,
+                        record: Box::new(record.value),
+                    });
+                }
+                Some(_) => {
+                    return Ok(Outcome::Refused {
+                        rev: self.contract.head()?,
+                        refusal: lifecycle::Refusal::IllegalTransition {
+                            state: "attempt settled".into(),
+                            event: "Rejected".into(),
+                        },
+                    });
+                }
+                None => {}
             }
             let Some((cur, item)) = self.read::<LifecycleRecord>(&key, None)? else {
                 return Err(Error::NotFound { key });

@@ -190,14 +190,7 @@ fn a_list_of_parents_finds_the_children_of_each_in_one_read() {
         &f,
         DB,
         &v(&[
-            "list",
-            "--all",
-            "--limit",
-            "0",
-            "--brief",
-            "--json",
-            "--parent",
-            "sp-e,sp-f",
+            "list", "--all", "--limit", "0", "--brief", "--json", "--parent", "sp-e,sp-f",
         ]),
     )
     .unwrap();

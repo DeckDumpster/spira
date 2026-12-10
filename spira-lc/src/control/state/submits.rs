@@ -122,3 +122,146 @@ fn reject<B: Backend>(store: &Store<B>, args: &[String], call: &Call) -> (i32, S
     let req = Request::new(call.request, &actor, "lc.reject-attempt");
     answer(store.reject_attempt(id, &attempt, &fence, &rejection, call.now, &req))
 }
+
+#[cfg(test)]
+mod tests {
+    use lifecycle::bead::{BeadEvent, BeadEventKind, BeadState, Stack};
+    use runtime::ports::VirtualClock;
+    use serde_json::{json, Value};
+    use state_store::{Config, Contract, MemBackend, Ports, Request};
+
+    use super::*;
+    use crate::control::state::{self, Call};
+
+    const TIP: &str = "0123456789abcdef0123456789abcdef01234567";
+
+    fn store() -> Store<MemBackend> {
+        let clock = VirtualClock::new(1_000_000);
+        let c = Contract::open(
+            MemBackend::new(),
+            Ports::virtual_clock(&clock),
+            Config {
+                min_lock_ttl_ms: 1_000,
+            },
+        )
+        .unwrap();
+        Store::new(c, 1_000)
+    }
+
+    fn call(s: &Store<MemBackend>, request: &str, argv: &[&str]) -> (i32, Value) {
+        let call = Call {
+            now: 100,
+            request,
+            inputs: &crate::control::claimable::FIXED,
+        };
+        let args: Vec<String> = argv.iter().map(|a| a.to_string()).collect();
+        let (code, out) = state::run(s, &args, &call);
+        (
+            code,
+            serde_json::from_str(&out).unwrap_or(Value::String(out)),
+        )
+    }
+
+    fn working(s: &Store<MemBackend>, id: &str) -> Fence {
+        s.create(
+            id,
+            Some("harness"),
+            None,
+            100,
+            &Request::new(&format!("c-{id}"), "t", "t"),
+        )
+        .unwrap();
+        let claim = BeadEventKind::Claim {
+            holder: "dwarf-1".into(),
+            lease_until: 200,
+            stack: Stack::new(),
+            stack_depth: 0,
+            stack_max_depth: 4,
+            persona: None,
+            directed: None,
+            account: None,
+        };
+        let ev = BeadEvent {
+            expect: BeadState::Ready,
+            version: 0,
+            kind: claim,
+            actor: "dwarf-1".into(),
+            at: Some(101),
+        };
+        let (_, fence) = s
+            .claim(id, &ev, &Request::new(&format!("claim-{id}"), "t", "t"))
+            .unwrap();
+        fence.unwrap()
+    }
+
+    #[test_id(t8b1emp)]
+    #[test]
+    fn the_verbs_answer_applied_refused_not_applied_and_rejected_with_their_exit_codes() {
+        let s = store();
+        let fence = working(&s, "sp-a");
+        let (code, out) = call(&s, "r1", &["submit-attempt", "attempt-1"]);
+        assert_eq!((code, out["answer"].as_str()), (0, Some("not_applied")));
+        let observed = |token: Rev| {
+            json!({
+                "fence": token, "record_rev": s.record("sp-a").unwrap().unwrap().mod_rev,
+                "stack_depth": 0, "kept": {},
+            })
+            .to_string()
+        };
+        let submit = |attempt: &str, token: Rev| {
+            call(
+                &s,
+                &format!("r-{attempt}"),
+                &[
+                    "submit-prepared",
+                    "sp-a",
+                    "--attempt",
+                    attempt,
+                    "--tip",
+                    TIP,
+                    "--observed",
+                    &observed(token),
+                    "--actor",
+                    "dwarf-1",
+                ],
+            )
+        };
+        let (code, out) = submit("attempt-1", Rev::new(1, 7));
+        assert_eq!(
+            (code, out["reason"]["moved"].as_str()),
+            (REFUSED, Some("holder"))
+        );
+        let (code, out) = submit("attempt-2", fence.token);
+        assert_eq!((code, out["answer"].as_str()), (0, Some("applied")));
+        let (code, out) = call(&s, "r3", &["submit-attempt", "attempt-2"]);
+        assert_eq!((code, out["receipt"]["tip"].as_str()), (0, Some(TIP)));
+        let (code, out) = call(&s, "r4", &["submit-attempt", "attempt-1"]);
+        assert_eq!((code, out["answer"].as_str()), (0, Some("refused")));
+
+        let fence = working(&s, "sp-b");
+        let token = format!("{}.{}", fence.token.main, fence.token.sub);
+        let (code, _) = call(
+            &s,
+            "r5",
+            &[
+                "reject-attempt",
+                "sp-b",
+                "--attempt",
+                "attempt-3",
+                "--fence",
+                &token,
+                "--tip",
+                TIP,
+                "--check",
+                "lint",
+                "--message",
+                "boom",
+                "--actor",
+                "dwarf-1",
+            ],
+        );
+        assert_eq!(code, 0);
+        let (_, row) = call(&s, "r6", &["show", "sp-b"]);
+        assert_eq!(row["bead"]["state"], "REWORK");
+    }
+}

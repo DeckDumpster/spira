@@ -23,7 +23,12 @@ const READ_BOUND: Duration = Duration::from_secs(3);
 struct Within;
 
 impl Transport for Within {
-    fn exchange(&self, argv: &[String], stdin: Option<&str>, _: Duration) -> Result<Reply, String> {
+    fn exchange(
+        &self,
+        argv: &[String],
+        stdin: Option<&str>,
+        _: Duration,
+    ) -> Result<Reply, String> {
         let argv = match stdin {
             Some(body) => crate::cutover::inline_payload_from(argv.to_vec(), &mut body.as_bytes()),
             None => argv.to_vec(),
@@ -46,10 +51,7 @@ pub fn run(args: &[String]) -> (i32, String) {
 
 fn answer(args: &[String], lc: Arc<dyn Transport>) -> (i32, String) {
     let Some(changed) = flag(args, "--changed") else {
-        return (
-            REFUSED,
-            format!("usage: spira-lc {VERB} --changed <id>[,<id>...]"),
-        );
+        return (REFUSED, format!("usage: spira-lc {VERB} --changed <id>[,<id>...]"));
     };
     let changed: Vec<String> = changed
         .split(',')
@@ -86,18 +88,11 @@ mod tests {
     struct Plane(Mutex<Vec<Vec<String>>>);
 
     impl Transport for Plane {
-        fn exchange(
-            &self,
-            argv: &[String],
-            stdin: Option<&str>,
-            _: Duration,
-        ) -> Result<Reply, String> {
+        fn exchange(&self, argv: &[String], stdin: Option<&str>, _: Duration) -> Result<Reply, String> {
             let mut seen = argv.to_vec();
             seen.extend(stdin.map(|b| format!("stdin={b}")));
             self.0.lock().unwrap().push(seen);
-            let row = |id: &str, state: &str| {
-                format!(r#"{{"bead_id":"{id}","state":"{state}","holds":[]}}"#)
-            };
+            let row = |id: &str, state: &str| format!(r#"{{"bead_id":"{id}","state":"{state}","holds":[]}}"#);
             let out = match argv.iter().map(String::as_str).collect::<Vec<_>>().as_slice() {
                 ["list", "--state", ..] => format!(
                     "[{}]",
@@ -115,12 +110,7 @@ mod tests {
                     {"id":"sp-w"}]}"#.into(),
                 _ => String::new(),
             };
-            Ok(Reply {
-                code: 0,
-                out,
-                err: String::new(),
-                read_ended: false,
-            })
+            Ok(Reply { code: 0, out, err: String::new(), read_ended: false })
         }
     }
 
@@ -146,10 +136,7 @@ mod tests {
         let dir = testkit::TempDir::new("republish");
         let toml = spira_config::process::fixture_toml(
             &dir,
-            &[(
-                "SPIRA_LC_STORE_PATH",
-                dir.join("control.db").to_str().unwrap(),
-            )],
+            &[("SPIRA_LC_STORE_PATH", dir.join("control.db").to_str().unwrap())],
         );
         let _env = testkit::env(&[("SPIRA_TOML", Some(toml.to_str().unwrap()))]);
         let plane = Arc::new(Plane(Mutex::new(vec![])));
@@ -159,8 +146,7 @@ mod tests {
 
     #[test_id(tdp5au9)]
     #[test]
-    fn the_changed_record_and_what_waits_on_or_descends_from_it_are_judged_and_published_and_an_unrelated_one_is_left(
-    ) {
+    fn the_changed_record_and_what_waits_on_or_descends_from_it_are_judged_and_published_and_an_unrelated_one_is_left() {
         let (plane, answered) = call("sp-w");
         assert_eq!(answered, (0, "3\n".to_string()));
         assert_eq!(published(&plane), ["sp-r", "sp-s", "sp-w"]);
@@ -169,10 +155,7 @@ mod tests {
     #[test_id(thrznm7)]
     #[test]
     fn more_records_than_one_call_takes_are_refused_before_the_store_is_asked() {
-        let many = (0..=MOST_CHANGED)
-            .map(|n| format!("sp-{n}"))
-            .collect::<Vec<_>>()
-            .join(",");
+        let many = (0..=MOST_CHANGED).map(|n| format!("sp-{n}")).collect::<Vec<_>>().join(",");
         let (plane, (code, out)) = call(&many);
         assert_eq!(code, REFUSED, "{out}");
         assert!(out.contains("at most 100"), "{out}");
