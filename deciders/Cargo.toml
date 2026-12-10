@@ -22,7 +22,7 @@ path = "tests/it/main.rs"
 required-features = ["integration"]
 
 [features]
-integration = ["batcher-pure/integration", "cut-limits/integration", "round-codes/integration", "task-names/integration", "unit-model/integration", "spira-test-id/integration", "conditions/integration", "decider/integration", "runtime/integration", "runtime-host/integration", "task-kernel/integration", "testkit/integration", "task-declaration/integration", "sim/integration", "watcher-pure/integration", "source-watchers/integration", "watchd/integration"]
+integration = ["batcher-pure/integration", "cut-limits/integration", "round-codes/integration", "task-names/integration", "unit-model/integration", "spira-test-id/integration", "conditions/integration", "decider/integration", "runtime/integration", "runtime-host/integration", "task-kernel/integration", "testkit/integration", "task-declaration/integration", "sim/integration", "watcher-pure/integration", "source-watchers/integration"]
 
 [dependencies]
 batcher-pure = { path = "../batcher-pure" }
@@ -45,4 +45,3 @@ spira-test-id = { path = "../spira-test-id" }
 task-declaration = { path = "../task-declaration" }
 task-kernel = { path = "../task-kernel" }
 testkit = { path = "../testkit" }
-watchd = { path = "../watchd" }

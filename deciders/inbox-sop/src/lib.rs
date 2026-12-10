@@ -95,6 +95,8 @@ impl Decide {
         ) else {
             return self.unchanged(input, vec![], None);
         };
+        // Ids are unique only within one program's life, so another half's attempt under this id is from one that exited.
+        carry.waiting.retain(|_, w| w.id != started.id);
         carry.waiting.insert(
             offer.from.decider().to_string(),
             Waiting {
@@ -378,6 +380,24 @@ mod tests {
             assert_eq!((back.offer, back.tried), (o, tried));
             assert!(d.carry.waiting.is_empty());
         }
+    }
+
+    #[test_id(tjpzg4v)]
+    #[test]
+    fn an_id_a_restarted_program_hands_out_again_drops_the_other_halfs_stale_attempt() {
+        let stale = offer(AskKind::Backlog);
+        let fresh = offer(AskKind::Health);
+        let d = turn(&started(&fresh, 1), &waiting(&stale, 1, NOW_MS - 60_000), NOW_MS);
+        assert_eq!(d.carry, waiting(&fresh, 1, NOW_MS));
+        let tried = vec![Tried {
+            handled: false,
+            note: None,
+        }];
+        let back = turn(&read_of(1, says(&Attempt::Done(tried))), &d.carry, NOW_MS);
+        let [Effect::Emit { stream, .. }] = &back.effects[..] else {
+            panic!("one hand-back: {:?}", back.effects);
+        };
+        assert_eq!(*stream, AskKind::Health.stream());
     }
 
     #[test_id(tu2jgty)]
