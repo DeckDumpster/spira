@@ -220,7 +220,7 @@ const INCIDENT_ROWS: &str = r#"[
   {"id":"i1","status":"open","labels":["incident"],"external_ref":"incident:u.service",
    "created_at":"2027-01-15T07:00:00Z",
    "dependencies":[{"issue_id":"i1","depends_on_id":"f1","dep_type":"blocks"},
-                   {"issue_id":"i1","depends_on_id":"p1","dep_type":"parent-child"}]},
+                   {"issue_id":"i1","depends_on_id":"p1","dep_type":"parent-child"}]}
 ]"#;
 
 #[test_id(t153k4w)]

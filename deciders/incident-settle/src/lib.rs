@@ -685,8 +685,12 @@ impl Decide {
             argv.push(Arg::Ids(vec![(from.to_string(), pick)]));
             argv
         };
-        let mut incidents = text(&["content", "list", "--limit", "0", "--json", "--status", "open", "--label-any"]);
-        incidents.push(Arg::text(label));
+        let mut incidents = text(&["content", "list", "--limit", "0", "--json"]);
+        incidents.extend(
+            nonwork_pure::status_args(nonwork_pure::Kind::Incident, nonwork_pure::Which::Open)
+                .map(|a| Arg::Text(a)),
+        );
+        incidents.extend([Arg::text("--label-any"), Arg::text(label)]);
         let mut asks = vec![
             Ask::read(INCIDENTS, incidents),
             Ask::read(FIXES, by(INCIDENTS, Pick::Blocks)),
