@@ -1375,6 +1375,30 @@ mod tests {
         assert_eq!(rows, want.iter().map(String::as_str).collect());
     }
 
+    #[test_id(tyd1z0r)]
+    #[test]
+    fn skuld_tool_list_admits_the_work_done_command_its_brief_ends_with() {
+        let t = Tokens {
+            single: vec![
+                ("REPO_NAME", "spira".into()),
+                ("BEAD_ID", "sp-a".into()),
+                ("WIKI_DIR", "wiki".into()),
+            ],
+            ..Default::default()
+        };
+        let p = render_prompt(include_str!("../../spira/runes/skuld.md"), &t, None);
+        assert!(p.contains("work done --delivers \""), "{p}");
+        let tools = include_str!("../../spira/runes/skuld.rune")
+            .lines()
+            .find_map(|l| l.strip_prefix("RUNE_TOOLS=\"")?.strip_suffix('"'))
+            .unwrap_or_default();
+        let rows: Vec<&str> = tools
+            .split(',')
+            .filter(|r| *r == "Bash(work done --delivers *)")
+            .collect();
+        assert_eq!(rows, ["Bash(work done --delivers *)"], "{tools}");
+    }
+
     #[test_id(thxeezy)]
     #[test]
     fn landing_and_park_by_mode() {
