@@ -316,3 +316,27 @@ fn the_round_now_is_the_open_one_the_store_lists_with_who_ejected_each_member() 
     assert!(round_now(Ok(&facts), R, "B2").is_none());
     assert!(round_now(Ok(&facts), "other", "B1").is_none());
 }
+
+#[test_id(turayb1)]
+#[test]
+fn a_leg_that_timed_out_is_looked_at_again_a_cadence_later() {
+    let (carry, _) = certifying();
+    let none = facts("[]", "[]");
+    let input = serde_json::to_string(&Leg {
+        repo: R.into(),
+        ..Leg::default()
+    })
+    .unwrap();
+    let timed_out = turn(
+        answered(
+            CERTIFY,
+            &input,
+            Outcome::TimedOut {
+                lost_at_restart: false,
+            },
+        ),
+        &carry,
+        &none,
+    );
+    assert_eq!(timed_out.next_wake_ms, Some(NOW + CADENCE_MS));
+}
