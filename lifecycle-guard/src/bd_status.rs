@@ -24,7 +24,7 @@
 //! file, or what follows a `#[cfg(test)]` module header) decides nothing in production; the
 //! `lifecycle` crate is the machine. A bead that is not a work bead — an ask, an alert, an insight, an epic —
 //! has no lifecycle row, and its bd status is its only state; a decision over those names
-//! the kind it reads through `nonwork_pure` (`spira_config::nonwork`), whose one file, nonwork-pure/src/lib.rs, is the
+//! the kind it reads through `nonwork_pure`, whose one file, nonwork-pure/src/lib.rs, is the
 //! scope that carries bd status for non-work beads.
 
 use crate::finding::{Class, Finding};
@@ -410,7 +410,7 @@ pub fn scan_text(rel: &str, text: &str) -> Vec<Finding> {
             || r.status_var.is_match(n)
             || r.list_call.is_match(n)
         {
-            push("query", r.status_flag.find(n).or_else(|| r.lit.find(n)), "a bd query or write filtered by status; ask spira-lc list --state for a work bead's state, or nonwork_pure (spira_config::nonwork) for a non-work bead".into());
+            push("query", r.status_flag.find(n).or_else(|| r.lit.find(n)), "a bd query or write filtered by status; ask spira-lc list --state for a work bead's state, or nonwork_pure for a non-work bead".into());
         } else if r.assignee.is_match(n) && r.assignee_cond.is_match(n) {
             push("assignee", r.assignee.find(n), "a bd assignee read in a condition; a work bead's holder is spira-lc's (show: holder)".into());
         }

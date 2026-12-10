@@ -84,7 +84,7 @@ scanned with regular expressions. Each rule is its own module:
 
 Each rule has a short list of files that are out of scope because they are the implementation of the door the
 rule protects: the `lifecycle` and `lifecycle-guard` crates, the `spira-lc` modules that speak to the planning
-store, the non-work bead rules in `nonwork-pure/src/lib.rs` (`spira_config::nonwork` re-exports them, a decider depends on `nonwork-pure`), test files, and everything after a `#[cfg(test)] mod` line.
+store, the non-work bead rules in `nonwork-pure/src/lib.rs`, test files, and everything after a `#[cfg(test)] mod` line.
 Calls that go through the sanctioned doors (`spira-lc close`, `spira-claim`, `content close`) are recognised
 and not reported, as are a match arm's slice pattern and a `const` table of verb names. Lines that name forge issue or pull-request states are skipped, since `open` and `closed`
 mean something else there.
@@ -108,7 +108,7 @@ audits coverage and decides nothing about a bead that has a row.
 
 There is no allow-list file, suppression comment or pattern that exempts a read by its shape. A
 `bd-status-read` finding is cleared by moving the read to `spira-lc`, by deleting it, by naming the non-work
-kind through `nonwork_pure` (`spira_config::nonwork`) when the bead has no row, or by adding a named entry to `ROWLESS_CONTROLS`,
+kind through `nonwork_pure` when the bead has no row, or by adding a named entry to `ROWLESS_CONTROLS`,
 which is a change to the rule itself.
 
 ### Finding classes and the gate verdict
@@ -126,7 +126,7 @@ In gate mode the program prints the findings followed by a `REFUSED` message. Wi
 
 | What the caller sees | Trigger | What clears it |
 |---|---|---|
-| Exit 1 and a `REFUSED` message in gate mode | Any finding | Read lifecycle through `spira-lc show`, `list` or `state` (or `spira_store::lc_state` in Rust); use `nonwork_pure` (`spira_config::nonwork`) for beads without a row; if the rule is wrong, change the rule on the same branch. The operator can land past the gate with `SPIRA_LAND_UNGATED=<reason>`. |
+| Exit 1 and a `REFUSED` message in gate mode | Any finding | Read lifecycle through `spira-lc show`, `list` or `state` (or `spira_store::lc_state` in Rust); use `nonwork_pure` for beads without a row; if the rule is wrong, change the rule on the same branch. The operator can land past the gate with `SPIRA_LAND_UNGATED=<reason>`. |
 | Exit 1 outside gate mode | Any finding | The same, or accept it: outside the gate nothing is refused |
 | Exit 2, a usage line | Unknown argument or no path | Fix the command |
 | Exit 2 in gate mode with zero files | The path given held no shell, Rust or brief file | Point it at the tree; an empty scan is treated as a broken gate, not a clean one |
