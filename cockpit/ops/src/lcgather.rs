@@ -67,6 +67,7 @@ struct ConfigRead {
     ceiling: usize,
     ceiling_pending: String,
     ceiling_waits: String,
+    runtime_socket: Result<String, String>,
 }
 
 /// The base's commits, and what they were read under.
@@ -758,8 +759,8 @@ fn gather_asks(env: &Env, s: &mut Snapshot) {
     }
 }
 
-fn gather_programs(env: &Env, s: &mut Snapshot) {
-    let asked = (env.cfg)("SPIRA_RUNTIME_SOCKET").and_then(|sock| {
+fn gather_programs(socket: Result<String, String>, s: &mut Snapshot) {
+    let asked = socket.and_then(|sock| {
         spira_config::scheduler_link::call(Path::new(sock.trim()), &["scheduler", "programs"])
     });
     match crate::lcview::stopped_programs(asked) {
@@ -866,10 +867,11 @@ fn read_config(env: &Env) -> ConfigRead {
         .and_then(|p| p.file_name().map(|f| f.to_string_lossy().into_owned()))
         .unwrap_or_else(|| "?".into());
     let file_ceiling = cfg("SPIRA_MAX_LIVE_DWARVES").ok();
+    let runtime_socket = (env.cfg)("SPIRA_RUNTIME_SOCKET");
     let limit = spira_config::scheduler_link::Limit::read_at(
         "SPIRA_MAX_LIVE_DWARVES",
         file_ceiling.as_deref(),
-        (env.cfg)("SPIRA_RUNTIME_SOCKET"),
+        runtime_socket.clone(),
     );
     let (ceiling_pending, ceiling_waits) = limit
         .pending()
@@ -893,6 +895,7 @@ fn read_config(env: &Env) -> ConfigRead {
         ceiling: limit.shown().and_then(|v| v.parse().ok()).unwrap_or(0),
         ceiling_pending,
         ceiling_waits,
+        runtime_socket,
     }
 }
 
@@ -941,7 +944,11 @@ pub fn gather_fast(env: &Env, now: i64, held: &mut Held) {
     let phases = gather_rows(env, &mut s);
     gather_asks(env, &mut s);
     gather_duties(env, &mut s);
-    gather_programs(env, &mut s);
+    let socket = held.config.as_ref().map_or_else(
+        || Err("the config was not read".to_string()),
+        |c| c.runtime_socket.clone(),
+    );
+    gather_programs(socket, &mut s);
     gather_batches(env, &mut s, held);
     gather_menders(env, &mut s);
     match base_commits(env, &mut held.base) {
@@ -2274,13 +2281,13 @@ mod tests {
             ..env(dir.path(), &lc)
         };
         let mut s = Snapshot::default();
-        gather_programs(&asked, &mut s);
+        gather_programs((asked.cfg)("SPIRA_RUNTIME_SOCKET"), &mut s);
         assert_eq!(s.programs_error, None);
         assert_eq!(s.programs_stopped.len(), 1);
         assert_eq!(s.programs_stopped[0].name, "worker-git");
         asked.cfg = &undeclared;
         let mut s = Snapshot::default();
-        gather_programs(&asked, &mut s);
+        gather_programs((asked.cfg)("SPIRA_RUNTIME_SOCKET"), &mut s);
         assert!(s.programs_error.is_some() && s.programs_stopped.is_empty());
         assert!(crate::lcview::view(&s).programs.lines[0].contains("unknown"));
     }
