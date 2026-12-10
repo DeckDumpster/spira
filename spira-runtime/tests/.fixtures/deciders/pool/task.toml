@@ -1,0 +1,3 @@
+name = "fixture-pool"
+mode = "act"
+effects = ["fixture.fetch", "fixture.say"]

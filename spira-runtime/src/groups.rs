@@ -68,9 +68,31 @@ pub fn rows_of(krate: &'static str) -> impl Iterator<Item = &'static Task> {
     all().filter(move |t| ROW_CRATES.iter().any(|(n, c)| *n == t.name && *c == krate))
 }
 
+/// How many of `tables` give `request` a class.
+#[cfg(test)]
+fn classed_in(tables: &[&[(&str, runtime::pools::EffectClass)]], request: &str) -> usize {
+    tables
+        .iter()
+        .flat_map(|t| t.iter())
+        .filter(|(name, _)| *name == request)
+        .count()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test_id(t0vwr50)]
+    #[test]
+    fn a_request_a_decider_pools_is_classed_by_no_one_else_and_a_second_statement_is_found() {
+        let pooled = [("x.fetch", runtime::pools::EffectClass::Store)];
+        assert_eq!(classed_in(&[&pooled, &pooled], "x.fetch"), 2);
+        let tables: Vec<&[(&str, runtime::pools::EffectClass)]> =
+            GROUP_CLASSES.iter().copied().chain([SHARED_CLASSES]).collect();
+        for (request, _) in DECIDER_CLASSES {
+            assert_eq!(classed_in(&tables, request), 1, "{request}");
+        }
+    }
 
     #[test_id(tgwmzml)]
     #[test]

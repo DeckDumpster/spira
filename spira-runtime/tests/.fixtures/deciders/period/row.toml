@@ -1,0 +1,3 @@
+[period]
+duty = "probe"
+why = "a fixture that has nothing to wake on and is asked, on a period, whether anything is wrong"

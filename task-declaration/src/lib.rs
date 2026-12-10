@@ -14,6 +14,11 @@ use serde::Deserialize;
 
 pub const FILE: &str = "task.toml";
 
+/// What a decider declares beyond `task.toml`, beside it. A release's reader scans `task.toml`
+/// files and refuses a field it does not know, so the declarations a release in force cannot read
+/// are in this file, which it never opens.
+pub const ROW_FILE: &str = "row.toml";
+
 /// The directory whose subdirectories each hold one decider: its declaration, code, tests and
 /// description. A declaration that names no group is a decider and lives there.
 pub const DECIDERS_DIR: &str = "deciders";
@@ -48,6 +53,97 @@ impl Mode {
     }
 }
 
+/// Why a task has a period (`law-a-task-runs-on-a-cause-never-an-interval`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Duty {
+    Heartbeat,
+    Sampler,
+    Probe,
+    Poll,
+    Backstop,
+}
+
+impl Duty {
+    pub const ALL: [Duty; 5] = [
+        Duty::Heartbeat,
+        Duty::Sampler,
+        Duty::Probe,
+        Duty::Poll,
+        Duty::Backstop,
+    ];
+
+    /// The variant's name in `task_kernel::Duty`.
+    pub fn variant(self) -> &'static str {
+        match self {
+            Duty::Heartbeat => "Heartbeat",
+            Duty::Sampler => "Sampler",
+            Duty::Probe => "Probe",
+            Duty::Poll => "Poll",
+            Duty::Backstop => "Backstop",
+        }
+    }
+}
+
+/// The period of a task whose duty is one: its duty and the reason that duty has no cause to wake
+/// on. How long it is comes from the decider.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Period {
+    pub duty: Duty,
+    pub why: String,
+}
+
+/// The pool a request runs in.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Pool {
+    Store,
+    Unit,
+    Git,
+    Forge,
+    Host,
+    Container,
+    Broker,
+}
+
+impl Pool {
+    pub const ALL: [Pool; 7] = [
+        Pool::Store,
+        Pool::Unit,
+        Pool::Git,
+        Pool::Forge,
+        Pool::Host,
+        Pool::Container,
+        Pool::Broker,
+    ];
+
+    /// The variant's name in `runtime::pools::EffectClass`.
+    pub fn variant(self) -> &'static str {
+        match self {
+            Pool::Store => "Store",
+            Pool::Unit => "Unit",
+            Pool::Git => "Git",
+            Pool::Forge => "Forge",
+            Pool::Host => "Host",
+            Pool::Container => "Container",
+            Pool::Broker => "Broker",
+        }
+    }
+}
+
+/// What `row.toml` declares: where the decider journals, how it is woken and in which pool each of
+/// its own requests runs.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RowDeclaration {
+    stream: Option<String>,
+    tick: Option<String>,
+    period: Option<Period>,
+    #[serde(default)]
+    pools: BTreeMap<String, Pool>,
+}
+
 /// One task's declaration. A task not yet on the decider contract declares its name and default
 /// mode and the group that holds its row; a decider also declares what wakes it, what it reads,
 /// the effects it may request and the config keys it reads.
@@ -76,6 +172,17 @@ pub struct Declaration {
     /// Where the declaration was read, relative to the scanned root; empty for a parsed string.
     #[serde(skip)]
     pub path: PathBuf,
+    /// The stream the decider journals on and is sent events on; `watch.<name>` when none.
+    #[serde(skip)]
+    pub stream: Option<String>,
+    /// The tag of the tick that wakes it; `<name>.tick` when none.
+    #[serde(skip)]
+    pub tick: Option<String>,
+    #[serde(skip)]
+    pub period: Option<Period>,
+    /// The pool of each of the decider's own requests that does not run in `Host`.
+    #[serde(skip)]
+    pub pools: BTreeMap<String, Pool>,
 }
 
 pub fn parse(text: &str) -> Result<Declaration, String> {
@@ -100,7 +207,54 @@ pub fn parse(text: &str) -> Result<Declaration, String> {
     Ok(d)
 }
 
+/// `text`, the `row.toml` beside a decider's `task.toml`, read into `d`.
+pub fn parse_row(d: &mut Declaration, text: &str) -> Result<(), String> {
+    let row: RowDeclaration = text
+        .parse::<toml::Table>()
+        .and_then(toml::Table::try_into)
+        .map_err(|e| e.to_string())?;
+    if !d.is_decider() {
+        return Err(format!(
+            "{} names a group, and only a decider declares a row",
+            d.name
+        ));
+    }
+    for (what, value) in [("stream", &row.stream), ("tick", &row.tick)] {
+        if let Some(v) = value {
+            if v.trim().is_empty() || v.contains(char::is_whitespace) {
+                return Err(format!("{what} {v:?} is not a name"));
+            }
+        }
+    }
+    if let Some(p) = &row.period {
+        if p.why.trim().is_empty() {
+            return Err(format!(
+                "{}: a period needs the reason its duty has no cause to wake on",
+                d.name
+            ));
+        }
+    }
+    if let Some(stray) = row.pools.keys().find(|e| !d.effects.contains(e)) {
+        return Err(format!(
+            "{}: pool declared for {stray:?}, which is not among its effects",
+            d.name
+        ));
+    }
+    d.stream = row.stream;
+    d.tick = row.tick;
+    d.period = row.period;
+    d.pools = row.pools;
+    Ok(())
+}
+
 impl Declaration {
+    /// The stream the task journals on.
+    pub fn stream_name(&self) -> String {
+        self.stream
+            .clone()
+            .unwrap_or_else(|| format!("watch.{}", self.name))
+    }
+
     /// The crate and module of a task whose `group` is its own module, named in lower case
     /// where a group type is capitalised.
     pub fn row_parts(&self) -> Option<(&str, &str)> {
@@ -204,7 +358,29 @@ pub fn is_scanned(name: &str) -> bool {
 pub fn scan(root: &Path) -> Result<Vec<Declaration>, String> {
     let mut found = BTreeMap::<String, Declaration>::new();
     walk(root, root, &mut found)?;
-    Ok(found.into_values().collect())
+    let found: Vec<Declaration> = found.into_values().collect();
+    let mut requests = BTreeMap::<&str, &Declaration>::new();
+    let mut streams = BTreeMap::<String, &Declaration>::new();
+    for d in found.iter().filter(|d| d.is_decider()) {
+        for request in d.pools.keys() {
+            if let Some(first) = requests.insert(request, d) {
+                return Err(format!(
+                    "request {request} has its pool declared by both {} and {}",
+                    first.path.display(),
+                    d.path.display()
+                ));
+            }
+        }
+        if let Some(first) = streams.insert(d.stream_name(), d) {
+            return Err(format!(
+                "stream {} is the stream of both {} and {}",
+                d.stream_name(),
+                first.path.display(),
+                d.path.display()
+            ));
+        }
+    }
+    Ok(found)
 }
 
 fn walk(root: &Path, dir: &Path, found: &mut BTreeMap<String, Declaration>) -> Result<(), String> {
@@ -224,12 +400,22 @@ fn walk(root: &Path, dir: &Path, found: &mut BTreeMap<String, Declaration>) -> R
             if is_scanned(&name) {
                 walk(root, &path, found)?;
             }
+        } else if kind.is_file() && name == ROW_FILE && !dir.join(FILE).is_file() {
+            let rel = path.strip_prefix(root).unwrap_or(&path);
+            return Err(format!("{}: there is no {FILE} beside it", rel.display()));
         } else if kind.is_file() && name == FILE {
             let rel = path.strip_prefix(root).unwrap_or(&path).to_path_buf();
             let text = fs::read_to_string(&path)
                 .map_err(|e| format!("cannot read {}: {e}", path.display()))?;
             let mut d = parse(&text).map_err(|e| format!("{}: {e}", rel.display()))?;
             d.path = rel;
+            let row = path.with_file_name(ROW_FILE);
+            if row.is_file() {
+                let text = fs::read_to_string(&row)
+                    .map_err(|e| format!("cannot read {}: {e}", row.display()))?;
+                parse_row(&mut d, &text)
+                    .map_err(|e| format!("{}: {e}", d.path.with_file_name(ROW_FILE).display()))?;
+            }
             if let Some(first) = found.get(&d.name) {
                 return Err(format!(
                     "task {} is declared by both {} and {}",
@@ -394,7 +580,11 @@ mod tests {
     fn a_declaration_with_no_group_is_a_decider_and_is_named_for_its_directory() {
         let dir = TempDir::new("task-declaration-decider");
         let root = dir.path().to_path_buf();
-        write(&root, "idle/task.toml", "name = \"idle.one\"\nmode = \"act\"\n");
+        write(
+            &root,
+            "idle/task.toml",
+            "name = \"idle.one\"\nmode = \"act\"\n",
+        );
         write(
             &root,
             "held/task.toml",
@@ -407,5 +597,162 @@ mod tests {
             .map(|d| (d.name.as_str(), d.directory().unwrap()))
             .collect();
         assert_eq!(deciders, [("idle.one", "idle")]);
+    }
+
+    fn decider_dir(root: &Path, name: &str, row: &str) {
+        write(
+            root,
+            &format!("deciders/{name}/task.toml"),
+            &format!("name = \"{name}\"\nmode = \"act\"\neffects = [\"a.read\", \"b.read\"]\n"),
+        );
+        write(root, &format!("deciders/{name}/row.toml"), row);
+    }
+
+    #[test_id(tdikljy)]
+    #[test]
+    fn a_row_file_beside_a_declaration_gives_its_stream_tick_period_and_pools() {
+        let dir = TempDir::new("task-declaration-row");
+        let root = dir.path().to_path_buf();
+        decider_dir(
+            &root,
+            "one",
+            "stream = \"task.one\"\ntick = \"one.boot\"\n[period]\nduty = \"sampler\"\nwhy = \"nothing to wake on\"\n[pools]\n\"a.read\" = \"git\"\n",
+        );
+        write(
+            &root,
+            "deciders/two/task.toml",
+            "name = \"two\"\nmode = \"act\"\n",
+        );
+        let found = scan(&root).unwrap();
+        let (one, two) = (&found[0], &found[1]);
+        assert_eq!(one.stream_name(), "task.one");
+        assert_eq!(one.tick.as_deref(), Some("one.boot"));
+        assert_eq!(
+            one.period,
+            Some(Period {
+                duty: Duty::Sampler,
+                why: "nothing to wake on".into()
+            })
+        );
+        assert_eq!(one.pools.get("a.read"), Some(&Pool::Git));
+        assert_eq!(
+            (
+                two.stream_name(),
+                two.period.is_none(),
+                two.pools.is_empty()
+            ),
+            ("watch.two".to_string(), true, true)
+        );
+    }
+
+    #[test_id(t0jlxhj)]
+    #[test]
+    fn a_period_with_no_reason_is_refused_naming_the_row_file() {
+        let dir = TempDir::new("task-declaration-period");
+        let root = dir.path().to_path_buf();
+        for period in [
+            "[period]\nduty = \"probe\"\n",
+            "[period]\nduty = \"probe\"\nwhy = \"  \"\n",
+        ] {
+            decider_dir(&root, "one", period);
+            let err = scan(&root).unwrap_err();
+            assert!(err.starts_with("deciders/one/row.toml:"), "{err}");
+        }
+    }
+
+    #[test_id(tn490sn)]
+    #[test]
+    fn a_row_file_that_says_more_than_it_may_is_refused_naming_the_row_file() {
+        let dir = TempDir::new("task-declaration-row-refused");
+        let root = dir.path().to_path_buf();
+        for row in [
+            "strem = \"x\"\n",
+            "stream = \"two words\"\n",
+            "[pools]\n\"c.read\" = \"git\"\n",
+            "[pools]\n\"a.read\" = \"moat\"\n",
+            "[period]\nduty = \"whenever\"\nwhy = \"x\"\n",
+        ] {
+            decider_dir(&root, "one", row);
+            let err = scan(&root).unwrap_err();
+            assert!(err.starts_with("deciders/one/row.toml:"), "{row}: {err}");
+        }
+        write(
+            &root,
+            "deciders/held/task.toml",
+            "name = \"held\"\nmode = \"act\"\ngroup = \"c::G\"\n",
+        );
+        write(&root, "deciders/held/row.toml", "stream = \"x\"\n");
+        fs::remove_dir_all(root.join("deciders/one")).unwrap();
+        assert!(scan(&root)
+            .unwrap_err()
+            .starts_with("deciders/held/row.toml:"));
+        fs::remove_dir_all(root.join("deciders/held")).unwrap();
+        write(&root, "deciders/orphan/row.toml", "stream = \"x\"\n");
+        assert!(scan(&root)
+            .unwrap_err()
+            .contains("deciders/orphan/row.toml"));
+    }
+
+    #[test_id(tnfk2p3)]
+    #[test]
+    fn a_request_pooled_by_two_declarations_or_a_stream_taken_by_two_is_refused_naming_both_files()
+    {
+        let dir = TempDir::new("task-declaration-twice");
+        let root = dir.path().to_path_buf();
+        decider_dir(&root, "one", "[pools]\n\"a.read\" = \"git\"\n");
+        decider_dir(&root, "two", "[pools]\n\"a.read\" = \"git\"\n");
+        let err = scan(&root).unwrap_err();
+        assert!(
+            err.contains("deciders/one/")
+                && err.contains("deciders/two/")
+                && err.contains("a.read"),
+            "{err}"
+        );
+        decider_dir(&root, "two", "stream = \"watch.one\"\n");
+        let err = scan(&root).unwrap_err();
+        assert!(
+            err.contains("deciders/one/")
+                && err.contains("deciders/two/")
+                && err.contains("watch.one"),
+            "{err}"
+        );
+    }
+
+    /// The reader a release in force reads a new release's declarations with: it knows these fields and refuses any other.
+    #[derive(Deserialize)]
+    #[serde(deny_unknown_fields)]
+    #[allow(dead_code)]
+    struct ReaderInForce {
+        name: String,
+        mode: Mode,
+        group: Option<String>,
+        #[serde(default)]
+        wakes: Vec<String>,
+        #[serde(default)]
+        reads: Vec<String>,
+        #[serde(default)]
+        effects: Vec<String>,
+        #[serde(default)]
+        signal: Vec<String>,
+        #[serde(default)]
+        keys: Vec<String>,
+    }
+
+    #[test_id(tmbwp1o)]
+    #[test]
+    fn what_a_decider_declares_beyond_a_task_file_is_in_a_file_the_reader_in_force_never_opens() {
+        let dir = TempDir::new("task-declaration-reader");
+        let root = dir.path().to_path_buf();
+        decider_dir(
+            &root,
+            "one",
+            "stream = \"task.one\"\n[period]\nduty = \"probe\"\nwhy = \"w\"\n[pools]\n\"a.read\" = \"git\"\n",
+        );
+        let task = fs::read_to_string(root.join("deciders/one/task.toml")).unwrap();
+        toml::from_str::<ReaderInForce>(&task).expect("the reader in force reads the task file");
+        assert!(
+            toml::from_str::<ReaderInForce>("name = \"x\"\nmode = \"act\"\nperiod = 1\n").is_err()
+        );
+        assert_eq!(scan(&root).unwrap()[0].stream_name(), "task.one");
     }
 }
