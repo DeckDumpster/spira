@@ -426,6 +426,7 @@ impl Decide {
             Outcome::Succeeded(printed) => read(id, printed, input.config),
             Outcome::Failed(why) => Err(why.clone()),
             Outcome::TimedOut { .. } => Err("timed out".to_string()),
+            Outcome::Shadowed => Err("not run".to_string()),
         };
         match read {
             Ok(Some(req)) => look.requests.push(req),
