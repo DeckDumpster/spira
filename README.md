@@ -156,7 +156,7 @@ holds its own `README.md`. The grouping is that of the group documents.
 | [Dwarves and work](docs/components/dwarves-and-work.md) | `dwarf`, `work`, `spira-claim`, `sentinel`, `bead`, `habits`, `groomer`, `mender`, `pilgrimage`, `pilgrim-login` |
 | [Gates and tests](docs/components/gates-and-tests.md) | `gate`, `gate-worker`, `gate-diag`, `testenv`, `test-registry`, `test-plan`, `spira-lint` |
 | [Rounds and landing](docs/components/rounds-and-landing.md) | `queue`, `batcher`, `batcher-cut`, `landing-pass`, `sift`, `rebase-stale`, `round-vm`, `sccache-dav`, `hel`, `forge`, `broker` |
-| [Detection and repair](docs/components/detection-and-repair.md) | `reconciler-engine`, `reconciler`, `reconciler-flow`, `desired-state`, `heimdall`, `czar-pass`, `strand`, `watchtower`, `perf-watch`, `refusal-watch`, `watchd`, `incident`, `census`, `mimir-trigger`, `reclaim` |
+| [Detection and repair](docs/components/detection-and-repair.md) | `reconciler-engine`, `reconciler`, `reconciler-flow`, `desired-state`, `heimdall`, `czar-pass`, `strand`, `watchtower`, `perf-watch`, `watchd`, `incident`, `census`, `mimir-trigger`, `reclaim` |
 | [Messaging and law](docs/components/messaging-and-law.md) | `spira-pub`, `spira-sub`, `mail`, `spira-submission`, `rule`, `statute-check`, `sop` |
 | [Cockpit](docs/components/cockpit.md) | `cockpit` (crate `cockpit/ops`, plus scripts), `cockpit-collect`, `ctx-meter`, `cr`, `margin-client`, `design-review` |
 | [Intake](docs/components/intake.md) | `gh-intake`, `filings-collect`, `runtime-watch` |
