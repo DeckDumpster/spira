@@ -1011,6 +1011,41 @@ mod tests {
         assert!(woken.keys, "a store change wakes the run");
     }
 
+    #[test_id(tawdwf2)]
+    #[test]
+    fn the_observe_reads_a_reopen_only_for_an_issue_the_decider_names_settled() {
+        struct Recording(std::cell::RefCell<Vec<String>>);
+        impl gh_intake::ports::Http for Recording {
+            fn get(&self, url: &str, _timeout_secs: u64) -> Result<(u16, Vec<u8>), String> {
+                self.0.borrow_mut().push(url.to_string());
+                Ok((200, b"[]".to_vec()))
+            }
+        }
+        let issue = gh_intake::model::GhIssue {
+            number: 7,
+            title: String::new(),
+            body: String::new(),
+            login: String::new(),
+            user_type: String::new(),
+            labels: vec![],
+            association: String::new(),
+            reopened: true,
+        };
+        let http = Recording(Default::default());
+        let none = reopen_answers(&http, "api", "o/r", std::slice::from_ref(&issue), &[]);
+        assert_eq!(none, Ok(vec![]));
+        assert!(http.0.borrow().is_empty(), "an unsettled reopen costs no call");
+
+        let other_repo = Settled { slug: "o/other".into(), number: 7, last_write: 0 };
+        reopen_answers(&http, "api", "o/r", std::slice::from_ref(&issue), &[other_repo]).unwrap();
+        assert!(http.0.borrow().is_empty(), "another repository's settled issue names none here");
+
+        let named = Settled { slug: "o/r".into(), number: 7, last_write: 0 };
+        reopen_answers(&http, "api", "o/r", std::slice::from_ref(&issue), &[named]).unwrap();
+        assert_eq!(http.0.borrow().len(), 1);
+        assert!(http.0.borrow()[0].contains("/repos/o/r/issues/7/events"));
+    }
+
     #[test_id(tsc2igk)]
     #[test]
     fn a_publish_connects_the_issue_publisher_before_it_publishes() {

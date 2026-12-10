@@ -757,6 +757,19 @@ fn a_reopened_issue_with_a_bead_in_flight_in_the_declared_read_is_tracked_and_no
     assert!(d.carry.filing.get(SLUG).is_none_or(|f| f.is_empty()));
 }
 
+#[test_id(tvspvro)]
+#[test]
+fn a_reopened_issue_whose_beads_the_declared_read_covers_only_in_part_names_no_reopen() {
+    let (s, _) = reopened_nine();
+    let partly = serde_json::json!([{"bead_id": "b-9", "state": "LANDED", "updated_at": "200"}]);
+    let facts = facts_of(both_beads(), partly);
+    let woke = turn_with(Event::Woke, &asking("b-8,b-9"), NOW_MS, Ok(&facts), &[]);
+    let Effect::Probe(p) = &woke.effects[0] else { panic!("{:?}", woke.effects) };
+    assert!(serde_json::from_str::<ObserveIn>(&p.input).unwrap().settled.is_empty());
+    let d = observed_with(&asking("b-8,b-9"), &s, &facts);
+    assert!(names(&d).is_empty(), "{:?}", names(&d));
+}
+
 #[test_id(teblxil)]
 #[test]
 fn a_failed_declared_read_leaves_the_reopen_for_a_later_turn_and_decides_the_rest() {
