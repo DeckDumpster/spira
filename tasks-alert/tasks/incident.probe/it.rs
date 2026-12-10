@@ -52,7 +52,7 @@ fn a_tick_through_the_engine_asks_the_look_and_then_one_send_keyed_by_the_tick()
     assert!(send.journaled);
 }
 
-#[test_id(tg4w7ns)]
+#[test_id(tm9emrq)]
 #[test]
 fn the_task_wakes_on_the_hour_and_probes_again_not_sooner_under_a_key_of_that_hour() {
     let mut rig = rig(&pinned());
