@@ -15,8 +15,9 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use runtime_host::programs::{Child, Hosted, Spawn, Started};
 use spira_runtime::{groups, Effects, Settings};
 
-mod decider_reads;
 mod engine_checks;
+#[path = "../support/settings.rs"]
+mod settings;
 mod store_ready;
 
 const WORKER: &str = "worker-housekeeping";
