@@ -1424,7 +1424,8 @@ fn quiet_composition(c: &Composition<Settings, Effects>) -> Doubles {
     sim::doubles::quiet_world(
         c.all()
             .flat_map(|t| t.effects.iter().copied())
-            .chain(c.routes().keys().copied()),
+            .chain(c.routes().keys().copied())
+            .chain(runtime_watchers::checks::effects()),
     )
 }
 

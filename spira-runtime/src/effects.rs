@@ -69,7 +69,8 @@ impl EffectRunner for Effects {
             }
             return said;
         }
-        COMPOSITION.run(self, key, spec)
+        runtime_watchers::checks::run(self, spec)
+            .unwrap_or_else(|| COMPOSITION.run(self, key, spec))
     }
 
     fn run_for_task(&self, task: &str, key: &str, spec: &EffectSpec) -> Result<String, String> {
@@ -77,7 +78,7 @@ impl EffectRunner for Effects {
     }
 
     fn class(&self, spec: &EffectSpec) -> runtime::pools::EffectClass {
-        COMPOSITION.class(spec)
+        runtime_watchers::checks::class(&spec.name).unwrap_or_else(|| COMPOSITION.class(spec))
     }
 }
 

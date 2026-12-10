@@ -23,7 +23,7 @@ pub mod status;
 pub mod store;
 pub mod watch_topics;
 
-pub use composition::{Composition, StoreViews};
+pub use composition::{Check, Composition, StoreViews};
 pub use settings::{HostSettings, Pinned};
 
 /// `line` under the UTC stamp every line in the service's log carries.

@@ -877,6 +877,8 @@ pub struct Registration {
     pub facts: Vec<decider::Ask>,
     /// Why the task's own config check refused the resolved values; the task then runs inert.
     pub refused: Option<String>,
+    /// An engine check: run by the engine, reported under `checks` in status and never among its tasks.
+    pub check: bool,
 }
 
 /// A task's carry as keyed rows. `split` names the irreducible facts of a carry body, one row
@@ -907,7 +909,13 @@ impl Registration {
             wake: None,
             facts: vec![],
             refused: None,
+            check: false,
         }
+    }
+
+    pub fn as_check(mut self) -> Self {
+        self.check = true;
+        self
     }
 
     pub fn with_mode(mut self, mode: Mode) -> Self {

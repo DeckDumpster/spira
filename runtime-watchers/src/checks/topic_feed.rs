@@ -4,15 +4,13 @@
 //! Topic: a condition, retained on `watch/topic-feed/broker` while it is not subscribed and no
 //! release activation is under way.
 
-mod row;
-pub use row::{TaskRow, CLASSES};
-
 use std::path::{Path, PathBuf};
 
 use runtime::event::*;
 use serde::{Deserialize, Serialize};
 
-use super::{answers_observe, carried};
+use crate::{answers_observe, carried};
+use task_kernel::answers::WATCH_PUBLISH;
 use task_kernel::watch_topics::{self, Watched};
 
 pub const NAME: &str = "topic-feed";
@@ -46,6 +44,8 @@ pub struct Carry {
     #[serde(default)]
     pub lost: Option<String>,
 }
+
+pub const EFFECTS: &[&str] = &[ACTIVATING, WATCH_PUBLISH];
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct TopicFeedWatch;

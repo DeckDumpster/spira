@@ -22,7 +22,7 @@ use spira_runtime::{Effects, Settings};
 const WORKER: &str = "worker-git";
 const HOME_REPO: &str = "fixture-home";
 const TASK: &str = tasks_sentinel::gate_worker::NAME;
-const OTHER_TASK: &str = runtime::heartbeat::NAME;
+const OTHER_TASK: &str = runtime::heartbeat::CHECK;
 
 fn settings() -> Settings {
     let fixture: toml::Table = spira_config::process::complete_fixture_text()
