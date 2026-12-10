@@ -1906,10 +1906,12 @@ mod wiring {
     #[test_id(tr3s7ar)]
     #[test]
     fn a_carry_restored_after_a_restart_still_settles_every_declared_read_with_the_want_it_kept() {
-        let mut kept = Kept::default();
-        kept.want = Want {
-            rows: "sp-a,sp-b".into(),
-            rounds: vec!["B1".into(); ROUND_SLOTS],
+        let kept = Kept {
+            want: Want {
+                rows: "sp-a,sp-b".into(),
+                rounds: vec!["B1".into(); ROUND_SLOTS],
+            },
+            ..Kept::default()
         };
         let reads = handed_after(&restart(&kept)).expect("a restored carry settles");
         let text = |a: &decider::Arg| format!("{a:?}");
