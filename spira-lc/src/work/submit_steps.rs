@@ -296,23 +296,25 @@ pub(super) fn apply(
         },
         (_, out) => return Outcome::unavailable(out),
     }
-    let Some(c) = checkout else {
+    if checkout.is_none() && !(prep.tree.is_empty() && prep.base.is_empty()) {
         return Outcome::unavailable(
             "cannot tell: this repository names no checkout or landing ref to read the tip's tree and the base from",
         );
-    };
-    match tree_of(c, &prep.tip) {
-        Ok(tree) if tree == prep.tree => {}
-        Ok(tree) => {
-            return Outcome::invalidated(
-                "tip",
-                format!(
-                    "{} has tree {tree}, not the {} preparation was judged at; prepare again",
-                    prep.tip, prep.tree
-                ),
-            )
+    }
+    if let Some(c) = checkout {
+        match tree_of(c, &prep.tip) {
+            Ok(tree) if tree == prep.tree => {}
+            Ok(tree) => {
+                return Outcome::invalidated(
+                    "tip",
+                    format!(
+                        "{} has tree {tree}, not the {} preparation was judged at; prepare again",
+                        prep.tip, prep.tree
+                    ),
+                )
+            }
+            Err(e) => return Outcome::unavailable(format!("cannot tell: {e}")),
         }
-        Err(e) => return Outcome::unavailable(format!("cannot tell: {e}")),
     }
     if let Some(e) = evidence.iter().find(|e| e.tree != prep.tree) {
         return Outcome::invalidated(
@@ -332,18 +334,18 @@ pub(super) fn apply(
         };
         return reject(call, prep, ask, &rejection, evidence);
     }
-    match base_of(c) {
-        Ok(base) if base == prep.base => {}
-        Ok(base) => {
-            return Outcome::invalidated(
+    if let Some(c) = checkout {
+        match base_of(c) {
+            Ok(base) if base == prep.base => {}
+            Ok(base) => return Outcome::invalidated(
                 "base",
                 format!(
                     "the landing ref {} is at {base}, not the {} preparation judged; prepare again",
                     c.landref, prep.base
                 ),
-            )
+            ),
+            Err(e) => return Outcome::unavailable(format!("cannot tell: {e}")),
         }
-        Err(e) => return Outcome::unavailable(format!("cannot tell: {e}")),
     }
     let observed = serde_json::to_string(&prep.observed).unwrap_or_default();
     let (code, out) = call(&argv(&[

@@ -140,11 +140,7 @@ impl Fixture {
             ],
             None,
         );
-        assert_eq!(
-            (code, out["outcome"].as_str()),
-            (0, Some("ready")),
-            "{out}"
-        );
+        assert_eq!((code, out["outcome"].as_str()), (0, Some("ready")), "{out}");
         out["preparation"].clone()
     }
 
@@ -356,5 +352,56 @@ fn a_store_that_cannot_be_opened_is_answered_unavailable() {
         (code, said["outcome"].as_str()),
         (2, Some("unavailable")),
         "{said}"
+    );
+}
+
+#[test_id(t4x7qfs)]
+#[test]
+fn a_branch_rule_or_a_state_refusal_is_a_rejected_preparation_and_an_unrecorded_attempt_is_unavailable(
+) {
+    let f = Fixture::new();
+    f.commit("unrelated: names no bead", "other.txt", "other\n");
+    let (code, out) = f.lc(
+        &["submit-prepare", BEAD, "--tip", &f.tip(), "--actor", ACTOR],
+        None,
+    );
+    assert_eq!(
+        (code, out["outcome"].as_str()),
+        (3, Some("rejected")),
+        "{out}"
+    );
+    assert!(
+        out["message"].as_str().unwrap().contains("name neither"),
+        "{out}"
+    );
+
+    let (code, made) = f.lc(&["create-bead", "sp-c", "--repo", REPO, "--ready"], None);
+    assert_eq!(code, 0, "{made}");
+    let (code, out) = f.lc(
+        &[
+            "submit-prepare",
+            "sp-c",
+            "--tip",
+            &f.tip(),
+            "--actor",
+            ACTOR,
+        ],
+        None,
+    );
+    assert_eq!(
+        (code, out["outcome"].as_str()),
+        (3, Some("rejected")),
+        "{out}"
+    );
+
+    let (code, out) = f.lc(&["submit-attempt", BEAD, "never-applied"], None);
+    assert_eq!(
+        (code, out["outcome"].as_str()),
+        (2, Some("unavailable")),
+        "{out}"
+    );
+    assert!(
+        out["message"].as_str().unwrap().contains("never-applied"),
+        "{out}"
     );
 }
