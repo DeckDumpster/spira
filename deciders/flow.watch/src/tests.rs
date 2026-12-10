@@ -183,6 +183,11 @@ fn a_halted_world_or_an_unreadable_snapshot_changes_nothing() {
         words: [("flow:backlog".to_string(), "gap".to_string())].into(),
         ..Carry::default()
     };
+    let calm = look(&row(&[]), &calm(10), &carry, 10_000);
+    assert!(
+        !requests(&calm, STATUS).is_empty(),
+        "a world running is judged"
+    );
     let d = look(&row(&[]), &FlowSnapshot::halted(10), &carry, 10_000);
     assert_eq!(
         d,
@@ -213,7 +218,7 @@ fn a_halted_world_or_an_unreadable_snapshot_changes_nothing() {
 #[test]
 fn an_answer_to_anything_but_the_look_decides_nothing() {
     let carry = Carry::default();
-    for name in [STATUS, MAIL] {
+    for name in [OBSERVE, STATUS, MAIL] {
         let event = Event::Answered {
             asked: Asked {
                 name: name.into(),
@@ -222,6 +227,14 @@ fn an_answer_to_anything_but_the_look_decides_nothing() {
             outcome: Outcome::Failed("down".into()),
         };
         let d = turn(&row(&[]), event, &carry, &Facts::default(), 5_000);
+        if name == OBSERVE {
+            assert_eq!(
+                d.next_wake_ms,
+                Some(5_000 + GAP),
+                "the look's own failure is"
+            );
+            continue;
+        }
         assert_eq!(
             d,
             Decision {
@@ -412,6 +425,7 @@ fn idle_capacity_is_unobservable_until_the_scheduler_has_judged_its_limit() {
 #[test_id(tflm1yu)]
 #[test]
 fn a_slot_refusal_makes_idle_capacity_satisfied_whatever_the_slots_read() {
+    assert_eq!(Decide::default().declares(), &[Ask::carry(CALL)]);
     let body = serde_json::to_string(&idle_slots(10)).unwrap();
     let facts = called(json!({
         "task_limit": {"name": "t", "limit": 4, "held": 0},
@@ -487,10 +501,17 @@ fn the_config_is_read_from_the_declared_keys() {
     );
     let refused = Values::of([(LOOK_GAP_KEY, "45"), (WINDOW_KEY, "-1")]);
     assert!(Decide::configure(&refused).is_err());
-}
-
-#[test_id(tf41t00)]
-#[test]
-fn a_turn_is_given_the_sentinel_calls_carry() {
-    assert_eq!(Decide::default().declares(), &[Ask::carry(CALL)]);
+    let cfg = Decide::configure(&values).unwrap();
+    let woke = turn(
+        &cfg,
+        Event::Woke,
+        &Carry::default(),
+        &Facts::default(),
+        7_000,
+    );
+    let params: Params = serde_json::from_str(&requests(&woke, OBSERVE)[0].input).unwrap();
+    assert_eq!(params, cfg.params(7));
+    let lost = answered(Outcome::Failed("x".into()));
+    let again = turn(&cfg, lost, &Carry::default(), &Facts::default(), 7_000);
+    assert_eq!(again.next_wake_ms, Some(7_000 + 45_000));
 }

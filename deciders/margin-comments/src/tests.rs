@@ -117,6 +117,12 @@ fn a_threads_creation_counts_as_its_first_comment() {
 #[test]
 fn a_comment_by_anyone_but_the_reader_is_not_delivered() {
     let mut c = reader_comment(1, "comment_created", "c1");
+    let by_reader = turn(changed(json!([c.clone()])), &Carry::default(), 1);
+    assert_eq!(
+        requests(&by_reader).len(),
+        1,
+        "the reader's own comment is delivered"
+    );
     c["author"] = json!("claude");
     let d = turn(
         changed(json!([c, {"seq": 2, "kind": "edited"}])),
@@ -158,6 +164,12 @@ fn a_published_change_publishes_its_collection_whoever_made_it() {
 #[test_id(tgfqv7l)]
 #[test]
 fn a_change_body_that_does_not_parse_asks_for_nothing() {
+    let parsed = turn(
+        changed(json!([reader_comment(1, "comment_created", "c1")])),
+        &Carry::default(),
+        1,
+    );
+    assert!(!parsed.effects.is_empty(), "a change that parses asks");
     let d = turn(heard(MARGIN_CHANGED, "x"), &Carry::default(), 1);
     assert!(d.effects.is_empty());
 }
@@ -203,11 +215,13 @@ fn an_unreachable_report_while_already_paged_changes_nothing() {
         paged: true,
         ..Default::default()
     };
-    let d = turn(
-        heard(MARGIN_UNREACHABLE, &unreachable(10_000, "x")),
-        &carry,
-        11_000,
+    let report = heard(MARGIN_UNREACHABLE, &unreachable(10_000, "x"));
+    let unpaged = turn(report.clone(), &Carry::default(), 11_000);
+    assert!(
+        unpaged.next_wake_ms.is_some(),
+        "a run not yet paged is kept"
     );
+    let d = turn(report, &carry, 11_000);
     assert!(d.effects.is_empty() && d.carry == carry && d.next_wake_ms.is_none());
 }
 
@@ -270,6 +284,15 @@ fn a_failed_act_is_kept_with_its_attempts_wakes_a_sweep_later_and_a_success_forg
 #[test_id(t54nxmv)]
 #[test]
 fn an_outcome_of_some_other_request_is_not_this_tasks_to_keep() {
+    let own = turn(
+        answered(DELIVER, &delivery("c1"), Outcome::Failed("x".into())),
+        &Carry::default(),
+        1,
+    );
+    assert!(
+        !own.carry.failed.is_empty(),
+        "a failed act of its own is kept"
+    );
     let d = turn(
         answered("other", "{}", Outcome::Failed("x".into())),
         &Carry::default(),

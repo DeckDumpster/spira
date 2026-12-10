@@ -88,8 +88,10 @@ fn facts_of(s: &Snapshot, called: Option<Value>) -> Facts {
     let content: Vec<Value> = s
         .content
         .iter()
-        .map(|b| json!({"id": b.id, "labels": b.labels, "issue_type": b.issue_type,
-                        "status": b.status, "priority": b.priority, "title": b.title}))
+        .map(|b| {
+            json!({"id": b.id, "labels": b.labels, "issue_type": b.issue_type,
+                        "status": b.status, "priority": b.priority, "title": b.title})
+        })
         .collect();
     let terminal: Vec<Value> = s
         .terminal
@@ -259,6 +261,7 @@ fn a_poisoned_or_ask_held_row_is_named_with_its_reason() {
 fn a_row_labelled_with_the_ask_label_is_never_a_suspect() {
     let mut p = row("sp-p", "READY", 1.0);
     p.holds = vec!["poison".into()];
+    assert!(!lines(&snap(vec![p.clone()], vec![bead("sp-p", &[])])).is_empty());
     assert!(lines(&snap(vec![p], vec![bead("sp-p", &["ask"])])).is_empty());
 }
 
@@ -288,6 +291,16 @@ fn a_manual_hold_whose_record_lacks_the_raise_decides_nothing() {
     r.holds = vec!["manual".into()];
     let s = snap(vec![r], vec![]);
     let mut facts = facts_of(&s, None);
+    let whole = turn(
+        answered(OBSERVE, "{\"ids\":[]}", Outcome::Succeeded(files_of(&s))),
+        &Carry::default(),
+        Ok(&facts),
+        NOW_MS,
+    );
+    assert!(
+        whole.next_wake_ms.is_some(),
+        "with the raise recorded, the world is judged"
+    );
     let rows: Vec<Value> = s
         .rows
         .iter()
@@ -297,7 +310,9 @@ fn a_manual_hold_whose_record_lacks_the_raise_decides_nothing() {
             v
         })
         .collect();
-    facts.reads.insert(ROWS.into(), Value::from(rows).to_string());
+    facts
+        .reads
+        .insert(ROWS.into(), Value::from(rows).to_string());
     let d = turn(
         answered(OBSERVE, "{\"ids\":[]}", Outcome::Succeeded(files_of(&s))),
         &Carry::default(),
@@ -324,6 +339,10 @@ fn a_blocked_by_edge_whose_blockers_are_all_done_is_stale() {
 #[test]
 fn a_row_with_a_live_blocker_is_explained() {
     let mut r = row("sp-b", "SUBMITTED", 600.0);
+    assert!(
+        !lines(&snap(vec![r.clone()], vec![])).is_empty(),
+        "unblocked, it waits"
+    );
     r.blocked_by = vec!["sp-x".into()];
     assert!(lines(&snap(vec![r], vec![])).is_empty());
 }
@@ -374,6 +393,7 @@ fn a_member_of_a_live_integration_is_not_waiting() {
         ],
         vec![],
     );
+    assert!(!lines(&s).is_empty(), "outside an integration, it waits");
     s.carried = vec![("sp-i".into(), vec!["sp-m".into()])];
     assert!(lines(&s).is_empty());
 }
@@ -424,6 +444,7 @@ fn rework_stopped_on_the_claims_lane_is_explained() {
         vec![row("sp-w", "REWORK", 99.0)],
         vec![bead("sp-w", &["repo:home"])],
     );
+    assert!(!lines(&s).is_empty(), "unstopped, it is a suspect");
     s.stops = vec![Stop {
         repo: "home".into(),
         lanes: vec!["claims".into()],
@@ -502,6 +523,10 @@ fn a_full_pool_names_the_limit_the_scheduler_judged_and_the_beads_holding_it() {
 fn a_ready_p2_is_not_a_pool_wait() {
     let mut r = row("sp-p", "READY", 45.0);
     r.claim = Some("claimable".into());
+    let mut p0 = bead("sp-p", &[]);
+    p0.priority = 0;
+    let urgent = snap(vec![r.clone()], vec![p0]);
+    assert!(!lines_with(&urgent, Some(room(None))).is_empty(), "a P0 is");
     let s = snap(vec![r], vec![bead("sp-p", &[])]);
     assert!(lines_with(&s, Some(room(None))).is_empty());
 }
@@ -586,7 +611,11 @@ fn a_rowless_bead_and_an_unwritten_claim_are_sent_for_repair_ids_first() {
     w.claim_unset = true;
     let s = snap(
         vec![c, w],
-        vec![bead("sp-n", &["repo:home"]), bead("sp-c", &[]), bead("sp-w", &[])],
+        vec![
+            bead("sp-n", &["repo:home"]),
+            bead("sp-c", &[]),
+            bead("sp-w", &[]),
+        ],
     );
     let d = look(&s, None, "", &asked_for(&s));
     let asked = requests(&d, REPAIR);
@@ -723,7 +752,10 @@ fn a_finding_keeps_its_first_text_while_its_keys_are_unchanged_and_is_cleared_wh
     h.held_at = ago(185.0);
     let later = snap(vec![h], vec![]);
     let again = look(&later, None, "{\"ids\":[]}", &first.carry);
-    assert!(changes(&again).is_empty(), "an age moving republishes nothing");
+    assert!(
+        changes(&again).is_empty(),
+        "an age moving republishes nothing"
+    );
     assert!(again.carry.published["sp-h"].text.contains("2h05m"));
     let gone = look(&snap(vec![], vec![]), None, "{\"ids\":[]}", &first.carry);
     assert_eq!(changes(&gone)[0].clear, ["sp-h"]);
@@ -768,6 +800,16 @@ fn an_answer_naming_a_bead_the_ids_read_did_not_cover_asks_again_before_judging(
 fn a_malformed_or_failed_observe_answer_decides_nothing() {
     let s = snap(vec![], vec![]);
     let facts = facts_of(&s, None);
+    let whole = turn(
+        answered(OBSERVE, "", Outcome::Succeeded(files_of(&s))),
+        &Carry::default(),
+        Ok(&facts),
+        NOW_MS,
+    );
+    assert!(
+        whole.next_wake_ms.is_some(),
+        "a well-formed answer is judged"
+    );
     for outcome in [
         Outcome::Succeeded("{".into()),
         Outcome::Failed("x".into()),
@@ -775,7 +817,12 @@ fn a_malformed_or_failed_observe_answer_decides_nothing() {
             lost_at_restart: false,
         },
     ] {
-        let d = turn(answered(OBSERVE, "", outcome), &Carry::default(), Ok(&facts), NOW_MS);
+        let d = turn(
+            answered(OBSERVE, "", outcome),
+            &Carry::default(),
+            Ok(&facts),
+            NOW_MS,
+        );
         assert!(d.effects.is_empty() && d.carry == Carry::default());
     }
 }
