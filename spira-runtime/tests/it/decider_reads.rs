@@ -9,17 +9,30 @@ use std::sync::{Arc, Mutex};
 
 use decider::{Arg, Ask, Facts};
 use runtime::facts::FactSource;
+use runtime::host::EffectRunner;
+use runtime::pools::EffectClass;
+use runtime::ports::VirtualClock;
 use runtime::taskrig::TaskRig;
-use runtime_host::facts::{store_call, StoreFacts, FETCH_BOUND, STORE_CALL};
+use runtime::units::ScriptedUnits;
+use runtime::EffectSpec;
+use runtime_host::facts::{StoreFacts, FETCH_BOUND, STORE_CALL};
 use runtime_watchers::checks::wake_audit;
-use spira_runtime::groups;
-use spira_store::lc_call::{as_task, LcClient};
+use spira_runtime::{groups, Effects};
+use spira_store::lc_call::LcClient;
 use testkit::lc_store::LcStore;
 
 /// Kinds a task reads only from the store itself: the in-process view holds lifecycle and readiness.
 const SEEDED_PREFIXES: [&str; 3] = ["deliveries/", "locks/lifecycle/", "planning/"];
-/// Past the grace and backstop `crate::settings()` gives every row, so a row that raises has raised.
+/// Past the grace and backstop `settings_over` gives every row, so a row that raises has raised.
 const PAST_EVERY_GRACE_MS: u64 = 3_600_000;
+/// Store effects this store cannot serve, so what they read goes unseen here.
+const UNRUNNABLE_EFFECTS: [(&str, &str); 2] = [
+    ("bead-sweep.observe", "it lists the content store"),
+    (
+        "watch.mend.observe",
+        "it reads the config file the test process is not given",
+    ),
+];
 /// Verbs the test store cannot answer: they read the content store, or a tally the store's age fills.
 const REFUSABLE_VERBS: [&str; 3] = ["content", "plan", "ops-refusals"];
 /// Verbs that read no key until the store holds a row of their kind.
@@ -163,24 +176,17 @@ impl FactSource for Recording {
     fn fetch(&self, task: &str, asks: &[Ask]) -> Result<Facts, String> {
         let mut out = Facts::default();
         for ask in asks {
-            let (fact, texts, one) = match ask {
+            let (fact, argv, one) = match ask {
                 Ask::LiveLifecycle => (
                     "live".to_string(),
-                    vec!["list".to_string(), "--live".to_string()],
+                    vec![Arg::text("list"), Arg::text("--live")],
                     ask.clone(),
                 ),
                 Ask::Read { fact, argv } => {
                     let argv = self.named(fact, argv);
-                    let texts = argv
-                        .iter()
-                        .map_while(|a| match a {
-                            Arg::Text(t) => Some(t.clone()),
-                            Arg::Carried { .. } => None,
-                        })
-                        .collect();
                     (
                         fact.clone(),
-                        texts,
+                        argv.clone(),
                         Ask::Read {
                             fact: fact.clone(),
                             argv,
@@ -189,9 +195,18 @@ impl FactSource for Recording {
                 }
                 _ => continue,
             };
-            let verb = texts.first().cloned().unwrap_or_default();
-            let texts: Vec<&str> = texts.iter().map(String::as_str).collect();
-            let held = store_view::held_read(&texts).is_some();
+            let resolved: Option<Vec<&str>> = argv
+                .iter()
+                .map(|a| match a {
+                    Arg::Text(t) => Some(t.as_str()),
+                    Arg::Carried { .. } => None,
+                })
+                .collect();
+            let verb = resolved
+                .as_ref()
+                .and_then(|r| r.first())
+                .map_or(String::new(), |v| v.to_string());
+            let held = resolved.is_some_and(|r| store_view::held_read(&r).is_some());
             let got = self.inner.fetch(task, std::slice::from_ref(&one));
             self.made.lock().unwrap().push(Made {
                 fact,
@@ -206,6 +221,13 @@ impl FactSource for Recording {
         }
         Ok(out)
     }
+}
+
+/// Whether the service runs `effect` on the store in its own process, where a read it makes is
+/// the task's; a hosted program's reads carry no task.
+fn runs_on_the_store(effect: &str) -> bool {
+    groups::COMPOSITION.class(&EffectSpec::keyed(effect, "", "", 0)) == EffectClass::Store
+        && groups::COMPOSITION.routes().contains_key(effect)
 }
 
 /// What the check finds wrong with the tasks it ran, one line each naming the task and the read.
@@ -258,7 +280,13 @@ fn findings(
 fn every_store_read_a_task_declares_falls_under_a_prefix_its_row_declares() {
     let store = LcStore::serving("decider-reads");
     let ids = seed(&store);
-    let settings = crate::settings();
+    let run = testkit::TempDir::new("decider-reads-run");
+    let settings = crate::engine_checks::settings_over(&store, run.path());
+    let effects = Arc::new(Effects {
+        world: settings.world.clone(),
+        units: Some(Arc::new(ScriptedUnits::new(Arc::new(VirtualClock::new(0))))),
+        ..Effects::default()
+    });
     let _views = runtime_host::store::run(
         store_view::Projection::new(
             LcClient::socket(store.socket()),
@@ -268,7 +296,7 @@ fn every_store_read_a_task_declares_falls_under_a_prefix_its_row_declares() {
         .with_prefixes(&groups::COMPOSITION.watched_prefixes(&settings)),
     )
     .expect("the store views install");
-    let carried = Arc::new(Mutex::new(BTreeSet::new()));
+    let carried = Arc::new(Mutex::new(BTreeMap::new()));
     let mut covered = vec![];
     let mut made = BTreeMap::new();
     for row in groups::all() {
@@ -295,22 +323,45 @@ fn every_store_read_a_task_declares_falls_under_a_prefix_its_row_declares() {
             made: Mutex::new(vec![]),
         });
         let (_, stream, tick) = (row.boot)();
-        let (task, socket, carried) = (row.name, store.socket().to_path_buf(), carried.clone());
+        let task = row.name;
         let mut rig = TaskRig::new(1, reg)
             .expect("the row boots")
-            .with_facts(source.clone())
-            .double(STORE_CALL, move |input| {
-                carried.lock().unwrap().insert(task);
-                as_task(task, || store_call(&socket, FETCH_BOUND, input))
+            .with_facts(source.clone());
+        for name in row.effects.iter().copied().filter(|e| runs_on_the_store(e)) {
+            let (effects, carried) = (effects.clone(), carried.clone());
+            rig = rig.double(name, move |input| {
+                let ran = effects.run_for_task(task, "", &EffectSpec::keyed(name, "", input, 0));
+                carried
+                    .lock()
+                    .unwrap()
+                    .insert((task, name), ran.as_ref().err().cloned());
+                ran
             });
+        }
         rig.tick(stream, tick).expect("the tick runs");
         rig.advance(PAST_EVERY_GRACE_MS).expect("the row runs on");
         made.insert(row.name.to_string(), source.made.lock().unwrap().clone());
         covered.push((row.name.to_string(), asks));
     }
     assert!(
-        carried.lock().unwrap().contains("fleet"),
+        made.values().flatten().any(|m| m.held),
+        "the in-process view answered no read, so the store saw reads the service never sends it"
+    );
+    let carried = carried.lock().unwrap().clone();
+    assert_eq!(
+        carried.get(&("fleet", STORE_CALL)),
+        Some(&None),
         "fleet raises its unread live count past the grace, so the check carried out a store call"
+    );
+    let failed: Vec<&str> = carried
+        .iter()
+        .filter(|(_, why)| why.is_some())
+        .map(|((_, effect), _)| *effect)
+        .collect();
+    assert_eq!(
+        failed,
+        UNRUNNABLE_EFFECTS.map(|(effect, _)| effect),
+        "each store effect the check carried out ran, but those this store cannot serve: {carried:?}"
     );
     let read = read_by_task(&store);
     let seen: BTreeSet<&str> = read
@@ -364,23 +415,30 @@ fn the_check_names_a_planted_unmade_refused_unrecorded_and_undeclared_read() {
         ("silent".to_string(), vec![live.clone()]),
         ("bare".to_string(), vec![live.clone()]),
         ("content-only".to_string(), vec![live.clone()]),
+        ("held".to_string(), vec![live.clone()]),
+        ("keyless".to_string(), vec![live.clone()]),
     ];
-    let made_one = |verb: &str, answer: Result<(), String>| {
+    let made_one = |verb: &str, held: bool, answer: Result<(), String>| {
         vec![Made {
             fact: "live".into(),
             verb: verb.into(),
-            held: false,
+            held,
             answer,
         }]
     };
     let made = BTreeMap::from([
-        ("refused".to_string(), made_one("list", Err("no".into()))),
-        ("silent".to_string(), made_one("list", Ok(()))),
-        ("bare".to_string(), made_one("list", Ok(()))),
+        (
+            "refused".to_string(),
+            made_one("list", false, Err("no".into())),
+        ),
+        ("silent".to_string(), made_one("list", false, Ok(()))),
+        ("bare".to_string(), made_one("list", false, Ok(()))),
         (
             "content-only".to_string(),
-            made_one("content", Err("no store".into())),
+            made_one("content", false, Err("no store".into())),
         ),
+        ("held".to_string(), made_one("list", true, Ok(()))),
+        ("keyless".to_string(), made_one("rc", false, Ok(()))),
     ]);
     let read = BTreeMap::from([
         ("refused".to_string(), vec!["lifecycle/".to_string()]),
