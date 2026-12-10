@@ -196,17 +196,7 @@ pub fn unstamped(line: &str) -> &str {
 
 /// The effect that publishes `line` once to `watch/<row>/event`.
 pub fn report(row: &str, line: &str, now_ms: u64) -> EffectSpec {
-    let event = Report::new(line, now_ms / 1000);
-    effect(
-        &Change {
-            prefix: prefix(row),
-            set: Published::new(),
-            clear: vec![],
-            seq: 0,
-            event: Some(event),
-        },
-        now_ms,
-    )
+    effect(&conditions::report(row, line, now_ms), now_ms)
 }
 
 /// The effect that says again whatever of `published` the publisher does not hold, for a row
