@@ -35,10 +35,8 @@ pub struct Seams {
     pub git: String,
     pub forge: String,
     pub units_install: String,
-    pub spira_config: String,
     pub spira_claim: String,
     pub strand: String,
-    pub queue_helpers: String,
     pub queue: String,
     pub spira_lc: String,
     pub bead: String,
@@ -81,10 +79,8 @@ impl Seams {
             git: name("git")?,
             forge: name("forge")?,
             units_install: name("units-install")?,
-            spira_config: name("spira-config")?,
             spira_claim: name("spira-claim")?,
             strand: name("strand")?,
-            queue_helpers: name("queue-helpers")?,
             // FORK-EDGE: remedy program (queue lock clear is a declared remedy command)
             queue: name("queue")?,
             // FORK-EDGE: fixture stand-in — LcClient::for_bin runs it only for a declared SPIRA_LC_BIN or direct mode; production calls go over the socket (Config::lc)
