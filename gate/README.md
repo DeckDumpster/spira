@@ -284,7 +284,9 @@ judges; a gate in its builder's directory uses the one the builder's own checks 
 the nearest one, ages the modification time of every tracked file that did not change between that commit and
 its own, and cleans each crate whose bytes differ from the record, so cargo rebuilds only what differs. A gate that
 takes on a directory another tree built also drops each unit whose compile read a path of that tree, never a
-downloaded package's: such a package reads nothing of a tree, though its `OUT_DIR` lies under one. The
+downloaded package's: such a package reads nothing of a tree, though its `OUT_DIR` lies under one. For those
+packages the paths their fingerprint, dep-info and build-script record name under the other tree are rewritten to
+the gate's own, so the first compile does not rebuild them for a missing `OUT_DIR` file. The
 repository's last pooled directory is cloned rather than moved, so gates running at once all start warm. A gate
 that built in its builder's directory clones it into the pool when the pool has nothing newer than an hour.
 
