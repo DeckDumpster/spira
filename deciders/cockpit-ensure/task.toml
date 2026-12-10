@@ -1,0 +1,4 @@
+name = "cockpit.ensure"
+mode = "act"
+effects = ["cockpit.ensure.observe", "unit.start_installed"]
+keys = ["SPIRA_RELEASE"]

@@ -8,5 +8,5 @@ unit manager's answer for the service and the session scope, and the session's r
 that went red is mailed once and not repeated until an input moves. A session that is not reading
 its deliveries is mailed once per state in an episode, and asks for another look `CADENCE_MS` on
 while it is unconfirmed. The first wake of a task that has never looked waits `FIRST_LOOK_MS`.
-`src/lib.rs` is the decision; the row's observe in `tasks-cockpit` reads the files, the units and
+`src/lib.rs` is the decision; the observe in `worker-surfaces` reads the files, the units and
 the socket.
