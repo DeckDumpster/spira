@@ -56,3 +56,8 @@ required-features = ["integration"]
 name = "intake_gh_closeout"
 path = "tasks/intake.gh_closeout/it.rs"
 required-features = ["integration"]
+
+[[test]]
+name = "intake_filings"
+path = "tasks/intake.filings/it.rs"
+required-features = ["integration"]
