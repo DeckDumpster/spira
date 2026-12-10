@@ -8,7 +8,8 @@ pub mod edge;
 pub mod model;
 pub mod pass_checks;
 pub mod pilgrimage;
-pub mod plan;
+/// The dwarf call plan, which the `sentinel-call` decider owns.
+pub use deciders::sentinel_call::plan;
 pub mod reflect;
 pub mod section;
 pub mod tower;

@@ -128,6 +128,48 @@ fn matches_bound(want: &str, got: &str) -> bool {
     w.len() == g.len() && w.iter().zip(&g).all(|(w, g)| *w == "*" || w == g)
 }
 
+/// The decider's turn on the observe asked with `asked`, which read `snap`, from `carried`.
+fn answered(
+    asked: &sc::ObserveIn,
+    snap: &sc::Snapshot,
+    carried: &sc::Carry,
+    now_ms: u64,
+) -> decider::Decision<sc::Carry> {
+    use decider::Decider;
+    sc::Decide::default().decide(&decider::Input {
+        event: &decider::Event::Answered {
+            asked: decider::Asked {
+                name: sc::OBSERVE.into(),
+                input: serde_json::to_string(asked).unwrap_or_default(),
+            },
+            outcome: decider::Outcome::Succeeded(serde_json::to_string(snap).unwrap_or_default()),
+        },
+        now_ms,
+        facts: Ok(&decider::Facts::default()),
+        delivered: &[],
+        carried,
+        config: &sc::Config::default(),
+    })
+}
+
+/// The decider's turns on an observe that read `snap`, from `carry` as it observes, and on the
+/// re-check that reads the same world.
+fn observed(carry: &sc::Carry, snap: &sc::Snapshot, now_ms: u64) -> decider::Decision<sc::Carry> {
+    let carried = sc::Carry {
+        state: sc::State::Observing,
+        ..carry.clone()
+    };
+    let pass = answered(&sc::ObserveIn::default(), snap, &carried, now_ms);
+    if pass.carry.starting.is_empty() {
+        return pass;
+    }
+    let recheck = sc::ObserveIn {
+        recheck: Some(pass.carry.starting.iter().map(|s| s.rune.clone()).collect()),
+        ..sc::ObserveIn::default()
+    };
+    answered(&recheck, snap, &pass.carry, now_ms)
+}
+
 /// Plays the passes in order; the fleet carries from one to the next, a call counting as live.
 pub fn run(home: &Path, script: &Script) -> Result<Vec<Outcome>, String> {
     let (roster, runes) = rune_cfgs(home, &script.runes)?;
@@ -183,16 +225,21 @@ pub fn run(home: &Path, script: &Script) -> Result<Vec<Outcome>, String> {
             class_limits: limits.clone(),
             roster: roster.clone(),
             runes: runes.clone(),
-            now_ms: (n as u64 + 1) * 60_000,
             ..sc::Snapshot::default()
         };
-        let (next, acts) = sc::decide(&carry, &snap);
-        let calls: Vec<String> = acts
+        let next = observed(&carry, &snap, (n as u64 + 1) * 60_000);
+        let calls: Vec<String> = next
+            .effects
             .iter()
-            .filter(|a| a.effect == sc::UNIT_START)
-            .filter_map(|a| serde_json::from_str::<sc::Start>(&a.input).ok())
+            .filter_map(|e| match e {
+                decider::Effect::Request(r) if r.name == sc::UNIT_START => {
+                    serde_json::from_str::<sc::Start>(&r.input).ok()
+                }
+                _ => None,
+            })
             .map(|s| s.rune)
             .collect();
+        let next = next.carry;
         for c in &calls {
             *live.entry(c.clone()).or_default() += 1;
         }
