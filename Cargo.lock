@@ -4198,6 +4198,7 @@ dependencies = [
 name = "worker-host"
 version = "0.1.0"
 dependencies = [
+ "decider",
  "filings-collect",
  "runtime",
  "runtime-host",
