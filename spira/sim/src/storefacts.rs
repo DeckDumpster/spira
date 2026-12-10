@@ -306,8 +306,9 @@ impl WorldFacts {
             let value_of = |f: &str| i > 0 && args[i - 1] == f;
             let known = matches!(
                 *a,
-                "--all" | "--brief" | "--json" | "--limit" | "--id" | "--label-any"
+                "--all" | "--brief" | "--json" | "--limit" | "--id" | "--label-any" | "--parent"
             ) || value_of("--limit")
+                || value_of("--parent")
                 || value_of("--id")
                 || value_of("--label-any");
             (!known).then_some(*a)
@@ -315,6 +316,9 @@ impl WorldFacts {
             return Err(format!("content list {other} is not modelled"));
         }
         let lc = self.world.lc();
+        if flag(args, "--parent").is_some() {
+            return Ok("[]".into());
+        }
         match (flag(args, "--id"), flag(args, "--label-any")) {
             (Some(ids), None) => Ok(Value::Array(
                 ids.split(',')
@@ -324,6 +328,15 @@ impl WorldFacts {
             )
             .to_string()),
             (None, Some(_)) => Ok("[]".into()),
+            (None, None) if args == ["--limit", "0", "--brief", "--json"] => Ok(Value::Array(
+                lc.items
+                    .iter()
+                    .map(|(id, title)| {
+                        json!({ "id": id, "title": title, "status": "open", "issue_type": "task", "labels": [] })
+                    })
+                    .collect(),
+            )
+            .to_string()),
             _ => Err("content list of every bead is not modelled".into()),
         }
     }
@@ -716,6 +729,7 @@ mod tests {
             fixture("fortnight", "list", &["ops-refusals", "1209600"], &seen),
             fixture("orphans", "list", &["requeue-orphans", "--actor", "reconciler"], &seen),
             fixture("orphans_applied", "list", &["requeue-orphans", "--actor", "reconciler", "--apply"], &seen),
+            fixture("beads", "beads", &["content", "list", "--limit", "0", "--brief", "--json"], &seen),
         ];
         run_with_fixtures(7, script(), tasks, |d, _| d).expect("the run");
         let told = seen.lock().unwrap().clone();
@@ -729,6 +743,7 @@ mod tests {
         assert!(by("fortnight").is_err_and(|why| why.contains("not modelled")));
         assert_eq!(by("orphans"), Ok(r#"{"orphans":[],"repos":{}}"#.to_string()));
         assert!(by("orphans_applied").is_err_and(|why| why.contains("not modelled")));
+        assert!(by("beads").is_ok_and(|a| a.starts_with('[') && !a.contains("\"labels\":[\"")));
     }
 
     #[test_id(t7mvpjp)]
