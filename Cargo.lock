@@ -2222,7 +2222,6 @@ dependencies = [
  "strand",
  "system-paths",
  "tsd",
- "watchtower",
 ]
 
 [[package]]
@@ -2438,6 +2437,8 @@ version = "0.1.0"
 dependencies = [
  "decider",
  "deciders",
+ "hel",
+ "install",
  "ports",
  "release",
  "runtime",
@@ -2448,7 +2449,9 @@ dependencies = [
  "spira-store",
  "spira-test-id",
  "strand",
+ "system-paths",
  "task-kernel",
+ "testenv",
  "testkit",
  "watchtower",
 ]

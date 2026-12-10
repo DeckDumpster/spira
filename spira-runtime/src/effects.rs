@@ -51,8 +51,6 @@ pub struct Effects {
     /// The watch rows' publisher, built at its first use; `None` when the configuration names
     /// no broker.
     pub watch_topics: OnceLock<Option<runtime_host::watch_topics::WatchTopics>>,
-    /// The sentinel's tower checks' memory from pass to pass.
-    pub tower: sentinel::tower::Carry,
     /// The alert rows' world and the run-volume reads it keeps between passes.
     pub alerted: tasks_alert::world::Alerted,
     /// The source programs the scheduler hosts, which a message to one is sent to.

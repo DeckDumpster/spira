@@ -1,33 +1,19 @@
-//! `session-leftover-check` — a podman container, volume or user unit that names the worktree or
-//! bead of a session that has ended. Detect only: nothing is removed or stopped.
+//! `leftovers.read`, for `session-leftover-check`: the podman containers and volumes and user units
+//! that name a bead by its worktree or gate tree, and for each named bead its latest session and
+//! whether anything live still owns it. A listing or holder read that fails is the answer's error.
 
-use crate::incident::{self, AlarmOutcome, Finding};
-use crate::log::log;
 use std::collections::{BTreeMap, BTreeSet};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
-const REF_PREFIX: &str = "incident:session-leftover-";
+use deciders::session_leftover_check::{Bead, Kind, Object, Seen};
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-pub enum Kind {
-    Container,
-    Volume,
-    Unit,
-}
+use crate::sentinel::Env;
 
-impl Kind {
-    fn word(self) -> &'static str {
-        match self {
-            Kind::Container => "container",
-            Kind::Volume => "volume",
-            Kind::Unit => "unit",
-        }
-    }
-}
+pub const FACT: &str = "leftovers.read";
 
 /// One host object and the text of its definition that can name a session.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Object {
+pub struct Found {
     pub kind: Kind,
     pub name: String,
     pub text: String,
@@ -35,9 +21,9 @@ pub struct Object {
 }
 
 pub trait Host {
-    fn containers(&self) -> Result<Vec<Object>, String>;
-    fn volumes(&self) -> Result<Vec<Object>, String>;
-    fn units(&self) -> Result<Vec<Object>, String>;
+    fn containers(&self) -> Result<Vec<Found>, String>;
+    fn volumes(&self) -> Result<Vec<Found>, String>;
+    fn units(&self) -> Result<Vec<Found>, String>;
 }
 
 pub trait Beads {
@@ -49,20 +35,13 @@ pub trait Beads {
     fn run_live(&self, bead: &str) -> Result<bool, String>;
 }
 
-pub struct Cfg {
-    pub cap: usize,
-}
-
-/// Objects newly raised in one pass; fixed, as no operator tunes how many alarms a backfill may file.
-pub const CAP: usize = 20;
-
-fn is_live_dwarf(o: &Object) -> bool {
+fn is_live_dwarf(o: &Found) -> bool {
     o.kind == Kind::Unit
         && o.state
             .is_some_and(|st| runtime::units::is_live_dwarf(&o.name, st))
 }
 
-fn made_by_harness(o: &Object) -> bool {
+fn made_by_harness(o: &Found) -> bool {
     let own: &[&str] = match o.kind {
         Kind::Unit => &[runtime::units::PREFIX],
         Kind::Container | Kind::Volume => &[
@@ -128,173 +107,66 @@ pub fn beads_named(text: &str) -> Vec<String> {
     found
 }
 
-struct Leftover<'a> {
-    object: &'a Object,
-    bead: String,
-    session: String,
-}
-
-impl Leftover<'_> {
-    fn reference(&self) -> String {
-        format!(
-            "{REF_PREFIX}{}-{}",
-            self.object.kind.word(),
-            self.object.name
-        )
-    }
-}
-
-/// The objects of ended sessions, in kind then name order. `Err` when a listing or a holder
-/// read could not be made: nothing is then said about any object.
-fn leftovers<'a>(objects: &'a [Object], beads: &dyn Beads) -> Result<Vec<Leftover<'a>>, String> {
-    let named: Vec<(&Object, Vec<String>)> = objects
+/// The objects that name a bead, and what each named bead's session and owners are.
+pub fn seen(host: &dyn Host, beads: &dyn Beads, noted: Vec<String>) -> Result<Seen, String> {
+    let listed = [
+        host.containers().map_err(|e| format!("containers: {e}"))?,
+        host.volumes().map_err(|e| format!("volumes: {e}"))?,
+        host.units().map_err(|e| format!("units: {e}"))?,
+    ]
+    .concat();
+    let objects: Vec<Object> = listed
         .iter()
         .filter(|o| !made_by_harness(o) && !is_live_dwarf(o))
-        .map(|o| (o, items_of_session(&o.text)))
-        .filter(|(_, n)| !n.is_empty())
+        .map(|o| Object {
+            kind: o.kind,
+            name: o.name.clone(),
+            beads: items_of_session(&o.text),
+        })
+        .filter(|o| !o.beads.is_empty())
         .collect();
-    let ids: Vec<String> = named
+    let ids: Vec<String> = objects
         .iter()
-        .flat_map(|(_, n)| n.iter().cloned())
+        .flat_map(|o| o.beads.iter().cloned())
         .collect::<BTreeSet<_>>()
         .into_iter()
         .collect();
-    if ids.is_empty() {
-        return Ok(Vec::new());
-    }
-    let sessions = beads.sessions(&ids)?;
-    let mut held = BTreeMap::new();
-    let mut out = Vec::new();
-    for (object, n) in named {
-        let with_session: Vec<&String> = n.iter().filter(|b| sessions.contains_key(*b)).collect();
-        let mut any_held = false;
-        for b in &with_session {
-            if !held.contains_key(*b) {
-                held.insert(
-                    (*b).clone(),
-                    beads.held(b).map_err(|e| format!("holder of {b}: {e}"))?,
-                );
-            }
-            any_held |= held[*b];
-            if !any_held {
-                any_held = beads
-                    .run_live(b)
-                    .map_err(|e| format!("gate or round of {b}: {e}"))?;
-            }
-        }
-        if let (false, Some(b)) = (any_held, with_session.first()) {
-            out.push(Leftover {
-                object,
-                bead: (*b).clone(),
-                session: sessions[*b].clone(),
-            });
-        }
-    }
-    out.sort_by(|a, b| (a.object.kind, &a.object.name).cmp(&(b.object.kind, &b.object.name)));
-    Ok(out)
-}
-
-fn finding(db: &str, home_repo: &str, l: &Leftover) -> Finding {
-    let body = format!(
-        "The {kind} `{name}` names {bead}, whose session {session} has ended and which has no live holder, gate run or round. A session's podman containers and volumes and its `systemctl --user` units live outside its control group, so ending the session did not end them.\n\nInspect it with `{inspect}`; nothing has been removed or stopped.\n",
-        kind = l.object.kind.word(),
-        name = l.object.name,
-        bead = l.bead,
-        session = l.session,
-        inspect = match l.object.kind {
-            Kind::Container => format!("podman container inspect {}", l.object.name),
-            Kind::Volume => format!("podman volume inspect {}", l.object.name),
-            Kind::Unit => format!("systemctl --user status {}", l.object.name),
-        },
-    );
-    let title = format!(
-        "SESSION LEFTOVER: {} {} of {} ({})",
-        l.object.kind.word(),
-        l.object.name,
-        l.bead,
-        l.session
-    );
-    Finding::new(db, home_repo, &title, &body)
-        .priority(2)
-        .reference(l.reference())
-        .cause("session-leftover")
-}
-
-/// One pass. The line it returns names what it raised and what the cap held back.
-pub fn check(
-    now: i64,
-    run_dir: &Path,
-    db: &str,
-    home_repo: &str,
-    cfg: &Cfg,
-    host: &dyn Host,
-    beads: &dyn Beads,
-) -> String {
-    let listed = (|| {
-        Ok::<_, String>(
-            [
-                host.containers().map_err(|e| format!("containers: {e}"))?,
-                host.volumes().map_err(|e| format!("volumes: {e}"))?,
-                host.units().map_err(|e| format!("units: {e}"))?,
-            ]
-            .concat(),
-        )
-    })();
-    let found = listed.and_then(|objects| {
-        leftovers(&objects, beads).map(|l| {
-            l.into_iter()
-                .map(|l| finding(db, home_repo, &l))
-                .collect::<Vec<_>>()
-        })
-    });
-    let findings = match found {
-        Ok(f) => f,
-        Err(e) => {
-            log(&format!(
-                "watchtower: session-leftover-check unobservable: {e}"
-            ));
-            return format!("watchtower: session-leftover-check skipped — unobservable: {e}");
-        }
+    let sessions = if ids.is_empty() {
+        BTreeMap::new()
+    } else {
+        beads.sessions(&ids)?
     };
-    let standing: BTreeSet<&str> = findings
-        .iter()
-        .filter_map(|f| f.reference.as_deref())
-        .collect();
-    incident::clear_ended(run_dir, |r| {
-        r.starts_with(REF_PREFIX) && !standing.contains(r)
-    });
-    let noted: BTreeSet<String> = incident::noted(run_dir).into_iter().collect();
-    let (mut raised, mut held_back) = (0, Vec::new());
-    for f in &findings {
-        let reference = f.reference.clone().unwrap_or_default();
-        if noted.contains(&reference) {
-            incident::alarm_if_due(run_dir, now, f);
-        } else if raised < cfg.cap {
-            raised += u32::from(incident::alarm_outcome(f) != AlarmOutcome::Failed) as usize;
-        } else {
-            held_back.push(reference.trim_start_matches(REF_PREFIX).to_string());
-        }
+    let mut named = Vec::new();
+    for id in ids {
+        let session = sessions.get(&id).cloned();
+        let held = session.is_some()
+            && beads
+                .held(&id)
+                .map_err(|e| format!("holder of {id}: {e}"))?;
+        let run_live = session.is_some()
+            && !held
+            && beads
+                .run_live(&id)
+                .map_err(|e| format!("gate or round of {id}: {e}"))?;
+        named.push(Bead {
+            id,
+            session,
+            held,
+            run_live,
+        });
     }
-    let mut line = format!(
-        "watchtower: session-leftover-check ran; {} standing, {raised} newly raised",
-        findings.len()
-    );
-    if !held_back.is_empty() {
-        line.push_str(&format!(
-            ", {} held back by the cap of {}: {}",
-            held_back.len(),
-            cfg.cap,
-            held_back.join(", ")
-        ));
-    }
-    line
+    Ok(Seen {
+        objects,
+        beads: named,
+        noted,
+    })
 }
 
 /// The host as `podman` and the user manager answer it.
 pub struct RealHost {
     pub podman: String,
     pub systemctl: String,
-    pub unit_dir: std::path::PathBuf,
+    pub unit_dir: PathBuf,
 }
 
 fn strings(v: &serde_json::Value, out: &mut Vec<String>) {
@@ -310,7 +182,7 @@ fn strings(v: &serde_json::Value, out: &mut Vec<String>) {
 }
 
 /// `podman container inspect` as objects: mounts, working directory, create command, labels.
-pub fn containers_of(inspect: &str) -> Result<Vec<Object>, String> {
+pub fn containers_of(inspect: &str) -> Result<Vec<Found>, String> {
     let rows: Vec<serde_json::Value> =
         serde_json::from_str(inspect).map_err(|e| format!("unparsed inspect: {e}"))?;
     Ok(rows
@@ -333,7 +205,7 @@ pub fn containers_of(inspect: &str) -> Result<Vec<Object>, String> {
             ] {
                 strings(v, &mut text);
             }
-            Object {
+            Found {
                 kind: Kind::Container,
                 name,
                 text: text.join("\n"),
@@ -344,7 +216,7 @@ pub fn containers_of(inspect: &str) -> Result<Vec<Object>, String> {
 }
 
 /// `podman volume ls --format json` as objects: name and labels.
-pub fn volumes_of(ls: &str) -> Result<Vec<Object>, String> {
+pub fn volumes_of(ls: &str) -> Result<Vec<Found>, String> {
     let rows: Vec<serde_json::Value> =
         serde_json::from_str(ls).map_err(|e| format!("unparsed volume list: {e}"))?;
     Ok(rows
@@ -353,7 +225,7 @@ pub fn volumes_of(ls: &str) -> Result<Vec<Object>, String> {
             let name = r["Name"].as_str().unwrap_or_default().to_string();
             let mut text = vec![name.clone()];
             strings(&r["Labels"], &mut text);
-            Object {
+            Found {
                 kind: Kind::Volume,
                 name,
                 text: text.join("\n"),
@@ -380,7 +252,7 @@ pub fn latest_sessions(rows: &str) -> Result<BTreeMap<String, String>, String> {
 }
 
 /// `systemctl show` blocks (one per unit, blank-line separated, `Key=Value` lines) as objects.
-pub fn units_of(show: &str) -> Vec<Object> {
+pub fn units_of(show: &str) -> Vec<Found> {
     show.split("\n\n")
         .filter_map(|block| {
             let name = block
@@ -391,7 +263,7 @@ pub fn units_of(show: &str) -> Vec<Object> {
                 .lines()
                 .find_map(|l| l.strip_prefix("ActiveState="))
                 .map(runtime::units::state_of_word);
-            Some(Object {
+            Some(Found {
                 kind: Kind::Unit,
                 name,
                 text: block.to_string(),
@@ -411,7 +283,7 @@ pub fn unit_file_text(content: &str) -> String {
 }
 
 fn ran(label: &str, bin: &str, args: &[&str]) -> Result<String, String> {
-    let out = crate::deadline::output(label, std::process::Command::new(bin).args(args))
+    let out = watchtower::deadline::output(label, std::process::Command::new(bin).args(args))
         .map_err(|e| format!("{bin}: {e}"))?;
     if !out.status.success() {
         return Err(format!(
@@ -423,8 +295,33 @@ fn ran(label: &str, bin: &str, args: &[&str]) -> Result<String, String> {
     Ok(String::from_utf8_lossy(&out.stdout).into_owned())
 }
 
+/// The unit files under `dir`, merged into the units the manager listed: a file's run lines join
+/// its unit's text, and a file the manager does not list is an object of its own.
+fn with_unit_files(dir: &Path, mut by_name: BTreeMap<String, Found>) -> Result<Vec<Found>, String> {
+    let files = match std::fs::read_dir(dir) {
+        Ok(files) => files.flatten().collect(),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Vec::new(),
+        Err(e) => return Err(format!("{}: {e}", dir.display())),
+    };
+    for f in files.into_iter().filter(|f| f.path().is_file()) {
+        let name = f.file_name().to_string_lossy().into_owned();
+        let content = unit_file_text(&std::fs::read_to_string(f.path()).unwrap_or_default());
+        by_name
+            .entry(name.clone())
+            .or_insert(Found {
+                kind: Kind::Unit,
+                name,
+                text: String::new(),
+                state: None,
+            })
+            .text
+            .push_str(&format!("\n{content}"));
+    }
+    Ok(by_name.into_values().collect())
+}
+
 impl Host for RealHost {
-    fn containers(&self) -> Result<Vec<Object>, String> {
+    fn containers(&self) -> Result<Vec<Found>, String> {
         let ids = ran(
             "podman ps",
             &self.podman,
@@ -441,7 +338,7 @@ impl Host for RealHost {
         containers_of(&ran("podman inspect", &self.podman, &args)?)
     }
 
-    fn volumes(&self) -> Result<Vec<Object>, String> {
+    fn volumes(&self) -> Result<Vec<Found>, String> {
         volumes_of(&ran(
             "podman volume ls",
             &self.podman,
@@ -449,7 +346,7 @@ impl Host for RealHost {
         )?)
     }
 
-    fn units(&self) -> Result<Vec<Object>, String> {
+    fn units(&self) -> Result<Vec<Found>, String> {
         let listed = ran(
             "systemctl list-units",
             &self.systemctl,
@@ -467,33 +364,14 @@ impl Host for RealHost {
             .lines()
             .filter_map(|l| l.split_whitespace().next())
             .collect();
-        let mut by_name: BTreeMap<String, Object> = BTreeMap::new();
+        let mut by_name: BTreeMap<String, Found> = BTreeMap::new();
         if !names.is_empty() {
             let args: Vec<&str> = ["--user", "show", "--property=Id,ActiveState,FragmentPath,WorkingDirectory,ExecStart,ExecStartPre,Environment", "--"].into_iter().chain(names).collect();
             for o in units_of(&ran("systemctl show", &self.systemctl, &args)?) {
                 by_name.insert(o.name.clone(), o);
             }
         }
-        let files = match std::fs::read_dir(&self.unit_dir) {
-            Ok(files) => files.flatten().collect(),
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Vec::new(),
-            Err(e) => return Err(format!("{}: {e}", self.unit_dir.display())),
-        };
-        for f in files.into_iter().filter(|f| f.path().is_file()) {
-            let name = f.file_name().to_string_lossy().into_owned();
-            let content = unit_file_text(&std::fs::read_to_string(f.path()).unwrap_or_default());
-            by_name
-                .entry(name.clone())
-                .or_insert(Object {
-                    kind: Kind::Unit,
-                    name,
-                    text: String::new(),
-                    state: None,
-                })
-                .text
-                .push_str(&format!("\n{content}"));
-        }
-        Ok(by_name.into_values().collect())
+        with_unit_files(&self.unit_dir, by_name)
     }
 }
 
@@ -505,7 +383,7 @@ fn gating(run: &Path) -> Result<BTreeSet<String>, String> {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(BTreeSet::new()),
         Err(e) => return Err(format!("{}: {e}", dir.display())),
     };
-    let locks: Vec<std::path::PathBuf> = files
+    let locks: Vec<PathBuf> = files
         .flatten()
         .map(|f| f.path())
         .filter(|p| {
@@ -514,7 +392,7 @@ fn gating(run: &Path) -> Result<BTreeSet<String>, String> {
                 .is_some_and(|n| n.starts_with(".gate.") && n.ends_with(".lock"))
         })
         .collect();
-    Ok(crate::lock_holders::holders(&locks)
+    Ok(watchtower::lock_holders::holders(&locks)
         .iter()
         .filter(|h| !h.suspect())
         .flat_map(|h| {
@@ -538,7 +416,7 @@ pub fn rounds_named(answer: &str) -> Result<bool, String> {
 /// The lifecycle machine's answers: session facts and the holder witnesses `hel` reaps by.
 pub struct RealBeads {
     pub lc: spira_store::lc_call::LcClient,
-    pub run: std::path::PathBuf,
+    pub run: PathBuf,
 }
 
 impl Beads for RealBeads {
@@ -592,5 +470,169 @@ impl Beads for RealBeads {
                 .answer(&["batches-of", bead])
                 .map_err(|e| e.to_string())?,
         )
+    }
+}
+
+pub fn read(env: &Env) -> Result<String, String> {
+    let run = PathBuf::from((env.cfg)("SPIRA_RUN")?);
+    let host = RealHost {
+        podman: "podman".into(),
+        systemctl: "systemctl".into(),
+        unit_dir: install::unit_drift::default_unit_dir(),
+    };
+    let beads = RealBeads {
+        lc: spira_store::lc_call::LcClient::configured()?,
+        run: run.clone(),
+    };
+    let seen = seen(&host, &beads, watchtower::incident::noted(&run))
+        .map_err(|e| format!("{FACT}: unobservable: {e}"))?;
+    super::said(FACT, &seen)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    struct NoUserManager(Vec<Found>);
+
+    impl Host for NoUserManager {
+        fn containers(&self) -> Result<Vec<Found>, String> {
+            Ok(self.0.clone())
+        }
+        fn volumes(&self) -> Result<Vec<Found>, String> {
+            Ok(vec![])
+        }
+        fn units(&self) -> Result<Vec<Found>, String> {
+            Err("no user manager".into())
+        }
+    }
+
+    struct Fixed;
+
+    impl Beads for Fixed {
+        fn sessions(&self, ids: &[String]) -> Result<BTreeMap<String, String>, String> {
+            Ok(ids
+                .iter()
+                .filter(|i| i.as_str() != "sp-new1")
+                .map(|i| (i.clone(), format!("uuid-{i}")))
+                .collect())
+        }
+        fn held(&self, bead: &str) -> Result<bool, String> {
+            Ok(bead == "sp-held1")
+        }
+        fn run_live(&self, bead: &str) -> Result<bool, String> {
+            assert_ne!(bead, "sp-held1", "a held bead is not asked for its runs");
+            Ok(false)
+        }
+    }
+
+    fn container(name: &str, text: &str) -> Found {
+        Found {
+            kind: Kind::Container,
+            name: name.into(),
+            text: text.into(),
+            state: None,
+        }
+    }
+
+    struct Units(Vec<Found>);
+
+    impl Host for Units {
+        fn containers(&self) -> Result<Vec<Found>, String> {
+            Ok(self.0.clone())
+        }
+        fn volumes(&self) -> Result<Vec<Found>, String> {
+            Ok(vec![])
+        }
+        fn units(&self) -> Result<Vec<Found>, String> {
+            Ok(vec![])
+        }
+    }
+
+    #[test_id(t72jz6t)]
+    #[test]
+    fn an_object_is_attributed_to_the_beads_its_worktree_paths_name_and_a_bare_mention_attributes_nothing(
+    ) {
+        let sep = std::path::MAIN_SEPARATOR;
+        let wt = |id: &str| format!("{sep}run{sep}worktree{sep}{id}{sep}src");
+        let host = Units(vec![
+            container("named", &format!("{}\n{}", wt("sp-old1"), wt("sp-held1"))),
+            container("bare", "mentions sp-old1 in a label"),
+            container(testenv::container::DEFAULT_NAME, &wt("sp-old1")),
+            container("fresh", &wt("sp-new1")),
+        ]);
+        let seen = seen(&host, &Fixed, vec!["incident:x".into()]).unwrap();
+        assert_eq!(
+            seen.objects
+                .iter()
+                .map(|o| (o.name.as_str(), o.beads.clone()))
+                .collect::<Vec<_>>(),
+            [
+                ("named", vec!["sp-old1".to_string(), "sp-held1".to_string()]),
+                ("fresh", vec!["sp-new1".to_string()]),
+            ]
+        );
+        assert_eq!(
+            seen.beads,
+            [
+                Bead {
+                    id: "sp-held1".into(),
+                    session: Some("uuid-sp-held1".into()),
+                    held: true,
+                    run_live: false,
+                },
+                Bead {
+                    id: "sp-new1".into(),
+                    session: None,
+                    held: false,
+                    run_live: false,
+                },
+                Bead {
+                    id: "sp-old1".into(),
+                    session: Some("uuid-sp-old1".into()),
+                    held: false,
+                    run_live: false,
+                },
+            ]
+        );
+        assert_eq!(seen.noted, ["incident:x"]);
+    }
+
+    #[test_id(t89y3l2)]
+    #[test]
+    fn a_listing_that_fails_makes_the_whole_reading_an_error() {
+        let err = seen(&NoUserManager(vec![]), &Fixed, vec![]).unwrap_err();
+        assert!(err.starts_with("units: "), "{err}");
+    }
+
+    #[test_id(tyk67vm)]
+    #[test]
+    fn unit_files_join_the_listed_units_and_an_unlisted_file_is_a_unit_of_its_own() {
+        let dir = testkit::TempDir::new("source-leftovers");
+        std::fs::write(
+            dir.path().join("a.service"),
+            "# sp-zz9 cited\nWorkingDirectory=wd\nExecStart=run",
+        )
+        .unwrap();
+        std::fs::write(dir.path().join("b.service"), "ExecStart=other").unwrap();
+        let listed = units_of("Id=a.service\nActiveState=inactive");
+        let by_name = listed.into_iter().map(|o| (o.name.clone(), o)).collect();
+        let units = with_unit_files(dir.path(), by_name).unwrap();
+        assert_eq!(
+            units
+                .iter()
+                .map(|u| (u.name.as_str(), u.text.as_str()))
+                .collect::<Vec<_>>(),
+            [
+                (
+                    "a.service",
+                    "Id=a.service\nActiveState=inactive\nWorkingDirectory=wd\nExecStart=run"
+                ),
+                ("b.service", "\nExecStart=other"),
+            ]
+        );
+        assert!(with_unit_files(&dir.path().join("absent"), BTreeMap::new())
+            .unwrap()
+            .is_empty());
     }
 }

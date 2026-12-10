@@ -1,0 +1,268 @@
+//! `deploy.faults`, for `deploy-fault-check`: each queue repository's deploy-fault marker and what
+//! it stands against.
+
+use std::path::{Path, PathBuf};
+use std::process::Command;
+
+use deciders::deploy_fault_check::{host_failed_units, Fault, Marker, Repo, Seen, Standing};
+use runtime::units::{UnitHandle, UnitState, Units};
+use spira_config::bounded::Counted as _;
+use spira_config::input_hash::sha256_hex;
+use watchtower::deploy_fault::{is_ancestor, parse, stamp_path, ACTIVATION_TASK};
+
+use crate::sentinel::Env;
+
+pub const FACT: &str = "deploy.faults";
+
+/// What every fault is read against.
+struct Ctx<'a> {
+    env: &'a Env<'a>,
+    run: PathBuf,
+    release_bin: String,
+    releases: Option<PathBuf>,
+    spec: String,
+    units: std::sync::Arc<dyn Units>,
+}
+
+/// A marker's head and why; none when there is no marker, an error when one says nothing either way.
+pub fn marker(path: &Path) -> Result<Option<(String, String)>, String> {
+    let text = match std::fs::read_to_string(path) {
+        Ok(text) => text,
+        Err(e)
+            if matches!(
+                e.kind(),
+                std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory
+            ) =>
+        {
+            return Ok(None)
+        }
+        Err(e) => return Err(format!("{}: {e}", path.display())),
+    };
+    parse(&text)
+        .map(|(h, w)| Some((h.to_string(), w.to_string())))
+        .ok_or_else(|| format!("unreadable marker {}", path.display()))
+}
+
+/// The queue's repository directories, by name.
+pub fn queue(dir: &Path) -> Result<Vec<(String, PathBuf)>, String> {
+    let entries = std::fs::read_dir(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+    Ok(entries
+        .flatten()
+        .map(|e| (e.file_name().to_string_lossy().into_owned(), e.path()))
+        .collect())
+}
+
+/// What an attempt runs against, as one digest: the same digest would fail the same way.
+fn attempt_identity(release_bin: &str, spec: &str, runs: &str, head: &str) -> String {
+    let digest =
+        |path: &str| std::fs::read(path).map_or_else(|e| e.kind().to_string(), |b| sha256_hex(&b));
+    let mut inputs = format!("{head}\n{}\n{runs} {}\n", digest(release_bin), digest(runs));
+    for layer in spec.split(':').filter(|p| !p.is_empty()) {
+        inputs.push_str(&format!("{layer} {}\n", digest(layer)));
+    }
+    sha256_hex(inputs.as_bytes())
+}
+
+/// What `release status --json` says: the release in force, and the head's machine state.
+fn release_status(release_bin: &str, head: &str) -> Result<(String, String), String> {
+    let o = Command::new("timeout")
+        .arg("5")
+        .arg(release_bin)
+        .args(["status", "--json"])
+        .counted()
+        .output()
+        .map_err(|e| format!("cannot run {release_bin}: {e}"))?;
+    if !o.status.success() {
+        return Err(format!(
+            "release status --json exited {}: {}",
+            o.status,
+            String::from_utf8_lossy(&o.stderr)
+                .lines()
+                .last()
+                .unwrap_or("")
+        ));
+    }
+    let v: serde_json::Value =
+        serde_json::from_slice(&o.stdout).map_err(|e| format!("release status --json: {e}"))?;
+    let current = v["current"].as_str().unwrap_or("").to_string();
+    let state = v["releases"]
+        .as_array()
+        .and_then(|rs| rs.iter().find(|r| r["sha"] == head))
+        .and_then(|r| r["state"].as_str())
+        .unwrap_or("unrecorded")
+        .to_string();
+    Ok((current, state))
+}
+
+fn standing_of(
+    checkout: &Result<String, String>,
+    status: Result<(String, String), String>,
+    head: &str,
+) -> Result<Standing, String> {
+    let (current, state) = status?;
+    if current == head {
+        return Ok(Standing::Carried(format!("{head} is already current")));
+    }
+    let repo = checkout.clone()?;
+    if !current.is_empty() && is_ancestor(&repo, head, &current)? {
+        return Ok(Standing::Carried(format!(
+            "current {current} contains {head}; a later release is in force"
+        )));
+    }
+    Ok(Standing::Behind {
+        current,
+        state,
+        repo,
+    })
+}
+
+/// The first of `units` that is not active, with the state it is in.
+fn not_active(units: &dyn Units, names: &[String]) -> Option<(String, String)> {
+    names.iter().find_map(
+        |u| match units.facts(&UnitHandle::named(u)).map(|f| f.state) {
+            Ok(UnitState::Active) => None,
+            Ok(state) => Some((u.clone(), format!("{state:?}").to_lowercase())),
+            Err(e) => Some((u.clone(), format!("unread: {e}"))),
+        },
+    )
+}
+
+fn activation_live(units: &dyn Units, head: &str) -> Option<String> {
+    let name = runtime::units::unit_name(ACTIVATION_TASK, head).ok()?;
+    let state = units.facts(&UnitHandle::named(&name)).ok()?.state;
+    matches!(state, UnitState::Active | UnitState::Activating).then_some(name)
+}
+
+fn fault(ctx: &Ctx, name: &str, path: &Path, head: String, why: String) -> Fault {
+    let stamp = std::fs::read_to_string(stamp_path(&ctx.run, name)).unwrap_or_default();
+    let built = ctx
+        .releases
+        .as_deref()
+        .map(|r| r.join(&head).join("bin/release"))
+        .filter(|b| b.is_file());
+    let runs = built
+        .as_ref()
+        .map_or_else(|| ctx.release_bin.clone(), |b| b.display().to_string());
+    let identity = attempt_identity(&ctx.release_bin, &ctx.spec, &runs, &head);
+    let checkout = ctx.env.repos.checkout(name);
+    let standing = standing_of(&checkout, release_status(&ctx.release_bin, &head), &head)
+        .unwrap_or_else(Standing::Cannot);
+    let (waiting, live) = match &standing {
+        Standing::Behind { state, .. } => (
+            (state == "rolled_back")
+                .then(|| not_active(ctx.units.as_ref(), &host_failed_units(&why)))
+                .flatten(),
+            activation_live(ctx.units.as_ref(), &head),
+        ),
+        _ => (None, None),
+    };
+    Fault {
+        path: path.display().to_string(),
+        stamp,
+        built: built.is_some(),
+        runs,
+        spec: ctx.spec.clone(),
+        identity,
+        checkout,
+        standing,
+        waiting,
+        live,
+        head,
+        why,
+    }
+}
+
+pub fn read(env: &Env) -> Result<String, String> {
+    let queue_dir = PathBuf::from((env.cfg)("SPIRA_QUEUE_DIR")?);
+    let release_bin = match (env.getenv)("SPIRA_RELEASE_BIN") {
+        Some(b) => b,
+        None => spira_config::release_env::tool("release")?,
+    };
+    let number = |key: &str, default: i64| {
+        (env.getenv)(key)
+            .and_then(|v| v.parse::<i64>().ok())
+            .unwrap_or(default)
+    };
+    let ctx = Ctx {
+        env,
+        run: PathBuf::from((env.cfg)("SPIRA_RUN")?),
+        releases: (env.cfg)("SPIRA_RELEASES")
+            .ok()
+            .filter(|r| !r.is_empty())
+            .map(PathBuf::from),
+        spec: spira_config::process::spec().unwrap_or_default(),
+        units: runtime::units::host((env.getenv)("SPIRA_SYSTEMCTL").as_deref()),
+        release_bin,
+    };
+    let repos = queue(&queue_dir)?
+        .into_iter()
+        .map(|(name, dir)| {
+            let path = dir.join("deploy-fault");
+            let marker = match marker(&path) {
+                Ok(None) => Marker::Absent,
+                Err(e) => Marker::Unread(e),
+                Ok(Some((head, why))) => {
+                    Marker::Fault(Box::new(fault(&ctx, &name, &path, head, why)))
+                }
+            };
+            Repo {
+                dir: dir.display().to_string(),
+                name,
+                marker,
+            }
+        })
+        .collect();
+    super::said(
+        FACT,
+        &Seen {
+            repos,
+            retry_secs: number("SPIRA_DEPLOY_FAULT_RETRY_SECS", 1800),
+            build_timeout_secs: number("SPIRA_DEPLOY_FAULT_BUILD_TIMEOUT", 1800).max(1) as u64,
+            release_bin: ctx.release_bin.clone(),
+            releases: ctx.releases.as_ref().map(|r| r.display().to_string()),
+            noted: watchtower::incident::noted(&ctx.run),
+        },
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test_id(tp344o5)]
+    #[test]
+    fn a_marker_reads_as_its_head_and_why_and_a_missing_one_is_absent_but_a_garbled_one_is_unread()
+    {
+        let dir = testkit::TempDir::new("source-deploy-faults");
+        let q = dir.path();
+        for repo in ["faulted", "clean", "garbled", "blocked"] {
+            std::fs::create_dir(q.join(repo)).unwrap();
+        }
+        std::fs::write(
+            q.join("faulted/deploy-fault"),
+            "abc123 unit.service: restart failed\n",
+        )
+        .unwrap();
+        std::fs::write(q.join("garbled/deploy-fault"), "not-a-head because\n").unwrap();
+        std::fs::create_dir(q.join("blocked/deploy-fault")).unwrap();
+        std::fs::write(q.join("loose-file"), "").unwrap();
+        let mut names: Vec<String> = queue(q).unwrap().into_iter().map(|(n, _)| n).collect();
+        names.sort();
+        assert_eq!(
+            names,
+            ["blocked", "clean", "faulted", "garbled", "loose-file"]
+        );
+        assert_eq!(
+            marker(&q.join("faulted/deploy-fault")),
+            Ok(Some((
+                "abc123".into(),
+                "unit.service: restart failed".into()
+            )))
+        );
+        assert_eq!(marker(&q.join("clean/deploy-fault")), Ok(None));
+        assert_eq!(marker(&q.join("loose-file/deploy-fault")), Ok(None));
+        assert!(marker(&q.join("garbled/deploy-fault")).is_err());
+        assert!(marker(&q.join("blocked/deploy-fault")).is_err());
+        assert!(queue(&q.join("absent")).is_err());
+    }
+}

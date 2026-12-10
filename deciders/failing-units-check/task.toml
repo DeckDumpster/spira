@@ -1,0 +1,4 @@
+name = "failing-units-check"
+mode = "act"
+effects = ["source-disk.failed-units.read", "sentinel-pass.condition"]
+keys = ["SPIRA_FAILED_UNIT_RUNS", "SPIRA_CONDITIONS_MAX_FILE"]
