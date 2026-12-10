@@ -904,6 +904,7 @@ pub mod edge {
         unfit: Option<String>,
         gate_red: Vec<(String, String, String)>,
         red_record: Option<RedRecord>,
+        evidence_stale: Option<String>,
     ) -> Round {
         Round {
             id: r.id,
@@ -922,6 +923,7 @@ pub mod edge {
             phase: r.phase,
             gate_red,
             red_record,
+            evidence_stale,
         }
     }
 
@@ -981,7 +983,8 @@ pub mod edge {
                 queue.failing_at(&repo.name, &format!("spira/{id}"), tip)
             });
             let red_record = red_record_of(env, repo, &r);
-            round_of(r, driven, unfit, gate_red, red_record)
+            let evidence_stale = io::round_evidence_stale(env, repo, &r);
+            round_of(r, driven, unfit, gate_red, red_record, evidence_stale)
         });
         let open_round = open.next();
         let open_above: Vec<Round> = open.collect();

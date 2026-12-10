@@ -85,6 +85,19 @@ fn a_green_round_no_pass_drives_is_landed_on_its_pass() {
     assert_eq!(state_of(&d.carry), State::Landing);
 }
 
+#[test]
+fn a_green_round_whose_evidence_is_no_longer_in_force_is_certified_again_not_landed() {
+    let green = Round {
+        phase: "green".into(),
+        evidence_stale: Some("round check full is not the one the pass ran".into()),
+        ..undriven_round(500)
+    };
+    let d = observed(&Kept::default(), holding(green, &[]));
+    assert_eq!(names(&d), [CERTIFY], "{:?}", names(&d));
+    assert_eq!(state_of(&d.carry), State::Certifying);
+    assert_eq!(rc(&d.carry).batch.as_deref(), Some("B7"));
+}
+
 #[test_id(thsqp2o)]
 #[test]
 fn a_red_round_no_pass_drives_is_attributed_from_its_kept_results() {

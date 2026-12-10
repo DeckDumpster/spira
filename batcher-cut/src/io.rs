@@ -118,7 +118,6 @@ pub struct Env {
     pub lc_timeout: u64,
     /// `${SPIRA_VERDICTS:-$SPIRA_RUN/verdicts}` — where the round's tree certificate goes
     /// (gate::cert, queue/DESIGN.md §8 D12), resolved exactly as the gate resolves it.
-    #[allow(dead_code)]
     pub verdicts: PathBuf,
     /// How many times `round_land` tries while another queue operation holds the repo's lock.
     pub land_lock_attempts: u32,
@@ -4842,6 +4841,48 @@ pub fn round_certifiable(env: &Env, repo: &Repo, batch: &str) -> Result<(), Stri
         Err(format!(
             "the round worktree {worktree} is at {at}, not at the round's head {head}"
         ))
+    }
+}
+
+/// Whether the operator's check policy governs rounds of `repo`: its round checks, not the batcher's
+/// corpus or the tree's declaration, certify them. A policy that cannot be read governs too, so no
+/// other certification stands in for it.
+pub fn policy_governs(repo: &Repo) -> bool {
+    !matches!(spira_config::check_policy::read(&repo.name), Ok(None))
+}
+
+/// Why a green round's evidence is not a pass of the registered round checks in force, or `None`
+/// when the round is not green, the repository has no round checks, or the pass stands. A policy
+/// or a certificate that cannot be read is not a pass that stands.
+pub fn round_evidence_stale(env: &Env, repo: &Repo, round: &OpenRound) -> Option<String> {
+    if round.phase != "green" {
+        return None;
+    }
+    let policy = match spira_config::check_policy::read(&repo.name) {
+        Ok(Some(p)) if !p.round_check.is_empty() => p,
+        Ok(_) => return None,
+        Err(e) => return Some(format!("the registered check policy cannot be read: {e}")),
+    };
+    let tree = crate::gitport::output(
+        spira_config::bounded::bounded("git")
+            .arg("-C")
+            .arg(&repo.path)
+            .args(["rev-parse", &format!("{}^{{tree}}", round.head)]),
+    )
+    .ok()
+    .filter(|o| o.status.success())
+    .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
+    .filter(|t| !t.is_empty());
+    let Some(tree) = tree else {
+        return Some(format!("the tree of {} cannot be read", round.head));
+    };
+    let cert = gate::cert::path(&env.verdicts, &repo.name, &tree)
+        .and_then(|p| fs::read_to_string(p).ok())
+        .and_then(|t| gate::cert::certifies(&t, &repo.name, &tree))
+        .filter(|c| c.source == gate::cert::Source::Round);
+    match cert {
+        Some(c) => gate::cert::round_evidence_gap(&policy, &c),
+        None => Some(format!("no pass of the registered round checks is recorded for tree {tree}")),
     }
 }
 

@@ -111,7 +111,7 @@ fn round_green(w: &World, c: &Ctx, path: &Path, head: &str) -> bool {
         matches!(cert.source, gate::cert::Source::Round)
             && policy
                 .as_ref()
-                .is_none_or(|p| super::land::evidence_gap(p, &cert).is_none())
+                .is_none_or(|p| gate::cert::round_evidence_gap(p, &cert).is_none())
     })
 }
 

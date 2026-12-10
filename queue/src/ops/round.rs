@@ -4361,7 +4361,7 @@ fn round_evidence_gap(
     };
     match super::land::round_cert(w, &c.r.name, &c.s, tree) {
         Some(cert) if cert.source == gate::cert::Source::Round => {
-            super::land::evidence_gap(policy, &cert)
+            gate::cert::round_evidence_gap(policy, &cert)
         }
         _ => Some(format!(
             "no pass of the registered round checks is recorded for tree {tree} under round identity {}; run `queue round certify <batch>` to earn it",

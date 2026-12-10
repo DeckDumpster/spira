@@ -168,7 +168,7 @@ pub fn certified(
     let found = round_cert(w, repo, s, &tree);
     let certifies = |c: &gate::cert::Cert| match (&c.source, &policy) {
         (gate::cert::Source::LintOnly, _) | (gate::cert::Source::Round, None) => Ok(()),
-        (gate::cert::Source::Round, Some(p)) => evidence_gap(p, c).map_or(Ok(()), Err),
+        (gate::cert::Source::Round, Some(p)) => gate::cert::round_evidence_gap(p, c).map_or(Ok(()), Err),
         (gate::cert::Source::Gate, _) => Err(String::new()),
     };
     let gate_only = found.as_ref().is_some_and(|c| c.source == gate::cert::Source::Gate);
@@ -219,48 +219,6 @@ pub fn round_policy(
             .check_policy(&toml, repo)
             .map_err(|e| format!("the registered check policy of {repo} cannot be read: {e}")),
     }
-}
-
-/// Why a round certificate is not a pass of the round checks of `policy` in force, naming what
-/// changed; `None` when it is one.
-pub fn evidence_gap(
-    policy: &spira_config::check_policy::CheckPolicy,
-    cert: &gate::cert::Cert,
-) -> Option<String> {
-    let now = policy.round_identity();
-    let ran: Vec<&str> = cert.suites.split(',').collect();
-    let moved = policy
-        .round_check_record()
-        .into_iter()
-        .find(|r| !ran.contains(&r.as_str()));
-    if cert.policy == now && moved.is_none() {
-        return None;
-    }
-    let what = if cert.policy == "-" {
-        "it records no pass of registered round checks (it was earned by the tree's own CI entry or by an attestation)".to_string()
-    } else if let Some(f) = policy.round_named_fixtures().into_iter().find(|f| {
-        cert.fixtures
-            .iter()
-            .any(|(n, d)| *n == f.name && *d != f.sha256)
-    }) {
-        format!(
-            "fixture {} was passed at another digest than the {} registered now",
-            f.name, f.sha256
-        )
-    } else if let Some(r) = moved {
-        format!(
-            "round check {} is not the one the pass ran",
-            r.split('@').next().unwrap_or(&r)
-        )
-    } else {
-        format!(
-            "the registered round checks or their fixtures changed (the pass was earned under {}, {now} is in force)",
-            cert.policy
-        )
-    };
-    Some(format!(
-        "{what}; run `queue round certify <batch>` to run the current round checks on the round"
-    ))
 }
 
 /// An ungated landing's provenance: who broke the glass, why, and the commit in the head's
