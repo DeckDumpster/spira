@@ -238,6 +238,10 @@ fn a_red_the_earlier_release_journaled_is_held_not_paged_again_and_is_cleared_on
     let (again, _) = turn(Some(state.clone()), Status { head: 9, waiting: 5, since_ms: 0 }, 0);
     assert!(again.is_empty(), "the RED is held, not paged twice: {again:?}");
 
+    let legacy = r#"{"blind_since_ms":null,"red":true,"snapshot_red":false,"blind_red":false,"watch":{"held":[{"id":"red","subject":"all","line":"RED: control-store revisions up to 9 have waited 318s without upload, past 317s; the newest uploaded revision is 0, which left the box at 1970-01-01T00:00:01Z; the last upload's error: none"}],"published":{"all":{"level":"P2","text":"RED: control-store revisions up to 9 have waited 318s without upload, past 317s; the newest uploaded revision is 0, which left the box at 1970-01-01T00:00:01Z; the last upload's error: none","since":318,"at":318}}}}"#;
+    let (held, _) = turn(Some(legacy.into()), Status { head: 9, waiting: 5, since_ms: 0 }, 0);
+    assert!(held.is_empty(), "a RED journaled as local/main wrote it is held too: {held:?}");
+
     let (cleared, _) = turn(Some(state), Status { head: 9, waiting: 9, since_ms: 0 }, 9);
     assert_eq!(cleared.len(), 1, "{cleared:?}");
     assert!(cleared[0].contains("\"clear\":[\"all\"]"), "{}", cleared[0]);

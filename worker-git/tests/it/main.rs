@@ -480,9 +480,12 @@ fn batcher_local_keeps_a_refused_landings_output_through_the_running_program_and
 
 /// One request for `name` run by the service's `Effects` over the program, running or not.
 fn ask(running: bool, name: &str, input: &str) -> Result<String, String> {
-    let w = world();
+    ask_in(&world(), running, name, input)
+}
+
+fn ask_in(w: &World, running: bool, name: &str, input: &str) -> Result<String, String> {
     let effects = Effects {
-        programs: Some(Arc::new(hosted(&w, running))),
+        programs: Some(Arc::new(hosted(w, running))),
         ..Effects::default()
     };
     runtime::host::EffectRunner::run(
@@ -556,4 +559,42 @@ fn the_transitions_row_asks_its_observe_of_the_running_program_and_with_it_stopp
         !asked(&said, runtime::heartbeat::PING).is_empty(),
         "{said:#?}"
     );
+}
+
+#[test_id(tr8fd1w)]
+#[test]
+fn the_running_program_appends_a_log_line_and_answers_what_stood_when_an_observe_went_unanswered() {
+    let w = world();
+    let path = ask_in(
+        &w,
+        true,
+        deciders::watch_transitions::LOG_APPEND,
+        "one line",
+    )
+    .unwrap();
+    assert_eq!(
+        std::fs::read_to_string(&path).unwrap(),
+        "one line\n",
+        "{path}"
+    );
+    assert!(
+        path.starts_with(&w.root.path().join("run").to_string_lossy().into_owned()),
+        "{path}"
+    );
+    let asked = deciders::watch_transitions::Unasked {
+        asked_at_ms: 1_000,
+        at_ms: 2_000,
+        why: "timed out".into(),
+        timed_out: false,
+    };
+    let answer = ask_in(
+        &w,
+        true,
+        deciders::watch_transitions::UNANSWERED,
+        &serde_json::to_string(&asked).unwrap(),
+    )
+    .unwrap();
+    let stood: deciders::watch_transitions::Unanswered = serde_json::from_str(&answer).unwrap();
+    assert_eq!(stood.activation, None);
+    assert_eq!(stood.maintenance, None);
 }

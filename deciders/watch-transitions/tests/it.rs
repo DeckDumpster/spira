@@ -239,3 +239,27 @@ fn a_stall_the_earlier_release_published_is_not_published_again_by_the_one_that_
         second.requested()
     );
 }
+
+#[test_id(tz1rf4g)]
+#[test]
+fn a_state_in_the_shape_the_earlier_release_journaled_is_resumed_by_the_first_turn() {
+    let legacy = r#"{"stalled":[],"in_delivery":{},"delivered":{"spira":1796000000},"unexplained":{},"working_from":{},"halted":"","resumed_at":0,"dwell_window":2400,"dwell_after":0,"conditions":[],"published":{},"logged":"","events":{},"round":null}"#;
+    let (declared, reg) = composed(&config());
+    let body = serde_json::to_string(&Snapshot { readable: true, ..Default::default() }).unwrap();
+    let mut rig = TaskRig::new(1, reg)
+        .unwrap()
+        .double(OBSERVE, observed(body))
+        .double(LOG_APPEND, |_| Ok("logged".into()))
+        .double(WATCH_PUBLISH, |_| Ok("published".into()));
+    let (stream, tick) = boot(&declared);
+    rig.deliver(stream, EventKind::new(STATE, legacy)).unwrap();
+    rig.tick(stream, tick).unwrap();
+    let state = rig
+        .journaled()
+        .iter()
+        .rev()
+        .find(|e| e.kind.tag == STATE)
+        .map(|e| e.kind.body.clone())
+        .expect("the turn journals its state");
+    assert!(state.contains(r#""delivered":{"spira":1796000000}"#), "{state}");
+}
