@@ -1,7 +1,7 @@
 //! BEAD SWEEP: every live bead is classified (OK, BLOCKED, HELD, ASK, SUSPECT). A woken turn asks
-//! the row's observe for the live content beads and what lies in files (scoped stops, open
-//! integrations, the repositories that land by pull request); the turn that hears it is given the
-//! live lifecycle rows as a declared read, and the rows of the beads the sweep names that hold no
+//! the row's observe for what lies in files (scoped stops, open integrations, the repositories
+//! that land by pull request); the turn that hears it is given the live content beads and the live
+//! lifecycle rows as declared reads, and the rows of the beads the sweep names that hold no
 //! live row, asked of the store by id. An open bead with no lifecycle row, or a READY or REWORK row
 //! whose claim inputs were never written, is repaired, and the world observed again. Each item's
 //! standing SUSPECT lines are held on `watch/bead-sweep/<id>`.
@@ -13,6 +13,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use conditions::{report, resend, Change, Published};
 use decider::{Arg, Ask, Decider, Decision, Effect, Event, Facts, Input, Outcome, Request, Values};
 use serde::{Deserialize, Serialize};
+use nonwork_pure::{is_open, status_args, status_of, Kind, Which};
 use serde_json::Value;
 
 use crate::sentinel_call::plan::TaskLimit;
@@ -38,6 +39,7 @@ pub const STOP_REVIEW_KEY: &str = "SPIRA_SCOPED_STOP_REVIEW_SECS";
 /// The declared reads: the live rows, the live content beads, and the rows of the ids the last
 /// turn carried.
 pub const ROWS: &str = "rows";
+pub const CONTENT: &str = "content";
 pub const TERMINAL: &str = "terminal";
 /// The lifecycle states a sweep reads.
 pub const SWEPT_STATES: &str = "READY,REWORK,SUBMITTED,CERTIFIED,WORKING,OPEN,IN_DELIVERY";
@@ -103,8 +105,8 @@ pub struct Bead {
     pub id: String,
     pub labels: Vec<String>,
     pub issue_type: Option<String>,
-    /// Its bd status is `open`, as the row judged it through the non-work scope: a decider
-    /// compares no bd status itself.
+    /// Its bd status is `open`, as judged through the non-work scope: a decider compares no bd
+    /// status itself.
     pub open: bool,
     pub priority: i64,
     pub title: String,
@@ -728,10 +730,9 @@ fn iso(secs: u64) -> String {
     crate::sentinel_wire::iso_utc(secs as i64)
 }
 
-/// What the observe answers: the live content beads, and what lies in files.
+/// What the observe answers: what lies in files.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Files {
-    pub content: Vec<Bead>,
     pub stops: Vec<Stop>,
     pub reserved: Vec<Reservation>,
     /// Open integrations and their members, in record order.
@@ -824,6 +825,34 @@ fn claim_why(view: &Value) -> Option<String> {
     )
 }
 
+/// The arguments of the live content beads read: every live status, no limit.
+pub fn content_argv() -> Vec<String> {
+    let [flag, filter] = status_args(Kind::Ask, Which::Live);
+    ["content", "list"]
+        .map(String::from)
+        .into_iter()
+        .chain([flag, filter])
+        .chain(["--json", "--limit", "0"].map(String::from))
+        .collect()
+}
+
+/// The live content beads `content list` printed, each judged open through the non-work scope.
+pub fn live_beads(printed: &str) -> Result<Vec<Bead>, String> {
+    Ok(listed(CONTENT, printed)?
+        .iter()
+        .filter_map(|b| {
+            Some(Bead {
+                id: b["id"].as_str()?.to_string(),
+                labels: strings(&b["labels"]),
+                issue_type: b["issue_type"].as_str().map(str::to_string),
+                open: is_open(Kind::Ask, status_of(Kind::Ask, b)),
+                priority: b["priority"].as_i64().unwrap_or(2),
+                title: b["title"].as_str().unwrap_or("").to_string(),
+            })
+        })
+        .collect())
+}
+
 fn listed(fact: &str, printed: &str) -> Result<Vec<Value>, String> {
     match serde_json::from_str::<Value>(printed.trim()) {
         Ok(Value::Array(list)) => Ok(list),
@@ -898,13 +927,15 @@ fn asking_of(ids: &BTreeSet<String>) -> String {
 /// What one turn's rows read says: the rows, and the ids still to be asked by id.
 struct Read {
     rows: Vec<Row>,
+    content: Vec<Bead>,
     want: BTreeSet<String>,
 }
 
-fn read(cfg: &Config, facts: &Facts, beads: &[Bead]) -> Result<Read, String> {
-    let rows = store_part(&cfg.ask_label, facts.read(ROWS)?, beads)?;
-    let want = unrowed(&rows, beads);
-    Ok(Read { rows, want })
+fn read(cfg: &Config, facts: &Facts) -> Result<Read, String> {
+    let content = live_beads(facts.read(CONTENT)?)?;
+    let rows = store_part(&cfg.ask_label, facts.read(ROWS)?, &content)?;
+    let want = unrowed(&rows, &content);
+    Ok(Read { rows, content, want })
 }
 
 /// The ids a repair is asked for: rowless beads first, then unwritten claims, each list cut to
@@ -1019,6 +1050,10 @@ impl Default for Decide {
         Decide {
             asks: vec![
                 Ask::read(ROWS, text(&["list", "--state", SWEPT_STATES])),
+                Ask::read(
+                    CONTENT,
+                    content_argv().iter().map(|w| Arg::text(w)).collect(),
+                ),
                 Ask::read(TERMINAL, ids),
                 Ask::carry(CALL),
             ],
@@ -1047,7 +1082,7 @@ impl Decide {
         let Ok(facts) = input.facts else {
             return unchanged(carry);
         };
-        let Ok(read) = read(cfg, facts, &files.content) else {
+        let Ok(read) = read(cfg, facts) else {
             return unchanged(carry);
         };
         let asked_ids: BTreeSet<String> = carry
@@ -1070,7 +1105,7 @@ impl Decide {
         };
         let snap = Snapshot {
             rows: read.rows,
-            content: files.content,
+            content: read.content,
             terminal,
             stops: files.stops,
             reserved: files.reserved,
