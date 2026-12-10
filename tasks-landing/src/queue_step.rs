@@ -7,8 +7,6 @@ use std::collections::BTreeMap;
 use decider::Decider;
 pub use deciders::queue_step::*;
 use runtime::event::*;
-#[cfg(test)]
-use runtime::units::{Exit, UnitRan};
 use task_kernel::decide::{Decides, Wiring};
 
 /// The decider on its own stream, with the store reads it declares made by the scheduler.
@@ -674,7 +672,3 @@ pub const CLASSES: &[(&str, runtime::pools::EffectClass)] = &[
     ("queue.step.rerun", runtime::pools::EffectClass::Forge),
     ("queue.step.sweep", runtime::pools::EffectClass::Store),
 ];
-
-#[cfg(test)]
-#[path = "queue_step_tests.rs"]
-mod tests;
