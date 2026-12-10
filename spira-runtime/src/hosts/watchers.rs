@@ -49,7 +49,6 @@ impl Effects {
             world: &self.world,
             forge: &self.forge,
             mail: &self.mail,
-            landrefs: &self.landrefs,
             memo: &self.memo,
             seams: &self.seams,
             reconciling: &self.reconciling,

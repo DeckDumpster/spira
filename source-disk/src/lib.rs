@@ -6,6 +6,7 @@
 #[macro_use]
 extern crate spira_test_id;
 
+mod host;
 mod sentinel;
 mod wiki;
 
@@ -47,7 +48,8 @@ fn answer(clock: &dyn Clock, env: &Env, request: &Request) -> Result<String, Str
         "alarms.held" => sentinel::alarms_held(env),
         "slow-query.read" => sentinel::slow_query_read(env, &request.input),
         "dolt-log.read" => sentinel::dolt_log_read(env),
-        other => Err(format!("{NAME} publishes no fact {other:?}")),
+        other => host::answer(env, other, &request.input)
+            .unwrap_or_else(|| Err(format!("{NAME} publishes no fact {other:?}"))),
     }
 }
 
@@ -186,17 +188,24 @@ mod tests {
         let ours = found.iter().find(|d| d.program == NAME).unwrap();
         let mut facts = ours.facts.clone();
         facts.sort();
-        assert_eq!(
-            facts,
-            [
-                "alarms.held",
-                "dolt-log.read",
-                "queue.read",
-                "repo.branches",
-                "slow-query.read",
-                decider::WIKI_DIRTY
-            ]
-        );
+        let mut answered: Vec<String> = [
+            "alarms.held",
+            "dolt-log.read",
+            "queue.read",
+            "repo.branches",
+            "slow-query.read",
+            decider::WIKI_DIRTY,
+        ]
+        .iter()
+        .chain(host::FACTS)
+        .map(|f| f.to_string())
+        .collect();
+        answered.sort();
+        assert_eq!(facts, answered);
+        for fact in host::FACTS {
+            host::parses(fact, &ours.default_answers[*fact])
+                .unwrap_or_else(|e| panic!("{fact}'s default answer: {e}"));
+        }
         for fact in &ours.facts {
             assert!(
                 ours.default_answers.contains_key(fact),

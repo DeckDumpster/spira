@@ -1,6 +1,6 @@
 #### `reconciler` (CORE)
 
-**Trigger:** a pass runs on a change a row declares; a backstop pass (`Duty::Backstop`) when no pass of any cause has run for `SPIRA_RUNTIME_RECONCILER_BACKSTOP_SECS`, which finds what a lost event hid; wakes on `lifecycle/`, `readiness/`, `batches/`, `planning/`, `gates/`; a `forge.changed` job delivery, whose queued kind arms a deadline `SPIRA_STRANDED_RUNNER_MIN_AGE` later and whose started or completed kind disarms it
+**Trigger:** a pass runs on a change a row declares; a backstop pass (`Duty::Backstop`) when no pass of any cause has run for `SPIRA_RUNTIME_RECONCILER_BACKSTOP_SECS`, which finds what a lost event hid; wakes on `lifecycle/`, `readiness/`, `batches/`, `planning/`, `gates/`
 
 **Reads:** The rows' own observations
 
@@ -8,7 +8,7 @@
 
 **Library:** `reconciler`, `reconciler-engine`
 
-**On failure:** What the pass remembers, the armed deadlines included, is journaled only when it changes. The stranded-run check reads the forge only for a repository whose deadline has fallen due; a pass caused by anything else reads nothing for it.
+**On failure:** The task keeps no state of its own; a pass that fails is asked again on the next wake.
 
 #### `reconciler` (CORE), the row engine it hosts
 

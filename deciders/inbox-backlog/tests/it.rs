@@ -5,8 +5,8 @@
 
 use std::sync::Arc;
 
-use runtime::event::Registration;
-use runtime::host::VirtualDriver;
+use runtime::event::{Registration, HALT_STREAM, SCHEDULER_HALTED};
+use runtime::host::{Submit, VirtualDriver};
 use runtime::ports::VirtualClock;
 use runtime::{Engine, EventKind, MemJournal};
 use sim::doubles::Doubles;
@@ -72,7 +72,11 @@ fn run_to(w: &mut World, seconds_after_boot: u64) {
 }
 
 fn asks(w: &World) -> Vec<Ask> {
-    w.program
+    asks_from(&w.program)
+}
+
+fn asks_from(program: &Program) -> Vec<Ask> {
+    program
         .sent(ASK)
         .iter()
         .map(|m| serde_json::from_str(&m.input).expect("an ask is json"))
@@ -104,14 +108,43 @@ fn the_messages_the_rows_send_are_the_ones_their_declarations_name_for_the_progr
 fn the_ask_a_declaration_names_as_signal_is_let_through_a_halt_and_one_it_does_not_name_is_held() {
     use runtime::event::Plane;
     let config = [("SPIRA_NOTIFY_AGE", "60")];
-    let fixture = format!("{BACKLOG}signal = [{ASK:?}]\n");
-    let (declared, signalled) = registration::<deciders::inbox_backlog::Decide>(&fixture, &config);
-    assert_eq!(declared.signal, [ASK]);
+    let (shipped, signalled) = registration::<deciders::inbox_backlog::Decide>(BACKLOG, &config);
+    assert_eq!(shipped.signal, [ASK]);
     assert_eq!(signalled.plane_of(ASK), Plane::Signal);
     assert_eq!(signalled.plane_of(ROWS), Plane::Work);
-    let (shipped, held) = registration::<deciders::inbox_backlog::Decide>(BACKLOG, &config);
-    assert!(shipped.signal.is_empty());
+    let unsignalled = BACKLOG.replace(&format!("signal = [{ASK:?}]\n"), "");
+    assert_ne!(unsignalled, BACKLOG, "the shipped declaration names the ask as signal");
+    let (bare, held) = registration::<deciders::inbox_backlog::Decide>(&unsignalled, &config);
+    assert!(bare.signal.is_empty());
     assert_eq!(held.plane_of(ASK), Plane::Work);
+}
+
+#[test_id(tbqh7ls)]
+#[test]
+fn a_backlog_ask_decided_before_a_halt_is_sent_during_it() {
+    let mut w = world("pool|log|@DIR@/pool.log\n");
+    w.site.log("pool", "fine\nERROR the pool is full\n");
+    run_to(&mut w, 60);
+    let clock = w.driver.clock().clone();
+    let engine = w.driver.into_engine();
+    let mut hold_rows = VirtualDriver::new(engine, clock.clone(), Arc::new(Doubles::default()))
+        .with_programs(w.program.clone())
+        .with_held([SOP_RESULT.to_string()]);
+    hold_rows.run_until(NOW_MS + AGE_S * 1000 + 60_000).unwrap();
+    assert!(asks_from(&w.program).is_empty());
+    let engine = hold_rows.into_engine();
+    let mut halted = VirtualDriver::new(engine, clock, Arc::new(Doubles::default()))
+        .with_programs(w.program.clone());
+    halted
+        .submit(Submit::new(
+            "halt",
+            HALT_STREAM,
+            EventKind::new(SCHEDULER_HALTED, "test"),
+        ))
+        .unwrap();
+    halted.run_until(NOW_MS + AGE_S * 1000 + 120_000).unwrap();
+    assert!(halted.engine().is_halted());
+    assert_eq!(asks_from(&w.program).len(), 1);
 }
 
 #[test_id(tipvz38)]

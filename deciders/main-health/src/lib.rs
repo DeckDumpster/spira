@@ -1,0 +1,201 @@
+//! MAIN HEALTH: the landing ref passes the fences every branch is judged by, since a red base
+//! turns every bead's gate red. `source-reconciler` runs the fences on a checkout of the landing
+//! ref; the row declares no step, and a red fence standing past the grace is handed to an incident.
+
+use decider::{Ask, Decider, Decision, Effect, Input, Row, Values};
+
+use crate::host_wire::{self as host, Carry, HostRow, Judged};
+use crate::reconciler_wire::{self as wire, HealthSeen, Verdict};
+use crate::row_hysteresis::{self as hysteresis, Limits};
+
+pub const NAME: &str = "main-health";
+const ROW: HostRow = HostRow {
+    row: hysteresis::Row {
+        name: NAME,
+        resource: "main-branch",
+        verb: "none declared",
+    },
+    read: wire::MAIN_HEALTH_READ,
+    steps: false,
+};
+
+#[derive(Clone, Debug, Default)]
+pub struct Decide;
+
+fn judge(body: &str) -> Result<Judged, String> {
+    let seen: HealthSeen = serde_json::from_str(body)
+        .map_err(|e| format!("{}: unreadable: {e}", wire::MAIN_HEALTH_READ))?;
+    if seen.held.is_some() {
+        return Ok(Judged::held());
+    }
+    let (mut gap, mut unreadable) = (0.0, None);
+    for f in &seen.fences {
+        match &f.verdict {
+            Verdict::Red(_) => gap += 1.0,
+            Verdict::Unobservable(why) => {
+                unreadable.get_or_insert(why.clone());
+            }
+            Verdict::Passes | Verdict::Deliberate(_) => {}
+        }
+    }
+    Ok(Judged::of(gap, unreadable, vec![]))
+}
+
+impl Decider for Decide {
+    type State = Carry;
+    type Config = Limits;
+    const ROWS: &'static [Row] = &[];
+
+    fn configure(values: &Values) -> Result<Limits, String> {
+        Limits::configure(values)
+    }
+
+    fn declares(&self) -> &[Ask] {
+        &[]
+    }
+
+    fn decide(&self, input: &Input<'_, Carry, Limits>) -> Decision<Carry> {
+        let mut d = host::turn(&ROW, input, input.config, &(), judge);
+        for e in &mut d.effects {
+            if let Effect::Probe(r) = e {
+                r.deadline_ms = wire::MAIN_HEALTH_DEADLINE_MS;
+            }
+        }
+        d
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::host_wire::fixture::*;
+    use crate::reconciler_wire::Fence;
+    use crate::row_hysteresis::fixture::{limits, values, BACKSTOP_MS, GRACE_MS};
+
+    fn seen(verdicts: &[Verdict]) -> HealthSeen {
+        HealthSeen {
+            held: None,
+            fences: verdicts
+                .iter()
+                .enumerate()
+                .map(|(n, v)| Fence {
+                    key: format!("main-health:{n}"),
+                    verdict: v.clone(),
+                })
+                .collect(),
+        }
+    }
+
+    fn red() -> Verdict {
+        Verdict::Red("lint red at abc".into())
+    }
+
+    #[test_id(tl9q2pz)]
+    #[test]
+    fn a_wake_asks_for_the_fences_under_a_deadline_a_checkout_and_two_fences_fit() {
+        let d = turn_of(
+            &Decide,
+            &limits(),
+            0,
+            &Carry::default(),
+            &decider::Event::Woke,
+        );
+        let [Effect::Probe(p)] = &d.effects[..] else {
+            panic!("{:?}", d.effects)
+        };
+        assert_eq!(
+            (p.name.as_str(), p.deadline_ms),
+            (wire::MAIN_HEALTH_READ, wire::MAIN_HEALTH_DEADLINE_MS)
+        );
+    }
+
+    #[test_id(ttnsinn)]
+    #[test]
+    fn a_red_fence_takes_no_step_and_is_handed_on_once_it_stands_past_the_grace() {
+        let answer = answered(wire::MAIN_HEALTH_READ, &seen(&[Verdict::Passes, red()]));
+        let turns = standing(&Decide, &limits(), BACKSTOP_MS, GRACE_MS * 2, &answer);
+        assert!(turns.iter().all(|d| steps(&d.effects).is_empty()));
+        let raised: Vec<(usize, String)> = turns
+            .iter()
+            .enumerate()
+            .flat_map(|(n, d)| incidents(&d.effects).into_iter().map(move |i| (n, i.1)))
+            .collect();
+        assert_eq!(
+            raised,
+            [(
+                (GRACE_MS / BACKSTOP_MS) as usize,
+                "reconciler row main-health: a gap with no declared step has stood past grace"
+                    .to_string()
+            )]
+        );
+    }
+
+    #[test_id(t7y629q)]
+    #[test]
+    fn a_red_fence_short_of_the_grace_is_not_handed_on() {
+        let answer = answered(wire::MAIN_HEALTH_READ, &seen(&[red()]));
+        let turns = standing(&Decide, &limits(), BACKSTOP_MS, GRACE_MS - 1, &answer);
+        assert!(turns.iter().all(|d| incidents(&d.effects).is_empty()));
+        assert_eq!(turns.last().unwrap().carry.keep.first_seen_ms, Some(0));
+    }
+
+    #[test_id(tcowpfg)]
+    #[test]
+    fn fences_that_pass_or_await_an_activation_are_no_gap() {
+        let s = seen(&[
+            Verdict::Passes,
+            Verdict::Deliberate("pending activation".into()),
+        ]);
+        let d = looked(
+            &Decide,
+            &limits(),
+            0,
+            &Carry::default(),
+            &answered(wire::MAIN_HEALTH_READ, &s),
+        );
+        assert!(d.effects.is_empty());
+        assert_eq!(d.carry.keep, Default::default());
+    }
+
+    #[test_id(t1429ii)]
+    #[test]
+    fn nothing_is_measured_while_the_world_is_halted() {
+        let mut s = seen(&[red()]);
+        s.held = Some("reconciler: skipped — world is halted".into());
+        let d = looked(
+            &Decide,
+            &limits(),
+            0,
+            &Carry::default(),
+            &answered(wire::MAIN_HEALTH_READ, &s),
+        );
+        assert_eq!(d.carry.keep, Default::default());
+    }
+
+    #[test_id(thbm0qc)]
+    #[test]
+    fn a_source_reported_down_is_an_unread_reading_handed_on_past_the_grace() {
+        let turns = standing(
+            &Decide,
+            &limits(),
+            BACKSTOP_MS,
+            GRACE_MS,
+            &failed(wire::MAIN_HEALTH_READ, "source-reconciler exited"),
+        );
+        let raised: Vec<_> = turns.iter().flat_map(|d| incidents(&d.effects)).collect();
+        assert_eq!(
+            raised,
+            [(
+                "reconciler:main-health".to_string(),
+                "reconciler row main-health: its reading has gone unanswered past grace"
+                    .to_string()
+            )]
+        );
+    }
+
+    #[test_id(td2hr0h)]
+    #[test]
+    fn the_config_is_the_limits_every_row_reads() {
+        assert_eq!(Decide::configure(&values(&[])), Ok(limits()));
+    }
+}

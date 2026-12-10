@@ -269,8 +269,8 @@ impl Pressure {
             parse(&text).ok_or_else(|| format!("{} has no {line} avg300", path.display()))
         };
         // The kernel reports system-wide cpu `full` as zero, so cpu is judged on `some`.
-        let cpu = read("cpu", "some", crate::probes::psi_some_avg300)?;
-        let io = read("io", "full", crate::probes::psi_full_avg300)?;
+        let cpu = read("cpu", "some", crate::psi::psi_some_avg300)?;
+        let io = read("io", "full", crate::psi::psi_full_avg300)?;
         let last = recorded(&self.record);
         let Some(mut band) = crossing(last.as_ref(), cpu, io, lines, at) else {
             return Ok(None);

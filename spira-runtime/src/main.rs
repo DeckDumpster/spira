@@ -63,9 +63,7 @@ fn run(check_only: bool) -> Result<(), Stamped> {
     settings.reconciler_rows = runtime_watchers::duty_rows::source(
         &settings.watchers.reconciler,
         &settings.world,
-        &settings.watchers.forge,
         &settings.host.run_dir,
-        &settings.host.lc_socket,
         settings.reconciler_backstop_secs * 1000,
     )?;
     if check_only {
