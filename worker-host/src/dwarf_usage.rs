@@ -1,78 +1,14 @@
-//! # watch.dwarf_usage — contract
-//!
-//! What every live dwarf uses, sampled on a timer and pushed to the metrics store, so the dwarf
-//! count can be set by hand from numbers (sp-364e5g). Measurement only: nothing here admits,
-//! throttles or stops a dwarf.
-//!
-//! ## Tick
-//!
-//! - Every `SPIRA_RUNTIME_DWARF_USAGE_SECS` (60 s shipped). Single-flight; the sample is one
-//!   read of each dwarf unit's cgroup files plus a walk of its worktree and build directory.
-//!
-//! ## Observe
-//!
-//! `watch.dwarf_usage.sample` (host class) reads every live dwarf unit's cgroup and every hand
-//! build's session scope (`runtime::usage::sample`) and pushes one gauge sample per series
-//! straight to the metrics store (law-components-push-metrics-directly), then answers how many
-//! rows it pushed. It is a probe, so a tick journals nothing: the store is the record. The
-//! push is telemetry, as the runtime's own OTLP logs are, so it runs in Observe mode too.
-//!
-//! Series, each labelled `kind` (`dwarf`, `hand` or `container`), `rune`, `name`, `bead`, `repo`, `unit`:
-//!
-//! | Series | Value |
-//! |---|---|
-//! | `spira_dwarf_cpu_seconds` | cumulative CPU over the unit's life (`cpu.stat` `usage_usec`) |
-//! | `spira_dwarf_io_read_bytes` | cumulative bytes read, one series per disk, labelled `device`, `mount`, `role` |
-//! | `spira_dwarf_io_write_bytes` | cumulative bytes written, labelled the same |
-//! | `spira_dwarf_memory_bytes` | `memory.current` |
-//! | `spira_dwarf_memory_peak_bytes` | `memory.peak` |
-//! | `spira_dwarf_worktree_bytes` | bytes allocated under the worktree |
-//! | `spira_dwarf_build_dir_bytes` | bytes allocated under the build directory (`CARGO_TARGET_DIR`) |
-//! | `spira_dwarf_wall_seconds` | seconds since the unit started (a `sentinel-call` unit only) |
-//!
-//! A `container` row is one podman `libpod-<id>.scope` outside every dwarf and hand cgroup, its
-//! `name` the container's (from its conmon), carrying only the cpu, io and memory series.
-//!
-//! A session is one `unit`; a bead's total is the sum over its units of each counter's last
-//! value (`dwarves.sh usage bead <id>`, or `sum by (bead) (max_over_time(...[30d]))`).
-//!
-//! ## Act
-//!
-//! | Effect | Class | Deadline | Idempotency key | Refuses |
-//! |---|---|---|---|---|
-//! | `watch.dwarf_usage.sample` | host (cgroup read, metrics push) | 30 s | (probe) | a push the store refuses, or no metrics endpoint configured |
-//!
-//! ## Silence
-//!
-//! No live dwarf and no hand build: the probe pushes nothing. Idle, it reads no directory below a slice (`runtime::usage::sample`). Every tick is a probe only.
+//! `watch.dwarf_usage.sample`: every live dwarf unit's control-group counters and every hand
+//! build's session scope, pushed to the metrics store as one gauge per series.
 
 use std::time::SystemTime;
 
-use runtime::event::*;
 use runtime::usage::{self, Sample};
 use spira_otel::metrics::{MetricsSink, Series};
-
-use task_kernel::cycle::{cadence_ms, Cycle};
-
-pub const NAME: &str = "watch.dwarf_usage";
-pub const STREAM: &str = "watch.dwarf_usage";
-pub const TICK: EventKindTag = "watch.dwarf_usage.tick";
-pub const SAMPLE: &str = "watch.dwarf_usage.sample";
-pub const EFFECTS: &[&str] = &[SAMPLE];
-pub const CADENCE_KEY: &str = "SPIRA_RUNTIME_DWARF_USAGE_SECS";
-pub const KEYS: &[&str] = &[CADENCE_KEY, "SPIRA_METRICS_ENDPOINT"];
-const DEADLINE_MS: u64 = 30_000;
 
 pub use runtime::usage::metric::{
     BUILD_DIR_BYTES, CPU_SECONDS, IO_READ_BYTES, IO_WRITE_BYTES, MEMORY_BYTES, MEMORY_PEAK_BYTES,
     WALL_SECONDS, WORKTREE_BYTES,
-};
-
-const CYCLE: Cycle = Cycle {
-    stream: STREAM,
-    tick: TICK,
-    observe: SAMPLE,
-    deadline_ms: DEADLINE_MS,
 };
 
 /// Where the samples go: the metrics store in production, a recorder in a test.
@@ -171,82 +107,9 @@ pub fn sample(roots: &usage::Roots, endpoint: Option<&str>) -> Result<String, St
     push(&usage::sample(roots), &sink, SystemTime::now())
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct WatchDwarfUsage {
-    pub interval_ms: u64,
-}
-
-impl WatchDwarfUsage {
-    pub fn from_settings<S: task_kernel::Settings>(settings: &S) -> Result<Self, String> {
-        Ok(WatchDwarfUsage {
-            interval_ms: cadence_ms(settings, CADENCE_KEY)?,
-        })
-    }
-
-    pub fn boot() -> (&'static str, &'static str, EventKind) {
-        ("watch.dwarf_usage/boot", STREAM, EventKind::new(TICK, ""))
-    }
-
-    pub fn registration(self) -> Registration {
-        Registration::new(NAME, self)
-    }
-}
-
-impl Handler for WatchDwarfUsage {
-    fn interests(&self) -> &[EventKindTag] {
-        &[TICK, EFFECT_SUCCEEDED]
-    }
-
-    fn handle(&self, ctx: &Ctx, view: &Projection, ev: &Event) -> Vec<Command> {
-        CYCLE.handle(self.interval_ms, view, ev, String::new, |body| {
-            ctx.event().set("dwarf_usage.pushed", body);
-            vec![]
-        })
-    }
-}
-
-// ---- the task's row ----
-
-/// This task's row for a host whose settings are `S` and whose effects are `E`.
-pub struct Row<S, E>(std::marker::PhantomData<(S, E)>);
-
-impl<S: task_kernel::Settings + 'static, E: crate::Host> Row<S, E> {
-    pub const TASK: task_kernel::Task<S, E> = task_kernel::Task {
-        name: NAME,
-        reads: task_kernel::Reads::None,
-        plane: runtime::Plane::Work,
-        signal: &[],
-        boot: WatchDwarfUsage::boot,
-        cadence_ms: |s| task_kernel::cycle::cadence(s, CADENCE_KEY),
-        files: |_| vec![],
-        units: |_| vec![],
-        forge: &[],
-        topics: &[],
-        period: Some(task_kernel::Period::new(
-            task_kernel::Duty::Sampler,
-            "cgroup counters no event reports",
-            |s| task_kernel::cycle::cadence(s, CADENCE_KEY),
-        )),
-        effects: EFFECTS,
-        runners: &[],
-        keys: &[KEYS],
-        wake: task_kernel::wake::keep,
-        build: |s| {
-            task_kernel::cycle::refuse(NAME, WatchDwarfUsage::from_settings(s)).registration()
-        },
-    };
-}
-
-/// The class each of this task's effects runs under.
-pub const CLASSES: &[(&str, runtime::pools::EffectClass)] = &[(
-    "watch.dwarf_usage.sample",
-    runtime::pools::EffectClass::Host,
-)];
-
 #[cfg(test)]
 mod tests {
     use super::*;
-    use runtime::taskrig::TaskRig;
     use runtime::usage::{DeviceIo, Kind};
     use std::cell::RefCell;
     use std::time::Duration;
@@ -295,15 +158,6 @@ mod tests {
             .iter()
             .find(|(key, _)| key == k)
             .map(|(_, v)| v.as_str())
-    }
-
-    fn rig(interval_ms: u64, sample: Result<String, String>) -> TaskRig {
-        let mut r = TaskRig::new(2, WatchDwarfUsage { interval_ms }.registration())
-            .unwrap()
-            .double(SAMPLE, move |_| sample.clone());
-        let (_, stream, kind) = WatchDwarfUsage::boot();
-        r.tick(stream, kind).unwrap();
-        r
     }
 
     #[test_id(tlpnbc9)]
@@ -438,96 +292,5 @@ mod tests {
             push(&[dwarf()], &rec, at(0)),
             Err("metrics push: 503".to_string())
         );
-    }
-
-    #[test_id(tf50hqa)]
-    #[test]
-    fn a_tick_probes_the_sample_memory_only_and_arms_the_next_tick_one_interval_on() {
-        let mut r = rig(60_000, Ok("1 dwarf(s)".into()));
-        assert_eq!(r.requested().len(), 1);
-        assert_eq!(r.requested()[0].name, SAMPLE);
-        assert!(!r.requested()[0].journaled);
-        r.advance(59_999).unwrap();
-        assert_eq!(r.requested().len(), 1);
-        r.advance(1).unwrap();
-        assert_eq!(r.requested().len(), 2);
-        assert_eq!(r.requested()[1].at, 60_000);
-    }
-
-    #[test_id(tjk71my)]
-    #[test]
-    fn the_cadence_follows_the_interval_the_task_was_built_with() {
-        let mut r = rig(5_000, Ok("x".into()));
-        r.advance(15_000).unwrap();
-        assert_eq!(r.requested().len(), 4);
-    }
-
-    #[test_id(t6hls90)]
-    #[test]
-    fn an_answered_sample_is_recorded_on_the_wide_event_and_journals_nothing_of_its_own() {
-        let r = rig(60_000, Ok("2 dwarf(s): 6 series pushed".into()));
-        assert!(r.wide_set("dwarf_usage.pushed"));
-        assert!(r.requested().iter().all(|q| q.name == SAMPLE));
-    }
-
-    #[test_id(t1dk7mi)]
-    #[test]
-    fn a_sample_that_fails_or_times_out_leaves_no_record_and_the_next_tick_still_comes() {
-        let mut failed = rig(60_000, Err("no endpoint".into()));
-        assert!(!failed.wide_set("dwarf_usage.pushed"));
-        failed.advance(60_000).unwrap();
-        assert_eq!(failed.requested().len(), 2);
-
-        let mut hung = TaskRig::new(
-            2,
-            WatchDwarfUsage {
-                interval_ms: 60_000,
-            }
-            .registration(),
-        )
-        .unwrap()
-        .timing_out();
-        let (_, stream, kind) = WatchDwarfUsage::boot();
-        hung.tick(stream, kind).unwrap();
-        assert!(!hung.wide_set("dwarf_usage.pushed"));
-        hung.advance(60_000).unwrap();
-        assert_eq!(hung.requested().len(), 2);
-    }
-
-    #[test_id(th3gyrt)]
-    #[test]
-    fn the_interval_comes_from_the_cadence_key_and_a_bad_value_refuses_naming_it() {
-        struct Set(std::collections::BTreeMap<String, String>);
-        impl task_kernel::Settings for Set {
-            fn task_config(&self) -> &std::collections::BTreeMap<String, String> {
-                &self.0
-            }
-            fn run_dir(&self) -> &std::path::Path {
-                std::path::Path::new("")
-            }
-            fn queue_dir(&self) -> &std::path::Path {
-                std::path::Path::new("")
-            }
-            fn repo_map(&self) -> &std::path::Path {
-                std::path::Path::new("")
-            }
-            fn wiki(&self) -> &std::path::Path {
-                std::path::Path::new("")
-            }
-            fn observing(&self, _: &str) -> bool {
-                false
-            }
-        }
-        let with = |v: &str| Set([(CADENCE_KEY.to_string(), v.to_string())].into());
-        assert_eq!(
-            WatchDwarfUsage::from_settings(&with("60")),
-            Ok(WatchDwarfUsage {
-                interval_ms: 60_000
-            })
-        );
-        for bad in ["0", "soon"] {
-            let e = WatchDwarfUsage::from_settings(&with(bad)).unwrap_err();
-            assert!(e.contains(CADENCE_KEY), "{e}");
-        }
     }
 }

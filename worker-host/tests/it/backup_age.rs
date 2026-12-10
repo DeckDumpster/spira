@@ -11,7 +11,7 @@ use runtime::{Engine, MemJournal};
 use runtime_host::programs::Hosted;
 use spira_runtime::Effects;
 use tasks_alert::alert::Alert;
-use tasks_alert::watch_backup_age as backup_age;
+use deciders::watch_backup_age as backup_age;
 use testkit::lc_store::LcStore;
 
 use crate::{fixture, settings, Program, Rev, OTHER_TASK, PROGRAM};

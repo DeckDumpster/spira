@@ -1,0 +1,4 @@
+stream = "watch.ci_spill"
+
+[pools]
+"watch.ci_spill.observe" = "git"

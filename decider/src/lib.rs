@@ -410,6 +410,13 @@ pub enum Watch {
     /// The directory at the path the declared config key holds and the directories below it down
     /// to this many levels.
     PathTreeTo(&'static str, usize),
+    /// For each whitespace-separated word of the declared config key's value, the directory of that
+    /// name under `<root>/<under>`.
+    EachWord {
+        key: &'static str,
+        root: Root,
+        under: &'static str,
+    },
     /// The repository map.
     RepoMap,
     /// Each registered repository's `<common>/worktrees`.

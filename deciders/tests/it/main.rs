@@ -128,3 +128,35 @@ pub fn reads_against_declared(
     assert!(!read.is_empty(), "no read recorded under {}", declared.name);
     (read.into_iter().collect(), declared.reads.iter().cloned().collect())
 }
+
+/// [`registration`] for a decider whose `row.toml` is `row`: it journals and wakes on the stream
+/// and the tick the file names, and a period it declares makes a zero-length one refuse it.
+pub fn registration_with_row<D: decider::Decider + Default + 'static>(
+    declaration: &str,
+    row: &str,
+    config: &[(&str, &str)],
+) -> (task_declaration::Declaration, runtime::event::Registration) {
+    let mut declared = task_declaration::parse(declaration).expect("the declaration parses");
+    task_declaration::parse_row(&mut declared, row).expect("the row parses");
+    let keys: Vec<&str> = declared.keys.iter().map(String::as_str).collect();
+    let effects: Vec<&str> = declared.effects.iter().map(String::as_str).collect();
+    let config: BTreeMap<String, String> = config
+        .iter()
+        .map(|(k, v)| (k.to_string(), v.to_string()))
+        .collect();
+    let reg = task_kernel::decide::registration_on::<D>(
+        &declared.name,
+        declared.stream.as_deref(),
+        declared.tick.as_deref(),
+        declared.period.is_some(),
+        &keys,
+        &effects,
+        &config,
+    );
+    let signal: Vec<&'static str> = declared
+        .signal
+        .iter()
+        .map(|s| &*Box::leak(s.clone().into_boxed_str()))
+        .collect();
+    (declared.clone(), reg.with_signal_effects(&signal))
+}

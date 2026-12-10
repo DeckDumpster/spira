@@ -498,6 +498,16 @@ fn resolve<S: crate::Settings>(
                     .iter()
                     .flat_map(|d| crate::dirs::dirs_to_depth(d, depth)),
             ),
+            Watch::EachWord { key, root: r, under } => {
+                let base = root(r).map(|d| d.join(under));
+                let words = s.task_config().get(key).cloned().unwrap_or_default();
+                out.extend(base.iter().flat_map(|b| {
+                    words
+                        .split_whitespace()
+                        .map(|w| b.join(w))
+                        .collect::<Vec<_>>()
+                }))
+            }
             Watch::RepoMap => out.extend(
                 crate::dirs::repo_map_files(s)
                     .into_iter()
@@ -581,6 +591,7 @@ macro_rules! forge_of {
 fn declared_keys<D: Decider>(name: &str, keys: &[&str]) {
     let paths = D::WATCHES.iter().filter_map(|w| match w {
         Watch::Path(k) | Watch::PathTree(k) | Watch::PathTreeTo(k, _) => Some(*k),
+        Watch::EachWord { key, .. } => Some(*key),
         _ => None,
     });
     for key in D::UNIT_KEYS.iter().copied().chain(paths) {

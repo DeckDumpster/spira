@@ -1,0 +1,4 @@
+name = "watch.ci_spill"
+mode = "act"
+effects = ["watch.ci_spill.observe", "watch.publish"]
+keys = ["SPIRA_REPO_MAP"]

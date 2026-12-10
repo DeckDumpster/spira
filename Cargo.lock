@@ -4203,6 +4203,7 @@ name = "worker-git"
 version = "0.1.0"
 dependencies = [
  "batcher-cut",
+ "deciders",
  "forge",
  "landing-pass",
  "mail",
@@ -4304,6 +4305,7 @@ dependencies = [
 name = "worker-surfaces"
 version = "0.1.0"
 dependencies = [
+ "deciders",
  "mail",
  "ports",
  "reconciler",
