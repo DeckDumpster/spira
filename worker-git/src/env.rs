@@ -47,6 +47,8 @@ pub struct Env {
     pub round_land: Land,
     pub rounds: Rounds,
     pub send_ask: Said,
+    /// The mail environment the Concierge's questions are sent under, loaded for each ask.
+    pub concierge_mail: Make<mail::env::Env>,
     pub raise_alarm: Said,
     pub clear_alarm: Said,
     /// The registry of repositories, read again for each request.
@@ -130,6 +132,11 @@ impl Env {
             round_land: Box::new(io::round_land),
             rounds: Box::new(edge::fresh_rounds),
             send_ask: ask_delivery(&lc, &run_dir),
+            concierge_mail: Box::new(|| {
+                mail::env::Env::load()
+                    .map(runtime_watchers::effects::concierge_env)
+                    .map_err(|e| format!("mail environment: {e}"))
+            }),
             raise_alarm: Box::new(edge::alarm),
             clear_alarm: Box::new(edge::clear),
             registry: Box::new(tasks_landing::queue_step::edge::registry),
