@@ -126,3 +126,17 @@ fn a_turn_whose_observe_finds_a_branch_on_the_base_asks_to_send_it_and_the_store
         hs::NAME
     );
 }
+
+#[test_id(t3u5f0c)]
+#[test]
+fn the_prune_answers_a_cursor_unwalked_only_while_a_branch_of_the_checkout_sorts_after_it() {
+    let repo = testkit::TempDir::new("hel-sweep-unwalked");
+    testkit::git(&repo, &["init", "-q", "-b", "main"]);
+    testkit::git(&repo, &["commit", "-q", "--allow-empty", "-m", "base"]);
+    for br in ["spira/sp-a", "spira/sp-c"] {
+        testkit::git(&repo, &["branch", br]);
+    }
+    assert!(hs::unwalked(&repo, "spira/sp-b"));
+    assert!(!hs::unwalked(&repo, "spira/sp-c"));
+    assert!(!hs::unwalked(&repo, ""));
+}

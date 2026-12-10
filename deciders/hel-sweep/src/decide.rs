@@ -94,16 +94,12 @@ impl Decide {
             eprintln!("{NAME}: observe answered something that is not a snapshot");
             return self.unchanged(input);
         };
-        if !snap.branches.is_empty() {
-            match asking(input.facts) {
-                Ok(asking) => snap.asking = asking,
-                Err(why) => {
-                    eprintln!("{NAME}: {}: the store did not answer: {why}", snap.repo);
-                    return Decision {
-                        next_wake_ms: wake(input.config, input.carried, true, input.now_ms),
-                        ..self.unchanged(input)
-                    };
-                }
+        // Unlisted, no bead is known to hold an ask, and no input a refusal is judged from moved.
+        match asking(input.facts) {
+            Ok(asking) => snap.asking = asking,
+            Err(why) => {
+                eprintln!("{NAME}: {}: the asks are unread: {why}", snap.repo);
+                snap.inputs_unread = true;
             }
         }
         let mut carry = input.carried.clone();

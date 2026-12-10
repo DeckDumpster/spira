@@ -287,9 +287,10 @@ fn a_branch_ahead_of_the_base_is_sent_with_proof_only_with_a_commit_of_its_own_o
     assert_eq!(names(&landed), [SEND]);
 }
 
-#[test_id(tzh21d7)]
+#[test_id(txm5aqp)]
 #[test]
-fn a_bead_the_store_lists_as_holding_an_ask_is_not_sent_and_without_the_list_nothing_is_decided() {
+fn a_bead_the_store_lists_as_holding_an_ask_is_not_sent_and_with_the_list_unread_every_refusal_stands(
+) {
     let s = snap(
         vec![on_base("a"), on_base("b")],
         &[("a", "SUBMITTED"), ("b", "SUBMITTED")],
@@ -303,29 +304,20 @@ fn a_bead_the_store_lists_as_holding_an_ask_is_not_sent_and_without_the_list_not
     );
     let sent: Send = input_of(&held, SEND);
     assert_eq!((names(&held).len(), sent.id.as_str()), (1, "b"));
+    let refused = Carry {
+        refused: [("r:spira/b".to_string(), "moved|-|elsewhere".to_string())].into(),
+        ..Carry::default()
+    };
     let unread = turn_with(
         &config(),
-        &Carry::default(),
+        &refused,
         observed_event(&s),
         NOW,
         Err("store down"),
     );
-    assert_eq!(
-        (unread.effects, unread.carry, unread.next_wake_ms),
-        (vec![], Carry::default(), None)
-    );
-    let walking = acting(vec![]);
-    let in_pass = turn_with(
-        &config(),
-        &walking,
-        observed_event(&s),
-        2_000,
-        Err("store down"),
-    );
-    assert_eq!(
-        (in_pass.effects, in_pass.carry, in_pass.next_wake_ms),
-        (vec![], walking, Some(NOW + BUDGET_MS))
-    );
+    let sent: Send = input_of(&unread, SEND);
+    assert_eq!((names(&unread).len(), sent.id.as_str()), (1, "a"));
+    assert_eq!(unread.carry.tally.refused, 1);
 }
 
 #[test_id(tjwvwiq)]

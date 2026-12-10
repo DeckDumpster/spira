@@ -616,6 +616,16 @@ fn destroy_worktree_unnamed(
     }
 }
 
+/// Whether a `spira/*` branch of the checkout at `root` sorts after the cursor `after`; none
+/// does when there is no cursor.
+pub fn unwalked(root: &std::path::Path, after: &str) -> bool {
+    !after.is_empty()
+        && hel::git::Git(root)
+            .spira_branches()
+            .iter()
+            .any(|b| b.as_str() > after)
+}
+
 /// The runner of [`PRUNE`]: `git worktree prune` on one repository, answering whether a branch
 /// sorts after the cursor it was handed.
 pub fn prune(real: &hel::real::Real, input: &str) -> Result<String, String> {
@@ -629,15 +639,10 @@ fn prune_unnamed(real: &hel::real::Real, input: &str) -> Result<String, String> 
     let t: Target = serde_json::from_str(input).map_err(|e| e.to_string())?;
     let root = root_of(real, &t.repo)?;
     real.prune(&root);
-    let unwalked = !t.after.is_empty()
-        && hel::git::Git(&root)
-            .spira_branches()
-            .iter()
-            .any(|b| b.as_str() > t.after.as_str());
     serde_json::to_string(&Pruned {
+        unwalked: unwalked(&root, &t.after),
         repo: t.repo,
         after: t.after,
-        unwalked,
     })
     .map_err(|e| e.to_string())
 }
