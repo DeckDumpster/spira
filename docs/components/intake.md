@@ -101,9 +101,10 @@ its reason, closing commit and pull request, on the retained topic `issue/<bead 
 ## GitHub issues: from settled bead back to tracker
 
 The lifecycle store records a pending closeout when a bead with a `github:` reference reaches `LANDED`,
-`SUPERSEDED` or `DROPPED`. `intake.gh_closeout.observe` counts the pending rows. When there are any and the
-world is not halted, `intake.gh_closeout.drain` runs `gh_intake::closeout::drain`, keyed by the tick's period
-so one period drains once.
+`SUPERSEDED` or `DROPPED`. The `intake.gh_closeout` decider is handed those rows (`gh-closeout pending`) as a
+declared fact, and `intake.gh_closeout.observe` answers whether the world is halted. When rows are pending and
+the world is not halted, `intake.gh_closeout.drain` runs `gh_intake::closeout::drain`, keyed by the pending
+rows and their attempts, so one set of rows drains once.
 
 The drain comments the outcome on the issue through the `gh` CLI and closes the issue when the last item on it
 has settled with an outcome that resolves the reporter's problem. It asks the operator, once per issue, when a
@@ -114,13 +115,14 @@ has just landed; the markers make the two paths agree.
 ## Filings from product hosts
 
 `intake.filings.observe` lists `<home>/filings/outbox` on every host in `SPIRA_FILINGS_HOSTS` over ssh, reads
-and parses each filing not already applied, and asks the store whether each carried bead is still open.
+and parses each filing not already applied. A carried bead is open when the store's live list, a declared
+fact of the `intake.filings` decider, holds it.
 
 Each filing then moves through three states, `seen`, `applied`, `acked`:
 
 1. `intake.filings.append` adds the filing to the open bead for its host and class, or `intake.filings.file`
-   files a new bead when there is none. The filing's key joins the carried `applied` set in the decision
-   that requests the apply.
+   files a new bead when there is none. The filing is in flight until the apply answers; a success adds its
+   key to the carried `applied` set, and a failure alarms and leaves it to be applied on a later tick.
 2. On a later tick the filing is still in the outbox and already in `applied`, so the only effect is
    `intake.filings.ack`, which moves the file to `acked/` on the host.
 3. Once the file is gone from the outbox, its key leaves `applied`.
@@ -128,8 +130,8 @@ Each filing then moves through three states, `seen`, `applied`, `acked`:
 A filing in `applied` is never applied again, whatever happens to the acknowledgement. An acknowledgement is
 asked for once, and again only after it failed. When two filings of one class arrive together and no bead is
 open, the second waits a tick, so one class never gets two beads. A filing that cannot be parsed raises one
-condition on `watch/intake.filings/<host>`, held while the file stays in the outbox. An unreadable outbox is
-retried silently and named only in the tick's event.
+condition on `watch/intake.filings/<host>`, held while the file stays in the outbox. An unreadable outbox leaves the
+carry as it was and is read again at the next wake.
 
 ## Runtimes out of support
 
