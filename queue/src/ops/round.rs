@@ -6166,13 +6166,19 @@ fn resubmit_moved_branch(
     id: &str,
     recorded: &str,
 ) -> Option<String> {
-    let branch = w.git.rev_parse(path, &format!("refs/heads/spira/{id}"))?;
+    let Some(branch) = w.git.rev_parse(path, &format!("refs/heads/spira/{id}")) else {
+        w.err(format!("queue {label}: cannot read spira/{id}: it is released at {recorded} without knowing whether its branch moved"));
+        return None;
+    };
     if branch == recorded {
         return None;
     }
     let kind = serde_json::json!({"Submit": {"tip": branch}}).to_string();
     for _ in 0..2 {
-        let row = w.lc.bead_row(id)?;
+        let Some(row) = w.lc.bead_row(id) else {
+            w.err(format!("queue {label}: cannot read {id}'s row: its branch is at {branch}, released at {recorded}"));
+            return None;
+        };
         if row.tip.as_deref() != Some(recorded) {
             return None;
         }
