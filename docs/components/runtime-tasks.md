@@ -217,3 +217,15 @@ These tasks reclaim disk, ship backups, prune history and keep mirrors current.
 - Each task's real work is in the library crate named in its entry. The task module holds only the snapshot,
   the carry, `decide` and thin runners, and a static scan in the acceptance helpers refuses a task module
   that launches a process itself.
+
+## The sentinel's repairs
+
+The sentinel's lifecycle repairs are five deciders under `deciders/`: `dead-holder-reclaim` (a WORKING
+row whose holder is gone is reclaimed by one versioned `HolderDead` event, a `reclaimed` fact and a note,
+or its live holder is asked to stop), `takeover-end`, `stale-ask-holds`, `queue-waiters` and
+`red-tracker-close`. Each reads its rows as declared facts and makes its writes as `store.call` requests.
+What only the host can tell (whether a holder or a session is alive, whether a repository resolves) is the
+`liveness.read` fact of `source-disk`. The `sentinel-act.*` effects other deciders request (alarms,
+conditions, the queue throttle, unit starts, the epic close) are run by `worker-host`. The loop's readers
+(the cockpit's sentinel age, strand's quiet check, heimdall's `sentinel-stale`) watch
+`dead-holder-reclaim`, whose silence is the one that strands work.

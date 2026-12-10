@@ -1,6 +1,6 @@
 ### `sentinel-call` (a)
 
-**Trigger:** 60 s; early wake on `lifecycle/`, `readiness/`, `planning/`; `call.wanted` from `sentinel-pass` and the reconciler; `unit.ran` of a dwarf it started; `throttle/queue`
+**Trigger:** 60 s; early wake on `lifecycle/`, `readiness/`, `planning/`; `call.wanted` from the `call-wanted` decider and the reconciler; `unit.ran` of a dwarf it started; `throttle/queue`
 
 **Reads:** World halt and drain, release skew, capacity pause (each read again with the rune file by an observe just before a start), live dwarves per rune from the unit manager, ready work per rune from the claim view (a declared store read), urgent and express work, the queue throttle stamp
 
