@@ -94,6 +94,21 @@ fn firings_document(secs: u64, f: &runtime::firings::Firings) -> serde_json::Val
     serde_json::json!({ "schema": SCHEMA, "since_secs": secs, "held_secs": f.held_ms / 1000, "tasks": tasks })
 }
 
+/// The programs the scheduler hosts, each with its kind and the state it was last seen in.
+pub fn programs_document(rows: &[crate::programs::Row], observed_at: u64) -> serde_json::Value {
+    use crate::programs::State;
+    rows.iter()
+        .map(|r| {
+            let (state, requests, how, since) = match &r.state {
+                State::Waiting => ("waiting", 0, None, None),
+                State::Running(n) => ("running", *n, None, None),
+                State::Stopped(s) => ("stopped", 0, Some(s.how.as_str()), Some(s.at_ms)),
+            };
+            serde_json::json!({ "name": r.program, "kind": r.kind, "state": state, "requests": requests, "how": how, "since": since, "observed_at": observed_at })
+        })
+        .collect()
+}
+
 pub struct Control {
     pub board: Arc<StatusBoard>,
     /// Journals one event; the host's submission channel.
@@ -103,6 +118,7 @@ pub struct Control {
     waits: Waits,
     verbs: Vec<Verb>,
     forge_catchup: Option<Arc<crate::sources::forge_catchup::CatchUpStatus>>,
+    programs: Option<Arc<crate::programs::Hosted>>,
     seq: AtomicU64,
 }
 
@@ -116,6 +132,7 @@ impl Control {
             waits: |_, _| None,
             verbs: Vec::new(),
             forge_catchup: None,
+            programs: None,
             seq: AtomicU64::new(0),
         }
     }
@@ -144,6 +161,16 @@ impl Control {
         self
     }
 
+    pub fn with_programs(mut self, programs: Option<Arc<crate::programs::Hosted>>) -> Self {
+        self.programs = programs;
+        self
+    }
+
+    fn programs_rows(&self) -> serde_json::Value {
+        let rows = self.programs.as_ref().map(|p| p.rows()).unwrap_or_default();
+        programs_document(&rows, self.clock.now_ms())
+    }
+
     pub fn respond(&self, argv: &[String]) -> runtime::Result<String> {
         let argv: Vec<&str> = argv.iter().map(String::as_str).collect();
         match argv.as_slice() {
@@ -156,8 +183,10 @@ impl Control {
                 if let Some(c) = &self.forge_catchup {
                     doc["forge_catchup"] = c.document();
                 }
+                doc["programs"] = self.programs_rows();
                 Ok(doc.to_string())
             }
+            ["scheduler", "programs"] => Ok(self.programs_rows().to_string()),
             ["scheduler", "firings", secs] => {
                 let secs: u64 = secs.parse().map_err(|_| RuntimeError::refused(format!("{secs:?} is not a number of seconds")))?;
                 let f = self.board.firings(secs.saturating_mul(1000), self.clock.now_ms());
@@ -196,7 +225,7 @@ impl Control {
                 if let Some(answer) = self.verbs.iter().find_map(|v| v(&self.board, &argv)) {
                     return answer;
                 }
-                Err(RuntimeError::refused(format!("unknown request {argv:?} (scheduler status|halt [reason]|resume|look (--task <name>|--all) --actor <who> --reason <why>|firings <secs>|repin <key>|running <key>|bound|holds|uncalled|state <task>|tasks <name>…)")))
+                Err(RuntimeError::refused(format!("unknown request {argv:?} (scheduler status|halt [reason]|resume|programs|look (--task <name>|--all) --actor <who> --reason <why>|firings <secs>|repin <key>|running <key>|bound|holds|uncalled|state <task>|tasks <name>…)")))
             }
         }
     }
