@@ -15,7 +15,7 @@ const DECLARATION: &str = include_str!("../task.toml");
 fn turn(store: &LcStore, claimable: &str) -> (TaskRig, task_declaration::Declaration) {
     let (declared, reg) = registration::<deciders::call_wanted::Decide>(
         DECLARATION,
-        &[("SPIRA_SCOPE_LABEL", "spira-test"), ("SPIRA_NO_LOOP_LABEL", "no-loop")],
+        &[("SPIRA_SCOPE_LABEL", "spira-test"), ("SPIRA_NO_LOOP_LABEL", "skip-plan")],
     );
     let (_, stream, tick) = task_kernel::decide::boot(&declared.name);
     let mut rig = TaskRig::new(1, reg)

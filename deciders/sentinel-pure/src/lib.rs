@@ -28,8 +28,10 @@ pub fn is_claimable(state: &str) -> bool {
     matches!(state, "READY" | "REWORK")
 }
 
+const CLOSED: &str = "closed";
+
 pub fn is_closed(status: &str) -> bool {
-    status == "closed"
+    status == CLOSED
 }
 
 /// Whether a bead of this issue type carries a lifecycle row: containers, asks and events do not.
@@ -313,17 +315,17 @@ mod tests {
             format!(
                 r#"{{"content_error":null,"beads":[
                 {{"bead_id":"sp-a","verdict":"claimable","content":{{"labels":["s","plan"]}}}},
-                {{"bead_id":"sp-b","verdict":"claimable","content":{{"labels":["s","plan","no-loop"]}}}},
+                {{"bead_id":"sp-b","verdict":"claimable","content":{{"labels":["s","plan","skip-plan"]}}}},
                 {{"bead_id":"sp-c","verdict":"blocked","content":{{"labels":["s","plan"]}}}},
                 {{"bead_id":"sp-d","verdict":"claimable","content":{content}}}]}}"#
             )
         };
         let plan = plan_labels("s");
         assert_eq!(
-            plan_ready(&view(r#"{"labels":["s"]}"#), &plan, "no-loop"),
+            plan_ready(&view(r#"{"labels":["s"]}"#), &plan, "skip-plan"),
             Ok(1)
         );
-        assert!(plan_ready(&view("null"), &plan, "no-loop").is_err());
+        assert!(plan_ready(&view("null"), &plan, "skip-plan").is_err());
         assert!(plan_ready(r#"{"content_error":"down","beads":[]}"#, &plan, "").is_err());
     }
 }

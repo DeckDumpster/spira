@@ -83,7 +83,7 @@ mod tests {
     fn config() -> Config {
         Config {
             scope: "spira".into(),
-            no_loop: "no-loop".into(),
+            no_loop: "skip-plan".into(),
         }
     }
 
