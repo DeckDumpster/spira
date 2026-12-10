@@ -51,8 +51,6 @@ impl Effects {
             landrefs: &self.landrefs,
             memo: &self.memo,
             seams: &self.seams,
-            bus: &self.bus,
-            enabled: &self.enabled,
             reconciling: &self.reconciling,
         }
     }

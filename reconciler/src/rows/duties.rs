@@ -12,46 +12,28 @@ use crate::{Check, Remedy};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Duty {
-    Units,
     LcOrphans,
     BatchLanded,
     QueueMergeable,
     StrandedRuns,
-    Disk,
-    Cockpit,
-    Release,
-    UntaggedImages,
-    QueueLockAge,
     MainHealth,
 }
 
 impl Duty {
-    pub const ALL: [Duty; 11] = [
-        Duty::Units,
+    pub const ALL: [Duty; 5] = [
         Duty::LcOrphans,
         Duty::BatchLanded,
         Duty::QueueMergeable,
         Duty::StrandedRuns,
-        Duty::Disk,
-        Duty::Cockpit,
-        Duty::Release,
-        Duty::UntaggedImages,
-        Duty::QueueLockAge,
         Duty::MainHealth,
     ];
 
     pub fn name(self) -> &'static str {
         match self {
-            Duty::Units => "units",
             Duty::LcOrphans => "lc-orphans",
             Duty::BatchLanded => "batch-landed",
             Duty::QueueMergeable => "queue-mergeable",
             Duty::StrandedRuns => "queue-stranded-runs",
-            Duty::Disk => "disk",
-            Duty::Cockpit => "cockpit",
-            Duty::Release => "release",
-            Duty::UntaggedImages => "untagged-images",
-            Duty::QueueLockAge => "queue-lock-age",
             Duty::MainHealth => "main-health",
         }
     }
@@ -59,79 +41,49 @@ impl Duty {
     /// What its step acts on; the engine refuses a second row of the same one.
     pub fn resource(self) -> &'static str {
         match self {
-            Duty::Units => "units",
             Duty::LcOrphans => "delivery-items",
             Duty::BatchLanded => "batches",
             Duty::QueueMergeable => "certified-branches",
             Duty::StrandedRuns => "ci-jobs",
-            Duty::Disk => "disk",
-            Duty::Cockpit => "cockpit",
-            Duty::Release => "release-checkout",
-            Duty::UntaggedImages => "untagged-images",
-            Duty::QueueLockAge => "queue-locks",
             Duty::MainHealth => "main-branch",
         }
     }
 
     /// Whether the owner has a verb that closes this gap; a duty without one is measured and handed to Ops.
     pub fn declares_step(self) -> bool {
-        !matches!(
-            self,
-            Duty::Release | Duty::UntaggedImages | Duty::QueueLockAge | Duty::MainHealth
-        )
+        self != Duty::MainHealth
     }
 
     /// The step's own name in the record.
     pub fn verb(self) -> &'static str {
         match self {
-            Duty::Units => "start-unit",
             Duty::LcOrphans => "requeue-item",
             Duty::BatchLanded => "land-batch",
             Duty::QueueMergeable => "eject-branch",
             Duty::StrandedRuns => "rerun-job",
-            Duty::Disk => "prune-path",
-            Duty::Cockpit => "rebuild-cockpit",
-            Duty::Release | Duty::UntaggedImages | Duty::QueueLockAge | Duty::MainHealth => {
-                "none declared"
-            }
+            Duty::MainHealth => "none declared",
         }
     }
 
     /// Units its gap is counted in.
     pub fn gap_unit(self) -> &'static str {
         match self {
-            Duty::Units => "units not running",
             Duty::LcOrphans => "orphaned items",
             Duty::BatchLanded => "unlanded green batches",
             Duty::QueueMergeable => "unmergeable certified branches",
             Duty::StrandedRuns => "stranded jobs",
-            Duty::Disk => "percentage points under the floor",
-            Duty::Cockpit => "missing sessions or dashboards",
-            Duty::Release => "checkouts off the activated release",
-            Duty::UntaggedImages => "dangling images over the cap",
-            Duty::QueueLockAge => "queue locks past their bound",
             Duty::MainHealth => "fences red on the landing ref",
         }
     }
 
-    fn reads(self, units: &[String]) -> Reads {
+    fn reads(self) -> Reads {
         match self {
-            Duty::Units => Reads {
-                units: units.to_vec(),
-                backstop: true,
-                ..Reads::default()
-            },
             Duty::StrandedRuns => Reads {
                 forge: ["job_queued", "job_left_queue"].map(String::from).to_vec(),
                 backstop: true,
                 ..Reads::default()
             },
-            Duty::Disk
-            | Duty::Cockpit
-            | Duty::Release
-            | Duty::UntaggedImages
-            | Duty::QueueLockAge
-            | Duty::MainHealth => Reads::backstop_only(),
+            Duty::MainHealth => Reads::backstop_only(),
             _ => Reads {
                 backstop: true,
                 ..reads_of(self.name())
@@ -141,36 +93,9 @@ impl Duty {
 
     fn measure(self, gaps: &[Check]) -> f64 {
         match self {
-            Duty::Disk => gaps.iter().map(|c| shortfall_pct(&c.raw)).sum(),
             Duty::LcOrphans => gaps.iter().map(|c| orphans_named(&c.raw)).sum(),
             _ => gaps.len() as f64,
         }
-    }
-
-    /// One step runs the remedy of one gap, except a path under its floor, which takes one prune step each.
-    fn steps_each(self) -> bool {
-        self == Duty::Disk
-    }
-}
-
-/// `desired` reads `>= F% free` and `observed` `N% free`.
-fn shortfall_pct(raw: &RawStatus) -> f64 {
-    let RawStatus::Gap {
-        desired, observed, ..
-    } = raw
-    else {
-        return 0.0;
-    };
-    let pct = |s: &str| {
-        s.chars()
-            .filter(|c| c.is_ascii_digit() || *c == '-')
-            .collect::<String>()
-            .parse::<f64>()
-            .ok()
-    };
-    match (pct(desired), pct(observed)) {
-        (Some(floor), Some(free)) => (floor - free).max(1.0),
-        _ => 1.0,
     }
 }
 
@@ -189,7 +114,6 @@ fn acts(check: &Check) -> bool {
 /// unknown, and one that finds no gap and cannot read some check is unreadable.
 pub fn duty_row(
     duty: Duty,
-    units: &[String],
     observe: impl Fn() -> Result<Vec<Check>, String> + Send + 'static,
     mut run: impl FnMut(&Check) + Send + 'static,
     judge_after_ms: u64,
@@ -223,16 +147,13 @@ pub fn duty_row(
         })
         .gap(|_, observed| observed.as_f64().unwrap_or(f64::NAN))
         .judge(judge_by_shrinkage)
-        .reads(duty.reads(units));
+        .reads(duty.reads());
     if !duty.declares_step() {
         return row.no_step(duty.resource());
     }
     row.step(duty.resource(), move |gap| {
         let gaps = stepping.lock().unwrap_or_else(|p| p.into_inner()).clone();
-        let mut actionable = gaps.iter().filter(|c| acts(c));
-        if duty.steps_each() {
-            actionable.for_each(&mut run);
-        } else if let Some(check) = actionable.next() {
+        if let Some(check) = gaps.iter().find(|c| acts(c)) {
             run(check);
         }
         Stepped {

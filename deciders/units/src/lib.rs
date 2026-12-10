@@ -72,9 +72,7 @@ fn one(unit: &wire::UnitSeen, activation: Option<&Result<Option<Activation>, Str
                     unit.name
                 ))
             }
-            Some(Ok(Some(a))) if a.units.iter().any(|u| *u == unit.name) => {
-                return Seen::Deliberate
-            }
+            Some(Ok(Some(a))) if a.units.contains(&unit.name) => return Seen::Deliberate,
             Some(Ok(_)) => {}
         }
     }

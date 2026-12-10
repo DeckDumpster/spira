@@ -6,28 +6,17 @@ use reconciler_engine::core::RawStatus;
 use reconciler_engine::effect::is_shadowed;
 use reconciler_engine::holds::{self, Outcome as HoldOutcome};
 use reconciler_engine::{clock, mail, paths};
-use spira_config::cockpit_hooks;
 pub mod hold_sweep;
 pub mod rows;
 use serde::{Deserialize, Serialize};
 use spira_store::lc_call::LcClient;
 use std::collections::BTreeMap;
-use std::collections::HashSet;
 use std::fs;
 use std::io::Write;
-use std::os::unix::fs::MetadataExt;
-use std::os::unix::io::AsRawFd;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
-
-extern "C" {
-    fn flock(fd: i32, operation: i32) -> i32;
-}
-
-const LOCK_EX: i32 = 2;
-const LOCK_NB: i32 = 4;
 
 // ──────────────────────────────────────────────────────────────────────────────
 // Configuration — every program is a field of one injected Seams struct; every path is
@@ -134,22 +123,14 @@ pub struct Config {
     pub queue_dir: PathBuf,
     pub repo_map: Option<PathBuf>,
     pub releases_dir: PathBuf,
-    pub cockpit_sessions: Vec<String>,
-    pub dolt_data: String,
     /// `None` when the operator declares the key empty: no ceiling.
     pub max_live_dwarves: Option<i64>,
     pub max_dwarves: Option<i64>,
-    pub cockpit_dashboards: Vec<String>,
-    pub disk_paths: Vec<String>,
-    pub disk_floor_pct: u32,
-    pub untagged_images_max: u64,
     pub grace_secs: u64,
     pub activation_grace_secs: u64,
     pub fence_deadline_secs: u64,
-    pub preflight_wall_secs: u64,
     pub now_secs: u64,
     pub now_iso: String,
-    pub ctrl_path: PathBuf,
     pub instance: String,
     pub breaker: Result<(u32, u32), String>,
     pub hold_diagnosis_deadline_secs: u64,
@@ -162,8 +143,6 @@ pub struct Config {
     /// The lifecycle store's client for a pass with no host; `None` resolves the configured one
     /// at the call.
     pub lc_client: Option<LcClient>,
-    /// Units the Units invariant does not judge: a unit whose liveness something else owns.
-    pub skip_units: Vec<String>,
     /// Answers to git questions, keyed by the shas that decide them, so a ref that did not move is not asked about twice.
     pub memo: Arc<std::sync::Mutex<Memo>>,
     /// Epoch seconds at which a condition this pass saw only time will change: the observers arm them, the pass reports the next.
@@ -206,15 +185,6 @@ pub struct Mail {
 /// The reads and the one write an observer or the hold sweep makes that have an in-process
 /// form. A `Config` with no host launches the programs its `Seams` name.
 pub trait Host: Send + Sync {
-    /// `is-enabled` or `is-active` of a user unit: one of systemctl's state words.
-    fn unit_state(&self, verb: &str, unit: &str) -> Result<String, String>;
-    /// The installed names of every unit the installer enables, one per line.
-    fn list_enable(&self) -> String;
-    /// The shared read every `unit_state` answer comes from; `Err` when it is unanswered.
-    fn unit_listing(&self) -> Result<(), String> {
-        Ok(())
-    }
-    fn free_pct(&self, path: &str) -> Option<i64>;
     /// One spira-lc verb; `Err` on a refusal or a store that does not answer.
     fn lc(&self, argv: &[&str]) -> Result<String, String>;
     /// `<bead> <tip> <epoch>` per CERTIFIED bead with a `spira/<bead>` branch in `repo`.
@@ -244,38 +214,9 @@ pub trait Host: Send + Sync {
     fn ref_sha(&self, _repo: &Path, _name: &str) -> Ref {
         Ref::Unknown
     }
-    /// The branch HEAD names in the checkout at `path` (`HEAD` when detached); `None` when unreadable.
-    fn head_branch(&self, _path: &Path) -> Option<String> {
-        None
-    }
     /// Whether a leg of `batch`'s round in `repo` is running; true when that cannot be told.
     fn round_legs_live(&self, _repo: &str, _batch: &str) -> bool {
         true
-    }
-    /// The tmux server: `Some(Some(identity))` when one answers, `Some(None)` when it is certainly down, `None` when only tmux can say.
-    fn tmux_server(&self) -> Option<Option<String>> {
-        None
-    }
-    /// The release activation running now and the units it waits on; `Err` when the release component cannot say.
-    fn activation(&self) -> Result<Option<Activation>, String> {
-        Err("this host cannot ask the release component".into())
-    }
-}
-
-/// A running release activation: its release sha and the units it waits on.
-#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
-pub struct Activation {
-    pub sha: String,
-    pub units: Vec<String>,
-}
-
-/// `release activating`'s answer: `none`, or the activation as JSON.
-pub fn parse_activation(out: &str) -> Result<Option<Activation>, String> {
-    match out.trim() {
-        "none" => Ok(None),
-        json => serde_json::from_str(json)
-            .map(Some)
-            .map_err(|e| format!("release activating gave no readable answer ({e}): {json:?}")),
     }
 }
 
@@ -314,25 +255,17 @@ impl Memo {
 impl Config {
     /// Every registered key `from_lookup` reads.
     pub const KEYS: &'static [&'static str] = &[
-        "COCKPIT_SESSIONS",
         "SPIRA_METRICS_ENDPOINT",
         "SPIRA_MAIL",
         "SPIRA_RECONCILER_SHADOW_KINDS",
         "SPIRA_QUEUE_DIR",
         "SPIRA_REPO_MAP",
         "SPIRA_RELEASES",
-        "SPIRA_DOLT_DATA",
         "SPIRA_MAX_LIVE_DWARVES",
         "SPIRA_MAX_DWARVES",
-        "COCKPIT_DASHBOARDS",
-        "SPIRA_DISK_PATHS",
-        "SPIRA_DISK_FLOOR_PCT",
-        "SPIRA_UNTAGGED_IMAGES_MAX",
         "SPIRA_RECONCILER_GRACE_SECS",
         "SPIRA_MAIN_HEALTH_ACTIVATION_GRACE_SECS",
         "SPIRA_MAIN_HEALTH_FENCE_DEADLINE_SECS",
-        "SPIRA_PREFLIGHT_WALL_SECS",
-        "SPIRA_CTRL",
         "SPIRA_INSTANCE",
         "SPIRA_NO_PROGRESS_BREAKER_CLAIMS",
         "SPIRA_NO_PROGRESS_BREAKER_WINDOW_MINUTES",
@@ -394,10 +327,6 @@ impl Config {
                     .map_err(|_| format!("{key} is not a valid value: {raw:?}")),
             }
         }
-        let sessions = get("COCKPIT_SESSIONS")?
-            .split_whitespace()
-            .map(String::from)
-            .collect();
         let breaker = parsed::<u32>(get, "SPIRA_NO_PROGRESS_BREAKER_CLAIMS").and_then(|c| {
             Ok((
                 c,
@@ -419,27 +348,13 @@ impl Config {
             queue_dir: PathBuf::from(get("SPIRA_QUEUE_DIR")?),
             repo_map: Some(PathBuf::from(get("SPIRA_REPO_MAP")?)),
             releases_dir: PathBuf::from(get("SPIRA_RELEASES")?),
-            cockpit_sessions: sessions,
-            dolt_data: get("SPIRA_DOLT_DATA")?,
             max_live_dwarves: optional_count(get, "SPIRA_MAX_LIVE_DWARVES")?,
             max_dwarves: optional_count(get, "SPIRA_MAX_DWARVES")?,
-            cockpit_dashboards: get("COCKPIT_DASHBOARDS")?
-                .split_whitespace()
-                .map(String::from)
-                .collect(),
-            disk_paths: get("SPIRA_DISK_PATHS")?
-                .split_whitespace()
-                .map(String::from)
-                .collect(),
-            disk_floor_pct: parsed::<u32>(get, "SPIRA_DISK_FLOOR_PCT")?,
-            untagged_images_max: parsed::<u64>(get, "SPIRA_UNTAGGED_IMAGES_MAX")?,
             grace_secs: parsed::<u64>(get, "SPIRA_RECONCILER_GRACE_SECS")?,
             activation_grace_secs: parsed::<u64>(get, "SPIRA_MAIN_HEALTH_ACTIVATION_GRACE_SECS")?,
             fence_deadline_secs: parsed::<u64>(get, "SPIRA_MAIN_HEALTH_FENCE_DEADLINE_SECS")?,
-            preflight_wall_secs: parsed::<u64>(get, "SPIRA_PREFLIGHT_WALL_SECS")?,
             now_secs,
             now_iso,
-            ctrl_path: PathBuf::from(get("SPIRA_CTRL")?),
             instance: get("SPIRA_INSTANCE")?,
             breaker,
             hold_diagnosis_deadline_secs: parsed::<u64>(get, "SPIRA_HOLD_DIAGNOSIS_DEADLINE_SECS")?,
@@ -448,7 +363,6 @@ impl Config {
             scope_label: get("SPIRA_SCOPE_LABEL")?,
             host: None,
             lc_client: None,
-            skip_units: Vec::new(),
             memo: Arc::default(),
             deadlines: Arc::default(),
             stranded_min_age: parsed::<u64>(get, "SPIRA_STRANDED_RUNNER_MIN_AGE")?,
@@ -468,42 +382,6 @@ impl Config {
     pub fn with_host(mut self, host: Arc<dyn Host>) -> Config {
         self.host = Some(host);
         self
-    }
-
-    fn unit_state(&self, verb: &str, unit: &str) -> Result<String, String> {
-        match &self.host {
-            Some(h) => h.unit_state(verb, unit),
-            None => systemctl_state(&self.seams.systemctl, verb, unit),
-        }
-    }
-
-    fn unit_listing(&self) -> Result<(), String> {
-        match &self.host {
-            Some(h) => h.unit_listing(),
-            None => Ok(()),
-        }
-    }
-
-    fn activation(&self) -> Result<Option<Activation>, String> {
-        match &self.host {
-            Some(h) => h.activation(),
-            None => run_cmd_stdout(&self.seams.release, &["activating"])
-                .and_then(|out| parse_activation(&out)),
-        }
-    }
-
-    fn list_enable(&self) -> String {
-        match &self.host {
-            Some(h) => h.list_enable(),
-            None => run_cmd(&self.seams.units_install, &["--list-enable"]),
-        }
-    }
-
-    fn free_pct(&self, path: &str) -> Option<i64> {
-        match &self.host {
-            Some(h) => h.free_pct(path),
-            None => free_pct(path),
-        }
     }
 
     pub fn lc(&self, argv: &[&str]) -> Result<String, String> {
@@ -779,21 +657,6 @@ fn send_mail_in_process(m: &Mail) -> Result<(), String> {
         bead: m.bead.as_deref(),
         body: &m.body,
     })
-}
-
-/// Free percent of a filesystem the way `df -kP` reports it: available over total, in 1 KiB
-/// blocks, read in-process.
-pub fn free_pct(path: &str) -> Option<i64> {
-    let c = std::ffi::CString::new(path).ok()?;
-    // SAFETY: a zeroed statvfs is a valid out-parameter, and `c` is a NUL-terminated path.
-    let mut s: libc::statvfs = unsafe { std::mem::zeroed() };
-    if unsafe { libc::statvfs(c.as_ptr(), &mut s) } != 0 {
-        return None;
-    }
-    let frsize = s.f_frsize as u128;
-    let total = s.f_blocks as u128 * frsize / 1024;
-    let avail = s.f_bavail as u128 * frsize / 1024;
-    (total > 0).then(|| (avail * 100 / total) as i64)
 }
 
 /// The verbs the lifecycle socket does not serve: they prove a landing from git in the
@@ -1083,16 +946,7 @@ fn queue_repo_names(queue_dir: &Path) -> Vec<String> {
     out
 }
 
-// ──────────────────────────────────────────────────────────────────────────────
-// Units: the ENABLE manifest is the desired set; systemctl is the observation.
-// ──────────────────────────────────────────────────────────────────────────────
-
-// `is-enabled`/`is-active` exit non-zero for the very states this asks about (a disabled
-// unit, an inactive unit) — exit status alone cannot distinguish "disabled" from "systemctl
-// could not tell you". systemctl's own contract is the discriminator: both verbs print one
-// of a small set of known state words on stdout even on a non-zero exit; anything else
-// (empty output, an error message, a missing binary) is genuinely unreadable.
-/// The words `is-enabled` and `is-active` print for a unit they could tell about.
+/// The words systemd names a unit's file and active states by; any other answer is unreadable.
 pub fn is_state_word(word: &str) -> bool {
     const KNOWN: &[&str] = &[
         "enabled",
@@ -1112,674 +966,6 @@ pub fn is_state_word(word: &str) -> bool {
         "reloading",
     ];
     KNOWN.contains(&word)
-}
-
-fn systemctl_state(systemctl: &str, verb: &str, unit: &str) -> Result<String, String> {
-    let out = spira_config::bounded::bounded(systemctl)
-        .args(["--user", verb, unit])
-        .output()
-        .map_err(|e| format!("{} {} {}: {}", systemctl, verb, unit, e))?;
-    let word = String::from_utf8_lossy(&out.stdout).trim().to_string();
-    if is_state_word(&word) {
-        return Ok(word);
-    }
-    let how = match out.status.code() {
-        Some(124) => format!(
-            "timed out after {}s",
-            spira_config::bounded::CALL_TIMEOUT_SECS
-        ),
-        Some(c) => format!("exit status {}", c),
-        None => "killed by a signal".to_string(),
-    };
-    let stderr = String::from_utf8_lossy(&out.stderr).trim().to_string();
-    Err(format!(
-        "systemctl {} {}: {}; stdout {:?}; stderr {:?}",
-        verb, unit, how, word, stderr
-    ))
-}
-
-// ──────────────────────────────────────────────────────────────────────────────
-// Declared overrides: a spira-ctrl suspension is desired state. The reconciler reads it
-// every pass, never remedies what it covers, and never lifts one.
-// ──────────────────────────────────────────────────────────────────────────────
-
-pub fn load_ctrl(cfg: &Config) -> spira_ctrl::CtrlData {
-    spira_ctrl::read(&cfg.ctrl_path).unwrap_or_else(|e| {
-        log_print(
-            cfg,
-            &format!(
-                "reconciler: control file unreadable, no override honoured: {}",
-                e
-            ),
-        );
-        spira_ctrl::CtrlData::new()
-    })
-}
-
-/// The suspension covering `unit`, as (subject, reason). A subject names a unit by its full
-/// name, its name without the extension, or that without the instance suffix.
-fn suspension_of(
-    ctrl: &spira_ctrl::CtrlData,
-    instance: &str,
-    unit: &str,
-) -> Option<(String, String)> {
-    let subjects = [
-        unit.to_string(),
-        unit.rsplit_once('.')
-            .map(|(b, _)| b.to_string())
-            .unwrap_or_else(|| unit.to_string()),
-        spira_ctrl::subject_of_masked_unit(unit, instance),
-    ];
-    subjects
-        .into_iter()
-        .find_map(|s| spira_ctrl::reason(ctrl, &s).map(|r| (s, r.to_string())))
-}
-
-fn unit_key(cfg: &Config, unit: &str) -> String {
-    if unit == cfg.seams.store_unit {
-        format!("store:{}", unit)
-    } else if unit.ends_with(".timer") {
-        format!("units-timer:{}", unit)
-    } else {
-        format!("units-daemon:{}", unit)
-    }
-}
-
-fn observe_units(cfg: &Config) -> Vec<Check> {
-    let manifest_names = cfg.list_enable();
-    let unit_names: Vec<&str> = manifest_names
-        .lines()
-        .map(str::trim)
-        .filter(|l| !l.is_empty())
-        .collect();
-    let ctrl = load_ctrl(cfg);
-    let mut checks = Vec::new();
-    let mut to_read = Vec::new();
-    for unit in unit_names
-        .into_iter()
-        .filter(|u| !cfg.skip_units.iter().any(|s| s == u))
-    {
-        if let Some((subject, reason)) = suspension_of(&ctrl, &cfg.instance, unit) {
-            checks.push(Check {
-                key: unit_key(cfg, unit),
-                raw: RawStatus::Deliberate {
-                    reason: format!("suspended ({}): {}", subject, reason),
-                },
-                remedy: Remedy::Escalate,
-            });
-            continue;
-        }
-        to_read.push(unit);
-    }
-    match cfg.unit_listing() {
-        Err(e) => {
-            checks.push(Check {
-                key: "units:listing".into(),
-                raw: RawStatus::Unobservable {
-                    reason: format!("{e}; {} units not observed", to_read.len()),
-                },
-                remedy: Remedy::Escalate,
-            });
-            return checks;
-        }
-        Ok(()) => checks.push(Check {
-            key: "units:listing".into(),
-            raw: RawStatus::Satisfied,
-            remedy: Remedy::Escalate,
-        }),
-    }
-    let mut activation = None;
-    for unit in to_read {
-        let enabled = cfg.unit_state("is-enabled", unit);
-        let active = cfg.unit_state("is-active", unit);
-        let (enabled, active) = match (enabled, active) {
-            (Ok(e), Ok(a)) => (e, a),
-            (e, a) => {
-                let reasons: Vec<String> = [e.err(), a.err()].into_iter().flatten().collect();
-                checks.push(Check {
-                    key: format!("units:{}", unit),
-                    raw: RawStatus::Unobservable {
-                        reason: reasons.join(" | "),
-                    },
-                    remedy: Remedy::Escalate,
-                });
-                continue;
-            }
-        };
-        let is_enabled = enabled == "enabled";
-        let is_active = active == "active";
-
-        if unit == cfg.seams.store_unit {
-            // Never restart the store: a gap here always
-            // escalates, whatever it is — including "just not enabled", since even `enable`
-            // with no restart risks nothing but is still a decision left to a person for the
-            // one unit an automatic fix cannot safely guess wrong on.
-            let raw = if is_active {
-                RawStatus::Satisfied
-            } else {
-                RawStatus::Gap {
-                    desired: "active".into(),
-                    observed: active.clone(),
-                    since_hint: None,
-                }
-            };
-            checks.push(Check {
-                key: format!("store:{}", unit),
-                raw,
-                remedy: Remedy::Escalate,
-            });
-            continue;
-        }
-
-        // The release's install list names only what should be enabled and running.
-        let (want_enabled, want_active) = (true, true);
-
-        if want_active && active == "activating" && !unit.ends_with(".timer") {
-            let waiting = activation.get_or_insert_with(|| cfg.activation());
-            let raw = match waiting {
-                Err(e) => Some(RawStatus::Unobservable { reason: format!("{unit} is activating and whether a release activation waits on it is unknown: {e}") }),
-                Ok(Some(a)) if a.units.iter().any(|u| u == unit) => Some(RawStatus::Deliberate { reason: format!("waiting on activation {}", a.sha) }),
-                Ok(_) => None,
-            };
-            if let Some(raw) = raw {
-                checks.push(Check {
-                    key: unit_key(cfg, unit),
-                    raw,
-                    remedy: Remedy::Escalate,
-                });
-                continue;
-            }
-        }
-
-        if unit.ends_with(".timer") {
-            let raw = if is_enabled == want_enabled && is_active == want_active {
-                RawStatus::Satisfied
-            } else {
-                RawStatus::Gap {
-                    desired: format!("enabled={},active={}", want_enabled, want_active),
-                    observed: format!("{},{}", enabled, active),
-                    since_hint: None,
-                }
-            };
-            // The only desired shape is "enabled and active", the only one with a remedy.
-            let remedy = if want_enabled && want_active {
-                Remedy::Command {
-                    program: cfg.seams.systemctl.clone(),
-                    args: vec![
-                        "--user".into(),
-                        "enable".into(),
-                        "--now".into(),
-                        unit.to_string(),
-                    ],
-                }
-            } else {
-                Remedy::Escalate
-            };
-            checks.push(Check {
-                key: format!("units-timer:{}", unit),
-                raw,
-                remedy,
-            });
-            continue;
-        }
-
-        // A daemon row: several *.service rows were found
-        // disabled, not merely stopped. An inactive-but-wanted-active daemon is started, never
-        // restarted: it may be mid-job, and a restart would run that job's start a second time; an
-        // active-but-not-enabled one wanted enabled is enabled WITHOUT --now, so a unit
-        // already running is never bounced just to satisfy its enablement bit. Wanting a
-        // daemon down is not a shape this bead's remedy list covers, so it always escalates.
-        let raw = if is_active == want_active && is_enabled == want_enabled {
-            RawStatus::Satisfied
-        } else {
-            RawStatus::Gap {
-                desired: format!("enabled={},active={}", want_enabled, want_active),
-                observed: format!("{},{}", enabled, active),
-                since_hint: None,
-            }
-        };
-        let remedy = if want_active && !is_active {
-            Remedy::Command {
-                program: cfg.seams.systemctl.clone(),
-                args: vec!["--user".into(), "start".into(), unit.to_string()],
-            }
-        } else if want_enabled && !is_enabled {
-            Remedy::Command {
-                program: cfg.seams.systemctl.clone(),
-                args: vec!["--user".into(), "enable".into(), unit.to_string()],
-            }
-        } else {
-            Remedy::Escalate
-        };
-        checks.push(Check {
-            key: format!("units-daemon:{}", unit),
-            raw,
-            remedy,
-        });
-    }
-    checks
-}
-
-// ──────────────────────────────────────────────────────────────────────────────
-// Cockpit: the operator's tmux server has its sessions and both dashboards, unless the
-// absence of every @cockpit pane says `layout down` was run on purpose.
-// ──────────────────────────────────────────────────────────────────────────────
-
-/// Memo key of the server identity and change stamp the cockpit was last found satisfied under.
-const COCKPIT_HELD: &str = "cockpit-held";
-
-fn observe_cockpit(cfg: &Config) -> Check {
-    // `layout down` records this: the operator dismissed the dashboards on purpose, and a
-    // deliberate state is not a fault (law-a-deliberate-state-is-not-a-fault). `layout up`
-    // clears it the moment it rebuilds anything, so this is stale for no longer than the next
-    // time the operator — or this very remedy — asks for the cockpit.
-    if cfg.spira_run.join("cockpit.down").exists() {
-        return Check {
-            key: "cockpit".into(),
-            raw: RawStatus::Satisfied,
-            remedy: Remedy::Escalate,
-        };
-    }
-
-    let server = cfg.host.as_ref().and_then(|h| h.tmux_server());
-    let down = match &server {
-        Some(answer) => answer.is_none(),
-        None => !run_cmd_ok(&cfg.seams.tmux, &["list-sessions"]),
-    };
-    if down {
-        return Check {
-            key: "cockpit".into(),
-            raw: RawStatus::Gap {
-                desired: "tmux server up".into(),
-                observed: "no server".into(),
-                since_hint: None,
-            },
-            remedy: rebuild_remedy(cfg),
-        };
-    }
-    let satisfied = Check {
-        key: "cockpit".into(),
-        raw: RawStatus::Satisfied,
-        remedy: Remedy::Escalate,
-    };
-    let want_dashboards = &cfg.cockpit_dashboards;
-    // The stamp is read before the look, so a change during it is asked about again.
-    let moved = std::fs::metadata(cockpit_hooks::stamp(&cfg.spira_run)).map_or_else(
-        |_| "absent".to_string(),
-        |m| format!("{}.{}", m.mtime(), m.mtime_nsec()),
-    );
-    let identity = server.flatten().map(|id| {
-        format!(
-            "{id}:{}:{}:{moved}",
-            cfg.cockpit_sessions.join(","),
-            want_dashboards.join(",")
-        )
-    });
-    if let Some(identity) = &identity {
-        if cfg.held_answer(COCKPIT_HELD).as_ref() == Some(identity) {
-            return satisfied;
-        }
-        // Cleared before asking: an identity that comes back after a change is asked again.
-        cfg.hold(COCKPIT_HELD, String::new());
-    }
-
-    let dash_session = match cfg.cockpit_sessions.first() {
-        Some(s) => s.clone(),
-        None => "brain".to_string(),
-    };
-    let mut sessions = cfg.cockpit_sessions.clone();
-    sessions.push("cockpit".to_string());
-    for s in &sessions {
-        if !run_cmd_ok(&cfg.seams.tmux, &["has-session", "-t", &format!("={}", s)]) {
-            return Check {
-                key: "cockpit".into(),
-                raw: RawStatus::Gap {
-                    desired: "sessions present".into(),
-                    observed: format!("session {} missing", s),
-                    since_hint: None,
-                },
-                remedy: rebuild_remedy(cfg),
-            };
-        }
-    }
-
-    let tags_out = run_cmd(
-        &cfg.seams.tmux,
-        &[
-            "list-panes",
-            "-t",
-            &format!("{}:0", dash_session),
-            "-F",
-            "#{@cockpit}",
-        ],
-    );
-    let tags: Vec<&str> = tags_out
-        .lines()
-        .map(str::trim)
-        .filter(|l| !l.is_empty())
-        .collect();
-
-    let missing = want_dashboards.iter().any(|d| !tags.contains(&d.as_str()));
-
-    if missing {
-        return Check {
-            key: "cockpit".into(),
-            raw: RawStatus::Gap {
-                desired: want_dashboards.join(","),
-                observed: tags.join(","),
-                since_hint: None,
-            },
-            remedy: ensure_remedy(cfg),
-        };
-    }
-
-    // Without every hook a later change could leave the held answer standing for ever.
-    let hooks = run_cmd(&cfg.seams.tmux, &cockpit_hooks::SHOW);
-    if let Some((name, _)) = cockpit_hooks::missing(&hooks, &cfg.spira_run).first() {
-        return Check {
-            key: "cockpit".into(),
-            raw: RawStatus::Gap {
-                desired: "cockpit change hooks".into(),
-                observed: format!("hook {name} missing"),
-                since_hint: None,
-            },
-            remedy: ensure_remedy(cfg),
-        };
-    }
-
-    if let Some(identity) = identity {
-        cfg.hold(COCKPIT_HELD, identity);
-    }
-    satisfied
-}
-
-/// No server, or a session gone: only `rebuild` can make a cockpit from nothing.
-fn rebuild_remedy(cfg: &Config) -> Remedy {
-    Remedy::Command {
-        program: cfg.seams.rebuild.clone(),
-        args: Vec::new(),
-    }
-}
-
-/// Sessions up and a dashboard missing: `layout ensure` heals in place and respawns nothing
-/// that is fine.
-fn ensure_remedy(cfg: &Config) -> Remedy {
-    Remedy::Command {
-        program: cfg.seams.layout.clone(),
-        args: vec!["ensure".into()],
-    }
-}
-
-// ──────────────────────────────────────────────────────────────────────────────
-// Production/Release: the checkout SPIRA_HOME names is the activated release, or main.
-// Read-only — the production checkout is never written by this program.
-// ──────────────────────────────────────────────────────────────────────────────
-
-fn on_main_branch(cfg: &Config) -> Option<bool> {
-    if let Some(branch) = cfg
-        .host
-        .as_ref()
-        .and_then(|h| h.head_branch(Path::new(&cfg.spira_home)))
-    {
-        return Some(branch == "main");
-    }
-    if !Path::new(&cfg.spira_home)
-        .ancestors()
-        .any(|dir| dir.join(".git").exists())
-    {
-        return None;
-    }
-    let out = spira_config::bounded::bounded(&cfg.seams.git)
-        .args(["-C", &cfg.spira_home, "rev-parse", "--abbrev-ref", "HEAD"])
-        .stderr(Stdio::null())
-        .output()
-        .ok()?;
-    if !out.status.success() {
-        return None;
-    }
-    String::from_utf8(out.stdout)
-        .ok()
-        .map(|s| s.trim() == "main")
-}
-
-fn observe_release(cfg: &Config) -> Check {
-    let home_resolved = fs::canonicalize(&cfg.spira_home).ok();
-    let on_main = on_main_branch(cfg);
-
-    let target_resolved = (!cfg.releases_dir.as_os_str().is_empty())
-        .then(|| cfg.releases_dir.join("current"))
-        .and_then(|p| fs::canonicalize(p).ok());
-
-    let at_target = match (&home_resolved, &target_resolved) {
-        (Some(h), Some(t)) => h.starts_with(t) || h == t,
-        _ => false,
-    };
-    // A checkout on main always satisfies this invariant, whatever the declared target — the
-    // same escape hatch the pre-desired-state logic always had.
-    let at_release = at_target || on_main == Some(true);
-
-    if at_release {
-        return Check {
-            key: "release".into(),
-            raw: RawStatus::Satisfied,
-            remedy: Remedy::Escalate,
-        };
-    }
-    if home_resolved.is_none() || on_main.is_none() {
-        return Check {
-            key: "release".into(),
-            raw: RawStatus::Unobservable {
-                reason: "checkout or branch unreadable".into(),
-            },
-            remedy: Remedy::Escalate,
-        };
-    }
-    Check {
-        key: "release".into(),
-        raw: RawStatus::Gap {
-            desired: "the active release".to_string(),
-            observed: format!("{:?}", home_resolved.unwrap()),
-            since_hint: None,
-        },
-        remedy: Remedy::Escalate,
-    }
-}
-
-// ──────────────────────────────────────────────────────────────────────────────
-// Disk: a free-space floor on every path configured, observed with df (plus podman's own
-// idea of its storage root — never a guessed path). The root filesystem once held 2.6 GB free
-// of 62 GB mid-round with every suite running 2x slower, and nothing noticed until it hit 100%
-// and crashed the store. The remedy reaps the build output of landed worktrees (target-reap)
-// and prunes dangling podman images and unattached volumes (the store's own directory is
-// instead collected online by starting `dolt-store-gc.service` without waiting on it); if that still does not clear the
-// floor, the streak escalates to the Concierge exactly like any other remedy that did not hold.
-// ──────────────────────────────────────────────────────────────────────────────
-
-/// The store's data directory and podman's storage root, beside the configured paths. A derived path that cannot be read (podman not installed, the
-/// store in server mode elsewhere) is simply omitted — there is no declared expectation it exist.
-fn default_disk_paths(cfg: &Config) -> Vec<String> {
-    let mut paths = Vec::new();
-    if !cfg.dolt_data.is_empty() {
-        paths.push(cfg.dolt_data.clone());
-    }
-    let graph_root = podman_graph_root(cfg);
-    if !graph_root.trim().is_empty() {
-        paths.push(graph_root.trim().to_string());
-    }
-    paths
-}
-
-/// The store's data directory is RAM-backed: reaping build output and podman storage frees
-/// nothing there, so its remedy is an online collection of the live store.
-fn disk_remedy(cfg: &Config, path: &str) -> Remedy {
-    if !cfg.dolt_data.is_empty() && Path::new(path) == Path::new(&cfg.dolt_data) {
-        let args = [
-            "--user",
-            "start",
-            "--no-block",
-            cfg.seams.store_gc_unit.as_str(),
-        ]
-        .map(String::from)
-        .to_vec();
-        return Remedy::Command {
-            program: cfg.seams.systemctl.clone(),
-            args,
-        };
-    }
-    let podman = |args: &[&str]| {
-        (
-            cfg.seams.podman.clone(),
-            args.iter().map(|a| a.to_string()).collect(),
-        )
-    };
-    Remedy::Sequence(vec![
-        (cfg.seams.target_reap.clone(), Vec::new()),
-        podman(&["image", "prune", "-f"]),
-        podman(&["volume", "prune", "-f"]),
-    ])
-}
-
-fn observe_disk(cfg: &Config) -> Vec<Check> {
-    let floor_pct = cfg.disk_floor_pct;
-    let mut paths = cfg.disk_paths.clone();
-    paths.extend(default_disk_paths(cfg));
-    let mut seen = HashSet::new();
-    paths.retain(|p| seen.insert(p.clone()));
-
-    let mut checks = Vec::new();
-    for path in paths {
-        let raw = match cfg.free_pct(&path) {
-            None if cfg.disk_paths.contains(&path) => RawStatus::Unobservable {
-                reason: format!("could not read free space for {}", path),
-            },
-            None => continue,
-            Some(free) if free >= floor_pct as i64 => RawStatus::Satisfied,
-            Some(free) => RawStatus::Gap {
-                desired: format!(">= {}% free", floor_pct),
-                observed: format!("{}% free", free),
-                since_hint: None,
-            },
-        };
-        let remedy = match raw {
-            RawStatus::Gap { .. } => disk_remedy(cfg, &path),
-            _ => Remedy::Escalate,
-        };
-        checks.push(Check {
-            key: format!("disk:{}", path),
-            raw,
-            remedy,
-        });
-    }
-    checks
-}
-
-/// Memo key of when `podman info` last failed.
-const PODMAN_INFO_FAILED: &str = "podman-info-failed";
-
-/// podman's storage root, or empty when podman is absent or did not answer. A named root is
-/// held for good, being configuration; a failure only for the grace period.
-fn podman_graph_root(cfg: &Config) -> String {
-    // Disk and untagged-images observe on two threads: one of them asks.
-    static ASKING: std::sync::Mutex<()> = std::sync::Mutex::new(());
-    let _one = ASKING.lock().unwrap_or_else(|p| p.into_inner());
-    let failed_lately = cfg
-        .held_answer(PODMAN_INFO_FAILED)
-        .and_then(|at| at.parse::<u64>().ok())
-        .is_some_and(|at| cfg.now_secs.saturating_sub(at) < cfg.grace_secs);
-    if failed_lately {
-        return String::new();
-    }
-    let root = cfg.remembered(Some("podman-graph-root".to_string()), || {
-        Some(run_cmd(
-            &cfg.seams.podman,
-            &["info", "--format", "{{.Store.GraphRoot}}"],
-        ))
-        .filter(|r| !r.trim().is_empty())
-    });
-    root.unwrap_or_else(|| {
-        cfg.hold(PODMAN_INFO_FAILED, cfg.now_secs.to_string());
-        String::new()
-    })
-}
-
-fn images_stamp(graph_root: &str) -> Option<String> {
-    let mut stamps: Vec<String> = std::fs::read_dir(graph_root.trim())
-        .ok()?
-        .filter_map(Result::ok)
-        .filter(|e| e.file_name().to_string_lossy().ends_with("-images"))
-        .filter_map(|e| {
-            let m = std::fs::metadata(e.path().join("images.json")).ok()?;
-            Some(format!(
-                "{}:{}.{}:{}",
-                e.file_name().to_string_lossy(),
-                m.mtime(),
-                m.mtime_nsec(),
-                m.len()
-            ))
-        })
-        .collect();
-    stamps.sort();
-    (!stamps.is_empty()).then(|| stamps.join(","))
-}
-
-/// What moves when the store's images do, from stats alone: the image indexes, else the root's
-/// own mtime. A root that cannot be stat'ed is counted once per grace period.
-fn storage_stamp(cfg: &Config, graph_root: &str) -> String {
-    images_stamp(graph_root)
-        .or_else(|| {
-            std::fs::metadata(graph_root.trim())
-                .ok()
-                .map(|m| format!("root:{}.{}", m.mtime(), m.mtime_nsec()))
-        })
-        .unwrap_or_else(|| format!("unstatable:{}", cfg.now_secs / cfg.grace_secs.max(1)))
-}
-
-/// The positive control on testenv's own image cleanup: a store holding more dangling
-/// images than the configured bound is a gap, escalated, because the disk under it fills
-/// silently otherwise. No podman storage root (podman absent) is no check, as for the disk.
-pub fn observe_untagged_images(cfg: &Config) -> Vec<Check> {
-    let podman = &cfg.seams.podman;
-    let root = podman_graph_root(cfg);
-    if root.trim().is_empty() {
-        return Vec::new();
-    }
-    let key = format!("untagged:{root}:{}", storage_stamp(cfg, &root));
-    let counted = cfg.remembered(Some(key), || {
-        let o = spira_config::bounded::bounded(podman)
-            .args(["images", "--quiet", "--filter", "dangling=true"])
-            .stderr(Stdio::null())
-            .output()
-            .ok()
-            .filter(|o| o.status.success())?;
-        Some(
-            String::from_utf8_lossy(&o.stdout)
-                .lines()
-                .filter(|l| !l.trim().is_empty())
-                .count()
-                .to_string(),
-        )
-    });
-    let raw = match counted.and_then(|n| n.parse::<u64>().ok()) {
-        Some(n) => {
-            if n <= cfg.untagged_images_max {
-                RawStatus::Satisfied
-            } else {
-                RawStatus::Gap {
-                    desired: format!("<= {} untagged images", cfg.untagged_images_max),
-                    observed: format!("{n} untagged images"),
-                    since_hint: None,
-                }
-            }
-        }
-        None => RawStatus::Unobservable {
-            reason: "podman could not list its dangling images".into(),
-        },
-    };
-    vec![Check {
-        key: "images:untagged".into(),
-        raw,
-        remedy: Remedy::Escalate,
-    }]
 }
 
 // ──────────────────────────────────────────────────────────────────────────────
@@ -2132,72 +1318,6 @@ fn observe_lc_orphans(cfg: &Config) -> Check {
             args,
         },
     }
-}
-
-/// The units the installer declares and this pass judges.
-pub fn declared_units(cfg: &Config) -> Vec<String> {
-    cfg.list_enable()
-        .lines()
-        .map(str::trim)
-        .filter(|u| !u.is_empty() && !cfg.skip_units.iter().any(|s| s == u))
-        .map(String::from)
-        .collect()
-}
-
-fn observe_queue_lock_age(cfg: &Config) -> Vec<Check> {
-    let mut checks = Vec::new();
-    for repo_name in queue_repo_names(&cfg.queue_dir) {
-        let lock_path = cfg.queue_dir.join(&repo_name).join("lock");
-        if !lock_path.exists() {
-            continue;
-        }
-        let file = match fs::File::open(&lock_path) {
-            Ok(f) => f,
-            Err(_) => continue,
-        };
-        let held = unsafe { flock(file.as_raw_fd(), LOCK_EX | LOCK_NB) } != 0;
-        if !held {
-            // We took the lock ourselves — nobody else holds it. Release at once.
-            unsafe {
-                flock(file.as_raw_fd(), 8 /* LOCK_UN */)
-            };
-            continue;
-        }
-        let beat_path = cfg.queue_dir.join(&repo_name).join("lock.beat");
-        let mtime = [&lock_path, &beat_path]
-            .iter()
-            .filter_map(|p| fs::metadata(p).ok())
-            .filter_map(|m| m.modified().ok())
-            .filter_map(|t| t.duration_since(UNIX_EPOCH).ok())
-            .map(|d| d.as_secs())
-            .max();
-        let raw = match mtime {
-            None => RawStatus::Unobservable {
-                reason: "lock file mtime unreadable".into(),
-            },
-            Some(mt) => {
-                let age = cfg.now_secs.saturating_sub(mt);
-                if age <= cfg.preflight_wall_secs {
-                    cfg.arm(mt + cfg.preflight_wall_secs + 1);
-                }
-                if age > cfg.preflight_wall_secs {
-                    RawStatus::Gap {
-                        desired: format!("< {}s", cfg.preflight_wall_secs),
-                        observed: format!("{}s", age),
-                        since_hint: Some(mt),
-                    }
-                } else {
-                    RawStatus::Satisfied
-                }
-            }
-        };
-        checks.push(Check {
-            key: format!("queue-lock-age:{}", repo_name),
-            raw,
-            remedy: Remedy::Escalate,
-        });
-    }
-    checks
 }
 
 // ──────────────────────────────────────────────────────────────────────────────
