@@ -116,22 +116,32 @@ fn pending(seq: Option<u64>, beads: &[(&str, Phase)], held: &[&str]) -> Carry {
     }
 }
 
-#[test_id(taxfkwk)]
+#[test_id(tpp4927)]
 #[test]
-fn the_decider_declares_the_store_event_head_as_its_read() {
+fn a_decider_built_from_its_cadence_reads_the_declared_head_and_asks_the_observe_to_start_the_cursor_there(
+) {
+    let values = |v: &str| Values::of([(CADENCE_KEY, v), ("SPIRA_DB", "db"), ("SPIRA_RUN", "run")]);
+    let built = Decide::configure(&values("600")).unwrap();
+    assert_eq!(Decide::min_gap_ms(&built), 600_000);
+    assert!(Decide::configure(&values("0"))
+        .unwrap_err()
+        .contains(CADENCE_KEY));
+    let decide = Decide::default();
     assert_eq!(
-        Decide::default().declares(),
+        decide.declares(),
         [Ask::read(
             HEAD,
             vec![Arg::text("event-seq"), Arg::text("--head")]
         )]
     );
-}
-
-#[test_id(tpp4927)]
-#[test]
-fn a_first_wake_asks_the_observe_to_start_the_cursor_at_the_head() {
-    let d = woke(&Carry::default(), Some(7));
+    let d = decide.decide(&Input {
+        event: &Event::Woke,
+        now_ms: NOW,
+        facts: Ok(&head_facts(Some(7))),
+        delivered: &[],
+        carried: &Carry::default(),
+        config: &built,
+    });
     assert_eq!(
         (d.carry, d.effects, d.next_wake_ms),
         (Carry::default(), vec![scan("head:7")], None)
@@ -513,15 +523,4 @@ fn a_close_answer_whose_input_does_not_decode_changes_nothing() {
         Ok(&Facts::default()),
     );
     assert_eq!(decoded.carry.beads["a"], Phase::Closed);
-}
-
-#[test_id(t2ge63s)]
-#[test]
-fn a_cadence_key_reads_as_the_least_gap_between_scans_and_anything_else_is_refused() {
-    let values = |v: &str| Values::of([(CADENCE_KEY, v), ("SPIRA_DB", "db"), ("SPIRA_RUN", "run")]);
-    let config = Decide::configure(&values("600")).unwrap();
-    assert_eq!(Decide::min_gap_ms(&config), 600_000);
-    assert!(Decide::configure(&values("0"))
-        .unwrap_err()
-        .contains(CADENCE_KEY));
 }

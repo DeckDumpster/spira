@@ -530,7 +530,8 @@ fn a_heard_event_changes_nothing() {
 
 #[test_id(t780eas)]
 #[test]
-fn the_config_reads_the_log_the_blank_store_path_and_the_cadence() {
+fn a_decider_built_from_its_keys_logs_where_they_say_looks_again_a_cadence_later_and_settles_nothing_without_a_store(
+) {
     let values = |db: &str, secs: &str| {
         Values::of([
             (CADENCE_KEY, secs),
@@ -541,11 +542,35 @@ fn the_config_reads_the_log_the_blank_store_path_and_the_cadence() {
             ("SPIRA_RELEASE", "release-pin"),
         ])
     };
-    let c = Decide::configure(&values("db-pin", "30")).unwrap();
-    assert_eq!(c, config());
-    assert_eq!(Decide::min_gap_ms(&c), CADENCE_MS);
-    assert!(Decide::configure(&values("  ", "30")).unwrap().no_db);
+    let built = Decide::configure(&values("db-pin", "30")).unwrap();
+    assert_eq!(Decide::min_gap_ms(&built), CADENCE_MS);
     assert!(Decide::configure(&values("db", "0"))
         .unwrap_err()
         .contains(CADENCE_KEY));
+    let uncarried = inc(
+        "i1",
+        vec![fix("f1", "LANDED", Landing::OnBase("beef".into()))],
+        Detector::Quiet,
+    );
+    let body = serde_json::to_string(&Snapshot {
+        incidents: vec![uncarried],
+    })
+    .unwrap();
+    let d = turn_with(
+        &built,
+        &Carry::default(),
+        &answer(OBSERVE, "", Outcome::Succeeded(body)),
+    );
+    assert_eq!(job(requests(&d)[0]).log, "log-pin");
+    assert_eq!(d.next_wake_ms, Some(NOW + CADENCE_MS));
+    assert_eq!(
+        turn_with(&built, &Carry::default(), &Event::Woke)
+            .effects
+            .len(),
+        1
+    );
+    let blank = Decide::configure(&values("  ", "30")).unwrap();
+    assert!(turn_with(&blank, &Carry::default(), &Event::Woke)
+        .effects
+        .is_empty());
 }
