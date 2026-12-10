@@ -55,6 +55,8 @@ impl Default for Decide {
 pub struct Carry {
     pub keep: Keep,
     pub epics: String,
+    /// The `[child, epic]` of an edge removed whose parent-child replacement is not yet in.
+    pub restore: Option<[String; 2]>,
 }
 
 impl Default for Carry {
@@ -62,6 +64,7 @@ impl Default for Carry {
         Carry {
             keep: Keep::default(),
             epics: NO_ID.to_string(),
+            restore: None,
         }
     }
 }
@@ -132,6 +135,13 @@ fn add(now: u64, child: &str, epic: &str) -> Effect {
 impl Decide {
     fn woke(&self, input: &Input<'_, Carry, Limits>) -> Decision<Carry> {
         let (now, limits) = (input.now_ms, input.config);
+        if let Some([child, epic]) = &input.carried.restore {
+            return Decision {
+                effects: vec![add(now, child, epic)],
+                carry: input.carried.clone(),
+                next_wake_ms: Some(now + limits.backstop_ms),
+            };
+        }
         let mut keep = input.carried.keep.clone();
         let mut epics = input.carried.epics.clone();
         let mut recheck = false;
@@ -166,7 +176,11 @@ impl Decide {
         });
         Decision {
             effects,
-            carry: Carry { keep, epics },
+            carry: Carry {
+                keep,
+                epics,
+                restore: None,
+            },
             next_wake_ms: Some(if recheck { now } else { due }),
         }
     }
@@ -180,14 +194,17 @@ impl Decide {
     ) -> Decision<Carry> {
         let mut keep = carried.keep.clone();
         let mut effects = vec![];
+        let mut restore = carried.restore.clone();
         let argv = decider::store_argv(&asked.input).unwrap_or_default();
         let words: Vec<&str> = argv.iter().map(String::as_str).collect();
         match (&words[..], outcome) {
             (["incidents", "raise", ..], Outcome::Succeeded(_)) => {}
             (["incidents", "raise", ..], _) => keep.handoff_refused(),
             (["content", "dep", "remove", child, epic], Outcome::Succeeded(_)) => {
+                restore = Some([child.to_string(), epic.to_string()]);
                 effects.push(add(now, child, epic));
             }
+            (["content", "dep", "add", ..], Outcome::Succeeded(_)) => restore = None,
             _ => {}
         }
         Decision {
@@ -195,6 +212,7 @@ impl Decide {
             carry: Carry {
                 keep,
                 epics: carried.epics.clone(),
+                restore,
             },
             next_wake_ms: None,
         }
@@ -264,6 +282,7 @@ mod tests {
         Carry {
             epics: epics.to_string(),
             keep,
+            restore: None,
         }
     }
 
@@ -293,6 +312,26 @@ mod tests {
             carried,
             config: &limits(),
         })
+    }
+
+    #[test_id(tqp2lou)]
+    #[test]
+    fn an_edge_removed_whose_replacement_failed_is_added_again_at_the_next_wake_until_it_is_in() {
+        let removed = answered(
+            1,
+            &["content", "dep", "remove", "sp-c", "sp-e"],
+            Outcome::Succeeded(String::new()),
+            &carrying("sp-e", Keep::default()),
+        );
+        let add_argv = ["content", "dep", "add", "sp-c", "sp-e", "--type", "parent-child"];
+        let failed = answered(2, &add_argv, Outcome::Failed("no".into()), &removed.carry);
+        assert!(failed.carry.restore.is_some());
+        let f = facts(&["sp-e"], &[]);
+        let again = turn(60_000, &failed.carry, Ok(&f));
+        assert_eq!(calls(&again.effects), [add_argv]);
+        let done = answered(61_000, &add_argv, Outcome::Succeeded(String::new()), &again.carry);
+        assert_eq!(done.carry.restore, None);
+        assert!(calls(&turn(120_000, &done.carry, Ok(&f)).effects).is_empty());
     }
 
     #[test_id(tznreqf)]

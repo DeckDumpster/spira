@@ -97,4 +97,15 @@ mod tests {
         }
         assert_eq!(rows_of("no_such_crate").count(), 0);
     }
+
+    #[test_id(t4dfol6)]
+    #[test]
+    fn a_store_call_has_a_runner_and_the_store_class_and_the_store_rows_declare_it() {
+        assert!(SHARED.iter().any(|(e, _)| *e == STORE_CALL));
+        assert!(SHARED_CLASSES.contains(&(STORE_CALL, runtime::pools::EffectClass::Store)));
+        for name in ["junk-row", "hold-lift", "epic-edges"] {
+            let row = all().find(|t| t.name == name).unwrap_or_else(|| panic!("no row {name}"));
+            assert!(row.effects.contains(&STORE_CALL), "{name}");
+        }
+    }
 }
