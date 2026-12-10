@@ -934,6 +934,16 @@ mod tests {
         drop(held);
     }
 
+    // Real git: two clones of one name held together.
+    #[test_id(tlpim4p)]
+    #[test]
+    fn two_checkouts_of_one_name_in_one_process_hold_trees_of_their_own() {
+        let (_t, root, tip) = repo_with_fences("fence-own-trees", "step bash spira/ok.sh\n");
+        let a = Checkout::of(&root, &tip, "gate", None).unwrap();
+        let b = Checkout::of(&root, &tip, "gate", None).unwrap();
+        assert_ne!(a.tree, b.tree);
+    }
+
     // Real bash and git: concurrent runs of one fence name in one process.
     #[test_id(t87rdfx)]
     #[test]
