@@ -1741,14 +1741,12 @@ name = "reconciler"
 version = "1.0.0"
 dependencies = [
  "incident",
- "libc",
  "reconciler-engine",
  "runtime",
  "sentinel",
  "serde",
  "serde_json",
  "spira-config",
- "spira-ctrl",
  "spira-desired-state",
  "spira-otel",
  "spira-pub",
@@ -2040,8 +2038,6 @@ dependencies = [
  "cr",
  "decider",
  "design-review",
- "install",
- "libc",
  "mail",
  "margin-client",
  "reconciler",
@@ -2452,6 +2448,27 @@ dependencies = [
  "task-kernel",
  "testkit",
  "watchtower",
+]
+
+[[package]]
+name = "source-host"
+version = "0.1.0"
+dependencies = [
+ "deciders",
+ "install",
+ "libc",
+ "ports",
+ "reconciler",
+ "release",
+ "runtime",
+ "serde",
+ "serde_json",
+ "spira-config",
+ "spira-ctrl",
+ "spira-otel",
+ "spira-test-id",
+ "testkit",
+ "unit-run",
 ]
 
 [[package]]

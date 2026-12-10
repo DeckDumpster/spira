@@ -1,0 +1,178 @@
+//! A host for the program's tests: every answer from its fields, every call recorded.
+
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+use std::sync::Mutex;
+
+use deciders::host_wire::Activation;
+
+use crate::read::{Host, Listing, Memo};
+
+pub struct Fake {
+    pub config: BTreeMap<String, String>,
+    pub run: PathBuf,
+    pub home: PathBuf,
+    /// Read the halt from `run` as the real host does; otherwise nothing is held.
+    pub held_from_run: bool,
+    pub enabled: Vec<String>,
+    pub listing: Result<Listing, String>,
+    pub file_states: BTreeMap<String, String>,
+    pub free: BTreeMap<String, i64>,
+    /// What podman prints, by its first argument; a missing one failed.
+    pub podman_out: BTreeMap<String, String>,
+    pub server: Option<String>,
+    pub sessions: Vec<String>,
+    pub panes: String,
+    pub hooks: String,
+    /// A program whose every run fails.
+    pub failing: Option<String>,
+    pub calls: Mutex<Vec<String>>,
+    pub memo: Mutex<Memo>,
+}
+
+impl Default for Fake {
+    fn default() -> Self {
+        Fake {
+            config: BTreeMap::new(),
+            run: PathBuf::new(),
+            home: PathBuf::new(),
+            held_from_run: false,
+            enabled: vec![],
+            listing: Ok(Listing::default()),
+            file_states: BTreeMap::new(),
+            free: BTreeMap::new(),
+            podman_out: BTreeMap::new(),
+            server: None,
+            sessions: vec![],
+            panes: String::new(),
+            hooks: String::new(),
+            failing: None,
+            calls: Mutex::default(),
+            memo: Mutex::default(),
+        }
+    }
+}
+
+impl Fake {
+    fn call(&self, line: String) {
+        self.calls.lock().unwrap().push(line);
+    }
+
+    fn with(&self, prefix: &str) -> Vec<String> {
+        self.calls
+            .lock()
+            .unwrap()
+            .iter()
+            .filter_map(|c| c.strip_prefix(prefix).map(String::from))
+            .collect()
+    }
+
+    pub fn podman_asked(&self, first: &str) -> usize {
+        self.with("podman ")
+            .iter()
+            .filter(|c| c.split(' ').next() == Some(first))
+            .count()
+    }
+
+    pub fn tmux_asked(&self) -> Vec<String> {
+        self.with("tmux ")
+    }
+
+    pub fn ran(&self) -> Vec<String> {
+        self.with("run ")
+    }
+}
+
+impl Host for Fake {
+    fn cfg(&self, key: &str) -> Result<String, String> {
+        self.config
+            .get(key)
+            .cloned()
+            .ok_or_else(|| format!("{key} unknown"))
+    }
+
+    fn run_dir(&self) -> Result<PathBuf, String> {
+        Ok(self.run.clone())
+    }
+
+    fn home(&self) -> Result<PathBuf, String> {
+        Ok(self.home.clone())
+    }
+
+    fn held(&self) -> Option<String> {
+        self.held_from_run
+            .then(|| reconciler::held_in(&self.run))
+            .flatten()
+    }
+
+    fn enabled(&self, _: &str) -> Vec<String> {
+        self.enabled.clone()
+    }
+
+    fn listing(&self) -> Result<Listing, String> {
+        self.listing.clone()
+    }
+
+    fn file_state(&self, unit: &str) -> Result<String, String> {
+        self.file_states
+            .get(unit)
+            .cloned()
+            .ok_or_else(|| format!("no state for {unit}"))
+    }
+
+    fn activation(&self) -> Result<Option<Activation>, String> {
+        Ok(None)
+    }
+
+    fn free_pct(&self, path: &str) -> Option<i64> {
+        self.free.get(path).copied()
+    }
+
+    fn podman(&self, args: &[&str]) -> Option<String> {
+        self.call(format!("podman {}", args.join(" ")));
+        self.podman_out.get(args[0]).cloned()
+    }
+
+    fn tmux_ok(&self, args: &[&str]) -> bool {
+        self.call(format!("tmux {}", args.join(" ")));
+        let session = args.last().map(|s| s.trim_start_matches('='));
+        session.is_some_and(|s| self.sessions.iter().any(|h| h == s))
+    }
+
+    fn tmux(&self, args: &[&str]) -> String {
+        self.call(format!("tmux {}", args.join(" ")));
+        if args[0] == "list-panes" {
+            self.panes.clone()
+        } else {
+            self.hooks.clone()
+        }
+    }
+
+    fn tmux_server(&self) -> Option<String> {
+        self.server.clone()
+    }
+
+    fn on_main(&self, _: &Path) -> Option<bool> {
+        None
+    }
+
+    fn run(&self, program: &str, args: &[&str]) -> Result<(), String> {
+        self.call(
+            format!("run {program} {}", args.join(" "))
+                .trim_end()
+                .to_string(),
+        );
+        match &self.failing {
+            Some(p) if p == program => Err(format!("{program} failed")),
+            _ => Ok(()),
+        }
+    }
+
+    fn seams(&self) -> Result<reconciler::Seams, String> {
+        Ok(reconciler::Seams::bare())
+    }
+
+    fn memo(&self) -> &Mutex<Memo> {
+        &self.memo
+    }
+}

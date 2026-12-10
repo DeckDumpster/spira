@@ -1,0 +1,844 @@
+//! The readings: each fact is what the host says now, and the deciding is the row's. A reading
+//! taken while the world is halted or the remedies lane is stopped carries why, so the row takes
+//! no step on it.
+
+use std::collections::BTreeMap;
+use std::ffi::CString;
+use std::fs;
+use std::os::unix::fs::MetadataExt;
+use std::os::unix::io::AsRawFd;
+use std::path::{Path, PathBuf};
+use std::sync::Mutex;
+use std::time::UNIX_EPOCH;
+
+use deciders::host_wire::{
+    Activation, CockpitAsk, CockpitSeen, DiskAsk, DiskSeen, ImagesSeen, LockSeen, LocksSeen,
+    PathSeen, ReleaseSeen, UnitSeen, UnitsSeen,
+};
+use spira_config::cockpit_hooks;
+use unit_run::dbus::{bus_path, Conn, Val};
+
+const SYSTEMD: &str = "org.freedesktop.systemd1";
+const MANAGER_PATH: &str = "/org/freedesktop/systemd1"; // not a path: a D-Bus object path
+const MANAGER: &str = "org.freedesktop.systemd1.Manager";
+
+/// What the user manager lists: each loaded unit's active state, and each unit file's state.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Listing {
+    pub active: BTreeMap<String, String>,
+    pub files: BTreeMap<String, String>,
+}
+
+/// What the program has kept between messages: podman's storage root, when its `info` last
+/// failed, and the last dangling count with the storage stamp it was counted under; the cockpit
+/// identity last found whole.
+#[derive(Default)]
+pub struct Memo {
+    graph_root: Option<String>,
+    podman_failed_s: Option<u64>,
+    dangling: Option<(String, u64)>,
+    cockpit_whole: Option<String>,
+}
+
+/// Everything outside the program a reading or a step goes through.
+pub trait Host: Sync {
+    fn cfg(&self, key: &str) -> Result<String, String>;
+    fn run_dir(&self) -> Result<PathBuf, String>;
+    fn home(&self) -> Result<PathBuf, String>;
+    /// Why no step may be taken now, if one may not.
+    fn held(&self) -> Option<String> {
+        match self.run_dir() {
+            Ok(run) => reconciler::held_in(&run),
+            Err(e) => Some(format!("reconciler: refused — {e}")),
+        }
+    }
+    /// The installed names of every unit the installer enables.
+    fn enabled(&self, instance: &str) -> Vec<String>;
+    fn listing(&self) -> Result<Listing, String>;
+    /// A unit file's state, asked of systemd when the listing has none.
+    fn file_state(&self, unit: &str) -> Result<String, String>;
+    fn activation(&self) -> Result<Option<Activation>, String>;
+    fn free_pct(&self, path: &str) -> Option<i64>;
+    /// What podman printed for `args`, when it exited zero.
+    fn podman(&self, args: &[&str]) -> Option<String>;
+    fn tmux_ok(&self, args: &[&str]) -> bool;
+    fn tmux(&self, args: &[&str]) -> String;
+    fn tmux_server(&self) -> Option<String>;
+    /// Whether the checkout at `path` is on `main`; none when its branch is unreadable.
+    fn on_main(&self, path: &Path) -> Option<bool>;
+    /// Runs one step's program; the error names it and how it failed.
+    fn run(&self, program: &str, args: &[&str]) -> Result<(), String>;
+    /// The program a step names, resolved as the reconciler's seams resolve it.
+    fn seams(&self) -> Result<reconciler::Seams, String>;
+    fn memo(&self) -> &Mutex<Memo>;
+}
+
+fn memo(host: &dyn Host) -> std::sync::MutexGuard<'_, Memo> {
+    host.memo().lock().unwrap_or_else(|p| p.into_inner())
+}
+
+/// The suspension covering `unit`, as `<subject>: <reason>`. A subject names a unit by its full
+/// name, its name without the extension, or that without the instance suffix.
+fn suspension(ctrl: &spira_ctrl::CtrlData, instance: &str, unit: &str) -> Option<String> {
+    let subjects = [
+        unit.to_string(),
+        unit.rsplit_once('.')
+            .map_or_else(|| unit.to_string(), |(b, _)| b.to_string()),
+        spira_ctrl::subject_of_masked_unit(unit, instance),
+    ];
+    subjects
+        .into_iter()
+        .find_map(|s| spira_ctrl::reason(ctrl, &s).map(|r| format!("{s}: {r}")))
+}
+
+fn state_word(verb: &str, unit: &str, word: Result<String, String>) -> Result<String, String> {
+    let word = word?;
+    if reconciler::is_state_word(&word) {
+        Ok(word)
+    } else {
+        Err(format!(
+            "systemd {verb} {unit}: unrecognised state {word:?}"
+        ))
+    }
+}
+
+/// `units.read`: every unit the installer enables but the scheduler's own, its suspension and its
+/// state, and the running activation when a wanted daemon is activating.
+pub fn units(host: &dyn Host) -> UnitsSeen {
+    let held = host.held();
+    let instance = host.cfg("SPIRA_INSTANCE").unwrap_or_default();
+    let own = spira_config::unit::unit_name("runtime", "service", &instance);
+    let ctrl = host
+        .cfg("SPIRA_CTRL")
+        .and_then(|p| spira_ctrl::read(Path::new(&p)).map_err(|e| e.to_string()))
+        .unwrap_or_else(|_| spira_ctrl::CtrlData::new());
+    let store = reconciler::Seams::bare().store_unit;
+    let names: Vec<String> = host
+        .enabled(&instance)
+        .into_iter()
+        .filter(|u| !u.is_empty() && *u != own)
+        .collect();
+    let mut seen = UnitsSeen {
+        held,
+        ..UnitsSeen::default()
+    };
+    let listing = host.listing();
+    for name in names {
+        let suspended = suspension(&ctrl, &instance, &name);
+        let (enabled, active) = match (&listing, &suspended) {
+            (Ok(l), None) => (
+                state_word(
+                    "is-enabled",
+                    &name,
+                    l.files
+                        .get(&name)
+                        .cloned()
+                        .map_or_else(|| host.file_state(&name), Ok),
+                ),
+                state_word(
+                    "is-active",
+                    &name,
+                    Ok(l.active
+                        .get(&name)
+                        .cloned()
+                        .unwrap_or_else(|| "inactive".into())),
+                ),
+            ),
+            _ => (Err("not read".into()), Err("not read".into())),
+        };
+        seen.units.push(UnitSeen {
+            store: name == store,
+            name,
+            suspended,
+            enabled,
+            active,
+        });
+    }
+    if let Err(e) = listing {
+        seen.unlisted = Some(e);
+        return seen;
+    }
+    let activating = seen.units.iter().any(|u| {
+        !u.store
+            && u.suspended.is_none()
+            && !u.name.ends_with(".timer")
+            && u.active.as_deref() == Ok("activating")
+    });
+    if activating {
+        seen.activation = Some(host.activation());
+    }
+    seen
+}
+
+/// `disk.read`: free space on the operator's paths, the store's data directory and podman's
+/// storage root, each once.
+pub fn disk(host: &dyn Host, ask: &DiskAsk, now_s: u64) -> DiskSeen {
+    let store = host.cfg("SPIRA_DOLT_DATA").unwrap_or_default();
+    let mut paths: Vec<String> = ask.paths.clone();
+    paths.extend(Some(store.clone()).filter(|s| !s.is_empty()));
+    paths.extend(graph_root(host, now_s));
+    let mut out: Vec<PathSeen> = vec![];
+    for path in paths {
+        if out.iter().any(|p| p.path == path) {
+            continue;
+        }
+        out.push(PathSeen {
+            free_pct: host.free_pct(&path),
+            configured: ask.paths.contains(&path),
+            store: !store.is_empty() && Path::new(&path) == Path::new(&store),
+            path,
+        });
+    }
+    DiskSeen {
+        held: host.held(),
+        paths: out,
+    }
+}
+
+/// podman's storage root, or none when podman is absent or did not answer. A named root is kept
+/// for good, being configuration; a failure is not asked again within the grace.
+fn graph_root(host: &dyn Host, now_s: u64) -> Option<String> {
+    let grace = host
+        .cfg("SPIRA_RECONCILER_GRACE_SECS")
+        .ok()
+        .and_then(|g| g.trim().parse::<u64>().ok())
+        .unwrap_or(0);
+    {
+        let m = memo(host);
+        if m.graph_root.is_some() {
+            return m.graph_root.clone();
+        }
+        if m.podman_failed_s
+            .is_some_and(|at| now_s.saturating_sub(at) < grace)
+        {
+            return None;
+        }
+    }
+    let root = host
+        .podman(&["info", "--format", "{{.Store.GraphRoot}}"])
+        .map(|r| r.trim().to_string())
+        .filter(|r| !r.is_empty());
+    let mut m = memo(host);
+    match &root {
+        Some(r) => m.graph_root = Some(r.clone()),
+        None => m.podman_failed_s = Some(now_s),
+    }
+    root
+}
+
+fn images_stamp(graph_root: &str) -> Option<String> {
+    let mut stamps: Vec<String> = fs::read_dir(graph_root)
+        .ok()?
+        .filter_map(Result::ok)
+        .filter(|e| e.file_name().to_string_lossy().ends_with("-images"))
+        .filter_map(|e| {
+            let m = fs::metadata(e.path().join("images.json")).ok()?;
+            Some(format!(
+                "{}:{}.{}:{}",
+                e.file_name().to_string_lossy(),
+                m.mtime(),
+                m.mtime_nsec(),
+                m.len()
+            ))
+        })
+        .collect();
+    stamps.sort();
+    (!stamps.is_empty()).then(|| stamps.join(","))
+}
+
+/// What moves when the store's images do, from stats alone: the image indexes, else the root's
+/// own mtime; none when the root cannot be stat'ed, and then the count is asked every time.
+fn storage_stamp(graph_root: &str) -> Option<String> {
+    images_stamp(graph_root).or_else(|| {
+        fs::metadata(graph_root)
+            .ok()
+            .map(|m| format!("root:{}.{}", m.mtime(), m.mtime_nsec()))
+    })
+}
+
+/// `images.read`: podman's dangling images, counted again only when the store's images moved.
+pub fn images(host: &dyn Host, now_s: u64) -> ImagesSeen {
+    let held = host.held();
+    let Some(root) = graph_root(host, now_s) else {
+        return ImagesSeen {
+            held,
+            ..ImagesSeen::default()
+        };
+    };
+    let key = storage_stamp(&root).map(|s| format!("{root}:{s}"));
+    let kept = memo(host)
+        .dangling
+        .clone()
+        .filter(|(k, _)| key.as_ref() == Some(k))
+        .map(|(_, n)| n);
+    let dangling = kept.or_else(|| {
+        let n = host
+            .podman(&["images", "--quiet", "--filter", "dangling=true"])
+            .map(|o| o.lines().filter(|l| !l.trim().is_empty()).count() as u64)?;
+        if let Some(key) = &key {
+            memo(host).dangling = Some((key.clone(), n));
+        }
+        Some(n)
+    });
+    ImagesSeen {
+        held,
+        root: Some(root),
+        dangling,
+    }
+}
+
+/// `cockpit.read`: the cockpit's state, down to the first thing missing. A server whose identity,
+/// sessions, dashboards and change stamp are what they were when it was last found whole is
+/// whole without asking tmux again.
+pub fn cockpit(host: &dyn Host, ask: &CockpitAsk) -> CockpitSeen {
+    let held = host.held();
+    let run = host.run_dir().unwrap_or_default();
+    if run.join("cockpit.down").exists() {
+        return CockpitSeen {
+            held,
+            stood_down: true,
+            ..CockpitSeen::default()
+        };
+    }
+    let Some(server) = host.tmux_server() else {
+        return CockpitSeen {
+            held,
+            ..CockpitSeen::default()
+        };
+    };
+    let moved = fs::metadata(cockpit_hooks::stamp(&run)).map_or_else(
+        |_| "absent".to_string(),
+        |m| format!("{}.{}", m.mtime(), m.mtime_nsec()),
+    );
+    let identity = format!(
+        "{server}:{}:{}:{moved}",
+        ask.sessions.join(","),
+        ask.dashboards.join(",")
+    );
+    let mut seen = CockpitSeen {
+        held,
+        server_up: true,
+        ..CockpitSeen::default()
+    };
+    if memo(host).cockpit_whole.replace(String::new()).as_ref() == Some(&identity) {
+        memo(host).cockpit_whole = Some(identity);
+        seen.tags = ask.dashboards.clone();
+        return seen;
+    }
+    let dash = ask.sessions.first().map_or("brain", String::as_str);
+    for s in ask.sessions.iter().map(String::as_str).chain(["cockpit"]) {
+        if !host.tmux_ok(&["has-session", "-t", &format!("={s}")]) {
+            seen.missing_session = Some(s.to_string());
+            return seen;
+        }
+    }
+    seen.tags = host
+        .tmux(&[
+            "list-panes",
+            "-t",
+            &format!("{dash}:0"),
+            "-F",
+            "#{@cockpit}",
+        ])
+        .lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty())
+        .map(String::from)
+        .collect();
+    if ask.dashboards.iter().any(|d| !seen.tags.contains(d)) {
+        return seen;
+    }
+    let hooks = host.tmux(&cockpit_hooks::SHOW);
+    seen.missing_hook = cockpit_hooks::missing(&hooks, &run)
+        .first()
+        .map(|(name, _)| name.to_string());
+    if seen.missing_hook.is_none() {
+        memo(host).cockpit_whole = Some(identity);
+    }
+    seen
+}
+
+/// `release.read`: where the harness home and `releases/current` resolve to, and whether the home
+/// is on `main`.
+pub fn release(host: &dyn Host) -> ReleaseSeen {
+    let home = host.home().ok().and_then(|h| fs::canonicalize(h).ok());
+    let current = host
+        .cfg("SPIRA_RELEASES")
+        .ok()
+        .filter(|r| !r.is_empty())
+        .and_then(|r| fs::canonicalize(Path::new(&r).join("current")).ok());
+    let on_main = host.home().ok().and_then(|h| host.on_main(&h));
+    let text = |p: PathBuf| p.to_string_lossy().into_owned();
+    ReleaseSeen {
+        held: host.held(),
+        home: home.map(text),
+        current: current.map(text),
+        on_main,
+    }
+}
+
+/// Whether someone else holds `file`'s lock: taken at once and released when no one does.
+fn held_by_another(file: &fs::File) -> bool {
+    // SAFETY: flock on a descriptor this function's caller owns.
+    let held = unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } != 0;
+    if !held {
+        // SAFETY: as above; releases the lock just taken.
+        unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_UN) };
+    }
+    held
+}
+
+/// `queue-locks.read`: each queue lock someone holds, with the newer mtime of it and its heartbeat.
+pub fn locks(host: &dyn Host) -> LocksSeen {
+    let queue = PathBuf::from(host.cfg("SPIRA_QUEUE_DIR").unwrap_or_default());
+    let mut repos: Vec<String> = fs::read_dir(&queue)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter(|e| e.path().is_dir())
+        .filter_map(|e| e.file_name().to_str().map(String::from))
+        .collect();
+    repos.sort();
+    let mut seen = LocksSeen {
+        held: host.held(),
+        locks: vec![],
+    };
+    for repo in repos {
+        let lock = queue.join(&repo).join("lock");
+        let Ok(file) = fs::File::open(&lock) else {
+            continue;
+        };
+        if !held_by_another(&file) {
+            continue;
+        }
+        let mtime = [lock.clone(), queue.join(&repo).join("lock.beat")]
+            .iter()
+            .filter_map(|p| fs::metadata(p).ok()?.modified().ok())
+            .filter_map(|t| t.duration_since(UNIX_EPOCH).ok())
+            .map(|d| d.as_secs())
+            .max();
+        seen.locks.push(LockSeen { repo, mtime });
+    }
+    seen
+}
+
+/// The host as the harness has it: systemd over D-Bus, statvfs, podman, tmux and git by name.
+#[derive(Default)]
+pub struct Real {
+    memo: Mutex<Memo>,
+}
+
+fn listing_of(bus: &str) -> Result<Listing, String> {
+    let mut conn = Conn::connect(bus)?;
+    let mut out = Listing::default();
+    let listed = conn.call(SYSTEMD, MANAGER_PATH, MANAGER, "ListUnits", None)?;
+    let Some(Val::Arr(units)) = listed.first() else {
+        return Err("ListUnits: unexpected reply".into());
+    };
+    for u in units {
+        if let Some(f) = u.fields() {
+            if let (Some(name), Some(state)) = (
+                f.first().and_then(Val::as_str),
+                f.get(3).and_then(Val::as_str),
+            ) {
+                out.active.insert(name.into(), state.into());
+            }
+        }
+    }
+    let listed = conn.call(SYSTEMD, MANAGER_PATH, MANAGER, "ListUnitFiles", None)?;
+    let Some(Val::Arr(entries)) = listed.first() else {
+        return Err("ListUnitFiles: unexpected reply".into());
+    };
+    for e in entries {
+        if let Some(f) = e.fields() {
+            if let (Some(path), Some(state)) = (
+                f.first().and_then(Val::as_str),
+                f.get(1).and_then(Val::as_str),
+            ) {
+                let name = path.rsplit('/').next().unwrap_or(path);
+                out.files.insert(name.into(), state.into());
+            }
+        }
+    }
+    Ok(out)
+}
+
+impl Host for Real {
+    fn cfg(&self, key: &str) -> Result<String, String> {
+        spira_config::process::cfg(key)
+    }
+
+    fn run_dir(&self) -> Result<PathBuf, String> {
+        spira_config::resolve::run_dir_for_process()
+    }
+
+    fn home(&self) -> Result<PathBuf, String> {
+        spira_config::resolve::locate_home_for_process()
+    }
+
+    fn enabled(&self, instance: &str) -> Vec<String> {
+        install::bootstrap::manifest_from_env(instance)
+            .map(|m| m.enable(instance))
+            .unwrap_or_default()
+    }
+
+    fn listing(&self) -> Result<Listing, String> {
+        listing_of(&bus_path()?)
+    }
+
+    fn file_state(&self, unit: &str) -> Result<String, String> {
+        let mut conn = Conn::connect(&bus_path()?)?;
+        let reply = conn.call(
+            SYSTEMD,
+            MANAGER_PATH,
+            MANAGER,
+            "GetUnitFileState",
+            Some(unit),
+        )?;
+        reply
+            .first()
+            .and_then(Val::as_str)
+            .map(str::to_string)
+            .ok_or_else(|| format!("GetUnitFileState {unit}: no state in reply"))
+    }
+
+    fn activation(&self) -> Result<Option<Activation>, String> {
+        let run = self.run_dir()?;
+        release::waiting::query(&run.join("release")).map(|w| {
+            w.map(|w| Activation {
+                sha: w.sha,
+                units: w.units,
+            })
+        })
+    }
+
+    fn free_pct(&self, path: &str) -> Option<i64> {
+        let c = CString::new(path).ok()?;
+        // SAFETY: a zeroed statvfs is a valid out-parameter, and `c` is a NUL-terminated path.
+        let mut s: libc::statvfs = unsafe { std::mem::zeroed() };
+        if unsafe { libc::statvfs(c.as_ptr(), &mut s) } != 0 {
+            return None;
+        }
+        let frsize = s.f_frsize as u128;
+        let total = s.f_blocks as u128 * frsize / 1024;
+        let avail = s.f_bavail as u128 * frsize / 1024;
+        (total > 0).then(|| (avail * 100 / total) as i64)
+    }
+
+    fn podman(&self, args: &[&str]) -> Option<String> {
+        reconciler::run_cmd_stdout("podman", args).ok()
+    }
+
+    fn tmux_ok(&self, args: &[&str]) -> bool {
+        reconciler::run_cmd_ok("tmux", args)
+    }
+
+    fn tmux(&self, args: &[&str]) -> String {
+        reconciler::run_cmd("tmux", args)
+    }
+
+    fn tmux_server(&self) -> Option<String> {
+        cockpit_hooks::server_identity()
+    }
+
+    fn on_main(&self, path: &Path) -> Option<bool> {
+        if let Some(branch) = spira_config::git_refs::head_branch(path) {
+            return Some(branch == "main");
+        }
+        if !path.ancestors().any(|dir| dir.join(".git").exists()) {
+            return None;
+        }
+        let path = path.to_string_lossy();
+        reconciler::run_cmd_stdout("git", &["-C", &path, "rev-parse", "--abbrev-ref", "HEAD"])
+            .ok()
+            .map(|b| b.trim() == "main")
+    }
+
+    fn run(&self, program: &str, args: &[&str]) -> Result<(), String> {
+        reconciler::run_remedy_step(program, args)
+    }
+
+    fn seams(&self) -> Result<reconciler::Seams, String> {
+        reconciler::Seams::production()
+    }
+
+    fn memo(&self) -> &Mutex<Memo> {
+        &self.memo
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::field_reassign_with_default)]
+mod tests {
+    use std::collections::BTreeMap;
+
+    use super::*;
+    use crate::fake::Fake;
+
+    fn listing(active: &[(&str, &str)], files: &[(&str, &str)]) -> Listing {
+        let map = |pairs: &[(&str, &str)]| -> BTreeMap<String, String> {
+            pairs
+                .iter()
+                .map(|(k, v)| (k.to_string(), v.to_string()))
+                .collect()
+        };
+        Listing {
+            active: map(active),
+            files: map(files),
+        }
+    }
+
+    #[test_id(t5yjhcq)]
+    #[test]
+    fn each_enabled_unit_but_the_schedulers_own_is_read_from_the_listing() {
+        let mut host = Fake::default();
+        host.enabled = vec![
+            "spira-runtime-k.service".into(),
+            "a.service".into(),
+            "b.timer".into(),
+            "dolt-beads.service".into(),
+        ];
+        host.config.insert("SPIRA_INSTANCE".into(), "k".into());
+        host.listing = Ok(listing(
+            &[("a.service", "active")],
+            &[("a.service", "enabled")],
+        ));
+        host.file_states.insert("b.timer".into(), "disabled".into());
+        host.file_states
+            .insert("dolt-beads.service".into(), "enabled".into());
+        let seen = units(&host);
+        let names: Vec<_> = seen.units.iter().map(|u| u.name.as_str()).collect();
+        assert_eq!(names, ["a.service", "b.timer", "dolt-beads.service"]);
+        assert_eq!(seen.units[0].active, Ok("active".into()));
+        assert_eq!(seen.units[1].enabled, Ok("disabled".into()));
+        assert_eq!(
+            seen.units[1].active,
+            Ok("inactive".into()),
+            "an unlisted unit is inactive"
+        );
+        assert!(seen.units[2].store && !seen.units[0].store);
+        assert_eq!(seen.activation, None);
+    }
+
+    #[test_id(tdwg99e)]
+    #[test]
+    fn a_state_systemd_does_not_name_is_unreadable_and_an_unanswered_listing_reads_no_unit() {
+        let mut host = Fake::default();
+        host.enabled = vec!["a.service".into()];
+        host.listing = Ok(listing(
+            &[("a.service", "weird")],
+            &[("a.service", "enabled")],
+        ));
+        assert!(units(&host).units[0].active.is_err());
+        host.listing = Err("no bus".into());
+        let seen = units(&host);
+        assert_eq!(seen.unlisted.as_deref(), Some("no bus"));
+        assert!(seen.units[0].active.is_err());
+    }
+
+    #[test_id(tbrrxy3)]
+    #[test]
+    fn the_activation_is_read_only_when_a_wanted_daemon_is_activating() {
+        let mut host = Fake::default();
+        host.enabled = vec!["a.service".into()];
+        host.listing = Ok(listing(
+            &[("a.service", "activating")],
+            &[("a.service", "enabled")],
+        ));
+        assert_eq!(units(&host).activation, Some(Ok(None)));
+    }
+
+    #[test_id(tz2zv7s)]
+    #[test]
+    fn a_unit_the_operator_suspended_carries_its_reason() {
+        let dir = testkit::TempDir::new("source-host-ctrl");
+        let ctrl = dir.path().join("ctrl");
+        let mut data = spira_ctrl::CtrlData::new();
+        spira_ctrl::suspend(
+            &mut data,
+            "a",
+            "operator: maintenance",
+            "ops",
+            "2026-12-09",
+            "ops",
+        );
+        spira_ctrl::write_atomic(&ctrl, &data).unwrap();
+        let mut host = Fake::default();
+        host.enabled = vec!["a.service".into()];
+        host.config
+            .insert("SPIRA_CTRL".into(), ctrl.to_string_lossy().into());
+        let seen = units(&host);
+        assert_eq!(
+            seen.units[0].suspended.as_deref(),
+            Some("a: operator: maintenance")
+        );
+    }
+
+    #[test_id(tm3lcwh)]
+    #[test]
+    fn the_disk_reads_each_path_once_with_the_stores_and_podmans_beside_the_operators() {
+        let mut host = Fake::default();
+        host.config.insert("SPIRA_DOLT_DATA".into(), "dolt".into());
+        host.podman_out.insert("info".into(), "graph\n".into());
+        host.free.insert("var".into(), 40);
+        host.free.insert("dolt".into(), 3);
+        let seen = disk(
+            &host,
+            &DiskAsk {
+                paths: vec!["var".into(), "dolt".into()],
+            },
+            0,
+        );
+        let got: Vec<_> = seen
+            .paths
+            .iter()
+            .map(|p| (p.path.as_str(), p.free_pct, p.configured, p.store))
+            .collect();
+        assert_eq!(
+            got,
+            [
+                ("var", Some(40), true, false),
+                ("dolt", Some(3), true, true),
+                ("graph", None, false, false)
+            ]
+        );
+    }
+
+    #[test_id(tz823fv)]
+    #[test]
+    fn a_podman_info_that_failed_is_not_asked_again_within_the_grace() {
+        let mut host = Fake::default();
+        host.config
+            .insert("SPIRA_RECONCILER_GRACE_SECS".into(), "300".into());
+        assert_eq!(images(&host, 1_000).root, None);
+        assert_eq!(images(&host, 1_299).root, None);
+        assert_eq!(host.podman_asked("info"), 1);
+        images(&host, 1_300);
+        assert_eq!(host.podman_asked("info"), 2);
+    }
+
+    #[test_id(tyhx473)]
+    #[test]
+    fn dangling_images_are_counted_again_only_when_the_stores_images_moved() {
+        let dir = testkit::TempDir::new("source-host-graph");
+        let root = dir.path().to_string_lossy().into_owned();
+        fs::create_dir_all(dir.path().join("overlay-images")).unwrap();
+        fs::write(dir.path().join("overlay-images/images.json"), "[]").unwrap();
+        let mut host = Fake::default();
+        host.podman_out.insert("info".into(), root.clone());
+        host.podman_out.insert("images".into(), "a\nb\n".into());
+        assert_eq!(images(&host, 0).dangling, Some(2));
+        assert_eq!(images(&host, 0).dangling, Some(2));
+        assert_eq!(host.podman_asked("images"), 1);
+        fs::write(dir.path().join("overlay-images/images.json"), "[1]").unwrap();
+        images(&host, 0);
+        assert_eq!(host.podman_asked("images"), 2);
+    }
+
+    #[test_id(tqr7vw0)]
+    #[test]
+    fn a_cockpit_stood_down_or_without_a_server_says_so_and_asks_no_session() {
+        let dir = testkit::TempDir::new("source-host-cockpit");
+        let mut host = Fake::default();
+        host.run = dir.path().to_path_buf();
+        let ask = CockpitAsk {
+            sessions: vec!["desk".into()],
+            dashboards: vec!["board".into()],
+        };
+        assert!(!cockpit(&host, &ask).server_up);
+        fs::write(dir.path().join("cockpit.down"), "").unwrap();
+        assert!(cockpit(&host, &ask).stood_down);
+        assert!(host.tmux_asked().is_empty());
+    }
+
+    #[test_id(t0umw9x)]
+    #[test]
+    fn a_whole_cockpit_is_not_asked_about_again_until_something_moves() {
+        let dir = testkit::TempDir::new("source-host-cockpit-whole");
+        let mut host = Fake::default();
+        host.run = dir.path().to_path_buf();
+        host.server = Some("srv".into());
+        host.sessions = vec!["desk".into(), "cockpit".into()];
+        host.panes = "board\nqueue\n".into();
+        let all: String = cockpit_hooks::HOOKS
+            .iter()
+            .map(|(h, _)| format!("{h}[0] {}\n", cockpit_hooks::command(dir.path())))
+            .collect();
+        host.hooks = all;
+        let ask = CockpitAsk {
+            sessions: vec!["desk".into()],
+            dashboards: vec!["board".into()],
+        };
+        let whole = cockpit(&host, &ask);
+        assert_eq!((whole.missing_session, whole.missing_hook), (None, None));
+        let asked = host.tmux_asked().len();
+        let again = cockpit(&host, &ask);
+        assert_eq!(again.tags, ["board"]);
+        assert_eq!(host.tmux_asked().len(), asked, "held, nothing asked");
+        let gone = CockpitAsk {
+            sessions: vec!["desk".into(), "ops".into()],
+            dashboards: vec!["board".into()],
+        };
+        assert_eq!(
+            cockpit(&host, &gone).missing_session.as_deref(),
+            Some("ops")
+        );
+    }
+
+    #[test_id(tnbr778)]
+    #[test]
+    fn the_release_reading_resolves_the_home_and_the_current_release() {
+        let dir = testkit::TempDir::new("source-host-release");
+        let r9 = dir.path().join("releases/r9");
+        fs::create_dir_all(r9.join("spira")).unwrap();
+        std::os::unix::fs::symlink(&r9, dir.path().join("releases/current")).unwrap();
+        let mut host = Fake::default();
+        host.home = r9.join("spira");
+        host.config.insert(
+            "SPIRA_RELEASES".into(),
+            dir.path().join("releases").to_string_lossy().into(),
+        );
+        let seen = release(&host);
+        let canon = fs::canonicalize(&r9).unwrap();
+        assert_eq!(seen.current, Some(canon.to_string_lossy().into_owned()));
+        assert!(Path::new(seen.home.as_deref().unwrap()).starts_with(&canon));
+        assert_eq!(seen.on_main, None);
+    }
+
+    #[test_id(t55wrk2)]
+    #[test]
+    fn only_a_lock_another_process_holds_is_read_with_the_newer_of_its_mtimes() {
+        let dir = testkit::TempDir::new("source-host-locks");
+        for repo in ["free", "held"] {
+            fs::create_dir_all(dir.path().join(repo)).unwrap();
+            fs::write(dir.path().join(repo).join("lock"), "").unwrap();
+        }
+        let holder = fs::File::open(dir.path().join("held/lock")).unwrap();
+        // SAFETY: an exclusive lock on a descriptor this test owns, standing in for another holder.
+        assert_eq!(unsafe { libc::flock(holder.as_raw_fd(), libc::LOCK_EX) }, 0);
+        let mut host = Fake::default();
+        host.config.insert(
+            "SPIRA_QUEUE_DIR".into(),
+            dir.path().to_string_lossy().into(),
+        );
+        let seen = locks(&host);
+        assert_eq!(seen.locks.len(), 1);
+        assert_eq!(seen.locks[0].repo, "held");
+        assert!(seen.locks[0].mtime.is_some());
+        drop(holder);
+        assert!(locks(&host).locks.is_empty());
+    }
+
+    #[test_id(t7vys53)]
+    #[test]
+    fn a_halted_world_is_said_in_every_reading() {
+        let dir = testkit::TempDir::new("source-host-halt");
+        fs::write(dir.path().join("world.halted"), "").unwrap();
+        let mut host = Fake::default();
+        host.run = dir.path().to_path_buf();
+        host.held_from_run = true;
+        assert!(units(&host).held.is_some());
+        assert!(locks(&host).held.is_some());
+        assert!(release(&host).held.is_some());
+    }
+}

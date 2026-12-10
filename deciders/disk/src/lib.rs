@@ -1,0 +1,264 @@
+//! DISK: every path the operator names, the store's data directory and podman's storage root keep
+//! a floor of free space. A path under the floor is pruned: the build output of landed worktrees is
+//! reaped and podman's dangling images and unattached volumes are pruned, except the store's
+//! RAM-backed directory, which only an online collection of the live store frees.
+
+use decider::{Ask, Decider, Decision, Input, Row, Values};
+
+use crate::host_wire::{self as wire, Carry, DiskAsk, DiskSeen, HostRow, Judged, PathStep};
+use crate::row_hysteresis::{self as hysteresis, Limits};
+
+pub const NAME: &str = "disk";
+const PATHS_KEY: &str = "SPIRA_DISK_PATHS";
+const FLOOR_KEY: &str = "SPIRA_DISK_FLOOR_PCT";
+const ROW: HostRow = HostRow {
+    row: hysteresis::Row {
+        name: NAME,
+        resource: "disk",
+        verb: "prune-path",
+    },
+    read: wire::DISK_READ,
+    steps: true,
+};
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Config {
+    pub limits: Limits,
+    pub paths: Vec<String>,
+    pub floor_pct: i64,
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct Decide;
+
+fn judge(body: &str, floor: i64, now: u64) -> Result<Judged, String> {
+    let seen: DiskSeen =
+        serde_json::from_str(body).map_err(|e| format!("{}: unreadable: {e}", wire::DISK_READ))?;
+    if seen.held.is_some() {
+        return Ok(Judged::held());
+    }
+    let (mut gap, mut unreadable, mut steps) = (0.0, None, vec![]);
+    for p in &seen.paths {
+        match p.free_pct {
+            None if p.configured => {
+                unreadable.get_or_insert(format!("could not read free space for {}", p.path));
+            }
+            None => {}
+            Some(free) if free >= floor => {}
+            Some(free) => {
+                gap += ((floor - free) as f64).max(1.0);
+                let name = if p.store {
+                    wire::STORE_GC
+                } else {
+                    wire::DISK_PRUNE
+                };
+                let path = PathStep {
+                    path: p.path.clone(),
+                };
+                steps.push(wire::step(name, NAME, now, steps.len(), &path));
+            }
+        }
+    }
+    Ok(Judged::of(gap, unreadable, steps))
+}
+
+impl Decider for Decide {
+    type State = Carry;
+    type Config = Config;
+    const ROWS: &'static [Row] = &[];
+
+    fn configure(values: &Values) -> Result<Config, String> {
+        let raw = values.get(FLOOR_KEY)?;
+        Ok(Config {
+            limits: Limits::configure(values)?,
+            paths: values
+                .get(PATHS_KEY)?
+                .split_whitespace()
+                .map(String::from)
+                .collect(),
+            floor_pct: raw
+                .trim()
+                .parse::<u32>()
+                .map_err(|_| format!("{FLOOR_KEY} is not a valid value: {raw:?}"))?
+                .into(),
+        })
+    }
+
+    fn declares(&self) -> &[Ask] {
+        &[]
+    }
+
+    fn decide(&self, input: &Input<'_, Carry, Config>) -> Decision<Carry> {
+        let cfg = input.config;
+        let ask = DiskAsk {
+            paths: cfg.paths.clone(),
+        };
+        wire::turn(&ROW, input, &cfg.limits, &ask, |body| {
+            judge(body, cfg.floor_pct, input.now_ms)
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    use super::*;
+    use crate::host_wire::fixture::*;
+    use crate::host_wire::PathSeen;
+    use crate::row_hysteresis::fixture::{limits, values, BACKSTOP_MS, GRACE_MS, HANDOFF};
+
+    fn config() -> Config {
+        Decide::configure(&values(&[(PATHS_KEY, "var spool"), (FLOOR_KEY, "17")])).unwrap()
+    }
+
+    fn path(path: &str, free: Option<i64>, configured: bool, store: bool) -> PathSeen {
+        PathSeen {
+            path: path.into(),
+            free_pct: free,
+            configured,
+            store,
+        }
+    }
+
+    fn seen(paths: Vec<PathSeen>) -> DiskSeen {
+        DiskSeen { held: None, paths }
+    }
+
+    fn turn(seen: &DiskSeen) -> Decision<Carry> {
+        looked(
+            &Decide,
+            &config(),
+            1_000,
+            &Carry::default(),
+            &answered(wire::DISK_READ, seen),
+        )
+    }
+
+    #[test_id(t0qyr3q)]
+    #[test]
+    fn a_wake_asks_the_source_for_the_operators_paths() {
+        let d = turn_of(
+            &Decide,
+            &config(),
+            0,
+            &Carry::default(),
+            &decider::Event::Woke,
+        );
+        let [decider::Effect::Probe(p)] = &d.effects[..] else {
+            panic!("{:?}", d.effects)
+        };
+        assert_eq!(p.name, "source-host.disk.read");
+        assert_eq!(
+            serde_json::from_str::<serde_json::Value>(&p.input).unwrap(),
+            json!({"paths": ["var", "spool"]})
+        );
+    }
+
+    #[test_id(t8h2g48)]
+    #[test]
+    fn a_path_under_the_floor_is_pruned_and_the_gap_is_the_points_under_it() {
+        let d = turn(&seen(vec![
+            path("var", Some(10), true, false),
+            path("spool", Some(50), true, false),
+        ]));
+        assert_eq!(
+            steps(&d.effects),
+            [("host.disk.prune".to_string(), json!({"path": "var"}))]
+        );
+        assert_eq!(d.carry.keep.steps[0].gap_before, 7.0);
+    }
+
+    #[test_id(tk7kdwd)]
+    #[test]
+    fn the_stores_directory_under_the_floor_starts_its_collection_and_every_path_under_it_is_stepped_on(
+    ) {
+        let d = turn(&seen(vec![
+            path("var", Some(16), true, false),
+            path("dolt", Some(3), false, true),
+        ]));
+        assert_eq!(
+            steps(&d.effects),
+            [
+                ("host.disk.prune".to_string(), json!({"path": "var"})),
+                ("host.store.gc".to_string(), json!({"path": "dolt"}))
+            ]
+        );
+        assert_eq!(d.carry.keep.steps[0].gap_before, 15.0);
+    }
+
+    #[test_id(tt84yu4)]
+    #[test]
+    fn nothing_is_pruned_while_every_path_keeps_its_floor() {
+        let d = turn(&seen(vec![
+            path("var", Some(17), true, false),
+            path("graph", None, false, false),
+        ]));
+        assert!(d.effects.is_empty(), "{:?}", d.effects);
+    }
+
+    #[test_id(tssjeah)]
+    #[test]
+    fn an_operators_path_that_cannot_be_read_is_unreadable_and_a_derived_one_is_skipped() {
+        let d = turn(&seen(vec![path("var", None, true, false)]));
+        assert!(d.effects.is_empty());
+        assert!(d.carry.keep.unreadable.is_some());
+        let skipped = turn(&seen(vec![path("graph", None, false, false)]));
+        assert_eq!(skipped.carry.keep.unreadable, None);
+    }
+
+    #[test_id(t3h8njh)]
+    #[test]
+    fn no_step_is_taken_while_the_world_is_halted_or_the_remedies_lane_is_stopped() {
+        let mut s = seen(vec![path("var", Some(1), true, false)]);
+        s.held = Some("reconciler: remedies lane stopped".into());
+        let d = turn(&s);
+        assert!(d.effects.is_empty(), "{:?}", d.effects);
+    }
+
+    #[test_id(t1cnl6c)]
+    #[test]
+    fn a_source_reported_down_reaches_the_row_as_an_unread_reading_and_no_step_is_taken() {
+        let turns = standing(
+            &Decide,
+            &config(),
+            BACKSTOP_MS,
+            GRACE_MS,
+            &failed(wire::DISK_READ, "source-host did not answer"),
+        );
+        assert!(turns.iter().all(|d| steps(&d.effects).is_empty()));
+        let raised: Vec<_> = turns.iter().flat_map(|d| incidents(&d.effects)).collect();
+        assert_eq!(raised.len(), 1);
+        assert_eq!(raised[0].0, "reconciler:disk");
+    }
+
+    #[test_id(tps1jkm)]
+    #[test]
+    fn prunes_that_do_not_free_the_path_are_handed_to_an_incident_at_the_handoff_count() {
+        let answer = answered(
+            wire::DISK_READ,
+            &seen(vec![path("var", Some(5), true, false)]),
+        );
+        let turns = standing(&Decide, &config(), BACKSTOP_MS, 3_600_000, &answer);
+        assert_eq!(
+            turns.iter().flat_map(|d| steps(&d.effects)).count(),
+            HANDOFF as usize
+        );
+        let raised: Vec<_> = turns.iter().flat_map(|d| incidents(&d.effects)).collect();
+        assert_eq!(
+            raised,
+            [(
+                "reconciler:disk".to_string(),
+                "reconciler row disk: its steps do not close the gap".to_string()
+            )]
+        );
+    }
+
+    #[test_id(tv9e05q)]
+    #[test]
+    fn a_floor_that_is_not_a_number_is_refused_by_name() {
+        let why = Decide::configure(&values(&[(PATHS_KEY, ""), (FLOOR_KEY, "lots")])).unwrap_err();
+        assert!(why.contains(FLOOR_KEY), "{why}");
+        assert_eq!(config().limits, limits());
+    }
+}

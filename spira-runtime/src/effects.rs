@@ -26,12 +26,10 @@ pub struct Effects {
     pub memo: Arc<std::sync::Mutex<reconciler::Memo>>,
     /// The programs the reconciler launches and the bus it reads, when not the installed ones.
     pub seams: Option<reconciler::Seams>,
-    pub bus: Option<String>,
     /// The scheduler's status board, which the fleet check reads the sentinel's last pass from.
     pub board: Option<Arc<runtime::engine::StatusBoard>>,
     /// The `forge.changed` source's handles, which a Funnel-returned cause is given through; none outside the scheduler.
     pub forge_catchup: Option<runtime_host::sources::forge_catchup::Handles>,
-    pub enabled: OnceLock<String>,
     pub reconciling: AtomicBool,
     pub concierge_mail: Option<Arc<mail::env::Env>>,
     /// The mail environment as the process was given it: alarm asks and probes go under it.
