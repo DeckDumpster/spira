@@ -211,6 +211,9 @@ mod tests {
                     token: Rev::new(4, 1),
                     ttl_ms: 9000,
                 },
+                Op::LockRelease {
+                    key: "locks/round/r/b2".into(),
+                },
             ],
             else_ops: vec![Op::Put("faults/r/b/d".into(), Object::default())],
         };

@@ -1345,6 +1345,7 @@ mod incoming;
 mod mending;
 mod readiness;
 mod rounds;
+mod submits;
 
 pub use asks::{AskClose, AskRecord};
 pub use attempts::STALE_REFUSED;
@@ -1358,6 +1359,7 @@ pub use mending::MendRecord;
 pub use mending::{MendingRecord, Move, Stepped};
 pub use readiness::{Judged, Pass};
 pub use rounds::{Cut, Ran, Turned, Withdrawn};
+pub use submits::{Observed, Prepared, Settled};
 
 #[cfg(test)]
 mod tests;

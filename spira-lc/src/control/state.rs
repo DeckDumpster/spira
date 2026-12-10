@@ -29,6 +29,7 @@ pub fn is_verb(verb: &str) -> bool {
         || conditions::VERBS.contains(&verb)
         || incidents::VERBS.contains(&verb)
         || incoming::VERBS.contains(&verb)
+        || submits::VERBS.contains(&verb)
 }
 
 /// What one call carries besides its argv: the clock it is judged at and the request id its
@@ -60,6 +61,7 @@ pub fn run<B: Backend>(store: &Store<B>, args: &[String], call: &Call) -> (i32, 
         Some(v) if conditions::VERBS.contains(&v) => conditions::run(store, args, call),
         Some(v) if incidents::VERBS.contains(&v) => incidents::run(store, args, call),
         Some(v) if incoming::VERBS.contains(&v) => incoming::run(store, args, call),
+        Some(v) if submits::VERBS.contains(&v) => submits::run(store, args, call),
         Some("promote-filed") => promote(store, rest, call),
         other => (
             CANNOT_TELL,
@@ -846,6 +848,7 @@ mod incidents;
 mod incoming;
 mod mending;
 mod rounds;
+mod submits;
 
 /// `promote-filed <id> [--actor A]`: filing has finished, so the OPEN record becomes READY. A record
 /// already past OPEN is left as it is.

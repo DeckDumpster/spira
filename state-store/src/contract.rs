@@ -116,6 +116,11 @@ pub enum Op {
         token: Rev,
         ttl_ms: u64,
     },
+    /// Deletes the lock at `key`; pair it with the holder's `lock_check` so only the live
+    /// holder's own lock goes.
+    LockRelease {
+        key: String,
+    },
 }
 
 impl Op {
@@ -124,7 +129,8 @@ impl Op {
             Op::Put(k, _)
             | Op::Delete(k)
             | Op::LockAcquire { key: k, .. }
-            | Op::LockRenew { key: k, .. } => k,
+            | Op::LockRenew { key: k, .. }
+            | Op::LockRelease { key: k } => k,
         }
     }
 }
@@ -183,6 +189,11 @@ impl Txn {
             token: f.token,
             ttl_ms,
         });
+        self
+    }
+
+    pub fn lock_release(mut self, f: &Fence) -> Self {
+        self.ops.push(Op::LockRelease { key: f.key() });
         self
     }
 
@@ -491,7 +502,10 @@ fn lock_value(ttl_ms: u64) -> Object {
 /// `may_lock`: the branch may take locks, which only a txn's then-branch may.
 fn validate(ops: &[Op], may_lock: bool) -> Result<()> {
     for o in ops {
-        let lock = matches!(o, Op::LockAcquire { .. } | Op::LockRenew { .. });
+        let lock = matches!(
+            o,
+            Op::LockAcquire { .. } | Op::LockRenew { .. } | Op::LockRelease { .. }
+        );
         let refused = if lock {
             !may_lock || !o.key().starts_with(LOCKS_PREFIX)
         } else {
@@ -1352,7 +1366,7 @@ impl<B: Backend> Contract<B> {
                         op: "put",
                     })
                 }
-                Op::Delete(k) => match prev {
+                Op::Delete(k) | Op::LockRelease { key: k } => match prev {
                     None => {}
                     Some(p) if !p.value.metadata.finalizers.is_empty() => {
                         let mut v = p.value.clone();
