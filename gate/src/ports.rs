@@ -71,6 +71,8 @@ pub struct BuildsFor<'a> {
 pub struct TargetOutcome {
     pub line: String,
     pub build_dir: crate::telemetry::BuildDir,
+    /// Seconds spent waiting for a running prebuild; the caller leaves them out of `take_on`.
+    pub prebuild_wait_secs: Option<u64>,
 }
 
 /// The build directory a bead's builder submitted from, which a unit gate builds in when it can lease it.

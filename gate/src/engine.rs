@@ -166,6 +166,8 @@ struct State {
     /// The measured spans of the build directory's take-on and hand-on, once each has run.
     take_on_secs: std::cell::Cell<Option<u64>>,
     hand_on_secs: Option<u64>,
+    /// Seconds of the take-on spent waiting for a running prebuild, which `take_on` leaves out.
+    prebuild_wait_secs: std::cell::Cell<Option<u64>>,
     /// `release` or `tree`: where the branch trial's tools came from; empty when it needs none.
     tools_from: String,
     build_dir: String,
@@ -3375,7 +3377,12 @@ impl<'w, W: World> Trial<'w, W> {
                 path: &self.s.path,
             },
         );
-        self.s.take_on_secs.set(Some(w.now().saturating_sub(began)));
+        let took = w.now().saturating_sub(began);
+        let waited = prepared.as_ref().ok().and_then(|o| o.prebuild_wait_secs);
+        self.s.prebuild_wait_secs.set(waited);
+        self.s
+            .take_on_secs
+            .set(Some(took.saturating_sub(waited.unwrap_or(0))));
         match prepared {
             Ok(out) => {
                 w.eprint(&out.line);
@@ -3400,6 +3407,7 @@ impl<'w, W: World> Trial<'w, W> {
                 for (name, secs) in [
                     ("take_on", self.s.take_on_secs.get()),
                     ("hand_on", self.s.hand_on_secs),
+                    ("prebuild_wait", self.s.prebuild_wait_secs.get()),
                 ] {
                     if let Some(secs) = secs {
                         line.push_str(&format!(",{name}:{secs}"));

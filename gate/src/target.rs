@@ -199,9 +199,10 @@ pub fn prepare(
     let mut total: u64 = sizes.iter().map(|s| s.2).sum::<u64>() + own;
     let cap = lim.cap_mib * 1024 * 1024;
     let short = || free_mib(root).is_some_and(|f| f < lim.shed_free_mib);
+    let mut pooled = crate::warm::size(root);
     sizes.sort_by_key(|(p, _, _)| mtime(p));
     for (p, n, s) in sizes {
-        if total + crate::warm::size(root) <= cap && !short() {
+        if total + pooled <= cap && !short() {
             break;
         }
         if !lock_free(&trees_dir.join(format!("{n}.lock"))) || pinned(&p) || held(&n) {
@@ -213,10 +214,11 @@ pub fn prepare(
     }
     // The pool goes last, one claimable entry at a time, oldest first: an idle tree is rebuilt
     // cold by nobody, a pooled entry is what the next gate adopts.
-    while total + crate::warm::size(root) > cap || short() {
-        if !crate::warm::evict_oldest(root) {
+    while total + pooled > cap || short() {
+        let Some(freed) = crate::warm::evict_oldest(root) else {
             break;
-        }
+        };
+        pooled = pooled.saturating_sub(freed);
         out.pool_shed = true;
     }
 
