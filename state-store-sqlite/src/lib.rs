@@ -5559,7 +5559,7 @@ mod tests {
     #[test_id(tf2s4g8)]
     #[test]
     fn the_row_engine_migration_drops_its_records_and_only_those() {
-        let dir = testkit::TempDir::new("sqlite-reconciler-rows");
+        let dir = testkit::TempDir::new("sqlite-row-engine");
         let path = dir.path().join("r.db");
         let keep = ["reconciler/rowsx", "reconciler/row", "reconciler0", "lifecycle/a"];
         {
