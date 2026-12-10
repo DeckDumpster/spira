@@ -1,0 +1,458 @@
+//! A persona's session through `local` and through a registered adapter whose session runs in
+//! its own mount, pid and network namespace: same task, same store address, same exits.
+
+use spira_test_id::test_id;
+use std::cell::Cell;
+use std::collections::BTreeMap;
+use std::io::{BufRead, BufReader, Read, Write};
+use std::os::unix::net::{UnixListener, UnixStream};
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use dwarf::executor::{request_path, AdapterLauncher, Placement, Registered};
+use dwarf::session::{RealLauncher, SessionClock, SessionSpec, Stop, WallClock};
+use spira_store::session_door::{Binding, SessionDoor};
+
+const ITEM: &str = "sp-x";
+const BRANCH: &str = "spira/sp-x";
+const TASK: &str = "do the thing\nexactly\n";
+const SYSTEM: &str = "you are a builder\n";
+
+fn git(dir: &Path, args: &[&str]) -> String {
+    let out = Command::new("git")
+        .arg("-C")
+        .arg(dir)
+        .args(["-c", "user.name=t", "-c", "user.email=t@t"])
+        .args(args)
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "git {args:?}: {out:?}");
+    String::from_utf8(out.stdout).unwrap().trim().to_string()
+}
+
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum Where {
+    Local,
+    Registered,
+}
+
+/// What the store service saw: each request line, and the item branch's tip when a submit came.
+#[derive(Default)]
+struct Seen {
+    lines: Vec<String>,
+    tip_at_submit: Option<String>,
+}
+
+struct Rig {
+    root: testkit::TempDir,
+    repo: PathBuf,
+    run: PathBuf,
+    worktree: PathBuf,
+    adapter: PathBuf,
+    base: String,
+    upstream: PathBuf,
+    seen: Arc<Mutex<Seen>>,
+}
+
+impl Rig {
+    fn new() -> Rig {
+        let root = testkit::TempDir::new("executor");
+        let (repo, run) = (root.join("repo"), root.join("run"));
+        std::fs::create_dir_all(&repo).unwrap();
+        git(&repo, &["init", "-q", "-b", "main"]);
+        std::fs::write(repo.join("a.txt"), "a\n").unwrap();
+        git(&repo, &["add", "."]);
+        git(&repo, &["commit", "-q", "-m", "base"]);
+        let base = git(&repo, &["rev-parse", "HEAD"]);
+        let worktree = run.join("worktree").join(ITEM);
+        std::fs::create_dir_all(worktree.parent().unwrap()).unwrap();
+        git(
+            &repo,
+            &[
+                "worktree",
+                "add",
+                "-q",
+                "-b",
+                BRANCH,
+                worktree.to_str().unwrap(),
+            ],
+        );
+        let adapter = root.join("adapter");
+        std::fs::create_dir_all(adapter.join("worker")).unwrap();
+        testkit::write_exe(
+            adapter.join("adapter"),
+            include_str!("fixtures/executor-adapter.sh"),
+        );
+        std::fs::create_dir_all(root.join("out")).unwrap();
+        let upstream = root.join("upstream.sock");
+        let seen = Arc::new(Mutex::new(Seen::default()));
+        let listener = UnixListener::bind(&upstream).unwrap();
+        let (s, r) = (Arc::clone(&seen), repo.clone());
+        std::thread::spawn(move || {
+            for stream in listener.incoming().flatten() {
+                answer(stream, &s, &r);
+            }
+        });
+        Rig {
+            root,
+            repo,
+            run,
+            worktree,
+            adapter,
+            base,
+            upstream,
+            seen,
+        }
+    }
+
+    fn flag(&self, name: &str) {
+        std::fs::write(self.adapter.join(name), "").unwrap();
+    }
+
+    fn verbs(&self) -> Vec<String> {
+        std::fs::read_to_string(self.adapter.join("verbs"))
+            .unwrap_or_default()
+            .lines()
+            .map(String::from)
+            .collect()
+    }
+
+    fn out(&self) -> PathBuf {
+        self.root.join("out")
+    }
+
+    fn spec(&self, mode: &str, timeout: Option<u64>) -> SessionSpec {
+        let task = self.run.join(format!("{ITEM}.task.md"));
+        std::fs::write(&task, TASK).unwrap();
+        std::fs::write(self.run.join(format!("{ITEM}.system.md")), SYSTEM).unwrap();
+        let door = self.run.join(format!("{ITEM}.door.sock"));
+        let env = BTreeMap::from([
+            ("PATH".to_string(), std::env::var("PATH").unwrap()),
+            ("SPIRA_LC_SOCKET".to_string(), door.display().to_string()),
+            ("AGENT_MODE".to_string(), mode.to_string()),
+            ("AGENT_ITEM".to_string(), ITEM.to_string()),
+            ("AGENT_OUT".to_string(), self.out().display().to_string()),
+        ]);
+        let agent = self.root.join("agent.py");
+        std::fs::write(&agent, include_str!("fixtures/executor-agent.py")).unwrap();
+        SessionSpec {
+            prog: "python3".into(),
+            args: vec!["-I".into(), agent.display().to_string()],
+            stdin_file: task,
+            log: self.run.join(format!("{ITEM}.log")),
+            cwd: self.worktree.clone(),
+            env,
+            timeout,
+            halted: None,
+        }
+    }
+
+    fn registered(&self) -> Registered {
+        Registered {
+            name: "far".into(),
+            argv: vec![self.adapter.join("adapter").display().to_string()],
+        }
+    }
+
+    fn door(&self, at: Where) -> SessionDoor {
+        let sync = (at == Where::Registered).then(|| {
+            dwarf::executor::sync_before_submit(self.registered(), request_path(&self.run, ITEM))
+        });
+        SessionDoor::open_with(
+            &self.run.join(format!("{ITEM}.door.sock")),
+            &self.upstream,
+            Binding {
+                item: ITEM.into(),
+                persona: "builder".into(),
+                is_item_id: Box::new(|s| s.starts_with("sp-")),
+            },
+            sync,
+        )
+        .unwrap()
+    }
+
+    fn launcher(&self, at: Where, door: &SessionDoor) -> Box<dyn LaunchOn + '_> {
+        match at {
+            Where::Local => Box::new(RealLauncher),
+            Where::Registered => Box::new(AdapterLauncher {
+                exec: self.registered(),
+                place: Placement {
+                    bead: ITEM.into(),
+                    persona: "builder".into(),
+                    repo: self.repo.clone(),
+                    branch: BRANCH.into(),
+                    commit: self.base.clone(),
+                    store_address: door.path().to_path_buf(),
+                    run_dir: self.run.clone(),
+                    system_prompt: SYSTEM.into(),
+                    task: TASK.into(),
+                },
+            }),
+        }
+    }
+
+    /// The session's exit code and trace, with the door shut again as dwarf shuts it.
+    fn run(&self, at: Where, mode: &str, stop: &Stop) -> (i32, String) {
+        let door = self.door(at);
+        let rc = self
+            .launcher(at, &door)
+            .on(&self.spec(mode, None), stop, &WallClock::default());
+        drop(door);
+        (
+            rc,
+            std::fs::read_to_string(self.run.join(format!("{ITEM}.log"))).unwrap_or_default(),
+        )
+    }
+}
+
+trait LaunchOn: Sync {
+    fn on(&self, spec: &SessionSpec, stop: &Stop, clock: &dyn SessionClock) -> i32;
+}
+impl LaunchOn for RealLauncher {
+    fn on(&self, spec: &SessionSpec, stop: &Stop, clock: &dyn SessionClock) -> i32 {
+        self.run_on(spec, stop, clock)
+    }
+}
+impl LaunchOn for AdapterLauncher {
+    fn on(&self, spec: &SessionSpec, stop: &Stop, clock: &dyn SessionClock) -> i32 {
+        self.run_on(spec, stop, clock)
+    }
+}
+
+fn answer(stream: UnixStream, seen: &Mutex<Seen>, repo: &Path) {
+    let mut reader = BufReader::new(&stream);
+    let mut line = String::new();
+    if reader.read_line(&mut line).unwrap_or(0) == 0 {
+        return;
+    }
+    let mut s = seen.lock().unwrap();
+    if line.contains("\"submit\"") {
+        s.tip_at_submit = Some(git(repo, &["rev-parse", BRANCH]));
+    }
+    s.lines.push(line.trim().to_string());
+    let _ = (&stream).write_all(b"{\"exit_code\":0,\"len\":2}\nok");
+}
+
+fn commit_on_item_branch(rig: &Rig) -> Option<String> {
+    let tip = git(&rig.repo, &["rev-parse", BRANCH]);
+    (tip != rig.base).then_some(tip)
+}
+
+fn both() -> [(Where, Rig); 2] {
+    [(Where::Local, Rig::new()), (Where::Registered, Rig::new())]
+}
+
+#[test_id(tzn6e3k)]
+#[test]
+fn both_executors_give_the_agent_the_same_task_and_the_same_door_answers() {
+    let mut traces = Vec::new();
+    for (at, rig) in both() {
+        let (rc, log) = rig.run(at, "work", &Stop::default());
+        assert_eq!(rc, 7, "{at:?}: {log}");
+        assert!(log.starts_with(&format!("task:{TASK}")), "{at:?}: {log}");
+        let seen = rig.seen.lock().unwrap();
+        let notes: Vec<_> = seen.lines.iter().filter(|l| l.contains("note")).collect();
+        assert_eq!(
+            notes.len(),
+            1,
+            "{at:?}: only the item's own note: {:?}",
+            seen.lines
+        );
+        assert!(notes[0].contains(ITEM), "{at:?}");
+        assert!(
+            log.contains("foreign:") && log.contains("refused"),
+            "{at:?}: {log}"
+        );
+        traces.push(log);
+    }
+    assert_eq!(traces[0], traces[1], "the same bytes on both executors");
+}
+
+#[test_id(t2x9q4m)]
+#[test]
+fn a_commit_made_in_the_session_is_on_the_item_branch_when_its_submit_is_relayed() {
+    for (at, rig) in both() {
+        let (rc, log) = rig.run(at, "work", &Stop::default());
+        assert_eq!(rc, 7, "{at:?}: {log}");
+        let tip = rig.seen.lock().unwrap().tip_at_submit.clone();
+        let tip = tip.unwrap_or_else(|| panic!("{at:?}: no submit reached the service: {log}"));
+        assert_ne!(tip, rig.base, "{at:?}");
+        assert_eq!(
+            git(&rig.repo, &["show", &format!("{tip}:made.txt")]),
+            "made in the session",
+            "{at:?}"
+        );
+        assert_eq!(commit_on_item_branch(&rig), Some(tip), "{at:?}");
+        assert_eq!(
+            git(
+                &rig.worktree,
+                &["status", "--porcelain", "--untracked-files=no"]
+            ),
+            "",
+            "{at:?}: the item's worktree follows its branch"
+        );
+    }
+}
+
+#[test_id(tr3k8vp)]
+#[test]
+fn a_stop_ends_the_agent_and_its_child_and_reports_the_signal_on_both() {
+    for (at, rig) in both() {
+        let stop = Stop::default();
+        let (rc, log) = std::thread::scope(|sc| {
+            let run = sc.spawn(|| rig.run(at, "tree", &stop));
+            let pidfile = rig.out().join("child.pid");
+            let log = rig.run.join(format!("{ITEM}.log"));
+            for _ in 0..600 {
+                if std::fs::read_to_string(&log).is_ok_and(|t| t.contains("up\n"))
+                    && pidfile.exists()
+                {
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(50)); // clock-safe: caps a wait for the agent's own line in the trace
+            }
+            stop.record(15);
+            run.join().unwrap()
+        });
+        assert_eq!(rc, 128 + 15, "{at:?}: {log}");
+        assert!(log.contains("up\n"), "{at:?}: {log}");
+        if at == Where::Local {
+            let pid: i32 = std::fs::read_to_string(rig.out().join("child.pid"))
+                .unwrap()
+                .parse()
+                .unwrap();
+            let gone = (0..200).any(|_| {
+                // SAFETY: signal 0 only asks whether the process exists.
+                let dead = unsafe { libc::kill(pid, 0) } != 0;
+                if !dead {
+                    std::thread::sleep(Duration::from_millis(25)); // clock-safe: caps a wait for the child's exit after its group was signalled
+                }
+                dead
+            });
+            assert!(gone, "the child outlived the stop");
+        }
+    }
+}
+
+/// Passes virtual time only as the launcher pauses; a compile runs from 3s to 8s.
+struct Virtual {
+    at: Cell<Duration>,
+    flag: PathBuf,
+}
+
+impl Virtual {
+    fn mark(&self) {
+        let s = self.at.get().as_secs();
+        if (3..8).contains(&s) {
+            let _ = std::fs::write(&self.flag, "");
+        } else {
+            let _ = std::fs::remove_file(&self.flag);
+        }
+    }
+}
+
+impl SessionClock for Virtual {
+    fn now(&self) -> Duration {
+        self.at.get()
+    }
+    fn compiling(&self, _marks: &Path) -> bool {
+        self.flag.exists()
+    }
+    fn pause(&self, d: Duration) {
+        self.at.set(self.at.get() + d);
+        self.mark();
+        std::thread::yield_now();
+    }
+}
+
+#[test_id(tc7w1dn)]
+#[test]
+fn the_session_cap_reports_124_and_leaves_compile_time_out_on_both() {
+    for (at, rig) in both() {
+        let flag = rig.adapter.join("compiling");
+        let clock = Virtual {
+            at: Cell::new(Duration::ZERO),
+            flag,
+        };
+        let door = rig.door(at);
+        let rc = rig
+            .launcher(at, &door)
+            .on(&rig.spec("hang", Some(10)), &Stop::default(), &clock);
+        drop(door);
+        let log = std::fs::read_to_string(rig.run.join(format!("{ITEM}.log"))).unwrap();
+        assert_eq!(rc, 124, "{at:?}: {log}");
+        let said = log
+            .lines()
+            .find(|l| l.contains("session cap of 10s reached"))
+            .unwrap_or_else(|| panic!("{at:?}: {log}"));
+        let counted = |tail: &str| -> u64 {
+            said.split(tail)
+                .next()
+                .unwrap()
+                .rsplit(' ')
+                .next()
+                .unwrap()
+                .parse()
+                .unwrap()
+        };
+        let compiling = counted("s of them compiling");
+        assert!((4..=6).contains(&compiling), "{at:?}: {said}");
+        assert!(counted("s elapsed") >= 10 + compiling - 1, "{at:?}: {said}");
+    }
+}
+
+#[test_id(tp5h0uy)]
+#[test]
+fn an_executor_that_cannot_prepare_is_its_own_failure_and_no_session_starts() {
+    let rig = Rig::new();
+    rig.flag("fail-prepare");
+    let stop = Stop::default();
+    let (_, log) = rig.run(Where::Registered, "work", &stop);
+    let why = stop.executor_failure().expect("a failure is recorded");
+    assert!(why.contains("worker zone is full"), "{why}");
+    assert!(why.contains("far"), "{why}");
+    assert_eq!(log, "", "no session ran, here or on local");
+    assert_eq!(rig.verbs(), ["prepare", "stop"]);
+    assert!(rig.seen.lock().unwrap().lines.is_empty());
+}
+
+#[test_id(tq8d2jb)]
+#[test]
+fn a_session_lost_midway_is_the_executors_failure_is_stopped_and_cannot_change_anything_after() {
+    let rig = Rig::new();
+    rig.flag("lose-midway");
+    let stop = Stop::default();
+    let door = rig.door(Where::Registered);
+    let socket = door.path().to_path_buf();
+    let rc = rig.launcher(Where::Registered, &door).on(
+        &rig.spec("hang", None),
+        &stop,
+        &WallClock::default(),
+    );
+    drop(door);
+    assert_ne!(rc, 0);
+    let why = stop.executor_failure().expect("a failure is recorded");
+    assert!(why.contains("worker vanished"), "{why}");
+    assert!(
+        rig.verbs().contains(&"stop".to_string()),
+        "{:?}",
+        rig.verbs()
+    );
+    let mut late = UnixStream::connect(&socket);
+    if let Ok(s) = late.as_mut() {
+        let _ = s.write_all(b"[\"work\",\"sp-x\",\"note\",\"late\"]\n");
+        let mut sink = String::new();
+        let _ = s.read_to_string(&mut sink);
+    }
+    assert!(
+        rig.seen
+            .lock()
+            .unwrap()
+            .lines
+            .iter()
+            .all(|l| !l.contains("late")),
+        "a request from the lost session changed something"
+    );
+}
