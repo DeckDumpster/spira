@@ -1,13 +1,13 @@
 //! A decider's store reads stay inside what its `task.toml` declares: each decider's reads are
 //! made through the scheduler against a served store, and every prefix the store recorded for it
-//! must start with one its declaration names as a wake or a read. As the wake audit does, a
-//! declaration that names no prefix is not held to a list.
+//! must start with one its declaration names as a wake or a read, by the wake audit's own rule.
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use runtime::taskrig::TaskRig;
 use runtime_host::facts::{StoreFacts, FETCH_BOUND};
+use runtime_watchers::wake_audit;
 use spira_runtime::groups;
 use testkit::lc_store::LcStore;
 
@@ -20,22 +20,6 @@ fn declared(task: &str) -> Option<Vec<&'static str>> {
     let d = groups::DECLARED.iter().find(|d| d.name == task)?;
     let prefixes: Vec<&str> = d.wakes.iter().chain(d.reads).copied().collect();
     (!prefixes.is_empty()).then_some(prefixes)
-}
-
-fn undeclared(read: &BTreeMap<String, Vec<String>>) -> Vec<String> {
-    let mut out = vec![];
-    for (task, prefixes) in read {
-        let Some(d) = declared(task) else {
-            continue;
-        };
-        out.extend(
-            prefixes
-                .iter()
-                .filter(|p| !d.iter().any(|w| p.starts_with(w)))
-                .map(|p| format!("{task} {p}")),
-        );
-    }
-    out
 }
 
 #[test_id(tm688r1)]
@@ -70,8 +54,12 @@ fn every_store_read_a_decider_declares_falls_under_a_prefix_its_declaration_name
         "every decider that declares a read is recorded reading, or silence proves nothing: \
          made {made:?}, unrecorded {unrecorded:?}"
     );
+    let undeclared: Vec<String> = wake_audit::undeclared(&read, declared)
+        .into_iter()
+        .map(|u| format!("{} {}", u.task, u.prefix))
+        .collect();
     assert_eq!(
-        undeclared(&read),
+        undeclared,
         Vec::<String>::new(),
         "(task prefix) read and not declared in the decider's task.toml wakes or reads"
     );
