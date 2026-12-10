@@ -49,6 +49,16 @@ fn env_of(config: &BTreeMap<String, String>) -> Env {
     env
 }
 
+fn waiting(row: &spira_store::incident::Row, lanes_now: Option<String>) -> Waiting {
+    Waiting {
+        state: row.state.as_str().into(),
+        retry_at: row.retry_at,
+        claim_until: row.claim.as_ref().map(|c| c.until),
+        lanes: row.lanes.clone(),
+        lanes_now,
+    }
+}
+
 /// `incident.file.observe`: the unfiled rows, from the store view.
 pub fn run_observe<E: Host>(e: &E, _key: &str, s: &EffectSpec) -> Result<String, String> {
     let env = env_of(&config_of(s)?);
@@ -59,13 +69,7 @@ pub fn run_observe<E: Host>(e: &E, _key: &str, s: &EffectSpec) -> Result<String,
     }
     let rows = incident::real::rows_listed(&reply.out)?
         .into_iter()
-        .map(|(_, row)| Waiting {
-            state: row.state.as_str().into(),
-            retry_at: row.retry_at,
-            claim_until: row.claim.as_ref().map(|c| c.until),
-            lanes: row.lanes.clone(),
-            lanes_now: env.lanes_of(&intake::route_repo(&env, &row.payload)),
-        })
+        .map(|(_, row)| waiting(&row, env.lanes_of(&intake::route_repo(&env, &row.payload))))
         .collect();
     serde_json::to_string(&Snapshot { rows }).map_err(|e| e.to_string())
 }
@@ -167,5 +171,38 @@ mod tests {
             }];
             assert_eq!(judge(&Snapshot { rows }, 1_000), Verdict::File, "{state:?}");
         }
+    }
+
+    #[test_id(t19vcam)]
+    #[test]
+    fn a_refused_row_is_filed_once_its_repository_admits_other_lanes_than_it_was_judged_against() {
+        let row = spira_store::incident::Row {
+            state: spira_store::incident::State::Refused,
+            lanes: Some("then".into()),
+            ..Default::default()
+        };
+        let verdict = |now: &str| {
+            let rows = vec![waiting(&row, Some(now.into()))];
+            judge(&Snapshot { rows }, 1_000)
+        };
+        assert_eq!(verdict("now"), Verdict::File);
+        assert_ne!(verdict("then"), Verdict::File);
+    }
+
+    #[test_id(tsorgl0)]
+    #[test]
+    fn a_claimed_row_is_waited_on_until_its_claim_runs_out() {
+        let row = spira_store::incident::Row {
+            state: spira_store::incident::State::Filing,
+            claim: Some(spira_store::incident::Claim {
+                by: "b".into(),
+                until: 5_000,
+                events: 1,
+            }),
+            ..Default::default()
+        };
+        let at = |now_ms| judge(&Snapshot { rows: vec![waiting(&row, None)] }, now_ms);
+        assert_ne!(at(1_000), Verdict::File);
+        assert_eq!(at(6_000_000), Verdict::File);
     }
 }

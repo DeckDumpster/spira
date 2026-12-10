@@ -209,4 +209,23 @@ mod tests {
         .delivery();
         assert_eq!(heard_pass(0, PASS_TOPIC, &[delivery]), 777);
     }
+
+    #[test_id(tqvxtad)]
+    #[test]
+    fn a_pass_the_persona_wants_or_calls_nominal_is_not_a_finished_one() {
+        for pass in [
+            spira_pub::persona::Pass::Wanted {
+                at: 900,
+                prompt: "p".into(),
+            },
+            spira_pub::persona::Pass::Nominal { at: 900 },
+        ] {
+            let delivery = TopicChanged {
+                topic: PASS_TOPIC.into(),
+                payload: serde_json::to_string(&pass).unwrap(),
+            }
+            .delivery();
+            assert_eq!(heard_pass(5, PASS_TOPIC, &[delivery]), 5, "{pass:?}");
+        }
+    }
 }

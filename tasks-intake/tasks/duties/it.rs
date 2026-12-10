@@ -74,9 +74,12 @@ fn a_duty_whose_release_is_active_is_marked_due_and_the_store_records_the_reads_
     assert_eq!(ask.releases, "releases-pinned");
     let read: serde_json::Value =
         serde_json::from_str(&store.ok(&["task-reads"])).expect("task-reads is json");
-    assert!(
-        read[d::NAME].to_string().contains("batches/"),
-        "no read recorded under {}: {read}",
-        d::NAME
-    );
+    let recorded = read[d::NAME].to_string();
+    for prefix in ["lifecycle/", "batches/"] {
+        assert!(
+            recorded.contains(prefix),
+            "no read under {prefix} recorded for {}: {read}",
+            d::NAME
+        );
+    }
 }
