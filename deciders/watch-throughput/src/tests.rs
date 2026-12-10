@@ -877,7 +877,7 @@ fn observed(carried: &Carry, snap: &Snapshot, facts: &Facts) -> Turn {
 
 fn whole(snap: Snapshot, facts: &Facts) -> Snapshot {
     match complete(snap, Ok(facts), &Carry::default(), NOW, &cfg()) {
-        Completion::Whole(s) => s,
+        Completion::Whole(s) => *s,
         _ => panic!("the declared reads make a whole snapshot"),
     }
 }

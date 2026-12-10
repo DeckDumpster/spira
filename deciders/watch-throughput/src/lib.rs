@@ -838,7 +838,7 @@ fn store_down(snap: Snapshot, why: String) -> Snapshot {
 
 /// How far the declared reads take the observe's snapshot towards a whole one.
 enum Completion {
-    Whole(Snapshot),
+    Whole(Box<Snapshot>),
     /// The prerequisite rows read do not cover these idle prerequisites.
     Prerequisites(BTreeSet<String>),
     /// The observe has not read these beads' hold releases.
@@ -853,7 +853,7 @@ fn complete(
     now_ms: u64,
     cfg: &Config,
 ) -> Completion {
-    let down = |snap: Snapshot, why: String| Completion::Whole(store_down(snap, why));
+    let down = |snap: Snapshot, why: String| Completion::Whole(Box::new(store_down(snap, why)));
     let facts = match facts {
         Ok(f) => f,
         Err(why) => return down(snap, format!("declared reads: {why}")),
@@ -924,7 +924,7 @@ fn complete(
             Some("ABANDONED" | "LANDED" | "SETTLED")
         ) && at_of(b).is_some_and(|t| now.saturating_sub(t) <= cfg.abandon_window_s)
     };
-    Completion::Whole(Snapshot {
+    Completion::Whole(Box::new(Snapshot {
         repos: rows::round_counts(&batches, now, cfg.abandon_window_s),
         unlanded: rows::unlanded_rounds(&batches, now),
         oldest_round: batches.iter().filter_map(at_of).min(),
@@ -933,7 +933,7 @@ fn complete(
         states,
         blocked,
         ..snap
-    })
+    }))
 }
 
 /// The decision on a whole snapshot.
@@ -1057,7 +1057,7 @@ impl Decider for Decide {
                 };
                 if snap.readable && snap.halt.is_none() {
                     snap = match complete(snap, input.facts, was, now_ms, cfg) {
-                        Completion::Whole(whole) => whole,
+                        Completion::Whole(whole) => *whole,
                         Completion::Prerequisites(idle) => {
                             let next = Carry {
                                 asking: idle.into_iter().collect::<Vec<_>>().join(","),
