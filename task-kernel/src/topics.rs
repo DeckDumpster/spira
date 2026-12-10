@@ -97,7 +97,29 @@ pub fn publish_ref(reg: &spira_config::repos::Registry, name: &str) -> Option<St
         .map(|(remote, branch)| format!("{remote}/{branch}"))
 }
 
+thread_local! {
+    static SCOPED: std::cell::RefCell<Option<spira_config::repos::Registry>> = const { std::cell::RefCell::new(None) };
+}
+
+/// While the returned guard lives, this thread's [`registry`] is `reg`, and nothing reads the
+/// process's configuration for it. A simulated world holds one for its whole run.
+pub fn scoped_registry(reg: spira_config::repos::Registry) -> RegistryScope {
+    RegistryScope(SCOPED.with(|s| s.borrow_mut().replace(reg)))
+}
+
+/// The registry [`scoped_registry`] put in force, until it drops.
+pub struct RegistryScope(Option<spira_config::repos::Registry>);
+
+impl Drop for RegistryScope {
+    fn drop(&mut self) {
+        SCOPED.with(|s| *s.borrow_mut() = self.0.take());
+    }
+}
+
 pub fn registry() -> Option<spira_config::repos::Registry> {
+    if let Some(scoped) = SCOPED.with(|s| s.borrow().clone()) {
+        return Some(scoped);
+    }
     let home = spira_config::resolve::locate_home_for_process().ok()?;
     Some(spira_config::repos::Registry::from_env(
         std::env::vars().collect(),
@@ -153,6 +175,28 @@ mod tests {
         assert_eq!(heard[2], spira_pub::units::filter("u"));
         assert_eq!(heard.len(), 3);
         assert_eq!(topic_filters(&t), [HEARS_WORLD[0], HEARS_STOPS[0]]);
+    }
+
+    #[test_id(tdb0azk)]
+    #[test]
+    fn a_scoped_registry_is_the_one_a_row_sees_until_its_guard_drops_and_nothing_is_read_from_the_process() {
+        let _env = testkit::env(&[("SPIRA_TOML", None), ("SPIRA_HOME", None), ("SPIRA_RELEASE", None)]);
+        let env = [("SPIRA_HOME_REPO".to_string(), "alpha".to_string())].into();
+        let reg = spira_config::repos::Registry::new(
+            Some("alpha|sim/alpha|queue.local\nbeta|sim/beta|queue.forge\n"),
+            &env,
+            std::path::Path::new("sim/home"),
+        );
+        assert_eq!(registry().map(|r| r.all()), None);
+        {
+            let _scope = scoped_registry(reg);
+            assert_eq!(registry().map(|r| r.all()), Some(vec!["alpha".to_string(), "beta".to_string()]));
+            assert_eq!(
+                crate::dirs::repo_dirs(|r| std::path::PathBuf::from(r)),
+                [std::path::PathBuf::from("alpha"), "beta".into()]
+            );
+        }
+        assert_eq!(registry().map(|r| r.all()), None);
     }
 
     #[test_id(t240962)]

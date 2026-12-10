@@ -15,3 +15,15 @@ until = 2400000
 [[bead]]
 id = "sp-hp01"
 at = 30000
+
+# A second repository that lands by forge batches, holding one certified item: a batch is asked
+# for it, as batcher.forge asks for one from the pool the scheduler fetched.
+[[repo]]
+name = "sp-forge"
+lands = "forge"
+expects_batch = true
+
+[[bead]]
+id = "sp-fg01"
+repo = "sp-forge"
+certified = true
