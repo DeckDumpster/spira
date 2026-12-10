@@ -587,6 +587,36 @@ pub(crate) mod tests {
         }
     }
 
+    #[test_id(tktbaav)]
+    #[test]
+    fn the_doubles_answer_to_each_batcher_effect_reads_as_what_its_decider_reads() {
+        let declared = runtime::programs::declared(&testkit::manifest_dir().join("..")).unwrap();
+        let ours = declared.iter().find(|d| d.program == crate::NAME).unwrap();
+        let answer = |e: &str| ours.default_answers.get(e).cloned().unwrap_or_default();
+        let reads = |e: &str| -> Result<(), serde_json::Error> {
+            let a = answer(e);
+            match e {
+                bl::OBSERVE => serde_json::from_str::<bl::Snapshot>(&a).map(drop),
+                bl::ASSEMBLE => serde_json::from_str::<bl::Assembled>(&a).map(drop),
+                bl::ROUND_OPEN => serde_json::from_str::<bl::Opened>(&a).map(drop),
+                bl::LAND => serde_json::from_str::<bl::Landed>(&a).map(drop),
+                bl::PROMOTE => serde_json::from_str::<bl::Promoted>(&a).map(drop),
+                bf::OBSERVE => serde_json::from_str::<bf::Snapshot>(&a).map(drop),
+                bf::BATCH_OPEN => serde_json::from_str::<bf::Opened>(&a).map(drop),
+                _ => serde_json::from_str::<serde_json::Value>(&a).map(drop),
+            }
+        };
+        let batchers: Vec<&String> = ours
+            .effects
+            .iter()
+            .filter(|e| e.starts_with("batcher."))
+            .collect();
+        assert_eq!(batchers.len(), 40);
+        for e in batchers {
+            assert!(reads(e).is_ok(), "{e}: {:?}", answer(e));
+        }
+    }
+
     #[test_id(thhj2ft)]
     #[test]
     fn the_effects_the_declaration_names_are_the_table_and_any_other_is_refused_by_name() {

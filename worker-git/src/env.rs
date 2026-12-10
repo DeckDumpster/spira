@@ -126,14 +126,13 @@ impl Env {
     }
 }
 
-/// Files an ask through the alarms delivery, over the mail environment this process loads; with
-/// none, each ask is refused saying why.
+/// Files an ask through the alarms delivery, built for each ask over the mail environment as it
+/// is then, so one that could not be loaded is tried again with the next ask.
 fn ask_delivery(lc: &LcClient, run_dir: &std::path::Path) -> Said {
-    let delivery = mail::env::Env::load()
-        .map_err(|e| format!("mail environment: {e}"))
-        .and_then(|env| tasks_reconcile::incident_alarms::Delivery::of(env, lc.clone(), run_dir));
-    Box::new(move |input| match &delivery {
-        Ok(d) => tasks_reconcile::incident_alarms::send(d, input),
-        Err(why) => Err(why.clone()),
+    let (lc, run_dir) = (lc.clone(), run_dir.to_path_buf());
+    Box::new(move |input| {
+        let env = mail::env::Env::load().map_err(|e| format!("mail environment: {e}"))?;
+        let delivery = tasks_reconcile::incident_alarms::Delivery::of(env, lc.clone(), &run_dir)?;
+        tasks_reconcile::incident_alarms::send(&delivery, input)
     })
 }

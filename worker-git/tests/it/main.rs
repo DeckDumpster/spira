@@ -9,8 +9,12 @@ extern crate spira_test_id;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
-use runtime::host::VirtualDriver;
+use std::collections::BTreeMap;
+use std::sync::Mutex;
+
+use runtime::host::{Submit, VirtualDriver};
 use runtime::ports::VirtualClock;
+use runtime::programs::{Message, Programs, Reply};
 use runtime::{Engine, MemJournal};
 use runtime_host::programs::{Child, Hosted, Spawn, Started};
 use spira_runtime::{Effects, Settings};
@@ -169,12 +173,49 @@ fn world() -> World {
 /// The two rows run through the engine for an hour of virtual time, with the program running or
 /// never started.
 fn run_rows(w: &World, running: bool) -> Said {
-    drive(w, running, &[TASK, OTHER_TASK], None)
+    drive(
+        w,
+        running,
+        &[TASK, OTHER_TASK],
+        BTreeMap::new(),
+        &mut |_| vec![],
+    )
 }
 
-/// `rows` run through the engine for an hour of virtual time, after the service is asked for
-/// `asked`, with the program running or never started.
-fn drive(w: &World, running: bool, rows: &[&str], asked: Option<runtime::EffectSpec>) -> Said {
+/// The hosted program, but for the effects `once` answers in its place, each the first time it
+/// is asked.
+struct Canned {
+    program: Hosted,
+    once: Mutex<BTreeMap<String, String>>,
+}
+
+impl Programs for Canned {
+    fn names(&self) -> Vec<String> {
+        self.program.names()
+    }
+
+    fn runs(&self, program: &str, name: &str) -> bool {
+        self.program.runs(program, name)
+    }
+
+    fn ask(&self, message: &Message) -> Reply {
+        match self.once.lock().unwrap().remove(&message.fact) {
+            Some(answer) => Reply::Answered(answer),
+            None => self.program.ask(message),
+        }
+    }
+}
+
+/// `rows` run through the engine for an hour of virtual time, with the program running or never
+/// started; `once` answers in the program's place, and `then` submits what the world says next
+/// after each step.
+fn drive(
+    w: &World,
+    running: bool,
+    rows: &[&str],
+    once: BTreeMap<String, String>,
+    then: &mut dyn FnMut(&Said) -> Vec<Submit>,
+) -> Said {
     let home = spira_config::resolve::locate_home_for_process().unwrap();
     let settings = settings();
     let registrations: Vec<_> = spira_runtime::registrations(&settings)
@@ -183,7 +224,7 @@ fn drive(w: &World, running: bool, rows: &[&str], asked: Option<runtime::EffectS
         .collect();
     assert_eq!(registrations.len(), rows.len());
     let bin = testkit::bin_exe(WORKER);
-    let once = Once {
+    let start = Once {
         dir: bin.parent().unwrap().to_path_buf(),
         env: vec![
             (
@@ -197,7 +238,11 @@ fn drive(w: &World, running: bool, rows: &[&str], asked: Option<runtime::EffectS
     };
     let declared = runtime::programs::declared(&testkit::manifest_dir().join("..")).unwrap();
     let ours = declared.into_iter().find(|d| d.program == WORKER).unwrap();
-    let programs = Hosted::new([WORKER.to_string()], Arc::new(once)).running(WORKER, ours.effects);
+    let program = Hosted::new([WORKER.to_string()], Arc::new(start)).running(WORKER, ours.effects);
+    let programs = Canned {
+        program,
+        once: Mutex::new(once),
+    };
     let logged = Arc::new(Logged {
         effects: Effects {
             programs: Some(Arc::new(programs)),
@@ -215,13 +260,14 @@ fn drive(w: &World, running: bool, rows: &[&str], asked: Option<runtime::EffectS
         .expect("the engine opens")
         .with_sweep(60_000, Arc::new(Rev));
     spira_runtime::start_causes(&mut engine, &settings, 0);
-    if let Some(spec) = asked {
-        let _ = runtime::host::EffectRunner::run(&*logged, &spec.key, &spec);
-    }
     let mut driver = VirtualDriver::new(engine, clock, logged.clone());
     let until = now_ms + 3_600_000;
     loop {
         let more = driver.step(until).expect("the loop runs");
+        let next = then(&logged.said.lock().unwrap());
+        for s in next {
+            driver.submit(s).expect("the world's event is accepted");
+        }
         for name in rows {
             driver.engine_mut().wake(name);
         }
@@ -278,57 +324,128 @@ fn the_service_claims_a_queued_gate_job_through_the_running_program_and_fails_th
     );
 }
 
-/// What batcher.local asks to keep a certify leg's output, as its machine asks it.
-fn keep_certify_output() -> runtime::EffectSpec {
+/// An open round of the home repo that nothing drives, past the grace batcher.local waits before
+/// adopting it, as the probe reads it at `now_ms`.
+fn undriven_round(now_ms: u64) -> String {
     use tasks_batcher::batcher_local as bl;
-    let kept = bl::certify_output_file("round-1", 2);
-    let leg = bl::Leg {
-        repo: HOME_REPO.into(),
-        key: kept.clone(),
-        why: "gate: no verdict, no suite\n".into(),
+    let repo = bl::Repo {
+        pool: vec![bl::Member {
+            id: "sp-b1".into(),
+            state: "CERTIFIED".into(),
+            tip: "tip-b1".into(),
+            sifted_tip: Some("tip-b1".into()),
+            ..Default::default()
+        }],
+        base_sha: "base0".into(),
+        open_round: Some(bl::Round {
+            id: "round-7".into(),
+            members: vec!["sp-b1".into()],
+            tips: vec!["tip-b1".into()],
+            head: "h7".into(),
+            base: "base0".into(),
+            worktree: "wt7".into(),
+            phase: "opened".into(),
+            age_secs: bl::UNDRIVEN_GRACE_S,
+            ..Default::default()
+        }),
         ..Default::default()
     };
-    runtime::EffectSpec::keyed(
-        bl::KEEP_CERTIFY_OUTPUT,
-        kept,
-        serde_json::to_string(&leg).unwrap(),
-        5_000,
-    )
+    serde_json::to_string(&bl::Snapshot {
+        repos: [(HOME_REPO.to_string(), repo)].into(),
+        now_ms,
+        ..Default::default()
+    })
+    .unwrap()
+}
+
+/// batcher.local and the heartbeat through the engine: batcher.local adopts the undriven round
+/// and certifies it green, and the landing it then asks fails, so it asks to keep the landing's
+/// output. The probe and the certify start are answered at the program's boundary; the certify
+/// leg's end is the world's.
+fn adopt_certify_and_land(w: &World, running: bool) -> Said {
+    use tasks_batcher::batcher_local as bl;
+    let now_ms = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_millis() as u64;
+    let once = [
+        (bl::OBSERVE.to_string(), undriven_round(now_ms)),
+        (bl::CERTIFY.to_string(), "{}".to_string()),
+    ]
+    .into();
+    let mut ended = false;
+    drive(w, running, &[bl::NAME, OTHER_TASK], once, &mut |said| {
+        let Some((_, input, _)) = said.iter().find(|(n, _, _)| n == bl::CERTIFY) else {
+            return vec![];
+        };
+        if std::mem::replace(&mut ended, true) {
+            return vec![];
+        }
+        let leg: bl::Leg = serde_json::from_str(input).unwrap();
+        let ran = runtime::units::UnitRan {
+            handle: runtime::units::UnitHandle::of(bl::NAME, &leg.unit).unwrap(),
+            exit: runtime::units::Exit::Code(0),
+            duration_ms: 1,
+        };
+        vec![Submit::new("certify-ran", bl::STREAM, ran.event_kind())]
+    })
+}
+
+fn kept_outputs(w: &World) -> Vec<String> {
+    let mut v: Vec<String> = std::fs::read_dir(w.root.path().join("run/rounds"))
+        .map(|rd| {
+            rd.flatten()
+                .map(|e| e.file_name().to_string_lossy().into_owned())
+                .collect()
+        })
+        .unwrap_or_default();
+    v.sort();
+    v
 }
 
 #[test_id(t2u2uox)]
 #[test]
-fn batcher_local_keeps_a_certify_output_through_the_running_program_and_fails_naming_it_when_it_is_not_running(
+fn batcher_local_keeps_a_refused_landings_output_through_the_running_program_and_fails_naming_it_when_it_is_not_running(
 ) {
-    use tasks_batcher::batcher_local::KEEP_CERTIFY_OUTPUT;
+    use tasks_batcher::batcher_local::{KEEP_CERTIFY_OUTPUT, LAND};
 
     let w = world();
-    let kept = w.root.path().join("run/rounds/round-1.certify-2.out");
-    let said = drive(&w, true, &[OTHER_TASK], Some(keep_certify_output()));
+    let said = adopt_certify_and_land(&w, true);
+    let land = asked(&said, LAND);
+    let refused = land
+        .first()
+        .and_then(|(_, _, r)| r.as_ref().err())
+        .unwrap_or_else(|| panic!("{said:#?}"))
+        .clone();
+    let kept = asked(&said, KEEP_CERTIFY_OUTPUT);
     assert_eq!(
-        asked(&said, KEEP_CERTIFY_OUTPUT)
-            .first()
-            .map(|(_, _, r)| r.clone()),
+        kept.first().map(|(_, _, r)| r.clone()),
         Some(Ok("{}".into())),
         "{said:#?}"
     );
-    assert_eq!(
-        std::fs::read_to_string(&kept).unwrap(),
-        "gate: no verdict, no suite\n"
-    );
+    let file = kept_outputs(&w);
+    assert_eq!(file.len(), 1, "{file:?}");
+    assert!(file[0].starts_with("round-7.land-"), "{file:?}");
+    let text = std::fs::read_to_string(w.root.path().join("run/rounds").join(&file[0])).unwrap();
+    assert_eq!(text, refused);
 
     let w = world();
-    let kept = w.root.path().join("run/rounds/round-1.certify-2.out");
-    let said = drive(&w, false, &[OTHER_TASK], Some(keep_certify_output()));
+    let said = adopt_certify_and_land(&w, false);
     let why = asked(&said, KEEP_CERTIFY_OUTPUT)
         .first()
         .and_then(|(_, _, r)| r.as_ref().err())
         .unwrap_or_else(|| panic!("{said:#?}"))
         .clone();
     assert!(why.contains(WORKER), "{why}");
-    assert!(!kept.exists(), "nothing is written");
+    assert!(kept_outputs(&w).is_empty(), "nothing is written");
+    let failed_at = said
+        .iter()
+        .position(|(n, _, _)| n == KEEP_CERTIFY_OUTPUT)
+        .unwrap();
     assert!(
-        !asked(&said, runtime::heartbeat::PING).is_empty(),
-        "the other task's row still ran: {said:#?}"
+        said[failed_at..]
+            .iter()
+            .any(|(n, _, _)| n == runtime::heartbeat::PING),
+        "the other task's row still ran after the failure: {said:#?}"
     );
 }
