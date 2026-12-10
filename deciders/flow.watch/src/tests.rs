@@ -255,7 +255,10 @@ fn a_confirmed_gap_is_mailed_once_and_recorded_with_every_status() {
     assert_eq!(sent.len(), 1);
     assert_eq!(
         sent[0].key,
-        format!("flow.watch:mail:1000:{:016x}", fnv1a(&sent[0].input))
+        format!(
+            "flow.watch:mail:1000:{:016x}",
+            conditions::fnv1a(&sent[0].input)
+        )
     );
     assert_eq!(sent[0].deadline_ms, ACT_DEADLINE_MS);
     let mail = &mails(&d)[0];
@@ -309,6 +312,17 @@ fn a_shadowed_kind_is_recorded_but_never_mailed_or_marked_alerted() {
     assert_eq!(d.carry.words["flow:sentinel-overrun"], "gap");
     let d = look(&row(&["*"]), &overrun(1_000), &Carry::default(), 1_000_000);
     assert!(mails(&d).is_empty());
+    let kind = look(
+        &row(&["flow"]),
+        &overrun(1_000),
+        &Carry::default(),
+        1_000_000,
+    );
+    assert_eq!(
+        mails(&kind).len(),
+        1,
+        "the switch is matched against the whole key, not its kind, as before"
+    );
 }
 
 #[test_id(t3w31fe)]
@@ -514,4 +528,12 @@ fn the_config_is_read_from_the_declared_keys() {
     let lost = answered(Outcome::Failed("x".into()));
     let again = turn(&cfg, lost, &Carry::default(), &Facts::default(), 7_000);
     assert_eq!(again.next_wake_ms, Some(7_000 + 45_000));
+}
+
+#[test_id(tyltqzr)]
+#[test]
+fn the_mail_key_digest_is_the_one_the_old_handler_keyed_with() {
+    for text in ["", "a", "{\"subject\":\"FLOW: gap — flow:backlog\"}"] {
+        assert_eq!(conditions::fnv1a(text), runtime::event::fnv1a(text));
+    }
 }

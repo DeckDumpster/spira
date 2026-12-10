@@ -51,7 +51,9 @@ pub fn boot() -> (&'static str, &'static str, EventKind) {
     ("flow.watch/boot", STREAM, EventKind::new(TICK, ""))
 }
 
-/// Puts on an answered look's own wide event how many mails it sent and how many a shadowed key held.
+/// Puts on an answered look's own wide event how many mails it sent and how many a shadowed key
+/// held. The mails are counted from what the decider asked; a held page leaves no command, so it
+/// is counted from the same judgement over the same carries.
 struct Annotated<H> {
     inner: H,
     config: deciders::flow_watch::Config,
@@ -63,34 +65,42 @@ impl<H: Handler> Handler for Annotated<H> {
     }
 
     fn handle(&self, ctx: &Ctx, view: &Projection, ev: &Event) -> Vec<Command> {
-        if ev.stream.0 == STREAM
-            && ev.kind.tag == EFFECT_SUCCEEDED
-            && answers_observe(view, ev, OBSERVE)
+        let cmds = self.inner.handle(ctx, view, ev);
+        if ev.stream.0 != STREAM
+            || ev.kind.tag != EFFECT_SUCCEEDED
+            || !answers_observe(view, ev, OBSERVE)
         {
-            if let Ok(snap) = serde_json::from_str::<FlowSnapshot>(&ev.kind.body) {
-                if !snap.halted {
-                    let carry: Carry = carried(view, &ev.stream, STATE);
-                    let called: Called = carried(
-                        view,
-                        &StreamKey(task_kernel::shape::SENTINEL_CALL_STREAM.into()),
-                        task_kernel::shape::SENTINEL_CALL_STATE,
-                    );
-                    let pass = judge(
-                        &self.config,
-                        snap.now,
-                        &carry,
-                        &snap,
-                        called.task_limit.as_ref(),
-                        called.slot_refusal.as_deref(),
-                    );
-                    ctx.event()
-                        .set("reconciler_flow.mails", pass.mails.len() as u64);
-                    ctx.event()
-                        .set("reconciler_flow.held", pass.held.len() as u64);
-                }
-            }
+            return cmds;
         }
-        self.inner.handle(ctx, view, ev)
+        let Ok(snap) = serde_json::from_str::<FlowSnapshot>(&ev.kind.body) else {
+            return cmds;
+        };
+        if snap.halted {
+            return cmds;
+        }
+        let mails = cmds
+            .iter()
+            .filter(|c| matches!(c, Command::Effect(e) if e.name == MAIL))
+            .count();
+        let carry: Carry = carried(view, &ev.stream, STATE);
+        let called: Called = carried(
+            view,
+            &StreamKey(task_kernel::shape::SENTINEL_CALL_STREAM.into()),
+            task_kernel::shape::SENTINEL_CALL_STATE,
+        );
+        let held = judge(
+            &self.config,
+            snap.now,
+            &carry,
+            &snap,
+            called.task_limit.as_ref(),
+            called.slot_refusal.as_deref(),
+        )
+        .held
+        .len();
+        ctx.event().set("reconciler_flow.mails", mails as u64);
+        ctx.event().set("reconciler_flow.held", held as u64);
+        cmds
     }
 }
 
@@ -157,31 +167,6 @@ mod tests {
             1,
             "the alerted streak came back with the carry"
         );
-    }
-
-    #[test_id(tyltqzr)]
-    #[test]
-    fn the_copied_shadow_test_and_mail_digest_are_the_engines() {
-        let kinds = |k: &[&str]| k.iter().map(|s| s.to_string()).collect::<Vec<_>>();
-        for (shadow, key) in [
-            (kinds(&[]), "flow:backlog"),
-            (kinds(&["*"]), "flow:backlog"),
-            (kinds(&["flow:backlog"]), "flow:backlog"),
-            (kinds(&["flow"]), "flow:backlog"),
-            (kinds(&["flow:rework", "disk"]), "flow:backlog"),
-        ] {
-            assert_eq!(
-                deciders::flow_watch::is_shadowed(&shadow, key),
-                reconciler_engine::effect::is_shadowed(&shadow, key),
-                "{shadow:?} {key}"
-            );
-        }
-        for text in ["", "a", "{\"subject\":\"FLOW: gap — flow:backlog\"}"] {
-            assert_eq!(
-                deciders::flow_watch::fnv1a(text),
-                runtime::event::fnv1a(text)
-            );
-        }
     }
 
     #[test_id(tamjpju)]

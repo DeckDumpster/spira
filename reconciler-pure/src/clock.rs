@@ -19,3 +19,20 @@ pub fn iso_of(secs: u64) -> String {
         rem % 60
     )
 }
+
+#[cfg(test)]
+mod tests {
+    use super::iso_of;
+
+    #[test_id(tjz3ydi)]
+    #[test]
+    fn epoch_seconds_read_as_a_utc_stamp_across_leap_days_and_centuries() {
+        assert_eq!(iso_of(0), "1970-01-01T00:00:00Z");
+        assert_eq!(iso_of(1_709_164_799), "2024-02-28T23:59:59Z");
+        assert_eq!(iso_of(1_709_164_800), "2024-02-29T00:00:00Z");
+        assert_eq!(iso_of(951_782_400 + 5), "2000-02-29T00:00:05Z");
+        assert_eq!(iso_of(4_102_444_799), "2099-12-31T23:59:59Z");
+        assert_eq!(iso_of(4_107_542_400), "2100-03-01T00:00:00Z");
+        assert_eq!(iso_of(86_400 * 365 + 3_661), "1971-01-01T01:01:01Z");
+    }
+}

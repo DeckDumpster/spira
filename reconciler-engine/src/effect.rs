@@ -11,16 +11,7 @@ use std::path::Path;
 
 use serde::{Deserialize, Serialize};
 
-/// The kind of an invariant key: everything before the first `:` (`disk:/var` is kind `disk`).
-pub fn kind_of(key: &str) -> &str {
-    key.split(':').next().unwrap_or(key)
-}
-
-/// True when the kill switch names this kind. `*` names every kind. A shadowed kind is
-/// observed and recorded but its remedy does not run.
-pub fn is_shadowed(shadow_kinds: &[String], kind: &str) -> bool {
-    shadow_kinds.iter().any(|k| k == "*" || k == kind)
-}
+pub use reconciler_pure::shadow::{is_shadowed, kind_of};
 
 /// A remedy that acted and has not yet been judged.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -146,23 +137,6 @@ mod tests {
             acted_at: 100,
             passes_seen: 0,
         }
-    }
-
-    #[test_id(tefk53a)]
-    #[test]
-    fn kind_is_the_key_prefix() {
-        assert_eq!(kind_of("disk:/var"), "disk");
-        assert_eq!(kind_of("release"), "release");
-    }
-
-    #[test_id(tv9we0s)]
-    #[test]
-    fn the_kill_switch_names_kinds_or_everything() {
-        let some = vec!["disk".to_string()];
-        assert!(is_shadowed(&some, "disk"));
-        assert!(!is_shadowed(&some, "units-timer"));
-        assert!(is_shadowed(&["*".to_string()], "units-timer"));
-        assert!(!is_shadowed(&[], "disk"));
     }
 
     #[test_id(tz82qca)]

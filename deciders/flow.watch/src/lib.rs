@@ -22,6 +22,7 @@ use reconciler_pure::flow::{
     DWELL_REGRESSION_STATES,
 };
 use reconciler_pure::record::{status_record, AlertedSinceMap, StateMap};
+use reconciler_pure::shadow::is_shadowed;
 use serde::{Deserialize, Serialize};
 
 use crate::sentinel_call::plan::TaskLimit;
@@ -483,18 +484,6 @@ pub struct Called {
     pub slot_refusal: Option<String>,
 }
 
-/// True when the kill switch names `key` itself, or `*`.
-pub fn is_shadowed(shadow_kinds: &[String], key: &str) -> bool {
-    shadow_kinds.iter().any(|k| k == "*" || k == key)
-}
-
-/// The FNV-1a digest a mail's key carries, so two mails in one pass keep apart.
-pub fn fnv1a(s: &str) -> u64 {
-    s.bytes().fold(0xcbf2_9ce4_8422_2325, |h, b| {
-        (h ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3)
-    })
-}
-
 impl Config {
     pub fn params(&self, now: u64) -> Params {
         Params {
@@ -562,7 +551,7 @@ impl Decide {
                 let input = serde_json::to_string(m).unwrap_or_default();
                 Effect::Request(Request {
                     name: MAIL.into(),
-                    key: format!("{NAME}:mail:{now}:{:016x}", fnv1a(&input)),
+                    key: format!("{NAME}:mail:{now}:{:016x}", conditions::fnv1a(&input)),
                     input,
                     deadline_ms: ACT_DEADLINE_MS,
                 })
