@@ -6,7 +6,9 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use decider::{Ask, Decider, Decision, Effect, Event, Input, Outcome, Request, Row, Values};
+use decider::{
+    Ask, Decider, Decision, Effect, Event, ForgeKind, Input, Outcome, Request, Row, Values,
+};
 use serde::{Deserialize, Serialize};
 
 use crate::host_wire::read;
@@ -159,6 +161,7 @@ impl Decider for Decide {
     type State = Carry;
     type Config = Config;
     const ROWS: &'static [Row] = &[];
+    const FORGE: &'static [ForgeKind] = &[ForgeKind::JobQueued, ForgeKind::JobLeftQueue];
     const HEARS: &'static [&'static str] = &[FORGE_CHANGED];
 
     fn configure(values: &Values) -> Result<Config, String> {

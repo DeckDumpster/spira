@@ -1491,7 +1491,7 @@ fn lint_awaiting_activation(cfg: &Config, repo: &str, sha: &str) -> Option<RawSt
     })
 }
 
-fn observe_main_health(cfg: &Config) -> Vec<Check> {
+pub fn observe_main_health(cfg: &Config) -> Vec<Check> {
     let Some(repo) = repo_root("spira", &cfg.repo_map) else {
         return Vec::new();
     };
