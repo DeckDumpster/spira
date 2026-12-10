@@ -5,7 +5,7 @@
 #[macro_use]
 extern crate spira_test_id;
 
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use runtime::taskrig::TaskRig;
 use runtime_host::facts::StoreFacts;
@@ -78,9 +78,23 @@ fn registry_and_git(_: &str) -> Result<String, String> {
     .map_err(|e| e.to_string())
 }
 
-/// A green pull request for every repository asked about.
-fn green_forge(input: &str) -> Result<String, String> {
-    let ask: qs::ForgeAsk = serde_json::from_str(input).map_err(|e| e.to_string())?;
+/// A green pull request for every repository asked about; the batches it was asked about are kept.
+fn green_forge(
+    seen: Arc<Mutex<Vec<qs::OpenBatch>>>,
+) -> impl Fn(&str) -> Result<String, String> + Send + Sync + 'static {
+    move |input| {
+        let ask: qs::ForgeAsk = serde_json::from_str(input).map_err(|e| e.to_string())?;
+        seen.lock().unwrap().extend(
+            ask.snapshot
+                .repos
+                .values()
+                .filter_map(|r| r.open_batch.clone()),
+        );
+        green_answer(&ask)
+    }
+}
+
+fn green_answer(ask: &qs::ForgeAsk) -> Result<String, String> {
     let said = |reads: &qs::RepoReads| match reads.batch {
         Some(qs::ForgePlan::Read(_)) => qs::RepoAnswer {
             pr_state: Some("OPEN".into()),
@@ -112,6 +126,7 @@ fn a_green_batch_in_the_store_is_pushed_by_its_branch_and_head_then_landed_and_t
 ) {
     let store = LcStore::serving("queue-step-it");
     batch_in_delivery(&store, "sp-a");
+    let batches = Arc::new(Mutex::new(vec![]));
     let mut rig = TaskRig::new(1, qs::registration(pinned()))
         .expect("the row boots")
         .with_facts(Arc::new(StoreFacts {
@@ -119,7 +134,7 @@ fn a_green_batch_in_the_store_is_pushed_by_its_branch_and_head_then_landed_and_t
             bound: runtime_host::facts::FETCH_BOUND,
         }))
         .double(qs::OBSERVE, registry_and_git)
-        .double(qs::FORGE_READ, green_forge)
+        .double(qs::FORGE_READ, green_forge(batches.clone()))
         .double(qs::PUSH, |_| Ok("{}".into()))
         .double(qs::LAND, |_| Ok("{}".into()))
         .double(qs::CLOSE_BEAD, |_| Ok("{}".into()));
@@ -139,6 +154,21 @@ fn a_green_batch_in_the_store_is_pushed_by_its_branch_and_head_then_landed_and_t
         .position(|(n, _)| n == qs::LAND)
         .unwrap_or_else(|| panic!("no land after the push: {asked:?}"));
     assert!(push < land, "{asked:?}");
+    assert_eq!(asked[land].1, "b-1/0", "{asked:?}");
+    assert_eq!(
+        batches.lock().unwrap().first(),
+        Some(&qs::OpenBatch {
+            id: "b-1".into(),
+            pr: Some(41),
+            branch: "queue/b-1".into(),
+            sealed_head: HEAD.into(),
+            members: vec!["sp-a".into()],
+            batcher_owned: true,
+            owner: "batcher".into(),
+            ..qs::OpenBatch::default()
+        }),
+        "the store's round as the decider decoded it"
+    );
     let landed = asked
         .iter()
         .position(|(n, _)| n == qs::CLOSE_BEAD)
@@ -146,8 +176,9 @@ fn a_green_batch_in_the_store_is_pushed_by_its_branch_and_head_then_landed_and_t
     assert!(land < landed, "{asked:?}");
     let read: serde_json::Value =
         serde_json::from_str(&store.ok(&["task-reads"])).expect("task-reads is json");
+    let prefixes = read[qs::NAME].to_string();
     assert!(
-        read.get(qs::NAME).is_some(),
+        prefixes.contains("lifecycle/"),
         "no read recorded under {}: {read}",
         qs::NAME
     );
@@ -228,4 +259,100 @@ fn what_the_decider_copies_of_the_queues_and_the_kits_rules_decide_is_what_the_o
         qs::unit_key("r", "b1", "judgement", 1),
         task_kernel::akit::unit_key("r", "b1", "judgement", 1)
     );
+}
+
+#[test_id(tk5vb8w)]
+#[test]
+fn the_forge_read_says_a_red_check_naming_tests_is_one_the_flip_rerun_takes_and_one_naming_a_suite_is_not(
+) {
+    let plan = qs::Reads {
+        pr: "41".into(),
+        branch: "queue/b-1".into(),
+        batcher_owned: true,
+        held: None,
+        check_when_ended: false,
+    };
+    let forge = |status: &'static str| {
+        move |verb: &str, _: &[&str]| -> Result<String, String> {
+            Ok(match verb {
+                "pr-state" => "OPEN".into(),
+                _ => status.into(),
+            })
+        }
+    };
+    let named = "red\nfailed-step: Tests\nstep-log: FAILED tests/test_a.py::test_one - boom\nstep-log: 1 failed";
+    assert!(
+        queue::ops::verdict::flip_candidate(named).is_some(),
+        "the sample names one test"
+    );
+    let (_, status, candidate) = qs::read_plan(&forge(named), &plan).unwrap();
+    assert_eq!((status.as_deref(), candidate), (Some(named), true));
+    let suite = "red\nred-suite: unit";
+    assert!(!qs::read_plan(&forge(suite), &plan).unwrap().2);
+}
+
+#[test_id(tl2cu7r)]
+#[test]
+fn what_the_decider_tells_of_a_pull_request_and_what_it_holds_on_the_held_row_is_what_the_kits_say()
+{
+    let ours = &mut qs::told::Told::default();
+    let theirs = &mut task_kernel::pr_told::Told::default();
+    let steps = [
+        (7, "OPENED", "", 10),
+        (7, "OPENED", "", 20),
+        (7, "FAIL RED", "build", 30),
+        (7, "FAIL RED", "lint,build", 40),
+        (7, "FAIL RED", "build,lint", 50),
+        (7, "GREEN", "", 60),
+        (8, "OPENED", "", 70),
+        (7, "MERGED", "", 80),
+    ];
+    for (pr, state, fail, at) in steps {
+        assert_eq!(
+            ours.say("r", pr, state, "", fail, at),
+            theirs.say("r", pr, state, "", fail, at),
+            "{pr} {state} {fail}"
+        );
+        assert_eq!(ours.open_topics("r"), theirs.open_topics("r"));
+    }
+    ours.forget_open_except(0);
+    theirs.forget_open_except(0);
+    assert_eq!(ours.open_topics("r"), theirs.open_topics("r"));
+    let topics = theirs.open_topics("r");
+    let (a, b) = (
+        qs::told::act("queue.step.pr_topic", &topics),
+        task_kernel::pr_told::act("queue.step.pr_topic", &topics),
+    );
+    assert_eq!((a.key, a.input), (b.key, b.input));
+    let standing = |id: &str, subject: &str, line: &str| {
+        (id.to_string(), subject.to_string(), line.to_string())
+    };
+    let held = [
+        standing("b1:1:concierge", "r", "batch b1 held"),
+        standing("b2:1:concierge", "s", &"long ".repeat(400)),
+        standing("b3:1:concierge", "r", "batch b3 held"),
+    ];
+    let (mut mine, mut kit) = (
+        qs::watched::Watched::default(),
+        task_kernel::watch_topics::Watched::default(),
+    );
+    for now in [1_000, 2_000] {
+        let mine_held = held
+            .iter()
+            .map(|(id, subject, line)| mine.kept(id, subject, || line.clone()))
+            .collect();
+        let kit_held = held
+            .iter()
+            .map(|(id, subject, line)| kit.kept(id, subject, || line.clone()))
+            .collect();
+        let (a, b) = (
+            mine.pass("queue-held", mine_held, now),
+            kit.pass("queue-held", kit_held, now),
+        );
+        assert_eq!(
+            a.map(|a| (a.key, a.input)),
+            b.map(|b| (b.key, b.input)),
+            "at {now}"
+        );
+    }
 }

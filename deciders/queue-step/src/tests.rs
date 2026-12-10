@@ -44,11 +44,7 @@ fn facts_of(batches: &str) -> Facts {
     }
 }
 
-fn turn_with(
-    event: Event,
-    carried: &Carry,
-    facts: Result<&Facts, &str>,
-) -> Decision<Carry> {
+fn turn_with(event: Event, carried: &Carry, facts: Result<&Facts, &str>) -> Decision<Carry> {
     Decide::default().decide(&Input {
         event: &event,
         now_ms: NOW,
@@ -142,7 +138,12 @@ fn forge_said(pr_state: &str, status: Option<&str>) -> Answer {
 }
 
 /// One pass over a store holding batch `b1` of `r`: the observe's answer, then the forge's.
-fn pass(mode: &str, extra: &[(&str, &str)], pr_state: &str, status: Option<&str>) -> Decision<Carry> {
+fn pass(
+    mode: &str,
+    extra: &[(&str, &str)],
+    pr_state: &str,
+    status: Option<&str>,
+) -> Decision<Carry> {
     let batches = listed(vec![forge_round("r", "b1", extra)]);
     let planned = turn(observed(&seen(mode)), &Carry::default(), &batches);
     let input = only(&planned, FORGE_READ).input.clone();
@@ -165,7 +166,10 @@ fn a_wake_asks_the_observe_for_the_open_pull_request_topics_the_carry_holds() {
     let ask: ObserveIn = serde_json::from_str(&probe.input).unwrap();
     assert_eq!(ask.now_ms, NOW);
     assert!(ask.tracked.contains_key("pr/r/41"), "{:?}", ask.tracked);
-    assert!(matches!(d.effects[0], Effect::Probe(_)), "the observe is a probe");
+    assert!(
+        matches!(d.effects[0], Effect::Probe(_)),
+        "the observe is a probe"
+    );
     assert_eq!(d.carry, carry);
 }
 
@@ -202,7 +206,11 @@ fn a_wake_with_a_judgement_leg_in_flight_reads_the_unit_too_so_a_lost_unit_ran_s
 #[test_id(t4wp6xe)]
 #[test]
 fn a_repo_with_no_open_batch_is_decided_at_once_and_asks_the_forge_nothing() {
-    let d = turn(observed(&seen("queue.local")), &Carry::default(), &listed(vec![]));
+    let d = turn(
+        observed(&seen("queue.local")),
+        &Carry::default(),
+        &listed(vec![]),
+    );
     assert!(names(&d).is_empty(), "{:?}", d.effects);
     assert_eq!(d.carry, Carry::default());
 }
@@ -225,9 +233,15 @@ fn an_open_batch_of_the_store_asks_for_the_read_of_its_pull_request_and_its_chec
             check_when_ended: false,
         }))
     );
-    assert!(matches!(d.effects[0], Effect::Probe(_)), "the forge read is a probe");
+    assert!(
+        matches!(d.effects[0], Effect::Probe(_)),
+        "the forge read is a probe"
+    );
     assert_eq!(
-        ask.snapshot.repos["r"].open_batch.as_ref().map(|b| b.members.clone()),
+        ask.snapshot.repos["r"]
+            .open_batch
+            .as_ref()
+            .map(|b| b.members.clone()),
         Some(vec!["sp-a".to_string(), "sp-b".to_string()])
     );
 }
@@ -270,7 +284,11 @@ fn a_batch_the_carry_already_ended_or_settled_is_planned_no_read() {
         ended_state: PrState::Merged,
         ..RepoCarry::default()
     });
-    assert!(names(&ended).iter().all(|n| *n != FORGE_READ), "{:?}", ended.effects);
+    assert!(
+        names(&ended).iter().all(|n| *n != FORGE_READ),
+        "{:?}",
+        ended.effects
+    );
     assert_eq!(names(&ended), [RECONCILE]);
     let settled = at(RepoCarry {
         settled: Some("b1:0".into()),
@@ -298,7 +316,10 @@ fn a_held_check_of_a_batch_waiting_on_its_owner_is_not_read_again_while_the_pull
     let Some(ForgePlan::Read(reads)) = forge_ask(&d).repos["r"].batch.clone() else {
         panic!("no read planned");
     };
-    assert_eq!(reads.check_for(PrState::Open), CheckRead::Held(Check::Green));
+    assert_eq!(
+        reads.check_for(PrState::Open),
+        CheckRead::Held(Check::Green)
+    );
     assert_eq!(reads.check_for(PrState::Merged), CheckRead::Skip);
 }
 
@@ -309,7 +330,10 @@ fn a_green_pull_request_at_an_unmoved_base_asks_to_push_keyed_by_branch_and_head
     let push = only(&d, PUSH);
     assert_eq!(push.key, "r/queue/b1/head1");
     assert_eq!(push.deadline_ms, 60_000);
-    assert!(!requests(&d).iter().any(|r| r.name == LAND), "land waits for the push");
+    assert!(
+        !requests(&d).iter().any(|r| r.name == LAND),
+        "land waits for the push"
+    );
     let step: Step = serde_json::from_str(&push.input).unwrap();
     assert_eq!((step.batch.as_str(), step.head.as_str()), ("b1", "head1"));
     assert_eq!(d.carry.repos["r"].state, State::Pushing);
@@ -326,7 +350,11 @@ fn a_merged_batch_owing_a_flip_hands_its_check_to_the_verdict_pass_as_a_reconcil
     );
     let reconcile = only(&d, RECONCILE);
     assert!(reconcile.key.starts_with("b1/flip/"), "{}", reconcile.key);
-    assert_eq!(d.carry.repos["r"].state, State::Waiting, "the batch stays open for a later look");
+    assert_eq!(
+        d.carry.repos["r"].state,
+        State::Waiting,
+        "the batch stays open for a later look"
+    );
 }
 
 #[test_id(tm0pe5j)]
@@ -346,13 +374,25 @@ fn a_red_check_the_forge_calls_tests_the_flip_rerun_takes_is_a_verdict_flip_in_a
             repos: [("r".to_string(), one)].into(),
         };
         turn(
-            answered(FORGE_READ, &input, Answer::Succeeded(serde_json::to_string(&answer).unwrap())),
+            answered(
+                FORGE_READ,
+                &input,
+                Answer::Succeeded(serde_json::to_string(&answer).unwrap()),
+            ),
             &Carry::default(),
             &batches,
         )
     };
-    assert_eq!(names(&said(true)), [RECONCILE], "a flip is the verdict pass's");
-    assert_eq!(names(&said(false)), [JUDGEMENT], "a red that is no flip is judged");
+    assert_eq!(
+        names(&said(true)),
+        [RECONCILE],
+        "a flip is the verdict pass's"
+    );
+    assert_eq!(
+        names(&said(false)),
+        [JUDGEMENT],
+        "a red that is no flip is judged"
+    );
 }
 
 #[test_id(tq8nc1d)]
@@ -441,7 +481,11 @@ fn a_push_that_failed_tells_a_hand_and_one_lost_at_a_restart_is_asked_again_unch
     let pushed = pass("queue.local", &[], "OPEN", Some("green"));
     let push = only(&pushed, PUSH);
     let refused = turn(
-        answered(PUSH, &push.input, Answer::Failed("not a fast-forward".into())),
+        answered(
+            PUSH,
+            &push.input,
+            Answer::Failed("not a fast-forward".into()),
+        ),
         &pushed.carry,
         &listed(vec![]),
     );
@@ -452,12 +496,21 @@ fn a_push_that_failed_tells_a_hand_and_one_lost_at_a_restart_is_asked_again_unch
         "an own request that fails is looked at again a cadence later"
     );
     let lost = turn(
-        answered(PUSH, &push.input, Answer::TimedOut { lost_at_restart: true }),
+        answered(
+            PUSH,
+            &push.input,
+            Answer::TimedOut {
+                lost_at_restart: true,
+            },
+        ),
         &pushed.carry,
         &listed(vec![]),
     );
     let again = only(&lost, PUSH);
-    assert_eq!((again.key.as_str(), again.input.as_str()), (push.key.as_str(), push.input.as_str()));
+    assert_eq!(
+        (again.key.as_str(), again.input.as_str()),
+        (push.key.as_str(), push.input.as_str())
+    );
     assert_eq!(lost.next_wake_ms, None);
 }
 
@@ -482,7 +535,10 @@ fn a_red_check_starts_the_judgement_unit_and_its_unit_ran_records_it_and_asks_fo
         &listed(vec![]),
     );
     assert!(names(&ended).contains(&RECORD), "{:?}", ended.effects);
-    assert!(ended.effects.iter().any(|e| matches!(e, Effect::Emit { tag, .. } if tag == CUT_WANTED)));
+    assert!(ended
+        .effects
+        .iter()
+        .any(|e| matches!(e, Effect::Emit { tag, .. } if tag == CUT_WANTED)));
     assert_eq!(ended.next_wake_ms, Some(NOW), "the next look is now");
     let foreign = turn(
         Event::Heard {
@@ -542,7 +598,11 @@ fn a_judgement_leg_whose_unit_ran_was_lost_ends_from_what_the_unit_facts_say() {
 #[test_id(ty3dm7q)]
 #[test]
 fn the_store_facts_not_being_readable_leaves_every_repo_alone() {
-    let d = turn_with(observed(&seen("queue")), &Carry::default(), Err("the store is down"));
+    let d = turn_with(
+        observed(&seen("queue")),
+        &Carry::default(),
+        Err("the store is down"),
+    );
     assert!(d.effects.is_empty(), "{:?}", d.effects);
     assert_eq!(d.carry, Carry::default());
     let garbled = turn(observed(&seen("queue")), &Carry::default(), "not json");
@@ -551,7 +611,8 @@ fn the_store_facts_not_being_readable_leaves_every_repo_alone() {
 
 #[test_id(tb5hw0y)]
 #[test]
-fn a_request_of_its_own_that_fails_is_looked_at_again_a_cadence_later_and_one_lost_at_a_restart_is_not() {
+fn a_request_of_its_own_that_fails_is_looked_at_again_a_cadence_later_and_one_lost_at_a_restart_is_not(
+) {
     let observe = turn(
         answered(OBSERVE, "", Answer::Failed("no registry".into())),
         &Carry::default(),
@@ -559,13 +620,25 @@ fn a_request_of_its_own_that_fails_is_looked_at_again_a_cadence_later_and_one_lo
     );
     assert_eq!(observe.next_wake_ms, Some(NOW + CADENCE_MS));
     let forge = turn(
-        answered(FORGE_READ, "{}", Answer::TimedOut { lost_at_restart: false }),
+        answered(
+            FORGE_READ,
+            "{}",
+            Answer::TimedOut {
+                lost_at_restart: false,
+            },
+        ),
         &Carry::default(),
         &listed(vec![]),
     );
     assert_eq!(forge.next_wake_ms, Some(NOW + CADENCE_MS));
     let lost = turn(
-        answered(OBSERVE, "", Answer::TimedOut { lost_at_restart: true }),
+        answered(
+            OBSERVE,
+            "",
+            Answer::TimedOut {
+                lost_at_restart: true,
+            },
+        ),
         &Carry::default(),
         &listed(vec![]),
     );
@@ -583,7 +656,8 @@ fn a_held_batch_stands_on_the_held_row_and_a_publish_lost_at_a_restart_is_said_a
         &Carry::default(),
         &batches,
     );
-    let Some(Effect::Publish(change)) = d.effects.iter().find(|e| matches!(e, Effect::Publish(_))) else {
+    let Some(Effect::Publish(change)) = d.effects.iter().find(|e| matches!(e, Effect::Publish(_)))
+    else {
         panic!("the held row is published: {:?}", d.effects);
     };
     assert_eq!(change.prefix, "watch/queue-held");
@@ -591,22 +665,33 @@ fn a_held_batch_stands_on_the_held_row_and_a_publish_lost_at_a_restart_is_said_a
         answered(
             WATCH_PUBLISH,
             &serde_json::to_string(change).unwrap(),
-            Answer::TimedOut { lost_at_restart: true },
+            Answer::TimedOut {
+                lost_at_restart: true,
+            },
         ),
         &d.carry,
         &listed(vec![]),
     );
-    assert!(matches!(lost.effects.as_slice(), [Effect::Publish(_)]), "{:?}", lost.effects);
+    assert!(
+        matches!(lost.effects.as_slice(), [Effect::Publish(_)]),
+        "{:?}",
+        lost.effects
+    );
 }
 
 #[test_id(ta0sf9l)]
 #[test]
-fn the_open_batch_of_a_repo_is_its_oldest_forge_round_with_no_end_and_a_round_that_cannot_be_read_is_named() {
+fn the_open_batch_of_a_repo_is_its_oldest_forge_round_with_no_end_and_a_round_that_cannot_be_read_is_named(
+) {
     let ended = round(
         "r",
         "b0",
         1,
-        &[("forge.phase", "armed"), ("ended", "abandoned"), ("owner", "batcher")],
+        &[
+            ("forge.phase", "armed"),
+            ("ended", "abandoned"),
+            ("owner", "batcher"),
+        ],
     );
     let plain = round("r", "b2", 3, &[("owner", "batcher")]);
     let newer = forge_round("r", "b3", &[]);
@@ -618,7 +703,10 @@ fn the_open_batch_of_a_repo_is_its_oldest_forge_round_with_no_end_and_a_round_th
     let mut broken = forge_round("r", "b4", &[]);
     broken["value"]["data"]["round"]["pr"] = serde_json::json!(41);
     let refused = open_batches(&listed(vec![broken])).unwrap_err();
-    assert!(refused.contains("batches/r/b4") && refused.contains("pr"), "{refused}");
+    assert!(
+        refused.contains("batches/r/b4") && refused.contains("pr"),
+        "{refused}"
+    );
 }
 
 #[test_id(te4jn1x)]

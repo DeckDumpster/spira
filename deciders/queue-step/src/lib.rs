@@ -6,8 +6,7 @@
 use std::collections::BTreeMap;
 
 use decider::{
-    Arg, Ask, Asked, Decider, Decision, Effect, Event, Input, Outcome as Answer, Request,
-    Values,
+    Arg, Ask, Asked, Decider, Decision, Effect, Event, Input, Outcome as Answer, Request, Values,
 };
 use serde::{Deserialize, Serialize};
 pub use task_names::{Act, CUT_WANTED, PUBLISH_WANTED};
@@ -15,8 +14,8 @@ use task_names::{EventKindTag, BATCHER_LOCAL_STREAM};
 use unit_model::{Exit, UnitFacts, UnitHandle, UnitRan, UnitState, UNIT_FACTS, UNIT_RAN};
 
 mod flip;
-mod told;
-mod watched;
+pub mod told;
+pub mod watched;
 
 pub use flip::{
     flip_hold, plan_forge, pr_state_of, settle_forge, CheckRead, FlipRecord, ForgePlan, Reads,
@@ -891,10 +890,7 @@ impl Machine<'_> {
                 }
                 self.rc.fault_at_ms = self.now_ms;
                 self.rc.fault_batch = self.rc.batch.clone();
-                if classify_fault_rerun(
-                    u64::from(self.rc.fault_retries),
-                    policy.infra_retries,
-                ) {
+                if classify_fault_rerun(u64::from(self.rc.fault_retries), policy.infra_retries) {
                     self.rc.fault_retries += 1;
                     self.acts.push(
                         Step {
@@ -1358,7 +1354,10 @@ pub fn open_batches(listed: &str) -> Result<BTreeMap<String, Round>, String> {
             continue;
         };
         let mut fields = BTreeMap::new();
-        for (k, f) in round.iter().filter(|(k, _)| !matches!(k.as_str(), "batch_id" | "repo")) {
+        for (k, f) in round
+            .iter()
+            .filter(|(k, _)| !matches!(k.as_str(), "batch_id" | "repo"))
+        {
             let text = f
                 .as_str()
                 .ok_or_else(|| format!("{key}: undecodable round: no text for {k}"))?;
@@ -1367,7 +1366,10 @@ pub fn open_batches(listed: &str) -> Result<BTreeMap<String, Round>, String> {
         if !fields.contains_key(FORGE_PHASE) || fields.get("ended").is_some_and(|e| !e.is_empty()) {
             continue;
         }
-        let opened = fields.get("opened").and_then(|o| o.parse().ok()).unwrap_or(0);
+        let opened = fields
+            .get("opened")
+            .and_then(|o| o.parse().ok())
+            .unwrap_or(0);
         let created = item["create_rev"]["main"].as_u64().unwrap_or(0);
         rounds.push(Found {
             created,
@@ -1380,7 +1382,8 @@ pub fn open_batches(listed: &str) -> Result<BTreeMap<String, Round>, String> {
     rounds.sort_by(|a, b| (a.created, a.opened, &a.id).cmp(&(b.created, b.opened, &b.id)));
     let mut open = BTreeMap::new();
     for f in rounds {
-        open.entry(f.repo).or_insert_with(|| round_of(f.id, &f.fields));
+        open.entry(f.repo)
+            .or_insert_with(|| round_of(f.id, &f.fields));
     }
     Ok(open)
 }
@@ -1394,7 +1397,9 @@ fn round_of(id: String, fields: &BTreeMap<String, String>) -> Round {
         candidate: false,
     };
     let batch = OpenBatch {
-        version: get("version").and_then(|v| v.parse().ok()).unwrap_or_default(),
+        version: get("version")
+            .and_then(|v| v.parse().ok())
+            .unwrap_or_default(),
         pr: get("pr").and_then(|v| v.trim_start_matches('#').parse().ok()),
         branch: get("branch").unwrap_or_default().to_string(),
         sealed_head: get("head").unwrap_or_default().to_string(),
@@ -1447,7 +1452,11 @@ impl Default for Decide {
             asks: vec![
                 Ask::read(
                     IN_DELIVERY,
-                    vec![Arg::text("list"), Arg::text("--state"), Arg::text("IN_DELIVERY")],
+                    vec![
+                        Arg::text("list"),
+                        Arg::text("--state"),
+                        Arg::text("IN_DELIVERY"),
+                    ],
                 ),
                 Ask::read(
                     BATCHES,
@@ -1483,17 +1492,17 @@ fn effects_of(acts: Vec<Act>) -> Vec<Effect> {
     let mut out = vec![];
     for a in acts {
         if EMITS.contains(&a.effect.as_str()) {
-            out.extend(hand_off_targets(&a.effect).iter().map(|stream| Effect::Emit {
-                stream: stream.to_string(),
-                tag: a.effect.clone(),
-                body: a.input.clone(),
-            }));
-        } else if a.effect == WATCH_PUBLISH {
             out.extend(
-                serde_json::from_str(&a.input)
-                    .ok()
-                    .map(Effect::Publish),
+                hand_off_targets(&a.effect)
+                    .iter()
+                    .map(|stream| Effect::Emit {
+                        stream: stream.to_string(),
+                        tag: a.effect.clone(),
+                        body: a.input.clone(),
+                    }),
             );
+        } else if a.effect == WATCH_PUBLISH {
+            out.extend(serde_json::from_str(&a.input).ok().map(Effect::Publish));
         } else {
             out.push(Effect::Request(Request {
                 deadline_ms: deadline_of(&a.effect),
@@ -1598,9 +1607,10 @@ impl Decide {
             ask.repos.insert(name.clone(), reads);
         }
         ask.snapshot = snap;
-        let reads = ask.repos.values().any(|r| {
-            r.publish.is_some() || matches!(r.batch, Some(ForgePlan::Read(_)))
-        });
+        let reads = ask
+            .repos
+            .values()
+            .any(|r| r.publish.is_some() || matches!(r.batch, Some(ForgePlan::Read(_))));
         if !reads {
             return self.settled(input, &ask, &ForgeAnswer::default());
         }

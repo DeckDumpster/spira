@@ -118,10 +118,5 @@ impl Told {
 pub fn act(effect: &str, topics: &Topics) -> Act {
     let input = serde_json::to_string(topics).unwrap_or_default();
     let first = topics.keys().next().map(String::as_str).unwrap_or_default();
-    Act::new(
-        effect,
-        format!("{first}:{:016x}", super::fnv1a(&input)),
-    )
-    .with_input(input)
+    Act::new(effect, format!("{first}:{:016x}", super::fnv1a(&input))).with_input(input)
 }
-

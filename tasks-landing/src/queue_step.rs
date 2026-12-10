@@ -80,7 +80,7 @@ pub type ForgeRead<'a> = &'a dyn Fn(&str, &[&str]) -> Result<String, String>;
 
 /// What the plan reads of one batch's pull request: its state, its check when the state leaves
 /// one to read, and whether the check's failures are tests the flip rerun takes.
-fn read_plan(forge: ForgeRead, plan: &Reads) -> Result<(String, Option<String>, bool), String> {
+pub fn read_plan(forge: ForgeRead, plan: &Reads) -> Result<(String, Option<String>, bool), String> {
     let pr_state = forge("pr-state", &[&plan.pr])?;
     let status = match plan.check_for(pr_state_of(&pr_state)) {
         CheckRead::Read => Some(forge("check-status", &[&plan.pr, &plan.branch])?),

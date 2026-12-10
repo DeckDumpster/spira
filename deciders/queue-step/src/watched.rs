@@ -117,4 +117,3 @@ pub fn bounded(held: Vec<Standing>) -> Vec<Standing> {
     }
     kept
 }
-
