@@ -5,6 +5,7 @@
 use std::sync::Arc;
 
 use deciders::duties as duties;
+use runtime::journal::{Journal, StateRow, Turn};
 use runtime::taskrig::TaskRig;
 use runtime_host::facts::{store_call, StoreFacts, FETCH_BOUND};
 use testkit::lc_store::LcStore;
@@ -115,4 +116,48 @@ fn the_current_link_under_the_releases_directory_is_the_file_it_wakes_on_and_a_d
         .collect();
     assert_eq!(asks.len(), 1, "{:?}", names(&rig));
     assert_eq!(asks[0].releases, dir);
+}
+
+fn published(rig: &TaskRig) -> usize {
+    rig.requested().iter().filter(|r| r.name == decider::PUBLISH).count()
+}
+
+#[test_id(tmocwa1)]
+#[test]
+fn a_topic_the_journal_holds_as_published_is_not_published_again_on_the_first_turn() {
+    let store = LcStore::serving("duties-resume");
+    let id = duty(&store, FAR, "fleet-idle");
+    store.ok(&["mark-duty", &id, "--as", "due"]);
+
+    let (mut fresh, stream, tick) = served(&store, "releases-here");
+    fresh.tick(&stream, tick).expect("the wake runs");
+    fresh.advance(0).expect("the turn runs");
+    assert_eq!(published(&fresh), 1, "{:?}", names(&fresh));
+
+    let (mut rig, stream, tick) = served(&store, "releases-here");
+    let (declared, reg) = registered::<duties::Decide>(DECLARATION, ROW, &[("SPIRA_RELEASES", "releases-here")]);
+    let held = serde_json::json!({
+        "key": id,
+        "value": {
+            "owner": "o",
+            "version": 0,
+            "topic": {"state": "DUE", "item": "it", "deadline": FAR.parse::<u64>().unwrap(), "text": "do it"},
+        },
+    });
+    rig.journal
+        .commit(&Turn {
+            state: vec![StateRow {
+                task: declared.name.clone(),
+                skey: runtime::rows::entry_key("held", &id),
+                value: held.to_string(),
+                at: 0,
+            }],
+            tasks: [declared.name.clone()].into(),
+            ..Turn::default()
+        })
+        .expect("the carry is stored");
+    rig.reopen(reg).expect("the runtime restarts");
+    rig.tick(&stream, tick).expect("the wake runs");
+    rig.advance(0).expect("the turn runs");
+    assert_eq!(published(&rig), 0, "{:?}", names(&rig));
 }

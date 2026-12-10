@@ -6,6 +6,7 @@ use std::sync::Arc;
 
 use deciders::trigger_groom::{Filing, LIVE, OPEN};
 use deciders::trigger_mimir as mimir;
+use runtime::journal::{Journal, StateRow, Turn};
 
 use super::{names, registered, rig_of, Given};
 
@@ -81,4 +82,32 @@ fn the_filing_the_task_asks_names_the_labels_its_guard_counts_again() {
     rig.advance(0).expect("the turn runs");
     let filing: Filing = serde_json::from_str(&rig.requested()[1].input).unwrap();
     assert_eq!(filing.dedup, "scope-m,mimir-m");
+}
+
+#[test_id(tgpagen)]
+#[test]
+fn a_filing_the_journal_holds_as_just_made_keeps_the_task_from_filing_again_on_its_first_turn() {
+    let given = Arc::new(Given::of(&[(OPEN, "[]"), (LIVE, "[]")]));
+    let (declared, reg) = registered::<mimir::Decide>(DECLARATION, ROW, CONFIG);
+    let (rig, stream, tick) = rig_of(&declared, reg, given);
+    let (_, reg) = registered::<mimir::Decide>(DECLARATION, ROW, CONFIG);
+    let mut rig = rig
+        .double(mimir::OBSERVE, |_| Ok(reading(9)))
+        .double(mimir::FILE, |_| Ok("sp-new".into()));
+    rig.journal
+        .commit(&Turn {
+            state: vec![StateRow {
+                task: declared.name.clone(),
+                skey: "filed_at".into(),
+                value: "1".into(),
+                at: 0,
+            }],
+            tasks: [declared.name.clone()].into(),
+            ..Turn::default()
+        })
+        .expect("the carry is stored");
+    rig.reopen(reg).expect("the runtime restarts");
+    rig.tick(&stream, tick).expect("the wake runs");
+    rig.advance(0).expect("the turn runs");
+    assert_eq!(names(&rig), [mimir::OBSERVE]);
 }
