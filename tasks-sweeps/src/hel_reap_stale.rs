@@ -567,13 +567,7 @@ impl<S: task_kernel::Settings + 'static, E: crate::Host> Row<S, E> {
         ],
         period: None,
         effects: EFFECTS,
-        runners: &[
-            (OBSERVE, |e, _, _| observe(&hel_world(e)?, &crate::lc(e))),
-            (DESTROY_WORKTREE, |e, _, s| {
-                destroy(&hel_world(e)?, &s.input)
-            }),
-            (PRUNE, |e, _, _| prune(&hel_world(e)?)),
-        ],
+        runners: &[],
         keys: &[KEYS],
         wake: task_kernel::wake::keep,
         build: task_kernel::kit::build::<HelReapStale, S>,

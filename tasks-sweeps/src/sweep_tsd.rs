@@ -363,16 +363,7 @@ impl<S: task_kernel::Settings + 'static, E: crate::Host> Row<S, E> {
         topics: &[],
         period: None,
         effects: EFFECTS,
-        runners: &[
-            (OBSERVE, |e, _, _| {
-                observe(
-                    e.run_dir(),
-                    &crate::pinned(KEEP_DAYS_KEY)?,
-                    &crate::pinned(BY_FAMILY_KEY)?,
-                )
-            }),
-            (PRUNE, |e, _, s| prune(e.run_dir(), &s.input)),
-        ],
+        runners: &[],
         keys: &[KEYS],
         wake: task_kernel::wake::keep,
         build: task_kernel::kit::build::<SweepTsd, S>,

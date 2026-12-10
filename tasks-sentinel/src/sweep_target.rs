@@ -602,12 +602,7 @@ impl<S: task_kernel::Settings + 'static, E: crate::Host> Row<S, E> {
         topics: &[],
         period: None,
         effects: EFFECTS,
-        runners: &[
-            (OBSERVE, |e, _, _| observe(e.run_dir())),
-            (REMOVE_TARGET, |_, _, s| remove_target(&s.input)),
-            (REMOVE_FOREIGN_RUN, |_, _, s| remove_foreign_run(&s.input)),
-            (REMOVE_HAND_TARGET, |_, _, s| remove_hand_target(&s.input)),
-        ],
+        runners: &[],
         keys: &[KEYS],
         wake: task_kernel::wake::keep,
         build: |s| SweepTarget::from_settings(s).registration(),

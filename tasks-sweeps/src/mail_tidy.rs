@@ -457,13 +457,7 @@ impl<S: task_kernel::Settings + 'static, E: crate::Host> Row<S, E> {
         topics: &[],
         period: None,
         effects: EFFECTS,
-        runners: &[
-            (OBSERVE, |e, _, s| {
-                serde_json::to_string(&observe(&crate::lc(e), &s.input, wall_secs()))
-                    .map_err(|e| e.to_string())
-            }),
-            (ARCHIVE, |_, _, s| archive(&s.input)),
-        ],
+        runners: &[],
         keys: &[KEYS],
         wake: task_kernel::wake::keep,
         build: task_kernel::kit::build::<MailTidy, S>,
