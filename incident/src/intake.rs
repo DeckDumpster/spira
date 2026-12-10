@@ -609,11 +609,23 @@ fn raise_and_file(
 /// lapsed; a refused one whose repository admits other lanes than it was refused under; an
 /// unread one whose retry time has come.
 pub fn eligible(row: &Row, lanes_now: Option<&str>, now: i64) -> bool {
+    incident_pure::file::eligible(phase(row), lanes_now, now)
+}
+
+/// What `row` waits on.
+pub fn phase(row: &Row) -> incident_pure::file::Phase<'_> {
+    use incident_pure::file::Phase;
     match row.state {
-        State::Pending => true,
-        State::Filing => row.claim.as_ref().is_none_or(|c| c.until <= now),
-        State::Refused => row.lanes.as_deref() != lanes_now,
-        State::Unread => row.retry_at.is_none_or(|t| t <= now),
+        State::Pending => Phase::Pending,
+        State::Filing => Phase::Filing {
+            claim_until: row.claim.as_ref().map(|c| c.until),
+        },
+        State::Refused => Phase::Refused {
+            lanes: row.lanes.as_deref(),
+        },
+        State::Unread => Phase::Unread {
+            retry_at: row.retry_at,
+        },
     }
 }
 
