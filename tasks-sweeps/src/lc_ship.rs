@@ -350,31 +350,7 @@ impl<S: task_kernel::Settings + 'static, E: crate::Host> Row<S, E> {
         topics: &[],
         period: None,
         effects: EFFECTS,
-        runners: &[
-            (OBSERVE, |e, _, _| {
-                observe(
-                    e.run_dir(),
-                    &crate::pinned(URL_KEY)?,
-                    &crate::pinned(DIR_KEY)?,
-                )
-            }),
-            (DRAIN, |_, _, s| {
-                drain(
-                    &crate::pinned(URL_KEY)?,
-                    &s.input,
-                    |k| std::env::var(k).ok(),
-                    spira_config::process::cfg_parse("SPIRA_LC_BACKUP_PART_BYTES")?,
-                )
-            }),
-            (DRAIN_SNAPSHOT, |_, _, s| {
-                drain_snapshot(
-                    &crate::pinned(URL_KEY)?,
-                    &s.input,
-                    |k| std::env::var(k).ok(),
-                    spira_config::process::cfg_parse("SPIRA_LC_BACKUP_PART_BYTES")?,
-                )
-            }),
-        ],
+        runners: &[],
         keys: &[KEYS],
         wake: |_, w| runtime::Wake {
             arrivals: w.files.clone(),

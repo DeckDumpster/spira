@@ -11,13 +11,17 @@ use crate::event::EffectSpec;
 /// The declaration a program ships in its own directory.
 pub const DECLARATION_FILE: &str = "program.json";
 
-/// What a program ships: the facts it publishes, and the answer its simulation double gives to
-/// each by default.
+/// What a program ships: the facts it publishes and the effects it runs, and the answer its
+/// simulation double gives to each fact or effect by default.
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Declaration {
     pub program: String,
+    #[serde(default)]
     pub facts: Vec<String>,
+    /// Effects a task requests by their own names, which the program runs.
+    #[serde(default)]
+    pub effects: Vec<String>,
     #[serde(default)]
     pub default_answers: BTreeMap<String, String>,
 }
@@ -84,6 +88,18 @@ pub struct Message {
 }
 
 impl Message {
+    /// The message the effect `spec` is, when `program` runs the effect by its own name. It keeps
+    /// the deadline the effect has: a run is not a read.
+    pub fn run_of(spec: &EffectSpec, program: &str, now_ms: u64) -> Message {
+        Message {
+            program: program.into(),
+            fact: spec.name.clone(),
+            input: spec.input.clone(),
+            now_ms,
+            deadline_ms: spec.deadline_ms,
+        }
+    }
+
     /// The message the effect `spec` is, when `program` is one that publishes the fact it names.
     pub fn of(spec: &EffectSpec, program: &str, now_ms: u64) -> Option<Message> {
         let fact = spec.name.strip_prefix(program)?.strip_prefix('.')?;
@@ -111,15 +127,28 @@ pub trait Programs: Send + Sync {
     /// The programs it hosts, by name.
     fn names(&self) -> Vec<String>;
 
+    /// Whether `program` runs the effect `name` by its own name.
+    fn runs(&self, _program: &str, _name: &str) -> bool {
+        false
+    }
+
     /// Sends `message` and waits for its reply, under its deadline.
     fn ask(&self, message: &Message) -> Reply;
 }
 
-/// `link` over the message `spec` is, if one of its programs publishes what `spec` names.
+/// `link` over the message `spec` is, if one of its programs runs the effect or publishes what
+/// `spec` names.
 pub fn route(link: &dyn Programs, spec: &EffectSpec, now_ms: u64) -> Option<Message> {
-    link.names()
+    let names = link.names();
+    names
         .iter()
-        .find_map(|program| Message::of(spec, program, now_ms))
+        .find(|program| link.runs(program, &spec.name))
+        .map(|program| Message::run_of(spec, program, now_ms))
+        .or_else(|| {
+            names
+                .iter()
+                .find_map(|program| Message::of(spec, program, now_ms))
+        })
 }
 
 #[cfg(test)]
