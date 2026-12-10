@@ -161,6 +161,36 @@ pub struct Tier {
     /// a round VM, and a need the host cannot give is a fault naming it, never a red.
     #[serde(default)]
     pub needs: Vec<String>,
+    /// The registered fixtures this tier reads (name, host path): only a check policy sets it.
+    #[serde(skip)]
+    pub fixtures: Vec<(String, PathBuf)>,
+}
+
+/// The variable that tells a check where its fixture is mounted.
+pub fn fixture_env(name: &str) -> String {
+    let word: String = name
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() {
+                c.to_ascii_uppercase()
+            } else {
+                '_'
+            }
+        })
+        .collect();
+    format!("SPIRA_FIXTURE_{word}")
+}
+
+/// What a tier's fixtures add to its container: their read-only mounts and the variables naming
+/// where each is.
+fn fixture_mounts(tier: &Tier) -> (Vec<(PathBuf, String)>, Vec<(String, String)>) {
+    tier.fixtures
+        .iter()
+        .map(|(name, host)| {
+            let at = format!("{}/{name}", system_paths::guest::FOREIGN_FIXTURES);
+            ((host.clone(), at.clone()), (fixture_env(name), at))
+        })
+        .unzip()
 }
 
 fn path_covers(pattern: &str, path: &str) -> bool {
@@ -261,6 +291,47 @@ impl Decl {
             })
             .map(|(n, _)| n.clone())
             .collect()
+    }
+
+    /// The declaration a check policy stands for: its checks as tiers, every one a default.
+    pub fn from_policy(p: &spira_config::check_policy::CheckPolicy) -> Decl {
+        Decl {
+            image: p.check.first().map(|c| c.image.clone()).unwrap_or_default(),
+            ci_entry: None,
+            runtime: None,
+            build_tools: vec![],
+            workdir: default_workdir(),
+            timeout: None,
+            cap: None,
+            default: p.check_names(),
+            lint: vec![],
+            shots: None,
+            ui: None,
+            tier: p
+                .check
+                .iter()
+                .map(|c| {
+                    let fixtures = c
+                        .fixtures
+                        .iter()
+                        .filter_map(|n| p.fixture_named(n))
+                        .map(|f| (f.name.clone(), PathBuf::from(&f.path)))
+                        .collect();
+                    (
+                        c.name.clone(),
+                        Tier {
+                            argv: c.argv.clone(),
+                            env: c.env.clone(),
+                            timeout: c.timeout,
+                            image: Some(c.image.clone()),
+                            paths: vec![],
+                            needs: c.needs.clone(),
+                            fixtures,
+                        },
+                    )
+                })
+                .collect(),
+        }
     }
 
     pub fn known(&self, name: &str) -> bool {
@@ -900,6 +971,8 @@ impl TierRun<'_> {
             }
         }
         let mut mounts = self.cache.mounts();
+        let (ro_mounts, fixture_env) = fixture_mounts(tier);
+        env.extend(fixture_env);
         if let Some(list) = self.deny_list {
             use spira_config::unit_tier::DENY_LIST_ENV;
             env.retain(|(k, _)| k != DENY_LIST_ENV);
@@ -919,6 +992,7 @@ impl TierRun<'_> {
             workdir: self.decl.workdir.clone(),
             env,
             mounts,
+            ro_mounts,
             overlays: vec![attached.overlay.clone()],
             argv: tier.argv.clone(),
             timeout: tier.timeout.or(self.decl.timeout).map(Duration::from_secs),
@@ -992,6 +1066,7 @@ impl TierRun<'_> {
                 .map(|(k, v)| (k.clone(), v.clone()))
                 .collect(),
             mounts: vec![],
+            ro_mounts: vec![],
             overlays: vec![],
             argv: tier.argv.clone(),
             timeout: tier.timeout.or(self.decl.timeout).map(Duration::from_secs),

@@ -91,6 +91,12 @@ impl Check {
         if self.needs.iter().any(|n| !word(n)) {
             return Err(format!("{at}.needs: must be plain words"));
         }
+        if !self.needs.is_empty() && !self.fixtures.is_empty() {
+            return Err(format!(
+                "{at}.fixtures: check {} needs a round VM, which is given no host fixture",
+                self.name
+            ));
+        }
         let mut seen = BTreeSet::new();
         for n in &self.fixtures {
             if !fixtures.contains(n.as_str()) {

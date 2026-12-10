@@ -142,6 +142,8 @@ pub struct RunRequest {
     pub env: Vec<(String, String)>,
     /// Extra shared read-write volumes: (host path, container path).
     pub mounts: Vec<(PathBuf, String)>,
+    /// Host paths mounted read-only: (host path, container path).
+    pub ro_mounts: Vec<(PathBuf, String)>,
     /// Read-through overlay volumes: the run writes to its own upper layer and the lower
     /// directory is never touched, so nothing is copied.
     pub overlays: Vec<Overlay>,
@@ -195,6 +197,10 @@ pub fn podman_run_args(req: &RunRequest) -> Vec<String> {
     for (host, ctr) in &req.mounts {
         a.push("-v".into());
         a.push(format!("{}:{ctr}:z", host.display()));
+    }
+    for (host, ctr) in &req.ro_mounts {
+        a.push("-v".into());
+        a.push(format!("{}:{ctr}:ro,z", host.display()));
     }
     for o in &req.overlays {
         a.push("-v".into());
@@ -753,6 +759,7 @@ mod tests {
             workdir: "w".into(),
             env: vec![],
             mounts: vec![],
+            ro_mounts: vec![],
             overlays: vec![Overlay {
                 lower: "l".into(),
                 upper: "u".into(),

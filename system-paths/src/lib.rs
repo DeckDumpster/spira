@@ -154,6 +154,8 @@ pub mod guest {
     pub const VAR_CACHE_SPIRA_FOREIGN_CARGO: &str = crate::foreign_cache_cargo!();
     /// The deny list handed to a repository's own tiers and CI entry.
     pub const FOREIGN_DENY_LIST: &str = crate::foreign_deny_list!();
+    /// The directory a policy check's fixtures are mounted under, read-only, one directory each.
+    pub const FOREIGN_FIXTURES: &str = "/run/spira-fixtures";
     /// The sandbox's tree mount.
     pub const TMP_SANDBOX_TREE: &str = "/tmp/spira-sandbox-tree";
     /// The sandbox's target mount.

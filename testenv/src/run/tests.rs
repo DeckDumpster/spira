@@ -507,6 +507,7 @@ mod admission_wait {
             env: &envf,
             config: None,
             repo_root: &|_| None,
+            policy: &|_| Ok(None),
             settings: test_settings(&env),
             stdin: &String::new,
             out: &out,
@@ -1025,6 +1026,7 @@ mod admission_wait {
             env: &envf,
             config: None,
             repo_root: &|_| None,
+            policy: &|_| Ok(None),
             settings: test_settings(&env),
             stdin: &String::new,
             out: &out,
@@ -1122,6 +1124,26 @@ mod admission_wait {
         more_env: &[(&str, &str)],
         host: &dyn crate::tierhost::TierHost,
     ) -> ForeignRun {
+        foreign_run_full(
+            name,
+            tier_extra,
+            deny,
+            more_env,
+            host,
+            &|_| Ok(None),
+            &["--suites", "gate"],
+        )
+    }
+
+    fn foreign_run_full(
+        name: &str,
+        tier_extra: &str,
+        deny: Option<&str>,
+        more_env: &[(&str, &str)],
+        host: &dyn crate::tierhost::TierHost,
+        policy: &PolicyReader,
+        flags: &[&str],
+    ) -> ForeignRun {
         let root = testkit::TempDir::new(name);
         let (repo, harness, owner) = (root.join("repo"), root.join("harness"), root.join("owner"));
         for d in [&repo.join(".spira"), &harness.join("spira"), &owner] {
@@ -1175,6 +1197,7 @@ mod admission_wait {
             env: &envf,
             config: None,
             repo_root: &|_| None,
+            policy,
             settings: test_settings(&env),
             stdin: &String::new,
             out: &out,
@@ -1187,8 +1210,9 @@ mod admission_wait {
             load1: &|| Some(0.0),
             sleep: &sleep,
         };
-        let argv: Vec<String> = ["--suites", "gate", "topic"]
+        let argv: Vec<String> = flags
             .iter()
+            .chain(&["topic"])
             .map(|s| s.to_string())
             .chain([repo.display().to_string()])
             .collect();
@@ -1201,6 +1225,144 @@ mod admission_wait {
             calls,
             deny_file,
         }
+    }
+
+    fn policy_of(text: &str) -> spira_config::check_policy::CheckPolicy {
+        spira_config::check_policy::CheckPolicy::parse("repo", text).unwrap()
+    }
+
+    fn policy_run(
+        name: &str,
+        policy: Result<Option<spira_config::check_policy::CheckPolicy>, String>,
+        flags: &[&str],
+    ) -> ForeignRun {
+        foreign_run_full(
+            name,
+            "",
+            None,
+            &[],
+            &crate::fixture::fake::NO_HOST,
+            &move |_| policy.clone(),
+            flags,
+        )
+    }
+
+    const TWO_CHECKS: &str = "[[check]]\nname = \"reg\"\nargv = [\"registered\"]\nimage = \"i\"\n[[check]]\nname = \"plain\"\nargv = [\"plain\"]\nimage = \"i\"\n";
+
+    #[test_id(tuxz6an)]
+    #[test]
+    fn a_bare_run_in_a_repository_with_a_policy_runs_its_registered_checks_not_the_trees_tiers() {
+        let run = policy_run("testenv-policy-bare", Ok(Some(policy_of(TWO_CHECKS))), &[]);
+        let mut argv: Vec<_> = run.calls.iter().map(|c| c.argv.join(" ")).collect();
+        argv.sort();
+        assert_eq!(argv, ["plain", "registered"], "{}", run.seen);
+        assert!(run.seen.contains("VERDICT GREEN"), "{}", run.seen);
+    }
+
+    #[test_id(t9bqpkd)]
+    #[test]
+    fn suites_names_a_registered_check_and_the_trees_own_tier_is_unknown() {
+        let one = policy_run(
+            "testenv-policy-one",
+            Ok(Some(policy_of(TWO_CHECKS))),
+            &["--suites", "reg"],
+        );
+        assert_eq!(one.calls.len(), 1, "{}", one.seen);
+        assert_eq!(one.calls[0].argv, ["registered"]);
+        let tree = policy_run(
+            "testenv-policy-tree",
+            Ok(Some(policy_of(TWO_CHECKS))),
+            &["--suites", "gate"],
+        );
+        assert!(
+            tree.calls.is_empty() && tree.seen.contains("unknown-suite"),
+            "{}",
+            tree.seen
+        );
+    }
+
+    #[test_id(tghj8iu)]
+    #[test]
+    fn a_policy_that_cannot_be_read_runs_nothing_and_never_falls_back_to_the_tree() {
+        let run = policy_run(
+            "testenv-policy-unreadable",
+            Err("surprise".into()),
+            &["--suites", "gate"],
+        );
+        assert!(run.calls.is_empty(), "{}", run.seen);
+        assert!(
+            run.seen.contains("surprise") && run.seen.contains("reason=policy"),
+            "{}",
+            run.seen
+        );
+    }
+
+    fn fixture_policy(path: &Path, digest: &str) -> spira_config::check_policy::CheckPolicy {
+        policy_of(&format!(
+            "{TWO_CHECKS_WITH_FIXTURE}[[fixture]]\nname = \"data\"\npath = \"{}\"\nsha256 = \"{digest}\"\n",
+            path.display()
+        ))
+    }
+
+    const TWO_CHECKS_WITH_FIXTURE: &str = "[[check]]\nname = \"reg\"\nargv = [\"registered\"]\nimage = \"i\"\nfixtures = [\"data\"]\n[[check]]\nname = \"plain\"\nargv = [\"plain\"]\nimage = \"i\"\n";
+
+    #[test_id(tr2ec4o)]
+    #[test]
+    fn a_fixture_of_another_digest_is_a_fault_naming_it_and_no_check_starts() {
+        let d = testkit::TempDir::new("testenv-policy-fixture-bad");
+        fs::write(d.join("data"), "content").unwrap();
+        let wrong = "1".repeat(64);
+        let run = policy_run(
+            "testenv-policy-bad-digest",
+            Ok(Some(fixture_policy(&d.join("data"), &wrong))),
+            &[],
+        );
+        let actual = spira_config::check_policy::digest_path(&d.join("data")).unwrap();
+        assert!(run.calls.is_empty(), "{}", run.seen);
+        assert!(
+            run.seen.contains("fixture data")
+                && run.seen.contains(&wrong)
+                && run.seen.contains(&actual),
+            "{}",
+            run.seen
+        );
+        assert!(run.seen.contains("reason=fixture"), "{}", run.seen);
+    }
+
+    #[test_id(tm0w5fd)]
+    #[test]
+    fn a_matching_fixture_is_mounted_read_only_into_the_check_that_names_it_alone() {
+        let d = testkit::TempDir::new("testenv-policy-fixture-ok");
+        fs::write(d.join("data"), "content").unwrap();
+        let digest = spira_config::check_policy::digest_path(&d.join("data")).unwrap();
+        let run = policy_run(
+            "testenv-policy-ok-digest",
+            Ok(Some(fixture_policy(&d.join("data"), &digest))),
+            &[],
+        );
+        let named = run.calls.iter().find(|c| c.argv == ["registered"]).unwrap();
+        let other = run.calls.iter().find(|c| c.argv == ["plain"]).unwrap();
+        let at = format!("{}/data", system_paths::guest::FOREIGN_FIXTURES);
+        assert_eq!(named.ro_mounts, [(d.join("data"), at.clone())]);
+        assert!(named.env.contains(&("SPIRA_FIXTURE_DATA".to_string(), at)));
+        assert!(!named.mounts.iter().any(|(h, _)| *h == d.join("data")));
+        assert!(
+            other.ro_mounts.is_empty() && other.env.iter().all(|(k, _)| k != "SPIRA_FIXTURE_DATA")
+        );
+    }
+
+    #[test_id(tblwr9y)]
+    #[test]
+    fn a_fixture_is_mounted_with_the_read_only_flag() {
+        let req = crate::runtime::RunRequest {
+            ro_mounts: vec![("/h/data".into(), "/run/x/data".into())],
+            ..Default::default()
+        };
+        let args = crate::runtime::podman_run_args(&req);
+        assert!(
+            args.contains(&"/h/data:/run/x/data:ro,z".to_string()),
+            "{args:?}"
+        );
     }
 
     const NEEDS_PODMAN: &str = "needs = [\"podman\", \"systemd\"]\n";
@@ -1463,6 +1625,7 @@ mod admission_wait {
             env: &envf,
             config: None,
             repo_root: &|_| None,
+            policy: &|_| Ok(None),
             settings: test_settings(&env),
             stdin: &String::new,
             out: &out,
@@ -1700,6 +1863,7 @@ mod admission_wait {
                 env: &envf,
                 config: None,
                 repo_root: &|_| None,
+                policy: &|_| Ok(None),
                 settings: test_settings(&env),
                 stdin: &String::new,
                 out: &out,
@@ -1818,6 +1982,7 @@ mod admission_wait {
             env: &envf,
             config: None,
             repo_root: &|_| None,
+            policy: &|_| Ok(None),
             settings: test_settings(&env),
             stdin: &String::new,
             out: &out,
