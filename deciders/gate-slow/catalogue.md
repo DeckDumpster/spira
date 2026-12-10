@@ -1,0 +1,11 @@
+#### `gate-slow` (CORE)
+
+**Trigger:** Cadence 30 minutes; a change under `lifecycle/`, `planning/` or `readiness/`; the moment the program says a reading crosses its threshold; a change to the run directory's `gate.log`
+
+**Reads:** The `gate` reading of `source-tower`, with the references the intake holds an alarm for
+
+**Writes or publishes:** An alarm on `alarm/<reference>` for a p90 gate test clock at `SPIRA_GATE_DEADLINE` over the last day, cleared when the reading positively ends
+
+**Library:** `deciders` (the decision); `tower-readings` (the readings and the finding); `source-tower` (the read and the alarm)
+
+**On failure:** A halted world raises and clears nothing. A source that did not answer leaves what is held and the next wake reads again.

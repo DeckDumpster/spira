@@ -26,12 +26,10 @@ pub struct Effects {
     pub memo: Arc<std::sync::Mutex<reconciler::Memo>>,
     /// The programs the reconciler launches and the bus it reads, when not the installed ones.
     pub seams: Option<reconciler::Seams>,
-    pub bus: Option<String>,
     /// The scheduler's status board, which the fleet check reads the sentinel's last pass from.
     pub board: Option<Arc<runtime::engine::StatusBoard>>,
     /// The `forge.changed` source's handles, which a Funnel-returned cause is given through; none outside the scheduler.
     pub forge_catchup: Option<runtime_host::sources::forge_catchup::Handles>,
-    pub enabled: OnceLock<String>,
     pub reconciling: AtomicBool,
     pub concierge_mail: Option<Arc<mail::env::Env>>,
     /// The mail environment as the process was given it: alarm asks and probes go under it.
@@ -41,7 +39,6 @@ pub struct Effects {
     pub units: Option<Arc<dyn runtime::units::Units>>,
     /// The VM pool the cockpit document's VM rows are read from; none reads as an error row.
     pub vm_pool: Option<Arc<round_vm::pool::Pool>>,
-    pub overrides_held: runtime_watchers::wiki_git::Held,
     /// Where the gate worker's moves of the gate queue are said, built at its first use.
     pub gate_say: OnceLock<landing_pass::gateq::Say>,
     /// The publisher of `ref/<repo>/<refname>` for the refs this process moves.
@@ -71,7 +68,11 @@ impl EffectRunner for Effects {
         if programs.is_some_and(|p| runtime::programs::route(p, spec, 0).is_some()) {
             // The publisher lives here, so what a row last published is held here too.
             self.watch_track(&spec.input);
-            return runtime_host::programs::ask(programs, spec);
+            let said = runtime_host::programs::ask(programs, spec);
+            if let Ok(answer) = &said {
+                self.unit_moved(spec, answer);
+            }
+            return said;
         }
         COMPOSITION.run(self, key, spec)
     }
@@ -144,5 +145,63 @@ mod tests {
         let why = effects(&programs).run("k", &spec).unwrap_err();
         assert!(why.contains("no-such-effect"), "{why}");
         assert!(programs.0.lock().unwrap().is_empty());
+    }
+
+    /// Runs every effect it is asked for by name, answering a dwarf unit's handle.
+    struct Runs;
+
+    impl Programs for Runs {
+        fn names(&self) -> Vec<String> {
+            vec!["runner".into()]
+        }
+
+        fn runs(&self, _: &str, _: &str) -> bool {
+            true
+        }
+
+        fn ask(&self, _: &Message) -> Reply {
+            let unit = runtime::units::unit_name(runtime::units::DWARF_TASK, "k").unwrap();
+            Reply::Answered(serde_json::json!({ "name": unit }).to_string())
+        }
+    }
+
+    #[test_id(tfxwd3m)]
+    #[test]
+    fn a_unit_verb_or_a_dwarf_start_a_program_ran_is_told_to_the_cockpits_probes() {
+        use cockpit_collect::probes::inputs::{settle_until, units_count};
+        let e = Effects {
+            programs: Some(Arc::new(Runs)),
+            ..Effects::default()
+        };
+        let before = units_count();
+        let stop = EffectSpec::keyed(runtime::units::UNIT_STOP, "k", r#"{"name":"x"}"#, 1_000);
+        e.run("k", &stop).unwrap();
+        assert!(units_count() > before);
+        let start = crate::groups::all()
+            .flat_map(|t| t.effects.iter().copied())
+            .find(|n| {
+                !runtime::units::EFFECTS.contains(n)
+                    && e.class(&EffectSpec::keyed(*n, "k", "", 1))
+                        == runtime::pools::EffectClass::Unit
+            })
+            .expect("a task's own effect of the unit class");
+        e.run("k", &EffectSpec::keyed(start, "k", "", 1_000))
+            .unwrap();
+        assert!(settle_until() > 0, "a dwarf's start begins the settle");
+    }
+
+    #[test_id(tl1nl1b)]
+    #[test]
+    fn an_observe_a_program_runs_has_the_state_it_carries_tracked_and_one_carrying_none_does_not() {
+        let carried = r#"{"prefix":"watch/row","published":{"all":"held"}}"#;
+        for (input, tracked) in [(carried, true), (r#"{"cfg":{}}"#, false)] {
+            let e = Effects {
+                programs: Some(Arc::new(Runs)),
+                ..Effects::default()
+            };
+            e.run("k", &EffectSpec::keyed("row.observe", "k", input, 1_000))
+                .unwrap();
+            assert_eq!(e.watch_topics.get().is_some(), tracked, "{input}");
+        }
     }
 }

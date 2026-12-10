@@ -28,28 +28,18 @@ pub struct Declared {
 }
 
 /// The duties that are rows of the engine.
-pub const DUTY_ROWS: [&str; 13] = [
-    "units",
+pub const DUTY_ROWS: [&str; 7] = [
     "fleet",
     "lc-orphans",
     "batch-landed",
     "queue-mergeable",
     "queue-stranded-runs",
-    "disk",
-    "cockpit",
-    "release",
-    "untagged-images",
-    "queue-lock-age",
     "main-health",
     transitions::NAME,
 ];
 
 /// One entry per row.
-pub const DECLARED: [Declared; 13] = [
-    Declared {
-        row: "units",
-        desired: &[Desired::Config(&["SPIRA_RELEASES"])],
-    },
+pub const DECLARED: [Declared; 7] = [
     Declared {
         row: "fleet",
         desired: &[
@@ -59,35 +49,12 @@ pub const DECLARED: [Declared; 13] = [
         ],
     },
     Declared {
-        row: "cockpit",
-        desired: &[Desired::Config(&["COCKPIT_DASHBOARDS", "COCKPIT_SESSIONS"])],
-    },
-    Declared {
-        row: "release",
-        desired: &[Desired::Config(&["SPIRA_RELEASES"])],
-    },
-    Declared {
-        row: "disk",
-        desired: &[Desired::Config(&[
-            "SPIRA_DISK_PATHS",
-            "SPIRA_DISK_FLOOR_PCT",
-        ])],
-    },
-    Declared {
-        row: "untagged-images",
-        desired: &[Desired::Config(&["SPIRA_UNTAGGED_IMAGES_MAX"])],
-    },
-    Declared {
         row: "queue-mergeable",
         desired: &[
             Desired::Prefixes(&["batches/"]),
             Desired::View("batch_view"),
             Desired::Config(&["SPIRA_REPO_MAP"]),
         ],
-    },
-    Declared {
-        row: "queue-lock-age",
-        desired: &[Desired::Config(&["SPIRA_PREFLIGHT_WALL_SECS"])],
     },
     Declared {
         row: "queue-stranded-runs",

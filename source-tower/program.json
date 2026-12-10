@@ -1,0 +1,28 @@
+{
+  "program": "source-tower",
+  "facts": [
+    "sweep.failed-units",
+    "sweep.drain",
+    "sweep.counters",
+    "sweep.stranded",
+    "sweep.release",
+    "sweep.gate",
+    "sweep.idle",
+    "sweep.report",
+    "alarm",
+    "clear",
+    "drain-check",
+    "prompt",
+    "log"
+  ],
+  "default_answers": {
+    "sweep.failed-units": "{}",
+    "sweep.drain": "{}",
+    "sweep.counters": "{}",
+    "sweep.stranded": "{}",
+    "sweep.release": "{}",
+    "sweep.gate": "{}",
+    "sweep.idle": "{}",
+    "sweep.report": "{}"
+  }
+}

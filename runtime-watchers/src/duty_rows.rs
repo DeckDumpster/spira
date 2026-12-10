@@ -19,13 +19,6 @@ use crate::reconcile_host::{live_dwarves_now, Landrefs, RuntimeHost};
 use crate::reconciler_config::Reconciler;
 use crate::row_host::{Links, RowSource};
 
-/// The runtime's own unit, which its reconciler must not treat as a subject.
-pub fn own_skip_units(instance: &str) -> Vec<String> {
-    vec![spira_config::unit::unit_name(
-        "runtime", "service", instance,
-    )]
-}
-
 fn now_secs() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -76,7 +69,6 @@ pub fn source(
             .cloned()
             .ok_or_else(|| format!("{k} unknown"))
     };
-    let instance = pinned("SPIRA_INSTANCE")?;
     let runes = pinned("SPIRA_RUNES")?;
     let min_age: u64 = pinned("SPIRA_STRANDED_RUNNER_MIN_AGE")?
         .trim()
@@ -92,9 +84,6 @@ pub fn source(
     )?
     .max_live_dwarves
     .unwrap_or(i64::MAX);
-    let enabled = install::bootstrap::manifest_from_env(&instance)
-        .map(|m| m.enable(&instance).join("\n"))
-        .unwrap_or_default();
     let (world, forge, run_dir, home, values) = (
         host.clone(),
         forge.clone(),
@@ -108,16 +97,13 @@ pub fn source(
         lc_socket.to_path_buf(),
     );
     let (memo, landrefs): (Arc<Mutex<Memo>>, Arc<Landrefs>) = Default::default();
-    let skip = own_skip_units(&instance);
     let config_with = move |seams: fn() -> Result<Seams, String>| -> Arc<dyn Fn() -> Result<Config, String> + Send + Sync> {
-        let (world, forge, home, runes, enabled, landrefs, values, run_dir, memo, skip) = (world.clone(), forge.clone(), home.clone(), runes.clone(), enabled.clone(), landrefs.clone(), values.clone(), run_dir.clone(), memo.clone(), skip.clone());
+        let (world, forge, home, runes, landrefs, values, run_dir, memo) = (world.clone(), forge.clone(), home.clone(), runes.clone(), landrefs.clone(), values.clone(), run_dir.clone(), memo.clone());
         Arc::new(move || -> Result<Config, String> {
         let at = now_secs();
-        let host = RuntimeHost::new(world.clone(), forge.clone(), None, home.clone().into(), runes.clone(), min_age, at, enabled.clone(), landrefs.clone());
+        let host = RuntimeHost::new(world.clone(), forge.clone(), None, home.clone().into(), runes.clone(), min_age, at, landrefs.clone());
         let get = |k: &str| values.get(k).cloned().ok_or_else(|| format!("{k} unknown"));
-        let mut cfg = Config::from_lookup(&get, seams()?, run_dir.clone(), home.clone(), at, reconciler_engine::clock::iso_of(at))?.with_host(Arc::new(host)).with_memo(memo.clone());
-        cfg.skip_units = skip.clone();
-        Ok(cfg)
+        Ok(Config::from_lookup(&get, seams()?, run_dir.clone(), home.clone(), at, reconciler_engine::clock::iso_of(at))?.with_host(Arc::new(host)).with_memo(memo.clone()))
         })
     };
     let described = move |config: Arc<dyn Fn() -> Result<Config, String> + Send + Sync>,

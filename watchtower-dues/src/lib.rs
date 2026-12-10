@@ -1,5 +1,5 @@
 //! The times at which the gathered readings next change with no write: a threshold crossed by
-//! the clock alone, or a row leaving a window. The scheduler wakes `watch.tower` at each.
+//! the clock alone, or a row leaving a window. The sweep's deciders wake at each.
 
 pub struct Readings {
     pub now: i64,
