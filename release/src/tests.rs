@@ -1143,7 +1143,7 @@ fn an_activation_that_adds_a_unit_leaves_the_outgoing_process_no_release_in_forc
         activate::release_of_exe(&w.cfg, &incoming_exe),
         activate::current(&w.cfg)
     );
-    assert_eq!(activate::release_of_exe(&w.cfg, Path::new("/bin/sh")), None);
+    assert_eq!(activate::release_of_exe(&w.cfg, &w.cfg.unit_dir), None);
 }
 
 #[test_id(tko63ff)]
