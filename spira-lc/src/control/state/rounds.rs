@@ -621,7 +621,7 @@ fn delete_row<B: Backend>(store: &Store<B>, args: &[String], call: &Call) -> (i3
 const BATCHES_SHOWN: usize = 8;
 
 /// `list --batches [--batch ID | --window SECS | --after ID --limit N]`: the rounds with their
-/// members, ejections, passes and last event, as the ops pane reads them; a page in id order. A member's title is the planning plane's,
+/// members, ejections (and, once the queue has recorded them, who ejected each as `queue_ejected`), passes and last event, as the ops pane reads them; a page in id order. A member's title is the planning plane's,
 /// joined by the planning reader (`plan::with_planning_fields`).
 pub(super) fn list_batches<B: Backend>(
     store: &Store<B>,
@@ -704,7 +704,15 @@ pub(super) fn list_batches<B: Backend>(
                     pr = pr.max(d.value.pr);
                 }
             }
-            out.push(json!({
+            let queue_ejected: Vec<Value> = {
+                let kv = |k: &str| r.round.get(k).map_or("", String::as_str);
+                kv("ejected")
+                    .split_whitespace()
+                    .zip(kv("ejected_by").split_whitespace())
+                    .map(|(bead_id, by)| json!({ "bead_id": bead_id, "by": by }))
+                    .collect()
+            };
+            let mut shown = json!({
                 "batch_id": id,
                 "repo": row.repo,
                 "state": row.state.as_str(),
@@ -726,7 +734,11 @@ pub(super) fn list_batches<B: Backend>(
                 "last_pass": passes.last().cloned(),
                 "passes": passes,
                 "last_at": number(last_at),
-            }));
+            });
+            if !queue_ejected.is_empty() {
+                shown["queue_ejected"] = Value::Array(queue_ejected);
+            }
+            out.push(shown);
         }
         Ok(out)
     };
