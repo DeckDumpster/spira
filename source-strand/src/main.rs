@@ -26,7 +26,7 @@ fn main() {
         BufReader::new(socket),
         to,
         &source_strand::ProgramClock,
-        &source_strand::Real::default(),
+        &source_strand::Real,
     );
     if let Err(e) = &served {
         eprintln!("source-strand: {e}"); // loop-safe: no event loop here
