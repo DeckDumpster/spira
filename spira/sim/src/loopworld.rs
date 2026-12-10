@@ -1999,6 +1999,11 @@ pub fn run_with_fixtures(
     );
     regs.extend(fixtures.into_iter().map(|f| f.reg));
     let tasks = Declared::of(&regs);
+    let audited: Vec<Declared> = tasks
+        .iter()
+        .filter(|t| fixture_names.is_empty() || fixture_names.contains(&t.name))
+        .cloned()
+        .collect();
     let sink = runtime::wide::MemSink::new();
     let mut engine = Engine::open(journal.clone(), c.clone(), regs, seed)
         .map_err(|e| format!("the service's registrations: {e:?}"))?
@@ -2094,16 +2099,7 @@ pub fn run_with_fixtures(
             wall: began.elapsed(),
             forge_asked: lc.forge_asked.clone(),
             unanswered_facts: facts.unanswered(),
-            idle: causes::idle(&tasks, &causes::turns(&sink))
-                .into_iter()
-                .filter(|line| {
-                    fixture_names.is_empty()
-                        || fixture_names.iter().any(|n| {
-                            line.strip_prefix(n.as_str())
-                                .is_some_and(|r| r.starts_with(':'))
-                        })
-                })
-                .collect(),
+            idle: causes::idle(&audited, &causes::turns(&sink)),
             turns: causes::turns(&sink),
             undeclared: causes::named_requests(&tasks, &programs.undeclared()),
             unread: unread
