@@ -1,5 +1,5 @@
-//! The incident event line lib.sh's `spira_event` wrote, which `sentinel-pass` writes through
-//! strand's in-process port of it.
+//! The incident event line lib.sh's `spira_event` wrote, which the sentinel's incident runner writes
+//! through strand's in-process port of it.
 
 /// strand's configuration from the one config door.
 fn strand_cfg() -> Result<strand::config::Config, String> {

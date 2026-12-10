@@ -5,7 +5,7 @@ version = "0.1.0"
 edition = "2021"
 publish = false
 autotests = false
-description = "tasks-sentinel — the scheduler's sentinel task group: sentinel.call, sentinel.pass, sift, gate.worker, submission.provision, sweep.target and the view reads."
+description = "tasks-sentinel — the scheduler's sentinel task group: sentinel.call, sift, gate.worker, submission.provision, sweep.target and the view reads."
 
 [package.metadata.spira]
 test-bins = ["spira-config", "spira-lc"]

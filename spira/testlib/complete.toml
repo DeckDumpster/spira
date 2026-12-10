@@ -203,7 +203,6 @@ flow.watch=act
 reconciler=act
 roundvm.section=act
 sentinel-call=act
-sentinel-pass=act
 sift=act
 skuld-drafts=act
 steward-change=act

@@ -10,7 +10,7 @@ pub(crate) const EPOCH_FLOOR: i64 = 1_000_000_000;
 /// The header's loop-task keys. These tasks fire for as long as the scheduler runs, so their
 /// times are read from its status and never stored: a stored one would rewrite an idle snapshot.
 pub const LOOP_PULSE: [(&str, &str); 2] = [
-    ("SP_SENTINEL_AGE", "sentinel-pass"),
+    ("SP_SENTINEL_AGE", spira_config::scheduler_link::SENTINEL_TASK),
     ("SP_OPS_AGE", "persona.ops"),
 ];
 
@@ -181,7 +181,7 @@ mod tests {
     #[test_id(td2kb12)]
     #[test]
     fn the_loop_times_come_from_the_scheduler_and_replace_any_the_file_holds() {
-        let reply = r#"{"tasks":[{"name":"sentinel-pass","last_fired_at":1799999995000},{"name":"persona.ops","last_fired_at":null}]}"#;
+        let reply = r#"{"tasks":[{"name":"dead-holder-reclaim","last_fired_at":1799999995000},{"name":"persona.ops","last_fired_at":null}]}"#;
         let out = with_loop_pulse("SP_SENTINEL_AGE='7'\nSP_X='1'\n", Some(reply));
         assert_eq!(
             out,
@@ -230,7 +230,7 @@ mod tests {
     #[test]
     fn a_live_view_takes_the_writers_age_and_the_loop_times_from_one_reply() {
         let reply = format!(
-            r#"{{"tasks":[{{"name":"cockpit-snapshot","next_due_at":{}}},{{"name":"sentinel-pass","last_fired_at":{}}}]}}"#,
+            r#"{{"tasks":[{{"name":"cockpit-snapshot","next_due_at":{}}},{{"name":"dead-holder-reclaim","last_fired_at":{}}}]}}"#,
             (NOW - 3) * 1000,
             (NOW - 40) * 1000
         );

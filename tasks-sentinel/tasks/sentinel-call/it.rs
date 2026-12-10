@@ -160,7 +160,7 @@ fn a_call_wanted_heard_from_another_tasks_stream_is_observed_and_its_answers_rea
         .double(sc::UNIT_START, |_| Ok("started".into()))
         .double(sc::METRIC, |_| Ok("pushed".into()));
     rig.deliver(
-        "task.sentinel-pass",
+        "task.call-wanted",
         runtime::event::EventKind::new(sc::CALL_WANTED, ""),
     )
     .expect("the call.wanted lands");

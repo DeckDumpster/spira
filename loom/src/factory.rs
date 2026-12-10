@@ -157,7 +157,7 @@ const STATIONS: &[StationDef] = &[
             "bead.unclaim",
             "bead",
             "unclaim / reap",
-            "dwarf · sentinel-pass",
+            "dwarf · dead-holder-reclaim",
             &["bead.Release", "bead.HolderDead"],
         )
     },
@@ -175,7 +175,7 @@ const STATIONS: &[StationDef] = &[
             "bead.gate",
             "bead",
             "tip gate",
-            "gate.worker ← sentinel-pass",
+            "gate.worker ← landing-start",
             &["bead.GatePass", "bead.GateInfra", "bead.GateNothing"],
         )
     },

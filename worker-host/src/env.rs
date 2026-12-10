@@ -76,6 +76,15 @@ impl Env {
         }
     }
 
+    /// Where the sentinel's runners work: the run directory, the store and the unit manager.
+    pub fn site(&self) -> tasks_sentinel::acts::Site<'_> {
+        tasks_sentinel::acts::Site {
+            run_dir: &self.run_dir,
+            lc_socket: &self.lc_socket,
+            units: self.units.as_deref(),
+        }
+    }
+
     pub fn place(&self) -> tasks_intake::persona_ops::Place<'_> {
         tasks_intake::persona_ops::Place {
             run_dir: &self.run_dir,

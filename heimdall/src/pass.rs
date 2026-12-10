@@ -18,7 +18,7 @@ use spira_store::lc_call::LcClient;
 pub use crate::hosted::Still;
 
 /// The sentinel task's name in `scheduler status`.
-pub const SENTINEL_TASK: &str = "sentinel-pass";
+pub const SENTINEL_TASK: &str = spira_config::scheduler_link::SENTINEL_TASK;
 /// The carried debounce counters, beside the fallback document in the run directory.
 pub const STATE_FILE: &str = "heimdall.state.json";
 const FALLBACK_FILE: &str = "heimdall.alerts.json";
@@ -264,7 +264,7 @@ mod tests {
     #[test_id(t54pdb2)]
     #[test]
     fn the_sentinel_row_of_a_status_document_is_armed_in_act_mode_and_failed_on_a_failed_outcome() {
-        let doc = serde_json::json!({"tasks":[{"name":"sentinel-pass","mode":"act","next_due_at":5000,"last_outcome":"failed"}]});
+        let doc = serde_json::json!({"tasks":[{"name":"dead-holder-reclaim","mode":"act","next_due_at":5000,"last_outcome":"failed"}]});
         let row = sentinel_status(Some(&doc));
         assert_eq!(
             (row.armed, row.next_due_ms, row.effect_failures),

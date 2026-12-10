@@ -3316,7 +3316,7 @@ mod tests {
             &g,
             &unit_name("sentinel-call", "builder-1-0").unwrap()
         ));
-        assert!(!glob_match(&g, &unit_name("sentinel-pass", "k").unwrap()));
+        assert!(!glob_match(&g, &unit_name("landing-start", "k").unwrap()));
     }
 
     #[test_id(t2cpre0)]

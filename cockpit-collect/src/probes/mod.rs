@@ -580,7 +580,7 @@ fn sanitize_line(l: &str) -> &str {
 /// Whether each loop task is armed, which the loop's readers consume. A task idle because
 /// nothing it reads moved owes no wake and is armed; only an owed wake past due is not. A reader
 /// asks the scheduler (`cockpit_ops::health::ages::LOOP_PULSE`) and the snapshot does not store it.
-const LOOP_TIMERS: [(&str, &str); 1] = [("SP_SENTINEL_TIMER", "sentinel-pass")];
+const LOOP_TIMERS: [(&str, &str); 1] = [("SP_SENTINEL_TIMER", spira_config::scheduler_link::SENTINEL_TASK)];
 
 /// [`LOOP_TIMERS`] from one `scheduler tasks` reply of its task: `1` while the task acts and owes no wake
 /// already past the scheduler's last turn, `0` not, `?` when the reply failed, did not parse or
@@ -2030,21 +2030,21 @@ mod tests {
     #[test]
     fn the_sentinel_timer_is_read_from_the_schedulers_record_and_no_last_fire_is_stored() {
         let doc = r#"{"at":100000,"tasks":[
-            {"name":"sentinel-pass","mode":"act","next_due_at":160000,"last_fired_at":95000},
+            {"name":"dead-holder-reclaim","mode":"act","next_due_at":160000,"last_fired_at":95000},
             {"name":"persona.ops","mode":"act","next_due_at":null,"last_fired_at":40000}]}"#;
         let armed: Vec<String> = loop_pulse(Ok(doc.to_string()))
             .into_iter()
             .map(|(k, v)| format!("{k}={v}"))
             .collect();
         assert_eq!(armed, ["SP_SENTINEL_TIMER=1"]);
-        let late = r#"{"at":1000000,"tasks":[{"name":"sentinel-pass","mode":"act","next_due_at":870000}]}"#;
+        let late = r#"{"at":1000000,"tasks":[{"name":"dead-holder-reclaim","mode":"act","next_due_at":870000}]}"#;
         assert_eq!(
             loop_pulse(Ok(late.to_string())),
             [("SP_SENTINEL_TIMER", "0".to_string())],
             "an owed wake already past due is off"
         );
         let observing =
-            r#"{"at":1,"tasks":[{"name":"sentinel-pass","mode":"observe","next_due_at":null}]}"#;
+            r#"{"at":1,"tasks":[{"name":"dead-holder-reclaim","mode":"observe","next_due_at":null}]}"#;
         assert_eq!(
             loop_pulse(Ok(observing.to_string())),
             [("SP_SENTINEL_TIMER", "0".to_string())],
@@ -2063,7 +2063,7 @@ mod tests {
     #[test_id(tl37e5n)]
     #[test]
     fn the_loop_timer_is_the_same_from_a_tasks_reply_of_its_task_as_from_a_full_status() {
-        let rows = r#"{"name":"sentinel-pass","mode":"act","next_due_at":870000}"#;
+        let rows = r#"{"name":"dead-holder-reclaim","mode":"act","next_due_at":870000}"#;
         let full = format!(
             r#"{{"at":1000000,"tasks":[{{"name":"other","mode":"act","next_due_at":1}},{rows}],"classes":[]}}"#
         );

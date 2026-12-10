@@ -4,8 +4,8 @@
 fleet: which runes to start dwarves for on this pass, which leases have gone stale, which epics are
 complete, and which recurring failures deserve a question to the operator. It exists so that these
 decisions are pure functions over a snapshot, testable without a store, while the scheduler's tasks do the
-reading and the starting. It builds no program. The `spira-runtime` tasks `sentinel_call` and
-`sentinel_pass` call it; it calls `spira-claim` (re-exported as `claim`), `dwarf::capacity`, `hel` and the
+reading and the starting. It builds no program. The `spira-runtime` task `sentinel_call` and the
+host program's sentinel runners call it; it calls `spira-claim` (re-exported as `claim`), `dwarf::capacity`, `hel` and the
 mail library in-process.
 
 ## Interface
