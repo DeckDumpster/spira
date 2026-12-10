@@ -126,4 +126,20 @@ mod tests {
             assert!(row.effects.contains(&STORE_CALL), "{name}");
         }
     }
+
+    #[test_id(tpo7wq2)]
+    #[test]
+    fn the_ops_persona_is_composed_from_its_decider_directory_and_woken_by_what_it_declares() {
+        let row = all()
+            .find(|t| t.name == "persona.ops")
+            .expect("the decider's directory composes the row");
+        assert!(ROW_CRATES.iter().all(|(name, _)| *name != "persona.ops"));
+        let (_, stream, tick) = (row.boot)();
+        assert_eq!((stream, tick.tag.as_str()), ("task.persona.ops", "ops.tick"));
+        assert_eq!(row.topics, ["world/state", "stop/#", "persona/ops/pass"]);
+        assert_eq!(row.period.map(|p| p.why), None);
+        for effect in ["persona.ops.observe", "persona.ops.brief", "unit.start", "unit.stop"] {
+            assert!(row.effects.contains(&effect), "{effect}");
+        }
+    }
 }

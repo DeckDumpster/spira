@@ -8,7 +8,9 @@ use runtime_watchers::writer_grants;
 use tasks_alert::{
     incident_probe, watch_backup_age, watch_dwarf_usage, watch_store_unit, watch_unit_usage,
 };
-use tasks_intake::{intake_filings, persona_ops};
+use tasks_intake::intake_filings;
+
+use crate::persona_ops;
 use tasks_reconcile::asks_verify;
 use tasks_sentinel::acts;
 use tasks_sentinel::sentinel_call;

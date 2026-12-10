@@ -25,12 +25,15 @@ path = "tests/it/main.rs"
 required-features = ["integration"]
 
 [features]
-integration = ["decider/integration", "deciders/integration", "spira-test-id/integration", "testkit/integration", "runtime/integration", "spira-config/integration", "spira-otel/integration", "spira-store/integration", "tasks-sentinel/integration", "tasks-intake/integration", "tasks-watch/integration", "tasks-alert/integration", "tasks-reconcile/integration", "runtime-watchers/integration", "spira-runtime/integration", "runtime-host/integration", "task-kernel/integration", "filings-collect/integration"]
+integration = ["decider/integration", "deciders/integration", "spira-test-id/integration", "testkit/integration", "runtime/integration", "spira-config/integration", "spira-otel/integration", "spira-store/integration", "tasks-sentinel/integration", "tasks-intake/integration", "tasks-watch/integration", "tasks-alert/integration", "tasks-reconcile/integration", "runtime-watchers/integration", "spira-runtime/integration", "runtime-host/integration", "task-kernel/integration", "filings-collect/integration", "dwarf/integration", "release/integration"]
 
 [dependencies]
 deciders = { path = "../deciders" }
+dwarf = { path = "../dwarf" }
 filings-collect = { path = "../filings-collect" }
+release = { path = "../release" }
 runtime = { path = "../runtime" }
+serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["preserve_order"] }
 spira-config = { path = "../spira-config" }
 spira-otel = { path = "../spira-otel" }

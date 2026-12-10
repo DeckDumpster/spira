@@ -85,8 +85,8 @@ impl Env {
         }
     }
 
-    pub fn place(&self) -> tasks_intake::persona_ops::Place<'_> {
-        tasks_intake::persona_ops::Place {
+    pub fn place(&self) -> crate::persona_ops::Place<'_> {
+        crate::persona_ops::Place {
             run_dir: &self.run_dir,
             lc_socket: &self.lc_socket,
             units: self.units.as_deref(),
