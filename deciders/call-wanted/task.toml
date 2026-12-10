@@ -1,0 +1,6 @@
+name = "call-wanted"
+mode = "act"
+wakes = ["lifecycle/", "readiness/"]
+reads = ["lifecycle/", "planning/", "readiness/"]
+effects = []
+keys = ["SPIRA_SCOPE_LABEL", "SPIRA_NO_LOOP_LABEL"]
