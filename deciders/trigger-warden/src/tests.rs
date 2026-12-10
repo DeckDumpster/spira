@@ -257,17 +257,6 @@ fn an_unreadable_look_a_failed_one_and_a_heard_event_ask_for_nothing() {
     assert_eq!(looked(&snap()).effects.len(), 1);
 }
 
-#[test_id(tp6v2bz)]
-#[test]
-fn a_utc_stamp_reads_as_epoch_seconds_with_any_fraction_or_zone_ignored_and_a_malformed_one_as_none() {
-    assert_eq!(epoch_of_iso("1970-01-02T00:00:00Z"), Some(86_400));
-    assert_eq!(epoch_of_iso("1970-01-01 00:00:05.250+00:00"), Some(5));
-    assert_eq!(epoch_of_iso("2026-12-10T19:07:32Z"), Some(1_796_929_652));
-    for bad in ["", "1970-13-01T00:00:00", "1970-01-01T24:00:00", "yesterday at noon"] {
-        assert_eq!(epoch_of_iso(bad), None, "{bad:?}");
-    }
-}
-
 #[test_id(tv8m5dg)]
 #[test]
 fn the_last_close_is_the_newest_closed_at_among_the_sweeps_and_zero_when_none_closed_or_none_reads() {

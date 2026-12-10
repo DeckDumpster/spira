@@ -51,39 +51,13 @@ pub struct Snapshot {
     pub last_close: u64,
 }
 
-/// The epoch seconds of a UTC `YYYY-MM-DDTHH:MM:SS` stamp, any fraction or zone suffix ignored.
-fn epoch_of_iso(iso: &str) -> Option<u64> {
-    let b = iso.as_bytes();
-    let num = |from: usize, to: usize| -> Option<i64> { iso.get(from..to)?.parse().ok() };
-    if b.len() < 19
-        || !matches!(
-            (b[4], b[7], b[10], b[13], b[16]),
-            (b'-', b'-', b'T' | b' ', b':', b':')
-        )
-    {
-        return None;
-    }
-    let (y, m, d) = (num(0, 4)?, num(5, 7)?, num(8, 10)?);
-    let (hh, mm, ss) = (num(11, 13)?, num(14, 16)?, num(17, 19)?);
-    if !(1..=12).contains(&m) || !(1..=31).contains(&d) || hh > 23 || mm > 59 || ss > 60 {
-        return None;
-    }
-    let y = y - i64::from(m <= 2);
-    let era = y.div_euclid(400);
-    let yoe = y.rem_euclid(400);
-    let doy = (153 * (if m > 2 { m - 3 } else { m + 9 }) + 2) / 5 + d - 1;
-    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
-    let days = era * 146_097 + doe - 719_468;
-    u64::try_from(days * 86_400 + hh * 3600 + mm * 60 + ss).ok()
-}
-
 /// When the newest bead of the sweep's labels closed, from the store's own `closed_at`; 0 when none did.
 fn last_close(facts: Result<&decider::Facts, &str>) -> u64 {
     listed_beads(facts)
         .unwrap_or_default()
         .iter()
         .filter_map(|r| r.get("closed_at")?.as_str())
-        .filter_map(epoch_of_iso)
+        .filter_map(reconciler_pure::clock::epoch_of_iso)
         .max()
         .unwrap_or(0)
 }
