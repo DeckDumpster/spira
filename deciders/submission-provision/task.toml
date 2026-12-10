@@ -1,0 +1,4 @@
+name = "submission-provision"
+mode = "act"
+effects = ["submission-provision.observe", "submission-provision.cert_renew", "submission-provision.config_set", "submission-provision.password_write", "submission-provision.firewall_open", "submission-provision.unit_restart", "watch.publish"]
+keys = ["SPIRA_SUBMISSION_PORT", "SPIRA_SUBMISSION_ADDR", "SPIRA_SUBMISSION_CERT", "SPIRA_SUBMISSION_KEY", "SPIRA_SUBMISSION_PASSWORD_FILE", "SPIRA_SUBMISSION_FROM", "SPIRA_SUBMISSION_USER", "SPIRA_SUBMISSION_RCPT_DOMAIN", "SPIRA_SUBMISSION_USERS_FILE", "SPIRA_INSTANCE"]

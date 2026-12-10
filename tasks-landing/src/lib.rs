@@ -1,4 +1,5 @@
-//! The landing task group. Each task runs on `task_kernel::akit`, is declared by its
+//! The landing task group: `queue.step` and `publish`, and the runners of the `landing` decider.
+//! Each task runs on `task_kernel::akit`, is declared by its
 //! `task.toml`, and holds its own row, its effect classes and what it needs of the host.
 
 #[cfg(test)]
@@ -11,6 +12,7 @@ use task_kernel::dirs::{repo_dirs, repo_map_files};
 use task_kernel::Settings;
 
 include!(concat!(env!("OUT_DIR"), "/task_modules.rs"));
+pub mod landing;
 pub mod unpublished;
 
 /// What `task` waits on outside the scheduler, decoded from its carried body: `None` for a task
