@@ -1,10 +1,10 @@
-use super::BeadSweep;
+use deciders::bead_sweep::Config;
 use crate::config::Read;
 
-pub type Pinned = BeadSweep;
+pub type Pinned = Config;
 
 pub fn read(r: &Read) -> Result<Pinned, String> {
-    Ok(BeadSweep {
+    Ok(Config {
         interval_ms: r.secs("SPIRA_RUNTIME_BEAD_SWEEP_SECS")? * 1000,
         ask_label: (r.get)("SPIRA_ASK_LABEL")?,
         home_repo: r.home_repo.clone(),

@@ -20,7 +20,7 @@ impl<S: Config, E: Host + HostBinding> TaskRow<S, E> {
         },
         plane: runtime::Plane::Work,
         signal: &[],
-        boot: BeadSweep::boot,
+        boot,
         cadence_ms: |s| s.watchers().tasks.bead_sweep.interval_ms,
         files: bead_sweep_files::<S>,
         units: |_| vec![],
@@ -32,7 +32,7 @@ impl<S: Config, E: Host + HostBinding> TaskRow<S, E> {
         runners: &[
             (OBSERVE, |e, _, s| {
                 e.watch_track(&s.input);
-                e.sweep_snapshot()
+                e.sweep_files()
             }),
             (REPAIR, |e, _, s| e.sweep_repair(&s.input)),
         ],
@@ -45,7 +45,7 @@ impl<S: Config, E: Host + HostBinding> TaskRow<S, E> {
             "SPIRA_BEAD_SWEEP_BATCH_MIN",
             "SPIRA_SCOPED_STOP_REVIEW_SECS",
         ]],
-        build: |s| s.watchers().tasks.bead_sweep.clone().registration(),
+        build: |s| registration(s.watchers().tasks.bead_sweep.clone()),
     };
 }
 
