@@ -134,5 +134,4 @@ mod tests {
             assert!(!LIVE.contains(&idle));
         }
     }
-
 }

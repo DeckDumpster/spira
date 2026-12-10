@@ -6,7 +6,7 @@
 
 use std::sync::{Arc, Mutex};
 
-use decider::{Ask, Decider, Facts, Values};
+use decider::{Ask, Decider, Facts};
 use deciders::bead_sweep as bs;
 use runtime::facts::FactSource;
 use runtime::taskrig::TaskRig;

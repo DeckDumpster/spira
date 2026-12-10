@@ -122,19 +122,26 @@ mod tests {
     fn fake() -> Fake {
         Fake {
             rows: Ok(ROWS.into()),
-            alive: vec![("sp-a", Ok(false)), ("sp-b", Err("hel: cannot tell".into()))],
+            alive: vec![
+                ("sp-a", Ok(false)),
+                ("sp-b", Err("hel: cannot tell".into())),
+            ],
             gone: ["dwarf-a@1.2", "sess-9"].into(),
             checkouts: ["roots/docs"].into(),
         }
     }
 
     fn roots() -> Vec<(String, String)> {
-        vec![("docs".into(), "roots/docs".into()), ("code".into(), "roots/code".into())]
+        vec![
+            ("docs".into(), "roots/docs".into()),
+            ("code".into(), "roots/code".into()),
+        ]
     }
 
     #[test_id(tts3vbr)]
     #[test]
-    fn the_answer_tells_each_holders_life_each_sessions_end_and_each_repository_an_ask_hold_waits_on() {
+    fn the_answer_tells_each_holders_life_each_sessions_end_and_each_repository_an_ask_hold_waits_on(
+    ) {
         let said: Liveness = serde_json::from_str(&answer(&fake(), &roots()).unwrap()).unwrap();
         assert_eq!(said.holder_alive, [("sp-a".to_string(), false)].into());
         assert_eq!(
@@ -151,7 +158,8 @@ mod tests {
 
     #[test_id(tgxjnsr)]
     #[test]
-    fn a_holder_that_cannot_be_told_is_left_out_and_a_repository_without_a_checkout_does_not_resolve() {
+    fn a_holder_that_cannot_be_told_is_left_out_and_a_repository_without_a_checkout_does_not_resolve(
+    ) {
         let bare = Fake {
             checkouts: BTreeSet::new(),
             ..fake()

@@ -170,7 +170,9 @@ mod tests {
         let parts = [Part::Set("seen")];
         let rows = split(r#"{"seen":["b line","a line"]}"#, &parts);
         assert_eq!(
-            rows.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect::<Vec<_>>(),
+            rows.iter()
+                .map(|(k, v)| (k.as_str(), v.as_str()))
+                .collect::<Vec<_>>(),
             [("seen/a line", "a line"), ("seen/b line", "b line")]
         );
         assert_eq!(join(&rows, &parts), r#"{"seen":["a line","b line"]}"#);

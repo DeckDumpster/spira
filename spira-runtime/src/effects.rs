@@ -67,6 +67,9 @@ impl EffectRunner for Effects {
             }
             return said;
         }
+        if spec.name == deciders::forge_hook::FUNNEL_RETURNED {
+            return self.funnel_returned();
+        }
         runtime_watchers::checks::run(self, spec)
             .unwrap_or_else(|| COMPOSITION.run(self, key, spec))
     }

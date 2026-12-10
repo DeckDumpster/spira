@@ -784,18 +784,20 @@ pub fn live_rounds(units: &dyn Units, ask: &RoundsAsk) -> RoundsLive {
         rounds: ask
             .rounds
             .iter()
-            .map(|r| match live_round_units(units, &r.repo, &r.batch, &|_| false) {
-                Ok(live) => RoundLive {
-                    batch: r.batch.clone(),
-                    live: !live.is_empty(),
-                    unread: None,
+            .map(
+                |r| match live_round_units(units, &r.repo, &r.batch, &|_| false) {
+                    Ok(live) => RoundLive {
+                        batch: r.batch.clone(),
+                        live: !live.is_empty(),
+                        unread: None,
+                    },
+                    Err(why) => RoundLive {
+                        batch: r.batch.clone(),
+                        live: true,
+                        unread: Some(why),
+                    },
                 },
-                Err(why) => RoundLive {
-                    batch: r.batch.clone(),
-                    live: true,
-                    unread: Some(why),
-                },
-            })
+            )
             .collect(),
     }
 }
@@ -2883,11 +2885,7 @@ mod systemd {
         }
 
         fn ran(&self) -> Result<Vec<UnitRan>> {
-            Ok(self
-                .drain(false)?
-                .into_iter()
-                .map(|(r, _)| r)
-                .collect())
+            Ok(self.drain(false)?.into_iter().map(|(r, _)| r).collect())
         }
 
         /// A held lock, a failed read, or a signal that ends a run, starts one not yet read, or
@@ -3620,7 +3618,10 @@ mod tests {
         u.start(&spec(DWARF_TASK, "builder-1-1", &["x"])).unwrap();
         assert_eq!(live_dwarf_count(&u), Ok(3));
         let answered = effect(&u, UNIT_LIVE_DWARVES, "").unwrap();
-        assert_eq!(serde_json::from_str::<LiveDwarves>(&answered).unwrap().live, 3);
+        assert_eq!(
+            serde_json::from_str::<LiveDwarves>(&answered).unwrap().live,
+            3
+        );
         assert!(live_dwarf_count(&*unreachable("no bus")).is_err());
     }
 
@@ -3656,7 +3657,10 @@ mod tests {
             .collect();
         assert_eq!(seen, [("b1", true, false), ("b2", false, false)]);
         let blind = live_rounds(&*unreachable("no bus"), &ask);
-        assert!(blind.rounds.iter().all(|r| r.live && r.unread.is_some()), "{blind:?}");
+        assert!(
+            blind.rounds.iter().all(|r| r.live && r.unread.is_some()),
+            "{blind:?}"
+        );
     }
 
     #[test_id(tlkadm7)]

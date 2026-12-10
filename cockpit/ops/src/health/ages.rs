@@ -10,7 +10,10 @@ pub(crate) const EPOCH_FLOOR: i64 = 1_000_000_000;
 /// The header's loop-task keys. These tasks fire for as long as the scheduler runs, so their
 /// times are read from its status and never stored: a stored one would rewrite an idle snapshot.
 pub const LOOP_PULSE: [(&str, &str); 2] = [
-    ("SP_SENTINEL_AGE", spira_config::scheduler_link::SENTINEL_TASK),
+    (
+        "SP_SENTINEL_AGE",
+        spira_config::scheduler_link::SENTINEL_TASK,
+    ),
     ("SP_OPS_AGE", "persona.ops"),
 ];
 

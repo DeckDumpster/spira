@@ -107,10 +107,11 @@ impl<B: Backend> Store<B> {
     }
 
     fn settle_attempt(&self, attempt: &str, s: &Settled, t: Txn) -> Result<Txn> {
-        Ok(t.when(Compare::ModRev(keys::submit_attempt(attempt), None)).put(
-            &keys::submit_attempt(attempt),
-            state_store::Object::new(encode(s)?),
-        ))
+        Ok(t.when(Compare::ModRev(keys::submit_attempt(attempt), None))
+            .put(
+                &keys::submit_attempt(attempt),
+                state_store::Object::new(encode(s)?),
+            ))
     }
 
     /// Applies `p` to `id` as one fenced txn, or records the refusal; a replay answers as the

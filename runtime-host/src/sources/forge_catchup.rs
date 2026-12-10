@@ -395,4 +395,3 @@ impl DeliveryLog for GithubLog {
         serde_json::to_vec(&v["request"]["payload"]).map_err(|e| e.to_string())
     }
 }
-

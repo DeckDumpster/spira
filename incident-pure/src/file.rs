@@ -5,11 +5,17 @@
 pub enum Phase<'a> {
     Pending,
     /// A claim is held until `claim_until`; none held is a lapsed claim.
-    Filing { claim_until: Option<i64> },
+    Filing {
+        claim_until: Option<i64>,
+    },
     /// Refused under `lanes`.
-    Refused { lanes: Option<&'a str> },
+    Refused {
+        lanes: Option<&'a str>,
+    },
     /// Unread until `retry_at`; none is due now.
-    Unread { retry_at: Option<i64> },
+    Unread {
+        retry_at: Option<i64>,
+    },
 }
 
 /// Whether a pass files a row at `now`: a pending one; a filing one whose claim lapsed; a refused

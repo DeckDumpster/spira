@@ -13,7 +13,10 @@ pub type Rev<'a> = dyn Fn(&Path, &Path, &str) -> Result<String, String> + 'a;
 
 fn registry() -> Result<spira_config::repos::Registry, String> {
     let home = spira_config::resolve::locate_home_for_process()?;
-    Ok(spira_config::repos::Registry::from_env(Default::default(), &home))
+    Ok(spira_config::repos::Registry::from_env(
+        Default::default(),
+        &home,
+    ))
 }
 
 #[derive(Default)]
@@ -103,12 +106,12 @@ fn published_to(
         return None;
     };
     let tip = rev(
-            git,
-            Path::new(&r.path),
-            &format!("refs/remotes/{remote}/{branch}"),
-        )
-        .inspect_err(|e| eprintln!("deploy.verdict: {}: no forge tip is read: {e}", r.name))
-        .ok();
+        git,
+        Path::new(&r.path),
+        &format!("refs/remotes/{remote}/{branch}"),
+    )
+    .inspect_err(|e| eprintln!("deploy.verdict: {}: no forge tip is read: {e}", r.name))
+    .ok();
     Some(Published { remote, tip })
 }
 
@@ -233,12 +236,7 @@ fn keeping_red(
 }
 
 /// The forge tips and deploy runs of the mapped repositories, for the carry in `input`.
-pub fn pr_snapshot(
-    world: &World,
-    forge: &Forge,
-    rev: &Rev,
-    input: &str,
-) -> Result<String, String> {
+pub fn pr_snapshot(world: &World, forge: &Forge, rev: &Rev, input: &str) -> Result<String, String> {
     let carry: deploy_verdict::Carry = serde_json::from_str(input).unwrap_or_default();
     let rows = fs::read_to_string(&world.repo_map)
         .map(|t| map_rows(&t))
@@ -256,8 +254,7 @@ pub fn pr_snapshot(
         .map_or(world.home_repo.as_str(), |reg| reg.home_repo());
     let mapped: Vec<String> = rows.iter().map(|r| r.name.clone()).collect();
     let targets = pr_targets(rows, home, &|r| {
-        reg.as_ref()
-            .and_then(|reg| published_to(rev, reg, git, r))
+        reg.as_ref().and_then(|reg| published_to(rev, reg, git, r))
     });
     let targets = keeping_red(targets, &mapped, &carry);
     pr_snapshot_from(&targets, forge, &carry, &|repo, spec| {

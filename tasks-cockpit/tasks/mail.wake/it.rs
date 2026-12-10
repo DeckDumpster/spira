@@ -52,7 +52,8 @@ fn pins() -> Pins {
 
 #[test_id(t9zcrqn)]
 #[test]
-fn an_arrival_for_a_mailbox_is_looked_at_after_its_settle_window_and_one_unread_message_asks_one_wake() {
+fn an_arrival_for_a_mailbox_is_looked_at_after_its_settle_window_and_one_unread_message_asks_one_wake(
+) {
     let mut rig = TaskRig::new(1, (mw::Row::<Pins, ()>::TASK.build)(&pins()))
         .expect("the row boots")
         .double(mw::OBSERVE, |_| {
@@ -72,7 +73,10 @@ fn an_arrival_for_a_mailbox_is_looked_at_after_its_settle_window_and_one_unread_
         EventKind::new(mw::ARRIVED, &serde_json::to_string(&arrived).expect("json")),
     )
     .expect("the arrival is delivered");
-    assert!(rig.requested().is_empty(), "the settle window has not ended");
+    assert!(
+        rig.requested().is_empty(),
+        "the settle window has not ended"
+    );
     rig.advance(7_000).expect("the settle window ends");
     let wakes: Vec<_> = rig
         .requested()
