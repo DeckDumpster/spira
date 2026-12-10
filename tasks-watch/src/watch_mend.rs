@@ -46,7 +46,7 @@
 //! - `MEND-WATCH MENDS {bead} was mended {n} times in 24h (limit 2)` (`mend_watch.rs:29`)
 //! - `pause-sweep: lifted the stop on {repo}: its bead condition was met` and `pause-sweep: kept {repo}: {why}`. The replaced unit's stop-lifting job wrote these lines to the same log.
 //!
-//! Escalation is `inbox.notify`'s job (see [[inbox-notify]]): it reads this log through its cursor.
+//! Escalation is the `inbox-backlog` decider's job: it reads this log through its cursor.
 //!
 //! ## Silence
 //!

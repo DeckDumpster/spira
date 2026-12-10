@@ -4,8 +4,8 @@
 turn into a question for the operator. A manifest names a set of watchers, each a log some other component
 writes. `watchd` keeps a read cursor per watcher, lets exactly one reader follow each, filters for lines
 worth acting on, and, when actionable lines sit unread too long or a monitored unit stops, mails the
-operator once. The program serves sessions and hooks; the scheduler's `inbox.notify` task
-(`tasks-alert/tasks/inbox.notify/`) runs the same notify logic from the library.
+operator once. The program serves sessions and hooks; the scheduler's `inbox-*` deciders
+(`deciders/inbox-backlog/` and its siblings) decide from the rows `source-watchers` reads with this library.
 
 ## Interface
 

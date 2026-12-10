@@ -67,6 +67,10 @@ pub struct Declaration {
     pub reads: Vec<String>,
     #[serde(default)]
     pub effects: Vec<String>,
+    /// The effects among `effects` that run through a halt: those whose only act is to page, send
+    /// mail or publish a signal.
+    #[serde(default)]
+    pub signal: Vec<String>,
     #[serde(default)]
     pub keys: Vec<String>,
     /// Where the declaration was read, relative to the scanned root; empty for a parsed string.
@@ -86,6 +90,12 @@ pub fn parse(text: &str) -> Result<Declaration, String> {
         if g.split("::").count() != 2 || g.split("::").any(str::is_empty) {
             return Err(format!("group {g:?} is not crate_name::Type"));
         }
+    }
+    if let Some(stray) = d.signal.iter().find(|s| !d.effects.contains(s)) {
+        return Err(format!(
+            "{}: signal effect {stray:?} is not among its effects",
+            d.name
+        ));
     }
     Ok(d)
 }
@@ -243,6 +253,22 @@ mod tests {
         let p = root.join(rel);
         fs::create_dir_all(p.parent().unwrap()).unwrap();
         fs::write(p, text).unwrap();
+    }
+
+    #[test_id(tghhmlu)]
+    #[test]
+    fn a_signal_effect_is_read_from_the_declaration_and_one_it_does_not_request_is_refused() {
+        let ok = parse(
+            "name = \"d\"\nmode = \"act\"\neffects = [\"p.ask\", \"p.read\"]\nsignal = [\"p.ask\"]\n",
+        )
+        .unwrap();
+        assert_eq!(ok.signal, ["p.ask"]);
+        let bare = parse("name = \"d\"\nmode = \"act\"\n").unwrap();
+        assert!(bare.signal.is_empty());
+        let why =
+            parse("name = \"d\"\nmode = \"act\"\neffects = [\"p.read\"]\nsignal = [\"p.ask\"]\n")
+                .unwrap_err();
+        assert!(why.contains("p.ask") && why.starts_with("d:"), "{why}");
     }
 
     #[test_id(t965uyl)]
