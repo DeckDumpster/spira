@@ -109,3 +109,61 @@ fn an_image_build_with_no_result_past_the_wall_is_stopped_and_sent_to_rework() {
     );
     assert_eq!(leg_asked(&past, IMAGE_REWORK).cause, "wall");
 }
+
+const EXECUTOR: &str = "/opt/adapter";
+
+/// `b1`'s round, its open refused because `EXECUTOR` lacks [`TAG`].
+fn waiting_on_executor_image() -> Decision<Kept> {
+    let refused = Opened {
+        refused: vec![("b1".into(), IMAGE_ABSENT.into(), "no image".into())],
+        images: [("b1".to_string(), TAG.to_string())].into(),
+        executors: [("b1".to_string(), EXECUTOR.to_string())].into(),
+        ..Opened::default()
+    };
+    reply(&round_assembled(&["b1"]), ROUND_OPEN, ok(&refused))
+}
+
+#[test_id(te4il8m)]
+#[test]
+fn a_member_refused_for_an_image_its_executor_lacks_starts_no_build_here() {
+    let d = waiting_on_executor_image();
+    assert!(!names(&d).contains(&IMAGE_BUILD.to_string()), "{:?}", names(&d));
+    let want = &rc(&d.carry).images[TAG];
+    assert_eq!(
+        (want.members.clone(), want.unit.clone(), want.executor.as_deref()),
+        (vec!["b1".to_string()], None, Some(EXECUTOR))
+    );
+    let again = observed(&d.carry, pooled(&["b1"]));
+    assert_eq!(names(&again), [NOTE_LEFT_OUT], "b1 waits, noted");
+}
+
+#[test_id(tcyceqa)]
+#[test]
+fn a_member_waiting_on_its_executor_is_readmitted_when_the_executor_holds_the_image() {
+    let waiting = waiting_on_executor_image().carry;
+    let present = Repo {
+        images_present: vec![TAG.into()],
+        ..pooled(&["b1"])
+    };
+    let d = observed(&waiting, present);
+    assert_eq!(leg_asked(&d, ASSEMBLE).members, members(&["b1"]));
+    assert!(rc(&d.carry).images.is_empty());
+}
+
+#[test_id(tn5cl10)]
+#[test]
+fn an_executor_that_has_not_yet_the_image_past_the_wall_is_not_a_failed_build() {
+    let p = Policy {
+        wall_ms: 1_000,
+        ..Policy::default()
+    };
+    let waiting = waiting_on_executor_image().carry;
+    let past = observed_at(
+        &p,
+        &waiting,
+        pooled(&["b1"]),
+        NOW + 1_000 + LEG_GRACE_MS + 1,
+    );
+    assert_eq!(names(&past), [NOTE_LEFT_OUT]);
+    assert!(!rc(&past.carry).images[TAG].failed);
+}
