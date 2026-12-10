@@ -125,14 +125,23 @@ impl FactSource for WorldFacts {
                 }
                 Ask::Read { fact, argv } => {
                     let mut owned: Vec<String> = vec![];
+                    let mut idless = false;
                     for a in argv {
                         match a {
                             Arg::Text(t) => owned.push(t.clone()),
                             Arg::Carried { pointer, .. } => {
                                 return Err(self.refuse(task, fact, format!("{pointer} reached the world unresolved")))
                             }
-                            Arg::Ids(picks) => owned.push(decider::ids_of(picks, &facts.reads).join(",")),
+                            Arg::Ids(picks) => {
+                                let ids = decider::ids_of(picks, &facts.reads);
+                                idless |= ids.is_empty();
+                                owned.push(ids.join(","))
+                            }
                         }
+                    }
+                    if idless {
+                        facts.reads.insert(fact.clone(), "[]".into());
+                        continue;
                     }
                     let argv: Vec<&str> = owned.iter().map(String::as_str).collect();
                     let printed = self
@@ -298,6 +307,27 @@ pub(crate) mod probe {
         }
     }
 
+    pub(crate) fn fixture_over(
+        name: &'static str,
+        fact: &'static str,
+        asks: Vec<Ask>,
+        seen: &Seen,
+    ) -> Fixture {
+        Fixture {
+            reg: Registration::new(
+                name,
+                Reads {
+                    name,
+                    fact,
+                    seen: seen.clone(),
+                },
+            )
+            .with_facts(&asks),
+            stream: format!("{name}.stream"),
+            tick: EventKind::new(TICK, ""),
+        }
+    }
+
     pub(crate) fn fixture(
         name: &'static str,
         fact: &'static str,
@@ -341,7 +371,7 @@ pub(crate) mod probe {
 
 #[cfg(test)]
 mod tests {
-    use super::probe::{fixture, script, Seen, TICK};
+    use super::probe::{fixture, fixture_over, script, Seen, TICK};
     use super::*;
     use crate::loopworld::{parse, run_with_fixtures, Fixture};
     use runtime::{
@@ -372,6 +402,22 @@ mod tests {
             matches!(&told[..], [(_, Err(why))] if why.contains("not modelled")),
             "{told:?}"
         );
+    }
+
+    #[test_id(t7r4ro5)]
+    #[test]
+    fn a_read_over_ids_no_earlier_fact_named_is_not_made_and_reads_as_an_empty_list() {
+        let seen = Seen::default();
+        let by_ids = vec![
+            Arg::text("list"),
+            Arg::text("--ids"),
+            Arg::Ids(vec![("unread".into(), decider::Pick::Rows)]),
+        ];
+        let asking = fixture_over("idless", "rows", vec![Ask::read("rows", by_ids)], &seen);
+        let run = run_with_fixtures(7, script(), vec![asking], |d, _| d).expect("the run");
+        assert_eq!(run.unanswered_facts, vec![]);
+        let told = seen.lock().unwrap().clone();
+        assert!(matches!(&told[..], [(_, Ok(rows))] if rows == "[]"), "{told:?}");
     }
 
     #[test_id(t6x8jdq)]

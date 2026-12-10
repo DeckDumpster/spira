@@ -83,6 +83,8 @@ fn the_running_program_answers_each_request_the_incident_and_content_and_ask_row
     let log = w.run.join("settle.log");
     let said = ask(&w, "incident.alarms.observe", "{}").expect("the alarms observe is answered");
     assert!(said.contains("\"attempts\""), "{said}");
+    let attempt = r#"{"id":"m1","delivered":true,"at":5,"caller":"c","kind":"k","reference":"r"}"#;
+    assert_eq!(ask(&w, "incident.alarms.attempt", attempt).unwrap(), "recorded");
     assert_eq!(
         ask(&w, "incident.settle.observe", r#"{"incidents":[]}"#).unwrap(),
         r#"{"incidents":[]}"#
@@ -114,6 +116,7 @@ fn with_the_program_not_running_each_request_fails_naming_it_and_a_request_no_pr
     let w = world(false);
     for (name, input) in [
         ("incident.alarms.observe", "{}"),
+        ("incident.alarms.attempt", r#"{"delivered":true}"#),
         ("incident.settle.observe", r#"{"incidents":[]}"#),
         ("incident.settle.log", r#"{"text":"x"}"#),
         ("content.close.observe", "head:7"),
