@@ -336,6 +336,21 @@ impl CheckPolicy {
     }
 }
 
+/// The variable that tells a check where its fixture is mounted.
+pub fn fixture_env(name: &str) -> String {
+    let word: String = name
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() {
+                c.to_ascii_uppercase()
+            } else {
+                '_'
+            }
+        })
+        .collect();
+    format!("SPIRA_FIXTURE_{word}")
+}
+
 /// What one round pass runs: the round checks and the fixtures they name, as the queue hands
 /// them to `round-vm run --policy-run`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

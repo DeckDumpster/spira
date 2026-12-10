@@ -26,7 +26,7 @@ use crate::template::Record;
 pub const ON_HOST: &str = "-";
 
 pub const RUN_USAGE: &str =
-    "round-vm run: usage: round-vm run <tree-dir> [--suites <csv>] [--maxpar <n>] [--toolchain <ver>] [--results-dir <dir>] [--attr-spool <dir> [--no-corpus]] [--base <ref>] [--round-batch <id> [--round-repo <repo>]] [--progress-batch <id>] [--lint-batch <id>] [--on-red <command>] [--ci-entry <command> (--ci-image <image> [--ci-workdir <dir>] | --ci-on-host)] [--deny-list <file>] [--only <step>] [--place host]\n  --only <step>: set the VM up, then run that one step whole (a suite file, or `integration-tests`) under the deny list; no lint, fences or other tests\n  --place host: run on this host only, never on a VM; wait for the host slot within the run's wall, then refuse naming the slot holder";
+    "round-vm run: usage: round-vm run <tree-dir> [--suites <csv>] [--maxpar <n>] [--toolchain <ver>] [--results-dir <dir>] [--attr-spool <dir> [--no-corpus]] [--base <ref>] [--round-batch <id> [--round-repo <repo>]] [--progress-batch <id>] [--lint-batch <id>] [--on-red <command>] [--ci-entry <command> (--ci-image <image> [--ci-workdir <dir>] | --ci-on-host) | --policy-run <file>] [--deny-list <file>] [--only <step>] [--place host]\n  --only <step>: set the VM up, then run that one step whole (a suite file, or `integration-tests`) under the deny list; no lint, fences or other tests\n  --place host: run on this host only, never on a VM; wait for the host slot within the run's wall, then refuse naming the slot holder";
 
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct RunArgs {
@@ -59,6 +59,9 @@ pub struct RunArgs {
     /// The image `ci_entry` runs in, and where the tree is mounted in it; required with `--ci-entry`.
     pub ci_image: Option<String>,
     pub ci_workdir: Option<String>,
+    /// `--policy-run <file>`: the registered round checks and their fixtures, which the VM runs
+    /// in place of a CI entry point (it is run as one, on the VM itself).
+    pub policy_run: Option<spira_config::check_policy::RoundRun>,
     /// The tree's fences (`gate fences`, `name<TAB>command` lines), listed on the host before the
     /// VM is taken; never a command-line option.
     pub fences: Option<String>,
@@ -135,12 +138,20 @@ pub fn parse_run_args(args: &[String]) -> Result<RunArgs, String> {
             "--ci-image" => r.ci_image = Some(val()?).filter(|v| !v.trim().is_empty()),
             "--ci-on-host" => r.ci_image = Some(ON_HOST.to_string()),
             "--ci-workdir" => r.ci_workdir = Some(val()?).filter(|v| !v.trim().is_empty()),
+            "--policy-run" => r.policy_run = Some(crate::policy_run::read(&val()?)?),
             "--place" => match val()?.as_str() {
                 "host" => r.pin_host = true,
                 other => return Err(format!("round-vm run: --place takes `host`, not {other:?}")),
             },
             other => return Err(format!("round-vm run: unknown option: {other}")),
         }
+    }
+    if let Some(run) = &r.policy_run {
+        if r.ci_entry.is_some() || r.ci_image.is_some() || r.only.is_some() || r.suites.is_some() {
+            return Err("round-vm run: --policy-run runs the registered round checks; it takes no --ci-entry, --ci-image, --only or --suites".into());
+        }
+        r.ci_entry = Some(crate::policy_run::entry(run));
+        r.ci_image = Some(ON_HOST.to_string());
     }
     if r.ci_entry.is_some() && r.ci_image.is_none() {
         return Err("round-vm run: --ci-entry needs --ci-image: a round runs the repository's CI entry point in its declared image".into());
@@ -390,6 +401,7 @@ pub const FOREIGN_SCRIPT: &str = concat!(
     r#"set -euo pipefail
 host_addr="$1" port="$2" cache_home="$6" round_ref="${12}" round_sha="${13}" entry="${14}" deny_list="${19:-}" image="${21}" workdir="${22:-/work}" pids_limit="${24:-}" on_host="-"
 [ -n "$pids_limit" ] || { echo "round-vm: the host sent no pids limit" >&2; exit 2; }
+export pids_limit
 export PATH="/usr/local/bin:/usr/local/sbin:/usr/sbin:/usr/bin:/sbin:/bin"
 rm -rf ~/round-bins ~/round-work ~/round-clone ~/round-setup.log ~/round-shims ~/round-deny-list ~/"#,
     crate::entry_cid_file!(),
@@ -4477,6 +4489,24 @@ fn on_vm_run(
         progress.marks().lose("never reachable over ssh");
         progress.finish(&results_dir, 2);
         return 2;
+    }
+    if let Some(run) = &args.policy_run {
+        let staged = results_dir.join(crate::policy_run::STAGED_FIXTURES);
+        let pushed = crate::policy_run::stage(run, &staged).and_then(|()| {
+            if run.fixtures.is_empty() {
+                Ok(())
+            } else {
+                env.remote
+                    .push(&vm.addr, &staged, crate::policy_run::REMOTE_FIXTURES)
+            }
+        });
+        let _ = fs::remove_dir_all(&staged);
+        if let Err(e) = pushed {
+            eprintln!("round-vm run: the round checks' fixtures did not reach VM {}: {e}", vm.handle);
+            progress.marks().lose("a fixture did not reach the VM");
+            progress.finish(&results_dir, 2);
+            return 2;
+        }
     }
     progress.enter(&results_dir, "build", Some(format!("VM {}", vm.handle)));
     let job = BatchJob {
