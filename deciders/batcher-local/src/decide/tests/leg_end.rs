@@ -355,16 +355,62 @@ fn changed_members_admit_one_more_attribution() {
     assert_eq!(leg_asked(&d, CORPUS).why, ATTRIBUTE);
 }
 
-
 #[test_id(tp1v7ub)]
 #[test]
 fn a_pause_the_machine_lifted_itself_does_not_admit_another_attribution() {
     let (carry, _) = ended_with_no_outcome();
     let late = NOW / 1000 - 1000;
     let lifting = observed(&carry, red_listed(red_round(), Some(late)));
-    assert!(lifting.effects.iter().any(|e| matches!(e, Effect::Request(r) if r.name == PAUSE)));
+    assert!(lifting
+        .effects
+        .iter()
+        .any(|e| matches!(e, Effect::Request(r) if r.name == PAUSE)));
     assert!(!names(&lifting).contains(&CORPUS.to_string()));
     let after = observed(&lifting.carry, red_listed(red_round(), None));
-    assert!(!names(&after).contains(&CORPUS.to_string()), "{:?}", names(&after));
+    assert!(
+        !names(&after).contains(&CORPUS.to_string()),
+        "{:?}",
+        names(&after)
+    );
     assert_eq!(pauses(&after), 0);
+}
+
+#[test_id(ttbak6l)]
+#[test]
+fn an_attribution_leg_the_unit_facts_show_exited_waits_for_its_own_unit_ran_and_outcome_line() {
+    let carry = round_attributing(&["b1", "b2"]);
+    let unit = rc(&carry).leg.clone().expect("an attribution leg");
+    let handle = UnitHandle::of(NAME, &unit).unwrap();
+    let facts_say_exited = serde_json::to_string(&UnitFacts {
+        state: UnitState::Inactive,
+        main_pid: None,
+        exit: Some(Exit::Code(0)),
+        since_ms: None,
+    })
+    .unwrap();
+    let probed = turn(
+        answered(
+            UNIT_FACTS,
+            &serde_json::to_string(&handle).unwrap(),
+            Outcome::Succeeded(facts_say_exited),
+        ),
+        &carry,
+        &quiet(),
+    );
+    assert_eq!(state_of(&probed.carry), State::Attributing);
+    assert_eq!(rc(&probed.carry).leg.as_deref(), Some(unit.as_str()));
+    let said = Attribution::Land {
+        members: members(&["b1"]),
+        attribution_secs: Some(3),
+        mended: false,
+        head: "h2".into(),
+    }
+    .line();
+    let d = turn(
+        ran_heard(&unit, Exit::Code(0), &said),
+        &probed.carry,
+        &quiet(),
+    );
+    assert_eq!(state_of(&d.carry), State::Certifying);
+    assert_eq!(rc(&d.carry).members, members(&["b1"]));
 }

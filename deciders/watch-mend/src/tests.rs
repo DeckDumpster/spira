@@ -1,0 +1,362 @@
+use decider::Asked;
+
+use super::*;
+
+fn overdue_line(batch: &str, late: u64) -> String {
+    format!("MEND-WATCH OVERDUE {batch}#3#unit is MENDING {late}s past its deadline; the sweep did not return it")
+}
+
+fn stop(repo: &str, since: u64, reached: Result<bool, String>) -> Stop {
+    Stop {
+        repo: repo.into(),
+        bead: "b-1".into(),
+        state: "done".into(),
+        since,
+        reached,
+    }
+}
+
+fn store(out: &str) -> Facts {
+    Facts {
+        reads: [(MEND_WATCH.to_string(), out.to_string())].into(),
+        ..Facts::default()
+    }
+}
+
+fn turn(
+    carried: &Carry,
+    event: &Event,
+    facts: Result<&Facts, &str>,
+    now_ms: u64,
+) -> Decision<Carry> {
+    Decide::default().decide(&Input {
+        event,
+        now_ms,
+        facts,
+        delivered: &[],
+        carried,
+        config: &(),
+    })
+}
+
+fn observe_answer(outcome: Outcome) -> Event {
+    Event::Answered {
+        asked: Asked {
+            name: OBSERVE.into(),
+            input: String::new(),
+        },
+        outcome,
+    }
+}
+
+/// The turn on the observe's answer of `stops`, with the store having printed `out`.
+fn answered(carried: &Carry, out: &str, stops: Vec<Stop>, now_ms: u64) -> Decision<Carry> {
+    let body = serde_json::to_string(&Stops { stops }).unwrap();
+    turn(
+        carried,
+        &observe_answer(Outcome::Succeeded(body)),
+        Ok(&store(out)),
+        now_ms,
+    )
+}
+
+fn requests(d: &Decision<Carry>) -> Vec<&Request> {
+    d.effects
+        .iter()
+        .filter_map(|e| match e {
+            Effect::Request(r) => Some(r),
+            _ => None,
+        })
+        .collect()
+}
+
+fn names(d: &Decision<Carry>) -> Vec<&str> {
+    requests(d).iter().map(|r| r.name.as_str()).collect()
+}
+
+fn carry_of(keys: &[&str]) -> Carry {
+    Carry {
+        seeded: true,
+        seen: keys.iter().map(|k| k.to_string()).collect(),
+    }
+}
+
+#[test_id(tcuqujv)]
+#[test]
+fn an_overdue_mending_row_logs_how_late_it_is_under_a_key_naming_the_turn_time() {
+    assert_eq!(
+        Decide::default().declares(),
+        [Ask::read(
+            MEND_WATCH,
+            vec![Arg::text("mend-watch"), Arg::text("--times")]
+        )]
+    );
+    let d = answered(
+        &Carry::default(),
+        &overdue_line("bat", 60),
+        vec![],
+        1_000_000,
+    );
+    let asked = requests(&d);
+    assert_eq!(asked.len(), 1, "{:?}", d.effects);
+    assert_eq!(asked[0].name, LOG_APPEND);
+    assert_eq!(asked[0].key, "watch.mend:overdue:bat#3#unit:1000000");
+    assert_eq!(asked[0].input, overdue_line("bat", 60));
+    assert_eq!(asked[0].deadline_ms, ACT_DEADLINE_MS);
+    assert!(d.carry.seeded);
+    assert!(d.carry.seen.contains("overdue:bat#3#unit"));
+}
+
+#[test_id(tmeabui)]
+#[test]
+fn an_overdue_row_already_seen_is_silent_and_the_carry_is_unchanged() {
+    let before = carry_of(&["overdue:bat#3#unit"]);
+    let d = answered(&before, &overdue_line("bat", 60), vec![], 2_000_000);
+    assert!(d.effects.is_empty());
+    assert_eq!(d.carry, before);
+    let unseen = answered(&carry_of(&[]), &overdue_line("bat", 60), vec![], 2_000_000);
+    assert_eq!(names(&unseen), [LOG_APPEND]);
+}
+
+#[test_id(t4miycx)]
+#[test]
+fn a_breach_that_clears_leaves_the_seen_set_so_its_return_is_announced_again() {
+    let breach = overdue_line("bat", 60);
+    let seen = answered(&Carry::default(), &breach, vec![], 0).carry;
+    let cleared = answered(&seen, "", vec![], 1_000);
+    assert!(cleared.effects.is_empty());
+    assert!(cleared.carry.seen.is_empty());
+    assert_eq!(
+        names(&answered(&cleared.carry, &breach, vec![], 2_000)),
+        [LOG_APPEND]
+    );
+}
+
+#[test_id(ta8kcdq)]
+#[test]
+fn a_new_breach_beside_a_seen_one_logs_only_the_new_one() {
+    let out = format!("{}\n{}", overdue_line("old", 10), overdue_line("new", 10));
+    let d = answered(&carry_of(&["overdue:old#3#unit"]), &out, vec![], 0);
+    let asked = requests(&d);
+    assert_eq!(asked.len(), 1);
+    assert!(asked[0].input.contains("new#3#unit"));
+    assert_eq!(d.carry.seen.len(), 2);
+}
+
+#[test_id(tg9ol2l)]
+#[test]
+fn a_bead_mended_over_the_daily_limit_logs_and_one_at_the_limit_does_not() {
+    assert_eq!(MAX_MENDS_PER_DAY, 2);
+    let at_limit = "MEND-WATCH MENDS bd-1 was mended 2 times in 24h (limit 2)";
+    assert!(answered(&Carry::default(), at_limit, vec![], 0)
+        .effects
+        .is_empty());
+    let over = "MEND-WATCH MENDS bd-1 was mended 3 times in 24h (limit 2)";
+    let d = answered(&Carry::default(), over, vec![], 5);
+    assert_eq!(requests(&d)[0].key, "watch.mend:mends:bd-1:5");
+    assert_eq!(requests(&d)[0].input, over);
+    assert!(d.carry.seen.contains("mends:bd-1"));
+}
+
+#[test_id(td6hge6)]
+#[test]
+fn a_stop_whose_bead_reached_its_state_is_lifted_each_turn_and_logged_once() {
+    let stops = || vec![stop("repo-a", 77, Ok(true))];
+    let d = answered(&Carry::default(), "", stops(), 9);
+    assert_eq!(names(&d), [LOG_APPEND, LIFT_STOP]);
+    let asked = requests(&d);
+    assert_eq!(
+        asked[0].input,
+        "pause-sweep: lifted the stop on repo-a: its bead condition was met"
+    );
+    assert_eq!(asked[1].key, "watch.mend:lift:repo-a:77");
+    let lift: Lift = serde_json::from_str(&asked[1].input).unwrap();
+    assert_eq!(
+        lift,
+        Lift {
+            repo: "repo-a".into(),
+            since: 77
+        }
+    );
+    assert_eq!(names(&answered(&d.carry, "", stops(), 10)), [LIFT_STOP]);
+}
+
+#[test_id(t5yu2zn)]
+#[test]
+fn a_stop_whose_bead_has_not_reached_its_state_is_left_alone_silently() {
+    let d = answered(
+        &Carry::default(),
+        "",
+        vec![stop("repo-a", 77, Ok(false))],
+        9,
+    );
+    assert!(d.effects.is_empty());
+    assert_eq!(d.carry, carry_of(&[]));
+}
+
+#[test_id(tjknli5)]
+#[test]
+fn a_stop_whose_condition_cannot_be_read_is_kept_and_logged_once_without_a_lift() {
+    let stops = || vec![stop("repo-b", 5, Err("cannot tell: down".into()))];
+    let d = answered(&Carry::default(), "", stops(), 9);
+    assert_eq!(names(&d), [LOG_APPEND]);
+    assert_eq!(
+        requests(&d)[0].input,
+        "pause-sweep: kept repo-b: cannot tell: down"
+    );
+    assert!(answered(&d.carry, "", stops(), 10).effects.is_empty());
+}
+
+#[test_id(t639i10)]
+#[test]
+fn a_stop_set_again_with_a_later_since_is_a_new_finding() {
+    let first = answered(
+        &Carry::default(),
+        "",
+        vec![stop("repo-a", 1, Err("x".into()))],
+        0,
+    );
+    let second = answered(
+        &first.carry,
+        "",
+        vec![stop("repo-a", 2, Err("x".into()))],
+        1,
+    );
+    assert_eq!(names(&second), [LOG_APPEND]);
+}
+
+#[test_id(tjtffw9)]
+#[test]
+fn an_idle_answer_decides_nothing_and_seeds_the_carry() {
+    let d = answered(&Carry::default(), "", vec![], 0);
+    assert!(d.effects.is_empty());
+    assert!(d.carry.seeded);
+    assert_eq!(d.next_wake_ms, None);
+}
+
+#[test_id(tzzu1ve)]
+#[test]
+fn the_store_lines_are_logged_as_the_store_printed_them_whatever_the_turn_time() {
+    let mends = mends_breach("bd-9", 4).unwrap().line;
+    let printed = format!(
+        "{}\n{mends}\n{NEXT_DEADLINE}12\nnoise\n{NEXT_AGE_OUT}13\n",
+        overdue_line("bat", 60),
+    );
+    for now_ms in [10_000_000, 99_000_000] {
+        let d = answered(&Carry::default(), &printed, vec![], now_ms);
+        let lines: Vec<&str> = requests(&d).iter().map(|r| r.input.as_str()).collect();
+        assert_eq!(lines, [overdue_line("bat", 60), mends.clone()]);
+    }
+}
+
+#[test_id(t1v9a2h)]
+#[test]
+fn malformed_store_lines_log_nothing() {
+    let d = answered(
+        &Carry::default(),
+        "MEND-WATCH OVERDUE nonsense\nMEND-WATCH OVERDUE a#b is MENDING 5s past\nMEND-WATCH MENDS x\n",
+        vec![],
+        100,
+    );
+    assert!(d.effects.is_empty(), "{:?}", d.effects);
+    assert_eq!(d.carry, carry_of(&[]));
+}
+
+#[test_id(tl1f51y)]
+#[test]
+fn the_next_wake_is_the_earlier_of_the_two_times_the_store_names_in_milliseconds() {
+    let wake = |d: Option<u64>, a: Option<u64>| {
+        let out: String = [(NEXT_DEADLINE, d), (NEXT_AGE_OUT, a)]
+            .iter()
+            .filter_map(|(p, t)| t.map(|t| format!("{p}{t}\n")))
+            .collect();
+        answered(&Carry::default(), &out, vec![], 0).next_wake_ms
+    };
+    assert_eq!(wake(Some(50), Some(40)), Some(40_000));
+    assert_eq!(wake(None, Some(40)), Some(40_000));
+    assert_eq!(wake(Some(50), None), Some(50_000));
+    assert_eq!(wake(None, None), None);
+}
+
+#[test_id(ti368pc)]
+#[test]
+fn a_wake_asks_the_observe_of_the_stops_and_nothing_else() {
+    let carry = carry_of(&["overdue:bat#3#unit"]);
+    let d = turn(&carry, &Event::Woke, Ok(&store(&overdue_line("new", 1))), 0);
+    assert_eq!(
+        d.effects,
+        [Effect::Probe(Request {
+            name: OBSERVE.into(),
+            key: OBSERVE.into(),
+            input: String::new(),
+            deadline_ms: OBSERVE_DEADLINE_MS,
+        })]
+    );
+    assert_eq!(d.carry, carry);
+    assert_eq!(d.next_wake_ms, None);
+}
+
+#[test_id(t7v0npy)]
+#[test]
+fn a_failed_or_lost_observe_or_an_unreadable_store_answer_asks_no_write() {
+    let carry = carry_of(&["x"]);
+    let breach = overdue_line("bat", 60);
+    let stops = serde_json::to_string(&Stops::default()).unwrap();
+    for (event, facts) in [
+        (
+            observe_answer(Outcome::Failed("cannot tell".into())),
+            Ok(store(&breach)),
+        ),
+        (
+            observe_answer(Outcome::TimedOut {
+                lost_at_restart: false,
+            }),
+            Ok(store(&breach)),
+        ),
+        (
+            observe_answer(Outcome::Succeeded("not json".into())),
+            Ok(store(&breach)),
+        ),
+        (
+            observe_answer(Outcome::Succeeded(stops.clone())),
+            Err("store down"),
+        ),
+        (
+            observe_answer(Outcome::Succeeded(stops.clone())),
+            Ok(Facts::default()),
+        ),
+    ] {
+        let d = turn(&carry, &event, facts.as_ref().map_err(|e| *e), 0);
+        assert!(d.effects.is_empty(), "{event:?}: {:?}", d.effects);
+        assert_eq!(d.carry, carry);
+        assert_eq!(d.next_wake_ms, None);
+    }
+    let read = turn(
+        &carry,
+        &observe_answer(Outcome::Succeeded(stops)),
+        Ok(&store(&breach)),
+        0,
+    );
+    assert_eq!(names(&read), [LOG_APPEND]);
+}
+
+#[test_id(tv2catk)]
+#[test]
+fn the_answer_to_a_log_append_or_a_lift_changes_nothing() {
+    let carry = carry_of(&["overdue:bat#3#unit"]);
+    let out = overdue_line("new", 1);
+    for name in [LOG_APPEND, LIFT_STOP] {
+        let event = Event::Answered {
+            asked: Asked {
+                name: name.into(),
+                input: "line".into(),
+            },
+            outcome: Outcome::Failed("disk full".into()),
+        };
+        let d = turn(&carry, &event, Ok(&store(&out)), 0);
+        assert!(d.effects.is_empty());
+        assert_eq!(d.carry, carry);
+        assert_eq!(d.next_wake_ms, None);
+    }
+    assert_eq!(names(&answered(&carry, &out, vec![], 0)), [LOG_APPEND]);
+}
