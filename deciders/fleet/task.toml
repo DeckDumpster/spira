@@ -1,0 +1,15 @@
+name = "fleet"
+mode = "act"
+wakes = ["lifecycle/", "readiness/"]
+reads = ["lifecycle/", "readiness/"]
+effects = ["unit.live_dwarves", "store.call"]
+keys = [
+    "SPIRA_MAX_LIVE_DWARVES",
+    "SPIRA_MAX_DWARVES",
+    "SPIRA_RUNTIME_RECONCILER_BACKSTOP_SECS",
+    "SPIRA_RECONCILER_INEFFECTUAL_HANDOFF",
+    "SPIRA_RECONCILER_GRACE_SECS",
+    "SPIRA_INCIDENT_PRIORITY",
+    "SPIRA_INCIDENT_LABEL",
+    "SPIRA_SCOPE_LABEL",
+]

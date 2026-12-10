@@ -6,6 +6,10 @@ use serde::{Deserialize, Serialize};
 pub const UNIT_RAN: &str = "unit.ran";
 pub const UNIT_STOP: &str = "unit.stop";
 pub const UNIT_FACTS: &str = "unit.facts";
+/// How many dwarf units are live: answered as [`LiveDwarves`].
+pub const UNIT_LIVE_DWARVES: &str = "unit.live_dwarves";
+/// Which of the rounds asked about have a live leg or pass scope: asked as [`RoundsAsk`], answered as [`RoundsLive`].
+pub const UNIT_LIVE_ROUNDS: &str = "unit.live_rounds";
 
 /// Reserved for units a task starts; installed units never carry it, so a parse of one is `None`.
 pub const PREFIX: &str = "spira-run-";
@@ -344,6 +348,39 @@ pub fn digest(s: &str) -> String {
 
 pub fn repo_stem_prefix(repo: &str) -> String {
     format!("{repo}.")
+}
+
+/// The answer to [`UNIT_LIVE_DWARVES`].
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LiveDwarves {
+    pub live: usize,
+}
+
+/// A round of a repository, as [`UNIT_LIVE_ROUNDS`] is asked about it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RoundAsk {
+    pub repo: String,
+    pub batch: String,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RoundsAsk {
+    pub rounds: Vec<RoundAsk>,
+}
+
+/// One round's answer: `live` is true when a leg or scope is running, and also when the units
+/// could not be read, which `unread` then says.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RoundLive {
+    pub batch: String,
+    pub live: bool,
+    #[serde(default)]
+    pub unread: Option<String>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RoundsLive {
+    pub rounds: Vec<RoundLive>,
 }
 
 /// The leading part of a round leg's unit key: `<repo>.<digest of the round>`. Every unit and
