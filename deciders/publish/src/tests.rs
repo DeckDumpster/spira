@@ -1514,7 +1514,7 @@ fn a_timed_out_update_is_reconciled_against_the_remote_before_anything_is_mailed
     assert_eq!(names(&d), [PUSH_FORGE], "no mail, the plan is asked again");
     let again = asked(&d, PUSH_FORGE);
     assert_eq!((again.head.as_str(), again.base.as_str()), ("h2", "h1"));
-    assert!(requests(&d)[0].key.ends_with("/reconcile"));
+    assert!(requests(&d)[0].key.ends_with(":reconcile"));
     assert!(d.carry.repos[R].pushing.is_some(), "still unknown");
 
     let still = turn(

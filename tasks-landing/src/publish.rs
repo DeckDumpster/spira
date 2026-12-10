@@ -472,7 +472,7 @@ pub mod edge {
 
     impl<E: Outside> Direct<'_, E> {
         fn git(&self, dir: &std::path::Path, args: &[&str]) -> Result<String, String> {
-            self.e.git(dir, args, Duration::from_secs(30))
+            self.e.git(dir, args, Duration::from_secs(5))
         }
     }
 
@@ -522,7 +522,13 @@ pub mod edge {
             remote: &str,
             branch: &str,
         ) -> Result<Option<String>, String> {
-            self.git(dir, &["ls-remote", remote, &format!("refs/heads/{branch}")])
+            // batch-job: a network read of the remote, bounded by the request's own deadline
+            self.e
+                .git(
+                    dir,
+                    &["ls-remote", remote, &format!("refs/heads/{branch}")],
+                    Duration::from_secs(30),
+                )
                 .map(|out| out.split_whitespace().next().map(str::to_string))
         }
         fn fetch(&self, dir: &std::path::Path, remote: &str, branch: &str) -> Result<(), String> {

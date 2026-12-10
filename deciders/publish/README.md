@@ -31,5 +31,5 @@ Its answer says what became of the plan:
 A request whose outcome is not known (a timeout, a lost reply, a restart) keeps its plan in the carry. The
 next ask for it reads the plan's remote branch first: the head there settles the publication with no
 second update; the expected revision there validates the plan again and applies it; anything else drops
-it. A timed-out update is asked again under a `/reconcile` key before anything is mailed; only a failure,
+it. A timed-out update is asked again under a reconcile key before anything is mailed; only a failure,
 or a second timeout of the reconcile, is.

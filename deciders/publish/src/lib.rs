@@ -1257,7 +1257,7 @@ impl Machine<'_> {
                 }
             }
             (State::Opening, PUSH_FORGE, false)
-                if body.starts_with("timed out") && !p.key.ends_with("/reconcile") =>
+                if body.starts_with("timed out") && !p.key.ends_with(RECONCILE) =>
             {
                 // Whether the remote took the update is unknown: read it before mailing anything.
                 self.go(Trigger::PushSucceeded);
@@ -1287,11 +1287,14 @@ impl Machine<'_> {
     }
 }
 
+/// The suffix of the key a plan is asked again under, to read the remote before writing it.
+const RECONCILE: &str = ":reconcile";
+
 /// The plan asked again under its own key, to read the remote before anything is written.
 fn reconciling(plan: &Pub) -> Pub {
-    let key = plan.key.trim_end_matches("/reconcile");
+    let key = plan.key.trim_end_matches(RECONCILE);
     Pub {
-        key: format!("{key}/reconcile"),
+        key: format!("{key}{RECONCILE}"),
         ..plan.clone()
     }
 }
