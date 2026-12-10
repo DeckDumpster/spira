@@ -106,7 +106,31 @@ fn an_error_in_a_crate_relative_file_is_touched_by_no_member() {
         message: "boom".into(),
         file: file.into(),
         line: 7,
+        defined: None,
     };
     assert!(touchers(&at("src/lib.rs"), &ds).is_empty());
     assert_eq!(touchers(&at("spira-runtime/src/lib.rs"), &ds).len(), 1);
+}
+
+const E0061: &str = "error[E0061]: this function takes 3 arguments but 2 arguments were supplied\n   --> tasks-intake/src/intake_filings.rs:180:17\n    |\n180 |         let gap = min_gap_ms(a, b);\n    |                   ^^^^^^^^^^------ an argument of type `u64` is missing\n    |\nnote: function defined here\n   --> task-kernel/src/decide.rs:42:8\n    |\n42  | pub fn min_gap_ms(a: u64, b: u64) -> u64 {\n    |        ^^^^^^^^^^\n\nerror: aborting due to 1 previous error\n";
+
+#[test_id(t7x55wx)]
+#[test]
+fn a_defined_here_note_names_the_definitions_path_and_item_matched_on_the_whole_identifier() {
+    let e = compile_errors(E0061);
+    assert_eq!(e.len(), 1, "{e:?}");
+    let at = e[0].defined.as_ref().expect("the note's location");
+    assert_eq!(
+        (at.file.as_str(), at.line, at.item.as_str()),
+        ("task-kernel/src/decide.rs", 42, "min_gap_ms")
+    );
+    let changed = "+++ b/task-kernel/src/decide.rs\n-pub fn min_gap_ms(a: u64, b: u64, c: u64) -> u64 {\n+pub fn min_gap_ms(a: u64, b: u64) -> u64 {\n";
+    assert_eq!(
+        changed_definition(changed, &at.file, &at.item).as_deref(),
+        Some("+pub fn min_gap_ms(a: u64, b: u64) -> u64 {")
+    );
+    let longer = "+++ b/task-kernel/src/decide.rs\n+pub fn min_gap_ms_floor(a: u64) -> u64 {\n";
+    assert_eq!(changed_definition(longer, &at.file, &at.item), None);
+    let elsewhere = "+++ b/task-kernel/src/other.rs\n+pub fn min_gap_ms(a: u64, b: u64) -> u64 {\n";
+    assert_eq!(changed_definition(elsewhere, &at.file, &at.item), None);
 }
