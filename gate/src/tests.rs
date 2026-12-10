@@ -3538,7 +3538,7 @@ fn a_narrowed_unit_gate_on_a_decider_path_runs_the_read_check_and_fails_when_it_
     assert_eq!(f.run(), FAIL, "{}", f.stderr());
     assert!(
         f.cmds.borrow().iter().any(|c| c.contains(&format!(
-            "-p spira-runtime --test '*' -E 'test({})'",
+            "-p spira-runtime -p spira-sim --test '*' -E 'test({})'",
             crate::compose::READ_CHECK_ID
         ))),
         "{:?}",
