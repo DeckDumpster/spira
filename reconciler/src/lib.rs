@@ -139,8 +139,6 @@ pub struct Config {
     pub lc_client: Option<LcClient>,
     /// Answers to git questions, keyed by the shas that decide them, so a ref that did not move is not asked about twice.
     pub memo: Arc<std::sync::Mutex<Memo>>,
-    /// Epoch seconds at which a condition this pass saw only time will change: the observers arm them, the pass reports the next.
-    pub deadlines: Arc<std::sync::Mutex<Vec<u64>>>,
 }
 
 pub const MAIN_REF: &str = "local/main";
@@ -340,7 +338,6 @@ impl Config {
             host: None,
             lc_client: None,
             memo: Arc::default(),
-            deadlines: Arc::default(),
             seams,
             spira_run,
             spira_home,
@@ -447,13 +444,6 @@ impl Config {
             .trim()
             .to_string(),
         }
-    }
-
-    fn arm(&self, at_secs: u64) {
-        self.deadlines
-            .lock()
-            .unwrap_or_else(|p| p.into_inner())
-            .push(at_secs);
     }
 
     fn held_answer(&self, key: &str) -> Option<String> {
@@ -1065,7 +1055,6 @@ fn lint_awaiting_activation(cfg: &Config, repo: &str, sha: &str) -> Option<RawSt
     let landed: u64 = oldest.lines().next()?.trim().parse().ok()?;
     let lag = cfg.now_secs.saturating_sub(landed);
     if lag <= cfg.activation_grace_secs {
-        cfg.arm(landed + cfg.activation_grace_secs + 1);
         return Some(RawStatus::Deliberate {
             reason: format!(
                 "pending activation: {} is {}, the active release is {}",

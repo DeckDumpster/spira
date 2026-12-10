@@ -182,10 +182,7 @@ impl Standing<'_> {
     /// Files a bead through the incident intake.
     pub fn hold_sweep_file(&self, input: &str) -> Result<String, String> {
         let f: Filing = serde_json::from_str(input).map_err(|e| e.to_string())?;
-        let at = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map_or(0, |d| d.as_secs());
-        self.hold_sweep_config(at)?.file_bead(&Bead {
+        self.hold_sweep_config(f.now)?.file_bead(&Bead {
             kind: FilingKind::Incident {
                 reference: &f.reference,
             },

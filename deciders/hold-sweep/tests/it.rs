@@ -69,8 +69,10 @@ fn a_wait_whose_no_progress_exits_trip_the_breaker_is_held_by_a_store_write_and_
     let under = read["hold-sweep"]
         .as_array()
         .unwrap_or_else(|| panic!("no read recorded under hold-sweep: {read}"));
-    assert!(
-        under.iter().any(|p| p == "lifecycle/"),
-        "the lifecycle reads are the task's: {read}"
-    );
+    for prefix in ["lifecycle/", "readiness/", "planning/", "history/"] {
+        assert!(
+            under.iter().any(|p| p == prefix),
+            "{prefix} is read under the task: {read}"
+        );
+    }
 }

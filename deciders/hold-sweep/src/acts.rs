@@ -30,6 +30,7 @@ pub struct Filing {
     pub title: String,
     pub body: String,
     pub repo: String,
+    pub now: u64,
 }
 
 /// Which diagnosis case a step belongs to.
@@ -354,7 +355,7 @@ fn execute(
                 steps,
                 ctx,
                 "filing",
-                Step::File(Filing { reference, title, body, repo }),
+                Step::File(Filing { reference, title, body, repo, now: ctx.now }),
             );
         }
         VerdictKind::MissingInput => {

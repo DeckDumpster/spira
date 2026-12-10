@@ -904,3 +904,56 @@ fn the_config_reads_the_kill_switch_the_breaker_the_deadline_and_the_fallback_fr
     let why = Decide::configure(&Values::of([(SHADOW_KEY, ""), (CLAIMS_KEY, "1"), (WINDOW_KEY, "1"), (DEADLINE_KEY, "soon"), (FALLBACK_KEY, "1")])).unwrap_err();
     assert!(why.contains(DEADLINE_KEY), "{why}");
 }
+
+#[test_id(tfzb4qc)]
+#[test]
+fn a_hold_is_acted_on_at_the_second_it_armed_for_and_not_the_second_before() {
+    let asks = |at: u64| json!([{"ask_id": "a", "work_bead": "sp-a", "opened_at": at.to_string()}]);
+    let cases: [(&str, Store); 3] = [
+        (
+            "a delivered ask",
+            Store::default()
+                .with(Kind::Ask, "sp-a", placed("Ask", "q", "concierge", 0))
+                .asks(asks(NOW - 20 * H)),
+        ),
+        (
+            "a manual hold",
+            Store::default().with(Kind::Operator, "sp-a", placed("Operator", "why", "ryan", NOW - 60 * H)),
+        ),
+        (
+            "a poison hold already diagnosed",
+            Store::default().with(Kind::Poison, "sp-a", placed("Poison", "bad", "reconciler", NOW - H)),
+        ),
+    ];
+    for (what, store) in cases {
+        let mut early = run(store);
+        let armed = early.pass(NOW, |r| match r.name == START {
+            true => Err("no agent".into()),
+            false => Ok(String::new()),
+        });
+        let Some(wake_ms) = armed.wake else {
+            assert_eq!(what, "a poison hold already diagnosed", "{what} armed nothing");
+            continue;
+        };
+        let at = wake_ms / 1000;
+        let before = early.pass(at - 1, ok);
+        assert!(before.mails().is_empty(), "{what} acted a second early: {:?}", before.names());
+        let due = early.pass(at, ok);
+        assert_eq!(due.mails().len(), 1, "{what} did not act at the second it armed for");
+    }
+}
+
+#[test_id(tcx1a91)]
+#[test]
+fn a_hold_with_no_recorded_start_is_acted_on_at_once_or_left_never_waited_for() {
+    let mut manual = run(Store::default().with(Kind::Operator, "sp-m", vec![]));
+    let got = manual.pass(NOW, ok);
+    assert!(got.mails().is_empty());
+    assert_eq!(got.wake, None, "a hold with no start has no time to wait for");
+    let mut poison = run(Store::default().with(Kind::Poison, "sp-p", vec![]));
+    let got = poison.pass(NOW, |r| match r.name == START {
+        true => Err("no agent".into()),
+        false => Ok(String::new()),
+    });
+    assert_eq!(got.wake, None);
+}
