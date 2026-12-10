@@ -302,6 +302,9 @@ fn parts<D: Decider>() -> Vec<Part> {
 
 /// The rows the decider `D` keeps its carry `body` as.
 pub fn split<D: Decider>(body: &str) -> BTreeMap<String, String> {
+    if let Some(codec) = D::CODEC {
+        return (codec.split)(body);
+    }
     if D::ROWS.is_empty() {
         return runtime::rows::split_whole(body);
     }
@@ -310,6 +313,9 @@ pub fn split<D: Decider>(body: &str) -> BTreeMap<String, String> {
 
 /// The carry the decider `D` kept as `rows`.
 pub fn join<D: Decider>(rows: &BTreeMap<String, String>) -> String {
+    if let Some(codec) = D::CODEC {
+        return (codec.join)(rows);
+    }
     if D::ROWS.is_empty() {
         return runtime::rows::join_whole(rows);
     }
@@ -462,6 +468,11 @@ fn watched_in<D: Decider, S: crate::Settings>(
 ) -> Vec<PathBuf> {
     let mut out = resolve(D::WATCHES, s, reg);
     out.extend(resolve(D::ARRIVALS, s, reg));
+    let config = s.task_config();
+    let values = Values::of(config.iter().map(|(k, v)| (k.as_str(), v.as_str())));
+    if let Ok(config) = D::configure(&values) {
+        out.extend(D::watched_paths(&config));
+    }
     out
 }
 
@@ -472,11 +483,12 @@ fn resolve<S: crate::Settings>(
 ) -> Vec<PathBuf> {
     let root = |root: Root| -> Option<PathBuf> {
         let dir = match root {
-            Root::Wiki => s.wiki(),
-            Root::Run => s.run_dir(),
-            Root::Queue => s.queue_dir(),
+            Root::Wiki => s.wiki().to_path_buf(),
+            Root::Run => s.run_dir().to_path_buf(),
+            Root::Queue => s.queue_dir().to_path_buf(),
+            Root::Home => spira_config::resolve::locate_home_for_process().unwrap_or_default(),
         };
-        Some(dir.to_path_buf()).filter(|d| !d.as_os_str().is_empty())
+        Some(dir).filter(|d| !d.as_os_str().is_empty())
     };
     let keyed = |key: &str| -> Option<PathBuf> {
         let value = s.task_config().get(key)?;
@@ -493,6 +505,15 @@ fn resolve<S: crate::Settings>(
             ),
             Watch::File(r, path) => out.extend(root(r).map(|d| d.join(path))),
             Watch::Path(key) => out.extend(keyed(key)),
+            Watch::PathUnder(key, under) => out.extend(keyed(key).map(|d| d.join(under))),
+            Watch::ConfigLayers => out.extend(
+                spira_config::process::spec()
+                    .unwrap_or_default()
+                    .split(':')
+                    .filter(|l| !l.is_empty())
+                    .map(PathBuf::from),
+            ),
+            Watch::TmuxSocketDir => out.push(spira_config::cockpit_hooks::socket_dir()),
             Watch::PathTree(key) => {
                 out.extend(keyed(key).iter().flat_map(|d| crate::dirs::dirs_under(d)))
             }
@@ -501,6 +522,35 @@ fn resolve<S: crate::Settings>(
                     .iter()
                     .flat_map(|d| crate::dirs::dirs_to_depth(d, depth)),
             ),
+            Watch::PathList(key) => out.extend(
+                s.task_config()
+                    .get(key)
+                    .into_iter()
+                    .flat_map(|v| v.split_whitespace().map(PathBuf::from)),
+            ),
+            Watch::UnderTo(r, under, depth) => out.extend(
+                root(r)
+                    .iter()
+                    .flat_map(|d| crate::dirs::dirs_to_depth(&d.join(under), depth)),
+            ),
+            Watch::Numbered(r, under, key) => {
+                let count: usize = s
+                    .task_config()
+                    .get(key)
+                    .and_then(|v| v.trim().parse().ok())
+                    .unwrap_or(1);
+                out.extend(root(r).iter().flat_map(|d| {
+                    (0..count)
+                        .map(|n| d.join(under).join(n.to_string()))
+                        .collect::<Vec<_>>()
+                }))
+            }
+            Watch::Home(path) => out.extend(
+                std::env::var_os("HOME")
+                    .filter(|h| !h.is_empty())
+                    .map(|h| PathBuf::from(h).join(path)),
+            ),
+            Watch::System(path) => out.push(PathBuf::from(system_paths::ETC).join(path)),
             Watch::EachWord { key, root: r, under } => {
                 let base = root(r).map(|d| d.join(under));
                 let words = s.task_config().get(key).cloned().unwrap_or_default();
@@ -516,11 +566,6 @@ fn resolve<S: crate::Settings>(
                     out.extend(root(r).map(|d| d.join(path)))
                 }
             }
-            Watch::SubTreeTo(r, under, depth) => out.extend(
-                root(r)
-                    .iter()
-                    .flat_map(|d| crate::dirs::dirs_to_depth(&d.join(under), depth)),
-            ),
             Watch::PathOrTreeTo { key, root: r, under, depth } => out.extend(
                 keyed(key)
                     .or_else(|| root(r).map(|d| d.join(under)))
@@ -609,7 +654,12 @@ macro_rules! forge_of {
 /// path that its declaration does not list among its `keys`.
 fn declared_keys<D: Decider>(name: &str, keys: &[&str]) {
     let paths = D::WATCHES.iter().filter_map(|w| match w {
-        Watch::Path(k) | Watch::PathTree(k) | Watch::PathTreeTo(k, _) => Some(*k),
+        Watch::Path(k)
+        | Watch::PathUnder(k, _)
+        | Watch::PathTree(k)
+        | Watch::PathTreeTo(k, _)
+        | Watch::PathList(k)
+        | Watch::Numbered(_, _, k) => Some(*k),
         Watch::EachWord { key, .. } | Watch::IfSet { key, .. } => Some(*key),
         _ => None,
     });
@@ -1492,6 +1542,60 @@ mod tests {
         assert!(why.contains("WATCH_KEY"), "{why}");
     }
 
+    struct Rooted;
+
+    impl Decider for Rooted {
+        type State = u32;
+        type Config = String;
+
+        const WATCHES: &'static [Watch] = &[
+            Watch::PathUnder("DIR_KEY", "bin"),
+            Watch::ConfigLayers,
+            Watch::TmuxSocketDir,
+        ];
+
+        fn watched_paths(config: &String) -> Vec<PathBuf> {
+            vec![PathBuf::from(config).join("named")]
+        }
+
+        fn configure(values: &Values) -> Result<String, String> {
+            values.get("NAME_KEY").map(str::to_string)
+        }
+
+        fn declares(&self) -> &[Ask] {
+            &[]
+        }
+
+        fn decide(&self, input: &Input<'_, u32, String>) -> Decision<u32> {
+            Decision { effects: vec![], carry: *input.carried, next_wake_ms: None }
+        }
+    }
+
+    #[test_id(t9g7er9)]
+    #[test]
+    fn a_decider_watches_under_a_keys_directory_the_config_layers_the_tmux_socket_directory_and_the_paths_its_config_names(
+    ) {
+        let _env = testkit::env(&[("SPIRA_TOML", Some("a.toml:b.toml")), ("TMUX_TMPDIR", Some("tmx"))]);
+        let pins = crate::fixture::Pins::of(&[("DIR_KEY", "rel"), ("NAME_KEY", "boxes")]);
+        let files = watched::<Rooted, _>(&pins);
+        let socket = files.iter().find(|f| f.starts_with("tmx")).expect("the socket directory");
+        assert!(socket.file_name().is_some_and(|n| n.to_string_lossy().starts_with("tmux-")), "{files:?}");
+        let others: Vec<_> = files.iter().filter(|f| *f != socket).cloned().collect();
+        assert_eq!(
+            others,
+            [
+                PathBuf::from("rel/bin"),
+                PathBuf::from("a.toml"),
+                PathBuf::from("b.toml"),
+                PathBuf::from("boxes/named"),
+            ]
+        );
+        let unset = watched::<Rooted, _>(&crate::fixture::Pins::of(&[("DIR_KEY", ""), ("NAME_KEY", "boxes")]));
+        assert!(!unset.contains(&PathBuf::from("bin")), "{unset:?}");
+        let refused = watched::<Rooted, _>(&crate::fixture::Pins::of(&[("DIR_KEY", "rel")]));
+        assert!(!refused.iter().any(|f| f.ends_with("named")), "{refused:?}");
+    }
+
     struct PerWord;
 
     impl Plan for PerWord {
@@ -1551,7 +1655,7 @@ mod tests {
 
     impl Plan for Under {
         const WATCHES: &'static [Watch] = &[
-            Watch::SubTreeTo(Root::Run, "sub", 1),
+            Watch::UnderTo(Root::Run, "sub", 1),
             Watch::PathOrTreeTo {
                 key: "OR_KEY",
                 root: Root::Run,
@@ -1579,6 +1683,59 @@ mod tests {
         );
         assert!(!named.contains(&set.join("child/deep")), "{named:?}");
         assert!(!named.contains(&PathBuf::from("run/fallback")), "{named:?}");
+    }
+
+    struct Listed;
+
+    impl Plan for Listed {
+        const WATCHES: &'static [Watch] = &[
+            Watch::PathList("ROOTS_KEY"),
+            Watch::UnderTo(Root::Run, "cache", 1),
+            Watch::Numbered(Root::Run, "legs", "SLOTS_KEY"),
+        ];
+    }
+
+    #[test_id(tgiumfa)]
+    #[test]
+    fn a_list_a_subtree_and_numbered_directories_of_a_key_are_each_watched_and_the_keys_are_declared() {
+        let dir = testkit::TempDir::new("decide-watch-forms");
+        let cache = dir.path().join("run/cache");
+        std::fs::create_dir_all(cache.join("repo/runs")).unwrap();
+        let pins = crate::fixture::Pins::of(&[
+            ("ROOTS_KEY", "a/one  b/two"),
+            ("SLOTS_KEY", "3"),
+        ]);
+        let files = resolve(<Listed as Plan>::WATCHES, &pins, None);
+        for path in ["a/one", "b/two"] {
+            assert!(files.contains(&PathBuf::from(path)), "{path} in {files:?}");
+        }
+        let legs: Vec<PathBuf> = (0..3).map(|n| PathBuf::from("run/legs").join(n.to_string())).collect();
+        assert!(legs.iter().all(|l| files.contains(l)), "{files:?}");
+        assert!(!files.contains(&PathBuf::from("run/legs/3")), "{files:?}");
+        let none = resolve(<Listed as Plan>::WATCHES, &crate::fixture::Pins::of(&[]), None);
+        assert!(none.contains(&PathBuf::from("run/legs/0")) && !none.contains(&PathBuf::from("run/legs/1")), "{none:?}");
+        let refused = std::panic::catch_unwind(|| declared_keys::<Scripted<Listed>>("t", &["ROOTS_KEY"]));
+        let why = *refused.unwrap_err().downcast::<String>().unwrap();
+        assert!(why.contains("SLOTS_KEY"), "{why}");
+    }
+
+    struct Placed;
+
+    impl Plan for Placed {
+        const WATCHES: &'static [Watch] = &[Watch::Home("a/b"), Watch::System("ufw/ufw.conf")];
+    }
+
+    #[test_id(tm2jxdh)]
+    #[test]
+    fn a_path_under_the_system_directory_and_one_under_home_are_each_watched() {
+        let files = resolve(<Placed as Plan>::WATCHES, &crate::fixture::Pins::of(&[]), None);
+        assert!(files.contains(&PathBuf::from(system_paths::ETC).join("ufw/ufw.conf")), "{files:?}");
+        let home = std::env::var_os("HOME").filter(|h| !h.is_empty());
+        assert_eq!(
+            files.contains(&PathBuf::from(home.clone().unwrap_or_default()).join("a/b")),
+            home.is_some(),
+            "{files:?}"
+        );
     }
 
     struct Worktrees;
@@ -2090,6 +2247,48 @@ mod tests {
             "{:?}",
             rig.journaled()
         );
+    }
+
+    #[derive(Default)]
+    struct WatchingHome;
+
+    impl Decider for WatchingHome {
+        type State = ();
+        type Config = ();
+        const WATCHES: &'static [Watch] = &[Watch::File(Root::Home, "runes/x.rune")];
+
+        fn configure(_: &Values) -> Result<(), String> {
+            Ok(())
+        }
+
+        fn declares(&self) -> &[Ask] {
+            &[]
+        }
+
+        fn decide(&self, _: &Input<'_, (), ()>) -> Decision<()> {
+            Decision {
+                effects: vec![],
+                carry: (),
+                next_wake_ms: None,
+            }
+        }
+    }
+
+    #[test_id(thm3f7a)]
+    #[test]
+    fn a_decider_watches_a_file_under_the_harness_home_and_none_where_no_home_is_named() {
+        let home = testkit::TempDir::new("decider-home");
+        let named = testkit::env(&[
+            ("SPIRA_HOME", Some(&home.path().to_string_lossy())),
+            ("SPIRA_RELEASE", None),
+        ]);
+        assert_eq!(
+            watched::<WatchingHome, _>(&Unset),
+            [home.path().join("runes").join("x.rune")]
+        );
+        drop(named);
+        let _unnamed = testkit::env(&[("SPIRA_HOME", None), ("SPIRA_RELEASE", None)]);
+        assert!(watched::<WatchingHome, _>(&Unset).is_empty());
     }
 
     struct Unset;

@@ -25,25 +25,27 @@ path = "tests/it/main.rs"
 required-features = ["integration"]
 
 [features]
-integration = ["deciders/integration", "spira-test-id/integration", "testkit/integration", "runtime/integration", "spira-config/integration", "spira-otel/integration", "mail/integration", "ports/integration", "reconciler/integration", "reconciler-engine/integration", "runtime-host/integration", "runtime-watchers/integration", "spira-store/integration", "system-paths/integration", "task-kernel/integration", "incident/integration", "tasks-cockpit/integration", "tasks-intake/integration", "tasks-reconcile/integration", "tasks-sentinel/integration", "spira-runtime/integration"]
+integration = ["deciders/integration", "spira-test-id/integration", "testkit/integration", "runtime/integration", "spira-config/integration", "spira-otel/integration", "mail/integration", "cockpit-ops/integration", "release/integration", "spira-sub/integration", "ports/integration", "reconciler/integration", "reconciler-engine/integration", "runtime-host/integration", "runtime-watchers/integration", "spira-store/integration", "system-paths/integration", "task-kernel/integration", "incident/integration", "tasks-intake/integration", "tasks-reconcile/integration", "tasks-sentinel/integration", "spira-runtime/integration"]
 
 [dependencies]
+cockpit-ops = { path = "../cockpit/ops" }
 mail = { path = "../mail" }
 ports = { path = "../ports" }
 reconciler = { path = "../reconciler" }
 reconciler-engine = { path = "../reconciler-engine" }
 runtime = { path = "../runtime" }
 runtime-host = { path = "../runtime-host" }
+release = { path = "../release" }
 runtime-watchers = { path = "../runtime-watchers" }
 serde_json = { version = "1", features = ["preserve_order"] }
 spira-config = { path = "../spira-config" }
 spira-otel = { path = "../spira-otel" }
 spira-store = { path = "../spira-store" }
+spira-sub = { path = "../spira-sub" }
 system-paths = { path = "../system-paths" }
 task-kernel = { path = "../task-kernel" }
 deciders = { path = "../deciders" }
 incident = { path = "../incident" }
-tasks-cockpit = { path = "../tasks-cockpit" }
 tasks-intake = { path = "../tasks-intake" }
 tasks-reconcile = { path = "../tasks-reconcile" }
 tasks-sentinel = { path = "../tasks-sentinel" }

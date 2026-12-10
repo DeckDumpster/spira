@@ -1,4 +1,4 @@
-use decider::{Ask, Decider, Decision, Effect, Event, Input, Outcome, Request, Values};
+use decider::{Ask, Decider, Decision, Effect, Event, Input, Outcome, Request, Root, Values, Watch};
 use serde::{Deserialize, Serialize};
 
 pub const NAME: &str = "cockpit.ensure";
@@ -10,6 +10,10 @@ pub const OBSERVE: &str = "cockpit.ensure.observe";
 /// The name of the unit-start request, as `runtime::units` names it.
 pub const UNIT_START_INSTALLED: &str = "unit.start_installed";
 pub const UNIT: &str = "cockpit-ensure.service";
+pub const RELEASE_KEY: &str = "SPIRA_RELEASE";
+/// The files in the run directory that move when an input of the cockpit does.
+pub const DOWN_MARKER: &str = "cockpit.down";
+pub const MOVED_STAMP: &str = "cockpit.moved";
 /// The shortest time between two looks.
 pub const CADENCE_MS: u64 = 60_000;
 pub const BOOT_DELAY_MS: u64 = 120_000;
@@ -113,6 +117,15 @@ impl Decide {
 impl Decider for Decide {
     type State = Carry;
     type Config = ();
+
+    const WATCHES: &'static [Watch] = &[
+        Watch::File(Root::Run, DOWN_MARKER),
+        Watch::PathUnder(RELEASE_KEY, "bin"),
+        Watch::File(Root::Run, MOVED_STAMP),
+        Watch::TmuxSocketDir,
+        Watch::ConfigLayers,
+    ];
+    const UNITS: &'static [&'static str] = &[UNIT];
 
     fn min_gap_ms(_: &()) -> u64 {
         CADENCE_MS

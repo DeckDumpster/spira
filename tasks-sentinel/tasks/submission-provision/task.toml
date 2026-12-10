@@ -1,3 +1,0 @@
-name = "submission-provision"
-mode = "act"
-group = "tasks_sentinel::submission_provision"

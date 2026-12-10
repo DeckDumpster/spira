@@ -1986,7 +1986,7 @@ impl Decider for Decide {
     const WATCHES: &'static [decider::Watch] = &[
         decider::Watch::File(decider::Root::Run, "release/machine"),
         decider::Watch::File(decider::Root::Run, "store-maintenance.json"),
-        decider::Watch::SubTreeTo(decider::Root::Run, "rounds-pace", 1),
+        decider::Watch::UnderTo(decider::Root::Run, "rounds-pace", 1),
         decider::Watch::File(decider::Root::Run, "gate-backoff"),
         decider::Watch::File(decider::Root::Run, "gate-admission"),
         decider::Watch::Path("SPIRA_RELEASES"),

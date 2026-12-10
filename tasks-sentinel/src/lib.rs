@@ -1,6 +1,6 @@
-//! The sentinel task group: `sentinel.call`, `sift`, `sweep.target`,
-//! `gate.worker` and `submission.provision`. Each module runs on `task_kernel::shape` and
-//! holds its own row, classes and host needs.
+//! The sentinel task group: `sentinel.call` and `sift`, each on `task_kernel::shape` with its own
+//! row, classes and host needs; and the runners of `gate.worker`, `sweep.target` and
+//! `submission-provision`, whose decisions are in `deciders`.
 
 #[cfg(test)]
 #[macro_use]
@@ -11,6 +11,9 @@ use std::path::Path;
 include!(concat!(env!("OUT_DIR"), "/task_modules.rs"));
 pub mod acts;
 pub mod attempts;
+pub mod gate_worker;
+pub mod submission_provision;
+pub mod sweep_target;
 pub mod held_inputs;
 pub use bead::hold_review;
 pub mod status_verbs;

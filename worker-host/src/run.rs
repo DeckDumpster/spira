@@ -5,7 +5,9 @@ use runtime::units;
 use runtime_watchers::wiki_git;
 use runtime_watchers::world::Watched;
 use runtime_watchers::writer_grants;
-use tasks_intake::{intake_filings, persona_ops};
+use tasks_intake::intake_filings;
+
+use crate::persona_ops;
 use tasks_reconcile::asks_verify;
 use tasks_sentinel::acts;
 use tasks_sentinel::sentinel_call;
