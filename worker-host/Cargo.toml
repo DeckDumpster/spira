@@ -25,7 +25,7 @@ path = "tests/it/main.rs"
 required-features = ["integration"]
 
 [features]
-integration = ["spira-test-id/integration", "testkit/integration", "runtime/integration", "spira-config/integration", "spira-otel/integration", "spira-store/integration", "tasks-sentinel/integration", "tasks-intake/integration", "tasks-watch/integration", "tasks-alert/integration", "tasks-reconcile/integration", "runtime-watchers/integration", "spira-runtime/integration", "runtime-host/integration", "task-kernel/integration", "filings-collect/integration"]
+integration = ["decider/integration", "spira-test-id/integration", "testkit/integration", "runtime/integration", "spira-config/integration", "spira-otel/integration", "spira-store/integration", "tasks-sentinel/integration", "tasks-intake/integration", "tasks-watch/integration", "tasks-alert/integration", "tasks-reconcile/integration", "runtime-watchers/integration", "spira-runtime/integration", "runtime-host/integration", "task-kernel/integration", "filings-collect/integration"]
 
 [dependencies]
 filings-collect = { path = "../filings-collect" }
@@ -43,6 +43,7 @@ tasks-watch = { path = "../tasks-watch" }
 task-kernel = { path = "../task-kernel" }
 
 [dev-dependencies]
+decider = { path = "../decider" }
 runtime-host = { path = "../runtime-host" }
 spira-runtime = { path = "../spira-runtime" }
 spira-test-id = { path = "../spira-test-id" }

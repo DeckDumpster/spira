@@ -1,9 +1,9 @@
 // The engine path of the host program: the scheduler's own rows booted on the engine, their effects
 // run by the service's `Effects`, which sends a request for an effect the program declares to the
 // program the host starts. The program is the built binary; only the clock is virtual. The asks
-// live in the content database, which has no throwaway instance here: the ask's two store
-// effects (observe, close) are answered from a table, and the other row reads a throwaway
-// lifecycle store.
+// live in the content database, which has no throwaway instance here: the ask is listed from a
+// table in place of the store's content list, its close is answered from the table, and the other
+// row reads a throwaway lifecycle store.
 
 #[macro_use]
 extern crate spira_test_id;
@@ -62,25 +62,40 @@ struct Logged {
 impl Logged {
     fn asks(&self, spec: &runtime::EffectSpec) -> Option<Result<String, String>> {
         match spec.name.as_str() {
-            asks_verify::OBSERVE => {
-                let open = !self.closed.load(Ordering::SeqCst);
-                let asks = open.then(|| asks_verify::Ask {
-                    id: ASK.into(),
-                    works: vec![],
-                    cmd: "true".into(),
-                });
-                let snap = asks_verify::Snapshot {
-                    asks: asks.into_iter().collect(),
-                    ..Default::default()
-                };
-                Some(serde_json::to_string(&snap).map_err(|e| e.to_string()))
-            }
             asks_verify::CLOSE => {
                 self.closed.store(true, Ordering::SeqCst);
                 Some(Ok(ASK.into()))
             }
             _ => None,
         }
+    }
+}
+
+/// The store's facts with the ask the table holds, listed while it is open.
+struct Listed(Arc<Logged>);
+
+impl runtime::facts::FactSource for Listed {
+    fn fetch(&self, _: &str, _: &[decider::Ask]) -> Result<decider::Facts, String> {
+        let open = !self.0.closed.load(Ordering::SeqCst);
+        let rows: Vec<serde_json::Value> = open
+            .then(|| {
+                serde_json::json!({
+                    "id": ASK,
+                    "issue_type": "task",
+                    "labels": [fixture("SPIRA_ASK_LABEL")],
+                    "description": "VERIFY: true",
+                })
+            })
+            .into_iter()
+            .collect();
+        Ok(decider::Facts {
+            reads: [(
+                asks_verify::ASKS.to_string(),
+                serde_json::Value::from(rows).to_string(),
+            )]
+            .into(),
+            ..decider::Facts::default()
+        })
     }
 }
 
@@ -217,7 +232,8 @@ fn run_hour(up: bool) -> (Said, bool) {
     let journal = MemJournal::new();
     let mut engine = Engine::open(journal.clone(), Arc::new(clock.clone()), registrations, 7)
         .expect("the engine opens")
-        .with_sweep(60_000, Arc::new(Rev));
+        .with_sweep(60_000, Arc::new(Rev))
+        .with_facts(Arc::new(Listed(logged.clone())));
     spira_runtime::start_causes(&mut engine, &settings, 0);
     let mut driver = VirtualDriver::new(engine, clock, logged.clone());
     let until = start + 3_600_000;
