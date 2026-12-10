@@ -76,6 +76,7 @@ fn main() {
     for c in crates {
         writeln!(out, "    {c}::CLASSES,").unwrap();
     }
+    out.push_str("    DECIDER_CLASSES,\n");
     for (c, m, _) in &rows {
         writeln!(out, "    {c}::{m}::CLASSES,").unwrap();
     }

@@ -1,0 +1,3 @@
+name = "fixture-keys"
+mode = "act"
+wakes = ["fixture-keys/"]

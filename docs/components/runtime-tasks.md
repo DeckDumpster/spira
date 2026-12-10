@@ -37,6 +37,28 @@ that has a row is a task a cause can wake. A group names what it asks of the ser
 the effects (and, for `runtime-watchers`, a `Config` trait over the settings); the service implements them in
 `spira-runtime/src/hosts/`.
 
+### What a decider's directory declares
+
+A decider's row is composed by the build from its directory, `deciders/<name>/`. `task.toml` names the
+task, its mode, what wakes and what it reads, its effects and config keys. The decider's code
+(`Decider` consts) says the rest of what wakes it: `WATCHES`, `ARRIVALS` (watched, and a removal there
+wakes nothing), `Watch::EachRepo` (one directory for each registered repository), `UNIT_KEYS` and
+`UNITS` (units whose end wakes it, by config key and by fixed name), `UNITS_PAST_GAP` (a unit's end waits
+no gap), `DELIVERS_KEYS` (the keys under `reads` that moved arrive in `Input::delivered`) and `period_ms`.
+
+What a release in force cannot read lives in `row.toml` beside `task.toml`, which no reader of
+`task.toml` opens:
+
+- **`period`:** `[period]` with a `duty` (`heartbeat`, `sampler`, `probe`, `poll`, `backstop`) and a
+  `why`, the reason the task has no cause to wake on. A period with no reason is refused at build,
+  naming the file. Its length is the decider's `period_ms`.
+- **`stream`, `tick`:** The stream the task journals on and the tag it wakes with, where they are not
+  `watch.<name>` and `<name>.tick`. A task moved from a group crate declares the ones it had, and its
+  carried state and the events other tasks send it stay where they were.
+- **`[pools]`:** The pool (`store`, `unit`, `git`, `forge`, `host`, `container`, `broker`) each of the
+  decider's own requests runs in, as `"<request>" = "<pool>"`. A request is pooled by one declaration; a
+  request nobody pools runs in `Host`. The requests several tasks share are classed where they run.
+
 ### The handler shape
 
 A handler is pure. It receives one event and a projection of its own stream, and returns commands

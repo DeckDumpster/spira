@@ -2769,6 +2769,7 @@ dependencies = [
  "runtime-host",
  "runtime-watchers",
  "sentinel",
+ "serde",
  "serde_json",
  "spira-config",
  "spira-otel",

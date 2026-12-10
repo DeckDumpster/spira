@@ -260,9 +260,29 @@ impl Wiring {
     }
 }
 
+impl Wiring {
+    /// The same wiring on the stream `stream` and, when `tick` is given, waking with that tag.
+    pub fn on(self, stream: Option<&str>, tick: Option<&str>) -> Wiring {
+        Wiring {
+            stream: stream.map_or(self.stream, |s| interned(s.to_string())),
+            wake: tick.map_or(self.wake, |t| interned(t.to_string())),
+            ..self
+        }
+    }
+}
+
 /// The tick the decider `name` is woken with at boot: (id, stream, kind).
 pub fn boot(name: &str) -> (&'static str, &'static str, EventKind) {
-    let wiring = Wiring::derived(name, None);
+    boot_on(name, None, None)
+}
+
+/// [`boot`] for a decider declared on `stream` and `tick` rather than the ones its name gives.
+pub fn boot_on(
+    name: &str,
+    stream: Option<&str>,
+    tick: Option<&str>,
+) -> (&'static str, &'static str, EventKind) {
+    let wiring = Wiring::derived(name, None).on(stream, tick);
     (
         interned(format!("{name}/boot")),
         wiring.stream,
@@ -349,9 +369,23 @@ pub fn registration<D: Decider + Default + 'static>(
     effects: &[&str],
     config: &BTreeMap<String, String>,
 ) -> Registration {
+    registration_on::<D>(name, None, None, keys, effects, config)
+}
+
+/// [`registration`] for a decider declared on `stream` and `tick` rather than the ones its name
+/// gives, so the state it carried there is the state its first turn is handed.
+pub fn registration_on<D: Decider + Default + 'static>(
+    name: &str,
+    stream: Option<&str>,
+    tick: Option<&str>,
+    keys: &[&str],
+    effects: &[&str],
+    config: &BTreeMap<String, String>,
+) -> Registration {
     declared_keys::<D>(name, keys);
     let decider = D::default();
-    let wiring = Wiring::derived(name, source_of(name, decider.declares(), effects).as_deref());
+    let wiring = Wiring::derived(name, source_of(name, decider.declares(), effects).as_deref())
+        .on(stream, tick);
     let asks: Vec<Ask> = decider
         .declares()
         .iter()
@@ -378,18 +412,45 @@ pub fn min_gap_ms<D: Decider>(keys: &[&str], config: &BTreeMap<String, String>) 
     configured::<D>(keys, config).map_or(0, |c| D::min_gap_ms(&c))
 }
 
+/// The period of the decider `D` declared with `keys`; zero for one whose config is refused.
+pub fn period_ms<D: Decider>(keys: &[&str], config: &BTreeMap<String, String>) -> u64 {
+    configured::<D>(keys, config).map_or(0, |c| D::period_ms(&c))
+}
+
 /// The files and directories the decider `D` watches, resolved under the roots `s` knows. A root
 /// the settings leave empty names none, and neither does a config key they leave empty or lack:
 /// [`registration`] is what refuses a key the settings lack.
 pub fn watched<D: Decider, S: crate::Settings>(s: &S) -> Vec<PathBuf> {
     let reg = D::WATCHES
-        .contains(&Watch::Worktrees)
+        .iter()
+        .chain(D::ARRIVALS)
+        .any(|w| matches!(w, Watch::Worktrees | Watch::EachRepo(..)))
         .then(crate::topics::registry)
         .flatten();
     watched_in::<D, S>(s, reg.as_ref())
 }
 
+/// The files and directories of the decider `D` whose removal wakes nothing.
+pub fn arrivals<D: Decider, S: crate::Settings>(s: &S) -> Vec<PathBuf> {
+    let reg = D::ARRIVALS
+        .iter()
+        .any(|w| matches!(w, Watch::Worktrees | Watch::EachRepo(..)))
+        .then(crate::topics::registry)
+        .flatten();
+    resolve(D::ARRIVALS, s, reg.as_ref())
+}
+
 fn watched_in<D: Decider, S: crate::Settings>(
+    s: &S,
+    reg: Option<&spira_config::repos::Registry>,
+) -> Vec<PathBuf> {
+    let mut out = resolve(D::WATCHES, s, reg);
+    out.extend(resolve(D::ARRIVALS, s, reg));
+    out
+}
+
+fn resolve<S: crate::Settings>(
+    watches: &[Watch],
     s: &S,
     reg: Option<&spira_config::repos::Registry>,
 ) -> Vec<PathBuf> {
@@ -406,7 +467,7 @@ fn watched_in<D: Decider, S: crate::Settings>(
         Some(PathBuf::from(value)).filter(|p| !p.as_os_str().is_empty())
     };
     let mut out = vec![];
-    for watch in D::WATCHES {
+    for watch in watches {
         match *watch {
             Watch::Tree(r) => out.extend(root(r).iter().flat_map(|d| crate::dirs::dirs_under(d))),
             Watch::TreeTo(r, depth) => out.extend(
@@ -432,20 +493,41 @@ fn watched_in<D: Decider, S: crate::Settings>(
             Watch::Worktrees => {
                 out.extend(reg.iter().flat_map(|r| crate::dirs::worktree_dirs_in(r)))
             }
+            Watch::EachRepo(r, under) => {
+                let base = root(r).map(|d| if under.is_empty() { d } else { d.join(under) });
+                out.extend(base.iter().flat_map(|b| {
+                    reg.iter()
+                        .flat_map(|r| r.all())
+                        .map(|name| b.join(name))
+                        .collect::<Vec<_>>()
+                }))
+            }
         }
     }
     out
 }
 
-/// The installed units whose end wakes the decider `D`, each named by the value of the config key
-/// that declares it.
+/// The installed units whose end wakes the decider `D`: those named by the value of the config key
+/// that declares each, and those it names itself.
 pub fn units<D: Decider, S: crate::Settings>(s: &S) -> Vec<String> {
     D::UNIT_KEYS
         .iter()
         .filter_map(|k| s.task_config().get(*k))
         .filter(|u| !u.is_empty())
         .cloned()
+        .chain(D::UNITS.iter().map(|u| u.to_string()))
         .collect()
+}
+
+/// What the decider `D` adds to the wake its other declarations make: the arrivals, the keys it is
+/// delivered and the unit ends it hears without waiting out its gap.
+pub fn wake_of<D: Decider, S: crate::Settings>(s: &S, wake: runtime::Wake) -> runtime::Wake {
+    runtime::Wake {
+        arrivals: arrivals::<D, S>(s),
+        keys: D::DELIVERS_KEYS,
+        units_past_gap: D::UNITS_PAST_GAP,
+        ..wake
+    }
 }
 
 /// How many forge kinds the decider `D` declares.

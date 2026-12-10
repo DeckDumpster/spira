@@ -202,6 +202,12 @@ impl TaskRig {
         self.run_until_idle()
     }
 
+    /// Names the tick `task` is woken with on `stream`, as the service's start does, and runs none:
+    /// the row runs when a cause delivers, or at its period.
+    pub fn declare(&mut self, task: &str, stream: &str, kind: EventKind) {
+        self.engine.declare(task, stream, kind);
+    }
+
     /// Delivers each boot tick given to [`TaskRig::tick`] again, as a restart does, then runs until idle.
     pub fn boot_again(&mut self) -> Result<()> {
         for (stream, kind) in self.ticks.clone() {

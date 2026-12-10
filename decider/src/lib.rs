@@ -356,6 +356,9 @@ pub enum Watch {
     RepoMap,
     /// Each registered repository's `<common>/worktrees`.
     Worktrees,
+    /// For each registered repository, the directory of its name under `<root>/<under>`; `under`
+    /// empty is the root itself.
+    EachRepo(Root, &'static str),
 }
 
 /// The kinds of forge change a decider can declare, as the scheduler's forge deliveries reduce to.
@@ -401,6 +404,21 @@ pub trait Decider: Send + Sync {
     /// decider.
     const UNIT_KEYS: &'static [&'static str] = &[];
 
+    /// Installed units, by their fixed names, whose end wakes the decider.
+    const UNITS: &'static [&'static str] = &[];
+
+    /// Watches whose removals wake nothing: the decider reads what arrives there. Each is also
+    /// watched, as if it were in [`WATCHES`](Self::WATCHES).
+    const ARRIVALS: &'static [Watch] = &[];
+
+    /// The keys under the declaration's `reads` that moved since the previous turn arrive in
+    /// [`Input::delivered`].
+    const DELIVERS_KEYS: bool = false;
+
+    /// A declared unit's end wakes the decider after its delay only, never held back by
+    /// [`min_gap_ms`](Self::min_gap_ms) or a request in flight.
+    const UNITS_PAST_GAP: bool = false;
+
     /// The forge kinds whose change wakes the decider.
     const FORGE: &'static [ForgeKind] = &[];
 
@@ -410,6 +428,11 @@ pub trait Decider: Send + Sync {
 
     /// The least time between two turns of the decider, from its config; zero for none.
     fn min_gap_ms(_config: &Self::Config) -> u64 {
+        0
+    }
+
+    /// The period of a decider whose `row.toml` declares one, from its config.
+    fn period_ms(_config: &Self::Config) -> u64 {
         0
     }
 

@@ -72,6 +72,7 @@ incident = { path = "../incident" }
 
 [dev-dependencies]
 decider = { path = "../decider" }
+serde = { version = "1", features = ["derive"] }
 spira-test-id = { path = "../spira-test-id" }
 store-view = { path = "../store-view" }
 testkit = { path = "../testkit" }
