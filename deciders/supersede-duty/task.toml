@@ -1,0 +1,6 @@
+name = "supersede-duty"
+mode = "act"
+wakes = ["lifecycle/", "readiness/"]
+reads = ["locks/lifecycle/", "planning/"]
+effects = ["store.call", "watch.publish"]
+keys = ["SPIRA_RUNTIME_SUPERSEDE_DUTY_SECS"]
