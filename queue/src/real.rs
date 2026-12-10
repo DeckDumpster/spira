@@ -3094,6 +3094,32 @@ impl Lc for RealLc {
             Err((rc, out.trim().to_string()))
         }
     }
+    fn mending_bind(
+        &self,
+        batch: &str,
+        pass: u32,
+        suite: &str,
+        bead: &str,
+    ) -> Result<(), (i32, String)> {
+        let (rc, out) = self.run(&[
+            "mending",
+            "bind",
+            batch,
+            "--pass",
+            &pass.to_string(),
+            "--suite",
+            suite,
+            "--bead",
+            bead,
+            "--actor",
+            "queue",
+        ]);
+        if rc == 0 {
+            Ok(())
+        } else {
+            Err((rc, out.trim().to_string()))
+        }
+    }
     fn mend(
         &self,
         batch_id: &str,

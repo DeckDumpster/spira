@@ -2,6 +2,7 @@
 //! born WAITING in the txn of its round's `Failed`; each member branch a mend moved is a
 //! `mends/<bead>/` entry, written in the txn of the row's `Mended`.
 
+use lifecycle::bead::BeadEventKind;
 use lifecycle::mending::{
     self, HandFix, MendReport, MendingEvent, MendingEventKind, MendingRow, MendingState,
 };
@@ -21,6 +22,9 @@ pub struct MendingRecord {
     #[serde(flatten)]
     pub row: MendingRow,
     pub failed_at: i64,
+    /// The item filed to mend this failure; it ends in the step that ends the failure.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mender: Option<String>,
 }
 
 impl MendingRecord {
@@ -28,6 +32,7 @@ impl MendingRecord {
         MendingRecord {
             row: MendingRow::failed(batch_id, pass, suite),
             failed_at: at,
+            mender: None,
         }
     }
 }
@@ -198,7 +203,37 @@ impl<B: Backend> Store<B> {
             ..row.clone()
         };
         c.put(self, &keys::mending(&row.row.key()), &next, &[])?;
+        self.retire_mender(c, &next, at)?;
         Ok(Ok(next))
+    }
+
+    /// Ends the item bound to a failure that has just been RETURNED, in the same step.
+    fn retire_mender(&self, c: &mut Cascade, row: &MendingRecord, at: i64) -> Result<()> {
+        let (Some(bead), Some(why)) = (row.mender.as_deref(), row.row.end_account()) else {
+            return Ok(());
+        };
+        let _ = self.bead_step(c, bead, BeadEventKind::Retire { why }, "mending", at)?;
+        Ok(())
+    }
+
+    /// Binds the item filed for a failure to its row. A failure already RETURNED ends the item
+    /// in the same step.
+    pub fn bind_mender(
+        &self,
+        row: &MendingRow,
+        bead: &str,
+        at: i64,
+        req: &Request,
+    ) -> Result<Stepped> {
+        let mut c = Cascade::new();
+        let key = keys::mending(&row.key());
+        let Some(mut cur) = c.get::<B, MendingRecord>(self, &key)? else {
+            return Ok(Stepped::NoRow);
+        };
+        cur.mender = Some(bead.to_string());
+        c.put(self, &key, &cur, &[])?;
+        self.retire_mender(&mut c, &cur, at)?;
+        self.commit_step(c, cur.row.state, &row.key(), "Bind", req)
     }
 
     /// Commits one step on the row at `key` under a part naming the row and the event, so two

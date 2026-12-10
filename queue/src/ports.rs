@@ -804,6 +804,16 @@ pub trait Lc {
     fn mending_close_ended(&self, _actor: &str) -> Result<(), (i32, String)> {
         Ok(())
     }
+    /// `mending bind`: the item filed for a failure, which ends in the step that ends the failure.
+    fn mending_bind(
+        &self,
+        _batch: &str,
+        _pass: u32,
+        _suite: &str,
+        _bead: &str,
+    ) -> Result<(), (i32, String)> {
+        Ok(())
+    }
     /// `mending mend`: take the mended tips (`bead:from:to,...`) if the machine's checks hold.
     #[allow(clippy::too_many_arguments)]
     fn mend(

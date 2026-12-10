@@ -804,6 +804,7 @@ pub(super) fn call_mender(
         Ok(id) => {
             w.lc.create_bead_in(&id, &c.r.name);
             let _ = write_atomic(&marker, &format!("{id}\n"));
+            bind_mender(w, batch, pass, suite, &id);
             w.out(format!(
                 "queue round failed: mender bead {id} filed for {suite} in pass {pass} of {batch}"
             ));
@@ -814,6 +815,14 @@ pub(super) fn call_mender(
             }
             w.err(format!("queue round failed: WARNING — the mender bead for {suite} of {batch} could not be filed; report the failure again to retry"));
         }
+    }
+}
+
+fn bind_mender(w: &World, batch: &str, pass: u32, suite: &str, bead: &str) {
+    if let Err((rc, e)) = w.lc.mending_bind(batch, pass, suite, bead) {
+        w.err(format!(
+            "queue: WARNING — mender bead {bead} was not bound to {suite} of {batch} (rc={rc}): {e}"
+        ));
     }
 }
 
@@ -889,6 +898,7 @@ fn hold_merge(w: &World, c: &Ctx, kv: &Kv, batch: &str, p: &Pending) {
         Ok(bead) => {
             w.lc.create_bead_in(&bead, &c.r.name);
             let _ = write_atomic(&marker, &format!("{bead}\n"));
+            bind_mender(w, batch, 0, &suite, &bead);
             w.out(format!(
                 "queue round open: mender bead {bead} filed for {suite} of {batch}"
             ));

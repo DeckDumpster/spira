@@ -2190,6 +2190,18 @@ impl Lc for FLc {
             .into_iter()
             .find(|b| b.bead_id == bead)
     }
+    fn mending_bind(
+        &self,
+        b: &str,
+        pass: u32,
+        suite: &str,
+        bead: &str,
+    ) -> Result<(), (i32, String)> {
+        self.calls
+            .borrow_mut()
+            .push(format!("mending-bind {b} {pass} {suite} {bead}"));
+        Ok(())
+    }
     fn mending_close_ended(&self, _: &str) -> Result<(), (i32, String)> {
         self.calls.borrow_mut().push("mending-close-ended".into());
         if self.activated.get() && self.retired_keys.get() {
