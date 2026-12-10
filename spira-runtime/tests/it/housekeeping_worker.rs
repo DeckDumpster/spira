@@ -17,6 +17,7 @@ use spira_runtime::{groups, Effects, Settings};
 
 mod decider_reads;
 mod engine_checks;
+mod store_ready;
 
 const WORKER: &str = "worker-housekeeping";
 const FAMILY: &str = "zz-engine-path";

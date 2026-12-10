@@ -1,7 +1,7 @@
 name = "fleet"
 mode = "act"
 wakes = ["lifecycle/", "readiness/"]
-reads = ["lifecycle/", "readiness/"]
+reads = ["lifecycle/", "readiness/", "locks/lifecycle/", "planning/"]
 effects = ["unit.live_dwarves", "store.call"]
 keys = [
     "SPIRA_MAX_LIVE_DWARVES",

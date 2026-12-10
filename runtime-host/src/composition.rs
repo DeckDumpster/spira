@@ -14,8 +14,13 @@ use task_kernel::{Runner, Task};
 use crate::settings::Pinned;
 use crate::{stamped, store};
 
-pub const BOOT_RETRY_FIRST_MS: u64 = 250;
-pub const BOOT_RETRY_CEILING_MS: u64 = 1_000;
+/// How long the journal boot waits for the store: as long as an activation waits for a restarted
+/// store's first answer, so a store restart never outlasts the scheduler's start.
+pub const JOURNAL_BOOT_BOUND: Duration = runtime::socket::STORE_RESTART;
+/// How long the whole start may take: the journal boot, one call past it, and the steps after it.
+pub const START_BOUND: Duration = Duration::from_secs(100);
+/// One journal call's deadline: the slot an ask is given before the next.
+pub const JOURNAL_CALL: Duration = runtime::socket::DEADLINE;
 
 /// The installed store views, the table of the revision applied to them, and the store's socket.
 pub type StoreViews = (
@@ -222,13 +227,13 @@ impl<S: Pinned, E: 'static> Composition<S, E> {
             .map_or(EffectClass::Host, |(_, class)| *class)
     }
 
-    /// `bound` is how long the journal may stay unanswered before the open gives up.
+    /// `retry` is how the open waits for a journal that cannot tell.
     pub fn open_engine(
         &self,
         s: &S,
         edges: EngineEdges,
         extra: Vec<Registration>,
-        bound: Duration,
+        retry: runtime::engine::BootRetry,
     ) -> runtime::Result<Engine> {
         let EngineEdges {
             journal,
@@ -238,7 +243,7 @@ impl<S: Pinned, E: 'static> Composition<S, E> {
         } = edges;
         let mut regs = self.registrations(s);
         regs.extend(extra);
-        let mut engine = Engine::open_with(journal, clock, regs, 0, boot_retry(s, bound))?;
+        let mut engine = Engine::open_with(journal, clock, regs, 0, retry)?;
         if s.host().run_dir.join("world.halted").exists() {
             engine.halt_at_boot("the world's halt stamp is present at boot")?;
         }
@@ -260,8 +265,8 @@ impl<S: Pinned, E: 'static> Composition<S, E> {
             })
     }
 
-    /// Everything that must finish before the dispatch loop can start. The journal is asked for at
-    /// most half of `deadline`, so a store that cannot tell is reported here with time left to print it.
+    /// Everything that must finish before the dispatch loop can start. The journal is waited for
+    /// up to `startup`'s journal bound, which leaves time inside its whole bound to report a store that never answered.
     pub fn start_engine(
         &self,
         s: &S,
@@ -278,8 +283,13 @@ impl<S: Pinned, E: 'static> Composition<S, E> {
             ..edges
         };
         let engine = self
-            .open_engine(s, edges, vec![], startup.deadline / 2)
-            .map_err(|e| stamped(&format!("spira-runtime: startup, journal boot: {e}")))?;
+            .open_engine(s, edges, vec![], startup.retry(s))
+            .map_err(|e| {
+                stamped(&format!(
+                    "spira-runtime: startup, journal boot: {e}; {}",
+                    startup.reads()
+                ))
+            })?;
         let engine = engine.with_status_board(board);
         startup.enter("store::start");
         let lc_socket = &s.host().lc_socket;
@@ -309,30 +319,32 @@ impl<S: Pinned, E: 'static> Composition<S, E> {
     }
 }
 
-fn boot_retry<S: Pinned>(s: &S, bound: Duration) -> runtime::engine::BootRetry {
-    runtime::engine::BootRetry {
-        first_ms: BOOT_RETRY_FIRST_MS,
-        ceiling_ms: BOOT_RETRY_CEILING_MS,
-        bound_ms: bound.as_millis() as u64,
-        store: format!("the journal store at {}", s.host().lc_socket.display()),
-        // waits-on: the journal store's next answer; cap `bound`
-        sleep: Arc::new(|ms| std::thread::sleep(std::time::Duration::from_millis(ms))),
-    }
-}
+/// Returns when the store says it is ready, or once the milliseconds given have passed.
+pub type StoreReady = Arc<dyn Fn(u64) + Send + Sync>;
 
-/// Where startup is and what the journal last said, for the line written if it never finishes.
+/// Where startup is, what the journal has answered and what it was last asked, for the line written
+/// if startup gives up.
 pub struct Startup {
-    deadline: Duration,
+    whole: Duration,
+    journal: Duration,
+    ready: StoreReady,
     step: std::sync::Mutex<&'static str>,
     last_answer: std::sync::Mutex<String>,
+    answered: std::sync::atomic::AtomicU64,
+    asking: std::sync::Mutex<Option<String>>,
 }
 
 impl Startup {
-    pub fn new(deadline: Duration) -> Self {
+    /// A start bounded by `whole`, whose journal boot waits on `ready` for at most `journal`.
+    pub fn new(whole: Duration, journal: Duration, ready: StoreReady) -> Self {
         Startup {
-            deadline,
+            whole,
+            journal,
+            ready,
             step: Default::default(),
             last_answer: Default::default(),
+            answered: Default::default(),
+            asking: Default::default(),
         }
     }
 
@@ -344,8 +356,31 @@ impl Startup {
         *self.last_answer.lock().unwrap_or_else(|p| p.into_inner()) = answer.to_string();
     }
 
+    fn attempt(&self) {
+        self.answered.store(0, std::sync::atomic::Ordering::SeqCst);
+        *self.asking.lock().unwrap_or_else(|p| p.into_inner()) = None;
+    }
+
+    fn retry<S: Pinned>(&self, s: &S) -> runtime::engine::BootRetry {
+        runtime::engine::BootRetry {
+            call_ms: JOURNAL_CALL.as_millis() as u64,
+            bound_ms: self.journal.as_millis() as u64,
+            store: format!("the journal store at {}", s.host().lc_socket.display()),
+            ready: self.ready.clone(),
+        }
+    }
+
+    /// How many journal reads the latest boot attempt had answered, and the read it was waiting on.
+    pub fn reads(&self) -> String {
+        let answered = self.answered.load(std::sync::atomic::Ordering::SeqCst);
+        match &*self.asking.lock().unwrap_or_else(|p| p.into_inner()) {
+            Some(read) => format!("{answered} journal read(s) answered, waiting on `{read}`"),
+            None => format!("{answered} journal read(s) answered, none outstanding"),
+        }
+    }
+
     pub fn unfinished(&self) -> String {
-        let deadline = self.deadline;
+        let whole = self.whole;
         let step = *self.step.lock().unwrap_or_else(|p| p.into_inner());
         let answer = self
             .last_answer
@@ -353,13 +388,26 @@ impl Startup {
             .unwrap_or_else(|p| p.into_inner())
             .clone();
         let heard = if answer.is_empty() {
-            "no journal answer yet".to_string()
+            "no journal read failed".to_string()
         } else {
-            format!("last journal answer: {answer}")
+            format!("last journal failure: {answer}")
         };
         stamped(&format!(
-            "spira-runtime: startup did not finish within {deadline:?}: still in {step}; {heard}"
+            "spira-runtime: startup did not finish within {whole:?}: still in {step}; {}; {heard}",
+            self.reads()
         ))
+    }
+}
+
+impl runtime::journal::BootReads for Startup {
+    fn asking(&self, read: &str) {
+        *self.asking.lock().unwrap_or_else(|p| p.into_inner()) = Some(read.to_string());
+    }
+
+    fn answered(&self) {
+        self.answered
+            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        *self.asking.lock().unwrap_or_else(|p| p.into_inner()) = None;
     }
 }
 
@@ -373,7 +421,10 @@ impl Journal for Overheard {
         self.inner.record(ev)
     }
     fn boot(&self) -> runtime::Result<runtime::journal::Boot> {
-        self.inner.boot().inspect_err(|e| self.startup.heard(&e.0))
+        self.startup.attempt();
+        self.inner
+            .boot_heard(self.startup.as_ref())
+            .inspect_err(|e| self.startup.heard(&e.0))
     }
     fn commit(&self, turn: &runtime::journal::Turn) -> runtime::Result<()> {
         self.inner.commit(turn)
@@ -392,5 +443,35 @@ impl Journal for Overheard {
     }
     fn shipped(&self) -> Option<spira_otel::vlogs::ShipCounts> {
         self.inner.shipped()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use runtime::journal::BootReads;
+
+    use super::*;
+
+    #[test_id(tltijvx)]
+    #[test]
+    fn a_start_cut_at_its_bound_names_the_step_the_reads_answered_and_the_read_outstanding() {
+        let startup = Startup::new(START_BOUND, JOURNAL_BOOT_BOUND, Arc::new(|_| {}));
+        startup.enter("journal boot");
+        startup.attempt();
+        startup.asking("journal state");
+        startup.answered();
+        startup.asking("journal state --after k1");
+        let line = startup.unfinished();
+        assert!(
+            line.contains(&format!(
+                "startup did not finish within {START_BOUND:?}: still in journal boot"
+            )),
+            "{line}"
+        );
+        assert!(
+            line.contains("1 journal read(s) answered, waiting on `journal state --after k1`"),
+            "{line}"
+        );
+        assert!(line.contains("no journal read failed"), "{line}");
     }
 }

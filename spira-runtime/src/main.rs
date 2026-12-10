@@ -6,11 +6,11 @@ use runtime::host::serve_with;
 use runtime::ports::WallClock;
 use runtime::socket::SocketJournal;
 use runtime::FileMarker;
+use runtime_host::composition::{JOURNAL_BOOT_BOUND, START_BOUND};
 use runtime_host::dial::Dial;
 use runtime_host::notify::Notifier;
 use spira_runtime::compose::{compose, Edges};
 use spira_runtime::Settings;
-use std::time::Duration;
 use tokio::sync::mpsc;
 
 const USAGE: &str = "usage: spira-runtime serve|check-config|reflect <ids>…";
@@ -18,7 +18,6 @@ const USAGE: &str = "usage: spira-runtime serve|check-config|reflect <ids>…";
 /// The OTLP log queue: a full queue drops and counts rather than blocking the loop.
 const LOG_QUEUE: usize = 1024;
 const SUBMIT_QUEUE: usize = 16;
-const NO_WATCHDOG_BOOT: Duration = Duration::from_secs(20);
 
 /// A line for the log that already carries its UTC stamp; any other `String` error is stamped on the way out.
 struct Stamped(String);
@@ -157,8 +156,16 @@ async fn serve(
         settings.host.lc_socket.clone(),
         spira_otel::vlogs::Shipper::start(&settings.host.victorialogs_url),
     ));
-    let deadline = max_sleep.map_or(NO_WATCHDOG_BOOT, |m| m * 2);
-    let startup = Arc::new(runtime_host::composition::Startup::new(deadline));
+    let startup = Arc::new(runtime_host::composition::Startup::new(
+        START_BOUND,
+        JOURNAL_BOOT_BOUND,
+        runtime_host::store::Serving::on(spira_pub::Retained::configured(
+            spira_pub::topics::SERVE_LC,
+            "spira-runtime-boot",
+            &|k: &str| spira_config::process::cfg(k),
+        ))
+        .ready(),
+    ));
     let hosted = Arc::new(hosted);
     let boot = {
         let (settings, hosted, startup) = (settings.clone(), hosted.clone(), startup.clone());
@@ -166,7 +173,7 @@ async fn serve(
     };
     let mut starting =
         runtime::offload::offload("startup", None, boot).map_err(|e| e.to_string())?;
-    let started = tokio::time::timeout(deadline, &mut starting)
+    let started = tokio::time::timeout(START_BOUND, &mut starting)
         .await
         .map_err(|_| Stamped(startup.unfinished()))?
         .map_err(|e| e.to_string())?;

@@ -2771,6 +2771,7 @@ dependencies = [
  "spira-store",
  "spira-sub",
  "spira-test-id",
+ "store-view",
  "system-paths",
  "task-declaration",
  "task-kernel",

@@ -330,6 +330,8 @@ mod tests {
         DiesOnTheFirst,
         /// Reads and never answers.
         Silent,
+        /// Answers a message read within its deadline of its `now_ms`, and refuses a later one as late.
+        RefusesLate,
         /// Takes one byte of a message, then closes with the rest unread.
         ClosesUnread,
     }
@@ -386,6 +388,17 @@ mod tests {
                     asked += 1;
                     match does {
                         Does::Silent | Does::ClosesUnread => continue,
+                        Does::RefusesLate => {
+                            // clock-safe: the fixture judges lateness as the worker does, by the wall clock
+                            let read = runtime::ports::Clock::now_ms(&runtime::ports::WallClock);
+                            let late = read.saturating_sub(request.now_ms) > request.deadline_ms;
+                            let said = Response {
+                                id: request.id,
+                                ok: (!late).then(|| format!("{{\"fact\":\"{}\"}}", request.fact)),
+                                err: late.then(|| "asked past its deadline".to_string()),
+                            };
+                            writeln!(to, "{}", serde_json::to_string(&said).unwrap()).unwrap();
+                        }
                         Does::DiesOnTheFirst => {
                             *ends.lock().unwrap() = Some("exit status: 3".into());
                             return;
@@ -507,17 +520,19 @@ mod tests {
     #[test_id(t5jo4o6)]
     #[test]
     fn a_message_sent_while_the_only_instance_is_busy_is_answered_by_another_it_starts() {
-        let (host, program) = hosted(&[Does::Silent, Does::Answers]);
+        let (host, program) = hosted(&[Does::Silent, Does::RefusesLate]);
         let host = Arc::new(host);
         let busy = {
             let host = host.clone();
-            std::thread::spawn(move || host.ask(&message(500)))
+            std::thread::spawn(move || host.ask(&message(600)))
         };
         while program.started.load(Ordering::SeqCst) < 1 {
             std::thread::yield_now();
         }
+        let mut short = message(200);
+        short.now_ms = runtime::ports::Clock::now_ms(&runtime::ports::WallClock);
         assert_eq!(
-            host.ask(&message(2_000)),
+            host.ask(&short),
             Reply::Answered(r#"{"fact":"wiki.dirty"}"#.into())
         );
         assert!(

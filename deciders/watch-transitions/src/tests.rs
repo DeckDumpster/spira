@@ -1,0 +1,547 @@
+use super::*;
+
+const NOW: u64 = 100_000;
+const NOW_MS: u64 = NOW * 1000;
+
+fn cfg() -> Config {
+    Config {
+        period_s: 120,
+        working_min: 2,
+        submit_bound_s: 600,
+        cut_bound_s: 900,
+        pr_bound_s: 1200,
+        gate_timeout_s: 300,
+        certify_par: 2,
+        deliver_bound_s: 1000,
+        activate_bound_s: 1500,
+        ask_bound_s: 700,
+        release_repo: "rel".into(),
+        heartbeat_bound_s: 120,
+        task_bound_s: 60,
+        round_max_open: 2,
+        releases: "fixture/releases".into(),
+        repo_map: "fixture/map".into(),
+        activation_bound_s: 90,
+        run: "fixture/run".into(),
+    }
+}
+
+fn bead(id: &str, state: &str, since: u64) -> Bead {
+    Bead {
+        id: id.into(),
+        repo: "a".into(),
+        state: state.into(),
+        since,
+        ..Default::default()
+    }
+}
+
+/// A readable snapshot: `s1` SUBMITTED past the cut bound, and `dep` WORKING.
+fn waiting() -> Snapshot {
+    Snapshot {
+        readable: true,
+        horizon: NOW - 3_000,
+        beads: vec![
+            bead("s1", "SUBMITTED", NOW - 1_000),
+            bead("dep", "WORKING", NOW - 100),
+        ],
+        ..Default::default()
+    }
+}
+
+/// The facts a quiet world declares: no row blocked, no round open, no peer carry.
+fn facts() -> Facts {
+    Facts {
+        reads: [
+            (BLOCKED.to_string(), "[]".to_string()),
+            (BATCHES.to_string(), "[]".to_string()),
+        ]
+        .into(),
+        ..Facts::default()
+    }
+}
+
+fn call(event: Event, facts: &Facts, carried: &Carry, now_ms: u64) -> Decision<Carry> {
+    Decide::default().decide(&Input {
+        event: &event,
+        now_ms,
+        facts: Ok(facts),
+        delivered: &[],
+        carried,
+        config: &cfg(),
+    })
+}
+
+fn answered(name: &str, input: &str, outcome: Outcome) -> Event {
+    Event::Answered {
+        asked: Asked {
+            name: name.into(),
+            input: input.into(),
+        },
+        outcome,
+    }
+}
+
+fn observed(snap: &Snapshot) -> Event {
+    answered(
+        OBSERVE,
+        "{}",
+        Outcome::Succeeded(serde_json::to_string(snap).unwrap()),
+    )
+}
+
+fn published(d: &Decision<Carry>) -> Vec<String> {
+    d.effects
+        .iter()
+        .filter_map(|e| match e {
+            Effect::Publish(c) => Some(serde_json::to_string(c).unwrap()),
+            _ => None,
+        })
+        .collect()
+}
+
+fn requested<'a>(d: &'a Decision<Carry>, name: &str) -> Vec<&'a Request> {
+    d.effects
+        .iter()
+        .filter_map(|e| match e {
+            Effect::Request(r) | Effect::Probe(r) if r.name == name => Some(r),
+            _ => None,
+        })
+        .collect()
+}
+
+fn logged(d: &Decision<Carry>) -> String {
+    requested(d, LOG_APPEND)
+        .iter()
+        .map(|r| r.input.clone())
+        .collect()
+}
+
+#[test_id(t6iokql)]
+#[test]
+fn a_wake_asks_the_observe_for_the_audit_window_at_its_time_and_arms_no_wake_of_its_own() {
+    let d = call(Event::Woke, &facts(), &Carry::default(), NOW_MS);
+    let [observe] = &requested(&d, OBSERVE)[..] else {
+        panic!("one observe: {:?}", d.effects);
+    };
+    let input: serde_json::Value = serde_json::from_str(&observe.input).unwrap();
+    assert_eq!(input["window_s"], 2100);
+    assert_eq!(input["release_repo"], "rel");
+    assert_eq!(input["now"], NOW);
+    assert_eq!(input["asked_at_ms"], NOW_MS);
+    assert_eq!(d.next_wake_ms, None);
+}
+
+#[test_id(tsk0run)]
+#[test]
+fn a_wake_takes_the_newest_round_progress_it_was_delivered_as_the_delivery_owner() {
+    let message = |beat: u64, detail: &str| {
+        let payload = serde_json::json!({"progress": {"updated_at": beat, "detail": detail}});
+        runtime::event::TopicChanged {
+            topic: "round/a/b1".into(),
+            payload: payload.to_string(),
+        }
+        .delivery()
+    };
+    let delivered = [
+        message(50, "running"),
+        message(70, "stalled: vm"),
+        "topic:{}".into(),
+    ];
+    let d = Decide::default().decide(&Input {
+        event: &Event::Woke,
+        now_ms: NOW_MS,
+        facts: Ok(&facts()),
+        delivered: &delivered,
+        carried: &Carry::default(),
+        config: &cfg(),
+    });
+    assert_eq!(
+        d.carry.round,
+        Some(Owner {
+            beat: Some(70),
+            failed: Some("stalled: vm".into()),
+        })
+    );
+}
+
+#[test_id(towj30k)]
+#[test]
+fn an_observe_answer_with_a_bead_past_its_cut_bound_logs_and_publishes_the_stall_and_a_fresh_one_wakes_at_its_bound(
+) {
+    let d = call(observed(&waiting()), &facts(), &Carry::default(), NOW_MS);
+    let page = published(&d).concat();
+    assert!(
+        page.contains("P0 STALL SUBMITTED→IN_DELIVERY (a)"),
+        "{page}"
+    );
+    assert!(page.contains("oldest uncovered: s1"), "{page}");
+    assert!(
+        logged(&d).contains("[watch:transitions] WAIT"),
+        "{}",
+        logged(&d)
+    );
+    assert!(d.carry.stalled.contains("SUBMITTED→IN_DELIVERY a"));
+    let mut fresh = waiting();
+    fresh.beads[0].since = NOW - 100;
+    let d = call(observed(&fresh), &facts(), &Carry::default(), NOW_MS);
+    assert!(published(&d).is_empty());
+    assert_eq!(d.next_wake_ms, Some((NOW - 100 + 900) * 1000));
+}
+
+#[test_id(twjxqt6)]
+#[test]
+fn a_peer_carry_showing_the_batcher_blocked_on_a_live_prerequisite_names_it_and_holds_no_stall() {
+    let mut blocked = facts();
+    blocked.carries.insert(
+        BATCHER_LOCAL.into(),
+        r#"{"repos":{"a":{"state":"idle","blocked":{"s1":"dep"}}}}"#.into(),
+    );
+    let d = call(observed(&waiting()), &blocked, &Carry::default(), NOW_MS);
+    assert!(published(&d).is_empty(), "{:?}", published(&d));
+    assert!(d.carry.stalled.is_empty());
+    let line = logged(&d);
+    assert!(line.contains("s1 waiting on dep (WORKING)"), "{line}");
+}
+
+#[test_id(t77k2hz)]
+#[test]
+fn a_forge_batcher_carry_naming_a_blocked_bead_holds_its_stall_too() {
+    let mut blocked = facts();
+    blocked.carries.insert(
+        BATCHERS[1].into(),
+        r#"{"repos":{"a":{"state":"idle","blocked":{"s1":"dep"}}}}"#.into(),
+    );
+    let d = call(observed(&waiting()), &blocked, &Carry::default(), NOW_MS);
+    assert!(published(&d).is_empty(), "{:?}", published(&d));
+    assert!(
+        logged(&d).contains("s1 waiting on dep (WORKING)"),
+        "{}",
+        logged(&d)
+    );
+}
+
+#[test_id(tzuxk8e)]
+#[test]
+fn a_declared_row_blocked_by_a_live_prerequisite_is_waiting_on_it_and_holds_no_stall() {
+    let mut rows = facts();
+    rows.reads.insert(
+        BLOCKED.into(),
+        r#"[{"bead_id":"s1","blocked_by":["dep"]}]"#.into(),
+    );
+    let d = call(observed(&waiting()), &rows, &Carry::default(), NOW_MS);
+    assert!(published(&d).is_empty(), "{:?}", published(&d));
+    assert!(logged(&d).contains("s1 waiting on dep (WORKING)"));
+}
+
+#[test_id(toz0gn4)]
+#[test]
+fn a_repo_with_every_round_slot_open_covers_the_cut_wait() {
+    let mut rounds = facts();
+    rounds.reads.insert(
+        BATCHES.into(),
+        r#"[{"repo":"a","state":"OPEN"},{"repo":"a","state":"CERTIFYING"},{"repo":"a","state":"LANDED"}]"#
+            .into(),
+    );
+    let free = call(observed(&waiting()), &facts(), &Carry::default(), NOW_MS);
+    assert_eq!(published(&free).len(), 1);
+    let d = call(observed(&waiting()), &rounds, &Carry::default(), NOW_MS);
+    assert!(published(&d).is_empty(), "{:?}", published(&d));
+}
+
+#[test_id(t1ffedz)]
+#[test]
+fn rows_that_cannot_be_read_are_blind_naming_the_list() {
+    let d = Decide::default().decide(&Input {
+        event: &observed(&waiting()),
+        now_ms: NOW_MS,
+        facts: Err("store down"),
+        delivered: &[],
+        carried: &Carry::default(),
+        config: &cfg(),
+    });
+    let page = published(&d).concat();
+    assert!(page.contains("P0 BLIND"), "{page}");
+    assert!(page.contains("spira-lc list: store down"), "{page}");
+}
+
+#[test_id(tjy9fh8)]
+#[test]
+fn the_landing_carry_gives_a_pr_mode_bead_its_pull_request_read_and_a_red_one_pages() {
+    let mut snap = waiting();
+    snap.beads[0].pr = Some(PrWait::default());
+    let mut landing = facts();
+    landing.carries.insert(
+        LANDING.into(),
+        format!(
+            r#"{{"prs":{{"s1":{{"number":7,"status":"red","since":{}}}}}}}"#,
+            NOW - 10
+        ),
+    );
+    let page = published(&call(observed(&snap), &landing, &Carry::default(), NOW_MS)).concat();
+    assert!(page.contains("PR #7 red"), "{page}");
+    let unread = published(&call(observed(&snap), &facts(), &Carry::default(), NOW_MS)).concat();
+    assert!(!unread.contains("PR #7"), "{unread}");
+}
+
+#[test_id(tgl8kej)]
+#[test]
+fn the_landing_carry_names_the_pull_request_a_pr_mode_bead_waits_behind() {
+    let mut snap = waiting();
+    snap.beads[0].pr = Some(PrWait::default());
+    let mut landing = facts();
+    landing.carries.insert(
+        LANDING.into(),
+        r#"{"waits":{"s1":{"number":9,"br":"spira/sp-x"}}}"#.into(),
+    );
+    let d = call(observed(&snap), &landing, &Carry::default(), NOW_MS);
+    let said = format!("{}{}", published(&d).concat(), logged(&d));
+    assert!(said.contains("PR #9"), "{said}");
+    let unread = call(observed(&snap), &facts(), &Carry::default(), NOW_MS);
+    let unsaid = format!("{}{}", published(&unread).concat(), logged(&unread));
+    assert!(!unsaid.contains("PR #9"), "{unsaid}");
+}
+
+/// An observe that timed out, then what stood: the turn after `found` is read.
+fn after_timeout(found: &Unanswered) -> Decision<Carry> {
+    let asked = serde_json::json!({ "asked_at_ms": NOW_MS - 30_000 }).to_string();
+    let timed_out = call(
+        answered(
+            OBSERVE,
+            &asked,
+            Outcome::TimedOut {
+                lost_at_restart: false,
+            },
+        ),
+        &facts(),
+        &Carry::default(),
+        NOW_MS,
+    );
+    let [unasked] = &requested(&timed_out, UNANSWERED)[..] else {
+        panic!("the read of what stood: {:?}", timed_out.effects);
+    };
+    assert!(published(&timed_out).is_empty());
+    let ask: Unasked = serde_json::from_str(&unasked.input).unwrap();
+    assert_eq!((ask.asked_at_ms, ask.timed_out), (NOW_MS - 30_000, true));
+    call(
+        answered(
+            UNANSWERED,
+            &unasked.input,
+            Outcome::Succeeded(serde_json::to_string(found).unwrap()),
+        ),
+        &facts(),
+        &Carry::default(),
+        NOW_MS + 5,
+    )
+}
+
+#[test_id(td6xz2l)]
+#[test]
+fn a_turn_inside_an_activation_window_holds_no_stall_and_logs_the_restart() {
+    let open = Some(("store read: dwell was open for 25.00 s".to_string(), true));
+    let outside = after_timeout(&Unanswered {
+        open: open.clone(),
+        ..Default::default()
+    });
+    let page = published(&outside).concat();
+    assert!(page.contains("P0 BLIND"), "{page}");
+    assert!(
+        page.contains("the observe timed out: store read: dwell"),
+        "{page}"
+    );
+    let inside = after_timeout(&Unanswered {
+        activation: Some(Activation {
+            sha: "abcdef".into(),
+            since: NOW - 10,
+        }),
+        open,
+        ..Default::default()
+    });
+    assert!(published(&inside).is_empty(), "{:?}", published(&inside));
+    assert!(inside.carry.conditions.is_empty());
+    assert!(logged(&inside).contains("store restarting for activation of abcdef"));
+    assert_eq!(inside.next_wake_ms, Some((NOW - 10 + 90 + 1) * 1000));
+}
+
+#[test_id(tbren8n)]
+#[test]
+fn a_turn_during_maintenance_holds_no_stall_and_logs_the_maintenance() {
+    let maintenance = Maintenance {
+        owner: "dolt-gc".into(),
+        why: "compaction".into(),
+        since: NOW - 60,
+        pid: 7,
+        owner_alive: true,
+    };
+    let down = Snapshot {
+        maintenance: Some(maintenance.clone()),
+        ..blind("spira-lc dwell: refused")
+    };
+    let d = call(observed(&down), &facts(), &Carry::default(), NOW_MS);
+    assert!(published(&d).is_empty(), "{:?}", published(&d));
+    assert!(d.carry.conditions.is_empty());
+    assert!(logged(&d).contains("dolt-gc"), "{}", logged(&d));
+    let orphaned = Snapshot {
+        maintenance: Some(Maintenance {
+            owner_alive: false,
+            ..maintenance
+        }),
+        ..down
+    };
+    let d = call(observed(&orphaned), &facts(), &Carry::default(), NOW_MS);
+    assert_eq!(published(&d).len(), 1);
+}
+
+#[test_id(tz38to3)]
+#[test]
+fn an_observe_that_failed_is_blind_without_blaming_the_store_once_what_stood_is_read() {
+    let failed = call(
+        answered(OBSERVE, "{}", Outcome::Failed("no runner".into())),
+        &facts(),
+        &Carry::default(),
+        NOW_MS,
+    );
+    let [unasked] = &requested(&failed, UNANSWERED)[..] else {
+        panic!("the read of what stood: {:?}", failed.effects);
+    };
+    let d = call(
+        answered(UNANSWERED, &unasked.input, Outcome::Failed("gone".into())),
+        &facts(),
+        &Carry::default(),
+        NOW_MS,
+    );
+    let page = published(&d).concat();
+    assert!(
+        page.contains("the lifecycle control store cannot be read (the observe failed: no runner)"),
+        "{page}"
+    );
+}
+
+#[test_id(t81vel7)]
+#[test]
+fn a_log_line_the_log_would_not_take_is_forgotten_so_the_next_pass_writes_it() {
+    let first = call(observed(&waiting()), &facts(), &Carry::default(), NOW_MS);
+    assert!(!first.carry.logged.is_empty());
+    let refused = call(
+        answered(LOG_APPEND, "line", Outcome::Failed("disk full".into())),
+        &facts(),
+        &first.carry,
+        NOW_MS,
+    );
+    assert_eq!(refused.carry.logged, "");
+    let again = call(
+        observed(&waiting()),
+        &facts(),
+        &refused.carry,
+        NOW_MS + 60_000,
+    );
+    assert_eq!(requested(&again, LOG_APPEND).len(), 1);
+    let quiet = call(
+        observed(&waiting()),
+        &facts(),
+        &first.carry,
+        NOW_MS + 60_000,
+    );
+    assert!(requested(&quiet, LOG_APPEND).is_empty());
+}
+
+#[test_id(tygggpr)]
+#[test]
+fn it_declares_the_peer_carries_and_the_two_unchained_store_reads() {
+    let d = Decide::default();
+    let asks = d.declares();
+    for task in [BATCHER_LOCAL, "batcher.forge", LANDING] {
+        assert!(asks.contains(&Ask::carry(task)), "{task}");
+    }
+    let argv = |fact: &str| {
+        asks.iter().find_map(|a| match a {
+            Ask::Read { fact: f, argv } if f == fact => Some(argv.clone()),
+            _ => None,
+        })
+    };
+    let text = |words: &[&str]| {
+        words
+            .iter()
+            .map(|w| decider::Arg::text(w))
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        argv(BLOCKED),
+        Some(text(&["list", "--state", "SUBMITTED,CERTIFIED"]))
+    );
+    assert_eq!(argv(BATCHES), Some(text(&["list", "--batches"])));
+}
+
+#[test_id(t1d482e)]
+#[test]
+fn a_refused_bound_is_refused_by_its_key_and_good_values_configure() {
+    let good: Vec<(&str, &str)> = KEYS
+        .iter()
+        .map(|k| match *k {
+            "SPIRA_TRANSITIONS_TASK_BOUND" => (*k, "60"),
+            "SPIRA_TRANSITIONS_RELEASE_REPO"
+            | "SPIRA_RELEASES"
+            | "SPIRA_REPO_MAP"
+            | "SPIRA_RUN" => (*k, "x"),
+            _ => (*k, "900"),
+        })
+        .collect();
+    assert!(Decide::configure(&Values::of(good.clone())).is_ok());
+    let bad: Vec<(&str, &str)> = good
+        .into_iter()
+        .map(|(k, v)| {
+            (
+                k,
+                if k == "SPIRA_TRANSITIONS_CUT_BOUND" {
+                    "soon"
+                } else {
+                    v
+                },
+            )
+        })
+        .collect();
+    let why = Decide::configure(&Values::of(bad)).unwrap_err();
+    assert!(why.contains("SPIRA_TRANSITIONS_CUT_BOUND"), "{why}");
+}
+
+#[test_id(tck490v)]
+#[test]
+fn a_landing_carry_reads_pull_request_status_by_its_snake_case_word() {
+    let carry: LandingCarry = serde_json::from_str(
+        r#"{"branches":{},"prs":{"sp-a":{"number":7,"status":"red","since":3}}}"#,
+    )
+    .unwrap();
+    assert_eq!(carry.prs["sp-a"].status, PrStatus::Red);
+    assert!(carry.waits.is_empty());
+}
+
+#[test_id(tmbad66)]
+#[test]
+fn a_landing_carry_reads_the_branches_that_wait_behind_another_pull_request() {
+    let carry: LandingCarry =
+        serde_json::from_str(r#"{"waits":{"sp-b":{"number":9,"br":"feat"}}}"#).unwrap();
+    assert_eq!(
+        carry.waits["sp-b"],
+        Waits {
+            number: 9,
+            br: "feat".into()
+        }
+    );
+    assert!(carry.prs.is_empty());
+}
+
+#[test_id(tqk9x00)]
+#[test]
+fn a_pull_request_status_names_each_state_in_snake_case_and_defaults_to_unread() {
+    for (word, status) in [
+        ("unread", PrStatus::Unread),
+        ("running", PrStatus::Running),
+        ("green", PrStatus::Green),
+        ("red", PrStatus::Red),
+        ("merged", PrStatus::Merged),
+    ] {
+        let back: PrStatus = serde_json::from_str(&format!("\"{word}\"")).unwrap();
+        assert_eq!(back, status);
+    }
+    assert_eq!(PrRead::default().status, PrStatus::Unread);
+}
