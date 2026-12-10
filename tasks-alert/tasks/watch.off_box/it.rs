@@ -31,7 +31,7 @@ fn pinned() -> std::collections::BTreeMap<String, String> {
 /// The served store's head, and when its shipper first saw a revision waiting: `ship-status`
 /// asked until it names one.
 fn waiting(store: &LcStore) -> (u64, u64) {
-    for _ in 0..200 {
+    for _ in 0..6000 {
         let said: serde_json::Value =
             serde_json::from_str(&store.ok(&["ship-status"])).expect("ship-status is json");
         if let (Some(head), Some(since)) = (
@@ -40,6 +40,7 @@ fn waiting(store: &LcStore) -> (u64, u64) {
         ) {
             return (head, since);
         }
+        std::thread::sleep(std::time::Duration::from_millis(5)); // clock-safe: a 30 s hang cap on the served shipper naming a revision waiting
     }
     panic!("the served shipper never named a revision waiting");
 }

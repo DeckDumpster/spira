@@ -141,6 +141,7 @@ pub const CLASSES: &[(&str, runtime::pools::EffectClass)] = &[
 #[cfg(test)]
 mod tests {
     use super::*;
+    use decider::Decider;
     use runtime::taskrig::TaskRig;
 
     fn pinned(stall: &str) -> BTreeMap<String, String> {
@@ -148,6 +149,111 @@ mod tests {
             .map(|k| (k.to_string(), "60".to_string()))
             .chain([("SPIRA_THROUGHPUT_STALL_SECS".to_string(), stall.to_string())])
             .collect()
+    }
+
+    #[derive(Default)]
+    struct ForgeBlocking;
+
+    impl Decider for ForgeBlocking {
+        type State = deciders::batcher_forge::Carry;
+        type Config = ();
+
+        fn configure(_: &decider::Values) -> Result<(), String> {
+            Ok(())
+        }
+
+        fn declares(&self) -> &[decider::Ask] {
+            &[]
+        }
+
+        fn decide(
+            &self,
+            _: &decider::Input<'_, Self::State, ()>,
+        ) -> decider::Decision<Self::State> {
+            let repo = deciders::batcher_forge::RepoCarry {
+                blocked: BTreeMap::from([("b1".to_string(), "dep".to_string())]),
+                ..Default::default()
+            };
+            decider::Decision {
+                effects: vec![],
+                carry: deciders::batcher_forge::Carry {
+                    repos: BTreeMap::from([("r".to_string(), repo)]),
+                },
+                next_wake_ms: None,
+            }
+        }
+    }
+
+    fn forge_blocking() -> Registration {
+        let wiring = Wiring {
+            stream: deciders::batcher_forge::STREAM,
+            wake: deciders::batcher_forge::TICK,
+            state: deciders::batcher_forge::STATE,
+            heard: "batcher.forge.heard",
+            source: None,
+        };
+        crate::decided::registration::<ForgeBlocking>(
+            deciders::batcher_forge::NAME,
+            wiring,
+            &BTreeMap::new(),
+        )
+    }
+
+    /// The throughput row's requests after one turn on a landing stalled past its bound, its
+    /// member `b1` behind the live prerequisite `dep`, with `among` registered beside it.
+    fn stalled_among(among: Vec<Registration>) -> (Vec<String>, TaskRig) {
+        let snap = Snapshot {
+            readable: true,
+            states: BTreeMap::from([("dep".to_string(), "SUBMITTED".to_string())]),
+            landings: vec![RepoLanding {
+                repo: "r".into(),
+                waiting: 1,
+                oldest: Some(Waiting {
+                    bead: "b1".into(),
+                    since: Some(8_000),
+                }),
+                beads: vec!["b1".into()],
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        let body = serde_json::to_string(&snap).unwrap();
+        let forge = !among.is_empty();
+        let mut regs = vec![registration(&pinned("600"))];
+        regs.extend(among);
+        let mut rig = TaskRig::among(1, regs)
+            .unwrap()
+            .double(OBSERVE, move |_| Ok(body.clone()))
+            .double(FILE, |_| Ok("filed".into()));
+        rig.advance(10_000_000).unwrap();
+        if forge {
+            rig.tick(
+                deciders::batcher_forge::STREAM,
+                EventKind::new(deciders::batcher_forge::TICK, ""),
+            )
+            .unwrap();
+        }
+        let (_, stream, tick) = boot();
+        rig.tick(stream, tick).unwrap();
+        let asked = rig.requested().iter().map(|q| q.name.clone()).collect();
+        (asked, rig)
+    }
+
+    #[test_id(tqh2uz0)]
+    #[test]
+    fn a_member_the_forge_batcher_carries_as_blocked_waits_on_its_prerequisite_instead_of_filing() {
+        let (alone, _) = stalled_among(vec![]);
+        assert!(alone.iter().any(|n| n == FILE), "{alone:?}");
+        let (beside, rig) = stalled_among(vec![forge_blocking()]);
+        assert!(!beside.iter().any(|n| n == FILE), "{beside:?}");
+        let state = rig
+            .journaled()
+            .iter()
+            .rev()
+            .find(|e| e.kind.tag == STATE && e.kind.body.contains("waiting_on"))
+            .map(|e| e.kind.body.clone())
+            .unwrap_or_default();
+        assert!(state.contains("b1 waiting on dep (SUBMITTED)"), "{state}");
     }
 
     #[test_id(t3qyyss)]
