@@ -46,9 +46,10 @@ pub mod edge {
     use std::collections::BTreeMap;
     use std::time::Duration;
 
+    pub use super::Settled;
     use super::{
-        Created, Looked, ObserveIn, Observed, Pr, Pub, PublishRec, Repo, Settled, Snapshot, Trail,
-        MERGE, PHASE,
+        Created, Looked, ObserveIn, Observed, Pr, Pub, PublishRec, Repo, Snapshot, Trail, MERGE,
+        PHASE,
     };
     use crate::queue_step::edge::{forge, forge_call, git, moving, queue_kv, root};
     use crate::{Host, Outside};
