@@ -84,6 +84,7 @@ fn names(d: &Decision<Carry>) -> Vec<&str> {
             Effect::Request(r) | Effect::Probe(r) => r.name.as_str(),
             Effect::Emit { tag, .. } => tag.as_str(),
             Effect::Publish(_) => "publish",
+            Effect::CarryUnjournaled => "carry-unjournaled",
         })
         .collect()
 }
