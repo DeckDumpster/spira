@@ -516,11 +516,6 @@ fn resolve<S: crate::Settings>(
                     .into_iter()
                     .flat_map(|v| v.split_whitespace().map(PathBuf::from)),
             ),
-            Watch::UnderTo(r, under, depth) => out.extend(
-                root(r)
-                    .iter()
-                    .flat_map(|d| crate::dirs::dirs_to_depth(&d.join(under), depth)),
-            ),
             Watch::Numbered(r, under, key) => {
                 let count: usize = s
                     .task_config()
