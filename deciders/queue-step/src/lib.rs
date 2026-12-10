@@ -1185,7 +1185,7 @@ pub fn on_outcome(
 
 /// `provision_fault` means the branch was never tested: a harness fault, retried rather than
 /// judged.
-fn normalize_status(s: &str) -> &str {
+pub fn normalize_status(s: &str) -> &str {
     match s {
         "provision_fault" => "harness_fault",
         s => s,
@@ -1206,12 +1206,12 @@ pub fn red_suites_csv(out: &str) -> String {
 }
 
 /// The harness-fault branch's decision: re-run while the budget lasts.
-fn classify_fault_rerun(retries: u64, max_retries: u64) -> bool {
+pub fn classify_fault_rerun(retries: u64, max_retries: u64) -> bool {
     retries < max_retries
 }
 
 /// A Concierge claim binds every actor but the Concierge.
-fn concierge_claimed(owner: &str, actor: &str) -> bool {
+pub fn concierge_claimed(owner: &str, actor: &str) -> bool {
     owner == "concierge" && actor != "concierge"
 }
 
@@ -1454,7 +1454,7 @@ fn deadline_of(name: &str) -> u64 {
         .map_or(OBSERVE_DEADLINE_MS, |(_, d)| *d)
 }
 
-fn targets(tag: &str) -> &'static [&'static str] {
+pub fn hand_off_targets(tag: &str) -> &'static [&'static str] {
     match tag {
         CUT_WANTED => &[BATCHER_LOCAL_STREAM, BATCHER_FORGE_STREAM],
         PUBLISH_WANTED => &[PUBLISH_STREAM],
@@ -1468,7 +1468,7 @@ fn effects_of(acts: Vec<Act>) -> Vec<Effect> {
     let mut out = vec![];
     for a in acts {
         if EMITS.contains(&a.effect.as_str()) {
-            out.extend(targets(&a.effect).iter().map(|stream| Effect::Emit {
+            out.extend(hand_off_targets(&a.effect).iter().map(|stream| Effect::Emit {
                 stream: stream.to_string(),
                 tag: a.effect.clone(),
                 body: a.input.clone(),
