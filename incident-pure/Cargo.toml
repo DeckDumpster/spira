@@ -1,0 +1,21 @@
+[package]
+name = "incident-pure"
+license.workspace = true
+version = "0.1.0"
+edition = "2021"
+publish = false
+autotests = false
+description = "incident-pure — what `incident` decides without reading or writing anything: whether an open incident closes, persists with Ops or waits, from what its fixes, their landings and its detector read. The `incident settle` command and the incident.settle decider both decide with it. It does no input or output."
+
+[package.metadata.spira]
+decider-crate = true
+
+[lib]
+name = "incident_pure"
+path = "src/lib.rs"
+
+[features]
+integration = ["spira-test-id/integration"]
+
+[dev-dependencies]
+spira-test-id = { path = "../spira-test-id" }

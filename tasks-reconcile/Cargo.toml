@@ -12,12 +12,14 @@ name = "tasks_reconcile"
 path = "src/lib.rs"
 
 [features]
-integration = ["incident/integration", "mail/integration", "reconciler-engine/integration", "runtime/integration", "spira-config/integration", "spira-store/integration", "task-kernel/integration", "spira-test-id/integration", "tsd/integration", "task-declaration/integration"]
+integration = ["decider/integration", "deciders/integration", "incident/integration", "mail/integration", "reconciler-engine/integration", "runtime/integration", "spira-config/integration", "spira-store/integration", "task-kernel/integration", "spira-test-id/integration", "tsd/integration", "task-declaration/integration"]
 
 [build-dependencies]
 task-declaration = { path = "../task-declaration" }
 
 [dependencies]
+decider = { path = "../decider" }
+deciders = { path = "../deciders" }
 incident = { path = "../incident" }
 mail = { path = "../mail" }
 reconciler-engine = { path = "../reconciler-engine" }

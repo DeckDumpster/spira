@@ -312,6 +312,9 @@ impl Settler for RealSettler<'_> {
     fn now_iso(&self) -> String {
         crate::run::iso_now_public(spira_config::vtime::now_epoch() as i64)
     }
+    fn fired_label(&self, fixes: &[String]) -> String {
+        crate::settle::fired_label(fixes)
+    }
 }
 
 /// The 40-hex directory name of `$SPIRA_RELEASE`, when it is one.

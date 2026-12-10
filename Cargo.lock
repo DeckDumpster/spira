@@ -470,6 +470,7 @@ dependencies = [
  "conditions",
  "cut-limits",
  "decider",
+ "incident-pure",
  "round-codes",
  "runtime",
  "runtime-host",
@@ -1027,6 +1028,7 @@ name = "incident"
 version = "1.0.0"
 dependencies = [
  "bead",
+ "incident-pure",
  "lifecycle",
  "mail",
  "reconciler-engine",
@@ -1046,6 +1048,13 @@ dependencies = [
  "toml",
  "tsd",
  "ureq",
+]
+
+[[package]]
+name = "incident-pure"
+version = "0.1.0"
+dependencies = [
+ "spira-test-id",
 ]
 
 [[package]]
@@ -3190,6 +3199,8 @@ dependencies = [
 name = "tasks-reconcile"
 version = "0.1.0"
 dependencies = [
+ "decider",
+ "deciders",
  "incident",
  "mail",
  "reconciler-engine",
