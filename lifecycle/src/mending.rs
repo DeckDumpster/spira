@@ -287,6 +287,29 @@ impl MendingRow {
             .filter(|_| self.state == MendingState::Mending)
     }
 
+    /// How a RETURNED row's failure ended, worded for the item filed to mend it.
+    pub fn end_account(&self) -> Option<String> {
+        if self.state != MendingState::Returned {
+            return None;
+        }
+        let said = self.diagnosis.as_deref().unwrap_or("").trim();
+        let with = |what: String, text: &str| match text {
+            "" => what,
+            text => format!("{what}; partial diagnosis: {text}"),
+        };
+        Some(if self.expired {
+            let at = self.deadline.map_or("an unrecorded deadline".into(), |d| d.to_string());
+            with(format!("mender expired at {at}"), said)
+        } else if let Some(partial) = said.strip_suffix(BATCH_CLOSED) {
+            with(
+                "the batch closed before its mender answered".into(),
+                partial.trim(),
+            )
+        } else {
+            with("mender returned the failure".into(), said)
+        })
+    }
+
     pub fn overdue(&self, now: i64) -> bool {
         self.live_deadline(now).is_some_and(|d| now >= d)
     }

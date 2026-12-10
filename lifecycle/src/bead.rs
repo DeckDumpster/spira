@@ -484,6 +484,11 @@ pub enum BeadEventKind {
     Drop {
         reason: DropReason,
     },
+    /// The condition the item was filed for has ended: READY, REWORK or WORKING goes to DROPPED
+    /// with `why` as its reason, so nothing is started on it.
+    Retire {
+        why: String,
+    },
     /// `detail` is the free text a caller already knows (a question, a proposed successor
     /// id) — carried alongside `cause`'s category, never folded into it (design: the same
     /// split as `gate_red`'s `tip` versus its `reason`). It becomes the row's own `reason`
@@ -1079,6 +1084,31 @@ fn apply_transition(row: &LifecycleRow, ev: &BeadEvent) -> Outcome<LifecycleRow>
             new.version += 1;
             Outcome::applied(new)
         }
+        BeadEventKind::Retire { why } => {
+            if row.state.is_terminal() {
+                return terminal(row);
+            }
+            if holds_ask(row) {
+                return awaiting_reply(row, &ev.kind);
+            }
+            if !matches!(
+                row.state,
+                BeadState::Ready | BeadState::Rework | BeadState::Working
+            ) {
+                return Outcome::refuse(
+                    row.clone(),
+                    Refusal::IllegalTransition {
+                        state: row.state.as_str().into(),
+                        event: "Retire".into(),
+                    },
+                );
+            }
+            let mut new = row.clone();
+            new.state = BeadState::Dropped;
+            new.reason = Some(why.clone());
+            new.version += 1;
+            Outcome::applied(new)
+        }
         BeadEventKind::Done { delivers }
             if row.state == BeadState::Dropped && ev.actor == DELIVERED_CORRECTION_ACTOR =>
         {
@@ -1543,6 +1573,7 @@ fn primary_transition(row: &LifecycleRow, kind: &BeadEventKind) -> Outcome<Lifec
             | ContentOnBase { .. }
             | Supersede { .. }
             | Drop { .. }
+            | Retire { .. }
             | Hold { .. }
             | Unhold { .. }
             | Reply { .. }
@@ -1655,6 +1686,7 @@ fn primary_transition(row: &LifecycleRow, kind: &BeadEventKind) -> Outcome<Lifec
             | ContentOnBase { .. }
             | Supersede { .. }
             | Drop { .. }
+            | Retire { .. }
             | Hold { .. }
             | Unhold { .. }
             | Reply { .. }
@@ -1821,6 +1853,7 @@ fn primary_transition(row: &LifecycleRow, kind: &BeadEventKind) -> Outcome<Lifec
             | ContentOnBase { .. }
             | Supersede { .. }
             | Drop { .. }
+            | Retire { .. }
             | Hold { .. }
             | Unhold { .. }
             | Reply { .. }
@@ -1898,6 +1931,7 @@ fn primary_transition(row: &LifecycleRow, kind: &BeadEventKind) -> Outcome<Lifec
             | ContentOnBase { .. }
             | Supersede { .. }
             | Drop { .. }
+            | Retire { .. }
             | Hold { .. }
             | Unhold { .. }
             | Reply { .. }
@@ -1999,6 +2033,7 @@ fn primary_transition(row: &LifecycleRow, kind: &BeadEventKind) -> Outcome<Lifec
             | ContentOnBase { .. }
             | Supersede { .. }
             | Drop { .. }
+            | Retire { .. }
             | Hold { .. }
             | Unhold { .. }
             | Reply { .. }
@@ -2127,6 +2162,7 @@ fn primary_transition(row: &LifecycleRow, kind: &BeadEventKind) -> Outcome<Lifec
             | ContentOnBase { .. }
             | Supersede { .. }
             | Drop { .. }
+            | Retire { .. }
             | Hold { .. }
             | Unhold { .. }
             | Reply { .. }
@@ -2174,6 +2210,7 @@ fn primary_transition(row: &LifecycleRow, kind: &BeadEventKind) -> Outcome<Lifec
                 | ContentOnBase { .. }
                 | Supersede { .. }
                 | Drop { .. }
+                | Retire { .. }
                 | Hold { .. }
                 | Unhold { .. }
                 | Reply { .. }
@@ -2366,6 +2403,7 @@ fn kind_name(kind: &BeadEventKind) -> &'static str {
         BeadEventKind::ContentOnBase { .. } => "ContentOnBase",
         BeadEventKind::Supersede { .. } => "Supersede",
         BeadEventKind::Drop { .. } => "Drop",
+        BeadEventKind::Retire { .. } => "Retire",
         BeadEventKind::Hold { .. } => "Hold",
         BeadEventKind::Unhold { .. } => "Unhold",
         BeadEventKind::Reply { .. } => "Reply",
@@ -2465,6 +2503,7 @@ fn edge_probes() -> Vec<BeadEventKind> {
         BeadEventKind::Drop {
             reason: DropReason::Unwanted,
         },
+        BeadEventKind::Retire { why: "w".into() },
         BeadEventKind::Hold {
             kind: HoldKind::Poison,
             cause: HoldCause::AttemptsExhausted,

@@ -20,7 +20,7 @@ pub const VERBS: &[&str] = &["mending"];
 
 type Reply = Result<String, (i32, String)>;
 
-const USAGE: &str = "usage: spira-lc mending pickup <batch> --pass N --suite S --deadline-secs D --actor A | event <batch> --pass N --suite S --kind <json> --actor A | compile <batch> --pass N --suite S --begin|--end --pid P --start T [--check --crates a,b --head H | --green] --actor A | mend <batch> --pass N --suite S --members bead:from:to,... --facts <json> --fences <json> --actor A | carry <batch> --pass N --suite S --members bead:from:to,... --actor A | resolved <batch> --bead B --from F --to T --actor A | hold <batch> --bead B --actor A | tips --batch B --beads a,b | moves --batch B --beads a,b | sweep --actor A | close-ended --actor A [--batch B] | list [--batch B] [--live]";
+const USAGE: &str = "usage: spira-lc mending pickup <batch> --pass N --suite S --deadline-secs D --actor A | event <batch> --pass N --suite S --kind <json> --actor A | compile <batch> --pass N --suite S --begin|--end --pid P --start T [--check --crates a,b --head H | --green] --actor A | mend <batch> --pass N --suite S --members bead:from:to,... --facts <json> --fences <json> --actor A | carry <batch> --pass N --suite S --members bead:from:to,... --actor A | resolved <batch> --bead B --from F --to T --actor A | hold <batch> --bead B --actor A | tips --batch B --beads a,b | moves --batch B --beads a,b | bind <batch> --pass N --suite S --bead B --actor A | sweep --actor A | close-ended --actor A [--batch B] | list [--batch B] [--live]";
 
 pub fn run<B: Backend>(store: &Store<B>, args: &[String], call: &Call) -> (i32, String) {
     let m = Mender {
@@ -34,6 +34,7 @@ pub fn run<B: Backend>(store: &Store<B>, args: &[String], call: &Call) -> (i32, 
         Some("pickup") => m.pickup(rest),
         Some("event") => m.event(rest),
         Some("compile") => m.compile(rest),
+        Some("bind") => m.bind(rest),
         Some("sweep") => m.sweep(rest),
         Some("list") => m.list(rest),
         Some("close-ended") => m.close_ended(rest),
@@ -145,6 +146,22 @@ impl<B: Backend> Mender<'_, B> {
             Stepped::LostRace | Stepped::NoRow => {
                 Err((REFUSED, "refused: lost the race to another writer".into()))
             }
+        }
+    }
+
+    fn bind(&self, args: &[String]) -> Reply {
+        let row = self.target(args)?;
+        actor(args, "mending bind")?;
+        let bead = flag(args, "--bead")
+            .filter(|b| !b.is_empty())
+            .ok_or((CANNOT_TELL, "mending bind: --bead is required".to_string()))?;
+        match self
+            .store
+            .bind_mender(&row, &bead, self.now, &self.req)
+            .map_err(cannot)?
+        {
+            Stepped::Applied(s) => Ok(s.as_str().to_string()),
+            _ => Err((REFUSED, "refused: lost the race to another writer".into())),
         }
     }
 
