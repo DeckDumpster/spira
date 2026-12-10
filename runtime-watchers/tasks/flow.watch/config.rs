@@ -1,10 +1,10 @@
-use super::ReconcilerFlow;
 use crate::config::Read;
+use deciders::flow_watch::Config;
 
-pub type Pinned = ReconcilerFlow;
+pub type Pinned = Config;
 
 pub fn read(r: &Read) -> Result<Pinned, String> {
-    Ok(ReconcilerFlow {
+    Ok(Config {
         look_gap_ms: r.secs("SPIRA_RUNTIME_RECONCILER_BACKSTOP_SECS")? * 1000,
         window_hours: r.hours("SPIRA_FLOW_WINDOW_HOURS")?,
         baseline_hours: r.hours("SPIRA_FLOW_BASELINE_HOURS")?,

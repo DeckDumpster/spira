@@ -1,117 +1,43 @@
-use crate::bead_sweep::{self, Bead, Repair, Repaired, Reservation, Row, Stop};
+use crate::bead_sweep::{self, Bead, Files, Repair, Repaired, Reservation, Stop};
 use crate::world::Watched;
-use bead::hold_review::manual_hold_of;
 use serde_json::Value;
-use spira_config::nonwork::{status_args, Kind, Which};
+use spira_config::nonwork::{is_open, status_args, status_of, Kind, Which};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::PathBuf;
 use task_kernel::world::{lc_call, map_rows, strings};
 
-/// A JSON number, or a string of digits, as a float; anything else is zero.
-fn as_num(v: &Value) -> f64 {
-    v.as_f64()
-        .or_else(|| v.as_str().and_then(|s| s.trim().parse().ok()))
-        .unwrap_or(0.0)
-}
-
-fn sweep_row(r: &Value) -> Option<Row> {
-    let since = [&r["since"], &r["updated_at"]]
-        .into_iter()
-        .map(as_num)
-        .find(|n| *n != 0.0);
-    Some(Row {
-        id: r["bead_id"].as_str()?.to_string(),
-        state: r["state"].as_str().unwrap_or("").to_string(),
-        holds: strings(&r["holds"]),
-        since,
-        blocked_by: strings(&r["blocked_by"]),
-        reason: r["reason"].as_str().unwrap_or("").to_string(),
-        lease_until: as_num(&r["lease_until"]),
-        holder: match &r["holder"] {
-            Value::Null => None,
-            Value::String(s) => Some(s.clone()),
-            other => Some(other.to_string()),
-        },
-        hold_review: None,
-        held_at: None,
-        claim: r["claim_view"]["verdict"].as_str().map(str::to_string),
-        claim_unset: r["claim"].is_null(),
-        claim_why: claim_why(&r["claim_view"]),
-        express: spira_store::lc_state::express(r.get("express")).unwrap_or(false),
-    })
-}
-
-fn claim_why(view: &Value) -> Option<String> {
-    let missing = strings(&view["missing"]);
-    if missing.is_empty() {
-        return view["error"].as_str().map(str::to_string);
-    }
-    Some(
-        missing
-            .iter()
-            .map(|m| format!("no {m}"))
-            .collect::<Vec<_>>()
-            .join(", "),
-    )
-}
-
+/// A live content bead as the sweep is given it. A bead the sweep reads as rowless is an ask or
+/// work bead with no lifecycle row, so its bd status is read through the non-work scope.
 fn sweep_bead(b: &Value) -> Option<Bead> {
     Some(Bead {
         id: b["id"].as_str()?.to_string(),
         labels: strings(&b["labels"]),
         issue_type: b["issue_type"].as_str().map(str::to_string),
-        status: b["status"].as_str().unwrap_or("").to_string(),
+        open: is_open(Kind::Ask, status_of(Kind::Ask, b)),
         priority: b["priority"].as_i64().unwrap_or(2),
         title: b["title"].as_str().unwrap_or("").to_string(),
     })
 }
 
+/// The live content beads `content list` printed.
+pub fn live_beads(printed: &str) -> Result<Vec<Bead>, String> {
+    let list: Value =
+        serde_json::from_str(printed.trim()).map_err(|e| format!("content unparsed: {e}"))?;
+    Ok(list
+        .as_array()
+        .ok_or("content is not an array")?
+        .iter()
+        .filter_map(sweep_bead)
+        .collect())
+}
+
 impl Watched<'_> {
-    pub fn sweep_snapshot(&self) -> Result<String, String> {
-        let list = |states: &str| self.lc_json(&["list", "--state", states]);
-        let rows = list("READY,REWORK,SUBMITTED,CERTIFIED,WORKING,OPEN,IN_DELIVERY")?;
-        let [flag, filter] = status_args(Kind::Ask, Which::Live);
-        let content =
-            self.lc_json(&["content", "list", &flag, &filter, "--json", "--limit", "0"])?;
-        let beads: Vec<Bead> = content
-            .as_array()
-            .ok_or("content list is not an array")?
-            .iter()
-            .filter_map(sweep_bead)
-            .collect();
-        let labels_of: BTreeMap<&str, &Vec<String>> =
-            beads.iter().map(|b| (b.id.as_str(), &b.labels)).collect();
-        let mut rows_out: Vec<Row> = Vec::new();
-        for raw in rows.as_array().ok_or("list is not an array")? {
-            let Some(mut r) = sweep_row(raw) else {
-                continue;
-            };
-            let ours = r.holds.iter().any(|h| h == "manual")
-                && !r.holds.iter().any(|h| h == "poison" || h == "ask")
-                && !labels_of
-                    .get(r.id.as_str())
-                    .is_some_and(|l| l.contains(&self.ask_label));
-            if ours && bead_sweep::review(&r.reason).is_none() {
-                let raise = manual_hold_of(raw).ok_or_else(|| format!("{}: held manual but its record has no manual_hold; the store has not applied the manual_hold migration", r.id))?;
-                if let Some(at) = raise["at"].as_f64() {
-                    r.held_at = Some(at);
-                    r.hold_review = raise["detail"]
-                        .as_str()
-                        .filter(|d| bead_sweep::review(d).is_some())
-                        .map(str::to_string);
-                }
-            }
-            rows_out.push(r);
-        }
-        let rows = rows_out;
-        let terminal = self.terminal_among(
-            beads.iter().map(|b| b.id.as_str()).chain(
-                rows.iter()
-                    .flat_map(|r| r.blocked_by.iter().map(String::as_str)),
-            ),
-            &rows,
-        )?;
+    /// What the sweep decides from that the store's lifecycle reads do not hold: the live content
+    /// beads, and what lies in files (scoped stops and reservations, each repository's open
+    /// integrations, and the repositories that land by pull request).
+    pub fn sweep_files(&self) -> Result<String, String> {
+        let content = self.content()?;
         let (stops, reserved) = self.scoped_stops();
         let pr_repos = fs::read_to_string(&self.repo_map)
             .map(|t| map_rows(&t))
@@ -120,51 +46,40 @@ impl Watched<'_> {
             .filter(|r| r.land == "pr")
             .map(|r| r.name)
             .collect();
-        let snap = bead_sweep::Snapshot {
-            rows,
-            content: beads,
-            terminal,
+        serde_json::to_string(&Files {
+            content,
             stops,
             reserved,
             carried: self.integrations(),
             pr_repos,
-        };
-        serde_json::to_string(&snap).map_err(|e| e.to_string())
+        })
+        .map_err(|e| e.to_string())
     }
 
-    /// The terminal rows among the beads the sweep names that hold no live row. The projection holds
-    /// live rows only, so these ask the store, by id, once.
-    fn terminal_among<'a>(
-        &self,
-        named: impl Iterator<Item = &'a str>,
-        live: &[Row],
-    ) -> Result<Vec<(String, String)>, String> {
-        let live: BTreeSet<&str> = live.iter().map(|r| r.id.as_str()).collect();
-        let ids: BTreeSet<&str> = named.filter(|i| !live.contains(i)).collect();
-        if ids.is_empty() {
-            return Ok(vec![]);
-        }
-        let ids: Vec<&str> = ids.into_iter().collect();
+    /// The store's part of the sweep, read again by the repair: the live rows and beads, and the
+    /// terminal rows of the beads they name without a live row.
+    fn store_snapshot(&self) -> Result<bead_sweep::Snapshot, String> {
+        let rows = self.lc_named(&["list", "--state", bead_sweep::SWEPT_STATES])?;
+        let content = self.content()?;
+        let rows = bead_sweep::store_part(&self.ask_label, &rows, &content)?;
+        let ids: Vec<String> = bead_sweep::unrowed(&rows, &content).into_iter().collect();
         let mut terminal = Vec::new();
         for chunk in ids.chunks(100) {
             let out = lc_call(&self.lc_socket, &["list", "--ids", &chunk.join(",")])
                 .map_err(|e| e.to_string())?; // BDQ_READ_CONSIDERED="LcClient is the spira-lc door; no bdq"
-            let rows: Value =
-                serde_json::from_str(&out).map_err(|e| format!("list unparsed: {e}"))?;
-            terminal.extend(
-                rows.as_array()
-                    .ok_or("list is not an array")?
-                    .iter()
-                    .filter_map(|r| {
-                        Some((
-                            r["bead_id"].as_str()?.to_string(),
-                            r["state"].as_str()?.to_string(),
-                        ))
-                    })
-                    .filter(|(_, st)| spira_store::lc_state::is_terminal(st)),
-            );
+            terminal.extend(bead_sweep::terminal_of(&out)?);
         }
-        Ok(terminal)
+        Ok(bead_sweep::Snapshot {
+            rows,
+            content,
+            terminal,
+            ..Default::default()
+        })
+    }
+
+    fn content(&self) -> Result<Vec<Bead>, String> {
+        let [flag, filter] = status_args(Kind::Ask, Which::Live);
+        live_beads(&self.lc_named(&["content", "list", &flag, &filter, "--json", "--limit", "0"])?)
     }
 
     fn scoped_stops(&self) -> (Vec<Stop>, Vec<Reservation>) {
@@ -281,8 +196,7 @@ impl Watched<'_> {
             eprintln!("bead-sweep: the rowless repair is refused: {e}");
             return serde_json::to_string(&Repaired::default()).map_err(|e| e.to_string());
         }
-        let snap: bead_sweep::Snapshot =
-            serde_json::from_str(&self.sweep_snapshot()?).map_err(|e| e.to_string())?;
+        let snap = self.store_snapshot()?;
         let todo: Vec<_> = bead_sweep::repairable(&self.ask_label, &snap)
             .into_iter()
             .filter(|r| asked.contains(&r.id))

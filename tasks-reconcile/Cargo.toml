@@ -15,6 +15,16 @@ name = "tasks_reconcile"
 path = "src/lib.rs"
 
 [[test]]
+name = "asks_verify"
+path = "tasks/asks.verify/it.rs"
+required-features = ["integration"]
+
+[[test]]
+name = "mail_answers"
+path = "tasks/mail.answers/it.rs"
+required-features = ["integration"]
+
+[[test]]
 name = "content_close"
 path = "tasks/content.close/it.rs"
 required-features = ["integration"]

@@ -1,5 +1,5 @@
 #[cfg(test)]
 #[macro_use]
 extern crate spira_test_id;
-pub mod core;
+pub use reconciler_pure::flow as core;
 pub mod io;

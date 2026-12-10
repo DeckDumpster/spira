@@ -213,6 +213,42 @@ pub fn fnv1a(plain: &str) -> u64 {
     })
 }
 
+/// One effect's input, well under the store's 65,535-byte column once journaled.
+pub const CHANGE_BYTES: usize = 16 * 1024;
+
+/// `change` as changes whose inputs each fit [`CHANGE_BYTES`]; one value past it goes alone.
+pub fn split<V: Serialize>(change: Change<V>) -> Vec<Change<V>> {
+    fn bytes(v: &impl Serialize) -> usize {
+        serde_json::to_string(v).map_or(0, |s| s.len()) + 1
+    }
+    let empty = || Change {
+        prefix: change.prefix.clone(),
+        set: BTreeMap::new(),
+        clear: vec![],
+        seq: change.seq,
+        event: None,
+    };
+    let (mut out, mut part, mut spent) = (vec![], empty(), 0);
+    part.event.clone_from(&change.event);
+    let mut room_for = |part: &mut Change<V>, cost: usize| {
+        if spent > 0 && spent + cost > CHANGE_BYTES {
+            out.push(std::mem::replace(part, empty()));
+            spent = 0;
+        }
+        spent += cost;
+    };
+    for (subject, value) in change.set {
+        room_for(&mut part, bytes(&subject) + bytes(&value));
+        part.set.insert(subject, value);
+    }
+    for subject in change.clear {
+        room_for(&mut part, bytes(&subject));
+        part.clear.push(subject);
+    }
+    out.push(part);
+    out
+}
+
 /// A condition's id for free `text`, such as an error: an id is never cut, so it must be short.
 pub fn digest_id(prefix: &str, text: &str) -> String {
     format!("{prefix}{:016x}", fnv1a(text))

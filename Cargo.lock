@@ -471,6 +471,7 @@ dependencies = [
  "cut-limits",
  "decider",
  "incident-pure",
+ "reconciler-pure",
  "round-codes",
  "runtime",
  "runtime-host",
@@ -1772,6 +1773,7 @@ name = "reconciler-engine"
 version = "1.0.0"
 dependencies = [
  "mail",
+ "reconciler-pure",
  "runtime",
  "serde",
  "serde_json",
@@ -1791,6 +1793,7 @@ name = "reconciler-flow"
 version = "1.0.0"
 dependencies = [
  "reconciler-engine",
+ "reconciler-pure",
  "serde",
  "serde_json",
  "spira-config",
@@ -1800,6 +1803,14 @@ dependencies = [
  "testkit",
  "toml",
  "tsd",
+]
+
+[[package]]
+name = "reconciler-pure"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "spira-test-id",
 ]
 
 [[package]]
@@ -4204,6 +4215,7 @@ dependencies = [
 name = "worker-host"
 version = "0.1.0"
 dependencies = [
+ "decider",
  "filings-collect",
  "runtime",
  "runtime-host",

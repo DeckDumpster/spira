@@ -6,6 +6,6 @@
 
 **Writes or publishes:** A `reconciler-status` row per verdict; one mail to the Concierge per confirmed gap
 
-**Library:** `reconciler-flow`, `reconciler-engine`
+**Library:** the `flow.watch` decider (`deciders/flow.watch`), judging through `reconciler-pure`; the observe reads through `reconciler-flow`
 
 **On failure:** A look that fails is taken again one look gap later. A metrics-store outage or a long sentinel pass on an otherwise quiet system is seen at the next wake. Kinds in `SPIRA_RECONCILER_SHADOW_KINDS` are judged but not mailed.

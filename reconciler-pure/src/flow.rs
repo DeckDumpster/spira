@@ -1,13 +1,15 @@
 //! The pure half of the flow invariants: plain observed numbers and an optional desired
-//! floor/limit in, a [`RawStatus`] out. No clock, no file, no subprocess — [`crate::io`] is
-//! the only place any of those appear, so every branch here is a fixture a test can replay.
+//! floor/limit in, a [`RawStatus`] out. No clock, no file, no subprocess, so every branch here
+//! is a fixture a test can replay.
 //!
 //! Hysteresis (grace period, one-clean-pass-closes, unobservable-is-never-satisfied) is not
 //! reimplemented here: every function returns a [`RawStatus`] that the caller feeds straight
-//! into [`reconciler_engine::core::step`], the same engine the structural reconciler uses. A flow gap has no deterministic remedy (per the design), so nothing here
+//! into [`crate::core::step`], the same engine the structural reconciler uses. A flow gap has no deterministic remedy (per the design), so nothing here
 //! ever proposes one — the caller's only action on `is_gap` is the Concierge alert path.
 
-use reconciler_engine::core::RawStatus;
+use serde::{Deserialize, Serialize};
+
+use crate::core::RawStatus;
 
 /// A ratio applied to the trailing baseline: current must be at least this fraction of it.
 /// Below a floor is always a gap regardless of baseline; below this fraction of a healthy
@@ -150,7 +152,7 @@ pub fn velocity_raw(o: &VelocityObserved, floor_per_hour: Option<f64>) -> RawSta
                 "{}: {} landed since {} ({:.2}/h) with {} waiting",
                 o.repo,
                 o.landed,
-                reconciler_engine::clock::iso_of(o.window_start),
+                crate::clock::iso_of(o.window_start),
                 o.current_per_hour,
                 o.waiting
             ),
@@ -974,4 +976,29 @@ mod tests {
             "p90 901s over 10 transitions; slowest: sp-slow 4000s, sp-next 950s"
         );
     }
+}
+
+/// One (machine, state)'s dwell reading, as [`DwellObserved`] takes it.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct DwellReading {
+    pub machine: String,
+    pub state: String,
+    pub p95_seconds: f64,
+    pub n: u64,
+    pub baseline_p95_seconds: f64,
+    pub baseline_n: u64,
+    /// (key, stay seconds) from the current window, slowest first.
+    pub slowest: Vec<(String, f64)>,
+}
+
+/// One lifecycle state's dwell reading, as [`DwellRegressionObserved`] takes it.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct StateDwell {
+    pub state: String,
+    pub p90_seconds: f64,
+    pub n: u64,
+    pub baseline_p90_seconds: f64,
+    pub baseline_n: u64,
+    /// (bead id, dwell seconds) from the current window, slowest first.
+    pub slowest: Vec<(String, f64)>,
 }

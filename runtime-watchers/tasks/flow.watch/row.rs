@@ -18,7 +18,7 @@ impl<S: Config, E: Host + HostBinding> TaskRow<S, E> {
         },
         plane: runtime::Plane::Work,
         signal: &[],
-        boot: ReconcilerFlow::boot,
+        boot,
         cadence_ms: |s| s.watchers().tasks.flow_watch.look_gap_ms,
         files: |s| {
             vec![
@@ -47,7 +47,7 @@ impl<S: Config, E: Host + HostBinding> TaskRow<S, E> {
             "SPIRA_FLOW_SENTINEL_PERIOD_SECS",
             "SPIRA_RECONCILER_SHADOW_KINDS",
         ]],
-        build: |s| s.watchers().tasks.flow_watch.clone().registration(),
+        build: |s| registration(s.watchers().tasks.flow_watch.clone()),
     };
 }
 

@@ -14,7 +14,7 @@ impl<S: Config, E: Host + HostBinding> TaskRow<S, E> {
         reads: Reads::None,
         plane: runtime::Plane::Work,
         signal: &[],
-        boot: MarginComments::boot,
+        boot,
         cadence_ms: |s| s.sweep_secs() * 1000,
         files: |_| vec![],
         units: |_| vec![],
@@ -29,10 +29,9 @@ impl<S: Config, E: Host + HostBinding> TaskRow<S, E> {
         ],
         keys: &[&["SPIRA_RUNTIME_SWEEP_SECS"]],
         build: |s| {
-            MarginComments {
+            registration(deciders::margin_comments::Config {
                 sweep_ms: s.sweep_secs() * 1000,
-            }
-            .registration()
+            })
         },
     };
 }

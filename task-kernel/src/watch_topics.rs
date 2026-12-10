@@ -2,11 +2,10 @@
 //! change that takes a broker there, and the observe input that carries it.
 //! The broker-facing publisher is the host's.
 
-use std::collections::BTreeMap;
-
 pub use conditions::{
     asked_with, bounded, carried, carried_under, counted, cut, digest_id, drop_orphans, keep, lead,
-    level, orphan, prefix, resend, settle, settle_levelled, Carried, Change, Condition, Published, Report, Standing, LINE_BYTES,
+    level, orphan, prefix, resend, settle, settle_levelled, split, Carried, Change, Condition,
+    Published, Report, Standing, CHANGE_BYTES, LINE_BYTES,
 };
 use runtime::event::{fnv1a, EffectSpec, Event, Projection};
 use serde::{Deserialize, Serialize};
@@ -15,8 +14,6 @@ use serde_json::Value;
 use crate::answers::{answered_spec, lost_at_restart, WATCH_PUBLISH};
 
 pub const PUBLISH_DEADLINE_MS: u64 = 10_000;
-/// One effect's input, well under the store's 65,535-byte column once journaled.
-pub const CHANGE_BYTES: usize = 16 * 1024;
 fn held_as<'a>(held: &'a [Standing], id: &str, subject: &str) -> Option<&'a Standing> {
     held.iter().find(|h| h.id == id && h.subject == subject)
 }
@@ -123,39 +120,6 @@ pub fn key(prefix: &str, input: &str, now_ms: u64) -> String {
     format!("{prefix}/{now_ms}/{:016x}", fnv1a(input))
 }
 
-/// `change` as changes whose inputs each fit [`CHANGE_BYTES`]; one value past it goes alone.
-pub fn split<V: Serialize>(change: Change<V>) -> Vec<Change<V>> {
-    fn bytes(v: &impl Serialize) -> usize {
-        serde_json::to_string(v).map_or(0, |s| s.len()) + 1
-    }
-    let empty = || Change {
-        prefix: change.prefix.clone(),
-        set: BTreeMap::new(),
-        clear: vec![],
-        seq: change.seq,
-        event: None,
-    };
-    let (mut out, mut part, mut spent) = (vec![], empty(), 0);
-    part.event.clone_from(&change.event);
-    let mut room_for = |part: &mut Change<V>, cost: usize| {
-        if spent > 0 && spent + cost > CHANGE_BYTES {
-            out.push(std::mem::replace(part, empty()));
-            spent = 0;
-        }
-        spent += cost;
-    };
-    for (subject, value) in change.set {
-        room_for(&mut part, bytes(&subject) + bytes(&value));
-        part.set.insert(subject, value);
-    }
-    for subject in change.clear {
-        room_for(&mut part, bytes(&subject));
-        part.clear.push(subject);
-    }
-    out.push(part);
-    out
-}
-
 /// [`effect`] for each part of `change`'s [`split`].
 pub fn effects(change: Change, now_ms: u64) -> Vec<EffectSpec> {
     split(change)
@@ -180,6 +144,8 @@ pub fn carries(input: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
+    use std::collections::BTreeMap;
+
     use super::*;
     use crate::fixture::{event, requested, view};
     use serde_json::json;
