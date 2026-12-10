@@ -3160,6 +3160,7 @@ dependencies = [
  "mail",
  "queue",
  "runtime",
+ "runtime-host",
  "serde",
  "serde_json",
  "spira-config",
@@ -3169,6 +3170,7 @@ dependencies = [
  "store-view",
  "task-declaration",
  "task-kernel",
+ "testkit",
 ]
 
 [[package]]
