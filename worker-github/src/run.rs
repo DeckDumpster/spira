@@ -80,7 +80,7 @@ pub fn run(env: &Env, name: &str, input: &str) -> Result<String, String> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use std::path::Path;
     use std::sync::{Arc, Mutex};
 
@@ -91,7 +91,7 @@ mod tests {
     use super::*;
     use crate::env::ClosePorts;
 
-    type Said = Arc<Mutex<Vec<String>>>;
+    pub(crate) type Said = Arc<Mutex<Vec<String>>>;
 
     const NOW_SECS: u64 = 1_792_540_800;
 
@@ -249,15 +249,39 @@ mod tests {
         }
     }
 
-    fn env(run: &Path, said: &Said) -> Env {
-        let (proc_said, close_said) = (said.clone(), said.clone());
+    /// GitHub with its rate limit spent until `RESET`; every URL asked is told.
+    struct Spent(Said);
+
+    const RESET: u64 = NOW_SECS + 600;
+
+    impl gh_intake::ports::Http for Spent {
+        fn get(&self, url: &str, _: u64) -> Result<(u16, Vec<u8>), String> {
+            self.0.lock().unwrap().push(format!("GET {url}"));
+            Ok(if url.ends_with("/rate_limit") {
+                let reset = serde_json::json!({ "resources": { "core": { "reset": RESET } } });
+                (200, reset.to_string().into_bytes())
+            } else {
+                (403, b"API rate limit exceeded".to_vec())
+            })
+        }
+    }
+
+    pub(crate) fn env(run: &Path, said: &Said) -> Env {
+        let (proc_said, close_said, http_said) = (said.clone(), said.clone(), said.clone());
+        let home = run.to_path_buf();
         Env {
             run_dir: run.to_path_buf(),
             lc: spira_store::lc_call::LcClient::socket(run.join("no-store.sock")),
             clock: Arc::new(At),
             proc: Arc::new(Upstream(proc_said)),
-            home: Box::new(|| Err("no home".into())),
-            held_registry: Box::new(|who| Err(format!("{who}: no registry"))),
+            home: Box::new(move || Ok(home.clone())),
+            held_registry: Box::new(|_| {
+                Ok(spira_config::repos::Registry::new(
+                    Some(""),
+                    &Default::default(),
+                    Path::new("no-home"),
+                ))
+            }),
             registry: Box::new(|| {
                 Ok(spira_config::repos::Registry::new(
                     Some(""),
@@ -266,7 +290,7 @@ mod tests {
                 ))
             }),
             stamp: |_| String::new(),
-            gh_http: Box::new(|| unreachable!("no test reads intake's GitHub")),
+            gh_http: Box::new(move || Box::new(Spent(http_said.clone()))),
             closeout: Box::new(move |_| {
                 Ok(ClosePorts {
                     bd: Box::new(Store(close_said.clone())),
@@ -349,6 +373,56 @@ mod tests {
         assert_eq!(
             unpinned,
             Err("SPIRA_SKULD_LABEL is not in the pinned config — refusing".into())
+        );
+    }
+
+    #[test_id(t2wnzvz)]
+    #[test]
+    fn an_issue_observe_of_a_spent_budget_reads_when_it_resets_and_stops_there() {
+        let root = testkit::TempDir::new("github-intake");
+        let said: Said = Arc::default();
+        let input = serde_json::json!({
+            "cfg": { "SPIRA_GH_INTAKE_REPO": "org/app", "SPIRA_GH_INTAKE_API": "https://api.test" }
+        });
+        let reply = run(
+            &env(root.path(), &said),
+            intake_gh::OBSERVE,
+            &input.to_string(),
+        )
+        .unwrap();
+        let snap: intake_gh::Snapshot = serde_json::from_str(&reply).unwrap();
+        assert_eq!((snap.now, snap.halted), (NOW_SECS, false));
+        assert_eq!(
+            snap.targets
+                .iter()
+                .map(|t| t.slug.as_str())
+                .collect::<Vec<_>>(),
+            ["org/app"]
+        );
+        assert_eq!(
+            snap.pages.get("org/app"),
+            Some(&intake_gh::Pages::RateLimited { reset: RESET })
+        );
+        assert_eq!(
+            *said.lock().unwrap(),
+            [
+                "GET https://api.test/repos/org/app/issues?state=open&per_page=100&page=1",
+                "GET https://api.test/rate_limit"
+            ]
+        );
+        std::fs::write(root.path().join("world.halted"), "").unwrap();
+        let halted = run(
+            &env(root.path(), &said),
+            intake_gh::OBSERVE,
+            &input.to_string(),
+        )
+        .unwrap();
+        let halted: intake_gh::Snapshot = serde_json::from_str(&halted).unwrap();
+        assert!(halted.halted && halted.targets.is_empty());
+        assert_eq!(
+            said.lock().unwrap().len(),
+            2,
+            "a halted world asks GitHub nothing"
         );
     }
 

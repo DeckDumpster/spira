@@ -66,3 +66,49 @@ pub fn serve(from: impl BufRead, mut to: impl Write, env: &Env) -> std::io::Resu
     }
     Ok(())
 }
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+
+    use super::*;
+
+    struct At(u64);
+
+    impl Clock for At {
+        fn now_ms(&self) -> u64 {
+            self.0
+        }
+    }
+
+    fn ask(now_ms: u64) -> Response {
+        let root = testkit::TempDir::new("github-serve");
+        let mut env = crate::run::tests::env(root.path(), &Default::default());
+        env.clock = Arc::new(At(now_ms));
+        let request = Request {
+            id: 3,
+            fact: "no.such.effect".into(),
+            input: String::new(),
+            now_ms: 1_000,
+            deadline_ms: 5_000,
+        };
+        let mut out = vec![];
+        serve(
+            format!("{}\n", serde_json::to_string(&request).unwrap()).as_bytes(),
+            &mut out,
+            &env,
+        )
+        .unwrap();
+        serde_json::from_slice(&out).unwrap()
+    }
+
+    #[test_id(t5klej7)]
+    #[test]
+    fn a_message_is_answered_under_its_own_id_and_one_read_past_its_deadline_is_refused_unrun() {
+        let on_time = ask(6_000);
+        assert_eq!(on_time.id, 3);
+        assert!(on_time.err.unwrap().contains("runs no effect"));
+        let late = ask(6_001);
+        assert!(late.ok.is_none() && late.err.unwrap().contains("past its 5000 ms deadline"));
+    }
+}

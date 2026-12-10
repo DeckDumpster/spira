@@ -2888,4 +2888,23 @@ mod tests {
         assert_ne!(one.key, publication(&t, NOW + 1).unwrap().key);
         assert_eq!(one.key, publication(&t, NOW).unwrap().key);
     }
+
+    #[test_id(tsc2igk)]
+    #[test]
+    fn a_publish_connects_the_issue_publisher_before_it_publishes() {
+        struct Told(std::cell::RefCell<Vec<String>>);
+        impl Needs for Told {
+            fn issue_connect(&self) {
+                self.0.borrow_mut().push("connect".into());
+            }
+            fn issue_publish(&self, input: &str) -> Result<String, String> {
+                self.0.borrow_mut().push(format!("publish {input}"));
+                Ok("published".into())
+            }
+        }
+        let told = Told(Default::default());
+        let spec = EffectSpec::keyed(PUBLISH, "k", "topics", 1_000);
+        assert_eq!(run_publish(&told, "k", &spec), Ok("published".into()));
+        assert_eq!(*told.0.borrow(), ["connect", "publish topics"]);
+    }
 }

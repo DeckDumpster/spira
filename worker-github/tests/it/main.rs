@@ -93,6 +93,7 @@ impl Spawn for Once {
         }
         let (ours, theirs) = std::os::unix::net::UnixStream::pair().map_err(|e| e.to_string())?;
         let child = std::process::Command::new(self.dir.join(program))
+            .env_clear()
             .envs(self.env.iter().map(|(k, v)| (*k, v.as_str())))
             .stdin(std::process::Stdio::from(std::os::fd::OwnedFd::from(
                 theirs,
@@ -213,6 +214,7 @@ fn run_rows(w: &World, running: bool) -> Said {
                 w.toml.to_string_lossy().into_owned(),
             ),
             ("SPIRA_HOME", home.to_string_lossy().into_owned()),
+            ("PATH", std::env::var("PATH").unwrap_or_default()),
         ],
         started: AtomicBool::new(!running),
     };
