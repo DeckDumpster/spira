@@ -134,6 +134,17 @@ impl Rig {
             ("AGENT_MODE".to_string(), mode.to_string()),
             ("AGENT_ITEM".to_string(), ITEM.to_string()),
             ("AGENT_OUT".to_string(), self.out().display().to_string()),
+            (
+                "AGENT_REPO_FILE".to_string(),
+                self.repo.join(".git/HEAD").display().to_string(),
+            ),
+            (
+                "AGENT_RUN_FILE".to_string(),
+                self.run
+                    .join(format!("{ITEM}.task.md"))
+                    .display()
+                    .to_string(),
+            ),
         ]);
         let agent = self.root.join("agent.py");
         std::fs::write(&agent, include_str!("fixtures/executor-agent.py")).unwrap();
@@ -318,7 +329,7 @@ fn a_stop_ends_the_agent_and_its_child_and_reports_the_signal_on_both() {
         });
         assert_eq!(rc, 128 + 15, "{at:?}: {log}");
         assert!(log.contains("up\n"), "{at:?}: {log}");
-        if at == Where::Local {
+        if at == Where::Local || !rig.verbs().contains(&"isolated".to_string()) {
             let pid: i32 = std::fs::read_to_string(rig.out().join("child.pid"))
                 .unwrap()
                 .parse()
@@ -455,4 +466,27 @@ fn a_session_lost_midway_is_the_executors_failure_is_stopped_and_cannot_change_a
             .all(|l| !l.contains("late")),
         "a request from the lost session changed something"
     );
+}
+
+#[test_id(t4h7ew2)]
+#[test]
+fn a_registered_session_cannot_open_the_controllers_repository_or_run_directory() {
+    let local = Rig::new();
+    let (_, log) = local.run(Where::Local, "probe", &Stop::default());
+    assert!(
+        log.contains("AGENT_REPO_FILE:readable") && log.contains("AGENT_RUN_FILE:readable"),
+        "{log}"
+    );
+    let far = Rig::new();
+    let (_, log) = far.run(Where::Registered, "probe", &Stop::default());
+    if far.verbs().contains(&"isolated".to_string()) {
+        assert!(
+            log.contains("AGENT_REPO_FILE:refused") && log.contains("AGENT_RUN_FILE:refused"),
+            "{log}"
+        );
+    } else {
+        eprintln!(
+            "no user namespaces here: the fixture ran the session unisolated, nothing proven"
+        );
+    }
 }

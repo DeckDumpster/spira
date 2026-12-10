@@ -32,3 +32,10 @@ if mode == "tree":
 if mode == "hang":
     print("up", flush=True)
     time.sleep(600)
+if mode == "probe":
+    for name in ("AGENT_REPO_FILE", "AGENT_RUN_FILE"):
+        try:
+            open(os.environ[name]).close()
+            print(name + ":readable", flush=True)
+        except OSError:
+            print(name + ":refused", flush=True)

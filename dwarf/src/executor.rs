@@ -169,8 +169,7 @@ impl SessionClock for AdapterClock<'_> {
     }
     fn compiling(&self, _marks: &Path) -> bool {
         let now = self.base.now();
-        if let Some((at, was)) = self.last.get().filter(|(at, _)| now < *at + PROBE_EVERY) {
-            let _ = at;
+        if let Some((_, was)) = self.last.get().filter(|(at, _)| now < *at + PROBE_EVERY) {
             return was;
         }
         let compiling = self
@@ -376,5 +375,40 @@ mod tests {
             e.contains("persona.builder.executor") && e.contains("\"far\""),
             "{e}"
         );
+    }
+
+    #[test_id(tp9m3zc)]
+    #[test]
+    fn the_processes_an_adapter_reports_are_the_sessions_and_a_failing_probe_reports_none() {
+        let dir = testkit::TempDir::new("dwarf-procs");
+        let adapter = dir.join("adapter");
+        testkit::write_exe(
+            &adapter,
+            "#!/bin/sh\n[ \"$1\" = procs ] || exit 1\n[ -e \"$0.down\" ] && exit 3\necho '{\"pid\":7,\"start\":100,\"wchar\":12,\"argv\":\"cargo build\"}'\necho 'not json'\necho '{\"pid\":8,\"start\":101,\"wchar\":null,\"argv\":\"sleep 5\"}'\n",
+        );
+        let exec = Registered {
+            name: "far".into(),
+            argv: vec![adapter.display().to_string()],
+        };
+        let got = exec.procs(&dir.join("request.json"));
+        assert_eq!(
+            got,
+            vec![
+                Proc {
+                    pid: 7,
+                    start: 100,
+                    wchar: Some(12),
+                    argv: "cargo build".into()
+                },
+                Proc {
+                    pid: 8,
+                    start: 101,
+                    wchar: None,
+                    argv: "sleep 5".into()
+                },
+            ]
+        );
+        std::fs::write(dir.join("adapter.down"), "").unwrap();
+        assert!(exec.procs(&dir.join("request.json")).is_empty());
     }
 }
