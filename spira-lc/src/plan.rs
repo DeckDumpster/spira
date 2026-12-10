@@ -265,7 +265,7 @@ fn items_answer(args: &[String], conn: &dyn Sql, cdb: &str) -> Result<Vec<Value>
         && flag(args, "--label").is_none()
         && flag(args, "--type").is_none()
     {
-        let mut rows = items_held_in(conn, cdb, &ids_of(args)?)?;
+        let mut rows = items_held(&ids_of(args)?, &|missing| fetch_items(conn, cdb, missing))?;
         rows.sort_by(|a, b| a["id"].as_str().cmp(&b["id"].as_str()));
         return Ok(rows);
     }
@@ -452,19 +452,22 @@ pub fn titled(ids: &[&str]) -> Result<BTreeMap<String, Titled>, String> {
 
 /// The plan rows of `ids` as `plan items --ids` prints them, held under the planning watermark
 /// they were read at: a row moves only by a planning write, and every one moves the watermark.
-pub fn items_held(sql: &dyn Sql, ids: &[&str]) -> Result<Vec<Value>, String> {
-    items_held_in(sql, content_db()?, ids)
+/// `fetch` reads the rows not held, so a held answer never opens the content store.
+pub fn items_held(ids: &[&str], fetch: &ItemLookup) -> Result<Vec<Value>, String> {
+    static ITEMS: HeldItems = Mutex::new((None, BTreeMap::new()));
+    if ids.is_empty() {
+        return Ok(Vec::new());
+    }
+    items_under(&ITEMS, current_watermark(), ids, fetch)
 }
 
-fn items_held_in(sql: &dyn Sql, cdb: &str, ids: &[&str]) -> Result<Vec<Value>, String> {
-    static ITEMS: HeldItems = Mutex::new((None, BTreeMap::new()));
-    items_under(&ITEMS, current_watermark(), ids, &|missing| {
-        fetch_with(sql, cdb, missing, false, false)
-    })
+/// The plan rows of `ids` read from the content store, as [`items_held`] holds them.
+pub fn fetch_items(conn: &dyn Sql, cdb: &str, ids: &[&str]) -> Result<Vec<Value>, String> {
+    fetch_with(conn, cdb, ids, false, false)
 }
 
 type HeldItems = Mutex<(Option<u64>, BTreeMap<String, Option<Value>>)>;
-type ItemLookup<'a> = dyn Fn(&[&str]) -> Result<Vec<Value>, String> + 'a;
+pub type ItemLookup<'a> = dyn Fn(&[&str]) -> Result<Vec<Value>, String> + 'a;
 
 fn items_under(
     held: &HeldItems,
