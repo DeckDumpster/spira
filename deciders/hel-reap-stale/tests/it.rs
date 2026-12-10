@@ -22,8 +22,8 @@ fn rig(store: &LcStore, seen: Arc<Mutex<Vec<ObserveIn>>>) -> (TaskRig, &'static 
         &[
             ("SPIRA_RUNTIME_HEL_REAP_STALE_SECS", "600"),
             ("SPIRA_RUNTIME_HEL_REAP_STALE_IDLE_HOURS", "24"),
-            ("SPIRA_RUN", "/run/elsewhere"),
-            ("SPIRA_REAPLOG", "/run/elsewhere/reap.log"),
+            ("SPIRA_RUN", "elsewhere"),
+            ("SPIRA_REAPLOG", "elsewhere/reap.log"),
             ("SPIRA_RELEASE", "r1"),
         ],
     );

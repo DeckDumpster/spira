@@ -28,8 +28,8 @@ fn rig(
             ("SPIRA_RUNTIME_HEL_REAP_TERMINAL_CALENDAR", "*-*-* *:20:00"),
             ("SPIRA_RUNTIME_HEL_REAP_TERMINAL_JITTER_SECS", "60"),
             ("SPIRA_SCRATCH_MAX_AGE_HOURS", "48"),
-            ("SPIRA_RUN", "/run/elsewhere"),
-            ("SPIRA_REAPLOG", "/run/elsewhere/reap.log"),
+            ("SPIRA_RUN", "elsewhere"),
+            ("SPIRA_REAPLOG", "elsewhere/reap.log"),
             ("SPIRA_RELEASE", "r1"),
         ],
     );
@@ -84,7 +84,7 @@ fn a_state_local_main_journaled_mid_pass_is_what_the_first_turn_acts_on() {
         "phase": "reaping",
         "last_fired": 7,
         "open": ["sp-a"],
-        "roots": {"sp-a": "/repos/one"},
+        "roots": {"sp-a": "repos/one"},
         "prune": ["one"],
     });
     rig.deliver(stream, EventKind::new(STATE, &journaled.to_string()))

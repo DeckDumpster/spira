@@ -291,14 +291,14 @@ fn a_store_with_no_live_row_or_one_that_did_not_answer_refuses_the_pass_and_remo
 #[test_id(tpmmi3o)]
 #[test]
 fn a_terminal_or_old_unclaimed_entry_is_asked_to_be_removed_and_a_live_young_or_kept_one_is_not() {
-    let mut keep_marker = entry("held", Some("/r"), 99 * HOUR);
+    let mut keep_marker = entry("held", Some("r"), 99 * HOUR);
     keep_marker.held = Some("keep marker".into());
     let d = scanned(
         &Carry::default(),
         &[("done", "DONE"), ("live", "WORKING"), ("held", "DONE")],
         vec![
-            entry("done", Some("/r"), 0),
-            entry("live", Some("/r"), 99 * HOUR),
+            entry("done", Some("r"), 0),
+            entry("live", Some("r"), 99 * HOUR),
             entry("loose", None, (MAX_AGE_H + 1) * HOUR),
             entry("young", None, HOUR),
             entry(".harness", None, 99 * HOUR),
@@ -324,19 +324,19 @@ fn a_terminal_or_old_unclaimed_entry_is_asked_to_be_removed_and_a_live_young_or_
     let destroy: Destroy = serde_json::from_str(&asked[0].input).unwrap();
     assert_eq!(
         (destroy.root.as_str(), destroy.why.as_str()),
-        ("/r", "reap-terminal: terminal")
+        ("r", "reap-terminal: terminal")
     );
     assert_eq!(asked[1].input, "loose");
     assert_eq!(d.carry.phase, Phase::Reaping);
     assert_eq!(d.carry.open, ["done", "loose"]);
-    assert_eq!(d.carry.roots.get("done").map(String::as_str), Some("/r"));
+    assert_eq!(d.carry.roots.get("done").map(String::as_str), Some("r"));
     assert_eq!(d.carry.last_fired, Some(NOW));
 }
 
 #[test_id(tvt6pww)]
 #[test]
 fn an_entry_whose_holder_cannot_be_read_is_not_asked_to_be_removed_whatever_its_row_says() {
-    let mut unread = entry("sp-u", Some("/r"), 99 * HOUR);
+    let mut unread = entry("sp-u", Some("r"), 99 * HOUR);
     unread.held = Some("holder records unreadable".into());
     let d = scanned(&Carry::default(), &[("sp-u", "DONE")], vec![unread]);
     assert!(requests(&d).is_empty(), "{:?}", d.effects);
@@ -346,9 +346,9 @@ fn an_entry_whose_holder_cannot_be_read_is_not_asked_to_be_removed_whatever_its_
 #[test_id(t50bpoj)]
 #[test]
 fn a_checkout_with_unsaved_commits_or_whose_repository_does_not_resolve_is_kept() {
-    let mut unsaved = entry("a", Some("/r"), 0);
+    let mut unsaved = entry("a", Some("r"), 0);
     unsaved.unsaved = Unsaved::Yes;
-    let mut unknown = entry("b", Some("/r"), 0);
+    let mut unknown = entry("b", Some("r"), 0);
     unknown.unsaved = Unsaved::Unknown;
     let no_repo = Entry {
         is_git: true,
@@ -369,7 +369,7 @@ fn a_scan_arriving_in_a_reaping_pass_ends_that_pass_and_acts_on_nothing() {
     let d = scanned(
         &reaping(&["x"], &[]),
         &[("d", "DONE")],
-        vec![entry("d", Some("/r"), 0)],
+        vec![entry("d", Some("r"), 0)],
     );
     assert!(requests(&d).is_empty());
     assert_eq!(
@@ -396,7 +396,7 @@ fn a_scratch_age_that_is_not_a_whole_number_of_hours_refuses_the_scan() {
         );
         let carried = Carry::default();
         let body = serde_json::to_string(&Snapshot {
-            entries: vec![entry("d", Some("/r"), 0)],
+            entries: vec![entry("d", Some("r"), 0)],
         })
         .unwrap();
         let d = turn_with(
@@ -418,7 +418,7 @@ fn a_scratch_age_that_is_not_a_whole_number_of_hours_refuses_the_scan() {
 fn an_answered_removal_leaves_open_and_the_last_one_prunes_each_repository_that_lost_a_worktree() {
     let carried = reaping(
         &["a", "b", "c"],
-        &[("a", "/r1"), ("b", "/r1"), ("c", "/r2")],
+        &[("a", "r1"), ("b", "r1"), ("c", "r2")],
     );
     let ok = |name: &str| answered(DESTROY_WORKTREE, "{}", Outcome::Succeeded(name.into()));
     let first = turn(&carried, ok("a"), Ok(&Facts::default()));
@@ -442,8 +442,8 @@ fn an_answered_removal_leaves_open_and_the_last_one_prunes_each_repository_that_
     assert_eq!(
         pruned,
         [
-            (PRUNE, "prune:/r1", "/r1", 30_000),
-            (PRUNE, "prune:/r2", "/r2", 30_000)
+            (PRUNE, "prune:r1", "r1", 30_000),
+            (PRUNE, "prune:r2", "r2", 30_000)
         ]
     );
     assert_eq!(
@@ -467,7 +467,7 @@ fn a_failed_timed_out_or_lost_removal_leaves_open_and_prunes_nothing_for_its_rep
             lost_at_restart: true,
         },
     ] {
-        let carried = reaping(&["x"], &[("x", "/r")]);
+        let carried = reaping(&["x"], &[("x", "r")]);
         let d = turn(
             &carried,
             answered(REMOVE_SCRATCH, "x", outcome),
@@ -578,14 +578,14 @@ fn the_next_wake_is_the_slot_or_the_soonest_moment_a_kept_entry_stops_being_kept
 #[test]
 fn a_carry_a_release_before_journaled_is_read_whole_and_a_scan_in_its_reaping_phase_ends_it() {
     let old: Carry = serde_json::from_str(
-        r#"{"phase":"reaping","last_fired":7,"open":["sp-a"],"roots":{"sp-a":"/r"},"prune":["/q"]}"#,
+        r#"{"phase":"reaping","last_fired":7,"open":["sp-a"],"roots":{"sp-a":"r"},"prune":["q"]}"#,
     )
     .unwrap();
     assert_eq!(
         old,
         Carry {
-            prune: vec!["/q".into()],
-            ..reaping(&["sp-a"], &[("sp-a", "/r")])
+            prune: vec!["q".into()],
+            ..reaping(&["sp-a"], &[("sp-a", "r")])
         }
     );
     assert_eq!(
@@ -599,7 +599,7 @@ fn a_carry_a_release_before_journaled_is_read_whole_and_a_scan_in_its_reaping_ph
     let d = scanned(
         &old,
         &[("sp-a", "DONE")],
-        vec![entry("sp-a", Some("/r"), 0)],
+        vec![entry("sp-a", Some("r"), 0)],
     );
     assert!(requests(&d).is_empty());
     assert_eq!(

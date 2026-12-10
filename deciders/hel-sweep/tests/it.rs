@@ -30,8 +30,8 @@ fn rig(
         ROW,
         &[
             ("SPIRA_RUNTIME_HEL_SWEEP_BUDGET_SECS", "300"),
-            ("SPIRA_RUN", "/run/elsewhere"),
-            ("SPIRA_REAPLOG", "/run/elsewhere/reap.log"),
+            ("SPIRA_RUN", "elsewhere"),
+            ("SPIRA_REAPLOG", "elsewhere/reap.log"),
             ("SPIRA_SUBMITTED_LABEL", "in-review"),
             ("SPIRA_GH", "gh"),
             ("SPIRA_GH_TIMEOUT", "20"),
