@@ -636,7 +636,7 @@ impl Decider for Decide {
                 _ => unchanged(None),
             },
             // The lost look spent whatever deadline asked for it, and a quiet system gives no other cause.
-            Outcome::Failed(_) | Outcome::TimedOut { .. } => {
+            Outcome::Failed(_) | Outcome::TimedOut { .. } | Outcome::Shadowed => {
                 unchanged(Some(input.now_ms.saturating_add(input.config.look_gap_ms)))
             }
         }

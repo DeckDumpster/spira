@@ -7,7 +7,7 @@ use std::collections::BTreeMap;
 use decider::{
     Arg, Asked, Decider, Decision, Effect, Event, Facts, Input, Outcome, Request, Row, Values,
 };
-use task_names::{CUT_WANTED, LOST_AT_RESTART, WORK_SUBMITTED};
+use task_names::{CUT_WANTED, LOST_AT_RESTART, SHADOWED, WORK_SUBMITTED};
 
 use super::{
     decide_with, on_outcome, Act, Batch, Carry, Leg, Opened, Policy, Snapshot, ACTS, CADENCE_MS,
@@ -264,6 +264,7 @@ impl Decide {
                                     "timed out"
                                 },
                             ),
+                            Outcome::Shadowed => (false, SHADOWED),
                         };
                         let open = open_batches(input.facts);
                         let recorded = match &open {

@@ -321,6 +321,7 @@ impl Decide {
             Outcome::TimedOut { lost_at_restart } if *lost_at_restart => {
                 return Self::quiet(input)
             }
+            Outcome::Shadowed => return Self::quiet(input),
             Outcome::TimedOut { .. } => true,
         };
         let mut next = input.carried.clone();

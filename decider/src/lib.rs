@@ -173,6 +173,8 @@ pub enum Outcome {
     TimedOut {
         lost_at_restart: bool,
     },
+    /// It was not run: the task observes, and the scheduler recorded the request instead.
+    Shadowed,
 }
 
 /// What woke the decider.

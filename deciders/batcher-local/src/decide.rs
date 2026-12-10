@@ -8,7 +8,7 @@ use batcher_pure::pace;
 use decider::{
     Arg, Asked, Decider, Decision, Effect, Event, Facts, Input, Outcome, Request, Row, Values,
 };
-use task_names::{CUT_WANTED, LOST_AT_RESTART, WORK_SUBMITTED};
+use task_names::{CUT_WANTED, LOST_AT_RESTART, SHADOWED, WORK_SUBMITTED};
 use unit_model::{
     EventKind, RanOutput, UnitFacts, UnitHandle, UnitRan, UnitState, UNIT_FACTS, UNIT_RAN,
 };
@@ -480,6 +480,7 @@ impl Decide {
                                     "timed out"
                                 },
                             ),
+                            Outcome::Shadowed => (false, SHADOWED),
                         };
                         let (next, acts) =
                             on_outcome(&input.carried.carry, effect, ok, body, &leg, input.now_ms);

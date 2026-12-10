@@ -420,6 +420,24 @@ fn a_start_that_failed_ends_its_leg_and_is_recorded_with_its_detail_and_counted_
     assert_eq!(d.next_wake_ms, Some(NOW + CADENCE_MS));
 }
 
+#[test_id(tm237fx)]
+#[test]
+fn a_start_shadowed_under_observe_moves_no_leg_and_is_neither_recorded_nor_counted() {
+    let carried = started("builder", "builder-1-0");
+    let d = turn(
+        answered(
+            UNIT_START,
+            &start_input("builder", "builder-1-0"),
+            Outcome::Shadowed,
+        ),
+        &carried,
+        NOW,
+    );
+    assert_eq!(d.carry.legs, carried.legs);
+    assert_eq!(d.carry.last_start, carried.last_start);
+    assert!(requests(&d, METRIC).is_empty());
+}
+
 #[test_id(ty4q1fj)]
 #[test]
 fn a_halted_world_calls_nobody_and_says_why_once() {
