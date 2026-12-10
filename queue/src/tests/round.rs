@@ -7365,6 +7365,50 @@ fn promote_discards_when_a_staged_member_moved() {
     assert!(!t.qfile("round-staged").exists() && !t.lc.has("promote "));
 }
 
+#[test_id(ttynha6)]
+#[test]
+fn promote_discards_a_staged_submitted_member_whose_gate_owns_a_path_it_changes_or_cannot_be_read()
+{
+    for registration in [
+        Ok(vec!["ci/checks.toml".to_string()]),
+        Err("broken".to_string()),
+    ] {
+        let (t, n, s) = staged_behind_green();
+        t.lc.batch_states
+            .borrow_mut()
+            .insert(s, ("STAGED".into(), "0".into()));
+        assert_eq!(t.run(&["round", "land", &n]), 0, "{}", t.err());
+        t.lc.batch_states
+            .borrow_mut()
+            .insert(n, ("LANDED".into(), "9".into()));
+        t.config
+            .gate_owned
+            .borrow_mut()
+            .insert("spira".into(), registration.clone());
+        t.git.stat("local/main", "tb", &[("ci/checks.toml", 1, 0)]);
+        let mut rows = t.lc.rows.borrow_mut();
+        rows.as_mut()
+            .unwrap()
+            .iter_mut()
+            .find(|r| r.bead_id == "sp-b")
+            .unwrap()
+            .state = "SUBMITTED".into();
+        drop(rows);
+        assert_eq!(t.run(&["round", "promote"]), 1);
+        let why = if registration.is_ok() {
+            "ci/checks.toml"
+        } else {
+            "broken"
+        };
+        assert!(
+            t.err().contains("no longer admissible") && t.err().contains(why),
+            "{}",
+            t.err()
+        );
+        assert!(!t.qfile("round-staged").exists() && !t.lc.has("promote "));
+    }
+}
+
 #[test_id(tl3uc50)]
 #[test]
 fn round_open_discards_a_stage_whose_round_is_gone() {

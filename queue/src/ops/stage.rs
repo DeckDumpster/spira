@@ -317,7 +317,10 @@ pub fn stage(
             ));
         }
     }
-    for s in &skips {
+    for s in skips
+        .iter()
+        .filter(|s| !kinded.iter().any(|k| &k.why == *s))
+    {
         w.out(format!("queue {label}: skip — {s}"));
     }
     for s in &kinded {
