@@ -8,7 +8,7 @@ use decider::{Ask, Facts};
 use runtime::event::EventKind;
 use runtime::facts::FactSource;
 use runtime::taskrig::TaskRig;
-use runtime_host::facts::StoreFacts;
+use runtime_host::facts::{store_call, StoreFacts, FETCH_BOUND, STORE_CALL};
 use testkit::lc_store::LcStore;
 
 use super::registration;
@@ -56,17 +56,15 @@ fn rig(store: &LcStore, states: Option<serde_json::Value>) -> (TaskRig, &'static
         .with_facts(Arc::new(Successors {
             store: StoreFacts {
                 lc_socket: socket.clone(),
-                bound: runtime_host::facts::FETCH_BOUND,
+                bound: FETCH_BOUND,
             },
             states,
         }))
-        .double("store.call", move |input| {
+        .double(STORE_CALL, move |input| {
             if !runs_on_store {
                 return Ok(String::new());
             }
-            let argv = argv(input);
-            let argv: Vec<&str> = argv.iter().map(String::as_str).collect();
-            task_kernel::world::lc_call(&socket, &argv).map_err(|e| e.to_string())
+            store_call(&socket, FETCH_BOUND, input)
         })
         .double("watch.publish", |_| Ok(String::new()));
     (rig, stream, tick)
@@ -95,7 +93,7 @@ fn held_for(store: &LcStore, id: &str, successor: &str) {
 fn store_calls(rig: &TaskRig) -> Vec<Vec<String>> {
     rig.requested()
         .iter()
-        .filter(|q| q.name == "store.call")
+        .filter(|q| q.name == STORE_CALL)
         .map(|q| argv(&q.input))
         .collect()
 }

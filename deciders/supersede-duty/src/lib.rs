@@ -7,8 +7,8 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use conditions::{resend, settle, Change, Published, Report};
 use decider::{
-    Arg, Ask, Asked, Decider, Decision, Effect, Event, Facts, Input, Outcome, Request, Row, Values,
-    PUBLISH,
+    store_argv, Arg, Ask, Asked, Decider, Decision, Effect, Event, Facts, Input, Outcome, Request,
+    Row, Values, PUBLISH, STORE_CALL,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -16,8 +16,6 @@ use serde_json::Value;
 pub const NAME: &str = "supersede-duty";
 pub const ACTOR: &str = "supersede-duty";
 const INTERVAL_SECS: &str = "SPIRA_RUNTIME_SUPERSEDE_DUTY_SECS";
-/// The request that writes to the control store: its input is `{"argv": [...]}`.
-pub const STORE_CALL: &str = "store.call";
 const CALL_DEADLINE_MS: u64 = 10_000;
 const HELD: &str = "held";
 const STATES: &str = "states";
@@ -178,12 +176,11 @@ fn adjudicate(id: &str, succ: &str, own: &str, st: &str) -> Act {
 }
 
 fn call(argv: &[&str]) -> Effect {
-    Effect::Request(Request {
-        name: STORE_CALL.into(),
-        key: format!("{NAME}:{}", argv.join(":")),
-        input: serde_json::json!({ "argv": argv }).to_string(),
-        deadline_ms: CALL_DEADLINE_MS,
-    })
+    Effect::Request(Request::store_call(
+        &format!("{NAME}:{}", argv.join(":")),
+        argv,
+        CALL_DEADLINE_MS,
+    ))
 }
 
 /// The first write an adjudication calls for.
@@ -192,15 +189,6 @@ fn write(act: &Act) -> Effect {
         Verb::Unhold => call(&["unhold", &act.id, "manual", ACTOR]),
         Verb::Supersede => call(&["supersede", &act.id, &act.succ, ACTOR]),
     }
-}
-
-fn argv_of(input: &str) -> Option<Vec<String>> {
-    let v: Value = serde_json::from_str(input).ok()?;
-    v.get("argv")?
-        .as_array()?
-        .iter()
-        .map(|a| a.as_str().map(str::to_string))
-        .collect()
 }
 
 fn report(line: &str, now_ms: u64) -> Effect {
@@ -432,7 +420,7 @@ impl Decider for Decide {
                 next_wake_ms: None,
             },
             Event::Answered { asked, outcome } if asked.name == STORE_CALL => {
-                match argv_of(&asked.input).and_then(|argv| self.step(input, &argv, outcome)) {
+                match store_argv(&asked.input).and_then(|argv| self.step(input, &argv, outcome)) {
                     Some((carry, effects, next_wake_ms)) => Decision {
                         effects,
                         carry,
@@ -516,7 +504,7 @@ mod tests {
         d.effects
             .iter()
             .filter_map(|e| match e {
-                Effect::Request(r) if r.name == STORE_CALL => argv_of(&r.input),
+                Effect::Request(r) if r.name == STORE_CALL => store_argv(&r.input),
                 _ => None,
             })
             .collect()
