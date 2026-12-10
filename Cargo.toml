@@ -63,6 +63,29 @@ opt-level = 2
 # serial (spira-lint also checks its rules concurrently now).
 [profile.dev.package.spira-lint]
 opt-level = 2
+# Every workspace crate spira-lint links is optimised too: at opt-level 0 they run the walk (83 s against 8 s).
+[profile.dev.package.source-reads]
+opt-level = 2
+[profile.dev.package.test-plan]
+opt-level = 2
+[profile.dev.package.system-paths]
+opt-level = 2
+[profile.dev.package.spira-otel]
+opt-level = 2
+[profile.dev.package.lifecycle]
+opt-level = 2
+[profile.dev.package.ports]
+opt-level = 2
+[profile.dev.package.round-codes]
+opt-level = 2
+[profile.dev.package.tsd]
+opt-level = 2
+[profile.dev.package.workspace-members]
+opt-level = 2
+[profile.dev.package.testkit]
+opt-level = 2
+[profile.dev.package.nonwork-pure]
+opt-level = 2
 [profile.dev.package.regex]
 opt-level = 2
 [profile.dev.package.regex-automata]

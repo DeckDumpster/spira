@@ -8996,6 +8996,63 @@ fn a_change_to_spira_lints_source_builds_spira_lint_alone_from_the_tree() {
     );
 }
 
+/// The tools build is the dev profile, so a tree-built spira-lint is as fast as the release's
+/// only when the dev profile optimises spira-lint and every workspace crate it links.
+#[test_id(t1rbnj1)]
+#[test]
+fn a_tree_built_spira_lint_has_every_crate_it_links_optimised_in_the_tools_profile() {
+    let f = four_tools_fake(&FOUR_TOOLS);
+    touch(&f, &["spira-lint/src/rules/x.rs"]);
+    assert_eq!(f.run(), PASS, "{}", f.stderr());
+    let builds = tools_builds(&f);
+    assert_eq!(builds.len(), 1, "{builds:?}");
+    assert!(
+        !builds[0].contains("--release") && !builds[0].contains("--profile"),
+        "the tools build is the dev profile: {builds:?}"
+    );
+    let root = spira_config::resolve::checkout_root_for_process().unwrap();
+    let read = |dir: &std::path::Path| -> toml::Value {
+        std::fs::read_to_string(dir.join("Cargo.toml"))
+            .unwrap()
+            .parse()
+            .unwrap()
+    };
+    let dev = read(&root)["profile"]["dev"].clone();
+    let mut todo = vec![root.join("spira-lint")];
+    let mut seen = std::collections::BTreeSet::new();
+    let mut unoptimised = Vec::new();
+    while let Some(dir) = todo.pop() {
+        let manifest = read(&dir);
+        let name = manifest["package"]["name"].as_str().unwrap().to_string();
+        if !seen.insert(name.clone()) {
+            continue;
+        }
+        let level = dev["package"]
+            .get(&name)
+            .and_then(|p| p.get("opt-level"))
+            .and_then(|l| l.as_integer());
+        if level.unwrap_or(0) < 2 {
+            unoptimised.push(name);
+        }
+        for dep in ["dependencies", "build-dependencies"] {
+            for spec in manifest
+                .get(dep)
+                .and_then(|d| d.as_table())
+                .into_iter()
+                .flatten()
+            {
+                if let Some(path) = spec.1.get("path").and_then(|p| p.as_str()) {
+                    todo.push(dir.join(path));
+                }
+            }
+        }
+    }
+    assert!(
+        unoptimised.is_empty(),
+        "spira-lint links these at the dev profile's opt-level 0; add [profile.dev.package.<name>] opt-level = 2: {unoptimised:?}"
+    );
+}
+
 /// In a unit trial the tools phase's bins build adds only the tree-built tools to the selection.
 #[test_id(t6zvyy9)]
 #[test]
