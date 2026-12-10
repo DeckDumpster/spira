@@ -103,7 +103,7 @@ fn refused(cfg: &Cfg, spec: &str, runs: &str, failure: &str) -> String {
     format!("{failure}. The retry is refused until an input changes: the release binary {}{own}, or the configuration {spec}", cfg.release_bin)
 }
 
-fn retry_build(cfg: &Cfg, repo: &str, head: &str) -> Retry {
+pub fn retry_build(cfg: &Cfg, repo: &str, head: &str) -> Retry {
     let out = Command::new("timeout")
         .arg(cfg.build_timeout_secs.to_string())
         .arg(&cfg.release_bin)
@@ -127,7 +127,8 @@ fn retry_build(cfg: &Cfg, repo: &str, head: &str) -> Retry {
 }
 
 /// How a retry ended.
-enum Retry {
+#[derive(Debug, PartialEq, Eq)]
+pub enum Retry {
     /// The head's release is active: the marker is obsolete.
     Activated(String),
     /// A build or activation ran and failed: not repeated on the same inputs.
@@ -137,7 +138,7 @@ enum Retry {
 }
 
 /// `git merge-base --is-ancestor a b` in `repo`; `Err` when git cannot say.
-fn is_ancestor(repo: &str, a: &str, b: &str) -> Result<bool, String> {
+pub fn is_ancestor(repo: &str, a: &str, b: &str) -> Result<bool, String> {
     let o = Command::new("timeout")
         .args(["5", "git", "-C", repo, "merge-base", "--is-ancestor", a, b])
         .counted()
@@ -259,12 +260,12 @@ fn not_active(cfg: &Cfg, units: &[String]) -> Option<(String, String)> {
     )
 }
 
-const ACTIVATION_TASK: &str = "release-activate";
+pub const ACTIVATION_TASK: &str = "release-activate";
 
 /// Runs in the unit that carries a retried activation: takes the activation lock, and on a
 /// failed activation records it as the retry's failure, since the checking process that
 /// started it may be the unit the activation restarts.
-const RECORD_RETRY: &str = r#"lock=$1; stamp=$2; at=$3; identity=$4; secs=$5; head=$6; shift 6
+pub const RECORD_RETRY: &str = r#"lock=$1; stamp=$2; at=$3; identity=$4; secs=$5; head=$6; shift 6
 exec 9>>"$lock"
 flock -n 9 || exit 0
 err=$(timeout "$secs" "$@" 2>&1 >/dev/null); rc=$?
@@ -275,7 +276,7 @@ exit "$rc"
 "#;
 
 /// Where an activation runs.
-enum Run<'a> {
+pub enum Run<'a> {
     /// A child of this process, waited on.
     Child,
     /// A unit of its own that survives this process; its failure is recorded in `stamp`.
@@ -298,7 +299,7 @@ fn activation_live(cfg: &Cfg, head: &str) -> Option<String> {
 /// `host_fault` says the rollback's undo failed the same way) and the head is newer
 /// than `current`: a hand activation of a later release does not clear the marker, and
 /// activating the head over it would roll back.
-fn retry_activate(
+pub fn retry_activate(
     cfg: &Cfg,
     releases: &Path,
     repo_dir: &Path,
@@ -384,7 +385,7 @@ fn retry_activate(
     }
 }
 
-fn start_in_own_unit(
+pub fn start_in_own_unit(
     cfg: &Cfg,
     lock: &Path,
     bin: &Path,
@@ -423,6 +424,92 @@ fn start_in_own_unit(
         Err(e) => Retry::Not(format!(
             "not activated: cannot start `release activate {head}` in a unit of its own: {e}"
         )),
+    }
+}
+
+pub fn stamp_path(run_dir: &Path, name: &str) -> PathBuf {
+    run_dir.join(format!("deploy-fault-retry.{name}"))
+}
+
+pub fn blind_path(run_dir: &Path, name: &str) -> PathBuf {
+    run_dir.join(format!("deploy-fault-blind.{name}"))
+}
+
+/// One attempt at a fault's head.
+pub struct Attempt<'a> {
+    pub head: &'a str,
+    /// Epoch seconds.
+    pub at: i64,
+    pub identity: &'a str,
+    /// The release store, when the head's release is built in it.
+    pub built: Option<&'a Path>,
+    /// The release in force, the head's state, and the checkout.
+    pub behind: (&'a str, &'a str, &'a str),
+    /// Whether the units the activation failed on failed again on the previous release.
+    pub host_fault: bool,
+}
+
+/// One retry: the attempt stamped (`<head> <epoch>`) before it runs, an activation of the built
+/// release, else a rebuild; a failure is stamped under the attempt's identity.
+pub fn retry(cfg: &Cfg, repo_dir: &Path, stamp: &Path, a: Attempt) -> Retry {
+    let Attempt {
+        head,
+        identity,
+        built,
+        behind,
+        host_fault,
+        ..
+    } = a;
+    let at = format!("{head} {}", a.at);
+    let _ = std::fs::write(stamp, &at);
+    let tried = match built {
+        Some(releases) => retry_activate(
+            cfg,
+            releases,
+            repo_dir,
+            head,
+            behind,
+            if host_fault {
+                (
+                    true,
+                    Run::OwnUnit {
+                        stamp,
+                        at: &at,
+                        identity,
+                    },
+                )
+            } else {
+                (false, Run::Child)
+            },
+        ),
+        None => retry_build(cfg, behind.2, head),
+    };
+    if let Retry::Failed(failure) = &tried {
+        let _ = std::fs::write(stamp, format!("{at}\n{identity}\n{failure}"));
+    }
+    tried
+}
+
+/// A fault the release in force carries: its blind file, its retry stamp, and its marker while the
+/// marker still names `head` (a later fault's marker is not this one's to clear).
+pub fn clear(repo_dir: &Path, run_dir: &Path, name: &str, head: &str) -> Result<String, String> {
+    let gone = |path: &Path| match std::fs::remove_file(path) {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
+            Err(format!("{}: {e}", path.display()))
+        }
+        _ => Ok(()),
+    };
+    gone(&blind_path(run_dir, name))?;
+    gone(&stamp_path(run_dir, name))?;
+    let marker = repo_dir.join("deploy-fault");
+    let names_head = std::fs::read_to_string(&marker)
+        .ok()
+        .is_some_and(|t| parse(&t).is_some_and(|(h, _)| h == head));
+    if names_head {
+        gone(&marker)?;
+        Ok(format!("{name} {head}: marker cleared"))
+    } else {
+        Ok(format!("{name} {head}: no marker names {head}"))
     }
 }
 
@@ -476,7 +563,7 @@ pub fn run(now: i64, queue_dir: &Path, run_dir: &Path, db: &str, home_repo: &str
             ));
             continue;
         };
-        let stamp = run_dir.join(format!("deploy-fault-retry.{name}"));
+        let stamp = stamp_path(run_dir, &name);
         let stamped = std::fs::read_to_string(&stamp).unwrap_or_default();
         let last = last_attempt(&stamped, head);
         let built = cfg
@@ -492,7 +579,7 @@ pub fn run(now: i64, queue_dir: &Path, run_dir: &Path, db: &str, home_repo: &str
         let mut newly_failed = false;
         let checkout = crate::seams::mapped_checkout(&cfg.repos, &name);
         // Why the last pass could not tell, so that a new reason is filed once.
-        let blind = run_dir.join(format!("deploy-fault-blind.{name}"));
+        let blind = blind_path(run_dir, &name);
         let retried = match standing_of(&checkout, release_status(cfg, head), head) {
             Err(cannot) => {
                 let said = format!("{head}\n{cannot}");
@@ -519,7 +606,6 @@ pub fn run(now: i64, queue_dir: &Path, run_dir: &Path, db: &str, home_repo: &str
                             Vec::new()
                         };
                         let waiting = not_active(cfg, &host_units);
-                        let at = format!("{head} {now}");
                         if let Some(failure) = failed_under(&stamped, head, &identity) {
                             Retry::Not(refused(cfg, &spec, &runs, failure))
                         } else if let Some(unit) = activation_live(cfg, head) {
@@ -531,35 +617,21 @@ pub fn run(now: i64, queue_dir: &Path, run_dir: &Path, db: &str, home_repo: &str
                                 "not activated: waits for {unit} to be active (it is {unit_state}); its restart failed on the previous release too, so the fault is the host's"
                             ))
                         } else if !host_units.is_empty() || retry_due(last, now, cfg.retry_secs) {
-                            let _ = std::fs::write(&stamp, &at);
-                            let tried = match built {
-                                Some(releases) => retry_activate(
-                                    cfg,
-                                    releases,
-                                    &e.path(),
+                            let tried = retry(
+                                cfg,
+                                &e.path(),
+                                &stamp,
+                                Attempt {
                                     head,
-                                    (&current, &state, &repo),
-                                    if host_units.is_empty() {
-                                        (false, Run::Child)
-                                    } else {
-                                        (
-                                            true,
-                                            Run::OwnUnit {
-                                                stamp: &stamp,
-                                                at: &at,
-                                                identity: &identity,
-                                            },
-                                        )
-                                    },
-                                ),
-                                None => retry_build(cfg, &repo, head),
-                            };
+                                    at: now,
+                                    identity: &identity,
+                                    built,
+                                    behind: (&current, &state, &repo),
+                                    host_fault: !host_units.is_empty(),
+                                },
+                            );
                             match tried {
                                 Retry::Failed(failure) => {
-                                    let _ = std::fs::write(
-                                        &stamp,
-                                        format!("{head} {now}\n{identity}\n{failure}"),
-                                    );
                                     newly_failed = true;
                                     Retry::Not(refused(cfg, &spec, &runs, &failure))
                                 }

@@ -2578,8 +2578,44 @@ pub fn sccache_note<E: Host>(e: &E, input: &str) -> Result<String, String> {
 
 /// `sentinel-pass.deploy`: a landing deploy retried, or a marker the release in force carries cleared.
 pub fn deploy<E: Host>(e: &E, input: &str) -> Result<String, String> {
-    let _ = (e, input);
-    Err(format!("{DEPLOY}: TODO-DEPLOY"))
+    use deciders::deploy_fault_check::{Act, Answer};
+    use std::path::{Path, PathBuf};
+    use watchtower::deploy_fault::{self as df, Retry};
+    let act: Act = serde_json::from_str(input).map_err(|err| format!("{DEPLOY}: {err}"))?;
+    let r = match act {
+        Act::Clear { name, dir, head } => {
+            return df::clear(Path::new(&dir), e.run_dir(), &name, &head)
+                .map_err(|err| format!("{DEPLOY}: {err}"))
+        }
+        Act::Retry(r) => r,
+    };
+    let cfg = df::Cfg {
+        release_bin: r.release_bin.clone(),
+        repos: Default::default(),
+        retry_secs: 0,
+        build_timeout_secs: r.build_timeout_secs,
+        releases: r.releases.as_ref().map(PathBuf::from),
+        units: units::host(watchtower::process::getenv("SPIRA_SYSTEMCTL").as_deref()),
+    };
+    let tried = df::retry(
+        &cfg,
+        Path::new(&r.dir),
+        &df::stamp_path(e.run_dir(), &r.name),
+        df::Attempt {
+            head: &r.head,
+            at: r.at,
+            identity: &r.identity,
+            built: cfg.releases.as_deref(),
+            behind: (&r.current, &r.state, &r.repo),
+            host_fault: r.host_fault,
+        },
+    );
+    let answer = match tried {
+        Retry::Activated(how) => Answer::Activated(how),
+        Retry::Failed(why) => Answer::Failed(why),
+        Retry::Not(why) => Answer::Not(why),
+    };
+    serde_json::to_string(&answer).map_err(|err| format!("{DEPLOY}: {err}"))
 }
 
 /// `sentinel-pass.host_section`: the pressure band published, then the host section.
@@ -2779,6 +2815,65 @@ mod runner_tests {
         let held = dir.path().join("held");
         std::fs::create_dir_all(held.join("inner")).unwrap();
         assert!(set_stamp(&held, r#""lift""#).is_err());
+    }
+
+    struct RunAt(std::path::PathBuf);
+
+    impl Host for RunAt {
+        fn run_dir(&self) -> &std::path::Path {
+            &self.0
+        }
+        fn lc_socket(&self) -> &std::path::Path {
+            &self.0
+        }
+        fn metrics_endpoint(&self) -> Option<&str> {
+            None
+        }
+        fn units(&self) -> Option<&dyn runtime::units::Units> {
+            None
+        }
+        fn held_registry(
+            &self,
+            _: &std::path::Path,
+            _: &std::path::Path,
+        ) -> spira_config::repos::Registry {
+            Default::default()
+        }
+        fn unit(&self, _: &EffectSpec) -> Result<String, String> {
+            Err("no units".into())
+        }
+    }
+
+    #[test_id(t5k340k)]
+    #[test]
+    fn a_deploy_clear_removes_the_marker_naming_its_head_the_stamp_and_the_blind_file() {
+        let dir = testkit::TempDir::new("deploy-clear");
+        let (run, repo) = (dir.path().join("run"), dir.path().join("queue/alpha"));
+        std::fs::create_dir_all(&run).unwrap();
+        std::fs::create_dir_all(&repo).unwrap();
+        let files = [
+            repo.join("deploy-fault"),
+            run.join("deploy-fault-retry.alpha"),
+            run.join("deploy-fault-blind.alpha"),
+        ];
+        let clear = |head: &str| {
+            let act = deciders::deploy_fault_check::Act::Clear {
+                name: "alpha".into(),
+                dir: repo.display().to_string(),
+                head: head.into(),
+            };
+            deploy(&RunAt(run.clone()), &serde_json::to_string(&act).unwrap())
+        };
+        std::fs::write(&files[0], "beef01 a.service: restart failed\n").unwrap();
+        for f in &files[1..] {
+            std::fs::write(f, "beef01 100\n").unwrap();
+        }
+        assert!(clear("cafe02").is_ok());
+        assert!(files[0].exists(), "a later fault's marker was cleared");
+        assert!(!files[1].exists() && !files[2].exists());
+        assert!(clear("beef01").unwrap().contains("marker cleared"));
+        assert!(files.iter().all(|f| !f.exists()));
+        assert!(clear("beef01").is_ok());
     }
 }
 
