@@ -1,0 +1,4 @@
+stream = "watch.backup_age"
+
+[pools]
+"watch.backup_age.mail" = "store"

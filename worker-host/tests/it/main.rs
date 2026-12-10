@@ -37,7 +37,15 @@ pub(crate) fn fixture(key: &str) -> String {
 }
 
 pub(crate) fn settings() -> Settings {
+    settings_with(&[])
+}
+
+/// [`settings`], the scheduler's reading of the keys in `pinned` being the value given.
+pub(crate) fn settings_with(pinned: &[(&str, &str)]) -> Settings {
     Settings::from_lookup(&|k| {
+        if let Some((_, v)) = pinned.iter().find(|(key, _)| *key == k) {
+            return Ok(v.to_string());
+        }
         Ok(match k {
             "SPIRA_TASK_MODE_OVERRIDES" => String::new(),
             "SPIRA_POOL_CAP_CONTAINER" => "2".into(),

@@ -1,0 +1,5 @@
+name = "watch.backup_age"
+mode = "act"
+effects = ["watch.backup_age.observe", "watch.backup_age.mail"]
+signal = ["watch.backup_age.mail"]
+keys = ["SPIRA_LC_BACKUP_URL", "SPIRA_LC_BACKUP_DB", "SPIRA_LC_BACKUP_MAX_AGE", "SPIRA_LC_STORE_PATH", "SPIRA_RUN"]

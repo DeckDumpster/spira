@@ -11,10 +11,10 @@ use runtime::{Engine, MemJournal};
 use runtime_host::programs::Hosted;
 use spira_runtime::Effects;
 use tasks_alert::alert::Alert;
-use tasks_alert::watch_backup_age as backup_age;
+use deciders::watch_backup_age as backup_age;
 use testkit::lc_store::LcStore;
 
-use crate::{fixture, settings, Program, Rev, OTHER_TASK, PROGRAM};
+use crate::{fixture, settings_with, Program, Rev, OTHER_TASK, PROGRAM};
 
 /// Pinned away from the shipped default, so a reader that ignores the key is seen.
 const MAX_AGE_S: u64 = 7_200;
@@ -98,7 +98,7 @@ fn run_hour(up: bool) -> (Said, Vec<Alert>) {
         .map(|(k, v)| (k.to_string(), v.clone()))
         .collect();
     spira_config::process::config_with(&named).expect("the scheduler's config resolves");
-    let settings = settings();
+    let settings = settings_with(&[("SPIRA_LC_BACKUP_MAX_AGE", &max_age)]);
     let registrations: Vec<_> = spira_runtime::registrations(&settings)
         .into_iter()
         .filter(|r| r.name == backup_age::NAME || r.name == OTHER_TASK)

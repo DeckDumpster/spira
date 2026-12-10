@@ -428,6 +428,19 @@ pub enum Watch {
     Home(&'static str),
     /// The file or directory at this path under the system configuration directory.
     System(&'static str),
+    /// For each whitespace-separated word of the declared config key's value, the directory of that
+    /// name under `<root>/<under>`.
+    EachWord {
+        key: &'static str,
+        root: Root,
+        under: &'static str,
+    },
+    /// The path under the root, when the declared config key's value is not empty.
+    IfSet {
+        key: &'static str,
+        root: Root,
+        path: &'static str,
+    },
     /// The repository map.
     RepoMap,
     /// Each registered repository's `<common>/worktrees`.

@@ -1,67 +1,12 @@
-//! # watch.unit_usage — contract
-//!
-//! What every systemd unit of the harness user costs, as a time series per unit class, read from
-//! the kernel's control groups once a minute and pushed to the metrics store. Measurement only:
-//! it starts no timer, no child process and no loop of its own.
-//!
-//! ## Tick
-//!
-//! - Every [`CADENCE_MS`] (60 s). Single-flight; the sample is one read of the counter files of
-//!   each unit directory under the user manager's slices (`runtime::usage::units`), no walk.
-//!
-//! ## Observe
-//!
-//! `watch.unit_usage.sample` (host class) reads every unit's counters, adds each cgroup's increase
-//! since the previous tick to a running total per class, and pushes the totals straight to the
-//! metrics store (law-components-push-metrics-directly). A tick journals nothing.
-//!
-//! The previous tick's counters live in the host program that samples. A cgroup absent at the previous tick
-//! contributes its whole count, except on the first tick after start, which records a baseline and
-//! pushes zero increase. A counter that went down (a reused path) contributes its current value.
-//! A transient cgroup is removed when its unit ends, so what it did after its last sample is not
-//! seen per class; the `_total` row is the user manager's own cgroup, which keeps the counts of
-//! dead descendants, so the gap shows as the difference between it and the sum of the classes.
-//!
-//! Every series carries `class` and `unit` (see `runtime::usage::unit_class`; transient units fold
-//! to their class so the label set stays bounded):
-//!
-//! | Series | Value |
-//! |---|---|
-//! | `spira_unit_cpu_seconds` | cumulative CPU |
-//! | `spira_unit_io_write_bytes` | cumulative bytes written, also labelled `device`, `role` |
-//! | `spira_unit_io_write_requests` | cumulative write requests, labelled the same |
-//! | `spira_unit_pids` | sum of `pids.current` across the class's live units |
-//! | `spira_unit_pids_peak` | max of `pids.peak` across the class's live units |
-//! | `spira_unit_usage_sample_cpu_seconds` | cumulative on-CPU time of the sampling thread, labelled as the `_total` row |
-//!
-//! ## Act
-//!
-//! | Effect | Class | Deadline | Idempotency key | Refuses |
-//! |---|---|---|---|---|
-//! | `watch.unit_usage.sample` | host (cgroup read, metrics push) | 30 s | (probe) | a push the store refuses, or no metrics endpoint configured |
-//!
-//! ## Silence
-//!
-//! No unit directory and no manager cgroup: the probe pushes nothing.
+//! `watch.unit_usage.sample`: the cgroup counters of every unit of the harness user, added into
+//! running totals per unit class and pushed to the metrics store.
 
 use std::collections::BTreeMap;
 use std::sync::Mutex;
 use std::time::SystemTime;
 
-use runtime::event::*;
 use runtime::usage::{self, increase, UnitCounters, TOTAL_CLASS};
 use spira_otel::metrics::{MetricsSink, Series};
-
-use task_kernel::cycle::Cycle;
-
-pub const NAME: &str = "watch.unit_usage";
-pub const STREAM: &str = "watch.unit_usage";
-pub const TICK: EventKindTag = "watch.unit_usage.tick";
-pub const SAMPLE: &str = "watch.unit_usage.sample";
-pub const EFFECTS: &[&str] = &[SAMPLE];
-pub const KEYS: &[&str] = &["SPIRA_METRICS_ENDPOINT"];
-pub const CADENCE_MS: u64 = 60_000;
-const DEADLINE_MS: u64 = 30_000;
 
 pub const CPU_SECONDS: &str = "spira_unit_cpu_seconds";
 pub const IO_WRITE_BYTES: &str = "spira_unit_io_write_bytes";
@@ -80,13 +25,6 @@ pub const PANEL_WRITE_REQUESTS: &str =
     r#"sum by (role) (rate(spira_unit_io_write_requests{class!="_total"}[5m]))"#;
 pub const PANEL_PIDS: &str = "spira_unit_pids";
 pub const PANEL_COLLECTOR_SHARE: &str = r#"rate(spira_unit_usage_sample_cpu_seconds[1h]) / rate(spira_unit_cpu_seconds{class="_total"}[1h])"#;
-
-const CYCLE: Cycle = Cycle {
-    stream: STREAM,
-    tick: TICK,
-    observe: SAMPLE,
-    deadline_ms: DEADLINE_MS,
-};
 
 /// Where the samples go: the metrics store in production, a recorder in a test.
 pub trait Exporter {
@@ -260,70 +198,9 @@ pub fn sample(
     pushed
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct WatchUnitUsage;
-
-impl WatchUnitUsage {
-    pub fn boot() -> (&'static str, &'static str, EventKind) {
-        ("watch.unit_usage/boot", STREAM, EventKind::new(TICK, ""))
-    }
-
-    pub fn registration(self) -> Registration {
-        Registration::new(NAME, self)
-    }
-}
-
-impl Handler for WatchUnitUsage {
-    fn interests(&self) -> &[EventKindTag] {
-        &[TICK, EFFECT_SUCCEEDED]
-    }
-
-    fn handle(&self, ctx: &Ctx, view: &Projection, ev: &Event) -> Vec<Command> {
-        CYCLE.handle(CADENCE_MS, view, ev, String::new, |body| {
-            ctx.event().set("unit_usage.pushed", body);
-            vec![]
-        })
-    }
-}
-
-// ---- the task's row ----
-
-/// This task's row for a host whose settings are `S` and whose effects are `E`.
-pub struct Row<S, E>(std::marker::PhantomData<(S, E)>);
-
-impl<S: task_kernel::Settings + 'static, E: crate::Host> Row<S, E> {
-    pub const TASK: task_kernel::Task<S, E> = task_kernel::Task {
-        name: NAME,
-        reads: task_kernel::Reads::None,
-        plane: runtime::Plane::Work,
-        signal: &[],
-        boot: WatchUnitUsage::boot,
-        cadence_ms: |_| CADENCE_MS,
-        files: |_| vec![],
-        units: |_| vec![],
-        forge: &[],
-        topics: &[],
-        period: Some(task_kernel::Period::new(
-            task_kernel::Duty::Sampler,
-            "cgroup counters no event reports",
-            |_| CADENCE_MS,
-        )),
-        effects: EFFECTS,
-        runners: &[],
-        keys: &[KEYS],
-        wake: task_kernel::wake::keep,
-        build: |_| WatchUnitUsage.registration(),
-    };
-}
-
-/// The class each of this task's effects runs under.
-pub const CLASSES: &[(&str, runtime::pools::EffectClass)] =
-    &[("watch.unit_usage.sample", runtime::pools::EffectClass::Host)];
-
 #[cfg(test)]
 mod tests {
     use super::*;
-    use runtime::taskrig::TaskRig;
     use runtime::usage::UnitDisk;
     use std::cell::RefCell;
     use std::time::UNIX_EPOCH;
@@ -380,12 +257,6 @@ mod tests {
     fn sampled(t: &mut Tracker, rows: &[UnitCounters]) -> Vec<Series> {
         t.observe(rows);
         t.series(UNIX_EPOCH)
-    }
-
-    fn rig() -> TaskRig {
-        TaskRig::new(1, WatchUnitUsage.registration())
-            .unwrap()
-            .double(SAMPLE, |_| Ok("pushed".into()))
     }
 
     #[test_id(t8ufgck)]
@@ -505,52 +376,5 @@ mod tests {
         let mut t = Tracker::default();
         let err = push(&mut t, &[row("u1", 1, 1, 1, 1)], &rec, UNIX_EPOCH).unwrap_err();
         assert_eq!(err, "metrics push: refused");
-    }
-
-    #[test_id(tjawyv6)]
-    #[test]
-    fn a_tick_asks_one_sample_probe_with_no_input_and_journals_no_request() {
-        let mut r = rig();
-        r.tick(STREAM, EventKind::new(TICK, "")).unwrap();
-        assert_eq!(r.requested().len(), 1);
-        assert_eq!(r.requested()[0].name, SAMPLE);
-        assert_eq!(r.requested()[0].input, "");
-        assert!(!r.requested()[0].journaled);
-        assert!(r.journaled().iter().all(|e| e.kind.tag != EFFECT_REQUESTED));
-    }
-
-    #[test_id(tgthwfg)]
-    #[test]
-    fn the_next_sample_is_asked_one_cadence_later_and_not_before() {
-        let mut r = rig();
-        r.tick(STREAM, EventKind::new(TICK, "")).unwrap();
-        r.advance(CADENCE_MS - 1).unwrap();
-        assert_eq!(r.requested().len(), 1);
-        r.advance(1).unwrap();
-        assert_eq!(r.requested().len(), 2);
-        assert_eq!(r.requested()[1].at, CADENCE_MS);
-    }
-
-    #[test_id(tgxu8ii)]
-    #[test]
-    fn a_sample_answer_acts_on_nothing_and_the_ticks_keep_coming() {
-        let mut r = rig();
-        r.tick(STREAM, EventKind::new(TICK, "")).unwrap();
-        r.advance(CADENCE_MS * 3).unwrap();
-        assert_eq!(r.requested().len(), 4);
-        assert!(r.requested().iter().all(|q| q.name == SAMPLE));
-        assert!(r.wide_set("unit_usage.pushed"));
-    }
-
-    #[test_id(twjjttn)]
-    #[test]
-    fn a_failed_sample_is_not_retried_before_the_next_tick() {
-        let mut r = TaskRig::new(1, WatchUnitUsage.registration())
-            .unwrap()
-            .double(SAMPLE, |_| Err("store down".into()));
-        r.tick(STREAM, EventKind::new(TICK, "")).unwrap();
-        r.advance(CADENCE_MS - 1).unwrap();
-        assert_eq!(r.requested().len(), 1);
-        assert!(!r.wide_set("unit_usage.pushed"));
     }
 }

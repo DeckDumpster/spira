@@ -533,6 +533,21 @@ fn resolve<S: crate::Settings>(
                     .map(|h| PathBuf::from(h).join(path)),
             ),
             Watch::System(path) => out.push(PathBuf::from(system_paths::ETC).join(path)),
+            Watch::EachWord { key, root: r, under } => {
+                let base = root(r).map(|d| d.join(under));
+                let words = s.task_config().get(key).cloned().unwrap_or_default();
+                out.extend(base.iter().flat_map(|b| {
+                    words
+                        .split_whitespace()
+                        .map(|w| b.join(w))
+                        .collect::<Vec<_>>()
+                }))
+            }
+            Watch::IfSet { key, root: r, path } => {
+                if s.task_config().get(key).is_some_and(|v| !v.is_empty()) {
+                    out.extend(root(r).map(|d| d.join(path)))
+                }
+            }
             Watch::RepoMap => out.extend(
                 crate::dirs::repo_map_files(s)
                     .into_iter()
@@ -620,6 +635,7 @@ fn declared_keys<D: Decider>(name: &str, keys: &[&str]) {
         | Watch::PathTreeTo(k, _)
         | Watch::PathList(k)
         | Watch::Numbered(_, _, k) => Some(*k),
+        Watch::EachWord { key, .. } | Watch::IfSet { key, .. } => Some(*key),
         _ => None,
     });
     for key in D::UNIT_KEYS.iter().copied().chain(paths) {
@@ -1499,6 +1515,30 @@ mod tests {
         assert_eq!(turns(&rig, "t").len() - before, 1);
         let why = (row.build)(&crate::fixture::Pins::of(&[])).refused.unwrap();
         assert!(why.contains("WATCH_KEY"), "{why}");
+    }
+
+    struct PerWord;
+
+    impl Plan for PerWord {
+        const WATCHES: &'static [Watch] = &[
+            Watch::EachWord { key: "WORDS_KEY", root: Root::Run, under: "each" },
+            Watch::IfSet { key: "MAYBE_KEY", root: Root::Run, path: "maybe" },
+        ];
+    }
+
+    #[test_id(ttwsfjj)]
+    #[test]
+    fn a_decider_watches_a_directory_for_each_word_of_a_key_and_a_path_only_while_another_key_is_set() {
+        let row = composed!(Scripted<PerWord>, &["WORDS_KEY", "MAYBE_KEY"]);
+        let files = |words: &str, maybe: &str| {
+            (row.files)(&crate::fixture::Pins::of(&[("WORDS_KEY", words), ("MAYBE_KEY", maybe)]))
+        };
+        assert_eq!(files("a b", ""), [PathBuf::from("run/each/a"), PathBuf::from("run/each/b")]);
+        assert_eq!(
+            files(" a ", "x"),
+            [PathBuf::from("run/each/a"), PathBuf::from("run/maybe")]
+        );
+        assert!(files("", "").is_empty());
     }
 
     struct Deep;
