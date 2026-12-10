@@ -6,6 +6,7 @@
 #[macro_use]
 extern crate spira_test_id;
 
+mod sentinel;
 mod wiki;
 
 use std::io::{BufRead, Write};
@@ -13,6 +14,7 @@ use std::io::{BufRead, Write};
 use ports::{Clock, WallClock};
 use runtime::programs::{Request, Response};
 
+pub use sentinel::{stamp_path, Env, Git, Real, Repos};
 pub use wiki::{porcelain_paths, wiki_dirty};
 
 pub const NAME: &str = "source-disk";
@@ -26,10 +28,7 @@ impl Clock for ProgramClock {
     }
 }
 
-/// The wiki checkout the program reads when a message names none: the configured one.
-pub type Wiki<'a> = &'a dyn Fn() -> Result<String, String>;
-
-fn answer(clock: &dyn Clock, wiki: Wiki, request: &Request) -> Result<String, String> {
+fn answer(clock: &dyn Clock, env: &Env, request: &Request) -> Result<String, String> {
     let late = clock.now_ms().saturating_sub(request.now_ms);
     if late > request.deadline_ms {
         return Err(format!(
@@ -39,10 +38,15 @@ fn answer(clock: &dyn Clock, wiki: Wiki, request: &Request) -> Result<String, St
     }
     match request.fact.as_str() {
         decider::WIKI_DIRTY if request.input.is_empty() => {
-            let wiki = wiki().map_err(|e| format!("{NAME}: {e}"))?;
+            let wiki = (env.cfg)("SPIRA_WIKI").map_err(|e| format!("{NAME}: {e}"))?;
             wiki_dirty(&serde_json::json!({ "wiki": wiki }).to_string())
         }
         decider::WIKI_DIRTY => wiki_dirty(&request.input),
+        "queue.read" => sentinel::queue_read(env, &request.input),
+        "repo.branches" => sentinel::repo_branches(env, &request.input),
+        "alarms.held" => sentinel::alarms_held(env),
+        "slow-query.read" => sentinel::slow_query_read(env, &request.input),
+        "dolt-log.read" => sentinel::dolt_log_read(env),
         other => Err(format!("{NAME} publishes no fact {other:?}")),
     }
 }
@@ -52,12 +56,12 @@ pub fn serve(
     from: impl BufRead,
     mut to: impl Write,
     clock: &dyn Clock,
-    wiki: Wiki,
+    env: &Env,
 ) -> std::io::Result<()> {
     for line in from.lines() {
         let line = line?;
         let response = match serde_json::from_str::<Request>(&line) {
-            Ok(request) => match answer(clock, wiki, &request) {
+            Ok(request) => match answer(clock, env, &request) {
                 Ok(ok) => Response {
                     id: request.id,
                     ok: Some(ok),
@@ -97,6 +101,15 @@ mod tests {
         }
     }
 
+    fn env_of<'a>(cfg: &'a dyn Fn(&str) -> Result<String, String>) -> Env<'a> {
+        Env {
+            cfg,
+            getenv: &|_| None,
+            repos: &Real,
+            git: &Real,
+        }
+    }
+
     fn ask(clock: &dyn Clock, fact: &str, now_ms: u64) -> Response {
         let request = Request {
             id: 3,
@@ -110,7 +123,7 @@ mod tests {
             format!("{}\n", serde_json::to_string(&request).unwrap()).as_bytes(),
             &mut out,
             clock,
-            &|| Ok(String::new()),
+            &env_of(&|_| Ok(String::new())),
         )
         .unwrap();
         serde_json::from_slice(&out).unwrap()
@@ -129,7 +142,8 @@ mod tests {
 
     #[test_id(t4k0486)]
     #[test]
-    fn a_message_with_no_input_reads_the_wiki_the_program_is_configured_with_and_names_why_when_it_is_not() {
+    fn a_message_with_no_input_reads_the_wiki_the_program_is_configured_with_and_names_why_when_it_is_not(
+    ) {
         let request = Request {
             id: 4,
             fact: "wiki.dirty".into(),
@@ -138,15 +152,15 @@ mod tests {
             deadline_ms: 5_000,
         };
         let line = format!("{}\n", serde_json::to_string(&request).unwrap());
-        let serve_with = |wiki: Wiki| {
+        let serve_with = |wiki: &dyn Fn(&str) -> Result<String, String>| {
             let mut out = vec![];
-            serve(line.as_bytes(), &mut out, &At(1_000), wiki).unwrap();
+            serve(line.as_bytes(), &mut out, &At(1_000), &env_of(wiki)).unwrap();
             serde_json::from_slice::<Response>(&out).unwrap()
         };
-        let read = serve_with(&|| Ok("no-such-wiki".into()));
+        let read = serve_with(&|_| Ok("no-such-wiki".into()));
         let snap: decider::Wiki = serde_json::from_str(&read.ok.unwrap()).unwrap();
         assert_eq!(snap.wiki, "no-such-wiki");
-        let refused = serve_with(&|| Err("SPIRA_WIKI is unset".into()));
+        let refused = serve_with(&|_| Err("SPIRA_WIKI is unset".into()));
         assert!(refused.err.unwrap().contains("SPIRA_WIKI is unset"));
     }
 
@@ -170,8 +184,32 @@ mod tests {
     ) {
         let found = runtime::programs::declared(&testkit::manifest_dir().join("..")).unwrap();
         let ours = found.iter().find(|d| d.program == NAME).unwrap();
-        assert_eq!(ours.facts, [decider::WIKI_DIRTY]);
-        let default = &ours.default_answers[decider::WIKI_DIRTY];
-        serde_json::from_str::<decider::Wiki>(default).unwrap();
+        let mut facts = ours.facts.clone();
+        facts.sort();
+        assert_eq!(
+            facts,
+            [
+                "alarms.held",
+                "dolt-log.read",
+                "queue.read",
+                "repo.branches",
+                "slow-query.read",
+                decider::WIKI_DIRTY
+            ]
+        );
+        for fact in &ours.facts {
+            assert!(
+                ours.default_answers.contains_key(fact),
+                "{fact} has no default answer"
+            );
+        }
+        serde_json::from_str::<decider::Wiki>(&ours.default_answers[decider::WIKI_DIRTY]).unwrap();
+        let wire = |fact: &str| ours.default_answers[fact].as_str();
+        serde_json::from_str::<deciders::sentinel_wire::QueueSeen>(wire("queue.read")).unwrap();
+        serde_json::from_str::<deciders::sentinel_wire::BranchesSeen>(wire("repo.branches"))
+            .unwrap();
+        serde_json::from_str::<deciders::sentinel_wire::HeldSeen>(wire("alarms.held")).unwrap();
+        serde_json::from_str::<deciders::sentinel_wire::SlowSeen>(wire("slow-query.read")).unwrap();
+        serde_json::from_str::<deciders::sentinel_wire::DoltSeen>(wire("dolt-log.read")).unwrap();
     }
 }

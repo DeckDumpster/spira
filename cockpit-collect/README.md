@@ -94,7 +94,7 @@ at its own clock (`cockpit_ops::health::ages`). That is what lets an idle snapsh
 means the tier files' modification times and `SP_AT` say nothing about whether the collector is alive. A reader
 judges that from the pulse `cockpit-snapshot` keeps under the run directory (`scheduler_link::cockpit_writer_status`); `world
 cockpit-age` prints that figure, and no pulse reads as stale. The header's loop-task ages (`SP_SENTINEL_AGE`,
-`SP_OPS_AGE`, `SP_HEIMDALL_AGE`) come from the same reply and are never stored.
+`SP_OPS_AGE`) come from the scheduler's `scheduler tasks` reply and are never stored.
 
 Bead content is read through the store's content verbs over its socket. Reads shared between probes go
 through `io::shared_read`, a file-backed memo with a time-to-live and a lock, so several callers asking for
