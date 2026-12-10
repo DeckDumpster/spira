@@ -1439,27 +1439,32 @@ fn doubles(w: &Arc<World>) -> Doubles {
         };
         forks.run(&spec).map(|_| String::new())
     });
-    let d = on(d, w, sc::OBSERVE, |w, _| sentinel_observe(w));
-    let d = on(d, w, sc::UNIT_START, sentinel_unit_start);
-    let d = on(d, w, sift::OBSERVE, |w, _| sift_observe(w));
-    let d = on(d, w, sift::RECORD_PASS, sift_record_pass);
-    let d = on(d, w, sift::SEND_BACK, sift_send_back);
-    let d = on(d, w, bl::OBSERVE, batcher_observe);
-    let d = on(d, w, bl::ASSEMBLE, batcher_assemble);
-    let d = on(d, w, bl::ROUND_OPEN, batcher_round_open);
-    let d = on(d, w, bl::CORPUS, batcher_corpus);
-    let d = on(d, w, bl::CERTIFY, batcher_certify);
-    let d = on(d, w, bl::LC_CERTIFY, batcher_lc_certify);
-    let d = on(d, w, bl::LAND, batcher_land);
-    let d = on(d, w, bl::ABANDON, |w, _| batcher_abandon(w));
-    let d = on(d, w, bl::WITHDRAW, batcher_withdraw);
-    let d = on(d, w, bl::EJECT_GATE_RED, batcher_eject_gate_red);
-    let d = on(d, w, qs::OBSERVE, |w, _| queue_step_observe(w));
-    let d = on(d, w, pb::OBSERVE, |w, _| publish_observe(w));
-    let d = on(d, w, pb::PUSH_BRANCH, publish_push_branch);
-    let d = on(d, w, pb::PR_CREATE, publish_pr_create);
-    on(d, w, pb::RECORD, publish_record)
+    WORLD.iter().fold(d, |d, (name, f)| on(d, w, name, *f))
 }
+
+/// The effects this world answers over its own state, in place of their rows or programs.
+const WORLD: &[(&str, WorldDouble)] = &[
+    (sc::OBSERVE, |w, _| sentinel_observe(w)),
+    (sc::UNIT_START, sentinel_unit_start),
+    (sift::OBSERVE, |w, _| sift_observe(w)),
+    (sift::RECORD_PASS, sift_record_pass),
+    (sift::SEND_BACK, sift_send_back),
+    (bl::OBSERVE, batcher_observe),
+    (bl::ASSEMBLE, batcher_assemble),
+    (bl::ROUND_OPEN, batcher_round_open),
+    (bl::CORPUS, batcher_corpus),
+    (bl::CERTIFY, batcher_certify),
+    (bl::LC_CERTIFY, batcher_lc_certify),
+    (bl::LAND, batcher_land),
+    (bl::ABANDON, |w, _| batcher_abandon(w)),
+    (bl::WITHDRAW, batcher_withdraw),
+    (bl::EJECT_GATE_RED, batcher_eject_gate_red),
+    (qs::OBSERVE, |w, _| queue_step_observe(w)),
+    (pb::OBSERVE, |w, _| publish_observe(w)),
+    (pb::PUSH_BRANCH, publish_push_branch),
+    (pb::PR_CREATE, publish_pr_create),
+    (pb::RECORD, publish_record),
+];
 
 /// The doubles, each answer timed: one `exec.log` line per effect.
 struct Timed {
@@ -1591,12 +1596,12 @@ pub fn run(seed: u64, script: Script) -> Result<Run, String> {
     run_with(seed, script, |d, _| d)
 }
 
-/// The effects a shipped program runs that this world answers itself: its units and its dwarves.
+/// The effects a shipped program runs that this world answers itself: its units and its own.
 fn world_answered() -> Vec<&'static str> {
     units::EFFECTS
         .iter()
         .copied()
-        .chain([sc::UNIT_START])
+        .chain(WORLD.iter().map(|(name, _)| *name))
         .collect()
 }
 

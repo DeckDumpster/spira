@@ -132,7 +132,7 @@ fn compares_status(r: &Res, n: &str) -> bool {
 /// machine. That read audits the machine's coverage; it decides nothing about a bead the
 /// machine holds. Named here, by file and function, and argued at its definition — not an
 /// allow-list file, and a second entry is a design change, not a configuration.
-pub const ROWLESS_CONTROLS: &[(&str, &str)] = &[("watchtower/src/probes.rs", "rowless_beads")];
+pub const ROWLESS_CONTROLS: &[(&str, &str)] = &[("source-disk/src/host/rowless.rs", "open_ids")];
 
 /// What an operand compares: the last word left of its `==` or `!=`.
 fn subject(operand: &str) -> &str {
@@ -553,12 +553,12 @@ mod tests {
                 .collect::<Vec<_>>()
         };
         assert_eq!(
-            lines("watchtower/src/probes.rs", "rowless_beads"),
+            lines("source-disk/src/host/rowless.rs", "open_ids"),
             vec![4],
             "the control is exempt, the fn after it is not"
         );
         assert_eq!(
-            lines("watchtower/src/probes.rs", "rowless_beads_too"),
+            lines("source-disk/src/host/rowless.rs", "open_ids_too"),
             vec![2, 4],
             "a name that only starts the same"
         );

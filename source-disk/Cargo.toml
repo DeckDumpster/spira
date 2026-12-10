@@ -25,11 +25,13 @@ path = "tests/it/main.rs"
 required-features = ["integration"]
 
 [features]
-integration = ["release/integration", "spira-store/integration", "strand/integration", "watchtower/integration", "deciders/integration", "spira-test-id/integration", "testkit/integration", "decider/integration", "task-kernel/integration", "runtime/integration", "spira-config/integration", "ports/integration", "spira-otel/integration"]
+integration = ["release/integration", "spira-store/integration", "strand/integration", "watchtower/integration", "deciders/integration", "spira-test-id/integration", "testkit/integration", "decider/integration", "task-kernel/integration", "runtime/integration", "spira-config/integration", "ports/integration", "spira-otel/integration", "system-paths/integration", "install/integration", "testenv/integration", "hel/integration"]
 
 [dependencies]
 decider = { path = "../decider" }
 deciders = { path = "../deciders" }
+hel = { path = "../hel" }
+install = { path = "../install" }
 release = { path = "../release" }
 spira-store = { path = "../spira-store" }
 strand = { path = "../strand" }
@@ -40,7 +42,9 @@ serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["preserve_order"] }
 spira-config = { path = "../spira-config" }
 spira-otel = { path = "../spira-otel" }
+system-paths = { path = "../system-paths" }
 task-kernel = { path = "../task-kernel" }
+testenv = { path = "../testenv" }
 
 [dev-dependencies]
 spira-test-id = { path = "../spira-test-id" }

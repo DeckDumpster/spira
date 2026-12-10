@@ -1,0 +1,4 @@
+name = "drift-check"
+mode = "act"
+effects = ["source-disk.drift.read", "sentinel-pass.alarm"]
+keys = []

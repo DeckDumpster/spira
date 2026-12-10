@@ -3,5 +3,5 @@
 #
 # SHRINK-ONLY. The count goes down as sites are fixed; it is never raised for new code.
 1 cannot-tell
-3 output
+2 output
 21 unit-name
