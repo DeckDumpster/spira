@@ -242,7 +242,7 @@ fn the_service_wakes_a_reader_once_through_the_running_program_and_fails_naming_
 ) {
     let w = world();
     let said = run_rows(&w, true);
-    let woken = asked(&said, tasks_cockpit::mail_wake::WAKE);
+    let woken = asked(&said, deciders::mail_wake::WAKE);
     assert_eq!(woken.len(), 1, "{said:#?}");
     assert!(woken[0].2.is_ok(), "{said:#?}");
     let last_words = std::fs::read_to_string(&w.marker).unwrap();
@@ -254,13 +254,13 @@ fn the_service_wakes_a_reader_once_through_the_running_program_and_fails_naming_
 
     let w = world();
     let said = run_rows(&w, false);
-    let looked = asked(&said, tasks_cockpit::mail_wake::OBSERVE);
+    let looked = asked(&said, deciders::mail_wake::OBSERVE);
     let why = looked
         .first()
         .and_then(|(_, _, r)| r.as_ref().err())
         .unwrap_or_else(|| panic!("{said:#?}"));
     assert!(why.contains(WORKER), "{why}");
-    assert!(asked(&said, tasks_cockpit::mail_wake::WAKE).is_empty());
+    assert!(asked(&said, deciders::mail_wake::WAKE).is_empty());
     assert!(!w.marker.exists(), "nothing ran the wake command");
     assert!(
         !asked(&said, runtime::heartbeat::PING).is_empty(),
