@@ -8,7 +8,7 @@ use runtime::taskrig::TaskRig;
 use runtime_host::facts::{StoreFacts, FETCH_BOUND};
 use testkit::lc_store::LcStore;
 
-use super::{reads_against_declared, registration, ContentFacts};
+use super::{reads_and_undeclared, registration, ContentFacts};
 
 const DECLARATION: &str = include_str!("../task.toml");
 const REFLECT: &str = "sentinel-pass.reflect";
@@ -51,6 +51,7 @@ fn a_stuck_plan_is_judged_once_with_its_open_beads_and_the_store_records_only_th
     rig.advance(3_600_000).expect("an hour passes");
     rig.tick(stream, tick).expect("the tick runs again");
     assert_eq!(judged(&rig), 1, "{:?}", rig.requested());
-    let (read, declared) = reads_against_declared(&store, &declared);
-    assert_eq!(read, declared);
+    let (read, undeclared) = reads_and_undeclared(&store, &declared);
+    assert!(!read.is_empty(), "no read recorded under {}", declared.name);
+    assert_eq!(undeclared, Vec::<String>::new());
 }

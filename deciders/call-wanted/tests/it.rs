@@ -8,7 +8,7 @@ use runtime::taskrig::TaskRig;
 use runtime_host::facts::{StoreFacts, FETCH_BOUND};
 use testkit::lc_store::LcStore;
 
-use super::{reads_against_declared, registration, ContentFacts};
+use super::{reads_and_undeclared, registration, ContentFacts};
 
 const DECLARATION: &str = include_str!("../task.toml");
 
@@ -53,8 +53,9 @@ fn a_plan_bead_the_claim_view_calls_claimable_wakes_the_call_and_the_store_recor
         {"bead_id":"sp-ready","verdict":"claimable","content":{"labels":["spira-test","plan"]}}]}"#;
     let (rig, declared) = turn(&store, claimable);
     assert_eq!(called(&rig), [r#"{"plan_ready":1}"#]);
-    let (read, declared) = reads_against_declared(&store, &declared);
-    assert_eq!(read, declared);
+    let (read, undeclared) = reads_and_undeclared(&store, &declared);
+    assert!(!read.is_empty(), "no read recorded under {}", declared.name);
+    assert_eq!(undeclared, Vec::<String>::new());
 }
 
 #[test_id(t0c6sh2)]

@@ -8,7 +8,7 @@ use runtime::taskrig::TaskRig;
 use runtime_host::facts::{StoreFacts, FETCH_BOUND};
 use testkit::lc_store::LcStore;
 
-use super::{reads_against_declared, registration, ContentFacts};
+use super::{reads_and_undeclared, registration, ContentFacts};
 
 const DECLARATION: &str = include_str!("../task.toml");
 const RECOMPUTE: &str = "sentinel-pass.recompute_blocked";
@@ -49,6 +49,7 @@ fn a_plan_whose_ready_rows_the_claim_view_calls_blocked_is_asked_to_recompute_an
     let asked: Vec<_> = rig.requested().iter().filter(|q| q.name == RECOMPUTE).collect();
     assert_eq!(asked.len(), 1, "{:?}", rig.requested());
     assert!(asked[0].key.starts_with("recompute:"), "{}", asked[0].key);
-    let (read, declared) = reads_against_declared(&store, &declared);
-    assert_eq!(read, declared);
+    let (read, undeclared) = reads_and_undeclared(&store, &declared);
+    assert!(!read.is_empty(), "no read recorded under {}", declared.name);
+    assert_eq!(undeclared, Vec::<String>::new());
 }

@@ -1,6 +1,6 @@
 name = "call-wanted"
 mode = "act"
 wakes = ["lifecycle/", "planning/", "readiness/"]
-reads = ["lifecycle/"]
+reads = ["lifecycle/", "readiness/", "locks/lifecycle/", "planning/"]
 effects = []
 keys = ["SPIRA_SCOPE_LABEL"]
