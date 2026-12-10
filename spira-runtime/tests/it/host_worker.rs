@@ -101,7 +101,6 @@ impl runtime::host::EffectRunner for Logged {
 
 /// Starts the built program with the config the test names, or, when `up` is false, cannot.
 struct Program {
-    dir: std::path::PathBuf,
     env: Vec<(&'static str, String)>,
     up: bool,
 }
@@ -131,7 +130,7 @@ impl Spawn for Program {
             clippy::disallowed_methods,
             reason = "test scaffolding: the host's own spawn is what the test replaces"
         )]
-        let child = std::process::Command::new(self.dir.join(program))
+        let child = std::process::Command::new(testkit::bin_exe(program))
             .envs(self.env.iter().map(|(k, v)| (*k, v.as_str())))
             .stdin(std::process::Stdio::from(std::os::fd::OwnedFd::from(
                 theirs,
@@ -177,9 +176,7 @@ fn run_hour(up: bool) -> (Said, bool) {
         .filter(|r| r.name == "asks.verify" || r.name == OTHER_TASK)
         .collect();
     assert_eq!(registrations.len(), 2);
-    let bin = testkit::bin_exe(PROGRAM);
     let program = Program {
-        dir: bin.parent().unwrap().to_path_buf(),
         env: vec![
             (
                 spira_config::process::TOML_ENV,
