@@ -1,15 +1,43 @@
-use crate::bead_sweep::{self, Files, Repair, Repaired, Reservation, Stop};
+use crate::bead_sweep::{self, Bead, Files, Repair, Repaired, Reservation, Stop};
 use crate::world::Watched;
 use serde_json::Value;
+use spira_config::nonwork::{is_open, status_args, status_of, Kind, Which};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::PathBuf;
-use task_kernel::world::{lc_call, map_rows};
+use task_kernel::world::{lc_call, map_rows, strings};
+
+/// A live content bead as the sweep is given it. A bead the sweep reads as rowless is an ask or
+/// work bead with no lifecycle row, so its bd status is read through the non-work scope.
+fn sweep_bead(b: &Value) -> Option<Bead> {
+    Some(Bead {
+        id: b["id"].as_str()?.to_string(),
+        labels: strings(&b["labels"]),
+        issue_type: b["issue_type"].as_str().map(str::to_string),
+        open: is_open(Kind::Ask, status_of(Kind::Ask, b)),
+        priority: b["priority"].as_i64().unwrap_or(2),
+        title: b["title"].as_str().unwrap_or("").to_string(),
+    })
+}
+
+/// The live content beads `content list` printed.
+pub fn live_beads(printed: &str) -> Result<Vec<Bead>, String> {
+    let list: Value =
+        serde_json::from_str(printed.trim()).map_err(|e| format!("content unparsed: {e}"))?;
+    Ok(list
+        .as_array()
+        .ok_or("content is not an array")?
+        .iter()
+        .filter_map(sweep_bead)
+        .collect())
+}
 
 impl Watched<'_> {
-    /// What the sweep decides from that lies in files: scoped stops and reservations, each
-    /// repository's open integrations, and the repositories that land by pull request.
+    /// What the sweep decides from that the store's lifecycle reads do not hold: the live content
+    /// beads, and what lies in files (scoped stops and reservations, each repository's open
+    /// integrations, and the repositories that land by pull request).
     pub fn sweep_files(&self) -> Result<String, String> {
+        let content = self.content()?;
         let (stops, reserved) = self.scoped_stops();
         let pr_repos = fs::read_to_string(&self.repo_map)
             .map(|t| map_rows(&t))
@@ -19,6 +47,7 @@ impl Watched<'_> {
             .map(|r| r.name)
             .collect();
         serde_json::to_string(&Files {
+            content,
             stops,
             reserved,
             carried: self.integrations(),
@@ -31,16 +60,8 @@ impl Watched<'_> {
     /// terminal rows of the beads they name without a live row.
     fn store_snapshot(&self) -> Result<bead_sweep::Snapshot, String> {
         let rows = self.lc_named(&["list", "--state", bead_sweep::SWEPT_STATES])?;
-        let content = self.lc_named(&[
-            "content",
-            "list",
-            "--status",
-            bead_sweep::LIVE_STATUSES,
-            "--json",
-            "--limit",
-            "0",
-        ])?;
-        let (rows, content) = bead_sweep::store_part(&self.ask_label, &rows, &content)?;
+        let content = self.content()?;
+        let rows = bead_sweep::store_part(&self.ask_label, &rows, &content)?;
         let ids: Vec<String> = bead_sweep::unrowed(&rows, &content).into_iter().collect();
         let mut terminal = Vec::new();
         for chunk in ids.chunks(100) {
@@ -54,6 +75,11 @@ impl Watched<'_> {
             terminal,
             ..Default::default()
         })
+    }
+
+    fn content(&self) -> Result<Vec<Bead>, String> {
+        let [flag, filter] = status_args(Kind::Ask, Which::Live);
+        live_beads(&self.lc_named(&["content", "list", &flag, &filter, "--json", "--limit", "0"])?)
     }
 
     fn scoped_stops(&self) -> (Vec<Stop>, Vec<Reservation>) {

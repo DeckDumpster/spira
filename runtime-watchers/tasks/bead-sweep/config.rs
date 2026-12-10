@@ -1,5 +1,5 @@
-use deciders::bead_sweep::Config;
 use crate::config::Read;
+use deciders::bead_sweep::Config;
 
 pub type Pinned = Config;
 

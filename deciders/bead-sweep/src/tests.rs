@@ -36,7 +36,7 @@ fn bead(id: &str, labels: &[&str]) -> Bead {
     Bead {
         id: id.into(),
         labels: labels.iter().map(|l| l.to_string()).collect(),
-        status: "open".into(),
+        open: true,
         priority: 2,
         title: format!("title of {id}"),
         ..Default::default()
@@ -85,14 +85,6 @@ fn listed_row(r: &Row) -> Value {
 /// The facts the store would give for `s`, with the sentinel call's carry `called`.
 fn facts_of(s: &Snapshot, called: Option<Value>) -> Facts {
     let rows: Vec<Value> = s.rows.iter().map(listed_row).collect();
-    let content: Vec<Value> = s
-        .content
-        .iter()
-        .map(|b| {
-            json!({"id": b.id, "labels": b.labels, "issue_type": b.issue_type,
-                        "status": b.status, "priority": b.priority, "title": b.title})
-        })
-        .collect();
     let terminal: Vec<Value> = s
         .terminal
         .iter()
@@ -101,7 +93,6 @@ fn facts_of(s: &Snapshot, called: Option<Value>) -> Facts {
     Facts {
         reads: [
             (ROWS.to_string(), Value::from(rows).to_string()),
-            (CONTENT.to_string(), Value::from(content).to_string()),
             (TERMINAL.to_string(), Value::from(terminal).to_string()),
         ]
         .into(),
@@ -115,6 +106,7 @@ fn facts_of(s: &Snapshot, called: Option<Value>) -> Facts {
 
 fn files_of(s: &Snapshot) -> String {
     serde_json::to_string(&Files {
+        content: s.content.clone(),
         stops: s.stops.clone(),
         reserved: s.reserved.clone(),
         carried: s.carried.clone(),
@@ -763,7 +755,36 @@ fn a_finding_keeps_its_first_text_while_its_keys_are_unchanged_and_is_cleared_wh
 
 #[test_id(t6z11bm)]
 #[test]
-fn a_wake_reads_the_store_carries_the_ids_to_read_by_id_and_asks_the_observe() {
+fn a_wake_asks_the_observe_with_what_the_row_holds_and_wakes_a_sweep_later() {
+    let mut carry = Carry {
+        asking: "sp-n".into(),
+        ..Carry::default()
+    };
+    carry.published.insert(
+        "sp-a".into(),
+        decider::Condition {
+            level: "P2".into(),
+            text: "SUSPECT sp-a".into(),
+            since: 1,
+            at: 2,
+        },
+    );
+    for facts in [Ok(&Facts::default()), Err("store down")] {
+        let d = turn(Event::Woke, &carry, facts, NOW_MS);
+        let observe = requests(&d, OBSERVE);
+        assert_eq!(d.effects.len(), 1);
+        assert_eq!(
+            observe[0].input,
+            conditions::carried(NAME, &carry.published)
+        );
+        assert_eq!(d.carry, carry, "the ids asked last stay carried");
+        assert_eq!(d.next_wake_ms, Some(NOW_MS + 60_000));
+    }
+}
+
+#[test_id(tuxy5y5)]
+#[test]
+fn an_answer_naming_a_bead_the_ids_read_did_not_cover_asks_again_before_judging() {
     let s = snap(
         vec![{
             let mut r = row("sp-r", "READY", 1.0);
@@ -772,23 +793,9 @@ fn a_wake_reads_the_store_carries_the_ids_to_read_by_id_and_asks_the_observe() {
         }],
         vec![bead("sp-n", &[]), bead("sp-r", &[])],
     );
-    let facts = facts_of(&s, None);
-    let d = turn(Event::Woke, &Carry::default(), Ok(&facts), NOW_MS);
+    let d = look(&s, None, "held", &Carry::default());
     assert_eq!(d.carry.asking, "sp-n,sp-x");
     assert!(d.effects.contains(&Effect::CarryUnjournaled));
-    assert_eq!(requests(&d, OBSERVE).len(), 1);
-    assert_eq!(d.next_wake_ms, Some(NOW_MS + 60_000));
-    let down = turn(Event::Woke, &Carry::default(), Err("store down"), NOW_MS);
-    assert!(down.effects.is_empty());
-    assert_eq!(down.next_wake_ms, Some(NOW_MS + 60_000));
-}
-
-#[test_id(tuxy5y5)]
-#[test]
-fn an_answer_naming_a_bead_the_ids_read_did_not_cover_asks_again_before_judging() {
-    let s = snap(vec![], vec![bead("sp-n", &[])]);
-    let d = look(&s, None, "held", &Carry::default());
-    assert_eq!(d.carry.asking, "sp-n");
     let again = requests(&d, OBSERVE);
     assert_eq!(again.len(), 1);
     assert_eq!(again[0].input, "held");

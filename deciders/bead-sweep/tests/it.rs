@@ -1,12 +1,11 @@
 //! `bead-sweep` through the scheduler's own call path: the decider composed as the scheduler
 //! composes one, the engine fetching the lifecycle reads it declares from a served `spira-lc`
-//! store under the task's name, and its file reads answered by a double of the observe.
+//! store under the task's name, and the live beads and file reads answered by a double of the
+//! observe.
 
 use std::sync::Arc;
 
-use decider::{Ask, Facts};
 use deciders::bead_sweep as bs;
-use runtime::facts::FactSource;
 use runtime::taskrig::TaskRig;
 use runtime_host::facts::{StoreFacts, FETCH_BOUND};
 use testkit::lc_store::LcStore;
@@ -31,29 +30,6 @@ const CONFIG: &[(&str, &str)] = &[
     ("SPIRA_SCOPED_STOP_REVIEW_SECS", "3601"),
 ];
 
-/// The store's facts, its content read answered with the live beads `beads`: the served fixture
-/// holds the lifecycle plane and no content store.
-struct Content {
-    store: StoreFacts,
-    beads: serde_json::Value,
-}
-
-impl FactSource for Content {
-    fn fetch(&self, task: &str, asks: &[Ask]) -> Result<Facts, String> {
-        let lifecycle: Vec<Ask> = asks
-            .iter()
-            .filter(|a| !matches!(a, Ask::Read { fact, .. } if fact == bs::CONTENT))
-            .cloned()
-            .collect();
-        assert!(lifecycle.len() < asks.len(), "the decider reads the content");
-        let mut facts = self.store.fetch(task, &lifecycle)?;
-        facts
-            .reads
-            .insert(bs::CONTENT.into(), self.beads.to_string());
-        Ok(facts)
-    }
-}
-
 #[test_id(tn2ewn3)]
 #[test]
 fn a_live_bead_the_store_holds_no_lifecycle_row_for_is_sent_for_repair_and_the_store_records_the_reads_under_the_task(
@@ -61,21 +37,29 @@ fn a_live_bead_the_store_holds_no_lifecycle_row_for_is_sent_for_repair_and_the_s
     let store = LcStore::serving("bead-sweep-it");
     store.ok(&["create-bead", "sp-rowed", "--repo", "spira", "--ready"]);
     let (declared, reg) = registration::<bs::Decide>(DECLARATION, CONFIG);
-    let beads = serde_json::json!([
-        {"id": "sp-rowed", "labels": ["repo:spira"], "status": "open", "priority": 2, "title": "has a row"},
-        {"id": "sp-rowless", "labels": ["repo:spira"], "status": "open", "priority": 1, "title": "has none"},
-    ]);
+    let live = |id: &str, priority, title: &str| bs::Bead {
+        id: id.into(),
+        labels: vec!["repo:spira".into()],
+        open: true,
+        priority,
+        title: title.into(),
+        ..bs::Bead::default()
+    };
+    let files = bs::Files {
+        content: vec![
+            live("sp-rowed", 2, "has a row"),
+            live("sp-rowless", 1, "has none"),
+        ],
+        ..bs::Files::default()
+    };
     let mut rig = TaskRig::new(1, reg)
         .expect("the row boots")
-        .with_facts(Arc::new(Content {
-            store: StoreFacts {
-                lc_socket: store.socket().to_path_buf(),
-                bound: FETCH_BOUND,
-            },
-            beads,
+        .with_facts(Arc::new(StoreFacts {
+            lc_socket: store.socket().to_path_buf(),
+            bound: FETCH_BOUND,
         }))
-        .double(bs::OBSERVE, |_| {
-            serde_json::to_string(&bs::Files::default()).map_err(|e| e.to_string())
+        .double(bs::OBSERVE, move |_| {
+            serde_json::to_string(&files).map_err(|e| e.to_string())
         })
         .double(bs::REPAIR, |_| Err("the repair is not run here".into()))
         .double("watch.publish", |_| Ok(String::new()));
