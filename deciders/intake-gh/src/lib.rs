@@ -66,6 +66,10 @@ const HOUR_S: u64 = 3_600;
 
 /// The fact the store's ingested refs arrive as.
 pub const REFS: &str = "refs";
+/// The fact the lifecycle rows of the beads in the carry's `asking` arrive as.
+pub const LIFECYCLE: &str = "lifecycle";
+/// Stands for no id until the carry holds the ids to read.
+pub const NO_IDS: &str = "none";
 
 /// A bead repo's `existing-issues` choice, as the registry spells it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -183,7 +187,7 @@ pub struct Closed {
 /// tracked ref, a filing the store shows; a reopen re-examines one), `filing` those asked for whose ref the store has
 /// not shown, and `digested` those of `filing` whose digest has been asked for; and the last
 /// good fetch, by hour; and in `refused`, by ref, the work filings last answered with a failure.
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Carry {
     pub seen: BTreeMap<String, Vec<u64>>,
@@ -202,6 +206,27 @@ pub struct Carry {
     pub warned: BTreeMap<String, Vec<(u64, String)>>,
     /// The due a pass armed, ms; an offline pass keeps it because any tick clears the engine's.
     pub look_at: Option<u64>,
+    /// The ids of the work beads of the issues last read as reopened, comma-joined, which the
+    /// next turn's lifecycle read asks the store for; [`NO_IDS`] for none.
+    pub asking: String,
+}
+
+impl Default for Carry {
+    fn default() -> Self {
+        Carry {
+            seen: BTreeMap::new(),
+            filing: BTreeMap::new(),
+            digested: BTreeMap::new(),
+            refused: BTreeMap::new(),
+            last_ok_hour: None,
+            watch: Watching::default(),
+            open: BTreeMap::new(),
+            untrusted: BTreeMap::new(),
+            warned: BTreeMap::new(),
+            look_at: None,
+            asking: NO_IDS.to_string(),
+        }
+    }
 }
 
 /// Why a ref's work filing failed, as first heard, `at` ms.
@@ -305,7 +330,8 @@ pub struct Ref {
 }
 
 /// What the observe is asked: the pinned config, what the carry holds of each slug, whether the
-/// run is woken by the store alone, and the store's refs.
+/// run is woken by the store alone, the store's refs, and the reopened issues whose work beads
+/// have all settled, the only ones whose reopen it reads from GitHub.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct ObserveIn {
@@ -315,6 +341,16 @@ pub struct ObserveIn {
     pub open: BTreeMap<String, Vec<u64>>,
     pub offline: bool,
     pub refs: Vec<Ref>,
+    pub settled: Vec<Settled>,
+}
+
+/// A reopened issue whose work beads the lifecycle shows all terminal.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Settled {
+    pub slug: String,
+    pub number: u64,
+    /// The latest last write among its beads, epoch seconds.
+    pub last_write: u64,
 }
 
 /// The pinned values of the config keys the declaration names.
@@ -327,13 +363,18 @@ pub struct Decide {
 
 impl Default for Decide {
     fn default() -> Self {
+        let mut ids = ["list", "--ids"].map(decider::Arg::text).to_vec();
+        ids.push(decider::Arg::carried("/asking", NO_IDS)); // not a path: a JSON pointer into the carry
         Decide {
-            asks: vec![Ask::read(
-                REFS,
-                ["plan", "items", "--external-prefix", "github", "--full"]
-                    .map(decider::Arg::text)
-                    .to_vec(),
-            )],
+            asks: vec![
+                Ask::read(
+                    REFS,
+                    ["plan", "items", "--external-prefix", "github", "--full"]
+                        .map(decider::Arg::text)
+                        .to_vec(),
+                ),
+                Ask::read(LIFECYCLE, ids),
+            ],
         }
     }
 }
@@ -352,6 +393,7 @@ impl Decider for Decide {
         Row::Map("untrusted"),
         Row::Map("warned"),
         Row::Field("look_at"),
+        Row::Field("asking"),
     ];
     const FORGE: &'static [ForgeKind] = &[ForgeKind::Issue];
 

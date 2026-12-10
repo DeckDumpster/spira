@@ -32,7 +32,6 @@ pub const TABLE: &[(&str, Runner)] = &[
         let said = intake_gh::observe(
             &intake_gh::ObservePorts {
                 run: &env.run_dir,
-                lc: env.lc.clone(),
                 repos: &repos,
                 stamp: &env.stamp,
                 http: &*http,
@@ -265,7 +264,6 @@ pub(crate) mod tests {
         let home = run.to_path_buf();
         Env {
             run_dir: run.to_path_buf(),
-            lc: spira_store::lc_call::LcClient::socket(run.join("no-store.sock")),
             clock: Arc::new(At),
             proc: Arc::new(Upstream(proc_said)),
             home: Box::new(move || Ok(home.clone())),

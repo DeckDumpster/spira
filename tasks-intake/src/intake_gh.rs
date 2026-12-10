@@ -46,6 +46,7 @@ const ROW_PARTS: &[runtime::rows::Part] = &[
     runtime::rows::Part::Map { name: "untrusted", drop: &[] },
     runtime::rows::Part::Map { name: "warned", drop: &[] },
     runtime::rows::Part::Field("look_at"),
+    runtime::rows::Part::Field("asking"),
 ];
 
 // ── runners ─────────────────────────────────────────────────────────────────────────────────
@@ -187,7 +188,6 @@ impl gh_intake::ports::Repo for HeldSlugs<'_> {
 /// the home, GitHub, and the clock.
 pub struct ObservePorts<'a> {
     pub run: &'a std::path::Path,
-    pub lc: spira_store::lc_call::LcClient,
     /// The home checkout and the registry of repositories under it, read once the world is not
     /// halted.
     pub repos: &'a dyn Fn() -> Result<(std::path::PathBuf, spira_config::repos::Registry), String>,
@@ -264,7 +264,6 @@ pub fn observe(p: &ObservePorts, input: &str) -> Result<String, String> {
         now,
         p.now_secs,
         &by_ref,
-        &gh_intake::real::RealLifecycle::over(p.lc.clone()),
     )?;
     serde_json::to_string(&probed.snapshot(halted, targets, now, input.offline))
         .map_err(|e| e.to_string())
@@ -391,7 +390,6 @@ fn probe(
     now: u64,
     clock: &dyn Fn() -> u64,
     by_ref: &dyn Fn(&str) -> Result<Vec<gh_intake::store::KnownRef>, String>,
-    lc: &dyn gh_intake::ports::Lifecycle,
 ) -> Result<Probed, String> {
     let mut out = Probed::default();
     let mut lookups = Lookups::new(clock);
@@ -420,7 +418,7 @@ fn probe(
                         &mut lookups,
                     ));
                 }
-                let read = read_slug(http, api, &t.slug, issues, input, by_ref, lc)?;
+                let read = read_slug(http, api, &t.slug, issues, input, by_ref)?;
                 out.store.extend(read.store);
                 out.accept.extend(read.accept);
                 out.hidden.extend(read.contributor_hidden);
@@ -620,11 +618,10 @@ fn read_slug(
     issues: Vec<gh_intake::model::GhIssue>,
     input: &ObserveIn,
     by_ref: &dyn Fn(&str) -> Result<Vec<gh_intake::store::KnownRef>, String>,
-    lc: &dyn gh_intake::ports::Lifecycle,
 ) -> Result<SlugRead, String> {
     let (seen, untrusted) = (input.seen.get(slug), input.untrusted.get(slug));
-    let mut store = known_for(slug, &issues, seen, untrusted, by_ref)?;
-    let reopens = reopen_answers(http, api, slug, &issues, &mut store, lc)?;
+    let store = known_for(slug, &issues, seen, untrusted, by_ref)?;
+    let reopens = reopen_answers(http, api, slug, &issues, &input.settled)?;
     let (accept, contributor_hidden) = if input.offline {
         (vec![], vec![])
     } else {
@@ -701,39 +698,25 @@ pub fn known_for(
     Ok(out)
 }
 
-/// For each reopened issue with work beads in `store`: puts each bead's lifecycle row on it and,
-/// once all are terminal, answers its last reopen; access and the comments since the close are
-/// read only when that reopen makes the issue new work. A lifecycle read that fails fails the
-/// probe; an issue GitHub would not answer for is left out, and `decide` leaves it as it was.
+/// For each reopened issue the decider names as having every work bead settled: answers its last
+/// reopen; access and the comments since the close are read only when that reopen makes the issue
+/// new work. An issue GitHub would not answer for is left out, and `decide` leaves it as it was.
 pub fn reopen_answers(
     http: &dyn gh_intake::ports::Http,
     api: &str,
     slug: &str,
     issues: &[gh_intake::model::GhIssue],
-    store: &mut [KnownRef],
-    lc: &dyn gh_intake::ports::Lifecycle,
+    settled: &[Settled],
 ) -> Result<Vec<Reopened>, String> {
     let mut out = vec![];
     for i in issues.iter().filter(|i| i.reopened) {
-        let ext_ref = format!("github:{slug}#{}", i.number);
-        let mut facts: Vec<gh::BeadFact> = vec![];
-        for k in store.iter_mut().filter(|k| k.ext_ref == ext_ref) {
-            let row = lc
-                .bead(&k.id)
-                .map_err(|e| format!("{NAME}: no lifecycle answer for {} ({ext_ref}): {e}", k.id))?
-                .unwrap_or_default();
-            (k.state, k.updated_at) = (row.state, row.updated_at);
-            facts.push((k.id.clone(), k.state.clone(), k.updated_at));
-        }
-        if facts.is_empty() || gh::in_flight(&facts).is_some() {
+        let Some(settled) = settled.iter().find(|s| s.slug == slug && s.number == i.number) else {
             continue;
-        }
+        };
+        let ext_ref = format!("github:{slug}#{}", i.number);
         let answer = gh::reopen_event_of(http, api, slug, i.number).and_then(|event| {
             let Some(event) = event else { return Ok(None) };
-            let refile = matches!(
-                gh::reopen_verdict(&facts, Some(event.at)),
-                gh::Reopen::Refile { .. }
-            );
+            let refile = event.at > settled.last_write;
             let has_access = refile
                 && !event.actor.is_empty()
                 && gh::actor_has_access(http, api, slug, &event.actor);
@@ -1026,6 +1009,41 @@ mod tests {
         ));
         let woken = (row.wake)(&Pins(BTreeMap::new()), runtime::Wake::default());
         assert!(woken.keys, "a store change wakes the run");
+    }
+
+    #[test_id(tawdwf2)]
+    #[test]
+    fn the_observe_reads_a_reopen_only_for_an_issue_the_decider_names_settled() {
+        struct Recording(std::cell::RefCell<Vec<String>>);
+        impl gh_intake::ports::Http for Recording {
+            fn get(&self, url: &str, _timeout_secs: u64) -> Result<(u16, Vec<u8>), String> {
+                self.0.borrow_mut().push(url.to_string());
+                Ok((200, b"[]".to_vec()))
+            }
+        }
+        let issue = gh_intake::model::GhIssue {
+            number: 7,
+            title: String::new(),
+            body: String::new(),
+            login: String::new(),
+            user_type: String::new(),
+            labels: vec![],
+            association: String::new(),
+            reopened: true,
+        };
+        let http = Recording(Default::default());
+        let none = reopen_answers(&http, "api", "o/r", std::slice::from_ref(&issue), &[]);
+        assert_eq!(none, Ok(vec![]));
+        assert!(http.0.borrow().is_empty(), "an unsettled reopen costs no call");
+
+        let other_repo = Settled { slug: "o/other".into(), number: 7, last_write: 0 };
+        reopen_answers(&http, "api", "o/r", std::slice::from_ref(&issue), &[other_repo]).unwrap();
+        assert!(http.0.borrow().is_empty(), "another repository's settled issue names none here");
+
+        let named = Settled { slug: "o/r".into(), number: 7, last_write: 0 };
+        reopen_answers(&http, "api", "o/r", std::slice::from_ref(&issue), &[named]).unwrap();
+        assert_eq!(http.0.borrow().len(), 1);
+        assert!(http.0.borrow()[0].contains("issues/7/events"));
     }
 
     #[test_id(tsc2igk)]

@@ -1,14 +1,16 @@
 //! A turn of the decision: what wakes it, what an answer to a request makes of the carry, and the
 //! effects asked for from a judged snapshot.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use conditions::resend;
 use decider::{Asked, Decision, Effect, Input, Outcome, Request};
 
 use super::judge::{keeping_the_end, publication, retry_by, standing, unclaimable, Topics};
+use super::text::{in_flight, BeadFact};
 use super::{
-    not_created, Act, Carry, Config, DoorRefused, Filing, ObserveIn, Pinned, Ref, Refusal, Snapshot, FILE_WORK, NAME, OBSERVE, OBSERVE_DEADLINE_MS, PUBLISH, REFS, RETRY_MS,
+    not_created, Act, Carry, Config, DoorRefused, Filing, ObserveIn, Pages, Pinned, Ref, Refusal, Settled, Snapshot, FILE_WORK, LIFECYCLE, NAME, NO_IDS, OBSERVE,
+    OBSERVE_DEADLINE_MS, PUBLISH, REFS, RETRY_MS,
 };
 
 type In<'a> = Input<'a, Carry, Config>;
@@ -62,6 +64,55 @@ fn refs_of(printed: &str) -> Result<Vec<Ref>, String> {
         .collect())
 }
 
+/// The lifecycle rows the declared read printed: (id, state, last write in epoch seconds). A row
+/// whose stamp does not read is never older than a reopen.
+fn rows_of(printed: &str) -> Result<Vec<BeadFact>, String> {
+    let v: serde_json::Value =
+        serde_json::from_str(printed).map_err(|e| format!("{LIFECYCLE} is not JSON: {e}"))?;
+    let rows = v.as_array().ok_or_else(|| format!("{LIFECYCLE} is no list"))?;
+    Ok(rows
+        .iter()
+        .filter_map(|r| {
+            let stamp = &r["updated_at"];
+            let at = stamp
+                .as_u64()
+                .or_else(|| stamp.as_str().and_then(|t| t.parse().ok()))
+                .unwrap_or(u64::MAX);
+            Some((r["bead_id"].as_str()?.to_string(), r["state"].as_str()?.to_string(), at))
+        })
+        .collect())
+}
+
+/// The lifecycle rows this turn was given, or `None` when the read did not answer.
+fn rows_given(input: &In) -> Option<Vec<BeadFact>> {
+    input.facts.ok()?.read(LIFECYCLE).and_then(rows_of).ok()
+}
+
+/// The issue a work ref names.
+fn issue_of(ext_ref: &str) -> Option<(String, u64)> {
+    let (slug, number) = ext_ref.strip_prefix("github:")?.rsplit_once('#')?;
+    Some((slug.to_string(), number.parse().ok()?))
+}
+
+/// The issues whose work beads the rows show all terminal.
+fn settled(refs: &[Ref], rows: &[BeadFact]) -> Vec<Settled> {
+    let mut beads: BTreeMap<(String, u64), Vec<BeadFact>> = BTreeMap::new();
+    for r in refs {
+        let Some(issue) = issue_of(&r.ext_ref) else { continue };
+        let row = rows.iter().find(|(id, ..)| *id == r.id);
+        beads.entry(issue).or_default().push(row.cloned().unwrap_or((r.id.clone(), String::new(), 0)));
+    }
+    beads
+        .into_iter()
+        .filter(|(_, facts)| in_flight(facts).is_none())
+        .map(|((slug, number), facts)| Settled {
+            slug,
+            number,
+            last_write: facts.iter().map(|b| b.2).max().unwrap_or(0),
+        })
+        .collect()
+}
+
 /// The carry with its retry asked for `RETRY_MS` on, and the wake that is the earlier of it and a
 /// due still ahead.
 fn retrying(input: &In, carry: Carry) -> Decision<Carry> {
@@ -92,6 +143,7 @@ pub fn woke(input: &In) -> Decision<Carry> {
         untrusted: carry.untrusted.clone(),
         open: carry.open.clone(),
         offline,
+        settled: rows_given(input).map_or(vec![], |rows| settled(&refs, &rows)),
         refs,
     };
     let body = conditions::asked_with(
@@ -162,12 +214,19 @@ fn request(act: &Act) -> Effect {
 /// The decision over what the observe read.
 fn judged(input: &In, snap: &Snapshot) -> Decision<Carry> {
     let carry = input.carried;
+    let rows = rows_given(input);
+    let snap = &with_rows(snap, rows.as_deref());
     let (mut next, acts, refused) = super::judge(carry, snap);
     next.look_at = if snap.offline {
         carry.look_at
     } else {
         super::judge::look_after_ms(&next, snap, refused.is_some()).map(|ms| input.now_ms + ms)
     };
+    let (asking, uncovered) = asking_of(snap, &carry.asking);
+    next.asking = asking;
+    if uncovered || (rows.is_none() && next.asking != NO_IDS) {
+        next.look_at = retry_by(&next, input.now_ms, input.now_ms + if uncovered { 0 } else { RETRY_MS });
+    }
     let scope = input
         .config
         .0
@@ -205,11 +264,54 @@ fn judged(input: &In, snap: &Snapshot) -> Decision<Carry> {
         })
         .collect();
     effects.extend(published.map(Effect::Publish));
+    let only_asking = Carry { asking: carry.asking.clone(), ..next.clone() } == *carry;
+    if only_asking && next.asking != carry.asking {
+        effects.push(Effect::CarryUnjournaled);
+    }
     Decision {
         effects,
         next_wake_ms: next.look_at,
         carry: next,
     }
+}
+
+/// The snapshot with each work bead's state and last write put on it from the declared read; a
+/// bead the read holds no row for has none. Unchanged when the read did not answer.
+fn with_rows(snap: &Snapshot, rows: Option<&[BeadFact]>) -> Snapshot {
+    let mut snap = snap.clone();
+    let Some(rows) = rows else { return snap };
+    for k in snap.store.iter_mut().filter(|k| k.ext_ref.starts_with("github:")) {
+        let (state, at) = rows
+            .iter()
+            .find(|(id, ..)| *id == k.id)
+            .map_or((String::new(), 0), |(_, state, at)| (state.clone(), *at));
+        (k.state, k.updated_at) = (state, at);
+    }
+    snap
+}
+
+/// The ids the next turn's read asks for: every work bead of an issue the pages show reopened;
+/// and whether any is one the turn's own read did not ask for.
+fn asking_of(snap: &Snapshot, asked: &str) -> (String, bool) {
+    let reopened: BTreeSet<(&str, u64)> = snap
+        .pages
+        .iter()
+        .filter_map(|(slug, pages)| match pages {
+            Pages::Issues(issues) => Some((slug.as_str(), issues)),
+            _ => None,
+        })
+        .flat_map(|(slug, issues)| issues.iter().filter(|i| i.reopened).map(move |i| (slug, i.number)))
+        .collect();
+    let want: BTreeSet<&str> = snap
+        .store
+        .iter()
+        .filter(|k| issue_of(&k.ext_ref).is_some_and(|(slug, n)| reopened.contains(&(slug.as_str(), n))))
+        .map(|k| k.id.as_str())
+        .collect();
+    let held: BTreeSet<&str> = asked.split(',').filter(|i| *i != NO_IDS).collect();
+    let uncovered = !want.is_subset(&held);
+    let ids = want.into_iter().collect::<Vec<_>>().join(",");
+    (if ids.is_empty() { NO_IDS.to_string() } else { ids }, uncovered)
 }
 
 /// The ref and refusal an answer to a filing brings: a filing the door refused, or a `file_work`
