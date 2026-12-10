@@ -848,30 +848,42 @@ fn every_move_of_the_table_is_made_and_every_other_is_refused_naming_the_state()
         .contains("unrecorded"));
 }
 
-#[test_id(tm0vy4j)]
-#[test]
-fn the_screen_walks_a_bead_through_each_move_of_the_table_as_its_findings_come_and_go() {
+/// The decider's turn on a bead standing at `from` for `tip`, whose candidate has a finding when
+/// `broken`; the state it leaves the bead in.
+fn left_by_a_turn(from: Sifted, broken: bool) -> Sifted {
     let mut carry = Carry::default();
-    let mut seen = vec![];
-    for round in 0..8 {
-        let broken = round % 4 != 3;
-        let tip = format!("t{round}");
-        let mut one = repo(&[("a", &tip)]);
-        if broken {
-            one.candidates.get_mut("a").unwrap().stacked_on = vec!["pre".into()];
-            one.prereq_state.insert("pre".into(), "REWORK".into());
-        }
-        let before = carry.beads.get("a").map_or(Sifted::Unrecorded, |b| b.0);
-        carry = observed(&snap(one), &carry).carry;
-        let after = carry.beads.get("a").map_or(Sifted::Unrecorded, |b| b.0);
-        if before != after {
-            seen.push((before, after));
-        }
-        carry.sent.clear();
+    carry.beads.insert("a".into(), (from, "old".into()));
+    let mut one = repo(&[("a", "t1")]);
+    if broken {
+        one.candidates.get_mut("a").unwrap().stacked_on = vec!["pre".into()];
+        one.prereq_state.insert("pre".into(), "REWORK".into());
     }
-    assert!(!seen.is_empty());
-    for step in seen {
-        assert!(MOVES.contains(&step), "{step:?} is not a move of the table");
+    observed(&snap(one), &carry).carry.beads["a"].0
+}
+
+#[test_id(t3g57ot)]
+#[test]
+fn the_decider_makes_each_move_of_the_table_that_a_screen_can_make_and_none_to_mending() {
+    let mut made = vec![];
+    for (from, to) in MOVES.iter().copied() {
+        if to == Sifted::Mending {
+            continue;
+        }
+        let broken = !matches!(to, Sifted::Screened);
+        assert_eq!(left_by_a_turn(from, broken), to, "{from:?} -> {to:?}");
+        made.push((from, to));
+    }
+    assert_eq!(
+        made.len(),
+        MOVES.len() - 7,
+        "every state moves to mending, which only a mender asks"
+    );
+    for from in states() {
+        let after = left_by_a_turn(from, true);
+        assert!(
+            MOVES.contains(&(from, after)),
+            "{from:?} left a bead {after:?}, which the table does not allow"
+        );
     }
 }
 

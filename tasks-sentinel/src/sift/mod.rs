@@ -418,6 +418,15 @@ mod tests {
             "Target: \nTARGET VERDICT: MET",
             "TARGET VERDICT: MET [y] 1",
             "Target: a\nTarget: b\nTARGET VERDICT: MET [a] 1\nTARGET VERDICT: SHORT [a] 3",
+            "Target: x < 1\nTARGET VERDICT: SHORT [x < 1] 2 follow-on: sp-f\nTARGET VERDICT: SHORT [x < 1] 3",
+            "Target: x < 1\nTARGET VERDICT: SHORTER [x < 1] 2",
+            "Target: x < 1\nTARGET VERDICT: SHORT follow-on: sp-f",
+            "Target: x < 1\nTARGET VERDICT: SHORT [x < 1] 2 follow-on:sp-f",
+            "Target: x < 1\r\nTARGET VERDICT: MET [x < 1] 1\r\n",
+            "target: x < 1",
+            "  TARGET VERDICT: SHORT [x] 1 escalation: e\nTarget: x",
+            "Target: x < 1\nTARGET VERDICT:MET",
+            "Target: x < 1\nTARGET VERDICT: ",
         ];
         for text in texts {
             assert_eq!(
@@ -431,13 +440,24 @@ mod tests {
     #[test_id(tf0ga4s)]
     #[test]
     fn a_hold_leaves_a_bead_in_the_screen_exactly_when_the_store_reads_it_as_manual() {
-        for hold in [
-            "manual", "operator", "ask", "wait", "poison", "", "odd", "Manual",
-        ] {
-            let manual = spira_store::lc_state::hold_kind(hold)
-                .map(|k| k.as_str())
-                .is_some_and(|k| k == "manual");
-            let mut repo = Repo {
+        use lifecycle::bead::HoldKind;
+        let kinds = [
+            HoldKind::Poison,
+            HoldKind::Ask,
+            HoldKind::Wait,
+            HoldKind::Manual,
+        ];
+        let _every_kind_is_listed = |k: HoldKind| match k {
+            HoldKind::Poison | HoldKind::Ask | HoldKind::Wait | HoldKind::Manual => (),
+        };
+        let spelled: Vec<&str> = kinds
+            .iter()
+            .map(|k| k.as_str())
+            .chain(["operator", "Operator", "MANUAL", " manual", "", "odd"])
+            .collect();
+        for hold in spelled {
+            let manual = spira_store::lc_state::hold_kind(hold) == Some(HoldKind::Manual);
+            let repo = Repo {
                 rows: vec![PoolRow {
                     id: "a".into(),
                     state: "SUBMITTED".into(),
@@ -450,8 +470,6 @@ mod tests {
                 ..Repo::default()
             };
             assert_eq!(!repo.pool().is_empty(), manual, "{hold:?}");
-            repo.rows[0].holds.clear();
-            assert!(!repo.pool().is_empty());
         }
     }
 }

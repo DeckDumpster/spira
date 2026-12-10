@@ -808,13 +808,15 @@ impl Decide {
                 lost_at_restart: true
             }
         );
+        if !matches!(outcome, Answer::Succeeded(_)) && !lost {
+            wake = Some(input.now_ms + CADENCE_MS);
+        }
         let write = serde_json::from_str::<Write>(&asked.input).ok();
         match (asked.name.as_str(), outcome) {
             (OBSERVE, Answer::Succeeded(body)) => match serde_json::from_str::<Snapshot>(body) {
                 Ok(snap) => return self.observed(input, &snap),
                 Err(_) => wake = Some(input.now_ms + CADENCE_MS),
             },
-            (OBSERVE, _) if !lost => wake = Some(input.now_ms + CADENCE_MS),
             (FETCH_BASE, Answer::Succeeded(_)) => return self.observe(input),
             (RECORD_PASS, Answer::Succeeded(_)) => {
                 if let Some(w) = &write {
