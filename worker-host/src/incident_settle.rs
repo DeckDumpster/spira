@@ -37,7 +37,9 @@ pub fn observe(env: &Env, input: &str) -> Result<String, String> {
     let (home_repo, release) = (cfg("SPIRA_HOME_REPO")?, cfg("SPIRA_RELEASE")?);
     let home = spira_config::resolve::locate_home_for_process()?;
     let bd = incident::real::RealBd {
-        lc: Some(spira_store::lc_call::LcClient::socket(env.lc_socket.clone())),
+        lc: Some(spira_store::lc_call::LcClient::socket(
+            env.lc_socket.clone(),
+        )),
     };
     let settler = incident::settle_real::RealSettler {
         bd: &bd,

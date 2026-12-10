@@ -305,25 +305,41 @@ fn the_running_program_reads_the_mail_answers_observe_from_the_maildir_and_keeps
     let w = world();
     let effects = effects_over(&w, true);
     let observe = |mail_only: bool| {
-        let input = serde_json::json!({"mail_only": mail_only, "readers": format!("{MAILBOX}=wake")}).to_string();
-        let said = ask(&effects, deciders::mail_answers::OBSERVE, &input).expect("the observe is answered");
+        let input =
+            serde_json::json!({"mail_only": mail_only, "readers": format!("{MAILBOX}=wake")})
+                .to_string();
+        let said = ask(&effects, deciders::mail_answers::OBSERVE, &input)
+            .expect("the observe is answered");
         serde_json::from_str::<serde_json::Value>(&said).unwrap()
     };
     let seen = observe(true);
     assert_eq!(seen["replies"], serde_json::json!([]));
-    let unread = seen["unread"][MAILBOX].as_object().expect("the mailbox is read");
+    let unread = seen["unread"][MAILBOX]
+        .as_object()
+        .expect("the mailbox is read");
     assert_eq!(unread.len(), 1, "{seen}");
     assert_eq!(unread["1.fixture"]["subject"], "one", "{seen}");
-    assert_eq!(observe(false)["replies"], serde_json::json!([]), "no reply is owed an answer");
+    assert_eq!(
+        observe(false)["replies"],
+        serde_json::json!([]),
+        "no reply is owed an answer"
+    );
     let job = serde_json::json!({"key": "m1", "step": "close"}).to_string();
-    assert_eq!(ask(&effects, deciders::mail_answers::MARK, &job).unwrap(), "m1/close");
+    assert_eq!(
+        ask(&effects, deciders::mail_answers::MARK, &job).unwrap(),
+        "m1/close"
+    );
     let ledger = w.root.path().join("run/mail-reconcile");
-    assert!(std::fs::read_dir(&ledger).unwrap().next().is_some(), "the step is in the ledger");
+    assert!(
+        std::fs::read_dir(&ledger).unwrap().next().is_some(),
+        "the step is in the ledger"
+    );
 }
 
 #[test_id(tr7c5ja)]
 #[test]
-fn with_the_program_not_running_each_mail_answers_request_fails_naming_it_and_another_request_runs() {
+fn with_the_program_not_running_each_mail_answers_request_fails_naming_it_and_another_request_runs()
+{
     let w = world();
     let effects = effects_over(&w, false);
     for name in [
@@ -339,5 +355,8 @@ fn with_the_program_not_running_each_mail_answers_request_fails_naming_it_and_an
         assert!(why.contains(WORKER), "{name}: {why}");
     }
     let ran = ask(&effects, runtime::heartbeat::PING, "");
-    assert!(!ran.as_ref().is_err_and(|e| e.contains(WORKER)), "a request no program serves still runs: {ran:?}");
+    assert!(
+        !ran.as_ref().is_err_and(|e| e.contains(WORKER)),
+        "a request no program serves still runs: {ran:?}"
+    );
 }

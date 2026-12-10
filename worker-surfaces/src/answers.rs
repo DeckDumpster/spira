@@ -79,7 +79,11 @@ fn bd(j: &Job) -> Result<mail::bead::BdCli, String> {
 
 pub fn note(env: &Env, input: &str) -> Result<String, String> {
     step(env, input, |j, _| {
-        let bead = if j.step == "note-work" { &j.work_bead } else { &j.bead };
+        let bead = if j.step == "note-work" {
+            &j.work_bead
+        } else {
+            &j.bead
+        };
         mail::bead::note(&bd(j)?, bead, &j.text).map(|_| false)
     })
 }

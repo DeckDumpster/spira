@@ -18,7 +18,9 @@ pub fn attempt(run_dir: &Path, input: &str) -> Result<String, String> {
     let outcome = if v["delivered"].as_bool() == Some(true) {
         tsd::alarm::Outcome::Delivered { id: s("id") }
     } else {
-        tsd::alarm::Outcome::Failed { reason: s("reason") }
+        tsd::alarm::Outcome::Failed {
+            reason: s("reason"),
+        }
     };
     let a = tsd::alarm::Attempt {
         at: v["at"].as_u64().unwrap_or(0),

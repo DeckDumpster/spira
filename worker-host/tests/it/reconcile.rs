@@ -35,7 +35,10 @@ fn world(up: bool) -> World {
     let home = spira_config::resolve::locate_home_for_process().unwrap();
     let program = Program {
         env: vec![
-            (spira_config::process::TOML_ENV, toml.to_string_lossy().into_owned()),
+            (
+                spira_config::process::TOML_ENV,
+                toml.to_string_lossy().into_owned(),
+            ),
             ("SPIRA_HOME", home.to_string_lossy().into_owned()),
             ("PATH", std::env::var("PATH").unwrap_or_default()),
         ],
@@ -67,7 +70,8 @@ fn world(up: bool) -> World {
 
 fn ask(w: &World, name: &str, input: &str) -> Result<String, String> {
     use runtime::host::EffectRunner;
-    w.effects.run(name, &EffectSpec::keyed(name, name, input, 10_000))
+    w.effects
+        .run(name, &EffectSpec::keyed(name, name, input, 10_000))
 }
 
 const ASK_JOB: &str = r#"{"id":"sp-ask1","work":"sp-work1","reason":"done"}"#;
@@ -79,10 +83,16 @@ fn the_running_program_answers_each_request_the_incident_and_content_and_ask_row
     let log = w.run.join("settle.log");
     let said = ask(&w, "incident.alarms.observe", "{}").expect("the alarms observe is answered");
     assert!(said.contains("\"attempts\""), "{said}");
-    assert_eq!(ask(&w, "incident.settle.observe", r#"{"incidents":[]}"#).unwrap(), r#"{"incidents":[]}"#);
+    assert_eq!(
+        ask(&w, "incident.settle.observe", r#"{"incidents":[]}"#).unwrap(),
+        r#"{"incidents":[]}"#
+    );
     let line = serde_json::json!({"text": "settle: waiting sp-i: why", "log": log}).to_string();
     assert_eq!(ask(&w, "incident.settle.log", &line).unwrap(), "logged");
-    assert_eq!(std::fs::read_to_string(&log).unwrap(), "settle: waiting sp-i: why\n");
+    assert_eq!(
+        std::fs::read_to_string(&log).unwrap(),
+        "settle: waiting sp-i: why\n"
+    );
     let head = ask(&w, "content.close.observe", "head:7").expect("the head is answered");
     assert!(head.contains("\"through_seq\":7"), "{head}");
     let refused = ask(&w, "content.close.close", r#"{"id":"-x"}"#).unwrap_err();
@@ -90,13 +100,17 @@ fn the_running_program_answers_each_request_the_incident_and_content_and_ask_row
     for name in ["asks.verify.close", "asks.verify.withdraw"] {
         let why = ask(&w, name, ASK_JOB).unwrap_err();
         assert!(why.contains("sp-ask1"), "{name}: {why}");
-        assert!(!why.contains("not running"), "{name}: the program ran it: {why}");
+        assert!(
+            !why.contains("not running"),
+            "{name}: the program ran it: {why}"
+        );
     }
 }
 
 #[test_id(tz1x8fm)]
 #[test]
-fn with_the_program_not_running_each_request_fails_naming_it_and_a_request_no_program_serves_still_runs() {
+fn with_the_program_not_running_each_request_fails_naming_it_and_a_request_no_program_serves_still_runs(
+) {
     let w = world(false);
     for (name, input) in [
         ("incident.alarms.observe", "{}"),
@@ -112,5 +126,8 @@ fn with_the_program_not_running_each_request_fails_naming_it_and_a_request_no_pr
     }
     let other = format!("{OTHER_TASK}.observe");
     let ran = ask(&w, &other, "");
-    assert!(!ran.as_ref().is_err_and(|e| e.contains(PROGRAM)), "{other}: {ran:?}");
+    assert!(
+        !ran.as_ref().is_err_and(|e| e.contains(PROGRAM)),
+        "{other}: {ran:?}"
+    );
 }

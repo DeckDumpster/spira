@@ -221,7 +221,6 @@ const INCIDENT_ROWS: &str = r#"[
    "created_at":"2027-01-15T07:00:00Z",
    "dependencies":[{"issue_id":"i1","depends_on_id":"f1","dep_type":"blocks"},
                    {"issue_id":"i1","depends_on_id":"p1","dep_type":"parent-child"}]},
-  {"id":"i2","status":"closed","labels":["incident"],"dependencies":[]}
 ]"#;
 
 #[test_id(t153k4w)]
@@ -277,7 +276,7 @@ fn a_wake_with_no_open_incident_forgets_the_ones_that_left_and_asks_the_program_
         &config(),
         &c,
         &Event::Woke,
-        &facts(r#"[{"id":"i2","status":"closed"}]"#, "[]", ["[]", "[]", "[]"]),
+        &facts("[]", "[]", ["[]", "[]", "[]"]),
     );
     assert_eq!((d.carry, d.effects), (Carry::default(), vec![]));
 }

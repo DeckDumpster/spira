@@ -89,8 +89,14 @@ pub const TABLE: &[(&str, Runner)] = &[
     }),
     (deciders::asks_verify::CHECK, crate::asks_verify::check),
     (deciders::asks_verify::CLOSE, crate::asks_verify::close),
-    (deciders::asks_verify::WITHDRAW, crate::asks_verify::withdraw),
-    (deciders::content_close::OBSERVE, crate::content_close::observe),
+    (
+        deciders::asks_verify::WITHDRAW,
+        crate::asks_verify::withdraw,
+    ),
+    (
+        deciders::content_close::OBSERVE,
+        crate::content_close::observe,
+    ),
     (deciders::content_close::CLOSE, crate::content_close::close),
     (runtime_watchers::overrides::APPLY, |env, _input| {
         wiki_git::overrides_apply(&env.overrides_dir, &env.overrides_held)

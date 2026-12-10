@@ -3,7 +3,7 @@
 //! double over the maildir, each step asked and its answer recorded in the ledger; and a reply
 //! half applied when the scheduler restarted, finished with each step made once.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 use std::sync::{Arc, Mutex};
 
 use deciders::mail_answers::{
@@ -132,36 +132,9 @@ fn the_directory_alone_declares_the_stream_the_pools_and_every_request_the_row_a
 
 #[test_id(txd2b6f)]
 #[test]
-fn the_row_wakes_on_the_mailbox_directories_under_the_mail_root() {
-    use decider::Decider;
-    struct Pins(BTreeMap<String, String>);
-    impl task_kernel::Settings for Pins {
-        fn task_config(&self) -> &BTreeMap<String, String> {
-            &self.0
-        }
-        fn run_dir(&self) -> &std::path::Path {
-            std::path::Path::new("")
-        }
-        fn queue_dir(&self) -> &std::path::Path {
-            std::path::Path::new("")
-        }
-        fn repo_map(&self) -> &std::path::Path {
-            std::path::Path::new("")
-        }
-        fn wiki(&self) -> &std::path::Path {
-            std::path::Path::new("")
-        }
-        fn observing(&self, _: &str) -> bool {
-            false
-        }
-    }
-    let root = testkit::TempDir::new("mail-watch");
-    std::fs::create_dir_all(root.path().join("ann/new")).unwrap();
-    let pins = Pins(BTreeMap::from([("SPIRA_MAIL".to_string(), root.path().display().to_string())]));
-    let watched = task_kernel::decide::watched::<Decide, _>(&pins);
-    for dir in [root.path().to_path_buf(), root.path().join("ann"), root.path().join("ann/new")] {
-        assert!(watched.contains(&dir), "{dir:?} in {watched:?}");
-    }
+fn the_row_wakes_on_the_mailbox_directories_under_the_mail_root_and_hears_a_delivery() {
+    use decider::{Decider, Watch};
+    assert_eq!(Decide::WATCHES, [Watch::PathTreeTo("SPIRA_MAIL", 2)]);
     assert_eq!(Decide::HEARS, [ARRIVED]);
 }
 

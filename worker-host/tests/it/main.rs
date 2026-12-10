@@ -18,9 +18,9 @@ use runtime::host::VirtualDriver;
 use runtime::ports::{Clock, VirtualClock};
 use runtime::{Engine, MemJournal};
 
+use deciders::asks_verify;
 use runtime_host::programs::{Child, Hosted, Spawn, Started};
 use spira_runtime::{Effects, Settings};
-use deciders::asks_verify;
 use testkit::lc_store::LcStore;
 
 pub(crate) const PROGRAM: &str = "worker-host";

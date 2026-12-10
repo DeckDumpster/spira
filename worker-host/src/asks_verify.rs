@@ -18,7 +18,14 @@ pub fn close(env: &Env, input: &str) -> Result<String, String> {
     let (lc, j) = (store(env), job(input));
     let r = lc
         .call_stdin(
-            &["close", j.id.as_str(), "--reason-file", "-", "--actor", "claude"],
+            &[
+                "close",
+                j.id.as_str(),
+                "--reason-file",
+                "-",
+                "--actor",
+                "claude",
+            ],
             &j.reason,
         )
         .map_err(|why| format!("{}: {why}", j.id))?;

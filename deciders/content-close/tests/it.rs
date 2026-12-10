@@ -93,6 +93,9 @@ fn rig_at(head: u64, skew: impl Fn(&str) -> Result<String, String> + Send + Sync
     (rig, asked)
 }
 
+/// A store call's argv and what the store answered.
+type Called = (Vec<String>, Result<String, String>);
+
 fn names(asked: &Asked) -> Vec<String> {
     asked.lock().unwrap().iter().map(|(n, _)| n.clone()).collect()
 }
@@ -172,7 +175,7 @@ fn a_red_skew_check_closes_nothing_and_the_batch_stays_owed_to_the_next_scan() {
 fn the_skew_check_runs_on_a_served_store_as_the_scheduler_runs_it_and_a_store_that_cannot_tell_closes_nothing() {
     let store = LcStore::serving("content-close-it");
     let socket = store.socket().to_path_buf();
-    let calls: Arc<Mutex<Vec<(Vec<String>, Result<String, String>)>>> = Arc::default();
+    let calls: Arc<Mutex<Vec<Called>>> = Arc::default();
     let kept = calls.clone();
     let (mut rig, asked) = rig_at(9, move |input| {
         let answer = runtime::ports::task_scope::as_task(NAME, || store_call(&socket, FETCH_BOUND, input));

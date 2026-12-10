@@ -6,13 +6,13 @@
 #[macro_use]
 extern crate spira_test_id;
 
+pub mod asks_verify;
 pub mod backup_age;
+pub mod content_close;
 pub mod design_pages;
 pub mod dwarf_usage;
 pub mod env;
 pub mod exec;
-pub mod asks_verify;
-pub mod content_close;
 pub mod incident_alarms;
 pub mod incident_settle;
 pub mod run;

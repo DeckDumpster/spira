@@ -29,7 +29,7 @@ fn config() -> Vec<(&'static str, &'static str)> {
         ("SPIRA_DB", "db-pin"),
         ("SPIRA_INCIDENT_LABEL", LABEL),
         ("SPIRA_INCIDENT_LOG", "log-pin"),
-        (RELEASES_KEY, "/pinned/releases"),
+        (RELEASES_KEY, "pinned/releases"),
         ("SPIRA_HOME_REPO", "repo-pin"),
         ("SPIRA_RELEASE", "release-pin"),
     ]
@@ -164,10 +164,10 @@ fn the_row_wakes_on_the_release_directory_the_key_names() {
             false
         }
     }
-    let pins = Pins(BTreeMap::from([(RELEASES_KEY.to_string(), "/pinned/releases".to_string())]));
+    let pins = Pins(BTreeMap::from([(RELEASES_KEY.to_string(), "pinned/releases".to_string())]));
     assert_eq!(
         task_kernel::decide::watched::<Decide, _>(&pins),
-        [std::path::PathBuf::from("/pinned/releases")]
+        [std::path::PathBuf::from("pinned/releases")]
     );
 }
 
@@ -201,7 +201,7 @@ fn a_wake_decides_from_the_incident_and_fix_rows_it_is_handed_and_asks_the_store
 fn a_close_the_store_refuses_reopens_the_incident_and_the_next_wake_asks_it_again() {
     let (mut rig, writes, _) = rig_with(|_| Err("store: refused".into()));
     let (stream, tick) = boot();
-    rig.tick(stream.clone(), tick.clone()).expect("the tick runs");
+    rig.tick(stream, tick).expect("the tick runs");
     assert_eq!(requested(&rig, LOG), 0, "a refused close logs nothing");
     rig.advance(46_000).expect("the cadence passes");
     assert_eq!(writes.lock().unwrap().len(), 2, "the second wake closes again");
@@ -212,7 +212,7 @@ fn a_close_the_store_refuses_reopens_the_incident_and_the_next_wake_asks_it_agai
 fn an_incident_the_earlier_release_journaled_as_closing_is_not_closed_a_second_time() {
     let (stream, tick) = boot();
     let (mut fresh, fresh_writes, _) = rig();
-    fresh.tick(stream.clone(), tick.clone()).expect("the tick runs");
+    fresh.tick(stream, tick.clone()).expect("the tick runs");
     assert_eq!(fresh_writes.lock().unwrap().len(), 1);
 
     let (mut resumed, writes, _) = rig();

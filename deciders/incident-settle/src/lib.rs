@@ -363,16 +363,22 @@ fn line(config: &Config, now_ms: u64, text: String) -> Effect {
 }
 
 fn close_call(id: &str, evidence: &str, cleared: bool) -> Effect {
-    let mut argv = vec!["close", id, "--reason-file", "-", "--actor", "incident"];
-    if cleared {
-        argv.push("--cleared");
-    }
-    Effect::Request(Request::store_call_with_body(
-        &format!("{id}:close"),
-        &argv,
-        evidence,
-        CLOSE_DEADLINE_MS,
-    ))
+    let key = format!("{id}:close");
+    Effect::Request(if cleared {
+        Request::store_call_with_body(
+            &key,
+            &["close", id, "--reason-file", "-", "--actor", "incident", "--cleared"],
+            evidence,
+            CLOSE_DEADLINE_MS,
+        )
+    } else {
+        Request::store_call_with_body(
+            &key,
+            &["close", id, "--reason-file", "-", "--actor", "incident"],
+            evidence,
+            CLOSE_DEADLINE_MS,
+        )
+    })
 }
 
 fn note_call(id: &str, label: &str, note: &str) -> Effect {
@@ -648,7 +654,6 @@ fn looked(facts: &Facts) -> Result<Look, String> {
     };
     let incidents = rows(facts, INCIDENTS)?
         .iter()
-        .filter(|r| text(r, "status") == "open")
         .map(|r| LookInc {
             id: text(r, "id"),
             external_ref: text(r, "external_ref"),
@@ -680,7 +685,7 @@ impl Decide {
             argv.push(Arg::Ids(vec![(from.to_string(), pick)]));
             argv
         };
-        let mut incidents = text(&["content", "list", "--limit", "0", "--json", "--label-any"]);
+        let mut incidents = text(&["content", "list", "--limit", "0", "--json", "--status", "open", "--label-any"]);
         incidents.push(Arg::text(label));
         let mut asks = vec![
             Ask::read(INCIDENTS, incidents),
