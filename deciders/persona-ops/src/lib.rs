@@ -171,7 +171,9 @@ struct Said {
     payload: String,
 }
 
+/// The shape a pass message must have, every field required, though only the prompt is read.
 #[derive(Deserialize)]
+#[allow(dead_code)]
 #[serde(tag = "state", rename_all = "lowercase")]
 enum Pass {
     Finished { at: u64, session: String },
