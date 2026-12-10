@@ -242,7 +242,6 @@ from the snapshot and its saved state and requests `watch.publish`.
 | `bead-sweep` | `lifecycle/`, `readiness/`, `planning/`, cadence | classifies every live bead (OK, BLOCKED, HELD, ASK, SUSPECT); repairs an open bead with no lifecycle row | `watch/bead-sweep/<id>` |
 | `overrides` | boot, end of a landing, cadence | runs `overrides.sh apply`; the cadence pass is a probe | `watch/overrides/all` while the pass fails |
 | `readiness-dependents` | `lifecycle/` | has the dependents of each changed record judged again | none |
-| `reconciler` | declared prefixes, files and units; backstop | the row engine: one step per duty | none; store rows and incidents |
 | `hold-sweep` | `lifecycle/`, `readiness/`, `planning/`, branch refs, verdict files | lifts, nudges and files for held beads | none; store rows |
 | `flow.watch` | `lifecycle/`, `planning/`, its files, its own deadlines | the flow pass: backlog trend, velocity, dwell, round health; one mail per confirmed gap | none; mail and `reconciler-status` rows |
 

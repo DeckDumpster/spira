@@ -100,7 +100,6 @@ pub mod red_tip_record;
 pub mod registry;
 pub mod release_env;
 pub mod release_skew;
-pub mod release_tag;
 pub mod rename;
 pub mod repo_admin;
 pub mod repos;

@@ -267,6 +267,187 @@ fn an_attribution_that_found_the_round_abandoned_ends_without_a_verdict() {
     assert_eq!(state_of(&d.carry), State::Idle);
 }
 
+fn red_round() -> Round {
+    Round {
+        phase: "attributing".into(),
+        red: true,
+        ..super::undriven::undriven_round(500)
+    }
+}
+
+fn red_listed(round: Round, paused: Option<u64>) -> Repo {
+    Repo {
+        open_round: Some(round),
+        paused: paused.map(|_| "round B7: no outcome".to_string()),
+        paused_since: paused,
+        ..pooled(&[])
+    }
+}
+
+fn pauses(d: &Decision<Kept>) -> usize {
+    asked(d, PAUSE)
+}
+
+fn asked(d: &Decision<Kept>, effect: &str) -> usize {
+    names(d).iter().filter(|n| *n == effect).count()
+}
+
+/// A red undriven round attributed and ended with no outcome: the carry after its end, and the pauses written.
+fn ended_with_no_outcome() -> (Kept, usize) {
+    let adopted = observed(&Kept::default(), red_listed(red_round(), None));
+    assert_eq!(leg_asked(&adopted, CORPUS).why, ATTRIBUTE);
+    let ended = leg_ran(&adopted.carry, Exit::Code(0), "");
+    assert_eq!(pauses(&ended), 1);
+    (ended.carry, 1)
+}
+
+#[test_id(tsmccu6)]
+#[test]
+fn an_attribution_that_ended_with_no_outcome_is_not_attributed_again_on_the_same_inputs() {
+    let (mut carry, mut written) = ended_with_no_outcome();
+    let mut alarms = 0;
+    for _ in 0..3 {
+        let d = observed(&carry, red_listed(red_round(), Some(NOW / 1000)));
+        assert!(!names(&d).contains(&CORPUS.to_string()), "{:?}", names(&d));
+        written += pauses(&d);
+        alarms += asked(&d, PAUSE_ALARM);
+        assert_eq!(rc(&d.carry).pace.pause_lifts, 0);
+        carry = d.carry;
+    }
+    assert_eq!(written, 1);
+    assert_eq!(alarms, 1);
+}
+
+#[test_id(tbsfx3s)]
+#[test]
+fn a_pause_lift_admits_one_more_attribution_whose_own_no_outcome_pauses_once_more() {
+    let (mut carry, _) = ended_with_no_outcome();
+    let paused = observed(&carry, red_listed(red_round(), Some(NOW / 1000)));
+    carry = paused.carry;
+    let lifted = observed(&carry, red_listed(red_round(), None));
+    assert_eq!(leg_asked(&lifted, CORPUS).why, ATTRIBUTE);
+    let ended = leg_ran(&lifted.carry, Exit::Code(0), "");
+    assert_eq!(pauses(&ended), 1);
+    let mut carry = ended.carry;
+    let mut alarms = 0;
+    for _ in 0..3 {
+        let d = observed(&carry, red_listed(red_round(), Some(NOW / 1000 + 5)));
+        assert!(!names(&d).contains(&CORPUS.to_string()), "{:?}", names(&d));
+        assert_eq!(pauses(&d), 0);
+        alarms += asked(&d, PAUSE_ALARM);
+        carry = d.carry;
+    }
+    assert_eq!(alarms, 1);
+}
+
+#[test_id(t7m2wkp)]
+#[test]
+fn a_moved_round_head_admits_one_more_attribution() {
+    let (carry, _) = ended_with_no_outcome();
+    let moved = Round {
+        head: "h8".into(),
+        ..red_round()
+    };
+    let d = observed(&carry, red_listed(moved, Some(NOW / 1000)));
+    assert_eq!(leg_asked(&d, CORPUS).why, ATTRIBUTE);
+}
+
+#[test_id(txq5n9d)]
+#[test]
+fn changed_members_admit_one_more_attribution() {
+    let (carry, _) = ended_with_no_outcome();
+    let changed = Round {
+        members: vec!["b1".into(), "b2".into()],
+        tips: vec!["tip-b1".into(), "tip-b2".into()],
+        ..red_round()
+    };
+    let d = observed(&carry, red_listed(changed, Some(NOW / 1000)));
+    assert_eq!(leg_asked(&d, CORPUS).why, ATTRIBUTE);
+}
+
+#[test_id(twugyae)]
+#[test]
+fn a_refused_round_left_standing_past_the_orphan_wait_and_the_pause_bound_is_not_redriven() {
+    let policy = Policy::default();
+    let (mut carry, _) = ended_with_no_outcome();
+    let since = NOW / 1000;
+    let (mut written, mut abandons) = (0, 0);
+    for (step, paused) in [
+        (0, Some(since)),
+        (1, Some(since)),
+        (2, Some(since)),
+        (3, None),
+    ] {
+        let at = NOW + step * policy.orphan_wait_s * 1000;
+        let d = observed_at(&policy, &carry, red_listed(red_round(), paused), at);
+        for refused in [CORPUS, REDRIVE] {
+            assert!(
+                !names(&d).contains(&refused.to_string()),
+                "step {step}: {:?}",
+                names(&d)
+            );
+        }
+        if step < 2 {
+            assert_eq!(asked(&d, ABANDON), 0, "step {step}: {:?}", names(&d));
+        }
+        written += pauses(&d);
+        abandons += asked(&d, ABANDON);
+        carry = d.carry;
+    }
+    assert_eq!(written, 1, "only the machine's own lift past its bound");
+    assert_eq!(
+        abandons, 1,
+        "the lifted round abandoned once, so the lift cuts"
+    );
+}
+
+#[test_id(tp1v7ub)]
+#[test]
+fn a_refused_round_whose_pause_the_machine_lifted_is_abandoned_uncharged_and_not_attributed() {
+    let (carry, _) = ended_with_no_outcome();
+    let late = NOW / 1000 - 1000;
+    let lifting = observed(&carry, red_listed(red_round(), Some(late)));
+    assert_eq!(pauses(&lifting), 1, "the lift itself");
+    assert!(!names(&lifting).contains(&CORPUS.to_string()));
+    let abandon = leg_asked(&lifting, ABANDON);
+    assert_eq!(
+        (abandon.batch.as_str(), abandon.bead.as_str()),
+        ("B7", NO_DRIVER)
+    );
+    let mut carry = lifting.carry;
+    for _ in 0..2 {
+        let mut repo = red_listed(red_round(), None);
+        repo.in_flight = Some(vec![ABANDON.to_string()]);
+        let d = observed(&carry, repo);
+        for refused in [CORPUS, PAUSE, ABANDON] {
+            assert!(!names(&d).contains(&refused.to_string()), "{:?}", names(&d));
+        }
+        carry = d.carry;
+    }
+}
+
+#[test_id(thrsev4)]
+#[test]
+fn a_round_this_task_cut_whose_attribution_ended_with_no_outcome_is_refused_once_adopted() {
+    let attributing = round_attributing(&["b1"]);
+    let unit = rc(&attributing).leg.clone().expect("an attribution leg");
+    let store = facts(&super::listed("CI_RUNNING"), "[]");
+    let ended = turn(ran_heard(&unit, Exit::Code(0), ""), &attributing, &store);
+    assert_eq!(pauses(&ended), 1);
+    let as_listed = Round {
+        id: "B1".into(),
+        head: "head0".into(),
+        ..red_round()
+    };
+    let mut carry = ended.carry;
+    for _ in 0..3 {
+        let d = observed(&carry, red_listed(as_listed.clone(), Some(NOW / 1000)));
+        assert!(!names(&d).contains(&CORPUS.to_string()), "{:?}", names(&d));
+        assert_eq!(pauses(&d), 0);
+        carry = d.carry;
+    }
+}
+
 #[test_id(ttbak6l)]
 #[test]
 fn an_attribution_leg_the_unit_facts_show_exited_waits_for_its_own_unit_ran_and_outcome_line() {

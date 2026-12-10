@@ -9,10 +9,6 @@ impl runtime_watchers::Config for Settings {
         self.host.sweep_secs
     }
 
-    fn reconciler_backstop_secs(&self) -> u64 {
-        self.reconciler_backstop_secs
-    }
-
     fn watchers(&self) -> &runtime_watchers::config::WatcherConfigs {
         &self.watchers
     }
@@ -45,7 +41,6 @@ impl Effects {
     pub(crate) fn standing(&self) -> Standing<'_> {
         Standing {
             reconciler: &self.reconciler,
-            row_host: &self.row_host,
             world: &self.world,
             forge: &self.forge,
             mail: Some(self.reconciler_mail()),

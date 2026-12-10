@@ -283,6 +283,16 @@ impl Keep {
         out
     }
 
+    /// The step just recorded is expected to leave `gap`, not one less than it had.
+    pub fn expecting(&mut self, gap: f64) {
+        if let Some(step) = self.steps.last_mut() {
+            step.expected_gap = gap;
+        }
+        if let Some(awaiting) = self.awaiting.as_mut() {
+            awaiting.expected_gap = gap;
+        }
+    }
+
     /// Records the step taken on `gap`, which is judged `limits.backstop_ms` from now.
     pub fn stepped(&mut self, now: u64, gap: f64, row: &Row, limits: &Limits) {
         let expected_gap = (gap - 1.0).max(0.0);

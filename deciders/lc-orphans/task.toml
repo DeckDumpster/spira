@@ -1,0 +1,13 @@
+name = "lc-orphans"
+mode = "act"
+wakes = ["lifecycle/", "batches/"]
+reads = ["lifecycle/", "batches/"]
+effects = ["unit.live_rounds", "store.call"]
+keys = [
+    "SPIRA_RUNTIME_RECONCILER_BACKSTOP_SECS",
+    "SPIRA_RECONCILER_INEFFECTUAL_HANDOFF",
+    "SPIRA_RECONCILER_GRACE_SECS",
+    "SPIRA_INCIDENT_PRIORITY",
+    "SPIRA_INCIDENT_LABEL",
+    "SPIRA_SCOPE_LABEL",
+]

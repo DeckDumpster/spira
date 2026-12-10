@@ -57,7 +57,7 @@ contracts with the other groups. The crate lists below are the member tables of 
 | [Detection and repair](components/detection-and-repair.md) | The reconcilers, liveness and stall detectors, incidents and alarms, and disk reclaim. | `reconciler-engine`, `reconciler`, `reconciler-flow`, `desired-state`, `heimdall`, `czar-pass`, `strand`, `watchtower`, `perf-watch`, `watchd`, `incident`, `census`, `mimir-trigger`, `reclaim` |
 | [Messaging and law](components/messaging-and-law.md) | Publishing and subscribing to topics, mail and asks, statutes and runbooks. | `spira-pub`, `spira-sub`, `mail`, `spira-submission`, `rule`, `statute-check`, `sop` |
 | [Cockpit](components/cockpit.md) | The terminal layout, the collector and ops pane, ask tools and the review flows. | `cockpit-ops` (in `cockpit/ops`), `cockpit-collect`, `ctx-meter`, `cr`, `margin-client`, `design-review` |
-| [Intake](components/intake.md) | Work entering from forge issues, shared-crate releases, product hosts and runtimes leaving support. | `gh-intake`, `filings-collect`, `runtime-watch` |
+| [Intake](components/intake.md) | Work entering from forge issues, shared-crate releases, product hosts and runtimes leaving support. | `gh-intake`, `filings-collect` |
 | [Simulator](components/simulator.md) | The seeded virtual-time loop, effect doubles and scenarios. | `sim`, `spira-sim` (in `spira/sim`) |
 | [Scripts, units and workflows](components/scripts-units-and-workflows.md) | The shell layer, the unit templates, the CI workflows and the top-level files. | no crates; the directories `spira`, `systemd`, `.github/workflows`, `tools`, `.spira`, `.config` |
 

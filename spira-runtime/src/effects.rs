@@ -19,8 +19,6 @@ pub struct Effects {
     pub forge: runtime_watchers::forge::Forge,
     pub mail: Option<Arc<mail::env::Env>>,
     pub reconciler: Option<runtime_watchers::reconciler_config::Reconciler>,
-    /// The engine behind `reconciler.rows`; none refuses its pass.
-    pub row_host: Option<Arc<runtime_watchers::row_host::RowHost>>,
     /// What the reconciler has asked git, by the shas that decided the answer.
     pub memo: Arc<std::sync::Mutex<reconciler::Memo>>,
     /// The programs the reconciler launches and the bus it reads, when not the installed ones.
