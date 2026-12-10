@@ -1,0 +1,732 @@
+use std::collections::BTreeMap;
+
+use decider::{Ask, Codec, Decider, Decision, Effect, Event, Input, Outcome, Request, Values};
+use serde::{Deserialize, Serialize};
+use unit_model::{UnitRan, UNIT_RAN};
+
+pub const NAME: &str = "gate.worker";
+pub const OBSERVE: &str = "gate.worker.observe";
+pub const TIP: &str = "gate.worker.tip";
+pub const CLAIM: &str = "gate.worker.claim";
+pub const DISCARD: &str = "gate.worker.discard";
+pub const RETAIN_OUTPUT: &str = "gate.worker.retain_output";
+pub const COMPLETE: &str = "gate.worker.complete";
+pub const RECOVER: &str = "gate.worker.recover";
+pub const UNIT_START: &str = "unit.start";
+
+/// The least time between two passes, and how long after a failed request it looks again.
+pub const CADENCE_MS: u64 = 30_000;
+pub const OBSERVE_DEADLINE_MS: u64 = 5_000;
+const UNIT_START_DEADLINE_MS: u64 = 10_000;
+/// A slot that has waited this long on an answer it will not get is recovered.
+pub const STUCK_MS: u64 = 120_000;
+
+pub const KEYS: &[&str] = &[
+    "SPIRA_CERTIFY_PAR",
+    "SPIRA_GATE_TIMEOUT",
+    "SPIRA_GATE_LOCK_WAIT",
+    "SPIRA_RUN",
+    "SPIRA_BUILD_CPU_WEIGHT",
+];
+
+/// The status a leg that ended without writing one is classified under: killed.
+pub const KILLED: i32 = 137;
+/// The status of a gate leg whose start was refused: it did not start.
+pub const NOT_STARTED: i32 = -1;
+
+/// One gate job, keyed `repo.branch.tip`.
+#[derive(Clone, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+pub struct Job {
+    pub repo: String,
+    pub branch: String,
+    pub tip: String,
+    pub bead: String,
+    /// A fix branch goes first.
+    pub fix: bool,
+    #[serde(default)]
+    pub express: bool,
+    pub priority: u8,
+    pub enqueued_ms: u64,
+}
+
+impl Job {
+    pub fn key(&self) -> String {
+        format!("{}.{}.{}", self.repo, self.branch, self.tip)
+    }
+}
+
+/// What the observe read: the queue, the host's gate admission and each started leg's end.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Snapshot {
+    pub inbox: Vec<Job>,
+    pub claimed: BTreeMap<usize, Vec<Job>>,
+    pub running_by_repo: BTreeMap<String, u32>,
+    /// Free slots of the host gate admission.
+    pub free_slots: u32,
+    /// Each slot's running leg, for the slots in `gating` whose leg started.
+    #[serde(default)]
+    pub legs: BTreeMap<usize, Leg>,
+    #[serde(default)]
+    pub gate_timeout: u64,
+    #[serde(default)]
+    pub lock_wait: u64,
+    /// The `CPUWeight` each leg unit starts under.
+    #[serde(default)]
+    pub cpu_weight: Option<u64>,
+    /// Where each leg writes its output and status.
+    #[serde(default)]
+    pub run_dir: String,
+    #[serde(default)]
+    pub now_ms: u64,
+    /// A round placed on this host holds the host round slot; only an express job is claimed meanwhile.
+    #[serde(default)]
+    pub host_round_open: bool,
+    /// What a transient unit does not inherit: release, PATH, HOME and the config spec.
+    #[serde(default)]
+    pub base_env: Vec<(String, String)>,
+}
+
+/// One leg as the observe found it: still running, or ended with its status (`None`: it ended
+/// without writing one) and, for a gate leg, how that status reads as a verdict.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Leg {
+    pub running: bool,
+    pub rc: Option<i32>,
+    pub verdict: Option<String>,
+    pub reason: Option<String>,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum State {
+    #[default]
+    Idle,
+    Claimed,
+    Gating,
+    Filing,
+    Dropped,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Slot {
+    pub state: State,
+    pub job: Option<Job>,
+    pub started_ms: Option<u64>,
+    /// The current leg's `unit.start` has succeeded, so an absent unit with no status is a leg
+    /// that died, not one still to start.
+    #[serde(default)]
+    pub leg_started: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stall: Option<Stall>,
+    /// The base environment the snapshot that claimed the job gave, for the leg it starts.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub env: Vec<(String, String)>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Stall {
+    pub state: State,
+    pub leg_started: bool,
+    pub since_ms: u64,
+}
+
+/// One slot per `SPIRA_CERTIFY_PAR`, each single-flight.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(from = "WrittenCarry", into = "WrittenCarry")]
+pub struct Carry {
+    pub slots: Vec<Slot>,
+}
+
+/// A carry as it is written: the slots up to the last one in use, and how many slots there are,
+/// so a wide pool of idle slots is a number and not one record each.
+#[derive(Serialize, Deserialize)]
+struct WrittenCarry {
+    slots: Vec<Slot>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    width: Option<usize>,
+}
+
+impl From<Carry> for WrittenCarry {
+    fn from(c: Carry) -> Self {
+        let width = c.slots.len();
+        let mut slots = c.slots;
+        slots.truncate(
+            slots
+                .iter()
+                .rposition(|s| *s != Slot::default())
+                .map_or(0, |i| i + 1),
+        );
+        WrittenCarry {
+            width: (slots.len() < width).then_some(width),
+            slots,
+        }
+    }
+}
+
+impl From<WrittenCarry> for Carry {
+    fn from(w: WrittenCarry) -> Self {
+        let mut slots = w.slots;
+        slots.resize(slots.len().max(w.width.unwrap_or(0)), Slot::default());
+        Carry { slots }
+    }
+}
+
+/// One row per slot in use (`slot/0003`) and the pool's width.
+fn split_slots(body: &str) -> BTreeMap<String, String> {
+    let Ok(written) = serde_json::from_str::<WrittenCarry>(body) else {
+        return BTreeMap::new();
+    };
+    let width = written
+        .width
+        .unwrap_or(written.slots.len())
+        .max(written.slots.len());
+    let mut rows: BTreeMap<String, String> = written
+        .slots
+        .iter()
+        .enumerate()
+        .filter(|(_, s)| **s != Slot::default())
+        .map(|(i, s)| {
+            (
+                format!("slot/{i:04}"),
+                serde_json::to_string(s).unwrap_or_default(),
+            )
+        })
+        .collect();
+    rows.insert("width".into(), width.to_string());
+    rows
+}
+
+fn join_slots(rows: &BTreeMap<String, String>) -> String {
+    let width: usize = rows.get("width").and_then(|w| w.parse().ok()).unwrap_or(0);
+    let mut slots = vec![];
+    for (k, v) in rows.iter().filter(|(k, _)| k.starts_with("slot/")) {
+        let Some(i) = k["slot/".len()..].parse::<usize>().ok() else {
+            continue;
+        };
+        let Ok(slot) = serde_json::from_str::<Slot>(v) else {
+            continue;
+        };
+        if slots.len() <= i {
+            slots.resize(i + 1, Slot::default());
+        }
+        slots[i] = slot;
+    }
+    slots.resize(slots.len().max(width), Slot::default());
+    serde_json::to_string(&Carry { slots }).unwrap_or_default()
+}
+
+/// A slot's request input: the slot and its job.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SlotJob {
+    pub slot: usize,
+    pub job: Job,
+}
+
+/// What `complete` and `retain_output` are asked: the job, where its gate leg wrote, and when it ran.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Filing {
+    pub slot: usize,
+    pub job: Job,
+    /// The leg's status: `None` when it ended without one (killed, or never started).
+    pub rc: Option<i32>,
+    pub out_path: String,
+    pub started_ms: u64,
+    pub finished_ms: u64,
+}
+
+/// Whether a queued job may start now: a host round holds back every job but an express one.
+pub fn startable_now(express: bool, host_round_open: bool) -> bool {
+    express || !host_round_open
+}
+
+/// The order jobs are taken in, smallest first: base fixes, then express, then the lowest
+/// priority number; among those, the repository running the fewest, then the oldest.
+pub fn order_key(
+    fix: bool,
+    express: bool,
+    priority: i64,
+    running_in_repo: usize,
+    queued: u128,
+) -> (bool, bool, i64, usize, u128) {
+    (!fix, !express, priority, running_in_repo, queued)
+}
+
+/// The job every slot takes next from the one queue.
+pub fn pick(snap: &Snapshot) -> Option<Job> {
+    let running = |repo: &str| snap.running_by_repo.get(repo).copied().unwrap_or(0) as usize;
+    snap.inbox
+        .iter()
+        .min_by_key(|j| {
+            order_key(
+                j.fix,
+                j.express,
+                i64::from(j.priority),
+                running(&j.repo),
+                u128::from(j.enqueued_ms),
+            )
+        })
+        .cloned()
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TipCheck {
+    Proceed,
+    Gone,
+    Moved,
+}
+
+/// Proceed, or drop a job whose branch is gone or moved.
+pub fn check_tip(job: &Job, tip: Option<&str>) -> TipCheck {
+    match tip {
+        None => TipCheck::Gone,
+        Some(t) if t != job.tip => TipCheck::Moved,
+        Some(_) => TipCheck::Proceed,
+    }
+}
+
+/// A gate lock holder may legitimately run two full trials, so a waiter waits for both.
+pub fn lock_wait(timeout: Option<&str>, explicit: Option<&str>) -> u64 {
+    let t = gate_timeout(timeout);
+    let floor = 2 * t;
+    explicit
+        .and_then(|v| v.trim().parse::<u64>().ok())
+        .map_or(floor, |e| e.max(floor))
+}
+
+/// `SPIRA_GATE_TIMEOUT` in seconds; a value that is not a positive number is the default.
+pub fn gate_timeout(timeout: Option<&str>) -> u64 {
+    timeout
+        .and_then(|v| v.trim().parse().ok())
+        .filter(|n| *n > 0)
+        .unwrap_or(2700)
+}
+
+fn fnv1a(text: &str) -> u64 {
+    let mut hash: u64 = 0xcbf29ce484222325;
+    for byte in text.bytes() {
+        hash ^= u64::from(byte);
+        hash = hash.wrapping_mul(0x100000001b3);
+    }
+    hash
+}
+
+/// Where slot `slot`'s `leg` for `job` writes its output and its status.
+pub fn leg_paths(run_dir: &str, slot: usize, leg: &str, job: &Job) -> (String, String) {
+    let base = format!(
+        "{run_dir}/gate-worker/legs/{slot}/{leg}-{:016x}",
+        fnv1a(&job.key())
+    );
+    (format!("{base}.out"), format!("{base}.rc"))
+}
+
+/// The leg's unit key: slot first so its end names the slot it belongs to.
+pub fn leg_key(slot: usize, leg: &str, job: &Job) -> String {
+    format!("{slot}/{leg}/{}/{}/{}", job.repo, job.branch, job.tip)
+}
+
+fn slot_of_leg(key: &str) -> Option<usize> {
+    key.split('/').next()?.parse().ok()
+}
+
+/// The `unit.start` input: the unit and the properties it starts under, as the unit manager reads it.
+#[derive(Serialize)]
+struct Start {
+    task: &'static str,
+    key: String,
+    argv: Vec<String>,
+    env: Vec<(String, String)>,
+    cwd: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    props: Option<Props>,
+}
+
+#[derive(Serialize)]
+struct Props {
+    cpu_weight: u64,
+}
+
+fn with_defaults(
+    mut vars: Vec<(String, String)>,
+    base: &[(String, String)],
+) -> Vec<(String, String)> {
+    for (k, v) in base {
+        if !vars.iter().any(|(have, _)| have == k) {
+            vars.push((k.clone(), v.clone()));
+        }
+    }
+    vars
+}
+
+#[derive(Debug)]
+pub struct Config {
+    /// `SPIRA_CERTIFY_PAR`: how many slots drain at once.
+    pub slots: usize,
+    pub run_dir: String,
+    pub lock_wait: u64,
+    pub cpu_weight: Option<u64>,
+}
+
+fn act(name: &str, key: impl Into<String>, input: impl Into<String>) -> Effect {
+    let deadline_ms = match name {
+        UNIT_START => UNIT_START_DEADLINE_MS,
+        _ => 5_000,
+    };
+    Effect::Request(Request {
+        name: name.to_string(),
+        key: key.into(),
+        input: input.into(),
+        deadline_ms,
+    })
+}
+
+fn slot_input(slot: usize, job: &Job) -> String {
+    serde_json::to_string(&SlotJob {
+        slot,
+        job: job.clone(),
+    })
+    .unwrap_or_default()
+}
+
+fn json<T: Serialize>(value: &T) -> String {
+    serde_json::to_string(value).unwrap_or_default()
+}
+
+/// A leg as a transient unit: the command, its output and its status written beside it so the
+/// observe can read how it ended after the unit is collected.
+fn leg_start(config: &Config, env: &[(String, String)], slot: usize, leg: &str, job: &Job) -> Effect {
+    let (out, rc) = leg_paths(&config.run_dir, slot, leg, job);
+    let script = r#"out=$1 rc=$2; shift 2; mkdir -p "$(dirname "$out")"; rm -f "$rc"; "$@" > "$out" 2>&1; echo $? > "$rc.tmp" && mv "$rc.tmp" "$rc""#;
+    let mut argv: Vec<String> = ["sh", "-c", script, "leg", &out, &rc]
+        .map(String::from)
+        .to_vec();
+    argv.extend(["gate.sh", &job.branch, &job.repo].map(String::from));
+    let vars = vec![
+        (
+            "SPIRA_GATE_LOCK_WAIT".to_string(),
+            config.lock_wait.to_string(),
+        ),
+        ("SPIRA_GATE_BEAD".to_string(), job.bead.clone()),
+    ];
+    let key = leg_key(slot, leg, job);
+    let start = Start {
+        task: NAME,
+        key: key.clone(),
+        argv,
+        env: with_defaults(vars, env),
+        cwd: None,
+        props: config.cpu_weight.map(|cpu_weight| Props { cpu_weight }),
+    };
+    act(UNIT_START, key, json(&start))
+}
+
+/// A slot waiting on an answer resolves in seconds; one that has not moved for `STUCK_MS` lost it
+/// and would otherwise hold its slot, and the gate, forever.
+fn watchdog(slot: &mut Slot, now_ms: u64) -> bool {
+    let quick = match slot.state {
+        State::Idle => false,
+        State::Claimed | State::Dropped | State::Filing => true,
+        State::Gating => !slot.leg_started,
+    };
+    if !quick {
+        slot.stall = None;
+        return false;
+    }
+    let since = match slot.stall {
+        Some(s) if s.state == slot.state && s.leg_started == slot.leg_started => s.since_ms,
+        _ => {
+            slot.stall = Some(Stall {
+                state: slot.state,
+                leg_started: slot.leg_started,
+                since_ms: now_ms,
+            });
+            return false;
+        }
+    };
+    now_ms.saturating_sub(since) > STUCK_MS
+}
+
+/// What the observe's snapshot moves each slot to. An idle slot claims the next job while host
+/// admission has room and, while a host round is open, only an express one; a slot whose leg
+/// ended moves on to filing; a slot stuck on an answer is recovered.
+fn pass(carry: &Carry, snap: &Snapshot, now_ms: u64) -> (Carry, Vec<Effect>) {
+    let mut next = carry.clone();
+    let mut acts = vec![];
+    let held: Vec<String> = carry
+        .slots
+        .iter()
+        .filter_map(|s| s.job.as_ref().map(Job::key))
+        .collect();
+    let mut free = snap.free_slots;
+    let startable =
+        |j: &&Job| !held.contains(&j.key()) && startable_now(j.express, snap.host_round_open);
+    let mut queue = Snapshot {
+        inbox: snap.inbox.iter().filter(startable).cloned().collect(),
+        ..snap.clone()
+    };
+    for (i, slot) in next.slots.iter_mut().enumerate() {
+        if watchdog(slot, now_ms) {
+            acts.push(act(RECOVER, i.to_string(), i.to_string()));
+            *slot = Slot::default();
+        }
+        match (slot.state, slot.job.clone()) {
+            (State::Idle, _) if free > 0 => {
+                let Some(job) = pick(&queue) else { continue };
+                queue.inbox.retain(|j| j.key() != job.key());
+                *queue.running_by_repo.entry(job.repo.clone()).or_default() += 1;
+                free -= 1;
+                acts.push(act(CLAIM, job.key(), slot_input(i, &job)));
+                *slot = Slot {
+                    state: State::Claimed,
+                    job: Some(job),
+                    started_ms: Some(now_ms),
+                    env: snap.base_env.clone(),
+                    ..Slot::default()
+                };
+            }
+            (State::Gating, Some(job)) if slot.leg_started => {
+                let Some(leg) = snap.legs.get(&i).filter(|l| !l.running) else {
+                    continue;
+                };
+                let (out_path, _) = leg_paths(&snap.run_dir, i, "gate", &job);
+                let filing = Filing {
+                    slot: i,
+                    job: job.clone(),
+                    rc: leg.rc,
+                    out_path,
+                    started_ms: slot.started_ms.unwrap_or(now_ms),
+                    finished_ms: now_ms,
+                };
+                let input = json(&filing);
+                if leg.verdict.as_deref() != Some("PASS") {
+                    acts.push(act(RETAIN_OUTPUT, format!("{}.out", job.key()), input.clone()));
+                }
+                acts.push(act(COMPLETE, format!("done/{}", job.key()), input));
+                *slot = Slot {
+                    state: State::Filing,
+                    leg_started: false,
+                    ..slot.clone()
+                };
+            }
+            _ => {}
+        }
+    }
+    (next, acts)
+}
+
+/// A slot's step on the answer to one of its own requests: a claim asks the branch tip, the tip
+/// starts the gate leg or drops the claim, a leg's start is recorded, a discard frees the slot and
+/// a filed verdict frees it too (the drain goes on at once).
+fn answered(
+    config: &Config,
+    carry: &Carry,
+    name: &str,
+    input: &str,
+    ok: bool,
+    body: &str,
+) -> (Carry, Vec<Effect>) {
+    let mut next = carry.clone();
+    let mut acts = vec![];
+    if name == UNIT_START {
+        let Some(i) = serde_json::from_str::<UnitKey>(input)
+            .ok()
+            .and_then(|u| slot_of_leg(&u.key))
+        else {
+            return (next, acts);
+        };
+        let Some(slot) = next.slots.get_mut(i) else {
+            return (next, acts);
+        };
+        match (slot.state, ok) {
+            (State::Gating, true) => slot.leg_started = true,
+            (State::Gating, false) => {
+                if let Some(job) = slot.job.clone() {
+                    let (out_path, _) = leg_paths(&config.run_dir, i, "gate", &job);
+                    let started = slot.started_ms.unwrap_or(0);
+                    let filing = json(&Filing {
+                        slot: i,
+                        job: job.clone(),
+                        rc: Some(NOT_STARTED),
+                        out_path,
+                        started_ms: started,
+                        finished_ms: started,
+                    });
+                    acts.push(act(
+                        RETAIN_OUTPUT,
+                        format!("{}.out", job.key()),
+                        filing.clone(),
+                    ));
+                    acts.push(act(COMPLETE, format!("done/{}", job.key()), filing));
+                    slot.state = State::Filing;
+                }
+            }
+            _ => {}
+        }
+        return (next, acts);
+    }
+    let Ok(sj) = serde_json::from_str::<SlotJob>(input) else {
+        return (next, acts);
+    };
+    let Some(slot) = next.slots.get_mut(sj.slot) else {
+        return (next, acts);
+    };
+    if slot.job.as_ref() != Some(&sj.job) {
+        return (next, acts);
+    }
+    match (slot.state, name, ok) {
+        (State::Claimed, CLAIM, true) => acts.push(act(TIP, sj.job.key(), input)),
+        (State::Claimed, CLAIM, false) => *slot = Slot::default(),
+        (State::Claimed, TIP, true) => {
+            match check_tip(&sj.job, Some(body.trim()).filter(|t| !t.is_empty())) {
+                TipCheck::Proceed => {
+                    acts.push(leg_start(config, &slot.env, sj.slot, "gate", &sj.job));
+                    slot.state = State::Gating;
+                }
+                TipCheck::Gone | TipCheck::Moved => {
+                    acts.push(act(DISCARD, format!("{}/{}", sj.slot, sj.job.key()), input));
+                    slot.state = State::Dropped;
+                }
+            }
+        }
+        (State::Dropped, DISCARD, _) => *slot = Slot::default(),
+        (State::Filing, COMPLETE, true) => *slot = Slot::default(),
+        _ => {}
+    }
+    (next, acts)
+}
+
+#[derive(Deserialize)]
+struct UnitKey {
+    key: String,
+}
+
+#[derive(Default)]
+pub struct Decide {
+    asks: Vec<Ask>,
+}
+
+/// Whether `body` is the end of a leg this task started.
+fn own_leg_ran(body: &str) -> bool {
+    serde_json::from_str::<UnitRan>(body)
+        .ok()
+        .is_some_and(|r| r.key_for(NAME).is_some())
+}
+
+impl Decider for Decide {
+    type State = Carry;
+    type Config = Config;
+
+    const CODEC: Option<Codec> = Some(Codec {
+        split: split_slots,
+        join: join_slots,
+    });
+    const TOPICS: &'static [&'static str] = &["gate/+/+", "ref/#"];
+    const HEARS: &'static [&'static str] = &[UNIT_RAN];
+    const WATCHES: &'static [decider::Watch] = &[
+        decider::Watch::File(decider::Root::Run, "gate-worker/legs"),
+        decider::Watch::File(decider::Root::Run, "gate-admission"),
+        decider::Watch::File(decider::Root::Run, "rounds"),
+        decider::Watch::RepoMap,
+        decider::Watch::Numbered(decider::Root::Run, "gate-worker/legs", "SPIRA_CERTIFY_PAR"),
+    ];
+
+    fn min_gap_ms(_: &Config) -> u64 {
+        CADENCE_MS
+    }
+
+    fn configure(values: &Values) -> Result<Config, String> {
+        let timeout = Some(values.get("SPIRA_GATE_TIMEOUT")?);
+        let explicit = Some(values.get("SPIRA_GATE_LOCK_WAIT")?).filter(|v| !v.trim().is_empty());
+        Ok(Config {
+            slots: values.positive("SPIRA_CERTIFY_PAR")?,
+            run_dir: values.get("SPIRA_RUN")?.to_string(),
+            lock_wait: lock_wait(timeout, explicit),
+            cpu_weight: values
+                .get("SPIRA_BUILD_CPU_WEIGHT")?
+                .trim()
+                .parse()
+                .ok(),
+        })
+    }
+
+    fn declares(&self) -> &[Ask] {
+        &self.asks
+    }
+
+    fn decide(&self, input: &Input<'_, Carry, Config>) -> Decision<Carry> {
+        let config = input.config;
+        // N slots, each single-flight; a carry recorded under a smaller N grows, never shrinks
+        // past a slot still holding a job.
+        let mut carry = input.carried.clone();
+        let keep = carry
+            .slots
+            .iter()
+            .rposition(|s| s.job.is_some())
+            .map_or(0, |i| i + 1);
+        carry.slots.resize(config.slots.max(keep), Slot::default());
+        let probe = || {
+            Effect::Probe(Request {
+                name: OBSERVE.to_string(),
+                key: OBSERVE.to_string(),
+                input: json(&carry),
+                deadline_ms: OBSERVE_DEADLINE_MS,
+            })
+        };
+        let now = input.now_ms;
+        let mut next = carry.clone();
+        let mut effects = vec![];
+        let mut wakes = vec![];
+        match input.event {
+            Event::Woke => effects.push(probe()),
+            Event::Heard { tag, body } if tag == UNIT_RAN && own_leg_ran(body) => {
+                effects.push(probe())
+            }
+            Event::Heard { .. } => {}
+            Event::Answered { asked, outcome } => {
+                let retry = matches!(
+                    outcome,
+                    Outcome::Failed(_) | Outcome::TimedOut { lost_at_restart: false }
+                );
+                if retry {
+                    wakes.push(now + CADENCE_MS);
+                }
+                match (asked.name.as_str(), outcome) {
+                    (OBSERVE, Outcome::Succeeded(body)) => {
+                        if let Ok(snap) = serde_json::from_str::<Snapshot>(body) {
+                            let (n, acts) = pass(&carry, &snap, now);
+                            next = n;
+                            effects = acts;
+                            wakes.extend(
+                                next.slots
+                                    .iter()
+                                    .filter_map(|s| s.stall.map(|st| st.since_ms + STUCK_MS + 1)),
+                            );
+                        }
+                    }
+                    (OBSERVE, _) | (_, Outcome::Shadowed) => {}
+                    (_, Outcome::TimedOut { lost_at_restart: true }) => {}
+                    (name, outcome) => {
+                        let (ok, body) = match outcome {
+                            Outcome::Succeeded(b) => (true, b.as_str()),
+                            Outcome::Failed(b) => (false, b.as_str()),
+                            _ => (false, ""),
+                        };
+                        let (n, acts) = answered(config, &carry, name, &asked.input, ok, body);
+                        next = n;
+                        effects = acts;
+                        if name == COMPLETE && ok {
+                            wakes.push(now);
+                        }
+                    }
+                }
+            }
+        }
+        Decision {
+            carry: if next == carry { input.carried.clone() } else { next },
+            effects,
+            next_wake_ms: wakes.into_iter().min(),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests;

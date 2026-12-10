@@ -1,0 +1,9 @@
+stream = "task.gate.worker"
+
+[pools]
+"gate.worker.observe" = "store"
+"gate.worker.claim" = "store"
+"gate.worker.discard" = "store"
+"gate.worker.complete" = "store"
+"gate.worker.recover" = "store"
+"gate.worker.tip" = "git"
