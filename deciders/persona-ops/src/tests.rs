@@ -831,6 +831,11 @@ fn a_message_on_another_topic_or_in_no_known_shape_says_nothing_about_the_sweep(
             serde_json::json!({"state": "nominal", "at": 1}),
         ),
         said(OPS_TOPIC, serde_json::json!("junk")),
+        said(
+            OPS_TOPIC,
+            serde_json::json!({"state": "wanted", "prompt": "no time"}),
+        ),
+        said(OPS_TOPIC, serde_json::json!({"state": "nominal"})),
         Event::Heard {
             tag: TOPIC_CHANGED.into(),
             body: "not json".into(),

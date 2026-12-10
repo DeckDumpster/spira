@@ -239,6 +239,22 @@ fn a_wanted_then_a_finished_before_the_next_turn_still_leads_to_one_session() {
 
 #[test_id(tgxf112)]
 #[test]
+fn a_session_the_task_started_is_stopped_at_its_deadline_after_messages_heard_while_it_ran() {
+    let mut w = world();
+    w.rig.deliver(TOPIC_STREAM, wanted("do the sweep")).unwrap();
+    w.woken();
+    assert_eq!(w.carry().state, po::Phase::Running);
+    w.rig.advance(po::RUN_DEADLINE_MS / 2).unwrap();
+    w.rig.deliver(TOPIC_STREAM, finished()).unwrap();
+    w.rig.deliver(TOPIC_STREAM, wanted("again")).unwrap();
+    assert_eq!(w.count(unit_model::UNIT_STOP), 0);
+    w.rig.advance(po::RUN_DEADLINE_MS / 2).unwrap();
+    assert_eq!(w.count(unit_model::UNIT_STOP), 1, "{:?}", w.asked());
+    assert_eq!(w.count(po::UNIT_START), 1);
+}
+
+#[test_id(tpcz2n9)]
+#[test]
 fn an_event_another_task_sends_to_its_stream_with_its_tick_wakes_it() {
     let mut w = world();
     w.rig.deliver(TOPIC_STREAM, wanted("p")).unwrap();

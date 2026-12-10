@@ -174,9 +174,9 @@ struct Said {
 #[derive(Deserialize)]
 #[serde(tag = "state", rename_all = "lowercase")]
 enum Pass {
-    Finished {},
-    Wanted { prompt: String },
-    Nominal {},
+    Finished { at: u64, session: String },
+    Wanted { at: u64, prompt: String },
+    Nominal { at: u64 },
 }
 
 fn heard_sweep(body: &str) -> Option<Option<String>> {
@@ -184,9 +184,9 @@ fn heard_sweep(body: &str) -> Option<Option<String>> {
         .ok()
         .filter(|s: &Said| s.topic == OPS_TOPIC)?;
     match serde_json::from_str(&said.payload).ok()? {
-        Pass::Wanted { prompt } => Some(Some(prompt)),
-        Pass::Nominal {} => Some(None),
-        Pass::Finished {} => None,
+        Pass::Wanted { prompt, .. } => Some(Some(prompt)),
+        Pass::Nominal { .. } => Some(None),
+        Pass::Finished { .. } => None,
     }
 }
 

@@ -325,4 +325,46 @@ mod tests {
         let read: Pinned<LedgerLine> = parse(&input).unwrap();
         assert_eq!((read.cfg, read.act), (config.pinned, line));
     }
+
+    #[test_id(t2p9s1c)]
+    #[test]
+    fn what_the_decider_names_is_what_the_scheduler_and_the_broker_name() {
+        use deciders::persona_ops as po;
+        assert_eq!(po::UNIT_START, runtime::units::UNIT_START);
+        assert_eq!(po::TOPIC_CHANGED, runtime::TOPIC_CHANGED);
+        assert_eq!(po::OPS_TOPIC, spira_pub::persona::OPS_TOPIC);
+        assert_eq!(
+            <po::Decide as decider::Decider>::TOPICS,
+            [
+                spira_pub::topics::WORLD_STATE,
+                spira_pub::topics::STOPS,
+                spira_pub::persona::OPS_TOPIC
+            ]
+        );
+        let unit = po::UnitSpec {
+            task: NAME.into(),
+            key: "r1".into(),
+            argv: vec!["claude".into()],
+            env: vec![("K".into(), "V".into())],
+            cwd: Some(PathBuf::from("sys/dir")),
+        };
+        let asked: runtime::units::UnitSpec =
+            serde_json::from_str(&serde_json::to_string(&unit).unwrap()).unwrap();
+        assert_eq!(
+            (asked.task, asked.key, asked.argv, asked.env, asked.cwd),
+            (unit.task, unit.key, unit.argv, unit.env, unit.cwd)
+        );
+    }
+
+    #[test_id(t3p9s1d)]
+    #[test]
+    fn the_pass_messages_the_decider_refuses_are_the_ones_the_pass_parser_refuses() {
+        for payload in [
+            r#"{"state":"wanted","prompt":"p"}"#,
+            r#"{"state":"nominal"}"#,
+            r#"{"state":"finished","at":1}"#,
+        ] {
+            assert_eq!(spira_pub::persona::parse(payload), None, "{payload}");
+        }
+    }
 }
