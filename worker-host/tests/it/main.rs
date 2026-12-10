@@ -1,4 +1,4 @@
-// The engine path of the host program: the service's own rows booted on the engine, their effects
+// The engine path of the host program: the scheduler's own rows booted on the engine, their effects
 // run by the service's `Effects`, which sends a request for an effect the program declares to the
 // program the host starts. The program is the built binary; only the clock is virtual. The asks
 // live in the content database, which has no throwaway instance here: the ask's two store

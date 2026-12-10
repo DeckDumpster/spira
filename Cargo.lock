@@ -4007,18 +4007,22 @@ name = "worker-host"
 version = "0.1.0"
 dependencies = [
  "runtime",
+ "runtime-host",
  "runtime-watchers",
  "serde_json",
  "spira-config",
  "spira-otel",
+ "spira-runtime",
  "spira-store",
  "spira-test-id",
+ "task-kernel",
  "tasks-alert",
  "tasks-intake",
  "tasks-reconcile",
  "tasks-sentinel",
  "tasks-watch",
  "testkit",
+ "toml",
 ]
 
 [[package]]

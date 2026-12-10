@@ -70,8 +70,8 @@ impl EffectRunner for Effects {
         if programs.is_some_and(|p| runtime::programs::route(p, spec, 0).is_some()) {
             self.watch_track(&spec.input);
             let said = runtime_host::programs::ask(programs, spec);
-            if said.is_ok() {
-                self.unit_moved(spec);
+            if let Ok(answer) = &said {
+                self.unit_moved(spec, answer);
             }
             return said;
         }
@@ -146,5 +146,48 @@ mod tests {
         let why = effects(&programs).run("k", &spec).unwrap_err();
         assert!(why.contains("no-such-effect"), "{why}");
         assert!(programs.0.lock().unwrap().is_empty());
+    }
+
+    /// Runs every effect it is asked for by name, answering a dwarf unit's handle.
+    struct Runs;
+
+    impl Programs for Runs {
+        fn names(&self) -> Vec<String> {
+            vec!["runner".into()]
+        }
+
+        fn runs(&self, _: &str, _: &str) -> bool {
+            true
+        }
+
+        fn ask(&self, _: &Message) -> Reply {
+            let unit = runtime::units::unit_name(runtime::units::DWARF_TASK, "k").unwrap();
+            Reply::Answered(serde_json::json!({ "name": unit }).to_string())
+        }
+    }
+
+    #[test_id(tfxwd3m)]
+    #[test]
+    fn a_unit_verb_or_a_dwarf_start_a_program_ran_is_told_to_the_cockpits_probes() {
+        use cockpit_collect::probes::inputs::{settle_until, units_count};
+        let e = Effects {
+            programs: Some(Arc::new(Runs)),
+            ..Effects::default()
+        };
+        let before = units_count();
+        let stop = EffectSpec::keyed(runtime::units::UNIT_STOP, "k", r#"{"name":"x"}"#, 1_000);
+        e.run("k", &stop).unwrap();
+        assert!(units_count() > before);
+        let start = crate::groups::all()
+            .flat_map(|t| t.effects.iter().copied())
+            .find(|n| {
+                !runtime::units::EFFECTS.contains(n)
+                    && e.class(&EffectSpec::keyed(*n, "k", "", 1))
+                        == runtime::pools::EffectClass::Unit
+            })
+            .expect("a task's own effect of the unit class");
+        e.run("k", &EffectSpec::keyed(start, "k", "", 1_000))
+            .unwrap();
+        assert!(settle_until() > 0, "a dwarf's start begins the settle");
     }
 }
