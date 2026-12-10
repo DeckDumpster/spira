@@ -105,12 +105,19 @@ mod tests {
         assert_eq!(parse_utc("2026-13-40T99:99:99Z"), None);
     }
 
-    #[test_id(tw4p9jk)]
+    #[test_id(tzsmxc9)]
     #[test]
-    fn a_stamp_reads_back_through_parse_utc_across_a_leap_day_and_a_year_end() {
-        for secs in [0, 1_709_164_799, 1_709_164_800, 86_400 * 365 + 3_661, 951_782_405] {
-            assert_eq!(parse_utc(&stamp(secs)), Some(secs as i64), "{secs}");
-        }
+    fn epoch_seconds_read_as_a_utc_stamp_across_a_leap_day() {
+        assert_eq!(stamp(0), "1970-01-01T00:00:00Z");
+        assert_eq!(stamp(1_709_164_799), "2024-02-28T23:59:59Z");
         assert_eq!(stamp(1_709_164_800), "2024-02-29T00:00:00Z");
+    }
+
+    #[test_id(tce1mjy)]
+    #[test]
+    fn a_stamp_zero_pads_every_field_and_rolls_a_year_over() {
+        assert_eq!(stamp(86_400 * 365 + 3_661), "1971-01-01T01:01:01Z");
+        assert_eq!(stamp(1_800), "1970-01-01T00:30:00Z");
+        assert_eq!(stamp(951_782_400 + 5), "2000-02-29T00:00:05Z");
     }
 }
