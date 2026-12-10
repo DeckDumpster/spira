@@ -25,7 +25,7 @@ path = "tests/it/main.rs"
 required-features = ["integration"]
 
 [features]
-integration = ["bead/integration", "reconciler/integration", "reconciler-engine/integration", "reconciler-flow/integration", "tsd/integration", "tsd-lifecycle-export/integration", "decider/integration", "deciders/integration", "spira-test-id/integration", "testkit/integration", "runtime/integration", "release/integration", "spira-config/integration", "spira-otel/integration", "spira-store/integration", "tasks-sentinel/integration", "tasks-intake/integration", "tasks-watch/integration", "tasks-alert/integration", "tasks-reconcile/integration", "runtime-watchers/integration", "spira-runtime/integration", "runtime-host/integration", "task-kernel/integration", "filings-collect/integration"]
+integration = ["bead/integration", "reconciler/integration", "reconciler-engine/integration", "reconciler-flow/integration", "tsd/integration", "tsd-lifecycle-export/integration", "decider/integration", "deciders/integration", "spira-test-id/integration", "testkit/integration", "runtime/integration", "release/integration", "spira-config/integration", "spira-otel/integration", "spira-store/integration", "tasks-sentinel/integration", "tasks-intake/integration", "tasks-watch/integration", "tasks-alert/integration", "tasks-reconcile/integration", "spira-runtime/integration", "runtime-host/integration", "task-kernel/integration", "filings-collect/integration"]
 
 [dependencies]
 bead = { path = "../bead" }
@@ -40,7 +40,6 @@ serde_json = { version = "1", features = ["preserve_order"] }
 spira-config = { path = "../spira-config" }
 spira-otel = { path = "../spira-otel" }
 spira-store = { path = "../spira-store" }
-runtime-watchers = { path = "../runtime-watchers" }
 tasks-alert = { path = "../tasks-alert" }
 tasks-intake = { path = "../tasks-intake" }
 tasks-reconcile = { path = "../tasks-reconcile" }

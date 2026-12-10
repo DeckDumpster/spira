@@ -18,8 +18,8 @@ pub struct Mails {
 impl Mails {
     pub fn over(base: mail::env::Env) -> Mails {
         Mails {
-            operator: Some(runtime_watchers::effects::operator_env(base.clone())),
-            concierge: Some(runtime_watchers::effects::concierge_env(base.clone())),
+            operator: Some(base.clone().for_operator()),
+            concierge: Some(base.clone().for_concierge()),
             base: Some(base),
         }
     }

@@ -2,7 +2,6 @@
 //! in-runner refusals it made there.
 
 use runtime::units;
-use runtime_watchers::wiki_git;
 use tasks_alert::{incident_probe, watch_store_unit};
 use tasks_intake::{intake_filings, persona_ops};
 use tasks_reconcile::asks_verify;
@@ -114,8 +113,8 @@ pub const TABLE: &[(&str, Runner)] = &[
     (asks_verify::CHECK, |env, input| {
         asks_verify::check(&*env.proc, input)
     }),
-    (runtime_watchers::overrides::APPLY, |env, _input| {
-        wiki_git::overrides_apply(&env.overrides_dir, &env.overrides_held)
+    (deciders::overrides::APPLY, |env, _input| {
+        crate::overrides::apply(&env.overrides_dir, &env.overrides_held)
     }),
     (watch_store_unit::OBSERVE, |env, _input| {
         watch_store_unit::observe(env.units.as_deref())

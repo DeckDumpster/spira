@@ -17,11 +17,6 @@ pub struct Effects {
     pub dial: runtime_host::dial::Dial,
     pub world: task_kernel::world::World,
     pub mail: Option<Arc<mail::env::Env>>,
-    pub reconciler: Option<runtime_watchers::reconciler_config::Reconciler>,
-    /// What the reconciler has asked git, by the shas that decided the answer.
-    pub memo: Arc<std::sync::Mutex<reconciler::Memo>>,
-    /// The programs the reconciler launches and the bus it reads, when not the installed ones.
-    pub seams: Option<reconciler::Seams>,
     /// The scheduler's status board, which the fleet check reads the sentinel's last pass from.
     pub board: Option<Arc<runtime::engine::StatusBoard>>,
     /// The `forge.changed` source's handles, which a Funnel-returned cause is given through; none outside the scheduler.

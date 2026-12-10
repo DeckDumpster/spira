@@ -1,63 +1,14 @@
-//! The watchers that used to poll as scripts, now handlers that subscribe to events. A handler
-//! here is pure: what the world looks like arrives as the outcome of an observe effect, and
-//! what it has to say, and the conditions it holds, leave as `watch.publish`.
+//! The checks the engine runs for itself: `heartbeat`, `topic-feed` and the engine half of
+//! `wake-audit`. No task row lives here.
 
 #[cfg(test)]
 #[macro_use]
 extern crate spira_test_id;
 
 pub mod checks;
-pub mod config;
 pub mod effects;
-pub mod reconcile_host;
-pub mod reconciler_config;
-pub mod rows;
-pub mod wiki_git;
-pub mod world;
-
-pub use rows::{Config, Host, RuntimeWatchers};
-
-include!(concat!(env!("OUT_DIR"), "/tasks.rs"));
-
-/// Every part's classes in one array, so the group's table is one constant.
-const fn concat_classes<const N: usize>(
-    parts: &[&[(&'static str, runtime::pools::EffectClass)]],
-) -> [(&'static str, runtime::pools::EffectClass); N] {
-    let mut out = [("", runtime::pools::EffectClass::Store); N];
-    let (mut part, mut n) = (0, 0);
-    while part < parts.len() {
-        let mut i = 0;
-        while i < parts[part].len() {
-            out[n] = parts[part][i];
-            n += 1;
-            i += 1;
-        }
-        part += 1;
-    }
-    out
-}
 
 pub use task_kernel::answers::*;
-
-/// What the sentinel call's carried state says of the task room, read without linking the call.
-#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Deserialize)]
-#[serde(default)]
-pub struct Called {
-    pub room_since_ms: Option<u64>,
-    pub room_at_ms: Option<u64>,
-    pub task_limit: Option<sentinel::plan::TaskLimit>,
-    pub slot_refusal: Option<String>,
-}
-
-pub fn called(view: &runtime::event::Projection) -> Called {
-    carried(
-        view,
-        &runtime::event::StreamKey(task_kernel::shape::SENTINEL_CALL_STREAM.into()),
-        task_kernel::shape::SENTINEL_CALL_STATE,
-    )
-}
-
-pub use task_kernel::civil::civil;
 
 pub use task_kernel::time::iso8601;
 
@@ -70,61 +21,6 @@ mod tests {
     fn epoch_seconds_render_as_utc() {
         assert_eq!(iso8601(0), "1970-01-01T00:00:00Z");
         assert_eq!(iso8601(951_782_400), "2000-02-29T00:00:00Z");
-    }
-
-    #[test_id(tr6w5g1)]
-    #[test]
-    fn the_sentinel_call_carry_is_read_without_the_call_linked() {
-        let called: Called = serde_json::from_str(
-            r#"{"state":"x","room_at_ms":9,"slot_refusal":"full","unknown":[1]}"#,
-        )
-        .unwrap();
-        assert_eq!(
-            (called.room_at_ms, called.slot_refusal.as_deref()),
-            (Some(9), Some("full"))
-        );
-    }
-
-    #[test_id(tgdju2f)]
-    #[test]
-    fn every_task_directory_holding_a_task_rs_is_compiled_into_the_group_beside_its_declaration() {
-        let tasks = testkit::manifest_dir().join("tasks");
-        let mut found: Vec<String> = std::fs::read_dir(&tasks)
-            .unwrap()
-            .map(|e| e.unwrap().path())
-            .filter(|d| d.join("task.rs").is_file())
-            .map(|d| d.file_name().unwrap().to_string_lossy().into_owned())
-            .collect();
-        found.sort();
-        assert!(
-            !found.is_empty(),
-            "no task directory under {}",
-            tasks.display()
-        );
-        assert_eq!(TASK_DIRECTORIES, found);
-        for dir in TASK_DIRECTORIES {
-            assert!(
-                tasks.join(dir).join("task.toml").is_file(),
-                "{dir} declares no task"
-            );
-        }
-    }
-
-    #[test_id(tvk6shz)]
-    #[test]
-    fn every_class_a_task_declares_is_in_the_group_table_once() {
-        use runtime::pools::EffectClass::{Forge, Git, Store};
-        let planted: [_; 3] =
-            concat_classes(&[&[("a.x", Store)], &[], &[("b.y", Git), ("b.z", Forge)]]);
-        assert_eq!(planted, [("a.x", Store), ("b.y", Git), ("b.z", Forge)]);
-
-        let declared: Vec<_> = CLASS_PARTS.iter().flat_map(|p| p.iter()).collect();
-        assert!(!declared.is_empty(), "no task declares a class");
-        assert_eq!(declared.len(), CLASSES.len());
-        for (name, class) in declared {
-            let held: Vec<_> = CLASSES.iter().filter(|(n, _)| n == name).collect();
-            assert_eq!(held, [&(*name, *class)], "{name}");
-        }
     }
 }
 

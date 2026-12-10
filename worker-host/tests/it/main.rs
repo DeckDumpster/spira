@@ -12,6 +12,7 @@ mod backup_age;
 mod bead_sweep;
 mod flow_watch;
 mod hold_sweep;
+mod overrides;
 mod writer_grants;
 
 use std::sync::atomic::{AtomicBool, Ordering};

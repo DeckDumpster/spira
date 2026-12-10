@@ -429,6 +429,8 @@ pub enum Watch {
     SubTreeTo(Root, &'static str, usize),
     /// The file of this name in each directory directly under the root.
     EachDirFile(Root, &'static str),
+    /// Each file of the configuration the scheduler runs under: the base and its overrides.
+    ConfigLayers,
     /// The repository map.
     RepoMap,
     /// Each registered repository's `<common>/worktrees`.

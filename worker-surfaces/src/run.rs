@@ -119,7 +119,7 @@ pub const TABLE: &[(&str, Runner)] = &[
     (incident_alarms::FLOOR_ASK, mail::alarm),
     (mail_reconcile::INBOX, mail::inbox),
     (mail_reconcile::MARK, mail::mark),
-    (runtime_watchers::reconcile_host::MAIL, mail::reconciler),
+    (deciders::hold_sweep::MAIL, mail::reconciler),
 ];
 
 /// The effect `name` on `input`; an effect the program does not run is refused by name.
@@ -369,7 +369,7 @@ pub(crate) mod tests {
         };
         run(
             &env,
-            runtime_watchers::reconcile_host::MAIL,
+            deciders::hold_sweep::MAIL,
             &serde_json::to_string(&m).unwrap(),
         )
         .unwrap();

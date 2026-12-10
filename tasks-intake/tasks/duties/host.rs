@@ -6,6 +6,6 @@ impl tasks_intake::duties::Needs for Effects {
     }
 
     fn git_read(dir: &std::path::Path, args: &[&str]) -> Result<Vec<u8>, String> {
-        runtime_watchers::wiki_git::git_ok(dir, args)
+        task_kernel::git_read::git_ok(dir, args)
     }
 }

@@ -49,6 +49,24 @@ fn var_u64(k: &str, default: u64) -> u64 {
 }
 
 impl Env {
+    /// The environment operator alerts are sent under: no bd (an alert needs no tracking bead, and an empty db keeps the mailer from launching one), the operator override a deploy verdict's alerts are admitted by, and the repeat guard overridden because consecutive merges normalise to one subject.
+    pub fn for_operator(mut self) -> Env {
+        self.db.clear();
+        self.repeat_considered = Some(
+            "deploy.verdict deduplicates by merge sha; subjects differ only in PR number and sha"
+                .into(),
+        );
+        self.operator_considered =
+            Some("deploy.verdict reports a deploy that failed or never went live".into());
+        self
+    }
+
+    /// The environment the Concierge's alerts are sent under: no bd, as for a note.
+    pub fn for_concierge(mut self) -> Env {
+        self.db.clear();
+        self
+    }
+
     /// Declared config, the one source (per Ryan 2026-10-05): every REGISTERED key comes from
     /// the config file `$SPIRA_TOML` names, through spira_config — never the environment, never
     /// a built-in default. A key that does not resolve refuses, named. Only per-call facts

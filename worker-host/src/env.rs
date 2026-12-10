@@ -18,7 +18,7 @@ pub struct Env {
     pub calling: Box<dyn Calling + Send + Sync>,
     pub exec: Exec,
     /// What the last successful overrides pass read; a pass with nothing changed starts nothing.
-    pub overrides_held: runtime_watchers::wiki_git::Held,
+    pub overrides_held: crate::overrides::Held,
     pub wiki: PathBuf,
     pub mail: PathBuf,
     pub ask_label: String,

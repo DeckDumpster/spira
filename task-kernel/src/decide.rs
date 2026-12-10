@@ -538,6 +538,9 @@ fn resolve<S: crate::Settings>(
                     .flat_map(|d| crate::dirs::subdirs(d))
                     .map(|d| d.join(name)),
             ),
+            Watch::ConfigLayers => out.extend(layers_of(
+                &spira_config::process::spec().unwrap_or_default(),
+            )),
             Watch::RepoMap => out.extend(
                 crate::dirs::repo_map_files(s)
                     .into_iter()
@@ -558,6 +561,14 @@ fn resolve<S: crate::Settings>(
         }
     }
     out
+}
+
+/// The files of the configuration spec `spec`, which names its layers joined by colons.
+fn layers_of(spec: &str) -> Vec<PathBuf> {
+    spec.split(':')
+        .filter(|l| !l.is_empty())
+        .map(PathBuf::from)
+        .collect()
 }
 
 /// The installed units whose end wakes the decider `D`: those named by the value of the config key
@@ -1453,6 +1464,16 @@ mod tests {
             delivered_topic(&mut rig, &spira_pub::units::topic("v"), "ended"),
             0
         );
+    }
+
+    #[test_id(t630tqy)]
+    #[test]
+    fn the_layers_of_a_config_spec_are_its_colon_separated_files_and_an_unset_spec_has_none() {
+        assert_eq!(
+            layers_of("/a/base.toml::/b/over.toml:"),
+            [PathBuf::from("/a/base.toml"), PathBuf::from("/b/over.toml")]
+        );
+        assert!(layers_of("").is_empty());
     }
 
     #[test_id(thsgffg)]

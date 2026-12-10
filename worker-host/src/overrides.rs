@@ -1,28 +1,8 @@
-//! The processes the runtime launches, each under a deadline: git on the wiki checkout (not store
-//! state, so spira-lc has no verb over it), `overrides.sh apply` on the
-//! overrides tick, and the bead-stage exporter on a reconciler-flow pass. Effects run on the offload
-//! pool, never on the event loop.
+//! `overrides.apply`: one `overrides.sh apply` pass under a deadline, started only when something
+//! the pass reads has changed since the last success.
 
 use std::path::Path;
-use std::process::{Command, Stdio};
-use std::time::Duration;
-
-use task_kernel::git_read::bounded;
-pub use task_kernel::git_read::{git, git_ok, git_ok_with};
-
-/// `gh auth token` under `config_dir` (when set); the exit code and stdout.
-pub fn gh_auth_token(
-    gh: &str,
-    config_dir: &str,
-    deadline: Duration,
-) -> Result<(Option<i32>, Vec<u8>), String> {
-    let mut cmd = Command::new(gh);
-    cmd.args(["auth", "token"]);
-    if !config_dir.is_empty() {
-        cmd.env("GH_CONFIG_DIR", config_dir);
-    }
-    bounded(cmd, deadline).map(|(code, out, _)| (code, out))
-}
+use std::process::Stdio;
 
 /// What the last successful `overrides.sh apply` pass read.
 pub type Held = std::sync::Mutex<Option<String>>;
@@ -30,7 +10,7 @@ pub type Held = std::sync::Mutex<Option<String>>;
 /// One `overrides.sh apply` pass under `timeout`; a failed override fails the pass, and its
 /// stdout and stderr together say which. With none declared in `dir` nothing runs, and no child
 /// starts while nothing the pass reads has changed since the last success.
-pub fn overrides_apply(dir: &Path, held: &Held) -> Result<String, String> {
+pub fn apply(dir: &Path, held: &Held) -> Result<String, String> {
     apply_with(Path::new("overrides.sh"), dir, held)
 }
 
@@ -105,8 +85,8 @@ fn stamp(p: &Path) -> Option<String> {
     Some(format!("{ns}:{}", m.len()))
 }
 
-/// The config layers: what wakes the row and what keys its pass.
-pub fn layers() -> Option<Vec<String>> {
+/// The config layers a pass depends on.
+fn layers() -> Option<Vec<String>> {
     let spec = spira_config::process::spec().ok()?;
     Some(
         spec.split(':')
