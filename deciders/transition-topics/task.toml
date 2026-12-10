@@ -1,7 +1,7 @@
 name = "transition-topics"
 mode = "act"
 wakes = ["lifecycle/"]
-reads = ["lifecycle/"]
+reads = ["lifecycle/", "planning/", "readiness/"]
 effects = ["source-reconciler.states.read", "store.call"]
 keys = [
     "SPIRA_RUNTIME_RECONCILER_BACKSTOP_SECS",
