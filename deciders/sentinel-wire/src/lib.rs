@@ -19,6 +19,11 @@ pub const DOLT_LOG_READ: &str = "source-disk.dolt-log.read";
 /// The message that asks which alarms the intake holds.
 pub const ALARMS_HELD: &str = "source-disk.alarms.held";
 
+/// The fact `source-disk` publishes about holders, sessions and repositories.
+pub const LIVENESS: &str = "liveness.read";
+/// The message that asks for [`LIVENESS`].
+pub const LIVENESS_READ: &str = "source-disk.liveness.read";
+
 /// The request that raises or clears an incident alarm.
 pub const ALARM: &str = "sentinel-pass.alarm";
 /// The request that writes or removes the queue-throttle stamp and says it on its topic.
@@ -31,6 +36,32 @@ pub const EVERY_MS: u64 = 120_000;
 pub const READ_DEADLINE_MS: u64 = 5_000;
 /// How long an alarm or a throttle write may take.
 pub const ACT_DEADLINE_MS: u64 = 30_000;
+
+/// How long a store write of a repair may take.
+pub const STORE_MS: u64 = 5_000;
+
+/// `SPIRA_RECLAIM_GRACE_SECS` as the reaper reads it: unreadable is three hours.
+pub fn reclaim_grace_secs(raw: &str) -> u64 {
+    raw.trim().parse().unwrap_or(10_800)
+}
+
+/// `SPIRA_SKIP_RECLAIM`: `1` turns the reaper off.
+pub fn reaper_off(raw: &str) -> bool {
+    raw.trim() == "1"
+}
+
+/// What `source-disk` publishes as [`LIVENESS`]: what only the host can tell about the lifecycle
+/// rows. A name absent from a map could not be told, and nothing is decided on it.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Liveness {
+    /// Whether the holder of each WORKING row lives.
+    pub holder_alive: std::collections::BTreeMap<String, bool>,
+    /// Whether the session behind each holder and takeover owner is provably gone.
+    pub session_gone: std::collections::BTreeMap<String, bool>,
+    /// Whether each repository an unmapped-repo ask hold waits on resolves now.
+    pub repo_resolves: std::collections::BTreeMap<String, bool>,
+}
 
 /// An incident alarm to raise, or held references to clear.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

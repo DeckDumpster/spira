@@ -1,0 +1,6 @@
+name = "dead-holder-reclaim"
+mode = "act"
+wakes = ["lifecycle/"]
+reads = ["lifecycle/", "planning/", "readiness/"]
+effects = ["source-disk.liveness.read", "store.call", "sentinel-act.stop_holder"]
+keys = ["SPIRA_RECLAIM_GRACE_SECS", "SPIRA_SKIP_RECLAIM"]

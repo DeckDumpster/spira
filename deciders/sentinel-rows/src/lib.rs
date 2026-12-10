@@ -19,6 +19,14 @@ pub struct LcRow {
     pub reason: Option<String>,
     /// The detail the row's manual hold was raised with.
     pub hold_review: Option<String>,
+    /// The row's compare-and-set version; zero when the store printed none.
+    pub version: u64,
+    /// Epoch seconds the holder's lease runs to.
+    pub lease_until: Option<i64>,
+    /// Epoch seconds the row last changed.
+    pub updated_at: Option<i64>,
+    /// The session that reserved the row for a directed claim.
+    pub takeover_owner: Option<String>,
 }
 
 impl LcRow {
@@ -44,6 +52,11 @@ fn scalar(v: Option<&Value>) -> Option<String> {
         Value::Bool(b) => Some(b.to_string()),
         other => Some(other.to_string()),
     }
+}
+
+/// A column of epoch seconds, as a whole number.
+fn seconds(v: Option<&Value>) -> Option<i64> {
+    scalar(v)?.trim().parse::<f64>().ok().map(|f| f as i64)
 }
 
 /// The `holds` column: an array, or a string holding one.
@@ -100,6 +113,15 @@ pub fn parse_rows(printed: &str) -> Result<Vec<LcRow>, String> {
             hold_review: r
                 .get("manual_hold")
                 .and_then(|m| scalar(m.get("detail"))),
+            version: scalar(r.get("version"))
+                .and_then(|v| v.trim().parse().ok())
+                .unwrap_or(0),
+            lease_until: seconds(r.get("lease_until")),
+            updated_at: seconds(r.get("updated_at")),
+            takeover_owner: r
+                .get("takeover")
+                .and_then(|t| scalar(t.get("owner")))
+                .filter(|o| !o.is_empty()),
         })
         .filter(|r| !r.bead_id.is_empty())
         .collect())
