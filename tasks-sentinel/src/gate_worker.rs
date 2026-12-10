@@ -335,7 +335,6 @@ pub use task_kernel::unit_env::base_env;
 
 #[cfg(test)]
 mod tests {
-    use super::*;
     use task_kernel::unit_env::leg_env;
 
     #[test_id(tag71v7)]
@@ -353,5 +352,27 @@ mod tests {
         assert_eq!(get("SPIRA_RELEASE"), Some("rel"));
         assert_eq!(get("SPIRA_TOML"), Some("cfg"));
         assert_eq!(get("PATH"), Some("rel/bin:rel/spira:tail"));
+    }
+
+    #[test_id(tm8vwec)]
+    #[test]
+    fn the_deciders_copies_of_the_waiting_and_ordering_rules_agree_with_the_ones_the_runners_use() {
+        for timeout in [None, Some("0"), Some("100"), Some(" 60 "), Some("x")] {
+            for explicit in [None, Some("30"), Some("900"), Some("x")] {
+                assert_eq!(
+                    deciders::gate_worker::lock_wait(timeout, explicit),
+                    gate_worker::lock_wait(timeout, explicit),
+                    "{timeout:?} {explicit:?}"
+                );
+            }
+        }
+        for (fix, express, priority, running, queued) in
+            [(true, false, 2, 1, 5), (false, true, 0, 0, 9), (false, false, 7, 3, 1)]
+        {
+            assert_eq!(
+                deciders::gate_worker::order_key(fix, express, priority, running, queued),
+                landing_pass::gateq::order_key(fix, express, priority, running, queued)
+            );
+        }
     }
 }

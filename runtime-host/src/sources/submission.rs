@@ -56,6 +56,8 @@ pub async fn serve_reloading<C, F, G>(
 pub struct Submission {
     pub addr: String,
     pub port: u16,
+    /// Where a stamp asks for a reload ([`task_kernel::submission::reload_dir`]).
+    pub reload_dir: std::path::PathBuf,
 }
 
 impl Source for Submission {
@@ -68,7 +70,32 @@ impl Source for Submission {
     /// and password files themselves are read per connection. Dormant while unconfigured, reading
     /// its config again every [`DORMANT_RECHECK`].
     fn run(self: Box<Self>, tx: mpsc::Sender<Submit>) -> Running {
-        Box::pin(serve_source(tx, Arc::new(read_config)))
+        let dir = self.reload_dir;
+        Box::pin(async move {
+            tokio::select! {
+                _ = serve_source(tx, Arc::new(read_config)) => {}
+                _ = relay_stamps(dir) => {}
+            }
+        })
+    }
+}
+
+/// A watch on `dir`, made if need be; `None` when it cannot be watched.
+fn stamps(dir: &std::path::Path) -> Option<Box<dyn super::watch::Watch>> {
+    let mut watch = super::watch::platform().ok()?;
+    std::fs::create_dir_all(dir).ok()?;
+    watch.add(dir).ok()?;
+    Some(watch)
+}
+
+/// Reloads the source for each stamp made in the watched directory by a program that cannot
+/// reach this process. Ends only if the directory cannot be watched.
+async fn relay_stamps(dir: std::path::PathBuf) {
+    let Some(mut watch) = stamps(&dir) else {
+        return std::future::pending().await;
+    };
+    while watch.changed().await.is_ok() {
+        let _ = reload(NAME);
     }
 }
 
@@ -126,3 +153,27 @@ fn read_config() -> Round {
     (cfg, usable, delivery)
 }
 
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test_id(ttxmcwt)]
+    #[test]
+    fn a_stamp_made_in_the_reload_directory_reloads_the_source() {
+        let run = testkit::TempDir::new("submission-stamps");
+        let dir = task_kernel::submission::reload_dir(run.path());
+        tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap()
+            .block_on(async {
+                let mut watch = stamps(&dir).expect("the directory is watched");
+                let mut reloaded = RELOADS.subscribe();
+                task_kernel::submission::request_reload(run.path(), NAME, 1).unwrap();
+                watch.changed().await.expect("the stamp is heard");
+                reload(NAME).unwrap();
+                reloaded.changed().await.expect("the source is told");
+            });
+    }
+}

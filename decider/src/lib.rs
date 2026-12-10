@@ -366,6 +366,10 @@ pub enum Watch {
     UnderTo(Root, &'static str, usize),
     /// `<root>/<under>/<n>` for each `n` below the number the declared config key holds.
     Numbered(Root, &'static str, &'static str),
+    /// The file or directory at this path under `$HOME`.
+    Home(&'static str),
+    /// The file or directory at this path under the system configuration directory.
+    System(&'static str),
     /// The repository map.
     RepoMap,
     /// Each registered repository's `<common>/worktrees`.

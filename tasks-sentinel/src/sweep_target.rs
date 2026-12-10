@@ -267,3 +267,54 @@ pub fn remove_hand(
     testenv::reap::remove_target(&t.path).map(|n| n.to_string())
 }
 
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use deciders::sweep_target as decider;
+
+    #[test_id(t89u8j9)]
+    #[test]
+    fn the_deciders_copies_of_the_staleness_and_reaping_rules_agree_with_testenvs() {
+        for age in [None, Some(0), Some(3_599), Some(3_600), Some(9_000)] {
+            for busy in [false, true] {
+                assert_eq!(
+                    decider::is_stale(age, 3_600, busy),
+                    testenv::foreign::is_stale(
+                        age.map(std::time::Duration::from_secs),
+                        std::time::Duration::from_secs(3_600),
+                        busy
+                    ),
+                    "{age:?} {busy}"
+                );
+            }
+        }
+        let ours: Vec<Candidate> = [("b", 90, false, 4), ("a", 90, false, 4), ("c", 10, false, 9), ("d", 99, true, 9), ("e", 50, false, 1)]
+            .into_iter()
+            .map(|(id, idle_secs, busy, bytes)| Candidate {
+                id: id.into(),
+                target: String::new(),
+                idle_secs,
+                busy,
+                bytes,
+            })
+            .collect();
+        let theirs: Vec<testenv::reap::IdleTarget> = ours
+            .iter()
+            .map(|c| testenv::reap::IdleTarget {
+                id: c.id.clone(),
+                idle_secs: c.idle_secs,
+                busy: c.busy,
+                bytes: c.bytes,
+            })
+            .collect();
+        for min in [0, 50, 91] {
+            for deficit in [0, 1, 5, 9, 100] {
+                assert_eq!(
+                    decider::pick_idle(&ours, min, deficit),
+                    testenv::reap::pick_idle(&theirs, min, Some(deficit)),
+                    "{min} {deficit}"
+                );
+            }
+        }
+    }
+}

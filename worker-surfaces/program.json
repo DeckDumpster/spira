@@ -6,6 +6,7 @@
     "submission-provision.config_set",
     "submission-provision.password_write",
     "submission-provision.firewall_open",
+    "submission-provision.unit_restart",
     "margin.comment",
     "margin.unseal",
     "margin.done",

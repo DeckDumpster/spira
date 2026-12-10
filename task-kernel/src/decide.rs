@@ -527,6 +527,12 @@ fn resolve<S: crate::Settings>(
                         .collect::<Vec<_>>()
                 }))
             }
+            Watch::Home(path) => out.extend(
+                std::env::var_os("HOME")
+                    .filter(|h| !h.is_empty())
+                    .map(|h| PathBuf::from(h).join(path)),
+            ),
+            Watch::System(path) => out.push(PathBuf::from(system_paths::ETC).join(path)),
             Watch::RepoMap => out.extend(
                 crate::dirs::repo_map_files(s)
                     .into_iter()
@@ -1556,6 +1562,25 @@ mod tests {
         let refused = std::panic::catch_unwind(|| declared_keys::<Scripted<Listed>>("t", &["ROOTS_KEY"]));
         let why = *refused.unwrap_err().downcast::<String>().unwrap();
         assert!(why.contains("SLOTS_KEY"), "{why}");
+    }
+
+    struct Placed;
+
+    impl Plan for Placed {
+        const WATCHES: &'static [Watch] = &[Watch::Home("a/b"), Watch::System("ufw/ufw.conf")];
+    }
+
+    #[test_id(tm2jxdh)]
+    #[test]
+    fn a_path_under_the_system_directory_and_one_under_home_are_each_watched() {
+        let files = resolve(<Placed as Plan>::WATCHES, &crate::fixture::Pins::of(&[]), None);
+        assert!(files.contains(&PathBuf::from(system_paths::ETC).join("ufw/ufw.conf")), "{files:?}");
+        let home = std::env::var_os("HOME").filter(|h| !h.is_empty());
+        assert_eq!(
+            files.contains(&PathBuf::from(home.clone().unwrap_or_default()).join("a/b")),
+            home.is_some(),
+            "{files:?}"
+        );
     }
 
     struct Worktrees;

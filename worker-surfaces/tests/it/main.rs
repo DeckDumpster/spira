@@ -5,11 +5,13 @@
 #[macro_use]
 extern crate spira_test_id;
 
+use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use runtime::host::VirtualDriver;
 use runtime::ports::VirtualClock;
+use runtime::programs::{Message, Programs, Reply};
 use runtime::{Engine, MemJournal};
 use runtime_host::programs::{Child, Hosted, Spawn, Started};
 use spira_runtime::{Effects, Settings};
@@ -174,18 +176,48 @@ impl runtime::changes::Changes for Rev {
     }
 }
 
+/// The hosted program, but for the effects `once` answers in its place, each the first time it
+/// is asked.
+struct Canned {
+    program: Hosted,
+    once: Mutex<BTreeMap<String, String>>,
+}
+
+impl Programs for Canned {
+    fn names(&self) -> Vec<String> {
+        self.program.names()
+    }
+
+    fn runs(&self, program: &str, name: &str) -> bool {
+        self.program.runs(program, name)
+    }
+
+    fn ask(&self, message: &Message) -> Reply {
+        match self.once.lock().unwrap().remove(&message.fact) {
+            Some(answer) => Reply::Answered(answer),
+            None => self.program.ask(message),
+        }
+    }
+}
+
 /// The two rows run through the engine for ten minutes of virtual time, with the program running
 /// or never started.
 fn run_rows(w: &World, running: bool) -> Said {
+    drive(w, running, &[TASK, OTHER_TASK], BTreeMap::new())
+}
+
+/// `rows` run through the engine for ten minutes of virtual time, with the program running or
+/// never started; `once` answers in the program's place.
+fn drive(w: &World, running: bool, rows: &[&str], once: BTreeMap<String, String>) -> Said {
     let home = spira_config::resolve::locate_home_for_process().unwrap();
     let settings = settings(w);
     let registrations: Vec<_> = spira_runtime::registrations(&settings)
         .into_iter()
-        .filter(|r| r.name == TASK || r.name == OTHER_TASK)
+        .filter(|r| rows.contains(&r.name.as_str()))
         .collect();
-    assert_eq!(registrations.len(), 2);
+    assert_eq!(registrations.len(), rows.len());
     let bin = testkit::bin_exe(WORKER);
-    let once = Once {
+    let start = Once {
         dir: bin.parent().unwrap().to_path_buf(),
         env: vec![
             (
@@ -200,7 +232,11 @@ fn run_rows(w: &World, running: bool) -> Said {
     };
     let declared = runtime::programs::declared(&testkit::manifest_dir().join("..")).unwrap();
     let ours = declared.into_iter().find(|d| d.program == WORKER).unwrap();
-    let programs = Hosted::new([WORKER.to_string()], Arc::new(once)).running(WORKER, ours.effects);
+    let program = Hosted::new([WORKER.to_string()], Arc::new(start)).running(WORKER, ours.effects);
+    let programs = Canned {
+        program,
+        once: Mutex::new(once),
+    };
     let logged = Arc::new(Logged {
         effects: Effects {
             programs: Some(Arc::new(programs)),
@@ -221,7 +257,7 @@ fn run_rows(w: &World, running: bool) -> Said {
     let until = now_ms + 600_000;
     loop {
         let more = driver.step(until).expect("the loop runs");
-        for name in [TASK, OTHER_TASK] {
+        for name in rows {
             driver.engine_mut().wake(name);
         }
         if !more {
@@ -262,6 +298,77 @@ fn the_service_wakes_a_reader_once_through_the_running_program_and_fails_naming_
     assert!(why.contains(WORKER), "{why}");
     assert!(asked(&said, tasks_cockpit::mail_wake::WAKE).is_empty());
     assert!(!w.marker.exists(), "nothing ran the wake command");
+    assert!(
+        !asked(&said, runtime::heartbeat::PING).is_empty(),
+        "the other task's row still ran: {said:#?}"
+    );
+}
+
+/// What the observe finds on a tailnet whose certificate is due and whose settings are all set.
+fn due_certificate() -> String {
+    use tasks_sentinel::submission_provision::{Plan, Snapshot};
+    let set = |s: &str| s.to_string();
+    serde_json::to_string(&Snapshot {
+        plan: Plan {
+            port: set("587"),
+            addr: set("100.64.0.9"),
+            cert: set("c.pem"),
+            key: set("k.pem"),
+            password_file: set("pw"),
+            from: set("f@x"),
+            user: set("u"),
+            rcpt_domain: set("x"),
+            users_file: set("users"),
+            unit: set("submission"),
+        },
+        tailnet_ip: Some(set("100.64.0.9")),
+        dns_name: Some(set("host.ts.net")),
+        cert_days: Some(1),
+        iface: Some(set("tailscale0")),
+        day: set("2026-12-09"),
+        ..Snapshot::default()
+    })
+    .unwrap()
+}
+
+#[test_id(tc0v0k4)]
+#[test]
+fn the_service_reloads_the_submission_source_through_the_running_program_and_fails_the_restart_naming_it_when_it_is_not_running(
+) {
+    use tasks_sentinel::submission_provision::{CERT_RENEW, NAME, OBSERVE, UNIT_RESTART};
+    let canned = || {
+        BTreeMap::from([
+            (OBSERVE.to_string(), due_certificate()),
+            (CERT_RENEW.to_string(), "renewed".to_string()),
+        ])
+    };
+    let rows = [NAME, OTHER_TASK];
+
+    let w = world();
+    let said = drive(&w, true, &rows, canned());
+    let restarts = asked(&said, UNIT_RESTART);
+    assert_eq!(restarts.len(), 1, "{said:#?}");
+    assert!(restarts[0].2.is_ok(), "{said:#?}");
+    let stamps: Vec<_> = std::fs::read_dir(task_kernel::submission::reload_dir(
+        &w.root.path().join("run"),
+    ))
+    .expect("the program left a stamp for the source")
+    .flatten()
+    .collect();
+    assert_eq!(stamps.len(), 1);
+
+    let w = world();
+    let said = drive(&w, false, &rows, canned());
+    let why = asked(&said, UNIT_RESTART)
+        .first()
+        .and_then(|(_, _, r)| r.as_ref().err())
+        .unwrap_or_else(|| panic!("{said:#?}"))
+        .clone();
+    assert!(why.contains(WORKER), "{why}");
+    assert!(
+        !w.root.path().join("run").join("submission-reload").exists(),
+        "nothing reloaded the source"
+    );
     assert!(
         !asked(&said, runtime::heartbeat::PING).is_empty(),
         "the other task's row still ran: {said:#?}"

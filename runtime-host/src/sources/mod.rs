@@ -101,7 +101,11 @@ pub fn real(
         Some(c) => (c.addr.to_string(), c.port),
         None => (String::new(), 0),
     };
-    s.register(Box::new(Submission { addr, port }))
+    s.register(Box::new(Submission {
+        addr,
+        port,
+        reload_dir: task_kernel::submission::reload_dir(std::path::Path::new(&cfg("SPIRA_RUN")?)),
+    }))
         .map_err(|e| e.to_string())?;
     if let Some((views, table, socket)) = store {
         s.register(Box::new(store_changed::StoreChanged {
