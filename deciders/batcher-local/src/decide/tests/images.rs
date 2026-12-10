@@ -1,0 +1,111 @@
+//! The testenv image a refused member waits on: built once, its members readmitted when it is
+//! there, and sent to rework when it cannot be built.
+
+use super::kit::*;
+use super::*;
+
+const TAG: &str = "t1";
+
+/// `b1`'s round, its open refused for want of [`TAG`]: the cut ends and the build is asked for.
+fn waiting_on_image() -> Decision<Kept> {
+    let refused = Opened {
+        refused: vec![("b1".into(), IMAGE_ABSENT.into(), "no image".into())],
+        images: [("b1".to_string(), TAG.to_string())].into(),
+        ..Opened::default()
+    };
+    reply(&round_assembled(&["b1"]), ROUND_OPEN, ok(&refused))
+}
+
+fn build_ran(carried: &Kept, exit: Exit, said: &str) -> Decision<Kept> {
+    turn(
+        ran_heard(&image_unit_key(R, TAG), exit, said),
+        carried,
+        &quiet(),
+    )
+}
+
+#[test_id(te58p48)]
+#[test]
+fn a_member_refused_for_an_absent_image_waits_on_one_build_of_its_tag() {
+    let d = waiting_on_image();
+    assert_eq!(names(&d), [IMAGE_BUILD]);
+    let build = leg_asked(&d, IMAGE_BUILD);
+    assert_eq!(
+        (
+            key_of(&d, IMAGE_BUILD).as_str(),
+            build.image.as_str(),
+            build.head.as_str()
+        ),
+        ("repo-a:image:t1", TAG, "tip-b1")
+    );
+    let want = &rc(&d.carry).images[TAG];
+    assert_eq!(want.members, ["b1"]);
+    assert_eq!(want.unit.as_deref(), Some(image_unit_key(R, TAG).as_str()));
+    let again = observed(&d.carry, pooled(&["b1"]));
+    assert_eq!(names(&again), [NOTE_LEFT_OUT], "b1 waits, noted");
+    assert!(leg_asked(&again, NOTE_LEFT_OUT).why.contains("b1"));
+}
+
+#[test_id(tb0ee8y)]
+#[test]
+fn a_built_image_readmits_its_members_and_cleans_its_checkout() {
+    let built = build_ran(&waiting_on_image().carry, Exit::Code(0), "");
+    assert_eq!(names(&built), [IMAGE_CLEAN]);
+    assert_eq!(rc(&built.carry).images[TAG].unit, None);
+    let absent = observed(&built.carry, pooled(&["b1"]));
+    assert_eq!(names(&absent), [NOTE_LEFT_OUT], "not yet in the store");
+    let present = Repo {
+        images_present: vec![TAG.into()],
+        ..pooled(&["b1"])
+    };
+    let d = observed(&built.carry, present);
+    assert_eq!(leg_asked(&d, ASSEMBLE).members, members(&["b1"]));
+    assert!(rc(&d.carry).images.is_empty());
+}
+
+#[test_id(tgoiwvt)]
+#[test]
+fn a_failed_image_build_sends_its_members_to_rework_and_is_not_built_again() {
+    let failed = build_ran(&waiting_on_image().carry, Exit::Code(1), "step 3 failed");
+    assert_eq!(names(&failed), [IMAGE_CLEAN, IMAGE_REWORK]);
+    let rework = leg_asked(&failed, IMAGE_REWORK);
+    assert_eq!(
+        (rework.members, rework.cause.as_str()),
+        (members(&["b1"]), "exit")
+    );
+    assert!(rc(&failed.carry).images[TAG].failed);
+    let later = observed(&failed.carry, pooled(&["b1"]));
+    assert!(
+        !names(&later).contains(&IMAGE_BUILD.to_string()),
+        "{:?}",
+        names(&later)
+    );
+}
+
+#[test_id(tm8n56h)]
+#[test]
+fn an_image_build_with_no_result_past_the_wall_is_stopped_and_sent_to_rework() {
+    let p = Policy {
+        wall_ms: 1_000,
+        ..Policy::default()
+    };
+    let waiting = waiting_on_image().carry;
+    let at_wall = observed_at(&p, &waiting, pooled(&["b1"]), NOW + 1_000 + LEG_GRACE_MS);
+    assert_eq!(names(&at_wall), [NOTE_LEFT_OUT]);
+    let past = observed_at(
+        &p,
+        &waiting,
+        pooled(&["b1"]),
+        NOW + 1_000 + LEG_GRACE_MS + 1,
+    );
+    assert_eq!(
+        names(&past),
+        [
+            unit_model::UNIT_STOP,
+            IMAGE_CLEAN,
+            IMAGE_REWORK,
+            NOTE_LEFT_OUT
+        ]
+    );
+    assert_eq!(leg_asked(&past, IMAGE_REWORK).cause, "wall");
+}
