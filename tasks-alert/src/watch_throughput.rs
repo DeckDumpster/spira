@@ -2,10 +2,10 @@
 //! decider contract with the batchers' carries as declared facts; here are the runners that read
 //! the landings for it and file, close and clear what it asks.
 //!
-//! The observe keeps its store reads, each chained on an earlier answer: the live rows (`list
-//! --state`), the idle prerequisites' rows (`list --ids`, ids from the live rows), the day's
-//! rounds (`list --batches --window`), a stalled bead's hold releases (`history`, per bead that
-//! would stall its repo), and the round records' batches (`show-batch`, `open_batches`).
+//! The store reads its decision rests on are the decider's declared facts: the live rows, the idle
+//! prerequisites' rows and the day's rounds. The observe reads what lies outside them: the landing
+//! refs, the round record files (`show-batch`, `open_batches`) and, for the beads the decider names,
+//! their hold releases (`history`).
 
 use std::collections::BTreeMap;
 
@@ -83,16 +83,19 @@ fn tune(env: &mut incident::intake::Env, reference: String) {
 
 // ---- the task's row ----
 
+/// The store prefixes whose change wakes the row, and the ones its declared reads and its observe look at.
+pub const READS: task_kernel::Reads = task_kernel::Reads::Looks {
+    wakes: &["lifecycle/", "batches/", "deliveries/", "planning/"],
+    looks: &["locks/lifecycle/", "readiness/", "incidents/", "history/"],
+};
+
 /// This task's row for a host whose settings are `S` and whose effects are `E`.
 pub struct Row<S, E>(std::marker::PhantomData<(S, E)>);
 
 impl<S: task_kernel::Settings + 'static, E: crate::Host> Row<S, E> {
     pub const TASK: task_kernel::Task<S, E> = task_kernel::Task {
         name: NAME,
-        reads: task_kernel::Reads::Looks {
-            wakes: &["lifecycle/", "batches/", "deliveries/", "planning/"],
-            looks: &["locks/lifecycle/", "readiness/", "incidents/", "history/"],
-        },
+        reads: READS,
         plane: runtime::Plane::Work,
         signal: &[],
         boot,
