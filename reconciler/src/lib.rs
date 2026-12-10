@@ -1192,13 +1192,8 @@ pub fn world_halted(cfg: &Config) -> bool {
 
 pub const REMEDIES_LANE: &str = "remedies";
 
-/// Why a pass must take no step: the world is halted, or the remedies lane is stopped on every
-/// registered repo (cutover mode holds it while the halt stamp is lifted).
-fn held(cfg: &Config) -> Option<String> {
-    held_in(&cfg.spira_run)
-}
-
-/// [`held`] for the run directory `run`.
+/// Why a pass in the run directory `run` must take no step: the world is halted, or the remedies
+/// lane is stopped on every registered repo (cutover mode holds it while the halt stamp is lifted).
 pub fn held_in(run: &Path) -> Option<String> {
     if run.join("world.halted").exists() {
         return Some("reconciler: skipped — world is halted".to_string());
