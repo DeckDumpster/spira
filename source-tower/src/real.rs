@@ -51,19 +51,11 @@ impl Host for Real {
     }
 
     fn alarm(&self, finding: &str) -> Result<String, String> {
-        let f: tower_readings::Finding =
-            serde_json::from_str(finding).map_err(|e| format!("alarm: {e}"))?;
-        match watchtower::incident::alarm_outcome(&f) {
-            watchtower::incident::AlarmOutcome::Noted => Ok(format!("noted {}", f.title)),
-            watchtower::incident::AlarmOutcome::Deduped => Ok(format!("deduped {}", f.title)),
-            watchtower::incident::AlarmOutcome::Failed => {
-                Err(format!("incident alarm failed for {}", f.title))
-            }
-        }
+        watchtower::incident::alarm_said(finding)
     }
 
     fn clear(&self, reference: &str) -> Result<String, String> {
-        watchtower::incident::clear(reference).map(|()| format!("cleared {reference}"))
+        watchtower::incident::clear_said(reference)
     }
 
     fn drain_check(&self, deadline_ms: u64) -> Result<String, String> {

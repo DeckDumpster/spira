@@ -162,3 +162,18 @@ fn set_finding(env: &mut Env, f: &Finding) {
         env.delivers_pref = Some("action".to_string());
     }
 }
+
+/// One serialised finding as `incident alarm`: a deduplicated `alarm/<reference>` condition.
+pub fn alarm_said(input: &str) -> Result<String, String> {
+    let f: Finding = serde_json::from_str(input).map_err(|e| format!("alarm: {e}"))?;
+    match alarm_outcome(&f) {
+        AlarmOutcome::Noted => Ok(format!("noted {}", f.title)),
+        AlarmOutcome::Deduped => Ok(format!("deduped {}", f.title)),
+        AlarmOutcome::Failed => Err(format!("incident alarm failed for {}", f.title)),
+    }
+}
+
+/// `incident alarm --clear`: the condition `reference` ended.
+pub fn clear_said(reference: &str) -> Result<String, String> {
+    clear(reference).map(|()| format!("cleared {reference}"))
+}

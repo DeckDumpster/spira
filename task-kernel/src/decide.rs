@@ -392,6 +392,36 @@ mod tests {
         assert!(why.contains("wiki.dirty") && why.starts_with("d:"), "{why}");
     }
 
+    fn answered(tag: &str, body: &str) -> Event {
+        Event {
+            id: EventId("e".into()),
+            stream: StreamKey("s".into()),
+            kind: EventKind::new(tag, body),
+            at: 0,
+            cause: None,
+            correlation: CorrelationId("c".into()),
+        }
+    }
+
+    fn reading(name: &str) -> EffectSpec {
+        EffectSpec::keyed(name.to_string(), name.to_string(), "", 1_000)
+    }
+
+    #[test_id(tpb4k2m)]
+    #[test]
+    fn a_sources_answer_reaches_the_decider_as_the_fact_named_without_the_program_and_a_wiki_answer_as_the_wiki() {
+        let decides = Decides::new(Scripted::<Plain>::default(), (), Wiring::derived("d", Some("src")));
+        let published = decides.answer_to_read(&answered(EFFECT_SUCCEEDED, "{\"n\":1}"), reading("src.sweep.drain"));
+        let facts = published.facts.unwrap().unwrap();
+        assert_eq!(facts.published.get("sweep.drain").map(String::as_str), Some("{\"n\":1}"));
+        assert!(facts.wiki.is_none());
+        let wiki = decides.answer_to_read(&answered(EFFECT_SUCCEEDED, "not a wiki"), reading("src.wiki.dirty"));
+        let why = wiki.facts.unwrap().unwrap_err();
+        assert!(why.contains("src.wiki.dirty"), "{why}");
+        let down = decides.answer_to_read(&answered(EFFECT_FAILED, "gone"), reading("src.sweep.drain"));
+        assert_eq!(down.facts.unwrap().unwrap_err(), "gone");
+    }
+
     #[test_id(twyl67s)]
     #[test]
     fn a_decider_watches_the_paths_it_names_under_the_roots_and_none_under_a_root_left_empty() {
