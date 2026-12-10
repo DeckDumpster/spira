@@ -71,6 +71,12 @@ fn a_halted_world_opens_nothing_before_the_count_is_read() {
     };
     assert_eq!(skip(&s), "halted");
     assert!(looked(&s).effects.is_empty());
+    let running = Snapshot {
+        halted: false,
+        open_sweeps: Ok(0),
+        ..s
+    };
+    assert_eq!(looked(&running).effects.len(), 1);
 }
 
 #[test_id(tqps4t0)]
@@ -200,4 +206,5 @@ fn an_unreadable_look_a_failed_one_and_a_heard_event_ask_for_nothing() {
         let d = turn(event, NOW_MS);
         assert_eq!((d.effects.len(), d.next_wake_ms), (0, None));
     }
+    assert_eq!(looked(&snap()).effects.len(), 1);
 }

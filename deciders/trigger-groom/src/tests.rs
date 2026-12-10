@@ -87,6 +87,12 @@ fn a_halted_world_opens_nothing_before_anything_else_is_read() {
     assert_eq!(skip(&s), "halted");
     let d = looked(&s, &Carry::default());
     assert!(d.effects.is_empty());
+    let running = Snapshot {
+        halted: false,
+        open_triggers: Ok(0),
+        ..s
+    };
+    assert_eq!(looked(&running, &Carry::default()).effects.len(), 1);
 }
 
 #[test_id(tznhopt)]
@@ -319,4 +325,5 @@ fn an_unreadable_look_a_failed_one_and_a_heard_event_ask_for_nothing_and_keep_th
         let d = turn(event, &[], &kept, NOW_MS);
         assert_eq!((d.effects.len(), d.next_wake_ms, d.carry.clone()), (0, None, kept.clone()));
     }
+    assert_eq!(looked(&snap(), &kept).effects.len(), 1);
 }

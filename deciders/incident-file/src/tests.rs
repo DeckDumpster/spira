@@ -188,6 +188,7 @@ fn an_unreadable_answer_an_unknown_request_and_a_heard_event_ask_for_nothing() {
         let d = turn(event, 1);
         assert_eq!((d.effects.len(), d.next_wake_ms), (0, None));
     }
+    assert_eq!(requested(&looked(vec![waiting("pending", None, None)], 1)).len(), 1);
 }
 
 #[test_id(t2msbgp)]
@@ -195,4 +196,6 @@ fn an_unreadable_answer_an_unknown_request_and_a_heard_event_ask_for_nothing() {
 fn a_row_in_a_state_the_decider_does_not_know_is_not_filed() {
     let d = looked(vec![waiting("mystery", None, None)], 1_000);
     assert_eq!((d.effects.len(), d.next_wake_ms), (0, None));
+    let beside = looked(vec![waiting("mystery", None, None), waiting("pending", None, None)], 1_000);
+    assert_eq!(requested(&beside).len(), 1);
 }

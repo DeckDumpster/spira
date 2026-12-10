@@ -101,6 +101,12 @@ fn a_halted_world_opens_nothing_before_anything_else_is_read() {
     };
     assert_eq!(skip(&s), "halted");
     assert!(looked(&s, &Carry::default()).effects.is_empty());
+    let running = Snapshot {
+        halted: false,
+        open_triggers: Ok(0),
+        ..s
+    };
+    assert_eq!(looked(&running, &Carry::default()).effects.len(), 1);
 }
 
 #[test_id(tn6efiu)]
@@ -354,6 +360,11 @@ fn an_unreadable_look_and_a_heard_event_ask_for_nothing_and_keep_the_carry() {
         let d = turn(event, &[], &kept, NOW_MS);
         assert_eq!((d.effects.len(), d.next_wake_ms, d.carry.clone()), (0, None, kept.clone()));
     }
+    let wants = Snapshot {
+        landings_since_watermark: 25,
+        ..snap()
+    };
+    assert_eq!(looked(&wants, &kept).effects.len(), 1);
 }
 
 #[test_id(tdo0hga)]

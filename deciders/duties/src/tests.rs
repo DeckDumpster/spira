@@ -243,6 +243,9 @@ fn a_mark_that_moved_nothing_or_an_answer_that_is_not_json_is_ignored() {
         let d = turn(&w, answered(name, "", &body), &[], &Carry::default(), NOW_MS);
         assert!(d.effects.is_empty() && d.carry == Carry::default(), "{name}");
     }
+    let moved = Marked { moved: true, ..unmoved };
+    let d = turn(&w, answered(MARK_DUE, "", &serde_json::to_string(&moved).unwrap()), &[], &Carry::default(), NOW_MS);
+    assert_eq!(d.effects.len(), 1);
 }
 
 #[test_id(taa71cq)]
@@ -443,6 +446,8 @@ fn a_wake_with_facts_the_scheduler_could_not_fetch_decides_nothing() {
         config: &config(),
     });
     assert!(d.effects.is_empty() && d.carry == Carry::default());
+    let w = world(vec![waiting_on("d1", "LANDED")]);
+    assert_eq!(boot(&w, &Carry::default()).carry.ids.as_deref(), Some("it"));
 }
 
 #[test_id(tuvfhag)]
@@ -457,4 +462,7 @@ fn a_failed_request_a_heard_event_and_an_unknown_answer_ask_for_nothing() {
         let d = turn(&w, event, &[], &Carry::default(), NOW_MS);
         assert!(d.effects.is_empty() && d.next_wake_ms.is_none());
     }
+    let due = Marked { moved: true, duty: waiting_on("d1", "LANDED") };
+    let succeeded = answered(MARK_DUE, "", &serde_json::to_string(&due).unwrap());
+    assert_eq!(turn(&w, succeeded, &[], &Carry::default(), NOW_MS).effects.len(), 1);
 }
