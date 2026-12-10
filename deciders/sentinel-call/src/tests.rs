@@ -81,7 +81,7 @@ fn names(d: &Decision<Carry>) -> Vec<&str> {
     d.effects
         .iter()
         .map(|e| match e {
-            Effect::Request(r) | Effect::Probe(r) => r.name.as_str(),
+            Effect::Request(r) | Effect::Probe(r) | Effect::Quiet(r) => r.name.as_str(),
             Effect::Emit { tag, .. } => tag.as_str(),
             Effect::Publish(_) => "publish",
             Effect::CarryUnjournaled => "carry-unjournaled",
