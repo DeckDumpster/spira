@@ -25,12 +25,16 @@ path = "tests/it/main.rs"
 required-features = ["integration"]
 
 [features]
-integration = ["spira-test-id/integration", "testkit/integration", "batcher/integration", "deciders/integration", "lifecycle/integration", "release/integration", "store-view/integration", "testenv/integration", "watchtower/integration", "landing-pass/integration", "ports/integration", "round-vm/integration", "runtime/integration", "spira-config/integration", "spira-otel/integration", "spira-pub/integration", "spira-store/integration", "tasks-sentinel/integration", "tasks-sweeps/integration", "batcher-cut/integration", "mail/integration", "tasks-reconcile/integration", "spira-runtime/integration", "runtime-host/integration", "forge/integration", "tasks-landing/integration", "tasks-alert/integration", "tasks-watch/integration", "runtime-watchers/integration", "task-kernel/integration"]
+integration = ["spira-test-id/integration", "testkit/integration", "batcher/integration", "deciders/integration", "lifecycle/integration", "release/integration", "store-view/integration", "testenv/integration", "watchtower/integration", "landing-pass/integration", "ports/integration", "round-vm/integration", "runtime/integration", "spira-config/integration", "spira-otel/integration", "spira-pub/integration", "spira-store/integration", "tasks-sentinel/integration", "tasks-sweeps/integration", "batcher-cut/integration", "mail/integration", "tasks-reconcile/integration", "spira-runtime/integration", "runtime-host/integration", "forge/integration", "tasks-landing/integration", "cockpit-collect/integration", "install/integration", "queue/integration", "spira-world/integration", "tasks-watch/integration", "runtime-watchers/integration", "task-kernel/integration"]
 
 [dependencies]
 batcher = { path = "../batcher" }
 batcher-cut = { path = "../batcher-cut" }
+cockpit-collect = { path = "../cockpit-collect" }
 deciders = { path = "../deciders" }
+install = { path = "../install" }
+queue = { path = "../queue" }
+spira-world = { path = "../spira-world" }
 forge = { path = "../forge" }
 landing-pass = { path = "../landing-pass" }
 lifecycle = { path = "../lifecycle" }
@@ -49,7 +53,6 @@ spira-store = { path = "../spira-store" }
 store-view = { path = "../store-view" }
 task-kernel = { path = "../task-kernel" }
 testenv = { path = "../testenv" }
-tasks-alert = { path = "../tasks-alert" }
 tasks-landing = { path = "../tasks-landing" }
 tasks-reconcile = { path = "../tasks-reconcile" }
 tasks-sentinel = { path = "../tasks-sentinel" }

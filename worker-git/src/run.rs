@@ -1,10 +1,9 @@
 //! One effect, run whole: the runner each task ran in the scheduler, with the store calls and
 //! in-runner refusals it made there.
 
-use deciders::{batcher_forge as bf, batcher_local as bl};
+use deciders::{batcher_forge as bf, batcher_local as bl, watch_throughput, watch_transitions};
 use runtime::event::EffectSpec;
 use runtime_watchers::steward_change;
-use tasks_alert::{watch_throughput, watch_transitions};
 use tasks_landing::{landing, publish as pb, queue_step as qs};
 use tasks_sentinel::{gate_worker, sift};
 use tasks_sweeps::roundvm_section;
@@ -266,6 +265,12 @@ pub const TABLE: &[(&str, Runner)] = &[
     (watch_transitions::OBSERVE, |env, input| {
         env.alerted.transitions_snapshot(input)
     }),
+    (watch_transitions::LOG_APPEND, |_, input| {
+        crate::transitions::log_append(&crate::transitions::pinned()?, input)
+    }),
+    (watch_transitions::UNANSWERED, |_, input| {
+        crate::transitions::unanswered_run(input)
+    }),
 ];
 
 /// steward-change's observe over the program's store, checkouts and git, at the program's time.
@@ -425,7 +430,7 @@ pub(crate) mod tests {
             checkout_of: Box::new(|repo| {
                 Ok((repo == REPO).then(|| (CHECKOUT.into(), "local/main".to_string())))
             }),
-            alerted: tasks_alert::world::Alerted::new(task_kernel::world::World {
+            alerted: crate::alerted::Alerted::new(task_kernel::world::World {
                 run_dir: run.to_path_buf(),
                 ..Default::default()
             }),

@@ -1,3 +1,0 @@
-name = "hel.reap_stale"
-mode = "act"
-group = "tasks_sweeps::hel_reap_stale"

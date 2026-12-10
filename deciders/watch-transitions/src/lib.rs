@@ -1983,6 +1983,19 @@ impl Decider for Decide {
     type State = Carry;
     type Config = Config;
 
+    const WATCHES: &'static [decider::Watch] = &[
+        decider::Watch::File(decider::Root::Run, "release/machine"),
+        decider::Watch::File(decider::Root::Run, "store-maintenance.json"),
+        decider::Watch::UnderTo(decider::Root::Run, "rounds-pace", 1),
+        decider::Watch::File(decider::Root::Run, "gate-backoff"),
+        decider::Watch::File(decider::Root::Run, "gate-admission"),
+        decider::Watch::Path("SPIRA_RELEASES"),
+        decider::Watch::RepoMap,
+    ];
+
+    const TOPICS: &'static [&'static str] =
+        &["round/+/+", "gate/+/+", "ref/@land", "world/state"];
+
     const ROWS: &'static [decider::Row] = &[
         decider::Row::Field("stalled"),
         decider::Row::Map("in_delivery"),
@@ -1999,6 +2012,10 @@ impl Decider for Decide {
         decider::Row::Map("events"),
         decider::Row::Field("round"),
     ];
+
+    fn min_gap_ms(config: &Config) -> u64 {
+        config.period_ms()
+    }
 
     fn configure(values: &Values) -> Result<Config, String> {
         Config::read(&|key| values.get(key).map(str::to_string))

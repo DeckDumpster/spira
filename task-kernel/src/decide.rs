@@ -399,23 +399,26 @@ pub fn registration_on<D: Decider + Default + 'static>(
         .filter(|a| a.published().is_none())
         .cloned()
         .collect();
+    let rows = RowCodec {
+        stream: wiring.stream,
+        also: &[],
+        tag: wiring.state,
+        split: split::<D>,
+        join: join::<D>,
+    };
     match configured::<D>(keys, config).and_then(|c| {
         if periodic && D::period_ms(&c) == 0 {
             return Err(format!("{name}: it declares a period and its length is zero — refusing"));
         }
         Ok(c)
     }) {
-        Ok(configured) => Registration::new(name, Decides::new(decider, configured, wiring)),
-        Err(why) => Registration::new(name, Refused).with_refused(Some(why)),
+        Ok(configured) => Registration::new(name, Decides::new(decider, configured, wiring))
+            .with_facts(&asks)
+            .with_rows(rows),
+        Err(why) => Registration::new(name, Refused)
+            .with_refused(Some(why))
+            .with_rows(rows),
     }
-    .with_facts(&asks)
-    .with_rows(RowCodec {
-        stream: wiring.stream,
-        also: &[],
-        tag: wiring.state,
-        split: split::<D>,
-        join: join::<D>,
-    })
 }
 
 /// The least time between two turns of the decider `D` declared as `name` with `keys`; zero for
@@ -500,6 +503,11 @@ fn resolve<S: crate::Settings>(
                     .iter()
                     .flat_map(|d| crate::dirs::dirs_to_depth(d, depth)),
             ),
+            Watch::UnderTo(r, under, depth) => out.extend(
+                root(r)
+                    .iter()
+                    .flat_map(|d| crate::dirs::dirs_to_depth(&d.join(under), depth)),
+            ),
             Watch::File(r, path) => out.extend(root(r).map(|d| d.join(path))),
             Watch::Path(key) => out.extend(keyed(key)),
             Watch::PathUnder(key, under) => out.extend(keyed(key).map(|d| d.join(under))),
@@ -524,11 +532,6 @@ fn resolve<S: crate::Settings>(
                     .get(key)
                     .into_iter()
                     .flat_map(|v| v.split_whitespace().map(PathBuf::from)),
-            ),
-            Watch::UnderTo(r, under, depth) => out.extend(
-                root(r)
-                    .iter()
-                    .flat_map(|d| crate::dirs::dirs_to_depth(&d.join(under), depth)),
             ),
             Watch::Numbered(r, under, key) => {
                 let count: usize = s
@@ -563,6 +566,12 @@ fn resolve<S: crate::Settings>(
                     out.extend(root(r).map(|d| d.join(path)))
                 }
             }
+            Watch::PathOrTreeTo { key, root: r, under, depth } => out.extend(
+                keyed(key)
+                    .or_else(|| root(r).map(|d| d.join(under)))
+                    .iter()
+                    .flat_map(|d| crate::dirs::dirs_to_depth(d, depth)),
+            ),
             Watch::RepoMap => out.extend(
                 crate::dirs::repo_map_files(s)
                     .into_iter()
@@ -1640,6 +1649,40 @@ mod tests {
             rig.advance(120_000).unwrap();
             assert_eq!(turns(&rig, "t").len() - before, turned, "{changed:?}");
         }
+    }
+
+    struct Under;
+
+    impl Plan for Under {
+        const WATCHES: &'static [Watch] = &[
+            Watch::UnderTo(Root::Run, "sub", 1),
+            Watch::PathOrTreeTo {
+                key: "OR_KEY",
+                root: Root::Run,
+                under: "fallback",
+                depth: 1,
+            },
+        ];
+    }
+
+    #[test_id(tnk4wy9)]
+    #[test]
+    fn a_tree_under_a_root_is_watched_to_its_depth_and_one_named_by_a_key_replaces_its_default() {
+        let dir = testkit::TempDir::new("decide-under");
+        let set = dir.path().join("set");
+        std::fs::create_dir_all(set.join("child/deep")).unwrap();
+        let row = composed!(Scripted<Under>, &["OR_KEY"]);
+        let files = |key: &str| (row.files)(&crate::fixture::Pins::of(&[("OR_KEY", key)]));
+        let unset = files("");
+        assert!(unset.contains(&PathBuf::from("run/sub")), "{unset:?}");
+        assert!(unset.contains(&PathBuf::from("run/fallback")), "{unset:?}");
+        let named = files(set.to_str().unwrap());
+        assert!(
+            named.contains(&set) && named.contains(&set.join("child")),
+            "{named:?}"
+        );
+        assert!(!named.contains(&set.join("child/deep")), "{named:?}");
+        assert!(!named.contains(&PathBuf::from("run/fallback")), "{named:?}");
     }
 
     struct Listed;

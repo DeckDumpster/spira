@@ -2,7 +2,7 @@
 //! behind, measured from what was uploaded, so a stalled stager, a stalled uploader and a refused
 //! key all page alike. The store's head and its oldest unshipped revision arrive as the
 //! `ship-status` fact; the ship directory's marker, last drain and staged snapshots are the
-//! observe's answer. It does no input or output: the observe is `tasks-alert`'s runner.
+//! observe's answer. It does no input or output: the observe is `worker-host`'s.
 //!
 //! Red when the oldest unshipped revision is past `shipped` and has waited longer than
 //! `SPIRA_LC_SHIP_MAX_AGE_SECS` with the last revlog drain refused, or longer than the shipper's
@@ -384,6 +384,13 @@ impl Decider for Decide {
     type State = Carry;
     type Config = Config;
 
+    const WATCHES: &'static [decider::Watch] = &[decider::Watch::PathOrTreeTo {
+        key: DIR_KEY,
+        root: decider::Root::Run,
+        under: "lc-ship",
+        depth: 2,
+    }];
+
     const ROWS: &'static [decider::Row] = &[
         decider::Row::Field("blind_since_ms"),
         decider::Row::Field("red"),
@@ -391,6 +398,10 @@ impl Decider for Decide {
         decider::Row::Field("blind_red"),
         decider::Row::Field("watch"),
     ];
+
+    fn min_gap_ms(_: &Config) -> u64 {
+        CADENCE_MS
+    }
 
     fn configure(values: &Values) -> Result<Config, String> {
         let number = |key: &str| -> Result<u64, String> {

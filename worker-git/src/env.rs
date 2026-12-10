@@ -66,7 +66,7 @@ pub struct Env {
     pub checkout_of: CheckoutOf,
     /// The world the throughput and transitions watchers read, with the run-volume reads they
     /// keep between passes, for the life of the program.
-    pub alerted: tasks_alert::world::Alerted,
+    pub alerted: crate::alerted::Alerted,
 }
 
 impl Env {
@@ -144,7 +144,7 @@ impl Env {
             forge: Box::new(tasks_landing::queue_step::edge::forge_call),
             batches_on_store,
             publish_kept: Default::default(),
-            alerted: tasks_alert::world::Alerted::new(world),
+            alerted: crate::alerted::Alerted::new(world),
             checkout_of: Box::new(runtime_watchers::steward_change::checkout_of),
             repo_map,
             home_repo,

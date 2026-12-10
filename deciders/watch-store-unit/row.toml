@@ -1,0 +1,4 @@
+stream = "watch.store_unit"
+
+[pools]
+"watch.store_unit.mail" = "store"

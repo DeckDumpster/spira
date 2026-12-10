@@ -5,7 +5,8 @@
 use std::collections::BTreeSet;
 
 use decider::{
-    Arg, Ask, Asked, Decider, Decision, Effect, Event, Facts, Input, Outcome, Row, Values,
+    Arg, Ask, Asked, Decider, Decision, Effect, Event, Facts, ForgeKind, Input, Outcome, Root, Row,
+    Values, Watch,
 };
 use unit_model::{EventKind, UnitRan, UNIT_RAN};
 
@@ -165,6 +166,16 @@ impl Decider for Decide {
         Row::Map("cursors"),
     ];
     const HEARS: &'static [&'static str] = &[UNIT_RAN];
+    const WATCHES: &'static [Watch] = &[
+        Watch::File(Root::Run, "dwarf-*.pid"),
+        Watch::File(Root::Run, "hold-*.pid"),
+        Watch::File(Root::Run, "hold-*.unit"),
+        Watch::RepoMap,
+        Watch::Worktrees,
+    ];
+    const TOPICS: &'static [&'static str] =
+        &["ref/@land", "ref/+/refs/heads/spira/#", "world/state"];
+    const FORGE: &'static [ForgeKind] = &[ForgeKind::PullRequest];
 
     fn min_gap_ms(_config: &Config) -> u64 {
         MIN_GAP_MS

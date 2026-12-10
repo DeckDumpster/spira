@@ -8,60 +8,7 @@ use std::time::{Duration, SystemTime};
 use crate::git::Git;
 use crate::ports::World;
 
-/// What the worktree's HEAD holds that no ref keeps.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Unsaved {
-    No,
-    Yes,
-    /// Git could not answer: not a checkout, a land ref that does not resolve.
-    Unknown,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Why {
-    Terminal,
-    Scratch,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Decision {
-    Remove(Why),
-    Keep(&'static str),
-}
-
-/// `state`: the lifecycle state of the entry's name, None when no row exists. `is_git`: the
-/// entry is a git checkout. `age`: since the newest mtime beneath it. `held`: why a person or
-/// process is using it (keep marker, live holder record), which outranks every other reason to reap.
-pub fn decide(
-    name: &str,
-    state: Option<&str>,
-    is_git: bool,
-    unsaved: Unsaved,
-    age: Duration,
-    max_age: Duration,
-    held: Option<&'static str>,
-) -> Decision {
-    if name.starts_with('.') {
-        return Decision::Keep("harness tree");
-    }
-    if let Some(why) = held {
-        return Decision::Keep(why);
-    }
-    let why = match state {
-        Some(s) if spira_store::lc_state::is_terminal(s) => Why::Terminal,
-        Some(_) => return Decision::Keep("live bead"),
-        None if age < max_age => return Decision::Keep("younger than the scratch age"),
-        None => Why::Scratch,
-    };
-    if is_git {
-        match unsaved {
-            Unsaved::No => {}
-            Unsaved::Yes => return Decision::Keep("commits no ref holds"),
-            Unsaved::Unknown => return Decision::Keep("cannot tell what its HEAD holds"),
-        }
-    }
-    Decision::Remove(why)
-}
+pub use deciders::hel_reap_terminal::rules::{decide, Decision, Unsaved, Why};
 
 /// HEAD's commits that neither a land ref nor any branch or archive ref reaches. A worktree
 /// attached to its own branch holds nothing unsaved: the branch keeps the commits.
@@ -112,6 +59,8 @@ fn held_by(run: &Path, name: &str, p: &Path) -> Option<&'static str> {
         Some("keep marker")
     } else if crate::reap::holder_alive(run, name) {
         Some("a live holder record")
+    } else if crate::reap::holder_names(run).is_none() {
+        Some(crate::reap::HOLDERS_UNREADABLE)
     } else {
         None
     }
@@ -310,4 +259,23 @@ pub fn remove_scratch(root: &Path, path: &Path) -> bool {
         std::fs::remove_file(path)
     };
     r.is_ok() && !path.exists()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test_id(thld001)]
+    #[test]
+    fn a_checkout_whose_holder_records_cannot_be_read_is_held() {
+        let root = testkit::TempDir::new("hel-held-by");
+        let checkout = root.path().join("sp-a");
+        std::fs::create_dir_all(&checkout).unwrap();
+        let unreadable = root.path().join("no-such-run");
+        assert_eq!(
+            held_by(&unreadable, "sp-a", &checkout),
+            Some(crate::reap::HOLDERS_UNREADABLE)
+        );
+        assert_eq!(held_by(root.path(), "sp-a", &checkout), None);
+    }
 }
