@@ -103,30 +103,30 @@ pub fn pass(reading: &Seen, was: &State, now: i64, now_ms: u64) -> (State, Vec<E
     (next, effects)
 }
 
+const RESTARTED: &str = "SCCACHE WEDGED: server restarted";
+
 /// The incident a restart's end files, saying whether it took.
 pub fn restarted(unit: &str, named: &str, outcome: &Outcome) -> Alarm {
-    let restarted = match outcome {
-        Outcome::Succeeded(_) => "restarted".to_string(),
+    let (title, took) = match outcome {
+        Outcome::Succeeded(_) => (RESTARTED, "was restarted: restarted".to_string()),
         Outcome::Failed(why) => {
             let prefix = format!("{UNIT_RESTART}: {unit}: ");
-            format!(
-                "restart failed: {}",
-                why.strip_prefix(&prefix).unwrap_or(why)
-            )
+            let why = why.strip_prefix(&prefix).unwrap_or(why);
+            (RESTARTED, format!("was restarted: restart failed: {why}"))
         }
-        Outcome::TimedOut { .. } => "restart failed: no answer".to_string(),
-        Outcome::Shadowed => "restart not run: the task observes".to_string(),
+        Outcome::TimedOut { .. } => (
+            RESTARTED,
+            "was restarted: restart failed: no answer".to_string(),
+        ),
+        Outcome::Shadowed => (
+            "SCCACHE WEDGED: server not restarted",
+            format!("was not restarted: {}", task_names::SHADOWED),
+        ),
     };
     let body = format!(
-        "Build unit(s) with live processes have used no CPU for the bound: {named}. The cache server is wedged and every Rust build stalls behind it. The unit {unit} that runs it was restarted: {restarted}.\n"
+        "Build unit(s) with live processes have used no CPU for the bound: {named}. The cache server is wedged and every Rust build stalls behind it. The unit {unit} that runs it {took}.\n"
     );
-    Alarm::raise(
-        "SCCACHE WEDGED: server restarted",
-        &body,
-        2,
-        REFERENCE,
-        "sccache-wedge",
-    )
+    Alarm::raise(title, &body, 2, REFERENCE, "sccache-wedge")
 }
 
 #[derive(Clone, Debug, Default)]
@@ -364,6 +364,33 @@ mod tests {
             );
             assert_eq!(d.carry.restarting, None);
         }
+    }
+
+    #[test_id(tfoyv6x)]
+    #[test]
+    fn a_restart_shadowed_under_observe_files_the_incident_saying_it_was_not_restarted() {
+        let wedged = turn(&read_as(&reading(7, 3, &[])), &first_seen(NOW_S - BOUND, 7));
+        let input = requested(&wedged, UNIT_RESTART)[0].to_string();
+        let d = turn(
+            &answered(UNIT_RESTART, &input, Outcome::Shadowed),
+            &wedged.carry,
+        );
+        let alarms: Vec<Alarm> = requested(&d, ALARM)
+            .iter()
+            .map(|i| serde_json::from_str(i).unwrap())
+            .collect();
+        let [Alarm::Raise { title, body, .. }] = &alarms[..] else {
+            panic!("{:?}", d.effects)
+        };
+        assert_eq!(title, "SCCACHE WEDGED: server not restarted");
+        assert!(
+            body.contains(&format!(
+                "The unit {SERVER} that runs it was not restarted: {}.",
+                task_names::SHADOWED
+            )),
+            "{body}"
+        );
+        assert_eq!(d.carry.restarting, None);
     }
 
     #[test_id(tcr70wb)]

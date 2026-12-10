@@ -507,6 +507,19 @@ fn a_close_lost_at_a_restart_returns_its_bead_to_open_for_the_next_scan() {
     assert_eq!(settled.carry.beads["b"], Phase::Closed);
 }
 
+#[test_id(tlr66oc)]
+#[test]
+fn a_close_shadowed_under_observe_returns_its_bead_to_open_and_asks_nothing() {
+    let c = carry(Some(9), &[("a", Phase::CloseRequested)]);
+    let d = turn(
+        &c,
+        &close_answer("a", Outcome::Shadowed),
+        Ok(&Facts::default()),
+    );
+    assert_eq!(d.carry.beads["a"], Phase::Open);
+    assert!(d.effects.is_empty(), "{:?}", d.effects);
+}
+
 #[test_id(tgruij3)]
 #[test]
 fn a_close_answer_whose_input_does_not_decode_changes_nothing() {
