@@ -907,6 +907,7 @@ name = "hel"
 version = "1.0.0"
 dependencies = [
  "cockpit-collect",
+ "deciders",
  "forge",
  "runtime",
  "serde_json",
@@ -3293,6 +3294,8 @@ version = "0.1.0"
 dependencies = [
  "bead",
  "ctx-meter",
+ "decider",
+ "deciders",
  "hel",
  "inotify",
  "install",
@@ -3302,6 +3305,7 @@ dependencies = [
  "ring",
  "round-vm",
  "runtime",
+ "runtime-host",
  "serde",
  "serde_json",
  "sha2",
@@ -3315,6 +3319,7 @@ dependencies = [
  "store-view",
  "task-declaration",
  "task-kernel",
+ "testkit",
  "tsd",
 ]
 
