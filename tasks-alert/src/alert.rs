@@ -1,16 +1,17 @@
-//! The mail a watchd row sent, as one effect input; `send` is the in-process runner on
+//! The mail a watchd row sent, as one effect input; `send` is the surfaces program's runner on
 //! `mail::cmds::send`. `operator.note` and `concierge_note` fix their kind and From, so neither
 //! can carry these.
 
 pub use task_kernel::alert::Alert;
 
-/// Sends `input` (an [`Alert`]) under the service's mail environment, without a tracking bead.
-pub fn send(e: &impl crate::Host, input: &str) -> Result<String, String> {
+/// Sends `input` (an [`Alert`]) under the Concierge's mail environment `env`, without a tracking
+/// bead.
+pub fn send(env: Option<&mail::env::Env>, input: &str) -> Result<String, String> {
     let a: Alert = serde_json::from_str(input).map_err(|e| format!("alert: bad input: {e}"))?;
     if a.subject.trim().is_empty() || a.mailbox.is_empty() {
         return Err("alert: an empty subject or mailbox is refused".into());
     }
-    let env = e.concierge_mail().ok_or("no mail environment configured")?;
+    let env = env.ok_or("no mail environment configured")?;
     let args = mail::cmds::SendArgs {
         mailbox: &a.mailbox,
         from: Some(&a.from),

@@ -356,12 +356,12 @@ impl Handler for MailWake {
     }
 }
 
-/// [`OBSERVE`]: the unread count and the oldest unread message's age, unread by
+/// [`OBSERVE`]: the unread count and the oldest unread message's age at `now`, unread by
 /// `mail::maildir::is_unread` over `new/` and `cur/`. A missing mailbox is nothing unread.
-pub fn observe(input: &str) -> Result<String, String> {
+pub fn observe(input: &str, now: std::time::SystemTime) -> Result<String, String> {
     let look: Look =
         serde_json::from_str(input).map_err(|e| format!("{OBSERVE}: bad input: {e}"))?;
-    let u = unread(&look.mailbox_dir, std::time::SystemTime::now());
+    let u = unread(&look.mailbox_dir, now);
     serde_json::to_string(&u).map_err(|e| e.to_string())
 }
 
@@ -439,10 +439,7 @@ impl<S: task_kernel::Settings + 'static, E: 'static> Row<S, E> {
         period: None,
         wake: task_kernel::wake::keep,
         effects: EFFECTS,
-        runners: &[
-            (OBSERVE, |_, _, s| observe(&s.input)),
-            (WAKE, |_, _, s| wake(&runtime::ports::SysProc, &s.input)),
-        ],
+        runners: &[],
         keys: &[KEYS],
         build: |s| task_kernel::flow::refuse(NAME, MailWake::from_settings(s)).registration(),
     };

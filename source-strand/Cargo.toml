@@ -1,0 +1,37 @@
+[package]
+name = "source-strand"
+license.workspace = true
+version = "0.1.0"
+edition = "2021"
+publish = false
+autotests = false
+description = "source-strand — the source program that publishes strand's classification of live work for the strand-check decider and runs its escalations, unrostered alarms, ended-episode closes and episode records; it answers the scheduler one message at a time on a local socket and exits when the scheduler is gone."
+
+[lib]
+name = "source_strand"
+path = "src/lib.rs"
+
+[[bin]]
+name = "source-strand"
+path = "src/main.rs"
+test = false
+
+[features]
+integration = ["deciders/integration", "ports/integration", "runtime/integration", "spira-claim/integration", "spira-config/integration", "spira-otel/integration", "spira-pub/integration", "spira-store/integration", "spira-test-id/integration", "strand/integration", "testkit/integration"]
+
+[dependencies]
+deciders = { path = "../deciders" }
+ports = { path = "../ports" }
+runtime = { path = "../runtime" }
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", features = ["preserve_order"] }
+spira-claim = { path = "../spira-claim" }
+spira-config = { path = "../spira-config" }
+spira-otel = { path = "../spira-otel" }
+spira-pub = { path = "../spira-pub" }
+spira-store = { path = "../spira-store" }
+strand = { path = "../strand" }
+
+[dev-dependencies]
+spira-test-id = { path = "../spira-test-id" }
+testkit = { path = "../testkit" }

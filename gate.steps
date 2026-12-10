@@ -6,12 +6,14 @@
 #
 # One directive per line, so a fence port is a one-line diff:
 #   step <command>          one element of the `&&` chain, in order
-#   bin <VAR> <package>     build <package> from this tree (cargo, dev profile) before any
-#                           step, and give the steps $VAR = that binary instead of the
-#                           installed one — so a rule a branch adds to it runs on that branch.
-#                           This is BUILDING a tree under test, so it is passed by explicit
-#                           variable; every other tool a step uses is the running release's,
-#                           invoked by bare name on the launcher's PATH (sp-gypjk)
+#   bin <VAR> <package>     give the steps $VAR = <package>'s binary: the active release's,
+#                           or, when the branch touches that package's own source (its crate,
+#                           the members it is built from, the workspace build inputs, its
+#                           Cargo.lock entries), built from this tree (cargo, dev profile)
+#                           before any step — so a rule a branch adds to it runs on that
+#                           branch. Decided per package; the gate log's tools= names each.
+#                           Every other tool a step uses is the running release's, invoked by
+#                           bare name on the launcher's PATH (sp-gypjk)
 #   own <path>              a change to this path (a trailing / is a directory prefix) enters a
 #                           round only once its own gate certified it, not provisionally
 #   # comment, blank line   ignored

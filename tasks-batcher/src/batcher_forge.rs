@@ -108,9 +108,9 @@ use runtime::units::UnitRan;
 use serde::{Deserialize, Serialize};
 
 use crate::batcher_local::{
-    digest, flying_by_repo, handle_p2, interests, left_out_note, select_split, table_step,
-    Assembled, Leg, On, Policy, P2,
+    digest, left_out_note, select_split, table_step, Assembled, Leg, Policy,
 };
+use task_kernel::akit::{flying_by_repo, handle_p2, interests, On, P2};
 use task_kernel::shape::{self as kit, Act, Shape};
 
 pub use crate::batcher_local::Member;

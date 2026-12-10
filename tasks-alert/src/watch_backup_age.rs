@@ -374,7 +374,7 @@ impl<S: task_kernel::Settings + 'static, E: crate::Host> Row<S, E> {
         topics: &[],
         period: None,
         effects: EFFECTS,
-        runners: &[(MAIL, |e, _, s| crate::alert::send(e, &s.input))],
+        runners: &[],
         keys: &[KEYS],
         wake: task_kernel::wake::keep,
         build: |_| WatchBackupAge::pinned().registration(),

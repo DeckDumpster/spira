@@ -1,7 +1,7 @@
 //! `margin-comments`' row: its decision is the `margin-comments` decider's, called on the decider
 //! contract; here are the runners that read the reader, publish on `review/<id>` and unseal.
 
-mod reads;
+pub mod reads;
 pub mod review_topics;
 mod row;
 pub use deciders::margin_comments::{

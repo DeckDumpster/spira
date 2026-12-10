@@ -1,9 +1,8 @@
 //! `deploy.verdict`'s row: its decision is the `deploy.verdict` decider's, called on the decider
-//! contract. The forge observe is answered by the GitHub program; the operator note is run here.
+//! contract. The forge observe is answered by the GitHub program; the operator note by the surfaces
+//! program.
 
 pub mod config;
-mod effects;
-pub use effects::operator_note;
 mod reads;
 mod row;
 mod runs;
@@ -65,9 +64,4 @@ impl<H: Handler> Handler for Annotated<H> {
         }
         cmds
     }
-}
-
-/// What this task asks of the host's effects.
-pub trait HostBinding: crate::Host {
-    fn operator_note(&self, input: &str) -> Result<String, String>;
 }

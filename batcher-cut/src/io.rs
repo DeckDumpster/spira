@@ -74,6 +74,8 @@ impl Hypervisor {
 pub struct Env {
     /// The lifecycle rows one repo step reads: fetched once by `lc_rows`, dropped by `lc_forget`.
     pub lc_rows: std::sync::Arc<std::sync::Mutex<Option<Vec<serde_json::Value>>>>,
+    /// The same rows as the scheduler listed them for this observe; read before any other source.
+    pub lc_handed: std::sync::Arc<std::sync::Mutex<Option<Vec<serde_json::Value>>>>,
     pub home: PathBuf,
     pub run: PathBuf,
     pub queue_dir: PathBuf,
@@ -307,6 +309,14 @@ fn lc_answer(
 /// pool and the sifted tips are filters of it. A row outside those states is read by id through
 /// `lc_rows_of`, never by listing the store.
 pub fn lc_rows(env: &Env) -> Result<Vec<serde_json::Value>, String> {
+    if let Some(rows) = env
+        .lc_handed
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .as_ref()
+    {
+        return Ok(rows.clone());
+    }
     if let Some(views) = store_view::shared() {
         let q = store_view::RowQuery {
             states: &["SUBMITTED", "CERTIFIED"],
@@ -6061,6 +6071,7 @@ pub fn lifecycle_tests_env(dir: &Path) -> Env {
         git_name: "t".into(),
         git_email: "t@t".into(),
         lc_rows: Default::default(),
+        lc_handed: Default::default(),
         lc_bin: None,
         lc_timeout: 5,
         verdicts: dir.join("verdicts"),
@@ -6154,5 +6165,24 @@ mod flip_filing_tests {
             file_judgement(env, repo, &j, &[], "ev", None).unwrap();
         });
         assert_eq!(persona(&args), "batcher", "{args:?}");
+    }
+}
+
+#[cfg(test)]
+mod handed_rows_tests {
+    use super::*;
+    use spira_test_id::test_id;
+
+    #[test_id(tx0hd3a)]
+    #[test]
+    fn rows_the_scheduler_handed_over_are_the_pool_a_read_sees_and_none_handed_is_a_read_of_the_store(
+    ) {
+        let env = lifecycle_tests_env(Path::new("scratch"));
+        assert!(sifted_tips(&env)
+            .unwrap_err()
+            .contains("no spira-lc program"));
+        let row = serde_json::json!({"bead_id": "b1", "state": "CERTIFIED", "sifted_tip": "t1"});
+        *env.lc_handed.lock().unwrap() = Some(vec![row]);
+        assert_eq!(sifted_tips(&env).unwrap()["b1"], "t1");
     }
 }

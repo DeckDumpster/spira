@@ -12,7 +12,7 @@ use crate::classify::{Facts, Partition, Store};
 use crate::config::Config;
 use crate::model::{AgedRow, Disposition, PartRow, ReportJson, ReportStrand, Row};
 use crate::probe;
-use crate::state::{self, Mark};
+use crate::state;
 use crate::timefmt;
 
 pub fn log(msg: &str) {
@@ -34,26 +34,6 @@ pub struct Classified {
     pub unrostered_judged: bool,
     /// This pass's one `scheduler status` reply; `None` when there was none.
     pub scheduler: Option<String>,
-}
-
-/// Rows from a saved classifier TSV (`--from <f|->`), attributed to SPIRA_LABELS or `-`.
-pub fn from_tsv(cfg: &Config, text: &str) -> Classified {
-    let part = cfg.labels.clone().unwrap_or_else(|| "-".into());
-    let rows = text
-        .lines()
-        .filter_map(Row::from_tsv)
-        .map(|row| PartRow {
-            part: part.clone(),
-            row,
-        })
-        .collect();
-    Classified {
-        rows,
-        watching: vec![part],
-        live: Vec::new(),
-        unrostered_judged: false,
-        scheduler: None,
-    }
 }
 
 fn world_state(run_dir: &std::path::Path) -> Option<&'static str> {
@@ -239,6 +219,57 @@ pub type ReadyReader<'a> = dyn Fn(&str, &[String]) -> Result<HashSet<String>, St
 /// and the caller must neither report "nothing stranded" nor rewrite the episode state (R7).
 pub fn classify_live(cfg: &Config, ready_of: &ReadyReader) -> Result<Classified, String> {
     let specs = probe::roster(cfg, cfg.labels.as_deref())?;
+    if specs.is_empty() {
+        warn("WARN no persona in the runes declares a partition — no work is being watched for strands");
+        return Ok(Classified {
+            rows: Vec::new(),
+            watching: Vec::new(),
+            live: Vec::new(),
+            unrostered_judged: false,
+            scheduler: spira_config::ticked::status().ok(),
+        });
+    }
+    let read = Read {
+        store: Store::new(probe::load_store(
+            &spira_store::lc_call::LcClient::configured()?,
+        )?),
+        live: probe::live_units(cfg)?,
+        throttle: probe::throttle(cfg),
+        uncalled: probe::scheduler_uncalled(),
+        lc_rows: spira_store::lc_state::list_live().map_err(|e| e.to_string()),
+        status: spira_config::ticked::status().ok(),
+        transitions_bound: spira_config::process::cfg_parse("SPIRA_TRANSITIONS_TASK_BOUND")?,
+        personas: cfg
+            .labels
+            .is_none()
+            .then(|| crate::unrostered::personas(cfg)),
+    };
+    classify(cfg, specs, read, timefmt::now(), ready_of)
+}
+
+/// What a live classification reads from the store, the unit manager and the scheduler.
+pub struct Read {
+    pub store: Store,
+    pub live: Vec<String>,
+    pub throttle: crate::classify::Throttle,
+    pub uncalled: Result<BTreeMap<String, String>, String>,
+    /// The live lifecycle rows, or why they could not be read.
+    pub lc_rows: Result<Vec<spira_store::lc_state::Row>, String>,
+    /// The scheduler's `status` reply; `None` when there was none.
+    pub status: Option<String>,
+    pub transitions_bound: u64,
+    /// The personas' runes, for the unrostered check; `None` for a run narrowed to one partition.
+    pub personas: Option<Result<Vec<crate::unrostered::Persona>, String>>,
+}
+
+/// Classify every partition of `specs` over what `read` holds, at `now`.
+pub fn classify(
+    cfg: &Config,
+    specs: Vec<probe::PartitionSpec>,
+    read: Read,
+    now: i64,
+    ready_of: &ReadyReader,
+) -> Result<Classified, String> {
     let parts: Vec<(String, Vec<String>, Vec<String>)> = specs
         .into_iter()
         .map(|s| {
@@ -259,39 +290,26 @@ pub fn classify_live(cfg: &Config, ready_of: &ReadyReader) -> Result<Classified,
             (s.labels, excl, s.runes)
         })
         .collect();
-    if parts.is_empty() {
-        warn("WARN no persona in the runes declares a partition — no work is being watched for strands");
-        return Ok(Classified {
-            rows: Vec::new(),
-            watching: Vec::new(),
-            live: Vec::new(),
-            unrostered_judged: false,
-            scheduler: spira_config::ticked::status().ok(),
-        });
-    }
-
-    let store = Store::new(probe::load_store(
-        &spira_store::lc_call::LcClient::configured()?,
-    )?);
-    let now = timefmt::now();
+    let Read {
+        store,
+        live,
+        throttle,
+        uncalled,
+        lc_rows,
+        status,
+        transitions_bound,
+        personas,
+    } = read;
     let run_dir = cfg
         .run
         .clone()
         .ok_or("SPIRA_RUN is unknown (not in the environment, no [spira].run)")?;
-    let live = probe::live_units(cfg)?;
     let total_live = live.len() as u32;
-    let throttle = probe::throttle(cfg);
-    let uncalled = probe::scheduler_uncalled();
-
-    let mut lc_read = true;
-    let lc_rows = match spira_store::lc_state::list_live() {
-        Ok(rows) => rows,
-        Err(e) => {
-            warn(&format!("WARN the lifecycle rows could not be read ({e}) — no bead is counted as moving by WORKING, parked or poisoned"));
-            lc_read = false;
-            Vec::new()
-        }
-    };
+    let lc_read = lc_rows.is_ok();
+    let lc_rows = lc_rows.unwrap_or_else(|e| {
+        warn(&format!("WARN the lifecycle rows could not be read ({e}) — no bead is counted as moving by WORKING, parked or poisoned"));
+        Vec::new()
+    });
     let ids =
         |f: &dyn Fn(&spira_store::lc_state::Row) -> bool| -> std::collections::HashSet<String> {
             lc_rows
@@ -369,10 +387,9 @@ pub fn classify_live(cfg: &Config, ready_of: &ReadyReader) -> Result<Classified,
         .iter()
         .filter(|r| r.state == "CERTIFIED" && !r.terminal())
         .count();
-    let status = spira_config::ticked::status().ok();
     let pulse = Pulse {
         status: status.as_deref(),
-        now_ms: timefmt::now().max(0) as u64 * 1000,
+        now_ms: now.max(0) as u64 * 1000,
     };
     rows.extend(task_silent(
         &pulse,
@@ -386,18 +403,15 @@ pub fn classify_live(cfg: &Config, ready_of: &ReadyReader) -> Result<Classified,
         certified,
         "CERTIFIED bead(s) waiting for a round",
     ));
-    rows.extend(scheduler_silent(
-        &pulse,
-        spira_config::process::cfg_parse("SPIRA_TRANSITIONS_TASK_BOUND")?,
-    ));
+    rows.extend(scheduler_silent(&pulse, transitions_bound));
     let mut unrostered_judged = false;
-    if cfg.labels.is_none() {
+    if let Some(personas) = personas {
         let claimable: std::collections::HashSet<String> = lc_rows
             .iter()
             .filter(|r| r.claimable() && !r.held("ask") && !r.held("poison"))
             .map(|r| r.bead_id.clone())
             .collect();
-        match crate::unrostered::personas(cfg) {
+        match personas {
             Ok(ps) => {
                 unrostered_judged = lc_read;
                 rows.extend(
@@ -564,223 +578,26 @@ pub fn report(cfg: &Config, c: &Classified, json: bool) {
 }
 
 // ------------------------------------------------------------------------------------------
-// check
+// the runners of the strand-check decider's requests
 // ------------------------------------------------------------------------------------------
 
-/// What `check` decided to do with one row. Pure, so the state machine is testable.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum Step {
-    Skip,
-    DryRun,
-    Act,
-    Escalate {
-        detail: String,
-    },
-    /// An escalated condition that stands: its retained value is said again.
-    Hold {
-        detail: String,
-    },
+/// One row to escalate, as the strand-check decider asks for it.
+pub struct Escalation<'a> {
+    pub part: &'a str,
+    pub kind: &'a str,
+    pub id: &'a str,
+    pub title: &'a str,
+    pub detail: &'a str,
+    pub action: &'a str,
+    /// When the episode was first seen.
+    pub first: i64,
 }
 
-pub fn decide(r: &AgedRow, dry: bool, strand_grace: i64) -> Step {
-    if r.row.disp == Disposition::Info {
-        return Step::Skip;
-    }
-    if dry {
-        return Step::DryRun;
-    }
-    if r.row.disp == Disposition::Act && r.acted == 0 {
-        return Step::Act;
-    }
-    if r.escalated != 0 {
-        return if r.part == crate::unrostered::PART {
-            Step::Hold {
-                detail: r.row.detail.clone(),
-            }
-        } else {
-            Step::Skip
-        };
-    }
-    if r.row.disp == Disposition::Act {
-        return Step::Escalate {
-            detail: format!(
-                "{} (the mechanical fix ran and did not clear it)",
-                r.row.detail
-            ),
-        };
-    }
-    if r.age < strand_grace && r.part != crate::unrostered::PART {
-        return Step::Skip;
-    }
-    Step::Escalate {
-        detail: r.row.detail.clone(),
-    }
-}
-
-pub fn check(cfg: &Config, c: Classified, dry: bool) -> i32 {
-    check_into(
-        cfg,
-        &spira_store::lc_call::LcClient::configured(),
-        &Reporter::new("strand"),
-        c,
-        dry,
-    )
-}
-
-/// [`check`] over a given store door and reporter.
-pub fn check_into(
-    cfg: &Config,
-    door: &Result<spira_store::lc_call::LcClient, String>,
-    reporter: &Reporter,
-    c: Classified,
-    dry: bool,
-) -> i32 {
-    check_saying(cfg, door, reporter, c, dry, &|line| println!("{line}"))
-}
-
-/// Where a pass says what it escalated, and what it could not.
-type Say<'a> = dyn Fn(&str) + 'a;
-
-fn check_saying(
-    cfg: &Config,
-    door: &Result<spira_store::lc_call::LcClient, String>,
-    reporter: &Reporter,
-    c: Classified,
-    dry: bool,
-    say: &Say,
-) -> i32 {
-    check_raising(
-        cfg,
-        door,
-        reporter,
-        c,
-        dry,
-        say,
-        &mut |part, kind, id, detail, action| {
-            escalate(cfg, door, reporter, say, part, kind, id, detail, action)
-        },
-    )
-}
-
-/// `false` is an escalation that reached no one: the episode stays unescalated for the next pass.
-type Raise<'a> = dyn FnMut(&str, &str, &str, &str, &str) -> bool + 'a;
-
-fn check_raising(
-    cfg: &Config,
-    door: &Result<spira_store::lc_call::LcClient, String>,
-    reporter: &Reporter,
-    c: Classified,
-    dry: bool,
-    say: &Say,
-    raise: &mut Raise,
-) -> i32 {
-    let Some(state_path) = cfg.state_path() else {
-        warn("FATAL SPIRA_RUN is unknown — cannot keep episode state");
-        return 2;
-    };
-    let lock_path = state_path.with_file_name("strands.json.lock");
-    let _lock = match state::try_lock(&lock_path) {
-        Ok(Some(f)) => f,
-        Ok(None) => {
-            log(
-                "check: another instance holds the lock — declining to avoid acting on stale state",
-            );
-            return 0;
-        }
-        Err(e) => {
-            warn(&format!("check: cannot open {}: {e}", lock_path.display()));
-            return 2;
-        }
-    };
-    let now = timefmt::now();
-    let st = state::load(&state_path);
-    let (aged, mut keep) = state::apply(&st, &c.rows, now);
-    if !c.unrostered_judged {
-        let unrostered = format!("{}:", crate::unrostered::PART);
-        for (key, entry) in st.iter().filter(|(k, _)| k.starts_with(&unrostered)) {
-            keep.entry(key.clone()).or_insert(*entry);
-        }
-    }
-    if !dry {
-        for (key, entry) in st.iter().filter(|(k, e)| {
-            e.escalated == 0
-                && !keep.contains_key(*k)
-                && !k.starts_with(&format!("{}:", crate::unrostered::PART))
-        }) {
-            crate::diagnose::drop_ended(cfg, key, entry.first);
-        }
-        if let Err(e) = state::save(&state_path, &keep) {
-            warn(&format!(
-                "check: cannot write {}: {e}",
-                state_path.display()
-            ));
-        }
-        clear_ended_alarms(&state_path, reporter, &keep);
-        if !c.unrostered_judged {
-            repeat_alarms(&state_path, reporter, &keep);
-        }
-    }
-    let mut handled = 0;
-    for r in &aged {
-        match decide(r, dry, cfg.strand_grace) {
-            Step::Skip => continue,
-            Step::Hold { detail } => {
-                raise(&r.part, &r.row.kind, &r.row.id, &detail, &r.row.action);
-            }
-            Step::DryRun => {
-                log(&format!(
-                    "would {} {} {} in [{}] ({}s, acted={} escalated={}): {}",
-                    r.row.disp.as_str(),
-                    r.row.kind,
-                    r.row.id,
-                    r.part,
-                    r.age,
-                    r.acted,
-                    r.escalated,
-                    r.row.detail
-                ));
-            }
-            Step::Act => {
-                if r.row.kind.as_str() == "stale-blocked" {
-                    let _ = probe::recompute_blocked(door);
-                    println!(
-                        "RECOMPUTED is_blocked — {} stuck with every blocker closed",
-                        r.row.id
-                    );
-                }
-                mark(&state_path, &mut keep, &r.part, &r.row, Mark::Acted);
-                handled += 1;
-            }
-            Step::Escalate { detail } => {
-                if r.row.kind == "starved" {
-                    let live = lane_live_now(cfg, probe::roster(cfg, Some(&r.part)));
-                    if !starved_stands(live) {
-                        log(&format!(
-                            "check: [{}] starved cleared at raise time — no ask written",
-                            r.part
-                        ));
-                        continue;
-                    }
-                    if live.is_none() {
-                        warn(&format!("check: [{}] lane liveness unreadable at raise time — escalating on the classification", r.part));
-                    }
-                }
-                if !raise(&r.part, &r.row.kind, &r.row.id, &detail, &r.row.action) {
-                    continue;
-                }
-                mark(&state_path, &mut keep, &r.part, &r.row, Mark::Escalated);
-                say(&format!(
-                    "STRANDED {} {} — {}",
-                    r.row.kind, r.row.id, detail
-                ));
-                handled += 1;
-            }
-        }
-    }
-    if handled > 0 {
-        log(&format!("check: {handled} stranded item(s) handled"));
-    }
-    0
+/// What an escalation did: it reached someone, saying this, or it is withheld for now, and why.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Raised {
+    Escalated(String),
+    Withheld(String),
 }
 
 /// Live dwarves of the partition's personas, read now rather than from the classification's
@@ -806,13 +623,127 @@ fn starved_stands(live: Option<u32>) -> bool {
     !matches!(live, Some(n) if n > 0)
 }
 
-/// Marks are written as they happen, so a pass that dies half-way cannot re-escalate what it
-/// already escalated.
-fn mark(path: &Path, st: &mut state::State, part: &str, row: &Row, what: Mark) {
-    state::mark(st, part, &row.kind, &row.id, what, timefmt::now());
-    if let Err(e) = state::save(path, st) {
-        warn(&format!("check: cannot write {}: {e}", path.display()));
+/// Escalates one row: a `starved` lane live again by now withholds it; a row naming a bead is
+/// diagnosed first; otherwise, or when no verdict will come and the fallback allows, the operator
+/// is alerted.
+pub fn escalate(
+    cfg: &Config,
+    door: &Result<spira_store::lc_call::LcClient, String>,
+    e: &Escalation,
+) -> Raised {
+    if e.kind == "starved" {
+        let live = lane_live_now(cfg, probe::roster(cfg, Some(e.part)));
+        if !starved_stands(live) {
+            return Raised::Withheld(format!("[{}] starved cleared at raise time", e.part));
+        }
+        if live.is_none() {
+            warn(&format!("check: [{}] lane liveness unreadable at raise time — escalating on the classification", e.part));
+        }
     }
+    let episode = crate::diagnose::Episode {
+        part: e.part,
+        kind: e.kind,
+        bead: e.id,
+        detail: e.detail,
+        action: e.action,
+        first: e.first,
+    };
+    let mut no_verdict = None;
+    if crate::diagnose::names_a_bead(&cfg.id_prefix, e.id) {
+        match crate::diagnose::look(cfg, door, &episode, timefmt::now().max(0) as u64) {
+            crate::diagnose::Outcome::Acted => {
+                return Raised::Escalated(format!(
+                    "[{}] {} ({}) diagnosed and its verdict acted on",
+                    e.part, e.id, e.kind
+                ))
+            }
+            crate::diagnose::Outcome::Pending => {
+                return Raised::Withheld(format!("{}: its diagnosis is pending", e.id))
+            }
+            crate::diagnose::Outcome::Missing(reason) if cfg.diagnosis_fallback => {
+                no_verdict = Some(reason)
+            }
+            crate::diagnose::Outcome::Missing(reason) => {
+                return Raised::Withheld(format!("[{}] {} ({}) has no diagnosis and the alert is not allowed to stand in: {reason}", e.part, e.id, e.kind));
+            }
+        }
+    }
+    let bead = match door {
+        _ if e.id.is_empty() || e.id == "-" => None,
+        Ok(lc) => probe::show(lc, e.id),
+        Err(err) => {
+            warn(&format!(
+                "WARN the escalation for {} carries no bead context: {err}",
+                e.id
+            ));
+            None
+        }
+    };
+    let ctx = format!(
+        "{}\n\nWHY THIS IS ESCALATED\n{}",
+        bead_context(bead.as_ref(), e.id, timefmt::now()),
+        e.detail
+    );
+    let missing = no_verdict
+        .as_ref()
+        .map(|r| format!("\n\nNo diagnosis: {r}"))
+        .unwrap_or_default();
+    let why = format!(
+        "{} — nothing in the plan below it can move until this clears{missing}",
+        e.detail
+    );
+    let body = escalation_body(e.title, e.action, &why, &ctx);
+    let condition = condition_key(e.part, e.kind, e.id);
+    let sent = probe::run(
+        &cfg.mail_bin,
+        &operator_send_args(e.title, &condition),
+        Some(body.as_bytes()),
+        &[OPERATOR_CONSIDERED],
+    );
+    if !sent.ok {
+        let status = sent
+            .code
+            .map_or_else(|| "no exit code".to_string(), |c| format!("exit {c}"));
+        return Raised::Withheld(format!(
+            "[{}] escalation mail failed: {} ({status})",
+            e.part,
+            sent.stderr.trim()
+        ));
+    }
+    if no_verdict.is_some() {
+        crate::diagnose::close(cfg, &episode);
+    }
+    Raised::Escalated(format!("STRANDED {} {} — {}", e.kind, e.id, e.detail))
+}
+
+fn alarm_topic(episode: &str) -> String {
+    format!(
+        "alarm/strand/{}",
+        spira_pub::segment(&format!("{CONDITION_PREFIX}{episode}"))
+    )
+}
+
+/// Raises, or says again, the retained alarm of the unrostered episode `key`.
+pub fn hold_alarm(reporter: &Reporter, key: &str, line: &str, since: i64) -> Result<(), String> {
+    let value = serde_json::json!({ "text": line, "since": since, "at": since });
+    reporter
+        .retain(&alarm_topic(key), Some(&value))
+        .map_err(|e| format!("the alarm of {key} reached no one: {e}"))
+}
+
+/// Clears the retained alarm of the ended episode `key`.
+pub fn clear_alarm(reporter: &Reporter, key: &str) -> Result<(), String> {
+    reporter
+        .retain(&alarm_topic(key), None)
+        .map_err(|e| format!("the alarm of ended {key} not cleared: {e}"))
+}
+
+/// Records the standing episodes where `condition` and `report` read them.
+pub fn record(cfg: &Config, episodes: &state::State) -> Result<(), String> {
+    let path = cfg
+        .state_path()
+        .ok_or("SPIRA_RUN is unknown — the episodes cannot be recorded")?;
+    state::save(&path, episodes).map_err(|e| format!("cannot write {}: {e}", path.display()))
 }
 
 /// The sentinel-pass incident writer: one line in `$SPIRA_RUN/events.log`. No cooldown, because
@@ -853,16 +784,6 @@ fn wall_clock_now() -> i64 {
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_secs() as i64)
         .unwrap_or(0)
-}
-
-pub fn title_for(part: &str, kind: &str, id: &str) -> String {
-    if !id.is_empty() && id != "-" {
-        format!("Spira: {id} is stranded ({kind})")
-    } else if !part.is_empty() && part != "-" {
-        format!("Spira: the [{part}] queue is stranded ({kind})")
-    } else {
-        format!("Spira: the plan is stranded ({kind})")
-    }
 }
 
 /// lib.sh bead_context: the bead itself, not just its id.
@@ -973,243 +894,6 @@ pub const OPERATOR_CONSIDERED: (&str, &str) = (
     "strand-check alerts the operator about stranded work whoever reads the concierge",
 );
 
-fn report_line(title: &str, detail: &str, action: &str) -> String {
-    format!("[strand] {title}: {detail} — {action}").replace('\n', " ")
-}
-
-const ALARMS_FILE: &str = "strand-alarms";
-
-/// The episodes whose alarm may be on the broker, each with its line: listed before it is first
-/// published and unlisted once the broker has taken its clear. Kept apart from the episode state,
-/// which forgets an episode the moment it ends.
-type Alarms = BTreeMap<String, String>;
-
-/// A list that cannot be parsed is an error, never an empty one: an empty one owes no clear.
-fn load_alarms(state_path: &Path) -> std::io::Result<Alarms> {
-    match fs::read_to_string(state_path.with_file_name(ALARMS_FILE)) {
-        Ok(text) => serde_json::from_str(&text).map_err(std::io::Error::other),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Alarms::new()),
-        Err(e) => Err(e),
-    }
-}
-
-fn save_alarms(state_path: &Path, alarms: &Alarms) -> std::io::Result<()> {
-    let body = serde_json::to_string(alarms).map_err(std::io::Error::other)?;
-    state::replace(&state_path.with_file_name(ALARMS_FILE), &body)
-}
-
-fn alarm_topic(episode: &str) -> String {
-    format!(
-        "alarm/strand/{}",
-        spira_pub::segment(&format!("{CONDITION_PREFIX}{episode}"))
-    )
-}
-
-/// Raises, or says again, the retained alarm of the episode `key`. `false` is one the broker did
-/// not take.
-fn hold_alarm(state_path: &Path, reporter: &Reporter, key: &str, line: &str) -> bool {
-    let listed = load_alarms(state_path).and_then(|mut alarms| {
-        if alarms.insert(key.to_string(), line.to_string()).as_deref() == Some(line) {
-            Ok(())
-        } else {
-            save_alarms(state_path, &alarms)
-        }
-    });
-    if let Err(e) = listed {
-        warn(&format!("check: {key} not raised: its alarm cannot be listed, so it could never be cleared: {e}"));
-        return false;
-    }
-    let since = state::load(state_path)
-        .get(key)
-        .map_or_else(timefmt::now, |e| e.first);
-    publish_alarm(reporter, key, line, since)
-}
-
-fn publish_alarm(reporter: &Reporter, key: &str, line: &str, since: i64) -> bool {
-    let value = serde_json::json!({ "text": line, "since": since, "at": since });
-    let sent = reporter.retain(&alarm_topic(key), Some(&value));
-    if let Err(e) = &sent {
-        warn(&format!("check: the unrostered row reached no one: {e}"));
-    }
-    sent.is_ok()
-}
-
-/// A pass that did not look for unrostered beads has no row to say a standing alarm from, so it
-/// says each listed one again in the words it was listed with.
-fn repeat_alarms(state_path: &Path, reporter: &Reporter, standing: &state::State) {
-    match load_alarms(state_path) {
-        Ok(alarms) => {
-            for (key, line) in &alarms {
-                if let Some(e) = standing.get(key) {
-                    publish_alarm(reporter, key, line, e.first);
-                }
-            }
-        }
-        Err(e) => warn(&format!(
-            "check: the listed alarms cannot be read, so none is said again: {e}"
-        )),
-    }
-}
-
-/// Clears the alarm of every listed episode `standing` no longer holds. A refused clear stays
-/// listed for the next pass.
-fn clear_ended_alarms(state_path: &Path, reporter: &Reporter, standing: &state::State) {
-    let mut alarms = match load_alarms(state_path) {
-        Ok(alarms) => alarms,
-        Err(e) => {
-            return warn(&format!(
-                "check: the listed alarms cannot be read, so none is cleared: {e}"
-            ))
-        }
-    };
-    let listed = alarms.len();
-    alarms.retain(|key, _| {
-        standing.contains_key(key)
-            || reporter
-                .retain(&alarm_topic(key), None)
-                .inspect_err(|e| warn(&format!("check: the alarm of ended {key} not cleared: {e}")))
-                .is_err()
-    });
-    if alarms.len() != listed {
-        if let Err(e) = save_alarms(state_path, &alarms) {
-            warn(&format!("check: cannot write {ALARMS_FILE}: {e}"));
-        }
-    }
-}
-
-/// What a `check` pass over `c` has to do, one `<part>\t<kind>\t<id>\t<detail>` each: every row
-/// it would act on or escalate, and every ended episode whose alarm it has yet to clear. The
-/// scheduler runs no pass when this is empty, and only a pass clears an alarm.
-pub fn observed(cfg: &Config, c: &Classified) -> Vec<String> {
-    let standing: HashSet<String> = c
-        .rows
-        .iter()
-        .map(|r| state::key(&r.part, &r.row.kind, &r.row.id))
-        .collect();
-    let listed = cfg
-        .state_path()
-        .and_then(|p| load_alarms(&p).ok())
-        .unwrap_or_default();
-    let ended = listed
-        .keys()
-        .filter(|k| c.unrostered_judged && !standing.contains(*k))
-        .map(|k| {
-            format!(
-                "{}\talarm\t{k}\tended: its alarm is to be cleared",
-                crate::unrostered::PART
-            )
-        });
-    c.rows
-        .iter()
-        .filter(|r| r.row.disp != Disposition::Info)
-        .map(|r| format!("{}\t{}\t{}\t{}", r.part, r.row.kind, r.row.id, r.row.detail))
-        .chain(ended)
-        .collect()
-}
-
-#[allow(clippy::too_many_arguments)]
-fn escalate(
-    cfg: &Config,
-    door: &Result<spira_store::lc_call::LcClient, String>,
-    reporter: &Reporter,
-    say: &Say,
-    part: &str,
-    kind: &str,
-    id: &str,
-    detail: &str,
-    action: &str,
-) -> bool {
-    let title = title_for(part, kind, id);
-    if part == crate::unrostered::PART {
-        let Some(state_path) = cfg.state_path() else {
-            return false;
-        };
-        return hold_alarm(
-            &state_path,
-            reporter,
-            &state::key(part, kind, id),
-            &report_line(&title, detail, action),
-        );
-    }
-    let episode = crate::diagnose::Episode {
-        part,
-        kind,
-        bead: id,
-        detail,
-        action,
-        first: cfg
-            .state_path()
-            .and_then(|p| {
-                state::load(&p)
-                    .get(&state::key(part, kind, id))
-                    .map(|e| e.first)
-            })
-            .unwrap_or(0),
-    };
-    let mut no_verdict = None;
-    if crate::diagnose::names_a_bead(&cfg.id_prefix, id) {
-        match crate::diagnose::look(cfg, door, &episode, timefmt::now().max(0) as u64) {
-            crate::diagnose::Outcome::Acted => {
-                say(&format!(
-                    "check: [{part}] {id} ({kind}) diagnosed and its verdict acted on"
-                ));
-                return true;
-            }
-            crate::diagnose::Outcome::Pending => return false,
-            crate::diagnose::Outcome::Missing(reason) if cfg.diagnosis_fallback => {
-                no_verdict = Some(reason)
-            }
-            crate::diagnose::Outcome::Missing(reason) => {
-                warn(&format!("check: [{part}] {id} ({kind}) has no diagnosis and the alert is not allowed to stand in: {reason}"));
-                return false;
-            }
-        }
-    }
-    let bead = match door {
-        _ if id.is_empty() || id == "-" => None,
-        Ok(lc) => probe::show(lc, id),
-        Err(e) => {
-            warn(&format!(
-                "WARN the escalation for {id} carries no bead context: {e}"
-            ));
-            None
-        }
-    };
-    let ctx = format!(
-        "{}\n\nWHY THIS IS ESCALATED\n{}",
-        bead_context(bead.as_ref(), id, timefmt::now()),
-        detail
-    );
-    let missing = no_verdict
-        .as_ref()
-        .map(|r| format!("\n\nNo diagnosis: {r}"))
-        .unwrap_or_default();
-    let why =
-        format!("{detail} — nothing in the plan below it can move until this clears{missing}");
-    let body = escalation_body(&title, action, &why, &ctx);
-    // mail, by name on the launcher's PATH (sp-gypjk).
-    let condition = condition_key(part, kind, id);
-    let sent = probe::run(
-        &cfg.mail_bin,
-        &operator_send_args(&title, &condition),
-        Some(body.as_bytes()),
-        &[OPERATOR_CONSIDERED],
-    );
-    if !sent.ok {
-        let status = sent
-            .code
-            .map_or_else(|| "no exit code".to_string(), |c| format!("exit {c}"));
-        say(&stamped(&format!(
-            "check: [{part}] escalation mail failed: {} ({status})",
-            sent.stderr.trim()
-        )));
-    }
-    if sent.ok && no_verdict.is_some() {
-        crate::diagnose::close(cfg, &episode);
-    }
-    sent.ok
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1225,311 +909,48 @@ mod tests {
         );
     }
 
-    #[test_id(tclhklv)]
-    #[test]
-    fn an_unrostered_row_escalates_inside_the_grace_and_a_stuck_row_does_not() {
-        let mut r = aged("unrostered", Disposition::Escalate, 0, 0, 0);
-        assert_eq!(
-            decide(&r, false, 900),
-            Step::Skip,
-            "a row of another partition waits out the grace"
-        );
-        r.part = crate::unrostered::PART.into();
-        assert_eq!(
-            decide(&r, false, 900),
-            Step::Escalate { detail: "d".into() }
-        );
-        r.escalated = 5;
-        assert_eq!(
-            decide(&r, false, 900),
-            Step::Hold { detail: "d".into() },
-            "escalated once, held while it stands"
-        );
-    }
-
-    #[test_id(t576zgl)]
-    #[test]
-    fn the_report_line_names_the_row_and_its_action() {
-        let l = report_line(
-            "Spira: sp-x is stranded (unrostered)",
-            "no persona",
-            "roster it",
-        );
-        assert!(
-            l.contains("sp-x") && l.contains("no persona") && l.contains("roster it"),
-            "{l}"
-        );
-    }
-
-    fn no_bus() -> Reporter {
-        Reporter {
-            bus: spira_pub::report::Bus::Off,
-            name: "strand".into(),
-        }
-    }
-
-    #[test_id(tgin0n0)]
-    #[test]
-    fn an_ended_alarm_still_to_be_cleared_is_work_for_a_pass_with_nothing_stranded() {
-        let run = testkit::TempDir::new("strand-check-ended");
-        let cfg = Config {
-            run: Some(run.to_path_buf()),
-            ..Config::test_fixture()
-        };
-        let quiet = Classified {
-            rows: Vec::new(),
-            watching: Vec::new(),
-            live: Vec::new(),
-            unrostered_judged: true,
-            scheduler: None,
-        };
-        assert!(observed(&cfg, &quiet).is_empty());
-        std::fs::write(
-            run.join(ALARMS_FILE),
-            r#"{"unrostered:unrostered:sp-x":"the line"}"#,
-        )
-        .unwrap();
-        let said = observed(&cfg, &quiet);
-        assert!(said.len() == 1 && said[0].contains("sp-x"), "{said:?}");
-        assert!(
-            observed(
-                &cfg,
-                &Classified {
-                    unrostered_judged: false,
-                    ..quiet
-                }
-            )
-            .is_empty(),
-            "a run that did not look ends nothing"
-        );
-    }
-
-    #[test_id(tc62wj0)]
-    #[test]
-    fn the_alarm_list_is_replaced_whole_never_rewritten_in_place() {
-        let run = testkit::TempDir::new("strand-check-atomic");
-        let state_path = run.join("strands.json");
-        save_alarms(
-            &state_path,
-            &Alarms::from([("a".to_string(), "first".to_string())]),
-        )
-        .unwrap();
-        // A second name for the old file shows whether the next save wrote over it.
-        std::fs::hard_link(run.join(ALARMS_FILE), run.join("before")).unwrap();
-        let old = std::fs::read_to_string(run.join("before")).unwrap();
-        save_alarms(
-            &state_path,
-            &Alarms::from([("b".to_string(), "second".to_string())]),
-        )
-        .unwrap();
-        assert_eq!(std::fs::read_to_string(run.join("before")).unwrap(), old);
-        assert_eq!(
-            load_alarms(&state_path)
-                .unwrap()
-                .into_keys()
-                .collect::<Vec<_>>(),
-            ["b"]
-        );
-    }
-
-    #[test_id(tf9btt0)]
-    #[test]
-    fn rows_from_a_saved_tsv_did_not_look_for_unrostered_beads() {
-        let c = from_tsv(&Config::test_fixture(), "stuck\tsp-x\tescalate\td\ta\n");
-        assert_eq!(c.rows.len(), 1, "positive control: the row was read");
-        assert!(!c.unrostered_judged);
-    }
-
     fn no_door() -> Result<spira_store::lc_call::LcClient, String> {
         Err("no door in this test".into())
-    }
-
-    // covers: UC-ops-detection-remediation-21
-    #[test_id(t4hdcof)]
-    #[test]
-    fn a_stale_blocked_act_sends_recompute_blocked_to_the_door() {
-        use spira_store::lc_call::{fake::Content, LcClient};
-        let run = testkit::TempDir::new("strand-check-recompute");
-        let cfg = Config {
-            run: Some(run.to_path_buf()),
-            strand_grace: 0,
-            ..Config::test_fixture()
-        };
-        let rows = vec![PartRow {
-            part: "spira,plan".into(),
-            row: Row::new(
-                "stale-blocked",
-                "sp-x",
-                Disposition::Act,
-                "d".into(),
-                "a".into(),
-            ),
-        }];
-        let door = std::sync::Arc::new(Content::new(vec![]));
-        let rc = check_raising(
-            &cfg,
-            &Ok(LcClient::over(door.clone(), true)),
-            &no_bus(),
-            Classified {
-                rows,
-                watching: Vec::new(),
-                live: Vec::new(),
-                unrostered_judged: true,
-                scheduler: None,
-            },
-            false,
-            &|_| {},
-            &mut |_, _, _, _, _| true,
-        );
-        assert_eq!(rc, 0);
-        assert_eq!(
-            door.requests(),
-            vec![vec!["content".to_string(), "recompute-blocked".to_string()]]
-        );
-    }
-
-    fn escalating_fixture(run: &Path, disp: Disposition) -> (Config, Classified) {
-        let cfg = Config {
-            run: Some(run.to_path_buf()),
-            strand_grace: 0,
-            ..Config::test_fixture()
-        };
-        let rows = vec![PartRow {
-            part: "spira,plan".into(),
-            row: Row::new("stuck", "sp-x", disp, "d".into(), "a".into()),
-        }];
-        (
-            cfg,
-            Classified {
-                rows,
-                watching: Vec::new(),
-                live: Vec::new(),
-                unrostered_judged: true,
-                scheduler: None,
-            },
-        )
-    }
-
-    // covers: UC-ops-detection-remediation-21
-    #[test_id(t24lwwi)]
-    #[test]
-    fn a_runner_that_cannot_take_the_lock_declines_and_the_episode_is_escalated_once() {
-        let run = testkit::TempDir::new("strand-check-lock");
-        let (cfg, c) = escalating_fixture(&run, Disposition::Escalate);
-        let mut raised = 0;
-        let mut inner_rc = None;
-        let rc = check_raising(
-            &cfg,
-            &no_door(),
-            &no_bus(),
-            c,
-            false,
-            &|_| {},
-            &mut |_, _, _, _, _| {
-                raised += 1;
-                // The first runner is inside its critical section, holding the lock, right now.
-                let (cfg2, c2) = escalating_fixture(&run, Disposition::Escalate);
-                inner_rc = Some(check_raising(
-                    &cfg2,
-                    &no_door(),
-                    &no_bus(),
-                    c2,
-                    false,
-                    &|_| {},
-                    &mut |_, _, _, _, _| panic!("a declined runner raised an escalation"),
-                ));
-                true
-            },
-        );
-        assert_eq!(rc, 0);
-        assert_eq!(inner_rc, Some(0), "the second runner declines cleanly");
-        assert_eq!(raised, 1);
-
-        let (cfg3, c3) = escalating_fixture(&run, Disposition::Escalate);
-        let rc = check_raising(
-            &cfg3,
-            &no_door(),
-            &no_bus(),
-            c3,
-            false,
-            &|_| {},
-            &mut |_, _, _, _, _| panic!("the same episode escalated again"),
-        );
-        assert_eq!(rc, 0, "a later runner finds the episode already escalated");
     }
 
     // covers: UC-ops-detection-remediation-21
     #[test_id(tzo74cq)]
     #[test]
     // Runs a mail script (§1.29): the program's exit status and stderr are the behaviour under test.
-    fn an_escalation_mail_that_fails_marks_nothing_says_why_and_is_sent_again_next_pass() {
+    fn an_escalation_mail_that_fails_is_withheld_saying_why_and_one_that_is_taken_is_escalated() {
         let run = testkit::TempDir::new("strand-check-mail");
         let mail = run.join("mail");
         testkit::write_exe(
             &mail,
             "#!/bin/sh\ncat >/dev/null\necho 'mailbox is full' >&2\nexit 3\n",
         );
-        let pass = || {
-            let (mut cfg, mut c) = escalating_fixture(&run, Disposition::Escalate);
-            cfg.mail_bin = mail.to_string_lossy().into_owned();
-            c.rows[0].row.id = "-".into();
-            let said = std::cell::RefCell::new(Vec::<String>::new());
-            let say = |line: &str| said.borrow_mut().push(line.to_string());
-            let rc = check_saying(&cfg, &no_door(), &no_bus(), c, false, &say);
-            assert_eq!(rc, 0);
-            let escalated = state::load(&cfg.state_path().unwrap())
-                .values()
-                .filter(|e| e.escalated != 0)
-                .count();
-            (said.into_inner(), escalated)
+        let cfg = Config {
+            run: Some(run.to_path_buf()),
+            mail_bin: mail.to_string_lossy().into_owned(),
+            ..Config::test_fixture()
         };
-        let (said, escalated) = pass();
-        assert_eq!(
-            escalated, 0,
-            "an escalation that reached no one is not marked"
-        );
-        assert!(!said.iter().any(|l| l.starts_with("STRANDED")), "{said:?}");
+        let row = Escalation {
+            part: "spira,plan",
+            kind: "stuck",
+            id: "-",
+            title: "Spira: the [spira,plan] queue is stranded (stuck)",
+            detail: "d",
+            action: "a",
+            first: 100,
+        };
+        let Raised::Withheld(why) = escalate(&cfg, &no_door(), &row) else {
+            panic!("an escalation that reached no one is not escalated")
+        };
         assert!(
-            said.iter().any(|l| l
-                .contains("check: [spira,plan] escalation mail failed: mailbox is full")
-                && l.contains("exit 3")),
-            "{said:?}"
+            why.contains("[spira,plan] escalation mail failed: mailbox is full")
+                && why.contains("exit 3"),
+            "{why}"
         );
         testkit::write_exe(&mail, "#!/bin/sh\ncat >/dev/null\n");
-        let (said, escalated) = pass();
-        assert_eq!(escalated, 1);
-        assert!(
-            said.iter().any(|l| l.starts_with("STRANDED stuck - ")),
-            "{said:?}"
+        assert_eq!(
+            escalate(&cfg, &no_door(), &row),
+            Raised::Escalated("STRANDED stuck - — d".into())
         );
-    }
-
-    // covers: UC-ops-detection-remediation-21
-    #[test_id(tesv4t1)]
-    #[test]
-    fn an_info_row_never_raises_an_escalation() {
-        let run = testkit::TempDir::new("strand-check-info");
-        let (cfg, c) = escalating_fixture(&run, Disposition::Info);
-        let rc = check_raising(
-            &cfg,
-            &no_door(),
-            &no_bus(),
-            c,
-            false,
-            &|_| {},
-            &mut |_, _, _, _, _| panic!("an info row reached the escalation path"),
-        );
-        assert_eq!(rc, 0);
-    }
-
-    fn aged(kind: &str, disp: Disposition, age: i64, acted: i64, esc: i64) -> AgedRow {
-        AgedRow {
-            part: "spira,plan".into(),
-            row: Row::new(kind, "sp-x", disp, "d".into(), "a".into()),
-            age,
-            acted,
-            escalated: esc,
-        }
     }
 
     #[test_id(twmcflu)]
@@ -1570,9 +991,15 @@ mod tests {
             CONDITION_ENDED,
             "no state file holds no episode"
         );
-        let mut st = state::State::new();
-        state::mark(&mut st, "spira,plan", "starved", "-", Mark::Escalated, 5);
-        state::save(&cfg.state_path().unwrap(), &st).unwrap();
+        let st = state::State::from([(
+            key.clone(),
+            crate::model::StateEntry {
+                first: 1,
+                acted: 0,
+                escalated: 5,
+            },
+        )]);
+        record(&cfg, &st).unwrap();
         assert_eq!(
             condition_exit(&cfg, &key),
             0,
@@ -1587,23 +1014,6 @@ mod tests {
             condition_exit(&cfg, &key),
             1,
             "a corrupt state is not an ended episode"
-        );
-    }
-
-    #[test_id(t2rlx7r)]
-    #[test]
-    fn titles() {
-        assert_eq!(
-            title_for("spira,plan", "stuck", "sp-1"),
-            "Spira: sp-1 is stranded (stuck)"
-        );
-        assert_eq!(
-            title_for("spira,plan", "starved", "-"),
-            "Spira: the [spira,plan] queue is stranded (starved)"
-        );
-        assert_eq!(
-            title_for("-", "starved", "-"),
-            "Spira: the plan is stranded (starved)"
         );
     }
 
@@ -1633,7 +1043,19 @@ mod tests {
     #[test_id(twy1nfa)]
     #[test]
     fn report_shapes() {
-        let rows = vec![aged("stuck", Disposition::Escalate, 180, 0, 0)];
+        let rows = vec![AgedRow {
+            part: "spira,plan".into(),
+            row: Row::new(
+                "stuck",
+                "sp-x",
+                Disposition::Escalate,
+                "d".into(),
+                "a".into(),
+            ),
+            age: 180,
+            acted: 0,
+            escalated: 0,
+        }];
         let t = render_text(
             &["spira-dwarf-builder-1.service".into()],
             42,
@@ -1670,6 +1092,92 @@ mod tests {
     }
 
     // ---- the lifecycle switch (DESIGN.md §9) -------------------------------------------
+}
+
+#[cfg(test)]
+mod classify_tests {
+    use super::*;
+
+    /// A classification of the one partition `spira,plan`, whose ready bead is `sp-x1` and which no
+    /// dwarf works, over the lifecycle rows `lc_rows`; `labels` narrows the run.
+    fn classified(
+        lc_rows: Result<Vec<spira_store::lc_state::Row>, String>,
+        labels: Option<&str>,
+    ) -> Classified {
+        let t = testkit::TempDir::new("strand-classify");
+        std::fs::write(
+            t.join("sentinel.log"),
+            "t: state: open=1\nCHECK7 builder: not evaluated (pass budget exhausted)\n",
+        )
+        .unwrap();
+        let cfg = Config {
+            run: Some(t.path().to_path_buf()),
+            home: Some(t.path().to_path_buf()),
+            labels: labels.map(str::to_string),
+            ..Config::test_fixture()
+        };
+        let read = Read {
+            store: Store::new(Vec::new()),
+            live: Vec::new(),
+            throttle: crate::classify::Throttle::Open,
+            uncalled: Ok(BTreeMap::new()),
+            lc_rows,
+            status: None,
+            transitions_bound: 600,
+            personas: labels.is_none().then(|| Ok(Vec::new())),
+        };
+        let specs = vec![probe::PartitionSpec {
+            labels: "spira,plan".into(),
+            exclude: String::new(),
+            runes: vec!["builder".into()],
+        }];
+        let ready_of = |part: &str, _: &[String]| {
+            Ok((part == "spira,plan")
+                .then(|| "sp-x1".to_string())
+                .into_iter()
+                .collect())
+        };
+        classify(&cfg, specs, read, 1_000_000, &ready_of).unwrap()
+    }
+
+    #[test_id(tu7pw45)]
+    #[test]
+    fn unrostered_beads_count_as_looked_for_only_when_the_lifecycle_rows_were_read() {
+        assert!(
+            classified(Ok(Vec::new()), None).unrostered_judged,
+            "positive control"
+        );
+        assert!(!classified(Err("refused".into()), None).unrostered_judged);
+    }
+
+    #[test_id(tfw7ek8)]
+    #[test]
+    fn a_run_narrowed_to_one_partition_did_not_look_for_unrostered_beads() {
+        let narrowed = classified(Ok(Vec::new()), Some("spira,plan"));
+        assert_eq!(
+            narrowed.watching,
+            ["spira,plan"],
+            "positive control: the narrowed partition was classified"
+        );
+        assert!(!narrowed.unrostered_judged);
+    }
+
+    #[test_id(t3edvqo)]
+    #[test]
+    fn a_pass_budget_line_left_in_the_retired_log_does_not_hide_starved_work() {
+        let c = classified(Ok(Vec::new()), None);
+        let kinds: Vec<&str> = c.rows.iter().map(|r| r.row.kind.as_str()).collect();
+        assert!(
+            !kinds.contains(&"pass-truncated"),
+            "the retired log was read: {kinds:?}"
+        );
+        assert!(
+            c.rows
+                .iter()
+                .any(|r| r.row.kind == "starved" && r.row.detail.contains("sp-x1")),
+            "positive control: the partition was judged: {kinds:?}"
+        );
+    }
 }
 
 #[cfg(test)]

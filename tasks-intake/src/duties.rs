@@ -903,7 +903,6 @@ pub trait Needs: 'static {
     fn home_repo_root(&self) -> Result<String, String>;
     /// Runs git read-only in a directory and answers stdout on exit 0.
     fn git_read(dir: &std::path::Path, args: &[&str]) -> Result<Vec<u8>, String>;
-    fn operator_alert(&self, from: &str, subject: &str, body: &str) -> Result<String, String>;
 }
 
 /// This task's row for a host whose settings are `S` and whose effects are `E`.
@@ -930,11 +929,6 @@ impl<S: task_kernel::Settings + 'static, E: crate::Host + Needs> Row<S, E> {
             (LOOK, run_look),
             (MARK_DUE, |e, _, s| mark_due(&lc(e), &s.input)),
             (MARK_OVERDUE, |e, _, s| mark_overdue(&lc(e), &s.input)),
-            (MAIL, |e, _, s| {
-                mail(&s.input, &|subject, body| {
-                    e.operator_alert(OPERATOR_FROM, subject, body)
-                })
-            }),
         ],
         keys: &[KEYS],
         wake: |_, w| runtime::Wake { keys: true, ..w },
@@ -965,9 +959,6 @@ impl Needs for crate::tests::Nowhere {
         unreachable!("no row is run here")
     }
     fn git_read(_: &std::path::Path, _: &[&str]) -> Result<Vec<u8>, String> {
-        unreachable!("no row is run here")
-    }
-    fn operator_alert(&self, _: &str, _: &str, _: &str) -> Result<String, String> {
         unreachable!("no row is run here")
     }
 }

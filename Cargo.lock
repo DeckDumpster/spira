@@ -470,6 +470,7 @@ dependencies = [
  "conditions",
  "cut-limits",
  "decider",
+ "incident-pure",
  "round-codes",
  "runtime",
  "runtime-host",
@@ -1027,6 +1028,7 @@ name = "incident"
 version = "1.0.0"
 dependencies = [
  "bead",
+ "incident-pure",
  "lifecycle",
  "mail",
  "reconciler-engine",
@@ -1046,6 +1048,13 @@ dependencies = [
  "toml",
  "tsd",
  "ureq",
+]
+
+[[package]]
+name = "incident-pure"
+version = "0.1.0"
+dependencies = [
+ "spira-test-id",
 ]
 
 [[package]]
@@ -2505,6 +2514,25 @@ dependencies = [
 ]
 
 [[package]]
+name = "source-strand"
+version = "0.1.0"
+dependencies = [
+ "deciders",
+ "ports",
+ "runtime",
+ "serde",
+ "serde_json",
+ "spira-claim",
+ "spira-config",
+ "spira-otel",
+ "spira-pub",
+ "spira-store",
+ "spira-test-id",
+ "strand",
+ "testkit",
+]
+
+[[package]]
 name = "source-tower"
 version = "0.1.0"
 dependencies = [
@@ -3102,6 +3130,7 @@ dependencies = [
  "batcher",
  "batcher-cut",
  "bead",
+ "decider",
  "deciders",
  "forge",
  "landing-pass",
@@ -3110,6 +3139,7 @@ dependencies = [
  "release",
  "round-vm",
  "runtime",
+ "runtime-host",
  "serde",
  "serde_json",
  "spira-config",
@@ -3199,10 +3229,13 @@ dependencies = [
 name = "tasks-reconcile"
 version = "0.1.0"
 dependencies = [
+ "decider",
+ "deciders",
  "incident",
  "mail",
  "reconciler-engine",
  "runtime",
+ "runtime-host",
  "serde",
  "serde_json",
  "spira-config",
@@ -3210,6 +3243,7 @@ dependencies = [
  "spira-test-id",
  "task-declaration",
  "task-kernel",
+ "testkit",
  "tsd",
 ]
 
@@ -4202,6 +4236,34 @@ dependencies = [
  "tasks-sentinel",
  "tasks-sweeps",
  "testkit",
+]
+
+[[package]]
+name = "worker-surfaces"
+version = "0.1.0"
+dependencies = [
+ "mail",
+ "ports",
+ "reconciler",
+ "reconciler-engine",
+ "runtime",
+ "runtime-host",
+ "runtime-watchers",
+ "serde_json",
+ "spira-config",
+ "spira-otel",
+ "spira-runtime",
+ "spira-store",
+ "spira-test-id",
+ "system-paths",
+ "task-kernel",
+ "tasks-alert",
+ "tasks-cockpit",
+ "tasks-intake",
+ "tasks-reconcile",
+ "tasks-sentinel",
+ "testkit",
+ "toml",
 ]
 
 [[package]]

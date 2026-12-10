@@ -1,0 +1,6 @@
+name = "strand-check"
+mode = "act"
+wakes = ["lifecycle/", "planning/", "readiness/"]
+reads = []
+effects = ["source-strand.classified", "strand.escalate", "strand.alarm", "strand.ended", "strand.record", "store.call"]
+keys = ["SPIRA_STRAND_GRACE"]
