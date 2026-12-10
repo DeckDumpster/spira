@@ -2504,6 +2504,25 @@ dependencies = [
 ]
 
 [[package]]
+name = "source-strand"
+version = "0.1.0"
+dependencies = [
+ "deciders",
+ "ports",
+ "runtime",
+ "serde",
+ "serde_json",
+ "spira-claim",
+ "spira-config",
+ "spira-otel",
+ "spira-pub",
+ "spira-store",
+ "spira-test-id",
+ "strand",
+ "testkit",
+]
+
+[[package]]
 name = "source-tower"
 version = "0.1.0"
 dependencies = [

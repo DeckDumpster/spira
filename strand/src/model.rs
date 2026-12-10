@@ -226,14 +226,6 @@ impl Disposition {
             Disposition::Info => "info",
         }
     }
-    pub fn parse(s: &str) -> Option<Self> {
-        match s {
-            "act" => Some(Disposition::Act),
-            "escalate" => Some(Disposition::Escalate),
-            "info" => Some(Disposition::Info),
-            _ => None,
-        }
-    }
 }
 
 /// One classifier row: `kind id disposition detail action` (DESIGN.md §3.2).
@@ -255,37 +247,6 @@ impl Row {
             detail,
             action,
         }
-    }
-    #[cfg_attr(not(test), allow(dead_code))] // the saved-TSV shape `check --from` reads
-    pub fn to_tsv(&self) -> String {
-        [
-            self.kind.as_str(),
-            self.id.as_str(),
-            self.disp.as_str(),
-            &self.detail.replace('\t', " "),
-            &self.action.replace('\t', " "),
-        ]
-        .join("\t")
-    }
-    /// Parse one saved TSV line (`check --from`). Blank lines and lines with fewer than five
-    /// fields or an unknown disposition are rejected.
-    pub fn from_tsv(line: &str) -> Option<Row> {
-        let mut f = line.splitn(5, '\t');
-        let kind = f.next()?.to_string();
-        let id = f.next()?.to_string();
-        let disp = Disposition::parse(f.next()?)?;
-        let detail = f.next()?.to_string();
-        let action = f.next().unwrap_or("").to_string();
-        if kind.is_empty() {
-            return None;
-        }
-        Some(Row {
-            kind,
-            id,
-            disp,
-            detail,
-            action,
-        })
     }
 }
 
@@ -371,22 +332,5 @@ mod tests {
         assert_eq!(parse_beads("warning: x\n[]").unwrap().len(), 0);
         assert!(parse_beads("").is_err());
         assert!(parse_beads("Error: no database").is_err());
-    }
-
-    #[test_id(tbhlid4)]
-    #[test]
-    fn tsv_round_trip() {
-        let r = Row::new(
-            "stuck",
-            "sp-1",
-            Disposition::Escalate,
-            "a\tb".into(),
-            "fix".into(),
-        );
-        let line = r.to_tsv();
-        assert_eq!(line, "stuck\tsp-1\tescalate\ta b\tfix");
-        assert_eq!(Row::from_tsv(&line).unwrap().detail, "a b");
-        assert!(Row::from_tsv("stuck\tsp-1\tmaybe\td\ta").is_none());
-        assert!(Row::from_tsv("").is_none());
     }
 }

@@ -308,10 +308,11 @@ pub fn close(cfg: &Config, ep: &Episode) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::check::{check_into, Classified};
-    use crate::model::{Disposition, PartRow, Row};
+    use crate::check::{escalate, Escalation, Raised};
+    use crate::model::Disposition;
     use crate::state;
     use spira_store::lc_call::{Reply, Transport};
+    use std::cell::Cell;
     use std::sync::{Arc, Mutex};
     use std::time::Duration;
 
@@ -344,6 +345,9 @@ mod tests {
         cfg: Config,
         store: Arc<Store>,
         mail_log: PathBuf,
+        /// When the episode the passes look at was first seen.
+        first: Cell<i64>,
+        escalated: Cell<usize>,
     }
 
     impl Rig {
@@ -372,6 +376,8 @@ mod tests {
                     seen: Mutex::new(Vec::new()),
                 }),
                 mail_log,
+                first: Cell::new(100),
+                escalated: Cell::new(0),
             }
         }
 
@@ -379,38 +385,33 @@ mod tests {
             self.pass_row(Disposition::Escalate, 0);
         }
 
+        /// One turn over the row as the strand-check decider takes it: an escalated episode is
+        /// left alone, and an act row whose fix ran escalates saying so.
         fn pass_row(&self, disp: Disposition, acted: i64) {
-            if acted != 0 {
-                let key = state::key("spira,plan", "stuck", "sp-x");
-                let mut st = state::load(&self.cfg.state_path().unwrap());
-                if let Some(e) = st.get_mut(&key) {
-                    e.acted = acted;
-                }
-                state::save(&self.cfg.state_path().unwrap(), &st).unwrap();
+            self.pass_through(&Ok(LcClient::over(self.store.clone(), true)), disp, acted);
+        }
+
+        fn pass_through(&self, door: &Door, disp: Disposition, acted: i64) {
+            if self.escalated.get() != 0 {
+                return;
             }
-            let rows = vec![PartRow {
-                part: "spira,plan".into(),
-                row: Row::new(
-                    "stuck",
-                    "sp-x",
-                    disp,
-                    "nothing moves it".into(),
-                    "look at it".into(),
-                ),
-            }];
-            let c = Classified {
-                rows,
-                watching: Vec::new(),
-                live: Vec::new(),
-                unrostered_judged: true,
-                scheduler: None,
+            let detail = if disp == Disposition::Act && acted != 0 {
+                "nothing moves it (the mechanical fix ran and did not clear it)"
+            } else {
+                "nothing moves it"
             };
-            let door = Ok(LcClient::over(self.store.clone(), true));
-            let reporter = spira_pub::report::Reporter {
-                bus: spira_pub::report::Bus::Off,
-                name: "strand".into(),
+            let row = Escalation {
+                part: "spira,plan",
+                kind: "stuck",
+                id: "sp-x",
+                title: "Spira: sp-x is stranded (stuck)",
+                detail,
+                action: "look at it",
+                first: self.first.get(),
             };
-            assert_eq!(check_into(&self.cfg, &door, &reporter, c, false), 0);
+            if let Raised::Escalated(_) = escalate(&self.cfg, door, &row) {
+                self.escalated.set(self.escalated.get() + 1);
+            }
         }
 
         fn calls(&self) -> Vec<String> {
@@ -443,10 +444,7 @@ mod tests {
         }
 
         fn escalated(&self) -> usize {
-            state::load(&self.cfg.state_path().unwrap())
-                .values()
-                .filter(|e| e.escalated != 0)
-                .count()
+            self.escalated.get()
         }
 
         fn answer(&self, kind: Kind, default: &str) {
@@ -605,23 +603,16 @@ mod tests {
             rig.case().is_some() && rig.escalated() == 0,
             "pending: a case, nothing marked"
         );
-        let c = Classified {
-            rows: Vec::new(),
-            watching: Vec::new(),
-            live: Vec::new(),
-            unrostered_judged: true,
-            scheduler: None,
-        };
-        let door = Ok(LcClient::over(rig.store.clone(), true));
-        let reporter = spira_pub::report::Reporter {
-            bus: spira_pub::report::Bus::Off,
-            name: "strand".into(),
-        };
-        assert_eq!(check_into(&rig.cfg, &door, &reporter, c, false), 0);
+        drop_ended(
+            &rig.cfg,
+            &state::key("spira,plan", "stuck", "sp-x"),
+            rig.first.get(),
+        );
         assert!(
             rig.case().is_none(),
             "the cleared episode's case is removed"
         );
+        rig.first.set(200);
         rig.pass();
         assert_eq!(
             rig.sessions(),
@@ -694,28 +685,7 @@ mod tests {
     fn a_session_that_cannot_be_started_and_a_verdict_that_cannot_be_read_each_send_the_alert_saying_so(
     ) {
         let rig = Rig::new();
-        let rows = vec![PartRow {
-            part: "spira,plan".into(),
-            row: Row::new(
-                "stuck",
-                "sp-x",
-                Disposition::Escalate,
-                "nothing moves it".into(),
-                "look at it".into(),
-            ),
-        }];
-        let c = Classified {
-            rows,
-            watching: Vec::new(),
-            live: Vec::new(),
-            unrostered_judged: true,
-            scheduler: None,
-        };
-        let reporter = spira_pub::report::Reporter {
-            bus: spira_pub::report::Bus::Off,
-            name: "strand".into(),
-        };
-        check_into(&rig.cfg, &Err("no door".into()), &reporter, c, false);
+        rig.pass_through(&Err("no door".into()), Disposition::Escalate, 0);
         assert!(
             rig.mail()
                 .contains("No diagnosis: the diagnosing session could not be started: no door"),

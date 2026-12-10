@@ -106,6 +106,8 @@ pub struct Escalation {
     pub part: String,
     pub kind: String,
     pub id: String,
+    /// The subject the escalation is raised under.
+    pub title: String,
     pub detail: String,
     pub action: String,
     pub first: i64,
@@ -302,6 +304,7 @@ fn take(r: &Strand, next: &mut State, now_ms: u64, grace_s: i64) -> Option<Effec
                 part: r.part.clone(),
                 kind: r.kind.clone(),
                 id: r.id.clone(),
+                title: title_for(&r.part, &r.kind, &r.id),
                 detail,
                 action: r.action.clone(),
                 first: e.first,

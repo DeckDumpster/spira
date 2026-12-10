@@ -5,8 +5,10 @@ different reasons, and most of them are correct behaviour: the world is drained,
 bead is waiting on an answer. A few are faults. `strand` classifies every partition of work into named
 kinds, repairs the one kind that has a mechanical fix, and escalates the kinds that have stood past a grace
 period. The crate is also the home of the probes for whether a dwarf is alive, which several other crates
-use. The sentinel's pass runs the check in-process (`sentinel/src/edge.rs`); the `strand` program gives the
-same answers to an operator or a persona, and the `work` tool exposes it to the Ops persona.
+use. The scheduler's `strand-check` decider (`deciders/strand-check`) decides what to fix and escalate over
+the classification `source-strand` publishes and runs its requests through this crate; the `strand`
+program gives the same classification to an operator or a persona, and the `work` tool exposes it to the
+Ops persona.
 
 ## Interface
 
@@ -15,7 +17,6 @@ Program `strand`:
 | Verb | Purpose | Exit |
 |---|---|---|
 | `report [--json]` (default) | Classify and print. Touches nothing. | 0; 2 when it cannot classify |
-| `check [--dry-run] [--from <file\|->]` | Classify (or read a saved classification), then act and escalate. | 0; 2 when it cannot classify, has no run directory or cannot open its lock |
 | `condition <partition:kind:id>` | Whether an escalated episode still stands. | 0 standing; 10 ended; 1 cannot tell |
 | `throttle-state` | Print the queue throttle's state and detail. | 0 |
 | `dwarf-alive <pidfile>` | Whether the lease in the file is still ahead of the clock. | 0 alive; 1 not |
@@ -58,10 +59,6 @@ and `spira.toml` cannot set them.
 
 Topics: `alarm/strand/<segment>`, one retained value per standing `unrostered` episode.
 
-Output lines of `check`: `RECOMPUTED is_blocked — <id> ...` for a fix and `STRANDED <kind> <id> — <detail>`
-for an escalation; log lines are `<UTC time> spira: <message>`. A pass that handled anything logs
-`check: <n> stranded item(s) handled`.
-
 A first argument that is not a verb means `report` and is read as a flag, so `strand --json` is
 `strand report --json`.
 
@@ -70,9 +67,6 @@ unit), then either `no stranded work in [<partitions>]` or a table with the colu
 `ID`, `DISPOSITION`, `AGE`, `DETAIL`, each row followed by its suggested action. `report --json` prints
 one object: `live_dwarves`, `last_pass_seconds` and `strands`, each strand with `partition`, `kind`, `id`,
 `disposition`, `age_seconds`, `acted_at`, `escalated_at`, `detail` and `action`.
-
-`check --from` reads saved rows, one per line, as five tab-separated fields: kind, id, disposition (`act`,
-`escalate` or `info`), detail, action. A line with fewer fields or an unknown disposition is ignored.
 
 `throttle-state` prints `open`, `shut` or `unreadable`, a tab, and a detail. The throttle is open when no
 stamp file is configured or the file does not exist, shut when its first line is not empty (the detail
@@ -83,9 +77,7 @@ is empty or cannot be read.
 
 | File | Format |
 |---|---|
-| `<run>/strands.json` | JSON map from `<partition>:<kind>:<id>` to `{first, acted, escalated}`, epoch seconds. |
-| `<run>/strands.json.lock` | Held with a non-blocking exclusive `flock` for one `check`. |
-| `<run>/strand-alarms` | JSON map from episode key to the alarm line that may be on the broker. Replaced whole on every change. |
+| `<run>/strands.json` | JSON map from `<partition>:<kind>:<id>` to `{first, acted, escalated}`, epoch seconds: the standing episodes as the `strand-check` decider last recorded them (`check::record`). `report` ages rows by it and `condition` answers from it; the decider's carry is the record it is written from. |
 | `<run>/events.log` | Appended to by `check::spira_event`, which the sentinel calls. |
 
 The dwarf lease files that `probe` reads and writes belong to the dwarf's run directory.
@@ -161,39 +153,16 @@ The remaining rules are per partition, not per epic:
 A dwarf that died holding a bead is not a strand kind. The sentinel's stale-lease check
 (`sentinel::checks::stale_leases`) finds a WORKING row whose lease has lapsed and records the holder as dead.
 
-`check` applies the episode state under its lock. An episode is one row standing continuously; `state::apply`
-ages each row from its first sighting and drops episodes no longer classified. `decide` then returns, in
-this order:
-
-| Step | When |
-|---|---|
-| `Skip` | The row is informational. |
-| `DryRun` | `--dry-run`: log what would happen. |
-| `Act` | The row has a mechanical fix that has not run in this episode. |
-| `Skip` or `Hold` | Already escalated. An `unrostered` episode holds: its alarm is published again. |
-| `Escalate` | The fix ran and the row persists, with `(the mechanical fix ran and did not clear it)`. |
-| `Skip` | Younger than `SPIRA_STRAND_GRACE`. An `unrostered` row is not given the grace. |
-| `Escalate` | Otherwise. |
-
-The fix for `stale-blocked` sends `recompute-blocked` to the store. A `starved` row is re-read at raise
-time: if the partition has a live dwarf by then, nothing is raised.
-
-Escalation takes one of two forms. An `unrostered` episode is listed in `strand-alarms` and then published
-as a retained value on its alarm topic; a later pass clears the topic once the episode has ended and
-unlists it only when the broker took the clear. Every other kind is one mail of kind `alert` to the
-`operator` mailbox, carrying the condition key `strand:<partition>:<kind>:<id>`, which the
-`strand condition` verb answers for whoever tidies the mailbox. The subject is
+What to do about each row is the `strand-check` decider's (its README states the steps). This crate runs
+what it asks: `check::escalate` re-reads a `starved` lane at raise time (a lane with a live dwarf by then is
+withheld), diagnoses a row that names a bead (`diagnose`), and otherwise sends one mail of kind `alert` to
+the `operator` mailbox, carrying the condition key `strand:<partition>:<kind>:<id>`, which the
+`strand condition` verb answers for whoever tidies the mailbox. The subject is the one the decider names:
 `Spira: <id> is stranded (<kind>)` for a row about a bead and `Spira: the [<partition>] queue is stranded
 (<kind>)` for a row about a partition; the body is the bead's content followed by a section headed
-`WHY THIS IS ESCALATED`. Marks are written to `strands.json` as they
-happen, so a pass that dies half-way does not repeat what it already did.
-
-`strands.json` is rewritten whole by each `check` with exactly the rows seen in that pass, so a strand
-that cleared and came back starts a new episode. `--dry-run` writes nothing. A pass that did not judge
-`unrostered` keeps those episodes and publishes each listed alarm again. `check::observed` tells the
-sentinel whether a pass has anything to do: every row it would act on or escalate, and every ended
-episode whose alarm is still to be cleared. The sentinel runs no pass when that list is empty, so an owed
-clear is counted as work.
+`WHY THIS IS ESCALATED`. It answers whether the escalation reached someone or is withheld, and why.
+`check::hold_alarm` and `check::clear_alarm` raise and clear an `unrostered` episode's retained value on its
+alarm topic; `diagnose::drop_ended` closes the case of an episode that ended before its verdict.
 
 Dwarf liveness has one signal: `write_lease` stores a deadline in the dwarf's pidfile and `dwarf_alive` is
 true while that deadline is ahead of the clock; the pid is not consulted. Counting is separate:
@@ -210,35 +179,26 @@ for the sweep.
 
 | Trigger | Result |
 |---|---|
-| Roster, open beads, live units or run directory unreadable in `classify_live` | `strand: cannot classify: <error>`, exit 2, nothing written. An unreadable input is never an empty graph. |
+| Roster, open beads, live units or run directory unreadable in `classify_live` | `strand: cannot classify: <error>`, exit 2; to the decider, a read that failed. An unreadable input is never an empty graph. |
 | No persona declares a partition | A warning; the classification is empty and `unrostered` is not judged. |
 | Lifecycle rows unreadable | A warning; classification continues, no bead counts as moving, parked or poisoned, and `unrostered` is not judged, so no standing alarm is cleared. |
 | Throttle stamp unreadable | The partition is `throttle-unreadable`, which escalates. |
-| Another `check` holds the lock | `check: another instance holds the lock — declining ...`, exit 0. |
-| Lock file cannot be opened; run directory unknown | A warning naming the cause, exit 2. |
-| `strands.json` missing or not a JSON object | Read as empty: every row starts a new episode. |
-| `strands.json` cannot be written | A warning; the pass continues, and marks may be lost. |
-| `strand-alarms` unreadable or unparsable | Nothing is raised over it and nothing cleared: an alarm that cannot be listed could never be cleared. |
-| Broker refuses an alarm or a clear | The episode stays unescalated, or the clear stays listed, for the next pass. |
-| Mail to the operator fails | Not detected: the result of the send is discarded and the episode is marked escalated. |
+| `strands.json` missing or not a JSON object | `report` reads it as empty: every row is aged from now. |
+| `strands.json` cannot be written | The record request fails; the decider records again when the episodes next change. |
+| Broker refuses an alarm or a clear | The request fails: the episode stays unescalated, or the clear stays listed, for the next read. |
+| Mail to the operator fails | The escalation is withheld with the mail's stderr and exit status, and asked again on the next read. |
 | Bead context unreadable at escalation | The mail says so in place of the context. |
-| `--from` file unreadable | `FATAL cannot read <file>: <error>`, exit 1. |
 | `condition` when the state file is unreadable or not an object | Exit 1. A missing state file means ended. |
 
 ## How it is tested
 
-Unit tests sit in every module: `classify` (24, kind by kind over hand-built stores), `detectors` (26),
-`check` (21), `probe` (20), `yield_report` (12), `unrostered`, `model`, `state`, `closereason`, `config`,
-`timefmt`, and one argument-parsing test in `main.rs`. The `check` tests cover `decide` for an unrostered
-row inside the grace and a stuck row, the fix reaching the store door, a runner that cannot take the lock
-declining while the episode is escalated once, an informational row never escalating, the operator mail's
-arguments, `condition` while an episode stands and after it leaves, the alarm list being replaced whole,
-and the submitted-ungated and silent-task rules. The `probe` tests cover store reads through a fake door
-(a refused read is an error, not an empty store), unit counting with a stand-in `systemctl` (one that does
-not answer is an error, not zero), the throttle stamp, and the roster.
-
-Two integration tests need the `integration` feature. `tests/classify_live.rs` runs `classify_live` against
-stand-in tools. `tests/watch_topics.rs` runs `check` against a test broker: one retained value while an
-unrostered episode stands, a raise retried after the broker was down, a clear retried after a refusal, a
-pass that did not look clearing nothing, and an unparsable alarm list left whole. Mail delivery is not
-tested; the send is replaced or its result ignored.
+Unit tests sit in every module: `classify` (kind by kind over hand-built stores), `detectors`, `check`,
+`probe`, `yield_report`, `unrostered`, `model`, `state`, `closereason`, `config`, `timefmt`, and one
+argument-parsing test in `main.rs`. The `check` tests cover the classification over given reads (unrostered
+beads judged only when the lifecycle rows were read and the run is not narrowed, a starved partition
+reported), the escalation mail that fails being withheld saying why, the operator mail's arguments,
+`condition` while an episode stands and after it leaves, the raise-time lane count, and the
+submitted-ungated and silent-task rules. The `diagnose` tests drive `check::escalate` through each verdict.
+The `probe` tests cover store reads through a fake door (a refused read is an error, not an empty store),
+unit counting with a stand-in `systemctl` (one that does not answer is an error, not zero), the throttle
+stamp, and the roster. What the decider does with the rows is tested in `deciders/strand-check`.

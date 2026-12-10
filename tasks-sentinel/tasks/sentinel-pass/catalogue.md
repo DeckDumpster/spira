@@ -2,7 +2,7 @@
 
 **Trigger:** 120 s; early wake on `lifecycle/`, `readiness/`, `planning/`, `deliveries/`; `unit.ran` of the landing or reflect unit it started
 
-**Reads:** Content rows, lifecycle rows, ready counts, live units, holder liveness, landing status, strand classification, skew, and twelve watchtower detectors, all in one probe
+**Reads:** Content rows, lifecycle rows, ready counts, live units, holder liveness, landing status, skew, and twelve watchtower detectors, all in one probe
 
 **Writes or publishes:** Lifecycle events (holder dead, wait holds, ask withdrawn), holds and unholds, reclaim facts, closes of landed red trackers, labels and notes, stop of a dead-lease holder, a stop request for doomed stacked work, the landing unit (`sentinel-pass.landing_start` starts `landing-pass land`, the gated landing pass that screens handed-on branches and requests their gates, as one transient unit; refused while that unit is active or activating), the reflect unit, an ask to the Concierge, a `queue.starved` incident event, a phase metric; emits `call.wanted`
 

@@ -2,7 +2,7 @@
 
 Strand answers why work is not moving. `source-strand` classifies every partition into rows — a kind,
 the bead or `-` it is about, a disposition (`act`, `escalate`, `info`), a detail and an action — and
-this decider decides each row's step, exactly as `strand check` did:
+this decider decides each row's step:
 
 | Step | When |
 |---|---|
@@ -16,7 +16,7 @@ this decider decides each row's step, exactly as `strand check` did:
 An episode is one row standing continuously; it is aged from its first sighting and dropped once
 the row is no longer classified, so a row that cleared and came back starts a new one. The decider
 carries the episodes (first seen, acted, escalated), the unrostered alarms it has listed and the
-escalations it has out, which `strand check` kept in `strands.json` and `strand-alarms`. A pass that
+escalations it has out. A pass that
 did not look for unrostered beads keeps those episodes and says each listed alarm again.
 
 An escalation is marked only when `source-strand` answers that it escalated, so one that was

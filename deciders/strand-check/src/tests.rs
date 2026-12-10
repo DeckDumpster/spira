@@ -88,6 +88,7 @@ fn escalated(how: &str) -> Outcome {
     Outcome::Succeeded(serde_json::to_string(&Raised::Escalated { said: how.into() }).unwrap())
 }
 
+// covers: UC-ops-detection-remediation-21
 #[test_id(tyd1b2y)]
 #[test]
 fn a_fixable_row_gets_its_fix_once_and_escalates_when_the_fix_did_not_clear_it() {
@@ -123,6 +124,7 @@ fn a_fixable_row_gets_its_fix_once_and_escalates_when_the_fix_did_not_clear_it()
     );
 }
 
+// covers: UC-ops-detection-remediation-21
 #[test_id(tr8u24f)]
 #[test]
 fn a_row_past_the_grace_is_escalated_once_and_a_second_turn_over_the_episode_does_not_escalate_it_again(
@@ -150,6 +152,7 @@ fn a_row_past_the_grace_is_escalated_once_and_a_second_turn_over_the_episode_doe
             part: "spira,plan".into(),
             kind: "stuck".into(),
             id: "sp-b".into(),
+            title: "Spira: sp-b is stranded (stuck)".into(),
             detail: "stuck detail".into(),
             action: "stuck action".into(),
             first: NOW_S,
@@ -347,5 +350,61 @@ fn an_unescalated_episode_that_ends_has_its_case_closed_and_a_new_sighting_start
     assert_eq!(
         back.carry.episodes["spira,plan:stuck:sp-b"].first,
         NOW_S + 240
+    );
+}
+
+#[test_id(tclhklv)]
+#[test]
+fn an_unrostered_row_escalates_inside_the_grace_and_a_stuck_row_does_not() {
+    let mut r = strand("spira,plan", "unrostered", "sp-x", Disposition::Escalate);
+    let mut e = Episode {
+        first: NOW_S,
+        ..Episode::default()
+    };
+    assert_eq!(
+        step(&r, &e, NOW_S, GRACE_S),
+        Step::Skip,
+        "a row of another partition waits out the grace"
+    );
+    r.part = UNROSTERED.into();
+    let detail = "unrostered detail".to_string();
+    assert_eq!(
+        step(&r, &e, NOW_S, GRACE_S),
+        Step::Escalate {
+            detail: detail.clone()
+        }
+    );
+    e.escalated = 5;
+    assert_eq!(
+        step(&r, &e, NOW_S, GRACE_S),
+        Step::Hold { detail },
+        "escalated once, held while it stands"
+    );
+}
+
+#[test_id(t576zgl)]
+#[test]
+fn the_alarm_line_names_the_row_and_its_action() {
+    let l = alarm_line(UNROSTERED, "unrostered", "sp-x", "no\npersona", "roster it");
+    assert_eq!(
+        l,
+        "[strand] Spira: sp-x is stranded (unrostered): no persona — roster it"
+    );
+}
+
+#[test_id(t2rlx7r)]
+#[test]
+fn titles() {
+    assert_eq!(
+        title_for("spira,plan", "stuck", "sp-1"),
+        "Spira: sp-1 is stranded (stuck)"
+    );
+    assert_eq!(
+        title_for("spira,plan", "starved", "-"),
+        "Spira: the [spira,plan] queue is stranded (starved)"
+    );
+    assert_eq!(
+        title_for("-", "starved", "-"),
+        "Spira: the plan is stranded (starved)"
     );
 }
