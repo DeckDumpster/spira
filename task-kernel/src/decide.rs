@@ -218,6 +218,9 @@ impl<D: Decider> Decides<D> {
                     Command::Effect(EffectSpec::keyed(&r.name, &r.key, &r.input, r.deadline_ms))
                 }
                 Effect::Probe(r) => Command::Probe(EffectSpec::probe(&r.name, &r.input, r.deadline_ms)),
+                Effect::Quiet(r) => {
+                    Command::Quiet(EffectSpec::keyed(&r.name, &r.key, &r.input, r.deadline_ms))
+                }
                 Effect::Emit { stream, tag, body } => Command::EmitTo {
                     stream: StreamKey(stream.clone()),
                     kind: EventKind::new(interned(tag.clone()), body),
@@ -1485,6 +1488,117 @@ mod tests {
         assert!(turn.starts_with("woke "), "{turn}");
         assert!(turn.contains("reads={\"seq\""), "{turn}");
         assert!(turn.contains("published={\"landing.read\": \"{\\\"n\\\":1}\"}"), "{turn}");
+    }
+
+    struct Quiets;
+
+    impl Plan for Quiets {
+        fn acts(event: &DEvent, _: &Log) -> Vec<Effect> {
+            match event {
+                DEvent::Woke => vec![
+                    Effect::Quiet(Request {
+                        name: "t.quiet".into(),
+                        key: "t.quiet:k".into(),
+                        input: "in".into(),
+                        deadline_ms: 1_000,
+                    }),
+                    ask("t.write"),
+                    Effect::Probe(Request {
+                        name: "t.look".into(),
+                        key: String::new(),
+                        input: String::new(),
+                        deadline_ms: 1_000,
+                    }),
+                ],
+                _ => vec![],
+            }
+        }
+    }
+
+    fn quiets_rig(reg: Registration) -> TaskRig {
+        TaskRig::new(1, reg)
+            .unwrap()
+            .double("t.quiet", |_| Ok("t.quiet done".into()))
+            .double("t.write", |_| Ok("t.write done".into()))
+            .double("t.look", |_| Ok("t.look done".into()))
+    }
+
+    fn quiets_registration() -> (Registration, &'static str, EventKind) {
+        rig_of::<Quiets>("t", &["t.quiet", "t.write", "t.look"])
+    }
+
+    fn requests_of(rig: &TaskRig, name: &str) -> Vec<bool> {
+        rig.requested()
+            .iter()
+            .filter(|r| r.name == name)
+            .map(|r| r.journaled)
+            .collect()
+    }
+
+    fn journaled_effects_naming(rig: &TaskRig, name: &str) -> Vec<String> {
+        rig.journaled()
+            .iter()
+            .filter(|e| e.kind.tag.starts_with("effect.") && e.kind.body.contains(name))
+            .map(|e| e.kind.tag.to_string())
+            .collect()
+    }
+
+    fn answer_turns_of(rig: &TaskRig, name: &str) -> Vec<String> {
+        turns(rig, "t")
+            .into_iter()
+            .filter(|t| t.starts_with(&format!("{name} ")))
+            .collect()
+    }
+
+    #[test_id(tngzyxa)]
+    #[test]
+    fn a_quiet_write_under_act_runs_once_and_its_answer_reaches_the_decider_unjournaled() {
+        let (reg, stream, tick) = quiets_registration();
+        let mut rig = quiets_rig(reg);
+        rig.tick(stream, tick).unwrap();
+        assert_eq!(requests_of(&rig, "t.quiet"), [false]);
+        assert_eq!(
+            answer_turns_of(&rig, "t.quiet"),
+            ["t.quiet Succeeded(\"t.quiet done\") delivered=[] reads={} peer=Ok(None)"]
+        );
+        assert_eq!(
+            journaled_effects_naming(&rig, "t.write"),
+            [EFFECT_REQUESTED, EFFECT_SUCCEEDED]
+        );
+        assert_eq!(journaled_effects_naming(&rig, "t.quiet"), Vec::<String>::new());
+    }
+
+    #[test_id(t3cnq80)]
+    #[test]
+    fn a_quiet_write_under_observe_is_withheld_unanswered_and_unjournaled_while_a_request_is_shadowed() {
+        let (reg, stream, tick) = quiets_registration();
+        let mut rig = quiets_rig(reg.with_mode(Mode::Observe));
+        rig.tick(stream, tick).unwrap();
+        assert_eq!(requests_of(&rig, "t.look"), [false]);
+        assert_eq!(answer_turns_of(&rig, "t.look").len(), 1);
+        assert_eq!(journaled_effects_naming(&rig, "t.write"), [EFFECT_SHADOWED]);
+        assert_eq!(requests_of(&rig, "t.quiet"), Vec::<bool>::new());
+        assert_eq!(answer_turns_of(&rig, "t.quiet"), Vec::<String>::new());
+        assert_eq!(journaled_effects_naming(&rig, "t.quiet"), Vec::<String>::new());
+    }
+
+    #[test_id(tcn865h)]
+    #[test]
+    fn a_quiet_work_write_under_a_halt_is_withheld_unanswered_and_unjournaled_while_a_probe_runs() {
+        let (reg, stream, tick) = quiets_registration();
+        let mut rig = quiets_rig(reg);
+        rig.deliver(HALT_STREAM, EventKind::new(SCHEDULER_HALTED, "test"))
+            .unwrap();
+        rig.tick(stream, tick).unwrap();
+        assert_eq!(requests_of(&rig, "t.look"), [false]);
+        assert_eq!(
+            answer_turns_of(&rig, "t.look"),
+            ["t.look Succeeded(\"t.look done\") delivered=[] reads={} peer=Ok(None)"]
+        );
+        assert_eq!(journaled_effects_naming(&rig, "t.write"), [EFFECT_HELD]);
+        assert_eq!(requests_of(&rig, "t.quiet"), Vec::<bool>::new());
+        assert_eq!(answer_turns_of(&rig, "t.quiet"), Vec::<String>::new());
+        assert_eq!(journaled_effects_naming(&rig, "t.quiet"), Vec::<String>::new());
     }
 
     fn states(rig: &TaskRig, name: &str) -> usize {

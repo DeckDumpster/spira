@@ -293,6 +293,10 @@ pub enum Effect {
     /// A read whose answer is never journaled and whose repeat changes nothing; it is
     /// asked under its name and answered like any request.
     Probe(Request),
+    /// A write whose answer is never journaled and whose repeat changes nothing. Unlike a
+    /// probe it runs only where a request would run now: under Observe, or a halt that holds
+    /// its plane, it is not run and not answered, so the next poll asks again.
+    Quiet(Request),
     /// An event on another task's stream, which wakes it.
     Emit {
         stream: String,
