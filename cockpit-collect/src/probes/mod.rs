@@ -335,14 +335,11 @@ fn unit_dwarves(
             .map(|r| lease_of(r, &format!("sweep-{pid}")))
             .find(|p| p.is_file());
         if found.is_none() {
-            match working.get_or_insert_with(working_rows) {
-                Some(rows) => {
-                    let mine = rows.iter().filter(|(holder, _)| *holder == pid);
-                    found = mine
-                        .flat_map(|(_, bead)| runes.iter().map(move |r| lease_of(r, bead)))
-                        .find(|p| p.is_file());
-                }
-                None => {}
+            if let Some(rows) = working.get_or_insert_with(working_rows) {
+                let mine = rows.iter().filter(|(holder, _)| *holder == pid);
+                found = mine
+                    .flat_map(|(_, bead)| runes.iter().map(move |r| lease_of(r, bead)))
+                    .find(|p| p.is_file());
             }
         }
         if let Some(lease) = found {
