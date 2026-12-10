@@ -329,25 +329,24 @@ pub fn registration<D: Decider + Default + 'static>(
     declared_keys::<D>(name, keys);
     let decider = D::default();
     let wiring = Wiring::derived(name, source_of(name, decider.declares(), effects).as_deref());
-    let configured = match configured::<D>(keys, config) {
-        Ok(configured) => configured,
-        Err(why) => return Registration::new(name, Refused).with_refused(Some(why)),
-    };
     let asks: Vec<Ask> = decider
         .declares()
         .iter()
         .filter(|a| a.published().is_none())
         .cloned()
         .collect();
-    Registration::new(name, Decides::new(decider, configured, wiring))
-        .with_facts(&asks)
-        .with_rows(RowCodec {
-            stream: wiring.stream,
-            also: &[],
-            tag: wiring.state,
-            split: split::<D>,
-            join: join::<D>,
-        })
+    match configured::<D>(keys, config) {
+        Ok(configured) => Registration::new(name, Decides::new(decider, configured, wiring)),
+        Err(why) => Registration::new(name, Refused).with_refused(Some(why)),
+    }
+    .with_facts(&asks)
+    .with_rows(RowCodec {
+        stream: wiring.stream,
+        also: &[],
+        tag: wiring.state,
+        split: split::<D>,
+        join: join::<D>,
+    })
 }
 
 /// The least time between two turns of the decider `D` declared as `name` with `keys`; zero for

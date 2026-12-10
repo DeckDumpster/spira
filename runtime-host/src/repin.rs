@@ -167,15 +167,30 @@ impl<S: Pinned, E: 'static> Repin<S, E> {
                 return;
             }
         };
+        let rebuilt: Vec<(&str, runtime::Registration)> = self
+            .composition
+            .all()
+            .filter(|t| {
+                t.keys
+                    .iter()
+                    .flat_map(|ks| ks.iter())
+                    .any(|k| take.contains_key(*k))
+            })
+            .map(|t| (t.name, (t.build)(&next)))
+            .collect();
+        let refused: Vec<String> = rebuilt
+            .iter()
+            .filter(|(name, _)| status.tasks.iter().any(|t| t.name == *name && t.refused.is_none()))
+            .filter_map(|(name, reg)| Some(format!("{name}: {}", reg.refused.as_ref()?)))
+            .collect();
+        if !refused.is_empty() {
+            self.state().waits = format!("re-pin refused: {}", refused.join("; "));
+            return;
+        }
         let mut lines = vec![];
-        for t in self.composition.all().filter(|t| {
-            t.keys
-                .iter()
-                .flat_map(|ks| ks.iter())
-                .any(|k| take.contains_key(*k))
-        }) {
-            engine.rebind(t.name, (t.build)(&next).handler);
-            engine.wake(t.name);
+        for (name, reg) in rebuilt {
+            engine.rebind(name, reg.handler);
+            engine.wake(name);
         }
         for (key, value) in &take {
             let old = self.held(key).unwrap_or_default();
@@ -210,5 +225,152 @@ impl<S: Pinned, E: 'static> crate::status::Repinning for Repin<S, E> {
 
     fn held(&self, key: &str) -> Option<String> {
         Repin::held(self, key)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::Path;
+
+    use runtime::ports::VirtualClock;
+    use runtime::{MemJournal, Registration};
+    use task_kernel::{Reads, Task};
+
+    use super::*;
+    use crate::settings::HostSettings;
+
+    struct Pins(HostSettings);
+
+    impl task_kernel::Settings for Pins {
+        fn task_config(&self) -> &BTreeMap<String, String> {
+            &self.0.task_config
+        }
+        fn run_dir(&self) -> &Path {
+            Path::new("")
+        }
+        fn queue_dir(&self) -> &Path {
+            Path::new("")
+        }
+        fn repo_map(&self) -> &Path {
+            Path::new("")
+        }
+        fn wiki(&self) -> &Path {
+            Path::new("")
+        }
+        fn observing(&self, _: &str) -> bool {
+            false
+        }
+    }
+
+    impl Pinned for Pins {
+        fn host(&self) -> &HostSettings {
+            &self.0
+        }
+        fn hash(&self) -> String {
+            String::new()
+        }
+    }
+
+    fn pins(step: &str) -> Pins {
+        Pins(HostSettings {
+            stall_limit: 1,
+            sweep_secs: 1,
+            metrics_endpoint: None,
+            run_dir: Default::default(),
+            runtime_dir: Default::default(),
+            lc_socket: Default::default(),
+            victorialogs_url: String::new(),
+            effective_modes: BTreeMap::new(),
+            control_socket: Default::default(),
+            units: String::new(),
+            pool_caps: Default::default(),
+            topics: vec![],
+            task_config: [("STEP".to_string(), step.to_string())].into(),
+        })
+    }
+
+    struct Idle;
+
+    impl runtime::Handler for Idle {
+        fn interests(&self) -> &[runtime::EventKindTag] {
+            &[]
+        }
+        fn handle(
+            &self,
+            _: &runtime::Ctx,
+            _: &runtime::Projection,
+            _: &runtime::Event,
+        ) -> Vec<runtime::Command> {
+            vec![]
+        }
+    }
+
+    fn stepped(s: &Pins) -> Registration {
+        let refused = (s.0.task_config["STEP"] == "0").then(|| "STEP must be positive".to_string());
+        Registration::new("stepped", Idle).with_refused(refused)
+    }
+
+    static TASKS: &[Task<Pins, ()>] = &[Task {
+        name: "stepped",
+        reads: Reads::None,
+        plane: runtime::Plane::Work,
+        signal: &[],
+        boot: || ("stepped/boot", "stepped", EventKind::new("stepped.tick", "")),
+        cadence_ms: |_| 0,
+        files: |_| vec![],
+        units: |_| vec![],
+        forge: &[],
+        topics: &[],
+        period: None,
+        wake: task_kernel::wake::keep,
+        effects: &[],
+        runners: &[],
+        keys: &[&["STEP"]],
+        build: stepped,
+    }];
+
+    static COMPOSITION: Composition<Pins, ()> = Composition {
+        groups: &[TASKS],
+        shared: &[],
+        signal_effects: &[],
+        classes: &[],
+        shared_classes: &[],
+        declared: &[],
+        extra_forge_kinds: |_| BTreeSet::new(),
+        unit_ran: "",
+        repin_hold: |_, _| None,
+        routes: std::sync::OnceLock::new(),
+    };
+
+    fn repin_from_one_to(wanted: &'static str) -> Repin<Pins, ()> {
+        Repin::new(
+            &COMPOSITION,
+            pins("1"),
+            Arc::new(move |_: &[String]| Ok([("STEP".to_string(), wanted.to_string())].into())),
+            Arc::new(|_: &str| Ok("1".to_string())),
+            Arc::new(|lookup| Ok(pins(&lookup("STEP")?))),
+        )
+    }
+
+    #[test_id(tmvico4)]
+    #[test]
+    fn a_re_pin_to_a_value_the_task_refuses_is_not_taken_and_waits_naming_the_task_and_the_reason() {
+        let mut engine = Engine::open(
+            MemJournal::new(),
+            Arc::new(VirtualClock::new(0)),
+            vec![stepped(&pins("1"))],
+            1,
+        )
+        .unwrap();
+        for (wanted, held, waits) in [
+            ("0", "1", "re-pin refused: stepped: STEP must be positive"),
+            ("2", "2", ""),
+        ] {
+            let repin = repin_from_one_to(wanted);
+            repin.request("STEP").unwrap();
+            repin.apply(&mut engine);
+            assert_eq!(repin.held("STEP").as_deref(), Some(held), "{wanted}");
+            assert_eq!(repin.document()["waits"], waits, "{wanted}");
+        }
     }
 }
