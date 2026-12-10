@@ -2,7 +2,7 @@
 
 **Trigger:** Cadence `SPIRA_TRANSITIONS_PERIOD`; `gate/#` jobs; `round/#`, whose `progress` is the delivery owner's heartbeat
 
-**Reads:** Dwell per lifecycle state from the store, release activation records, owner heartbeats, pull request reads for `pr` repositories
+**Reads:** Dwell per lifecycle state from the store, release activation records, owner heartbeats, pull request reads for `pr` repositories, through `worker-git`
 
 **Writes or publishes:** One line in the transitions log when the table changed; `P0 STALL` and `P0 BLIND` conditions on `watch/transitions/<repo>` and `/all`
 

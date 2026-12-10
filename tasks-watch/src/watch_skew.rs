@@ -660,8 +660,8 @@ pub fn snapshot(w: &dyn World, cfg: &Config) -> Snapshot {
     }
 }
 
-/// `watch.skew.observe`: the snapshot, from the host.
-pub fn observe<E>(_: &E, _: &str, _: &EffectSpec) -> Result<String, String> {
+/// `watch.skew.observe`, which the git program runs: the snapshot, from the host.
+pub fn observe() -> Result<String, String> {
     let cfg = Config::pinned()?;
     serde_json::to_string(&snapshot(&real()?, &cfg)).map_err(|e| e.to_string())
 }
@@ -680,12 +680,13 @@ pub fn log<E>(_: &E, _: &str, spec: &EffectSpec) -> Result<String, String> {
     Ok(skew::REFRESH_ALARM_LOG.into())
 }
 
-/// `watch.skew.refresh`: skew's own refresh of the repo, on the host (fetch, stage-and-swap or
-/// release build/verify/activate, then overrides). Under `queue.local` it is never asked.
-pub fn refresh<E>(_: &E, _: &str, spec: &EffectSpec) -> Result<String, String> {
-    match skew::refresh(&real()?, Some(&spec.input), false) {
-        0 => Ok(format!("refreshed {}", spec.input)),
-        rc => Err(format!("skew refresh of {} exited {rc}", spec.input)),
+/// `watch.skew.refresh`, which the git program runs: skew's own refresh of the repo `input` names
+/// (fetch, stage-and-swap or release build/verify/activate, then overrides). Under `queue.local`
+/// it is never asked.
+pub fn refresh(input: &str) -> Result<String, String> {
+    match skew::refresh(&real()?, Some(input), false) {
+        0 => Ok(format!("refreshed {input}")),
+        rc => Err(format!("skew refresh of {input} exited {rc}")),
     }
 }
 
@@ -778,12 +779,7 @@ impl<S: task_kernel::Settings + 'static, E: 'static> Row<S, E> {
         topics: &[task_kernel::topics::ALL_REF_TOPICS],
         period: None,
         effects: EFFECTS,
-        runners: &[
-            (OBSERVE, observe),
-            (ESCALATE, escalate),
-            (LOG, log),
-            (REFRESH, refresh),
-        ],
+        runners: &[(ESCALATE, escalate), (LOG, log)],
         keys: &[KEYS],
         wake: task_kernel::wake::keep,
         build: |_| WatchSkew::pinned().registration(),

@@ -2,9 +2,9 @@
 
 **Trigger:** 3600 s
 
-**Reads:** The release in force against the landed base of each repository
+**Reads:** The release in force against the landed base of each repository, through `worker-git`
 
-**Writes or publishes:** An operator question when they differ and no hotfix is recorded; a log line when a refresh keeps being declined; a refresh (fetch, fast-forward, release build and activate) for checkout and release mode
+**Writes or publishes:** An operator question when they differ and no hotfix is recorded; a log line when a refresh keeps being declined; a refresh (fetch, fast-forward, release build and activate) for checkout and release mode, run by `worker-git`
 
 **Library:** `skew`
 

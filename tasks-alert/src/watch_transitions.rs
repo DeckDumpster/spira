@@ -2283,15 +2283,10 @@ impl Handler for WatchTransitions {
 
 // ---- the task's row ----
 
-/// What this task needs of the host beyond the group's `Host`.
-pub trait Needs: 'static {
-    fn transitions_snapshot(&self, input: &str) -> Result<String, String>;
-}
-
 /// This task's row for a host whose settings are `S` and whose effects are `E`.
 pub struct Row<S, E>(std::marker::PhantomData<(S, E)>);
 
-impl<S: task_kernel::Settings + 'static, E: crate::Host + Needs> Row<S, E> {
+impl<S: task_kernel::Settings + 'static, E: crate::Host> Row<S, E> {
     pub const TASK: task_kernel::Task<S, E> = task_kernel::Task {
         name: NAME,
         reads: task_kernel::Reads::Only(&["lifecycle/", "batches/", "deliveries/", "planning/"]),
@@ -2310,15 +2305,9 @@ impl<S: task_kernel::Settings + 'static, E: crate::Host + Needs> Row<S, E> {
         ],
         period: None,
         effects: EFFECTS,
-        runners: &[
-            (OBSERVE, |e, _, s| {
-                e.watch_track(&s.input);
-                e.transitions_snapshot(&s.input)
-            }),
-            (LOG_APPEND, |_, _, s| {
-                log_append(&Config::pinned()?, &s.input)
-            }),
-        ],
+        runners: &[(LOG_APPEND, |_, _, s| {
+            log_append(&Config::pinned()?, &s.input)
+        })],
         keys: &[KEYS],
         wake: task_kernel::wake::keep,
         build: |_| WatchTransitions::pinned().registration(),
