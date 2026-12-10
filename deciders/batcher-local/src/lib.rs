@@ -790,6 +790,9 @@ pub struct RepoCarry {
     /// The round whose outcome last asked for a hold, until that hold is announced.
     #[serde(default)]
     pub pause_cause: Option<PauseCause>,
+    /// Attributions that ended with no outcome, kept across the round being forgotten and adopted again.
+    #[serde(default)]
+    pub no_outcome: Vec<NoOutcome>,
     /// The hold announced on `alarm/round-pause:<repo>` and not yet cleared.
     #[serde(default)]
     pub pause_alarm: Option<PauseAlarm>,
@@ -909,6 +912,20 @@ pub fn recut_said(r: &pace::Recut) -> String {
 /// The `alarm/<reference>` of `repo`'s refusal to cut an unjudged round again.
 pub fn unjudged_reference(repo: &str) -> String {
     format!("round-unjudged:{repo}")
+}
+
+/// An attribution that ended with no outcome, by its inputs: another is admitted only by a changed input.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct NoOutcome {
+    pub batch: String,
+    pub head: String,
+    pub members: Vec<(String, String)>,
+    /// The pause this end wrote was seen standing and the machine has not lifted it since.
+    #[serde(default)]
+    pub pause_seen: bool,
+    /// The refusal to attribute again has been logged.
+    #[serde(default)]
+    pub said: bool,
 }
 
 /// A round and the text its hold was asked to carry: only a hold carrying it is the round's.
@@ -2294,6 +2311,7 @@ impl Machine<'_> {
             paused_on: rc.paused_on,
             pause_cause: rc.pause_cause,
             pause_alarm: rc.pause_alarm,
+            no_outcome: rc.no_outcome,
             refused: rc.refused,
             images: rc.images,
             adopted: rc.adopted,
@@ -3044,6 +3062,9 @@ impl Machine<'_> {
         self.rc
             .adopted
             .retain(|id| repo.open_rounds().any(|r| &r.id == id));
+        self.rc
+            .no_outcome
+            .retain(|n| repo.open_rounds().any(|r| r.id == n.batch));
         // An unnamed or just-promoted open round may be this task's own, and one being abandoned is over.
         let unsettled = live.iter().any(|r| {
             matches!(
@@ -3120,7 +3141,11 @@ impl Machine<'_> {
         {
             return;
         }
-        if open.red && open.phase == "attributing" && self.adoptable(open, repo) {
+        if open.red
+            && open.phase == "attributing"
+            && self.adoptable(open, repo)
+            && !self.attribution_refused(open, repo)
+        {
             self.adopt_red(open, st, repo);
             return;
         }
@@ -3194,6 +3219,62 @@ impl Machine<'_> {
             && is_first(open, repo)
     }
 
+    /// True when an attribution of this round, head and members already ended with no outcome and
+    /// no input has changed since. An explicit `batcher pause-lift` (the pause this end wrote seen
+    /// standing, now gone, and not lifted by the machine) admits one more attempt.
+    pub fn attribution_refused(&mut self, open: &Round, repo: &Repo) -> bool {
+        let members: Vec<(String, String)> = open
+            .members
+            .iter()
+            .cloned()
+            .zip(open.tips.iter().cloned())
+            .collect();
+        let Some(i) = self
+            .rc
+            .no_outcome
+            .iter()
+            .position(|n| n.batch == open.id && n.head == open.head && n.members == members)
+        else {
+            return false;
+        };
+        let standing = repo.paused.as_deref().is_some_and(|p| !p.starts_with("hold:"));
+        let entry = &mut self.rc.no_outcome[i];
+        if standing {
+            entry.pause_seen = true;
+        }
+        if repo.paused.is_none() && entry.pause_seen {
+            eprintln!(
+                "{NAME} {}: pause-lift admits one more attribution of round {} at head {}",
+                self.repo, open.id, open.head
+            );
+            self.rc.no_outcome.remove(i);
+            return false;
+        }
+        if !entry.said {
+            entry.said = true;
+            eprintln!(
+                "{NAME} {}: not attributing round {} again at head {}: its attribution ended with no outcome on these members; a moved head, changed members or batcher pause-lift admits one more",
+                self.repo, open.id, open.head
+            );
+        }
+        true
+    }
+
+    /// Keeps the identity of the attribution now ending with no outcome.
+    pub fn record_no_outcome(&mut self) {
+        let Some(batch) = self.rc.batch.clone() else {
+            return;
+        };
+        let entry = NoOutcome {
+            batch,
+            head: self.rc.head.clone(),
+            members: self.rc.members.clone(),
+            ..NoOutcome::default()
+        };
+        self.rc.no_outcome.retain(|n| (&n.batch, &n.head) != (&entry.batch, &entry.head));
+        self.rc.no_outcome.push(entry);
+    }
+
     /// A round no pass drives whose last pass ended red is attributed from that pass's kept results.
     pub fn adopt_red(&mut self, open: &Round, st: &pace::State, repo: &Repo) {
         self.adopt(open, st, repo);
@@ -3258,6 +3339,7 @@ impl Machine<'_> {
             st.pause_lifts += 1;
             self.rc.pace = Pace::of(&st, &self.rc.pace);
             self.rc.paused_on = None;
+            self.rc.no_outcome.iter_mut().for_each(|n| n.pause_seen = false);
             let why = format!("{} pause held {}s past its {}s bound — lifted, cutting; a second red stays paused ({})", self.repo, held_for.unwrap_or_default(), policy.pause_lift_s, text.trim());
             self.acts.push(
                 Leg {
@@ -3284,6 +3366,7 @@ impl Machine<'_> {
             }
             Some(on) if !repo.base_sha.is_empty() && on != repo.base_sha => {
                 self.rc.paused_on = None;
+                self.rc.no_outcome.iter_mut().for_each(|n| n.pause_seen = false);
                 let why = format!("{} landed {} past {on}, the base the red round's pause was seen on — pause lifted ({})", self.repo, repo.base_sha, text.trim());
                 self.acts.push(
                     Leg {
@@ -3718,6 +3801,7 @@ impl Machine<'_> {
                         .unwrap_or_default();
                     // No outcome means nothing was judged: the round stays OPEN, and the pause carries the leg's text.
                     let why = format!("local corpus red — the attribution leg ended ({exit:?}) with no outcome{said}");
+                    self.record_no_outcome();
                     self.finish(pace::Outcome::Red, &why);
                 }
             },

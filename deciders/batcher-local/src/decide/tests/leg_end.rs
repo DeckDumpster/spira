@@ -266,3 +266,77 @@ fn an_attribution_that_found_the_round_abandoned_ends_without_a_verdict() {
     assert!(d.effects.is_empty(), "{:?}", names(&d));
     assert_eq!(state_of(&d.carry), State::Idle);
 }
+
+fn red_round() -> Round {
+    Round {
+        phase: "attributing".into(),
+        red: true,
+        ..super::undriven::undriven_round(500)
+    }
+}
+
+fn red_listed(round: Round, paused: Option<u64>) -> Repo {
+    Repo {
+        open_round: Some(round),
+        paused: paused.map(|_| "round B7: no outcome".to_string()),
+        paused_since: paused,
+        ..pooled(&[])
+    }
+}
+
+fn pauses(d: &Decision<Kept>) -> usize {
+    names(d).iter().filter(|n| *n == PAUSE).count()
+}
+
+/// A red undriven round attributed and ended with no outcome: the carry after its end, and the pauses written.
+fn ended_with_no_outcome() -> (Kept, usize) {
+    let adopted = observed(&Kept::default(), red_listed(red_round(), None));
+    assert_eq!(leg_asked(&adopted, CORPUS).why, ATTRIBUTE);
+    let ended = leg_ran(&adopted.carry, Exit::Code(0), "");
+    assert_eq!(pauses(&ended), 1);
+    (ended.carry, 1)
+}
+
+#[test_id(tsmccu6)]
+#[test]
+fn an_attribution_that_ended_with_no_outcome_is_not_attributed_again_on_the_same_inputs() {
+    let (mut carry, mut written) = ended_with_no_outcome();
+    for _ in 0..3 {
+        let d = observed(&carry, red_listed(red_round(), Some(NOW / 1000)));
+        assert!(!names(&d).contains(&CORPUS.to_string()), "{:?}", names(&d));
+        written += pauses(&d);
+        carry = d.carry;
+    }
+    assert_eq!(written, 1);
+}
+
+#[test_id(tbsfx3s)]
+#[test]
+fn a_pause_lift_admits_one_more_attribution_whose_own_no_outcome_pauses_once_more() {
+    let (mut carry, _) = ended_with_no_outcome();
+    let paused = observed(&carry, red_listed(red_round(), Some(NOW / 1000)));
+    carry = paused.carry;
+    let lifted = observed(&carry, red_listed(red_round(), None));
+    assert_eq!(leg_asked(&lifted, CORPUS).why, ATTRIBUTE);
+    let ended = leg_ran(&lifted.carry, Exit::Code(0), "");
+    assert_eq!(pauses(&ended), 1);
+    let mut carry = ended.carry;
+    for _ in 0..3 {
+        let d = observed(&carry, red_listed(red_round(), Some(NOW / 1000 + 5)));
+        assert!(!names(&d).contains(&CORPUS.to_string()), "{:?}", names(&d));
+        assert_eq!(pauses(&d), 0);
+        carry = d.carry;
+    }
+}
+
+#[test_id(t7m2wkp)]
+#[test]
+fn a_moved_round_head_admits_one_more_attribution() {
+    let (carry, _) = ended_with_no_outcome();
+    let moved = Round {
+        head: "h8".into(),
+        ..red_round()
+    };
+    let d = observed(&carry, red_listed(moved, Some(NOW / 1000)));
+    assert_eq!(leg_asked(&d, CORPUS).why, ATTRIBUTE);
+}
