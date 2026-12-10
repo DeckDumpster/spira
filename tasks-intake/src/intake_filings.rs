@@ -177,7 +177,7 @@ impl<S: task_kernel::Settings + 'static, E: HostEffects> Row<S, E> {
         plane: runtime::Plane::Work,
         signal: &[],
         boot,
-        cadence_ms: |s| task_kernel::decide::min_gap_ms::<Decide>(NAME, KEYS, s.task_config()),
+        cadence_ms: |s| task_kernel::decide::min_gap_ms::<Decide>(KEYS, s.task_config()),
         files: |_| vec![],
         units: |_| vec![],
         forge: &[],
@@ -185,7 +185,7 @@ impl<S: task_kernel::Settings + 'static, E: HostEffects> Row<S, E> {
         period: Some(task_kernel::Period::new(
             task_kernel::Duty::Poll,
             "the outboxes are on other hosts, read over ssh",
-            |s| task_kernel::decide::min_gap_ms::<Decide>(NAME, KEYS, s.task_config()),
+            |s| task_kernel::decide::min_gap_ms::<Decide>(KEYS, s.task_config()),
         )),
         effects: EFFECTS,
         runners: &[(FILE, run_file), (APPEND, run_append)],

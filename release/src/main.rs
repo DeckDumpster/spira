@@ -65,7 +65,7 @@ fn parse(argv: &[String]) -> Result<Args, String> {
         landed_ref: "local/main".into(),
         settle: Duration::from_secs(3),
         steady: Duration::from_millis(3000),
-        warm_wait: Duration::from_secs(60), // batch-job: bounded wait for the store server to answer its first reads
+        warm_wait: runtime::socket::STORE_RESTART, // batch-job: bounded wait for the store server to answer its first reads
         pre_activate: true,
         dry_run: false,
         stage: None,

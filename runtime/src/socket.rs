@@ -14,7 +14,7 @@ use serde::de::DeserializeOwned;
 use spira_otel::vlogs::{bead_id, ShipCounts, Shipper};
 
 use crate::event::*;
-use crate::journal::{Boot, EffectRow, Journal, Poison, ScheduleRow, StateRow, Turn};
+use crate::journal::{Boot, BootReads, EffectRow, Journal, Poison, ScheduleRow, StateRow, Turn};
 use crate::{Result, RuntimeError};
 
 /// spira-lc's exit code for a request the journal looked at and refused.
@@ -23,7 +23,11 @@ const REFUSED: i64 = 3;
 const CANNOT_TELL: i64 = 2;
 
 /// law-calls-have-deadlines: the service stops at 3 s, a client waits 5 s.
-const DEADLINE: Duration = Duration::from_secs(5);
+pub const DEADLINE: Duration = Duration::from_secs(5);
+
+/// How long a restarted store may take to first answer: what an activation waits for it, and
+/// what a booting scheduler waits for its journal.
+pub const STORE_RESTART: Duration = Duration::from_secs(60);
 
 /// Widths spira-lc refuses past (spira-lc/src/journal.rs, schema.sql). A turn over them is
 /// refused here, before any send, so it is the caller that hears which write was too wide.
@@ -285,21 +289,36 @@ impl Journal for SocketJournal {
     }
 
     fn boot(&self) -> Result<Boot> {
+        self.boot_heard(&())
+    }
+
+    fn boot_heard(&self, reads: &dyn BootReads) -> Result<Boot> {
         let mut state: Vec<StateRow> = Vec::new();
         let mut after: Option<String> = None;
         loop {
             let page: StatePage = match &after {
-                None => self.json_of("state")?,
-                Some(c) => self.json_after("state", c)?,
+                None => {
+                    reads.asking("journal state");
+                    self.json_of("state")?
+                }
+                Some(c) => {
+                    reads.asking(&format!("journal state --after {c}"));
+                    self.json_after("state", c)?
+                }
             };
+            reads.answered();
             state.extend(page.rows);
             match page.next {
                 Some(n) => after = Some(n),
                 None => break,
             }
         }
+        reads.asking("journal open-effects");
         let effects: Vec<EffectRow> = self.json_of("open-effects")?;
+        reads.answered();
+        reads.asking("journal due");
         let schedules: Vec<ScheduleRow> = self.json_of("due")?;
+        reads.answered();
         Ok(Boot {
             state,
             effects,
@@ -404,6 +423,43 @@ mod tests {
         let err = lc_call(&path, &["cursor"]).unwrap_err();
         t.join().unwrap();
         assert!(err.is_cannot_tell(), "{err}");
+    }
+
+    #[derive(Default)]
+    struct Heard(std::sync::Mutex<Vec<String>>);
+
+    impl BootReads for Heard {
+        fn asking(&self, read: &str) {
+            self.0.lock().unwrap().push(format!("asking {read}"));
+        }
+        fn answered(&self) {
+            self.0.lock().unwrap().push("answered".into());
+        }
+    }
+
+    #[test_id(tcdjfzg)]
+    #[test]
+    fn a_boot_tells_its_listener_each_read_it_asks_and_each_that_answers() {
+        let dir = testkit::TempDir::new("socket-boot-heard");
+        let path = dir.path().join("s.sock");
+        let listener = std::os::unix::net::UnixListener::bind(&path).unwrap();
+        let t = std::thread::spawn(move || {
+            let (stream, _) = listener.accept().unwrap();
+            answer_one(stream, &|_| Ok(r#"{"rows":[],"next":null}"#.into())).unwrap();
+            drop(listener.accept().unwrap());
+        });
+        let heard = Heard::default();
+        let j = SocketJournal::new(&path, Shipper::start("http://127.0.0.1:9"));
+        assert!(j.boot_heard(&heard).is_err(), "the second ask gets no reply");
+        t.join().unwrap();
+        assert_eq!(
+            *heard.0.lock().unwrap(),
+            [
+                "asking journal state",
+                "answered",
+                "asking journal open-effects"
+            ]
+        );
     }
 
     #[test_id(t10ryji)]

@@ -1646,6 +1646,7 @@ impl Decide {
                     Answer::Succeeded(body) => (true, body.clone()),
                     Answer::Failed(why) => (false, why.clone()),
                     Answer::TimedOut { .. } if lost => (false, LOST_AT_RESTART.to_string()),
+                    Answer::Shadowed => (false, task_names::SHADOWED.to_string()),
                     Answer::TimedOut { .. } => {
                         (false, format!("timed out after {} ms", deadline_of(effect)))
                     }

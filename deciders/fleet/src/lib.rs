@@ -75,7 +75,7 @@ fn live_count(outcome: &Outcome) -> Result<i64, String> {
             .map(|l| l.live as i64)
             .map_err(|e| format!("worker-host: {UNIT_LIVE_DWARVES} answered {body:?}: {e}")),
         Outcome::Failed(why) => Err(format!("worker-host: {UNIT_LIVE_DWARVES}: {why}")),
-        Outcome::TimedOut { .. } => {
+        Outcome::TimedOut { .. } | Outcome::Shadowed => {
             Err(format!("worker-host: {UNIT_LIVE_DWARVES} was not answered"))
         }
     }

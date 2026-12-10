@@ -686,49 +686,56 @@ fn panic_message(p: &(dyn std::any::Any + Send)) -> String {
         .unwrap_or_else(|| "handler panicked".into())
 }
 
-/// How `Engine::open` treats a journal that cannot tell: ask again after `first_ms`, doubling,
-/// until the time spent, waits and asks together, reaches `bound_ms` (the last wait is cut short to fit),
-/// then fail naming `store`, the attempts, the time spent and the journal's last words.
+/// How `Engine::open` treats a journal that cannot tell. Each ask has a slot of `call_ms`: one that
+/// failed sooner waits out the rest of its slot on `ready`, and one that used its slot is asked again
+/// at once. Asking stops once `bound_ms` is spent, waits and asks together (the last wait is cut short
+/// to fit); the error names `store`, the attempts, the time spent and the journal's last words.
 #[derive(Clone)]
 pub struct BootRetry {
-    pub first_ms: u64,
-    pub ceiling_ms: u64,
+    pub call_ms: u64,
     pub bound_ms: u64,
     pub store: String,
-    pub sleep: Arc<dyn Fn(u64) + Send + Sync>,
+    /// Returns when the store says it is ready to answer, or once the milliseconds given have passed.
+    pub ready: Arc<dyn Fn(u64) + Send + Sync>,
 }
 
 impl BootRetry {
     /// Ask once: the policy of a caller that has no store to wait for.
     pub fn once() -> Self {
         BootRetry {
-            first_ms: 0,
-            ceiling_ms: 0,
+            call_ms: 0,
             bound_ms: 0,
             store: String::new(),
-            sleep: Arc::new(|_| {}),
+            ready: Arc::new(|_| {}),
         }
     }
 
     fn read<T>(&self, clock: &dyn Clock, mut ask: impl FnMut() -> Result<T>) -> Result<T> {
-        let (mut wait, mut spent, mut attempts) = (self.first_ms, 0u64, 0u32);
+        let began = clock.now_ms();
+        let spent = || clock.now_ms().saturating_sub(began);
+        let mut attempts = 0u32;
         loop {
-            let began = clock.now_ms();
+            let asked = clock.now_ms();
             let answer = ask();
             attempts += 1;
-            spent = spent.saturating_add(clock.now_ms().saturating_sub(began));
+            let took = clock.now_ms().saturating_sub(asked);
             match answer {
                 Err(e) if e.is_cannot_tell() => {
-                    if wait == 0 || spent >= self.bound_ms {
+                    if spent() >= self.bound_ms {
                         return Err(RuntimeError::new(format!(
-                            "{}: still cannot tell after {attempts} attempt(s) over {spent} ms: {}",
-                            self.store, e.0
+                            "{}: still cannot tell after {attempts} attempt(s) over {} ms: {}",
+                            self.store,
+                            spent(),
+                            e.0
                         )));
                     }
-                    let wait_now = wait.min(self.bound_ms - spent);
-                    (self.sleep)(wait_now);
-                    spent += wait_now;
-                    wait = wait.saturating_mul(2).min(self.ceiling_ms);
+                    let wait = self
+                        .call_ms
+                        .saturating_sub(took)
+                        .min(self.bound_ms - spent());
+                    if wait > 0 {
+                        (self.ready)(wait);
+                    }
                 }
                 other => return other,
             }
@@ -1779,11 +1786,12 @@ impl Engine {
         Ok(())
     }
 
-    /// Replaces the handler of task `name`, keeping its mode, plane, effects and carry. `false` when no task has that name.
-    pub fn rebind(&mut self, name: &str, handler: Box<dyn Handler>) -> bool {
+    /// Replaces the handler of task `name` and its config refusal with `rebuilt`'s, keeping its mode, plane, effects and carry. `false` when no task has that name.
+    pub fn rebind(&mut self, name: &str, rebuilt: Registration) -> bool {
         match self.regs.iter_mut().find(|r| r.name == name) {
             Some(r) => {
-                r.handler = handler;
+                r.handler = rebuilt.handler;
+                r.refused = rebuilt.refused;
                 true
             }
             None => false,
@@ -3755,11 +3763,10 @@ mod tests {
         });
         let sleeper = clock.clone();
         let retry = BootRetry {
-            first_ms: 250,
-            ceiling_ms: 1_000,
+            call_ms: 5_000,
             bound_ms: 10_000,
             store: "the store".into(),
-            sleep: Arc::new(move |ms| sleeper.advance(ms)),
+            ready: Arc::new(move |ms| sleeper.advance(ms)),
         };
         let err = Engine::open_with(j.clone(), Arc::new(clock.clone()), vec![], 0, retry)
             .err()

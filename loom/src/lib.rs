@@ -106,7 +106,7 @@ impl Config {
                 Some(u) => u,
                 None => spira_config::release_env::tool("units-install")?,
             },
-            transitions: tasks_alert::watch_transitions::Config::pinned(),
+            transitions: tasks_alert::watch_transitions::pinned(),
         })
     }
 }

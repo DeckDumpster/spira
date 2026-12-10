@@ -3515,6 +3515,49 @@ fn a_narrowed_unit_gate_on_a_decider_path_still_tests_the_simulation() {
     );
 }
 
+#[test_id(t4jq2iu)]
+#[test]
+fn a_narrowed_unit_gate_on_a_decider_path_runs_the_read_check_and_fails_when_it_is_red() {
+    let f = unit_fake(&["deciders/hold/src/lib.rs"]);
+    f.put_var("SPIRA_GATE_UNIT_MAX_CRATES", "1");
+    let meta = metadata_json(&[
+        ("gate", &[]),
+        ("task-declaration", &[]),
+        ("deciders", &["task-declaration"]),
+        ("spira-runtime", &["deciders"]),
+        ("spira-sim", &["spira-runtime"]),
+    ]);
+    f.metadata.borrow_mut().insert(MERGE_SHA.into(), Ok(meta));
+    f.unit_runs.borrow_mut().insert(
+        (MERGE_SHA.into(), "test"),
+        (
+            1,
+            "        FAIL [   0.010s] (1/1) spira-runtime it::tm688r1\n  stderr ───\n    watch.runtime planning/\n\n     Summary [   0.010s] 1 test run: 0 passed, 1 failed, 0 skipped\n        FAIL [   0.010s] (1/1) spira-runtime it::tm688r1".into(),
+        ),
+    );
+    assert_eq!(f.run(), FAIL, "{}", f.stderr());
+    assert!(
+        f.cmds.borrow().iter().any(|c| c.contains(&format!(
+            "-p spira-runtime --test '*' -E 'test({})'",
+            crate::compose::READ_CHECK_ID
+        ))),
+        "{:?}",
+        f.cmds.borrow()
+    );
+    assert!(
+        f.verdict_line().contains("reason=branch-red"),
+        "{}",
+        f.verdict_line()
+    );
+    assert!(
+        f.stderr()
+            .lines()
+            .any(|l| l.contains("gate: reproduce") && l.contains("-p spira-runtime")),
+        "{}",
+        f.stderr()
+    );
+}
+
 #[test_id(tj9up2l)]
 #[test]
 fn a_unit_cap_that_is_not_a_positive_count_runs_the_gate_string_whole() {

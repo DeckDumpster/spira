@@ -89,9 +89,10 @@ mod tests {
 
     #[test_id(trkw42j)]
     #[test]
-    fn a_config_key_the_settings_lack_stops_the_row_from_building_naming_the_task_and_the_key() {
-        let caught = std::panic::catch_unwind(|| (row().build)(&Pins(BTreeMap::new())));
-        let why = *caught.err().expect("it refuses").downcast::<String>().unwrap();
-        assert!(why.contains("fixture-echo") && why.contains("FIXTURE_ECHO_WORD"), "{why}");
+    fn a_config_key_the_settings_lack_builds_the_row_refused_naming_the_key() {
+        let lacking = Pins(BTreeMap::new());
+        let why = (row().build)(&lacking).refused.expect("it refuses");
+        assert!(why.contains("FIXTURE_ECHO_WORD"), "{why}");
+        assert_eq!((row().cadence_ms)(&lacking), 0);
     }
 }

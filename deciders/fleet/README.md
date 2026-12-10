@@ -6,3 +6,6 @@ beads, bounded by the ceiling's headroom; the claim view is a declared fact and 
 the host program's answer to `unit.live_dwarves`. The step is one `call.wanted` for the
 `reconciler` rune, judged effective when the gap is back to nothing by the next backstop. With no
 live count delivered it takes no step.
+
+A store change under `lifecycle/` or `readiness/` wakes it. The claim view also reads
+`locks/lifecycle/` and `planning/`, which change no count, so it looks at them and does not wake.

@@ -224,7 +224,8 @@ fn closed(carry: &Carry, asked: &Asked, outcome: &Outcome) -> Turn {
     match outcome {
         Outcome::TimedOut {
             lost_at_restart: true,
-        } => {
+        }
+        | Outcome::Shadowed => {
             if p == Phase::CloseRequested {
                 next.beads.insert(c.id, Phase::Open);
             }

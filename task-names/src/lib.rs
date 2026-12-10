@@ -8,6 +8,9 @@ pub type EventKindTag = &'static str;
 /// The outcome text of an effect that was in flight when the scheduler restarted.
 pub const LOST_AT_RESTART: &str = "lost at restart";
 
+/// The outcome text of an act the scheduler recorded and did not run, because the task observes.
+pub const SHADOWED: &str = "not run: the task observes";
+
 /// One act `decide` asks for: the effect by its contract name, the idempotency key the
 /// contract's Act table gives it, and its input.
 #[derive(Clone, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]

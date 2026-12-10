@@ -371,6 +371,7 @@ fn observed(outcome: &Outcome, facts: Result<&Facts, &str>) -> Result<Snapshot, 
         ),
         Outcome::Failed(why) => Err(why.clone()),
         Outcome::TimedOut { .. } => Err("the observe timed out".to_string()),
+        Outcome::Shadowed => Err(format!("the observe: {}", task_names::SHADOWED)),
     }
 }
 
