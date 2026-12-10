@@ -26,6 +26,18 @@ pub fn source_publisher(dial: &crate::dial::Dial) -> Result<Publisher, spira_pub
     Ok(publisher)
 }
 
+/// The task an observe is of and the open topics its input hands the publisher, when it carries
+/// them as `tracked`: the observe runs in a program, and the publisher lives here.
+pub fn tracked_in(spec: &runtime::event::EffectSpec) -> Option<(&str, Topics)> {
+    #[derive(serde::Deserialize)]
+    struct Carried {
+        tracked: Topics,
+    }
+    let task = spec.name.strip_suffix(".observe")?;
+    let carried: Carried = serde_json::from_str(&spec.input).ok()?;
+    Some((task, carried.tracked))
+}
+
 /// The publisher of every task's pr/# topics: the topics each task holds open are what a
 /// reconnect says again.
 pub struct PrTopics {
@@ -117,5 +129,33 @@ impl PrPublishers {
             || Ok("not published: no broker configured".into()),
             |t| t.publish(input),
         )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use runtime::event::EffectSpec;
+
+    use super::*;
+
+    fn spec(name: &str, input: &str) -> EffectSpec {
+        EffectSpec::keyed(name, name, input, 1_000)
+    }
+
+    #[test_id(tjvhm14)]
+    #[test]
+    fn an_observe_carrying_tracked_topics_hands_them_over_under_its_task_and_nothing_else_does() {
+        let open = r#"{"read":true,"repos":{},"tracked":{"pr/r/9":{"state":"OPENED"}}}"#;
+        let step = spec("queue.step.observe", open);
+        let (task, topics) = tracked_in(&step).unwrap();
+        assert_eq!(task, "queue.step");
+        assert_eq!(topics["pr/r/9"]["state"], "OPENED");
+        assert_eq!(
+            tracked_in(&spec("publish.observe", open)).unwrap().0,
+            "publish"
+        );
+        assert!(tracked_in(&spec("publish.settle", open)).is_none());
+        assert!(tracked_in(&spec("publish.observe", r#"{"repos":{}}"#)).is_none());
+        assert!(tracked_in(&spec("sift.observe", "sp-one")).is_none());
     }
 }

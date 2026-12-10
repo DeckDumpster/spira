@@ -129,7 +129,7 @@ pub mod edge {
     use spira_store::lc_call::LcClient;
 
     use super::{PublishRec, Repo, Snapshot, Step};
-    use crate::Host;
+    use crate::{Host, Outside};
     use runtime::event::EffectSpec;
 
     pub const ACTOR: &str = "queue.step";
@@ -245,8 +245,8 @@ pub mod edge {
         }
     }
 
-    pub fn lc<E: Host>(e: &E) -> LcClient {
-        LcClient::socket(e.lc_socket())
+    pub fn lc(socket: &Path) -> LcClient {
+        LcClient::socket(socket)
     }
 
     fn json<T: serde::Serialize>(v: &T) -> Result<String, String> {
@@ -254,7 +254,7 @@ pub mod edge {
     }
 
     /// `queue/<repo>/<name>` as `key=value` lines.
-    pub fn queue_kv<E: Host>(
+    pub fn queue_kv<E: Outside>(
         e: &E,
         repo: &str,
         name: &str,
@@ -270,14 +270,8 @@ pub mod edge {
     /// The registry, files, host memory and git: per `queue`/`queue.local` repo, its mode, the
     /// standing publish record, the base the batch was sealed on and the land ref's head. What the
     /// forge says and what the store holds are the decider's to ask for.
-    pub fn observe<E: Host + super::Needs>(
-        e: &E,
-        _input: &str,
-        spec: &EffectSpec,
-    ) -> Result<String, String> {
-        let ask: super::ObserveIn = serde_json::from_str(&spec.input).unwrap_or_default();
-        e.pr_track(super::NAME, ask.tracked);
-        let reg = registry()?;
+    pub fn observe<E: Outside>(e: &E, _input: &str, _: &EffectSpec) -> Result<String, String> {
+        let reg = e.registry()?;
         let mut snap = Snapshot {
             repos: Default::default(),
             world_running: !e.run_dir().join("world.halted").exists(),
@@ -295,7 +289,8 @@ pub mod edge {
             let landref = spira_config::repos::landref(&reg, &name).unwrap_or_default();
             let base_sha = spira_config::git_refs::sha_of(std::path::Path::new(&dir), &landref)
                 .unwrap_or_else(|| {
-                    git(&dir, &["rev-parse", &landref], Duration::from_secs(10)).unwrap_or_default()
+                    e.git(&dir, &["rev-parse", &landref], Duration::from_secs(10))
+                        .unwrap_or_default()
                 });
             let sealed_base = queue_kv(e, &name, "batch").and_then(|kv| kv.get("base").cloned());
             snap.repos.insert(
@@ -314,15 +309,16 @@ pub mod edge {
 
     /// The forge reads the decider planned: each open batch's pull request and check, and the
     /// check of each standing publish record. Any read that fails fails the whole.
-    pub fn forge_read<E: Host>(_: &E, _: &str, spec: &EffectSpec) -> Result<String, String> {
+    pub fn forge_read<E: Outside>(e: &E, _: &str, spec: &EffectSpec) -> Result<String, String> {
         let ask: super::ForgeAsk = serde_json::from_str(&spec.input)
             .map_err(|e| format!("{}: bad input: {e}", spec.name))?;
-        let reg = registry()?;
+        let reg = e.registry()?;
         let mut answer = super::ForgeAnswer::default();
         for (name, reads) in &ask.repos {
             let dir = root(&reg, name)?;
             let forge = |verb: &str, args: &[&str]| {
-                forge_call(&dir, verb, args, None).map(|r| r.stdout().unwrap_or_default())
+                e.forge(&dir, verb, args, None)
+                    .map(|r| r.stdout().unwrap_or_default())
             };
             let mut said = super::RepoAnswer::default();
             if let Some(super::ForgePlan::Read(plan)) = &reads.batch {
@@ -341,7 +337,7 @@ pub mod edge {
 
     /// `act`, which moves `refname` of `repo` to `new`, said on `ref/` once it has: a push says
     /// the remote-tracking ref it updates.
-    pub fn moving<E: Host>(
+    pub fn moving<E: Outside>(
         e: &E,
         repo: &str,
         dir: &Path,
@@ -367,9 +363,9 @@ pub mod edge {
     }
 
     /// The fast-forward of the land ref to the batch's sealed head; non-fast-forward is refused.
-    pub fn push<E: Host>(e: &E, _: &str, spec: &EffectSpec) -> Result<String, String> {
+    pub fn push<E: Outside>(e: &E, _: &str, spec: &EffectSpec) -> Result<String, String> {
         let s = step(spec)?;
-        let reg = registry()?;
+        let reg = e.registry()?;
         let dir = root(&reg, &s.repo)?;
         let landref = spira_config::repos::landref(&reg, &s.repo)
             .ok_or_else(|| format!("{}: no land ref", s.repo))?;
@@ -383,7 +379,7 @@ pub mod edge {
                     &format!("refs/remotes/{remote}/{branch}"),
                     &s.head,
                     || {
-                        git(
+                        e.git(
                             &dir,
                             &["push", &remote, &format!("{}:refs/heads/{branch}", s.head)],
                             Duration::from_secs(55),
@@ -392,7 +388,7 @@ pub mod edge {
                 )?
             }
             None => {
-                git(
+                e.git(
                     &dir,
                     &["merge-base", "--is-ancestor", &landref, &s.head],
                     Duration::from_secs(10),
@@ -405,7 +401,7 @@ pub mod edge {
                 })?;
                 let refname = format!("refs/heads/{landref}");
                 moving(e, &s.repo, &dir, &refname, &s.head, || {
-                    git(
+                    e.git(
                         &dir,
                         &["update-ref", &refname, &s.head],
                         Duration::from_secs(10),
@@ -422,7 +418,7 @@ pub mod edge {
         land_on(
             &queue::real::RealLc {
                 bin: None,
-                client: Some(lc(e)),
+                client: Some(lc(e.lc_socket())),
             },
             &step(spec)?,
         )
@@ -447,7 +443,7 @@ pub mod edge {
     /// A landed member's bead, closed with the landing's reason (`land_close_reason`).
     pub fn close_bead<E: Host>(e: &E, _: &str, spec: &EffectSpec) -> Result<String, String> {
         let s = step(spec)?;
-        let r = lc(e)
+        let r = lc(e.lc_socket())
             .call_stdin(
                 &["close", &s.bead, "--reason-file", "-", "--actor", ACTOR],
                 &queue::ops::helpers::land_close_reason(&s.head),
@@ -459,47 +455,48 @@ pub mod edge {
         Ok("{}".into())
     }
 
-    pub fn pr_close<E: Host>(_: &E, _: &str, spec: &EffectSpec) -> Result<String, String> {
+    pub fn pr_close<E: Outside>(e: &E, _: &str, spec: &EffectSpec) -> Result<String, String> {
         let s = step(spec)?;
-        let dir = root(&registry()?, &s.repo)?;
+        let dir = root(&e.registry()?, &s.repo)?;
         let pr = s.pr.ok_or("no PR to close")?.to_string();
-        let r = forge_call(&dir, "pr-close", &[&pr], None)?;
+        let r = e.forge(&dir, "pr-close", &[&pr], None)?;
         r.ok()
             .then(|| "{}".to_string())
             .ok_or_else(|| format!("pr-close {pr}: {}", r.err.trim()))
     }
 
-    pub fn cancel_runs<E: Host>(_: &E, _: &str, spec: &EffectSpec) -> Result<String, String> {
+    pub fn cancel_runs<E: Outside>(e: &E, _: &str, spec: &EffectSpec) -> Result<String, String> {
         let s = step(spec)?;
-        let dir = root(&registry()?, &s.repo)?;
+        let dir = root(&e.registry()?, &s.repo)?;
         queue::ops::helpers::cancel_branch_runs(&forge()?, &dir, &s.branch, ACTOR)
             .then(|| "{}".to_string())
             .ok_or_else(|| format!("{}: not every run on {} was cancelled", s.repo, s.branch))
     }
 
     /// The branch's last run, re-run once (`workflow-rerun`); the forge may decide against it.
-    pub fn rerun<E: Host>(_: &E, _: &str, spec: &EffectSpec) -> Result<String, String> {
+    pub fn rerun<E: Outside>(e: &E, _: &str, spec: &EffectSpec) -> Result<String, String> {
         let s = step(spec)?;
-        let dir = root(&registry()?, &s.repo)?;
-        let run = forge_call(&dir, "run-id", &[&s.branch], None)?
+        let dir = root(&e.registry()?, &s.repo)?;
+        let run = e
+            .forge(&dir, "run-id", &[&s.branch], None)?
             .stdout()
             .map(|o| o.trim().to_string())
             .filter(|r| !r.is_empty())
             .ok_or_else(|| format!("no run on {}", s.branch))?;
-        let r = forge_call(&dir, "workflow-rerun", &[&run], None)?;
+        let r = e.forge(&dir, "workflow-rerun", &[&run], None)?;
         r.ok()
             .then(|| "{}".to_string())
             .ok_or_else(|| format!("workflow-rerun {run}: {}", r.err.trim()))
     }
 
     /// The queue's verdict pass on a batcher-owned red, as a unit keyed so `on_ran` matches it.
-    pub fn judgement<E: super::Needs>(e: &E, _: &str, spec: &EffectSpec) -> Result<String, String> {
+    pub fn judgement<E: Outside>(e: &E, _: &str, spec: &EffectSpec) -> Result<String, String> {
         let s = step(spec)?;
         queue_leg_with(e, &s.unit, |bin| super::verdict_leg_argv(bin, &s.repo))
     }
 
     /// `queue <args>`, as a unit: the queue's own verbs this task has no library entry for.
-    fn queue_leg<E: super::Needs>(e: &E, key: &str, args: &[&str]) -> Result<String, String> {
+    fn queue_leg<E: Outside>(e: &E, key: &str, args: &[&str]) -> Result<String, String> {
         queue_leg_with(e, key, |bin| {
             std::iter::once(bin)
                 .chain(args.iter().map(|a| a.to_string()))
@@ -508,7 +505,7 @@ pub mod edge {
     }
 
     /// [`queue_leg`] with the whole argv built from the binary's path.
-    fn queue_leg_with<E: super::Needs>(
+    fn queue_leg_with<E: Outside>(
         e: &E,
         key: &str,
         argv: impl FnOnce(String) -> Vec<String>,
@@ -517,7 +514,7 @@ pub mod edge {
         e.start_unit(super::NAME, key, argv(bin), vec![], None)
     }
 
-    pub fn eject<E: super::Needs>(e: &E, _: &str, spec: &EffectSpec) -> Result<String, String> {
+    pub fn eject<E: Outside>(e: &E, _: &str, spec: &EffectSpec) -> Result<String, String> {
         let s = step(spec)?;
         queue_leg(
             e,
@@ -527,11 +524,7 @@ pub mod edge {
     }
 
     /// A closed or merged batch PR: the queue's verdict pass reconciles it (`ops/reconcile.rs`).
-    pub fn reconcile<E: Host + super::Needs>(
-        e: &E,
-        _: &str,
-        spec: &EffectSpec,
-    ) -> Result<String, String> {
+    pub fn reconcile<E: Outside>(e: &E, _: &str, spec: &EffectSpec) -> Result<String, String> {
         let s = step(spec)?;
         let started = queue_leg(e, &format!("reconcile.{}", s.batch), &["verdict", &s.repo])?;
         if let Err(why) = queue::ops::forge_batch::clear_pending(e.queue_dir(), &s.repo) {
@@ -540,7 +533,7 @@ pub mod edge {
         Ok(started)
     }
 
-    pub fn sweep<E: super::Needs>(e: &E, _: &str, spec: &EffectSpec) -> Result<String, String> {
+    pub fn sweep<E: Outside>(e: &E, _: &str, spec: &EffectSpec) -> Result<String, String> {
         let s = step(spec)?;
         queue_leg(
             e,
@@ -556,7 +549,7 @@ pub mod edge {
     /// A bug for the repo's red head, filed over the store's work door.
     pub fn file_bug<E: Host>(e: &E, _: &str, spec: &EffectSpec) -> Result<String, String> {
         let s = step(spec)?;
-        let r = lc(e)
+        let r = lc(e.lc_socket())
             .call_stdin(
                 &[
                     "work",
@@ -605,7 +598,7 @@ pub mod edge {
     }
 
     /// `queue/<repo>/<subject>`, written whole.
-    pub fn record<E: Host>(e: &E, _: &str, spec: &EffectSpec) -> Result<String, String> {
+    pub fn record<E: Outside>(e: &E, _: &str, spec: &EffectSpec) -> Result<String, String> {
         let s = step(spec)?;
         if s.subject.is_empty() || s.subject.contains('/') {
             return Err(format!("record: bad file name {:?}", s.subject));
@@ -623,41 +616,10 @@ pub mod edge {
     }
 }
 
-/// What this task needs of the host beyond the group's `Host`.
-pub trait Needs: 'static {
-    fn batches_on_store(&self) -> bool;
-    /// Starts one unit leg of `task`.
-    fn start_unit(
-        &self,
-        task: &str,
-        key: &str,
-        argv: Vec<String>,
-        vars: Vec<(String, String)>,
-        cwd: Option<std::path::PathBuf>,
-    ) -> Result<String, String>;
-}
-
 /// This task's row for a host whose settings are `S` and whose effects are `E`.
 pub struct Row<S, E>(std::marker::PhantomData<(S, E)>);
 
-#[cfg(test)]
-impl Needs for crate::tests::Nowhere {
-    fn batches_on_store(&self) -> bool {
-        false
-    }
-    fn start_unit(
-        &self,
-        _: &str,
-        _: &str,
-        _: Vec<String>,
-        _: Vec<(String, String)>,
-        _: Option<std::path::PathBuf>,
-    ) -> Result<String, String> {
-        unreachable!("no row is run here")
-    }
-}
-
-impl<S: task_kernel::Settings + 'static, E: crate::Host + Needs> Row<S, E> {
+impl<S: task_kernel::Settings + 'static, E: crate::Host> Row<S, E> {
     pub const TASK: task_kernel::Task<S, E> = task_kernel::Task {
         name: NAME,
         reads: task_kernel::Reads::Only(&["batches/", "lifecycle/"]),
@@ -678,21 +640,10 @@ impl<S: task_kernel::Settings + 'static, E: crate::Host + Needs> Row<S, E> {
         runners: {
             use edge as x;
             &[
-                (OBSERVE, x::observe::<E>),
-                (FORGE_READ, x::forge_read::<E>),
-                (PUSH, x::push::<E>),
                 (LAND, x::land::<E>),
                 (CLOSE_BEAD, x::close_bead::<E>),
-                (PR_CLOSE, x::pr_close::<E>),
-                (CANCEL_RUNS, x::cancel_runs::<E>),
-                (RERUN, x::rerun::<E>),
-                (JUDGEMENT, x::judgement::<E>),
-                (EJECT, x::eject::<E>),
-                (RECONCILE, x::reconcile::<E>),
-                (SWEEP, x::sweep::<E>),
                 (FILE_BUG, x::file_bug::<E>),
                 (NOTIFY, x::notify::<E>),
-                (RECORD, x::record::<E>),
                 (PR_TOPIC, |e, _, s| e.pr_publish(NAME, &s.input)),
             ]
         },
