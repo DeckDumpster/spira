@@ -612,6 +612,7 @@ mod tests {
     #[test_id(tgn76nl)]
     #[test]
     fn a_bead_already_terminal_or_with_no_state_calls_for_no_write() {
+        assert_eq!(calls(&adjudicated("OPEN", "b2", "LANDED")).len(), 1);
         for own in ["LANDED", ""] {
             let d = adjudicated(own, "b2", "LANDED");
             assert!(calls(&d).is_empty(), "{own:?}: {:?}", d.effects);
@@ -815,6 +816,7 @@ mod tests {
     #[test]
     fn a_supersede_that_failed_because_the_bead_became_terminal_reports_nothing() {
         let start = adjudicated("OPEN", "b2", "LANDED");
+        assert!(start.carry.acting.contains_key("b1"));
         let gone = facts(&[], &[("b1", "SUPERSEDED"), ("b2", "LANDED")]);
         let settled = turn(
             &answered(&["supersede", "b1", "b2", ACTOR], failed()),
@@ -858,6 +860,7 @@ mod tests {
     #[test]
     fn a_request_whose_write_is_under_way_is_not_written_again() {
         let start = adjudicated("OPEN", "b2", "LANDED");
+        assert_eq!(calls(&start).len(), 1);
         let world = facts(&[hold("b1", "v1", "OPEN", "b2")], &[("b2", "LANDED")]);
         let d = woke(&world, &start.carry, 2_000);
         assert!(calls(&d).is_empty());
