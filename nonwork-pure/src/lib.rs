@@ -7,11 +7,15 @@
 //! written from that record by reconcile-content, never read back as the ask's state.
 //!
 //! Every Rust read of bd status for one of those goes through here and names the kind it
-//! reads. That is the scope lifecycle-guard's `bd-status-read` rule leaves to bd (this file
-//! is the rule's only exception outside the machine): a call site that reads bd status
+//! reads. That is the scope lifecycle-guard's `bd-status-read` rule leaves to bd (this crate's
+//! `src/lib.rs` is the rule's only exception outside the machine): a call site that reads bd status
 //! without naming a non-work kind is refused at the gate, and one that names a kind says, in
 //! the code a reviewer reads, which non-work bead it means. A work bead routed through here
 //! is a review finding, not a loophole — the kind is the claim being made.
+
+#[cfg(test)]
+#[macro_use]
+extern crate spira_test_id;
 
 use serde_json::Value;
 
