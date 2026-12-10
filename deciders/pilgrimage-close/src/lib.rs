@@ -97,7 +97,7 @@ impl Default for Decide {
         let mut ids = text(&["list", "--ids"]);
         ids.push(Arg::carried("/asking", NO_IDS)); // not a path: a JSON pointer into the carry
         let mut kids = text(&["content", "list", "--all", "--limit", "0", "--brief", "--json", "--parent"]);
-        kids.push(Arg::carried("/parents", NO_IDS));
+        kids.push(Arg::carried("/parents", NO_IDS)); // not a path: a JSON pointer into the carry
         Decide {
             asks: vec![
                 Ask::read(ROWS, text(&["list", "--live"])),
