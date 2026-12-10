@@ -2034,15 +2034,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "runtime-watch"
-version = "0.1.0"
-dependencies = [
- "serde_json",
- "spira-test-id",
- "testkit",
-]
-
-[[package]]
 name = "runtime-watchers"
 version = "0.1.0"
 dependencies = [
@@ -2076,7 +2067,6 @@ dependencies = [
  "toml",
  "tsd",
  "tsd-lifecycle-export",
- "unit-run",
  "ureq",
 ]
 
@@ -2395,6 +2385,7 @@ dependencies = [
 name = "skew"
 version = "1.0.0"
 dependencies = [
+ "deciders",
  "forge",
  "libc",
  "mail",
@@ -3168,6 +3159,8 @@ name = "tasks-cockpit"
 version = "0.1.0"
 dependencies = [
  "cockpit-ops",
+ "decider",
+ "deciders",
  "mail",
  "release",
  "runtime",
@@ -3178,6 +3171,7 @@ dependencies = [
  "spira-test-id",
  "task-declaration",
  "task-kernel",
+ "testkit",
 ]
 
 [[package]]
@@ -3339,7 +3333,6 @@ dependencies = [
  "reconciler-engine",
  "runtime",
  "runtime-host",
- "runtime-watch",
  "serde",
  "serde_json",
  "skew",

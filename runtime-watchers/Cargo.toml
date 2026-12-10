@@ -12,7 +12,7 @@ name = "runtime_watchers"
 path = "src/lib.rs"
 
 [features]
-integration = ["task-declaration/integration", "mail/integration", "testkit/integration", "cockpit-ops/integration", "spira-claim/integration", "store-view/integration", "tsd-lifecycle-export/integration", "unit-run/integration", "bead/integration", "cr/integration", "design-review/integration", "margin-client/integration", "reconciler/integration", "reconciler-engine/integration", "reconciler-flow/integration", "release/integration", "runtime/integration", "sentinel/integration", "spira-test-id/integration", "spira-config/integration", "spira-otel/integration", "spira-pub/integration", "spira-world/integration", "spira-store/integration", "task-kernel/integration", "tsd/integration", "decider/integration", "deciders/integration"]
+integration = ["task-declaration/integration", "mail/integration", "testkit/integration", "cockpit-ops/integration", "spira-claim/integration", "store-view/integration", "tsd-lifecycle-export/integration", "bead/integration", "cr/integration", "design-review/integration", "margin-client/integration", "reconciler/integration", "reconciler-engine/integration", "reconciler-flow/integration", "release/integration", "runtime/integration", "sentinel/integration", "spira-test-id/integration", "spira-config/integration", "spira-otel/integration", "spira-pub/integration", "spira-world/integration", "spira-store/integration", "task-kernel/integration", "tsd/integration", "decider/integration", "deciders/integration"]
 
 [dependencies]
 bead = { path = "../bead" }
@@ -41,7 +41,6 @@ store-view = { path = "../store-view" }
 task-kernel = { path = "../task-kernel" }
 tsd = { path = "../tsd" }
 tsd-lifecycle-export = { path = "../tsd-lifecycle-export" }
-unit-run = { path = "../unit-run" }
 toml = "0.8"
 ureq = { version = "2", default-features = false, features = ["tls"] }
 

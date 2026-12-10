@@ -33,6 +33,8 @@ const SHARED_CLASSES: &[(&str, runtime::pools::EffectClass)] = &[
     (WATCH_PUBLISH, runtime::pools::EffectClass::Host),
     (STORE_CALL, runtime::pools::EffectClass::Store),
     (units::UNIT_FACTS, runtime::pools::EffectClass::Unit),
+    (units::UNIT_LIVE_DWARVES, runtime::pools::EffectClass::Unit),
+    (units::UNIT_LIVE_ROUNDS, runtime::pools::EffectClass::Unit),
     (
         units::UNIT_START_INSTALLED,
         runtime::pools::EffectClass::Unit,
@@ -50,7 +52,7 @@ pub static COMPOSITION: Composition<Settings, Effects> = Composition {
     classes: GROUP_CLASSES,
     shared_classes: SHARED_CLASSES,
     declared: DECLARED,
-    extra_forge_kinds: |s| runtime_watchers::row_host::forge_kinds(&s.reconciler_rows),
+    extra_forge_kinds: |_| Default::default(),
     unit_ran: task_kernel::unit_ran::NAME,
     repin_hold: tasks_batcher::repin_hold,
     routes: OnceLock::new(),

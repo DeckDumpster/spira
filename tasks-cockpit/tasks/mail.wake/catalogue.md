@@ -1,6 +1,6 @@
 ### `mail.wake` (g)
 
-**Trigger:** `mail.arrived` for a mailbox with a wake command; its own due timer; a sweep at the slowest back-off step; whole row on the signal plane
+**Trigger:** `mail.arrived` for a mailbox with a wake command; the look it armed for the end of a settle window or a back-off step; a change to a registered mailbox's `new` or `cur`, which looks at every mailbox; whole row on the signal plane
 
 **Reads:** Each registered mailbox's unread count and age
 
@@ -8,4 +8,4 @@
 
 **Library:** `mail`
 
-**On failure:** Retries follow the `SPIRA_MAIL_WAKE_BACKOFF` steps. One retry chain per mailbox survives; the catch-up for unread mail at start resumes a chain a restart forgot.
+**On failure:** Retries follow the `SPIRA_MAIL_WAKE_BACKOFF` steps. One retry chain per mailbox, carried with the wakes in flight, so a restart resumes it and a mailbox with a wake in flight is not woken again.

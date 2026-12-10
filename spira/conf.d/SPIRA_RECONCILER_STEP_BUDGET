@@ -1,6 +1,0 @@
-TYPE=u64
-GROUP=reconciler
-DOC=The most steps one reconciler engine pass takes across all its rows, largest gap first and then longest open. A positive integer.
-DEFAULT<<'SPIRA_CONF_DEFAULT_EOF'
-    : "${SPIRA_RECONCILER_STEP_BUDGET:=3}"
-SPIRA_CONF_DEFAULT_EOF

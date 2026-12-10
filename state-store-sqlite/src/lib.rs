@@ -5556,6 +5556,52 @@ mod tests {
         }
     }
 
+    #[test_id(tf2s4g8)]
+    #[test]
+    fn the_row_engine_migration_drops_its_records_and_only_those() {
+        let dir = testkit::TempDir::new("sqlite-row-engine");
+        let path = dir.path().join("r.db");
+        let keep = ["reconciler/rowsx", "reconciler/row", "reconciler0", "lifecycle/a"];
+        {
+            let conn = Connection::open(&path).unwrap();
+            for sql in SCHEMA
+                .iter()
+                .chain(MIGRATIONS[..MIGRATIONS.len() - 1].iter().flat_map(|m| m.iter()))
+            {
+                exec(&conn, sql, []).unwrap();
+            }
+            conn.pragma_update(None, "user_version", (MIGRATIONS.len() - 1) as i64)
+                .unwrap();
+            let rows = ["reconciler/rows/a", "reconciler/rows/b"]
+                .iter()
+                .chain(keep.iter());
+            for (main, k) in rows.enumerate() {
+                for table in ["versions", "latest"] {
+                    let sql = format!(
+                        "INSERT INTO {table} (key, main, sub, value, create_main, create_sub, version)
+                         VALUES (?1, ?2, 0, X'7B7D', ?2, 0, 1)"
+                    );
+                    exec(&conn, &sql, params![k.as_bytes(), main as i64 + 1]).unwrap();
+                }
+            }
+            exec(&conn, "UPDATE meta SET value = 6 WHERE name = 'head'", []).unwrap();
+        }
+        let opts = Options {
+            jump_on_open: false,
+            max_read_ms: testkit::LOADED_HOST_MAX_READ_MS,
+            ..Options::default()
+        };
+        let b = SqliteBackend::open(&path, opts).unwrap();
+        assert_eq!(b.schema_migrations().unwrap(), SCHEMA_MIGRATIONS);
+        let head = b.head().unwrap();
+        for gone in ["reconciler/rows/a", "reconciler/rows/b"] {
+            assert!(b.get(gone, head).unwrap().is_none(), "{gone} survived");
+        }
+        for kept in keep {
+            assert!(b.get(kept, head).unwrap().is_some(), "{kept} was dropped");
+        }
+    }
+
     /// The lifetime migration dates each existing key from its `events/` record when it has one,
     /// and from open time when it has none: a key is never given a shorter life than a restart did.
     #[test_id(tu5qbby)]

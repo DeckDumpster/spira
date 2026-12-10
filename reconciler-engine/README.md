@@ -1,10 +1,10 @@
 # reconciler-engine
 
-`reconciler-engine` is the shared logic of every reconciling pass in the harness. It holds the row engine
-(`table`: one row per duty, each stepping a gap and judging the step) and the invariant engine beneath it: one raw reading
-per invariant goes in, and a verdict with hysteresis comes out, so a gap must outlast a grace period before anything acts
-on it. The crate observes nothing itself. Callers (`reconciler`, `reconciler-flow`, `incident`, `watchtower`, `sentinel` and
-the scheduler) read the world and hand the result in.
+`reconciler-engine` is the shared logic of every reconciling pass in the harness: the invariant engine, where one raw
+reading per invariant goes in and a verdict with hysteresis comes out, so a gap must outlast a grace period before
+anything acts on it. Each duty runs as its own decider on the scheduler and takes its hysteresis from here. The crate
+observes nothing itself. Callers (`reconciler`, `reconciler-flow`, `incident`, `watchtower`, `sentinel` and the
+scheduler) read the world and hand the result in.
 
 ## Interface
 
@@ -19,7 +19,6 @@ Library modules:
 | `paths` | `main_health_tree`, `flow_state`, ... | File names under the run directory. |
 | `holds` | `Kind`, `Hold`, `decide`, `sweep`, `Breaker`, `Env` | The hold sweep rule. |
 | `mail` | `send`, `Message`, `FROM` | Mail to the Concierge through the mail library, in-process. |
-| `table` | `Engine`, `Row`, `Parts`, `Incidents`, `Record` | The row engine: steps a gap, judges the step, and hands a gap its steps do not close to the incident intake. |
 | `clock` | `Clock` | The wall clock, injected. |
 
 Config keys read here: none directly; callers pass values in. The key the engine's rules refer to is
@@ -36,18 +35,6 @@ The crate defines these formats; the callers decide when to write them.
 | time series `reconciler-status`, `reconciler-remedy` | One row per verdict, and one per remedy event (`remedy`, `shadow`, `effect`, `no-effect`). |
 
 ## How it works
-
-### The row engine
-
-A row takes at most `SPIRA_RECONCILER_STEP_BUDGET` steps a pass; each is judged, and an ineffectual one doubles the
-row's backoff. After `SPIRA_RECONCILER_INEFFECTUAL_HANDOFF` ineffectual steps in a row, or for a row that
-declares no step (`Parts::no_step`) once its gap has stood `SPIRA_RECONCILER_GRACE_SECS`, the engine raises one incident on
-the reference `reconciler:<row>` through its `Incidents` port. The body carries the row, unit, first seen, every
-measurement kept and each step with its judgement. The row then takes no step while the gap stands and keeps
-measuring; a refused raise is retried on the next pass. A gap that reads zero deletes the record, so a gap that
-reopens raises on the same reference and the intake files a recurrence. The engine's only effects are the record
-store and the incident intake: it sends no mail and raises no alarm. `incident::intake::ReconcilerIntake` is the
-host's `Incidents`.
 
 ### The invariant engine
 
@@ -94,6 +81,6 @@ The sweep never lifts an ask or a poison, nor a wait. A hold with no recorded st
 
 ## How it is tested
 
-Each pure module has a `tests.rs` beside it (`core`, `holds`, `table`) driven by hand-built states; no clock, file or socket is needed.
+Each pure module has a `tests.rs` beside it (`core`, `holds`) driven by hand-built states; no clock, file or socket is needed.
 `holds` tests use an in-memory `Env`. `tests/no_fork_edges.rs` (feature `integration`) checks that no unmarked launch of
 another harness program exists in the source.
