@@ -4030,6 +4030,7 @@ dependencies = [
 name = "worker-host"
 version = "0.1.0"
 dependencies = [
+ "filings-collect",
  "runtime",
  "runtime-host",
  "runtime-watchers",

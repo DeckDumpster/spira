@@ -141,7 +141,7 @@ pub fn decide(_snap: &Snapshot, tick_id: &str, _cfg: &Config) -> Vec<EffectSpec>
     )]
 }
 
-/// The latest probe attempt in the alarm-attempt family, the record `probe_health` reads.
+/// `incident.probe.observe`, which the host program runs: the latest probe attempt in the alarm-attempt family, the record `probe_health` reads.
 pub fn observe() -> Result<String, String> {
     let config = Config::pinned()?;
     let last_probe =
@@ -276,10 +276,7 @@ impl<S: task_kernel::Settings + 'static, E: crate::Host + Needs> Row<S, E> {
             |_| CADENCE_MS,
         )),
         effects: EFFECTS,
-        runners: &[
-            (OBSERVE, |_, _, _| observe()),
-            (SEND, |e, _, s| send(e, &s.input)),
-        ],
+        runners: &[(SEND, |e, _, s| send(e, &s.input))],
         keys: &[KEYS],
         wake: task_kernel::wake::keep,
         build: |_| IncidentProbe::pinned().registration(),

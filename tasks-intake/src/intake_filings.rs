@@ -458,12 +458,11 @@ fn real<E: crate::Host>(e: &E) -> filings_collect::real::Real {
     filings_collect::real::Real::over(spira_store::lc_call::LcClient::socket(e.lc_socket()))
 }
 
-/// `intake.filings.observe`: each host's outbox over ssh, the unapplied filings parsed, and
-/// whether each carried bead is still open.
-pub fn run_observe<E: crate::Host>(e: &E, _key: &str, s: &EffectSpec) -> Result<String, String> {
-    e.watch_track(&s.input);
+/// `intake.filings.observe`, which the host program runs: each host's outbox through `w`, the
+/// unapplied filings parsed, and whether each carried bead is still open.
+pub fn observe(w: &dyn World, input: &str) -> Result<String, String> {
     let input: ObserveInput =
-        serde_json::from_str(&s.input).map_err(|e| format!("observe input: {e}"))?;
+        serde_json::from_str(input).map_err(|e| format!("observe input: {e}"))?;
     let hosts = filings_collect::parse_hosts(
         input
             .config
@@ -471,7 +470,6 @@ pub fn run_observe<E: crate::Host>(e: &E, _key: &str, s: &EffectSpec) -> Result<
             .map(String::as_str)
             .unwrap_or(""),
     )?;
-    let w = real(e);
     let mut outbox = BTreeMap::new();
     for h in &hosts {
         let listed = w.list(h).map(|names| {
@@ -546,11 +544,11 @@ pub fn run_append<E: crate::Host>(e: &E, _key: &str, s: &EffectSpec) -> Result<S
         .map(|()| id)
 }
 
-/// `intake.filings.ack`: the filing moved from the host's outbox to its acked directory.
-pub fn run_ack<E: crate::Host>(e: &E, _key: &str, s: &EffectSpec) -> Result<String, String> {
-    let a: Ack = serde_json::from_str(&s.input).map_err(|e| format!("ack input: {e}"))?;
-    real(e)
-        .ack(&lib_host(&a.host), &a.name)
+/// `intake.filings.ack`, which the host program runs: the filing moved through `w` from the
+/// host's outbox to its acked directory.
+pub fn ack(w: &dyn World, input: &str) -> Result<String, String> {
+    let a: Ack = serde_json::from_str(input).map_err(|e| format!("ack input: {e}"))?;
+    w.ack(&lib_host(&a.host), &a.name)
         .map(|()| format!("{}/{}", a.host.name, a.name))
 }
 
@@ -692,12 +690,7 @@ impl<S: task_kernel::Settings + 'static, E: crate::Host> Row<S, E> {
             |s| crate::cadence(s, CADENCE_KEY),
         )),
         effects: EFFECTS,
-        runners: &[
-            (OBSERVE, run_observe),
-            (FILE, run_file),
-            (APPEND, run_append),
-            (ACK, run_ack),
-        ],
+        runners: &[(FILE, run_file), (APPEND, run_append)],
         keys: &[KEYS],
         wake: task_kernel::wake::keep,
         build: |s| crate::refuse(NAME, IntakeFilings::from_settings(s)).registration(),

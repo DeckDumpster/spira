@@ -15,7 +15,7 @@
 //! since the previous tick to a running total per class, and pushes the totals straight to the
 //! metrics store (law-components-push-metrics-directly). A tick journals nothing.
 //!
-//! The previous tick's counters live in this process. A cgroup absent at the previous tick
+//! The previous tick's counters live in the host program that samples. A cgroup absent at the previous tick
 //! contributes its whole count, except on the first tick after start, which records a baseline and
 //! pushes zero increase. A counter that went down (a reused path) contributes its current value.
 //! A transient cgroup is removed when its unit ends, so what it did after its last sample is not
@@ -239,30 +239,23 @@ pub fn push(
     Ok(format!("{} unit(s): {} series pushed", rows.len(), s.len()))
 }
 
-static TRACKER: Mutex<Option<Tracker>> = Mutex::new(None);
-
 fn thread_cpu_ns() -> u64 {
     runtime::ports::thread_cpu_us().unwrap_or(0) * 1_000
 }
 
-/// `rows` into `tracker`, and its totals to the metrics endpoint `e` was composed with.
-pub fn export(
-    e: &impl crate::Host,
-    tracker: &mut Tracker,
-    rows: &[UnitCounters],
+/// `watch.unit_usage.sample`, which the host program runs: the live host's units under `run_dir`
+/// into `tracker`, the program's own, and its totals pushed to `endpoint`. The thread's cost of
+/// this sample, the push included, is added to the totals the next one pushes.
+pub fn sample(
+    run_dir: &std::path::Path,
+    endpoint: Option<&str>,
+    tracker: &Mutex<Tracker>,
 ) -> Result<String, String> {
-    let sink = MetricsSink::for_component(e.metrics_endpoint(), "spira-runtime");
-    push(tracker, rows, &sink, SystemTime::now())
-}
-
-/// `watch.unit_usage.sample`: the live host's units, pushed to the configured store. The
-/// thread's cost of this sample, the push included, is added to the totals the next one pushes.
-pub fn run_sample(e: &impl crate::Host, _key: &str, _s: &EffectSpec) -> Result<String, String> {
     let before = thread_cpu_ns();
-    let rows = usage::units(&usage::Roots::live(e.run_dir()));
-    let mut guard = TRACKER.lock().unwrap_or_else(|p| p.into_inner());
-    let tracker = guard.get_or_insert_with(Tracker::default);
-    let pushed = export(e, tracker, &rows);
+    let rows = usage::units(&usage::Roots::live(run_dir));
+    let mut tracker = tracker.lock().unwrap_or_else(|p| p.into_inner());
+    let sink = MetricsSink::for_component(endpoint, "spira-runtime");
+    let pushed = push(&mut tracker, &rows, &sink, SystemTime::now());
     tracker.add_own_cpu_ns(thread_cpu_ns().saturating_sub(before));
     pushed
 }
@@ -316,7 +309,7 @@ impl<S: task_kernel::Settings + 'static, E: crate::Host> Row<S, E> {
             |_| CADENCE_MS,
         )),
         effects: EFFECTS,
-        runners: &[(SAMPLE, run_sample)],
+        runners: &[],
         keys: &[KEYS],
         wake: task_kernel::wake::keep,
         build: |_| WatchUnitUsage.registration(),

@@ -165,15 +165,10 @@ pub fn push(samples: &[Sample], exporter: &dyn Exporter, at: SystemTime) -> Resu
     ))
 }
 
-/// `watch.dwarf_usage.sample`: the live host, pushed to the configured store.
-pub fn run_sample(e: &impl crate::Host, _key: &str, _s: &EffectSpec) -> Result<String, String> {
-    export(e, &usage::sample(&usage::Roots::live(e.run_dir())))
-}
-
-/// `samples` to the metrics endpoint `e` was composed with.
-pub fn export(e: &impl crate::Host, samples: &[Sample]) -> Result<String, String> {
-    let sink = MetricsSink::for_component(e.metrics_endpoint(), "spira-runtime");
-    push(samples, &sink, SystemTime::now())
+/// `watch.dwarf_usage.sample`, which the host program runs: the live host under `run_dir`, pushed to `endpoint`.
+pub fn sample(run_dir: &std::path::Path, endpoint: Option<&str>) -> Result<String, String> {
+    let sink = MetricsSink::for_component(endpoint, "spira-runtime");
+    push(&usage::sample(&usage::Roots::live(run_dir)), &sink, SystemTime::now())
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -233,7 +228,7 @@ impl<S: task_kernel::Settings + 'static, E: crate::Host> Row<S, E> {
             |s| task_kernel::cycle::cadence(s, CADENCE_KEY),
         )),
         effects: EFFECTS,
-        runners: &[(SAMPLE, run_sample)],
+        runners: &[],
         keys: &[KEYS],
         wake: task_kernel::wake::keep,
         build: |s| {

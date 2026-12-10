@@ -3,8 +3,12 @@
 
 use runtime::units;
 use runtime_watchers::wiki_git;
-use tasks_alert::watch_store_unit;
-use tasks_intake::persona_ops;
+use runtime_watchers::world::Watched;
+use runtime_watchers::{design_asks, writer_grants};
+use tasks_alert::{
+    incident_probe, watch_backup_age, watch_dwarf_usage, watch_store_unit, watch_unit_usage,
+};
+use tasks_intake::{intake_filings, persona_ops};
 use tasks_reconcile::asks_verify;
 use tasks_sentinel::sentinel_call;
 use tasks_watch::broker_exec;
@@ -71,6 +75,32 @@ pub const TABLE: &[(&str, Runner)] = &[
     (watch_store_unit::OBSERVE, |env, _input| {
         watch_store_unit::observe(env.units.as_deref())
     }),
+    (watch_dwarf_usage::SAMPLE, |env, _input| {
+        watch_dwarf_usage::sample(&env.run_dir, env.metrics_endpoint.as_deref())
+    }),
+    (watch_unit_usage::SAMPLE, |env, _input| {
+        watch_unit_usage::sample(
+            &env.run_dir,
+            env.metrics_endpoint.as_deref(),
+            &env.unit_usage,
+        )
+    }),
+    (watch_backup_age::OBSERVE, |_env, _input| {
+        watch_backup_age::observe()
+    }),
+    (incident_probe::OBSERVE, |_env, _input| incident_probe::observe()),
+    (design_asks::OBSERVE, |env, _input| {
+        Watched(&env.world()).design_asks_snapshot()
+    }),
+    (writer_grants::OBSERVE, |env, _input| {
+        Watched(&env.world()).writer_grants_snapshot()
+    }),
+    (intake_filings::OBSERVE, |env, input| {
+        intake_filings::observe(&*env.filings, input)
+    }),
+    (intake_filings::ACK, |env, input| {
+        intake_filings::ack(&*env.filings, input)
+    }),
 ];
 
 /// The effect `name` on `input`; an effect the program does not run is refused by name.
@@ -83,6 +113,7 @@ pub fn run(env: &Env, name: &str, input: &str) -> Result<String, String> {
 
 #[cfg(test)]
 mod tests {
+    use std::collections::BTreeMap;
     use std::path::{Path, PathBuf};
     use std::sync::{Arc, Mutex};
 
@@ -170,6 +201,35 @@ mod tests {
         }
     }
 
+    /// Each host's outbox, by file name and text, and the filings acknowledged so far.
+    #[derive(Default)]
+    struct Outboxes {
+        files: BTreeMap<String, String>,
+        acked: Mutex<Vec<String>>,
+    }
+
+    impl filings_collect::World for Outboxes {
+        fn list(&self, _: &filings_collect::Host) -> Result<Vec<String>, String> {
+            Ok(self.files.keys().cloned().collect())
+        }
+        fn read(&self, _: &filings_collect::Host, name: &str) -> Result<String, String> {
+            self.files.get(name).cloned().ok_or(format!("no {name}"))
+        }
+        fn ack(&self, h: &filings_collect::Host, name: &str) -> Result<(), String> {
+            self.acked.lock().unwrap().push(format!("{}/{name}", h.name));
+            Ok(())
+        }
+        fn is_open(&self, id: &str) -> Result<bool, String> {
+            Ok(id == "sp-open")
+        }
+        fn file(&self, _: &filings_collect::Filing, _: &str) -> Result<String, String> {
+            unreachable!("filing is the scheduler's store write")
+        }
+        fn append(&self, _: &str, _: &str, _: &str) -> Result<(), String> {
+            unreachable!("appending is the scheduler's store write")
+        }
+    }
+
     fn env(root: &Path, units: &Arc<Started>) -> Env {
         let (run, home) = (root.join("run"), root.join("home"));
         std::fs::create_dir_all(&run).unwrap();
@@ -188,6 +248,12 @@ mod tests {
             calling: Box::new(Calls { run, home }),
             exec: Box::new(|_, _| unreachable!("no work request is run here")),
             overrides_held: Default::default(),
+            wiki: root.join("wiki"),
+            mail: root.join("mail"),
+            ask_label: "ask".into(),
+            metrics_endpoint: None,
+            unit_usage: Default::default(),
+            filings: Box::new(Outboxes::default()),
         }
     }
 
@@ -276,6 +342,80 @@ mod tests {
         assert!(spira_config::holds::standing(&e.run_dir)
             .unwrap()
             .is_empty());
+    }
+
+    fn filing(class: &str, action: &str) -> String {
+        serde_json::json!({
+            "class": class, "action": action, "repo": "r", "title": "t", "body": "b"
+        })
+        .to_string()
+    }
+
+    // not a path: a filing host's home on its own machine, never opened here
+    const HOSTS: &str = "h=ssh-h:/srv/h";
+
+    #[test_id(tt90822)]
+    #[test]
+    fn a_filings_observe_answers_each_listed_filing_parsed_and_each_carried_bead_open_or_not() {
+        let root = testkit::TempDir::new("host-filings");
+        let units = Arc::new(Started::default());
+        let mut e = env(root.path(), &units);
+        e.filings = Box::new(Outboxes {
+            files: [
+                ("a.json".to_string(), filing("lint", "open")),
+                ("b.json".to_string(), filing("perf", "append")),
+            ]
+            .into(),
+            ..Default::default()
+        });
+        let input = intake_filings::ObserveInput {
+            config: [("SPIRA_FILINGS_HOSTS".to_string(), HOSTS.to_string())].into(),
+            skip: Default::default(),
+            beads: ["sp-open".to_string(), "sp-gone".to_string()].into(),
+        };
+        let said = run(
+            &e,
+            intake_filings::OBSERVE,
+            &serde_json::to_string(&input).unwrap(),
+        )
+        .unwrap();
+        let filed = |class: &str, action: &str| intake_filings::Filing {
+            class: class.into(),
+            action: action.into(),
+            repo: "r".into(),
+            title: "t".into(),
+            body: "b".into(),
+        };
+        let snap: intake_filings::Snapshot = serde_json::from_str(&said).unwrap();
+        assert_eq!(
+            snap,
+            intake_filings::Snapshot {
+                hosts: vec![intake_filings::Host {
+                    name: "h".into(),
+                    ssh: "ssh-h".into(),
+                    home: HOSTS.rsplit(':').next().unwrap().into(),
+                }],
+                outbox: [(
+                    "h".to_string(),
+                    Ok(vec![
+                        intake_filings::Outboxed {
+                            name: "a.json".into(),
+                            filing: Ok(filed("lint", "open")),
+                        },
+                        intake_filings::Outboxed {
+                            name: "b.json".into(),
+                            filing: Ok(filed("perf", "append")),
+                        },
+                    ])
+                )]
+                .into(),
+                open: [
+                    ("sp-gone".to_string(), Ok(false)),
+                    ("sp-open".to_string(), Ok(true)),
+                ]
+                .into(),
+            }
+        );
     }
 
     #[test_id(tm6hq1o)]

@@ -11,7 +11,7 @@ use super::*;
 
 pub struct TaskRow<S, E>(PhantomData<(S, E)>);
 
-impl<S: Config + SettingsBinding, E: Host + HostBinding> TaskRow<S, E> {
+impl<S: Config + SettingsBinding, E: Host> TaskRow<S, E> {
     pub const TASK: Task<S, E> = Task {
         name: NAME,
         reads: Reads::Only(&["planning/", "lifecycle/"]),
@@ -26,10 +26,7 @@ impl<S: Config + SettingsBinding, E: Host + HostBinding> TaskRow<S, E> {
         period: None,
         wake: task_kernel::wake::keep,
         effects: &[OBSERVE, WATCH_PUBLISH],
-        runners: &[(OBSERVE, |e, _, s| {
-            e.watch_track(&s.input);
-            e.design_asks_snapshot()
-        })],
+        runners: &[],
         keys: &[&["SPIRA_RUNTIME_DESIGN_ASKS_SECS"]],
         build: |s| s.watchers().tasks.design_asks.clone().registration(),
     };
