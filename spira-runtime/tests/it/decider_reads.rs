@@ -290,3 +290,49 @@ fn publish_wakes_on_batches_lifecycle_planning_and_readiness_and_looks_at_delive
         row.reads
     );
 }
+
+#[test_id(t3m9xwd)]
+#[test]
+fn the_check_names_a_planted_unmade_refused_unrecorded_and_undeclared_read() {
+    let live = Ask::LiveLifecycle;
+    let covered = vec![
+        ("never".to_string(), vec![live.clone()]),
+        ("refused".to_string(), vec![live.clone()]),
+        ("silent".to_string(), vec![live.clone()]),
+        ("bare".to_string(), vec![live.clone()]),
+        ("content-only".to_string(), vec![live.clone()]),
+    ];
+    let made_one = |verb: &str, answer: Result<(), String>| {
+        vec![Made {
+            fact: "live".into(),
+            verb: verb.into(),
+            answer,
+        }]
+    };
+    let made = BTreeMap::from([
+        ("refused".to_string(), made_one("list", Err("no".into()))),
+        ("silent".to_string(), made_one("list", Ok(()))),
+        ("bare".to_string(), made_one("list", Ok(()))),
+        (
+            "content-only".to_string(),
+            made_one("content", Err("no store".into())),
+        ),
+    ]);
+    let read = BTreeMap::from([
+        ("refused".to_string(), vec!["lifecycle/".to_string()]),
+        ("bare".to_string(), vec!["planning/".to_string()]),
+    ]);
+    let found = findings(&covered, &made, &read, |t| {
+        (t == "bare" || t == "refused").then(Vec::new)
+    });
+    assert_eq!(
+        found,
+        [
+            "never: declared read live was never made",
+            "refused: read live was refused: no",
+            "silent: the store recorded no read",
+            "bare planning/",
+            "refused lifecycle/",
+        ]
+    );
+}
