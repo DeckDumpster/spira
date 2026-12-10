@@ -297,9 +297,13 @@ mod tests {
         workflow_files: Vec<String>,
         repos: Vec<String>,
         tree_files: Option<BTreeMap<String, String>>,
+        policy: Option<&'static str>,
     }
 
     impl Ports for Fake {
+        fn policy(&self, _: &str) -> Result<Option<String>, String> {
+            Ok(self.policy.map(String::from))
+        }
         fn read(&self, _: &str, tree: Option<&Path>, rel: &str) -> Result<Option<String>, String> {
             let files = match (&self.tree_files, tree) {
                 (Some(t), Some(_)) => t,
@@ -517,6 +521,18 @@ mod tests {
         assert_eq!(
             line(&f, Clause::TestTiers),
             "not met test-tiers: .spira/testenv.toml does not exist"
+        );
+    }
+
+    #[test_id(th87zkr)]
+    #[test]
+    fn test_tiers_accepts_a_tree_with_no_declaration_when_the_operator_registered_a_policy() {
+        let mut f = green();
+        f.files.remove(TESTENV);
+        f.policy = Some("abc123");
+        assert_eq!(
+            line(&f, Clause::TestTiers),
+            "met test-tiers: the operator's check policy abc123 is the gate; .spira/testenv.toml is not read"
         );
     }
 

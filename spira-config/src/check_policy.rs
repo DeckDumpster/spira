@@ -358,6 +358,7 @@ mod tests {
             (GOOD.replace("fixtures = [\"data\"]", "fixtures = [\"other\"]"), "check[0].fixtures"),
             ("[[fixture]]\nname = \"d\"\npath = \"/d\"\nsha256 = \"0000000000000000000000000000000000000000000000000000000000000000\"\n".to_string(), "check"),
             (GOOD.replace("[\"sh\", \"-c\", \"true\"]", "[]"), "check[0].argv"),
+            (GOOD.replace("image = \"img\"", "image = \"img\"\nneeds = [\"podman\"]"), "check[0].fixtures"),
             (GOOD.replace("sha256 = \"0000", "sha256 = \"ZZ"), "fixture[0].sha256"),
             (format!("{GOOD}[[fixture]]\nname = \"data\"\npath = \"/d\"\nsha256 = \"{}\"\n", "0".repeat(64)), "fixture[1].name"),
         ] {

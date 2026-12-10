@@ -107,10 +107,10 @@ only), `SPIRA_BATCH_RESULTS` and `SPIRA_VERDICTS` (where results and verdict fil
 When the operator has registered a check policy for the repository (`spira-config repo policy`), a run with no
 `--suites` runs the registered gate checks, and `--suites` takes their names; the tree's `.spira/testenv.toml`
 tiers are not run, and a tree needs none. Pass the registered name as `<repo-name>` so the policy is found.
-Each fixture is checked against its registered digest before any check starts (a mismatch or an unreadable
+Each fixture is checked against its registered digest before any check starts, and a check's own fixtures again just before its container does (a mismatch or an unreadable
 fixture is `VERDICT FAULT rc=2 reason=fixture`, naming it and both digests); a matching fixture is mounted
 read-only, only into the checks that name it, at `/run/spira-fixtures/<name>`, and the check is told the path
-in `SPIRA_FIXTURE_<NAME>`. A policy that cannot be read is `reason=policy`; the tree's declaration is never run
+in `SPIRA_FIXTURE_<NAME>`. The window between that last check and the mount is the host's: a process that writes the path in it is the operator's to keep out. A policy that cannot be read is `reason=policy`; the tree's declaration is never run
 in its place. The tree's `lint` tiers and `owed` stay as extra checks before a submit and never stand in for a
 registered check. A check whose `argv` runs a script from the candidate's tree leaves that script in the
 candidate's hands.

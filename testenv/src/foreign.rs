@@ -161,9 +161,46 @@ pub struct Tier {
     /// a round VM, and a need the host cannot give is a fault naming it, never a red.
     #[serde(default)]
     pub needs: Vec<String>,
-    /// The registered fixtures this tier reads (name, host path): only a check policy sets it.
+    /// The registered fixtures this tier reads: only a check policy sets it.
     #[serde(skip)]
-    pub fixtures: Vec<(String, PathBuf)>,
+    pub fixtures: Vec<TierFixture>,
+}
+
+/// A registered fixture a tier reads, and the digest it must still hold when the tier starts.
+#[derive(Debug, Clone)]
+pub struct TierFixture {
+    pub name: String,
+    pub host: PathBuf,
+    pub sha256: String,
+}
+
+impl Tier {
+    /// Each of this tier's fixtures against its registered digest, immediately before its
+    /// container starts; the first that is missing, unreadable or changed is the refusal.
+    pub fn verify_fixtures(&self) -> Result<(), String> {
+        for f in &self.fixtures {
+            match spira_config::check_policy::digest_path(&f.host) {
+                Ok(d) if d == f.sha256 => {}
+                Ok(d) => {
+                    return Err(format!(
+                        "fixture {}: registered digest {} but {} holds {d}",
+                        f.name,
+                        f.sha256,
+                        f.host.display()
+                    ))
+                }
+                Err(e) => {
+                    return Err(format!(
+                        "fixture {}: registered digest {}, but {} cannot be read: {e}",
+                        f.name,
+                        f.sha256,
+                        f.host.display()
+                    ))
+                }
+            }
+        }
+        Ok(())
+    }
 }
 
 /// The variable that tells a check where its fixture is mounted.
@@ -188,9 +225,9 @@ type FixtureMounts = (Vec<(PathBuf, String)>, Vec<(String, String)>);
 fn fixture_mounts(tier: &Tier) -> FixtureMounts {
     tier.fixtures
         .iter()
-        .map(|(name, host)| {
-            let at = format!("{}/{name}", system_paths::guest::FOREIGN_FIXTURES);
-            ((host.clone(), at.clone()), (fixture_env(name), at))
+        .map(|f| {
+            let at = format!("{}/{}", system_paths::guest::FOREIGN_FIXTURES, f.name);
+            ((f.host.clone(), at.clone()), (fixture_env(&f.name), at))
         })
         .unzip()
 }
@@ -317,7 +354,11 @@ impl Decl {
                         .fixtures
                         .iter()
                         .filter_map(|n| p.fixture_named(n))
-                        .map(|f| (f.name.clone(), PathBuf::from(&f.path)))
+                        .map(|f| TierFixture {
+                            name: f.name.clone(),
+                            host: PathBuf::from(&f.path),
+                            sha256: f.sha256.clone(),
+                        })
                         .collect();
                     (
                         c.name.clone(),
@@ -956,6 +997,10 @@ impl TierRun<'_> {
             .share
             .is_none()
             .then(|| RunDirGuard(self.cache.run_dir(&cname)));
+        if let Err(e) = tier.verify_fixtures() {
+            (self.log)(&format!("{name}: {e}; the check did not start"));
+            return (Outcome::Fault("fixture"), t0.elapsed().as_secs());
+        }
         let mut env: Vec<(String, String)> = tier
             .env
             .iter()
@@ -1217,6 +1262,27 @@ pub fn tier_line(name: &str, o: Outcome, secs: u64) -> String {
 
 #[cfg(test)]
 mod tests {
+    #[test_id(tzt36hw)]
+    #[test]
+    fn a_fixture_that_changed_after_the_run_began_is_refused_when_its_check_starts() {
+        let d = testkit::TempDir::new("foreign-fixture-changed");
+        std::fs::write(d.path().join("data"), "one").unwrap();
+        let digest = spira_config::check_policy::digest_path(&d.path().join("data")).unwrap();
+        let policy = spira_config::check_policy::CheckPolicy::parse(
+            "r",
+            &format!(
+                "[[check]]\nname = \"c\"\nargv = [\"x\"]\nimage = \"i\"\nfixtures = [\"f\"]\n[[fixture]]\nname = \"f\"\npath = \"{}\"\nsha256 = \"{digest}\"\n",
+                d.path().join("data").display()
+            ),
+        )
+        .unwrap();
+        let decl = Decl::from_policy(&policy);
+        decl.tier["c"].verify_fixtures().unwrap();
+        std::fs::write(d.path().join("data"), "two").unwrap();
+        let e = decl.tier["c"].verify_fixtures().unwrap_err();
+        assert!(e.contains("fixture f") && e.contains(&digest), "{e}");
+    }
+
     use super::*;
 
     fn run_dir_in(root: &Path, name: &str) -> PathBuf {

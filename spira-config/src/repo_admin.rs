@@ -1416,6 +1416,19 @@ mod tests {
             .map(|p| p.name)
     }
 
+    #[test_id(tbxhk5u)]
+    #[test]
+    fn the_gate_source_of_a_repository_with_a_policy_is_the_policy_and_needs_no_declaration() {
+        let f = fx();
+        let table = serde_json::json!({"path": fx_checkout(&f), "mode": "push", "base": "local/main", "lanes": ["plan"]});
+        crate::set_paths_in_file(&f.toml, &[("repo.fixture", &table.to_string())]).unwrap();
+        let policy = "[[check]]\nname = \"lint\"\nargv = [\"x\"]\nimage = \"i\"\n";
+        crate::repo_policy::set("fixture", "home", policy, &both(&f)).unwrap();
+        let _env = testkit::env(&[("SPIRA_TOML", Some(f.toml.to_str().unwrap()))]);
+        let detail = gate_detail(&reg(&f), "fixture", f._d.path(), "local/main").unwrap();
+        assert!(detail.contains("the operator's check policy"), "{detail}");
+    }
+
     #[test_id(txwf3lf)]
     #[test]
     fn unregistered_is_named_first() {

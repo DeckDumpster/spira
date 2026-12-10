@@ -11626,6 +11626,7 @@ fn a_failing_registered_check_fails_a_tree_with_no_declaration() {
         "{:?}",
         testenv_calls(&f)
     );
+    assert_eq!(f.env_of(0, "SPIRA_GATE_REPO_NAME"), "spira");
 }
 
 #[test_id(tqm7bd3)]
@@ -11683,6 +11684,15 @@ fn after_a_pass_under(first: &Fake, second_policy: &str, tree: &str) -> (i32, St
 #[test_id(tcn4vs9)]
 #[test]
 fn a_registered_pass_is_answered_from_the_cache_until_the_policy_or_the_tree_changes() {
+    let held = policy_gated(POLICY_LINT);
+    held.ctx.borrow_mut().as_mut().unwrap().land = "hold".into();
+    let changed_for_hold = POLICY_LINT.replace("registered-lint", "other-lint");
+    let (rc, line) = after_a_pass_under(&held, &changed_for_hold, HEX_TREE);
+    assert_eq!(rc, PASS);
+    assert!(
+        line.contains("reason=pass"),
+        "a tip held under another policy is judged again: {line}"
+    );
     let (rc, line) = after_a_pass_under(&policy_gated(POLICY_LINT), POLICY_LINT, HEX_TREE);
     assert_eq!(rc, PASS);
     assert!(line.contains("reason=cached"), "{line}");
