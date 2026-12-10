@@ -726,3 +726,17 @@ fn it_declares_the_store_reads_it_decides_from_and_hears_the_settle_hand_off_and
     assert_eq!(wanted.policy.infra_retries, 7);
     assert!(Decide::configure(&Values::of([])).is_err());
 }
+
+#[test_id(t2peb5q)]
+#[test]
+fn a_push_shadowed_under_observe_is_not_asked_again_and_is_looked_at_a_cadence_later() {
+    let pushed = pass("queue.local", &[], "OPEN", Some("green"));
+    let push = only(&pushed, PUSH);
+    let shadowed = turn(
+        answered(PUSH, &push.input, Answer::Shadowed),
+        &pushed.carry,
+        &listed(vec![]),
+    );
+    assert!(!names(&shadowed).contains(&PUSH), "{:?}", names(&shadowed));
+    assert_eq!(shadowed.next_wake_ms, Some(NOW + CADENCE_MS));
+}

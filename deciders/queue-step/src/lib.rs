@@ -1699,7 +1699,7 @@ impl Decide {
             outcome,
             Answer::TimedOut {
                 lost_at_restart: true
-            } | Answer::Shadowed
+            }
         );
         let retry = (!matches!(outcome, Answer::Succeeded(_)) && !lost)
             .then_some(input.now_ms + CADENCE_MS);
@@ -1748,7 +1748,7 @@ impl Decide {
             Answer::Succeeded(body) => (true, body.clone()),
             Answer::Failed(why) => (false, why.clone()),
             Answer::TimedOut { .. } if lost => (false, task_names::LOST_AT_RESTART.to_string()),
-            Answer::Shadowed => (false, task_names::LOST_AT_RESTART.to_string()),
+            Answer::Shadowed => (false, task_names::SHADOWED.to_string()),
             Answer::TimedOut { .. } => (false, format!("timed out after {} ms", deadline_of(name))),
         };
         let (next, acts) = on_outcome(input.carried, name, ok, &body, &step, input.now_ms);

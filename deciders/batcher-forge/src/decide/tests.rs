@@ -790,3 +790,32 @@ fn an_observed_pool_is_taken_at_its_sifted_tips_and_collects_its_blockers() {
     let d = turn(observed(repo), &Kept::default(), &none());
     assert_eq!(leg_asked(&d, ASSEMBLE).members, merged(&["b2"]));
 }
+
+#[test_id(tca6o3n)]
+#[test]
+fn an_assemble_or_an_open_shadowed_under_observe_is_not_asked_again_and_leaves_its_wait() {
+    let cut = assembling(&["b1"]);
+    let assemble = turn(
+        answer(&cut, ASSEMBLE, Outcome::Shadowed),
+        &cut.carry,
+        &none(),
+    );
+    assert!(
+        !names(&assemble).contains(&ASSEMBLE.to_string()),
+        "{:?}",
+        names(&assemble)
+    );
+    assert_ne!(state_of(&assemble.carry), State::Assembling);
+    let open = opening(&["b1"]);
+    let opened = turn(
+        answer(&open, BATCH_OPEN, Outcome::Shadowed),
+        &open.carry,
+        &none(),
+    );
+    assert!(
+        !names(&opened).contains(&BATCH_OPEN.to_string()),
+        "{:?}",
+        names(&opened)
+    );
+    assert_ne!(state_of(&opened.carry), State::Opening);
+}

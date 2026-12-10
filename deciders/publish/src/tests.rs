@@ -1336,3 +1336,30 @@ fn an_observe_with_no_repository_in_it_asks_for_nothing_and_keeps_the_dues_alrea
     assert!(d.effects.is_empty(), "{:?}", d.effects);
     assert_eq!(d.next_wake_ms, Some(NOW + 300));
 }
+
+#[test_id(tcoj6gm)]
+#[test]
+fn a_request_shadowed_under_observe_is_not_asked_again_and_is_looked_at_a_cadence_later() {
+    let d = turn(observed(repo()), &Kept::default(), &quiet());
+    let push = requests(&d)[0].clone();
+    let shadowed = turn(
+        answered(PUSH_BRANCH, &push.input, Answer::Shadowed),
+        &d.carry,
+        &quiet(),
+    );
+    assert!(
+        requests(&shadowed).iter().all(|r| r.name != PUSH_BRANCH),
+        "{:?}",
+        shadowed.effects
+    );
+    assert!(
+        shadowed
+            .carry
+            .asked
+            .values()
+            .all(|f| f.effect != PUSH_BRANCH),
+        "{:?}",
+        shadowed.carry.asked
+    );
+    assert_eq!(shadowed.next_wake_ms, Some(NOW + CADENCE_MS));
+}
