@@ -1752,7 +1752,6 @@ dependencies = [
  "spira-config",
  "spira-desired-state",
  "spira-otel",
- "spira-pub",
  "spira-store",
  "store-view",
  "tsd",
@@ -2223,7 +2222,6 @@ dependencies = [
  "strand",
  "system-paths",
  "tsd",
- "watchtower",
 ]
 
 [[package]]
@@ -2439,6 +2437,8 @@ version = "0.1.0"
 dependencies = [
  "decider",
  "deciders",
+ "hel",
+ "install",
  "ports",
  "release",
  "runtime",
@@ -2449,7 +2449,9 @@ dependencies = [
  "spira-store",
  "spira-test-id",
  "strand",
+ "system-paths",
  "task-kernel",
+ "testenv",
  "testkit",
  "watchtower",
 ]
@@ -2479,6 +2481,24 @@ dependencies = [
 name = "source-reads"
 version = "0.1.0"
 dependencies = [
+ "spira-test-id",
+ "testkit",
+]
+
+[[package]]
+name = "source-reconciler"
+version = "0.1.0"
+dependencies = [
+ "deciders",
+ "ports",
+ "reconciler",
+ "reconciler-engine",
+ "runtime",
+ "serde",
+ "serde_json",
+ "spira-config",
+ "spira-otel",
+ "spira-pub",
  "spira-test-id",
  "testkit",
 ]

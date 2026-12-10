@@ -12,7 +12,6 @@ pub mod pilgrimage;
 pub use deciders::sentinel_call::plan;
 pub mod reflect;
 pub mod section;
-pub mod tower;
 
 /// The lifecycle events the checks write.
 pub mod lifecycle_events {

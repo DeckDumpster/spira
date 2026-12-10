@@ -5,7 +5,6 @@
 use std::sync::Arc;
 
 pub mod duties;
-pub mod transitions;
 pub mod world;
 
 use reconciler_engine::table::{Awaiting, Judgement, Observation, Parts, Reads, Stepped, Wake};
@@ -28,18 +27,10 @@ pub struct Declared {
 }
 
 /// The duties that are rows of the engine.
-pub const DUTY_ROWS: [&str; 7] = [
-    "fleet",
-    "lc-orphans",
-    "batch-landed",
-    "queue-mergeable",
-    "queue-stranded-runs",
-    "main-health",
-    transitions::NAME,
-];
+pub const DUTY_ROWS: [&str; 2] = ["fleet", "lc-orphans"];
 
 /// One entry per row.
-pub const DECLARED: [Declared; 7] = [
+pub const DECLARED: [Declared; 2] = [
     Declared {
         row: "fleet",
         desired: &[
@@ -49,44 +40,11 @@ pub const DECLARED: [Declared; 7] = [
         ],
     },
     Declared {
-        row: "queue-mergeable",
-        desired: &[
-            Desired::Prefixes(&["batches/"]),
-            Desired::View("batch_view"),
-            Desired::Config(&["SPIRA_REPO_MAP"]),
-        ],
-    },
-    Declared {
-        row: "queue-stranded-runs",
-        desired: &[Desired::Config(&[
-            "SPIRA_STRANDED_RUNNER_MIN_AGE",
-            "SPIRA_RECONCILER_CANCEL_WAIT_SECS",
-        ])],
-    },
-    Declared {
         row: "lc-orphans",
         desired: &[
             Desired::Prefixes(&["lifecycle/", "batches/"]),
             Desired::View("round_view"),
         ],
-    },
-    Declared {
-        row: "batch-landed",
-        desired: &[
-            Desired::Prefixes(&["batches/"]),
-            Desired::View("batch_view_ended"),
-        ],
-    },
-    Declared {
-        row: transitions::NAME,
-        desired: &[Desired::Prefixes(&["lifecycle/"])],
-    },
-    Declared {
-        row: "main-health",
-        desired: &[Desired::Config(&[
-            "SPIRA_MAIN_HEALTH_ACTIVATION_GRACE_SECS",
-            "SPIRA_MAIN_HEALTH_FENCE_DEADLINE_SECS",
-        ])],
     },
 ];
 

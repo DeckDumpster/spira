@@ -36,7 +36,7 @@ impl<S: Config + SettingsBinding, E: Host + HostBinding> TaskRow<S, E> {
                     .collect()
             },
             units: |_| vec!["*".to_string()],
-            forge: &[runtime::ForgeKind::JobQueued, runtime::ForgeKind::JobLeftQueue],
+            forge: &[],
             topics: &[LAND_REF_TOPICS, SPIRA_BRANCH_TOPICS],
             period: Some(Period::new(
                 Duty::Backstop,
@@ -51,8 +51,6 @@ impl<S: Config + SettingsBinding, E: Host + HostBinding> TaskRow<S, E> {
             keys: &[
                 &[
                     "SPIRA_RUNTIME_RECONCILER_BACKSTOP_SECS",
-                    "SPIRA_RUNES",
-                    "SPIRA_STRANDED_RUNNER_MIN_AGE",
                     "SPIRA_LC_PASSWORD_FILE",
                 ],
                 ::reconciler::Config::KEYS,
@@ -60,7 +58,6 @@ impl<S: Config + SettingsBinding, E: Host + HostBinding> TaskRow<S, E> {
             ],
             build: |s| {
                 hosting(
-                    s.watchers().reconciler.clone(),
                     !s.observing(NAME),
                     &s.reconciler_reads(),
                 )

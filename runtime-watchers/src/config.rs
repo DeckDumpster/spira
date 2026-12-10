@@ -79,8 +79,6 @@ impl WatcherConfigs {
         let values: std::collections::BTreeMap<String, String> = reconciler::Config::KEYS
             .iter()
             .chain(&[
-                "SPIRA_RUNES",
-                "SPIRA_STRANDED_RUNNER_MIN_AGE",
                 "SPIRA_LC_PASSWORD_FILE",
             ])
             .map(|k| Ok((k.to_string(), get(k)?)))
@@ -96,7 +94,6 @@ impl WatcherConfigs {
         let reconciler = Reconciler {
             values,
             home: String::new(),
-            stranded_min_age_ms: r.secs("SPIRA_STRANDED_RUNNER_MIN_AGE")? * 1000,
         };
         Ok(WatcherConfigs {
             forge,

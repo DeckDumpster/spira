@@ -44,7 +44,7 @@ pub fn sample(
         scratch: share(&cfg.scratch),
         worktrees: share(&cfg.worktrees),
         root: share(&cfg.root),
-        io: read(&format!("{}/io", cfg.psi_dir)).and_then(|t| crate::probes::psi_full_avg300(&t)),
+        io: read(&format!("{}/io", cfg.psi_dir)).and_then(|t| crate::psi::psi_full_avg300(&t)),
     }
 }
 

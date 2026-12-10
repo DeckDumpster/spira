@@ -8,6 +8,10 @@ use reconciler_engine::lc::Socket;
 
 use crate::host_section::{self as hs, Cfg, Config, Ports, Reaper, Stale};
 
+/// The filesystem root, where the host section measures the root role.
+pub const ROOT_PATH: &str = system_paths::ROOT;
+const DEFAULT_PSI_DIR: &str = system_paths::PROC_PRESSURE;
+
 /// The config as it is on disk now.
 pub struct SpiraConfig;
 
@@ -65,13 +69,13 @@ impl Reaper for TargetReap {
 /// caller resolved them, and the worktrees sit under the run directory at the declared subdir.
 pub fn cfg_of(run: &Path, scratch: Option<String>, psi_dir: Option<String>) -> Result<Cfg, String> {
     Ok(Cfg {
-        scratch: scratch.unwrap_or_else(|| crate::probes::DEFAULT_TMP_PATH.to_string()),
+        scratch: scratch.unwrap_or_else(|| system_paths::TMP.to_string()),
         worktrees: run
             .join(spira_config::process::cfg("SPIRA_HOST_WORKTREE_SUBDIR")?)
             .to_string_lossy()
             .into_owned(),
-        root: crate::probes::ROOT_PATH.to_string(),
-        psi_dir: psi_dir.unwrap_or_else(|| crate::probes::DEFAULT_PSI_DIR.to_string()),
+        root: ROOT_PATH.to_string(),
+        psi_dir: psi_dir.unwrap_or_else(|| DEFAULT_PSI_DIR.to_string()),
     })
 }
 
@@ -106,4 +110,32 @@ pub fn pass(now: u64, cfg: &Cfg) -> Result<String, String> {
             " — unchanged"
         }
     ))
+}
+
+/// The pressure band published, then one pass over the host section, as the sentinel's
+/// conditions check ran them after its probes.
+pub fn publish(run: &Path, now: u64) -> Result<String, String> {
+    let getenv = crate::process::getenv;
+    let psi_dir = getenv("SPIRA_PSI_DIR");
+    let pressure_dir = psi_dir.clone().unwrap_or_else(|| DEFAULT_PSI_DIR.into());
+    if let Some(line) = publish_pressure(now, run, Path::new(&pressure_dir)) {
+        crate::log::log(&line);
+    }
+    cfg_of(run, getenv("SPIRA_TMP_PROBE_PATH"), psi_dir).and_then(|c| pass(now, &c))
+}
+
+/// This process outlives its passes, so it keeps one publisher: it stays connected and
+/// republishes the recorded band to a broker that comes back.
+fn publish_pressure(now: u64, run: &Path, psi_dir: &Path) -> Option<String> {
+    use crate::pressure_topic::{run_pass, Pressure};
+    static PRESSURE: std::sync::OnceLock<Result<Pressure, String>> = std::sync::OnceLock::new();
+    let held = PRESSURE.get_or_init(|| {
+        Pressure::configured(
+            run,
+            &crate::process::getenv("SPIRA_CGROUP_ROOT")
+                .unwrap_or_else(|| system_paths::SYS_FS_CGROUP.to_string()),
+        )
+        .inspect(Pressure::reconnect_recorded)
+    });
+    run_pass(held.as_ref(), psi_dir, &spira_config::process::cfg, now)
 }

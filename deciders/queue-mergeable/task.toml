@@ -1,0 +1,13 @@
+name = "queue-mergeable"
+mode = "act"
+wakes = ["batches/"]
+reads = ["lifecycle/"]
+effects = ["source-reconciler.merges.read", "reconciler.queue.eject", "store.call"]
+keys = [
+    "SPIRA_RUNTIME_RECONCILER_BACKSTOP_SECS",
+    "SPIRA_RECONCILER_INEFFECTUAL_HANDOFF",
+    "SPIRA_RECONCILER_GRACE_SECS",
+    "SPIRA_INCIDENT_PRIORITY",
+    "SPIRA_INCIDENT_LABEL",
+    "SPIRA_SCOPE_LABEL",
+]
