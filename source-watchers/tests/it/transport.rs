@@ -51,7 +51,7 @@ fn the_program_answers_messages_over_its_socket_and_exits_when_it_closes() {
     assert!(unknown.err.unwrap().contains("publishes no fact"));
 
     drop(ask);
-    drop(to);
+    drop((to, from));
     assert!(
         child.wait().unwrap().success(),
         "it exits when its socket closes"
