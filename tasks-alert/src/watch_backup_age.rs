@@ -61,7 +61,7 @@ use runtime::event::*;
 use serde::{Deserialize, Serialize};
 use spira_config::process::{cfg, cfg_parse};
 
-use crate::alert::Alert;
+use crate::alert::{Alert, AlertEffect};
 use task_kernel::pattern;
 
 pub const NAME: &str = "watch.backup_age";

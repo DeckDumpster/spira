@@ -31,7 +31,7 @@ use spira_sub::protocol::{Reading, ReadingState, Reply, Request};
 use spira_sub::transcript::read_record;
 pub use spira_sub::transcript::Record;
 
-use task_kernel::alert::Alert;
+use task_kernel::alert::{Alert, AlertEffect};
 
 use task_kernel::answers::{answered_effect, carried};
 

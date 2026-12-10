@@ -8,6 +8,7 @@ use decider::{
     Ask, Asked, Decider, Decision, Effect, Event, Input, Outcome, Request, Values, PUBLISH,
 };
 use serde::{Deserialize, Serialize};
+pub use watcher_pure::alert::Alert;
 
 pub const NAME: &str = "watch.store_unit";
 pub const STREAM: &str = "watch.store_unit";
@@ -72,30 +73,8 @@ impl From<Journaled> for Stored {
     }
 }
 
-/// The mail the runner sends: `mail send <mailbox> --from … --subject … --kind …` with a
-/// `## <Kind>\n<line>` body.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Alert {
-    pub mailbox: String,
-    pub from: String,
-    pub subject: String,
-    pub kind: String,
-    pub body: String,
-    #[serde(default)]
-    pub urgent: bool,
-}
-
-impl Alert {
-    fn of(prefix: &str, line: &str, urgent: bool) -> Alert {
-        Alert {
-            mailbox: MAILBOX.into(),
-            from: FROM.into(),
-            subject: format!("{prefix}: {line}"),
-            kind: "note".into(),
-            body: format!("## Note\n{line}\n"),
-            urgent,
-        }
-    }
+fn note(prefix: &str, line: &str) -> Alert {
+    Alert::of(MAILBOX, FROM, prefix, "note", line)
 }
 
 fn down_line(unit: &str, state: &str) -> String {
@@ -124,15 +103,14 @@ fn crossing(carry: Carry, snap: &Snapshot, now_ms: u64) -> (Carry, Option<Effect
         (_, true) if carry != Carry::Down => return (Carry::Ok, None),
         (_, true) => (
             Carry::Ok,
-            Alert::of(
+            note(
                 "bead store running",
                 &format!("{unit} is '{state}': the bead store is back"),
-                false,
             ),
         ),
         (_, false) => (
             Carry::Down,
-            Alert::of("bead store not running", &down_line(unit, state), true),
+            note("bead store not running", &down_line(unit, state)).urgent(),
         ),
     };
     let mail = Request {
