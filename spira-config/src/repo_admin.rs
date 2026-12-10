@@ -1063,6 +1063,17 @@ fn show(repo: &Path, land_ref: &str, rel: &str) -> Option<String> {
 
 fn gate_detail(reg: &Registry, name: &str, path: &Path, land: &str) -> Result<String, String> {
     use crate::gate_source::{resolve, GateSource};
+    match crate::check_policy::read(name) {
+        Err(e) => return Err(format!("the registered check policy cannot be read: {e}")),
+        Ok(Some(p)) => {
+            return Ok(format!(
+                "the operator's check policy {} ({} checks)",
+                p.identity(),
+                p.check.len()
+            ))
+        }
+        Ok(None) => {}
+    }
     let declaration = show(path, land, TESTENV_DECL);
     let mode = reg.land(name);
     let column = reg.gate(name).unwrap_or_default();

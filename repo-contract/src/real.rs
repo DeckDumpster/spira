@@ -130,6 +130,10 @@ impl Ports for Real {
             .collect()
     }
 
+    fn policy(&self, repo: &str) -> Result<Option<String>, String> {
+        spira_config::check_policy::read(repo).map(|p| p.map(|p| p.identity()))
+    }
+
     fn land_mode(&self, repo: &str) -> String {
         self.reg.land(repo)
     }

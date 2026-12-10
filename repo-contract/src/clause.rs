@@ -150,6 +150,11 @@ fn submit_checks(p: &dyn Ports, repo: &str, tree: Option<&Path>) -> Judged {
 }
 
 fn test_tiers(p: &dyn Ports, repo: &str, tree: Option<&Path>) -> Judged {
+    if let Some(id) = p.policy(repo)? {
+        return Ok(Outcome::Met(format!(
+            "the operator's check policy {id} is the gate; {TESTENV} is not read"
+        )));
+    }
     let Some(text) = p.read(repo, tree, TESTENV)? else {
         return Ok(Outcome::NotMet(format!("{TESTENV} does not exist")));
     };

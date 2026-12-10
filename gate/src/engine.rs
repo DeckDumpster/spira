@@ -90,6 +90,8 @@ macro_rules! mv {
 
 /// What a trial's environment names itself by; gate-diag's `test.result` records read them.
 pub const REPO_NAME_ENV: &str = "SPIRA_GATE_REPO_NAME";
+/// The registered name the trial's testenv calls name in place of the checkout, when a check policy is in force.
+const TESTENV_REPO_ENV: &str = "SPIRA_GATE_TESTENV_REPO";
 pub const BRANCH_ENV: &str = "SPIRA_GATE_BRANCH";
 pub const BEAD_ENV: &str = "SPIRA_GATE_BEAD";
 
@@ -179,6 +181,10 @@ struct State {
     verdict_dir: PathBuf,
     harness_h: String,
     pass_suites: String,
+    /// The identity of the operator's check policy the trial runs under, and the digest each
+    /// fixture it reads matched; empty when the tree owns its gate.
+    policy: String,
+    policy_fixtures: Vec<(String, String)>,
     caller: String,
     /// The gate-run TSD row's (telemetry.rs): the mode in force and the branch's shape.
     gate_mode: String,
@@ -1290,8 +1296,32 @@ impl<'w, W: World> Trial<'w, W> {
             declaration: tree_decl.as_deref(),
             containerfile: has_image(&rev),
         };
+        let policy = match w.check_policy(&name) {
+            Ok(p) => p,
+            Err(e) => {
+                return v(NOVERDICT, "policy", format!(
+                    "gate: {name}'s registered check policy cannot be read: {e}\ngate: the tree's own declaration is never run in its place; {br} was not judged."));
+            }
+        };
+        if let Some(p) = &policy {
+            match p.verify_fixtures() {
+                Ok(f) => self.s.policy_fixtures = f,
+                Err(e) => {
+                    return v(NOVERDICT, "fixture", format!(
+                        "gate: {name}: {e}\ngate: no check started; the fixture is the host's, so nothing is charged to {br}."));
+                }
+            }
+            self.s.policy = p.identity();
+        }
         let mut testenv: Option<(Vec<String>, bool)> = None;
-        let (cmd, tree_def) = match def::resolve(base_side, tree_side, &ctx.land, &column) {
+        let resolved = match &policy {
+            Some(p) => Resolved::Testenv {
+                tiers: p.check_names(),
+                build_tier: false,
+            },
+            None => def::resolve(base_side, tree_side, &ctx.land, &column),
+        };
+        let (cmd, tree_def) = match resolved {
             Resolved::Column(c) => {
                 self.s.ran = if c.trim().is_empty() {
                     "syntax"
@@ -1309,11 +1339,15 @@ impl<'w, W: World> Trial<'w, W> {
                 (d.command(), Some(d))
             }
             Resolved::Testenv { tiers, build_tier } => {
-                if !column.trim().is_empty() {
+                if !column.trim().is_empty() && policy.is_none() {
                     w.eprint(&format!("gate: {name}'s repo-map gate column is ignored — the tree's {} declares its CI; clear the column", own::DECL));
                 }
                 let text = testenv_text(&tiers, build_tier);
-                self.s.ran = format!("testenv:{}", tiers.join(","));
+                self.s.ran = if policy.is_some() {
+                    format!("policy:{}", tiers.join(","))
+                } else {
+                    format!("testenv:{}", tiers.join(","))
+                };
                 testenv = Some((tiers, build_tier));
                 (text, None)
             }
@@ -1437,11 +1471,15 @@ impl<'w, W: World> Trial<'w, W> {
                 },
                 ejected: &ejected,
                 deny: &deny.judged_input(&self.s.bead),
+                policy: &self.s.policy,
             });
         }
         let mut cached: Option<Verdict> = None;
         if !self.s.key.is_empty() {
-            if let Some(entry) = w.read(&verdict_dir.join(&self.s.key)) {
+            if let Some(entry) = w
+                .read(&verdict_dir.join(&self.s.key))
+                .filter(|e| key::entry_policy(e) == self.s.policy)
+            {
                 if let Some((when, by)) =
                     key::cache_fresh(&entry, ctx.var("SPIRA_VERDICT_TTL"), w.stamp())
                 {
@@ -1688,6 +1726,10 @@ impl<'w, W: World> Trial<'w, W> {
             let rest = vec![
                 e("SPIRA_GATE_REPO", &repo.to_string_lossy()),
                 e(REPO_NAME_ENV, &name),
+                e(
+                    TESTENV_REPO_ENV,
+                    if self.s.policy.is_empty() { "" } else { &name },
+                ),
                 e(BRANCH_ENV, branch),
                 e("SPIRA_GATE_BASE", &base_rev),
                 e(BEAD_ENV, &self.s.bead),
@@ -2020,10 +2062,15 @@ impl<'w, W: World> Trial<'w, W> {
                 w.mkdir_p(&verdict_dir);
                 let by = ctx.var_or("SPIRA_GATE_CALLER", &br).to_string();
                 let entry = key::render_entry(&w.utc(), w.stamp(), &by, &name, &br, &pass_suites);
+                let policy = if self.s.policy.is_empty() {
+                    String::new()
+                } else {
+                    format!("policy={}\n", self.s.policy)
+                };
                 w.write_atomic(
                     &verdict_dir,
                     &self.s.key,
-                    &format!("{entry}compose={}\n", self.s.compose),
+                    &format!("{entry}{policy}compose={}\n", self.s.compose),
                 );
             }
             let checked = fence::summary(&fences, &out);
@@ -2246,6 +2293,7 @@ impl<'w, W: World> Trial<'w, W> {
         // the image its declaration names — never a host command. A landing ref that does not
         // declare them leaves the red the branch's own.
         let base_testenv = match (&testenv, &base_def) {
+            (Some((tiers, _)), _) if !self.s.policy.is_empty() => Some(tiers.clone()),
             (Some(_), Ok(Resolved::Testenv { tiers, .. })) => Some(tiers.clone()),
             _ => None,
         };
@@ -3287,6 +3335,12 @@ impl<'w, W: World> Trial<'w, W> {
             at: w.stamp(),
             harness: self.s.harness_h.clone(),
             suites: self.s.pass_suites.clone(),
+            policy: if self.s.policy.is_empty() {
+                "-".into()
+            } else {
+                self.s.policy.clone()
+            },
+            fixtures: self.s.policy_fixtures.clone(),
         };
         w.mkdir_p(&dir);
         w.write_atomic(&dir, &self.s.merged_tree, &cert::render(&c));
@@ -3597,13 +3651,18 @@ impl<'w, W: World> Trial<'w, W> {
             &self.s.repo_name
         };
         w.eprint(&format!(
-            "gate: VERDICT={} reason={} branch={} repo={} suite={} ran={}",
+            "gate: VERDICT={} reason={} branch={} repo={} suite={} ran={}{}",
             outcome(vd.status),
             vd.reason,
             self.a.branch,
             repo_name,
             self.s.suite,
-            self.s.ran
+            self.s.ran,
+            if self.s.policy.is_empty() {
+                String::new()
+            } else {
+                format!(" policy={}", self.s.policy)
+            }
         ));
         if !self.s.replayed && crate::redcache::recordable(vd.status, &vd.reason) {
             self.record_red(&vd);
@@ -4043,7 +4102,7 @@ fn testenv_publish_cmd(share_key: &str) -> String {
 
 fn testenv_call(flags: &str) -> String {
     format!(
-        "_b=0; \"${{SPIRA_TESTENV_BIN:-testenv}}\" {flags}\"$SPIRA_GATE_BRANCH\" \"$SPIRA_GATE_REPO\" || _b=$?; case \"$_b\" in 2|3|127) exit 75;; *) exit \"$_b\";; esac"
+        "_b=0; \"${{SPIRA_TESTENV_BIN:-testenv}}\" {flags}\"$SPIRA_GATE_BRANCH\" \"${{{TESTENV_REPO_ENV}:-$SPIRA_GATE_REPO}}\" || _b=$?; case \"$_b\" in 2|3|127) exit 75;; *) exit \"$_b\";; esac"
     )
 }
 
@@ -4742,6 +4801,14 @@ pub fn definition_answer<W: World>(w: &W, repo: Option<&str>) -> Result<Definiti
         .clone()
         .ok_or_else(|| format!("cannot resolve the ref '{name}' lands on"))?;
     let root = PathBuf::from(root);
+    if w.check_policy(&name)?.is_some() {
+        return Ok(DefinitionAnswer {
+            land: ctx.land.clone(),
+            source: DefinitionSource::Policy,
+            command: testenv_cmd(None, None, None),
+            build_tier: false,
+        });
+    }
     let blob = w.show_blob(&root, &base, def::PATH);
     let local = ctx.land == spira_config::gate_source::QUEUE_LOCAL;
     let decl = local
