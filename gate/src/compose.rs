@@ -1678,6 +1678,9 @@ mod tests {
             .find(|c| c.contains(READ_CHECK_ID))
             .unwrap();
         let built = build_selection(&build.1);
+        for words in ["--features integration", "profile.dev.incremental=false"] {
+            assert!(build.1.contains(words) && read.contains(words), "{words}");
+        }
         assert!(built.contains(&"spira-runtime".to_string()), "{built:?}");
         for p in &built {
             assert!(read.contains(&format!("-p {p} ")), "{p}: {read}");
