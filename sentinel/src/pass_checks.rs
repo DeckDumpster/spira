@@ -1,11 +1,6 @@
-//! The full pass's remaining checks as pure functions over one snapshot, for the scheduler's
-//! `sentinel-pass` task: CHECK 2d (stale ask holds, stack conflicts, starvation), CHECK 3
-//! (recompute-blocked when starved), CHECK 3c (coordination beads with open children, landed
-//! red trackers), the plan counts CHECK 3 and CHECK 8 read, and CHECK 8's judgement predicate.
-//! The binary's modules (`holds.rs`, `open_children.rs`, `red_trackers.rs`, `judge.rs`) state
-//! the same contracts over the binary's own snapshot; each function here names the one it
-//! mirrors. Anything a check needs from outside the snapshot (a file under `$SPIRA_RUN`, the
-//! repository map) is an argument, so nothing here does IO.
+//! Pure checks over one pass's snapshot that stay in `sentinel-pass`: stale ask holds (CHECK 2d),
+//! landed red trackers (CHECK 3c) and the rows a pass must read. Nothing here does IO: what a
+//! check needs from outside the snapshot is an argument.
 
 use std::collections::{BTreeSet, HashMap, HashSet};
 
@@ -78,40 +73,11 @@ pub fn unread_blockers(beads: &[Bead], label: &str, has_row: &dyn Fn(&str) -> bo
     ids
 }
 
-fn has_all(b: &Bead, labels: &[String]) -> bool {
-    labels.iter().all(|l| b.has(l))
-}
-
-/// `store.rs` `plan_open`: every bead carrying all of `plan` whose row still owes builder work
-/// (READY, WORKING, REWORK) and is work (not an epic or an event).
-pub fn plan_open(v: &View, plan: &[String]) -> Vec<String> {
-    v.beads
-        .iter()
-        .filter(|b| {
-            v.lc_state(&b.id)
-                .is_some_and(|s| matches!(s, "READY" | "WORKING" | "REWORK"))
-                && !matches!(b.typ(), "epic" | "event")
-                && has_all(b, plan)
-        })
-        .map(|b| b.id.clone())
-        .collect()
-}
-
-/// `store.rs` `plan_inprog`: the plan beads whose row is being worked.
-pub fn plan_inprog(v: &View, plan: &[String]) -> usize {
-    v.beads
-        .iter()
-        .filter(|b| v.lc_state(&b.id).is_some_and(lc_state::is_working) && has_all(b, plan))
-        .count()
-}
-
 // ---------------------------------------------------------------------------------------------
 // CHECK 2d (`holds.rs`).
 
 pub const WORK_BEAD_LABEL: &str = "work-bead:";
 const RAPID_RECUR: &str = "rapid-recur:";
-pub const STARVED_PCT: usize = 25;
-pub const STARVED_MIN_HELD: usize = 3;
 
 /// The machine condition an ask hold's reason states, in its producer's wording.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -186,146 +152,11 @@ pub fn stale_ask_holds(
     out
 }
 
-/// `holds.rs` `starvation`: `(held, ready, starved)` over the READY rows.
-pub fn starvation(rows: &[LcRow]) -> (usize, usize, bool) {
-    let ready: Vec<&LcRow> = rows.iter().filter(|r| r.state == "READY").collect();
-    let held = ready.iter().filter(|r| !r.holds.is_empty()).count();
-    (
-        held,
-        ready.len(),
-        held >= STARVED_MIN_HELD && held * 100 > ready.len() * STARVED_PCT,
-    )
-}
-
-/// The prerequisites a stack-conflict marker may stand on: CERTIFIED or IN_DELIVERY rows.
-pub fn conflict_prereqs(rows: &[LcRow]) -> Vec<&LcRow> {
-    rows.iter()
-        .filter(|r| matches!(r.state.as_str(), "CERTIFIED" | "IN_DELIVERY"))
-        .collect()
-}
-
-/// `holds.rs` `stale_conflicts`: `(dependent, prerequisite, age_secs)` for each READY/REWORK
-/// bead depending on a prerequisite whose marker (`marker(id)` = recorded tip and age in
-/// seconds) is at least `report_age_secs` old and still names the prerequisite's tip.
-pub fn stale_conflicts(
-    v: &View,
-    marker: &dyn Fn(&str) -> Option<(String, u64)>,
-    report_age_secs: u64,
-) -> Vec<(String, String, u64)> {
-    let mut out = Vec::new();
-    for p in conflict_prereqs(v.rows) {
-        let Some((tip, age)) = marker(&p.bead_id) else {
-            continue;
-        };
-        if age < report_age_secs || p.tip.as_deref() != Some(tip.as_str()) {
-            continue;
-        }
-        for b in v.beads.iter().filter(|b| {
-            b.dependencies
-                .iter()
-                .any(|d| d.target() == Some(p.bead_id.as_str()))
-        }) {
-            if v.lc_state(&b.id)
-                .is_some_and(|s| matches!(s, "READY" | "REWORK"))
-            {
-                out.push((b.id.clone(), p.bead_id.clone(), age));
-            }
-        }
-    }
-    out
-}
-
 // ---------------------------------------------------------------------------------------------
 // CHECK 3 (`pass.rs` `check3`).
 
-/// Whether the stale blocked flags are recomputed: the plan is starved (0 ready, nothing in
-/// progress, work open) and the reaper is on. An unknown ready count is not starved.
-pub fn should_recompute(
-    skip_reclaim: bool,
-    plan_ready: Option<usize>,
-    plan_inprog: usize,
-    n_open: usize,
-) -> bool {
-    !skip_reclaim && plan_ready == Some(0) && plan_inprog == 0 && n_open > 0
-}
-
 // ---------------------------------------------------------------------------------------------
 // CHECK 3c (`open_children.rs`, `red_trackers.rs`).
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum Change {
-    Add(String),
-    Remove(String),
-}
-
-fn child_open(v: &View, b: &Bead) -> bool {
-    match v.lc_state(&b.id) {
-        Some(state) => !lc_state::is_terminal(state),
-        None if matches!(b.typ(), "epic" | "event") => !nonwork::is_closed(Kind::Epic, &b.status),
-        None => true,
-    }
-}
-
-/// `open_children.rs` `open_parents`: every bead with at least one open child, by the row's
-/// `parent` field or a `parent-child` dependency. A child waiting on its parent (the split
-/// label) does not count: the parent would otherwise never be claimed.
-pub fn open_parents<'a>(v: &View<'a>) -> HashSet<&'a str> {
-    let mut out = HashSet::new();
-    for b in v
-        .beads
-        .iter()
-        .filter(|b| child_open(v, b) && !b.labels.iter().any(|l| l == nonwork::SPLIT_LABEL))
-    {
-        if let Some(p) = b.parent.as_deref().filter(|p| !p.is_empty() && *p != b.id) {
-            out.insert(p);
-        }
-        for d in b
-            .dependencies
-            .iter()
-            .filter(|d| d.r#type.as_deref() == Some("parent-child"))
-        {
-            if let Some(t) = d.target().filter(|t| !t.is_empty() && *t != b.id) {
-                out.insert(t);
-            }
-        }
-    }
-    out
-}
-
-/// `open_children.rs` `decide`: the label changes over the scoped ready set and the labeled
-/// claimable beads, ready candidates first.
-pub fn open_children(v: &View, ready: &[String], label: &str) -> Vec<Change> {
-    if label.is_empty() {
-        return Vec::new();
-    }
-    let open = open_parents(v);
-    let labeled: Vec<&str> = v
-        .beads
-        .iter()
-        .filter(|b| v.lc_state(&b.id).is_some_and(lc_state::is_claimable) && b.has(label))
-        .map(|b| b.id.as_str())
-        .collect();
-    let labeled_set: HashSet<&str> = labeled.iter().copied().collect();
-    let mut seen = BTreeSet::new();
-    let mut out = Vec::new();
-    for id in ready
-        .iter()
-        .map(String::as_str)
-        .chain(labeled.iter().copied())
-    {
-        if id.is_empty() || !seen.insert(id) {
-            continue;
-        }
-        let has_open = open.contains(id) && !v.has_own_work(id);
-        let currently = labeled_set.contains(id);
-        if has_open && !currently {
-            out.push(Change::Add(id.to_string()));
-        } else if !has_open && currently {
-            out.push(Change::Remove(id.to_string()));
-        }
-    }
-    out
-}
 
 /// `red_trackers.rs` `decide`: trackers whose every `blocks` dependency is LANDED, with those.
 pub fn landed_red_trackers(v: &View, label: &str) -> Vec<(String, Vec<String>)> {
@@ -361,39 +192,3 @@ pub fn red_tracker_reason(fixes: &[String]) -> String {
 // ---------------------------------------------------------------------------------------------
 // CHECK 8 (`judge.rs`).
 
-/// How many open plan beads judgement is shown.
-pub const REFLECT_IDS: usize = 25;
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Judge {
-    Yes,
-    Cooldown,
-    No,
-}
-
-/// lib.sh `check8_should_judge`: judge only a starved plan where nothing moved this pass,
-/// at most once per `every` seconds.
-pub fn should_judge(
-    plan_ready: Option<usize>,
-    plan_inprog: usize,
-    n_open: usize,
-    progressed: u32,
-    last: i64,
-    now: i64,
-    every: i64,
-) -> Judge {
-    let Some(plan_ready) = plan_ready else {
-        return Judge::No;
-    };
-    if plan_ready > 0 {
-        return Judge::No;
-    }
-    if plan_inprog == 0 && n_open > 0 && progressed == 0 {
-        return if now - last < every {
-            Judge::Cooldown
-        } else {
-            Judge::Yes
-        };
-    }
-    Judge::No
-}

@@ -2,7 +2,7 @@
 //!
 //! Pattern P2 of [[scheduler-consolidation-2026-11-03]] (§1 row A `sentinel`). Today: `sentinel` with no
 //! flag, the full pass `Sentinel::full` (`sentinel/src/pass.rs:445-532`). Paths are relative to
-//! `spira-releases/current/`. CHECK 7 is not this task's: it hands off to [[sentinel-call]].
+//! `spira-releases/current/`. The call hand-off is not this task's: the `call-wanted` decider emits it to [[sentinel-call]].
 //!
 //! **Code vs catalogue.** No `dwarf-launch` child exists (the call is [[sentinel-call]]'s
 //! `systemd-run`); the pass *does* start a long leg the catalogue omits: CHECK 6 dispatches
@@ -23,29 +23,23 @@
 //! | `beads` (content: labels, deps, titles) | `bd list --all --limit 0` cached by `dolt_hashof_db()` fingerprint (`store.rs:119,261-279`) | `content list` over the S7 `LcClient` |
 //! | `ready_raw` | `bd ready …` (`store.rs:75-97`) | S7b ready projection |
 //! | `rows` (state, holds, holder, lease, stack) | `spira-lc list`, once per pass (`lifecycle.rs:156-190`) | `LcClient::list` |
-//! | `plan_ready` | `spira-claim ready-count <scope,plan>` (`pass.rs:613-621`) | spira-claim library over the ready projection |
 //! | `live` | `systemctl --user list-units spira-dwarf-*` (`pass.rs:624-655`) | `unit.facts` (S6) |
 //! | `holder_alive[id]` | `hel holder-alive <id>` (`detect.rs:345-349`) | hel library `holder_alive` |
 //! | `session_gone[holder]` | `spira_config::session::session_gone` (`lifecycle.rs:336`) | library, unchanged |
 //! | `landing_status` | `$SPIRA_RUN/landing.status`, `landing.progress` (`dispatch.rs:177-236`) | the `landing` task's carried state / `unit.ran` body (unverified shape) |
 //! | `landing_active` | `systemctl is-active spira-landing` (`dispatch.rs:58-71`) | `unit.facts` |
-//! | `pilgrimages` | the epic check (`pass.rs:554-570`) | pilgrimage library verb |
 //! | `skew`, `world` | `release_skew` (`call.rs:467-485`) | library |
-//! | `inference_last` | `$SPIRA_RUN/inference.cooldown` (`judge.rs:54-59`) | carried state |
 //!
 //! Before any CAS write the row is re-read live: `spira-lc show` (`lifecycle.rs:223-235`) → `LcClient::show`.
 //!
 //! ## Decide
 //!
-//! `decide(carry, snap) -> (carry, Vec<Act>)`, the checks in today's order (`pass.rs:486-523`):
-//! CHECK 1 pilgrimages; 2 wait-hold + stale-lease reap (`wait_decisions`, `stale_leases`,
-//! `lifecycle.rs:288-361`); 2c inconsistent rows, detect only (`lifecycle.rs:386-400`);
-//! 2d stale ask holds, stack conflicts, starvation (`holds.rs:122-154`); 3 recompute-blocked when
-//! starved (`pass.rs:591-607`); 6 landing dispatch (`dispatch.rs:177-300`);
-//! 3b queue waiters (`waiters.rs:120-215`); 3c open children (`open_children.rs:116`), red trackers
-//! (`red_trackers.rs:34-52`); 7 → `call.wanted`; 8 judgement (`judge.rs:47-95`, `should_judge`).
-//! Carry: `inference_last`, `land_escalated_at` (`dispatch.rs:141-145`), `roster_warned`
-//! (`pass.rs:658-684`), `starved_asked`, `recomputed`. Fixtures: `sentinel/src/tests.rs` (1,310 lines) and each module's tests.
+//! `decide(carry, snap) -> (carry, Vec<Act>)`: CHECK 2 wait-hold + stale-lease reap
+//! (`wait_decisions`, `stale_leases`, `lifecycle.rs:288-361`); 2d stale ask holds (`holds.rs:122-154`);
+//! 6 landing dispatch (`dispatch.rs:177-300`); 3b queue waiters (`waiters.rs:120-215`); 3c red
+//! trackers (`red_trackers.rs:34-52`). CHECK 1, 2c, 2d's stack conflicts and starvation, 3, 3c's
+//! open children, 7 and 8 are deciders under `deciders/`; this task hosts their runners.
+//! Carry: `land_escalated_at` (`dispatch.rs:141-145`), `roster_warned` (`pass.rs:658-684`).
 //!
 //! ## Act
 //!
@@ -55,15 +49,11 @@
 //! | `sentinel-pass.lc_hold` / `.lc_unhold` (`waiters.rs:88-118`) | store | 5 s | `(id, kind)` | — (fire-and-forget today) |
 //! | `sentinel-pass.lc_fact` (`spira-lc fact add … reclaimed`, `lifecycle.rs:368-383`) | store | 5 s | `(id, kind, cause, pass)` | — |
 //! | `sentinel-pass.lc_close` (`lifecycle_row::close_with`, `red_trackers.rs:46`) | store | 5 s | id | non-terminal fixes |
-//! | `sentinel-pass.content_label` / `.content_note` (bd `label add/remove`, `note`: `holds.rs:137`, `open_children.rs:161-172`, `waiters.rs:153-215`, `lifecycle.rs:355`) | store | 5 s | `(id, label, op)` / `(id, note-hash)` | — |
-//! | `sentinel-pass.recompute_blocked` (`bd recompute-blocked`, `pass.rs:600`) | store | 30 s (unverified) | pass id | not starved; inputs unchanged since the last recompute |
+//! | `sentinel-pass.content_label` / `.content_note` (bd `label add/remove`, `note`: `holds.rs:137`, `waiters.rs:153-215`, `lifecycle.rs:355`) | store | 5 s | `(id, label, op)` / `(id, note-hash)` | — |
 //! | `sentinel-pass.stop_holder` (`hel stop-holder`, `lifecycle.rs:364-366`) | unit (`unit.stop`) | 30 s | bead id | holder still alive after stop → no reclaim |
 //! | `sentinel-pass.stop_doomed` (`dwarf::stop::request`; requested by the `doomed-stop` decider, run here) | store | 5 s | `(bead, prereq, tip)` | row no longer WORKING on that stack; stop already pending |
 //! | `sentinel-pass.landing_start` (`unit.start` of `spira-landing` → `landing-pass land`, `RuntimeMaxSec=SPIRA_LAND_MAXSEC`, `dispatch.rs:241-290`) | unit | 10 s | unit name `SPIRA_LAND_UNIT` | already active; skew |
-//! | `sentinel-pass.pilgrimage_close` (`pass.rs:555`) | store | 30 s (unverified) | pass id | — |
 //! | `sentinel-pass.ask` (`mail send concierge --kind question`, `pass.rs:258-293`; land escalation `dispatch.rs:135-163`) | store | 5 s | subject; refused while an open ask carries it (`pass.rs:300-327`) | cooldown `SPIRA_LAND_ESCALATE_EVERY` |
-//! | `sentinel-pass.incident_event` (lib.sh `event` seam: `queue.starved`, `holds.rs:113-119`) | store | 5 s | `(kind, target, title)` | already asked while the finding stands |
-//! | `sentinel-pass.reflect` (`unit.start` of the reflect leg over the ids, `judge.rs:76-92`) | unit | 10 s | cooldown window | in cooldown; progressed > 0 |
 //! | `sentinel-pass.phase_metric` (`tsd-write --family sentinel-phase`, `pass.rs:177-207`) | host (in-process otel) | 1 s | `(pass, check)` | — |
 //! | `sentinel-pass.alarm` (an incident raised or its held references cleared, for the checks that left the probe as deciders) | store | 30 s | `(reference, now)` | the intake's own state says the reference is not due |
 //! | `sentinel-pass.condition` (a host check's standing condition raised unless an unfinished bead holds it, or cleared with the beads that held it) | store | 30 s | `(reference, now)` | an unfinished bead already holds it |
@@ -72,7 +62,6 @@
 //! | `sentinel-pass.deploy` (deploy-fault-check's retry, or the clear of a marker the release in force carries) | host | the build timeout | `(repo, head, now)` | another activation holds the lock; the marker names another head |
 //! | `sentinel-pass.host_section` (the pressure band and the host section published) | host | 30 s | now | — |
 //! | `sentinel-pass.throttle` (the queue throttle's stamp written or removed, its topic said) | host | 30 s | `(engage or lift, now)` | — |
-//! | emits `call.wanted` to [[sentinel-call]] | — (Emit) | — | pass id | — |
 //!
 //! ## States
 //!
@@ -100,38 +89,22 @@
 //!
 //! `spira-sentinel-prod.service`/`.timer`, `world guard`; ~280 children/pass: `bd` (list, ready, sql,
 //! label, note, close, recompute-blocked), `spira-lc` (list, show, event, fact, hold, unhold),
-//! `spira-claim ready-count`, `hel holder-alive/stop-holder`, `systemctl`, `systemd-run`, `tsd-write`,
-//! the epic check, the reflect leg, `mail`, `bash -c lib.sh` (probe +
-//! seams). Keys (`cfg.rs:224-247,425-476`): `SPIRA_RUN`, `SPIRA_DB`, `SPIRA_SCOPE_LABEL`,
-//! `SPIRA_ASK_LABEL`, `SPIRA_NO_LOOP_LABEL`, `SPIRA_QUEUE_WAIT_LABEL`, `SPIRA_OPEN_CHILDREN_LABEL`,
+//! `hel holder-alive/stop-holder`, `systemctl`, `systemd-run`, `tsd-write`,
+//! `mail`, `bash -c lib.sh` (probe +
+//! seams). Keys (`cfg.rs:224-247,425-476`): `SPIRA_RUN`, `SPIRA_DB`, `SPIRA_ASK_LABEL`,
+//! `SPIRA_QUEUE_WAIT_LABEL`,
 //! `SPIRA_RED_TRACKER_LABEL`, `SPIRA_WORK_CLOSE_TYPES`, `SPIRA_RECLAIM_GRACE_SECS`, `SPIRA_LAND_MAXSEC`,
-//! `SPIRA_LAND_UNIT`, `SPIRA_LAND_STALE`, `SPIRA_LAND_ESCALATE_EVERY`, `SPIRA_INFERENCE_EVERY`,
+//! `SPIRA_LAND_UNIT`, `SPIRA_LAND_STALE`, `SPIRA_LAND_ESCALATE_EVERY`,
 //! `SPIRA_SENTINEL_PASS_TARGET_SECS`, `SPIRA_SKIP_RECLAIM`, `SPIRA_REPO_MAP`, `SPIRA_GH`, `SPIRA_BATCH_MAXPAR`.
 //!
 //! ## The port
 //!
-//! Every check of the pass, in today's order, over the sentinel library's pure entries:
-//! CHECK 1 (`sentinel::pilgrimage`: the label-scoped epics of the
-//! content rows, a live unlanded push-mode child branch read in the probe defers, the marker is
-//! the carry's `announced`, dropped when the epic grows or its close fails); CHECK 2's reaper
-//! (`sentinel::checks::stale_leases`: a live holder is stopped and reclaimed on a later pass, a
-//! dead one reclaimed now); 2c (`checks::inconsistent`, detect only: the carry's
-//! `inconsistent`, journaled when it changes); 2d (`pass_checks::stale_ask_holds`, the
-//! `AskWithdrawn` event and the ask label off; `stale_conflicts` and `starvation` as
-//! `queue.starved` events, each asked for once while it stands: the carry's `starved_asked`);
-//! 3 (`should_recompute`, once per change of its inputs: the carry's `recomputed`); 6 (the landing leg as a unit under
+//! CHECK 2's reaper (`sentinel::checks::stale_leases`: a live holder is stopped and reclaimed on
+//! a later pass, a dead one reclaimed now); 2d (`pass_checks::stale_ask_holds`, the
+//! `AskWithdrawn` event and the ask label off); 6 (the landing leg as a unit under
 //! `landing_props` — `RuntimeMaxSec=SPIRA_LAND_MAXSEC`, output appended to `landing.log`, as
-//! `systemd-run` started it — matched back by `UnitRan::key_for`); 3b (queue waiters); 3c (`open_children` over the claimable rows in scope plus the
-//! claim's ready answer, `landed_red_trackers` closed); 7's hand-off; and 8
-//! (`should_judge` with the carry's cooldown, the leg `spira-runtime reflect <ids>`, in
-//! `sentinel::reflect`, started as a unit appending to `reflect.log`).
-//! CHECK 2d's starvation and CHECK 8 leave out work `hold_review::parked_until` calls parked.
-//!
-//! The label and note writes go through the store's doors; `recompute-blocked`
-//! has no door yet, so CHECK 3's act refuses naming the verb rather than fork bd. CHECK 1's
-//! subscribers are `SPIRA_DEFAULT_WATCHERS` (else the operator): the per-epic `spira.watch.*`
-//! keys lived in bd's kv, which the store does not serve, so an epic silenced there is not
-//! silenced here.
+//! `systemd-run` started it — matched back by `UnitRan::key_for`); 3b (queue waiters); 3c
+//! (`landed_red_trackers` closed).
 //!
 //! ## Reverse
 //!
@@ -151,7 +124,6 @@ use spira_store::lc_call::{LcClient, ThreadReads};
 
 use crate::held_inputs::{held_registry, stamp};
 use crate::hold_review;
-use crate::sentinel_call::{self, ReadAt};
 use crate::view_reads;
 use task_kernel::shape::{self as kit, Act, Shape};
 
@@ -159,8 +131,6 @@ pub const NAME: &str = task_kernel::answers::SENTINEL_PASS;
 pub const STREAM: &str = "task.sentinel-pass";
 pub const TICK: EventKindTag = "sentinel-pass.tick";
 pub const STATE: EventKindTag = "sentinel-pass.state";
-/// CHECK 7's hand-off to [`crate::sentinel_call`], emitted instead of running the call.
-pub const CALL_WANTED: EventKindTag = crate::sentinel_call::CALL_WANTED;
 /// The landing leg CHECK 6 starts as a transient unit: its key under the naming rule.
 pub const LANDING_UNIT: &str = "spira-landing";
 pub const LANDING_KEY: &str = "landing";
@@ -222,8 +192,8 @@ pub const ACTS: &[(&str, u64)] = &[
     (DEPLOY, deciders::host_checks_wire::DEPLOY_DEADLINE_MS),
     (HOST_SECTION, deciders::sentinel_wire::ACT_DEADLINE_MS),
 ];
-/// Hand-offs decide returns as acts that are emitted, not run: CHECK 7 wants a call.
-pub const EMITS: &[EventKindTag] = &[CALL_WANTED];
+/// Hand-offs decide returns as acts that are emitted, not run: none.
+pub const EMITS: &[EventKindTag] = &[];
 pub const EFFECTS: &[&str] = &[
     OBSERVE,
     LC_EVENT,
@@ -253,11 +223,8 @@ pub const EFFECTS: &[&str] = &[
 pub const KEYS: &[&str] = &[
     "SPIRA_RUN",
     "SPIRA_DB",
-    "SPIRA_SCOPE_LABEL",
     "SPIRA_ASK_LABEL",
-    "SPIRA_NO_LOOP_LABEL",
     "SPIRA_QUEUE_WAIT_LABEL",
-    "SPIRA_OPEN_CHILDREN_LABEL",
     "SPIRA_RED_TRACKER_LABEL",
     "SPIRA_WORK_CLOSE_TYPES",
     "SPIRA_RECLAIM_GRACE_SECS",
@@ -270,14 +237,11 @@ pub const KEYS: &[&str] = &[
     "SPIRA_GH",
     "SPIRA_BATCH_MAXPAR",
     "SPIRA_OPERATOR_ACTOR",
+    "SPIRA_SKIP_RECLAIM",
 ];
 pub const UNREGISTERED: &[&str] = &[
     "SPIRA_LAND_UNIT",
-    "SPIRA_INFERENCE_EVERY",
     "SPIRA_SENTINEL_PASS_TARGET_SECS",
-    "SPIRA_SKIP_RECLAIM",
-    "SPIRA_EPIC_LABELS",
-    "SPIRA_DEFAULT_WATCHERS",
 ];
 
 pub const SHAPE: Shape = Shape {
@@ -349,14 +313,9 @@ pub struct LandingStatus {
 #[serde(default)]
 pub struct Labels {
     pub queue_wait: String,
-    /// `SPIRA_ASK_LABEL` (CHECK 2d), `SPIRA_SCOPE_LABEL` (the plan and the scoped ready set),
-    /// `SPIRA_OPEN_CHILDREN_LABEL` and `SPIRA_RED_TRACKER_LABEL` (CHECK 3c).
+    /// `SPIRA_ASK_LABEL` (CHECK 2d) and `SPIRA_RED_TRACKER_LABEL` (CHECK 3c).
     pub ask: String,
-    pub scope: String,
-    pub open_children: String,
     pub red_tracker: String,
-    /// `SPIRA_EPIC_LABELS`, AND-scoped: CHECK 1's partition.
-    pub epics: Vec<String>,
 }
 
 /// The observe snapshot. `beads` or `rows` that could not be read are `None`: no lifecycle
@@ -371,7 +330,6 @@ pub struct Snapshot {
     pub rejudge: Vec<String>,
     /// When the next deny-list row lapses, unix ms, while a REWORK red could be overturned by it.
     pub deny_expiry_ms: Option<u64>,
-    pub plan_ready: Option<u32>,
     pub live: Vec<String>,
     pub holder_alive: BTreeMap<String, bool>,
     pub session_gone: BTreeMap<String, bool>,
@@ -399,17 +357,8 @@ pub struct Snapshot {
     /// The last lines of `$SPIRA_RUN/landing.log`, quoted in the escalation.
     pub land_log_tail: String,
     pub labels: Labels,
-    /// CHECK 1: each epic's children whose push-mode branch is live and not LANDED in the
-    /// lifecycle record (`spira/<child>` in `<repo>`), for the complete epics only.
-    pub unlanded: BTreeMap<String, Vec<String>>,
-    /// CHECK 1: who a completion is announced to (`SPIRA_DEFAULT_WATCHERS`, else the operator).
-    pub watchers: Vec<String>,
     /// CHECK 2d: each repository an unmapped-repo ask hold waits on, and whether it resolves now.
     pub repo_resolves: BTreeMap<String, bool>,
-    /// CHECK 2d: each prerequisite's stack-conflict marker, (recorded tip, age in seconds).
-    pub conflict_markers: BTreeMap<String, (String, u64)>,
-    /// CHECK 8: `SPIRA_INFERENCE_EVERY`, the judgement cooldown in seconds.
-    pub inference_every_secs: u64,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
@@ -466,34 +415,13 @@ pub static TABLE: &[(State, Trigger, State)] = &[
     ),
 ];
 
-/// A `queue.starved` finding as it is remembered: what must differ for it to be asked for again.
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Finding {
-    pub kind: String,
-    pub target: String,
-    /// The title without anything that changes while the finding stands, such as a marker's age.
-    pub subject: String,
-}
-
-/// Carried between passes: the machine, the judgement cooldown, the land escalation, and what
-/// has already been said or asked for.
+/// Carried between passes: the machine, the land escalation, and what has already been warned.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Carry {
     pub state: State,
-    pub inference_last_ms: Option<u64>,
     pub land_escalated_at_ms: Option<u64>,
     pub roster_warned: Vec<String>,
-    /// CHECK 1's completion markers (`spira.landed.<epic>` in the script's kv): an epic is
-    /// announced once, and a marker is dropped when the epic grows again or its close failed.
-    pub announced: Vec<String>,
-    /// CHECK 2c's last finding: rows whose holder and state disagree, recorded when it changes.
-    pub inconsistent: Vec<String>,
-    /// CHECK 2d's standing findings already asked for; one that goes is dropped.
-    pub starved_asked: Vec<Finding>,
-    /// CHECK 3's `(plan_ready, plan_inprog, open plan beads)` at the last recompute, dropped
-    /// when the plan is read as no longer starved.
-    pub recomputed: Option<(usize, usize, usize)>,
 }
 
 pub fn step(state: State, event: Trigger) -> Result<State, String> {
@@ -555,19 +483,6 @@ fn model_bead(b: &Bead) -> sentinel::model::Bead {
     }
 }
 
-/// The plan labels (`<scope,>plan`) CHECK 3, 7 and 8 count.
-fn plan_labels(labels: &Labels) -> Vec<String> {
-    let mut out: Vec<String> = labels
-        .scope
-        .split(',')
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(str::to_string)
-        .collect();
-    out.push("plan".into());
-    out
-}
-
 /// What a store write's runner is handed.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
@@ -604,63 +519,6 @@ pub struct Write {
 
 fn act(effect: &str, key: impl Into<String>, w: Write) -> Act {
     Act::new(effect, key).with_input(serde_json::to_string(&w).unwrap_or_default())
-}
-
-/// The acts that are progress for CHECK 8: a reclaim, a withdrawn hold, a close. A
-/// recompute is not: the old pass counted it only once it freed a bead, which decide cannot know.
-fn progress(acts: &[Act]) -> u32 {
-    acts.iter()
-        .filter(|a| {
-            matches!(
-                a.effect.as_str(),
-                LC_EVENT | PILGRIMAGE_CLOSE | LC_CLOSE
-            )
-        })
-        .count() as u32
-}
-
-/// CHECK 1: each complete epic of the partition announced and closed
-/// once; a marker dropped when its epic grew again.
-fn check1(next: &mut Carry, beads: &[sentinel::model::Bead], snap: &Snapshot, acts: &mut Vec<Act>) {
-    use sentinel::pilgrimage::{self, Step};
-    let state = |id: &str| {
-        snap.rows
-            .iter()
-            .flatten()
-            .find(|r| r.id == id)
-            .map(|r| r.state.clone())
-    };
-    let epics = pilgrimage::epics(beads, &snap.labels.epics, &state);
-    let announced: std::collections::BTreeSet<String> = next.announced.iter().cloned().collect();
-    for step in pilgrimage::check(&epics, &announced, &snap.unlanded, &|_| {
-        snap.watchers.clone()
-    }) {
-        match step {
-            Step::Reopened { id } => next.announced.retain(|a| *a != id),
-            Step::Deferred { .. } => {}
-            Step::Complete {
-                id,
-                subject,
-                body,
-                total,
-                subscribers,
-            } => {
-                next.announced.push(id.clone());
-                acts.push(act(
-                    PILGRIMAGE_CLOSE,
-                    &id,
-                    Write {
-                        id: id.clone(),
-                        subject,
-                        text: body,
-                        total,
-                        subscribers,
-                        ..Write::default()
-                    },
-                ));
-            }
-        }
-    }
 }
 
 /// CHECK 2: a live holder is stopped first, and never reclaimed in the pass that stops it.
@@ -766,42 +624,8 @@ fn check2_takeovers(rows: &[LifecycleRow], snap: &Snapshot, acts: &mut Vec<Act>)
     }
 }
 
-/// `lib.sh spira_event`'s act: one incident event line. `cause` carries the
-/// finding's remembered subject, so a failed effect can be forgotten.
-fn event(f: &Finding, title: &str, detail: &str) -> Act {
-    act(
-        INCIDENT_EVENT,
-        format!("{}:{}:{title}", f.kind, f.target),
-        Write {
-            kind: f.kind.clone(),
-            id: f.target.clone(),
-            cause: f.subject.clone(),
-            subject: title.into(),
-            text: detail.into(),
-            ..Write::default()
-        },
-    )
-}
-
-/// Asks for `f` unless it already stood at the last pass, and records it as standing.
-fn announce(
-    asked: &[Finding],
-    standing: &mut Vec<Finding>,
-    f: Finding,
-    title: &str,
-    detail: &str,
-    acts: &mut Vec<Act>,
-) {
-    if !asked.contains(&f) {
-        acts.push(event(&f, title, detail));
-    }
-    standing.push(f);
-}
-
-/// CHECK 2d (`holds.rs`): stale ask holds withdrawn, stale stack conflicts and a starved
-/// queue announced once while each stands.
+/// CHECK 2d (`holds.rs`): stale ask holds withdrawn.
 fn check2d(
-    next: &mut Carry,
     rows: &[LifecycleRow],
     v: &sentinel::pass_checks::View,
     snap: &Snapshot,
@@ -845,48 +669,6 @@ fn check2d(
             ));
         }
     }
-    let marker = |id: &str| snap.conflict_markers.get(id).cloned();
-    let mut standing = vec![];
-    let finding = |target: &str, subject: &str| Finding {
-        kind: "queue.starved".into(),
-        target: target.into(),
-        subject: subject.into(),
-    };
-    for (bead, prereq, age) in pc::stale_conflicts(
-        v,
-        &marker,
-        spira_config::stack_conflict::REPORT_AGE.as_secs(),
-    ) {
-        let subject =
-            format!("{bead} is excluded from the ready set by a stack-conflict marker on {prereq}");
-        let title = format!("{subject}, {age}s old");
-        announce(&next.starved_asked, &mut standing, finding(&bead, &subject), &title, "the marker lapses on its own; the next claim attempt re-records it if the conflict stands", acts);
-    }
-    let parked: HashSet<&str> = rows
-        .iter()
-        .filter(|r| parked_until(r, now).is_some())
-        .map(|r| r.id.as_str())
-        .collect();
-    let unparked: Vec<sentinel::model::LcRow> = v
-        .rows
-        .iter()
-        .filter(|r| !parked.contains(r.bead_id.as_str()))
-        .cloned()
-        .collect();
-    let (held, ready, starved) = pc::starvation(&unparked);
-    if starved {
-        let title =
-            format!("{held} of {ready} READY beads are held — the builder queue is starved");
-        announce(
-            &next.starved_asked,
-            &mut standing,
-            finding("-", &title),
-            &title,
-            "withdraw holds whose cause is gone: spira-lc list --hold ask",
-            acts,
-        );
-    }
-    next.starved_asked = standing;
 }
 
 /// CHECK 3b: queue waiters.
@@ -969,46 +751,9 @@ fn check3b(
     }
 }
 
-/// CHECK 3c (`open_children.rs`, `red_trackers.rs`): the open-children label over the scoped
-/// ready set (the claimable rows in scope, and the claim's ready answer), and the red trackers
-/// whose every fix landed closed.
-fn check3c(v: &sentinel::pass_checks::View, snap: &Snapshot, acts: &mut Vec<Act>) {
-    use sentinel::pass_checks::{self as pc, Change};
-    let scope = &snap.labels.scope;
-    let in_scope = |id: &str| scope.is_empty() || v.get(id).is_some_and(|b| b.has(scope));
-    let mut ready: Vec<String> = snap
-        .ready_raw
-        .iter()
-        .filter(|id| in_scope(id))
-        .cloned()
-        .collect();
-    ready.extend(
-        v.rows
-            .iter()
-            .filter(|r| {
-                spira_store::lc_state::is_claimable(&r.state)
-                    && in_scope(&r.bead_id)
-                    && !snap.ready_raw.contains(&r.bead_id)
-            })
-            .map(|r| r.bead_id.clone()),
-    );
-    let label = &snap.labels.open_children;
-    for c in pc::open_children(v, &ready, label) {
-        let (id, op) = match c {
-            Change::Add(id) => (id, "add"),
-            Change::Remove(id) => (id, "remove"),
-        };
-        acts.push(act(
-            CONTENT_LABEL,
-            format!("{id}:{label}:{op}"),
-            Write {
-                id,
-                label: label.clone(),
-                op: op.into(),
-                ..Write::default()
-            },
-        ));
-    }
+/// CHECK 3c (`red_trackers.rs`): the red trackers whose every fix landed closed.
+fn landed_trackers(v: &sentinel::pass_checks::View, snap: &Snapshot, acts: &mut Vec<Act>) {
+    use sentinel::pass_checks as pc;
     for (id, fixes) in pc::landed_red_trackers(v, &snap.labels.red_tracker) {
         acts.push(act(
             LC_CLOSE,
@@ -1128,19 +873,15 @@ fn land_escalate(carry: &Carry, next: &mut Carry, snap: &Snapshot, acts: &mut Ve
     next.land_escalated_at_ms = Some(snap.now_ms);
 }
 
-/// The checks in today's order (1, 2, 2b, 2c, 2d, 3, 6, 3b, 3c, 7, 8), from the snapshot alone.
+/// The checks that stay in this pass (2, 2b, 2d, 6, 3b, 3c's red trackers), from the snapshot alone.
 pub fn decide(carry: &Carry, snap: &Snapshot) -> (Carry, Vec<Act>) {
-    use sentinel::pass_checks::{self as pc, Judge};
+    use sentinel::pass_checks as pc;
     let mut acts = vec![];
     let mut next = carry.clone();
     let now = (snap.now_ms / 1000) as i64;
     let mut landing = false;
     let beads: Vec<sentinel::model::Bead> = snap.beads.iter().flatten().map(model_bead).collect();
-    // CHECK 1.
-    if snap.beads.is_some() {
-        check1(&mut next, &beads, snap, &mut acts);
-    }
-    // CHECK 2, 2b, 2c, 2d over the lifecycle rows; unreadable rows decide nothing about them.
+    // CHECK 2, 2b, 2d over the lifecycle rows; unreadable rows decide nothing about them.
     let lc: Vec<sentinel::model::LcRow> = snap.rows.iter().flatten().map(lc_row).collect();
     let view = pc::View::new(&beads, &lc);
     if let Some(rows) = &snap.rows {
@@ -1150,34 +891,9 @@ pub fn decide(carry: &Carry, snap: &Snapshot) -> (Carry, Vec<Act>) {
         }
     }
     if let Some(rows) = &snap.rows {
-        next.inconsistent = sentinel::checks::inconsistent(&lc);
         if snap.beads.is_some() {
-            check2d(&mut next, rows, &view, snap, now, &mut acts);
+            check2d(rows, &view, snap, now, &mut acts);
         }
-    }
-    // CHECK 3: the starved plan's stale blocked flags.
-    let plan = plan_labels(&snap.labels);
-    let open_plan = if snap.skip_reclaim {
-        vec![]
-    } else {
-        pc::plan_open(&view, &plan)
-    };
-    let plan_inprog = if snap.skip_reclaim {
-        0
-    } else {
-        pc::plan_inprog(&view, &plan)
-    };
-    let plan_ready = snap.plan_ready.map(|n| n as usize);
-    if snap.rows.is_some() && snap.beads.is_some() && plan_ready.is_some() {
-        let starved =
-            pc::should_recompute(snap.skip_reclaim, plan_ready, plan_inprog, open_plan.len());
-        let inputs = plan_ready
-            .filter(|_| starved)
-            .map(|ready| (ready, plan_inprog, open_plan.len()));
-        if inputs.is_some() && inputs != carry.recomputed {
-            acts.push(Act::new(RECOMPUTE_BLOCKED, format!("recompute:{now}")));
-        }
-        next.recomputed = inputs;
     }
     // CHECK 6: the landing leg, unless one is in flight or this is not the current release.
     if snap.world_running && snap.skew.is_none() && !snap.landing_active && landable_work(snap) {
@@ -1194,52 +910,10 @@ pub fn decide(carry: &Carry, snap: &Snapshot) -> (Carry, Vec<Act>) {
         landing = true;
     }
     land_escalate(carry, &mut next, snap, &mut acts);
-    // CHECK 3b and 3c.
+    // CHECK 3b and 3c's red trackers.
     if let (Some(rows), Some(content)) = (&snap.rows, &snap.beads) {
         check3b(content, rows, &lc, snap, &mut acts);
-        check3c(&view, snap, &mut acts);
-    }
-    // CHECK 7: plan beads ready hand off to the call.
-    if snap.plan_ready.is_some_and(|n| n > 0) {
-        acts.push(
-            Act::new(CALL_WANTED, format!("plan_ready:{now}"))
-                .with_input(serde_json::json!({"plan_ready": snap.plan_ready}).to_string()),
-        );
-    }
-    // CHECK 8: judgement, when the plan is starved and nothing moved, once per cooldown.
-    let parked: HashSet<&str> = snap
-        .rows
-        .iter()
-        .flatten()
-        .filter(|r| parked_until(r, now).is_some())
-        .map(|r| r.id.as_str())
-        .collect();
-    let stuck: Vec<&String> = open_plan
-        .iter()
-        .filter(|id| !parked.contains(id.as_str()))
-        .collect();
-    let last = carry.inference_last_ms.map_or(0, |ms| (ms / 1000) as i64);
-    if snap.rows.is_some()
-        && pc::should_judge(
-            plan_ready,
-            plan_inprog,
-            stuck.len(),
-            progress(&acts),
-            last,
-            now,
-            snap.inference_every_secs as i64,
-        ) == Judge::Yes
-    {
-        next.inference_last_ms = Some(snap.now_ms);
-        let ids: Vec<String> = stuck.into_iter().take(pc::REFLECT_IDS).cloned().collect();
-        acts.push(act(
-            REFLECT,
-            format!("reflect:{now}"),
-            Write {
-                ids,
-                ..Write::default()
-            },
-        ));
+        landed_trackers(&view, snap, &mut acts);
     }
     next.state = if landing {
         State::AwaitingLanding
@@ -1295,13 +969,8 @@ impl SentinelPass {
 
 const ROW_PARTS: &[runtime::rows::Part] = &[
     runtime::rows::Part::Field("state"),
-    runtime::rows::Part::Field("inference_last_ms"),
     runtime::rows::Part::Field("land_escalated_at_ms"),
     runtime::rows::Part::Field("roster_warned"),
-    runtime::rows::Part::Field("announced"),
-    runtime::rows::Part::Field("inconsistent"),
-    runtime::rows::Part::Field("starved_asked"),
-    runtime::rows::Part::Field("recomputed"),
 ];
 
 impl Handler for SentinelPass {
@@ -1331,25 +1000,8 @@ impl Handler for SentinelPass {
             }
             return self.observe(&carry);
         }
-        // A failed CHECK 1 close or CHECK 2d incident is forgotten so a later pass retries it. A
-        // failed recompute is not: retrying every pass is the repeat its record stops.
         if ev.kind.tag != EFFECT_SUCCEEDED {
-            let Some(spec) = task_kernel::answers::answered_spec(view, ev)
-                .filter(|s| s.name == PILGRIMAGE_CLOSE || s.name == INCIDENT_EVENT)
-            else {
-                return vec![];
-            };
-            let Ok(w) = serde_json::from_str::<Write>(&spec.input) else {
-                return vec![];
-            };
-            let mut next = carry.clone();
-            if spec.name == PILGRIMAGE_CLOSE {
-                next.announced.retain(|a| *a != w.id);
-            } else {
-                next.starved_asked
-                    .retain(|f| (&f.kind, &f.target, &f.subject) != (&w.kind, &w.id, &w.cause));
-            }
-            return kit::commands(&SHAPE, ACTS, EMITS, &carry, &next, vec![]);
+            return vec![];
         }
         let Some(snap) = kit::observed::<Snapshot>(&SHAPE, view, ev) else {
             return vec![];
@@ -1365,8 +1017,7 @@ impl Handler for SentinelPass {
 }
 
 /// The first time after the snapshot's `now_ms` that a clock the pass is under changes what it does: a working
-/// bead's lease and its reclaim grace, a stale ask hold, a land that has gone stale or may be escalated again, the
-/// inference cooldown and a stack-conflict marker coming to report age.
+/// bead's lease and its reclaim grace, a stale ask hold, and a land that has gone stale or may be escalated again.
 pub fn next_due(snap: &Snapshot, next: &Carry) -> Option<u64> {
     let (now, grace_ms) = (snap.now_ms, snap.reclaim_grace_secs * 1000);
     let mut at = vec![];
@@ -1393,17 +1044,6 @@ pub fn next_due(snap: &Snapshot, next: &Carry) -> Option<u64> {
         });
     }
     at.extend(snap.deny_expiry_ms);
-    at.extend(
-        next.inference_last_ms
-            .map(|last| last + snap.inference_every_secs * 1000),
-    );
-    let report = spira_config::stack_conflict::REPORT_AGE.as_secs();
-    at.extend(
-        snap.conflict_markers
-            .values()
-            .filter(|(_, age)| *age < report)
-            .map(|(_, age)| now + (report - age) * 1000),
-    );
     at.into_iter().filter(|t| *t > now).min()
 }
 
@@ -1414,12 +1054,10 @@ fn client<E: Host>(e: &E, deadline_ms: u64) -> LcClient {
     LcClient::socket(e.lc_socket()).within(std::time::Duration::from_millis(deadline_ms))
 }
 
-/// The beads a pass decides over: the open ones, every child of an open epic carrying `epic_labels`
-/// (a closed child still counts toward its epic), and any live-row bead the open list lacks.
+/// The beads a pass decides over: the open ones and any live-row bead the open list lacks.
 /// Never the whole history; `None` when any of it is unreadable.
 pub fn beads_on(
     lc: &LcClient,
-    epic_labels: &[String],
     live_ids: &[String],
 ) -> Option<Vec<sentinel::model::Bead>> {
     let read = |args: &[&str]| {
@@ -1437,9 +1075,6 @@ pub fn beads_on(
     let mut beads = read(&[])?;
     let mut have: std::collections::HashSet<String> = beads.iter().map(|b| b.id.clone()).collect();
     let mut extra = Vec::new();
-    for epic in sentinel::pilgrimage::epics(&beads, epic_labels, &|_| None) {
-        extra.extend(read(&["--all", "--parent", &epic.id])?);
-    }
     let missing: Vec<&str> = live_ids
         .iter()
         .map(String::as_str)
@@ -1557,78 +1192,11 @@ fn branch_tip(root: &std::path::Path, id: &str) -> Option<String> {
     })
 }
 
-fn push_branch_present(root: &std::path::Path, child: &str) -> bool {
-    let name = format!("refs/heads/spira/{child}");
-    let ask = || {
-        Ok(git_refs::sha_of(root, &name).is_some()
-            || crate::gate_worker::git_out(root, &["show-ref", "--verify", "--quiet", &name], 10)
-                .is_ok_and(|(code, _, _)| code == Some(0)))
-    };
-    match git_refs::refs_digest(root) {
-        Some(digest) => git_refs::held(
-            root,
-            &format!("spira-pass show-ref {child}"),
-            &digest.to_string(),
-            ask,
-        )
-        .unwrap_or(false),
-        None => ask().unwrap_or(false),
-    }
-}
-
-/// The ready count of the plan pool: the held one while the claim's inputs are as it was read under.
-fn plan_ready<E: Host>(
-    e: &E,
-    pinned: &BTreeMap<String, String>,
-    plan: &str,
-    now_s: i64,
-    read: impl FnOnce() -> Option<u32>,
-) -> Option<u32> {
-    static HELD: std::sync::Mutex<Option<(ReadAt, String, Option<u32>)>> =
-        std::sync::Mutex::new(None);
-    let rev = store_view::shared().and_then(|v| v.claim_rev());
-    let local = rev.and_then(|_| sentinel_call::local_key(e, pinned).ok());
-    let (Some(rev), Some(local)) = (rev, local) else {
-        return read();
-    };
-    let hit = HELD
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .as_ref()
-        .filter(|(at, held_plan, _)| held_plan == plan && at.holds_for(rev, &local, now_s, sentinel_call::reader_stamp()))
-        .map(|(_, _, n)| *n);
-    if let Some(n) = hit {
-        return n;
-    }
-    let n = read();
-    if n.is_some() {
-        let at = ReadAt {
-            rev,
-            local,
-            until_s: sentinel::claim::TickView::next_due(now_s),
-            reader: sentinel_call::reader_stamp(),
-        };
-        *HELD.lock().unwrap_or_else(|e| e.into_inner()) = Some((at, plan.to_string(), n));
-    }
-    n
-}
-
-/// The unit moves, and while a started dwarf settles the clock in tens of seconds: what the detectors that read units decide from.
-/// `sentinel-pass.observe`: the content and lifecycle rows over `LcClient`, the plan pool's
-/// ready count from spira-claim in-process, the holders from hel, the landing leg from the
-/// unit manager, and the world and release gates.
+/// `sentinel-pass.observe`: the content and lifecycle rows over `LcClient`, the holders from
+/// hel, the landing leg from the unit manager, and the world and release gates.
 pub fn observe<E: Host>(e: &E, input: &str) -> Result<String, String> {
     let req: ObserveIn = serde_json::from_str(input).unwrap_or_default();
     let pin = |k: &str| req.pinned.get(k).cloned().unwrap_or_default();
-    let env = |k: &str| std::env::var(k).ok().filter(|v| !v.is_empty());
-    let list = |s: &str| {
-        s.split(',')
-            .map(str::trim)
-            .filter(|x| !x.is_empty())
-            .map(str::to_string)
-            .collect::<Vec<_>>()
-    };
-    let _one_view = sentinel::claim::TickView::begin();
     let _held_reads = ThreadReads::begin(view_reads::from_view);
     let lc = client(e, 5_000);
     let run = e.run_dir().to_path_buf();
@@ -1641,7 +1209,7 @@ pub fn observe<E: Host>(e: &E, input: &str) -> Result<String, String> {
             .trim()
             .parse()
             .unwrap_or(10_800),
-        skip_reclaim: env("SPIRA_SKIP_RECLAIM").as_deref() == Some("1"),
+        skip_reclaim: pin("SPIRA_SKIP_RECLAIM").trim() == "1",
         land_maxsec: pin("SPIRA_LAND_MAXSEC").trim().parse().unwrap_or(0),
         land_log_cap_mb: pin("SPIRA_LANDING_LOG_CAP_MB").trim().parse().unwrap_or(32),
         land_log_keep: pin("SPIRA_LANDING_LOG_KEEP").trim().parse().unwrap_or(8),
@@ -1654,17 +1222,8 @@ pub fn observe<E: Host>(e: &E, input: &str) -> Result<String, String> {
         labels: Labels {
             queue_wait: pin("SPIRA_QUEUE_WAIT_LABEL"),
             ask: pin("SPIRA_ASK_LABEL"),
-            scope: pin("SPIRA_SCOPE_LABEL"),
-            open_children: pin("SPIRA_OPEN_CHILDREN_LABEL"),
             red_tracker: pin("SPIRA_RED_TRACKER_LABEL"),
-            epics: list(&env("SPIRA_EPIC_LABELS").unwrap_or_else(|| "spira".into())),
         },
-        watchers: list(
-            &env("SPIRA_DEFAULT_WATCHERS").unwrap_or_else(|| pin("SPIRA_OPERATOR_ACTOR")),
-        ),
-        inference_every_secs: env("SPIRA_INFERENCE_EVERY")
-            .and_then(|v| v.trim().parse().ok())
-            .unwrap_or(3_600),
         ..Snapshot::default()
     };
     snap.skew = std::env::var(spira_config::RELEASE_ENV)
@@ -1707,7 +1266,7 @@ pub fn observe<E: Host>(e: &E, input: &str) -> Result<String, String> {
     let listed_raises = crate::hold_review::manual_raises(listed.as_deref().unwrap_or_default());
     let mut rows = listed.and_then(|t| sentinel::model::parse_lc_rows(&t).ok());
     let live_ids: Vec<String> = rows.iter().flatten().map(|r| r.bead_id.clone()).collect();
-    let content = beads_on(&lc, &snap.labels.epics, &live_ids);
+    let content = beads_on(&lc, &live_ids);
     snap.beads = content.as_ref().map(|v| {
         v.iter()
             .map(|b| {
@@ -1743,11 +1302,6 @@ pub fn observe<E: Host>(e: &E, input: &str) -> Result<String, String> {
             sentinel::pass_checks::unread_blockers(beads, &snap.labels.red_tracker, &|id| {
                 known.contains(id)
             });
-        ids.extend(
-            sentinel::pilgrimage::open_epic_children(beads, &snap.labels.epics)
-                .into_iter()
-                .filter(|id| !known.contains(id)),
-        );
         ids.sort();
         ids.dedup();
         if !ids.is_empty() {
@@ -1785,48 +1339,13 @@ pub fn observe<E: Host>(e: &E, input: &str) -> Result<String, String> {
                 );
             }
         }
-        // CHECK 2d's outside facts: whether each unmapped repo resolves now, and each prerequisite's marker.
+        // CHECK 2d's outside fact: whether each unmapped repo resolves now.
         for name in sentinel::pass_checks::unmapped_repos(rows) {
             let ok = reg
                 .as_ref()
                 .and_then(|r| r.root(&name))
                 .is_some_and(|p| std::path::Path::new(&p).join(".git").exists());
             snap.repo_resolves.insert(name, ok);
-        }
-        for p in sentinel::pass_checks::conflict_prereqs(rows) {
-            if let Some((tip, age)) = spira_config::stack_conflict::recorded(&run, &p.bead_id) {
-                snap.conflict_markers
-                    .insert(p.bead_id.clone(), (tip, age.as_secs()));
-            }
-        }
-        // CHECK 1's assertion: a complete epic's child with a live push-mode branch must be LANDED.
-        if let (Some(content), Some(reg)) = (&content, &reg) {
-            let state = |id: &str| {
-                rows.iter()
-                    .find(|r| r.bead_id == id)
-                    .map(|r| r.state.as_str())
-            };
-            let row_state = |id: &str| state(id).map(str::to_string);
-            for epic in sentinel::pilgrimage::epics(content, &snap.labels.epics, &row_state)
-                .into_iter()
-                .filter(|e| e.complete())
-            {
-                let mut live = vec![];
-                for child in &epic.children {
-                    for name in reg.names().into_iter().filter(|n| reg.land(n) == "push") {
-                        let Some(root) = reg.root(&name) else {
-                            continue;
-                        };
-                        let present = push_branch_present(std::path::Path::new(&root), child);
-                        if present && state(child) != Some("LANDED") {
-                            live.push(format!("spira/{child} in {name}"));
-                        }
-                    }
-                }
-                if !live.is_empty() {
-                    snap.unlanded.insert(epic.id, live);
-                }
-            }
         }
     }
     let mut raised = listed_raises;
@@ -1853,23 +1372,6 @@ pub fn observe<E: Host>(e: &E, input: &str) -> Result<String, String> {
                 takeover_owner: r.takeover_owner,
             })
             .collect()
-    });
-    let plan = plan_labels(&snap.labels).join(",");
-    let lookup = |k: &str| {
-        req.pinned
-            .get(k)
-            .cloned()
-            .or_else(|| spira_config::process::cfg(k).ok())
-            .or_else(|| std::env::var(k).ok())
-    };
-    let now_s = (snap.now_ms / 1000) as i64;
-    snap.plan_ready = plan_ready(e, &req.pinned, &plan, now_s, || {
-        let o = sentinel::claim::dispatch_in(
-            &["ready-count".to_string(), plan.clone()],
-            &mut std::io::empty(),
-            &lookup,
-        );
-        (o.code == 0).then(|| o.out.trim().parse().ok()).flatten()
     });
     let unitp = e.units().ok_or("no unit manager configured")?;
     let facts = unitp.facts(&landing_handle()?);
@@ -2821,7 +2323,6 @@ mod decision_tests {
             reclaim_grace_secs: 60,
             land_stale_secs: 600,
             land_escalate_every_secs: 3_600,
-            inference_every_secs: 900,
             ..Snapshot::default()
         }
     }
@@ -2946,82 +2447,6 @@ mod decision_tests {
         assert!(decide(&Carry::default(), &s).1.is_empty());
     }
 
-    #[test_id(t4cobqr)]
-    #[test]
-    fn plan_beads_ready_hand_the_call_a_wake_keyed_by_the_second() {
-        let mut s = snap();
-        s.plan_ready = Some(2);
-        let (_, acts) = decide(&Carry::default(), &s);
-        assert_eq!(effects(&acts), [CALL_WANTED]);
-        assert_eq!(acts[0].key, "plan_ready:1000");
-        s.plan_ready = Some(0);
-        assert!(!effects(&decide(&Carry::default(), &s).1).contains(&CALL_WANTED));
-    }
-
-    fn starved_plan() -> Snapshot {
-        let mut s = snap();
-        s.plan_ready = Some(0);
-        s.rows = Some(vec![row("p1", "READY")]);
-        s.beads = Some(vec![Bead {
-            id: "p1".into(),
-            title: "plan".into(),
-            labels: vec!["plan".into()],
-            status: "open".into(),
-            ..Bead::default()
-        }]);
-        s
-    }
-
-    #[test_id(tkpnkvg)]
-    #[test]
-    fn a_starved_plan_with_nothing_moving_asks_for_judgement_once_per_cooldown() {
-        let s = starved_plan();
-        let (next, acts) = decide(&Carry::default(), &s);
-        let reflect = acts
-            .iter()
-            .find(|a| a.effect == REFLECT)
-            .expect("a judgement");
-        assert_eq!(reflect.key, "reflect:1000");
-        assert_eq!(next.inference_last_ms, Some(1_000_000));
-        let again = Snapshot {
-            now_ms: 1_000_000 + 899_000,
-            ..s.clone()
-        };
-        assert!(!effects(&decide(&next, &again).1).contains(&REFLECT));
-        let later = Snapshot {
-            now_ms: 1_000_000 + 900_000,
-            ..s
-        };
-        assert!(effects(&decide(&next, &later).1).contains(&REFLECT));
-    }
-
-    #[test_id(tllsf01)]
-    #[test]
-    fn a_starved_plan_is_recomputed_once_per_unchanged_input_and_a_healed_one_forgets_it() {
-        let s = starved_plan();
-        let (first, acts) = decide(&Carry::default(), &s);
-        assert!(effects(&acts).contains(&RECOMPUTE_BLOCKED));
-        assert!(first.recomputed.is_some());
-        let (second, acts) = decide(&first, &s);
-        assert!(!effects(&acts).contains(&RECOMPUTE_BLOCKED));
-        assert_eq!(second.recomputed, first.recomputed);
-        let healed = Snapshot {
-            plan_ready: Some(3),
-            ..s
-        };
-        assert_eq!(decide(&first, &healed).0.recomputed, None);
-    }
-
-    #[test_id(t1ixkg7)]
-    #[test]
-    fn an_unread_plan_count_decides_nothing_about_the_plan() {
-        let mut s = starved_plan();
-        s.plan_ready = None;
-        let (next, acts) = decide(&Carry::default(), &s);
-        assert!(acts.is_empty(), "{acts:?}");
-        assert_eq!(next.recomputed, None);
-    }
-
     fn stale_landing() -> Snapshot {
         let mut s = snap();
         s.rows = Some(vec![row("b1", "SUBMITTED")]);
@@ -3113,17 +2538,6 @@ mod decision_tests {
         );
         s.skip_reclaim = true;
         assert_eq!(next_due(&s, &Carry::default()), None);
-    }
-
-    #[test_id(t4gr2xq)]
-    #[test]
-    fn the_next_wake_after_a_judgement_is_one_cooldown_later() {
-        let carry = Carry {
-            inference_last_ms: Some(1_200_000),
-            ..Carry::default()
-        };
-        assert_eq!(next_due(&snap(), &carry), Some(1_200_000 + 900_000));
-        assert_eq!(next_due(&snap(), &Carry::default()), None);
     }
 
     #[test_id(tna06fn)]

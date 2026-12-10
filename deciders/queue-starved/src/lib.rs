@@ -98,7 +98,7 @@ pub fn stale_conflicts(v: &View, seen: &Seen) -> Vec<(String, String, u64)> {
         for b in v
             .beads
             .iter()
-            .filter(|b| b.depends.iter().any(|d| *d == p.bead_id))
+            .filter(|b| b.depends.contains(&p.bead_id))
         {
             if v.state(&b.id).is_some_and(is_claimable) {
                 out.push((b.id.clone(), p.bead_id.clone(), *age));
