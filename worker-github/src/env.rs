@@ -7,6 +7,7 @@ use spira_config::repos::Registry;
 use spira_store::lc_call::LcClient;
 
 type Make<T> = Box<dyn Fn() -> Result<T, String> + Send + Sync>;
+type Of<A, T> = Box<dyn Fn(A) -> Result<T, String> + Send + Sync>;
 
 /// The ports one closeout drain runs on.
 pub struct ClosePorts {
@@ -28,14 +29,14 @@ pub struct Env {
     /// The home checkout the repositories are registered under.
     pub home: Make<PathBuf>,
     /// The registry `who` reads, built again only when what it reads moved.
-    pub held_registry: Box<dyn Fn(&str) -> Result<Registry, String> + Send + Sync>,
+    pub held_registry: Of<&'static str, Registry>,
     pub registry: Make<Registry>,
     /// A key that changes when any of the files does.
     pub stamp: fn(&[PathBuf]) -> String,
     /// GitHub, as `intake.gh` reads it: one credential per observe.
     pub gh_http: Box<dyn Fn() -> Box<dyn Http> + Send + Sync>,
     /// The closeout ports, mailing through the program the request pins.
-    pub closeout: Box<dyn Fn(Option<String>) -> Result<ClosePorts, String> + Send + Sync>,
+    pub closeout: Of<Option<String>, ClosePorts>,
     pub world: task_kernel::world::World,
     pub forge: runtime_watchers::forge::Forge,
 }
