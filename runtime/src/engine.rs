@@ -1786,11 +1786,12 @@ impl Engine {
         Ok(())
     }
 
-    /// Replaces the handler of task `name`, keeping its mode, plane, effects and carry. `false` when no task has that name.
-    pub fn rebind(&mut self, name: &str, handler: Box<dyn Handler>) -> bool {
+    /// Replaces the handler of task `name` and its config refusal with `rebuilt`'s, keeping its mode, plane, effects and carry. `false` when no task has that name.
+    pub fn rebind(&mut self, name: &str, rebuilt: Registration) -> bool {
         match self.regs.iter_mut().find(|r| r.name == name) {
             Some(r) => {
-                r.handler = handler;
+                r.handler = rebuilt.handler;
+                r.refused = rebuilt.refused;
                 true
             }
             None => false,
