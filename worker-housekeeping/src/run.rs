@@ -2,12 +2,11 @@
 //! calls and in-runner refusals it made there.
 
 use tasks_sentinel::sweep_target;
-use tasks_sweeps::{
-    hel_reap_stale, hel_reap_terminal, hel_sweep, lc_ship, mail_tidy, sweep_archive, sweep_reclaim,
-    sweep_tsd,
-};
+use deciders::{hel_reap_stale, hel_reap_terminal};
+use tasks_sweeps::{lc_ship, mail_tidy, sweep_archive, sweep_reclaim, sweep_tsd};
 
 use crate::env::Env;
+use crate::{hel_reap, hel_sweep};
 
 fn part_bytes(env: &Env) -> Result<u64, String> {
     let key = "SPIRA_LC_BACKUP_PART_BYTES";
@@ -57,26 +56,32 @@ pub const TABLE: &[(&str, Runner)] = &[
     (hel_sweep::PRUNE, |env, input| {
         hel_sweep::prune(&env.sweep_world()?, input)
     }),
-    (hel_reap_terminal::OBSERVE, |env, _input| {
-        hel_reap_terminal::observe(&env.world()?, &env.lc)
+    (hel_sweep::CONTENT_ON_BASE, |env, input| {
+        hel_sweep::content_on_base(&env.sweep_world()?, &env.lc, input)
+    }),
+    (hel_sweep::CLOSE_ON_LAND, |env, input| {
+        hel_sweep::close_on_land(&env.sweep_world()?, &env.lc, input)
+    }),
+    (hel_reap_terminal::OBSERVE, |env, input| {
+        hel_reap::terminal_observe(&env.world()?, input)
     }),
     (hel_reap_terminal::DESTROY_WORKTREE, |env, input| {
-        hel_reap_terminal::destroy(&env.world()?, input)
+        hel_reap::terminal_destroy(&env.world()?, input)
     }),
     (hel_reap_terminal::REMOVE_SCRATCH, |env, input| {
-        hel_reap_terminal::remove_scratch(&env.world()?, input)
+        hel_reap::remove_scratch(&env.world()?, input)
     }),
     (hel_reap_terminal::PRUNE, |env, input| {
-        hel_reap_terminal::prune(&env.world()?, input)
+        hel_reap::terminal_prune(&env.world()?, input)
     }),
-    (hel_reap_stale::OBSERVE, |env, _input| {
-        hel_reap_stale::observe(&env.world()?, &env.lc)
+    (hel_reap_stale::OBSERVE, |env, input| {
+        hel_reap::stale_observe(&env.world()?, input)
     }),
     (hel_reap_stale::DESTROY_WORKTREE, |env, input| {
-        hel_reap_stale::destroy(&env.world()?, input)
+        hel_reap::destroy(&env.world()?, hel_reap_stale::DESTROY_WORKTREE, input)
     }),
     (hel_reap_stale::PRUNE, |env, _input| {
-        hel_reap_stale::prune(&env.world()?)
+        hel_reap::stale_prune(&env.world()?)
     }),
     (sweep_target::OBSERVE, |env, _input| {
         sweep_target::observe(env.run_dir())
@@ -312,7 +317,7 @@ mod tests {
         named.sort_unstable();
         table.sort_unstable();
         assert_eq!(named, table);
-        let other = run(&env(root.path(), &[]), "hel.sweep.content_on_base", "").unwrap_err();
+        let other = run(&env(root.path(), &[]), "hel.sweep.not_an_effect", "").unwrap_err();
         assert!(other.contains("runs no effect"), "{other}");
     }
 }

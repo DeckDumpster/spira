@@ -4,53 +4,19 @@
 //! the path fence apply — and a worktree with a holder record is never a candidate.
 
 use std::path::{Path, PathBuf};
-use std::time::{Duration, SystemTime};
+use std::time::SystemTime;
 
 use crate::git::Git;
 use crate::ports::{Repo, World};
 
-pub const DEFAULT_IDLE_SECS: u64 = 48 * 3600;
-/// A tree no bead names has no finished state to wait for, so idleness is its only rule.
-pub const UNBEADED_IDLE_SECS: u64 = 4 * 3600;
-/// A branch with no commits is an ancestor of the land ref the moment it is cut, so the
-/// merged rule alone would reap a worktree its dwarf has just been given.
-pub const MERGED_GRACE_SECS: u64 = 3600;
+pub use deciders::hel_reap_stale::rules::{
+    decide, reason, verdict, Verdict, DEFAULT_IDLE_SECS, MERGED_GRACE_SECS, UNBEADED_IDLE_SECS,
+};
 
 #[derive(Debug, Clone, Copy)]
 pub struct Opts {
     pub dry: bool,
     pub idle_secs: u64,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum Verdict {
-    BeadFinished(String),
-    BranchMerged(String),
-    Idle(u64),
-    Keep,
-}
-
-/// Pure: the rules in order. `idle` is the worktree's age since its last activity.
-pub fn decide(
-    bead_state: Option<&str>,
-    merged_into: Option<&str>,
-    idle: Duration,
-    idle_secs: u64,
-) -> Verdict {
-    if let Some(s) = bead_state {
-        if matches!(s, "closed" | "LANDED" | "DROPPED") {
-            return Verdict::BeadFinished(s.to_string());
-        }
-    }
-    if let Some(r) = merged_into {
-        if idle.as_secs() >= MERGED_GRACE_SECS {
-            return Verdict::BranchMerged(r.to_string());
-        }
-    }
-    if idle.as_secs() >= idle_secs {
-        return Verdict::Idle(idle.as_secs());
-    }
-    Verdict::Keep
 }
 
 /// The newest mtime among the tree's directory and its admin dir's HEAD and index.
@@ -77,6 +43,8 @@ pub fn holder(run: &Path, id: &str, w: &Path) -> Option<String> {
         Some("keep marker".to_string())
     } else if crate::reap::holder_alive(run, id) {
         Some("a live holder record".to_string())
+    } else if crate::reap::holder_names(run).is_none() {
+        Some(crate::reap::HOLDERS_UNREADABLE.to_string())
     } else {
         None
     }
@@ -111,6 +79,42 @@ pub struct RepoScan {
     pub trees: Vec<TreeScan>,
 }
 
+/// Each worktree of the repository `g` that lives directly under `root_dir`, dot-names skipped:
+/// its id, its path and its branch.
+fn listed(g: &Git, key: Option<&str>, root_dir: &Path) -> Vec<(String, PathBuf, Option<String>)> {
+    g.held_under(key, "worktree list", || g.try_worktrees())
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|(path, _)| path.starts_with(root_dir) && *path != root_dir)
+        .filter_map(|(path, branch)| {
+            Some((
+                path.file_name()?.to_string_lossy().into_owned(),
+                path,
+                branch,
+            ))
+        })
+        .filter(|(id, _, _)| !id.starts_with('.'))
+        .collect()
+}
+
+/// The ids of the trees a pass will read a state for: those no holder keeps, in each repository's order.
+pub fn candidate_ids(w: &dyn World, repos: &[Repo]) -> Vec<String> {
+    let root_dir = w.worktrees();
+    let run = root_dir.parent().map(Path::to_path_buf).unwrap_or_default();
+    let mut ids = vec![];
+    for root in repos.iter().filter_map(|r| r.root.as_deref()) {
+        let g = Git(root);
+        let key = spira_config::git_refs::repository_key(root);
+        ids.extend(
+            listed(&g, key.as_deref(), &root_dir)
+                .into_iter()
+                .filter(|(id, path, _)| holder(&run, id, path).is_none())
+                .map(|(id, _, _)| id),
+        );
+    }
+    ids
+}
+
 /// The reads of a pass, in-process: each configured repository's worktrees under
 /// `w.worktrees()` (dot-names skipped), with its [`holder`], the state
 /// `state_of` gives and the idle age. `merged_into`, the land ref the branch is merged into,
@@ -131,20 +135,7 @@ pub fn scan(
         };
         let g = Git(root);
         let key = spira_config::git_refs::repository_key(root);
-        let mine: Vec<(String, PathBuf, Option<String>)> = g
-            .held_under(key.as_deref(), "worktree list", || g.try_worktrees())
-            .unwrap_or_default()
-            .into_iter()
-            .filter(|(path, _)| path.starts_with(&root_dir) && *path != root_dir)
-            .filter_map(|(path, branch)| {
-                Some((
-                    path.file_name()?.to_string_lossy().into_owned(),
-                    path,
-                    branch,
-                ))
-            })
-            .filter(|(id, _, _)| !id.starts_with('.'))
-            .collect();
+        let mine = listed(&g, key.as_deref(), &root_dir);
         let mut trees: Vec<TreeScan> = mine
             .into_iter()
             .map(|(id, path, branch)| {
@@ -225,36 +216,6 @@ fn merged_reads(
             .map(|(lr, _)| (*lr).clone());
     }
     landrefs
-}
-
-/// A scanned tree's verdict: a holder keeps it; a tree with no bead has the shorter
-/// window; otherwise [`decide`].
-pub fn verdict(
-    state: Option<&str>,
-    merged_into: Option<&str>,
-    idle_secs: u64,
-    live: bool,
-    window_secs: u64,
-) -> Verdict {
-    if live {
-        return Verdict::Keep;
-    }
-    let window = if state.is_none() {
-        window_secs.min(UNBEADED_IDLE_SECS)
-    } else {
-        window_secs
-    };
-    decide(state, merged_into, Duration::from_secs(idle_secs), window)
-}
-
-/// Why a verdict removes a tree, or None for Keep.
-pub fn reason(v: &Verdict) -> Option<String> {
-    match v {
-        Verdict::BeadFinished(s) => Some(format!("bead is {s}")),
-        Verdict::BranchMerged(r) => Some(format!("branch is merged into {r}")),
-        Verdict::Idle(s) => Some(format!("no activity for {}h", s / 3600)),
-        Verdict::Keep => None,
-    }
 }
 
 /// The names of the entries under the run's worktree directory, dot-names skipped.

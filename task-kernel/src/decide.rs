@@ -488,6 +488,11 @@ fn resolve<S: crate::Settings>(
                     .iter()
                     .flat_map(|d| crate::dirs::dirs_to_depth(d, depth)),
             ),
+            Watch::UnderTo(r, under, depth) => out.extend(
+                root(r)
+                    .iter()
+                    .flat_map(|d| crate::dirs::dirs_to_depth(&d.join(under), depth)),
+            ),
             Watch::File(r, path) => out.extend(root(r).map(|d| d.join(path))),
             Watch::Path(key) => out.extend(keyed(key)),
             Watch::PathTree(key) => {

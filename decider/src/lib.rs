@@ -8,6 +8,8 @@
 #[macro_use]
 extern crate spira_test_id;
 
+pub mod calendar;
+
 use std::collections::BTreeMap;
 use std::str::FromStr;
 
@@ -430,6 +432,8 @@ pub enum Watch {
     /// For each registered repository, the directory of its name under `<root>/<under>`; `under`
     /// empty is the root itself.
     EachRepo(Root, &'static str),
+    /// The directory `<root>/<under>` and the directories below it down to this many levels.
+    UnderTo(Root, &'static str, usize),
 }
 
 /// The kinds of forge change a decider can declare, as the scheduler's forge deliveries reduce to.

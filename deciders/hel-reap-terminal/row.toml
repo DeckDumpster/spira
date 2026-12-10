@@ -1,0 +1,6 @@
+stream = "task.hel.reap_terminal"
+
+[pools]
+"hel.reap_terminal.observe" = "store"
+"hel.reap_terminal.destroy_worktree" = "git"
+"hel.reap_terminal.prune" = "git"

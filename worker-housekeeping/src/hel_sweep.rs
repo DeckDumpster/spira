@@ -1,19 +1,7 @@
-//! `hel.sweep`'s row: its decision is the `hel-sweep` decider's, called on the decider contract;
-//! here are the observe that reads git, the pidfiles, the forge and the branches' rows for it, and
-//! the runners of the sends, archives, worktree frees, prunes and landing records it asks for.
-//!
-//! It is woken by what it reads (the store's `lifecycle/`, `planning/`, `readiness/` and
-//! `deliveries/`, its files, the land-ref, `spira/*` branch and world-state topics and a
-//! `pull_request` delivery), no sooner than [`MIN_GAP_MS`] after its last turn, and by the wake
-//! the decider asks for at a pass's budget end. No calendar and no period. A pass walks the
-//! repositories one observe at a time; a send leg runs as a transient unit and ends on its
-//! `unit.ran`. A deleted branch is recoverable from `refs/archive/*` and the salvage under `run/`.
-
-use std::collections::BTreeMap;
-
-use decider::Decider;
-use runtime::event::{EventKind, Registration};
-use task_kernel::decide::{Decides, Wiring};
+//! The runners of `hel.sweep`: the observe that reads git, the pidfiles, the forge and the
+//! branches' rows for the decider, and the sends, archives, worktree frees, prunes and landing
+//! records it asks for. A send leg runs as a transient unit and ends on its `unit.ran`. A deleted
+//! branch is recoverable from `refs/archive/*` and the salvage under `run/`.
 
 pub use deciders::hel_sweep::*;
 
@@ -21,62 +9,6 @@ pub use deciders::hel_sweep::*;
 /// built and answered inside it. Branches not reached are judged first on the next observe.
 pub const OBSERVE_SLICE: std::time::Duration =
     std::time::Duration::from_millis(OBSERVE_DEADLINE_MS / 2);
-
-/// The decider on its own stream, with the store read it declares made by the scheduler.
-pub fn registration(pinned: BTreeMap<String, String>) -> Registration {
-    let decide = Decide::default();
-    let asks = decide.declares().to_vec();
-    let config = Decide::configure(&decider::Values::of(
-        pinned.iter().map(|(k, v)| (k.as_str(), v.as_str())),
-    ))
-    .unwrap_or_else(|e| panic!("{NAME}: {e}"));
-    let wiring = Wiring {
-        stream: STREAM,
-        wake: TICK,
-        state: STATE,
-        heard: HEARD,
-        source: None,
-    };
-    Registration::new(NAME, Decides::new(decide, config, wiring))
-        .with_facts(&asks)
-        .with_rows(runtime::row_codec!(STREAM, STATE, ROW_PARTS))
-}
-
-pub fn boot() -> (&'static str, &'static str, EventKind) {
-    (NAME, STREAM, EventKind::new(TICK, ""))
-}
-
-const ROW_PARTS: &[runtime::rows::Part] = &[
-    runtime::rows::Part::Field("phase"),
-    runtime::rows::Part::Field("last_fired"),
-    runtime::rows::Part::Field("pass"),
-    runtime::rows::Part::Field("tally"),
-    runtime::rows::Part::Map {
-        name: "jobs",
-        drop: &[],
-    },
-    runtime::rows::Part::Map {
-        name: "refused",
-        drop: &[],
-    },
-    runtime::rows::Part::Map {
-        name: "cursors",
-        drop: &[],
-    },
-];
-
-/// What the observe reads off the disk: the holder records, the repository map and each worktree directory.
-pub fn files(s: &impl task_kernel::Settings) -> Vec<std::path::PathBuf> {
-    let mut files = vec![];
-    files.extend(
-        hel::reap::HOLDER_RECORDS
-            .iter()
-            .map(|p| s.run_dir().join(p)),
-    );
-    files.extend(task_kernel::dirs::repo_map_files(s));
-    files.extend(task_kernel::dirs::worktree_dirs(s));
-    files
-}
 
 /// The facts a refusal is later judged against: the base and its commit, the row states, and what
 /// a scan resumed after `cursor`, and cut after its `last` branch or not, listed.
@@ -143,7 +75,7 @@ fn root_of(real: &hel::real::Real, repo: &str) -> Result<std::path::PathBuf, Str
         .ok_or_else(|| format!("repository {repo:?} has no configured checkout — refusing"))
 }
 
-/// The hel world `hel.sweep` reads and acts through: [`crate::hel_reap_stale::world_with`] with the
+/// The hel world `hel.sweep` reads and acts through: [`crate::hel_reap::world_with`] with the
 /// pinned forge program and timeout.
 pub fn world(
     run: &std::path::Path,
@@ -153,7 +85,7 @@ pub fn world(
     registry_under: impl FnOnce(&std::path::Path) -> spira_config::repos::Registry,
 ) -> Result<hel::real::Real, String> {
     Ok(
-        crate::hel_reap_stale::world_with(run, release, lc, registry_under)?
+        crate::hel_reap::world_with(run, release, lc, registry_under)?
             .with_gh(&p.gh, &p.gh_timeout),
     )
 }
@@ -646,76 +578,3 @@ fn prune_unnamed(real: &hel::real::Real, input: &str) -> Result<String, String> 
     })
     .map_err(|e| e.to_string())
 }
-
-/// The hel world `hel.sweep` acts through: the hel world with the pinned forge program.
-pub fn sweep_world(e: &impl crate::Host) -> Result<hel::real::Real, String> {
-    world(
-        e.run_dir(),
-        &crate::pinned("SPIRA_RELEASE")?,
-        &crate::lc(e),
-        &Pinned::read(&crate::pinned)?,
-        |home| e.held_registry(e.run_dir(), home),
-    )
-}
-
-// ---- the task's row ----
-
-/// This task's row for a host whose settings are `S` and whose effects are `E`.
-pub struct Row<S, E>(std::marker::PhantomData<(S, E)>);
-
-impl<S: task_kernel::Settings + 'static, E: crate::Host> Row<S, E> {
-    pub const TASK: task_kernel::Task<S, E> = task_kernel::Task {
-        name: NAME,
-        reads: task_kernel::Reads::Looks {
-            wakes: &["lifecycle/", "planning/", "readiness/", "deliveries/"],
-            looks: &["locks/lifecycle/"],
-        },
-        plane: runtime::Plane::Work,
-        signal: &[],
-        boot,
-        cadence_ms: |_| MIN_GAP_MS,
-        files,
-        units: |_| vec![],
-        forge: &[runtime::ForgeKind::PullRequest],
-        topics: &[
-            task_kernel::topics::LAND_REF_TOPICS,
-            task_kernel::topics::SPIRA_BRANCH_TOPICS,
-            spira_pub::topics::WORLD_STATE,
-        ],
-        period: None,
-        effects: EFFECTS,
-        runners: &[
-            (CONTENT_ON_BASE, |e, _, s| {
-                content_on_base(&sweep_world(e)?, &crate::lc(e), &s.input)
-            }),
-            (CLOSE_ON_LAND, |e, _, s| {
-                close_on_land(&sweep_world(e)?, &crate::lc(e), &s.input)
-            }),
-        ],
-        keys: &[KEYS],
-        wake: task_kernel::wake::keep,
-        build: |s| registration(task_kernel::shape::pin(s, NAME, KEYS)),
-    };
-}
-
-/// The class each of this task's effects runs under.
-pub const CLASSES: &[(&str, runtime::pools::EffectClass)] = &[
-    ("hel.sweep.archive", runtime::pools::EffectClass::Git),
-    (
-        "hel.sweep.close_on_land",
-        runtime::pools::EffectClass::Store,
-    ),
-    (
-        "hel.sweep.content_on_base",
-        runtime::pools::EffectClass::Store,
-    ),
-    ("hel.sweep.free_worktree", runtime::pools::EffectClass::Git),
-    ("hel.sweep.observe", runtime::pools::EffectClass::Store),
-    (
-        "hel.sweep.orphan_worktree",
-        runtime::pools::EffectClass::Git,
-    ),
-    ("hel.sweep.pr_tip", runtime::pools::EffectClass::Forge),
-    ("hel.sweep.prune", runtime::pools::EffectClass::Git),
-    ("hel.sweep.send", runtime::pools::EffectClass::Git),
-];

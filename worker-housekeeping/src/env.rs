@@ -3,7 +3,9 @@ use std::sync::Arc;
 
 use runtime::ports::Proc;
 use spira_store::lc_call::LcClient;
-use tasks_sweeps::{hel_reap_stale, hel_sweep, sweep_archive, sweep_reclaim};
+use tasks_sweeps::{sweep_archive, sweep_reclaim};
+
+use crate::{hel_reap, hel_sweep};
 
 type Pins = Box<dyn Fn(&str) -> Result<String, String> + Send + Sync>;
 type Vars = Box<dyn Fn(&str) -> Option<String> + Send + Sync>;
@@ -50,7 +52,7 @@ impl Env {
             metrics_endpoint: spira_config::process::metrics_endpoint(),
             reap_world: Box::new(move || {
                 let run = reap_run.clone();
-                hel_reap_stale::world_with(
+                hel_reap::world_with(
                     &run,
                     &spira_config::process::cfg("SPIRA_RELEASE")?,
                     &reap_lc,
