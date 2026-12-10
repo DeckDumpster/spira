@@ -25,7 +25,7 @@ path = "tests/it/main.rs"
 required-features = ["integration"]
 
 [features]
-integration = ["deciders/integration", "spira-test-id/integration", "testkit/integration", "landing-pass/integration", "ports/integration", "round-vm/integration", "runtime/integration", "spira-config/integration", "spira-otel/integration", "spira-pub/integration", "spira-store/integration", "tasks-sentinel/integration", "tasks-sweeps/integration", "batcher-cut/integration", "mail/integration", "tasks-batcher/integration", "tasks-reconcile/integration", "spira-runtime/integration", "runtime-host/integration", "forge/integration", "tasks-landing/integration", "cockpit-collect/integration", "install/integration", "queue/integration", "release/integration", "spira-world/integration", "tasks-watch/integration", "runtime-watchers/integration", "task-kernel/integration"]
+integration = ["decider/integration", "deciders/integration", "spira-test-id/integration", "testkit/integration", "landing-pass/integration", "ports/integration", "round-vm/integration", "runtime/integration", "spira-config/integration", "spira-otel/integration", "spira-pub/integration", "spira-store/integration", "tasks-sentinel/integration", "tasks-sweeps/integration", "batcher-cut/integration", "mail/integration", "tasks-batcher/integration", "tasks-reconcile/integration", "spira-runtime/integration", "runtime-host/integration", "forge/integration", "tasks-landing/integration", "cockpit-collect/integration", "install/integration", "queue/integration", "release/integration", "spira-world/integration", "tasks-watch/integration", "runtime-watchers/integration", "task-kernel/integration"]
 
 [dependencies]
 batcher-cut = { path = "../batcher-cut" }
