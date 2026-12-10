@@ -234,6 +234,9 @@ pub enum Effect {
         tag: String,
         body: String,
     },
+    /// Hand this turn's changed carry to the next turn without journaling it, so the store's
+    /// event head does not move; a restart hands back the last carry that was journaled.
+    CarryUnjournaled,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

@@ -155,13 +155,18 @@ impl<D: Decider> Decides<D> {
     fn commands(&self, decision: &Decision<D::State>, carried: &D::State, at: u64) -> Vec<Command> {
         let mut cmds = vec![];
         if &decision.carry != carried {
-            cmds.push(Command::Emit(EventKind::new(
+            let kind = EventKind::new(
                 self.wiring.state,
                 &serde_json::to_string(&decision.carry).unwrap_or_default(),
-            )));
+            );
+            cmds.push(match decision.effects.contains(&Effect::CarryUnjournaled) {
+                true => Command::Note(kind),
+                false => Command::Emit(kind),
+            });
         }
         for effect in &decision.effects {
             cmds.push(match effect {
+                Effect::CarryUnjournaled => continue,
                 Effect::Publish(change) => Command::Effect(watch_topics::effect(change, at)),
                 Effect::Request(r) => {
                     Command::Effect(EffectSpec::keyed(&r.name, &r.key, &r.input, r.deadline_ms))
@@ -406,6 +411,9 @@ mod tests {
         fn acts(_: &DEvent, _: &Log) -> Vec<Effect> {
             vec![]
         }
+        fn keeps_unjournaled(_: &DEvent, _: &Log) -> bool {
+            false
+        }
     }
 
     struct Scripted<P> {
@@ -455,8 +463,12 @@ mod tests {
         fn decide(&self, input: &Input<'_, Log, ()>) -> Decision<Log> {
             let mut turns = input.carried.turns.clone();
             turns.push(say(input));
+            let mut effects = P::acts(input.event, input.carried);
+            if P::keeps_unjournaled(input.event, input.carried) {
+                effects.push(Effect::CarryUnjournaled);
+            }
             Decision {
-                effects: P::acts(input.event, input.carried),
+                effects,
                 carry: Log {
                     turns,
                     through: input.carried.through + 1,
@@ -721,6 +733,110 @@ mod tests {
         assert!(
             turns(&rig, "t")[0].ends_with("peer=Ok(None)"),
             "before the peer has carried anything there is none, and after two turns of it, both"
+        );
+    }
+
+    fn states(rig: &TaskRig, name: &str) -> usize {
+        let tag = format!("{name}.state");
+        rig.journaled().iter().filter(|e| e.kind.tag == tag).count()
+    }
+
+    fn first_words(turns: Vec<String>) -> Vec<String> {
+        turns
+            .iter()
+            .map(|t| t.split(' ').take(2).collect::<Vec<_>>().join(" "))
+            .collect()
+    }
+
+    struct AsksKeepingWhileAsking;
+
+    impl Plan for AsksKeepingWhileAsking {
+        fn acts(event: &DEvent, carried: &Log) -> Vec<Effect> {
+            Asks::acts(event, carried)
+        }
+        fn keeps_unjournaled(event: &DEvent, _: &Log) -> bool {
+            matches!(event, DEvent::Woke)
+        }
+    }
+
+    #[test_id(t1s7azo)]
+    #[test]
+    fn a_carry_kept_unjournaled_is_handed_to_the_next_turn_and_journals_no_state() {
+        let (reg, stream, tick) = rig_of::<AsksKeepingWhileAsking>("t", &["t.write"]);
+        let mut rig = TaskRig::new(1, reg)
+            .unwrap()
+            .double("t.write", |_| Ok("the body".into()));
+        rig.tick(stream, tick).unwrap();
+        assert_eq!(
+            first_words(turns(&rig, "t")),
+            ["woke delivered=[]", "t.write Succeeded(\"the"],
+            "the answered turn was handed the woken turn's kept carry"
+        );
+        assert_eq!(states(&rig, "t"), 1, "only the answered turn journals: {:?}", rig.journaled());
+    }
+
+    #[test_id(ttwzmji)]
+    #[test]
+    fn a_changed_carry_a_turn_does_not_ask_to_keep_unjournaled_is_journaled_as_its_state() {
+        let (reg, stream, tick) = rig_of::<Asks>("t", &["t.write"]);
+        let mut rig = TaskRig::new(1, reg)
+            .unwrap()
+            .double("t.write", |_| Ok("the body".into()));
+        rig.tick(stream, tick).unwrap();
+        assert_eq!(states(&rig, "t"), 2, "{:?}", rig.journaled());
+    }
+
+    struct ReadsKeepingAlways;
+
+    impl Plan for ReadsKeepingAlways {
+        fn asks() -> Vec<Ask> {
+            Reads::asks()
+        }
+        fn keeps_unjournaled(_: &DEvent, _: &Log) -> bool {
+            true
+        }
+    }
+
+    #[test_id(tdk2ktc)]
+    #[test]
+    fn a_read_declared_with_an_argument_from_the_carry_is_made_with_the_carry_kept_unjournaled() {
+        let (reg, stream, tick) = rig_of::<ReadsKeepingAlways>("t", &[]);
+        let source = Arc::new(Source(Mutex::new(vec![])));
+        let mut rig = TaskRig::new(1, reg).unwrap().with_facts(source.clone());
+        rig.tick(stream, tick).unwrap();
+        rig.boot_again().unwrap();
+        let through = |n: usize| match &source.0.lock().unwrap()[n][0] {
+            Ask::Read { argv, .. } => argv[2].clone(),
+            other => panic!("{other:?}"),
+        };
+        assert_eq!((through(0), through(1)), (Arg::text("0"), Arg::text("1")));
+        assert_eq!(states(&rig, "t"), 0, "{:?}", rig.journaled());
+    }
+
+    struct KeepsTheSecondWake;
+
+    impl Plan for KeepsTheSecondWake {
+        const HEARS: &'static [&'static str] = &["x.poke"];
+        fn keeps_unjournaled(event: &DEvent, carried: &Log) -> bool {
+            matches!(event, DEvent::Woke) && carried.through == 1
+        }
+    }
+
+    #[test_id(tvh7133)]
+    #[test]
+    fn a_restart_hands_the_decider_the_last_carry_it_journaled_not_one_kept_unjournaled() {
+        let (reg, stream, tick) = rig_of::<KeepsTheSecondWake>("t", &[]);
+        let mut rig = TaskRig::new(1, reg).unwrap();
+        rig.tick(stream, tick).unwrap();
+        rig.boot_again().unwrap();
+        assert_eq!(states(&rig, "t"), 1);
+        rig.reopen(rig_of::<KeepsTheSecondWake>("t", &[]).0).unwrap();
+        rig.boot_again().unwrap();
+        rig.deliver(stream, EventKind::new("x.poke", "p")).unwrap();
+        assert_eq!(
+            first_words(turns(&rig, "t")),
+            ["woke delivered=[]", "woke delivered=[]", "heard x.poke"],
+            "the woken turn after the restart was handed the one journaled turn and kept its own"
         );
     }
 
