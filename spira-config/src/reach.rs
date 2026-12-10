@@ -420,6 +420,29 @@ mod tests {
         );
     }
 
+    #[test_id(t7hgrzz)]
+    #[test]
+    fn a_new_top_level_crate_is_a_member_with_no_edit_to_the_root_manifest() {
+        let root = testkit::manifest_dir().parent().unwrap().to_path_buf();
+        let t = testkit::TempDir::new("spira-config-reach-new-crate");
+        std::fs::copy(root.join("Cargo.toml"), t.path().join("Cargo.toml")).unwrap();
+        std::fs::create_dir_all(t.path().join("brand-new-crate")).unwrap();
+        std::fs::write(
+            t.path().join("brand-new-crate/Cargo.toml"),
+            "[package]\nname = \"brand-new-crate\"\n",
+        )
+        .unwrap();
+        let manifest: toml::Table = std::fs::read_to_string(t.path().join("Cargo.toml"))
+            .unwrap()
+            .parse()
+            .unwrap();
+        let members = disk_members(t.path(), &manifest).unwrap();
+        assert!(
+            members.iter().any(|m| m == "brand-new-crate"),
+            "brand-new-crate is not a member of the root manifest's workspace: {members:?}"
+        );
+    }
+
     #[test_id(t5tb9jm)]
     #[test]
     fn a_crate_the_members_do_not_name_is_found_outside_the_workspace() {
