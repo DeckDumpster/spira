@@ -4,30 +4,19 @@
 
 use std::collections::BTreeMap;
 
+pub use conditions::{
+    asked_with, bounded, carried, carried_under, counted, cut, digest_id, level, prefix, resend,
+    settle, settle_levelled, Carried, Change, Condition, Published, Report, Standing, LINE_BYTES,
+};
 use runtime::event::{fnv1a, EffectSpec, Event, Projection};
 use serde::{Deserialize, Serialize};
-use serde_json::{json, Value};
-pub use conditions::{level, prefix, resend, settle, settle_levelled, Change, Condition, Published, Report};
+use serde_json::Value;
 
 use crate::answers::{answered_spec, lost_at_restart, WATCH_PUBLISH};
 
 pub const PUBLISH_DEADLINE_MS: u64 = 10_000;
 /// One effect's input, well under the store's 65,535-byte column once journaled.
 pub const CHANGE_BYTES: usize = 16 * 1024;
-/// One of the conditions a row holds, with the line it was first said with: a line rebuilt
-/// each pass would move with its ages, and the value with it.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Standing {
-    pub id: String,
-    pub subject: String,
-    pub line: String,
-}
-
-/// A condition's id for free `text`, such as an error: an id is never cut, so it must be short.
-pub fn digest_id(prefix: &str, text: &str) -> String {
-    format!("{prefix}{:016x}", fnv1a(text))
-}
-
 /// `now`, each condition that was already in `before` keeping its line.
 pub fn keep(before: &[Standing], mut now: Vec<Standing>) -> Vec<Standing> {
     for c in &mut now {
@@ -76,14 +65,7 @@ pub fn stand(
     held: &[Standing],
     now_ms: u64,
 ) -> Option<EffectSpec> {
-    let mut lines: BTreeMap<String, String> = BTreeMap::new();
-    for c in held {
-        lines
-            .entry(c.subject.clone())
-            .and_modify(|text| *text = format!("{text}; {}", c.line))
-            .or_insert_with(|| c.line.clone());
-    }
-    let (next, change) = settle(row, published, lines, now_ms);
+    let (next, change) = settle(row, published, conditions::lines(held), now_ms);
     *published = next;
     change.map(|c| effect(&c, now_ms))
 }
@@ -129,60 +111,6 @@ impl Watched {
     }
 }
 
-/// What a row's conditions may weigh. The carry holds each line twice, in `held` and joined in
-/// `published`, and is one row of the store's 65,535-byte column.
-const HELD_BYTES: usize = 16 * 1024;
-pub const LINE_BYTES: usize = 1024;
-
-pub fn cut(line: &mut String, most: usize) {
-    if line.len() > most {
-        let end = (0..=most)
-            .rev()
-            .find(|i| line.is_char_boundary(*i))
-            .unwrap_or(0);
-        line.truncate(end);
-        line.push('…');
-    }
-}
-
-const MORE: &str = "more/";
-
-/// How many conditions `c` stands for, when it is the count of those past the bound.
-pub fn counted(c: &Standing) -> Option<usize> {
-    c.id.strip_prefix(MORE).and_then(|n| n.parse().ok())
-}
-
-/// `held` inside [`HELD_BYTES`]: long lines are cut, and the conditions past the bound become a
-/// last one counting them, on their subject if they share one, else on `all`.
-pub fn bounded(held: Vec<Standing>) -> Vec<Standing> {
-    let (mut kept, mut over, mut spent) = (vec![], Vec::<Standing>::new(), 0);
-    for mut c in held {
-        cut(&mut c.line, LINE_BYTES);
-        // The JSON around a condition and its published value.
-        let cost = c.id.len() + 2 * (c.subject.len() + c.line.len()) + 128;
-        if over.is_empty() && spent + cost <= HELD_BYTES {
-            spent += cost;
-            kept.push(c);
-        } else {
-            over.push(c);
-        }
-    }
-    if let Some(first) = over.first() {
-        let subject = if over.iter().all(|c| c.subject == first.subject) {
-            first.subject.clone()
-        } else {
-            "all".into()
-        };
-        let n: usize = over.iter().map(|c| counted(c).unwrap_or(1)).sum();
-        kept.push(Standing {
-            id: format!("{MORE}{n}"),
-            subject,
-            line: format!("and {n} more"),
-        });
-    }
-    kept
-}
-
 /// A stamped line less its leading `<iso>` stamp and `[tag]`, whichever it has.
 pub fn unstamped(line: &str) -> &str {
     let stamped = line.split_once(' ').filter(|(first, _)| {
@@ -206,18 +134,11 @@ pub fn say_again(row: &str, published: &Published, now_ms: u64) -> Option<Effect
     (!input.is_empty()).then(|| {
         EffectSpec::keyed(
             WATCH_PUBLISH,
-            format!("watch/{row}/{now_ms}/held"),
+            conditions::held_key(row, now_ms),
             input,
             PUBLISH_DEADLINE_MS,
         )
     })
-}
-
-/// What an observe was last told had been published under `prefix`.
-#[derive(Serialize, Deserialize)]
-pub struct Carried<V> {
-    pub prefix: String,
-    pub published: BTreeMap<String, V>,
 }
 
 /// The effect that publishes `change`. Its key is the change's own: a shared one would have the
@@ -287,33 +208,6 @@ pub fn again(view: &Projection, ev: &Event, published: &Published) -> Option<Eff
     resend(&lost, published).map(|change| effect(&change, ev.at))
 }
 
-/// What `row`'s observe is asked with; empty when it has published nothing.
-pub fn carried(row: &str, published: &Published) -> String {
-    carried_under(&prefix(row), published.clone())
-}
-
-/// [`carried`] for any prefix and payload.
-pub fn carried_under<V: Serialize>(prefix: &str, published: BTreeMap<String, V>) -> String {
-    if published.is_empty() {
-        return String::new();
-    }
-    serde_json::to_string(&Carried {
-        prefix: prefix.to_string(),
-        published,
-    })
-    .unwrap_or_default()
-}
-
-/// The observe input `input` of a row that also takes parameters, carrying what the row last
-/// published when it has published anything.
-pub fn asked_with(mut input: serde_json::Value, row: &str, published: &Published) -> String {
-    if !published.is_empty() {
-        input["prefix"] = json!(prefix(row));
-        input["published"] = json!(published);
-    }
-    input.to_string()
-}
-
 /// Whether an observe's input carries anything a row published.
 pub fn carries(input: &str) -> bool {
     serde_json::from_str::<Carried<Value>>(input).is_ok()
@@ -323,6 +217,7 @@ pub fn carries(input: &str) -> bool {
 mod tests {
     use super::*;
     use crate::fixture::{event, requested, view};
+    use serde_json::json;
 
     fn standing(id: &str, subject: &str, line: &str) -> Standing {
         Standing {
@@ -738,5 +633,28 @@ mod tests {
             Some("req"),
         );
         assert!(again(&view(&[other, lost.clone()]), &lost, &published).is_none());
+    }
+
+    #[test_id(t9735ud)]
+    #[test]
+    fn a_row_s_journaled_conditions_read_back_as_a_decider_s_and_its_pass_publishes_the_same() {
+        let mut row = Watched::default();
+        let held = vec![standing("a", "s", "P1 x"), standing("b", "s", "y")];
+        row.pass("r", held.clone(), 5_000);
+        let mut decider: conditions::Watching =
+            serde_json::from_str(&serde_json::to_string(&row).unwrap()).unwrap();
+        assert_eq!(
+            (&decider.held, &decider.published),
+            (&row.held, &row.published)
+        );
+        let mut more = held;
+        more.push(standing("c", "t", "z"));
+        let by_row = row.pass("r", more.clone(), 9_000).expect("a change");
+        let by_decider = decider.pass("r", more, 9_000).expect("a change");
+        assert_eq!(by_row.input, serde_json::to_string(&by_decider).unwrap());
+        assert_eq!(
+            serde_json::to_value(&row).unwrap(),
+            serde_json::to_value(&decider).unwrap()
+        );
     }
 }
