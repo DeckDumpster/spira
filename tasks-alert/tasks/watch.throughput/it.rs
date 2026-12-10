@@ -59,6 +59,8 @@ fn submitted_behind_an_idle_prerequisite(store: &LcStore) {
         1,
         &format!(r#"{{"Submit":{{"tip":"{TIP}"}}}}"#),
     );
+    let judged = r#"{"computed_at":"2026-12-10T00:00:00Z","entries":[{"id":"sp-a","claimable":false,"blocked_by":["sp-dep"]}]}"#;
+    store.ok(&["publish-readiness", "--json", judged]);
 }
 
 #[test_id(tscekx1)]
@@ -97,6 +99,16 @@ fn the_live_rows_the_prerequisite_rows_and_the_days_rounds_are_read_from_the_sto
         .iter()
         .filter_map(|p| p.as_str())
         .collect();
+    let observes = rig
+        .requested()
+        .iter()
+        .filter(|q| q.name == t::OBSERVE)
+        .count();
+    assert_eq!(
+        observes, 2,
+        "the live rows name an idle prerequisite, so the observe is asked again once its row is read by id: {:?}",
+        rig.requested()
+    );
     for prefix in ["lifecycle/", "batches/"] {
         assert!(
             read.contains(prefix),

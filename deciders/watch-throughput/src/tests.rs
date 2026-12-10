@@ -1078,7 +1078,7 @@ fn a_declared_read_that_fails_is_a_store_down_inside_the_restart_window_and_blin
     let during = down(&restarting, &Carry::default(), NOW);
     assert_eq!(during.carry.restarting, Some(activation));
     assert!(during.carry.conditions.is_empty() && !during.carry.blind);
-    assert!(named(&during, FILE).is_empty());
+    assert!(named(&during, FILE).is_empty() && named(&during, CLEAR).is_empty());
     let after = down(&observe, &during.carry, NOW + 200_000);
     assert!(after.carry.blind);
     assert!(after.carry.conditions[0]
@@ -1092,4 +1092,57 @@ fn a_declared_read_that_fails_is_a_store_down_inside_the_restart_window_and_blin
     assert!(late.carry.conditions[0]
         .line
         .contains("the store refused list"));
+}
+
+#[test_id(t6uwh4y)]
+#[test]
+fn the_hold_releases_of_every_stalled_repos_oldest_bead_are_asked_in_turn_until_each_is_dated() {
+    let observe = readable(vec![
+        RepoLanding {
+            repo: "r".into(),
+            ..Default::default()
+        },
+        RepoLanding {
+            repo: "q".into(),
+            ..Default::default()
+        },
+    ]);
+    let facts = Facts {
+        reads: reads(
+            vec![
+                row("b1", "SUBMITTED", "r", 8000),
+                row("b2", "SUBMITTED", "q", 8000),
+            ],
+            vec![],
+            vec![],
+        ),
+        ..Facts::default()
+    };
+    let asked_after = |snap: &Snapshot, input: String| {
+        let body = serde_json::to_string(snap).unwrap();
+        let v = call(
+            answered(OBSERVE, input, Outcome::Succeeded(body)),
+            &facts,
+            &Carry::default(),
+            NOW,
+            &cfg(),
+        );
+        match &v.acts[..] {
+            [Effect::Probe(again)] => Some(again.input.clone()),
+            _ => None,
+        }
+    };
+    let first = asked_after(&observe, observe_input(NOW, &[], &Published::default())).unwrap();
+    let one = Snapshot {
+        released: BTreeMap::from([("b1".to_string(), None)]),
+        ..observe.clone()
+    };
+    let second = asked_after(&one, first).unwrap();
+    let asked: serde_json::Value = serde_json::from_str(&second).unwrap();
+    assert_eq!(asked["history"], serde_json::json!(["b1", "b2"]));
+    let both = Snapshot {
+        released: BTreeMap::from([("b1".to_string(), None), ("b2".to_string(), None)]),
+        ..observe
+    };
+    assert_eq!(asked_after(&both, second), None);
 }

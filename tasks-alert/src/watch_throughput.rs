@@ -266,6 +266,15 @@ mod tests {
         assert!(state.contains("b1 waiting on dep (SUBMITTED)"), "{state}");
     }
 
+    #[test_id(t3zuuuj)]
+    #[test]
+    fn the_decider_parks_a_provisional_member_by_the_reason_the_lifecycle_gives_it() {
+        assert_eq!(
+            deciders::watch_throughput::rows::PARKED_PROVISIONAL,
+            lifecycle::bead::DELIVERED_CERTIFIES_NOTHING
+        );
+    }
+
     #[test_id(t3qyyss)]
     #[test]
     fn a_refused_bound_stops_this_row_alone_naming_the_key_and_a_good_one_asks_the_observe() {
