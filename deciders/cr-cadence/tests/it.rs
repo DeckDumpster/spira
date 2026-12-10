@@ -93,7 +93,7 @@ impl task_kernel::Settings for Pins {
 #[test]
 fn the_row_wakes_on_the_review_directory_and_each_review_record_directory_in_it() {
     let run = testkit::TempDir::new("cr-cadence-watch");
-    std::fs::create_dir_all(run.path().join("cr/cr-001")).unwrap();
+    run.mkdir("cr/cr-001");
     let pins = Pins {
         config: CONFIG.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect(),
         run: run.path().to_path_buf(),

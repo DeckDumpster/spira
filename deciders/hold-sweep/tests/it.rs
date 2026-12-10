@@ -22,14 +22,14 @@ const CONFIG: &[(&str, &str)] = &[
     (hs::WINDOW_KEY, "45"),
     (hs::DEADLINE_KEY, "777"),
     (hs::FALLBACK_KEY, "1"),
-    ("SPIRA_RUNES", "/runes"),
+    ("SPIRA_RUNES", "runes"),
     ("SPIRA_STRANDED_RUNNER_MIN_AGE", "600"),
-    ("SPIRA_LC_PASSWORD_FILE", "/lc-password"),
+    ("SPIRA_LC_PASSWORD_FILE", "lc-password"),
     ("SPIRA_METRICS_ENDPOINT", ""),
     ("SPIRA_MAIL", ""),
-    ("SPIRA_QUEUE_DIR", "/queue"),
-    ("SPIRA_REPO_MAP", "/repos"),
-    ("SPIRA_RELEASES", "/releases"),
+    ("SPIRA_QUEUE_DIR", "queue"),
+    ("SPIRA_REPO_MAP", "repos"),
+    ("SPIRA_RELEASES", "releases"),
     ("SPIRA_MAX_LIVE_DWARVES", "3"),
     ("SPIRA_MAX_DWARVES", "9"),
     ("SPIRA_RECONCILER_GRACE_SECS", "30"),
@@ -150,11 +150,11 @@ impl task_kernel::Settings for Pins {
 fn the_row_wakes_on_the_diagnosis_directory_and_every_spira_branch_of_any_repository() {
     let pins = Pins {
         config: CONFIG.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect(),
-        run: "/run".into(),
+        run: "run".into(),
     };
     assert_eq!(
         task_kernel::decide::watched::<hs::Decide, _>(&pins),
-        [std::path::PathBuf::from("/run/hold-diagnosis")]
+        [std::path::PathBuf::from("run/hold-diagnosis")]
     );
     assert_eq!(<hs::Decide as Decider>::TOPICS, ["ref/+/refs/heads/spira/#"]);
 }

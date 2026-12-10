@@ -100,14 +100,14 @@ impl task_kernel::Settings for Pins {
 fn the_row_wakes_on_the_bead_stage_checkpoint_the_slots_samples_and_the_worlds_halt() {
     let pins = Pins {
         config: CONFIG.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect(),
-        run: "/run".into(),
+        run: "run".into(),
     };
     let watched = task_kernel::decide::watched::<Decide, _>(&pins);
     assert_eq!(
         watched,
         [
-            Path::new("/run/tsd/.bead-stage-checkpoint-lifecycle.json"),
-            Path::new("/run/tsd/slots.jsonl")
+            Path::new("run/tsd/.bead-stage-checkpoint-lifecycle.json"),
+            Path::new("run/tsd/slots.jsonl")
         ]
     );
     assert_eq!(Decide::TOPICS, [WORLD_STATE_TOPIC]);

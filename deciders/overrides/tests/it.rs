@@ -9,7 +9,7 @@ use runtime::EventKind;
 use super::registration;
 
 const DECLARATION: &str = include_str!("../task.toml");
-const CONFIG: &[(&str, &str)] = &[(ov::INTERVAL_KEY, "61"), (ov::DIR_KEY, "/overrides")];
+const CONFIG: &[(&str, &str)] = &[(ov::INTERVAL_KEY, "61"), (ov::DIR_KEY, "overrides")];
 const GAP_MS: u64 = 61_000;
 
 fn registered() -> (task_declaration::Declaration, runtime::event::Registration) {

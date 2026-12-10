@@ -147,7 +147,7 @@ impl task_kernel::Settings for Queued {
         &self.queue
     }
     fn repo_map(&self) -> &std::path::Path {
-        std::path::Path::new("/map")
+        std::path::Path::new("map")
     }
     fn wiki(&self) -> &std::path::Path {
         std::path::Path::new("")
@@ -161,7 +161,7 @@ impl task_kernel::Settings for Queued {
 #[test]
 fn the_row_wakes_on_the_repository_map_each_repositorys_integrations_record_and_the_stop_topics() {
     let queue = testkit::TempDir::new("bead-sweep-queue");
-    std::fs::create_dir_all(queue.path().join("app")).unwrap();
+    queue.mkdir("app");
     let pins = Queued {
         config: CONFIG.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect(),
         queue: queue.path().to_path_buf(),
@@ -170,7 +170,7 @@ fn the_row_wakes_on_the_repository_map_each_repositorys_integrations_record_and_
     assert_eq!(
         watched,
         [
-            std::path::PathBuf::from("/map"),
+            std::path::PathBuf::from("map"),
             queue.path().join("app/integrations")
         ]
     );

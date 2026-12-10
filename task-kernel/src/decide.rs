@@ -1470,8 +1470,8 @@ mod tests {
     #[test]
     fn the_layers_of_a_config_spec_are_its_colon_separated_files_and_an_unset_spec_has_none() {
         assert_eq!(
-            layers_of("/a/base.toml::/b/over.toml:"),
-            [PathBuf::from("/a/base.toml"), PathBuf::from("/b/over.toml")]
+            layers_of("a/base.toml::b/over.toml:"),
+            [PathBuf::from("a/base.toml"), PathBuf::from("b/over.toml")]
         );
         assert!(layers_of("").is_empty());
     }
