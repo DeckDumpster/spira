@@ -222,6 +222,8 @@ pub trait World {
     /// `spira/`, sp-gypjk) — never joined under SPIRA_HOME. None = not on PATH.
     fn which(&self, name: &str) -> Option<std::path::PathBuf>;
     fn exists(&self, p: &Path) -> bool;
+    /// `p` is a file with an execute bit.
+    fn runnable(&self, p: &Path) -> bool;
     fn read(&self, p: &Path) -> Option<String>;
     fn mkdir_p(&self, p: &Path);
     /// Empty `p` and leave it an existing, empty directory.
