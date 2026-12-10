@@ -31,10 +31,13 @@ fn pinned() -> BTreeMap<String, String> {
     .collect()
 }
 
+/// Each fetch's task and asks.
+type Fetches = Arc<Mutex<Vec<(String, Vec<Ask>)>>>;
+
 /// The store's facts, with each fetch's task and asks kept.
 struct Seen {
     store: StoreFacts,
-    fetched: Arc<Mutex<Vec<(String, Vec<Ask>)>>>,
+    fetched: Fetches,
 }
 
 impl FactSource for Seen {
