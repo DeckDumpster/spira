@@ -14907,6 +14907,124 @@ fn an_ejects_kept_evidence_holds_each_red_suites_whole_output() {
     );
 }
 
+fn eject_world_with_out(t: &T, stage: &str) -> String {
+    *t.lc.batch_view.borrow_mut() = Some(("OPEN".into(), 0, 0, String::new()));
+    assert_eq!(
+        t.run(&["round", "open", "--members", "sp-a:ta,sp-b:tb"]),
+        0,
+        "{}",
+        t.err()
+    );
+    let batch = batch_of(t);
+    seed_suite(t, "test-b.sh");
+    let results = t.lib.s.run.join("rounds").join(format!("{batch}.results"));
+    fs::create_dir_all(&results).unwrap();
+    fs::write(results.join(format!("{stage}.out")), "not ok 1 - b broke\n").unwrap();
+    if stage == "integration-tests" {
+        fs::write(
+            results.join("integration.json"),
+            r#"{"stage":"integration-tests","verdict":"red","failed":["t1"],"cause":"x","secs":3}"#,
+        )
+        .unwrap();
+    }
+    batch
+}
+
+fn keep_days(t: &T) {
+    t.env
+        .resolved
+        .borrow_mut()
+        .insert("SPIRA_SENDBACK_KEEP_DAYS".into(), "7".into());
+}
+
+fn entry_of(ev: &Path) -> String {
+    ev.parent()
+        .and_then(|p| p.file_name())
+        .unwrap()
+        .to_string_lossy()
+        .into_owned()
+}
+
+fn logs_facts(t: &T, bead: &str) -> Vec<(String, String)> {
+    t.lc.facts(bead, &[spira_config::fact_kind::SEND_BACK_LOGS])
+        .unwrap()
+}
+
+#[test_id(tzq9k2m)]
+#[test]
+fn an_ejects_kept_suite_evidence_is_named_on_the_ejected_item_only() {
+    let t = round_world();
+    keep_days(&t);
+    let batch = eject_world_with_out(&t, "test-b.sh");
+    let ev = kept_evidence_after_eject(&t, &batch, "test-b.sh");
+    let facts = logs_facts(&t, "sp-b");
+    assert_eq!(facts.len(), 1, "{facts:?}");
+    assert_eq!(facts[0].1, entry_of(&ev));
+    assert!(logs_facts(&t, "sp-a").is_empty());
+}
+
+#[test_id(t4w8n1c)]
+#[test]
+fn a_unit_tests_ejects_kept_phase_evidence_is_named_on_the_ejected_item() {
+    let t = round_world();
+    keep_days(&t);
+    let batch = eject_world_with_out(&t, "integration-tests");
+    let ev = kept_evidence_after_eject(&t, &batch, "unit-tests");
+    assert!(ev.with_file_name("integration-tests.out").exists());
+    let facts = logs_facts(&t, "sp-b");
+    assert_eq!(facts.len(), 1, "{facts:?}");
+    assert_eq!(facts[0].1, entry_of(&ev));
+}
+
+#[test_id(t7h3p5d)]
+#[test]
+fn an_eject_that_keeps_no_evidence_names_no_logs_on_the_item() {
+    let t = round_world();
+    let batch = eject_world_with_out(&t, "test-b.sh");
+    let eject = [
+        "round",
+        "eject",
+        &batch,
+        "sp-b",
+        "--reason",
+        "red",
+        "--red",
+        "--suites",
+        "test-b.sh",
+    ];
+    assert_eq!(t.run(&eject), 0, "{}", t.err());
+    assert!(t
+        .lc
+        .calls
+        .borrow()
+        .join("\n")
+        .contains("Red evidence not kept"));
+    assert!(logs_facts(&t, "sp-b").is_empty());
+}
+
+#[test_id(t2e6v8b)]
+#[test]
+fn a_refused_logs_fact_is_reported_and_leaves_the_eject_done() {
+    let t = round_world();
+    keep_days(&t);
+    t.lc.fact_refused.borrow_mut().push("sp-b".into());
+    let batch = eject_world_with_out(&t, "test-b.sh");
+    let ev = kept_evidence_after_eject(&t, &batch, "test-b.sh");
+    let entry = entry_of(&ev);
+    let err = t.err();
+    assert!(
+        err.lines()
+            .any(|l| l.contains("sp-b") && l.contains(&entry)),
+        "{err}"
+    );
+    assert!(t
+        .lc
+        .calls
+        .borrow()
+        .iter()
+        .any(|c| c.contains("eject-member") && c.contains("sp-b")));
+}
+
 #[test_id(t53pj44)]
 #[test]
 fn a_unit_tests_ejects_kept_evidence_holds_each_red_phases_whole_output() {

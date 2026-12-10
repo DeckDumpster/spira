@@ -1512,6 +1512,8 @@ struct FLc {
     cas_lost: Cell<bool>,
     /// Integration ids whose `set-carrier --by` the fake refuses.
     carrier_refused: RefCell<Vec<String>>,
+    /// Beads whose `fact add` the fake refuses.
+    fact_refused: RefCell<Vec<String>>,
     /// Members whose record the fake already has a carrier on.
     carried: RefCell<Vec<String>>,
     /// Set: the bead and batch machines are spira-lc's own, on a throwaway control store.
@@ -1573,6 +1575,7 @@ impl Default for FLc {
             leases: RefCell::default(),
             cas_lost: Cell::new(false),
             carrier_refused: RefCell::default(),
+            fact_refused: RefCell::default(),
             carried: RefCell::default(),
             rules: RefCell::default(),
             return_refused_once: Cell::new(false),
@@ -1761,6 +1764,9 @@ impl Lc for FLc {
         actor: &str,
         cause: &str,
     ) -> Result<(), (i32, String)> {
+        if self.fact_refused.borrow().iter().any(|b| b == bead) {
+            return Err((1, format!("fact: refused for {bead}")));
+        }
         self.calls
             .borrow_mut()
             .push(format!("fact {bead} {kind} {actor} [{cause}]"));

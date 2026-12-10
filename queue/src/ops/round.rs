@@ -1107,7 +1107,13 @@ pub(super) fn retire_failure_mender(
 /// the mender's excerpt) and each red suite's whole `.out` beside it, under the send-back store,
 /// which the next pass's wipe of the round's results does not reach, and names where it is kept
 /// after the reason's first line.
-fn with_kept_evidence(w: &World, c: &Ctx, batch: &str, reason: &str, suites: &str) -> String {
+fn with_kept_evidence(
+    w: &World,
+    c: &Ctx,
+    batch: &str,
+    reason: &str,
+    suites: &str,
+) -> (String, Option<String>) {
     let results = rounds_dir(c).join(format!("{batch}.results"));
     let mut text = format!("{reason}\n");
     let mut outs: Vec<(String, Vec<u8>)> = Vec::new();
@@ -1148,18 +1154,20 @@ fn with_kept_evidence(w: &World, c: &Ctx, batch: &str, reason: &str, suites: &st
         .and_then(|d| d.trim().parse::<u32>().map_err(|e| e.to_string()))
         .and_then(|days| spira_config::sendback::keep(&c.s.run, "eject", &outs, days, now))
         .map(|id| {
-            spira_config::sendback::root(&c.s.run)
-                .join(id)
-                .join("red-evidence")
+            let file = spira_config::sendback::root(&c.s.run)
+                .join(&id)
+                .join("red-evidence");
+            (id, file)
         });
-    let line = match kept {
-        Ok(p) => format!("Red evidence kept at {}.", p.display()),
-        Err(e) => format!("Red evidence not kept: {e}."),
+    let (line, entry) = match kept {
+        Ok((id, p)) => (format!("Red evidence kept at {}.", p.display()), Some(id)),
+        Err(e) => (format!("Red evidence not kept: {e}."), None),
     };
-    match reason.split_once('\n') {
+    let text = match reason.split_once('\n') {
         Some((first, rest)) => format!("{first}\n{line}\n{rest}"),
         None => format!("{reason}\n{line}"),
-    }
+    };
+    (text, entry)
 }
 
 /// For the `unit-tests` step, each red test phase's own output (`<stage>.out`) behind the names
@@ -5335,7 +5343,7 @@ fn eject(
         }
     }
 
-    let reason = with_kept_evidence(w, &c, batch, &reason, suites);
+    let (reason, kept_entry) = with_kept_evidence(w, &c, batch, &reason, suites);
     let why = bounded_text(&reason);
     if let Err((rc, out)) = lc_eject_member(w, batch, id, LC_ACTOR, &why) {
         if new_head != old_head {
@@ -5354,6 +5362,15 @@ fn eject(
         }
         w.err(format!("queue {label}: spira-lc eject-member refused for {id} (rc={rc}): {out} — nothing changed"));
         return FAIL;
+    }
+    if let Some(entry) = &kept_entry {
+        if let Err((rc, out)) =
+            w.lc.fact(id, spira_config::fact_kind::SEND_BACK_LOGS, "round", entry)
+        {
+            w.err(format!(
+                "queue {label}: {id} send-back logs not referenced: kept entry {entry} was not named on {id} (rc={rc}): {out}"
+            ));
+        }
     }
     let cause = EjectCause::decide(red, harness_fault, suites);
     if red && suites.split(',').any(|s| s == UNIT_RED) {
