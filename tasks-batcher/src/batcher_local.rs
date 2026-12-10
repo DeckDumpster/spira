@@ -502,7 +502,7 @@ pub mod edge {
             let repo = (p.repo)(&env, &name)?;
             let mut seen = match observe_repo(&env, &repo, units) {
                 Ok(seen) => seen,
-                Err(_) if !handed.unhanded().is_empty() => break,
+                Err(_) if !handed.unhanded().is_empty() => continue,
                 Err(why) => return Err(why),
             };
             seen.live_legs = live_legs(units);
