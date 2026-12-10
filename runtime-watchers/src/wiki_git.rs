@@ -172,22 +172,3 @@ fn inputs_key(dir: &Path) -> Option<String> {
     write!(key, "{};", std::fs::canonicalize(release).ok()?.display()).ok()?;
     Some(key)
 }
-
-/// One `<exporter> <mode>` run under `timeout` (`lifecycle` brings the `bead-stage` family up to the
-/// lifecycle log); a failed run names its exit code and what it said on stderr.
-pub fn exporter_run(bin: &str, mode: &str) -> Result<(), String> {
-    // FORK-EDGE: sibling binary tsd-lifecycle-export (the bead-stage exporter).
-    let out = spira_config::bounded::bounded(bin)
-        .arg(mode)
-        .stdin(Stdio::null())
-        .output()
-        .map_err(|e| format!("{bin}: {e}"))?;
-    if out.status.success() {
-        return Ok(());
-    }
-    Err(format!(
-        "{bin} {mode}: exit {}: {}",
-        out.status.code().unwrap_or(-1),
-        String::from_utf8_lossy(&out.stderr).trim()
-    ))
-}

@@ -3,7 +3,6 @@
 
 use std::ops::Deref;
 
-use serde_json::Value;
 use task_kernel::world::{lc_call, World};
 
 /// The revisions one `event-seq --since` reads, here and in the readiness look.
@@ -18,23 +17,6 @@ impl Deref for Watched<'_> {
     fn deref(&self) -> &World {
         self.0
     }
-}
-
-/// The `items` of the `{watermark, items}` object a `spira-lc plan items` door printed, skipping
-/// any notice lines the store printed before it.
-pub(crate) fn plan_items(out: &str) -> Option<Vec<Value>> {
-    out.char_indices()
-        .filter(|&(i, c)| c == '{' && (i == 0 || out.as_bytes()[i - 1] == b'\n'))
-        .find_map(|(i, _)| {
-            match serde_json::from_str::<Value>(&out[i..])
-                .ok()?
-                .get_mut("items")?
-                .take()
-            {
-                Value::Array(list) => Some(list),
-                _ => None,
-            }
-        })
 }
 
 impl Watched<'_> {

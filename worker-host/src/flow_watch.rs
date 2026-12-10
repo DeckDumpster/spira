@@ -1,16 +1,65 @@
-use crate::flow_watch::{FlowSnapshot, Params, RepoVelocity, Slots, Stage, Statuses};
-use crate::wiki_git::exporter_run;
-use crate::world::{plan_items, Watched};
+//! `flow.watch.observe` and `flow.watch.status`: the flow series read from the store, the series
+//! families and the metrics, and each verdict recorded as a `reconciler-status` row.
+
 use bead::hold_review::manual_raises;
+use deciders::flow_watch::{FlowSnapshot, Params, RepoVelocity, Slots, Stage, Statuses};
 use serde_json::Value;
 use std::collections::BTreeMap;
 use std::fs;
-use task_kernel::world::strings;
+use std::ops::Deref;
+use std::process::Stdio;
+use task_kernel::world::{strings, World};
+
+/// The world a flow read is asked through.
+pub struct Flow<'a>(pub &'a World);
+
+impl Deref for Flow<'_> {
+    type Target = World;
+
+    fn deref(&self) -> &World {
+        self.0
+    }
+}
+
+/// The `items` of the `{watermark, items}` object a `spira-lc plan items` door printed, skipping
+/// any notice lines the store printed before it.
+fn plan_items(out: &str) -> Option<Vec<Value>> {
+    out.char_indices()
+        .filter(|&(i, c)| c == '{' && (i == 0 || out.as_bytes()[i - 1] == b'\n'))
+        .find_map(|(i, _)| {
+            match serde_json::from_str::<Value>(&out[i..])
+                .ok()?
+                .get_mut("items")?
+                .take()
+            {
+                Value::Array(list) => Some(list),
+                _ => None,
+            }
+        })
+}
+
+/// One `<exporter> <mode>` run, bounded (`lifecycle` brings the `bead-stage` family up to the
+/// lifecycle log); a failed run names its exit code and what it said on stderr.
+fn exporter_run(bin: &str, mode: &str) -> Result<(), String> {
+    let out = spira_config::bounded::bounded(bin)
+        .arg(mode)
+        .stdin(Stdio::null())
+        .output()
+        .map_err(|e| format!("{bin}: {e}"))?;
+    if out.status.success() {
+        return Ok(());
+    }
+    Err(format!(
+        "{bin} {mode}: exit {}: {}",
+        out.status.code().unwrap_or(-1),
+        String::from_utf8_lossy(&out.stderr).trim()
+    ))
+}
 
 /// Ids per `plan items` call when the flow pass reads the live beads' type and labels.
 const FLOW_CONTENT_CHUNK: usize = 200;
 
-impl Watched<'_> {
+impl Flow<'_> {
     /// The beads still in the backlog: every work bead carrying the scope label whose lifecycle
     /// row is not terminal, the set `bd list --exclude-type epic,event --label <scope>` selected.
     /// The label is not the repository: a bead filed for another repository carries the scope
@@ -319,5 +368,23 @@ impl Watched<'_> {
             reconciler_engine::io::push(&store, reconciler_engine::io::STATUS_FAMILY, &s.ts, row);
         }
         Ok(format!("{} rows", s.rows.len()))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test_id(t4v705h)]
+    #[test]
+    fn the_default_answer_reads_as_the_halted_snapshot_of_the_epoch() {
+        let declared = runtime::programs::declared(&testkit::manifest_dir().join("..")).unwrap();
+        let ours = declared
+            .iter()
+            .find(|d| d.program == crate::NAME)
+            .expect("the program declares its effects");
+        let answer = &ours.default_answers[deciders::flow_watch::OBSERVE];
+        let snap: FlowSnapshot = serde_json::from_str(answer).unwrap();
+        assert_eq!(snap, FlowSnapshot::halted(0));
     }
 }

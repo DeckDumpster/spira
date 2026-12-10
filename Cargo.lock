@@ -4262,9 +4262,12 @@ dependencies = [
 name = "worker-host"
 version = "0.1.0"
 dependencies = [
+ "bead",
  "decider",
  "deciders",
  "filings-collect",
+ "reconciler-engine",
+ "reconciler-flow",
  "release",
  "runtime",
  "runtime-host",
@@ -4283,6 +4286,8 @@ dependencies = [
  "tasks-watch",
  "testkit",
  "toml",
+ "tsd",
+ "tsd-lifecycle-export",
 ]
 
 [[package]]

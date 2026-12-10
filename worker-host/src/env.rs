@@ -76,6 +76,29 @@ impl Env {
         }
     }
 
+    /// What the flow reads are asked through: [`Env::world`] and the flow's own keys.
+    pub fn flow_world(&self) -> Result<task_kernel::world::World, String> {
+        use spira_config::process::cfg;
+        fn optional<T: std::str::FromStr>(key: &str) -> Result<Option<T>, String> {
+            let raw = cfg(key)?;
+            match raw.trim() {
+                "" => Ok(None),
+                v => v
+                    .parse()
+                    .map(Some)
+                    .map_err(|_| format!("{key} is not a valid value: {raw:?}")),
+            }
+        }
+        Ok(task_kernel::world::World {
+            metrics_endpoint: self.metrics_endpoint.clone(),
+            scope_label: cfg("SPIRA_SCOPE_LABEL")?,
+            velocity_floor: optional("SPIRA_FLOW_VELOCITY_FLOOR")?,
+            dwell_limit: optional("SPIRA_FLOW_DWELL_LIMIT_SECS")?,
+            export_bin: "tsd-lifecycle-export".into(),
+            ..self.world()
+        })
+    }
+
     /// Where the sentinel's runners work: the run directory, the store and the unit manager.
     pub fn site(&self) -> tasks_sentinel::acts::Site<'_> {
         tasks_sentinel::acts::Site {

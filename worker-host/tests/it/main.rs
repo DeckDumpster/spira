@@ -9,6 +9,7 @@
 extern crate spira_test_id;
 
 mod backup_age;
+mod flow_watch;
 mod writer_grants;
 
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -305,7 +306,10 @@ struct Kept {
 impl runtime::host::EffectRunner for Kept {
     fn run(&self, key: &str, spec: &runtime::EffectSpec) -> Result<String, String> {
         let said = (self.keep)(spec).unwrap_or_else(|| self.effects.run(key, spec));
-        self.said.lock().unwrap().push((spec.name.clone(), said.clone()));
+        self.said
+            .lock()
+            .unwrap()
+            .push((spec.name.clone(), said.clone()));
         said
     }
 
@@ -329,7 +333,10 @@ pub(crate) fn hour_of(
     let root = testkit::TempDir::new("host-engine-path");
     let mut pairs = vec![
         ("SPIRA_RUN", run.to_string_lossy().into_owned()),
-        ("SPIRA_LC_SOCKET", store.socket().to_string_lossy().into_owned()),
+        (
+            "SPIRA_LC_SOCKET",
+            store.socket().to_string_lossy().into_owned(),
+        ),
         (runtime::units::UNITS_KEY, "scripted".to_string()),
     ];
     pairs.extend(pinned.iter().map(|(k, v)| (*k, v.to_string())));
@@ -337,12 +344,17 @@ pub(crate) fn hour_of(
     let toml = spira_config::process::fixture_toml(root.path(), &borrowed);
     let home = spira_config::resolve::locate_home_for_process().unwrap();
     let env = vec![
-        (spira_config::process::TOML_ENV, toml.to_string_lossy().into_owned()),
+        (
+            spira_config::process::TOML_ENV,
+            toml.to_string_lossy().into_owned(),
+        ),
         ("SPIRA_HOME", home.to_string_lossy().into_owned()),
         ("PATH", std::env::var("PATH").unwrap_or_default()),
     ];
-    let named: std::collections::BTreeMap<String, String> =
-        env.iter().map(|(k, v)| (k.to_string(), v.clone())).collect();
+    let named: std::collections::BTreeMap<String, String> = env
+        .iter()
+        .map(|(k, v)| (k.to_string(), v.clone()))
+        .collect();
     spira_config::process::config_with(&named).expect("the scheduler's config resolves");
     let settings = settings_with(pinned);
     let registrations: Vec<_> = spira_runtime::registrations(&settings)

@@ -111,7 +111,7 @@ pub const TABLE: &[(&str, Runner)] = &[
             )
         })
     }),
-    (runtime_watchers::flow_watch::MAIL, mail::flow_note),
+    (deciders::flow_watch::MAIL, mail::flow_note),
     (incident_probe::SEND, |env, input| {
         incident_probe::send(env.mails.base.as_ref(), &*env.clock, &env.run_dir, input)
     }),
@@ -286,7 +286,7 @@ pub(crate) mod tests {
         let env = env(root.path(), &Arc::default(), &[]);
         for effect in [
             deciders::deploy_verdict::OPERATOR_NOTE,
-            runtime_watchers::flow_watch::MAIL,
+            deciders::flow_watch::MAIL,
         ] {
             assert_eq!(
                 run(&env, effect, note),

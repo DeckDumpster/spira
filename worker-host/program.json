@@ -19,6 +19,8 @@
     "broker.exec.run",
     "asks.verify.check",
     "overrides.apply",
+    "flow.watch.observe",
+    "flow.watch.status",
     "watch.store_unit.observe",
     "watch.dwarf_usage.sample",
     "watch.unit_usage.sample",
@@ -58,6 +60,7 @@
     "intake.filings.ack": "{}",
     "unit.live_dwarves": "{\"live\":0}",
     "overrides.apply": "{}",
+    "flow.watch.observe": "{\"now\":0,\"halted\":true,\"export\":{\"Err\":\"world is halted\"},\"velocity_floor\":null,\"dwell_limit\":null,\"backlog\":{\"Err\":\"world is halted\"},\"baseline\":{\"Err\":\"world is halted\"},\"velocity\":{\"Err\":\"world is halted\"},\"stage\":{\"Err\":\"world is halted\"},\"slots\":{\"Err\":\"world is halted\"},\"sentinel\":{\"Err\":\"world is halted\"},\"next_change\":null}",
     "sentinel-pass.host_section": "{}",
     "sentinel-pass.landing_start": "{}",
     "sentinel-pass.sccache_note": "{}"

@@ -8,10 +8,10 @@ use runtime::host::VirtualDriver;
 use runtime::ports::{Clock, VirtualClock};
 use runtime::{Engine, MemJournal};
 
+use deciders::watch_backup_age as backup_age;
 use runtime_host::programs::Hosted;
 use spira_runtime::Effects;
 use tasks_alert::alert::Alert;
-use deciders::watch_backup_age as backup_age;
 use testkit::lc_store::LcStore;
 
 use crate::{fixture, settings_with, Program, Rev, OTHER_TASK, PROGRAM};
