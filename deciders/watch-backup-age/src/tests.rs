@@ -206,6 +206,8 @@ fn a_failed_late_lost_or_shadowed_observe_decides_nothing_and_wakes_a_cadence_on
 #[test_id(ts2hoi7)]
 #[test]
 fn a_mail_that_failed_timed_out_was_lost_at_restart_or_shadowed_is_not_sent_again() {
+    let planted = observed(&dbs(&[("a", Db::Never)]), Carry::Ok, 9_000);
+    assert_eq!(mails(&planted).len(), 1, "the same carry and time do mail when a read says so");
     for outcome in [
         Outcome::Succeeded("sent".into()),
         Outcome::Failed("no mailbox".into()),

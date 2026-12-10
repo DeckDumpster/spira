@@ -32,6 +32,7 @@ fn a_wake_asks_one_sample_probe_with_no_input_and_wakes_a_period_later() {
 #[test_id(tp70nfz)]
 #[test]
 fn an_answer_of_any_outcome_asks_nothing_and_leaves_the_next_wake_to_the_period() {
+    assert_eq!(turn(Event::Woke, 9_000).effects.len(), 1, "a wake at the same time does ask");
     for outcome in [
         Outcome::Succeeded("1 dwarf(s) and 0 hand scope(s): 3 series pushed".into()),
         Outcome::Failed("metrics push: refused".into()),

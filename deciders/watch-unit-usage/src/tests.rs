@@ -30,6 +30,7 @@ fn a_wake_asks_one_sample_probe_with_no_input_and_wakes_sixty_seconds_later() {
 #[test_id(t51v5zf)]
 #[test]
 fn an_answer_of_any_outcome_asks_nothing_and_leaves_the_next_wake_to_the_period() {
+    assert_eq!(turn(Event::Woke, 9_000).effects.len(), 1, "a wake at the same time does ask");
     for outcome in [
         Outcome::Succeeded("3 unit(s): 12 series pushed".into()),
         Outcome::Failed("store down".into()),
