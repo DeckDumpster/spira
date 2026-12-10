@@ -91,7 +91,6 @@ pub fn observe_at(cfg: &Config, now_s: u64) -> Snapshot {
     Snapshot::Dbs(backups.chain(drills).chain(control).collect())
 }
 
-
 #[cfg(test)]
 mod tests {
     use super::*;

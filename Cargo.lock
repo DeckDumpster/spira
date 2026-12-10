@@ -293,6 +293,7 @@ dependencies = [
  "cockpit-ops",
  "dwarf",
  "libc",
+ "lifecycle",
  "ports",
  "reconciler-engine",
  "runtime",
@@ -473,6 +474,7 @@ dependencies = [
  "decider",
  "drafts",
  "incident-pure",
+ "lifecycle",
  "nonwork-pure",
  "reconciler-pure",
  "round-codes",
@@ -483,6 +485,7 @@ dependencies = [
  "serde_json",
  "sim",
  "source-watchers",
+ "spira-pub",
  "spira-test-id",
  "task-declaration",
  "task-kernel",
@@ -1272,6 +1275,7 @@ version = "1.0.0"
 dependencies = [
  "axum",
  "cockpit-ops",
+ "deciders",
  "release",
  "runtime",
  "serde_json",
@@ -1282,10 +1286,10 @@ dependencies = [
  "spira-store",
  "spira-test-id",
  "store-view",
- "tasks-alert",
  "testkit",
  "tokio",
  "tsd",
+ "worker-git",
 ]
 
 [[package]]
@@ -2800,9 +2804,7 @@ dependencies = [
  "system-paths",
  "task-declaration",
  "task-kernel",
- "tasks-alert",
  "tasks-batcher",
- "tasks-cockpit",
  "tasks-intake",
  "tasks-landing",
  "tasks-sentinel",
@@ -3132,40 +3134,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "tasks-alert"
-version = "0.1.0"
-dependencies = [
- "cockpit-collect",
- "decider",
- "deciders",
- "incident",
- "install",
- "landing-pass",
- "lifecycle",
- "mail",
- "queue",
- "release",
- "round-vm",
- "runtime",
- "runtime-host",
- "serde",
- "serde_json",
- "spira-config",
- "spira-otel",
- "spira-pub",
- "spira-store",
- "spira-test-id",
- "spira-world",
- "state-store-sqlite",
- "store-view",
- "task-declaration",
- "task-kernel",
- "testkit",
- "tsd",
- "watcher-pure",
-]
-
-[[package]]
 name = "tasks-batcher"
 version = "0.1.0"
 dependencies = [
@@ -3199,33 +3167,12 @@ dependencies = [
 ]
 
 [[package]]
-name = "tasks-cockpit"
-version = "0.1.0"
-dependencies = [
- "cockpit-ops",
- "decider",
- "deciders",
- "mail",
- "release",
- "runtime",
- "serde",
- "serde_json",
- "spira-config",
- "spira-sub",
- "spira-test-id",
- "task-declaration",
- "task-kernel",
- "testkit",
-]
-
-[[package]]
 name = "tasks-intake"
 version = "0.1.0"
 dependencies = [
  "decider",
  "deciders",
  "duty",
- "dwarf",
  "filings-collect",
  "gh-intake",
  "groomer",
@@ -4182,16 +4129,21 @@ name = "worker-git"
 version = "0.1.0"
 dependencies = [
  "batcher-cut",
+ "cockpit-collect",
  "deciders",
  "forge",
  "incident",
+ "install",
  "landing-pass",
  "mail",
  "ports",
+ "queue",
+ "release",
  "round-vm",
  "runtime",
  "runtime-host",
  "runtime-watchers",
+ "serde",
  "serde_json",
  "spira-config",
  "spira-otel",
@@ -4199,8 +4151,8 @@ dependencies = [
  "spira-runtime",
  "spira-store",
  "spira-test-id",
+ "spira-world",
  "task-kernel",
- "tasks-alert",
  "tasks-batcher",
  "tasks-landing",
  "tasks-sentinel",
@@ -4240,22 +4192,27 @@ version = "0.1.0"
 dependencies = [
  "decider",
  "deciders",
+ "dwarf",
  "filings-collect",
  "incident",
  "mail",
+ "release",
  "runtime",
  "runtime-host",
  "runtime-watchers",
+ "serde",
  "serde_json",
  "spira-config",
  "spira-otel",
+ "spira-pub",
  "spira-runtime",
  "spira-store",
  "spira-test-id",
+ "state-store-sqlite",
  "task-kernel",
- "tasks-alert",
  "tasks-intake",
  "tasks-sentinel",
+ "tasks-sweeps",
  "tasks-watch",
  "testkit",
  "toml",
@@ -4266,9 +4223,11 @@ dependencies = [
 name = "worker-housekeeping"
 version = "0.1.0"
 dependencies = [
+ "deciders",
  "hel",
  "ports",
  "runtime",
+ "serde",
  "serde_json",
  "spira-config",
  "spira-otel",
@@ -4286,12 +4245,14 @@ dependencies = [
 name = "worker-surfaces"
 version = "0.1.0"
 dependencies = [
+ "cockpit-ops",
  "deciders",
  "incident",
  "mail",
  "ports",
  "reconciler",
  "reconciler-engine",
+ "release",
  "runtime",
  "runtime-host",
  "runtime-watchers",
@@ -4300,11 +4261,10 @@ dependencies = [
  "spira-otel",
  "spira-runtime",
  "spira-store",
+ "spira-sub",
  "spira-test-id",
  "system-paths",
  "task-kernel",
- "tasks-alert",
- "tasks-cockpit",
  "tasks-intake",
  "tasks-sentinel",
  "testkit",

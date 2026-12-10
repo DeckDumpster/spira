@@ -1,0 +1,4 @@
+stream = "task.sweep.target"
+
+[pools]
+"sweep.target.observe" = "store"

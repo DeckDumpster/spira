@@ -15,7 +15,11 @@ pub mod env;
 pub mod exec;
 pub mod incident_alarms;
 pub mod incident_settle;
+pub mod incident_probe;
+pub mod off_box;
+pub mod persona_ops;
 pub mod run;
+pub mod store_unit;
 pub mod unit_usage;
 
 use std::io::{BufRead, Write};

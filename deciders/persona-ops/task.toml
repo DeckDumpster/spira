@@ -1,0 +1,4 @@
+name = "persona.ops"
+mode = "act"
+effects = ["persona.ops.observe", "persona.ops.intake_install", "persona.ops.brief", "unit.start", "unit.stop", "persona.ops.ledger", "persona.ops.cleanup", "watch.publish"]
+keys = ["SPIRA_RUNTIME_PERSONA_OPS_SECS", "SPIRA_AGENT", "SPIRA_MEMORIES_CACHE", "SPIRA_MEMORIES_CACHE_AGE", "SPIRA_STATUTE_CORE", "SPIRA_STATUTE_CORE_LOCAL", "SPIRA_BDQ_CONN_RETRIES", "SPIRA_ALERT_GLOB", "SPIRA_RUN", "SPIRA_OPS_SWEEP_KEEP_DAYS", "SPIRA_RESULTS_PRUNE_MAX"]

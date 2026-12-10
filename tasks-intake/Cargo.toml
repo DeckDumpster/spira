@@ -5,7 +5,7 @@ version = "0.1.0"
 edition = "2021"
 publish = false
 autotests = false
-description = "tasks-intake — the scheduler's intake and persona tasks: duties, incident.file, intake.filings, intake.gh, intake.gh_closeout, persona.ops and the groom, Mimir and warden triggers."
+description = "tasks-intake — the scheduler's intake and persona tasks: duties, incident.file, intake.filings, intake.gh, intake.gh_closeout and the groom, Mimir and warden triggers."
 
 [package.metadata.spira]
 test-bins = ["spira-config", "spira-lc"]
@@ -15,7 +15,7 @@ name = "tasks_intake"
 path = "src/lib.rs"
 
 [features]
-integration = ["decider/integration", "deciders/integration", "duty/integration", "dwarf/integration", "filings-collect/integration", "gh-intake/integration", "groomer/integration", "incident/integration", "mimir-trigger/integration", "reconciler-engine/integration", "release/integration", "runtime/integration", "spira-config/integration", "spira-pub/integration", "spira-store/integration", "spira-test-id/integration", "store-view/integration", "strand/integration", "task-kernel/integration", "task-declaration/integration", "runtime-host/integration", "testkit/integration"]
+integration = ["decider/integration", "deciders/integration", "duty/integration", "filings-collect/integration", "gh-intake/integration", "groomer/integration", "incident/integration", "mimir-trigger/integration", "reconciler-engine/integration", "release/integration", "runtime/integration", "spira-config/integration", "spira-pub/integration", "spira-store/integration", "spira-test-id/integration", "store-view/integration", "strand/integration", "task-kernel/integration", "task-declaration/integration", "runtime-host/integration", "testkit/integration"]
 
 [build-dependencies]
 task-declaration = { path = "../task-declaration" }
@@ -23,7 +23,6 @@ task-declaration = { path = "../task-declaration" }
 [dependencies]
 decider = { path = "../decider" }
 deciders = { path = "../deciders" }
-dwarf = { path = "../dwarf" }
 duty = { path = "../duty" }
 filings-collect = { path = "../filings-collect" }
 gh-intake = { path = "../gh-intake" }

@@ -174,16 +174,9 @@ impl runtime::changes::Changes for Rev {
     }
 }
 
-/// The two rows run through the engine for ten minutes of virtual time, with the program running
-/// or never started.
-fn run_rows(w: &World, running: bool) -> Said {
+/// The program as the service hosts it: started once with `w`'s config, or never when `running` is false.
+fn hosted(w: &World, running: bool) -> Hosted {
     let home = spira_config::resolve::locate_home_for_process().unwrap();
-    let settings = settings(w);
-    let registrations: Vec<_> = spira_runtime::registrations(&settings)
-        .into_iter()
-        .filter(|r| r.name == TASK || r.name == OTHER_TASK)
-        .collect();
-    assert_eq!(registrations.len(), 2);
     let bin = testkit::bin_exe(WORKER);
     let once = Once {
         dir: bin.parent().unwrap().to_path_buf(),
@@ -200,7 +193,19 @@ fn run_rows(w: &World, running: bool) -> Said {
     };
     let declared = runtime::programs::declared(&testkit::manifest_dir().join("..")).unwrap();
     let ours = declared.into_iter().find(|d| d.program == WORKER).unwrap();
-    let programs = Hosted::new([WORKER.to_string()], Arc::new(once)).running(WORKER, ours.effects);
+    Hosted::new([WORKER.to_string()], Arc::new(once)).running(WORKER, ours.effects)
+}
+
+/// The two rows run through the engine for ten minutes of virtual time, with the program running
+/// or never started.
+fn run_rows(w: &World, running: bool) -> Said {
+    let settings = settings(w);
+    let registrations: Vec<_> = spira_runtime::registrations(&settings)
+        .into_iter()
+        .filter(|r| r.name == TASK || r.name == OTHER_TASK)
+        .collect();
+    assert_eq!(registrations.len(), 2);
+    let programs = hosted(w, running);
     let logged = Arc::new(Logged {
         effects: Effects {
             programs: Some(Arc::new(programs)),
@@ -242,7 +247,7 @@ fn the_service_wakes_a_reader_once_through_the_running_program_and_fails_naming_
 ) {
     let w = world();
     let said = run_rows(&w, true);
-    let woken = asked(&said, tasks_cockpit::mail_wake::WAKE);
+    let woken = asked(&said, deciders::mail_wake::WAKE);
     assert_eq!(woken.len(), 1, "{said:#?}");
     assert!(woken[0].2.is_ok(), "{said:#?}");
     let last_words = std::fs::read_to_string(&w.marker).unwrap();
@@ -254,13 +259,13 @@ fn the_service_wakes_a_reader_once_through_the_running_program_and_fails_naming_
 
     let w = world();
     let said = run_rows(&w, false);
-    let looked = asked(&said, tasks_cockpit::mail_wake::OBSERVE);
+    let looked = asked(&said, deciders::mail_wake::OBSERVE);
     let why = looked
         .first()
         .and_then(|(_, _, r)| r.as_ref().err())
         .unwrap_or_else(|| panic!("{said:#?}"));
     assert!(why.contains(WORKER), "{why}");
-    assert!(asked(&said, tasks_cockpit::mail_wake::WAKE).is_empty());
+    assert!(asked(&said, deciders::mail_wake::WAKE).is_empty());
     assert!(!w.marker.exists(), "nothing ran the wake command");
     assert!(
         !asked(&said, runtime::heartbeat::PING).is_empty(),
@@ -359,4 +364,26 @@ fn with_the_program_not_running_each_mail_answers_request_fails_naming_it_and_an
         !ran.as_ref().is_err_and(|e| e.contains(WORKER)),
         "a request no program serves still runs: {ran:?}"
     );
+}
+
+#[test_id(tj3qv8d)]
+#[test]
+fn the_throughput_filing_and_close_are_answered_by_the_running_program_and_fail_naming_it_when_it_is_not(
+) {
+    for name in [
+        deciders::watch_throughput::FILE,
+        deciders::watch_throughput::CLOSE,
+    ] {
+        let answered = ask(&effects_over(&world(), true), name, "not a request").unwrap_err();
+        assert!(
+            answered.contains(name),
+            "the program's own refusal names the effect: {answered}"
+        );
+        assert!(!answered.contains("not running"), "{answered}");
+        let down = ask(&effects_over(&world(), false), name, "not a request").unwrap_err();
+        assert!(
+            down.contains(WORKER) && down.contains("not running"),
+            "{down}"
+        );
+    }
 }

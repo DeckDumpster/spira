@@ -1,0 +1,5 @@
+name = "watch.store_unit"
+mode = "act"
+effects = ["watch.store_unit.observe", "watch.store_unit.mail", "watch.publish"]
+signal = ["watch.store_unit.mail"]
+keys = ["SPIRA_DOLT_UNIT", "SPIRA_DOLT_DATA"]

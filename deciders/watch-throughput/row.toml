@@ -1,0 +1,5 @@
+stream = "watch.throughput"
+
+[pools]
+"watch.throughput.file" = "store"
+"watch.throughput.close" = "store"

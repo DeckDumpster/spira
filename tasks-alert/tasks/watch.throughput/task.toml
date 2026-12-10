@@ -1,3 +1,0 @@
-name = "watch.throughput"
-mode = "act"
-group = "tasks_alert::watch_throughput"

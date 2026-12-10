@@ -1,0 +1,12 @@
+name = "hel.reap_stale"
+mode = "act"
+wakes = ["lifecycle/", "planning/", "readiness/", "deliveries/"]
+reads = ["locks/lifecycle/"]
+effects = ["hel.reap_stale.observe", "hel.reap_stale.destroy_worktree", "hel.reap_stale.prune"]
+keys = [
+    "SPIRA_RUNTIME_HEL_REAP_STALE_SECS",
+    "SPIRA_RUNTIME_HEL_REAP_STALE_IDLE_HOURS",
+    "SPIRA_RUN",
+    "SPIRA_REAPLOG",
+    "SPIRA_RELEASE",
+]
