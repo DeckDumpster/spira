@@ -3527,10 +3527,10 @@ mod tests {
         ));
         assert!(matches!(parse_image_check(""), ImageCheck::Unreadable(_)));
         assert_eq!(
-            parse_image_check("absent f2656 executor=/opt/adapter\n"),
+            parse_image_check("absent f2656 executor=adapter-x\n"),
             ImageCheck::ExecutorAbsent {
                 tag: "f2656".into(),
-                executor: "/opt/adapter".into()
+                executor: "adapter-x".into()
             }
         );
     }

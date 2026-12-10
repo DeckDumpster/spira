@@ -6294,14 +6294,14 @@ mod refused_record_tests {
     #[test_id(tzmz4t6)]
     #[test]
     fn a_refusal_record_carries_the_image_and_the_executor_that_lacks_it() {
-        let out = "refused=sp-a kind=image-absent image=tagz executor=/opt/adapter why=sp-a: needs it\nrefused=sp-b kind=image-absent image=tagy why=sp-b: needs it\n";
+        let out = "refused=sp-a kind=image-absent image=tagz executor=adapter-x why=sp-a: needs it\nrefused=sp-b kind=image-absent image=tagy why=sp-b: needs it\n";
         let got = parse_refused(out);
         assert_eq!(
             got.iter()
                 .map(|r| (r.id.as_str(), r.image.as_deref(), r.executor.as_deref()))
                 .collect::<Vec<_>>(),
             [
-                ("sp-a", Some("tagz"), Some("/opt/adapter")),
+                ("sp-a", Some("tagz"), Some("adapter-x")),
                 ("sp-b", Some("tagy"), None)
             ]
         );

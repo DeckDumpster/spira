@@ -112,8 +112,7 @@ pub fn submit(w: &World, branch: &str, repo: Option<&str>) -> i32 {
                 let landref = c.r.landref.clone().unwrap_or_default();
                 if let Some((tag, executor)) = super::round::absent_image_tag(
                     w,
-                    &name,
-                    &path,
+                    (&name, &path),
                     &landref,
                     &id,
                     &tip,

@@ -12697,7 +12697,7 @@ fn open_names_the_round_executor_that_lacks_a_members_image_and_asks_for_the_rep
         "ta".into(),
         ImageCheck::ExecutorAbsent {
             tag: "tagz".into(),
-            executor: "/opt/adapter".into(),
+            executor: "adapter-x".into(),
         },
     );
     assert_eq!(
@@ -12710,11 +12710,11 @@ fn open_names_the_round_executor_that_lacks_a_members_image_and_asks_for_the_rep
     let line = o
         .lines()
         .find(|l| {
-            l.starts_with("refused=sp-a kind=image-absent image=tagz executor=/opt/adapter why=")
+            l.starts_with("refused=sp-a kind=image-absent image=tagz executor=adapter-x why=")
         })
         .unwrap_or_else(|| panic!("{o}"));
     assert!(
-        line.contains("round executor /opt/adapter")
+        line.contains("round executor adapter-x")
             && !line.contains(spira_config::recipe::HAND_BUILD),
         "{line}"
     );

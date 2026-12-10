@@ -3970,14 +3970,14 @@ fn an_image_the_round_executor_lacks_leaves_the_tip_submitted_naming_the_executo
         LandMode::QueueLocal,
         ImageCheck::ExecutorAbsent {
             tag: "tagz".into(),
-            executor: "/opt/adapter".into(),
+            executor: "adapter-x".into(),
         },
         &["spira/deps.toml"],
     );
     h.run();
     assert!(h.lc.certified.borrow().is_empty());
     assert!(h.logged(
-        "needs testenv image tagz, absent from round executor /opt/adapter — left SUBMITTED"
+        "needs testenv image tagz, absent from round executor adapter-x — left SUBMITTED"
     ));
     assert_eq!(*h.tools.image_repos.borrow(), vec!["spira".to_string()]);
 }

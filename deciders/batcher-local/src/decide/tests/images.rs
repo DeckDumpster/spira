@@ -110,7 +110,7 @@ fn an_image_build_with_no_result_past_the_wall_is_stopped_and_sent_to_rework() {
     assert_eq!(leg_asked(&past, IMAGE_REWORK).cause, "wall");
 }
 
-const EXECUTOR: &str = "/opt/adapter";
+const EXECUTOR: &str = "adapter-x";
 
 /// `b1`'s round, its open refused because `EXECUTOR` lacks [`TAG`].
 fn waiting_on_executor_image() -> Decision<Kept> {

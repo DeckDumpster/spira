@@ -22,17 +22,17 @@ image) if [ -e "$EX/images/$a_tag" ]; then echo present; else echo absent; fi ;;
 prepare) mkdir -p "$EX/checkouts"; echo "$a_commit" > "$EX/checkouts/$a_name" ;;
 run)
   cat > "$EX/job.json"
-  cd "$EX/home" && pwd > ran-here
+  cd "$EX/work" && pwd > ran-here
   echo "the pass log"
   d=round-work/.runtime/spira/batch-results
   mkdir -p $d; echo ok > $d/a.result
   echo "runner said this" > round-runner.out ;;
 attr)
   cat > "$EX/attr-$a_name.json"
-  d="$EX/home/attr-results/${a_name#attr-}"
+  d="$EX/work/attr-results/${a_name#attr-}"
   mkdir -p "$d"; echo ok > "$d/a.result" ;;
 fetch)
-  src="$EX/home/$a_path"
+  src="$EX/work/$a_path"
   [ -e "$src" ] || exit 66
   case $a_path in */) cp -r "$src". "$a_into/" ;; *) cp "$src" "$a_into/" ;; esac ;;
 esac
@@ -66,7 +66,7 @@ impl Fixture {
         testkit::git(&tree, &["commit", "-qm", "tree"]);
         for d in [
             f.executor(),
-            f.executor().join("home"),
+            f.executor().join("work"),
             f.controller(),
             f.executor().join("images"),
         ] {
@@ -208,10 +208,10 @@ fn an_image_only_the_executor_holds_is_present_and_the_pass_runs_and_returns_the
     );
     let out = f.run(&[]);
     assert_eq!(out.status.code(), Some(0), "{}", said(&out));
-    let ran = std::fs::read_to_string(f.executor().join("home/ran-here")).unwrap();
+    let ran = std::fs::read_to_string(f.executor().join("work/ran-here")).unwrap();
     assert_eq!(
         Path::new(ran.trim()),
-        f.executor().join("home").canonicalize().unwrap()
+        f.executor().join("work").canonicalize().unwrap()
     );
     assert!(f.results().join("a.result").is_file(), "{}", said(&out));
     assert!(f.results().join("runner.out").is_file(), "{}", said(&out));

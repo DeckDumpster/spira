@@ -2179,8 +2179,7 @@ fn tag_inputs_touched(w: &World, repo: &Path, base: &str, tip: &str) -> Vec<Stri
 fn image_absent(w: &World, name: &str, repo: &Path, base: &str, m: &Member) -> Option<Skip> {
     let (tag, executor) = absent_image_tag(
         w,
-        name,
-        repo,
+        (name, repo),
         base,
         &m.id,
         &m.tip,
@@ -2209,8 +2208,7 @@ fn image_absent(w: &World, name: &str, repo: &Path, base: &str, m: &Member) -> O
 /// one; an unreadable check is reported under `verb` and answers `None`.
 pub(super) fn absent_image_tag(
     w: &World,
-    name: &str,
-    repo: &Path,
+    (name, repo): (&str, &Path),
     base: &str,
     id: &str,
     tip: &str,
