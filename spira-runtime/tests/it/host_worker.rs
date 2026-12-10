@@ -1,0 +1,267 @@
+// The engine path of the host program: the service's own rows booted on the engine, their effects
+// run by the service's `Effects`, which sends a request for an effect the program declares to the
+// program the host starts. The program is the built binary; only the clock is virtual. The asks
+// live in the content database, which has no throwaway instance here: the ask's two store
+// effects (observe, close) are answered from a table, and the other row reads a throwaway
+// lifecycle store.
+
+#[macro_use]
+extern crate spira_test_id;
+
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+
+use runtime::host::VirtualDriver;
+use runtime::ports::{Clock, VirtualClock};
+use runtime::{Engine, MemJournal};
+
+use runtime_host::programs::{Child, Hosted, Spawn, Started};
+use spira_runtime::{Effects, Settings};
+use tasks_reconcile::asks_verify;
+use testkit::lc_store::LcStore;
+
+const PROGRAM: &str = "worker-host";
+const ASK: &str = "sp-ask1";
+const OTHER_TASK: &str = "broker.exec";
+
+fn fixture(key: &str) -> String {
+    let fixture: toml::Table = spira_config::process::complete_fixture_text()
+        .parse()
+        .expect("complete.toml parses");
+    fixture["spira"][spira_config::registry::field_of(key)]
+        .as_str()
+        .unwrap_or_else(|| panic!("{key} has no value in the complete fixture"))
+        .to_string()
+}
+
+fn settings() -> Settings {
+    Settings::from_lookup(&|k| {
+        Ok(match k {
+            "SPIRA_TASK_MODE_OVERRIDES" => String::new(),
+            "SPIRA_POOL_CAP_CONTAINER" => "2".into(),
+            "SPIRA_LC_LIFECYCLE_ON_STORE" => "0".into(),
+            "SPIRA_ASK_LABEL" => fixture(k),
+            k if k.ends_with("_CALENDAR") => fixture(k),
+            _ => "300".into(),
+        })
+    })
+    .expect("the settings resolve")
+}
+
+type Said = Vec<(String, Result<String, String>)>;
+
+/// The service's effects, with what each answered kept, and one open ask held in a table.
+struct Logged {
+    effects: Effects,
+    said: Mutex<Said>,
+    closed: AtomicBool,
+}
+
+impl Logged {
+    fn asks(&self, spec: &runtime::EffectSpec) -> Option<Result<String, String>> {
+        match spec.name.as_str() {
+            asks_verify::OBSERVE => {
+                let open = !self.closed.load(Ordering::SeqCst);
+                let asks = open.then(|| asks_verify::Ask {
+                    id: ASK.into(),
+                    works: vec![],
+                    cmd: "true".into(),
+                });
+                let snap = asks_verify::Snapshot {
+                    asks: asks.into_iter().collect(),
+                    ..Default::default()
+                };
+                Some(serde_json::to_string(&snap).map_err(|e| e.to_string()))
+            }
+            asks_verify::CLOSE => {
+                self.closed.store(true, Ordering::SeqCst);
+                Some(Ok(ASK.into()))
+            }
+            _ => None,
+        }
+    }
+}
+
+impl runtime::host::EffectRunner for Logged {
+    fn run(&self, key: &str, spec: &runtime::EffectSpec) -> Result<String, String> {
+        let said = self
+            .asks(spec)
+            .unwrap_or_else(|| self.effects.run(key, spec));
+        self.said
+            .lock()
+            .unwrap()
+            .push((spec.name.clone(), said.clone()));
+        said
+    }
+
+    fn class(&self, spec: &runtime::EffectSpec) -> runtime::pools::EffectClass {
+        self.effects.class(spec)
+    }
+}
+
+/// Starts the built program with the config the test names, or, when `up` is false, cannot.
+struct Program {
+    dir: std::path::PathBuf,
+    env: Vec<(&'static str, String)>,
+    up: bool,
+}
+
+struct Running(std::process::Child);
+
+impl Child for Running {
+    fn exited(&mut self) -> Option<String> {
+        self.0.try_wait().ok().flatten().map(|s| s.to_string())
+    }
+
+    fn stop(&mut self, _: std::time::Duration) -> String {
+        let _ = self.0.kill();
+        self.0
+            .wait()
+            .map_or_else(|e| e.to_string(), |s| s.to_string())
+    }
+}
+
+impl Spawn for Program {
+    fn start(&self, program: &str) -> Result<Started, String> {
+        if !self.up {
+            return Err("it is not running".into());
+        }
+        let (ours, theirs) = std::os::unix::net::UnixStream::pair().map_err(|e| e.to_string())?;
+        #[allow(
+            clippy::disallowed_methods,
+            reason = "test scaffolding: the host's own spawn is what the test replaces"
+        )]
+        let child = std::process::Command::new(self.dir.join(program))
+            .envs(self.env.iter().map(|(k, v)| (*k, v.as_str())))
+            .stdin(std::process::Stdio::from(std::os::fd::OwnedFd::from(
+                theirs,
+            )))
+            .stdout(std::process::Stdio::null())
+            .spawn()
+            .map_err(|e| e.to_string())?;
+        Ok(Started {
+            socket: ours,
+            child: Box::new(Running(child)),
+        })
+    }
+}
+
+struct Rev;
+
+impl runtime::changes::Changes for Rev {
+    fn rev(&self) -> Option<u64> {
+        Some(1)
+    }
+}
+
+/// The two rows run through the engine for an hour of virtual time, the program's effects
+/// answered by the program `up` says is running: what each effect answered, and whether the ask
+/// was closed.
+fn run_hour(up: bool) -> (Said, bool) {
+    let store = LcStore::serving("host-worker-engine-path");
+    let root = testkit::TempDir::new("host-worker-program");
+    let run = root.path().join("run");
+    std::fs::create_dir_all(&run).unwrap();
+    let toml = spira_config::process::fixture_toml(
+        root.path(),
+        &[
+            ("SPIRA_RUN", &run.to_string_lossy()),
+            ("SPIRA_LC_SOCKET", &store.socket().to_string_lossy()),
+            (runtime::units::UNITS_KEY, "scripted"),
+        ],
+    );
+    let home = spira_config::resolve::locate_home_for_process().unwrap();
+    let settings = settings();
+    let registrations: Vec<_> = spira_runtime::registrations(&settings)
+        .into_iter()
+        .filter(|r| r.name == "asks.verify" || r.name == OTHER_TASK)
+        .collect();
+    assert_eq!(registrations.len(), 2);
+    let bin = testkit::bin_exe(PROGRAM);
+    let program = Program {
+        dir: bin.parent().unwrap().to_path_buf(),
+        env: vec![
+            (
+                spira_config::process::TOML_ENV,
+                toml.to_string_lossy().into_owned(),
+            ),
+            ("SPIRA_HOME", home.to_string_lossy().into_owned()),
+        ],
+        up,
+    };
+    let declared = runtime::programs::declared(&testkit::manifest_dir().join("..")).unwrap();
+    let effects = declared
+        .into_iter()
+        .find(|d| d.program == PROGRAM)
+        .map(|d| d.effects)
+        .unwrap_or_default();
+    let programs = Hosted::new([PROGRAM.to_string()], Arc::new(program)).running(PROGRAM, effects);
+    let world = task_kernel::world::World {
+        lc_socket: store.socket().to_path_buf(),
+        ask_label: fixture("SPIRA_ASK_LABEL"),
+        run_dir: run,
+        ..Default::default()
+    };
+    let logged = Arc::new(Logged {
+        effects: Effects {
+            world,
+            programs: Some(Arc::new(programs)),
+            ..Effects::default()
+        },
+        said: Default::default(),
+        closed: AtomicBool::new(false),
+    });
+    let clock = VirtualClock::new(1_000_000);
+    let start = clock.now_ms();
+    let journal = MemJournal::new();
+    let mut engine = Engine::open(journal.clone(), Arc::new(clock.clone()), registrations, 7)
+        .expect("the engine opens")
+        .with_sweep(60_000, Arc::new(Rev));
+    spira_runtime::start_causes(&mut engine, &settings, 0);
+    let mut driver = VirtualDriver::new(engine, clock, logged.clone());
+    let until = start + 3_600_000;
+    loop {
+        let more = driver.step(until).expect("the loop runs");
+        for name in ["asks.verify", OTHER_TASK] {
+            driver.engine_mut().wake(name);
+        }
+        if !more {
+            break;
+        }
+    }
+    let said = logged.said.lock().unwrap().clone();
+    (said, logged.closed.load(Ordering::SeqCst))
+}
+
+#[test_id(t80duk8)]
+#[test]
+fn an_ask_whose_check_passes_is_closed_through_the_running_program() {
+    let (said, closed) = run_hour(true);
+    assert!(
+        said.iter()
+            .any(|(n, r)| n == "asks.verify.check"
+                && r.as_ref().is_ok_and(|b| b.contains("\"rc\":0"))),
+        "{said:#?}"
+    );
+    assert!(closed, "{said:#?}");
+}
+
+#[test_id(t8rw2ek)]
+#[test]
+fn with_the_program_not_running_the_check_fails_naming_it_the_ask_stays_open_and_another_row_runs()
+{
+    let (said, closed) = run_hour(false);
+    let check = said
+        .iter()
+        .position(|(n, _)| n == "asks.verify.check")
+        .expect("the check was asked");
+    let why = said[check].1.as_ref().unwrap_err();
+    assert!(why.contains(PROGRAM), "{why}");
+    assert!(!closed, "{said:#?}");
+    assert!(
+        said[check..]
+            .iter()
+            .any(|(n, r)| n == &format!("{OTHER_TASK}.observe") && r.is_ok()),
+        "the other task's row ran after the check failed: {said:#?}"
+    );
+}
