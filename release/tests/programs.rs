@@ -16,7 +16,8 @@ const LIMITS: Limits = Limits {
 };
 
 /// Reads one message and answers it on the socket, as a program does.
-const ANSWERS: &str = "read line\necho '{\"id\":1,\"ok\":null,\"err\":\"it publishes no such fact\"}' >&0\n";
+const ANSWERS: &str =
+    "read line\necho '{\"id\":1,\"ok\":null,\"err\":\"it publishes no such fact\"}' >&0\n";
 
 fn declare(rel: &Path, program: &str) {
     let dir = rel.join(program);
@@ -31,7 +32,7 @@ fn declare(rel: &Path, program: &str) {
 fn ship(rel: &Path, program: &str, body: &str) {
     declare(rel, program);
     std::fs::create_dir_all(rel.join("bin")).unwrap();
-    testkit::write_exe(&rel.join("bin").join(program), &format!("#!/bin/sh\n{body}"));
+    testkit::write_exe(rel.join("bin").join(program), &format!("#!/bin/sh\n{body}"));
 }
 
 fn pid_file(rel: &Path, program: &str) -> PathBuf {
@@ -78,7 +79,10 @@ fn a_release_that_declares_no_program_has_no_problem_and_one_whose_declarations_
     declare(rel.path(), "source-a");
     std::fs::write(rel.path().join("source-a/program.json"), "{not json").unwrap();
     let why = one(rel.path());
-    assert!(why.contains("declarations") && why.contains("program.json"), "{why}");
+    assert!(
+        why.contains("declarations") && why.contains("program.json"),
+        "{why}"
+    );
 }
 
 #[test_id(tp3miss)]
@@ -115,7 +119,10 @@ fn a_program_that_never_answers_is_refused_by_name_and_left_no_process() {
         &recording(rel.path(), "worker-mute", "sleep 30 &\nwait\n"),
     );
     let why = one(rel.path());
-    assert!(why.contains("worker-mute") && why.contains("no answer"), "{why}");
+    assert!(
+        why.contains("worker-mute") && why.contains("no answer"),
+        "{why}"
+    );
     none_left(rel.path(), "worker-mute");
 }
 
@@ -126,7 +133,11 @@ fn a_program_that_stays_after_its_socket_closes_is_refused_by_name_and_left_no_p
     ship(
         rel.path(),
         "source-stays",
-        &recording(rel.path(), "source-stays", &format!("{ANSWERS}sleep 30 &\nwait\n")),
+        &recording(
+            rel.path(),
+            "source-stays",
+            &format!("{ANSWERS}sleep 30 &\nwait\n"),
+        ),
     );
     let why = one(rel.path());
     assert!(
@@ -168,7 +179,8 @@ fn every_program_the_tree_declares_starts_from_a_release_of_its_built_binaries_a
         let dir = rel.path().join(&d.program);
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::copy(
-            tree.join(&d.program).join(runtime::programs::DECLARATION_FILE),
+            tree.join(&d.program)
+                .join(runtime::programs::DECLARATION_FILE),
             dir.join(runtime::programs::DECLARATION_FILE),
         )
         .unwrap();
@@ -195,7 +207,10 @@ fn every_program_the_tree_declares_starts_from_a_release_of_its_built_binaries_a
             "SPIRA_HOME".to_string(),
             tree.join("spira").to_string_lossy().into_owned(),
         ),
-        ("PATH".to_string(), std::env::var("PATH").unwrap_or_default()),
+        (
+            "PATH".to_string(),
+            std::env::var("PATH").unwrap_or_default(),
+        ),
     ];
     let limits = Limits {
         answer: Duration::from_secs(5),

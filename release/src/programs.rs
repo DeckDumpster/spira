@@ -35,7 +35,11 @@ pub const LIMITS: Limits = Limits {
 pub fn problems(rel: &Path, env: &[(String, String)], limits: Limits) -> Vec<String> {
     let found = match declared(rel) {
         Ok(found) => found,
-        Err(e) => return vec![format!("programs: cannot read the release's declarations: {e}")],
+        Err(e) => {
+            return vec![format!(
+                "programs: cannot read the release's declarations: {e}"
+            )]
+        }
     };
     std::thread::scope(|s| {
         let asked: Vec<_> = found
@@ -46,8 +50,11 @@ pub fn problems(rel: &Path, env: &[(String, String)], limits: Limits) -> Vec<Str
             .iter()
             .zip(asked)
             .filter_map(|(d, t)| {
-                let why = t.join().unwrap_or_else(|_| Err("the check panicked".into()));
-                why.err().map(|why| format!("programs: {}: {why}", d.program))
+                let why = t
+                    .join()
+                    .unwrap_or_else(|_| Err("the check panicked".into()));
+                why.err()
+                    .map(|why| format!("programs: {}: {why}", d.program))
             })
             .collect()
     })
