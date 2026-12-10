@@ -53,9 +53,9 @@
 //! `worker-git`) for what lies outside the store: the release records, the scheduler, and git on the
 //! tips and landed commits of the dwell the wake was handed. The dwell, the rows' `blocked_by` and the
 //! open rounds are declared store reads, and the batchers' refusals and the landing task's pull request
-//! reads are their carries, declared facts. The dwell is asked with the window and the
-//! `--landed-after` the carry holds; an answer to the observe whose release records give another
-//! value carries the right one and wakes the row at once, and judges nothing. An observe that fails or times out is followed by
+//! reads are their carries, declared facts. The dwell is asked with the window and `--landed-after`
+//! the carry holds; the observe's answer carries the release records' value and judges nothing
+//! until the dwell was asked with it. An observe that fails or times out is followed by
 //! `watch.transitions.unanswered`, which reads the activation window, the maintenance and the
 //! observe's phase marker. The log line and the publish are requests.
 
@@ -1929,9 +1929,8 @@ pub fn with_dwell(mut snap: Snapshot, dwell: &serde_json::Value) -> Result<Snaps
     Ok(snap)
 }
 
-/// A snapshot the observe answered with the release records' `--landed-after`, judged on the dwell
-/// this turn fetched. A dwell asked with another window or `--landed-after` than the records give
-/// judges nothing: the right ones are carried and the row wakes again at once.
+/// Judges a snapshot on this turn's dwell, once that was asked with the configured window and the
+/// release records' `--landed-after`; else carries them and wakes at once.
 fn dwelt(was: &Carry, snap: Snapshot, after: u64, input: &Input<'_, Carry, Config>) -> Decision<Carry> {
     let (window, now_ms) = (input.config.window_s(), input.now_ms);
     if (was.dwell_window, was.dwell_after) != (window, after) {

@@ -759,8 +759,8 @@ impl Alerted {
         Ok(out)
     }
 
-    /// The waits at every lifecycle state for `watch.transitions`: `spira-lc dwell` over the
-    /// control store, and the newest activation among the release machine records. Anything
+    /// What `watch.transitions` reads outside the store: the release machine records, the
+    /// scheduler, and git on the tips and landings of the dwell it is handed. Anything
     /// unreadable, or no release ever recorded, answers BLIND rather than an empty table.
     pub fn transitions_snapshot(&self, input: &str) -> Result<String, String> {
         let bounded = self.within((self.time.now(), crate::watch_transitions::STORE_BOUND));

@@ -740,6 +740,49 @@ mod tests {
         assert!(releases_in_effect(&[], None).is_empty());
     }
 
+    #[test_id(tjeqgpu)]
+    #[test]
+    fn the_observe_asks_for_a_dwell_after_zero_with_a_current_release_else_after_the_recorded_activation(
+    ) {
+        use release::machine::{Release, ReleaseEvent, ReleaseState};
+        let releases = vec![Release {
+            sha: "old".into(),
+            events: vec![ReleaseEvent {
+                to: ReleaseState::Activated,
+                reason: String::new(),
+                at: 700,
+                restarted: vec![],
+            }],
+        }];
+        let run = |current: Option<&str>| {
+            let facts = RunFacts {
+                releases: Some(Ok(releases.clone())),
+                current: current.map(String::from),
+                ..Default::default()
+            };
+            let asked = std::cell::RefCell::new(vec![]);
+            let snap = observe(
+                &facts,
+                "rel",
+                &|window, after| {
+                    asked.borrow_mut().push((window, after));
+                    Ok(None)
+                },
+                &|_, _| Ok(false),
+                1800,
+                None,
+            );
+            (snap, asked.into_inner())
+        };
+        let (current, asked) = run(Some("cur"));
+        assert_eq!(asked, vec![(1800, 0)]);
+        assert_eq!(current.dwell_after, Some(0));
+        let (recorded, asked) = run(None);
+        assert_eq!(asked, vec![(1800, 700)]);
+        assert_eq!(recorded.dwell_after, Some(700));
+        assert!(recorded.readable && recorded.beads.is_empty());
+    }
+
     #[test_id(t8z6k78)]
     #[test]
     fn a_queued_job_is_queued_a_claimed_one_with_a_lease_runs_and_a_done_one_is_not_gated() {

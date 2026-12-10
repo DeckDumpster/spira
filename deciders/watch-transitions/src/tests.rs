@@ -665,3 +665,51 @@ fn a_dwell_that_could_not_be_read_at_the_right_window_is_blind_naming_it() {
     let page = published(&d).concat();
     assert!(page.contains("spira-lc dwell:"), "{page}");
 }
+
+#[test_id(ta6kk6x)]
+#[test]
+fn the_observes_marks_follow_a_bead_only_while_its_tip_is_the_one_the_dwell_names() {
+    let dwell = |tip_a: &str| {
+        serde_json::json!({
+            "beads": [
+                {"id": "a", "repo": "a", "state": "SUBMITTED", "since": NOW - 1_000, "tip": tip_a},
+                {"id": "new", "repo": "a", "state": "SUBMITTED", "since": NOW - 1_000, "tip": "t9"},
+            ],
+            "horizon": NOW - 3_000,
+            "last": {},
+        })
+    };
+    let mut marked = marks_only(0);
+    marked.beads = vec![Bead {
+        id: "a".into(),
+        repo: "a".into(),
+        state: "SUBMITTED".into(),
+        tip: Some("t1".into()),
+        landed: true,
+        gate: Some(Gating::Queued),
+        ..Default::default()
+    }];
+    let same = with_dwell(marked.clone(), &dwell("t1")).unwrap();
+    assert!(same.beads[0].landed && same.beads[0].gate == Some(Gating::Queued));
+    let moved = with_dwell(marked.clone(), &dwell("t2")).unwrap();
+    assert!(!moved.beads[0].landed && moved.beads[0].gate.is_none());
+    assert!(!same.beads[1].landed && same.beads[1].gate.is_none());
+    let d = call(
+        observed(&marked),
+        &{
+            let mut f = facts();
+            f.reads.insert(DWELL.into(), dwell("t1").to_string());
+            f
+        },
+        &Carry {
+            dwell_window: cfg().window_s(),
+            ..Carry::default()
+        },
+        NOW_MS,
+    );
+    assert!(
+        !published(&d).concat().contains("a SUBMITTED"),
+        "a landed bead is not a stall: {:?}",
+        d.effects
+    );
+}
