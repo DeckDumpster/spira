@@ -178,7 +178,7 @@ fn a_retrospective_is_opened_once_the_landings_past_the_watermark_reach_the_inte
     };
     assert_eq!(
         (r.name.as_str(), r.key.as_str(), r.deadline_ms),
-        (FILE, "mimir-sweep/9500", DEADLINE_MS)
+        (FILE, "mimir-sweep/9500", DEADLINE_MS) // literal-ok: an idempotency-key shape, not the sweep label
     );
     let filing: crate::trigger_groom::Filing = serde_json::from_str(&r.input).unwrap();
     assert_eq!(filing.dedup, "scope-x,mimir-x");
