@@ -2232,7 +2232,6 @@ fn a_rejection_sends_working_back_to_rework_with_its_diagnostics_and_gives_the_l
             "attempt-1",
             &fence,
             &rejection,
-            "dwarf-1",
             150,
             &req("reject-1"),
         )
@@ -2254,7 +2253,6 @@ fn a_rejection_sends_working_back_to_rework_with_its_diagnostics_and_gives_the_l
             "attempt-1",
             &fence,
             &rejection,
-            "dwarf-1",
             151,
             &req("reject-2"),
         )
@@ -2285,7 +2283,6 @@ fn a_rejection_fenced_on_a_lapsed_claim_is_lock_lost_and_leaves_the_row() {
             "attempt-1",
             &fence,
             &rejection,
-            "dwarf-1",
             150,
             &req("reject-1"),
         )
