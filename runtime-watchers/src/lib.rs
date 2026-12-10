@@ -13,7 +13,6 @@ pub mod effects;
 pub mod forge;
 pub mod reconcile_host;
 pub mod reconciler_config;
-pub mod row_host;
 pub mod rows;
 pub mod wiki_git;
 pub mod world;
@@ -265,15 +264,6 @@ pub(crate) mod scene {
         cmds.iter()
             .filter_map(|c| match c {
                 Command::Note(k) => Some(k.clone()),
-                _ => None,
-            })
-            .collect()
-    }
-
-    pub fn emits_to(cmds: &[Command]) -> Vec<(String, EventKind)> {
-        cmds.iter()
-            .filter_map(|c| match c {
-                Command::EmitTo { stream, kind } => Some((stream.0.clone(), kind.clone())),
                 _ => None,
             })
             .collect()

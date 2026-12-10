@@ -143,7 +143,6 @@ async fn serve(
         logs,
         log_queue: LOG_QUEUE,
         debug,
-        incidents: Box::new(incident::intake::ReconcilerIntake),
         vm_pool: round_vm::config::Config::load()
             .ok()
             .map(|c| Arc::new(round_vm::cli::pool_for(&c))),

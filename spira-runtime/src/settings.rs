@@ -5,7 +5,6 @@ use std::path::PathBuf;
 
 use runtime_host::HostSettings;
 use runtime_watchers::config::WatcherConfigs;
-use runtime_watchers::row_host::RowSource;
 use spira_config::process::cfg;
 use task_kernel::world::World;
 
@@ -16,12 +15,6 @@ pub struct Settings {
     pub host: HostSettings,
     pub heartbeat_url: String,
     pub heartbeat_secs: u64,
-    /// How long a reconciler row may go without a pass of any cause before it looks anyway.
-    pub reconciler_backstop_secs: u64,
-    /// The row engine's step budget, handoff limit, grace and backstop, from its four keys.
-    pub reconciler_table: reconciler_engine::table::EngineConfig,
-    /// The rows the engine runs; none is registered by the service itself.
-    pub reconciler_rows: RowSource,
     pub watchers: WatcherConfigs,
     pub world: World,
 }
@@ -73,7 +66,7 @@ impl runtime_host::Pinned for Settings {
     fn hash(&self) -> String {
         let (h, w) = (&self.host, &self.watchers);
         let text = format!(
-            "{}\n{}\n{}\n{:?}\n{}\n{}\n{:?}\n{:?}\n{:?}\n{:?}\n{:?}\n{}\n{:?}\n{}\n{}\n{}",
+            "{}\n{}\n{}\n{:?}\n{}\n{}\n{:?}\n{:?}\n{:?}\n{:?}\n{:?}\n{}\n{:?}\n{}\n{}",
             self.heartbeat_url,
             self.heartbeat_secs,
             h.stall_limit,
@@ -88,8 +81,7 @@ impl runtime_host::Pinned for Settings {
             h.control_socket.display(),
             h.pool_caps,
             h.sweep_secs,
-            h.units,
-            self.reconciler_backstop_secs
+            h.units
         );
         let h = text.bytes().fold(0xcbf2_9ce4_8422_2325u64, |h, b| {
             (h ^ b as u64).wrapping_mul(0x0100_0000_01b3)
@@ -261,12 +253,6 @@ impl Settings {
                 "SPIRA_RUNTIME_HEARTBEAT_SECS",
                 &get("SPIRA_RUNTIME_HEARTBEAT_SECS")?,
             )?,
-            reconciler_backstop_secs: positive(
-                "SPIRA_RUNTIME_RECONCILER_BACKSTOP_SECS",
-                &get("SPIRA_RUNTIME_RECONCILER_BACKSTOP_SECS")?,
-            )?,
-            reconciler_table: reconciler_engine::table::EngineConfig::from_lookup(&get)?,
-            reconciler_rows: RowSource::default(),
         };
         settings.host.topics = COMPOSITION.declared_topics(&settings);
         runtime_host::modes::apply(

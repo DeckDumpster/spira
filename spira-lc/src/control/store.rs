@@ -1343,7 +1343,6 @@ mod gh_closeout;
 mod incoming;
 mod mending;
 mod readiness;
-mod reconciler_rows;
 mod rounds;
 
 pub use asks::{AskClose, AskRecord};

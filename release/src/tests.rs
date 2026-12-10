@@ -1064,6 +1064,88 @@ fn the_broker_is_restarted_though_the_new_releases_unit_ensure_writes_the_same_c
     );
 }
 
+#[test_id(tf7q2dn)]
+#[test]
+fn an_activation_that_adds_a_unit_leaves_the_outgoing_process_no_release_in_force_until_it_is_the_new_one(
+) {
+    let w = world_with_a_broker_on_a("sock/b.sock");
+    let outgoing_exe = w.cfg.releases.join(A).join("bin/sentinel");
+    file(&outgoing_exe, "");
+    let incoming_exe = w.cfg.releases.join(B).join("bin/sentinel");
+    let sc = broker_running(&w);
+    let seen = std::rc::Rc::new(RefCell::new(
+        Vec::<(&str, Option<String>, Option<String>)>::new(),
+    ));
+    let probe = |at: &'static str, cfg: &Config, exe: &Path| {
+        (
+            at,
+            activate::release_of_exe(cfg, exe),
+            activate::current(cfg),
+        )
+    };
+    let unit_ensure = {
+        let (seen, cfg, exe) = (seen.clone(), w.cfg.clone(), outgoing_exe.clone());
+        move |c: &Config, sha: &str| {
+            file(&c.unit_dir.join("spira-new-prod.service"), NEW_UNIT);
+            seen.borrow_mut().push(probe("installed", &cfg, &exe));
+            let socket = c.host_values()?["SPIRA_BROKER_SOCKET"].clone();
+            crate::broker::place_conf(
+                &c.releases.join(sha).join("systemd"),
+                &socket,
+                c.run.as_ref().unwrap(),
+            )
+            .map(|_| ())
+        }
+    };
+    let mut sc = sc;
+    {
+        let (seen, cfg, exe) = (seen.clone(), w.cfg.clone(), outgoing_exe.clone());
+        sc.on_restart = Some(Box::new(move || {
+            seen.borrow_mut().push(probe("before-restart", &cfg, &exe));
+            String::new()
+        }));
+    }
+    let reads = FakeReads::serving();
+    let nix = FakeNix::default();
+    let ctx = activate::Ctx {
+        cfg: &w.cfg,
+        reads: &reads,
+        sc: &sc,
+        nix: &nix,
+        git: &w._git,
+        repo: None,
+        landed_ref: "main".into(),
+        unit_ensure: &unit_ensure,
+        channel_plugin: &no_channel_plugin,
+        settle: Duration::from_millis(10),
+        steady: Duration::from_secs(60),
+        warm_wait: Duration::from_secs(60),
+        warm_pause: Duration::from_millis(1),
+        now: &std::time::Instant::now,
+        report: &|_| {},
+        gc: None,
+        publisher: &no_broker,
+        retained: &|_| Err("this test has no broker".into()),
+        downtime: None,
+    };
+    activate::activate(&ctx, B, None).unwrap();
+    file(&incoming_exe, "");
+    assert!(!seen.borrow().is_empty());
+    for (at, own, in_force) in seen.borrow().iter() {
+        assert_eq!(own.as_deref(), Some(A), "{at}");
+        assert_eq!(
+            in_force.as_deref(),
+            Some(B),
+            "{at}: the flip precedes the unit install"
+        );
+    }
+    assert_eq!(
+        activate::release_of_exe(&w.cfg, &incoming_exe),
+        activate::current(&w.cfg)
+    );
+    assert_eq!(activate::release_of_exe(&w.cfg, &w.cfg.unit_dir), None);
+}
+
 #[test_id(tko63ff)]
 #[test]
 fn an_undone_activation_restores_the_broker_config_before_restarting_the_broker_on_it() {
@@ -6417,62 +6499,6 @@ fn the_calls_panel_counts_cached_calls_and_the_no_cause_alarm_excuses_only_forge
         "the matcher finds the old exclusion"
     );
     assert!(excuses_only_forge_and_timer(expr), "{expr}");
-}
-
-#[test_id(ttrryri)]
-#[test]
-fn the_reconciler_row_has_one_panel_per_measure_each_reading_a_series_the_engine_pushes() {
-    let board: serde_json::Value = serde_json::from_str(include_str!(
-        "../../spira/metrics/grafana/dashboards/reconciler-goodput.json"
-    ))
-    .unwrap();
-    let panels = board["panels"].as_array().unwrap();
-    let at = panels
-        .iter()
-        .position(|p| p["type"] == "row" && p["title"] == "Reconciler")
-        .expect("a Reconciler row");
-    let in_row: Vec<&serde_json::Value> = panels[at + 1..]
-        .iter()
-        .take_while(|p| p["type"] != "row")
-        .collect();
-    let pushed = [
-        ("spira_reconciler_gap_open", "open gaps"),
-        ("spira_reconciler_gap_size", "gap size"),
-        ("spira_reconciler_steps", "steps"),
-        ("spira_reconciler_judgements", "judgements"),
-        ("spira_reconciler_backed_off", "backoffs"),
-        ("spira_reconciler_handoffs", "handoffs"),
-        ("spira_reconciler_pass_program_starts", "program starts"),
-        ("spira_reconciler_pass_store_calls", "store calls"),
-        ("spira_reconciler_pass_bytes_written", "bytes written"),
-        ("spira_reconciler_found_by_timer", "found by the timer"),
-    ];
-    let reads = |p: &serde_json::Value, series: &str| {
-        p["targets"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .any(|t| t["expr"].as_str().is_some_and(|e| e.contains(series)))
-    };
-    assert!(
-        !in_row
-            .iter()
-            .any(|p| reads(p, "spira_reconciler_nothing_pushes")),
-        "the matcher finds a panel reading a planted series"
-    );
-    for (series, measure) in pushed {
-        assert_eq!(
-            in_row.iter().filter(|p| reads(p, series)).count(),
-            1,
-            "one panel in the Reconciler row reads {series} ({measure})"
-        );
-    }
-    let ids: Vec<u64> = panels.iter().map(|p| p["id"].as_u64().unwrap()).collect();
-    assert_eq!(
-        ids.iter().collect::<std::collections::BTreeSet<_>>().len(),
-        ids.len(),
-        "panel ids are unique"
-    );
 }
 
 #[test_id(tw8ltdk)]

@@ -378,6 +378,23 @@ pub fn compose(
     unit_of(touched, readers, members, forces.unit_cap)
 }
 
+const SIM: &str = "spira-sim";
+const DECLARATION: &str = "task-declaration";
+
+/// A touched crate declares a decider or task (it depends on the declaration crate) and the
+/// simulation, which runs the composed declarations, depends on it: the cap never drops the
+/// simulation's tests for it.
+fn declares_for_sim(touched: &BTreeSet<String>, members: &[Member]) -> bool {
+    touched.iter().any(|t| {
+        members
+            .iter()
+            .any(|m| &m.name == t && m.deps.iter().any(|d| d == DECLARATION))
+            && with_transitive_dependents(&BTreeSet::from([t.clone()]), members)
+                .iter()
+                .any(|c| c == SIM)
+    })
+}
+
 fn unit_of(
     mut touched: BTreeSet<String>,
     readers: BTreeSet<String>,
@@ -400,6 +417,10 @@ fn unit_of(
         if cap.is_some_and(|c| crates.len() > c) {
             crates = within(touched.iter().cloned().collect());
         }
+    }
+    if declares_for_sim(&touched, members) && !crates.iter().any(|c| c == SIM) {
+        crates.push(SIM.into());
+        crates.sort();
     }
     touched.extend(readers.iter().cloned());
     let dropped = full.into_iter().filter(|c| !crates.contains(c)).collect();
@@ -1444,6 +1465,80 @@ mod tests {
             Ok(&w),
         );
         assert_eq!(crates(&got), v(&["release", "spira-config"]));
+    }
+
+    fn sim_ws() -> Vec<Member> {
+        let mut w = vec![
+            m("task-declaration", "task-declaration", &[]),
+            m("deciders", "deciders", &["task-declaration"]),
+            m("tasks-watch", "tasks-watch", &["task-declaration"]),
+            m(
+                "spira-runtime",
+                "spira-runtime",
+                &["deciders", "tasks-watch", "task-declaration"],
+            ),
+            m("spira-sim", "spira/sim", &["spira-runtime"]),
+            m("spira-config", "spira-config", &[]),
+            m("queue", "queue", &["spira-config"]),
+            m("plain", "plain", &[]),
+        ];
+        w[3].deps.push("plain".into());
+        for i in 0..22 {
+            w.push(m(&format!("d{i:02}"), &format!("d{i:02}"), &["deciders"]));
+        }
+        w
+    }
+
+    #[test_id(t3b8m1q)]
+    #[test]
+    fn a_change_to_a_declaring_crate_selects_the_simulation_whatever_the_cap() {
+        let w = sim_ws();
+        let at = |mode, path: &str, cap| {
+            let c = compose(
+                mode,
+                &Forces {
+                    unit_cap: Some(cap),
+                    ..Forces::default()
+                },
+                &ch(&[path]),
+                Ok(&w),
+            );
+            let Composition::Unit {
+                crates, dropped, ..
+            } = c
+            else {
+                panic!("not unit")
+            };
+            (crates, dropped)
+        };
+        for mode in [GateMode::Unit, GateMode::Fences] {
+            for path in ["deciders/hold/src/lib.rs", "tasks-watch/src/lib.rs"] {
+                let (crates, dropped) = at(mode, path, 20);
+                assert!(
+                    crates.contains(&"spira-sim".to_string()),
+                    "{path}: {crates:?}"
+                );
+                assert!(
+                    !dropped.contains(&"spira-sim".to_string()),
+                    "{path}: {dropped:?}"
+                );
+                assert_eq!(
+                    dropped.is_empty(),
+                    path.starts_with("tasks-"),
+                    "the cap still drops the rest: {dropped:?}"
+                );
+            }
+            let (crates, dropped) = at(mode, "plain/src/lib.rs", 1);
+            assert_eq!(
+                crates,
+                v(&["plain"]),
+                "reaches the simulation, declares nothing"
+            );
+            assert!(dropped.contains(&"spira-sim".to_string()), "{dropped:?}");
+            let (crates, dropped) = at(mode, "spira-config/src/lib.rs", 1);
+            assert_eq!(crates, v(&["spira-config"]));
+            assert_eq!(dropped, v(&["queue"]));
+        }
     }
 
     #[test_id(tp2d7ss)]

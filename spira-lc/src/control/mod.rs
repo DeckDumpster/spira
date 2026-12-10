@@ -14,7 +14,6 @@ pub mod journal;
 pub mod landed;
 pub use spira_lc::keys;
 pub mod readiness;
-pub mod reconciler_rows;
 pub mod records;
 pub mod refusals;
 pub mod sections;
