@@ -1,6 +1,6 @@
 //! What `batcher.forge` decides: its batch state machine per `queue` repository, the state it
-//! carries and the effects it asks for. It does no input or output; `worker-git` runs its
-//! requests.
+//! carries and the effects it asks for. It does no input or output; the runners are in
+//! `tasks-batcher`'s `batcher_forge` module.
 
 use std::collections::{BTreeMap, BTreeSet};
 

@@ -71,6 +71,9 @@ pub struct RunArgs {
     pub pin_host: bool,
     /// `--only <step>`: after set-up, run this one step whole and nothing else.
     pub only: Option<String>,
+    /// The repository's `round_executor`, resolved by the caller: every round operation goes
+    /// to this adapter, and nothing runs on this host's slot or the pool.
+    pub executor: Option<PathBuf>,
 }
 
 /// Parses `run`'s arguments; `--opt value` and `--opt=value` both work.
@@ -3557,9 +3560,11 @@ pub fn run(env: &RunEnv, args: &RunArgs) -> i32 {
     let lost = marks.get().lost;
     let place = match facts.handle.as_deref() {
         Some(crate::host::HOST_HANDLE) => tsd::pass::Place::Host,
+        Some(h) if h.starts_with(crate::executor::HANDLE_PREFIX) => tsd::pass::Place::Executor,
         _ => tsd::pass::Place::Proxmox,
     };
     let vcpus = match place {
+        tsd::pass::Place::Executor => None,
         tsd::pass::Place::Host => facts
             .instance_type
             .as_deref()
@@ -3649,6 +3654,37 @@ impl Drop for RoundRef<'_> {
 }
 
 fn run_pass(env: &RunEnv, args: &RunArgs, facts: &Mutex<Facts>) -> i32 {
+    let Some(program) = args.executor.clone() else {
+        return run_pass_in(env, args, facts, None);
+    };
+    if args.pin_host {
+        eprintln!(
+            "round-vm run: --place host is refused: this repository names a round executor ({}) in repo.<name>.round_executor, and a pass for it never runs on this host",
+            program.display()
+        );
+        return 2;
+    }
+    let executor = crate::executor::Executor::new(program);
+    let host = crate::executor::ExecutorHost {
+        inner: env.host,
+        executor: &executor,
+    };
+    let remote = crate::executor::ExecutorRemote(executor.clone());
+    let env = RunEnv {
+        host: &host,
+        remote: &remote,
+        host_plan: None,
+        ..*env
+    };
+    run_pass_in(&env, args, facts, Some(&executor))
+}
+
+fn run_pass_in(
+    env: &RunEnv,
+    args: &RunArgs,
+    facts: &Mutex<Facts>,
+    executor: Option<&crate::executor::Executor>,
+) -> i32 {
     let cfg = env.cfg;
     if !env.host.is_checkout(&args.tree_dir) {
         eprintln!(
@@ -3657,18 +3693,22 @@ fn run_pass(env: &RunEnv, args: &RunArgs, facts: &Mutex<Facts>) -> i32 {
         );
         return 2;
     }
-    let Some(host_addr) = cfg.host_addr.clone() else {
+    let Some(host_addr) = cfg
+        .host_addr
+        .clone()
+        .or_else(|| executor.map(|_| String::new()))
+    else {
         eprintln!("round-vm run: this host's address is unresolved (SPIRA_ROUND_VM_HOST_ADDR, auto by default)");
         return 2;
     };
-    if fs::File::open(&cfg.host_key).is_err() {
+    if executor.is_none() && fs::File::open(&cfg.host_key).is_err() {
         eprintln!(
             "round-vm run: SPIRA_ROUND_VM_HOST_KEY not readable: {}",
             cfg.host_key.display()
         );
         return 2;
     }
-    if cfg.cache_home.is_none() {
+    if executor.is_none() && cfg.cache_home.is_none() {
         eprintln!(
             "round-vm run: SPIRA_ROUND_VM_CACHE_HOME is not set, by environment or in the \
              operator's own config file — cannot resolve the VM-side CARGO_HOME; the \
@@ -3685,7 +3725,13 @@ fn run_pass(env: &RunEnv, args: &RunArgs, facts: &Mutex<Facts>) -> i32 {
             return 2;
         }
     };
-    let image_missing = args.ci_entry.is_none() && image_missing(env, args, &commit_sha);
+    if let Some(ex) = executor.filter(|_| args.ci_entry.is_none()) {
+        if let Some(code) = executor_image_refusal(env, ex, &args.tree_dir, &commit_sha) {
+            return code;
+        }
+    }
+    let image_missing =
+        executor.is_none() && args.ci_entry.is_none() && image_missing(env, args, &commit_sha);
     let fenced;
     let args = if lints(args) {
         match env.host.fences(&args.tree_dir) {
@@ -3762,6 +3808,20 @@ fn run_pass(env: &RunEnv, args: &RunArgs, facts: &Mutex<Facts>) -> i32 {
         f.started = Some(crate::progress::now_secs());
         f.tree = Some(tree_sha.clone());
         f.marks = Some(progress.lock().unwrap_or_else(|e| e.into_inner()).marks());
+    }
+    if let Some(ex) = executor {
+        let progress = progress.into_inner().unwrap_or_else(|e| e.into_inner());
+        return on_executor(
+            env,
+            args,
+            ex,
+            &commit_sha,
+            &tree_sha,
+            &round_ref,
+            progress,
+            results_dir,
+            facts,
+        );
     }
     let (host_slot, decision) = match place_on_host(env, args, &commit_sha, &progress, &results_dir)
     {
@@ -3977,6 +4037,87 @@ fn run_pass(env: &RunEnv, args: &RunArgs, facts: &Mutex<Facts>) -> i32 {
     code
 }
 
+/// The refusal of a harness pass whose image the executor does not hold, or whose check the
+/// executor could not answer; a tree whose tag cannot be computed is left to the round's own
+/// preflight.
+fn executor_image_refusal(
+    env: &RunEnv,
+    ex: &crate::executor::Executor,
+    tree: &Path,
+    commit: &str,
+) -> Option<i32> {
+    let tag = match env.host.image_tag(tree, commit) {
+        Ok(t) => t,
+        Err(e) => {
+            eprintln!("round-vm run: cannot compute the tree's image tag ({e}) — the executor will check it");
+            return None;
+        }
+    };
+    match ex.image(&tag) {
+        Ok(true) => None,
+        Ok(false) => {
+            eprintln!("round-vm run: IMAGE-ABSENT: executor {} does not hold localhost/spira-testenv:{tag}, and a round never builds an image", ex.label());
+            Some(3)
+        }
+        Err(e) => {
+            eprintln!("round-vm run: {e}");
+            Some(2)
+        }
+    }
+}
+
+/// A pass on the repository's round executor: no host slot, no pool, no lease.
+#[allow(clippy::too_many_arguments)]
+fn on_executor(
+    env: &RunEnv,
+    args: &RunArgs,
+    ex: &crate::executor::Executor,
+    commit_sha: &str,
+    tree_sha: &str,
+    round_ref: &str,
+    mut progress: crate::progress::Progress,
+    results_dir: PathBuf,
+    facts: &Mutex<Facts>,
+) -> i32 {
+    let vm = Vm {
+        handle: ex.handle(),
+        addr: ex.label(),
+    };
+    let why = format!("the repository names round executor {}", ex.label());
+    let decided = Decision {
+        why,
+        load: Default::default(),
+    };
+    write_runner_place(&results_dir, place_of(&vm.handle), &decided);
+    progress.placement(
+        &results_dir,
+        placement_record(None, Some(place_of(&vm.handle)), &[], None, Some(&decided)),
+    );
+    progress.place(&results_dir, place_of(&vm.handle));
+    {
+        let mut f = facts.lock().unwrap_or_else(|e| e.into_inner());
+        f.wait_s = 0;
+        f.handle = Some(vm.handle.clone());
+        f.instance_type = Some(crate::executor::INSTANCE_TYPE.to_string());
+    }
+    eprintln!("round-vm run: {} {}", vm.handle, vm.addr);
+    let keep = AtomicBool::new(false);
+    on_vm(
+        env,
+        args,
+        &vm,
+        AcquireMode::Warm,
+        "",
+        commit_sha,
+        tree_sha,
+        round_ref,
+        progress,
+        results_dir,
+        &keep,
+        facts,
+    )
+}
+
 /// The round is judged against a landing ref, so it runs the lint and the tree's fences.
 fn lints(args: &RunArgs) -> bool {
     args.base.is_some() && args.ci_entry.is_none() && args.only.is_none()
@@ -4111,6 +4252,8 @@ const HOST_ADDR: &str = "127.0.0.1";
 fn place_of(handle: &str) -> &'static str {
     if handle == crate::host::HOST_HANDLE {
         "host"
+    } else if handle.starts_with(crate::executor::HANDLE_PREFIX) {
+        "executor"
     } else {
         "proxmox"
     }
@@ -4364,6 +4507,21 @@ pub fn image_check(host: &dyn Host, tree: &Path, commit: &str) -> Result<String,
     })
 }
 
+/// [`image_check`] asked of `executor`: `absent <tag> executor=<adapter>` names who lacks it.
+pub fn executor_image_check(
+    host: &dyn Host,
+    executor: &crate::executor::Executor,
+    tree: &Path,
+    commit: &str,
+) -> Result<String, String> {
+    let tag = host.image_tag(tree, commit)?;
+    Ok(if executor.image(&tag)? {
+        "present".to_string()
+    } else {
+        format!("absent {tag} executor={}", executor.label())
+    })
+}
+
 /// The harness image tag the host's store lacks; a foreign round runs its declared image,
 /// which its script pulls. A tree whose tag cannot be computed is not judged here: the
 /// round's own preflight refuses it, and no round builds.
@@ -4534,7 +4692,7 @@ fn on_vm_run(
         ci_entry: args.ci_entry.clone(),
         ci_image: args.ci_image.clone(),
         ci_workdir: args.ci_workdir.clone(),
-        resume_url: resume_url_for(&vm.handle, args.ci_entry.is_none(), cfg.resume_url.as_deref(), env.host_plan.map(|p| p.home.as_path())),
+        resume_url: resume_url_for(&vm.handle, args.ci_entry.is_none() && args.executor.is_none(), cfg.resume_url.as_deref(), env.host_plan.map(|p| p.home.as_path())),
         fences: args.fences.clone().unwrap_or_default(),
         deny_list: args.deny_list.clone().unwrap_or_default(),
         only: args.only.clone().unwrap_or_default(),
@@ -5062,6 +5220,9 @@ fn run_label(args: &RunArgs) -> String {
 /// Marks the VM kept and takes it off this process's lease at once, so a signal arriving
 /// before `run` returns cannot release a VM that `run` has said it is keeping.
 fn keep_vm(env: &RunEnv, vm: &Vm, keep: &AtomicBool) {
+    if vm.handle.starts_with(crate::executor::HANDLE_PREFIX) {
+        return;
+    }
     keep.store(true, Ordering::SeqCst);
     if let Err(e) = env.pool.hold(&vm.handle) {
         eprintln!("round-vm run: warning: could not hold {}: {e}", vm.handle);

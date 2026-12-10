@@ -47,6 +47,16 @@ impl Observed {
     }
 }
 
+/// What a caller reads to prepare a submit: the row, the claim's fence and the record's
+/// revision, from one read, and each recorded prerequisite's tip and revision.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Observation {
+    pub row: bead::LifecycleRow,
+    pub fence: Option<Rev>,
+    pub record_rev: Rev,
+    pub prereqs: BTreeMap<String, Kept>,
+}
+
 /// What was recorded when the attempt applied. `rev` is the store revision of the txn.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Receipt {
@@ -107,10 +117,38 @@ impl<B: Backend> Store<B> {
     }
 
     fn settle_attempt(&self, attempt: &str, s: &Settled, t: Txn) -> Result<Txn> {
-        Ok(t.when(Compare::ModRev(keys::submit_attempt(attempt), None)).put(
-            &keys::submit_attempt(attempt),
-            state_store::Object::new(encode(s)?),
-        ))
+        Ok(t.when(Compare::ModRev(keys::submit_attempt(attempt), None))
+            .put(
+                &keys::submit_attempt(attempt),
+                state_store::Object::new(encode(s)?),
+            ))
+    }
+
+    /// The row of `id` with the revisions a prepared submit is bound to; `None` with no record.
+    pub fn observe(&self, id: &str) -> Result<Option<Observation>> {
+        let Some((cur, _)) = self.read::<LifecycleRecord>(&keys::lifecycle(id), None)? else {
+            return Ok(None);
+        };
+        let mut prereqs = BTreeMap::new();
+        for prereq in cur.value.row.stack.keys() {
+            if let Some((r, _)) = self.read::<LifecycleRecord>(&keys::lifecycle(prereq), None)? {
+                if let Some(tip) = r.value.row.tip.clone() {
+                    prereqs.insert(
+                        prereq.clone(),
+                        Kept {
+                            tip,
+                            rev: r.mod_rev,
+                        },
+                    );
+                }
+            }
+        }
+        Ok(Some(Observation {
+            row: cur.value.row,
+            fence: self.holder_fence(id)?.map(|f| f.token),
+            record_rev: cur.mod_rev,
+            prereqs,
+        }))
     }
 
     /// Applies `p` to `id` as one fenced txn, or records the refusal; a replay answers as the

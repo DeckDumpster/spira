@@ -1,6 +1,6 @@
 //! What `batcher.local` decides: its round state machine, the state it carries, its legs, its
-//! policy and the entry points the scheduler calls. It does no input or output; `contract.md`
-//! beside it is the contract, and `worker-git` runs its requests.
+//! policy and the entry points the scheduler calls. It does no input or output; the contract is
+//! in `tasks-batcher`'s `batcher_local` module.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -1008,6 +1008,10 @@ pub struct ImageWant {
     /// Each member's refused tip: a moved base drops its refusal, and the want must outlive that.
     #[serde(default)]
     pub tips: BTreeMap<String, String>,
+    /// The round executor the image is awaited on: nothing is built for it here, and its
+    /// members are readmitted once the executor holds the tag.
+    #[serde(default)]
+    pub executor: Option<String>,
 }
 
 /// The unit key of the build of `tag`; [`image_of_key`] reads it back.
@@ -1019,9 +1023,13 @@ pub fn image_of_key(key: &str) -> Option<(&str, &str)> {
     key.split_once(IMAGE_KEY)
 }
 
-/// The wanted tags `held` finds in the store; with nothing wanted it is never asked.
-pub fn images_held(rc: &RepoCarry, held: &dyn Fn(&str) -> bool) -> Vec<String> {
-    rc.images.keys().filter(|tag| held(tag)).cloned().collect()
+/// The wanted tags `held` finds in the place each is wanted; with nothing wanted it is never asked.
+pub fn images_held(rc: &RepoCarry, held: &dyn Fn(&str, &ImageWant) -> bool) -> Vec<String> {
+    rc.images
+        .iter()
+        .filter(|(tag, want)| held(tag, want))
+        .map(|(tag, _)| tag.clone())
+        .collect()
 }
 
 pub fn image_leg(repo: &str, tag: &str, want: &ImageWant) -> Leg {
@@ -1237,7 +1245,7 @@ pub struct Ask {
     pub binding: Option<String>,
 }
 
-/// Everything one act of this task (and of `batcher.forge`) carries as its input.
+/// Everything one act of this task (and of `tasks-batcher`'s `batcher_forge`) carries as its input.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Leg {
     pub repo: String,
@@ -1365,6 +1373,9 @@ pub struct Opened {
     /// The testenv tag each image-absent refusal names, by member id.
     #[serde(default)]
     pub images: BTreeMap<String, String>,
+    /// The round executor that lacks each image-absent member's image, by member id.
+    #[serde(default)]
+    pub executors: BTreeMap<String, String>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -3686,17 +3697,45 @@ impl Machine<'_> {
         });
     }
 
-    /// `id`, refused for want of `tag` at `tip`, joins that tag's want; only a new want builds.
-    pub fn want_image(&mut self, tag: &str, id: &str, tip: &str) {
+    /// `id` joins the want of `tag` at `tip`, and leaves every other tag's.
+    fn join_image_want(&mut self, tag: &str, id: &str, tip: &str) -> bool {
         for (_, other) in self.rc.images.iter_mut().filter(|(t, _)| *t != tag) {
             other.members.retain(|m| m != id);
             other.tips.remove(id);
         }
-        if let Some(want) = self.rc.images.get_mut(tag) {
-            want.tips.insert(id.to_string(), tip.to_string());
-            if !want.members.iter().any(|m| m == id) {
-                want.members.push(id.to_string());
-            }
+        let Some(want) = self.rc.images.get_mut(tag) else {
+            return false;
+        };
+        want.tips.insert(id.to_string(), tip.to_string());
+        if !want.members.iter().any(|m| m == id) {
+            want.members.push(id.to_string());
+        }
+        true
+    }
+
+    /// `id`, refused for want of `tag` at `tip` on `executor`, waits for the executor to hold it;
+    /// no build starts here for an image this host's store is not asked for.
+    pub fn await_executor_image(&mut self, tag: &str, id: &str, tip: &str, executor: &str) {
+        if self.join_image_want(tag, id, tip) {
+            return;
+        }
+        self.rc.images.insert(
+            tag.to_string(),
+            ImageWant {
+                tip: tip.to_string(),
+                members: vec![id.to_string()],
+                unit: None,
+                failed: false,
+                at_ms: self.now_ms,
+                tips: [(id.to_string(), tip.to_string())].into(),
+                executor: Some(executor.to_string()),
+            },
+        );
+    }
+
+    /// `id`, refused for want of `tag` at `tip`, joins that tag's want; only a new want builds.
+    pub fn want_image(&mut self, tag: &str, id: &str, tip: &str) {
+        if self.join_image_want(tag, id, tip) {
             return;
         }
         let want = ImageWant {
@@ -3706,6 +3745,7 @@ impl Machine<'_> {
             failed: false,
             at_ms: self.now_ms,
             tips: [(id.to_string(), tip.to_string())].into(),
+            executor: None,
         };
         self.acts
             .push(image_leg(self.repo, tag, &want).act(IMAGE_BUILD));
@@ -3752,6 +3792,7 @@ impl Machine<'_> {
             .iter()
             .filter(|(tag, w)| {
                 !w.failed
+                    && w.executor.is_none()
                     && !repo.images_present.contains(tag)
                     && self.now_ms.saturating_sub(w.at_ms) > policy.wall_ms + LEG_GRACE_MS
             })
@@ -4275,7 +4316,10 @@ impl Machine<'_> {
                 .refused
                 .insert(id.clone(), (tip.clone(), landing.clone(), kind.clone()));
             if let Some(tag) = opened.images.get(id).filter(|_| kind == IMAGE_ABSENT) {
-                self.want_image(tag, id, &tip);
+                match opened.executors.get(id) {
+                    Some(executor) => self.await_executor_image(tag, id, &tip, executor),
+                    None => self.want_image(tag, id, &tip),
+                }
             }
         }
         self.rc

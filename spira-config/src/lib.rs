@@ -110,6 +110,7 @@ pub mod results_retention;
 pub mod retire;
 pub mod room;
 pub mod round_ended;
+pub mod round_executor;
 pub mod round_reads;
 pub mod round_step;
 pub mod rune_file;
@@ -567,6 +568,8 @@ pub struct SpiraToml {
     #[serde(default)]
     pub persona: BTreeMap<String, PersonaSection>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub executor: BTreeMap<String, ExecutorSection>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub publish: BTreeMap<String, PublishSection>,
     /// Enum-valued keys whose value this release does not know (a newer release wrote it),
     /// dropped from the document and kept here by dotted path. A reader that needs the key
@@ -574,6 +577,19 @@ pub struct SpiraToml {
     #[serde(skip)]
     #[schemars(skip)]
     pub unknown_values: BTreeMap<String, String>,
+}
+
+/// The executor every persona runs on when it names none; built in, never registered.
+pub const LOCAL_EXECUTOR: &str = "local";
+
+/// `[executor.<name>]` — an adapter program the deployment supplies, which places a persona's
+/// item sessions (see dwarf/README.md for the contract). `command` is its argv: a program and
+/// the arguments it takes before the verb dwarf appends.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ExecutorSection {
+    #[serde(default)]
+    pub command: Vec<String>,
 }
 
 /// `[publish.<name>]` — where a `queue.local` repository's green work is published. `remote`
@@ -810,6 +826,10 @@ pub struct RepoSection {
     /// checkout. Read it with [`check_policy::read`]; absent, the tree owns its gate.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub check_policy: Option<check_policy::CheckPolicy>,
+    /// The absolute path of the adapter program that runs this repository's rounds on another
+    /// host. Absent: the built-in placement. Read it with [`round_executor`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub round_executor: Option<String>,
 }
 
 /// `[repo.<name>] existing_issues`.
@@ -958,6 +978,9 @@ pub struct PersonaSection {
     /// (`CLAUDE_CONFIG_DIR`). Absent means the default sign-in, with no configuration.
     #[serde(default)]
     pub claude_config_dir: Option<ClaudeConfigDirs>,
+    /// The registered executor this persona's item sessions run on; unset is `local`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub executor: Option<String>,
 }
 
 /// `persona.<rune>.claude_config_dir`: one directory, or a list the session picks from.
@@ -1143,6 +1166,54 @@ fn require_roster_declares_models(root: &toml::Value) -> Result<(), String> {
     Ok(())
 }
 
+/// `[executor.<name>]` names an absolute adapter program and not `local`; a persona's
+/// `executor` is `local` or registered, and nothing falls back to `local` for one that is not.
+fn require_executors_resolve(root: &toml::Value) -> Result<(), String> {
+    if let Some(execs) = root.get("executor").and_then(|v| v.as_table()) {
+        for (name, e) in execs {
+            if name == LOCAL_EXECUTOR {
+                return Err(format!(
+                    "executor.{name} is refused: {name} is built in and cannot be registered"
+                ));
+            }
+            let argv: Vec<&str> = e
+                .get("command")
+                .and_then(|c| c.as_array())
+                .map(|a| a.iter().filter_map(|x| x.as_str()).collect())
+                .unwrap_or_default();
+            if argv
+                .first()
+                .is_none_or(|p| !std::path::Path::new(p).is_absolute())
+            {
+                return Err(format!(
+                    "executor.{name}.command must start with the absolute path of the adapter program"
+                ));
+            }
+        }
+    }
+    let Some(personas) = root.get("persona").and_then(|v| v.as_table()) else {
+        return Ok(());
+    };
+    for (name, p) in personas {
+        let Some(want) = p.get("executor").and_then(|v| v.as_str()) else {
+            continue;
+        };
+        let key = format!("persona.{name}.executor");
+        if PERSONAS_NOT_STARTED_BY_DWARF.contains(&name.as_str()) {
+            return Err(format!(
+                "{key} is refused: {name} sessions are not started by dwarf and would ignore it"
+            ));
+        }
+        let registered = root.get("executor").and_then(|v| v.get(want)).is_some();
+        if want != LOCAL_EXECUTOR && !registered {
+            return Err(format!(
+                "{key} names executor {want:?}, which is not registered: add [executor.{want}] with its command, or use {LOCAL_EXECUTOR:?}"
+            ));
+        }
+    }
+    Ok(())
+}
+
 const PERSONAS_NOT_STARTED_BY_DWARF: &[&str] = &["concierge"];
 
 /// `persona.<name>.claude_config_dir` is one absolute directory or a list of distinct absolute
@@ -1268,6 +1339,7 @@ fn validate_value(
 ) -> Result<(SpiraToml, Vec<String>), String> {
     let mut warnings = Vec::new();
     require_claude_config_dirs_usable(&root)?;
+    require_executors_resolve(&root)?;
     if let Some(spira) = root.get_mut("spira").and_then(|v| v.as_table_mut()) {
         // BEFORE the generic strip: a batcher_bin that is not the batcher switched the cuts
         // off, and dropping it silently would switch them back on (sp-gypjk).

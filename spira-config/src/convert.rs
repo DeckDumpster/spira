@@ -273,6 +273,7 @@ pub fn repo_sections(
                 gate_mode: None,
                 existing_issues: None,
                 check_policy: None,
+                round_executor: None,
             },
         );
     }
@@ -463,6 +464,7 @@ pub fn persona_section(
             system_prompt,
             escalation_model: None,
             claude_config_dir: None,
+            executor: None,
         },
     )
 }

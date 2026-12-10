@@ -7,6 +7,7 @@ extern crate spira_test_id;
 mod cli;
 mod door;
 mod serve;
+mod submit;
 
 use std::path::PathBuf;
 use std::process::{Command, Output};

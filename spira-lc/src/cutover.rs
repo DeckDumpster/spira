@@ -91,8 +91,10 @@ pub(crate) fn inline_payload_from(
         && !args.iter().any(|a| a == "--stdin");
     let reads_stdin = matches!(
         verb,
-        (Some("batch-progress" | "publish-readiness"), _)
-            | (Some("section"), Some("apply-spec" | "publish-status"))
+        (
+            Some("batch-progress" | "publish-readiness" | "submit-apply"),
+            _
+        ) | (Some("section"), Some("apply-spec" | "publish-status"))
             | (Some("git-fact"), Some("put"))
     );
     if reads_stdin && !args.iter().any(|a| a == "--json") {
