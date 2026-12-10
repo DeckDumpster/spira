@@ -73,6 +73,7 @@ impl<'a> OwnGate<'a> {
             id: id.to_string(),
             kind: KIND,
             image: None,
+            executor: None,
             why,
         })
     }
