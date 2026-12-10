@@ -352,7 +352,7 @@ impl<'a> Partition<'a> {
                 "-",
                 Disposition::Escalate,
                 format!("{n} bead(s) ready and no live dwarf{slot}: {head}{scheduler}"),
-                "check the runtime: its sentinel-call and sentinel-pass tasks".into(),
+                "check the runtime: its sentinel-call and dead-holder-reclaim tasks".into(),
             )
         };
         rows.push(row);

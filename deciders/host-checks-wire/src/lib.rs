@@ -1,4 +1,4 @@
-//! What the sentinel's host checks, the `source-disk` readings they ask for and the sentinel-pass
+//! What the sentinel's host checks, the `source-disk` readings they ask for and the worker-host
 //! runners that act for them share: the standing-condition bookkeeping every conditions decider
 //! runs, and the requests that restart a unit, note the sccache ledger, retry a deploy and publish
 //! the host section. It declares no decider.

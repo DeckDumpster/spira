@@ -45,11 +45,12 @@ fn close_arg() -> &'static Regex {
 
 /// The lifecycle machine's doors a `close`/`reopen` vector may be handed to (module doc):
 /// `.call_stdin(&["close"…` / `["reopen"…`, `["content", "close"…`, and
-/// `"spira-lc"`/`"spira-claim"` named as the program just before the vector.
+/// `"spira-lc"`/`"spira-claim"` named as the program just before the vector, and the argv of a
+/// decider's `store_call`/`store_call_with_body` request, which the scheduler hands the store.
 pub(crate) fn machine_door() -> &'static Regex {
     static R: OnceLock<Regex> = OnceLock::new();
     R.get_or_init(|| {
-        Regex::new(r#"(?:\.call_stdin\(\s*&?\s*\[\s*"(?:close|reopen)"|"spira-(?:lc|claim)"\s*,\s*&?\s*(?:vec!)?\[\s*"(?:close|reopen)"|\[\s*"content"\s*,\s*"close")"#).unwrap()
+        Regex::new(r#"(?:\.call_stdin\(\s*&?\s*\[\s*"(?:close|reopen)"|"spira-(?:lc|claim)"\s*,\s*&?\s*(?:vec!)?\[\s*"(?:close|reopen)"|\[\s*"content"\s*,\s*"close"|store_call(?:_with_body)?\(\s*[^,\[\]()]*,\s*&?\s*\[\s*"(?:close|reopen)")"#).unwrap()
     })
 }
 
@@ -180,6 +181,8 @@ fn d(lc: &LcClient) { lc.call_stdin(&["show", id], ""); bd(&["close", id]); }
 fn b(e: &Effects) { let r = super::lc(e).call_stdin(&["close", j.id.as_str(), "--reason-file", "-"], &j.text); }
 fn c(e: &Effects) { answer(&client(e, ms), &["content", "close", &w.id, "--reason", &w.text]) }
 fn d() { run("spira-lc", &["close", id, "--reason-file", "-"]); }
+fn e(b: &Bead) { Request::store_call_with_body(&b.id, &["close", &b.id, "--reason-file", "-"], &text, 5); }
+fn f() { Request::store_call("k", &["reopen", id], 5); }
 "#;
         assert_eq!(
             lines(machine),

@@ -10,6 +10,7 @@ use tasks_alert::{
 };
 use tasks_intake::{intake_filings, persona_ops};
 use tasks_reconcile::asks_verify;
+use tasks_sentinel::acts;
 use tasks_sentinel::sentinel_call;
 use tasks_watch::broker_exec;
 
@@ -54,6 +55,22 @@ pub const TABLE: &[(&str, Runner)] = &[
     (sentinel_call::HOLD_WRITE, |env, input| {
         sentinel_call::hold_write(&env.run_dir, input)
     }),
+    (acts::CONTENT_LABEL, |env, input| acts::content_label(&env.site(), input)),
+    (acts::RECOMPUTE_BLOCKED, |_env, _input| acts::recompute_blocked()),
+    (acts::STOP_HOLDER, |env, input| acts::stop_holder(&env.site(), input)),
+    (acts::STOP_DOOMED, |env, input| acts::stop_doomed(&env.site(), input)),
+    (acts::LANDING_START, |env, input| acts::landing_start(&env.site(), input)),
+    (acts::PILGRIMAGE_CLOSE, |env, input| acts::pilgrimage_close(&env.site(), input)),
+    (acts::ASK, |_env, input| acts::ask(input)),
+    (acts::INCIDENT_EVENT, |_env, input| acts::incident_event(input)),
+    (acts::REFLECT, |env, input| acts::reflect(&env.site(), input)),
+    (acts::ALARM, |env, input| acts::alarm(&env.site(), input)),
+    (acts::THROTTLE, |env, input| acts::throttle(&env.site(), input)),
+    (acts::CONDITION, |env, input| acts::condition(&env.site(), input)),
+    (acts::UNIT_RESTART, |env, input| acts::unit_restart(&env.site(), input)),
+    (acts::SCCACHE_NOTE, |env, input| acts::sccache_note(&env.site(), input)),
+    (acts::DEPLOY, |env, input| acts::deploy(&env.site(), input)),
+    (acts::HOST_SECTION, |env, _input| acts::host_section(&env.site())),
     (persona_ops::OBSERVE, |env, input| {
         persona_ops::run_observe(&env.place(), input)
     }),

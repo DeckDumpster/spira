@@ -169,7 +169,7 @@ reading `?` is one this pass COULD NOT READ — never treat it as a zero.
 ### Can this snapshot be believed?
 
   collector snapshot age              {snap_age_disp}
-  sentinel-pass task                  {sentinel_armed} / last fired {sp_sentinel_age}s ago
+  dead-holder-reclaim task            {sentinel_armed} / last fired {sp_sentinel_age}s ago
 
 ## Your task
 

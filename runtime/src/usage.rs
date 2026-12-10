@@ -734,7 +734,7 @@ pub fn unit_class(name: &str) -> (String, String) {
     if let Some((task, key)) = units::parse_unit_name(name) {
         return same(match task.as_str() {
             units::DWARF_TASK => units::dwarf_rune(name).unwrap_or(task),
-            "sentinel-pass" => format!("pass-{key}"),
+            "landing-start" | "reflect-judge" => format!("pass-{key}"),
             "batcher" => "round".into(),
             "batcher.local" if key.contains(".image-") => "image-build".into(),
             t if t.starts_with("batcher.") => "round".into(),

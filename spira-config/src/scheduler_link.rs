@@ -78,6 +78,9 @@ fn call_within(sock: &Path, argv: &[&str], deadline: Duration) -> Result<String,
 /// The program that publishes the cockpit's snapshot: it keeps [`cockpit_writer_file`] current, so
 /// a reader asks that file, in the shape of a `scheduler status` reply, whether it is alive.
 pub const COCKPIT_WRITER: &str = "cockpit-snapshot";
+/// The task whose silence strands work: the dead-holder reclaim, whose last turn the loop's
+/// readers show as the sentinel's pulse.
+pub const SENTINEL_TASK: &str = "dead-holder-reclaim";
 
 /// Where the cockpit writer keeps its pulse under the run directory.
 pub fn cockpit_writer_file(run_dir: &Path) -> std::path::PathBuf {
@@ -524,10 +527,10 @@ mod tests {
     #[test]
     fn the_writers_row_is_added_to_a_scheduler_reply_and_stands_alone_without_one() {
         let writer = r#"{"tasks":[{"name":"cockpit-snapshot","next_due_at":5000}]}"#;
-        let reply = r#"{"tasks":[{"name":"sentinel-pass","last_fired_at":1}]}"#;
+        let reply = r#"{"tasks":[{"name":"dead-holder-reclaim","last_fired_at":1}]}"#;
         let both = crate::scheduler_link::with_writer_row(Some(reply.into()), writer).unwrap();
         assert_eq!(crate::scheduler_link::cockpit_writer_overdue(Some(&both), 9), Some(4));
-        assert_eq!(crate::scheduler_link::last_fired_ms(&both, "sentinel-pass"), Some(1));
+        assert_eq!(crate::scheduler_link::last_fired_ms(&both, "dead-holder-reclaim"), Some(1));
         let alone = crate::scheduler_link::with_writer_row(None, writer).unwrap();
         assert_eq!(crate::scheduler_link::cockpit_writer_overdue(Some(&alone), 9), Some(4));
     }
@@ -536,7 +539,7 @@ mod tests {
     #[test]
     fn the_cockpit_writers_overdue_age_is_the_same_from_a_tasks_reply_as_from_a_full_status() {
         let row = json!({"name": crate::scheduler_link::COCKPIT_WRITER, "next_due_at": 1_900_000_000_000u64 - 42_000, "observed_at": 1});
-        let other = json!({"name": "sentinel-pass", "next_due_at": null});
+        let other = json!({"name": "dead-holder-reclaim", "next_due_at": null});
         let full =
             json!({"at": 1_900_000_000_000u64, "tasks": [other, row.clone()], "classes": []})
                 .to_string();

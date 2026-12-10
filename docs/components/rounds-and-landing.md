@@ -37,7 +37,7 @@ the queued modes.
 1. **Hand-on.** A dwarf pushes `spira/<id>` and its bead is recorded as submitted in the control store.
 
 2. **Gate.** [`landing-pass`](../../landing-pass/README.md) finds the branch. The scheduler's
-   `sentinel-pass` task starts it: its effect `sentinel-pass.landing_start` runs `landing-pass land` as one
+   `landing-start` decider starts it: its effect `sentinel-pass.landing_start`, which the host program runs, runs `landing-pass land` as one
    transient unit, and refuses while that unit is still active. (The scheduler's `landing` task is a
    different pass, `landing-pass --pass`, which handles `pr` repositories only.) The pass
    screens it (is the bead really handed on, is the content already on the base, does a live dwarf still

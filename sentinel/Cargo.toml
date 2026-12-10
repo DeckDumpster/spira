@@ -3,7 +3,7 @@ name = "sentinel"
 license.workspace = true
 version = "1.0.0"
 edition = "2021"
-description = "sentinel — the library the scheduler's sentinel tasks link: the work-graph model, the pass checks, the dwarf call plan and the ask to the Concierge."
+description = "sentinel — the library the scheduler's sentinel tasks link: the work-graph model, the dwarf call plan and the ask to the Concierge."
 
 [features]
 integration = ["deciders/integration", "dwarf/integration", "hel/integration", "mail/integration", "reconciler-engine/integration", "runtime/integration", "spira-claim/integration", "spira-config/integration", "spira-store/integration", "spira-desired-state/integration", "strand/integration", "tsd/integration", "system-paths/integration"]

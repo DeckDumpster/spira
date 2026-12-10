@@ -441,10 +441,10 @@ pub const MAX_BOUND_S: u64 = 7_200;
 
 /// The runtime task whose pulse (`spira_config::ticked`) is the heartbeat of an edge's owner, and
 /// the action it takes when the bound expires: the hold sweep raises or resurfaces the
-/// ask, the sentinel pass reclaims a silent dwarf's bead, the batcher activates what it lands.
+/// ask, the dead-holder reclaim takes back a silent dwarf's bead, the batcher activates what it lands.
 pub const TASK_OWNERS: [(&str, &str); 4] = [
     ("ASK→ANSWERED", HOLD_SWEEP),
-    ("WORKING→SUBMITTED", SENTINEL_PASS),
+    ("WORKING→SUBMITTED", DEAD_HOLDER_RECLAIM),
     ("SUBMITTED→IN_DELIVERY", BATCHER_LOCAL),
     ("LANDED→ACTIVATED", BATCHER_LOCAL),
 ];
@@ -1746,7 +1746,7 @@ const TOPIC_PREFIX: &str = "topic:";
 
 /// The tasks whose pulse is an edge owner's heartbeat.
 pub const HOLD_SWEEP: &str = "hold-sweep";
-pub const SENTINEL_PASS: &str = "sentinel-pass";
+pub const DEAD_HOLDER_RECLAIM: &str = "dead-holder-reclaim";
 pub const BATCHER_LOCAL: &str = "batcher.local";
 /// The batchers whose carries name the pool members each refused for an unlanded prerequisite.
 pub use crate::watch_throughput::BATCHERS;

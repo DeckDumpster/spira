@@ -18,7 +18,7 @@ pub const START: &str = "sentinel-pass.landing_start";
 /// The key the start is requested under: the unit it starts.
 pub const UNIT: &str = "spira-landing";
 /// The topic that says how the landing unit's last run ended.
-pub const LANDING_ENDED: &str = "unit/spira-run-sentinel_2dpass-landing.service/ran";
+pub const LANDING_ENDED: &str = "unit/spira-run-landing_2dstart-landing.service/ran";
 const DEADLINE_MS: u64 = 10_000;
 
 /// What `source-disk` publishes as [`FACT`].

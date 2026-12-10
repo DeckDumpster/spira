@@ -67,7 +67,7 @@ Only three timers exist outside the scheduler. Everything else periodic is a sch
 | What | Started by the task | Runs |
 |---|---|---|
 | A dwarf | `sentinel-call` | `dwarf <rune>`: claim, worktree, agent session, teardown. |
-| The gated landing pass | `sentinel-pass` | `landing-pass land`, as the unit `spira-landing`. |
+| The gated landing pass | the `landing-start` decider | `landing-pass land`, as the unit `spira-landing`. |
 | A gate | `gate.worker` | `gate.sh <branch> <repo>`, which runs `gate`. |
 | Round legs (assemble, certify, image build, corpus) | `batcher.local`, `batcher.forge` | `batcher-cut`, `queue`, `round-vm`. |
 | A forge batch's judgement leg | `queue.step` | `queue verdict <repo>`. |
@@ -117,7 +117,7 @@ lands its own code. Scheduler tasks are named as in [runtime tasks](components/r
 | 5 | Work | `dwarf` prepares `<run>/worktree/<bead>` on branch `spira/<bead>`, renders the brief and runs the agent; the session uses `work` | none; the dwarf's heartbeat renews the lease | `WORKING` |
 | 6 | Submit | `work submit` runs the repository's checks and records a work request | `broker.exec` runs it with `spira-lc work-exec` | `SUBMITTED` at the tip |
 | 7 | Tear down | `dwarf` verifies the outcome from facts and runs the fast tier on the branch | none | `SUBMITTED`, or `REWORK` on a red |
-| 8 | Queue a gate | `landing-pass land` screens the branch and writes a job into the gate queue | `sentinel-pass` starts the unit | `SUBMITTED` |
+| 8 | Queue a gate | `landing-pass land` screens the branch and writes a job into the gate queue | `landing-start` starts the unit | `SUBMITTED` |
 | 9 | Gate | `gate` merges the branch onto the landing ref, runs fences and tests, and calls `spira-lc certify` | `gate.worker` claims the job, starts the gate unit and files the verdict | `CERTIFIED`, or `REWORK` |
 | 10 | Screen | `sift` checks the tip still merges, is no duplicate and breaks no policy; `rebase-stale` repairs a tip that only fails to merge | `sift` | unchanged, marked sifted; or `REWORK` |
 | 11 | Cut a round | `batcher` picks members; `batcher-cut` merges them and calls `queue round open`, which calls `spira-lc cut` | `batcher.local` | `IN_DELIVERY` |
@@ -132,7 +132,7 @@ Notes on the path:
 
 - Steps 4 to 7 happen inside the dwarf's own unit. The scheduler only learns the unit ended.
 - At any step the bead may carry a hold. An ask hold stops it until the operator's reply is applied.
-- A dwarf that dies leaves a lease that lapses; `sentinel-pass` sends `HolderDead` and the row returns to
+- A dwarf that dies leaves a lease that lapses; the `dead-holder-reclaim` decider sends `HolderDead` and the row returns to
   the state it was claimed from.
 - For a `push` or `hold` repository the path ends at step 9: `landing-pass land` lands the gated branch
   itself or records it as held. For a `pr` repository the task `landing` runs `landing-pass --pass`, which

@@ -1,22 +1,15 @@
-//! The sentinel's pure core as a library, for the scheduler's `sentinel-call` and
-//! `sentinel-pass` tasks: what the binary decides, without the binary's IO, and the
+//! The sentinel's pure core as a library, for the scheduler's `sentinel-call` task
+//! and the sentinel runners of the host program: what the binary decides, without the binary's IO, and the
 //! in-process doors its reads go through.
 
 pub mod ask;
-pub mod checks;
 pub mod edge;
 pub mod model;
-pub mod pass_checks;
 pub mod pilgrimage;
 /// The dwarf call plan, which the `sentinel-call` decider owns.
 pub use deciders::sentinel_call::plan;
 pub mod reflect;
 pub mod section;
-
-/// The lifecycle events the checks write.
-pub mod lifecycle_events {
-    pub const HOLDER_DEAD: &str = "\"HolderDead\"";
-}
 
 /// The account's capacity pause, read as the binary reads it (`dwarf` owns the probe).
 pub use dwarf::capacity;

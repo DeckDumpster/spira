@@ -746,9 +746,9 @@ pub fn record(cfg: &Config, episodes: &state::State) -> Result<(), String> {
     state::save(&path, episodes).map_err(|e| format!("cannot write {}: {e}", path.display()))
 }
 
-/// The sentinel-pass incident writer: one line in `$SPIRA_RUN/events.log`. No cooldown, because
-/// the pass asks once per finding (sp-xn852m) and one here could only drop lines;
-/// `bead::event::emit` stays the cooled-down writer. `Err` lets the pass ask again.
+/// The sentinel's incident writer: one line in `$SPIRA_RUN/events.log`. No cooldown, because
+/// a check asks once per finding and one here could only drop lines;
+/// `bead::event::emit` stays the cooled-down writer. `Err` lets the check ask again.
 pub fn spira_event(
     cfg: &Config,
     kind: &str,

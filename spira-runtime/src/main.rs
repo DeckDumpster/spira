@@ -34,8 +34,8 @@ fn check() -> Result<(), String> {
 }
 
 fn main() {
-    if std::env::args().nth(1).as_deref() == Some(tasks_sentinel::sentinel_pass::REFLECT_VERB) {
-        let ids = tasks_sentinel::sentinel_pass::reflect_ids(std::env::args().skip(2));
+    if std::env::args().nth(1).as_deref() == Some(tasks_sentinel::acts::REFLECT_VERB) {
+        let ids = tasks_sentinel::acts::reflect_ids(std::env::args().skip(2));
         match sentinel::reflect::run(&ids) {
             Ok(log) => print!("{log}"),
             Err(e) => {

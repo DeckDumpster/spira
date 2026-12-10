@@ -169,8 +169,7 @@ armed by a failed call.
 Rows outside the six that make a GitHub read from the clock. `reconciler` declares
 `Duty::Poll` and its `why` is quoted from the `Period` in `runtime-watchers/tasks/reconciler/row.rs`. `watch.skew` and
 `intake.gh_closeout` declare no `Period`; they are listed because they read GitHub on a cadence
-(`cadence_ms`) and have none declared (`why`: none). `sentinel.pass` was checked: it only pins
-`SPIRA_GH` as an environment value and makes no GitHub call itself.
+(`cadence_ms`) and have none declared (`why`: none). The sentinel's repairs make no GitHub call.
 
 | Task | Period | `why` | GitHub reads | Event |
 |---|---|---|---|---|

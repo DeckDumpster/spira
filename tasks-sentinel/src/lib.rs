@@ -1,4 +1,4 @@
-//! The sentinel task group: `sentinel.call`, `sentinel.pass`, `sift`, `sweep.target`,
+//! The sentinel task group: `sentinel.call`, `sift`, `sweep.target`,
 //! `gate.worker` and `submission.provision`. Each module runs on `task_kernel::shape` and
 //! holds its own row, classes and host needs.
 
@@ -9,6 +9,7 @@ extern crate spira_test_id;
 use std::path::Path;
 
 include!(concat!(env!("OUT_DIR"), "/task_modules.rs"));
+pub mod acts;
 pub mod held_inputs;
 pub use bead::hold_review;
 pub mod status_verbs;

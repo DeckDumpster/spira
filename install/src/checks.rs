@@ -406,7 +406,7 @@ mod tests {
             },
         );
         s.set(
-            "spira-run-sentinel_2dpass-landing.service",
+            "spira-run-landing_2dstart-landing.service",
             FakeUnit {
                 active: true,
                 ..Default::default()

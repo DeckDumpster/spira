@@ -541,11 +541,16 @@ pub fn throttle_line(t: &Throttle) -> String {
 // The harness's pulse (report header)
 // ------------------------------------------------------------------------------------------
 
-/// Seconds since the sentinel pass last observed, by a `scheduler status` reply; -1 when it
-/// never has or there was no reply.
+/// Seconds since the dead-holder reclaim last fired, by a `scheduler status` reply; -1 when it
+/// never has or there was no reply. The reply's `at` is the scheduler's last turn, so a later
+/// `now_ms` counts instead.
 pub fn last_pass_age(status: Option<&str>, now_ms: u64) -> i64 {
+    let at = |s: &str| serde_json::from_str::<serde_json::Value>(s).ok()?["at"].as_u64();
     status
-        .and_then(|s| spira_config::ticked::quiet_secs(s, "sentinel-pass", now_ms))
+        .and_then(|s| {
+            let fired = spira_config::scheduler_link::last_fired_ms(s, spira_config::scheduler_link::SENTINEL_TASK)?;
+            Some(at(s)?.max(now_ms).saturating_sub(fired) / 1000)
+        })
         .map_or(-1, |s| s as i64)
 }
 
@@ -837,7 +842,7 @@ mod tests {
                 "spira-run-sentinel_2dcall-builder_2d1794000000000_2d0.service",
                 "failed",
             ),
-            ("spira-run-sentinel_2dpass-landing.service", "active"),
+            ("spira-run-landing_2dstart-landing.service", "active"),
         ];
         let cfg = Config {
             call: "systemd-run".into(),
@@ -914,9 +919,9 @@ mod tests {
 
     #[test_id(tlo5thc)]
     #[test]
-    fn the_last_pass_is_the_sentinel_pass_observe_and_no_observe_or_no_reply_is_negative() {
+    fn the_last_pass_is_the_dead_holder_reclaims_last_turn_and_no_turn_or_no_reply_is_negative() {
         let reply = |observed: serde_json::Value| {
-            serde_json::json!({ "at": 50_000, "tasks": [{ "name": "sentinel-pass", "observed_at": observed }] }).to_string()
+            serde_json::json!({ "at": 50_000, "tasks": [{ "name": "dead-holder-reclaim", "last_fired_at": observed }] }).to_string()
         };
         assert_eq!(last_pass_age(None, 50_000), -1);
         assert_eq!(

@@ -512,8 +512,8 @@ reading order see [concepts](concepts.md); for how they fit on one machine see
   [simulator](components/simulator.md), [store-persist](../store-persist/README.md)
 - **Send-back**: returning a screened bead to its dwarf with evidence. [sift](../sift/README.md)
 - **Sentinel**: the library of the scheduler's periodic judgements about the bead graph and the dwarf
-  fleet (which runes to start dwarves for, which leases are stale), behind the tasks `sentinel-call` and
-  `sentinel-pass`. [sentinel](../sentinel/README.md)
+  fleet (which runes to start dwarves for, which leases are stale), behind the task `sentinel-call` and the
+  deciders `dead-holder-reclaim`, `takeover-end`, `stale-ask-holds`, `queue-waiters` and `red-tracker-close`. [sentinel](../sentinel/README.md)
 - **Shadow**: a detector or task runs and records what it would do while a key holds the action back; a
   shadowed effect is the record of an effect an observe-mode task would have run.
   [detection and repair](components/detection-and-repair.md)
