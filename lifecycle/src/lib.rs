@@ -7,6 +7,7 @@
 #[macro_use]
 extern crate spira_test_id;
 pub mod ask;
+pub mod attempt;
 pub mod batch;
 pub mod bead;
 pub mod delivery;

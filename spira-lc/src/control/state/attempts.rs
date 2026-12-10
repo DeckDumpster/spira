@@ -1,0 +1,261 @@
+//! The attempt machine's verbs on the control store. Each is addressed by the attempt id the store
+//! allocated and answers JSON. A repeat of `start-attempt`, `run-attempt`, `cancel-attempt` and
+//! `settle-attempt` answers the first outcome and writes nothing; a move that carries a fence
+//! older than its slot's current attempt is refused (exit 3) and audited under its own attempt.
+
+use lifecycle::attempt::{AttemptEvent, AttemptRefusal, AttemptState, FenceToken};
+use serde_json::{json, Value};
+use state_store::{Backend, Request};
+
+use super::{cannot_tell, Call};
+use crate::control::store::{AttemptMove, AttemptRecord, NewAttempt, Reserved, Store};
+use crate::{flag, CANNOT_TELL, REFUSED};
+
+pub const VERBS: &[&str] = &[
+    "reserve-attempt",
+    "show-attempt",
+    "list-attempts",
+    "start-attempt",
+    "run-attempt",
+    "bind-attempt",
+    "cancel-attempt",
+    "settle-attempt",
+    "attempt-output",
+    "attempt-audit",
+];
+
+const ACTOR: &str = "sentinel-call";
+
+pub fn run<B: Backend>(store: &Store<B>, args: &[String], call: &Call) -> (i32, String) {
+    let rest = &args[1..];
+    match args.first().map(String::as_str) {
+        Some("reserve-attempt") => reserve(store, rest, call),
+        Some("show-attempt") => with_id(rest, "show-attempt", |id| show(store, id)),
+        Some("list-attempts") => list(store),
+        Some("start-attempt") => with_id(rest, "start-attempt", |id| {
+            moved(store, id, AttemptEvent::Started, None, call)
+        }),
+        Some("run-attempt") => with_id(rest, "run-attempt", |id| {
+            moved(store, id, AttemptEvent::Running, None, call)
+        }),
+        Some("bind-attempt") => bind(store, rest, call),
+        Some("cancel-attempt") => with_id(rest, "cancel-attempt", |id| {
+            moved(store, id, AttemptEvent::Cancel, None, call)
+        }),
+        Some("settle-attempt") => settle(store, rest, call),
+        Some("attempt-output") => output(store, rest, call),
+        Some("attempt-audit") => with_id(rest, "attempt-audit", |id| audit(store, id)),
+        other => (
+            CANNOT_TELL,
+            format!("{other:?} is not a control-store verb"),
+        ),
+    }
+}
+
+pub fn fence_of(text: &str) -> Option<FenceToken> {
+    let (main, sub) = text.split_once('.')?;
+    Some(FenceToken {
+        main: main.parse().ok()?,
+        sub: sub.parse().ok()?,
+    })
+}
+
+pub fn fence_text(f: FenceToken) -> String {
+    format!("{}.{}", f.main, f.sub)
+}
+
+fn view(a: &AttemptRecord) -> Value {
+    let row = &a.row;
+    json!({
+        "attempt_id": row.attempt_id,
+        "rune": row.rune,
+        "worker": row.worker,
+        "slot": row.slot,
+        "bead": row.bead,
+        "fence": row.fence.map(fence_text),
+        "state": row.state.as_str(),
+        "outcome": row.outcome,
+        "reserved_at": a.reserved_at,
+        "settled_at": a.settled_at,
+    })
+}
+
+fn usage(verb: &str, why: &str) -> (i32, String) {
+    (CANNOT_TELL, format!("{verb}: {why}"))
+}
+
+fn with_id(args: &[String], verb: &str, then: impl FnOnce(&str) -> (i32, String)) -> (i32, String) {
+    match args.first().filter(|a| !a.starts_with("--")) {
+        Some(id) => then(id),
+        None => usage(verb, "missing <attempt-id>"),
+    }
+}
+
+fn no_attempt(id: &str) -> (i32, String) {
+    (1, format!("no attempt {id}"))
+}
+
+fn request<'a>(call: &'a Call) -> Request {
+    Request::new(call.request, ACTOR, "lc.attempt")
+}
+
+fn reserve<B: Backend>(store: &Store<B>, args: &[String], call: &Call) -> (i32, String) {
+    let verb = "reserve-attempt";
+    let (Some(rune), Some(worker), Some(slot)) = (
+        flag(args, "--rune").filter(|r| !r.is_empty()),
+        flag(args, "--worker").filter(|r| !r.is_empty()),
+        flag(args, "--slot").filter(|r| !r.is_empty()),
+    ) else {
+        return usage(verb, "--rune, --worker and --slot are required");
+    };
+    let succeeds = flag(args, "--succeeds");
+    let new = NewAttempt {
+        rune: &rune,
+        worker: &worker,
+        slot: &slot,
+        succeeds: succeeds.as_deref(),
+    };
+    match store.reserve_attempt(&new, call.now, &request(call)) {
+        Ok(Reserved::Reserved(a)) => (0, view(&a).to_string()),
+        Ok(Reserved::Occupied { by }) => (
+            REFUSED,
+            format!("refused: {verb}: slot {slot} is held by {by}; name it with --succeeds to take it over"),
+        ),
+        Err(e) => cannot_tell(e),
+    }
+}
+
+fn show<B: Backend>(store: &Store<B>, id: &str) -> (i32, String) {
+    match store.attempt(id) {
+        Ok(Some(a)) => (0, view(&a).to_string()),
+        Ok(None) => no_attempt(id),
+        Err(e) => cannot_tell(e),
+    }
+}
+
+/// The attempts not yet terminal: what reconciliation walks.
+fn list<B: Backend>(store: &Store<B>) -> (i32, String) {
+    match store.open_attempts() {
+        Ok(found) => (
+            0,
+            json!({ "attempts": found.iter().map(view).collect::<Vec<_>>() }).to_string(),
+        ),
+        Err(e) => cannot_tell(e),
+    }
+}
+
+fn moved<B: Backend>(
+    store: &Store<B>,
+    id: &str,
+    ev: AttemptEvent,
+    fence: Option<FenceToken>,
+    call: &Call,
+) -> (i32, String) {
+    match store.attempt_event(id, &ev, fence, call.now, &request(call)) {
+        Ok(AttemptMove::Moved { record, repeat }) => {
+            let mut v = view(&record);
+            v["repeat"] = Value::Bool(repeat);
+            (0, v.to_string())
+        }
+        Ok(AttemptMove::NoAttempt) => no_attempt(id),
+        Ok(AttemptMove::Refused(r)) => (REFUSED, refusal(id, ev.name(), &r)),
+        Err(e) => cannot_tell(e),
+    }
+}
+
+fn refusal(id: &str, verb: &str, r: &AttemptRefusal) -> String {
+    match r {
+        AttemptRefusal::StaleFence { given, held_by } => format!(
+            "refused: {verb}: attempt {id} carries fence {} but its slot is held by {}; recorded under {id}",
+            given.map_or("none".into(), fence_text),
+            held_by.as_deref().unwrap_or("no one")
+        ),
+        r => format!("refused: {verb}: attempt {id}: {r:?}"),
+    }
+}
+
+/// The session's applied claim names its attempt: binds `attempt` to the claim's fence.
+pub fn bind_claim<B: Backend>(
+    store: &Store<B>,
+    attempt: &str,
+    bead: &str,
+    fence: &state_store::Fence,
+    call: &Call,
+) -> state_store::Result<()> {
+    let token = FenceToken {
+        main: fence.token.main,
+        sub: fence.token.sub,
+    };
+    let ev = AttemptEvent::Claimed {
+        bead: bead.into(),
+        fence: token,
+    };
+    let req = Request::new(&format!("{}/bind", call.request), ACTOR, "lc.attempt");
+    store
+        .attempt_event(attempt, &ev, Some(token), call.now, &req)
+        .map(|_| ())
+}
+
+/// `bind-attempt <id> --bead B --fence MAIN.SUB`: the session's claim names the attempt.
+fn bind<B: Backend>(store: &Store<B>, args: &[String], call: &Call) -> (i32, String) {
+    with_id(args, "bind-attempt", |id| {
+        let (Some(bead), Some(fence)) = (
+            flag(args, "--bead"),
+            flag(args, "--fence").and_then(|f| fence_of(&f)),
+        ) else {
+            return usage("bind-attempt", "--bead and --fence MAIN.SUB are required");
+        };
+        moved(
+            store,
+            id,
+            AttemptEvent::Claimed { bead, fence },
+            Some(fence),
+            call,
+        )
+    })
+}
+
+/// `settle-attempt <id> --to COMPLETED|FAILED|CANCELLED --why W [--fence F]`: the executor
+/// confirmed the invocation ended.
+fn settle<B: Backend>(store: &Store<B>, args: &[String], call: &Call) -> (i32, String) {
+    with_id(args, "settle-attempt", |id| {
+        let to = flag(args, "--to").and_then(|t| AttemptState::from_str(&t));
+        let (Some(to), Some(why)) = (to, flag(args, "--why").filter(|w| !w.is_empty())) else {
+            return usage(
+                "settle-attempt",
+                "--to COMPLETED|FAILED|CANCELLED and --why are required",
+            );
+        };
+        let fence = flag(args, "--fence").and_then(|f| fence_of(&f));
+        moved(store, id, AttemptEvent::Settle { to, why }, fence, call)
+    })
+}
+
+/// `attempt-output <id> --text T [--fence F]`: kept under the attempt that said it.
+fn output<B: Backend>(store: &Store<B>, args: &[String], call: &Call) -> (i32, String) {
+    with_id(args, "attempt-output", |id| {
+        let Some(text) = flag(args, "--text") else {
+            return usage("attempt-output", "--text is required");
+        };
+        let fence = flag(args, "--fence").and_then(|f| fence_of(&f));
+        match store.record_attempt_output(id, fence, &text, call.now, &request(call)) {
+            Ok(Some(o)) if o.stale => (
+                REFUSED,
+                format!("refused: attempt-output: attempt {id}'s fence is older than its slot's current attempt; kept under {id} as stale"),
+            ),
+            Ok(Some(o)) => (0, json!({ "attempt_id": id, "n": o.n }).to_string()),
+            Ok(None) => no_attempt(id),
+            Err(e) => cannot_tell(e),
+        }
+    })
+}
+
+fn audit<B: Backend>(store: &Store<B>, id: &str) -> (i32, String) {
+    match store.attempt_audit(id) {
+        Ok(lines) => match serde_json::to_value(&lines) {
+            Ok(v) => (0, json!({ "audit": v }).to_string()),
+            Err(e) => cannot_tell(e),
+        },
+        Err(e) => cannot_tell(e),
+    }
+}
