@@ -178,10 +178,14 @@ impl<D: Decider> Decides<D> {
                 },
             });
         }
-        cmds.extend(decision.next_wake_ms.map(|at| Command::Timer {
-            at,
-            kind: EventKind::new(self.wiring.wake, ""),
-        }));
+        if let Some(at) = decision.next_wake_ms {
+            // A sweeping scheduler drops a timer on a row's own tick and honours only its due.
+            cmds.push(Command::Timer {
+                at,
+                kind: EventKind::new(self.wiring.wake, ""),
+            });
+            cmds.push(Command::Due { at });
+        }
         cmds
     }
 }
@@ -414,6 +418,9 @@ mod tests {
         fn keeps_unjournaled(_: &DEvent, _: &Log) -> bool {
             false
         }
+        fn wakes_at(_: &Input<'_, Log, ()>) -> Option<u64> {
+            None
+        }
     }
 
     struct Scripted<P> {
@@ -473,7 +480,7 @@ mod tests {
                     turns,
                     through: input.carried.through + 1,
                 },
-                next_wake_ms: None,
+                next_wake_ms: P::wakes_at(input),
             }
         }
     }
@@ -838,6 +845,25 @@ mod tests {
             ["woke delivered=[]", "woke delivered=[]", "heard x.poke"],
             "the woken turn after the restart was handed the one journaled turn and kept its own"
         );
+    }
+
+    struct WakesOnceAMinuteOn;
+
+    impl Plan for WakesOnceAMinuteOn {
+        fn wakes_at(input: &Input<'_, Log, ()>) -> Option<u64> {
+            (input.carried.through == 0).then_some(input.now_ms + 60_000)
+        }
+    }
+
+    #[test_id(tvu27co)]
+    #[test]
+    fn a_decider_that_asks_to_wake_later_is_woken_then_by_a_sweeping_scheduler() {
+        let (reg, stream, tick) = rig_of::<WakesOnceAMinuteOn>("t", &[]);
+        let reg = reg.with_wake(runtime::event::Wake::default());
+        let mut rig = TaskRig::new(1, reg).unwrap().with_sweep();
+        rig.tick(stream, tick).unwrap();
+        rig.advance(120_000).unwrap();
+        assert_eq!(turns(&rig, "t").len(), 2, "{:?}", rig.journaled());
     }
 
     struct Unset;
