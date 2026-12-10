@@ -2,7 +2,9 @@
 
 use std::path::PathBuf;
 
-use crate::topics::{topics_for, topics_in};
+use crate::topics::topics_for;
+#[cfg(test)]
+use crate::topics::topics_in;
 use crate::{Duty, Settings, Task};
 
 /// The wake a row's other declarations make, unchanged.
