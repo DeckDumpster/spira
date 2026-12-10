@@ -1652,7 +1652,7 @@ fn plan_ready<E: Host>(
         .lock()
         .unwrap_or_else(|e| e.into_inner())
         .as_ref()
-        .filter(|(at, held_plan, _)| held_plan == plan && at.holds(rev, &local, now_s))
+        .filter(|(at, held_plan, _)| held_plan == plan && at.holds_for(rev, &local, now_s, sentinel_call::reader_stamp()))
         .map(|(_, _, n)| *n);
     if let Some(n) = hit {
         return n;

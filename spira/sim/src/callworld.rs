@@ -128,6 +128,29 @@ fn matches_bound(want: &str, got: &str) -> bool {
     w.len() == g.len() && w.iter().zip(&g).all(|(w, g)| *w == "*" || w == g)
 }
 
+/// The decider's turn on an observe that read `snap`, from `carry` as it observes.
+fn observed(carry: &sc::Carry, snap: &sc::Snapshot, now_ms: u64) -> decider::Decision<sc::Carry> {
+    use decider::Decider;
+    let carried = sc::Carry {
+        state: sc::State::Observing,
+        ..carry.clone()
+    };
+    sc::Decide::default().decide(&decider::Input {
+        event: &decider::Event::Answered {
+            asked: decider::Asked {
+                name: sc::OBSERVE.into(),
+                input: String::new(),
+            },
+            outcome: decider::Outcome::Succeeded(serde_json::to_string(snap).unwrap_or_default()),
+        },
+        now_ms,
+        facts: Ok(&decider::Facts::default()),
+        delivered: &[],
+        carried: &carried,
+        config: &sc::Config::default(),
+    })
+}
+
 /// Plays the passes in order; the fleet carries from one to the next, a call counting as live.
 pub fn run(home: &Path, script: &Script) -> Result<Vec<Outcome>, String> {
     let (roster, runes) = rune_cfgs(home, &script.runes)?;
@@ -183,16 +206,21 @@ pub fn run(home: &Path, script: &Script) -> Result<Vec<Outcome>, String> {
             class_limits: limits.clone(),
             roster: roster.clone(),
             runes: runes.clone(),
-            now_ms: (n as u64 + 1) * 60_000,
             ..sc::Snapshot::default()
         };
-        let (next, acts) = sc::decide(&carry, &snap);
-        let calls: Vec<String> = acts
+        let next = observed(&carry, &snap, (n as u64 + 1) * 60_000);
+        let calls: Vec<String> = next
+            .effects
             .iter()
-            .filter(|a| a.effect == sc::UNIT_START)
-            .filter_map(|a| serde_json::from_str::<sc::Start>(&a.input).ok())
+            .filter_map(|e| match e {
+                decider::Effect::Request(r) if r.name == sc::UNIT_START => {
+                    serde_json::from_str::<sc::Start>(&r.input).ok()
+                }
+                _ => None,
+            })
             .map(|s| s.rune)
             .collect();
+        let next = next.carry;
         for c in &calls {
             *live.entry(c.clone()).or_default() += 1;
         }

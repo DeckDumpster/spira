@@ -12,13 +12,14 @@ name = "tasks_sentinel"
 path = "src/lib.rs"
 
 [features]
-integration = ["bead/integration", "cockpit-collect/integration", "gate-worker/integration", "landing-pass/integration", "mail/integration", "runtime/integration", "sentinel/integration", "sift/integration", "spira-claim/integration", "spira-config/integration", "spira-pub/integration", "spira-store/integration", "spira-submission/integration", "task-kernel/integration", "task-declaration/integration", "tsd/integration", "spira-test-id/integration", "system-paths/integration", "dwarf/integration", "hel/integration", "lifecycle/integration", "queue/integration", "round-vm/integration", "store-view/integration", "testenv/integration", "deciders/integration", "watchtower/integration", "testkit/integration"]
+integration = ["bead/integration", "decider/integration", "cockpit-collect/integration", "gate-worker/integration", "landing-pass/integration", "mail/integration", "runtime/integration", "sentinel/integration", "sift/integration", "spira-claim/integration", "spira-config/integration", "spira-pub/integration", "spira-store/integration", "spira-submission/integration", "task-kernel/integration", "task-declaration/integration", "tsd/integration", "spira-test-id/integration", "system-paths/integration", "dwarf/integration", "hel/integration", "lifecycle/integration", "queue/integration", "round-vm/integration", "store-view/integration", "testenv/integration", "deciders/integration", "watchtower/integration", "testkit/integration"]
 
 [build-dependencies]
 task-declaration = { path = "../task-declaration" }
 
 [dependencies]
 bead = { path = "../bead" }
+decider = { path = "../decider" }
 cockpit-collect = { path = "../cockpit-collect" }
 gate-worker = { path = "../gate-worker" }
 dwarf = { path = "../dwarf" }

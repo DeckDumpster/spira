@@ -699,7 +699,6 @@ fn sentinel_observe(w: &World) -> Result<String, String> {
         )]
         .into(),
         live_units: live,
-        now_ms: now,
         ..sc::Snapshot::default()
     };
     json(&snap)
