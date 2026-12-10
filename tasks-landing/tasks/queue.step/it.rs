@@ -17,7 +17,16 @@ const HEAD: &str = "head1";
 
 fn bead_event(store: &LcStore, id: &str, expect: &str, version: &str, kind: &str) {
     store.ok(&[
-        "event", "bead", id, "--expect", expect, "--version", version, "--actor", "test", "--kind",
+        "event",
+        "bead",
+        id,
+        "--expect",
+        expect,
+        "--version",
+        version,
+        "--actor",
+        "test",
+        "--kind",
         kind,
     ]);
 }
@@ -37,8 +46,20 @@ fn batch_in_delivery(store: &LcStore, id: &str) {
     })
     .to_string();
     store.ok(&[
-        "cut", "b-1", "--repo", "spira", "--head", HEAD, "--base", "base0", "--members",
-        &format!("{id}:{TIP}"), "--actor", "test", "--round", &round,
+        "cut",
+        "b-1",
+        "--repo",
+        "spira",
+        "--head",
+        HEAD,
+        "--base",
+        "base0",
+        "--members",
+        &format!("{id}:{TIP}"),
+        "--actor",
+        "test",
+        "--round",
+        &round,
     ]);
 }
 
@@ -69,13 +90,20 @@ fn green_forge(input: &str) -> Result<String, String> {
         _ => qs::RepoAnswer::default(),
     };
     serde_json::to_string(&qs::ForgeAnswer {
-        repos: ask.repos.iter().map(|(n, r)| (n.clone(), said(r))).collect(),
+        repos: ask
+            .repos
+            .iter()
+            .map(|(n, r)| (n.clone(), said(r)))
+            .collect(),
     })
     .map_err(|e| e.to_string())
 }
 
 fn pinned() -> std::collections::BTreeMap<String, String> {
-    qs::KEYS.iter().map(|k| (k.to_string(), String::new())).collect()
+    qs::KEYS
+        .iter()
+        .map(|k| (k.to_string(), String::new()))
+        .collect()
 }
 
 #[test_id(tpm6z2e)]
@@ -153,7 +181,11 @@ fn what_the_decider_copies_of_the_queues_and_the_kits_rules_decide_is_what_the_o
         "",
     ];
     for s in samples {
-        assert_eq!(qs::red_suites_csv(s), queue::ops::verdict::red_suites_csv(s), "{s:?}");
+        assert_eq!(
+            qs::red_suites_csv(s),
+            queue::ops::verdict::red_suites_csv(s),
+            "{s:?}"
+        );
     }
     for status in ["provision_fault", "green", "red", "pending", ""] {
         assert_eq!(
@@ -161,7 +193,11 @@ fn what_the_decider_copies_of_the_queues_and_the_kits_rules_decide_is_what_the_o
             queue::ops::verdict::normalize_status(status)
         );
     }
-    for (owner, actor) in [("concierge", "verdict"), ("concierge", "concierge"), ("batcher", "verdict")] {
+    for (owner, actor) in [
+        ("concierge", "verdict"),
+        ("concierge", "concierge"),
+        ("batcher", "verdict"),
+    ] {
         assert_eq!(
             qs::concierge_claimed(owner, actor),
             queue::ops::concierge_claimed(owner, actor),
@@ -177,8 +213,19 @@ fn what_the_decider_copies_of_the_queues_and_the_kits_rules_decide_is_what_the_o
     for tag in [qs::CUT_WANTED, qs::PUBLISH_WANTED, qs::SETTLE_WANTED, "x"] {
         let ours: Vec<&str> = qs::hand_off_targets(tag).to_vec();
         let theirs: Vec<&str> = task_kernel::shape::targets(tag).to_vec();
-        assert_eq!(ours, if tag == qs::SETTLE_WANTED { vec![] } else { theirs }, "{tag}");
+        assert_eq!(
+            ours,
+            if tag == qs::SETTLE_WANTED {
+                vec![]
+            } else {
+                theirs
+            },
+            "{tag}"
+        );
     }
     assert_eq!(qs::STREAM, task_kernel::shape::QUEUE_STEP_STREAM);
-    assert_eq!(qs::unit_key("r", "b1", "judgement", 1), task_kernel::akit::unit_key("r", "b1", "judgement", 1));
+    assert_eq!(
+        qs::unit_key("r", "b1", "judgement", 1),
+        task_kernel::akit::unit_key("r", "b1", "judgement", 1)
+    );
 }

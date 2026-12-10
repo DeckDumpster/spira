@@ -1319,6 +1319,15 @@ pub struct ForgeAnswer {
     pub repos: BTreeMap<String, RepoAnswer>,
 }
 
+/// An open round of the store's list, by where it sorts.
+struct Found {
+    created: u64,
+    opened: i64,
+    id: String,
+    repo: String,
+    fields: BTreeMap<String, String>,
+}
+
 /// One repository's open forge batch and the flip its record owes.
 pub type Round = (OpenBatch, FlipRecord);
 
@@ -1331,7 +1340,7 @@ pub fn open_batches(listed: &str) -> Result<BTreeMap<String, Round>, String> {
     let items = v["ok"]["items"]
         .as_array()
         .ok_or_else(|| format!("the open rounds list no items: {v}"))?;
-    let mut rounds: Vec<(u64, i64, String, String, BTreeMap<String, String>)> = vec![];
+    let mut rounds: Vec<Found> = vec![];
     for item in items {
         let key = item["key"].as_str().unwrap_or_default();
         let Some((repo, _)) = key
@@ -1355,17 +1364,23 @@ pub fn open_batches(listed: &str) -> Result<BTreeMap<String, Round>, String> {
                 .ok_or_else(|| format!("{key}: undecodable round: no text for {k}"))?;
             fields.insert(k.clone(), text.to_string());
         }
-        if fields.get(FORGE_PHASE).is_none() || fields.get("ended").is_some_and(|e| !e.is_empty()) {
+        if !fields.contains_key(FORGE_PHASE) || fields.get("ended").is_some_and(|e| !e.is_empty()) {
             continue;
         }
         let opened = fields.get("opened").and_then(|o| o.parse().ok()).unwrap_or(0);
         let created = item["create_rev"]["main"].as_u64().unwrap_or(0);
-        rounds.push((created, opened, id.to_string(), repo.to_string(), fields));
+        rounds.push(Found {
+            created,
+            opened,
+            id: id.to_string(),
+            repo: repo.to_string(),
+            fields,
+        });
     }
-    rounds.sort_by(|a, b| (a.0, a.1, &a.2).cmp(&(b.0, b.1, &b.2)));
+    rounds.sort_by(|a, b| (a.created, a.opened, &a.id).cmp(&(b.created, b.opened, &b.id)));
     let mut open = BTreeMap::new();
-    for (_, _, id, repo, fields) in rounds {
-        open.entry(repo).or_insert_with(|| round_of(id, &fields));
+    for f in rounds {
+        open.entry(f.repo).or_insert_with(|| round_of(f.id, &f.fields));
     }
     Ok(open)
 }
