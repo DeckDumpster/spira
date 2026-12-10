@@ -738,12 +738,15 @@ mod tests {
 
         fn decide(&self, input: &Input<'_, Log, u64>) -> Decision<Log> {
             Decision {
-                effects: vec![ask("stepped.write")],
+                effects: match input.event {
+                    DEvent::Woke => vec![ask("stepped.write")],
+                    _ => vec![],
+                },
                 carry: Log {
                     turns: vec!["turned".into()],
                     through: *input.config,
                 },
-                next_wake_ms: Some(input.now_ms + *input.config),
+                next_wake_ms: None,
             }
         }
     }
@@ -787,26 +790,37 @@ mod tests {
         assert_eq!(min_gap_ms::<Stepped>(&["STEP_MS"], &BTreeMap::new()), 0);
     }
 
-    struct Quiet;
-
-    impl Plan for Quiet {}
-
     #[test_id(tjo44qp)]
     #[test]
     fn a_decider_whose_config_is_refused_takes_no_turn_while_the_others_take_theirs() {
-        let healthy = registration::<Scripted<Quiet>>("healthy", &[], &[], &BTreeMap::new());
-        let mut rig = TaskRig::among(1, vec![stepped("refused", &[("STEP_MS", "0")]), healthy])
-            .unwrap()
-            .double("stepped.write", |_| Ok("written".into()));
-        for name in ["refused", "healthy"] {
+        let mut rig = TaskRig::among(
+            1,
+            vec![
+                stepped("refused", &[("STEP_MS", "0")]),
+                stepped("fine", &[("STEP_MS", "5")]),
+            ],
+        )
+        .unwrap()
+        .double("stepped.write", |_| Ok("written".into()));
+        for name in ["refused", "fine"] {
             let (_, stream, tick) = boot(name);
             rig.tick(stream, tick).unwrap();
         }
         rig.advance(60_000).unwrap();
         rig.run_until_idle().unwrap();
-        assert_eq!(first_words(turns(&rig, "healthy")), ["woke delivered=[]"]);
+        assert_eq!(turns(&rig, "fine"), ["turned"]);
         assert_eq!(states(&rig, "refused"), 0);
-        assert!(rig.requested().is_empty(), "{:?}", rig.requested().len());
+        let asked: Vec<&str> = rig.requested().iter().map(|q| q.key.as_str()).collect();
+        assert_eq!(asked, ["stepped.write:k"]);
+        let written = |stream: &str| -> Vec<String> {
+            rig.journaled()
+                .iter()
+                .filter(|e| e.stream.0 == stream && !e.kind.tag.ends_with(".tick"))
+                .map(|e| e.kind.tag.clone())
+                .collect()
+        };
+        assert!(!written("watch.fine").is_empty());
+        assert_eq!(written("watch.refused"), Vec::<String>::new());
     }
 
     struct Asks;

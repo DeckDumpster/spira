@@ -189,7 +189,7 @@ impl<S: Pinned, E: 'static> Repin<S, E> {
         }
         let mut lines = vec![];
         for (name, reg) in rebuilt {
-            engine.rebind(name, reg.handler);
+            engine.rebind(name, reg);
             engine.wake(name);
         }
         for (key, value) in &take {
@@ -289,25 +289,32 @@ mod tests {
         })
     }
 
-    struct Idle;
+    #[derive(Default)]
+    struct Stepped;
 
-    impl runtime::Handler for Idle {
-        fn interests(&self) -> &[runtime::EventKindTag] {
+    impl decider::Decider for Stepped {
+        type State = u64;
+        type Config = u64;
+
+        fn configure(values: &decider::Values) -> Result<u64, String> {
+            values.positive("STEP")
+        }
+
+        fn declares(&self) -> &[decider::Ask] {
             &[]
         }
-        fn handle(
-            &self,
-            _: &runtime::Ctx,
-            _: &runtime::Projection,
-            _: &runtime::Event,
-        ) -> Vec<runtime::Command> {
-            vec![]
+
+        fn decide(&self, input: &decider::Input<'_, u64, u64>) -> decider::Decision<u64> {
+            decider::Decision {
+                effects: vec![],
+                carry: *input.config,
+                next_wake_ms: None,
+            }
         }
     }
 
     fn stepped(s: &Pins) -> Registration {
-        let refused = (s.0.task_config["STEP"] == "0").then(|| "STEP must be positive".to_string());
-        Registration::new("stepped", Idle).with_refused(refused)
+        task_kernel::decide::registration::<Stepped>("stepped", &["STEP"], &[], &s.0.task_config)
     }
 
     static TASKS: &[Task<Pins, ()>] = &[Task {
@@ -315,7 +322,7 @@ mod tests {
         reads: Reads::None,
         plane: runtime::Plane::Work,
         signal: &[],
-        boot: || ("stepped/boot", "stepped", EventKind::new("stepped.tick", "")),
+        boot: || task_kernel::decide::boot("stepped"),
         cadence_ms: |_| 0,
         files: |_| vec![],
         units: |_| vec![],
@@ -342,35 +349,56 @@ mod tests {
         routes: std::sync::OnceLock::new(),
     };
 
-    fn repin_from_one_to(wanted: &'static str) -> Repin<Pins, ()> {
+    fn repin(held: &'static str, wanted: &'static str) -> Repin<Pins, ()> {
         Repin::new(
             &COMPOSITION,
-            pins("1"),
+            pins(held),
             Arc::new(move |_: &[String]| Ok([("STEP".to_string(), wanted.to_string())].into())),
-            Arc::new(|_: &str| Ok("1".to_string())),
+            Arc::new(move |_: &str| Ok(held.to_string())),
             Arc::new(|lookup| Ok(pins(&lookup("STEP")?))),
         )
     }
 
-    #[test_id(tmvico4)]
-    #[test]
-    fn a_re_pin_to_a_value_the_task_refuses_is_not_taken_and_waits_naming_the_task_and_the_reason() {
-        let mut engine = Engine::open(
+    fn engine_at(step: &str) -> Engine {
+        Engine::open(
             MemJournal::new(),
             Arc::new(VirtualClock::new(0)),
-            vec![stepped(&pins("1"))],
+            vec![stepped(&pins(step))],
             1,
         )
-        .unwrap();
+        .unwrap()
+    }
+
+    fn refused(engine: &Engine) -> Option<String> {
+        engine.status().tasks[0].refused.clone()
+    }
+
+    #[test_id(t293pow)]
+    #[test]
+    fn a_re_pin_to_a_value_the_task_refuses_is_not_taken_and_waits_naming_the_task_and_the_reason() {
+        let mut engine = engine_at("1");
         for (wanted, held, waits) in [
-            ("0", "1", "re-pin refused: stepped: STEP must be positive"),
+            ("0", "1", "re-pin refused: stepped: STEP must be a positive integer, got \"0\""),
             ("2", "2", ""),
         ] {
-            let repin = repin_from_one_to(wanted);
+            let repin = repin("1", wanted);
             repin.request("STEP").unwrap();
             repin.apply(&mut engine);
             assert_eq!(repin.held("STEP").as_deref(), Some(held), "{wanted}");
             assert_eq!(repin.document()["waits"], waits, "{wanted}");
+            assert_eq!(refused(&engine), None, "{wanted}");
         }
+    }
+
+    #[test_id(t38nekt)]
+    #[test]
+    fn a_re_pin_to_a_value_a_task_refused_at_start_accepts_is_taken_and_clears_the_refusal() {
+        let mut engine = engine_at("0");
+        assert!(refused(&engine).is_some());
+        let repin = repin("0", "2");
+        repin.request("STEP").unwrap();
+        repin.apply(&mut engine);
+        assert_eq!(repin.held("STEP").as_deref(), Some("2"));
+        assert_eq!(refused(&engine), None);
     }
 }
