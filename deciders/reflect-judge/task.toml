@@ -3,4 +3,4 @@ mode = "act"
 wakes = ["lifecycle/", "planning/", "readiness/"]
 reads = ["lifecycle/", "planning/", "readiness/"]
 effects = ["sentinel-pass.reflect"]
-keys = ["SPIRA_SCOPE_LABEL", "SPIRA_NO_LOOP_LABEL", "SPIRA_SKIP_RECLAIM", "SPIRA_INFERENCE_EVERY"]
+keys = ["SPIRA_SCOPE_LABEL", "SPIRA_SKIP_RECLAIM", "SPIRA_INFERENCE_EVERY"]

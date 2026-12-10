@@ -13,7 +13,6 @@ const CLAIMABLE: &str = "claimable";
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Config {
     pub scope: String,
-    pub no_loop: String,
 }
 
 pub struct Decide {
@@ -39,7 +38,6 @@ impl Decider for Decide {
     fn configure(values: &Values) -> Result<Config, String> {
         Ok(Config {
             scope: values.get("SPIRA_SCOPE_LABEL")?.to_string(),
-            no_loop: values.get("SPIRA_NO_LOOP_LABEL")?.to_string(),
         })
     }
 
@@ -52,7 +50,7 @@ impl Decider for Decide {
             (Event::Woke, Ok(facts)) => facts
                 .read(CLAIMABLE)
                 .and_then(|view| {
-                    plan_ready(view, &plan_labels(&input.config.scope), &input.config.no_loop)
+                    plan_ready(view, &plan_labels(&input.config.scope), (input.now_ms / 1000) as i64)
                 })
                 .ok()
                 .filter(|n| *n > 0),
@@ -83,7 +81,6 @@ mod tests {
     fn config() -> Config {
         Config {
             scope: "spira".into(),
-            no_loop: "skip-plan".into(),
         }
     }
 

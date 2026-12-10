@@ -3,4 +3,4 @@ mode = "act"
 wakes = ["lifecycle/", "planning/", "readiness/"]
 reads = ["lifecycle/"]
 effects = []
-keys = ["SPIRA_SCOPE_LABEL", "SPIRA_NO_LOOP_LABEL"]
+keys = ["SPIRA_SCOPE_LABEL"]

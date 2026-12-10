@@ -24,7 +24,6 @@ fn a_plan_whose_ready_rows_the_claim_view_calls_blocked_is_asked_to_recompute_an
         DECLARATION,
         &[
             ("SPIRA_SCOPE_LABEL", "spira-test"),
-            ("SPIRA_NO_LOOP_LABEL", "skip-plan"),
             ("SPIRA_SKIP_RECLAIM", "0"),
         ],
     );

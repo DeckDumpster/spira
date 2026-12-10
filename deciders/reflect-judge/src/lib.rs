@@ -27,7 +27,6 @@ pub struct Carry {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Config {
     pub scope: String,
-    pub no_loop: String,
     pub skip_reclaim: bool,
     /// The cooldown between two judgements.
     pub every_ms: u64,
@@ -65,7 +64,7 @@ fn stuck(config: &Config, now_s: i64, rows: &str, beads: &str, claimable: &str) 
     let rows = parse_rows(rows)?;
     let beads = parse_beads(beads)?;
     let plan = plan_labels(&config.scope);
-    let ready = plan_ready(claimable, &plan, &config.no_loop)?;
+    let ready = plan_ready(claimable, &plan, now_s)?;
     if config.skip_reclaim {
         return Ok(None);
     }
@@ -92,7 +91,6 @@ impl Decider for Decide {
     fn configure(values: &Values) -> Result<Config, String> {
         Ok(Config {
             scope: values.get("SPIRA_SCOPE_LABEL")?.to_string(),
-            no_loop: values.get("SPIRA_NO_LOOP_LABEL")?.to_string(),
             skip_reclaim: values.get("SPIRA_SKIP_RECLAIM")?.trim() == "1",
             every_ms: values.positive::<u64>("SPIRA_INFERENCE_EVERY")? * 1000,
         })
@@ -163,7 +161,6 @@ mod tests {
     fn config() -> Config {
         Config {
             scope: "spira".into(),
-            no_loop: "skip-plan".into(),
             skip_reclaim: false,
             every_ms: EVERY_MS_,
         }

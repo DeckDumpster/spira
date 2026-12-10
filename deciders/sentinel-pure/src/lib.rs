@@ -219,15 +219,16 @@ pub fn plan_inprog(v: &View, plan: &[String]) -> usize {
         .count()
 }
 
-/// How many beads the claim view calls claimable among those carrying every label of `plan` and
-/// none of `no_loop`. A claimable bead whose content could not be read leaves the count unknown.
-pub fn plan_ready(claimable: &str, plan: &[String], no_loop: &str) -> Result<usize, String> {
+/// How many beads the claim view calls claimable among those carrying every label of `plan`, less
+/// those deferred past `now_s`, as `ready-count` counts them; the claim view has already put the
+/// no-loop and epic beads out of scope. A claimable bead whose content could not be read leaves the
+/// count unknown.
+pub fn plan_ready(claimable: &str, plan: &[String], now_s: i64) -> Result<usize, String> {
     let view: Value = serde_json::from_str(claimable.trim())
         .map_err(|e| format!("claimable: not JSON: {e}"))?;
     if let Some(why) = view.get("content_error").filter(|e| !e.is_null()) {
         return Err(format!("claimable: its content could not be read: {why}"));
     }
-    let excluded: BTreeSet<&str> = no_loop.split(',').map(str::trim).filter(|s| !s.is_empty()).collect();
     let mut ready = 0;
     for bead in view["beads"].as_array().into_iter().flatten() {
         if bead["verdict"].as_str() != Some("claimable") {
@@ -246,15 +247,28 @@ pub fn plan_ready(claimable: &str, plan: &[String], no_loop: &str) -> Result<usi
             .flatten()
             .filter_map(Value::as_str)
             .collect();
-        let kind = content["issue_type"].as_str().unwrap_or_default();
-        if !matches!(kind, "epic" | "event")
-            && plan.iter().all(|l| labels.contains(l.as_str()))
-            && !excluded.iter().any(|l| labels.contains(l))
-        {
+        let deferred = content["defer_until"]
+            .as_str()
+            .and_then(rfc3339_secs)
+            .is_some_and(|until| until > now_s);
+        if !deferred && plan.iter().all(|l| labels.contains(l.as_str())) {
             ready += 1;
         }
     }
     Ok(ready)
+}
+
+/// `YYYY-MM-DDTHH:MM:SS[.f][Z|±hh:mm]` as epoch seconds.
+fn rfc3339_secs(s: &str) -> Option<i64> {
+    let t = crate::sentinel_wire::parse_iso_utc(s.get(..19)?)?;
+    let rest = s[19..].trim_start_matches(|c: char| c == '.' || c.is_ascii_digit());
+    let sign = match rest.chars().next() {
+        Some('+') => 1,
+        Some('-') => -1,
+        _ => return Some(t),
+    };
+    let off = rest.get(1..3)?.parse::<i64>().ok()? * 3600 + rest.get(4..6)?.parse::<i64>().ok()? * 60;
+    Some(t - sign * off)
 }
 
 /// The ids and parents each bead names, for a reader that wants the child sets.
@@ -310,22 +324,30 @@ mod tests {
 
     #[test_id(t2h0roe)]
     #[test]
-    fn the_ready_count_is_the_claimable_beads_in_the_plan_less_a_no_loop_one_and_an_unread_one_is_no_count() {
+    fn the_ready_count_is_the_claimable_beads_in_the_plan_less_a_deferred_one_and_an_unread_one_is_no_count() {
         let view = |content: &str| {
             format!(
                 r#"{{"content_error":null,"beads":[
-                {{"bead_id":"sp-a","verdict":"claimable","content":{{"labels":["s","plan"]}}}},
+                {{"bead_id":"sp-a","verdict":"claimable","content":{{"labels":["s","plan"],"defer_until":"2020-01-01T00:00:00Z"}}}},
                 {{"bead_id":"sp-b","verdict":"claimable","content":{{"labels":["s","plan","skip-plan"]}}}},
+                {{"bead_id":"sp-e","verdict":"claimable","content":{{"labels":["s","plan"],"defer_until":"2099-01-01T00:00:00.5+01:00"}}}},
                 {{"bead_id":"sp-c","verdict":"blocked","content":{{"labels":["s","plan"]}}}},
                 {{"bead_id":"sp-d","verdict":"claimable","content":{content}}}]}}"#
             )
         };
         let plan = plan_labels("s");
-        assert_eq!(
-            plan_ready(&view(r#"{"labels":["s"]}"#), &plan, "skip-plan"),
-            Ok(1)
-        );
-        assert!(plan_ready(&view("null"), &plan, "skip-plan").is_err());
-        assert!(plan_ready(r#"{"content_error":"down","beads":[]}"#, &plan, "").is_err());
+        let now_s = 1_800_000_000;
+        assert_eq!(plan_ready(&view(r#"{"labels":["s"]}"#), &plan, now_s), Ok(2));
+        assert!(plan_ready(&view("null"), &plan, now_s).is_err());
+        assert!(plan_ready(r#"{"content_error":"down","beads":[]}"#, &plan, now_s).is_err());
+    }
+
+    #[test_id(tedvc8m)]
+    #[test]
+    fn a_deferral_reads_its_fraction_and_its_offset() {
+        assert_eq!(rfc3339_secs("1970-01-01T01:00:00Z"), Some(3600));
+        assert_eq!(rfc3339_secs("1970-01-01T01:00:00.25+01:00"), Some(0));
+        assert_eq!(rfc3339_secs("1970-01-01T01:00:00-00:30"), Some(5400));
+        assert_eq!(rfc3339_secs("tomorrow"), None);
     }
 }

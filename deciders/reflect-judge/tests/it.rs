@@ -23,7 +23,6 @@ fn a_stuck_plan_is_judged_once_with_its_open_beads_and_the_store_records_only_th
         DECLARATION,
         &[
             ("SPIRA_SCOPE_LABEL", "spira-test"),
-            ("SPIRA_NO_LOOP_LABEL", "skip-plan"),
             ("SPIRA_SKIP_RECLAIM", "0"),
             ("SPIRA_INFERENCE_EVERY", "7200"),
         ],
