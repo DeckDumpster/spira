@@ -106,10 +106,11 @@ pub fn snapshot(world: &World, input: &str) -> Result<String, String> {
     if tz.is_empty() {
         return Err("SPIRA_CR_TZ is not set; the review cadence has no zone".into());
     }
-    let hour: u32 =
-        hour.parse().ok().filter(|h| *h < 24).ok_or_else(|| {
-            format!("SPIRA_CR_OPEN_HOUR must be an hour 0 to 23, got {hour:?}")
-        })?;
+    let hour: u32 = hour
+        .parse()
+        .ok()
+        .filter(|h| *h < 24)
+        .ok_or_else(|| format!("SPIRA_CR_OPEN_HOUR must be an hour 0 to 23, got {hour:?}"))?;
     let reviews = cr::record::all(&world.run_dir)?;
     let newest_closed = reviews
         .iter()
@@ -192,6 +193,9 @@ mod tests {
         assert_eq!(open_epoch_held(&held, "UTC", 6, 130, 1, &date), Ok(150));
         assert_eq!(calls.get(), after_first, "the second ask is held");
         assert_eq!(open_epoch_held(&held, "UTC", 6, 250, 1, &date), Ok(150));
-        assert!(calls.get() > after_first, "an ask past the held day is read again");
+        assert!(
+            calls.get() > after_first,
+            "an ask past the held day is read again"
+        );
     }
 }

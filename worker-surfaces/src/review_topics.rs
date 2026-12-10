@@ -7,7 +7,7 @@ use margin_client::Margin;
 use serde_json::Value;
 use spira_pub::{review, Class, PubError, Publisher};
 
-use super::Deliver;
+use deciders::margin_comments::Deliver;
 
 /// Retains one event of a review; an `Err` leaves the act to be tried again.
 pub type SayReview<'a> = &'a dyn Fn(&str, &Value) -> Result<(), String>;

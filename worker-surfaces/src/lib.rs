@@ -9,6 +9,8 @@ extern crate spira_test_id;
 pub mod cr_cadence;
 pub mod env;
 pub mod mail;
+pub mod margin_comments;
+pub mod review_topics;
 pub mod run;
 
 use std::io::{BufRead, Write};

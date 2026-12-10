@@ -22,12 +22,26 @@ fn run_dir(root: &testkit::TempDir) -> std::path::PathBuf {
 
 #[test_id(taiz77f)]
 #[test]
-fn the_running_program_reads_the_review_records_and_the_epoch_the_next_is_due_and_nothing_is_opened_before_it() {
+fn the_running_program_reads_the_review_records_and_the_epoch_the_next_is_due_and_nothing_is_opened_before_it(
+) {
     let root = testkit::TempDir::new("cr-cadence-up");
-    let said = hour_of(cadence::NAME, true, &run_dir(&root), CONFIG, None, Box::new(|_| None));
-    let observed: Vec<_> = said.iter().filter(|(n, _, _)| n == cadence::OBSERVE).collect();
+    let said = hour_of(
+        cadence::NAME,
+        true,
+        &run_dir(&root),
+        CONFIG,
+        None,
+        Box::new(|_| None),
+    );
+    let observed: Vec<_> = said
+        .iter()
+        .filter(|(n, _, _)| n == cadence::OBSERVE)
+        .collect();
     assert!(!observed.is_empty(), "{said:#?}");
-    let body = observed[0].2.as_ref().unwrap_or_else(|e| panic!("{e}: {said:#?}"));
+    let body = observed[0]
+        .2
+        .as_ref()
+        .unwrap_or_else(|e| panic!("{e}: {said:#?}"));
     let snap: cadence::Snapshot = serde_json::from_str(body).expect("the answer is a snapshot");
     assert!(snap.reviews.is_empty() && snap.due_at > 0, "{body}");
     assert!(said.iter().all(|(n, _, _)| n != cadence::OPEN), "{said:#?}");
@@ -37,7 +51,14 @@ fn the_running_program_reads_the_review_records_and_the_epoch_the_next_is_due_an
 #[test]
 fn with_the_program_not_running_the_read_fails_naming_it_nothing_is_opened_and_another_task_runs() {
     let root = testkit::TempDir::new("cr-cadence-down");
-    let said = hour_of(cadence::NAME, false, &run_dir(&root), CONFIG, None, Box::new(|_| None));
+    let said = hour_of(
+        cadence::NAME,
+        false,
+        &run_dir(&root),
+        CONFIG,
+        None,
+        Box::new(|_| None),
+    );
     let read = said
         .iter()
         .position(|(n, _, _)| n == cadence::OBSERVE)

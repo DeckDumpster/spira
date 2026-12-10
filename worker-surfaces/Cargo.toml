@@ -25,10 +25,12 @@ path = "tests/it/main.rs"
 required-features = ["integration"]
 
 [features]
-integration = ["cr/integration", "deciders/integration", "spira-test-id/integration", "testkit/integration", "runtime/integration", "spira-config/integration", "spira-otel/integration", "mail/integration", "ports/integration", "reconciler/integration", "reconciler-engine/integration", "runtime-host/integration", "runtime-watchers/integration", "spira-store/integration", "system-paths/integration", "task-kernel/integration", "tasks-alert/integration", "tasks-cockpit/integration", "tasks-intake/integration", "tasks-reconcile/integration", "tasks-sentinel/integration", "spira-runtime/integration"]
+integration = ["cr/integration", "design-review/integration", "margin-client/integration", "spira-pub/integration", "deciders/integration", "spira-test-id/integration", "testkit/integration", "runtime/integration", "spira-config/integration", "spira-otel/integration", "mail/integration", "ports/integration", "reconciler/integration", "reconciler-engine/integration", "runtime-host/integration", "runtime-watchers/integration", "spira-store/integration", "system-paths/integration", "task-kernel/integration", "tasks-alert/integration", "tasks-cockpit/integration", "tasks-intake/integration", "tasks-reconcile/integration", "tasks-sentinel/integration", "spira-runtime/integration"]
 
 [dependencies]
 cr = { path = "../cr" }
+design-review = { path = "../design-review" }
+margin-client = { path = "../margin-client" }
 mail = { path = "../mail" }
 ports = { path = "../ports" }
 reconciler = { path = "../reconciler" }
@@ -36,9 +38,11 @@ reconciler-engine = { path = "../reconciler-engine" }
 runtime = { path = "../runtime" }
 runtime-host = { path = "../runtime-host" }
 runtime-watchers = { path = "../runtime-watchers" }
+serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["preserve_order"] }
 spira-config = { path = "../spira-config" }
 spira-otel = { path = "../spira-otel" }
+spira-pub = { path = "../spira-pub" }
 spira-store = { path = "../spira-store" }
 system-paths = { path = "../system-paths" }
 task-kernel = { path = "../task-kernel" }

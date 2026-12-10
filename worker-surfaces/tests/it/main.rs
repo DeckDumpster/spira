@@ -6,11 +6,12 @@
 extern crate spira_test_id;
 
 mod cr_cadence;
+mod margin_comments;
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
-use runtime::host::VirtualDriver;
+use runtime::host::{Submit, VirtualDriver};
 use runtime::ports::VirtualClock;
 use runtime::{Engine, MemJournal};
 use runtime_host::programs::{Child, Hosted, Spawn, Started};
@@ -271,8 +272,7 @@ fn the_service_wakes_a_reader_once_through_the_running_program_and_fails_naming_
 }
 
 /// What an effect the test keeps instead of sending answers: `None` leaves it to the service.
-pub(crate) type Keep =
-    dyn Fn(&runtime::EffectSpec) -> Option<Result<String, String>> + Send + Sync;
+pub(crate) type Keep = dyn Fn(&runtime::EffectSpec) -> Option<Result<String, String>> + Send + Sync;
 
 struct Kept {
     effects: Effects,
@@ -316,12 +316,28 @@ pub(crate) fn hour_of(
     facts: Option<Arc<dyn runtime::facts::FactSource>>,
     keep: Box<Keep>,
 ) -> Said {
+    hour_with(task, running, run, config, facts, keep, vec![])
+}
+
+/// [`hour_of`], with `heard` submitted to the engine as the sources would: (stream, event).
+pub(crate) fn hour_with(
+    task: &str,
+    running: bool,
+    run: &std::path::Path,
+    config: &[(&str, &str)],
+    facts: Option<Arc<dyn runtime::facts::FactSource>>,
+    keep: Box<Keep>,
+    heard: Vec<(&str, runtime::EventKind)>,
+) -> Said {
     let root = testkit::TempDir::new("surfaces-engine-path");
     let mut pairs = vec![
         ("SPIRA_RUN", run.to_string_lossy().into_owned()),
         (
             "SPIRA_LC_SOCKET",
-            root.path().join("no-store.sock").to_string_lossy().into_owned(),
+            root.path()
+                .join("no-store.sock")
+                .to_string_lossy()
+                .into_owned(),
         ),
         ("SPIRA_METRICS_ENDPOINT", String::new()),
     ];
@@ -391,6 +407,11 @@ pub(crate) fn hour_of(
     }
     spira_runtime::start_causes(&mut engine, &settings, 0);
     let mut driver = VirtualDriver::new(engine, clock, kept.clone());
+    for (n, (stream, kind)) in heard.into_iter().enumerate() {
+        driver
+            .submit(Submit::new(&format!("heard/{n}"), stream, kind))
+            .expect("the source's event is accepted");
+    }
     let until = now_ms + 600_000;
     loop {
         let more = driver.step(until).expect("the loop runs");
@@ -407,5 +428,7 @@ pub(crate) fn hour_of(
 
 /// That the other task's row asked for its ping after the entry at `from`.
 pub(crate) fn other_task_ran_after(said: &Said, from: usize) -> bool {
-    said[from..].iter().any(|(n, _, _)| n == runtime::heartbeat::PING)
+    said[from..]
+        .iter()
+        .any(|(n, _, _)| n == runtime::heartbeat::PING)
 }

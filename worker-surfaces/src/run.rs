@@ -1,8 +1,7 @@
 //! One effect, run whole: the runner each task ran in the scheduler, with the store calls, mail
 //! and in-runner refusals it made there.
 
-use runtime_watchers::margin_comments::reads as margin;
-use runtime_watchers::world::Watched;
+use crate::margin_comments as margin;
 use tasks_alert::{alert, incident_probe, watch_store_unit};
 use tasks_cockpit::{cockpit_ensure, concierge_ensure, mail_wake};
 use tasks_reconcile::{incident_alarms, mail_reconcile};
@@ -28,6 +27,30 @@ fn now(env: &Env) -> std::time::SystemTime {
     std::time::UNIX_EPOCH + std::time::Duration::from_millis(env.clock.now_ms())
 }
 
+/// A deliver or publish: `read`, the review event said on the broker, then the batch marked done.
+fn margin(env: &Env, read: &str, input: &str) -> Result<String, String> {
+    let ask = |effect: &str, input: &str| match effect {
+        margin::COMMENT => margin::comment(&env.run_dir, input),
+        margin::UNSEAL => margin::unseal(&env.run_dir, input),
+        margin::DONE => margin::done(
+            &|seq, batch, through| {
+                runtime_host::sources::margin_changed::record_done(
+                    &env.run_dir,
+                    seq,
+                    batch,
+                    through,
+                )
+            },
+            input,
+        ),
+        other => Err(format!("{other} is not a margin read")),
+    };
+    let say = |topic: &str, value: &serde_json::Value| {
+        crate::review_topics::say(&|name| env.dial.publisher(name), topic, value)
+    };
+    margin::run(&ask, &say, read, input)
+}
+
 /// Every effect the program runs, by name.
 pub const TABLE: &[(&str, Runner)] = &[
     (provision::OBSERVE, |env, _| provision::observe(&ports(env))),
@@ -43,24 +66,11 @@ pub const TABLE: &[(&str, Runner)] = &[
     (provision::FIREWALL_OPEN, |env, input| {
         provision::firewall_open(&ports(env), input)
     }),
-    (margin::COMMENT, |env, input| {
-        Watched(&env.world).margin_comment(input)
+    (deciders::margin_comments::DELIVER, |env, input| {
+        margin(env, margin::COMMENT, input)
     }),
-    (margin::UNSEAL, |env, input| {
-        Watched(&env.world).margin_unseal(input)
-    }),
-    (margin::DONE, |env, input| {
-        margin::done(
-            &|seq, batch, through| {
-                runtime_host::sources::margin_changed::record_done(
-                    &env.run_dir,
-                    seq,
-                    batch,
-                    through,
-                )
-            },
-            input,
-        )
+    (deciders::margin_comments::PUBLISH, |env, input| {
+        margin(env, margin::UNSEAL, input)
     }),
     (deciders::cr_cadence::OBSERVE, |env, input| {
         crate::cr_cadence::snapshot(&env.world, input)
@@ -89,10 +99,7 @@ pub const TABLE: &[(&str, Runner)] = &[
     (watch_store_unit::MAIL, |env, input| {
         alert::send(env.mails.concierge.as_ref(), input)
     }),
-    (
-        deciders::deploy_verdict::OPERATOR_NOTE,
-        mail::deploy_note,
-    ),
+    (deciders::deploy_verdict::OPERATOR_NOTE, mail::deploy_note),
     (tasks_intake::duties::MAIL, |env, input| {
         tasks_intake::duties::mail(input, &|subject, body| {
             mail::operator(
@@ -193,6 +200,7 @@ pub(crate) mod tests {
                 run_dir: root.join("run"),
                 ..Default::default()
             },
+            dial: runtime_host::dial::Dial::default(),
         }
     }
 
@@ -267,19 +275,6 @@ pub(crate) mod tests {
         assert_eq!(
             *said.lock().unwrap(),
             ["wake-me 2 unread messages in operator"]
-        );
-    }
-
-    #[test_id(t5t3vqs)]
-    #[test]
-    fn a_margin_done_marks_the_batch_under_the_run_directory() {
-        let root = testkit::TempDir::new("surfaces-margin-done");
-        let input = r#"{"collection":"c","seq":7,"batch":[7],"through":7}"#;
-        let reply = run(&env(root.path(), &Arc::default(), &[]), margin::DONE, input);
-        assert_eq!(reply, Ok("done 7".into()));
-        assert_eq!(
-            runtime_host::sources::margin_changed::resume_point(&root.path().join("run")),
-            7
         );
     }
 
@@ -437,7 +432,7 @@ pub(crate) mod tests {
         assert_eq!(named, table);
         let other = run(
             &env(root.path(), &Arc::default(), &[]),
-            "margin.deliver",
+            "margin.comment",
             "",
         )
         .unwrap_err();
