@@ -57,13 +57,19 @@ fn contract_of(harness: &str, foreign: &str, attr: &str) -> String {
     h.finalize().iter().map(|b| format!("{b:02x}")).collect()
 }
 
+impl Driver {
+    pub fn to_report(&self) -> String {
+        format!("release={}\ncontract={}\n", self.release, self.contract)
+    }
+}
+
 /// What `round-vm driver` prints, and what an adapter's `driver` verb passes on.
 pub fn driver_report() -> String {
-    format!(
-        "release={}\ncontract={}\n",
-        env!("CARGO_PKG_VERSION"),
-        build_contract()
-    )
+    Driver {
+        release: env!("CARGO_PKG_VERSION").to_string(),
+        contract: build_contract(),
+    }
+    .to_report()
 }
 
 fn read_driver(said: &str) -> Option<Driver> {

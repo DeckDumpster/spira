@@ -3792,9 +3792,8 @@ fn run_pass_in(
         _ => started,
     });
     if let Some(d) = &driver {
-        let body = format!("release={}\ncontract={}\n", d.release, d.contract);
         if let Err(e) = fs::create_dir_all(&results_dir)
-            .and_then(|_| fs::write(results_dir.join(RUNNER_DRIVER_FILE), body))
+            .and_then(|_| fs::write(results_dir.join(RUNNER_DRIVER_FILE), d.to_report()))
         {
             eprintln!("round-vm run: warning: could not record {RUNNER_DRIVER_FILE}: {e}");
         }
