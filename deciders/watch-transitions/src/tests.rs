@@ -471,9 +471,9 @@ fn it_declares_the_peer_carries_and_the_store_reads() {
     );
     assert_eq!(argv(BATCHES), Some(text(&["list", "--batches"])));
     let mut dwell = text(&["dwell", "--window"]);
-    dwell.push(decider::Arg::carried("/dwell_window", "0"));
+    dwell.push(decider::Arg::carried("/dwell_window", "0")); // not a path: a JSON pointer into the carry
     dwell.push(decider::Arg::text("--landed-after"));
-    dwell.push(decider::Arg::carried("/dwell_after", "0"));
+    dwell.push(decider::Arg::carried("/dwell_after", "0")); // not a path: a JSON pointer into the carry
     assert_eq!(argv(DWELL), Some(dwell));
 }
 

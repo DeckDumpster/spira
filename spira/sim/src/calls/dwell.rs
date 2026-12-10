@@ -15,14 +15,47 @@ pub(crate) fn answer(at: &Asked, argv: &[&str]) -> Option<Result<String, String>
     Some(dwell(at, args))
 }
 
-const WAITING: [BeadState; 6] = [
-    BeadState::Ready,
-    BeadState::Working,
-    BeadState::Submitted,
-    BeadState::Certified,
-    BeadState::InDelivery,
-    BeadState::Rework,
-];
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Kind {
+    Claim,
+    Submit,
+    Deliver,
+    Delivered,
+}
+
+impl Kind {
+    fn name(self) -> &'static str {
+        match self {
+            Kind::Claim => "Claim",
+            Kind::Submit => "Submit",
+            Kind::Deliver => "Deliver",
+            Kind::Delivered => "Delivered",
+        }
+    }
+
+    /// The event a move between two states is the world's record of.
+    fn of(from: &str, to: &str) -> Option<Kind> {
+        match (BeadState::from_str(from), BeadState::from_str(to)?) {
+            (_, BeadState::Landed) => Some(Kind::Delivered),
+            (_, BeadState::InDelivery) => Some(Kind::Deliver),
+            (_, BeadState::Submitted) => Some(Kind::Submit),
+            (Some(BeadState::Ready | BeadState::Rework), BeadState::Working) => Some(Kind::Claim),
+            _ => None,
+        }
+    }
+}
+
+fn waiting(state: BeadState) -> bool {
+    matches!(
+        state,
+        BeadState::Ready
+            | BeadState::Working
+            | BeadState::Submitted
+            | BeadState::Certified
+            | BeadState::InDelivery
+            | BeadState::Rework
+    )
+}
 
 fn dwell(at: &Asked, args: &[&str]) -> Result<String, String> {
     let number = |name: &str| -> Result<Option<u64>, String> {
@@ -37,7 +70,7 @@ fn dwell(at: &Asked, args: &[&str]) -> Result<String, String> {
     let beads: Vec<Value> = lc
         .rows
         .values()
-        .filter(|r| WAITING.contains(&r.state))
+        .filter(|r| waiting(r.state))
         .map(|r| {
             json!({
                 "id": r.bead_id,
@@ -50,22 +83,18 @@ fn dwell(at: &Asked, args: &[&str]) -> Result<String, String> {
             })
         })
         .collect();
-    let mut last: BTreeMap<&str, BTreeMap<&str, u64>> = BTreeMap::new();
+    let mut last: BTreeMap<&str, BTreeMap<&'static str, u64>> = BTreeMap::new();
     let mut landed: BTreeMap<&str, Vec<Value>> = BTreeMap::new();
     for (at_ms, id, from, to) in &lc.history {
         let (when, repo) = (at_ms / 1000, lc.repo_of(id));
-        let kind = match (from.as_str(), to.as_str()) {
-            (_, "LANDED") => "Delivered",
-            (_, "IN_DELIVERY") => "Deliver",
-            (_, "SUBMITTED") => "Submit",
-            ("READY" | "REWORK", "WORKING") => "Claim",
-            _ => continue,
+        let Some(kind) = Kind::of(from, to) else {
+            continue;
         };
         if when >= horizon {
-            let newest = last.entry(repo).or_default().entry(kind).or_default();
+            let newest = last.entry(repo).or_default().entry(kind.name()).or_default();
             *newest = (*newest).max(when);
         }
-        if kind == "Delivered" && landed_after.is_some_and(|t| when > t) {
+        if kind == Kind::Delivered && landed_after.is_some_and(|t| when > t) {
             landed
                 .entry(repo)
                 .or_default()
