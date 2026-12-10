@@ -26,10 +26,14 @@ const SEEDED_PREFIXES: [&str; 3] = ["deliveries/", "locks/lifecycle/", "planning
 /// Past the grace and backstop `settings_over` gives every row, so a row that raises has raised.
 const PAST_EVERY_GRACE_MS: u64 = 3_600_000;
 /// Store effects this store cannot serve, so what they read goes unseen here.
-const UNRUNNABLE_EFFECTS: [(&str, &str); 2] = [
+const UNRUNNABLE_EFFECTS: [(&str, &str); 3] = [
     ("bead-sweep.observe", "it lists the content store"),
     (
         "watch.mend.observe",
+        "it reads the config file the test process is not given",
+    ),
+    (
+        "watch.off_box.observe",
         "it reads the config file the test process is not given",
     ),
 ];
