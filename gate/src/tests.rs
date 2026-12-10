@@ -8878,7 +8878,8 @@ fn the_tools_closure_follows_build_dependencies_and_not_dev_ones() {
     let c = closure(&ms, &["lint".into()]).unwrap();
     let dirs: Vec<String> = c.iter().map(|m| m.dir.clone()).collect();
     assert_eq!(dirs, ["lint", "config", "leaf"]);
-    let touched = |p: &str| first_touched(&[p.to_string()], &dirs).is_some();
+    let compiled: Vec<_> = dirs.iter().map(|d| crate::toolkey::Compiled::whole(d)).collect();
+    let touched = |p: &str| first_touched(&[p.to_string()], &compiled, &[]).is_some();
     assert!(
         touched("leaf/src/lib.rs")
             && touched("Cargo.lock")
@@ -9050,6 +9051,66 @@ fn a_tree_built_spira_lint_has_every_crate_it_links_optimised_in_the_tools_profi
     assert!(
         unoptimised.is_empty(),
         "spira-lint links these at the dev profile's opt-level 0; add [profile.dev.package.<name>] opt-level = 2: {unoptimised:?}"
+    );
+}
+
+/// The four tools with `deciders` reached through runtime and `testkit` through spira-lint.
+fn deep_tools_fake() -> Fake {
+    let f = four_tools_fake(&FOUR_TOOLS);
+    f.metadata.borrow_mut().insert(
+        MERGE_SHA.into(),
+        Ok(metadata_json(&[
+            ("spira-lint", &["spira-config", "testkit"]),
+            ("spira-config", &[]),
+            ("lifecycle-guard", &[]),
+            ("testenv", &["runtime", "spira-config"]),
+            ("gate", &["runtime", "spira-config"]),
+            ("runtime", &["deciders"]),
+            ("deciders", &[]),
+            ("testkit", &[]),
+        ])),
+    );
+    f
+}
+
+#[test_id(tu6cn2k)]
+#[test]
+fn a_readme_only_branch_leaves_every_tool_the_releases_and_builds_none() {
+    let f = deep_tools_fake();
+    touch(&f, &["deciders/fleet/README.md", "deciders/claim-count/task.toml"]);
+    assert_eq!(f.run(), PASS, "{}", f.stderr());
+    assert!(!built(&f), "{:?}", f.cmds.borrow());
+    let log = gate_log(&f);
+    assert!(
+        log.contains(" tools=spira-lint:release,testenv:release,lifecycle-guard:release,gate:release ")
+            && !log.contains("tools:"),
+        "{log}"
+    );
+}
+
+#[test_id(tp8fx3m)]
+#[test]
+fn a_dependencys_integration_test_file_leaves_spira_lint_the_releases() {
+    let f = deep_tools_fake();
+    touch(&f, &["testkit/tests/support/lc_store.rs"]);
+    assert_eq!(f.run(), PASS, "{}", f.stderr());
+    assert!(
+        gate_log(&f).contains(" tools=spira-lint:release,"),
+        "{}",
+        gate_log(&f)
+    );
+}
+
+#[test_id(tq4wd9r)]
+#[test]
+fn a_change_under_the_gates_own_src_builds_gate_from_the_tree() {
+    let f = deep_tools_fake();
+    touch(&f, &["gate/src/engine.rs"]);
+    assert_eq!(f.run(), PASS, "{}", f.stderr());
+    assert!(
+        gate_log(&f).contains(" tools=spira-lint:release,testenv:release,lifecycle-guard:release,gate:tree(gate/src/engine.rs) "),
+        "{}",
+        gate_log(&f)
     );
 }
 

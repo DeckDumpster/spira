@@ -2868,7 +2868,11 @@ impl<'w, W: World> Trial<'w, W> {
                     return all_tree("workspace-graph", e);
                 }
             };
-            let dirs: Vec<String> = closure.iter().map(|m| m.dir.clone()).collect();
+            let compiled: Vec<toolkey::Compiled> = closure
+                .iter()
+                .map(|m| toolkey::Compiled::scan(tree, &m.dir))
+                .collect();
+            let reads: Vec<String> = closure.iter().flat_map(|m| m.reads.clone()).collect();
             let names: Vec<&str> = closure.iter().map(|m| m.name.as_str()).collect();
             let lock_unread = std::cell::Cell::new(false);
             let lock_moved = || {
@@ -2885,7 +2889,7 @@ impl<'w, W: World> Trial<'w, W> {
                     }
                 }
             };
-            let touched = toolkey::first_source_touch(changed, &dirs, lock_moved);
+            let touched = toolkey::first_source_touch(changed, &compiled, &reads, lock_moved);
             let source = match touched {
                 Some(c) => {
                     let why = if c == toolkey::LOCK && lock_unread.get() {

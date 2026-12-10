@@ -7,8 +7,9 @@
 # One directive per line, so a fence port is a one-line diff:
 #   step <command>          one element of the `&&` chain, in order
 #   bin <VAR> <package>     give the steps $VAR = <package>'s binary: the active release's,
-#                           or, when the branch touches that package's own source (its crate,
-#                           the members it is built from, the workspace build inputs, its
+#                           or, when the branch touches a file that package's build reads (its
+#                           crate's and its dependencies' sources and manifests, not their
+#                           tests, docs or task.toml; the workspace build inputs; its
 #                           Cargo.lock entries), built from this tree (cargo, dev profile)
 #                           before any step — so a rule a branch adds to it runs on that
 #                           branch. Decided per package; the gate log's tools= names each.
