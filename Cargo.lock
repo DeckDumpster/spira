@@ -2803,7 +2803,6 @@ dependencies = [
  "tasks-cockpit",
  "tasks-intake",
  "tasks-landing",
- "tasks-reconcile",
  "tasks-sentinel",
  "tasks-sweeps",
  "tasks-watch",
@@ -3271,28 +3270,6 @@ dependencies = [
  "task-declaration",
  "task-kernel",
  "testkit",
-]
-
-[[package]]
-name = "tasks-reconcile"
-version = "0.1.0"
-dependencies = [
- "decider",
- "deciders",
- "incident",
- "mail",
- "reconciler-engine",
- "runtime",
- "runtime-host",
- "serde",
- "serde_json",
- "spira-config",
- "spira-store",
- "spira-test-id",
- "task-declaration",
- "task-kernel",
- "testkit",
- "tsd",
 ]
 
 [[package]]
@@ -4205,6 +4182,7 @@ dependencies = [
  "batcher-cut",
  "deciders",
  "forge",
+ "incident",
  "landing-pass",
  "mail",
  "ports",
@@ -4223,7 +4201,6 @@ dependencies = [
  "tasks-alert",
  "tasks-batcher",
  "tasks-landing",
- "tasks-reconcile",
  "tasks-sentinel",
  "tasks-sweeps",
  "tasks-watch",
@@ -4262,6 +4239,8 @@ dependencies = [
  "decider",
  "deciders",
  "filings-collect",
+ "incident",
+ "mail",
  "runtime",
  "runtime-host",
  "runtime-watchers",
@@ -4274,11 +4253,11 @@ dependencies = [
  "task-kernel",
  "tasks-alert",
  "tasks-intake",
- "tasks-reconcile",
  "tasks-sentinel",
  "tasks-watch",
  "testkit",
  "toml",
+ "tsd",
 ]
 
 [[package]]
@@ -4306,6 +4285,7 @@ name = "worker-surfaces"
 version = "0.1.0"
 dependencies = [
  "deciders",
+ "incident",
  "mail",
  "ports",
  "reconciler",
@@ -4324,7 +4304,6 @@ dependencies = [
  "tasks-alert",
  "tasks-cockpit",
  "tasks-intake",
- "tasks-reconcile",
  "tasks-sentinel",
  "testkit",
  "toml",

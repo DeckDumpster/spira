@@ -5,7 +5,6 @@ pub mod alert;
 pub mod cockpit;
 pub mod intake;
 pub mod landing;
-pub mod reconcile;
 pub mod sentinel;
 pub mod sweeps;
 pub mod watch;

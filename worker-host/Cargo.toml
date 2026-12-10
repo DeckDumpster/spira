@@ -25,9 +25,12 @@ path = "tests/it/main.rs"
 required-features = ["integration"]
 
 [features]
-integration = ["decider/integration", "deciders/integration", "spira-test-id/integration", "testkit/integration", "runtime/integration", "spira-config/integration", "spira-otel/integration", "spira-store/integration", "tasks-sentinel/integration", "tasks-intake/integration", "tasks-watch/integration", "tasks-alert/integration", "tasks-reconcile/integration", "runtime-watchers/integration", "spira-runtime/integration", "runtime-host/integration", "task-kernel/integration", "filings-collect/integration"]
+integration = ["tsd/integration", "incident/integration", "decider/integration", "deciders/integration", "spira-test-id/integration", "testkit/integration", "runtime/integration", "spira-config/integration", "spira-otel/integration", "spira-store/integration", "tasks-sentinel/integration", "tasks-intake/integration", "tasks-watch/integration", "tasks-alert/integration", "runtime-watchers/integration", "spira-runtime/integration", "runtime-host/integration", "task-kernel/integration", "filings-collect/integration"]
 
 [dependencies]
+tsd = { path = "../tsd" }
+incident = { path = "../incident" }
+mail = { path = "../mail" }
 deciders = { path = "../deciders" }
 filings-collect = { path = "../filings-collect" }
 runtime = { path = "../runtime" }
@@ -38,7 +41,6 @@ spira-store = { path = "../spira-store" }
 runtime-watchers = { path = "../runtime-watchers" }
 tasks-alert = { path = "../tasks-alert" }
 tasks-intake = { path = "../tasks-intake" }
-tasks-reconcile = { path = "../tasks-reconcile" }
 tasks-sentinel = { path = "../tasks-sentinel" }
 tasks-watch = { path = "../tasks-watch" }
 task-kernel = { path = "../task-kernel" }

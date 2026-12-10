@@ -1,36 +1,41 @@
-//! What `incident.settle` decides: for each open incident the observe read, whether it closes,
-//! persists with Ops (a note, then a label) or waits, by `incident_pure::settle::settle_one` with
-//! its reads answered from the observe; and when to look again at what only time settles. The
-//! observe, every write and the log line are requests answered by the row's runners.
+//! What `incident.settle` decides: for each open incident, whether it closes, persists with Ops
+//! (a note, then a label) or waits, by `incident_pure::settle::settle_one`. The incidents and the
+//! lifecycle rows of their fixes are facts it declares; the landing of each landed fix, the active
+//! release and the detector's reading are one request `worker-host` answers. The close, the note
+//! and the label are store calls the scheduler runs; the log line is a request `worker-host`
+//! answers.
 
 use std::cell::{Cell, RefCell};
 use std::collections::BTreeMap;
 
-use decider::{Ask, Asked, Decider, Decision, Effect, Event, Input, Outcome, Request, Values};
+use decider::{
+    Arg, Ask, Asked, Decider, Decision, Effect, Event, Facts, Input, Outcome, Pick, Request, Row,
+    Values, Watch,
+};
 use incident_pure::settle as pure;
 use serde::{Deserialize, Serialize};
 
 pub const NAME: &str = "incident.settle";
-pub const STREAM: &str = "task.incident.settle";
-pub const TICK: &str = "incident.settle.tick";
-pub const STATE: &str = "incident.settle.state";
 
 pub const OBSERVE: &str = "incident.settle.observe";
-pub const CLOSE: &str = "incident.settle.close";
-pub const NOTE: &str = "incident.settle.note";
-pub const LABEL: &str = "incident.settle.label";
 pub const LOG: &str = "incident.settle.log";
-pub const EFFECTS: &[&str] = &[OBSERVE, CLOSE, NOTE, LABEL, LOG];
 
 pub const CADENCE_KEY: &str = "SPIRA_RUNTIME_INCIDENT_SETTLE_SECS";
-pub const KEYS: &[&str] = &[
-    CADENCE_KEY,
-    "SPIRA_DB",
-    "SPIRA_INCIDENT_LABEL",
-    "SPIRA_HOME_REPO",
-    "SPIRA_INCIDENT_LOG",
-    "SPIRA_RELEASE",
-];
+pub const LABEL_KEY: &str = "SPIRA_INCIDENT_LABEL";
+pub const RELEASES_KEY: &str = "SPIRA_RELEASES";
+
+/// The lifecycle rows a builder still owes work on: the candidates' states.
+pub const READY: &str = "ready";
+/// The incident beads among them, from the content store.
+pub const INCIDENTS: &str = "incidents";
+/// The lifecycle rows of the beads the incidents wait on.
+pub const FIXES: &str = "fixes";
+/// The rows of the successors a superseded fix names, a hop at a time.
+pub const HOPS: [&str; MAX_HOPS] = ["hop1", "hop2", "hop3"];
+/// The content rows of every fix and successor read, which name each one's repository.
+pub const FIX_CONTENT: &str = "fix_content";
+/// A superseded fix's successor is followed this far.
+pub const MAX_HOPS: usize = 3;
 
 pub const OBSERVE_DEADLINE_MS: u64 = 10_000;
 pub const CLOSE_DEADLINE_MS: u64 = 5_000;
@@ -128,18 +133,13 @@ pub struct Carry {
     pub waiting: BTreeMap<String, String>,
 }
 
-/// Every write's input: the incident, and what the write records.
+/// The log request's input.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Job {
-    pub id: String,
-    /// The close's evidence, the note's text, or the log line.
     pub text: String,
-    pub label: String,
-    /// `SPIRA_INCIDENT_LOG`, for `log`.
+    /// `SPIRA_INCIDENT_LOG`.
     pub log: String,
-    /// The close is the detector's own: the row reads DROPPED with cause `cleared`.
-    pub cleared: bool,
 }
 
 /// What the decider is built with.
@@ -147,10 +147,96 @@ pub struct Job {
 pub struct Config {
     /// `SPIRA_DB` is set but blank: there is no content database, so nothing settles.
     pub no_db: bool,
+    /// `SPIRA_INCIDENT_LABEL`, which an open incident carries.
+    pub label: String,
     /// `SPIRA_INCIDENT_LOG`, where the log lines go.
     pub log: String,
     /// How long what only time settles waits to be looked at again.
     pub cadence_ms: u64,
+}
+
+/// One fix of an incident as the lifecycle rows read: the bead it waits on, the successor it was
+/// followed to, and the state there.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct LookFix {
+    pub id: String,
+    /// The bead whose landing is read: `id`, or the successor it was superseded by.
+    pub target: String,
+    pub by: Option<String>,
+    pub state: String,
+}
+
+/// An open incident and its fixes, as the declared facts give them: what the observe request
+/// carries to the program.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct LookInc {
+    pub id: String,
+    pub external_ref: String,
+    pub labels: Vec<String>,
+    /// The incident's `created_at` as the store prints it.
+    pub created_at: String,
+    pub fixes: Vec<LookFix>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Look {
+    pub incidents: Vec<LookInc>,
+}
+
+/// What the program reads of one incident: the landing of each fix up to the first that does not
+/// block further, the detector once every fix has landed, the reading that cleared it, and the
+/// label its fix set carries.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Reading {
+    pub id: String,
+    pub landings: Vec<Landing>,
+    pub detector: Detector,
+    pub cleared: Option<String>,
+    pub clear_err: Option<String>,
+    pub fired: String,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Readings {
+    pub incidents: Vec<Reading>,
+}
+
+/// The incidents and fixes `look` and `readings` give together, as `settle_one` reads them.
+pub fn snapshot(look: &Look, readings: &Readings) -> Snapshot {
+    let incidents = look
+        .incidents
+        .iter()
+        .map(|l| {
+            let r = readings.incidents.iter().find(|r| r.id == l.id);
+            let landings = r.map(|r| r.landings.as_slice()).unwrap_or_default();
+            Inc {
+                id: l.id.clone(),
+                external_ref: l.external_ref.clone(),
+                labels: l.labels.clone(),
+                fixes: l
+                    .fixes
+                    .iter()
+                    .zip(landings)
+                    .map(|(f, landing)| Fix {
+                        id: f.id.clone(),
+                        state: f.state.clone(),
+                        landing: landing.clone(),
+                        by: f.by.clone(),
+                    })
+                    .collect(),
+                detector: r.map(|r| r.detector.clone()).unwrap_or_default(),
+                cleared: r.and_then(|r| r.cleared.clone()),
+                clear_err: r.and_then(|r| r.clear_err.clone()),
+                fired: r.map(|r| r.fired.clone()).unwrap_or_default(),
+            }
+        })
+        .collect();
+    Snapshot { incidents }
 }
 
 /// `pure::Settler` answered from one observed [`Inc`]: its reads are the snapshot's, and its
@@ -263,35 +349,112 @@ fn phase_name(p: Phase) -> &'static str {
     }
 }
 
-fn request(name: &str, key: String, job: Job, deadline_ms: u64) -> Effect {
+fn line(config: &Config, now_ms: u64, text: String) -> Effect {
     Effect::Request(Request {
-        name: name.into(),
-        key,
-        input: serde_json::to_string(&job).unwrap_or_default(),
-        deadline_ms,
+        name: LOG.into(),
+        key: format!("{NAME}:log:{now_ms}:{:016x}", conditions::fnv1a(&text)),
+        input: serde_json::to_string(&Job {
+            text,
+            log: config.log.clone(),
+        })
+        .unwrap_or_default(),
+        deadline_ms: LOG_DEADLINE_MS,
     })
 }
 
-fn line(config: &Config, now_ms: u64, text: String) -> Effect {
-    request(
-        LOG,
-        format!("{NAME}:log:{now_ms}:{:016x}", conditions::fnv1a(&text)),
-        Job {
-            text,
-            log: config.log.clone(),
-            ..Job::default()
-        },
-        LOG_DEADLINE_MS,
-    )
+fn close_call(id: &str, evidence: &str, cleared: bool) -> Effect {
+    let mut argv = vec!["close", id, "--reason-file", "-", "--actor", "incident"];
+    if cleared {
+        argv.push("--cleared");
+    }
+    Effect::Request(Request::store_call_with_body(
+        &format!("{id}:close"),
+        &argv,
+        evidence,
+        CLOSE_DEADLINE_MS,
+    ))
+}
+
+fn note_call(id: &str, label: &str, note: &str) -> Effect {
+    let mut request = Request::store_call_with_body(
+        &format!("{id}:note:{label}"),
+        &["content", "note", id, "--stdin"],
+        note,
+        NOTE_DEADLINE_MS,
+    );
+    request.input = serde_json::json!({
+        "argv": ["content", "note", id, "--stdin"],
+        "body": note,
+        "label": label,
+    })
+    .to_string();
+    Effect::Request(request)
+}
+
+fn label_call(id: &str, label: &str) -> Effect {
+    Effect::Request(Request::store_call(
+        &format!("{id}:label:{label}"),
+        &["content", "label", "add", id, label],
+        LABEL_DEADLINE_MS,
+    ))
+}
+
+/// A write this task asked the store for, as its argv names it.
+enum Write {
+    Close { id: String, evidence: String },
+    Note { id: String, label: String },
+    Label { id: String, label: String },
+}
+
+impl Write {
+    fn of(asked: &Asked) -> Option<Write> {
+        let argv = decider::store_argv(&asked.input)?;
+        let at = |i: usize| argv.get(i).cloned().unwrap_or_default();
+        match argv.first().map(String::as_str)? {
+            "close" => Some(Write::Close {
+                id: at(1),
+                evidence: decider::store_body(&asked.input).unwrap_or_default(),
+            }),
+            "content" if argv.get(1).map(String::as_str) == Some("note") => {
+                let v: serde_json::Value = serde_json::from_str(&asked.input).ok()?;
+                Some(Write::Note {
+                    id: at(2),
+                    label: v["label"].as_str().unwrap_or_default().to_string(),
+                })
+            }
+            "content" if argv.get(1..3) == Some(&["label".to_string(), "add".to_string()]) => {
+                Some(Write::Label {
+                    id: at(3),
+                    label: at(4),
+                })
+            }
+            _ => None,
+        }
+    }
+
+    fn id(&self) -> &str {
+        match self {
+            Write::Close { id, .. } | Write::Note { id, .. } | Write::Label { id, .. } => id,
+        }
+    }
+
+    fn name(&self) -> &'static str {
+        match self {
+            Write::Close { .. } => "close",
+            Write::Note { .. } => "note",
+            Write::Label { .. } => "label",
+        }
+    }
 }
 
 /// What a turn answers before it becomes a [`Decision`]: the carry and the effects, or why the
 /// input is refused (which changes nothing).
 type Turn = Result<(Carry, Vec<Effect>), String>;
 
-/// `settle_one` with the port's reads answered from each [`Inc`]: a close asks `close`, a
-/// persisting alarm asks `note` (then `label` on its success), and a wait or skip whose line
-/// changed asks one `log`. A second persist while one is in flight is refused naming the label.
+/// `settle_one` with the port's reads answered from each [`Inc`]: a close asks the store to
+/// close, a persisting alarm asks it to note (then to label on its success), and a wait or skip
+/// whose line changed asks one `log`. A second persist while one is in flight is refused naming
+/// the label.
 fn observed(config: &Config, carry: &Carry, snap: &Snapshot, now_ms: u64) -> Turn {
     let mut next = carry.clone();
     let mut effects = vec![];
@@ -316,17 +479,7 @@ fn observed(config: &Config, carry: &Carry, snap: &Snapshot, now_ms: u64) -> Tur
             pure::Outcome::Closed { evidence, .. } => {
                 next.incidents.insert(inc.id.clone(), Phase::Closing);
                 next.waiting.remove(&inc.id);
-                effects.push(request(
-                    CLOSE,
-                    format!("{}:close", inc.id),
-                    Job {
-                        id: inc.id.clone(),
-                        text: evidence,
-                        cleared: port.cleared.get(),
-                        ..Job::default()
-                    },
-                    CLOSE_DEADLINE_MS,
-                ));
+                effects.push(close_call(&inc.id, &evidence, port.cleared.get()));
                 continue;
             }
             pure::Outcome::Persists { .. } => {
@@ -336,17 +489,7 @@ fn observed(config: &Config, carry: &Carry, snap: &Snapshot, now_ms: u64) -> Tur
                 }
                 next.incidents.insert(inc.id.clone(), Phase::Persists);
                 next.waiting.remove(&inc.id);
-                effects.push(request(
-                    NOTE,
-                    format!("{}:note:{label}", inc.id),
-                    Job {
-                        id: inc.id.clone(),
-                        text: note,
-                        label,
-                        ..Job::default()
-                    },
-                    NOTE_DEADLINE_MS,
-                ));
+                effects.push(note_call(&inc.id, &label, &note));
                 continue;
             }
             pure::Outcome::Waiting { why, .. } => (false, why),
@@ -380,88 +523,61 @@ fn observed(config: &Config, carry: &Carry, snap: &Snapshot, now_ms: u64) -> Tur
 /// A close, note or label answered: the close closes the incident and logs its evidence, the
 /// note asks the label, the label moves the incident to waiting and logs the persist; a failure
 /// reopens it. An answer for an incident not awaiting one is refused.
-fn written(config: &Config, carry: &Carry, asked: &Asked, ok: bool, now_ms: u64) -> Turn {
-    let j: Job = serde_json::from_str(&asked.input)
-        .map_err(|e| format!("{NAME}: an answered write's input does not decode: {e}"))?;
-    let phase = carry.incidents.get(&j.id).copied().unwrap_or_default();
-    let want = if asked.name == CLOSE {
+fn written(config: &Config, carry: &Carry, write: &Write, ok: bool, now_ms: u64) -> Turn {
+    let id = write.id().to_string();
+    let phase = carry.incidents.get(&id).copied().unwrap_or_default();
+    let want = if matches!(write, Write::Close { .. }) {
         Phase::Closing
     } else {
         Phase::Persists
     };
     if phase != want {
         return Err(format!(
-            "{NAME}: {} is in state {}; an answer of {} is refused",
-            j.id,
+            "{NAME}: {id} is in state {}; an answer of {} is refused",
             phase_name(phase),
-            asked.name
+            write.name()
         ));
     }
     let mut next = carry.clone();
     let mut effects = vec![];
-    match (asked.name.as_str(), ok) {
-        (CLOSE, true) => {
-            next.incidents.insert(j.id.clone(), Phase::Closed);
+    match (write, ok) {
+        (Write::Close { evidence, .. }, true) => {
+            next.incidents.insert(id.clone(), Phase::Closed);
             effects.push(line(
                 config,
                 now_ms,
-                format!("settle: closed {}: {}", j.id, j.text),
+                format!("settle: closed {id}: {evidence}"),
             ));
         }
-        (NOTE, true) => effects.push(request(
-            LABEL,
-            format!("{}:label:{}", j.id, j.label),
-            Job {
-                id: j.id,
-                label: j.label,
-                ..Job::default()
-            },
-            LABEL_DEADLINE_MS,
-        )),
-        (LABEL, true) => {
-            next.incidents.insert(j.id.clone(), Phase::Waiting);
+        (Write::Note { label, .. }, true) => effects.push(label_call(&id, label)),
+        (Write::Label { label, .. }, true) => {
+            next.incidents.insert(id.clone(), Phase::Waiting);
             next.waiting.insert(
-                j.id.clone(),
-                format!(
-                    "{}\tfix landed but the alarm persists; already with Ops",
-                    j.id
-                ),
+                id.clone(),
+                format!("{id}\tfix landed but the alarm persists; already with Ops"),
             );
             effects.push(line(
                 config,
                 now_ms,
-                format!("settle: persists {} ({})", j.id, j.label),
+                format!("settle: persists {id} ({label})"),
             ));
         }
         _ => {
-            next.incidents.insert(j.id, Phase::Open);
+            next.incidents.insert(id, Phase::Open);
         }
     }
     Ok((next, effects))
 }
 
 /// A close or note lost at a restart reopens its incident; a lost label is asked again.
-fn lost(carry: &Carry, asked: &Asked) -> Turn {
+fn lost(carry: &Carry, write: &Write) -> Turn {
     let mut next = carry.clone();
-    match asked.name.as_str() {
-        CLOSE | NOTE => {
-            let j: Job = serde_json::from_str(&asked.input)
-                .map_err(|e| format!("{NAME}: a lost write's input does not decode: {e}"))?;
-            next.incidents.insert(j.id, Phase::Open);
+    match write {
+        Write::Close { id, .. } | Write::Note { id, .. } => {
+            next.incidents.insert(id.clone(), Phase::Open);
             Ok((next, vec![]))
         }
-        LABEL => {
-            let j: Job = serde_json::from_str(&asked.input)
-                .map_err(|e| format!("{NAME}: a lost write's input does not decode: {e}"))?;
-            let again = request(
-                LABEL,
-                format!("{}:label:{}", j.id, j.label),
-                j,
-                LABEL_DEADLINE_MS,
-            );
-            Ok((next, vec![again]))
-        }
-        _ => Ok((next, vec![])),
+        Write::Label { id, label } => Ok((next, vec![label_call(id, label)])),
     }
 }
 
@@ -480,14 +596,122 @@ fn waits_on_time(inc: &Inc) -> bool {
     landed && (uncarried || matches!(inc.detector, Detector::Firing(_) | Detector::Err(_)))
 }
 
-fn is_write(name: &str) -> bool {
-    [CLOSE, NOTE, LABEL].contains(&name)
+fn rows(facts: &Facts, name: &str) -> Result<Vec<serde_json::Value>, String> {
+    let text = facts.read(name)?;
+    serde_json::from_str::<Vec<serde_json::Value>>(text.trim())
+        .map_err(|e| format!("{name} is not a list of rows: {e}"))
 }
 
-#[derive(Default)]
-pub struct Decide;
+fn text(row: &serde_json::Value, key: &str) -> String {
+    row.get(key)
+        .and_then(serde_json::Value::as_str)
+        .unwrap_or_default()
+        .to_string()
+}
+
+/// The open incidents and their fixes, from the facts the store was read for.
+fn looked(facts: &Facts) -> Result<Look, String> {
+    let mut lifecycle: BTreeMap<String, (String, String)> = BTreeMap::new();
+    for fact in [FIXES].into_iter().chain(HOPS) {
+        for r in rows(facts, fact)? {
+            lifecycle.insert(text(&r, "bead_id"), (text(&r, "state"), text(&r, "reason")));
+        }
+    }
+    let follow = |fix: &str| -> LookFix {
+        let (mut target, mut by, mut hops) = (fix.to_string(), None, 0);
+        let state = loop {
+            match lifecycle.get(&target) {
+                None => break "unknown: no lifecycle row".to_string(),
+                Some((state, reason)) if state == "SUPERSEDED" => {
+                    if !decider::is_bead_id(reason) {
+                        break "unknown: superseded with no successor recorded".to_string();
+                    }
+                    if hops >= MAX_HOPS {
+                        break "SUPERSEDED".to_string();
+                    }
+                    hops += 1;
+                    by = Some(reason.clone());
+                    target = reason.clone();
+                }
+                Some((state, _)) if matches!(state.as_str(), "LANDED" | "DONE") => {
+                    break "LANDED".to_string()
+                }
+                Some((state, _)) => break state.clone(),
+            }
+        };
+        LookFix {
+            id: fix.to_string(),
+            target,
+            by,
+            state,
+        }
+    };
+    let incidents = rows(facts, INCIDENTS)?
+        .iter()
+        .filter(|r| text(r, "status") == "open")
+        .map(|r| LookInc {
+            id: text(r, "id"),
+            external_ref: text(r, "external_ref"),
+            labels: r
+                .get("labels")
+                .and_then(serde_json::Value::as_array)
+                .into_iter()
+                .flatten()
+                .filter_map(|l| l.as_str().map(str::to_string))
+                .collect(),
+            created_at: text(r, "created_at"),
+            fixes: decider::blocks_of(r).iter().map(|f| follow(f)).collect(),
+        })
+        .collect();
+    Ok(Look { incidents })
+}
+
+pub struct Decide {
+    asks: Vec<Ask>,
+}
 
 impl Decide {
+    /// The decider reading the incidents that carry `label`, and the lifecycle rows of the beads
+    /// they wait on and of the successors a superseded one names.
+    pub fn labelled(label: &str) -> Decide {
+        let text = |a: &[&str]| a.iter().map(|s| Arg::text(s)).collect::<Vec<_>>();
+        let by = |from: &str, pick: Pick| {
+            let mut argv = text(&["list", "--ids"]);
+            argv.push(Arg::Ids(vec![(from.to_string(), pick)]));
+            argv
+        };
+        let mut incidents = text(&["content", "list", "--limit", "0", "--json", "--label-any"]);
+        incidents.push(Arg::text(label));
+        let mut asks = vec![
+            Ask::read(INCIDENTS, incidents),
+            Ask::read(FIXES, by(INCIDENTS, Pick::Blocks)),
+        ];
+        let mut from = FIXES;
+        for hop in HOPS {
+            asks.push(Ask::read(hop, by(from, Pick::Successors)));
+            from = hop;
+        }
+        Decide { asks }
+    }
+
+    fn woke(&self, input: &Input<'_, Carry, Config>) -> Turn {
+        let (carry, config) = (input.carried, input.config);
+        let facts = input.facts.map_err(|e| format!("{NAME}: {e}"))?;
+        let look = looked(facts).map_err(|e| format!("{NAME}: {e}"))?;
+        if look.incidents.is_empty() {
+            return observed(config, carry, &Snapshot::default(), input.now_ms);
+        }
+        Ok((
+            carry.clone(),
+            vec![Effect::Probe(Request {
+                name: OBSERVE.into(),
+                key: OBSERVE.into(),
+                input: serde_json::to_string(&look).map_err(|e| e.to_string())?,
+                deadline_ms: OBSERVE_DEADLINE_MS,
+            })],
+        ))
+    }
+
     fn answered(
         &self,
         input: &Input<'_, Carry, Config>,
@@ -495,25 +719,43 @@ impl Decide {
         outcome: &Outcome,
     ) -> (Turn, bool) {
         let (config, carry, now) = (input.config, input.carried, input.now_ms);
+        let unchanged = || (Ok((carry.clone(), vec![])), false);
         match (asked.name.as_str(), outcome) {
             (OBSERVE, Outcome::Succeeded(body)) => {
-                let Ok(snap) = serde_json::from_str::<Snapshot>(body) else {
-                    return (Ok((carry.clone(), vec![])), false);
+                let (Ok(look), Ok(readings)) = (
+                    serde_json::from_str::<Look>(&asked.input),
+                    serde_json::from_str::<Readings>(body),
+                ) else {
+                    return unchanged();
                 };
+                if look
+                    .incidents
+                    .iter()
+                    .any(|l| !readings.incidents.iter().any(|r| r.id == l.id))
+                {
+                    return unchanged();
+                }
+                let snap = snapshot(&look, &readings);
                 let owed = snap.incidents.iter().any(waits_on_time);
                 (observed(config, carry, &snap, now), owed)
             }
-            (OBSERVE, _) => (Ok((carry.clone(), vec![])), false),
-            (
-                name,
-                Outcome::TimedOut {
-                    lost_at_restart: true,
-                },
-            ) => (lost(carry, asked), is_write(name)),
-            (LOG, _) => (Ok((carry.clone(), vec![])), false),
-            (name, o) if is_write(name) => {
-                let ok = matches!(o, Outcome::Succeeded(_));
-                (written(config, carry, asked, ok, now), !ok)
+            (OBSERVE, _) | (LOG, _) => unchanged(),
+            (decider::STORE_CALL, outcome) => {
+                let Some(write) = Write::of(asked) else {
+                    return (
+                        Err(format!("{NAME}: no answer of {} is expected", asked.input)),
+                        false,
+                    );
+                };
+                match outcome {
+                    Outcome::TimedOut {
+                        lost_at_restart: true,
+                    } => (lost(carry, &write), true),
+                    o => {
+                        let ok = matches!(o, Outcome::Succeeded(_));
+                        (written(config, carry, &write, ok, now), !ok)
+                    }
+                }
             }
             (other, _) => (
                 Err(format!("{NAME}: no answer of {other} is expected")),
@@ -523,9 +765,17 @@ impl Decide {
     }
 }
 
+impl Default for Decide {
+    fn default() -> Self {
+        Decide::labelled("")
+    }
+}
+
 impl Decider for Decide {
     type State = Carry;
     type Config = Config;
+    const ROWS: &'static [Row] = &[Row::Map("incidents"), Row::Map("waiting")];
+    const WATCHES: &'static [Watch] = &[Watch::Path(RELEASES_KEY)];
 
     fn min_gap_ms(config: &Config) -> u64 {
         config.cadence_ms
@@ -534,31 +784,25 @@ impl Decider for Decide {
     fn configure(values: &Values) -> Result<Config, String> {
         Ok(Config {
             no_db: values.get("SPIRA_DB")?.trim().is_empty(),
+            label: values.get(LABEL_KEY)?.to_string(),
             log: values.get("SPIRA_INCIDENT_LOG")?.to_string(),
             cadence_ms: values.positive::<u64>(CADENCE_KEY)? * 1000,
         })
     }
 
+    fn for_config(config: &Config) -> Option<Decide> {
+        Some(Decide::labelled(&config.label))
+    }
+
     fn declares(&self) -> &[Ask] {
-        &[]
+        &self.asks
     }
 
     fn decide(&self, input: &Input<'_, Carry, Config>) -> Decision<Carry> {
         let carry = input.carried;
         let (turn, owed) = match input.event {
             Event::Woke if input.config.no_db => (Ok((carry.clone(), vec![])), false),
-            Event::Woke => (
-                Ok((
-                    carry.clone(),
-                    vec![Effect::Probe(Request {
-                        name: OBSERVE.into(),
-                        key: OBSERVE.into(),
-                        input: String::new(),
-                        deadline_ms: OBSERVE_DEADLINE_MS,
-                    })],
-                )),
-                false,
-            ),
+            Event::Woke => (self.woke(input), false),
             Event::Answered { asked, outcome } => self.answered(input, asked, outcome),
             Event::Heard { tag, .. } => (Err(format!("{NAME}: {tag} is not heard")), false),
         };

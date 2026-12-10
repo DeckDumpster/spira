@@ -267,3 +267,77 @@ fn the_service_wakes_a_reader_once_through_the_running_program_and_fails_naming_
         "the other task's row still ran: {said:#?}"
     );
 }
+
+/// The service's effects over the program, started on its first request or never.
+fn effects_over(w: &World, running: bool) -> Effects {
+    let home = spira_config::resolve::locate_home_for_process().unwrap();
+    let bin = testkit::bin_exe(WORKER);
+    let once = Once {
+        dir: bin.parent().unwrap().to_path_buf(),
+        env: vec![
+            (
+                spira_config::process::TOML_ENV,
+                w.toml.to_string_lossy().into_owned(),
+            ),
+            ("SPIRA_HOME", home.to_string_lossy().into_owned()),
+            ("HOME", w.root.path().to_string_lossy().into_owned()),
+            ("PATH", std::env::var("PATH").unwrap_or_default()),
+        ],
+        started: AtomicBool::new(!running),
+    };
+    let declared = runtime::programs::declared(&testkit::manifest_dir().join("..")).unwrap();
+    let ours = declared.into_iter().find(|d| d.program == WORKER).unwrap();
+    let programs = Hosted::new([WORKER.to_string()], Arc::new(once)).running(WORKER, ours.effects);
+    Effects {
+        programs: Some(Arc::new(programs)),
+        ..Effects::default()
+    }
+}
+
+fn ask(effects: &Effects, name: &str, input: &str) -> Result<String, String> {
+    use runtime::host::EffectRunner;
+    effects.run(name, &runtime::EffectSpec::keyed(name, name, input, 10_000))
+}
+
+#[test_id(tg8m3sd)]
+#[test]
+fn the_running_program_reads_the_mail_answers_observe_from_the_maildir_and_keeps_its_ledger() {
+    let w = world();
+    let effects = effects_over(&w, true);
+    let observe = |mail_only: bool| {
+        let input = serde_json::json!({"mail_only": mail_only, "readers": format!("{MAILBOX}=wake")}).to_string();
+        let said = ask(&effects, deciders::mail_answers::OBSERVE, &input).expect("the observe is answered");
+        serde_json::from_str::<serde_json::Value>(&said).unwrap()
+    };
+    let seen = observe(true);
+    assert_eq!(seen["replies"], serde_json::json!([]));
+    let unread = seen["unread"][MAILBOX].as_object().expect("the mailbox is read");
+    assert_eq!(unread.len(), 1, "{seen}");
+    assert_eq!(unread["1.fixture"]["subject"], "one", "{seen}");
+    assert_eq!(observe(false)["replies"], serde_json::json!([]), "no reply is owed an answer");
+    let job = serde_json::json!({"key": "m1", "step": "close"}).to_string();
+    assert_eq!(ask(&effects, deciders::mail_answers::MARK, &job).unwrap(), "m1/close");
+    let ledger = w.root.path().join("run/mail-reconcile");
+    assert!(std::fs::read_dir(&ledger).unwrap().next().is_some(), "the step is in the ledger");
+}
+
+#[test_id(tr7c5ja)]
+#[test]
+fn with_the_program_not_running_each_mail_answers_request_fails_naming_it_and_another_request_runs() {
+    let w = world();
+    let effects = effects_over(&w, false);
+    for name in [
+        deciders::mail_answers::OBSERVE,
+        deciders::mail_answers::NOTE,
+        deciders::mail_answers::CLOSE,
+        deciders::mail_answers::LIFT,
+        deciders::mail_answers::ANSWER,
+        deciders::mail_answers::INBOX,
+        deciders::mail_answers::MARK,
+    ] {
+        let why = ask(&effects, name, r#"{"key":"m1","step":"s"}"#).unwrap_err();
+        assert!(why.contains(WORKER), "{name}: {why}");
+    }
+    let ran = ask(&effects, runtime::heartbeat::PING, "");
+    assert!(!ran.as_ref().is_err_and(|e| e.contains(WORKER)), "a request no program serves still runs: {ran:?}");
+}

@@ -1,26 +1,24 @@
 //! What `content.close` decides: from the store's event head, whether to scan the beads changed
 //! since its carried sequence; from the store's dry run of that scan, which content beads to
 //! close; and, once the skew check is green, one close per bead. The head is a declared read; the
-//! halt stamp, the dry run, the skew check and each close are requests answered by the row's
-//! runners.
+//! halt stamp and the dry run are one request a program answers, the skew check is a store call
+//! the scheduler runs, and each close is a request a program answers.
 
 use std::collections::BTreeMap;
 
-use decider::{Arg, Ask, Asked, Decider, Decision, Effect, Event, Input, Outcome, Request, Values};
+use decider::{
+    Arg, Ask, Asked, Decider, Decision, Effect, Event, Input, Outcome, Request, Row, Values,
+};
 use serde::{Deserialize, Serialize};
 
 pub const NAME: &str = "content.close";
-pub const STREAM: &str = "task.content.close";
-pub const TICK: &str = "content.close.tick";
-pub const STATE: &str = "content.close.state";
 
 pub const OBSERVE: &str = "content.close.observe";
-pub const SKEW_CHECK: &str = "content.close.skew_check";
+pub const SKEW_CHECK: &str = decider::STORE_CALL;
+pub const SKEW_CHECK_ARGV: &[&str] = &["skew-check"];
 pub const CLOSE: &str = "content.close.close";
-pub const EFFECTS: &[&str] = &[OBSERVE, SKEW_CHECK, CLOSE];
 
 pub const CADENCE_KEY: &str = "SPIRA_RUNTIME_CONTENT_CLOSE_SECS";
-pub const KEYS: &[&str] = &[CADENCE_KEY, "SPIRA_DB", "SPIRA_RUN"];
 
 /// The store's event head, as the decider declares it.
 pub const HEAD: &str = "head";
@@ -156,12 +154,11 @@ fn scanned(carry: &Carry, snap: &Snapshot, now_ms: u64) -> Turn {
     next.pending.extend(fresh);
     Ok((
         next,
-        vec![Effect::Request(Request {
-            name: SKEW_CHECK.into(),
-            key: format!("{NAME}:skew-check:{now_ms}"),
-            input: String::new(),
-            deadline_ms: SKEW_CHECK_DEADLINE_MS,
-        })],
+        vec![Effect::Request(Request::store_call(
+            &format!("{NAME}:skew-check:{now_ms}"),
+            SKEW_CHECK_ARGV,
+            SKEW_CHECK_DEADLINE_MS,
+        ))],
     ))
 }
 
@@ -334,6 +331,8 @@ pub struct Config {
 impl Decider for Decide {
     type State = Carry;
     type Config = Config;
+    const ROWS: &'static [Row] = &[Row::Field("through_seq"), Row::Map("beads"), Row::Field("pending")];
+    const TOPICS: &'static [&'static str] = &["world/state"];
 
     fn min_gap_ms(config: &Config) -> u64 {
         config.gap_ms

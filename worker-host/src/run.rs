@@ -1,13 +1,13 @@
 //! One effect, run whole: the runner each task ran in the scheduler, with the store calls and
 //! in-runner refusals it made there.
 
+use runtime::ports::Clock;
 use runtime::units;
 use runtime_watchers::wiki_git;
 use runtime_watchers::world::Watched;
 use runtime_watchers::writer_grants;
 use tasks_alert::{incident_probe, watch_store_unit};
 use tasks_intake::{intake_filings, persona_ops};
-use tasks_reconcile::asks_verify;
 use tasks_sentinel::acts;
 use tasks_sentinel::sentinel_call;
 use tasks_watch::broker_exec;
@@ -87,9 +87,11 @@ pub const TABLE: &[(&str, Runner)] = &[
     (broker_exec::RUN, |env, input| {
         broker_exec::run(&env.lc_socket, input, &*env.exec)
     }),
-    (asks_verify::CHECK, |env, input| {
-        asks_verify::check(&*env.proc, input)
-    }),
+    (deciders::asks_verify::CHECK, crate::asks_verify::check),
+    (deciders::asks_verify::CLOSE, crate::asks_verify::close),
+    (deciders::asks_verify::WITHDRAW, crate::asks_verify::withdraw),
+    (deciders::content_close::OBSERVE, crate::content_close::observe),
+    (deciders::content_close::CLOSE, crate::content_close::close),
     (runtime_watchers::overrides::APPLY, |env, _input| {
         wiki_git::overrides_apply(&env.overrides_dir, &env.overrides_held)
     }),
@@ -108,6 +110,18 @@ pub const TABLE: &[(&str, Runner)] = &[
     }),
     (deciders::watch_backup_age::OBSERVE, |_env, _input| {
         crate::backup_age::observe()
+    }),
+    (deciders::incident_alarms::OBSERVE, |env, _input| {
+        crate::incident_alarms::observe(&env.run_dir, crate::ProgramClock.now_ms())
+    }),
+    (deciders::incident_alarms::ATTEMPT, |env, input| {
+        crate::incident_alarms::attempt(&env.run_dir, input)
+    }),
+    (deciders::incident_settle::OBSERVE, |env, input| {
+        crate::incident_settle::observe(env, input)
+    }),
+    (deciders::incident_settle::LOG, |env, input| {
+        crate::incident_settle::log(env, input)
     }),
     (incident_probe::OBSERVE, |_env, _input| {
         incident_probe::observe()

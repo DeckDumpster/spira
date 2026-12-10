@@ -114,33 +114,11 @@ pub fn reconciler(env: &Env, input: &str) -> Result<String, String> {
 
 /// An ask or a page through the alarms' delivery: the primary path, then the maildir fallback.
 pub fn alarm(env: &Env, input: &str) -> Result<String, String> {
-    use tasks_reconcile::incident_alarms::{send, Delivery};
+    use incident::alarms_pass::{send, Delivery};
     let base = env
         .mails
         .base
         .clone()
         .ok_or("no mail environment configured")?;
     send(&Delivery::of(base, env.lc.clone(), &env.run_dir)?, input)
-}
-
-/// `mail.answers.mark`: the step the input names, marked in the reply ledger.
-pub fn mark(env: &Env, input: &str) -> Result<String, String> {
-    let j: tasks_reconcile::mail_reconcile::Job =
-        serde_json::from_str(input).map_err(|e| e.to_string())?;
-    mail::reconcile::mark(
-        &tasks_reconcile::mail_reconcile::ledger_under(&env.run_dir),
-        &j.key,
-        &j.step,
-    );
-    Ok(format!("{}/{}", j.key, j.step))
-}
-
-/// `mail.answers.inbox`: the reply the input holds, filed as a row of the Concierge's inbox.
-pub fn inbox(env: &Env, input: &str) -> Result<String, String> {
-    let j: tasks_reconcile::mail_reconcile::Job =
-        serde_json::from_str(input).map_err(|e| e.to_string())?;
-    let tag = format!("{}/{}", j.key, j.step);
-    mail::reconcile::inbox_row(&env.mail_root, &j.subject, &j.text)
-        .map(|()| tag.clone())
-        .map_err(|why| format!("{tag}: {why}"))
 }

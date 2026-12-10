@@ -9,6 +9,7 @@
 extern crate spira_test_id;
 
 mod backup_age;
+mod reconcile;
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
@@ -19,7 +20,7 @@ use runtime::{Engine, MemJournal};
 
 use runtime_host::programs::{Child, Hosted, Spawn, Started};
 use spira_runtime::{Effects, Settings};
-use tasks_reconcile::asks_verify;
+use deciders::asks_verify;
 use testkit::lc_store::LcStore;
 
 pub(crate) const PROGRAM: &str = "worker-host";

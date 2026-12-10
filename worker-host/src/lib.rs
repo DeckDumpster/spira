@@ -11,6 +11,10 @@ pub mod design_pages;
 pub mod dwarf_usage;
 pub mod env;
 pub mod exec;
+pub mod asks_verify;
+pub mod content_close;
+pub mod incident_alarms;
+pub mod incident_settle;
 pub mod run;
 pub mod unit_usage;
 

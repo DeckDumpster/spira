@@ -1,0 +1,258 @@
+//! `incident.settle` through the scheduler's own call path: the row composed from its directory's
+//! declaration alone, deciding from the incident and fix rows the store hands over as facts,
+//! asking a program for the landings and the detector and the store for the writes, and resuming
+//! the state the earlier release journaled.
+
+use std::collections::BTreeMap;
+use std::sync::{Arc, Mutex};
+
+use decider::{Ask, Decider, Facts};
+use deciders::incident_settle::{
+    Decide, Detector, Landing, Look, Reading, Readings, CADENCE_KEY, FIXES, HOPS, INCIDENTS, LOG,
+    NAME, OBSERVE, RELEASES_KEY,
+};
+use runtime::event::{EventKind, Registration};
+use runtime::journal::{Journal, StateRow, Turn};
+use runtime::taskrig::TaskRig;
+use runtime_host::facts::{store_call, FETCH_BOUND, STORE_CALL};
+use testkit::lc_store::LcStore;
+
+use super::registration_with_row;
+
+const DECLARATION: &str = include_str!("../task.toml");
+const ROW: &str = include_str!("../row.toml");
+const LABEL: &str = "incident-pin";
+
+fn config() -> Vec<(&'static str, &'static str)> {
+    vec![
+        (CADENCE_KEY, "45"),
+        ("SPIRA_DB", "db-pin"),
+        ("SPIRA_INCIDENT_LABEL", LABEL),
+        ("SPIRA_INCIDENT_LOG", "log-pin"),
+        (RELEASES_KEY, "/pinned/releases"),
+        ("SPIRA_HOME_REPO", "repo-pin"),
+        ("SPIRA_RELEASE", "release-pin"),
+    ]
+}
+
+fn row() -> Registration {
+    registration_with_row::<Decide>(DECLARATION, ROW, &config()).1
+}
+
+fn boot() -> (&'static str, EventKind) {
+    let declared = registration_with_row::<Decide>(DECLARATION, ROW, &config()).0;
+    let (_, stream, tick) = task_kernel::decide::boot_on(
+        &declared.name,
+        declared.stream.as_deref(),
+        declared.tick.as_deref(),
+    );
+    (stream, tick)
+}
+
+/// The store's rows: one open incident waiting on `sp-fix`, whose lifecycle row reads LANDED.
+struct Rows {
+    asked: Arc<Mutex<Vec<Ask>>>,
+}
+
+impl runtime::facts::FactSource for Rows {
+    fn fetch(&self, task: &str, asks: &[Ask]) -> Result<Facts, String> {
+        assert_eq!(task, NAME);
+        *self.asked.lock().unwrap() = asks.to_vec();
+        let mut f = Facts::default();
+        f.reads.insert(
+            INCIDENTS.into(),
+            r#"[{"id":"sp-inc","status":"open","labels":["incident-pin"],
+                "external_ref":"incident:u.service","created_at":"2027-01-15T07:00:00Z",
+                "dependencies":[{"issue_id":"sp-inc","depends_on_id":"sp-fix","dep_type":"blocks"}]}]"#
+                .into(),
+        );
+        f.reads.insert(
+            FIXES.into(),
+            r#"[{"bead_id":"sp-fix","state":"LANDED","reason":""}]"#.into(),
+        );
+        for hop in HOPS {
+            f.reads.insert(hop.into(), "[]".into());
+        }
+        Ok(f)
+    }
+}
+
+/// The program's reading of the one incident: its fix in force at `abc123`, its detector quiet.
+fn landed_quiet(input: &str) -> Result<String, String> {
+    let look: Look = serde_json::from_str(input).map_err(|e| e.to_string())?;
+    let incidents = look
+        .incidents
+        .iter()
+        .map(|i| Reading {
+            id: i.id.clone(),
+            landings: i.fixes.iter().map(|_| Landing::InForce("abc123".into())).collect(),
+            detector: Detector::Quiet,
+            fired: "settle-fired:pin".into(),
+            ..Reading::default()
+        })
+        .collect();
+    serde_json::to_string(&Readings { incidents }).map_err(|e| e.to_string())
+}
+
+type Writes = Arc<Mutex<Vec<Vec<String>>>>;
+
+/// The row over those rows, the program answering the observe and the log, and each store call
+/// answered by `store`.
+fn rig_with(store: impl Fn(&str) -> Result<String, String> + Send + Sync + 'static) -> (TaskRig, Writes, Arc<Mutex<Vec<Ask>>>) {
+    let asked = Arc::new(Mutex::new(vec![]));
+    let writes: Writes = Arc::default();
+    let kept = writes.clone();
+    let rig = TaskRig::new(1, row())
+        .expect("the row boots")
+        .with_facts(Arc::new(Rows { asked: asked.clone() }))
+        .double(OBSERVE, landed_quiet)
+        .double(LOG, |_| Ok("logged".into()))
+        .double(STORE_CALL, move |input| {
+            kept.lock().unwrap().push(decider::store_argv(input).ok_or("no argv")?);
+            store(input)
+        });
+    (rig, writes, asked)
+}
+
+fn rig() -> (TaskRig, Writes, Arc<Mutex<Vec<Ask>>>) {
+    rig_with(|_| Ok(String::new()))
+}
+
+fn requested(rig: &TaskRig, name: &str) -> usize {
+    rig.requested().iter().filter(|r| r.name == name).count()
+}
+
+#[test_id(tsmv3nk)]
+#[test]
+fn the_directory_alone_declares_what_wakes_the_row_what_it_reads_the_pools_and_the_requests() {
+    let (declared, _) = registration_with_row::<Decide>(DECLARATION, ROW, &config());
+    assert_eq!(declared.name, NAME);
+    assert_eq!(declared.stream.as_deref(), Some("task.incident.settle"));
+    assert_eq!(
+        declared.wakes,
+        ["lifecycle/", "planning/", "incidents/", "readiness/", "deliveries/"]
+    );
+    assert_eq!(declared.reads, ["locks/lifecycle/"]);
+    assert_eq!(declared.effects, [OBSERVE, LOG, STORE_CALL]);
+    assert_eq!(declared.period, None, "a task runs on a cause, not on a period");
+    assert_eq!(declared.pools.get(OBSERVE), Some(&task_declaration::Pool::Store));
+    assert_eq!(declared.pools.get(LOG), Some(&task_declaration::Pool::Host));
+    assert_eq!(declared.pools.get(STORE_CALL), None, "the store call is the scheduler's own");
+}
+
+#[test_id(tqx8d1h)]
+#[test]
+fn the_row_wakes_on_the_release_directory_the_key_names() {
+    struct Pins(BTreeMap<String, String>);
+    impl task_kernel::Settings for Pins {
+        fn task_config(&self) -> &BTreeMap<String, String> {
+            &self.0
+        }
+        fn run_dir(&self) -> &std::path::Path {
+            std::path::Path::new("")
+        }
+        fn queue_dir(&self) -> &std::path::Path {
+            std::path::Path::new("")
+        }
+        fn repo_map(&self) -> &std::path::Path {
+            std::path::Path::new("")
+        }
+        fn wiki(&self) -> &std::path::Path {
+            std::path::Path::new("")
+        }
+        fn observing(&self, _: &str) -> bool {
+            false
+        }
+    }
+    let pins = Pins(BTreeMap::from([(RELEASES_KEY.to_string(), "/pinned/releases".to_string())]));
+    assert_eq!(
+        task_kernel::decide::watched::<Decide, _>(&pins),
+        [std::path::PathBuf::from("/pinned/releases")]
+    );
+}
+
+#[test_id(t0hw6ru)]
+#[test]
+fn a_wake_decides_from_the_incident_and_fix_rows_it_is_handed_and_asks_the_store_to_close() {
+    let (mut rig, writes, asked) = rig();
+    let (stream, tick) = boot();
+    rig.tick(stream, tick).expect("the tick runs");
+    assert_eq!(
+        *asked.lock().unwrap(),
+        Decide::labelled(LABEL).declares(),
+        "the facts asked are the declared ones, over the configured label"
+    );
+    let observe = rig.requested().iter().find(|r| r.name == OBSERVE).expect("the program is asked");
+    let look: Look = serde_json::from_str(&observe.input).unwrap();
+    assert_eq!(
+        (look.incidents[0].id.as_str(), look.incidents[0].fixes[0].target.as_str(), look.incidents[0].fixes[0].state.as_str()),
+        ("sp-inc", "sp-fix", "LANDED"),
+        "the rows the scheduler read are what the program is handed"
+    );
+    assert_eq!(
+        *writes.lock().unwrap(),
+        [["close", "sp-inc", "--reason-file", "-", "--actor", "incident"].map(String::from)]
+    );
+    assert_eq!(requested(&rig, LOG), 1, "the close is logged once it is answered");
+}
+
+#[test_id(tvu7c2e)]
+#[test]
+fn a_close_the_store_refuses_reopens_the_incident_and_the_next_wake_asks_it_again() {
+    let (mut rig, writes, _) = rig_with(|_| Err("store: refused".into()));
+    let (stream, tick) = boot();
+    rig.tick(stream.clone(), tick.clone()).expect("the tick runs");
+    assert_eq!(requested(&rig, LOG), 0, "a refused close logs nothing");
+    rig.advance(46_000).expect("the cadence passes");
+    assert_eq!(writes.lock().unwrap().len(), 2, "the second wake closes again");
+}
+
+#[test_id(tpb5k9a)]
+#[test]
+fn an_incident_the_earlier_release_journaled_as_closing_is_not_closed_a_second_time() {
+    let (stream, tick) = boot();
+    let (mut fresh, fresh_writes, _) = rig();
+    fresh.tick(stream.clone(), tick.clone()).expect("the tick runs");
+    assert_eq!(fresh_writes.lock().unwrap().len(), 1);
+
+    let (mut resumed, writes, _) = rig();
+    resumed
+        .journal
+        .commit(&Turn {
+            state: vec![StateRow {
+                task: NAME.into(),
+                skey: "incidents/sp-inc".into(),
+                value: r#"{"key":"sp-inc","value":"closing"}"#.into(),
+                at: 0,
+            }],
+            tasks: [NAME.to_string()].into(),
+            ..Turn::default()
+        })
+        .expect("the carry is stored");
+    resumed.reopen(row()).expect("the runtime restarts");
+    resumed.tick(stream, tick).expect("the tick runs");
+    assert!(writes.lock().unwrap().is_empty(), "the close in flight is not asked again");
+}
+
+#[test_id(tyd0n4j)]
+#[test]
+fn the_close_reaches_a_served_store_as_the_scheduler_runs_it_and_a_refusal_reopens_the_incident() {
+    let store = LcStore::serving("incident-settle-it");
+    let socket = store.socket().to_path_buf();
+    let answers: Arc<Mutex<Vec<Result<String, String>>>> = Arc::default();
+    let kept = answers.clone();
+    let (mut rig, writes, _) = rig_with(move |input| {
+        let answer = runtime::ports::task_scope::as_task(NAME, || {
+            store_call(&socket, FETCH_BOUND, input)
+        });
+        kept.lock().unwrap().push(answer.clone());
+        answer
+    });
+    let (stream, tick) = boot();
+    rig.tick(stream, tick).expect("the tick runs");
+    assert_eq!(writes.lock().unwrap().len(), 1);
+    let answers = answers.lock().unwrap();
+    let refusal = answers[0].clone().expect_err("the served store has no such incident to close");
+    assert!(refusal.contains("sp-inc"), "the store names the bead it refused: {refusal}");
+    assert_eq!(requested(&rig, LOG), 0, "a refused close logs nothing");
+}

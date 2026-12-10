@@ -25,9 +25,10 @@ path = "tests/it/main.rs"
 required-features = ["integration"]
 
 [features]
-integration = ["deciders/integration", "spira-test-id/integration", "testkit/integration", "landing-pass/integration", "ports/integration", "round-vm/integration", "runtime/integration", "spira-config/integration", "spira-otel/integration", "spira-pub/integration", "spira-store/integration", "tasks-sentinel/integration", "tasks-sweeps/integration", "batcher-cut/integration", "mail/integration", "tasks-batcher/integration", "tasks-reconcile/integration", "spira-runtime/integration", "runtime-host/integration", "forge/integration", "tasks-landing/integration", "tasks-alert/integration", "tasks-watch/integration", "runtime-watchers/integration", "task-kernel/integration"]
+integration = ["incident/integration", "deciders/integration", "spira-test-id/integration", "testkit/integration", "landing-pass/integration", "ports/integration", "round-vm/integration", "runtime/integration", "spira-config/integration", "spira-otel/integration", "spira-pub/integration", "spira-store/integration", "tasks-sentinel/integration", "tasks-sweeps/integration", "batcher-cut/integration", "mail/integration", "tasks-batcher/integration", "spira-runtime/integration", "runtime-host/integration", "forge/integration", "tasks-landing/integration", "tasks-alert/integration", "tasks-watch/integration", "runtime-watchers/integration", "task-kernel/integration"]
 
 [dependencies]
+incident = { path = "../incident" }
 batcher-cut = { path = "../batcher-cut" }
 forge = { path = "../forge" }
 landing-pass = { path = "../landing-pass" }
@@ -46,7 +47,6 @@ deciders = { path = "../deciders" }
 tasks-alert = { path = "../tasks-alert" }
 tasks-batcher = { path = "../tasks-batcher" }
 tasks-landing = { path = "../tasks-landing" }
-tasks-reconcile = { path = "../tasks-reconcile" }
 tasks-sentinel = { path = "../tasks-sentinel" }
 tasks-sweeps = { path = "../tasks-sweeps" }
 tasks-watch = { path = "../tasks-watch" }

@@ -55,7 +55,11 @@ impl EffectRunner for Effects {
         let programs = self.programs.as_deref();
         if programs.is_some_and(|p| runtime::programs::route(p, spec, 0).is_some()) {
             // The publisher lives here, so what a row last published is held here too.
-            self.watch_track(&spec.input);
+            if spec.name == deciders::mail_answers::OBSERVE {
+                self.mail_track(&spec.input);
+            } else {
+                self.watch_track(&spec.input);
+            }
             if spec.name == tasks_intake::intake_gh::OBSERVE {
                 self.issue_connect();
             }

@@ -6,6 +6,7 @@
 #[macro_use]
 extern crate spira_test_id;
 
+pub mod answers;
 pub mod env;
 pub mod mail;
 pub mod run;
