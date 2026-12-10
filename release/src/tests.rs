@@ -2693,42 +2693,37 @@ fn verify_stages_the_task_mode_overrides_activation_would_write() {
 fn differing_removed_tasks_lists_in_a_tree_do_not_stop_staging_and_the_overrides_follow_its_tasks()
 {
     let w = World::with_git(FakeGit::default());
-    let rel = w.cfg.releases.join("new");
-    declare_overrides_key(&rel);
-    declare_task(&rel, "heartbeat");
+    let spec = w.cfg.toml_spec().unwrap();
     file(
-        &rel.join("spira/config-delta.toml"),
+        Path::new(&spec),
+        "[spira]\nid_prefix = \"sp\"\ntask_mode_overrides = \"heartbeat=observe t.one=act t.two=act t.three=act\"\n",
+    );
+    let tree = w.cfg.releases.join("head-tree");
+    declare_overrides_key(&tree);
+    declare_task(&tree, "heartbeat");
+    file(
+        &tree.join("spira/config-delta.toml"),
         "removed_tasks = [\"t.one\"]\n",
     );
     file(
-        &rel.join("spira/config-delta.d/a.toml"),
+        &tree.join("spira/config-delta.d/a.toml"),
         "removed_tasks = [\"t.one\", \"t.two\"]\n",
     );
     file(
-        &rel.join("spira/config-delta.d/b.toml"),
+        &tree.join("spira/config-delta.d/b.toml"),
         "removed_tasks = [\"t.one\", \"t.three\"]\n",
     );
-    exe(&rel.join("bin/spira-config"), "#!/bin/sh\nexit 0\n");
-    let toml = Path::new(&w.cfg.toml_spec().unwrap()).to_path_buf();
-    file(
-        &toml,
-        "[spira]\nid_prefix = \"sp\"\ntask_mode_overrides = \"heartbeat=observe t.one=act t.two=act t.three=act\"\n",
-    );
-    let (dir, spec) = verify::staged_config(&w.cfg, &rel)
+    let (dir, staged) = config_delta::staged_for_tree(&spec, &tree)
         .unwrap()
-        .expect("a staged config");
-    let staged: Vec<String> = spec
+        .expect("the tree has a delta");
+    let layers: Vec<toml::Table> = staged
         .split(':')
-        .map(|p| fs::read_to_string(p).unwrap())
+        .map(|p| fs::read_to_string(p).unwrap().parse().unwrap())
         .collect();
     let _ = fs::remove_dir_all(dir);
-    let staged: toml::Table = staged
-        .iter()
-        .map(|t| t.parse::<toml::Table>().unwrap())
-        .find(|t| t.get("spira").is_some())
-        .unwrap();
+    let layer = layers.iter().find(|t| t.get("spira").is_some()).unwrap();
     assert_eq!(
-        staged["spira"]["task_mode_overrides"].as_str(),
+        layer["spira"]["task_mode_overrides"].as_str(),
         Some("heartbeat=observe")
     );
 }
