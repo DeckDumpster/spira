@@ -1,0 +1,13 @@
+# duties
+
+Tells a duty's owner once when the fact the duty names becomes true, and publishes it retained on
+`duty/<owner>/<id>`. The open duties, the batches, whether a session is working and the states of
+the items the duties wait on arrive as declared facts; the items asked for are carried from the
+turn before. A duty whose item has reached its state, or whose round has finished, or whose fleet
+is idle, is marked due (`duties.mark-due`); one past its deadline is marked overdue
+(`duties.mark-overdue`). A duty waiting on the active release or on an item its commits name needs
+the disk: the decider asks for the release link, its manifest and the commits' subjects
+(`duties.release`, a request the store worker answers) and judges those duties on the answer. A
+duty that moved is published on its topic when the topic held by the carry differs, and the
+operator is mailed once (`duties.mail`) for a duty that moved to overdue. One wake is armed for the
+nearest deadline; there is no period. `src/lib.rs` is the decision.

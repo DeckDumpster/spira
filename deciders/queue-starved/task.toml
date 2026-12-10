@@ -1,0 +1,6 @@
+name = "queue-starved"
+mode = "act"
+wakes = ["lifecycle/", "planning/", "readiness/"]
+reads = ["lifecycle/", "planning/", "readiness/"]
+effects = ["source-disk.stack-conflicts.read", "sentinel-pass.incident_event"]
+keys = []

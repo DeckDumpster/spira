@@ -902,3 +902,7 @@ gate_rebuild_explain_secs
 mender_pickup_secs
 mender_check_hold_secs
 task_mode_overrides
+skip_reclaim
+inference_every
+epic_labels
+default_watchers

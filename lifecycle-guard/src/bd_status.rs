@@ -24,7 +24,7 @@
 //! file, or what follows a `#[cfg(test)]` module header) decides nothing in production; the
 //! `lifecycle` crate is the machine. A bead that is not a work bead — an ask, an alert, an insight, an epic —
 //! has no lifecycle row, and its bd status is its only state; a decision over those names
-//! the kind it reads through `spira_config::nonwork` (spira-config/src/nonwork.rs), whose one module is the
+//! the kind it reads through `nonwork_pure`, whose one file, nonwork-pure/src/lib.rs, is the
 //! scope that carries bd status for non-work beads.
 
 use crate::finding::{Class, Finding};
@@ -160,7 +160,7 @@ pub(crate) fn is_test_file(rel: &str) -> bool {
 fn in_scope(rel: &str) -> bool {
     !(rel.starts_with("lifecycle/")
         || rel.starts_with("lifecycle-guard/")
-        || rel == "spira-config/src/nonwork.rs"
+        || rel == "nonwork-pure/src/lib.rs"
         // The machine's door to bd: the store half of close/reopen writes bd's status after
         // the row has moved (sp-3fue0j, sp-swh8b8) — a write that follows the machine.
         || rel == "spira-lc/src/bd.rs")
@@ -410,7 +410,7 @@ pub fn scan_text(rel: &str, text: &str) -> Vec<Finding> {
             || r.status_var.is_match(n)
             || r.list_call.is_match(n)
         {
-            push("query", r.status_flag.find(n).or_else(|| r.lit.find(n)), "a bd query or write filtered by status; ask spira-lc list --state for a work bead's state, or spira_config::nonwork for a non-work bead".into());
+            push("query", r.status_flag.find(n).or_else(|| r.lit.find(n)), "a bd query or write filtered by status; ask spira-lc list --state for a work bead's state, or nonwork_pure for a non-work bead".into());
         } else if r.assignee.is_match(n) && r.assignee_cond.is_match(n) {
             push("assignee", r.assignee.find(n), "a bd assignee read in a condition; a work bead's holder is spira-lc's (show: holder)".into());
         }
@@ -578,5 +578,21 @@ mod tests {
         assert!(!is_test_file("sentinel/src/store.rs"));
         assert!(!in_scope("lifecycle/src/bead.rs"));
         assert!(in_scope("spira-lc/src/close_on_land.rs"));
+    }
+
+    #[test_id(tj6k57m)]
+    #[test]
+    fn only_the_non_work_scopes_own_file_is_exempt_and_a_status_comparison_elsewhere_is_a_finding()
+    {
+        let compare = "fn open(b: &Bead) -> bool { b.status == \"open\" }\n";
+        assert!(!in_scope("nonwork-pure/src/lib.rs"));
+        for rel in [
+            "spira-config/src/nonwork.rs",
+            "deciders/bead-sweep/src/lib.rs",
+            "nonwork-pure/src/other.rs",
+        ] {
+            assert!(in_scope(rel), "{rel}");
+            assert_eq!(scan_text(rel, compare).len(), 1, "{rel}");
+        }
     }
 }

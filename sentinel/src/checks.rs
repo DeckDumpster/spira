@@ -28,36 +28,6 @@ pub fn stale_leases(
         .collect()
 }
 
-/// SUBMITTED, CERTIFIED and IN_DELIVERY keep the holder on purpose (branch affinity); only
-/// the states the lifecycle machine clears it on are a violation.
-fn holder_forbidden(state: &str) -> bool {
-    matches!(
-        state,
-        "OPEN" | "READY" | "REWORK" | "LANDED" | "SUPERSEDED" | "DROPPED" | "DONE"
-    )
-}
-
-/// CHECK 2c: rows whose holder and state disagree.
-pub fn inconsistent(rows: &[LcRow]) -> Vec<String> {
-    rows.iter()
-        .filter_map(|r| {
-            if r.state == "WORKING" && r.holder.is_none() {
-                Some(format!(
-                    "INCONSISTENT\t{}\tWORKING with no holder",
-                    r.bead_id
-                ))
-            } else if holder_forbidden(&r.state) && r.holder.is_some() {
-                Some(format!(
-                    "INCONSISTENT\t{}\t{} with a holder still set",
-                    r.bead_id, r.state
-                ))
-            } else {
-                None
-            }
-        })
-        .collect()
-}
-
 /// Active queue blockers: spira-lc rows in CERTIFIED or IN_DELIVERY — the queue pipeline's
 /// states. A tipless design/diagnosis bead reaches a terminal state, never these.
 pub fn active_blockers_lc(rows: &[LcRow]) -> HashSet<String> {

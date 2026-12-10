@@ -32,6 +32,7 @@ cut-limits = { path = "../cut-limits" }
 decider = { path = "../decider" }
 drafts = { path = "../drafts" }
 incident-pure = { path = "../incident-pure" }
+nonwork-pure = { path = "../nonwork-pure" }
 round-codes = { path = "../round-codes" }
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["preserve_order"] }

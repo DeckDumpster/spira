@@ -8,6 +8,9 @@ pub(crate) fn answer(at: &Asked, argv: &[&str]) -> Option<Result<String, String>
     let ["content", "list", args @ ..] = argv else {
         return None;
     };
+    if args.contains(&"--status") {
+        return None;
+    }
     Some(content_list(at, args))
 }
 

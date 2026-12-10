@@ -11,10 +11,8 @@ trigger rules and the reads they need. It has no program. The scheduler's `trigg
 
 | Module | Functions | Purpose |
 |---|---|---|
-| `engine` | `time_trigger(elapsed, threshold)`, `landing_trigger(count, threshold)` | The two threshold rules; each fires at its threshold. |
 | `engine` | `landing_id`, `parse_landing_ids` | Extract landed bead ids from commit subjects, deduplicated. |
-| `engine` | `invalid_closed_rows` | Deduplicate invalid-closed findings by bead id, dropping rows marked `ALLOWED-IC`. |
-| `engine` | `TriggerReason`, `reason_text`, `description`, `trigger_labels`, `parse_repo_map` | The filed bead's title reason, body and labels. |
+| `engine` | `parse_repo_map` | The repository map's names and paths. |
 | `lanes` | `LaneLabels`, `repo_lanes`, `lane_admitted` | Whether a repository admits beads on a lane. |
 | `observe` | `open_trigger_count_on`, `json_ids`, `unfinished_count` | How many trigger beads are still open. |
 | `observe` | `read_epoch`, `landings_since`, `landings_everywhere`, `git_log_subjects` | A stored time, and the landings since a time. |

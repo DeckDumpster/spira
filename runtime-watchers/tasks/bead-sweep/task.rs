@@ -4,7 +4,7 @@
 pub mod config;
 mod reads;
 mod row;
-pub use deciders::bead_sweep::{claim_unset, repairable};
+pub use deciders::bead_sweep::{claim_unset, content_argv, live_beads, repairable};
 pub use deciders::bead_sweep::{
     store_part, terminal_of, unrowed, Bead, Carry, Decide, Files, Repair, Repaired, Reservation,
     Row, Snapshot, Stop, NAME, OBSERVE, REPAIR, STATE, STREAM, SWEPT_STATES, TICK,
@@ -209,13 +209,13 @@ mod tests {
         use spira_config::nonwork::{is_open, Kind};
         let printed = r#"[{"id":"a","status":"open","labels":["repo:x"],"priority":1,"title":"t"},
             {"id":"b","status":"in_progress"},{"id":"c","status":"blocked"},{"status":"open"}]"#;
-        let beads = reads::live_beads(printed).unwrap();
+        let beads = live_beads(printed).unwrap();
         let open: Vec<(&str, bool)> = beads.iter().map(|b| (b.id.as_str(), b.open)).collect();
         assert_eq!(open, [("a", true), ("b", false), ("c", false)]);
         for (b, status) in beads.iter().zip(["open", "in_progress", "blocked"]) {
             assert_eq!(b.open, is_open(Kind::Ask, status), "{status}");
         }
         assert_eq!((beads[0].priority, beads[1].priority), (1, 2));
-        assert!(reads::live_beads("{}").is_err());
+        assert!(live_beads("{}").is_err());
     }
 }

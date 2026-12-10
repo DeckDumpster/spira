@@ -473,6 +473,7 @@ dependencies = [
  "decider",
  "drafts",
  "incident-pure",
+ "nonwork-pure",
  "reconciler-pure",
  "round-codes",
  "runtime",
@@ -1366,6 +1367,14 @@ dependencies = [
  "log",
  "wasi",
  "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "nonwork-pure"
+version = "0.1.0"
+dependencies = [
+ "serde_json",
+ "spira-test-id",
 ]
 
 [[package]]
@@ -2611,6 +2620,7 @@ version = "1.0.0"
 dependencies = [
  "libc",
  "lifecycle",
+ "nonwork-pure",
  "ports",
  "round-codes",
  "schemars",
@@ -4230,6 +4240,7 @@ name = "worker-host"
 version = "0.1.0"
 dependencies = [
  "decider",
+ "deciders",
  "filings-collect",
  "runtime",
  "runtime-host",

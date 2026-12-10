@@ -5,8 +5,6 @@
 #[macro_use]
 extern crate spira_test_id;
 
-use serde::{Deserialize, Serialize};
-
 pub use task_kernel::flow::{cadence, cadence_ms, commands, pinned, refuse, Cycle, Transition};
 
 include!(concat!(env!("OUT_DIR"), "/task_modules.rs"));
@@ -20,24 +18,7 @@ pub trait Host: 'static {
     fn watch_track(&self, input: &str);
 }
 
-/// A bead a trigger task files: the fields `bead.sh file` / `bdq create` write today.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Bead {
-    pub title: String,
-    pub kind: String,
-    pub priority: u8,
-    pub labels: Vec<String>,
-    pub body: String,
-    pub persona: Option<String>,
-    pub repo: Option<String>,
-}
-
-/// A stateless trigger's decision over one snapshot: skip with a reason (a wide-event field), or file one bead.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub enum Decision {
-    Skip(String),
-    File(Bead),
-}
+pub use deciders::trigger_groom::Bead;
 
 #[cfg(test)]
 mod rows {

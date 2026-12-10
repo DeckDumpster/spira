@@ -8,6 +8,8 @@ use decider::{Effect, Request};
 use serde::{Deserialize, Serialize};
 use unit_model::Exit;
 
+use crate::sentinel_pure::is_terminal;
+
 mod decide;
 pub mod rules;
 pub use decide::*;
@@ -279,11 +281,6 @@ pub enum Step<'a> {
 
 pub type Stepped = Result<(Carry, Vec<Effect>), String>;
 type Asked = Result<Effect, String>;
-
-/// No outgoing transition, for any actor.
-fn is_terminal(state: &str) -> bool {
-    matches!(state, "LANDED" | "SUPERSEDED" | "DROPPED" | "DONE")
-}
 
 /// The builder has handed the bead on, or it is over.
 fn past_builder(state: &str) -> bool {

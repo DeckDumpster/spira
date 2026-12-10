@@ -85,7 +85,7 @@ pub mod input_hash;
 pub mod legacy_map;
 pub mod local_pass;
 pub mod locate;
-pub mod nonwork;
+pub use nonwork_pure as nonwork;
 pub mod overrides;
 pub mod pin;
 pub mod process;

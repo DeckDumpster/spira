@@ -773,7 +773,8 @@ pub fn answer(sql: &dyn Sql, db: &str, args: &[String]) -> Res<String> {
         Read::List(mut l) => {
             if let Some(parent) = &l.parent {
                 // A subquery here is planned as a walk of every issue once no status narrows it.
-                let edges = sql.rows(&format!("SELECT issue_id FROM {db}.dependencies WHERE type = 'parent-child' AND depends_on_issue_id = '{}'", escape(parent)))?;
+                let parents: Vec<String> = parent.split(',').map(str::to_string).collect();
+                let edges = sql.rows(&format!("SELECT issue_id FROM {db}.dependencies WHERE type = 'parent-child' AND depends_on_issue_id IN ({})", quoted(&parents)))?;
                 let children: Vec<String> = edges
                     .iter()
                     .filter_map(|r| present(r, "issue_id"))
