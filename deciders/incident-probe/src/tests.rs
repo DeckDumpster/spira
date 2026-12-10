@@ -129,3 +129,11 @@ fn a_run_directory_the_settings_lack_refuses_the_decider_naming_the_key() {
     let ok = Decide::configure(&Values::of([("SPIRA_RUN", "r")])).unwrap();
     assert_eq!((ok.run.as_str(), ok.mailbox.as_str()), ("r", MAILBOX));
 }
+
+#[test_id(tx9a3rf)]
+#[test]
+fn the_same_tick_asked_twice_keys_the_same_send_and_the_next_hour_another() {
+    let key = |tick: &str| requests(&looked(tick, &Snapshot::default()))[0].key.clone();
+    assert_eq!(key("7000"), key("7000"));
+    assert_ne!(key("7000"), key(&(7_000 + CADENCE_MS).to_string()));
+}

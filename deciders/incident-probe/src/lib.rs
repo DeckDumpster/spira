@@ -6,9 +6,6 @@ use decider::{Decider, Decision, Effect, Event, Input, Outcome, Request, Values}
 use serde::{Deserialize, Serialize};
 
 pub const NAME: &str = "incident.probe";
-pub const STREAM: &str = "task.incident.probe";
-pub const TICK: &str = "incident.probe.tick";
-pub const STATE: &str = "incident.probe.state";
 
 pub const OBSERVE: &str = "incident.probe.observe";
 pub const SEND: &str = "incident.probe.send";

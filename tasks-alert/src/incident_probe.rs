@@ -2,29 +2,15 @@
 //! contract. Here are the look, which reads the alarm-attempt record the alarms component writes,
 //! and the send, which mails the note through the primary path alone.
 
-use std::collections::BTreeMap;
-
-use decider::{Decider, Values};
 pub use deciders::incident_probe::*;
-use runtime::event::*;
-use task_kernel::decide::{Decides, Wiring};
 
-/// The decider on its own stream: it asks for no fact.
-pub fn registration(pinned: &BTreeMap<String, String>) -> Registration {
-    let values = Values::of(pinned.iter().map(|(k, v)| (k.as_str(), v.as_str())));
-    let config = Decide::configure(&values).unwrap_or_else(|e| panic!("{NAME}: {e}"));
-    let wiring = Wiring {
-        stream: STREAM,
-        wake: TICK,
-        state: STATE,
-        heard: "incident.probe.heard",
-        source: None,
-    };
-    Registration::new(NAME, Decides::new(Decide, config, wiring))
+/// The registration of the decider: a config it refuses registers the task refused.
+pub fn registration(pinned: &std::collections::BTreeMap<String, String>) -> runtime::event::Registration {
+    task_kernel::decide::registration::<Decide>(NAME, KEYS, EFFECTS, pinned)
 }
 
-pub fn boot() -> (&'static str, &'static str, EventKind) {
-    ("incident.probe/boot", STREAM, EventKind::new(TICK, ""))
+pub fn boot() -> (&'static str, &'static str, runtime::event::EventKind) {
+    task_kernel::decide::boot(NAME)
 }
 
 /// `incident.probe.observe`, which the host program runs: the latest probe attempt in the
