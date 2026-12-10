@@ -1,13 +1,14 @@
 //! PRESSURE: a tmpfs holding more than its share of memory, a temp directory short of the room
 //! testenv slots need, and io or memory PSI stalled past its sustain window. An io stall that
-//! progressing build, gate and landing units wrote most of is accounted for, not raised.
+//! progressing build, gate and landing units wrote most of is accounted for, not raised. Each pass
+//! also has the pressure band and the host section published.
 
 use std::collections::BTreeMap;
 
-use decider::{Ask, Decider, Decision, Input, Values};
+use decider::{Ask, Decider, Decision, Event, Input, Values};
 use serde::{Deserialize, Serialize};
 
-use crate::host_checks_wire::{turn, Carry, Cond, Probe, Reading};
+use crate::host_checks_wire::{request, turn, Carry, Cond, Probe, Reading, HOST_SECTION};
 use crate::sentinel_wire::EVERY_MS;
 
 pub const NAME: &str = "pressure-check";
@@ -300,14 +301,19 @@ impl Decider for Decide {
         &self,
         input: &Input<'_, Carry<Option<Snapshot>>, Config>,
     ) -> Decision<Carry<Option<Snapshot>>> {
-        turn::<Decide>(input)
+        let mut d = turn::<Decide>(input);
+        if matches!(input.event, Event::Woke) {
+            d.effects
+                .push(request(HOST_SECTION, "publish", &(), input.now_ms));
+        }
+        d
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::host_checks_wire::{CondAct, Standing, CONDITION, NOTED};
+    use crate::host_checks_wire::{CondAct, Standing, CONDITION, HOST_SECTION, NOTED};
     use decider::{Asked as Was, Effect, Event, Outcome};
 
     type State = Carry<Option<Snapshot>>;
@@ -615,11 +621,12 @@ mod tests {
 
     #[test_id(tdv8uft)]
     #[test]
-    fn a_wake_asks_with_the_held_share_and_wakes_again_a_pass_later() {
+    fn a_wake_asks_with_the_held_share_publishes_the_host_section_and_wakes_again_a_pass_later() {
         let d = at(1000, &Event::Woke, &State::default());
-        let [Effect::Probe(p)] = &d.effects[..] else {
+        let [Effect::Probe(p), Effect::Request(publish)] = &d.effects[..] else {
             panic!("{:?}", d.effects)
         };
+        assert_eq!(publish.name, HOST_SECTION);
         assert_eq!(p.name, READ);
         assert_eq!(
             serde_json::from_str::<Asked>(&p.input)

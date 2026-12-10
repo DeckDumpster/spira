@@ -23,3 +23,6 @@ readable at all raises and clears nothing.
 It carries the last pass's write counters, which `run/conditions/io-writers.state` held. A pass
 that only moves the counters is not journaled; one where a unit came or went or a counter started
 over is.
+
+Every wake also requests `sentinel-pass.host_section`, which publishes the pressure band and the
+host section as the tower's conditions pass did after its checks.
