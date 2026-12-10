@@ -263,13 +263,6 @@ fn phase_name(p: Phase) -> &'static str {
     }
 }
 
-/// 64-bit FNV-1a, which keys a log line so one line asked twice is one request.
-fn fnv1a(plain: &str) -> u64 {
-    plain.bytes().fold(0xcbf2_9ce4_8422_2325u64, |h, b| {
-        (h ^ b as u64).wrapping_mul(0x0100_0000_01b3)
-    })
-}
-
 fn request(name: &str, key: String, job: Job, deadline_ms: u64) -> Effect {
     Effect::Request(Request {
         name: name.into(),
@@ -282,7 +275,7 @@ fn request(name: &str, key: String, job: Job, deadline_ms: u64) -> Effect {
 fn line(config: &Config, now_ms: u64, text: String) -> Effect {
     request(
         LOG,
-        format!("{NAME}:log:{now_ms}:{:016x}", fnv1a(&text)),
+        format!("{NAME}:log:{now_ms}:{:016x}", conditions::fnv1a(&text)),
         Job {
             text,
             log: config.log.clone(),

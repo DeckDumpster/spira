@@ -83,20 +83,7 @@ pub fn observe(e: &(impl crate::Host + Needs)) -> Result<String, String> {
     };
     let mut incidents = vec![];
     for c in settler.candidates()? {
-        let (cleared, clear_err) = match settler.clearing(&c) {
-            Ok(r) => (r, None),
-            Err(e) => (None, Some(e)),
-        };
-        let mut inc = Inc {
-            fired: incident::settle::fired_label(&c.fixes),
-            id: c.id.clone(),
-            external_ref: c.external_ref.clone().unwrap_or_default(),
-            labels: c.labels.clone(),
-            fixes: vec![],
-            detector: Detector::NoProbe,
-            cleared,
-            clear_err,
-        };
+        let mut inc = observed_incident(&c, settler.clearing(&c));
         let mut all_landed = true;
         for fix in c.fixes.clone() {
             let (mut target, mut by, mut hops) = (fix.clone(), None, 0);
@@ -152,6 +139,29 @@ pub fn observe(e: &(impl crate::Host + Needs)) -> Result<String, String> {
         incidents.push(inc);
     }
     serde_json::to_string(&Snapshot { incidents }).map_err(|e| e.to_string())
+}
+
+/// An open incident as the observe hands it over before its fixes are read: its candidate's
+/// fields, the reading that cleared it (or why there is none), and the label its fix set carries
+/// while its alarm persists.
+fn observed_incident(
+    c: &incident::settle::Candidate,
+    clearing: Result<Option<String>, String>,
+) -> Inc {
+    let (cleared, clear_err) = match clearing {
+        Ok(r) => (r, None),
+        Err(e) => (None, Some(e)),
+    };
+    Inc {
+        fired: incident::settle::fired_label(&c.fixes),
+        id: c.id.clone(),
+        external_ref: c.external_ref.clone().unwrap_or_default(),
+        labels: c.labels.clone(),
+        fixes: vec![],
+        detector: Detector::NoProbe,
+        cleared,
+        clear_err,
+    }
 }
 
 /// Every act's runner but the observe, by `spec.name`. Success answers the job back.
@@ -309,3 +319,43 @@ pub(crate) fn files(s: &impl task_kernel::Settings) -> Vec<std::path::PathBuf> {
         .collect()
 }
 
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test_id(ts7t4nj)]
+    #[test]
+    fn the_observe_hands_over_the_label_the_incidents_fix_set_carries_and_why_it_could_not_read_a_clear(
+    ) {
+        let c = incident::settle::Candidate {
+            id: "sp-inc".into(),
+            external_ref: Some("incident:u.service".into()),
+            labels: vec!["incident".into()],
+            fixes: vec!["sp-b".into(), "sp-a".into()],
+            filed_at: None,
+        };
+        let inc = observed_incident(&c, Err("units: bus down".into()));
+        assert_eq!(
+            inc.fired,
+            incident::settle::fired_label(&["sp-a".into(), "sp-b".into()])
+        );
+        assert!(
+            inc.fired.len() > incident::settle::FIRED_LABEL_PREFIX.len(),
+            "{}",
+            inc.fired
+        );
+        assert_eq!(
+            (inc.id.as_str(), inc.external_ref.as_str(), inc.labels),
+            ("sp-inc", "incident:u.service", vec!["incident".to_string()])
+        );
+        assert_eq!(
+            (inc.cleared, inc.clear_err.as_deref()),
+            (None, Some("units: bus down"))
+        );
+        let read = observed_incident(&c, Ok(Some("ended".into())));
+        assert_eq!(
+            (read.cleared.as_deref(), read.clear_err),
+            (Some("ended"), None)
+        );
+    }
+}
