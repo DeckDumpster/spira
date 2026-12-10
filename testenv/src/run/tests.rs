@@ -1681,38 +1681,52 @@ mod admission_wait {
         assert_eq!(slept, 1, "test-b.sh went on to the pool wait; last={last}");
     }
 
+    fn quarantine_case_preempts(deny: &str, state: Option<&str>) -> (bool, usize, Vec<String>) {
+        let (_, _, slept, lines) = run_with_deny("test", "test-a.sh", Some(deny), state);
+        let preempted = lines
+            .iter()
+            .any(|l| l.contains("test-a.sh") && l.to_lowercase().contains("disabled"));
+        (preempted, slept, lines)
+    }
+
+    const QUARANTINED_A: &str = "quarantined\tsuite:test-a.sh\tsp-1\t-\n";
+    const DISABLING_STATE_ROW: &str = "test-a.sh | disabled | 2020-01-01T00:00:00Z | sp-9 | x\n";
+
     #[test_id(tc6msgp)]
     #[test]
-    fn a_quarantined_deny_row_runs_the_suite_and_a_tree_suite_state_row_is_not_read() {
-        let one =
-            |deny: &str, state: Option<&str>| run_with_deny("test", "test-a.sh", Some(deny), state);
-        let preempted = |lines: &[String]| {
-            lines
-                .iter()
-                .any(|l| l.contains("test-a.sh") && l.to_lowercase().contains("disabled"))
-        };
-        let (_, _, slept, lines) = one("quarantined\tsuite:test-a.sh\tsp-1\t-\n", None);
+    fn a_quarantined_deny_row_runs_the_suite() {
+        let (preempted, slept, lines) = quarantine_case_preempts(QUARANTINED_A, None);
+        assert!(!preempted && slept == 1, "quarantined runs: {lines:?}");
+    }
+
+    #[test_id(t85pt2y)]
+    #[test]
+    fn a_tree_suite_state_row_decides_nothing() {
+        let (preempted, slept, lines) = quarantine_case_preempts("", Some(DISABLING_STATE_ROW));
         assert!(
-            !preempted(&lines) && slept == 1,
-            "quarantined runs: {lines:?}"
-        );
-        let disabling_row = Some("test-a.sh | disabled | 2020-01-01T00:00:00Z | sp-9 | x\n");
-        let (_, _, slept, lines) = one("", disabling_row);
-        assert!(
-            !preempted(&lines) && slept == 1,
+            !preempted && slept == 1,
             "a suite-state row in the tree decides nothing: {lines:?}"
         );
-        let (_, _, slept, lines) = one("quarantined\tsuite:test-a.sh\tsp-1\t-\n", disabling_row);
+    }
+
+    #[test_id(tevzu5o)]
+    #[test]
+    fn a_tree_suite_state_row_does_not_widen_a_quarantined_deny_row() {
+        let (preempted, slept, lines) =
+            quarantine_case_preempts(QUARANTINED_A, Some(DISABLING_STATE_ROW));
         assert!(
-            !preempted(&lines) && slept == 1,
+            !preempted && slept == 1,
             "nor does it widen a quarantined deny row: {lines:?}"
         );
-        let (_, _, _, lines) = one(
-            "quarantined\tsuite:test-a.sh\tsp-1\t-\ndisabled\tsuite:test-a.sh\tsp-2\t-\n",
-            None,
-        );
+    }
+
+    #[test_id(t7vflws)]
+    #[test]
+    fn disabled_and_quarantined_rows_together_disable_the_suite() {
+        let deny = format!("{QUARANTINED_A}disabled\tsuite:test-a.sh\tsp-2\t-\n");
+        let (preempted, _, lines) = quarantine_case_preempts(&deny, None);
         assert!(
-            preempted(&lines),
+            preempted,
             "disabled and quarantined together disable: {lines:?}"
         );
     }
