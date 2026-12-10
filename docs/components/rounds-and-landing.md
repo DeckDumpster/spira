@@ -43,7 +43,11 @@ the queued modes.
    screens it (is the bead really handed on, is the content already on the base, does a live dwarf still
    hold it) and puts a gate request in its gate queue. A green gate records the tip as certified. The same
    can be done directly with `queue submit`. A repository's pool is its beads that are submitted or
-   certified and not held; a tip that is still only submitted joins a round as a provisional member.
+   certified and not held; a tip that is still only submitted joins a round as a provisional member, unless
+   it changes a path its repository's gate owns: those registered with `spira-config repo own` and the `own`
+   lines of the landing ref's `gate.steps`. Such a tip joins only once its gate has passed it, whether the
+   batcher cuts the round or someone opens or stages it with `queue round`. The pass queues that gate for each
+   unheld submitted tip, so a deployment needs no producer of its own.
 
 3. **Screen.** [`sift`](../../sift/README.md) judges each pooled tip once per tip and base: does it still
    merge, is it a duplicate of another tip, is it stacked on something in rework, does it break a

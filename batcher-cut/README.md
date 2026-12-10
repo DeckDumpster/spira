@@ -155,7 +155,7 @@ out is removed.
 | `no-sift` | the tip has no sift pass | a sift pass at the tip |
 | `round-full` | the round reached its member cap | the next round |
 | `outside-feature` | the round is a feature round it is not part of | the next cut |
-| `gate-unjudged` | it changes the gate's own files and is not certified | its gate passing at the tip |
+| `gate-unjudged` | it is `SUBMITTED` and changes a path its gate owns (a path registered with `spira-config repo own`, or an `own` line of the landing ref's `gate.steps`), or what the gate owns or the diff could not be read | its gate passing at the tip; the landing pass queues that gate |
 | `blocked-not-in-force`, `in-force-unread` | the round-machinery rule above | a release carrying the blocker (or containing the commit the line names); for a blocker whose row names no commit, a claim on `queue round open` / `stage` (see [queue](../queue/README.md)) |
 | `uncertified` | `SUBMITTED` in a forge pool | its gate passing, or certifying nothing |
 | `round-held` | the round it would join merged nothing new last time | a new tip or a change of members |
