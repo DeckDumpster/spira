@@ -86,7 +86,9 @@ impl runtime::facts::FactSource for ContentFacts {
                 _ => None,
             };
             if word != "content" {
-                facts.reads.extend(self.store.fetch(task, std::slice::from_ref(ask))?.reads);
+                facts
+                    .reads
+                    .extend(self.store.fetch(task, std::slice::from_ref(ask))?.reads);
             }
             if let (decider::Ask::Read { fact, .. }, Some(text)) = (ask, fixture) {
                 facts.reads.insert(fact.clone(), text.clone());
@@ -101,10 +103,16 @@ impl runtime::facts::FactSource for ContentFacts {
 pub fn reads_against_declared(
     store: &testkit::lc_store::LcStore,
     declared: &task_declaration::Declaration,
-) -> (std::collections::BTreeSet<String>, std::collections::BTreeSet<String>) {
+) -> (
+    std::collections::BTreeSet<String>,
+    std::collections::BTreeSet<String>,
+) {
     let (read, _) = reads_and_undeclared(store, declared);
     assert!(!read.is_empty(), "no read recorded under {}", declared.name);
-    (read.into_iter().collect(), declared.reads.iter().cloned().collect())
+    (
+        read.into_iter().collect(),
+        declared.reads.iter().cloned().collect(),
+    )
 }
 
 /// [`registration`] for a decider whose `row.toml` is `row`: it journals and wakes on the stream
@@ -137,4 +145,74 @@ pub fn registration_with_row<D: decider::Decider + Default + 'static>(
         .map(|s| &*Box::leak(s.clone().into_boxed_str()))
         .collect();
     (declared.clone(), reg.with_signal_effects(&signal))
+}
+
+/// What the settings of a row built under test say: the config values it is pinned to and the
+/// directories its wakes are rooted at.
+pub struct Pins {
+    pub config: BTreeMap<String, String>,
+    pub run: std::path::PathBuf,
+    pub queue: std::path::PathBuf,
+    pub repo_map: std::path::PathBuf,
+}
+
+impl Pins {
+    pub fn of(config: &[(&str, &str)], run: &std::path::Path) -> Pins {
+        Pins {
+            config: config
+                .iter()
+                .map(|(k, v)| (k.to_string(), v.to_string()))
+                .collect(),
+            run: run.to_path_buf(),
+            queue: run.join("queue"),
+            repo_map: run.join("map"),
+        }
+    }
+}
+
+impl task_kernel::Settings for Pins {
+    fn task_config(&self) -> &BTreeMap<String, String> {
+        &self.config
+    }
+    fn run_dir(&self) -> &std::path::Path {
+        &self.run
+    }
+    fn queue_dir(&self) -> &std::path::Path {
+        &self.queue
+    }
+    fn repo_map(&self) -> &std::path::Path {
+        &self.repo_map
+    }
+    fn wiki(&self) -> &std::path::Path {
+        std::path::Path::new("")
+    }
+    fn observing(&self, _: &str) -> bool {
+        false
+    }
+}
+
+/// The wake the declaration and the decider `D` make together under `pins`: the store prefixes the
+/// declaration says wake it, the files, units and topics the decider watches, and its least gap.
+pub fn declared_wake<D: decider::Decider>(
+    declared: &task_declaration::Declaration,
+    pins: &Pins,
+) -> runtime::Wake {
+    let keys: Vec<&str> = declared.keys.iter().map(String::as_str).collect();
+    let units = task_kernel::decide::units::<D, _>(pins);
+    runtime::Wake {
+        reads: declared
+            .wakes
+            .iter()
+            .map(|p| &*Box::leak(p.clone().into_boxed_str()))
+            .collect(),
+        files: task_kernel::decide::watched::<D, _>(pins),
+        topics: D::TOPICS
+            .iter()
+            .map(|t| t.to_string())
+            .chain(units.iter().map(|u| spira_pub::units::filter(u)))
+            .collect(),
+        units,
+        min_gap_ms: task_kernel::decide::min_gap_ms::<D>(&keys, &pins.config),
+        ..Default::default()
+    }
 }

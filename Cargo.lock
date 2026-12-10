@@ -483,6 +483,7 @@ dependencies = [
  "serde_json",
  "sim",
  "source-watchers",
+ "spira-pub",
  "spira-test-id",
  "task-declaration",
  "task-kernel",
