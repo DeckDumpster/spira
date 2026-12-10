@@ -2635,7 +2635,6 @@ dependencies = [
  "duty",
  "incident",
  "install",
- "landing-pass",
  "mail",
  "ports",
  "reconciler",
@@ -4000,6 +3999,28 @@ dependencies = [
  "system-paths",
  "testkit",
  "tsd",
+]
+
+[[package]]
+name = "worker-git"
+version = "0.1.0"
+dependencies = [
+ "landing-pass",
+ "ports",
+ "round-vm",
+ "runtime",
+ "runtime-host",
+ "serde_json",
+ "spira-config",
+ "spira-otel",
+ "spira-pub",
+ "spira-runtime",
+ "spira-store",
+ "spira-test-id",
+ "tasks-sentinel",
+ "tasks-sweeps",
+ "testkit",
+ "toml",
 ]
 
 [[package]]

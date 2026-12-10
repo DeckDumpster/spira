@@ -42,8 +42,6 @@ pub struct Effects {
     /// The VM pool the cockpit document's VM rows are read from; none reads as an error row.
     pub vm_pool: Option<Arc<round_vm::pool::Pool>>,
     pub overrides_held: runtime_watchers::wiki_git::Held,
-    /// Where the gate worker's moves of the gate queue are said, built at its first use.
-    pub gate_say: OnceLock<landing_pass::gateq::Say>,
     /// The publisher of `ref/<repo>/<refname>` for the refs this process moves.
     pub refs: spira_pub::refs::RefBus,
     /// The publishers of `pr/<repo>/<n>`, one per task that reads a pull request.

@@ -1,0 +1,18 @@
+{
+  "program": "worker-git",
+  "effects": [
+    "gate.worker.observe",
+    "gate.worker.tip",
+    "gate.worker.claim",
+    "gate.worker.discard",
+    "gate.worker.recover",
+    "gate.worker.retain_output",
+    "gate.worker.complete",
+    "roundvm.section.observe",
+    "roundvm.section.publish"
+  ],
+  "default_answers": {
+    "gate.worker.observe": "{}",
+    "roundvm.section.observe": "{}"
+  }
+}

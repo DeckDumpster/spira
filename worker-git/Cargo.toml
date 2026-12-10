@@ -1,0 +1,48 @@
+[package]
+name = "worker-git"
+license.workspace = true
+version = "0.1.0"
+edition = "2021"
+publish = false
+autotests = false
+description = "worker-git — the worker program that moves gate jobs through the gate queue, reads branch tips and reads and publishes the VM pool's section for the scheduler: it blocks on a local socket, runs one effect per message and exits when the scheduler is gone."
+
+[package.metadata.spira]
+test-bins = ["worker-git"]
+
+[lib]
+name = "worker_git"
+path = "src/lib.rs"
+
+[[bin]]
+name = "worker-git"
+path = "src/main.rs"
+test = false
+
+[[test]]
+name = "it"
+path = "tests/it/main.rs"
+required-features = ["integration"]
+
+[features]
+integration = ["spira-test-id/integration", "testkit/integration", "landing-pass/integration", "ports/integration", "round-vm/integration", "runtime/integration", "spira-config/integration", "spira-otel/integration", "spira-pub/integration", "spira-store/integration", "tasks-sentinel/integration", "tasks-sweeps/integration", "spira-runtime/integration", "runtime-host/integration"]
+
+[dependencies]
+landing-pass = { path = "../landing-pass" }
+ports = { path = "../ports" }
+round-vm = { path = "../round-vm" }
+runtime = { path = "../runtime" }
+serde_json = { version = "1", features = ["preserve_order"] }
+spira-config = { path = "../spira-config" }
+spira-otel = { path = "../spira-otel" }
+spira-pub = { path = "../spira-pub" }
+spira-store = { path = "../spira-store" }
+tasks-sentinel = { path = "../tasks-sentinel" }
+tasks-sweeps = { path = "../tasks-sweeps" }
+
+[dev-dependencies]
+runtime-host = { path = "../runtime-host" }
+spira-runtime = { path = "../spira-runtime" }
+spira-test-id = { path = "../spira-test-id" }
+testkit = { path = "../testkit" }
+toml = "0.8"

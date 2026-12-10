@@ -1,8 +1,8 @@
 //! # roundvm.section
 //!
-//! Publishes the `VmPool/pool` section from inside the scheduler, in process: the `cert-pass`
-//! rows, the pool state file and the store over the scheduler's own `LcClient`, through the
-//! `round_vm::section` library. It starts no program.
+//! Publishes the `VmPool/pool` section: the `cert-pass` rows, the pool state file and the store,
+//! through the `round_vm::section` library. Its observe and publish run in the program that owns
+//! git, rounds and gates.
 //!
 //! Its files and the deadlines it arms wake it, at least [`CADENCE_MS`] apart. A tick measures
 //! the reading (the observe probe, memory only) and publishes it. A reading that differs from
@@ -226,12 +226,7 @@ impl<S: task_kernel::Settings + 'static, E: crate::Host> Row<S, E> {
         topics: &[],
         period: None,
         effects: EFFECTS,
-        runners: &[
-            (OBSERVE, |_, _, _| observe(crate::mail_tidy::wall_secs())),
-            (PUBLISH, |e, _, _| {
-                publish(crate::lc(e), crate::mail_tidy::wall_secs())
-            }),
-        ],
+        runners: &[],
         keys: &[KEYS],
         wake: task_kernel::wake::keep,
         build: |_| RoundvmSection::new().registration(),
