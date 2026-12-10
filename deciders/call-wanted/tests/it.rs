@@ -28,6 +28,8 @@ fn turn(store: &LcStore, claimable: &str) -> (TaskRig, task_declaration::Declara
             beads: String::new(),
             claimable: claimable.to_string(),
             by_id: None,
+            by_parent: None,
+            live: None,
         }));
     rig.tick(stream, tick).expect("the tick runs");
     (rig, declared)

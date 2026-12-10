@@ -17,7 +17,7 @@ const CLOSE: &str = "sentinel-pass.pilgrimage_close";
 
 #[test_id(tz5jfzg)]
 #[test]
-fn an_epic_whose_children_are_over_is_closed_once_after_their_rows_are_asked_for_by_id() {
+fn an_epic_whose_closed_children_the_open_list_omits_is_closed_once_after_they_and_their_rows_are_asked_for() {
     let store = LcStore::serving("pilgrimage-close-it");
     store.claimed("sp-unrelated", 1);
     let (declared, reg) = registration::<deciders::pilgrimage_close::Decide>(
@@ -36,21 +36,26 @@ fn an_epic_whose_children_are_over_is_closed_once_after_their_rows_are_asked_for
                 lc_socket: store.socket().to_path_buf(),
                 bound: FETCH_BOUND,
             },
-            beads: r#"[{"id":"sp-e","title":"The epic","issue_type":"epic","status":"open","labels":["spira-test"]},
-                       {"id":"sp-a","parent":"sp-e"},{"id":"sp-b","parent":"sp-e"}]"#
+            beads: r#"[{"id":"sp-e","title":"The epic","issue_type":"epic","status":"open","labels":["spira-test"]}]"#
                 .into(),
+            by_parent: Some(
+                r#"[{"id":"sp-a","parent":"sp-e","status":"closed"},{"id":"sp-b","parent":"sp-e","status":"closed"}]"#
+                    .into(),
+            ),
             claimable: String::new(),
+            live: None,
             by_id: Some(
                 r#"[{"bead_id":"sp-a","state":"LANDED"},{"bead_id":"sp-b","state":"LANDED"}]"#.into(),
             ),
         }))
         .double(BRANCHES, |_| Ok(r#"{"branches":{}}"#.into()))
         .double(CLOSE, |_| Ok(String::new()));
-    rig.tick(stream, tick.clone()).expect("the tick runs");
     let closes = |rig: &TaskRig| rig.requested().iter().filter(|q| q.name == CLOSE).count();
-    assert_eq!(closes(&rig), 0, "the children's rows are asked for first");
-    rig.advance(120_000).expect("the next turn runs");
-    rig.tick(stream, tick).expect("the tick runs again");
+    rig.tick(stream, tick.clone()).expect("the tick runs");
+    assert_eq!(closes(&rig), 0, "the epic's children are asked for first");
+    for _ in 0..3 {
+        rig.advance(1_000).expect("the next turn runs");
+    }
     let asked: Vec<_> = rig.requested().iter().filter(|q| q.name == CLOSE).collect();
     assert_eq!(asked.len(), 1, "{:?}", rig.requested());
     assert_eq!(asked[0].key, "sp-e");

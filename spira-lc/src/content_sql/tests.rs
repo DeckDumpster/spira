@@ -160,7 +160,7 @@ fn a_parent_list_finds_the_children_by_the_edge_index_and_reads_them_by_id() {
     )
     .unwrap();
     let seen = f.seen.lock().unwrap().clone();
-    assert_eq!(seen[0], "SELECT issue_id FROM `beads`.dependencies WHERE type = 'parent-child' AND depends_on_issue_id = 'sp-e'");
+    assert_eq!(seen[0], "SELECT issue_id FROM `beads`.dependencies WHERE type = 'parent-child' AND depends_on_issue_id IN ('sp-e')");
     assert!(
         seen[1].contains("FROM `beads`.issues WHERE") && seen[1].contains("id IN ('sp-a','sp-b')"),
         "{}",
@@ -176,6 +176,26 @@ fn a_parent_list_finds_the_children_by_the_edge_index_and_reads_them_by_id() {
         "a parent list hides the types a list hides: {}",
         seen[1]
     );
+}
+
+#[test_id(tij94kv)]
+#[test]
+fn a_list_of_parents_finds_the_children_of_each_in_one_read() {
+    let f = Fake {
+        issues: vec![issue("sp-a", "A")],
+        reply: Mutex::new(vec![json!({ "issue_id": "sp-a" })]),
+        ..Fake::default()
+    };
+    answer(
+        &f,
+        DB,
+        &v(&[
+            "list", "--all", "--limit", "0", "--brief", "--json", "--parent", "sp-e,sp-f",
+        ]),
+    )
+    .unwrap();
+    let seen = f.seen.lock().unwrap().clone();
+    assert_eq!(seen[0], "SELECT issue_id FROM `beads`.dependencies WHERE type = 'parent-child' AND depends_on_issue_id IN ('sp-e','sp-f')");
 }
 
 #[test_id(t8uta4v)]

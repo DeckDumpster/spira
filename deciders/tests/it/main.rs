@@ -72,6 +72,11 @@ pub struct ContentFacts {
     /// The rows `list --ids` answers, where the test has no terminal row to ask the store for: the
     /// store reaches a terminal state only through the content store as well.
     pub by_id: Option<String>,
+    /// The rows `content list --parent` answers: children the open list omits.
+    pub by_parent: Option<String>,
+    /// The rows `list --live` answers where the test needs rows the lifecycle machine never
+    /// produces; the store is still asked, so its prefixes are recorded.
+    pub live: Option<String>,
 }
 
 impl runtime::facts::FactSource for ContentFacts {
@@ -90,10 +95,16 @@ impl runtime::facts::FactSource for ContentFacts {
                 &ask,
                 decider::Ask::Read { argv, .. } if argv.get(1) == Some(&decider::Arg::text("--ids"))
             );
+            let by_parent = matches!(
+                &ask,
+                decider::Ask::Read { argv, .. } if argv.contains(&decider::Arg::text("--parent"))
+            );
             let fixture = match word {
+                "content" if by_parent => self.by_parent.as_ref().or(Some(&self.beads)),
                 "content" => Some(&self.beads),
                 "claimable" => Some(&self.claimable),
                 "list" if by_id => self.by_id.as_ref(),
+                "list" => self.live.as_ref(),
                 _ => None,
             };
             if word != "content" {

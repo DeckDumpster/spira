@@ -16,6 +16,7 @@ pub const NAME: &str = "pilgrimage-close";
 const ROWS: &str = "rows";
 const TERMINAL: &str = "terminal";
 const BEADS: &str = "beads";
+const KIDS: &str = "kids";
 /// The fact `source-disk` publishes: each live push-mode `spira/<bead>` branch.
 pub const BRANCHES: &str = "push-branches.read";
 pub const CLOSE: &str = "sentinel-pass.pilgrimage_close";
@@ -32,11 +33,13 @@ pub struct Seen {
     pub branches: BTreeMap<String, Vec<String>>,
 }
 
-/// What is carried: the epics already announced, and the ids the next read of terminal rows asks for.
+/// What is carried: the epics already announced, the epics whose children the next read asks
+/// for, and the ids the next read of terminal rows asks for.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Carry {
     pub announced: Vec<String>,
+    pub parents: String,
     pub asking: String,
 }
 
@@ -44,6 +47,7 @@ impl Default for Carry {
     fn default() -> Self {
         Carry {
             announced: vec![],
+            parents: NO_IDS.to_string(),
             asking: NO_IDS.to_string(),
         }
     }
@@ -92,6 +96,8 @@ impl Default for Decide {
         let text = |words: &[&str]| words.iter().map(|w| Arg::text(w)).collect::<Vec<_>>();
         let mut ids = text(&["list", "--ids"]);
         ids.push(Arg::carried("/asking", NO_IDS)); // not a path: a JSON pointer into the carry
+        let mut kids = text(&["content", "list", "--all", "--limit", "0", "--brief", "--json", "--parent"]);
+        kids.push(Arg::carried("/parents", NO_IDS));
         Decide {
             asks: vec![
                 Ask::read(ROWS, text(&["list", "--live"])),
@@ -100,6 +106,7 @@ impl Default for Decide {
                     BEADS,
                     text(&["content", "list", "--limit", "0", "--brief", "--json"]),
                 ),
+                Ask::read(KIDS, kids),
                 Ask::Published { fact: BRANCHES },
             ],
         }
@@ -144,6 +151,17 @@ pub fn epics(beads: &[Bead], labels: &[String], state: &dyn Fn(&str) -> Option<S
         .collect()
 }
 
+/// The open epics carrying every label of `labels`, comma-joined: whose children, closed ones
+/// included, the next read asks for.
+pub fn parents_of(beads: &[Bead], labels: &[String]) -> String {
+    let ids: Vec<String> = epics(beads, labels, &|_| None).into_iter().map(|e| e.id).collect();
+    if ids.is_empty() {
+        NO_IDS.to_string()
+    } else {
+        ids.join(",")
+    }
+}
+
 impl Decide {
     fn woke(&self, input: &Input<'_, Carry, Config>) -> Decision<Carry> {
         let (now_ms, config, carried) = (input.now_ms, input.config, input.carried);
@@ -157,12 +175,25 @@ impl Decide {
                 parse_rows(facts.read(ROWS)?)?,
                 parse_rows(facts.read(TERMINAL)?)?,
                 parse_beads(facts.read(BEADS)?)?,
+                parse_beads(facts.read(KIDS)?)?,
                 facts.published::<Seen>(BRANCHES)?,
             ))
         });
-        let Ok((live, terminal, beads, seen)) = read else {
+        let Ok((live, terminal, mut beads, kids, seen)) = read else {
             return idle(carried.clone(), now_ms + EVERY_MS);
         };
+        let parents = parents_of(&beads, &config.epics);
+        if parents != carried.parents {
+            return idle(
+                Carry {
+                    parents,
+                    ..carried.clone()
+                },
+                now_ms + REREAD_MS,
+            );
+        }
+        let have: BTreeSet<String> = beads.iter().map(|b| b.id.clone()).collect();
+        beads.extend(kids.into_iter().filter(|b| !have.contains(&b.id)));
         let live_ids: BTreeSet<&str> = live.iter().map(|r| r.bead_id.as_str()).collect();
         let wanted: BTreeSet<String> = epics(&beads, &config.epics, &|_| None)
             .into_iter()
@@ -320,11 +351,16 @@ mod tests {
     }
 
     fn turn_with(config: &Config, live: &str, terminal: &str, beads: &str, branches: &str, carried: &Carry) -> Decision<Carry> {
+        turn_kids(config, live, terminal, beads, "[]", branches, carried)
+    }
+
+    fn turn_kids(config: &Config, live: &str, terminal: &str, beads: &str, kids: &str, branches: &str, carried: &Carry) -> Decision<Carry> {
         let facts = Facts {
             reads: [
                 (ROWS.to_string(), live.to_string()),
                 (TERMINAL.to_string(), terminal.to_string()),
                 (BEADS.to_string(), beads.to_string()),
+                (KIDS.to_string(), kids.to_string()),
             ]
             .into(),
             published: [(BRANCHES.to_string(), branches.to_string())].into(),
@@ -342,6 +378,7 @@ mod tests {
 
     fn known(asking: &str) -> Carry {
         Carry {
+            parents: "sp-e".into(),
             asking: asking.into(),
             ..Carry::default()
         }
@@ -392,7 +429,7 @@ mod tests {
         let working = r#"[{"bead_id":"sp-b","state":"WORKING"}]"#;
         assert!(closes(&turn(working, TERMINAL_A, &seen(&[]), &known("sp-a"))).is_empty());
         let childless = r#"[{"id":"sp-e","issue_type":"epic","status":"open","labels":["spira"]}]"#;
-        let d = turn_with(&config(), "[]", "[]", childless, &seen(&[]), &Carry::default());
+        let d = turn_with(&config(), "[]", "[]", childless, &seen(&[]), &known(NO_IDS));
         assert!(closes(&d).is_empty());
         let other = r#"[{"id":"sp-e","issue_type":"epic","status":"open","labels":["other"]},{"id":"sp-a","parent":"sp-e"}]"#;
         let d = turn_with(&config(), "[]", r#"[{"bead_id":"sp-a","state":"LANDED"}]"#, other, &seen(&[]), &known("sp-a"));
@@ -452,7 +489,7 @@ mod tests {
     #[test_id(tlj6uj1)]
     #[test]
     fn the_terminal_rows_of_a_new_epics_children_are_asked_for_and_nothing_is_decided_before_them() {
-        let d = turn(LIVE_ONE, "[]", &seen(&[]), &Carry::default());
+        let d = turn(LIVE_ONE, "[]", &seen(&[]), &known(NO_IDS));
         assert!(closes(&d).is_empty());
         assert_eq!(d.carry.asking, "sp-a");
         assert_eq!(d.next_wake_ms, Some(NOW_MS + REREAD_MS));
@@ -471,6 +508,22 @@ mod tests {
         assert!(closes(&d).is_empty());
     }
 
+    #[test_id(txg9aij)]
+    #[test]
+    fn the_children_of_a_new_epic_are_asked_for_by_parent_and_a_closed_one_the_open_list_omits_still_counts() {
+        let epic_only = r#"[{"id":"sp-e","title":"The epic","issue_type":"epic","status":"open","labels":["spira"]}]"#;
+        let kids = r#"[{"id":"sp-a","parent":"sp-e","status":"closed"},{"id":"sp-b","parent":"sp-e","status":"closed"}]"#;
+        let first = turn_kids(&config(), "[]", "[]", epic_only, kids, &seen(&[]), &Carry::default());
+        assert!(closes(&first).is_empty());
+        assert_eq!((first.carry.parents.as_str(), first.next_wake_ms), ("sp-e", Some(NOW_MS + REREAD_MS)));
+        let second = turn_kids(&config(), "[]", "[]", epic_only, kids, &seen(&[]), &first.carry);
+        assert_eq!(second.carry.asking, "sp-a,sp-b");
+        let terminal = r#"[{"bead_id":"sp-a","state":"LANDED"},{"bead_id":"sp-b","state":"LANDED"}]"#;
+        let third = turn_kids(&config(), "[]", terminal, epic_only, kids, &seen(&[]), &second.carry);
+        assert_eq!(closes(&third).len(), 1);
+        assert_eq!(closes(&third)[0].1["total"], 2);
+    }
+
     #[test_id(tki61df)]
     #[test]
     fn the_watchers_are_the_configured_ones_else_the_operator_and_unreadable_facts_decide_nothing() {
@@ -485,7 +538,7 @@ mod tests {
         assert_eq!(both("a, b", "op").watchers, ["a", "b"]);
         assert_eq!(both("", "op").watchers, ["op"]);
         assert_eq!(both("", "op").epics, ["spira", "extra"]);
-        let carried = Carry { announced: vec!["sp-x".into()], asking: "sp-a".into() };
+        let carried = Carry { announced: vec!["sp-x".into()], ..known("sp-a") };
         for (live, branches) in [("no", seen(&[])), (LIVE_ONE, "no".to_string())] {
             let d = turn(live, TERMINAL_A, &branches, &carried);
             assert!(closes(&d).is_empty());

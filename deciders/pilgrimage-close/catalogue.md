@@ -2,7 +2,7 @@
 
 **Trigger:** A change under `lifecycle/` or `planning/`, and its own wake every two minutes
 
-**Reads:** The live lifecycle rows, the open content rows, the rows of the epics' children by id, and the `push-branches.read` fact of `source-disk`: each live push-mode `spira/<bead>` branch and the repository holding it
+**Reads:** The live lifecycle rows, the open content rows, the epics' children by parent (closed ones too), the rows of those children by id, and the `push-branches.read` fact of `source-disk`: each live push-mode `spira/<bead>` branch and the repository holding it
 
 **Writes or publishes:** `sentinel-pass.pilgrimage_close` once for each complete epic
 

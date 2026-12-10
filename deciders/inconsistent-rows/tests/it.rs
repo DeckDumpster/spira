@@ -8,24 +8,34 @@ use runtime::taskrig::TaskRig;
 use runtime_host::facts::{StoreFacts, FETCH_BOUND};
 use testkit::lc_store::LcStore;
 
-use super::{reads_against_declared, registration};
+use super::{reads_against_declared, registration, ContentFacts};
 
 const DECLARATION: &str = include_str!("../task.toml");
 
+const ROWS: &str = r#"[
+    {"bead_id":"sp-first","state":"WORKING"},
+    {"bead_id":"sp-second","state":"READY","holder":"dwarf-1"},
+    {"bead_id":"sp-third","state":"SUBMITTED","holder":"dwarf-2"}]"#;
+
 #[test_id(txlh1pp)]
 #[test]
-fn a_turn_over_a_store_of_consistent_rows_records_no_finding_and_reads_only_what_the_declaration_names(
-) {
+fn a_working_row_with_no_holder_and_a_ready_row_with_one_are_carried_as_findings_once() {
     let store = LcStore::serving("inconsistent-rows-it");
-    store.claimed("sp-first", 1);
-    store.ok(&["create-bead", "sp-second", "--repo", "spira", "--ready"]);
+    store.claimed("sp-unrelated", 1);
     let (declared, reg) = registration::<deciders::inconsistent_rows::Decide>(DECLARATION, &[]);
     let (_, stream, tick) = task_kernel::decide::boot(&declared.name);
     let mut rig = TaskRig::new(1, reg)
         .expect("the row boots")
-        .with_facts(Arc::new(StoreFacts {
-            lc_socket: store.socket().to_path_buf(),
-            bound: FETCH_BOUND,
+        .with_facts(Arc::new(ContentFacts {
+            store: StoreFacts {
+                lc_socket: store.socket().to_path_buf(),
+                bound: FETCH_BOUND,
+            },
+            beads: "[]".into(),
+            claimable: String::new(),
+            by_id: None,
+            by_parent: None,
+            live: Some(ROWS.into()),
         }));
     rig.tick(stream, tick).expect("the tick runs");
     assert!(rig.requested().is_empty(), "{:?}", rig.requested());
@@ -34,7 +44,11 @@ fn a_turn_over_a_store_of_consistent_rows_records_no_finding_and_reads_only_what
         .into_iter()
         .filter(|e| e.kind.tag == "inconsistent-rows.state")
         .collect();
-    assert!(carried.is_empty(), "{carried:?}");
+    assert_eq!(carried.len(), 1, "{carried:?}");
+    let body = format!("{:?}", carried[0]);
+    assert!(body.contains("sp-first") && body.contains("WORKING with no holder"), "{body}");
+    assert!(body.contains("sp-second") && body.contains("READY with a holder still set"), "{body}");
+    assert!(!body.contains("sp-third"), "a submitted row keeps its holder: {body}");
     let (read, declared) = reads_against_declared(&store, &declared);
     assert_eq!(read, declared);
 }

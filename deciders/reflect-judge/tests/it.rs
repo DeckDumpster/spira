@@ -40,6 +40,8 @@ fn a_stuck_plan_is_judged_once_with_its_open_beads_and_the_store_records_only_th
                 .into(),
             claimable: r#"{"content_error":null,"beads":[]}"#.into(),
             by_id: None,
+            by_parent: None,
+            live: None,
         }))
         .double(REFLECT, |_| Ok(String::new()));
     rig.tick(stream, tick.clone()).expect("the tick runs");

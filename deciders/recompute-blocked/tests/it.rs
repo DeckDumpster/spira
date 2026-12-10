@@ -42,6 +42,8 @@ fn a_plan_whose_ready_rows_the_claim_view_calls_blocked_is_asked_to_recompute_an
                 {"bead_id":"sp-a","verdict":"blocked","blocker":"sp-z","content":{"labels":["spira-test","plan"]}}]}"#
                 .into(),
             by_id: None,
+            by_parent: None,
+            live: None,
         }))
         .double(RECOMPUTE, |_| Ok(String::new()));
     rig.tick(stream, tick).expect("the tick runs");

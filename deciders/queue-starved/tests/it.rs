@@ -39,6 +39,8 @@ fn a_queue_of_ten_ready_rows_three_held_is_one_starved_event_and_the_store_recor
             beads: "[]".into(),
             claimable: String::new(),
             by_id: None,
+            by_parent: None,
+            live: None,
         }))
         .double(MARKERS, |_| Ok(r#"{"report_secs":3600,"markers":{}}"#.into()))
         .double(INCIDENT, |_| Ok(String::new()));

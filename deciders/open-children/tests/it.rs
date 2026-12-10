@@ -39,6 +39,8 @@ fn a_ready_parent_with_a_ready_child_is_labelled_and_the_store_records_only_the_
                 .into(),
             claimable: String::new(),
             by_id: None,
+            by_parent: None,
+            live: None,
         }))
         .double(LABEL, |_| Ok(String::new()));
     rig.tick(stream, tick).expect("the tick runs");
