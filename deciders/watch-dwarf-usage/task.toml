@@ -1,0 +1,4 @@
+name = "watch.dwarf_usage"
+mode = "act"
+effects = ["watch.dwarf_usage.sample"]
+keys = ["SPIRA_RUNTIME_DWARF_USAGE_SECS", "SPIRA_METRICS_ENDPOINT"]

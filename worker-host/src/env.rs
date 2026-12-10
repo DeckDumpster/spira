@@ -26,7 +26,7 @@ pub struct Env {
     /// Where the samplers read the cgroup counters, the process table and the disks.
     pub usage_roots: runtime::usage::Roots,
     /// The unit counters the previous `watch.unit_usage.sample` saw, and the totals so far.
-    pub unit_usage: Mutex<tasks_alert::watch_unit_usage::Tracker>,
+    pub unit_usage: Mutex<crate::unit_usage::Tracker>,
     /// The filing hosts' outboxes, over ssh, and the store's beads.
     pub filings: Box<dyn filings_collect::World + Send + Sync>,
 }
