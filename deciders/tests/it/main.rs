@@ -26,5 +26,11 @@ pub fn registration<D: decider::Decider + Default + 'static>(
         &declared.effects.iter().map(String::as_str).collect::<Vec<_>>(),
         &config,
     );
+    let signal: Vec<&'static str> = declared
+        .signal
+        .iter()
+        .map(|s| &*Box::leak(s.clone().into_boxed_str()))
+        .collect();
+    let reg = reg.with_signal_effects(&signal);
     (declared, reg)
 }

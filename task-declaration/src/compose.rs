@@ -50,7 +50,7 @@ pub fn rows_source(krate: &str, deciders: &[&Declaration]) -> Result<String, Str
              \x20           name: {name:?},\n\
              \x20           reads: {reads},\n\
              \x20           plane: runtime::Plane::Work,\n\
-             \x20           signal: &[],\n\
+             \x20           signal: {signal},\n\
              \x20           boot: || task_kernel::decide::boot({name:?}),\n\
              \x20           cadence_ms: |s| task_kernel::decide::min_gap_ms::<{krate}::{module}::Decide>({name:?}, {keys}, task_kernel::Settings::task_config(s)),\n\
              \x20           files: task_kernel::decide::watched::<{krate}::{module}::Decide, S>,\n\
@@ -66,6 +66,7 @@ pub fn rows_source(krate: &str, deciders: &[&Declaration]) -> Result<String, Str
              \x20       }},",
             name = d.name,
             effects = list(&d.effects),
+            signal = list(&d.signal),
             keys = list(&d.keys),
             module = module_ident(dir),
         )
@@ -73,4 +74,31 @@ pub fn rows_source(krate: &str, deciders: &[&Declaration]) -> Result<String, Str
     }
     out.push_str("    ];\n}\n");
     Ok(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn decider(text: &str) -> Declaration {
+        let mut d = crate::parse(text).unwrap();
+        d.path = std::path::PathBuf::from("deciders/x/task.toml");
+        d
+    }
+
+    #[test_id(tbrm26h)]
+    #[test]
+    fn a_deciders_row_carries_the_signal_effects_its_declaration_names_and_none_otherwise() {
+        let with = decider(
+            "name = \"x\"\nmode = \"act\"\neffects = [\"p.ask\", \"p.read\"]\nsignal = [\"p.ask\"]\n",
+        );
+        let without = decider("name = \"x\"\nmode = \"act\"\neffects = [\"p.ask\"]\n");
+        let rows = |d: &Declaration| rows_source("deciders", &[d]).unwrap();
+        assert!(
+            rows(&with).contains("signal: &[\"p.ask\"],"),
+            "{}",
+            rows(&with)
+        );
+        assert!(rows(&without).contains("signal: &[],"));
+    }
 }

@@ -99,6 +99,23 @@ fn the_messages_the_rows_send_are_the_ones_their_declarations_name_for_the_progr
     );
 }
 
+#[test_id(te3b3l9)]
+#[test]
+fn the_ask_a_declaration_names_as_signal_is_let_through_a_halt_and_the_fact_read_is_not() {
+    use runtime::event::Plane;
+    let (declared, reg) = registration::<deciders::inbox_backlog::Decide>(BACKLOG, &[("SPIRA_NOTIFY_AGE", "60")]);
+    assert_eq!(declared.signal, [ASK]);
+    assert_eq!(reg.plane_of(ASK), Plane::Signal);
+    assert_eq!(reg.plane_of(ROWS), Plane::Work);
+    let undeclared = task_kernel::decide::registration::<deciders::inbox_backlog::Decide>(
+        &declared.name,
+        &["SPIRA_NOTIFY_AGE"],
+        &[ROWS, ASK],
+        &[("SPIRA_NOTIFY_AGE".to_string(), "60".to_string())].into(),
+    );
+    assert_eq!(undeclared.plane_of(ASK), Plane::Work);
+}
+
 #[test_id(tipvz38)]
 #[test]
 fn a_log_row_whose_unread_lines_pass_the_notify_age_gets_one_backlog_ask() {
