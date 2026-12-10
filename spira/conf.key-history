@@ -909,3 +909,5 @@ default_watchers
 deploy_adapter
 tailscale
 deploy_ready_secs
+container_backend
+docker_host

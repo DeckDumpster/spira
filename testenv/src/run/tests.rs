@@ -1144,6 +1144,23 @@ mod admission_wait {
         policy: &PolicyReader,
         flags: &[&str],
     ) -> ForeignRun {
+        let rt = FakeRuntime::new();
+        let mut run = foreign_run_via(name, tier_extra, deny, more_env, host, policy, flags, &rt);
+        run.calls = rt.once_calls.lock().unwrap().clone();
+        run
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn foreign_run_via(
+        name: &str,
+        tier_extra: &str,
+        deny: Option<&str>,
+        more_env: &[(&str, &str)],
+        host: &dyn crate::tierhost::TierHost,
+        policy: &PolicyReader,
+        flags: &[&str],
+        rt: &dyn ContainerRuntime,
+    ) -> ForeignRun {
         let root = testkit::TempDir::new(name);
         let (repo, harness, owner) = (root.join("repo"), root.join("harness"), root.join("owner"));
         for d in [&repo.join(".spira"), &harness.join("spira"), &owner] {
@@ -1184,11 +1201,10 @@ mod admission_wait {
         let envf = |k: &str| env.get(k).cloned();
         let out = |l: &str| lines.lock().unwrap().push(l.to_string());
         let sleep = |_: Duration| {};
-        let rt = FakeRuntime::new();
         let exe = root.join("runner-exe");
         fs::write(&exe, b"runner").unwrap();
         let deps = Deps {
-            rt: &rt,
+            rt,
             tier_host: host,
             builder: &NoBuild,
             harness: Harness {
@@ -1218,11 +1234,10 @@ mod admission_wait {
             .collect();
         execute(parse(&argv).unwrap(), &deps);
         let seen = lines.lock().unwrap().join("\n");
-        let calls = rt.once_calls.lock().unwrap().clone();
         ForeignRun {
             root,
             seen,
-            calls,
+            calls: Vec::new(),
             deny_file,
         }
     }

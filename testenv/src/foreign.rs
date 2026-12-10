@@ -4,7 +4,6 @@
 //! way the gate string lives in `gate.steps`: the entry changes in the same commit as the
 //! code it tests.
 
-use spira_config::bounded::Counted as _;
 use std::collections::BTreeMap;
 use std::ffi::{CStr, CString};
 use std::os::unix::ffi::OsStrExt;
@@ -412,6 +411,7 @@ pub struct Cache {
     share: Option<Share>,
     poll: Duration,
     clock: Arc<dyn ports::Clock>,
+    remover: crate::runtime::TreeRemover,
 }
 
 /// Milliseconds since it was made, on the monotonic clock.
@@ -456,29 +456,18 @@ pub struct Bound {
 /// How old an unreferenced run directory must be before the reaper takes it: past any tier's cap.
 pub const STALE_RUN_AGE: Duration = Duration::from_secs(3600);
 
-/// Remove a run directory, falling back to `podman unshare` for overlay workdirs owned by the
-/// container's user namespace. True when nothing is left.
+/// Remove a run directory, handing what a plain removal cannot take to Podman's user namespace.
+/// True when nothing is left.
 pub fn remove_run_dir(run: &Path) -> bool {
-    let _ = std::fs::remove_dir_all(run);
-    if !run.exists() {
-        return true;
-    }
-    // batch-job: removing a multi-gigabyte run directory takes as long as its size
-    match crate::util::podman_command_from_env() {
-        Ok(mut c) => {
-            let _ = c.args(["unshare", "rm", "-rf"]).arg(run).counted().status();
-        }
-        Err(e) => eprintln!("testenv: {e}; {} left in place", run.display()),
-    }
-    !run.exists()
+    (crate::runtime::podman_tree_remover())(run)
 }
 
 /// Removes the run directory on every exit from a tier's run, including a panic.
-struct RunDirGuard(PathBuf);
+struct RunDirGuard(PathBuf, crate::runtime::TreeRemover);
 
 impl Drop for RunDirGuard {
     fn drop(&mut self) {
-        remove_run_dir(&self.0);
+        (self.1)(&self.0);
     }
 }
 
@@ -550,7 +539,17 @@ impl Cache {
             share: None,
             poll: LOCK_POLL,
             clock: Arc::new(Monotonic(Instant::now())),
+            remover: crate::runtime::podman_tree_remover(),
         }
+    }
+
+    /// Run directories are removed by `remover`: the selected backend's, not Podman's.
+    pub fn removing_with(self, remover: crate::runtime::TreeRemover) -> Cache {
+        Cache { remover, ..self }
+    }
+
+    fn remove(&self, run: &Path) -> bool {
+        (self.remover)(run)
     }
 
     pub fn polled(self, poll: Duration) -> Cache {
@@ -604,6 +603,7 @@ impl Cache {
                 share: None,
                 poll: self.poll,
                 clock: self.clock.clone(),
+                remover: self.remover.clone(),
             };
             let Some(_ex) = other.flock(libc::LOCK_EX) else {
                 continue;
@@ -717,11 +717,11 @@ impl Cache {
                 }
             }
             None => {
-                remove_run_dir(&run);
+                self.remove(&run);
             }
         }
         if std::fs::create_dir_all(&upper).is_err() || std::fs::create_dir_all(&work).is_err() {
-            remove_run_dir(&run);
+            self.remove(&run);
             return Err("cache-dir");
         }
         Ok(Attached {
@@ -779,7 +779,7 @@ impl Cache {
             }
             None => log(&format!("{cname}: warm cache publish skipped: the lock is held by a running tier (not a verdict)")),
         }
-        remove_run_dir(&run);
+        self.remove(&run);
     }
 }
 
@@ -937,7 +937,7 @@ impl TierRun<'_> {
                 self.cache.publish(&sh.key, self.log);
             }
             (false, _) => {
-                remove_run_dir(&dir);
+                self.cache.remove(&dir);
             }
         }
     }
@@ -983,7 +983,7 @@ impl TierRun<'_> {
             .cache
             .share
             .is_none()
-            .then(|| RunDirGuard(self.cache.run_dir(&cname)));
+            .then(|| RunDirGuard(self.cache.run_dir(&cname), self.cache.remover.clone()));
         if let Err(e) = tier.verify_fixtures() {
             (self.log)(&format!("{name}: {e}; the check did not start"));
             return (Outcome::Fault("fixture"), t0.elapsed().as_secs());
@@ -1043,7 +1043,11 @@ impl TierRun<'_> {
                 (self.log)(&format!("{name}: {cname} is not recorded for its session ({e}); the session's end will not find it"));
             }
         }
-        let rc = self.rt.run_once(&req).rc;
+        let ran = self.rt.run_once(&req);
+        let rc = ran.rc;
+        if rc == crate::runtime::RC_BACKEND {
+            (self.log)(&format!("{name}: {}", ran.output.trim()));
+        }
         running.step(&merge_step(rc, t0.elapsed().as_secs()));
         self.rt.purge(&cname);
         if let Some((run, _)) = self.session {
@@ -1056,7 +1060,7 @@ impl TierRun<'_> {
             if rc == 0 {
                 self.cache.publish(&cname, self.log);
             } else {
-                remove_run_dir(&self.cache.run_dir(&cname));
+                self.cache.remove(&self.cache.run_dir(&cname));
             }
         }
         let outcome = match rc {
@@ -1064,6 +1068,7 @@ impl TierRun<'_> {
             RC_DEADLINE => Outcome::Fault("deadline-suites"),
             RC_CANCELLED => Outcome::Fault("cancelled"),
             RC_PODMAN => Outcome::Fault("container-run"),
+            crate::runtime::RC_BACKEND => Outcome::Fault("container-backend"),
             _ => Outcome::Red,
         };
         (outcome, t0.elapsed().as_secs())
@@ -1333,7 +1338,7 @@ mod tests {
         let tmp = testkit::TempDir::new("foreign-guard");
         let root = tmp.path().to_path_buf();
         let d = run_dir_in(&root, "x");
-        drop(RunDirGuard(d.clone()));
+        drop(RunDirGuard(d.clone(), crate::runtime::podman_tree_remover()));
         assert!(!d.exists());
     }
 
