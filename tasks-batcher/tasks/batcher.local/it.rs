@@ -351,8 +351,10 @@ fn a_tick_after_a_restart_hands_the_observe_every_store_read_the_decider_declare
     let mut rig = rig(&store, None);
     let (_, stream, tick) = bl::boot();
     rig.tick(stream, tick.clone()).expect("the first tick runs");
-    rig.reopen(bl::registration(pinned())).expect("the row boots again");
-    rig.tick(stream, tick).expect("the tick after the restart runs");
+    rig.reopen(bl::registration(pinned()))
+        .expect("the row boots again");
+    rig.tick(stream, tick)
+        .expect("the tick after the restart runs");
     let observed = last_observe(&rig);
     assert!(observed.pool.is_some(), "{observed:?}");
     assert!(observed.batches.is_some(), "{observed:?}");
