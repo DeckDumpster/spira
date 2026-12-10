@@ -191,6 +191,11 @@ pub const REFLECT: &str = "sentinel-pass.reflect";
 pub const PHASE_METRIC: &str = "sentinel-pass.phase_metric";
 pub const ALARM: &str = deciders::sentinel_wire::ALARM;
 pub const THROTTLE: &str = deciders::sentinel_wire::THROTTLE;
+pub const CONDITION: &str = deciders::host_checks_wire::CONDITION;
+pub const UNIT_RESTART: &str = deciders::host_checks_wire::UNIT_RESTART;
+pub const SCCACHE_NOTE: &str = deciders::host_checks_wire::SCCACHE_NOTE;
+pub const DEPLOY: &str = deciders::host_checks_wire::DEPLOY;
+pub const HOST_SECTION: &str = deciders::host_checks_wire::HOST_SECTION;
 
 /// `OnUnitActiveSec=2min`. The task row has no first-boot delay, so the old timer's
 /// `OnBootSec=180s` is not modelled: the boot tick arms the first pass one cadence later.
@@ -220,6 +225,11 @@ pub const ACTS: &[(&str, u64)] = &[
     (PHASE_METRIC, 1_000),
     (ALARM, deciders::sentinel_wire::ACT_DEADLINE_MS),
     (THROTTLE, deciders::sentinel_wire::ACT_DEADLINE_MS),
+    (CONDITION, deciders::sentinel_wire::ACT_DEADLINE_MS),
+    (UNIT_RESTART, deciders::sentinel_wire::ACT_DEADLINE_MS),
+    (SCCACHE_NOTE, deciders::sentinel_wire::ACT_DEADLINE_MS),
+    (DEPLOY, deciders::host_checks_wire::DEPLOY_DEADLINE_MS),
+    (HOST_SECTION, deciders::sentinel_wire::ACT_DEADLINE_MS),
 ];
 /// Hand-offs decide returns as acts that are emitted, not run: CHECK 7 wants a call.
 pub const EMITS: &[EventKindTag] = &[CALL_WANTED];
@@ -245,6 +255,11 @@ pub const EFFECTS: &[&str] = &[
     PHASE_METRIC,
     ALARM,
     THROTTLE,
+    CONDITION,
+    UNIT_RESTART,
+    SCCACHE_NOTE,
+    DEPLOY,
+    HOST_SECTION,
 ];
 pub const KEYS: &[&str] = &[
     "SPIRA_RUN",
@@ -2496,6 +2511,85 @@ fn set_stamp(stamp: &std::path::Path, input: &str) -> Result<String, String> {
     }
 }
 
+/// `sentinel-pass.condition`: a host check's standing condition raised unless an unfinished bead
+/// holds it, or a cleared one ended with the beads that held it.
+pub fn condition<E: Host>(e: &E, input: &str) -> Result<String, String> {
+    use deciders::host_checks_wire::{CondAct, DEDUPED, HELD, NOTED};
+    use watchtower::conditions::{self, Raised};
+    let act: CondAct = serde_json::from_str(input).map_err(|e| format!("{CONDITION}: {e}"))?;
+    let lc = LcClient::configured()?;
+    match act {
+        CondAct::Raise {
+            reference,
+            title,
+            body,
+            priority,
+            cause,
+            ..
+        } => {
+            let cfg = spira_config::process::cfg;
+            let f = watchtower::incident::Finding::new(
+                &cfg("SPIRA_DB")?,
+                &cfg("SPIRA_HOME_REPO")?,
+                &title,
+                &body,
+            )
+            .priority(priority)
+            .reference(&reference)
+            .cause(cause);
+            Ok(match conditions::raise(&lc, &f)? {
+                Raised::Noted => NOTED,
+                Raised::Deduped => DEDUPED,
+                Raised::Held => HELD,
+            }
+            .to_string())
+        }
+        CondAct::Clear { reference, .. } => {
+            let lc_bin = spira_store::lifecycle_row::lc_bin()?;
+            conditions::clear(e.run_dir(), &lc, &lc_bin, &reference)?;
+            Ok(format!("{reference} cleared"))
+        }
+    }
+}
+
+/// `sentinel-pass.unit_restart`: one unit restarted through the host's unit manager.
+pub fn unit_restart<E: Host>(e: &E, input: &str) -> Result<String, String> {
+    let r: deciders::host_checks_wire::Restart =
+        serde_json::from_str(input).map_err(|e| format!("{UNIT_RESTART}: {e}"))?;
+    e.units()
+        .ok_or("no unit manager configured")?
+        .restart(&units::UnitHandle::named(&r.unit))
+        .map(|()| format!("{} restarted", r.unit))
+        .map_err(|e| format!("{UNIT_RESTART}: {}: {}", r.unit, e.0))
+}
+
+/// `sentinel-pass.sccache_note`: the sccache server's health in the gate-death ledger.
+pub fn sccache_note<E: Host>(e: &E, input: &str) -> Result<String, String> {
+    let n: deciders::host_checks_wire::SccacheNote =
+        serde_json::from_str(input).map_err(|e| format!("{SCCACHE_NOTE}: {e}"))?;
+    spira_config::gate_death::note_sccache(
+        &spira_config::gate_death::ledger_sccache(e.run_dir()),
+        n.at,
+        n.wedged,
+        &n.named,
+    );
+    Ok(if n.wedged { "wedged" } else { "healthy" }.into())
+}
+
+/// `sentinel-pass.deploy`: a landing deploy retried, or a marker the release in force carries cleared.
+pub fn deploy<E: Host>(e: &E, input: &str) -> Result<String, String> {
+    let _ = (e, input);
+    Err(format!("{DEPLOY}: TODO-DEPLOY"))
+}
+
+/// `sentinel-pass.host_section`: the pressure band published, then the host section.
+pub fn host_section<E: Host>(e: &E) -> Result<String, String> {
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs());
+    watchtower::host_real::publish(e.run_dir(), now)
+}
+
 // ---- the task's row ----
 
 /// What this task needs of the host beyond the group's `Host`.
@@ -2565,6 +2659,11 @@ impl<S: task_kernel::Settings + 'static, E: crate::Host + Needs> Row<S, E> {
             (PHASE_METRIC, |e, _, s| phase_metric(e, &s.input)),
             (ALARM, |e, _, s| alarm(e, &s.input)),
             (THROTTLE, |e, _, s| throttle(e, &s.input)),
+            (CONDITION, |e, _, s| condition(e, &s.input)),
+            (UNIT_RESTART, |e, _, s| unit_restart(e, &s.input)),
+            (SCCACHE_NOTE, |e, _, s| sccache_note(e, &s.input)),
+            (DEPLOY, |e, _, s| deploy(e, &s.input)),
+            (HOST_SECTION, |e, _, _| host_section(e)),
         ],
         keys: &[KEYS],
         wake: task_kernel::wake::keep,
@@ -2575,6 +2674,11 @@ impl<S: task_kernel::Settings + 'static, E: crate::Host + Needs> Row<S, E> {
 /// The class each of this task's effects runs under.
 pub const CLASSES: &[(&str, runtime::pools::EffectClass)] = &[
     ("sentinel-pass.alarm", runtime::pools::EffectClass::Store),
+    ("sentinel-pass.condition", runtime::pools::EffectClass::Store),
+    ("sentinel-pass.deploy", runtime::pools::EffectClass::Host),
+    ("sentinel-pass.host_section", runtime::pools::EffectClass::Host),
+    ("sentinel-pass.sccache_note", runtime::pools::EffectClass::Host),
+    ("sentinel-pass.unit_restart", runtime::pools::EffectClass::Unit),
     ("sentinel-pass.ask", runtime::pools::EffectClass::Store),
     (
         "sentinel-pass.content_label",

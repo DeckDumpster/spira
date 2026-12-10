@@ -297,3 +297,63 @@ pub fn reconcile(now: i64, ctx: &Ctx, probe: &str, reading: Reading) {
         let _ = std::fs::remove_file(unread_dir.join(k));
     }
 }
+
+/// How a condition's raise ended.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Raised {
+    /// The intake took it as new.
+    Noted,
+    /// The intake already held it within its reminder interval.
+    Deduped,
+    /// An unfinished bead already holds its reference: nothing was raised.
+    Held,
+}
+
+/// Raises the condition `f` names unless an unfinished bead holds its reference. `Err` when the
+/// store could not say, or the intake did not take it.
+pub fn raise(lc: &spira_store::lc_call::LcClient, f: &Finding) -> Result<Raised, String> {
+    let reference = f.reference.clone().unwrap_or_default();
+    let open = open_beads_on(lc, &reference)
+        .map_err(|e| format!("{reference} stands but could not be checked: {e}"))?;
+    if !open.is_empty() {
+        return Ok(Raised::Held);
+    }
+    match incident::alarm_outcome(f) {
+        incident::AlarmOutcome::Noted => Ok(Raised::Noted),
+        incident::AlarmOutcome::Deduped => Ok(Raised::Deduped),
+        incident::AlarmOutcome::Failed => Err(format!("{reference} was not raised")),
+    }
+}
+
+/// Ends the alarm a cleared condition raised, if the intake holds one, and closes every
+/// unfinished bead holding its reference. `Err` names what is left for the next try.
+pub fn clear(
+    run: &Path,
+    lc: &spira_store::lc_call::LcClient,
+    lc_bin: &str,
+    reference: &str,
+) -> Result<(), String> {
+    let cleared = clear_alarm(run, reference);
+    let ids = open_beads_on(lc, reference)
+        .map_err(|e| format!("{reference} cleared but could not be checked: {e}"))?;
+    let why =
+        format!("The condition {reference} no longer holds; watchtower resolved this incident.");
+    let unclosed: Vec<&String> = ids
+        .iter()
+        .filter(|id| {
+            spira_store::lifecycle_row::close_with(
+                lc_bin,
+                id,
+                &format!("OUTCOME: delivered\n{why}\n"),
+                "watchtower",
+                None,
+            )
+            .is_err()
+        })
+        .collect();
+    match (cleared, unclosed.is_empty()) {
+        (true, true) => Ok(()),
+        (false, _) => Err(format!("{reference}: the held alarm was not cleared")),
+        (true, false) => Err(format!("{reference}: {unclosed:?} were not closed")),
+    }
+}

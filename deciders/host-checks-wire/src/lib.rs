@@ -23,6 +23,10 @@ pub const DEPLOY: &str = "sentinel-pass.deploy";
 /// The request that publishes the pressure band and the host section.
 pub const HOST_SECTION: &str = "sentinel-pass.host_section";
 
+/// The longest a deploy retry may run: a release build or activation is bounded at thirty minutes
+/// by the runner, and this leaves it a minute over that to report.
+pub const DEPLOY_DEADLINE_MS: u64 = 1_860_000;
+
 /// What the condition runner answers for a raise the intake took as new.
 pub const NOTED: &str = "noted";
 /// What it answers for a raise the intake already held within its reminder interval.
@@ -100,6 +104,27 @@ pub struct Restart {
 impl Restart {
     pub fn effect(&self, now_ms: u64) -> Effect {
         request(UNIT_RESTART, &self.unit, self, now_ms)
+    }
+}
+
+/// The sccache server's health as one pass saw it, for the gate-death ledger.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SccacheNote {
+    /// Epoch seconds.
+    pub at: u64,
+    pub wedged: bool,
+    /// The flat build units, as the ledger names them.
+    pub named: String,
+}
+
+impl SccacheNote {
+    pub fn effect(&self, now_ms: u64) -> Effect {
+        request(
+            SCCACHE_NOTE,
+            if self.wedged { "wedged" } else { "healthy" },
+            self,
+            now_ms,
+        )
     }
 }
 
