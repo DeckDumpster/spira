@@ -1,5 +1,5 @@
 //! `cr-cadence`'s row: its decision is the `cr-cadence` decider's, called on the decider
-//! contract; here are the runners that read the review records and stage the next review.
+//! contract; the review records are read and the next review staged by the surfaces program.
 
 pub mod config;
 mod reads;
@@ -58,10 +58,4 @@ impl<H: Handler> Handler for Annotated<H> {
         }
         cmds
     }
-}
-
-/// What this task asks of the host's effects.
-pub trait HostBinding: crate::Host {
-    fn cr_cadence_snapshot(&self, input: &str) -> Result<String, String>;
-    fn cr_open(&self) -> Result<String, String>;
 }

@@ -36,7 +36,6 @@ impl<S: Config, E: Host + HostBinding> TaskRow<S, E> {
         runners: &[
             (OBSERVE, |e, _, s| e.flow_snapshot(&s.input)),
             (STATUS, |e, _, s| e.flow_status(&s.input)),
-            (MAIL, |e, _, s| e.concierge_note(&s.input)),
         ],
         keys: &[&[
             "SPIRA_RUNTIME_RECONCILER_BACKSTOP_SECS",

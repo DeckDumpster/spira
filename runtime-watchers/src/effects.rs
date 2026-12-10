@@ -1,5 +1,5 @@
 //! The effects the watcher rows run, over what the host hands them: the reconciler's standing
-//! duties, the operator's and the Concierge's mail, and the heartbeat's ping.
+//! duties, the mail environments of the operator and the Concierge, and the heartbeat's ping.
 
 use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex};
@@ -16,7 +16,7 @@ pub struct Standing<'a> {
     pub row_host: &'a Option<Arc<RowHost>>,
     pub world: &'a World,
     pub forge: &'a Forge,
-    pub mail: &'a Option<Arc<mail::env::Env>>,
+    pub mail: Option<crate::reconcile_host::SendMail>,
     pub memo: &'a Arc<Mutex<::reconciler::Memo>>,
     pub seams: &'a Option<::reconciler::Seams>,
     pub reconciling: &'a AtomicBool,
@@ -81,42 +81,6 @@ impl Standing<'_> {
             let _ = writeln!(f, "{stamp} spira: {line}");
         }
     }
-}
-
-/// One mail to the operator that is not folded into a digest.
-pub fn operator_alert(
-    env: Option<&mail::env::Env>,
-    from: &str,
-    subject: &str,
-    body: &str,
-) -> Result<String, String> {
-    operator_mail(env, from, subject, body, false)
-}
-
-pub(crate) fn operator_mail(
-    env: Option<&mail::env::Env>,
-    from: &str,
-    subject: &str,
-    body: &str,
-    digest: bool,
-) -> Result<String, String> {
-    let env = env.ok_or("no mail environment configured")?;
-    let args = mail::cmds::SendArgs {
-        mailbox: "operator",
-        from: Some(from),
-        subject,
-        kind: "alert",
-        default: "",
-        class: "",
-        bead: "",
-        urgent: false,
-        digest,
-        dry_run: false,
-        requested_by: "",
-    };
-    let bd = mail::bead::BdCli { conn_retries: 1 };
-    mail::cmds::send(&bd, env, &args, format!("## Alert\n{body}\n"))
-        .map(|o| o.delivered_path.display().to_string())
 }
 
 /// The mail environment operator alerts are sent under: no bd (an alert needs no tracking bead, and an empty db keeps the mailer from launching one), the operator override deploy.verdict's alerts are admitted by, and the repeat guard overridden because consecutive merges normalise to one subject.

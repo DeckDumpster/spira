@@ -33,7 +33,6 @@ pub use spira_sub::transcript::Record;
 
 use task_kernel::alert::Alert;
 
-use crate::Host;
 use task_kernel::answers::{answered_effect, carried};
 
 pub const NAME: &str = "concierge.ensure";
@@ -424,15 +423,14 @@ pub fn reading_at(socket: &Path) -> (Reading, bool) {
 }
 
 /// The probe: [`observe_at`], [`holder_in`], [`reading_at`] and the service's `Result` from the unit manager.
-pub fn observe<E: Host>(e: &E, input: &str) -> Result<String, String> {
+pub fn observe(units: Option<&dyn runtime::units::Units>, input: &str) -> Result<String, String> {
     let look: Look =
         serde_json::from_str(input).map_err(|e| format!("{OBSERVE}: bad input: {e}"))?;
-    let unit_result = e.units()
-        .as_deref()
+    let unit_result = units
         .and_then(|u| u.detail(&UnitHandle::named(SERVICE)).ok())
         .and_then(|d| d.result);
     let (reading, run_down) = reading_at(&look.sub_socket);
-    let holder = e.units().as_deref().and_then(holder_in);
+    let holder = units.and_then(holder_in);
     serde_json::to_string(&Snapshot {
         obs: Observation {
             holder,
@@ -483,16 +481,10 @@ pub fn holder_in(units: &dyn runtime::units::Units) -> Option<Holder> {
 
 // ---- the task's row ----
 
-/// What this task needs of the host beyond the group's `Host`.
-pub trait Needs: 'static {
-    /// Sends the mail an [`task_kernel::alert::Alert`] describes.
-    fn send_alert(&self, input: &str) -> Result<String, String>;
-}
-
 /// This task's row for a host whose settings are `S` and whose effects are `E`.
 pub struct Row<S, E>(std::marker::PhantomData<(S, E)>);
 
-impl<S: task_kernel::Settings + 'static, E: Host + Needs> Row<S, E> {
+impl<S: task_kernel::Settings + 'static, E: 'static> Row<S, E> {
     pub const TASK: task_kernel::Task<S, E> = task_kernel::Task {
         name: NAME,
         reads: task_kernel::Reads::None,
@@ -507,10 +499,7 @@ impl<S: task_kernel::Settings + 'static, E: Host + Needs> Row<S, E> {
         period: None,
         wake: task_kernel::wake::keep,
         effects: EFFECTS,
-        runners: &[
-            (OBSERVE, |e, _, s| observe(e, &s.input)),
-            (ALERT, |e, _, s| e.send_alert(&s.input)),
-        ],
+        runners: &[],
         keys: &[KEYS],
         build: |_| ConciergeEnsure::pinned().registration(),
     };

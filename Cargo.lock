@@ -4239,6 +4239,34 @@ dependencies = [
 ]
 
 [[package]]
+name = "worker-surfaces"
+version = "0.1.0"
+dependencies = [
+ "mail",
+ "ports",
+ "reconciler",
+ "reconciler-engine",
+ "runtime",
+ "runtime-host",
+ "runtime-watchers",
+ "serde_json",
+ "spira-config",
+ "spira-otel",
+ "spira-runtime",
+ "spira-store",
+ "spira-test-id",
+ "system-paths",
+ "task-kernel",
+ "tasks-alert",
+ "tasks-cockpit",
+ "tasks-intake",
+ "tasks-reconcile",
+ "tasks-sentinel",
+ "testkit",
+ "toml",
+]
+
+[[package]]
 name = "workspace-members"
 version = "0.1.0"
 dependencies = [
