@@ -8,6 +8,8 @@
 #[macro_use]
 extern crate spira_test_id;
 
+mod backup_age;
+
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
@@ -20,11 +22,11 @@ use spira_runtime::{Effects, Settings};
 use tasks_reconcile::asks_verify;
 use testkit::lc_store::LcStore;
 
-const PROGRAM: &str = "worker-host";
+pub(crate) const PROGRAM: &str = "worker-host";
 const ASK: &str = "sp-ask1";
-const OTHER_TASK: &str = "broker.exec";
+pub(crate) const OTHER_TASK: &str = "broker.exec";
 
-fn fixture(key: &str) -> String {
+pub(crate) fn fixture(key: &str) -> String {
     let fixture: toml::Table = spira_config::process::complete_fixture_text()
         .parse()
         .expect("complete.toml parses");
@@ -34,7 +36,7 @@ fn fixture(key: &str) -> String {
         .to_string()
 }
 
-fn settings() -> Settings {
+pub(crate) fn settings() -> Settings {
     Settings::from_lookup(&|k| {
         Ok(match k {
             "SPIRA_TASK_MODE_OVERRIDES" => String::new(),
@@ -100,9 +102,9 @@ impl runtime::host::EffectRunner for Logged {
 }
 
 /// Starts the built program with the config the test names, or, when `up` is false, cannot.
-struct Program {
-    env: Vec<(&'static str, String)>,
-    up: bool,
+pub(crate) struct Program {
+    pub(crate) env: Vec<(&'static str, String)>,
+    pub(crate) up: bool,
 }
 
 struct Running(std::process::Child);
@@ -146,7 +148,7 @@ impl Spawn for Program {
     }
 }
 
-struct Rev;
+pub(crate) struct Rev;
 
 impl runtime::changes::Changes for Rev {
     fn rev(&self) -> Option<u64> {

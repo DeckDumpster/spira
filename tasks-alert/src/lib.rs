@@ -20,7 +20,6 @@ include!(concat!(env!("OUT_DIR"), "/task_modules.rs"));
 /// What the alert tasks ask of the host's effects.
 pub trait Host: 'static {
     fn run_dir(&self) -> &std::path::Path;
-    fn metrics_endpoint(&self) -> Option<&str>;
     fn units(&self) -> Option<&dyn runtime::units::Units>;
     /// Records that an observe read the world, for the host's watch topics.
     fn watch_track(&self, input: &str);

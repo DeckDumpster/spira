@@ -248,7 +248,7 @@ pub fn due(snap: &Snapshot, now_ms: u64, cfg: &Config) -> Option<u64> {
         .min()
 }
 
-/// The observe runner: each configured store's `lc-backup.<db>.ok` stamp under the run dir.
+/// `watch.backup_age.observe`, which the host program runs: each configured store's `lc-backup.<db>.ok` stamp under the run dir.
 pub fn observe() -> Result<String, String> {
     let now_s = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -374,7 +374,7 @@ impl<S: task_kernel::Settings + 'static, E: crate::Host> Row<S, E> {
         topics: &[],
         period: None,
         effects: EFFECTS,
-        runners: &[(OBSERVE, |_, _, _| observe())],
+        runners: &[],
         keys: &[KEYS],
         wake: task_kernel::wake::keep,
         build: |_| WatchBackupAge::pinned().registration(),

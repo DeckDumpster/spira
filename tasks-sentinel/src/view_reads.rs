@@ -4,7 +4,7 @@
 //!
 //! [`ThreadReads`]: spira_store::lc_call::ThreadReads
 
-use spira_store::lc_call::{LcError, Reply};
+use spira_store::lc_call::{LcError, Reply, ThreadReads};
 
 pub fn from_view(argv: &[String]) -> Option<Result<Reply, LcError>> {
     view_read(
@@ -12,6 +12,46 @@ pub fn from_view(argv: &[String]) -> Option<Result<Reply, LcError>> {
         || store_view::shared().is_some(),
         &mut std::io::stderr(),
     )
+}
+
+thread_local! {
+    static CLAIM_FACT: std::cell::RefCell<Option<String>> = const { std::cell::RefCell::new(None) };
+}
+
+/// While held, this thread's `claimable` read is answered by the claim view a decider was handed
+/// as a fact, and every other read as [`from_view`] answers it.
+pub struct ClaimFact {
+    _reads: ThreadReads,
+}
+
+impl ClaimFact {
+    pub fn begin(view: Option<String>) -> ClaimFact {
+        CLAIM_FACT.set(view);
+        ClaimFact {
+            _reads: ThreadReads::begin(from_fact),
+        }
+    }
+}
+
+impl Drop for ClaimFact {
+    fn drop(&mut self) {
+        CLAIM_FACT.set(None);
+    }
+}
+
+fn from_fact(argv: &[String]) -> Option<Result<Reply, LcError>> {
+    let fact = (argv == ["claimable"])
+        .then(|| CLAIM_FACT.with_borrow(Clone::clone))
+        .flatten();
+    match fact {
+        Some(out) => Some(Ok(Reply {
+            code: 0,
+            out,
+            err: String::new(),
+            read_ended: false,
+        })),
+        None => from_view(argv),
+    }
 }
 
 fn view_read(
@@ -107,6 +147,25 @@ mod tests {
         assert!(missed(&["content", "note-sub", "b1"], true).contains("`content note-sub`"));
         assert!(missed(&["plain-verb", "sp-1/x"], true).contains("`plain-verb`"));
         assert!(missed(&["flagged", "--json", "x"], true).contains("`flagged`"));
+    }
+
+    fn read(words: &[&str]) -> Option<String> {
+        from_fact(&argv(words)).map(|r| r.expect("a held answer").out)
+    }
+
+    #[test_id(t7oogda)]
+    #[test]
+    fn a_claimable_read_is_answered_by_the_handed_view_only_while_it_is_held() {
+        let view = r#"{"rev":9,"beads":[]}"#;
+        {
+            let _held = ClaimFact::begin(Some(view.to_string()));
+            assert_eq!(read(&["claimable"]).as_deref(), Some(view));
+            assert_eq!(read(&["claimable", "--json"]), None);
+            assert_eq!(read(&["list"]), None);
+        }
+        assert_eq!(read(&["claimable"]), None);
+        let _none = ClaimFact::begin(None);
+        assert_eq!(read(&["claimable"]), None);
     }
 
     #[test_id(t5hzd40)]

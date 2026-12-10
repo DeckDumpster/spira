@@ -2,7 +2,7 @@
 
 **Trigger:** Cadence `SPIRA_RUNTIME_INTAKE_FILINGS_SECS`; early wake on `lifecycle/`
 
-**Reads:** Each host in `SPIRA_FILINGS_HOSTS` over a remote shell: the files in its outbox
+**Reads:** Each host in `SPIRA_FILINGS_HOSTS` over a remote shell: the files in its outbox, through `worker-host`, which also acknowledges them
 
 **Writes or publishes:** A builder bead per filing, or an appended section on an open one; then moves the file to the host's acknowledged directory; alarm condition on `watch/intake.filings/<host>`
 
