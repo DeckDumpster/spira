@@ -2449,6 +2449,7 @@ dependencies = [
  "spira-store",
  "spira-test-id",
  "strand",
+ "system-paths",
  "task-kernel",
  "testkit",
  "watchtower",

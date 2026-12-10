@@ -2,19 +2,23 @@
 //! and its unit files, podman, the release store and the deploy markers. Each fact is the answer
 //! to one message, read for the decider named beside it; the deciding is the decider's.
 
+mod build_cpu;
 mod release_store;
+mod units_releases;
 
 use crate::sentinel::Env;
 
 /// The facts this module answers, by the name the program publishes them under.
 #[cfg(test)]
-pub const FACTS: &[&str] = &[release_store::FACT];
+pub const FACTS: &[&str] = &[release_store::FACT, units_releases::FACT, build_cpu::FACT];
 
 /// The answer to `fact`, when it is one of the host checks'.
 pub fn answer(env: &Env, fact: &str, input: &str) -> Option<Result<String, String>> {
     let _ = input;
     Some(match fact {
         release_store::FACT => release_store::read(env),
+        units_releases::FACT => units_releases::read(env),
+        build_cpu::FACT => build_cpu::read(env),
         _ => return None,
     })
 }
@@ -23,10 +27,14 @@ pub fn answer(env: &Env, fact: &str, input: &str) -> Option<Result<String, Strin
 #[cfg(test)]
 pub fn parses(fact: &str, body: &str) -> Result<(), String> {
     fn as_<T: serde::de::DeserializeOwned>(body: &str) -> Result<(), String> {
-        serde_json::from_str::<T>(body).map(|_| ()).map_err(|e| e.to_string())
+        serde_json::from_str::<T>(body)
+            .map(|_| ())
+            .map_err(|e| e.to_string())
     }
     match fact {
         release_store::FACT => as_::<deciders::release_store_check::Seen>(body),
+        units_releases::FACT => as_::<deciders::release_skew_check::Seen>(body),
+        build_cpu::FACT => as_::<deciders::sccache_wedge_check::Seen>(body),
         other => Err(format!("{other} is not a host fact")),
     }
 }

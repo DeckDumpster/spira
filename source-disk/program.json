@@ -7,7 +7,9 @@
     "alarms.held",
     "slow-query.read",
     "dolt-log.read",
-    "release-store.read"
+    "release-store.read",
+    "units.releases",
+    "cgroup.build-cpu"
   ],
   "default_answers": {
     "wiki.dirty": "{\"wiki\":\"\",\"not_repo\":false,\"dirty\":[]}",
@@ -16,6 +18,8 @@
     "alarms.held": "{\"noted\":[]}",
     "slow-query.read": "{\"log\":null,\"spent\":{\"Ok\":[]},\"noted\":[]}",
     "dolt-log.read": "{\"present\":false,\"drops\":[],\"spans\":{\"Ok\":[]},\"window_mins\":5,\"per_min\":30,\"noted\":[]}",
-    "release-store.read": "{\"count\":null}"
+    "release-store.read": "{\"count\":null}",
+    "units.releases": "{\"units\":[],\"activated\":null,\"max_secs\":3600,\"dwarf_max_secs\":14400,\"noted\":[]}",
+    "cgroup.build-cpu": "{\"units\":[],\"stale_secs\":600,\"server\":\"spira-sccache-server.service\",\"noted\":[]}"
   }
 }
