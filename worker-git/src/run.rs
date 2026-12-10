@@ -3,7 +3,7 @@
 
 use runtime::event::EffectSpec;
 use runtime_watchers::steward_change;
-use tasks_alert::{watch_throughput, watch_transitions};
+use deciders::{watch_throughput, watch_transitions};
 use tasks_batcher::batcher_forge::{self as bf, edge as forge};
 use tasks_batcher::batcher_local::{self as bl, edge as local};
 use tasks_landing::{landing, publish as pb, queue_step as qs};
@@ -262,6 +262,12 @@ pub const TABLE: &[(&str, Runner)] = &[
     (watch_transitions::OBSERVE, |env, input| {
         env.alerted.transitions_snapshot(input)
     }),
+    (watch_transitions::LOG_APPEND, |_, input| {
+        crate::transitions::log_append(&crate::transitions::pinned()?, input)
+    }),
+    (watch_transitions::UNANSWERED, |_, input| {
+        crate::transitions::unanswered_run(input)
+    }),
 ];
 
 /// steward-change's observe over the program's store, checkouts and git, at the program's time.
@@ -420,7 +426,7 @@ pub(crate) mod tests {
             checkout_of: Box::new(|repo| {
                 Ok((repo == REPO).then(|| (CHECKOUT.into(), "local/main".to_string())))
             }),
-            alerted: tasks_alert::world::Alerted::new(task_kernel::world::World {
+            alerted: crate::alerted::Alerted::new(task_kernel::world::World {
                 run_dir: run.to_path_buf(),
                 ..Default::default()
             }),

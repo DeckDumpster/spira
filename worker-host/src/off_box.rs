@@ -1,19 +1,13 @@
-//! `watch.off_box`'s row: its decision is the `watch-off-box` decider's, called on the decider
-//! contract with the store's `ship-status` as a declared fact; here is the observe that reads the
-//! ship directory for it.
+//! `watch.off_box.observe`: the ship directory's `shipped` marker and its time, the last revlog
+//! drain's error and the oldest staged snapshot.
 
-use std::collections::BTreeMap;
 use std::path::Path;
 
-use runtime::event::*;
+use deciders::watch_off_box::{Shipped, DIR_KEY, URL_KEY};
 use spira_config::process::cfg;
 use state_store_sqlite::durability::revlog::{REVLOG, SNAPSHOT};
 use state_store_sqlite::durability::ship;
-use task_kernel::decide::Wiring;
-
-use crate::peers::{LastDrain, LAST_DRAIN};
-
-pub use deciders::watch_off_box::*;
+use tasks_sweeps::lc_ship::{LastDrain, LAST_DRAIN};
 
 fn mtime_ms(path: &Path) -> Result<u64, String> {
     let t = std::fs::metadata(path)
@@ -60,121 +54,36 @@ pub fn observe_dir(url: &str, dir: &Path) -> Result<Shipped, String> {
     })
 }
 
-/// The ship directory's files the observe reads: a change to one wakes the task.
-pub fn files<S: task_kernel::Settings>(s: &S) -> Vec<std::path::PathBuf> {
-    let dir = ship::dir_at(s.task_config().get(DIR_KEY).cloned(), s.run_dir());
-    vec![
-        dir.join("shipped"),
-        dir.join(LAST_DRAIN),
-        dir.join("queue").join(SNAPSHOT),
-    ]
-}
-
-/// The runner of [`OBSERVE`].
 pub fn observe(run: &Path) -> Result<String, String> {
     let dir = ship::dir_at(Some(cfg(DIR_KEY)?), run);
     let seen = observe_dir(&cfg(URL_KEY)?, &dir)?;
     serde_json::to_string(&seen).map_err(|e| e.to_string())
 }
 
-/// The decider on its own stream, with `ship-status` fetched by the scheduler; a config value
-/// it refuses stops this row alone.
-pub fn registration(pinned: &BTreeMap<String, String>) -> Registration {
-    let wiring = Wiring {
-        stream: STREAM,
-        wake: TICK,
-        state: STATE,
-        heard: HEARD,
-        source: None,
-    };
-    crate::decided::registration::<Decide>(NAME, wiring, pinned)
-}
-
-pub fn boot() -> (&'static str, &'static str, EventKind) {
-    ("watch.off_box/boot", STREAM, EventKind::new(TICK, ""))
-}
-
-// ---- the task's row ----
-
-/// This task's row for a host whose settings are `S` and whose effects are `E`.
-pub struct Row<S, E>(std::marker::PhantomData<(S, E)>);
-
-impl<S: task_kernel::Settings + 'static, E: crate::Host> Row<S, E> {
-    pub const TASK: task_kernel::Task<S, E> = task_kernel::Task {
-        name: NAME,
-        reads: task_kernel::Reads::Only(&[
-            "lifecycle/",
-            "planning/",
-            "batches/",
-            "readiness/",
-            "deliveries/",
-        ]),
-        plane: runtime::Plane::Work,
-        signal: &[],
-        boot,
-        cadence_ms: |_| CADENCE_MS,
-        files,
-        units: |_| vec![],
-        forge: &[],
-        topics: &[],
-        period: None,
-        effects: EFFECTS,
-        runners: &[(OBSERVE, |e, _, s| {
-            e.watch_track(&s.input);
-            observe(e.run_dir())
-        })],
-        keys: &[KEYS],
-        wake: task_kernel::wake::keep,
-        build: |s| registration(&task_kernel::shape::pin(s, NAME, KEYS)),
-    };
-}
-
-/// The class each of this task's effects runs under.
-pub const CLASSES: &[(&str, runtime::pools::EffectClass)] =
-    &[("watch.off_box.observe", runtime::pools::EffectClass::Store)];
-
 #[cfg(test)]
 mod tests {
     use super::*;
-    use runtime::taskrig::TaskRig;
 
-    fn pinned(max_age: &str) -> BTreeMap<String, String> {
-        KEYS.iter()
-            .map(|k| (k.to_string(), "60".to_string()))
-            .chain([(MAX_AGE_KEY.to_string(), max_age.to_string())])
-            .collect()
-    }
-
-    #[test_id(tc4n04g)]
     #[test]
     fn the_deciders_copy_of_the_shippers_cycle_is_the_shippers_own() {
         for (max_age, ship_s) in [(0, 0), (60, 30), (3_600, 30), (3_600, 1_200), (u64::MAX, 7)] {
             let stage_s = ship::stage_every_ms(ship_s, max_age) / 1_000;
-            let theirs = crate::peers::PUT_DEADLINE
+            let theirs = tasks_sweeps::lc_ship::PUT_DEADLINE
                 .as_secs()
                 .saturating_add(stage_s)
                 .saturating_add(ship_s.saturating_mul(2));
-            assert_eq!(cycle_s(max_age, ship_s), theirs, "{max_age} {ship_s}");
+            assert_eq!(
+                deciders::watch_off_box::cycle_s(max_age, ship_s),
+                theirs,
+                "{max_age} {ship_s}"
+            );
         }
-        assert_eq!(PUT_DEADLINE_S, crate::peers::PUT_DEADLINE.as_secs());
+        assert_eq!(
+            deciders::watch_off_box::PUT_DEADLINE_S,
+            tasks_sweeps::lc_ship::PUT_DEADLINE.as_secs()
+        );
     }
 
-    #[test_id(t1q3a8x)]
-    #[test]
-    fn a_refused_bound_stops_this_row_alone_naming_the_key_and_a_good_one_asks_the_observe() {
-        let (_, stream, tick) = boot();
-        let mut refused = TaskRig::new(1, registration(&pinned("soon"))).unwrap();
-        refused.tick(stream, tick.clone()).unwrap();
-        assert!(refused.requested().is_empty());
-        let why = refused.engine().status().tasks[0].refused.clone().unwrap();
-        assert!(why.contains(MAX_AGE_KEY), "{why}");
-        let mut built = TaskRig::new(1, registration(&pinned("600"))).unwrap();
-        built.tick(stream, tick).unwrap();
-        let asked: Vec<_> = built.requested().iter().map(|q| q.name.as_str()).collect();
-        assert_eq!(asked, [OBSERVE]);
-    }
-
-    #[test_id(tlbdtfm)]
     #[test]
     fn the_ship_directory_is_read_and_a_missing_or_unreadable_marker_is_an_error() {
         let dir = testkit::TempDir::new("off-box-dir");

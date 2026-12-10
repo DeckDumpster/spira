@@ -3,11 +3,11 @@
 
 use runtime_watchers::margin_comments::reads as margin;
 use runtime_watchers::world::Watched;
-use tasks_alert::{alert, incident_probe, watch_store_unit};
 use tasks_cockpit::{cockpit_ensure, concierge_ensure, mail_wake};
 use tasks_reconcile::{incident_alarms, mail_reconcile};
 use tasks_sentinel::submission_provision as provision;
 
+use crate::alert;
 use crate::env::Env;
 use crate::mail;
 
@@ -88,7 +88,7 @@ pub const TABLE: &[(&str, Runner)] = &[
     (deciders::watch_backup_age::MAIL, |env, input| {
         alert::send(env.mails.concierge.as_ref(), input)
     }),
-    (watch_store_unit::MAIL, |env, input| {
+    (deciders::watch_store_unit::MAIL, |env, input| {
         alert::send(env.mails.concierge.as_ref(), input)
     }),
     (
@@ -107,8 +107,14 @@ pub const TABLE: &[(&str, Runner)] = &[
         })
     }),
     (runtime_watchers::flow_watch::MAIL, mail::flow_note),
-    (incident_probe::SEND, |env, input| {
-        incident_probe::send(env.mails.base.as_ref(), &*env.clock, &env.run_dir, input)
+    (deciders::incident_probe::SEND, |env, input| {
+        crate::incident_probe::send(env.mails.base.as_ref(), &*env.clock, &env.run_dir, input)
+    }),
+    (deciders::watch_throughput::FILE, |_env, input| {
+        crate::throughput::file(input)
+    }),
+    (deciders::watch_throughput::CLOSE, |_env, input| {
+        crate::throughput::close(input)
     }),
     (incident_alarms::PAGE, mail::alarm),
     (incident_alarms::FLOOR_ASK, mail::alarm),

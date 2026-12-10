@@ -157,7 +157,6 @@ Each group crate declares its own rows in its `TASKS` list; the service composes
 | `b` | `tasks-reconcile`: reconcilers and alarms | `task-kernel`'s `kit.rs` |
 | `c` | `tasks-sweeps` | `task-kernel`'s `kit.rs` |
 | `d` | `tasks-watch`: watcher and alarm timers | `task-kernel`'s `pattern.rs` |
-| `e` | `tasks-alert`: further watchers, written in the shapes of `d` | `task-kernel`'s `pattern.rs` |
 | `f` | `tasks-intake`: fleet and intake | `task-kernel`'s `flow.rs` |
 | `g` | `tasks-cockpit`: sources' shapes and the cockpit and Concierge ensure tasks | `task-kernel`'s `flow.rs` |
 

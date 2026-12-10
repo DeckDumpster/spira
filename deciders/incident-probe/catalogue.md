@@ -6,6 +6,6 @@
 
 **Writes or publishes:** One probe mail through the primary delivery path to the `alarms-probe` mailbox
 
-**Library:** `incident`, `mail`
+**Library:** `deciders` (the decision); `worker-host` (the look); `worker-surfaces` (the send, on `incident` and `mail`)
 
 **On failure:** It refuses the fallback path by design, so a broken primary shows as a failed probe.

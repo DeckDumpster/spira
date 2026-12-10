@@ -1,7 +1,7 @@
 //! What `watch.store_unit` decides: from the bead store unit's state, as its observe answers it,
 //! one urgent mail to the operator when the unit goes down, one note when it is back, and the
 //! down condition held on `watch/store-unit/all` meanwhile. The unit's end wakes it; nothing else
-//! does. It does no input or output: the observe and the mail are `tasks-alert`'s runners.
+//! does. It does no input or output: the observe is `worker-host`'s and the mail `worker-surfaces`'s.
 
 use conditions::{carried, resend, Change, Standing, Watching};
 use decider::{

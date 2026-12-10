@@ -92,7 +92,9 @@
     "steward-change.observe",
     "watch.throughput.observe",
     "watch.throughput.clear",
-    "watch.transitions.observe"
+    "watch.transitions.observe",
+    "watch.transitions.log_append",
+    "watch.transitions.unanswered"
   ],
   "default_answers": {
     "gate.worker.observe": "{\"inbox\":[],\"claimed\":{},\"running_by_repo\":{},\"free_slots\":0}",

@@ -11,7 +11,10 @@ pub mod design_pages;
 pub mod dwarf_usage;
 pub mod env;
 pub mod exec;
+pub mod incident_probe;
+pub mod off_box;
 pub mod run;
+pub mod store_unit;
 pub mod unit_usage;
 
 use std::io::{BufRead, Write};

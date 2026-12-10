@@ -11,8 +11,12 @@ use serde_json::Value;
 use task_kernel::world::{map_rows, run_within_noting, ObserveTime, World};
 
 use crate::halt::read_halt;
-use crate::watch_throughput as wtp;
-use crate::watch_throughput::{LastLanding, Records, RepoLanding, Snapshot as ThroughputSnapshot};
+use deciders::watch_throughput as wtp;
+use deciders::watch_throughput::{LastLanding, Records, RepoLanding, Snapshot as ThroughputSnapshot};
+
+/// What the throughput observe's store calls share: the deadline less a margin for the rest of the observe.
+const THROUGHPUT_STORE_BOUND: std::time::Duration =
+    std::time::Duration::from_millis(wtp::DEADLINE_MS - 10_000);
 
 /// A store maintenance as the throughput decider reads it, with whether its owner lives.
 pub fn maintenance_of(m: &spira_world::freeze::Maintenance, owner_alive: bool) -> wtp::Maintenance {
@@ -60,7 +64,7 @@ impl Deref for Alerted {
 }
 
 type RunVolumeRead = Arc<
-    dyn Fn(&Path, &Path) -> crate::watch_transitions::RunFacts
+    dyn Fn(&Path, &Path) -> crate::transitions::RunFacts
         + Send
         + Sync
         + std::panic::RefUnwindSafe,
@@ -71,7 +75,7 @@ const RUN_VOLUME_WAIT: std::time::Duration = std::time::Duration::from_millis(50
 
 #[derive(Default)]
 struct Last {
-    facts: Option<crate::watch_transitions::RunFacts>,
+    facts: Option<crate::transitions::RunFacts>,
     began: u64,
     reading: bool,
 }
@@ -101,7 +105,7 @@ impl RunVolume {
     /// A fresh read when the volume answers within `RUN_VOLUME_WAIT`, else the last one that did.
     /// One read is in flight at a time, so a stuck volume holds one thread, and a read that began
     /// before the held one is dropped. Only the very first read has nothing to fall back on.
-    fn facts(&self, run_dir: &Path, releases: &Path) -> crate::watch_transitions::RunFacts {
+    fn facts(&self, run_dir: &Path, releases: &Path) -> crate::transitions::RunFacts {
         let (tx, rx) = std::sync::mpsc::channel();
         let began = {
             let mut last = self.last.lock().unwrap_or_else(|e| e.into_inner());
@@ -123,7 +127,7 @@ impl RunVolume {
                 std::thread::spawn(move || {
                     let facts = match read {
                         Some(read) => read(&run_dir, &releases),
-                        None => crate::watch_transitions::RunFacts::read(&run_dir, &releases),
+                        None => crate::transitions::RunFacts::read(&run_dir, &releases),
                     };
                     let mut held = last.lock().unwrap_or_else(|e| e.into_inner());
                     held.reading = false;
@@ -142,7 +146,7 @@ impl RunVolume {
         }
     }
 
-    fn last(&self) -> Option<crate::watch_transitions::RunFacts> {
+    fn last(&self) -> Option<crate::transitions::RunFacts> {
         self.last
             .lock()
             .unwrap_or_else(|e| e.into_inner())
@@ -175,7 +179,7 @@ pub fn repo_ancestor<'a>(
 ) -> impl Fn(&str, &str) -> Result<bool, String> + 'a {
     move |commit, release| {
         ancestor_in(
-            &crate::watch_transitions::repo_root(repo_map, repo)?,
+            &spira_config::repos::root_in_map(repo_map, repo)?,
             commit,
             release,
         )
@@ -307,7 +311,7 @@ impl Alerted {
     /// What `watch.throughput` is given of what lies outside the control store: per repo, the beads
     /// landed on its landing ref by hour, the round record files, and the hold releases asked for.
     pub fn throughput_snapshot(&self, input: &str) -> Result<String, String> {
-        let bounded = self.within((self.time.now(), crate::watch_throughput::STORE_BOUND));
+        let bounded = self.within((self.time.now(), THROUGHPUT_STORE_BOUND));
         bounded.throughput_observed(input)
     }
 
@@ -331,10 +335,10 @@ impl Alerted {
         .flatten();
         let activated_at = releases
             .as_deref()
-            .and_then(crate::activation::last_activation_in);
+            .and_then(task_kernel::activation::last_activation_in);
         let activation = releases
             .as_deref()
-            .and_then(crate::activation::current_activation_in);
+            .and_then(task_kernel::activation::current_activation_in);
         let maintenance = held_on(
             "throughput maintenance",
             &self.run_dir,
@@ -539,7 +543,7 @@ impl Alerted {
     /// scheduler, and git on the tips and landings of the dwell it is handed. Anything
     /// unreadable, or no release ever recorded, answers BLIND rather than an empty table.
     pub fn transitions_snapshot(&self, input: &str) -> Result<String, String> {
-        let bounded = self.within((self.time.now(), crate::watch_transitions::STORE_BOUND));
+        let bounded = self.within((self.time.now(), crate::transitions::STORE_BOUND));
         bounded.transitions_observed(input)
     }
 
@@ -566,7 +570,7 @@ impl Alerted {
         let left = total.saturating_sub(self.time.since(began)) + PHASE_GRACE;
         let engine_deadline = (asked_at_ms > 0).then(|| {
             std::time::Duration::from_millis(
-                (asked_at_ms + crate::watch_transitions::DEADLINE_MS)
+                (asked_at_ms + crate::transitions::DEADLINE_MS)
                     .saturating_sub(ENGINE_MARGIN_MS)
                     .saturating_sub(wall_ms()),
             )
@@ -588,7 +592,7 @@ impl Alerted {
             self.push_phase_durations(&phases, self.time.since(began));
         }
         answered.unwrap_or_else(|| {
-            use crate::watch_transitions as wt;
+            use crate::transitions as wt;
             let (part, store) = wt::part_of(phases.current, &phases.detail);
             let open = phases.elapsed().as_secs_f64();
             let seen = format!("open {open:.2} s");
@@ -599,7 +603,7 @@ impl Alerted {
                 format!("{part} had not answered in its bound of {} s (the {} phase; {seen}{waited})", total.as_secs(), phases.current)
             };
             let seen = self.run_volume.last().unwrap_or_default();
-            let blind = crate::watch_transitions::Snapshot { not_store: !store, activated_at: seen.last_activation(), activation: seen.current_activation(), maintenance: seen.maintenance_seen(), halt: seen.halt.clone(), ..crate::watch_transitions::blind(&why) };
+            let blind = crate::transitions::Snapshot { not_store: !store, activated_at: seen.last_activation(), activation: seen.current_activation(), maintenance: seen.maintenance_seen(), halt: seen.halt.clone(), ..crate::transitions::blind(&why) };
             serde_json::to_string(&blind).map_err(|e| e.to_string())
         })
     }
@@ -652,7 +656,7 @@ impl Alerted {
         progress: &Mutex<Phases>,
         enter: &dyn Fn(&str),
     ) -> Result<String, String> {
-        use crate::watch_transitions as wt;
+        use crate::transitions as wt;
         #[derive(serde::Deserialize)]
         struct P {
             window_s: u64,
@@ -712,16 +716,16 @@ impl Alerted {
         }
         snap.halt = facts.halt.clone();
         wt::mark_landed(&mut snap, &|repo, tip| {
-            let (named, root) = match wt::repo_root(&self.repo_map, repo) {
+            let (named, root) = match spira_config::repos::root_in_map(&self.repo_map, repo) {
                 Ok(root) => (repo, root),
                 Err(_) => (
                     p.release_repo.as_str(),
-                    wt::repo_root(&self.repo_map, &p.release_repo)?,
+                    spira_config::repos::root_in_map(&self.repo_map, &p.release_repo)?,
                 ),
             };
             progress.lock().unwrap_or_else(|e| e.into_inner()).detail = named.to_string();
             mark("mark_landed", named, "");
-            ancestor_in(&root, tip, &crate::watch_transitions::landing_ref(&root))
+            ancestor_in(&root, tip, &crate::transitions::landing_ref(&root))
         });
         phase("mark_gated");
         let pool = spira_config::admission::gate_occupancy(&self.run_dir, p.certify_par);

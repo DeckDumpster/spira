@@ -393,23 +393,26 @@ pub fn registration_on<D: Decider + Default + 'static>(
         .filter(|a| a.published().is_none())
         .cloned()
         .collect();
+    let rows = RowCodec {
+        stream: wiring.stream,
+        also: &[],
+        tag: wiring.state,
+        split: split::<D>,
+        join: join::<D>,
+    };
     match configured::<D>(keys, config).and_then(|c| {
         if periodic && D::period_ms(&c) == 0 {
             return Err(format!("{name}: it declares a period and its length is zero — refusing"));
         }
         Ok(c)
     }) {
-        Ok(configured) => Registration::new(name, Decides::new(decider, configured, wiring)),
-        Err(why) => Registration::new(name, Refused).with_refused(Some(why)),
+        Ok(configured) => Registration::new(name, Decides::new(decider, configured, wiring))
+            .with_facts(&asks)
+            .with_rows(rows),
+        Err(why) => Registration::new(name, Refused)
+            .with_refused(Some(why))
+            .with_rows(rows),
     }
-    .with_facts(&asks)
-    .with_rows(RowCodec {
-        stream: wiring.stream,
-        also: &[],
-        tag: wiring.state,
-        split: split::<D>,
-        join: join::<D>,
-    })
 }
 
 /// The least time between two turns of the decider `D` declared as `name` with `keys`; zero for
@@ -513,6 +516,17 @@ fn resolve<S: crate::Settings>(
                     out.extend(root(r).map(|d| d.join(path)))
                 }
             }
+            Watch::SubTreeTo(r, under, depth) => out.extend(
+                root(r)
+                    .iter()
+                    .flat_map(|d| crate::dirs::dirs_to_depth(&d.join(under), depth)),
+            ),
+            Watch::PathOrTreeTo { key, root: r, under, depth } => out.extend(
+                keyed(key)
+                    .or_else(|| root(r).map(|d| d.join(under)))
+                    .iter()
+                    .flat_map(|d| crate::dirs::dirs_to_depth(d, depth)),
+            ),
             Watch::RepoMap => out.extend(
                 crate::dirs::repo_map_files(s)
                     .into_iter()
