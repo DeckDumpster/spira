@@ -882,6 +882,60 @@ mod tests {
         assert_eq!(remembered(&rig), [(format!("{:?}", DEvent::Woke), None)]);
     }
 
+    struct AsksAgainOnce;
+
+    impl Plan for AsksAgainOnce {
+        fn acts(event: &DEvent, log: &Log) -> Vec<Effect> {
+            match event {
+                DEvent::Woke => vec![ask("t.write")],
+                DEvent::Answered { .. } if log.turns.len() == 1 => vec![ask("t.write")],
+                _ => vec![],
+            }
+        }
+    }
+
+    #[test_id(tt047ml)]
+    #[test]
+    fn a_request_asked_on_a_shadowed_turn_is_shadowed_and_answered_in_turn_until_none_is_asked() {
+        let (reg, stream, tick) = rig_of::<AsksAgainOnce>("t", &["t.write"]);
+        let mut rig = TaskRig::new(1, reg.with_mode(Mode::Observe)).unwrap();
+        rig.tick(stream, tick).unwrap();
+        assert_eq!(rig.shadowed().len(), 2, "{:?}", rig.shadowed());
+        let shadowed = "t.write Shadowed delivered=[] reads={} peer=Ok(None)";
+        assert_eq!(
+            turns(&rig, "t"),
+            [
+                "woke delivered=[] reads={} peer=Ok(None)",
+                shadowed,
+                shadowed
+            ]
+        );
+    }
+
+    struct ReadsDrain;
+
+    impl Plan for ReadsDrain {
+        fn asks() -> Vec<Ask> {
+            vec![Ask::Published {
+                fact: "sweep.drain",
+            }]
+        }
+    }
+
+    #[test_id(t7qqvug)]
+    #[test]
+    fn a_source_read_shadowed_under_observe_is_not_answered_to_the_decider() {
+        let (reg, stream, tick) = rig_of::<ReadsDrain>("t", &["src.sweep.drain"]);
+        let mut rig = TaskRig::new(1, reg.with_mode(Mode::Observe)).unwrap();
+        rig.tick(stream, tick).unwrap();
+        let shadowed = rig.shadowed();
+        assert_eq!(
+            shadowed.iter().map(|s| s.name.as_str()).collect::<Vec<_>>(),
+            ["src.sweep.drain"]
+        );
+        assert!(turns(&rig, "t").is_empty(), "{:?}", turns(&rig, "t"));
+    }
+
     struct Hears;
 
     impl Plan for Hears {
