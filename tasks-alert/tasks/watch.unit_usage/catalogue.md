@@ -2,7 +2,7 @@
 
 **Trigger:** 60 s
 
-**Reads:** The control-group counters of every unit of the harness user, per unit class
+**Reads:** The control-group counters of every unit of the harness user, per unit class, through `worker-host`
 
 **Writes or publishes:** Pushes the sample to the metrics store
 

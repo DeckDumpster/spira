@@ -104,7 +104,6 @@
 //! gates. The queue directory format is unchanged, so either side can drain it.
 //!
 
-use crate::Host;
 use std::collections::BTreeMap;
 
 use runtime::event::*;
@@ -881,11 +880,29 @@ impl Handler for GateWorker {
 }
 
 // ---------------------------------------------------------------------------------------------
-// Runners: the queue is `landing_pass::gateq` and admission `landing_pass::real::admission_free`,
-// in this process; the branch tip is a `git` child; the legs run as transient units.
+// Runners, run by the program that owns git, rounds and gates: the queue is `landing_pass::gateq`
+// and admission `landing_pass::real::admission_free`; the legs run as transient units.
 
-fn queue<E: Host + Needs>(e: &E) -> landing_pass::gateq::GateQueue {
-    landing_pass::gateq::GateQueue::new(e.run_dir()).announcing(e.gate_say())
+/// What the runners reach outside themselves through.
+pub struct Ports<'a> {
+    /// `$SPIRA_RUN`: the queue, the legs' files and the admission directory are under it.
+    pub run_dir: &'a std::path::Path,
+    /// Where each move of a job is said.
+    pub say: landing_pass::gateq::Say,
+    pub pins: &'a dyn Fn(&str) -> Result<String, String>,
+    pub units: Option<&'a dyn runtime::units::Units>,
+    /// The VM pool's state directory, when the host has one.
+    pub vm_state_dir: Option<&'a std::path::Path>,
+    pub now_ms: u64,
+    pub proc: &'a dyn runtime::ports::Proc,
+    /// The checkout of a registered repository, `None` when it is not registered.
+    pub repo_root: &'a dyn Fn(&str) -> Result<Option<String>, String>,
+    /// Holds a bead with a reason.
+    pub hold: &'a dyn Fn(&str, &str) -> Result<(), String>,
+}
+
+fn queue(p: &Ports) -> landing_pass::gateq::GateQueue {
+    landing_pass::gateq::GateQueue::new(p.run_dir).announcing(p.say.clone())
 }
 
 pub fn task_job(j: &landing_pass::gateq::Job) -> Job {
@@ -917,32 +934,28 @@ pub fn startable_now(express: bool, host_round_open: bool) -> bool {
     task_kernel::startable_now(express, host_round_open)
 }
 
-/// A round placed on this host holds the host round slot; a round on a VM or the forge never takes it.
-pub fn host_round_open<E: Needs>(e: &E) -> bool {
-    host_round_open_in(e.vm_state_dir())
-}
-
-/// `host_round_open` for the slot's state directory; no directory reads as no host round.
+/// A round placed on this host holds the host round slot; a round on a VM or the forge never
+/// takes it. No directory reads as no host round.
 pub fn host_round_open_in(state_dir: Option<&std::path::Path>) -> bool {
     state_dir.is_some_and(round_vm::host::HostSlot::is_held)
 }
 
 /// The snapshot: the queue's inbox, claims and per-repo running counts; free admission; and for
 /// each slot whose leg started, whether it still runs and, once ended, how.
-pub fn observe<E: Host + Needs>(e: &E, input: &str) -> Result<String, String> {
+pub fn observe(p: &Ports, input: &str) -> Result<String, String> {
     let carry: Carry = serde_json::from_str(input).unwrap_or_default();
     let mut pinned = BTreeMap::new();
     for k in KEYS {
-        pinned.insert(k.to_string(), spira_config::process::cfg(k)?);
+        pinned.insert(k.to_string(), (p.pins)(k)?);
     }
     let par: usize = pinned["SPIRA_CERTIFY_PAR"]
         .trim()
         .parse()
         .map_err(|_| "SPIRA_CERTIFY_PAR must be a positive integer".to_string())?;
-    let q = queue(e);
+    let q = queue(p);
     spira_config::process::spec()?;
     let mut snap = pins(&pinned);
-    snap.run_dir = e.run_dir().display().to_string();
+    snap.run_dir = p.run_dir.display().to_string();
     snap.inbox = q.queued().iter().map(task_job).collect();
     snap.claimed = q
         .claimed_slots()
@@ -955,11 +968,9 @@ pub fn observe<E: Host + Needs>(e: &E, input: &str) -> Result<String, String> {
         .map(|(r, n)| (r, n as u32))
         .collect();
     snap.free_slots =
-        landing_pass::real::admission_free(&e.run_dir().join("gate-admission"), par) as u32;
-    snap.host_round_open = host_round_open(e);
-    snap.now_ms = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_or(0, |d| d.as_millis() as u64);
+        landing_pass::real::admission_free(&p.run_dir.join("gate-admission"), par) as u32;
+    snap.host_round_open = host_round_open_in(p.vm_state_dir);
+    snap.now_ms = p.now_ms;
     for (i, slot) in carry.slots.iter().enumerate() {
         let (Some(job), true) = (&slot.job, slot.leg_started) else {
             continue;
@@ -970,8 +981,8 @@ pub fn observe<E: Host + Needs>(e: &E, input: &str) -> Result<String, String> {
         };
         let (out_path, rc_path) = leg_paths(&snap.run_dir, i, leg, job);
         // Ask the unit before reading the files, so a leg ending in between is seen with its files.
-        let unit_present = e
-            .units()
+        let unit_present = p
+            .units
             .ok_or("no unit manager configured")?
             .facts(&runtime::units::UnitHandle::of(NAME, &leg_key(i, leg, job)).map_err(|e| e.0)?)
             .map_err(|e| e.0)?
@@ -997,42 +1008,42 @@ pub fn observe<E: Host + Needs>(e: &E, input: &str) -> Result<String, String> {
 pub use task_kernel::git::{git, git_out};
 
 /// `git rev-parse refs/heads/<branch>` in the job's repository; empty when it is gone.
-pub fn tip(input: &str) -> Result<String, String> {
+pub fn tip(p: &Ports, input: &str) -> Result<String, String> {
     let sj = slot_job(input, TIP)?;
-    let home = spira_config::resolve::locate_home_for_process()?;
-    let Some(root) = spira_config::repos::Registry::from_env(std::env::vars().collect(), &home)
-        .root(&sj.job.repo)
-    else {
+    let Some(root) = (p.repo_root)(&sj.job.repo)? else {
         return Ok(String::new());
     };
-    Ok(git(
-        std::path::Path::new(&root),
-        &[
-            "rev-parse",
-            "--verify",
-            "--quiet",
-            &format!("refs/heads/{}", sj.job.branch),
-        ],
-        5,
-    )
-    .unwrap_or_default()
-    .trim()
-    .to_string())
+    let args = ["-C", &root, "rev-parse", "--verify", "--quiet"]
+        .map(String::from)
+        .into_iter()
+        .chain([format!("refs/heads/{}", sj.job.branch)])
+        .collect();
+    let ran = p.proc.run(&runtime::ports::ProcSpec {
+        prog: "git".into(),
+        args,
+        stdin: vec![],
+        deadline: std::time::Duration::from_secs(5),
+    });
+    Ok(ran
+        .ok()
+        .filter(|o| o.code == Some(0))
+        .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
+        .unwrap_or_default())
 }
 
 /// Claim the chosen job for the slot: one rename, refused when it is already claimed.
-pub fn claim<E: Host + Needs>(e: &E, input: &str) -> Result<String, String> {
+pub fn claim(p: &Ports, input: &str) -> Result<String, String> {
     let sj = slot_job(input, CLAIM)?;
-    queue(e)
+    queue(p)
         .claim_job(sj.slot, &sj.job.repo, &sj.job.branch, &sj.job.tip)
         .map(|_| format!("slot {} claimed {}", sj.slot, sj.job.key()))
         .ok_or_else(|| format!("{CLAIM}: {} is no longer queued — refused", sj.job.key()))
 }
 
 /// Drop the slot's claim on a job whose branch is gone or moved.
-pub fn discard<E: Host + Needs>(e: &E, input: &str) -> Result<String, String> {
+pub fn discard(p: &Ports, input: &str) -> Result<String, String> {
     let sj = slot_job(input, DISCARD)?;
-    let q = queue(e);
+    let q = queue(p);
     let job = q
         .claimed_job(sj.slot, &sj.job.repo, &sj.job.branch, &sj.job.tip)
         .ok_or_else(|| {
@@ -1066,10 +1077,10 @@ fn has_trace(rc: Option<i32>, out: &str) -> bool {
 }
 
 /// Keep a non-PASS gate's whole output (the newest 300 are kept).
-pub fn retain_output<E: Host + Needs>(e: &E, input: &str) -> Result<String, String> {
+pub fn retain_output(p: &Ports, input: &str) -> Result<String, String> {
     let f = filing(input, RETAIN_OUTPUT)?;
     let run = gate_run(&f).map_err(|why| format!("{RETAIN_OUTPUT}: {why} — refused"))?;
-    let q = queue(e);
+    let q = queue(p);
     let job = q
         .claimed_job(f.slot, &f.job.repo, &f.job.branch, &f.job.tip)
         .unwrap_or_else(|| {
@@ -1087,12 +1098,12 @@ pub fn retain_output<E: Host + Needs>(e: &E, input: &str) -> Result<String, Stri
 }
 
 /// File the verdict for the pass and free the slot's claim; the leg's files go with it.
-pub fn complete<E: Host + Needs>(e: &E, input: &str) -> Result<String, String> {
+pub fn complete(p: &Ports, input: &str) -> Result<String, String> {
     let f = filing(input, COMPLETE)?;
     let run = gate_run(&f).map_err(|why| {
         format!("{COMPLETE}: {why} — refused, the claim is recovered and the tip gated again")
     })?;
-    let q = queue(e);
+    let q = queue(p);
     let job = q
         .claimed_job(f.slot, &f.job.repo, &f.job.branch, &f.job.tip)
         .ok_or_else(|| {
@@ -1122,22 +1133,9 @@ pub fn complete<E: Host + Needs>(e: &E, input: &str) -> Result<String, String> {
         _ => word.to_string(),
     };
     if let landing_pass::gateq::Settled::Held(h) = &settled {
-        let lc = spira_store::lc_call::LcClient::socket(e.lc_socket())
-            .within(std::time::Duration::from_secs(5));
-        let hold = |bead: &str, why: &str| {
-            lc.call(&["hold", bead, "wait", why, NAME])
-                .map_err(|e| e.to_string())
-                .and_then(|r| {
-                    if r.code == 0 {
-                        Ok(())
-                    } else {
-                        Err(format!("spira-lc hold exited {}: {}", r.code, r.why()))
-                    }
-                })
-        };
-        word = hold_verdictless(h, hold);
+        word = hold_verdictless(h, p.hold);
     }
-    let (out, rc) = leg_paths(&e.run_dir().display().to_string(), f.slot, "gate", &f.job);
+    let (out, rc) = leg_paths(&p.run_dir.display().to_string(), f.slot, "gate", &f.job);
     let _ = std::fs::remove_file(out);
     let _ = std::fs::remove_file(rc);
     Ok(format!("{} → {word}", f.job.key()))
@@ -1156,12 +1154,12 @@ fn hold_verdictless(
 }
 
 /// A slot's claims go back to the inbox.
-pub fn recover<E: Host + Needs>(e: &E, input: &str) -> Result<String, String> {
+pub fn recover(p: &Ports, input: &str) -> Result<String, String> {
     let slot: usize = input
         .trim()
         .parse()
         .map_err(|_| format!("{RECOVER}: bad slot {input:?}"))?;
-    queue(e).recover(slot);
+    queue(p).recover(slot);
     Ok(format!("slot {slot} recovered"))
 }
 
@@ -1169,17 +1167,10 @@ pub use task_kernel::unit_env::{base_env, leg_env, with_defaults};
 
 // ---- the task's row ----
 
-/// What this task needs of the host beyond the group's `Host`.
-pub trait Needs: 'static {
-    /// The state directory of the VM pool, when the host has one.
-    fn vm_state_dir(&self) -> Option<&std::path::Path>;
-    fn gate_say(&self) -> landing_pass::gateq::Say;
-}
-
 /// This task's row for a host whose settings are `S` and whose effects are `E`.
 pub struct Row<S, E>(std::marker::PhantomData<(S, E)>);
 
-impl<S: task_kernel::Settings + 'static, E: crate::Host + Needs> Row<S, E> {
+impl<S: task_kernel::Settings + 'static, E: crate::Host> Row<S, E> {
     pub const TASK: task_kernel::Task<S, E> = task_kernel::Task {
         name: NAME,
         reads: task_kernel::Reads::None,
@@ -1196,18 +1187,7 @@ impl<S: task_kernel::Settings + 'static, E: crate::Host + Needs> Row<S, E> {
         ],
         period: None,
         effects: EFFECTS,
-        runners: {
-            use crate::gate_worker::*;
-            &[
-                (OBSERVE, |e, _, s| observe(e, &s.input)),
-                (TIP, |_, _, s| tip(&s.input)),
-                (CLAIM, |e, _, s| claim(e, &s.input)),
-                (DISCARD, |e, _, s| discard(e, &s.input)),
-                (RETAIN_OUTPUT, |e, _, s| retain_output(e, &s.input)),
-                (COMPLETE, |e, _, s| complete(e, &s.input)),
-                (RECOVER, |e, _, s| recover(e, &s.input)),
-            ]
-        },
+        runners: &[],
         keys: &[KEYS],
         wake: task_kernel::wake::keep,
         build: |s| GateWorker::from_settings(s).registration(),

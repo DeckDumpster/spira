@@ -1,0 +1,42 @@
+{
+  "program": "worker-host",
+  "effects": [
+    "unit.start",
+    "unit.stop",
+    "unit.restart",
+    "unit.facts",
+    "unit.start_installed",
+    "sentinel-call.unit_start",
+    "sentinel-call.preempt",
+    "sentinel-call.hold_write",
+    "persona.ops.observe",
+    "persona.ops.intake_install",
+    "persona.ops.brief",
+    "persona.ops.ledger",
+    "persona.ops.cleanup",
+    "broker.exec.run",
+    "asks.verify.check",
+    "overrides.apply",
+    "watch.store_unit.observe",
+    "watch.dwarf_usage.sample",
+    "watch.unit_usage.sample",
+    "watch.backup_age.observe",
+    "incident.probe.observe",
+    "design-asks.observe",
+    "writer-grants.observe",
+    "intake.filings.observe",
+    "intake.filings.ack"
+  ],
+  "default_answers": {
+    "persona.ops.observe": "{}",
+    "watch.store_unit.observe": "{}",
+    "watch.dwarf_usage.sample": "{}",
+    "watch.unit_usage.sample": "{}",
+    "watch.backup_age.observe": "{}",
+    "incident.probe.observe": "{}",
+    "design-asks.observe": "{}",
+    "writer-grants.observe": "{}",
+    "intake.filings.observe": "{}",
+    "intake.filings.ack": "{}"
+  }
+}

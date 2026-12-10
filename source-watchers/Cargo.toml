@@ -1,0 +1,42 @@
+[package]
+name = "source-watchers"
+license.workspace = true
+version = "0.1.0"
+edition = "2021"
+publish = false
+autotests = false
+description = "source-watchers — the program that reads the watcher manifest and its overlays for the scheduler, and runs the asks, SOP attempts and mail checks the watcher deciders request: it blocks on a local socket, answers one message at a time, and exits when the scheduler is gone."
+
+[package.metadata.spira]
+test-bins = ["source-watchers"]
+
+[lib]
+name = "source_watchers"
+path = "src/lib.rs"
+
+[[bin]]
+name = "source-watchers"
+path = "src/main.rs"
+test = false
+
+[[test]]
+name = "it"
+path = "tests/it/main.rs"
+required-features = ["integration"]
+
+[features]
+integration = ["spira-test-id/integration", "testkit/integration", "runtime/integration", "spira-config/integration", "ports/integration", "spira-otel/integration", "watchd/integration", "watcher-pure/integration"]
+
+[dependencies]
+ports = { path = "../ports" }
+runtime = { path = "../runtime" }
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", features = ["preserve_order"] }
+spira-config = { path = "../spira-config" }
+spira-otel = { path = "../spira-otel" }
+watchd = { path = "../watchd" }
+watcher-pure = { path = "../watcher-pure" }
+
+[dev-dependencies]
+spira-test-id = { path = "../spira-test-id" }
+testkit = { path = "../testkit" }

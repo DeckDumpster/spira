@@ -4,7 +4,7 @@
 
 **Reads:** Queued and running work requests
 
-**Writes or publishes:** Takes a request, runs `spira-lc work-exec <id>` as a child under a time bound, and finishes the request
+**Writes or publishes:** Takes a request, runs `spira-lc work-exec <id>` in `worker-host` under a time bound, and finishes the request
 
 **Library:** `spira-store`
 

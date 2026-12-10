@@ -2,7 +2,7 @@
 
 **Trigger:** 3600 s; whole row on the signal plane
 
-**Reads:** The newest probe attempt under `<run>`
+**Reads:** The newest probe attempt under `<run>`, through `worker-host`
 
 **Writes or publishes:** One probe mail through the primary delivery path to the `alarms-probe` mailbox
 

@@ -1,4 +1,4 @@
-//! Family E: `alert`, `inbox.notify`, `incident.probe` and the backup-age, CI-spill, dwarf-usage,
+//! Family E: `alert`, `incident.probe` and the backup-age, CI-spill, dwarf-usage,
 //! off-box, store-unit, throughput, transitions and unit-usage watchers. Each module
 //! is one task, its doc comment the task's contract (`wiki/projects/spira/designs/tasks/<task>.md`);
 //! each task's own module holds its row.
@@ -20,7 +20,6 @@ include!(concat!(env!("OUT_DIR"), "/task_modules.rs"));
 /// What the alert tasks ask of the host's effects.
 pub trait Host: 'static {
     fn run_dir(&self) -> &std::path::Path;
-    fn metrics_endpoint(&self) -> Option<&str>;
     fn units(&self) -> Option<&dyn runtime::units::Units>;
     /// The mail environment `alert` sends under.
     fn concierge_mail(&self) -> Option<&mail::env::Env>;

@@ -1,0 +1,27 @@
+[package]
+name = "tower-readings"
+license.workspace = true
+version = "0.1.0"
+edition = "2021"
+publish = false
+autotests = false
+description = "tower-readings — what the pipeline sweep reads and what it makes of it: the readings a source program publishes, the report rendered from them, and each escalation's finding. Pure; it does no input or output."
+
+[features]
+integration = ["spira-test-id/integration", "decider/integration", "watchtower-dues/integration"]
+
+[dependencies]
+decider = { path = "../decider" }
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", features = ["preserve_order"] }
+watchtower-dues = { path = "../watchtower-dues" }
+
+[dev-dependencies]
+spira-test-id = { path = "../spira-test-id" }
+
+[package.metadata.spira]
+decider-crate = true
+
+[lib]
+name = "tower_readings"
+path = "src/lib.rs"

@@ -1,0 +1,3 @@
+# units
+
+Keeps every unit the installer enables enabled and running. At each backstop it asks `source-host` for the units' states; a daemon that is not running is started (never restarted), a running one that is not enabled is enabled without `--now`, and a timer is enabled and started in one call, the first gap only, once per turn. The store's own unit, a suspended unit and one a release activation waits on are not stepped on. A step is judged by whether the count of gaps shrank; steps that do not close it are handed to an incident as `reconciler:units`. Nothing is stepped on while the world is halted or the remedies lane is stopped.

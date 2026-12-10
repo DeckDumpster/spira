@@ -40,7 +40,7 @@ impl<S: Config + SettingsBinding, E: Host + HostBinding> TaskRow<S, E> {
             topics: &[LAND_REF_TOPICS, SPIRA_BRANCH_TOPICS],
             period: Some(Period::new(
                 Duty::Backstop,
-                "finds what a lost or unpublished event hid, including free disk and untagged images, which no event reports",
+                "finds what a lost or unpublished event hid",
                 |s| s.reconciler_backstop_secs() * 1000,
             )),
             wake: |s, w| s.reconciler_wake(w),
@@ -73,18 +73,8 @@ pub const CLASSES: &[(&str, runtime::pools::EffectClass)] = {
     &[("reconciler.pass", Store)]
 };
 
-/// The repository map, the suspension declarations, and the directory a diagnosing agent's verdict lands in.
+/// The repository map and the directory a diagnosing agent's verdict lands in.
 fn reconciler_files<S: Config>(s: &S) -> Vec<PathBuf> {
     let verdicts = spira_config::hold_diagnosis::dir(s.run_dir());
-    repo_map_files(s)
-        .into_iter()
-        .chain(
-            s.watchers()
-                .reconciler
-                .values
-                .get("SPIRA_CTRL")
-                .map(PathBuf::from),
-        )
-        .chain([verdicts])
-        .collect()
+    repo_map_files(s).into_iter().chain([verdicts]).collect()
 }

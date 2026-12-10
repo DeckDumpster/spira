@@ -7,9 +7,10 @@ autotests = false
 description = "watchtower — hands Ops the pipeline's vital signs (the sweep) and the four cheap detectors the sentinel runs every pass (throttle, czar-outcome, pr-stall, disabled-timer). Replaces spira/watchtower.sh and spira/watchtower-czar-outcome.py."
 
 [features]
-integration = ["watchtower-dues/integration", "hel/integration", "ports/integration", "install/integration", "system-paths/integration", "spira-claim/integration", "reconciler-engine/integration", "spira-desired-state/integration", "runtime/integration", "spira-config/integration", "spira-store/integration", "spira-ctrl/integration", "strand/integration", "cockpit-ops/integration", "testenv/integration", "incident/integration", "release/integration", "spira-pub/integration", "landing-pass/integration", "spira-otel/integration"]
+integration = ["tower-readings/integration", "watchtower-dues/integration", "hel/integration", "ports/integration", "install/integration", "system-paths/integration", "spira-claim/integration", "reconciler-engine/integration", "spira-desired-state/integration", "runtime/integration", "spira-config/integration", "spira-store/integration", "spira-ctrl/integration", "strand/integration", "cockpit-ops/integration", "testenv/integration", "incident/integration", "release/integration", "spira-pub/integration", "landing-pass/integration", "spira-otel/integration"]
 [dependencies]
 watchtower-dues = { path = "../watchtower-dues" }
+tower-readings = { path = "../tower-readings" }
 ports = { path = "../ports" }
 system-paths = { path = "../system-paths" }
 install = { path = "../install" }

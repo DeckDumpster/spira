@@ -34,12 +34,3 @@ impl tasks_sentinel::Host for Effects {
         Effects::unit(self, spec)
     }
 }
-
-impl Effects {
-    pub(crate) fn gate_say(&self) -> landing_pass::gateq::Say {
-        let dial = self.dial.clone();
-        self.gate_say
-            .get_or_init(|| landing_pass::gateq::say_on(move || dial.publisher("gate.worker")))
-            .clone()
-    }
-}

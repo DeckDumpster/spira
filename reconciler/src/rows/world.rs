@@ -30,7 +30,6 @@ impl World {
     fn checks(&self, duty: Duty) -> Result<Vec<Check>, String> {
         let mut cfg = self.acting()?;
         Ok(match duty {
-            Duty::Units => crate::observe_units(&cfg),
             Duty::LcOrphans => vec![crate::observe_lc_orphans(&cfg)],
             Duty::BatchLanded => crate::observe_landed_batches(&cfg),
             Duty::QueueMergeable => crate::observe_queue_mergeable(&cfg),
@@ -38,11 +37,6 @@ impl World {
                 cfg.stranded_due = (self.stranded_due)();
                 crate::observe_queue_stranded_runs(&cfg)
             }
-            Duty::Disk => crate::observe_disk(&cfg),
-            Duty::Cockpit => vec![crate::observe_cockpit(&cfg)],
-            Duty::Release => vec![crate::observe_release(&cfg)],
-            Duty::UntaggedImages => crate::observe_untagged_images(&cfg),
-            Duty::QueueLockAge => crate::observe_queue_lock_age(&cfg),
             Duty::MainHealth => crate::observe_main_health(&cfg),
         })
     }
@@ -66,14 +60,12 @@ impl World {
 
 /// Every duty row but the fleet's, over `world`. A step is judged `judge_after_ms` after it is taken.
 pub fn duties(world: &World, judge_after_ms: u64) -> Result<Vec<Parts>, String> {
-    let units = crate::declared_units(&(world.config)()?);
     let rows: Vec<Parts> = Duty::ALL
         .into_iter()
         .map(|duty| {
             let (looks, acts) = (world.clone(), world.clone());
             duty_row(
                 duty,
-                &units,
                 move || looks.checks(duty),
                 move |check| acts.remedy(check),
                 judge_after_ms,

@@ -1,0 +1,6 @@
+name = "batched-too-long"
+mode = "act"
+wakes = ["lifecycle/", "planning/", "readiness/"]
+reads = ["events/", "locks/lifecycle/"]
+effects = ["source-tower.sweep.counters", "source-tower.alarm", "source-tower.clear"]
+keys = ["SPIRA_DB", "SPIRA_HOME_REPO"]

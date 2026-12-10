@@ -35,9 +35,7 @@ pub fn parse_match_output(out: &str) -> Vec<SopMatch> {
         .collect()
 }
 
-pub fn ask_alert_body(subject: &str, default: &str, why: &str, evidence: &str) -> String {
-    format!("## Alert\n{subject}\n\nAction: {default}\n\n{why}\n\n{evidence}\n")
-}
+pub use watcher_pure::text::ask_alert_body;
 
 pub trait Ops {
     /// The manager's `ActiveState` word for each unit, in the same order; `"?"` when the

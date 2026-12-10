@@ -1,0 +1,86 @@
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex};
+
+use runtime::ports::Proc;
+use runtime::units::Units;
+use tasks_sentinel::sentinel_call::{Calling, ProcessCalling};
+
+/// Runs the work request `id` to its bound: its exit code and what it printed.
+pub type Exec = Box<dyn Fn(&str, u64) -> (i32, String) + Send + Sync>;
+
+/// Everything a runner reaches outside itself through, so a test hands it fakes.
+pub struct Env {
+    pub run_dir: PathBuf,
+    pub lc_socket: PathBuf,
+    pub overrides_dir: PathBuf,
+    pub units: Option<Arc<dyn Units>>,
+    pub proc: Arc<dyn Proc>,
+    pub calling: Box<dyn Calling + Send + Sync>,
+    pub exec: Exec,
+    /// What the last successful overrides pass read; a pass with nothing changed starts nothing.
+    pub overrides_held: runtime_watchers::wiki_git::Held,
+    pub wiki: PathBuf,
+    pub mail: PathBuf,
+    pub ask_label: String,
+    pub metrics_endpoint: Option<String>,
+    /// Where the samplers read the cgroup counters, the process table and the disks.
+    pub usage_roots: runtime::usage::Roots,
+    /// The unit counters the previous `watch.unit_usage.sample` saw, and the totals so far.
+    pub unit_usage: Mutex<tasks_alert::watch_unit_usage::Tracker>,
+    /// The filing hosts' outboxes, over ssh, and the store's beads.
+    pub filings: Box<dyn filings_collect::World + Send + Sync>,
+}
+
+impl Env {
+    /// The environment of the process: its pinned config's run directory, store socket and
+    /// overrides, and the unit manager the scheduler would have used.
+    pub fn pinned(units: Option<Arc<dyn Units>>) -> Result<Env, String> {
+        let run_dir = PathBuf::from(spira_config::process::cfg("SPIRA_RUN")?);
+        let lc_socket = PathBuf::from(spira_config::process::cfg("SPIRA_LC_SOCKET")?);
+        Ok(Env {
+            filings: Box::new(filings_collect::real::Real::over(
+                spira_store::lc_call::LcClient::socket(&lc_socket),
+            )),
+            lc_socket,
+            wiki: PathBuf::from(spira_config::process::cfg("SPIRA_WIKI")?),
+            mail: PathBuf::from(spira_config::process::cfg("SPIRA_MAIL")?),
+            ask_label: spira_config::process::cfg("SPIRA_ASK_LABEL")?,
+            metrics_endpoint: spira_config::process::metrics_endpoint(),
+            usage_roots: runtime::usage::Roots::live(&run_dir),
+            unit_usage: Mutex::default(),
+            overrides_dir: PathBuf::from(spira_config::process::cfg("SPIRA_OVERRIDES")?),
+            calling: Box::new(ProcessCalling(run_dir.clone())),
+            run_dir,
+            units,
+            proc: Arc::new(runtime::ports::SysProc),
+            exec: Box::new(crate::exec::exec_program),
+            overrides_held: Default::default(),
+        })
+    }
+
+    pub fn units(&self) -> Result<&dyn Units, String> {
+        self.units
+            .as_deref()
+            .ok_or("no unit manager configured".into())
+    }
+
+    /// What the watchers' reads are asked through: the store, the run directory, the wiki and the mail.
+    pub fn world(&self) -> task_kernel::world::World {
+        task_kernel::world::World {
+            run_dir: self.run_dir.clone(),
+            lc_socket: self.lc_socket.clone(),
+            wiki: self.wiki.clone(),
+            mail: self.mail.clone(),
+            ask_label: self.ask_label.clone(),
+            ..Default::default()
+        }
+    }
+
+    pub fn place(&self) -> tasks_intake::persona_ops::Place<'_> {
+        tasks_intake::persona_ops::Place {
+            run_dir: &self.run_dir,
+            lc_socket: &self.lc_socket,
+            units: self.units.as_deref(),
+        }
+    }
+}

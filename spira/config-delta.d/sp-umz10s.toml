@@ -1,1 +1,0 @@
-removed = ["spira.pass_rate_window", "spira.pass_rate_max_pct", "spira.runtime_intake_kit_bump_secs", "spira.kit_registry", "spira.kit_crate", "spira.kit_sites", "spira.kit_persona", "spira.runtime_publish_backlog_secs", "spira.runtime_publish_backlog_recheck_secs", "spira.local_backlog_count", "spira.local_backlog_age"]

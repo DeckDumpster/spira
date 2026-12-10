@@ -1,0 +1,13 @@
+name = "cockpit"
+mode = "act"
+effects = ["source-host.cockpit.read", "host.cockpit.rebuild", "host.cockpit.ensure", "store.call"]
+keys = [
+    "SPIRA_RUNTIME_RECONCILER_BACKSTOP_SECS",
+    "SPIRA_RECONCILER_INEFFECTUAL_HANDOFF",
+    "SPIRA_RECONCILER_GRACE_SECS",
+    "SPIRA_INCIDENT_PRIORITY",
+    "SPIRA_INCIDENT_LABEL",
+    "SPIRA_SCOPE_LABEL",
+    "COCKPIT_SESSIONS",
+    "COCKPIT_DASHBOARDS",
+]

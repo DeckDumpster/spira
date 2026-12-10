@@ -699,7 +699,6 @@ fn sentinel_observe(w: &World) -> Result<String, String> {
         )]
         .into(),
         live_units: live,
-        now_ms: now,
         ..sc::Snapshot::default()
     };
     json(&snap)
@@ -1592,6 +1591,15 @@ pub fn run(seed: u64, script: Script) -> Result<Run, String> {
     run_with(seed, script, |d, _| d)
 }
 
+/// The effects a shipped program runs that this world answers itself: its units and its dwarves.
+fn world_answered() -> Vec<&'static str> {
+    units::EFFECTS
+        .iter()
+        .copied()
+        .chain([sc::UNIT_START])
+        .collect()
+}
+
 fn shipped_programs() -> Result<sim::programs::ShippedPrograms, String> {
     let starts = [
         std::env::var_os("CARGO_MANIFEST_DIR").map(std::path::PathBuf::from),
@@ -1680,7 +1688,7 @@ pub fn run_with(
         )))
         .map_err(|e| format!("the unit.ran source: {e:?}"))?;
     let mut driver = VirtualDriver::new(engine, clock, runner.clone() as Arc<dyn EffectRunner>)
-        .with_programs(Arc::new(shipped_programs()?))
+        .with_programs(Arc::new(shipped_programs()?.without(&world_answered())))
         .with_sources(sources)
         .map_err(|e| format!("the driver: {e:?}"))?;
     loop {

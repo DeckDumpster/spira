@@ -27,8 +27,9 @@ path = "tests/release_manifest.rs"
 required-features = ["integration"]
 
 [features]
-integration = ["system-paths/integration", "mail/integration", "runtime/integration", "sop/integration", "spira-config/integration", "spira-store/integration", "spira-world/integration", "testkit/integration", "tsd/integration", "spira-test-id/integration"]
+integration = ["watcher-pure/integration", "system-paths/integration", "mail/integration", "runtime/integration", "sop/integration", "spira-config/integration", "spira-store/integration", "spira-world/integration", "testkit/integration", "tsd/integration", "spira-test-id/integration"]
 [dependencies]
+watcher-pure = { path = "../watcher-pure" }
 system-paths = { path = "../system-paths" }
 libc = "0.2"
 mail = { path = "../mail" }

@@ -22,7 +22,7 @@ path = "tests/it/main.rs"
 required-features = ["integration"]
 
 [features]
-integration = ["batcher-pure/integration", "cut-limits/integration", "round-codes/integration", "task-names/integration", "unit-model/integration", "spira-test-id/integration", "conditions/integration", "decider/integration", "runtime/integration", "runtime-host/integration", "task-kernel/integration", "testkit/integration", "task-declaration/integration", "sim/integration"]
+integration = ["batcher-pure/integration", "cut-limits/integration", "round-codes/integration", "task-names/integration", "unit-model/integration", "spira-test-id/integration", "conditions/integration", "decider/integration", "runtime/integration", "runtime-host/integration", "task-kernel/integration", "testkit/integration", "task-declaration/integration", "sim/integration", "tower-readings/integration", "watcher-pure/integration", "source-watchers/integration"]
 
 [dependencies]
 batcher-pure = { path = "../batcher-pure" }
@@ -33,12 +33,15 @@ round-codes = { path = "../round-codes" }
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["preserve_order"] }
 task-names = { path = "../task-names" }
+tower-readings = { path = "../tower-readings" }
 unit-model = { path = "../unit-model" }
+watcher-pure = { path = "../watcher-pure" }
 
 [dev-dependencies]
 runtime = { path = "../runtime" }
 runtime-host = { path = "../runtime-host" }
 sim = { path = "../sim" }
+source-watchers = { path = "../source-watchers" }
 spira-test-id = { path = "../spira-test-id" }
 task-declaration = { path = "../task-declaration" }
 task-kernel = { path = "../task-kernel" }
