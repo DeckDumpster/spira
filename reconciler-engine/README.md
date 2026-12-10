@@ -75,7 +75,7 @@ routes the matter to the Concierge.
 
 | Hold kind | Action | When |
 |---|---|---|
-| `Wait` | `lift-wait` (`decide` names it; the reconciler's `hold-lift` row takes it, the sweep does not) | the wait's recorded time has passed |
+| `Wait` | `lift-wait` (`decide` names it; the `hold-lift` decider takes it, the sweep does not) | the wait's recorded time has passed |
 | `Wait` | `trip-breaker` | the bead has the configured number of no-progress exits inside the window |
 | `Ask` | `raise-ask` | no question was delivered and the sweep has not acted in 24 h |
 | `Ask` | `resurface-ask` | the newest delivered question is 24 h old and not yet resurfaced |

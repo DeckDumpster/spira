@@ -37,7 +37,7 @@ The hold sweep carries its own state in its task's journaled book (`hold-sweep.j
 ### Rows
 
 The duties below are rows of `reconciler_engine::table::Engine`. A row is
-built by `rows::duties` (`duty_row`, `hold_lift_row`) over the same observers the checks used, or by `rows::fleet_row`, and
+built by `rows::duties` (`duty_row`) over the same observers the checks used, or by `rows::fleet_row`, and
 `rows::world::duties` wires every row but the fleet's over a `World`. A step is bounded to one object and is judged by the gap it leaves.
 
 | Row | Gap (unit) | One step |
@@ -48,10 +48,10 @@ built by `rows::duties` (`duty_row`, `hold_lift_row`) over the same observers th
 | `batch-landed` | green batches whose head is on the land ref | `spira-lc land` of one batch |
 | `queue-mergeable` | certified branches that no longer merge | `queue eject` of one branch |
 | `queue-stranded-runs` | CI jobs stranded with no runner; the forge is asked only for a repository whose queued-job deadline is due | `forge` rerun of one job |
-| `junk-row` | ready rows that name no item | `spira-lc drop` of one row |
 | `disk` | percentage points under `SPIRA_DISK_FLOOR_PCT`, summed over paths | one prune step for each path under its floor |
-| `hold-lift` | waits whose recorded time has passed and that the no-progress breaker has not tripped | `spira-lc unhold` of one wait |
-| `cockpit`, `release`, `untagged-images`, `queue-lock-age`, `main-health`, `epic-edges` | a missing session or dashboard; a production checkout off the activated release; dangling images over the bound; a stale queue lock; a landing ref failing the fence; a `blocks` edge on an open epic | the owner's verb where one exists (`cockpit` rebuild, `bead dep convert`); a row with none declared hands the gap to Ops once it has stood `SPIRA_RECONCILER_GRACE_SECS` |
+| `cockpit`, `release`, `untagged-images`, `queue-lock-age`, `main-health` | a missing session or dashboard; a production checkout off the activated release; dangling images over the bound; a stale queue lock; a landing ref failing the fence | the owner's verb where one exists (`cockpit` rebuild, `bead dep convert`); a row with none declared hands the gap to Ops once it has stood `SPIRA_RECONCILER_GRACE_SECS` |
+
+`junk-row`, `hold-lift` and `epic-edges` are not rows of this engine: each is a decider on the scheduler (`deciders/<name>/`), taking one step per turn from the store and handing a gap it cannot close to an incident.
 
 One more row, `transition-topics` (`rows::transitions`), backs up the store's publisher. Its gap is the number of
 recorded transitions whose retained `bead/<id>/state` value is not their message, judged over every live record and
