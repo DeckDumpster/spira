@@ -12,7 +12,6 @@ pub use reconciler_pure::{alert, core};
 pub mod clock;
 pub mod decision;
 pub mod effect;
-pub mod holds;
 pub mod io;
 pub mod lc;
 pub mod mail;
