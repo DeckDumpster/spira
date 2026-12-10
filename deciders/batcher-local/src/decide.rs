@@ -14,10 +14,10 @@ use unit_model::{
 };
 
 use super::{
-    decide_with, notes, on_outcome, on_ran_seeing, Act, Carry, Leg, Policy, Repo, RepoCarry, Round,
-    Snapshot, State, ACTS, CADENCE_MS, EFFECTS, EMITS, KEYS, LEG_MISSING_OBSERVES,
-    LEG_START_GRACE_MS, NAME, OBSERVE, OBSERVE_DEADLINE_MS, OUTCOME_WAIT_MS, STREAM,
-    UNDRIVEN_GRACE_S, VOID_GRACE_MS,
+    decide_with, digest, notes, on_outcome, on_ran_seeing, Act, Carry, Leg, Policy, Repo,
+    RepoCarry, Round, Snapshot, State, ACTS, CADENCE_MS, EFFECTS, EMITS, KEYS,
+    LEG_MISSING_OBSERVES, LEG_START_GRACE_MS, NAME, OBSERVE, OBSERVE_DEADLINE_MS, OUTCOME_WAIT_MS,
+    STREAM, UNDRIVEN_GRACE_S, VOID_GRACE_MS,
 };
 
 /// The fact name of the SUBMITTED and CERTIFIED rows, handed to the observe.
@@ -43,6 +43,22 @@ pub struct ObserveIn {
     /// The rows of SUBMITTED and CERTIFIED beads as the store listed them; `None` when it could not.
     pub pool: Option<String>,
     pub carry: Carry,
+}
+
+/// The carry, and the requests asked for and not yet answered: a request a halt holds is in none
+/// of the store's open effects, and is asked for again if only they are read.
+#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct Kept {
+    #[serde(flatten)]
+    pub carry: Carry,
+    #[serde(default)]
+    pub asked: BTreeMap<String, Flight>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct Flight {
+    pub repo: String,
+    pub effect: String,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -253,6 +269,11 @@ fn leg_batch(carry: &Carry, ran: &UnitRan) -> Option<(String, String)> {
     })
 }
 
+/// What names a request in the carry: an answer names its request by effect and input.
+fn flight_key(effect: &str, input: &str) -> String {
+    format!("{effect}:{}", digest(input))
+}
+
 /// The names of the effects of this task asked for and not answered, by the repo each one's
 /// input names.
 fn flying(facts: &Facts) -> Result<BTreeMap<String, Vec<String>>, String> {
@@ -274,15 +295,15 @@ fn flying(facts: &Facts) -> Result<BTreeMap<String, Vec<String>>, String> {
 }
 
 impl Decide {
-    fn unchanged(&self, input: &Input<'_, Carry, Config>) -> Decision<Carry> {
+    fn unchanged(&self, input: &Input<'_, Kept, Config>) -> Decision<Kept> {
         Decision {
             effects: vec![],
             carry: input.carried.clone(),
-            next_wake_ms: next_due(&input.config.policy, input.carried, input.now_ms),
+            next_wake_ms: next_due(&input.config.policy, &input.carried.carry, input.now_ms),
         }
     }
 
-    fn observe(&self, input: &Input<'_, Carry, Config>) -> Effect {
+    fn observe(&self, input: &Input<'_, Kept, Config>) -> Effect {
         let ask = ObserveIn {
             pinned: input.config.pinned.clone(),
             enabled: input.config.enabled,
@@ -292,7 +313,7 @@ impl Decide {
                 .ok()
                 .and_then(|f| f.read(POOL).ok())
                 .map(str::to_string),
-            carry: input.carried.clone(),
+            carry: input.carried.carry.clone(),
         };
         Effect::Probe(Request {
             name: OBSERVE.into(),
@@ -303,37 +324,50 @@ impl Decide {
     }
 
     /// The tick: observe, and read each leg in flight so that a lost `unit.ran` still ends it.
-    fn wake(&self, input: &Input<'_, Carry, Config>) -> Decision<Carry> {
+    fn wake(&self, input: &Input<'_, Kept, Config>) -> Decision<Kept> {
         let mut decision = self.unchanged(input);
         decision.effects.push(self.observe(input));
-        decision
-            .effects
-            .extend(legs(input.carried).iter().filter_map(|k| facts_probe(k)));
+        decision.effects.extend(
+            legs(&input.carried.carry)
+                .iter()
+                .filter_map(|k| facts_probe(k)),
+        );
         decision
     }
 
     fn stepped(
         &self,
-        input: &Input<'_, Carry, Config>,
+        input: &Input<'_, Kept, Config>,
         next: Carry,
         acts: Vec<Act>,
         look_again: bool,
-    ) -> Decision<Carry> {
+    ) -> Decision<Kept> {
         let due = next_due(&input.config.policy, &next, input.now_ms);
+        let mut asked = input.carried.asked.clone();
+        for act in acts.iter().filter(|a| !EMITS.contains(&a.effect.as_str())) {
+            let repo = serde_json::from_str::<Leg>(&act.input).map(|l| l.repo);
+            asked.insert(
+                flight_key(&act.effect, &act.input),
+                Flight {
+                    repo: repo.unwrap_or_default(),
+                    effect: act.effect.clone(),
+                },
+            );
+        }
         Decision {
             effects: acts.into_iter().flat_map(effect).collect(),
-            carry: next,
+            carry: Kept { carry: next, asked },
             next_wake_ms: if look_again { Some(input.now_ms) } else { due },
         }
     }
 
     fn ran(
         &self,
-        input: &Input<'_, Carry, Config>,
+        input: &Input<'_, Kept, Config>,
         ran: &UnitRan,
         out: &RanOutput,
-    ) -> Decision<Carry> {
-        let carry = input.carried;
+    ) -> Decision<Kept> {
+        let carry = &input.carried.carry;
         let ended = leg_batch(carry, ran).is_some_and(|(repo, batch)| {
             input
                 .facts
@@ -352,7 +386,7 @@ impl Decide {
         }
     }
 
-    fn observed(&self, input: &Input<'_, Carry, Config>, body: &str) -> Decision<Carry> {
+    fn observed(&self, input: &Input<'_, Kept, Config>, body: &str) -> Decision<Kept> {
         let Ok(mut snap) = serde_json::from_str::<Snapshot>(body) else {
             eprintln!("{NAME}: observe answered something that is not a snapshot");
             return Decision {
@@ -367,18 +401,25 @@ impl Decide {
                 None
             }
         };
+        for flight in input.carried.asked.values() {
+            if let Some(f) = flying.as_mut() {
+                f.entry(flight.repo.clone())
+                    .or_default()
+                    .push(flight.effect.clone());
+            }
+        }
         for (name, repo) in &mut snap.repos {
             repo.in_flight = flying.as_mut().map(|f| f.remove(name).unwrap_or_default());
         }
         let policy = &input.config.policy;
-        let (mut next, acts) = decide_with(policy, input.carried, &snap);
+        let (mut next, acts) = decide_with(policy, &input.carried.carry, &snap);
         for (name, repo) in &snap.repos {
             if let Some(rc) = next.repos.get_mut(name) {
                 rc.look_at_ms = snapshot_look(policy, rc, repo, snap.now_ms)
                     .map_or(0, |at| input.now_ms + (at - snap.now_ms));
             }
         }
-        for line in notes(input.carried, &next) {
+        for line in notes(&input.carried.carry, &next) {
             eprintln!("{line}");
         }
         self.stepped(input, next, acts, false)
@@ -386,10 +427,10 @@ impl Decide {
 
     fn answered(
         &self,
-        input: &Input<'_, Carry, Config>,
+        input: &Input<'_, Kept, Config>,
         asked: &Asked,
         outcome: &Outcome,
-    ) -> Decision<Carry> {
+    ) -> Decision<Kept> {
         let lost = matches!(
             outcome,
             Outcome::TimedOut {
@@ -424,7 +465,7 @@ impl Decide {
                             ),
                         };
                         let (next, acts) =
-                            on_outcome(input.carried, effect, ok, body, &leg, input.now_ms);
+                            on_outcome(&input.carried.carry, effect, ok, body, &leg, input.now_ms);
                         self.stepped(input, next, acts, false)
                     }
                     Err(_) => self.unchanged(input),
@@ -432,6 +473,10 @@ impl Decide {
             }
             _ => self.unchanged(input),
         };
+        decision
+            .carry
+            .asked
+            .remove(&flight_key(&asked.name, &asked.input));
         let failed = matches!(outcome, Outcome::Failed(_) | Outcome::TimedOut { .. });
         if failed && !lost && name != UNIT_FACTS {
             let retry = input.now_ms + CADENCE_MS;
@@ -442,9 +487,9 @@ impl Decide {
 }
 
 impl Decider for Decide {
-    type State = Carry;
+    type State = Kept;
     type Config = Config;
-    const ROWS: &'static [Row] = &[Row::Map("repos")];
+    const ROWS: &'static [Row] = &[Row::Map("repos"), Row::Map("asked")];
     const HEARS: &'static [&'static str] = &[WORK_SUBMITTED, CUT_WANTED, UNIT_RAN];
 
     fn configure(values: &Values) -> Result<Config, String> {
@@ -465,7 +510,7 @@ impl Decider for Decide {
         &self.asks
     }
 
-    fn decide(&self, input: &Input<'_, Carry, Config>) -> Decision<Carry> {
+    fn decide(&self, input: &Input<'_, Kept, Config>) -> Decision<Kept> {
         match input.event {
             Event::Woke => self.wake(input),
             Event::Heard { tag, body } if tag == UNIT_RAN => {

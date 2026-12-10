@@ -30,7 +30,7 @@ fn facts(batches: &str, open: &str) -> Facts {
     }
 }
 
-fn turn(event: Event, carried: &Carry, facts: &Facts) -> Decision<Carry> {
+fn turn(event: Event, carried: &Kept, facts: &Facts) -> Decision<Kept> {
     Decide::default().decide(&Input {
         event: &event,
         now_ms: NOW,
@@ -75,7 +75,7 @@ fn snapshot() -> String {
     serde_json::to_string(&snap).unwrap()
 }
 
-fn names(d: &Decision<Carry>) -> Vec<String> {
+fn names(d: &Decision<Kept>) -> Vec<String> {
     d.effects
         .iter()
         .map(|e| match e {
@@ -86,7 +86,7 @@ fn names(d: &Decision<Carry>) -> Vec<String> {
         .collect()
 }
 
-fn leg_asked(d: &Decision<Carry>, name: &str) -> Leg {
+fn leg_asked(d: &Decision<Kept>, name: &str) -> Leg {
     let r = d
         .effects
         .iter()
@@ -99,9 +99,13 @@ fn leg_asked(d: &Decision<Carry>, name: &str) -> Leg {
 }
 
 /// A round of `b1` whose certify leg is running, as the machine carries it.
-fn certifying() -> (Carry, String) {
+fn certifying() -> (Kept, String) {
     let none = facts("[]", "[]");
-    let cut = turn(answered(OBSERVE, "", Outcome::Succeeded(snapshot())), &Carry::default(), &none);
+    let cut = turn(
+        answered(OBSERVE, "", Outcome::Succeeded(snapshot())),
+        &Kept::default(),
+        &none,
+    );
     let assemble = leg_asked(&cut, ASSEMBLE);
     let assembled = Assembled {
         merged: vec![("b1".into(), "tip-b1".into())],
@@ -172,7 +176,11 @@ fn a_unit_ran_whose_round_the_facts_show_as_settled_changes_nothing() {
     };
     let open = turn(heard(), &carry, &facts(&listed("CI_RUNNING"), "[]"));
     assert_ne!(open.carry, carry, "an open round moves on its leg's end");
-    assert!(names(&open).contains(&LC_CERTIFY.to_string()), "{:?}", names(&open));
+    assert!(
+        names(&open).contains(&LC_CERTIFY.to_string()),
+        "{:?}",
+        names(&open)
+    );
     for state in ["LANDED", "ABANDONED"] {
         let settled = turn(heard(), &carry, &facts(&listed(state), "[]"));
         assert_eq!(settled.carry, carry, "{state}");
@@ -184,7 +192,11 @@ fn a_unit_ran_whose_round_the_facts_show_as_settled_changes_nothing() {
 #[test]
 fn a_tick_with_a_leg_already_in_flight_asks_for_no_second_leg() {
     let none = facts("[]", "[]");
-    let cut = turn(answered(OBSERVE, "", Outcome::Succeeded(snapshot())), &Carry::default(), &none);
+    let cut = turn(
+        answered(OBSERVE, "", Outcome::Succeeded(snapshot())),
+        &Kept::default(),
+        &none,
+    );
     assert!(names(&cut).contains(&ASSEMBLE.to_string()));
     let flying = serde_json::json!([{
         "task": NAME,
@@ -193,24 +205,29 @@ fn a_tick_with_a_leg_already_in_flight_asks_for_no_second_leg() {
         "spec": {"name": ASSEMBLE, "input": serde_json::to_string(&leg_asked(&cut, ASSEMBLE)).unwrap()},
     }])
     .to_string();
-    let again = |open: &str| {
-        turn(
+    let again = |carried: &Kept, open: &str| {
+        names(&turn(
             answered(OBSERVE, "", Outcome::Succeeded(snapshot())),
-            &cut.carry,
+            carried,
             &facts("[]", open),
-        )
-    };
-    let held = again(&flying);
-    let wanted: Vec<String> = names(&held)
+        ))
         .into_iter()
         .filter(|n| n == FETCH || n == ASSEMBLE)
-        .collect();
-    assert!(wanted.is_empty(), "{wanted:?}");
-    let died = again("[]");
+        .collect::<Vec<_>>()
+    };
+    assert!(again(&cut.carry, &flying).is_empty(), "the store lists it");
     assert!(
-        names(&died).contains(&FETCH.to_string()),
-        "a request the scheduler no longer holds is asked for again: {:?}",
-        names(&died)
+        again(&cut.carry, "[]").is_empty(),
+        "a halt holds it: the store lists nothing, the carry remembers"
+    );
+    let forgotten = Kept {
+        asked: BTreeMap::new(),
+        ..cut.carry.clone()
+    };
+    assert_eq!(
+        again(&forgotten, "[]"),
+        [FETCH, ASSEMBLE],
+        "a request nothing holds is asked for again"
     );
 }
 
@@ -228,13 +245,21 @@ fn a_wake_asks_the_observe_with_the_pool_the_store_listed_and_reads_each_leg_in_
     };
     let asked: ObserveIn = serde_json::from_str(&observe.input).unwrap();
     assert_eq!(
-        (asked.pool.as_deref(), asked.now_ms, asked.enabled, asked.carry),
-        (Some(pool), NOW, true, carry)
+        (
+            asked.pool.as_deref(),
+            asked.now_ms,
+            asked.enabled,
+            asked.carry
+        ),
+        (Some(pool), NOW, true, carry.carry)
     );
     let Effect::Probe(reads) = &woke.effects[1] else {
         panic!("{:?}", woke.effects[1])
     };
-    assert!(reads.input.contains(&unit) || reads.key.contains("unit.facts"), "{reads:?}");
+    assert!(
+        reads.input.contains(&unit) || reads.key.contains("unit.facts"),
+        "{reads:?}"
+    );
 }
 
 #[test_id(t0m8vkc)]
@@ -246,7 +271,7 @@ fn a_hand_off_asks_the_observe_at_once_and_the_enabled_key_is_read_when_the_deci
                 tag: tag.into(),
                 body: String::new(),
             },
-            &Carry::default(),
+            &Kept::default(),
             &facts("[]", "[]"),
         );
         assert_eq!(names(&heard), [OBSERVE], "{tag}");
@@ -255,7 +280,11 @@ fn a_hand_off_asks_the_observe_at_once_and_the_enabled_key_is_read_when_the_deci
         Values::of(KEYS.iter().map(|k| {
             (
                 *k,
-                if *k == "SPIRA_BATCHER_ENABLE" { enable } else { "1" },
+                if *k == "SPIRA_BATCHER_ENABLE" {
+                    enable
+                } else {
+                    "1"
+                },
             )
         }))
     };
@@ -273,7 +302,11 @@ fn the_round_now_is_the_open_one_the_store_lists_with_who_ejected_each_member() 
     let facts = facts(&listed_ejecting("CI_RUNNING", ejected), "[]");
     let round = round_now(Ok(&facts), R, "B1").expect("an open round");
     assert_eq!(
-        (round.head.as_str(), round.members.clone(), round.tips.clone()),
+        (
+            round.head.as_str(),
+            round.members.clone(),
+            round.tips.clone()
+        ),
         ("head0", vec!["b1".to_string()], vec!["tip-b1".to_string()])
     );
     assert_eq!(round.ejected, ["b2", "b3"]);

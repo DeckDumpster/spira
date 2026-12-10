@@ -154,10 +154,16 @@ pub fn boot() -> (&'static str, &'static str, EventKind) {
     ("batcher.local/boot", STREAM, EventKind::new(TICK, ""))
 }
 
-const ROW_PARTS: &[runtime::rows::Part] = &[runtime::rows::Part::Map {
-    name: "repos",
-    drop: &[],
-}];
+const ROW_PARTS: &[runtime::rows::Part] = &[
+    runtime::rows::Part::Map {
+        name: "repos",
+        drop: &[],
+    },
+    runtime::rows::Part::Map {
+        name: "asked",
+        drop: &[],
+    },
+];
 
 /// The runners: each effect's real work, in this process. The seam is `batcher_cut::io`, the
 /// batcher's own IO library (git as a child, the store through `spira-lc`'s socket, the queue's
