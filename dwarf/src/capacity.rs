@@ -1344,6 +1344,36 @@ mod tests {
         );
     }
 
+    #[test_id(tz0aeoc)]
+    #[test]
+    fn what_reads_a_personas_pause_agrees_with_what_wrote_it() {
+        let d = dir();
+        let conf = conf_with_personas(d.path(), OWN_AGENT_PERSONAS);
+        let spec = conf.s(spira_config::process::TOML_ENV);
+        let own = Account {
+            rune: "builder",
+            dir: None,
+            agent: Some("own-agent"),
+        };
+        pause_set_in(
+            &own.pause_file(&conf),
+            own.scope().as_deref(),
+            &conf.ledger(),
+            NOW,
+            900,
+            NOW + 5_000,
+            "limit",
+            &Bus::Off,
+        );
+        let state = |rune: &str| {
+            let scopes = crate::conf::persona_pause_scopes(rune, &spec).unwrap();
+            rune_pause_state(&conf.capacity_pause(), rune, &scopes, NOW)
+        };
+        assert!(matches!(state("builder"), PauseState::Paused { .. }));
+        assert_eq!(state("ops"), PauseState::Open);
+        assert_eq!(rune_pauses(&conf.capacity_pause(), NOW).len(), 1);
+    }
+
     #[test_id(twiii8z)]
     #[test]
     fn a_probe_asks_the_account_that_refused_and_stamps_its_own_interval() {
