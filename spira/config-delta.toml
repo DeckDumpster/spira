@@ -404,6 +404,10 @@ heimdall_cold_streak = 8
 mender_check_hold_secs = 7200
 mender_pickup_secs = 900
 task_mode_overrides = ""
+skip_reclaim = "0"
+inference_every = 3600
+epic_labels = "spira"
+default_watchers = ""
 
 [renamed]
 "persona.maechen" = "persona.mimir" # ffx-ok
