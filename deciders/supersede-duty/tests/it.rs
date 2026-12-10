@@ -1,10 +1,12 @@
 //! `supersede-duty` through the scheduler's own call path: the row composed from its declaration,
 //! the engine fetching the manual holds and the successors' states from a served `spira-lc`
-//! store, and the writes it answers with run on that store.
+//! store under the task's name, and the store calls it answers with.
 
 use std::sync::Arc;
 
+use decider::{Ask, Facts};
 use runtime::event::EventKind;
+use runtime::facts::FactSource;
 use runtime::taskrig::TaskRig;
 use runtime_host::facts::StoreFacts;
 use testkit::lc_store::LcStore;
@@ -13,47 +15,61 @@ use super::registration;
 
 const DECLARATION: &str = include_str!("../task.toml");
 
-fn rig(store: &LcStore) -> (TaskRig, &'static str, EventKind) {
+/// The store's facts, with the successors' states read as `states` says.
+struct Successors {
+    store: StoreFacts,
+    states: Option<serde_json::Value>,
+}
+
+impl FactSource for Successors {
+    fn fetch(&self, task: &str, asks: &[Ask]) -> Result<Facts, String> {
+        let mut facts = self.store.fetch(task, asks)?;
+        if let Some(states) = &self.states {
+            facts.reads.insert("states".into(), states.to_string());
+        }
+        Ok(facts)
+    }
+}
+
+fn argv(input: &str) -> Vec<String> {
+    let v: serde_json::Value = serde_json::from_str(input).expect("a store call is json");
+    v["argv"]
+        .as_array()
+        .expect("a store call names its argv")
+        .iter()
+        .filter_map(|a| a.as_str().map(str::to_string))
+        .collect()
+}
+
+/// The row over `store`. A store call runs on the store unless the successors' states are
+/// handed over, when it is answered as done: what a write does to the store is spira-lc's.
+fn rig(store: &LcStore, states: Option<serde_json::Value>) -> (TaskRig, &'static str, EventKind) {
     let (declared, reg) = registration::<deciders::supersede_duty::Decide>(
         DECLARATION,
         &[("SPIRA_RUNTIME_SUPERSEDE_DUTY_SECS", "90")],
     );
     let (_, stream, tick) = task_kernel::decide::boot(&declared.name);
     let socket = store.socket().to_path_buf();
+    let runs_on_store = states.is_none();
     let rig = TaskRig::new(1, reg)
         .expect("the row boots")
-        .with_facts(Arc::new(StoreFacts {
-            lc_socket: socket.clone(),
-            bound: runtime_host::facts::FETCH_BOUND,
+        .with_facts(Arc::new(Successors {
+            store: StoreFacts {
+                lc_socket: socket.clone(),
+                bound: runtime_host::facts::FETCH_BOUND,
+            },
+            states,
         }))
         .double("store.call", move |input| {
-            let v: serde_json::Value = serde_json::from_str(input).map_err(|e| e.to_string())?;
-            let argv: Vec<&str> = v["argv"]
-                .as_array()
-                .ok_or("no argv")?
-                .iter()
-                .filter_map(|a| a.as_str())
-                .collect();
+            if !runs_on_store {
+                return Ok(String::new());
+            }
+            let argv = argv(input);
+            let argv: Vec<&str> = argv.iter().map(String::as_str).collect();
             task_kernel::world::lc_call(&socket, &argv).map_err(|e| e.to_string())
         })
         .double("watch.publish", |_| Ok(String::new()));
     (rig, stream, tick)
-}
-
-fn event(store: &LcStore, id: &str, expect: &str, version: &str, kind: &str) {
-    store.ok(&[
-        "event",
-        "bead",
-        id,
-        "--expect",
-        expect,
-        "--version",
-        version,
-        "--actor",
-        "t",
-        "--kind",
-        kind,
-    ]);
 }
 
 fn held_for(store: &LcStore, id: &str, successor: &str) {
@@ -61,39 +77,83 @@ fn held_for(store: &LcStore, id: &str, successor: &str) {
     let hold = format!(
         r#"{{"Hold":{{"kind":"Manual","cause":"supersede-request","detail":"{successor}"}}}}"#
     );
-    event(store, id, "READY", "0", &hold);
+    store.ok(&[
+        "event",
+        "bead",
+        id,
+        "--expect",
+        "READY",
+        "--version",
+        "0",
+        "--actor",
+        "t",
+        "--kind",
+        &hold,
+    ]);
+}
+
+fn store_calls(rig: &TaskRig) -> Vec<Vec<String>> {
+    rig.requested()
+        .iter()
+        .filter(|q| q.name == "store.call")
+        .map(|q| argv(&q.input))
+        .collect()
+}
+
+fn read_under_the_task(store: &LcStore) -> Vec<String> {
+    let read: serde_json::Value =
+        serde_json::from_str(&store.ok(&["task-reads"])).expect("task-reads is json");
+    read["supersede-duty"]
+        .as_array()
+        .unwrap_or_else(|| panic!("no read recorded under supersede-duty: {read}"))
+        .iter()
+        .filter_map(|p| p.as_str().map(str::to_string))
+        .collect()
+}
+
+#[test_id(t1wysj4)]
+#[test]
+fn an_item_held_manual_whose_successor_landed_is_superseded_through_store_call_and_the_read_is_the_tasks(
+) {
+    let store = LcStore::serving("supersede-duty-landed");
+    store.ok(&["create-bead", "sp-new", "--repo", "spira", "--ready"]);
+    held_for(&store, "sp-old", "sp-new");
+    let landed = serde_json::json!([{"bead_id": "sp-new", "state": "LANDED"}]);
+    let (mut rig, stream, tick) = rig(&store, Some(landed));
+    rig.tick(stream, tick).expect("the tick runs");
+    rig.advance(0)
+        .expect("the successor's state is read at once");
+    let note = "supersede-request confirmed: sp-new is LANDED. Superseded by sp-new.";
+    assert_eq!(
+        store_calls(&rig),
+        [
+            vec!["supersede", "sp-old", "sp-new", "supersede-duty"],
+            vec!["bd-supersede", "sp-old", "sp-new"],
+            vec!["bd-note", "sp-old", note],
+        ]
+    );
+    assert!(
+        read_under_the_task(&store).contains(&"lifecycle/".to_string()),
+        "the manual holds are read under supersede-duty"
+    );
 }
 
 #[test_id(t3r1nx8)]
 #[test]
 fn an_item_whose_successor_has_not_landed_is_unheld_and_the_store_records_the_reads_under_the_task()
 {
-    let store = LcStore::serving("supersede-duty-it");
+    let store = LcStore::serving("supersede-duty-unheld");
     store.ok(&["create-bead", "sp-new", "--repo", "spira", "--ready"]);
     held_for(&store, "sp-old", "sp-new");
-    let (mut rig, stream, tick) = rig(&store);
+    let (mut rig, stream, tick) = rig(&store, None);
     rig.tick(stream, tick).expect("the tick runs");
     rig.advance(0)
         .expect("the successor's state is read at once");
-    let writes: Vec<String> = rig
-        .requested()
-        .iter()
-        .filter(|q| q.name == "store.call")
-        .map(|q| q.input.clone())
-        .collect();
-    assert!(
-        writes[0].contains(r#"["unhold","sp-old","manual","supersede-duty"]"#),
-        "{writes:?}"
+    assert_eq!(
+        store_calls(&rig)[0],
+        ["unhold", "sp-old", "manual", "supersede-duty"]
     );
     let holds = store.ok(&["holds", "sp-old"]);
     assert!(!holds.contains("manual"), "{holds}");
-    let read: serde_json::Value =
-        serde_json::from_str(&store.ok(&["task-reads"])).expect("task-reads is json");
-    let prefixes: Vec<&str> = read["supersede-duty"]
-        .as_array()
-        .unwrap_or_else(|| panic!("no read recorded under supersede-duty: {read}"))
-        .iter()
-        .filter_map(|p| p.as_str())
-        .collect();
-    assert!(prefixes.contains(&"lifecycle/"), "{read}");
+    assert!(read_under_the_task(&store).contains(&"lifecycle/".to_string()));
 }
