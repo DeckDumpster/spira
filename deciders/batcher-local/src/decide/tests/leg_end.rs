@@ -488,6 +488,67 @@ fn an_attribution_leg_the_unit_facts_show_exited_waits_for_its_own_unit_ran_and_
     assert_eq!(rc(&d.carry).members, members(&["b1"]));
 }
 
+fn mended_land() -> String {
+    Attribution::Land {
+        members: members(&["b1"]),
+        attribution_secs: Some(3),
+        mended: true,
+        head: "h-mended".into(),
+    }
+    .line()
+}
+
+fn assert_recertifies_at_the_mended_head(d: &Decision<Kept>) {
+    assert_eq!(state_of(&d.carry), State::Certifying);
+    assert!(!names(d).contains(&PAUSE.to_string()), "{:?}", names(d));
+    assert!(!names(d).contains(&PAUSE_ALARM.to_string()), "{:?}", names(d));
+    let rc = rc(&d.carry);
+    assert_eq!(rc.certify_head, "h-mended");
+    assert!(rc.no_outcome.is_empty(), "{:?}", rc.no_outcome);
+    let next = observed(&d.carry, pooled(&["b1"]));
+    assert!(names(&next).contains(&CERTIFY.to_string()), "{:?}", names(&next));
+    assert_eq!(leg_asked(&next, CERTIFY).head, "h-mended");
+    assert_eq!(pauses(&next), 0);
+}
+
+#[test_id(tajjyht)]
+#[test]
+fn a_mended_attribution_whose_unit_ran_arrives_first_certifies_at_the_mended_head() {
+    let carry = round_attributing(&["b1", "b2"]);
+    let d = leg_ran(&carry, Exit::Code(0), &mended_land());
+    assert_recertifies_at_the_mended_head(&d);
+}
+
+#[test_id(tff3708)]
+#[test]
+fn a_mended_attribution_whose_unit_facts_arrive_first_certifies_at_the_mended_head() {
+    let carry = round_attributing(&["b1", "b2"]);
+    let unit = rc(&carry).leg.clone().expect("an attribution leg");
+    let handle = UnitHandle::of(NAME, &unit).unwrap();
+    let facts_say_exited = serde_json::to_string(&UnitFacts {
+        state: UnitState::Inactive,
+        main_pid: None,
+        exit: Some(Exit::Code(0)),
+        since_ms: None,
+    })
+    .unwrap();
+    let probed = turn(
+        answered(
+            UNIT_FACTS,
+            &serde_json::to_string(&handle).unwrap(),
+            Outcome::Succeeded(facts_say_exited),
+        ),
+        &carry,
+        &quiet(),
+    );
+    let d = turn(
+        ran_heard(&unit, Exit::Code(0), &mended_land()),
+        &probed.carry,
+        &quiet(),
+    );
+    assert_recertifies_at_the_mended_head(&d);
+}
+
 fn recorded(record: RedRecord, ids: &[&str]) -> Round {
     Round {
         members: ids.iter().map(|i| i.to_string()).collect(),
