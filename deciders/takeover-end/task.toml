@@ -1,0 +1,6 @@
+name = "takeover-end"
+mode = "act"
+wakes = ["lifecycle/"]
+reads = ["lifecycle/", "planning/", "readiness/"]
+effects = ["source-disk.liveness.read", "store.call"]
+keys = ["SPIRA_SKIP_RECLAIM"]

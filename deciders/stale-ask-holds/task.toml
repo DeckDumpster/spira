@@ -1,0 +1,6 @@
+name = "stale-ask-holds"
+mode = "act"
+wakes = ["lifecycle/", "planning/"]
+reads = ["lifecycle/", "planning/", "readiness/"]
+effects = ["source-disk.liveness.read", "store.call"]
+keys = ["SPIRA_ASK_LABEL", "SPIRA_RECLAIM_GRACE_SECS"]

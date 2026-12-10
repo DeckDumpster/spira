@@ -1,0 +1,6 @@
+name = "red-tracker-close"
+mode = "act"
+wakes = ["lifecycle/", "planning/"]
+reads = ["lifecycle/", "planning/", "readiness/"]
+effects = ["store.call"]
+keys = ["SPIRA_RED_TRACKER_LABEL"]

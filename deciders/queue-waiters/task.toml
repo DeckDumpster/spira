@@ -1,0 +1,6 @@
+name = "queue-waiters"
+mode = "act"
+wakes = ["lifecycle/", "planning/", "readiness/"]
+reads = ["lifecycle/", "planning/", "readiness/"]
+effects = ["store.call"]
+keys = ["SPIRA_QUEUE_WAIT_LABEL"]
