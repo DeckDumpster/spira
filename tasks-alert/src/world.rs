@@ -17,6 +17,26 @@ use crate::watch_throughput::{
     waited_s, LastLanding, Records, RepoLanding, RepoRounds, Snapshot as ThroughputSnapshot,
     Unlanded, Waiting,
 };
+use crate::watch_throughput as wtp;
+
+/// The work plane's halt as the throughput decider reads it.
+pub fn halt_of(h: &crate::halt::Halt) -> wtp::Halt {
+    wtp::Halt {
+        since: h.since,
+        why: h.why.clone(),
+    }
+}
+
+/// A store maintenance as the throughput decider reads it, with whether its owner lives.
+pub fn maintenance_of(m: &spira_world::freeze::Maintenance, owner_alive: bool) -> wtp::Maintenance {
+    wtp::Maintenance {
+        owner: m.owner.clone(),
+        why: m.why.clone(),
+        since: m.since,
+        pid: m.pid,
+        owner_alive,
+    }
+}
 
 /// The world as the alert observes read it, with the run-volume reads they hold between passes.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -503,7 +523,8 @@ impl Alerted {
             |i| i.file(&self.run_dir.join("world.halted")),
             || Ok(read_halt(&self.run_dir)),
         )
-        .unwrap_or_default();
+        .unwrap_or_default()
+        .map(|h| halt_of(&h));
         let releases = held_on(
             "throughput releases",
             &self.run_dir,
@@ -517,14 +538,19 @@ impl Alerted {
             .and_then(crate::activation::last_activation_in);
         let activation = releases
             .as_deref()
-            .and_then(crate::activation::current_activation_in);
+            .and_then(crate::activation::current_activation_in)
+            .map(|a| wtp::Activation {
+                sha: a.sha,
+                since: a.since,
+            });
         let maintenance = held_on(
             "throughput maintenance",
             &self.run_dir,
             |i| i.file(&spira_world::freeze::maintenance_path(&self.run_dir)),
             || Ok(spira_world::freeze::read_maintenance(&self.run_dir)),
         )
-        .unwrap_or_default();
+        .unwrap_or_default()
+        .map(|m| maintenance_of(&m, spira_world::freeze::owner_alive(&m)));
         let blind = |why: String| ThroughputSnapshot {
             readable: false,
             halt: halt.clone(),
