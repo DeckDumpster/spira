@@ -3508,7 +3508,8 @@ fn a_narrowed_unit_gate_on_a_decider_path_still_tests_the_simulation() {
         f.cmds.borrow()
     );
     assert!(
-        f.stderr().contains("not tested here (the round tests them): spira-runtime"),
+        f.stderr()
+            .contains("not tested here (the round tests them): spira-runtime"),
         "{}",
         f.stderr()
     );

@@ -1480,7 +1480,9 @@ mod tests {
             m("spira-sim", "spira/sim", &["spira-runtime"]),
             m("spira-config", "spira-config", &[]),
             m("queue", "queue", &["spira-config"]),
+            m("plain", "plain", &[]),
         ];
+        w[3].deps.push("plain".into());
         for i in 0..22 {
             w.push(m(&format!("d{i:02}"), &format!("d{i:02}"), &["deciders"]));
         }
@@ -1512,14 +1514,27 @@ mod tests {
         for mode in [GateMode::Unit, GateMode::Fences] {
             for path in ["deciders/hold/src/lib.rs", "tasks-watch/src/lib.rs"] {
                 let (crates, dropped) = at(mode, path, 20);
-                assert!(crates.contains(&"spira-sim".to_string()), "{path}: {crates:?}");
-                assert!(!dropped.contains(&"spira-sim".to_string()), "{path}: {dropped:?}");
+                assert!(
+                    crates.contains(&"spira-sim".to_string()),
+                    "{path}: {crates:?}"
+                );
+                assert!(
+                    !dropped.contains(&"spira-sim".to_string()),
+                    "{path}: {dropped:?}"
+                );
                 assert_eq!(
                     dropped.is_empty(),
                     path.starts_with("tasks-"),
                     "the cap still drops the rest: {dropped:?}"
                 );
             }
+            let (crates, dropped) = at(mode, "plain/src/lib.rs", 1);
+            assert_eq!(
+                crates,
+                v(&["plain"]),
+                "reaches the simulation, declares nothing"
+            );
+            assert!(dropped.contains(&"spira-sim".to_string()), "{dropped:?}");
             let (crates, dropped) = at(mode, "spira-config/src/lib.rs", 1);
             assert_eq!(crates, v(&["spira-config"]));
             assert_eq!(dropped, v(&["queue"]));
