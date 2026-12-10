@@ -502,8 +502,8 @@ pub trait Scripts {
     fn clear_landed(&self, beads: &[String]) -> Result<Vec<String>, String>;
     /// `round-vm recipe-sha [--tree <dir>]`: the recipe hash of the release, or of the tree; None when unreadable.
     fn recipe_sha(&self, tree: Option<&Path>) -> Option<String>;
-    /// `round-vm image-check --tree <tree> --rev <rev>`: whether this host's store holds the image `rev` needs.
-    fn image_check(&self, tree: &Path, rev: &str) -> ImageCheck;
+    /// `round-vm image-check --repo <repo> --tree <tree> --rev <rev>`: whether the place `repo`'s rounds run holds the image `rev` needs.
+    fn image_check(&self, repo: &str, tree: &Path, rev: &str) -> ImageCheck;
     /// `round-vm run <tree> --ci-entry <command> --ci-image <image> --ci-workdir <dir> --results-dir <results> --round-batch <batch> --round-repo <repo>` under `timeout`: a repository
     /// that is not the harness judged by its own full CI entry point on a round VM. Exit 0 GREEN, 1 RED
     /// (`ci.result` in `results`), anything else a fault. `handle` receives the pid and `deny_list` the
@@ -624,6 +624,11 @@ pub trait Forge {
 pub enum ImageCheck {
     Present,
     Absent(String),
+    /// The repository's round executor, not this host, lacks the image.
+    ExecutorAbsent {
+        tag: String,
+        executor: String,
+    },
     Unreadable(String),
 }
 

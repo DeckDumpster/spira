@@ -4160,13 +4160,15 @@ pub fn round_open(env: &Env, repo: &Repo, wt: &Path, members: &[Member]) -> Resu
 }
 
 /// One member a refused `queue round open` named as not admitted, from its typed stdout record
-/// (`refused=<id> kind=<kind> [image=<tag>] why=<line>`, `queue::ops::round::refused_record`).
+/// (`refused=<id> kind=<kind> [image=<tag>] [executor=<adapter>] why=<line>`, `queue::ops::round::refused_record`).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Refused {
     pub id: String,
     pub kind: String,
     /// The testenv tag an `image-absent` refusal needs.
     pub image: Option<String>,
+    /// The round executor that lacks that image, when the repository names one.
+    pub executor: Option<String>,
     pub why: String,
 }
 
@@ -4177,11 +4179,15 @@ pub fn parse_refused(out: &str) -> Vec<Refused> {
             let rest = l.strip_prefix("refused=")?;
             let (id, rest) = rest.split_once(" kind=")?;
             let (kind, why) = rest.split_once(" why=").unwrap_or((rest, ""));
+            let (kind, executor) = kind
+                .split_once(" executor=")
+                .map_or((kind, None), |(k, ex)| (k, Some(ex.trim().to_string())));
             let (kind, image) = kind
                 .split_once(" image=")
                 .map_or((kind, None), |(k, tag)| (k, Some(tag.trim().to_string())));
             Some(Refused {
                 image,
+                executor,
                 id: id.trim().to_string(),
                 kind: kind.trim().to_string(),
                 why: why.trim().to_string(),
@@ -6243,6 +6249,29 @@ mod handed_rows_tests {
         let row = serde_json::json!({"bead_id": "b1", "state": "CERTIFIED", "sifted_tip": "t1"});
         *env.lc_handed.lock().unwrap() = Some(vec![row]);
         assert_eq!(sifted_tips(&env).unwrap()["b1"], "t1");
+    }
+}
+
+#[cfg(test)]
+mod refused_record_tests {
+    use super::*;
+    use spira_test_id::test_id;
+
+    #[test_id(tzmz4t6)]
+    #[test]
+    fn a_refusal_record_carries_the_image_and_the_executor_that_lacks_it() {
+        let out = "refused=sp-a kind=image-absent image=tagz executor=adapter-x why=sp-a: needs it\nrefused=sp-b kind=image-absent image=tagy why=sp-b: needs it\n";
+        let got = parse_refused(out);
+        assert_eq!(
+            got.iter()
+                .map(|r| (r.id.as_str(), r.image.as_deref(), r.executor.as_deref()))
+                .collect::<Vec<_>>(),
+            [
+                ("sp-a", Some("tagz"), Some("adapter-x")),
+                ("sp-b", Some("tagy"), None)
+            ]
+        );
+        assert_eq!(got[0].kind, "image-absent");
     }
 }
 

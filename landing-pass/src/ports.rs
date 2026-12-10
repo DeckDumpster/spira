@@ -161,6 +161,11 @@ pub enum ImageCheck {
     #[default]
     Present,
     Absent(String),
+    /// The repository's round executor, not this host, lacks the image.
+    ExecutorAbsent {
+        tag: String,
+        executor: String,
+    },
     Unreadable(String),
 }
 
@@ -170,8 +175,8 @@ pub trait Tools {
     fn deny_list(&self) -> Result<String, String>;
     /// The host's pressure readings now: one `cpu|memory|io <psi line>` per line.
     fn pressure(&self) -> String;
-    /// `round-vm image-check --tree <tree> --rev <rev>`: is the testenv image `rev` needs in this host's store.
-    fn image_check(&self, tree: &Path, rev: &str) -> ImageCheck;
+    /// `round-vm image-check --repo <repo> --tree <tree> --rev <rev>`: does the place `repo`'s rounds run hold the testenv image `rev` needs.
+    fn image_check(&self, repo: &str, tree: &Path, rev: &str) -> ImageCheck;
     /// `testenv lint <tip> <repo>` → (status, output): 0 passed (or on record), 1 red, else
     /// the check could not run.
     fn lint(&self, tip: &str, repo: &Path) -> (i32, String);

@@ -743,6 +743,8 @@ struct FScripts {
     recipe_tree: RefCell<Option<String>>,
     /// `image_check` answers by rev; a rev not listed is present.
     image_check: RefCell<BTreeMap<String, ImageCheck>>,
+    /// The repository each image check named.
+    image_repos: RefCell<Vec<String>>,
     repo_testenv: RefCell<RunOut>,
     /// The status `ci.result` carries when it is not the one the exit code implies.
     repo_ci_status: RefCell<Option<String>>,
@@ -928,7 +930,8 @@ impl Scripts for FScripts {
             None => self.recipe_release.borrow().clone(),
         }
     }
-    fn image_check(&self, _: &Path, rev: &str) -> ImageCheck {
+    fn image_check(&self, repo: &str, _: &Path, rev: &str) -> ImageCheck {
+        self.image_repos.borrow_mut().push(repo.into());
         self.calls.borrow_mut().push(format!("image-check {rev}"));
         self.image_check
             .borrow()

@@ -5,8 +5,7 @@
 use std::collections::BTreeMap;
 
 use decider::{
-    Arg, Asked, Decider, Decision, Effect, Event, Facts, ForgeKind, Input, Outcome, Request, Row,
-    Values, Watch,
+    Arg, Asked, Decider, Decision, Effect, Event, Facts, Input, Outcome, Request, Row, Values,
 };
 use task_names::{CUT_WANTED, LOST_AT_RESTART, SHADOWED, WORK_SUBMITTED};
 
@@ -315,14 +314,7 @@ impl Decider for Decide {
     type State = Kept;
     type Config = Config;
     const ROWS: &'static [Row] = &[Row::Map("repos"), Row::Map("asked")];
-    const WATCHES: &'static [Watch] = &[Watch::RepoMap];
-    const TOPICS: &'static [&'static str] = &["ref/#"];
-    const FORGE: &'static [ForgeKind] = &[ForgeKind::PullRequest];
     const HEARS: &'static [&'static str] = &[WORK_SUBMITTED, CUT_WANTED];
-
-    fn min_gap_ms(_: &Config) -> u64 {
-        CADENCE_MS
-    }
 
     fn configure(values: &Values) -> Result<Config, String> {
         let pinned: BTreeMap<String, String> = KEYS

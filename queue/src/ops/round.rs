@@ -2176,43 +2176,52 @@ fn tag_inputs_touched(w: &World, repo: &Path, base: &str, tip: &str) -> Vec<Stri
 
 /// A member whose tip changes the testenv image tag and whose image this host's store does not
 /// hold: no round builds one. Its skip names the tag and the command that builds it by hand.
-fn image_absent(w: &World, repo: &Path, base: &str, m: &Member) -> Option<Skip> {
-    let tag = absent_image_tag(
+fn image_absent(w: &World, name: &str, repo: &Path, base: &str, m: &Member) -> Option<Skip> {
+    let (tag, executor) = absent_image_tag(
         w,
-        repo,
+        (name, repo),
         base,
         &m.id,
         &m.tip,
         "queue round open",
         "admitted; the pass refuses an absent image",
     )?;
-    let why = format!(
-        "{}: {} needs testenv image localhost/spira-testenv:{tag}, which this host's container store does not hold, and no round builds one — not admitted; build it from a checkout of {} with `{}`",
-        m.id, m.tip, m.tip, spira_config::recipe::HAND_BUILD
-    );
+    let why = match &executor {
+        Some(ex) => format!(
+            "{}: {} needs testenv image localhost/spira-testenv:{tag}, which round executor {ex} does not hold, and no round builds one — not admitted; it is readmitted once the executor holds the image",
+            m.id, m.tip
+        ),
+        None => format!(
+            "{}: {} needs testenv image localhost/spira-testenv:{tag}, which this host's container store does not hold, and no round builds one — not admitted; build it from a checkout of {} with `{}`",
+            m.id, m.tip, m.tip, spira_config::recipe::HAND_BUILD
+        ),
+    };
     Some(Skip {
         image: Some(tag),
+        executor,
         ..skip(&m.id, "image-absent", why)
     })
 }
 
-/// The tag of the testenv image `tip` needs when it changes a tag input and this host's store
-/// lacks that image; an unreadable check is reported under `verb` and answers `None`.
+/// The tag of the testenv image `tip` needs when it changes a tag input and the place `name`'s
+/// rounds run lacks that image, and the round executor that lacks it when the repository names
+/// one; an unreadable check is reported under `verb` and answers `None`.
 pub(super) fn absent_image_tag(
     w: &World,
-    repo: &Path,
+    (name, repo): (&str, &Path),
     base: &str,
     id: &str,
     tip: &str,
     verb: &str,
     unreadable_rule: &str,
-) -> Option<String> {
+) -> Option<(String, Option<String>)> {
     if tag_inputs_touched(w, repo, base, tip).is_empty() {
         return None;
     }
-    match w.scripts.image_check(repo, tip) {
+    match w.scripts.image_check(name, repo, tip) {
         ImageCheck::Present => None,
-        ImageCheck::Absent(tag) => Some(tag),
+        ImageCheck::Absent(tag) => Some((tag, None)),
+        ImageCheck::ExecutorAbsent { tag, executor } => Some((tag, Some(executor))),
         ImageCheck::Unreadable(e) => {
             w.err(format!(
                 "{verb}: cannot check {id}'s testenv image ({e}) — {unreadable_rule}"
@@ -2229,6 +2238,8 @@ pub struct Skip {
     pub kind: &'static str,
     /// The testenv tag an `image-absent` skip needs.
     pub image: Option<String>,
+    /// The round executor that lacks the image, when the repository names one.
+    pub executor: Option<String>,
     pub why: String,
 }
 
@@ -2237,19 +2248,28 @@ fn skip(id: &str, kind: &'static str, why: String) -> Skip {
         id: id.to_string(),
         kind,
         image: None,
+        executor: None,
         why,
     }
 }
 
 /// The typed record a refused open prints on stdout for each member it did not admit, one per
-/// line: `refused=<id> kind=<kind> [image=<tag>] why=<line>`. A caller re-cuts without these members.
+/// line: `refused=<id> kind=<kind> [image=<tag>] [executor=<adapter>] why=<line>`. A caller re-cuts without these members.
 pub fn refused_record(s: &Skip) -> String {
     let image = s
         .image
         .as_ref()
         .map(|tag| format!(" image={tag}"))
         .unwrap_or_default();
-    format!("refused={} kind={}{image} why={}", s.id, s.kind, s.why)
+    let executor = s
+        .executor
+        .as_ref()
+        .map(|ex| format!(" executor={ex}"))
+        .unwrap_or_default();
+    format!(
+        "refused={} kind={}{image}{executor} why={}",
+        s.id, s.kind, s.why
+    )
 }
 
 fn refuse_open(w: &World, label: &str, repo: &str, named: usize, skips: &[Skip]) -> i32 {
@@ -2630,7 +2650,7 @@ fn open_with_steps(
             steps.lap(&format!("merge.{}", m.id));
             continue;
         }
-        if let Some(sk) = image_absent(w, &path, &landed_sha, &m) {
+        if let Some(sk) = image_absent(w, &repo_name, &path, &landed_sha, &m) {
             skips.push(sk);
             steps.lap(&format!("merge.{}", m.id));
             continue;
