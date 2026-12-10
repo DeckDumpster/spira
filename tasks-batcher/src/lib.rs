@@ -68,7 +68,7 @@ mod tests {
     #[test_id(t6i4ame)]
     #[test]
     fn each_row_runs_every_effect_it_declares_except_the_unit_ones_and_those_a_program_runs() {
-        let tree = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
+        let tree = spira_config::resolve::checkout_root_for_process().unwrap();
         let programs: Vec<String> = runtime::programs::declared(&tree)
             .unwrap()
             .into_iter()

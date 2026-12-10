@@ -58,9 +58,8 @@ impl Env {
             cr_open_hour: cfg("SPIRA_CR_OPEN_HOUR")?,
             ..Default::default()
         };
-        let mails = Mails::over(
-            mail::env::Env::load().map_err(|e| format!("mail environment: {e}"))?,
-        );
+        let mails =
+            Mails::over(mail::env::Env::load().map_err(|e| format!("mail environment: {e}"))?);
         Ok(Env {
             run_dir,
             mail_root,

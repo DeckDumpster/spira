@@ -47,11 +47,11 @@ struct Batch {
     through: u64,
 }
 
+/// Marks one sequence done within its batch and moves the resume point: `margin.changed`'s `record_done`.
+pub type RecordDone<'a> = &'a dyn Fn(u64, &[u64], u64) -> Result<(), String>;
+
 /// [`DONE`]: `record` over the batch `input` names.
-pub fn done(
-    record: &dyn Fn(u64, &[u64], u64) -> Result<(), String>,
-    input: &str,
-) -> Result<String, String> {
+pub fn done(record: RecordDone, input: &str) -> Result<String, String> {
     let b: Batch = serde_json::from_str(input).map_err(|e| format!("{DONE}: bad input: {e}"))?;
     record(b.seq, &b.batch, b.through)?;
     Ok(format!("done {}", b.seq))
@@ -119,9 +119,10 @@ impl Watched<'_> {
         let read = |note: String| Read { note, say: None };
         answer(match review {
             None => match design {
-                Some(d) if d.state != "open" => {
-                    read(format!("design {} is {}; nothing to publish", d.page, d.state))
-                }
+                Some(d) if d.state != "open" => read(format!(
+                    "design {} is {}; nothing to publish",
+                    d.page, d.state
+                )),
                 Some(d) => {
                     let said = std::cell::RefCell::new(None);
                     let note = review_topics::design_published(

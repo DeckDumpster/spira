@@ -71,7 +71,9 @@ pub const TABLE: &[(&str, Runner)] = &[
     (mail_wake::OBSERVE, |env, input| {
         mail_wake::observe(input, now(env))
     }),
-    (mail_wake::WAKE, |env, input| mail_wake::wake(&*env.proc, input)),
+    (mail_wake::WAKE, |env, input| {
+        mail_wake::wake(&*env.proc, input)
+    }),
     (cockpit_ensure::OBSERVE, |_, _| cockpit_ensure::observe()),
     (concierge_ensure::OBSERVE, |env, input| {
         concierge_ensure::observe(env.units.as_deref(), input)
@@ -85,10 +87,19 @@ pub const TABLE: &[(&str, Runner)] = &[
     (watch_store_unit::MAIL, |env, input| {
         alert::send(env.mails.concierge.as_ref(), input)
     }),
-    (runtime_watchers::deploy_verdict::OPERATOR_NOTE, mail::deploy_note),
+    (
+        runtime_watchers::deploy_verdict::OPERATOR_NOTE,
+        mail::deploy_note,
+    ),
     (tasks_intake::duties::MAIL, |env, input| {
         tasks_intake::duties::mail(input, &|subject, body| {
-            mail::operator(env, tasks_intake::duties::OPERATOR_FROM, subject, body, false)
+            mail::operator(
+                env,
+                tasks_intake::duties::OPERATOR_FROM,
+                subject,
+                body,
+                false,
+            )
         })
     }),
     (runtime_watchers::flow_watch::MAIL, mail::flow_note),
@@ -194,7 +205,7 @@ pub(crate) mod tests {
         ("SPIRA_SUBMISSION_CERT", ""),
         ("SPIRA_SUBMISSION_KEY", ""),
         ("SPIRA_SUBMISSION_PASSWORD_FILE", ""),
-        ("SPIRA_SUBMISSION_FROM", "fixture@example.test"),
+        ("SPIRA_SUBMISSION_FROM", "submission-fixture"),
         ("SPIRA_SUBMISSION_USER", "fixture"),
         ("SPIRA_SUBMISSION_RCPT_DOMAIN", "example.test"),
         ("SPIRA_SUBMISSION_USERS_FILE", ""),
@@ -205,7 +216,12 @@ pub(crate) mod tests {
     fn a_submission_observe_with_the_tailnet_down_reads_no_address_name_certificate_or_firewall() {
         let root = testkit::TempDir::new("surfaces-submission");
         let said: Said = Arc::default();
-        let reply = run(&env(root.path(), &said, SUBMISSION), provision::OBSERVE, "{}").unwrap();
+        let reply = run(
+            &env(root.path(), &said, SUBMISSION),
+            provision::OBSERVE,
+            "{}",
+        )
+        .unwrap();
         let snap: provision::Snapshot = serde_json::from_str(&reply).unwrap();
         let pinned = |k: &str| SUBMISSION.iter().find(|(n, _)| *n == k).unwrap().1;
         assert_eq!(
@@ -299,7 +315,12 @@ pub(crate) mod tests {
         named.sort_unstable();
         table.sort_unstable();
         assert_eq!(named, table);
-        let other = run(&env(root.path(), &Arc::default(), &[]), "margin.deliver", "").unwrap_err();
+        let other = run(
+            &env(root.path(), &Arc::default(), &[]),
+            "margin.deliver",
+            "",
+        )
+        .unwrap_err();
         assert!(other.contains("runs no effect"), "{other}");
     }
 }
