@@ -4,8 +4,8 @@
 
 **Reads:** The holds, their mailboxes and the diagnosis verdicts
 
-**Writes or publishes:** Lifts, nudges and files for held beads through `spira-lc`; the sweep's events and log; the last-run record `hold-sweep.json`
+**Writes or publishes:** Holds, nudges, mail and files for held beads, each an effect the decider asks for; the diagnosis cases; the sweep's events and log
 
-**Library:** `reconciler`, `reconciler-engine`
+**Library:** `deciders` (`hold-sweep`), `reconciler`
 
 **On failure:** A sweep that cannot read its inputs records that and acts on nothing.
