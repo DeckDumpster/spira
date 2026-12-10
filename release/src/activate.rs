@@ -340,6 +340,14 @@ pub fn current(cfg: &Config) -> Option<String> {
     })
 }
 
+/// The release whose tree holds `exe` (`<releases>/<sha>/bin/<tool>`), if any.
+pub fn release_of_exe(cfg: &Config, exe: &Path) -> Option<String> {
+    let exe = fs::canonicalize(exe).ok()?;
+    let releases = fs::canonicalize(&cfg.releases).ok()?;
+    let sha = exe.strip_prefix(releases).ok()?.components().next()?;
+    Some(sha.as_os_str().to_string_lossy().into_owned())
+}
+
 /// What the hotfix record should become after an activation.
 #[derive(Debug, PartialEq, Eq)]
 pub enum HotfixAfter {
