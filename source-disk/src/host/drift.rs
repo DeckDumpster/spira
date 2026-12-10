@@ -136,4 +136,32 @@ mod tests {
         );
         assert_eq!(units_verdict(Some("a"), None, never), Probed::Unreadable);
     }
+
+    #[test_id(tz8m4rj)]
+    #[test]
+    fn an_activation_that_adds_a_unit_pages_nothing_from_either_side_and_a_stray_unit_still_pages()
+    {
+        use install::unit_drift::units_drift_with;
+        let dir = testkit::TempDir::new("drift-activation");
+        let (outgoing_ships, incoming_ships) = (["old.service"], ["old.service", "new.service"]);
+        let ships = |names: &[&str]| Ok(names.iter().map(|n| n.to_string()).collect());
+        let judge = |ships_now: &[&str], own: &str, in_force: &str| {
+            units_verdict(Some(own), Some(in_force), || {
+                units_drift_with(dir.path(), ships(ships_now), "", "", &|_| false)
+            })
+        };
+        std::fs::write(dir.path().join("old.service"), "").unwrap();
+        std::fs::write(dir.path().join("new.service"), "").unwrap();
+        for _point in ["installed", "flipped before the restart"] {
+            assert_eq!(judge(&outgoing_ships, "a", "b"), Probed::Outgoing);
+        }
+        assert_eq!(judge(&incoming_ships, "b", "b"), Probed::Clean);
+        std::fs::write(dir.path().join("stray.service"), "").unwrap();
+        let Probed::Drift(text) = judge(&incoming_ships, "b", "b") else {
+            panic!("a unit no release ships must still be drift")
+        };
+        assert!(text.contains("stray.service"), "{text}");
+        assert!(!text.contains("new.service"), "{text}");
+        assert_eq!(judge(&outgoing_ships, "a", "b"), Probed::Outgoing);
+    }
 }
