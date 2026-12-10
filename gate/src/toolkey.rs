@@ -63,8 +63,9 @@ impl Compiled {
             everything: dir.is_empty() || tree.join(dir).join("build.rs").is_file(),
             ..Compiled::default()
         };
+        c.manifest(tree);
         let mut files = Vec::new();
-        rs_files(tree, dir, &mut files);
+        c.everything |= !rs_files(tree, dir, &mut files);
         for f in files {
             let Ok(text) = std::fs::read_to_string(tree.join(&f)) else {
                 c.everything = true;
@@ -82,6 +83,43 @@ impl Compiled {
             }
         }
         c
+    }
+
+    /// A `build` script of the manifest's own makes the crate whole; a target `path` joins the
+    /// includes. A manifest that cannot be read or parsed leaves the crate whole.
+    fn manifest(&mut self, tree: &Path) {
+        let at = tree.join(&self.dir).join("Cargo.toml");
+        let text = match std::fs::read_to_string(&at) {
+            Ok(t) => t,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return,
+            Err(_) => {
+                self.everything = true;
+                return;
+            }
+        };
+        let Ok(t) = toml::from_str::<toml::Table>(&text) else {
+            self.everything = true;
+            return;
+        };
+        if t.get("package")
+            .and_then(|p| p.get("build"))
+            .is_some_and(|b| b.as_bool() != Some(false))
+        {
+            self.everything = true;
+        }
+        let mut paths = Vec::new();
+        for key in ["lib", "bin", "test", "bench", "example"] {
+            match t.get(key) {
+                Some(toml::Value::Table(x)) => paths.extend(x.get("path")),
+                Some(toml::Value::Array(xs)) => {
+                    paths.extend(xs.iter().filter_map(|x| x.get("path")))
+                }
+                _ => {}
+            }
+        }
+        for p in paths.iter().filter_map(|p| p.as_str()) {
+            self.includes.insert(normal(&format!("{}/{p}", self.dir)));
+        }
     }
 
     fn reads(&self, rel: &str) -> bool {
@@ -106,10 +144,13 @@ impl Compiled {
     }
 }
 
-fn rs_files(tree: &Path, rel: &str, out: &mut Vec<String>) {
-    let Ok(rd) = std::fs::read_dir(tree.join(rel)) else {
-        return;
+/// Whether every directory under `rel` could be listed; one that does not exist is empty.
+fn rs_files(tree: &Path, rel: &str, out: &mut Vec<String>) -> bool {
+    let rd = match std::fs::read_dir(tree.join(rel)) {
+        Ok(rd) => rd,
+        Err(e) => return e.kind() == std::io::ErrorKind::NotFound,
     };
+    let mut listed = true;
     for e in rd.flatten() {
         let name = e.file_name().to_string_lossy().into_owned();
         let at = if rel.is_empty() {
@@ -119,12 +160,13 @@ fn rs_files(tree: &Path, rel: &str, out: &mut Vec<String>) {
         };
         match e.file_type() {
             Ok(t) if t.is_dir() && name != "target" && !name.starts_with('.') => {
-                rs_files(tree, &at, out)
+                listed &= rs_files(tree, &at, out)
             }
             Ok(t) if t.is_file() && name.ends_with(".rs") => out.push(at),
             _ => {}
         }
     }
+    listed
 }
 
 fn normal(path: &str) -> String {
@@ -385,5 +427,19 @@ mod tests {
         let m = [Compiled::scan(t.path(), "c")];
         assert!(covered("d/task.toml", &m, &["d".to_string()]));
         assert!(!covered("d/task.toml", &m, &[]));
+    }
+
+    #[test_id(tb6vh4c)]
+    #[test]
+    fn a_manifests_build_script_or_target_path_is_read_by_the_compile() {
+        let t = tree(&[
+            ("a/Cargo.toml", "[package]\nname = \"a\"\nbuild = \"../x/b.rs\"\n"),
+            ("b/Cargo.toml", "[package]\nname = \"b\"\n[[bin]]\nname = \"b\"\npath = \"tests/main.rs\"\n"),
+            ("c/Cargo.toml", "not toml ["),
+        ]);
+        assert!(reads(&t, "a", "a/README.md"));
+        assert!(reads(&t, "b", "b/tests/main.rs"));
+        assert!(!reads(&t, "b", "b/tests/other.rs"));
+        assert!(reads(&t, "c", "c/README.md"));
     }
 }

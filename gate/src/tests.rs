@@ -9108,7 +9108,7 @@ fn a_change_under_the_gates_own_src_builds_gate_from_the_tree() {
     touch(&f, &["gate/src/engine.rs"]);
     assert_eq!(f.run(), PASS, "{}", f.stderr());
     assert!(
-        gate_log(&f).contains("gate:tree(gate/src/engine.rs)"),
+        gate_log(&f).contains(" tools=spira-lint:release,testenv:release,lifecycle-guard:release,gate:tree(gate/src/engine.rs) "),
         "{}",
         gate_log(&f)
     );
