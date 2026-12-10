@@ -133,6 +133,17 @@ pub fn settle_levelled(
     (next, changed.then_some(change))
 }
 
+/// The change that publishes `line` once to `watch/<row>/event`, holding and clearing nothing.
+pub fn report(row: &str, line: &str, now_ms: u64) -> Change {
+    Change {
+        prefix: prefix(row),
+        set: Published::new(),
+        clear: vec![],
+        seq: 0,
+        event: Some(Report::new(line, now_ms / 1000)),
+    }
+}
+
 /// `lost`, a publish that was lost with a stopping process, less whatever `published` has moved
 /// past, as the change to say again. A report is chatter: a lost one is not said twice.
 pub fn resend(lost: &Change, published: &Published) -> Option<Change> {
@@ -168,6 +179,15 @@ mod tests {
         assert!(same.is_none());
         let (_, gone) = settle("r", &held, BTreeMap::new(), 9_000);
         assert_eq!(gone.expect("a clear").clear, ["a"]);
+    }
+
+    #[test_id(t3fosq8)]
+    #[test]
+    fn a_report_says_its_line_once_at_its_second_and_holds_nothing() {
+        let change = report("r", "P1 gone", 7_900);
+        assert_eq!(change.prefix, "watch/r");
+        assert!(change.set.is_empty() && change.clear.is_empty());
+        assert_eq!(change.event, Some(Report::new("P1 gone", 7)));
     }
 
     #[test_id(tq3n8cz)]

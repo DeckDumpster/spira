@@ -5,7 +5,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use conditions::{resend, settle, Change, Published, Report};
+use conditions::{resend, settle, Change, Published};
 use decider::{
     store_argv, Arg, Ask, Asked, Decider, Decision, Effect, Event, Facts, Input, Outcome, Request,
     Row, Values, PUBLISH, STORE_CALL,
@@ -191,16 +191,6 @@ fn write(act: &Act) -> Effect {
     }
 }
 
-fn report(line: &str, now_ms: u64) -> Effect {
-    Effect::Publish(Change {
-        prefix: conditions::prefix(NAME),
-        set: Published::new(),
-        clear: vec![],
-        seq: 0,
-        event: Some(Report::new(line, now_ms / 1000)),
-    })
-}
-
 /// What a written adjudication reports once: any later step that did not take, then how the
 /// request was adjudicated.
 pub fn said(act: &Act) -> Vec<String> {
@@ -337,7 +327,10 @@ impl Decide {
                     act.flags.push(NOTE_FAILED.into());
                 }
                 next.acting.remove(id);
-                let said = said(&act).iter().map(|l| report(l, now)).collect();
+                let said = said(&act)
+                    .iter()
+                    .map(|l| Effect::Publish(conditions::report(NAME, l, now)))
+                    .collect();
                 Some((next, said, None))
             }
             _ => None,
