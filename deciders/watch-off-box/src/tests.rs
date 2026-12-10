@@ -443,6 +443,7 @@ fn a_ship_status_the_store_did_not_give_or_could_not_say_and_an_observe_timed_ou
 #[test]
 fn the_line_a_red_was_first_held_with_is_kept_while_it_stands() {
     let lag = waiting(0, &Carry::default(), 101 * S);
+    assert_eq!(ids(&lag), ["red"]);
     let later = observed(
         &dir(4, Some("refused"), None),
         &status(9, Some((5, 0))),

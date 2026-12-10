@@ -205,11 +205,13 @@ mod tests {
 
     #[test_id(t3qyyss)]
     #[test]
-    fn a_refused_bound_stops_this_row_alone_and_a_good_one_asks_the_observe() {
+    fn a_refused_bound_stops_this_row_alone_naming_the_key_and_a_good_one_asks_the_observe() {
         let (_, stream, tick) = boot();
         let mut refused = TaskRig::new(1, registration(&pinned("soon"))).unwrap();
         refused.tick(stream, tick.clone()).unwrap();
         assert!(refused.requested().is_empty());
+        let why = refused.engine().status().tasks[0].refused.clone().unwrap();
+        assert!(why.contains("SPIRA_THROUGHPUT_STALL_SECS"), "{why}");
         let mut built = TaskRig::new(1, registration(&pinned("600"))).unwrap();
         built.tick(stream, tick).unwrap();
         let asked: Vec<_> = built.requested().iter().map(|q| q.name.as_str()).collect();

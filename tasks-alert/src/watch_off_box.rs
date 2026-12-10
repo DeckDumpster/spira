@@ -197,13 +197,17 @@ mod tests {
 
     #[test_id(t1q3a8x)]
     #[test]
-    fn a_refused_bound_stops_this_row_alone_naming_the_key() {
-        let mut rig = TaskRig::new(1, registration(&pinned("soon"))).unwrap();
+    fn a_refused_bound_stops_this_row_alone_naming_the_key_and_a_good_one_asks_the_observe() {
         let (_, stream, tick) = boot();
-        rig.tick(stream, tick).unwrap();
-        assert!(rig.requested().is_empty());
-        let built = TaskRig::new(1, registration(&pinned("600")));
-        assert!(built.is_ok());
+        let mut refused = TaskRig::new(1, registration(&pinned("soon"))).unwrap();
+        refused.tick(stream, tick.clone()).unwrap();
+        assert!(refused.requested().is_empty());
+        let why = refused.engine().status().tasks[0].refused.clone().unwrap();
+        assert!(why.contains(MAX_AGE_KEY), "{why}");
+        let mut built = TaskRig::new(1, registration(&pinned("600"))).unwrap();
+        built.tick(stream, tick).unwrap();
+        let asked: Vec<_> = built.requested().iter().map(|q| q.name.as_str()).collect();
+        assert_eq!(asked, [OBSERVE]);
     }
 
     #[test_id(tlbdtfm)]

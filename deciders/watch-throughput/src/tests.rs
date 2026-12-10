@@ -177,6 +177,8 @@ fn a_landing_not_yet_waiting_the_stall_bound_files_nothing() {
     let v = turn(&Carry::default(), &snap, NOW, &cfg());
     assert!(named(&v, FILE).is_empty());
     assert!(v.carry.conditions.is_empty());
+    let past = turn(&Carry::default(), &snap, NOW + 100_000, &cfg());
+    assert_eq!(named(&past, FILE).len(), 1);
 }
 
 #[test_id(tlzxlkb)]
@@ -186,6 +188,10 @@ fn an_episode_already_filed_is_not_filed_again() {
     let v = turn(&filed("r", 0), &snap, NOW, &cfg());
     assert!(named(&v, FILE).is_empty());
     assert!(named(&v, CLOSE).is_empty());
+    assert_eq!(
+        named(&turn(&Carry::default(), &snap, NOW, &cfg()), FILE).len(),
+        1
+    );
 }
 
 #[test_id(tncrsmr)]
@@ -241,6 +247,11 @@ fn a_stall_within_the_grace_after_a_halt_files_nothing() {
     let snap = readable(vec![waiting_landing("r", 8000, 0)]);
     let v = turn(&carry, &snap, NOW, &cfg());
     assert!(named(&v, FILE).is_empty());
+    let past_grace = Carry {
+        resumed_at: NOW / 1000 - 600,
+        ..Default::default()
+    };
+    assert_eq!(named(&turn(&past_grace, &snap, NOW, &cfg()), FILE).len(), 1);
 }
 
 #[test_id(twhh8yk)]
@@ -404,6 +415,8 @@ fn the_grace_after_a_halt_holds_back_a_new_unlanded_page_but_not_a_standing_one(
     };
     let v = turn(&standing, &snap, NOW, &cfg());
     assert_eq!(v.carry.conditions[0].line, "old");
+    let no_halt = turn(&Carry::default(), &snap, NOW, &cfg());
+    assert_eq!(ids(&no_halt.carry), ["unlanded/bt"]);
 }
 
 #[test_id(t98inrf)]
@@ -507,6 +520,10 @@ fn due_is_none_when_nothing_is_waiting_on_a_lapse() {
         turn(&Carry::default(), &readable(vec![]), NOW, &cfg()).wake,
         None
     );
+    let waiting = readable(vec![waiting_landing("r", 9500, 0)]);
+    assert!(turn(&Carry::default(), &waiting, NOW, &cfg())
+        .wake
+        .is_some());
 }
 
 #[test_id(tehayu2)]
@@ -514,6 +531,11 @@ fn due_is_none_when_nothing_is_waiting_on_a_lapse() {
 fn due_never_asks_for_a_moment_already_past() {
     let snap = readable(vec![waiting_landing("r", 8000, 0)]);
     assert_eq!(turn(&Carry::default(), &snap, NOW, &cfg()).wake, None);
+    let ahead = readable(vec![waiting_landing("r", 9500, 0)]);
+    assert_eq!(
+        turn(&Carry::default(), &ahead, NOW, &cfg()).wake,
+        Some(10_100_000)
+    );
 }
 
 #[test_id(t2d5lt6)]
