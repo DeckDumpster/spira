@@ -988,5 +988,66 @@ pub const CLASSES: &[(&str, runtime::pools::EffectClass)] = &[
 ];
 
 #[cfg(test)]
-#[path = "publish_tests.rs"]
-mod tests;
+mod tests {
+    use super::*;
+
+    #[test_id(tpwzbvw)]
+    #[test]
+    fn a_publish_record_reads_from_its_fields_and_one_without_a_pr_number_is_none() {
+        let kv = |p: &[(&str, &str)]| {
+            p.iter()
+                .map(|(k, v)| (k.to_string(), v.to_string()))
+                .collect()
+        };
+        let got = edge::publish_rec(&kv(&[
+            ("pr", "#12"),
+            ("head", "h"),
+            ("rerun", "1"),
+            ("opened", "30"),
+            ("no_run_paged", ""),
+        ]));
+        let got = got.unwrap();
+        assert_eq!(
+            (
+                got.pr,
+                got.head.as_str(),
+                got.rerun,
+                got.alarmed,
+                got.opened
+            ),
+            (12, "h", true, false, 30)
+        );
+        assert!(got.no_run_paged);
+        assert_eq!(edge::publish_rec(&kv(&[("head", "h")])), None);
+        assert_eq!(edge::publish_rec(&kv(&[("pr", "x")])), None);
+    }
+
+    #[test_id(tvctc02)]
+    #[test]
+    fn a_check_status_answer_is_labelled_for_the_probe() {
+        assert_eq!(edge::ci_label("green"), "green");
+        assert_eq!(edge::ci_label("red\nred-suite: unit"), "red");
+        assert_eq!(edge::ci_label("harness_fault"), "untested");
+        assert_eq!(edge::ci_label("provision_fault"), "untested");
+        assert_eq!(edge::ci_label("pending\nno-run: none yet"), "no_run");
+        assert_eq!(edge::ci_label("pending"), "pending");
+    }
+
+    #[test_id(twug7vf)]
+    #[test]
+    fn the_forge_prs_are_asked_for_only_by_a_publishing_unstopped_repo_with_a_record_or_a_head_the_forge_lacks(
+    ) {
+        assert!(edge::asks_open_prs(true, false, true, true));
+        assert!(edge::asks_open_prs(true, false, false, false));
+        assert!(!edge::asks_open_prs(true, false, false, true));
+        assert!(!edge::asks_open_prs(true, true, true, false));
+        assert!(!edge::asks_open_prs(false, false, true, false));
+    }
+
+    #[test_id(tvz358a)]
+    #[test]
+    fn a_fix_forward_bead_that_cannot_be_read_is_not_live() {
+        assert!(!fix_forward_live(""));
+        assert!(!fix_forward_live("not json"));
+    }
+}

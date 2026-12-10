@@ -20,6 +20,10 @@ const CHECKS: &[(&str, Check)] = &[
     ),
 ];
 
+/// What a passing loop scenario never prints: a task's facts unfetched, or a registry looked up
+/// in the process's configuration.
+const UNWANTED: &[&str] = &["has no source of facts", "SPIRA_TOML is not set"];
+
 const MISSED_GOAL: &str =
     "driver = \"loop\"\nuntil = 60000\ngoal = \"sp-idle:LANDED\"\n[[bead]]\nid = \"sp-idle\"\n";
 
@@ -45,10 +49,17 @@ fn play(s: &Scenario) -> Result<(), String> {
         Plays::Driver(_) => {
             let tmp = testkit::TempDir::new("sim-scenario");
             let out = sim_run(&s.path, tmp.path());
-            if out.status.success() {
-                Ok(())
-            } else {
-                Err(String::from_utf8_lossy(&out.stderr).into_owned())
+            let said = format!(
+                "{}{}",
+                String::from_utf8_lossy(&out.stdout),
+                String::from_utf8_lossy(&out.stderr)
+            );
+            if !out.status.success() {
+                return Err(String::from_utf8_lossy(&out.stderr).into_owned());
+            }
+            match UNWANTED.iter().find(|u| said.contains(*u)) {
+                Some(u) => Err(format!("a passing run printed {u:?}:\n{said}")),
+                None => Ok(()),
             }
         }
     }

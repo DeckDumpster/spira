@@ -6,6 +6,7 @@
 #[macro_use]
 extern crate spira_test_id;
 
+mod ci_spill;
 mod pr_track;
 mod sift_fetch;
 
@@ -219,13 +220,31 @@ fn drive(
     once: BTreeMap<String, String>,
     then: &mut dyn FnMut(&Said) -> Vec<Submit>,
 ) -> Said {
+    drive_with(w, running, rows, vec![], once, then)
+}
+
+/// [`drive`], with `extra` registered beside the composed `rows`.
+fn drive_with(
+    w: &World,
+    running: bool,
+    rows: &[&str],
+    extra: Vec<runtime::event::Registration>,
+    once: BTreeMap<String, String>,
+    then: &mut dyn FnMut(&Said) -> Vec<Submit>,
+) -> Said {
     let home = spira_config::resolve::locate_home_for_process().unwrap();
     let settings = settings();
-    let registrations: Vec<_> = spira_runtime::registrations(&settings)
+    let mut registrations: Vec<_> = spira_runtime::registrations(&settings)
         .into_iter()
         .filter(|r| rows.contains(&r.name.as_str()))
         .collect();
     assert_eq!(registrations.len(), rows.len());
+    let names: Vec<String> = rows
+        .iter()
+        .map(|r| r.to_string())
+        .chain(extra.iter().map(|r| r.name.clone()))
+        .collect();
+    registrations.extend(extra);
     let bin = testkit::bin_exe(WORKER);
     let start = Once {
         dir: bin.parent().unwrap().to_path_buf(),
@@ -271,7 +290,7 @@ fn drive(
         for s in next {
             driver.submit(s).expect("the world's event is accepted");
         }
-        for name in rows {
+        for name in &names {
             driver.engine_mut().wake(name);
         }
         if !more {

@@ -15,6 +15,7 @@ type Said = Box<dyn Fn(&str) -> Result<String, String> + Send + Sync>;
 type FindRepo = Box<dyn Fn(&io::Env, &str) -> Result<io::Repo, String> + Send + Sync>;
 type Land = Box<dyn Fn(&io::Env, &io::Repo, &str) -> Result<io::LandRun, String> + Send + Sync>;
 type Rounds = Box<dyn Fn(&str) -> Result<Vec<io::OpenRound>, String> + Send + Sync>;
+type CheckoutOf = Box<dyn Fn(&str) -> Result<Option<(PathBuf, String)>, String> + Send + Sync>;
 type Forge = Box<
     dyn Fn(&Path, &str, &[&str], Option<&[u8]>) -> Result<forge::client::Reply, String>
         + Send
@@ -56,6 +57,13 @@ pub struct Env {
     pub batches_on_store: bool,
     /// What publish last read from each repo's forge, kept for the life of the program.
     pub publish_kept: tasks_landing::publish::edge::Kept,
+    pub repo_map: PathBuf,
+    pub home_repo: String,
+    /// A mapped repository's checkout and landing ref, as steward-change reads them.
+    pub checkout_of: CheckoutOf,
+    /// The world the throughput and transitions watchers read, with the run-volume reads they
+    /// keep between passes, for the life of the program.
+    pub alerted: tasks_alert::world::Alerted,
 }
 
 impl Env {
@@ -72,6 +80,23 @@ impl Env {
         let batches_on_store =
             spira_config::process::cfg_parse::<u8>("SPIRA_LC_LIFECYCLE_ON_STORE")? != 0;
         let hold_lc = lc.within(std::time::Duration::from_secs(5));
+        let queue_dir = PathBuf::from(cfg("SPIRA_QUEUE_DIR")?);
+        let repo_map = PathBuf::from(cfg("SPIRA_REPO_MAP")?);
+        let home_repo = cfg("SPIRA_HOME_REPO")?;
+        let world = task_kernel::world::World {
+            run_dir: run_dir.clone(),
+            queue_dir: queue_dir.clone(),
+            repo_map: repo_map.clone(),
+            home_repo: home_repo.clone(),
+            lc_socket: lc_socket.clone(),
+            control_socket: PathBuf::from(cfg("SPIRA_RUNTIME_SOCKET")?),
+            metrics_endpoint: spira_config::process::metrics_endpoint(),
+            batches_on_store,
+            host_slot_dir: Some(cfg("SPIRA_ROUND_VM_STATE_DIR")?)
+                .filter(|d| !d.trim().is_empty())
+                .map(PathBuf::from),
+            ..Default::default()
+        };
         Ok(Env {
             clock,
             proc: Arc::new(runtime::ports::SysProc),
@@ -111,7 +136,11 @@ impl Env {
             forge: Box::new(tasks_landing::queue_step::edge::forge_call),
             batches_on_store,
             publish_kept: Default::default(),
-            queue_dir: PathBuf::from(cfg("SPIRA_QUEUE_DIR")?),
+            alerted: tasks_alert::world::Alerted::new(world),
+            checkout_of: Box::new(runtime_watchers::steward_change::checkout_of),
+            repo_map,
+            home_repo,
+            queue_dir,
             run_dir,
             lc_socket,
             lc,

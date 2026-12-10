@@ -17,16 +17,21 @@ use super::{Action, Asked, Blind, Item, Row, Snapshot, NAME};
 /// A repository's checkout and landing ref; `None` when it has no checkout.
 pub type RepoOf<'a> = dyn Fn(&str) -> Result<Option<(PathBuf, String)>, String> + 'a;
 
+/// One git read in a checkout: its stdout, or why it failed.
+pub type Git<'a> = dyn Fn(&Path, &[&str]) -> Result<String, String> + 'a;
+
 pub struct Looking<'a> {
     pub lc: &'a LcClient,
     pub run: &'a Path,
     pub repo_of: &'a RepoOf<'a>,
+    pub git: &'a Git<'a>,
     /// `SPIRA_STEWARD_DEADLINE_SECS`.
     pub allowed_secs: u64,
     pub now_secs: i64,
 }
 
-fn git(checkout: &Path, args: &[&str]) -> Result<String, String> {
+/// One git read in a checkout on the host, bounded.
+pub(super) fn git(checkout: &Path, args: &[&str]) -> Result<String, String> {
     let out = spira_config::bounded::bounded("git")
         .arg("-C")
         .arg(checkout)
@@ -84,18 +89,16 @@ impl Looking<'_> {
         let Some((checkout, land_ref)) = (self.repo_of)(repo)? else {
             return Ok(None);
         };
-        let Some(brief) = bead::steward::brief_in(&checkout, tip)? else {
+        let git = |args: &[&str]| (self.git)(&checkout, args);
+        let Some(brief) = change_pass::read_brief(tip, git)? else {
             return Ok(None);
         };
-        let base = git(&checkout, &["merge-base", &land_ref, tip])?
-            .trim()
-            .to_string();
+        let base = git(&["merge-base", &land_ref, tip])?.trim().to_string();
         let range = format!("{base}..{tip}");
-        let changed: Vec<String> =
-            git(&checkout, &["diff", "--name-only", "--no-renames", &range])? // BDQ_READ_CONSIDERED="git diff, no bead store"
-                .lines()
-                .map(str::to_string)
-                .collect();
+        let changed: Vec<String> = git(&["diff", "--name-only", "--no-renames", &range])? // BDQ_READ_CONSIDERED="git diff, no bead store"
+            .lines()
+            .map(str::to_string)
+            .collect();
         Ok(change_pass::select(&brief, &changed).map(|_| base))
     }
 
@@ -162,7 +165,7 @@ impl Looking<'_> {
         };
         let on_base = |tip: &str| {
             checkout.as_ref().is_some_and(|(at, land_ref)| {
-                git(at, &["merge-base", "--is-ancestor", tip, land_ref]).is_ok()
+                (self.git)(at, &["merge-base", "--is-ancestor", tip, land_ref]).is_ok()
             })
         };
         let facts = self.facts(id)?;

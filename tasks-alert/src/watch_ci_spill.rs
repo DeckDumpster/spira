@@ -326,13 +326,14 @@ fn asked_seen(input: &str) -> BTreeMap<String, String> {
     serde_json::from_value(asked).unwrap_or_default()
 }
 
-/// The observe runner: every registered repo whose checkout exists, its landing ref and sha, and
-/// its workflows when the sha differs from `input`'s carried `seen`.
-pub fn observe(e: &(impl crate::Host + Needs), input: &str) -> Result<String, String> {
+/// `watch.ci_spill.observe`, which the git program runs: every registered repo whose checkout
+/// exists, its landing ref and sha, and its workflows when the sha differs from `input`'s carried
+/// `seen`.
+pub fn observe(repo_map: &std::path::Path, home_repo: &str, input: &str) -> Result<String, String> {
     let seen = asked_seen(input);
     let home = spira_config::resolve::locate_home_for_process().unwrap_or_default();
-    let map = std::fs::read_to_string(e.repo_map()).ok();
-    let env = BTreeMap::from([("SPIRA_HOME_REPO".to_string(), e.home_repo().to_string())]);
+    let map = std::fs::read_to_string(repo_map).ok();
+    let env = BTreeMap::from([("SPIRA_HOME_REPO".to_string(), home_repo.to_string())]);
     let reg = Registry::new(map.as_deref(), &env, &home);
     let mut repos = vec![];
     for name in reg.names() {
@@ -460,16 +461,10 @@ impl Handler for WatchCiSpill {
 
 // ---- the task's row ----
 
-/// What this task needs of the host beyond the group's `Host`.
-pub trait Needs: 'static {
-    fn repo_map(&self) -> &std::path::Path;
-    fn home_repo(&self) -> &str;
-}
-
 /// This task's row for a host whose settings are `S` and whose effects are `E`.
 pub struct Row<S, E>(std::marker::PhantomData<(S, E)>);
 
-impl<S: task_kernel::Settings + 'static, E: crate::Host + Needs> Row<S, E> {
+impl<S: task_kernel::Settings + 'static, E: crate::Host> Row<S, E> {
     pub const TASK: task_kernel::Task<S, E> = task_kernel::Task {
         name: NAME,
         reads: task_kernel::Reads::None,
@@ -483,10 +478,7 @@ impl<S: task_kernel::Settings + 'static, E: crate::Host + Needs> Row<S, E> {
         topics: &[task_kernel::topics::LAND_REF_TOPICS],
         period: None,
         effects: EFFECTS,
-        runners: &[(OBSERVE, |e, _, s| {
-            e.watch_track(&s.input);
-            observe(e, &s.input)
-        })],
+        runners: &[],
         keys: &[KEYS],
         wake: task_kernel::wake::keep,
         build: |_| WatchCiSpill::pinned().registration(),

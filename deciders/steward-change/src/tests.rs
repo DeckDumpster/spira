@@ -90,16 +90,18 @@ fn carried(through: u64) -> Carry {
     .with_reads()
 }
 
-fn asked(d: &Decision<Carry>) -> Asked {
-    let input = d
-        .effects
+fn observe_input(d: &Decision<Carry>) -> String {
+    d.effects
         .iter()
         .find_map(|e| match e {
             Effect::Probe(r) if r.name == OBSERVE => Some(r.input.clone()),
             _ => None,
         })
-        .expect("the observe is asked");
-    serde_json::from_str(&input).unwrap()
+        .expect("the observe is asked")
+}
+
+fn asked(d: &Decision<Carry>) -> Asked {
+    serde_json::from_str(&observe_input(d)).unwrap()
 }
 
 fn acts(d: &Decision<Carry>) -> Vec<(String, Action)> {
@@ -439,10 +441,10 @@ fn a_publish_lost_at_restart_is_said_again_for_what_is_still_held() {
 #[test]
 fn the_observe_is_asked_with_what_the_row_published_and_an_unparsable_answer_changes_nothing() {
     let held = looked(&snap(vec![item("a")]), &carried(7), 1_000).carry;
-    let watch: serde_json::Value =
-        serde_json::from_str(&asked(&woke(&held, &quiet(7), 0)).watch).unwrap();
-    assert_eq!(watch["prefix"], "watch/steward-change");
-    assert!(watch["published"]["a"].is_object());
+    let input = observe_input(&woke(&held, &quiet(7), 0));
+    let watch: conditions::Carried<serde_json::Value> = serde_json::from_str(&input).unwrap();
+    assert_eq!(watch.prefix, "watch/steward-change");
+    assert!(watch.published["a"].is_object());
     let facts = Facts::default();
     let d = turn(
         answered(OBSERVE, "", Outcome::Succeeded("nope".into())),
