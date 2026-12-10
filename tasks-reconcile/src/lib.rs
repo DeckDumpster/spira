@@ -89,33 +89,7 @@ mod tests {
         );
         assert_eq!(files_of("mail.answers", &pins), [dir]);
         assert!(files_of("incident.alarms", &pins)[0].starts_with("run-pin"));
-        assert!(files_of("lifecycle.section", &pins)
-            .iter()
-            .all(|f| f.starts_with("run-pin")));
         assert!(files_of("incident.settle", &Pins(BTreeMap::new())).is_empty());
-    }
-
-    #[test_id(tnjfm7q)]
-    #[test]
-    fn the_section_row_is_woken_by_the_lifecycle_the_two_families_and_the_world_state() {
-        let row = crate::rows::ALL
-            .iter()
-            .find(|t| t.name == "lifecycle.section")
-            .expect("a task of the crate");
-        assert!(matches!(
-            row.reads,
-            task_kernel::Reads::Looks {
-                wakes: ["lifecycle/"],
-                ..
-            }
-        ));
-        assert_eq!(row.topics, task_kernel::topics::HEARS_WORLD);
-        let files = (row.files)(&Pins(BTreeMap::new()));
-        let names: Vec<_> = files
-            .iter()
-            .filter_map(|f| f.file_name()?.to_str())
-            .collect();
-        assert_eq!(names, ["cert-pass.jsonl", "round-attribution.jsonl"]);
     }
 }
 

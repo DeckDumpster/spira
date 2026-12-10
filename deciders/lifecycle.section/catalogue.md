@@ -6,6 +6,6 @@
 
 **Writes or publishes:** Asks the store to publish its `lifecycle` section (a probe, since the store gates the write itself)
 
-**Library:** `deciders::lifecycle_section` (the decision); `spira-store` (the runner)
+**Library:** `deciders` (the decision); the scheduler (the store call)
 
 **On failure:** The store answers `published: false` when its own floor has not elapsed. A failed or lost publish is asked again a cadence on. The section goes stale after its maximum age if the task stops.
