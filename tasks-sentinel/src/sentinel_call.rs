@@ -17,7 +17,7 @@ use crate::view_reads;
 /// The hold file's write of a [`HOLD_LIFT`], which the host program runs.
 pub const HOLD_WRITE: &str = "sentinel-call.hold_write";
 /// The environment variable that names a session's attempt; its claim binds the attempt to the claim's fence.
-pub const ATTEMPT_ENV: &str = "SPIRA_ATTEMPT";
+pub const ATTEMPT_ENV: &str = "DWARF_ATTEMPT";
 /// The prefix every dwarf unit the binary started carries; still counted while any is live.
 pub const DWARF_PREFIX: &str = units::DWARF_PREFIX;
 

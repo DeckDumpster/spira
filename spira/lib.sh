@@ -380,7 +380,7 @@ print("%s\t%s\t%s\t%s" % (b.get("state") or "", b.get("version") if b.get("versi
 # refused, 2 cannot tell (the machine was unreachable — never treated as a refusal, so a
 # caller that retries a "cannot tell" is safe and one that retries a real refusal is not).
 lc_event_bead() {
-    LC_EVENT_REPLY="$(spira-lc event bead "$1" --expect "$2" --version "$3" --actor "$4" --kind "$5" ${SPIRA_ATTEMPT:+--attempt "$SPIRA_ATTEMPT"} 2>&1)"
+    LC_EVENT_REPLY="$(spira-lc event bead "$1" --expect "$2" --version "$3" --actor "$4" --kind "$5" ${DWARF_ATTEMPT:+--attempt "$DWARF_ATTEMPT"} 2>&1)"
 }
 
 # lc_claim_bead <id> <holder> <lease-until-epoch> [<stack-json> <stack-depth>
