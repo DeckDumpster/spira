@@ -298,7 +298,11 @@ fn an_attribution_leg_the_unit_facts_show_exited_waits_for_its_own_unit_ran_and_
         head: "h2".into(),
     }
     .line();
-    let d = turn(ran_heard(&unit, Exit::Code(0), &said), &probed.carry, &quiet());
+    let d = turn(
+        ran_heard(&unit, Exit::Code(0), &said),
+        &probed.carry,
+        &quiet(),
+    );
     assert_eq!(state_of(&d.carry), State::Certifying);
     assert_eq!(rc(&d.carry).members, members(&["b1"]));
 }
