@@ -2,7 +2,7 @@
 
 **Trigger:** A change under `batches/`, and its own wake at the reconciler backstop
 
-**Reads:** The store's green batches; `source-reconciler.ancestry.read` for whether each head is on its landing ref
+**Reads:** The store's green batches (`batches/`, with `deliveries/` and `planning/` read by the list's per-member joins); `source-reconciler.ancestry.read` for whether each head is on its landing ref
 
 **Writes or publishes:** `spira-lc land` of one batch, through `store.call`; an incident `reconciler:batch-landed`
 
