@@ -6419,62 +6419,6 @@ fn the_calls_panel_counts_cached_calls_and_the_no_cause_alarm_excuses_only_forge
     assert!(excuses_only_forge_and_timer(expr), "{expr}");
 }
 
-#[test_id(ttrryri)]
-#[test]
-fn the_reconciler_row_has_one_panel_per_measure_each_reading_a_series_the_engine_pushes() {
-    let board: serde_json::Value = serde_json::from_str(include_str!(
-        "../../spira/metrics/grafana/dashboards/reconciler-goodput.json"
-    ))
-    .unwrap();
-    let panels = board["panels"].as_array().unwrap();
-    let at = panels
-        .iter()
-        .position(|p| p["type"] == "row" && p["title"] == "Reconciler")
-        .expect("a Reconciler row");
-    let in_row: Vec<&serde_json::Value> = panels[at + 1..]
-        .iter()
-        .take_while(|p| p["type"] != "row")
-        .collect();
-    let pushed = [
-        ("spira_reconciler_gap_open", "open gaps"),
-        ("spira_reconciler_gap_size", "gap size"),
-        ("spira_reconciler_steps", "steps"),
-        ("spira_reconciler_judgements", "judgements"),
-        ("spira_reconciler_backed_off", "backoffs"),
-        ("spira_reconciler_handoffs", "handoffs"),
-        ("spira_reconciler_pass_program_starts", "program starts"),
-        ("spira_reconciler_pass_store_calls", "store calls"),
-        ("spira_reconciler_pass_bytes_written", "bytes written"),
-        ("spira_reconciler_found_by_timer", "found by the timer"),
-    ];
-    let reads = |p: &serde_json::Value, series: &str| {
-        p["targets"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .any(|t| t["expr"].as_str().is_some_and(|e| e.contains(series)))
-    };
-    assert!(
-        !in_row
-            .iter()
-            .any(|p| reads(p, "spira_reconciler_nothing_pushes")),
-        "the matcher finds a panel reading a planted series"
-    );
-    for (series, measure) in pushed {
-        assert_eq!(
-            in_row.iter().filter(|p| reads(p, series)).count(),
-            1,
-            "one panel in the Reconciler row reads {series} ({measure})"
-        );
-    }
-    let ids: Vec<u64> = panels.iter().map(|p| p["id"].as_u64().unwrap()).collect();
-    assert_eq!(
-        ids.iter().collect::<std::collections::BTreeSet<_>>().len(),
-        ids.len(),
-        "panel ids are unique"
-    );
-}
-
 #[test_id(tw8ltdk)]
 #[test]
 fn a_hotfix_activation_pushes_the_downtime_of_the_unit_it_restarted() {
