@@ -56,13 +56,4 @@ impl Effects {
             reconciling: &self.reconciling,
         }
     }
-
-    pub(crate) fn once(
-        &self,
-        key: &str,
-        act: impl FnOnce() -> Result<String, String>,
-    ) -> Result<String, String> {
-        self.standing().once(key, act)
-    }
-
 }

@@ -4,7 +4,7 @@
 
 **Reads:** Open asks carrying a verify command; epics wrongly carrying the ask label
 
-**Writes or publishes:** Runs each command as a child shell under `SPIRA_VERIFY_TIMEOUT`; on success closes the ask and withdraws it from its work bead; condition on `watch/asks.verify/<id>` for a mislabelled epic
+**Writes or publishes:** Runs each command as a child shell under `SPIRA_VERIFY_TIMEOUT` in `worker-host`; on success closes the ask and withdraws it from its work bead; condition on `watch/asks.verify/<id>` for a mislabelled epic
 
 **Library:** `spira-store`, `mail`
 

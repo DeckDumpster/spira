@@ -79,7 +79,6 @@
 //! Release rollback restores the unit and timer; Observe mode shadows every effect and no session
 //! starts.
 
-use crate::Host;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use task_kernel::Settings;
@@ -993,11 +992,18 @@ fn get<'a>(cfg: &'a BTreeMap<String, String>, k: &str) -> &'a str {
     cfg.get(k).map(String::as_str).unwrap_or("")
 }
 
-fn run_dir<E: Host>(e: &E, cfg: &BTreeMap<String, String>) -> PathBuf {
+/// What the ops session's runners reach outside themselves through.
+pub struct Place<'a> {
+    pub run_dir: &'a Path,
+    pub lc_socket: &'a Path,
+    pub units: Option<&'a dyn runtime::units::Units>,
+}
+
+fn run_dir(p: &Place, cfg: &BTreeMap<String, String>) -> PathBuf {
     Some(get(cfg, "SPIRA_RUN"))
         .filter(|r| !r.is_empty())
         .map(PathBuf::from)
-        .unwrap_or_else(|| e.run_dir().to_path_buf())
+        .unwrap_or_else(|| p.run_dir.to_path_buf())
 }
 
 fn now_secs() -> i64 {
@@ -1024,21 +1030,20 @@ fn unit_glob() -> String {
 
 /// `persona.ops.observe`: the halt, the rune, the wanted sweep it is handed, the live sessions
 /// (this task's own units), the drain and the account's pause.
-pub fn run_observe<E: Host + Needs>(e: &E, _key: &str, s: &EffectSpec) -> Result<String, String> {
-    e.watch_track(&s.input);
+pub fn run_observe(e: &Place, input: &str) -> Result<String, String> {
     #[derive(Default, Deserialize)]
     struct In {
         cfg: BTreeMap<String, String>,
         sweep: Option<String>,
     }
-    let In { cfg, sweep } = serde_json::from_str::<In>(&s.input).unwrap_or_default();
+    let In { cfg, sweep } = serde_json::from_str::<In>(input).unwrap_or_default();
     let run = run_dir(e, &cfg);
     let home = spira_config::resolve::locate_home_for_process()?;
     let rune_file = home.join("runes").join(format!("{RUNE}.rune"));
     let prompt = sweep.unwrap_or_default();
     let max = u32::from(rune_file.is_file());
     let live = e
-        .units()
+        .units
         .and_then(|u| u.list(&unit_glob()).ok())
         .map(|l| {
             l.iter()
@@ -1076,8 +1081,8 @@ pub fn run_observe<E: Host + Needs>(e: &E, _key: &str, s: &EffectSpec) -> Result
 
 /// `persona.ops.intake_install`: wires the alert templates' incident drop-ins (`release`'s
 /// intake as a library); an unset `SPIRA_ALERT_GLOB` is a no-op.
-pub fn run_intake_install<E: Host>(_: &E, _key: &str, s: &EffectSpec) -> Result<String, String> {
-    let p: Pinned<serde_json::Value> = parse(&s.input)?;
+pub fn run_intake_install(input: &str) -> Result<String, String> {
+    let p: Pinned<serde_json::Value> = parse(input)?;
     let pattern = Some(get(&p.cfg, "SPIRA_ALERT_GLOB").to_string()).filter(|g| !g.is_empty());
     if pattern.is_none() {
         return Ok(release::intake::NO_GLOB.to_string());
@@ -1116,8 +1121,8 @@ pub fn run_intake_install<E: Host>(_: &E, _key: &str, s: &EffectSpec) -> Result<
 
 /// `persona.ops.brief`: the name, the statutes (memories over the store's socket), the two
 /// brief files and the session's argv (`dwarf::ops_sweep::brief`).
-pub fn run_brief<E: Host>(e: &E, _key: &str, s: &EffectSpec) -> Result<String, String> {
-    let p: Pinned<BriefAsk> = parse(&s.input)?;
+pub fn run_brief(e: &Place, input: &str) -> Result<String, String> {
+    let p: Pinned<BriefAsk> = parse(input)?;
     let cfg = &p.cfg;
     let home = spira_config::resolve::locate_home_for_process()?;
     let run = run_dir(e, cfg);
@@ -1132,7 +1137,7 @@ pub fn run_brief<E: Host>(e: &E, _key: &str, s: &EffectSpec) -> Result<String, S
         toml: spira_config::process::spec()?,
         capacity_pause: get(cfg, "SPIRA_CAPACITY_PAUSE").to_string(),
     };
-    let lc = spira_store::lc_call::LcClient::socket(e.lc_socket());
+    let lc = spira_store::lc_call::LcClient::socket(e.lc_socket);
     let memories = || {
         lc.answer(&["content", "memories", "--json"])
             .map_err(String::from)
@@ -1140,7 +1145,7 @@ pub fn run_brief<E: Host>(e: &E, _key: &str, s: &EffectSpec) -> Result<String, S
     let mut base: std::collections::BTreeMap<String, String> = std::env::vars().collect();
     base.insert(
         "SPIRA_LC_SOCKET".to_string(),
-        e.lc_socket().display().to_string(),
+        e.lc_socket.display().to_string(),
     );
     for k in &rune.env {
         base.insert(k.clone(), get(cfg, k).to_string());
@@ -1175,8 +1180,8 @@ pub fn run_brief<E: Host>(e: &E, _key: &str, s: &EffectSpec) -> Result<String, S
 
 /// `persona.ops.ledger`: one line on `dwarf-ledger.log`; a done line carries the session's
 /// spend from its log.
-pub fn run_ledger<E: Host>(e: &E, _key: &str, s: &EffectSpec) -> Result<String, String> {
-    let p: Pinned<LedgerLine> = parse(&s.input)?;
+pub fn run_ledger(e: &Place, input: &str) -> Result<String, String> {
+    let p: Pinned<LedgerLine> = parse(input)?;
     let run = run_dir(e, &p.cfg);
     let log = p
         .act
@@ -1213,8 +1218,8 @@ pub fn run_ledger<E: Host>(e: &E, _key: &str, s: &EffectSpec) -> Result<String, 
 }
 
 /// `persona.ops.cleanup`: removes the run's brief and name files, then prunes older sweep files.
-pub fn run_cleanup<E: Host>(e: &E, _key: &str, s: &EffectSpec) -> Result<String, String> {
-    let p: Pinned<Option<String>> = parse(&s.input)?;
+pub fn run_cleanup(e: &Place, input: &str) -> Result<String, String> {
+    let p: Pinned<Option<String>> = parse(input)?;
     let run = run_dir(e, &p.cfg);
     let id = p.act.as_deref().unwrap_or("");
     if !id.is_empty() {
@@ -1238,15 +1243,10 @@ pub fn run_cleanup<E: Host>(e: &E, _key: &str, s: &EffectSpec) -> Result<String,
 
 // ---- the task's row ----
 
-/// What this task needs of the host beyond the group's `Host`.
-pub trait Needs: 'static {
-    fn units(&self) -> Option<&dyn runtime::units::Units>;
-}
-
 /// This task's row for a host whose settings are `S` and whose effects are `E`.
 pub struct Row<S, E>(std::marker::PhantomData<(S, E)>);
 
-impl<S: task_kernel::Settings + 'static, E: crate::Host + Needs> Row<S, E> {
+impl<S: task_kernel::Settings + 'static, E: crate::Host> Row<S, E> {
     pub const TASK: task_kernel::Task<S, E> = task_kernel::Task {
         name: NAME,
         reads: task_kernel::Reads::None,
@@ -1264,13 +1264,7 @@ impl<S: task_kernel::Settings + 'static, E: crate::Host + Needs> Row<S, E> {
         ],
         period: None,
         effects: EFFECTS,
-        runners: &[
-            (OBSERVE, run_observe),
-            (INTAKE_INSTALL, run_intake_install),
-            (BRIEF, run_brief),
-            (LEDGER, run_ledger),
-            (CLEANUP, run_cleanup),
-        ],
+        runners: &[],
         keys: &[KEYS],
         wake: task_kernel::wake::keep,
         build: |s| crate::refuse(NAME, PersonaOps::from_settings(s)).registration(),
@@ -1288,13 +1282,6 @@ pub const CLASSES: &[(&str, runtime::pools::EffectClass)] = &[
     ("persona.ops.ledger", runtime::pools::EffectClass::Host),
     ("persona.ops.observe", runtime::pools::EffectClass::Host),
 ];
-
-#[cfg(test)]
-impl Needs for crate::tests::Nowhere {
-    fn units(&self) -> Option<&dyn runtime::units::Units> {
-        None
-    }
-}
 
 #[cfg(test)]
 mod tests {
