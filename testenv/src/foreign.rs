@@ -1338,7 +1338,10 @@ mod tests {
         let tmp = testkit::TempDir::new("foreign-guard");
         let root = tmp.path().to_path_buf();
         let d = run_dir_in(&root, "x");
-        drop(RunDirGuard(d.clone(), crate::runtime::podman_tree_remover()));
+        drop(RunDirGuard(
+            d.clone(),
+            crate::runtime::podman_tree_remover(),
+        ));
         assert!(!d.exists());
     }
 
