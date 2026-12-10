@@ -1,0 +1,154 @@
+//! The steps the host rows take, run as the reconciler ran them: each program bounded, a sequence
+//! run whole whether or not an earlier step succeeded. A step asked for while the world is halted
+//! or the remedies lane is stopped is refused, as the reconciler refused it.
+
+use deciders::host_wire::{self as wire, UnitStep};
+
+use crate::read::Host;
+
+/// The programs and arguments `step` runs, in order.
+pub fn argv(
+    seams: &reconciler::Seams,
+    step: &str,
+    input: &str,
+) -> Result<Vec<(String, Vec<String>)>, String> {
+    let words = |w: &[&str]| w.iter().map(|a| a.to_string()).collect::<Vec<_>>();
+    let unit = || -> Result<UnitStep, String> {
+        let u: UnitStep = serde_json::from_str(input).map_err(|e| format!("{step} input: {e}"))?;
+        if u.unit.is_empty() || u.unit.starts_with('-') {
+            return Err(format!("{step}: {:?} is not a unit name", u.unit));
+        }
+        Ok(u)
+    };
+    let systemctl = |args: Vec<String>| vec![(seams.systemctl.clone(), args)];
+    Ok(match step {
+        wire::UNIT_START => systemctl(words(&["--user", "start", &unit()?.unit])),
+        wire::UNIT_ENABLE => {
+            let u = unit()?;
+            let mut args = words(&["--user", "enable"]);
+            if u.now {
+                args.push("--now".into());
+            }
+            args.push(u.unit);
+            systemctl(args)
+        }
+        wire::STORE_GC => systemctl(words(&[
+            "--user",
+            "start",
+            "--no-block",
+            &seams.store_gc_unit,
+        ])),
+        wire::DISK_PRUNE => vec![
+            (seams.target_reap.clone(), vec![]),
+            (seams.podman.clone(), words(&["image", "prune", "-f"])),
+            (seams.podman.clone(), words(&["volume", "prune", "-f"])),
+        ],
+        wire::COCKPIT_REBUILD => vec![(seams.rebuild.clone(), vec![])],
+        wire::COCKPIT_ENSURE => vec![(seams.layout.clone(), words(&["ensure"]))],
+        other => return Err(format!("no step {other:?}")),
+    })
+}
+
+/// Runs `step`; the answer names each program that ran, and a failure every one that failed.
+pub fn run(host: &dyn Host, step: &str, input: &str) -> Result<String, String> {
+    if let Some(why) = host.held() {
+        return Err(why);
+    }
+    let steps = argv(&host.seams()?, step, input)?;
+    let mut ran = vec![];
+    let mut failed = vec![];
+    for (program, args) in &steps {
+        let args: Vec<&str> = args.iter().map(String::as_str).collect();
+        ran.push(format!("{program} {}", args.join(" ")).trim().to_string());
+        if let Err(e) = host.run(program, &args) {
+            failed.push(e);
+        }
+    }
+    if failed.is_empty() {
+        Ok(ran.join(" ; "))
+    } else {
+        Err(failed.join(" ; "))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::fake::Fake;
+
+    fn ran(step: &str, input: &str) -> Vec<String> {
+        let host = Fake::default();
+        run(&host, step, input).unwrap();
+        host.ran()
+    }
+
+    #[test_id(tmkzx2c)]
+    #[test]
+    fn a_unit_is_started_and_enabled_with_now_only_when_asked() {
+        assert_eq!(
+            ran(wire::UNIT_START, r#"{"unit":"a.service"}"#),
+            ["systemctl --user start a.service"]
+        );
+        assert_eq!(
+            ran(wire::UNIT_ENABLE, r#"{"unit":"a.service","now":false}"#),
+            ["systemctl --user enable a.service"]
+        );
+        assert_eq!(
+            ran(wire::UNIT_ENABLE, r#"{"unit":"t.timer","now":true}"#),
+            ["systemctl --user enable --now t.timer"]
+        );
+    }
+
+    #[test_id(tpglno0)]
+    #[test]
+    fn the_prune_runs_every_step_whether_or_not_one_failed() {
+        let host = Fake {
+            failing: Some("target-reap".into()),
+            ..Fake::default()
+        };
+        let why = run(&host, wire::DISK_PRUNE, r#"{"path":"var"}"#).unwrap_err();
+        assert!(why.contains("target-reap"), "{why}");
+        assert_eq!(
+            host.ran(),
+            [
+                "target-reap",
+                "podman image prune -f",
+                "podman volume prune -f"
+            ]
+        );
+    }
+
+    #[test_id(txbokfk)]
+    #[test]
+    fn the_stores_collection_and_the_cockpits_steps_run_their_own_programs() {
+        assert_eq!(
+            ran(wire::STORE_GC, r#"{"path":"dolt"}"#),
+            ["systemctl --user start --no-block dolt-store-gc.service"]
+        );
+        assert_eq!(ran(wire::COCKPIT_REBUILD, "null"), ["rebuild"]);
+        assert_eq!(ran(wire::COCKPIT_ENSURE, "null"), ["layout ensure"]);
+    }
+
+    #[test_id(to29koy)]
+    #[test]
+    fn a_unit_name_that_reads_as_an_option_is_refused_and_nothing_runs() {
+        let host = Fake::default();
+        assert!(run(&host, wire::UNIT_START, r#"{"unit":"--all"}"#).is_err());
+        assert!(host.ran().is_empty());
+    }
+
+    #[test_id(thxlaqz)]
+    #[test]
+    fn a_step_asked_while_the_world_is_halted_is_refused_and_nothing_runs() {
+        let dir = testkit::TempDir::new("source-host-halted-step");
+        std::fs::write(dir.path().join("world.halted"), "").unwrap();
+        let host = Fake {
+            run: dir.path().to_path_buf(),
+            held_from_run: true,
+            ..Fake::default()
+        };
+        let why = run(&host, wire::UNIT_START, r#"{"unit":"a.service"}"#).unwrap_err();
+        assert!(why.contains("halted"), "{why}");
+        assert!(host.ran().is_empty());
+    }
+}

@@ -274,7 +274,9 @@ mod tests {
             "lifecycle",
             "round-codes",
             "task-names",
+            "tower-readings",
             "unit-model",
+            "watchtower-dues",
         ] {
             files.push(format!("{dir}/Cargo.toml"));
             files.extend(crate::testutil::files_under(
@@ -296,7 +298,9 @@ mod tests {
                 "lifecycle",
                 "round-codes",
                 "task-names",
-                "unit-model"
+                "tower-readings",
+                "unit-model",
+                "watchtower-dues"
             ],
             "the walk must reach the decider crates for its silence to mean anything"
         );

@@ -1,6 +1,5 @@
 //! The process's config: the toml door for registered keys, the environment then the resolved
-//! registry for the env-only ones, and the sweep's `Cfg` built from both. Used by a host (the
-//! scheduler's `watch.tower` task) that runs the sweep in-process.
+//! registry for the env-only ones, and the sweep's `Cfg` built from both.
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;
@@ -81,14 +80,12 @@ fn reg_i64(key: &str) -> Result<i64, String> {
 }
 
 /// The sweep's `Cfg`: every registered key through the toml door (an unresolved one refuses,
-/// naming it), every env-only key with the bash's own default. Arms `deadline` from the two
-/// timeout keys, as every sweep has.
+/// naming it), every env-only key with the bash's own default. Arms `deadline` from the probe
+/// timeout key.
 pub fn sweep_cfg() -> Result<sweep::Cfg, String> {
-    let start_s = reg_i64("SPIRA_WATCHTOWER_START_TIMEOUT_S")?.max(0) as u64;
-    deadline::init(
-        Duration::from_secs(reg_i64("SPIRA_WATCHTOWER_PROBE_TIMEOUT_S")?.max(1) as u64),
-        Duration::from_secs(start_s.saturating_sub(30).max(30)),
-    );
+    deadline::init(Duration::from_secs(
+        reg_i64("SPIRA_WATCHTOWER_PROBE_TIMEOUT_S")?.max(1) as u64,
+    ));
     let run = PathBuf::from(reg("SPIRA_RUN")?);
     let yields = strand::yield_report::Sources::resolve(&run, getenv);
     Ok(sweep::Cfg {

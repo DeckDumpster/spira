@@ -51,18 +51,7 @@ impl Effects {
             landrefs: &self.landrefs,
             memo: &self.memo,
             seams: &self.seams,
-            bus: &self.bus,
-            enabled: &self.enabled,
             reconciling: &self.reconciling,
         }
     }
-
-    pub(crate) fn once(
-        &self,
-        key: &str,
-        act: impl FnOnce() -> Result<String, String>,
-    ) -> Result<String, String> {
-        self.standing().once(key, act)
-    }
-
 }

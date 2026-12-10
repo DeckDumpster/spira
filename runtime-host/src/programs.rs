@@ -1,6 +1,8 @@
 //! The source programs the scheduler hosts, each on a socket pair private to this scheduler: a
 //! program of an older release never answers it, and exits when the scheduler's end closes. A
 //! message that finds the program exited or late fails naming it; the next one starts it again.
+//! A message sent while every started instance of its program is busy starts one more, so a long
+//! run never holds a short one up; once answered, an instance beyond the one kept waiting exits.
 
 use std::collections::BTreeMap;
 use std::io::{BufRead, BufReader, Write};
@@ -135,7 +137,8 @@ struct Running {
 
 pub struct Hosted {
     spawn: Arc<dyn Spawn>,
-    programs: BTreeMap<String, Mutex<Option<Running>>>,
+    /// Each program's started instance that waits for a message, at most one once a burst ends.
+    programs: BTreeMap<String, Mutex<Vec<Running>>>,
     effects: BTreeMap<String, Vec<String>>,
     ids: AtomicU64,
 }
@@ -146,7 +149,7 @@ impl Hosted {
             spawn,
             programs: programs
                 .into_iter()
-                .map(|p| (p, Mutex::new(None)))
+                .map(|p| (p, Mutex::new(vec![])))
                 .collect(),
             effects: BTreeMap::new(),
             ids: AtomicU64::new(1),
@@ -166,10 +169,9 @@ impl Hosted {
     /// started is started again by the message that finds it missing.
     pub fn start(&self) -> Vec<String> {
         let mut failed = vec![];
-        for (program, slot) in &self.programs {
-            let mut slot = slot.lock().unwrap_or_else(|e| e.into_inner());
+        for (program, idle) in &self.programs {
             match self.launch(program) {
-                Ok(running) => *slot = Some(running),
+                Ok(running) => idle.lock().unwrap_or_else(|e| e.into_inner()).push(running),
                 Err(why) => failed.push(why),
             }
         }
@@ -274,40 +276,43 @@ impl Programs for Hosted {
     }
 
     fn ask(&self, m: &Message) -> Reply {
-        let Some(slot) = self.programs.get(&m.program) else {
+        let Some(idle) = self.programs.get(&m.program) else {
             return Reply::Failed(format!("no program {} is hosted", m.program));
         };
-        let mut slot = slot.lock().unwrap_or_else(|e| e.into_inner());
-        let Some(running) = slot.as_mut() else {
-            return match self.launch(&m.program) {
-                Ok(running) => {
-                    *slot = Some(running);
-                    self.answer(&mut slot, m)
+        let waiting = idle.lock().unwrap_or_else(|e| e.into_inner()).pop();
+        let mut running = match waiting {
+            Some(mut running) => {
+                if let Some(how) = running.child.exited() {
+                    return Reply::Failed(format!("{} exited: {how}", m.program));
                 }
-                Err(why) => Reply::Failed(why),
-            };
-        };
-        if let Some(how) = running.child.exited() {
-            *slot = None;
-            return Reply::Failed(format!("{} exited: {how}", m.program));
-        }
-        self.answer(&mut slot, m)
-    }
-}
-
-impl Hosted {
-    fn answer(&self, slot: &mut Option<Running>, m: &Message) -> Reply {
-        let Some(running) = slot.as_mut() else {
-            return Reply::Failed(format!("{} is not running", m.program));
-        };
-        match self.send(&m.program, running, m) {
-            Ok(ok) => Reply::Answered(ok),
-            Err(Failure::Ended(why)) => {
-                *slot = None;
-                Reply::Failed(why)
+                running
             }
-            Err(Failure::Said(why)) => Reply::Failed(why),
+            None => match self.launch(&m.program) {
+                Ok(running) => running,
+                Err(why) => return Reply::Failed(why),
+            },
+        };
+        let (answer, alive) = match self.send(&m.program, &mut running, m) {
+            Ok(ok) => (Reply::Answered(ok), true),
+            Err(Failure::Ended(why)) => (Reply::Failed(why), false),
+            Err(Failure::Said(why)) => (Reply::Failed(why), true),
+        };
+        if alive {
+            let mut waiting = idle.lock().unwrap_or_else(|e| e.into_inner());
+            if waiting.is_empty() {
+                waiting.push(running);
+            } else {
+                drop(waiting);
+                let Running {
+                    to,
+                    from,
+                    mut child,
+                } = running;
+                drop((to, from));
+                child.stop(EXIT_GRACE);
+            }
         }
+        answer
     }
 }
 
@@ -495,6 +500,43 @@ mod tests {
             panic!("it closed");
         };
         assert!(why.contains("source-fixture exited"), "{why}");
+        assert!(matches!(host.ask(&message(2_000)), Reply::Answered(_)));
+        assert_eq!(program.started.load(Ordering::SeqCst), 2);
+    }
+
+    #[test_id(t5jo4o6)]
+    #[test]
+    fn a_message_sent_while_the_only_instance_is_busy_is_answered_by_another_it_starts() {
+        let (host, program) = hosted(&[Does::Silent, Does::Answers]);
+        let host = Arc::new(host);
+        let busy = {
+            let host = host.clone();
+            std::thread::spawn(move || host.ask(&message(500)))
+        };
+        while program.started.load(Ordering::SeqCst) < 1 {
+            std::thread::yield_now();
+        }
+        assert_eq!(
+            host.ask(&message(2_000)),
+            Reply::Answered(r#"{"fact":"wiki.dirty"}"#.into())
+        );
+        assert!(
+            !busy.is_finished(),
+            "answered only once the busy one gave up"
+        );
+        assert_eq!(program.started.load(Ordering::SeqCst), 2);
+        assert!(matches!(busy.join().unwrap(), Reply::Failed(why) if why.contains("deadline")));
+    }
+
+    #[test_id(tdqx5fj)]
+    #[test]
+    fn an_instance_answered_while_another_waits_is_stopped_and_one_is_kept() {
+        let (host, program) = hosted(&[Does::Answers]);
+        host.start();
+        host.start();
+        assert_eq!(program.started.load(Ordering::SeqCst), 2);
+        assert!(matches!(host.ask(&message(2_000)), Reply::Answered(_)));
+        assert_eq!(host.programs["source-fixture"].lock().unwrap().len(), 1);
         assert!(matches!(host.ask(&message(2_000)), Reply::Answered(_)));
         assert_eq!(program.started.load(Ordering::SeqCst), 2);
     }

@@ -481,6 +481,7 @@ dependencies = [
  "task-kernel",
  "task-names",
  "testkit",
+ "tower-readings",
  "unit-model",
 ]
 
@@ -1741,14 +1742,12 @@ name = "reconciler"
 version = "1.0.0"
 dependencies = [
  "incident",
- "libc",
  "reconciler-engine",
  "runtime",
  "sentinel",
  "serde",
  "serde_json",
  "spira-config",
- "spira-ctrl",
  "spira-desired-state",
  "spira-otel",
  "spira-pub",
@@ -2040,8 +2039,6 @@ dependencies = [
  "cr",
  "decider",
  "design-review",
- "install",
- "libc",
  "mail",
  "margin-client",
  "reconciler",
@@ -2455,11 +2452,55 @@ dependencies = [
 ]
 
 [[package]]
+name = "source-host"
+version = "0.1.0"
+dependencies = [
+ "deciders",
+ "install",
+ "libc",
+ "ports",
+ "reconciler",
+ "release",
+ "runtime",
+ "serde",
+ "serde_json",
+ "spira-config",
+ "spira-ctrl",
+ "spira-otel",
+ "spira-test-id",
+ "testkit",
+ "unit-run",
+]
+
+[[package]]
 name = "source-reads"
 version = "0.1.0"
 dependencies = [
  "spira-test-id",
  "testkit",
+]
+
+[[package]]
+name = "source-tower"
+version = "0.1.0"
+dependencies = [
+ "cockpit-ops",
+ "landing-pass",
+ "ports",
+ "release",
+ "runtime",
+ "serde",
+ "serde_json",
+ "spira-config",
+ "spira-otel",
+ "spira-pub",
+ "spira-store",
+ "spira-test-id",
+ "strand",
+ "system-paths",
+ "testkit",
+ "tower-readings",
+ "watchtower",
 ]
 
 [[package]]
@@ -3217,7 +3258,6 @@ dependencies = [
  "store-view",
  "task-declaration",
  "task-kernel",
- "watchtower",
 ]
 
 [[package]]
@@ -3476,6 +3516,17 @@ name = "tower-layer"
 version = "0.3.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "121c2a6cda46980bb0fcd1647ffaf6cd3fc79a013de288782836f6df9c48780e"
+
+[[package]]
+name = "tower-readings"
+version = "0.1.0"
+dependencies = [
+ "decider",
+ "serde",
+ "serde_json",
+ "spira-test-id",
+ "watchtower-dues",
+]
 
 [[package]]
 name = "tower-service"
@@ -3808,6 +3859,7 @@ dependencies = [
  "strand",
  "system-paths",
  "testenv",
+ "tower-readings",
  "watchtower-dues",
 ]
 
@@ -4041,6 +4093,29 @@ dependencies = [
  "task-kernel",
  "tasks-intake",
  "tasks-landing",
+ "tasks-sentinel",
+ "tasks-watch",
+ "testkit",
+ "toml",
+]
+
+[[package]]
+name = "worker-host"
+version = "0.1.0"
+dependencies = [
+ "runtime",
+ "runtime-host",
+ "runtime-watchers",
+ "serde_json",
+ "spira-config",
+ "spira-otel",
+ "spira-runtime",
+ "spira-store",
+ "spira-test-id",
+ "task-kernel",
+ "tasks-alert",
+ "tasks-intake",
+ "tasks-reconcile",
  "tasks-sentinel",
  "tasks-watch",
  "testkit",
