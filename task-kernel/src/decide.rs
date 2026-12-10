@@ -257,14 +257,16 @@ fn parts<D: Decider>() -> Vec<Part> {
         .collect()
 }
 
-fn split<D: Decider>(body: &str) -> BTreeMap<String, String> {
+/// The rows the decider `D` keeps its carry `body` as.
+pub fn split<D: Decider>(body: &str) -> BTreeMap<String, String> {
     if D::ROWS.is_empty() {
         return runtime::rows::split_whole(body);
     }
     runtime::rows::split(body, &parts::<D>())
 }
 
-fn join<D: Decider>(rows: &BTreeMap<String, String>) -> String {
+/// The carry the decider `D` kept as `rows`.
+pub fn join<D: Decider>(rows: &BTreeMap<String, String>) -> String {
     if D::ROWS.is_empty() {
         return runtime::rows::join_whole(rows);
     }
