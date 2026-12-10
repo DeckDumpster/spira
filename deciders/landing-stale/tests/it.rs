@@ -65,7 +65,7 @@ fn a_certified_row_with_a_landing_idle_past_the_limit_asks_once() {
         .double(&format!("{PROGRAM}.{FACT}"), move |_| Ok(stale.clone()))
         .double(ASK, |_| Ok("asked".into()));
     rig.tick(stream, tick).expect("the tick runs");
-    let asked: Vec<_> = rig.requested().into_iter().filter(|q| q.name == ASK).collect();
+    let asked: Vec<_> = rig.requested().iter().filter(|q| q.name == ASK).cloned().collect();
     assert_eq!(asked.len(), 1, "{:?}", rig.requested());
     let ask: Escalation = serde_json::from_str(&asked[0].input).unwrap();
     assert!(ask.subject.contains("9000s") && ask.text.ends_with("boom\n"), "{ask:?}");

@@ -69,7 +69,7 @@ fn a_certified_row_with_the_unit_idle_asks_for_the_landing_start_once_and_reads_
         .double(&format!("{PROGRAM}.{FACT}"), |_| Ok(idle()))
         .double(START, |_| Ok("started".into()));
     rig.tick(stream, tick).expect("the tick runs");
-    let asked: Vec<_> = rig.requested().into_iter().filter(|q| q.name == START).collect();
+    let asked: Vec<_> = rig.requested().iter().filter(|q| q.name == START).cloned().collect();
     assert_eq!(asked.len(), 1, "{:?}", rig.requested());
     let input: serde_json::Value = serde_json::from_str(&asked[0].input).unwrap();
     assert_eq!(
