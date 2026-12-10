@@ -24,6 +24,8 @@ struct State {
     asked: Vec<Message>,
     started: u32,
     running: bool,
+    /// The facts answered from no script and no declared default.
+    undeclared: Vec<String>,
 }
 
 /// One program, by name, answering from a script; an empty script answers the fact's default, or
@@ -73,6 +75,17 @@ impl ProgramDouble {
         self.state().asked.clone()
     }
 
+    /// The facts it answered with no declared default, each once, in order.
+    pub fn undeclared(&self) -> Vec<String> {
+        let mut seen = vec![];
+        for fact in self.state().undeclared.iter() {
+            if !seen.contains(fact) {
+                seen.push(fact.clone());
+            }
+        }
+        seen
+    }
+
     /// How many times it has been started.
     pub fn started(&self) -> u32 {
         self.state().started
@@ -104,12 +117,15 @@ impl Programs for ProgramDouble {
                 Reply::Failed(format!("{} exited: {status}", self.name))
             }
             Some(Step::Answer(body)) => Reply::Answered(body),
-            Some(Step::Withhold) | None => Reply::Answered(
-                self.defaults
-                    .get(&message.fact)
-                    .unwrap_or(&self.fallback)
-                    .clone(),
-            ),
+            Some(Step::Withhold) | None => {
+                Reply::Answered(match self.defaults.get(&message.fact) {
+                    Some(declared) => declared.clone(),
+                    None => {
+                        state.undeclared.push(message.fact.clone());
+                        self.fallback.clone()
+                    }
+                })
+            }
         }
     }
 }
@@ -146,6 +162,14 @@ impl ShippedPrograms {
             "no program declaration at or above {}",
             start.display()
         ))
+    }
+
+    /// Every request answered with no declared default, as (program, fact), each once.
+    pub fn undeclared(&self) -> Vec<(String, String)> {
+        self.0
+            .iter()
+            .flat_map(|(name, p)| p.undeclared().into_iter().map(move |f| (name.clone(), f)))
+            .collect()
     }
 
     pub fn program(&self, name: &str) -> Option<&ProgramDouble> {
@@ -286,5 +310,35 @@ mod tests {
         let bare = testkit::TempDir::new("no-programs");
         let why = ShippedPrograms::above(bare.path()).err().unwrap();
         assert!(why.contains("no program declaration"), "{why}");
+    }
+
+    #[test_id(t2ldk8s)]
+    #[test]
+    fn a_request_with_no_declared_default_is_recorded_and_a_declared_one_is_not() {
+        let root = testkit::TempDir::new("undeclared-answers");
+        let dir = root.path().join("worker-fixture");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(
+            dir.join("program.json"),
+            r#"{"program":"fixture-worker","effects":["task.act","task.bare"],"default_answers":{"task.act":"done"}}"#,
+        )
+        .unwrap();
+        let programs = ShippedPrograms::of(root.path()).unwrap();
+        let ask = |name: &str| {
+            let spec = EffectSpec {
+                name: name.into(),
+                input: String::new(),
+                deadline_ms: 1_000,
+                key: String::new(),
+            };
+            programs.ask(&route(&programs, &spec, 5).expect("a declared effect"))
+        };
+        assert_eq!(ask("task.act"), Reply::Answered("done".into()));
+        assert!(programs.undeclared().is_empty());
+        assert_eq!(ask("task.bare"), Reply::Answered(String::new()));
+        assert_eq!(
+            programs.undeclared(),
+            [("fixture-worker".to_string(), "task.bare".to_string())]
+        );
     }
 }

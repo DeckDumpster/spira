@@ -23,6 +23,8 @@
     "sweep.release": "{}",
     "sweep.gate": "{}",
     "sweep.idle": "{}",
-    "sweep.report": "{}"
+    "sweep.report": "{}",
+    "prompt": "{}",
+    "log": "{}"
   }
 }

@@ -128,6 +128,62 @@ pub struct Facts {
     pub published: BTreeMap<String, String>,
 }
 
+/// A fact a turn was given and could not read.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Unread {
+    pub turn: String,
+    pub fact: String,
+    pub why: String,
+}
+
+thread_local! {
+    static TURN: std::cell::RefCell<String> = const { std::cell::RefCell::new(String::new()) };
+    static UNREAD: std::cell::RefCell<Option<Vec<Unread>>> = const { std::cell::RefCell::new(None) };
+}
+
+/// The watch [`watch_unread`] starts; it ends when taken or dropped.
+pub struct UnreadWatch(());
+
+/// Starts keeping, on this thread, each fact a turn could not read.
+pub fn watch_unread() -> UnreadWatch {
+    UNREAD.with(|u| *u.borrow_mut() = Some(Vec::new()));
+    UnreadWatch(())
+}
+
+impl UnreadWatch {
+    /// What was unread on this thread since the watch began.
+    pub fn take(self) -> Vec<Unread> {
+        UNREAD.with(|u| u.borrow_mut().take().unwrap_or_default())
+    }
+}
+
+impl Drop for UnreadWatch {
+    fn drop(&mut self) {
+        UNREAD.with(|u| *u.borrow_mut() = None);
+    }
+}
+
+/// Runs `f`, a turn of the task whose stream is `turn`: a fact it cannot read is kept under that name.
+pub fn in_turn<R>(turn: &str, f: impl FnOnce() -> R) -> R {
+    let before = TURN.with(|t| std::mem::replace(&mut *t.borrow_mut(), turn.to_string()));
+    let out = f();
+    TURN.with(|t| *t.borrow_mut() = before);
+    out
+}
+
+fn unreadable(fact: &str, why: String) -> String {
+    UNREAD.with(|u| {
+        if let Some(kept) = u.borrow_mut().as_mut() {
+            kept.push(Unread {
+                turn: TURN.with(|t| t.borrow().clone()),
+                fact: fact.to_string(),
+                why: why.clone(),
+            });
+        }
+    });
+    why
+}
+
 impl Facts {
     /// What the call declared as `fact` printed.
     pub fn read(&self, fact: &str) -> Result<&str, String> {
@@ -143,7 +199,8 @@ impl Facts {
             .published
             .get(fact)
             .ok_or_else(|| format!("{fact} is not among the facts the decider declared"))?;
-        serde_json::from_str(body).map_err(|e| format!("{fact} is unreadable: {e}"))
+        serde_json::from_str(body)
+            .map_err(|e| unreadable(fact, format!("{fact} is unreadable: {e}")))
     }
 
     /// The carried state of `task`; `None` before it has carried any.
@@ -151,7 +208,8 @@ impl Facts {
         self.carries
             .get(task)
             .map(|body| {
-                serde_json::from_str(body).map_err(|e| format!("{task}'s carry is unreadable: {e}"))
+                serde_json::from_str(body)
+                    .map_err(|e| unreadable(task, format!("{task}'s carry is unreadable: {e}")))
             })
             .transpose()
     }
@@ -512,5 +570,29 @@ mod tests {
             Ask::Published { fact: "sweep.x" }.published(),
             Some("sweep.x")
         );
+    }
+
+    #[test_id(t0edqlf)]
+    #[test]
+    fn a_fact_a_turn_cannot_read_is_kept_under_its_turn_only_while_watched() {
+        let facts = Facts {
+            published: [("sweep.y".to_string(), "no".to_string())].into(),
+            ..Facts::default()
+        };
+        let _ = in_turn("task.a", || facts.published::<Vec<u8>>("sweep.y"));
+        let watch = watch_unread();
+        let _ = in_turn("task.a", || facts.published::<Vec<u8>>("sweep.y"));
+        let _ = in_turn("task.b", || facts.published::<Vec<u8>>("sweep.missing"));
+        let kept = watch.take();
+        assert_eq!(kept.len(), 1, "{kept:?}");
+        assert_eq!(
+            (kept[0].turn.as_str(), kept[0].fact.as_str()),
+            ("task.a", "sweep.y")
+        );
+        let _ = facts.published::<Vec<u8>>("sweep.y");
+        let dropped = watch_unread();
+        drop(dropped);
+        let _ = in_turn("task.a", || facts.published::<Vec<u8>>("sweep.y"));
+        assert_eq!(watch_unread().take(), [], "a dropped watch keeps nothing");
     }
 }

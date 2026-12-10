@@ -2811,6 +2811,7 @@ dependencies = [
  "sim",
  "spira-config",
  "spira-otel",
+ "spira-pub",
  "spira-runtime",
  "spira-test-id",
  "task-kernel",
