@@ -5,8 +5,8 @@
 use std::collections::BTreeMap;
 
 pub use conditions::{
-    asked_with, bounded, carried, carried_under, counted, cut, digest_id, level, prefix, resend,
-    settle, settle_levelled, Carried, Change, Condition, Published, Report, Standing, LINE_BYTES,
+    asked_with, bounded, carried, carried_under, counted, cut, digest_id, drop_orphans, keep, lead,
+    level, orphan, prefix, resend, settle, settle_levelled, Carried, Change, Condition, Published, Report, Standing, LINE_BYTES,
 };
 use runtime::event::{fnv1a, EffectSpec, Event, Projection};
 use serde::{Deserialize, Serialize};
@@ -17,43 +17,8 @@ use crate::answers::{answered_spec, lost_at_restart, WATCH_PUBLISH};
 pub const PUBLISH_DEADLINE_MS: u64 = 10_000;
 /// One effect's input, well under the store's 65,535-byte column once journaled.
 pub const CHANGE_BYTES: usize = 16 * 1024;
-/// `now`, each condition that was already in `before` keeping its line.
-pub fn keep(before: &[Standing], mut now: Vec<Standing>) -> Vec<Standing> {
-    for c in &mut now {
-        if let Some(held) = held_as(before, &c.id, &c.subject) {
-            c.line.clone_from(&held.line);
-        }
-    }
-    now
-}
-
 fn held_as<'a>(held: &'a [Standing], id: &str, subject: &str) -> Option<&'a Standing> {
     held.iter().find(|h| h.id == id && h.subject == subject)
-}
-
-/// Puts `c` ahead of the rest unless a condition of its id is already held.
-pub fn lead(held: &mut Vec<Standing>, c: Standing) {
-    if !held.iter().any(|h| h.id == c.id) {
-        held.insert(0, c);
-    }
-}
-
-const ORPHAN: &str = "orphan/";
-
-/// The condition of a maintenance, begun at `since`, whose owner is gone: its own, beside the
-/// BLIND a row pages for a store it cannot read, so neither says the other's remedy.
-pub fn orphan(since: u64, line: String) -> Standing {
-    Standing {
-        id: format!("{ORPHAN}{since}"),
-        subject: "all".into(),
-        line,
-    }
-}
-
-/// Drops every [`orphan`] but the one begun at `still`.
-pub fn drop_orphans(held: &mut Vec<Standing>, still: Option<u64>) {
-    let still = still.map(|since| format!("{ORPHAN}{since}"));
-    held.retain(|c| !c.id.starts_with(ORPHAN) || Some(&c.id) == still.as_ref());
 }
 
 /// The pass over a row whose subjects may hold several conditions: each subject's lines are
