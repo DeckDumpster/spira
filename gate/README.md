@@ -52,6 +52,19 @@ The line has the form `gate: VERDICT=<verdict> reason=<reason> branch=<b> repo=<
 The message that explains the verdict is printed before this line, which is always the last one. The two
 verdicts printed outside the engine (`cgroup-unavailable` and `exit-101`) carry no `ran` field.
 
+For a repository with an operator-registered check policy (`spira-config repo policy`), the gate runs every
+registered check through `testenv` on the candidate merged onto its landing ref, and nothing the candidate
+changes in its tree (`gate.steps`, `.spira/testenv.toml`, the repo-map gate column) chooses, adds or removes
+one. Each fixture is checked against its registered digest before any check starts; a fixture that is
+missing, unreadable or of another digest is `NO_VERDICT reason=fixture`, naming it and both digests, and a
+policy that cannot be read is `NO_VERDICT reason=policy`; neither falls back to the tree. The base trial
+runs the same policy on the landing ref. The policy's identity (a digest over the checks and the digests of
+the fixtures they name) is part of the verdict key, the cached verdict, the tree certificate (with each
+fixture's name and digest) and the verdict line (`ran=policy:<checks> policy=<identity>`), so a cached pass or
+red counts only while the identity in force equals the recorded one. `gate --definition --json` reports
+`source` `policy`. A check whose `argv` runs a script from the candidate's tree leaves that script in the
+candidate's hands. A repository with no policy is gated as before.
+
 Config keys it reads include `SPIRA_REPO_MAP`, `SPIRA_GATE_BUDGET`, `SPIRA_GATE_DEADLINE`,
 `SPIRA_GATE_TIMEOUT`, `SPIRA_GATE_LOCK_WAIT`, `SPIRA_GATE_BUILD_STALL`, `SPIRA_GATE_UNIT_MAX_CRATES`,
 `SPIRA_GATE_TARGET_CAP_MIB`, `SPIRA_GATE_TARGET_ROOT`, `SPIRA_GATE_CPU_QUOTA`, `SPIRA_GATE_LOG`,

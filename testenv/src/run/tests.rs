@@ -1355,12 +1355,12 @@ mod admission_wait {
     #[test]
     fn a_fixture_is_mounted_with_the_read_only_flag() {
         let req = crate::runtime::RunRequest {
-            ro_mounts: vec![("/h/data".into(), "/run/x/data".into())],
+            ro_mounts: vec![("host/data".into(), "guest/data".into())],
             ..Default::default()
         };
         let args = crate::runtime::podman_run_args(&req);
         assert!(
-            args.contains(&"/h/data:/run/x/data:ro,z".to_string()),
+            args.contains(&"host/data:guest/data:ro,z".to_string()),
             "{args:?}"
         );
     }

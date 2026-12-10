@@ -376,7 +376,7 @@ mod tests {
         let mut digest = base.clone();
         digest.fixture[0].sha256 = "1".repeat(64);
         let mut moved = base.clone();
-        moved.fixture[0].path = "/elsewhere".into();
+        moved.fixture[0].path = "elsewhere".into();
         assert_ne!(base.identity(), argv.identity());
         assert_ne!(base.identity(), digest.identity());
         assert_eq!(base.identity(), moved.identity());

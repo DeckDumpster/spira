@@ -196,6 +196,18 @@ publish target as JSON, and `spira-config repo rm <name>` removes the registrati
 ref, gate source, publish target) and stops at the first that is missing. It also fails a repository whose
 landing ref carries `.github/workflows/deploy.yml` while its publish remote is `none`.
 
+**A check policy.** A `push` or `hold` repository can have the operator decide what its gate runs, in place
+of the candidate's own `gate.steps`, `.spira/testenv.toml` and gate column. Write the policy on stdin:
+`spira-config repo policy set <name> < policy.toml`, with one `[[check]]` per gate check (`name`, `argv`,
+`image`, and optionally `env`, `timeout`, `needs`, `fixtures`) and one `[[fixture]]` per read-only host path
+(`name`, `path`, `sha256` from `spira-config repo policy digest <path>`). `repo policy show|list|rm` read and
+remove it. The gate then runs every registered check on the candidate merged onto its landing ref, refuses to
+judge (`NO_VERDICT`) when a fixture no longer matches its digest or the policy cannot be read, and records the
+policy's identity in each verdict. `testenv <branch> <name>` runs the same checks before a submit. A policy is
+refused on `pr`, `queue.forge` and `queue.local` repositories and on the home repository; `repo policy rm` takes
+it away. A check whose `argv` runs a script from the candidate's tree leaves that script in the candidate's
+hands.
+
 **The repository contract.** The harness reads five things from the repository itself. `repo-contract`
 names them as clauses:
 
@@ -203,7 +215,7 @@ names them as clauses:
 |---|---|
 | `environment` | `flake.nix` and `flake.lock` declaring a development shell that enters and provides every program the check rows run. |
 | `submit-checks` | `.spira/checks.toml`: the `[[check]]` rows a dwarf runs before submitting. |
-| `test-tiers` | `.spira/testenv.toml` with a non-empty `default` list of test tiers. |
+| `test-tiers` | `.spira/testenv.toml` with a non-empty `default` list of test tiers; a repository with a registered check policy needs none. |
 | `landing` | A registration that `spira-config repo check` passes; for a forge-queued repository, the CI workflow file on the landing ref. |
 | `deploy` | `.spira/deploy.toml` with an `after_landing` command. |
 
