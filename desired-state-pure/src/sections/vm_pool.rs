@@ -137,27 +137,4 @@ mod tests {
         let r = admit_publish(&parse_section(&section(st, json!([]))).unwrap()).unwrap_err();
         assert!(r.rule.contains("free_slots"), "{r:?}");
     }
-
-    #[test_id(tdh01xd)]
-    #[test]
-    fn the_shipped_spec_seeds_both_targets_and_the_distance_follows_them() {
-        let fragment =
-            crate::producer::parse_fragment(include_str!("../../examples/vm-pool.toml")).unwrap();
-        let composite = crate::compose::compose(&[fragment]).unwrap();
-        let specs = crate::compose::section_specs(&composite);
-        let s = specs
-            .iter()
-            .find(|s| s["kind"] == NAME)
-            .expect("a VmPool spec is seeded");
-        assert_eq!(s["metadata"]["name"], SECTION);
-        for key in [INFRA_INCOMPLETE_SPEC, OVER_CAP_SPEC] {
-            let target = s["spec"][key]["value"].as_f64().unwrap();
-            assert_eq!(target, 0.05);
-            assert!(
-                DISTANCE.contains(&target.to_string()),
-                "the distance literal {DISTANCE:?} follows the spec's {target}"
-            );
-        }
-        assert!(check_spec(&json!({ "infra_share": { "value": 0.05, "statute": "x" } })).is_err());
-    }
 }

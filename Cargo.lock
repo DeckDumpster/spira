@@ -508,6 +508,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "desired-state-pure"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
+ "serde_path_to_error",
+ "spira-test-id",
+]
+
+[[package]]
 name = "digest"
 version = "0.10.7"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2633,6 +2643,7 @@ dependencies = [
 name = "spira-desired-state"
 version = "1.0.0"
 dependencies = [
+ "desired-state-pure",
  "schemars",
  "serde",
  "serde_json",

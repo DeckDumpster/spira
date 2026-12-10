@@ -240,7 +240,7 @@ fn freshness_is_age_against_max_age_and_generation_lag_is_its_own_fact() {
 fn times_and_durations_parse_in_the_one_form_this_harness_writes() {
     assert_eq!(parse_rfc3339("1970-01-01T00:00:00Z"), Some(0));
     let t = 1_790_294_400;
-    assert_eq!(parse_rfc3339(&crate::store::format_rfc3339(t)), Some(t));
+    assert_eq!(parse_rfc3339(&format_rfc3339(t)), Some(t));
     for bad in [
         "2026-13-01T00:00:00Z",
         "2026-10-31 19:39:58Z",

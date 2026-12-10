@@ -15,7 +15,7 @@ pub struct DeciderPure;
 
 const NAME: &str = "decider-pure";
 /// The crates outside the marked ones that a decider's crate may depend on: they hold data and parse it.
-const PURE_DEPENDENCIES: &[&str] = &["serde", "serde_json"];
+const PURE_DEPENDENCIES: &[&str] = &["serde", "serde_json", "serde_path_to_error"];
 
 fn naming_re() -> &'static Regex {
     static R: OnceLock<Regex> = OnceLock::new();

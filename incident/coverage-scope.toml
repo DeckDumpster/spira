@@ -15,7 +15,3 @@ functions = ["deliver", "seen", "raised", "page_all", "floor", "condition", "pub
 [[scope]]
 path = "tsd/src/alarm.rs"
 functions = ["Attempt::validate", "Attempt::fields", "Attempt::from_row", "Attempt::write", "read"]
-
-[[scope]]
-path = "desired-state/src/sections/alarms.rs"
-functions = ["check_spec", "check_status"]

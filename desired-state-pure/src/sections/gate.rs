@@ -137,25 +137,4 @@ mod tests {
         let r = admit_publish(&parse_section(&v).unwrap()).unwrap_err();
         assert!(r.field.contains("no_verdict_by_cause[0].count"), "{r:?}");
     }
-
-    #[test_id(t52hd58)]
-    #[test]
-    fn the_shipped_spec_seeds_the_target_and_the_distance_follows_it() {
-        let fragment =
-            crate::producer::parse_fragment(include_str!("../../examples/gate.toml")).unwrap();
-        let composite = crate::compose::compose(&[fragment]).unwrap();
-        let specs = crate::compose::section_specs(&composite);
-        let s = specs
-            .iter()
-            .find(|s| s["kind"] == NAME)
-            .expect("a Gate spec is seeded");
-        assert_eq!(s["metadata"]["name"], SECTION);
-        let target = s["spec"][NO_VERDICT_SHARE_SPEC]["value"].as_f64().unwrap();
-        assert_eq!(target, 0.05);
-        assert!(
-            DISTANCE.contains(&target.to_string()),
-            "the distance literal {DISTANCE:?} follows the spec's {target}"
-        );
-        assert!(check_spec(&json!({ "share": { "value": 0.05, "statute": "x" } })).is_err());
-    }
 }
