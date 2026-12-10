@@ -211,3 +211,16 @@ fn a_restart_over_the_state_the_earlier_release_journaled_holds_the_round_it_hel
         "the held round is not cut again: {names:?}"
     );
 }
+
+#[test_id(t5aue6e)]
+#[test]
+fn every_batcher_forge_request_has_a_pool() {
+    let mut declared = task_declaration::parse(include_str!("../task.toml")).unwrap();
+    task_declaration::parse_row(&mut declared, include_str!("../row.toml")).unwrap();
+    let unpooled: Vec<&String> = declared
+        .effects
+        .iter()
+        .filter(|e| e.starts_with("batcher.forge.") && !declared.pools.contains_key(*e))
+        .collect();
+    assert!(unpooled.is_empty(), "requests with no pool: {unpooled:?}");
+}

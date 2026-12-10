@@ -252,3 +252,20 @@ fn a_restart_over_a_round_certifying_in_the_state_the_earlier_release_journaled_
         );
     }
 }
+
+#[test_id(t89xec7)]
+#[test]
+fn every_batcher_local_request_has_a_pool_and_the_landing_and_the_kept_output_run_in_the_host_pool() {
+    use task_declaration::Pool;
+    let mut declared = task_declaration::parse(DECLARATION).unwrap();
+    task_declaration::parse_row(&mut declared, ROW).unwrap();
+    let unpooled: Vec<&String> = declared
+        .effects
+        .iter()
+        .filter(|e| e.starts_with("batcher.local.") && !declared.pools.contains_key(*e))
+        .collect();
+    assert!(unpooled.is_empty(), "requests with no pool: {unpooled:?}");
+    for host in ["batcher.local.land", "batcher.local.keep_certify_output"] {
+        assert_eq!(declared.pools.get(host), Some(&Pool::Host), "{host}");
+    }
+}
