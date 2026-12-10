@@ -9,6 +9,7 @@
 extern crate spira_test_id;
 
 mod backup_age;
+mod bead_sweep;
 mod flow_watch;
 mod writer_grants;
 

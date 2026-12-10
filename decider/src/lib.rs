@@ -382,6 +382,8 @@ pub enum Row {
     Field(&'static str),
     /// An object field, one row for each entry.
     Map(&'static str),
+    /// A field of strings, one row for each element, which the row holds as it is.
+    Set(&'static str),
 }
 
 /// Where a path a decider watches is rooted.
@@ -425,6 +427,8 @@ pub enum Watch {
     },
     /// The directory `<root>/<under>` and the directories below it down to this many levels.
     SubTreeTo(Root, &'static str, usize),
+    /// The file of this name in each directory directly under the root.
+    EachDirFile(Root, &'static str),
     /// The repository map.
     RepoMap,
     /// Each registered repository's `<common>/worktrees`.

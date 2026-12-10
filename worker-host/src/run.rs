@@ -142,6 +142,12 @@ pub const TABLE: &[(&str, Runner)] = &[
     (deciders::writer_grants::OBSERVE, |env, _input| {
         crate::writer_grants::activating(&env.run_dir)
     }),
+    (deciders::bead_sweep::OBSERVE, |env, _input| {
+        crate::bead_sweep::Sweep(&env.sweep_world()?).sweep_files()
+    }),
+    (deciders::bead_sweep::REPAIR, |env, input| {
+        crate::bead_sweep::Sweep(&env.sweep_world()?).sweep_repair(input)
+    }),
     (deciders::flow_watch::OBSERVE, |env, input| {
         crate::flow_watch::Flow(&env.flow_world()?).flow_snapshot(input)
     }),

@@ -1058,7 +1058,7 @@ fn the_carry_keeps_the_rows_it_was_stored_as_and_the_decider_declares_the_effect
     let fields: Vec<&str> = Decide::ROWS
         .iter()
         .map(|r| match r {
-            Row::Field(n) | Row::Map(n) => *n,
+            Row::Field(n) | Row::Map(n) | Row::Set(n) => *n,
         })
         .collect();
     let carry = serde_json::to_value(Carry::default()).unwrap();

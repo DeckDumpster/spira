@@ -99,6 +99,16 @@ impl Env {
         })
     }
 
+    /// What the bead sweep's reads are asked through: [`Env::world`], the repository map and the queue.
+    pub fn sweep_world(&self) -> Result<task_kernel::world::World, String> {
+        use spira_config::process::cfg;
+        Ok(task_kernel::world::World {
+            repo_map: PathBuf::from(cfg("SPIRA_REPO_MAP")?),
+            queue_dir: PathBuf::from(cfg("SPIRA_QUEUE_DIR")?),
+            ..self.world()
+        })
+    }
+
     /// Where the sentinel's runners work: the run directory, the store and the unit manager.
     pub fn site(&self) -> tasks_sentinel::acts::Site<'_> {
         tasks_sentinel::acts::Site {

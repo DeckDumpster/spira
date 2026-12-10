@@ -296,6 +296,7 @@ fn parts<D: Decider>() -> Vec<Part> {
         .map(|r| match *r {
             Row::Field(name) => Part::Field(name),
             Row::Map(name) => Part::Map { name, drop: &[] },
+            Row::Set(name) => Part::Set(name),
         })
         .collect()
 }
@@ -518,6 +519,12 @@ fn resolve<S: crate::Settings>(
                     out.extend(root(r).map(|d| d.join(path)))
                 }
             }
+            Watch::EachDirFile(r, name) => out.extend(
+                root(r)
+                    .iter()
+                    .flat_map(|d| crate::dirs::subdirs(d))
+                    .map(|d| d.join(name)),
+            ),
             Watch::RepoMap => out.extend(
                 crate::dirs::repo_map_files(s)
                     .into_iter()
@@ -1527,6 +1534,49 @@ mod tests {
 
     impl Plan for Deep {
         const WATCHES: &'static [Watch] = &[Watch::PathTreeTo("TREE_KEY", 1), Watch::RepoMap];
+    }
+
+    struct Integrations;
+
+    impl Plan for Integrations {
+        const WATCHES: &'static [Watch] = &[Watch::EachDirFile(Root::Queue, "integrations")];
+    }
+
+    #[test_id(t10hhde)]
+    #[test]
+    fn a_file_in_each_directory_under_the_root_is_watched_and_a_file_beside_them_is_not() {
+        let dir = testkit::TempDir::new("decide-each-dir-file");
+        std::fs::create_dir_all(dir.path().join("a")).unwrap();
+        std::fs::create_dir_all(dir.path().join("b")).unwrap();
+        std::fs::write(dir.path().join("loose"), "").unwrap();
+        struct Queued(std::path::PathBuf, std::collections::BTreeMap<String, String>);
+        impl crate::Settings for Queued {
+            fn task_config(&self) -> &std::collections::BTreeMap<String, String> {
+                &self.1
+            }
+            fn run_dir(&self) -> &std::path::Path {
+                std::path::Path::new("")
+            }
+            fn queue_dir(&self) -> &std::path::Path {
+                &self.0
+            }
+            fn repo_map(&self) -> &std::path::Path {
+                std::path::Path::new("")
+            }
+            fn wiki(&self) -> &std::path::Path {
+                std::path::Path::new("")
+            }
+            fn observing(&self, _: &str) -> bool {
+                false
+            }
+        }
+        let pins = Queued(dir.path().to_path_buf(), Default::default());
+        let mut watched = watched::<Scripted<Integrations>, _>(&pins);
+        watched.sort();
+        assert_eq!(
+            watched,
+            [dir.path().join("a/integrations"), dir.path().join("b/integrations")]
+        );
     }
 
     #[test_id(tmhew72)]

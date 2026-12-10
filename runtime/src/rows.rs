@@ -18,6 +18,8 @@ pub enum Part {
         name: &'static str,
         drop: &'static [&'static str],
     },
+    /// A top-level array of strings, one row per element holding the element itself.
+    Set(&'static str),
 }
 
 /// A stable digest of `s`, for a row key that must not carry the text itself.
@@ -82,6 +84,14 @@ pub fn split(body: &str, parts: &[Part]) -> BTreeMap<String, String> {
                     );
                 }
             }
+            Part::Set(name) => {
+                let Some(Value::Array(items)) = obj.get(name) else {
+                    continue;
+                };
+                for item in items.iter().filter_map(Value::as_str) {
+                    rows.insert(entry_key(name, item), item.to_string());
+                }
+            }
         }
     }
     rows
@@ -113,6 +123,15 @@ pub fn join(rows: &BTreeMap<String, String>, parts: &[Part]) -> String {
                 }
                 obj.insert(name.to_string(), Value::Object(entries));
             }
+            Part::Set(name) => {
+                let prefix = format!("{name}/");
+                let items = rows
+                    .range(prefix.clone()..)
+                    .take_while(|(k, _)| k.starts_with(&prefix))
+                    .map(|(_, v)| Value::String(v.clone()))
+                    .collect();
+                obj.insert(name.to_string(), Value::Array(items));
+            }
         }
     }
     Value::Object(obj).to_string()
@@ -143,6 +162,18 @@ mod tests {
             join(&rows, PARTS),
             r#"{"n":3,"repos":{"o/r":{"a":1},"p":{"a":2}}}"#
         );
+    }
+
+    #[test_id(t5fo3m0)]
+    #[test]
+    fn a_set_is_one_row_per_element_holding_the_element_and_joins_back_sorted() {
+        let parts = [Part::Set("seen")];
+        let rows = split(r#"{"seen":["b line","a line"]}"#, &parts);
+        assert_eq!(
+            rows.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect::<Vec<_>>(),
+            [("seen/a line", "a line"), ("seen/b line", "b line")]
+        );
+        assert_eq!(join(&rows, &parts), r#"{"seen":["a line","b line"]}"#);
     }
 
     #[test_id(tyq319q)]

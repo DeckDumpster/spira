@@ -7,6 +7,7 @@
 extern crate spira_test_id;
 
 pub mod backup_age;
+pub mod bead_sweep;
 pub mod design_pages;
 pub mod dwarf_usage;
 pub mod env;
