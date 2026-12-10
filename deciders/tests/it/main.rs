@@ -61,3 +61,65 @@ pub fn reads_and_undeclared(
             .collect();
     (read.remove(&declared.name).unwrap_or_default(), undeclared)
 }
+
+/// The facts a served store of real rows gives, except what only a content store can answer: the
+/// test store has none, so the content rows and the claim view's content come from the fixtures.
+/// The claim view is still asked of the store, so the prefixes it touches are recorded.
+pub struct ContentFacts {
+    pub store: runtime_host::facts::StoreFacts,
+    pub beads: String,
+    pub claimable: String,
+    /// The rows `list --ids` answers, where the test has no terminal row to ask the store for: the
+    /// store reaches a terminal state only through the content store as well.
+    pub by_id: Option<String>,
+}
+
+impl runtime::facts::FactSource for ContentFacts {
+    fn fetch(&self, task: &str, asks: &[decider::Ask]) -> Result<decider::Facts, String> {
+        let mut facts = decider::Facts::default();
+        for ask in asks {
+            let first = match ask {
+                decider::Ask::Read { argv, .. } => argv.first().cloned(),
+                _ => None,
+            };
+            let word = match &first {
+                Some(decider::Arg::Text(t)) => t.as_str(),
+                _ => "",
+            };
+            let by_id = matches!(
+                &ask,
+                decider::Ask::Read { argv, .. } if argv.get(1) == Some(&decider::Arg::text("--ids"))
+            );
+            let fixture = match word {
+                "content" => Some(&self.beads),
+                "claimable" => Some(&self.claimable),
+                "list" if by_id => self.by_id.as_ref(),
+                _ => None,
+            };
+            if word != "content" {
+                facts.reads.extend(self.store.fetch(task, std::slice::from_ref(ask))?.reads);
+            }
+            if let (decider::Ask::Read { fact, .. }, Some(text)) = (ask, fixture) {
+                facts.reads.insert(fact.clone(), text.clone());
+            }
+        }
+        Ok(facts)
+    }
+}
+
+/// The prefixes the store recorded the decider `name` reading, and the ones its declaration names
+/// as its reads.
+pub fn reads_against_declared(
+    store: &testkit::lc_store::LcStore,
+    declared: &task_declaration::Declaration,
+) -> (std::collections::BTreeSet<String>, std::collections::BTreeSet<String>) {
+    let read: serde_json::Value =
+        serde_json::from_str(&store.ok(&["task-reads"])).expect("task-reads is json");
+    let recorded = read[declared.name.as_str()]
+        .as_array()
+        .unwrap_or_else(|| panic!("no read recorded under {}: {read}", declared.name))
+        .iter()
+        .filter_map(|p| p.as_str().map(str::to_string))
+        .collect();
+    (recorded, declared.reads.iter().cloned().collect())
+}

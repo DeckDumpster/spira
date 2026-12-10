@@ -1,6 +1,6 @@
 ### `call-wanted` (CORE)
 
-**Trigger:** A change under `lifecycle/` or `readiness/`, and its own wake every two minutes
+**Trigger:** A change under `lifecycle/`, `planning/` or `readiness/`, and its own wake every two minutes
 
 **Reads:** The claim view
 
