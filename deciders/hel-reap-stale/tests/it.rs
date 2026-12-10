@@ -5,6 +5,7 @@
 use std::sync::{Arc, Mutex};
 
 use deciders::hel_reap_stale::{Decide, Listing, ObserveIn, Snapshot, STATES};
+use runtime::event::EventKind;
 use runtime::taskrig::TaskRig;
 use runtime_host::facts::{StoreFacts, FETCH_BOUND};
 use testkit::lc_store::LcStore;
@@ -13,6 +14,7 @@ use super::registration_with_row;
 
 const DECLARATION: &str = include_str!("../task.toml");
 const ROW: &str = include_str!("../row.toml");
+const STATE: &str = "hel.reap_stale.state";
 const OBSERVE: &str = "hel.reap_stale.observe";
 
 fn rig(store: &LcStore, seen: Arc<Mutex<Vec<ObserveIn>>>) -> (TaskRig, &'static str, runtime::event::EventKind) {
@@ -54,6 +56,7 @@ fn rig(store: &LcStore, seen: Arc<Mutex<Vec<ObserveIn>>>) -> (TaskRig, &'static 
 #[test]
 fn the_task_registered_from_its_directory_is_woken_and_asks_the_listing_then_the_rows_of_what_it_listed() {
     let store = LcStore::serving("hel-reap-stale-it");
+    store.ok(&["create-bead", "sp-a", "--repo", "spira", "--ready"]);
     let seen = Arc::new(Mutex::new(vec![]));
     let (mut rig, stream, tick) = rig(&store, seen.clone());
     rig.tick(stream, tick).expect("the tick wakes the task");
@@ -62,9 +65,26 @@ fn the_task_registered_from_its_directory_is_woken_and_asks_the_listing_then_the
     }
     let asked = seen.lock().unwrap().clone();
     assert_eq!(asked.first(), Some(&ObserveIn { rows: None }), "{asked:?}");
-    assert!(
-        asked.iter().any(|a| a.rows.is_some()),
-        "the second ask carries the rows read for {STATES}: {asked:?}"
-    );
+    let rows = asked
+        .iter()
+        .find_map(|a| a.rows.as_ref())
+        .unwrap_or_else(|| panic!("the second ask carries the rows read for {STATES}: {asked:?}"));
+    assert!(rows.contains_key("sp-a"), "{rows:?}");
     assert!(rig.requested().iter().all(|q| q.name == OBSERVE));
+}
+
+#[test_id(tx1stl2)]
+#[test]
+fn a_state_local_main_journaled_mid_pass_is_what_the_first_turn_acts_on() {
+    let store = LcStore::serving("hel-reap-stale-it-resume");
+    let seen = Arc::new(Mutex::new(vec![]));
+    let (mut rig, stream, tick) = rig(&store, seen.clone());
+    rig.deliver(stream, EventKind::new(STATE, r#"{"phase":"reaping"}"#))
+        .expect("the carry is journaled");
+    rig.tick(stream, tick).expect("the tick wakes the task");
+    for _ in 0..3 {
+        rig.advance(1_000).expect("the settled wake runs");
+    }
+    let asked = seen.lock().unwrap().clone();
+    assert_eq!(asked, vec![ObserveIn { rows: None }], "a pass ended by its listing asks no scan");
 }

@@ -260,3 +260,22 @@ pub fn remove_scratch(root: &Path, path: &Path) -> bool {
     };
     r.is_ok() && !path.exists()
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test_id(thld001)]
+    #[test]
+    fn a_checkout_whose_holder_records_cannot_be_read_is_held() {
+        let root = testkit::TempDir::new("hel-held-by");
+        let checkout = root.path().join("sp-a");
+        std::fs::create_dir_all(&checkout).unwrap();
+        let unreadable = root.path().join("no-such-run");
+        assert_eq!(
+            held_by(&unreadable, "sp-a", &checkout),
+            Some(crate::reap::HOLDERS_UNREADABLE)
+        );
+        assert_eq!(held_by(root.path(), "sp-a", &checkout), None);
+    }
+}

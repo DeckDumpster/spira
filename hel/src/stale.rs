@@ -297,6 +297,19 @@ mod tests {
 
     const H: u64 = 3600;
 
+    #[test_id(thld002)]
+    #[test]
+    fn a_worktree_whose_holder_records_cannot_be_read_has_a_holder() {
+        let root = testkit::TempDir::new("hel-holder");
+        let tree = root.path().join("sp-a");
+        std::fs::create_dir_all(&tree).unwrap();
+        assert_eq!(
+            holder(&root.path().join("no-such-run"), "sp-a", &tree).as_deref(),
+            Some(crate::reap::HOLDERS_UNREADABLE)
+        );
+        assert_eq!(holder(root.path(), "sp-a", &tree), None);
+    }
+
     #[test_id(t123wo6)]
     #[test]
     fn finished_bead_goes_whatever_its_age() {
