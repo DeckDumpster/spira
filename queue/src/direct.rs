@@ -52,8 +52,20 @@ pub trait Ground {
     /// How many beads the range from `expect` to `head` landed.
     fn members(&self, dir: &Path, expect: &str, head: &str) -> Result<usize, String>;
     fn fix_forward_live(&self, bead: &str) -> bool;
-    /// Writes the deny-list variable where `head`'s workflows read it.
-    fn deny_list_variable(&self, dir: &Path, head: &str) -> Result<(), String>;
+    /// `grep -l -F` for `needle` at `rev`, limited to the files matching the glob pathspec.
+    fn grep_files(
+        &self,
+        dir: &Path,
+        rev: &str,
+        needle: &str,
+        glob: &str,
+    ) -> Result<Vec<String>, String>;
+    /// `path` as it is at `rev`; `None` when absent.
+    fn read_at(&self, dir: &Path, rev: &str, path: &str) -> Result<Option<String>, String>;
+    /// The deny list as of `at`.
+    fn deny_snapshot(&self, at: u64) -> Result<String, String>;
+    /// The repository variable `name` set to `value` on the forge.
+    fn variable_set(&self, dir: &Path, name: &str, value: &str) -> Result<(), String>;
     /// A line for whoever is watching the command, if anyone is.
     fn note(&self, _line: &str) {}
 }
@@ -323,6 +335,43 @@ pub fn hold<G: Ground + ?Sized>(
     Ok(Some(Hold::Red { fix_forward: fix }))
 }
 
+const DENY_LIST_READ: &str = "vars.SPIRA_TEST_DENY_LIST";
+
+fn reads_deny_list<G: Ground + ?Sized>(g: &G, dir: &Path, head: &str) -> Result<bool, String> {
+    for file in g.grep_files(dir, head, DENY_LIST_READ, ".github/**/*.y*ml")? {
+        let text = g.read_at(dir, head, &file)?.unwrap_or_default();
+        if text
+            .lines()
+            .any(|l| !l.trim_start().starts_with('#') && l.contains(DENY_LIST_READ))
+        {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+/// Run before any push of `head`: when its workflows read the deny list, the repository variable
+/// they read is set to the snapshot as of now. Whether it was written; Err: nothing may be pushed.
+pub fn write_deny_list_variable<G: Ground + ?Sized>(
+    g: &G,
+    repo: &str,
+    dir: &Path,
+    head: &str,
+) -> Result<bool, String> {
+    let name = spira_config::unit_tier::DENY_LIST_ENV;
+    let failed = |e: String| format!("could not write repository variable {name} for {repo}: {e}");
+    if !reads_deny_list(g, dir, head).map_err(failed)? {
+        return Ok(false);
+    }
+    let at = g.now();
+    let list = g.deny_snapshot(at).map_err(failed)?;
+    g.variable_set(dir, name, &list).map_err(failed)?;
+    g.note(&format!(
+        "wrote repository variable {name} for {repo} (deny-list --at {at})"
+    ));
+    Ok(true)
+}
+
 enum Evidence {
     Recorded,
     Overridden(String),
@@ -514,7 +563,7 @@ pub fn apply<G: Ground + ?Sized>(
         Ok(Evidence::Overridden(why)) => Some(why),
         Err(missing) => return Ok(Outcome::Missing(missing)),
     };
-    g.deny_list_variable(&dir, &plan.head)
+    write_deny_list_variable(g, &plan.repo, &dir, &plan.head)
         .map_err(|e| format!("{e} — nothing pushed"))?;
     match g.push_leased(&dir, plan) {
         Ok(()) => settled(g, plan, overridden),

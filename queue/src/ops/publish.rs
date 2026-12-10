@@ -153,7 +153,11 @@ pub fn publish_with(w: &World, repo: Option<&str>, lock_held: bool) -> i32 {
         expect: forge_sha.clone(),
         head: head_sha.clone(),
     };
-    let ground = OnWorld { w, c: &c };
+    let ground = OnWorld {
+        w,
+        c: &c,
+        label: "queue publish",
+    };
     if push_mode {
         return publish_direct(w, &ground, &plan, &base);
     }
@@ -329,6 +333,8 @@ pub fn publish_with(w: &World, repo: Option<&str>, lock_held: bool) -> i32 {
 pub(super) struct OnWorld<'a> {
     pub w: &'a World<'a>,
     pub c: &'a Ctx,
+    /// What a line this prints is prefixed with.
+    pub label: &'static str,
 }
 
 impl Ground for OnWorld<'_> {
@@ -406,10 +412,30 @@ impl Ground for OnWorld<'_> {
         self.w.lib.bead_live(bead)
     }
     fn note(&self, line: &str) {
-        self.w.out(format!("queue publish: {line}"));
+        self.w.out(format!("{}: {line}", self.label));
     }
-    fn deny_list_variable(&self, dir: &std::path::Path, head: &str) -> Result<(), String> {
-        super::batch::write_deny_list_variable(self.w, self.c, dir, head)
+    fn grep_files(
+        &self,
+        dir: &std::path::Path,
+        rev: &str,
+        needle: &str,
+        glob: &str,
+    ) -> Result<Vec<String>, String> {
+        self.w.git.grep_files(dir, rev, needle, glob)
+    }
+    fn read_at(
+        &self,
+        dir: &std::path::Path,
+        rev: &str,
+        path: &str,
+    ) -> Result<Option<String>, String> {
+        self.w.git.read_at(dir, rev, path)
+    }
+    fn deny_snapshot(&self, at: u64) -> Result<String, String> {
+        self.w.scripts.deny_list(at)
+    }
+    fn variable_set(&self, dir: &std::path::Path, name: &str, value: &str) -> Result<(), String> {
+        self.w.forge.variable_set(&self.c.s.forge, dir, name, value)
     }
 }
 

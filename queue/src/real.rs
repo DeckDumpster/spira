@@ -1471,6 +1471,26 @@ pub struct RealScripts {
     pub home: PathBuf,
 }
 
+/// The deny list as of `at`, from the test registry.
+pub fn deny_list_snapshot(at: u64) -> Result<String, String> {
+    let bin = spira_config::release_env::tool("test-registry")?;
+    // FORK-EDGE: machine leg test-registry (deny-list snapshot at the round's first pass)
+    let out = spira_config::bounded::bounded(&bin)
+        .args(["deny-list", "--at", &at.to_string()])
+        .stdin(Stdio::null())
+        .output()
+        .map_err(|e| format!("{bin} deny-list: {e}"))?;
+    if out.status.success() {
+        return Ok(String::from_utf8_lossy(&out.stdout).into_owned());
+    }
+    Err(format!(
+        "{bin} deny-list --at {at} exited {}: {}{}",
+        out.status.code().unwrap_or(-1),
+        String::from_utf8_lossy(&out.stdout).trim(),
+        String::from_utf8_lossy(&out.stderr).trim()
+    ))
+}
+
 impl Scripts for RealScripts {
     fn lint(&self, tip: &str, repo: &Path, verify: bool) -> (i32, String) {
         match landing_pass::real::lint_command(tip, repo, verify) {
@@ -1857,22 +1877,7 @@ impl Scripts for RealScripts {
         )
     }
     fn deny_list(&self, at: u64) -> Result<String, String> {
-        let bin = spira_config::release_env::tool("test-registry")?;
-        // FORK-EDGE: machine leg test-registry (deny-list snapshot at the round's first pass)
-        let out = spira_config::bounded::bounded(&bin)
-            .args(["deny-list", "--at", &at.to_string()])
-            .stdin(Stdio::null())
-            .output()
-            .map_err(|e| format!("{bin} deny-list: {e}"))?;
-        if out.status.success() {
-            return Ok(String::from_utf8_lossy(&out.stdout).into_owned());
-        }
-        Err(format!(
-            "{bin} deny-list --at {at} exited {}: {}{}",
-            out.status.code().unwrap_or(-1),
-            String::from_utf8_lossy(&out.stdout).trim(),
-            String::from_utf8_lossy(&out.stderr).trim()
-        ))
+        deny_list_snapshot(at)
     }
     fn clear_landed(&self, beads: &[String]) -> Result<Vec<String>, String> {
         let bin = spira_config::release_env::tool("test-registry")?;
