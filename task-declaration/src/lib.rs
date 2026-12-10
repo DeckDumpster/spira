@@ -65,6 +65,9 @@ pub struct Declaration {
     pub wakes: Vec<String>,
     #[serde(default)]
     pub reads: Vec<String>,
+    /// The forge delivery kinds that wake a decider, as the forge names them (`job_queued`).
+    #[serde(default)]
+    pub forge: Vec<String>,
     #[serde(default)]
     pub effects: Vec<String>,
     #[serde(default)]
@@ -368,7 +371,11 @@ mod tests {
     fn a_declaration_with_no_group_is_a_decider_and_is_named_for_its_directory() {
         let dir = TempDir::new("task-declaration-decider");
         let root = dir.path().to_path_buf();
-        write(&root, "idle/task.toml", "name = \"idle.one\"\nmode = \"act\"\n");
+        write(
+            &root,
+            "idle/task.toml",
+            "name = \"idle.one\"\nmode = \"act\"\n",
+        );
         write(
             &root,
             "held/task.toml",
@@ -381,5 +388,25 @@ mod tests {
             .map(|d| (d.name.as_str(), d.directory().unwrap()))
             .collect();
         assert_eq!(deciders, [("idle.one", "idle")]);
+    }
+
+    #[test_id(tpktmfh)]
+    #[test]
+    fn a_deciders_forge_kinds_compose_into_its_row_and_none_compose_empty() {
+        let d =
+            parse("name = \"q\"\nmode = \"act\"\nforge = [\"job_queued\", \"job_left_queue\"]\n")
+                .unwrap();
+        let mut d = d;
+        d.path = PathBuf::from("q").join(FILE);
+        let rows = rows_source("k", &[&d]).unwrap();
+        assert!(
+            rows.contains(
+                "forge: &[runtime::ForgeKind::JobQueued, runtime::ForgeKind::JobLeftQueue],"
+            ),
+            "{rows}"
+        );
+        let mut plain = parse("name = \"p\"\nmode = \"act\"\n").unwrap();
+        plain.path = PathBuf::from("p").join(FILE);
+        assert!(rows_source("k", &[&plain]).unwrap().contains("forge: &[],"));
     }
 }
