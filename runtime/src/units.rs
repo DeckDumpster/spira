@@ -1422,6 +1422,8 @@ struct Script {
     calls: Vec<String>,
     /// The argv each unit was last started with, by unit name.
     argvs: BTreeMap<String, Vec<String>>,
+    /// The environment each unit was last started with, by unit name.
+    envs: BTreeMap<String, Vec<(String, String)>>,
     ended: VecDeque<(UnitRan, RanOutput)>,
     /// Live runs no reader is following: a restarted reader knows nothing of them until it follows them.
     unwatched: BTreeSet<String>,
@@ -1505,6 +1507,11 @@ impl ScriptedUnits {
         lock(&self.s).argvs.get(name).cloned().unwrap_or_default()
     }
 
+    /// The environment unit `name` was last started with; empty for one never started.
+    pub fn env(&self, name: &str) -> Vec<(String, String)> {
+        lock(&self.s).envs.get(name).cloned().unwrap_or_default()
+    }
+
     /// Every call that changes a unit, in order, as `<verb> <unit>`.
     pub fn calls(&self) -> Vec<String> {
         lock(&self.s).calls.clone()
@@ -1569,6 +1576,7 @@ impl ScriptedUnits {
         let out = out(&s);
         s.calls.push(format!("{verb} {}", h.name));
         s.argvs.insert(h.name.clone(), spec.argv.clone());
+        s.envs.insert(h.name.clone(), spec.env.clone());
         s.unwatched.remove(&h.name);
         s.live.insert(
             h.name.clone(),

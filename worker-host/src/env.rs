@@ -41,7 +41,7 @@ impl Env {
             filings: Box::new(filings_collect::real::Real::over(
                 spira_store::lc_call::LcClient::socket(&lc_socket),
             )),
-            lc_socket,
+            lc_socket: lc_socket.clone(),
             wiki: PathBuf::from(spira_config::process::cfg("SPIRA_WIKI")?),
             mail: PathBuf::from(spira_config::process::cfg("SPIRA_MAIL")?),
             ask_label: spira_config::process::cfg("SPIRA_ASK_LABEL")?,
@@ -49,7 +49,7 @@ impl Env {
             usage_roots: runtime::usage::Roots::live(&run_dir),
             unit_usage: Mutex::default(),
             overrides_dir: PathBuf::from(spira_config::process::cfg("SPIRA_OVERRIDES")?),
-            calling: Box::new(ProcessCalling(run_dir.clone())),
+            calling: Box::new(ProcessCalling::new(run_dir.clone(), &lc_socket)),
             run_dir,
             units,
             proc: Arc::new(runtime::ports::SysProc),

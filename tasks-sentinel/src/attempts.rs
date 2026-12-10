@@ -1,0 +1,161 @@
+//! A dwarf session's attempt as `sentinel-call` drives it: reserved before the unit start is sent,
+//! settled from what the executor reports. The executor is the [`Units`] port; the attempt's
+//! slot is the unit's name, so one invocation is found again after a lost start reply or a restart.
+
+use std::time::Duration;
+
+use runtime::units::{Exit, UnitHandle, UnitState, Units};
+use serde::Deserialize;
+use spira_store::lc_call::LcClient;
+
+/// How long each store call of an attempt may take.
+pub const VERB_DEADLINE: Duration = Duration::from_millis(2_000);
+
+/// A reserved attempt is left alone this long before an absent unit settles it: the start that
+/// reserved it may still be on its way to the executor.
+pub const RESERVED_GRACE_S: i64 = 20;
+
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+pub struct Attempt {
+    pub attempt_id: String,
+    pub slot: String,
+    pub state: String,
+    pub reserved_at: i64,
+}
+
+pub trait Attempts: Send + Sync {
+    /// Reserves an attempt on `slot`, returning the id the store allocated.
+    fn reserve(&self, rune: &str, worker: &str, slot: &str) -> Result<String, String>;
+    fn started(&self, id: &str) -> Result<(), String>;
+    fn running(&self, id: &str) -> Result<(), String>;
+    fn settle(&self, id: &str, to: &str, why: &str) -> Result<(), String>;
+    /// Every attempt not yet terminal.
+    fn open(&self) -> Result<Vec<Attempt>, String>;
+}
+
+/// [`Attempts`] over the control store's verbs.
+pub struct LcAttempts(pub LcClient);
+
+impl LcAttempts {
+    pub fn socket(path: impl Into<std::path::PathBuf>) -> Self {
+        LcAttempts(LcClient::socket(path).within(VERB_DEADLINE))
+    }
+
+    fn ask(&self, args: &[&str]) -> Result<String, String> {
+        let r = self.0.call(args).map_err(|e| e.to_string())?;
+        if r.code == 0 {
+            Ok(r.out)
+        } else {
+            Err(format!(
+                "spira-lc {} exited {}: {}",
+                args.first().copied().unwrap_or(""),
+                r.code,
+                r.why()
+            ))
+        }
+    }
+}
+
+impl Attempts for LcAttempts {
+    fn reserve(&self, rune: &str, worker: &str, slot: &str) -> Result<String, String> {
+        let out = self.ask(&[
+            "reserve-attempt",
+            "--rune",
+            rune,
+            "--worker",
+            worker,
+            "--slot",
+            slot,
+        ])?;
+        serde_json::from_str::<Attempt>(&out)
+            .map(|a| a.attempt_id)
+            .map_err(|e| format!("reserve-attempt: {e}"))
+    }
+
+    fn started(&self, id: &str) -> Result<(), String> {
+        self.ask(&["start-attempt", id]).map(|_| ())
+    }
+
+    fn running(&self, id: &str) -> Result<(), String> {
+        self.ask(&["run-attempt", id]).map(|_| ())
+    }
+
+    fn settle(&self, id: &str, to: &str, why: &str) -> Result<(), String> {
+        self.ask(&["settle-attempt", id, "--to", to, "--why", why])
+            .map(|_| ())
+    }
+
+    fn open(&self) -> Result<Vec<Attempt>, String> {
+        #[derive(Deserialize)]
+        struct Open {
+            attempts: Vec<Attempt>,
+        }
+        let out = self.ask(&["list-attempts"])?;
+        serde_json::from_str::<Open>(&out)
+            .map(|o| o.attempts)
+            .map_err(|e| format!("list-attempts: {e}"))
+    }
+}
+
+/// What one reconciliation pass did, by attempt.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct Reconciled {
+    pub steps: Vec<(String, String)>,
+    /// Attempts the executor or the store could not answer for this pass, tried again next.
+    pub unanswered: Vec<String>,
+}
+
+fn live(state: UnitState) -> bool {
+    matches!(
+        state,
+        UnitState::Active | UnitState::Activating | UnitState::Deactivating
+    )
+}
+
+/// Reads each non-terminal attempt's invocation from the executor and takes the one idempotent step
+/// that brings the attempt to what it reports. A pass that stops halfway is finished by the next.
+pub fn reconcile(
+    attempts: &dyn Attempts,
+    units: &dyn Units,
+    now_s: i64,
+) -> Result<Reconciled, String> {
+    let mut done = Reconciled::default();
+    for a in attempts.open()? {
+        let handle = UnitHandle::named(&a.slot);
+        let facts = match units.facts(&handle) {
+            Ok(f) => f,
+            Err(_) => {
+                done.unanswered.push(a.attempt_id);
+                continue;
+            }
+        };
+        let step = match (a.state.as_str(), live(facts.state)) {
+            ("RESERVED" | "STARTED", true) => Some(("run", attempts.running(&a.attempt_id))),
+            ("RESERVED", false) if now_s - a.reserved_at < RESERVED_GRACE_S => None,
+            ("RESERVED", false) => Some((
+                "failed",
+                attempts.settle(&a.attempt_id, "FAILED", "its unit was never started"),
+            )),
+            ("STARTED" | "RUNNING", false) => {
+                let clean = facts.exit == Some(Exit::Code(0));
+                let to = if clean { "COMPLETED" } else { "FAILED" };
+                Some((
+                    if clean { "completed" } else { "failed" },
+                    attempts.settle(&a.attempt_id, to, &format!("unit ended: {:?}", facts.exit)),
+                ))
+            }
+            ("CANCELLING", true) => Some(("stop", units.stop(&handle).map_err(|e| e.to_string()))),
+            ("CANCELLING", false) => Some((
+                "cancelled",
+                attempts.settle(&a.attempt_id, "CANCELLED", "its unit is gone"),
+            )),
+            _ => None,
+        };
+        match step {
+            Some((what, Ok(()))) => done.steps.push((a.attempt_id, what.into())),
+            Some((_, Err(_))) => done.unanswered.push(a.attempt_id),
+            None => {}
+        }
+    }
+    Ok(done)
+}

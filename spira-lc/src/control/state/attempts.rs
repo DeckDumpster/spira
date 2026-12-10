@@ -127,7 +127,14 @@ fn reserve<B: Backend>(store: &Store<B>, args: &[String], call: &Call) -> (i32, 
 
 fn show<B: Backend>(store: &Store<B>, id: &str) -> (i32, String) {
     match store.attempt(id) {
-        Ok(Some(a)) => (0, view(&a).to_string()),
+        Ok(Some(a)) => {
+            let mut v = view(&a);
+            match store.allocation(&a.row.slot) {
+                Ok(slot) => v["holds_slot"] = (slot.attempt.as_deref() == Some(id)).into(),
+                Err(e) => return cannot_tell(e),
+            }
+            (0, v.to_string())
+        }
         Ok(None) => no_attempt(id),
         Err(e) => cannot_tell(e),
     }

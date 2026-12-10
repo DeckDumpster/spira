@@ -7,6 +7,8 @@ use state_store::Backend;
 
 pub const FILE_BYTES_GAUGE: &str = "spira_state_store_file_bytes";
 pub const FREE_BYTES_GAUGE: &str = "spira_state_store_free_bytes";
+pub const ATTEMPTS_OPEN_GAUGE: &str = "spira_attempts_open";
+pub const ATTEMPT_STALE_REFUSED: &str = "spira_attempt_stale_refused_total";
 pub const FAMILY_BYTES_GAUGE: &str = "spira_state_store_family_bytes";
 
 /// The main file's size and free bytes, as last read.
@@ -299,4 +301,30 @@ mod tests {
         assert_eq!(line(wal), [8.0 * 1048576.0, 9.0 * 1048576.0]);
         assert!(exprs("control store WAL size").contains(state_store_sqlite::WAL_BYTES_GAUGE));
     }
+}
+
+/// The attempts not yet terminal, by state, every state named so a drained one reads 0; and the
+/// stale events this process has refused, as a running total.
+pub fn attempt_series(
+    open: &[lifecycle::attempt::AttemptState],
+    refused_total: u64,
+    at: SystemTime,
+) -> Vec<Series> {
+    use lifecycle::attempt::AttemptState::{Cancelling, Reserved, Running, Started};
+    let mut out: Vec<Series> = [Reserved, Started, Running, Cancelling]
+        .into_iter()
+        .map(|state| Series {
+            name: ATTEMPTS_OPEN_GAUGE.into(),
+            value: open.iter().filter(|s| **s == state).count() as f64,
+            labels: vec![("state".into(), state.as_str().into())],
+            at,
+        })
+        .collect();
+    out.push(Series {
+        name: ATTEMPT_STALE_REFUSED.into(),
+        value: refused_total as f64,
+        labels: Vec::new(),
+        at,
+    });
+    out
 }

@@ -89,6 +89,9 @@ pub enum AttemptMove {
     },
 }
 
+/// Stale events refused by this process, counted for the metrics thread.
+pub static STALE_REFUSED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
 fn request(req: &Request, part: &str, attempt: usize) -> Request {
     Request {
         id: format!("{}/attempt-{part}/{attempt}", req.id),
@@ -368,6 +371,9 @@ impl<B: Backend> Store<B> {
                 .txn(&t, &request(req, "event", attempt))?
                 .succeeded
             {
+                if matches!(refusal, Some(AttemptRefusal::StaleFence { .. })) {
+                    STALE_REFUSED.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                }
                 return Ok(match refusal {
                     Some(r) => AttemptMove::Refused(r),
                     None => AttemptMove::Moved {

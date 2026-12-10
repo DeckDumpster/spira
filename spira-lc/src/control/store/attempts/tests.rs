@@ -270,7 +270,11 @@ fn an_attempt_in_cancelling_settles_through_the_verbs_and_frees_its_slot_exactly
 #[test]
 fn a_claims_event_binds_the_attempt_to_the_claims_fence_and_a_later_claim_does_not_rebind_it() {
     let r = Rig::new();
-    assert_eq!(r.lc(&["create-bead", "sp-x", "--repo", "spira", "--ready"]).0, 0);
+    assert_eq!(
+        r.lc(&["create-bead", "sp-x", "--repo", "spira", "--ready"])
+            .0,
+        0
+    );
     let a = r.reserve("unit-a", None);
     let kind = r#"{"Claim":{"holder":"dwarf-x@1.2","lease_until":9999999999,"stack":{},"stack_depth":0,"stack_max_depth":4,"persona":null,"directed":null,"account":null}}"#;
     let (rc, out) = r.lc(&[

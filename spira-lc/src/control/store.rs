@@ -1347,6 +1347,7 @@ mod readiness;
 mod rounds;
 
 pub use asks::{AskClose, AskRecord};
+pub use attempts::STALE_REFUSED;
 pub use attempts::{AttemptMove, AttemptRecord, NewAttempt, Reserved};
 pub use direct::{Carrier, Edge, RepoSet};
 pub use duties::{DutyFilter, DutyMove, DutyRecord, NewDuty};

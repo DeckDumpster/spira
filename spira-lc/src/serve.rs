@@ -94,6 +94,17 @@ fn metrics_pass(metrics: &spira_otel::metrics::MetricsSink, pushed: &mut Metrics
             Ok(series) => crate::slow::hold_gauges(series),
             Err(e) => eprintln!("spira-lc serve: store file gauges: {e}"),
         }
+        match store.open_attempts() {
+            Ok(open) => {
+                let states: Vec<_> = open.iter().map(|a| a.row.state).collect();
+                crate::slow::hold_gauges(crate::store_gauges::attempt_series(
+                    &states,
+                    crate::control::store::STALE_REFUSED.load(std::sync::atomic::Ordering::Relaxed),
+                    SystemTime::now(),
+                ));
+            }
+            Err(e) => eprintln!("spira-lc serve: attempt gauges: {e}"),
+        }
     }
     crate::slow::push_held(metrics);
     crate::slow::push_rss(metrics);
