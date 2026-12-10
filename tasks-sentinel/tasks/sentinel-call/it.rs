@@ -1,6 +1,6 @@
 //! `sentinel-call` through the scheduler's own call path: its row as the host composes it, the
 //! engine fetching the claim view it declares from a served `spira-lc` store, and the reads
-//! outside the store answered by a double of the observe.
+//! outside the store answered by doubles of the observe and the re-check.
 
 #[macro_use]
 extern crate spira_test_id;
@@ -41,23 +41,42 @@ fn running_world_with_room(input: &str) -> Result<String, String> {
     serde_json::to_string(&snap).map_err(|e| e.to_string())
 }
 
+/// A re-check that finds every rune it is asked about still startable.
+fn still_startable(input: &str) -> Result<String, String> {
+    let asked: sc::RecheckIn = serde_json::from_str(input).map_err(|e| e.to_string())?;
+    let read = sc::Recheck {
+        capacity_by_rune: asked
+            .runes
+            .iter()
+            .map(|r| (r.clone(), sc::Capacity::Clear))
+            .collect(),
+        rune_files: asked.runes.into_iter().collect(),
+        ..sc::Recheck::default()
+    };
+    serde_json::to_string(&read).map_err(|e| e.to_string())
+}
+
+fn pinned() -> std::collections::BTreeMap<String, String> {
+    sc::KEYS
+        .iter()
+        .map(|k| (k.to_string(), String::new()))
+        .collect()
+}
+
 #[test_id(t6756r6)]
 #[test]
 fn a_turn_over_a_store_holding_one_ready_item_starts_its_runes_dwarf_and_the_store_records_the_read_under_the_task(
 ) {
     let store = LcStore::serving("sentinel-call-it");
     store.ok(&["create-bead", "sp-one", "--repo", "spira", "--ready"]);
-    let pinned = sc::KEYS
-        .iter()
-        .map(|k| (k.to_string(), String::new()))
-        .collect();
-    let mut rig = TaskRig::new(1, sc::registration(pinned))
+    let mut rig = TaskRig::new(1, sc::registration(pinned()))
         .expect("the row boots")
         .with_facts(Arc::new(StoreFacts {
             lc_socket: store.socket().to_path_buf(),
             bound: runtime_host::facts::FETCH_BOUND,
         }))
         .double(sc::OBSERVE, running_world_with_room)
+        .double(sc::RECHECK, still_startable)
         .double(sc::UNIT_START, |_| Ok("started".into()))
         .double(sc::METRIC, |_| Ok("pushed".into()));
     let (_, stream, tick) = sc::boot();
@@ -81,4 +100,52 @@ fn a_turn_over_a_store_holding_one_ready_item_starts_its_runes_dwarf_and_the_sto
         "no read recorded under {}: {read}",
         sc::NAME
     );
+}
+
+#[test_id(tmpbbq7)]
+#[test]
+fn a_paused_account_is_noted_only_in_memory_and_looked_at_again_when_the_pause_ends_under_the_sweep(
+) {
+    const PAUSE_MS: u64 = 600_000;
+    let periodless = runtime::event::Wake {
+        min_gap_ms: sc::CADENCE_MS,
+        ..Default::default()
+    };
+    let rig =
+        TaskRig::new(1, sc::registration(pinned()).with_wake(periodless)).expect("the row boots");
+    let ends_s = (rig.now() + PAUSE_MS) / 1000;
+    let mut rig = rig.with_sweep().double(sc::OBSERVE, move |_| {
+        let snap = sc::Snapshot {
+            capacity: sc::Capacity::Paused,
+            capacity_ends_s: Some(ends_s as i64),
+            roster: vec!["builder".into()],
+            ready_by_rune: [("builder".to_string(), Some(1))].into(),
+            urgent: Some(vec![]),
+            express_ready: Some(0),
+            ..sc::Snapshot::default()
+        };
+        serde_json::to_string(&snap).map_err(|e| e.to_string())
+    });
+    let (_, stream, tick) = sc::boot();
+    rig.tick(stream, tick).expect("the tick runs");
+    let observes = |rig: &TaskRig| {
+        rig.requested()
+            .iter()
+            .filter(|q| q.name == sc::OBSERVE)
+            .count()
+    };
+    assert_eq!(observes(&rig), 1);
+    assert!(
+        rig.journaled().iter().all(|e| e.kind.tag != sc::REFUSED),
+        "the refusal is journaled"
+    );
+    rig.advance(PAUSE_MS - 30_000).expect("the clock runs");
+    assert_eq!(observes(&rig), 1, "looked again before the pause ended");
+    rig.advance(60_000).expect("the clock runs");
+    assert_eq!(
+        observes(&rig),
+        2,
+        "not looked at again when the pause ended"
+    );
+    assert!(rig.requested().iter().all(|q| q.name != sc::UNIT_START));
 }

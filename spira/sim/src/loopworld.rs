@@ -704,6 +704,20 @@ fn sentinel_observe(w: &World) -> Result<String, String> {
     json(&snap)
 }
 
+/// The world runs on: every rune about to be started still may be.
+fn sentinel_recheck(input: &str) -> Result<String, String> {
+    let asked: sc::RecheckIn = parse_json(sc::RECHECK, input)?;
+    json(&sc::Recheck {
+        capacity_by_rune: asked
+            .runes
+            .iter()
+            .map(|r| (r.clone(), sc::Capacity::Clear))
+            .collect(),
+        rune_files: asked.runes.into_iter().collect(),
+        ..sc::Recheck::default()
+    })
+}
+
 /// The dwarf claims the first claimable bead in priority order (READY or REWORK and unheld, as
 /// `spira-claim` ranks them) and submits at each of the bead's scripted offsets.
 fn sentinel_unit_start(w: &World, input: &str) -> Result<String, String> {
@@ -1440,6 +1454,7 @@ fn doubles(w: &Arc<World>) -> Doubles {
         forks.run(&spec).map(|_| String::new())
     });
     let d = on(d, w, sc::OBSERVE, |w, _| sentinel_observe(w));
+    let d = on(d, w, sc::RECHECK, |_, input| sentinel_recheck(input));
     let d = on(d, w, sc::UNIT_START, sentinel_unit_start);
     let d = on(d, w, sift::OBSERVE, |w, _| sift_observe(w));
     let d = on(d, w, sift::RECORD_PASS, sift_record_pass);

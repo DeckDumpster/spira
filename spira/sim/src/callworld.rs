@@ -128,27 +128,61 @@ fn matches_bound(want: &str, got: &str) -> bool {
     w.len() == g.len() && w.iter().zip(&g).all(|(w, g)| *w == "*" || w == g)
 }
 
-/// The decider's turn on an observe that read `snap`, from `carry` as it observes.
-fn observed(carry: &sc::Carry, snap: &sc::Snapshot, now_ms: u64) -> decider::Decision<sc::Carry> {
+/// The decider's turn on `name`'s answer `body`, from `carried`.
+fn answered(
+    name: &str,
+    body: String,
+    carried: &sc::Carry,
+    now_ms: u64,
+) -> decider::Decision<sc::Carry> {
     use decider::Decider;
-    let carried = sc::Carry {
-        state: sc::State::Observing,
-        ..carry.clone()
-    };
     sc::Decide::default().decide(&decider::Input {
         event: &decider::Event::Answered {
             asked: decider::Asked {
-                name: sc::OBSERVE.into(),
+                name: name.into(),
                 input: String::new(),
             },
-            outcome: decider::Outcome::Succeeded(serde_json::to_string(snap).unwrap_or_default()),
+            outcome: decider::Outcome::Succeeded(body),
         },
         now_ms,
         facts: Ok(&decider::Facts::default()),
         delivered: &[],
-        carried: &carried,
+        carried,
         config: &sc::Config::default(),
     })
+}
+
+/// The decider's turns on an observe that read `snap`, from `carry` as it observes, and on a
+/// re-check that finds every rune it calls still startable.
+fn observed(carry: &sc::Carry, snap: &sc::Snapshot, now_ms: u64) -> decider::Decision<sc::Carry> {
+    let carried = sc::Carry {
+        state: sc::State::Observing,
+        ..carry.clone()
+    };
+    let pass = answered(
+        sc::OBSERVE,
+        serde_json::to_string(snap).unwrap_or_default(),
+        &carried,
+        now_ms,
+    );
+    let runes: Vec<String> = pass.carry.starting.iter().map(|s| s.rune.clone()).collect();
+    if runes.is_empty() {
+        return pass;
+    }
+    let clear = sc::Recheck {
+        capacity_by_rune: runes
+            .iter()
+            .map(|r| (r.clone(), sc::Capacity::Clear))
+            .collect(),
+        rune_files: runes.into_iter().collect(),
+        ..sc::Recheck::default()
+    };
+    answered(
+        sc::RECHECK,
+        serde_json::to_string(&clear).unwrap_or_default(),
+        &pass.carry,
+        now_ms,
+    )
 }
 
 /// Plays the passes in order; the fleet carries from one to the next, a call counting as live.

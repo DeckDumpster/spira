@@ -149,6 +149,25 @@ mod tests {
         assert!(missed(&["flagged", "--json", "x"], true).contains("`flagged`"));
     }
 
+    fn read(words: &[&str]) -> Option<String> {
+        from_fact(&argv(words)).map(|r| r.expect("a held answer").out)
+    }
+
+    #[test_id(t7oogda)]
+    #[test]
+    fn a_claimable_read_is_answered_by_the_handed_view_only_while_it_is_held() {
+        let view = r#"{"rev":9,"beads":[]}"#;
+        {
+            let _held = ClaimFact::begin(Some(view.to_string()));
+            assert_eq!(read(&["claimable"]).as_deref(), Some(view));
+            assert_eq!(read(&["claimable", "--json"]), None);
+            assert_eq!(read(&["list"]), None);
+        }
+        assert_eq!(read(&["claimable"]), None);
+        let _none = ClaimFact::begin(None);
+        assert_eq!(read(&["claimable"]), None);
+    }
+
     #[test_id(t5hzd40)]
     #[test]
     fn a_claimable_read_the_view_misses_is_named_claimable() {

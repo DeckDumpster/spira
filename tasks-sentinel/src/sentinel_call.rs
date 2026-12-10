@@ -27,9 +27,12 @@ pub fn registration(pinned: BTreeMap<String, String>) -> Registration {
         state: STATE,
         source: None,
     };
-    Registration::new(NAME, Due(Decides::new(decide, Config { pinned }, wiring)))
-        .with_facts(&asks)
-        .with_rows(runtime::row_codec!(STREAM, STATE, ROW_PARTS))
+    Registration::new(
+        NAME,
+        Hosted(Decides::new(decide, Config { pinned }, wiring)),
+    )
+    .with_facts(&asks)
+    .with_rows(runtime::row_codec!(STREAM, STATE, ROW_PARTS))
 }
 
 pub fn boot() -> (&'static str, &'static str, EventKind) {
@@ -37,16 +40,26 @@ pub fn boot() -> (&'static str, &'static str, EventKind) {
 }
 
 /// Arms the decider's next wake as a due time too, which the engine's sweep keeps for a row
-/// with no period where it drops the timer.
-struct Due<H>(H);
+/// with no period where it drops the timer; and says a refusal as a note, kept in memory only.
+struct Hosted<H>(H);
 
-impl<H: Handler> Handler for Due<H> {
+impl<H: Handler> Handler for Hosted<H> {
     fn interests(&self) -> &[EventKindTag] {
         self.0.interests()
     }
 
     fn handle(&self, ctx: &Ctx, view: &Projection, ev: &Event) -> Vec<Command> {
-        let mut out = self.0.handle(ctx, view, ev);
+        let mut out: Vec<Command> = self
+            .0
+            .handle(ctx, view, ev)
+            .into_iter()
+            .map(|c| match c {
+                Command::EmitTo { stream, kind } if stream.0 == STREAM && kind.tag == REFUSED => {
+                    Command::Note(kind)
+                }
+                c => c,
+            })
+            .collect();
         let due: Vec<Command> = out
             .iter()
             .filter_map(|c| match c {
@@ -69,6 +82,7 @@ const ROW_PARTS: &[runtime::rows::Part] = &[
     runtime::rows::Part::Field("slot_refusal"),
     runtime::rows::Part::Field("reading"),
     runtime::rows::Part::Field("last_start"),
+    runtime::rows::Part::Field("starting"),
     runtime::rows::Part::Map {
         name: "in_flight",
         drop: &[],
@@ -844,6 +858,38 @@ fn start_props(
     })
 }
 
+/// `sentinel-call.recheck`: what a start must still find, read just before it.
+pub fn recheck<E: Host>(e: &E, input: &str) -> Result<String, String> {
+    let asked: RecheckIn = serde_json::from_str(input).map_err(|e| format!("{RECHECK}: {e}"))?;
+    let run = e.run_dir().to_path_buf();
+    let runes_dir = spira_config::resolve::locate_home_for_process()
+        .map(|home| spira_config::runes::runes_dir(&home))?;
+    let now_s = (now_ms() / 1000) as i64;
+    let own = own_dirs(&asked.runes);
+    let read = Recheck {
+        world: world_of(&run),
+        skew: skew(),
+        capacity_by_rune: asked
+            .runes
+            .iter()
+            .map(|r| {
+                let capacity = match own.get(r) {
+                    Some(dirs) => capacity_of_dirs(&run, r, dirs, now_s),
+                    None => capacity_of(&run, now_s),
+                };
+                (r.clone(), capacity)
+            })
+            .collect(),
+        rune_files: asked
+            .runes
+            .iter()
+            .filter(|r| runes_dir.join(format!("{r}.rune")).is_file())
+            .cloned()
+            .collect(),
+    };
+    serde_json::to_string(&read).map_err(|e| e.to_string())
+}
+
 /// `sentinel-call.unit_start`: the dwarf for one rune, as a unit under the naming rule.
 pub fn unit_start<E: Host>(e: &E, spec: &EffectSpec) -> Result<String, String> {
     let start: Start =
@@ -1004,6 +1050,7 @@ impl<S: task_kernel::Settings + 'static, E: crate::Host + Needs> Row<S, E> {
         effects: EFFECTS,
         runners: &[
             (OBSERVE, |e, _, s| observe(e, &s.input)),
+            (RECHECK, |e, _, s| recheck(e, &s.input)),
             (UNIT_START, |e, _, s| unit_start(e, s)),
             (PREEMPT, |e, _, s| preempt(e, &s.input)),
             (PREEMPT_LOG, |e, _, s| preempt_log(e, &s.input)),
@@ -1021,6 +1068,7 @@ pub const CLASSES: &[(&str, runtime::pools::EffectClass)] = &[
     ("sentinel-call.hold_lift", runtime::pools::EffectClass::Host),
     ("sentinel-call.metric", runtime::pools::EffectClass::Host),
     ("sentinel-call.observe", runtime::pools::EffectClass::Store),
+    ("sentinel-call.recheck", runtime::pools::EffectClass::Host),
     (
         "sentinel-call.preempt_log",
         runtime::pools::EffectClass::Host,
@@ -1067,6 +1115,68 @@ mod tests {
                 shape::CALL_WANTED
             )
         );
+    }
+
+    #[test_id(t6tzman)]
+    #[test]
+    fn the_holds_and_band_the_store_files_give_reach_the_decider_and_come_back_as_they_were() {
+        let hold = holds::Hold {
+            id: "h1".into(),
+            placed_by: "watcher".into(),
+            placed_at_ms: 5,
+            bead: "sp-x".into(),
+            release: holds::Release::PressureClear,
+        };
+        let band = |cpu_over: bool| holds::Band {
+            cpu: 0.4,
+            io: 0.2,
+            cpu_over,
+            at: 9,
+            consumers: vec![holds::Consumer {
+                unit: "dwarf-builder-1".into(),
+                avg10: 1.5,
+                avg60: 0.5,
+                item: Some("sp-x".into()),
+            }],
+            ..holds::Band::default()
+        };
+        let decided: Hold = as_decided(&hold).unwrap();
+        assert_eq!(
+            (
+                decided.id.as_str(),
+                decided.bead.as_str(),
+                decided.placed_at_ms
+            ),
+            ("h1", "sp-x", 5)
+        );
+        for read in [
+            holds::BandRead::Band(band(false)),
+            holds::BandRead::Band(band(true)),
+            holds::BandRead::Unreadable("no band".into()),
+        ] {
+            let snap = Snapshot {
+                holds: vec![decided.clone()],
+                band: Some(as_decided(&read).unwrap()),
+                ..Snapshot::default()
+            };
+            let (lifted, standing, unread) = hold_verdict(&snap);
+            match &read {
+                holds::BandRead::Band(b) => {
+                    assert_eq!(
+                        (lifted.len(), standing.len()),
+                        if b.clear() { (1, 0) } else { (0, 1) }
+                    );
+                    assert_eq!(unread, None);
+                    if let Some((_, lifted_by)) = lifted.first() {
+                        let back: holds::Band = serde_json::from_value(lifted_by.clone()).unwrap();
+                        assert_eq!(&back, b);
+                    }
+                }
+                holds::BandRead::Unreadable(why) => {
+                    assert_eq!((lifted.len(), unread.as_deref()), (0, Some(why.as_str())))
+                }
+            }
+        }
     }
 
     #[test_id(t89i27h)]

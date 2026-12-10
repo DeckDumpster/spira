@@ -2,7 +2,7 @@
 //! which overload hold to lift, why it refuses, and when to look again. The reads outside the
 //! store are the observe probe's answer; the store's claim view is a declared fact.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use decider::{Arg, Ask, Asked, Decider, Decision, Effect, Event, Input, Outcome, Request, Values};
 use serde::{Deserialize, Serialize};
@@ -19,6 +19,8 @@ pub const CALL_WANTED: &str = "call.wanted";
 /// Why the call refused, said when the reason changes.
 pub const REFUSED: &str = "sentinel-call.refused";
 pub const OBSERVE: &str = "sentinel-call.observe";
+/// Reads again, just before the starts, what a start must still find.
+pub const RECHECK: &str = "sentinel-call.recheck";
 pub const UNIT_START: &str = "sentinel-call.unit_start";
 pub const PREEMPT: &str = "sentinel-call.preempt";
 pub const PREEMPT_LOG: &str = "sentinel-call.preempt_log";
@@ -38,7 +40,15 @@ pub const ACTS: &[(&str, u64)] = &[
     (METRIC, 1_000),
     (HOLD_LIFT, 1_000),
 ];
-pub const EFFECTS: &[&str] = &[OBSERVE, UNIT_START, PREEMPT, PREEMPT_LOG, METRIC, HOLD_LIFT];
+pub const EFFECTS: &[&str] = &[
+    OBSERVE,
+    RECHECK,
+    UNIT_START,
+    PREEMPT,
+    PREEMPT_LOG,
+    METRIC,
+    HOLD_LIFT,
+];
 /// The config keys the observe reads the world with.
 pub const KEYS: &[&str] = &[
     "SPIRA_RUN",
@@ -229,7 +239,6 @@ pub enum Trigger {
     ProbeFailed,
     NoCalls,
     Calls,
-    AllStarted,
 }
 
 /// `state × event → state`. A wake while observing asks again, as every wake does.
@@ -245,7 +254,8 @@ pub static TABLE: &[(State, Trigger, State)] = &[
     (State::Observing, Trigger::ProbeFailed, State::Idle),
     (State::Deciding, Trigger::NoCalls, State::Idle),
     (State::Deciding, Trigger::Calls, State::Starting),
-    (State::Starting, Trigger::AllStarted, State::Idle),
+    (State::Starting, Trigger::ProbeOk, State::Idle),
+    (State::Starting, Trigger::ProbeFailed, State::Idle),
 ];
 
 /// One started dwarf unit's own leg.
@@ -280,6 +290,8 @@ pub struct Carry {
     pub state: State,
     pub in_flight: BTreeMap<String, String>,
     pub legs: BTreeMap<String, Leg>,
+    /// The starts the pass decided, waiting on the re-check.
+    pub starting: Vec<Start>,
     pub refusal: Option<String>,
     /// Since when a task slot has been open on every pass; `None` while none is.
     pub room_since_ms: Option<u64>,
@@ -466,6 +478,44 @@ pub struct Start {
     pub require_express: bool,
 }
 
+/// The runes the re-check reads for.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct RecheckIn {
+    pub runes: Vec<String>,
+}
+
+/// What a start must still find just before it is asked for.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Recheck {
+    pub world: World,
+    pub skew: Option<String>,
+    /// Each rune's account; one not read is not clear.
+    pub capacity_by_rune: BTreeMap<String, Capacity>,
+    /// The runes whose rune file is there.
+    pub rune_files: BTreeSet<String>,
+}
+
+/// Why `rune` may not be started on what the re-check read, or `None` when it may.
+pub fn start_refusal(rune: &str, r: &Recheck) -> Option<String> {
+    if r.world != World::Running {
+        return Some(format!(
+            "{UNIT_START} {rune}: the world is {:?} — not calling",
+            r.world
+        ));
+    }
+    if let Some(s) = &r.skew {
+        return Some(format!("{UNIT_START} {rune}: RELEASE SKEW — {s}"));
+    }
+    if r.capacity_by_rune.get(rune) != Some(&Capacity::Clear) {
+        return Some(format!(
+            "{UNIT_START} {rune}: the account's capacity is paused or unreadable — not calling"
+        ));
+    }
+    (!r.rune_files.contains(rune)).then(|| format!("{UNIT_START} {rune}: no rune in the runes"))
+}
+
 /// What a `preempt` asks the runner to stop, and its log line.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Preempt {
@@ -647,6 +697,7 @@ impl Decide {
         }
         match asked.name.as_str() {
             OBSERVE => self.observed(input.now_ms, turn, outcome),
+            RECHECK => self.rechecked(input.now_ms, turn, outcome),
             UNIT_START => self.start_answered(input.now_ms, turn, asked, outcome),
             _ => {}
         }
@@ -663,6 +714,49 @@ impl Decide {
             None => {
                 turn.step(Trigger::ProbeFailed);
             }
+        }
+    }
+
+    /// Each start the re-check still allows is asked for; one it refuses is recorded and counted
+    /// as a failed start.
+    fn rechecked(&self, now_ms: u64, turn: &mut Turn, outcome: &Outcome) {
+        let recheck = match outcome {
+            Outcome::Succeeded(body) => serde_json::from_str::<Recheck>(body).ok(),
+            _ => None,
+        };
+        let trigger = if recheck.is_some() {
+            Trigger::ProbeOk
+        } else {
+            Trigger::ProbeFailed
+        };
+        if !turn.step(trigger) {
+            return;
+        }
+        let starts = std::mem::take(&mut turn.carry.starting);
+        let Some(recheck) = recheck else {
+            return;
+        };
+        for start in starts {
+            let Ok(unit) = unit_model::unit_name(NAME, &start.key) else {
+                continue;
+            };
+            if let Some(why) = start_refusal(&start.rune, &recheck) {
+                turn.carry.last_start = Some(LastStart {
+                    unit,
+                    rune: start.rune.clone(),
+                    ok: false,
+                    detail: Some(why),
+                    at_ms: now_ms,
+                });
+                turn.metric(&start.rune, false);
+                turn.wakes.push(now_ms + CADENCE_MS);
+                continue;
+            }
+            turn.carry
+                .in_flight
+                .insert(unit.clone(), start.rune.clone());
+            turn.carry.legs.insert(unit.clone(), Leg::Started);
+            turn.request(UNIT_START, &unit, json(&start));
         }
     }
 
@@ -701,8 +795,7 @@ impl Decide {
     }
 
     /// One pass over what the observe read: the holds to lift, the dwarf to preempt and the
-    /// runes to call. The world, skew, capacity and roster gates are the plan's, so a start is
-    /// asked for only of a world that allows it.
+    /// runes to call, each started once the re-check allows it.
     fn pass(&self, now_ms: u64, turn: &mut Turn, snap: &Snapshot) {
         let p = plan::plan(&call_world(snap));
         let before = turn.carry.clone();
@@ -749,27 +842,29 @@ impl Decide {
             turn.request(PREEMPT, &key, input.clone());
             turn.request(PREEMPT_LOG, &key, input);
         }
-        let mut started = false;
-        for (n, c) in p.calls.iter().enumerate() {
-            let key = format!("{}-{now_ms}-{n}", c.rune);
-            let Ok(unit) = unit_model::unit_name(NAME, &key) else {
-                continue;
-            };
-            turn.carry.in_flight.insert(unit.clone(), c.rune.clone());
-            turn.carry.legs.insert(unit.clone(), Leg::Started);
-            started = true;
-            let start = Start {
+        let starts: Vec<Start> = p
+            .calls
+            .iter()
+            .enumerate()
+            .map(|(n, c)| Start {
                 rune: c.rune.clone(),
-                key,
+                key: format!("{}-{now_ms}-{n}", c.rune),
                 require_express: c.require_express,
-            };
-            turn.request(UNIT_START, &unit, json(&start));
-        }
-        if started {
-            turn.step(Trigger::Calls);
-            turn.step(Trigger::AllStarted);
-        } else {
+            })
+            .filter(|s| unit_model::unit_name(NAME, &s.key).is_ok())
+            .collect();
+        let runes: Vec<String> = starts.iter().map(|s| s.rune.clone()).collect();
+        turn.carry.starting = starts;
+        if runes.is_empty() {
             turn.step(Trigger::NoCalls);
+        } else {
+            turn.step(Trigger::Calls);
+            turn.effects.push(Effect::Probe(Request {
+                name: RECHECK.into(),
+                key: RECHECK.into(),
+                input: json(&RecheckIn { runes }),
+                deadline_ms: OBSERVE_DEADLINE_MS,
+            }));
         }
         if turn.carry.refusal != before.refusal {
             if let Some(why) = &turn.carry.refusal {
