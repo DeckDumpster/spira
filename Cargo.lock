@@ -473,6 +473,7 @@ dependencies = [
  "decider",
  "drafts",
  "incident-pure",
+ "lifecycle",
  "nonwork-pure",
  "reconciler-pure",
  "round-codes",

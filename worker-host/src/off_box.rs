@@ -64,6 +64,7 @@ pub fn observe(run: &Path) -> Result<String, String> {
 mod tests {
     use super::*;
 
+    #[test_id(t3vey4s)]
     #[test]
     fn the_deciders_copy_of_the_shippers_cycle_is_the_shippers_own() {
         for (max_age, ship_s) in [(0, 0), (60, 30), (3_600, 30), (3_600, 1_200), (u64::MAX, 7)] {
@@ -84,6 +85,7 @@ mod tests {
         );
     }
 
+    #[test_id(tqtjyq3)]
     #[test]
     fn the_ship_directory_is_read_and_a_missing_or_unreadable_marker_is_an_error() {
         let dir = testkit::TempDir::new("off-box-dir");

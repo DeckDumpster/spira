@@ -66,6 +66,7 @@ mod tests {
         }
     }
 
+    #[test_id(t8lgd8m)]
     #[test]
     fn active_and_activating_are_up_and_every_other_state_or_a_failed_read_is_down() {
         let facts = |state| {
@@ -91,6 +92,7 @@ mod tests {
         );
     }
 
+    #[test_id(t1o7r0n)]
     #[test]
     fn observing_without_an_installed_store_or_a_backend_says_so() {
         let installed = Config {

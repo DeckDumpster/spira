@@ -1070,6 +1070,7 @@ fn same_repo_reads_a_checkout_and_its_linked_worktree_without_git() {
     assert!(!same_repo(&s(&main), &s(&other)));
 }
 
+#[test_id(t2zcqtq)]
 #[test]
 fn the_checkout_a_repo_map_file_gives_a_repo_is_read_from_the_file_and_an_unmapped_one_is_refused() {
     let (t, map) = map_holding("alpha | /srv/alpha | push\n");
