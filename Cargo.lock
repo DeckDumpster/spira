@@ -4262,6 +4262,7 @@ dependencies = [
  "decider",
  "deciders",
  "filings-collect",
+ "release",
  "runtime",
  "runtime-host",
  "runtime-watchers",

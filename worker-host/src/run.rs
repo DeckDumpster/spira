@@ -3,8 +3,6 @@
 
 use runtime::units;
 use runtime_watchers::wiki_git;
-use runtime_watchers::world::Watched;
-use runtime_watchers::writer_grants;
 use tasks_alert::{incident_probe, watch_store_unit};
 use tasks_intake::{intake_filings, persona_ops};
 use tasks_reconcile::asks_verify;
@@ -115,8 +113,8 @@ pub const TABLE: &[(&str, Runner)] = &[
     (deciders::design_asks::OBSERVE, |env, input| {
         crate::design_pages::observe(&env.wiki, &env.mail, &env.run_dir, input)
     }),
-    (writer_grants::OBSERVE, |env, _input| {
-        Watched(&env.world()).writer_grants_activating()
+    (deciders::writer_grants::OBSERVE, |env, _input| {
+        crate::writer_grants::activating(&env.run_dir)
     }),
     (intake_filings::OBSERVE, |env, input| {
         intake_filings::observe(&*env.filings, input)
