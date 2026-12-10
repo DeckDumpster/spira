@@ -204,6 +204,24 @@ pub const CLASSES: &[(&str, runtime::pools::EffectClass)] = &[
 mod tests {
     use super::*;
 
+    #[test_id(ti6v3g9)]
+    #[test]
+    fn every_carry_field_survives_the_row_codec() {
+        let mut carry = Carry {
+            beads: [("h/c".to_string(), "sp-1".to_string())].into(),
+            applied: ["h/a".to_string()].into(),
+            inflight: [("h/i".to_string(), "file".to_string())].into(),
+            acking: ["h/k".to_string()].into(),
+            alarmed: ["h/l".to_string()].into(),
+            watch: Default::default(),
+        };
+        carry.watch.seeded = true;
+        let body = serde_json::to_string(&carry).unwrap();
+        let rows = runtime::rows::split(&body, ROW_PARTS);
+        let back: Carry = serde_json::from_str(&runtime::rows::join(&rows, ROW_PARTS)).unwrap();
+        assert_eq!(back, carry);
+    }
+
     #[test_id(tl7uarv)]
     #[test]
     fn a_rows_cadence_is_read_from_the_settings_it_is_handed_and_a_key_they_lack_refuses_the_build() {
