@@ -1,7 +1,7 @@
 use super::*;
 use decider::Facts;
 
-const NOW: u64 = 5_000_000;
+pub(super) const NOW: u64 = 5_000_000;
 
 fn round(repo: &str, id: &str, created: u64, fields: &[(&str, &str)]) -> serde_json::Value {
     let round: serde_json::Map<String, serde_json::Value> = fields
@@ -69,7 +69,7 @@ fn answered(name: &str, input: &str, outcome: Answer) -> Event {
     }
 }
 
-fn observed(snap: &Snapshot) -> Event {
+pub(super) fn observed(snap: &Snapshot) -> Event {
     answered(
         OBSERVE,
         "",
@@ -94,7 +94,7 @@ fn seen(mode: &str) -> Snapshot {
     }
 }
 
-fn requests(d: &Decision<Carry>) -> Vec<&Request> {
+pub(super) fn requests(d: &Decision<Carry>) -> Vec<&Request> {
     d.effects
         .iter()
         .filter_map(|e| match e {
@@ -104,7 +104,7 @@ fn requests(d: &Decision<Carry>) -> Vec<&Request> {
         .collect()
 }
 
-fn names(d: &Decision<Carry>) -> Vec<&str> {
+pub(super) fn names(d: &Decision<Carry>) -> Vec<&str> {
     requests(d)
         .iter()
         .map(|r| r.name.as_str())
@@ -112,7 +112,7 @@ fn names(d: &Decision<Carry>) -> Vec<&str> {
         .collect()
 }
 
-fn only<'a>(d: &'a Decision<Carry>, name: &str) -> &'a Request {
+pub(super) fn only<'a>(d: &'a Decision<Carry>, name: &str) -> &'a Request {
     let found: Vec<_> = requests(d).into_iter().filter(|r| r.name == name).collect();
     assert_eq!(found.len(), 1, "{name} in {:?}", d.effects);
     found[0]
