@@ -758,6 +758,16 @@ fn gather_asks(env: &Env, s: &mut Snapshot) {
     }
 }
 
+fn gather_programs(env: &Env, s: &mut Snapshot) {
+    let asked = (env.cfg)("SPIRA_RUNTIME_SOCKET").and_then(|sock| {
+        spira_config::scheduler_link::call(Path::new(sock.trim()), &["scheduler", "programs"])
+    });
+    match crate::lcview::stopped_programs(asked) {
+        Ok(stopped) => s.programs_stopped = stopped,
+        Err(e) => s.programs_error = Some(e),
+    }
+}
+
 const DUTY_PAGE: &str = "500";
 const DUTY_PAGES_MAX: usize = 20;
 
@@ -931,6 +941,7 @@ pub fn gather_fast(env: &Env, now: i64, held: &mut Held) {
     let phases = gather_rows(env, &mut s);
     gather_asks(env, &mut s);
     gather_duties(env, &mut s);
+    gather_programs(env, &mut s);
     gather_batches(env, &mut s, held);
     gather_menders(env, &mut s);
     match base_commits(env, &mut held.base) {

@@ -175,7 +175,10 @@ impl Control {
         let argv: Vec<&str> = argv.iter().map(String::as_str).collect();
         match argv.as_slice() {
             ["scheduler", "status"] => {
-                let s = self.board.get().ok_or_else(|| RuntimeError::new("cannot tell: no turn has run yet"))?;
+                let s = self
+                    .board
+                    .get()
+                    .ok_or_else(|| RuntimeError::new("cannot tell: no turn has run yet"))?;
                 let mut doc = document(&s, self.waits);
                 if let Some(r) = &self.repin {
                     doc["repin"] = r.document();
@@ -188,35 +191,71 @@ impl Control {
             }
             ["scheduler", "programs"] => Ok(self.programs_rows().to_string()),
             ["scheduler", "firings", secs] => {
-                let secs: u64 = secs.parse().map_err(|_| RuntimeError::refused(format!("{secs:?} is not a number of seconds")))?;
-                let f = self.board.firings(secs.saturating_mul(1000), self.clock.now_ms());
+                let secs: u64 = secs.parse().map_err(|_| {
+                    RuntimeError::refused(format!("{secs:?} is not a number of seconds"))
+                })?;
+                let f = self
+                    .board
+                    .firings(secs.saturating_mul(1000), self.clock.now_ms());
                 Ok(firings_document(secs, &f).to_string())
             }
             ["scheduler", "tasks", names @ ..] => {
-                let mut doc = self.board.with(|s| tasks_document(s, names, self.waits)).ok_or_else(|| RuntimeError::new("cannot tell: no turn has run yet"))?;
+                let mut doc = self
+                    .board
+                    .with(|s| tasks_document(s, names, self.waits))
+                    .ok_or_else(|| RuntimeError::new("cannot tell: no turn has run yet"))?;
                 if let Some(r) = &self.repin {
                     doc["repin"] = r.document();
                 }
                 Ok(doc.to_string())
             }
             ["scheduler", "repin", key] => {
-                let r = self.repin.as_ref().ok_or_else(|| RuntimeError::refused("this scheduler re-pins nothing"))?;
+                let r = self
+                    .repin
+                    .as_ref()
+                    .ok_or_else(|| RuntimeError::refused("this scheduler re-pins nothing"))?;
                 let answer = r.request(key).map_err(RuntimeError::refused)?;
                 // A pinned key told unchanged needs its turn too: the tasks that read it are woken.
-                if answer["state"] == "pending" || (answer["state"] == "unchanged" && r.held(key).is_some()) {
-                    let id = format!("{}/{}/{}/{key}", crate::repin::WANTED, self.clock.now_ms(), self.seq.fetch_add(1, Ordering::SeqCst));
-                    (self.submit)(&id, crate::repin::STREAM, EventKind::new(crate::repin::WANTED, key)).map_err(RuntimeError::new)?;
+                if answer["state"] == "pending"
+                    || (answer["state"] == "unchanged" && r.held(key).is_some())
+                {
+                    let id = format!(
+                        "{}/{}/{}/{key}",
+                        crate::repin::WANTED,
+                        self.clock.now_ms(),
+                        self.seq.fetch_add(1, Ordering::SeqCst)
+                    );
+                    (self.submit)(
+                        &id,
+                        crate::repin::STREAM,
+                        EventKind::new(crate::repin::WANTED, key),
+                    )
+                    .map_err(RuntimeError::new)?;
                 }
                 Ok(answer.to_string())
             }
             ["scheduler", "running", key] => {
-                let r = self.repin.as_ref().ok_or_else(|| RuntimeError::refused("this scheduler re-pins nothing"))?;
-                r.held(key).ok_or_else(|| RuntimeError::refused(format!("{key} is not a key the scheduler pins per task")))
+                let r = self
+                    .repin
+                    .as_ref()
+                    .ok_or_else(|| RuntimeError::refused("this scheduler re-pins nothing"))?;
+                r.held(key).ok_or_else(|| {
+                    RuntimeError::refused(format!("{key} is not a key the scheduler pins per task"))
+                })
             }
             ["scheduler", "state", task] => {
                 let no_state = || RuntimeError::refused(format!("{task} carries no state yet"));
-                let row = self.board.with(|s| s.tasks.iter().find(|t| t.name == *task).map(|t| t.state.as_ref().map(|c| c.body.clone()))).ok_or_else(no_state)?;
-                row.ok_or_else(|| RuntimeError::refused(format!("no task {task}")))?.ok_or_else(no_state)
+                let row = self
+                    .board
+                    .with(|s| {
+                        s.tasks
+                            .iter()
+                            .find(|t| t.name == *task)
+                            .map(|t| t.state.as_ref().map(|c| c.body.clone()))
+                    })
+                    .ok_or_else(no_state)?;
+                row.ok_or_else(|| RuntimeError::refused(format!("no task {task}")))?
+                    .ok_or_else(no_state)
             }
             ["scheduler", "look", args @ ..] => self.look(args),
             ["scheduler", "halt", reason @ ..] => self.gate(SCHEDULER_HALTED, &reason.join(" ")),
@@ -339,4 +378,61 @@ pub fn spawn_control(
             }
         })
         .map_err(|e| format!("control thread: {e}"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::programs::{Binaries, Hosted};
+
+    #[test_id(ti7y7zu)]
+    #[test]
+    fn the_programs_verb_and_the_status_document_list_a_program_whose_binary_is_absent_as_stopped()
+    {
+        let bin = testkit::TempDir::new("status-programs");
+        let host = Hosted::new(
+            ["source-fixture".to_string(), "worker-fixture".to_string()],
+            Arc::new(Binaries(bin.path().to_path_buf())),
+        );
+        assert_eq!(host.start().len(), 2);
+        let control = Control::new(
+            Arc::new(StatusBoard::default()),
+            Arc::new(|_, _, _| Ok(())),
+            Arc::new(runtime::ports::WallClock),
+        )
+        .with_programs(Some(Arc::new(host)));
+        let said = control
+            .respond(&["scheduler".into(), "programs".into()])
+            .unwrap();
+        let rows: serde_json::Value = serde_json::from_str(&said).unwrap();
+        let kinds: Vec<_> = rows
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|r| {
+                (
+                    r["name"].as_str().unwrap(),
+                    r["kind"].as_str().unwrap(),
+                    r["state"].as_str().unwrap(),
+                )
+            })
+            .collect();
+        assert_eq!(
+            kinds,
+            [
+                ("source-fixture", "source", "stopped"),
+                ("worker-fixture", "worker", "stopped")
+            ]
+        );
+        assert!(
+            rows[0]["how"]
+                .as_str()
+                .unwrap()
+                .contains("could not be started"),
+            "{said}"
+        );
+        assert!(
+            rows[0]["since"].as_u64().unwrap() > 0 && rows[0]["observed_at"].as_u64().unwrap() > 0
+        );
+    }
 }

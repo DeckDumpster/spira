@@ -770,6 +770,10 @@ mod tests {
         let State::Stopped(stop) = row.state else {
             panic!("never started");
         };
-        assert!(stop.how.contains("worker-absent could not be started"), "{}", stop.how);
+        assert!(
+            stop.how.contains("worker-absent could not be started"),
+            "{}",
+            stop.how
+        );
     }
 }

@@ -60,6 +60,10 @@ pub const VIEW_HOMES: &[(&str, &str)] = &[
     ("now", "header age"),
     ("decide", "more › questions for you"),
     ("decide_error", "more › questions for you"),
+    (
+        "programs",
+        "more › programs (a line each stopped one, none when all run)",
+    ),
     ("menders", "rounds › menders"),
     ("epics", "more › epics"),
     ("inflight", "rounds › in flight"),
@@ -708,6 +712,12 @@ fn below(p: &Page) -> String {
     } else {
         b.push_str(&plain("<span class=\"n dim\">…</span><span class=k>units</span><span class=\"small dim\">unit history is loading</span>"));
     }
+    for l in &v.programs.lines {
+        b.push_str(&plain(&format!(
+            "<span class=\"n red\">!</span><span class=k>programs</span><span class=\"small red\">{}</span>",
+            esc(l)
+        )));
+    }
     match &v.decide_error {
         Some(e) => b.push_str(&plain(&format!("<span class=\"n red\">?</span><span class=k>questions for you</span><span class=\"small red\">{}</span>", linked(e)))),
         None => b.push_str(&fold("asks", false, &format!("<span class=n>{}</span><span class=k>questions for you</span><span class=\"small dim\">answer in chat or mail</span>", v.decide.len()), &items(&v.decide))),
@@ -821,4 +831,34 @@ pub fn page(p: &Page) -> String {
 
 pub fn fragment(p: &Page) -> String {
     serde_json::json!({ "head": header(p), "main": main_html(p) }).to_string()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn drawn(lines: &[&str]) -> String {
+        let snap = Snapshot::default();
+        let mut view = lcview::view(&snap);
+        view.programs.lines = lines.iter().map(|l| l.to_string()).collect();
+        let flight =
+            Flight::from_snapshot(&cockpit_ops::health::model::Snapshot::parse(""), None, 60);
+        let page = Page {
+            snap: &snap,
+            view: &view,
+            flight: &flight,
+            units: &UnitsState::Pending,
+            now: 0,
+            age_s: 0,
+        };
+        main_html(&page)
+    }
+
+    #[test_id(tusd3bw)]
+    #[test]
+    fn the_overview_names_a_stopped_program_and_adds_no_line_when_all_run() {
+        let stopped = drawn(&["worker-git stopped 2h ago: exit status: 3"]);
+        assert!(stopped.contains("worker-git stopped 2h ago"), "{stopped}");
+        assert!(!drawn(&[]).contains("<span class=k>programs</span>"));
+    }
 }
