@@ -3219,9 +3219,7 @@ impl Machine<'_> {
             && is_first(open, repo)
     }
 
-    /// True when an attribution of this round, head and members already ended with no outcome and
-    /// no input has changed since. An explicit `batcher pause-lift` (the pause this end wrote seen
-    /// standing, now gone, and not lifted by the machine) admits one more attempt.
+    /// An attribution of these inputs already ended with no outcome: only a changed input or a lift by hand admits another.
     pub fn attribution_refused(&mut self, open: &Round, repo: &Repo) -> bool {
         let members: Vec<(String, String)> = open
             .members
@@ -3238,8 +3236,9 @@ impl Machine<'_> {
             return false;
         };
         let standing = repo.paused.as_deref().is_some_and(|p| !p.starts_with("hold:"));
+        let written_and_held = self.rc.paused_on.is_some();
         let entry = &mut self.rc.no_outcome[i];
-        if standing {
+        if standing && written_and_held {
             entry.pause_seen = true;
         }
         if repo.paused.is_none() && entry.pause_seen {

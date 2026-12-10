@@ -305,6 +305,7 @@ fn an_attribution_that_ended_with_no_outcome_is_not_attributed_again_on_the_same
         let d = observed(&carry, red_listed(red_round(), Some(NOW / 1000)));
         assert!(!names(&d).contains(&CORPUS.to_string()), "{:?}", names(&d));
         written += pauses(&d);
+        assert_eq!(rc(&d.carry).pace.pause_lifts, 0);
         carry = d.carry;
     }
     assert_eq!(written, 1);
@@ -339,4 +340,31 @@ fn a_moved_round_head_admits_one_more_attribution() {
     };
     let d = observed(&carry, red_listed(moved, Some(NOW / 1000)));
     assert_eq!(leg_asked(&d, CORPUS).why, ATTRIBUTE);
+}
+
+#[test_id(txq5n9d)]
+#[test]
+fn changed_members_admit_one_more_attribution() {
+    let (carry, _) = ended_with_no_outcome();
+    let changed = Round {
+        members: vec!["b1".into(), "b2".into()],
+        tips: vec!["tip-b1".into(), "tip-b2".into()],
+        ..red_round()
+    };
+    let d = observed(&carry, red_listed(changed, Some(NOW / 1000)));
+    assert_eq!(leg_asked(&d, CORPUS).why, ATTRIBUTE);
+}
+
+
+#[test_id(tp1v7ub)]
+#[test]
+fn a_pause_the_machine_lifted_itself_does_not_admit_another_attribution() {
+    let (carry, _) = ended_with_no_outcome();
+    let late = NOW / 1000 - 1000;
+    let lifting = observed(&carry, red_listed(red_round(), Some(late)));
+    assert!(lifting.effects.iter().any(|e| matches!(e, Effect::Request(r) if r.name == PAUSE)));
+    assert!(!names(&lifting).contains(&CORPUS.to_string()));
+    let after = observed(&lifting.carry, red_listed(red_round(), None));
+    assert!(!names(&after).contains(&CORPUS.to_string()), "{:?}", names(&after));
+    assert_eq!(pauses(&after), 0);
 }
