@@ -269,6 +269,20 @@ fn leg_batch(carry: &Carry, ran: &UnitRan) -> Option<(String, String)> {
     })
 }
 
+/// An attribution leg's exit 0 read from the unit's facts: the facts carry no capture, and the
+/// outcome line only the leg's own `unit.ran` brings is what judges the round.
+fn exit_zero_of_attribution(carry: &Carry, ran: &UnitRan) -> bool {
+    let Some(key) = ran.key_for(NAME) else {
+        return false;
+    };
+    ran.exit == unit_model::Exit::Code(0)
+        && carry.repos.values().any(|rc| {
+            rc.rounds()
+                .iter()
+                .any(|r| r.leg.as_deref() == Some(key.as_str()) && r.state == State::Attributing)
+        })
+}
+
 /// What names a request in the carry: an answer names its request by effect and input.
 fn flight_key(effect: &str, input: &str) -> String {
     format!("{effect}:{}", digest(input))
@@ -440,6 +454,9 @@ impl Decide {
         let name = asked.name.as_str();
         let mut decision = match (name, outcome) {
             (UNIT_FACTS, Outcome::Succeeded(body)) => match ran_from_facts(&asked.input, body) {
+                Some(ran) if exit_zero_of_attribution(&input.carried.carry, &ran) => {
+                    self.unchanged(input)
+                }
                 Some(ran) => self.ran(input, &ran, &RanOutput::default()),
                 None => self.unchanged(input),
             },
