@@ -10,6 +10,7 @@ pub mod claim;
 pub mod endpass;
 pub mod expired;
 pub mod gitport;
+pub mod handed;
 pub mod io;
 pub mod judge;
 pub mod opts;
@@ -98,6 +99,7 @@ pub fn env_from_cfg(home: PathBuf, run: PathBuf, round_vm: Option<PathBuf>) -> R
     Ok(Env {
         lc_rows: Default::default(),
         lc_handed: Default::default(),
+        handed: Default::default(),
         home: home.clone(),
         run: run.clone(),
         queue_dir: PathBuf::from(cfg("SPIRA_QUEUE_DIR")?),

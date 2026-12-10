@@ -84,6 +84,7 @@ fn a_registry_bead_the_lifecycle_reports_landed_is_cleared() {
         repos: [(R.to_string(), pooled(&[]))].into(),
         now_ms: NOW,
         registry_landed: landed,
+        ..Snapshot::default()
     };
     let d = turn(
         snapshot_answer(snap(vec!["x1".into(), "x2".into()])),

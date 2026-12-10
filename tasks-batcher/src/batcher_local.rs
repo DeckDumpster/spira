@@ -14,8 +14,8 @@
 //!
 //! Probe `batcher.local.observe` (deadline 10 s) returns one snapshot per admitted repo, from:
 //!
-//! - **LcClient (S7a):** `list --state SUBMITTED,CERTIFIED` — pool and `sifted_tip` (`io.rs:212`, `:928-937`); `list --ids` for blockers (`io.rs:221`); `show <id>` for `stack` and the gate-red mark (`io.rs:244`, `:1614-1626`); `plan items --full --ids` for title, priority and dependencies (`io.rs:372-377`); `plan items --external-prefix basefail:<repo>:` (`io.rs:495`).
-//! - **Round projection (S7b):** the open round id, members, head, worktree and phase, read in-process from the store's watched projection (`store_view`, `io::open_rounds`), no `queue round status` — and whether a `round certify` holds the round (`certify-<batch>.lock`, `io.rs:2316-2327`). The snapshot carries the "driven" bit from the projection.
+//! - **LcClient (S7a):** `list --state SUBMITTED,CERTIFIED` — pool and `sifted_tip` (`io.rs:212`, `:928-937`); `list --ids` for blockers, `stack` and the gate-red mark, and the round reads (`list --batches`, one `--batch <id>` for each carried round), all declared as facts and handed in (`batcher_cut::handed`), never read by the probe; `plan items --full --ids` for title, priority and dependencies (`io.rs:372-377`); `plan items --external-prefix basefail:<repo>:` (`io.rs:495`).
+//! - **Round projection (S7b):** the open round id, members, head, worktree and phase, read from the `list --batches` fact (`io::open_rounds`), no `queue round status` — and whether a `round certify` holds the round (`certify-<batch>.lock`, `io.rs:2316-2327`). The snapshot carries the "driven" bit from the projection.
 //! - **Config (S10), pinned:** the repo registry (`io.rs:135`; `spira_config::repos`), and the keys below.
 //! - Git is read at the edge (allowed child): branch tips `for-each-ref refs/heads/spira/*` (`io.rs:394-412`).
 //! - Raw files read today become **carried state**, not observe: `run/rounds-pace/<repo>/{state,pause,refusals}` (`pace.rs:166-194`, `:227`), `queue/<repo>/{base-moved,local-verdict}` (`io.rs:641`, `:1356-1373`, `:1434`, `:1815`), conflict streaks (`io.rs:793-817`). The scoped stop (`spira_config::scoped_stop::stop_for`, `main.rs:227`) is read through the world store verb (unverified that one exists).
@@ -467,6 +467,13 @@ pub mod edge {
         {
             *env.lc_handed.lock().unwrap_or_else(|e| e.into_inner()) = Some(rows);
         }
+        let handed = std::sync::Arc::new(batcher_cut::handed::Handed::new(
+            asked.batches.as_deref(),
+            asked.rows.as_deref(),
+            &asked.rows_for,
+            &asked.shown,
+        ));
+        *env.handed.lock().unwrap_or_else(|e| e.into_inner()) = Some(handed.clone());
         let reg = io::registry(&env);
         let mut snap = Snapshot {
             now_ms: asked.now_ms,
@@ -495,6 +502,9 @@ pub mod edge {
             snap.repos.insert(name.clone(), seen);
         }
         snap.registry_landed = registry_landed(&env);
+        snap.rows_asked = handed.asked();
+        snap.rows_covered = handed.covered();
+        *env.handed.lock().unwrap_or_else(|e| e.into_inner()) = None;
         json(&snap)
     }
 
@@ -786,13 +796,9 @@ pub mod edge {
             .filter_map(|r| r.batch)
             .filter(|b| !seen.open_rounds().any(|o| &o.id == b))
             .filter_map(|b| {
-                let shown = io::lcq_held(env, &["show-batch", &b])
-                    .ok()
-                    .and_then(|out| serde_json::from_str::<serde_json::Value>(&out).ok());
-                match shown
-                    .as_ref()
-                    .and_then(|v| v.get("state"))
-                    .and_then(|s| s.as_str())
+                match io::handed(env)
+                    .and_then(|h| h.round_state(&b))
+                    .as_deref()
                 {
                     Some("LANDED") => Some((b, true)),
                     Some("ABANDONED") => Some((b, false)),
