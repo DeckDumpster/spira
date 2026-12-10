@@ -3,15 +3,25 @@
 
 use std::path::{Path, PathBuf};
 
-use deciders::publish::{Push, Pushed};
 use runtime::EffectSpec;
+use serde::Deserialize;
 use spira_config::local_pass::{self, Kind};
 
 use super::{hosted, World};
 
 const REPO: &str = "fixture-home";
 
+/// What the program answers, as far as these tests read it.
+#[derive(Debug, Default, Deserialize)]
+#[serde(default)]
+struct Pushed {
+    outcome: String,
+    command: String,
+}
+
 struct Fixture {
+    /// Holds the temporary directory the other fields live in.
+    _world: World,
     program: runtime_host::programs::Hosted,
     remote: PathBuf,
     checkout: PathBuf,
@@ -85,6 +95,7 @@ fn fixture() -> Fixture {
     local_pass::record(&run, Kind::FullSuite, &c, "test", "now").unwrap();
     Fixture {
         program: hosted(&world, true),
+        _world: world,
         remote,
         checkout,
         second,
@@ -123,6 +134,12 @@ impl Fixture {
             .unwrap_or(0)
     }
 
+    fn settled_record(&self) -> String {
+        let dir = self.queue.join(REPO).join("published");
+        let file = std::fs::read_dir(dir).unwrap().flatten().next().unwrap();
+        std::fs::read_to_string(file.path()).unwrap()
+    }
+
     fn push_lines(&self) -> usize {
         std::fs::read_to_string(self.run.join("landing.log"))
             .unwrap_or_default()
@@ -155,7 +172,7 @@ fn a_plan_whose_remote_moved_to_another_ancestor_of_the_head_writes_nothing() {
     assert_eq!(f.remote_tip(), f.a);
     f.moved_by_the_second_clone(&f.b);
     let said = f.push_forge(&f.plan(&f.a, &f.c)).unwrap();
-    assert_eq!(said.outcome, Push::Dropped, "{said:?}");
+    assert_eq!(said.outcome.as_str(), "dropped", "{said:?}");
     assert_eq!(
         f.remote_tip(),
         f.b,
@@ -170,7 +187,7 @@ fn a_plan_the_landing_ref_the_lane_or_the_evidence_has_left_writes_nothing() {
     let f = fixture();
     let d = commit(&f.checkout, "d", "spira: land sp-d");
     let said = f.push_forge(&f.plan(&f.a, &f.c)).unwrap();
-    assert_eq!(said.outcome, Push::Dropped, "{said:?}");
+    assert_eq!(said.outcome.as_str(), "dropped", "{said:?}");
     assert_eq!(
         f.remote_tip(),
         f.a,
@@ -189,13 +206,13 @@ fn a_plan_the_landing_ref_the_lane_or_the_evidence_has_left_writes_nothing() {
     )
     .unwrap();
     let said = f.push_forge(&f.plan(&f.a, &f.c)).unwrap();
-    assert_eq!(said.outcome, Push::Held, "{said:?}");
+    assert_eq!(said.outcome.as_str(), "held", "{said:?}");
     assert_eq!(f.remote_tip(), f.a);
 
     let f = fixture();
     std::fs::remove_file(f.run.join("local-pass/full-suite").join(&f.c)).unwrap();
     let said = f.push_forge(&f.plan(&f.a, &f.c)).unwrap();
-    assert_eq!(said.outcome, Push::Missing, "{said:?}");
+    assert_eq!(said.outcome.as_str(), "missing", "{said:?}");
     assert!(said.command.contains("evidence-full-suite"), "{said:?}");
     assert_eq!(f.remote_tip(), f.a);
     assert_eq!(f.settled_records(), 0);
@@ -239,26 +256,28 @@ fn a_current_plan_moves_the_remote_to_the_head_and_is_settled_once_and_a_head_wi
 ) {
     let f = fixture();
     let said = f.push_forge(&f.plan(&f.a, &f.c)).unwrap();
-    assert_eq!(said.outcome, Push::Settled, "{said:?}");
+    assert_eq!(said.outcome.as_str(), "settled", "{said:?}");
     assert_eq!(f.remote_tip(), f.c);
     assert_eq!((f.settled_records(), f.push_lines()), (1, 1));
-    assert_eq!(
-        queue::direct::settled_of(&f.queue, REPO),
-        [queue::direct::Settled {
-            repo: REPO.into(),
-            remote: "origin".into(),
-            branch: "main".into(),
-            from: f.a.clone(),
-            to: f.c.clone(),
-        }]
-    );
+    let record = f.settled_record();
+    for (key, want) in [
+        ("repo", REPO),
+        ("remote", "origin"),
+        ("branch", "main"),
+        ("from", f.a.as_str()),
+        ("to", f.c.as_str()),
+    ] {
+        assert!(
+            record.contains(&format!("{key}={want}\n")),
+            "{key} in {record}"
+        );
+    }
 
     let f = fixture();
     let lint = f.landed_by_lint("d");
     let said = f.push_forge(&f.plan(&f.a, &lint)).unwrap();
     assert_eq!(
-        said.outcome,
-        Push::Settled,
+        said.outcome, "settled",
         "a head landed by lint over a pass: {said:?}"
     );
     assert_eq!(f.remote_tip(), lint);
@@ -266,7 +285,7 @@ fn a_current_plan_moves_the_remote_to_the_head_and_is_settled_once_and_a_head_wi
     let f = fixture();
     let ungated = commit(&f.checkout, "e", "spira: land sp-e");
     let said = f.push_forge(&f.plan(&f.a, &ungated)).unwrap();
-    assert_eq!(said.outcome, Push::Missing, "{said:?}");
+    assert_eq!(said.outcome.as_str(), "missing", "{said:?}");
     assert_eq!(f.remote_tip(), f.a);
     assert_eq!(f.settled_records(), 0);
 }
@@ -280,12 +299,12 @@ fn an_update_whose_reply_was_lost_is_settled_once_by_reading_the_remote_and_neve
     let plan = f.plan(&f.a, &f.c);
     let first = f.push_forge(&plan);
     assert!(
-        first.is_ok_and(|p| p.outcome == Push::Settled),
+        first.is_ok_and(|p| p.outcome == "settled"),
         "the remote took it"
     );
     for _ in 0..2 {
         let again = f.push_forge(&plan).unwrap();
-        assert_eq!(again.outcome, Push::Settled, "{again:?}");
+        assert_eq!(again.outcome.as_str(), "settled", "{again:?}");
     }
     assert_eq!(f.remote_tip(), f.c);
     assert_eq!(Fixture::updates(&count), 1, "no second update");
@@ -300,7 +319,7 @@ fn an_update_whose_reply_was_lost_is_settled_once_by_reading_the_remote_and_neve
     assert_eq!((Fixture::updates(&count), f.settled_records()), (1, 0));
     for _ in 0..2 {
         let said = f.push_forge(&f.plan(&f.a, &f.c)).unwrap();
-        assert_eq!(said.outcome, Push::Settled, "{said:?}");
+        assert_eq!(said.outcome.as_str(), "settled", "{said:?}");
     }
     assert_eq!(Fixture::updates(&count), 1, "no second update");
     assert_eq!((f.settled_records(), f.push_lines()), (1, 1));
