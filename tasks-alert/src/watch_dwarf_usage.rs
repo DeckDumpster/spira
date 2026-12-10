@@ -165,10 +165,10 @@ pub fn push(samples: &[Sample], exporter: &dyn Exporter, at: SystemTime) -> Resu
     ))
 }
 
-/// `watch.dwarf_usage.sample`, which the host program runs: the live host under `run_dir`, pushed to `endpoint`.
-pub fn sample(run_dir: &std::path::Path, endpoint: Option<&str>) -> Result<String, String> {
+/// `watch.dwarf_usage.sample`, which the host program runs: the host under `roots`, pushed to `endpoint`.
+pub fn sample(roots: &usage::Roots, endpoint: Option<&str>) -> Result<String, String> {
     let sink = MetricsSink::for_component(endpoint, "spira-runtime");
-    push(&usage::sample(&usage::Roots::live(run_dir)), &sink, SystemTime::now())
+    push(&usage::sample(roots), &sink, SystemTime::now())
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

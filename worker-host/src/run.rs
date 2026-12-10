@@ -76,11 +76,11 @@ pub const TABLE: &[(&str, Runner)] = &[
         watch_store_unit::observe(env.units.as_deref())
     }),
     (watch_dwarf_usage::SAMPLE, |env, _input| {
-        watch_dwarf_usage::sample(&env.run_dir, env.metrics_endpoint.as_deref())
+        watch_dwarf_usage::sample(&env.usage_roots, env.metrics_endpoint.as_deref())
     }),
     (watch_unit_usage::SAMPLE, |env, _input| {
         watch_unit_usage::sample(
-            &env.run_dir,
+            &env.usage_roots,
             env.metrics_endpoint.as_deref(),
             &env.unit_usage,
         )
@@ -88,7 +88,9 @@ pub const TABLE: &[(&str, Runner)] = &[
     (watch_backup_age::OBSERVE, |_env, _input| {
         watch_backup_age::observe()
     }),
-    (incident_probe::OBSERVE, |_env, _input| incident_probe::observe()),
+    (incident_probe::OBSERVE, |_env, _input| {
+        incident_probe::observe()
+    }),
     (design_asks::OBSERVE, |env, _input| {
         Watched(&env.world()).design_asks_snapshot()
     }),
@@ -205,7 +207,7 @@ mod tests {
     #[derive(Default)]
     struct Outboxes {
         files: BTreeMap<String, String>,
-        acked: Mutex<Vec<String>>,
+        acked: Arc<Mutex<Vec<String>>>,
     }
 
     impl filings_collect::World for Outboxes {
@@ -216,7 +218,10 @@ mod tests {
             self.files.get(name).cloned().ok_or(format!("no {name}"))
         }
         fn ack(&self, h: &filings_collect::Host, name: &str) -> Result<(), String> {
-            self.acked.lock().unwrap().push(format!("{}/{name}", h.name));
+            self.acked
+                .lock()
+                .unwrap()
+                .push(format!("{}/{name}", h.name));
             Ok(())
         }
         fn is_open(&self, id: &str) -> Result<bool, String> {
@@ -245,13 +250,24 @@ mod tests {
             overrides_dir: root.join("overrides"),
             units: Some(units.clone()),
             proc: Arc::new(NoProc),
-            calling: Box::new(Calls { run, home }),
+            calling: Box::new(Calls {
+                run: run.clone(),
+                home,
+            }),
             exec: Box::new(|_, _| unreachable!("no work request is run here")),
             overrides_held: Default::default(),
             wiki: root.join("wiki"),
             mail: root.join("mail"),
             ask_label: "ask".into(),
             metrics_endpoint: None,
+            usage_roots: runtime::usage::Roots {
+                cgroup: root.join("cgroup"),
+                proc_dir: root.join("proc"),
+                sys: root.join("sys"),
+                run_dir: run.clone(),
+                bases: vec![],
+                tmp: root.join("tmp"),
+            },
             unit_usage: Default::default(),
             filings: Box::new(Outboxes::default()),
         }
@@ -415,6 +431,93 @@ mod tests {
                 ]
                 .into(),
             }
+        );
+    }
+
+    #[test_id(t4bqhqe)]
+    #[test]
+    fn a_filings_ack_moves_the_named_filing_through_the_outbox_port_and_answers_where_it_was() {
+        let root = testkit::TempDir::new("host-filings-ack");
+        let units = Arc::new(Started::default());
+        let mut e = env(root.path(), &units);
+        let acked = Arc::new(Mutex::new(vec![]));
+        e.filings = Box::new(Outboxes {
+            acked: acked.clone(),
+            ..Default::default()
+        });
+        let ack = intake_filings::Ack {
+            host: intake_filings::Host {
+                name: "h".into(),
+                ssh: "ssh-h".into(),
+                home: HOSTS.rsplit(':').next().unwrap().into(),
+            },
+            name: "a.json".into(),
+        };
+        let said = run(
+            &e,
+            intake_filings::ACK,
+            &serde_json::to_string(&ack).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(said, "h/a.json");
+        assert_eq!(*acked.lock().unwrap(), ["h/a.json"]);
+    }
+
+    /// The user manager's cgroup under `root`, its CPU counter at `usec`.
+    fn manager_at(root: &Path, usec: u64) {
+        let manager = root.join("cgroup/user.slice/user@7.service");
+        std::fs::create_dir_all(&manager).unwrap();
+        std::fs::write(manager.join("cpu.stat"), format!("usage_usec {usec}\n")).unwrap();
+        std::fs::create_dir_all(root.join("proc/self")).unwrap();
+        std::fs::write(
+            root.join("proc/self/cgroup"),
+            "0::/user.slice/user@7.service/app.slice/spira.service\n",
+        )
+        .unwrap();
+    }
+
+    #[test_id(tqrjwlo)]
+    #[test]
+    fn a_second_unit_sample_adds_the_increase_over_the_counters_the_first_left_in_the_program() {
+        let root = testkit::TempDir::new("host-unit-usage");
+        let units = Arc::new(Started::default());
+        let e = env(root.path(), &units);
+        manager_at(root.path(), 1_000_000);
+        let first = run(&e, watch_unit_usage::SAMPLE, "").unwrap_err();
+        assert!(
+            first.contains("metrics endpoint is not configured"),
+            "{first}"
+        );
+        manager_at(root.path(), 4_000_000);
+        run(&e, watch_unit_usage::SAMPLE, "").unwrap_err();
+        let series = e
+            .unit_usage
+            .lock()
+            .unwrap()
+            .series(std::time::SystemTime::UNIX_EPOCH);
+        let total = series
+            .iter()
+            .find(|s| {
+                s.name == watch_unit_usage::CPU_SECONDS
+                    && s.labels.iter().any(|(k, v)| k == "class" && v == "_total")
+            })
+            .unwrap();
+        assert_eq!(total.value, 3.0);
+    }
+
+    #[test_id(tw6wg5k)]
+    #[test]
+    fn a_design_asks_observe_reads_the_wiki_the_program_was_given() {
+        let root = testkit::TempDir::new("host-design-asks");
+        let units = Arc::new(Started::default());
+        let e = env(root.path(), &units);
+        let said = run(&e, design_asks::OBSERVE, "").unwrap();
+        let snap: design_asks::Snapshot = serde_json::from_str(&said).unwrap();
+        let why = snap.failure.unwrap();
+        let projects = e.wiki.join("wiki/projects");
+        assert!(
+            why.contains(&format!("{} is not a directory", projects.display())),
+            "{why}"
         );
     }
 

@@ -243,16 +243,16 @@ fn thread_cpu_ns() -> u64 {
     runtime::ports::thread_cpu_us().unwrap_or(0) * 1_000
 }
 
-/// `watch.unit_usage.sample`, which the host program runs: the live host's units under `run_dir`
-/// into `tracker`, the program's own, and its totals pushed to `endpoint`. The thread's cost of
-/// this sample, the push included, is added to the totals the next one pushes.
+/// `watch.unit_usage.sample`, which the host program runs: the units under `roots` into
+/// `tracker`, the program's own, and its totals pushed to `endpoint`. The thread's cost of this
+/// sample, the push included, is added to the totals the next one pushes.
 pub fn sample(
-    run_dir: &std::path::Path,
+    roots: &usage::Roots,
     endpoint: Option<&str>,
     tracker: &Mutex<Tracker>,
 ) -> Result<String, String> {
     let before = thread_cpu_ns();
-    let rows = usage::units(&usage::Roots::live(run_dir));
+    let rows = usage::units(roots);
     let mut tracker = tracker.lock().unwrap_or_else(|p| p.into_inner());
     let sink = MetricsSink::for_component(endpoint, "spira-runtime");
     let pushed = push(&mut tracker, &rows, &sink, SystemTime::now());

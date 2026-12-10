@@ -23,6 +23,8 @@ pub struct Env {
     pub mail: PathBuf,
     pub ask_label: String,
     pub metrics_endpoint: Option<String>,
+    /// Where the samplers read the cgroup counters, the process table and the disks.
+    pub usage_roots: runtime::usage::Roots,
     /// The unit counters the previous `watch.unit_usage.sample` saw, and the totals so far.
     pub unit_usage: Mutex<tasks_alert::watch_unit_usage::Tracker>,
     /// The filing hosts' outboxes, over ssh, and the store's beads.
@@ -44,6 +46,7 @@ impl Env {
             mail: PathBuf::from(spira_config::process::cfg("SPIRA_MAIL")?),
             ask_label: spira_config::process::cfg("SPIRA_ASK_LABEL")?,
             metrics_endpoint: spira_config::process::metrics_endpoint(),
+            usage_roots: runtime::usage::Roots::live(&run_dir),
             unit_usage: Mutex::default(),
             overrides_dir: PathBuf::from(spira_config::process::cfg("SPIRA_OVERRIDES")?),
             calling: Box::new(ProcessCalling(run_dir.clone())),
