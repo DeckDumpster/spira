@@ -8,6 +8,15 @@ the hold a tip earns by ending without a verdict twice), the VM pool's section
 rebase-stale, redrive and stopping a round's scopes; land, promote, eject, abandon and pause; and
 a forge batch's opening, arming and shots. Their legs start here as transient units.
 
+It also runs the landing chain's outside work: `sift`'s observe, base fetch and send-back (with
+its log copy); `landing`'s observe, fetch, deliveries, reopen, event, rebase, confine, force-push
+and pull-request create and automerge; `publish`'s observe, pushes, pull-request create and close,
+run cancel and rerun, CI start, record, retire and settle; and `queue.step`'s observe, forge read,
+push, pull-request close, run cancel and rerun, the record, and the queue binary's judgement,
+eject, reconcile and sweep units. The scheduler keeps what only writes the store, sends mail or
+publishes a `pr/` topic, and hands the publisher the open topics an observe's input carries before
+sending it here.
+
 `program.json` names the effects it runs. A task requests one by its own name; the scheduler sends
 it here as one message, under the effect's own deadline, and turns the reply into the effect's
 outcome. A program that is not running, or answers past the deadline, fails the request naming

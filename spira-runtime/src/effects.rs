@@ -40,8 +40,6 @@ pub struct Effects {
     pub refs: spira_pub::refs::RefBus,
     /// The publishers of `pr/<repo>/<n>`, one per task that reads a pull request.
     pub pr_topics: runtime_host::pr_topics::PrPublishers,
-    /// What publish last read from each repo's forge.
-    pub publish_kept: tasks_landing::publish::edge::Kept,
     /// intake.gh's `issue/<repo>/<n>` publisher, built at its first use, as each of `pr_topics` is.
     pub issue_topics: OnceLock<Option<runtime_host::resident_topics::ResidentTopics>>,
     /// Asked once: a down broker must not make every observe wait out the connect deadline.
@@ -61,6 +59,9 @@ impl EffectRunner for Effects {
         if programs.is_some_and(|p| runtime::programs::route(p, spec, 0).is_some()) {
             // The publisher lives here, so what a row last published is held here too.
             self.watch_track(&spec.input);
+            if let Some((task, open)) = runtime_host::pr_topics::tracked_in(spec) {
+                self.pr_topics.track(task, open);
+            }
             let said = runtime_host::programs::ask(programs, spec);
             if let Ok(answer) = &said {
                 self.unit_moved(spec, answer);

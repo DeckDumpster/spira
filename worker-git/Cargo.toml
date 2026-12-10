@@ -5,7 +5,7 @@ version = "0.1.0"
 edition = "2021"
 publish = false
 autotests = false
-description = "worker-git — the worker program that moves gate jobs through the gate queue, reads branch tips, reads and publishes the VM pool's section, and runs the batchers' fetches, assemblies, legs, landings and forge batches for the scheduler: it blocks on a local socket, runs one effect per message and exits when the scheduler is gone."
+description = "worker-git — the worker program that moves gate jobs through the gate queue, reads branch tips, reads and publishes the VM pool's section, runs the batchers' fetches, assemblies, legs, landings and forge batches, and runs the landing chain's fetches, pushes, pull-request calls, queue records and queue units for the scheduler: it blocks on a local socket, runs one effect per message and exits when the scheduler is gone."
 
 [package.metadata.spira]
 test-bins = ["worker-git"]
@@ -25,10 +25,11 @@ path = "tests/it/main.rs"
 required-features = ["integration"]
 
 [features]
-integration = ["spira-test-id/integration", "testkit/integration", "landing-pass/integration", "ports/integration", "round-vm/integration", "runtime/integration", "spira-config/integration", "spira-otel/integration", "spira-pub/integration", "spira-store/integration", "tasks-sentinel/integration", "tasks-sweeps/integration", "batcher-cut/integration", "mail/integration", "tasks-batcher/integration", "tasks-reconcile/integration", "spira-runtime/integration", "runtime-host/integration"]
+integration = ["spira-test-id/integration", "testkit/integration", "landing-pass/integration", "ports/integration", "round-vm/integration", "runtime/integration", "spira-config/integration", "spira-otel/integration", "spira-pub/integration", "spira-store/integration", "tasks-sentinel/integration", "tasks-sweeps/integration", "batcher-cut/integration", "mail/integration", "tasks-batcher/integration", "tasks-reconcile/integration", "spira-runtime/integration", "runtime-host/integration", "forge/integration", "tasks-landing/integration"]
 
 [dependencies]
 batcher-cut = { path = "../batcher-cut" }
+forge = { path = "../forge" }
 landing-pass = { path = "../landing-pass" }
 mail = { path = "../mail" }
 ports = { path = "../ports" }
@@ -40,6 +41,7 @@ spira-otel = { path = "../spira-otel" }
 spira-pub = { path = "../spira-pub" }
 spira-store = { path = "../spira-store" }
 tasks-batcher = { path = "../tasks-batcher" }
+tasks-landing = { path = "../tasks-landing" }
 tasks-reconcile = { path = "../tasks-reconcile" }
 tasks-sentinel = { path = "../tasks-sentinel" }
 tasks-sweeps = { path = "../tasks-sweeps" }
