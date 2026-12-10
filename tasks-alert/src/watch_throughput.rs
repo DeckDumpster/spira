@@ -2,10 +2,10 @@
 //! decider contract with the batchers' carries as declared facts; here are the runners that read
 //! the landings for it and file, close and clear what it asks.
 //!
-//! The observe keeps its store reads, each chained on an earlier answer: the live rows (`list
-//! --state`), the idle prerequisites' rows (`list --ids`, ids from the live rows), the day's
-//! rounds (`list --batches --window`), a stalled bead's hold releases (`history`, per bead that
-//! would stall its repo), and the round records' batches (`show-batch`, `open_batches`).
+//! The store reads its decision rests on are the decider's declared facts: the live rows, the idle
+//! prerequisites' rows and the day's rounds. The observe reads what lies outside them: the landing
+//! refs, the round record files (`show-batch`, `open_batches`) and, for the beads the decider names,
+//! their hold releases (`history`).
 
 use std::collections::BTreeMap;
 
@@ -83,16 +83,19 @@ fn tune(env: &mut incident::intake::Env, reference: String) {
 
 // ---- the task's row ----
 
+/// The store prefixes whose change wakes the row, and the ones its declared reads and its observe look at.
+pub const READS: task_kernel::Reads = task_kernel::Reads::Looks {
+    wakes: &["lifecycle/", "batches/", "deliveries/", "planning/"],
+    looks: &["locks/lifecycle/", "readiness/", "incidents/", "history/"],
+};
+
 /// This task's row for a host whose settings are `S` and whose effects are `E`.
 pub struct Row<S, E>(std::marker::PhantomData<(S, E)>);
 
 impl<S: task_kernel::Settings + 'static, E: crate::Host> Row<S, E> {
     pub const TASK: task_kernel::Task<S, E> = task_kernel::Task {
         name: NAME,
-        reads: task_kernel::Reads::Looks {
-            wakes: &["lifecycle/", "batches/", "deliveries/", "planning/"],
-            looks: &["locks/lifecycle/", "readiness/", "incidents/", "history/"],
-        },
+        reads: READS,
         plane: runtime::Plane::Work,
         signal: &[],
         boot,
@@ -138,6 +141,29 @@ mod tests {
             .map(|k| (k.to_string(), "60".to_string()))
             .chain([("SPIRA_THROUGHPUT_STALL_SECS".to_string(), stall.to_string())])
             .collect()
+    }
+
+    /// The store's rows for a stalled `b1` behind the live `dep`.
+    struct Rows;
+
+    impl runtime::facts::FactSource for Rows {
+        fn fetch(&self, _: &str, asks: &[decider::Ask]) -> Result<decider::Facts, String> {
+            let rows = |fact: &str| match fact {
+                LIVE_ROWS => serde_json::json!([
+                    {"bead_id": "b1", "state": "SUBMITTED", "repo": "r", "since": "8000", "holds": "[]", "blocked_by": []},
+                    {"bead_id": "dep", "state": "SUBMITTED", "repo": "q", "since": "9000", "holds": "[]", "blocked_by": []},
+                ]),
+                _ => serde_json::json!([]),
+            };
+            let reads = asks.iter().filter_map(|a| match a {
+                decider::Ask::Read { fact, .. } => Some((fact.clone(), rows(fact).to_string())),
+                _ => None,
+            });
+            Ok(decider::Facts {
+                reads: reads.collect(),
+                ..Default::default()
+            })
+        }
     }
 
     #[derive(Default)]
@@ -193,15 +219,9 @@ mod tests {
     fn stalled_among(among: Vec<Registration>) -> (Vec<String>, TaskRig) {
         let snap = Snapshot {
             readable: true,
-            states: BTreeMap::from([("dep".to_string(), "SUBMITTED".to_string())]),
+            released: BTreeMap::from([("b1".to_string(), None)]),
             landings: vec![RepoLanding {
                 repo: "r".into(),
-                waiting: 1,
-                oldest: Some(Waiting {
-                    bead: "b1".into(),
-                    since: Some(8_000),
-                }),
-                beads: vec!["b1".into()],
                 ..Default::default()
             }],
             ..Default::default()
@@ -212,6 +232,7 @@ mod tests {
         regs.extend(among);
         let mut rig = TaskRig::among(1, regs)
             .unwrap()
+            .with_facts(std::sync::Arc::new(Rows))
             .double(OBSERVE, move |_| Ok(body.clone()))
             .double(FILE, |_| Ok("filed".into()));
         rig.advance(10_000_000).unwrap();
@@ -243,6 +264,15 @@ mod tests {
             .map(|e| e.kind.body.clone())
             .unwrap_or_default();
         assert!(state.contains("b1 waiting on dep (SUBMITTED)"), "{state}");
+    }
+
+    #[test_id(t3zuuuj)]
+    #[test]
+    fn the_decider_parks_a_provisional_member_by_the_reason_the_lifecycle_gives_it() {
+        assert_eq!(
+            deciders::watch_throughput::rows::PARKED_PROVISIONAL,
+            lifecycle::bead::DELIVERED_CERTIFIES_NOTHING
+        );
     }
 
     #[test_id(t3qyyss)]

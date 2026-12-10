@@ -48,13 +48,17 @@
 //! `watch/throughput/event`, not a condition.
 //!
 //! It does no input or output: the observe, the filing, the close and the clear are
-//! `tasks-alert`'s runners. The batchers' refusals arrive as their carries, declared facts.
+//! `tasks-alert`'s runners. The batchers' refusals arrive as their carries, and the live rows, the
+//! idle prerequisites' rows and the day's rounds as declared reads. The prerequisites are read by
+//! the ids the last turn carried: until that read covers every idle prerequisite the turn carries
+//! them and asks the observe again, and no wait is judged on a state not read. A bead that would stall
+//! its repo has its hold releases read by the observe, asked for by name the same way.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use conditions::{resend, settle, Change, Published, Standing};
 use decider::{
-    Ask, Asked, Decider, Decision, Effect, Event, Facts, Input, Outcome, Request, Row, Values,
+    Arg, Ask, Asked, Decider, Decision, Effect, Event, Facts, Input, Outcome, Request, Row, Values,
     PUBLISH,
 };
 use serde::{Deserialize, Serialize};
@@ -62,6 +66,8 @@ pub use watcher_pure::activation::{restart_overrun, Activation};
 use watcher_pure::iso8601::stamp;
 
 pub use watcher_pure::dependency;
+
+pub mod rows;
 
 pub const NAME: &str = "watch.throughput";
 pub const STREAM: &str = "watch.throughput";
@@ -72,6 +78,12 @@ pub const OBSERVE: &str = "watch.throughput.observe";
 pub const FILE: &str = "watch.throughput.file";
 pub const CLEAR: &str = "watch.throughput.clear";
 pub const CLOSE: &str = "watch.throughput.close";
+/// The declared reads: the live rows, the rows of the idle prerequisites the last turn carried, and the day's rounds.
+pub const LIVE_ROWS: &str = "live";
+pub const PREREQUISITES: &str = "prerequisites";
+pub const ROUNDS: &str = "rounds";
+/// Stands for no id until the carry holds the prerequisites to read.
+pub const NO_IDS: &str = "none";
 pub const EFFECTS: &[&str] = &[OBSERVE, FILE, CLEAR, CLOSE, PUBLISH];
 pub const KEYS: &[&str] = &[
     "SPIRA_THROUGHPUT_STALL_SECS",
@@ -83,6 +95,8 @@ pub const KEYS: &[&str] = &[
     "SPIRA_ACTIVATION_STORE_BOUND",
     "SPIRA_ID_PREFIX",
 ];
+/// The span of the rounds read: the day, in seconds.
+const ROUNDS_WINDOW_S: &str = "86400";
 /// The least time between two looks.
 pub const CADENCE_MS: u64 = 60_000;
 pub const DEADLINE_MS: u64 = 60_000;
@@ -271,6 +285,9 @@ pub struct Snapshot {
     /// Bead → its first unlanded prerequisite: the lifecycle row's `blocked_by`, under the batchers' refusals.
     #[serde(default)]
     pub blocked: BTreeMap<String, String>,
+    /// Bead → when its newest hold was lifted, as its `history` reads, for each bead the observe was asked for.
+    #[serde(default)]
+    pub released: BTreeMap<String, Option<u64>>,
 }
 
 /// What `watch.throughput.file` is handed: one stall episode and the incident that names it.
@@ -302,7 +319,7 @@ pub struct Closing {
     pub evidence: String,
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Carry {
     /// BLIND is held and there has been no good read since.
@@ -324,6 +341,26 @@ pub struct Carry {
     /// The conditions standing, in line order, and what is held on the broker for them.
     pub conditions: Vec<Standing>,
     pub published: Published,
+    /// The idle prerequisites the next turn's rows read asks the store for, comma-joined; [`NO_IDS`] for none.
+    pub asking: String,
+}
+
+impl Default for Carry {
+    fn default() -> Self {
+        Carry {
+            blind: false,
+            blind_since_ms: None,
+            restarting: None,
+            stalled: BTreeMap::new(),
+            closing: BTreeMap::new(),
+            halted: String::new(),
+            resumed_at: 0,
+            waiting_on: BTreeMap::new(),
+            conditions: vec![],
+            published: Published::default(),
+            asking: NO_IDS.to_string(),
+        }
+    }
 }
 
 /// The first moment after `now_ms` at which something this snapshot is waiting on lapses: a landing's stall, the blind bound, a passed round's grace, the halt grace, a round leaving the abandon or day window, an activation window.
@@ -776,13 +813,157 @@ pub fn batcher_blocks(facts: Result<&Facts, &str>) -> BTreeMap<String, String> {
         .collect()
 }
 
-/// What the observe is asked: the time, the bounds its windows take, and what is published.
-pub fn observe_input(cfg: &Config, now_ms: u64, published: &Published) -> String {
+/// What the observe is asked: the time, the beads whose hold releases it reads, and what is published.
+pub fn observe_input(now_ms: u64, history: &[String], published: &Published) -> String {
     conditions::asked_with(
-        serde_json::json!({ "now": now_ms / 1000, "abandon_window_s": cfg.abandon_window_s, "stall_s": cfg.stall_s }),
+        serde_json::json!({ "now": now_ms / 1000, "history": history }),
         TAG,
         published,
     )
+}
+
+/// `snap` as a failed store read leaves it: nothing read, the markers the observe saw kept.
+fn store_down(snap: Snapshot, why: String) -> Snapshot {
+    Snapshot {
+        readable: false,
+        store_down: true,
+        why,
+        halt: snap.halt,
+        activated_at: snap.activated_at,
+        activation: snap.activation,
+        maintenance: snap.maintenance,
+        ..Default::default()
+    }
+}
+
+/// How far the declared reads take the observe's snapshot towards a whole one.
+enum Completion {
+    Whole(Box<Snapshot>),
+    /// The prerequisite rows read do not cover these idle prerequisites.
+    Prerequisites(BTreeSet<String>),
+    /// The observe has not read these beads' hold releases.
+    History(Vec<String>),
+}
+
+/// The observe's snapshot, with the counts the declared store reads make.
+fn complete(
+    snap: Snapshot,
+    facts: Result<&Facts, &str>,
+    carry: &Carry,
+    now_ms: u64,
+    cfg: &Config,
+) -> Completion {
+    let down = |snap: Snapshot, why: String| Completion::Whole(Box::new(store_down(snap, why)));
+    let facts = match facts {
+        Ok(f) => f,
+        Err(why) => return down(snap, format!("declared reads: {why}")),
+    };
+    let read = |fact: &str, what: &str| {
+        facts
+            .read(fact)
+            .and_then(rows::listed)
+            .map_err(|e| format!("{what}: {e}"))
+    };
+    let live = match read(LIVE_ROWS, "waiting rows") {
+        Ok(l) => l,
+        Err(e) => return down(snap, e),
+    };
+    let mut states = rows::prerequisite_states(&live);
+    let blocked = rows::store_blocks(&live);
+    let mut waiting = rows::waiting(&live);
+    let idle = rows::idle(&waiting, &blocked, &states);
+    let asked: BTreeSet<String> = carry
+        .asking
+        .split(',')
+        .filter(|id| *id != NO_IDS)
+        .map(str::to_string)
+        .collect();
+    if !idle.is_subset(&asked) {
+        return Completion::Prerequisites(idle);
+    }
+    if !idle.is_empty() {
+        match read(PREREQUISITES, "prerequisite rows") {
+            Ok(rows) => states.extend(
+                rows::prerequisite_states(&rows)
+                    .into_iter()
+                    .filter(|(id, _)| idle.contains(id)),
+            ),
+            Err(e) => return down(snap, e),
+        }
+    }
+    let batches = match read(ROUNDS, "batches") {
+        Ok(b) => b,
+        Err(e) => return down(snap, e),
+    };
+    let now = now_ms / 1000;
+    let mut landings = snap.landings.clone();
+    rows::stamp_landings(&mut landings, &batches);
+    let mut dated = BTreeSet::new();
+    loop {
+        rows::stamp_waiting(&mut landings, &waiting);
+        let next = landings
+            .iter()
+            .filter(|l| is_stalled(l, now_ms, cfg))
+            .filter_map(|l| l.oldest.as_ref())
+            .map(|o| o.bead.clone())
+            .find(|b| !dated.contains(b));
+        let Some(bead) = next else { break };
+        match snap.released.get(&bead) {
+            Some(released) => rows::release(&mut waiting, &bead, *released),
+            None => {
+                let asked = snap.released.keys().cloned().chain([bead]);
+                return Completion::History(asked.collect());
+            }
+        }
+        dated.insert(bead);
+    }
+    let at_of = |b: &serde_json::Value| b["last_at"].as_i64().map(|t| t.max(0) as u64);
+    let in_window = |b: &&serde_json::Value| {
+        matches!(
+            b["state"].as_str(),
+            Some("ABANDONED" | "LANDED" | "SETTLED")
+        ) && at_of(b).is_some_and(|t| now.saturating_sub(t) <= cfg.abandon_window_s)
+    };
+    Completion::Whole(Box::new(Snapshot {
+        repos: rows::round_counts(&batches, now, cfg.abandon_window_s),
+        unlanded: rows::unlanded_rounds(&batches, now),
+        oldest_round: batches.iter().filter_map(at_of).min(),
+        oldest_recent_round: batches.iter().filter(in_window).filter_map(at_of).min(),
+        landings,
+        states,
+        blocked,
+        ..snap
+    }))
+}
+
+/// The decision on a whole snapshot.
+pub fn judged(carry: &Carry, snap: &Snapshot, now_ms: u64, cfg: &Config) -> Decision<Carry> {
+    let v = decide(carry, snap, now_ms, cfg);
+    let next_wake_ms = due(&v.carry, snap, now_ms, cfg);
+    Decision {
+        effects: v.acts,
+        carry: v.carry,
+        next_wake_ms,
+    }
+}
+
+fn probe(input: String) -> Effect {
+    Effect::Probe(Request {
+        name: OBSERVE.into(),
+        key: OBSERVE.into(),
+        input,
+        deadline_ms: DEADLINE_MS,
+    })
+}
+
+/// `asked`, the observe's input, with the beads whose hold releases it is to read.
+fn asking_history(asked: &str, beads: &[String]) -> String {
+    let mut input = serde_json::from_str::<serde_json::Value>(asked)
+        .ok()
+        .filter(serde_json::Value::is_object)
+        .unwrap_or_else(|| serde_json::json!({}));
+    input["history"] = serde_json::json!(beads);
+    input.to_string()
 }
 
 pub struct Decide {
@@ -791,9 +972,22 @@ pub struct Decide {
 
 impl Default for Decide {
     fn default() -> Self {
-        Decide {
-            asks: BATCHERS.iter().map(|b| Ask::carry(b)).collect(),
-        }
+        let text = |words: &[&str]| words.iter().map(|w| Arg::text(w)).collect::<Vec<_>>();
+        let mut ids = text(&["list", "--ids"]);
+        ids.push(Arg::carried("/asking", NO_IDS)); // not a path: a JSON pointer into the carry
+        let mut asks: Vec<Ask> = BATCHERS.iter().map(|b| Ask::carry(b)).collect();
+        asks.extend([
+            Ask::read(
+                LIVE_ROWS,
+                text(&["list", "--state", &dependency::LIVE.join(",")]),
+            ),
+            Ask::read(PREREQUISITES, ids),
+            Ask::read(
+                ROUNDS,
+                text(&["list", "--batches", "--window", ROUNDS_WINDOW_S]),
+            ),
+        ]);
+        Decide { asks }
     }
 }
 
@@ -806,6 +1000,7 @@ impl Decider for Decide {
     type Config = Config;
 
     const ROWS: &'static [Row] = &[
+        Row::Field("asking"),
         Row::Field("blind"),
         Row::Field("blind_since_ms"),
         Row::Field("restarting"),
@@ -850,13 +1045,8 @@ impl Decider for Decide {
         let unchanged = || decided((was.clone(), vec![]));
         let Event::Answered { asked, outcome } = input.event else {
             if let Event::Woke = input.event {
-                let observe = Request {
-                    name: OBSERVE.into(),
-                    key: OBSERVE.into(),
-                    input: observe_input(cfg, now_ms, &was.published),
-                    deadline_ms: DEADLINE_MS,
-                };
-                return decided((was.clone(), vec![Effect::Probe(observe)]));
+                let input = observe_input(now_ms, &[], &was.published);
+                return decided((was.clone(), vec![probe(input)]));
             }
             return unchanged();
         };
@@ -865,14 +1055,32 @@ impl Decider for Decide {
                 let Ok(mut snap) = serde_json::from_str::<Snapshot>(body) else {
                     return unchanged();
                 };
-                snap.blocked.extend(batcher_blocks(input.facts));
-                let v = decide(was, &snap, now_ms, cfg);
-                let next_wake_ms = due(&v.carry, &snap, now_ms, cfg);
-                Decision {
-                    effects: v.acts,
-                    carry: v.carry,
-                    next_wake_ms,
+                if snap.readable && snap.halt.is_none() {
+                    snap = match complete(snap, input.facts, was, now_ms, cfg) {
+                        Completion::Whole(whole) => *whole,
+                        Completion::Prerequisites(idle) => {
+                            let next = Carry {
+                                asking: idle.into_iter().collect::<Vec<_>>().join(","),
+                                ..was.clone()
+                            };
+                            let quiet = (next != *was).then_some(Effect::CarryUnjournaled);
+                            return Decision {
+                                effects: quiet
+                                    .into_iter()
+                                    .chain([probe(asked.input.clone())])
+                                    .collect(),
+                                carry: next,
+                                next_wake_ms: None,
+                            };
+                        }
+                        Completion::History(beads) => {
+                            let effects = vec![probe(asking_history(&asked.input, &beads))];
+                            return decided((was.clone(), effects));
+                        }
+                    };
                 }
+                snap.blocked.extend(batcher_blocks(input.facts));
+                judged(was, &snap, now_ms, cfg)
             }
             (FILE, Outcome::Succeeded(_)) => match input_of::<Filing>(asked) {
                 Some(f) => decided(filed(was, &f, now_ms)),

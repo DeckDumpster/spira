@@ -8,16 +8,11 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
 use serde_json::Value;
-use task_kernel::world::{
-    map_rows, run_within_noting, strings, ObserveTime, World,
-};
+use task_kernel::world::{map_rows, run_within_noting, ObserveTime, World};
 
 use crate::halt::read_halt;
-use crate::watch_throughput::{
-    waited_s, LastLanding, Records, RepoLanding, RepoRounds, Snapshot as ThroughputSnapshot,
-    Unlanded, Waiting,
-};
 use crate::watch_throughput as wtp;
+use crate::watch_throughput::{LastLanding, Records, RepoLanding, Snapshot as ThroughputSnapshot};
 
 /// A store maintenance as the throughput decider reads it, with whether its owner lives.
 pub fn maintenance_of(m: &spira_world::freeze::Maintenance, owner_alive: bool) -> wtp::Maintenance {
@@ -106,11 +101,7 @@ impl RunVolume {
     /// A fresh read when the volume answers within `RUN_VOLUME_WAIT`, else the last one that did.
     /// One read is in flight at a time, so a stuck volume holds one thread, and a read that began
     /// before the held one is dropped. Only the very first read has nothing to fall back on.
-    fn facts(
-        &self,
-        run_dir: &Path,
-        releases: &Path,
-    ) -> crate::watch_transitions::RunFacts {
+    fn facts(&self, run_dir: &Path, releases: &Path) -> crate::watch_transitions::RunFacts {
         let (tx, rx) = std::sync::mpsc::channel();
         let began = {
             let mut last = self.last.lock().unwrap_or_else(|e| e.into_inner());
@@ -132,9 +123,7 @@ impl RunVolume {
                 std::thread::spawn(move || {
                     let facts = match read {
                         Some(read) => read(&run_dir, &releases),
-                        None => {
-                            crate::watch_transitions::RunFacts::read(&run_dir, &releases)
-                        }
+                        None => crate::watch_transitions::RunFacts::read(&run_dir, &releases),
                     };
                     let mut held = last.lock().unwrap_or_else(|e| e.into_inner());
                     held.reading = false;
@@ -184,7 +173,13 @@ pub fn repo_ancestor<'a>(
     repo_map: &'a std::path::Path,
     repo: &'a str,
 ) -> impl Fn(&str, &str) -> Result<bool, String> + 'a {
-    move |commit, release| ancestor_in(&crate::watch_transitions::repo_root(repo_map, repo)?, commit, release)
+    move |commit, release| {
+        ancestor_in(
+            &crate::watch_transitions::repo_root(repo_map, repo)?,
+            commit,
+            release,
+        )
+    }
 }
 
 /// `git merge-base --is-ancestor commit of` in the checkout at `root`.
@@ -201,14 +196,12 @@ pub fn ancestor_in(root: &str, commit: &str, of: &str) -> Result<bool, String> {
     }
 }
 
-
 #[derive(serde::Deserialize)]
 struct ThroughputParams {
     now: u64,
-    abandon_window_s: u64,
-    /// Absent reads as 0, which dates every repo's oldest from history.
+    /// The beads whose hold releases are read.
     #[serde(default)]
-    stall_s: u64,
+    history: Vec<String>,
 }
 
 /// The phase an observe is in and how long each finished one took, seconds, as gauge names.
@@ -291,20 +284,6 @@ fn to_json(s: &ThroughputSnapshot) -> Result<String, String> {
     serde_json::to_string(s).map_err(|e| e.to_string())
 }
 
-fn prerequisite_states(rows: &[Value]) -> BTreeMap<String, String> {
-    rows.iter()
-        .filter_map(|r| {
-            Some((
-                r["bead_id"].as_str()?.to_string(),
-                crate::dependency::prerequisite_state(
-                    r["state"].as_str()?,
-                    !strings(&r["holds"]).is_empty(),
-                ),
-            ))
-        })
-        .collect()
-}
-
 /// The distinct bead ids (`<prefix>-<word>`) named in commit subjects.
 pub fn bead_ids(subjects: &str, prefix: &str) -> BTreeSet<String> {
     let lead = format!("{prefix}-");
@@ -318,97 +297,6 @@ pub fn bead_ids(subjects: &str, prefix: &str) -> BTreeSet<String> {
                     .all(|c| c.is_ascii_alphanumeric() || c == '.')
         })
         .map(|w| w.trim_end_matches('.').to_string())
-        .collect()
-}
-
-/// Per repo: rounds cut over the batch rows' day, how each ended, and how many ended inside
-/// `recent_s` (by the batch's last applied event, not by when it was cut).
-pub fn round_counts(batches: &[Value], now: u64, recent_s: u64) -> Vec<RepoRounds> {
-    let mut by: BTreeMap<String, RepoRounds> = BTreeMap::new();
-    for b in batches {
-        let Some(repo) = b["repo"].as_str() else {
-            continue;
-        };
-        let r = by.entry(repo.to_string()).or_insert_with(|| RepoRounds {
-            repo: repo.to_string(),
-            ..Default::default()
-        });
-        let recent = b["last_at"]
-            .as_i64()
-            .is_some_and(|t| now.saturating_sub(t.max(0) as u64) <= recent_s);
-        r.cut += 1;
-        r.green_runs += b["passes"].as_array().map_or(0, |p| {
-            p.iter().filter(|p| p["verdict"] == "green").count() as u64
-        });
-        match b["state"].as_str() {
-            Some("ABANDONED") => {
-                r.abandoned += 1;
-                r.abandoned_recent += u64::from(recent);
-            }
-            Some("LANDED" | "SETTLED") => {
-                r.landed += 1;
-                r.landed_recent += u64::from(recent);
-            }
-            _ => {}
-        }
-    }
-    by.into_values().collect()
-}
-
-/// A round's merge commits carry its cut time, so the lifecycle's LANDED time is when the ref
-/// moved. A repo with no LANDED round in the window keeps the ref's commit time.
-pub fn stamp_landings(landings: &mut [RepoLanding], batches: &[Value]) {
-    for l in landings {
-        let landed = batches
-            .iter()
-            .filter(|b| b["repo"].as_str() == Some(l.repo.as_str()) && b["state"] == "LANDED")
-            .filter_map(|b| b["last_at"].as_i64())
-            .map(|t| t.max(0) as u64)
-            .max();
-        if let Some(t) = landed {
-            l.last_landing = t;
-        }
-    }
-}
-
-/// Each repo's waiting count, its oldest dated waiting bead, and the first with a null `since`.
-pub fn stamp_waiting(landings: &mut [RepoLanding], rows: &[Value]) {
-    for l in landings {
-        let mine: Vec<Waiting> = rows
-            .iter()
-            .filter(|r| r["repo"].as_str() == Some(l.repo.as_str()))
-            .map(|r| Waiting {
-                bead: r["bead_id"].as_str().unwrap_or_default().to_string(),
-                since: as_u64(&r["since"]),
-            })
-            .collect();
-        l.waiting = mine.len() as u64;
-        l.beads = mine.iter().map(|w| w.bead.clone()).collect();
-        l.undated = mine
-            .iter()
-            .find(|w| w.since.is_none())
-            .map(|w| w.bead.clone());
-        l.oldest = mine
-            .into_iter()
-            .filter(|w| w.since.is_some())
-            .min_by_key(|w| w.since);
-    }
-}
-
-/// Rounds that passed CI and sit in a state short of landed, with the seconds since their last event.
-pub fn unlanded_rounds(batches: &[Value], now: u64) -> Vec<Unlanded> {
-    batches
-        .iter()
-        .filter_map(|b| {
-            let state = b["state"].as_str().filter(|s| *s == "GREEN")?;
-            let last = b["last_at"].as_i64()?.max(0) as u64;
-            Some(Unlanded {
-                repo: b["repo"].as_str()?.to_string(),
-                batch: b["batch_id"].as_str()?.to_string(),
-                state: state.to_string(),
-                age_s: now.saturating_sub(last),
-            })
-        })
         .collect()
 }
 
@@ -430,50 +318,14 @@ fn hold_released_at(history: &str) -> Result<Option<u64>, String> {
         .max())
 }
 
-/// A row sent back to its builder (REWORK) or whose delivery has exited awaits rework, not landing.
-fn awaits_rework(r: &Value) -> bool {
-    r["state"] == "REWORK" || r["delivery"] == "EXITED"
-}
-
-/// A provisional round member parked behind an unlanded or unapproved prerequisite: deliberate, not a stall.
-fn parked_provisional(r: &Value) -> bool {
-    r["reason"] == lifecycle::bead::DELIVERED_CERTIFIES_NOTHING
-}
-
 fn as_u64(v: &Value) -> Option<u64> {
     v.as_u64()
         .or_else(|| v.as_str().and_then(|s| s.trim().parse().ok()))
 }
 
-
 impl Alerted {
-    /// The rows waiting to land: SUBMITTED, CERTIFIED and IN_DELIVERY.
-    pub fn waiting_rows(&self) -> Result<Value, String> {
-        Ok(Value::Array(
-            self.live_rows()?
-                .into_iter()
-                .filter(|r| r["state"] != "WORKING")
-                .collect(),
-        ))
-    }
-
-    /// The rows in a live state (`dependency::LIVE`): one read for the waiting beads and the blockers' states.
-    fn live_rows(&self) -> Result<Vec<Value>, String> {
-        self.listed_rows(&[
-            "list",
-            "--state",
-            &crate::dependency::LIVE.join(","),
-        ])
-    }
-
-    fn listed_rows(&self, argv: &[&str]) -> Result<Vec<Value>, String> {
-        let rows: Value =
-            serde_json::from_str(&self.lc_listed(argv)?).map_err(|e| e.to_string())?;
-        Ok(rows.as_array().cloned().unwrap_or_default())
-    }
-
-    /// The day's landings and rounds for `watch.throughput`: per repo, the beads landed on its
-    /// landing ref by hour and the beads waiting to land, and every repo's rounds from the batch rows.
+    /// What `watch.throughput` is given of what lies outside the control store: per repo, the beads
+    /// landed on its landing ref by hour, the round record files, and the hold releases asked for.
     pub fn throughput_snapshot(&self, input: &str) -> Result<String, String> {
         let bounded = self.within((self.time.now(), crate::watch_throughput::STORE_BOUND));
         bounded.throughput_observed(input)
@@ -482,7 +334,6 @@ impl Alerted {
     fn throughput_observed(&self, input: &str) -> Result<String, String> {
         let p: ThroughputParams =
             serde_json::from_str(input).map_err(|e| format!("throughput params unparsed: {e}"))?;
-        let day = 24 * 3600;
         let halt = held_on(
             "throughput halt",
             &self.run_dir,
@@ -535,57 +386,14 @@ impl Alerted {
             Ok(p) => p,
             Err(e) => return to_json(&blind(format!("SPIRA_ID_PREFIX: {e}"))),
         };
-        let mut landings = match self.landed_on_refs(p.now, &prefix) {
+        let landings = match self.landed_on_refs(p.now, &prefix) {
             Ok(l) => l,
             Err(e) => return to_json(&blind(format!("landings: {e}"))),
         };
-        let live = match self.live_rows() {
-            Ok(w) => w,
-            Err(e) => return to_json(&store_down(format!("waiting rows: {e}"))),
+        let released = match self.hold_releases(&p.history) {
+            Ok(r) => r,
+            Err(e) => return to_json(&store_down(format!("hold releases: {e}"))),
         };
-        let mut states = prerequisite_states(&live);
-        let blocked = crate::dependency::store_blocks(&live);
-        // No batcher cuts a held bead; it stays in `states` as a held prerequisite.
-        let mut waiting: Vec<Value> = live
-            .into_iter()
-            .filter(|r| {
-                r["state"] != "WORKING"
-                    && strings(&r["holds"]).is_empty()
-                    && !awaits_rework(r)
-                    && !parked_provisional(r)
-            })
-            .collect();
-        let idle: BTreeSet<&str> = waiting
-            .iter()
-            .filter_map(|r| blocked.get(r["bead_id"].as_str()?))
-            .filter(|dep| !states.contains_key(*dep))
-            .map(String::as_str)
-            .collect();
-        if !idle.is_empty() {
-            match self.listed_rows(&[
-                "list",
-                "--ids",
-                &idle.into_iter().collect::<Vec<_>>().join(","),
-            ]) {
-                // BDQ_READ_CONSIDERED="LcClient is the spira-lc door; no bdq"
-                Ok(rows) => states.extend(prerequisite_states(&rows)),
-                Err(e) => return to_json(&store_down(format!("prerequisite rows: {e}"))),
-            }
-        }
-        let batches = match self.lc_json(&["list", "--batches", "--window", &day.to_string()]) {
-            Ok(b) => b,
-            Err(e) => return to_json(&store_down(format!("batches: {e}"))),
-        };
-        let Some(rows) = batches.as_array() else {
-            return to_json(&store_down("batches: not a list".into()));
-        };
-        stamp_landings(&mut landings, rows);
-        if let Err(e) = self.stamp_cuttable_waits(&mut landings, &mut waiting, p.now, p.stall_s) {
-            return to_json(&store_down(format!("hold releases: {e}")));
-        }
-        let batches = batches.as_array().map(Vec::as_slice).unwrap_or_default();
-        let repos = round_counts(batches, p.now, p.abandon_window_s);
-        let unlanded = unlanded_rounds(batches, p.now);
         let parts = self.round_record_partition();
         let records = Records {
             clear: parts
@@ -595,62 +403,30 @@ impl Alerted {
                 .collect(),
             held: parts.held,
         };
-        let at_of = |b: &Value| b["last_at"].as_i64().map(|t| t.max(0) as u64);
-        let oldest_round = batches.iter().filter_map(at_of).min();
-        let in_window = |b: &&Value| {
-            matches!(
-                b["state"].as_str(),
-                Some("ABANDONED" | "LANDED" | "SETTLED")
-            ) && at_of(b).is_some_and(|t| p.now.saturating_sub(t) <= p.abandon_window_s)
-        };
-        let oldest_recent_round = batches.iter().filter(in_window).filter_map(at_of).min();
         to_json(&ThroughputSnapshot {
             readable: true,
             landings,
-            repos,
-            unlanded,
             records,
             halt,
             activated_at,
-            states,
-            blocked,
-            oldest_round,
-            oldest_recent_round,
+            activation,
+            maintenance,
+            released,
             ..Default::default()
         })
     }
 
-    /// [`stamp_waiting`], with a wait counted from the bead's last hold release when that is later
-    /// than its `since`: lifting a hold restamps nothing on the row. History is read only for a bead
-    /// that would otherwise stall its repo, until each such repo's oldest has been dated.
-    fn stamp_cuttable_waits(
-        &self,
-        landings: &mut [RepoLanding],
-        waiting: &mut [Value],
-        now: u64,
-        stall_s: u64,
-    ) -> Result<(), String> {
-        let mut dated = BTreeSet::new();
-        loop {
-            stamp_waiting(landings, waiting);
-            let stalled = landings
-                .iter()
-                .filter(|l| waited_s(l, now * 1000).is_some_and(|w| w >= stall_s));
-            let Some(bead) = stalled
-                .filter_map(|l| l.oldest.as_ref())
-                .map(|o| o.bead.clone())
-                .find(|b| !dated.contains(b))
-            else {
-                return Ok(());
-            };
-            let history = self.lc_named(&["history", &bead, "--machine", "bead"])?; // BDQ_READ_CONSIDERED="the spira-lc lifecycle door, not a bd read"
-            let released =
-                hold_released_at(&history).map_err(|e| format!("history {bead}: {e}"))?;
-            if let Some(row) = waiting.iter_mut().find(|r| r["bead_id"] == bead.as_str()) {
-                row["since"] = as_u64(&row["since"]).max(released).into();
-            }
-            dated.insert(bead);
-        }
+    /// When each of `beads` last had a hold lifted, which restamps nothing on its row.
+    fn hold_releases(&self, beads: &[String]) -> Result<BTreeMap<String, Option<u64>>, String> {
+        beads
+            .iter()
+            .map(|bead| {
+                let history = self.lc_named(&["history", bead, "--machine", "bead"])?; // BDQ_READ_CONSIDERED="the spira-lc lifecycle door, not a bd read"
+                let released =
+                    hold_released_at(&history).map_err(|e| format!("history {bead}: {e}"))?;
+                Ok((bead.clone(), released))
+            })
+            .collect()
     }
 
     /// A git re-read is spent only while less than half the observe bound is gone, so the store
@@ -1000,11 +776,7 @@ impl Alerted {
             };
             progress.lock().unwrap_or_else(|e| e.into_inner()).detail = named.to_string();
             mark("mark_landed", named, "");
-            ancestor_in(
-                &root,
-                tip,
-                &crate::watch_transitions::landing_ref(&root),
-            )
+            ancestor_in(&root, tip, &crate::watch_transitions::landing_ref(&root))
         });
         phase("mark_gated");
         let pool = spira_config::admission::gate_occupancy(&self.run_dir, p.certify_par);
@@ -1013,7 +785,9 @@ impl Alerted {
             &wt::gates_of(
                 &landing_pass::gateq::GateQueue::new(&self.run_dir).pending(),
                 &pool.holders,
-                self.host_slot_dir.as_deref().is_some_and(round_vm::host::HostSlot::is_held),
+                self.host_slot_dir
+                    .as_deref()
+                    .is_some_and(round_vm::host::HostSlot::is_held),
             ),
             &landing_pass::records::gate_backoffs(&self.run_dir),
         );

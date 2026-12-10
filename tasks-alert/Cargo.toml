@@ -25,6 +25,11 @@ path = "tasks/watch.off_box/it.rs"
 required-features = ["integration"]
 
 [[test]]
+name = "watch_throughput"
+path = "tasks/watch.throughput/it.rs"
+required-features = ["integration"]
+
+[[test]]
 name = "watch_transitions"
 path = "tasks/watch.transitions/it.rs"
 required-features = ["integration"]

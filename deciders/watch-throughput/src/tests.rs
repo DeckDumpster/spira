@@ -53,10 +53,20 @@ struct Turn {
 }
 
 fn call(event: Event, facts: &Facts, carried: &Carry, now_ms: u64, config: &Config) -> Turn {
+    call_with(event, Ok(facts), carried, now_ms, config)
+}
+
+fn call_with(
+    event: Event,
+    facts: Result<&Facts, &str>,
+    carried: &Carry,
+    now_ms: u64,
+    config: &Config,
+) -> Turn {
     let d = Decide::default().decide(&Input {
         event: &event,
         now_ms,
-        facts: Ok(facts),
+        facts,
         delivered: &[],
         carried,
         config,
@@ -78,16 +88,14 @@ fn answered(name: &str, input: String, outcome: Outcome) -> Event {
     }
 }
 
-/// The turn on the observe's answer `snap`.
+/// The decision on a whole snapshot `snap`, whatever the declared reads made of it.
 fn turn(carried: &Carry, snap: &Snapshot, now_ms: u64, config: &Config) -> Turn {
-    let body = serde_json::to_string(snap).unwrap();
-    call(
-        answered(OBSERVE, String::new(), Outcome::Succeeded(body)),
-        &Facts::default(),
-        carried,
-        now_ms,
-        config,
-    )
+    let d = judged(carried, snap, now_ms, config);
+    Turn {
+        carry: d.carry,
+        acts: d.effects,
+        wake: d.next_wake_ms,
+    }
 }
 
 /// A request or publish asked for, with its key and input.
@@ -602,7 +610,7 @@ fn due_while_unreadable_is_the_blind_bound_and_the_activation_bound() {
 
 #[test_id(tof39hg)]
 #[test]
-fn a_wake_asks_the_observe_with_the_configured_bounds_and_what_is_published_and_arms_no_wake() {
+fn a_wake_asks_the_observe_with_the_time_and_what_is_published_and_arms_no_wake() {
     let held = turn(
         &filed("r", 0),
         &readable(vec![waiting_landing("r", 8000, 0)]),
@@ -617,12 +625,8 @@ fn a_wake_asks_the_observe_with_the_configured_bounds_and_what_is_published_and_
     assert_eq!((r.name.as_str(), r.deadline_ms), (OBSERVE, DEADLINE_MS));
     let input: serde_json::Value = serde_json::from_str(&r.input).unwrap();
     assert_eq!(
-        (&input["now"], &input["stall_s"], &input["abandon_window_s"]),
-        (
-            &serde_json::json!(1000),
-            &serde_json::json!(600),
-            &serde_json::json!(1800)
-        )
+        (&input["now"], &input["history"]),
+        (&serde_json::json!(1000), &serde_json::json!([]))
     );
     assert_eq!(input["prefix"], "watch/throughput");
     assert!(input["published"]["r"]["text"]
@@ -707,32 +711,40 @@ fn a_stalled_landing_is_filed_as_one_keyed_incident_held_once_its_filing_is_answ
 #[test]
 fn a_member_a_batcher_refused_for_a_live_prerequisite_waits_on_it_instead_of_filing() {
     let snap = Snapshot {
-        states: BTreeMap::from([("dep".to_string(), "SUBMITTED".to_string())]),
-        ..readable(vec![waiting_landing("r", 8000, 0)])
+        released: BTreeMap::from([("b1".to_string(), None)]),
+        ..readable(vec![RepoLanding {
+            repo: "r".into(),
+            ..Default::default()
+        }])
     };
-    let body = serde_json::to_string(&snap).unwrap();
     let facts = Facts {
         carries: BTreeMap::from([(
             "batcher.forge".to_string(),
             r#"{"repos":{"r":{"blocked":{"b1":"dep"}}},"asked":{}}"#.to_string(),
         )]),
+        reads: reads(
+            vec![
+                row("b1", "SUBMITTED", "r", 8000),
+                row("dep", "SUBMITTED", "q", 9000),
+            ],
+            vec![],
+            vec![],
+        ),
         ..Facts::default()
     };
-    let v = call(
-        answered(OBSERVE, String::new(), Outcome::Succeeded(body)),
-        &facts,
-        &Carry::default(),
-        NOW,
-        &cfg(),
-    );
+    let v = observed(&Carry::default(), &snap, &facts);
     assert!(named(&v, FILE).is_empty(), "{:?}", v.acts);
     assert!(v.carry.waiting_on["r"].contains("b1 waiting on dep (SUBMITTED)"));
-    assert!(turn(&Carry::default(), &snap, NOW, &cfg())
+    let alone = Facts {
+        carries: BTreeMap::new(),
+        ..facts
+    };
+    assert!(observed(&Carry::default(), &snap, &alone)
         .carry
         .waiting_on
         .is_empty());
     assert_eq!(
-        Decide::default().declares(),
+        &Decide::default().declares()[..2],
         [Ask::carry("batcher.local"), Ask::carry("batcher.forge")]
     );
 }
@@ -820,4 +832,317 @@ fn the_config_reads_each_bound_and_refuses_one_that_is_not_a_number_by_name() {
         1,
         "the decider judges with the bound it was built with"
     );
+}
+
+fn row(bead: &str, state: &str, repo: &str, since: u64) -> serde_json::Value {
+    serde_json::json!({"bead_id": bead, "state": state, "repo": repo, "since": since.to_string(), "holds": "[]", "blocked_by": []})
+}
+
+fn blocked_by(mut r: serde_json::Value, dep: &str) -> serde_json::Value {
+    r["blocked_by"] = serde_json::json!([dep]);
+    r
+}
+
+fn round(id: &str, repo: &str, state: &str, last_at: u64, greens: usize) -> serde_json::Value {
+    serde_json::json!({"batch_id": id, "repo": repo, "state": state, "last_at": last_at,
+        "passes": (0..greens).map(|_| serde_json::json!({"verdict": "green"})).collect::<Vec<_>>()})
+}
+
+fn reads(
+    live: Vec<serde_json::Value>,
+    prerequisites: Vec<serde_json::Value>,
+    rounds: Vec<serde_json::Value>,
+) -> BTreeMap<String, String> {
+    [
+        (LIVE_ROWS, live),
+        (PREREQUISITES, prerequisites),
+        (ROUNDS, rounds),
+    ]
+    .into_iter()
+    .map(|(fact, rows)| (fact.to_string(), serde_json::Value::Array(rows).to_string()))
+    .collect()
+}
+
+/// The turn on the observe's answer `snap`, given `facts`.
+fn observed(carried: &Carry, snap: &Snapshot, facts: &Facts) -> Turn {
+    let body = serde_json::to_string(snap).unwrap();
+    call(
+        answered(OBSERVE, String::new(), Outcome::Succeeded(body)),
+        facts,
+        carried,
+        NOW,
+        &cfg(),
+    )
+}
+
+fn whole(snap: Snapshot, facts: &Facts) -> Snapshot {
+    match complete(snap, Ok(facts), &Carry::default(), NOW, &cfg()) {
+        Completion::Whole(s) => *s,
+        _ => panic!("the declared reads make a whole snapshot"),
+    }
+}
+
+#[test_id(tc50bya)]
+#[test]
+fn the_counts_are_made_from_the_declared_reads_with_held_rework_and_parked_rows_not_waiting() {
+    let mut held = row("held", "SUBMITTED", "r", 7000);
+    held["holds"] = serde_json::json!(r#"["ask"]"#);
+    let mut rework = row("rework", "CERTIFIED", "r", 7000);
+    rework["delivery"] = serde_json::json!("EXITED");
+    let mut parked = row("parked", "IN_DELIVERY", "r", 7000);
+    parked["reason"] = serde_json::json!(rows::PARKED_PROVISIONAL);
+    let live = vec![
+        row("b1", "SUBMITTED", "r", 9500),
+        row("b2", "CERTIFIED", "r", 9000),
+        row("building", "WORKING", "r", 100),
+        held,
+        rework,
+        parked,
+    ];
+    let rounds = vec![
+        round("l1", "r", "LANDED", 9000, 2),
+        round("l2", "r", "LANDED", 9900, 1),
+        round("a1", "r", "ABANDONED", 9990, 0),
+        round("a2", "r", "ABANDONED", 100, 0),
+        round("g1", "r", "GREEN", 9700, 1),
+        round("o1", "q", "ABANDONED", 9999, 0),
+    ];
+    let facts = Facts {
+        reads: reads(live, vec![], rounds),
+        ..Facts::default()
+    };
+    let observe = readable(vec![RepoLanding {
+        repo: "r".into(),
+        last_landing: 5,
+        ..Default::default()
+    }]);
+    let snap = whole(observe, &facts);
+    let l = &snap.landings[0];
+    assert_eq!(
+        (l.waiting, l.beads.clone()),
+        (2, vec!["b1".to_string(), "b2".into()])
+    );
+    assert_eq!(l.oldest.as_ref().map(|o| o.bead.as_str()), Some("b2"));
+    assert_eq!(l.last_landing, 9900, "stamped from the newest LANDED round");
+    let r = snap.repos.iter().find(|r| r.repo == "r").unwrap();
+    assert_eq!(
+        (
+            r.cut,
+            r.abandoned,
+            r.abandoned_recent,
+            r.landed,
+            r.landed_recent,
+            r.green_runs
+        ),
+        (5, 2, 1, 2, 2, 4)
+    );
+    assert_eq!(snap.repos.len(), 2);
+    assert_eq!(
+        snap.unlanded,
+        [Unlanded {
+            repo: "r".into(),
+            batch: "g1".into(),
+            state: "GREEN".into(),
+            age_s: 10_000 - 9700
+        }]
+    );
+    assert_eq!(snap.oldest_round, Some(100));
+    assert_eq!(
+        snap.states["held"], "held",
+        "a held row stays a held prerequisite"
+    );
+    assert_eq!(snap.states["building"], "WORKING");
+}
+
+#[test_id(tl7plr8)]
+#[test]
+fn no_dependency_wait_is_reported_on_a_prerequisite_the_read_has_not_covered_until_it_is_asked_for()
+{
+    let snap = Snapshot {
+        released: BTreeMap::from([("b1".to_string(), None)]),
+        ..readable(vec![RepoLanding {
+            repo: "r".into(),
+            ..Default::default()
+        }])
+    };
+    let live = vec![blocked_by(row("b1", "SUBMITTED", "r", 8000), "dep")];
+    let uncovered = Facts {
+        reads: reads(live.clone(), vec![], vec![]),
+        ..Facts::default()
+    };
+    let first = observed(&Carry::default(), &snap, &uncovered);
+    assert_eq!(first.carry.asking, "dep");
+    assert!(first.carry.waiting_on.is_empty());
+    let [Effect::CarryUnjournaled, Effect::Probe(again)] = &first.acts[..] else {
+        panic!(
+            "the carry is handed on and the observe asked again: {:?}",
+            first.acts
+        );
+    };
+    assert_eq!(
+        (again.name.as_str(), again.key.as_str()),
+        (OBSERVE, OBSERVE)
+    );
+
+    let carried = serde_json::to_string(&first.carry).unwrap();
+    let settled = runtime::facts::settle(Decide::default().declares(), Some(&carried), |_| None)
+        .expect("the carry resolves every argument");
+    let argv = settled.fetch.iter().find_map(|a| match a {
+        Ask::Read { fact, argv } if fact == PREREQUISITES => Some(argv.clone()),
+        _ => None,
+    });
+    assert_eq!(
+        argv,
+        Some(
+            ["list", "--ids", "dep"]
+                .iter()
+                .map(|w| Arg::text(w))
+                .collect()
+        )
+    );
+
+    let covered = Facts {
+        reads: reads(live, vec![row("dep", "SUBMITTED", "q", 9000)], vec![]),
+        ..Facts::default()
+    };
+    let second = observed(&first.carry, &snap, &covered);
+    assert!(named(&second, FILE).is_empty(), "{:?}", second.acts);
+    assert!(second.carry.waiting_on["r"].contains("b1 waiting on dep (SUBMITTED)"));
+}
+
+#[test_id(tpuy7ub)]
+#[test]
+fn a_bead_that_would_stall_its_repo_has_its_hold_release_asked_of_the_observe_by_name() {
+    let observe = readable(vec![RepoLanding {
+        repo: "r".into(),
+        ..Default::default()
+    }]);
+    let facts = Facts {
+        reads: reads(vec![row("b1", "SUBMITTED", "r", 8000)], vec![], vec![]),
+        ..Facts::default()
+    };
+    let asked = observe_input(NOW, &[], &Published::default());
+    let body = serde_json::to_string(&observe).unwrap();
+    let first = call(
+        answered(OBSERVE, asked, Outcome::Succeeded(body)),
+        &facts,
+        &Carry::default(),
+        NOW,
+        &cfg(),
+    );
+    let [Effect::Probe(again)] = &first.acts[..] else {
+        panic!("the observe is asked again: {:?}", first.acts);
+    };
+    let input: serde_json::Value = serde_json::from_str(&again.input).unwrap();
+    assert_eq!(
+        (&input["history"], &input["now"]),
+        (&serde_json::json!(["b1"]), &serde_json::json!(10_000))
+    );
+    let released = Snapshot {
+        released: BTreeMap::from([("b1".to_string(), Some(9_900))]),
+        ..observe
+    };
+    let second = observed(&Carry::default(), &released, &facts);
+    assert!(
+        named(&second, FILE).is_empty(),
+        "a hold lifted at 9900 puts the wait inside the bound: {:?}",
+        second.acts
+    );
+}
+
+#[test_id(tpn2jks)]
+#[test]
+fn a_declared_read_that_fails_is_a_store_down_inside_the_restart_window_and_blind_past_the_bound() {
+    let activation = Activation {
+        sha: "abc".into(),
+        since: 9990,
+    };
+    let observe = readable(vec![waiting_landing("r", 8000, 0)]);
+    let down = |snap: &Snapshot, carried: &Carry, now_ms: u64| {
+        call_with(
+            answered(
+                OBSERVE,
+                String::new(),
+                Outcome::Succeeded(serde_json::to_string(snap).unwrap()),
+            ),
+            Err("the store refused list"),
+            carried,
+            now_ms,
+            &cfg(),
+        )
+    };
+    let restarting = Snapshot {
+        activation: Some(activation.clone()),
+        ..observe.clone()
+    };
+    let during = down(&restarting, &Carry::default(), NOW);
+    assert_eq!(during.carry.restarting, Some(activation));
+    assert!(during.carry.conditions.is_empty() && !during.carry.blind);
+    assert!(named(&during, FILE).is_empty() && named(&during, CLEAR).is_empty());
+    let after = down(&observe, &during.carry, NOW + 200_000);
+    assert!(after.carry.blind);
+    assert!(after.carry.conditions[0]
+        .line
+        .contains("outran its bound 120s"));
+
+    let first = down(&observe, &Carry::default(), NOW);
+    assert!(!first.carry.blind && first.carry.blind_since_ms.is_some());
+    let late = down(&observe, &first.carry, NOW + 601_000);
+    assert!(late.carry.blind);
+    assert!(late.carry.conditions[0]
+        .line
+        .contains("the store refused list"));
+}
+
+#[test_id(t6uwh4y)]
+#[test]
+fn the_hold_releases_of_every_stalled_repos_oldest_bead_are_asked_in_turn_until_each_is_dated() {
+    let observe = readable(vec![
+        RepoLanding {
+            repo: "r".into(),
+            ..Default::default()
+        },
+        RepoLanding {
+            repo: "q".into(),
+            ..Default::default()
+        },
+    ]);
+    let facts = Facts {
+        reads: reads(
+            vec![
+                row("b1", "SUBMITTED", "r", 8000),
+                row("b2", "SUBMITTED", "q", 8000),
+            ],
+            vec![],
+            vec![],
+        ),
+        ..Facts::default()
+    };
+    let asked_after = |snap: &Snapshot, input: String| {
+        let body = serde_json::to_string(snap).unwrap();
+        let v = call(
+            answered(OBSERVE, input, Outcome::Succeeded(body)),
+            &facts,
+            &Carry::default(),
+            NOW,
+            &cfg(),
+        );
+        match &v.acts[..] {
+            [Effect::Probe(again)] => Some(again.input.clone()),
+            _ => None,
+        }
+    };
+    let first = asked_after(&observe, observe_input(NOW, &[], &Published::default())).unwrap();
+    let one = Snapshot {
+        released: BTreeMap::from([("b1".to_string(), None)]),
+        ..observe.clone()
+    };
+    let second = asked_after(&one, first).unwrap();
+    let asked: serde_json::Value = serde_json::from_str(&second).unwrap();
+    assert_eq!(asked["history"], serde_json::json!(["b1", "b2"]));
+    let both = Snapshot {
+        released: BTreeMap::from([("b1".to_string(), None), ("b2".to_string(), None)]),
+        ..observe
+    };
+    assert_eq!(asked_after(&both, second), None);
 }
