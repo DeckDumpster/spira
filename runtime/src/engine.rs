@@ -501,6 +501,9 @@ pub struct Engine {
     /// Each task's newest own-stream emit per (stream, kind): the carry stored under [`CARRY_KEY`], or as the rows of its codec.
     carries: BTreeMap<String, BTreeMap<(String, String), Event>>,
     dirty_carry: BTreeSet<String>,
+    /// Each task's carry noted under its codec's tag since it last emitted one: what its next
+    /// fetch reads its own carry from. Memory only, so a restart reads the emitted carry again.
+    noted_carry: BTreeMap<String, String>,
     codecs: BTreeMap<String, RowCodec>,
     dirty_halt: bool,
     /// What every state key last committed says, as [`carry_signature`] reads it: a key is
@@ -852,6 +855,7 @@ impl Engine {
             rss: TurnRss::default(),
             carries: BTreeMap::new(),
             dirty_carry: BTreeSet::new(),
+            noted_carry: BTreeMap::new(),
             codecs,
             dirty_halt: false,
             kept: BTreeMap::new(),
@@ -2134,6 +2138,9 @@ impl Engine {
                 }
                 Command::Note(kind) => {
                     self.carry(handler, &ev.stream, &kind);
+                    if self.codecs.get(handler).is_some_and(|c| c.tag == kind.tag) {
+                        self.noted_carry.insert(handler.into(), kind.body.clone());
+                    }
                     let note = self.local_event(&ev.stream, kind, ev.at, Some(ev));
                     self.enqueue_local(note.clone());
                     self.wrote(own, note, true);
@@ -2780,6 +2787,9 @@ impl Engine {
 
     /// The newest own-stream emit of each kind is the task's carry: what a restart hands back.
     fn carried(&mut self, task: &str, e: &Event) {
+        if self.codecs.get(task).is_some_and(|c| c.tag == e.kind.tag) {
+            self.noted_carry.remove(task);
+        }
         self.carries
             .entry(task.into())
             .or_default()
@@ -3063,9 +3073,12 @@ impl Engine {
         task: &str,
         asks: &[decider::Ask],
     ) -> std::result::Result<decider::Facts, String> {
-        let settled = crate::facts::settle(asks, self.carried_of(task).as_deref(), |t| {
-            self.carried_of(t)
-        })?;
+        let own = self
+            .noted_carry
+            .get(task)
+            .cloned()
+            .or_else(|| self.carried_of(task));
+        let settled = crate::facts::settle(asks, own.as_deref(), |t| self.carried_of(t))?;
         let mut facts = match (&self.facts, settled.fetch.is_empty()) {
             (_, true) => decider::Facts::default(),
             (Some(source), false) => {

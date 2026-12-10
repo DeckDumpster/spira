@@ -340,23 +340,27 @@ const CURL_DEADLINE: std::time::Duration = std::time::Duration::from_secs(30);
 const GIT_DEADLINE: std::time::Duration = std::time::Duration::from_secs(5);
 
 /// One child: the git and curl class stay processes (W1), run through the `Proc` port.
-fn child(prog: &str, args: &[&str], deadline: std::time::Duration) -> Result<String, String> {
-    answer_of(prog, run_child(prog, args, deadline)?)
+fn child(
+    proc: &dyn runtime::ports::Proc,
+    prog: &str,
+    args: &[&str],
+    deadline: std::time::Duration,
+) -> Result<String, String> {
+    answer_of(prog, run_child(proc, prog, args, deadline)?)
 }
 
 fn run_child(
+    proc: &dyn runtime::ports::Proc,
     prog: &str,
     args: &[&str],
     deadline: std::time::Duration,
 ) -> Result<runtime::ports::ProcOutput, String> {
-    use runtime::ports::Proc;
-    let spec = runtime::ports::ProcSpec {
+    proc.run(&runtime::ports::ProcSpec {
         prog: prog.into(),
         args: args.iter().map(|a| a.to_string()).collect(),
         stdin: vec![],
         deadline,
-    };
-    runtime::ports::SysProc.run(&spec)
+    })
 }
 
 fn answer_of(prog: &str, out: runtime::ports::ProcOutput) -> Result<String, String> {
@@ -371,8 +375,10 @@ fn answer_of(prog: &str, out: runtime::ports::ProcOutput) -> Result<String, Stri
     }
 }
 
-fn fetch(url: &str) -> Result<String, String> {
+/// An upstream document, read with curl.
+fn fetch(proc: &dyn runtime::ports::Proc, url: &str) -> Result<String, String> {
     child(
+        proc,
         "curl",
         &[
             "--fail",
@@ -388,14 +394,20 @@ fn fetch(url: &str) -> Result<String, String> {
     .map_err(|e| format!("cannot fetch {url}: {e}"))
 }
 
-fn git(path: &str, args: &[&str]) -> Result<String, String> {
-    child("git", &[&["-C", path], args].concat(), GIT_DEADLINE)
+fn git(proc: &dyn runtime::ports::Proc, path: &str, args: &[&str]) -> Result<String, String> {
+    child(proc, "git", &[&["-C", path], args].concat(), GIT_DEADLINE)
 }
 
 /// The files at `ref_` naming `needle`. `git grep` exits 1 when none does, and exits 0 or 1
 /// over an object it could not read, saying so only on stderr.
-fn naming(path: &str, ref_: &str, needle: &str) -> Result<Vec<String>, String> {
+fn naming(
+    proc: &dyn runtime::ports::Proc,
+    path: &str,
+    ref_: &str,
+    needle: &str,
+) -> Result<Vec<String>, String> {
     let out = run_child(
+        proc,
         "git",
         &["-C", path, "grep", "-l", "-F", "-e", needle, ref_],
         GIT_DEADLINE,
@@ -475,24 +487,14 @@ fn open_bump(
 
 /// The probe (`input` is the carried ledger): the registry's repos, each pin file at the base
 /// ref, the files naming each pin, the four upstream documents, and each live bump.
-pub fn observe(input: &str) -> Result<String, String> {
-    let home = spira_config::resolve::locate_home_for_process()?;
-    let registry = spira_config::repos::Registry::from_env(std::env::vars().collect(), &home);
-    observe_over(
-        input,
-        &registry,
-        &spira_store::lc_call::LcClient::configured()?,
-        &fetch,
-    )
-}
-
-/// [`observe`] over the registry, store client and upstream fetch it is handed.
-pub fn observe_over(
+pub fn observe(
     input: &str,
     registry: &spira_config::repos::Registry,
     lc: &spira_store::lc_call::LcClient,
-    fetch: &dyn Fn(&str) -> Result<String, String>,
+    proc: &dyn runtime::ports::Proc,
+    now_secs: u64,
 ) -> Result<String, String> {
+    let fetch = |url: &str| fetch(proc, url);
     use spira_config::repos::Column;
     let ledger: BTreeMap<String, String> = serde_json::from_str(input).unwrap_or_default();
     let mut repos = vec![];
@@ -508,13 +510,13 @@ pub fn observe_over(
         };
         let mut files = BTreeMap::new();
         for f in runtime_watch::PIN_FILES {
-            let present = !git(&path, &["ls-tree", "--name-only", &ref_, "--", f])?
+            let present = !git(proc, &path, &["ls-tree", "--name-only", &ref_, "--", f])?
                 .trim()
                 .is_empty();
             files.insert(
                 f.to_string(),
                 if present {
-                    Some(git(&path, &["show", &format!("{ref_}:{f}")])?)
+                    Some(git(proc, &path, &["show", &format!("{ref_}:{f}")])?)
                 } else {
                     None
                 },
@@ -549,7 +551,7 @@ pub fn observe_over(
         .into_iter()
         .flat_map(Result::unwrap_or_default);
         for p in pins {
-            let hits = naming(&path, &ref_, &p.needle)
+            let hits = naming(proc, &path, &ref_, &p.needle)
                 .map_err(|e| format!("{name}: git grep {:?} at {ref_}: {e}", p.needle))?;
             repo.naming.insert(p.needle, hits);
         }
@@ -566,11 +568,7 @@ pub fn observe_over(
         fetch(runtime_watch::real::NODE_INDEX_URL)
             .map(|index| serde_json::to_string(&NodeTexts { schedule, index }).unwrap_or_default())
     });
-    let today = runtime_watch::civil_date(
-        std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map_or(0, |d| d.as_secs() as i64),
-    );
+    let today = runtime_watch::civil_date(now_secs as i64);
     let snap = Snapshot {
         today,
         repos,
@@ -786,7 +784,6 @@ impl<S: task_kernel::Settings + 'static, E: crate::Host> Row<S, E> {
         period: None,
         effects: EFFECTS,
         runners: &[
-            (OBSERVE, |_, _, s| observe(&s.input)),
             (FILE_BUMP, |_, _, s| file_bump(&s.input)),
             (METRICS, |e, _, s| metrics(e.metrics_endpoint(), &s.input)),
             (LOG, |_, _, s| log(&Config::pinned()?, &s.input)),
