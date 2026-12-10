@@ -1,0 +1,379 @@
+//! What `intake.gh` decides: which open GitHub issues become work, which are recorded as
+//! untrusted and told to the operator, which tracked ones are noted, and which promoted records
+//! are closed. The store's refs arrive as a declared fact; GitHub, the page cache, git config and
+//! the registry are the observe's answer (`intake.gh.observe`, a request); each filing, note,
+//! close, mail and topic publish is a request.
+
+use std::collections::BTreeMap;
+
+use conditions::Watching;
+use decider::{Ask, Decider, Decision, Event, ForgeKind, Input, Row, Values};
+use serde::{Deserialize, Serialize};
+
+mod judge;
+pub mod text;
+mod wake;
+
+pub use judge::{judge, unclaimable};
+
+pub const NAME: &str = "intake.gh";
+pub const STREAM: &str = "task.intake.gh";
+pub const TICK: &str = "intake.gh.tick";
+pub const STATE: &str = "intake.gh.state";
+
+pub const OBSERVE: &str = "intake.gh.observe";
+pub const FILE_WORK: &str = "intake.gh.file_work";
+pub const FILE_UNTRUSTED: &str = "intake.gh.file_untrusted";
+pub const NOTE_SEEN: &str = "intake.gh.note_seen";
+pub const CLOSE_PROMOTED: &str = "intake.gh.close_promoted";
+pub const DIGEST: &str = "intake.gh.digest";
+pub const UNVERIFIABLE: &str = "intake.gh.unverifiable";
+pub const PUBLISH: &str = "intake.gh.publish";
+pub const EFFECTS: &[&str] = &[
+    OBSERVE,
+    FILE_WORK,
+    FILE_UNTRUSTED,
+    NOTE_SEEN,
+    CLOSE_PROMOTED,
+    DIGEST,
+    UNVERIFIABLE,
+    PUBLISH,
+    decider::PUBLISH,
+];
+
+pub const RETRY_MS: u64 = 60_000;
+/// No floor between runs a wake brings: an issue is an item as soon as its delivery arrives.
+pub const WAKE_GAP_MS: u64 = 0;
+pub const KEYS: &[&str] = &[
+    "SPIRA_GH_INTAKE_REPO",
+    "SPIRA_GH_INTAKE_BEAD_REPO",
+    "SPIRA_GH_INTAKE_PRIORITY",
+    "SPIRA_GH_INTAKE_API",
+    "SPIRA_SCOPE_LABEL",
+    "SPIRA_SKULD_LABEL",
+    "SPIRA_MAIL_BIN",
+];
+
+/// The departed issues one probe asks about: a mass close must not run the probe past its
+/// deadline, which would leave the carry, and so all of intake, where it was.
+pub const CLOSED_LOOKUPS: usize = 30;
+/// And the time after its first, past which one probe starts no further departed issue.
+pub const CLOSED_LOOKUP_SECS: u64 = 45;
+pub const OBSERVE_DEADLINE_MS: u64 = 120_000;
+const STORE_DEADLINE_MS: u64 = 120_000;
+const NOTE_DEADLINE_MS: u64 = 30_000;
+const HOUR_S: u64 = 3_600;
+
+/// The fact the store's ingested refs arrive as.
+pub const REFS: &str = "refs";
+
+/// A bead repo's `existing-issues` choice, as the registry spells it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum ExistingIssues {
+    /// They are triaged like any new issue.
+    File,
+    /// They are recorded as seen and never filed.
+    FromNow,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Target {
+    pub slug: String,
+    pub bead_repo: String,
+    pub root_ok: bool,
+    /// The bead repo's `existing-issues` choice, which only a slug's first read obeys.
+    #[serde(default)]
+    pub existing_issues: Option<ExistingIssues>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct KnownRef {
+    pub id: String,
+    pub ext_ref: String,
+    pub labels: Vec<String>,
+    /// The lifecycle row's state and last write, read only for a reopened issue's work beads;
+    /// empty is no state, which is never terminal.
+    #[serde(default)]
+    pub state: String,
+    #[serde(default)]
+    pub updated_at: u64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GhIssue {
+    pub number: u64,
+    pub title: String,
+    pub body: String,
+    pub author: String,
+    pub is_pr: bool,
+    #[serde(default)]
+    pub reopened: bool,
+}
+
+/// What GitHub says of a reopened issue whose work beads have all settled: the last reopen, who
+/// did it and whether they may file work, and the comments since the close before it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Reopened {
+    pub slug: String,
+    pub number: u64,
+    pub at: u64,
+    pub at_text: String,
+    pub actor: String,
+    pub has_access: bool,
+    pub hidden: bool,
+    /// (login, time, text)
+    pub comments: Vec<(String, String, String)>,
+}
+
+/// One slug's issue pages as the probe read them.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Pages {
+    Issues(Vec<GhIssue>),
+    RateLimited { reset: u64 },
+    Error(String),
+}
+
+/// GitHub's trust answer for one issue, settled inside the probe. `actor` is the login that
+/// applied `spira:accept`; `None` with `has_access` is a trusted author.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Accept {
+    pub slug: String,
+    pub number: u64,
+    pub actor: Option<String>,
+    pub has_access: bool,
+    pub hidden: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Snapshot {
+    pub halted: bool,
+    pub targets: Vec<Target>,
+    pub store: Vec<KnownRef>,
+    pub now: u64,
+    pub pages: BTreeMap<String, Pages>,
+    pub accept: Vec<Accept>,
+    /// (slug, login, hidden) for each contributor whose membership GitHub hides.
+    pub contributor_hidden: Vec<(String, String, bool)>,
+    #[serde(default)]
+    pub reopens: Vec<Reopened>,
+    /// Carried-open numbers this read's pages lack, as far as GitHub answered for them.
+    #[serde(default)]
+    pub closed: Vec<Closed>,
+    /// Read from the store and the held pages: no list, trust or closed read.
+    #[serde(default)]
+    pub offline: bool,
+}
+
+/// An issue that left the open list: how it closed, or `gone` when GitHub no longer has it
+/// under that number (deleted or transferred).
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Closed {
+    pub slug: String,
+    pub number: u64,
+    pub reason: String,
+    pub commit: String,
+    pub pr: Option<u64>,
+    pub at: u64,
+    #[serde(default)]
+    pub gone: bool,
+}
+
+/// `intake.gh.state`: per slug, `seen` holds the numbers settled (the first read's baseline, a
+/// tracked ref, a filing the store shows; a reopen re-examines one), `filing` those asked for whose ref the store has
+/// not shown, and `digested` those of `filing` whose digest has been asked for; and the last
+/// good fetch, by hour; and in `refused`, by ref, the work filings last answered with a failure.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Carry {
+    pub seen: BTreeMap<String, Vec<u64>>,
+    pub filing: BTreeMap<String, Vec<u64>>,
+    pub digested: BTreeMap<String, Vec<u64>>,
+    pub refused: BTreeMap<String, Refusal>,
+    pub last_ok_hour: Option<u64>,
+    pub watch: Watching,
+    /// Per slug, the open issue numbers of the last good page read.
+    #[serde(default)]
+    pub open: BTreeMap<String, Vec<u64>>,
+    /// Per slug, the seen numbers recorded as untrusted and not promoted. A slug with no entry
+    /// has not had its seen numbers looked up for a record.
+    pub untrusted: BTreeMap<String, Vec<u64>>,
+    /// Per slug, each number and hidden accept actor the operator has been told of.
+    pub warned: BTreeMap<String, Vec<(u64, String)>>,
+    /// The due a pass armed, ms; an offline pass keeps it because any tick clears the engine's.
+    pub look_at: Option<u64>,
+}
+
+/// Why a ref's work filing failed, as first heard, `at` ms.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Refusal {
+    pub bead_repo: String,
+    pub why: String,
+    pub at: u64,
+    /// The content door refused it, so `why` names the exit.
+    #[serde(default)]
+    pub door: bool,
+}
+
+/// A bead `file_work` or `file_untrusted` writes. The runner builds the body from `author` and
+/// `text` (or `reopen`) and takes the labels and priority from the pinned config.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Filing {
+    pub title: String,
+    pub ext_ref: String,
+    pub bead_repo: String,
+    /// The issue's author, or the reopening login for a reopened issue's filing.
+    pub author: String,
+    /// The issue's body.
+    pub text: String,
+    /// The settled beads a reopened issue's filing succeeds; empty for a first filing.
+    #[serde(default)]
+    pub reopen_of: Vec<String>,
+    /// What the reopen says, for a reopened issue's work filing.
+    #[serde(default)]
+    pub reopen: Option<ReopenNote>,
+}
+
+/// What a reopened issue's work filing says of the reopen.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ReopenNote {
+    pub actor: String,
+    pub at_text: String,
+    /// (login, time, text)
+    pub comments: Vec<(String, String, String)>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Note {
+    pub id: String,
+    pub text: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Close {
+    pub id: String,
+    pub reason: String,
+}
+
+/// One slug's new untrusted issues: (number, login, title, body).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Digest {
+    pub slug: String,
+    pub items: Vec<(u64, String, String, String)>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Unverifiable {
+    pub slug: String,
+    pub login: String,
+}
+
+/// One request or write the decision asks for, before it is pinned with the config.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Act {
+    pub name: &'static str,
+    pub key: String,
+    pub input: String,
+    pub deadline_ms: u64,
+}
+
+/// A write's input: the pinned config and the act the decision asked for.
+#[derive(Serialize, Deserialize)]
+pub struct Pinned<T> {
+    pub cfg: BTreeMap<String, String>,
+    pub act: T,
+}
+
+/// A successful filing's answer when the content door refused it, with the door's text.
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct DoorRefused {
+    pub refused: String,
+}
+
+pub fn not_created(ext_ref: &str, why: &str) -> String {
+    format!("could not create a bead for {ext_ref}: {why}")
+}
+
+/// A bead the store holds for a GitHub ref, as the declared read of its refs prints it.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Ref {
+    pub id: String,
+    pub ext_ref: String,
+    #[serde(default)]
+    pub labels: Vec<String>,
+}
+
+/// What the observe is asked: the pinned config, what the carry holds of each slug, whether the
+/// run is woken by the store alone, and the store's refs.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ObserveIn {
+    pub cfg: BTreeMap<String, String>,
+    pub seen: BTreeMap<String, Vec<u64>>,
+    pub untrusted: BTreeMap<String, Vec<u64>>,
+    pub open: BTreeMap<String, Vec<u64>>,
+    pub offline: bool,
+    pub refs: Vec<Ref>,
+}
+
+/// The pinned values of the config keys the declaration names.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Config(pub BTreeMap<String, String>);
+
+pub struct Decide {
+    asks: Vec<Ask>,
+}
+
+impl Default for Decide {
+    fn default() -> Self {
+        Decide {
+            asks: vec![Ask::read(
+                REFS,
+                ["plan", "items", "--external-prefix", "github", "--full"]
+                    .map(decider::Arg::text)
+                    .to_vec(),
+            )],
+        }
+    }
+}
+
+impl Decider for Decide {
+    type State = Carry;
+    type Config = Config;
+    const ROWS: &'static [Row] = &[
+        Row::Map("seen"),
+        Row::Map("filing"),
+        Row::Map("digested"),
+        Row::Map("refused"),
+        Row::Field("last_ok_hour"),
+        Row::Field("watch"),
+        Row::Map("open"),
+        Row::Map("untrusted"),
+        Row::Map("warned"),
+        Row::Field("look_at"),
+    ];
+    const FORGE: &'static [ForgeKind] = &[ForgeKind::Issue];
+
+    fn configure(values: &Values) -> Result<Config, String> {
+        KEYS.iter()
+            .map(|k| values.get(k).map(|v| (k.to_string(), v.to_string())))
+            .collect::<Result<_, _>>()
+            .map(Config)
+    }
+
+    fn declares(&self) -> &[Ask] {
+        &self.asks
+    }
+
+    fn decide(&self, input: &Input<'_, Carry, Config>) -> Decision<Carry> {
+        match input.event {
+            Event::Woke => wake::woke(input),
+            Event::Answered { asked, outcome } => wake::answered(input, asked, outcome),
+            Event::Heard { .. } => wake::unchanged(input),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests;
