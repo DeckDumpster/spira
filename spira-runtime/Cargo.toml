@@ -15,6 +15,11 @@ name = "it"
 path = "tests/it/housekeeping_worker.rs"
 required-features = ["integration"]
 
+[[test]]
+name = "decider_reads"
+path = "tests/decider_reads.rs"
+required-features = ["integration"]
+
 [lib]
 name = "spira_runtime"
 path = "src/lib.rs"

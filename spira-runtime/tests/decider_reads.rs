@@ -21,21 +21,17 @@ use spira_runtime::{groups, Effects};
 use spira_store::lc_call::LcClient;
 use testkit::lc_store::LcStore;
 
+use spira_test_id::test_id;
+
+#[path = "support/settings.rs"]
+mod settings;
+
 /// Kinds a task reads only from the store itself: the in-process view holds lifecycle and readiness.
 const SEEDED_PREFIXES: [&str; 3] = ["deliveries/", "locks/lifecycle/", "planning/"];
+/// The bead a seeded scoped stop waits on, so `watch.mend.observe` reads its history.
+const STOPPED_ON: &str = "sp-seed-claimed";
 /// Past the grace and backstop `settings_over` gives every row, so a row that raises has raised.
 const PAST_EVERY_GRACE_MS: u64 = 3_600_000;
-/// Store effects this store cannot serve, so what they read goes unseen here.
-const UNRUNNABLE_EFFECTS: [(&str, &str); 2] = [
-    (
-        "watch.mend.observe",
-        "it reads the config file the test process is not given",
-    ),
-    (
-        "watch.off_box.observe",
-        "it reads the config file the test process is not given",
-    ),
-];
 /// Verbs the test store cannot answer: they read the content store, or a tally the store's age fills.
 const REFUSABLE_VERBS: [&str; 3] = ["content", "plan", "ops-refusals"];
 /// Verbs whose answer reads no key: some never do, the rest not until the store holds a row
@@ -310,7 +306,40 @@ fn every_store_read_a_task_declares_falls_under_a_prefix_its_row_declares() {
         assert_eq!(verdicts.get(id), Some(&verdict), "{view}");
     }
     let run = testkit::TempDir::new("decider-reads-run");
-    let settings = crate::engine_checks::settings_over(&store, run.path());
+    let config = testkit::TempDir::new("decider-reads-config");
+    let toml = spira_config::process::fixture_toml(
+        config.path(),
+        &[
+            ("SPIRA_RUN", &run.path().to_string_lossy()),
+            ("SPIRA_LC_SOCKET", &store.socket().to_string_lossy()),
+        ],
+    );
+    spira_config::scoped_stop::put_repo(
+        run.path(),
+        &spira_config::scoped_stop::RepoStop {
+            repo: "decider-reads".into(),
+            lanes: vec![],
+            owner: "t".into(),
+            reason: "the check holds a stop whose release names a bead".into(),
+            until: format!("bead:{STOPPED_ON}=DONE"),
+            since: 1,
+        },
+    )
+    .expect("the stop is put");
+    let release = testkit::TempDir::new("decider-reads-release");
+    std::fs::create_dir(release.path().join("bin")).expect("the release has a bin");
+    std::os::unix::fs::symlink(
+        testkit::bin_exe("spira-lc"),
+        release.path().join("bin/spira-lc"),
+    )
+    .expect("the release ships spira-lc");
+    let _env = testkit::env(&[
+        (spira_config::process::TOML_ENV, toml.to_str()),
+        ("SPIRA_HOME", spira_config::process::fixture_home().to_str()),
+        ("SPIRA_RELEASE", release.path().to_str()),
+        ("SPIRA_LC_BIN", None),
+    ]);
+    let settings = settings::settings_over(&store, run.path());
     let effects = Arc::new(Effects {
         world: settings.world.clone(),
         units: Some(Arc::new(ScriptedUnits::new(Arc::new(VirtualClock::new(0))))),
@@ -372,8 +401,11 @@ fn every_store_read_a_task_declares_falls_under_a_prefix_its_row_declares() {
                 ran
             });
         }
-        rig.tick(stream, tick).expect("the tick runs");
-        rig.advance(PAST_EVERY_GRACE_MS).expect("the row runs on");
+        spira_config::process::with_fresh(|| {
+            rig.tick(stream, tick).expect("the tick runs");
+            rig.advance(PAST_EVERY_GRACE_MS).expect("the row runs on");
+        })
+        .expect("the check's config resolves");
         made.insert(row.name.to_string(), source.made.lock().unwrap().clone());
         covered.push((row.name.to_string(), asks));
     }
@@ -392,12 +424,16 @@ fn every_store_read_a_task_declares_falls_under_a_prefix_its_row_declares() {
         .filter(|(_, why)| why.is_some())
         .map(|((_, effect), _)| *effect)
         .collect();
-    assert_eq!(
-        failed,
-        UNRUNNABLE_EFFECTS.map(|(effect, _)| effect),
-        "each store effect the check carried out ran, but those this store cannot serve: {carried:?}"
+    assert!(
+        failed.is_empty(),
+        "each store effect the check carried out succeeded, but these failed: {carried:?}"
     );
     let read = read_by_task(&store);
+    assert!(
+        read.get("watch.mend")
+            .is_some_and(|p| p.iter().any(|p| p.starts_with("history/"))),
+        "watch.mend.observe reads the history of the bead its stop waits on: {read:?}"
+    );
     let seen: BTreeSet<&str> = read
         .values()
         .flatten()
@@ -425,6 +461,7 @@ fn every_store_read_a_task_declares_falls_under_a_prefix_its_row_declares() {
 #[test_id(t6k2pqa)]
 #[test]
 fn publish_wakes_on_batches_lifecycle_planning_and_readiness_and_looks_at_deliveries() {
+    let _env = testkit::env_read();
     let row = groups::all()
         .find(|t| t.name == "publish")
         .expect("publish is a row");
@@ -442,6 +479,7 @@ fn publish_wakes_on_batches_lifecycle_planning_and_readiness_and_looks_at_delive
 #[test_id(t3m9xwd)]
 #[test]
 fn the_check_names_a_planted_unmade_refused_unrecorded_and_undeclared_read() {
+    let _env = testkit::env_read();
     let live = Ask::LiveLifecycle;
     let covered = vec![
         ("never".to_string(), vec![live.clone()]),
