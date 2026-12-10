@@ -3488,6 +3488,32 @@ fn a_narrowed_unit_gate_names_the_dependents_it_left_to_the_round() {
     );
 }
 
+#[test_id(t4c9n2w)]
+#[test]
+fn a_narrowed_unit_gate_on_a_decider_path_still_tests_the_simulation() {
+    let f = unit_fake(&["deciders/hold/src/lib.rs"]);
+    f.put_var("SPIRA_GATE_UNIT_MAX_CRATES", "1");
+    let meta = metadata_json(&[
+        ("gate", &[]),
+        ("task-declaration", &[]),
+        ("deciders", &["task-declaration"]),
+        ("spira-runtime", &["deciders"]),
+        ("spira-sim", &["spira-runtime"]),
+    ]);
+    f.metadata.borrow_mut().insert(MERGE_SHA.into(), Ok(meta));
+    assert_eq!(f.run(), PASS, "{}", f.stderr());
+    assert!(
+        f.cmds.borrow().iter().any(|c| c.contains("-p spira-sim")),
+        "{:?}",
+        f.cmds.borrow()
+    );
+    assert!(
+        f.stderr().contains("not tested here (the round tests them): spira-runtime"),
+        "{}",
+        f.stderr()
+    );
+}
+
 #[test_id(tj9up2l)]
 #[test]
 fn a_unit_cap_that_is_not_a_positive_count_runs_the_gate_string_whole() {
