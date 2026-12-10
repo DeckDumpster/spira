@@ -170,7 +170,10 @@ pub struct Row<S, E>(std::marker::PhantomData<(S, E)>);
 impl<S: task_kernel::Settings + 'static, E: HostEffects> Row<S, E> {
     pub const TASK: task_kernel::Task<S, E> = task_kernel::Task {
         name: NAME,
-        reads: task_kernel::Reads::Only(&["lifecycle/"]),
+        reads: task_kernel::Reads::Looks {
+            wakes: &["lifecycle/"],
+            looks: &["planning/", "readiness/"],
+        },
         plane: runtime::Plane::Work,
         signal: &[],
         boot,
