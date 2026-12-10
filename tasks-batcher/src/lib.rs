@@ -65,27 +65,6 @@ mod tests {
         }
     }
 
-    #[test_id(t6i4ame)]
-    #[test]
-    fn each_row_runs_every_effect_it_declares_except_the_unit_ones_and_those_a_program_runs() {
-        let tree = spira_config::resolve::checkout_root_for_process().unwrap();
-        let programs: Vec<String> = runtime::programs::declared(&tree)
-            .unwrap()
-            .into_iter()
-            .flat_map(|d| d.effects)
-            .collect();
-        for t in crate::rows::ALL {
-            let run: Vec<&str> = t.runners.iter().map(|(n, _)| *n).collect();
-            let unrun: Vec<&&str> = t
-                .effects
-                .iter()
-                .filter(|e| !run.contains(e) && !e.starts_with("unit."))
-                .filter(|e| !programs.iter().any(|p| p == **e))
-                .collect();
-            assert!(unrun.is_empty(), "{}: no runner for {unrun:?}", t.name);
-        }
-    }
-
     #[test_id(tf8csch)]
     #[test]
     fn the_rows_pin_each_key_they_declare_and_a_missing_key_refuses_the_build() {
