@@ -877,7 +877,7 @@ fn the_screen_walks_a_bead_through_each_move_of_the_table_as_its_findings_come_a
 
 #[test_id(tt3gb5u)]
 #[test]
-fn the_stub_that_answers_nothing_asks_for_no_effect_and_wakes_no_one() {
+fn an_event_heard_from_another_stream_changes_nothing_and_asks_for_nothing() {
     let d = turn(
         Event::Heard {
             tag: "x".into(),
