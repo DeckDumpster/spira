@@ -183,7 +183,9 @@ pub fn fixture_env(name: &str) -> String {
 
 /// What a tier's fixtures add to its container: their read-only mounts and the variables naming
 /// where each is.
-fn fixture_mounts(tier: &Tier) -> (Vec<(PathBuf, String)>, Vec<(String, String)>) {
+type FixtureMounts = (Vec<(PathBuf, String)>, Vec<(String, String)>);
+
+fn fixture_mounts(tier: &Tier) -> FixtureMounts {
     tier.fixtures
         .iter()
         .map(|(name, host)| {

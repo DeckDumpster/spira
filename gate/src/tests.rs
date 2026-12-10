@@ -11622,7 +11622,7 @@ fn a_failing_registered_check_fails_a_tree_with_no_declaration() {
         "{line}"
     );
     assert!(
-        testenv_calls(&f)[0].contains("SPIRA_GATE_TESTENV_REPO"),
+        testenv_calls(&f)[0].contains("\"$SPIRA_GATE_REPO_NAME\""),
         "{:?}",
         testenv_calls(&f)
     );

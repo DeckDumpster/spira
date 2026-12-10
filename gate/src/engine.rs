@@ -90,8 +90,6 @@ macro_rules! mv {
 
 /// What a trial's environment names itself by; gate-diag's `test.result` records read them.
 pub const REPO_NAME_ENV: &str = "SPIRA_GATE_REPO_NAME";
-/// The registered name the trial's testenv calls name in place of the checkout, when a check policy is in force.
-const TESTENV_REPO_ENV: &str = "SPIRA_GATE_TESTENV_REPO";
 pub const BRANCH_ENV: &str = "SPIRA_GATE_BRANCH";
 pub const BEAD_ENV: &str = "SPIRA_GATE_BEAD";
 
@@ -1342,9 +1340,13 @@ impl<'w, W: World> Trial<'w, W> {
                 if !column.trim().is_empty() && policy.is_none() {
                     w.eprint(&format!("gate: {name}'s repo-map gate column is ignored — the tree's {} declares its CI; clear the column", own::DECL));
                 }
-                let text = testenv_text(&tiers, build_tier);
+                let text = if policy.is_some() {
+                    format!("{POLICY_TEXT}{}", tiers.join(","))
+                } else {
+                    testenv_text(&tiers, build_tier)
+                };
                 self.s.ran = if policy.is_some() {
-                    format!("policy:{}", tiers.join(","))
+                    text.clone()
                 } else {
                     format!("testenv:{}", tiers.join(","))
                 };
@@ -1726,10 +1728,6 @@ impl<'w, W: World> Trial<'w, W> {
             let rest = vec![
                 e("SPIRA_GATE_REPO", &repo.to_string_lossy()),
                 e(REPO_NAME_ENV, &name),
-                e(
-                    TESTENV_REPO_ENV,
-                    if self.s.policy.is_empty() { "" } else { &name },
-                ),
                 e(BRANCH_ENV, branch),
                 e("SPIRA_GATE_BASE", &base_rev),
                 e(BEAD_ENV, &self.s.bead),
@@ -4077,14 +4075,22 @@ pub fn deadline_verdict(deadline: u64, phase: &str, ran: u64, cmd: &str, out: &s
 /// the first non-zero status. Returns (status, the phases' output joined, the phase walls).
 /// The testenv call a gate phase makes: the named suites or the declaration's default
 /// tiers, in a share (`(key, keep)`) that a later call continues or finishes.
-fn testenv_cmd(suites: Option<&str>, share: Option<(&str, bool)>, deadline: Option<u64>) -> String {
+fn testenv_cmd(
+    suites: Option<&str>,
+    share: Option<(&str, bool)>,
+    deadline: Option<u64>,
+    repo: TestenvRepo,
+) -> String {
     let deadline = deadline.map_or(String::new(), |d| format!("--deadline {d} "));
     let suites = suites.map_or(String::new(), |l| format!("--suites {l} "));
     let share = share.map_or(String::new(), |(k, keep)| {
         format!("{} {k} ", if keep { "--share-keep" } else { "--share" })
     });
-    testenv_call(&format!("{suites}{deadline}{share}"))
+    testenv_call(&format!("{suites}{deadline}{share}"), repo)
 }
+
+/// What a check-policy trial names itself in its key, messages and VERDICT line.
+const POLICY_TEXT: &str = "policy:";
 
 /// What a testenv-gated trial names itself in its key, messages and VERDICT line.
 fn testenv_text(tiers: &[String], build_tier: bool) -> String {
@@ -4096,13 +4102,39 @@ fn testenv_text(tiers: &[String], build_tier: bool) -> String {
 }
 
 /// The call that merges a kept share into the warm cache; it runs no tier and judges nothing.
-fn testenv_publish_cmd(share_key: &str) -> String {
-    testenv_call(&format!("--share-publish {share_key} "))
+fn testenv_publish_cmd(share_key: &str, repo: TestenvRepo) -> String {
+    testenv_call(&format!("--share-publish {share_key} "), repo)
 }
 
-fn testenv_call(flags: &str) -> String {
+/// How a testenv call names the repository: by its checkout, or, under a check policy, by the
+/// registered name the policy is found under.
+#[derive(Clone, Copy)]
+enum TestenvRepo {
+    Checkout,
+    Registered,
+}
+
+impl TestenvRepo {
+    fn of(cmd: &str) -> TestenvRepo {
+        if cmd.starts_with(POLICY_TEXT) {
+            TestenvRepo::Registered
+        } else {
+            TestenvRepo::Checkout
+        }
+    }
+
+    fn word(self) -> &'static str {
+        match self {
+            TestenvRepo::Checkout => "$SPIRA_GATE_REPO",
+            TestenvRepo::Registered => "$SPIRA_GATE_REPO_NAME",
+        }
+    }
+}
+
+fn testenv_call(flags: &str, repo: TestenvRepo) -> String {
     format!(
-        "_b=0; \"${{SPIRA_TESTENV_BIN:-testenv}}\" {flags}\"$SPIRA_GATE_BRANCH\" \"${{{TESTENV_REPO_ENV}:-$SPIRA_GATE_REPO}}\" || _b=$?; case \"$_b\" in 2|3|127) exit 75;; *) exit \"$_b\";; esac"
+        "_b=0; \"${{SPIRA_TESTENV_BIN:-testenv}}\" {flags}\"$SPIRA_GATE_BRANCH\" \"{}\" || _b=$?; case \"$_b\" in 2|3|127) exit 75;; *) exit \"$_b\";; esac",
+        repo.word()
     )
 }
 
@@ -4516,6 +4548,7 @@ pub fn run_composed<W: World>(
             })
             .collect()
     });
+    let repo_arg = TestenvRepo::of(&cmd);
     let cmd = if declared {
         let repo = env
             .iter()
@@ -4526,13 +4559,14 @@ pub fn run_composed<W: World>(
             None,
             prefix.is_empty().then_some((share_key.as_str(), true)),
             Some(limits.budget),
+            repo_arg,
         )
     } else {
         cmd
     };
     let cmd = cmd.as_str();
     if prefix.is_empty() && build_phase == Some(true) {
-        let build_cmd = testenv_cmd(Some("build"), Some((&share_key, true)), None);
+        let build_cmd = testenv_cmd(Some("build"), Some((&share_key, true)), None, repo_arg);
         let ((rc, out, wall), read) = crate::compile_meter::metered(w, metered_unit, tree, || {
             go("build", env, &build_cmd, test_secs)
         });
@@ -4569,8 +4603,12 @@ pub fn run_composed<W: World>(
                 return (rc, out, phases);
             }
             if declared && prefix.is_empty() && rc == 0 {
-                let (_, publish_out, wall) =
-                    go("publish", env, &testenv_publish_cmd(&share_key), test_secs);
+                let (_, publish_out, wall) = go(
+                    "publish",
+                    env,
+                    &testenv_publish_cmd(&share_key, repo_arg),
+                    test_secs,
+                );
                 phases.push(("publish".to_string(), wall));
                 w.eprint(&format!(
                     "gate: warm cache publish (not a verdict) took {wall}s\n{}",
@@ -4805,7 +4843,7 @@ pub fn definition_answer<W: World>(w: &W, repo: Option<&str>) -> Result<Definiti
         return Ok(DefinitionAnswer {
             land: ctx.land.clone(),
             source: DefinitionSource::Policy,
-            command: testenv_cmd(None, None, None),
+            command: testenv_cmd(None, None, None, TestenvRepo::Registered),
             build_tier: false,
         });
     }
@@ -4833,7 +4871,7 @@ pub fn definition_answer<W: World>(w: &W, repo: Option<&str>) -> Result<Definiti
         Resolved::Column(c) => Ok(answer(DefinitionSource::Column, c, false)),
         Resolved::Testenv { build_tier, .. } => Ok(answer(
             DefinitionSource::Testenv,
-            testenv_cmd(None, None, None),
+            testenv_cmd(None, None, None, TestenvRepo::Checkout),
             build_tier,
         )),
         Resolved::Refused { why, .. } => Err(why),
