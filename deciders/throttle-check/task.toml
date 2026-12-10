@@ -1,0 +1,4 @@
+name = "throttle-check"
+mode = "act"
+effects = ["source-disk.queue.read", "sentinel-pass.alarm", "sentinel-pass.throttle"]
+keys = ["SPIRA_QUEUE_THROTTLE_DEPTH_AT", "SPIRA_QUEUE_THROTTLE_RELEASE_AT", "SPIRA_QUEUE_THROTTLE_STALL_MINS", "SPIRA_QUEUE_THROTTLE_OVERRIDE"]

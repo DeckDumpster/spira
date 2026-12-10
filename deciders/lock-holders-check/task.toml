@@ -1,0 +1,4 @@
+name = "lock-holders-check"
+mode = "act"
+effects = ["source-disk.queue.read", "sentinel-pass.alarm"]
+keys = ["SPIRA_QUEUE_THROTTLE_STALL_MINS", "SPIRA_QUEUE_DIR"]
