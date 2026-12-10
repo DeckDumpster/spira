@@ -25,3 +25,19 @@ pub(crate) fn answer(at: &Asked, argv: &[&str]) -> Option<Result<String, String>
         .collect();
     Some(Ok(json!({ "edges": edges }).to_string()))
 }
+
+#[cfg(test)]
+mod tests {
+    use crate::storefacts::probe::told;
+
+    #[test_id(txc2l9w)]
+    #[test]
+    fn the_dependents_of_ids_are_given_and_any_other_shape_is_refused() {
+        assert_eq!(
+            told(&["plan", "edges", "--ids", "sp-a", "--dependents"]),
+            Ok(r#"{"edges":[]}"#.to_string())
+        );
+        assert!(told(&["plan", "edges", "--ids", "sp-a"])
+            .is_err_and(|why| why.contains("not modelled")));
+    }
+}

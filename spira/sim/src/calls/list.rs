@@ -118,3 +118,20 @@ fn batches(at: &Asked, args: &[&str]) -> Result<String, String> {
     )
     .to_string())
 }
+
+#[cfg(test)]
+mod tests {
+    use crate::storefacts::probe::told;
+
+    #[test_id(tct5vdc)]
+    #[test]
+    fn a_state_filter_lists_its_rows_and_a_whole_table_read_or_an_unmodelled_flag_is_refused() {
+        assert!(told(&["list", "--state", "READY"]).is_ok_and(|a| a.contains("\"sp-a\"")));
+        assert_eq!(told(&["list", "--state", "WORKING"]), Ok("[]".to_string()));
+        assert!(told(&["list", "--state", "LANDED"])
+            .is_err_and(|why| why.ends_with("the store refuses it")));
+        assert!(told(&["list", "--live", "--delivery"])
+            .is_err_and(|why| why.ends_with("list --delivery is not modelled")));
+        assert_eq!(told(&["list", "--batches"]), Ok("[]".to_string()));
+    }
+}

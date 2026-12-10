@@ -37,3 +37,15 @@ pub(crate) fn answer(at: &Asked, argv: &[&str]) -> Option<Result<String, String>
     })
     .to_string()))
 }
+
+#[cfg(test)]
+mod tests {
+    use crate::storefacts::probe::told;
+
+    #[test_id(tcheddd)]
+    #[test]
+    fn a_ready_row_is_listed_with_its_verdict() {
+        let answer = told(&["claimable"]).expect("an answer");
+        assert!(answer.contains("\"bead_id\":\"sp-a\""), "{answer}");
+    }
+}

@@ -23,7 +23,8 @@ pub(crate) struct Asked<'a> {
     pub journal: &'a dyn Journal,
 }
 
-/// A call's place: `None` for an argv it does not model, else the answer or its refusal.
+/// A call's place: `None` for an argv it does not model, else the answer or its refusal. A
+/// refusal yields to another place's answer, so a verb's refusal can sit apart from its shapes.
 pub(crate) type Answer = fn(&Asked, &[&str]) -> Option<Result<String, String>>;
 
 #[allow(clippy::type_complexity)]
@@ -32,13 +33,15 @@ fn answer_from<A>(
     asked: &A,
     argv: &[&str],
 ) -> Result<String, String> {
-    let mut answered = places
+    let (answers, refusals): (Vec<_>, Vec<_>) = places
         .iter()
-        .filter_map(|(name, answer)| answer(asked, argv).map(|a| (*name, a)));
-    match (answered.next(), answered.next()) {
-        (None, _) => Err(format!("the call {argv:?} is not modelled")),
-        (Some((_, answer)), None) => answer,
-        (Some((first, _)), Some((second, _))) => Err(format!(
+        .filter_map(|(name, answer)| answer(asked, argv).map(|a| (*name, a)))
+        .partition(|(_, a)| a.is_ok());
+    match (&answers[..], refusals.into_iter().next()) {
+        ([(_, answer)], _) => answer.clone(),
+        ([], Some((_, refusal))) => refusal,
+        ([], None) => Err(format!("the call {argv:?} is not modelled")),
+        ([(first, _), (second, _), ..], _) => Err(format!(
             "the call {argv:?} is modelled twice, by {first} and {second}"
         )),
     }
@@ -415,8 +418,12 @@ mod tests {
         fn second(_: &(), argv: &[&str]) -> Option<Result<String, String>> {
             (argv == ["probe"]).then(|| Ok("second".into()))
         }
+        fn refusing(_: &(), argv: &[&str]) -> Option<Result<String, String>> {
+            (argv.first() == Some(&"probe")).then(|| Err("probe is refused".into()))
+        }
         let places = [
             ("first", first as fn(&(), &[&str]) -> _),
+            ("refusing", refusing),
             ("second", second),
         ];
         let twice = answer_from(&places, &(), &["probe"]).expect_err("refused");
@@ -425,8 +432,12 @@ mod tests {
             "{twice}"
         );
         assert_eq!(
-            answer_from(&places[..1], &(), &["probe"]),
+            answer_from(&places[..2], &(), &["probe"]),
             Ok("first".into())
+        );
+        assert_eq!(
+            answer_from(&places[..2], &(), &["probe", "--other"]),
+            Err("probe is refused".into())
         );
     }
 

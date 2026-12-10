@@ -53,3 +53,20 @@ fn rc_list(at: &Asked, body: &str) -> Result<String, String> {
         .collect();
     Ok(json!({ "ok": { "items": items } }).to_string())
 }
+
+#[cfg(test)]
+mod tests {
+    use crate::storefacts::probe::told;
+
+    #[test_id(tpy3ee8)]
+    #[test]
+    fn the_open_rounds_are_listed_and_another_prefix_is_refused() {
+        let asked = |body: &str| told(&["rc", "list", "--json", body]);
+        assert_eq!(
+            asked(r#"{"prefixes":["batches/"],"selector":"everything"}"#),
+            Ok(r#"{"ok":{"items":[]}}"#.to_string())
+        );
+        assert!(asked(r#"{"prefixes":["asks/"],"selector":"everything"}"#)
+            .is_err_and(|why| why.contains("not modelled")));
+    }
+}

@@ -34,3 +34,16 @@ fn event_seq(at: &Asked, args: &[&str]) -> Result<String, String> {
         .collect();
     Ok(json!({ "seq": through, "keys": keys }).to_string())
 }
+
+#[cfg(test)]
+mod tests {
+    use crate::storefacts::probe::told;
+
+    #[test_id(tkvnikc)]
+    #[test]
+    fn the_head_is_given_and_a_range_that_is_not_a_number_is_refused() {
+        assert!(told(&["event-seq", "--head"]).is_ok_and(|a| a.contains("\"keys\":[]")));
+        assert!(told(&["event-seq", "--since", "x"])
+            .is_err_and(|why| why.contains("event-seq --since")));
+    }
+}
