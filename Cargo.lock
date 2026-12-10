@@ -2454,6 +2454,7 @@ dependencies = [
  "ports",
  "release",
  "runtime",
+ "sentinel",
  "serde",
  "serde_json",
  "spira-config",
