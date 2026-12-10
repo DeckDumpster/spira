@@ -335,7 +335,7 @@ impl WorldFacts {
             .lc()
             .rows
             .values()
-            .filter(|r| r.holds.contains(&HoldKind::Ask))
+            .filter(|r| r.holds.iter().any(|&h| h == HoldKind::Ask))
             .count();
         if held > 0 {
             return Err(format!("the asks of {held} beads held on one are not modelled"));
