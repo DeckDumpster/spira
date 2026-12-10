@@ -11,6 +11,7 @@ extern crate spira_test_id;
 
 pub use task_kernel::activation;
 pub mod alert;
+pub mod decided;
 pub mod dependency;
 pub mod halt;
 pub mod peers;

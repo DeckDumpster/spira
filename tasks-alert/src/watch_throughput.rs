@@ -9,9 +9,8 @@
 
 use std::collections::BTreeMap;
 
-use decider::Decider;
 use runtime::event::*;
-use task_kernel::decide::{Decides, Wiring};
+use task_kernel::decide::Wiring;
 
 pub use deciders::watch_throughput::*;
 
@@ -40,34 +39,9 @@ pub fn files<S: task_kernel::Settings>(s: &S) -> Vec<std::path::PathBuf> {
     out
 }
 
-/// A row whose config was refused: it decides nothing, and the scheduler's status names why.
-struct Refused;
-
-impl Handler for Refused {
-    fn interests(&self) -> &[EventKindTag] {
-        &[]
-    }
-
-    fn handle(&self, _: &Ctx, _: &Projection, _: &Event) -> Vec<Command> {
-        vec![]
-    }
-}
-
 /// The decider on its own stream, with the batchers' carries handed to it; a config value it
 /// refuses stops this row alone.
 pub fn registration(pinned: &BTreeMap<String, String>) -> Registration {
-    let values = decider::Values::of(pinned.iter().map(|(k, v)| (k.as_str(), v.as_str())));
-    let rows = runtime::row_codec!(STREAM, STATE, ROW_PARTS);
-    let config = match Decide::configure(&values) {
-        Ok(config) => config,
-        Err(why) => {
-            return Registration::new(NAME, Refused)
-                .with_refused(Some(why))
-                .with_rows(rows)
-        }
-    };
-    let decide = Decide::default();
-    let asks = decide.declares().to_vec();
     let wiring = Wiring {
         stream: STREAM,
         wake: TICK,
@@ -75,39 +49,12 @@ pub fn registration(pinned: &BTreeMap<String, String>) -> Registration {
         heard: HEARD,
         source: None,
     };
-    Registration::new(NAME, Decides::new(decide, config, wiring))
-        .with_facts(&asks)
-        .with_rows(rows)
+    crate::decided::registration::<Decide>(NAME, wiring, pinned)
 }
 
 pub fn boot() -> (&'static str, &'static str, EventKind) {
     ("watch.throughput/boot", STREAM, EventKind::new(TICK, ""))
 }
-
-const ROW_PARTS: &[runtime::rows::Part] = &[
-    runtime::rows::Part::Field("blind"),
-    runtime::rows::Part::Field("blind_since_ms"),
-    runtime::rows::Part::Field("restarting"),
-    runtime::rows::Part::Map {
-        name: "stalled",
-        drop: &[],
-    },
-    runtime::rows::Part::Map {
-        name: "closing",
-        drop: &[],
-    },
-    runtime::rows::Part::Field("halted"),
-    runtime::rows::Part::Field("resumed_at"),
-    runtime::rows::Part::Map {
-        name: "waiting_on",
-        drop: &[],
-    },
-    runtime::rows::Part::Field("conditions"),
-    runtime::rows::Part::Map {
-        name: "published",
-        drop: &[],
-    },
-];
 
 /// Closes the incident of an ended episode, cause `cleared`.
 pub fn close(input: &str) -> Result<String, String> {

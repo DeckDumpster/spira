@@ -5,12 +5,11 @@
 use std::collections::BTreeMap;
 use std::path::Path;
 
-use decider::Decider;
 use runtime::event::*;
 use spira_config::process::cfg;
 use state_store_sqlite::durability::revlog::{REVLOG, SNAPSHOT};
 use state_store_sqlite::durability::ship;
-use task_kernel::decide::{Decides, Wiring};
+use task_kernel::decide::Wiring;
 
 use crate::peers::{LastDrain, LAST_DRAIN};
 
@@ -78,34 +77,9 @@ pub fn observe(run: &Path) -> Result<String, String> {
     serde_json::to_string(&seen).map_err(|e| e.to_string())
 }
 
-/// A row whose config was refused: it decides nothing, and the scheduler's status names why.
-struct Refused;
-
-impl Handler for Refused {
-    fn interests(&self) -> &[EventKindTag] {
-        &[]
-    }
-
-    fn handle(&self, _: &Ctx, _: &Projection, _: &Event) -> Vec<Command> {
-        vec![]
-    }
-}
-
 /// The decider on its own stream, with `ship-status` fetched by the scheduler; a config value
 /// it refuses stops this row alone.
 pub fn registration(pinned: &BTreeMap<String, String>) -> Registration {
-    let values = decider::Values::of(pinned.iter().map(|(k, v)| (k.as_str(), v.as_str())));
-    let rows = runtime::row_codec!(STREAM, STATE, ROW_PARTS);
-    let config = match Decide::configure(&values) {
-        Ok(config) => config,
-        Err(why) => {
-            return Registration::new(NAME, Refused)
-                .with_refused(Some(why))
-                .with_rows(rows)
-        }
-    };
-    let decide = Decide::default();
-    let asks = decide.declares().to_vec();
     let wiring = Wiring {
         stream: STREAM,
         wake: TICK,
@@ -113,22 +87,12 @@ pub fn registration(pinned: &BTreeMap<String, String>) -> Registration {
         heard: HEARD,
         source: None,
     };
-    Registration::new(NAME, Decides::new(decide, config, wiring))
-        .with_facts(&asks)
-        .with_rows(rows)
+    crate::decided::registration::<Decide>(NAME, wiring, pinned)
 }
 
 pub fn boot() -> (&'static str, &'static str, EventKind) {
     ("watch.off_box/boot", STREAM, EventKind::new(TICK, ""))
 }
-
-const ROW_PARTS: &[runtime::rows::Part] = &[
-    runtime::rows::Part::Field("blind_since_ms"),
-    runtime::rows::Part::Field("red"),
-    runtime::rows::Part::Field("snapshot_red"),
-    runtime::rows::Part::Field("blind_red"),
-    runtime::rows::Part::Field("watch"),
-];
 
 // ---- the task's row ----
 

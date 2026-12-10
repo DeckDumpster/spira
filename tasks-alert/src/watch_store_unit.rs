@@ -5,7 +5,7 @@ use runtime::event::*;
 use runtime::units::{UnitFacts, UnitHandle, UnitState, Units};
 use runtime::RuntimeError;
 use spira_config::process::cfg;
-use task_kernel::decide::{Decides, Wiring};
+use task_kernel::decide::Wiring;
 
 pub use deciders::watch_store_unit::*;
 
@@ -68,13 +68,7 @@ pub fn registration() -> Registration {
         heard: HEARD,
         source: None,
     };
-    Registration::new(NAME, Decides::new(Decide, (), wiring)).with_rows(RowCodec {
-        stream: STREAM,
-        also: &[],
-        tag: STATE,
-        split: runtime::rows::split_whole,
-        join: runtime::rows::join_whole,
-    })
+    crate::decided::registration::<Decide>(NAME, wiring, &Default::default())
 }
 
 pub fn boot() -> (&'static str, &'static str, EventKind) {
