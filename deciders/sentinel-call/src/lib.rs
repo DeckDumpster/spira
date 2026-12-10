@@ -761,7 +761,7 @@ impl Decide {
             outcome,
             Outcome::TimedOut {
                 lost_at_restart: true
-            }
+            } | Outcome::Shadowed
         ) {
             return;
         }
@@ -772,7 +772,9 @@ impl Decide {
         let (trigger, detail) = match outcome {
             Outcome::Succeeded(_) => (LegTrigger::StartOk, None),
             Outcome::Failed(why) => (LegTrigger::StartFailed, Some(why.clone())),
-            Outcome::TimedOut { .. } => (LegTrigger::StartFailed, Some("timed out".to_string())),
+            Outcome::TimedOut { .. } | Outcome::Shadowed => {
+                (LegTrigger::StartFailed, Some("timed out".to_string()))
+            }
         };
         if let Some(unit) = &unit {
             turn.step_leg(unit, trigger);

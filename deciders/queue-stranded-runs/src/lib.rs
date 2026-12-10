@@ -92,7 +92,7 @@ fn judge(outcome: &Outcome, now: u64, cancel_wait_secs: u64) -> (Reading, Option
                 None,
             )
         }
-        Outcome::TimedOut { .. } => {
+        Outcome::TimedOut { .. } | Outcome::Shadowed => {
             return (
                 Reading::Unreadable(format!("{} gave no answer", wire::STRANDED_READ)),
                 None,

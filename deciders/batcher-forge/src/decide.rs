@@ -264,6 +264,7 @@ impl Decide {
                                     "timed out"
                                 },
                             ),
+                            Outcome::Shadowed => (false, LOST_AT_RESTART),
                         };
                         let open = open_batches(input.facts);
                         let recorded = match &open {

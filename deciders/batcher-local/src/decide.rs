@@ -480,6 +480,7 @@ impl Decide {
                                     "timed out"
                                 },
                             ),
+                            Outcome::Shadowed => (false, LOST_AT_RESTART),
                         };
                         let (next, acts) =
                             on_outcome(&input.carried.carry, effect, ok, body, &leg, input.now_ms);

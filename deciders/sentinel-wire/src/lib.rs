@@ -156,7 +156,9 @@ pub fn heard<'a>(event: &'a Event, message: &str) -> Heard<'a> {
             body: match outcome {
                 Outcome::Succeeded(body) => Ok(body),
                 Outcome::Failed(why) => Err(why.clone()),
-                Outcome::TimedOut { .. } => Err(format!("{message} gave no answer")),
+                Outcome::TimedOut { .. } | Outcome::Shadowed => {
+                    Err(format!("{message} gave no answer"))
+                }
             },
         },
         _ => Heard::Other,

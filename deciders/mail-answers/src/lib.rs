@@ -451,7 +451,7 @@ fn stepped(config: &Config, asked: &Asked, outcome: &Outcome) -> Vec<Effect> {
             let j: Job = serde_json::from_str(&asked.input).unwrap_or_default();
             vec![line(&format!("fail:{}", j.step))]
         }
-        Outcome::TimedOut { lost_at_restart: true } => vec![],
+        Outcome::TimedOut { lost_at_restart: true } | Outcome::Shadowed => vec![],
     }
 }
 

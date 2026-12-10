@@ -115,6 +115,7 @@ pub fn restarted(unit: &str, named: &str, outcome: &Outcome) -> Alarm {
             )
         }
         Outcome::TimedOut { .. } => "restart failed: no answer".to_string(),
+        Outcome::Shadowed => "restart not run: the task observes".to_string(),
     };
     let body = format!(
         "Build unit(s) with live processes have used no CPU for the bound: {named}. The cache server is wedged and every Rust build stalls behind it. The unit {unit} that runs it was restarted: {restarted}.\n"
