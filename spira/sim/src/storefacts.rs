@@ -68,6 +68,7 @@ impl WorldFacts {
             ["plan", "edges", rest @ ..] => self.plan_edges(rest),
             ["mend-watch", "--times"] => Ok(String::new()),
             ["ops-refusals", window] => self.ops_refusals(window),
+            ["requeue-orphans", "--actor", _] => self.requeue_orphans(),
             other => Err(format!("the call {other:?} is not modelled")),
         }
     }
@@ -337,6 +338,22 @@ impl WorldFacts {
             return Err(format!("the classes of {refused} refusals are not modelled"));
         }
         Ok(json!({ "now": self.world.now() / 1000, "classes": [] }).to_string())
+    }
+
+    /// Which batch a delivered bead is in is not modelled, so the world answers no orphans only
+    /// while it holds no bead in delivery.
+    fn requeue_orphans(&self) -> Result<String, String> {
+        let delivering = self
+            .world
+            .lc()
+            .rows
+            .values()
+            .filter(|r| r.state == BeadState::InDelivery)
+            .count();
+        if delivering > 0 {
+            return Err(format!("the orphans among {delivering} beads in delivery are not modelled"));
+        }
+        Ok(json!({ "orphans": [], "repos": {} }).to_string())
     }
 
     fn plan_items(&self, args: &[&str]) -> Result<String, String> {
@@ -695,6 +712,8 @@ mod tests {
             fixture("mends_seen", "list", &["mend-watch", "--seen", "f"], &seen),
             fixture("refusals", "list", &["ops-refusals", "86400"], &seen),
             fixture("fortnight", "list", &["ops-refusals", "1209600"], &seen),
+            fixture("orphans", "list", &["requeue-orphans", "--actor", "reconciler"], &seen),
+            fixture("orphans_applied", "list", &["requeue-orphans", "--actor", "reconciler", "--apply"], &seen),
         ];
         run_with_fixtures(7, script(), tasks, |d, _| d).expect("the run");
         let told = seen.lock().unwrap().clone();
@@ -706,6 +725,8 @@ mod tests {
         assert!(by("mends_seen").is_err_and(|why| why.contains("not modelled")));
         assert!(by("refusals").is_ok_and(|a| a.contains("\"classes\":[]")));
         assert!(by("fortnight").is_err_and(|why| why.contains("not modelled")));
+        assert_eq!(by("orphans"), Ok(r#"{"orphans":[],"repos":{}}"#.to_string()));
+        assert!(by("orphans_applied").is_err_and(|why| why.contains("not modelled")));
     }
 
     #[test_id(t7mvpjp)]
