@@ -58,9 +58,18 @@ pub static COMPOSITION: Composition<Settings, Effects> = Composition {
     declared: DECLARED,
     extra_forge_kinds: |_| Default::default(),
     unit_ran: task_kernel::unit_ran::NAME,
-    repin_hold: tasks_batcher::repin_hold,
+    repin_hold,
     routes: OnceLock::new(),
 };
+
+/// Why a re-pin of `key` waits: the batcher is driving a round on a key it pins.
+fn repin_hold(engine: &runtime::Engine, key: &str) -> Option<&'static str> {
+    let driving = engine
+        .carry_body(deciders::batcher_local::NAME, deciders::batcher_local::STATE)
+        .is_some_and(|b| deciders::batcher_local::driving(&b));
+    (driving && deciders::batcher_local::KEYS.contains(&key))
+        .then_some("the batcher to finish the round it is driving")
+}
 
 /// Every row of every composed group.
 pub fn all() -> impl Iterator<Item = &'static Task> {
@@ -96,6 +105,68 @@ mod tests {
         for (request, _) in DECIDER_CLASSES {
             assert_eq!(classed_in(&tables, request), 1, "{request}");
         }
+    }
+
+    fn batchers_with(round: deciders::batcher_local::State, settings: &crate::Settings) -> runtime::Engine {
+        use deciders::batcher_local as bl;
+        let carry = bl::Kept {
+            carry: bl::Carry {
+                repos: [("r".to_string(), bl::RepoCarry { state: round, ..Default::default() })].into(),
+            },
+            ..Default::default()
+        };
+        let journal = runtime::MemJournal::new();
+        let rows = task_kernel::decide::split::<bl::Decide>(&serde_json::to_string(&carry).unwrap());
+        runtime::journal::Journal::commit(
+            &*journal,
+            &runtime::journal::Turn {
+                state: rows
+                    .into_iter()
+                    .map(|(skey, value)| runtime::journal::StateRow {
+                        task: bl::NAME.into(),
+                        skey,
+                        value,
+                        at: 0,
+                    })
+                    .collect(),
+                tasks: [bl::NAME.to_string()].into(),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let regs = all()
+            .filter(|t| t.name.starts_with("batcher."))
+            .map(|t| (t.build)(settings))
+            .collect();
+        runtime::Engine::open(journal, std::sync::Arc::new(runtime::ports::VirtualClock::new(0)), regs, 1)
+            .unwrap()
+    }
+
+    #[test_id(tms8bxe)]
+    #[test]
+    fn a_re_pin_of_a_batcher_key_is_held_while_a_round_is_mid_act_and_taken_once_it_is_not() {
+        const KEY: &str = "SPIRA_BATCHER_PAUSE_LIFT_SECS";
+        let settings = crate::Settings::from_lookup(&crate::fixture::lookup("7")).unwrap();
+        let repin = runtime_host::repin::Repin::new(
+            &COMPOSITION,
+            settings.clone(),
+            std::sync::Arc::new(|keys: &[String]| Ok(keys.iter().map(|k| (k.clone(), "4242".to_string())).collect())),
+            std::sync::Arc::new(crate::fixture::lookup("7")),
+            std::sync::Arc::new(|lookup| crate::Settings::from_lookup(lookup)),
+        );
+        let before = repin.held(KEY).expect("the batcher pins the key");
+        assert_ne!(before, "4242");
+        let state = |hold| repin.document()["waits"].as_str().map(|w| w.contains(hold));
+
+        repin.request(KEY).unwrap();
+        let mut mid_round = batchers_with(deciders::batcher_local::State::Certifying, &settings);
+        repin.apply(&mut mid_round);
+        assert_eq!(repin.held(KEY).as_deref(), Some(before.as_str()));
+        assert_eq!(state("the batcher to finish the round it is driving"), Some(true));
+
+        let mut idle = batchers_with(deciders::batcher_local::State::Idle, &settings);
+        repin.apply(&mut idle);
+        assert_eq!(repin.held(KEY).as_deref(), Some("4242"));
     }
 
     #[test_id(t7t5qtj)]
