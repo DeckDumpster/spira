@@ -337,4 +337,14 @@ mod tests {
             .collect();
         assert_eq!(found, Vec::<String>::new());
     }
+
+    #[test_id(totgs7e)]
+    #[test]
+    fn the_parse_helper_that_names_a_refused_field_is_a_pure_dependency_beside_serde() {
+        let t = TempDir::new("dp-parse");
+        let manifest = format!("{MARKER}\n[dependencies]\nserde_json = \"1\"\nserde_path_to_error = \"0.1\"\nureq = \"2\"\n");
+        let got = crate_with(&t, &manifest, "fn f() {}\n");
+        assert_eq!(got.len(), 1, "{got:?}");
+        assert!(got[0].contains("`ureq`"), "{got:?}");
+    }
 }
