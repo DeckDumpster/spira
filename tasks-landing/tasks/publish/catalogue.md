@@ -2,7 +2,7 @@
 
 **Trigger:** 1800 s; early wake on `batches/`, `lifecycle/`; `queue.step.publish_wanted`
 
-**Reads:** The open rounds and the effects in flight, as the store's facts; per `queue.local` repository that publishes, in the observe: the publish record, the forge branch, the pull request and its checks
+**Reads:** The open rounds (a look at `deliveries/`, which the store joins into each round and which wakes nothing) and the effects in flight, as the store's facts; per `queue.local` repository that publishes, in the observe: the publish record, the forge branch, the pull request and its checks
 
 **Writes or publishes:** Pushes the publish branch, opens the publish pull request, starts or reruns CI, settles a green one by looking at its record, state and checks under the queue lock and then, if the decider says so, pushing the forge branch, closes or retires a stale one, cancels runs, writes the record, notifies by mail; publishes the retained topic `pr/<repo>/<n>` for a publish pull request right after reading it
 
