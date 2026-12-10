@@ -2348,9 +2348,23 @@ mod systemd {
                 .collect())
         }
 
-        /// The tails of a scope run's capture files, which go once read.
+        /// Where a scope run of unit `name` writes its stdout and stderr.
+        fn capture_files(&self, name: &str) -> Option<(PathBuf, PathBuf)> {
+            let dir = self.capture_dir.as_ref()?;
+            Some((
+                dir.join(format!("{name}.stdout")),
+                dir.join(format!("{name}.stderr")),
+            ))
+        }
+
+        /// The tails of a scope run's capture files, which go once read. A scope another process
+        /// started into the same capture directory is read from there.
         fn output_of(&self, name: &str) -> RanOutput {
-            let Some((o, e)) = lock(&self.scopes).remove(name) else {
+            let started_elsewhere = || {
+                let (o, e) = self.capture_files(name)?;
+                (o.is_file() && e.is_file()).then_some((o, e))
+            };
+            let Some((o, e)) = lock(&self.scopes).remove(name).or_else(started_elsewhere) else {
                 return RanOutput::default();
             };
             let out = RanOutput {
@@ -2687,10 +2701,7 @@ mod systemd {
             })?;
             std::fs::create_dir_all(dir)
                 .map_err(|e| RuntimeError::new(format!("{}: {e}", dir.display())))?;
-            let (o, e) = (
-                dir.join(format!("{}.stdout", h.name)),
-                dir.join(format!("{}.stderr", h.name)),
-            );
+            let (o, e) = self.capture_files(&h.name).unwrap_or_default();
             for p in [&o, &e] {
                 std::fs::File::create(p)
                     .map_err(|err| RuntimeError::new(format!("{}: {err}", p.display())))?;
@@ -5080,6 +5091,44 @@ mod tests {
                     ("InactiveEnterTimestamp", Val::U(end_us)),
                 ]),
             ));
+        }
+
+        #[test_id(t34cg8v)]
+        #[test]
+        fn a_scope_another_process_started_ends_with_the_tails_of_its_capture_files() {
+            let dir = testkit::TempDir::new("units-scope-elsewhere");
+            let (starter, reader) = (Fake::default(), Fake::default());
+            let started = starter
+                .units()
+                .with_capture_dir(Some(dir.path().to_path_buf()))
+                .run_scope(&ScopeSpec::new(spec("build", "k", &["bin/cargo"])))
+                .unwrap();
+            let name = &started.unit.name;
+            let (out, err) = (
+                dir.path().join(format!("{name}.stdout")),
+                dir.path().join(format!("{name}.stderr")),
+            );
+            std::fs::write(&out, "certified").unwrap();
+            std::fs::write(&err, "warned").unwrap();
+            let u = reader
+                .units()
+                .with_capture_dir(Some(dir.path().to_path_buf()));
+            run(
+                &reader,
+                &unit_run::dbus::unit_object_path(name),
+                3,
+                1_000_000,
+                2_000_000,
+                "inactive",
+            );
+            let ended = u.ended().unwrap();
+            assert_eq!(ended.len(), 1);
+            assert_eq!(ended[0].1.stdout_tail.as_deref(), Some("certified"));
+            assert_eq!(ended[0].1.stderr_tail.as_deref(), Some("warned"));
+            assert!(
+                !out.exists() && !err.exists(),
+                "the capture files go once read"
+            );
         }
 
         #[test_id(tt4dhak)]
