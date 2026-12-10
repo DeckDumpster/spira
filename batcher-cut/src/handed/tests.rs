@@ -5,11 +5,11 @@ fn listed() -> String {
     serde_json::json!([
         {"batch_id": "B2", "repo": "r", "state": "CI_RUNNING", "head": "h2", "base": "b",
          "members": [{"batch_id": "B2", "bead_id": "sp-b", "tip": "t2"}],
-         "round": {"members": "sp-b:t2", "head": "h2", "worktree": "/wt", "red": "unit, e2e",
+         "round": {"members": "sp-b:t2", "head": "h2", "worktree": "wt", "red": "unit, e2e",
                    "ejected": "sp-x ", "ejected_by": "batcher ", "opened": "200"}},
         {"batch_id": "B1", "repo": "r", "state": "OPEN", "head": "h1", "base": "b",
          "members": [{"batch_id": "B1", "bead_id": "sp-a", "tip": "t1"}],
-         "round": {"members": "sp-a:t1", "head": "h1", "worktree": "/wt", "opened": "100"}},
+         "round": {"members": "sp-a:t1", "head": "h1", "worktree": "wt", "opened": "100"}},
         {"batch_id": "B0", "repo": "r", "state": "LANDED", "round": {"opened": "50"}},
         {"batch_id": "B9", "repo": "other", "state": "OPEN", "round": {"opened": "10"}},
         {"batch_id": "B8", "repo": "r", "state": "OPEN", "round": {"opened": "10", "ended": "no-reader"}},
@@ -34,7 +34,7 @@ fn the_open_rounds_of_a_repo_are_its_unended_listed_rounds_oldest_first_as_the_q
     assert_eq!(b2.phase, "certifying");
     assert_eq!(b2.members, ["sp-b"]);
     assert_eq!(b2.tips, ["t2"]);
-    assert_eq!(b2.worktree, "/wt");
+    assert_eq!(b2.worktree, "wt");
     assert_eq!(b2.red_suites, ["unit", "e2e"]);
     assert_eq!(b2.ejected, ["sp-x"]);
     assert_eq!(b2.age_secs, 800);

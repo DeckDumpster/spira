@@ -164,7 +164,7 @@ impl Default for Decide {
             read(POOL, &["list", "--state", "SUBMITTED,CERTIFIED"]),
             read(BATCHES, &["list", "--batches", "--window", "1"]),
             read(OPEN_EFFECTS, &["journal", "open-effects"]),
-            by_carry(ROWS_FACT, &["list", "--ids"], "/want/rows"),
+            by_carry(ROWS_FACT, &["list", "--ids"], "/want/rows"), // not a path: a JSON pointer into the carry
         ];
         asks.extend((0..ROUND_SLOTS).map(|slot| {
             by_carry(

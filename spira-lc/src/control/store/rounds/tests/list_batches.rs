@@ -401,10 +401,10 @@ fn list_batches_carries_the_queues_own_record_of_the_round() {
     assert!(shown(&r).get("round").is_none());
     set_round_fields(
         &r,
-        serde_json::json!({"worktree": "/wt/b-1", "red": "unit", "opened": "1700000000"}),
+        serde_json::json!({"worktree": "wt-b-1", "red": "unit", "opened": "1700000000"}),
     );
     assert_eq!(
         shown(&r)["round"],
-        serde_json::json!({"worktree": "/wt/b-1", "red": "unit", "opened": "1700000000"})
+        serde_json::json!({"worktree": "wt-b-1", "red": "unit", "opened": "1700000000"})
     );
 }
