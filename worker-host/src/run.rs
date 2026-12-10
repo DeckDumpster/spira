@@ -400,6 +400,7 @@ mod tests {
             env: vec![
                 ("SPIRA_RELEASE".into(), "rel".into()),
                 ("SPIRA_REQUIRE_EXPRESS".into(), "1".into()),
+                (sentinel_call::ATTEMPT_ENV.into(), "at-1".into()),
             ],
             cwd: None,
         };
