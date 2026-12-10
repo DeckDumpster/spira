@@ -59,6 +59,10 @@ impl WorldFacts {
         match argv {
             ["list", rest @ ..] => self.list(rest),
             ["claimable"] => Ok(self.claimable()),
+            ["ship-status"] => Ok(
+                json!({ "head": self.world.lc().history.len(), "oldest_unshipped": null })
+                    .to_string(),
+            ),
             ["event-seq", rest @ ..] => self.event_seq(rest),
             ["journal", "open-effects"] => self.open_effects(),
             ["rc", "list", "--json", body] => self.rc_list(body),
