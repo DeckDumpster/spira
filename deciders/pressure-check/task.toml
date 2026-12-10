@@ -1,4 +1,4 @@
 name = "pressure-check"
 mode = "act"
-effects = ["source-disk.pressure.read", "sentinel-pass.condition", "sentinel-pass.host_section"]
+effects = ["source-disk.pressure.read", "sentinel-act.condition", "sentinel-act.host_section"]
 keys = ["SPIRA_TMPFS_HELD_MAX_PCT", "SPIRA_PSI_FULL_AVG60", "SPIRA_PSI_SUSTAIN_SECS", "SPIRA_CONDITIONS_MAX_FILE"]

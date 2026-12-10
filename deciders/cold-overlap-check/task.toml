@@ -1,4 +1,4 @@
 name = "cold-overlap-check"
 mode = "act"
-effects = ["source-disk.cold-overlap.read", "sentinel-pass.condition"]
+effects = ["source-disk.cold-overlap.read", "sentinel-act.condition"]
 keys = ["SPIRA_PSI_FULL_AVG60", "SPIRA_PSI_SUSTAIN_SECS", "SPIRA_CONDITIONS_MAX_FILE"]

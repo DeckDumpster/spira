@@ -4411,7 +4411,7 @@ fn a_release_ships_the_installed_units_its_templates_make_and_no_other() {
     assert!(!units::is_shipped_by(
         &rel,
         "prod",
-        "spira-run-sentinel_2dpass-landing.service"
+        "spira-run-landing_2dstart-landing.service"
     ));
     assert!(!units::is_shipped_by(
         &rel,

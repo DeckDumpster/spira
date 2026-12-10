@@ -7,7 +7,7 @@ intake dedupes. A held alarm whose marker is gone, or whose release the release 
 is cleared; an unreadable marker's alarm is left as it is.
 
 A fault the release in force carries (the head is current, or an ancestor of current) asks
-`sentinel-pass.deploy` to clear the marker, the retry stamp and the blind file. Otherwise a retry
+`sentinel-act.deploy` to clear the marker, the retry stamp and the blind file. Otherwise a retry
 is asked at most once per `retry_secs` since the stamp's last attempt at the head: an activation of
 the head's built release, else a rebuild. None is asked while a failure stamped under the same
 attempt identity stands (the alarm says the retry is refused until an input changes), while an
@@ -17,7 +17,7 @@ decides: an activation clears the marker and the held alarm, a failure replaces 
 else raises it with what the attempt said. A pass that cannot tell whether the release in force
 carries the head retries nothing.
 
-A replaced alarm is cleared first (`sentinel-pass.alarm` clear) and raised on the clear's answer,
+A replaced alarm is cleared first (`sentinel-act.alarm` clear) and raised on the clear's answer,
 since the intake drops the body of a reference it already holds.
 
 `source-disk` (`deploy.faults`) reads, per queue repository directory: the marker (absent, unread,

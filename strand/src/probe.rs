@@ -837,7 +837,7 @@ mod tests {
                 "spira-run-sentinel_2dcall-builder_2d1794000000000_2d0.service",
                 "failed",
             ),
-            ("spira-run-sentinel_2dpass-landing.service", "active"),
+            ("spira-run-landing_2dstart-landing.service", "active"),
         ];
         let cfg = Config {
             call: "systemd-run".into(),

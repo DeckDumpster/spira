@@ -811,7 +811,7 @@ fn unit_names_fold_to_a_bounded_class() {
         same("image-build")
     );
     assert_eq!(
-        class("spira-run-sentinel_2dpass-landing.service"),
+        class("spira-run-landing_2dstart-landing.service"),
         same("pass-landing")
     );
     assert_eq!(

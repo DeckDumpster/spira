@@ -4,7 +4,7 @@
 
 **Reads:** The live lifecycle rows and the open content rows
 
-**Writes or publishes:** `sentinel-pass.content_label` to add or remove the open-children label
+**Writes or publishes:** `sentinel-act.content_label` to add or remove the open-children label
 
 **Library:** `decider`
 

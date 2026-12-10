@@ -4,7 +4,7 @@
 
 **Reads:** The live lifecycle rows, the open content rows and the claim view
 
-**Writes or publishes:** `sentinel-pass.reflect` with the stuck plan bead ids, at most once in `SPIRA_INFERENCE_EVERY`
+**Writes or publishes:** `sentinel-act.reflect` with the stuck plan bead ids, at most once in `SPIRA_INFERENCE_EVERY`
 
 **Library:** `decider`
 

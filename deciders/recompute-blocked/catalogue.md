@@ -4,7 +4,7 @@
 
 **Reads:** The live lifecycle rows, the open content rows and the claim view
 
-**Writes or publishes:** `sentinel-pass.recompute_blocked`, once for each change of the starved plan's ready, working and open counts
+**Writes or publishes:** `sentinel-act.recompute_blocked`, once for each change of the starved plan's ready, working and open counts
 
 **Library:** `decider`
 

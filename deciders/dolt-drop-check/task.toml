@@ -1,4 +1,4 @@
 name = "dolt-drop-check"
 mode = "act"
-effects = ["source-disk.dolt-log.read", "sentinel-pass.alarm"]
+effects = ["source-disk.dolt-log.read", "sentinel-act.alarm"]
 keys = []

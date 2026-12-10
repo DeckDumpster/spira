@@ -4,7 +4,7 @@
 
 **Reads:** The `dolt-log.read` fact of `source-disk`: the dolt log's client-drop warnings by minute, the release activation spans, the burst limits and the held alarms
 
-**Writes or publishes:** Incident `incident:dolt-client-drop-burst` while a burst stands, cleared when it ends (`sentinel-pass.alarm`)
+**Writes or publishes:** Incident `incident:dolt-client-drop-burst` while a burst stands, cleared when it ends (`sentinel-act.alarm`)
 
 **Library:** `deciders` (the decision), `sentinel-wire` (the messages); `source-disk` (the read)
 

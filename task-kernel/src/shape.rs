@@ -96,7 +96,7 @@ pub const CALL_WANTED: EventKindTag = "call.wanted";
 pub const SENTINEL_CALL_STATE: EventKindTag = "sentinel-call.state";
 
 /// The unit the landing pass runs as.
-pub const LANDING_RUN_UNIT: &str = "spira-run-sentinel_2dpass-landing.service";
+pub const LANDING_RUN_UNIT: &str = "spira-run-landing_2dstart-landing.service";
 
 /// How often the publish task looks, in milliseconds.
 pub const PUBLISH_CADENCE_MS: u64 = 1_800_000;

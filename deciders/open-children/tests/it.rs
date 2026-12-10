@@ -11,7 +11,7 @@ use testkit::lc_store::LcStore;
 use super::{reads_against_declared, registration, ContentFacts};
 
 const DECLARATION: &str = include_str!("../task.toml");
-const LABEL: &str = "sentinel-pass.content_label";
+const LABEL: &str = "sentinel-act.content_label";
 
 #[test_id(txntybq)]
 #[test]

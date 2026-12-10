@@ -1,4 +1,4 @@
 name = "release-currency-check"
 mode = "act"
-effects = ["source-disk.release-currency.read", "sentinel-pass.condition"]
+effects = ["source-disk.release-currency.read", "sentinel-act.condition"]
 keys = ["SPIRA_RELEASE_STALE_SECS", "SPIRA_CONDITIONS_MAX_FILE"]

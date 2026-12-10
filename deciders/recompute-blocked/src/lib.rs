@@ -12,7 +12,7 @@ pub const NAME: &str = "recompute-blocked";
 const ROWS: &str = "rows";
 const BEADS: &str = "beads";
 const CLAIMABLE: &str = "claimable";
-pub const RECOMPUTE: &str = "sentinel-pass.recompute_blocked";
+pub const RECOMPUTE: &str = "sentinel-act.recompute_blocked";
 const DEADLINE_MS: u64 = 30_000;
 
 /// What is carried: the counts of the last recompute, none once the plan is not starved.

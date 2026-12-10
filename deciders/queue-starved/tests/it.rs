@@ -13,7 +13,7 @@ use super::{reads_against_declared, registration, ContentFacts};
 
 const DECLARATION: &str = include_str!("../task.toml");
 const MARKERS: &str = "source-disk.stack-conflicts.read";
-const INCIDENT: &str = "sentinel-pass.incident_event";
+const INCIDENT: &str = "sentinel-act.incident_event";
 
 #[test_id(t4tpysx)]
 #[test]

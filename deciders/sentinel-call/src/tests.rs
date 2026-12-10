@@ -271,7 +271,7 @@ fn a_unit_ran_for_a_dwarf_it_started_ends_that_leg_and_looks_again() {
 fn a_unit_ran_for_a_unit_it_did_not_start_changes_nothing_where_its_own_is_looked_at() {
     let carried = started("builder", "builder-1-0");
     let foreign = UnitRan {
-        handle: UnitHandle::of("sentinel-pass", "landing").unwrap(),
+        handle: UnitHandle::of("landing-start", "landing").unwrap(),
         exit: Exit::Code(0),
         duration_ms: 1,
     }

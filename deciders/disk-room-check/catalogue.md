@@ -4,7 +4,7 @@
 
 **Reads:** The `disk.read` fact of `source-disk`: each watched path's device and room
 
-**Writes or publishes:** Conditions `incident:pressure-disk-free-<path>` below the floor and `incident:pressure-disk-fill-<path>` filling within the window, cleared when they do not stand (`sentinel-pass.condition`)
+**Writes or publishes:** Conditions `incident:pressure-disk-free-<path>` below the floor and `incident:pressure-disk-fill-<path>` filling within the window, cleared when they do not stand (`sentinel-act.condition`)
 
 **Library:** `deciders` (the decision), `host-checks-wire` (the conditions); `source-disk` (the read)
 

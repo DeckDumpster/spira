@@ -13,7 +13,7 @@ use super::{reads_against_declared, registration, ContentFacts};
 
 const DECLARATION: &str = include_str!("../task.toml");
 const BRANCHES: &str = "source-disk.push-branches.read";
-const CLOSE: &str = "sentinel-pass.pilgrimage_close";
+const CLOSE: &str = "sentinel-act.pilgrimage_close";
 
 #[test_id(tz5jfzg)]
 #[test]

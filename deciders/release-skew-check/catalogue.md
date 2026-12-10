@@ -4,7 +4,7 @@
 
 **Reads:** The `units.releases` fact of `source-disk`: the release each active `spira-*` unit runs, when `current` was last repointed, the two limits and the held alarms
 
-**Writes or publishes:** Incident `incident:release-skew` while live units span more than one release past the bound, cleared when one release is live (`sentinel-pass.alarm`)
+**Writes or publishes:** Incident `incident:release-skew` while live units span more than one release past the bound, cleared when one release is live (`sentinel-act.alarm`)
 
 **Library:** `deciders` (the decision), `sentinel-wire` (the messages); `source-disk` (the read)
 

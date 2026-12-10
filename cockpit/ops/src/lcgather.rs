@@ -1175,7 +1175,7 @@ mod tests {
             None,
         ));
         units.install_detail(unit(
-            "spira-run-sentinel_2dpass-landing.service",
+            "spira-run-landing_2dstart-landing.service",
             UnitState::Active,
             Some(77),
         ));

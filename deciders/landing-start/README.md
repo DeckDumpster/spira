@@ -1,7 +1,6 @@
 # landing-start
 
-Starts the landing leg. It asks `sentinel-pass.landing_start` (whose runner stays under
-`sentinel-pass`) with the pinned `SPIRA_LAND_MAXSEC`, `SPIRA_LANDING_LOG_CAP_MB` and
+Starts the landing leg. It asks `sentinel-act.landing_start` (whose runner is `worker-host`'s) with the pinned `SPIRA_LAND_MAXSEC`, `SPIRA_LANDING_LOG_CAP_MB` and
 `SPIRA_LANDING_LOG_KEEP` when there is landable work, the landing unit is neither active nor
 activating, the world is neither halted nor draining and the release is not skewed.
 

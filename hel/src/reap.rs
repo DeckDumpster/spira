@@ -2174,7 +2174,7 @@ mod tests {
         );
         assert_eq!(r, Ok(()));
         assert_eq!(stopped, vec![own]);
-        let (proc, _) = holder_fixture(&tempdir(), "spira-run-sentinel_2dpass-landing.service");
+        let (proc, _) = holder_fixture(&tempdir(), "spira-run-landing_2dstart-landing.service");
         assert!(
             dwarf_units(&proc, &[100]).is_empty(),
             "the landing pass is not a dwarf unit"

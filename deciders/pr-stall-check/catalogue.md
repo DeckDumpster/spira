@@ -4,7 +4,7 @@
 
 **Reads:** The certified rows from the store, and the `repo.branches` fact of `source-disk`: the repository holding each old row's branch, its landing mode and the held alarms
 
-**Writes or publishes:** Incident `incident:pr-stall-unopened:<repo>:<id>` while the bead has no pull request, cleared when it has (`sentinel-pass.alarm`)
+**Writes or publishes:** Incident `incident:pr-stall-unopened:<repo>:<id>` while the bead has no pull request, cleared when it has (`sentinel-act.alarm`)
 
 **Library:** `deciders` (the decision), `sentinel-wire` (the messages); `source-disk` (the read)
 

@@ -11,7 +11,7 @@ use testkit::lc_store::LcStore;
 use super::{reads_and_undeclared, registration, ContentFacts};
 
 const DECLARATION: &str = include_str!("../task.toml");
-const RECOMPUTE: &str = "sentinel-pass.recompute_blocked";
+const RECOMPUTE: &str = "sentinel-act.recompute_blocked";
 
 #[test_id(t7z5i0d)]
 #[test]

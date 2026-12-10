@@ -14,7 +14,7 @@ pub const NAME: &str = "sentinel-call";
 pub const STREAM: &str = "task.sentinel-call";
 pub const TICK: &str = "sentinel-call.tick";
 pub const STATE: &str = "sentinel-call.state";
-/// Asked for by `sentinel-pass` and the reconciler; wakes the call.
+/// Asked for by the `call-wanted` decider and the reconciler; wakes the call.
 pub const CALL_WANTED: &str = "call.wanted";
 /// Why the call refused, said when the reason changes.
 pub const REFUSED: &str = "sentinel-call.refused";

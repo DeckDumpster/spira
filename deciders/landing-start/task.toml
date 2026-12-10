@@ -2,5 +2,5 @@ name = "landing-start"
 mode = "act"
 wakes = ["lifecycle/"]
 reads = ["lifecycle/", "planning/", "readiness/"]
-effects = ["source-disk.landing.read", "sentinel-pass.landing_start"]
+effects = ["source-disk.landing.read", "sentinel-act.landing_start"]
 keys = ["SPIRA_LAND_MAXSEC", "SPIRA_LANDING_LOG_CAP_MB", "SPIRA_LANDING_LOG_KEEP"]

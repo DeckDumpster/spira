@@ -9,7 +9,7 @@ use crate::landing_start::{asks, landable, Seen, FACT, ROWS};
 use crate::sentinel_wire::EVERY_MS;
 
 pub const NAME: &str = "landing-stale";
-pub const ASK: &str = "sentinel-pass.ask";
+pub const ASK: &str = "sentinel-act.ask";
 /// The subject every land escalation carries; the runner's open-ask dedup matches on it.
 pub const SUBJECT: &str = "Spira is landing nothing";
 pub const DEFAULT: &str =

@@ -1,4 +1,4 @@
 name = "sccache-wedge-check"
 mode = "act"
-effects = ["source-disk.cgroup.build-cpu", "sentinel-pass.sccache_note", "sentinel-pass.unit_restart", "sentinel-pass.alarm"]
+effects = ["source-disk.cgroup.build-cpu", "sentinel-act.sccache_note", "sentinel-act.unit_restart", "sentinel-act.alarm"]
 keys = []

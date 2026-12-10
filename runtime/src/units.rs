@@ -3347,14 +3347,14 @@ mod tests {
         );
         assert_eq!(
             live_dwarf_in_list_line(
-                "spira-run-sentinel_2dpass-landing.service loaded active running x"
+                "spira-run-landing_2dstart-landing.service loaded active running x"
             ),
             None
         );
         let cg = format!("0::/user.slice/user-1000.slice/user@1000.service/app.slice/{own}\n");
         assert_eq!(dwarf_units_in_cgroup(&cg), vec![own]);
         assert!(
-            dwarf_units_in_cgroup("0::/app.slice/spira-run-sentinel_2dpass-landing.service\n")
+            dwarf_units_in_cgroup("0::/app.slice/spira-run-landing_2dstart-landing.service\n")
                 .is_empty()
         );
     }

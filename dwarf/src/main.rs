@@ -557,7 +557,7 @@ mod tests {
         );
         let by_name = "0::/user.slice/user-1000.slice/user@1000.service/app.slice/spira-dwarf-builder-17.service\n";
         assert_eq!(own_unit_in(by_name), "spira-dwarf-builder-17.service");
-        assert_eq!(own_unit_in("0::/user.slice/user-1000.slice/user@1000.service/app.slice/spira-run-sentinel_2dpass-landing.service\n"), "", "a landing pass is not a dwarf");
+        assert_eq!(own_unit_in("0::/user.slice/user-1000.slice/user@1000.service/app.slice/spira-run-landing_2dstart-landing.service\n"), "", "a landing pass is not a dwarf");
     }
 
     #[test_id(tzgvsao)]

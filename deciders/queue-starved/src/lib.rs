@@ -18,7 +18,7 @@ const ROWS: &str = "rows";
 const BEADS: &str = "beads";
 /// The fact `source-disk` publishes: each stack-conflict marker.
 pub const MARKERS: &str = "stack-conflicts.read";
-pub const INCIDENT: &str = "sentinel-pass.incident_event";
+pub const INCIDENT: &str = "sentinel-act.incident_event";
 const KIND: &str = "queue.starved";
 const DEADLINE_MS: u64 = 5_000;
 const STARVED_PCT: usize = 25;

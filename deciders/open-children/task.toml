@@ -2,5 +2,5 @@ name = "open-children"
 mode = "act"
 wakes = ["lifecycle/", "planning/", "readiness/"]
 reads = ["lifecycle/", "planning/", "readiness/"]
-effects = ["sentinel-pass.content_label"]
+effects = ["sentinel-act.content_label"]
 keys = ["SPIRA_SCOPE_LABEL", "SPIRA_OPEN_CHILDREN_LABEL"]

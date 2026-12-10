@@ -4,7 +4,7 @@
 
 **Reads:** The live lifecycle rows, and the `landing.read` fact of `source-disk`: the landing unit's state, the world flags, release skew and the rejudge view
 
-**Writes or publishes:** `sentinel-pass.landing_start` with `SPIRA_LAND_MAXSEC`, `SPIRA_LANDING_LOG_CAP_MB` and `SPIRA_LANDING_LOG_KEEP`
+**Writes or publishes:** `sentinel-act.landing_start` with `SPIRA_LAND_MAXSEC`, `SPIRA_LANDING_LOG_CAP_MB` and `SPIRA_LANDING_LOG_KEEP`
 
 **Library:** `decider`
 

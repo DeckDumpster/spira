@@ -63,7 +63,7 @@ fn a_turn_over_a_store_of_real_rows_stops_no_one_and_reads_only_what_the_declara
             lc_socket: store.socket().to_path_buf(),
             bound: runtime_host::facts::FETCH_BOUND,
         }))
-        .double("sentinel-pass.stop_doomed", |_| Ok(String::new()));
+        .double("sentinel-act.stop_doomed", |_| Ok(String::new()));
     rig.tick(stream, tick).expect("the tick runs");
     assert!(rig.requested().is_empty(), "{:?}", rig.requested());
     let read: serde_json::Value =
@@ -91,7 +91,7 @@ fn a_working_row_stacked_on_a_prerequisite_a_gate_found_red_is_asked_to_stop_thr
             lc_socket: store.socket().to_path_buf(),
             bound: runtime_host::facts::FETCH_BOUND,
         }))
-        .double("sentinel-pass.stop_doomed", |_| Ok(String::new()));
+        .double("sentinel-act.stop_doomed", |_| Ok(String::new()));
     rig.tick(stream, tick).expect("the tick runs");
     let asked = rig.requested();
     assert_eq!(asked.len(), 1, "{asked:?}");

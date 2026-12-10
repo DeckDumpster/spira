@@ -13,7 +13,7 @@ use crate::sentinel_wire::EVERY_MS;
 pub const NAME: &str = "open-children";
 const ROWS: &str = "rows";
 const BEADS: &str = "beads";
-pub const LABEL: &str = "sentinel-pass.content_label";
+pub const LABEL: &str = "sentinel-act.content_label";
 const DEADLINE_MS: u64 = 5_000;
 
 #[derive(Clone, Debug, PartialEq, Eq)]

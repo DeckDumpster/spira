@@ -1,4 +1,4 @@
 name = "release-store-check"
 mode = "act"
-effects = ["source-disk.release-store.read", "sentinel-pass.condition"]
+effects = ["source-disk.release-store.read", "sentinel-act.condition"]
 keys = ["SPIRA_RELEASES_KEEP", "SPIRA_RELEASE_STORE_SLACK", "SPIRA_CONDITIONS_MAX_FILE"]

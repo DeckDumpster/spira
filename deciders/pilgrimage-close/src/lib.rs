@@ -19,7 +19,7 @@ const BEADS: &str = "beads";
 const KIDS: &str = "kids";
 /// The fact `source-disk` publishes: each live push-mode `spira/<bead>` branch.
 pub const BRANCHES: &str = "push-branches.read";
-pub const CLOSE: &str = "sentinel-pass.pilgrimage_close";
+pub const CLOSE: &str = "sentinel-act.pilgrimage_close";
 const DEADLINE_MS: u64 = 30_000;
 /// Stands for no id until the carry holds the ids to read.
 pub const NO_IDS: &str = "none";

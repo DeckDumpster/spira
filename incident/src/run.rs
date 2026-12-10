@@ -1628,7 +1628,7 @@ mod tests {
         let known = vec!["spira".to_string()];
         let mut c = cfg(&known);
         let prov = decide::provenance(
-            "spira-run-sentinel_2dpass-landing.service",
+            "spira-run-landing_2dstart-landing.service",
             "agent-swarm-test",
             "?",
         );
@@ -1671,7 +1671,7 @@ mod tests {
         let body = &mailer.bodies.borrow()[0];
         assert!(
             body.contains(
-                "Filed by spira-run-sentinel_2dpass-landing.service on agent-swarm-test\n"
+                "Filed by spira-run-landing_2dstart-landing.service on agent-swarm-test\n"
             ),
             "{body}"
         );

@@ -14,7 +14,7 @@ pub const NAME: &str = "reflect-judge";
 const ROWS: &str = "rows";
 const BEADS: &str = "beads";
 const CLAIMABLE: &str = "claimable";
-pub const REFLECT: &str = "sentinel-pass.reflect";
+pub const REFLECT: &str = "sentinel-act.reflect";
 const DEADLINE_MS: u64 = 10_000;
 
 /// What is carried: when the last judgement was asked for.
