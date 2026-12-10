@@ -12,12 +12,10 @@ test-bins = ["spira-config", "spira-lc", "worker-housekeeping"]
 
 [[test]]
 name = "it"
-path = "tests/it/housekeeping_worker.rs"
 required-features = ["integration"]
 
 [[test]]
 name = "decider_reads"
-path = "tests/decider_reads.rs"
 required-features = ["integration"]
 
 [lib]
