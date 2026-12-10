@@ -42,8 +42,7 @@ pub fn boot() -> (&'static str, &'static str, EventKind) {
     ("sentinel-call/boot", STREAM, EventKind::new(TICK, ""))
 }
 
-/// Arms the decider's next wake as a due time too, which the engine's sweep keeps for a row
-/// with no period where it drops the timer; and says a refusal as a note, kept in memory only.
+/// Says the decider's refusal as a note, kept in memory only.
 struct Hosted<H>(H);
 
 impl<H: Handler> Handler for Hosted<H> {
@@ -52,8 +51,7 @@ impl<H: Handler> Handler for Hosted<H> {
     }
 
     fn handle(&self, ctx: &Ctx, view: &Projection, ev: &Event) -> Vec<Command> {
-        let mut out: Vec<Command> = self
-            .0
+        self.0
             .handle(ctx, view, ev)
             .into_iter()
             .map(|c| match c {
@@ -62,16 +60,7 @@ impl<H: Handler> Handler for Hosted<H> {
                 }
                 c => c,
             })
-            .collect();
-        let due: Vec<Command> = out
-            .iter()
-            .filter_map(|c| match c {
-                Command::Timer { at, kind } if kind.tag == TICK => Some(Command::Due { at: *at }),
-                _ => None,
-            })
-            .collect();
-        out.extend(due);
-        out
+            .collect()
     }
 }
 
