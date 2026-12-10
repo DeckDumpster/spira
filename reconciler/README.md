@@ -33,14 +33,7 @@ The hold sweep carries its own state in its task's journaled book (`hold-sweep.j
 
 ### Rows
 
-The duties below are rows of `reconciler_engine::table::Engine`. A row is
-built by `rows::duties` (`duty_row`) over the same observers the checks used, or by `rows::fleet_row`, and
-`rows::world::duties` wires every row but the fleet's over a `World`. A step is bounded to one object and is judged by the gap it leaves.
-
-| Row | Gap (unit) | One step |
-|---|---|---|
-| `fleet` | builders short of the claimable work, bounded by `SPIRA_MAX_LIVE_DWARVES` | one call of the scheduler for builders |
-| `lc-orphans` | items in delivery with no open batch | `spira-lc requeue-orphans --apply --only <item>` |
+The engine (`reconciler_engine::table::Engine`) hosts no row now. Every duty it once held is a decider on the scheduler (`deciders/<name>/`): `fleet` and `lc-orphans` among them, each handed the unit facts it needs by the host program (`unit.live_dwarves`, `unit.live_rounds`) rather than reading the unit manager.
 
 `junk-row`, `hold-lift` and `epic-edges` are not rows of this engine: each is a decider on the scheduler (`deciders/<name>/`), taking one step per turn from the store and handing a gap it cannot close to an incident. Nor are the host rows `units`, `disk`, `cockpit`, `release`, `untagged-images` and `queue-lock-age`: each is a decider over what the `source-host` program reads, which also runs their steps. `batch-landed`, `queue-mergeable`, `queue-stranded-runs`, `main-health` and
 `transition-topics` are deciders over what the `source-reconciler` program reads of git, the forge and the broker;

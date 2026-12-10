@@ -267,7 +267,7 @@ impl<S: task_kernel::Settings + 'static, E: crate::Host> Row<S, E> {
         name: NAME,
         reads: task_kernel::Reads::Looks {
             wakes: &["incidents/"],
-            looks: &["lifecycle/", "locks/lifecycle/", "planning/", "readiness/"],
+            looks: &["facts/", "lifecycle/", "locks/lifecycle/", "planning/", "readiness/"],
         },
         plane: runtime::Plane::Work,
         signal: &[],

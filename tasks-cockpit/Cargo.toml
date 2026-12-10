@@ -11,14 +11,21 @@ description = "tasks-cockpit — the scheduler's cockpit and Concierge tasks: co
 name = "tasks_cockpit"
 path = "src/lib.rs"
 
+[[test]]
+name = "mail_wake"
+path = "tasks/mail.wake/it.rs"
+required-features = ["integration"]
+
 [features]
-integration = ["spira-test-id/integration", "cockpit-ops/integration", "mail/integration", "release/integration", "runtime/integration", "spira-config/integration", "spira-sub/integration", "task-kernel/integration", "task-declaration/integration"]
+integration = ["spira-test-id/integration", "decider/integration", "deciders/integration", "testkit/integration", "cockpit-ops/integration", "mail/integration", "release/integration", "runtime/integration", "spira-config/integration", "spira-sub/integration", "task-kernel/integration", "task-declaration/integration"]
 
 [build-dependencies]
 task-declaration = { path = "../task-declaration" }
 
 [dependencies]
 cockpit-ops = { path = "../cockpit/ops" }
+decider = { path = "../decider" }
+deciders = { path = "../deciders" }
 mail = { path = "../mail" }
 release = { path = "../release" }
 runtime = { path = "../runtime" }
@@ -30,3 +37,4 @@ task-kernel = { path = "../task-kernel" }
 
 [dev-dependencies]
 spira-test-id = { path = "../spira-test-id" }
+testkit = { path = "../testkit" }

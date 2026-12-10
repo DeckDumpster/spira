@@ -9,7 +9,6 @@ extern crate spira_test_id;
 pub mod api_budget;
 pub mod checks;
 pub mod config;
-pub mod duty_rows;
 pub mod effects;
 pub mod forge;
 pub mod reconcile_host;

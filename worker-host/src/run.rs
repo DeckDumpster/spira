@@ -36,6 +36,12 @@ pub const TABLE: &[(&str, Runner)] = &[
     (units::UNIT_FACTS, |env, input| {
         unit(env, units::UNIT_FACTS, input)
     }),
+    (units::UNIT_LIVE_DWARVES, |env, input| {
+        unit(env, units::UNIT_LIVE_DWARVES, input)
+    }),
+    (units::UNIT_LIVE_ROUNDS, |env, input| {
+        unit(env, units::UNIT_LIVE_ROUNDS, input)
+    }),
     (units::UNIT_START_INSTALLED, |env, input| {
         unit(env, units::UNIT_START_INSTALLED, input)
     }),

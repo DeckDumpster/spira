@@ -1,11 +1,9 @@
-// reconciler: what the engine's rows read and do. Each observer returns `Check` values; a row
-// (`rows::duties`) measures its gap from them and takes one bounded step through the owner's
-// own verb. The hold sweep is read here for the engine's host.
+// reconciler: what the engine's host reads and does. Each observer returns `Check` values; the
+// hold sweep is read here for the engine's host.
 
 use reconciler_engine::core::RawStatus;
 use reconciler_engine::{clock, mail, paths};
 pub mod hold_sweep;
-pub mod rows;
 use serde::{Deserialize, Serialize};
 use spira_store::lc_call::LcClient;
 use std::collections::BTreeMap;
@@ -190,10 +188,6 @@ pub trait Host: Send + Sync {
     fn ref_sha(&self, _repo: &Path, _name: &str) -> Ref {
         Ref::Unknown
     }
-    /// Whether a leg of `batch`'s round in `repo` is running; true when that cannot be told.
-    fn round_legs_live(&self, _repo: &str, _batch: &str) -> bool {
-        true
-    }
 }
 
 pub use spira_config::git_refs::Ref;
@@ -367,26 +361,6 @@ impl Config {
                     .map_err(|e| format!("{bin} {}: {e}", argv.join(" ")))
             }
         }
-    }
-
-    /// `requeue-orphans --apply` spares the rounds whose legs are live; with the dry run
-    /// unreadable it applies nothing.
-    fn orphan_apply_argv(&self, argv: &[&str]) -> Option<Vec<String>> {
-        let dry: Vec<&str> = argv.iter().copied().filter(|a| *a != "--apply").collect();
-        let seen: serde_json::Value = serde_json::from_str(self.lc(&dry).ok()?.trim()).ok()?;
-        let mut out: Vec<String> = argv.iter().map(|a| a.to_string()).collect();
-        let repos = seen.get("repos").and_then(|r| r.as_object())?;
-        for (batch, repo) in repos {
-            let live = repo.as_str().is_some_and(|repo| {
-                self.host
-                    .as_ref()
-                    .is_none_or(|h| h.round_legs_live(repo, batch))
-            });
-            if live {
-                out.extend(["--live-round".to_string(), batch.clone()]);
-            }
-        }
-        Some(out)
     }
 
     fn lc_client(&self) -> Result<LcClient, String> {
@@ -856,52 +830,6 @@ pub fn is_state_word(word: &str) -> bool {
     KNOWN.contains(&word)
 }
 
-fn orphan_reading(out: &str) -> RawStatus {
-    let Ok(v) = serde_json::from_str::<serde_json::Value>(out.trim()) else {
-        return RawStatus::Unobservable {
-            reason: "spira-lc requeue-orphans gave no readable answer".into(),
-        };
-    };
-    let Some(orphans) = v.get("orphans").and_then(|o| o.as_array()) else {
-        return RawStatus::Unobservable {
-            reason: "spira-lc requeue-orphans named no orphans field".into(),
-        };
-    };
-    if orphans.is_empty() {
-        return RawStatus::Satisfied;
-    }
-    let ids: Vec<&str> = orphans.iter().filter_map(|o| o.as_str()).collect();
-    RawStatus::Gap {
-        desired: "no bead IN_DELIVERY without an open batch naming it".into(),
-        observed: ids.join(" "),
-        since_hint: None,
-    }
-}
-
-fn observe_lc_orphans(cfg: &Config) -> Check {
-    let actor = "reconciler";
-    let raw = orphan_reading(
-        &cfg.lc(&["requeue-orphans", "--actor", actor])
-            .unwrap_or_default(),
-    );
-    let first = match &raw {
-        RawStatus::Gap { observed, .. } => observed.split_whitespace().next().map(String::from),
-        _ => None,
-    };
-    let mut args: Vec<String> = ["requeue-orphans", "--actor", actor, "--apply"]
-        .map(String::from)
-        .to_vec();
-    args.extend(first.into_iter().flat_map(|id| ["--only".to_string(), id]));
-    Check {
-        key: "lc-orphan-in-delivery".into(),
-        raw,
-        remedy: Remedy::Command {
-            program: cfg.seams.spira_lc.clone(),
-            args,
-        },
-    }
-}
-
 // ──────────────────────────────────────────────────────────────────────────────
 // Main health: the landing ref must pass the fences every branch is judged by. A base
 // that is red turns every bead's gate red, so a red fence escalates at once.
@@ -1244,18 +1172,6 @@ pub fn perform_remedy(cfg: &Config, steps: &[(String, Vec<String>)]) {
     for (program, args) in steps {
         let argv: Vec<&str> = args.iter().map(String::as_str).collect();
         if *program == cfg.seams.spira_lc && lc_served(&argv) {
-            if argv.first() == Some(&"requeue-orphans") && argv.contains(&"--apply") {
-                match cfg.orphan_apply_argv(&argv) {
-                    Some(probed) => {
-                        let _ = cfg.lc(&probed.iter().map(String::as_str).collect::<Vec<_>>());
-                    }
-                    None => log_print(
-                        cfg,
-                        "reconciler: requeue-orphans dry run unreadable; nothing applied",
-                    ),
-                }
-                continue;
-            }
             let _ = cfg.lc(&argv);
             continue;
         }

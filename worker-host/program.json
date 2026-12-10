@@ -5,6 +5,8 @@
     "unit.stop",
     "unit.restart",
     "unit.facts",
+    "unit.live_dwarves",
+    "unit.live_rounds",
     "unit.start_installed",
     "sentinel-call.unit_start",
     "sentinel-call.preempt",
