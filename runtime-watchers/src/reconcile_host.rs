@@ -49,11 +49,11 @@ pub fn lc_read(socket: &Path, argv: &[&str]) -> Result<String, String> {
 
 pub struct RuntimeHost {
     pub world: World,
-    pub mail: Option<Arc<mail::env::Env>>,
+    pub mail: Option<SendMail>,
 }
 
 impl RuntimeHost {
-    pub fn new(world: World, mail: Option<Arc<mail::env::Env>>) -> RuntimeHost {
+    pub fn new(world: World, mail: Option<SendMail>) -> RuntimeHost {
         RuntimeHost { world, mail }
     }
 }
@@ -70,24 +70,12 @@ pub fn live_dwarves_now(bus: Option<&str>) -> Result<i64, String> {
         .count() as i64)
 }
 
-pub fn send_mail(env: Option<&mail::env::Env>, m: &Mail) -> Result<(), String> {
-    let env = env.ok_or("no mail environment configured")?;
-    let args = mail::cmds::SendArgs {
-        mailbox: &m.mailbox,
-        from: Some(reconciler_engine::mail::FROM),
-        subject: &m.subject,
-        kind: &m.kind,
-        default: m.default.as_deref().unwrap_or(""),
-        class: m.class.as_deref().unwrap_or(""),
-        bead: m.bead.as_deref().unwrap_or(""),
-        urgent: false,
-        digest: false,
-        dry_run: false,
-        requested_by: "",
-    };
-    let bd = mail::bead::BdCli { conn_retries: 1 };
-    mail::cmds::send(&bd, env, &args, m.body.clone()).map(|_| ())
-}
+/// The effect a reconciler mail is delivered by, in the program that delivers mail.
+pub const MAIL: &str = "reconciler.mail";
+pub const MAIL_DEADLINE_MS: u64 = 10_000;
+
+/// Delivers one reconciler mail; the scheduler hands one that asks the program that delivers it.
+pub type SendMail = Arc<dyn Fn(&Mail) -> Result<(), String> + Send + Sync>;
 
 impl Host for RuntimeHost {
     fn lc(&self, argv: &[&str]) -> Result<String, String> {
@@ -95,7 +83,8 @@ impl Host for RuntimeHost {
     }
 
     fn send_mail(&self, mail: &Mail) -> Result<(), String> {
-        send_mail(self.mail.as_deref(), mail)
+        let send = self.mail.as_ref().ok_or("no mail sender configured")?;
+        send(mail)
     }
 
     fn ref_sha(&self, repo: &Path, name: &str) -> Ref {

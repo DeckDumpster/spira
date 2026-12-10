@@ -111,7 +111,7 @@ section), `unitrecord`, `testevents` and `real` (used by [`gate-diag`](../gate-d
 | `<target root>/<gate worktree name>/` | The worktree's build directories (`debug`, `release`, `tree-tools`, `spawn-tally`), which `target/` links to. `<target root>` is `SPIRA_GATE_TARGET_ROOT`, a RAM-backed filesystem. |
 | `<target root>/warm-debug/<repo>/` | Up to two `debug` build directories handed on by finished gates, each with its `spawn-tally` build and the commit it was built from. |
 | `$CARGO_HOME/spira-spawn-tally/<content hash>/clippy.toml` | The `spawn-tally` fence's clippy config, as clippy reads it. Never rewritten. |
-| `<run>/gate.log` (or `SPIRA_GATE_LOG`) | One line per gate: time, repo, branch, `waited=`, `ran=`, `rc=`, reason, `compose=`, `phases=<phase>:<secs>,…` (`judge` is each gate judge session's wall, `judge-rerun` the wall of its reruns within it), `tools=`, `test_clock=`, and when they apply `outside=setup:<secs>,wrapup:<secs>[,take_on:<secs>][,hand_on:<secs>]` (the seconds of `ran=` no phase holds: before the first phase, and after the verdict; `take_on` and `hand_on` are the measured spans, within them, of preparing the build directory and of releasing it, absent for a gate that prepared none), `slowest_step=`, `reruns=`, `out=`, and `rebuilt_<phase>=` ([Why a kept directory compiled](#why-a-kept-directory-compiled)). |
+| `<run>/gate.log` (or `SPIRA_GATE_LOG`) | One line per gate: time, repo, branch, `waited=`, `ran=`, `rc=`, reason, `compose=`, `phases=<phase>:<secs>,…` (`judge` is each gate judge session's wall, `judge-rerun` the wall of its reruns within it), `tools=<package>:release` or `<package>:tree(<first touched path or unreadable input>)` per `bin` package, comma-separated, `test_clock=`, and when they apply `outside=setup:<secs>,wrapup:<secs>[,take_on:<secs>][,hand_on:<secs>]` (the seconds of `ran=` no phase holds: before the first phase, and after the verdict; `take_on` and `hand_on` are the measured spans, within them, of preparing the build directory and of releasing it, absent for a gate that prepared none), `slowest_step=`, `reruns=`, `out=`, and `rebuilt_<phase>=` ([Why a kept directory compiled](#why-a-kept-directory-compiled)). |
 | `<run>/tsd/gate-out-<time>.log` | The whole output of a gate that did not pass, cut to its last mebibyte; the newest 50 are kept. The `out=` field of the log line names it. |
 
 ## How it works
@@ -172,8 +172,8 @@ state it died in with a growing `age_s`.
    test out into it, proving the checkout by reading the worktree's head back.
 6. Composition. `compose` classifies each changed path and the gate mode decides what must run (the tables
    below).
-7. Tools. Programs named by `bin` come from the active release unless the branch touches their sources, in
-   which case they are built from the tree (see "Tools").
+7. Tools. Each program named by `bin` comes from the active release unless the branch touches its own
+   source, in which case that one is built from the tree (see "Tools").
 8. Run. The tools, the fences, the build and the tests run as separate phases. A unit composition builds the
    selected crates' test binaries and then runs two tiers with `cargo nextest`, one process per test, inside
    the test sandbox (`tools/test-sandbox/runner`): the unit tier is the crates' library and binary targets,
@@ -239,27 +239,35 @@ said. The exit status is the first non-zero one, except that a step's "could not
 
 ### Tools
 
-A trial's tools must provably be the tree's own. The choice between the release's and the tree's is made per
-run: the gate computes the workspace members the `bin` packages are built from (each package and its normal
-and build dependencies) plus the workspace-wide build inputs, and builds from the tree when the branch
-touches any of them. A diff or a workspace graph that cannot be read also builds from the tree. The log line
-says which, as `tools=release` or `tools=tree:<secs>`.
+A trial's tools must provably be the tree's own or the active release's. The choice is made per run and per
+`bin` package: a tool's source is the workspace members it is built from (the package and its normal and
+build dependencies), the workspace-wide build inputs (root `Cargo.toml`, the toolchain pin, `.cargo/`), and
+the `Cargo.lock` entries its build resolves. A tool whose source the branch touches is built from the tree;
+every other is the release's, so a branch that changes only `runtime/` rebuilds the tools built from
+`runtime` and not `spira-lint`. A `Cargo.lock` change counts for a tool only when the lock entries reached
+from its members (workspace members outside its closure left out) differ between base and branch, so a
+branch that adds an unrelated crate keeps the release's tools. A diff, a workspace graph or a `Cargo.lock`
+that cannot be read builds from the tree. The log line names each tool in `gate.steps` order, as
+`tools=spira-lint:release,testenv:tree(runtime/src/engine.rs),…`: `tree(<the first touched path, or the
+unreadable input>)`; stderr says the same, one line per tool. The tools phase's seconds are in
+`phases=tools:<secs>`.
 
-In a unit trial the tools phase runs the build phase's `--bins` command, with the `bin` packages added to its
+In a unit trial the tools phase runs the build phase's `--bins` command, with the tree-built `bin` packages added to its
 selection, so that command is fresh when the build phase repeats it and no unit is compiled once for the tools
 and again for the tests. What makes that true of the test build, which selects fewer packages and the
 dev-dependencies too, is the workspace's [`spira-unify`](../unify/README.md): the unit selection includes it,
 so every command of the trial, a rerun of a red test among them, resolves the same features. The compile is therefore timed in the tools phase: its `--timings` report counts in
 `compiled=`, `slowest=` and `twice=`, and its seconds in the build folder's first build. A compile error in
 any selected package therefore ends the trial at `tools`, before any fence has reported. Every other trial
-builds only the `bin` packages.
+builds only the tree-built `bin` packages. A trial with no tree-built tool has no tools phase.
 
 Tools built from the tree are copied into `target/tree-tools/<tree id>/` with a `TREE` stamp, and the steps
 get that path. Before the build the gate requires the worktree's head tree to equal the tree the trial
 judges; before any step runs it re-reads the stamp and checks every package is there. A keyed directory is
-reused only for the same tree id. Any mismatch is `NO_VERDICT reason=tools-unattributed`, as is an active
-release that lacks a program the steps name. The base trial changes nothing, so it takes the release's
-tools, and they are checked the same way.
+reused only for the same tree id; release tools are neither copied there nor counted in its proof. Any
+mismatch is `NO_VERDICT reason=tools-unattributed`, as is an active release whose `bin` lacks, or holds not
+executable, a release tool the steps name; that tool is never built from the tree in its place. The base
+trial changes nothing, so it takes the release's tools, and they are checked the same way.
 
 ### Builds
 

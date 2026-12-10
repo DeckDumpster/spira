@@ -7,8 +7,7 @@
 //! **Code vs catalogue.** No `dwarf-launch` child exists (the call is [[sentinel-call]]'s
 //! `systemd-run`); the pass *does* start a long leg the catalogue omits: CHECK 6 dispatches
 //! `landing-pass land` as transient unit `spira-landing` (`dispatch.rs:238-300`), distinct from
-//! the `landing-pass --pass` timer ([[landing]]). Also forks `strand check` (`pass.rs:575`),
-//! the reflect leg (`judge.rs:82`) and `bash -c` lib.sh seams (`main.rs:62`, `holds.rs:113-119`).
+//! the `landing-pass --pass` timer ([[landing]]). Also forks the reflect leg (`judge.rs:82`) and `bash -c` lib.sh seams (`main.rs:62`, `holds.rs:113-119`).
 //!
 //! ## Tick
 //!
@@ -31,7 +30,6 @@
 //! | `landing_status` | `$SPIRA_RUN/landing.status`, `landing.progress` (`dispatch.rs:177-236`) | the `landing` task's carried state / `unit.ran` body (unverified shape) |
 //! | `landing_active` | `systemctl is-active spira-landing` (`dispatch.rs:58-71`) | `unit.facts` |
 //! | `pilgrimages` | the epic check (`pass.rs:554-570`) | pilgrimage library verb |
-//! | `strand` | `strand check` (`pass.rs:573-588`) | strand library `check` |
 //! | `skew`, `world` | `release_skew` (`call.rs:467-485`) | library |
 //! | `inference_last` | `$SPIRA_RUN/inference.cooldown` (`judge.rs:54-59`) | carried state |
 //!
@@ -41,7 +39,7 @@
 //!
 //! `decide(carry, snap) -> (carry, Vec<Act>)`, the checks in today's order (`pass.rs:486-523`):
 //! CHECK 1 pilgrimages; 2 wait-hold + stale-lease reap (`wait_decisions`, `stale_leases`,
-//! `lifecycle.rs:288-361`); 2b strand; 2c inconsistent rows, detect only (`lifecycle.rs:386-400`);
+//! `lifecycle.rs:288-361`); 2c inconsistent rows, detect only (`lifecycle.rs:386-400`);
 //! 2d stale ask holds, stack conflicts, starvation (`holds.rs:122-154`); 3 recompute-blocked when
 //! starved (`pass.rs:591-607`); 6 landing dispatch (`dispatch.rs:177-300`);
 //! 3b queue waiters (`waiters.rs:120-215`); 3c open children (`open_children.rs:116`), red trackers
@@ -62,7 +60,6 @@
 //! | `sentinel-pass.stop_holder` (`hel stop-holder`, `lifecycle.rs:364-366`) | unit (`unit.stop`) | 30 s | bead id | holder still alive after stop → no reclaim |
 //! | `sentinel-pass.stop_doomed` (`dwarf::stop::request`) | store | 5 s | `(bead, prereq, tip)` | row no longer WORKING on that stack; stop already pending |
 //! | `sentinel-pass.landing_start` (`unit.start` of `spira-landing` → `landing-pass land`, `RuntimeMaxSec=SPIRA_LAND_MAXSEC`, `dispatch.rs:241-290`) | unit | 10 s | unit name `SPIRA_LAND_UNIT` | already active; skew |
-//! | `sentinel-pass.strand` (`pass.rs:575`) | store | 30 s (unverified) | pass id | — |
 //! | `sentinel-pass.pilgrimage_close` (`pass.rs:555`) | store | 30 s (unverified) | pass id | — |
 //! | `sentinel-pass.ask` (`mail send concierge --kind question`, `pass.rs:258-293`; land escalation `dispatch.rs:135-163`) | store | 5 s | subject; refused while an open ask carries it (`pass.rs:300-327`) | cooldown `SPIRA_LAND_ESCALATE_EVERY` |
 //! | `sentinel-pass.incident_event` (lib.sh `event` seam: `queue.starved`, `holds.rs:113-119`) | store | 5 s | `(kind, target, title)` | already asked while the finding stands |
@@ -104,7 +101,7 @@
 //! `spira-sentinel-prod.service`/`.timer`, `world guard`; ~280 children/pass: `bd` (list, ready, sql,
 //! label, note, close, recompute-blocked), `spira-lc` (list, show, event, fact, hold, unhold),
 //! `spira-claim ready-count`, `hel holder-alive/stop-holder`, `systemctl`, `systemd-run`, `tsd-write`,
-//! the epic check, `strand`, the reflect leg, `mail`, `bash -c lib.sh` (probe +
+//! the epic check, the reflect leg, `mail`, `bash -c lib.sh` (probe +
 //! seams). Keys (`cfg.rs:224-247,425-476`): `SPIRA_RUN`, `SPIRA_DB`, `SPIRA_SCOPE_LABEL`,
 //! `SPIRA_ASK_LABEL`, `SPIRA_NO_LOOP_LABEL`, `SPIRA_QUEUE_WAIT_LABEL`, `SPIRA_OPEN_CHILDREN_LABEL`,
 //! `SPIRA_RED_TRACKER_LABEL`, `SPIRA_WORK_CLOSE_TYPES`, `SPIRA_RECLAIM_GRACE_SECS`, `SPIRA_LAND_MAXSEC`,
@@ -118,8 +115,7 @@
 //! content rows, a live unlanded push-mode child branch read in the probe defers, the marker is
 //! the carry's `announced`, dropped when the epic grows or its close fails); CHECK 2's reaper
 //! (`sentinel::checks::stale_leases`: a live holder is stopped and reclaimed on a later pass, a
-//! dead one reclaimed now); 2b (strand's classification in the probe, `strand check` in-process
-//! as the act when anything is stranded); 2c (`checks::inconsistent`, detect only: the carry's
+//! dead one reclaimed now); 2c (`checks::inconsistent`, detect only: the carry's
 //! `inconsistent`, journaled when it changes); 2d (`pass_checks::stale_ask_holds`, the
 //! `AskWithdrawn` event and the ask label off; `stale_conflicts` and `starvation` as
 //! `queue.starved` events, each asked for once while it stands: the carry's `starved_asked`);
@@ -146,7 +142,6 @@
 use crate::Host;
 use std::collections::{BTreeMap, HashSet};
 
-use cockpit_collect::probes::inputs::Inputs;
 use runtime::event::*;
 use runtime::units::{self, UnitRan, UNIT_RAN};
 use serde::{Deserialize, Serialize};
@@ -183,7 +178,6 @@ pub const RECOMPUTE_BLOCKED: &str = "sentinel-pass.recompute_blocked";
 pub const STOP_HOLDER: &str = "sentinel-pass.stop_holder";
 pub const STOP_DOOMED: &str = "sentinel-pass.stop_doomed";
 pub const LANDING_START: &str = "sentinel-pass.landing_start";
-pub const STRAND: &str = "sentinel-pass.strand";
 pub const PILGRIMAGE_CLOSE: &str = "sentinel-pass.pilgrimage_close";
 pub const ASK: &str = "sentinel-pass.ask";
 pub const INCIDENT_EVENT: &str = "sentinel-pass.incident_event";
@@ -200,8 +194,7 @@ pub const HOST_SECTION: &str = deciders::host_checks_wire::HOST_SECTION;
 /// `OnUnitActiveSec=2min`. The task row has no first-boot delay, so the old timer's
 /// `OnBootSec=180s` is not modelled: the boot tick arms the first pass one cadence later.
 pub const CADENCE_MS: u64 = 120_000;
-/// The pass budget (`SPIRA_SENTINEL_PASS_TARGET_SECS`, 60 s) is the probe deadline: the probe also runs
-/// CHECK 2b's strand classification.
+/// The pass budget (`SPIRA_SENTINEL_PASS_TARGET_SECS`, 60 s) is the probe deadline.
 pub const OBSERVE_DEADLINE_MS: u64 = 60_000;
 
 pub const ACTS: &[(&str, u64)] = &[
@@ -216,7 +209,6 @@ pub const ACTS: &[(&str, u64)] = &[
     (STOP_HOLDER, 30_000),
     (STOP_DOOMED, 5_000),
     (LANDING_START, 10_000),
-    (STRAND, 30_000),
     (PILGRIMAGE_CLOSE, 30_000),
     (ASK, 5_000),
     (INCIDENT_EVENT, 5_000),
@@ -245,7 +237,6 @@ pub const EFFECTS: &[&str] = &[
     STOP_HOLDER,
     STOP_DOOMED,
     LANDING_START,
-    STRAND,
     PILGRIMAGE_CLOSE,
     ASK,
     INCIDENT_EVENT,
@@ -387,9 +378,6 @@ pub struct Snapshot {
     pub landing_status: Option<LandingStatus>,
     pub landing_active: bool,
     pub pilgrimages: Vec<String>,
-    pub strand: Vec<String>,
-    /// When a diagnosis a stranded row waits on lapses, unix ms.
-    pub diagnosis_lapse_ms: Option<u64>,
     pub skew: Option<String>,
     pub world_running: bool,
     pub now_ms: u64,
@@ -618,14 +606,14 @@ fn act(effect: &str, key: impl Into<String>, w: Write) -> Act {
     Act::new(effect, key).with_input(serde_json::to_string(&w).unwrap_or_default())
 }
 
-/// The acts that are progress for CHECK 8: a reclaim, a withdrawn hold, a close, strand's fix. A
+/// The acts that are progress for CHECK 8: a reclaim, a withdrawn hold, a close. A
 /// recompute is not: the old pass counted it only once it freed a bead, which decide cannot know.
 fn progress(acts: &[Act]) -> u32 {
     acts.iter()
         .filter(|a| {
             matches!(
                 a.effect.as_str(),
-                LC_EVENT | PILGRIMAGE_CLOSE | STRAND | LC_CLOSE
+                LC_EVENT | PILGRIMAGE_CLOSE | LC_CLOSE
             )
         })
         .count() as u32
@@ -1181,12 +1169,6 @@ pub fn decide(carry: &Carry, snap: &Snapshot) -> (Carry, Vec<Act>) {
             check2_doomed(&lc, &mut acts);
         }
     }
-    if !snap.strand.is_empty() {
-        acts.push(
-            Act::new(STRAND, format!("strand:{now}"))
-                .with_input(serde_json::json!({ "stranded": snap.strand }).to_string()),
-        );
-    }
     if let Some(rows) = &snap.rows {
         next.inconsistent = sentinel::checks::inconsistent(&lc);
         if snap.beads.is_some() {
@@ -1402,12 +1384,9 @@ impl Handler for SentinelPass {
     }
 }
 
-/// How long the strand read is held before it is taken again, while it has something standing.
-pub const STRAND_HOLD_MS: u64 = 600_000;
-
 /// The first time after the snapshot's `now_ms` that a clock the pass is under changes what it does: a working
 /// bead's lease and its reclaim grace, a stale ask hold, a land that has gone stale or may be escalated again, the
-/// inference cooldown, a stack-conflict marker coming to report age, and a standing strand finding's re-read.
+/// inference cooldown and a stack-conflict marker coming to report age.
 pub fn next_due(snap: &Snapshot, next: &Carry) -> Option<u64> {
     let (now, grace_ms) = (snap.now_ms, snap.reclaim_grace_secs * 1000);
     let mut at = vec![];
@@ -1445,10 +1424,6 @@ pub fn next_due(snap: &Snapshot, next: &Carry) -> Option<u64> {
             .filter(|(_, age)| *age < report)
             .map(|(_, age)| now + (report - age) * 1000),
     );
-    if !snap.strand.is_empty() {
-        at.push(now + STRAND_HOLD_MS);
-        at.extend(snap.diagnosis_lapse_ms);
-    }
     at.into_iter().filter(|t| *t > now).min()
 }
 
@@ -1621,27 +1596,6 @@ fn push_branch_present(root: &std::path::Path, child: &str) -> bool {
     }
 }
 
-type Held<T> = std::sync::Mutex<Option<(String, i64, T)>>;
-
-/// `read`'s answer and when it stops standing (epoch seconds), kept while `key` is unmoved and `now_s` is before that.
-fn held_for<T: Clone>(
-    slot: &Held<T>,
-    key: String,
-    now_s: i64,
-    read: impl FnOnce() -> (T, i64),
-) -> T {
-    let mut held = slot.lock().unwrap_or_else(|e| e.into_inner());
-    if let Some((_, _, v)) = held
-        .as_ref()
-        .filter(|(k, until, _)| *k == key && now_s < *until)
-    {
-        return v.clone();
-    }
-    let (v, until) = read();
-    *held = Some((key, until, v.clone()));
-    v
-}
-
 /// The ready count of the plan pool: the held one while the claim's inputs are as it was read under.
 fn plan_ready<E: Host>(
     e: &E,
@@ -1677,37 +1631,6 @@ fn plan_ready<E: Host>(
         *HELD.lock().unwrap_or_else(|e| e.into_inner()) = Some((at, plan.to_string(), n));
     }
     n
-}
-
-/// What strand would act on, read again when a lifecycle, readiness or planning row or a registered repository's refs move, when a snooze or deferral ends, or after `STRAND_HOLD_SECS`.
-fn strand_observe(run: &std::path::Path, repos: &[std::path::PathBuf], now_s: i64) -> Vec<String> {
-    const STRAND_HOLD_SECS: i64 = 600;
-    static HELD: Held<Vec<String>> = std::sync::Mutex::new(None);
-    let read = || {
-        let seen = sentinel::edge::strand_observe().unwrap_or_default();
-        (
-            seen,
-            sentinel::claim::TickView::next_due(now_s).map_or(now_s + STRAND_HOLD_SECS, |t| {
-                t.min(now_s + STRAND_HOLD_SECS)
-            }),
-        )
-    };
-    let Some(mut inputs) = Inputs::watched() else {
-        return read().0;
-    };
-    inputs.value(store_view::shared().and_then(|v| v.claim_rev()));
-    inputs.file(&run.join("strands.json"));
-    inputs.file(&run.join("strand-alarms"));
-    inputs.tree(&spira_config::hold_diagnosis::dir(run), 1);
-    for repo in repos {
-        inputs.refs(repo);
-    }
-    held_for(
-        &HELD,
-        inputs.key(STRAND_HOLD_SECS).digest.to_string(),
-        now_s,
-        read,
-    )
 }
 
 /// The unit moves, and while a started dwarf settles the clock in tens of seconds: what the detectors that read units decide from.
@@ -1968,16 +1891,6 @@ pub fn observe<E: Host>(e: &E, input: &str) -> Result<String, String> {
         );
         (o.code == 0).then(|| o.out.trim().parse().ok()).flatten()
     });
-    // CHECK 2b's read: what strand would act on or escalate; unreadable is nothing to act on.
-    let roots: Vec<std::path::PathBuf> = reg
-        .iter()
-        .flat_map(|r| r.names().into_iter().filter_map(|n| r.root(&n)))
-        .map(std::path::PathBuf::from)
-        .collect();
-    snap.strand = strand_observe(&run, &roots, now_s);
-    snap.diagnosis_lapse_ms =
-        spira_config::hold_diagnosis::next_lapse(&run, now_s.max(0) as u64, "strand")
-            .map(|s| s * 1000);
     let unitp = e.units().ok_or("no unit manager configured")?;
     let facts = unitp.facts(&landing_handle()?);
     snap.landing_active = matches!(
@@ -2123,10 +2036,6 @@ pub fn recompute_blocked(spec: &EffectSpec) -> Result<String, String> {
     ))
 }
 
-/// `sentinel-pass.strand`: CHECK 2b's act, strand's own check in-process.
-pub fn strand(_: &EffectSpec) -> Result<String, String> {
-    sentinel::edge::strand_act()
-}
 
 /// `sentinel-pass.pilgrimage_close`: CHECK 1's delivery, then the close. Every subscriber is
 /// told first; one that cannot be reached leaves the epic open with a note and fails the
@@ -2649,7 +2558,6 @@ impl<S: task_kernel::Settings + 'static, E: crate::Host> Row<S, E> {
             (STOP_HOLDER, |e, _, s| stop_holder(e, s)),
             (STOP_DOOMED, |e, _, s| stop_doomed(e, s)),
             (LANDING_START, |e, _, s| landing_start(e, s)),
-            (STRAND, |_, _, s| strand(s)),
             (PILGRIMAGE_CLOSE, |e, _, s| pilgrimage_close(e, s)),
             (ASK, |_, _, s| ask(s)),
             (INCIDENT_EVENT, |_, _, s| incident_event(s)),
@@ -2736,7 +2644,6 @@ pub const CLASSES: &[(&str, runtime::pools::EffectClass)] = &[
         "sentinel-pass.stop_doomed",
         runtime::pools::EffectClass::Store,
     ),
-    ("sentinel-pass.strand", runtime::pools::EffectClass::Store),
     ("sentinel-pass.throttle", runtime::pools::EffectClass::Host),
 ];
 #[cfg(test)]
@@ -3059,17 +2966,6 @@ mod decision_tests {
         assert!(decide(&Carry::default(), &s).1.is_empty());
     }
 
-    #[test_id(ty4ae81)]
-    #[test]
-    fn a_standing_strand_finding_is_acted_on_under_a_key_naming_the_pass_second() {
-        let mut s = snap();
-        s.strand = vec!["x".into()];
-        let (_, acts) = decide(&Carry::default(), &s);
-        assert_eq!(effects(&acts), [STRAND]);
-        assert_eq!(acts[0].key, "strand:1000");
-        assert!(acts[0].input.contains("stranded"));
-    }
-
     #[test_id(t4cobqr)]
     #[test]
     fn plan_beads_ready_hand_the_call_a_wake_keyed_by_the_second() {
@@ -3237,19 +3133,6 @@ mod decision_tests {
         );
         s.skip_reclaim = true;
         assert_eq!(next_due(&s, &Carry::default()), None);
-    }
-
-    #[test_id(t4pkjwu)]
-    #[test]
-    fn the_next_wake_is_the_earliest_of_a_standing_strand_re_read_and_a_diagnosis_lapse() {
-        let mut s = snap();
-        s.strand = vec!["x".into()];
-        assert_eq!(
-            next_due(&s, &Carry::default()),
-            Some(1_000_000 + STRAND_HOLD_MS)
-        );
-        s.diagnosis_lapse_ms = Some(1_100_000);
-        assert_eq!(next_due(&s, &Carry::default()), Some(1_100_000));
     }
 
     #[test_id(t4gr2xq)]

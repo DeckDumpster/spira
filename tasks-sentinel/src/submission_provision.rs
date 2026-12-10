@@ -573,15 +573,27 @@ fn sets_done(view: &Projection, ev: &Event) -> bool {
 }
 
 // ---------------------------------------------------------------------------------------------
-// Runners. Host reads (`tailscale`, `ip`, `ufw`) go through the process port; the config write
-// is `spira_config` in this process and the restart is the Units port's.
+// Runners, run by the surfaces program. Host reads (`tailscale`, `ip`, `ufw`) go through the
+// process port of [`Ports`]; the config write is `spira_config` in that process.
 
-struct ProcHost;
+/// What the runners read and run on the host through.
+pub struct Ports<'a> {
+    pub proc: &'a dyn runtime::ports::Proc,
+    /// The pinned config.
+    pub cfg: &'a dyn Fn(&str) -> Result<String, String>,
+    /// `$HOME`, the root of the submission directory; none refuses what needs it.
+    pub home: Option<std::path::PathBuf>,
+    /// Epoch seconds.
+    pub now: i64,
+    /// The system configuration directory `ufw.conf` is read under.
+    pub etc: &'a std::path::Path,
+}
 
-impl spira_submission::provision::Host for ProcHost {
+struct ProcHost<'a>(&'a Ports<'a>);
+
+impl spira_submission::provision::Host for ProcHost<'_> {
     // batch-job: tailscale cert blocks on certificate issuance (spira-submission's provision carried the same mark)
     fn run(&self, argv: &[&str]) -> Result<String, String> {
-        use runtime::ports::Proc;
         let (prog, args) = argv.split_first().ok_or("empty command")?;
         let spec = runtime::ports::ProcSpec {
             prog: prog.to_string(),
@@ -589,7 +601,7 @@ impl spira_submission::provision::Host for ProcHost {
             stdin: vec![],
             deadline: std::time::Duration::from_secs(110),
         };
-        let out = runtime::ports::SysProc.run(&spec)?;
+        let out = self.0.proc.run(&spec)?;
         match out.code {
             Some(0) => Ok(String::from_utf8_lossy(&out.stdout).into_owned()),
             code => Err(format!(
@@ -602,27 +614,31 @@ impl spira_submission::provision::Host for ProcHost {
     }
 
     fn now(&self) -> i64 {
-        spira_submission::clock::now()
+        self.0.now
     }
 }
 
-fn home() -> Result<std::path::PathBuf, String> {
-    std::env::var_os("HOME")
-        .filter(|h| !h.is_empty())
-        .map(Into::into)
-        .ok_or_else(|| "HOME is unset: the submission directory has no root".to_string())
+impl Ports<'_> {
+    fn home(&self) -> Result<std::path::PathBuf, String> {
+        self.home
+            .clone()
+            .filter(|h| !h.as_os_str().is_empty())
+            .ok_or_else(|| "HOME is unset: the submission directory has no root".to_string())
+    }
+
+    fn expand(&self, p: &str) -> Result<String, String> {
+        Ok(match p.strip_prefix("~/") {
+            Some(rest) => self.home()?.join(rest).display().to_string(),
+            None => p.to_string(),
+        })
+    }
 }
 
 /// The submission directory the certificate, key and password files live in; `None` without a `$HOME`.
 pub fn submission_dir() -> Option<std::path::PathBuf> {
-    expand(DIR).ok().map(Into::into)
-}
-
-fn expand(p: &str) -> Result<String, String> {
-    Ok(match p.strip_prefix("~/") {
-        Some(rest) => home()?.join(rest).display().to_string(),
-        None => p.to_string(),
-    })
+    let home = std::env::var_os("HOME").filter(|h| !h.is_empty())?;
+    DIR.strip_prefix("~/")
+        .map(|rest| std::path::Path::new(&home).join(rest))
 }
 
 fn the_day(now: i64) -> String {
@@ -632,9 +648,9 @@ fn the_day(now: i64) -> String {
 
 /// The configured values, the tailnet, the certificate, the password file, the interface and
 /// the firewall, read on the host.
-pub fn observe() -> Result<String, String> {
+pub fn observe(ports: &Ports) -> Result<String, String> {
     use spira_submission::provision as p;
-    let get = |k: &str| spira_config::process::cfg(k).map(|v| v.trim().to_string());
+    let get = |k: &str| (ports.cfg)(k).map(|v| v.trim().to_string());
     let plan = Plan {
         port: get("SPIRA_SUBMISSION_PORT")?,
         addr: get("SPIRA_SUBMISSION_ADDR")?,
@@ -647,7 +663,7 @@ pub fn observe() -> Result<String, String> {
         users_file: get("SPIRA_SUBMISSION_USERS_FILE")?,
         unit: SUBMISSION_SOURCE.to_string(),
     };
-    let host = ProcHost;
+    let host = ProcHost(ports);
     let now = p::Host::now(&host);
     let tailnet_ip = p::Host::run(&host, &["tailscale", "ip", "-4"])
         .ok()
@@ -655,7 +671,7 @@ pub fn observe() -> Result<String, String> {
     let dns_name = p::Host::run(&host, &["tailscale", "status", "--json"])
         .ok()
         .and_then(|o| p::dns_name(&o));
-    let dir = p::dir_under(&home()?);
+    let dir = p::dir_under(&ports.home()?);
     let cert = if plan.cert.is_empty() {
         dir.join("cert.pem")
     } else {
@@ -701,7 +717,7 @@ pub fn observe() -> Result<String, String> {
                     .parse()
                     .map_err(|e| format!("SPIRA_SUBMISSION_PORT does not parse: {e}"))?,
                 users_file: String::new(),
-                ufw_conf: format!("{}/ufw/ufw.conf", system_paths::ETC).into(),
+                ufw_conf: ports.etc.join("ufw").join("ufw.conf"),
             };
             match p::firewall_state(&host, &lib_plan, i) {
                 p::Firewall::Closed => Firewall::Closed,
@@ -725,7 +741,7 @@ pub fn observe() -> Result<String, String> {
 }
 
 /// `tailscale cert` into the submission directory. Operator-needed is an answer, not an error.
-pub fn cert_renew(input: &str) -> Result<String, String> {
+pub fn cert_renew(ports: &Ports, input: &str) -> Result<String, String> {
     use spira_submission::provision as p;
     let snap: Snapshot =
         serde_json::from_str(input).map_err(|e| format!("{CERT_RENEW}: bad input: {e}"))?;
@@ -733,7 +749,7 @@ pub fn cert_renew(input: &str) -> Result<String, String> {
         .dns_name
         .clone()
         .ok_or_else(|| format!("{CERT_RENEW}: no tailnet name — refused"))?;
-    let dir = p::dir_under(&home()?);
+    let dir = p::dir_under(&ports.home()?);
     std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
     let _ = std::fs::set_permissions(&dir, std::os::unix::fs::PermissionsExt::from_mode(0o700));
     let cert = if snap.plan.cert.is_empty() {
@@ -748,7 +764,7 @@ pub fn cert_renew(input: &str) -> Result<String, String> {
     };
     let before = (std::fs::read(&cert).ok(), std::fs::read(&key).ok());
     let out = match p::Host::run(
-        &ProcHost,
+        &ProcHost(ports),
         &[
             "tailscale",
             "cert",
@@ -778,34 +794,34 @@ pub fn cert_renew(input: &str) -> Result<String, String> {
 
 /// `spira-config set spira.<key> <value> <layer>`, as `spira_config::set_paths_in_file` on the
 /// spec's last layer. Only an empty value is set.
-pub fn config_set(input: &str) -> Result<String, String> {
+pub fn config_set(ports: &Ports, input: &str) -> Result<String, String> {
     let c: ConfigSet =
         serde_json::from_str(input).map_err(|e| format!("{CONFIG_SET}: bad input: {e}"))?;
     let env_key = format!(
         "SPIRA_{}",
         c.key.trim_start_matches("spira.").to_ascii_uppercase()
     );
-    if spira_config::process::cfg(&env_key).is_ok_and(|v| !v.trim().is_empty()) {
+    if (ports.cfg)(&env_key).is_ok_and(|v| !v.trim().is_empty()) {
         return Err(format!("{CONFIG_SET}: {} is already set — refused", c.key));
     }
     let spec = spira_config::process::spec()?;
     let layer = spec.rsplit(':').next().unwrap_or("").to_string();
-    let value = expand(&c.value)?;
+    let value = ports.expand(&c.value)?;
     spira_config::set_paths_in_file(std::path::Path::new(&layer), &[(&c.key, &value)])?;
     Ok(format!("set {} = {value}", c.key))
 }
 
 /// The password file, mode 0600, derived from the users file.
-pub fn password_write(input: &str) -> Result<String, String> {
+pub fn password_write(ports: &Ports, input: &str) -> Result<String, String> {
     let w: PasswordWrite =
         serde_json::from_str(input).map_err(|e| format!("{PASSWORD_WRITE}: bad input: {e}"))?;
-    let file = expand(&w.password_file)?;
+    let file = ports.expand(&w.password_file)?;
     spira_submission::provision::write_password(&w.users_file, &w.user, &file)?;
     Ok(format!("wrote {file} from {}", w.users_file))
 }
 
 /// `sudo -n ufw allow in on <iface> to any port <port> proto tcp`.
-pub fn firewall_open(input: &str) -> Result<String, String> {
+pub fn firewall_open(ports: &Ports, input: &str) -> Result<String, String> {
     let f: FirewallOpen =
         serde_json::from_str(input).map_err(|e| format!("{FIREWALL_OPEN}: bad input: {e}"))?;
     let port: u16 = f
@@ -814,7 +830,7 @@ pub fn firewall_open(input: &str) -> Result<String, String> {
         .map_err(|e| format!("{FIREWALL_OPEN}: port {}: {e}", f.port))?;
     let cmd = spira_submission::provision::allow_command(&f.iface, port);
     let argv: Vec<&str> = cmd.iter().map(String::as_str).collect();
-    spira_submission::provision::Host::run(&ProcHost, &argv)
+    spira_submission::provision::Host::run(&ProcHost(ports), &argv)
         .map(|_| format!("opened {port}/tcp on {}", f.iface))
 }
 
@@ -983,8 +999,6 @@ fn days_until_renewal(snap: &Snapshot) -> Option<u64> {
 
 /// What this task needs of the host beyond the group's `Host`.
 pub trait Needs: 'static {
-    /// Tracks the watch rows' subjects named in a probe's input.
-    fn watch_track(&self, input: &str);
     /// Asks the running source to reload.
     fn reload_source(&self, source: &str) -> Result<String, String>;
 }
@@ -1006,20 +1020,7 @@ impl<S: task_kernel::Settings + 'static, E: Needs> Row<S, E> {
         topics: &[],
         period: None,
         effects: EFFECTS,
-        runners: {
-            use crate::submission_provision::*;
-            &[
-                (OBSERVE, |e, _, s| {
-                    e.watch_track(&s.input);
-                    observe()
-                }),
-                (CERT_RENEW, |_, _, s| cert_renew(&s.input)),
-                (CONFIG_SET, |_, _, s| config_set(&s.input)),
-                (PASSWORD_WRITE, |_, _, s| password_write(&s.input)),
-                (FIREWALL_OPEN, |_, _, s| firewall_open(&s.input)),
-                (UNIT_RESTART, |e, _, s| unit_restart(e, &s.input)),
-            ]
-        },
+        runners: &[(UNIT_RESTART, |e, _, s| unit_restart(e, &s.input))],
         keys: &[KEYS],
         wake: task_kernel::wake::keep,
         build: |s| SubmissionProvision::from_settings(s).registration(),

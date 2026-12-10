@@ -1,7 +1,5 @@
-//! Episode state: `$SPIRA_RUN/strands.json` (DESIGN.md §3.3). One entry per
-//! `<partition>:<kind>:<id>`, carrying when the strand was first seen and when it was acted
-//! on or escalated. Recomputed every pass against what is stranded now, so a cleared strand
-//! starts a fresh episode rather than inheriting a suppression from the last one.
+//! The standing episodes as the strand-check decider records them in `$SPIRA_RUN/strands.json`:
+//! one entry per `<partition>:<kind>:<id>`, when it was first seen and acted on or escalated.
 
 use std::collections::BTreeMap;
 use std::fs::{self, File, OpenOptions};
@@ -83,24 +81,6 @@ pub fn apply(st: &State, rows: &[PartRow], now: i64) -> (Vec<AgedRow>, State) {
     (out, keep)
 }
 
-#[derive(Clone, Copy)]
-pub enum Mark {
-    Acted,
-    Escalated,
-}
-
-pub fn mark(st: &mut State, part: &str, kind: &str, id: &str, what: Mark, now: i64) {
-    let e = st.entry(key(part, kind, id)).or_insert(StateEntry {
-        first: now,
-        acted: 0,
-        escalated: 0,
-    });
-    match what {
-        Mark::Acted => e.acted = now,
-        Mark::Escalated => e.escalated = now,
-    }
-}
-
 pub fn save(path: &Path, st: &State) -> std::io::Result<()> {
     replace(
         path,
@@ -135,9 +115,7 @@ pub fn replace(path: &Path, body: &str) -> std::io::Result<()> {
     })
 }
 
-/// An exclusive, non-blocking `flock` on `<state>.lock` — the same lock the bash version
-/// took on fd 9, so the two can never both run `check` against one state file during
-/// cutover. Released when the returned file is dropped.
+/// An exclusive, non-blocking `flock` on `path`, released when the returned file is dropped.
 pub fn try_lock(path: &Path) -> std::io::Result<Option<File>> {
     let f = OpenOptions::new()
         .write(true)
@@ -207,21 +185,20 @@ mod tests {
 
     #[test_id(taxdxdf)]
     #[test]
-    fn save_load_mark_and_lock() {
+    fn save_load_and_lock() {
         let dir = testkit::TempDir::new("strand-state");
         let p = dir.join("strands.json");
         let mut st = State::new();
-        mark(&mut st, "p", "ghost", "g", Mark::Acted, 42);
-        save(&p, &st).unwrap();
-        let back = load(&p);
-        assert_eq!(
-            back.get("p:ghost:g").unwrap(),
-            &StateEntry {
+        st.insert(
+            key("p", "ghost", "g"),
+            StateEntry {
                 first: 42,
                 acted: 42,
-                escalated: 0
-            }
+                escalated: 0,
+            },
         );
+        save(&p, &st).unwrap();
+        assert_eq!(load(&p), st);
         // The on-disk shape the cockpit and heimdall read.
         let v: serde_json::Value = serde_json::from_str(&fs::read_to_string(&p).unwrap()).unwrap();
         assert_eq!(v["p:ghost:g"]["acted"], 42);
@@ -246,6 +223,5 @@ mod tests {
             std::thread::sleep(std::time::Duration::from_millis(5));
         };
         assert!(reacquired.is_some(), "lock is released on drop");
-        fs::remove_dir_all(&dir).unwrap();
     }
 }

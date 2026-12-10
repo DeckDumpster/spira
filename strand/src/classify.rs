@@ -5,6 +5,9 @@ use std::collections::{BTreeSet, HashMap, HashSet};
 
 use crate::model::{Bead, Disposition, Row, Status};
 
+/// The kind with a mechanical fix: a blocked flag the store cached and every blocker has since cleared.
+pub const STALE_BLOCKED: &str = "stale-blocked";
+
 /// The whole store, indexed. Closed beads included: a blocker's status is a lookup, never
 /// an inference from its absence (R1).
 pub struct Store {
@@ -464,7 +467,7 @@ impl<'a> Partition<'a> {
             // R6: every blocker closed, nothing claimable — is_blocked is a cached column and
             // goes stale after an import or a pull.
             rows.push(Row::new(
-                "stale-blocked",
+                STALE_BLOCKED,
                 &e.id,
                 Disposition::Act,
                 format!(

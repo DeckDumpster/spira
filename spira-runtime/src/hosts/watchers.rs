@@ -48,10 +48,25 @@ impl Effects {
             row_host: &self.row_host,
             world: &self.world,
             forge: &self.forge,
-            mail: &self.mail,
+            mail: Some(self.reconciler_mail()),
             memo: &self.memo,
             seams: &self.seams,
             reconciling: &self.reconciling,
         }
+    }
+
+    /// The reconciler's mail, sent as a request to the program that delivers mail.
+    fn reconciler_mail(&self) -> runtime_watchers::reconcile_host::SendMail {
+        let programs = self.programs.clone();
+        std::sync::Arc::new(move |m| {
+            let input = serde_json::to_string(m).map_err(|e| e.to_string())?;
+            let spec = runtime::EffectSpec::keyed(
+                runtime_watchers::reconcile_host::MAIL,
+                &m.subject,
+                input,
+                runtime_watchers::reconcile_host::MAIL_DEADLINE_MS,
+            );
+            runtime_host::programs::ask(programs.as_deref(), &spec).map(|_| ())
+        })
     }
 }

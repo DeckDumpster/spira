@@ -2,11 +2,9 @@
 //! spira/strand-classify.py with the same subcommands and output contract.
 //!
 //!   strand report [--json]      the human view; changes nothing
-//!   strand check                the timer path: act where the fix is mechanical, escalate once
-//!                               where it is not
-//!   strand check --dry-run      classify and print, change nothing
-//!   strand check --from <f>     classify a saved TSV instead of the live graph
 //!   strand throttle-state       print "open|shut|unreadable<TAB>detail"
+//!
+//! What strand acts on and escalates is the scheduler's `strand-check` decider's to decide.
 //!
 //! lib.sh family E (wave 4.23, sp-0ffox) — the fleet-liveness verbs its now-shimmed
 //! functions call, plus the direct target for any other caller (`bead`, `cockpit-collect`
@@ -27,14 +25,8 @@
 extern crate spira_test_id;
 use strand::{check, config, detectors, probe};
 
-use std::io::Read;
-
 const HELP: &str =
     "strand report [--json]   the human view; changes nothing   (what `gt convoy stranded` was)
-strand check             the timer path: act where the fix is mechanical, escalate once
-                         where it is not
-strand check --dry-run   classify and print, change nothing
-strand check --from <f>  classify a saved TSV instead of the live graph
 strand throttle-state    print \"open|shut|unreadable<TAB>detail\" — what classify_one
                          reads before calling withheld dwarves a strand
 ";
@@ -42,7 +34,6 @@ strand throttle-state    print \"open|shut|unreadable<TAB>detail\" — what clas
 #[derive(Debug, PartialEq, Eq)]
 enum Mode {
     Report,
-    Check,
     ThrottleState,
 }
 
@@ -50,8 +41,6 @@ enum Mode {
 struct Args {
     mode: Mode,
     json: bool,
-    dry: bool,
-    from: Option<String>,
     help: bool,
 }
 
@@ -61,17 +50,11 @@ fn parse(argv: &[String]) -> Result<Args, String> {
     let mut a = Args {
         mode: Mode::Report,
         json: false,
-        dry: false,
-        from: None,
         help: false,
     };
     let mut rest = argv;
     match argv.first().map(String::as_str) {
         Some("report") => rest = &argv[1..],
-        Some("check") => {
-            a.mode = Mode::Check;
-            rest = &argv[1..];
-        }
         Some("throttle-state") => {
             a.mode = Mode::ThrottleState;
             rest = &argv[1..];
@@ -82,19 +65,10 @@ fn parse(argv: &[String]) -> Result<Args, String> {
     while i < rest.len() {
         match rest[i].as_str() {
             "--json" => a.json = true,
-            "--dry-run" => a.dry = true,
-            "--from" => {
-                i += 1;
-                a.from = Some(
-                    rest.get(i)
-                        .cloned()
-                        .ok_or("--from needs a file, or - for stdin")?,
-                );
-            }
             "-h" | "--help" => a.help = true,
             other => {
                 return Err(format!(
-                    "unknown argument '{other}' — try: report [--json] | check [--dry-run]"
+                    "unknown argument '{other}' — try: report [--json] | throttle-state"
                 ))
             }
         }
@@ -301,43 +275,16 @@ fn main() {
         println!("{}", probe::throttle_line(&probe::throttle(&cfg)));
         return;
     }
-    let classified = match &args.from {
-        Some(f) => {
-            let mut text = String::new();
-            let read = if f == "-" {
-                std::io::stdin().read_to_string(&mut text).map(|_| ())
-            } else {
-                std::fs::read_to_string(f).map(|t| text = t)
-            };
-            if let Err(e) = read {
-                check::warn(&format!("FATAL cannot read {f}: {e}"));
-                std::process::exit(1);
+    let classified =
+        match check::classify_live(&cfg, &|labels, excl| probe::ready(&cfg, labels, excl)) {
+            Ok(c) => c,
+            Err(e) => {
+                // R7: an unreadable input is not an empty graph — say so, write nothing.
+                check::warn(&format!("strand: cannot classify: {e}"));
+                std::process::exit(2);
             }
-            check::Classified {
-                scheduler: spira_config::ticked::status().ok(),
-                ..check::from_tsv(&cfg, &text)
-            }
-        }
-        None => {
-            match check::classify_live(&cfg, &|labels, excl| probe::ready(&cfg, labels, excl)) {
-                Ok(c) => c,
-                Err(e) => {
-                    // R7: an unreadable input is not an empty graph — say so, write nothing.
-                    check::warn(&format!("strand: cannot classify: {e}"));
-                    std::process::exit(2);
-                }
-            }
-        }
-    };
-    let rc = match args.mode {
-        Mode::Report => {
-            check::report(&cfg, &classified, args.json);
-            0
-        }
-        Mode::Check => check::check(&cfg, classified, args.dry),
-        Mode::ThrottleState => 0,
-    };
-    std::process::exit(rc);
+        };
+    check::report(&cfg, &classified, args.json);
 }
 
 #[cfg(test)]
@@ -354,16 +301,11 @@ mod tests {
         assert_eq!(p(&[]).unwrap().mode, Mode::Report);
         let a = p(&["--json"]).unwrap();
         assert!(a.json && a.mode == Mode::Report, "a bare flag means report");
-        let a = p(&["check", "--dry-run", "--from", "-"]).unwrap();
-        assert_eq!(
-            (a.mode, a.dry, a.from.as_deref()),
-            (Mode::Check, true, Some("-"))
-        );
         assert_eq!(p(&["throttle-state"]).unwrap().mode, Mode::ThrottleState);
-        assert!(p(&["check", "--from"]).is_err());
         assert_eq!(
-            p(&["check", "--bogus"]).unwrap_err(),
-            "unknown argument '--bogus' — try: report [--json] | check [--dry-run]"
+            p(&["check"]).unwrap_err(),
+            "unknown argument 'check' — try: report [--json] | throttle-state",
+            "the retired verb is refused"
         );
         assert!(
             p(&["bogus"]).is_err(),
