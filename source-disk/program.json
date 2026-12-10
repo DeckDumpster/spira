@@ -15,7 +15,10 @@
     "leftovers.read",
     "release-currency.read",
     "failed-units.read",
-    "oom.read"
+    "oom.read",
+    "pressure.read",
+    "disk.read",
+    "cold-overlap.read"
   ],
   "default_answers": {
     "wiki.dirty": "{\"wiki\":\"\",\"not_repo\":false,\"dirty\":[]}",
@@ -32,6 +35,9 @@
     "leftovers.read": "{\"objects\":[],\"beads\":[],\"noted\":[]}",
     "release-currency.read": "{\"current\":null,\"off\":[]}",
     "failed-units.read": "{\"units\":null}",
-    "oom.read": "{\"units\":null,\"hold_secs\":21600}"
+    "oom.read": "{\"units\":null,\"hold_secs\":21600}",
+    "pressure.read": "{\"tmp_path\":\"\",\"tmp_floor_mib\":0,\"tmp\":null,\"psi_io\":null,\"psi_memory\":null,\"writes\":null}",
+    "disk.read": "{\"watched\":[]}",
+    "cold-overlap.read": "{\"io\":null,\"held\":null}"
   }
 }

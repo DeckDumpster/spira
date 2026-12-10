@@ -9,6 +9,9 @@ mod leftovers;
 mod failed_units;
 mod oom;
 mod release_currency;
+mod cold_overlap;
+mod disk;
+mod pressure;
 mod release_store;
 mod units_releases;
 
@@ -16,9 +19,9 @@ use crate::sentinel::Env;
 
 /// The facts this module answers, by the name the program publishes them under.
 #[cfg(test)]
-pub const FACTS: &[&str] = &[[[
+pub const FACTS: &[&str] = &[[[[
     release_store::FACT, units_releases::FACT, build_cpu::FACT, deploy_faults::FACT, [release_store::FACT, drift::FACT, leftovers::FACT, [
-    release_store::FACT, release_currency::FACT, failed_units::FACT, oom::FACT];
+    release_store::FACT, release_currency::FACT, failed_units::FACT, oom::FACT, pressure::FACT, disk::FACT, cold_overlap::FACT];
 
 /// The answer to `fact`, when it is one of the host checks'.
 pub fn answer(env: &Env, fact: &str, input: &str) -> Option<Result<String, String>> {
@@ -32,6 +35,9 @@ pub fn answer(env: &Env, fact: &str, input: &str) -> Option<Result<String, Strin
         release_currency::FACT => release_currency::read(env),
         failed_units::FACT => failed_units::read(env, input),
         oom::FACT => oom::read(env),
+        pressure::FACT => pressure::read(env, input),
+        disk::FACT => disk::read(env),
+        cold_overlap::FACT => cold_overlap::read(env),
         _ => return None,
     })
 }
@@ -54,6 +60,9 @@ pub fn parses(fact: &str, body: &str) -> Result<(), String> {
         release_currency::FACT => as_::<deciders::release_currency_check::Seen>(body),
         failed_units::FACT => as_::<deciders::failing_units_check::Seen>(body),
         oom::FACT => as_::<deciders::oom_restarts_check::Seen>(body),
+        pressure::FACT => as_::<deciders::pressure_check::Seen>(body),
+        disk::FACT => as_::<deciders::disk_room_check::Seen>(body),
+        cold_overlap::FACT => as_::<deciders::cold_overlap_check::Seen>(body),
         other => Err(format!("{other} is not a host fact")),
     }
 }
