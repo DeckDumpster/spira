@@ -32,7 +32,7 @@ const TIP: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
 const BEAD: &str = "sp-c";
 
 fn directory() -> &'static Path {
-    Path::new(env!("CARGO_MANIFEST_DIR"))
+    Box::leak(testkit::manifest_dir().into_boxed_path())
 }
 
 /// The declaration of `landing` as the build finds it: from the deciders directory alone.

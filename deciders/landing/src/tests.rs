@@ -955,7 +955,7 @@ fn a_carry_a_predecessor_journaled_without_the_ids_it_asks_for_is_healed_without
     let d = turn(
         &old,
         &Event::Woke,
-        Err("/asking of the carry is None, not a scalar"),
+        Err("/asking of the carry is None, not a scalar"), // not a path: a pointer into the carry
     );
     assert_eq!(d.carry.asking, NO_IDS);
     assert_eq!(d.carry.branches, old.branches);
@@ -989,7 +989,7 @@ fn the_decider_declares_the_causes_that_woke_the_task_and_the_rows_it_keeps_its_
     assert_eq!(Decide::min_gap_ms(&config()), 90_000);
     let asks = Decide::default();
     assert!(asks.declares().iter().all(
-        |a| matches!(a, Ask::Read { argv, .. } if argv.contains(&Arg::carried("/asking", NO_IDS)))
+        |a| matches!(a, Ask::Read { argv, .. } if argv.contains(&Arg::carried("/asking", NO_IDS))) // not a path: a pointer into the carry
     ));
 }
 
