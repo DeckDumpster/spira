@@ -731,6 +731,9 @@ impl World for Fake {
         let p = Path::new("h").join(name);
         self.readable(&p).then_some(p)
     }
+    fn runnable(&self, p: &Path) -> bool {
+        self.files.borrow().contains_key(p)
+    }
     fn exists(&self, p: &Path) -> bool {
         if p.ends_with(".git") {
             return self.worktree.get();
@@ -8471,7 +8474,7 @@ fn a_diff_outside_the_tools_closure_runs_the_steps_with_the_releases_binaries() 
     assert!(!built(&f), "{:?}", f.cmds.borrow());
     assert_eq!(f.env_of(0, "SPIRA_LINT_BIN"), "rel/bin/spira-lint");
     let log = gate_log(&f);
-    assert!(log.contains(" tools=release"), "{log}");
+    assert!(log.contains(" tools=spira-lint:release "), "{log}");
     assert!(!log.contains("tools:"), "no tools phase: {log}");
 }
 
@@ -8498,14 +8501,15 @@ fn a_diff_inside_the_tools_closure_builds_the_tools_from_the_tree() {
         );
         let log = gate_log(&f);
         assert!(
-            log.contains(" tools=tree:") && log.contains("phases=tools:"),
+            log.contains(&format!(" tools=spira-lint:tree({changed}) "))
+                && log.contains("phases=tools:"),
             "{changed}: {log}"
         );
     }
 }
 
-/// A unit trial that builds its tools from its tree: spira-config is in spira-lint's closure.
-/// lifecycle-guard is a tool the change does not affect.
+/// A unit trial that builds its tools from its tree: spira-config is in the closure of both
+/// spira-lint and lifecycle-guard.
 fn tree_tools_unit_fake() -> Fake {
     let steps = format!("{STEPS}bin SPIRA_GUARD_BIN lifecycle-guard\n");
     let f = tree_owned(Some(&steps), Some(&steps));
@@ -8517,7 +8521,7 @@ fn tree_tools_unit_fake() -> Fake {
             ("spira-lint", &["spira-config"]),
             ("spira-config", &[]),
             ("queue", &["spira-config"]),
-            ("lifecycle-guard", &[]),
+            ("lifecycle-guard", &["spira-config"]),
         ])),
     );
     f
@@ -8549,10 +8553,16 @@ fn a_unit_trials_tools_phase_runs_the_build_phases_first_command() {
     let build = first_unit_build(&cmds);
     assert_eq!(without_tool_proofs(tools), build, "{cmds:?}");
     assert!(
-        build.ends_with("-p queue -p spira-config -p spira-lint -p lifecycle-guard --bins"),
+        build.ends_with("-p lifecycle-guard -p queue -p spira-config -p spira-lint --bins"),
         "{build}"
     );
-    assert!(gate_log(&f).contains(" tools=tree:"), "{}", gate_log(&f));
+    assert!(
+        gate_log(&f).contains(
+            " tools=spira-lint:tree(spira-config/src/lib.rs),lifecycle-guard:tree(spira-config/src/lib.rs) "
+        ),
+        "{}",
+        gate_log(&f)
+    );
 }
 
 #[test_id(t1ujnuz)]
@@ -8577,8 +8587,9 @@ fn tools_reused_from_the_same_tree_leave_the_build_command_unchanged() {
         "no tools phase: {cmds:?}"
     );
     assert!(
-        cmds.iter()
-            .any(|c| c.ends_with("-p spira-lint -p lifecycle-guard --bins")),
+        cmds.iter().any(
+            |c| c.ends_with("-p lifecycle-guard -p queue -p spira-config -p spira-lint --bins")
+        ),
         "{cmds:?}"
     );
 }
@@ -8595,7 +8606,11 @@ fn a_unit_trial_on_the_releases_tools_builds_only_the_affected_crates() {
     }
     assert_eq!(f.run(), PASS, "{}", f.stderr());
     let cmds = f.cmds.borrow().clone();
-    assert!(gate_log(&f).contains(" tools=release"), "{}", gate_log(&f));
+    assert!(
+        gate_log(&f).contains(" tools=spira-lint:release,lifecycle-guard:release "),
+        "{}",
+        gate_log(&f)
+    );
     let builds: Vec<&String> = cmds
         .iter()
         .filter(|c| c.contains("cargo build") || c.contains("--no-run"))
@@ -8712,7 +8727,11 @@ fn the_base_trial_uses_the_releases_tools_when_the_branch_built_its_own() {
         format!("{GATE_TREE}/target/tree-tools/{}/spira-lint", want())
     );
     assert_eq!(f.env_of(n - 1, "SPIRA_LINT_BIN"), "rel/bin/spira-lint");
-    assert!(gate_log(&f).contains(" tools=tree:"), "{}", gate_log(&f));
+    assert!(
+        gate_log(&f).contains(" tools=spira-lint:tree(spira-lint/src/main.rs) "),
+        "{}",
+        gate_log(&f)
+    );
 }
 
 /// A release without a tool the steps name is a harness fault naming the tool, never a build.
@@ -8790,6 +8809,250 @@ fn the_tools_closure_follows_build_dependencies_and_not_dev_ones() {
     assert!(closure(&ms, &["nope".into()])
         .unwrap_err()
         .contains("nope is not a workspace member"));
+}
+
+/// The four tools of this repository's `gate.steps`: spira-lint and lifecycle-guard are built
+/// from neither runtime nor each other; gate and testenv are built from runtime.
+fn four_tools_fake(released: &[&str]) -> Fake {
+    let steps = "bin SPIRA_LINT_BIN spira-lint\nbin SPIRA_TESTENV_BIN testenv\nbin SPIRA_GUARD_BIN lifecycle-guard\nbin SPIRA_FIXTURE_BIN gate\nstep bash spira/a-fence.sh\nstep \"$SPIRA_LINT_BIN\" --only payload-argv-lint\n";
+    let f = tree_owned(Some(steps), Some(steps));
+    f.metadata.borrow_mut().insert(
+        MERGE_SHA.into(),
+        Ok(metadata_json(&[
+            ("spira-lint", &["spira-config"]),
+            ("spira-config", &[]),
+            ("lifecycle-guard", &[]),
+            ("testenv", &["runtime", "spira-config"]),
+            ("gate", &["runtime", "spira-config"]),
+            ("runtime", &[]),
+            ("testkit", &[]),
+        ])),
+    );
+    for tool in released {
+        f.files
+            .borrow_mut()
+            .insert(PathBuf::from(format!("rel/bin/{tool}")), "#!release".into());
+    }
+    f
+}
+
+const FOUR_TOOLS: [&str; 4] = ["spira-lint", "testenv", "lifecycle-guard", "gate"];
+
+fn tree_tool(tool: &str) -> String {
+    format!("{GATE_TREE}/target/tree-tools/{}/{tool}", want())
+}
+
+fn tools_builds(f: &Fake) -> Vec<String> {
+    f.cmds
+        .borrow()
+        .iter()
+        .filter(|c| c.contains("cargo build"))
+        .cloned()
+        .collect()
+}
+
+/// A change to a crate only gate and testenv are built from rebuilds those two; spira-lint and
+/// lifecycle-guard stay the release's.
+#[test_id(t9pg5vm)]
+#[test]
+fn a_change_outside_a_tools_own_source_leaves_that_tool_the_releases() {
+    let f = four_tools_fake(&FOUR_TOOLS);
+    touch(&f, &["runtime/src/x.rs"]);
+    assert_eq!(f.run(), PASS, "{}", f.stderr());
+    assert_eq!(f.env_of(0, "SPIRA_LINT_BIN"), "rel/bin/spira-lint");
+    assert_eq!(f.env_of(0, "SPIRA_GUARD_BIN"), "rel/bin/lifecycle-guard");
+    assert_eq!(f.env_of(0, "SPIRA_TESTENV_BIN"), tree_tool("testenv"));
+    assert_eq!(f.env_of(0, "SPIRA_FIXTURE_BIN"), tree_tool("gate"));
+    let builds = tools_builds(&f);
+    assert_eq!(builds.len(), 1, "{builds:?}");
+    assert!(
+        builds[0].contains(" -p testenv -p gate && "),
+        "only the tree's tools are built: {builds:?}"
+    );
+    assert!(!builds[0].contains("spira-lint") && !builds[0].contains("lifecycle-guard"));
+    let log = gate_log(&f);
+    assert!(
+        log.contains(" tools=spira-lint:release,testenv:tree(runtime/src/x.rs),lifecycle-guard:release,gate:tree(runtime/src/x.rs) "),
+        "{log}"
+    );
+    assert!(
+        f.stderr()
+            .contains("gate: tool spira-lint is the active release's (rel/bin/spira-lint)"),
+        "{}",
+        f.stderr()
+    );
+    assert!(
+        f.stderr()
+            .contains("gate: tool gate built from the tree (runtime/src/x.rs is in its source)"),
+        "{}",
+        f.stderr()
+    );
+}
+
+/// A branch that changes a spira-lint rule is judged by its own spira-lint, and only that tool
+/// is built from its tree.
+#[test_id(thzad10)]
+#[test]
+fn a_change_to_spira_lints_source_builds_spira_lint_alone_from_the_tree() {
+    let f = four_tools_fake(&FOUR_TOOLS);
+    touch(&f, &["spira-lint/src/rules/x.rs"]);
+    assert_eq!(f.run(), PASS, "{}", f.stderr());
+    assert_eq!(f.env_of(1, "SPIRA_LINT_BIN"), tree_tool("spira-lint"));
+    assert_eq!(f.env_of(1, "SPIRA_GUARD_BIN"), "rel/bin/lifecycle-guard");
+    assert_eq!(f.env_of(1, "SPIRA_TESTENV_BIN"), "rel/bin/testenv");
+    assert_eq!(f.env_of(1, "SPIRA_FIXTURE_BIN"), "rel/bin/gate");
+    let builds = tools_builds(&f);
+    assert_eq!(builds.len(), 1, "{builds:?}");
+    assert!(builds[0].contains(" -p spira-lint && "), "{builds:?}");
+    let log = gate_log(&f);
+    assert!(
+        log.contains(" tools=spira-lint:tree(spira-lint/src/rules/x.rs),testenv:release,lifecycle-guard:release,gate:release "),
+        "{log}"
+    );
+}
+
+/// In a unit trial the tools phase's bins build adds only the tree-built tools to the selection.
+#[test_id(t6zvyy9)]
+#[test]
+fn a_unit_trials_tools_phase_adds_only_the_tree_built_tools_to_its_bins_build() {
+    let f = four_tools_fake(&FOUR_TOOLS);
+    *f.mode.borrow_mut() = Ok(GateMode::Unit);
+    touch(&f, &["spira-lint/src/rules/x.rs"]);
+    assert_eq!(f.run(), PASS, "{}", f.stderr());
+    let cmds = f.cmds.borrow().clone();
+    let build = first_unit_build(&cmds);
+    assert_eq!(
+        build,
+        &crate::compose::unit_build_commands(
+            &["spira-lint".into()],
+            &[],
+            &["spira-lint".into()],
+            8
+        )[0],
+        "{cmds:?}"
+    );
+    assert!(build.ends_with(" -p spira-lint --bins"), "{build}");
+    for release in ["testenv", "lifecycle-guard", "gate"] {
+        assert!(!build.contains(&format!("-p {release} ")), "{build}");
+    }
+    assert_eq!(without_tool_proofs(&cmds[0]), build, "{cmds:?}");
+}
+
+/// A release tool absent from the release is a harness fault naming it; nothing is built in its
+/// place.
+#[test_id(t0ga9wh)]
+#[test]
+fn a_release_lacking_one_of_several_tools_refuses_naming_it_and_builds_nothing() {
+    let f = four_tools_fake(&["spira-lint", "testenv", "gate"]);
+    touch(&f, &["spira/a-fence.sh"]);
+    assert_eq!(f.run(), NOVERDICT, "{}", f.stderr());
+    assert!(!built(&f), "{:?}", f.cmds.borrow());
+    let l = f.verdict_line();
+    assert!(l.contains("reason=tools-unattributed"), "{l}");
+    let out = format!("{}{l}", f.stderr());
+    assert!(
+        out.contains("rel/bin lacks lifecycle-guard"),
+        "the tool and the directory are named: {out}"
+    );
+}
+
+/// A Cargo.lock with an `external` entry for each version given, and `members` (name, deps).
+fn lockfile(members: &[(&str, &[&str])], external: &[(&str, &str)]) -> Vec<u8> {
+    let mut s = String::from("version = 4\n");
+    for (n, deps) in members {
+        let d: Vec<String> = deps.iter().map(|d| format!("\"{d}\"")).collect();
+        s += &format!(
+            "\n[[package]]\nname = \"{n}\"\nversion = \"0.1.0\"\ndependencies = [{}]\n",
+            d.join(", ")
+        );
+    }
+    for (n, v) in external {
+        s += &format!("\n[[package]]\nname = \"{n}\"\nversion = \"{v}\"\nsource = \"registry+https://example.invalid\"\n");
+    }
+    s.into_bytes()
+}
+
+fn locks(f: &Fake, base: Vec<u8>, merged: Vec<u8>) {
+    let mut b = f.blobs.borrow_mut();
+    b.insert(format!("{BASE}:Cargo.lock"), base);
+    b.insert(format!("{MERGE_SHA}:Cargo.lock"), merged);
+}
+
+const LOCK_MEMBERS: [(&str, &[&str]); 6] = [
+    ("spira-lint", &["spira-config", "regex"]),
+    ("spira-config", &["toml"]),
+    ("lifecycle-guard", &["tree-sitter"]),
+    ("testenv", &["runtime", "spira-config"]),
+    ("gate", &["runtime", "spira-config", "testkit"]),
+    ("runtime", &["tokio"]),
+];
+
+/// A branch that adds a crate, and moves a dev dependency's lock entry, changes Cargo.lock only
+/// in entries no tool's build resolves: every tool stays the release's.
+#[test_id(ttyklxm)]
+#[test]
+fn a_lockfile_change_outside_every_tools_entries_leaves_the_releases_tools() {
+    let f = four_tools_fake(&FOUR_TOOLS);
+    touch(
+        &f,
+        &["newcrate/src/lib.rs", "Cargo.lock", "newcrate/Cargo.toml"],
+    );
+    let ext = [
+        ("regex", "1.0.0"),
+        ("toml", "0.8.0"),
+        ("tree-sitter", "0.20.0"),
+        ("tokio", "1.0.0"),
+    ];
+    let mut added: Vec<(&str, &[&str])> = LOCK_MEMBERS.to_vec();
+    added.push(("newcrate", &["serde"]));
+    added.push(("testkit", &["tempfile"]));
+    let mut added_ext = ext.to_vec();
+    added_ext.extend([("serde", "1.0.0"), ("tempfile", "3.1.0")]);
+    let mut before: Vec<(&str, &[&str])> = LOCK_MEMBERS.to_vec();
+    before.push(("testkit", &["tempfile"]));
+    let mut before_ext = ext.to_vec();
+    before_ext.push(("tempfile", "3.0.0"));
+    locks(
+        &f,
+        lockfile(&before, &before_ext),
+        lockfile(&added, &added_ext),
+    );
+    assert_eq!(f.run(), PASS, "{}", f.stderr());
+    assert!(!built(&f), "{:?}", f.cmds.borrow());
+    let log = gate_log(&f);
+    assert!(
+        log.contains(
+            " tools=spira-lint:release,testenv:release,lifecycle-guard:release,gate:release "
+        ),
+        "{log}"
+    );
+}
+
+/// A Cargo.lock change to an entry one tool resolves builds that tool from the tree, and only it.
+#[test_id(te4ia72)]
+#[test]
+fn a_lockfile_change_to_a_tools_own_entries_builds_that_tool_from_the_tree() {
+    let f = four_tools_fake(&FOUR_TOOLS);
+    touch(&f, &["Cargo.lock"]);
+    let ext = |tree_sitter| {
+        [
+            ("regex", "1.0.0"),
+            ("toml", "0.8.0"),
+            ("tree-sitter", tree_sitter),
+            ("tokio", "1.0.0"),
+        ]
+    };
+    locks(
+        &f,
+        lockfile(&LOCK_MEMBERS, &ext("0.20.0")),
+        lockfile(&LOCK_MEMBERS, &ext("0.21.0")),
+    );
+    assert_eq!(f.run(), PASS, "{}", f.stderr());
+    let log = gate_log(&f);
+    assert!(
+        log.contains(" tools=spira-lint:release,testenv:release,lifecycle-guard:tree(Cargo.lock),gate:release "),
+        "{log}"
+    );
 }
 
 const BASE_F_S1: &str = "gate-step RED rc=1 :: fence-f\n  test-s1.sh RED rc=1 after 3s";

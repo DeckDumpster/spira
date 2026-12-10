@@ -1780,7 +1780,15 @@ impl<'w, W: World> Trial<'w, W> {
             .diff_raw(&repo, &base_rev, &rev)
             .ok()
             .map(|c| c.into_iter().map(|c| c.path).collect());
-        let release = self.release_tools(&ctx, &tree, tree_def.as_ref(), touched.as_deref());
+        let choice = self.tool_choice(
+            &ctx,
+            &repo,
+            &tree,
+            &base_rev,
+            &rev,
+            tree_def.as_ref(),
+            touched.as_deref(),
+        );
         let tools = match tools_for(
             w,
             &tree,
@@ -1788,7 +1796,7 @@ impl<'w, W: World> Trial<'w, W> {
             tree_def.as_ref(),
             &comp,
             jobs,
-            release.as_deref(),
+            &choice,
         ) {
             Ok(t) => t,
             Err(e) => {
@@ -1952,12 +1960,9 @@ impl<'w, W: World> Trial<'w, W> {
         self.s.gate_out = out.clone();
         // Read now: the base trial checks the base out over this tree.
         self.s.red_tests = self.red_tests(&out, &ctx, &repo, &base_rev, &rev, &tree);
-        self.s.tools_from = match tools.as_ref() {
-            Some(t) if t.release => "release",
-            Some(_) => "tree",
-            None => "",
+        if tools.is_some() {
+            self.s.tools_from = choice.field();
         }
-        .into();
         self.s.phases.extend(ph);
         if let Some(e) = mark_err {
             return v(NOVERDICT, "machine-fault", format!("gate: cannot record the gate's moves: {e} — refusing to judge what it cannot record"));
@@ -2221,9 +2226,9 @@ impl<'w, W: World> Trial<'w, W> {
                 w.eprint(&e);
                 return None;
             }
-            let release = self.release_tools(&ctx, &tree, bdef.as_ref(), Some(&[]));
+            let choice = self.tool_choice(&ctx, &repo, &tree, &base_rev, &base_rev, bdef.as_ref(), Some(&[]));
             // The base never runs a unit composition: its trial is fences or testenv.
-            match tools_for(w, &tree, &base_tree, bdef.as_ref(), &Composition::Fences, jobs, release.as_deref()) {
+            match tools_for(w, &tree, &base_tree, bdef.as_ref(), &Composition::Fences, jobs, &choice) {
                 Ok(t) => Some(t),
                 Err(e) => {
                     w.eprint(&format!("{e}\ngate: no base trial — {base}'s tools cannot be attributed to {base}'s tree."));
@@ -2793,52 +2798,103 @@ impl<'w, W: World> Trial<'w, W> {
         Ok(())
     }
 
-    /// The active release's `bin`, when this run's tools are the release's: the definition
-    /// builds tools, the tree's dependency closure of them is readable, and none of `changed`
-    /// is in it. Anything unreadable builds from the tree instead, never guesses.
-    fn release_tools(
+    /// Where each `bin` tool of the trial comes from: the active release's `bin`, unless
+    /// `changed` (the diff `base..rev`) touches that tool's own source. Anything unreadable builds
+    /// every tool from the tree instead, never guesses.
+    #[allow(clippy::too_many_arguments)]
+    fn tool_choice(
         &self,
         ctx: &Ctx,
+        repo: &Path,
         tree: &Path,
+        base: &str,
+        rev: &str,
         d: Option<&def::Def>,
         changed: Option<&[String]>,
-    ) -> Option<PathBuf> {
-        let d = d.filter(|d| !d.bins.is_empty())?;
-        let Some(changed) = changed else {
+    ) -> toolkey::Choice {
+        let pkgs = d.map(def::Def::packages).unwrap_or_default();
+        if pkgs.is_empty() {
+            return toolkey::Choice::default();
+        }
+        let all_tree = |why: &str, said: String| {
             self.w
-                .eprint("gate: tools built from the tree (the touched set cannot be read)");
-            return None;
+                .eprint(&format!("gate: every tool built from the tree ({said})"));
+            toolkey::Choice::all_tree(pkgs.clone(), why)
+        };
+        let Some(changed) = changed else {
+            return all_tree("diff-unreadable", "the touched set cannot be read".into());
         };
         let release = ctx.var(spira_config::RELEASE_ENV);
         if release.is_empty() {
-            return None;
+            return all_tree(
+                "no-release",
+                format!("{} is not set", spira_config::RELEASE_ENV),
+            );
         }
         let members = match self.members(ctx, tree) {
             Ok(m) => m,
             Err(e) => {
-                self.w.eprint(&format!(
-                    "gate: tools built from the tree (cargo metadata: {})",
-                    e.trim()
-                ));
-                return None;
+                return all_tree("cargo-metadata", format!("cargo metadata: {}", e.trim()));
             }
         };
-        let closure = match toolkey::closure(&members, &d.packages()) {
-            Ok(c) => c,
-            Err(e) => {
-                self.w
-                    .eprint(&format!("gate: tools built from the tree ({e})"));
-                return None;
-            }
-        };
-        let dirs: Vec<String> = closure.iter().map(|m| m.dir.clone()).collect();
-        if let Some(c) = toolkey::first_touched(changed, &dirs) {
-            self.w.eprint(&format!(
-                "gate: tools built from the tree ({c} is in their source closure)"
-            ));
-            return None;
+        let workspace: Vec<&str> = members.iter().map(|m| m.name.as_str()).collect();
+        let locks = changed.iter().any(|c| c == toolkey::LOCK).then(|| {
+            let at = |r: &str| {
+                let lock = self
+                    .w
+                    .show_blob(repo, r, toolkey::LOCK)
+                    .map(|b| String::from_utf8_lossy(&b).into_owned());
+                if lock.is_none() {
+                    self.w.eprint(&format!(
+                        "gate: cannot read {} at {r}; a tool that resolves from it is built from the tree",
+                        toolkey::LOCK
+                    ));
+                }
+                lock
+            };
+            (at(base), at(rev))
+        });
+        let mut tools = Vec::new();
+        for p in pkgs.iter() {
+            let closure = match toolkey::closure(&members, std::slice::from_ref(p)) {
+                Ok(c) => c,
+                Err(e) => {
+                    return all_tree("workspace-graph", e);
+                }
+            };
+            let dirs: Vec<String> = closure.iter().map(|m| m.dir.clone()).collect();
+            let names: Vec<&str> = closure.iter().map(|m| m.name.as_str()).collect();
+            let lock_moved = || match &locks {
+                Some((Some(b), Some(r))) => {
+                    let a = toolkey::lock_entries(b, &names, &workspace);
+                    let z = toolkey::lock_entries(r, &names, &workspace);
+                    if let Err(e) = a.as_ref().and(z.as_ref()) {
+                        self.w.eprint(&format!("gate: {p}: {e}"));
+                    }
+                    !matches!((a, z), (Ok(a), Ok(z)) if a == z)
+                }
+                _ => true,
+            };
+            let source = match toolkey::first_source_touch(changed, &dirs, lock_moved) {
+                Some(c) => {
+                    self.w.eprint(&format!(
+                        "gate: tool {p} built from the tree ({c} is in its source)"
+                    ));
+                    toolkey::Source::Tree(c.to_string())
+                }
+                None => {
+                    self.w.eprint(&format!(
+                        "gate: tool {p} is the active release's ({release}/bin/{p}): no changed path is in its source"
+                    ));
+                    toolkey::Source::Release
+                }
+            };
+            tools.push((p.clone(), source));
         }
-        Some(Path::new(release).join("bin"))
+        toolkey::Choice {
+            release: Path::new(release).join("bin"),
+            tools,
+        }
     }
 
     fn members(&self, ctx: &Ctx, tree: &Path) -> Result<Vec<compose::Member>, String> {
@@ -3598,7 +3654,7 @@ impl<'w, W: World> Trial<'w, W> {
                         .map_or(String::new(), |(b, _)| b.suffix()),
                     self.unit_suffix(),
                     self.deny_suffix(),
-                    tools_field(&self.s.tools_from, &self.s.phases),
+                    tools_field(&self.s.tools_from),
                     if slowest_step.is_empty() {
                         String::new()
                     } else {
@@ -3817,14 +3873,10 @@ pub fn meter_suffix(compose: &str, phases: &[(String, u64)], queue_secs: u64) ->
     format!(" compose={compose} phases={ph}{queue}")
 }
 
-/// ` tools=release` or ` tools=tree:<secs>` (the tools phase's wall), empty when the trial needed none.
-pub fn tools_field(from: &str, phases: &[(String, u64)]) -> String {
+/// ` tools=<package>:release,<package>:tree(<why>),…` ([`toolkey::Choice::field`]), empty when the trial needed none.
+pub fn tools_field(from: &str) -> String {
     match from {
         "" => String::new(),
-        "tree" => format!(
-            " tools=tree:{}",
-            phases.iter().find(|(n, _)| n == "tools").map_or(0, |p| p.1)
-        ),
         f => format!(" tools={f}"),
     }
 }
@@ -3980,10 +4032,10 @@ fn testenv_call(flags: &str) -> String {
 /// Marks a trial that stopped because its tools could not be attributed to its tree.
 pub const TOOLS_UNATTRIBUTED: &str = "gate: tools-unattributed";
 
-/// A trial's tools: the active release's `bin` (`release`, nothing built), or the tree's own
-/// built into a directory keyed by the tree id they were built from (sp-g9f3t; DESIGN.md "Tools
-/// from the active release"), with the build to run first (None when that directory already
-/// holds this tree's).
+/// A trial's tools: `pkgs` are the tree's own, built into `dir`, a directory keyed by the tree
+/// id they were built from (sp-g9f3t; DESIGN.md "Tools from the active release"), with the build
+/// to run first (None when that directory already holds this tree's, or nothing is built); every
+/// other `bin` package is the active release's, in `release`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Tools {
     pub build: Option<String>,
@@ -3991,17 +4043,27 @@ pub struct Tools {
     pub dir: PathBuf,
     pub id: String,
     pub pkgs: Vec<String>,
-    pub release: bool,
+    pub release: PathBuf,
 }
 
-/// The tools of the trial about to run in `tree`. With `release` (the active release's `bin`)
-/// they are its binaries and nothing is built; Err names a tool it lacks, a harness fault. Else
-/// they are the tree's, which must hold `want` (a git tree id). Ok(None) when the definition
-/// builds nothing; Err naming the mismatch when the gate tree holds another tree, or its HEAD
-/// cannot be read — the caller refuses, never guesses. Under a unit `comp` the build is the
-/// build phase's first command with the tools in its selection ([`compose::unit_build_commands`]),
-/// so cargo compiles each unit once for both phases.
-#[allow(clippy::too_many_arguments)]
+impl Tools {
+    /// Where the steps find `package`'s binary.
+    pub fn path(&self, package: &str) -> PathBuf {
+        if self.pkgs.iter().any(|p| p == package) {
+            self.dir.join(package)
+        } else {
+            self.release.join(package)
+        }
+    }
+}
+
+/// The tools of the trial about to run in `tree`, as `choice` assigns them. A release tool must
+/// be runnable in the release's `bin`; Err names one that is not, a harness fault, and it is
+/// never built from the tree in its place. The tree's tools need the tree to hold `want` (a git
+/// tree id). Ok(None) when the definition builds nothing; Err naming the mismatch when the gate
+/// tree holds another tree, or its HEAD cannot be read — the caller refuses, never guesses.
+/// Under a unit `comp` the build is the build phase's first command with the tree's tools in its
+/// selection ([`compose::unit_build_commands`]), so cargo compiles each unit once for both phases.
 pub fn tools_for<W: World>(
     w: &W,
     tree: &Path,
@@ -4009,27 +4071,33 @@ pub fn tools_for<W: World>(
     d: Option<&def::Def>,
     comp: &Composition,
     jobs: u64,
-    release: Option<&Path>,
+    choice: &toolkey::Choice,
 ) -> Result<Option<Tools>, String> {
     let Some(d) = d.filter(|d| !d.bins.is_empty()) else {
         return Ok(None);
     };
-    let pkgs = d.packages();
-    if let Some(bin) = release {
-        if let Some(p) = pkgs.iter().find(|p| !w.exists(&bin.join(p))) {
-            return Err(format!(
-                "{TOOLS_UNATTRIBUTED}: harness fault — the active release's {} lacks {p}, which the gate steps name",
-                bin.display()
-            ));
-        }
-        return Ok(Some(Tools {
-            build: None,
-            tree: tree.to_path_buf(),
-            dir: bin.to_path_buf(),
-            id: want.to_string(),
-            pkgs,
-            release: true,
-        }));
+    let pkgs = choice.tree_pkgs();
+    let bin = &choice.release;
+    if let Some(p) = d
+        .packages()
+        .into_iter()
+        .find(|p| !pkgs.contains(p) && !w.runnable(&bin.join(p)))
+    {
+        return Err(format!(
+            "{TOOLS_UNATTRIBUTED}: harness fault — the active release's {} lacks {p} (absent or not executable), which the gate steps name; it is not built from the tree in its place",
+            bin.display()
+        ));
+    }
+    let mut t = Tools {
+        build: None,
+        tree: tree.to_path_buf(),
+        dir: def::Def::tools_dir(tree, want),
+        id: want.to_string(),
+        pkgs,
+        release: bin.to_path_buf(),
+    };
+    if t.pkgs.is_empty() {
+        return Ok(Some(t));
     }
     let have = w.rev_parse(tree, "HEAD^{tree}").unwrap_or_default();
     if want.is_empty() || have != want {
@@ -4048,15 +4116,6 @@ pub fn tools_for<W: World>(
             }
         ));
     }
-    let dir = def::Def::tools_dir(tree, want);
-    let mut t = Tools {
-        build: None,
-        tree: tree.to_path_buf(),
-        dir,
-        id: want.to_string(),
-        pkgs,
-        release: false,
-    };
     if tools_proved(w, &t.dir, want, &t.pkgs).is_ok() {
         w.eprint(&format!(
             "gate: tools for tree {want} reused from {} (built from this tree)",
@@ -4064,14 +4123,23 @@ pub fn tools_for<W: World>(
         ));
         return Ok(Some(t));
     }
+    let built = def::Def {
+        bins: d
+            .bins
+            .iter()
+            .filter(|b| t.pkgs.contains(&b.package))
+            .cloned()
+            .collect(),
+        ..def::Def::default()
+    };
     t.build = match comp {
         Composition::Unit {
             crates, test_bins, ..
         } => compose::unit_build_commands(crates, test_bins, &t.pkgs, jobs)
             .into_iter()
             .next()
-            .map(|bins| bins + &d.tool_proofs()),
-        _ => d.tools_command(jobs),
+            .map(|bins| bins + &built.tool_proofs()),
+        _ => built.tools_command(jobs),
     };
     Ok(Some(t))
 }
@@ -4162,7 +4230,7 @@ pub fn with_bins(
 ) -> Vec<(String, String)> {
     let Some(t) = tools else { return env };
     for b in d.map(|d| d.bins.as_slice()).unwrap_or(&[]) {
-        let p = t.dir.join(&b.package).to_string_lossy().into_owned();
+        let p = t.path(&b.package).to_string_lossy().into_owned();
         env.retain(|(k, _)| k != &b.var);
         env.push((b.var.clone(), p));
         // A tree-built testenv drives the tree's own harness (sp-isom7). It used to find it
@@ -4271,7 +4339,7 @@ pub fn run_composed<W: World>(
     // test, before any step runs. A tree whose tools do not build is judged like any red.
     // Built into the shared target/, then installed into the directory keyed by the tree id
     // (sp-g9f3t), and — built or reused — proved before any step reads it.
-    if let Some(tl) = tools.filter(|t| !t.release) {
+    if let Some(tl) = tools.filter(|t| !t.pkgs.is_empty()) {
         mark(first_state, "tools");
         if let Some(t) = &tl.build {
             // A unit trial's tools build is its bins build: the compile is timed here.
@@ -4454,7 +4522,7 @@ pub fn run_composed<W: World>(
         } => {
             let [_, test] =
                 compose::unit_commands_with(crates, test_bins, *targets, jobs, &limits.deny);
-            let tree_tools = tools.filter(|t| !t.release).map_or(&[][..], |t| &t.pkgs);
+            let tree_tools = tools.map_or(&[][..], |t| &t.pkgs);
             compose::unit_build_commands(crates, test_bins, tree_tools, jobs)
                 .into_iter()
                 .map(|c| ("build", c))

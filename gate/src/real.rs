@@ -704,15 +704,14 @@ impl World for Real {
         File::open(p).is_ok()
     }
     fn which(&self, name: &str) -> Option<PathBuf> {
-        use std::os::unix::fs::PermissionsExt;
         let path = std::env::var_os("PATH")?;
         std::env::split_paths(&path)
             .map(|d| d.join(name))
-            .find(|p| {
-                fs::metadata(p)
-                    .map(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
-                    .unwrap_or(false)
-            })
+            .find(|p| self.runnable(p))
+    }
+    fn runnable(&self, p: &Path) -> bool {
+        use std::os::unix::fs::PermissionsExt;
+        fs::metadata(p).is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
     }
     fn exists(&self, p: &Path) -> bool {
         p.exists()
