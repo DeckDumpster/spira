@@ -202,11 +202,12 @@ fn pooled_oldest_first(root: &Path, skip: Option<&Path>) -> Vec<PathBuf> {
     v.into_iter().map(|(_, p)| p).collect()
 }
 
-/// Remove the oldest unclaimed pooled entry of any repository; false when there is none.
-pub fn evict_oldest(root: &Path) -> bool {
-    pooled_oldest_first(root, None)
-        .first()
-        .is_some_and(|p| drop_entry(p))
+/// Remove the oldest unclaimed pooled entry of any repository; the bytes it held, or None when
+/// there is none to remove.
+pub fn evict_oldest(root: &Path) -> Option<u64> {
+    let oldest = pooled_oldest_first(root, None).into_iter().next()?;
+    let held = crate::target::size_of(&oldest);
+    drop_entry(&oldest).then_some(held)
 }
 
 /// A new entry of `repo`, filled by `fill` and recorded as built from `commit` in `tree`. It is
@@ -1034,12 +1035,15 @@ fn remove_unscoped(root: &Path) {
 pub fn bound(root: &Path, repo: &str, cap_bytes: u64) -> String {
     remove_unscoped(root);
     let before = size(root);
+    let mut held = before;
     let now = SystemTime::now();
     if let Some(newest) = entries(root, repo).pop() {
         // Trimming edits the entry in place: no adoption may be cloning it meanwhile.
         if let Ok(_alone) = spira_config::admission::Mutex::lock(&repo_pool(root, repo), ADOPT_LOCK)
         {
+            let untrimmed = crate::target::size_of(&newest);
             spira_config::build_dir::trim(&newest, now, now);
+            held = held.saturating_sub(untrimmed - untrimmed.min(crate::target::size_of(&newest)));
         }
     }
     let others = || pooled_oldest_first(root, Some(&repo_pool(root, repo)));
@@ -1047,15 +1051,19 @@ pub fn bound(root: &Path, repo: &str, cap_bytes: u64) -> String {
     older.extend(others());
     older.sort_by_key(|p| is_landed(p));
     for old in older {
-        if size(root) <= cap_bytes {
+        if held <= cap_bytes {
             break;
         }
-        drop_entry(&old);
+        let bytes = crate::target::size_of(&old);
+        if drop_entry(&old) {
+            held = held.saturating_sub(bytes);
+        }
     }
-    if size(root) > cap_bytes {
+    if held > cap_bytes {
         shed(root);
+        held = 0;
     }
-    let after = size(root);
+    let after = held;
     let emptied = if before > 0 && after == 0 {
         ", emptied (over the cap)"
     } else {
@@ -1113,7 +1121,7 @@ mod tests {
     fn evict_oldest_removes_one_unclaimed_entry_of_any_repository_oldest_first() {
         let t = testkit::TempDir::new("gate-warm-evict");
         let root = t.path();
-        assert!(!evict_oldest(root), "an absent pool has nothing to evict");
+        assert!(evict_oldest(root).is_none(), "an absent pool has nothing to evict");
         for (i, repo) in ["a", "b"].into_iter().enumerate() {
             let d = root.join(format!("t{i}/debug"));
             built(&d);
@@ -1122,12 +1130,12 @@ mod tests {
         let (ea, eb) = (entries(root, "a")[0].clone(), entries(root, "b")[0].clone());
         let claimed = PathBuf::from(format!("{}.claimed-1", ea.display()));
         fs::rename(&ea, &claimed).unwrap();
-        assert!(evict_oldest(root));
+        assert!(evict_oldest(root).is_some());
         assert!(
             !eb.exists() && claimed.is_dir(),
             "the claimed entry is never evicted"
         );
-        assert!(!evict_oldest(root));
+        assert!(evict_oldest(root).is_none());
     }
 
     fn got(commit: &str, kept: Option<PathBuf>) -> Option<Claim> {

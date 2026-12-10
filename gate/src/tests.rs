@@ -232,6 +232,7 @@ struct Fake {
     release_caps: RefCell<Vec<u64>>,
     /// Seconds preparing the build directory, and releasing it, advance the clock by.
     target_secs: Cell<(u64, u64)>,
+    prebuild_wait: Cell<u64>,
     /// `<BASE>^{tree}` answers this instead of the default `tree-of-<BASE>`, for a test that needs a
     /// real-looking tree id.
     base_tree_override: RefCell<Option<String>>,
@@ -455,6 +456,7 @@ impl Fake {
             hand_on: RefCell::new(Vec::new()),
             release_caps: RefCell::new(Vec::new()),
             target_secs: Cell::new((0, 0)),
+            prebuild_wait: Cell::new(0),
             base_tree_override: RefCell::new(None),
             certify_par_live: Cell::new(None),
             certify_par_live_after: Cell::new(0),
@@ -1170,7 +1172,12 @@ impl World for Fake {
                 pool: self.pool_miss.get(),
             },
         };
-        Ok(crate::ports::TargetOutcome { line, build_dir })
+        let waited = self.prebuild_wait.get();
+        Ok(crate::ports::TargetOutcome {
+            line,
+            build_dir,
+            prebuild_wait_secs: (waited > 0).then_some(waited),
+        })
     }
     fn target_room(&self, root: &str, _: &str) -> String {
         format!("gate: target root {root}: 1 MiB writable, gate targets hold 7 MiB there")
@@ -3200,6 +3207,20 @@ fn the_gate_log_names_the_seconds_of_the_take_on_and_hand_on_of_the_build_direct
     let m = meter(&f);
     assert!(
         m.contains(" outside=setup:40,wrapup:900,take_on:40,hand_on:900"),
+        "{m}"
+    );
+}
+
+#[test_id(tpbw4k7)]
+#[test]
+fn a_wait_for_a_running_prebuild_is_its_own_field_and_not_in_the_take_on() {
+    let f = unit_fake(&["spira-config/src/lib.rs"]);
+    f.target_secs.set((40, 900));
+    f.prebuild_wait.set(25);
+    assert_eq!(f.run(), PASS);
+    let m = meter(&f);
+    assert!(
+        m.contains(" outside=setup:40,wrapup:900,take_on:15,hand_on:900,prebuild_wait:25"),
         "{m}"
     );
 }
