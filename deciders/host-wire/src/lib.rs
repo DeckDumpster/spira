@@ -381,6 +381,19 @@ pub mod fixture {
         }
     }
 
+    /// The source giving no answer to `fact` within its deadline.
+    pub fn timed_out(fact: &str) -> Event {
+        Event::Answered {
+            asked: Asked {
+                name: fact.into(),
+                input: String::new(),
+            },
+            outcome: Outcome::TimedOut {
+                lost_at_restart: false,
+            },
+        }
+    }
+
     /// (name, input) of each request among `effects` that is not a store call.
     pub fn steps(effects: &[Effect]) -> Vec<(String, serde_json::Value)> {
         effects
@@ -395,20 +408,7 @@ pub mod fixture {
             .collect()
     }
 
-    /// The (reference, title) of each incident raised among `effects`.
-    pub fn incidents(effects: &[Effect]) -> Vec<(String, String)> {
-        crate::row_hysteresis::fixture::calls(effects)
-            .iter()
-            .filter(|c| c.len() == 3 && c[0] == "incidents" && c[1] == "raise")
-            .map(|c| {
-                let v: serde_json::Value = serde_json::from_str(&c[2]).unwrap();
-                (
-                    v["reference"].as_str().unwrap().into(),
-                    v["title"].as_str().unwrap().into(),
-                )
-            })
-            .collect()
-    }
+    pub use crate::row_hysteresis::fixture::incidents;
 
     /// A wake at `now` and the source's `answer` to the read it asked for: the answer's turn.
     pub fn looked<D: Decider<State = Carry>>(
@@ -438,5 +438,32 @@ pub mod fixture {
             now += backstop;
         }
         out
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::fixture::*;
+    use crate::row_hysteresis::fixture::{limits, BACKSTOP_MS, GRACE_MS};
+
+    #[test_id(tf6o6yq)]
+    #[test]
+    fn a_source_that_does_not_answer_is_an_unread_reading_with_no_step_handed_off_past_grace() {
+        let turns = standing(
+            &crate::release::Decide,
+            &limits(),
+            BACKSTOP_MS,
+            GRACE_MS,
+            &timed_out(crate::host_wire::RELEASE_READ),
+        );
+        assert!(turns.iter().all(|d| steps(&d.effects).is_empty()));
+        let raised: Vec<_> = turns.iter().flat_map(|d| incidents(&d.effects)).collect();
+        assert_eq!(
+            raised,
+            [(
+                "reconciler:release".to_string(),
+                "reconciler row release: its reading has gone unanswered past grace".to_string()
+            )]
+        );
     }
 }
