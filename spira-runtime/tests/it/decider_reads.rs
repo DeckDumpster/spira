@@ -46,7 +46,10 @@ fn every_store_read_a_decider_declares_falls_under_a_prefix_its_declaration_name
     let mut made = vec![];
     for row in groups::all() {
         let reg = (row.build)(&settings);
-        let reads = reg.facts.iter().any(|a| matches!(a, decider::Ask::Read { .. }));
+        let reads = reg
+            .facts
+            .iter()
+            .any(|a| matches!(a, decider::Ask::Read { .. }));
         if !reads || declared(row.name).is_none() {
             continue;
         }
