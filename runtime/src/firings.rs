@@ -22,6 +22,21 @@ pub enum CauseKind {
 }
 
 impl CauseKind {
+    pub const ALL: [CauseKind; 12] = [
+        CauseKind::Boot,
+        CauseKind::Period,
+        CauseKind::Timer,
+        CauseKind::Store,
+        CauseKind::File,
+        CauseKind::Unit,
+        CauseKind::Forge,
+        CauseKind::Event,
+        CauseKind::Sweep,
+        CauseKind::Look,
+        CauseKind::Backstop,
+        CauseKind::Topic,
+    ];
+
     pub fn as_str(self) -> &'static str {
         match self {
             CauseKind::Boot => "boot",
@@ -136,5 +151,32 @@ impl FiringLog {
 impl Default for FiringLog {
     fn default() -> Self {
         Self::new()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test_id(ttpn1pn)]
+    #[test]
+    fn every_kind_of_cause_is_listed_once() {
+        for (at, kind) in CauseKind::ALL.into_iter().enumerate() {
+            let listed = match kind {
+                CauseKind::Boot => 0,
+                CauseKind::Period => 1,
+                CauseKind::Timer => 2,
+                CauseKind::Store => 3,
+                CauseKind::File => 4,
+                CauseKind::Unit => 5,
+                CauseKind::Forge => 6,
+                CauseKind::Event => 7,
+                CauseKind::Sweep => 8,
+                CauseKind::Look => 9,
+                CauseKind::Backstop => 10,
+                CauseKind::Topic => 11,
+            };
+            assert_eq!(listed, at, "{}", kind.as_str());
+        }
     }
 }

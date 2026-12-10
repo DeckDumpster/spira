@@ -55,6 +55,11 @@
     "design-asks.observe": "{}",
     "writer-grants.observe": "{}",
     "intake.filings.observe": "{}",
-    "intake.filings.ack": "{}"
+    "intake.filings.ack": "{}",
+    "unit.live_dwarves": "{\"live\":0}",
+    "overrides.apply": "{}",
+    "sentinel-pass.host_section": "{}",
+    "sentinel-pass.landing_start": "{}",
+    "sentinel-pass.sccache_note": "{}"
   }
 }

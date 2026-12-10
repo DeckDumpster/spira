@@ -19,6 +19,7 @@
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex, MutexGuard};
 
+use crate::causes::{self, Declared};
 use crate::registryworld::{self, Registry};
 use crate::storefacts::{Unanswered, WorldFacts};
 use lifecycle::bead::{BeadEvent, BeadEventKind, BeadState, HoldKind, LifecycleRow};
@@ -1744,6 +1745,25 @@ fn complete_fixture_text() -> Option<String> {
     std::fs::read_to_string(path).ok()
 }
 
+/// Pins the process config to the complete fixture when the process names none, so a task that
+/// reads its config from the process registers as it does in the service.
+fn pin_complete_fixture() {
+    let mut env: BTreeMap<String, String> = std::env::vars().collect();
+    if env
+        .get(spira_config::process::TOML_ENV)
+        .is_some_and(|t| !t.is_empty())
+    {
+        return;
+    }
+    if let Ok(home) = spira_config::resolve::locate_home_for_process() {
+        env.insert(
+            spira_config::process::TOML_ENV.into(),
+            home.join("testlib/complete.toml").display().to_string(),
+        );
+        let _ = spira_config::process::config_with(&env);
+    }
+}
+
 /// `key`'s value under `[spira]` in the complete fixture (`spira/testlib/complete.toml`).
 fn complete_fixture(key: &str) -> Option<String> {
     let doc: toml::Value = spira_config::parse_foreign(&complete_fixture_text()?).ok()?;
@@ -1753,16 +1773,9 @@ fn complete_fixture(key: &str) -> Option<String> {
     Some(v.as_str().map_or_else(|| v.to_string(), str::to_string))
 }
 
-/// The loop's own rows: the sentinel's, the batchers' and the landing's.
-fn loop_rows() -> impl Iterator<Item = &'static groups::Task> {
-    ["tasks_sentinel", "tasks_batcher", "tasks_landing"]
-        .into_iter()
-        .flat_map(groups::rows_of)
-}
-
 /// The settings the loop boots the service's task table with: no task is overridden and every declared task acts, so its effects
 /// reach the doubles; the container cap is the host run ceiling; the store flag is off; a calendar key holds the
-/// complete fixture's spec; `set` overrides, its last entry for a key winning; every other key is 300.
+/// complete fixture's spec; `set` overrides, its last entry for a key winning; every other key is 300, but for the bound of a task's own silence, which each edge's bound must exceed.
 pub fn settings_with(set: &[(&str, &str)]) -> Result<Settings, String> {
     Settings::from_lookup(&|k| {
         if let Some((_, v)) = set.iter().rev().find(|(s, _)| *s == k) {
@@ -1770,6 +1783,7 @@ pub fn settings_with(set: &[(&str, &str)]) -> Result<Settings, String> {
         }
         Ok(match k {
             "SPIRA_TASK_MODE_OVERRIDES" => String::new(),
+            "SPIRA_TRANSITIONS_TASK_BOUND" => "30".into(),
             "SPIRA_POOL_CAP_CONTAINER" => "2".into(),
             "SPIRA_LC_LIFECYCLE_ON_STORE" => "0".into(),
             k if k.ends_with("_CALENDAR") => complete_fixture(k)
@@ -1807,6 +1821,14 @@ pub struct Run {
     pub forge_asked: Vec<(String, Vec<String>)>,
     /// The declared facts the world could not answer.
     pub unanswered_facts: Vec<Unanswered>,
+    /// The tasks no cause they declare began a turn for, each with why.
+    pub idle: Vec<String>,
+    /// The kinds of cause each task's turns began from.
+    pub turns: BTreeMap<String, std::collections::BTreeSet<runtime::firings::CauseKind>>,
+    /// The requests a hosted program answered with no default of its own, each with the tasks that ask it.
+    pub undeclared: Vec<String>,
+    /// The facts a turn was given and could not read.
+    pub unread: Vec<decider::Unread>,
 }
 
 /// The settings [`run_with`] boots the service with: the loop's batcher wall, then the script's own.
@@ -1822,7 +1844,6 @@ pub fn settings_for(script: &Script) -> Result<Settings, String> {
 }
 
 /// The store's revision as the scheduler's in-process copy would hold it: one for each move of any row.
-/// Family a keeps no period, so the loop wakes its rows each step, standing in for the files they watch.
 struct StoreRev(Arc<World>);
 
 impl runtime::changes::Changes for StoreRev {
@@ -1945,6 +1966,7 @@ pub fn run_with_fixtures(
         }
         lc.reg = Some(reg);
     }
+    pin_complete_fixture();
     let settings = settings_for(&script)?;
     let world = Arc::new(World {
         clock: clock.clone(),
@@ -1963,21 +1985,50 @@ pub fn run_with_fixtures(
     let journal: Arc<dyn Journal> = MemJournal::new();
     let facts = Arc::new(WorldFacts::new(world.clone(), journal.clone()));
     let mut regs = registrations(&settings);
-    let ticks: Vec<(String, runtime::EventKind)> = fixtures
-        .iter()
-        .map(|f| (f.stream.clone(), f.tick.clone()))
+    let mut boots: BTreeMap<String, (String, runtime::EventKind)> = groups::all()
+        .map(|t| {
+            let (_, stream, kind) = (t.boot)();
+            (t.name.to_string(), (stream.to_string(), kind))
+        })
         .collect();
+    let fixture_names: Vec<String> = fixtures.iter().map(|f| f.reg.name.clone()).collect();
+    boots.extend(
+        fixtures
+            .iter()
+            .map(|f| (f.reg.name.clone(), (f.stream.clone(), f.tick.clone()))),
+    );
     regs.extend(fixtures.into_iter().map(|f| f.reg));
+    let tasks = Declared::of(&regs);
+    let sink = runtime::wide::MemSink::new();
     let mut engine = Engine::open(journal.clone(), c.clone(), regs, seed)
         .map_err(|e| format!("the service's registrations: {e:?}"))?
         .with_sweep(MIN, Arc::new(StoreRev(world.clone())))
+        .with_sink(sink.clone())
         .with_facts(facts.clone());
     let rev = runtime::changes::Changes::rev(&StoreRev(world.clone())).unwrap_or(0);
     spira_runtime::start_causes(&mut engine, &settings, rev);
-    for (i, (stream, tick)) in ticks.into_iter().enumerate() {
-        runtime::Executor::submit(&mut engine, &format!("fixture-{i}"), &stream, tick)
-            .map_err(|e| format!("the fixture's first turn: {e:?}"))?;
+    for (name, (stream, kind)) in boots.iter().filter(|(n, _)| fixture_names.contains(n)) {
+        engine.declare(name, stream, kind.clone());
     }
+    for t in tasks
+        .iter()
+        .filter(|t| t.kinds().is_empty() && t.refused.is_none())
+    {
+        if let Some((stream, kind)) = boots.get(&t.name) {
+            engine.start(stream, kind.clone());
+        }
+    }
+    for (id, stream, kind) in causes::deliveries(&tasks, REPO) {
+        runtime::Executor::submit(&mut engine, &id, &stream, kind)
+            .map_err(|e| format!("a declared cause: {e:?}"))?;
+    }
+    let files: Vec<String> = tasks
+        .iter()
+        .flat_map(|t| t.wake.files.iter())
+        .map(|f| f.to_string_lossy().into_owned())
+        .collect::<std::collections::BTreeSet<_>>()
+        .into_iter()
+        .collect();
     let mut sources = Sources::default();
     sources
         .register(Box::new(spira_runtime::scripted_unit_ran(
@@ -1985,50 +2036,104 @@ pub fn run_with_fixtures(
             c.clone(),
         )))
         .map_err(|e| format!("the unit.ran source: {e:?}"))?;
+    let programs = Arc::new(shipped_programs()?.without(&world_answered()));
     let mut driver = VirtualDriver::new(engine, clock, runner.clone() as Arc<dyn EffectRunner>)
-        .with_programs(Arc::new(shipped_programs()?.without(&world_answered())))
+        .with_programs(programs.clone())
         .with_sources(sources)
         .map_err(|e| format!("the driver: {e:?}"))?;
+    let watch = decider::watch_unread();
+    let rev = StoreRev(world.clone());
+    use runtime::changes::Changes as _;
+    let mut seen = (0, rev.rev());
     loop {
         let more = driver.step(until).map_err(|e| format!("the loop: {e:?}"))?;
-        for t in loop_rows() {
-            driver.engine_mut().wake(t.name);
+        let moved = rev.rev();
+        if moved != seen.1 {
+            seen = (seen.0 + 1, moved);
+            let sub = runtime::FileChanged {
+                seq: seen.0,
+                paths: files.clone(),
+                ..Default::default()
+            }
+            .submit();
+            runtime::Executor::submit(driver.engine_mut(), &sub.id, &sub.stream, sub.kind)
+                .map_err(|e| format!("the files' change: {e:?}"))?;
         }
         if !more {
             break;
         }
     }
-    let lc = world.lc();
-    let exec_log = runner.log.lock().unwrap_or_else(|e| e.into_inner()).clone();
+    let snapshot = |unread: Vec<decider::Unread>| {
+        let lc = world.lc();
+        Run {
+            trace: runtime::conformance::trace(&*journal),
+            history: lc.history.clone(),
+            refused: lc.refused.clone(),
+            outside: lc.outside.clone(),
+            rows: lc.rows.clone(),
+            submitted: lc.submitted.clone(),
+            claims: lc.claims.clone(),
+            opened: lc.opened.clone(),
+            lands: lc.lands.clone(),
+            sifted: lc.sifted.clone(),
+            prs: lc.prs.clone(),
+            published: lc.published.clone(),
+            disabled: lc.disabled.clone(),
+            looks: lc.looks.clone(),
+            reds: lc.reds.clone(),
+            cleared: lc.cleared.clone(),
+            hold_secs: world
+                .script
+                .settings
+                .get(test_registry::cli::HOLD_KEY)
+                .and_then(|v| v.parse().ok())
+                .unwrap_or(registryworld::DEFAULT_HOLD_SECS),
+            asked: inner.asked(),
+            exec_log: runner.log.lock().unwrap_or_else(|e| e.into_inner()).clone(),
+            spawned: world.proc.spawned(),
+            wall: began.elapsed(),
+            forge_asked: lc.forge_asked.clone(),
+            unanswered_facts: facts.unanswered(),
+            idle: causes::idle(&tasks, &causes::turns(&sink)),
+            turns: causes::turns(&sink),
+            undeclared: causes::named_requests(&tasks, &programs.undeclared()),
+            unread: unread
+                .into_iter()
+                .map(|u| decider::Unread {
+                    turn: boots
+                        .iter()
+                        .find(|(_, (stream, _))| *stream == u.turn)
+                        .map_or(u.turn.clone(), |(task, _)| task.clone()),
+                    ..u
+                })
+                .collect(),
+        }
+    };
+    let run = snapshot(vec![]);
+    let wait = causes::timed_wait_ms(&tasks, &causes::turns(&sink));
+    if wait == 0 {
+        return Ok(Run {
+            unread: watch.take(),
+            ..run
+        });
+    }
+    let horizon = until + wait + MIN;
+    while driver
+        .step(horizon)
+        .map_err(|e| format!("the wait for a timed cause: {e:?}"))?
+    {}
+    let after = snapshot(watch.take());
     Ok(Run {
-        trace: runtime::conformance::trace(&*journal),
-        history: lc.history.clone(),
-        refused: lc.refused.clone(),
-        outside: lc.outside.clone(),
-        rows: lc.rows.clone(),
-        submitted: lc.submitted.clone(),
-        claims: lc.claims.clone(),
-        opened: lc.opened.clone(),
-        lands: lc.lands.clone(),
-        sifted: lc.sifted.clone(),
-        prs: lc.prs.clone(),
-        published: lc.published.clone(),
-        disabled: lc.disabled.clone(),
-        looks: lc.looks.clone(),
-        reds: lc.reds.clone(),
-        cleared: lc.cleared.clone(),
-        hold_secs: world
-            .script
-            .settings
-            .get(test_registry::cli::HOLD_KEY)
-            .and_then(|v| v.parse().ok())
-            .unwrap_or(registryworld::DEFAULT_HOLD_SECS),
-        asked: inner.asked(),
-        exec_log,
-        spawned: world.proc.spawned(),
-        wall: began.elapsed(),
-        forge_asked: lc.forge_asked.clone(),
-        unanswered_facts: facts.unanswered(),
+        trace: after.trace,
+        exec_log: after.exec_log,
+        spawned: after.spawned,
+        wall: after.wall,
+        unanswered_facts: after.unanswered_facts,
+        idle: after.idle,
+        turns: after.turns,
+        undeclared: after.undeclared,
+        unread: after.unread,
+        ..run
     })
 }
 
@@ -2153,10 +2258,44 @@ impl Run {
         if let Some(e) = self.unanswered().first() {
             return Some(format!("an effect had no double: {e}"));
         }
-        if let Some(u) = self.unanswered_facts.first() {
+        if !self.unanswered_facts.is_empty() {
+            let mut each: Vec<String> = self
+                .unanswered_facts
+                .iter()
+                .map(|u| {
+                    format!(
+                        "{}: the fact {} is not answered by the world: {}",
+                        u.task, u.fact, u.why
+                    )
+                })
+                .collect();
+            each.sort();
+            each.dedup();
+            return Some(each.join("\n"));
+        }
+        if !self.undeclared.is_empty() {
             return Some(format!(
-                "{}: the fact {} is not answered by the world: {}",
-                u.task, u.fact, u.why
+                "a hosted program answered a request with no default of its own:\n{}",
+                self.undeclared.join("\n")
+            ));
+        }
+        if !self.unread.is_empty() {
+            let mut each: Vec<String> = self
+                .unread
+                .iter()
+                .map(|u| format!("{} could not read {}: {}", u.turn, u.fact, u.why))
+                .collect();
+            each.sort();
+            each.dedup();
+            return Some(format!(
+                "a turn could not read its answer:\n{}",
+                each.join("\n")
+            ));
+        }
+        if !self.idle.is_empty() {
+            return Some(format!(
+                "no cause a task declares began a turn for:\n{}",
+                self.idle.join("\n")
             ));
         }
         if let Some(g) = &script.goal {
@@ -2393,5 +2532,233 @@ mod handed_pool_tests {
         );
         let why = handed_pool(&script(), REPO, None).expect_err("no pool");
         assert!(why.contains("no pool"), "{why}");
+    }
+}
+
+#[cfg(test)]
+mod declared_causes_tests {
+    use super::*;
+    use decider::{Ask, Decider, Decision, Facts, Input, Values};
+    use runtime::{
+        Command, Ctx, Event, EventKind, EventKindTag, Handler, Projection, Registration, Wake,
+    };
+
+    const TICK: EventKindTag = "fixture.tick";
+
+    struct Idle;
+
+    impl Handler for Idle {
+        fn interests(&self) -> &[EventKindTag] {
+            &[TICK]
+        }
+
+        fn handle(&self, _: &Ctx, _: &Projection, _: &Event) -> Vec<Command> {
+            vec![]
+        }
+    }
+
+    fn script() -> Script {
+        parse("driver = \"loop\"\nuntil = 120000\n").expect("a scenario")
+    }
+
+    fn woken_by(name: &str, wake: Wake) -> Fixture {
+        Fixture {
+            reg: Registration::new(name, Idle).with_wake(wake),
+            stream: format!("{name}.stream"),
+            tick: EventKind::new(TICK, ""),
+        }
+    }
+
+    #[test_id(taerotv)]
+    #[test]
+    fn a_task_its_declared_topic_wakes_took_a_turn_and_one_no_delivery_can_reach_is_named() {
+        let heard = Wake {
+            topics: vec!["fixture/+/changed".into()],
+            ..Wake::default()
+        };
+        let unit_without_its_topic = Wake {
+            units: vec!["spira-fixture.service".into()],
+            ..Wake::default()
+        };
+        let fixtures = vec![
+            woken_by("fixture-heard", heard),
+            woken_by("fixture-unreached", unit_without_its_topic),
+        ];
+        let run = run_with_fixtures(7, script(), fixtures, |d, _| d).expect("the run");
+        let idle: Vec<&str> = run
+            .idle
+            .iter()
+            .filter(|i| i.starts_with("fixture-"))
+            .map(String::as_str)
+            .collect();
+        assert_eq!(
+            idle.len(),
+            1,
+            "{idle:?} {:?}",
+            run.turns.get("fixture-unreached")
+        );
+        assert!(idle[0].starts_with("fixture-unreached:"), "{idle:?}");
+        let missed = run.missed(&script()).expect("the idle task fails the run");
+        assert!(missed.contains("fixture-unreached"), "{missed}");
+        assert!(!missed.contains("fixture-heard"), "{missed}");
+    }
+
+    #[derive(Default)]
+    struct Reads<const OK: bool>;
+
+    impl<const OK: bool> Decider for Reads<OK> {
+        type State = ();
+        type Config = ();
+
+        fn configure(_: &Values) -> Result<(), String> {
+            Ok(())
+        }
+
+        fn declares(&self) -> &[Ask] {
+            &[Ask::Published {
+                fact: "alarms.held",
+            }]
+        }
+
+        fn decide(&self, input: &Input<'_, (), ()>) -> Decision<()> {
+            if let Ok(facts) = input.facts {
+                let read = |f: &Facts| {
+                    if OK {
+                        f.published::<serde_json::Value>("alarms.held").is_ok()
+                    } else {
+                        f.published::<Vec<String>>("alarms.held").is_ok()
+                    }
+                };
+                let _ = read(facts);
+            }
+            Decision {
+                effects: vec![],
+                carry: (),
+                next_wake_ms: None,
+            }
+        }
+    }
+
+    fn reader<const OK: bool>(name: &str) -> Fixture {
+        let (_, stream, tick) = task_kernel::decide::boot(name);
+        Fixture {
+            reg: task_kernel::decide::registration::<Reads<OK>>(
+                name,
+                &[],
+                &["source-disk.alarms.held"],
+                &BTreeMap::new(),
+            ),
+            stream: stream.to_string(),
+            tick,
+        }
+    }
+
+    #[test_id(tlggfbc)]
+    #[test]
+    fn a_task_given_an_answer_it_cannot_read_fails_the_run_naming_the_task_and_the_request() {
+        let run = run_with_fixtures(7, script(), vec![reader::<true>("reads-well")], |d, _| d)
+            .expect("the run");
+        assert_eq!(run.unread, []);
+        let run = run_with_fixtures(7, script(), vec![reader::<false>("reads-badly")], |d, _| d)
+            .expect("the run");
+        let missed = run
+            .missed(&script())
+            .expect("the unread answer fails the run");
+        assert!(
+            missed.contains("alarms.held") && missed.contains("reads-badly"),
+            "{missed}"
+        );
+    }
+
+    #[test_id(ts4sxj1)]
+    #[test]
+    fn a_repeated_seed_gives_the_same_journal_and_the_same_turns() {
+        let scenario = parse(
+            "driver = \"loop\"\nuntil = 900000\n[[bead]]\nid = \"sp-a\"\nat = 1000\nsubmits = [1000]\n",
+        )
+        .expect("a scenario");
+        let once = run(11, scenario.clone()).expect("the run");
+        let again = run(11, scenario).expect("the run");
+        assert!(!once.trace.is_empty());
+        assert_eq!(once.trace, again.trace);
+        assert_eq!(once.turns, again.turns);
+    }
+
+    #[test_id(t29ygp2)]
+    #[test]
+    fn the_loops_settings_leave_no_service_task_refused() {
+        pin_complete_fixture();
+        let regs = registrations(&settings_with(&[]).expect("the settings"));
+        let refused: Vec<_> = regs
+            .iter()
+            .filter_map(|r| r.refused.as_ref().map(|why| format!("{}: {why}", r.name)))
+            .collect();
+        assert_eq!(refused, Vec::<String>::new());
+    }
+
+    #[test_id(tfxdrlq)]
+    #[test]
+    fn a_period_a_backstop_a_file_and_a_store_read_each_begin_a_turn_of_their_own_kind() {
+        use runtime::firings::CauseKind;
+        let fixtures = vec![
+            woken_by(
+                "fixture-period",
+                Wake {
+                    period_ms: Some(50_000),
+                    ..Wake::default()
+                },
+            ),
+            woken_by(
+                "fixture-backstop",
+                Wake {
+                    backstop_ms: Some(50_000),
+                    ..Wake::default()
+                },
+            ),
+            woken_by(
+                "fixture-file",
+                Wake {
+                    files: vec!["sim/fixture/watched".into()],
+                    ..Wake::default()
+                },
+            ),
+            woken_by(
+                "fixture-read",
+                Wake {
+                    reads: vec!["lifecycle/"],
+                    ..Wake::default()
+                },
+            ),
+        ];
+        let scenario =
+            parse("driver = \"loop\"\nuntil = 120000\n[[bead]]\nid = \"sp-a\"\nat = 1000\n")
+                .expect("a scenario");
+        let run = run_with_fixtures(7, scenario, fixtures, |d, _| d).expect("the run");
+        let kinds = |task: &str| run.turns.get(task).cloned().unwrap_or_default();
+        assert!(
+            kinds("fixture-period").contains(&CauseKind::Period),
+            "{:?}",
+            run.turns
+        );
+        assert!(
+            kinds("fixture-backstop").contains(&CauseKind::Backstop),
+            "{:?}",
+            run.turns
+        );
+        assert!(
+            kinds("fixture-file").contains(&CauseKind::File),
+            "{:?}",
+            run.turns
+        );
+        let read = kinds("fixture-read");
+        assert!(
+            read.contains(&CauseKind::Store) || read.contains(&CauseKind::Sweep),
+            "{read:?}"
+        );
+        assert!(
+            !run.idle.iter().any(|i| i.starts_with("fixture-")),
+            "{:?}",
+            run.idle
+        );
     }
 }

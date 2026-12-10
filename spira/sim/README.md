@@ -72,6 +72,15 @@ double: the base is `quiet_service()`, the unit effects go to a `ScriptedUnits` 
 return through the service's own `unit.ran` source, and the doubles for the call, screening, batching and
 publishing tasks answer from one in-memory lifecycle store.
 
+Each task is given the causes it declares, from its own registration and no list of tasks: its
+topics, the end of each unit it names and each forge kind once, its files once and again whenever the
+world's rows move, the store's first load, and its period or backstop by letting virtual time run past the
+`until` when a task waits on nothing else. A task that declares no cause is given the engine's boot tick.
+`Run::missed` fails the run, naming them, for a task no declared cause began a turn for, a hosted program
+that answered a request from no default of its own (its `program.json` declares the answers), a turn that
+could not read a fact it was given, and a declared fact the world could not answer. The state a scenario's
+goal is judged on is the world at `until`.
+
 The scheduler's facts come from the same world (`storefacts::WorldFacts`). Each store read a task declares is
 answered by its call, not by the task that declares it, with the fields and the filtering the store's own call
 gives. Each modelled call is one file under `src/calls/`, holding its answer and the tests that pin it; `build.rs`
