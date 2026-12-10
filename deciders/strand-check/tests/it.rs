@@ -60,7 +60,7 @@ fn a_row_classified_past_the_grace_raises_one_escalation() {
         escalations(&rig).is_empty(),
         "a row first seen waits out the grace"
     );
-    assert!(GRACE_S * 1000 < HOLD_MS);
+    const { assert!(GRACE_S * 1000 < HOLD_MS) };
     rig.advance(HOLD_MS).expect("the hold's re-read runs");
     let raised = escalations(&rig);
     assert_eq!(raised.len(), 1, "{:?}", rig.requested());
