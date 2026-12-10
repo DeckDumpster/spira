@@ -303,7 +303,7 @@ mod tests {
         let down = turn_with(&config(), Err("source-disk: exited"));
         assert!(down.effects.is_empty());
         assert_eq!(down.next_wake_ms, Some(NOW_MS + EVERY_MS));
-        let untold = facts(&[stale.clone()], &Liveness::default());
+        let untold = facts(std::slice::from_ref(&stale), &Liveness::default());
         assert!(turn_with(&config(), Ok(&untold)).effects.is_empty());
         let unpublished = Facts {
             reads: [(ROWS.to_string(), format!("[{stale}]"))].into(),
