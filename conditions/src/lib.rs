@@ -308,6 +308,44 @@ pub fn bounded(held: Vec<Standing>) -> Vec<Standing> {
     kept
 }
 
+/// `now`, each condition that was already in `before` keeping its line.
+pub fn keep(before: &[Standing], mut now: Vec<Standing>) -> Vec<Standing> {
+    for c in &mut now {
+        if let Some(held) = before
+            .iter()
+            .find(|h| h.id == c.id && h.subject == c.subject)
+        {
+            c.line.clone_from(&held.line);
+        }
+    }
+    now
+}
+
+/// Puts `c` ahead of the rest unless a condition of its id is already held.
+pub fn lead(held: &mut Vec<Standing>, c: Standing) {
+    if !held.iter().any(|h| h.id == c.id) {
+        held.insert(0, c);
+    }
+}
+
+const ORPHAN: &str = "orphan/";
+
+/// The condition of a maintenance, begun at `since`, whose owner is gone: its own, beside the
+/// BLIND a row pages for a store it cannot read, so neither says the other's remedy.
+pub fn orphan(since: u64, line: String) -> Standing {
+    Standing {
+        id: format!("{ORPHAN}{since}"),
+        subject: "all".into(),
+        line,
+    }
+}
+
+/// Drops every [`orphan`] but the one begun at `still`.
+pub fn drop_orphans(held: &mut Vec<Standing>, still: Option<u64>) {
+    let still = still.map(|since| format!("{ORPHAN}{since}"));
+    held.retain(|c| !c.id.starts_with(ORPHAN) || Some(&c.id) == still.as_ref());
+}
+
 /// Each subject's line: the lines of its conditions joined in the order of `held`.
 pub fn lines(held: &[Standing]) -> BTreeMap<String, String> {
     let mut lines: BTreeMap<String, String> = BTreeMap::new();

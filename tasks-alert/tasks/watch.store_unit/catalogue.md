@@ -6,6 +6,6 @@
 
 **Writes or publishes:** One operator alert when the unit is neither active nor activating and one clear when it is back (signal plane); condition on `watch/store-unit/all`
 
-**Library:** `mail`
+**Library:** `decider` (the `watch-store-unit` decider); the observe and the mail are `tasks-alert`'s runners, on `mail`
 
 **On failure:** With `SPIRA_DOLT_DATA` empty no unit is installed and nothing is sent.

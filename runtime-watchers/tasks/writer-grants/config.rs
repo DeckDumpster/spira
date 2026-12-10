@@ -1,10 +1,11 @@
-use super::WriterGrants;
+use decider::{Decider, Values};
+use deciders::writer_grants::{Config, Decide, INTERVAL_KEY};
+
 use crate::config::Read;
 
-pub type Pinned = WriterGrants;
+pub type Pinned = Config;
 
 pub fn read(r: &Read) -> Result<Pinned, String> {
-    Ok(WriterGrants {
-        interval_ms: r.secs("SPIRA_RUNTIME_WRITER_GRANTS_SECS")? * 1000,
-    })
+    let interval = (r.get)(INTERVAL_KEY)?;
+    Decide::configure(&Values::of([(INTERVAL_KEY, interval.as_str())]))
 }

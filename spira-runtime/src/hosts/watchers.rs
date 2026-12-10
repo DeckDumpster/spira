@@ -46,7 +46,6 @@ impl Effects {
             mail: Some(self.reconciler_mail()),
             memo: &self.memo,
             seams: &self.seams,
-            reconciling: &self.reconciling,
         }
     }
 

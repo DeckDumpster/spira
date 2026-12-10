@@ -31,6 +31,12 @@ fn text(bytes: &[u8]) -> String {
 impl LcStore {
     /// A created store, served until the value drops.
     pub fn serving(tag: &str) -> LcStore {
+        LcStore::serving_with(tag, &[])
+    }
+
+    /// [`LcStore::serving`] with `extra` config keys declared, such as a backup destination,
+    /// which starts the store's shipper.
+    pub fn serving_with(tag: &str, extra: &[(&str, &str)]) -> LcStore {
         let dir = TempDir::new(tag);
         let run = dir.join("run");
         std::fs::create_dir_all(&run).unwrap();
@@ -46,7 +52,11 @@ impl LcStore {
             ),
             ("SPIRA_LC_SOCKET", socket.display().to_string()),
         ];
-        let declared: Vec<(&str, &str)> = declared.iter().map(|(k, v)| (*k, v.as_str())).collect();
+        let declared: Vec<(&str, &str)> = declared
+            .iter()
+            .map(|(k, v)| (*k, v.as_str()))
+            .chain(extra.iter().copied())
+            .collect();
         let toml = crate::config_fixture::fixture(&home(), &dir, &declared);
         let mut store = LcStore {
             dir,

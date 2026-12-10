@@ -9,7 +9,7 @@ use std::sync::{Arc, Mutex};
 
 use serde_json::Value;
 use task_kernel::world::{
-    lc_call, map_rows, run_within_noting, strings, ObserveTime, World,
+    map_rows, run_within_noting, strings, ObserveTime, World,
 };
 
 use crate::halt::read_halt;
@@ -17,6 +17,18 @@ use crate::watch_throughput::{
     waited_s, LastLanding, Records, RepoLanding, RepoRounds, Snapshot as ThroughputSnapshot,
     Unlanded, Waiting,
 };
+use crate::watch_throughput as wtp;
+
+/// A store maintenance as the throughput decider reads it, with whether its owner lives.
+pub fn maintenance_of(m: &spira_world::freeze::Maintenance, owner_alive: bool) -> wtp::Maintenance {
+    wtp::Maintenance {
+        owner: m.owner.clone(),
+        why: m.why.clone(),
+        since: m.since,
+        pid: m.pid,
+        owner_alive,
+    }
+}
 
 /// The world as the alert observes read it, with the run-volume reads they hold between passes.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -461,13 +473,6 @@ impl Alerted {
         ))
     }
 
-    /// The control store's newest revision and its oldest unshipped one, as lc-serve's
-    /// `ship-status` verb answers them.
-    pub fn ship_head(&self) -> Result<crate::watch_off_box::ShipHead, String> {
-        let text = lc_call(&self.lc_socket, &["ship-status"]).map_err(|e| e.to_string())?;
-        crate::watch_off_box::ShipHead::parse(&text)
-    }
-
     /// The rows waiting to land: SUBMITTED, CERTIFIED and IN_DELIVERY.
     pub fn waiting_rows(&self) -> Result<Value, String> {
         Ok(Value::Array(
@@ -531,7 +536,8 @@ impl Alerted {
             |i| i.file(&spira_world::freeze::maintenance_path(&self.run_dir)),
             || Ok(spira_world::freeze::read_maintenance(&self.run_dir)),
         )
-        .unwrap_or_default();
+        .unwrap_or_default()
+        .map(|m| maintenance_of(&m, spira_world::freeze::owner_alive(&m)));
         let blind = |why: String| ThroughputSnapshot {
             readable: false,
             halt: halt.clone(),

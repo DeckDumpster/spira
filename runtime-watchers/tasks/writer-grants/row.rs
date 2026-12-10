@@ -15,7 +15,7 @@ impl<S: Config, E: Host> TaskRow<S, E> {
         reads: Reads::None,
         plane: runtime::Plane::Work,
         signal: &[],
-        boot: WriterGrants::boot,
+        boot,
         cadence_ms: |s| s.watchers().tasks.writer_grants.interval_ms,
         files: writer_grants_files::<S>,
         units: |_| vec![],
@@ -29,7 +29,7 @@ impl<S: Config, E: Host> TaskRow<S, E> {
         effects: &[OBSERVE, WATCH_PUBLISH],
         runners: &[],
         keys: &[&["SPIRA_RUNTIME_WRITER_GRANTS_SECS"]],
-        build: |s| s.watchers().tasks.writer_grants.clone().registration(),
+        build: |s| registration(s.watchers().tasks.writer_grants.clone()),
     };
 }
 

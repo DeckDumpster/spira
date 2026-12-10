@@ -17,8 +17,15 @@ use testkit::lc_store::LcStore;
 const SEEDED_PREFIXES: [&str; 3] = ["deliveries/", "planning/", "readiness/"];
 /// Verbs the test store cannot answer: they read the content store, or a tally the store's age fills.
 const REFUSABLE_VERBS: [&str; 3] = ["content", "plan", "ops-refusals"];
-/// Verbs that read no key until the store holds a row of their kind.
-const KEYLESS_VERBS: [&str; 3] = ["event-seq", "mend-watch", "journal"];
+/// Verbs whose answer reads no key: some never do, the rest not until the store holds a row
+/// of their kind.
+const KEYLESS_VERBS: [&str; 5] = [
+    "event-seq",
+    "mend-watch",
+    "journal",
+    "ship-status",
+    "writer-grants",
+];
 
 /// The prefixes each task read, as the store recorded them.
 fn read_by_task(store: &LcStore) -> BTreeMap<String, Vec<String>> {

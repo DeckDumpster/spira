@@ -268,6 +268,7 @@ pub fn is_read(argv: &[String]) -> bool {
             ..
         ] | ["content", "dep" | "label", "list", ..]
             | ["fact", "list", ..]
+            | ["gh-closeout", "pending" | "show", ..]
             | ["git-fact", "get", ..]
             | ["incoming-hold", "show", ..]
             | ["journal", "has-done", ..]
@@ -1491,6 +1492,8 @@ mod tests {
             &["journal", "has-done", "x"],
             &["task-reads"],
             &["ops-refusals", "86400"],
+            &["gh-closeout", "pending"],
+            &["gh-closeout", "show", "sp-a"],
         ] {
             assert!(is_read(&s(r)), "{r:?}");
         }
@@ -1506,6 +1509,9 @@ mod tests {
             &["fact", "add", "x", "--kind", "claimed", "--actor", "a"],
             &["facts"],
             &["journal", "done", "x"],
+            &["gh-closeout", "done", "sp-a"],
+            &["gh-closeout", "failed", "sp-a"],
+            &["gh-closeout", "asked", "sp-a", "sp-ask"],
             &[],
         ] {
             assert!(!is_read(&s(w)), "{w:?}");

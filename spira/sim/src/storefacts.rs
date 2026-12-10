@@ -5,12 +5,15 @@
 use std::sync::{Arc, Mutex};
 
 use decider::{Arg, Ask, Facts, LiveItem};
-use lifecycle::bead::{BeadState, LifecycleRow};
+use lifecycle::bead::{BeadState, HoldKind, LifecycleRow};
 use runtime::facts::FactSource;
 use runtime::journal::Journal;
 use serde_json::{json, Value};
 
 use crate::loopworld::{Lc, World, BASE, RUNE};
+
+/// The store server's grant verdict before its startup check has run: the world holds no content store.
+const WRITER_GRANTS_UNCHECKED: &str = r#"{"checked_at":null,"writer":false,"missing":[],"error":null}"#;
 
 /// A declared fact the world could not answer: the task, the fact it declared, and why.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -59,6 +62,10 @@ impl WorldFacts {
         match argv {
             ["list", rest @ ..] => self.list(rest),
             ["claimable"] => Ok(self.claimable()),
+            ["ship-status"] => Ok(
+                json!({ "head": self.world.lc().history.len(), "oldest_unshipped": null })
+                    .to_string(),
+            ),
             ["event-seq", rest @ ..] => self.event_seq(rest),
             ["journal", "open-effects"] => self.open_effects(),
             ["rc", "list", "--json", body] => self.rc_list(body),
@@ -67,7 +74,10 @@ impl WorldFacts {
             ["plan", "items", rest @ ..] => self.plan_items(rest),
             ["plan", "edges", rest @ ..] => self.plan_edges(rest),
             ["mend-watch", "--times"] => Ok(String::new()),
+            ["gh-closeout", "pending"] => Ok("[]".into()),
+            ["list-asks", "--state", "OPEN"] => self.open_asks(),
             ["ops-refusals", window] => self.ops_refusals(window),
+            ["writer-grants"] => Ok(WRITER_GRANTS_UNCHECKED.to_string()),
             ["requeue-orphans", "--actor", _] => self.requeue_orphans(),
             other => Err(format!("the call {other:?} is not modelled")),
         }
@@ -341,6 +351,21 @@ impl WorldFacts {
         }
     }
 
+    /// The world keeps no ask rows, so it answers only while no bead is held on an ask.
+    fn open_asks(&self) -> Result<String, String> {
+        let held = self
+            .world
+            .lc()
+            .rows
+            .values()
+            .filter(|r| r.holds.iter().any(|&h| h == HoldKind::Ask))
+            .count();
+        if held > 0 {
+            return Err(format!("the asks of {held} beads held on one are not modelled"));
+        }
+        Ok("[]".into())
+    }
+
     /// The world records refusals as text only, so it answers the tally only while it has none.
     fn ops_refusals(&self, window: &str) -> Result<String, String> {
         if !window.parse::<u64>().is_ok_and(|w| (1..=86_400).contains(&w)) {
@@ -373,6 +398,9 @@ impl WorldFacts {
 
     fn plan_items(&self, args: &[&str]) -> Result<String, String> {
         if args == ["--type", "epic", "--open"] {
+            return Ok(json!({ "items": [] }).to_string());
+        }
+        if args == ["--external-prefix", "github", "--full"] {
             return Ok(json!({ "items": [] }).to_string());
         }
         Err(format!("plan items {args:?} is not modelled"))
@@ -724,12 +752,16 @@ mod tests {
                 &seen,
             ),
             fixture("mends", "list", &["mend-watch", "--times"], &seen),
+            fixture("open_asks", "list", &["list-asks", "--state", "OPEN"], &seen),
             fixture("mends_seen", "list", &["mend-watch", "--seen", "f"], &seen),
             fixture("refusals", "list", &["ops-refusals", "86400"], &seen),
             fixture("fortnight", "list", &["ops-refusals", "1209600"], &seen),
+            fixture("grants", "list", &["writer-grants"], &seen),
             fixture("orphans", "list", &["requeue-orphans", "--actor", "reconciler"], &seen),
             fixture("orphans_applied", "list", &["requeue-orphans", "--actor", "reconciler", "--apply"], &seen),
             fixture("beads", "beads", &["content", "list", "--limit", "0", "--brief", "--json"], &seen),
+            fixture("closeouts", "list", &["gh-closeout", "pending"], &seen),
+            fixture("closeout_shown", "list", &["gh-closeout", "show", "b"], &seen),
         ];
         run_with_fixtures(7, script(), tasks, |d, _| d).expect("the run");
         let told = seen.lock().unwrap().clone();
@@ -738,12 +770,16 @@ mod tests {
         assert_eq!(by("asks"), Ok("[]".to_string()));
         assert!(by("tasks").is_err_and(|why| why.contains("not modelled")));
         assert_eq!(by("mends"), Ok(String::new()));
+        assert_eq!(by("open_asks"), Ok("[]".to_string()));
         assert!(by("mends_seen").is_err_and(|why| why.contains("not modelled")));
         assert!(by("refusals").is_ok_and(|a| a.contains("\"classes\":[]")));
         assert!(by("fortnight").is_err_and(|why| why.contains("not modelled")));
+        assert!(by("grants").is_ok_and(|a| a.contains("\"checked_at\":null")));
         assert_eq!(by("orphans"), Ok(r#"{"orphans":[],"repos":{}}"#.to_string()));
         assert!(by("orphans_applied").is_err_and(|why| why.contains("not modelled")));
         assert!(by("beads").is_ok_and(|a| a.starts_with('[') && !a.contains("\"labels\":[\"")));
+        assert_eq!(by("closeouts"), Ok("[]".to_string()));
+        assert!(by("closeout_shown").is_err_and(|why| why.contains("not modelled")));
     }
 
     #[test_id(t7mvpjp)]
