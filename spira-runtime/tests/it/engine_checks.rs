@@ -45,7 +45,7 @@ impl EffectRunner for Logged {
     }
 }
 
-fn settings_over(store: &LcStore, run: &std::path::Path) -> Settings {
+pub(crate) fn settings_over(store: &LcStore, run: &std::path::Path) -> Settings {
     let fixture: toml::Table = spira_config::process::complete_fixture_text()
         .parse()
         .expect("complete.toml parses");
