@@ -25,6 +25,9 @@ pub enum Probed {
     Unreadable,
     /// The probe never finished: it says nothing.
     NoAnswer,
+    /// The probe ran from a release that is not the one in force: it gives no verdict, and
+    /// neither raises, clears nor counts as blind.
+    Outgoing,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -162,6 +165,9 @@ fn pass(seen: &Seen, was: &State, now_ms: u64) -> (State, Vec<Effect>) {
         ),
     ];
     for (cause, what, probe, title) in classes {
+        if *probe == Probed::Outgoing {
+            continue;
+        }
         let blind_ref = format!("incident:drift-unreadable-{what}");
         if what == "checkout" && seen.retired {
             next.unreadable.remove(what);
@@ -189,7 +195,7 @@ fn pass(seen: &Seen, was: &State, now_ms: u64) -> (State, Vec<Effect>) {
             Probed::Unreadable | Probed::NoAnswer if n >= UNREADABLE_LIMIT => {
                 effects.push(blind_alarm(what, n).effect(now_ms));
             }
-            Probed::Unreadable | Probed::NoAnswer => {}
+            Probed::Unreadable | Probed::NoAnswer | Probed::Outgoing => {}
             Probed::Clean => {
                 clear(&mut effects, &[format!("incident:{cause}")]);
                 if what == "units" {
@@ -589,5 +595,24 @@ mod tests {
             assert!(d.effects.is_empty(), "{:?}", d.effects);
             assert_eq!(d.carry, was);
         }
+    }
+
+    #[test_id(tq3hx8m)]
+    #[test]
+    fn an_outgoing_units_probe_raises_clears_and_counts_nothing_and_keeps_the_list() {
+        let was = State {
+            unreadable: [("units".to_string(), 2)].into(),
+            listed: Some(vec!["spira-old.service".into()]),
+            ..State::default()
+        };
+        let outgoing = seen(
+            Probed::Clean,
+            Probed::Outgoing,
+            Probed::Clean,
+            &[UNIT_DRIFT, "incident:drift-unreadable-units"],
+        );
+        let d = reading(&outgoing, &was);
+        assert!(d.effects.is_empty(), "{:?}", d.effects);
+        assert_eq!(d.carry, was);
     }
 }
