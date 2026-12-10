@@ -1,6 +1,7 @@
 //! What the sentinel's host checks read: units, cgroup counters, pressure and disk, the checkout
-//! and its unit files, podman, the release store and the deploy markers. Each fact is the answer
-//! to one message, read for the decider named beside it; the deciding is the decider's.
+//! and its unit files, podman, the release store, the deploy markers and the control store's
+//! lifecycle coverage. Each fact is the answer to one message, read for the decider named beside
+//! it; the deciding is the decider's.
 
 mod build_cpu;
 mod deploy_faults;
@@ -14,14 +15,16 @@ mod disk;
 mod pressure;
 mod release_store;
 mod units_releases;
+mod content_drift;
+mod rowless;
 
 use crate::sentinel::Env;
 
 /// The facts this module answers, by the name the program publishes them under.
 #[cfg(test)]
-pub const FACTS: &[&str] = &[[[[
+pub const FACTS: &[&str] = &[[[[[
     release_store::FACT, units_releases::FACT, build_cpu::FACT, deploy_faults::FACT, [release_store::FACT, drift::FACT, leftovers::FACT, [
-    release_store::FACT, release_currency::FACT, failed_units::FACT, oom::FACT, pressure::FACT, disk::FACT, cold_overlap::FACT];
+    release_store::FACT, release_currency::FACT, failed_units::FACT, oom::FACT, pressure::FACT, disk::FACT, cold_overlap::FACT, rowless::FACT, content_drift::FACT];
 
 /// The answer to `fact`, when it is one of the host checks'.
 pub fn answer(env: &Env, fact: &str, input: &str) -> Option<Result<String, String>> {
@@ -38,6 +41,8 @@ pub fn answer(env: &Env, fact: &str, input: &str) -> Option<Result<String, Strin
         pressure::FACT => pressure::read(env, input),
         disk::FACT => disk::read(env),
         cold_overlap::FACT => cold_overlap::read(env),
+        rowless::FACT => rowless::read(env, input),
+        content_drift::FACT => content_drift::read(env, input),
         _ => return None,
     })
 }
@@ -63,6 +68,8 @@ pub fn parses(fact: &str, body: &str) -> Result<(), String> {
         pressure::FACT => as_::<deciders::pressure_check::Seen>(body),
         disk::FACT => as_::<deciders::disk_room_check::Seen>(body),
         cold_overlap::FACT => as_::<deciders::cold_overlap_check::Seen>(body),
+        rowless::FACT => as_::<deciders::rowless_beads_check::Seen>(body),
+        content_drift::FACT => as_::<deciders::content_drift_check::Seen>(body),
         other => Err(format!("{other} is not a host fact")),
     }
 }

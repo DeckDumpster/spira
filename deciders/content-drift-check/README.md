@@ -1,0 +1,17 @@
+# content-drift-check
+
+Raises `incident:lifecycle-content-drift` (priority 1) once the content store has held open, for
+the sustain window, more beads than the slack allows whose lifecycle row is terminal: every reader
+of content status sees a backlog that is not there. The condition clears, closing the beads it
+filed, once the count is back within the slack.
+
+`source-disk` runs the `reconcile-content` dry run (`content-drift.read`) over the beads with a
+lifecycle event since the seq the last read went through, plus those drifted then, and answers the
+seq it read through and the beads it would close. A store that did not answer, or an answer that
+does not read, raises and clears nothing. It reads `SPIRA_CONTENT_DRIFT_SLACK` (10) and
+`SPIRA_CONTENT_DRIFT_SUSTAIN_SECS` (1800) from its environment and passes them back in the reading.
+
+Keys: `SPIRA_CONDITIONS_MAX_FILE`.
+
+Carries the conditions it has standing and the last read (its through-seq and drifted beads):
+what the sentinel kept in `content-drift.state`.

@@ -18,7 +18,9 @@
     "oom.read",
     "pressure.read",
     "disk.read",
-    "cold-overlap.read"
+    "cold-overlap.read",
+    "rowless.read",
+    "content-drift.read"
   ],
   "default_answers": {
     "wiki.dirty": "{\"wiki\":\"\",\"not_repo\":false,\"dirty\":[]}",
@@ -38,6 +40,8 @@
     "oom.read": "{\"units\":null,\"hold_secs\":21600}",
     "pressure.read": "{\"tmp_path\":\"\",\"tmp_floor_mib\":0,\"tmp\":null,\"psi_io\":null,\"psi_memory\":null,\"writes\":null}",
     "disk.read": "{\"watched\":[]}",
-    "cold-overlap.read": "{\"io\":null,\"held\":null}"
+    "cold-overlap.read": "{\"io\":null,\"held\":null}",
+    "rowless.read": "{\"asked\":{\"at\":0,\"created_after\":null,\"carried\":[],\"watermark\":null},\"watermark\":null,\"unmoved\":false,\"missing\":{\"Ok\":[]},\"limits\":{\"cap\":20,\"sustain_secs\":300,\"full_secs\":3600}}",
+    "content-drift.read": "{\"read\":{\"Ok\":{\"through\":0,\"drifted\":[]}},\"slack\":10,\"sustain_secs\":1800}"
   }
 }
