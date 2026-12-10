@@ -12,7 +12,10 @@
     "cgroup.build-cpu",
     "deploy.faults",
     "drift.read",
-    "leftovers.read"
+    "leftovers.read",
+    "release-currency.read",
+    "failed-units.read",
+    "oom.read"
   ],
   "default_answers": {
     "wiki.dirty": "{\"wiki\":\"\",\"not_repo\":false,\"dirty\":[]}",
@@ -26,6 +29,9 @@
     "cgroup.build-cpu": "{\"units\":[],\"stale_secs\":600,\"server\":\"spira-sccache-server.service\",\"noted\":[]}",
     "deploy.faults": "{\"repos\":[],\"retry_secs\":1800,\"build_timeout_secs\":1800,\"release_bin\":\"\",\"releases\":null,\"noted\":[]}",
     "drift.read": "{\"target\":\"\",\"retired\":false,\"checkout\":\"clean\",\"units\":\"clean\",\"bdi\":\"clean\",\"units_suspended\":false,\"noted\":[]}",
-    "leftovers.read": "{\"objects\":[],\"beads\":[],\"noted\":[]}"
+    "leftovers.read": "{\"objects\":[],\"beads\":[],\"noted\":[]}",
+    "release-currency.read": "{\"current\":null,\"off\":[]}",
+    "failed-units.read": "{\"units\":null}",
+    "oom.read": "{\"units\":null,\"hold_secs\":21600}"
   }
 }
