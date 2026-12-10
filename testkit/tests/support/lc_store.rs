@@ -109,7 +109,12 @@ impl LcStore {
     /// What `spira-lc <args>` printed; it must have succeeded.
     pub fn ok(&self, args: &[&str]) -> String {
         let out = self.lc(args);
-        assert!(out.status.success(), "{args:?}: {}", text(&out.stderr));
+        assert!(
+            out.status.success(),
+            "{args:?}: {}{}",
+            text(&out.stdout),
+            text(&out.stderr)
+        );
         text(&out.stdout)
     }
 

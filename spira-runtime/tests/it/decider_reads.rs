@@ -1,66 +1,292 @@
-//! A decider's store reads stay inside what its `task.toml` declares: each decider's reads are
-//! made through the scheduler against a served store, and every prefix the store recorded for it
-//! must start with one its declaration names as a wake or a read, by the wake audit's own rule.
+//! A task whose declared facts read the store reads only under the prefixes its row declares.
+//! Every row of the composed table that declares a store fact is ticked against a served store
+//! holding the records a read can join, and each prefix the store recorded for it is judged by
+//! the wake audit's own rule against the row's reads.
 
-use std::collections::BTreeMap;
-use std::sync::Arc;
+use std::collections::{BTreeMap, BTreeSet};
+use std::sync::{Arc, Mutex};
 
+use decider::{Arg, Ask, Facts};
+use runtime::facts::FactSource;
 use runtime::taskrig::TaskRig;
 use runtime_host::facts::{StoreFacts, FETCH_BOUND};
 use runtime_watchers::checks::wake_audit;
 use spira_runtime::groups;
 use testkit::lc_store::LcStore;
 
+const SEEDED_PREFIXES: [&str; 3] = ["deliveries/", "planning/", "readiness/"];
+/// Verbs the test store cannot answer: they read the content store, or a tally the store's age fills.
+const REFUSABLE_VERBS: [&str; 3] = ["content", "plan", "ops-refusals"];
+/// Verbs that read no key until the store holds a row of their kind.
+const KEYLESS_VERBS: [&str; 3] = ["event-seq", "mend-watch", "journal"];
+
 /// The prefixes each task read, as the store recorded them.
 fn read_by_task(store: &LcStore) -> BTreeMap<String, Vec<String>> {
     serde_json::from_str(&store.ok(&["task-reads"])).expect("task-reads is json")
 }
 
-fn declared(task: &str) -> Option<Vec<&'static str>> {
-    let d = groups::DECLARED.iter().find(|d| d.name == task)?;
-    let prefixes: Vec<&str> = d.wakes.iter().chain(d.reads).copied().collect();
-    (!prefixes.is_empty()).then_some(prefixes)
+fn event(store: &LcStore, id: &str, expect: &str, version: u32, kind: &str) {
+    store.ok(&[
+        "event",
+        "bead",
+        id,
+        "--expect",
+        expect,
+        "--version",
+        &version.to_string(),
+        "--actor",
+        "t",
+        "--kind",
+        kind,
+    ]);
+}
+
+/// Live items with a kept session and a delivered member of an open round; returns the ids.
+fn seed(store: &LcStore) -> Vec<String> {
+    store.claimed("sp-seed-claimed", 1);
+    store.ok(&[
+        "create-bead",
+        "sp-seed-member",
+        "--repo",
+        "spira",
+        "--ready",
+    ]);
+    let tip = "1".repeat(40);
+    event(
+        store,
+        "sp-seed-member",
+        "READY",
+        0,
+        r#"{"Claim":{"holder":"dwarf-1","lease_until":4102444800}}"#,
+    );
+    event(
+        store,
+        "sp-seed-member",
+        "WORKING",
+        1,
+        &format!(r#"{{"Submit":{{"tip":"{tip}"}}}}"#),
+    );
+    store.ok(&[
+        "cut",
+        "b-seed",
+        "--repo",
+        "spira",
+        "--head",
+        "h",
+        "--base",
+        "b",
+        "--members",
+        &format!("sp-seed-member:{tip}"),
+        "--actor",
+        "t",
+    ]);
+    vec!["sp-seed-claimed".into(), "sp-seed-member".into()]
+}
+
+/// One read the scheduler made for a task, and what the store answered.
+#[derive(Clone, Debug)]
+struct Made {
+    fact: String,
+    verb: String,
+    answer: Result<(), String>,
+}
+
+/// The store's facts, with each read recorded, and an id the task's carry would name replaced by
+/// one the store holds.
+struct Recording {
+    inner: StoreFacts,
+    declared: Vec<Ask>,
+    ids: Vec<String>,
+    made: Mutex<Vec<Made>>,
+}
+
+impl Recording {
+    fn named(&self, fact: &str, argv: &[Arg]) -> Vec<Arg> {
+        let Some(Ask::Read { argv: declared, .. }) = self
+            .declared
+            .iter()
+            .find(|a| matches!(a, Ask::Read { fact: f, .. } if f == fact))
+        else {
+            return argv.to_vec();
+        };
+        argv.iter()
+            .enumerate()
+            .map(
+                |(i, a)| match (&declared[i], i.checked_sub(1).map(|p| &declared[p])) {
+                    (Arg::Carried { .. }, Some(Arg::Text(before)))
+                        if before == "--ids" || declared[0] == Arg::text("history") =>
+                    {
+                        Arg::text(&self.ids.join(","))
+                    }
+                    (Arg::Carried { .. }, None) if declared[0] == Arg::text("history") => {
+                        Arg::text(&self.ids[0])
+                    }
+                    _ => a.clone(),
+                },
+            )
+            .collect()
+    }
+}
+
+impl FactSource for Recording {
+    fn fetch(&self, task: &str, asks: &[Ask]) -> Result<Facts, String> {
+        let mut out = Facts::default();
+        for ask in asks {
+            let (fact, verb, one) = match ask {
+                Ask::LiveLifecycle => ("live".to_string(), "list".to_string(), ask.clone()),
+                Ask::Read { fact, argv } => {
+                    let argv = self.named(fact, argv);
+                    let verb = match argv.first() {
+                        Some(Arg::Text(t)) => t.clone(),
+                        _ => String::new(),
+                    };
+                    (
+                        fact.clone(),
+                        verb,
+                        Ask::Read {
+                            fact: fact.clone(),
+                            argv,
+                        },
+                    )
+                }
+                _ => continue,
+            };
+            let got = self.inner.fetch(task, std::slice::from_ref(&one));
+            self.made.lock().unwrap().push(Made {
+                fact,
+                verb,
+                answer: got.as_ref().map(|_| ()).map_err(Clone::clone),
+            });
+            if let Ok(f) = got {
+                out.live.extend(f.live);
+                out.reads.extend(f.reads);
+            }
+        }
+        Ok(out)
+    }
+}
+
+/// What the check finds wrong with the tasks it ran, one line each naming the task and the read.
+fn findings(
+    covered: &[(String, Vec<Ask>)],
+    made: &BTreeMap<String, Vec<Made>>,
+    read: &BTreeMap<String, Vec<String>>,
+    declared: impl Fn(&str) -> Option<Vec<&'static str>>,
+) -> Vec<String> {
+    let mut out = vec![];
+    for (task, asks) in covered {
+        let tried = made.get(task).cloned().unwrap_or_default();
+        for ask in asks {
+            let fact = match ask {
+                Ask::LiveLifecycle => "live",
+                Ask::Read { fact, .. } => fact,
+                _ => continue,
+            };
+            if !tried.iter().any(|m| m.fact == fact) {
+                out.push(format!("{task}: declared read {fact} was never made"));
+            }
+        }
+        for m in &tried {
+            if let Err(why) = &m.answer {
+                if !REFUSABLE_VERBS.contains(&m.verb.as_str()) {
+                    out.push(format!("{task}: read {} was refused: {why}", m.fact));
+                }
+            }
+        }
+        let keyed = tried.iter().any(|m| {
+            m.answer.is_ok()
+                && !REFUSABLE_VERBS.contains(&m.verb.as_str())
+                && !KEYLESS_VERBS.contains(&m.verb.as_str())
+        });
+        if keyed && !read.contains_key(task) {
+            out.push(format!("{task}: the store recorded no read"));
+        }
+    }
+    out.extend(
+        wake_audit::undeclared(read, declared)
+            .into_iter()
+            .map(|u| format!("{} {}", u.task, u.prefix)),
+    );
+    out
 }
 
 #[test_id(tm688r1)]
 #[test]
-fn every_store_read_a_decider_declares_falls_under_a_prefix_its_declaration_names() {
+fn every_store_read_a_task_declares_falls_under_a_prefix_its_row_declares() {
     let store = LcStore::serving("decider-reads");
+    let ids = seed(&store);
     let settings = crate::settings();
-    let mut made = vec![];
+    let mut covered = vec![];
+    let mut made = BTreeMap::new();
     for row in groups::all() {
-        let reg = (row.build)(&settings);
-        let reads = reg
-            .facts
-            .iter()
-            .any(|a| matches!(a, decider::Ask::Read { .. }));
-        if !reads || declared(row.name).is_none() {
+        if matches!(row.reads, task_kernel::Reads::Undeclarable(_)) {
             continue;
         }
+        let reg = (row.build)(&settings);
+        let asks: Vec<Ask> = reg
+            .facts
+            .iter()
+            .filter(|a| matches!(a, Ask::LiveLifecycle | Ask::Read { .. }))
+            .cloned()
+            .collect();
+        if asks.is_empty() {
+            continue;
+        }
+        let source = Arc::new(Recording {
+            inner: StoreFacts {
+                lc_socket: store.socket().to_path_buf(),
+                bound: FETCH_BOUND,
+            },
+            declared: asks.clone(),
+            ids: ids.clone(),
+            made: Mutex::new(vec![]),
+        });
         let (_, stream, tick) = (row.boot)();
         let mut rig = TaskRig::new(1, reg)
             .expect("the row boots")
-            .with_facts(Arc::new(StoreFacts {
-                lc_socket: store.socket().to_path_buf(),
-                bound: FETCH_BOUND,
-            }));
+            .with_facts(source.clone());
         rig.tick(stream, tick).expect("the tick runs");
-        made.push(row.name);
+        made.insert(row.name.to_string(), source.made.lock().unwrap().clone());
+        covered.push((row.name.to_string(), asks));
     }
     let read = read_by_task(&store);
-    let unrecorded: Vec<_> = made.iter().filter(|n| !read.contains_key(**n)).collect();
-    assert!(
-        !made.is_empty() && unrecorded.is_empty(),
-        "every decider that declares a read is recorded reading, or silence proves nothing: \
-         made {made:?}, unrecorded {unrecorded:?}"
-    );
-    let undeclared: Vec<String> = wake_audit::undeclared(&read, declared)
-        .into_iter()
-        .map(|u| format!("{} {}", u.task, u.prefix))
+    let seen: BTreeSet<&str> = read
+        .values()
+        .flatten()
+        .filter_map(|p| SEEDED_PREFIXES.iter().find(|s| p.starts_with(**s)).copied())
         .collect();
     assert_eq!(
-        undeclared,
+        seen.into_iter().collect::<Vec<_>>(),
+        SEEDED_PREFIXES,
+        "the store recorded each seeded kind as read, or its rows were not joined: {read:?}"
+    );
+    let declared = |task: &str| {
+        groups::all()
+            .find(|t| t.name == task)
+            .filter(|t| !matches!(t.reads, task_kernel::Reads::Undeclarable(_)))
+            .map(|t| t.reads.declared())
+    };
+    let found = findings(&covered, &made, &read, declared);
+    assert_eq!(
+        found,
         Vec::<String>::new(),
-        "(task prefix) read and not declared in the decider's task.toml wakes or reads"
+        "(task prefix) read and not declared by the row"
+    );
+}
+
+#[test_id(t6k2pqa)]
+#[test]
+fn publish_wakes_on_batches_lifecycle_planning_and_readiness_and_looks_at_deliveries() {
+    let row = groups::all()
+        .find(|t| t.name == "publish")
+        .expect("publish is a row");
+    assert_eq!(
+        row.reads.prefixes(),
+        ["batches/", "lifecycle/", "planning/", "readiness/"]
+    );
+    assert!(
+        row.reads.looks().contains(&"deliveries/"),
+        "{:?}",
+        row.reads
     );
 }
