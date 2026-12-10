@@ -142,7 +142,7 @@ impl Fixture {
         );
         assert_eq!(
             (code, out["outcome"].as_str()),
-            (0, Some("prepared")),
+            (0, Some("ready")),
             "{out}"
         );
         out["preparation"].clone()

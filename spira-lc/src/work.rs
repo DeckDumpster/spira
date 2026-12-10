@@ -573,7 +573,7 @@ pub(crate) fn submit_prepare_verb(args: &[String]) -> (i32, String) {
     match submit_steps::prepare(&mut ports, id, &tip) {
         Ok(p) => (
             0,
-            serde_json::json!({"outcome": "prepared", "preparation": p}).to_string(),
+            serde_json::json!({"outcome": "ready", "preparation": p}).to_string(),
         ),
         Err(out) => out.verb_answer(),
     }
