@@ -1175,6 +1175,13 @@ mod tests {
         serde_json::from_str(x).unwrap()
     }
 
+    #[test_id(t3n6om3)]
+    #[test]
+    fn an_empty_id_list_is_answered_empty_with_no_lookup() {
+        let rows = items_held(&[], &|ids| panic!("looked up {ids:?}")).unwrap();
+        assert!(rows.is_empty());
+    }
+
     #[test_id(t3y6hiu)]
     #[test]
     fn plan_rows_are_held_under_the_watermark_and_an_absent_id_is_held_as_absent() {
