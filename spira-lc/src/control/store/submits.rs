@@ -1,7 +1,7 @@
 //! A prepared submit: the checks ran against what preparation observed, and this applies the
 //! submit only while every observation still holds. One txn compares the claim's fence, the
 //! record's revision and each kept prerequisite's record, then writes the stack change, the
-//! Submit, the claim lock's release and `attempts/<attempt>`, the receipt; a compare that
+//! Submit, the claim lock's release and `submit-attempts/<attempt>`, the receipt; a compare that
 //! fails writes only a refusal under the same key. The attempt id keys the answer, so a replay
 //! is the first answer again and a new try takes a new id.
 //!
@@ -98,7 +98,7 @@ impl<B: Backend> Store<B> {
     /// The answer recorded for `attempt`, or `None` when nothing was applied, rejected or refused
     /// under it.
     pub fn settled(&self, attempt: &str) -> Result<Option<Settled>> {
-        let key = keys::attempt(attempt);
+        let key = keys::submit_attempt(attempt);
         let Some(item) = self.contract.get(&key)? else {
             return Ok(None);
         };
@@ -107,8 +107,8 @@ impl<B: Backend> Store<B> {
     }
 
     fn settle_attempt(&self, attempt: &str, s: &Settled, t: Txn) -> Result<Txn> {
-        Ok(t.when(Compare::ModRev(keys::attempt(attempt), None)).put(
-            &keys::attempt(attempt),
+        Ok(t.when(Compare::ModRev(keys::submit_attempt(attempt), None)).put(
+            &keys::submit_attempt(attempt),
             state_store::Object::new(encode(s)?),
         ))
     }

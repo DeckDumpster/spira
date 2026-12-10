@@ -50,9 +50,9 @@ pub const TOPICS: &str = "topics/";
 /// The attempt and poison history, `facts/<bead>/<request id>`: facts that change no bead's state.
 pub const FACTS: &str = "facts/";
 pub const HISTORY: &str = "history/";
-/// Each prepared submit's answer, `attempts/<component of the attempt id>`: written in the txn
-/// that applies, rejects or refuses the attempt, and read to answer its replay.
-pub const ATTEMPTS: &str = "attempts/";
+/// Each prepared submit's answer, `submit-attempts/<component of the attempt id>`: written in the
+/// txn that applies, rejects or refuses the attempt, and read to answer its replay.
+pub const SUBMIT_ATTEMPTS: &str = "submit-attempts/";
 /// Each recorded `work` request, `work-requests/<id>`: a verb that runs a program, queued for the scheduler.
 pub const WORK_REQUESTS: &str = "work-requests/";
 /// The allocator behind `work-requests/<id>`: `{n}`, advanced in the txn that records a request.
@@ -104,8 +104,8 @@ pub fn incoming_held(id: &str) -> String {
     format!("{INCOMING_HELD}{id}")
 }
 
-pub fn attempt(id: &str) -> String {
-    format!("{ATTEMPTS}{}", component(id))
+pub fn submit_attempt(id: &str) -> String {
+    format!("{SUBMIT_ATTEMPTS}{}", component(id))
 }
 
 pub fn lifecycle(id: &str) -> String {
