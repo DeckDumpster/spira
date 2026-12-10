@@ -3,19 +3,16 @@
 
 use std::panic::AssertUnwindSafe;
 use std::sync::atomic::Ordering;
-use std::sync::{Arc, Mutex, OnceLock};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::sync::{Arc, Mutex};
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use reconciler::rows::fleet_row_over;
-use reconciler::rows::transitions::transition_row;
 use reconciler::rows::world::{duties, World};
 use reconciler::{Config, Memo, Seams};
 use reconciler_engine::table::Row;
-use spira_store::lc_call::LcClient;
 use task_kernel::world::World as Host;
 
-use crate::forge::Forge;
-use crate::reconcile_host::{live_dwarves_now, Landrefs, RuntimeHost};
+use crate::reconcile_host::{live_dwarves_now, RuntimeHost};
 use crate::reconciler_config::Reconciler;
 use crate::row_host::{Links, RowSource};
 
@@ -25,41 +22,11 @@ fn now_secs() -> u64 {
         .map_or(0, |d| d.as_secs())
 }
 
-/// The retained bead states on the broker `cfg` names, subscribed to on the first read, so
-/// describing the rows connects to nothing. Only that read waits for them: the engine's lock is
-/// held across a pass, so a lost broker is answered at once.
-pub fn bead_states<C>(
-    cfg: C,
-) -> impl Fn() -> Result<spira_pub::Values, String> + Send + Sync + Clone
-where
-    C: Fn(&str) -> Result<String, String> + Send + Sync + Clone,
-{
-    let mirror: Arc<OnceLock<Result<spira_pub::Retained, String>>> = Arc::default();
-    move || {
-        let mut wait = Duration::ZERO;
-        let open = || {
-            wait = spira_pub::CONNECT_DEADLINE;
-            spira_pub::Retained::configured(
-                spira_pub::topics::BEAD_STATES,
-                "spira-runtime-states",
-                &cfg,
-            )
-        };
-        mirror
-            .get_or_init(open)
-            .as_ref()
-            .map_err(String::clone)?
-            .values(wait)
-    }
-}
-
 /// The rows the engine runs in the service. Refuses what the structural pass would refuse, naming it.
 pub fn source(
     r: &Reconciler,
     host: &Host,
-    forge: &Forge,
     run_dir: &std::path::Path,
-    lc_socket: &std::path::Path,
     backstop_ms: u64,
 ) -> Result<RowSource, String> {
     let r = r.clone();
@@ -69,11 +36,6 @@ pub fn source(
             .cloned()
             .ok_or_else(|| format!("{k} unknown"))
     };
-    let runes = pinned("SPIRA_RUNES")?;
-    let min_age: u64 = pinned("SPIRA_STRANDED_RUNNER_MIN_AGE")?
-        .trim()
-        .parse()
-        .map_err(|_| "SPIRA_STRANDED_RUNNER_MIN_AGE must be a number of seconds".to_string())?;
     let ceiling = Config::from_lookup(
         &pinned,
         Seams::bare(),
@@ -84,24 +46,19 @@ pub fn source(
     )?
     .max_live_dwarves
     .unwrap_or(i64::MAX);
-    let (world, forge, run_dir, home, values) = (
+    let (world, run_dir, home, values) = (
         host.clone(),
-        forge.clone(),
         run_dir.to_path_buf(),
         r.home.clone(),
         r.values.clone(),
     );
     let judge_after_ms = backstop_ms;
-    let (states, lc_socket) = (
-        bead_states(spira_config::process::cfg),
-        lc_socket.to_path_buf(),
-    );
-    let (memo, landrefs): (Arc<Mutex<Memo>>, Arc<Landrefs>) = Default::default();
+    let memo: Arc<Mutex<Memo>> = Arc::default();
     let config_with = move |seams: fn() -> Result<Seams, String>| -> Arc<dyn Fn() -> Result<Config, String> + Send + Sync> {
-        let (world, forge, home, runes, landrefs, values, run_dir, memo) = (world.clone(), forge.clone(), home.clone(), runes.clone(), landrefs.clone(), values.clone(), run_dir.clone(), memo.clone());
+        let (world, home, values, run_dir, memo) = (world.clone(), home.clone(), values.clone(), run_dir.clone(), memo.clone());
         Arc::new(move || -> Result<Config, String> {
         let at = now_secs();
-        let host = RuntimeHost::new(world.clone(), forge.clone(), None, home.clone().into(), runes.clone(), min_age, at, landrefs.clone());
+        let host = RuntimeHost::new(world.clone(), None);
         let get = |k: &str| values.get(k).cloned().ok_or_else(|| format!("{k} unknown"));
         Ok(Config::from_lookup(&get, seams()?, run_dir.clone(), home.clone(), at, reconciler_engine::clock::iso_of(at))?.with_host(Arc::new(host)).with_memo(memo.clone()))
         })
@@ -109,13 +66,7 @@ pub fn source(
     let described = move |config: Arc<dyn Fn() -> Result<Config, String> + Send + Sync>,
                           links: &Links|
           -> Result<Vec<Box<dyn Row>>, String> {
-        let stranded = links.stranded.clone();
-        let world = World {
-            config,
-            stranded_due: Arc::new(move || {
-                stranded.lock().unwrap_or_else(|p| p.into_inner()).clone()
-            }),
-        };
+        let world = World { config };
         let mut rows = duties(&world, judge_after_ms)?
             .into_iter()
             .map(|parts| parts.build().map_err(|e| e.to_string()))
@@ -131,13 +82,6 @@ pub fn source(
             judge_after_ms,
         );
         rows.push(fleet.build().map_err(|e| e.to_string())?);
-        let transitions = transition_row(
-            store_view::shared,
-            states.clone(),
-            LcClient::socket(&lc_socket),
-            || now_secs() as i64,
-        );
-        rows.push(transitions.build().map_err(|e| e.to_string())?);
         Ok(rows)
     };
     described(config_with(|| Ok(Seams::bare())), &Default::default())

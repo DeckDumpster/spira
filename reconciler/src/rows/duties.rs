@@ -13,89 +13,39 @@ use crate::{Check, Remedy};
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Duty {
     LcOrphans,
-    BatchLanded,
-    QueueMergeable,
-    StrandedRuns,
-    MainHealth,
 }
 
 impl Duty {
-    pub const ALL: [Duty; 5] = [
-        Duty::LcOrphans,
-        Duty::BatchLanded,
-        Duty::QueueMergeable,
-        Duty::StrandedRuns,
-        Duty::MainHealth,
-    ];
+    pub const ALL: [Duty; 1] = [Duty::LcOrphans];
 
     pub fn name(self) -> &'static str {
-        match self {
-            Duty::LcOrphans => "lc-orphans",
-            Duty::BatchLanded => "batch-landed",
-            Duty::QueueMergeable => "queue-mergeable",
-            Duty::StrandedRuns => "queue-stranded-runs",
-            Duty::MainHealth => "main-health",
-        }
+        "lc-orphans"
     }
 
     /// What its step acts on; the engine refuses a second row of the same one.
     pub fn resource(self) -> &'static str {
-        match self {
-            Duty::LcOrphans => "delivery-items",
-            Duty::BatchLanded => "batches",
-            Duty::QueueMergeable => "certified-branches",
-            Duty::StrandedRuns => "ci-jobs",
-            Duty::MainHealth => "main-branch",
-        }
-    }
-
-    /// Whether the owner has a verb that closes this gap; a duty without one is measured and handed to Ops.
-    pub fn declares_step(self) -> bool {
-        self != Duty::MainHealth
+        "delivery-items"
     }
 
     /// The step's own name in the record.
     pub fn verb(self) -> &'static str {
-        match self {
-            Duty::LcOrphans => "requeue-item",
-            Duty::BatchLanded => "land-batch",
-            Duty::QueueMergeable => "eject-branch",
-            Duty::StrandedRuns => "rerun-job",
-            Duty::MainHealth => "none declared",
-        }
+        "requeue-item"
     }
 
     /// Units its gap is counted in.
     pub fn gap_unit(self) -> &'static str {
-        match self {
-            Duty::LcOrphans => "orphaned items",
-            Duty::BatchLanded => "unlanded green batches",
-            Duty::QueueMergeable => "unmergeable certified branches",
-            Duty::StrandedRuns => "stranded jobs",
-            Duty::MainHealth => "fences red on the landing ref",
-        }
+        "orphaned items"
     }
 
     fn reads(self) -> Reads {
-        match self {
-            Duty::StrandedRuns => Reads {
-                forge: ["job_queued", "job_left_queue"].map(String::from).to_vec(),
-                backstop: true,
-                ..Reads::default()
-            },
-            Duty::MainHealth => Reads::backstop_only(),
-            _ => Reads {
-                backstop: true,
-                ..reads_of(self.name())
-            },
+        Reads {
+            backstop: true,
+            ..reads_of(self.name())
         }
     }
 
     fn measure(self, gaps: &[Check]) -> f64 {
-        match self {
-            Duty::LcOrphans => gaps.iter().map(|c| orphans_named(&c.raw)).sum(),
-            _ => gaps.len() as f64,
-        }
+        gaps.iter().map(|c| orphans_named(&c.raw)).sum()
     }
 }
 
@@ -148,9 +98,6 @@ pub fn duty_row(
         .gap(|_, observed| observed.as_f64().unwrap_or(f64::NAN))
         .judge(judge_by_shrinkage)
         .reads(duty.reads());
-    if !duty.declares_step() {
-        return row.no_step(duty.resource());
-    }
     row.step(duty.resource(), move |gap| {
         let gaps = stepping.lock().unwrap_or_else(|p| p.into_inner()).clone();
         if let Some(check) = gaps.iter().find(|c| acts(c)) {

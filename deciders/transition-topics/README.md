@@ -1,0 +1,3 @@
+# transition-topics
+
+Backs up the store's publisher. Its gap is the number of recorded transitions whose retained `bead/<id>/state` value, as `source-reconciler` reads it from the broker, is not their message: judged over every live record and every ended one it saw live and has not heard end, or whose topic says live or `DROPPED`. One step is `spira-lc republish-state` of one bead, through `store.call`. A commit younger than two seconds is still on its way, and the retained values are unknown, not stale, while the broker is not mirrored. A gap its steps do not close is handed to an incident as `reconciler:transition-topics`.

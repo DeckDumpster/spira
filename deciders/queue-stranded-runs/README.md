@@ -1,0 +1,3 @@
+# queue-stranded-runs
+
+Re-runs a workflow whose queued job has no runner to take it. A job's queued delivery arms a deadline `SPIRA_STRANDED_RUNNER_MIN_AGE` after it, carried in the decider's own state; a started or completed delivery disarms it. When a deadline falls due the decider asks `source-reconciler` for that repository's stranded runs, and reruns one per turn (`forge workflow-rerun --wait-cancel SPIRA_RECONCILER_CANCEL_WAIT_SECS`). The forge is read at no other time. A read that finds nothing left settles the deadlines it covered; one that fails keeps them for the next wake. A gap its steps do not close is handed to an incident as `reconciler:queue-stranded-runs`.

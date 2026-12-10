@@ -7,12 +7,11 @@ description = "Structural-invariant control loop: desired state vs observed stat
 
 
 [features]
-integration = ["incident/integration", "reconciler-engine/integration", "runtime/integration", "sentinel/integration", "spira-otel/integration", "spira-config/integration", "spira-store/integration", "store-view/integration", "spira-desired-state/integration", "tsd/integration", "spira-pub/integration"]
+integration = ["incident/integration", "reconciler-engine/integration", "runtime/integration", "sentinel/integration", "spira-otel/integration", "spira-config/integration", "spira-store/integration", "store-view/integration", "spira-desired-state/integration", "tsd/integration"]
 [dependencies]
 spira-otel = { path = "../spira-otel" }
 spira-config = { path = "../spira-config" }
 spira-store = { path = "../spira-store" }
-spira-pub = { path = "../spira-pub" }
 store-view = { path = "../store-view" }
 reconciler-engine = { path = "../reconciler-engine" }
 incident = { path = "../incident" }
