@@ -1,7 +1,6 @@
 //! The effects the watcher rows run, over what the host hands them: the reconciler's standing
 //! duties, the mail environments of the operator and the Concierge, and the heartbeat's ping.
 
-use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -17,21 +16,15 @@ pub struct Standing<'a> {
     pub mail: Option<crate::reconcile_host::SendMail>,
     pub memo: &'a Arc<Mutex<::reconciler::Memo>>,
     pub seams: &'a Option<::reconciler::Seams>,
-    pub reconciling: &'a AtomicBool,
 }
 
 impl Standing<'_> {
     /// The reconciler configuration a standing duty reads under, over the host this process is.
-    pub fn standing_config(
-        &self,
-        input: &crate::standing::LookIn,
-    ) -> Result<::reconciler::Config, String> {
+    pub fn standing_config(&self, at: u64) -> Result<::reconciler::Config, String> {
         let r = self.reconciler.as_ref().ok_or("no reconciler configured")?;
-        let at = input.at / 1000;
         let run = self.world.run_dir.clone();
         let pinned = |k: &str| {
-            input
-                .values
+            r.values
                 .get(k)
                 .cloned()
                 .ok_or_else(|| format!("{k} unknown"))
@@ -50,18 +43,6 @@ impl Standing<'_> {
         )?
         .with_host(Arc::new(host));
         Ok(cfg.with_memo(self.memo.clone()))
-    }
-
-    /// One look of a standing duty, serialised as an `Observation`: only the part `read` fills.
-    pub(crate) fn standing_observe(
-        &self,
-        input: &str,
-        read: impl FnOnce(&::reconciler::Config, &crate::standing::LookIn) -> ::reconciler::Observation,
-    ) -> Result<String, String> {
-        let input: crate::standing::LookIn =
-            serde_json::from_str(input).map_err(|e| e.to_string())?;
-        let cfg = self.standing_config(&input)?;
-        serde_json::to_string(&read(&cfg, &input)).map_err(|e| e.to_string())
     }
 
     pub fn log_line(&self, line: &str) {

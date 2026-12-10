@@ -10,6 +10,7 @@ mod deploy_faults;
 mod disk;
 mod drift;
 mod failed_units;
+pub mod landing;
 mod leftovers;
 mod oom;
 mod pressure;

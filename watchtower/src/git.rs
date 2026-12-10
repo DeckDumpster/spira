@@ -21,6 +21,14 @@ pub fn ref_exists(repo: Option<&str>, refname: &str) -> bool {
         .success()
 }
 
+/// `git [-C repo] rev-parse --verify --quiet <ref>`'s answer: the sha the ref names, none when it names nothing.
+pub fn ref_sha(repo: Option<&str>, refname: &str) -> Option<String> {
+    let out = git(repo, &["rev-parse", "--verify", "--quiet", refname]);
+    out.status
+        .success()
+        .then(|| String::from_utf8_lossy(&out.stdout).trim().to_string())
+}
+
 /// `git [-C repo] merge-base --is-ancestor <tip> <onto>` — exit 0 means `tip` is already an
 /// ancestor of (already merged into) `onto`.
 pub fn is_ancestor(repo: Option<&str>, tip: &str, onto: &str) -> bool {

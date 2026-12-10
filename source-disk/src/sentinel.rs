@@ -32,6 +32,8 @@ pub trait Repos {
 
 pub trait Git {
     fn ref_exists(&self, repo: &str, refname: &str) -> bool;
+    /// The sha `refname` names in `repo`.
+    fn ref_sha(&self, repo: &str, refname: &str) -> Option<String>;
     fn is_ancestor(&self, repo: &str, tip: &str, onto: &str) -> bool;
 }
 
@@ -70,6 +72,10 @@ impl Repos for Real {
 impl Git for Real {
     fn ref_exists(&self, repo: &str, refname: &str) -> bool {
         watchtower::git::ref_exists(Some(repo), refname)
+    }
+
+    fn ref_sha(&self, repo: &str, refname: &str) -> Option<String> {
+        watchtower::git::ref_sha(Some(repo), refname)
     }
 
     fn is_ancestor(&self, repo: &str, tip: &str, onto: &str) -> bool {
@@ -356,6 +362,9 @@ mod tests {
     impl Git for Fixture {
         fn ref_exists(&self, repo: &str, refname: &str) -> bool {
             self.refs.iter().any(|(r, n)| r == repo && n == refname)
+        }
+        fn ref_sha(&self, _: &str, _: &str) -> Option<String> {
+            None
         }
         fn is_ancestor(&self, _: &str, tip: &str, onto: &str) -> bool {
             onto == "origin/main" && self.landed.iter().any(|t| t == tip)
