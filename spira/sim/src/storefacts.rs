@@ -343,6 +343,9 @@ impl WorldFacts {
         if args == ["--type", "epic", "--open"] {
             return Ok(json!({ "items": [] }).to_string());
         }
+        if args == ["--external-prefix", "github", "--full"] {
+            return Ok(json!({ "items": [] }).to_string());
+        }
         Err(format!("plan items {args:?} is not modelled"))
     }
 
