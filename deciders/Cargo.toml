@@ -22,7 +22,7 @@ path = "tests/it/main.rs"
 required-features = ["integration"]
 
 [features]
-integration = ["batcher-pure/integration", "reconciler-pure/integration", "cut-limits/integration", "incident-pure/integration", "round-codes/integration", "task-names/integration", "unit-model/integration", "spira-test-id/integration", "conditions/integration", "decider/integration", "runtime/integration", "runtime-host/integration", "task-kernel/integration", "testkit/integration", "task-declaration/integration", "sim/integration", "tower-readings/integration", "watcher-pure/integration", "source-watchers/integration"]
+integration = ["batcher-pure/integration", "reconciler-pure/integration", "cut-limits/integration", "incident-pure/integration", "round-codes/integration", "task-names/integration", "unit-model/integration", "spira-test-id/integration", "conditions/integration", "decider/integration", "runtime/integration", "runtime-host/integration", "task-kernel/integration", "testkit/integration", "task-declaration/integration", "sim/integration", "tower-readings/integration", "watcher-pure/integration", "source-watchers/integration", "runtime-watchers/integration"]
 
 [dependencies]
 reconciler-pure = { path = "../reconciler-pure" }
@@ -42,6 +42,7 @@ watcher-pure = { path = "../watcher-pure" }
 [dev-dependencies]
 runtime = { path = "../runtime" }
 runtime-host = { path = "../runtime-host" }
+runtime-watchers = { path = "../runtime-watchers" }
 sim = { path = "../sim" }
 source-watchers = { path = "../source-watchers" }
 spira-test-id = { path = "../spira-test-id" }

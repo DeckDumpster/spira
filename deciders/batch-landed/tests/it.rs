@@ -2,16 +2,18 @@
 //! the engine reading the batches from a served `spira-lc` store, a double of `source-reconciler`
 //! saying the head is on its landing ref, and the landing it requests sent to that store. The
 //! served store cannot complete a landing (it has no content store to settle a member's
-//! reference against), so the landing is judged by the call the store was sent.
+//! reference against), so the landing is judged by the call the store was sent, made under the
+//! task's name as the runtime runs a task's effects.
 
 use std::sync::Arc;
 
 use runtime::event::EventKind;
+use runtime::ports::task_scope::as_task;
 use runtime::taskrig::TaskRig;
 use runtime_host::facts::{store_call, StoreFacts, FETCH_BOUND};
 use testkit::lc_store::LcStore;
 
-use super::registration;
+use super::{reads_and_undeclared, registration};
 
 const DECLARATION: &str = include_str!("../task.toml");
 const TIP: &str = "1111111111111111111111111111111111111111";
@@ -31,6 +33,7 @@ fn rig(store: &LcStore, on_ref: bool) -> (TaskRig, &'static str, EventKind) {
     );
     let (_, stream, tick) = task_kernel::decide::boot(&declared.name);
     let socket = store.socket().to_path_buf();
+    let task = declared.name.clone();
     let facts = StoreFacts {
         lc_socket: socket.clone(),
         bound: FETCH_BOUND,
@@ -42,7 +45,7 @@ fn rig(store: &LcStore, on_ref: bool) -> (TaskRig, &'static str, EventKind) {
             ancestry(input, on_ref)
         })
         .double("store.call", move |input| {
-            store_call(&socket, FETCH_BOUND, input)
+            as_task(&task, || store_call(&socket, FETCH_BOUND, input))
         });
     (rig, stream, tick)
 }
@@ -122,7 +125,8 @@ fn turn(rig: &mut TaskRig, stream: &'static str, tick: EventKind) {
 
 #[test_id(t5f8fmg)]
 #[test]
-fn a_green_batch_whose_head_the_source_reports_landed_is_sent_to_the_store_to_land_under_the_reconcilers_name() {
+fn a_green_batch_whose_head_the_source_reports_landed_is_sent_to_the_store_to_land_under_the_reconcilers_name(
+) {
     let store = LcStore::serving("batch-landed-it");
     green_batch(&store);
     let read = batch(&store);
@@ -150,6 +154,32 @@ fn a_green_batch_whose_head_the_source_reports_landed_is_sent_to_the_store_to_la
             "--sha",
             HEAD
         ]]
+    );
+}
+
+#[test_id(tmyefrc)]
+#[test]
+fn every_store_read_a_landing_turn_makes_falls_under_a_prefix_its_declaration_names() {
+    let store = LcStore::serving("batch-landed-it-reads");
+    green_batch(&store);
+    let (mut rig, stream, tick) = rig(&store, true);
+    turn(&mut rig, stream, tick);
+    assert!(
+        rig.requested().iter().any(|q| q.name == "store.call"),
+        "the landing is sent to the store"
+    );
+    let declared = task_declaration::parse(DECLARATION).expect("the declaration parses");
+    let (read, undeclared) = reads_and_undeclared(&store, &declared);
+    assert!(
+        read.contains(&"batches/".to_string()),
+        "the store recorded no batches/ read under {}: {read:?}",
+        declared.name
+    );
+    assert_eq!(
+        undeclared,
+        Vec::<String>::new(),
+        "{} read these store prefixes and its task.toml names none of them as a wake or a read",
+        declared.name
     );
 }
 

@@ -259,54 +259,35 @@ mod tests {
         assert!(got.is_empty(), "{got:?}");
     }
 
+    /// The manifest and `src/` `.rs` files of every crate under `root` that carries the marker.
+    fn decider_tree(root: &std::path::Path) -> Tree {
+        let manifests = crate::testutil::files_under(root, "", |p| {
+            (p == "Cargo.toml" || p.ends_with("/Cargo.toml"))
+                && std::fs::read_to_string(root.join(p)).is_ok_and(|t| t.contains("decider-crate"))
+        });
+        let found = Tree::from_paths(root, manifests, std::iter::empty::<String>());
+        let mut files = Vec::new();
+        for c in marked(&found).unwrap() {
+            files.push(format!("{}Cargo.toml", c.dir));
+            files.extend(crate::testutil::files_under(
+                root,
+                &format!("{}src", c.dir),
+                |p| p.ends_with(".rs"),
+            ));
+        }
+        Tree::from_paths(root, files, std::iter::empty::<String>())
+    }
+
     #[test_id(tc3y7ra)]
     #[test]
     fn the_real_decider_crates_are_marked_and_clean() {
         let manifest = testkit::manifest_dir();
-        let root = manifest.parent().unwrap();
-        let mut files: Vec<String> = Vec::new();
-        for dir in [
-            "batcher-pure",
-            "conditions",
-            "cut-limits",
-            "decider",
-            "deciders",
-            "incident-pure",
-            "lifecycle",
-            "round-codes",
-            "task-names",
-            "tower-readings",
-            "unit-model",
-            "watcher-pure",
-            "watchtower-dues",
-        ] {
-            files.push(format!("{dir}/Cargo.toml"));
-            files.extend(crate::testutil::files_under(
-                root,
-                &format!("{dir}/src"),
-                |p| p.ends_with(".rs"),
-            ));
-        }
-        let tree = Tree::from_paths(root, files, std::iter::empty::<String>());
+        let tree = decider_tree(manifest.parent().unwrap());
         let crates = marked(&tree).unwrap();
-        assert_eq!(
-            crates.iter().map(|c| c.name.as_str()).collect::<Vec<_>>(),
-            [
-                "batcher-pure",
-                "conditions",
-                "cut-limits",
-                "decider",
-                "deciders",
-                "incident-pure",
-                "lifecycle",
-                "round-codes",
-                "task-names",
-                "tower-readings",
-                "unit-model",
-                "watcher-pure",
-                "watchtower-dues"
-            ],
-            "the walk must reach the decider crates for its silence to mean anything"
+        let reached: BTreeSet<&str> = crates.iter().map(|c| c.name.as_str()).collect();
+        assert!(
+            reached.contains("decider") && reached.contains("deciders"),
+            "the walk must reach the contract crates `decider` and `deciders` for its silence to mean anything; it reached {reached:?}"
         );
         let found = DeciderPure.check(&tree).unwrap();
         assert!(
@@ -314,5 +295,46 @@ mod tests {
             "{:?}",
             found.iter().map(|f| f.to_string()).collect::<Vec<_>>()
         );
+    }
+
+    #[test_id(tbjke6n)]
+    #[test]
+    fn a_newly_marked_crate_a_decider_depends_on_is_found_by_the_walk_and_passes() {
+        let t = TempDir::new("dp-walk");
+        let marked_as = |name: &str, deps: &str| {
+            format!("[package]\nname = \"{name}\"\n\n[package.metadata.spira]\ndecider-crate = true\n{deps}")
+        };
+        t.write("decider/Cargo.toml", &marked_as("decider", ""));
+        t.write("decider/src/lib.rs", "pub trait Ask {}\n");
+        t.write(
+            "deciders/Cargo.toml",
+            &marked_as(
+                "deciders",
+                "\n[dependencies]\ndecider = { path = \"../decider\" }\nfresh-reading = { path = \"../fresh-reading\" }\n",
+            ),
+        );
+        t.write("deciders/src/lib.rs", "pub fn decide() {}\n");
+        t.write("fresh-reading/Cargo.toml", &marked_as("fresh-reading", ""));
+        t.write(
+            "fresh-reading/src/lib.rs",
+            "pub fn read(d: u64) -> u64 { d }\n",
+        );
+        let tree = decider_tree(t.path());
+        assert_eq!(
+            marked(&tree)
+                .unwrap()
+                .iter()
+                .map(|c| c.name.as_str())
+                .collect::<Vec<_>>(),
+            ["decider", "deciders", "fresh-reading"],
+            "the walk must reach every marked crate"
+        );
+        let found: Vec<String> = DeciderPure
+            .check(&tree)
+            .unwrap()
+            .iter()
+            .map(|f| f.to_string())
+            .collect();
+        assert_eq!(found, Vec::<String>::new());
     }
 }
