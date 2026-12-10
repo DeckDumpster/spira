@@ -17,7 +17,11 @@ fn pinned() -> BTreeMap<String, String> {
     f::KEYS
         .iter()
         .map(|k| {
-            let v = if *k == f::CADENCE_KEY { "60" } else { "h=ssh-h:home-h" };
+            let v = if *k == f::CADENCE_KEY {
+                "60"
+            } else {
+                "h=ssh-h:home-h"
+            };
             (k.to_string(), v.to_string())
         })
         .collect()

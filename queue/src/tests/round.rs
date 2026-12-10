@@ -12689,6 +12689,41 @@ fn open_skips_by_name_a_member_whose_image_nothing_holds_and_cuts_the_rest() {
     );
 }
 
+#[test_id(tc0f7zh)]
+#[test]
+fn open_names_the_round_executor_that_lacks_a_members_image_and_asks_for_the_repository() {
+    let t = image_world(&[("ta", "spira/deps.toml")]);
+    t.scripts.image_check.borrow_mut().insert(
+        "ta".into(),
+        ImageCheck::ExecutorAbsent {
+            tag: "tagz".into(),
+            executor: "adapter-x".into(),
+        },
+    );
+    assert_eq!(
+        t.run(&["round", "open", "--members", "sp-a,sp-b"]),
+        1,
+        "{}",
+        t.err()
+    );
+    let o = t.out();
+    let line = o
+        .lines()
+        .find(|l| {
+            l.starts_with("refused=sp-a kind=image-absent image=tagz executor=adapter-x why=")
+        })
+        .unwrap_or_else(|| panic!("{o}"));
+    assert!(
+        line.contains("round executor adapter-x")
+            && !line.contains(spira_config::recipe::HAND_BUILD),
+        "{line}"
+    );
+    assert_eq!(
+        t.scripts.image_repos.borrow().first().map(String::as_str),
+        Some("spira")
+    );
+}
+
 #[test_id(tphsups)]
 #[test]
 fn open_admits_a_mover_whose_image_the_host_holds() {

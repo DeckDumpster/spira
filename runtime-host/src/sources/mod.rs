@@ -26,17 +26,17 @@ use self::mail::MailArrived;
 use self::submission::Submission;
 
 pub mod files;
-pub mod funnel;
-pub mod margin_changed;
-pub mod topic;
-pub mod watch;
 pub mod forge_catchup;
 pub mod forge_hook;
+pub mod funnel;
 pub mod mail;
+pub mod margin_changed;
 pub mod smtp;
-pub mod submission;
 pub mod store_changed;
+pub mod submission;
+pub mod topic;
 pub mod units;
+pub mod watch;
 
 /// Every config key [`real`] reads, so `check-config` (through the host's settings keys) checks them.
 pub const KEYS: &[&str] = &[
@@ -96,7 +96,7 @@ pub fn real(
         clock.clone(),
         stream_of,
     )))
-        .map_err(|e| e.to_string())?;
+    .map_err(|e| e.to_string())?;
     let (addr, port) = match spira_submission::Config::from_values(cfg)? {
         Some(c) => (c.addr.to_string(), c.port),
         None => (String::new(), 0),
@@ -133,4 +133,3 @@ pub fn real(
         .map_err(|e| e.to_string())?;
     Ok(s)
 }
-

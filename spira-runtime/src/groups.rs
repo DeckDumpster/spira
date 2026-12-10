@@ -4,8 +4,8 @@
 use std::sync::OnceLock;
 
 use runtime::units;
-use runtime_host::Composition;
 use runtime_host::facts::STORE_CALL;
+use runtime_host::Composition;
 use task_kernel::answers::WATCH_PUBLISH;
 
 use crate::{Effects, Settings};
@@ -21,11 +21,16 @@ include!(concat!(env!("OUT_DIR"), "/declared.rs"));
 static SHARED: &[(&str, crate::effects::Runner)] = &[
     (WATCH_PUBLISH, |e, _, s| e.watch_publish(&s.input)),
     (STORE_CALL, |e, _, s| {
-        runtime_host::facts::store_call(&e.world.lc_socket, runtime_host::facts::FETCH_BOUND, &s.input)
+        runtime_host::facts::store_call(
+            &e.world.lc_socket,
+            runtime_host::facts::FETCH_BOUND,
+            &s.input,
+        )
     }),
-    (tasks_sentinel::submission_provision::UNIT_RESTART, |_, _, s| {
-        runtime_host::sources::submission::reload(s.input.trim())
-    }),
+    (
+        tasks_sentinel::submission_provision::UNIT_RESTART,
+        |_, _, s| runtime_host::sources::submission::reload(s.input.trim()),
+    ),
 ];
 
 /// Effects that run through a halt whichever task asks for them: a watch topic is how a stopped
@@ -65,7 +70,10 @@ pub static COMPOSITION: Composition<Settings, Effects> = Composition {
 /// Why a re-pin of `key` waits: the batcher is driving a round on a key it pins.
 fn repin_hold(engine: &runtime::Engine, key: &str) -> Option<&'static str> {
     let driving = engine
-        .carry_body(deciders::batcher_local::NAME, deciders::batcher_local::STATE)
+        .carry_body(
+            deciders::batcher_local::NAME,
+            deciders::batcher_local::STATE,
+        )
         .is_some_and(|b| deciders::batcher_local::driving(&b));
     (driving && deciders::batcher_local::KEYS.contains(&key))
         .then_some("the batcher to finish the round it is driving")
@@ -100,23 +108,37 @@ mod tests {
     fn a_request_a_decider_pools_is_classed_by_no_one_else_and_a_second_statement_is_found() {
         let pooled = [("x.fetch", runtime::pools::EffectClass::Store)];
         assert_eq!(classed_in(&[&pooled, &pooled], "x.fetch"), 2);
-        let tables: Vec<&[(&str, runtime::pools::EffectClass)]> =
-            GROUP_CLASSES.iter().copied().chain([SHARED_CLASSES]).collect();
+        let tables: Vec<&[(&str, runtime::pools::EffectClass)]> = GROUP_CLASSES
+            .iter()
+            .copied()
+            .chain([SHARED_CLASSES])
+            .collect();
         for (request, _) in DECIDER_CLASSES {
             assert_eq!(classed_in(&tables, request), 1, "{request}");
         }
     }
 
-    fn batchers_with(round: deciders::batcher_local::State, settings: &crate::Settings) -> runtime::Engine {
+    fn batchers_with(
+        round: deciders::batcher_local::State,
+        settings: &crate::Settings,
+    ) -> runtime::Engine {
         use deciders::batcher_local as bl;
         let carry = bl::Kept {
             carry: bl::Carry {
-                repos: [("r".to_string(), bl::RepoCarry { state: round, ..Default::default() })].into(),
+                repos: [(
+                    "r".to_string(),
+                    bl::RepoCarry {
+                        state: round,
+                        ..Default::default()
+                    },
+                )]
+                .into(),
             },
             ..Default::default()
         };
         let journal = runtime::MemJournal::new();
-        let rows = task_kernel::decide::split::<bl::Decide>(&serde_json::to_string(&carry).unwrap());
+        let rows =
+            task_kernel::decide::split::<bl::Decide>(&serde_json::to_string(&carry).unwrap());
         runtime::journal::Journal::commit(
             &*journal,
             &runtime::journal::Turn {
@@ -138,8 +160,13 @@ mod tests {
             .filter(|t| t.name.starts_with("batcher."))
             .map(|t| (t.build)(settings))
             .collect();
-        runtime::Engine::open(journal, std::sync::Arc::new(runtime::ports::VirtualClock::new(0)), regs, 1)
-            .unwrap()
+        runtime::Engine::open(
+            journal,
+            std::sync::Arc::new(runtime::ports::VirtualClock::new(0)),
+            regs,
+            1,
+        )
+        .unwrap()
     }
 
     #[test_id(tms8bxe)]
@@ -150,7 +177,12 @@ mod tests {
         let repin = runtime_host::repin::Repin::new(
             &COMPOSITION,
             settings.clone(),
-            std::sync::Arc::new(|keys: &[String]| Ok(keys.iter().map(|k| (k.clone(), "4242".to_string())).collect())),
+            std::sync::Arc::new(|keys: &[String]| {
+                Ok(keys
+                    .iter()
+                    .map(|k| (k.clone(), "4242".to_string()))
+                    .collect())
+            }),
             std::sync::Arc::new(crate::fixture::lookup("7")),
             std::sync::Arc::new(|lookup| crate::Settings::from_lookup(lookup)),
         );
@@ -162,7 +194,10 @@ mod tests {
         let mut mid_round = batchers_with(deciders::batcher_local::State::Certifying, &settings);
         repin.apply(&mut mid_round);
         assert_eq!(repin.held(KEY).as_deref(), Some(before.as_str()));
-        assert_eq!(state("the batcher to finish the round it is driving"), Some(true));
+        assert_eq!(
+            state("the batcher to finish the round it is driving"),
+            Some(true)
+        );
 
         let mut idle = batchers_with(deciders::batcher_local::State::Idle, &settings);
         repin.apply(&mut idle);
@@ -213,7 +248,9 @@ mod tests {
         assert!(SHARED.iter().any(|(e, _)| *e == STORE_CALL));
         assert!(SHARED_CLASSES.contains(&(STORE_CALL, runtime::pools::EffectClass::Store)));
         for name in ["junk-row", "hold-lift", "epic-edges"] {
-            let row = all().find(|t| t.name == name).unwrap_or_else(|| panic!("no row {name}"));
+            let row = all()
+                .find(|t| t.name == name)
+                .unwrap_or_else(|| panic!("no row {name}"));
             assert!(row.effects.contains(&STORE_CALL), "{name}");
         }
     }
@@ -226,10 +263,18 @@ mod tests {
             .expect("the decider's directory composes the row");
         assert!(ROW_CRATES.iter().all(|(name, _)| *name != "persona.ops"));
         let (_, stream, tick) = (row.boot)();
-        assert_eq!((stream, tick.tag.as_str()), ("task.persona.ops", "ops.tick"));
+        assert_eq!(
+            (stream, tick.tag.as_str()),
+            ("task.persona.ops", "ops.tick")
+        );
         assert_eq!(row.topics, ["world/state", "stop/#", "persona/ops/pass"]);
         assert_eq!(row.period.map(|p| p.why), None);
-        for effect in ["persona.ops.observe", "persona.ops.brief", "unit.start", "unit.stop"] {
+        for effect in [
+            "persona.ops.observe",
+            "persona.ops.brief",
+            "unit.start",
+            "unit.stop",
+        ] {
             assert!(row.effects.contains(&effect), "{effect}");
         }
     }

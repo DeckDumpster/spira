@@ -597,7 +597,8 @@ mod tests {
 
     #[test_id(tdxcjqb)]
     #[test]
-    fn every_push_mode_repository_branch_is_listed_with_the_repositories_holding_it_and_pr_ones_are_left_out() {
+    fn every_push_mode_repository_branch_is_listed_with_the_repositories_holding_it_and_pr_ones_are_left_out(
+    ) {
         let dir = testkit::TempDir::new("source-push-branches");
         let mut f = fixture(dir.path());
         f.refs = vec![
@@ -621,7 +622,8 @@ mod tests {
 
     #[test_id(tha4e2u)]
     #[test]
-    fn each_stack_conflict_marker_is_read_as_its_recorded_tip_and_age_with_the_age_that_reports_it() {
+    fn each_stack_conflict_marker_is_read_as_its_recorded_tip_and_age_with_the_age_that_reports_it()
+    {
         let dir = testkit::TempDir::new("source-stack-conflicts");
         let f = fixture(dir.path());
         let none: deciders::queue_starved::Seen =
@@ -630,7 +632,10 @@ mod tests {
         spira_config::stack_conflict::record(dir.path(), "sp-p", "tip1");
         let seen: deciders::queue_starved::Seen =
             serde_json::from_str(&with(&f, stack_conflicts).unwrap()).unwrap();
-        assert_eq!(seen.report_secs, spira_config::stack_conflict::REPORT_AGE.as_secs());
+        assert_eq!(
+            seen.report_secs,
+            spira_config::stack_conflict::REPORT_AGE.as_secs()
+        );
         assert_eq!(seen.markers.keys().collect::<Vec<_>>(), ["sp-p"]);
         assert_eq!(seen.markers["sp-p"].0, "tip1");
     }

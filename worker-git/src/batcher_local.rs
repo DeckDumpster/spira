@@ -329,7 +329,13 @@ pub fn observe(p: &Ports, input: &str) -> Result<String, String> {
         seen.images_present = carried
             .repos
             .get(&name)
-            .map(|rc| bl::images_held(rc, &host_holds_image))
+            .map(|rc| {
+                bl::images_held(rc, &|tag, want| match &want.executor {
+                    Some(_) => spira_config::release_env::tool("round-vm")
+                        .is_ok_and(|rv| executor_holds_image(&rv, &name, &repo.path, &want.tip)),
+                    None => host_holds_image(tag),
+                })
+            })
             .unwrap_or_default();
         seen.image_trees = image_trees(&env.run, &name);
         seen.recuts = overrides(&env.run, &name, carried.repos.get(&name));
@@ -363,6 +369,22 @@ pub fn host_holds_image(tag: &str) -> bool {
         .args(round_vm::host::image_exists_args(tag))
         .output()
         .is_ok_and(|o| o.status.success())
+}
+
+/// Whether the round executor `repo` names holds the image `rev` needs, by `round_vm image-check`;
+/// an answer that cannot be read is not a yes.
+pub fn executor_holds_image(round_vm: &str, repo: &str, tree: &std::path::Path, rev: &str) -> bool {
+    // batch-job: the executor's adapter reaches another host, so the check is allowed past the 5 s call bound
+    spira_config::bounded::bounded_for(round_vm, "30s")
+        .args(["image-check", "--repo", repo, "--tree"])
+        .arg(tree)
+        .args(["--rev", rev])
+        .output()
+        .is_ok_and(|o| image_check_says_present(o.status.success(), &o.stdout))
+}
+
+pub fn image_check_says_present(exited_ok: bool, stdout: &[u8]) -> bool {
+    exited_ok && String::from_utf8_lossy(stdout).trim() == "present"
 }
 
 /// An unreadable unit is an error, never "not running": its checkout may be in use.
@@ -1105,9 +1127,14 @@ pub fn opened_refusing(refused: Vec<io::Refused>) -> Opened {
         .iter()
         .filter_map(|r| Some((r.id.clone(), r.image.clone()?)))
         .collect();
+    let executors = refused
+        .iter()
+        .filter_map(|r| Some((r.id.clone(), r.executor.clone()?)))
+        .collect();
     Opened {
         refused: refused.into_iter().map(|r| (r.id, r.kind, r.why)).collect(),
         images,
+        executors,
         ..Opened::default()
     }
 }

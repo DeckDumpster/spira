@@ -6,6 +6,7 @@
 #[macro_use]
 extern crate spira_test_id;
 
+mod batcher_executor;
 mod batcher_gate_red;
 mod ci_spill;
 mod pr_track;
@@ -256,6 +257,7 @@ fn drive_with(
     then: &mut dyn FnMut(&Said) -> Vec<Submit>,
 ) -> Said {
     let settings = settings();
+    let store = testkit::lc_store::LcStore::serving("worker-git-it");
     let mut registrations: Vec<_> = spira_runtime::registrations(&settings)
         .into_iter()
         .filter(|r| rows.contains(&r.name.as_str()))
@@ -287,7 +289,11 @@ fn drive_with(
     let journal = MemJournal::new();
     let mut engine = Engine::open(journal, Arc::new(clock.clone()), registrations, 7)
         .expect("the engine opens")
-        .with_sweep(60_000, Arc::new(Rev));
+        .with_sweep(60_000, Arc::new(Rev))
+        .with_facts(Arc::new(runtime_host::facts::StoreFacts {
+            lc_socket: store.socket().to_path_buf(),
+            bound: runtime_host::facts::FETCH_BOUND,
+        }));
     spira_runtime::start_causes(&mut engine, &settings, 0);
     let mut driver = VirtualDriver::new(engine, clock, logged.clone());
     let until = now_ms + 3_600_000;

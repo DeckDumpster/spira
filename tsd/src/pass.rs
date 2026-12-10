@@ -76,6 +76,7 @@ pub enum Place {
     Proxmox,
     Local,
     Host,
+    Executor,
 }
 
 impl Place {
@@ -85,14 +86,21 @@ impl Place {
             Place::Proxmox => "proxmox",
             Place::Local => "local",
             Place::Host => "host",
+            Place::Executor => "executor",
         }
     }
 
     pub fn parse(s: &str) -> Result<Place, String> {
-        [Place::Ec2, Place::Proxmox, Place::Local, Place::Host]
-            .into_iter()
-            .find(|p| p.as_str() == s)
-            .ok_or_else(|| format!("where {s:?} is not one of ec2, proxmox, local, host"))
+        [
+            Place::Ec2,
+            Place::Proxmox,
+            Place::Local,
+            Place::Host,
+            Place::Executor,
+        ]
+        .into_iter()
+        .find(|p| p.as_str() == s)
+        .ok_or_else(|| format!("where {s:?} is not one of ec2, proxmox, local, host, executor"))
     }
 }
 

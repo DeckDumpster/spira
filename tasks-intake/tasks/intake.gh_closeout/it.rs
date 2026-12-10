@@ -18,7 +18,16 @@ use testkit::lc_store::LcStore;
 fn pinned() -> BTreeMap<String, String> {
     g::KEYS
         .iter()
-        .map(|k| (k.to_string(), if *k == g::CADENCE_KEY { "30".into() } else { format!("{k}-value") }))
+        .map(|k| {
+            (
+                k.to_string(),
+                if *k == g::CADENCE_KEY {
+                    "30".into()
+                } else {
+                    format!("{k}-value")
+                },
+            )
+        })
         .collect()
 }
 
@@ -52,8 +61,16 @@ fn a_pending_closeout_is_drained_and_the_store_records_the_pending_read_under_th
     let (_, stream, tick) = g::boot();
     rig.tick(stream, tick).expect("the tick runs");
     let asked: Vec<String> = rig.requested().iter().map(|q| q.name.clone()).collect();
-    assert!(asked.contains(&g::DRAIN.to_string()), "no drain asked: {asked:?}");
-    let drain = rig.requested().iter().find(|q| q.name == g::DRAIN).expect("drain").clone();
+    assert!(
+        asked.contains(&g::DRAIN.to_string()),
+        "no drain asked: {asked:?}"
+    );
+    let drain = rig
+        .requested()
+        .iter()
+        .find(|q| q.name == g::DRAIN)
+        .expect("drain")
+        .clone();
     assert_eq!(drain.key, "gh-closeout/sp-landed:0");
     let read: serde_json::Value =
         serde_json::from_str(&store.ok(&["task-reads"])).expect("task-reads is json");

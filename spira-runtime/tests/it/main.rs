@@ -309,7 +309,8 @@ fn effects_over(w: &World, bin: &std::path::Path, start: bool) -> (Effects, Arc<
 
 #[test_id(thsw8pr)]
 #[test]
-fn hel_sweeps_two_scheduler_run_requests_are_answered_by_the_running_program_and_fail_naming_it_when_it_is_not() {
+fn hel_sweeps_two_scheduler_run_requests_are_answered_by_the_running_program_and_fail_naming_it_when_it_is_not(
+) {
     let w = world();
     let bin = testkit::bin_exe(WORKER);
     let bin = bin.parent().unwrap();

@@ -149,6 +149,13 @@ sub-table. The model a running dwarf uses is the one in this table, not the one 
 `remote` (`none` publishes nowhere), `branch` and `mode` (`pr` opens a pull request, `push` fast-forwards
 the green head and calls no forge API).
 
+An executor places a persona's item sessions. `local`, the built-in one, runs the session as a process on
+the dwarf's own host. A deployment registers another under `[executor.<name>]` with `command`, the argv of
+an adapter program it supplies (the first element an absolute path), and names it for a persona with
+`persona.<name>.executor`. A persona naming an executor that is not registered is refused, naming both, and
+a named executor that fails is never replaced by `local`. Sweeps hold no item and stay on `local`. The
+adapter's contract is in `dwarf/README.md`; Spira ships no adapter.
+
 Every writer takes a lock beside the document, validates the new text before renaming it into place, and
 keeps a backup of the old file. `set` exits non-zero when the scheduler kept the old value; restart the
 scheduler or correct the value.

@@ -163,7 +163,13 @@ mod tests {
                 output: String::new(),
             }
         }
-        fn sop_applied(&self, _: &str, _: &watchd::ops::Target, _: &str, _: &str) -> Result<(), String> {
+        fn sop_applied(
+            &self,
+            _: &str,
+            _: &watchd::ops::Target,
+            _: &str,
+            _: &str,
+        ) -> Result<(), String> {
             Ok(())
         }
         fn mail_concierge(&self, _: &str, _: &str, _: &str) -> Result<(), String> {
@@ -211,7 +217,11 @@ mod tests {
         let verdicts = |exit: i32| {
             let ctx = ctx.clone();
             let started = attempts.start(move || {
-                tried(&OneSop { exit }, &ctx, &offer_of(&["FAIL one", "quiet", "FAIL two"]))
+                tried(
+                    &OneSop { exit },
+                    &ctx,
+                    &offer_of(&["FAIL one", "quiet", "FAIL two"]),
+                )
             });
             attempts.await_end(started.id);
             let Attempt::Done(tried) = attempts.result(started.id) else {
@@ -221,14 +231,22 @@ mod tests {
         };
         let ran = verdicts(0);
         assert_eq!(
-            ran.iter().map(|t| (t.handled, t.note.is_some())).collect::<Vec<_>>(),
+            ran.iter()
+                .map(|t| (t.handled, t.note.is_some()))
+                .collect::<Vec<_>>(),
             [(true, false), (false, false), (true, false)]
         );
         let failed = verdicts(1);
         assert!(!failed[0].handled);
         let note = failed[0].note.as_deref().unwrap_or_default();
-        assert!(note.contains("sop-recert") && note.contains("exit code 1"), "{note}");
-        assert_eq!((failed[1].handled, failed[1].note.is_some()), (false, false));
+        assert!(
+            note.contains("sop-recert") && note.contains("exit code 1"),
+            "{note}"
+        );
+        assert_eq!(
+            (failed[1].handled, failed[1].note.is_some()),
+            (false, false)
+        );
     }
 
     #[test_id(td9kb0v)]

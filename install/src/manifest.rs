@@ -363,7 +363,9 @@ mod tests {
             .expect("the manifest installs the cockpit snapshot unit");
         assert!(unit.enable, "the install starts it");
         assert!(union_template_names().contains(&"spira-cockpit-snapshot.service".to_string()));
-        assert!(m.enable("prod").contains(&"spira-cockpit-snapshot-prod.service".to_string()));
+        assert!(m
+            .enable("prod")
+            .contains(&"spira-cockpit-snapshot-prod.service".to_string()));
     }
 
     /// The flow pass runs inside spira-runtime; a timer that still fired the binary would run it twice.
