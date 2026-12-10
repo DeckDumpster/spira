@@ -16,7 +16,6 @@ pub mod reconcile_host;
 pub mod reconciler_config;
 pub mod row_host;
 pub mod rows;
-pub mod standing;
 pub mod wiki_git;
 pub mod world;
 

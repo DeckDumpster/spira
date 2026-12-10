@@ -29,7 +29,6 @@ pub struct Effects {
     pub board: Option<Arc<runtime::engine::StatusBoard>>,
     /// The `forge.changed` source's handles, which a Funnel-returned cause is given through; none outside the scheduler.
     pub forge_catchup: Option<runtime_host::sources::forge_catchup::Handles>,
-    pub reconciling: AtomicBool,
     pub concierge_mail: Option<Arc<mail::env::Env>>,
     /// The unit manager every `unit.*` effect runs on: `SystemdUnits` on Linux, `ProcessUnits`
     /// elsewhere (chosen in `main.rs`), `ScriptedUnits` in tests.

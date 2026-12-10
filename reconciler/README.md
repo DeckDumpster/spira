@@ -10,8 +10,7 @@ from `desired-state`.
 ## Interface
 
 Library entry points used by the scheduler: `Config`, `Seams`, `Host` (a trait for in-process reads),
-`checks_of`, `observe_holds`, `hold_record`, `sweep_holds`,
-`perform_remedy`, `rows`.
+`checks_of`, `perform_remedy`, `rows`.
 
 Config keys read by `Config::from_lookup`: `SPIRA_RUN`, `SPIRA_RECONCILER_GRACE_SECS`,
 `SPIRA_RECONCILER_SHADOW_KINDS`, `SPIRA_MAX_DWARVES`, `SPIRA_MAX_LIVE_DWARVES`, `SPIRA_QUEUE_DIR`,
@@ -50,11 +49,7 @@ built by `rows::duties` (`duty_row`) over the same observers the checks used, or
 `perform_remedy` carries the acts out. Remedy steps that are `spira-lc` verbs the store serves go over the store's
 socket; the rest run as bounded child programs.
 
-The hold sweep (`reconciler_engine::holds`, through `hold_sweep::Live`, which reads holds and mailboxes and writes
-through `spira-lc`) runs when a record it wakes on or a hold-diagnosis file changes, and at the earliest time it has
-armed: an ask's re-raise or resurface, a manual hold's reminder, or a diagnosis deadline. With none of those it arms
-nothing. A pass that cannot read the holds or the asks keeps the time the last one armed. Suspensions in the control file whose `until` date
-has passed, or whose owner has landed, get one reminder each.
+The hold sweep decides in `deciders/hold-sweep`; this crate carries only what it files (`hold_sweep::Filing`).
 
 ## How it fails
 
@@ -66,6 +61,5 @@ has passed, or whose owner has landed, get one reminder each.
 ## How it is tested
 
 Unit tests in `src/lib.rs` cover each observer against a fake `Host` or stand-in programs created with
-`testkit` and `perform_remedy`. `hold_sweep.rs` carries its own unit tests with
-recorded store answers. `tests/no_fork_edges.rs` (feature `integration`) checks the source for unmarked
+`testkit` and `perform_remedy`. `tests/no_fork_edges.rs` (feature `integration`) checks the source for unmarked
 launches of harness programs; remedy programs are the marked exception. The scheduler-hosted rows are driven by the simulator's tests under `sim/tests/`, including the six moved checks. Remedies against a real unit manager, forge or container store are not exercised.
