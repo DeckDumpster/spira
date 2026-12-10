@@ -3,6 +3,12 @@ use super::*;
 use decider::Facts;
 use unit_model::Exit;
 
+mod assemble;
+mod cut;
+mod kit;
+mod landing;
+mod leg_end;
+
 const R: &str = "repo-a";
 const NOW: u64 = 1_000_000_000;
 
