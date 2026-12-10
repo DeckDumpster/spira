@@ -270,15 +270,6 @@ pub(crate) mod scene {
             .collect()
     }
 
-    pub fn emits_to(cmds: &[Command]) -> Vec<(String, EventKind)> {
-        cmds.iter()
-            .filter_map(|c| match c {
-                Command::EmitTo { stream, kind } => Some((stream.0.clone(), kind.clone())),
-                _ => None,
-            })
-            .collect()
-    }
-
     pub fn effects(cmds: &[Command]) -> Vec<EffectSpec> {
         cmds.iter()
             .filter_map(|c| match c {
