@@ -940,13 +940,6 @@ pub fn wrapper_probe(deadline: (u64, u64)) -> Vec<String> {
     ]
 }
 
-impl TestDeadlines {
-    /// The wrapper is built from the branch: it takes what the config passes if it runs the probe.
-    pub fn wrapper_takes(&self, run: impl FnOnce(&[String]) -> Option<bool>) -> bool {
-        run(&wrapper_probe(self.unit)).unwrap_or(true)
-    }
-}
-
 /// `cargo test <rest>` as the nextest run that ends a test at its deadline; any other command as it is.
 pub fn nextest_words(argv: &[String], config: &std::path::Path) -> Vec<String> {
     match argv {

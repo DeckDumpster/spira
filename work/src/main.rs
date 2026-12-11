@@ -893,14 +893,12 @@ fn test(args: &[String]) -> i32 {
             .as_ref()
             .filter(|_| work::compile_step(command) == "test compile")
         {
-            let takes = deadlines.wrapper_takes(|words| {
-                // batch-job: a probe of `true`, bounded by its own deadline.
-                let out = spira_config::bounded::bounded_for(wrapper, "5")
-                    .args(words)
-                    .output()
-                    .ok()?;
-                Some(out.status.success())
-            });
+            let probe = work::wrapper_probe(deadlines.unit);
+            // batch-job: a probe of `true`, bounded by its own deadline.
+            let takes = spira_config::bounded::bounded_for(wrapper, "5")
+                .args(&probe)
+                .output()
+                .map_or(true, |o| o.status.success());
             if !takes {
                 eprintln!(
                     "{}",
@@ -908,7 +906,7 @@ fn test(args: &[String]) -> i32 {
                         R::TestWrapper,
                         "test",
                         &[
-                            ("words", &work::wrapper_probe(deadlines.unit)[..2].join(" ")),
+                            ("words", &probe[..2].join(" ")),
                             ("base", work::CHECKS_BASE)
                         ],
                     )
