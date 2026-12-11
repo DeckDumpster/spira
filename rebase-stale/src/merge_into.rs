@@ -696,15 +696,16 @@ mod tests {
             std::fs::create_dir_all(w.git_path("rebase-merge").unwrap()).unwrap();
         };
         let edited = |_: &Path, wt: &Path| std::fs::write(wt.join("f.txt"), "precious\n").unwrap();
-        let cases: [(&str, &dyn Fn(&Path, &Path), &str); 4] = [
-            ("an untracked file", &untracked, "untracked"),
+        type Spoil = fn(&Path, &Path);
+        let cases: [(&str, Spoil, &str); 4] = [
+            ("an untracked file", untracked, "untracked"),
             (
                 "a rebase in progress",
-                &rebasing,
+                rebasing,
                 "rebase or merge is in progress",
             ),
-            ("a live holder", &hold_pid, "hold-sp-x.pid"),
-            ("an edit", &edited, "uncommitted changes"),
+            ("a live holder", hold_pid, "hold-sp-x.pid"),
+            ("an edit", edited, "uncommitted changes"),
         ];
         for (what, spoil, named) in cases {
             let tmp = testkit::TempDir::new("merge-into-superseded-kept");
