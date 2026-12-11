@@ -129,6 +129,24 @@ fn text(v: &Verdict) -> String {
     v.lines.join("\n")
 }
 
+#[test_id(tdffb5z)]
+#[test]
+fn the_smoke_install_answers_tailscale_false_and_puts_no_tailscale_on_the_inner_path() {
+    let root = TempDir::new("smoke-no-tailscale");
+    let f = Fake::new();
+    run(&f, &opts(&root)).unwrap();
+    let answers = std::fs::read_to_string(root.join("tmp/answers")).unwrap();
+    assert!(
+        answers.lines().any(|l| l == "tailscale = false"),
+        "{answers}"
+    );
+    assert!(
+        !local::RUN_SCRIPT.contains("tailscale"),
+        "{}",
+        local::RUN_SCRIPT
+    );
+}
+
 // covers: UC-instance-lifecycle-47
 #[test_id(t0h78tz)]
 #[test]

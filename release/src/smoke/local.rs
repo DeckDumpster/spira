@@ -209,23 +209,9 @@ fn build_and_run(h: &dyn Host, a: &LocalArgs) -> u8 {
     .unwrap_or(1)
 }
 
-const RUN_SCRIPT: &str = r#"set -uo pipefail
+pub(super) const RUN_SCRIPT: &str = r#"set -uo pipefail
 cd "$HOME"
-mkdir -p "$HOME/al-stubs"
-cat > "$HOME/al-stubs/tailscale" <<'STUB'
-#!/bin/sh
-case "$1 $2" in
-"ip -4") echo 100.64.0.1 ;;
-"status --json") echo '{"Self":{"DNSName":"smoke.tail0.ts.net."}}' ;;
-"debug prefs") echo '{}' ;;
-*) case "$1" in
-   cert) echo "Access denied: cert access denied; use 'sudo tailscale set --operator=spirauser' to not require root" >&2; exit 1 ;;
-   *) exit 1 ;;
-   esac ;;
-esac
-STUB
-chmod +x "$HOME/al-stubs/tailscale"
-exec env -i HOME="$HOME" USER="${USER:-spirauser}" LANG="${LANG:-C.UTF-8}" PATH="$2:$HOME/al-stubs" \
+exec env -i HOME="$HOME" USER="${USER:-spirauser}" LANG="${LANG:-C.UTF-8}" PATH="$2" \
     XDG_RUNTIME_DIR="${XDG_RUNTIME_DIR:-}" DBUS_SESSION_BUS_ADDRESS="${DBUS_SESSION_BUS_ADDRESS:-}" \
     "$3" smoke --tarball "$1"
 "#;

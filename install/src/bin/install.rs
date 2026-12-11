@@ -244,6 +244,7 @@ fn build_spira_env(dry: bool, home: &str, release_root: Option<&Path>) -> Result
         return Ok(());
     }
     let root = root.expect("a plan to build implies a flake");
+    let tailscale = tailscale_opted_in()?;
     let gc = match gc_plan(
         spira_config::process::cfg("SPIRA_NIX_PROFILE_BIN"),
         spira_config::process::cfg("SPIRA_RUN"),
@@ -267,7 +268,15 @@ fn build_spira_env(dry: bool, home: &str, release_root: Option<&Path>) -> Result
             None
         }
     };
-    build_spira_env_with(dry, home, root, &run_ok, units.as_deref(), gc.as_ref())
+    build_spira_env_with(
+        dry,
+        home,
+        root,
+        tailscale,
+        &run_ok,
+        units.as_deref(),
+        gc.as_ref(),
+    )
 }
 
 use release::spira_env::{collect_nix_garbage, gc_plan, GcPlan, Runner};
@@ -276,13 +285,14 @@ fn build_spira_env_with(
     dry: bool,
     home: &str,
     root: &Path,
+    tailscale: bool,
     run: Runner,
     units: Option<&dyn runtime::units::Units>,
     gc: Option<&GcPlan>,
 ) -> Result<(), String> {
     let out = Path::new(home).join(spira_config::SPIRA_ENV_REL);
     if dry {
-        let target = release::spira_env::target(root);
+        let target = release::spira_env::target(root, tailscale);
         would(&format!("run: nix build {target} -o {}", out.display()));
         would(
             "start nix-collect-garbage as a background unit once the previous spira-env is rooted",
@@ -298,7 +308,12 @@ fn build_spira_env_with(
             }
         })
     };
-    let built = release::spira_env::build(&release::spira_env::Argv(&run), root, Path::new(home))?;
+    let built = release::spira_env::build(
+        &release::spira_env::Argv(&run),
+        root,
+        Path::new(home),
+        tailscale,
+    )?;
     if let Some(old) = built.replaced() {
         let prev = Path::new(home).join(spira_config::SPIRA_ENV_PREV_REL);
         info(&format!(
@@ -2521,10 +2536,14 @@ fn funnel_skipped_off(tailscale: bool) -> Option<&'static str> {
     (!tailscale).then_some("the Funnel phase is skipped: spira.tailscale is false")
 }
 
+fn tailscale_opted_in() -> Result<bool, String> {
+    spira_config::process::cfg("SPIRA_TAILSCALE")
+        .and_then(|v| spira_config::funnel::tailscale_on(&v))
+}
+
 /// Phase 4.9: the Funnel mapping from `/github` to the `forge.changed` listener's loopback port, when the listener is configured.
 fn funnel_phase(dry: bool) -> Result<(), String> {
-    let tailscale = spira_config::process::cfg("SPIRA_TAILSCALE")
-        .and_then(|v| spira_config::funnel::tailscale_on(&v))?;
+    let tailscale = tailscale_opted_in()?;
     if let Some(why) = funnel_skipped_off(tailscale) {
         skip(why);
         return Ok(());
@@ -3131,6 +3150,7 @@ mod nix_gc_tests {
             false,
             &home,
             &f.root,
+            false,
             &runner(&f, "new", &calls, false),
             Some(&*f.units as &dyn Units),
             Some(&f.gc),
@@ -3166,6 +3186,7 @@ mod nix_gc_tests {
             false,
             &home,
             &f.root,
+            false,
             &runner(&f, "old", &calls, false),
             Some(&*f.units as &dyn Units),
             Some(&f.gc),
@@ -3225,6 +3246,7 @@ mod nix_gc_tests {
             true,
             &home,
             &f.root,
+            false,
             &runner(&f, "new", &calls, false),
             Some(&*f.units as &dyn Units),
             Some(&f.gc),
@@ -3244,6 +3266,7 @@ mod nix_gc_tests {
             false,
             &home,
             &f.root,
+            false,
             &runner(&f, "new", &calls, true),
             Some(&*f.units as &dyn Units),
             Some(&f.gc),
@@ -3264,6 +3287,7 @@ mod nix_gc_tests {
             false,
             &home,
             &f.root,
+            false,
             &runner(&f, "new", &calls, false),
             Some(&unscripted as &dyn Units),
             Some(&f.gc),
@@ -3288,12 +3312,44 @@ mod nix_gc_tests {
             false,
             &home,
             &f.root,
+            false,
             &runner(&f, "new", &calls, false),
             Some(&*f.units as &dyn Units),
             Some(&gc),
         )
         .unwrap();
         assert!(f.units.calls().is_empty(), "no binary, no unit");
+    }
+
+    #[test_id(t5ryp44)]
+    #[test]
+    fn the_env_built_carries_tailscale_only_where_spira_tailscale_is_true() {
+        let f = fixture();
+        let home = home_with_env(&f);
+        let built = |tailscale: bool| {
+            let targets = RefCell::new(vec![]);
+            let run = |prog: &str, args: &[&str]| {
+                if prog == "nix" {
+                    targets.borrow_mut().push(args[3].to_string());
+                    let out = args[args.iter().position(|a| *a == "-o").unwrap() + 1];
+                    let dest = f.td.path().join("store/new");
+                    std::fs::create_dir_all(dest.join("bin")).unwrap();
+                    let _ = std::fs::remove_file(out);
+                    std::os::unix::fs::symlink(&dest, out).unwrap();
+                }
+                Ok(())
+            };
+            build_spira_env_with(false, &home, &f.root, tailscale, &run, None, None).unwrap();
+            targets.into_inner()
+        };
+        let [off] = &built(false)[..] else {
+            panic!("one build")
+        };
+        let [on] = &built(true)[..] else {
+            panic!("one build")
+        };
+        assert!(off.ends_with("#spira-env"), "{off}");
+        assert!(on.ends_with("#spira-env-tailscale"), "{on}");
     }
 
     #[test_id(tn0vvay)]
