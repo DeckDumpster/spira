@@ -2034,9 +2034,7 @@ mod tests {
             Composition::Fences
         );
         assert!(fences_only(GateMode::Fences, &Forces::default()));
-        let all = Forces {
-            gate_all: true,
-        };
+        let all = Forces { gate_all: true };
         assert!(!fences_only(GateMode::Fences, &all));
         assert_eq!(
             compose(GateMode::Fences, &all, &ch(&["gate/src/x.rs"]), Ok(&w)).label(),
@@ -2125,9 +2123,7 @@ mod tests {
     fn gate_all_and_a_missing_graph_fall_back_to_suites() {
         let w = ws();
         let rs = ch(&["gate/src/x.rs"]);
-        let f = Forces {
-            gate_all: true,
-        };
+        let f = Forces { gate_all: true };
         assert_eq!(
             compose(GateMode::Unit, &f, &rs, Ok(&w)).label(),
             "suites(gate-all)"
@@ -2735,8 +2731,7 @@ mod tests {
 
     #[test_id(t7xl0o4)]
     #[test]
-    fn a_selection_builds_the_binaries_its_crates_declare_and_tests_only_the_selection(
-    ) {
+    fn a_selection_builds_the_binaries_its_crates_declare_and_tests_only_the_selection() {
         let ws = declared_ws();
         let forces = Forces::default();
         let got = compose(
