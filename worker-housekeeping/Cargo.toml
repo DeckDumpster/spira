@@ -20,7 +20,7 @@ path = "src/main.rs"
 test = false
 
 [features]
-integration = ["deciders/integration", "spira-test-id/integration", "testkit/integration", "runtime/integration", "spira-config/integration", "ports/integration", "spira-otel/integration", "tasks-sweeps/integration", "tasks-sentinel/integration", "hel/integration", "mail/integration", "spira-pub/integration", "spira-store/integration", "store-view/integration", "task-kernel/integration", "state-store-sqlite/integration", "tsd/integration", "install/integration", "reclaim/integration", "ctx-meter/integration"]
+integration = ["deciders/integration", "spira-test-id/integration", "testkit/integration", "runtime/integration", "spira-config/integration", "ports/integration", "spira-otel/integration", "tasks-sentinel/integration", "hel/integration", "mail/integration", "spira-pub/integration", "spira-store/integration", "store-view/integration", "task-kernel/integration", "state-store-sqlite/integration", "tsd/integration", "install/integration", "reclaim/integration", "ctx-meter/integration"]
 
 [dependencies]
 ctx-meter = { path = "../ctx-meter" }
@@ -44,7 +44,6 @@ state-store-sqlite = { path = "../state-store-sqlite" }
 store-view = { path = "../store-view" }
 task-kernel = { path = "../task-kernel" }
 tasks-sentinel = { path = "../tasks-sentinel" }
-tasks-sweeps = { path = "../tasks-sweeps" }
 tsd = { path = "../tsd" }
 
 [target.'cfg(target_os = "linux")'.dependencies]

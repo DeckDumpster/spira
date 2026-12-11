@@ -2811,7 +2811,6 @@ dependencies = [
  "tasks-batcher",
  "tasks-landing",
  "tasks-sentinel",
- "tasks-sweeps",
  "tasks-watch",
  "testkit",
  "tokio",
@@ -3232,41 +3231,6 @@ dependencies = [
  "testkit",
  "tsd",
  "watchtower",
-]
-
-[[package]]
-name = "tasks-sweeps"
-version = "0.1.0"
-dependencies = [
- "bead",
- "ctx-meter",
- "decider",
- "deciders",
- "hel",
- "inotify",
- "install",
- "libc",
- "mail",
- "reclaim",
- "ring",
- "round-vm",
- "runtime",
- "runtime-host",
- "serde",
- "serde_json",
- "sha2",
- "spira-config",
- "spira-otel",
- "spira-pub",
- "spira-store",
- "spira-test-id",
- "spira-world",
- "state-store-sqlite",
- "store-view",
- "task-declaration",
- "task-kernel",
- "testkit",
- "tsd",
 ]
 
 [[package]]
@@ -4134,7 +4098,6 @@ dependencies = [
  "tasks-batcher",
  "tasks-landing",
  "tasks-sentinel",
- "tasks-sweeps",
  "tasks-watch",
  "testenv",
  "testkit",
@@ -4196,7 +4159,6 @@ dependencies = [
  "store-view",
  "task-kernel",
  "tasks-sentinel",
- "tasks-sweeps",
  "tasks-watch",
  "testkit",
  "toml",
@@ -4230,7 +4192,6 @@ dependencies = [
  "store-view",
  "task-kernel",
  "tasks-sentinel",
- "tasks-sweeps",
  "testkit",
  "tsd",
 ]

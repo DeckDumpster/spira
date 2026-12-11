@@ -25,7 +25,7 @@ path = "tests/it/main.rs"
 required-features = ["integration"]
 
 [features]
-integration = ["decider/integration", "deciders/integration", "spira-test-id/integration", "testkit/integration", "runtime/integration", "spira-config/integration", "spira-otel/integration", "spira-store/integration", "tasks-sentinel/integration", "groomer/integration", "mimir-trigger/integration", "store-view/integration", "tasks-watch/integration", "incident/integration", "state-store-sqlite/integration", "tasks-sweeps/integration", "tsd/integration", "runtime-watchers/integration", "spira-runtime/integration", "runtime-host/integration", "task-kernel/integration", "filings-collect/integration", "dwarf/integration", "release/integration", "spira-pub/integration", "mail/integration"]
+integration = ["decider/integration", "deciders/integration", "spira-test-id/integration", "testkit/integration", "runtime/integration", "spira-config/integration", "spira-otel/integration", "spira-store/integration", "tasks-sentinel/integration", "groomer/integration", "mimir-trigger/integration", "store-view/integration", "tasks-watch/integration", "incident/integration", "state-store-sqlite/integration", "tsd/integration", "runtime-watchers/integration", "spira-runtime/integration", "runtime-host/integration", "task-kernel/integration", "filings-collect/integration", "dwarf/integration", "release/integration", "spira-pub/integration", "mail/integration"]
 
 [dependencies]
 mail = { path = "../mail" }
@@ -42,7 +42,6 @@ spira-store = { path = "../spira-store" }
 runtime-watchers = { path = "../runtime-watchers" }
 incident = { path = "../incident" }
 state-store-sqlite = { path = "../state-store-sqlite" }
-tasks-sweeps = { path = "../tasks-sweeps" }
 tsd = { path = "../tsd" }
 groomer = { path = "../groomer" }
 mimir-trigger = { path = "../mimir-trigger" }
