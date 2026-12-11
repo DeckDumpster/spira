@@ -132,12 +132,14 @@ impl Rig {
 #[test_id(tdrh1p4)]
 #[test]
 fn drain_help_prints_the_usage_and_drains_nothing() {
-    let cases: [&[&str]; 5] = [
+    let cases: [&[&str]; 7] = [
         &["drain", "--help"],
         &["drain", "-h"],
         &["drain", "--owner", "o", "--help"],
         &["drain", "--until", "--help"],
         &["drain", "--owner", "-h"],
+        &["drain", "--bogus", "--help"],
+        &["drain", "--timeout", "--help"],
     ];
     for args in cases {
         let rig = Rig::new("drain-help");

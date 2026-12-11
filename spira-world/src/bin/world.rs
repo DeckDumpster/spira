@@ -662,7 +662,7 @@ fn default_drain_timeout() -> Result<u64, String> {
 struct DrainArgs {
     timeout: Option<u64>,
     for_secs: Option<u64>,
-    deadline: Option<u64>,
+    slay: bool,
     reboot: bool,
     until: Option<String>,
     owner: Option<String>,
@@ -700,7 +700,7 @@ fn parse_drain_args(args: &[String]) -> Result<DrainParse, String> {
     let mut out = DrainArgs {
         timeout: None,
         for_secs: None,
-        deadline: None,
+        slay: false,
         reboot: false,
         until: None,
         owner: None,
@@ -722,7 +722,10 @@ fn parse_drain_args(args: &[String]) -> Result<DrainParse, String> {
             "--owner-pid" => out.owner_pid = Some(number_flag(args, i, flag)?),
             "--timeout" => out.timeout = Some(number_flag(args, i, flag)?),
             "--for" => out.for_secs = Some(number_flag(args, i, flag)?),
-            "--deadline" => out.deadline = Some(number_flag(args, i, flag)?),
+            "--deadline" => {
+                out.timeout = Some(number_flag(args, i, flag)?);
+                out.slay = true;
+            }
             other => return Err(format!("unrecognised argument {other:?}")),
         }
         i += 2;
@@ -748,8 +751,8 @@ fn cmd_drain(args: &[String]) -> i32 {
 fn drain(parsed: DrainArgs) -> i32 {
     let ttl = default_drain_timeout().unwrap_or_else(|e| die(&e));
     let for_given = parsed.for_secs.is_some();
-    let dslay = parsed.deadline.is_some();
-    let dtimeout = parsed.deadline.or(parsed.timeout).unwrap_or(ttl);
+    let dslay = parsed.slay;
+    let dtimeout = parsed.timeout.unwrap_or(ttl);
     let dfor = parsed.for_secs.unwrap_or(ttl);
     let reboot = parsed.reboot;
     let until = parsed.until.unwrap_or_default();
