@@ -53,12 +53,84 @@ impl ReleaseState {
     }
 }
 
+/// What the deployment adapter's readiness probe said about a release.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Ready {
+    Yes,
+    No(String),
+}
+
+impl Ready {
+    fn json(&self) -> Value {
+        match self {
+            Ready::Yes => json!({"ready": true}),
+            Ready::No(why) => json!({"ready": false, "reason": why}),
+        }
+    }
+
+    fn from_json(v: &Value) -> Option<Ready> {
+        match v.get("ready")?.as_bool()? {
+            true => Some(Ready::Yes),
+            false => Some(Ready::No(
+                v.get("reason")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default()
+                    .to_string(),
+            )),
+        }
+    }
+}
+
+/// What an undone activation left in force: the release it restored and whether that one is
+/// ready, or that there was none to restore.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Previous {
+    NoRelease,
+    Release { sha: String, ready: Ready },
+}
+
+impl Previous {
+    fn json(&self) -> Value {
+        match self {
+            Previous::NoRelease => json!({"sha": null}),
+            Previous::Release { sha, ready } => {
+                let mut v = ready.json();
+                v["sha"] = json!(sha);
+                v
+            }
+        }
+    }
+
+    fn from_json(v: &Value) -> Option<Previous> {
+        match v.get("sha")? {
+            Value::Null => Some(Previous::NoRelease),
+            Value::String(sha) => Some(Previous::Release {
+                sha: sha.clone(),
+                ready: Ready::from_json(v)?,
+            }),
+            _ => None,
+        }
+    }
+}
+
+/// What a move records besides its reason.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct Detail {
+    pub restarted: Vec<String>,
+    /// The release's own probe outcome; `None` when none was asked.
+    pub ready: Option<Ready>,
+    /// An undone activation's restored release.
+    pub previous: Option<Previous>,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ReleaseEvent {
     pub to: ReleaseState,
     pub reason: String,
     pub at: u64,
     pub restarted: Vec<String>,
+    pub ready: Option<Ready>,
+    pub previous: Option<Previous>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -71,6 +143,12 @@ fn event_json(e: &ReleaseEvent) -> Value {
     let mut v = json!({"to": e.to.as_str(), "reason": e.reason, "at": e.at});
     if !e.restarted.is_empty() {
         v["restarted"] = json!(e.restarted);
+    }
+    if let Some(r) = &e.ready {
+        v["ready"] = r.json();
+    }
+    if let Some(p) = &e.previous {
+        v["previous"] = p.json();
     }
     v
 }
@@ -89,7 +167,7 @@ impl Release {
 
     /// Applies a move, or refuses naming the state the release is in. Nothing is written on a refusal.
     pub fn record(&mut self, to: ReleaseState, reason: &str, at: u64) -> Result<(), String> {
-        self.record_with(to, reason, at, &[])
+        self.record_with(to, reason, at, &Detail::default())
     }
 
     pub fn record_with(
@@ -97,7 +175,7 @@ impl Release {
         to: ReleaseState,
         reason: &str,
         at: u64,
-        restarted: &[String],
+        detail: &Detail,
     ) -> Result<(), String> {
         let ok = match self.state() {
             None => to == ReleaseState::Cut,
@@ -115,7 +193,9 @@ impl Release {
             to,
             reason: reason.into(),
             at,
-            restarted: restarted.to_vec(),
+            restarted: detail.restarted.clone(),
+            ready: detail.ready.clone(),
+            previous: detail.previous.clone(),
         });
         Ok(())
     }
@@ -165,6 +245,8 @@ impl Release {
                             .collect()
                     })
                     .unwrap_or_default(),
+                ready: e.get("ready").and_then(Ready::from_json),
+                previous: e.get("previous").and_then(Previous::from_json),
             });
         }
         Ok(Release { sha, events })
@@ -280,6 +362,21 @@ pub fn enter_with(
     reason: &str,
     restarted: &[String],
 ) -> Result<(), String> {
+    let detail = Detail {
+        restarted: restarted.to_vec(),
+        ..Detail::default()
+    };
+    enter_detailed(state, sha, to, reason, &detail)
+}
+
+/// `enter`, the event also recording `detail`.
+pub fn enter_detailed(
+    state: &Path,
+    sha: &str,
+    to: ReleaseState,
+    reason: &str,
+    detail: &Detail,
+) -> Result<(), String> {
     let mut r = load(state, sha)?.unwrap_or_else(|| Release::new(sha));
     if r.state() == Some(to) || r.state().is_some_and(|from| already_passed(from, to)) {
         return Ok(());
@@ -297,7 +394,7 @@ pub fn enter_with(
             r.record(s, "backfilled: the release predates its record", now)?;
         }
     }
-    r.record_with(to, reason, now, restarted)?;
+    r.record_with(to, reason, now, detail)?;
     save(state, &r)
 }
 
@@ -332,6 +429,8 @@ mod tests {
             reason: "fixture".into(),
             at: 0,
             restarted: Vec::new(),
+            ready: None,
+            previous: None,
         });
         r
     }
@@ -370,6 +469,40 @@ mod tests {
         let old = format!(r#"{{"sha":"{SHA}","events":[{{"to":"cut","reason":"x","at":5}}]}}"#);
         let r = Release::from_json(&old).unwrap();
         assert_eq!(r.events[0].restarted, Vec::<String>::new());
+    }
+
+    #[test_id(t0fkdu5)]
+    #[test]
+    fn a_probe_outcome_and_a_restored_release_read_back_and_a_malformed_one_is_dropped() {
+        let t = testkit::TempDir::new("machine-ready");
+        enter(t.path(), SHA, Published, "p").unwrap();
+        let detail = Detail {
+            ready: Some(Ready::No("queue full".into())),
+            previous: Some(Previous::Release {
+                sha: "b".repeat(40),
+                ready: Ready::Yes,
+            }),
+            ..Detail::default()
+        };
+        enter_detailed(t.path(), SHA, RolledBack, "failed", &detail).unwrap();
+        let r = load(t.path(), SHA).unwrap().unwrap();
+        let last = r.events.last().unwrap();
+        assert_eq!(
+            (&last.ready, &last.previous),
+            (&detail.ready, &detail.previous)
+        );
+        let none = Detail {
+            previous: Some(Previous::NoRelease),
+            ..Detail::default()
+        };
+        let mut r = Release::new(SHA);
+        r.record_with(Cut, "c", 1, &none).unwrap();
+        let back = Release::from_json(&r.to_json().to_string()).unwrap();
+        assert_eq!(back.events[0].previous, Some(Previous::NoRelease));
+        let bad = format!(
+            r#"{{"sha":"{SHA}","events":[{{"to":"cut","reason":"x","at":5,"ready":{{"ready":"maybe"}}}}]}}"#
+        );
+        assert_eq!(Release::from_json(&bad).unwrap().events[0].ready, None);
     }
 
     #[test_id(tgh7esx)]

@@ -69,6 +69,9 @@ pub struct Registered {
     pub deploy_adapter: String,
     /// Why `deploy_adapter` could not be read, when it could not.
     pub deploy_adapter_refusal: String,
+    pub deploy_ready_secs: String,
+    /// Why `deploy_ready_secs` could not be read, when it could not.
+    pub deploy_ready_secs_refusal: String,
     /// Why `broker_socket` could not be read, when it could not.
     pub broker_socket_refusal: String,
 }
@@ -100,6 +103,9 @@ pub struct Config {
     pub deploy_adapter: String,
     /// Why `deploy_adapter` could not be read, when it could not: an activation then refuses.
     pub deploy_adapter_refusal: String,
+    /// `SPIRA_DEPLOY_READY_SECS` as read, and why it could not be: an activation under an adapter then refuses.
+    pub deploy_ready_secs: String,
+    pub deploy_ready_secs_refusal: String,
     /// `spira.hotfix_alert_hours` from the host config document — `SPIRA_HOTFIX_ALERT_HOURS`
     /// is not a registered key, so this one field is still read from the typed document
     /// rather than `cfg_parse` (see [`Config::hotfix_alert_hours`]).
@@ -155,6 +161,7 @@ impl Config {
         let broker_socket = cfg(spira_config::broker::SOCKET_KEY);
         // An active registry older than the key refuses it; only a switch needs the answer.
         let deploy_adapter = cfg(crate::deploy::KEY);
+        let deploy_ready_secs = cfg(crate::deploy::READY_KEY);
         let reg = Registered {
             releases: cfg("SPIRA_RELEASES")?,
             run: cfg("SPIRA_RUN")?,
@@ -176,6 +183,12 @@ impl Config {
             repo_map: cfg("SPIRA_REPO_MAP")?,
             deploy_adapter_refusal: deploy_adapter.as_ref().err().cloned().unwrap_or_default(),
             deploy_adapter: deploy_adapter.unwrap_or_default(),
+            deploy_ready_secs_refusal: deploy_ready_secs
+                .as_ref()
+                .err()
+                .cloned()
+                .unwrap_or_default(),
+            deploy_ready_secs: deploy_ready_secs.unwrap_or_default(),
             // An active registry older than the key refuses it. That must not refuse every
             // release command: only placing the broker's config needs it, and says why.
             broker_socket_refusal: broker_socket.as_ref().err().cloned().unwrap_or_default(),
@@ -250,6 +263,8 @@ impl Config {
             broker_socket_refusal: reg.broker_socket_refusal.clone(),
             deploy_adapter: reg.deploy_adapter.clone(),
             deploy_adapter_refusal: reg.deploy_adapter_refusal.clone(),
+            deploy_ready_secs: reg.deploy_ready_secs.clone(),
+            deploy_ready_secs_refusal: reg.deploy_ready_secs_refusal.clone(),
             hotfix_alert_hours_toml,
             lc_system_mode: false,
         })
@@ -267,10 +282,13 @@ impl Config {
 
     /// `$SPIRA_RUN/release`, where the history and the hotfix record live.
     pub fn state_dir(&self) -> Result<PathBuf, String> {
-        self.run.as_ref().map(|r| r.join("release")).ok_or_else(|| {
-            "no run directory: pass --run, or set spira.run (SPIRA_RUN) in the config file"
-                .to_string()
-        })
+        self.run
+            .as_deref()
+            .map(crate::deploy::state_dir)
+            .ok_or_else(|| {
+                "no run directory: pass --run, or set spira.run (SPIRA_RUN) in the config file"
+                    .to_string()
+            })
     }
 
     /// A non-registered ambient key (`DOLT`, `PATH` via [`Config::which`],

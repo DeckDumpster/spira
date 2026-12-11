@@ -379,6 +379,31 @@ impl Git for RealGit {
             c
         })
     }
+    fn remote_tip(
+        &self,
+        repo: &Path,
+        remote: &str,
+        branch: &str,
+    ) -> Result<Option<String>, String> {
+        let o = git(repo)
+            .args(["ls-remote", "--exit-code", remote])
+            .arg(format!("refs/heads/{branch}"))
+            .stdin(Stdio::null())
+            .counted()
+            .output()
+            .map_err(|e| e.to_string())?;
+        match o.status.code() {
+            Some(0) => Ok(String::from_utf8_lossy(&o.stdout)
+                .split_whitespace()
+                .next()
+                .map(str::to_string)),
+            Some(2) => Ok(None),
+            _ => Err(format!(
+                "ls-remote {remote} {branch}: {}",
+                String::from_utf8_lossy(&o.stderr).trim()
+            )),
+        }
+    }
     fn log_range(&self, repo: &Path, range: &str) -> Result<Vec<RangeCommit>, String> {
         let o = git(repo)
             .args(["log", "-z", "--format=%H%x1f%P%x1f%s", range])
@@ -1196,6 +1221,35 @@ impl Lib for RealLib {
         )
         .stderr(Stdio::null()))
     }
+    fn push_leased(
+        &self,
+        path: &Path,
+        remote: &str,
+        refspec: &str,
+        branch: &str,
+        expect: &str,
+    ) -> Result<(), String> {
+        let o = crate::ops::helpers::git_push_cmd(
+            path,
+            &[
+                "-q".to_string(),
+                format!("--force-with-lease=refs/heads/{branch}:{expect}"),
+                remote.to_string(),
+                refspec.to_string(),
+            ],
+        )
+        .stdin(Stdio::null())
+        .counted()
+        .output()
+        .map_err(|e| e.to_string())?;
+        if o.status.success() {
+            return Ok(());
+        }
+        Err(format!(
+            "push {refspec} to {remote}: {}",
+            String::from_utf8_lossy(&o.stderr).trim()
+        ))
+    }
     fn rebase(&self, branch: &str, onto: &str, path: &Path, name: &str) -> Result<(), String> {
         let (rc, why) = self.answer(
             Op::Rebase,
@@ -1416,6 +1470,26 @@ impl Drop for HeldBuild {
 
 pub struct RealScripts {
     pub home: PathBuf,
+}
+
+/// The deny list as of `at`, from the test registry.
+pub fn deny_list_snapshot(at: u64) -> Result<String, String> {
+    let bin = spira_config::release_env::tool("test-registry")?;
+    // FORK-EDGE: machine leg test-registry (deny-list snapshot at the round's first pass)
+    let out = spira_config::bounded::bounded(&bin)
+        .args(["deny-list", "--at", &at.to_string()])
+        .stdin(Stdio::null())
+        .output()
+        .map_err(|e| format!("{bin} deny-list: {e}"))?;
+    if out.status.success() {
+        return Ok(String::from_utf8_lossy(&out.stdout).into_owned());
+    }
+    Err(format!(
+        "{bin} deny-list --at {at} exited {}: {}{}",
+        out.status.code().unwrap_or(-1),
+        String::from_utf8_lossy(&out.stdout).trim(),
+        String::from_utf8_lossy(&out.stderr).trim()
+    ))
 }
 
 impl Scripts for RealScripts {
@@ -1672,13 +1746,15 @@ impl Scripts for RealScripts {
     fn own_unit_restarted_by(&self, rel: &Path) -> Option<String> {
         let cgroup = std::fs::read_to_string(format!("{}/cgroup", system_paths::PROC_SELF)).ok()?;
         let unit = unit_of_cgroup(&cgroup)?;
-        match spira_config::process::cfg("SPIRA_INSTANCE")
+        let instance = spira_config::process::cfg("SPIRA_INSTANCE")
             .ok()
-            .filter(|i| !i.is_empty())
-        {
-            Some(instance) => release::units::is_shipped_by(rel, &instance, &unit).then_some(unit),
-            None => Some(unit),
-        }
+            .filter(|i| !i.is_empty());
+        restarted_unit(
+            release::deploy::expected_here(),
+            rel,
+            instance.as_deref(),
+            unit,
+        )
     }
     /// A unit that is `Absent` was collected on exit: its exit is unknown, so rc is 0 and the log
     /// is `err`; `deploy::activate_once` decides from `<releases>/current`.
@@ -1790,6 +1866,7 @@ impl Scripts for RealScripts {
         host_only: bool,
         only: Option<&str>,
         lint_batch: Option<&str>,
+        pass: Option<&str>,
     ) -> RunOut {
         run_round_vm(
             tree,
@@ -1801,25 +1878,11 @@ impl Scripts for RealScripts {
             deny_list,
             host_only,
             only,
+            pass,
         )
     }
     fn deny_list(&self, at: u64) -> Result<String, String> {
-        let bin = spira_config::release_env::tool("test-registry")?;
-        // FORK-EDGE: machine leg test-registry (deny-list snapshot at the round's first pass)
-        let out = spira_config::bounded::bounded(&bin)
-            .args(["deny-list", "--at", &at.to_string()])
-            .stdin(Stdio::null())
-            .output()
-            .map_err(|e| format!("{bin} deny-list: {e}"))?;
-        if out.status.success() {
-            return Ok(String::from_utf8_lossy(&out.stdout).into_owned());
-        }
-        Err(format!(
-            "{bin} deny-list --at {at} exited {}: {}{}",
-            out.status.code().unwrap_or(-1),
-            String::from_utf8_lossy(&out.stdout).trim(),
-            String::from_utf8_lossy(&out.stderr).trim()
-        ))
+        deny_list_snapshot(at)
     }
     fn clear_landed(&self, beads: &[String]) -> Result<Vec<String>, String> {
         let bin = spira_config::release_env::tool("test-registry")?;
@@ -1899,6 +1962,7 @@ impl Scripts for RealScripts {
         wall_secs: u64,
         handle: &Path,
         deny_list: &Path,
+        pass: Option<&str>,
     ) -> RunOut {
         run_round_vm(
             tree,
@@ -1917,7 +1981,47 @@ impl Scripts for RealScripts {
             Some(deny_list),
             false,
             None,
+            pass,
         )
+    }
+    fn executor_context(&self, repo: &str) -> Option<ExecutorContext> {
+        spira_config::round_executor::read(repo).ok().flatten()?;
+        let driver = spira_config::release_env::tool("round-vm")
+            .ok()
+            .and_then(|bin| {
+                // FORK-EDGE: machine leg round-vm (driver)
+                stdout_of(Command::new(bin).arg("driver"))
+            })
+            .map(|t| t.lines().collect::<Vec<_>>().join(";"))
+            .unwrap_or_else(|| "unreadable".into());
+        let policy = match spira_config::check_policy::read(repo) {
+            Ok(Some(p)) => p.identity(),
+            Ok(None) => "none".into(),
+            Err(e) => format!("unreadable: {e}"),
+        };
+        Some(ExecutorContext { driver, policy })
+    }
+    fn end_executor_pass(&self, repo: &str, pass: &str, ack: bool) -> Result<(), String> {
+        let bin = spira_config::release_env::tool("round-vm")?;
+        // batch-job: the adapter reaches another host; bounded by its own deadline here
+        // FORK-EDGE: machine leg round-vm (end-pass)
+        let mut cmd = spira_config::bounded::bounded_for(&bin, "120s");
+        cmd.args(["end-pass", "--repo", repo, "--pass", pass]);
+        if ack {
+            cmd.arg("--ack");
+        }
+        let out = cmd
+            .stdin(Stdio::null())
+            .output()
+            .map_err(|e| format!("{bin} end-pass: {e}"))?;
+        match out.status.code() {
+            Some(0) => Ok(()),
+            code => Err(format!(
+                "{bin} end-pass exited {}: {}",
+                code.unwrap_or(-1),
+                String::from_utf8_lossy(&out.stderr).trim()
+            )),
+        }
     }
     #[allow(clippy::too_many_arguments)]
     fn policy_round_vm(
@@ -1951,6 +2055,7 @@ impl Scripts for RealScripts {
             handle,
             Some(deny_list),
             false,
+            None,
             None,
         )
     }
@@ -2114,6 +2219,7 @@ fn run_round_vm(
     deny_list: Option<&Path>,
     host_only: bool,
     only: Option<&str>,
+    pass: Option<&str>,
 ) -> RunOut {
     // batch-job: round-vm enforces the cap itself, on the suites alone; this is its hang guard
     // FORK-EDGE: machine leg round-vm (certify)
@@ -2146,6 +2252,7 @@ fn run_round_vm(
                 .flatten(),
         )
         .args(only.iter().flat_map(|o| ["--only", *o]))
+        .args(pass.iter().flat_map(|p| ["--pass-id", *p]))
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -5192,6 +5299,27 @@ fn await_detached(
     }
 }
 
+/// `unit` when activating the release at `rel` restarts it. A host that names a deployment
+/// adapter restarts the units its recorded plan placed; when that plan cannot be read the unit is
+/// assumed restarted, which runs the activation apart from it, never answered from the built-in
+/// manifest.
+fn restarted_unit(
+    expected: Result<release::deploy::Expected, String>,
+    rel: &Path,
+    instance: Option<&str>,
+    unit: String,
+) -> Option<String> {
+    match (expected, instance) {
+        (Err(_), _) | (Ok(release::deploy::Expected::Builtin), None) => Some(unit),
+        (Ok(release::deploy::Expected::Planned(record)), _) => {
+            record.has_unit(&unit).then_some(unit)
+        }
+        (Ok(release::deploy::Expected::Builtin), Some(instance)) => {
+            release::units::is_shipped_by(rel, instance, &unit).then_some(unit)
+        }
+    }
+}
+
 /// The service or scope a `/proc/<pid>/cgroup` text places its process in: the last path
 /// component of the unified-hierarchy line that names one.
 fn unit_of_cgroup(cgroup: &str) -> Option<String> {
@@ -5217,5 +5345,60 @@ mod live_mends_tests {
         );
         assert!(parse_live_mends(r#"[{"pass":2}]"#).is_err());
         assert!(parse_live_mends("not json").is_err());
+    }
+}
+
+#[cfg(test)]
+mod restarted_unit_tests {
+    use super::restarted_unit;
+    use release::deploy::{self, Entry, Expected, Kind, Plan, Record};
+
+    #[test_id(tgmidmy)]
+    #[test]
+    fn a_plan_only_service_is_restarted_by_an_activation_and_a_built_in_one_is_not_on_such_a_host()
+    {
+        let dir = testkit::TempDir::new("restarted-unit");
+        let rel = dir.join("rel");
+        std::fs::create_dir_all(rel.join("systemd")).unwrap();
+        std::fs::write(rel.join("systemd/spira-extra.service"), "[Service]\n").unwrap();
+        let (state, adapter) = (dir.join("run/release"), dir.join("adapter"));
+        std::fs::create_dir_all(&state).unwrap();
+        testkit::write_exe(&adapter, "#!/bin/sh\nexit 1\n");
+        let plan = Plan {
+            entries: vec![Entry {
+                path: dir.join("u/shop-web.service"),
+                kind: Kind::Unit,
+                content: String::new(),
+                mode: 0o644,
+                enabled: true,
+            }],
+        };
+        Record::of_plan(&plan).save(&state).unwrap();
+        let named = adapter.display().to_string();
+        let ask = |expected: Result<Expected, String>, unit: &str| {
+            restarted_unit(expected, &rel, Some("prod"), unit.to_string())
+        };
+
+        assert_eq!(
+            ask(Ok(Expected::Builtin), "shop-web.service"),
+            None,
+            "positive control: the built-in manifest does not know the unit"
+        );
+        assert_eq!(
+            ask(Ok(Expected::Builtin), "spira-extra-prod.service").as_deref(),
+            Some("spira-extra-prod.service")
+        );
+        let planned = || deploy::expected(&named, &state);
+        assert_eq!(
+            ask(planned(), "shop-web.service").as_deref(),
+            Some("shop-web.service")
+        );
+        assert_eq!(ask(planned(), "spira-extra-prod.service"), None);
+        std::fs::remove_file(state.join("deployed")).unwrap();
+        assert_eq!(
+            ask(planned(), "spira-extra-prod.service").as_deref(),
+            Some("spira-extra-prod.service"),
+            "a plan that cannot be read is not answered from the built-in manifest"
+        );
     }
 }

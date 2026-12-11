@@ -15,7 +15,16 @@ verb=$1; shift
 while [ $# -gt 0 ]; do
   case $1 in --*) eval "a_$(echo "${1#--}" | tr - _)=\$2"; shift 2 ;; *) shift ;; esac
 done
+finish_pass() {
+  cd "$EX/work"
+  d=round-work/.runtime/spira/batch-results
+  mkdir -p $d; echo ok > $d/a.result
+  echo "runner said this" > round-runner.out
+  echo "the pass log of $a_round" > round-pass.log
+  echo "finished 0" > "$p/state"
+}
 echo "$verb $a_name $a_path $a_tag" >> "$EX/calls"
+[ -n "$a_round" ] && echo "$verb $a_round" >> "$EX/pass-calls"
 [ -e "$EX/down-at-$verb" ] && { echo "no route to the executor" >&2; exit 69; }
 case $verb in
 driver) [ -e "$EX/driver" ] || exit 1; cat "$EX/driver" ;;
@@ -34,7 +43,23 @@ run)
     n=0; while [ ! -e "$EX/fetched-during-run" ] && [ ! -e "$EX/stopped" ] && [ $n -lt 600 ]; do n=$((n+1)); sleep 0.05; done
   fi
   rm -f "$EX/running" ;;
-stop) touch "$EX/stopped" ;;
+stop) touch "$EX/stopped"; [ -e "$EX/passes/$a_round/started" ] && echo stopped > "$EX/passes/$a_round/state" ;;
+start)
+  p="$EX/passes/$a_round"
+  [ -e "$p/started" ] && exit 0
+  mkdir -p "$p"; cat > "$p/job.json"; touch "$p/started"
+  echo "$a_round" >> "$EX/suite-runs"
+  echo running > "$p/state"
+  [ -e "$EX/hold-pass" ] || finish_pass
+  [ -e "$EX/start-reply-lost" ] && exit 69 ;;
+status)
+  p="$EX/passes/$a_round"
+  [ -e "$p/started" ] || { echo unknown; exit 0; }
+  [ "$(cat "$p/state")" = running ] && [ -e "$EX/finish-pass" ] && finish_pass
+  cat "$p/state" ;;
+ack)
+  touch "$EX/acked-$a_round"
+  rm -rf "$EX/passes/$a_round" "$EX/work/round-work" "$EX/work/round-runner.out" "$EX/work/round-pass.log" ;;
 attr)
   [ -e "$EX/attr-exits-255" ] && exit 255
   cat > "$EX/attr-$a_name.json"
@@ -193,6 +218,10 @@ impl Fixture {
     }
 
     fn run(&self, extra: &[&str]) -> Output {
+        self.run_command(extra).output().unwrap()
+    }
+
+    fn run_command(&self, extra: &[&str]) -> Command {
         let (tree, results) = (self.tree(), self.results());
         let mut args = vec![
             "run",
@@ -205,8 +234,47 @@ impl Fixture {
             results.to_str().unwrap(),
         ];
         args.extend_from_slice(extra);
-        self.round_vm(&args)
+        self.command(&args)
     }
+
+    fn suite_invocations(&self) -> usize {
+        std::fs::read_to_string(self.executor().join("suite-runs"))
+            .map(|t| t.lines().count())
+            .unwrap_or(0)
+    }
+
+    fn pass_calls(&self, verb: &str, pass: &str) -> usize {
+        std::fs::read_to_string(self.executor().join("pass-calls"))
+            .unwrap_or_default()
+            .lines()
+            .filter(|l| *l == format!("{verb} {pass}"))
+            .count()
+    }
+
+    /// A pass held running on the executor, started by a controller that is then killed.
+    fn dispatched_then_controller_killed(&self, pass: &str) {
+        put(&self.executor(), "hold-pass");
+        let mut child = self
+            .run_command(&["--pass-id", pass])
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+            .unwrap();
+        wait_for(&self.executor().join("suite-runs"));
+        child.kill().unwrap();
+        child.wait().unwrap();
+    }
+}
+
+/// Waits for the marker `path` that the system under test leaves; the cap only bounds a hang.
+fn wait_for(path: &Path) {
+    for _ in 0..1200 {
+        if path.exists() {
+            return;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50)); // clock-safe: caps a wait for the named marker
+    }
+    panic!("{} never appeared", path.display());
 }
 
 fn installed_driver() -> String {
@@ -615,4 +683,194 @@ fn an_executor_unreachable_at_the_driver_check_is_unreachable_not_incompatible()
         "{}",
         said(&out)
     );
+}
+
+const PASS: &str = "round-7.p1";
+
+fn ready(name: &str) -> Fixture {
+    let f = Fixture::new(name);
+    put(&f.executor().join("images"), &f.tag());
+    f
+}
+
+#[test_id(t5kvc3a)]
+#[test]
+fn a_pass_that_finished_while_the_controller_was_gone_is_collected_and_the_suite_ran_once() {
+    let f = ready("exec-recover-finished");
+    f.dispatched_then_controller_killed(PASS);
+    put(&f.executor(), "finish-pass");
+    let out = f.run(&["--pass-id", PASS]);
+    assert_eq!(out.status.code(), Some(0), "{}", said(&out));
+    assert_eq!(f.suite_invocations(), 1, "{}", f.calls());
+    assert_eq!(f.pass_calls("start", PASS), 1);
+    assert!(f.results().join("a.result").is_file(), "{}", said(&out));
+    assert!(f.results().join("runner.out").is_file(), "{}", said(&out));
+    assert!(
+        said(&out).contains(&format!("the pass log of {PASS}")),
+        "{}",
+        said(&out)
+    );
+    let prepares = f
+        .calls()
+        .lines()
+        .filter(|l| l.starts_with("prepare"))
+        .count();
+    assert_eq!(
+        prepares,
+        1,
+        "the recovered pass was prepared again: {}",
+        f.calls()
+    );
+}
+
+#[test_id(th6jr6d)]
+#[test]
+fn a_pass_still_running_at_the_restart_is_attached_to_and_the_suite_ran_once() {
+    let f = ready("exec-recover-running");
+    f.dispatched_then_controller_killed(PASS);
+    let mut child = f
+        .run_command(&["--pass-id", PASS])
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .unwrap();
+    wait_for_status_calls(&f, 2);
+    put(&f.executor(), "finish-pass");
+    assert_eq!(child.wait().unwrap().code(), Some(0));
+    assert_eq!(f.suite_invocations(), 1);
+    assert_eq!(f.pass_calls("start", PASS), 1);
+    assert!(f.results().join("a.result").is_file());
+}
+
+fn wait_for_status_calls(f: &Fixture, n: usize) {
+    for _ in 0..1200 {
+        if f.pass_calls("status", PASS) >= n {
+            return;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50)); // clock-safe: caps a wait for the named marker
+    }
+    panic!("the restarted controller never asked for the pass's status");
+}
+
+#[test_id(tvjnf0b)]
+#[test]
+fn a_start_whose_reply_was_lost_is_not_started_again_and_the_pass_is_collected() {
+    let f = ready("exec-recover-lost-reply");
+    put(&f.executor(), "start-reply-lost");
+    let out = f.run(&["--pass-id", PASS]);
+    assert_eq!(out.status.code(), Some(2), "{}", said(&out));
+    assert!(
+        f.results().join("runner.unavailable").is_file(),
+        "{}",
+        said(&out)
+    );
+    std::fs::remove_file(f.executor().join("start-reply-lost")).unwrap();
+    let out = f.run(&["--pass-id", PASS]);
+    assert_eq!(out.status.code(), Some(0), "{}", said(&out));
+    assert_eq!(f.suite_invocations(), 1);
+    assert!(f.results().join("a.result").is_file());
+}
+
+#[test_id(tbkmnfc)]
+#[test]
+fn an_unreachable_executor_gives_no_verdict_and_the_same_pass_is_collected_once_it_answers() {
+    let f = ready("exec-recover-down");
+    f.dispatched_then_controller_killed(PASS);
+    put(&f.executor(), "finish-pass");
+    put(&f.executor(), "down-at-driver");
+    let out = f.run(&["--pass-id", PASS]);
+    assert_eq!(out.status.code(), Some(2), "{}", said(&out));
+    assert!(
+        f.results().join("runner.unavailable").is_file(),
+        "{}",
+        said(&out)
+    );
+    assert!(!f.results().join("a.result").exists());
+    std::fs::remove_file(f.executor().join("down-at-driver")).unwrap();
+    let out = f.run(&["--pass-id", PASS]);
+    assert_eq!(out.status.code(), Some(0), "{}", said(&out));
+    assert!(!f.results().join("runner.unavailable").exists());
+    assert_eq!(f.suite_invocations(), 1);
+    assert!(f.pass_calls("status", PASS) >= 1);
+    assert_eq!(f.pass_calls("start", PASS), 1);
+}
+
+#[test_id(tm7paqp)]
+#[test]
+fn collecting_a_finished_pass_again_before_it_is_acknowledged_gives_the_same_single_result() {
+    let f = ready("exec-recover-unacked");
+    let first = f.run(&["--pass-id", PASS]);
+    assert_eq!(first.status.code(), Some(0), "{}", said(&first));
+    let kept = std::fs::read_to_string(f.results().join("a.result")).unwrap();
+    std::fs::remove_dir_all(f.results()).unwrap();
+    let again = f.run(&["--pass-id", PASS]);
+    assert_eq!(again.status.code(), Some(0), "{}", said(&again));
+    assert_eq!(
+        std::fs::read_to_string(f.results().join("a.result")).unwrap(),
+        kept
+    );
+    assert_eq!(f.suite_invocations(), 1);
+    assert!(
+        !f.executor().join(format!("acked-{PASS}")).exists(),
+        "a pass is released only when the controller acknowledges it"
+    );
+}
+
+#[test_id(t3gllys)]
+#[test]
+fn an_acknowledged_pass_leaves_nothing_kept_and_an_unreachable_release_is_made_when_it_answers() {
+    let f = ready("exec-ack");
+    let out = f.run(&["--pass-id", PASS]);
+    assert_eq!(out.status.code(), Some(0), "{}", said(&out));
+    put(&f.executor(), "down-at-ack");
+    let ack = |pass: &str| f.round_vm(&["end-pass", "--repo", REPO, "--pass", pass, "--ack"]);
+    let out = ack(PASS);
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "an owed release is not a failure: {}",
+        said(&out)
+    );
+    assert!(f.executor().join(format!("passes/{PASS}")).exists());
+    std::fs::remove_file(f.executor().join("down-at-ack")).unwrap();
+    let out = ack("another");
+    assert_eq!(out.status.code(), Some(0), "{}", said(&out));
+    assert!(
+        f.executor().join(format!("acked-{PASS}")).exists(),
+        "{}",
+        f.calls()
+    );
+    assert!(!f.executor().join(format!("passes/{PASS}")).exists());
+    assert!(!f.executor().join("work/round-work").exists());
+}
+
+#[test_id(td6dtkb)]
+#[test]
+fn ending_a_running_pass_stops_it_and_leaves_no_kept_results_on_the_executor() {
+    let f = ready("exec-end-running");
+    f.dispatched_then_controller_killed(PASS);
+    let out = f.round_vm(&["end-pass", "--repo", REPO, "--pass", PASS]);
+    assert_eq!(out.status.code(), Some(0), "{}", said(&out));
+    assert!(f.executor().join("stopped").exists());
+    assert!(f.executor().join(format!("acked-{PASS}")).exists());
+    assert!(!f.executor().join(format!("passes/{PASS}")).exists());
+}
+
+#[test_id(t8giuq8)]
+#[test]
+fn a_pass_the_controller_ended_with_a_signal_is_left_running_on_the_executor() {
+    let f = ready("exec-signal");
+    put(&f.executor(), "hold-pass");
+    let mut child = f
+        .run_command(&["--pass-id", PASS])
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .unwrap();
+    wait_for(&f.executor().join("suite-runs"));
+    // SAFETY: signals a child this test spawned
+    unsafe { libc::kill(child.id() as i32, libc::SIGTERM) };
+    child.wait().unwrap();
+    assert!(!f.executor().join("stopped").exists(), "{}", f.calls());
+    assert_eq!(f.pass_calls("stop", PASS), 0);
 }

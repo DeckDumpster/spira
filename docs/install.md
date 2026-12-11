@@ -37,6 +37,15 @@ from anywhere else.
 - For development, `bwrap` and `podman`: where AppArmor restricts user namespaces, only the binaries its
   profiles name may create them, and a `/nix/store` copy has no profile.
 
+**The container backend.** `SPIRA_CONTAINER_BACKEND` is `podman` (the shipped value) or `docker`. With `docker`,
+`SPIRA_DOCKER_HOST` names the daemon: a `unix://` URL with an absolute path, such as
+`unix:///run/user/1000/docker.sock`. `DOCKER_HOST`, `DOCKER_CONTEXT` and the Docker client's own configuration never
+choose the daemon. The client comes from `flake.nix`; the daemon is the host's, because it needs your user's cgroup v2
+delegation and subuid ranges. It must be rootless, run under cgroup v2 with systemd so the CPU and pids limits are
+enforced (Docker ignores them otherwise), and be able to mount an overlay filesystem in its user namespace. A run on a
+daemon that is missing, not rootless or cannot enforce the limits ends `VERDICT FAULT rc=2 reason=container-backend`
+and names the cause; Podman is never tried instead. The fixture container (`testenv container …`) runs on Podman only.
+
 **Programs only test fixtures use.** `flake.nix`'s separate `spira-dev-env` supplies `bd`. `bd-embedded` is a
 CGO build of `bd` that you put on `PATH` under that name, and `bdsim` is built from this tree.
 

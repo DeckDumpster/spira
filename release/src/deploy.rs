@@ -3,6 +3,7 @@
 //! documented in `release/README.md` ("Deployment adapter").
 
 use crate::fsutil;
+use crate::machine::Ready;
 use crate::systemctl::Systemctl;
 use serde_json::{json, Value};
 use std::collections::BTreeSet;
@@ -10,8 +11,10 @@ use std::fs;
 use std::io::Write as _;
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Component, Path, PathBuf};
+use std::time::Duration;
 
 pub const KEY: &str = "SPIRA_DEPLOY_ADAPTER";
+pub const READY_KEY: &str = "SPIRA_DEPLOY_READY_SECS";
 const CONFIG_KEY: &str = "spira.deploy_adapter";
 const RECORD: &str = "deployed";
 const DEADLINE: &str = "60";
@@ -105,10 +108,47 @@ impl Request<'_> {
     }
 }
 
-/// Runs `<program> render`. A seam so a test can answer without a process.
+/// What the adapter's readiness probe is told: one JSON object on stdin.
+pub struct ReadyRequest<'a> {
+    pub sha: &'a str,
+    pub release: &'a Path,
+    pub instance: &'a str,
+    pub units: &'a [String],
+}
+
+impl ReadyRequest<'_> {
+    fn json(&self) -> String {
+        json!({
+            "sha": self.sha,
+            "release": self.release,
+            "instance": self.instance,
+            "units": self.units,
+        })
+        .to_string()
+    }
+}
+
+/// Runs `<program> render` and `<program> ready`. A seam so a test can answer without a process.
 pub trait Adapter {
     /// The adapter's stdout when it exits 0; otherwise why not, without its stdout.
     fn render(&self, program: &Path, request: &str) -> Result<String, String>;
+
+    /// `Ok` when `<program> ready` exits 0 within `deadline`; otherwise why not: the last line it
+    /// wrote to stderr, that it overran, or that it could not be run.
+    fn ready(&self, program: &Path, request: &str, deadline: Duration) -> Result<(), String>;
+}
+
+/// Asks the adapter whether the release is ready; every way of not being so is a reason.
+pub fn ready(
+    adapter: &dyn Adapter,
+    program: &Path,
+    request: &ReadyRequest,
+    deadline: Duration,
+) -> Ready {
+    match adapter.ready(program, &request.json(), deadline) {
+        Ok(()) => Ready::Yes,
+        Err(why) => Ready::No(why),
+    }
 }
 
 pub struct RealAdapter {
@@ -125,22 +165,7 @@ impl Default for RealAdapter {
 
 impl Adapter for RealAdapter {
     fn render(&self, program: &Path, request: &str) -> Result<String, String> {
-        // batch-job: the adapter's render, bounded by the adapter deadline
-        let mut cmd = spira_config::bounded::bounded_for(program, &self.deadline_secs);
-        cmd.arg("render")
-            .stdin(std::process::Stdio::piped())
-            .stdout(std::process::Stdio::piped())
-            .stderr(std::process::Stdio::piped())
-            .kill_tree();
-        let mut child = cmd
-            .spawn()
-            .map_err(|e| format!("cannot run {}: {e}", program.display()))?;
-        if let Some(mut stdin) = child.stdin.take() {
-            let _ = stdin.write_all(request.as_bytes());
-        }
-        let out = child
-            .wait_with_output()
-            .map_err(|e| format!("cannot read the answer of {}: {e}", program.display()))?;
+        let out = Self::run(program, "render", &self.deadline_secs, request)?;
         match out.status.code() {
             Some(0) => Ok(String::from_utf8_lossy(&out.stdout).into_owned()),
             Some(spira_config::bounded::EXIT_DEADLINE) => Err(format!(
@@ -156,6 +181,59 @@ impl Adapter for RealAdapter {
             )),
         }
     }
+
+    fn ready(&self, program: &Path, request: &str, deadline: Duration) -> Result<(), String> {
+        let secs = deadline.as_secs_f64();
+        let out = Self::run(program, "ready", &format!("{secs}s"), request)?;
+        match out.status.code() {
+            Some(0) => Ok(()),
+            Some(spira_config::bounded::EXIT_DEADLINE) => Err(format!(
+                "{} ready overran its deadline of {secs} s",
+                program.display()
+            )),
+            _ => Err(last_line(&String::from_utf8_lossy(&out.stderr))),
+        }
+    }
+}
+
+impl RealAdapter {
+    fn run(
+        program: &Path,
+        verb: &str,
+        deadline: &str,
+        request: &str,
+    ) -> Result<std::process::Output, String> {
+        // batch-job: the adapter's own wait, bounded by the deadline passed in
+        let mut cmd = spira_config::bounded::bounded_for(program, deadline);
+        cmd.arg(verb)
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped())
+            .kill_tree();
+        let mut child = cmd
+            .spawn()
+            .map_err(|e| format!("cannot run {} {verb}: {e}", program.display()))?;
+        if let Some(mut stdin) = child.stdin.take() {
+            let _ = stdin.write_all(request.as_bytes());
+        }
+        child.wait_with_output().map_err(|e| {
+            format!(
+                "cannot read the answer of {} {verb}: {e}",
+                program.display()
+            )
+        })
+    }
+}
+
+fn last_line(s: &str) -> String {
+    s.lines()
+        .map(str::trim)
+        .rev()
+        .find(|l| !l.is_empty())
+        .unwrap_or("it said nothing")
+        .chars()
+        .take(200)
+        .collect()
 }
 
 fn first_line(s: &str) -> String {
@@ -178,6 +256,22 @@ pub fn adapter_path(value: &str) -> Result<Option<PathBuf>, String> {
         return Ok(Some(p.to_path_buf()));
     }
     Err(format!("{KEY} ({CONFIG_KEY}) is {value:?}, which is not the absolute path of an executable file; the built-in renderer is not used in its place; nothing changed"))
+}
+
+/// The probe's deadline: a positive whole number of seconds, or why it cannot be had. A probe
+/// with no deadline would judge nothing.
+pub fn ready_deadline(value: &str, refusal: &str) -> Result<Duration, String> {
+    if !refusal.is_empty() {
+        return Err(format!(
+            "cannot tell how long the readiness probe may take ({READY_KEY}), so none is run; nothing changed: {refusal}"
+        ));
+    }
+    match value.trim().parse::<u64>() {
+        Ok(n) if n > 0 => Ok(Duration::from_secs(n)),
+        _ => Err(format!(
+            "{READY_KEY} is {value:?}, which is not a whole number of seconds above zero; nothing changed"
+        )),
+    }
 }
 
 /// What a plan is judged against.
@@ -276,6 +370,7 @@ fn parse(text: &str) -> Result<Plan, Vec<String>> {
 
 fn normal(p: &Path) -> bool {
     p.is_absolute()
+        && !p.as_os_str().as_encoded_bytes().contains(&b'\n')
         && p.components()
             .all(|c| !matches!(c, Component::ParentDir | Component::CurDir))
 }
@@ -417,32 +512,217 @@ fn judge(plan: &Plan, rules: &Rules) -> Vec<String> {
     problems
 }
 
-/// What the last plan activation placed: paths and kinds, never content.
-pub fn read_record(state: &Path) -> Result<Vec<(Kind, PathBuf)>, String> {
-    let p = state.join(RECORD);
-    let text = match fs::read_to_string(&p) {
-        Ok(t) => t,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
-        Err(e) => return Err(format!("cannot read {}: {e}", p.display())),
-    };
-    text.lines()
-        .filter(|l| !l.trim().is_empty())
-        .map(|l| match l.split_once(' ') {
-            Some(("unit", p)) => Ok((Kind::Unit, PathBuf::from(p))),
-            Some(("environment", p)) => Ok((Kind::Environment, PathBuf::from(p))),
-            _ => Err(format!(
-                "{} holds {l:?}, which is not a placed file",
-                p.display()
-            )),
-        })
-        .collect()
+/// Where an activation keeps its records, under the run directory `run`.
+pub fn state_dir(run: &Path) -> PathBuf {
+    run.join("release")
 }
 
-fn record_text(entries: &[(Kind, PathBuf)]) -> String {
-    entries
-        .iter()
-        .map(|(k, p)| format!("{} {}\n", k.word(), p.display()))
-        .collect()
+/// [`expected`] for the host's configuration: `SPIRA_DEPLOY_ADAPTER` and `SPIRA_RUN`.
+pub fn expected_here() -> Result<Expected, String> {
+    let value = spira_config::process::cfg(KEY)?;
+    if value.is_empty() {
+        return Ok(Expected::Builtin);
+    }
+    let run = spira_config::process::cfg("SPIRA_RUN")?;
+    expected(&value, &state_dir(Path::new(&run)))
+}
+
+/// One file the last plan activation placed. The record holds a digest and the mode, never the
+/// content: an environment file can carry a secret.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Placed {
+    pub kind: Kind,
+    pub path: PathBuf,
+    pub digest: String,
+    pub mode: u32,
+    pub enabled: bool,
+}
+
+impl Placed {
+    fn of(e: &Entry) -> Placed {
+        Placed {
+            kind: e.kind,
+            path: e.path.clone(),
+            digest: fsutil::sha256_bytes(e.content.as_bytes()),
+            mode: e.mode,
+            enabled: e.enabled,
+        }
+    }
+
+    pub fn name(&self) -> String {
+        self.path
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_default()
+    }
+
+    /// How the file on the host differs from what was placed, or `None` when it does not.
+    fn departure(&self) -> Option<(&'static str, String)> {
+        let what = self.kind.word();
+        let Ok(bytes) = fs::read(&self.path) else {
+            return Some(("MISSING", format!("planned {what}, not on the host")));
+        };
+        let mode = fs::metadata(&self.path).map(|m| m.mode() & 0o7777).ok();
+        let same = fsutil::sha256_bytes(&bytes) == self.digest && mode == Some(self.mode);
+        (!same).then(|| {
+            (
+                "DIFFERS",
+                format!("planned {what}, changed since the activation placed it"),
+            )
+        })
+    }
+}
+
+/// The files the last plan activation placed, in the plan's order.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct Record {
+    pub files: Vec<Placed>,
+}
+
+impl Record {
+    pub fn of_plan(plan: &Plan) -> Record {
+        Record {
+            files: plan.entries.iter().map(Placed::of).collect(),
+        }
+    }
+
+    /// `None` when no plan activation has been recorded.
+    pub fn load(state: &Path) -> Result<Option<Record>, String> {
+        let p = state.join(RECORD);
+        let text = match fs::read_to_string(&p) {
+            Ok(t) => t,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+            Err(e) => return Err(format!("cannot read {}: {e}", p.display())),
+        };
+        let bad = |l: &str| format!("{} holds {l:?}, which is not a placed file", p.display());
+        let mut files = Vec::new();
+        for l in text.lines().filter(|l| !l.trim().is_empty()) {
+            let mut f = l.splitn(5, ' ');
+            let (Some(kind), Some(digest), Some(mode), Some(enabled), Some(path)) =
+                (f.next(), f.next(), f.next(), f.next(), f.next())
+            else {
+                return Err(bad(l));
+            };
+            let kind = match kind {
+                "unit" => Kind::Unit,
+                "environment" => Kind::Environment,
+                _ => return Err(bad(l)),
+            };
+            let enabled = match (kind, enabled) {
+                (Kind::Unit, "enabled") => true,
+                (Kind::Unit, "disabled") | (Kind::Environment, "-") => false,
+                _ => return Err(bad(l)),
+            };
+            let mode = u32::from_str_radix(mode, 8).map_err(|_| bad(l))?;
+            if digest.len() != 64 || !digest.bytes().all(|b| b.is_ascii_hexdigit()) {
+                return Err(bad(l));
+            }
+            files.push(Placed {
+                kind,
+                path: PathBuf::from(path),
+                digest: digest.into(),
+                mode,
+                enabled,
+            });
+        }
+        Ok(Some(Record { files }))
+    }
+
+    /// The record of a host that names an adapter: one that is missing, or lists no unit, cannot
+    /// be answered from.
+    pub fn read(state: &Path) -> Result<Record, String> {
+        Record::load(state)?
+            .filter(|r| r.units().next().is_some())
+            .ok_or_else(|| {
+                format!(
+                    "{} is missing or lists no unit: no activation has recorded the plan the deployment adapter placed, so the units this host should have cannot be told",
+                    state.join(RECORD).display()
+                )
+            })
+    }
+
+    pub fn units(&self) -> impl Iterator<Item = &Placed> {
+        self.files.iter().filter(|f| f.kind == Kind::Unit)
+    }
+
+    pub fn environment_files(&self) -> impl Iterator<Item = &Placed> {
+        self.files.iter().filter(|f| f.kind == Kind::Environment)
+    }
+
+    /// The names of the planned units that are enabled.
+    pub fn enabled_units(&self) -> Vec<String> {
+        self.units()
+            .filter(|u| u.enabled)
+            .map(Placed::name)
+            .collect()
+    }
+
+    pub fn has_unit(&self, name: &str) -> bool {
+        self.units().any(|u| u.name() == name)
+    }
+
+    /// One `(verb, path, why)` per planned file that is missing or was changed afterwards. Reads
+    /// the host only; never names the content of a file.
+    pub fn departures(&self) -> Vec<(&'static str, PathBuf, String)> {
+        self.files
+            .iter()
+            .filter_map(|f| f.departure().map(|(v, why)| (v, f.path.clone(), why)))
+            .collect()
+    }
+
+    fn placed(&self) -> Vec<(Kind, PathBuf)> {
+        self.files
+            .iter()
+            .map(|f| (f.kind, f.path.clone()))
+            .collect()
+    }
+
+    /// Writes the record under `state`.
+    pub fn save(&self, state: &Path) -> Result<(), String> {
+        fsutil::write_atomic(&state.join(RECORD), &self.text())
+    }
+
+    fn text(&self) -> String {
+        self.files
+            .iter()
+            .map(|f| {
+                let enabled = match (f.kind, f.enabled) {
+                    (Kind::Environment, _) => "-",
+                    (Kind::Unit, true) => "enabled",
+                    (Kind::Unit, false) => "disabled",
+                };
+                format!(
+                    "{} {} {:04o} {enabled} {}\n",
+                    f.kind.word(),
+                    f.digest,
+                    f.mode,
+                    f.path.display()
+                )
+            })
+            .collect()
+    }
+}
+
+/// The paths the last plan placed, for the activation that supersedes it.
+pub fn read_record(state: &Path) -> Result<Vec<(Kind, PathBuf)>, String> {
+    Ok(Record::load(state)?.map(|r| r.placed()).unwrap_or_default())
+}
+
+/// Which units a host should have: the plan its last activation placed when it names an adapter,
+/// the built-in manifest when it names none.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Expected {
+    Builtin,
+    Planned(Record),
+}
+
+/// `adapter_value` is `SPIRA_DEPLOY_ADAPTER`. With an adapter named, an unreadable record is an
+/// error, never `Builtin`.
+pub fn expected(adapter_value: &str, state: &Path) -> Result<Expected, String> {
+    match adapter_path(adapter_value)? {
+        None => Ok(Expected::Builtin),
+        Some(_) => Record::read(state).map(Expected::Planned),
+    }
 }
 
 /// The recorded files this activation takes away: those the plan omits, and with no plan those
@@ -628,19 +908,17 @@ impl Snapshot {
         Ok(started)
     }
 
-    /// Records the placed files (paths and kinds).
+    /// Records the placed files: kind, digest, mode and whether enabled.
     pub fn write_record(&self, plan: Option<&Plan>) -> Result<(), String> {
-        let placed: Vec<(Kind, PathBuf)> = plan
-            .map(|p| p.entries.iter().map(|e| (e.kind, e.path.clone())).collect())
-            .unwrap_or_default();
-        if placed.is_empty() {
+        let record = plan.map(Record::of_plan).unwrap_or_default();
+        if record.files.is_empty() {
             return match fs::remove_file(&self.record) {
                 Ok(()) => Ok(()),
                 Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
                 Err(e) => Err(format!("cannot clear {}: {e}", self.record.display())),
             };
         }
-        fsutil::write_atomic(&self.record, &record_text(&placed))
+        fsutil::write_atomic(&self.record, &record.text())
     }
 
     /// Before the files go back: stops and disables each unit this switch added.

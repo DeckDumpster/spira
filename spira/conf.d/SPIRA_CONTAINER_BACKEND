@@ -1,0 +1,9 @@
+TYPE=string
+GROUP=testenv
+DOC=WHICH CONTAINER BACKEND testenv RUNS A REPOSITORY'S DECLARED TIERS ON: `podman` or `docker` (a rootless Docker daemon at SPIRA_DOCKER_HOST). Any other value refuses every testenv run, naming this key.
+DEFAULT<<'SPIRA_CONF_DEFAULT_EOF'
+    # WHICH CONTAINER BACKEND testenv RUNS A REPOSITORY'S DECLARED TIERS ON: `podman` or `docker`.
+    # `docker` is a rootless daemon at SPIRA_DOCKER_HOST; a missing or unfit one ends the run as
+    # a `container-backend` fault, and podman is never tried instead.
+    : "${SPIRA_CONTAINER_BACKEND:=podman}"
+SPIRA_CONF_DEFAULT_EOF

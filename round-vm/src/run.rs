@@ -74,6 +74,9 @@ pub struct RunArgs {
     /// The repository's `round_executor`, resolved by the caller: every round operation goes
     /// to this adapter, and nothing runs on this host's slot or the pool.
     pub executor: Option<PathBuf>,
+    /// `--pass-id`: the identifier the round's record names this pass by. On an executor the
+    /// pass runs under it and a later process finds it there.
+    pub pass_id: Option<String>,
 }
 
 /// Parses `run`'s arguments; `--opt value` and `--opt=value` both work.
@@ -113,6 +116,19 @@ pub fn parse_run_args(args: &[String]) -> Result<RunArgs, String> {
             "--no-corpus" => r.no_corpus = true,
             "--base" => r.base = Some(val()?).filter(|v| !v.is_empty()),
             "--round-batch" => r.round_batch = Some(val()?).filter(|v| !v.is_empty()),
+            "--pass-id" => {
+                let v = val()?;
+                if v.is_empty()
+                    || !v
+                        .chars()
+                        .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-'))
+                {
+                    return Err(format!(
+                        "round-vm run: --pass-id takes letters, digits, '.', '_' and '-', not {v:?}"
+                    ));
+                }
+                r.pass_id = Some(v);
+            }
             "--lint-batch" => r.lint_batch = Some(val()?).filter(|v| !v.is_empty()),
             "--progress-batch" => r.progress_batch = Some(val()?).filter(|v| !v.is_empty()),
             "--round-repo" => r.round_repo = Some(val()?).filter(|v| !v.is_empty()),
@@ -3664,7 +3680,16 @@ fn run_pass(env: &RunEnv, args: &RunArgs, facts: &Mutex<Facts>) -> i32 {
         );
         return 2;
     }
-    let executor = crate::executor::Executor::new(program);
+    crate::executor::settle_owed(&env.cfg.state_dir, &program);
+    let results = args
+        .results_dir
+        .clone()
+        .unwrap_or_else(|| env.cfg.run_dir.join("batch-results"));
+    let _ = fs::remove_file(results.join(crate::executor::UNAVAILABLE_FILE));
+    let executor = match args.pass_id.as_deref() {
+        Some(pass) => crate::executor::Executor::for_pass(program, pass),
+        None => crate::executor::Executor::new(program),
+    };
     let host = crate::executor::ExecutorHost {
         inner: env.host,
         executor: &executor,
@@ -3676,7 +3701,16 @@ fn run_pass(env: &RunEnv, args: &RunArgs, facts: &Mutex<Facts>) -> i32 {
         host_plan: None,
         ..*env
     };
-    run_pass_in(&env, args, facts, Some(&executor))
+    let rc = run_pass_in(&env, args, facts, Some(&executor));
+    if executor.recoverable && executor.was_unreachable() {
+        let _ = fs::create_dir_all(&results).and_then(|()| {
+            fs::write(
+                results.join(crate::executor::UNAVAILABLE_FILE),
+                &executor.round,
+            )
+        });
+    }
+    rc
 }
 
 fn run_pass_in(
@@ -3732,7 +3766,17 @@ fn run_pass_in(
             return 2;
         }
     };
-    if let Some(ex) = executor.filter(|_| args.ci_entry.is_none()) {
+    let held = match executor
+        .filter(|ex| ex.recoverable)
+        .map(|ex| ex.holds_pass())
+    {
+        Some(Err(e)) => {
+            eprintln!("round-vm run: {e}");
+            return 2;
+        }
+        held => held == Some(Ok(true)),
+    };
+    if let Some(ex) = executor.filter(|_| args.ci_entry.is_none() && !held) {
         if let Some(code) = executor_image_refusal(env, ex, &args.tree_dir, &commit_sha) {
             return code;
         }
@@ -3795,7 +3839,8 @@ fn run_pass_in(
         cfg.cap_secs,
         budgets,
     )
-    .on_red(args.on_red.clone().filter(|_| args.ci_entry.is_none()));
+    .on_red(args.on_red.clone().filter(|_| args.ci_entry.is_none()))
+    .recoverable(executor.is_some_and(|ex| ex.recoverable));
     let progress = Mutex::new(match (env.say.cloned(), topic_batch(args)) {
         (Some(say), Some(batch)) => {
             let batch = batch.to_string();

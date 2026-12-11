@@ -19,7 +19,8 @@ pub fn stalled(
         return None;
     }
     let phase = v["phase"].as_str()?;
-    if let Some(pid) = v["pid"].as_u64().filter(|p| !alive(*p)) {
+    let held_elsewhere = v["recoverable"].as_bool() == Some(true);
+    if let Some(pid) = v["pid"].as_u64().filter(|p| !held_elsewhere && !alive(*p)) {
         return Some(format!(
             "its driver pid {pid} no longer exists (phase {phase})"
         ));
@@ -50,4 +51,39 @@ pub fn stalled_in(
         .into_iter()
         .find(|p| p.batch == batch)?;
     stalled(&pass.progress.to_string(), head, now, slack, pid_alive)
+}
+
+#[cfg(test)]
+mod tests {
+    use spira_test_id::test_id;
+
+    use super::*;
+
+    fn body(recoverable: bool) -> String {
+        serde_json::json!({
+            "round": "h1", "phase": "suites", "pid": 42, "cap": 900,
+            "phase_started": 1000, "recoverable": recoverable,
+        })
+        .to_string()
+    }
+
+    #[test_id(ts78916)]
+    #[test]
+    fn a_driver_that_is_gone_stalls_a_pass_no_executor_holds() {
+        let why = stalled(&body(false), "h1", 1100, 60, |_| false).unwrap();
+        assert!(why.contains("driver pid 42 no longer exists"), "{why}");
+    }
+
+    #[test_id(t4x7fzr)]
+    #[test]
+    fn a_driver_that_is_gone_does_not_stall_a_pass_an_executor_holds() {
+        assert_eq!(stalled(&body(true), "h1", 1100, 60, |_| false), None);
+    }
+
+    #[test_id(tbiox7a)]
+    #[test]
+    fn a_pass_an_executor_holds_still_stalls_past_its_cap() {
+        let why = stalled(&body(true), "h1", 3000, 60, |_| false).unwrap();
+        assert!(why.contains("past its 900s cap"), "{why}");
+    }
 }

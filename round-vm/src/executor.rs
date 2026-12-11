@@ -4,6 +4,8 @@
 
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
 use spira_config::bounded::Counted as _;
@@ -25,9 +27,31 @@ const CALL_WITHIN: Duration = Duration::from_secs(300);
 #[derive(Clone, Debug)]
 pub struct Executor {
     pub program: PathBuf,
-    /// The name the executor knows this run's checkouts and pass by.
+    /// The name the executor knows this run's checkouts and pass by: the pass identifier of a
+    /// recoverable pass, else this process's.
     pub round: String,
+    /// Set for a pass the controller's round record names: it outlives this process.
+    pub recoverable: bool,
+    /// Whether the executor already held this pass when asked, read once.
+    known: Arc<OnceLock<bool>>,
+    /// Set when any call found the executor unreachable.
+    unreachable_seen: Arc<AtomicBool>,
 }
+
+/// What an executor says of a pass identifier.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PassState {
+    Unknown,
+    Running,
+    Finished(i32),
+}
+
+/// The file beside a pass's results that says the executor could not be reached: no verdict,
+/// and the pass is still open under its identifier.
+pub const UNAVAILABLE_FILE: &str = "runner.unavailable";
+
+/// How long a poll of a pass's status waits between asks.
+const STATUS_EVERY: Duration = Duration::from_millis(500);
 
 /// What a round driver says of itself: its release and the identity of the steps it performs.
 #[derive(Clone, Debug, PartialEq)]
@@ -97,7 +121,23 @@ impl Executor {
         Executor {
             round: format!("round-{}", std::process::id()),
             program,
+            recoverable: false,
+            known: Arc::default(),
+            unreachable_seen: Arc::default(),
         }
+    }
+
+    /// An executor for the pass `pass`, which a restarted controller finds again by that name.
+    pub fn for_pass(program: PathBuf, pass: &str) -> Executor {
+        Executor {
+            round: pass.to_string(),
+            recoverable: true,
+            ..Executor::new(program)
+        }
+    }
+
+    pub fn was_unreachable(&self) -> bool {
+        self.unreachable_seen.load(Ordering::SeqCst)
     }
 
     pub fn label(&self) -> String {
@@ -156,7 +196,10 @@ impl Executor {
             .map_err(|e| Fail::Spawn(e.to_string()))?;
         match out.status.code() {
             Some(0) => Ok(String::from_utf8_lossy(&out.stdout).into_owned()),
-            Some(UNREACHABLE) => Err(Fail::Unreachable),
+            Some(UNREACHABLE) => {
+                self.unreachable_seen.store(true, Ordering::SeqCst);
+                Err(Fail::Unreachable)
+            }
             Some(code) => Err(Fail::Exited(
                 code,
                 String::from_utf8_lossy(&out.stderr).into_owned(),
@@ -226,6 +269,48 @@ impl Executor {
             .map_err(|f| self.said("clear", f))
     }
 
+    /// `unknown`, `running` or `finished <exit>`: what the executor says of this pass identifier.
+    pub fn status(&self) -> Result<PassState, String> {
+        let said = self
+            .call("status", &[], None, None)
+            .map_err(|f| self.said("status", f))?;
+        let mut words = said.split_whitespace();
+        match (words.next(), words.next().map(str::parse::<i32>)) {
+            (Some("unknown"), None) => Ok(PassState::Unknown),
+            (Some("running"), None) => Ok(PassState::Running),
+            (Some("finished"), Some(Ok(rc))) => Ok(PassState::Finished(rc)),
+            _ => Err(format!(
+                "executor {} status answered {:?}, not unknown, running or finished <exit>",
+                self.label(),
+                said.trim()
+            )),
+        }
+    }
+
+    /// Whether the executor already holds this pass; asked once, so the answer stays the one the
+    /// pass's first step saw.
+    pub fn holds_pass(&self) -> Result<bool, String> {
+        if let Some(known) = self.known.get() {
+            return Ok(*known);
+        }
+        let known = self.status()? != PassState::Unknown;
+        Ok(*self.known.get_or_init(|| known))
+    }
+
+    /// Starts the pass under its identifier; asking again for a known one runs nothing twice.
+    pub fn start(&self, job: &str) -> Result<(), String> {
+        self.call("start", &[], Some(job.as_bytes()), None)
+            .map(drop)
+            .map_err(|f| self.said("start", f))
+    }
+
+    /// Releases what the executor kept for the pass: its results and checkouts.
+    pub fn ack(&self) -> Result<(), String> {
+        self.call("ack", &[], None, None)
+            .map(drop)
+            .map_err(|f| self.said("ack", f))
+    }
+
     /// Stops the pass in flight and drops what it prepared; best effort, said on stderr.
     pub fn stop(&self) {
         if let Err(f) = self.call("stop", &[], None, None) {
@@ -292,6 +377,9 @@ impl Remote for ExecutorRemote {
     fn run_batch(&self, _addr: &str, job: &BatchJob) -> Result<i32, String> {
         use std::io::Write;
         let ex = &self.0;
+        if ex.recoverable {
+            return self.run_pass(job);
+        }
         let log = stderr_fd();
         let mut cmd = command(&ex.program);
         cmd.args(["run", "--round", &ex.round])
@@ -385,8 +473,143 @@ impl Remote for ExecutorRemote {
     }
 
     fn clear_results(&self, _addr: &str) -> Result<(), String> {
+        if self.0.recoverable && self.0.holds_pass()? {
+            return Ok(());
+        }
         self.0.clear()
     }
+}
+
+impl ExecutorRemote {
+    /// The pass runs on the executor under its identifier and this process only watches it: a
+    /// pass the executor already holds is attached or collected, never started again.
+    fn run_pass(&self, job: &BatchJob) -> Result<i32, String> {
+        let ex = &self.0;
+        if !ex.holds_pass()? {
+            ex.start(&job_json(job))?;
+        }
+        let wait = job.cap_secs + job.post_guard_secs + job.setup_alarm_secs;
+        let deadline = std::time::Instant::now() + Duration::from_secs(wait);
+        let rc = loop {
+            match ex.status()? {
+                PassState::Finished(rc) => break rc,
+                PassState::Unknown => {
+                    return Err(format!(
+                    "executor {} lost pass {}: it answers unknown for a pass it was started with",
+                    ex.label(),
+                    ex.round
+                ))
+                }
+                PassState::Running => {}
+            }
+            if job.cancel.is_raised() {
+                ex.stop();
+                return Err(format!("executor {} run was stopped", ex.label()));
+            }
+            if std::time::Instant::now() >= deadline {
+                ex.stop();
+                return Err(format!(
+                    "executor {} pass {} still running after {wait}s: stopped",
+                    ex.label(),
+                    ex.round
+                ));
+            }
+            std::thread::sleep(STATUS_EVERY);
+        };
+        self.show_log(job);
+        match rc {
+            255 => Err(ex.said("start", Fail::Exited(255, "not a pass's exit code".into()))),
+            rc => Ok(rc),
+        }
+    }
+
+    fn show_log(&self, job: &BatchJob) {
+        let scratch = job
+            .ssh_log
+            .with_file_name(format!(".pass-log.{}", std::process::id()));
+        if self.0.fetch(PASS_LOG, &scratch, None).is_ok() {
+            if let Ok(log) = std::fs::read_to_string(scratch.join(PASS_LOG)) {
+                eprint!("{log}");
+            }
+        }
+        let _ = std::fs::remove_dir_all(&scratch);
+    }
+}
+
+/// What the adapter keeps of a started pass's own output.
+pub const PASS_LOG: &str = "round-pass.log";
+
+/// Ends a pass on purpose, from any process: the executor stops it and releases what it kept.
+/// An executor that cannot be reached is asked again when it next answers.
+pub fn end_pass(state_dir: &Path, program: &Path, pass: &str, stop: bool) -> Result<(), String> {
+    let ex = Executor::for_pass(program.to_path_buf(), pass);
+    let done = (|| {
+        if stop {
+            ex.call("stop", &[], None, None)
+                .map_err(|f| ex.said("stop", f))?;
+        }
+        ex.ack()
+    })();
+    match done {
+        Ok(()) => Ok(()),
+        Err(_) if ex.was_unreachable() => owe(state_dir, program, pass, stop).map_err(|e| {
+            format!(
+                "{}; and the release owed could not be recorded: {e}",
+                ex.unreachable()
+            )
+        }),
+        Err(e) => Err(e),
+    }
+}
+
+fn owed_file(state_dir: &Path) -> PathBuf {
+    state_dir.join("executor-owed")
+}
+
+fn owe(state_dir: &Path, program: &Path, pass: &str, stop: bool) -> Result<(), String> {
+    use std::io::Write;
+    std::fs::create_dir_all(state_dir).map_err(|e| e.to_string())?;
+    let mut f = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(owed_file(state_dir))
+        .map_err(|e| e.to_string())?;
+    writeln!(f, "{}\t{pass}\t{}", program.display(), u8::from(stop)).map_err(|e| e.to_string())
+}
+
+/// Makes the releases an unreachable executor was owed, now that it answers; what is still
+/// owed stays listed.
+pub fn settle_owed(state_dir: &Path, program: &Path) {
+    let Ok(text) = std::fs::read_to_string(owed_file(state_dir)) else {
+        return;
+    };
+    let mut keep = Vec::new();
+    for line in text.lines() {
+        let mut f = line.split('\t');
+        let (Some(p), Some(pass), Some(stop)) = (f.next(), f.next(), f.next()) else {
+            continue;
+        };
+        if Path::new(p) != program {
+            keep.push(line.to_string());
+            continue;
+        }
+        let ex = Executor::for_pass(program.to_path_buf(), pass);
+        let stopped = if stop == "1" {
+            ex.call("stop", &[], None, None).map(drop)
+        } else {
+            Ok(())
+        };
+        let done = stopped.and_then(|()| ex.call("ack", &[], None, None).map(drop));
+        if done.is_err() {
+            keep.push(line.to_string());
+        }
+    }
+    let rest = keep.iter().map(|l| format!("{l}\n")).collect::<String>();
+    let _ = if rest.is_empty() {
+        std::fs::remove_file(owed_file(state_dir))
+    } else {
+        std::fs::write(owed_file(state_dir), rest)
+    };
 }
 
 /// The controller's host side for a pass on an executor: the tree's identity, image tag and
@@ -404,11 +627,16 @@ impl Host for ExecutorHost<'_> {
         self.inner.head(tree)
     }
     fn prepare_mirror(&self, tree: &Path, _round_ref: &str) -> Result<(), String> {
+        if self.executor.recoverable && self.executor.holds_pass()? {
+            return Ok(());
+        }
         let (commit, _) = self.inner.head(tree)?;
         self.executor.prepare("round", tree, &commit)
     }
     fn drop_round_ref(&self, _round_ref: &str) {
-        self.executor.release();
+        if !self.executor.recoverable {
+            self.executor.release();
+        }
     }
     fn image_tag(&self, tree: &Path, commit: &str) -> Result<String, String> {
         self.inner.image_tag(tree, commit)
@@ -427,7 +655,9 @@ impl Host for ExecutorHost<'_> {
             ])
         };
         let commit = rev("commit")?;
-        self.executor.prepare(as_ref, tree, &commit)?;
+        if !(self.executor.recoverable && self.executor.holds_pass()?) {
+            self.executor.prepare(as_ref, tree, &commit)?;
+        }
         rev("tree")
     }
     fn fences(&self, tree: &Path) -> Result<String, String> {

@@ -510,6 +510,7 @@ version_probe = ""
             "clang" => "llvmPackages.clang-unwrapped",
             "rust-code-analysis-cli" => "rust-code-analysis",
             "eu-stack" => "elfutils",
+            "docker" => "docker-client",
             other => other,
         }
     }

@@ -19,6 +19,7 @@ mod hand_land;
 mod rebase;
 mod revert;
 mod round;
+mod round_exec;
 mod round_policy;
 mod round_store;
 mod steward;
@@ -26,6 +27,23 @@ mod transport;
 mod verdict;
 
 // ------------------------------------------------------------------------------- fakes
+
+#[allow(
+    clippy::disallowed_methods,
+    reason = "test scaffolding: a real bare remote the fakes talk to"
+)]
+fn bare_git(dir: &Path, args: &[&str]) -> Result<String, String> {
+    let o = std::process::Command::new("git")
+        .arg("-C")
+        .arg(dir)
+        .args(args)
+        .output()
+        .map_err(|e| e.to_string())?;
+    if o.status.success() {
+        return Ok(String::from_utf8_lossy(&o.stdout).trim().to_string());
+    }
+    Err(String::from_utf8_lossy(&o.stderr).trim().to_string())
+}
 
 #[derive(Default)]
 struct FGit {
@@ -75,6 +93,10 @@ struct FGit {
     materialise: Cell<bool>,
     /// A sha `worktree_add_detached` refuses to check out.
     add_refused: RefCell<Option<String>>,
+    /// A bare repository standing for the remote: `remote_tip` and `push_leased` go to it.
+    real_remote: RefCell<Option<PathBuf>>,
+    /// Run once, after the next fetch has read the remote.
+    after_fetch: RefCell<Option<Box<dyn FnOnce()>>>,
     /// The sha `revert_onto` answers for a commit; a commit not listed answers `rv-<commit>`.
     revert_shas: RefCell<BTreeMap<String, String>>,
     /// Commits whose revert conflicts, with the paths named.
@@ -150,10 +172,31 @@ impl Git for FGit {
     fn current_branch(&self, _: &Path) -> Option<String> {
         self.current.borrow().clone()
     }
+    fn remote_tip(&self, _: &Path, remote: &str, branch: &str) -> Result<Option<String>, String> {
+        self.calls
+            .borrow_mut()
+            .push(format!("remote_tip {remote} {branch}"));
+        if let Some(dir) = self.real_remote.borrow().as_ref() {
+            return Ok(bare_git(
+                dir,
+                &[
+                    "rev-parse",
+                    "--verify",
+                    "-q",
+                    &format!("refs/heads/{branch}"),
+                ],
+            )
+            .ok());
+        }
+        Ok(self.get(&format!("refs/remotes/{remote}/{branch}")))
+    }
     fn fetch(&self, _: &Path, remote: &str, branch: &str) -> Result<(), String> {
         self.calls
             .borrow_mut()
             .push(format!("fetch {remote} {branch}"));
+        if let Some(moved) = self.after_fetch.borrow_mut().take() {
+            moved();
+        }
         if let Some((refname, sha)) = self.arrives.borrow().clone() {
             self.set(&refname, &sha);
         }
@@ -466,6 +509,10 @@ struct FLib {
     diverged: Cell<bool>,
     cannot_check: Cell<bool>,
     push_ok: Cell<bool>,
+    /// A clone and the bare repository it publishes to: `push_leased` goes from one to the other.
+    real_remote: RefCell<Option<(PathBuf, PathBuf)>>,
+    /// A leased push that took effect answers that it failed, as a lost reply does.
+    lose_reply: Cell<bool>,
     /// What `create_bug` answers (None: bd created nothing).
     bug_id: RefCell<Option<String>>,
     /// When set, what `create_bug` fails with, whatever `bug_id` holds.
@@ -599,6 +646,34 @@ impl Lib for FLib {
     fn push(&self, _: &Path, remote: &str, refspec: &str) -> bool {
         self.log(format!("push {remote} {refspec}"));
         self.push_ok.get()
+    }
+    fn push_leased(
+        &self,
+        path: &Path,
+        remote: &str,
+        refspec: &str,
+        branch: &str,
+        expect: &str,
+    ) -> Result<(), String> {
+        self.log(format!("push {remote} {refspec}"));
+        self.log(format!("lease {branch} {expect}"));
+        if let Some((clone, bare)) = self.real_remote.borrow().as_ref() {
+            let _ = path;
+            let lease = format!("--force-with-lease=refs/heads/{branch}:{expect}");
+            bare_git(
+                clone,
+                &["push", "-q", &lease, &bare.to_string_lossy(), refspec],
+            )?;
+            return if self.lose_reply.get() {
+                Err("the reply was lost".into())
+            } else {
+                Ok(())
+            };
+        }
+        self.push_ok
+            .get()
+            .then_some(())
+            .ok_or_else(|| "push refused".into())
     }
     fn rebase(&self, br: &str, onto: &str, _: &Path, _: &str) -> Result<(), String> {
         self.log(format!("rebase {br} {onto}"));
@@ -739,6 +814,12 @@ struct FScripts {
     clear_landed: RefCell<Option<Result<Vec<String>, String>>>,
     /// Answers `round_vm` gives before it falls back to `round_vm`.
     round_vm_queue: RefCell<Vec<RunOut>>,
+    /// What the repository's round executor is tied to; None names no executor.
+    executor: RefCell<Option<ExecutorContext>>,
+    /// The executor was unreachable for every pass `round_vm` and `repo_round_vm` are asked for.
+    executor_down: Cell<bool>,
+    /// The executor's pass ends the executor was asked to make, as `<pass> <stop|ack>`.
+    ended_passes: RefCell<Vec<String>>,
     /// `round-vm recipe-sha` of the release and of the round tree; None is unreadable.
     recipe_release: RefCell<Option<String>>,
     recipe_tree: RefCell<Option<String>>,
@@ -897,6 +978,15 @@ impl Scripts for FScripts {
     fn pass_alive(&self, _: u32) -> bool {
         self.pass_alive.get()
     }
+    fn executor_context(&self, _: &str) -> Option<ExecutorContext> {
+        self.executor.borrow().clone()
+    }
+    fn end_executor_pass(&self, _: &str, pass: &str, ack: bool) -> Result<(), String> {
+        self.ended_passes
+            .borrow_mut()
+            .push(format!("{pass} {}", if ack { "ack" } else { "stop" }));
+        Ok(())
+    }
     fn rebase_stale(&self, ids: &[String], repo: &str) -> Vec<(String, RunOut)> {
         ids.iter()
             .map(|id| {
@@ -955,9 +1045,10 @@ impl Scripts for FScripts {
         host_only: bool,
         only: Option<&str>,
         lint_batch: Option<&str>,
+        pass: Option<&str>,
     ) -> RunOut {
         self.calls.borrow_mut().push(format!(
-            "round-vm {} base={base} round={}/{} wall={wall_secs}{}{}{}{}",
+            "round-vm {} base={base} round={}/{} wall={wall_secs}{}{}{}{}{}",
             tree.display(),
             round.0,
             round.1,
@@ -968,13 +1059,21 @@ impl Scripts for FScripts {
             only.map(|o| format!(" only={o}")).unwrap_or_default(),
             lint_batch
                 .map(|b| format!(" lint-batch={b}"))
-                .unwrap_or_default()
+                .unwrap_or_default(),
+            pass.map(|p| format!(" pass={p}")).unwrap_or_default()
         ));
         fs::write(handle, "777").unwrap();
         if let Some(f) = self.during_vm.borrow().as_ref() {
             f();
         }
         fs::create_dir_all(results).unwrap();
+        if pass.is_some() && self.executor_down.get() {
+            fs::write(results.join("runner.unavailable"), "").unwrap();
+            return RunOut {
+                rc: 2,
+                ..Default::default()
+            };
+        }
         if only.is_some() {
             for (suite, status) in self.only_results.borrow().iter() {
                 fs::write(
@@ -1046,22 +1145,31 @@ impl Scripts for FScripts {
         wall_secs: u64,
         handle: &Path,
         deny_list: &Path,
+        pass: Option<&str>,
     ) -> RunOut {
         self.calls.borrow_mut().push(format!(
-            "repo-round-vm {} entry={} image={} workdir={} round={}/{} wall={wall_secs} deny={}",
+            "repo-round-vm {} entry={} image={} workdir={} round={}/{} wall={wall_secs} deny={}{}",
             tree.display(),
             entry.command,
             entry.image.as_deref().unwrap_or_default(),
             entry.workdir,
             round.0,
             round.1,
-            deny_list.display()
+            deny_list.display(),
+            pass.map(|p| format!(" pass={p}")).unwrap_or_default()
         ));
         fs::write(handle, "777").unwrap();
         if let Some(f) = self.during_vm.borrow().as_ref() {
             f();
         }
         fs::create_dir_all(results).unwrap();
+        if pass.is_some() && self.executor_down.get() {
+            fs::write(results.join("runner.unavailable"), "").unwrap();
+            return RunOut {
+                rc: 2,
+                ..Default::default()
+            };
+        }
         let out = self.repo_testenv.borrow().clone();
         if let Some(fault) = self.repo_round_fault.borrow().as_ref() {
             fs::write(results.join("round-fault.out"), fault).unwrap();
@@ -2668,6 +2776,8 @@ impl T {
             diverged: Cell::new(false),
             cannot_check: Cell::new(false),
             push_ok: Cell::new(true),
+            real_remote: RefCell::new(None),
+            lose_reply: Cell::new(false),
             bug_id: RefCell::new(Some("sp-fix1".into())),
             bug_not_filed: RefCell::default(),
             amend_ok: Cell::new(true),
@@ -8279,4 +8389,195 @@ fn open_batch_of_text_only_and_provisional_members_runs_no_pre_flight_gate_and_n
         pr.contains("sp-s certifies nothing") && pr.contains("sp-a certified by lint (text-only)"),
         "{pr}"
     );
+}
+
+/// A real bare remote at `a`, with a clone holding `a`, `b` and `c` (each a land commit, oldest first).
+struct Remote {
+    _dir: testkit::TempDir,
+    clone: PathBuf,
+    bare: PathBuf,
+    a: String,
+    b: String,
+    c: String,
+}
+
+impl Remote {
+    fn tip(&self) -> String {
+        bare_git(&self.bare, &["rev-parse", "refs/heads/main"]).unwrap()
+    }
+}
+
+fn real_remote_world() -> (T, Remote) {
+    let dir = testkit::TempDir::new("queue-direct-publish");
+    let (bare, clone) = (dir.path().join("remote.git"), dir.path().join("clone"));
+    testkit::git(
+        dir.path(),
+        &["init", "-q", "--bare", "-b", "main", "remote.git"],
+    );
+    testkit::git(
+        dir.path(),
+        &["clone", "-q", &bare.to_string_lossy(), "clone"],
+    );
+    let mut shas = vec![];
+    for id in ["a", "b", "c"] {
+        std::fs::write(clone.join(id), id).unwrap();
+        testkit::git(&clone, &["add", id]);
+        testkit::git(
+            &clone,
+            &["commit", "-q", "-m", &format!("spira: land sp-{id}")],
+        );
+        shas.push(testkit::git(&clone, &["rev-parse", "HEAD"]));
+        if id == "a" {
+            testkit::git(&clone, &["push", "-q", "origin", "HEAD:refs/heads/main"]);
+        }
+    }
+    let [a, b, c]: [String; 3] = shas.try_into().unwrap();
+    let t = T::new(LandMode::QueueLocal);
+    full_suite_passed(&t, &c);
+    t.git.set("refs/heads/local/main", &c);
+    t.git.set("refs/remotes/origin/main", &a);
+    t.git.ancestor(&a, &c);
+    t.git.ancestor(&b, &c);
+    *t.git.log.borrow_mut() = vec![
+        RangeCommit {
+            sha: c.clone(),
+            parents: vec![b.clone()],
+            subject: "spira: land sp-c".into(),
+        },
+        RangeCommit {
+            sha: b.clone(),
+            parents: vec![a.clone()],
+            subject: "spira: land sp-b".into(),
+        },
+    ];
+    t.lib.r.borrow_mut().publish_mode = spira_config::PublishMode::Push;
+    *t.git.real_remote.borrow_mut() = Some(bare.clone());
+    *t.lib.real_remote.borrow_mut() = Some((clone.clone(), bare.clone()));
+    (
+        t,
+        Remote {
+            _dir: dir,
+            clone,
+            bare,
+            a,
+            b,
+            c,
+        },
+    )
+}
+
+#[test_id(tssqzfv)]
+#[test]
+fn publish_leaves_a_remote_that_moved_after_it_was_read_where_it_moved_and_says_so() {
+    let (t, r) = real_remote_world();
+    let (clone, bare, b) = (r.clone.clone(), r.bare.clone(), r.b.clone());
+    *t.git.after_fetch.borrow_mut() = Some(Box::new(move || {
+        bare_git(
+            &clone,
+            &[
+                "push",
+                "-q",
+                &bare.to_string_lossy(),
+                &format!("{b}:refs/heads/main"),
+            ],
+        )
+        .unwrap();
+    }));
+    assert_eq!(t.run(&["publish"]), 1, "{}", t.out());
+    assert_eq!(r.tip(), r.b, "C is a fast-forward of B, and was not pushed");
+    let err = t.err();
+    assert!(
+        err.contains("the remote moved") && err.contains(&r.a) && err.contains(&r.b),
+        "{err}"
+    );
+    assert!(!t.qfile("published").exists());
+    assert!(!t.landing_log().contains("PUBLISH_PUSH"));
+}
+
+#[test_id(tk839gg)]
+#[test]
+fn publish_whose_reply_was_lost_settles_once_and_a_second_publish_adds_nothing() {
+    let (t, r) = real_remote_world();
+    t.lib.lose_reply.set(true);
+    assert_eq!(t.run(&["publish"]), 0, "{}\n{}", t.out(), t.err());
+    assert_eq!(r.tip(), r.c);
+    assert_eq!(t.run(&["publish"]), 0, "{}\n{}", t.out(), t.err());
+    let pushes = t
+        .lib
+        .calls
+        .borrow()
+        .iter()
+        .filter(|c| c.starts_with("push "))
+        .count();
+    assert_eq!(pushes, 1, "{:?}", t.lib.calls.borrow());
+    assert_eq!(std::fs::read_dir(t.qfile("published")).unwrap().count(), 1);
+    assert_eq!(t.landing_log().matches("QUEUE PUBLISH_PUSH").count(), 1);
+}
+
+fn push_mode_world() -> T {
+    let t = T::new(LandMode::QueueLocal);
+    publishable(&t);
+    t.lib.r.borrow_mut().publish_mode = spira_config::PublishMode::Push;
+    t
+}
+
+#[test_id(t1btm7e)]
+#[test]
+fn a_push_mode_publish_with_no_pass_is_refused_naming_the_command_and_pushes_nothing_unless_overridden(
+) {
+    let t = push_mode_world();
+    fs::remove_file(t.lib.s.run.join("local-pass/full-suite/m3")).unwrap();
+    assert_eq!(t.run(&["publish"]), 1, "{}", t.out());
+    assert!(
+        t.err().contains("refusing to publish m3") && t.err().contains("evidence-full-suite"),
+        "{}",
+        t.err()
+    );
+    assert!(!t.lib.has("push "), "{:?}", t.lib.calls.borrow());
+
+    t.env.vars.borrow_mut().insert(
+        spira_config::local_pass::OVERRIDE_ENV.into(),
+        "local round impossible, box is down".into(),
+    );
+    assert_eq!(t.run(&["publish"]), 0, "{}", t.err());
+    assert!(t.out().contains("OVERRIDDEN"), "{}", t.out());
+    assert!(t.lib.has("push origin m3:refs/heads/main"));
+    let log = t.landing_log();
+    assert!(
+        log.contains("QUEUE PUBLISH_OVERRIDE") && log.contains("QUEUE PUBLISH_PUSH"),
+        "{log}"
+    );
+}
+
+#[test_id(t6348gl)]
+#[test]
+fn a_push_mode_publish_of_a_head_landed_by_lint_goes_ahead_and_a_stopped_lane_or_an_open_record_holds_it(
+) {
+    let t = push_mode_world();
+    fs::remove_file(t.lib.s.run.join("local-pass/full-suite/m3")).unwrap();
+    for (sha, tree) in [("m3", "3"), ("r", "4"), ("m1", "5")] {
+        let tree = tree.repeat(40);
+        t.git.commits.borrow_mut().insert(sha.into());
+        t.git.trees.borrow_mut().insert(sha.into(), tree.clone());
+        let cert = gate::cert::Cert::lint_only("spira", tree, sha, "sp-x", "t".into(), 1);
+        gate::cert::write(&t.lib.s.run.join("verdicts"), &cert).unwrap();
+    }
+    *t.git.log.borrow_mut() = vec![
+        RangeCommit {
+            sha: "m3".into(),
+            parents: vec!["m1".into()],
+            subject: "spira: land sp-b".into(),
+        },
+        RangeCommit {
+            sha: "m1".into(),
+            parents: vec!["f0".into()],
+            subject: "spira: land sp-a".into(),
+        },
+    ];
+    fs::write(t.qfile("publish"), "pr=9\n").unwrap();
+    assert_eq!(t.run(&["publish"]), 1, "{}", t.out());
+    assert!(t.err().contains("already open"), "{}", t.err());
+    fs::remove_file(t.qfile("publish")).unwrap();
+    assert_eq!(t.run(&["publish"]), 0, "{}\n{}", t.out(), t.err());
+    assert!(t.lib.has("push origin m3:refs/heads/main"));
 }

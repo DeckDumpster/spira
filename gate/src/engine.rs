@@ -1094,6 +1094,7 @@ impl<'w, W: World> Trial<'w, W> {
             return v(NOVERDICT, "no-base", format!(
                 "gate: the ref '{base}' that {name} lands on does not resolve to a commit — refusing to guess a base\ngate: give it a `base` column in {map}"));
         };
+        w.eprint(&format!("{}{base_rev}", crate::BASE_LINE));
         let range = format!("{base_rev}...{br}");
         let mut files = match w.diff_names(&repo, &range) {
             Ok(f) => f,

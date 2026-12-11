@@ -1117,6 +1117,9 @@ mod admission_wait {
         )
     }
 
+    /// A repository with the harness's own `spira/` suite directory and no declaration of its own.
+    const FIXTURE_REPO: &str = "<fixture repo>";
+
     fn foreign_run_on(
         name: &str,
         tier_extra: &str,
@@ -1144,16 +1147,39 @@ mod admission_wait {
         policy: &PolicyReader,
         flags: &[&str],
     ) -> ForeignRun {
+        let rt = FakeRuntime::new();
+        let mut run = foreign_run_via(name, tier_extra, deny, more_env, host, policy, flags, &rt);
+        run.calls = rt.once_calls.lock().unwrap().clone();
+        run
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn foreign_run_via(
+        name: &str,
+        tier_extra: &str,
+        deny: Option<&str>,
+        more_env: &[(&str, &str)],
+        host: &dyn crate::tierhost::TierHost,
+        policy: &PolicyReader,
+        flags: &[&str],
+        rt: &dyn ContainerRuntime,
+    ) -> ForeignRun {
         let root = testkit::TempDir::new(name);
         let (repo, harness, owner) = (root.join("repo"), root.join("harness"), root.join("owner"));
         for d in [&repo.join(".spira"), &harness.join("spira"), &owner] {
             fs::create_dir_all(d).unwrap();
         }
-        fs::write(
-            repo.join(".spira/testenv.toml"),
-            format!("image = \"i\"\n[tier.gate]\nargv = [\"x\"]\n{tier_extra}"),
-        )
-        .unwrap();
+        if tier_extra == FIXTURE_REPO {
+            fs::remove_dir_all(repo.join(".spira")).unwrap();
+            fs::create_dir_all(repo.join("spira")).unwrap();
+            fs::write(repo.join("spira/test-a.sh"), "").unwrap();
+        } else {
+            fs::write(
+                repo.join(".spira/testenv.toml"),
+                format!("image = \"i\"\n[tier.gate]\nargv = [\"x\"]\n{tier_extra}"),
+            )
+            .unwrap();
+        }
         fs::write(repo.join("f"), "1").unwrap();
         git(&repo, "git init -q -b main && git add . && git commit -qm base && git checkout -qb topic && echo 2 > f && git add . && git commit -qm topic && git checkout -q main");
         let deny_file = root.join("deny-list");
@@ -1184,11 +1210,10 @@ mod admission_wait {
         let envf = |k: &str| env.get(k).cloned();
         let out = |l: &str| lines.lock().unwrap().push(l.to_string());
         let sleep = |_: Duration| {};
-        let rt = FakeRuntime::new();
         let exe = root.join("runner-exe");
         fs::write(&exe, b"runner").unwrap();
         let deps = Deps {
-            rt: &rt,
+            rt,
             tier_host: host,
             builder: &NoBuild,
             harness: Harness {
@@ -1218,13 +1243,236 @@ mod admission_wait {
             .collect();
         execute(parse(&argv).unwrap(), &deps);
         let seen = lines.lock().unwrap().join("\n");
-        let calls = rt.once_calls.lock().unwrap().clone();
         ForeignRun {
             root,
             seen,
-            calls,
+            calls: Vec::new(),
             deny_file,
         }
+    }
+
+    use crate::docker::scripted::{self, Scripted, Tier};
+
+    /// A run of tier `gate` (and any tiers `extra` declares) through `execute` on a scripted
+    /// Docker daemon; the fake runtime of the other tests is not present.
+    fn docker_run(name: &str, s: &Arc<Scripted>, extra: &str, suites: &str) -> ForeignRun {
+        let rt = crate::docker::Docker::with_cli(s.clone());
+        foreign_run_via(
+            name,
+            extra,
+            None,
+            &[],
+            &crate::fixture::fake::NO_HOST,
+            &|_| Ok(None),
+            &["--suites", suites],
+            &rt,
+        )
+    }
+
+    fn tier_state(run: &ForeignRun) -> String {
+        run.seen.clone()
+    }
+
+    #[test_id(tdkrrun)]
+    #[test]
+    fn on_docker_a_passing_tier_is_green_and_a_failing_one_red_and_only_the_daemon_is_called() {
+        let _env = testkit::env(&[("DOCKER_HOST", Some("unix:///elsewhere.sock"))]);
+        for (rc, verdict) in [(0, "VERDICT GREEN"), (1, "VERDICT RED")] {
+            let s = Scripted::new();
+            s.with(|d| {
+                d.tiers.insert("gate".into(), Tier::Exit(rc));
+            });
+            let run = docker_run(&format!("testenv-docker-run-{rc}"), &s, "", "gate");
+            assert!(run.seen.contains(verdict), "rc {rc}: {}", run.seen);
+            assert!(s.called(&["create"]) && s.called(&["start", "-a"]));
+            assert!(s.container_names().is_empty(), "{:?}", s.container_names());
+            assert_eq!(
+                crate::util::PODMAN_COMMANDS.load(Ordering::SeqCst),
+                0,
+                "podman is never called"
+            );
+        }
+    }
+
+    #[test_id(tdkrrec)]
+    #[test]
+    fn a_docker_runs_results_hold_the_backend_daemon_and_image_of_the_check_and_of_each_tier() {
+        let s = Scripted::new();
+        let run = docker_run("testenv-docker-record", &s, "", "gate");
+        let read = |f: &str| -> serde_json::Value {
+            serde_json::from_str(&fs::read_to_string(run.results().join(f)).unwrap()).unwrap()
+        };
+        let check = read("container-backend.check.json");
+        let tier = read("gate.container-backend.json");
+        for rec in [&check, &tier] {
+            assert_eq!(rec["backend"], "docker");
+            assert_eq!(rec["endpoint"], scripted::ENDPOINT);
+            assert_eq!(rec["daemon_id"], "daemon-1");
+        }
+        assert_eq!(check["images"]["i"], "sha256:aaaa");
+        assert_eq!(tier["image_id"], "sha256:aaaa");
+    }
+
+    #[test_id(tdkrdif)]
+    #[test]
+    fn a_docker_tier_on_another_image_than_the_check_found_is_a_container_backend_fault() {
+        let s = Scripted::new();
+        s.with(|d| d.create_reports_image = Some("sha256:ffff".into()));
+        let run = docker_run("testenv-docker-differs", &s, "", "gate");
+        assert!(
+            run.seen.contains("VERDICT FAULT rc=2")
+                && run.seen.contains("reason=container-backend"),
+            "{}",
+            run.seen
+        );
+        assert!(!run.seen.contains("VERDICT RED"), "{}", run.seen);
+        assert!(!s.called(&["start"]), "the tier never started");
+    }
+
+    #[test_id(tdkrunf)]
+    #[test]
+    fn an_unfit_docker_backend_ends_the_run_as_a_container_backend_fault_and_starts_nothing() {
+        let s = Scripted::new();
+        s.with(|d| d.info["SecurityOptions"] = serde_json::json!(["name=seccomp"]));
+        let run = docker_run("testenv-docker-unfit", &s, "", "gate");
+        assert!(
+            run.seen.contains("VERDICT FAULT rc=2")
+                && run.seen.contains("reason=container-backend"),
+            "{}",
+            run.seen
+        );
+        assert!(!s.called(&["create"]) && !s.called(&["volume", "create"]));
+    }
+
+    #[test_id(tdkrend)]
+    #[test]
+    fn docker_tiers_end_as_podmans_do_and_a_timed_out_tier_leaves_nothing_of_its_own_and_none_of_anothers_gone(
+    ) {
+        let extra = "timeout = 5\n[tier.second]\nargv = [\"y\"]\n";
+        for (tier, reason) in [
+            (Tier::Timeout, "VERDICT RED"),
+            (Tier::Deadline, "reason=deadline-suites"),
+            (Tier::Cancelled, "reason=cancelled"),
+            (Tier::Exit(125), "reason=container-run"),
+            (Tier::LosesTheDaemon, "reason=container-run"),
+        ] {
+            let s = Scripted::new();
+            s.with(|d| {
+                d.tiers.insert("gate".into(), tier.clone());
+                d.containers.push(scripted::Ctr {
+                    name: "other".into(),
+                    owner: format!("{}=other", crate::docker::OWNER_LABEL),
+                    image_id: "x".into(),
+                    exit: 0,
+                });
+                d.volumes.push((
+                    "other-vol".into(),
+                    format!("{}=other", crate::docker::OWNER_LABEL),
+                ));
+            });
+            let run = docker_run("testenv-docker-ends", &s, extra, "gate,second");
+            assert!(run.seen.contains(reason), "{tier:?}: {}", run.seen);
+            if tier != Tier::LosesTheDaemon {
+                assert!(
+                    s.daemon
+                        .lock()
+                        .unwrap()
+                        .starts
+                        .iter()
+                        .any(|(n, _)| n.ends_with("-second")),
+                    "{tier:?}: the second tier ran: {}",
+                    run.seen
+                );
+            }
+            if tier == Tier::Timeout {
+                assert!(
+                    s.daemon
+                        .lock()
+                        .unwrap()
+                        .starts
+                        .iter()
+                        .any(|(n, t)| n.ends_with("-gate") && *t == Some(Duration::from_secs(5))),
+                    "the tier's timeout reached the client"
+                );
+            }
+            if tier != Tier::LosesTheDaemon {
+                assert_eq!(s.container_names(), ["other"], "{tier:?}");
+                assert_eq!(s.daemon.lock().unwrap().volumes.len(), 1, "{tier:?}");
+            }
+            let cache = spira_config::foreign_cache::root(&run.root.join("run"));
+            assert!(
+                crate::foreign::run_dirs(&cache).is_empty(),
+                "{tier:?}: {:?}",
+                crate::foreign::run_dirs(&cache)
+            );
+            let _ = tier_state(&run);
+        }
+    }
+
+    #[test_id(tdkrbnd)]
+    #[test]
+    fn a_docker_tier_has_its_self_ending_bound_with_no_testenv_left_to_apply_it() {
+        let s = Scripted::new();
+        docker_run("testenv-docker-bound", &s, "timeout = 40\n", "gate");
+        let dogs = s.daemon.lock().unwrap().watchdogs.clone();
+        assert_eq!(dogs.len(), 1, "{dogs:?}");
+        assert!(dogs[0].0.ends_with("-gate"));
+        assert_eq!(
+            dogs[0].1,
+            Duration::from_secs(40) + crate::runtime::CONTAINER_END_GRACE
+        );
+    }
+
+    #[test_id(tdkrsel)]
+    #[test]
+    fn a_docker_tier_request_carries_the_pids_limit_and_cpu_share_and_none_of_what_is_not_added() {
+        let s = Scripted::new();
+        docker_run("testenv-docker-limits", &s, "", "gate");
+        let create = s.calls().into_iter().find(|c| c[0] == "create").unwrap();
+        let at = |f: &str| {
+            create
+                .iter()
+                .position(|x| x == f)
+                .map(|i| create[i + 1].clone())
+        };
+        let want = test_settings(&HashMap::new()).pids_limit.to_string();
+        assert_eq!(at("--pids-limit"), Some(want));
+        assert!(at("--cpus").is_some_and(|c| c.parse::<usize>().unwrap() >= 1));
+        for banned in [
+            "--privileged",
+            "--cap-add",
+            "--network",
+            "--net",
+            "--security-opt",
+            "--pid",
+        ] {
+            assert!(!create.iter().any(|x| x == banned), "{banned}: {create:?}");
+        }
+        assert!(!create.iter().any(|x| x.contains("docker.sock")));
+    }
+
+    #[test_id(tdkrfix)]
+    #[test]
+    fn the_fixture_path_on_docker_is_a_container_backend_fault_that_starts_nothing() {
+        let s = Scripted::new();
+        let rt = crate::docker::Docker::with_cli(s.clone());
+        let run = foreign_run_via(
+            "testenv-docker-fixture",
+            FIXTURE_REPO,
+            None,
+            &[],
+            &crate::fixture::fake::NO_HOST,
+            &|_| Ok(None),
+            &["--suites", "unit-tests"],
+            &rt,
+        );
+        assert!(
+            run.seen.contains("VERDICT FAULT rc=2")
+                && run.seen.contains("reason=container-backend"),
+            "{}",
+            run.seen
+        );
+        assert!(s.calls().is_empty(), "{:?}", s.calls());
     }
 
     fn policy_of(text: &str) -> spira_config::check_policy::CheckPolicy {

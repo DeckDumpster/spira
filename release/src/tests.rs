@@ -28,6 +28,9 @@ impl crate::deploy::Adapter for NoAdapter {
     fn render(&self, _program: &Path, _request: &str) -> Result<String, String> {
         Err("this test names no deployment adapter".into())
     }
+    fn ready(&self, _: &Path, _: &str, _: Duration) -> Result<(), String> {
+        Err("this test names no deployment adapter".into())
+    }
 }
 
 const A: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
@@ -6163,6 +6166,77 @@ fn activation_refuses_a_required_key_a_layer_already_sets_empty() {
     assert!(err.contains("spira.metrics_podman_root"), "{err}");
 }
 
+fn plant_margin_rows(rel: &Path) {
+    let tree = spira_config::resolve::checkout_root_for_process().unwrap();
+    for key in ["SPIRA_MARGIN_URL", "SPIRA_MARGIN_TOKEN_FILE"] {
+        let row = fs::read_to_string(tree.join("spira/conf.d").join(key)).unwrap();
+        file(&rel.join("spira/conf.d").join(key), &row);
+    }
+}
+
+const MARGIN_OFF: &str = "margin_url = \"\"\nmargin_token_file = \"\"\n";
+
+#[test_id(t8mg0ff)]
+#[test]
+fn activation_accepts_both_margin_keys_empty_and_still_names_another_empty_required_key() {
+    let (w, rel) = required_key_world("[spira]\nid_prefix = \"sp\"\n");
+    plant_margin_rows(&rel);
+    let off = config_delta::Delta::parse(&format!(
+        "[spira]\n{MARGIN_OFF}metrics_podman_root = \"/srv/x\"\n"
+    ))
+    .unwrap();
+    config_delta::prepare(&w.cfg, &rel, &off, true).expect("Margin disabled is a valid config");
+    let both = config_delta::Delta::parse(&format!(
+        "[spira]\n{MARGIN_OFF}metrics_podman_root = \"\"\n"
+    ))
+    .unwrap();
+    let err = config_delta::prepare(&w.cfg, &rel, &both, true)
+        .err()
+        .expect("the planted key is still refused");
+    assert!(err.contains("SPIRA_METRICS_PODMAN_ROOT"), "{err}");
+    assert!(
+        !err.contains("SPIRA_MARGIN_URL") && !err.contains("SPIRA_MARGIN_TOKEN_FILE"),
+        "{err}"
+    );
+}
+
+#[test_id(t8mg0fv)]
+#[test]
+fn verify_stages_a_config_with_both_margin_keys_empty() {
+    let (w, rel) = required_key_world(&format!(
+        "[spira]\nid_prefix = \"sp\"\nmetrics_podman_root = \"/srv/x\"\n{MARGIN_OFF}"
+    ));
+    plant_margin_rows(&rel);
+    file(
+        &rel.join("spira/config-delta.toml"),
+        &format!("[spira]\n{MARGIN_OFF}"),
+    );
+    let (dir, _) = verify::staged_config(&w.cfg, &rel)
+        .unwrap_or_else(|e| panic!("{e}"))
+        .expect("a staged config");
+    let _ = fs::remove_dir_all(dir);
+}
+
+#[test_id(t8mg0fc)]
+#[test]
+fn completing_a_delta_does_not_demand_the_margin_keys_but_demands_another_required_key() {
+    let (_w, rel) = required_key_world("[spira]\nid_prefix = \"sp\"\n");
+    plant_margin_rows(&rel);
+    let nothing_known = TempDir::new("no-active-release");
+    let err = config_delta::complete(
+        &[toml::map::Map::new()],
+        &rel,
+        Some(nothing_known.path()),
+        None,
+    )
+    .expect_err("the planted key is demanded");
+    assert!(err.contains("SPIRA_METRICS_PODMAN_ROOT"), "{err}");
+    assert!(
+        !err.contains("SPIRA_MARGIN_URL") && !err.contains("SPIRA_MARGIN_TOKEN_FILE"),
+        "{err}"
+    );
+}
+
 // ---------------------------------------------------------------- restart downtime
 
 use spira_otel::metrics::fixture::{Capture, Sample};
@@ -7112,11 +7186,15 @@ fn verify_refuses_a_release_that_declares_a_program_it_does_not_ship_and_passes_
 use crate::deploy;
 use serde_json::{json, Value};
 
-/// An adapter that answers each release's plan from a table and keeps what it was asked.
+/// An adapter that answers each release's plan from a table and keeps what it was asked. A
+/// release is ready unless `not_ready` gives a reason for it.
 #[derive(Default)]
 struct PlanAdapter {
     plans: RefCell<BTreeMap<String, String>>,
     asked: RefCell<Vec<Value>>,
+    verdicts: RefCell<BTreeMap<String, String>>,
+    readied: RefCell<Vec<Value>>,
+    deadlines: RefCell<Vec<Duration>>,
 }
 
 impl deploy::Adapter for PlanAdapter {
@@ -7130,6 +7208,17 @@ impl deploy::Adapter for PlanAdapter {
             .cloned()
             .ok_or_else(|| format!("no plan for {sha}"))
     }
+
+    fn ready(&self, _program: &Path, request: &str, deadline: Duration) -> Result<(), String> {
+        let ask: Value = serde_json::from_str(request).unwrap();
+        let sha = ask["sha"].as_str().unwrap().to_string();
+        self.readied.borrow_mut().push(ask);
+        self.deadlines.borrow_mut().push(deadline);
+        match self.verdicts.borrow().get(&sha) {
+            Some(why) => Err(why.clone()),
+            None => Ok(()),
+        }
+    }
 }
 
 impl PlanAdapter {
@@ -7138,6 +7227,16 @@ impl PlanAdapter {
     }
     fn answer(&self, sha: &str, text: &str) {
         self.plans.borrow_mut().insert(sha.into(), text.into());
+    }
+    fn not_ready(&self, sha: &str, why: &str) {
+        self.verdicts.borrow_mut().insert(sha.into(), why.into());
+    }
+    fn readied_shas(&self) -> Vec<String> {
+        self.readied
+            .borrow()
+            .iter()
+            .map(|a| a["sha"].as_str().unwrap().to_string())
+            .collect()
     }
 }
 
@@ -7169,6 +7268,7 @@ impl Planned {
         let program = w._sb.p().join("adapter");
         exe(&program, "#!/bin/sh\nexit 1\n");
         w.cfg.deploy_adapter = program.display().to_string();
+        w.cfg.deploy_ready_secs = "77".into();
         let env_dir = w._sb.p().join("env");
         fs::create_dir_all(&env_dir).unwrap();
         file(
@@ -7216,6 +7316,16 @@ impl Planned {
     }
 
     fn run<T>(&self, sc: &FakeSystemctl, nix: &FakeNix, go: impl FnOnce(&activate::Ctx) -> T) -> T {
+        self.run_with(&self.adapter, sc, nix, go)
+    }
+
+    fn run_with<T>(
+        &self,
+        adapter: &dyn deploy::Adapter,
+        sc: &FakeSystemctl,
+        nix: &FakeNix,
+        go: impl FnOnce(&activate::Ctx) -> T,
+    ) -> T {
         let reads = FakeReads::serving();
         let forbidden = |_: &Config, _: &str| Err("unit-ensure was called under an adapter".into());
         let ensure: &dyn Fn(&Config, &str) -> Result<(), String> =
@@ -7225,7 +7335,7 @@ impl Planned {
                 &forbidden
             };
         let ctx = activate::Ctx {
-            adapter: &self.adapter,
+            adapter,
             unit_ensure: ensure,
             ..ctx_with_nix(&self.w, sc, nix, &reads)
         };
@@ -7323,15 +7433,23 @@ fn an_adapter_activation_installs_its_plan_with_modes_restarts_what_runs_and_sta
         !p.unit("spira-extra-prod.service").exists(),
         "no built-in template is rendered"
     );
-    let record = fs::read_to_string(p.w.cfg.state_dir().unwrap().join("deployed")).unwrap();
+    let record = deploy::Record::read(&p.w.cfg.state_dir().unwrap()).unwrap();
+    let placed: Vec<_> = record
+        .files
+        .iter()
+        .map(|f| (f.kind, f.path.clone(), f.mode, f.enabled))
+        .collect();
     assert_eq!(
-        record,
-        format!(
-            "unit {}\nunit {}\nenvironment {}\n",
-            p.unit("web.service").display(),
-            p.unit("worker.service").display(),
-            p.env("web.env").display()
-        )
+        placed,
+        [
+            (deploy::Kind::Unit, p.unit("web.service"), 0o644, true),
+            (deploy::Kind::Unit, p.unit("worker.service"), 0o644, true),
+            (deploy::Kind::Environment, p.env("web.env"), 0o600, false),
+        ]
+    );
+    assert_eq!(
+        record.files[0].digest,
+        fsutil::sha256_bytes(svc("a").as_bytes())
     );
     let ask = &p.adapter.asked.borrow()[0];
     assert_eq!(ask["sha"], A);
@@ -7392,6 +7510,103 @@ fn an_adapter_activation_whose_service_fails_puts_back_every_file_mode_config_an
     assert!(
         !p.unit("added.service").exists() && sc.state("added.service").unwrap().active != "active"
     );
+}
+
+/// The record as the readers see it, which must describe the files in place and the enabled
+/// units `enabled` names.
+fn assert_record_describes(p: &Planned, enabled: &[&str], at: &str) {
+    let record = deploy::Record::read(&p.w.cfg.state_dir().unwrap()).unwrap();
+    assert_eq!(record.departures(), vec![], "{at}");
+    assert_eq!(record.enabled_units(), enabled, "{at}");
+}
+
+#[test_id(t51nrc7)]
+#[test]
+fn the_record_describes_the_files_in_place_after_an_activation_and_after_a_failed_one_is_undone() {
+    let (p, sc) = planned_a_then_b();
+
+    p.activate(&sc, A).unwrap();
+    assert_record_describes(&p, &["web.service", "dropped.service"], "after A");
+    p.activate(&sc, B).unwrap_err();
+
+    assert_record_describes(&p, &["web.service", "dropped.service"], "after B is undone");
+}
+
+#[test_id(twhtnqh)]
+#[test]
+fn the_record_describes_the_files_in_place_after_a_rollback() {
+    let (p, sc) = planned_a_then_b();
+    p.release(B, &[]);
+    p.adapter.plan(
+        B,
+        vec![
+            unit_entry(&p.unit("web.service"), &svc("b"), true),
+            unit_entry(&p.unit("added.service"), &svc("n"), false),
+            env_entry(&p.env("web.env"), "TOKEN=b", "0640"),
+        ],
+    );
+    p.activate(&sc, A).unwrap();
+    p.activate(&sc, B).unwrap();
+    assert_record_describes(&p, &["web.service"], "after B");
+
+    p.rollback(&sc).unwrap();
+
+    assert_record_describes(
+        &p,
+        &["web.service", "dropped.service"],
+        "after the rollback",
+    );
+}
+
+#[test_id(t6pj7a1)]
+#[test]
+fn a_planned_file_that_is_gone_or_changed_afterwards_is_a_departure_named_by_path_without_content()
+{
+    let (p, sc) = planned_a_then_b();
+    p.activate(&sc, A).unwrap();
+    let record = deploy::Record::read(&p.w.cfg.state_dir().unwrap()).unwrap();
+    assert_eq!(record.departures(), vec![], "positive control: clean first");
+
+    fs::remove_file(p.unit("dropped.service")).unwrap();
+    file(&p.unit("web.service"), &svc("edited by hand"));
+    file(&p.env("web.env"), "TOKEN=hunter2-edited");
+    let said: Vec<_> = record.departures().into_iter().collect();
+
+    let paths: Vec<_> = said.iter().map(|(v, p, _)| (*v, p.clone())).collect();
+    assert_eq!(
+        paths,
+        [
+            ("DIFFERS", p.unit("web.service")),
+            ("MISSING", p.unit("dropped.service")),
+            ("DIFFERS", p.env("web.env")),
+        ]
+    );
+    let held = fs::read_to_string(p.w.cfg.state_dir().unwrap().join("deployed")).unwrap();
+    for text in said.iter().map(|(_, _, w)| w.clone()).chain([held]) {
+        assert!(
+            !text.contains("hunter2") && !text.contains("TOKEN"),
+            "{text}"
+        );
+    }
+}
+
+#[test_id(tiyz63f)]
+#[test]
+fn a_host_that_names_an_adapter_with_no_readable_record_is_not_answered_from_the_builtin_manifest()
+{
+    let p = Planned::new();
+    let state = p.w.cfg.state_dir().unwrap();
+    let named = p.w.cfg.deploy_adapter.clone();
+    fs::create_dir_all(&state).unwrap();
+
+    assert_eq!(deploy::expected("", &state), Ok(deploy::Expected::Builtin));
+    let missing = deploy::expected(&named, &state).unwrap_err();
+    assert!(missing.contains("deployed"), "{missing}");
+    file(&state.join("deployed"), "unit not a record\n");
+    let unreadable = deploy::expected(&named, &state).unwrap_err();
+    assert!(unreadable.contains("deployed"), "{unreadable}");
+    file(&state.join("deployed"), "");
+    assert!(deploy::expected(&named, &state).is_err(), "no unit listed");
 }
 
 /// A plan that is one problem: what it says, and what the refusal must name.
@@ -7468,6 +7683,14 @@ fn planned_problems(p: &Planned) -> Vec<(&'static str, String, &'static str)> {
             "an environment file that is the operator's config",
             plan(vec![good("a.service"), env_entry(&cfg_file, "A=1", "0600")]),
             "file of the operator's config",
+        ),
+        (
+            "a path with a newline, which the line-based record cannot hold",
+            plan(vec![
+                good("a.service"),
+                env_entry(&p.env("a\nb.env"), "A=1", "0600"),
+            ]),
+            "not a normalised absolute path",
         ),
         (
             "a masked target",
@@ -7721,5 +7944,397 @@ fn a_secret_is_created_with_its_planned_mode_and_never_wider_while_it_is_written
         fs::read_dir(dir.path()).unwrap().count(),
         1,
         "no temporary is left"
+    );
+}
+
+// ---------------------------------------------------------------- readiness probe
+
+use crate::machine::{self, Previous, Ready};
+
+/// Wraps a [`PlanAdapter`] and keeps what the host looked like each time the probe was asked.
+struct Watching<'a> {
+    inner: &'a PlanAdapter,
+    sc: &'a FakeSystemctl,
+    p: &'a Planned,
+    seen: RefCell<Vec<Value>>,
+}
+
+impl deploy::Adapter for Watching<'_> {
+    fn render(&self, program: &Path, request: &str) -> Result<String, String> {
+        self.inner.render(program, request)
+    }
+
+    fn ready(&self, program: &Path, request: &str, deadline: Duration) -> Result<(), String> {
+        let state = self.p.w.cfg.state_dir().unwrap();
+        let ask: Value = serde_json::from_str(request).unwrap();
+        let sha = ask["sha"].as_str().unwrap();
+        let history = fs::read_to_string(state.join("history")).unwrap_or_default();
+        self.seen.borrow_mut().push(json!({
+            "sha": sha,
+            "restarts": self.sc.restarts.borrow().len(),
+            "web_up": self.sc.states.borrow().get("web.service").is_some_and(|s| s.active == "active"),
+            "current": fs::read_link(self.p.w.cfg.releases.join("current")).ok(),
+            "waiting": crate::waiting::query(&state).unwrap().map(|w| w.sha),
+            "recorded": machine::load(&state, sha).unwrap().and_then(|r| r.state()).map(|s| s.as_str()),
+            "in_history": history.contains(sha),
+        }));
+        self.inner.ready(program, request, deadline)
+    }
+}
+
+fn record_of(p: &Planned, sha: &str) -> machine::Release {
+    machine::load(&p.w.cfg.state_dir().unwrap(), sha)
+        .unwrap()
+        .unwrap()
+}
+
+fn last_event(p: &Planned, sha: &str) -> machine::ReleaseEvent {
+    record_of(p, sha).events.last().unwrap().clone()
+}
+
+/// `A` active, and `B` a release that changes `web.service` without breaking it, so only its probe
+/// can fail it.
+fn planned_a_then_a_sound_b() -> (Planned, FakeSystemctl) {
+    let p = Planned::new();
+    let sc = p.sc();
+    file(&p.unit("web.service"), &svc("old"));
+    up(&sc, "web.service", "simple");
+    for (sha, tag) in [(A, "a"), (B, "b")] {
+        p.adapter.plan(
+            sha,
+            vec![
+                unit_entry(&p.unit("web.service"), &svc(tag), true),
+                env_entry(&p.env("web.env"), &format!("TOKEN={tag}"), "0600"),
+            ],
+        );
+    }
+    (p, sc)
+}
+
+#[test_id(t9yt8g2)]
+#[test]
+fn a_release_whose_probe_passes_is_active_and_its_event_carries_the_ready_outcome() {
+    let (p, sc) = planned_a_then_a_sound_b();
+    let watch = Watching {
+        inner: &p.adapter,
+        sc: &sc,
+        p: &p,
+        seen: RefCell::new(vec![]),
+    };
+
+    p.run_with(&watch, &sc, &FakeNix::default(), |ctx| {
+        activate::activate(ctx, A, None)
+    })
+    .unwrap();
+
+    assert_eq!(
+        *watch.seen.borrow(),
+        [json!({
+            "sha": A, "restarts": 1, "web_up": true, "current": A, "waiting": A,
+            "recorded": null, "in_history": false,
+        })],
+        "the units are up, current is switched, nothing is recorded, and `release activating` names it"
+    );
+    let e = last_event(&p, A);
+    assert_eq!(e.to, machine::ReleaseState::Activated);
+    assert_eq!(e.ready, Some(Ready::Yes));
+    assert_eq!(
+        *p.adapter.deadlines.borrow(),
+        [Duration::from_secs(77)],
+        "the probe is given the configured deadline"
+    );
+    let ask = &p.adapter.readied.borrow()[0];
+    assert_eq!(ask["instance"], "prod");
+    assert_eq!(ask["units"], json!(["web.service"]));
+    assert_eq!(
+        ask["release"],
+        p.w.cfg.releases.join(A).display().to_string()
+    );
+}
+
+#[test_id(tcha66y)]
+#[test]
+fn a_release_whose_probe_fails_is_undone_and_the_restored_release_is_probed_after_its_units_restart(
+) {
+    let (p, sc) = planned_a_then_a_sound_b();
+    p.activate(&sc, A).unwrap();
+    let units = ["web.service"];
+    let before = p.standing(&sc, &units);
+    let restarts_before = sc.restarts.borrow().len();
+    p.adapter.not_ready(B, "the database is not reachable");
+    p.adapter.readied.borrow_mut().clear();
+    let watch = Watching {
+        inner: &p.adapter,
+        sc: &sc,
+        p: &p,
+        seen: RefCell::new(vec![]),
+    };
+
+    let e = p
+        .run_with(&watch, &sc, &FakeNix::default(), |ctx| {
+            activate::activate(ctx, B, None)
+        })
+        .unwrap_err();
+
+    assert_eq!(p.standing(&sc, &units), before);
+    assert!(e.contains("the database is not reachable"), "{e}");
+    assert!(
+        e.contains(&format!("previous release {A} restored and ready")),
+        "{e}"
+    );
+    assert_eq!(p.adapter.readied_shas(), [B, A]);
+    let seen = watch.seen.borrow();
+    assert_eq!(
+        seen[1]["restarts"].as_u64().unwrap() - restarts_before as u64,
+        2,
+        "the previous release is asked after the undo restarted its units"
+    );
+    assert_eq!(seen[1]["current"], A);
+    let rec = last_event(&p, B);
+    assert_eq!(rec.to, machine::ReleaseState::RolledBack);
+    assert!(
+        rec.reason.contains("the database is not reachable"),
+        "{}",
+        rec.reason
+    );
+    assert_eq!(
+        rec.ready,
+        Some(Ready::No("the database is not reachable".into()))
+    );
+    assert_eq!(
+        rec.previous,
+        Some(Previous::Release {
+            sha: A.into(),
+            ready: Ready::Yes
+        })
+    );
+}
+
+#[test_id(t59439i)]
+#[test]
+fn a_failed_release_and_a_restored_one_that_are_both_not_ready_both_say_why() {
+    let (p, sc) = planned_a_then_a_sound_b();
+    p.activate(&sc, A).unwrap();
+    p.adapter.not_ready(B, "queue is full");
+    p.adapter.not_ready(A, "cache is cold");
+
+    let e = p.activate(&sc, B).unwrap_err();
+
+    assert!(
+        e.contains("queue is full") && e.contains("cache is cold"),
+        "{e}"
+    );
+    assert!(
+        e.contains(&format!("previous release {A} restored and NOT READY")),
+        "{e}"
+    );
+    assert_eq!(current_of(&p.w), A);
+    let rec = last_event(&p, B);
+    assert_eq!(rec.ready, Some(Ready::No("queue is full".into())));
+    assert_eq!(
+        rec.previous,
+        Some(Previous::Release {
+            sha: A.into(),
+            ready: Ready::No("cache is cold".into())
+        })
+    );
+}
+
+#[test_id(tk41y85)]
+#[test]
+fn a_failed_first_release_says_there_was_no_previous_one_and_is_probed_once() {
+    let (p, sc) = planned_a_then_a_sound_b();
+    p.adapter.not_ready(A, "not yet");
+
+    let e = p.activate(&sc, A).unwrap_err();
+
+    assert!(e.contains("not yet"), "{e}");
+    assert!(
+        e.contains("there was no previous release to restore"),
+        "{e}"
+    );
+    assert_eq!(p.adapter.readied_shas(), [A]);
+    let rec = last_event(&p, A);
+    assert_eq!(rec.previous, Some(Previous::NoRelease));
+    assert_eq!(rec.ready, Some(Ready::No("not yet".into())));
+}
+
+#[test_id(tlfgjol)]
+#[test]
+fn a_release_whose_unit_fails_to_come_up_is_never_probed_and_the_restored_one_is() {
+    let (p, mut sc) = planned_a_then_a_sound_b();
+    sc.poison = Some("poisoned".into());
+    p.activate(&sc, A).unwrap();
+    p.adapter.plan(
+        B,
+        vec![unit_entry(&p.unit("web.service"), &svc("poisoned"), true)],
+    );
+    p.adapter.readied.borrow_mut().clear();
+
+    let e = p.activate(&sc, B).unwrap_err();
+
+    assert!(e.contains("web.service"), "{e}");
+    assert_eq!(p.adapter.readied_shas(), [A]);
+    let rec = last_event(&p, B);
+    assert_eq!(rec.ready, None, "no probe was asked of the failed release");
+    assert_eq!(
+        rec.previous,
+        Some(Previous::Release {
+            sha: A.into(),
+            ready: Ready::Yes
+        })
+    );
+}
+
+#[test_id(tgek48h)]
+#[test]
+fn a_probe_that_overran_or_could_not_be_run_undoes_the_activation_with_that_reason() {
+    for why in [
+        "adapter ready overran its deadline of 77 s",
+        "cannot run adapter ready: No such file or directory",
+    ] {
+        let (p, sc) = planned_a_then_a_sound_b();
+        p.activate(&sc, A).unwrap();
+        p.adapter.not_ready(B, why);
+
+        let e = p.activate(&sc, B).unwrap_err();
+
+        assert!(e.contains(why), "{e}");
+        assert_eq!(current_of(&p.w), A);
+        assert_eq!(last_event(&p, B).ready, Some(Ready::No(why.into())));
+    }
+}
+
+#[test_id(t07r4eu)]
+#[test]
+fn a_restored_release_whose_unit_is_not_up_is_reported_not_ready_without_a_probe() {
+    let (p, mut sc) = planned_a_then_a_sound_b();
+    sc.poison = Some("poisoned".into());
+    p.activate(&sc, A).unwrap();
+    p.adapter.plan(
+        B,
+        vec![unit_entry(&p.unit("web.service"), &svc("poisoned"), true)],
+    );
+    p.adapter.readied.borrow_mut().clear();
+    sc.slow_starts
+        .borrow_mut()
+        .insert("web.service".into(), usize::MAX);
+
+    let e = p.activate(&sc, B).unwrap_err();
+
+    assert!(
+        e.contains(&format!("previous release {A} restored and NOT READY")),
+        "{e}"
+    );
+    assert!(p.adapter.readied.borrow().is_empty(), "{e}");
+    assert!(matches!(
+        last_event(&p, B).previous,
+        Some(Previous::Release {
+            ready: Ready::No(_),
+            ..
+        })
+    ));
+}
+
+#[test_id(tcl9548)]
+#[test]
+fn a_rollback_whose_target_is_not_ready_stays_on_the_target_and_names_why() {
+    let (p, sc) = planned_a_then_a_sound_b();
+    p.activate(&sc, A).unwrap();
+    p.activate(&sc, B).unwrap();
+    p.adapter.not_ready(A, "the worker pool is empty");
+    p.adapter.readied.borrow_mut().clear();
+
+    let e = p.rollback(&sc).unwrap_err();
+
+    assert!(
+        e.contains("the worker pool is empty") && e.contains(A),
+        "{e}"
+    );
+    assert_eq!(current_of(&p.w), A);
+    assert_eq!(p.adapter.readied_shas(), [A]);
+}
+
+#[test_id(toihmki)]
+#[test]
+fn release_status_json_prints_both_outcomes_of_a_failed_activation_as_fields() {
+    let (p, sc) = planned_a_then_a_sound_b();
+    p.activate(&sc, A).unwrap();
+    p.adapter.not_ready(B, "queue is full");
+    p.adapter.not_ready(A, "cache is cold");
+    p.activate(&sc, B).unwrap_err();
+
+    let all = machine::status_all_json(&p.w.cfg.state_dir().unwrap(), Some(A)).unwrap();
+
+    let b = all["releases"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|r| r["sha"] == B)
+        .unwrap();
+    let last = b["events"].as_array().unwrap().last().unwrap();
+    assert_eq!(
+        last["ready"],
+        json!({"ready": false, "reason": "queue is full"})
+    );
+    assert_eq!(
+        last["previous"],
+        json!({"sha": A, "ready": false, "reason": "cache is cold"})
+    );
+    let a = all["releases"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|r| r["sha"] == A)
+        .unwrap();
+    assert_eq!(
+        a["events"].as_array().unwrap().last().unwrap()["ready"],
+        json!({"ready": true})
+    );
+}
+
+#[test_id(t5lqasj)]
+#[test]
+fn a_probe_deadline_that_cannot_be_read_refuses_the_activation_before_anything_changes() {
+    for (value, refusal) in [
+        ("0", ""),
+        ("soon", ""),
+        ("", ""),
+        ("", "unregistered in this release"),
+    ] {
+        let (mut p, sc) = planned_a_then_a_sound_b();
+        p.w.cfg.deploy_ready_secs = value.into();
+        p.w.cfg.deploy_ready_secs_refusal = refusal.into();
+        let before = p.standing(&sc, &["web.service"]);
+
+        let e = p.activate(&sc, A).unwrap_err();
+
+        assert!(
+            e.contains("SPIRA_DEPLOY_READY_SECS") && e.contains("nothing changed"),
+            "{e}"
+        );
+        assert_eq!(p.standing(&sc, &["web.service"]), before);
+        assert!(p.adapter.asked.borrow().is_empty() && p.adapter.readied.borrow().is_empty());
+    }
+}
+
+#[test_id(tz4mo39)]
+#[test]
+fn an_activation_with_no_adapter_asks_no_probe_and_records_no_outcome() {
+    let w = world_activating_a_changed_unit();
+    let sc = FakeSystemctl::new(w.cfg.unit_dir.clone());
+
+    activate_with(&w, &sc).unwrap();
+
+    let rec = crate::machine::load(&w.cfg.state_dir().unwrap(), A)
+        .unwrap()
+        .unwrap();
+    let last = rec.events.last().unwrap();
+    assert_eq!((last.ready.clone(), last.previous.clone()), (None, None));
+    let json = rec.status_json(0);
+    let last = json["events"].as_array().unwrap().last().unwrap().clone();
+    assert!(
+        last.get("ready").is_none() && last.get("previous").is_none(),
+        "{last}"
     );
 }

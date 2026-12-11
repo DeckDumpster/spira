@@ -253,12 +253,21 @@ file; an environment file in the unit, releases or run directory, or a file of t
 target that is a symlink, not a regular file, or in a directory that cannot be written; an installed unit
 the built-in renderer would manage here that the plan omits.
 
+While the key names an adapter, the record an activation keeps of its plan (`deployed`, below) is the one answer to "which units should this host have":
+`units-install --drift`, `--diff`, `--list-enable`, `--list-manifest` and `--list-manifest-union`, the
+uninstall list and the landing pass's test of whether an activation restarts its own unit read it, and none
+runs the adapter. Drift is a planned file that is missing or was changed (content or mode) since the
+activation placed it, and a unit nobody planned. `--list-manifest` also prints `environment <path>` for each
+planned environment file, which uninstall removes. A host that names an adapter and has no readable record
+answers that it cannot tell, and the listings fail naming the record; the built-in manifest never stands in.
+
 An accepted plan is switched in the same transaction as the config and the tool environment: its files are
 written (an environment file is created with its mode, never wider), `current` moves, and `unit-ensure` is
 not run. Plan services that are up and not one-shots are restarted in the usual order; each new unit the plan
 marks enabled is enabled and started. Files the last activation's plan placed and this plan omits are removed,
-their units first stopped and disabled. The activation records the paths it placed and their kinds, never
-their content, in `<run>/release/deployed`. A failure after the first write puts every planned path back to its
+their units first stopped and disabled. The activation records, in `<run>/release/deployed`, each file it placed with its kind, mode, a sha-256
+digest of its content and, for a unit, whether it is enabled; never the content. A failure's undo and a
+rollback leave the record describing the files then in place. A failure after the first write puts every planned path back to its
 earlier content and mode, or absent; units that were removed return with their earlier enabled and running
 state and units that were added are stopped and removed. What could not be restored is listed under
 `UNDO INCOMPLETE`. Environment content appears in no output, error or record.
@@ -266,6 +275,37 @@ state and units that were added are stopped and removed. What could not be resto
 `rollback` asks the adapter to render the previous release and judges that plan the same way. With the key
 emptied, the next activation or rollback removes the recorded files the built-in renderer does not manage,
 and its undo puts them back.
+
+#### Readiness
+
+With an adapter named, `<adapter> ready` judges a release once the built-in checks pass. It gets one JSON
+object on stdin:
+
+```json
+{"sha": "<sha>", "release": "<releases>/<sha>", "instance": "prod", "units": ["web.service"]}
+```
+
+`units` are the units of the plan. Exit 0 is ready; any other exit is not ready and its reason is the last
+line it wrote to stderr. The probe does its own waiting: it is started once per judgement and never run
+again on a clock. `SPIRA_DEPLOY_READY_SECS` (`spira.deploy_ready_secs`, default 120, above zero) is its
+deadline; a probe that overruns is stopped with everything it started and is not ready, as is one that
+cannot be run. An unreadable deadline refuses the activation before anything changes.
+
+The probe runs before the activation is recorded or announced, while `release activating` still names it.
+Not ready undoes the activation as any failed check does. After an undo that restarted units, the restored
+release's units are checked up and the probe is asked about it. The error of `release activate` then states
+why the new release failed and whether the restored one is ready, or that there was no previous release; a
+restored release that is not ready is reported and nothing further is switched. `release rollback` asks the
+probe about its target after the switch; not ready is a non-zero exit and the target stays current.
+
+The record keeps both outcomes as fields of the event, which `release status --json` prints:
+
+| event | field | value |
+| --- | --- | --- |
+| `activated`, `rolled_back` | `ready` | `{"ready": true}` or `{"ready": false, "reason": "..."}`; absent when the probe was not asked of this release |
+| `rolled_back` | `previous` | `{"sha": "<sha>", "ready": true}`, the same with `"ready": false` and a `reason`, or `{"sha": null}` when there was no previous release; absent when the undo restarted nothing |
+
+Records written before these fields load without them.
 
 ### Rollback, status and prune
 
