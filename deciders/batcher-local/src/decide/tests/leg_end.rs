@@ -674,3 +674,21 @@ fn a_one_member_round_whose_rerun_without_it_was_green_or_gave_no_verdict_still_
         assert_eq!(asked(&d, ABANDON), 0);
     }
 }
+
+#[test_id(tytxo9e)]
+#[test]
+fn a_red_rerun_that_does_not_clear_the_round_leaves_the_eject_or_the_pause_as_before() {
+    let red = || RerunAnswer::Red { failed: vec!["tct5vdc".into()] };
+    let mut other_suite = rerun_without(red());
+    other_suite.reruns[0].suite = "integration".into();
+    let mut other_member = rerun_without(red());
+    other_member.reruns[0].without = vec!["b9".into()];
+    for record in [other_suite, other_member] {
+        let d = attributed_with_no_outcome(recorded(record, &["b1"]));
+        assert_eq!(leg_asked(&d, EJECT).held.expect("held").id, "b1");
+    }
+    let adopted = observed(&Kept::default(), red_listed(recorded(rerun_without(red()), &["b1", "b2"]), None));
+    let ended = leg_ran(&adopted.carry, Exit::Code(0), "");
+    assert_eq!(asked(&ended, ABANDON), 0);
+    assert!(leg_asked(&ended, PAUSE).why.contains("with no outcome"));
+}

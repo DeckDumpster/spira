@@ -3377,9 +3377,6 @@ impl Machine<'_> {
     /// The attribution ended with no verdict: the member the round's own record ties to the red is
     /// ejected and the rest are certified again. True when it asked for the eject.
     pub fn eject_the_one_the_record_ties(&mut self) -> bool {
-        if self.cleared_by_rerun().is_some() {
-            return false;
-        }
         let Some((id, reason)) = self.tied_member() else {
             return false;
         };
@@ -3391,6 +3388,21 @@ impl Machine<'_> {
             csv,
             said: String::new(),
         });
+        true
+    }
+
+    /// A one-member round the record clears is abandoned uncharged as unjudged. True when it was.
+    pub fn abandon_the_cleared_member(&mut self) -> bool {
+        let Some(cleared) = self.cleared_by_rerun() else {
+            return false;
+        };
+        let why = format!(
+            "local corpus red — the attribution leg ended with no outcome; {cleared}; no member is charged"
+        );
+        self.go(Trigger::RerunBlocked);
+        self.record_unjudged(&why);
+        self.abandon_uncharged(ROUND_UNJUDGED, &why);
+        self.finish(pace::Outcome::AttributionFaulted, &why);
         true
     }
 
@@ -4034,16 +4046,7 @@ impl Machine<'_> {
                         "local corpus red — held before reaching CI: {why}"
                     ));
                 }
-                None if self.cleared_by_rerun().is_some() => {
-                    let why = format!(
-                        "local corpus red — the attribution leg ended with no outcome; {}; no member is charged",
-                        self.cleared_by_rerun().unwrap_or_default()
-                    );
-                    self.go(Trigger::RerunBlocked);
-                    self.record_unjudged(&why);
-                    self.abandon_uncharged(ROUND_UNJUDGED, &why);
-                    self.finish(pace::Outcome::AttributionFaulted, &why);
-                }
+                None if self.abandon_the_cleared_member() => {}
                 None if self.eject_the_one_the_record_ties() => {}
                 None => {
                     self.go(Trigger::RerunBlocked);
