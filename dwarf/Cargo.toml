@@ -34,11 +34,11 @@ libc = "0.2"
 regex = "1"
 signal-hook = "0.3"
 sha2 = { version = "0.10", features = ["compress"] }
+lifecycle = { path = "../lifecycle" }
 
 [dev-dependencies]
 spira-test-id = { path = "../spira-test-id" }
 testkit = { path = "../testkit" }
-lifecycle = { path = "../lifecycle" }
 spira-claim = { path = "../spira-claim" }
 
 [[test]]

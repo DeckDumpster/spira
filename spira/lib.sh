@@ -393,12 +393,15 @@ lc_event_bead() {
 # The seventh arg is the claiming persona (rune), recorded on the row; omitted, NULL.
 # The eighth is the directs record (`dwarf direct`) as JSON, carried on the Claim event; omitted, none.
 # The ninth is the Claude config directory the session signed in on, carried on the Claim event; empty, null.
+# The tenth is the launch assignment as JSON, carried on the Claim event; empty, none. The row keeps the first.
 #
 # An applied claim appends the `claimed` fact the attempt counters fold.
 lc_claim_bead() {
-    local id="$1" holder="$2" lease_until="$3" stack="${4:-}" stack_depth="${5:-0}" stack_max_depth="${6:-0}" persona="${7:-}" directed="${8:-}" account="${9:-}" row state version cur_holder rc
+    local id="$1" holder="$2" lease_until="$3" stack="${4:-}" stack_depth="${5:-0}" stack_max_depth="${6:-0}" persona="${7:-}" directed="${8:-}" account="${9:-}" launch="${10:-}" row state version cur_holder rc
     [ -n "$stack" ] || stack='{}'
     [ -n "$directed" ] || directed=null
+    local launch_json=
+    [ -z "$launch" ] || launch_json=",\"launch\":$launch"
     # A bead filed by any path that skips row creation (a raw create in the beads CLI — acceptance, and at
     # least four actors in production; sp-tb4yk) has no lifecycle row, and `spira-lc show`
     # cannot tell "no row" from "unreachable". create-bead is idempotent and fails only when
@@ -416,7 +419,7 @@ lc_claim_bead() {
     local account_json=null
     [ -z "$account" ] || account_json="\"$account\""
     lc_event_bead "$id" "$state" "$version" "$holder" \
-        "{\"Claim\":{\"holder\":\"$holder\",\"lease_until\":$lease_until,\"stack\":$stack,\"stack_depth\":$stack_depth,\"stack_max_depth\":$stack_max_depth,\"persona\":$persona_json,\"directed\":$directed,\"account\":$account_json}}"
+        "{\"Claim\":{\"holder\":\"$holder\",\"lease_until\":$lease_until,\"stack\":$stack,\"stack_depth\":$stack_depth,\"stack_max_depth\":$stack_max_depth,\"persona\":$persona_json,\"directed\":$directed,\"account\":$account_json$launch_json}}"
     rc=$?
     if [ "$rc" -eq 3 ]; then
         # A refusal is not "not mine" until the row says so: a double-sent claim applies once.

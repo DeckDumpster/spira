@@ -322,6 +322,19 @@ pub fn persona_escalation_model(name: &str, spec: &str) -> Option<String> {
         .filter(|m| !m.is_empty())
 }
 
+/// `persona.<name>.launch_policy` resolved against the document at `spec`: `None` when the persona
+/// sets none. A policy that cannot be honoured is an `Err` naming the key, never the persona's
+/// own launch.
+pub fn persona_launch_policy(
+    name: &str,
+    spec: &str,
+) -> Result<Option<spira_config::launch::Policy>, String> {
+    if spec.is_empty() {
+        return Err("SPIRA_TOML is not set — it names the one source of config".into());
+    }
+    spira_config::launch::policy_of(&spira_config::load(Path::new(spec))?, name)
+}
+
 /// `persona.<name>.claude_config_dir`: the Claude config directories the rune's sessions may sign
 /// in from, in list order; empty when unset (the default sign-in). A config that cannot be read
 /// is an `Err`, never empty: a rune put on its own account must not fall back to the default one.

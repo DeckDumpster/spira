@@ -35,19 +35,33 @@ pub fn resolve(persona: &str, spec: &str) -> Result<Option<Registered>, String> 
     let Some(name) = doc.persona.get(persona).and_then(|p| p.executor.clone()) else {
         return Ok(None);
     };
+    named(&doc, spec, &format!("persona.{persona}.executor"), &name)
+}
+
+/// The executor `name` resolves to in the document at `spec` now: `None` for `local`, an `Err`
+/// for one the document does not register, whatever recorded the name (`what`).
+pub fn resolve_named(spec: &str, what: &str, name: &str) -> Result<Option<Registered>, String> {
+    let doc = spira_config::load(Path::new(spec))?;
+    named(&doc, spec, what, name)
+}
+
+fn named(
+    doc: &spira_config::SpiraToml,
+    spec: &str,
+    what: &str,
+    name: &str,
+) -> Result<Option<Registered>, String> {
     if name == spira_config::LOCAL_EXECUTOR {
         return Ok(None);
     }
-    let section = doc.executor.get(&name).ok_or_else(|| {
-        format!(
-            "persona.{persona}.executor names executor {name:?}, which is not registered in {spec}"
-        )
+    let section = doc.executor.get(name).ok_or_else(|| {
+        format!("{what} names executor {name:?}, which is not registered in {spec}")
     })?;
     if section.command.is_empty() {
         return Err(format!("executor.{name}.command is empty in {spec}"));
     }
     Ok(Some(Registered {
-        name,
+        name: name.to_string(),
         argv: section.command.clone(),
     }))
 }

@@ -54,6 +54,13 @@ Rune keys read from `<home>/runes/<rune>.rune` (see `conf.rs`, `Rune::from_vars`
 The session's model is not a rune key at launch: it is `persona.<rune>.model` in the config document
 `SPIRA_TOML` names, or `persona.<rune>.escalation_model` when the bead's rejection history calls for it.
 
+A persona with `persona.<rune>.launch_policy` (profile name to weight) runs each bead on one `[launch_profile.<name>]`
+(`executor`, `agent`, `model`). The first claim of a bead assigns it a profile, picked from the bead id and the policy's
+content, and records it on the lifecycle row with the claim; every later claim runs the recorded agent and model, on the
+executor the recorded name resolves to now. A profile's capacity pause is kept per its own agent and sign-in, so a paused
+profile passes over only its own beads, which stay READY. A twice-rejected bead's model is the persona's
+`escalation_model` on its profile's agent.
+
 Config keys read include `SPIRA_RUN`, `SPIRA_MAIL`, `SPIRA_WIKI`, `SPIRA_REPO_MAP`, `SPIRA_SCOPE_LABEL`,
 `SPIRA_MAX_DWARVES`, `SPIRA_CLAIM_RETRIES`, `SPIRA_CLAIM_RETRY_DELAY_S`, `SPIRA_WORLD_STOP_LABEL`,
 `SPIRA_THRASH_MINUTES`, `SPIRA_THRASH_STREAK_CAP`, `SPIRA_VERDICT_WINDOW`, `SPIRA_RAPID_RECUR_THRESHOLD`,

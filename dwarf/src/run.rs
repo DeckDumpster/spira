@@ -15,6 +15,7 @@ use crate::claim::{self, Selection, Selector};
 use crate::conf::{self, Conf, Rune, SystemPrompt};
 use crate::decide::{self, WorldStop};
 use crate::direct;
+use crate::executor;
 use crate::ledger::{self, Ledger};
 use crate::pilgrim_site;
 use crate::ports::{s, Bd, Env, Exec, Git, Seam};
@@ -76,6 +77,10 @@ pub struct Deps<'a> {
 pub struct State {
     /// `persona.<rune>.agent`: the program this rune's sessions run; `None` runs `SPIRA_AGENT`.
     pub own_agent: Option<String>,
+    /// `persona.<rune>.launch_policy`, resolved; `None` runs the persona's own launch.
+    pub launch_policy: Option<spira_config::launch::Policy>,
+    /// The launch profile the claimed bead runs on, recorded on its row.
+    pub launch: Option<lifecycle::bead::LaunchAssignment>,
     /// The rune's configured Claude config directory, once `main` has found a sign-in in it.
     pub claude_config_dir: Option<PathBuf>,
     /// Why each directed claim attempt was turned away, for the refusal the launcher reports.
@@ -157,6 +162,12 @@ pub struct State {
 
 /// `spira-lc phase`'s exit for a move the machine refused (not WORKING, not the holder, not forward).
 pub const PHASE_REFUSED: i32 = 3;
+
+/// The launch a candidate would run on, and whether this claim is the one to record it.
+struct Launching {
+    assignment: lifecycle::bead::LaunchAssignment,
+    fresh: bool,
+}
 
 pub struct Run<'a> {
     pub d: Deps<'a>,
@@ -503,6 +514,9 @@ impl<'a> Run<'a> {
                 .session_wall_s
                 .or_else(|| self.s.claimed_at.map(|t| (self.now() - t).max(0))),
         );
+        if let (Some(l), Ok(model)) = (&self.s.launch, self.session_model()) {
+            fields.launch = Some((l.profile.clone(), model));
+        }
         self.ledger
             .done(self.now(), self.f(), &self.s.bead, rc, status, &fields);
         self.meter_after_submit(status);
@@ -773,6 +787,8 @@ impl<'a> Run<'a> {
         self.s.claude_config_dir = signed.map(|s| s.dir);
         self.s.own_agent =
             spira_config::persona_agent(&self.conf.s(spira_config::process::TOML_ENV), self.f())?;
+        self.s.launch_policy =
+            conf::persona_launch_policy(self.f(), &self.conf.s(spira_config::process::TOML_ENV))?;
         Ok(())
     }
 
@@ -958,6 +974,9 @@ impl<'a> Run<'a> {
 
     /// The account out of capacity (or its pause file unreadable): nothing could run, so no claim.
     fn capacity_decline(&mut self) -> Option<i32> {
+        if self.s.launch_policy.is_some() {
+            return None;
+        }
         match self.capacity_check().state {
             crate::capacity::Paused::Open => {}
             crate::capacity::Paused::Paused(left) => {
@@ -1080,6 +1099,8 @@ impl<'a> Run<'a> {
             _ => String::new(),
         };
         let mut stacks = std::collections::BTreeMap::new();
+        let mut assigned = std::collections::BTreeMap::new();
+        let mut probed = std::collections::BTreeMap::new();
         let mut stack_refusals = Vec::new();
         let (won, logs, unreachable) = claim::lc_claim_loop(
             ids,
@@ -1098,6 +1119,20 @@ impl<'a> Run<'a> {
                 let exec = self.d.exec;
                 let sleep = self.d.sleep;
                 claim::unless_taken(directed, exec, id, tries, delay, sleep, || {
+                    let launch = match self.launch_for(id, who, &mut probed) {
+                        Ok(l) => l,
+                        Err(reason) => {
+                            return claim::Attempt {
+                                rc: claim::LC_SKIPPED,
+                                reason,
+                            }
+                        }
+                    };
+                    let launch_json = launch
+                        .as_ref()
+                        .filter(|l| l.fresh)
+                        .map(|l| serde_json::to_string(&l.assignment).unwrap_or_default())
+                        .unwrap_or_default();
                     let p = self.stack_proposal(id, who);
                     if let Some(reason) = p
                         .reason
@@ -1112,25 +1147,29 @@ impl<'a> Run<'a> {
                             reason: reason.to_string(),
                         };
                     }
-                    let o = self.d.seam.call(
-                        "lc_claim_bead",
-                        &s(&[
-                            id,
-                            &holder,
-                            &until,
-                            &stack::stack_json(&p.stack),
-                            &p.stack_depth.to_string(),
-                            &p.stack_max_depth.to_string(),
-                            &self.rune.name,
-                            &directs,
-                            &self
-                                .s
-                                .claude_config_dir
-                                .as_deref()
-                                .map(|d| d.display().to_string())
-                                .unwrap_or_default(),
-                        ]),
-                    );
+                    let mut claim_args = s(&[
+                        id,
+                        &holder,
+                        &until,
+                        &stack::stack_json(&p.stack),
+                        &p.stack_depth.to_string(),
+                        &p.stack_max_depth.to_string(),
+                        &self.rune.name,
+                        &directs,
+                        &self
+                            .s
+                            .claude_config_dir
+                            .as_deref()
+                            .map(|d| d.display().to_string())
+                            .unwrap_or_default(),
+                    ]);
+                    if !launch_json.is_empty() {
+                        claim_args.push(launch_json);
+                    }
+                    let o = self.d.seam.call("lc_claim_bead", &claim_args);
+                    if let Some(l) = launch {
+                        assigned.insert(id.to_string(), l.assignment);
+                    }
                     o.stdout.lines().for_each(|l| self.d.sink.out(l));
                     o.stderr.lines().for_each(|l| self.d.sink.err(l));
                     stacks.insert(id.to_string(), p.stack);
@@ -1183,6 +1222,10 @@ impl<'a> Run<'a> {
             return Ok(None);
         };
         self.s.stack = stacks.remove(&id).unwrap_or_default();
+        if let Some(l) = assigned.remove(&id) {
+            self.s.own_agent = Some(l.agent.clone());
+            self.s.launch = Some(l);
+        }
         if let Err(why) = claim::verify_held(self.d.exec, &id, &holder, tries, delay, self.d.sleep)
         {
             self.log(&format!("{who}: claim-error {why} — not starting a session on a row this holder does not hold"));
@@ -1225,6 +1268,85 @@ impl<'a> Run<'a> {
                     &format!("claim-error no bd record for {id}"),
                 );
                 Err(1)
+            }
+        }
+    }
+
+    /// What a profiled persona's claim of `id` runs on: the profile its row records, else the one
+    /// the policy assigns it now. `Ok(None)`: the persona has no policy. `Err`: the candidate is
+    /// passed over, with the line saying why — its profile is out of capacity or unreadable, its
+    /// row cannot be read, or its recorded executor is no longer registered.
+    fn launch_for(
+        &self,
+        id: &str,
+        who: &str,
+        probed: &mut std::collections::BTreeMap<String, bool>,
+    ) -> Result<Option<Launching>, String> {
+        let Some(policy) = &self.s.launch_policy else {
+            return Ok(None);
+        };
+        let tries = self.conf.i("SPIRA_CLAIM_RETRIES").max(1) as u32;
+        let delay = Duration::from_secs(self.conf.i("SPIRA_CLAIM_RETRY_DELAY_S").max(0) as u64);
+        let row = claim::ask_row(self.d.exec, id, tries, delay, self.d.sleep).map_err(|e| {
+            format!("{id}'s row cannot be read ({e}) — passed over, failing closed")
+        })?;
+        let (assignment, fresh) = match row.and_then(|r| r.launch) {
+            Some(recorded) => (recorded, false),
+            None => (policy.assign(id), true),
+        };
+        let spec = self.conf.s(spira_config::process::TOML_ENV);
+        let what = format!("{id}'s profile {}", assignment.profile);
+        executor::resolve_named(&spec, &what, &assignment.executor).map_err(|e| {
+            format!(
+                "{id} is assigned profile {} on executor {:?}, which cannot be resolved ({e}) — not claimed",
+                assignment.profile, assignment.executor
+            )
+        })?;
+        let open = *probed
+            .entry(assignment.profile.clone())
+            .or_insert_with(|| self.profile_open(&assignment, who));
+        if !open {
+            return Err(format!(
+                "{id} is assigned profile {}, which is not open — passed over",
+                assignment.profile
+            ));
+        }
+        Ok(Some(Launching { assignment, fresh }))
+    }
+
+    /// Whether the launch profile's own account may be called now; a pause that cannot be read is not open.
+    fn profile_open(&self, l: &lifecycle::bead::LaunchAssignment, who: &str) -> bool {
+        let acct = crate::capacity::Account {
+            rune: self.f(),
+            dir: self.s.claude_config_dir.as_deref(),
+            agent: Some(&l.agent),
+        };
+        let v = crate::capacity::check_and_probe_profile(
+            &self.conf,
+            self.d.exec,
+            self.now(),
+            &acct,
+            &l.model,
+            &self.bus,
+        );
+        for line in &v.log {
+            self.log(line);
+        }
+        match v.state {
+            crate::capacity::Paused::Open => true,
+            crate::capacity::Paused::Paused(left) => {
+                self.log(&format!(
+                    "{who}: profile {} is out of capacity for another {left}s",
+                    l.profile
+                ));
+                false
+            }
+            crate::capacity::Paused::Unknown => {
+                self.log(&format!(
+                    "{who}: profile {}'s capacity pause file could not be read (failing closed)",
+                    l.profile
+                ));
+                false
             }
         }
     }
@@ -1635,11 +1757,8 @@ impl<'a> Run<'a> {
         self.d.env.set("BEAD_ID", &bead);
         self.d.env.set("SPIRA_MAIL", &mail);
         self.d.env.set("SPIRA_MAIL_FROM", &self.rune.mail_from());
-        self.s.executor = crate::executor::resolve(
-            &self.rune.name,
-            &self.conf.s(spira_config::process::TOML_ENV),
-        )
-        .map_err(|e| Abort::Harness(format!("{}: {bead}: {e}", self.f())))?;
+        self.resolve_executor()
+            .map_err(|e| Abort::Harness(format!("{}: {bead}: {e}", self.f())))?;
         self.s.feed = self.open_session_feed();
         self.start_heartbeat(sc);
         self.phase("building");
@@ -2340,6 +2459,31 @@ impl<'a> Run<'a> {
         ))
     }
 
+    /// The executor this session is placed by: the claimed bead's recorded one, as its name
+    /// resolves now, else the persona's.
+    pub(crate) fn resolve_executor(&mut self) -> Result<(), String> {
+        let spec = self.conf.s(spira_config::process::TOML_ENV);
+        self.s.executor = match &self.s.launch {
+            Some(l) => executor::resolve_named(
+                &spec,
+                &format!("{}'s profile {}", self.s.bead, l.profile),
+                &l.executor,
+            ),
+            None => executor::resolve(&self.rune.name, &spec),
+        }?;
+        Ok(())
+    }
+
+    /// The model this session runs on: the escalation model once a bead is rejected twice, else its
+    /// profile's recorded model, else the persona's.
+    pub(crate) fn session_model(&self) -> Result<String, String> {
+        match (&self.s.model_override, &self.s.launch) {
+            (Some(m), _) => Ok(m.clone()),
+            (None, Some(l)) => Ok(l.model.clone()),
+            (None, None) => conf::persona_model(self.f(), &self.conf.s("SPIRA_TOML")),
+        }
+    }
+
     /// `dwarf_claude_argv <flag> <file>`.
     pub fn claude_argv(&self, sys_file: &Path) -> Result<Vec<String>, String> {
         let release = self.home().parent().unwrap_or(self.home());
@@ -2348,25 +2492,21 @@ impl<'a> Run<'a> {
             SystemPrompt::Replace => "--system-prompt-file",
             SystemPrompt::Append => "--append-system-prompt-file",
         };
-        let model = match &self.s.model_override {
-            Some(m) => m.clone(),
-            None => conf::persona_model(self.f(), &self.conf.s("SPIRA_TOML"))?,
+        let model = self.session_model()?;
+        let rework = if self.s.model_override.is_some() {
+            "escalated"
+        } else {
+            "first"
         };
-        spira_otel::metrics::process::event(
-            "attempt",
-            &[
-                ("rune", self.f()),
-                ("model", &model),
-                (
-                    "rework",
-                    if self.s.model_override.is_some() {
-                        "escalated"
-                    } else {
-                        "first"
-                    },
-                ),
-            ],
-        );
+        let mut labels = vec![
+            ("rune", self.f()),
+            ("model", model.as_str()),
+            ("rework", rework),
+        ];
+        if let Some(l) = &self.s.launch {
+            labels.push(("profile", l.profile.as_str()));
+        }
+        spira_otel::metrics::process::event("attempt", &labels);
         let mut a = s(&[
             "-p",
             "--output-format",

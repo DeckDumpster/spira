@@ -376,3 +376,51 @@ fn a_refused_stale_event_is_counted_and_open_attempts_are_counted_by_state() {
         .iter()
         .any(|s| s.name == crate::store_gauges::ATTEMPT_STALE_REFUSED && s.value == after as f64));
 }
+
+#[test_id(tl9lcsh)]
+#[test]
+fn the_first_claims_launch_assignment_is_shown_on_the_row_and_a_later_claims_is_not_taken() {
+    let r = Rig::new();
+    assert_eq!(
+        r.lc(&["create-bead", "sp-x", "--repo", "spira", "--ready"])
+            .0,
+        0
+    );
+    assert!(r.json(&["show", "sp-x"])["bead"].get("launch").is_none());
+    let claim = |profile: &str| {
+        format!(
+            r#"{{"Claim":{{"holder":"dwarf-x@1.2","lease_until":9999999999,"stack":{{}},"stack_depth":0,"stack_max_depth":4,"persona":"builder","directed":null,"account":null,"launch":{{"profile":"{profile}","executor":"local","agent":"agent-{profile}","model":"model-{profile}","policy_version":"v1"}}}}}}"#
+        )
+    };
+    let send = |state: &str, version: &str, kind: &str| {
+        r.lc(&[
+            "event",
+            "bead",
+            "sp-x",
+            "--expect",
+            state,
+            "--version",
+            version,
+            "--actor",
+            "dwarf-x",
+            "--kind",
+            kind,
+        ])
+    };
+    let (rc, out) = send("READY", "0", &claim("A"));
+    assert_eq!(rc, 0, "{out}");
+    let shown = r.json(&["show", "sp-x"]);
+    assert_eq!(shown["bead"]["launch"]["profile"], "A");
+    let version = shown["bead"]["version"].as_str().unwrap().to_string();
+    let (rc, out) = send("WORKING", &version, "\"Release\"");
+    assert_eq!(rc, 0, "{out}");
+    let version = r.json(&["show", "sp-x"])["bead"]["version"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let (rc, out) = send("READY", &version, &claim("B"));
+    assert_eq!(rc, 0, "{out}");
+    let shown = r.json(&["show", "sp-x"]);
+    assert_eq!(shown["bead"]["launch"]["agent"], "agent-A");
+    assert_eq!(shown["bead"]["state"], "WORKING");
+}
