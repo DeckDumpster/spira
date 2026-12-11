@@ -1746,13 +1746,15 @@ impl Scripts for RealScripts {
     fn own_unit_restarted_by(&self, rel: &Path) -> Option<String> {
         let cgroup = std::fs::read_to_string(format!("{}/cgroup", system_paths::PROC_SELF)).ok()?;
         let unit = unit_of_cgroup(&cgroup)?;
-        match spira_config::process::cfg("SPIRA_INSTANCE")
+        let instance = spira_config::process::cfg("SPIRA_INSTANCE")
             .ok()
-            .filter(|i| !i.is_empty())
-        {
-            Some(instance) => release::units::is_shipped_by(rel, &instance, &unit).then_some(unit),
-            None => Some(unit),
-        }
+            .filter(|i| !i.is_empty());
+        restarted_unit(
+            release::deploy::expected_here(),
+            rel,
+            instance.as_deref(),
+            unit,
+        )
     }
     /// A unit that is `Absent` was collected on exit: its exit is unknown, so rc is 0 and the log
     /// is `err`; `deploy::activate_once` decides from `<releases>/current`.
@@ -5297,6 +5299,27 @@ fn await_detached(
     }
 }
 
+/// `unit` when activating the release at `rel` restarts it. A host that names a deployment
+/// adapter restarts the units its recorded plan placed; when that plan cannot be read the unit is
+/// assumed restarted, which runs the activation apart from it, never answered from the built-in
+/// manifest.
+fn restarted_unit(
+    expected: Result<release::deploy::Expected, String>,
+    rel: &Path,
+    instance: Option<&str>,
+    unit: String,
+) -> Option<String> {
+    match (expected, instance) {
+        (Err(_), _) | (Ok(release::deploy::Expected::Builtin), None) => Some(unit),
+        (Ok(release::deploy::Expected::Planned(record)), _) => {
+            record.has_unit(&unit).then_some(unit)
+        }
+        (Ok(release::deploy::Expected::Builtin), Some(instance)) => {
+            release::units::is_shipped_by(rel, instance, &unit).then_some(unit)
+        }
+    }
+}
+
 /// The service or scope a `/proc/<pid>/cgroup` text places its process in: the last path
 /// component of the unified-hierarchy line that names one.
 fn unit_of_cgroup(cgroup: &str) -> Option<String> {
@@ -5322,5 +5345,60 @@ mod live_mends_tests {
         );
         assert!(parse_live_mends(r#"[{"pass":2}]"#).is_err());
         assert!(parse_live_mends("not json").is_err());
+    }
+}
+
+#[cfg(test)]
+mod restarted_unit_tests {
+    use super::restarted_unit;
+    use release::deploy::{self, Entry, Expected, Kind, Plan, Record};
+
+    #[test_id(tgmidmy)]
+    #[test]
+    fn a_plan_only_service_is_restarted_by_an_activation_and_a_built_in_one_is_not_on_such_a_host()
+    {
+        let dir = testkit::TempDir::new("restarted-unit");
+        let rel = dir.join("rel");
+        std::fs::create_dir_all(rel.join("systemd")).unwrap();
+        std::fs::write(rel.join("systemd/spira-extra.service"), "[Service]\n").unwrap();
+        let (state, adapter) = (dir.join("run/release"), dir.join("adapter"));
+        std::fs::create_dir_all(&state).unwrap();
+        testkit::write_exe(&adapter, "#!/bin/sh\nexit 1\n");
+        let plan = Plan {
+            entries: vec![Entry {
+                path: dir.join("u/shop-web.service"),
+                kind: Kind::Unit,
+                content: String::new(),
+                mode: 0o644,
+                enabled: true,
+            }],
+        };
+        Record::of_plan(&plan).save(&state).unwrap();
+        let named = adapter.display().to_string();
+        let ask = |expected: Result<Expected, String>, unit: &str| {
+            restarted_unit(expected, &rel, Some("prod"), unit.to_string())
+        };
+
+        assert_eq!(
+            ask(Ok(Expected::Builtin), "shop-web.service"),
+            None,
+            "positive control: the built-in manifest does not know the unit"
+        );
+        assert_eq!(
+            ask(Ok(Expected::Builtin), "spira-extra-prod.service").as_deref(),
+            Some("spira-extra-prod.service")
+        );
+        let planned = || deploy::expected(&named, &state);
+        assert_eq!(
+            ask(planned(), "shop-web.service").as_deref(),
+            Some("shop-web.service")
+        );
+        assert_eq!(ask(planned(), "spira-extra-prod.service"), None);
+        std::fs::remove_file(state.join("deployed")).unwrap();
+        assert_eq!(
+            ask(planned(), "spira-extra-prod.service").as_deref(),
+            Some("spira-extra-prod.service"),
+            "a plan that cannot be read is not answered from the built-in manifest"
+        );
     }
 }

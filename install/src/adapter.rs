@@ -1,6 +1,7 @@
 //! While the host names a deployment adapter, the adapter owns the unit files: the writers in
 //! this crate leave the unit directory alone and say who installs units instead.
 
+use release::deploy::Expected;
 use std::path::PathBuf;
 
 pub const INSTALLER: &str = "`release activate <sha>`";
@@ -27,4 +28,11 @@ pub fn refuse(writer: &str, value: &str) -> Result<(), String> {
         Some(line) => Err(line),
         None => Ok(()),
     }
+}
+
+/// The units this host should have, from the configuration: the recorded plan of a host that
+/// names an adapter, the built-in manifest otherwise. An adapter named with no readable record is
+/// an error that names the record.
+pub fn expected() -> Result<Expected, String> {
+    release::deploy::expected_here()
 }

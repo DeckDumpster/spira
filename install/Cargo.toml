@@ -26,6 +26,11 @@ name = "unit-ensure"
 path = "src/bin/unit_ensure.rs"
 test = false
 
+[[test]]
+name = "owned"
+path = "tests/owned.rs"
+required-features = ["integration"]
+
 [features]
 integration = ["lifecycle/integration", "mail/integration", "release/integration", "runtime/integration", "spira-config/integration", "spira-store/integration", "system-paths/integration", "spira-otel/integration", "testkit/integration", "watchdog/integration", "spira-test-id/integration"]
 [dependencies]
