@@ -4,7 +4,7 @@
 #[macro_use]
 extern crate spira_test_id;
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::os::unix::net::UnixListener;
 use std::path::PathBuf;
 use std::process::Command;
@@ -79,6 +79,61 @@ impl Rig {
             .unwrap()
             .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
             .collect()
+    }
+
+    /// A world already stopped, draining and holding a scoped stop on R.
+    fn seeded(name: &str) -> (Rig, BTreeMap<String, Vec<u8>>) {
+        let rig = Rig::new(name);
+        std::fs::write(rig.run_dir().join("world.draining"), "seed").unwrap();
+        std::fs::write(rig.run_dir().join("world.halted"), "seed").unwrap();
+        spira_config::scoped_stop::pause_repo_typed(
+            &rig.run_dir(),
+            "R",
+            &["claims".to_string()],
+            "o",
+            "x",
+            "y",
+            1,
+            tsd::stop::Reason::Operator,
+            None,
+        )
+        .unwrap();
+        let before = rig.run_bytes();
+        (rig, before)
+    }
+
+    fn run_bytes(&self) -> BTreeMap<String, Vec<u8>> {
+        fn walk(
+            dir: &std::path::Path,
+            root: &std::path::Path,
+            out: &mut BTreeMap<String, Vec<u8>>,
+        ) {
+            for e in std::fs::read_dir(dir).unwrap() {
+                let p = e.unwrap().path();
+                if p.is_dir() {
+                    walk(&p, root, out);
+                } else {
+                    let key = p.strip_prefix(root).unwrap().display().to_string();
+                    out.insert(key, std::fs::read(&p).unwrap());
+                }
+            }
+        }
+        let mut out = BTreeMap::new();
+        walk(&self.run_dir(), &self.run_dir(), &mut out);
+        out
+    }
+
+    fn unchanged(&self, before: &BTreeMap<String, Vec<u8>>, what: &str) {
+        assert_eq!(&self.run_bytes(), before, "{what}: run directory changed");
+        assert_eq!(
+            self.connections.load(Ordering::SeqCst),
+            0,
+            "{what}: socket contacted"
+        );
+        assert!(
+            !self.pushed().contains(STATE_CHANGES),
+            "{what}: state change counted"
+        );
     }
 
     fn world(&self, args: &[&str]) -> Ran {
@@ -200,4 +255,138 @@ fn a_well_formed_drain_stamps_contacts_the_socket_and_counts_the_change() {
     assert!(rig.run_dir().join("world.draining").exists());
     assert!(rig.connections.load(Ordering::SeqCst) > 0);
     rig.sink.expect(&[STATE_CHANGES], FAILSAFE);
+}
+
+const VERBS: [&str; 17] = [
+    "stop",
+    "start",
+    "resume",
+    "drain-check",
+    "pause",
+    "unpause",
+    "hold-incoming",
+    "release-incoming",
+    "cutover-mode",
+    "status",
+    "scheduler-status",
+    "scheduler-firings",
+    "scheduler-state",
+    "cockpit-age",
+    "thaw-store",
+    "store-maintenance",
+    "scheduler-look",
+];
+
+fn usage_of(verb: &str) -> &'static str {
+    match verb {
+        "thaw-store" => "usage: world.sh thaw-store",
+        "store-maintenance" => "usage: world store-maintenance",
+        "scheduler-look" => "usage: world scheduler-look",
+        _ => "drain [--until WHAT]",
+    }
+}
+
+fn refusal_code(verb: &str) -> i32 {
+    if verb == "thaw-store" || verb == "store-maintenance" {
+        2
+    } else {
+        64
+    }
+}
+
+fn help_holds(args: &[&str]) {
+    let (rig, before) = Rig::seeded("verbs-help");
+    let ran = rig.world(args);
+    let what = format!("{args:?}");
+    assert_eq!(ran.code, 0, "{what}: {}{}", ran.stdout, ran.stderr);
+    let verb = if args[0].starts_with('-') {
+        "stop"
+    } else {
+        args[0]
+    };
+    assert!(
+        ran.stdout.contains(usage_of(verb)),
+        "{what}: {}",
+        ran.stdout
+    );
+    rig.unchanged(&before, &what);
+}
+
+#[test_id(tvh6n2d)]
+#[test]
+fn every_verb_prints_its_usage_for_help_anywhere_and_acts_on_nothing() {
+    for verb in VERBS {
+        for tail in [&["--help"][..], &["-h"]] {
+            help_holds(&[&[verb], tail].concat());
+        }
+    }
+    for args in [
+        &["stop", "--why", "--help"][..],
+        &[
+            "pause", "--repo", "R", "--reason", "x", "--until", "y", "--help",
+        ],
+        &["unpause", "--repo", "R", "--help"],
+        &["hold-incoming", "--why", "--help"],
+        &["cutover-mode", "--rev", "--help"],
+        &["pause", "--repo", "--help"],
+        &["hold-incoming", "--why", "-h"],
+        &["cutover-mode", "--rev", "-h"],
+        &["scheduler-look", "--reason", "--help", "--task", "T"],
+        &["store-maintenance", "--owner", "--help"],
+        &["--help"],
+        &["-h"],
+    ] {
+        help_holds(args);
+    }
+}
+
+#[test_id(tvr9k4m)]
+#[test]
+fn every_verb_refuses_an_argument_it_does_not_accept_before_it_acts() {
+    let mut cases: Vec<(Vec<&str>, &str)> = VERBS
+        .iter()
+        .map(|v| (vec![*v, "--bogus"], "--bogus"))
+        .collect();
+    cases.extend([
+        (vec!["resume", "x"], "\"x\""),
+        (vec!["status", "x"], "\"x\""),
+        (vec!["drain-check", "x"], "\"x\""),
+        (vec!["cockpit-age", "x"], "\"x\""),
+        (vec!["scheduler-state", "T", "extra"], "extra"),
+        (vec!["stop", "--grace", "abc"], "abc"),
+        (vec!["stop", "--round-drain-timeout", "abc"], "abc"),
+        (vec!["stop", "--why", "--bogus"], "--why needs a value"),
+        (
+            vec!["hold-incoming", "--why", "--bogus"],
+            "--why needs a value",
+        ),
+        (
+            vec!["cutover-mode", "--rev", "--bogus"],
+            "--rev needs a value",
+        ),
+        (
+            vec![
+                "pause", "--repo", "R", "--reason", "--bogus", "--until", "y",
+            ],
+            "--reason needs a value",
+        ),
+        (
+            vec!["scheduler-look", "--task", "T", "--reason", "--bogus"],
+            "--reason is missing its value",
+        ),
+        (vec!["--bogus"], "--bogus"),
+    ]);
+    for (args, names) in cases {
+        let (rig, before) = Rig::seeded("verbs-refuse");
+        let ran = rig.world(&args);
+        let what = format!("{args:?}");
+        let code = if args[0].starts_with('-') {
+            64
+        } else {
+            refusal_code(args[0])
+        };
+        assert_eq!(ran.code, code, "{what}: {}{}", ran.stdout, ran.stderr);
+        assert!(ran.stderr.contains(names), "{what}: {}", ran.stderr);
+        rig.unchanged(&before, &what);
+    }
 }
