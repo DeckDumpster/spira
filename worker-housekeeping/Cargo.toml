@@ -60,3 +60,8 @@ testkit = { path = "../testkit" }
 name = "sweep_archive_stop"
 path = "tests/sweep_archive_stop.rs"
 required-features = ["integration"]
+
+[[test]]
+name = "hel_sweep_fetch"
+path = "tests/hel_sweep_fetch.rs"
+required-features = ["integration"]

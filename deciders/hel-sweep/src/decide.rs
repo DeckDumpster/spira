@@ -12,6 +12,7 @@ use unit_model::{EventKind, UnitRan, UNIT_RAN};
 
 use super::{
     budget_ms, job_of_request, mark_handled, observe_next, park_cursor, persisted, pruned, step,
+    PULL_REQUEST_DELIVERY,
     Carry, Config, Phase, Pruned, Send, Snapshot, Step, Target, BUDGET_KEY, FREE_WORKTREE,
     MIN_GAP_MS, NAME, OBSERVE, PRUNE, SEND, SUBMITTED_LABEL_KEY,
 };
@@ -59,6 +60,14 @@ fn wake(config: &Config, next: &Carry, observed: bool, now_ms: u64) -> Option<u6
     budget_end.into_iter().chain(resume).min()
 }
 
+/// The forge repositories the wake's `pull_request` deliveries name.
+fn pulled_repos(delivered: &[String]) -> impl Iterator<Item = String> + '_ {
+    delivered
+        .iter()
+        .filter_map(|d| d.strip_prefix(PULL_REQUEST_DELIVERY))
+        .map(str::to_string)
+}
+
 impl Decide {
     fn unchanged(&self, input: &Input<'_, Carry, Config>) -> Decision<Carry> {
         Decision {
@@ -104,6 +113,7 @@ impl Decide {
             }
         }
         let mut carry = input.carried.clone();
+        carry.pulled.remove(&snap.forge);
         if let Err(why) = park_cursor(&input.config.submitted_label, &mut carry.cursors, &snap) {
             eprintln!("{NAME}: refused: {why}");
         }
@@ -164,6 +174,7 @@ impl Decider for Decide {
         Row::Map("jobs"),
         Row::Map("refused"),
         Row::Map("cursors"),
+        Row::Set("pulled"),
     ];
     const HEARS: &'static [&'static str] = &[UNIT_RAN];
     const WATCHES: &'static [Watch] = &[
@@ -194,10 +205,15 @@ impl Decider for Decide {
 
     fn decide(&self, input: &Input<'_, Carry, Config>) -> Decision<Carry> {
         match input.event {
-            Event::Woke => Decision {
-                effects: vec![observe_next("", &input.carried.cursors)],
-                ..self.unchanged(input)
-            },
+            Event::Woke => {
+                let mut carry = input.carried.clone();
+                carry.pulled.extend(pulled_repos(input.delivered));
+                Decision {
+                    effects: vec![observe_next("", &carry)],
+                    carry,
+                    next_wake_ms: None,
+                }
+            }
             Event::Heard { tag, body } if tag == UNIT_RAN => {
                 let ran = UnitRan::from_event_kind(&EventKind::new(UNIT_RAN, body));
                 match ran.as_ref().and_then(|r| Some((r.key_for(NAME)?, r.exit))) {

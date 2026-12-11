@@ -112,6 +112,25 @@ fn skip_key(
     ))
 }
 
+/// The checkouts this process has fetched: a repository is fetched on its first observe, then
+/// only when a `pull_request` delivery names it.
+static FETCHED: std::sync::Mutex<std::collections::BTreeSet<std::path::PathBuf>> =
+    std::sync::Mutex::new(std::collections::BTreeSet::new());
+
+fn fetched(root: &std::path::Path) -> bool {
+    FETCHED
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .contains(root)
+}
+
+fn note_fetched(root: &std::path::Path) {
+    FETCHED
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .insert(root.to_path_buf());
+}
+
 const SNAPSHOT_QUESTION: &str = "hel.sweep snapshot";
 
 /// The runner of [`OBSERVE`]: the reads of the repository the input names, the first registered
@@ -153,12 +172,34 @@ pub fn observe(
     };
     real.forget();
     let cursor = asked.cursors.get(&r.name).map(String::as_str);
-    let mut snap = observe_repo(real, lc, refs, p, r, cursor, store_rev)?;
+    let forge = r
+        .root
+        .as_deref()
+        .and_then(spira_config::git_refs::forge_slug_of_checkout)
+        .unwrap_or_default()
+        .to_ascii_lowercase();
+    let due = r
+        .root
+        .as_deref()
+        .is_some_and(|root| fetch_due(root, &forge, &asked.pulled));
+    let mut snap = observe_repo(real, lc, refs, p, r, cursor, store_rev, due)?;
+    snap.forge = forge;
     snap.repos = names.iter().skip(at + 1).map(|r| r.name.clone()).collect();
     json(&snap)
 }
 
+/// Whether a repository's remote is due a fetch: not fetched yet by this process, or a
+/// `pull_request` delivery named its forge repository.
+fn fetch_due(
+    root: &std::path::Path,
+    forge: &str,
+    pulled: &std::collections::BTreeSet<String>,
+) -> bool {
+    !fetched(root) || (!forge.is_empty() && pulled.contains(forge))
+}
+
 /// One repository's snapshot.
+#[allow(clippy::too_many_arguments)]
 fn observe_repo(
     real: &hel::real::Real,
     lc: &spira_store::lc_call::LcClient,
@@ -167,6 +208,7 @@ fn observe_repo(
     r: &hel::ports::Repo,
     cursor: Option<&str>,
     store_rev: Option<u64>,
+    fetch_due: bool,
 ) -> Result<Snapshot, String> {
     use hel::ports::World;
     // A repository the pass cannot read is skipped, as today: its snapshot carries nothing.
@@ -201,21 +243,25 @@ fn observe_repo(
         })
     };
     let mut key = take();
-    if let Some(held) = held_at(&key) {
-        return Ok(held);
-    }
     // Told from the ref files; where they cannot say, the scan lists and fetches itself.
     let tips = spira_config::git_refs::spira_tips(root);
-    if let Some((remote, landref)) = base
+    let remote = base
         .as_ref()
-        .and_then(|b| Some((b.remote.as_deref()?, &b.landref)))
-    {
-        if tips.as_ref().is_some_and(|t| !t.is_empty()) {
-            refs.fetching(&r.name, root, landref, || hel::git::Git(root).fetch(remote));
-            key = take();
-            if let Some(held) = held_at(&key) {
-                return Ok(held);
-            }
+        .and_then(|b| Some((b.remote.as_deref()?, &b.landref)));
+    let fetch_now = fetch_due && remote.is_some() && tips.as_ref().is_none_or(|t| !t.is_empty());
+    if !fetch_now {
+        if let Some(held) = held_at(&key) {
+            return Ok(held);
+        }
+    }
+    if fetch_now {
+        note_fetched(root);
+    }
+    if let (true, Some((remote, landref)), Some(_)) = (fetch_now, remote, &tips) {
+        refs.fetching(&r.name, root, landref, || hel::git::Git(root).fetch(remote));
+        key = take();
+        if let Some(held) = held_at(&key) {
+            return Ok(held);
         }
     }
     let hel::sweep::Scan {
@@ -228,7 +274,7 @@ fn observe_repo(
         real,
         root,
         &p.submitted_label,
-        tips.is_none(),
+        fetch_now && tips.is_none(),
         cursor,
         OBSERVE_SLICE,
     ) {
