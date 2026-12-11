@@ -319,4 +319,6 @@ pub const RETIRED_SPIRA_KEYS: &[RetiredKey] = &[
     RetiredKey { key: "flow_sentinel_period_secs", bead: "sp-sq4wnl" },
     RetiredKey { key: "runtime_log_cap_mb", bead: "sp-1r1crn" },
     RetiredKey { key: "runtime_log_keep", bead: "sp-1r1crn" },
+    RetiredKey { key: "read_watch_budget_ms", bead: "sp-zrps0g" },
+    RetiredKey { key: "read_watch_remind", bead: "sp-zrps0g" },
 ];

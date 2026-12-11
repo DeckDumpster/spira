@@ -1,8 +1,13 @@
-//! Removes what the retired `kit-bump` binary left in the run directory.
+//! Removes what the retired `kit-bump` binary and the retired `watch.perf` task left in the run directory.
 
 use std::path::{Path, PathBuf};
 
-const RETIRED: [&str; 2] = ["kit-bump.conf", "kit-bump.state"];
+const RETIRED: [&str; 4] = [
+    "kit-bump.conf",
+    "kit-bump.state",
+    "perf-watch.log",
+    "perf-slow.log",
+];
 
 /// The retired files that were present under `run` and are now gone.
 pub fn remove_retired(run: &Path) -> Result<Vec<PathBuf>, String> {
@@ -33,10 +38,16 @@ mod tests {
             n.sort();
             n
         };
-        for f in ["kit-bump.conf", "kit-bump.state", "kit-bump.log"] {
+        for f in [
+            "kit-bump.conf",
+            "kit-bump.state",
+            "perf-watch.log",
+            "perf-slow.log",
+            "kit-bump.log",
+        ] {
             std::fs::write(d.path().join(f), "x\n").unwrap();
         }
-        assert_eq!(remove_retired(d.path()).unwrap().len(), 2);
+        assert_eq!(remove_retired(d.path()).unwrap().len(), 4);
         assert_eq!(names(), ["kit-bump.log"]);
         assert_eq!(remove_retired(d.path()).unwrap(), Vec::<PathBuf>::new());
         assert_eq!(names(), ["kit-bump.log"]);

@@ -196,10 +196,10 @@ mod tests {
         assert_eq!(task_of(Some("queue.step"), None), Some("queue.step"));
         assert_eq!(task_of(None, Some("hel.sweep")), Some("hel.sweep"));
         assert_eq!(
-            task_of(Some("watch.perf"), Some("publish")),
+            task_of(Some("watch.skew"), Some("publish")),
             Some("publish")
         );
-        assert_eq!(task_of(Some("watch.perf"), None), None);
+        assert_eq!(task_of(Some("watch.skew"), None), None);
         for task in FORGE_TASKS {
             assert_eq!(task_of(Some(task), None), Some(task), "{task}");
         }

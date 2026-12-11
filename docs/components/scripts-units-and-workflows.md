@@ -254,7 +254,7 @@ anything when it does not. A red run creates no tag, release or note.
   and are unaffected when the logic behind it moves.
 - One registry of configuration keys, `spira/conf.d/`, read by both shell and Rust.
 - The data files Rust programs read at run time: `deps.toml`, `doors.toml`, `watchers`, `statute-guards`,
-  `mend-fences`, `perf-probes`.
+  `mend-fences`.
 - The hooks that bind a session: git hooks in every dwarf worktree, and pre-tool and post-tool hooks in
   dwarf and Concierge sessions (see [dwarves and work](dwarves-and-work.md) and
   [messaging and law](messaging-and-law.md)).
