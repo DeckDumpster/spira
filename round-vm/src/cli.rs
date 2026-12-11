@@ -13,7 +13,7 @@ use crate::pve::{HttpTransport, Pve};
 use crate::run::{parse_run_args, run, salvage_results, GitHost, RunEnv, SshRemote};
 use crate::schema::ProcId;
 
-pub const USAGE: &str = "usage: round-vm release <handle>|run <tree-dir> [--suites <csv>] [--maxpar <n>] [--toolchain <ver>] [--results-dir <dir>] [--attr-spool <dir> [--no-corpus]] [--on-red <command>]|status [--json]|template [--adopt <vmid>]|refresh <tree-dir> [--ref <rev>] [--toolchain <ver>]|recipe-sha [--tree <dir>]|image-check --repo <name> --tree <dir> --rev <sha>";
+pub const USAGE: &str = "usage: round-vm release <handle>|run <tree-dir> [--suites <csv>] [--maxpar <n>] [--toolchain <ver>] [--results-dir <dir>] [--attr-spool <dir> [--no-corpus]] [--on-red <command>]|status [--json]|template [--adopt <vmid>]|refresh <tree-dir> [--ref <rev>] [--toolchain <ver>]|recipe-sha [--tree <dir>]|driver|image-check --repo <name> --tree <dir> --rev <sha>";
 
 /// The signal handler's whole salvage. It must stay under `queue/src/real.rs`'s `timeout -k 5`,
 /// leaving the rest of those 5 s for `alive`, `hold` and `release_owned_by`.
@@ -218,6 +218,10 @@ fn preflight_plan_verb(args: &[String]) -> i32 {
 }
 
 pub fn main_with(args: Vec<String>) -> i32 {
+    if args.as_slice() == ["driver"] {
+        print!("{}", crate::executor::driver_report());
+        return 0;
+    }
     if args.as_slice() == ["recipe-sha"] {
         println!("{}", crate::recipe::sha());
         return 0;

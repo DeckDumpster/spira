@@ -29,6 +29,63 @@ pub struct Executor {
     pub round: String,
 }
 
+/// What a round driver says of itself: its release and the identity of the steps it performs.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Driver {
+    pub release: String,
+    pub contract: String,
+}
+
+/// The identity of the steps this build sends a pass to perform, for the harness, for a
+/// repository's own CI entry and for an attribution rerun: a digest of those scripts, so a
+/// changed step changes it with no version to remember.
+pub fn build_contract() -> String {
+    contract_of(
+        crate::run::REMOTE_SCRIPT,
+        crate::run::FOREIGN_SCRIPT,
+        crate::spool::REMOTE_ATTR_SCRIPT,
+    )
+}
+
+fn contract_of(harness: &str, foreign: &str, attr: &str) -> String {
+    use sha2::{Digest, Sha256};
+    let mut h = Sha256::new();
+    for (name, script) in [("harness", harness), ("foreign", foreign), ("attr", attr)] {
+        h.update(format!("{name}\0{}\0", script.len()));
+        h.update(script.as_bytes());
+    }
+    h.finalize().iter().map(|b| format!("{b:02x}")).collect()
+}
+
+impl Driver {
+    pub fn to_report(&self) -> String {
+        format!("release={}\ncontract={}\n", self.release, self.contract)
+    }
+}
+
+/// What `round-vm driver` prints, and what an adapter's `driver` verb passes on.
+pub fn driver_report() -> String {
+    Driver {
+        release: env!("CARGO_PKG_VERSION").to_string(),
+        contract: build_contract(),
+    }
+    .to_report()
+}
+
+fn read_driver(said: &str) -> Option<Driver> {
+    let field = |key: &str| {
+        said.lines()
+            .find_map(|l| l.strip_prefix(key)?.strip_prefix('='))
+            .map(|v| v.trim().to_string())
+    };
+    Some(Driver {
+        release: field("release")
+            .filter(|r| !r.is_empty())
+            .unwrap_or_else(|| "unknown".into()),
+        contract: field("contract").filter(|c| !c.is_empty())?,
+    })
+}
+
 pub enum Fail {
     Unreachable,
     Exited(i32, String),
@@ -105,6 +162,33 @@ impl Executor {
                 String::from_utf8_lossy(&out.stderr).into_owned(),
             )),
             None => Err(Fail::Spawn("ended by a signal".into())),
+        }
+    }
+
+    /// The round driver installed on the executor, refused when its contract is not the one
+    /// this release needs; an unreachable executor is said to be unreachable, not incompatible.
+    pub fn driver(&self) -> Result<Driver, String> {
+        let required = build_contract();
+        let exit =
+            format!("install a round driver with build contract {required} on that executor");
+        let driver = match self.call("driver", &[], None, None) {
+            Ok(said) => read_driver(&said),
+            Err(Fail::Unreachable) => return Err(self.unreachable()),
+            Err(Fail::Spawn(e)) => return Err(self.said("driver", Fail::Spawn(e))),
+            Err(Fail::Exited(..)) => None,
+        };
+        match driver {
+            None => Err(format!(
+                "DRIVER-INCOMPATIBLE: executor {} cannot state its round driver's build contract, so no pass is sent; {exit}",
+                self.label()
+            )),
+            Some(d) if d.contract != required => Err(format!(
+                "DRIVER-INCOMPATIBLE: executor {} runs round driver release {} with build contract {}, and this release needs build contract {required}; {exit}",
+                self.label(),
+                d.release,
+                d.contract
+            )),
+            Some(d) => Ok(d),
         }
     }
 
@@ -355,4 +439,32 @@ impl Host for ExecutorHost<'_> {
 fn stderr_fd() -> Option<std::os::fd::OwnedFd> {
     use std::os::fd::AsFd;
     std::io::stderr().as_fd().try_clone_to_owned().ok()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test_id(tcn7q2k)]
+    #[test]
+    fn removing_the_workspace_binary_build_from_the_round_changes_the_contract() {
+        let (foreign, attr) = (crate::run::FOREIGN_SCRIPT, crate::spool::REMOTE_ATTR_SCRIPT);
+        let script = crate::run::REMOTE_SCRIPT;
+        assert!(script.contains("--workspace --bins"));
+        let without = script.replace("--workspace --bins", "");
+        assert_ne!(
+            contract_of(script, foreign, attr),
+            contract_of(&without, foreign, attr)
+        );
+        assert_eq!(contract_of(script, foreign, attr), build_contract());
+    }
+
+    #[test_id(tcn8r3m)]
+    #[test]
+    fn a_report_without_a_contract_is_not_a_driver() {
+        assert_eq!(read_driver("release=1\n"), None);
+        assert_eq!(read_driver("release=1\ncontract=\n"), None);
+        let d = read_driver(&driver_report()).unwrap();
+        assert_eq!(d.contract, build_contract());
+    }
 }

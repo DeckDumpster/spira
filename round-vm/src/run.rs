@@ -3713,6 +3713,13 @@ fn run_pass_in(
             return 2;
         }
     };
+    let driver = match executor.map(|ex| ex.driver()).transpose() {
+        Ok(d) => d,
+        Err(e) => {
+            eprintln!("round-vm run: {e}");
+            return 2;
+        }
+    };
     if let Some(ex) = executor.filter(|_| args.ci_entry.is_none()) {
         if let Some(code) = executor_image_refusal(env, ex, &args.tree_dir, &commit_sha) {
             return code;
@@ -3784,6 +3791,13 @@ fn run_pass_in(
         }
         _ => started,
     });
+    if let Some(d) = &driver {
+        if let Err(e) = fs::create_dir_all(&results_dir)
+            .and_then(|_| fs::write(results_dir.join(RUNNER_DRIVER_FILE), d.to_report()))
+        {
+            eprintln!("round-vm run: warning: could not record {RUNNER_DRIVER_FILE}: {e}");
+        }
+    }
     if let Some(batch) = args.round_batch.as_deref() {
         if let Err(e) = env.record.pass_started(batch, args.round_repo.as_deref()) {
             eprintln!("round-vm run: {e}; the pass is not run unrecorded");
@@ -4260,6 +4274,7 @@ struct Decision {
 
 /// File beside `runner.meta` that names where the pass ran and the decision that put it there.
 const RUNNER_PLACE_FILE: &str = "runner.place";
+const RUNNER_DRIVER_FILE: &str = "runner.driver";
 
 fn write_runner_place(results_dir: &Path, place: &str, d: &Decision) {
     let flat = |s: &str| s.replace('\n', " ");
