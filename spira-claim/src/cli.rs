@@ -977,9 +977,20 @@ fn rune_exclude_str(
     Ok(out)
 }
 
-/// The `repo:<name>` of each repository with no build folder left to lease, for a rune that
-/// leases one under the ceiling; empty for any other. `Err` is never "none is full".
+/// The `repo:<name>` of each repository a rune may not start in: one a dwarf refused to start in
+/// because the registry resolves it to no checkout, and for a rune that leases a build folder
+/// under the ceiling, each with none left. `Err` is never "none is full".
 fn full_repo_labels(env: &Env, home: &std::path::Path, me: &str) -> Result<Vec<String>, String> {
+    let mut labels: Vec<String> =
+        spira_config::start_refusal::refused_repos(std::path::Path::new(&env.config.run))
+            .into_iter()
+            .map(|repo| format!("repo:{repo}"))
+            .collect();
+    labels.extend(full_build_labels(env, home, me)?);
+    Ok(labels)
+}
+
+fn full_build_labels(env: &Env, home: &std::path::Path, me: &str) -> Result<Vec<String>, String> {
     let flag = |var| spira_config::runes::rune_get(home, me, var, "0") == "1";
     if !flag("RUNE_BUILDS") || flag("RUNE_REACTIVE") {
         return Ok(Vec::new());

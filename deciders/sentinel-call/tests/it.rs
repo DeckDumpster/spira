@@ -246,3 +246,109 @@ fn the_first_turn_after_a_restart_acts_on_the_reading_and_the_started_unit_the_e
         names(&rig)
     );
 }
+
+mod standing_refusals {
+    use std::sync::Mutex;
+
+    use runtime::sources::UNITS_STREAM;
+    use unit_model::refusal::{Kind, Refusal};
+    use unit_model::{Exit, UnitHandle, UnitRan};
+
+    use super::*;
+
+    type Standing = Arc<Mutex<Vec<Refusal>>>;
+
+    fn refusal(kind: Kind, input: &str) -> Refusal {
+        Refusal {
+            kind,
+            rune: "builder".into(),
+            input: input.into(),
+            text: format!("builder: refused on {input}. Fix: change {input}"),
+        }
+    }
+
+    /// The world with one claimable builder item, and whatever refusals `standing` holds. A
+    /// repository refusal leaves the item out of the ready count, as the claim does.
+    fn composed_refusing() -> (TaskRig, String, EventKind, Standing) {
+        let standing: Standing = Arc::default();
+        let held = standing.clone();
+        let (declared, reg) = registered::<sc::Decide>(DECLARATION, ROW, &[]);
+        let given = Arc::new(Given::of(&[(sc::CLAIMABLE, &claim_view(1))]));
+        let (rig, stream, tick) = rig_of(&declared, reg, given);
+        let rig = rig
+            .double(sc::OBSERVE, move |input| {
+                let asked: sc::ObserveIn = serde_json::from_str(input).map_err(|e| e.to_string())?;
+                let refusals = held.lock().unwrap().clone();
+                let walled = refusals.iter().any(|r| r.kind == Kind::Repo);
+                let mut snap: sc::Snapshot = serde_json::from_str(&world(&asked)?).unwrap();
+                if walled {
+                    snap.ready_by_rune.insert("builder".into(), Some(0));
+                }
+                snap.start_refusals = refusals;
+                serde_json::to_string(&snap).map_err(|e| e.to_string())
+            })
+            .double(sc::UNIT_START, |_| Ok("started".into()))
+            .double(sc::METRIC, |_| Ok("pushed".into()));
+        (rig, stream, tick, standing)
+    }
+
+    fn starts(rig: &TaskRig) -> Vec<String> {
+        rig.requested()
+            .iter()
+            .filter(|r| r.name == sc::UNIT_START)
+            .map(|r| r.key.clone())
+            .collect()
+    }
+
+    fn ran(unit: &str) -> EventKind {
+        let ran = UnitRan {
+            handle: UnitHandle::named(unit),
+            exit: Exit::Code(1),
+            duration_ms: 5,
+        }
+        .event_kind();
+        EventKind::new(&ran.tag, &ran.body)
+    }
+
+    /// One start is refused for `refusal`; nothing starts again however often the task is woken,
+    /// the refusal is said once, and the next call after its input changes starts a session.
+    fn episode(refusal: Refusal) {
+        let (mut rig, stream, tick, standing) = composed_refusing();
+        rig.tick(&stream, tick.clone()).expect("the tick runs");
+        let first = starts(&rig);
+        assert_eq!(first.len(), 1, "{:?}", names(&rig));
+        *standing.lock().unwrap() = vec![refusal.clone()];
+        rig.deliver(UNITS_STREAM, ran(&first[0])).expect("unit.ran lands");
+        for _ in 0..3 {
+            rig.advance(sc::CADENCE_MS + 1).expect("the clock runs");
+            rig.tick(&stream, tick.clone()).expect("the tick runs");
+            rig.deliver("task.call-wanted", EventKind::new(sc::CALL_WANTED, ""))
+                .expect("call.wanted lands");
+        }
+        assert_eq!(starts(&rig), first, "a second start followed the refusal");
+        standing.lock().unwrap().clear();
+        rig.advance(sc::CADENCE_MS + 1).expect("the clock runs");
+        rig.deliver("task.call-wanted", EventKind::new(sc::CALL_WANTED, ""))
+            .expect("call.wanted lands");
+        assert_eq!(starts(&rig).len(), 2, "no start after the input changed");
+    }
+
+    #[test_id(tdxp72n)]
+    #[test]
+    fn a_builder_that_refused_for_want_of_a_sign_in_is_not_called_again_until_the_directory_is_signed_in(
+    ) {
+        episode(refusal(Kind::SignIn, "accounts/builder"));
+    }
+
+    #[test_id(tetg7ph)]
+    #[test]
+    fn a_builder_that_refused_for_want_of_an_agent_program_is_not_called_again_until_it_exists() {
+        episode(refusal(Kind::Agent, "opt/agent/bin/claude"));
+    }
+
+    #[test_id(txx3qmq)]
+    #[test]
+    fn an_item_naming_an_unregistered_repository_is_not_called_for_again_until_it_is_registered() {
+        episode(refusal(Kind::Repo, "ghost"));
+    }
+}

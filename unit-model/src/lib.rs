@@ -1,6 +1,8 @@
 //! A unit the scheduler started, as data: the name it runs under, the state and exit the manager
 //! reports, and the tails of what it wrote.
 
+pub mod refusal;
+
 use serde::{Deserialize, Serialize};
 
 pub const UNIT_RAN: &str = "unit.ran";

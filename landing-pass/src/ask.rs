@@ -56,8 +56,11 @@ pub struct RebaseLoopCtx<'a> {
     pub nfiles: u32,
 }
 
+/// Where every escalation of the landing pass goes: operating the loop is the Concierge's.
+pub const ESCALATE_TO: &str = "concierge";
+
 /// The mailbox and kind a rebase loop is escalated with: never an operator ask.
-pub const REBASE_LOOP_TO: (&str, &str) = ("concierge", "note");
+pub const REBASE_LOOP_TO: (&str, &str) = (ESCALATE_TO, "note");
 
 /// lib.sh `spira_ask_rebase_loop` — mail sent to [`REBASE_LOOP_TO`] (never deduped through `ask_already_open`: every reopen is reported,
 /// because the repetition itself, not the first occurrence, is what CHECK 6 escalates on
@@ -384,7 +387,7 @@ mod tests {
     #[test_id(tftmjt0)]
     #[test]
     fn a_rebase_loop_is_escalated_as_a_note_to_the_concierge_never_an_operator_question() {
-        assert_eq!(REBASE_LOOP_TO, ("concierge", "note"));
+        assert_eq!(REBASE_LOOP_TO, (ESCALATE_TO, "note"));
     }
 
     #[test_id(t2h6oln)]

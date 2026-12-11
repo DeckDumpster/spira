@@ -50,7 +50,7 @@ case "$part" in vm|logs)
     case "$minutes" in ''|*[!0-9]*|0*) printf 'metrics-stack: SPIRA_METRICS_FLUSH_MINUTES=%q is not a positive number of minutes\n' "$minutes" >&2; exit 2 ;; esac ;;
 esac
 
-mkdir -p "$data/vm" "$data/logs" "$data/collector/logs" "$data/grafana" || exit 2
+mkdir -p "$data/vm" "$data/logs" "$data/grafana" || exit 2
 timeout 5 podman "${pm[@]}" network create --ignore "$NETWORK" >/dev/null || exit 2
 
 # Ready is the service's own ready line on the pipe its output arrives on; TimeoutStartSec is the deadline.

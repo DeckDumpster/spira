@@ -205,7 +205,29 @@ pub fn sign_in_dir(
     default_pause: &std::path::Path,
     now: i64,
 ) -> Result<Option<SignIn>, String> {
-    let dirs = crate::conf::persona_claude_config_dirs(rune, spec)?;
+    sign_in_checked(rune, spec, run, default_pause, now).map_err(|e| e.text)
+}
+
+/// Why a rune has no sign-in to start on: the line, and for a missing sign-in the typed refusal
+/// the scheduler reads.
+pub struct SignInRefused {
+    pub text: String,
+    pub refusal: Option<spira_config::start_refusal::Refusal>,
+}
+
+/// [`sign_in_dir`], its refusal typed.
+pub fn sign_in_checked(
+    rune: &str,
+    spec: &str,
+    run: &std::path::Path,
+    default_pause: &std::path::Path,
+    now: i64,
+) -> Result<Option<SignIn>, SignInRefused> {
+    let untyped = |text: String| SignInRefused {
+        text,
+        refusal: None,
+    };
+    let dirs = crate::conf::persona_claude_config_dirs(rune, spec).map_err(untyped)?;
     if dirs.is_empty() {
         return Ok(None);
     }
@@ -228,7 +250,16 @@ pub fn sign_in_dir(
     let dir = dirs[picked.index].clone();
     spira_config::claude_signin::check(&dir).map_err(|why| {
         let d = dir.display();
-        format!("{rune}: persona.{rune}.claude_config_dir names {d}, which holds no Claude sign-in ({why}) — not starting a session. Sign in once: {SIGN_IN_VAR}={d} claude, then /login; or put {rune} back on the default sign-in: spira-config unset persona.{rune}.claude_config_dir \"$SPIRA_TOML\"")
+        let text = format!("{rune}: persona.{rune}.claude_config_dir names {d}, which holds no Claude sign-in ({why}) — not starting a session. Sign in once: {SIGN_IN_VAR}={d} claude, then /login; or put {rune} back on the default sign-in: spira-config unset persona.{rune}.claude_config_dir \"$SPIRA_TOML\"");
+        SignInRefused {
+            refusal: Some(spira_config::start_refusal::Refusal {
+                kind: spira_config::start_refusal::Kind::SignIn,
+                rune: rune.to_string(),
+                input: d.to_string(),
+                text: text.clone(),
+            }),
+            text,
+        }
     })?;
     let pick_line = (dirs.len() > 1).then(|| picked.describe(&dirs));
     Ok(Some(SignIn { dir, pick_line }))

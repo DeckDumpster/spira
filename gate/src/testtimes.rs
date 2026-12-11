@@ -22,6 +22,21 @@ pub const STATUTES: [&str; 2] = [
 /// test's landing-ref time for as long as the store holds it.
 pub const KEEP_DAYS_KEY: &str = "SPIRA_OTEL_KEEP_DAYS";
 
+/// Each test's time in the newest round that passed it, read from the log store at `url`, which
+/// keeps `days` days of records.
+pub fn read_landing(url: &str, days: &str) -> Result<BTreeMap<String, u64>, String> {
+    let secs = days
+        .trim()
+        .parse::<u64>()
+        .ok()
+        .and_then(|d| d.checked_mul(24 * 3600))
+        .filter(|s| *s > 0)
+        .ok_or_else(|| format!("{KEEP_DAYS_KEY} is not a positive number of days: {days:?}"))?;
+    spira_otel::vlogs::Logs::new(url)
+        .and_then(|l| l.landing_times(secs))
+        .map_err(|e| format!("the log store at {url:?}: {e}"))
+}
+
 /// One test the gate's run executed.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Row {
@@ -57,6 +72,9 @@ pub fn rows(steps: &[String], targets: Targets) -> Vec<Row> {
     by_key.into_values().collect()
 }
 
+/// What the reviewer may and may not conclude when the landing ref's times are unreadable.
+const UNREADABLE_RULE: &str = "Without the landing ref's times, no finding may rest on a comparison with the landing ref or with other tests in this run: not that a test got slower, and not that a test is slow next to the others.\nA finding that stands on the test's code alone may still be raised, such as a unit test that starts a program (law-a-unit-test-calls-no-binary) or waits on the clock.\nWrite such a finding in this form, with the landing-ref time as the words `landing ref unreadable`, never a number:\n\n    - <test id, or crate and name> — <seconds in this run>s here, landing ref unreadable: <what in the test's code breaks the law, and the change to make>\n\nIf no test breaks the law on its code alone, answer `No findings.`\n";
+
 /// What the reviewer is handed: each test with both its times, or why the landing ref's are absent.
 pub fn input(
     bead: &str,
@@ -71,7 +89,7 @@ pub fn input(
             times.len()
         )),
         Err(why) => s.push_str(&format!(
-            "UNREADABLE: {why}\nNo test below has a landing-ref time to show; this is not a time of zero.\n"
+            "UNREADABLE: {why}\nNo test below has a landing-ref time to show; this is not a time of zero.\n\n{UNREADABLE_RULE}"
         )),
     }
     s.push_str(&format!(
@@ -95,23 +113,24 @@ pub fn input(
     s
 }
 
-/// The finding lines of the reviewer's answer; `None` for `No findings.`. Anything else is no answer.
+/// A first line of `No findings.` is a pass whatever follows; otherwise the `- ` lines are the findings.
 pub fn parse_answer(text: &str) -> Result<Option<String>, String> {
-    let findings: Vec<&str> = text
+    let answer = text.trim();
+    if answer.lines().next().map(str::trim_end) == Some("No findings.") {
+        return Ok(None);
+    }
+    let findings: Vec<&str> = answer
         .lines()
         .map(str::trim_end)
         .filter(|l| l.starts_with("- "))
         .collect();
-    if !findings.is_empty() {
-        return Ok(Some(findings.join("\n")));
-    }
-    match text.trim() {
-        "No findings." => Ok(None),
-        other => Err(format!(
+    if findings.is_empty() {
+        return Err(format!(
             "the reviewer's answer is neither findings nor `No findings.`: {:?}",
-            other.chars().take(200).collect::<String>()
-        )),
+            answer.chars().take(200).collect::<String>()
+        ));
     }
+    Ok(Some(findings.join("\n")))
 }
 
 /// The reviewer's system prompt with the craft and the statutes, as read, in it.
@@ -256,6 +275,38 @@ mod tests {
         );
     }
 
+    #[test_id(tr4d7ue)]
+    #[test]
+    fn an_unreadable_landing_source_tells_the_reviewer_what_it_may_and_may_not_conclude() {
+        let rs = rows(&[STEP.to_string()], UNIT);
+        let bad = input("sp-a", "abc", &rs, &Err("down".to_string()));
+        assert!(
+            bad.contains("no finding may rest on a comparison with the landing ref or with other tests in this run"),
+            "{bad}"
+        );
+        assert!(
+            bad.contains("A finding that stands on the test's code alone may still be raised"),
+            "{bad}"
+        );
+        assert!(bad.contains("s here, landing ref unreadable:"), "{bad}");
+        let p = prompt(&["STATUTE-ONE".to_string()]);
+        assert!(
+            p.contains("unless the input says the landing-ref times are unreadable"),
+            "{p}"
+        );
+        assert!(
+            p.contains("s here, <seconds on the landing ref>s on the landing ref (or new)"),
+            "{p}"
+        );
+        let good = input("sp-a", "abc", &rs, &Ok(BTreeMap::new()));
+        assert!(
+            !good.contains("no finding may rest")
+                && !good.contains("may still be raised")
+                && !good.contains("landing ref unreadable:"),
+            "{good}"
+        );
+    }
+
     #[test_id(tgfqthq)]
     #[test]
     fn an_answer_is_its_finding_lines_or_no_findings_and_nothing_else() {
@@ -269,6 +320,17 @@ mod tests {
         );
         assert!(parse_answer("it looks fine to me").is_err());
         assert!(parse_answer("").is_err());
+    }
+
+    #[test_id(tji9v8w)]
+    #[test]
+    fn no_findings_with_trailing_prose_is_a_judged_pass() {
+        let said = "No findings.\n\nI couldn't read the landing-ref times (the log store didn't respond), so I judged the change on this run's times and the diff alone.";
+        assert_eq!(parse_answer(said), Ok(None));
+        assert_eq!(
+            parse_answer("No findings.\n\n- the log store didn't respond"),
+            Ok(None)
+        );
     }
 
     #[test_id(t60m78p)]
@@ -341,5 +403,76 @@ mod tests {
         assert!(late.contains("missed its"), "{late}");
         let absent = session(&dir.path().join("none"), Duration::from_secs(30)).unwrap_err();
         assert!(absent.contains("cannot launch"), "{absent}");
+    }
+
+    fn fake_round(window: u64, body: &str) -> spira_otel::vlogs::fake::FakeLogs {
+        use spira_otel::vlogs::fake::Script;
+        let fake = spira_otel::vlogs::fake::FakeLogs::start();
+        let script = |body: &str| Script {
+            status: 200,
+            body: body.into(),
+            hang: false,
+        };
+        fake.answer(
+            &spira_otel::testresult::newest_round_query(window),
+            script(r#"{"round":"b3","_time":"2026-12-10T06:05:34Z"}"#),
+        );
+        fake.answer("round:=\"b3\"", script(body));
+        fake
+    }
+
+    #[test_id(tj3m6ze)]
+    #[test]
+    fn the_landing_read_sends_the_same_queries_for_14_days_of_retention_and_for_365() {
+        let sent = |days: &str| {
+            let fake = fake_round(
+                3600,
+                r#"{"test_id":"tct5vdc","crate":"c","name":"n","newest":"{\"duration_ms\":\"2000\"}"}"#,
+            );
+            read_landing(&fake.url(), days).unwrap();
+            fake.queries()
+        };
+        assert_eq!(sent("14"), sent("365"));
+    }
+
+    #[test_id(tv8d1ka)]
+    #[test]
+    fn a_round_three_days_old_gives_its_times_and_a_test_it_did_not_pass_is_new() {
+        let fake = fake_round(
+            921_600,
+            r#"{"test_id":"tct5vdc","crate":"c","name":"n","newest":"{\"duration_ms\":\"2000\"}"}"#,
+        );
+        let landing = read_landing(&fake.url(), "14");
+        let rows = rows(&[STEP.to_string()], UNIT);
+        let text = input("sp-a", "abc", &rows, &landing);
+        assert!(text.contains("2.000s on the landing ref"), "{text}");
+        assert!(text.contains("0.250s in this run\tnew"), "{text}");
+    }
+
+    #[test_id(tz4k8vc)]
+    #[test]
+    fn a_log_store_that_refuses_the_newest_round_read_is_the_reads_error() {
+        let fake = spira_otel::vlogs::fake::FakeLogs::start();
+        fake.answer(
+            "limit 1",
+            spira_otel::vlogs::fake::Script {
+                status: 503,
+                body: "busy".into(),
+                hang: false,
+            },
+        );
+        let err = read_landing(&fake.url(), "14").unwrap_err();
+        assert!(
+            err.contains("the log store at") && err.contains("503"),
+            "{err}"
+        );
+    }
+
+    #[test_id(tr2h7pw)]
+    #[test]
+    fn a_newest_round_that_cannot_be_found_is_the_reads_error_naming_that() {
+        let fake = spira_otel::vlogs::fake::FakeLogs::start();
+        let err = read_landing(&fake.url(), "14").unwrap_err();
+        assert!(err.contains("no round shipped"), "{err}");
     }
 }

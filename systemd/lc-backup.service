@@ -12,8 +12,9 @@ Type=oneshot
 ExecStart=@SPIRA_HOME@/lc-backup.sh run
 ExecStopPost=@SPIRA_HOME@/lc-backup.sh explain
 # A run uploads what changed since the last one, minutes at this unit's CPU quota; the first
-# run into an empty backup dir uploads the whole store once, and this bound covers that.
-TimeoutStartSec=5400
+# run into an empty backup dir uploads the whole store once, and so does the run that rebuilds
+# an outgrown dir after collecting the store (up to four hours); this bound covers both.
+TimeoutStartSec=21600
 IOSchedulingClass=idle
 Nice=19
 CPUQuota=50%

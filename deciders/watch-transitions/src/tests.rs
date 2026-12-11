@@ -856,6 +856,17 @@ mod marks {
         assert_eq!(oldest_unreleased(&landed, &[], Some(30), anc), None);
     }
 
+    #[test_id(t9eb6hb)]
+    #[test]
+    fn a_landing_with_no_commit_among_commit_bearing_ones_is_judged_by_the_recorded_activation() {
+        let in_effect = vec!["rel".to_string()];
+        let landed = [landing(10, "c1"), landing(20, ""), landing(30, "c3")];
+        let all: Ancestor = &|_, _| Ok(true);
+        assert_eq!(oldest_unreleased(&landed, &in_effect, Some(25), all), None);
+        assert_eq!(oldest_unreleased(&landed, &in_effect, Some(15), all), Some(20));
+        assert_eq!(oldest_unreleased(&landed, &in_effect, None, all), Some(20));
+    }
+
     #[test_id(t0mjfui)]
     #[test]
     fn phases_name_their_part_and_only_the_store_reads_blame_the_store() {

@@ -9,6 +9,7 @@ use decider::{
     Watch,
 };
 use serde::{Deserialize, Serialize};
+use unit_model::refusal::{Kind, Refusal};
 use unit_model::{EventKind, UnitRan, UNIT_RAN};
 
 pub mod plan;
@@ -21,6 +22,8 @@ pub const STATE: &str = "sentinel-call.state";
 pub const CALL_WANTED: &str = "call.wanted";
 /// Why the call refused, said when the reason changes.
 pub const REFUSED: &str = "sentinel-call.refused";
+/// A dwarf's refusal to start that stands until its input changes, said when it first stands.
+pub const START_REFUSED: &str = "sentinel-call.start_refused";
 pub const OBSERVE: &str = "sentinel-call.observe";
 pub const UNIT_START: &str = "sentinel-call.unit_start";
 pub const PREEMPT: &str = "sentinel-call.preempt";
@@ -52,6 +55,7 @@ pub const KEYS: &[&str] = &[
     "SPIRA_LIMIT_MEMORY",
     "SPIRA_LIMIT_NETWORK",
     "SPIRA_QUEUE_THROTTLE_OVERRIDE",
+    "SPIRA_AGENT",
 ];
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -147,6 +151,8 @@ pub struct Snapshot {
     pub express_ready: Option<u32>,
     pub throttle: bool,
     pub reactive_dwarves: Vec<LiveUnit>,
+    /// The refusals to start that still stand: the input each names has not changed.
+    pub start_refusals: Vec<Refusal>,
     /// Every roster rune's live dwarf that a pidfile names, newest first.
     pub live_dwarves: Vec<LiveUnit>,
     /// The fleet ceiling `SPIRA_MAX_LIVE_DWARVES`.
@@ -307,6 +313,8 @@ pub struct Carry {
     pub reading: Option<Reading>,
     /// The answer to the last builder start.
     pub last_start: Option<LastStart>,
+    /// The refusals to start that stand, as the last pass read them.
+    pub start_refusals: Vec<Refusal>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -456,6 +464,12 @@ pub fn call_world(snap: &Snapshot) -> plan::CallWorld {
             })
             .collect(),
         band_unread,
+        start_refusals: snap
+            .start_refusals
+            .iter()
+            .filter(|r| r.kind != Kind::Repo)
+            .map(|r| (r.rune.clone(), r.text.clone()))
+            .collect(),
     }
 }
 
@@ -869,6 +883,16 @@ impl Decide {
                 deadline_ms: OBSERVE_DEADLINE_MS,
             }));
         }
+        for r in &snap.start_refusals {
+            if !before.start_refusals.contains(r) {
+                turn.effects.push(Effect::Emit {
+                    stream: STREAM.into(),
+                    tag: START_REFUSED.into(),
+                    body: r.text.clone(),
+                });
+            }
+        }
+        turn.carry.start_refusals = snap.start_refusals.clone();
         if turn.carry.refusal != before.refusal {
             if let Some(why) = &turn.carry.refusal {
                 turn.effects.push(Effect::Emit {
@@ -900,7 +924,7 @@ impl Decider for Decide {
     type State = Carry;
     type Config = Config;
     const HEARS: &'static [&'static str] = &[CALL_WANTED, UNIT_RAN];
-    const NOTES: &'static [&'static str] = &[REFUSED];
+    const NOTES: &'static [&'static str] = &[REFUSED, START_REFUSED];
     const TOPICS: &'static [&'static str] = &["world/state", "stop/#", "throttle/queue"];
     const ROWS: &'static [Row] = &[
         Row::Field("state"),
@@ -913,6 +937,7 @@ impl Decider for Decide {
         Row::Field("slot_refusal"),
         Row::Field("reading"),
         Row::Field("last_start"),
+        Row::Field("start_refusals"),
         Row::Field("starting"),
         Row::Map("in_flight"),
         Row::Map("legs"),
@@ -923,6 +948,10 @@ impl Decider for Decide {
         Watch::UnderTo(Root::Run, "stack-conflict", 0),
         Watch::ReleaseDirs,
         Watch::RunesDir,
+        Watch::PersonaTreeTo("", 0),
+        Watch::AgentDirs,
+        Watch::RepoMap,
+        Watch::ConfigLayers,
         Watch::UnderTo(Root::Run, "worktree", 1),
         Watch::BuildBases(2),
     ];

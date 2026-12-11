@@ -3248,7 +3248,13 @@ impl<'w, W: World> Trial<'w, W> {
             Ok(d) => d,
             Err(e) => return Some(unjudged(e)),
         };
-        let input = crate::testtimes::input(&self.s.bead, tip, &rows, &w.landing_times());
+        let landing = w.landing_times();
+        if let Err(e) = &landing {
+            w.eprint(&format!(
+                "gate: the landing-ref test times could not be read: {e}"
+            ));
+        }
+        let input = crate::testtimes::input(&self.s.bead, tip, &rows, &landing);
         match w.review_test_times(&input, tree, deadline) {
             Ok(None) => None,
             Ok(Some(findings)) => Some(v(FAIL, "slow-tests", format!(

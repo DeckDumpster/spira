@@ -599,6 +599,9 @@ pub enum Watch {
     ReleaseDirs,
     /// The personas' rune directory.
     RunesDir,
+    /// The nearest existing directory above each agent program named by a path: each persona's own
+    /// `agent` and the declared config key `SPIRA_AGENT`.
+    AgentDirs,
     /// Each configured build-output base and the directories below it down to this many levels.
     BuildBases(usize),
     /// The directory `<root>/<value of the declared config key>` and the directories below it down
