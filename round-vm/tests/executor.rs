@@ -268,12 +268,11 @@ impl Fixture {
 
 /// Waits for the marker `path` that the system under test leaves; the cap only bounds a hang.
 fn wait_for(path: &Path) {
-    // clock-safe: the marker is the signal; the count only caps a wait that would never end
     for _ in 0..1200 {
         if path.exists() {
             return;
         }
-        std::thread::sleep(std::time::Duration::from_millis(50));
+        std::thread::sleep(std::time::Duration::from_millis(50)); // clock-safe: caps a wait for the named marker
     }
     panic!("{} never appeared", path.display());
 }
@@ -744,12 +743,11 @@ fn a_pass_still_running_at_the_restart_is_attached_to_and_the_suite_ran_once() {
 }
 
 fn wait_for_status_calls(f: &Fixture, n: usize) {
-    // clock-safe: the adapter's call log is the signal; the count only caps a wait that would never end
     for _ in 0..1200 {
         if f.pass_calls("status", PASS) >= n {
             return;
         }
-        std::thread::sleep(std::time::Duration::from_millis(50));
+        std::thread::sleep(std::time::Duration::from_millis(50)); // clock-safe: caps a wait for the named marker
     }
     panic!("the restarted controller never asked for the pass's status");
 }
