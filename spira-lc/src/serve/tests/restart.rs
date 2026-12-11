@@ -3,20 +3,20 @@ use std::io::{BufRead, Write};
 use std::os::unix::net::{UnixListener, UnixStream};
 
 /// What outlives a server process: the memory file systemd holds for it, and the run directory.
-struct Service {
-    memory: std::os::fd::OwnedFd,
-    run: std::path::PathBuf,
+pub(super) struct Service {
+    pub(super) memory: std::os::fd::OwnedFd,
+    pub(super) run: std::path::PathBuf,
 }
 
 impl Service {
-    fn new(run: std::path::PathBuf) -> Service {
+    pub(super) fn new(run: std::path::PathBuf) -> Service {
         Service {
             memory: super::super::record::memory_file().unwrap(),
             run,
         }
     }
 
-    fn store(&self) -> super::super::record::FdStore {
+    pub(super) fn store(&self) -> super::super::record::FdStore {
         super::super::record::FdStore {
             stored: Some(self.memory.try_clone().unwrap()),
             deposit: Box::new(|_| Err("the store already holds the record".to_string())),
@@ -32,7 +32,7 @@ impl Service {
         self.started(r, Some(self.store()), deadlines).0
     }
 
-    fn started(
+    pub(super) fn started(
         &self,
         r: &Rig,
         store: Option<super::super::record::FdStore>,

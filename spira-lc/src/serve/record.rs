@@ -354,9 +354,11 @@ pub(crate) fn memory_file() -> Result<OwnedFd, String> {
 
 /// What the service manager's descriptor store gives and takes: the record's memory file left by
 /// an earlier process, if any, and the way to hand a new one over.
+pub(crate) type Deposit = Box<dyn Fn(&OwnedFd) -> Result<(), String> + Send + Sync>;
+
 pub(crate) struct FdStore {
     pub stored: Option<OwnedFd>,
-    pub deposit: Box<dyn Fn(&OwnedFd) -> Result<(), String> + Send + Sync>,
+    pub deposit: Deposit,
 }
 
 impl FdStore {
@@ -377,7 +379,7 @@ impl FdStore {
     }
 }
 
-fn stored_from_env(
+pub(super) fn stored_from_env(
     pid: Option<&str>,
     count: Option<&str>,
     names: Option<&str>,
@@ -400,7 +402,7 @@ fn stored_from_env(
 }
 
 /// sd_notify `FDSTORE=1` with `fd` attached, to `$NOTIFY_SOCKET`.
-fn deposit(socket: Option<&str>, fd: &OwnedFd) -> Result<(), String> {
+pub(super) fn deposit(socket: Option<&str>, fd: &OwnedFd) -> Result<(), String> {
     let s = socket
         .filter(|s| !s.is_empty())
         .ok_or("NOTIFY_SOCKET is not set")?;
