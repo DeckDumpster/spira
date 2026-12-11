@@ -107,20 +107,31 @@ fn stubborn(pids: &Path, hup: &str) -> String {
     )
 }
 
-fn recorded(pids: &Path) -> Vec<i32> {
-    let deadline = Instant::now() + Duration::from_secs(5); // clock-safe: caps the wait for the program to record its pids, its only signal
+/// Polls `ready` until it answers or the cap passes; the cap only ends the wait.
+fn waits_for<T>(mut ready: impl FnMut() -> Option<T>) -> Option<T> {
+    let deadline = Instant::now() + Duration::from_secs(5); // clock-safe: caps the wait for a signal from the pane
     loop {
+        if let Some(v) = ready() {
+            return Some(v);
+        }
+        if Instant::now() > deadline {
+            // clock-safe: the same cap
+            return None;
+        }
+        std::thread::sleep(Duration::from_millis(2)); // clock-safe: polls the file the pane writes
+    }
+}
+
+fn recorded(pids: &Path) -> Vec<i32> {
+    waits_for(|| {
         let got: Vec<i32> = fs::read_to_string(pids)
             .unwrap_or_default()
             .lines()
             .filter_map(|l| l.parse().ok())
             .collect();
-        if got.len() == 2 {
-            return got;
-        }
-        assert!(Instant::now() < deadline, "program never recorded its pids"); // clock-safe: the same cap
-        std::thread::sleep(Duration::from_millis(2)); // clock-safe: waits on the pid file
-    }
+        (got.len() == 2).then_some(got)
+    })
+    .expect("program never recorded its pids")
 }
 
 fn alive(pid: i32) -> bool {
@@ -243,11 +254,10 @@ fn a_respawned_pane_ending_its_previous_program_runs_the_new_command_under_the_s
             .tmux
             .respawn_pane(&pane, &format!("touch {}; sleep 600", marker.display())));
         assert_ended(&started, "respawned pane");
-        let deadline = Instant::now() + Duration::from_secs(5); // clock-safe: caps the wait for the new command's marker file
-        while !marker.exists() {
-            assert!(Instant::now() < deadline, "new command never ran"); // clock-safe: the same cap
-            std::thread::sleep(Duration::from_millis(2)); // clock-safe: waits on the marker
-        }
+        assert!(
+            waits_for(|| marker.exists().then_some(())).is_some(),
+            "new command never ran"
+        );
         assert_eq!(
             c.tmux
                 .run(&["display-message", "-p", "-t", &pane, "#{@cockpit}"])
