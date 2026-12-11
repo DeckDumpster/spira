@@ -617,7 +617,7 @@ fn a_cut_at_the_budget_carries_the_same_record_as_a_timed_out_wait() {
 
 #[test_id(tt41lsm)]
 #[test]
-fn the_smokes_answers_render_a_fresh_config_with_tailscale_on() {
+fn the_smokes_answers_render_a_fresh_config_carrying_its_tailscale_answer() {
     let root = TempDir::new("smoke-answers-init");
     let o = opts(&root);
     let h = Fake::new();
@@ -643,6 +643,7 @@ fn the_smokes_answers_render_a_fresh_config_with_tailscale_on() {
         env: &env,
     };
     let out = root.join("fresh/config");
+    let tailscale = answers.get("tailscale").map_or("true", String::as_str);
     let text = spira_config::init::render(&answers, &out, &reg).unwrap();
-    assert!(text.contains("tailscale = true"), "{text}");
+    assert!(text.contains(&format!("tailscale = {tailscale}")), "{text}");
 }
