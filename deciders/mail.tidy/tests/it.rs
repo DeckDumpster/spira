@@ -157,3 +157,60 @@ fn the_phase_the_earlier_release_journaled_is_resumed_so_a_decided_pass_is_not_j
         "from the resumed phase the decision changes nothing and only the archive moves it"
     );
 }
+
+
+#[test_id(tewfej0)]
+#[test]
+fn the_closed_asks_read_is_bounded_to_the_beads_the_mailbox_names_not_every_closed_ask() {
+    let given = given();
+    let (declared, reg) = registered::<Decide>(DECLARATION, ROW, &set());
+    let (rig, stream, tick) = rig_of(&declared, reg, given.clone());
+    let named = |bead: &str| Msg {
+        path: format!("mail-root/operator/cur/{bead}"),
+        subject: bead.into(),
+        bead: Some(bead.into()),
+        ..Msg::default()
+    };
+    let snapshot = serde_json::to_string(&Snapshot {
+        messages: vec![named("sp-b"), named("sp-a"), named("sp-a")],
+        error: None,
+    })
+    .unwrap();
+    let mut rig = rig.double(OBSERVE, move |_| Ok(snapshot.clone())).double(ARCHIVE, |_| Ok("archived".into()));
+    rig.tick(&stream, tick).expect("the tick runs");
+    let closed = given
+        .asked
+        .lock()
+        .unwrap()
+        .iter()
+        .rev()
+        .find_map(|a| match a {
+            Ask::Read { fact, argv } if fact == CLOSED_ASKS => Some(format!("{argv:?}")),
+            _ => None,
+        })
+        .expect("the closed asks are read");
+    assert!(closed.contains("sp-a,sp-b"), "the read names the mailbox's beads: {closed}");
+    assert!(closed.contains("--id"), "the read is by id: {closed}");
+    let names: Vec<String> = rig.requested().iter().map(|r| r.name.clone()).collect();
+    assert_eq!(names.iter().filter(|n| *n == ARCHIVE).count(), 1, "{names:?}");
+    assert_eq!(names.iter().filter(|n| *n == OBSERVE).count(), 2, "{names:?}");
+}
+
+#[test_id(t8ti4t7)]
+#[test]
+fn a_mailbox_that_names_no_bead_reads_the_closed_asks_for_no_id_not_for_the_whole_label() {
+    let given = given();
+    let (mut rig, stream, tick) = rig(given.clone());
+    rig.tick(&stream, tick).expect("the tick runs");
+    let closed = given
+        .asked
+        .lock()
+        .unwrap()
+        .iter()
+        .find_map(|a| match a {
+            Ask::Read { fact, argv } if fact == CLOSED_ASKS => Some(format!("{argv:?}")),
+            _ => None,
+        })
+        .expect("the closed asks are read");
+    assert!(closed.contains(r#"Text("--id"), Text("none")"#), "{closed}");
+}

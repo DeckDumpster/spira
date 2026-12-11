@@ -57,6 +57,7 @@ fn msg(path: &str, subject: &str, age: u64, unread: bool) -> Msg {
 }
 
 fn observed(carry: &Carry, messages: Vec<Msg>, facts: &Facts) -> Decision<Carry> {
+    let carry = &Carry { ids: named_ids(&messages), ..carry.clone() };
     let snapshot = Snapshot { messages, error: None };
     turn(carry, &answer(OBSERVE, Outcome::Succeeded(serde_json::to_string(&snapshot).unwrap())), Ok(facts))
 }
@@ -81,7 +82,7 @@ fn paths_archived(messages: Vec<Msg>, open: &[&str], closed: &[&str]) -> Vec<Str
 #[test_id(tmqwktf)]
 #[test]
 fn a_wake_probes_the_mailbox_under_the_observe_name_and_changes_nothing_else() {
-    let carry = Carry { phase: Phase::Archived };
+    let carry = Carry { phase: Phase::Archived, ..Carry::default() };
     let d = turn(&carry, &Event::Woke, Ok(&Facts::default()));
     assert_eq!(
         d.effects,
@@ -172,7 +173,7 @@ fn a_read_digest_and_a_read_alarm_whose_condition_ended_go_but_a_raised_or_unkno
 #[test_id(tju7krf)]
 #[test]
 fn a_pass_that_keeps_everything_leaves_the_carry_alone_and_asks_for_nothing() {
-    let carry = Carry { phase: Phase::Archived };
+    let carry = Carry { phase: Phase::Archived, ..Carry::default() };
     let d = observed(&carry, vec![msg("fresh", "a", 1, true)], &facts(&[], &[]));
     assert_eq!((d.carry, d.effects), (carry, vec![]));
 }
@@ -235,7 +236,7 @@ fn the_same_batch_has_the_same_idempotency_key_and_another_batch_does_not() {
 #[test_id(tbyqci0)]
 #[test]
 fn an_archive_that_succeeded_ends_the_pass_and_any_other_ending_leaves_it_decided() {
-    let decided = Carry { phase: Phase::Decided };
+    let decided = Carry { phase: Phase::Decided, ..Carry::default() };
     let ended = |outcome| turn(&decided, &answer(ARCHIVE, outcome), Ok(&Facts::default())).carry.phase;
     assert_eq!(ended(Outcome::Succeeded("archived 2".into())), Phase::Archived);
     for outcome in [
@@ -251,7 +252,7 @@ fn an_archive_that_succeeded_ends_the_pass_and_any_other_ending_leaves_it_decide
 #[test_id(tmuayjt)]
 #[test]
 fn an_archive_answer_outside_a_decided_pass_and_an_observe_that_is_not_a_snapshot_change_nothing() {
-    let idle = Carry { phase: Phase::Observe };
+    let idle = Carry { phase: Phase::Observe, ..Carry::default() };
     for event in [
         answer(ARCHIVE, Outcome::Succeeded("archived 1".into())),
         answer(OBSERVE, Outcome::Succeeded("not json".into())),
@@ -313,6 +314,7 @@ fn the_asks_are_listed_under_the_configured_label_in_the_live_and_the_closed_sta
             .into_iter()
             .map(|a| match a {
                 Arg::Text(t) => t,
+                Arg::Carried { pointer, initially } => format!("<{pointer} else {initially}>"),
                 other => panic!("{other:?}"),
             })
             .collect::<Vec<_>>()
@@ -322,7 +324,10 @@ fn the_asks_are_listed_under_the_configured_label_in_the_live_and_the_closed_sta
         text(OPEN_ASKS),
         "content list --status open,in_progress,blocked,deferred --label ask --limit 0 --brief --json"
     );
-    assert_eq!(text(CLOSED_ASKS), "content list --status closed --label ask --limit 0 --brief --json");
+    assert_eq!(
+        text(CLOSED_ASKS),
+        "content list --status closed --label ask --id </ids/0 else none> --limit 0 --brief --json"
+    );
     assert_eq!(text(STORE_PROBE), "content list --limit 1 --brief --json");
 }
 
@@ -337,4 +342,17 @@ fn the_mail_root_and_the_mailbox_directories_are_watched() {
             PathBuf::from("mail-root/operator/cur"),
         ]
     );
+}
+
+
+#[test_id(t6d7kyl)]
+#[test]
+fn an_observe_that_names_beads_the_carry_lacks_carries_them_and_looks_again_before_deciding() {
+    let mut named = msg("mail-root/operator/cur/a", "a", 9_000, false);
+    named.bead = Some("sp-a".into());
+    let snapshot = Snapshot { messages: vec![named], error: None };
+    let event = answer(OBSERVE, Outcome::Succeeded(serde_json::to_string(&snapshot).unwrap()));
+    let d = turn(&Carry::default(), &event, Ok(&facts(&[], &[])));
+    assert_eq!(d.carry.ids, ["sp-a"]);
+    assert!(matches!(d.effects.as_slice(), [Effect::Probe(p)] if p.name == OBSERVE), "{:?}", d.effects);
 }

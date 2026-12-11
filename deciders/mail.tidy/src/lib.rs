@@ -17,6 +17,9 @@ pub const ARCHIVE: &str = "mail.tidy.archive";
 pub const OBSERVE_DEADLINE_MS: u64 = 10_000;
 pub const ARCHIVE_DEADLINE_MS: u64 = 5_000;
 
+/// Stands for no bead until the carry holds the mailbox's.
+const NO_IDS: &str = "none";
+
 pub const URGENT_MAX_S: u64 = 604_800;
 
 pub const CADENCE_KEY: &str = "SPIRA_RUNTIME_MAIL_TIDY_SECS";
@@ -74,6 +77,9 @@ pub enum Phase {
 #[serde(default)]
 pub struct Carry {
     pub phase: Phase,
+    /// The beads the mailbox names, as one comma-joined id list: what the closed-asks read is asked about.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub ids: Vec<String>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -92,18 +98,22 @@ pub struct Decide {
 
 impl Decide {
     pub fn labelled(label: &str) -> Decide {
-        let listed = |which| {
+        let listed = |which, bound: Option<Arg>| {
             let [flag, value] = status_args(Kind::Ask, which);
-            [
-                "content", "list", &flag, &value, "--label", label, "--limit", "0", "--brief", "--json",
-            ]
-            .map(Arg::text)
-            .to_vec()
+            let mut argv = ["content", "list", &flag, &value, "--label", label]
+                .map(Arg::text)
+                .to_vec();
+            argv.extend(bound.into_iter().flat_map(|ids| [Arg::text("--id"), ids]));
+            argv.extend(["--limit", "0", "--brief", "--json"].map(Arg::text));
+            argv
         };
         Decide {
             asks: vec![
-                Ask::read(OPEN_ASKS, listed(Which::Live)),
-                Ask::read(CLOSED_ASKS, listed(Which::Closed)),
+                Ask::read(OPEN_ASKS, listed(Which::Live, None)),
+                Ask::read(
+                    CLOSED_ASKS,
+                    listed(Which::Closed, Some(Arg::carried("/ids/0", NO_IDS))), // not a path: a JSON pointer into the carry
+                ),
                 Ask::read(
                     STORE_PROBE,
                     ["content", "list", "--limit", "1", "--brief", "--json"].map(Arg::text).to_vec(),
@@ -131,6 +141,19 @@ fn ids(text: &str) -> Result<BTreeSet<String>, String> {
         .filter(|id| !id.is_empty())
         .map(str::to_string)
         .collect())
+}
+
+/// The beads the messages name, sorted and distinct, as the one id list the carry holds.
+fn named_ids(messages: &[Msg]) -> Vec<String> {
+    let ids: BTreeSet<&str> = messages
+        .iter()
+        .filter_map(|m| m.bead.as_deref())
+        .filter(|b| !b.is_empty())
+        .collect();
+    if ids.is_empty() {
+        return vec![];
+    }
+    vec![ids.into_iter().collect::<Vec<_>>().join(",")]
 }
 
 /// One verdict per message, newest first: kept iff it is the first copy of its subject and (its
@@ -187,7 +210,7 @@ fn due(messages: &[Msg], now_ms: u64, fresh_s: u64) -> Option<u64> {
 }
 
 fn refused(decision: &mut Decision<Carry>) {
-    decision.carry = Carry { phase: Phase::Refused };
+    decision.carry.phase = Phase::Refused;
 }
 
 fn archive_of(config: &Config, snapshot: &Snapshot, facts: &Facts, now_ms: u64) -> Result<Option<Archive>, String> {
@@ -212,6 +235,15 @@ fn archive_of(config: &Config, snapshot: &Snapshot, facts: &Facts, now_ms: u64) 
         mail: config.mail.clone(),
         paths,
     }))
+}
+
+fn observe(input: &Input<'_, Carry, Config>, key: &str) -> Effect {
+    Effect::Probe(Request {
+        name: OBSERVE.to_string(),
+        key: key.to_string(),
+        input: input.config.mailbox.clone(),
+        deadline_ms: OBSERVE_DEADLINE_MS,
+    })
 }
 
 impl Decider for Decide {
@@ -260,12 +292,7 @@ impl Decider for Decide {
             next_wake_ms: None,
         };
         match input.event {
-            Event::Woke => decision.effects.push(Effect::Probe(Request {
-                name: OBSERVE.to_string(),
-                key: OBSERVE.to_string(),
-                input: input.config.mailbox.clone(),
-                deadline_ms: OBSERVE_DEADLINE_MS,
-            })),
+            Event::Woke => decision.effects.push(observe(input, OBSERVE)),
             Event::Answered {
                 asked: Asked { name, .. },
                 outcome: Outcome::Succeeded(body),
@@ -273,6 +300,15 @@ impl Decider for Decide {
                 let Ok(snapshot) = serde_json::from_str::<Snapshot>(body) else {
                     return decision;
                 };
+                let ids = named_ids(&snapshot.messages);
+                if ids != carry.ids {
+                    decision.carry.ids = ids.clone();
+                    decision.effects.push(observe(
+                        input,
+                        &format!("{OBSERVE}/{:016x}", fnv1a(&ids.join(""))),
+                    ));
+                    return decision;
+                }
                 let archive = input
                     .facts
                     .map_err(str::to_string)
@@ -282,7 +318,7 @@ impl Decider for Decide {
                     Err(_) => refused(&mut decision),
                     Ok(None) => {}
                     Ok(Some(batch)) => {
-                        decision.carry = Carry { phase: Phase::Decided };
+                        decision.carry.phase = Phase::Decided;
                         decision.effects.push(Effect::Request(Request {
                             name: ARCHIVE.to_string(),
                             key: format!("{}/{:016x}", batch.mail, fnv1a(&batch.paths.join("\n"))),
@@ -296,7 +332,7 @@ impl Decider for Decide {
                 asked: Asked { name, .. },
                 outcome: Outcome::Succeeded(_),
             } if name == ARCHIVE && carry.phase == Phase::Decided => {
-                decision.carry = Carry { phase: Phase::Archived };
+                decision.carry.phase = Phase::Archived;
             }
             Event::Answered { .. } | Event::Heard { .. } => {}
         }
