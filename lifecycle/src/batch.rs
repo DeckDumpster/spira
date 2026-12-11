@@ -459,9 +459,9 @@ fn primary_transition(row: &BatchRow, kind: &BatchEventKind) -> Outcome<BatchRow
             }
             BaseMoved => Outcome::applied(moved(BatchState::Rebuilding, None)),
             Eject { .. } => Outcome::applied(moved(BatchState::Open, None)),
+            PassStarted { n, head } => started(n, Some(head)),
             MemberAdded { .. }
             | CiStarted { .. }
-            | PassStarted { .. }
             | SuitesStarted { .. }
             | PassGreen { .. }
             | PassRed { .. }
@@ -817,6 +817,7 @@ mod tests {
         assert!(has(BatchState::Open, "Abandon", BatchState::Abandoned));
         assert!(has(BatchState::Green, "FastForward", BatchState::Landed));
         assert!(has(BatchState::CiRunning, "PassGreen", BatchState::Green));
+        assert!(has(BatchState::Green, "PassStarted", BatchState::CiRunning));
         assert!(has(
             BatchState::Attributing,
             "PassRebuilt",

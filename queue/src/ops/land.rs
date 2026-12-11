@@ -164,19 +164,16 @@ pub fn certified(
             "cannot resolve {head}^{{tree}} — nothing can say what would land"
         ));
     };
-    let verdicts = verdicts_dir(w, s);
-    let found = gate::cert::path(&verdicts, repo, &tree)
-        .and_then(|p| w.env.read_file(&p).ok())
-        .and_then(|text| gate::cert::certifies(&text, repo, &tree));
-    let certifies = |c: &gate::cert::Cert| {
-        matches!(
-            c.source,
-            gate::cert::Source::Round | gate::cert::Source::LintOnly
-        )
+    let policy = round_policy(w, repo)?;
+    let found = round_cert(w, repo, s, &tree);
+    let certifies = |c: &gate::cert::Cert| match (&c.source, &policy) {
+        (gate::cert::Source::LintOnly, _) | (gate::cert::Source::Round, None) => Ok(()),
+        (gate::cert::Source::Round, Some(p)) => gate::cert::round_evidence_gap(p, c).map_or(Ok(()), Err),
+        (gate::cert::Source::Gate, _) => Err(String::new()),
     };
-    let gate_only = found.as_ref().is_some_and(|c| !certifies(c));
-    match found.filter(certifies) {
-        Some(c) => {
+    let gate_only = found.as_ref().is_some_and(|c| c.source == gate::cert::Source::Gate);
+    match found {
+        Some(c) if certifies(&c).is_ok() => {
             w.err(format!(
                 "queue land-local: tree {tree} certified by {} {} ({}, {} at {})",
                 c.source.word(),
@@ -187,10 +184,42 @@ pub fn certified(
             ));
             Ok(())
         }
-        None => Err(format!(
+        Some(c) if !gate_only => Err(format!(
+            "{head}'s tree {tree} in {repo} has a round GREEN, but not under the round checks in force: {}",
+            certifies(&c).unwrap_err()
+        )),
+        _ => Err(format!(
             "no round GREEN for {head}'s tree {tree} in {repo} — {}nothing ran the full suite on it; cut a round with batcher (a gate PASS is a budgeted selection and does not certify a landing), or SPIRA_LAND_UNGATED=<reason> with SPIRA_LAND_UNGATED_BY=<concierge|operator> and SPIRA_LAND_UNGATED_EVIDENCE=<rev on the tip> to land it ungated, logged",
             if gate_only { "only a budgeted gate PASS exists, and " } else { "" }
         )),
+    }
+}
+
+/// The certificate recorded for `tree` in `repo`, whatever its source.
+pub fn round_cert(
+    w: &World,
+    repo: &str,
+    s: &crate::ports::Settings,
+    tree: &str,
+) -> Option<gate::cert::Cert> {
+    gate::cert::path(&verdicts_dir(w, s), repo, tree)
+        .and_then(|p| w.env.read_file(&p).ok())
+        .and_then(|text| gate::cert::certifies(&text, repo, tree))
+}
+
+/// The registered policy whose round checks govern `repo`'s rounds, or `None` when none does;
+/// `Err` when it cannot be read, never an absent one.
+pub fn round_policy(
+    w: &World,
+    repo: &str,
+) -> Result<Option<spira_config::check_policy::CheckPolicy>, String> {
+    match w.lib.toml_path() {
+        None => Ok(None),
+        Some(toml) => w
+            .config
+            .check_policy(&toml, repo)
+            .map(|p| p.filter(|p| p.governs_rounds()))
+            .map_err(|e| format!("the registered check policy of {repo} cannot be read: {e}")),
     }
 }
 

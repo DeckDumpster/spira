@@ -338,6 +338,10 @@ pub struct Round {
     /// The round's phase as `queue round status` names it; `green` once a pass on its head passed.
     #[serde(default)]
     pub phase: String,
+    /// Why a green round's evidence is not a pass of the round checks in force, when the repository
+    /// has registered round checks and the pass no longer stands: the round certifies again.
+    #[serde(default)]
+    pub evidence_stale: Option<String>,
     /// Members whose own gate went red while the round holds them, as `(id, tip, the gate's mark)`.
     #[serde(default)]
     pub gate_red: Vec<(String, String, String)>,
@@ -2653,7 +2657,7 @@ impl Machine<'_> {
         }
         if self.rc.leg_head == open.head && open.phase == "green" {
             self.stop_carried_leg();
-            return self.land_green();
+            return self.land_or_certify_again(open);
         }
         if self.rc.leg_head == open.head || self.certifying_rebuilt_head(&seen, &open.head) {
             return false;
@@ -2690,7 +2694,23 @@ impl Machine<'_> {
         if open.phase != "green" {
             return false;
         }
-        self.land_green()
+        self.land_or_certify_again(open)
+    }
+
+    /// Lands a green round whose evidence stands; one whose pass no longer stands under the
+    /// registered round checks is certified again.
+    pub fn land_or_certify_again(&mut self, open: &Round) -> bool {
+        let Some(why) = &open.evidence_stale else {
+            return self.land_green();
+        };
+        eprintln!(
+            "{NAME} {}: green round {} is not certified under the round checks in force ({why}) — certifying it again",
+            self.repo, open.id
+        );
+        self.rc.certify_head.clear();
+        self.go(Trigger::RerunCertifying);
+        self.hold_certify();
+        true
     }
 
     /// True when a carried member is gone from the record and the batcher's own eject is the last word on every one that is.
@@ -3186,7 +3206,10 @@ impl Machine<'_> {
         }
         if open.phase == "green" {
             if self.adoptable(open, repo) {
-                self.adopt_green(open, st, repo);
+                match &open.evidence_stale {
+                    Some(why) => self.adopt_stale_green(open, st, repo, why),
+                    None => self.adopt_green(open, st, repo),
+                }
             }
             return;
         }
@@ -3438,6 +3461,18 @@ impl Machine<'_> {
         self.rc.round_key = Some(core::round_key(&self.rc.members));
         self.rc.wt = open.worktree.clone();
         self.rc.head = open.head.clone();
+    }
+
+    /// A green round whose pass no longer stands under the registered round checks is certified
+    /// again, not landed: the round is kept and no member is returned.
+    pub fn adopt_stale_green(&mut self, open: &Round, st: &pace::State, repo: &Repo, why: &str) {
+        eprintln!(
+            "{NAME} {}: green round {} is not certified under the round checks in force ({why}) — certifying it again",
+            self.repo, open.id
+        );
+        self.adopt(open, st, repo);
+        self.go(Trigger::OpenRoundOpened);
+        self.certify();
     }
 
     /// A green round no pass drives is landed on the pass that made it green, as one of this task's own.

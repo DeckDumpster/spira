@@ -11,6 +11,7 @@ pub mod executor;
 pub mod host;
 pub mod load;
 pub mod machine;
+pub mod policy_run;
 pub mod pool;
 pub mod pressure;
 pub mod procs;

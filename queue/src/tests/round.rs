@@ -3,7 +3,7 @@
 
 use super::*;
 
-const T_ROUND: &str = "3333333333333333333333333333333333333333";
+pub(super) const T_ROUND: &str = "3333333333333333333333333333333333333333";
 
 pub(super) fn round_world() -> T {
     let t = T::new(LandMode::QueueLocal);

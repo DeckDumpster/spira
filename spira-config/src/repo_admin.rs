@@ -690,12 +690,10 @@ pub fn set(name: &str, field: &str, value: &str, t: &Targets) -> Result<(String,
         "queue" => {
             let q = Queue::parse(value)
                 .ok_or_else(|| format!("repo set: queue must be local or forge, not {value:?}"))?;
-            if crate::check_policy::read_in(toml, name)?.is_some() {
-                return Err(format!(
-                    "repo set: {}",
-                    crate::check_policy::refusal_for_mode(name, q.mode())
-                        .expect("a queue mode refuses a policy")
-                ));
+            if let Some(refusal) = crate::check_policy::read_in(toml, name)?
+                .and_then(|p| crate::check_policy::refusal(name, q.mode(), &p))
+            {
+                return Err(format!("repo set: {refusal}"));
             }
             if !crate::gate_owned::read_in(toml, name)?.is_empty() {
                 if let Some(refusal) = crate::gate_owned::refusal_for_mode(name, q.mode()) {
