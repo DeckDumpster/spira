@@ -281,19 +281,16 @@ mod tests {
         let h = Host::activated();
         let record = h.state.join("deployed");
         let good = std::fs::read_to_string(&record).unwrap();
-        let broken: [(&str, Box<dyn Fn()>); 3] = [
-            (
-                "missing",
-                Box::new(|| std::fs::remove_file(&record).unwrap()),
-            ),
-            ("empty", Box::new(|| std::fs::write(&record, "").unwrap())),
-            (
-                "unreadable",
-                Box::new(|| std::fs::write(&record, "unit nope\n").unwrap()),
-            ),
+        let broken = [
+            ("missing", None),
+            ("empty", Some("")),
+            ("unreadable", Some("unit nope\n")),
         ];
-        for (what, ruin) in broken {
-            ruin();
+        for (what, content) in broken {
+            match content {
+                None => std::fs::remove_file(&record).unwrap(),
+                Some(text) => std::fs::write(&record, text).unwrap(),
+            }
             for mode in [
                 Mode::ListManifest,
                 Mode::ListManifestUnion,
