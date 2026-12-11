@@ -395,9 +395,14 @@ The machine-readable path:
     )
 }
 
-/// The builder's whole system prompt: its rune with the three session substitutions and nothing else.
+/// The craft of a fast test: the file the gate's test-time reviewer reads too.
+pub const TEST_SPEED: &str = include_str!("../../spira/runes/test-speed.md");
+
+/// The builder's whole system prompt: its rune with the three session substitutions and the
+/// craft of a fast test.
 pub fn static_system(template: &str, id: &str, worktree: &str, repo_dir: &str) -> String {
     template
+        .replace("{{TEST_SPEED}}", TEST_SPEED.trim_end())
         .replace("{{ID}}", id)
         .replace("{{WORKTREE}}", worktree)
         .replace("{{REPO_DIR}}", repo_dir)
@@ -1055,9 +1060,11 @@ mod tests {
         let sys = static_system(rune, "sp-a", "w/sp-a", "r");
         assert_eq!(
             sys,
-            rune.replace("{{ID}}", "sp-a")
+            rune.replace("{{TEST_SPEED}}", TEST_SPEED.trim_end())
+                .replace("{{ID}}", "sp-a")
                 .replace("{{WORKTREE}}", "w/sp-a")
         );
+        assert!(sys.contains(TEST_SPEED.trim_end()));
         assert!(
             !sys.contains("{{") && sys.contains("`w/sp-a`") && sys.contains("work item `sp-a`")
         );
