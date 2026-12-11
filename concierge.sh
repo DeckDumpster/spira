@@ -672,6 +672,7 @@ start)
         # Regenerate rather than filter: the launcher is one line, so grep -v would delete it.
         write_launcher
         $TM kill-session -t "$SESSION" 2>/dev/null
+        for _i in $(seq 50); do $TM list-sessions >/dev/null 2>&1 || break; sleep 0.1; done # waits-on: the tmux server exiting; cap 5s
         launch_tmux_unit "$LAUNCHER"
         sleep "$LAUNCH_SETTLE"
         settle_tmux_units
