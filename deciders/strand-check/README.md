@@ -21,8 +21,10 @@ did not look for unrostered beads keeps those episodes and says each listed alar
 
 An escalation is marked only when `source-strand` answers that it escalated, so one that was
 withheld (a diagnosis pending, a `starved` lane live again at raise time) or failed is asked again
-on the next read, and one that is out is not asked twice. An unrostered episode is a retained alarm
+on the next read (a failed answer wakes the decider a cadence later), and one that is out is not asked twice. An unrostered episode is a retained alarm
 rather than mail, listed before it is raised and unlisted once its clear is taken. An episode that
 ended unescalated has its diagnosis case closed. The standing episodes are recorded through
 `source-strand` whenever they change, because `strand condition` (which `mail tidy` asks) and
 `strand report` read them.
+
+A standing finding is read again when an input it reads moves or a time it names arrives: a snooze or deferral ending, a capacity pause ending, an unescalated episode reaching `SPIRA_STRAND_GRACE`, a diagnosis lapsing. A finding that names no time arms none.

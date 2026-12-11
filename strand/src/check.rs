@@ -34,6 +34,8 @@ pub struct Classified {
     pub unrostered_judged: bool,
     /// This pass's one `scheduler status` reply; `None` when there was none.
     pub scheduler: Option<String>,
+    /// When the first capacity pause that starves a partition ends, epoch seconds.
+    pub pause_end: Option<i64>,
 }
 
 fn world_state(run_dir: &std::path::Path) -> Option<&'static str> {
@@ -227,6 +229,7 @@ pub fn classify_live(cfg: &Config, ready_of: &ReadyReader) -> Result<Classified,
             live: Vec::new(),
             unrostered_judged: false,
             scheduler: spira_config::ticked::status().ok(),
+            pause_end: None,
         });
     }
     let read = Read {
@@ -340,6 +343,7 @@ pub fn classify(
         .collect();
     let mut rows = Vec::new();
     let mut watching = Vec::new();
+    let mut pause_end: Option<i64> = None;
     for (labels, excl, runes) in parts {
         watching.push(labels.clone());
         let need: Vec<&str> = labels
@@ -348,6 +352,13 @@ pub fn classify(
             .filter(|x| !x.is_empty())
             .collect();
         let ready = ready_of(&labels, &excl)?;
+        pause_end = [
+            pause_end,
+            probe::partition_capacity_end(cfg, now, &runes, &probe::own_dirs),
+        ]
+        .into_iter()
+        .flatten()
+        .min();
         let facts = Facts {
             now,
             live: runes
@@ -429,6 +440,7 @@ pub fn classify(
         live,
         unrostered_judged,
         scheduler: status,
+        pause_end,
     })
 }
 

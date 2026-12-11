@@ -1177,6 +1177,41 @@ mod tests {
         assert_eq!(kind_for("builder"), "starved");
     }
 
+    #[test_id(tstpse1)]
+    #[test]
+    fn a_partition_pause_ends_when_the_earliest_of_its_runes_does() {
+        let run = testkit::TempDir::new("strand-pause-end");
+        let cfg = Config {
+            capacity_pause: Some(run.path().join("capacity-pause")),
+            ..Config::test_fixture()
+        };
+        let own = |r: &str| vec![PathBuf::from(format!("own/{r}"))];
+        let runes = ["builder".to_string(), "ops".to_string()];
+        std::fs::create_dir_all(run.path().join("capacity-pause.d")).unwrap();
+        let pause = |rune: &str, until: i64| {
+            std::fs::write(
+                run.path()
+                    .join(format!("capacity-pause.d/{rune}@own%{rune}")),
+                format!("{until} iso why\nown/{rune}\n"),
+            )
+            .unwrap();
+        };
+        pause("builder", 5_000);
+        assert_eq!(
+            probe::partition_capacity_end(&cfg, 1_000, &runes, &own),
+            None
+        );
+        pause("ops", 3_000);
+        assert_eq!(
+            probe::partition_capacity_end(&cfg, 1_000, &runes, &own),
+            Some(3_000)
+        );
+        assert_eq!(
+            probe::partition_capacity_end(&cfg, 3_000, &runes, &own),
+            None
+        );
+    }
+
     #[test_id(tpuvicc)]
     #[test]
     fn a_limit_on_one_agent_program_starves_only_the_partitions_of_runes_that_run_it() {
