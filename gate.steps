@@ -35,6 +35,7 @@ own spira/build-fence.sh
 own spira/round-image-preflight.sh
 own spira/grafana-load.sh
 own spira/metrics-ready.sh
+own spira/container-client.sh
 own spira/ci-spill-guard.sh
 own spira/boundary.sh
 # The round machinery: a member blocked on a change to it waits until the running release carries that change.

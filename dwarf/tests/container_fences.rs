@@ -1,0 +1,604 @@
+//! The gate's container fences run for real under `bash` against a scripted container client
+//! on the selected backend. The other backend's client is a tripwire that logs and fails, so a
+//! fence that reaches for it shows in the log.
+
+#[macro_use]
+extern crate spira_test_id;
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Output, Stdio};
+use testkit::{git, TempDir};
+
+fn sys_path() -> String {
+    format!("{}:{}", system_paths::USR_BIN, system_paths::BIN)
+}
+
+fn spira() -> PathBuf {
+    testkit::manifest_dir()
+        .join("../spira")
+        .canonicalize()
+        .unwrap()
+}
+
+const SPIRA_CONFIG: &str =
+    "#!/bin/bash\ncase \"$1\" in resolve) cat \"$STUB_RESOLVED\" ;; env-bootstrap) ;; *) exit 1 ;; esac\n";
+const RELEASE: &str = "#!/bin/bash\n[ \"$1\" = config-stage ] && printf '%s\\n' \"$STUB_TOML\"\n";
+const TRIPWIRE: &str =
+    "#!/bin/bash\necho \"$(basename \"$0\") $*\" >> \"$STUB_TRIPWIRE\"\nexit 1\n";
+const GATE: &str = r#"#!/bin/bash
+in="$(cat)"
+[ -n "$in" ] || exit 3
+if grep -q 'level=error' <<<"$in"; then grep 'level=error' <<<"$in"; exit 1; fi
+grep -q 'finished provisioning' <<<"$in" || exit 3
+"#;
+const ROUND_VM: &str = "#!/bin/bash\ncat \"$STUB_PLAN\"\n";
+const FINDMNT: &str = r#"#!/bin/bash
+for last; do :; done
+case "$last" in "$STUB_STORAGE"*) echo 2:2 ;; *) echo 1:1 ;; esac
+"#;
+const CLIENT: &str = r#"#!/bin/bash
+me="$(basename "$0")"
+echo "$me $*" >> "$STUB_CALLS"
+if [ "$me" = docker ]; then
+    [ -z "${DOCKER_HOST:-}" ] || { echo "DOCKER_HOST leaked into the client" >&2; exit 1; }
+    [ "$1" = -H ] && [ "$2" = "$STUB_ENDPOINT" ] || { echo "not the configured endpoint" >&2; exit 1; }
+    shift 2
+    [ -z "${STUB_DOWN:-}" ] || { echo "Cannot connect to the Docker daemon at $STUB_ENDPOINT" >&2; exit 1; }
+else
+    while [ "${1#--}" != "$1" ]; do shift 2; done
+fi
+verb="$1"; shift
+state="$STUB_STATE"
+case "$verb" in
+info)
+    case "$*" in
+    *DockerRootDir*) echo "$STUB_STORAGE" ;;
+    *) if [ -n "${STUB_ROOTFUL:-}" ]; then echo '{"SecurityOptions":["name=seccomp"]}'; else echo '{"SecurityOptions":["name=seccomp","name=rootless"]}'; fi ;;
+    esac ;;
+run)
+    name="" detached=0 stdin=0
+    while [ $# -gt 0 ]; do case "$1" in --name) name="$2"; shift ;; -d) detached=1 ;; -i) stdin=1 ;; esac; shift; done
+    [ "$stdin" = 0 ] || cat >/dev/null
+    echo running > "$state/$name"
+    if [ "$detached" = 1 ]; then echo "$name"; exit 0; fi
+    [ ! -f "$STUB_RUN_OUT" ] || cat "$STUB_RUN_OUT"
+    echo exited > "$state/$name"
+    exit "${STUB_RUN_RC:-0}" ;;
+logs) cat "$STUB_LOGS" ;;
+inspect) for last; do :; done; [ -f "$state/$last" ] || exit 1; [ "$(cat "$state/$last")" = running ] && echo true || echo false ;;
+rm) for last; do :; done; [ -f "$state/$last" ] || exit 1; unlink "$state/$last"; echo "$last" ;;
+ps) f=""; for a; do case "$a" in name=*) f="${a#name=}"; f="${f#^}" ;; esac; done; for n in "$state"/*; do [ -e "$n" ] || continue; case "$(basename "$n")" in "$f"*) basename "$n" ;; esac; done ;;
+image) [ -z "${STUB_IMAGE_ABSENT:-}" ] || exit 1 ;;
+exec) [ -z "${STUB_HEALTH_DOWN:-}" ] ;;
+*) ;;
+esac
+"#;
+
+#[derive(Clone, Copy, PartialEq)]
+enum Backend {
+    Docker,
+    Podman,
+}
+
+struct Rig {
+    dir: TempDir,
+    toml: PathBuf,
+    backend: Backend,
+    tree: PathBuf,
+    endpoint: String,
+    env: Vec<(String, String)>,
+}
+
+fn write(path: impl AsRef<Path>, text: &str) {
+    let p = path.as_ref();
+    std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+    std::fs::write(p, text).unwrap();
+}
+
+const COMMIT: [&str; 4] = ["-c", "user.name=t", "-c", "user.email=t@example.com"];
+
+impl Rig {
+    fn new(backend: Backend) -> Rig {
+        let dir = TempDir::new("container-fences");
+        let endpoint = format!("unix://{}/rootless.sock", dir.display());
+        let (name, host) = match backend {
+            Backend::Docker => ("docker", endpoint.as_str()),
+            Backend::Podman => ("podman", ""),
+        };
+        let toml = spira_config::process::fixture_toml(
+            &dir,
+            &[
+                ("SPIRA_CONTAINER_BACKEND", name),
+                ("SPIRA_DOCKER_HOST", host),
+                (
+                    "SPIRA_PREFLIGHT_CACHE_ROOT",
+                    &dir.join("cache-root").display().to_string(),
+                ),
+            ],
+        );
+        let doc = spira_config::validate(&std::fs::read_to_string(&toml).unwrap()).unwrap();
+        let home = spira();
+        let repo = home.parent().unwrap().to_path_buf();
+        let env: BTreeMap<String, String> =
+            [("HOME".to_string(), dir.display().to_string())].into();
+        let resolved = spira_config::resolve::resolve(spira_config::resolve::ResolveInput {
+            env: &env,
+            home: &home,
+            repo: &repo,
+            toml: Some(&doc),
+            conf_d: &home.join("conf.d"),
+        })
+        .unwrap_or_else(|_| panic!("the fixture config resolves"));
+        write(dir.join("resolved.sh"), &resolved.to_sh_all());
+        for d in ["bin", "state", "cache-root"] {
+            std::fs::create_dir_all(dir.join(d)).unwrap();
+        }
+        let (live, other) = match backend {
+            Backend::Docker => ("docker", "podman"),
+            Backend::Podman => ("podman", "docker"),
+        };
+        for (n, body) in [
+            ("spira-config", SPIRA_CONFIG),
+            ("release", RELEASE),
+            ("gate", GATE),
+            ("round-vm", ROUND_VM),
+            ("findmnt", FINDMNT),
+            (live, CLIENT),
+            (other, TRIPWIRE),
+        ] {
+            testkit::write_exe(dir.join("bin").join(n), body);
+        }
+        let tree = dir.join("tree");
+        std::fs::create_dir_all(tree.join("spira/metrics/grafana/provisioning")).unwrap();
+        std::fs::create_dir_all(tree.join("spira/metrics/grafana/dashboards")).unwrap();
+        std::os::unix::fs::symlink(home.join("conf.sh"), tree.join("spira/conf.sh")).unwrap();
+        for f in [
+            "metrics-stack.sh",
+            "metrics/stack.env",
+            "metrics/collector.yaml",
+        ] {
+            std::fs::copy(home.join(f), tree.join("spira").join(f)).unwrap();
+        }
+        write(
+            tree.join("spira/metrics/grafana/provisioning/a.yaml"),
+            "a\n",
+        );
+        write(tree.join("spira/metrics/grafana/dashboards/d.json"), "{}\n");
+        write(
+            tree.join("rust-toolchain.toml"),
+            "[toolchain]\nchannel = \"1.90\"\n",
+        );
+        write(tree.join("README"), "one\n");
+        git(&tree, &["init", "-q", "-b", "main"]);
+        git(&tree, &["add", "-A"]);
+        let mut c = COMMIT.to_vec();
+        c.extend(["commit", "-qm", "base"]);
+        git(&tree, &c);
+        write(dir.join("logs"), "");
+        write(
+            dir.join("plan"),
+            "plan=setup\nnpaths=3\ntouched=flake.nix\n",
+        );
+        Rig {
+            toml,
+            backend,
+            tree,
+            endpoint,
+            env: vec![],
+            dir,
+        }
+    }
+
+    fn state(&self) -> Vec<String> {
+        let mut v: Vec<String> = std::fs::read_dir(self.dir.join("state"))
+            .unwrap()
+            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        v.sort();
+        v
+    }
+
+    fn calls(&self) -> Vec<String> {
+        std::fs::read_to_string(self.dir.join("calls"))
+            .unwrap_or_default()
+            .lines()
+            .map(str::to_string)
+            .collect()
+    }
+
+    fn tripwire(&self) -> String {
+        std::fs::read_to_string(self.dir.join("tripwire")).unwrap_or_default()
+    }
+
+    fn commit(&self, file: &str) {
+        write(self.tree.join(file), "changed\n");
+        git(&self.tree, &["add", "-A"]);
+        let mut c = COMMIT.to_vec();
+        c.extend(["commit", "-qm", "change"]);
+        git(&self.tree, &c);
+    }
+
+    fn set(&mut self, k: &str, v: &str) {
+        self.env.push((k.into(), v.into()));
+    }
+
+    fn command(&self, script: &str, args: &[&str]) -> Command {
+        let mut c = Command::new("bash");
+        c.arg(spira().join(script))
+            .args(args)
+            .env_clear()
+            .env(
+                "PATH",
+                format!("{}:{}", self.dir.join("bin").display(), sys_path()),
+            )
+            .env("HOME", &*self.dir)
+            .env("TMPDIR", &*self.dir)
+            .env("SPIRA_TOML", &self.toml)
+            .env("DOCKER_HOST", "unix:///nowhere.sock")
+            .env("GIT_CONFIG_GLOBAL", system_paths::DEV_NULL)
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .env("STUB_TOML", &self.toml)
+            .env("STUB_RESOLVED", self.dir.join("resolved.sh"))
+            .env("STUB_CALLS", self.dir.join("calls"))
+            .env("STUB_TRIPWIRE", self.dir.join("tripwire"))
+            .env("STUB_STATE", self.dir.join("state"))
+            .env("STUB_LOGS", self.dir.join("logs"))
+            .env("STUB_RUN_OUT", self.dir.join("run-out"))
+            .env("STUB_PLAN", self.dir.join("plan"))
+            .env("STUB_ENDPOINT", &self.endpoint)
+            .env("STUB_STORAGE", self.dir.join("daemon-storage"))
+            .envs(self.env.iter().map(|(k, v)| (k, v)))
+            .stdin(Stdio::null());
+        c
+    }
+
+    fn run(&self, script: &str, args: &[&str]) -> (i32, String) {
+        let o: Output = self.command(script, args).output().unwrap();
+        let text = format!(
+            "{}{}",
+            String::from_utf8_lossy(&o.stdout),
+            String::from_utf8_lossy(&o.stderr)
+        );
+        (o.status.code().unwrap_or(-1), text)
+    }
+
+    fn gate_bin(&self) -> String {
+        self.dir.join("bin/gate").display().to_string()
+    }
+
+    fn grafana(&self, extra: &[&str]) -> (i32, String) {
+        let (gate, tree) = (self.gate_bin(), self.tree.display().to_string());
+        let mut a = vec!["--tree", &tree, "--gate-bin", &gate];
+        a.extend_from_slice(extra);
+        self.run("grafana-load.sh", &a)
+    }
+
+    fn metrics(&self, extra: &[&str]) -> (i32, String) {
+        let tree = self.tree.display().to_string();
+        let mut a = vec!["--tree", &tree];
+        a.extend_from_slice(extra);
+        self.run("metrics-ready.sh", &a)
+    }
+
+    fn preflight(&self, extra: &[&str]) -> (i32, String) {
+        let tree = self.tree.display().to_string();
+        let sysfs = self.dir.join("sysfs").display().to_string();
+        let mut a = vec!["--tree", &tree, "--sysfs", &sysfs];
+        a.extend_from_slice(extra);
+        self.run("round-image-preflight.sh", &a)
+    }
+
+    fn disk(&self, majmin: &str, rotational: u8) {
+        let dev = self.dir.join("sysfs/dev/block").join(majmin);
+        write(dev.join("queue/rotational"), &format!("{rotational}\n"));
+    }
+
+    fn assert_endpoint_only(&self) {
+        assert!(
+            self.tripwire().is_empty(),
+            "the other backend was reached: {}",
+            self.tripwire()
+        );
+        if self.backend == Backend::Docker {
+            let prefix = format!("docker -H {} ", self.endpoint);
+            for c in self.calls() {
+                assert!(
+                    c.starts_with(&prefix),
+                    "a call missed the configured endpoint: {c}"
+                );
+            }
+        }
+    }
+}
+
+const BOTH: [Backend; 2] = [Backend::Docker, Backend::Podman];
+const PROVISIONED: &str =
+    "logger=provisioning msg=\"finished provisioning\"\nlogger=http msg=\"HTTP Server Listen\"\n";
+
+// covers: UC-safety-fences-36
+#[test_id(t8fk2qa)]
+#[test]
+fn grafana_load_passes_a_finished_provisioning_and_removes_its_container() {
+    for b in BOTH {
+        let rig = Rig::new(b);
+        write(rig.dir.join("logs"), PROVISIONED);
+        rig.commit("spira/metrics/grafana/dashboards/d.json");
+        let (rc, out) = rig.grafana(&["--base", "HEAD~1"]);
+        assert_eq!(rc, 0, "{out}");
+        assert!(out.contains("fence: grafana-load checked"), "{out}");
+        assert!(rig.state().is_empty(), "container left: {:?}", rig.state());
+        rig.assert_endpoint_only();
+        assert!(rig
+            .calls()
+            .iter()
+            .any(|c| c.contains(" run -d --name spira-grafana-load-")));
+    }
+}
+
+// covers: UC-safety-fences-36
+#[test_id(t4mx9hw)]
+#[test]
+fn grafana_load_prints_the_provisioner_error_line_verbatim_as_a_red() {
+    for b in BOTH {
+        let rig = Rig::new(b);
+        let line =
+            "logger=provisioning.alerting level=error msg=\"cannot provision\" err=\"bad rule\"";
+        write(
+            rig.dir.join("logs"),
+            &format!("t=1 logger=x level=info msg=ok\n{line}\n"),
+        );
+        let (rc, out) = rig.grafana(&["--force"]);
+        assert_eq!(rc, 1, "{out}");
+        assert!(out.contains(line), "{out}");
+        assert!(rig.state().is_empty());
+        rig.assert_endpoint_only();
+    }
+}
+
+// covers: UC-safety-fences-36
+#[test_id(t3zr5pe)]
+#[test]
+fn grafana_load_stops_a_grafana_that_never_finishes_at_the_time_limit() {
+    for b in BOTH {
+        let rig = Rig::new(b);
+        write(rig.dir.join("logs"), "t=1 msg=\"starting\"\n");
+        let (rc, out) = rig.grafana(&["--force", "--timeout", "1"]);
+        assert_eq!(rc, 1, "{out}");
+        assert!(out.contains("still starting after 1s"), "{out}");
+        assert!(rig.state().is_empty(), "container left: {:?}", rig.state());
+        rig.assert_endpoint_only();
+    }
+}
+
+// covers: UC-safety-fences-36
+#[test_id(tq7d1ns)]
+#[test]
+fn grafana_load_removes_its_container_when_interrupted() {
+    for b in BOTH {
+        let rig = Rig::new(b);
+        write(rig.dir.join("logs"), "t=1 msg=\"starting\"\n");
+        let (gate, tree) = (rig.gate_bin(), rig.tree.display().to_string());
+        let mut child = rig
+            .command(
+                "grafana-load.sh",
+                &["--tree", &tree, "--gate-bin", &gate, "--force"],
+            )
+            .spawn()
+            .unwrap();
+        let marker = rig
+            .dir
+            .join("state")
+            .join(format!("spira-grafana-load-{}", child.id()));
+        // clock-safe: caps the wait for the container marker the scripted client writes
+        for _ in 0..600 {
+            if marker.exists() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+        assert!(marker.exists(), "the fence never started its container");
+        unsafe { libc::kill(child.id() as i32, libc::SIGTERM) };
+        let st = child.wait().unwrap();
+        assert_eq!(st.code(), Some(130));
+        assert!(rig.state().is_empty(), "container left: {:?}", rig.state());
+    }
+}
+
+// covers: UC-safety-fences-36
+#[test_id(tw6c0jb)]
+#[test]
+fn grafana_load_with_a_health_endpoint_that_is_down_is_a_red() {
+    let mut rig = Rig::new(Backend::Docker);
+    write(rig.dir.join("logs"), PROVISIONED);
+    rig.set("STUB_HEALTH_DOWN", "1");
+    let (rc, out) = rig.grafana(&["--force"]);
+    assert_eq!(rc, 1, "{out}");
+    assert!(out.contains("health endpoint did not answer"), "{out}");
+    assert!(rig.state().is_empty());
+}
+
+// covers: UC-safety-fences-36
+#[test_id(tb2h8ue)]
+#[test]
+fn metrics_ready_passes_on_the_ready_text_and_is_red_without_it_leaving_no_container() {
+    for b in BOTH {
+        let rig = Rig::new(b);
+        write(
+            rig.dir.join("run-out"),
+            "starting server at x\nstarted server at y\nEverything is ready\nHTTP Server Listen\n",
+        );
+        let (rc, out) = rig.metrics(&["--force"]);
+        assert_eq!(rc, 0, "{out}");
+        assert!(
+            out.contains("fence: metrics-ready checked 4 services"),
+            "{out}"
+        );
+        assert!(rig.state().is_empty(), "container left: {:?}", rig.state());
+        rig.assert_endpoint_only();
+
+        write(rig.dir.join("run-out"), "nothing useful\n");
+        let (rc, out) = rig.metrics(&["--force"]);
+        assert_eq!(rc, 1, "{out}");
+        assert!(out.contains("never printed"), "{out}");
+        assert!(rig.state().is_empty(), "container left: {:?}", rig.state());
+        rig.assert_endpoint_only();
+    }
+}
+
+// covers: UC-safety-fences-36
+#[test_id(tj5s3ky)]
+#[test]
+fn round_image_preflight_passes_when_setup_exits_zero_and_is_red_with_the_failing_line() {
+    for b in BOTH {
+        let rig = Rig::new(b);
+        rig.disk("1:1", 0);
+        rig.disk("2:2", 0);
+        write(rig.dir.join("run-out"), "+ apt-get update\n");
+        let (rc, out) = rig.preflight(&["--force"]);
+        assert_eq!(rc, 0, "{out}");
+        assert!(out.contains("setup exited 0"), "{out}");
+        assert!(rig.state().is_empty(), "container left: {:?}", rig.state());
+        rig.assert_endpoint_only();
+
+        let mut rig = Rig::new(b);
+        rig.disk("1:1", 0);
+        rig.disk("2:2", 0);
+        write(
+            rig.dir.join("run-out"),
+            "+ apt-get update\n+ cargo build --frobnicate\nerror: boom\n",
+        );
+        rig.set("STUB_RUN_RC", "1");
+        let (rc, out) = rig.preflight(&["--force"]);
+        assert_eq!(rc, 1, "{out}");
+        assert!(
+            out.contains("failing setup line: + cargo build --frobnicate"),
+            "{out}"
+        );
+        assert!(rig.state().is_empty(), "container left: {:?}", rig.state());
+        rig.assert_endpoint_only();
+    }
+}
+
+// covers: UC-safety-fences-36
+#[test_id(ts9n4vd)]
+#[test]
+fn round_image_preflight_refuses_a_daemon_whose_storage_is_on_a_rotational_disk() {
+    let rig = Rig::new(Backend::Docker);
+    rig.disk("1:1", 0);
+    rig.disk("2:2", 1);
+    let (rc, out) = rig.preflight(&["--force"]);
+    assert_eq!(rc, 75, "{out}");
+    assert!(
+        out.contains("docker daemon's storage") && out.contains("rotational"),
+        "{out}"
+    );
+    assert!(
+        !rig.calls().iter().any(|c| c.contains(" run ")),
+        "a container started"
+    );
+    assert!(rig.tripwire().is_empty());
+}
+
+// covers: UC-safety-fences-36
+#[test_id(tr1g6mf)]
+#[test]
+fn a_fence_whose_endpoint_does_not_answer_is_no_verdict_naming_backend_and_endpoint() {
+    for fence in ["grafana", "metrics", "preflight"] {
+        let mut rig = Rig::new(Backend::Docker);
+        rig.disk("1:1", 0);
+        rig.disk("2:2", 0);
+        rig.set("STUB_DOWN", "1");
+        let (rc, out) = match fence {
+            "grafana" => rig.grafana(&["--force"]),
+            "metrics" => rig.metrics(&["--force"]),
+            _ => rig.preflight(&["--force"]),
+        };
+        assert_eq!(rc, 75, "{fence}: {out}");
+        assert!(
+            out.contains("docker") && out.contains(&rig.endpoint),
+            "{fence}: {out}"
+        );
+        assert!(rig.tripwire().is_empty(), "{fence}: podman was tried");
+        assert!(rig.state().is_empty());
+    }
+}
+
+// covers: UC-safety-fences-36
+#[test_id(tm0e7ya)]
+#[test]
+fn a_rootful_daemon_and_a_missing_client_are_refused_and_podman_is_never_tried() {
+    let mut rig = Rig::new(Backend::Docker);
+    rig.set("STUB_ROOTFUL", "1");
+    let (rc, out) = rig.metrics(&["--force"]);
+    assert_eq!(rc, 75, "{out}");
+    assert!(out.contains("not rootless"), "{out}");
+    assert!(rig.tripwire().is_empty());
+
+    let rig = Rig::new(Backend::Docker);
+    std::fs::remove_file(rig.dir.join("bin/docker")).unwrap();
+    let (rc, out) = rig.metrics(&["--force"]);
+    assert_eq!(rc, 75, "{out}");
+    assert!(
+        out.contains("docker client is not runnable") && out.contains(&rig.endpoint),
+        "{out}"
+    );
+    assert!(rig.tripwire().is_empty());
+}
+
+// covers: UC-safety-fences-36
+#[test_id(tz8p2lc)]
+#[test]
+fn a_diff_that_touches_no_input_makes_no_client_call_and_still_prints_the_fence_line() {
+    for b in BOTH {
+        let rig = Rig::new(b);
+        rig.commit("README");
+        let (rc, out) = rig.grafana(&["--base", "HEAD~1"]);
+        assert_eq!(rc, 0, "{out}");
+        assert!(out.contains("fence: grafana-load checked"), "{out}");
+        let (rc, out) = rig.metrics(&["--base", "HEAD~1"]);
+        assert_eq!(rc, 0, "{out}");
+        assert!(out.contains("fence: metrics-ready checked"), "{out}");
+        write(rig.dir.join("plan"), "plan=skip\nnpaths=3\ntouched=\n");
+        let (rc, out) = rig.preflight(&["--base", "HEAD~1"]);
+        assert_eq!(rc, 0, "{out}");
+        assert!(
+            out.contains("fence: round-image-preflight checked"),
+            "{out}"
+        );
+        assert!(rig.calls().is_empty(), "client called: {:?}", rig.calls());
+        assert!(rig.tripwire().is_empty());
+    }
+}
+
+// covers: UC-safety-fences-36
+#[test_id(tg4w9xr)]
+#[test]
+fn the_sweep_removes_an_orphaned_grafana_container_and_keeps_one_whose_process_lives() {
+    for b in BOTH {
+        let rig = Rig::new(b);
+        let mut sleeper = Command::new("sleep").arg("30").spawn().unwrap();
+        let live = format!("spira-grafana-load-{}", sleeper.id());
+        for n in [
+            "spira-grafana-load-999999",
+            live.as_str(),
+            "other-container",
+        ] {
+            write(rig.dir.join("state").join(n), "running\n");
+        }
+        write(rig.dir.join("batch-ps"), "");
+        let mut sweep = rig.command("gate-sweep.sh", &[&rig.tree.display().to_string()]);
+        sweep.env("SPIRA_PODMAN_PS_FILE", rig.dir.join("batch-ps"));
+        let o = sweep.output().unwrap();
+        let (rc, out) = (
+            o.status.code().unwrap_or(-1),
+            String::from_utf8_lossy(&o.stderr).into_owned(),
+        );
+        let _ = sleeper.kill();
+        let _ = sleeper.wait();
+        assert_eq!(rc, 0, "{out}");
+        let mut want = vec![live, "other-container".to_string()];
+        want.sort();
+        assert_eq!(rig.state(), want);
+        rig.assert_endpoint_only();
+    }
+}

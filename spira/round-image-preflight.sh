@@ -10,10 +10,12 @@
 # Which check runs is decided by `round-vm preflight-plan`, from the same list the image hash
 # is computed from. A red prints the failing setup line and the last 40 lines of output.
 #
-# Under SPIRA_PREFLIGHT_CACHE_ROOT it keeps cache/, storage/ (podman's graphroot), run/ (podman's
-# runroot, so its layer-mount records never share a file with other containers') and tmp/.
+# Under SPIRA_PREFLIGHT_CACHE_ROOT it keeps cache/, tmp/ and, on podman, storage/ (graphroot) and run/
+# (runroot, so layer-mount records never share a file with other containers'). On docker the daemon
+# keeps its own storage, and that directory too must not be on a rotational disk.
+# An unusable backend (SPIRA_CONTAINER_BACKEND) is exit 75, never a fall to the other one.
 
-# covers: spira/round-image-preflight.sh spira/round-image-preflight-guest.sh round-vm/ami-setup.sh round-vm/src/template.sh round-vm/src/recipe.rs rust-toolchain.toml flake.nix flake.lock spira/testenv/Containerfile
+# covers: spira/round-image-preflight.sh spira/container-client.sh spira/round-image-preflight-guest.sh round-vm/ami-setup.sh round-vm/src/template.sh round-vm/src/recipe.rs rust-toolchain.toml flake.nix flake.lock spira/testenv/Containerfile
 set -uo pipefail
 
 TREE="$PWD" BASE="${SPIRA_GATE_BASE:-}" HEAD_REF="${SPIRA_GATE_SELECT_HEAD:-${SPIRA_GATE_BRANCH:-HEAD}}" FORCE=0 SYSFS=/sys
@@ -28,8 +30,13 @@ while [ $# -gt 0 ]; do
     esac
 done
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)"
-log="" list="" stage=""
-trap 'rm -rf ${stage:+"$stage"}; rm -f ${log:+"$log"} ${list:+"$list"}' EXIT
+log="" list="" stage="" cname="" CTR=() CTR_RM=()
+cleanup() {
+    [ -n "$cname" ] && timeout 5 "${CTR[@]}" "${CTR_RM[@]}" "$cname" >/dev/null 2>&1
+    rm -rf ${stage:+"$stage"}; rm -f ${log:+"$log"} ${list:+"$list"}
+}
+trap cleanup EXIT
+trap 'exit 130' INT TERM
 IMAGE="${SPIRA_PREFLIGHT_BASE_IMAGE:-docker.io/library/ubuntu:26.04}"
 LIMIT="${SPIRA_PREFLIGHT_TIMEOUT:-1500}"
 
@@ -63,6 +70,7 @@ refused='round-image-preflight: cannot stage the tree config delta'
 _t="$(TMPDIR="$stage" release config-stage "$HERE/..")" || { echo "$refused" >&2; exit 75; }
 export SPIRA_TOML="$_t"
 . "$HERE/conf.sh"
+. "$HERE/container-client.sh"
 
 _disk_leaves() {   # _disk_leaves <sysfs-device-dir> -> "<disk> <rotational>" per backing disk; 2 when one cannot be read
     local dir="$1" slave rc=0
@@ -84,7 +92,7 @@ rotational_device() {   # rotational_device <sysfs-root> <path>: prints each rot
     printf '%s\n' "$leaves" | awk '$2 == 1 { print $1; found = 1 } END { exit !found }'
 }
 
-command -v podman >/dev/null 2>&1 || { echo "round-image-preflight: podman is not on PATH" >&2; exit 75; }
+ctr_select round-image-preflight "$stage" || exit 75
 
 ROOT="$SPIRA_PREFLIGHT_CACHE_ROOT"
 case "$ROOT" in
@@ -93,21 +101,27 @@ case "$ROOT" in
 esac
 mkdir -p "$ROOT" || exit 75
 ROOT="$(realpath "$ROOT")"
-dev="$(rotational_device "$SYSFS" "$ROOT")"; rot=$?
-case "$rot" in
-    0) echo "round-image-preflight: SPIRA_PREFLIGHT_CACHE_ROOT resolves to $ROOT on rotational disk $(echo $dev); name a path on a build disk" >&2; exit 75 ;;
-    1) ;;
-    *) echo "round-image-preflight: SPIRA_PREFLIGHT_CACHE_ROOT resolves to $ROOT, whose disk cannot be read from ${SYSFS}; refusing" >&2; exit 75 ;;
-esac
+storage="$(ctr_storage_dir)"
+for what_path in "SPIRA_PREFLIGHT_CACHE_ROOT:$ROOT" ${storage:+"the $CTR_BACKEND daemon's storage:$storage"}; do
+    what="${what_path%%:*}" path="${what_path#*:}"
+    dev="$(rotational_device "$SYSFS" "$path")"; rot=$?
+    case "$rot" in
+        0) echo "round-image-preflight: $what resolves to $path on rotational disk $(echo $dev); name a path on a build disk" >&2; exit 75 ;;
+        1) ;;
+        *) echo "round-image-preflight: $what resolves to $path, whose disk cannot be read from ${SYSFS}; refusing" >&2; exit 75 ;;
+    esac
+done
 CACHE="$ROOT/cache"
-mkdir -p "$CACHE/registry" "$CACHE/target" "$CACHE/toolchains" "$ROOT/storage" "$ROOT/run" "$ROOT/tmp" || exit 75
+mkdir -p "$CACHE/registry" "$CACHE/target" "$CACHE/toolchains" "$ROOT/tmp" || exit 75
+[ "$CTR_BACKEND" != podman ] || mkdir -p "$ROOT/storage" "$ROOT/run" || exit 75
 export TMPDIR="$ROOT/tmp"
 log="$(mktemp)"; list="$(mktemp)"
 git -C "$TREE" ls-files -z --cached --others --exclude-standard \
     | while IFS= read -r -d '' f; do if [ -e "$TREE/$f" ] || [ -L "$TREE/$f" ]; then printf '%s\0' "$f"; fi; done > "$list" \
     || { echo "round-image-preflight: cannot list the tree's source files" >&2; exit 1; }
 # No --tmpdir: a fresh libpod tmpdir runs refresh, which frees every lock in uid-wide SHM shared with running containers (sp-s2gurw).
-PODMAN=(podman --root "$ROOT/storage" --runroot "$ROOT/run")
+[ "$CTR_BACKEND" != podman ] || CTR=(podman --root "$ROOT/storage" --runroot "$ROOT/run")
+cname="spira-round-image-preflight-$$"
 mounts=(-v "$TREE:/src:ro" -v "$list:/tree.list:ro" -v "$HERE/round-image-preflight-guest.sh:/guest.sh:ro"
         -v "$CACHE/registry:/cache/registry" -v "$CACHE/target:/cache/target"
         -v "$CACHE/toolchains:/cache/toolchains")
@@ -119,7 +133,7 @@ phase_file=""
 start=$SECONDS
 if [ "$pkg_only" = 1 ]; then
     printf '%s\n' 'set -euo pipefail' 'export DEBIAN_FRONTEND=noninteractive' 'rm -f /etc/apt/apt.conf.d/docker-clean' 'apt-get update -qq' "$apt_line" \
-        | timeout "$LIMIT" "${PODMAN[@]}" run --rm -i --network host "$IMAGE" \
+        | timeout "$LIMIT" "${CTR[@]}" run --name "$cname" -i --network host "$IMAGE" \
             bash -s >"$log" 2>&1
 else
     toolchain="$(sed -n 's/^channel *= *"\(.*\)"/\1/p' "$TREE/rust-toolchain.toml")"
@@ -129,7 +143,7 @@ else
         printf '%s\n' 'set -euo pipefail' 'export DEBIAN_FRONTEND=noninteractive' 'apt-get update -qq' "$apt_line" > "$stage/install.sh"
         mounts+=(-v "$stage/install.sh:/install.sh:ro" -v "$phase_file:/phase")
     fi
-    timeout "$LIMIT" "${PODMAN[@]}" run --rm --network host "${mounts[@]}" "$IMAGE" \
+    timeout "$LIMIT" "${CTR[@]}" run --name "$cname" --network host "${mounts[@]}" "$IMAGE" \
         bash /guest.sh "$toolchain" >"$log" 2>&1
 fi
 rc=$?

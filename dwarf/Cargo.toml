@@ -69,3 +69,8 @@ required-features = ["integration"]
 name = "executor"
 path = "tests/executor.rs"
 required-features = ["integration"]
+
+[[test]]
+name = "container_fences"
+path = "tests/container_fences.rs"
+required-features = ["integration"]

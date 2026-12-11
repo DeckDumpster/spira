@@ -155,3 +155,8 @@ statement = "shipped-tree readiness: every shipped shell script parses, `conf.sh
 id = "UC-safety-fences-35"
 tier = "T2"
 statement = "the `reference-transaction` hook refuses a dwarf (`SPIRA_DWARF` set) any checkout of the registered landing ref or write to it, from its worktree or by `git -C` at the armed main checkout, naming the merge/rebase exit and failing closed when the landing ref cannot be resolved; `SPIRA_REF_SANCTIONED=1`, an operator without `SPIRA_DWARF`, and the dwarf's own branch work still pass"
+
+[[use_case]]
+id = "UC-safety-fences-36"
+tier = "T2"
+statement = "the gate's container fences (`grafana-load`, `metrics-ready`, `round-image-preflight`) and the orphaned-Grafana sweep start and remove their containers through the backend `SPIRA_CONTAINER_BACKEND` names, every client call to the configured endpoint and never to the environment's `DOCKER_HOST`: a branch that touches none of a fence's inputs makes no client call, a pass, a red with the failing line, a timeout and an interrupt each leave no container of the fence's behind, and a missing client, an unanswering endpoint or a rootful daemon is exit 75 naming the backend and endpoint, with the other backend never tried"
