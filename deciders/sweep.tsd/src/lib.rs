@@ -3,7 +3,6 @@
 
 use std::collections::BTreeMap;
 
-use decider::calendar::Calendar;
 use decider::{
     Ask, Asked, Decider, Decision, Effect, Event, Input, Outcome, Request, Root, Row, Values, Watch,
 };
@@ -13,7 +12,7 @@ pub const NAME: &str = "sweep.tsd";
 pub const OBSERVE: &str = "sweep.tsd.observe";
 pub const PRUNE: &str = "sweep.tsd.prune";
 
-pub const CALENDAR_KEY: &str = "SPIRA_RUNTIME_SWEEP_TSD_CALENDAR";
+pub const CADENCE_KEY: &str = "SPIRA_RUNTIME_SWEEP_TSD_SECS";
 pub const KEEP_DAYS_KEY: &str = "SPIRA_TSD_KEEP_DAYS";
 pub const BY_FAMILY_KEY: &str = "SPIRA_TSD_KEEP_DAYS_BY_FAMILY";
 
@@ -94,7 +93,7 @@ pub struct Carry {
 
 #[derive(Clone, Debug)]
 pub struct Config {
-    pub calendar: Calendar,
+    pub min_gap_ms: u64,
 }
 
 /// The first moment a family's oldest row is a full day past its retention, when a pass prunes it.
@@ -124,12 +123,10 @@ pub struct Decide;
 impl Decide {
     fn observed(&self, input: &Input<'_, Carry, Config>, snap: &Snapshot) -> Decision<Carry> {
         let carried = input.carried;
-        let slot = input.config.calendar.next_after(input.now_ms);
-        let wake = due(snap, input.now_ms).map_or(slot, |d| d.min(slot));
         let mut decision = Decision {
             effects: vec![],
             carry: carried.clone(),
-            next_wake_ms: Some(wake),
+            next_wake_ms: due(snap, input.now_ms),
         };
         if carried.phase == Phase::Pruning {
             return decision;
@@ -204,16 +201,14 @@ impl Decider for Decide {
     const WATCHES: &'static [Watch] = &[Watch::UnderTo(Root::Run, "tsd", 0)];
 
     fn min_gap_ms(config: &Config) -> u64 {
-        config.calendar.next_after(0)
+        config.min_gap_ms
     }
 
     fn configure(values: &Values) -> Result<Config, String> {
-        let raw = values.get(CALENDAR_KEY)?;
+        let min_gap_ms = values.positive::<u64>(CADENCE_KEY)? * 1000;
         values.get(KEEP_DAYS_KEY)?;
         values.get(BY_FAMILY_KEY)?;
-        Ok(Config {
-            calendar: Calendar::parse(raw).map_err(|e| format!("{CALENDAR_KEY}: {e}"))?,
-        })
+        Ok(Config { min_gap_ms })
     }
 
     fn declares(&self) -> &[Ask] {
@@ -230,7 +225,7 @@ impl Decider for Decide {
             Event::Woke => Decision {
                 effects: vec![probe()],
                 carry: input.carried.clone(),
-                next_wake_ms: Some(input.config.calendar.next_after(input.now_ms)),
+                next_wake_ms: None,
             },
             Event::Answered {
                 asked: Asked { name, .. },

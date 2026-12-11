@@ -25,8 +25,7 @@ fn rig(
         DECLARATION,
         ROW,
         &[
-            ("SPIRA_RUNTIME_HEL_REAP_TERMINAL_CALENDAR", "*-*-* *:20:00"),
-            ("SPIRA_RUNTIME_HEL_REAP_TERMINAL_JITTER_SECS", "60"),
+            ("SPIRA_RUNTIME_HEL_REAP_TERMINAL_SECS", "1200"),
             ("SPIRA_SCRATCH_MAX_AGE_HOURS", "48"),
             ("SPIRA_RUN", "elsewhere"),
             ("SPIRA_REAPLOG", "elsewhere/reap.log"),
@@ -106,8 +105,7 @@ fn held_rig(
 ) -> (TaskRig, &'static str, EventKind) {
     store.ok(&["create-bead", "sp-other", "--repo", "spira", "--ready"]);
     let config = [
-        ("SPIRA_RUNTIME_HEL_REAP_TERMINAL_CALENDAR", "*-*-* *:20:00"),
-        ("SPIRA_RUNTIME_HEL_REAP_TERMINAL_JITTER_SECS", "60"),
+        ("SPIRA_RUNTIME_HEL_REAP_TERMINAL_SECS", "1200"),
         ("SPIRA_SCRATCH_MAX_AGE_HOURS", "48"),
         ("SPIRA_RUN", run.path().to_str().unwrap()),
         ("SPIRA_REAPLOG", "elsewhere/reap.log"),

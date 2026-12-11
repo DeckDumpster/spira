@@ -2,11 +2,11 @@
 
 use std::path::{Path, PathBuf};
 
-use deciders::mail_tidy::{Archive, Msg, Snapshot, MAIL_KEY};
+use deciders::mail_tidy::{Archive, Lookup, Msg, Snapshot, MAIL_KEY};
 
 use crate::env::Env;
 
-pub use deciders::mail_tidy::{ARCHIVE, OBSERVE};
+pub use deciders::mail_tidy::{ARCHIVE, OBSERVE, STATUS};
 
 fn read(env: &Env, mailbox: &str) -> Result<Vec<Msg>, String> {
     let root = env.pin(MAIL_KEY)?;
@@ -26,6 +26,7 @@ fn read(env: &Env, mailbox: &str) -> Result<Vec<Msg>, String> {
                 digest: m.digest,
                 condition: Some(m.condition).filter(|c| !c.is_empty()),
                 condition_raised,
+                bead_closed: None,
             }
         })
         .collect())
@@ -43,6 +44,27 @@ pub fn observe(env: &Env, mailbox: &str) -> Result<String, String> {
             ..Snapshot::default()
         },
     };
+    serde_json::to_string(&snapshot).map_err(|e| e.to_string())
+}
+
+/// The snapshot with `bead_closed` set on each message naming one of the beads asked about, read
+/// by `content show` of that bead alone.
+pub fn status(env: &Env, input: &str) -> Result<String, String> {
+    status_through(&mail::content::ContentBd { lc: &env.lc }, input)
+}
+
+fn status_through(bd: &dyn mail::bead::Bd, input: &str) -> Result<String, String> {
+    let Lookup {
+        mut snapshot,
+        beads,
+    } = serde_json::from_str(input).map_err(|e| e.to_string())?;
+    let closed: std::collections::BTreeMap<&str, bool> = beads
+        .iter()
+        .map(|b| (b.as_str(), mail::bead::bead_is_closed(bd, b)))
+        .collect();
+    for m in &mut snapshot.messages {
+        m.bead_closed = m.bead.as_deref().and_then(|b| closed.get(b).copied());
+    }
     serde_json::to_string(&snapshot).map_err(|e| e.to_string())
 }
 
@@ -101,6 +123,74 @@ mod tests {
         assert_eq!(
             (m.subject.as_str(), m.bead.as_deref(), m.unread),
             ("hello", Some("sp-1"), true)
+        );
+    }
+
+    struct Shown {
+        asked: std::sync::Mutex<Vec<String>>,
+    }
+
+    impl mail::bead::Bd for Shown {
+        fn run(&self, args: &[String], _: Option<&str>) -> mail::bead::BdOut {
+            self.asked.lock().unwrap().push(args.join(" "));
+            let (code, out) = match args.get(1).map(String::as_str) {
+                Some("sp-closed") => (0, r#"[{"id":"sp-closed","status":"closed"}]"#),
+                Some("sp-live") => (0, r#"[{"id":"sp-live","status":"open"}]"#),
+                _ => (spira_store::lc_call::CANNOT_TELL, ""),
+            };
+            mail::bead::BdOut {
+                code,
+                stdout: out.into(),
+                stderr: String::new(),
+            }
+        }
+        fn close(&self, _: &str, _: &str) -> Result<(), spira_store::lc_call::LcError> {
+            unreachable!()
+        }
+        fn ensure_ask(&self, _: &str, _: &str, _: &str) -> Result<(), String> {
+            unreachable!()
+        }
+    }
+
+    #[test_id(tq1w8mu)]
+    #[test]
+    fn the_status_runner_shows_each_named_bead_alone_and_marks_a_closed_one_and_not_an_unreadable_one(
+    ) {
+        let bead = |b: &str| Msg {
+            bead: Some(b.into()),
+            ..Msg::default()
+        };
+        let lookup = Lookup {
+            snapshot: Snapshot {
+                messages: vec![
+                    bead("sp-closed"),
+                    bead("sp-live"),
+                    bead("sp-gone"),
+                    Msg::default(),
+                    bead("sp-unasked"),
+                ],
+                error: None,
+            },
+            beads: ["sp-closed", "sp-gone", "sp-live"]
+                .map(String::from)
+                .to_vec(),
+        };
+        let bd = Shown {
+            asked: Default::default(),
+        };
+        let out: Snapshot = serde_json::from_str(
+            &status_through(&bd, &serde_json::to_string(&lookup).unwrap()).unwrap(),
+        )
+        .unwrap();
+        let closed: Vec<_> = out.messages.iter().map(|m| m.bead_closed).collect();
+        assert_eq!(closed, [Some(true), Some(false), Some(false), None, None]);
+        assert_eq!(
+            *bd.asked.lock().unwrap(),
+            [
+                "show sp-closed --json",
+                "show sp-gone --json",
+                "show sp-live --json"
+            ]
         );
     }
 }

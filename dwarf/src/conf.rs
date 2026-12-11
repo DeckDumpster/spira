@@ -132,20 +132,14 @@ pub struct Conf {
     /// The repo registry (`spira_config::repos`, sp-37rmg "wave 4.11"), built once from this
     /// same snapshot instead of shelling to `repo_root`/`repo_land`/`spira_home_repo` per
     /// call — the biggest wall-clock win the whole family offers, per wave4-decomposition.md's
-    /// own cost note. `SPIRA_REPO_MAP`'s file is read here, in-process, rather than by `awk`
-    /// inside a fresh `bash` seam call.
+    /// own cost note. Built by the door `spira-config repo` uses, so both name the same checkouts.
     pub repos: spira_config::repos::Registry,
 }
 
 impl Conf {
     pub fn new(snap: &Snapshot, home: &Path) -> Conf {
         let run = PathBuf::from(snap.vars.get("SPIRA_RUN").cloned().unwrap_or_default());
-        let map_text = snap
-            .vars
-            .get("SPIRA_REPO_MAP")
-            .filter(|p| !p.is_empty())
-            .and_then(|p| std::fs::read_to_string(p).ok());
-        let repos = spira_config::repos::Registry::new(map_text.as_deref(), &snap.vars, home);
+        let repos = spira_config::repos::Registry::from_env_checkout(snap.vars.clone(), home);
         Conf {
             v: snap.vars.clone(),
             home: home.to_path_buf(),

@@ -4,12 +4,12 @@ const NOW: u64 = 100 * DAY_MS;
 const DAY_MS: u64 = DAY_SECS * 1000;
 
 fn config() -> Config {
-    Decide::configure(&values("*-*-* 04:20:00")).unwrap()
+    Decide::configure(&values("15600")).unwrap()
 }
 
-fn values(calendar: &str) -> Values {
+fn values(secs: &str) -> Values {
     Values::of([
-        (CALENDAR_KEY, calendar),
+        (CADENCE_KEY, secs),
         ("SPIRA_RUN", "run"),
         (KEEP_DAYS_KEY, "3"),
         (BY_FAMILY_KEY, ""),
@@ -87,7 +87,7 @@ fn requests(d: &Decision<Carry>) -> Vec<&Request> {
 
 #[test_id(tfk8myw)]
 #[test]
-fn a_wake_asks_the_observe_as_a_probe_and_arms_the_next_calendar_slot() {
+fn a_wake_asks_the_observe_as_a_probe_and_arms_nothing() {
     let d = turn(&Carry::default(), &Event::Woke);
     let [Effect::Probe(p)] = &d.effects[..] else {
         panic!("{:?}", d.effects)
@@ -101,7 +101,7 @@ fn a_wake_asks_the_observe_as_a_probe_and_arms_the_next_calendar_slot() {
         ),
         (OBSERVE, OBSERVE, "", 10_000)
     );
-    assert_eq!(d.next_wake_ms, Some(config().calendar.next_after(NOW)));
+    assert_eq!(d.next_wake_ms, None);
     assert_eq!(d.carry, Carry::default());
 }
 
@@ -293,14 +293,13 @@ fn an_observe_that_failed_or_is_not_a_snapshot_asks_nothing_and_keeps_the_carry(
 
 #[test_id(tnlv4ue)]
 #[test]
-fn the_next_wake_is_the_earlier_of_the_next_slot_and_the_soonest_family_a_day_past_its_bound() {
-    let slot = config().calendar.next_after(NOW);
+fn the_next_wake_is_the_moment_the_soonest_family_is_a_day_past_its_bound_and_none_when_all_are_past() {
     let soon = snap(vec![family("zz-a", Some(1)), family("zz-b", Some(2))]);
     let due_at = NOW - 2 * DAY_MS + 4 * DAY_MS;
     assert_eq!(due(&soon, NOW), Some(due_at));
     assert_eq!(
         observed(&Carry::default(), &soon).next_wake_ms,
-        Some(due_at.min(slot))
+        Some(due_at)
     );
     let far = snap(vec![family("zz", Some(9))]);
     assert_eq!(
@@ -308,9 +307,7 @@ fn the_next_wake_is_the_earlier_of_the_next_slot_and_the_soonest_family_a_day_pa
         None,
         "a family already past its bound is not due again"
     );
-    assert!(
-        observed(&Carry::default(), &far).next_wake_ms.is_some()
-    );
+    assert_eq!(observed(&Carry::default(), &far).next_wake_ms, None);
 }
 
 #[test_id(t4z7zjt)]
@@ -348,11 +345,14 @@ fn a_family_is_kept_at_least_its_readers_window_and_an_unlisted_one_at_least_a_d
 
 #[test_id(tsn72mi)]
 #[test]
-fn the_calendar_is_a_declared_key_and_a_spec_the_parser_refuses_refuses_the_task_naming_it() {
-    assert!(Decide::configure(&values("*-*-* 04:20:00")).is_ok());
-    let e = Decide::configure(&values("fortnightly")).unwrap_err();
-    assert!(e.contains(CALENDAR_KEY), "{e}");
-    assert!(Decide::configure(&Values::of([(CALENDAR_KEY, "*-*-* 04:20:00")])).is_err());
+fn the_seconds_key_is_the_min_gap_and_a_value_that_is_not_a_positive_integer_refuses_naming_it() {
+    assert_eq!(config().min_gap_ms, 15_600_000);
+    assert_eq!(Decide::min_gap_ms(&Decide::configure(&values("777")).unwrap()), 777_000);
+    for bad in ["*-*-* 04:20:00", "0", ""] {
+        let e = Decide::configure(&values(bad)).unwrap_err();
+        assert!(e.contains(CADENCE_KEY), "{e}");
+    }
+    assert!(Decide::configure(&Values::of([(CADENCE_KEY, "15600")])).is_err());
 }
 
 #[test_id(t6rghr3)]

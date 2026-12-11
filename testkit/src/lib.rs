@@ -376,6 +376,11 @@ impl ChildGuard {
         self.0.id()
     }
 
+    /// Waits for the child to exit on its own.
+    pub fn wait(&mut self) -> std::process::ExitStatus {
+        self.0.wait().expect("wait on the child")
+    }
+
     /// Kill the process group and wait for the leader to exit. Safe to call more than
     /// once — `Drop` calls it again as a backstop — and safe to call after the child has
     /// already exited on its own.

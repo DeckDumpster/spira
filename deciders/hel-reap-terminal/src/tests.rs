@@ -8,11 +8,10 @@ const NOW: u64 = 1_700_000_000_000;
 const HOUR: u64 = 3_600;
 const MAX_AGE_H: u64 = 24;
 
-fn values(calendar: &str, jitter: &str, max_age: &str) -> Values {
+fn values(cadence: &str, max_age: &str) -> Values {
     Values::of(KEYS.iter().map(|k| {
         let v = match *k {
-            CALENDAR_KEY => calendar,
-            JITTER_KEY => jitter,
+            CADENCE_KEY => cadence,
             MAX_AGE_KEY => max_age,
             _ => "x",
         };
@@ -21,7 +20,7 @@ fn values(calendar: &str, jitter: &str, max_age: &str) -> Values {
 }
 
 fn config() -> Config {
-    Decide::configure(&values("*-*-* *:20:00", "120", "24")).unwrap()
+    Decide::configure(&values("1200", "24")).unwrap()
 }
 
 fn facts(live: &[&str], rows: &[(&str, &str)]) -> Facts {
@@ -160,9 +159,13 @@ fn a_wake_asks_for_the_listing_and_arms_no_time_of_its_own() {
 
 #[test_id(th08veb)]
 #[test]
-fn a_calendar_that_is_not_one_refuses_the_decider() {
-    let why = Decide::configure(&values("monthly", "0", "24")).unwrap_err();
-    assert!(why.contains("SPIRA_RUNTIME_HEL_REAP_TERMINAL"), "{why}");
+fn the_min_gap_is_the_seconds_key_and_a_value_that_is_not_a_positive_number_refuses_the_decider() {
+    let config = Decide::configure(&values("777", "24")).unwrap();
+    assert_eq!(Decide::min_gap_ms(&config), 777_000);
+    for bad in ["0", "x", "-1", "*-*-* *:20:00"] {
+        let why = Decide::configure(&values(bad, "24")).unwrap_err();
+        assert!(why.contains(CADENCE_KEY), "{bad:?}: {why}");
+    }
 }
 
 #[test_id(tmh3fyl)]
@@ -365,7 +368,7 @@ fn a_scan_arriving_in_a_reaping_pass_ends_that_pass_and_acts_on_nothing() {
 #[test]
 fn a_scratch_age_that_is_not_a_whole_number_of_hours_refuses_the_scan() {
     for bad in ["x", "", "-1"] {
-        let config = Decide::configure(&values("*-*-* *:20:00", "0", bad)).unwrap();
+        let config = Decide::configure(&values("1200", bad)).unwrap();
         assert!(
             config
                 .max_age

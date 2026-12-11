@@ -5,7 +5,6 @@
 //! ## Tick
 //!
 //! - Every 5 min (timer `OnUnitActiveSec=5min`, `OnBootSec=3min`); single-flight.
-//! - The code adds its own floor: a pass younger than `SPIRA_READ_WATCH_INTERVAL` is skipped (`perf-watch/src/lib.rs:270-274`). In the task that floor is the timer interval; the key stays pinned so the two cannot disagree.
 //! - Woken by nothing else.
 //!
 //! ## Observe
@@ -21,7 +20,7 @@
 //!
 //! - `decide(carry, snap, now, cfg) -> (Carry, Out)`: today's `run_pass` (`lib.rs:262-301`) with the probing lifted out. That is `pass` (`lib.rs:145-161`), `alarms` (`lib.rs:111-121`), `top_callers` (`lib.rs:67`), remind dedup by `alarm_key` (`lib.rs:222,288-296`) and `slow_samples` (`lib.rs:130-142`).
 //! - Carry is today's `--health` file, `Health { last_pass, alarms: key→printed_at, sample_at, sample }` (`lib.rs:170-219`), held as `watch.perf.state` (see Silence). `--record` (`perf-watch.last`, `main.rs:153-156`) has no reader in the release outside its unit test (`the perf-watch-units suite`). It becomes a field of the carry, not a file.
-//! - Config: `budget_ms` = `SPIRA_READ_WATCH_BUDGET_MS`, `interval_secs` = `SPIRA_READ_WATCH_INTERVAL`, `remind_secs` = `SPIRA_READ_WATCH_REMIND` (`main.rs:130-134`).
+//! - Config: `budget_ms` = `SPIRA_READ_WATCH_BUDGET_MS`, `remind_secs` = `SPIRA_READ_WATCH_REMIND` (`main.rs:130-134`).
 //! - Fixtures: the unit tests in `perf-watch/src/lib.rs:341-541` port as-is: standing alarm reminds, a cleared alarm forgets, exactly-the-limit is not slow, an unrunnable probe is an alarm, a restarted counter, health round-trips.
 //!
 //! ## Act
@@ -55,7 +54,7 @@
 //!   - `systemd-run --user --scope … bash -c` (`main.rs:55-56`)
 //!   - the six probe CLIs: `spira-lc` ×4, `work`, `spira-claim` (`spira/perf-probes`)
 //!   - `spira-lc stats` (`main.rs:112`)
-//! - Keys pinned (S10): `SPIRA_READ_WATCH_BUDGET_MS`, `SPIRA_READ_WATCH_INTERVAL`, `SPIRA_READ_WATCH_REMIND`, the metrics endpoint (`main.rs:152`).
+//! - Keys pinned (S10): `SPIRA_READ_WATCH_BUDGET_MS`, `SPIRA_READ_WATCH_REMIND`, the metrics endpoint (`main.rs:152`).
 //!
 //! Catalogue differs: perf-watch forks `spira-lc stats` and the probe CLIs, not `queue round`.
 //!
@@ -84,7 +83,6 @@ pub const METRICS: &str = "watch.perf.metrics";
 pub const EFFECTS: &[&str] = &[OBSERVE, LOG, SLOW_SAMPLE, METRICS, WATCH_PUBLISH];
 pub const KEYS: &[&str] = &[
     "SPIRA_READ_WATCH_BUDGET_MS",
-    "SPIRA_READ_WATCH_INTERVAL",
     "SPIRA_READ_WATCH_REMIND",
     "SPIRA_RUN",
 ];
@@ -98,7 +96,6 @@ const OBSERVE_DEADLINE_MS: u64 = 35_000;
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Config {
     pub budget_ms: u64,
-    pub interval_secs: u64,
     pub remind_secs: u64,
     pub run: String,
 }
@@ -107,7 +104,6 @@ impl Config {
     pub fn pinned() -> Result<Config, String> {
         Ok(Config {
             budget_ms: cfg_parse("SPIRA_READ_WATCH_BUDGET_MS")?,
-            interval_secs: cfg_parse("SPIRA_READ_WATCH_INTERVAL")?,
             remind_secs: cfg_parse("SPIRA_READ_WATCH_REMIND")?,
             run: cfg("SPIRA_RUN")?,
         })
@@ -219,13 +215,9 @@ pub fn decide(
     let now = now_ms / 1000;
     let settings = perf_watch::Settings {
         budget_ms: cfg.budget_ms,
-        interval_secs: cfg.interval_secs,
         remind_secs: cfg.remind_secs,
     };
     let prior = health_of(carry);
-    if !perf_watch::due(&settings, &prior, now) {
-        return (carry.clone(), vec![]);
-    }
     let cur = (!snap.callers.is_empty()).then(|| snap.callers.clone());
     let pass = perf_watch::settle(
         &settings,

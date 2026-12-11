@@ -134,6 +134,9 @@ pub const TABLE: &[(&str, Runner)] = &[
     (mail_tidy::OBSERVE, |env, input| {
         mail_tidy::observe(env, input)
     }),
+    (mail_tidy::STATUS, |env, input| {
+        mail_tidy::status(env, input)
+    }),
     (mail_tidy::ARCHIVE, |_env, input| mail_tidy::archive(input)),
     (lc_ship::OBSERVE, |env, _input| lc_ship::observe(env)),
     (lc_ship::DRAIN, |env, input| lc_ship::drain(env, input)),

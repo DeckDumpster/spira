@@ -219,7 +219,6 @@ pub fn slow_samples(
 
 pub struct Settings {
     pub budget_ms: u64,
-    pub interval_secs: u64,
     pub remind_secs: u64,
 }
 
@@ -305,13 +304,6 @@ pub struct Pass {
     pub slow: Vec<String>,
     pub timings: Vec<Timing>,
     pub health: Health,
-}
-
-/// Whether a pass is due: none ran yet, or the last is at least the interval old.
-pub fn due(cfg: &Settings, prior: &Health, now: u64) -> bool {
-    prior
-        .last_pass
-        .is_none_or(|last| now.saturating_sub(last) >= cfg.interval_secs)
 }
 
 /// The pure half of a pass, once the probes are timed and the stats read: the alarms to print
@@ -414,7 +406,6 @@ mod tests {
         };
         let cfg = Settings {
             budget_ms: limit,
-            interval_secs: 0,
             remind_secs: 1800,
         };
         settle(
@@ -432,7 +423,6 @@ mod tests {
     fn a_standing_alarm_is_printed_once_and_returns_after_the_remind_interval() {
         let cfg = Settings {
             budget_ms: 500,
-            interval_secs: 0,
             remind_secs: 1800,
         };
         let mut health = Health::default();
@@ -607,7 +597,7 @@ mod tests {
     #[test_id(tn2vlbh)]
     #[test]
     fn with_no_baseline_the_callers_are_unknown_and_the_pass_stores_a_baseline() {
-        let first = stepped(1000, &Health::default(), 900).unwrap();
+        let first = stepped(1000, &Health::default(), 900);
         assert!(
             first.lines[0].ends_with("top callers: unknown"),
             "{:?}",
@@ -634,56 +624,42 @@ mod tests {
         assert!(parse_probes("# only a comment\n").is_err());
     }
 
-    /// A pass at `epoch` when one is due.
-    fn stepped(epoch: u64, prior: &Health, cost: u64) -> Option<Pass> {
+    /// A pass at `epoch`.
+    fn stepped(epoch: u64, prior: &Health, cost: u64) -> Pass {
         let cfg = Settings {
             budget_ms: 500,
-            interval_secs: 60,
             remind_secs: 600,
         };
-        due(&cfg, prior, epoch).then(|| {
-            settle(
-                &cfg,
-                prior,
-                epoch,
-                timings_of(&[("list", cost), ("show", 1), ("gone", 0)]),
-                Some(caller_counts(STATS)),
-            )
-        })
-    }
-
-    #[test_id(t5tiyf7)]
-    #[test]
-    fn a_pass_younger_than_the_interval_is_not_due() {
-        let h = Health {
-            last_pass: Some(1000),
-            ..Health::default()
-        };
-        assert!(stepped(1059, &h, 900).is_none());
-        assert_eq!(stepped(1060, &h, 900).unwrap().health.last_pass, Some(1060));
+        settle(
+            &cfg,
+            prior,
+            epoch,
+            timings_of(&[("list", cost), ("show", 1), ("gone", 0)]),
+            Some(caller_counts(STATS)),
+        )
     }
 
     #[test_id(tpwb632)]
     #[test]
     fn a_standing_alarm_repeats_only_after_the_remind_interval_and_a_new_one_is_immediate() {
-        let first = stepped(1000, &Health::default(), 900).unwrap();
+        let first = stepped(1000, &Health::default(), 900);
         assert_eq!(first.lines.len(), 1, "{:?}", first.lines);
-        let quiet = stepped(1100, &first.health, 900).unwrap();
+        let quiet = stepped(1100, &first.health, 900);
         assert!(quiet.lines.is_empty(), "{:?}", quiet.lines);
         assert_eq!(quiet.health.alarms, first.health.alarms);
-        let again = stepped(1000 + 600, &first.health, 900).unwrap();
+        let again = stepped(1000 + 600, &first.health, 900);
         assert_eq!(again.lines.len(), 1);
     }
 
     #[test_id(teolz8v)]
     #[test]
     fn a_cleared_alarm_is_forgotten_so_its_return_prints_at_once() {
-        let first = stepped(1000, &Health::default(), 900).unwrap();
-        let cleared = stepped(1100, &first.health, 1).unwrap();
+        let first = stepped(1000, &Health::default(), 900);
+        let cleared = stepped(1100, &first.health, 1);
         assert!(cleared.lines.is_empty(), "{:?}", cleared.lines);
         assert!(cleared.health.alarms.is_empty());
         assert!(!cleared.health.alarms.keys().any(|k| k.contains("SLOW")));
-        let back = stepped(1200, &cleared.health, 900).unwrap();
+        let back = stepped(1200, &cleared.health, 900);
         assert!(
             back.lines.iter().any(|l| l.contains("PERF SLOW list")),
             "{:?}",
@@ -694,7 +670,7 @@ mod tests {
     #[test_id(txm39ac)]
     #[test]
     fn health_round_trips_through_its_file() {
-        let first = stepped(1000, &Health::default(), 900).unwrap();
+        let first = stepped(1000, &Health::default(), 900);
         assert_eq!(Health::parse(&first.health.render()), first.health);
         assert_eq!(Health::parse("garbage"), Health::default());
     }
@@ -714,7 +690,6 @@ mod tests {
     fn settled(now: u64, prior: &Health, t: Timing) -> Pass {
         let cfg = Settings {
             budget_ms: 500,
-            interval_secs: 0,
             remind_secs: 1800,
         };
         settle(&cfg, prior, now, vec![t], None)

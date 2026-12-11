@@ -1,14 +1,14 @@
 //! `mail.tidy` through the scheduler's own call path: the row composed from its directory's
-//! declaration alone, woken by the mailbox it declares, reading the open and closed asks as
-//! declared facts, asking the program for the mailbox and then to archive what the keep rule drops,
+//! declaration alone, woken by the mailbox it declares, reading the open asks as a declared fact,
+//! asking the program for the mailbox, for the status of the beads it names and then to archive what the keep rule drops,
 //! and resuming the phase the earlier release journaled.
 
 use std::sync::Arc;
 
 use decider::Ask;
 use deciders::mail_tidy::{
-    Msg, Snapshot, ARCHIVE, CADENCE_KEY, CLOSED_ASKS, DB_KEY, FRESH_KEY, LABEL_KEY, MAILBOX_KEY, MAIL_KEY, NAME,
-    OBSERVE, OPEN_ASKS, STORE_PROBE,
+    Lookup, Msg, Snapshot, ARCHIVE, CADENCE_KEY, DB_KEY, FRESH_KEY, LABEL_KEY, MAILBOX_KEY, MAIL_KEY, NAME, OBSERVE,
+    OPEN_ASKS, STATUS, STORE_PROBE,
 };
 use deciders::mail_tidy::Decide;
 use runtime::journal::{Journal, StateRow, Turn};
@@ -32,7 +32,7 @@ fn set() -> Vec<(&'static str, &'static str)> {
 }
 
 fn given() -> Arc<Given> {
-    Arc::new(Given::of(&[(OPEN_ASKS, "[]"), (CLOSED_ASKS, "[]"), (STORE_PROBE, "[]")]))
+    Arc::new(Given::of(&[(OPEN_ASKS, "[]"), (STORE_PROBE, "[]")]))
 }
 
 fn mailbox() -> String {
@@ -52,6 +52,10 @@ fn rig(given: Arc<Given>) -> (TaskRig, String, runtime::event::EventKind) {
     let (rig, stream, tick) = rig_of(&declared, reg, given);
     let rig = rig
         .double(OBSERVE, |_| Ok(mailbox()))
+        .double(STATUS, |input| {
+            let Lookup { snapshot, .. } = serde_json::from_str(input).map_err(|e| e.to_string())?;
+            Ok(serde_json::to_string(&snapshot).unwrap())
+        })
         .double(ARCHIVE, |_| Ok("archived 1".into()));
     (rig, stream, tick)
 }
@@ -70,7 +74,8 @@ fn the_directory_alone_declares_the_stream_the_requests_the_keys_the_pool_and_no
     let (declared, _) = registered::<Decide>(DECLARATION, ROW, &set());
     assert_eq!(declared.name, NAME);
     assert_eq!(declared.stream.as_deref(), Some("task.mail.tidy"));
-    assert_eq!(declared.effects, [OBSERVE, ARCHIVE]);
+    assert_eq!(declared.effects, [OBSERVE, STATUS, ARCHIVE]);
+    assert_eq!(declared.pools.get(STATUS), Some(&task_declaration::Pool::Store));
     assert_eq!(declared.wakes, ["planning/"]);
     assert_eq!(declared.keys.len(), 6);
     assert_eq!(declared.period, None, "a task runs on a cause, not on a period");
@@ -94,7 +99,7 @@ fn the_row_wakes_on_planning_and_on_the_mailbox_directories_at_least_a_cadence_a
 
 #[test_id(tw3sj3o)]
 #[test]
-fn a_wake_asks_the_mailbox_reads_the_asks_as_facts_and_archives_what_the_keep_rule_drops() {
+fn a_wake_asks_the_mailbox_reads_the_open_asks_as_a_fact_and_archives_what_the_keep_rule_drops() {
     let given = given();
     let (mut rig, stream, tick) = rig(given.clone());
     rig.tick(&stream, tick).expect("the tick runs");
@@ -118,8 +123,72 @@ fn a_wake_asks_the_mailbox_reads_the_asks_as_facts_and_archives_what_the_keep_ru
             _ => None,
         })
         .collect();
-    assert!(facts.iter().any(|f| f == OPEN_ASKS) && facts.iter().any(|f| f == CLOSED_ASKS), "{facts:?}");
+    assert!(facts.iter().any(|f| f == OPEN_ASKS), "{facts:?}");
     assert_eq!(phases(&rig).last().map(String::as_str), Some(r#"{"phase":"archived"}"#));
+}
+
+fn fresh(path: &str, subject: &str, bead: Option<&str>) -> Msg {
+    Msg {
+        path: path.into(),
+        subject: subject.into(),
+        mtime: 4_000_000_000,
+        unread: true,
+        bead: bead.map(Into::into),
+        ..Msg::default()
+    }
+}
+
+#[test_id(tx5cn8a)]
+#[test]
+fn a_pass_reads_the_status_of_the_beads_the_mailbox_names_and_lists_no_closed_asks() {
+    let given = given();
+    let (declared, reg) = registered::<Decide>(DECLARATION, ROW, &set());
+    let (rig, stream, tick) = rig_of(&declared, reg, given.clone());
+    let mailbox = serde_json::to_string(&Snapshot {
+        messages: vec![
+            fresh("mail-root/operator/new/closed", "c", Some("sp-closed")),
+            fresh("mail-root/operator/new/live", "o", Some("sp-open")),
+            fresh("mail-root/operator/new/none", "n", None),
+        ],
+        error: None,
+    })
+    .unwrap();
+    let mut rig = rig
+        .double(OBSERVE, move |_| Ok(mailbox.clone()))
+        .double(STATUS, |input| {
+            let Lookup { mut snapshot, beads } = serde_json::from_str(input).map_err(|e| e.to_string())?;
+            for m in &mut snapshot.messages {
+                m.bead_closed = m.bead.as_deref().map(|b| b == "sp-closed" && beads.iter().any(|x| x == b));
+            }
+            Ok(serde_json::to_string(&snapshot).unwrap())
+        })
+        .double(ARCHIVE, |_| Ok("archived 1".into()));
+    rig.tick(&stream, tick).expect("the tick runs");
+    let status: Vec<Lookup> = rig
+        .requested()
+        .iter()
+        .filter(|r| r.name == STATUS)
+        .map(|r| serde_json::from_str(&r.input).unwrap())
+        .collect();
+    assert_eq!(status.len(), 1);
+    assert_eq!(status[0].beads, ["sp-closed", "sp-open"]);
+    let named: Vec<_> = status[0].snapshot.messages.iter().filter_map(|m| m.bead.clone()).collect();
+    assert!(status[0].beads.iter().all(|b| named.contains(b)));
+    let reads: Vec<String> = given
+        .asked
+        .lock()
+        .unwrap()
+        .iter()
+        .filter_map(|a| match a {
+            Ask::Read { argv, .. } => Some(format!("{argv:?}")),
+            _ => None,
+        })
+        .collect();
+    assert!(!reads.is_empty() && reads.iter().all(|r| !r.contains("closed")), "{reads:?}");
+    assert_eq!(
+        asked(&rig).last().map(|(n, i, _)| (n.as_str(), i.as_str())),
+        Some((ARCHIVE, r#"{"mail":"mail-root","paths":["mail-root/operator/new/closed"]}"#))
+    );
 }
 
 #[test_id(trek7ro)]
@@ -156,61 +225,4 @@ fn the_phase_the_earlier_release_journaled_is_resumed_so_a_decided_pass_is_not_j
         Some(r#"{"phase":"archived"}"#),
         "from the resumed phase the decision changes nothing and only the archive moves it"
     );
-}
-
-
-#[test_id(tewfej0)]
-#[test]
-fn the_closed_asks_read_is_bounded_to_the_beads_the_mailbox_names_not_every_closed_ask() {
-    let given = given();
-    let (declared, reg) = registered::<Decide>(DECLARATION, ROW, &set());
-    let (rig, stream, tick) = rig_of(&declared, reg, given.clone());
-    let named = |bead: &str| Msg {
-        path: format!("mail-root/operator/cur/{bead}"),
-        subject: bead.into(),
-        bead: Some(bead.into()),
-        ..Msg::default()
-    };
-    let snapshot = serde_json::to_string(&Snapshot {
-        messages: vec![named("sp-b"), named("sp-a"), named("sp-a")],
-        error: None,
-    })
-    .unwrap();
-    let mut rig = rig.double(OBSERVE, move |_| Ok(snapshot.clone())).double(ARCHIVE, |_| Ok("archived".into()));
-    rig.tick(&stream, tick).expect("the tick runs");
-    let closed = given
-        .asked
-        .lock()
-        .unwrap()
-        .iter()
-        .rev()
-        .find_map(|a| match a {
-            Ask::Read { fact, argv } if fact == CLOSED_ASKS => Some(format!("{argv:?}")),
-            _ => None,
-        })
-        .expect("the closed asks are read");
-    assert!(closed.contains("sp-a,sp-b"), "the read names the mailbox's beads: {closed}");
-    assert!(closed.contains("--id"), "the read is by id: {closed}");
-    let names: Vec<String> = rig.requested().iter().map(|r| r.name.clone()).collect();
-    assert_eq!(names.iter().filter(|n| *n == ARCHIVE).count(), 1, "{names:?}");
-    assert_eq!(names.iter().filter(|n| *n == OBSERVE).count(), 2, "{names:?}");
-}
-
-#[test_id(t8ti4t7)]
-#[test]
-fn a_mailbox_that_names_no_bead_reads_the_closed_asks_for_no_id_not_for_the_whole_label() {
-    let given = given();
-    let (mut rig, stream, tick) = rig(given.clone());
-    rig.tick(&stream, tick).expect("the tick runs");
-    let closed = given
-        .asked
-        .lock()
-        .unwrap()
-        .iter()
-        .find_map(|a| match a {
-            Ask::Read { fact, argv } if fact == CLOSED_ASKS => Some(format!("{argv:?}")),
-            _ => None,
-        })
-        .expect("the closed asks are read");
-    assert!(closed.contains(r#"Text("--id"), Text("none")"#), "{closed}");
 }

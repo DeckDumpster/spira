@@ -1,6 +1,6 @@
 ### `sweep.tsd` (c)
 
-**Trigger:** Calendar `SPIRA_RUNTIME_SWEEP_TSD_CALENDAR`; one catch-up pass; a change in `run/tsd`; the moment a family's oldest row is a full day past its retention
+**Trigger:** A change under `run/tsd` and the moment a family's oldest row is a full day past its retention; never closer than `SPIRA_RUNTIME_SWEEP_TSD_SECS`
 
 **Reads:** Each time-series family's oldest row against its retention
 
