@@ -14,11 +14,23 @@ use testkit::broker::{retain, Broker, Subscriber};
 
 const FAILSAFE: Duration = Duration::from_secs(30);
 
-const ROWS: [&str; 6] = [
+const ROWS: [&str; 18] = [
+    "watch/brain-dirty",
     "watch/wake-audit",
+    "watch/writer-grants",
+    "watch/skuld-drafts",
     "watch/asks",
+    "watch/design-asks",
+    "watch/publish-backlog",
+    "watch/cr-cadence",
+    "watch/submission-provision",
+    "watch/asks-verify",
     "watch/off-box",
+    "watch/ci-spill",
     "watch/store-unit",
+    "watch/intake-gh",
+    "watch/intake-filings",
+    "watch/persona-ops",
     "mail/concierge",
     "mail/steward",
 ];
@@ -128,4 +140,28 @@ fn a_carried_condition_is_said_once_the_broker_that_was_down_at_start_comes_up()
         }
     };
     assert_eq!(got, want);
+}
+
+#[test_id(tkx6g5t)]
+#[test]
+fn a_condition_skipped_as_held_is_said_again_to_a_broker_that_lost_its_store() {
+    let mut broker = Broker::up();
+    let prefix = "watch/wake-audit";
+    retain(
+        broker.socket(),
+        &[(format!("{prefix}/all"), condition(prefix).to_string())],
+    );
+    let fresh = topics(broker.socket());
+    fresh.track(&carried(prefix, &condition(prefix)));
+    fresh.track(&carried("watch/marker", &json!(1)));
+    fresh.flush(FAILSAFE).unwrap();
+    broker.restart();
+    let mut sub = Subscriber::to(broker.socket(), &["watch/#"]);
+    let got = loop {
+        let got = sub.recv();
+        if got.topic == format!("{prefix}/all") {
+            break String::from_utf8(got.payload).unwrap();
+        }
+    };
+    assert_eq!(got, condition(prefix).to_string());
 }

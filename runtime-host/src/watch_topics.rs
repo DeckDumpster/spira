@@ -145,14 +145,15 @@ impl WatchTopics {
                 .filter(|(s, _)| !state.touched.contains_key(&topic(&prefix, s)))
                 .collect()
         };
-        let (unsaid, said): (Vec<_>, Vec<_>) =
-            match self.broker_holds().filter(|_| !unsaid.is_empty()) {
-                Some(held) => unsaid.into_iter().partition(|(s, v)| {
-                    held.get(&topic(&prefix, s)).map(Vec::as_slice)
-                        != Some(v.to_string().as_bytes())
-                }),
-                None => (unsaid, Vec::new()),
-            };
+        let (unsaid, said): (Vec<_>, Vec<_>) = match Some(&unsaid)
+            .filter(|u| !u.is_empty())
+            .and_then(|_| self.broker_holds())
+        {
+            Some(held) => unsaid.into_iter().partition(|(s, v)| {
+                held.get(&topic(&prefix, s)).map(Vec::as_slice) != Some(v.to_string().as_bytes())
+            }),
+            None => (unsaid, Vec::new()),
+        };
         if !unsaid.is_empty() && !self.asked_to_connect.swap(true, Ordering::SeqCst) {
             // A failure is logged by the publisher, which connects when the broker appears.
             let _ = self.publisher.connect();
