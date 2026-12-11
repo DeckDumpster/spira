@@ -285,7 +285,7 @@ pub fn hold(regions: &[Region]) -> Record {
         errors.push(e);
         0
     });
-    let short_by = (held_bytes < bytes).then(|| {
+    let short_by = (held_bytes < bytes && errors.is_empty()).then(|| {
         if hard == INFINITY {
             "RLIMIT_MEMLOCK hard=unlimited".to_string()
         } else {

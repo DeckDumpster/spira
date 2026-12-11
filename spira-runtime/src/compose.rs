@@ -56,7 +56,7 @@ pub struct Hosted {
 }
 
 /// Holds this process's code in memory and records it, as the start record's `code.*` fields.
-fn hold_code(logs: &LogSink) -> ports::code_hold::Record {
+fn hold_code(emit: &dyn Fn(&str, &[(String, spira_otel::logs::Attr)])) -> ports::code_hold::Record {
     let code = ports::code_hold::hold_process();
     let attrs: Vec<(String, spira_otel::logs::Attr)> = code
         .fields()
@@ -69,12 +69,12 @@ fn hold_code(logs: &LogSink) -> ports::code_hold::Record {
             (k.to_string(), v)
         })
         .collect();
-    logs.emit("spira-runtime start", &attrs);
+    emit("spira-runtime start", &attrs);
     code
 }
 
 pub fn compose(settings: &Settings, edges: Edges) -> Hosted {
-    let code = hold_code(&edges.logs);
+    let code = hold_code(&|body, attrs| edges.logs.emit(body, attrs));
     let metrics =
         MetricsSink::for_component(settings.host.metrics_endpoint.as_deref(), "spira-runtime");
     let sink = Arc::new(OtlpSink::production(
@@ -374,6 +374,37 @@ mod tests {
         assert_eq!(
             hosted.code.short_by.is_some(),
             hosted.code.held_bytes < hosted.code.bytes
+        );
+    }
+
+    #[test_id(tl9b31t)]
+    #[test]
+    fn the_start_event_carries_the_code_fields_the_kernel_counts() {
+        use spira_otel::logs::Attr;
+        let seen = std::sync::Mutex::new(Vec::new());
+        let code = crate::compose::hold_code(&|body, attrs| {
+            seen.lock()
+                .unwrap()
+                .push((body.to_string(), attrs.to_vec()));
+        });
+        let seen = seen.into_inner().unwrap();
+        assert_eq!(seen.len(), 1);
+        assert_eq!(seen[0].0, "spira-runtime start");
+        let get = |k: &str| {
+            seen[0]
+                .1
+                .iter()
+                .find(|(n, _)| n == k)
+                .map(|(_, v)| v.clone())
+        };
+        assert!(matches!(get("code.bytes"), Some(Attr::Int(n)) if n as u64 == code.bytes));
+        assert!(
+            matches!(get("code.held_bytes"), Some(Attr::Int(n)) if n as u64 == code.held_bytes)
+        );
+        assert!(get("code.held_through").is_some());
+        assert_eq!(
+            get("code.held_short_by").is_some(),
+            code.held_bytes < code.bytes
         );
     }
 

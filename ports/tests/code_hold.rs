@@ -157,3 +157,21 @@ fn holding_reads_no_page_in_and_a_page_is_held_when_first_used() {
     a.read_every_page();
     assert_eq!((a.smaps("Rss"), a.smaps("Locked")), (SIZE, SIZE));
 }
+
+#[test_id(t4uo41a)]
+#[test]
+fn a_failed_hold_call_is_recorded_and_the_step_still_returns() {
+    let dir = TempDir::new("code-hold-fail");
+    let a = Map::new(&dir, "a");
+    limits(2 * SIZE, 2 * SIZE);
+    let gone = Region {
+        start: PAGE,
+        len: PAGE,
+        kind: Kind::ProgramText,
+    };
+    let rec = hold(&[gone, a.region(Kind::ProgramRodata)]);
+    assert_eq!(rec.errors.len(), 1, "{:?}", rec.errors);
+    assert!(rec.errors[0].starts_with("mlock2("), "{:?}", rec.errors);
+    assert_eq!(rec.short_by, None);
+    assert!(rec.line().contains("code.hold_error="), "{}", rec.line());
+}
