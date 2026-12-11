@@ -30,7 +30,7 @@
 //! | `broker.exec.run` | broker | the verb's bound plus 20 s | `broker.exec:<request id>` (`:stale` for a stale one) | a request that is not queued: another runner has it |
 //!
 //! - **`broker.exec.run`** takes the request (`work-request take`, queued to running, refused when
-//!   not queued), runs `timeout -k 5 <bound> spira-lc work-exec <id>`, then reads the record. A runner
+//!   not queued; refused too, and finished abandoned, when its caller's wait has ended), runs `timeout -k 5 <bound> spira-lc work-exec <id>`, then reads the record. A runner
 //!   that recorded its answer is done. One that did not (killed, crashed, cut off at its bound) has
 //!   the request finished with exit 124 and a reason naming how the runner ended. The host program
 //!   runs it, once per request id, so a restart does not run a request twice; a request already

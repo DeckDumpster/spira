@@ -411,7 +411,7 @@ fn answered(send: Transport, req: &[String], wait: Duration) -> Result<(i32, Str
             return Ok(answer);
         }
         if began.elapsed() >= RECORD_WAIT {
-            return Err(Unsent::Other(record_timeout(id)));
+            return Err(Unsent::GaveUp(record_timeout(id, &out)));
         }
         std::thread::sleep(RECORD_POLL); // waits-on: the scheduler finishing the recorded request; cap RECORD_WAIT
     }
@@ -473,13 +473,14 @@ fn send_to(
 enum Unsent {
     NotRunning { waited_secs: u64, why: String },
     Other(String),
+    GaveUp(String),
 }
 
 impl std::fmt::Display for Unsent {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Unsent::NotRunning { why, .. } => f.write_str(why),
-            Unsent::Other(e) => f.write_str(e),
+            Unsent::Other(e) | Unsent::GaveUp(e) => f.write_str(e),
         }
     }
 }
@@ -502,6 +503,10 @@ fn report_unsent(e: Unsent) -> i32 {
             )
         ),
         Unsent::Other(e) => eprintln!("{}", refusal(R::SocketUnreachable, "", &[("err", &e)])),
+        Unsent::GaveUp(text) => {
+            eprintln!("{text}");
+            return REFUSED;
+        }
     }
     CANNOT_TELL
 }
@@ -1810,11 +1815,14 @@ fn unresolved_programs() -> Vec<String> {
     let dirs = work::trusted::process_dirs(true);
     let mut out = Vec::new();
     let persona = session_persona();
-    let persona_agent = spira_config::process::spec()
-        .and_then(|t| spira_config::persona_agent(&t, &persona));
+    let persona_agent =
+        spira_config::process::spec().and_then(|t| spira_config::persona_agent(&t, &persona));
     let (agent, whose) = match persona_agent {
         Ok(Some(own)) => (Ok(own), format!("persona.{persona}.agent")),
-        Ok(None) => (spira_config::process::cfg("SPIRA_AGENT"), "SPIRA_AGENT".to_string()),
+        Ok(None) => (
+            spira_config::process::cfg("SPIRA_AGENT"),
+            "SPIRA_AGENT".to_string(),
+        ),
         Err(e) => {
             out.push(format!(
                 "the reviewer's program cannot be judged: persona.{persona}.agent is unreadable ({e})"
