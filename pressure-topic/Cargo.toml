@@ -8,10 +8,14 @@ autotests = false
 description = "pressure-topic — the host's PSI readings and the `host/pressure` band the scheduler publishes from them."
 
 [features]
-integration = ["spira-config/integration", "spira-pub/integration", "system-paths/integration"]
+integration = ["spira-config/integration", "spira-pub/integration", "system-paths/integration", "spira-test-id/integration", "testkit/integration"]
 
 [dependencies]
 serde_json = { version = "1", features = ["preserve_order"] }
 spira-config = { path = "../spira-config" }
 spira-pub = { path = "../spira-pub" }
 system-paths = { path = "../system-paths" }
+
+[dev-dependencies]
+spira-test-id = { path = "../spira-test-id" }
+testkit = { path = "../testkit" }

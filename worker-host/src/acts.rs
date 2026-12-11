@@ -568,6 +568,20 @@ mod tests {
     use super::*;
     use task_kernel::shape::LANDING_RUN_UNIT;
 
+    #[test_id(t76fgkp)]
+    #[test]
+    fn the_reflect_leg_is_started_as_this_program_with_the_sentinels_verb_and_the_bead_ids() {
+        let argv = reflect_argv(
+            std::path::Path::new("/r/bin/worker-host"),
+            &["a".into(), "b".into()],
+        );
+        assert_eq!(REFLECT_BIN, crate::NAME);
+        assert_eq!(
+            argv,
+            ["/r/bin/worker-host", sentinel::reflect::VERB, "a", "b"]
+        );
+    }
+
     fn engage() -> String {
         r#"{"engage":{"since":"2026-01-01T00:00:00Z","depth":9,"since_land_m":4}}"#.into()
     }

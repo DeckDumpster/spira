@@ -10,7 +10,6 @@ use crate::host_section::{self as hs, Cfg, Config, Ports, Reaper, Stale};
 
 /// The filesystem root, where the host section measures the root role.
 pub const ROOT_PATH: &str = system_paths::ROOT;
-const DEFAULT_PSI_DIR: &str = system_paths::PROC_PRESSURE;
 
 /// The config as it is on disk now.
 pub struct SpiraConfig;
@@ -75,7 +74,7 @@ pub fn cfg_of(run: &Path, scratch: Option<String>, psi_dir: Option<String>) -> R
             .to_string_lossy()
             .into_owned(),
         root: ROOT_PATH.to_string(),
-        psi_dir: psi_dir.unwrap_or_else(|| DEFAULT_PSI_DIR.to_string()),
+        psi_dir: psi_dir.unwrap_or_else(pressure_topic::psi_dir),
     })
 }
 

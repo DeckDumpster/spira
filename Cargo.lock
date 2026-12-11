@@ -1602,7 +1602,9 @@ dependencies = [
  "serde_json",
  "spira-config",
  "spira-pub",
+ "spira-test-id",
  "system-paths",
+ "testkit",
 ]
 
 [[package]]
@@ -2060,6 +2062,7 @@ dependencies = [
  "desired-state-pure",
  "forge",
  "gh-intake",
+ "hel",
  "held-inputs",
  "http-body-util",
  "hyper",

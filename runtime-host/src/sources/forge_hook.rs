@@ -585,6 +585,9 @@ impl Ctx {
         if !self.kinds.contains(&change.kind) {
             return Err(Reason::Kind);
         }
+        if change.kind == ForgeKind::PullRequest {
+            hel::sweep::note_pull_request();
+        }
         let (s, reply) =
             Submit::with_reply(&ForgeChanged::submit_id(id), FORGE_STREAM, change.kind());
         self.tx.send(s).await.map_err(|_| Reason::Journal)?;

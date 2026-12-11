@@ -316,3 +316,23 @@ pub fn cgroup_root() -> String {
 fn env_only(key: &str) -> Option<String> {
     std::env::var(key).ok().filter(|v| !v.is_empty())
 }
+
+#[cfg(test)]
+#[macro_use]
+extern crate spira_test_id;
+
+#[cfg(test)]
+mod env_tests {
+    use super::*;
+
+    #[test_id(tbc1rbg)]
+    #[test]
+    fn the_psi_directory_and_cgroup_root_are_the_environments_when_set_and_the_kernels_otherwise() {
+        let _env = testkit::env(&[
+            ("SPIRA_PSI_DIR", Some("/fixture/psi")),
+            ("SPIRA_CGROUP_ROOT", Some("")),
+        ]);
+        assert_eq!(psi_dir(), "/fixture/psi");
+        assert_eq!(cgroup_root(), system_paths::SYS_FS_CGROUP);
+    }
+}
