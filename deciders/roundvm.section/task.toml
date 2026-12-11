@@ -1,0 +1,4 @@
+name = "roundvm.section"
+mode = "act"
+reads = ["telemetry/sections/"]
+effects = ["roundvm.section.observe", "roundvm.section.publish"]

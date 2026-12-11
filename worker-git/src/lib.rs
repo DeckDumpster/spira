@@ -10,6 +10,7 @@ pub mod alerted;
 pub mod ci_spill;
 pub mod env;
 pub mod halt;
+pub mod roundvm_section;
 pub mod run;
 pub mod transitions;
 

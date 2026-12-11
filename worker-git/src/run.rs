@@ -8,10 +8,10 @@ use tasks_batcher::batcher_forge::{self as bf, edge as forge};
 use tasks_batcher::batcher_local::{self as bl, edge as local};
 use tasks_landing::{landing, publish as pb, queue_step as qs};
 use tasks_sentinel::{gate_worker, sift};
-use tasks_sweeps::roundvm_section;
 use tasks_watch::watch_skew;
 
 use crate::env::Env;
+use crate::roundvm_section;
 
 /// One effect's runner: the environment and the request's input in, the reply out.
 pub type Runner = fn(&Env, &str) -> Result<String, String>;
