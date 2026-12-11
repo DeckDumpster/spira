@@ -12146,4 +12146,20 @@ fn a_fence_that_could_not_run_for_a_cause_outside_the_tree_is_a_no_verdict_namin
         "no base trial: {}",
         meter(&f)
     );
+
+    let g = fences_fake(&["spira/metrics-stack.sh"]);
+    g.runs.borrow_mut().insert(
+        MERGE_SHA.into(),
+        (
+            75,
+            "metrics-ready: could not run: podman has no docker.io/x for grafana and the fence pulls nothing".into(),
+        ),
+    );
+    assert_eq!(g.run(), NOVERDICT, "{}", g.stderr());
+    assert!(
+        g.stderr()
+            .contains("the metrics-ready fence could not run — podman has no docker.io/x"),
+        "{}",
+        g.stderr()
+    );
 }
