@@ -32,7 +32,7 @@ impl Child for Watched {
     }
 
     fn stop(&mut self, grace: std::time::Duration) -> String {
-        let began = std::time::Instant::now();
+        let began = std::time::Instant::now(); // clock-safe: caps the wait for the process to be seen to exit
         while began.elapsed() < grace {
             if let Some(how) = self.exited() {
                 return how;

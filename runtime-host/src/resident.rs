@@ -190,11 +190,10 @@ impl Resident {
         let mut backoff = Backoff::new(self.backoff);
         let mut ended = false;
         loop {
-            while ended {
-                let Ok(call) = self.calls.try_recv() else {
-                    break;
-                };
-                let _ = call.reply.send(Err(format!("{program} is not running")));
+            if ended {
+                while let Ok(call) = self.calls.try_recv() {
+                    let _ = call.reply.send(Err(format!("{program} is not running")));
+                }
             }
             if tx.is_closed() {
                 return;
@@ -246,7 +245,7 @@ impl Resident {
         };
         let stream = socket
             .set_nonblocking(true)
-            .and_then(|()| UnixStream::from_std(socket));
+            .and_then(|()| UnixStream::from_std(socket)); // loop-safe: adopts a descriptor, no I/O
         let Ok(stream) = stream else {
             return ended("socket unusable".into()).await;
         };

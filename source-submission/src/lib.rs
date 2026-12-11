@@ -63,6 +63,10 @@ pub fn read_round() -> Round {
     Round { config, delivery }
 }
 
+/// The wait before a bind that failed is tried again, doubling to [`BIND_CAP`].
+const BIND_FIRST: Duration = Duration::from_secs(1);
+const BIND_CAP: Duration = Duration::from_secs(30);
+
 #[derive(Clone, Copy)]
 pub struct Timing {
     pub dormant_recheck: Duration,
@@ -75,8 +79,8 @@ impl Default for Timing {
     fn default() -> Self {
         Timing {
             dormant_recheck: DORMANT_RECHECK,
-            bind_first: Duration::from_secs(1),
-            bind_cap: Duration::from_secs(30),
+            bind_first: BIND_FIRST,
+            bind_cap: BIND_CAP,
             io: IO_TIMEOUT,
         }
     }
