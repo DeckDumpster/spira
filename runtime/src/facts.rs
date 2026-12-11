@@ -296,7 +296,7 @@ mod tests {
             ["live lifecycle: the scheduler has no source of facts"]
         );
         let why = settle(
-            &[Ask::read("want", vec![decider::Arg::carried("/want", "0")])],
+            &[Ask::read("want", vec![decider::Arg::carried("/want", "0")])], // not a path: a JSON pointer into the carry
             Some(r#"{"other":1}"#),
             |_| None,
         )
