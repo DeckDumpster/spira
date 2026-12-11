@@ -284,7 +284,7 @@ impl Asking {
             .as_ref()
             .filter(|(a, h, _)| (*a, *h) == (after, hold))
         {
-            let (rebuild, answer) = ask(p).await;
+            let (rebuild, answer) = ask(p, client).await;
             if !rebuild {
                 if answer.is_err() {
                     self.0 = None;
@@ -300,7 +300,7 @@ impl Asking {
         )
         .await
         .map_err(|e| e.to_string())??;
-        let (_, answer) = ask(&p).await;
+        let (_, answer) = ask(&p, client).await;
         if answer.is_ok() {
             self.0 = Some((after, hold, p));
         }
@@ -309,9 +309,15 @@ impl Asking {
 }
 
 /// One exchange: whether a request built anew could fare better, and what this one got.
-async fn ask(p: &Prepared) -> (bool, Result<Changes, String>) {
+async fn ask(p: &Prepared, client: &HttpMargin) -> (bool, Result<Changes, String>) {
     match exchange(p).await {
-        Ok((status, body)) => (matches!(status, 401 | 403), p.request.reply(status, &body)),
+        Ok((status, body)) => {
+            let refused = matches!(status, 401 | 403);
+            if refused {
+                client.token_refused();
+            }
+            (refused, p.request.reply(status, &body))
+        }
         Err(why) => (why != TIMED_OUT, Err(p.request.silent(&why))),
     }
 }
@@ -579,5 +585,79 @@ mod tests {
             })
         };
         assert!(MarginChanged::configured(&cfg).is_err());
+    }
+
+    const TOKEN: &str = "feed-token";
+
+    /// Answers each request with the next (status, body) and hands back the bearer each carried.
+    fn reader(script: Vec<(u16, String)>) -> (String, std::thread::JoinHandle<Vec<String>>) {
+        use std::io::{Read, Write};
+        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let base = format!("http://{}", l.local_addr().unwrap());
+        let h = std::thread::spawn(move || {
+            let mut bearers = Vec::new();
+            for (status, body) in script {
+                let (mut s, _) = l.accept().unwrap();
+                let mut seen = Vec::new();
+                let mut buf = [0u8; 2048];
+                while !String::from_utf8_lossy(&seen).contains("\r\n\r\n") {
+                    let n = s.read(&mut buf).unwrap();
+                    seen.extend_from_slice(&buf[..n]);
+                }
+                let text = String::from_utf8_lossy(&seen).to_ascii_lowercase();
+                bearers.push(
+                    text.lines()
+                        .find_map(|l| l.strip_prefix("authorization: bearer "))
+                        .unwrap_or("")
+                        .to_string(),
+                );
+                write!(s, "HTTP/1.1 {status} X\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).unwrap();
+            }
+            bearers
+        });
+        (base, h)
+    }
+
+    fn client_over(dir: &testkit::TempDir, base: &str) -> HttpMargin {
+        let file = dir.path().join("token");
+        std::fs::write(&file, TOKEN).unwrap();
+        HttpMargin {
+            base: base.to_string(),
+            token_file: file.to_str().unwrap().to_string(),
+            timeout: Duration::from_secs(5),
+            held: Default::default(),
+        }
+    }
+
+    #[test_id(tr7fk3m)]
+    #[tokio::test]
+    async fn a_refusal_the_feed_sees_makes_the_next_request_carry_the_rotated_token() {
+        let dir = testkit::TempDir::new("margin-feed-rotate");
+        let (base, h) = reader(vec![
+            (401, "{}".into()),
+            (200, r#"{"last_seq":1,"changes":[]}"#.into()),
+        ]);
+        let client = client_over(&dir, &base);
+        let mut asking = Asking::default();
+        assert!(asking.fetch(&client, 0, 0).await.is_err());
+        std::fs::write(dir.path().join("token"), "rotated\n").unwrap();
+        asking.fetch(&client, 0, 0).await.unwrap();
+        assert_eq!(h.join().unwrap(), [TOKEN, "rotated"]);
+    }
+
+    #[test_id(tn4c9wd)]
+    #[tokio::test]
+    async fn a_feed_position_that_advances_builds_anew_without_reading_the_token_file() {
+        let dir = testkit::TempDir::new("margin-feed-advance");
+        let (base, h) = reader(vec![
+            (200, r#"{"last_seq":5,"changes":[{"seq":5}]}"#.into()),
+            (200, r#"{"last_seq":5,"changes":[]}"#.into()),
+        ]);
+        let client = client_over(&dir, &base);
+        let mut asking = Asking::default();
+        let got = asking.fetch(&client, 0, 0).await.unwrap();
+        std::fs::remove_file(dir.path().join("token")).unwrap();
+        asking.fetch(&client, got.through, 0).await.unwrap();
+        assert_eq!(h.join().unwrap(), [TOKEN, TOKEN]);
     }
 }
