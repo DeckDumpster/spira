@@ -91,7 +91,10 @@ fn an_unreachable_executor_is_no_verdict_charges_nobody_and_the_next_certify_ask
     left_open(&t);
     let started = events_of(&t, &batch).len();
     assert_eq!(t.run(&["round", "certify", &batch]), 0, "{}", t.err());
-    assert_eq!(passes_named(&t), vec![format!("{batch}.p1"), format!("{batch}.p1")]);
+    assert_eq!(
+        passes_named(&t),
+        vec![format!("{batch}.p1"), format!("{batch}.p1")]
+    );
     let after = &events_of(&t, &batch)[started..];
     assert!(
         !after
@@ -150,7 +153,11 @@ fn a_changed_driver_contract_names_the_driver_and_runs_a_new_pass() {
         policy: "none".into(),
     });
     assert_eq!(t.run(&["round", "certify", &batch]), 0, "{}", t.err());
-    assert!(t.out().contains("driver (release=1;contract=c1 then"), "{}", t.out());
+    assert!(
+        t.out().contains("driver (release=1;contract=c1 then"),
+        "{}",
+        t.out()
+    );
     assert_eq!(passes_named(&t).len(), 2);
 }
 

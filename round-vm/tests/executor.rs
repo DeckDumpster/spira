@@ -706,9 +706,22 @@ fn a_pass_that_finished_while_the_controller_was_gone_is_collected_and_the_suite
     assert_eq!(f.pass_calls("start", PASS), 1);
     assert!(f.results().join("a.result").is_file(), "{}", said(&out));
     assert!(f.results().join("runner.out").is_file(), "{}", said(&out));
-    assert!(said(&out).contains(&format!("the pass log of {PASS}")), "{}", said(&out));
-    let prepares = f.calls().lines().filter(|l| l.starts_with("prepare")).count();
-    assert_eq!(prepares, 1, "the recovered pass was prepared again: {}", f.calls());
+    assert!(
+        said(&out).contains(&format!("the pass log of {PASS}")),
+        "{}",
+        said(&out)
+    );
+    let prepares = f
+        .calls()
+        .lines()
+        .filter(|l| l.starts_with("prepare"))
+        .count();
+    assert_eq!(
+        prepares,
+        1,
+        "the recovered pass was prepared again: {}",
+        f.calls()
+    );
 }
 
 #[test_id(th6jr6d)]
@@ -748,7 +761,11 @@ fn a_start_whose_reply_was_lost_is_not_started_again_and_the_pass_is_collected()
     put(&f.executor(), "start-reply-lost");
     let out = f.run(&["--pass-id", PASS]);
     assert_eq!(out.status.code(), Some(2), "{}", said(&out));
-    assert!(f.results().join("runner.unavailable").is_file(), "{}", said(&out));
+    assert!(
+        f.results().join("runner.unavailable").is_file(),
+        "{}",
+        said(&out)
+    );
     std::fs::remove_file(f.executor().join("start-reply-lost")).unwrap();
     let out = f.run(&["--pass-id", PASS]);
     assert_eq!(out.status.code(), Some(0), "{}", said(&out));
@@ -765,7 +782,11 @@ fn an_unreachable_executor_gives_no_verdict_and_the_same_pass_is_collected_once_
     put(&f.executor(), "down-at-driver");
     let out = f.run(&["--pass-id", PASS]);
     assert_eq!(out.status.code(), Some(2), "{}", said(&out));
-    assert!(f.results().join("runner.unavailable").is_file(), "{}", said(&out));
+    assert!(
+        f.results().join("runner.unavailable").is_file(),
+        "{}",
+        said(&out)
+    );
     assert!(!f.results().join("a.result").exists());
     std::fs::remove_file(f.executor().join("down-at-driver")).unwrap();
     let out = f.run(&["--pass-id", PASS]);
@@ -806,12 +827,21 @@ fn an_acknowledged_pass_leaves_nothing_kept_and_an_unreachable_release_is_made_w
     put(&f.executor(), "down-at-ack");
     let ack = |pass: &str| f.round_vm(&["end-pass", "--repo", REPO, "--pass", pass, "--ack"]);
     let out = ack(PASS);
-    assert_eq!(out.status.code(), Some(0), "an owed release is not a failure: {}", said(&out));
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "an owed release is not a failure: {}",
+        said(&out)
+    );
     assert!(f.executor().join(format!("passes/{PASS}")).exists());
     std::fs::remove_file(f.executor().join("down-at-ack")).unwrap();
     let out = ack("another");
     assert_eq!(out.status.code(), Some(0), "{}", said(&out));
-    assert!(f.executor().join(format!("acked-{PASS}")).exists(), "{}", f.calls());
+    assert!(
+        f.executor().join(format!("acked-{PASS}")).exists(),
+        "{}",
+        f.calls()
+    );
     assert!(!f.executor().join(format!("passes/{PASS}")).exists());
     assert!(!f.executor().join("work/round-work").exists());
 }

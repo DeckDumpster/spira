@@ -99,10 +99,7 @@ pub(super) enum Plan {
     /// The recorded pass is for this state and the executor may still hold it: attach or collect.
     Recover { id: String, only: Option<String> },
     /// A pass of its own, which ends the recorded one if that is still held.
-    Fresh {
-        id: String,
-        ends: Option<Ended>,
-    },
+    Fresh { id: String, ends: Option<Ended> },
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -149,7 +146,10 @@ pub(super) fn plan(kv: &Kv, batch: &str, open: bool, now: &Inputs) -> Plan {
     if open && held && differs.is_none() {
         return Plan::Recover {
             id: id.to_string(),
-            only: then.get(FROM_RECORD).filter(|o| *o != "-").map(String::from),
+            only: then
+                .get(FROM_RECORD)
+                .filter(|o| *o != "-")
+                .map(String::from),
         };
     }
     Plan::Fresh {

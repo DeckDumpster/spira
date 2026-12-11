@@ -20,10 +20,7 @@ pub fn stalled(
     }
     let phase = v["phase"].as_str()?;
     let held_elsewhere = v["recoverable"].as_bool() == Some(true);
-    if let Some(pid) = v["pid"]
-        .as_u64()
-        .filter(|p| !held_elsewhere && !alive(*p))
-    {
+    if let Some(pid) = v["pid"].as_u64().filter(|p| !held_elsewhere && !alive(*p)) {
         return Some(format!(
             "its driver pid {pid} no longer exists (phase {phase})"
         ));

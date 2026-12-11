@@ -493,13 +493,11 @@ impl ExecutorRemote {
         let rc = loop {
             match ex.status()? {
                 PassState::Finished(rc) => break rc,
-                PassState::Unknown => {
-                    return Err(format!(
-                        "executor {} lost pass {}: it answers unknown for a pass it was started with",
-                        ex.label(),
-                        ex.round
-                    ))
-                }
+                PassState::Unknown => return Err(format!(
+                    "executor {} lost pass {}: it answers unknown for a pass it was started with",
+                    ex.label(),
+                    ex.round
+                )),
                 PassState::Running => {}
             }
             if job.cancel.is_raised() {
@@ -518,10 +516,7 @@ impl ExecutorRemote {
         };
         self.show_log(job);
         match rc {
-            255 => Err(ex.said(
-                "start",
-                Fail::Exited(255, "not a pass's exit code".into()),
-            )),
+            255 => Err(ex.said("start", Fail::Exited(255, "not a pass's exit code".into()))),
             rc => Ok(rc),
         }
     }
@@ -555,14 +550,12 @@ pub fn end_pass(state_dir: &Path, program: &Path, pass: &str, stop: bool) -> Res
     })();
     match done {
         Ok(()) => Ok(()),
-        Err(_) if ex.was_unreachable() => {
-            owe(state_dir, program, pass, stop).map_err(|e| {
-                format!(
-                    "{}; and the release owed could not be recorded: {e}",
-                    ex.unreachable()
-                )
-            })
-        }
+        Err(_) if ex.was_unreachable() => owe(state_dir, program, pass, stop).map_err(|e| {
+            format!(
+                "{}; and the release owed could not be recorded: {e}",
+                ex.unreachable()
+            )
+        }),
         Err(e) => Err(e),
     }
 }
@@ -599,10 +592,12 @@ pub fn settle_owed(state_dir: &Path, program: &Path) {
             continue;
         }
         let ex = Executor::for_pass(program.to_path_buf(), pass);
-        let done = (stop == "1")
-            .then(|| ex.call("stop", &[], None, None).map(drop))
-            .unwrap_or(Ok(()))
-            .and_then(|()| ex.call("ack", &[], None, None).map(drop));
+        let stopped = if stop == "1" {
+            ex.call("stop", &[], None, None).map(drop)
+        } else {
+            Ok(())
+        };
+        let done = stopped.and_then(|()| ex.call("ack", &[], None, None).map(drop));
         if done.is_err() {
             keep.push(line.to_string());
         }

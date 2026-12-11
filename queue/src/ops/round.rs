@@ -4344,7 +4344,6 @@ fn refuse_ejected_in_tree(
     FAIL
 }
 
-#[allow(clippy::too_many_arguments)]
 /// The pass a certify sent to the repository's round executor: acknowledged once its verdict is
 /// on the record, never while the executor could not be reached.
 #[derive(Default)]
@@ -4353,6 +4352,7 @@ struct Sent {
     unavailable: bool,
 }
 
+#[allow(clippy::too_many_arguments)]
 fn certify_pass(
     w: &World,
     by: &str,
@@ -4410,6 +4410,7 @@ fn acknowledge_pass(w: &World, label: &str, c: &Ctx, batch: &str, pass: &str) {
 }
 
 /// What a certify finds the pass of a round on a named executor to be: the inputs it is tied to.
+#[allow(clippy::too_many_arguments)]
 fn executor_inputs(
     w: &World,
     c: &Ctx,
@@ -4429,7 +4430,13 @@ fn executor_inputs(
     let deny = kept
         .or_else(|| w.scripts.deny_list(w.clock.now()).ok())
         .unwrap_or_default();
-    let ci = ci.map(|e| (e.command.as_str(), e.image.as_deref().unwrap_or(""), e.workdir.as_str()));
+    let ci = ci.map(|e| {
+        (
+            e.command.as_str(),
+            e.image.as_deref().unwrap_or(""),
+            e.workdir.as_str(),
+        )
+    });
     let inputs = round_exec::Inputs::of(
         kv.get("base").unwrap_or(""),
         head,
@@ -4535,7 +4542,15 @@ fn certify_pass_run(
                     .then(|| gate::own::ci_entry(&wt))
                     .flatten();
                 let (now, _) = executor_inputs(
-                    w, c, &kv, batch, &head, context, host_only, None, ci.as_ref(),
+                    w,
+                    c,
+                    &kv,
+                    batch,
+                    &head,
+                    context,
+                    host_only,
+                    None,
+                    ci.as_ref(),
                 );
                 if let Some(why) = round_exec::stale_evidence(&kv, &now) {
                     w.err(format!("queue {label}: {why} — refused"));
@@ -4575,7 +4590,15 @@ fn certify_pass_run(
             .flatten();
         let exec_plan = context.as_ref().map(|context| {
             let (inputs, deny) = executor_inputs(
-                w, c, &kv, batch, &head, context, host_only, None, ci_decl.as_ref(),
+                w,
+                c,
+                &kv,
+                batch,
+                &head,
+                context,
+                host_only,
+                None,
+                ci_decl.as_ref(),
             );
             let open = phase_of(w, batch) == "certifying" && !live;
             (round_exec::plan(&kv, batch, open, &inputs), deny)
@@ -4639,7 +4662,15 @@ fn certify_pass_run(
             if let (Some(context), Some((Plan::Fresh { id, ends }, deny))) = (&context, exec_plan) {
                 let only = rerun.as_ref().map(|(step, _)| step.as_str());
                 let (inputs, _) = executor_inputs(
-                    w, c, &kv, batch, &head, context, host_only, only, ci_decl.as_ref(),
+                    w,
+                    c,
+                    &kv,
+                    batch,
+                    &head,
+                    context,
+                    host_only,
+                    only,
+                    ci_decl.as_ref(),
                 );
                 round_exec::record(&mut kv, &id, &inputs, ends.is_some());
                 exec = Some((id, ends, Some(deny)));
@@ -4669,7 +4700,10 @@ fn certify_pass_run(
                 }
                 if ended.held {
                     if let Err(e) = w.scripts.end_executor_pass(&c.r.name, &ended.id, false) {
-                        w.err(format!("queue {label}: pass {} could not be ended on the executor: {e}", ended.id));
+                        w.err(format!(
+                            "queue {label}: pass {} could not be ended on the executor: {e}",
+                            ended.id
+                        ));
                     }
                 }
             }
@@ -4731,7 +4765,10 @@ fn certify_pass_run(
             exec_pass.as_deref(),
         );
         let _ = fs::remove_file(handle_of(c, batch));
-        if let Some(pass) = exec_pass.as_deref().filter(|_| executor_unavailable(&results)) {
+        if let Some(pass) = exec_pass
+            .as_deref()
+            .filter(|_| executor_unavailable(&results))
+        {
             sent.unavailable = true;
             return unavailable_pass(w, label, c, batch, pass);
         }
@@ -4847,7 +4884,10 @@ fn certify_pass_run(
             exec_pass.as_deref(),
         );
         let ran_in = if rerun.is_some() { &only_dir } else { &results };
-        if let Some(pass) = exec_pass.as_deref().filter(|_| executor_unavailable(ran_in)) {
+        if let Some(pass) = exec_pass
+            .as_deref()
+            .filter(|_| executor_unavailable(ran_in))
+        {
             sent.unavailable = true;
             let _ = fs::remove_dir_all(&only_dir);
             return unavailable_pass(w, label, c, batch, pass);
@@ -6642,7 +6682,6 @@ fn name_surviving_driver(w: &World, label: &str, c: &Ctx, batch: &str) {
     }
 }
 
-#[allow(clippy::too_many_arguments)]
 /// A pass the executor still keeps for a round that is ending, or whose pass is superseded:
 /// stopped there, with what it kept released. An executor that cannot be reached is asked again
 /// when it next answers.
@@ -6657,6 +6696,7 @@ fn end_kept_pass(w: &World, label: &str, c: &Ctx, kv: &Kv) {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn close_abandoned(
     w: &World,
     by: &str,

@@ -3692,7 +3692,10 @@ fn run_pass(env: &RunEnv, args: &RunArgs, facts: &Mutex<Facts>) -> i32 {
     let rc = run_pass_in(&env, args, facts, Some(&executor));
     if executor.recoverable && executor.was_unreachable() {
         let _ = fs::create_dir_all(&results).and_then(|()| {
-            fs::write(results.join(crate::executor::UNAVAILABLE_FILE), &executor.round)
+            fs::write(
+                results.join(crate::executor::UNAVAILABLE_FILE),
+                &executor.round,
+            )
         });
     }
     rc
@@ -3751,7 +3754,10 @@ fn run_pass_in(
             return 2;
         }
     };
-    let held = match executor.filter(|ex| ex.recoverable).map(|ex| ex.holds_pass()) {
+    let held = match executor
+        .filter(|ex| ex.recoverable)
+        .map(|ex| ex.holds_pass())
+    {
         Some(Err(e)) => {
             eprintln!("round-vm run: {e}");
             return 2;
