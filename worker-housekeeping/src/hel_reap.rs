@@ -205,3 +205,17 @@ pub fn terminal_prune(real: &hel::real::Real, root: &str) -> Result<String, Stri
         Ok(format!("pruned {root}"))
     })
 }
+
+#[cfg(test)]
+mod tests {
+
+    #[test_id(tr8hv2n)]
+    #[test]
+    fn the_stale_reaper_wakes_on_the_records_a_holder_is_read_from() {
+        assert_eq!(
+            deciders::hel_reap_stale::HOLDER_RECORDS,
+            hel::reap::HOLDER_RECORDS,
+            "a record that holds a tree must wake the row, and no other record may"
+        );
+    }
+}

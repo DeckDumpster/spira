@@ -1,9 +1,5 @@
 stream = "task.hel.reap_stale"
 
-[period]
-duty = "backstop"
-why = "a worktree goes stale by idling, which nothing announces: a pass runs when none has run for the period"
-
 [pools]
 "hel.reap_stale.observe" = "store"
 "hel.reap_stale.destroy_worktree" = "git"

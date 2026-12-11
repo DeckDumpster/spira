@@ -620,6 +620,12 @@ fn resolve<S: crate::Settings>(
                     .flat_map(|d| crate::dirs::subdirs(d))
                     .map(|d| d.join(name)),
             ),
+            Watch::EachDirFileUnder(r, under, name) => out.extend(
+                root(r)
+                    .iter()
+                    .flat_map(|d| crate::dirs::subdirs(&d.join(under)))
+                    .map(|d| d.join(name)),
+            ),
             Watch::PathOrTreeTo {
                 key,
                 root: r,

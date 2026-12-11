@@ -6,7 +6,7 @@
 use std::collections::BTreeMap;
 
 use decider::{
-    Arg, Ask, Asked, Decider, Decision, Effect, Event, Facts, Input, Outcome, Request, Row, Values,
+    Arg, Ask, Asked, Decider, Decision, Effect, Event, Facts, Input, Outcome, Request, Root, Row, Values,
     Watch,
 };
 use serde::{Deserialize, Serialize};
@@ -29,6 +29,10 @@ pub const KEYS: &[&str] = &[
     "SPIRA_REAPLOG",
     "SPIRA_RELEASE",
 ];
+
+/// The holder records whose writing or removal wakes the row; `hel::reap::HOLDER_RECORDS` is the
+/// list a holder is read from.
+pub const HOLDER_RECORDS: [&str; 3] = ["dwarf-*.pid", "hold-*.pid", "hold-*.unit"];
 
 /// The fact of the lifecycle rows of the listed trees' beads.
 pub const STATES: &str = "states";
@@ -133,7 +137,7 @@ pub struct Destroy {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Config {
-    /// The cadence: the least gap between two wakes, and the period.
+    /// The least gap between two wakes.
     pub every_ms: u64,
     pub idle_secs: Result<u64, String>,
 }
@@ -168,8 +172,8 @@ fn probe(input: &ObserveIn) -> Effect {
 }
 
 /// The earliest moment a tree the pass kept becomes removable: the end of its idle window, or the
-/// merged grace at which its merge can first be judged; a tree a holder holds is looked at again a
-/// cadence on.
+/// merged grace at which its merge can first be judged. A held tree arms no time: its holder's end
+/// wakes the row.
 pub fn due(
     config: &Config,
     snap: &Snapshot,
@@ -185,7 +189,6 @@ pub fn due(
         |secs: u64| due = Some(due.map_or(now_ms + secs * 1000, |d| d.min(now_ms + secs * 1000)));
     for t in snap.repos.iter().flat_map(|r| r.worktrees.iter()) {
         if t.holder.is_some() {
-            at(config.every_ms / 1000);
             continue;
         }
         let state = rows.get(&t.id).map(|s| finished_as(s));
@@ -423,14 +426,18 @@ impl Decider for Decide {
     type Config = Config;
 
     const ROWS: &'static [Row] = &[Row::Field("phase"), Row::Field("ids")];
-    const WATCHES: &'static [Watch] = &[Watch::Worktrees, Watch::RepoMap];
+    const WATCHES: &'static [Watch] = &[
+        Watch::Worktrees,
+        Watch::RepoMap,
+        Watch::File(Root::Run, HOLDER_RECORDS[0]),
+        Watch::File(Root::Run, HOLDER_RECORDS[1]),
+        Watch::File(Root::Run, HOLDER_RECORDS[2]),
+        Watch::EachDirFileUnder(Root::Run, "worktree", ".spira-keep"),
+    ];
+    const UNITS: &'static [&'static str] = &["*"];
     const TOPICS: &'static [&'static str] = &["ref/@land", "world/state"];
 
     fn min_gap_ms(config: &Config) -> u64 {
-        config.every_ms
-    }
-
-    fn period_ms(config: &Config) -> u64 {
         config.every_ms
     }
 

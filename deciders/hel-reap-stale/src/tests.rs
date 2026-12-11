@@ -336,14 +336,13 @@ fn reaping_without_pass() -> Carry {
 
 #[test_id(tm5qwfk)]
 #[test]
-fn a_cadence_that_is_not_a_positive_number_of_seconds_is_a_period_of_zero_which_refuses_the_decider(
+fn a_cadence_that_is_not_a_positive_number_of_seconds_is_a_minimum_gap_of_zero(
 ) {
     let values = Values::of(
         KEYS.iter()
             .map(|k| (*k, if *k == CADENCE_KEY { "0" } else { "10" })),
     );
-    assert_eq!(Decide::period_ms(&Decide::configure(&values).unwrap()), 0);
-    assert_eq!(Decide::period_ms(&config()), 600_000);
+    assert_eq!(Decide::min_gap_ms(&Decide::configure(&values).unwrap()), 0);
     assert_eq!(Decide::min_gap_ms(&config()), 600_000);
 }
 
@@ -453,14 +452,11 @@ fn the_next_look_is_when_the_soonest_kept_tree_becomes_removable() {
 
 #[test_id(tt9320c)]
 #[test]
-fn a_held_tree_is_looked_at_again_a_cadence_on_and_a_finished_or_halted_one_never() {
+fn a_held_tree_arms_no_time_and_a_finished_or_halted_one_never() {
     let mut held = tree("h", 0);
     held.holder = Some("keep marker".into());
     let none = BTreeMap::new();
-    assert_eq!(
-        due(&config(), &snapshot(vec![held]), &none, NOW),
-        Some(NOW + 600_000)
-    );
+    assert_eq!(due(&config(), &snapshot(vec![held]), &none, NOW), None);
     let done: BTreeMap<String, String> = [("d".to_string(), "DONE".to_string())].into();
     assert_eq!(
         due(&config(), &snapshot(vec![tree("d", 0)]), &done, NOW),

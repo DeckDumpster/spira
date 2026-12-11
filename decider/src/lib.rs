@@ -556,6 +556,8 @@ pub enum Watch {
     },
     /// The file of this name in each directory directly under the root.
     EachDirFile(Root, &'static str),
+    /// The file of this name in each directory directly under `<root>/<under>`.
+    EachDirFileUnder(Root, &'static str, &'static str),
     /// The directory at the path the declared config key holds, else the one under the root, and
     /// the directories below it down to this many levels.
     PathOrTreeTo {
