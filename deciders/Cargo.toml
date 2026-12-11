@@ -22,7 +22,7 @@ path = "tests/it/main.rs"
 required-features = ["integration"]
 
 [features]
-integration = ["batcher-pure/integration", "reconciler-pure/integration", "cut-limits/integration", "incident-pure/integration", "round-codes/integration", "task-names/integration", "unit-model/integration", "spira-test-id/integration", "conditions/integration", "nonwork-pure/integration", "decider/integration", "drafts/integration", "runtime/integration", "runtime-host/integration", "task-kernel/integration", "testkit/integration", "task-declaration/integration", "sim/integration", "tower-readings/integration", "watcher-pure/integration", "source-watchers/integration", "runtime-watchers/integration", "spira-pub/integration", "lifecycle/integration", "spira-store/integration"]
+integration = ["batcher-pure/integration", "reconciler-pure/integration", "cut-limits/integration", "incident-pure/integration", "round-codes/integration", "task-names/integration", "unit-model/integration", "spira-test-id/integration", "conditions/integration", "nonwork-pure/integration", "decider/integration", "drafts/integration", "runtime/integration", "runtime-host/integration", "task-kernel/integration", "testkit/integration", "task-declaration/integration", "sim/integration", "tower-readings/integration", "watcher-pure/integration", "source-watchers/integration", "runtime-watchers/integration", "spira-pub/integration", "lifecycle/integration", "spira-store/integration", "spira-config/integration"]
 
 [dependencies]
 reconciler-pure = { path = "../reconciler-pure" }
@@ -50,6 +50,7 @@ sim = { path = "../sim" }
 spira-pub = { path = "../spira-pub" }
 spira-store = { path = "../spira-store" }
 source-watchers = { path = "../source-watchers" }
+spira-config = { path = "../spira-config" }
 spira-test-id = { path = "../spira-test-id" }
 task-declaration = { path = "../task-declaration" }
 task-kernel = { path = "../task-kernel" }

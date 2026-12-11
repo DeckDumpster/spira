@@ -1258,6 +1258,78 @@ mod tests {
         );
     }
 
+    #[test_id(t8kj62y)]
+    #[test]
+    fn the_product_stewards_row_charts_each_measure_over_the_series_that_carries_it() {
+        let dash: serde_json::Value = serde_json::from_str(include_str!(
+            "../../spira/metrics/grafana/dashboards/product-stewards.json"
+        ))
+        .unwrap();
+        let panels = dash["panels"].as_array().unwrap();
+        assert_eq!(
+            (&panels[0]["type"], &panels[0]["title"]),
+            (&"row".into(), &"Product stewards".into())
+        );
+        let verdicts = "spira_steward_verdicts";
+        let seconds = "spira_steward_pass_seconds";
+        for (title, reads, goal) in [
+            (
+                "draft passes by verdict",
+                &[verdicts, "pass=\"draft\"", "verdict"][..],
+                None,
+            ),
+            (
+                "change passes by verdict",
+                &[verdicts, "pass=\"change\"", "verdict"],
+                None,
+            ),
+            ("returns overruled", &["spira_steward_overrules"], None),
+            (
+                "landed user-facing changes with and without captures",
+                &["spira_steward_landed", "captures"],
+                None,
+            ),
+            (
+                "minutes a draft pass added to an item (goal 3)",
+                &[seconds, "pass=\"draft\"", "/ 60"],
+                Some(3),
+            ),
+            (
+                "minutes a change pass added to an item (goal 10)",
+                &[seconds, "pass=\"change\"", "/ 60"],
+                Some(10),
+            ),
+            (
+                "drafts that added a mechanism, by what already existed",
+                &[verdicts, "adds_mechanism=\"yes\"", "existing"],
+                None,
+            ),
+        ] {
+            let panel = panels
+                .iter()
+                .find(|p| p["title"] == title)
+                .unwrap_or_else(|| panic!("no panel {title:?}"));
+            let expr = panel["targets"][0]["expr"].as_str().unwrap();
+            for part in reads
+                .iter()
+                .chain(&["by (product", "product=~\"$product\""])
+            {
+                assert!(expr.contains(part), "{title}: {part}: {expr}");
+            }
+            let line = &panel["fieldConfig"]["defaults"];
+            assert_eq!(
+                line["thresholds"]["steps"][1]["value"].as_u64(),
+                goal,
+                "{title}"
+            );
+            assert_eq!(
+                line["custom"]["thresholdsStyle"]["mode"] == "line",
+                goal.is_some(),
+                "{title}"
+            );
+        }
+    }
+
     #[test_id(tyobx53)]
     #[test]
     fn a_settled_sink_yields_the_push_a_run_made_and_none_when_it_made_none() {
