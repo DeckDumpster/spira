@@ -442,7 +442,7 @@ pub fn skuld_drafted(
         })
     });
     if let Some((draft, next)) = past_end {
-        return Err(format!("the body runs past its draft's end into another note: the `### Draft: {title}` note on {request} ends at line {} of the body, before `{}`; cut the body there, at its `Open:` line; {how}", draft.trim().lines().count(), next.trim_end()));
+        return Err(format!("the body runs past its draft's end into another note: the `### Draft: {title}` note on {request} ends at line {} of the body, before `{}`; cut the body there, at its `Open:` line, or file again without --body-file to take the draft from {request}; {how}", draft.trim().lines().count(), next.trim_end()));
     }
     let held = after.iter().any(|rest| {
         let rest = rest.trim_start();
@@ -477,6 +477,38 @@ pub fn skuld_drafted(
         None if !drafts.is_empty() => format!("the `### Draft: {title}` line on {request} has no blank line after it, so no draft is read under it; {}; {how}", titles_held(&notes)),
         None => format!("no `### Draft: {title}` note on {request}; {}; {how}", titles_held(&notes)),
     })
+}
+
+/// The text of the last draft headed `title` in `notes`, as `skuld_drafted` holds it: through its
+/// `Open:` line when it has one, else to the draft's end. The refusal says what is held.
+pub fn draft_to_file(title: &str, request: &str, notes: &str) -> Result<String, String> {
+    let notes = notes.replace("\r\n", "\n");
+    let title = title.trim();
+    let held = |why: &str| {
+        format!(
+            "{why}; {}; file it with --body-file or ask Skuld for it",
+            titles_held(&notes)
+        )
+    };
+    let Some((survivor, start)) = headed(&notes, title).last() else {
+        return Err(held(&format!("no `### Draft: {title}` note on {request}")));
+    };
+    if survivor.is_some() {
+        return Err(held(&format!("the last note titled {title:?} on {request} is an amendment, so there is no draft of it to file")));
+    }
+    let Some(start) = start else {
+        return Err(held(&format!("the `### Draft: {title}` line on {request} has no blank line after it, so no draft is read under it")));
+    };
+    let rest = &notes[start..];
+    let (end, open) = note_end(rest, true, 0);
+    let end = end + open.map_or(0, |o| o.len());
+    let text = rest[..end].trim();
+    if text.is_empty() {
+        return Err(held(&format!(
+            "the `### Draft: {title}` note on {request} has no text"
+        )));
+    }
+    Ok(text.to_string())
 }
 
 /// How a held draft and a filed body that do not match differ: both lengths in bytes, then the

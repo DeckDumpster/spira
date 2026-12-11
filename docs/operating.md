@@ -107,6 +107,10 @@ the text names another repository, and, for a builder bead filed by the Concierg
 `--drafted-by`. If the content was written and the row was not, the message ends with the repair,
 `spira-lc create-bead <id> --ready`.
 
+A Concierge builder filing with `--drafted-by` and no `--body-file` takes its body from the request: the last
+draft of the title, through its `Open:` line, so the Concierge need not work out where a draft ends. A title
+whose last note is an amendment, or that the request does not hold, files nothing.
+
 Three more flags shape a work bead. `--parent <id>` files it under a parent bead. `--stack-after <id>` says it
 builds on another bead's unlanded work. `--target "<metric> <op> <value>"` writes a `Target:` line into the
 body; such a bead can only be submitted with a verdict on the target (`work submit --met`,
