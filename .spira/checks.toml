@@ -6,6 +6,13 @@ run = 'cargo clippy --config profile.dev.incremental=false --config build.warnin
 budget_ms = 900000
 
 [[check]]
+name = "format"
+# Applies the declared formatter (.spira/format.toml) to the files the branch changed; `work` commits
+# what it changed, so the row never fails for formatting.
+run = "bash spira/format-apply.sh branch refs/heads/local/main --fix"
+budget_ms = 300000
+
+[[check]]
 name = "plain-build"
 # The build fence of gate.steps, run here: default features, non-test targets, the changed crates
 # and their dependents. Clippy's `integration` and test targets hide what only a plain build sees.

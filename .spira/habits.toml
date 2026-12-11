@@ -1,10 +1,4 @@
 [[habit]]
-name = "rustfmt"
-glob = "**/*.rs"
-run = "rustfmt --check --edition 2021 {file}"
-budget_ms = 1500
-
-[[habit]]
 name = "complexity"
 glob = "**/*.rs"
 run = "rust-code-analysis-cli -m -O json -p {file}"

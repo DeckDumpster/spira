@@ -127,12 +127,13 @@ book, writes the session settings that register two pre-tool hooks
 
 ### `.spira/`
 
-Two files that describe this repository to the harness's own checking tools.
+Three files that describe this repository to the harness's own checking tools.
 
 | File | Content | Read by |
 |---|---|---|
-| `checks.toml` | `[[check]]` rows a dwarf runs before submitting: `clippy --fix` over the affected crates, `plain-build` (`spira/build-fence.sh`) and `gate lint-run`. A row with `--fix` runs first and `work` commits what it changed. Each has a command and a time budget. The fences of `gate.steps` are added to these rows by `work`, not listed here. | `work` |
-| `habits.toml` | `[[habit]]` rows run per edited file by glob (`rustfmt --check`, a complexity measure, `shellcheck`, traceability). | `habits` |
+| `checks.toml` | `[[check]]` rows a dwarf runs before submitting: `clippy --fix` over the affected crates, `format` (applies the declared formatter to the files the branch changed), `plain-build` (`spira/build-fence.sh`) and `gate lint-run`. A row with `--fix` runs first and `work` commits what it changed. Each has a command and a time budget. The fences of `gate.steps` are added to these rows by `work`, not listed here. | `work` |
+| `format.toml` | The formatter the repository declares: a `glob` and the `run` command (`cargo fmt --all` at the pinned toolchain). `spira/format-apply.sh` applies it to the staged files in the pre-commit hook and, as the `format` row, to the files a branch changed; a repository without the file commits as staged. | `spira/hooks/pre-commit`, `work` |
+| `habits.toml` | `[[habit]]` rows run per edited file by glob (a complexity measure, `shellcheck`, traceability). | `habits` |
 
 ### `.config/`
 
