@@ -505,6 +505,9 @@ pub enum Watch {
     PathList(&'static str),
     /// The directory `<root>/<under>` and the directories below it down to this many levels.
     UnderTo(Root, &'static str, usize),
+    /// The path under each configuration directory of each persona's Claude account, and the
+    /// directories below it down to this many levels.
+    PersonaTreeTo(&'static str, usize),
     /// `<root>/<under>/<n>` for each `n` below the number the declared config key holds.
     Numbered(Root, &'static str, &'static str),
     /// The file or directory at this path under `$HOME`.

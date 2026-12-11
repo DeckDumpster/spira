@@ -483,6 +483,7 @@ dependencies = [
  "runtime-watchers",
  "serde",
  "serde_json",
+ "sha2",
  "sim",
  "source-watchers",
  "spira-pub",
@@ -4206,15 +4207,20 @@ dependencies = [
 name = "worker-housekeeping"
 version = "0.1.0"
 dependencies = [
+ "ctx-meter",
  "deciders",
  "hel",
+ "inotify",
  "install",
+ "libc",
  "mail",
  "ports",
  "reclaim",
+ "ring",
  "runtime",
  "serde",
  "serde_json",
+ "sha2",
  "spira-config",
  "spira-otel",
  "spira-pub",

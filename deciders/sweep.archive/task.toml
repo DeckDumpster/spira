@@ -1,0 +1,4 @@
+name = "sweep.archive"
+mode = "act"
+effects = ["sweep.archive.observe", "sweep.archive.store", "sweep.archive.index", "sweep.archive.reclaim"]
+keys = ["SPIRA_RUNTIME_SWEEP_ARCHIVE_SECS", "SPIRA_ARCHIVE", "SPIRA_TOKEN_PROJECTS", "SPIRA_RUN", "SPIRA_TOKEN_WINDOW_H"]

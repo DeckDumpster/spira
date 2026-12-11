@@ -514,6 +514,23 @@ fn resolve<S: crate::Settings>(
                     .iter()
                     .flat_map(|d| crate::dirs::dirs_to_depth(&d.join(under), depth)),
             ),
+            Watch::PersonaTreeTo(under, depth) => {
+                let personas = spira_config::process::spec()
+                    .and_then(|spec| spira_config::load(std::path::Path::new(&spec)))
+                    .map(|doc| doc.persona)
+                    .unwrap_or_default();
+                let roots: std::collections::BTreeSet<PathBuf> = personas
+                    .iter()
+                    .filter(|(rune, _)| !rune.is_empty() && !rune.contains('/'))
+                    .flat_map(|(_, p)| p.claude_config_dirs())
+                    .map(|d| d.join(under))
+                    .collect();
+                out.extend(
+                    roots
+                        .iter()
+                        .flat_map(|d| crate::dirs::dirs_to_depth(d, depth)),
+                );
+            }
             Watch::File(r, path) => out.extend(root(r).map(|d| d.join(path))),
             Watch::Path(key) => out.extend(keyed(key)),
             Watch::PathUnder(key, under) => out.extend(keyed(key).map(|d| d.join(under))),
@@ -1753,6 +1770,30 @@ mod tests {
         let refused =
             std::panic::catch_unwind(|| declared_keys::<Scripted<First>>("t", &["A_KEY"]));
         assert!(refused.is_err(), "every key it reads is among those a declaration must name");
+    }
+
+    struct Personas;
+
+    impl Plan for Personas {
+        const WATCHES: &'static [Watch] = &[Watch::PersonaTreeTo("projects", 1)];
+    }
+
+    #[test_id(temoifp)]
+    #[test]
+    fn a_path_under_each_persona_configuration_directory_is_watched_with_the_directories_below_it() {
+        let dir = testkit::TempDir::new("decide-persona");
+        let account = dir.path().join("account");
+        std::fs::create_dir_all(account.join("projects/p1")).unwrap();
+        let doc = include_str!("../../spira/testlib/complete.toml").replacen(
+            "[persona.batcher]\n",
+            &format!("[persona.batcher]\nclaude_config_dir = {:?}\n", account.display().to_string()),
+            1,
+        );
+        let toml = dir.path().join("personas.toml");
+        std::fs::write(&toml, doc).unwrap();
+        let _env = testkit::env(&[("SPIRA_TOML", Some(toml.to_str().unwrap()))]);
+        let files = resolve(<Personas as Plan>::WATCHES, &crate::fixture::Pins::of(&[]), None);
+        assert_eq!(files, [account.join("projects"), account.join("projects/p1")]);
     }
 
     struct Listed;

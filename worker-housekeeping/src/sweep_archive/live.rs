@@ -19,7 +19,7 @@ use inotify::{EventMask, Inotify, WatchMask};
 use serde::{Deserialize, Serialize};
 
 use super::archive::{self, Paths};
-use super::{IndexRow, Snapshot, Source, WorktreeDir, PASS_MAX};
+use deciders::sweep_archive::{retired, IndexRow, Snapshot, Source, WorktreeDir, PASS_MAX};
 
 /// How long after its last write a transcript is still looked at when the runtime starts.
 pub const LIVE_SECS: u64 = 24 * 3600;
@@ -557,7 +557,7 @@ impl Sweeper {
         for (key, w) in self
             .worktrees
             .iter_mut()
-            .filter(|(_, w)| archive::retired(&w.name, &prefix, &live))
+            .filter(|(_, w)| retired(&w.name, &prefix, &live))
         {
             if !archive::is_dir(&w.dir) {
                 gone.push(key.clone());
