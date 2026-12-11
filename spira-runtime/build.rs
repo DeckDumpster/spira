@@ -55,10 +55,7 @@ fn main() {
     out.push_str("];\n\n");
 
     let groups: BTreeSet<&str> = declared.iter().filter_map(|d| d.group_type()).collect();
-    let rows: BTreeSet<(&str, &str)> = declared
-        .iter()
-        .filter_map(|d| d.row_parts().map(|(c, m)| (c, m)))
-        .collect();
+    let rows: BTreeSet<(&str, &str)> = declared.iter().filter_map(|d| d.row_parts()).collect();
     out.push_str("pub static GROUPS: &[&[Task]] = &[\n");
     for g in &groups {
         writeln!(out, "    {g}::<Settings, Effects>::TASKS,").unwrap();
