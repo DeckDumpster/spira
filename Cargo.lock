@@ -2063,7 +2063,6 @@ dependencies = [
  "spira-otel",
  "spira-pub",
  "spira-store",
- "spira-submission",
  "spira-test-id",
  "store-view",
  "task-kernel",
@@ -2550,6 +2549,29 @@ dependencies = [
 ]
 
 [[package]]
+name = "source-submission"
+version = "0.1.0"
+dependencies = [
+ "deciders",
+ "libc",
+ "mail",
+ "release",
+ "runtime",
+ "runtime-host",
+ "serde",
+ "serde_json",
+ "sim",
+ "spira-config",
+ "spira-otel",
+ "spira-submission",
+ "spira-test-id",
+ "task-kernel",
+ "testkit",
+ "tokio",
+ "tokio-rustls",
+]
+
+[[package]]
 name = "source-tower"
 version = "0.1.0"
 dependencies = [
@@ -2784,7 +2806,6 @@ dependencies = [
  "task-declaration",
  "task-kernel",
  "tasks-landing",
- "tasks-sentinel",
  "tasks-sweeps",
  "tasks-watch",
  "testkit",
@@ -2816,7 +2837,6 @@ dependencies = [
  "spira-test-id",
  "task-kernel",
  "tasks-landing",
- "tasks-sentinel",
  "test-registry",
  "testkit",
  "toml",
@@ -3135,45 +3155,6 @@ dependencies = [
  "task-declaration",
  "task-kernel",
  "testkit",
-]
-
-[[package]]
-name = "tasks-sentinel"
-version = "0.1.0"
-dependencies = [
- "bead",
- "cockpit-collect",
- "decider",
- "deciders",
- "dwarf",
- "gate-worker",
- "hel",
- "landing-pass",
- "libc",
- "lifecycle",
- "mail",
- "queue",
- "round-vm",
- "runtime",
- "runtime-host",
- "sentinel",
- "serde",
- "serde_json",
- "sift",
- "spira-claim",
- "spira-config",
- "spira-pub",
- "spira-store",
- "spira-submission",
- "spira-test-id",
- "store-view",
- "system-paths",
- "task-declaration",
- "task-kernel",
- "testenv",
- "testkit",
- "tsd",
- "watchtower",
 ]
 
 [[package]]
@@ -4052,6 +4033,7 @@ dependencies = [
  "deciders",
  "forge",
  "gate",
+ "gate-worker",
  "incident",
  "install",
  "landing-pass",
@@ -4065,6 +4047,7 @@ dependencies = [
  "runtime-host",
  "serde",
  "serde_json",
+ "sift",
  "spira-config",
  "spira-otel",
  "spira-pub",
@@ -4075,7 +4058,6 @@ dependencies = [
  "store-view",
  "task-kernel",
  "tasks-landing",
- "tasks-sentinel",
  "tasks-sweeps",
  "tasks-watch",
  "testenv",
@@ -4103,7 +4085,6 @@ dependencies = [
  "spira-test-id",
  "task-kernel",
  "tasks-landing",
- "tasks-sentinel",
  "tasks-watch",
  "testkit",
  "toml",
@@ -4115,22 +4096,27 @@ name = "worker-host"
 version = "0.1.0"
 dependencies = [
  "bead",
+ "cockpit-collect",
  "decider",
  "deciders",
  "dwarf",
  "filings-collect",
  "groomer",
  "incident",
+ "libc",
  "mail",
  "mimir-trigger",
+ "queue",
  "reconciler",
  "reconciler-engine",
  "reconciler-flow",
  "release",
  "runtime",
  "runtime-host",
+ "sentinel",
  "serde",
  "serde_json",
+ "spira-claim",
  "spira-config",
  "spira-otel",
  "spira-pub",
@@ -4140,13 +4126,14 @@ dependencies = [
  "state-store-sqlite",
  "store-view",
  "task-kernel",
- "tasks-sentinel",
  "tasks-sweeps",
  "tasks-watch",
  "testkit",
  "toml",
  "tsd",
  "tsd-lifecycle-export",
+ "unit-model",
+ "watchtower",
 ]
 
 [[package]]
@@ -4155,8 +4142,10 @@ version = "0.1.0"
 dependencies = [
  "deciders",
  "hel",
+ "libc",
  "ports",
  "runtime",
+ "runtime-host",
  "serde",
  "serde_json",
  "spira-config",
@@ -4166,8 +4155,8 @@ dependencies = [
  "spira-test-id",
  "store-view",
  "task-kernel",
- "tasks-sentinel",
  "tasks-sweeps",
+ "testenv",
  "testkit",
 ]
 
@@ -4197,10 +4186,10 @@ dependencies = [
  "spira-runtime",
  "spira-store",
  "spira-sub",
+ "spira-submission",
  "spira-test-id",
  "system-paths",
  "task-kernel",
- "tasks-sentinel",
  "testkit",
  "toml",
 ]

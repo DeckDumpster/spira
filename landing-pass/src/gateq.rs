@@ -326,6 +326,25 @@ impl GateQueue {
         gone
     }
 
+    /// Take a bead's gate out of the queue: its queued jobs are dropped, and a claimed one is
+    /// asked to end `NO_VERDICT cancelled`. `Err` when a claimed job cannot be cancelled yet.
+    pub fn withdraw_bead(&self, bead: &str, why: &str) -> Result<String, String> {
+        let held: Vec<(Where, Job)> = self
+            .pending()
+            .into_iter()
+            .filter(|(_, j)| j.bead == bead)
+            .collect();
+        let dropped = held
+            .iter()
+            .filter(|(w, j)| *w == Where::Inbox && self.withdraw(&j.repo, &j.branch, &j.tip))
+            .count();
+        if !held.iter().any(|(w, _)| *w == Where::Claimed) {
+            return Ok(format!("{dropped} queued job(s) dropped, none running"));
+        }
+        let run = self.root.parent().unwrap_or(&self.root);
+        gate::machine::request_cancel(run, &gate::machine::id_for(bead, ""), why).map(|said| format!("{dropped} dropped; {said}"))
+    }
+
     /// The verdict for this branch at this tip, left in place for the pass that will judge it.
     pub fn peek_done(&self, repo: &str, branch: &str, tip: &str) -> Option<Done> {
         self.read_done(repo, branch, tip).map(|(_, d)| d)
@@ -691,6 +710,46 @@ mod tests {
         )
     }
 
+    fn recorded_run(run: &Path, bead: &str) {
+        let mut r = gate::machine::Run::new(bead, "spira/x", "spira");
+        r.record(gate::machine::GateState::Queued, "q", 1).unwrap();
+        gate::machine::save(run, &r).unwrap();
+    }
+
+    #[test_id(tn0mjoe)]
+    #[test]
+    fn withdrawing_a_bead_drops_its_queued_job_and_says_so_and_leaves_other_beads_alone() {
+        let d = tmpdir("withdraw-queued");
+        let (q, said) = heard(GateQueue::new(&d).with_gate(""));
+        q.enqueue(&Job::new("r", "spira/sp-a", "sp-a", "t1", false)).unwrap();
+        q.enqueue(&Job::new("r", "spira/sp-b", "sp-b", "t1", false)).unwrap();
+        q.withdraw_bead("sp-a", "sent back").unwrap();
+        let left: Vec<String> = q.queued().into_iter().map(|j| j.bead).collect();
+        assert_eq!(left, ["sp-b"]);
+        let dropped = said
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|(t, p)| t == "gate/r/sp-a" && p["phase"] == "dropped")
+            .count();
+        assert_eq!(dropped, 1);
+    }
+
+    #[test_id(tj9q59y)]
+    #[test]
+    fn withdrawing_a_bead_whose_job_is_claimed_asks_its_gate_to_cancel_and_one_not_yet_running_is_refused() {
+        let d = tmpdir("withdraw-claimed");
+        let q = GateQueue::new(&d).with_gate("");
+        q.enqueue(&Job::new("r", "spira/sp-a", "sp-a", "t1", false)).unwrap();
+        q.claim(0).unwrap();
+        let early = q.withdraw_bead("sp-a", "sent back").unwrap_err();
+        assert!(early.contains("no gate run"), "{early}");
+        assert!(!gate::machine::cancel_requested(&d, "sp-a"));
+        recorded_run(&d, "sp-a");
+        q.withdraw_bead("sp-a", "sent back").unwrap();
+        assert!(gate::machine::cancel_requested(&d, "sp-a"));
+    }
+
     #[test_id(tqzddao)]
     #[test]
     fn each_move_of_a_job_is_said_as_its_phase_and_a_verdict_keeps_the_trials_fields() {
@@ -881,6 +940,27 @@ mod tests {
         assert_eq!(h.bead, "sp-a");
         assert_eq!(h.reason, "gate: no verdict twice on t1 (build-stall)");
         assert_eq!(q.find("r", "spira/sp-a", "t1"), Some(Where::Done));
+    }
+
+    #[test_id(tma2aks)]
+    #[test]
+    fn a_gate_cancelled_twice_at_one_tip_is_filed_both_times_and_never_holds_the_bead() {
+        let d = tmpdir("settle-cancelled");
+        let q = GateQueue::new(&d);
+        let out = "gate: VERDICT=NO_VERDICT reason=cancelled branch=spira/sp-a repo=r suite=-\n";
+        for _ in 0..3 {
+            q.enqueue(&Job::new("r", "spira/sp-a", "sp-a", "t1", false)).unwrap();
+            let claimed = q.claim(0).unwrap();
+            let cancelled = Done {
+                job: claimed,
+                run: GateRun::parse(crate::model::GATE_NOVERDICT, out.into()),
+                started_ms: 1,
+                finished_ms: 2,
+                gate: String::new(),
+            };
+            assert!(matches!(q.settle(0, &cancelled).unwrap(), Settled::Filed));
+            assert!(q.take_done("r", "spira/sp-a", "t1").is_some());
+        }
     }
 
     #[test_id(tg4blt7)]

@@ -34,8 +34,8 @@ fn check() -> Result<(), String> {
 }
 
 fn main() {
-    if std::env::args().nth(1).as_deref() == Some(tasks_sentinel::acts::REFLECT_VERB) {
-        let ids = tasks_sentinel::acts::reflect_ids(std::env::args().skip(2));
+    if std::env::args().nth(1).as_deref() == Some(sentinel::reflect::VERB) {
+        let ids = sentinel::reflect::ids_of(std::env::args().skip(2));
         match sentinel::reflect::run(&ids) {
             Ok(log) => print!("{log}"),
             Err(e) => {
@@ -181,14 +181,16 @@ async fn serve(
     .map_err(|e| e.to_string())??;
     let engine = engine.with_forge_repos(repos.clone());
     let (tx, rx) = mpsc::channel(SUBMIT_QUEUE);
-    let _sources = hosted
-        .sources(
-            &settings,
-            &|k: &str| spira_config::process::cfg(k),
-            store,
-            repos,
-        )?
-        .start(tx.clone());
+    let mut sources = hosted.sources(
+        &settings,
+        &|k: &str| spira_config::process::cfg(k),
+        store,
+        repos,
+    )?;
+    for resident in programs.iter().flat_map(|p| p.sources()) {
+        sources.register(resident).map_err(|e| e.to_string())?;
+    }
+    let _sources = sources.start(tx.clone());
     let repin = Arc::new(runtime_host::repin::Repin::new(
         &spira_runtime::groups::COMPOSITION,
         settings.clone(),
@@ -206,7 +208,7 @@ async fn serve(
     )
     .with_repin(repin.clone())
     .with_waits(tasks_landing::waits_of)
-    .with_verb(Arc::new(tasks_sentinel::status_verbs::answer))
+    .with_verb(Arc::new(spira_runtime::status_verbs::answer))
     .with_forge_catchup(hosted.catchup.status.clone())
     .with_programs(programs.clone());
     runtime_host::status::spawn_control(&settings.host.control_socket, control)?;

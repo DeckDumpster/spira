@@ -57,7 +57,7 @@ message or a timer it set itself; the channel wakes on a transcript write.
    guards, and files an *ask*: a bead that tracks the question. The message lands in the operator's maildir.
 2. The runtime's mail task publishes each unread message on `mail/<mailbox>/<id>`, so sessions that
    subscribe (the Concierge subscribes to its own mailbox) are told through the bus.
-3. The operator replies from a mail client. The client submits over SMTP to the `submission` source, which
+3. The operator replies from a mail client. The client submits over SMTP to the `source-submission` program, which
    uses `spira-submission`'s protocol rules and hands the message to `mail`'s `sendmail` path. That delivers
    the reply to the asker's mailbox and marks the original replied.
 4. The mail task runs `mail`'s reconcile steps: note the answer on the ask and on the work bead, close the
@@ -141,7 +141,7 @@ publisher's absence blinds which subscription.
   channel plugin and creates the operator's mailbox.
 - From [stores](stores.md) and [lifecycle](lifecycle.md): the content door for statute and runbook keys and
   for bead notes; lifecycle verbs to file, close and answer asks and to lift ask holds; the topic record.
-- From [runtime](runtime.md) and [runtime tasks](runtime-tasks.md): the `submission` source that hosts the
+- From [runtime](runtime.md) and [runtime tasks](runtime-tasks.md): the `source-submission` program that holds the
   SMTP listener, and the tasks that provision it, reconcile mail, publish unread mail and lint the shelf.
 - From [foundations](foundations.md): bounded child processes, virtual time, and metrics.
 - A running broker. Publishers and subscribers tolerate its absence and recover without a restart, but

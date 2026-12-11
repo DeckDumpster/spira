@@ -104,7 +104,7 @@ impl Rig {
     fn turn(&self, effects: &Effects, cpu: f64) {
         psi_file(self.psi.path(), "cpu", cpu);
         psi_file(self.psi.path(), "io", 0.0);
-        let spec = EffectSpec::keyed(tasks_sentinel::acts::HOST_SECTION, "k", "{}", 1_000);
+        let spec = EffectSpec::keyed(deciders::host_checks_wire::HOST_SECTION, "k", "{}", 1_000);
         effects.run("k", &spec).unwrap();
     }
 }

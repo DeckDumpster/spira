@@ -6,8 +6,11 @@
 #[macro_use]
 extern crate spira_test_id;
 
+pub mod acts;
 pub mod asks_verify;
+pub mod attempts;
 pub mod backup_age;
+pub mod claim_fact;
 pub mod bead_sweep;
 pub mod content_close;
 pub mod design_pages;
@@ -26,6 +29,7 @@ pub mod incident_probe;
 pub mod off_box;
 pub mod persona_ops;
 pub mod run;
+pub mod sentinel_call;
 pub mod store_unit;
 pub mod triggers;
 pub mod unit_usage;

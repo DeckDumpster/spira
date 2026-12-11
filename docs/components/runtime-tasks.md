@@ -9,7 +9,7 @@ writes, which library crate holds its logic, and what happens when it fails.
 ## What a task is
 
 A task is one row of type `task_kernel::Task`, declared by the group crate that owns its logic
-(`tasks-sentinel`, `runtime-watchers` and the rest). No file lists every task: the
+(`runtime-watchers` and the rest). No file lists every task: the
 service composes the groups it depends on, and a row declares everything the host needs to know about
 the task without running it:
 
@@ -153,7 +153,7 @@ Each group crate declares its own rows in its `TASKS` list; the service composes
 | Letter | Group crate | Shared kit |
 |---|---|---|
 | `CORE` | `runtime-watchers`: the service's own watchers; its `checks` module holds the engine checks (`heartbeat`, `topic-feed`, `wake-audit`), which are no task | `runtime-watchers/src/` |
-| `a` | `tasks-sentinel`, `tasks-landing`: dispatch, gating, rounds, landing | `task-kernel`'s `akit.rs` |
+| `a` | `tasks-landing`: dispatch, gating, rounds, landing | `task-kernel`'s `akit.rs` |
 | `c` | `tasks-sweeps` | `task-kernel`'s `kit.rs` |
 | `d` | `tasks-watch`: watcher and alarm timers | `task-kernel`'s `pattern.rs` |
 | `f` | the fleet and intake tasks, each a decider under `deciders/` | `task-kernel`'s `flow.rs` |
@@ -179,11 +179,18 @@ Sources are not rows. Each is a `runtime::sources::Source` that the host registe
 (`runtime-host/src/sources/mod.rs`) and that submits events from outside the engine. None runs under
 virtual time, where a scripted source stands in.
 
+The SMTP submission listener is not among them: it is the source program `source-submission`, which
+the scheduler starts, keeps running and speaks to over the program's socket. It delivers each
+accepted message into the mailboxes and publishes `submission.accepted` (the client hears `250` only
+once the scheduler has journaled it, `451` otherwise) and `submission.refused` on the `submission`
+stream; no task subscribes to either. It is dormant when its address, certificate, key, password or
+sender is empty. `submission-provision`'s reload is a message to that program, answered with where it
+listens or why it is dormant; it fails naming `source-submission` while the program is not running.
+
 | Source | Backend | Event and consumers |
 |---|---|---|
 | `mail.arrived` | File watches on `new/` and `cur/` of every mailbox named in `SPIRA_MAIL_READERS`; one catch-up submit per mailbox with unread mail at start | `mail.arrived` on `mail/<mailbox>`; heard by the tasks that declare it |
 | `unit.ran` | The unit manager's completions: the user service manager over its bus, or the child-process backend | `unit.ran`; heard by every task that starts a unit |
-| `submission` | A TLS mail-submission listener on the scheduler's loop, dormant when its address, certificate, key, password or sender is empty; delivers through the `mail` crate | `submission/<message id>`; no task subscribes to it |
 | `store.changed` | The control store's watch feed | Keeps the in-process store views current and wakes rows by their declared prefixes |
 | `margin.changed` | A long-poll on the review reader's change feed; dormant while `SPIRA_MARGIN_URL` is empty | `margin.changed`; heard by the task that declares it |
 | `topic.changed` | One MQTT subscription to the broker for every filter a row declares (`topics`); dormant while no row declares one. The broker says each retained value again at every subscribe | `topic.changed`, each running the rows whose filters select its topic, the message in `Ctx::delivered`; `topic.feed`, heard by the task that declares it |

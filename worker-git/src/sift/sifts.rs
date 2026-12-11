@@ -623,50 +623,6 @@ pub fn fetch_repo_base(
     fetch_base(refs, &find_repo(reg, name, local)?)
 }
 
-/// Supersedes `id` by `keeper` through the store's close.
-pub fn lc_supersede(lc: &LcClient, id: &str, keeper: &str) -> Result<(), String> {
-    let reason = format!("Sift: identical patch (patch-id) to {keeper}.");
-    let r = lc
-        .call_stdin(
-            &[
-                "close",
-                id,
-                "--reason-file",
-                "-",
-                "--actor",
-                "sift",
-                "--superseded-by",
-                keeper,
-            ],
-            &reason,
-        )
-        .map_err(|e| format!("spira-lc close {id}: {e}"))?;
-    match r.code {
-        0 => Ok(()),
-        code => Err(format!("spira-lc close {id} exited {code}: {}", r.text())),
-    }
-}
-
-/// The evidence a send-back stands on, written on the bead's notes through the store's `work`
-/// door (`work <id> note -`, the text on stdin).
-pub fn lc_note(lc: &LcClient, id: &str, text: &str) -> Result<(), String> {
-    if text.trim().is_empty() {
-        return Err(format!(
-            "sift: {id} has no evidence to write; not sent back"
-        ));
-    }
-    let r = lc
-        .call_stdin(&["work", id, "note", "-"], text)
-        .map_err(|e| format!("spira-lc work {id} note: {e}"))?;
-    match r.code {
-        0 => Ok(()),
-        code => Err(format!(
-            "spira-lc work {id} note exited {code}: {}",
-            r.text()
-        )),
-    }
-}
-
 #[cfg(test)]
 mod decision_tests {
     use super::*;

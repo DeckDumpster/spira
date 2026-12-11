@@ -1,0 +1,6 @@
+stream = "task.sentinel-call"
+
+[pools]
+"sentinel-call.observe" = "store"
+"sentinel-call.unit_start" = "unit"
+"sentinel-call.preempt" = "unit"

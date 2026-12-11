@@ -57,7 +57,7 @@ impl EffectRunner for Effects {
             } else {
                 self.watch_track(&spec.input);
             }
-            if spec.name == tasks_sentinel::acts::HOST_SECTION {
+            if spec.name == deciders::host_checks_wire::HOST_SECTION {
                 self.pressure_band();
             }
             if let Some((task, open)) = runtime_host::pr_topics::tracked_in(spec) {

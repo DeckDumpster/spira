@@ -1,5 +1,5 @@
 use super::*;
-use decider::Facts;
+use decider::{Facts, STORE_CALL};
 
 const NOW: u64 = 9_000;
 
@@ -103,6 +103,21 @@ fn asked(d: &Decision<Carry>) -> Vec<(&str, &str)> {
             _ => None,
         })
         .collect()
+}
+
+/// The store call of the note a send-back waits on, as the scheduler hands it back in an answer.
+fn note_call(id: &str) -> String {
+    serde_json::json!({ "argv": ["work", id, "note", "-"], "body": "evidence" }).to_string()
+}
+
+/// The id and text of the one note the decider asked the store for.
+fn note_write(d: &Decision<Carry>) -> Write {
+    let input = input_of(d, STORE_CALL);
+    Write {
+        id: decider::store_argv(input).unwrap()[1].clone(),
+        text: decider::store_body(input).unwrap(),
+        ..Write::default()
+    }
 }
 
 fn names(d: &Decision<Carry>) -> Vec<&str> {
@@ -360,12 +375,19 @@ fn two_candidates_with_one_patch_supersede_the_later_by_id_under_the_earlier() {
     twins.candidates.get_mut("b").unwrap().patch_id = Some("patch0".into());
     let d = observed(&snap(twins), &Carry::default());
     assert!(
-        asked(&d).contains(&(SUPERSEDE, "b:superseded-by:a")),
+        asked(&d).contains(&(STORE_CALL, "b:superseded-by:a")),
         "{:?}",
         d.effects
     );
-    let w: Write = serde_json::from_str(input_of(&d, SUPERSEDE)).unwrap();
-    assert_eq!((w.id.as_str(), w.keeper.as_str()), ("b", "a"));
+    let argv = decider::store_argv(input_of(&d, STORE_CALL)).unwrap();
+    assert_eq!(
+        argv,
+        ["close", "b", "--reason-file", "-", "--actor", "sift", "--superseded-by", "a"]
+    );
+    assert_eq!(
+        decider::store_body(input_of(&d, STORE_CALL)).as_deref(),
+        Some("Sift: identical patch (patch-id) to a.")
+    );
     assert!(!asked(&d)
         .iter()
         .any(|(n, k)| *n == RECORD_PASS && k.starts_with("b:")));
@@ -386,7 +408,7 @@ fn a_duplicate_of_an_open_round_member_is_superseded_under_that_member() {
     );
     let d = observed(&snap(round), &Carry::default());
     assert!(
-        asked(&d).contains(&(SUPERSEDE, "z:superseded-by:a0")),
+        asked(&d).contains(&(STORE_CALL, "z:superseded-by:a0")),
         "{:?}",
         d.effects
     );
@@ -472,8 +494,8 @@ fn only_a_manual_or_operator_hold_leaves_a_bead_in_the_screen() {
 #[test]
 fn a_candidate_stacked_on_a_prerequisite_in_rework_is_noted_and_its_send_back_waits_for_the_note() {
     let d = observed(&snap(conflicting()), &Carry::default());
-    assert_eq!(asked(&d), [(NOTE, "a:t1:note")]);
-    let w: Write = serde_json::from_str(input_of(&d, NOTE)).unwrap();
+    assert_eq!(asked(&d), [(STORE_CALL, "a:t1:note")]);
+    let w: Write = note_write(&d);
     assert!(w.text.contains("pre"), "{}", w.text);
     let held = &d.carry.pending["a:t1:note"];
     assert_eq!(
@@ -500,14 +522,9 @@ fn a_candidate_stacked_on_a_prerequisite_in_rework_is_noted_and_its_send_back_wa
 #[test]
 fn the_send_back_is_made_only_after_its_note_succeeded() {
     let waiting = observed(&snap(conflicting()), &Carry::default()).carry;
-    let note = serde_json::to_string(&Write {
-        id: "a".into(),
-        tip: "t1".into(),
-        ..Write::default()
-    })
-    .unwrap();
+    let note = note_call("a");
     let d = turn(
-        answered(NOTE, &note, Answer::Succeeded("noted a".into())),
+        answered(STORE_CALL, &note, Answer::Succeeded("noted a".into())),
         &waiting,
     );
     assert_eq!(asked(&d), [(SEND_BACK, "a:t1:GateRed")]);
@@ -519,14 +536,9 @@ fn the_send_back_is_made_only_after_its_note_succeeded() {
 #[test]
 fn a_note_that_failed_holds_the_send_back_back_and_records_the_failure() {
     let waiting = observed(&snap(conflicting()), &Carry::default()).carry;
-    let note = serde_json::to_string(&Write {
-        id: "a".into(),
-        tip: "t1".into(),
-        ..Write::default()
-    })
-    .unwrap();
+    let note = note_call("a");
     let failed = turn(
-        answered(NOTE, &note, Answer::Failed("store down".into())),
+        answered(STORE_CALL, &note, Answer::Failed("store down".into())),
         &waiting,
     );
     assert!(failed.effects.is_empty());
@@ -537,7 +549,7 @@ fn a_note_that_failed_holds_the_send_back_back_and_records_the_failure() {
     );
     let slow = turn(
         answered(
-            NOTE,
+            STORE_CALL,
             &note,
             Answer::TimedOut {
                 lost_at_restart: false,
@@ -551,7 +563,7 @@ fn a_note_that_failed_holds_the_send_back_back_and_records_the_failure() {
     );
     let lost = turn(
         answered(
-            NOTE,
+            STORE_CALL,
             &note,
             Answer::TimedOut {
                 lost_at_restart: true,
@@ -610,7 +622,7 @@ fn a_send_back_that_ended_settles_its_attempt_as_applied_or_failed() {
 fn a_send_back_already_attempted_at_the_same_tip_and_base_is_not_made_again() {
     let first = observed(&snap(conflicting()), &Carry::default()).carry;
     let first_effects = observed(&snap(conflicting()), &Carry::default());
-    assert_eq!(names(&first_effects), [NOTE]);
+    assert_eq!(names(&first_effects), [STORE_CALL]);
     let again = observed(&snap(conflicting()), &first);
     assert!(again.effects.is_empty(), "{:?}", again.effects);
     assert_eq!(again.carry.sent, first.sent);
@@ -624,7 +636,7 @@ fn a_new_base_makes_the_send_back_attemptable_again() {
     let mut moved = conflicting();
     moved.candidates.get_mut("a").unwrap().base = "base2".into();
     let d = observed(&snap(moved), &first);
-    assert!(names(&d).contains(&NOTE), "{:?}", d.effects);
+    assert!(names(&d).contains(&STORE_CALL), "{:?}", d.effects);
 }
 
 #[test_id(tp7zd4n)]
@@ -668,8 +680,8 @@ fn an_identity_gap_or_a_refused_identity_check_is_sent_back_like_any_other_findi
     let mut gap = repo(&[("a", "t1")]);
     gap.candidates.get_mut("a").unwrap().identity_gap = Some("names a person".into());
     let d = observed(&snap(gap), &Carry::default());
-    assert_eq!(names(&d), [NOTE]);
-    let w: Write = serde_json::from_str(input_of(&d, NOTE)).unwrap();
+    assert_eq!(names(&d), [STORE_CALL]);
+    let w: Write = note_write(&d);
     assert!(
         w.text.contains("[policy-violation] names a person"),
         "{}",
@@ -678,7 +690,7 @@ fn an_identity_gap_or_a_refused_identity_check_is_sent_back_like_any_other_findi
     let mut refused = repo(&[("a", "t1")]);
     refused.candidates.get_mut("a").unwrap().identity_error = Some("a page is unreadable".into());
     let d = observed(&snap(refused), &Carry::default());
-    let w: Write = serde_json::from_str(input_of(&d, NOTE)).unwrap();
+    let w: Write = note_write(&d);
     assert!(
         w.text
             .contains("identity check refused: a page is unreadable"),
@@ -695,7 +707,7 @@ fn a_bead_that_declares_a_target_with_no_verdict_is_sent_back_for_it() {
         .items
         .insert("a".into(), "Target: wall < 10 s\nnothing else".into());
     let d = observed(&snap(targeted), &Carry::default());
-    let w: Write = serde_json::from_str(input_of(&d, NOTE)).unwrap();
+    let w: Write = note_write(&d);
     assert!(
         w.text.contains("declares target [wall < 10 s]"),
         "{}",
