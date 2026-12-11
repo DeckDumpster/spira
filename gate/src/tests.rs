@@ -3578,7 +3578,7 @@ fn a_unit_gate_on_a_decider_path_still_tests_the_simulation() {
 
 #[test_id(tfre20v)]
 #[test]
-fn a_narrowed_unit_gate_still_tests_the_crates_that_drive_a_changed_task_crate() {
+fn a_unit_gate_tests_the_crates_that_drive_a_changed_task_crate_and_every_other_dependent() {
     let f = unit_fake(&["tasks-batcher/src/lib.rs", "wide/src/lib.rs"]);
     f.put_var("SPIRA_GATE_UNIT_MAX_CRATES", "1");
     let meta = metadata_json(&[
@@ -3599,19 +3599,9 @@ fn a_narrowed_unit_gate_still_tests_the_crates_that_drive_a_changed_task_crate()
     assert_eq!(f.run(), PASS, "{}", f.stderr());
     let cmds = f.cmds.borrow().join("\n");
     assert!(cmds.contains("-p driver"), "{cmds}");
-    assert!(!cmds.contains("-p bystander"), "{cmds}");
-    assert!(!cmds.contains("-p wide-user"), "{cmds}");
-    let err = f.stderr();
-    let left = err
-        .lines()
-        .find(|l| l.contains("not tested here (the round tests them)"))
-        .and_then(|l| l.split("(the round tests them)").nth(1))
-        .unwrap_or_else(|| panic!("{err}"));
-    assert!(!left.contains("driver"), "{left}");
-    assert!(
-        left.contains("bystander") && left.contains("wide-user"),
-        "{left}"
-    );
+    assert!(cmds.contains("-p bystander"), "{cmds}");
+    assert!(cmds.contains("-p wide-user"), "{cmds}");
+    assert!(!f.stderr().contains("not tested here"), "{}", f.stderr());
 }
 
 #[test_id(t4jq2iu)]

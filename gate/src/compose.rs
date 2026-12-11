@@ -470,25 +470,6 @@ fn declares_reaching(touched: &BTreeSet<String>, members: &[Member], reached: &s
     })
 }
 
-/// The members that depend directly on a touched crate that declares a task or decider and whose
-/// integration tests call it: the cap never drops them.
-fn drivers_of_declaring(touched: &BTreeSet<String>, members: &[Member]) -> Vec<String> {
-    let declaring = |t: &&String| {
-        members
-            .iter()
-            .any(|m| &m.name == *t && m.deps.iter().any(|d| d == DECLARATION))
-    };
-    let touched_declaring: Vec<&String> = touched.iter().filter(declaring).collect();
-    members
-        .iter()
-        .filter(|m| {
-            m.deps.iter().any(|d| touched_declaring.contains(&d))
-                && m.drives.iter().any(|d| touched_declaring.contains(&d))
-        })
-        .map(|m| m.name.clone())
-        .collect()
-}
-
 fn unit_of(
     mut touched: BTreeSet<String>,
     readers: BTreeSet<String>,
@@ -507,12 +488,6 @@ fn unit_of(
     if declares_reaching(&touched, members, SIM) && !crates.iter().any(|c| c == SIM) {
         crates.push(SIM.into());
         crates.sort();
-    }
-    for d in drivers_of_declaring(&touched, members) {
-        if !crates.contains(&d) {
-            crates.push(d);
-            crates.sort();
-        }
     }
     let read_check =
         declares_reaching(&touched, members, RUNTIME) && !crates.iter().any(|c| c == RUNTIME);
@@ -1578,46 +1553,23 @@ mod tests {
 
     #[test_id(tt26gpp)]
     #[test]
-    fn a_change_to_a_declaring_crate_keeps_the_members_that_drive_it_whatever_the_cap() {
+    fn a_change_to_a_declaring_crate_selects_the_members_that_drive_it() {
         let mut w = sim_ws();
-        for (name, driven) in [
-            ("d00", "deciders"),
-            ("d01", "spira-config"),
-            ("queue", "spira-config"),
-        ] {
+        for (name, driven) in [("d00", "deciders"), ("d01", "spira-config")] {
             w.iter_mut().find(|m| m.name == name).unwrap().drives = vec![driven.into()];
         }
-        let at = |mode, path: &str, cap| {
-            let c = compose(
+        for mode in [GateMode::Unit, GateMode::Fences] {
+            let Composition::Unit { crates, .. } = compose(
                 mode,
-                &Forces {
-                    unit_cap: Some(cap),
-                    ..Forces::default()
-                },
-                &ch(&[path]),
+                &Forces::default(),
+                &ch(&["deciders/hold/src/lib.rs"]),
                 Ok(&w),
-            );
-            let Composition::Unit {
-                crates, dropped, ..
-            } = c
-            else {
+            ) else {
                 panic!("not unit")
             };
-            (crates, dropped)
-        };
-        for mode in [GateMode::Unit, GateMode::Fences] {
-            let (crates, dropped) = at(mode, "deciders/hold/src/lib.rs", 1);
-            assert!(crates.contains(&"d00".to_string()), "{crates:?}");
-            assert!(!dropped.contains(&"d00".to_string()), "{dropped:?}");
-            assert!(
-                !crates.contains(&"d01".to_string()) && dropped.contains(&"d01".to_string()),
-                "a dependent whose tests call another crate is dropped: {crates:?}"
-            );
-            let (crates, dropped) = at(mode, "spira-config/src/lib.rs", 1);
-            assert_eq!(crates, v(&["spira-config"]), "declares no task");
-            assert_eq!(dropped, v(&["queue"]));
-            let (crates, dropped) = at(mode, "deciders/hold/src/lib.rs", 100);
-            assert!(crates.contains(&"d01".to_string()) && dropped.is_empty());
+            for d in ["d00", "d01"] {
+                assert!(crates.contains(&d.to_string()), "{d}: {crates:?}");
+            }
         }
     }
 
