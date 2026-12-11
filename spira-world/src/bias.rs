@@ -30,13 +30,6 @@ pub fn parse(args: &[String]) -> Result<Cmd, String> {
     }
 }
 
-/// The identity of the session running the command, as the `work` client names the actor it sends.
-pub fn actor(var: impl Fn(&str) -> Option<String>) -> String {
-    var("SPIRA_RUNE")
-        .or_else(|| var("SPIRA_WORK_ACTOR"))
-        .unwrap_or_else(|| "dwarf".to_string())
-}
-
 /// What `show` prints: a line per rule in order, then `rest`, then who set it and when.
 pub fn render(bias: Option<&Bias>) -> Vec<String> {
     let Some(b) = bias else {
@@ -111,27 +104,9 @@ mod tests {
             parse(&words(&["set", "label:a"])),
             Ok(Cmd::Set(words(&["label:a"])))
         );
-        assert_eq!(parse(&words(&["show"])), Ok(Cmd::Show));
-        assert_eq!(parse(&words(&["clear"])), Ok(Cmd::Clear));
-        assert!(parse(&words(&["show", "x"])).is_err());
-    }
-
-    #[test_id(t4aejxj)]
-    #[test]
-    fn the_setter_is_the_session_identity_as_the_work_client_takes_it() {
-        let env = |pairs: &'static [(&str, &str)]| {
-            move |k: &str| {
-                pairs
-                    .iter()
-                    .find(|(n, _)| *n == k)
-                    .map(|(_, v)| v.to_string())
-            }
-        };
-        assert_eq!(
-            actor(env(&[("SPIRA_RUNE", "builder"), ("SPIRA_WORK_ACTOR", "w")])),
-            "builder"
-        );
-        assert_eq!(actor(env(&[("SPIRA_WORK_ACTOR", "w")])), "w");
-        assert_eq!(actor(env(&[])), "dwarf");
+        let line = |l: &str| words(&l.split(' ').collect::<Vec<_>>());
+        assert_eq!(parse(&line("show")), Ok(Cmd::Show));
+        assert_eq!(parse(&line("clear")), Ok(Cmd::Clear));
+        assert!(parse(&line("show x")).is_err());
     }
 }

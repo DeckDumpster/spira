@@ -577,6 +577,12 @@ pub const GUARD_VARS: &[&str] = &[
     "BEAD_STATUTE_CONSIDERED",
     "BEAD_CONTRACT_CONSIDERED",
 ];
+/// The identity of the session running this process, as the `work` client names the actor it sends.
+pub fn session_actor() -> String {
+    std::env::var("SPIRA_RUNE")
+        .or_else(|_| std::env::var("SPIRA_WORK_ACTOR"))
+        .unwrap_or_else(|_| "dwarf".to_string())
+}
 /// Every `SPIRA_CZAR_STAGE_<CLASS>` is a guard variable.
 pub const GUARD_PREFIX: &str = "SPIRA_CZAR_STAGE_";
 

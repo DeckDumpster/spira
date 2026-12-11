@@ -7,7 +7,7 @@ use spira_world::bias::{self, Cmd};
 fn run(args: &[String]) -> Result<Vec<String>, (i32, String)> {
     let cmd = bias::parse(args).map_err(|e| (64, e))?;
     let client = LcClient::configured().map_err(|e| (1, e))?;
-    let actor = bias::actor(|k| std::env::var(k).ok());
+    let actor = spira_store::lc_call::session_actor();
     match cmd {
         Cmd::Show => bias::show(&client),
         Cmd::Set(rules) => bias::set(&client, &rules, &actor).and_then(|()| bias::show(&client)),
