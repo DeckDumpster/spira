@@ -115,10 +115,10 @@ async fn serve(
     };
     let max_sleep = notifier.max_sleep();
     let debug = spira_config::process::cfg("SPIRA_RUNTIME_LOG_DEBUG")? == "1";
-    let cap_mb: u64 = spira_config::process::cfg_parse("SPIRA_RUNTIME_LOG_CAP_MB")?;
-    let keep: usize = spira_config::process::cfg_parse("SPIRA_RUNTIME_LOG_KEEP")?;
-    let logs = spira_otel::logs::LogSink::new(settings.host.otel_dir(), "spira-runtime")
-        .capped(cap_mb.max(1).saturating_mul(1 << 20), keep);
+    let logs = spira_otel::logs::LogSink::new(
+        &spira_config::process::cfg("SPIRA_OTEL_COLLECTOR_ENDPOINT")?,
+        "spira-runtime",
+    );
     let clock = Arc::new(WallClock);
     let units = runtime::units::from_value_for_start(clock.clone(), Some(&settings.host.units))
         .map_err(|e| format!("unit manager: {e}"))?;

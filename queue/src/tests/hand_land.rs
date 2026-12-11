@@ -200,11 +200,10 @@ fn subvert_voids_the_round_with_the_cause_lands_and_hands_the_members_back() {
         abandon.contains(" by=concierge reason=cause=hand-landing"),
         "the event itself names the hand landing's actor: {log}"
     );
-    let recs = spira_otel::logs::read_all(&spira_otel::dir_of(&t.s().run), "queue");
+    let recs = t.round_events();
     assert!(
-        recs.iter().any(|r| r
-            .iter()
-            .any(|(k, v)| k == "by" && v["stringValue"] == "concierge")),
+        recs.iter()
+            .any(|r| r.attr("by") == Some(&spira_otel::logs::Attr::Str("concierge".into()))),
         "{recs:?}"
     );
     assert!(
@@ -1188,7 +1187,7 @@ fn a_landed_hand_landing_pushes_one_seconds_sample_for_its_repo_and_a_refused_on
 fn a_hand_landing_prints_and_logs_no_line_holding_the_backup_secret() {
     let (t, _keep) = needs_a_release_world();
     assert_eq!(hand_land(&t, &["--round", "subvert"]), 0, "{}", t.err());
-    let recs = spira_otel::logs::read_all(&spira_otel::dir_of(&t.s().run), "queue");
+    let recs = t.round_events();
     for (what, text) in [
         ("out", t.out()),
         ("err", t.err()),

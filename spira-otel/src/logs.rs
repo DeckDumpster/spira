@@ -1,10 +1,9 @@
-//! One OTLP log record per unit of work, appended as one `ExportLogsServiceRequest` JSON line to
-//! `<dir>/<service>.logs.<UTC date>.jsonl`, which the Collector's `otlpjsonfile` receiver ships. The attributes are an open set the caller supplies; nothing here names a key.
+//! One OTLP log record per unit of work, sent to the local Collector over OTLP/HTTP from a bounded
+//! queue. The attributes are an open set the caller supplies; nothing here names a key.
 
-use std::fs;
-use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{sync_channel, SyncSender, TrySendError};
+use std::sync::{Arc, Mutex, Once};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use opentelemetry_proto::tonic::collector::logs::v1::ExportLogsServiceRequest;
@@ -16,13 +15,6 @@ use opentelemetry_proto::tonic::resource::v1::Resource;
 use prost::Message;
 
 use crate::push::{Bounds, Lost, Push};
-
-static DROPPED: AtomicU64 = AtomicU64::new(0);
-
-/// Records lost to a write error since this process started.
-pub fn dropped() -> u64 {
-    DROPPED.load(Ordering::Relaxed)
-}
 
 static QUEUE_DROPPED: AtomicU64 = AtomicU64::new(0);
 
@@ -79,68 +71,67 @@ impl Attr {
     }
 }
 
-pub struct LogSink {
-    dir: PathBuf,
-    service: String,
-    cap: Option<Cap>,
+/// What a sink waits at process exit for its queued records to reach the Collector.
+const EXIT_BOUND: Duration = Duration::from_secs(2);
+const SINK_DEADLINE: Duration = Duration::from_secs(2);
+const SINK_QUEUE: usize = 4096;
+
+type Pushes = Vec<((String, String), Arc<LogPush>)>;
+
+static PUSHES: Mutex<Pushes> = Mutex::new(Vec::new());
+static EXIT_HOOK: Once = Once::new();
+
+extern "C" fn drain_at_exit() {
+    drain(EXIT_BOUND);
 }
 
-#[derive(Clone, Copy)]
-struct Cap {
-    bytes: u64,
-    keep: usize,
+/// The process's one push queue for this endpoint and service; `None` where the endpoint is empty.
+fn push_for(endpoint: &str, service: &str) -> Option<Arc<LogPush>> {
+    let endpoint = endpoint.trim();
+    if endpoint.is_empty() {
+        return None;
+    }
+    EXIT_HOOK.call_once(|| {
+        // SAFETY: `drain_at_exit` is an `extern "C" fn()` that touches only statics.
+        unsafe { libc::atexit(drain_at_exit) };
+    });
+    let mut all = PUSHES.lock().unwrap_or_else(|e| e.into_inner());
+    let key = (endpoint.to_string(), service.to_string());
+    if let Some((_, p)) = all.iter().find(|(k, _)| *k == key) {
+        return Some(p.clone());
+    }
+    let p = Arc::new(LogPush::new(endpoint, service, SINK_DEADLINE, SINK_QUEUE));
+    all.push((key, p.clone()));
+    Some(p)
+}
+
+/// Waits at most `bound` for every record a sink has queued to be delivered or dropped. A process
+/// that emits and ends calls it last; the exit of one that does not calls it with a bound of its own.
+pub fn drain(bound: Duration) {
+    let all: Vec<_> = PUSHES
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .iter()
+        .map(|(_, p)| p.clone())
+        .collect();
+    let end = std::time::Instant::now() + bound;
+    for p in all {
+        p.flush(end.saturating_duration_since(std::time::Instant::now()));
+    }
+}
+
+/// Sends records for one service to the Collector at `endpoint`; an empty endpoint sends nothing.
+pub struct LogSink {
+    endpoint: String,
+    service: String,
 }
 
 impl LogSink {
-    pub fn new(dir: impl Into<PathBuf>, service: &str) -> LogSink {
+    pub fn new(endpoint: &str, service: &str) -> LogSink {
         LogSink {
-            dir: dir.into(),
+            endpoint: endpoint.to_string(),
             service: service.to_string(),
-            cap: None,
         }
-    }
-
-    /// Rotates the live file once it holds `bytes`, and keeps at most `keep` files of this service in all.
-    pub fn capped(mut self, bytes: u64, keep: usize) -> LogSink {
-        self.cap = Some(Cap {
-            bytes,
-            keep: keep.max(1),
-        });
-        self
-    }
-
-    fn rotate(&self, live: &std::path::Path, cap: Cap) -> std::io::Result<()> {
-        let numbered = |n: usize| PathBuf::from(format!("{}.{n}", live.display()));
-        let len = fs::metadata(live).map(|m| m.len());
-        if len.as_ref().is_ok_and(|n| *n < cap.bytes) {
-            return Ok(());
-        }
-        if len.is_ok() {
-            for n in (1..cap.keep).rev() {
-                if numbered(n).exists() {
-                    fs::rename(numbered(n), numbered(n + 1))?;
-                }
-            }
-            fs::rename(live, numbered(1))?;
-        }
-        let prefix = format!("{}.logs.", self.service);
-        let mut files: Vec<_> = fs::read_dir(&self.dir)?
-            .flatten()
-            .filter_map(|e| {
-                let name = e.file_name().to_string_lossy().into_owned();
-                let (day, n) = name.strip_prefix(&prefix)?.split_once(".jsonl")?;
-                Some((
-                    std::cmp::Reverse(day.to_string()),
-                    n.trim_start_matches('.').parse::<usize>().unwrap_or(0),
-                    e.path(),
-                ))
-            })
-            .collect();
-        files.sort();
-        for (_, _, old) in files.into_iter().skip(cap.keep - 1) {
-            let _ = fs::remove_file(old);
-        }
-        Ok(())
     }
 
     /// Moves the writes to one thread behind a queue of `cap` records.
@@ -165,7 +156,7 @@ impl LogSink {
                 }) = rx.recv()
                 {
                     if write {
-                        let lost = queue_dropped() + dropped();
+                        let lost = queue_dropped() + push_failed();
                         attrs.push((
                             "telemetry.dropped".into(),
                             Attr::Int(i64::try_from(lost).unwrap_or(i64::MAX)),
@@ -184,53 +175,36 @@ impl LogSink {
         }
     }
 
-    /// Appends one record; a failure is counted, never returned.
+    /// Queues one record at the current time; never blocks, and a record lost is counted.
     pub fn emit(&self, body: &str, attrs: &[(String, Attr)]) {
-        if self.write(body, attrs, SystemTime::now()).is_err() {
-            DROPPED.fetch_add(1, Ordering::Relaxed);
-        }
+        self.write(body, attrs, SystemTime::now());
     }
 
-    pub fn write(
-        &self,
-        body: &str,
-        attrs: &[(String, Attr)],
-        now: SystemTime,
-    ) -> std::io::Result<()> {
-        let mut line =
-            serde_json::to_vec(&self.request(body, attrs, now)).map_err(std::io::Error::other)?;
-        line.push(b'\n');
-        fs::create_dir_all(&self.dir)?;
-        let path = self.dir.join(format!(
-            "{}.logs.{}.jsonl",
-            self.service,
-            crate::utc_date(now)
-        ));
-        if let Some(cap) = self.cap {
-            self.rotate(&path, cap)?;
+    pub fn write(&self, body: &str, attrs: &[(String, Attr)], now: SystemTime) {
+        if let Some(push) = push_for(&self.endpoint, &self.service) {
+            push.emit_at(body, attrs, now);
         }
-        ports::Fs::append(&ports::RealFs, &path, &line)
     }
+}
 
-    pub fn request(
-        &self,
-        body: &str,
-        attrs: &[(String, Attr)],
-        now: SystemTime,
-    ) -> ExportLogsServiceRequest {
-        let t = now
-            .duration_since(UNIX_EPOCH)
-            .unwrap_or(Duration::ZERO)
-            .as_nanos() as u64;
-        let attributes = attrs
-            .iter()
-            .map(|(k, v)| KeyValue {
-                key: k.clone(),
-                value: Some(any(v.value())),
-            })
-            .collect();
-        export(&self.service, vec![record(body, attributes, t)])
-    }
+fn request(
+    service: &str,
+    body: &str,
+    attrs: &[(String, Attr)],
+    now: SystemTime,
+) -> ExportLogsServiceRequest {
+    let t = now
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or(Duration::ZERO)
+        .as_nanos() as u64;
+    let attributes = attrs
+        .iter()
+        .map(|(k, v)| KeyValue {
+            key: k.clone(),
+            value: Some(any(v.value())),
+        })
+        .collect();
+    export(service, vec![record(body, attributes, t)])
 }
 
 /// One info record at `time_unix_nano`.
@@ -284,6 +258,7 @@ impl LogQueue {
         if let Some(w) = self.writer {
             let _ = w.join();
         }
+        drain(EXIT_BOUND);
     }
 
     pub fn emit(&self, body: &str, attrs: &[(String, Attr)]) {
@@ -346,11 +321,21 @@ impl LogPush {
     }
 
     pub fn emit(&self, body: &str, attrs: &[(String, Attr)]) {
+        self.emit_at(body, attrs, SystemTime::now());
+    }
+
+    pub fn emit_at(&self, body: &str, attrs: &[(String, Attr)], at: SystemTime) {
         let Some(queue) = &self.queue else { return };
-        let request =
-            LogSink::new(PathBuf::new(), &self.service).request(body, attrs, SystemTime::now());
+        let request = request(&self.service, body, attrs, at);
         let len = request.encoded_len();
         queue.emit(request, len);
+    }
+
+    /// Returns once what is queued has been sent or dropped, or `bound` passes.
+    pub fn flush(&self, bound: Duration) {
+        if let Some(queue) = &self.queue {
+            queue.flush(bound);
+        }
     }
 
     /// Stops taking records, waits at most `bound` for the queue to drain, and returns how many
@@ -379,51 +364,6 @@ fn merged(requests: Vec<ExportLogsServiceRequest>) -> Option<ExportLogsServiceRe
     })
 }
 
-/// Reads back every record a sink wrote into `dir` for `service`: the fixture collector of a test.
-pub fn read_all(dir: &std::path::Path, service: &str) -> Vec<Vec<(String, serde_json::Value)>> {
-    let prefix = format!("{service}.logs.");
-    let mut out = vec![];
-    let Ok(entries) = fs::read_dir(dir) else {
-        return out;
-    };
-    let mut names: Vec<_> = entries
-        .flatten()
-        .map(|e| e.path())
-        .filter(|p| {
-            p.file_name()
-                .is_some_and(|n| n.to_string_lossy().starts_with(&prefix))
-        })
-        .collect();
-    names.sort();
-    for p in names {
-        for line in fs::read_to_string(p).unwrap_or_default().lines() {
-            let Ok(v) = serde_json::from_str::<serde_json::Value>(line) else {
-                continue;
-            };
-            for rl in v["resourceLogs"].as_array().into_iter().flatten() {
-                for sl in rl["scopeLogs"].as_array().into_iter().flatten() {
-                    for r in sl["logRecords"].as_array().into_iter().flatten() {
-                        out.push(
-                            r["attributes"]
-                                .as_array()
-                                .into_iter()
-                                .flatten()
-                                .map(|a| {
-                                    (
-                                        a["key"].as_str().unwrap_or_default().to_string(),
-                                        a["value"].clone(),
-                                    )
-                                })
-                                .collect(),
-                        );
-                    }
-                }
-            }
-        }
-    }
-    out
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -449,8 +389,8 @@ mod tests {
     #[test_id(tuzwc75)]
     #[test]
     fn a_record_carries_every_attribute_it_was_given_with_its_type() {
-        let d = testkit::TempDir::new("otel-logs");
-        let s = LogSink::new(d.path(), "svc");
+        let fake = crate::fixture::Collector::start();
+        let s = LogSink::new(fake.addr(), "svc");
         s.write(
             "dispatch",
             &[
@@ -459,103 +399,26 @@ mod tests {
                 ("e".into(), Attr::Bool(true)),
             ],
             SystemTime::now(),
-        )
-        .unwrap();
-        let r = read_all(d.path(), "svc");
+        );
+        drain(CAP);
+        let r = fake.events();
         assert_eq!(r.len(), 1);
-        let get = |k: &str| {
-            r[0].iter()
-                .find(|(n, _)| n == k)
-                .map(|(_, v)| v.clone())
-                .unwrap()
-        };
-        assert_eq!(get("a.b")["intValue"], "3");
-        assert_eq!(get("c")["arrayValue"]["values"][0]["stringValue"], "x");
-        assert_eq!(get("e")["boolValue"], true);
-        assert!(
-            read_all(d.path(), "other").is_empty(),
-            "positive control: another service reads nothing"
-        );
-    }
-
-    fn files(d: &std::path::Path) -> Vec<String> {
-        let mut v: Vec<String> = fs::read_dir(d)
-            .unwrap()
-            .flatten()
-            .map(|e| e.file_name().to_string_lossy().into_owned())
-            .collect();
-        v.sort();
-        v
-    }
-
-    #[test_id(tm16tef)]
-    #[test]
-    fn the_live_file_rotates_at_the_cap_and_only_keep_files_remain() {
-        let d = testkit::TempDir::new("otel-logs-cap");
-        let s = LogSink::new(d.path(), "svc").capped(600, 3);
-        let now = SystemTime::now();
-        let line = s.request("x", &[], now);
-        let one = serde_json::to_vec(&line).unwrap().len() as u64 + 1;
-        assert!(
-            one < 600 && one * 2 >= 600 - one,
-            "a record is a fraction of the cap"
-        );
-        for _ in 0..40 {
-            s.write("x", &[], now).unwrap();
-        }
-        let day = crate::utc_date(now);
         assert_eq!(
-            files(d.path()),
-            vec![
-                format!("svc.logs.{day}.jsonl"),
-                format!("svc.logs.{day}.jsonl.1"),
-                format!("svc.logs.{day}.jsonl.2")
-            ]
+            (r[0].service.as_str(), r[0].body.as_str()),
+            ("svc", "dispatch")
         );
-        for f in files(d.path()) {
-            assert!(
-                fs::metadata(d.path().join(f)).unwrap().len() < 600 + one,
-                "no file passes the cap by more than a record"
-            );
-        }
+        assert_eq!(r[0].attr("a.b"), Some(&Attr::Int(3)));
+        assert_eq!(r[0].attr("c"), Some(&Attr::Strs(vec!["x".into()])));
+        assert_eq!(r[0].attr("e"), Some(&Attr::Bool(true)));
     }
 
-    #[test_id(tsnuk6y)]
+    #[test_id(tkd3o9a)]
     #[test]
-    fn a_new_days_file_pushes_the_oldest_files_out_of_the_keep_count() {
-        let d = testkit::TempDir::new("otel-logs-days");
-        for f in [
-            "svc.logs.2000-01-01.jsonl",
-            "svc.logs.2000-01-01.jsonl.1",
-            "svc.logs.1999-12-31.jsonl",
-            "other.logs.1999-01-01.jsonl",
-        ] {
-            fs::write(d.path().join(f), "x\n").unwrap();
-        }
-        LogSink::new(d.path(), "svc")
-            .capped(1 << 20, 2)
-            .write("x", &[], SystemTime::now())
-            .unwrap();
-        let day = crate::utc_date(SystemTime::now());
-        assert_eq!(
-            files(d.path()),
-            vec![
-                "other.logs.1999-01-01.jsonl".to_string(),
-                "svc.logs.2000-01-01.jsonl".to_string(),
-                format!("svc.logs.{day}.jsonl")
-            ]
-        );
-    }
-
-    #[test_id(to5rmyy)]
-    #[test]
-    fn an_uncapped_sink_never_rotates() {
-        let d = testkit::TempDir::new("otel-logs-uncapped");
-        let s = LogSink::new(d.path(), "svc");
-        for _ in 0..40 {
-            s.write("x", &[], SystemTime::now()).unwrap();
-        }
-        assert_eq!(files(d.path()).len(), 1);
+    fn a_sink_with_an_empty_endpoint_sends_nothing() {
+        let fake = crate::fixture::Collector::start();
+        LogSink::new("", "svc").write("x", &[], SystemTime::now());
+        drain(CAP);
+        assert!(fake.events().is_empty());
     }
 
     /// A cap on a wait for the fixture's own signal.

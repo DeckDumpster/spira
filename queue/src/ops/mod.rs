@@ -438,6 +438,8 @@ pub fn rotate_landing_log(run: &Path, cap_bytes: u64, keep: usize) -> std::io::R
     Ok(true)
 }
 
+const COLLECTOR_KEY: &str = "SPIRA_OTEL_COLLECTOR_ENDPOINT";
+
 /// One round event: its `QUEUE ROUND-<KIND>` line in landing.log and its OTLP record, both naming the actor,
 /// then its retained `round/` topic.
 /// `fields` keep their order in the line, so the free-text `reason` goes last.
@@ -460,7 +462,8 @@ pub fn round_event(
         ),
     );
     let at = std::time::UNIX_EPOCH + std::time::Duration::from_secs(now);
-    spira_otel::rounds::emit(run, "queue", kind, repo, batch, by, fields, at);
+    let endpoint = w.env.config(COLLECTOR_KEY).unwrap_or_default();
+    spira_otel::rounds::emit(&endpoint, "queue", kind, repo, batch, by, fields, at);
     let event = crate::round_bus::payload(kind, by, now, fields);
     w.rounds
         .announce(run, repo, batch, kind, event, &|repo| open_ids(w, repo));

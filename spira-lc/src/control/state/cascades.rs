@@ -258,6 +258,7 @@ fn requeue_orphans<B: Backend>(store: &Store<B>, args: &[String], call: &Call) -
             if apply {
                 if let Some(said) = log_abandons(
                     sweep_run_dir(),
+                    &spira_config::process::collector_endpoint(),
                     &o.abandoned,
                     &o.repos,
                     stale_secs,
@@ -297,6 +298,7 @@ const BY: &str = "spira-lc";
 /// the queue writes for its own abandons; the failure to write is returned for the caller to say.
 fn log_abandons(
     run: Result<std::path::PathBuf, String>,
+    collector: &str,
     abandoned: &[String],
     repos: &BTreeMap<String, String>,
     stale_secs: i64,
@@ -321,13 +323,13 @@ fn log_abandons(
     let run_dir = run;
     match written {
         Ok(()) => {
-            if let Ok(dir) = &run_dir {
+            if run_dir.is_ok() {
                 for id in abandoned {
                     let repo = repos.get(id).map_or("unknown", String::as_str);
                     let at = std::time::UNIX_EPOCH
                         + std::time::Duration::from_secs(u64::try_from(now).unwrap_or(0));
                     spira_otel::rounds::emit(
-                        dir,
+                        collector,
                         "spira-lc",
                         "abandon",
                         repo,
@@ -367,9 +369,11 @@ mod tests {
     fn sp_pi2ojm_a_round_the_sweep_abandons_is_logged_as_a_round_abandon() {
         let dir = testkit::TempDir::new("lc-sweep-abandon-log");
         let (ids, repos) = abandoned();
+        let fake = spira_otel::fixture::Collector::start();
         assert_eq!(
             log_abandons(
                 Ok(dir.path().to_path_buf()),
+                fake.addr(),
                 &ids,
                 &repos,
                 120,
@@ -380,13 +384,13 @@ mod tests {
         let log = std::fs::read_to_string(dir.path().join("landing.log")).unwrap();
         assert_eq!(log.lines().count(), 1, "{log}");
         assert!(log.starts_with("QUEUE ROUND-ABANDON 1794368406 repo=spira batch=b-1 by=spira-lc reason=requeue-orphans: "), "{log}");
-        let recs = spira_otel::logs::read_all(&spira_otel::dir_of(dir.path()), "spira-lc");
+        spira_otel::logs::drain(std::time::Duration::from_secs(30));
+        let recs = fake.events();
         assert_eq!(recs.len(), 1, "one OTLP record beside the line");
-        let attr = |k: &str| {
-            recs[0]
-                .iter()
-                .find(|(n, _)| n == k)
-                .and_then(|(_, v)| v["stringValue"].as_str().map(str::to_string))
+        assert_eq!(recs[0].service, "spira-lc");
+        let attr = |k: &str| match recs[0].attr(k) {
+            Some(spira_otel::logs::Attr::Str(s)) => Some(s.clone()),
+            _ => None,
         };
         assert_eq!(
             (attr("by"), attr("kind"), attr("batch")),
@@ -430,7 +434,14 @@ mod tests {
     fn sp_pi2ojm_a_sweep_that_abandons_nothing_writes_no_log() {
         let dir = testkit::TempDir::new("lc-sweep-abandon-none");
         assert_eq!(
-            log_abandons(Ok(dir.path().to_path_buf()), &[], &abandoned().1, 120, 1),
+            log_abandons(
+                Ok(dir.path().to_path_buf()),
+                "",
+                &[],
+                &abandoned().1,
+                120,
+                1
+            ),
             None
         );
         assert!(!dir.path().join("landing.log").exists());
@@ -440,7 +451,7 @@ mod tests {
     #[test]
     fn sp_pi2ojm_an_unreadable_run_dir_is_said_not_swallowed() {
         let (ids, repos) = abandoned();
-        let said = log_abandons(Err("no run".into()), &ids, &repos, 120, 1);
+        let said = log_abandons(Err("no run".into()), "", &ids, &repos, 120, 1);
         assert!(said.is_some_and(|s| s.contains("no run") && s.contains("landing.log")));
     }
 }
