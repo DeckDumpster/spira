@@ -674,9 +674,21 @@ fn stale_why(manifest_dir: &Path, bin: &Path, name: &str) -> Option<String> {
             utc(changed)
         )
     };
+    let provenance = format!(
+        " [the binary is member {package}'s, found under {}, and its dep-info is {}]",
+        bin.parent().unwrap_or(bin).display(),
+        if bin.with_extension("d").is_file() {
+            bin.with_extension("d").display().to_string()
+        } else {
+            format!(
+                "the deps/ units beside it ({} compiled inputs read)",
+                compiled.len()
+            )
+        }
+    );
     if let Some((changed, _, file)) = newer.iter().filter(|(.., f)| compiled.contains(*f)).max() {
         return Some(format!(
-            "{}: rebuild it with `cargo build -p {package} --bins`",
+            "{}: rebuild it with `cargo build -p {package} --bins`{provenance}",
             head(*changed, file)
         ));
     }
@@ -697,7 +709,7 @@ fn stale_why(manifest_dir: &Path, bin: &Path, name: &str) -> Option<String> {
     let clean: String = missing.iter().map(|p| format!(" -p {p}")).collect();
     Some(format!(
         "{}, and cargo left no dep-info for {} to say whether it is compiled in, so the binary cannot be judged: \
-         run `cargo clean --profile {profile}{clean}`, then `cargo build -p {package} --bins` under that profile",
+         run `cargo clean --profile {profile}{clean}`, then `cargo build -p {package} --bins` under that profile{provenance}",
         head(*changed, file),
         missing.join(", ")
     ))
@@ -1238,6 +1250,9 @@ mod tests {
             ),
             "`cargo build -p me --bins`".to_string(),
             "`testenv --tests ".to_string(),
+            "member me's, found under ".to_string(),
+            t.join("target/debug").display().to_string(),
+            "its dep-info is ".to_string(),
         ] {
             assert!(why.contains(&needle), "{needle:?} missing from {why}");
         }
