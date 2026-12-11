@@ -1,0 +1,64 @@
+{
+  "_why": "What a duration knob's value may reach: a sleep, a timeout or a deadline. rust.contains: a substring of a statement; call_name_holds: a call whose name holds one of these takes the value as a timeout or deadline; arithmetic_calls compute from their arguments. shell.commands: a command word taking a duration; prefixes: e.g. `read -t`; inert: a command that only reads the value out.",
+  "rust": {
+    "contains": [
+      "sleep(",
+      "sleep_until(",
+      "Duration::from_",
+      "Duration::new(",
+      "Instant",
+      ".elapsed(",
+      ".duration_since("
+    ],
+    "call_name_holds": [
+      "timeout",
+      "deadline"
+    ],
+    "arithmetic_calls": [
+      "max",
+      "min",
+      "from",
+      "try_from",
+      "parse",
+      "abs",
+      "pow",
+      "floor",
+      "ceil",
+      "round",
+      "unwrap_or",
+      "unwrap_or_else",
+      "unwrap_or_default",
+      "saturating_sub",
+      "saturating_add",
+      "checked_add",
+      "checked_sub",
+      "checked_mul"
+    ]
+  },
+  "shell": {
+    "commands": [
+      "sleep",
+      "timeout"
+    ],
+    "prefixes": [
+      "read -t"
+    ],
+    "inert": [
+      "echo",
+      "printf",
+      "log",
+      "die",
+      ":",
+      "[",
+      "[[",
+      "test",
+      "local",
+      "declare",
+      "readonly",
+      "typeset",
+      "unset",
+      "case",
+      "for"
+    ]
+  }
+}
