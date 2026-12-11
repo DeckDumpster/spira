@@ -7323,15 +7323,23 @@ fn an_adapter_activation_installs_its_plan_with_modes_restarts_what_runs_and_sta
         !p.unit("spira-extra-prod.service").exists(),
         "no built-in template is rendered"
     );
-    let record = fs::read_to_string(p.w.cfg.state_dir().unwrap().join("deployed")).unwrap();
+    let record = deploy::Record::read(&p.w.cfg.state_dir().unwrap()).unwrap();
+    let placed: Vec<_> = record
+        .files
+        .iter()
+        .map(|f| (f.kind, f.path.clone(), f.mode, f.enabled))
+        .collect();
     assert_eq!(
-        record,
-        format!(
-            "unit {}\nunit {}\nenvironment {}\n",
-            p.unit("web.service").display(),
-            p.unit("worker.service").display(),
-            p.env("web.env").display()
-        )
+        placed,
+        [
+            (deploy::Kind::Unit, p.unit("web.service"), 0o644, true),
+            (deploy::Kind::Unit, p.unit("worker.service"), 0o644, true),
+            (deploy::Kind::Environment, p.env("web.env"), 0o600, false),
+        ]
+    );
+    assert_eq!(
+        record.files[0].digest,
+        fsutil::sha256_bytes(svc("a").as_bytes())
     );
     let ask = &p.adapter.asked.borrow()[0];
     assert_eq!(ask["sha"], A);
@@ -7392,6 +7400,107 @@ fn an_adapter_activation_whose_service_fails_puts_back_every_file_mode_config_an
     assert!(
         !p.unit("added.service").exists() && sc.state("added.service").unwrap().active != "active"
     );
+}
+
+/// The record as the readers see it, which must describe the files in place and the enabled
+/// units `enabled` names.
+fn assert_record_describes(p: &Planned, enabled: &[&str], at: &str) {
+    let record = deploy::Record::read(&p.w.cfg.state_dir().unwrap()).unwrap();
+    assert_eq!(record.departures(), vec![], "{at}");
+    assert_eq!(record.enabled_units(), enabled, "{at}");
+}
+
+#[test_id(t51nrc7)]
+#[test]
+fn the_record_describes_the_files_in_place_after_an_activation_and_after_a_failed_one_is_undone() {
+    let (p, sc) = planned_a_then_b();
+
+    p.activate(&sc, A).unwrap();
+    assert_record_describes(&p, &["web.service", "dropped.service"], "after A");
+    p.activate(&sc, B).unwrap_err();
+
+    assert_record_describes(&p, &["web.service", "dropped.service"], "after B is undone");
+}
+
+#[test_id(twhtnqh)]
+#[test]
+fn the_record_describes_the_files_in_place_after_a_rollback() {
+    let (p, sc) = planned_a_then_b();
+    p.release(B, &[]);
+    p.adapter.plan(
+        B,
+        vec![
+            unit_entry(&p.unit("web.service"), &svc("b"), true),
+            unit_entry(&p.unit("added.service"), &svc("n"), false),
+            env_entry(&p.env("web.env"), "TOKEN=b", "0640"),
+        ],
+    );
+    p.activate(&sc, A).unwrap();
+    p.activate(&sc, B).unwrap();
+    assert_record_describes(&p, &["web.service"], "after B");
+
+    p.rollback(&sc).unwrap();
+
+    assert_record_describes(
+        &p,
+        &["web.service", "dropped.service"],
+        "after the rollback",
+    );
+}
+
+#[test_id(t6pj7a1)]
+#[test]
+fn a_planned_file_that_is_gone_or_changed_afterwards_is_a_departure_named_by_path_without_content()
+{
+    let (p, sc) = planned_a_then_b();
+    p.activate(&sc, A).unwrap();
+    let record = deploy::Record::read(&p.w.cfg.state_dir().unwrap()).unwrap();
+    assert_eq!(record.departures(), vec![], "positive control: clean first");
+
+    fs::remove_file(p.unit("dropped.service")).unwrap();
+    file(&p.unit("web.service"), &svc("edited by hand"));
+    file(&p.env("web.env"), "TOKEN=hunter2-edited");
+    let said: Vec<_> = record
+        .departures()
+        .into_iter()
+        .map(|(verb, path, why)| (verb, path, why))
+        .collect();
+
+    let paths: Vec<_> = said.iter().map(|(v, p, _)| (*v, p.clone())).collect();
+    assert_eq!(
+        paths,
+        [
+            ("CHANGED", p.unit("web.service")),
+            ("MISSING", p.unit("dropped.service")),
+            ("CHANGED", p.env("web.env")),
+        ]
+    );
+    let held = fs::read_to_string(p.w.cfg.state_dir().unwrap().join("deployed")).unwrap();
+    for text in said.iter().map(|(_, _, w)| w.clone()).chain([held]) {
+        assert!(
+            !text.contains("hunter2") && !text.contains("TOKEN"),
+            "{text}"
+        );
+    }
+}
+
+#[test_id(tiyz63f)]
+#[test]
+fn a_host_that_names_an_adapter_with_no_readable_record_is_not_answered_from_the_builtin_manifest()
+{
+    let p = Planned::new();
+    let state = p.w.cfg.state_dir().unwrap();
+    let named = p.w.cfg.deploy_adapter.clone();
+    fs::create_dir_all(&state).unwrap();
+
+    assert_eq!(deploy::expected("", &state), Ok(deploy::Expected::Builtin));
+    let missing = deploy::expected(&named, &state).unwrap_err();
+    assert!(missing.contains("deployed"), "{missing}");
+    file(&state.join("deployed"), "unit not a record\n");
+    let unreadable = deploy::expected(&named, &state).unwrap_err();
+    assert!(unreadable.contains("deployed"), "{unreadable}");
+    file(&state.join("deployed"), "");
+    assert!(deploy::expected(&named, &state).is_err(), "no unit listed");
 }
 
 /// A plan that is one problem: what it says, and what the refusal must name.

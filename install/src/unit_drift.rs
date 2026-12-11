@@ -207,8 +207,54 @@ pub fn default_unit_dir() -> PathBuf {
     PathBuf::from(std::env::var_os("HOME").unwrap_or_default()).join(".config/systemd/user")
 }
 
-/// The production answer: this box's manifest, `SPIRA_LOCAL_UNITS`, and the lifecycle store.
+/// A host that names a deployment adapter holds its installed files to the plan its last
+/// activation recorded: a planned file that is missing or was changed afterwards, and a unit nobody
+/// planned, are drift. Reads the host only; it never runs the adapter.
+pub fn plan_drift_with(
+    unitdir: &Path,
+    record: &release::deploy::Record,
+    local_manifest: &str,
+    local_path: &str,
+    is_done: &dyn Fn(&str) -> bool,
+) -> UnitDrift {
+    let planned = record.units().map(|u| u.name()).collect();
+    let mut lines: Vec<String> = record
+        .departures()
+        .into_iter()
+        .map(|(verb, path, why)| format!("{verb} {} ({why})", path.display()))
+        .collect();
+    match units_drift_with(unitdir, Ok(planned), local_manifest, local_path, is_done) {
+        UnitDrift::Unreadable => UnitDrift::Unreadable,
+        UnitDrift::Clean if lines.is_empty() => UnitDrift::Clean,
+        UnitDrift::Clean => UnitDrift::Drift(lines.join("\n") + "\n"),
+        UnitDrift::Drift(rest) => {
+            lines.push(rest.trim_end().to_string());
+            UnitDrift::Drift(lines.join("\n") + "\n")
+        }
+    }
+}
+
+/// The production answer: the expected units (see [`crate::adapter::expected`]), `SPIRA_LOCAL_UNITS`,
+/// and the lifecycle store.
 pub fn units_drift(unitdir: &Path) -> UnitDrift {
+    units_drift_why(unitdir).0
+}
+
+/// [`units_drift`], and when the answer is `Unreadable` because the expected units could not be
+/// told, why.
+pub fn units_drift_why(unitdir: &Path) -> (UnitDrift, Option<String>) {
+    units_drift_for(unitdir, crate::adapter::expected())
+}
+
+/// [`units_drift_why`] for the expected units `expected` names.
+pub fn units_drift_for(
+    unitdir: &Path,
+    expected: Result<release::deploy::Expected, String>,
+) -> (UnitDrift, Option<String>) {
+    let expected = match expected {
+        Ok(e) => e,
+        Err(why) => return (UnitDrift::Unreadable, Some(why)),
+    };
     let instance = spira_config::process::cfg("SPIRA_INSTANCE")
         .ok()
         .filter(|s| !s.is_empty())
@@ -226,13 +272,19 @@ pub fn units_drift(unitdir: &Path) -> UnitDrift {
                     .any(|r| r.bead_id == bead && r.state == "LANDED")
             })
     };
-    units_drift_with(
-        unitdir,
-        shipped_names(&instance),
-        &local,
-        &local_path,
-        &is_done,
-    )
+    let drift = match expected {
+        release::deploy::Expected::Builtin => units_drift_with(
+            unitdir,
+            shipped_names(&instance),
+            &local,
+            &local_path,
+            &is_done,
+        ),
+        release::deploy::Expected::Planned(record) => {
+            plan_drift_with(unitdir, &record, &local, &local_path, &is_done)
+        }
+    };
+    (drift, None)
 }
 
 #[cfg(test)]

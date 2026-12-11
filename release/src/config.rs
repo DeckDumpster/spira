@@ -267,10 +267,13 @@ impl Config {
 
     /// `$SPIRA_RUN/release`, where the history and the hotfix record live.
     pub fn state_dir(&self) -> Result<PathBuf, String> {
-        self.run.as_ref().map(|r| r.join("release")).ok_or_else(|| {
-            "no run directory: pass --run, or set spira.run (SPIRA_RUN) in the config file"
-                .to_string()
-        })
+        self.run
+            .as_deref()
+            .map(crate::deploy::state_dir)
+            .ok_or_else(|| {
+                "no run directory: pass --run, or set spira.run (SPIRA_RUN) in the config file"
+                    .to_string()
+            })
     }
 
     /// A non-registered ambient key (`DOLT`, `PATH` via [`Config::which`],

@@ -50,7 +50,7 @@ _owned_user="${USER:-$(id -un 2>/dev/null || true)}"
 # manifest.rs now). `--list-manifest` prints the installed names already resolved for
 # $SPIRA_INSTANCE, so this reads them directly rather than re-deriving inst_name/
 # it in bash a second time (law-prefer-the-real-dependency).
-declare -a _OWNED_UNIT_NAMES=() _OWNED_UNBUILT_NAMES=()
+declare -a _OWNED_UNIT_NAMES=() _OWNED_UNBUILT_NAMES=() _OWNED_ENV_FILES=()
 # Captured first: a failure inside <(...) is invisible, and reads as a box that owns no units.
 _owned_manifest="$(units-install --list-manifest)" || {
     printf 'owned.sh: units-install --list-manifest failed\n' >&2; exit 1; }
@@ -58,6 +58,7 @@ while IFS=' ' read -r _kind _name; do
     case "$_kind" in
         unit)    _OWNED_UNIT_NAMES+=("$_name") ;;
         unbuilt) _OWNED_UNBUILT_NAMES+=("$_name") ;;
+        environment) _OWNED_ENV_FILES+=("$_name") ;;
     esac
 done <<< "$_owned_manifest"
 
@@ -111,6 +112,14 @@ _owned_units() {
     done
 }
 
+# Files a deployment adapter's plan placed outside the unit directory.
+_owned_environment_files() {
+    local f
+    for f in "${_OWNED_ENV_FILES[@]+"${_OWNED_ENV_FILES[@]}"}"; do
+        _row environment-file "$(basename "$f")" "$f" install optional
+    done
+}
+
 _owned_linger() {
     _row linger "$_owned_user" "loginctl:linger:$_owned_user" install keep
 }
@@ -155,6 +164,7 @@ _owned_cockpit_panes() {
 
 _owned_all() {
     _owned_units
+    _owned_environment_files
     _owned_linger
     _owned_runtime
     _owned_database
@@ -200,9 +210,9 @@ _unit_status() {
     fi
     # install.sh --diff: MISSING  <name> (not installed), DIFFERS  <name>
     # A unit not mentioned at all passed the diff comparison and is present.
-    if printf '%s\n' "$_diff_out" | grep -qE "^MISSING[[:space:]]+${name}([[:space:]]|$)"; then
+    if printf '%s\n' "$_diff_out" | grep -qE "^MISSING[[:space:]]+(.*/)?${name}([[:space:]]|$)"; then
         printf 'absent'
-    elif printf '%s\n' "$_diff_out" | grep -qE "^DIFFERS[[:space:]]+${name}([[:space:]]|$)"; then
+    elif printf '%s\n' "$_diff_out" | grep -qE "^DIFFERS[[:space:]]+(.*/)?${name}([[:space:]]|$)"; then
         printf 'drifted'
     else
         printf 'present'
@@ -246,6 +256,13 @@ _check_units() {
     for inst_u in "${_OWNED_UNIT_NAMES[@]+"${_OWNED_UNIT_NAMES[@]}"}"; do
         status="$(_unit_status "$inst_u")"
         printf '%s|%s|%s|%s\n' unit "$inst_u" "$UNITDIR/$inst_u" "$status"
+    done
+}
+
+_check_environment_files() {
+    local f
+    for f in "${_OWNED_ENV_FILES[@]+"${_OWNED_ENV_FILES[@]}"}"; do
+        printf '%s|%s|%s|%s\n' environment-file "$(basename "$f")" "$f" "$(_file_status "$f")"
     done
 }
 
@@ -309,6 +326,7 @@ _check_cockpit_panes() {
 _check_unit_diff
 
 _check_units
+_check_environment_files
 _check_linger
 _check_runtime
 _check_database
