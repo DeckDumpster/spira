@@ -1,6 +1,6 @@
 use std::collections::BTreeMap;
 
-use cockpit_collect::probes::inputs::Inputs;
+use held_inputs::Inputs;
 use spira_config::git_refs;
 
 /// The input key of `build`'s stats and refs, as a string a held answer is compared by.

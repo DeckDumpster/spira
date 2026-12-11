@@ -2,7 +2,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard};
 
 use crate::lcgather::{self, Held};
-use cockpit_collect::probes::inputs::{self, Inputs, Key};
+use cockpit_collect::probes::inputs::{self, HomeRefs, Inputs, Key};
 use spira_store::lc_call::{LcClient, LcError};
 
 pub const FAST: &str = "view";

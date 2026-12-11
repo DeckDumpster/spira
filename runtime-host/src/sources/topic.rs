@@ -324,7 +324,7 @@ async fn follow(broker: &mut dyn Broker, filters: &[String], tx: &mpsc::Sender<S
                             }
                         }
                         // The cockpit's unit probes must read again before the run this end causes.
-                        cockpit_collect::probes::inputs::units_moved();
+                        held_inputs::units_moved();
                     }
                     let change = TopicChanged {
                         topic: m.topic,

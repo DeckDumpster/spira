@@ -293,6 +293,7 @@ dependencies = [
  "bead",
  "cockpit-ops",
  "dwarf",
+ "held-inputs",
  "libc",
  "lifecycle",
  "ports",
@@ -948,6 +949,18 @@ dependencies = [
  "spira-store",
  "spira-test-id",
  "system-paths",
+ "testkit",
+]
+
+[[package]]
+name = "held-inputs"
+version = "0.1.0"
+dependencies = [
+ "libc",
+ "runtime",
+ "spira-config",
+ "spira-test-id",
+ "store-view",
  "testkit",
 ]
 
@@ -2044,11 +2057,11 @@ name = "runtime-host"
 version = "0.1.0"
 dependencies = [
  "bytes",
- "cockpit-collect",
  "decider",
  "forge",
  "gh-intake",
  "hel",
+ "held-inputs",
  "http-body-util",
  "hyper",
  "hyper-util",
@@ -2786,14 +2799,13 @@ dependencies = [
 name = "spira-runtime"
 version = "1.0.0"
 dependencies = [
- "cockpit-collect",
  "decider",
  "deciders",
  "duty",
+ "held-inputs",
  "mail",
  "ports",
  "pressure-topic",
- "round-vm",
  "runtime",
  "runtime-host",
  "runtime-watchers",
