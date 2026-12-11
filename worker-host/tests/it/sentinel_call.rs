@@ -46,16 +46,46 @@ fn requests(w: &World) -> Vec<(&'static str, String)> {
 #[test]
 fn the_running_program_answers_the_observe_the_preemption_log_the_metric_and_the_hold_lift() {
     let w = world(true);
-    for (name, input) in requests(&w) {
-        let said = ask(&w, name, &input);
-        assert!(
-            !said.as_ref().is_err_and(|e| e.contains("not running")),
-            "{name}: the program was asked: {said:?}"
-        );
-    }
-    let logged = std::fs::read_to_string(w.run.join("lane-preemptions")).unwrap();
-    assert_eq!(logged, "5\tbuilder\tsp-one\tsp-two\n");
+    let said: Vec<_> = requests(&w)
+        .into_iter()
+        .map(|(name, input)| (name, ask(&w, name, &input)))
+        .collect();
+    let answer = |name: &str| said.iter().find(|(n, _)| *n == name).unwrap().1.clone();
+    let observed: sc::Snapshot = serde_json::from_str(&answer(sc::OBSERVE).unwrap()).unwrap();
+    assert_eq!(observed.world, sc::World::Running);
+    assert!(answer(sc::PREEMPT_LOG)
+        .unwrap()
+        .ends_with("lane-preemptions"));
+    assert_eq!(
+        std::fs::read_to_string(w.run.join("lane-preemptions")).unwrap(),
+        "5\tbuilder\tsp-one\tsp-two\n"
+    );
+    let metric = answer(sc::METRIC).unwrap_err();
+    assert!(
+        metric.contains("metrics endpoint is not configured"),
+        "the program's own refusal: {metric}"
+    );
+    assert!(answer(sc::HOLD_LIFT).unwrap().starts_with("lifted h1"));
     assert!(spira_config::holds::standing(&w.run).unwrap().is_empty());
+}
+
+#[test_id(tf8mc6y)]
+#[test]
+fn the_observe_takes_the_revision_of_the_claim_view_it_is_handed_and_reads_none_when_it_is_handed_none(
+) {
+    let w = world(true);
+    let read_at = |claimable: Option<&str>| {
+        let input = serde_json::json!({ "claimable": claimable }).to_string();
+        let snap: sc::Snapshot =
+            serde_json::from_str(&ask(&w, sc::OBSERVE, &input).unwrap()).unwrap();
+        snap.read_at.map(|r| r.rev)
+    };
+    assert_eq!(read_at(Some(CLAIMS)), Some(4));
+    assert_eq!(
+        read_at(None),
+        None,
+        "the served store holds a view, and the observe does not ask it"
+    );
 }
 
 #[test_id(tb9ke4s)]

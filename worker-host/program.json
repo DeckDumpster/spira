@@ -82,6 +82,7 @@
     "intake.filings.ack": "{}",
     "unit.live_dwarves": "{\"live\":0}",
     "overrides.apply": "{}",
+    "sentinel-call.observe": "{}",
     "sentinel-call.preempt_log": "logged",
     "sentinel-call.metric": "call",
     "sentinel-call.hold_lift": "lifted",
