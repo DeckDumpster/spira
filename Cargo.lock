@@ -2807,12 +2807,6 @@ dependencies = [
  "system-paths",
  "task-declaration",
  "task-kernel",
-<<<<<<< HEAD
- "tasks-landing",
- "tasks-sentinel",
-=======
- "tasks-sweeps",
->>>>>>> spira/sp-3wpm87
  "tasks-watch",
  "testkit",
  "tokio",
@@ -3134,106 +3128,6 @@ name = "task-names"
 version = "0.1.0"
 dependencies = [
  "serde",
-]
-
-[[package]]
-<<<<<<< HEAD
-name = "tasks-landing"
-version = "0.1.0"
-dependencies = [
- "bead",
- "decider",
- "deciders",
- "forge",
- "hel",
- "landing-pass",
- "mail",
- "queue",
- "runtime",
- "runtime-host",
- "serde",
- "serde_json",
- "spira-config",
- "spira-pub",
- "spira-store",
- "spira-test-id",
- "store-view",
- "task-declaration",
- "task-kernel",
- "testkit",
-]
-
-[[package]]
-name = "tasks-sentinel"
-version = "0.1.0"
-dependencies = [
- "bead",
- "cockpit-collect",
- "decider",
- "deciders",
- "dwarf",
- "gate-worker",
- "hel",
- "landing-pass",
- "libc",
- "lifecycle",
- "mail",
- "queue",
- "round-vm",
- "runtime",
- "runtime-host",
- "sentinel",
- "serde",
- "serde_json",
- "sift",
- "spira-claim",
- "spira-config",
- "spira-pub",
- "spira-store",
- "spira-submission",
- "spira-test-id",
- "store-view",
- "system-paths",
- "task-declaration",
- "task-kernel",
- "testenv",
- "testkit",
- "tsd",
- "watchtower",
-=======
-name = "tasks-sweeps"
-version = "0.1.0"
-dependencies = [
- "bead",
- "ctx-meter",
- "decider",
- "deciders",
- "hel",
- "inotify",
- "install",
- "libc",
- "mail",
- "reclaim",
- "ring",
- "round-vm",
- "runtime",
- "runtime-host",
- "serde",
- "serde_json",
- "sha2",
- "spira-config",
- "spira-otel",
- "spira-pub",
- "spira-store",
- "spira-test-id",
- "spira-world",
- "state-store-sqlite",
- "store-view",
- "task-declaration",
- "task-kernel",
- "testkit",
- "tsd",
->>>>>>> spira/sp-3wpm87
 ]
 
 [[package]]
@@ -4102,12 +3996,6 @@ dependencies = [
  "spira-world",
  "store-view",
  "task-kernel",
-<<<<<<< HEAD
- "tasks-landing",
- "tasks-sentinel",
-=======
- "tasks-sweeps",
->>>>>>> spira/sp-3wpm87
  "tasks-watch",
  "testenv",
  "testkit",
@@ -4174,11 +4062,6 @@ dependencies = [
  "state-store-sqlite",
  "store-view",
  "task-kernel",
-<<<<<<< HEAD
- "tasks-sentinel",
-=======
- "tasks-sweeps",
->>>>>>> spira/sp-3wpm87
  "tasks-watch",
  "testkit",
  "toml",
@@ -4195,14 +4078,10 @@ dependencies = [
  "ctx-meter",
  "deciders",
  "hel",
-<<<<<<< HEAD
  "inotify",
  "install",
  "libc",
  "mail",
-=======
- "libc",
->>>>>>> spira/sp-3wpm87
  "ports",
  "reclaim",
  "ring",
@@ -4219,12 +4098,7 @@ dependencies = [
  "state-store-sqlite",
  "store-view",
  "task-kernel",
-<<<<<<< HEAD
- "tasks-sentinel",
-=======
- "tasks-sweeps",
  "testenv",
->>>>>>> spira/sp-3wpm87
  "testkit",
  "tsd",
 ]
