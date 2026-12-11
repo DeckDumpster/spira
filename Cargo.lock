@@ -4208,6 +4208,7 @@ version = "0.1.0"
 dependencies = [
  "deciders",
  "hel",
+ "mail",
  "ports",
  "runtime",
  "serde",

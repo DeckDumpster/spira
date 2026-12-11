@@ -10,6 +10,7 @@ pub mod env;
 pub mod hel_reap;
 pub mod hel_sweep;
 pub mod lc_ship;
+pub mod mail_tidy;
 pub mod run;
 
 use std::io::{BufRead, Write};

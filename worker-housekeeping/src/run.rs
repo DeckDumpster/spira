@@ -3,10 +3,10 @@
 
 use tasks_sentinel::sweep_target;
 use deciders::{hel_reap_stale, hel_reap_terminal};
-use tasks_sweeps::{mail_tidy, sweep_archive, sweep_reclaim, sweep_tsd};
+use tasks_sweeps::{sweep_archive, sweep_reclaim, sweep_tsd};
 
 use crate::env::Env;
-use crate::{hel_reap, hel_sweep, lc_ship};
+use crate::{hel_reap, hel_sweep, lc_ship, mail_tidy};
 
 /// One effect's runner: the environment and the request's input in, the reply out.
 pub type Runner = fn(&Env, &str) -> Result<String, String>;
@@ -132,10 +132,7 @@ pub const TABLE: &[(&str, Runner)] = &[
     (sweep_archive::RECLAIM, |env, input| {
         sweep_archive::reclaim(&(env.archive_paths)()?, input)
     }),
-    (mail_tidy::OBSERVE, |env, input| {
-        serde_json::to_string(&mail_tidy::observe(&env.lc, input, mail_tidy::wall_secs()))
-            .map_err(|e| e.to_string())
-    }),
+    (mail_tidy::OBSERVE, |env, input| mail_tidy::observe(env, input)),
     (mail_tidy::ARCHIVE, |_env, input| mail_tidy::archive(input)),
     (lc_ship::OBSERVE, |env, _input| lc_ship::observe(env)),
     (lc_ship::DRAIN, |env, input| lc_ship::drain(env, input)),
