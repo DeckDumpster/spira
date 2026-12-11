@@ -873,9 +873,6 @@ system_prompt = "replace"
 minutes = 70
 heartbeat_seconds = 30
 
-[persona.reviewer]
-model = "claude-opus-5-5"
-
 [persona.skuld]
 model = "claude-opus-5-5"
 tools = [
