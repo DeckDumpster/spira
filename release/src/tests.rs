@@ -4460,6 +4460,33 @@ fn started_by_a_change_to_shipped(changed: &str) -> Vec<String> {
     out.started
 }
 
+#[test_id(tdtn3bw)]
+#[test]
+fn the_restore_verbs_live_in_the_file_the_drill_unit_lists_and_the_shipper_thread_in_the_one_it_does_not(
+) {
+    let root = spira_config::resolve::checkout_root_for_process().unwrap();
+    let unit = fs::read_to_string(root.join("systemd/lc-backup-drill.service")).unwrap();
+    let listed = units::start_when_changed(&unit);
+    let src = |f: &str| fs::read_to_string(root.join(f)).unwrap();
+    let restore = "spira-lc/src/restore.rs";
+    let shipper = "spira-lc/src/durability.rs";
+    assert!(listed.iter().any(|p| p == restore) && !listed.iter().any(|p| p == shipper));
+    for verb in [
+        "fn admin_restore",
+        "fn admin_drill",
+        "fn admin_dolt_assemble",
+    ] {
+        assert!(src(restore).contains(verb), "{verb} is not in {restore}");
+        assert!(!src(shipper).contains(verb), "{verb} is in {shipper}");
+    }
+    for plumbing in ["fn tick", "struct Shipping"] {
+        assert!(
+            src(shipper).contains(plumbing),
+            "{plumbing} is not in {shipper}"
+        );
+    }
+}
+
 #[test_id(tdtn3bu)]
 #[test]
 fn a_change_to_the_shippers_plumbing_starts_no_drill_in_the_shipped_unit() {
