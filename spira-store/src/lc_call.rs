@@ -387,8 +387,9 @@ pub fn retrying_resent(
     )
 }
 
-/// A call the service cut at its deadline or for a restart, a dropped connection and a refused or
-/// absent socket are all sent again, backing off, until the policy's budget is spent. A write goes
+/// A call the service cut for a restart, a dropped connection and a refused or absent socket are
+/// sent again, backing off, until the policy's budget is spent; so is a write cut at its deadline,
+/// but a read cut at its deadline fails after that one send. A write goes
 /// out each time under one request id (the one in scope, else a minted one), which the store applies
 /// once. A refusal and any other answer are returned after one send. `policy` is read only once a
 /// retry is wanted, and a policy that cannot be read ends the call naming the key.
