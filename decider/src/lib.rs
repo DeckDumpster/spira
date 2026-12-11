@@ -64,7 +64,11 @@ pub fn ids_of(picks: &[(String, Pick)], reads: &BTreeMap<String, String>) -> Vec
             .and_then(|v| v.as_array().cloned())
             .unwrap_or_default();
         for row in &rows {
-            let text = |k: &str| row.get(k).and_then(serde_json::Value::as_str).map(str::to_string);
+            let text = |k: &str| {
+                row.get(k)
+                    .and_then(serde_json::Value::as_str)
+                    .map(str::to_string)
+            };
             match pick {
                 Pick::Rows => ids.extend(text("bead_id").or_else(|| text("id"))),
                 Pick::Blocks => ids.extend(blocks_of(row)),
@@ -83,17 +87,31 @@ pub fn ids_of(picks: &[(String, Pick)], reads: &BTreeMap<String, String>) -> Vec
 
 /// The ids a content row's `blocks` dependencies name.
 pub fn blocks_of(row: &serde_json::Value) -> Vec<String> {
-    let id = row.get("id").and_then(serde_json::Value::as_str).unwrap_or("");
+    let id = row
+        .get("id")
+        .and_then(serde_json::Value::as_str)
+        .unwrap_or("");
     let mut out: Vec<String> = row
         .get("dependencies")
         .and_then(serde_json::Value::as_array)
         .into_iter()
         .flatten()
         .filter(|d| {
-            d.get("dep_type").or_else(|| d.get("type")).and_then(serde_json::Value::as_str) == Some("blocks")
+            d.get("dep_type")
+                .or_else(|| d.get("type"))
+                .and_then(serde_json::Value::as_str)
+                == Some("blocks")
         })
-        .filter(|d| d.get("issue_id").and_then(serde_json::Value::as_str).is_none_or(|i| i == id))
-        .filter_map(|d| d.get("depends_on_id").and_then(serde_json::Value::as_str).map(str::to_string))
+        .filter(|d| {
+            d.get("issue_id")
+                .and_then(serde_json::Value::as_str)
+                .is_none_or(|i| i == id)
+        })
+        .filter_map(|d| {
+            d.get("depends_on_id")
+                .and_then(serde_json::Value::as_str)
+                .map(str::to_string)
+        })
         .collect();
     out.sort();
     out.dedup();
@@ -102,7 +120,11 @@ pub fn blocks_of(row: &serde_json::Value) -> Vec<String> {
 
 /// Whether `s` is a bead id: `sp-` and then letters, digits and dots.
 pub fn is_bead_id(s: &str) -> bool {
-    s.len() > 3 && s.starts_with("sp-") && s[3..].bytes().all(|b| b.is_ascii_alphanumeric() || b == b'.')
+    s.len() > 3
+        && s.starts_with("sp-")
+        && s[3..]
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'.')
 }
 
 impl Arg {
@@ -528,6 +550,8 @@ pub enum Watch {
     },
     /// The file of this name in each directory directly under the root.
     EachDirFile(Root, &'static str),
+    /// The file of this name in each directory directly under `<root>/<under>`.
+    EachDirFileUnder(Root, &'static str, &'static str),
     /// The directory at the path the declared config key holds, else the one under the root, and
     /// the directories below it down to this many levels.
     PathOrTreeTo {

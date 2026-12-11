@@ -6,7 +6,7 @@
 use std::collections::BTreeMap;
 
 use decider::{
-    Arg, Ask, Asked, Decider, Decision, Effect, Event, Facts, Input, Outcome, Request, Row, Values,
+    Arg, Ask, Asked, Decider, Decision, Effect, Event, Facts, Input, Outcome, Request, Root, Row, Values,
     Watch,
 };
 use serde::{Deserialize, Serialize};
@@ -133,7 +133,7 @@ pub struct Destroy {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Config {
-    /// The cadence: the least gap between two wakes, and the period.
+    /// The least gap between two wakes.
     pub every_ms: u64,
     pub idle_secs: Result<u64, String>,
 }
@@ -168,8 +168,8 @@ fn probe(input: &ObserveIn) -> Effect {
 }
 
 /// The earliest moment a tree the pass kept becomes removable: the end of its idle window, or the
-/// merged grace at which its merge can first be judged; a tree a holder holds is looked at again a
-/// cadence on.
+/// merged grace at which its merge can first be judged. A held tree arms no time: its holder's end
+/// wakes the row.
 pub fn due(
     config: &Config,
     snap: &Snapshot,
@@ -185,7 +185,6 @@ pub fn due(
         |secs: u64| due = Some(due.map_or(now_ms + secs * 1000, |d| d.min(now_ms + secs * 1000)));
     for t in snap.repos.iter().flat_map(|r| r.worktrees.iter()) {
         if t.holder.is_some() {
-            at(config.every_ms / 1000);
             continue;
         }
         let state = rows.get(&t.id).map(|s| finished_as(s));
@@ -423,14 +422,18 @@ impl Decider for Decide {
     type Config = Config;
 
     const ROWS: &'static [Row] = &[Row::Field("phase"), Row::Field("ids")];
-    const WATCHES: &'static [Watch] = &[Watch::Worktrees, Watch::RepoMap];
+    const WATCHES: &'static [Watch] = &[
+        Watch::Worktrees,
+        Watch::RepoMap,
+        Watch::File(Root::Run, "dwarf-*.pid"),
+        Watch::File(Root::Run, "hold-*.pid"),
+        Watch::File(Root::Run, "hold-*.unit"),
+        Watch::EachDirFileUnder(Root::Run, "worktree", ".spira-keep"),
+    ];
+    const UNITS: &'static [&'static str] = &["*"];
     const TOPICS: &'static [&'static str] = &["ref/@land", "world/state"];
 
     fn min_gap_ms(config: &Config) -> u64 {
-        config.every_ms
-    }
-
-    fn period_ms(config: &Config) -> u64 {
         config.every_ms
     }
 
