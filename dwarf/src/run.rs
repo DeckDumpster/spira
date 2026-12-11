@@ -1053,7 +1053,7 @@ impl<'a> Run<'a> {
             |id| {
                 let exec = self.d.exec;
                 let sleep = self.d.sleep;
-                claim::unless_taken(exec, id, tries, delay, sleep, || {
+                claim::unless_taken(directed, exec, id, tries, delay, sleep, || {
                     let p = self.stack_proposal(id, who);
                     if let Some(reason) = p
                         .reason
@@ -1262,14 +1262,8 @@ impl<'a> Run<'a> {
         if matches!(self.mode, Mode::Directed(_)) {
             return None;
         }
-        let tries = self.conf.i("SPIRA_CLAIM_RETRIES").max(1) as u32 * 20;
-        let turn = claim::take_turn(
-            &self.conf.run,
-            &self.rune.name,
-            tries,
-            Duration::from_millis(250),
-            self.d.sleep,
-        );
+        let deadline = Duration::from_secs(5 * self.conf.i("SPIRA_CLAIM_RETRIES").max(1) as u64);
+        let turn = claim::take_turn(&self.conf.run, &self.rune.name, deadline);
         if turn.is_none() {
             self.log(&format!(
                 "{who}: the {} claim turn stayed taken — choosing without it",

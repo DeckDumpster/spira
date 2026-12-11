@@ -236,30 +236,32 @@ pub const LC_TAKEN: i32 = 4;
 /// of that rune reads a set that already shows this dwarf's claim.
 pub struct Turn(#[allow(dead_code)] std::fs::File);
 
-/// The rune's turn, or `None` when it stays taken for `tries` waits of `step` (or the lock
-/// file cannot be opened): the caller then claims unserialised and the store's compare-and-set
-/// stays the authority.
-pub fn take_turn(
-    dir: &Path,
-    rune: &str,
-    tries: u32,
-    step: Duration,
-    sleep: &(dyn Fn(Duration) + Sync),
-) -> Option<Turn> {
-    let path = dir.join(format!(".claim-turn.{rune}"));
-    for i in 0..=tries {
-        match strand::state::try_lock(&path) {
-            Ok(Some(f)) => return Some(Turn(f)),
-            Ok(None) if i < tries => sleep(step),
-            _ => return None,
+/// The rune's turn, or `None` when it stays taken for `deadline` (or the lock file cannot be
+/// opened): the caller then claims unserialised and the store's compare-and-set stays the
+/// authority. A helper thread blocks on the lock; a turn that arrives after the deadline is
+/// dropped by that thread, never held.
+pub fn take_turn(dir: &Path, rune: &str, deadline: Duration) -> Option<Turn> {
+    use std::os::fd::AsRawFd;
+    let f = std::fs::OpenOptions::new()
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(dir.join(format!(".claim-turn.{rune}")))
+        .ok()?;
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        // SAFETY: flock on a descriptor this thread owns.
+        if unsafe { libc::flock(f.as_raw_fd(), libc::LOCK_EX) } == 0 {
+            let _ = tx.send(Turn(f));
         }
-    }
-    None
+    });
+    rx.recv_timeout(deadline).ok() // clock-safe: caps the wait for the lock, the signal
 }
 
 /// Sends the Claim `send` makes only if `id`'s row, read now, is still claimable. A row that
 /// cannot be read is not evidence either way, so the claim goes ahead and the store decides.
 pub fn unless_taken(
+    directed: bool,
     exec: &dyn Exec,
     id: &str,
     tries: u32,
@@ -267,6 +269,9 @@ pub fn unless_taken(
     sleep: &(dyn Fn(Duration) + Sync),
     send: impl FnOnce() -> Attempt,
 ) -> Attempt {
+    if directed {
+        return send();
+    }
     match ask_row(exec, id, tries, delay, sleep) {
         Ok(Some(r)) if !r.claimable() => Attempt {
             rc: LC_TAKEN,
@@ -1189,9 +1194,7 @@ mod tests {
     /// One dwarf's choose-and-claim: the rune's turn, the ready set read now, ranked in id
     /// order, and the claim loop with each Claim guarded by `unless_taken`.
     fn dwarf_pass(store: &Store, dir: &Path, holder: &str) -> Option<String> {
-        let turn = take_turn(dir, "builder", 1_000_000, Duration::ZERO, &|_| {
-            std::thread::yield_now()
-        });
+        let turn = take_turn(dir, "builder", Duration::from_secs(60));
         assert!(turn.is_some(), "the turn is awaited, not given up");
         let ready: Vec<String> = store
             .rows
@@ -1208,7 +1211,7 @@ mod tests {
             holder,
             |_| true,
             |id| {
-                unless_taken(store, id, 1, Duration::ZERO, &no_sleep, || {
+                unless_taken(false, store, id, 1, Duration::ZERO, &no_sleep, || {
                     store.claim(id, holder).into()
                 })
             },
@@ -1286,7 +1289,7 @@ mod tests {
             "b",
             |_| true,
             |id| {
-                unless_taken(&store, id, 1, Duration::ZERO, &no_sleep, || {
+                unless_taken(false, &store, id, 1, Duration::ZERO, &no_sleep, || {
                     store.claim(id, "dwarf-b@1.1").into()
                 })
             },
@@ -1305,17 +1308,12 @@ mod tests {
 
     #[test_id(tqc6ml0)]
     #[test]
-    fn a_turn_that_stays_taken_gives_up_after_its_waits_and_is_free_once_dropped() {
+    fn a_turn_that_stays_taken_gives_up_at_its_deadline_and_is_free_once_dropped() {
         let dir = scratch("turn-held");
-        let slept = Mutex::new(0u32);
-        let first = take_turn(dir.path(), "builder", 3, Duration::ZERO, &no_sleep).unwrap();
-        let second = take_turn(dir.path(), "builder", 3, Duration::ZERO, &|_| {
-            *slept.lock().unwrap() += 1
-        });
-        assert!(second.is_none());
-        assert_eq!(*slept.lock().unwrap(), 3);
-        assert!(take_turn(dir.path(), "tinker", 0, Duration::ZERO, &no_sleep).is_some());
+        let first = take_turn(dir.path(), "builder", Duration::from_secs(60)).unwrap();
+        assert!(take_turn(dir.path(), "builder", Duration::from_millis(50)).is_none());
+        assert!(take_turn(dir.path(), "tinker", Duration::from_secs(60)).is_some());
         drop(first);
-        assert!(take_turn(dir.path(), "builder", 0, Duration::ZERO, &no_sleep).is_some());
+        assert!(take_turn(dir.path(), "builder", Duration::from_secs(60)).is_some());
     }
 }
