@@ -15,7 +15,27 @@ pub fn tree_channel(tree: &Path) -> Option<String> {
         .filter(|c| c.starts_with(|ch: char| ch.is_ascii_digit()))
 }
 
-const INPUTS: [(&str, &str); 6] = [
+/// The components a `rust-toolchain.toml` declares, in file order; none when it declares none or is not TOML.
+pub fn components_declared(text: &str) -> Vec<String> {
+    text.parse::<toml::Table>()
+        .ok()
+        .and_then(|t| t.get("toolchain")?.get("components")?.as_array().cloned())
+        .map(|a| {
+            a.iter()
+                .filter_map(|c| c.as_str().map(str::to_string))
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// The components `rust-toolchain.toml` in `tree` declares.
+pub fn tree_components(tree: &Path) -> Vec<String> {
+    std::fs::read_to_string(tree.join("rust-toolchain.toml"))
+        .map(|t| components_declared(&t))
+        .unwrap_or_default()
+}
+
+pub(crate) const INPUTS: [(&str, &str); 6] = [
     ("template.sh", include_str!("template.sh")),
     ("ami-setup.sh", include_str!("../ami-setup.sh")),
     (
