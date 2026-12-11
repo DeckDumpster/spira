@@ -402,6 +402,7 @@ lc_retry_backoff_ms = 10
 lc_retry_backoff_max_ms = 100
 lc_retry_budget_ms = 1500
 skip_reclaim = "0"
+inference_every = 1800
 epic_labels = "spira"
 default_watchers = "operator"
 slow_query_ms = 1000
