@@ -3302,6 +3302,9 @@ impl<'w, W: World> Trial<'w, W> {
                 &|| w.lc_row(bead),
             )
         };
+        if self.s.bead.is_empty() {
+            return rec;
+        }
         let log = if self.s.gate_log.as_os_str().is_empty() {
             Path::new(&self.s.run).join("gate.log")
         } else {
