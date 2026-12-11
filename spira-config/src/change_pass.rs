@@ -73,17 +73,46 @@ pub fn read_brief(
 pub fn selects(
     brief_at_tip: Result<Option<String>, String>,
     changed: impl FnOnce() -> Option<Vec<String>>,
+    covered: &[String],
 ) -> bool {
     match brief_at_tip {
         Ok(None) => false,
-        Ok(Some(text)) => changed().is_none_or(|c| select(&text, &c).is_some()),
+        Ok(Some(text)) => changed().is_none_or(|c| select(&text, &c, covered).is_some()),
         Err(_) => true,
     }
 }
 
-/// `None` when `changed` touches nothing the brief lists.
-pub fn select(brief_text: &str, changed: &[String]) -> Option<Selection> {
-    let listed = brief::listed(brief_text);
+/// The file in a checkout's git directory that holds the surfaces open amendments name.
+pub const COVER_FILE: &str = "spira-amendment-cover";
+
+/// The surfaces named in `checkout`'s open amendments, one path to a line. A file that cannot be
+/// read names none: the cover only adds passes, so a lost one costs the interim cover, not a landing.
+pub fn covered(checkout: &Path) -> Vec<String> {
+    std::fs::read_to_string(checkout.join(".git").join(COVER_FILE))
+        .map(|t| {
+            t.lines()
+                .filter(|l| !l.is_empty())
+                .map(str::to_string)
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// Keeps `paths` as the surfaces `checkout`'s open amendments name.
+pub fn keep_covered(checkout: &Path, paths: &[String]) -> Result<(), String> {
+    let file = checkout.join(".git").join(COVER_FILE);
+    let tmp = file.with_extension("tmp");
+    let text: String = paths.iter().map(|p| format!("{p}\n")).collect();
+    std::fs::write(&tmp, text)
+        .and_then(|()| std::fs::rename(&tmp, &file))
+        .map_err(|e| format!("{}: {e}", file.display()))
+}
+
+/// `None` when `changed` touches nothing the brief lists, or `covered`, the surfaces an open
+/// amendment names, which stand as listed until the brief says them.
+pub fn select(brief_text: &str, changed: &[String], covered: &[String]) -> Option<Selection> {
+    let mut listed = brief::listed(brief_text);
+    listed.extend(covered.iter().cloned());
     let path = changed
         .iter()
         .find(|c| listed.iter().any(|l| under(l, c)))?
@@ -204,11 +233,12 @@ pub fn admit(
     brief_at_tip: Result<Option<String>, String>,
     changed: impl FnOnce() -> Result<Vec<String>, String>,
     facts: impl FnOnce() -> Result<Facts, String>,
+    covered: &[String],
 ) -> Result<Admission, String> {
     let Some(text) = brief_at_tip? else {
         return Ok(Admission::Unselected);
     };
-    let Some(selection) = select(&text, &changed()?) else {
+    let Some(selection) = select(&text, &changed()?, covered) else {
         return Ok(Admission::Unselected);
     };
     let facts = facts()?;
@@ -280,10 +310,10 @@ mod tests {
     #[test]
     fn a_diff_is_selected_by_a_listed_file_or_a_path_under_a_listed_directory() {
         for p in ["web/cards.rs", "lib/id.rs", "cli/main.rs"] {
-            assert_eq!(select(BRIEF, &changed(&["x", p])).unwrap().path, p);
+            assert_eq!(select(BRIEF, &changed(&["x", p]), &[]).unwrap().path, p);
         }
         assert_eq!(
-            select(BRIEF, &changed(&["clip/main.rs", "README.md"])),
+            select(BRIEF, &changed(&["clip/main.rs", "README.md"]), &[]),
             None
         );
     }
@@ -291,7 +321,7 @@ mod tests {
     #[test_id(tlqsu0m)]
     #[test]
     fn a_screen_change_needs_captures_of_itself_and_of_a_sibling_the_brief_names() {
-        let s = select(BRIEF, &changed(&["web/cards.rs"])).unwrap();
+        let s = select(BRIEF, &changed(&["web/cards.rs"]), &[]).unwrap();
         assert_eq!(s.screens.len(), 1);
         assert_eq!(s.screens[0].siblings, ["Decks"]);
         let own = changed(&["Cards"]);
@@ -299,10 +329,10 @@ mod tests {
         let sibling = changed(&["decks"]);
         assert!(uncaptured(&s, &sibling).unwrap().contains("\"Cards\""));
         assert_eq!(uncaptured(&s, &changed(&["cards", "decks"])), None);
-        let lone = select(BRIEF, &changed(&["web/decks.rs"])).unwrap();
+        let lone = select(BRIEF, &changed(&["web/decks.rs"]), &[]).unwrap();
         assert!(uncaptured(&lone, &[]).is_some());
         assert_eq!(uncaptured(&lone, &changed(&["Decks"])), None);
-        let code = select(BRIEF, &changed(&["lib/id.rs"])).unwrap();
+        let code = select(BRIEF, &changed(&["lib/id.rs"]), &[]).unwrap();
         assert_eq!(uncaptured(&code, &[]), None, "no screen changed");
     }
 
@@ -323,18 +353,46 @@ mod tests {
     #[test]
     fn a_read_that_fails_admits_nothing() {
         let all = || Ok(changed(&["web/cards.rs"]));
-        assert!(admit("t", Err("git".into()), all, || Ok(vec![])).is_err());
+        assert!(admit("t", Err("git".into()), all, || Ok(vec![]), &[]).is_err());
         assert!(admit(
             "t",
             Ok(Some(BRIEF.into())),
             || Err("git".into()),
-            || Ok(vec![])
+            || Ok(vec![]),
+            &[]
         )
         .is_err());
-        assert!(admit("t", Ok(Some(BRIEF.into())), all, || Err("lc".into())).is_err());
+        assert!(admit("t", Ok(Some(BRIEF.into())), all, || Err("lc".into()), &[]).is_err());
         assert_eq!(
-            admit("t", Ok(None), all, || Err("unread".into())),
+            admit("t", Ok(None), all, || Err("unread".into()), &[]),
             Ok(Admission::Unselected)
         );
+    }
+
+    #[test_id(tc0v3r8)]
+    #[test]
+    fn a_surface_an_open_amendment_names_selects_a_diff_as_if_the_brief_listed_it() {
+        let diff = changed(&["web/newpage.rs"]);
+        assert_eq!(select(BRIEF, &diff, &[]), None);
+        let cover = changed(&["web/newpage.rs"]);
+        assert_eq!(select(BRIEF, &diff, &cover).unwrap().path, "web/newpage.rs");
+        assert!(selects(
+            Ok(Some(BRIEF.into())),
+            || Some(diff.clone()),
+            &cover
+        ));
+        assert!(!selects(Ok(Some(BRIEF.into())), || Some(diff.clone()), &[]));
+    }
+
+    #[test_id(t7m2k5d)]
+    #[test]
+    fn the_cover_kept_for_a_checkout_is_the_cover_read_and_none_kept_is_no_cover() {
+        let dir = testkit::TempDir::new("cover");
+        std::fs::create_dir(dir.path().join(".git")).unwrap();
+        assert!(covered(dir.path()).is_empty());
+        keep_covered(dir.path(), &changed(&["web/a.rs", "web/b/"])).unwrap();
+        assert_eq!(covered(dir.path()), ["web/a.rs", "web/b/"]);
+        keep_covered(dir.path(), &[]).unwrap();
+        assert!(covered(dir.path()).is_empty());
     }
 }

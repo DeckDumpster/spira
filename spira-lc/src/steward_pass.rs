@@ -59,6 +59,10 @@ pub trait World {
     fn submitted_at(&self, item: &str) -> Option<i64>;
     fn send_back(&mut self, item: &str, tip: &str, why: &str) -> Result<(), String>;
     fn is_home(&self, repo: &str) -> Result<bool, String>;
+    /// The surfaces the repository's open amendments name, which the change pass treats as listed.
+    fn covered(&self, _repo: &str) -> Vec<String> {
+        Vec::new()
+    }
     fn file(
         &mut self,
         title: &str,
@@ -643,6 +647,13 @@ impl World for Live {
 
     fn is_home(&self, repo: &str) -> Result<bool, String> {
         spira_config::process::cfg("SPIRA_HOME_REPO").map(|h| h == repo)
+    }
+
+    fn covered(&self, repo: &str) -> Vec<String> {
+        match steward::checkout_of(repo) {
+            Ok(Some((root, _))) => spira_config::change_pass::covered(&root),
+            _ => Vec::new(),
+        }
     }
 
     fn file(

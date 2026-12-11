@@ -23,9 +23,11 @@ fn forked(git: &dyn Git, repo: &Path, base: &str, tip: &str) -> String {
 
 /// [`change_pass::selects`] of `tip` since it forked from `base`.
 pub fn selected(git: &dyn Git, repo: &Path, base: &str, tip: &str) -> bool {
-    change_pass::selects(git.brief_at(repo, tip), || {
-        git.changed_paths(repo, &forked(git, repo, base, tip), tip)
-    })
+    change_pass::selects(
+        git.brief_at(repo, tip),
+        || git.changed_paths(repo, &forked(git, repo, base, tip), tip),
+        &change_pass::covered(repo),
+    )
 }
 
 /// `Ok` when the tip may land; `Err` is why it may not.
@@ -46,6 +48,7 @@ pub fn admit(git: &dyn Git, lc: &dyn Lc, ask: &Ask, log: &dyn Fn(&str)) -> Resul
                 .ok_or_else(|| "git diff".to_string())
         },
         || lc.steward_facts(id),
+        &change_pass::covered(repo),
     )
     .map_err(|e| {
         format!("{id}: cannot tell whether {tip} owes the steward a verdict: {e} — not landed")

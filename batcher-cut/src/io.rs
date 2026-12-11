@@ -843,6 +843,7 @@ fn steward_check(
                 let listed = lcq_held(env, &["fact", "list", "--ids", id, "--kinds", &kinds])?;
                 change_pass::facts_from_list(&listed)
             },
+            &change_pass::covered(&repo.path),
         );
         let unread = match admission {
             Ok(change_pass::Admission::Held { .. }) => Some(None),
