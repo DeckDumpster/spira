@@ -526,6 +526,14 @@ impl queue::direct::Ground for Direct<'_> {
             .ok()
             .is_some_and(|o| fix_forward_live(&o))
     }
+    fn round_policy(
+        &self,
+        repo: &str,
+    ) -> Result<Option<spira_config::check_policy::CheckPolicy>, String> {
+        spira_config::check_policy::read(repo)
+            .map(|p| p.filter(|p| p.governs_rounds()))
+            .map_err(|e| format!("the registered check policy of {repo} cannot be read: {e}"))
+    }
     fn grep_files(
         &self,
         dir: &std::path::Path,
