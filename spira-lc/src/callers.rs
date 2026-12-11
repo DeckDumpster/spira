@@ -24,7 +24,7 @@ use spira_store::lc_state;
 
 /// Exit codes, the shell library's own: 0 applied · 1 no row · 2 cannot tell · 3 refused.
 pub const APPLIED: i32 = 0;
-pub const NO_ROW: i32 = 1;
+pub const NO_ROW: i32 = lifecycle::certify_answer::EXIT_NO_ROW;
 pub const CANNOT_TELL: i32 = 2;
 pub const REFUSED: i32 = 3;
 

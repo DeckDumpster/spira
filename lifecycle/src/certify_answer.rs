@@ -51,6 +51,8 @@ pub struct CertifyAnswer {
 }
 
 pub const EXIT_APPLIED: i32 = 0;
+/// `spira-lc show`'s exit for a row that does not exist.
+pub const EXIT_NO_ROW: i32 = 1;
 pub const EXIT_CANNOT_TELL: i32 = 2;
 pub const EXIT_REFUSED: i32 = 3;
 

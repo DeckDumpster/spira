@@ -223,3 +223,40 @@ fn a_run_with_no_bead_or_no_tip_calls_the_lifecycle_not_at_all_and_says_why() {
     );
     assert_eq!((lc(&f).certify_calls(), lc(&f).row_reads()), (0, 0));
 }
+
+#[test_id(tim0k07)]
+#[test]
+fn a_lost_reply_for_a_red_the_row_took_says_already_applied_and_a_lost_infra_is_written_once_more()
+{
+    let f = red(submitted_at(BR).replies(&[Reply::DropAfterApplying]));
+    assert_eq!(f.run(), FAIL);
+    assert_eq!(recorded(&f)["outcome"], "already-applied");
+    assert_eq!(lc(&f).state().map(|s| s.0), Some("REWORK".into()));
+    assert_eq!(lc(&f).transitions().len(), 1);
+
+    let f = green(submitted_at(BR).replies(&[Reply::DropBeforeApplying]));
+    f.runs
+        .borrow_mut()
+        .insert(MERGE_SHA.into(), (75, String::new()));
+    assert_eq!(f.run(), NOVERDICT);
+    assert_eq!(recorded(&f)["outcome"], "applied");
+    assert_eq!((lc(&f).certify_calls(), lc(&f).transitions().len()), (2, 1));
+}
+
+#[test_id(tyz7e4z)]
+#[test]
+fn a_lost_reply_against_a_working_row_is_refused_as_a_normal_answer_would_be_with_nothing_written()
+{
+    let f = green(
+        LcFixture::with_row("sp-a", BeadState::Working, BR).replies(&[Reply::DropBeforeApplying]),
+    );
+    assert_eq!(f.run(), PASS);
+    let r = recorded(&f);
+    assert_eq!(
+        (&r["outcome"], &r["cause"]),
+        (&json!("refused"), &json!("not-submitted")),
+        "{r}"
+    );
+    assert!(lc(&f).transitions().is_empty());
+    assert_eq!(lc(&f).certify_calls(), 1);
+}

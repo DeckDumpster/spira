@@ -145,8 +145,6 @@ pub enum Row {
     Unreadable(String),
 }
 
-const EXIT_NO_ROW: i32 = 1;
-
 pub fn decode_row(called: Called) -> Row {
     let (code, out) = match called {
         Ok(r) => r,
@@ -165,7 +163,7 @@ pub fn decode_row(called: Called) -> Row {
             }
             Row::At { state, tip }
         }
-        EXIT_NO_ROW => Row::Absent,
+        lifecycle::certify_answer::EXIT_NO_ROW => Row::Absent,
         n => Row::Unreadable(format!("spira-lc show exited {n}")),
     }
 }
@@ -212,7 +210,7 @@ fn holds_verdict(outcome: &str, state: &str) -> bool {
 
 /// Offers the verdict through `certify` and says what the lifecycle came to hold. A typed
 /// answer is final: no write follows one. A call with no typed answer reads the row through
-/// `row` first, and writes once more only when the row is SUBMITTED at the tested tip.
+/// `row` first, and writes once more only when the row is at the tested tip in a state that takes the verdict.
 pub fn record(offer: &Offer, certify: &dyn Fn() -> Called, row: &dyn Fn() -> Called) -> Recording {
     let tip = offer.tip;
     let lost = match decode(certify()) {
@@ -242,13 +240,8 @@ pub fn record(offer: &Offer, certify: &dyn Fn() -> Called, row: &dyn Fn() -> Cal
     if holds_verdict(offer.outcome, &state) {
         return Recording::of(Outcome::AlreadyApplied, tip);
     }
-    if offer.outcome == "infra" {
-        return Recording::unavailable(
-            tip,
-            &format!("{lost}; an infra attempt leaves no mark in the row to read back"),
-        );
-    }
-    if state != "SUBMITTED" {
+    let writable = state == "SUBMITTED" || (state == "IN_DELIVERY" && offer.outcome == "red");
+    if !writable {
         return Recording::refused(
             tip,
             CertifyCause::NotSubmitted,
@@ -365,15 +358,22 @@ mod tests {
 
     #[test_id(t3b17se)]
     #[test]
-    fn a_lost_red_the_row_already_holds_is_already_applied_and_a_lost_infra_is_not_written_again() {
+    fn a_lost_red_the_row_already_holds_is_already_applied_and_a_state_taking_no_verdict_is_not_written(
+    ) {
         let (rec, calls, _) = run("red", vec![Err("cut".into())], vec![row("REWORK", "t1")]);
         assert_eq!((rec.outcome, calls), (Outcome::AlreadyApplied, 1));
-        let (rec, calls, _) = run(
-            "infra",
-            vec![Err("cut".into())],
-            vec![row("SUBMITTED", "t1")],
+        let (rec, calls, _) = run("pass", vec![Err("cut".into())], vec![row("WORKING", "t1")]);
+        assert_eq!(
+            (rec.outcome, rec.cause, calls),
+            (Outcome::Refused, Some(CertifyCause::NotSubmitted), 1)
         );
-        assert_eq!((rec.outcome, calls), (Outcome::Unavailable, 1));
+        let applied = typed(0, CertifyAnswer::new(CertifyResult::Applied));
+        let (rec, calls, _) = run(
+            "red",
+            vec![Err("cut".into()), applied],
+            vec![row("IN_DELIVERY", "t1")],
+        );
+        assert_eq!((rec.outcome, calls), (Outcome::Applied, 2));
     }
 
     #[test_id(t4w6scc)]
