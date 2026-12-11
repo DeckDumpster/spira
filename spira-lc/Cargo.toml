@@ -17,6 +17,7 @@ integration = ["spira-claim/integration", "system-paths/integration", "bead/inte
 [dependencies]
 system-paths = { path = "../system-paths" }
 bead = { path = "../bead" }
+drafts = { path = "../drafts" }
 spira-claim = { path = "../spira-claim" }
 lifecycle = { path = "../lifecycle" }
 spira-config = { path = "../spira-config" }

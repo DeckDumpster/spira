@@ -1134,7 +1134,7 @@ fn drafted_by(issue: &Value) -> Option<String> {
         Value::String(text) => serde_json::from_str(text).ok()?,
         other => other.clone(),
     };
-    meta.get(bead::DRAFTED_BY_KEY)?
+    meta.get(drafts::DRAFTED_BY_KEY)?
         .as_str()
         .filter(|r| !r.is_empty())
         .map(str::to_string)
