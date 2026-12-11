@@ -8614,3 +8614,45 @@ fn a_layer_nobody_touched_during_the_activation_ends_as_the_whole_layer_write_le
     assert!(txn.restore().is_empty());
     assert_eq!(fs::read_to_string(&path).unwrap(), OPERATOR_LAYER);
 }
+
+#[test_id(tmp000d)]
+#[test]
+fn a_key_set_between_the_pre_and_post_writes_survives_the_post_write() {
+    let layer = format!("{OPERATOR_LAYER}");
+    let (_w, txn, path) = prepared_layer(&layer, "[spira]\nruntime_intake_gh_secs = 60\n");
+    txn.apply_pre().unwrap();
+    operator_sets_max_dwarves(&path);
+    let text = fs::read_to_string(&path).unwrap();
+    file(&path, &format!("{text}other_key = 9\n"));
+    txn.apply_post().unwrap();
+    let t: toml::Table = fs::read_to_string(&path).unwrap().parse().unwrap();
+    assert_eq!(t["spira"]["max_dwarves"].as_integer(), Some(5));
+    assert_eq!(t["spira"]["other_key"].as_integer(), Some(9));
+}
+
+#[test_id(tmp000e)]
+#[test]
+fn a_key_the_delta_sets_outright_takes_the_deltas_value_over_a_concurrent_set() {
+    let (_w, txn, path) = prepared_layer(OPERATOR_LAYER, "[spira]\nruntime_intake_gh_secs = 60\n");
+    drop(txn);
+    let mut delta = config_delta::Delta::default();
+    delta
+        .replaced
+        .insert("spira.max_dwarves".into(), toml::Value::Integer(7));
+    let rel = _w.cfg.releases.join("new");
+    let txn = config_delta::prepare(&_w.cfg, &rel, &delta, false).unwrap();
+    operator_sets_max_dwarves(&path);
+    txn.apply_pre().unwrap();
+    let t: toml::Table = fs::read_to_string(&path).unwrap().parse().unwrap();
+    assert_eq!(t["spira"]["max_dwarves"].as_integer(), Some(7));
+}
+
+#[test_id(tmp000f)]
+#[test]
+fn a_layer_that_cannot_be_parsed_at_write_time_is_refused_not_overwritten() {
+    let (_w, txn, path) = prepared_layer(OPERATOR_LAYER, ADDS_A_KEY);
+    file(&path, "[spira\nbroken");
+    let e = txn.apply_pre().unwrap_err();
+    assert!(e.contains("cannot parse"), "{e}");
+    assert_eq!(fs::read_to_string(&path).unwrap(), "[spira\nbroken");
+}

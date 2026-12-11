@@ -905,10 +905,26 @@ fn merge(
             Some(v) => set(&mut out, k, v.clone())?,
             None => {
                 remove(&mut out, k);
+                prune_empty_parents(&mut out, k, target);
             }
         }
     }
     Ok(out)
+}
+
+/// Drop the tables a removed key `path` left empty, unless `keep` holds them.
+fn prune_empty_parents(t: &mut Table, path: &str, keep: &Table) {
+    let parts: Vec<&str> = path.split('.').collect();
+    for n in (1..parts.len()).rev() {
+        let parent = parts[..n].join(".");
+        let empty = get(t, &parent)
+            .and_then(Value::as_table)
+            .is_some_and(Table::is_empty);
+        if !empty || get(keep, &parent).is_some() {
+            return;
+        }
+        remove(t, &parent);
+    }
 }
 
 fn refuse_empty_required(post: &[Table], rel: &Path) -> Result<(), String> {
@@ -1041,15 +1057,25 @@ impl Txn {
             .map_err(|e| format!("cannot write {}: {e}", self.files[i].display()))
     }
 
-    fn on_disk(&self, i: usize) -> Option<Table> {
-        fs::read_to_string(&self.files[i]).ok()?.parse().ok()
+    /// The layer as it stands; `None` when the file is absent. A layer that cannot be read or
+    /// parsed is an error, not a licence to overwrite it from the copy read at the start.
+    fn on_disk(&self, i: usize) -> Result<Option<Table>, String> {
+        let p = &self.files[i];
+        match fs::read_to_string(p) {
+            Ok(t) => t
+                .parse()
+                .map(Some)
+                .map_err(|e| format!("cannot parse {}: {e}", p.display())),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+            Err(e) => Err(format!("cannot read {}: {e}", p.display())),
+        }
     }
 
     /// Move layer `i` from `base` to `target`, applied to the layer as it stands now: a key
     /// changed since `base` was read keeps its value. A layer still equal to `base` is written
     /// whole from `target`.
     fn write_layer_change(&self, i: usize, base: &Table, target: &Table) -> Result<(), String> {
-        let to = match self.on_disk(i) {
+        let to = match self.on_disk(i)? {
             Some(current) if current != *base => {
                 let merged = merge(base, target, &current, &self.forced)?;
                 if merged == current {
@@ -1106,16 +1132,15 @@ impl Txn {
             }
             let ours =
                 |c: &Table| *c == self.pre[i] || *c == self.post[i] || *c == self.original[i];
-            let result = match self.on_disk(i) {
+            let result = self.on_disk(i).and_then(|disk| match disk {
                 Some(current) if !ours(&current) => {
-                    merge(&self.post[i], &self.original[i], &current, &[]).and_then(|m| {
-                        let text =
-                            toml::to_string_pretty(&Value::Table(m)).map_err(|e| e.to_string())?;
-                        self.write_layer(i, &text)
-                    })
+                    let m = merge(&self.post[i], &self.original[i], &current, &[])?;
+                    let text =
+                        toml::to_string_pretty(&Value::Table(m)).map_err(|e| e.to_string())?;
+                    self.write_layer(i, &text)
                 }
                 _ => self.write_layer(i, &self.original_text[i]),
-            };
+            });
             if let Err(e) = result {
                 errs.push(e);
             }
