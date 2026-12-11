@@ -1023,7 +1023,7 @@ fn a_start_refusal_is_said_once_with_its_full_text_and_a_refused_rune_is_not_cal
             _ => None,
         })
         .collect();
-    assert_eq!(said, [refusal.text.clone()]);
+    assert_eq!(said, std::slice::from_ref(&refusal.text));
     let again = observed(
         &s,
         &Carry {
