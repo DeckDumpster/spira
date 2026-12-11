@@ -767,6 +767,49 @@ impl drive::RoundOps for LiveOps<'_> {
             .map(|batch| self.env.run.join("rounds").join(format!("{batch}.probes")))
     }
 
+    fn round_reach(&mut self) -> Option<drive::RoundReach> {
+        // EXTERNAL: git — the round tree's change against its base
+        let diff = gitport::output(
+            spira_config::bounded::bounded("git")
+                .arg("-C")
+                .arg(self.wt)
+                .args([
+                    "diff",
+                    "--raw",
+                    "-z",
+                    "--no-renames",
+                    &self.start_sha,
+                    "HEAD",
+                ]),
+        )
+        .ok()
+        .filter(|o| o.status.success())?;
+        // EXTERNAL: cargo — the workspace's members and their edges
+        let meta = gitport::output(
+            spira_config::bounded::bounded("cargo")
+                .current_dir(self.wt)
+                .args([
+                    "metadata",
+                    "--format-version",
+                    "1",
+                    "--no-deps",
+                    "--offline",
+                ]),
+        )
+        .ok()
+        .filter(|o| o.status.success())?;
+        let reach = gate::compose::reach(
+            &diff.stdout,
+            &String::from_utf8_lossy(&meta.stdout),
+            self.wt,
+        )
+        .ok()?;
+        Some(drive::RoundReach {
+            reading: reach.reading(),
+            crates: reach.crates,
+        })
+    }
+
     fn unreached_reruns(&self) -> Vec<drive::UnreachedRerun> {
         let Some(dir) = self.probe_dir() else {
             return vec![];
