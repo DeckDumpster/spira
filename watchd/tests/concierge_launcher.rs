@@ -1020,22 +1020,22 @@ fn two_overlapping_starts_launch_claude_once_and_the_second_finds_it_running() {
 #[test_id(tr5e8zq)]
 #[test]
 fn a_start_replaces_the_launcher_whole_and_never_writes_one_a_pane_holds_open() {
-    replaced_launcher_mode(None);
+    replaced_launcher_mode("022");
 }
 
 #[test_id(tk7mq2e)]
 #[test]
 fn under_umask_077_a_start_leaves_a_launcher_private_and_owner_executable() {
-    assert_eq!(replaced_launcher_mode(Some("077")), 0o700);
+    assert_eq!(replaced_launcher_mode("077"), 0o700);
 }
 
 #[test_id(t2oj02j)]
 #[test]
 fn under_umask_022_a_start_leaves_a_launcher_executable_by_all() {
-    assert_eq!(replaced_launcher_mode(Some("022")), 0o755);
+    assert_eq!(replaced_launcher_mode("022"), 0o755);
 }
 
-fn replaced_launcher_mode(umask: Option<&str>) -> u32 {
+fn replaced_launcher_mode(umask: &str) -> u32 {
     use std::io::Read;
     use std::os::unix::fs::PermissionsExt;
     let fx = Fx::new();
@@ -1043,10 +1043,7 @@ fn replaced_launcher_mode(umask: Option<&str>) -> u32 {
     stub_systemd_run_and_fast_sleep(&fx);
     let env = start_env(&fx);
     let envr: Vec<(&str, &str)> = env.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
-    let start = |model: &str| match umask {
-        Some(m) => fx.concierge_under_umask(m, &["start", "--model", model], &envr),
-        None => fx.concierge(&["start", "--model", model], &envr),
-    };
+    let start = |model: &str| fx.concierge_under_umask(umask, &["start", "--model", model], &envr);
     let launcher = d.join("run/concierge-launch.sh");
     start("model-first");
     let mut held = std::fs::File::open(&launcher).unwrap();
