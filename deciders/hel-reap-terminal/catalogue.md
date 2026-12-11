@@ -1,6 +1,6 @@
 ### `hel.reap_terminal` (c)
 
-**Trigger:** Calendar `SPIRA_RUNTIME_HEL_REAP_TERMINAL_CALENDAR` with jitter; one catch-up pass
+**Trigger:** A holder record under the run directory written or removed, a file under the worktree root, a lifecycle row moving, or the scratch-age deadline of an unheld row-less entry; the calendar `SPIRA_RUNTIME_HEL_REAP_TERMINAL_CALENDAR` sets only the least gap between passes; one catch-up pass
 
 **Reads:** Worktrees and scratch entries of beads whose row is terminal
 
