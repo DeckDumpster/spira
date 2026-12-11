@@ -282,6 +282,11 @@ fn every_effect_a_hosted_component_declares_reaches_its_edge_through_the_composi
     let store = compose(edges, &mut |phase| phases.push(phase))
         .expect("the composition builds")
         .expect("the control store is configured");
+    let code = super::super::CODE
+        .get()
+        .expect("the start recorded the code hold");
+    assert!(code.bytes > 0, "{code:?}");
+    assert_eq!(code.held_bytes, ports::code_hold::vm_lck().expect("VmLck"));
 
     let mut asserted: BTreeSet<(&str, &str)> = BTreeSet::new();
     let mut assert_effect = |name: &'static str, effect: &'static str, held: &mut dyn FnMut()| {

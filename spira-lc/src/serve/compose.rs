@@ -9,7 +9,7 @@ use std::time::Duration;
 use runtime::ports::{Clock, VirtualClock, WallClock};
 use spira_otel::metrics::MetricsSink;
 
-use super::{record, Deadlines, Ledger, DEADLINES, LEDGER, SPANS, SWEEP_EVERY};
+use super::{record, Deadlines, Ledger, CODE, DEADLINES, LEDGER, SPANS, SWEEP_EVERY};
 use crate::control::served::{Served, StoreEdge};
 use crate::control::store::Store;
 use crate::durability::OffBox;
@@ -252,6 +252,9 @@ pub(crate) fn compose(
         "the request deadlines",
     )?;
     mark("config");
+    let code = ports::code_hold::hold_process();
+    eprintln!("spira-lc serve: code {}", code.line());
+    once(CODE.set(code).is_ok(), "the code-hold record")?;
 
     // Before the store opens: this process's writes stamp in-process, and its drains run off its commits.
     crate::plan::serve_here();
