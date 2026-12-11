@@ -159,6 +159,11 @@ fn seeded_store(path: &std::path::Path) {
         .unwrap();
 }
 
+/// The filter for every topic beside `topic`.
+fn siblings(topic: &str) -> String {
+    format!("{}/+", topic.rsplit_once('/').unwrap().0)
+}
+
 /// Waits for what the broker delivers under `filter` to satisfy `done`, each topic's last
 /// non-empty payload (an empty one is a clear), or panics naming `what` and the topics it was handed.
 fn delivered_until(
@@ -392,7 +397,7 @@ fn every_effect_a_hosted_component_declares_reaches_its_edge_through_the_composi
         crate::serve::compose::PUBLISHES_STATE,
         &mut || {
             let topic = spira_pub::topics::bead_state("sp-a");
-            delivered_until(&broker, "bead/sp-a/+", &topic, |held| {
+            delivered_until(&broker, &siblings(&topic), &topic, |held| {
                 held.contains_key(&topic)
             });
         },
@@ -403,7 +408,7 @@ fn every_effect_a_hosted_component_declares_reaches_its_edge_through_the_composi
         crate::serve::compose::PUBLISHES_SESSIONS,
         &mut || {
             let topic = crate::control::bridge::sessions_topic("sp-a");
-            delivered_until(&broker, "bead/sp-a/+", &topic, |held| {
+            delivered_until(&broker, &siblings(&topic), &topic, |held| {
                 held.contains_key(&topic)
             });
         },
