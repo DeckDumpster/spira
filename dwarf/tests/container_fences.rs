@@ -111,12 +111,20 @@ struct Rig {
     system_path: String,
 }
 
+fn make_writable(p: &Path) {
+    let Ok(m) = p.symlink_metadata() else { return };
+    if m.is_dir() {
+        let mode = m.permissions().mode() | 0o200;
+        let _ = std::fs::set_permissions(p, std::fs::Permissions::from_mode(mode));
+        for e in std::fs::read_dir(p).into_iter().flatten().flatten() {
+            make_writable(&e.path());
+        }
+    }
+}
+
 impl Drop for Rig {
     fn drop(&mut self) {
-        let _ = Command::new("chmod")
-            .args(["-R", "u+rwx"])
-            .arg(&self.dir)
-            .status();
+        make_writable(&self.dir);
     }
 }
 
