@@ -400,6 +400,7 @@ impl Issue<'_> {
 /// enforce), with `--parent` set by this layer, never the caller — see bead.sh's own
 /// `--parent` doc for why an inherited `branch:` label made `groomer split-piece` a
 /// two-step dance that this avoids by filing with the right labels from the start.
+#[allow(clippy::too_many_arguments)]
 pub fn file_child(
     title: &str,
     persona: &str,
