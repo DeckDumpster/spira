@@ -1,0 +1,204 @@
+//! Keeping a product brief current: what a landing leaves wrong in it, judged from the brief's
+//! text and two trees. It proposes brief text and edits nothing; the operator's answer commits it.
+
+use serde::{Deserialize, Serialize};
+
+use crate::brief;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Kind {
+    Pointer,
+    Surface,
+    Departure,
+}
+
+impl Kind {
+    pub fn word(self) -> &'static str {
+        match self {
+            Kind::Pointer => "pointer",
+            Kind::Surface => "surface",
+            Kind::Departure => "departure",
+        }
+    }
+}
+
+/// One change to the brief a landing calls for. `key` names it for as long as it stands, so the
+/// same fault seen by a later landing is the same amendment.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Amendment {
+    pub kind: Kind,
+    pub key: String,
+    pub subject: String,
+    pub why: String,
+    /// The whole brief as proposed; `None` when the fix is a judgement.
+    pub text: Option<String>,
+    /// The paths of the surfaces it concerns, which stay under the change pass while it is open.
+    pub covers: Vec<String>,
+}
+
+/// Which pointer faults the brief has in `exists`' tree, each with the corrected text when
+/// `renames` (old path, new path) say where the pointed-at path went.
+pub fn broken_pointers(
+    text: &str,
+    exists: &dyn Fn(&str) -> bool,
+    renames: &[(String, String)],
+) -> Vec<Amendment> {
+    let mut out: Vec<Amendment> = Vec::new();
+    for (section, path) in brief::pointers(text) {
+        if exists(&path) || out.iter().any(|a| a.subject == path) {
+            continue;
+        }
+        let moved = renames
+            .iter()
+            .find(|(old, _)| *old == path)
+            .map(|(_, new)| new);
+        let corrected = moved.and_then(|new| {
+            let fixed = text
+                .replace(&format!("`./{path}`"), &format!("`{new}`"))
+                .replace(&format!("`{path}`"), &format!("`{new}`"));
+            (fixed != text).then_some(fixed)
+        });
+        out.push(Amendment {
+            kind: Kind::Pointer,
+            key: format!("pointer:{path}"),
+            why: match moved {
+                Some(new) => format!("{section} points at {path}, which was renamed to {new}"),
+                None => format!("{section} points at {path}, which is not in the tree"),
+            },
+            subject: path.clone(),
+            text: corrected,
+            covers: vec![path],
+        });
+    }
+    out
+}
+
+fn under(listed: &str, path: &str) -> bool {
+    let dir = listed.trim_end_matches('/');
+    path == dir || path.strip_prefix(dir).is_some_and(|r| r.starts_with('/'))
+}
+
+/// Whether Surfaces or Conventions already list `path` or something above it.
+pub fn is_listed(text: &str, path: &str) -> bool {
+    brief::listed(text).iter().any(|l| under(l, path))
+}
+
+/// `text` with `entry` as the last item of Surfaces; `None` with no such section.
+pub fn with_surface(text: &str, entry: &str) -> Option<String> {
+    let lines: Vec<&str> = text.lines().collect();
+    let head = lines.iter().position(|l| {
+        l.strip_prefix("## ")
+            .is_some_and(|t| t.trim().eq_ignore_ascii_case("Surfaces"))
+    })?;
+    let end = lines[head + 1..]
+        .iter()
+        .position(|l| l.starts_with("## "))
+        .map_or(lines.len(), |i| head + 1 + i);
+    let last = (head + 1..end)
+        .rev()
+        .find(|i| !lines[*i].trim().is_empty())
+        .unwrap_or(head);
+    let mut out: Vec<String> = lines.iter().map(|l| l.to_string()).collect();
+    out.insert(last + 1, format!("- {entry}"));
+    Some(format!("{}\n", out.join("\n")))
+}
+
+/// A surface the landing added that the brief does not list: `name` is what it is called, `kind`
+/// what sort of thing it is, `path` the path that serves it.
+pub fn unlisted_surface(text: &str, kind: &str, name: &str, path: &str) -> Option<Amendment> {
+    if is_listed(text, path) || text.to_lowercase().contains(&name.to_lowercase()) {
+        return None;
+    }
+    let entry = format!("{name} ({kind}): served by `{path}`");
+    Some(Amendment {
+        kind: Kind::Surface,
+        key: format!("surface:{kind}:{name}"),
+        subject: name.to_string(),
+        why: format!(
+            "the landing added the {kind} {name}, served by {path}, and Surfaces does not list it"
+        ),
+        text: with_surface(text, &entry),
+        covers: vec![path.to_string()],
+    })
+}
+
+/// Removes the line of `text` that holds `entry`.
+fn without(text: &str, entry: &str) -> Option<String> {
+    let first = entry.split_whitespace().next()?;
+    let mut lines: Vec<&str> = text.lines().collect();
+    let at = lines.iter().position(|l| {
+        let l = l.trim_start_matches(['-', '*', ' ']);
+        l.starts_with(first) && l.split_whitespace().eq(entry.split_whitespace())
+    })?;
+    lines.remove(at);
+    Some(format!("{}\n", lines.join("\n")))
+}
+
+fn needle_of(entry: &str) -> Option<(String, String)> {
+    let at = entry.to_lowercase().find("still:")?;
+    let mut spans = entry[at..].split('`').skip(1).step_by(2);
+    Some((spans.next()?.to_string(), spans.next()?.to_string()))
+}
+
+/// The departures whose fixing item is among `landed` and which are gone from the tree: every path
+/// one points at is absent, or the `still: \`needle\` in \`path\`` it carries no longer holds.
+pub fn fixed_departures(
+    text: &str,
+    landed: &[String],
+    exists: &dyn Fn(&str) -> bool,
+    contains: &dyn Fn(&str, &str) -> bool,
+) -> Vec<Amendment> {
+    brief::departures(text)
+        .into_iter()
+        .filter(|d| d.items.iter().any(|i| landed.contains(i)))
+        .filter(|d| match needle_of(&d.entry) {
+            Some((needle, path)) => !exists(&path) || !contains(&path, &needle),
+            None => !d.paths.is_empty() && d.paths.iter().all(|p| !exists(p)),
+        })
+        .map(|d| Amendment {
+            kind: Kind::Departure,
+            key: format!("departure:{}", d.items.join(",")),
+            subject: d.entry.chars().take(60).collect(),
+            why: format!(
+                "{} landed and the departure's check finds it gone: {}",
+                d.items.join(", "),
+                d.entry
+            ),
+            text: without(text, &d.entry),
+            covers: d.paths.clone(),
+        })
+        .collect()
+}
+
+/// The rulings a landing may have made obsolete, or that stand on the same line as another: a
+/// ruling that points at a path the landing changed, and each pair that points at one same path.
+pub fn rulings_to_judge(text: &str, changed: &[String]) -> Vec<String> {
+    let rulings = brief::rulings(text);
+    let pointed = |r: &str| -> Vec<String> {
+        r.split('`')
+            .skip(1)
+            .step_by(2)
+            .filter(|s| s.contains('/') || s.contains('.'))
+            .map(|s| s.trim_start_matches("./").to_string())
+            .collect()
+    };
+    let mut out = Vec::new();
+    for (i, r) in rulings.iter().enumerate() {
+        let mine = pointed(r);
+        if let Some(p) = mine.iter().find(|p| changed.iter().any(|c| under(p, c))) {
+            out.push(format!(
+                "the landing changed {p}, which this ruling points at: {r}"
+            ));
+        }
+        for other in &rulings[i + 1..] {
+            if let Some(p) = pointed(other).into_iter().find(|p| mine.contains(p)) {
+                out.push(format!("two rulings point at {p}: {r} | {other}"));
+            }
+        }
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests;

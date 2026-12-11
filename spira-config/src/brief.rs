@@ -367,6 +367,61 @@ pub fn with_ruling(text: &str, entry: &str) -> Option<String> {
     Some(format!("{}\n", lines.join("\n")))
 }
 
+/// Every path the brief points at, once for each section naming it, as `(section, path)`.
+pub fn pointers(text: &str) -> Vec<(String, String)> {
+    let mut seen: Vec<(String, String)> = Vec::new();
+    for s in &parse(text) {
+        for p in paths(&s.prose)
+            .into_iter()
+            .chain(s.entries.iter().flat_map(|e| paths(&e.text)))
+        {
+            let rel = p.strip_prefix("./").unwrap_or(p).to_string();
+            if !seen.iter().any(|(t, r)| t == s.title && *r == rel) {
+                seen.push((s.title.to_string(), rel));
+            }
+        }
+    }
+    seen
+}
+
+/// One entry of Known departures: its text, the item ids it names and the paths it points at.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Departure {
+    pub entry: String,
+    pub items: Vec<String>,
+    pub paths: Vec<String>,
+}
+
+pub fn departures(text: &str) -> Vec<Departure> {
+    parse(text)
+        .iter()
+        .filter(|s| s.title == "Known departures")
+        .flat_map(|s| &s.entries)
+        .map(|e| Departure {
+            entry: e.text.clone(),
+            items: e
+                .text
+                .split(|c: char| !(c.is_ascii_alphanumeric() || c == '-'))
+                .filter(|t| is_item_id(t))
+                .map(str::to_string)
+                .collect(),
+            paths: paths(&e.text)
+                .into_iter()
+                .map(|p| p.strip_prefix("./").unwrap_or(p).to_string())
+                .collect(),
+        })
+        .collect()
+}
+
+/// The entries of Rulings.
+pub fn rulings(text: &str) -> Vec<String> {
+    parse(text)
+        .iter()
+        .filter(|s| s.title == "Rulings")
+        .flat_map(|s| s.entries.iter().map(|e| e.text.clone()))
+        .collect()
+}
+
 /// Every fault of `text`, in section order; `exists` says whether a pointed-at path is in the tree.
 pub fn check(text: &str, exists: &dyn Fn(&str) -> bool) -> Vec<Fault> {
     let sections = parse(text);
@@ -381,21 +436,13 @@ pub fn check(text: &str, exists: &dyn Fn(&str) -> bool) -> Vec<Fault> {
             Some(s) => judge(s, &mut faults),
         }
     }
-    let mut seen = Vec::new();
-    for s in &sections {
-        for p in paths(&s.prose)
-            .into_iter()
-            .chain(s.entries.iter().flat_map(|e| paths(&e.text)))
-        {
-            let rel = p.strip_prefix("./").unwrap_or(p);
-            if !seen.contains(&(s.title, rel)) && !exists(rel) {
-                seen.push((s.title, rel));
-                faults.push(Fault {
-                    section: s.title.into(),
-                    entry: None,
-                    what: format!("points at {rel}, which is not in the tree"),
-                });
-            }
+    for (section, rel) in pointers(text) {
+        if !exists(&rel) {
+            faults.push(Fault {
+                section,
+                entry: None,
+                what: format!("points at {rel}, which is not in the tree"),
+            });
         }
     }
     faults
