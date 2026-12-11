@@ -189,6 +189,16 @@ cmd_explain_drill() {
         f="$(_lcb_verdict "$db")"
         [ -s "$f" ] && ! grep -q 'drill ok' "$f" && msg="$msg$(cat "$f")"$'\n'
     done
+    case "${SERVICE_RESULT:-}" in
+        timeout) msg="${msg//stopped by the operator during/hit TimeoutStartSec during}" ;;
+        signal)
+            if [ "${EXIT_STATUS:-}" = TERM ]; then
+                [ -n "$msg" ] || msg="lc-backup: drill: stopped by the operator"$'\n'
+                printf '%s' "$msg" >&2
+                command -v systemd-cat >/dev/null 2>&1 && printf '%s' "$msg" | systemd-cat -t lc-backup-drill -p notice
+                return 0
+            fi ;;
+    esac
     [ -n "$msg" ] || msg="lc-backup: drill: failed with no verdict recorded (see $SPIRA_RUN/lc-backup.log)"
     printf '%s' "$msg" >&2
     command -v systemd-cat >/dev/null 2>&1 && printf '%s' "$msg" | systemd-cat -t lc-backup-drill -p err
@@ -372,6 +382,7 @@ _lcb_drill_db_locked() {
     fi
     mkdir -p "$SPIRA_LC_BACKUP_DRILL_DIR" && scratch="$(mktemp -d "$SPIRA_LC_BACKUP_DRILL_DIR/$db.XXXXXX")" \
         || { _lcb_drill_fail "$db" "$db: cannot make a scratch dir under $SPIRA_LC_BACKUP_DRILL_DIR"; return 1; }
+    _lcb_drill_mark "$db" "restore" "$scratch"
     local which
     if [ -n "$named" ]; then
         which=(--manifest "$named" --files "$(_lcb_sync_dir "$db")")
@@ -390,6 +401,7 @@ _lcb_drill_db_locked() {
     live_head="$_LCB_LIVE_HEAD"
     tables="$(_lcb_sql "$db" -r csv -q "SHOW FULL TABLES AS OF '$head' WHERE Table_type='BASE TABLE'" 2>"$scratch/tables.err" | awk -F, 'NR>1{print $1}')"
     [ -n "$tables" ] || { _lcb_drill_fail "$db" "list tables as of $head: none listed: $(_lcb_text "$scratch/tables.err" "(no stderr)")"; rm -rf "$scratch"; return 1; }
+    _lcb_drill_mark "$db" "row counts" "$scratch"
     for tbl in $tables; do
         t1="$(_lcb_now_ns)"
         live="$(_lcb_sql "$db" -r csv -q "SELECT COUNT(*) FROM \`$tbl\` AS OF '$head'" 2>"$scratch/live.err" | tail -n +2)"
@@ -453,6 +465,7 @@ _lcb_drill_control() {
     mkdir -p "$(dirname "$verdict")" "$SPIRA_LC_BACKUP_DRILL_DIR" || return 1
     scratch="$(mktemp -d "$SPIRA_LC_BACKUP_DRILL_DIR/control.XXXXXX")" \
         || { line="lc-backup: drill: control: cannot make a scratch dir under $SPIRA_LC_BACKUP_DRILL_DIR"; printf '%s\n' "$line" > "$verdict"; printf '%s\n' "$line" >&2; return 1; }
+    _lcb_drill_mark control "admin-drill" "$scratch"
     # batch-job: a restore and a full fold of the control store's local copy
     t0="$(_lcb_now_ns)"
     out="$(spira-lc admin-drill --scratch "$scratch/restore" 2>&1)"; rc=$?
@@ -489,13 +502,46 @@ cmd_drill() {
     if [ -n "$SPIRA_LC_STORE_PATH" ] && { [ -z "$only" ] || [ "$only" = control ]; }; then
         _lcb_drill_control || rc=1
         [ "$only" = control ] && return "$rc"
+        _lcb_drill_mark "" "between drills"
     fi
     _LCB_DRILL_DEADLINE=$(( $(date +%s) + SPIRA_LC_BACKUP_DRILL_WAIT_SECS ))
     _LCB_LAP="$(_lcb_now_ns)"; _LCB_PHASES=""
+    _lcb_drill_mark "${only:-$(_lcb_dbs)}" "quiet wait"
     _lcb_drill_wait_quiet ${only:-$(_lcb_dbs)} || return 1
     _lcb_lap "quiet wait"
     _LCB_QUIET="$_LCB_PHASES"
-    for db in ${only:-$(_lcb_dbs)}; do _lcb_drill_db "$db" "$manifest" || rc=1; done
+    for db in ${only:-$(_lcb_dbs)}; do _lcb_drill_db "$db" "$manifest" || rc=1; _lcb_drill_mark "" "between drills"; done
+    return "$rc"
+}
+
+# A stop is handled by the supervisor, not the drill: only it outlives the drill's children and subshells.
+_lcb_drill_mark() { [ -z "${_LCB_DRILL_MARKS:-}" ] || printf '%s\t%s\t%s\n' "$1" "$2" "${3:-}" >> "$_LCB_DRILL_MARKS"; }
+
+_lcb_drill_stopped() {
+    local db phase scratch last msg
+    last="$(tail -n1 "$_LCB_DRILL_MARKS" 2>/dev/null)"
+    IFS=$'\t' read -r db phase _ <<<"$last"
+    while IFS=$'\t' read -r _ _ scratch; do [ -z "$scratch" ] || rm -rf "$scratch"; done < "$_LCB_DRILL_MARKS" 2>/dev/null
+    msg="lc-backup: drill: stopped by the operator during ${phase:-start-up}"
+    for db in $db; do mkdir -p "$(dirname "$(_lcb_verdict "$db")")" && printf '%s\n' "$msg" > "$(_lcb_verdict "$db")"; done
+    printf '%s\n' "$msg" >&2
+    command -v systemd-cat >/dev/null 2>&1 && printf '%s\n' "$msg" | systemd-cat -t lc-backup-drill -p notice
+}
+
+cmd_drill_supervised() {
+    local body rc stopped=0
+    mkdir -p "$SPIRA_RUN/lc-backup" || return 1
+    _LCB_DRILL_MARKS="$SPIRA_RUN/lc-backup/.drill-marks.$$"
+    : > "$_LCB_DRILL_MARKS" || return 1
+    set -m
+    cmd_drill "$@" &
+    body=$!
+    set +m
+    trap 'stopped=1; kill -TERM -- "-$body" 2>/dev/null' TERM
+    while wait "$body"; rc=$?; kill -0 "$body" 2>/dev/null; do :; done
+    trap - TERM
+    [ "$stopped" = 0 ] || { _lcb_drill_stopped; rc=0; }
+    rm -f "$_LCB_DRILL_MARKS"
     return "$rc"
 }
 
@@ -561,7 +607,7 @@ if [ "${BASH_SOURCE[0]}" = "${0}" ]; then
     case "${1:-}" in
         run)    cmd_run; exit $? ;;
         age)    shift; cmd_age "$@"; exit $? ;;
-        drill)  shift; cmd_drill "$@"; exit $? ;;
+        drill)  shift; cmd_drill_supervised "$@"; exit $? ;;
         restore) shift; cmd_restore "$@"; exit $? ;;
         watch)  shift; cmd_watch "$@" ;;
         health) cmd_health; exit $? ;;
