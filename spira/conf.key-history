@@ -908,3 +908,4 @@ epic_labels
 default_watchers
 deploy_adapter
 tailscale
+deploy_ready_secs

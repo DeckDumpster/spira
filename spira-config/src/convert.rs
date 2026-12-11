@@ -466,6 +466,7 @@ pub fn persona_section(
             escalation_model: None,
             claude_config_dir: None,
             executor: None,
+            agent: None,
         },
     )
 }

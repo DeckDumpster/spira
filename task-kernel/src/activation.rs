@@ -84,6 +84,8 @@ mod tests {
                     reason: String::new(),
                     at: *at,
                     restarted: vec![],
+                    ready: None,
+                    previous: None,
                 })
                 .collect(),
         }

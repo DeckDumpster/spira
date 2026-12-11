@@ -3,6 +3,7 @@
 //! documented in `release/README.md` ("Deployment adapter").
 
 use crate::fsutil;
+use crate::machine::Ready;
 use crate::systemctl::Systemctl;
 use serde_json::{json, Value};
 use std::collections::BTreeSet;
@@ -10,8 +11,10 @@ use std::fs;
 use std::io::Write as _;
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Component, Path, PathBuf};
+use std::time::Duration;
 
 pub const KEY: &str = "SPIRA_DEPLOY_ADAPTER";
+pub const READY_KEY: &str = "SPIRA_DEPLOY_READY_SECS";
 const CONFIG_KEY: &str = "spira.deploy_adapter";
 const RECORD: &str = "deployed";
 const DEADLINE: &str = "60";
@@ -105,10 +108,47 @@ impl Request<'_> {
     }
 }
 
-/// Runs `<program> render`. A seam so a test can answer without a process.
+/// What the adapter's readiness probe is told: one JSON object on stdin.
+pub struct ReadyRequest<'a> {
+    pub sha: &'a str,
+    pub release: &'a Path,
+    pub instance: &'a str,
+    pub units: &'a [String],
+}
+
+impl ReadyRequest<'_> {
+    fn json(&self) -> String {
+        json!({
+            "sha": self.sha,
+            "release": self.release,
+            "instance": self.instance,
+            "units": self.units,
+        })
+        .to_string()
+    }
+}
+
+/// Runs `<program> render` and `<program> ready`. A seam so a test can answer without a process.
 pub trait Adapter {
     /// The adapter's stdout when it exits 0; otherwise why not, without its stdout.
     fn render(&self, program: &Path, request: &str) -> Result<String, String>;
+
+    /// `Ok` when `<program> ready` exits 0 within `deadline`; otherwise why not: the last line it
+    /// wrote to stderr, that it overran, or that it could not be run.
+    fn ready(&self, program: &Path, request: &str, deadline: Duration) -> Result<(), String>;
+}
+
+/// Asks the adapter whether the release is ready; every way of not being so is a reason.
+pub fn ready(
+    adapter: &dyn Adapter,
+    program: &Path,
+    request: &ReadyRequest,
+    deadline: Duration,
+) -> Ready {
+    match adapter.ready(program, &request.json(), deadline) {
+        Ok(()) => Ready::Yes,
+        Err(why) => Ready::No(why),
+    }
 }
 
 pub struct RealAdapter {
@@ -125,22 +165,7 @@ impl Default for RealAdapter {
 
 impl Adapter for RealAdapter {
     fn render(&self, program: &Path, request: &str) -> Result<String, String> {
-        // batch-job: the adapter's render, bounded by the adapter deadline
-        let mut cmd = spira_config::bounded::bounded_for(program, &self.deadline_secs);
-        cmd.arg("render")
-            .stdin(std::process::Stdio::piped())
-            .stdout(std::process::Stdio::piped())
-            .stderr(std::process::Stdio::piped())
-            .kill_tree();
-        let mut child = cmd
-            .spawn()
-            .map_err(|e| format!("cannot run {}: {e}", program.display()))?;
-        if let Some(mut stdin) = child.stdin.take() {
-            let _ = stdin.write_all(request.as_bytes());
-        }
-        let out = child
-            .wait_with_output()
-            .map_err(|e| format!("cannot read the answer of {}: {e}", program.display()))?;
+        let out = Self::run(program, "render", &self.deadline_secs, request)?;
         match out.status.code() {
             Some(0) => Ok(String::from_utf8_lossy(&out.stdout).into_owned()),
             Some(spira_config::bounded::EXIT_DEADLINE) => Err(format!(
@@ -156,6 +181,59 @@ impl Adapter for RealAdapter {
             )),
         }
     }
+
+    fn ready(&self, program: &Path, request: &str, deadline: Duration) -> Result<(), String> {
+        let secs = deadline.as_secs_f64();
+        let out = Self::run(program, "ready", &format!("{secs}s"), request)?;
+        match out.status.code() {
+            Some(0) => Ok(()),
+            Some(spira_config::bounded::EXIT_DEADLINE) => Err(format!(
+                "{} ready overran its deadline of {secs} s",
+                program.display()
+            )),
+            _ => Err(last_line(&String::from_utf8_lossy(&out.stderr))),
+        }
+    }
+}
+
+impl RealAdapter {
+    fn run(
+        program: &Path,
+        verb: &str,
+        deadline: &str,
+        request: &str,
+    ) -> Result<std::process::Output, String> {
+        // batch-job: the adapter's own wait, bounded by the deadline passed in
+        let mut cmd = spira_config::bounded::bounded_for(program, deadline);
+        cmd.arg(verb)
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped())
+            .kill_tree();
+        let mut child = cmd
+            .spawn()
+            .map_err(|e| format!("cannot run {} {verb}: {e}", program.display()))?;
+        if let Some(mut stdin) = child.stdin.take() {
+            let _ = stdin.write_all(request.as_bytes());
+        }
+        child.wait_with_output().map_err(|e| {
+            format!(
+                "cannot read the answer of {} {verb}: {e}",
+                program.display()
+            )
+        })
+    }
+}
+
+fn last_line(s: &str) -> String {
+    s.lines()
+        .map(str::trim)
+        .rev()
+        .find(|l| !l.is_empty())
+        .unwrap_or("it said nothing")
+        .chars()
+        .take(200)
+        .collect()
 }
 
 fn first_line(s: &str) -> String {
@@ -178,6 +256,22 @@ pub fn adapter_path(value: &str) -> Result<Option<PathBuf>, String> {
         return Ok(Some(p.to_path_buf()));
     }
     Err(format!("{KEY} ({CONFIG_KEY}) is {value:?}, which is not the absolute path of an executable file; the built-in renderer is not used in its place; nothing changed"))
+}
+
+/// The probe's deadline: a positive whole number of seconds, or why it cannot be had. A probe
+/// with no deadline would judge nothing.
+pub fn ready_deadline(value: &str, refusal: &str) -> Result<Duration, String> {
+    if !refusal.is_empty() {
+        return Err(format!(
+            "cannot tell how long the readiness probe may take ({READY_KEY}), so none is run; nothing changed: {refusal}"
+        ));
+    }
+    match value.trim().parse::<u64>() {
+        Ok(n) if n > 0 => Ok(Duration::from_secs(n)),
+        _ => Err(format!(
+            "{READY_KEY} is {value:?}, which is not a whole number of seconds above zero; nothing changed"
+        )),
+    }
 }
 
 /// What a plan is judged against.

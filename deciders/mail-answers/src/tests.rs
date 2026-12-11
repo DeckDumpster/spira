@@ -374,6 +374,15 @@ fn a_lost_publish_is_unknown_and_a_lost_step_marks_nothing() {
     assert_eq!((step.carry, step.effects), (Carry::default(), vec![]));
 }
 
+#[test_id(tpvuezp)]
+#[test]
+fn a_publish_lost_under_its_earlier_name_is_still_unknown() {
+    let input = serde_json::to_string(&mail_change(&[("m1", json!(1))], &[])).unwrap();
+    let lost = Outcome::TimedOut { lost_at_restart: true };
+    let d = turn(&Carry::default(), &answer(LEGACY_PUBLISH, &input, lost));
+    assert_eq!(d.carry.published["op/m1"], Value::Null);
+}
+
 #[test_id(txhnzvr)]
 #[test]
 fn a_publish_input_that_is_not_a_mail_change_marks_nothing_unknown() {

@@ -987,6 +987,9 @@ pub struct PersonaSection {
     /// The registered executor this persona's item sessions run on; unset is `local`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub executor: Option<String>,
+    /// The agent program this persona's sessions run; unset, the installation's `SPIRA_AGENT`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent: Option<String>,
 }
 
 /// `persona.<rune>.claude_config_dir`: one directory, or a list the session picks from.
@@ -1010,6 +1013,26 @@ impl PersonaSection {
             Some(ClaudeConfigDirs::Many(ds)) => ds.iter().map(std::path::PathBuf::from).collect(),
         }
     }
+
+    /// What this rune's capacity pauses are kept per: its config directories, else its own agent
+    /// program on the default sign-in; empty when it shares the installation's pause.
+    pub fn pause_scopes(&self) -> Vec<std::path::PathBuf> {
+        let dirs = self.claude_config_dirs();
+        match (&self.agent, dirs.is_empty()) {
+            (Some(a), true) => vec![claude_usage::agent_scope(a)],
+            _ => dirs,
+        }
+    }
+}
+
+/// `persona.<persona>.agent` from the document at `spec`: `None` when the persona sets none and
+/// runs the installation's `SPIRA_AGENT`. A document that cannot be read is an `Err`, never `None`.
+pub fn persona_agent(spec: &str, persona: &str) -> Result<Option<String>, String> {
+    if spec.is_empty() {
+        return Err("SPIRA_TOML is not set — it names the one source of config".into());
+    }
+    let doc = load(std::path::Path::new(spec))?;
+    Ok(doc.persona.get(persona).and_then(|p| p.agent.clone()))
 }
 
 /// The JSON Schema for [`SpiraToml`] against this process's registry ([`json_schema_with`]).
@@ -1222,6 +1245,30 @@ fn require_executors_resolve(root: &toml::Value) -> Result<(), String> {
 
 const PERSONAS_NOT_STARTED_BY_DWARF: &[&str] = &["concierge"];
 
+/// `persona.<name>.agent` is a non-empty program name on a rune dwarf starts.
+fn require_agents_usable(root: &toml::Value) -> Result<(), String> {
+    let Some(personas) = root.get("persona").and_then(|v| v.as_table()) else {
+        return Ok(());
+    };
+    for (name, p) in personas {
+        let Some(v) = p.get("agent") else {
+            continue;
+        };
+        let key = format!("persona.{name}.agent");
+        if PERSONAS_NOT_STARTED_BY_DWARF.contains(&name.as_str()) {
+            return Err(format!(
+                "{key} is refused: {name} sessions are not started by dwarf and would ignore it"
+            ));
+        }
+        if v.as_str().is_some_and(|a| a.trim().is_empty()) {
+            return Err(format!(
+                "{key} is empty; name the agent program, or unset it to run the installation's SPIRA_AGENT"
+            ));
+        }
+    }
+    Ok(())
+}
+
 /// `persona.<name>.claude_config_dir` is one absolute directory or a list of distinct absolute
 /// ones, and names a rune that dwarf starts: nothing else would pick among a list.
 fn require_claude_config_dirs_usable(root: &toml::Value) -> Result<(), String> {
@@ -1345,6 +1392,7 @@ fn validate_value(
 ) -> Result<(SpiraToml, Vec<String>), String> {
     let mut warnings = Vec::new();
     require_claude_config_dirs_usable(&root)?;
+    require_agents_usable(&root)?;
     require_executors_resolve(&root)?;
     if let Some(spira) = root.get_mut("spira").and_then(|v| v.as_table_mut()) {
         // BEFORE the generic strip: a batcher_bin that is not the batcher switched the cuts

@@ -202,41 +202,38 @@ pub fn run(
     if let Some(line) = &gate {
         sink.out(&util::log_line(now, line));
     }
-    let capacity_left = match crate::conf::persona_claude_config_dirs(
-        rune,
-        &conf.s(spira_config::process::TOML_ENV),
-    ) {
-        Err(why) => {
-            sink.out(&util::log_line(
-                now,
-                &format!("CAPACITY: {rune}: {why} — treating its account as paused"),
-            ));
-            Some("?".to_string())
-        }
-        Ok(dirs) => {
-            let accts: Vec<crate::capacity::Account> = if dirs.is_empty() {
-                vec![crate::capacity::Account { rune, dir: None }]
-            } else {
-                dirs.iter()
-                    .map(|d| crate::capacity::Account { rune, dir: Some(d) })
-                    .collect()
-            };
-            let mut states = vec![];
-            for acct in &accts {
-                let cv =
-                    crate::capacity::check_and_probe(conf, exec, now, acct, &Default::default());
-                for l in &cv.log {
-                    sink.out(&util::log_line(now, l));
+    let capacity_left =
+        match crate::conf::persona_accounts(rune, &conf.s(spira_config::process::TOML_ENV)) {
+            Err(why) => {
+                sink.out(&util::log_line(
+                    now,
+                    &format!("CAPACITY: {rune}: {why} — treating its account as paused"),
+                ));
+                Some("?".to_string())
+            }
+            Ok(who) => {
+                let accts = crate::capacity::accounts(rune, &who);
+                let mut states = vec![];
+                for acct in &accts {
+                    let cv = crate::capacity::check_and_probe(
+                        conf,
+                        exec,
+                        now,
+                        acct,
+                        &Default::default(),
+                    );
+                    for l in &cv.log {
+                        sink.out(&util::log_line(now, l));
+                    }
+                    states.push(cv.state);
                 }
-                states.push(cv.state);
+                match crate::capacity::open_across(&states) {
+                    crate::capacity::Paused::Open => None,
+                    crate::capacity::Paused::Paused(n) => Some(n.to_string()),
+                    crate::capacity::Paused::Unknown => Some("?".to_string()),
+                }
             }
-            match crate::capacity::open_across(&states) {
-                crate::capacity::Paused::Open => None,
-                crate::capacity::Paused::Paused(n) => Some(n.to_string()),
-                crate::capacity::Paused::Unknown => Some("?".to_string()),
-            }
-        }
-    };
+        };
     let fr = seam.call("_dwarf_rune_ready", &[]);
     let path = env.child().get("PATH").cloned().unwrap_or_default();
     let dwarf_path = find_on_path(&path, "dwarf", is_executable);

@@ -15,9 +15,10 @@ name = "incident_pure"
 path = "src/lib.rs"
 
 [features]
-integration = ["desired-state-pure/integration", "reconciler-pure/integration", "round-codes/integration", "spira-test-id/integration"]
+integration = ["decider/integration", "desired-state-pure/integration", "reconciler-pure/integration", "round-codes/integration", "spira-test-id/integration"]
 
 [dependencies]
+decider = { path = "../decider" }
 desired-state-pure = { path = "../desired-state-pure" }
 reconciler-pure = { path = "../reconciler-pure" }
 round-codes = { path = "../round-codes" }

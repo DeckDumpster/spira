@@ -1,0 +1,6 @@
+name = "lifecycle.section"
+mode = "act"
+wakes = ["lifecycle/"]
+reads = ["telemetry/sections/"]
+effects = ["store.call"]
+keys = ["SPIRA_RUNTIME_LIFECYCLE_SECTION_SECS"]

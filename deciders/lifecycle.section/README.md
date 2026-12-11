@@ -6,4 +6,4 @@ The answer says when to ask again: a minute short of the store's maximum age aft
 that far from the section's age when a skip names one, and never sooner than the cadence. A
 failed, refused or lost publish is asked again a cadence on. The first publish answered is carried;
 a steady store changes nothing after it. `src/lib.rs` is the decision; the row's runner in
-`tasks-reconcile` makes the call.
+the scheduler runs it as a store call.

@@ -1,0 +1,6 @@
+name = "incident.alarms"
+mode = "act"
+wakes = ["telemetry/sections/"]
+effects = ["incident.alarms.observe", "incident.alarms.page", "incident.alarms.floor_ask", "incident.alarms.attempt", "store.call"]
+signal = ["incident.alarms.page", "incident.alarms.floor_ask"]
+keys = ["SPIRA_RUNTIME_INCIDENT_ALARMS_SECS"]

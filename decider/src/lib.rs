@@ -36,6 +36,73 @@ pub enum Arg {
         pointer: String,
         initially: String,
     },
+    /// The bead ids the earlier facts of the same declaration name, comma-joined, as the
+    /// scheduler settles them from what it has read so far; a read none of them names is not made
+    /// and its fact is the empty list.
+    Ids(Vec<(String, Pick)>),
+}
+
+/// Which ids an earlier fact names.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Pick {
+    /// Each row's own: the `bead_id` of a lifecycle row, the `id` of a content row.
+    Rows,
+    /// The beads each content row waits on: its `blocks` dependencies.
+    Blocks,
+    /// The successor each superseded lifecycle row names as its reason.
+    Successors,
+}
+
+/// The sorted, distinct ids `picks` name among `reads`, the facts read so far by name. A fact not
+/// read yet or not a JSON list names none.
+pub fn ids_of(picks: &[(String, Pick)], reads: &BTreeMap<String, String>) -> Vec<String> {
+    let mut ids: Vec<String> = vec![];
+    for (fact, pick) in picks {
+        let rows = reads
+            .get(fact)
+            .and_then(|text| serde_json::from_str::<serde_json::Value>(text.trim()).ok())
+            .and_then(|v| v.as_array().cloned())
+            .unwrap_or_default();
+        for row in &rows {
+            let text = |k: &str| row.get(k).and_then(serde_json::Value::as_str).map(str::to_string);
+            match pick {
+                Pick::Rows => ids.extend(text("bead_id").or_else(|| text("id"))),
+                Pick::Blocks => ids.extend(blocks_of(row)),
+                Pick::Successors => {
+                    if text("state").as_deref() == Some("SUPERSEDED") {
+                        ids.extend(text("reason").filter(|r| is_bead_id(r)));
+                    }
+                }
+            }
+        }
+    }
+    ids.sort();
+    ids.dedup();
+    ids
+}
+
+/// The ids a content row's `blocks` dependencies name.
+pub fn blocks_of(row: &serde_json::Value) -> Vec<String> {
+    let id = row.get("id").and_then(serde_json::Value::as_str).unwrap_or("");
+    let mut out: Vec<String> = row
+        .get("dependencies")
+        .and_then(serde_json::Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter(|d| {
+            d.get("dep_type").or_else(|| d.get("type")).and_then(serde_json::Value::as_str) == Some("blocks")
+        })
+        .filter(|d| d.get("issue_id").and_then(serde_json::Value::as_str).is_none_or(|i| i == id))
+        .filter_map(|d| d.get("depends_on_id").and_then(serde_json::Value::as_str).map(str::to_string))
+        .collect();
+    out.sort();
+    out.dedup();
+    out
+}
+
+/// Whether `s` is a bead id: `sp-` and then letters, digits and dots.
+pub fn is_bead_id(s: &str) -> bool {
+    s.len() > 3 && s.starts_with("sp-") && s[3..].bytes().all(|b| b.is_ascii_alphanumeric() || b == b'.')
 }
 
 impl Arg {
@@ -565,6 +632,15 @@ pub trait Decider: Send + Sync {
     /// Reads the values of the keys the declaration names; a value it refuses registers the task
     /// refused, naming the reason, and it takes no turn while every other task runs.
     fn configure(values: &Values) -> Result<Self::Config, String>;
+
+    /// The decider built for `config`, for one whose declared facts depend on it; the scheduler
+    /// builds every other decider from `Default`.
+    fn for_config(_config: &Self::Config) -> Option<Self>
+    where
+        Self: Sized,
+    {
+        None
+    }
 
     /// The facts a turn is given.
     fn declares(&self) -> &[Ask];

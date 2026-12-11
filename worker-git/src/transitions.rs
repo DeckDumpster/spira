@@ -398,6 +398,8 @@ mod tests {
                 reason: String::new(),
                 at,
                 restarted: vec![],
+                ready: None,
+                previous: None,
             }],
         };
         let cut = Release {
@@ -428,6 +430,8 @@ mod tests {
                 reason: String::new(),
                 at: 700,
                 restarted: vec![],
+                ready: None,
+                previous: None,
             }],
         }];
         let run = |current: Option<&str>| {
@@ -540,6 +544,8 @@ mod unanswered {
             reason: String::new(),
             at: ACTIVATED_AT,
             restarted: vec![],
+            ready: None,
+            previous: None,
         };
         let r = Release {
             sha: "a".repeat(40),

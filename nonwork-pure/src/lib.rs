@@ -34,6 +34,8 @@ pub enum Kind {
     Epic,
     /// A hold bead naming something waiting on a person (batcher-cut's round hold).
     Hold,
+    /// A filed incident, settled when the fix it waits on has landed.
+    Incident,
 }
 
 /// Carried by a child that waits for its parent to land: `work split` writes it, and so does

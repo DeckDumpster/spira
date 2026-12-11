@@ -8,5 +8,5 @@ standing ask, which is answered with the ask it was filed as. The Alarms section
 as a request when its status changed, and as a quiet write when the same status is republished
 before its section reaches its target latency. The decider wakes again the second after that
 latency, and a failed observe or publish is asked again a cadence later. `src/lib.rs` is the
-decision. The row's runners in `tasks-reconcile` read the attempt record, send the pages and
-the ask, and publish.
+decision. `worker-host` reads and writes the attempt record, `worker-surfaces` sends the pages
+and the ask, and the scheduler runs the publish as a store call.
