@@ -284,11 +284,20 @@ pub fn load_with_warnings(path: &Path) -> Result<(SpiraToml, Vec<String>), Strin
     load_layered(&path.to_string_lossy())
 }
 
-/// [`load_with_warnings`] plus [`require_id_prefix`], over the config in force, layers and all.
+/// [`load_with_warnings`] plus [`require_file_strict`], over the config in force, layers and all.
 pub fn load_strict(path: &Path) -> Result<(SpiraToml, Vec<String>), String> {
     let (doc, warnings) = load_with_warnings(path)?;
-    require_id_prefix(&doc)?;
+    require_file_strict(path, &doc)?;
     Ok((doc, warnings))
+}
+
+/// The strict rules for a loaded config: [`require_id_prefix`] and the persona roster rules,
+/// the latter judged on the layers merged, so a model in one layer satisfies a roster in another.
+pub fn require_file_strict(path: &Path, doc: &SpiraToml) -> Result<(), String> {
+    require_id_prefix(doc)?;
+    let root = toml::Value::Table(merge_layers(&path.to_string_lossy())?);
+    require_roster_covers_partitions(&root)?;
+    require_roster_declares_models(&root)
 }
 
 static DOCUMENTS_VALIDATED: AtomicUsize = AtomicUsize::new(0);

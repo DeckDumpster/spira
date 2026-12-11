@@ -233,6 +233,15 @@ fn cmd_retire(args: &[String]) -> ExitCode {
 /// A loaded config, its warnings, and the text when it came from stdin.
 type Input = (SpiraToml, Vec<String>, Option<String>);
 
+/// FAIL CLOSED (sp-hconl): no file argument means the config SPIRA_TOML names, never
+/// "guess the current directory" or "block on stdin".
+fn named_config() -> Result<PathBuf, String> {
+    match locate(None) {
+        LocateOutcome::Found(p) => Ok(p),
+        outcome => Err(describe_locate_failure(&outcome)),
+    }
+}
+
 /// The config a command reads: `-` is a document on stdin; a named file, or with none the
 /// one `SPIRA_TOML` names, is loaded through [`spira_config::load_with_warnings`] — layers
 /// and all, never read as one literal path.
@@ -246,12 +255,7 @@ fn load_input(file: Option<&str>) -> Result<Input, String> {
             return spira_config::validate_with_warnings(&s).map(|(d, w)| (d, w, Some(s)));
         }
         Some(f) => PathBuf::from(f),
-        // FAIL CLOSED (sp-hconl): no file argument means the config SPIRA_TOML names, never
-        // "guess the current directory" or "block on stdin".
-        None => match locate(None) {
-            LocateOutcome::Found(p) => p,
-            outcome => return Err(describe_locate_failure(&outcome)),
-        },
+        None => named_config()?,
     };
     spira_config::load_with_warnings(&path).map(|(d, w)| (d, w, None))
 }
@@ -271,7 +275,10 @@ fn cmd_validate(file: Option<&str>) -> ExitCode {
     // release's pre-activate run this, so a release is never activated over one without it.
     let strict = match &stdin {
         Some(text) => validate_strict(text).map(drop),
-        None => spira_config::require_id_prefix(&doc),
+        None => match file.map(PathBuf::from).map_or_else(named_config, Ok) {
+            Ok(path) => spira_config::require_file_strict(&path, &doc),
+            Err(e) => Err(e),
+        },
     };
     let missing = spira_config::registry::for_process()
         .and_then(|r| undeclared_refusals(&doc, &r.keys))

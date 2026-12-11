@@ -483,7 +483,10 @@ version_probe = ""
             .1;
         let paths = env.split_once("paths =").expect("spira-env lists paths").1;
         let named = paths.split_once(';').unwrap().0.trim();
-        let paths = if named.chars().all(|c| c.is_alphanumeric() || c == '-' || c == '_') {
+        let paths = if named
+            .chars()
+            .all(|c| c.is_alphanumeric() || c == '-' || c == '_')
+        {
             code.split_once(&format!("{named} ="))
                 .unwrap_or_else(|| panic!("flake.nix binds {named}"))
                 .1
