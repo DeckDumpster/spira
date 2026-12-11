@@ -49,6 +49,11 @@ path = "tests/world_planes.rs"
 required-features = ["integration"]
 
 [[test]]
+name = "world_drain"
+path = "tests/world_drain.rs"
+required-features = ["integration"]
+
+[[test]]
 name = "incoming_hold"
 path = "tests/incoming_hold.rs"
 required-features = ["integration"]
