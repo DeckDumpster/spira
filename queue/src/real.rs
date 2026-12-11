@@ -5236,8 +5236,15 @@ enum DetachedPoll {
 }
 
 /// Where a detached activation's wrapper records its exit status, beside its log.
-fn exit_record_path(log: &Path) -> PathBuf {
+pub(crate) fn exit_record_path(log: &Path) -> PathBuf {
     log.with_extension("exit")
+}
+
+pub(crate) fn exit_unknown_text(unit: &str, log_text: &str) -> String {
+    format!(
+        "{unit} was collected before its exit status was seen and recorded none, so the exit status is unknown: {}",
+        crate::ops::deploy::failure_lines(log_text)
+    )
 }
 
 fn recorded_exit(log: &Path) -> Option<i32> {
@@ -5383,10 +5390,7 @@ fn await_detached(
             }
             DetachedPoll::ExitUnknown => {
                 let err = fs::read_to_string(log).unwrap_or_default();
-                return Detached::Unread(format!(
-                    "{unit} was collected before its exit status was seen and recorded none, so the exit status is unknown: {}",
-                    crate::ops::deploy::failure_lines(&err)
-                ));
+                return Detached::Unread(exit_unknown_text(&unit, &err));
             }
             DetachedPoll::Lost(why) => {
                 return Detached::Ended(cannot_run(format!("{unit} {why} in {}", log.display())))

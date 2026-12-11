@@ -15388,7 +15388,6 @@ fn deploy_faulting_round(detached: bool) -> (T, String) {
         *t.scripts.caller_unit.borrow_mut() = Some("spira-runtime-prod.service".into());
     }
     t.scripts.leave_current.set(true);
-    t.scripts.skip_wrapper.set(true);
     (t, batch)
 }
 
@@ -15444,6 +15443,7 @@ fn a_detached_activation_that_exits_1_names_its_status_and_its_last_line_in_the_
 ) {
     let last = r#"release: activating x failed, rolled back to y: "Error: network name spira-metrics already used: network already exists""#;
     let (t, batch) = deploy_faulting_round(true);
+    t.scripts.skip_wrapper.set(true);
     t.scripts.leave_current.set(false);
     t.scripts
         .activate_seq
@@ -15474,6 +15474,7 @@ fn a_detached_activation_that_exits_1_names_its_status_and_its_last_line_in_the_
 #[test]
 fn a_collected_activation_with_no_recorded_exit_is_a_deploy_fault_saying_the_status_is_unknown() {
     let (t, batch) = deploy_faulting_round(true);
+    t.scripts.skip_wrapper.set(true);
     t.scripts.detached_exit_unknown.set(true);
     t.scripts.leave_current.set(true);
     assert_eq!(
