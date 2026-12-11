@@ -154,7 +154,7 @@ fn the_check_names_a_planted_carry_that_does_not_settle_a_whole_history_read_and
     let unsettled = judged(
         "p",
         "a carry",
-        &reads(&["list", "/ids"]),
+        &reads(&["list", "/ids"]), // not a path: a JSON pointer into the carry
         r#"{"ids":["a"]}"#,
     );
     assert_eq!(unsettled.len(), 1, "{unsettled:?}");
