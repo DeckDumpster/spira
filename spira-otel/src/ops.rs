@@ -81,27 +81,20 @@ mod tests {
         }
     }
 
-    /// The one record `emit` sent to a fixture Collector, and the files it left under a run directory.
-    fn sent(op: &Op) -> (crate::fixture::Event, Vec<std::path::PathBuf>) {
-        let run = testkit::TempDir::new("otel-ops");
+    /// The one record `emit` sent to a fixture Collector.
+    fn sent(op: &Op) -> crate::fixture::Event {
         let fake = crate::fixture::Collector::start();
         emit(fake.addr(), "svc", op);
         crate::logs::drain(Duration::from_secs(30));
         let mut events = fake.events();
         assert_eq!(events.len(), 1);
-        let files = std::fs::read_dir(run.path())
-            .unwrap()
-            .flatten()
-            .map(|e| e.path())
-            .collect();
-        (events.remove(0), files)
+        events.remove(0)
     }
 
     #[test_id(t282k8e)]
     #[test]
     fn emit_sends_one_record_to_the_collector_with_every_attribute_typed() {
-        let (r, files) = sent(&op());
-        assert!(files.is_empty());
+        let r = sent(&op());
         assert_eq!((r.service.as_str(), r.body.as_str()), ("svc", EVENT));
         for (k, want) in [
             ("operation", "gate"),
@@ -127,7 +120,7 @@ mod tests {
     #[test_id(t9pycev)]
     #[test]
     fn an_op_without_cost_tests_or_phase_sends_none_of_those_attributes() {
-        let (r, _) = sent(&Op {
+        let r = sent(&Op {
             cost: None,
             tests: None,
             phase: None,

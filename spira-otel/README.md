@@ -49,11 +49,9 @@ dashboard and refuses a `spira_component_*` name outside these.
 
 ## State it owns
 
-- `<run>/otel/<service>.logs.<UTC date>.jsonl`: one `ExportLogsServiceRequest` in OTLP JSON per line, appended
-  by `LogSink`. With `capped(bytes, keep)` the live file rotates to `.1`, `.2`, ... and at most `keep` files of
-  the service remain. The Collector's file receiver ships these.
-- In-process counters of lost telemetry: spans (`dropped`), metric pushes (`metrics::push_failed`), log file
-  writes (`logs::dropped`), log queue refusals (`logs::queue_dropped`), log push failures
+- One bounded push queue per Collector endpoint and service, behind `LogSink`; `logs::drain(bound)` waits for
+  them, and an exit hook runs it with a 2 s bound. No file is written.
+- In-process counters of lost telemetry: spans (`dropped`), metric pushes (`metrics::push_failed`), log queue refusals (`logs::queue_dropped`), log push failures
   (`logs::push_failed`), and a `Shipper`'s own `ShipCounts`.
 
 It owns nothing in the stores; they are external services.
@@ -127,7 +125,7 @@ Write paths do not return errors (except `try_push`, `try_push_series`, `LogSink
 | `MetricsSink::try_push_series` | No endpoint | `Err("metrics endpoint is not configured")` | Returned |
 | `Sink::emit` | Queue over 8 MiB | Span refused | `dropped()`, `Sink::dropped_here()` |
 | span writer | Collector down or slower than 2 s | Whole batch lost | Same counters |
-| `LogSink::emit` | Directory or file not writable | Record lost | `logs::dropped()` |
+| `LogSink::emit` | Queue full, or the post fails | Record lost | `logs::queue_dropped()`, `logs::push_failed()` |
 | `LogQueue::emit`, `LogPush::emit` | Queue full or closed | Record lost | `logs::queue_dropped()` |
 | `LogPush` writer | Post fails | Batch lost | `logs::push_failed()` |
 | `Shipper::ship` | Queue full / post fails | Record or batch lost | `ShipCounts::dropped()` / `failed()` |

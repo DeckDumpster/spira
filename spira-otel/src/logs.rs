@@ -370,20 +370,18 @@ mod tests {
 
     #[test_id(txklxml)]
     #[test]
-    fn every_file_tailing_receiver_polls_every_ten_seconds() {
+    fn the_collector_tails_no_files() {
         let paths = crate::test_yaml::paths(include_str!("../../spira/metrics/collector.yaml"));
         let tailing: Vec<&str> = paths
             .iter()
             .filter_map(|(k, _)| k.strip_prefix("receivers."))
-            .filter(|r| r.starts_with("otlpjsonfile") && !r.contains('.'))
+            .filter(|r| r.starts_with("otlpjsonfile"))
             .collect();
-        assert_eq!(tailing.len(), 1, "{tailing:?}");
-        for name in tailing {
-            assert!(
-                paths.contains(&(format!("receivers.{name}.poll_interval"), "10s".to_string())),
-                "{name}"
-            );
-        }
+        assert!(tailing.is_empty(), "{tailing:?}");
+        assert!(
+            paths.iter().any(|(k, _)| k.starts_with("receivers.otlp.")),
+            "positive control: the OTLP receiver is read"
+        );
     }
 
     #[test_id(tuzwc75)]

@@ -808,11 +808,7 @@ mod tests {
             .iter()
             .filter_map(|(k, _)| k.strip_prefix("receivers.")?.strip_suffix(".include"))
             .collect();
-        assert_eq!(
-            tailing,
-            ["otlpjsonfile/logs"],
-            "no other receiver tails files"
-        );
+        assert!(tailing.is_empty(), "no receiver tails files: {tailing:?}");
     }
 
     #[test_id(ty2pa8h)]

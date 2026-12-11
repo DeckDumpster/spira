@@ -47,7 +47,6 @@ mod tests {
     #[test_id(t05czee)]
     #[test]
     fn emit_sends_a_record_with_its_actor_kind_and_the_time_given() {
-        let run = testkit::TempDir::new("otel-rounds");
         let fake = crate::fixture::Collector::start();
         let at = std::time::UNIX_EPOCH + std::time::Duration::from_secs(1234);
         emit(
@@ -74,7 +73,6 @@ mod tests {
         assert_eq!(get("kind").as_deref(), Some("eject"));
         assert_eq!(get("batch").as_deref(), Some("b1"));
         assert_eq!(get("id").as_deref(), Some("sp-a"));
-        assert_eq!(std::fs::read_dir(run.path()).unwrap().count(), 0);
     }
 
     #[test_id(tloroz7)]

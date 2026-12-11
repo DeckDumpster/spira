@@ -1,17 +1,8 @@
-extensions:
-  file_storage/logs:
-    directory: /state/logs
-
 receivers:
   otlp:
     protocols:
       http:
         endpoint: 0.0.0.0:4318
-  otlpjsonfile/logs:
-    include: ["/otel/*.jsonl"]
-    start_at: end
-    poll_interval: 10s
-    storage: file_storage/logs
 
 processors:
   batch/logs:
@@ -40,7 +31,6 @@ exporters:
     timeout: 30s
 
 service:
-  extensions: [file_storage/logs]
   pipelines:
     traces:
       receivers: [otlp]
@@ -49,6 +39,6 @@ service:
       receivers: [spanmetrics]
       exporters: [prometheusremotewrite]
     logs:
-      receivers: [otlpjsonfile/logs, otlp]
+      receivers: [otlp]
       processors: [batch/logs]
       exporters: [otlphttp/victorialogs]
