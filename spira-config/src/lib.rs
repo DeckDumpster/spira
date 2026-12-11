@@ -89,6 +89,7 @@ pub mod legacy_map;
 pub mod local_pass;
 pub mod locate;
 pub use nonwork_pure as nonwork;
+pub mod launch;
 pub mod overrides;
 pub mod pin;
 pub mod process;
@@ -593,6 +594,8 @@ pub struct SpiraToml {
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub executor: BTreeMap<String, ExecutorSection>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub launch_profile: BTreeMap<String, LaunchProfileSection>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub publish: BTreeMap<String, PublishSection>,
     /// Enum-valued keys whose value this release does not know (a newer release wrote it),
     /// dropped from the document and kept here by dotted path. A reader that needs the key
@@ -613,6 +616,19 @@ pub const LOCAL_EXECUTOR: &str = "local";
 pub struct ExecutorSection {
     #[serde(default)]
     pub command: Vec<String>,
+}
+
+/// `[launch_profile.<name>]` — one way to launch a persona's sessions: the executor they run on
+/// (`local` or a registered one; unset is `local`), the agent program and the model.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct LaunchProfileSection {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub executor: Option<String>,
+    #[serde(default)]
+    pub agent: String,
+    #[serde(default)]
+    pub model: String,
 }
 
 /// `[publish.<name>]` — where a `queue.local` repository's green work is published. `remote`
@@ -1011,6 +1027,10 @@ pub struct PersonaSection {
     /// The agent program this persona's sessions run; unset, the installation's `SPIRA_AGENT`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub agent: Option<String>,
+    /// Profile name to weight: the share of this persona's new beads each `[launch_profile]` gets.
+    /// Unset, every session runs on the persona's own `executor`, `agent` and `model`.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub launch_policy: BTreeMap<String, u32>,
 }
 
 /// `persona.<rune>.claude_config_dir`: one directory, or a list the session picks from.
@@ -1264,7 +1284,7 @@ fn require_executors_resolve(root: &toml::Value) -> Result<(), String> {
     Ok(())
 }
 
-const PERSONAS_NOT_STARTED_BY_DWARF: &[&str] = &["concierge"];
+pub(crate) const PERSONAS_NOT_STARTED_BY_DWARF: &[&str] = &["concierge"];
 
 /// `persona.<name>.agent` is a non-empty program name on a rune dwarf starts.
 fn require_agents_usable(root: &toml::Value) -> Result<(), String> {
@@ -1415,6 +1435,7 @@ fn validate_value(
     require_claude_config_dirs_usable(&root)?;
     require_agents_usable(&root)?;
     require_executors_resolve(&root)?;
+    launch::require_policies_resolve(&root)?;
     if let Some(spira) = root.get_mut("spira").and_then(|v| v.as_table_mut()) {
         // BEFORE the generic strip: a batcher_bin that is not the batcher switched the cuts
         // off, and dropping it silently would switch them back on (sp-gypjk).
