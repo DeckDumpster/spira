@@ -137,6 +137,7 @@ fn a_family_with_rows_past_its_retention_is_pruned_to_the_cutoff_and_a_younger_o
     );
 }
 
+#[test_id(tvvf8n5)]
 #[test]
 fn a_family_an_hour_past_its_bound_waits_and_one_a_full_day_past_is_pruned() {
     let hour = 3_600_000;
@@ -144,7 +145,7 @@ fn a_family_an_hour_past_its_bound_waits_and_one_a_full_day_past_is_pruned() {
     young.oldest_ts = Some(NOW - 3 * DAY_MS - hour);
     let s = snap(vec![young]);
     let d = observed(&Carry::default(), &s);
-    assert_eq!((d.carry, requests(&d).len()), (Carry::default(), 0));
+    assert_eq!((requests(&d).len(), &d.carry), (0, &Carry::default()));
     assert_eq!(due(&s, NOW), Some(NOW - 3 * DAY_MS - hour + 4 * DAY_MS));
     let d = observed(&Carry::default(), &snap(vec![family("zz", Some(4))]));
     let [r] = requests(&d)[..] else { panic!() };
@@ -352,4 +353,43 @@ fn the_calendar_is_a_declared_key_and_a_spec_the_parser_refuses_refuses_the_task
     let e = Decide::configure(&values("fortnightly")).unwrap_err();
     assert!(e.contains(CALENDAR_KEY), "{e}");
     assert!(Decide::configure(&Values::of([(CALENDAR_KEY, "*-*-* 04:20:00")])).is_err());
+}
+
+#[test_id(t6rghr3)]
+#[test]
+fn a_family_is_pruned_at_most_once_a_day_and_keeps_nothing_past_its_bound() {
+    let mut rows: Vec<u64> = (0..33 * 24 * 60).map(|m| NOW - 33 * DAY_MS + m * 60_000).collect();
+    let (mut now, end) = (NOW, NOW + 2 * DAY_MS);
+    let mut prunes = vec![];
+    loop {
+        let s = |rows: &[u64]| Snapshot {
+            families: vec![Family {
+                family: "zz".into(),
+                bytes: 1,
+                oldest_ts: rows.first().copied(),
+            }],
+            default_days: 30,
+            overrides: BTreeMap::new(),
+        };
+        let d = Decide.decide(&Input {
+            event: &answer(OBSERVE, Outcome::Succeeded(serde_json::to_string(&s(&rows)).unwrap())),
+            now_ms: now,
+            facts: Ok(&decider::Facts::default()),
+            delivered: &[],
+            carried: &Carry::default(),
+            config: &config(),
+        });
+        for r in requests(&d) {
+            let p: Prune = serde_json::from_str(&r.input).unwrap();
+            rows.retain(|ts| ts / 1000 >= p.cutoff);
+            prunes.push(now);
+            assert!(rows[0] / 1000 >= now / 1000 - 30 * DAY_SECS);
+        }
+        match due(&s(&rows), now) {
+            Some(at) if at < end => now = at,
+            _ => break,
+        }
+    }
+    assert!(!prunes.is_empty() && prunes.len() <= 2, "{prunes:?}");
+    assert!(prunes.windows(2).all(|w| w[1] - w[0] >= DAY_MS), "{prunes:?}");
 }
