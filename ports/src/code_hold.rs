@@ -99,16 +99,28 @@ fn region_of(line: &str, exe: &str) -> Option<Region> {
     let mut f = line.split_whitespace();
     let range = f.next()?;
     let perms = f.next()?.as_bytes();
-    let path = f.nth(3).map(|_| f.collect::<Vec<_>>().join(" "))?;
+    let first = f.nth(3)?;
+    let path = std::iter::once(first)
+        .chain(f)
+        .collect::<Vec<_>>()
+        .join(" ");
     let path = path.as_str();
     if perms.len() < 3 || perms[0] != b'r' || perms[1] != b'-' || !path.starts_with('/') {
         return None;
     }
     let exec = perms[2] == b'x';
     let kind = if path == exe {
-        if exec { Kind::ProgramText } else { Kind::ProgramRodata }
+        if exec {
+            Kind::ProgramText
+        } else {
+            Kind::ProgramRodata
+        }
     } else if is_library(path) {
-        if exec { Kind::LibraryText } else { Kind::LibraryRodata }
+        if exec {
+            Kind::LibraryText
+        } else {
+            Kind::LibraryRodata
+        }
     } else {
         return None;
     };
@@ -117,7 +129,11 @@ fn region_of(line: &str, exe: &str) -> Option<Region> {
         usize::from_str_radix(a, 16).ok()?,
         usize::from_str_radix(b, 16).ok()?,
     );
-    Some(Region { start, len: end.checked_sub(start)?, kind })
+    Some(Region {
+        start,
+        len: end.checked_sub(start)?,
+        kind,
+    })
 }
 
 fn is_library(path: &str) -> bool {
@@ -151,7 +167,11 @@ pub fn plan(regions: &[Region], budget: u64, page: usize) -> Vec<Region> {
 pub fn held_through(regions: &[Region], held: &[Region]) -> Option<Kind> {
     let mut through = None;
     for kind in Kind::ALL {
-        let want: usize = regions.iter().filter(|r| r.kind == kind).map(|r| r.len).sum();
+        let want: usize = regions
+            .iter()
+            .filter(|r| r.kind == kind)
+            .map(|r| r.len)
+            .sum();
         let got: usize = held.iter().filter(|r| r.kind == kind).map(|r| r.len).sum();
         if got < want {
             break;
@@ -170,7 +190,10 @@ fn errno_text(call: &str) -> String {
 }
 
 fn memlock() -> Result<libc::rlimit, String> {
-    let mut lim = libc::rlimit { rlim_cur: 0, rlim_max: 0 };
+    let mut lim = libc::rlimit {
+        rlim_cur: 0,
+        rlim_max: 0,
+    };
     // SAFETY: `lim` is a valid out-pointer for the call.
     if unsafe { libc::getrlimit(libc::RLIMIT_MEMLOCK, &mut lim) } != 0 {
         return Err(errno_text("getrlimit(RLIMIT_MEMLOCK)"));
@@ -233,13 +256,27 @@ pub fn hold(regions: &[Region]) -> Record {
         errors.push(e);
         0
     });
-    let budget = if hard == INFINITY { u64::MAX } else { hard.saturating_sub(prior) };
+    let budget = if hard == INFINITY {
+        u64::MAX
+    } else {
+        hard.saturating_sub(prior)
+    };
     let mut held = Vec::new();
     for slice in plan(regions, budget, page) {
         // SAFETY: mlock2 only changes the residency policy of a range of this process's own mappings.
-        let rc = unsafe { libc::syscall(libc::SYS_mlock2, slice.start, slice.len, libc::MLOCK_ONFAULT) };
+        let rc = unsafe {
+            libc::syscall(
+                libc::SYS_mlock2,
+                slice.start,
+                slice.len,
+                libc::MLOCK_ONFAULT,
+            )
+        };
         if rc != 0 {
-            errors.push(errno_text(&format!("mlock2({:#x}, {})", slice.start, slice.len)));
+            errors.push(errno_text(&format!(
+                "mlock2({:#x}, {})",
+                slice.start, slice.len
+            )));
             break;
         }
         held.push(slice);
@@ -289,7 +326,10 @@ mod tests {
     #[test_id(tp423gn)]
     #[test]
     fn code_is_the_unwritable_file_mappings_of_the_program_and_its_libraries_only() {
-        let got: Vec<(usize, Kind)> = regions_of(&maps(), EXE).iter().map(|r| (r.start, r.kind)).collect();
+        let got: Vec<(usize, Kind)> = regions_of(&maps(), EXE)
+            .iter()
+            .map(|r| (r.start, r.kind))
+            .collect();
         assert_eq!(
             got,
             vec![
@@ -315,7 +355,11 @@ mod tests {
         ];
         assert_eq!(
             plan(&regions, 0x5000 + 123, 0x1000),
-            vec![r(0x1000, 0x2000, Kind::ProgramText), r(0x8000, 0x2000, Kind::ProgramText), r(0x9000, 0x1000, Kind::ProgramRodata)]
+            vec![
+                r(0x1000, 0x2000, Kind::ProgramText),
+                r(0x8000, 0x2000, Kind::ProgramText),
+                r(0x9000, 0x1000, Kind::ProgramRodata)
+            ]
         );
         assert_eq!(plan(&regions, 0xfff, 0x1000), vec![]);
         assert_eq!(plan(&regions, u64::MAX, 0x1000).len(), 3);
@@ -330,17 +374,28 @@ mod tests {
             r(40, 10, Kind::LibraryRodata),
         ];
         assert_eq!(held_through(&regions, &regions), Some(Kind::LibraryRodata));
-        assert_eq!(held_through(&regions, &regions[..1]), Some(Kind::ProgramText));
+        assert_eq!(
+            held_through(&regions, &regions[..1]),
+            Some(Kind::ProgramText)
+        );
         assert_eq!(held_through(&regions, &[r(0, 5, Kind::ProgramText)]), None);
     }
 
     #[test_id(tqfbv9y)]
     #[test]
     fn the_record_names_the_short_limit_only_when_short() {
-        let mut rec = Record { bytes: 10, held_bytes: 10, held_through: Some(Kind::LibraryRodata), short_by: None, errors: vec![] };
+        let mut rec = Record {
+            bytes: 10,
+            held_bytes: 10,
+            held_through: Some(Kind::LibraryRodata),
+            short_by: None,
+            errors: vec![],
+        };
         assert!(!rec.line().contains("held_short_by"));
         rec.held_bytes = 4;
         rec.short_by = Some("RLIMIT_MEMLOCK hard=4".into());
-        assert!(rec.line().contains(r#"code.held_short_by="RLIMIT_MEMLOCK hard=4""#));
+        assert!(rec
+            .line()
+            .contains(r#"code.held_short_by="RLIMIT_MEMLOCK hard=4""#));
     }
 }

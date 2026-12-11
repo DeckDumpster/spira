@@ -51,9 +51,30 @@ pub struct Hosted {
     pub units: Backend,
     pub marker: Arc<dyn Marker>,
     pub clock: Arc<dyn Clock>,
+    /// What the start-up step that holds the scheduler's code in memory found and the kernel counts.
+    pub code: ports::code_hold::Record,
+}
+
+/// Holds this process's code in memory and records it, as the start record's `code.*` fields.
+fn hold_code(logs: &LogSink) -> ports::code_hold::Record {
+    let code = ports::code_hold::hold_process();
+    let attrs: Vec<(String, spira_otel::logs::Attr)> = code
+        .fields()
+        .into_iter()
+        .map(|(k, v)| {
+            let v = match v {
+                ports::code_hold::FieldValue::Int(n) => spira_otel::logs::Attr::Int(n as i64),
+                ports::code_hold::FieldValue::Str(s) => spira_otel::logs::Attr::Str(s),
+            };
+            (k.to_string(), v)
+        })
+        .collect();
+    logs.emit("spira-runtime start", &attrs);
+    code
 }
 
 pub fn compose(settings: &Settings, edges: Edges) -> Hosted {
+    let code = hold_code(&edges.logs);
     let metrics =
         MetricsSink::for_component(settings.host.metrics_endpoint.as_deref(), "spira-runtime");
     let sink = Arc::new(OtlpSink::production(
@@ -92,6 +113,7 @@ pub fn compose(settings: &Settings, edges: Edges) -> Hosted {
         units: edges.units,
         marker: edges.marker,
         clock: edges.clock,
+        code,
     }
 }
 
@@ -198,8 +220,12 @@ mod tests {
         EngineEdges, Startup, StoreReady, JOURNAL_BOOT_BOUND, JOURNAL_CALL, START_BOUND,
     };
 
+    use super::{compose, Edges};
     use crate::groups::COMPOSITION;
     use crate::Settings;
+    use runtime::units::Backend;
+    use runtime_host::dial::Dial;
+    use spira_otel::logs::LogSink;
 
     /// A store on a virtual clock: it refuses every read until `up_at`, each read then takes
     /// `read_ms`, and after `answers` reads in one boot it stops answering.
@@ -319,6 +345,36 @@ mod tests {
             )
         })
         .map(|(engine, _)| engine)
+    }
+
+    #[test_id(tcdh0ld)]
+    #[test]
+    fn the_composition_holds_the_code_and_records_what_the_kernel_counts() {
+        let settings = Settings::from_lookup(&crate::fixture::lookup("7")).expect("settings");
+        let clock = Arc::new(VirtualClock::new(0));
+        let home = spira_config::resolve::locate_home_for_process().expect("home");
+        let edges = Edges {
+            dial: Dial::configured(),
+            mail: mail::env::Env::from_config(home, &spira_config::process::cfg).expect("mail"),
+            units: Backend::Scripted(Arc::new(runtime::units::ScriptedUnits::new(clock.clone()))),
+            logs: LogSink::new("", "spira-runtime"),
+            log_queue: 8,
+            debug: false,
+            vm_pool: None,
+            marker: Arc::new(NullMarker),
+            clock,
+            programs: None,
+        };
+        let hosted = compose(&settings, edges);
+        assert!(hosted.code.bytes > 0, "{:?}", hosted.code);
+        assert_eq!(
+            hosted.code.held_bytes,
+            ports::code_hold::vm_lck().expect("VmLck")
+        );
+        assert_eq!(
+            hosted.code.short_by.is_some(),
+            hosted.code.held_bytes < hosted.code.bytes
+        );
     }
 
     #[test_id(tr2gsho)]

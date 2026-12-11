@@ -1,5 +1,8 @@
 //! The code-hold step over real read-only file mappings, judged by the kernel's own counts.
 
+#[macro_use]
+extern crate spira_test_id;
+
 use ports::code_hold::{hold, Kind, Record, Region};
 use testkit::TempDir;
 
@@ -19,14 +22,25 @@ impl Map {
         use std::os::fd::AsRawFd;
         // SAFETY: a fresh private read-only mapping of an open file; nothing else holds the address.
         let p = unsafe {
-            libc::mmap(std::ptr::null_mut(), SIZE, libc::PROT_READ, libc::MAP_PRIVATE, file.as_raw_fd(), 0)
+            libc::mmap(
+                std::ptr::null_mut(),
+                SIZE,
+                libc::PROT_READ,
+                libc::MAP_PRIVATE,
+                file.as_raw_fd(),
+                0,
+            )
         };
         assert_ne!(p, libc::MAP_FAILED);
         Map { start: p as usize }
     }
 
     fn region(&self, kind: Kind) -> Region {
-        Region { start: self.start, len: SIZE, kind }
+        Region {
+            start: self.start,
+            len: SIZE,
+            kind,
+        }
     }
 
     fn read_every_page(&self) {
@@ -43,7 +57,8 @@ impl Map {
         for line in text.lines() {
             if let Some((range, _)) = line.split_once(' ') {
                 if let Some((a, _)) = range.split_once('-') {
-                    if usize::from_str_radix(a, 16).is_ok() && !line.starts_with(char::is_uppercase) {
+                    if usize::from_str_radix(a, 16).is_ok() && !line.starts_with(char::is_uppercase)
+                    {
                         inside = usize::from_str_radix(a, 16).unwrap() == self.start;
                         continue;
                     }
@@ -51,7 +66,13 @@ impl Map {
             }
             if inside {
                 if let Some(v) = line.strip_prefix(key).and_then(|v| v.strip_prefix(':')) {
-                    return v.trim().trim_end_matches("kB").trim().parse::<usize>().unwrap() * 1024;
+                    return v
+                        .trim()
+                        .trim_end_matches("kB")
+                        .trim()
+                        .parse::<usize>()
+                        .unwrap()
+                        * 1024;
                 }
             }
         }
@@ -60,7 +81,10 @@ impl Map {
 }
 
 fn limits(soft: usize, hard: usize) {
-    let lim = libc::rlimit { rlim_cur: soft as u64, rlim_max: hard as u64 };
+    let lim = libc::rlimit {
+        rlim_cur: soft as u64,
+        rlim_max: hard as u64,
+    };
     // SAFETY: a valid rlimit; this test's process is its own.
     assert_eq!(unsafe { libc::setrlimit(libc::RLIMIT_MEMLOCK, &lim) }, 0);
 }
