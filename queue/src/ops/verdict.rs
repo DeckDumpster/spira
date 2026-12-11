@@ -2724,6 +2724,7 @@ fn judged(w: &World, c: &Ctx, b: &Batch, judgement: &str, out: &str, bo: &str) -
         Some((s, _)) => rebase_stale::seam::BeadStatus::Known(s),
         None => rebase_stale::seam::BeadStatus::Unreachable,
     };
+    w.git.prune_superseded(b.path, &status);
     for m in &b.members {
         if let Some(head) = moved_head(w, b.path, m) {
             if let Err((rc, e)) = w.lc.submit_only(&m.id, &head, &actor) {
@@ -2741,7 +2742,7 @@ fn judged(w: &World, c: &Ctx, b: &Batch, judgement: &str, out: &str, bo: &str) -
                 &format!("refs/heads/spira/{}", m.id),
                 || {
                     w.git
-                        .move_branch(b.path, &c.s.run, &m.id, &head, &head, &status)
+                        .move_branch(b.path, &c.s.run, &m.id, &head, &head, &m.tip, &status)
                 },
             );
             if let Err(e) = moved {
