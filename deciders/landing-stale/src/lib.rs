@@ -223,6 +223,16 @@ mod tests {
         assert_eq!(asks(&relanded).len(), 1);
     }
 
+    #[test_id(t4gk2w9)]
+    #[test]
+    fn one_end_read_a_second_off_is_one_stall_and_an_end_beyond_the_tolerance_is_another() {
+        let first = turn(&idle_for(601));
+        let off_by_one = turn_with(&idle_for(602), CERTIFIED, &first.carry, NOW_MS + 61_000);
+        assert!(asks(&off_by_one).is_empty(), "{:?}", off_by_one.effects);
+        let off_by_three = turn_with(&idle_for(601), CERTIFIED, &first.carry, NOW_MS + 3_000);
+        assert_eq!(asks(&off_by_three).len(), 1);
+    }
+
     #[test_id(t7yrr01)]
     #[test]
     fn nothing_is_asked_while_the_leg_runs_under_the_limit_or_with_nothing_landable() {
