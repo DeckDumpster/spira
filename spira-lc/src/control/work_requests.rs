@@ -466,6 +466,21 @@ mod tests {
 
     #[test_id(t7zfznw)]
     #[test]
+    fn the_take_verb_answers_exit_3_with_the_reason_for_an_abandoned_request() {
+        let s = store();
+        let id = put_waiting(&s, 5_000);
+        let args: Vec<String> = ["work-request", "take", &id].map(String::from).into();
+        let (code, said) = run(&s, &args, "t1", 15);
+        assert_eq!(code, REFUSED);
+        assert!(
+            said.starts_with("refused: the caller stopped waiting at"),
+            "{said}"
+        );
+        assert_eq!(s.work_request(&id).unwrap().unwrap().started_at, None);
+    }
+
+    #[test_id(tl74l28)]
+    #[test]
     fn a_request_taken_before_its_caller_stopped_waiting_runs_and_records_its_answer() {
         let s = store();
         let id = put_waiting(&s, 5_000);
