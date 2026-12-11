@@ -26,4 +26,4 @@ bead = "sp-a1"
 
 [[claim]]
 bead = "sp-b1"
-after_ms = 600000
+at_slot_free = true

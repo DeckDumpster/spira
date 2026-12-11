@@ -2997,12 +2997,13 @@ fn cmd_backfill_drafted_by(args: &[String]) -> i32 {
                 }
                 None => continue,
             }
-            let has = shown_row(item).and_then(|r| {
+            let holds_one = shown_row(item).is_some_and(|r| {
                 r.metadata
                     .get(drafts::DRAFTED_BY_KEY)
-                    .and_then(|v| v.as_str().map(str::to_string))
+                    .and_then(|v| v.as_str())
+                    .is_some_and(|v| !v.is_empty())
             });
-            if has.as_deref() == Some(request.as_str()) {
+            if holds_one {
                 kept += 1;
             } else if let Err(why) = set_metadata(item, drafts::DRAFTED_BY_KEY, &request) {
                 complain(&format!("bead: backfill-drafted-by: {item}: {why}"));
@@ -4409,7 +4410,7 @@ mod tests {
         );
     }
 
-    /// Requests `sp-r` filed `sp-old`, `sp-late` and `sp-set`; `sp-set` holds the field already.
+    /// Requests `sp-r` filed `sp-old`, `sp-late` and `sp-set`; `sp-set` holds the field, naming another request.
     fn backfill_world(old_holds: bool) -> Arc<Door> {
         let old_item: &'static str = if old_holds {
             r#"[{"id":"sp-old","metadata":{"drafted_by":"sp-r"}}]"#
@@ -4435,7 +4436,7 @@ mod tests {
             (
                 "content show sp-set",
                 0,
-                r#"[{"id":"sp-set","metadata":{"drafted_by":"sp-r"}}]"#,
+                r#"[{"id":"sp-set","metadata":{"drafted_by":"sp-other"}}]"#,
             ),
         ])
     }

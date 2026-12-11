@@ -1682,6 +1682,46 @@ mod claim_view_read {
         assert!(unbiased[0].starts_with("sp-b0|"), "{unbiased:?}");
     }
 
+    struct BadBias;
+
+    impl Transport for BadBias {
+        fn exchange(&self, _: &[String], _: Option<&str>, _: Duration) -> Result<Reply, String> {
+            Ok(Reply {
+                code: 2,
+                out: String::new(),
+                err: "cannot tell: claimable: bias/current: undecodable record".into(),
+                read_ended: false,
+            })
+        }
+    }
+
+    #[test_id(tkldrhl)]
+    #[test]
+    fn select_exits_cannot_tell_with_no_line_when_the_claim_view_cannot_read_the_bias() {
+        let st = Store {
+            lc: LcClient::over(Arc::new(BadBias), true),
+            lc_bin: "nonexistent/spira-lc".into(),
+            timeout: Duration::from_secs(1),
+            views: None,
+            readiness_alert: Default::default(),
+        };
+        let a = Args::parse(&[
+            "--rune".into(),
+            "builder".into(),
+            "--blockers".into(),
+            "machine".into(),
+            "--top-tier".into(),
+        ])
+        .unwrap();
+        let mut rows = Vec::new();
+        let refused = env_over(|env| machine_filter(&a, env, &st, &mut rows))
+            .map(|_| ())
+            .unwrap_err();
+        assert_eq!(refused.code, 2, "{refused:?}");
+        assert!(refused.out.is_empty(), "{refused:?}");
+        assert!(refused.err.contains("bias/current"), "{refused:?}");
+    }
+
     #[test_id(tlpbsnm)]
     #[test]
     fn bulk_counts_come_from_the_runes_the_view_names() {

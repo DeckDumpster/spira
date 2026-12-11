@@ -108,14 +108,14 @@ pub struct BiasAt {
     pub rules: Vec<String>,
 }
 
-/// A claim the run must have made, in order: the bead and, when given, how long after the claim
-/// before it.
+/// A claim the run must have made, in order: the bead and, when `at_slot_free`, that it came at
+/// the instant the claim before it ended its session and freed the one slot.
 #[derive(Clone, Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ClaimIs {
     pub bead: String,
     #[serde(default)]
-    pub after_ms: Option<u64>,
+    pub at_slot_free: bool,
 }
 
 /// How a repository of the scenario lands its rounds.
@@ -2264,12 +2264,11 @@ impl Run {
         }
         for (n, c) in script.claims.iter().enumerate().skip(1) {
             let gap = self.claimed_at[n] - self.claimed_at[n - 1];
-            if c.after_ms.is_some_and(|want| want != gap) {
+            if c.at_slot_free && gap != DWARF_MS {
                 return Some(format!(
-                    "{} was claimed {gap} ms after {}, the scenario lists {:?}",
+                    "{} was claimed {gap} ms after {}, not at the {DWARF_MS} ms its session frees the slot",
                     c.bead,
                     listed[n - 1],
-                    c.after_ms
                 ));
             }
         }

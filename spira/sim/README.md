@@ -51,7 +51,7 @@ Keys of a loop world (`loopworld::Script`):
 | `[[flip]]` | A test red on a round's combined tree and green on each member alone. |
 | `[[lift]]` | A disabled test whose owner's fix lands in the round. |
 | `[[bias]]` | The operator's bias from a time: `at` and `rules` as `bias set` takes them; none clears it. The dwarf double claims by `spira-claim`'s own sort under it. |
-| `[[claim]]` | A claim the run must have made, in order: `bead` and, optionally, `after_ms` since the claim before it. Nothing listed checks nothing. |
+| `[[claim]]` | A claim the run must have made, in order: `bead` and, optionally, `at_slot_free` (it came at the instant the claim before it ended its session). Nothing listed checks nothing. |
 | `[[look]]` | A read of the test registry's held rows that must list exactly the given rows. |
 | `settings` | Service settings laid over the defaults. |
 
