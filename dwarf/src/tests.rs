@@ -697,6 +697,8 @@ pub(crate) mod verdict_run {
         assert_requeued_unjudged(&store, "unmapped-repo");
     }
 
+    type ClaimedRepoView = (Option<String>, String, String);
+
     struct RepoBd(&'static str);
     impl Bd for RepoBd {
         fn bd(&self, a: &[String]) -> Out {
@@ -707,10 +709,11 @@ pub(crate) mod verdict_run {
         }
     }
 
-    /// The repository a directed claim of an item naming `repo:x` works at, under a
-    /// the config declaring `[repo.x]` and a `repo_map` key at `map_file` (written with
-    /// `map_row` when given). The config is named by `SPIRA_TOML` in the dwarf's snapshot only.
-    fn claimed_repo(map_row: Option<&str>) -> (Vec<String>, String, PathBuf) {
+    /// A directed claim of an item naming `repo:x` under a config declaring `[repo.x]`, with a map
+    /// file holding `map_row` when given: the log, the ledger, the checkout it works at, and what
+    /// `Registry::from_env_checkout` answers for `x` over the same snapshot. The config is named
+    /// in the dwarf's snapshot only, never exported.
+    fn claimed_repo(map_row: Option<&str>) -> (Vec<String>, String, PathBuf, ClaimedRepoView) {
         let work = testkit::TempDir::new("dwarf-toml-registry");
         let (toml_checkout, map_checkout) = (work.path().join("x"), work.path().join("y"));
         for c in [&toml_checkout, &map_checkout] {
@@ -739,7 +742,7 @@ pub(crate) mod verdict_run {
         };
         let sink = Mute::default();
         let ledger = work.path().join("dwarf-ledger.log");
-        let seen = Mutex::new(PathBuf::new());
+        let seen = Mutex::new((PathBuf::new(), ClaimedRepoView::default()));
         with_run_launching(
             vars,
             &RepoBd("repo:x"),
@@ -763,22 +766,33 @@ pub(crate) mod verdict_run {
                     dry: false,
                 };
                 let _ = r.claim();
-                *seen.lock().unwrap() = r.s.repo.clone();
+                let reg =
+                    spira_config::repos::Registry::from_env_checkout(r.conf.v.clone(), r.home());
+                *seen.lock().unwrap() = (
+                    r.s.repo.clone(),
+                    (reg.root("x"), reg.land("x"), reg.home_repo().to_string()),
+                );
             },
         );
         let lines = sink.0.lock().unwrap().clone();
-        let repo = seen.into_inner().unwrap();
+        let (repo, view) = seen.into_inner().unwrap();
         (
             lines,
             std::fs::read_to_string(&ledger).unwrap_or_default(),
             repo,
+            view,
         )
     }
 
     #[test_id(tr3gtml)]
     #[test]
     fn a_claim_naming_a_repository_only_the_toml_declares_works_it_at_that_checkout() {
-        let (lines, ledger, repo) = claimed_repo(None);
+        let (lines, ledger, repo, view) = claimed_repo(None);
+        assert_eq!(
+            view.0.clone().map(PathBuf::from),
+            Some(repo.clone()),
+            "{view:?}"
+        );
         assert!(
             !lines
                 .iter()
@@ -792,7 +806,7 @@ pub(crate) mod verdict_run {
     #[test_id(tr3mapd)]
     #[test]
     fn a_claim_resolves_a_repository_from_the_map_file_when_one_exists() {
-        let (lines, _, repo) = claimed_repo(Some("x | MAPPED | queue.local | local/main\n"));
+        let (lines, _, repo, view) = claimed_repo(Some("x | MAPPED | queue.local | local/main\n"));
         assert!(
             !lines
                 .iter()
@@ -800,6 +814,7 @@ pub(crate) mod verdict_run {
             "{lines:?}"
         );
         assert!(repo.ends_with("y"), "{repo:?}");
+        assert_eq!(view.0.clone().map(PathBuf::from), Some(repo), "{view:?}");
     }
 
     #[test_id(tf9lqjz)]

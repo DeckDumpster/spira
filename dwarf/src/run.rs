@@ -1558,8 +1558,11 @@ impl<'a> Run<'a> {
         self.d.env.set("BEAD_ID", &bead);
         self.d.env.set("SPIRA_MAIL", &mail);
         self.d.env.set("SPIRA_MAIL_FROM", &self.rune.mail_from());
-        self.s.executor = crate::executor::resolve(&self.rune.name, &self.conf.s(spira_config::process::TOML_ENV))
-            .map_err(|e| Abort::Harness(format!("{}: {bead}: {e}", self.f())))?;
+        self.s.executor = crate::executor::resolve(
+            &self.rune.name,
+            &self.conf.s(spira_config::process::TOML_ENV),
+        )
+        .map_err(|e| Abort::Harness(format!("{}: {bead}: {e}", self.f())))?;
         self.s.feed = self.open_session_feed();
         self.start_heartbeat(sc);
         self.phase("building");
@@ -1575,8 +1578,7 @@ impl<'a> Run<'a> {
                 self.f(),
                 self.s.repo_name
             ));
-            let map = self.conf.s("SPIRA_REPO_MAP");
-            self.note(&format!("Released by dwarf: repo:{} has no resolvable default branch — {map} declares no `base` for it, its remote publishes no HEAD, and it is not a local-only repository. Give it a base column. Refusing to guess: a branch cut from a guessed base rebases onto a ref nobody chose, and `main` is a guess that is wrong wherever a repository still uses `master`.", self.s.repo_name));
+            self.note(&format!("Released by dwarf: repo:{} has no resolvable default branch — its registry row declares no `base`, its remote publishes no HEAD, and it is not a local-only repository. Give it a base. Refusing to guess: a branch cut from a guessed base rebases onto a ref nobody chose, and `main` is a guess that is wrong wherever a repository still uses `master`.", self.s.repo_name));
             return Err(Abort::Exit(1));
         };
         self.s.base_branch = spira_config::repos::ref_branch(&base);
