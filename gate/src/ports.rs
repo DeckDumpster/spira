@@ -187,6 +187,42 @@ pub struct FlipAsk<'a> {
     pub rerun: &'a dyn Fn(Side) -> String,
 }
 
+/// What the gate judge rules on a builder's refutation of a test code reviewer's send-back.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RefuteCall {
+    /// The send-back was wrong.
+    Agree,
+    /// The send-back stands.
+    Disagree,
+}
+
+impl RefuteCall {
+    pub fn parse(word: &str) -> Option<RefuteCall> {
+        match word.trim().to_ascii_lowercase().as_str() {
+            "agree" => Some(RefuteCall::Agree),
+            "disagree" => Some(RefuteCall::Disagree),
+            _ => None,
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Refuted {
+    pub call: RefuteCall,
+    pub evidence: String,
+}
+
+/// What the gate judge is handed for one refutation: the send-back, the refutation and the test at the tip.
+pub struct RefuteAsk<'a> {
+    pub bead: &'a str,
+    pub tip: &'a str,
+    pub repo: &'a Path,
+    pub send_back: &'a str,
+    pub refutation: &'a str,
+    pub test: &'a str,
+    pub deadline_secs: u64,
+}
+
 /// Another item that showed one of the failing tests on a diff sharing no file with the branch's.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct OtherRed {

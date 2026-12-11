@@ -45,6 +45,9 @@ pub struct Record {
     pub notes: Vec<String>,
     pub ended_by: Option<EndedBy>,
     pub duration_secs: u64,
+    /// The gate passed this tip while its send-backs stood: the PASS a refutation at this tip rests on.
+    #[serde(default)]
+    pub gate_passed: bool,
 }
 
 impl Record {
@@ -67,6 +70,7 @@ impl Record {
             notes: Vec::new(),
             ended_by: None,
             duration_secs: 0,
+            gate_passed: false,
         }
     }
 
@@ -109,6 +113,21 @@ impl Record {
                 self.notes = vec![format!("no verdict: {why}")];
             }
         }
+    }
+
+    /// Each send-back as the ledger keeps it.
+    pub fn sent_back(&self) -> Vec<spira_config::test_review_ledger::SentBack> {
+        self.send_backs
+            .iter()
+            .map(|b| spira_config::test_review_ledger::SentBack {
+                bead: self.bead.clone(),
+                tip: self.tip.clone(),
+                file: b.file.clone(),
+                line: b.line,
+                test_id: b.test_id.clone(),
+                question: b.question,
+            })
+            .collect()
     }
 
     pub fn sends_back(&self) -> bool {
@@ -188,6 +207,15 @@ pub fn write(run: &Path, rec: &Record) -> std::io::Result<()> {
     std::fs::rename(tmp, path(run, &rec.bead, &rec.tip))
 }
 
+/// Keeps that the gate passed `tip` while the review's send-backs stood; false when the tip has no review.
+pub fn mark_gate_passed(run: &Path, bead: &str, tip: &str) -> bool {
+    let Some(mut rec) = read(run, bead, tip) else {
+        return false;
+    };
+    rec.gate_passed = true;
+    write(run, &rec).is_ok()
+}
+
 /// Keeps `rec` as the review of its tip unless the tip already has one; true when it was kept.
 pub fn begin(run: &Path, rec: &Record) -> std::io::Result<bool> {
     let tmp = write_tmp(run, rec)?;
@@ -229,6 +257,7 @@ pub fn finish(
     if write(run, &rec).is_err() {
         return false;
     }
+    let _ = spira_config::test_review_ledger::note_send_backs(run, &rec.sent_back());
     let _ = fx.note(bead, &rec.note());
     fx.emit(&rec);
     true

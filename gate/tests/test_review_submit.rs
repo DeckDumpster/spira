@@ -381,6 +381,37 @@ fn a_send_back_is_recorded_with_its_test_id_once_in_the_item_note_and_in_the_otl
     assert_eq!(left.emitted.borrow().len(), 1);
 }
 
+#[test_id(t3q4xwu)]
+#[test]
+fn each_send_back_of_a_review_enters_the_ledger_and_the_sendbacks_counter_counts_it() {
+    let line = "VERDICT: send-back\n- krate/tests/it.rs:10 — question 3 — reads the real clock\n"
+        .to_string();
+    let (f, _left, rec, _) = review(Ok(line));
+    let st = spira_config::test_review_ledger::standing(&f.run());
+    assert_eq!(st.send_backs, 1);
+    let (_, samples) = spira_otel::metrics::fixture::capture(|sink| {
+        gate::test_review::session::push_send_backs(sink, &rec)
+    });
+    let counted: Vec<_> = samples
+        .iter()
+        .filter(|s| s.name == "test_review_sendbacks")
+        .collect();
+    assert_eq!(counted.len(), 1, "{samples:?}");
+    assert_eq!(counted[0].value, 1.0);
+}
+
+#[test_id(til22cs)]
+#[test]
+fn a_pass_over_a_tip_with_send_backs_is_kept_on_its_review_record() {
+    let line = "VERDICT: send-back\n- krate/tests/it.rs:10 — question 3 — reads the real clock\n"
+        .to_string();
+    let (f, _left, rec, _) = review(Ok(line));
+    assert!(!rec.gate_passed);
+    assert!(record::mark_gate_passed(&f.run(), "sp-x", &f.tip));
+    assert!(record::read(&f.run(), "sp-x", &f.tip).unwrap().gate_passed);
+    assert!(!record::mark_gate_passed(&f.run(), "sp-x", "tnone"));
+}
+
 #[test_id(tdy4h8z)]
 #[test]
 fn a_session_past_its_cutoff_ends_the_review_as_cut_with_no_verdict() {

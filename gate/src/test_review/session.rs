@@ -8,6 +8,22 @@ use std::path::PathBuf;
 use std::process::Stdio;
 use std::time::Duration;
 
+pub const SENDBACKS: &str = "test_review_sendbacks";
+
+/// One `test_review_sendbacks` count for each send-back the review made.
+pub fn push_send_backs(sink: &spira_otel::metrics::MetricsSink, rec: &record::Record) {
+    if rec.send_backs.is_empty() {
+        return;
+    }
+    sink.push(
+        &[spira_otel::metrics::Point::Count {
+            name: SENDBACKS,
+            value: rec.send_backs.len() as u64,
+        }],
+        &[("component", "spira-gate")],
+    );
+}
+
 pub struct Real;
 
 fn lc(args: &[&str]) -> Result<String, String> {
@@ -182,6 +198,10 @@ impl record::Effects for Real {
 
     fn emit(&self, rec: &record::Record) {
         let endpoint = crate::real::collector_endpoint(spira_config::process::cfg);
+        push_send_backs(
+            &spira_otel::metrics::MetricsSink::for_component(Some(endpoint.as_str()), "spira-gate"),
+            rec,
+        );
         let start = std::time::UNIX_EPOCH + Duration::from_secs(rec.started);
         spira_otel::ops::emit(
             &endpoint,
