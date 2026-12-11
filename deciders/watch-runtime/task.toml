@@ -1,0 +1,5 @@
+name = "watch.runtime"
+mode = "act"
+wakes = ["lifecycle/"]
+reads = ["planning/", "readiness/"]
+effects = ["watch.runtime.observe", "watch.runtime.file_bump", "watch.runtime.metrics", "watch.runtime.log"]

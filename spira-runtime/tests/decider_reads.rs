@@ -38,7 +38,8 @@ const PAST_EVERY_GRACE_MS: u64 = 3_600_000;
 const REFUSABLE_VERBS: [&str; 3] = ["content", "plan", "ops-refusals"];
 /// Verbs whose answer reads no key: some never do, the rest not until the store holds a row
 /// of their kind.
-const KEYLESS_VERBS: [&str; 7] = [
+const KEYLESS_VERBS: [&str; 8] = [
+    "work-request",
     "event-seq",
     "mend-watch",
     "journal",
@@ -532,6 +533,19 @@ fn every_store_read_a_task_declares_falls_under_a_prefix_its_row_declares() {
                 ran
             });
         }
+        if task == deciders::watch_mend::NAME {
+            let standing = deciders::watch_mend::Standings {
+                stops: vec![deciders::watch_mend::Standing {
+                    repo: "decider-reads".into(),
+                    bead: STOPPED_ON.into(),
+                    state: "DONE".into(),
+                    since: 1,
+                    unreadable: None,
+                }],
+            };
+            let body = serde_json::to_string(&standing).expect("the stops are json");
+            rig = rig.double(deciders::watch_mend::OBSERVE, move |_| Ok(body.clone()));
+        }
         spira_config::process::with_fresh(|| {
             rig.tick(stream, tick).expect("the tick runs");
             rig.advance(PAST_EVERY_GRACE_MS).expect("the row runs on");
@@ -574,7 +588,7 @@ fn every_store_read_a_task_declares_falls_under_a_prefix_its_row_declares() {
     assert!(
         read.get("watch.mend")
             .is_some_and(|p| p.iter().any(|p| p.starts_with("history/"))),
-        "watch.mend.observe reads the history of the bead its stop waits on: {read:?}"
+        "watch.mend reads the history of the bead its stop waits on: {read:?}"
     );
     let seen: BTreeSet<&str> = read
         .values()

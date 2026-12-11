@@ -17,6 +17,7 @@ use runtime_host::programs::{Child, Hosted, Spawn, Started};
 use spira_runtime::{Effects, Settings};
 
 mod intake;
+mod watch_runtime;
 
 const WORKER: &str = "worker-github";
 const HOME_REPO: &str = "fixture-home";

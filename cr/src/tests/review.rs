@@ -1614,6 +1614,7 @@ fn seal_against_a_dead_reader_address_names_the_address_and_route_and_leaves_the
         base: base.clone(),
         token_file: token.path().join("t").to_str().unwrap().to_string(),
         timeout: std::time::Duration::from_secs(1),
+        held: Default::default(),
     });
     assert_eq!(
         w.cr(&["open", "--aim", "demo/src/store.rs", "--seed", "3"])

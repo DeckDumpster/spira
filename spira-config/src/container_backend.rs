@@ -5,6 +5,16 @@
 pub const BACKEND_KEY: &str = "SPIRA_CONTAINER_BACKEND";
 pub const DOCKER_HOST_KEY: &str = "SPIRA_DOCKER_HOST";
 
+/// The Docker client's own selectors of a daemon, removed from the environment of every call.
+pub const CLIENT_ENV: [&str; 6] = [
+    "DOCKER_HOST",
+    "DOCKER_CONTEXT",
+    "DOCKER_CERT_PATH",
+    "DOCKER_TLS_VERIFY",
+    "DOCKER_TLS",
+    "DOCKER_API_VERSION",
+];
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Backend {
     Podman,

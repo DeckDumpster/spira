@@ -1,0 +1,6 @@
+stream = "watch.skew"
+
+[pools]
+"watch.skew.observe" = "git"
+"watch.skew.refresh" = "git"
+"watch.skew.escalate" = "store"

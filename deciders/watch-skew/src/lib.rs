@@ -7,7 +7,9 @@
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
-use decider::{Ask, Decider, Decision, Effect, Event, Input, Outcome, Request, Row, Values};
+use decider::{
+    Ask, Decider, Decision, Effect, Event, Input, Outcome, Request, Row, Values, Watch,
+};
 use serde::{Deserialize, Serialize};
 
 use ports::{StatusRow, World};
@@ -36,6 +38,8 @@ pub const KEYS: &[&str] = &[
     "SPIRA_RUN",
     "SPIRA_QUEUE_DIR",
 ];
+/// Every ref of any repository.
+pub const ALL_REF_TOPICS: &str = "ref/#";
 /// The decline streak counts a pass for each of these since the decline began.
 pub const CADENCE_MS: u64 = 3_600_000;
 const OBSERVE_DEADLINE_MS: u64 = 60_000;
@@ -489,6 +493,18 @@ impl Decider for Decide {
         Row::Map("declined"),
         Row::Field("declined_since"),
     ];
+
+    const TOPICS: &'static [&'static str] = &[ALL_REF_TOPICS];
+
+    const WATCHES: &'static [Watch] = &[
+        Watch::PathUnder("SPIRA_RELEASES", ".tags"),
+        Watch::Path("SPIRA_RELEASES"),
+        Watch::RepoMap,
+    ];
+
+    fn min_gap_ms(_: &Config) -> u64 {
+        CADENCE_MS
+    }
 
     fn configure(values: &Values) -> Result<Config, String> {
         Ok(Config {

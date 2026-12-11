@@ -1641,7 +1641,7 @@ fn apply_pause(run: &Path, leg: &Leg, now: u64) -> Result<(), String> {
 
 #[cfg(test)]
 mod tests {
-    
+
     use spira_test_id::test_id;
 
     #[test_id(th37ukw)]

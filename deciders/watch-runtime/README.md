@@ -11,5 +11,5 @@ the day the earliest pinned release line not yet past its end reaches it; the ro
 every six hours, is what notices the upstream tables moving.
 
 `src/lib.rs` is the decision; `src/runtime_watch.rs` holds the pin readers, the upstream parsers and
-the pass, over the `World` seam. The row's runners in `tasks-watch` read git and the upstreams, file
-the bump, push the metrics and append the log.
+the pass, over the `World` seam. `worker-github` reads git and the upstreams, files the bump, pushes the
+metrics and appends the log.

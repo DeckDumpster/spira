@@ -159,6 +159,133 @@ impl Registered {
     }
 }
 
+/// The verb every registered adapter answers before a claim: whether a launch can run there.
+pub const READY_VERB: &str = "ready";
+
+/// An adapter's answer to [`READY_VERB`]. Only `open` claims; anything the adapter did not say
+/// plainly is `Unreadable`, never read as open.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Readiness {
+    Open,
+    Unavailable(String),
+    Unreadable(String),
+}
+
+/// What the adapter is asked about a launch.
+pub struct ReadyRequest<'a> {
+    pub persona: &'a str,
+    pub profile: Option<&'a str>,
+    pub agent: &'a str,
+    pub model: &'a str,
+}
+
+#[derive(Serialize)]
+struct ReadyFile<'a> {
+    executor: &'a str,
+    persona: &'a str,
+    profile: Option<&'a str>,
+    agent: &'a str,
+    model: &'a str,
+}
+
+/// Where the readiness request for `persona`'s `profile` (the executor's name without a policy) is written.
+pub fn ready_request_path(
+    run_dir: &Path,
+    persona: &str,
+    profile: Option<&str>,
+    executor: &str,
+) -> PathBuf {
+    run_dir.join(format!(
+        "{persona}.{}.ready.json",
+        profile.unwrap_or(executor)
+    ))
+}
+
+impl Registered {
+    /// Writes `ask` to `request` (owner-only) and runs the readiness verb through `exec`, cut at
+    /// `secs`. A request that cannot be written is unreadable, never open.
+    pub fn ask_ready(
+        &self,
+        exec: &dyn crate::ports::Exec,
+        request: &Path,
+        path: &str,
+        secs: u64,
+        ask: &ReadyRequest,
+    ) -> Readiness {
+        let body = serde_json::to_vec_pretty(&ReadyFile {
+            executor: &self.name,
+            persona: ask.persona,
+            profile: ask.profile,
+            agent: ask.agent,
+            model: ask.model,
+        })
+        .map_err(|e| e.to_string())
+        .and_then(|b| write_private(request, &b).map_err(|e| e.to_string()));
+        if let Err(e) = body {
+            return Readiness::Unreadable(format!(
+                "executor {} was not asked the `{READY_VERB}` verb: cannot write {}: {e}",
+                self.name,
+                request.display()
+            ));
+        }
+        let (prog, args) = self.ready_command(request, path, secs);
+        self.readiness(&exec.exec(&prog, &args, None, None))
+    }
+
+    /// The program and arguments that run the readiness verb for `request`, cut at `secs`.
+    pub fn ready_command(&self, request: &Path, path: &str, secs: u64) -> (String, Vec<String>) {
+        let mut args = vec![
+            "-i".to_string(),
+            format!("PATH={path}"),
+            "timeout".to_string(),
+            "-k".to_string(),
+            "5".to_string(),
+            secs.to_string(),
+        ];
+        args.extend(self.argv.iter().cloned());
+        args.push(READY_VERB.to_string());
+        args.push(request.display().to_string());
+        (system_paths::USR_BIN_ENV.to_string(), args)
+    }
+
+    /// The adapter's answer from its run: exit 0 and exactly one stdout line, `open` or
+    /// `unavailable <why>`.
+    pub fn readiness(&self, out: &crate::util::Out) -> Readiness {
+        let said = out.stderr.trim();
+        let tail = if said.is_empty() {
+            String::new()
+        } else {
+            format!(": {said}")
+        };
+        let unread = |what: String| {
+            Readiness::Unreadable(format!(
+                "executor {} did not answer the `{READY_VERB}` verb ({what}){tail}",
+                self.name
+            ))
+        };
+        if out.code != 0 {
+            return unread(match out.code {
+                124 | 137 => "cut at its deadline".to_string(),
+                c if c < 0 => "a signal".to_string(),
+                c => format!("exit {c}"),
+            });
+        }
+        let lines: Vec<&str> = out.stdout.lines().collect();
+        let [line] = lines.as_slice() else {
+            return unread(format!("{} stdout lines, not one", lines.len()));
+        };
+        if *line == "open" {
+            return Readiness::Open;
+        }
+        match line.strip_prefix("unavailable ").map(str::trim) {
+            Some(why) if !why.is_empty() => Readiness::Unavailable(why.to_string()),
+            _ => unread(format!(
+                "answered {line:?}, not `open` or `unavailable <why>`"
+            )),
+        }
+    }
+}
+
 /// Where the request for `bead`'s session is written.
 pub fn request_path(run_dir: &Path, bead: &str) -> PathBuf {
     run_dir.join(format!("{bead}.executor.json"))
@@ -243,7 +370,7 @@ impl AdapterLauncher {
     }
 }
 
-fn write_private(path: &Path, body: &[u8]) -> std::io::Result<()> {
+pub(crate) fn write_private(path: &Path, body: &[u8]) -> std::io::Result<()> {
     use std::io::Write;
     use std::os::unix::fs::OpenOptionsExt;
     let mut f = std::fs::OpenOptions::new()

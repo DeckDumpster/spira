@@ -1,7 +1,9 @@
 #!/bin/sh
 # Test fixture: an executor adapter whose session runs in a mount, pid and network namespace
 # that cannot open the controller's repository or run directory, only the store address and
-# the worktree. The worker's own clone lives beside this script.
+# the worktree. The worker's own clone lives beside this script. `ready` answers what the file
+# `ready-answer` beside it holds (`open` when absent): `open`, `unavailable <why>`, `fail`, `silent`
+# or `hang`; a file `without-ready` makes the verb unknown, as for an adapter that lacks it.
 verb=$1
 req=$2
 here=$(cd "$(dirname "$0")" && pwd)
@@ -49,6 +51,23 @@ run)
 sync)
     git -C "$wt" fetch -q "$worker/wt" "$branch" && git -C "$wt" merge -q --ff-only FETCH_HEAD
     ;;
+ready)
+    if [ -e "$here/without-ready" ]; then
+        echo "executor-adapter: unknown verb $verb" >&2
+        exit 2
+    fi
+    answer=open
+    [ -e "$here/ready-answer" ] && answer=$(cat "$here/ready-answer")
+    case "$answer" in
+    fail)
+        echo "worker unreachable" >&2
+        exit 3
+        ;;
+    silent) ;;
+    hang) sleep 600 ;;
+    *) echo "$answer" ;;
+    esac
+    ;;
 compiling)
     [ -e "$here/compiling" ]
     ;;
@@ -56,5 +75,9 @@ procs)
     ;;
 stop)
     touch "$here/stopped"
+    ;;
+*)
+    echo "executor-adapter: unknown verb $verb" >&2
+    exit 2
     ;;
 esac

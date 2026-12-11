@@ -74,7 +74,7 @@ fn main() {
         },
         _ => {
             eprintln!(
-                "usage: bead.sh file \"<title>\" --for <persona> --repo <name> [--priority N] [--body-file F] [--express] [--submitted --tip <sha>] [--contract-fix] [--depends-on <id>]... [--json]\n       bead.sh file \"<title>\" --kind <kind> [--repo <name>] [--part N (proposal)] [--priority N] [--body-file F] [--express] [--submitted --tip <sha>] [--json]\n       --submitted --tip <sha> files the item SUBMITTED at <sha> and creates refs/heads/spira/<id> there in the repo checkout\n       bead.sh pilgrimage <design-file> --repo <name> --after <build-id>... [--priority N]\n       bead.sh amend <id> [--note \"<text>\"] [--priority N] [--body-file F --replace | --append-body F] [--express]\n       bead.sh amend <id> --live --note \"<text>\" | --append-body F [--ack-within <dur>]\n       bead.sh amend <id> --ack <amend-id> --accept | --decline \"<why>\"\n       bead.sh amend --enforce <amend-id>\n       bead.sh label add|remove <id> <label>\n       bead.sh drop <id> --reason <text>\n       bead.sh decline-draft --request <id> --title \"<draft title>\" --reason \"<why>\"   (exit 0 recorded, 2 refused)\n       bead.sh dep add <id> <depends-on-id> [--type <type>]\n       bead.sh dep remove <id> <depends-on-id>\n       bead.sh lint [--all|<id>...]\n       bead.sh contract\n       bead event <kind> <target|-> <title> [detail]"
+                "usage: bead.sh file \"<title>\" --for <persona> --repo <name> [--priority N] [--body-file F] [--express] [--submitted --tip <sha>] [--contract-fix] [--depends-on <id>]... [--drafted-by <request>] [--json]\n       bead.sh file \"<title>\" --kind <kind> [--repo <name>] [--part N (proposal)] [--priority N] [--body-file F] [--express] [--submitted --tip <sha>] [--json]\n       --submitted --tip <sha> files the item SUBMITTED at <sha> and creates refs/heads/spira/<id> there in the repo checkout\n       bead.sh pilgrimage <design-file> --repo <name> --after <build-id>... [--priority N]\n       bead.sh amend <id> [--note \"<text>\"] [--priority N] [--body-file F --replace | --append-body F] [--express]\n       bead.sh amend <id> --live --note \"<text>\" | --append-body F [--ack-within <dur>]\n       bead.sh amend <id> --ack <amend-id> --accept | --decline \"<why>\"\n       bead.sh amend --enforce <amend-id>\n       bead.sh label add|remove <id> <label>\n       bead.sh drop <id> --reason <text>\n       bead.sh decline-draft --request <id> --title \"<draft title>\" --reason \"<why>\"   (exit 0 recorded, 2 refused)\n       bead.sh dep add <id> <depends-on-id> [--type <type>]\n       bead.sh dep remove <id> <depends-on-id>\n       bead.sh lint [--all|<id>...]\n       bead.sh contract\n       bead event <kind> <target|-> <title> [detail]"
             );
             2
         }
@@ -1214,7 +1214,7 @@ fn cmd_file(home: &str, args: &[String]) -> i32 {
         github_ref = Some(origin.map_or(request.external_ref, |o| o.external_ref))
             .filter(|r| r.starts_with(GITHUB_REF_PREFIX));
         if let Some(why) = bead::depends_refusal(&body, &depends_on) {
-            eprintln!("bead: refusing: {why}");
+            complain(&format!("bead: refusing: {why}"));
             return 2;
         }
         let path = env::temp_dir().join(format!("bead-drafted-{}.md", std::process::id()));
@@ -3870,6 +3870,16 @@ mod tests {
         concierge: Option<&str>,
         extra: &[&str],
     ) -> i32 {
+        file_titled(dir, "T", rune, concierge, extra)
+    }
+
+    fn file_titled(
+        dir: &std::path::Path,
+        title: &str,
+        rune: &str,
+        concierge: Option<&str>,
+        extra: &[&str],
+    ) -> i32 {
         let map = dir.join("fixture.repos");
         std::fs::write(&map, format!("home|{}|push\n", dir.join("home").display())).unwrap();
         let toml = spira_config::process::fixture_toml(
@@ -3898,7 +3908,7 @@ mod tests {
         let body = dir.join("body.md");
         std::fs::write(&body, "## Build\nthe thing").unwrap();
         TEST_SCHEMA_TYPE.with(|t| t.set(Some("task")));
-        let mut args = argv(&["T", "--repo", "home"]);
+        let mut args = argv(&[title, "--repo", "home"]);
         if !extra.contains(&"--body-file") && !extra.contains(&"--no-body") {
             args.extend(argv(&["--body-file", &body.to_string_lossy()]));
         }
@@ -4354,6 +4364,123 @@ mod tests {
             ])),
             "{:?}",
             sent(&d)
+        );
+    }
+
+    #[test_id(t15crjx)]
+    #[test]
+    fn the_personas_skuld_path_files_two_drafts_and_their_edge() {
+        let persona =
+            std::fs::read_to_string(testkit::manifest_dir().join("../spira/runes/concierge.md"))
+                .unwrap();
+        let ask =
+            r#"bead.sh file "<title>" --for skuld --repo <repo> --priority <n> --body-file <file>"#;
+        let read = "work read <request>";
+        let file = r#"bead.sh file "<title>" --for builder --repo <repo> --priority <n> --body-file <its body> --drafted-by <request>"#;
+        let decline =
+            r#"bead.sh decline-draft --request <request> --title "<title>" --reason "<why>""#;
+        for template in [ask, read, file, decline, "`--depends-on <id>`"] {
+            assert!(persona.contains(template), "persona lacks {template}");
+        }
+        let start = persona
+            .find("A builder item you file is a Skuld draft")
+            .unwrap();
+        let paragraph = persona[start..].split("\n\n").next().unwrap();
+        assert!(!paragraph.contains("dep add"), "{paragraph}");
+
+        let notes = "### Draft: First\n\n## Build\nthe first\nDepends: none\n### Draft: Second\n\n## Build\nthe second\nDepends: draft 1\nOpen: nothing\nSubmitted: work committed on branch x";
+        let request = format!(
+            r#"[{{"id":"sp-req","labels":["spira","draft"],"notes":{}}}]"#,
+            serde_json::to_string(notes).unwrap()
+        );
+        let dir = testkit::TempDir::new("bead-persona-skuld-path");
+        let boundaries = [
+            "\nOpen:",
+            "\n### Draft:",
+            "\n### Amend ",
+            "\nSubmitted: work committed on branch",
+            "\nNo progress (",
+            "\nSteward return overruled by ",
+        ];
+        for b in &boundaries {
+            let text = b.trim_start_matches(['\n', '#', ' ']);
+            let text = text.split(" <").next().unwrap_or(text).trim_end();
+            assert!(paragraph.contains(text), "persona does not name {text}");
+        }
+        let cut = |title: &str| {
+            let (_, rest) = notes
+                .split_once(&format!("### Draft: {title}\n\n"))
+                .unwrap();
+            let end = boundaries
+                .iter()
+                .filter_map(|m| rest.find(m))
+                .min()
+                .unwrap_or(rest.len());
+            rest[..end].trim().to_string()
+        };
+        let body_file = |name: &str, body: String| {
+            let f = dir.path().join(name);
+            std::fs::write(&f, body).unwrap();
+            f.to_string_lossy().into_owned()
+        };
+        let first = body_file("first.md", cut("First"));
+        let second = body_file("second.md", cut("Second"));
+        assert!(cut("Second").ends_with("Depends: draft 1"));
+        let file_args = |body: &str, more: &[&str]| {
+            let mut a = vec![
+                "--for",
+                "builder",
+                "--priority",
+                "2",
+                "--body-file",
+                body,
+                "--drafted-by",
+                "sp-req",
+            ];
+            a.extend(more);
+            a.into_iter().map(String::from).collect::<Vec<_>>()
+        };
+        let run = |title: &str, args: &[String]| {
+            let args: Vec<&str> = args.iter().map(String::as_str).collect();
+            file_titled(dir.path(), title, "", Some("1"), &args)
+        };
+        let d = install(vec![
+            (
+                "content show sp-req",
+                0,
+                Box::leak(request.into_boxed_str()),
+            ),
+            (
+                "content show sp-one",
+                0,
+                r#"[{"id":"sp-one","labels":["spira"]}]"#,
+            ),
+            ("content create", 0, "sp-two\n"),
+        ]);
+        d.first
+            .lock()
+            .unwrap()
+            .push(("content create", 0, "sp-one\n"));
+        assert_eq!(run("First", &file_args(&first, &[])), 0, "{}", said());
+        TEST_SAID.with(|s| s.borrow_mut().clear());
+        assert_eq!(run("Second", &file_args(&second, &[])), 2);
+        let refusal = said();
+        assert!(refusal.contains("--depends-on"), "{refusal}");
+        let before = sent(&d).iter().filter(|a| a[1] == "create").count();
+        assert_eq!(before, 1);
+        assert_eq!(
+            run("Second", &file_args(&second, &["--depends-on", "sp-one"])),
+            0,
+            "{}",
+            said()
+        );
+        let sent = sent(&d);
+        assert_eq!(sent.iter().filter(|a| a[1] == "create").count(), 2);
+        assert_eq!(
+            sent.iter().filter(|a| a[1] == "dep").collect::<Vec<_>>(),
+            vec![&argv(&[
+                "content", "dep", "add", "sp-two", "sp-one", "--type", "blocks"
+            ])]
         );
     }
 

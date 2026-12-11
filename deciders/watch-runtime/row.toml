@@ -1,0 +1,8 @@
+stream = "watch.runtime"
+
+[period]
+duty = "poll"
+why = "the upstream support tables cannot push here"
+
+[pools]
+"watch.runtime.file_bump" = "store"

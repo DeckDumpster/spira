@@ -16,6 +16,7 @@ use deciders::host_wire::{
     PathSeen, ReleaseSeen, UnitSeen, UnitsSeen,
 };
 use spira_config::cockpit_hooks;
+use spira_config::container_backend::{Backend, BACKEND_KEY, CLIENT_ENV, DOCKER_HOST_KEY};
 use unit_run::dbus::{bus_path, Conn, Val};
 
 const SYSTEMD: &str = "org.freedesktop.systemd1";
@@ -29,15 +30,67 @@ pub struct Listing {
     pub files: BTreeMap<String, String>,
 }
 
-/// What the program has kept between messages: podman's storage root, when its `info` last
-/// failed, and the last dangling count with the storage stamp it was counted under; the cockpit
-/// identity last found whole.
+/// What the program has kept between messages: the backend's storage root, when its `info` last
+/// failed, and the last dangling count with the storage stamp it was counted under (podman only);
+/// the cockpit identity last found whole.
 #[derive(Default)]
 pub struct Memo {
     graph_root: Option<String>,
     podman_failed_s: Option<u64>,
     dangling: Option<(String, u64)>,
     cockpit_whole: Option<String>,
+}
+
+/// The container client the declared backend names: the program `Seams` resolved for it.
+pub struct Client {
+    pub backend: Backend,
+    pub program: String,
+}
+
+impl Client {
+    pub fn of(backend: Backend, seams: &reconciler::Seams) -> Client {
+        let program = match backend {
+            Backend::Podman => seams.podman.clone(),
+            Backend::Docker { .. } => seams.docker.clone(),
+        };
+        Client { backend, program }
+    }
+
+    /// `rest` as the client is called: Docker is told its declared endpoint.
+    pub fn argv(&self, rest: &[&str]) -> Vec<String> {
+        let mut argv = vec![];
+        if let Backend::Docker { endpoint } = &self.backend {
+            argv.extend(["-H".to_string(), endpoint.clone()]);
+        }
+        argv.extend(rest.iter().map(|a| a.to_string()));
+        argv
+    }
+
+    /// The environment variables removed from every call of this client.
+    pub fn scrub(&self) -> &'static [&'static str] {
+        match self.backend {
+            Backend::Podman => &[],
+            Backend::Docker { .. } => &CLIENT_ENV,
+        }
+    }
+
+    fn root_args(&self) -> [&'static str; 3] {
+        match self.backend {
+            Backend::Podman => ["info", "--format", "{{.Store.GraphRoot}}"],
+            Backend::Docker { .. } => ["info", "--format", "{{.DockerRootDir}}"],
+        }
+    }
+}
+
+/// The backend the config declares, refused by name when it cannot be read or parsed.
+pub fn declared(host: &dyn Host) -> Result<Backend, String> {
+    Backend::parse(&host.cfg(BACKEND_KEY)?, &host.cfg(DOCKER_HOST_KEY)?)
+}
+
+/// The declared backend's client program, or why none can be named.
+pub fn client(host: &dyn Host) -> Result<Client, String> {
+    let backend = declared(host)?;
+    Ok(Client::of(backend, &host.seams()?))
 }
 
 /// Everything outside the program a reading or a step goes through.
@@ -59,15 +112,17 @@ pub trait Host: Sync {
     fn file_state(&self, unit: &str) -> Result<String, String>;
     fn activation(&self) -> Result<Option<Activation>, String>;
     fn free_pct(&self, path: &str) -> Option<i64>;
-    /// What podman printed for `args`, when it exited zero.
-    fn podman(&self, args: &[&str]) -> Option<String>;
+    /// What the container client `program` printed for `args` without `scrub` in its environment,
+    /// when it exited zero.
+    fn container(&self, program: &str, args: &[&str], scrub: &[&str]) -> Option<String>;
     fn tmux_ok(&self, args: &[&str]) -> bool;
     fn tmux(&self, args: &[&str]) -> String;
     fn tmux_server(&self) -> Option<String>;
     /// Whether the checkout at `path` is on `main`; none when its branch is unreadable.
     fn on_main(&self, path: &Path) -> Option<bool>;
-    /// Runs one step's program; the error names it and how it failed.
-    fn run(&self, program: &str, args: &[&str]) -> Result<(), String>;
+    /// Runs one step's program without `scrub` in its environment; the error names it and how it
+    /// failed.
+    fn run(&self, program: &str, args: &[&str], scrub: &[&str]) -> Result<(), String>;
     /// The program a step names, resolved as the reconciler's seams resolve it.
     fn seams(&self) -> Result<reconciler::Seams, String>;
     fn memo(&self) -> &Mutex<Memo>;
@@ -170,13 +225,17 @@ pub fn units(host: &dyn Host) -> UnitsSeen {
     seen
 }
 
-/// `disk.read`: free space on the operator's paths, the store's data directory and podman's
-/// storage root, each once.
+/// `disk.read`: free space on the operator's paths, the store's data directory and the declared
+/// container backend's storage root, each once.
 pub fn disk(host: &dyn Host, ask: &DiskAsk, now_s: u64) -> DiskSeen {
     let store = host.cfg("SPIRA_DOLT_DATA").unwrap_or_default();
     let mut paths: Vec<String> = ask.paths.clone();
     paths.extend(Some(store.clone()).filter(|s| !s.is_empty()));
-    paths.extend(graph_root(host, now_s));
+    let mut backend_refused = None;
+    match client(host) {
+        Ok(c) => paths.extend(graph_root(host, &c, now_s)),
+        Err(e) => backend_refused = Some(e),
+    }
     let mut out: Vec<PathSeen> = vec![];
     for path in paths {
         if out.iter().any(|p| p.path == path) {
@@ -192,12 +251,13 @@ pub fn disk(host: &dyn Host, ask: &DiskAsk, now_s: u64) -> DiskSeen {
     DiskSeen {
         held: host.held(),
         paths: out,
+        backend_refused,
     }
 }
 
-/// podman's storage root, or none when podman is absent or did not answer. A named root is kept
-/// for good, being configuration; a failure is not asked again within the grace.
-fn graph_root(host: &dyn Host, now_s: u64) -> Option<String> {
+/// The backend's storage root, or none when its client is absent or did not answer. A named root
+/// is kept for good, being configuration; a failure is not asked again within the grace.
+fn graph_root(host: &dyn Host, client: &Client, now_s: u64) -> Option<String> {
     let grace = host
         .cfg("SPIRA_RECONCILER_GRACE_SECS")
         .ok()
@@ -214,8 +274,7 @@ fn graph_root(host: &dyn Host, now_s: u64) -> Option<String> {
             return None;
         }
     }
-    let root = host
-        .podman(&["info", "--format", "{{.Store.GraphRoot}}"])
+    let root = ask(host, client, &client.root_args())
         .map(|r| r.trim().to_string())
         .filter(|r| !r.is_empty());
     let mut m = memo(host);
@@ -224,6 +283,12 @@ fn graph_root(host: &dyn Host, now_s: u64) -> Option<String> {
         None => m.podman_failed_s = Some(now_s),
     }
     root
+}
+
+fn ask(host: &dyn Host, client: &Client, rest: &[&str]) -> Option<String> {
+    let argv = client.argv(rest);
+    let argv: Vec<&str> = argv.iter().map(String::as_str).collect();
+    host.container(&client.program, &argv, client.scrub())
 }
 
 fn images_stamp(graph_root: &str) -> Option<String> {
@@ -256,35 +321,46 @@ fn storage_stamp(graph_root: &str) -> Option<String> {
     })
 }
 
-/// `images.read`: podman's dangling images, counted again only when the store's images moved.
-pub fn images(host: &dyn Host, now_s: u64) -> ImagesSeen {
+/// `images.read`: the declared backend's dangling images. Podman's are counted again only when
+/// the store's images moved; Docker's root has no such stamp, so its count is asked every time.
+pub fn images(host: &dyn Host, now_s: u64) -> Result<ImagesSeen, String> {
     let held = host.held();
-    let Some(root) = graph_root(host, now_s) else {
-        return ImagesSeen {
+    let client = client(host)?;
+    let backend = Some(client.backend.name().to_string());
+    let Some(root) = graph_root(host, &client, now_s) else {
+        return Ok(ImagesSeen {
             held,
+            backend,
             ..ImagesSeen::default()
-        };
+        });
     };
-    let key = storage_stamp(&root).map(|s| format!("{root}:{s}"));
+    let stamped = matches!(client.backend, Backend::Podman);
+    let key = stamped
+        .then(|| storage_stamp(&root).map(|s| format!("{root}:{s}")))
+        .flatten();
     let kept = memo(host)
         .dangling
         .clone()
         .filter(|(k, _)| key.as_ref() == Some(k))
         .map(|(_, n)| n);
     let dangling = kept.or_else(|| {
-        let n = host
-            .podman(&["images", "--quiet", "--filter", "dangling=true"])
-            .map(|o| o.lines().filter(|l| !l.trim().is_empty()).count() as u64)?;
+        let n = ask(
+            host,
+            &client,
+            &["images", "--quiet", "--filter", "dangling=true"],
+        )
+        .map(|o| o.lines().filter(|l| !l.trim().is_empty()).count() as u64)?;
         if let Some(key) = &key {
             memo(host).dangling = Some((key.clone(), n));
         }
         Some(n)
     });
-    ImagesSeen {
+    Ok(ImagesSeen {
         held,
         root: Some(root),
         dangling,
-    }
+        backend,
+    })
 }
 
 /// `cockpit.read`: the cockpit's state, down to the first thing missing. A server whose identity,
@@ -422,7 +498,7 @@ pub fn locks(host: &dyn Host) -> LocksSeen {
     seen
 }
 
-/// The host as the harness has it: systemd over D-Bus, statvfs, podman, tmux and git by name.
+/// The host as the harness has it: systemd over D-Bus, statvfs, the container client, tmux and git by name.
 #[derive(Default)]
 pub struct Real {
     memo: Mutex<Memo>,
@@ -525,8 +601,8 @@ impl Host for Real {
         (total > 0).then(|| (avail * 100 / total) as i64)
     }
 
-    fn podman(&self, args: &[&str]) -> Option<String> {
-        reconciler::run_cmd_stdout("podman", args).ok()
+    fn container(&self, program: &str, args: &[&str], scrub: &[&str]) -> Option<String> {
+        reconciler::run_cmd_stdout_without(program, args, scrub).ok()
     }
 
     fn tmux_ok(&self, args: &[&str]) -> bool {
@@ -554,8 +630,8 @@ impl Host for Real {
             .map(|b| b.trim() == "main")
     }
 
-    fn run(&self, program: &str, args: &[&str]) -> Result<(), String> {
-        reconciler::run_remedy_step(program, args)
+    fn run(&self, program: &str, args: &[&str], scrub: &[&str]) -> Result<(), String> {
+        reconciler::run_remedy_step_without(program, args, scrub)
     }
 
     fn seams(&self) -> Result<reconciler::Seams, String> {
@@ -677,7 +753,7 @@ mod tests {
     #[test_id(tm3lcwh)]
     #[test]
     fn the_disk_reads_each_path_once_with_the_stores_and_podmans_beside_the_operators() {
-        let mut host = Fake::default();
+        let mut host = Fake::declaring("podman", "");
         host.config.insert("SPIRA_DOLT_DATA".into(), "dolt".into());
         host.podman_out.insert("info".into(), "graph\n".into());
         host.free.insert("var".into(), 40);
@@ -707,13 +783,13 @@ mod tests {
     #[test_id(tz823fv)]
     #[test]
     fn a_podman_info_that_failed_is_not_asked_again_within_the_grace() {
-        let mut host = Fake::default();
+        let mut host = Fake::declaring("podman", "");
         host.config
             .insert("SPIRA_RECONCILER_GRACE_SECS".into(), "300".into());
-        assert_eq!(images(&host, 1_000).root, None);
-        assert_eq!(images(&host, 1_299).root, None);
+        assert_eq!(images(&host, 1_000).unwrap().root, None);
+        assert_eq!(images(&host, 1_299).unwrap().root, None);
         assert_eq!(host.podman_asked("info"), 1);
-        images(&host, 1_300);
+        images(&host, 1_300).unwrap();
         assert_eq!(host.podman_asked("info"), 2);
     }
 
@@ -724,15 +800,102 @@ mod tests {
         let root = dir.path().to_string_lossy().into_owned();
         fs::create_dir_all(dir.path().join("overlay-images")).unwrap();
         fs::write(dir.path().join("overlay-images/images.json"), "[]").unwrap();
-        let mut host = Fake::default();
+        let mut host = Fake::declaring("podman", "");
         host.podman_out.insert("info".into(), root.clone());
         host.podman_out.insert("images".into(), "a\nb\n".into());
-        assert_eq!(images(&host, 0).dangling, Some(2));
-        assert_eq!(images(&host, 0).dangling, Some(2));
+        assert_eq!(images(&host, 0).unwrap().dangling, Some(2));
+        assert_eq!(images(&host, 0).unwrap().dangling, Some(2));
         assert_eq!(host.podman_asked("images"), 1);
         fs::write(dir.path().join("overlay-images/images.json"), "[1]").unwrap();
-        images(&host, 0);
+        images(&host, 0).unwrap();
         assert_eq!(host.podman_asked("images"), 2);
+    }
+
+    const ENDPOINT: &str = "unix:///run/docker.sock";
+
+    fn docker_host() -> Fake {
+        let mut host = Fake::declaring("docker", ENDPOINT);
+        host.docker_out.insert("info".into(), "droot\n".into());
+        host.docker_out.insert("images".into(), "a\nb\n".into());
+        host
+    }
+
+    #[test_id(t9870hz)]
+    #[test]
+    fn docker_declared_asks_only_docker_at_its_endpoint_for_the_root_and_the_count() {
+        let host = docker_host();
+        let seen = images(&host, 0).unwrap();
+        assert_eq!(
+            (seen.root.as_deref(), seen.dangling, seen.backend.as_deref()),
+            (Some("droot"), Some(2), Some("docker"))
+        );
+        assert!(host.with("podman ").is_empty());
+        assert!(host
+            .with("docker ")
+            .iter()
+            .all(|c| c.starts_with(&format!("-H {ENDPOINT} "))));
+    }
+
+    #[test_id(twrm5km)]
+    #[test]
+    fn the_count_under_docker_is_asked_again_on_every_read() {
+        let mut host = docker_host();
+        assert_eq!(images(&host, 0).unwrap().dangling, Some(2));
+        host.docker_out.insert("images".into(), "a\n".into());
+        assert_eq!(images(&host, 0).unwrap().dangling, Some(1));
+        assert_eq!(host.docker_asked("images"), 2);
+    }
+
+    #[test_id(t6xa8jk)]
+    #[test]
+    fn a_docker_that_did_not_answer_never_falls_back_to_podman() {
+        let mut host = docker_host();
+        host.docker_out.clear();
+        host.podman_out.insert("info".into(), "proot".into());
+        assert_eq!(images(&host, 0).unwrap().root, None);
+        let seen = disk(&host, &DiskAsk::default(), 0);
+        assert!(seen.paths.is_empty() && seen.backend_refused.is_none());
+        assert_eq!(host.podman_asked("info"), 0);
+    }
+
+    fn refused_hosts() -> Vec<(Fake, &'static str)> {
+        let mut absent = Fake::default();
+        absent
+            .config
+            .insert("SPIRA_DOCKER_HOST".into(), String::new());
+        let mut no_seams = Fake::declaring("podman", "");
+        no_seams.seams_refused =
+            Some("target-reap is not in SPIRA_RELEASE (/r) bin/ or spira/".into());
+        vec![
+            (Fake::declaring("docker", ""), "SPIRA_DOCKER_HOST"),
+            (Fake::declaring("containerd", ""), "SPIRA_CONTAINER_BACKEND"),
+            (absent, "SPIRA_CONTAINER_BACKEND"),
+            (no_seams, "target-reap is not in SPIRA_RELEASE"),
+        ]
+    }
+
+    #[test_id(toi7e0w)]
+    #[test]
+    fn a_refused_declaration_still_measures_the_paths_adds_no_root_and_runs_no_client() {
+        for (mut host, named) in refused_hosts() {
+            host.config.insert("SPIRA_DOLT_DATA".into(), "dolt".into());
+            host.free.insert("var".into(), 40);
+            host.free.insert("dolt".into(), 3);
+            let ask = DiskAsk {
+                paths: vec!["var".into()],
+            };
+            let seen = disk(&host, &ask, 0);
+            let got: Vec<_> = seen
+                .paths
+                .iter()
+                .map(|p| (p.path.as_str(), p.free_pct))
+                .collect();
+            assert_eq!(got, [("var", Some(40)), ("dolt", Some(3))], "{named}");
+            assert!(seen.backend_refused.unwrap().contains(named), "{named}");
+            let why = images(&host, 0).unwrap_err();
+            assert!(why.contains(named), "{why}");
+            assert!(host.client_calls().is_empty(), "{named}");
+        }
     }
 
     #[test_id(tqr7vw0)]
