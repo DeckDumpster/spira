@@ -810,6 +810,10 @@ fn mark_session() -> Option<spira_config::compile_clock::Compiling> {
         .ok()
 }
 
+fn check_target_dir(root: &std::path::Path) -> std::path::PathBuf {
+    work::check_target(std::env::var_os("CARGO_TARGET_DIR"), root)
+}
+
 /// `work test [cargo test args]`: `work::test_plan`'s commands, each under the worktree's test
 /// sandbox. The first that fails ends the run with its code.
 fn test(args: &[String]) -> i32 {
@@ -860,8 +864,7 @@ fn test(args: &[String]) -> i32 {
         Err(e) => return refuse(R::TestDeadline, &[("err", &e)]),
     };
     let root = std::path::Path::new(&root);
-    let config = work::check_target(std::env::var_os("CARGO_TARGET_DIR"), root)
-        .join("work-test-nextest.toml");
+    let config = check_target_dir(root).join("work-test-nextest.toml");
     if let Err(e) = config
         .parent()
         .map_or(Ok(()), std::fs::create_dir_all)
@@ -880,7 +883,39 @@ fn test(args: &[String]) -> i32 {
     let runner = root.join("tools/test-sandbox/runner");
     let mut check = check_of(args, &members).and_then(|c| RowCompile::begin(Some(&c)));
     let per_command_row = check.is_none();
+    let wrapper = members.iter().any(|m| m.test_wrapper).then(|| {
+        check_target_dir(root)
+            .join("debug")
+            .join(spira_config::unit_tier::WRAPPER_BIN)
+    });
     let ran = work::run_plan(&plan, |command| {
+        if let Some(wrapper) = wrapper
+            .as_ref()
+            .filter(|_| work::compile_step(command) == "test compile")
+        {
+            let takes = deadlines.wrapper_takes(|words| {
+                // batch-job: a probe of `true`, bounded by its own deadline.
+                let out = spira_config::bounded::bounded_for(wrapper, "5")
+                    .args(words)
+                    .output()
+                    .ok()?;
+                Some(out.status.success())
+            });
+            if !takes {
+                eprintln!(
+                    "{}",
+                    refusal(
+                        R::TestWrapper,
+                        "test",
+                        &[
+                            ("words", &work::wrapper_probe(deadlines.unit)[..2].join(" ")),
+                            ("base", work::CHECKS_BASE)
+                        ],
+                    )
+                );
+                return Ok(REFUSED);
+            }
+        }
         let argv = work::nextest_words(command, &config);
         println!(
             "work test: {} --around {}",

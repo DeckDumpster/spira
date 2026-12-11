@@ -52,6 +52,7 @@ pub enum R {
     TestSelect,
     TestDeadline,
     TestRunner,
+    TestWrapper,
     SubmitScratch,
     SubmitReads,
     SubmitBrief,
@@ -105,6 +106,7 @@ impl R {
         R::TestSelect,
         R::TestDeadline,
         R::TestRunner,
+        R::TestWrapper,
         R::SubmitScratch,
         R::SubmitReads,
         R::SubmitBrief,
@@ -407,6 +409,7 @@ pub static ENTRIES: &[Entry] = &[
             Refusal { id: R::TestSelect, text: "{err}", fix: "if the diff could not be mapped to crates, name the crate with `-p <crate>`; otherwise fix the `Cargo.toml` it names" },
             Refusal { id: R::TestDeadline, text: "{err}", fix: "set the named key to a positive number (see spira/conf.d)" },
             Refusal { id: R::TestRunner, text: "cannot run the test sandbox runner: {err}", fix: "run it from a worktree that holds `tools/test-sandbox/runner`" },
+            Refusal { id: R::TestWrapper, text: "this branch is older than the released `work` can test: its test wrapper does not take `{words}`", fix: "run `git merge {base}`, then `work test` again" },
         ],
     },
     Entry {
