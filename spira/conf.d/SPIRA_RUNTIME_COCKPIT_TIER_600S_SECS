@@ -1,7 +1,7 @@
 TYPE=u64
 GROUP=runtime
-DOC=Seconds between the cockpit snapshot program's 600 s tier passes; the slow checks and the 24 h totals are read this often.
-SCHEMA=REQUIRED: Seconds between the cockpit snapshot program's 600 s tier passes: the pane's slow tier, whose answers and the 24 h totals are read again after this long. Read by the cockpit snapshot program; its default is the pin, which spira-config init writes on a fresh install and activation's config delta declares on an upgrade.
+DOC=Shortest gap, in seconds, between the cockpit snapshot program's 600 s tier passes.
+SCHEMA=REQUIRED: Shortest gap, in seconds, between the cockpit snapshot program's 600 s tier passes: the pane's slow tier. A tier runs when an input it reads moves or a time its own answer names arrives, and no sooner than this after its last run. Read by the cockpit snapshot program; its default is the pin, which spira-config init writes on a fresh install and activation's config delta declares on an upgrade.
 DEFAULT<<'SPIRA_CONF_DEFAULT_EOF'
     # The pin: spira-config init has no
     # answer to invent for a typed key, so a fresh install could not configure without it.

@@ -135,11 +135,11 @@ mod program {
                 edges: &edges,
                 supervised,
                 probe,
-                key_of: |_, _| None,
+                key_of: |_| None,
                 send: &send,
                 log: &|line| self.logged.lock().unwrap().push(line.to_string()),
             };
-            tier.pass(&env, 5)
+            tier.pass(&env)
         }
 
         fn retained(&self, wanted: &str) -> bool {
