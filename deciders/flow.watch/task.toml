@@ -1,0 +1,15 @@
+name = "flow.watch"
+mode = "act"
+wakes = ["lifecycle/", "planning/"]
+reads = ["readiness/", "locks/lifecycle/"]
+effects = ["flow.watch.observe", "flow.watch.status", "flow.watch.mail"]
+keys = [
+  "SPIRA_RUNTIME_RECONCILER_BACKSTOP_SECS",
+  "SPIRA_FLOW_WINDOW_HOURS",
+  "SPIRA_FLOW_BASELINE_HOURS",
+  "SPIRA_FLOW_GRACE_SECS",
+  "SPIRA_FLOW_UNOBSERVABLE_GRACE_SECS",
+  "SPIRA_FLOW_REWORK_WINDOW_HOURS",
+  "SPIRA_FLOW_SENTINEL_PERIOD_SECS",
+  "SPIRA_RECONCILER_SHADOW_KINDS",
+]

@@ -1,12 +1,11 @@
 //! One effect, run whole: the runner each task ran in the scheduler, with the store calls, mail
 //! and in-runner refusals it made there.
 
-use runtime_watchers::api_budget;
-use runtime_watchers::world::Watched;
+use crate::api_budget;
 use deciders::{intake_gh, intake_gh_closeout};
 use tasks_watch::watch_runtime;
 
-use crate::env::{Env, Landed};
+use crate::env::Env;
 
 /// One GitHub API answer of `intake.gh`'s, counted on `spira_gh_api_calls`.
 fn count_api_call(caller: &str, status: Option<u16>) {
@@ -74,8 +73,13 @@ pub const TABLE: &[(&str, Runner)] = &[
     (watch_runtime::OBSERVE, |env, _| {
         watch_runtime::observe(&(env.registry)()?, &*env.proc)
     }),
-    (runtime_watchers::deploy_verdict::OBSERVE, |env, input| {
-        Watched(&env.world).pr_snapshot(&env.forge, &Landed, input)
+    (deciders::deploy_verdict::OBSERVE, |env, input| {
+        crate::deploy_verdict::pr_snapshot(
+            &env.world,
+            &env.forge,
+            &tasks_landing::unpublished::rev,
+            input,
+        )
     }),
 ];
 
@@ -314,7 +318,7 @@ pub(crate) mod tests {
                 })
             }),
             world: task_kernel::world::World::default(),
-            forge: runtime_watchers::forge::Forge::default(),
+            forge: crate::forge::Forge::default(),
         }
     }
 

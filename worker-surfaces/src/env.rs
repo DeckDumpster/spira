@@ -18,8 +18,8 @@ pub struct Mails {
 impl Mails {
     pub fn over(base: mail::env::Env) -> Mails {
         Mails {
-            operator: Some(runtime_watchers::effects::operator_env(base.clone())),
-            concierge: Some(runtime_watchers::effects::concierge_env(base.clone())),
+            operator: Some(base.clone().for_operator()),
+            concierge: Some(base.clone().for_concierge()),
             base: Some(base),
         }
     }
@@ -39,6 +39,8 @@ pub struct Env {
     pub units: Result<Arc<dyn runtime::units::Units>, String>,
     pub mails: Mails,
     pub world: task_kernel::world::World,
+    /// How the program reaches the broker.
+    pub dial: runtime_host::dial::Dial,
 }
 
 impl Env {
@@ -73,6 +75,7 @@ impl Env {
             units,
             mails,
             world,
+            dial: runtime_host::dial::Dial::configured(),
         })
     }
 }

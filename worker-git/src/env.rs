@@ -135,7 +135,7 @@ impl Env {
             send_ask: ask_delivery(&lc, &run_dir),
             concierge_mail: Box::new(|| {
                 mail::env::Env::load()
-                    .map(runtime_watchers::effects::concierge_env)
+                    .map(mail::env::Env::for_concierge)
                     .map_err(|e| format!("mail environment: {e}"))
             }),
             raise_alarm: Box::new(edge::alarm),
@@ -145,7 +145,7 @@ impl Env {
             batches_on_store,
             publish_kept: Default::default(),
             alerted: crate::alerted::Alerted::new(world),
-            checkout_of: Box::new(runtime_watchers::steward_change::checkout_of),
+            checkout_of: Box::new(bead::steward::checkout_of),
             repo_map,
             home_repo,
             queue_dir,

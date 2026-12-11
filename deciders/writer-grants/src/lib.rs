@@ -4,7 +4,8 @@
 
 use conditions::{asked_with, resend, Standing, Watching};
 use decider::{
-    Arg, Ask, Decider, Decision, Effect, Event, Input, Outcome, Request, Row, Values, PUBLISH,
+    Arg, Ask, Decider, Decision, Effect, Event, Input, Outcome, Request, Root, Row, Values, Watch,
+    PUBLISH,
 };
 use serde::{Deserialize, Serialize};
 
@@ -14,6 +15,8 @@ pub const TICK: &str = "writer-grants.tick";
 pub const STATE: &str = "writer-grants.state";
 pub const OBSERVE: &str = "writer-grants.observe";
 pub const HEARD: &str = "writer-grants.heard";
+/// The release component's record of an activation under way, under the run directory.
+pub const ACTIVATING_RECORD: &str = "release/activating";
 pub const INTERVAL_KEY: &str = "SPIRA_RUNTIME_WRITER_GRANTS_SECS";
 /// The store verb whose answer is the fact, and the name the fact goes by.
 pub const VERDICT: &str = "writer-grants";
@@ -141,6 +144,12 @@ impl Decider for Decide {
     type State = Carry;
     type Config = Config;
     const ROWS: &'static [Row] = &[Row::Field("watch")];
+    const WATCHES: &'static [Watch] = &[Watch::File(Root::Run, ACTIVATING_RECORD)];
+    const TOPICS: &'static [&'static str] = &["serve/spira-lc", "serve/writer-grants"];
+
+    fn min_gap_ms(config: &Config) -> u64 {
+        config.interval_ms
+    }
 
     fn configure(values: &Values) -> Result<Config, String> {
         Ok(Config {

@@ -3,9 +3,6 @@
 
 use runtime::ports::Clock;
 use runtime::units;
-use runtime_watchers::wiki_git;
-use runtime_watchers::world::Watched;
-use runtime_watchers::writer_grants;
 use deciders::{duties, incident_file, intake_filings, trigger_groom, trigger_mimir, trigger_warden};
 
 use crate::persona_ops;
@@ -125,8 +122,8 @@ pub const TABLE: &[(&str, Runner)] = &[
         crate::content_close::observe,
     ),
     (deciders::content_close::CLOSE, crate::content_close::close),
-    (runtime_watchers::overrides::APPLY, |env, _input| {
-        wiki_git::overrides_apply(&env.overrides_dir, &env.overrides_held)
+    (deciders::overrides::APPLY, |env, _input| {
+        crate::overrides::apply(&env.overrides_dir, &env.overrides_held)
     }),
     (deciders::watch_store_unit::OBSERVE, |env, _input| {
         crate::store_unit::observe(env.units.as_deref())
@@ -165,8 +162,35 @@ pub const TABLE: &[(&str, Runner)] = &[
     (deciders::design_asks::OBSERVE, |env, input| {
         crate::design_pages::observe(&env.wiki, &env.mail, &env.run_dir, input)
     }),
-    (writer_grants::OBSERVE, |env, _input| {
-        Watched(&env.world()).writer_grants_activating()
+    (deciders::writer_grants::OBSERVE, |env, _input| {
+        crate::writer_grants::activating(&env.run_dir)
+    }),
+    (deciders::bead_sweep::OBSERVE, |env, _input| {
+        crate::bead_sweep::Sweep(&env.sweep_world()?).sweep_files()
+    }),
+    (deciders::bead_sweep::REPAIR, |env, input| {
+        crate::bead_sweep::Sweep(&env.sweep_world()?).sweep_repair(input)
+    }),
+    (deciders::hold_sweep::OBSERVE, |env, _input| {
+        crate::hold_sweep::Hold(&env.world()).hold_sweep_observe()
+    }),
+    (deciders::hold_sweep::START, |env, input| {
+        crate::hold_sweep::Hold(&env.world()).hold_sweep_start(input)
+    }),
+    (deciders::hold_sweep::CASE, |env, input| {
+        crate::hold_sweep::Hold(&env.world()).hold_sweep_case(input)
+    }),
+    (deciders::hold_sweep::FILE, |env, input| {
+        crate::hold_sweep::Hold(&env.world()).hold_sweep_file(input)
+    }),
+    (deciders::hold_sweep::RECORD, |env, input| {
+        crate::hold_sweep::Hold(&env.world()).hold_sweep_record(input)
+    }),
+    (deciders::flow_watch::OBSERVE, |env, input| {
+        crate::flow_watch::Flow(&env.flow_world()?).flow_snapshot(input)
+    }),
+    (deciders::flow_watch::STATUS, |env, input| {
+        crate::flow_watch::Flow(&env.flow_world()?).flow_status(input)
     }),
     (intake_filings::OBSERVE, |env, input| {
         crate::filings::observe(&*env.filings, input)
@@ -195,7 +219,7 @@ pub const TABLE: &[(&str, Runner)] = &[
             &crate::duties_release::Disk {
                 releases: ask.releases.clone().into(),
                 repo: repo.into(),
-                git: runtime_watchers::wiki_git::git_ok,
+                git: task_kernel::git_read::git_ok,
             },
         )
     }),

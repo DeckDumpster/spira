@@ -703,7 +703,13 @@ fn a_wait_begun_before_the_write_ends_when_the_views_watch_reports_it() {
         })
     };
     begun.recv().expect("the waiter begins");
-    store.ok(&["create-bead", "sp-wait-written", "--repo", "spira", "--ready"]);
+    store.ok(&[
+        "create-bead",
+        "sp-wait-written",
+        "--repo",
+        "spira",
+        "--ready",
+    ]);
     assert_eq!(waiter.join().expect("the waiter ends"), Ok(()));
 }
 

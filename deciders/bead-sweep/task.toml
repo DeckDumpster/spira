@@ -1,0 +1,16 @@
+name = "bead-sweep"
+mode = "act"
+wakes = ["lifecycle/", "readiness/", "planning/"]
+reads = ["locks/lifecycle/"]
+effects = ["bead-sweep.observe", "bead-sweep.repair"]
+keys = [
+  "SPIRA_RUNTIME_BEAD_SWEEP_SECS",
+  "SPIRA_BEAD_SWEEP_HOLD_MIN",
+  "SPIRA_BEAD_SWEEP_REWORK_MIN",
+  "SPIRA_BEAD_SWEEP_CERT_MIN",
+  "SPIRA_BEAD_SWEEP_WAIT_MIN",
+  "SPIRA_BEAD_SWEEP_BATCH_MIN",
+  "SPIRA_SCOPED_STOP_REVIEW_SECS",
+  "SPIRA_ASK_LABEL",
+  "SPIRA_HOME_REPO",
+]

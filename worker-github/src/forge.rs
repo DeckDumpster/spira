@@ -1,0 +1,481 @@
+//! The forge over HTTP. Each question is one REST call with a short timeout; a call that fails is
+//! `None`, never an empty answer, so a forge that is down cannot look like a repository with
+//! nothing open.
+
+use std::fmt;
+use std::fs;
+use std::io::Read;
+use std::path::Path;
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use serde::Deserialize;
+use serde_json::Value;
+use task_kernel::git_read::bounded;
+
+use crate::api_budget;
+
+/// `gh auth token` under `config_dir` (when set); the exit code and stdout.
+fn gh_auth_token(
+    gh: &str,
+    config_dir: &str,
+    deadline: Duration,
+) -> Result<(Option<i32>, Vec<u8>), String> {
+    let mut cmd = std::process::Command::new(gh);
+    cmd.args(["auth", "token"]);
+    if !config_dir.is_empty() {
+        cmd.env("GH_CONFIG_DIR", config_dir);
+    }
+    bounded(cmd, deadline).map(|(code, out, _)| (code, out))
+}
+
+const CALL_TIMEOUT: Duration = Duration::from_secs(5);
+const PAGE_SIZE: usize = 100;
+pub const PAGE: &str = "per_page=100";
+
+#[derive(Clone, Default, PartialEq, Eq)]
+pub struct Forge {
+    pub api: String,
+    pub token: String,
+    pub gh_config_dir: String,
+    pub gh: String,
+    pub metrics_endpoint: Option<String>,
+    pub fetched: FetchedToken,
+}
+
+/// The token `gh auth token` last answered, shared by every clone of a `Forge`. Always equal
+/// to another, and prints nothing, so it changes neither `Forge`'s equality nor its `Debug`.
+#[derive(Clone, Default)]
+pub struct FetchedToken(Arc<Mutex<Option<String>>>);
+
+impl PartialEq for FetchedToken {
+    fn eq(&self, _: &Self) -> bool {
+        true
+    }
+}
+
+impl Eq for FetchedToken {}
+
+pub const NO_CREDENTIAL: &str = "no forge credential";
+
+impl fmt::Debug for Forge {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Forge")
+            .field("api", &self.api)
+            .field("token", &(!self.token.is_empty()))
+            .field("gh_config_dir", &self.gh_config_dir)
+            .finish()
+    }
+}
+
+fn remotes(repo_dir: &Path) -> Vec<(String, String)> {
+    let Ok(text) = fs::read_to_string(repo_dir.join(".git/config")) else {
+        return vec![];
+    };
+    let mut remotes: Vec<(String, String)> = vec![];
+    let mut current: Option<String> = None;
+    for l in text.lines().map(str::trim) {
+        if let Some(h) = l.strip_prefix('[') {
+            current = h
+                .strip_prefix("remote \"")
+                .and_then(|r| r.strip_suffix("\"]"))
+                .map(str::to_string);
+        } else if let (Some(name), Some(url)) = (
+            &current,
+            l.strip_prefix("url")
+                .map(|r| r.trim_start().trim_start_matches('=').trim()),
+        ) {
+            remotes.push((name.clone(), url.to_string()));
+        }
+    }
+    remotes
+}
+
+fn slug_of(url: &str) -> Option<String> {
+    let path = url
+        .trim_end_matches('/')
+        .trim_end_matches(".git")
+        .rsplit(['/', ':'])
+        .take(2)
+        .collect::<Vec<_>>();
+    match path[..] {
+        [repo, owner] if !repo.is_empty() && !owner.is_empty() => Some(format!("{owner}/{repo}")),
+        _ => None,
+    }
+}
+
+/// The URL of a checkout's forge remote: `origin` when it has one, else the first remote.
+pub fn origin_url(repo_dir: &Path) -> Option<String> {
+    let remotes = remotes(repo_dir);
+    let (_, url) = remotes
+        .iter()
+        .find(|(n, _)| n == "origin")
+        .or(remotes.first())?;
+    Some(url.clone())
+}
+
+/// The URL of the named remote.
+pub fn remote_url(repo_dir: &Path, remote: &str) -> Option<String> {
+    remotes(repo_dir)
+        .into_iter()
+        .find(|(n, _)| n == remote)
+        .map(|(_, url)| url)
+}
+
+/// `owner/repo` of [`origin_url`], on whatever host it is.
+pub fn slug(repo_dir: &Path) -> Option<String> {
+    slug_of(&origin_url(repo_dir)?)
+}
+
+/// `owner/repo` of a URL, only when it is on github.com.
+pub fn github_slug_of(url: &str) -> Option<String> {
+    ["github.com", "ssh.github.com"]
+        .iter()
+        .any(|h| host_of(url).eq_ignore_ascii_case(h))
+        .then(|| slug_of(url))
+        .flatten()
+}
+
+/// `owner/repo` of the named remote, only when that remote is on github.com.
+pub fn github_slug(repo_dir: &Path, remote: &str) -> Option<String> {
+    github_slug_of(&remote_url(repo_dir, remote)?)
+}
+
+fn host_of(url: &str) -> &str {
+    let authority = match url.split_once("://") {
+        Some((_, rest)) => rest.split('/').next().unwrap_or(""),
+        None => url.split(':').next().unwrap_or(""),
+    };
+    authority
+        .rsplit('@')
+        .next()
+        .unwrap_or("")
+        .split(':')
+        .next()
+        .unwrap_or("")
+}
+
+pub fn text(v: &Value, key: &str) -> String {
+    v[key].as_str().unwrap_or("").to_string()
+}
+
+pub fn epoch(stamp: &str) -> Option<u64> {
+    let (date, time) = stamp.strip_suffix('Z')?.split_once('T')?;
+    let d: Vec<i64> = date.split('-').filter_map(|p| p.parse().ok()).collect();
+    let t: Vec<i64> = time.split(':').filter_map(|p| p.parse().ok()).collect();
+    let [y, m, day] = d[..] else { return None };
+    let [h, mi, s] = t[..] else { return None };
+    let y = y - i64::from(m <= 2);
+    let era = y.div_euclid(400);
+    let yoe = y.rem_euclid(400);
+    let doy = (153 * (if m > 2 { m - 3 } else { m + 9 }) + 2) / 5 + day - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    u64::try_from(((era * 146_097 + doe - 719_468) * 86_400) + h * 3600 + mi * 60 + s).ok()
+}
+
+/// One GET of the forge's REST API, as `(caller, path)`.
+pub type Get<'a> = dyn Fn(&str, &str) -> Result<Value, String> + 'a;
+
+fn read_as<T: serde::de::DeserializeOwned>(get: &Get, path: &str) -> Result<T, String> {
+    serde_json::from_value(get("failure_lines", path)?).map_err(|e| format!("{path}: {e}"))
+}
+
+pub fn listed_jobs(get: &Get, slug: &str, run_id: u64) -> Result<Vec<Job>, String> {
+    let path = format!("/repos/{slug}/actions/runs/{run_id}/jobs?{PAGE}"); // not a path: GitHub API route or JSON pointer
+    let Jobs { total_count, jobs } = read_as(get, &path)?;
+    if total_count > jobs.len() as u64 {
+        return Err(format!(
+            "{path} is cut short at {} of {total_count} rows",
+            jobs.len()
+        ));
+    }
+    Ok(jobs)
+}
+
+pub fn annotations_of(get: &Get, slug: &str, job_id: u64) -> Result<Vec<Annotation>, String> {
+    let path = format!("/repos/{slug}/check-runs/{job_id}/annotations?{PAGE}"); // not a path: GitHub API route or JSON pointer
+    let annotations: Vec<Annotation> = read_as(get, &path)?;
+    if annotations.len() >= PAGE_SIZE {
+        return Err(format!("{path} fills a page, so it may be cut short"));
+    }
+    Ok(annotations)
+}
+
+pub fn messages_at(annotations: &[Annotation], level: &str, containing: &str) -> Vec<String> {
+    annotations
+        .iter()
+        .filter(|a| a.annotation_level.as_deref() == Some(level))
+        .filter_map(|a| a.message.clone())
+        .filter(|m| m.contains(containing))
+        .collect()
+}
+
+pub type JobAnnotations = Vec<(u64, Vec<Annotation>)>;
+
+/// The failure lines of the failed jobs, and the annotations read for each job by id.
+pub fn failed_job_lines(
+    get: &Get,
+    slug: &str,
+    jobs: &[Job],
+) -> Result<(Vec<String>, JobAnnotations), String> {
+    let mut lines = vec![];
+    let mut read = vec![];
+    for job in jobs
+        .iter()
+        .filter(|j| j.conclusion.as_deref() == Some("failure"))
+    {
+        let annotations = annotations_of(get, slug, job.id)?;
+        lines.extend(messages_at(&annotations, "failure", ""));
+        read.push((job.id, annotations));
+    }
+    Ok((lines, read))
+}
+
+pub fn failure_lines_from(get: &Get, slug: &str, run_id: u64) -> Result<Vec<String>, String> {
+    let jobs = listed_jobs(get, slug, run_id)?;
+    Ok(failed_job_lines(get, slug, &jobs)?.0)
+}
+
+#[derive(Deserialize)]
+struct Jobs {
+    total_count: u64,
+    jobs: Vec<Job>,
+}
+
+#[derive(Deserialize)]
+pub struct Job {
+    pub id: u64,
+    pub name: Option<String>,
+    conclusion: Option<String>,
+}
+
+#[derive(Deserialize)]
+pub struct Annotation {
+    annotation_level: Option<String>,
+    message: Option<String>,
+}
+
+struct Reply {
+    status: u16,
+    etag: Option<String>,
+    rate: Option<api_budget::Rate>,
+    body: String,
+}
+
+struct Got {
+    value: Value,
+    outcome: &'static str,
+    /// The ETag to keep with `value` for the next call; `None` when the answer carried none or came from the kept body.
+    etag: Option<String>,
+}
+
+fn refused_credential(r: &Reply) -> bool {
+    r.status == 401 || (r.status == 403 && r.body.to_lowercase().contains("bad credentials"))
+}
+
+/// Sends with the credential; a refusal for the credential forgets it and, when a fresh one
+/// differs, sends once more and returns that reply.
+fn authorized(
+    mut credential: impl FnMut() -> Result<String, String>,
+    mut forget: impl FnMut(&str),
+    mut send: impl FnMut(&str) -> Result<Reply, String>,
+) -> Result<Reply, String> {
+    let token = credential()?;
+    let first = send(&token)?;
+    if !refused_credential(&first) {
+        return Ok(first);
+    }
+    forget(&token);
+    let fresh = credential()?;
+    if fresh == token {
+        return Ok(first);
+    }
+    send(&fresh)
+}
+
+fn rate_of(r: &ureq::Response) -> Option<api_budget::Rate> {
+    let num = |h: &str| r.header(h).and_then(|v| v.trim().parse::<u64>().ok());
+    Some(api_budget::Rate {
+        limit: num("x-ratelimit-limit")?,
+        remaining: num("x-ratelimit-remaining")?,
+        reset: num("x-ratelimit-reset")?,
+    })
+}
+
+/// The decisions of one conditional GET, with the transport passed in. The outcome is returned,
+/// never counted, so a test reads it from the return value.
+fn conditional_get(
+    api: &str,
+    url: &str,
+    path: &str,
+    caller: &str,
+    now: u64,
+    kept: Option<(String, Value)>,
+    send: impl FnOnce(Option<&str>) -> Result<Reply, String>,
+) -> Result<Got, (String, &'static str)> {
+    if let Some(reset) = api_budget::exhausted_until(api, now) {
+        let why = format!(
+            "the GitHub API budget is spent until {} (epoch {reset}); {caller} made no request",
+            api_budget::clock_of(reset)
+        );
+        if api_budget::first_report_of(api, reset) {
+            eprintln!("spira-runtime: {why}");
+        }
+        return Err((why, api_budget::REFUSED));
+    }
+    let failed = |why: String| (why, api_budget::FAILED);
+    let reply = send(kept.as_ref().map(|(tag, _)| tag.as_str())).map_err(failed)?;
+    if let Some(rate) = reply.rate {
+        api_budget::note_rate(api, rate);
+    }
+    if reply.status >= 400 {
+        return Err(failed(format!("{url}: status code {}", reply.status)));
+    }
+    if let (304, Some((_, body))) = (reply.status, kept) {
+        return Ok(Got {
+            value: body,
+            outcome: api_budget::CACHED,
+            etag: None,
+        });
+    }
+    let value = serde_json::from_str(&reply.body).map_err(|e| failed(format!("{path}: {e}")))?;
+    Ok(Got {
+        value,
+        outcome: api_budget::FRESH,
+        etag: reply.etag,
+    })
+}
+
+impl Forge {
+    /// A static token when one is set, else the one `gh auth token` answered, fetched once and
+    /// kept until a request is refused for it (`forget_credential`). Never logged.
+    pub fn credential(&self) -> Result<String, String> {
+        self.credential_or_fetch(|| {
+            let (code, out) = gh_auth_token(
+                if self.gh.is_empty() { "gh" } else { &self.gh },
+                &self.gh_config_dir,
+                CALL_TIMEOUT,
+            )
+            .map_err(|e| format!("{NO_CREDENTIAL}: gh: {e}"))?;
+            let token = String::from_utf8_lossy(&out).trim().to_string();
+            if code == Some(0) && !token.is_empty() {
+                Ok(token)
+            } else {
+                Err(format!(
+                    "{NO_CREDENTIAL}: SPIRA_BROKER_GH_TOKEN is empty and gh has no login"
+                ))
+            }
+        })
+    }
+
+    fn credential_or_fetch(
+        &self,
+        fetch: impl FnOnce() -> Result<String, String>,
+    ) -> Result<String, String> {
+        if !self.token.is_empty() {
+            return Ok(self.token.clone());
+        }
+        // Held across the fetch so threads that miss together run `gh` once.
+        let mut kept = self.fetched.0.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(token) = kept.as_ref() {
+            return Ok(token.clone());
+        }
+        let token = fetch()?;
+        *kept = Some(token.clone());
+        Ok(token)
+    }
+
+    /// Drops the fetched token if it is still `refused`, so threads refused together fetch once.
+    pub fn forget_credential(&self, refused: &str) {
+        let mut kept = self.fetched.0.lock().unwrap_or_else(|e| e.into_inner());
+        if kept.as_deref() == Some(refused) {
+            *kept = None;
+        }
+    }
+
+    /// One GET, conditional on the ETag of the last answer for the same URL: a 304 returns that
+    /// answer and is not charged against the budget. A spent budget is reported once per reset
+    /// and no request is made until it passes.
+    pub(crate) fn try_get(&self, caller: &str, path: &str) -> Result<Value, String> {
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_secs());
+        let url = format!("{}{path}", self.api.trim_end_matches('/'));
+        let kept = api_budget::etag(&url).zip(api_budget::body_for(&url));
+        let send_with = |tag: Option<&str>, token: &str| {
+            let mut req = ureq::AgentBuilder::new()
+                .timeout(CALL_TIMEOUT)
+                .build()
+                .get(&url)
+                .set("Accept", "application/vnd.github+json")
+                .set("User-Agent", "spira-runtime")
+                .set("Authorization", &format!("Bearer {token}"));
+            if let Some(tag) = tag {
+                req = req.set("If-None-Match", tag);
+            }
+            match req.call() {
+                Ok(r) => {
+                    let (status, etag, rate) = (
+                        r.status(),
+                        r.header("ETag").map(str::to_string),
+                        rate_of(&r),
+                    );
+                    let mut body = String::new();
+                    r.into_reader()
+                        .take(16 << 20)
+                        .read_to_string(&mut body)
+                        .map_err(|e| e.to_string())?;
+                    Ok(Reply {
+                        status,
+                        etag,
+                        rate,
+                        body,
+                    })
+                }
+                Err(ureq::Error::Status(status, r)) => {
+                    let rate = rate_of(&r);
+                    let mut body = String::new();
+                    let _ = r.into_reader().take(16 << 20).read_to_string(&mut body);
+                    Ok(Reply {
+                        status,
+                        etag: None,
+                        rate,
+                        body,
+                    })
+                }
+                Err(e) => Err(e.to_string()),
+            }
+        };
+        let send = |tag: Option<&str>| {
+            authorized(
+                || self.credential(),
+                |refused| self.forget_credential(refused),
+                |token| send_with(tag, token),
+            )
+        };
+        match conditional_get(&self.api, &url, path, caller, now, kept, send) {
+            Ok(got) => {
+                api_budget::count(caller, got.outcome);
+                if let Some(tag) = got.etag {
+                    api_budget::keep(&url, tag, got.value.clone());
+                }
+                Ok(got.value)
+            }
+            Err((why, outcome)) => {
+                api_budget::count(caller, outcome);
+                Err(why)
+            }
+        }
+    }
+
+    /// Pushes what this process has spent since the last flush.
+    pub fn report_spend(&self) {
+        api_budget::flush(self.metrics_endpoint.as_deref());
+    }
+
+    /// The messages of the `failure` annotations on a run's failed jobs, in order. A listing that
+    /// may be cut short is an error: it cannot say what failed.
+    pub fn failure_lines(&self, slug: &str, run_id: u64) -> Result<Vec<String>, String> {
+        failure_lines_from(&|caller, path| self.try_get(caller, path), slug, run_id)
+    }
+}
