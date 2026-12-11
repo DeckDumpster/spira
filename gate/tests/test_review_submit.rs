@@ -435,3 +435,12 @@ fn a_review_ended_by_a_pass_is_not_ended_again_by_its_late_session() {
         (1, 1)
     );
 }
+
+#[test_id(tr5hk9m)]
+#[test]
+fn the_rune_names_each_of_the_four_tools_and_none_it_lacks() {
+    for t in tools::TOOLS {
+        assert!(gate::test_review::PROMPT.contains(&format!("`{t}`")), "{t}");
+    }
+    assert!(!gate::test_review::PROMPT.contains("no tools"));
+}
