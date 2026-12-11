@@ -8,8 +8,9 @@ extern crate spira_test_id;
 
 mod ci_spill;
 mod pr_track;
-mod sift_pass;
+mod publish_push;
 mod sift_fetch;
+mod sift_pass;
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;

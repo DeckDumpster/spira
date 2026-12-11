@@ -12,6 +12,11 @@
 //! `--drift` prints the lines the unit drift check holds for this box's unit directory, or
 //! `units: clean`; exit 0 clean, 1 drift, 3 unreadable. It changes nothing.
 //!
+//! While `SPIRA_DEPLOY_ADAPTER` names an adapter, `--drift`, `--diff`, `--list-enable`,
+//! `--list-manifest` and `--list-manifest-union` answer from the plan the last activation recorded
+//! (`release/README.md`), `--list-manifest*` adding `environment <path>` lines; with no readable
+//! record they fail, naming it.
+//!
 //! `--list-manifest` prints `unit <installed-name>` for every unit this box installs
 //! (instances included, instanced templates excluded) and `unbuilt <installed-name>`
 //! for a unit declined only because something buildable is missing right now — the read
@@ -48,7 +53,7 @@
 use install::bootstrap::{self, nonempty_env};
 use install::install_units::{self, Ctx};
 use install::systemctl::{RealSystemctl, Systemctl};
-use install::unit_drift::{default_unit_dir, units_drift, UnitDrift};
+use install::unit_drift::{default_unit_dir, units_drift_why, UnitDrift};
 use install::units_cli::{self, Mode};
 use std::path::Path;
 use std::process::{Command, ExitCode};
@@ -73,6 +78,31 @@ fn run_main() -> ExitCode {
     let instance = instance_arg
         .or_else(|| nonempty_env("SPIRA_INSTANCE"))
         .unwrap_or_else(|| "prod".into());
+
+    if let Some(
+        m @ (Mode::ListManifest | Mode::ListManifestUnion | Mode::ListEnable | Mode::Diff),
+    ) = mode
+    {
+        let dir = bootstrap::unit_dir();
+        let drift =
+            |record: &release::deploy::Record| install::unit_drift::plan_drift_here(&dir, record);
+        match install::planned_units::answer(m, install::adapter::expected(), &drift) {
+            Ok(Some(answer)) => {
+                if answer.lines.is_empty() && m == Mode::Diff {
+                    println!("installed units match the plan the last activation recorded");
+                }
+                for l in &answer.lines {
+                    println!("{l}");
+                }
+                return ExitCode::from(answer.exit);
+            }
+            Ok(None) => {}
+            Err(e) => {
+                eprintln!("units-install: {e}");
+                return ExitCode::from(1);
+            }
+        }
+    }
 
     if mode == Some(Mode::ListOptional) {
         let mut union: std::collections::BTreeSet<String> = Default::default();
@@ -147,7 +177,13 @@ fn run_main() -> ExitCode {
     if mode == Some(Mode::Drift) {
         // The manifest lookups exit 1 on a config that does not resolve, which here would read as drift.
         let drift = match spira_config::process::cfg("SPIRA_DOLT_DATA") {
-            Ok(_) => units_drift(&default_unit_dir()),
+            Ok(_) => {
+                let (drift, why) = units_drift_why(&default_unit_dir());
+                if let Some(why) = why {
+                    eprintln!("units-install: {why}");
+                }
+                drift
+            }
             Err(e) => {
                 eprintln!("units-install: {e}");
                 UnitDrift::Unreadable

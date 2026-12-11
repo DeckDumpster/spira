@@ -4067,6 +4067,7 @@ dependencies = [
  "decider",
  "deciders",
  "forge",
+ "gate",
  "gate-worker",
  "incident",
  "install",
