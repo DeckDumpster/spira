@@ -22,6 +22,18 @@ pub fn declaring_layer(spec: &str) -> Option<String> {
         .map(|file| (*file).to_string())
 }
 
+/// The roster `spec` declares and the layer that declares it; `None` when no layer declares one.
+pub fn declared(spec: &str) -> Option<(Vec<String>, String)> {
+    let file = declaring_layer(spec)?;
+    let table: toml::Table = std::fs::read_to_string(&file).ok()?.parse().ok()?;
+    let runes = table.get("spira")?.as_table()?.get("runes")?.as_array()?;
+    let roster = runes
+        .iter()
+        .filter_map(|r| r.as_str().map(String::from))
+        .collect();
+    Some((roster, file))
+}
+
 /// The command that sets the roster to `roster` and `rune` in the layer `file`.
 pub fn enabling_command(roster: &[String], rune: &str, file: &str) -> String {
     let mut on: Vec<&str> = roster.iter().map(String::as_str).collect();

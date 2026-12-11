@@ -66,6 +66,7 @@ pub struct Fake {
     pub tool_versions: RefCell<BTreeMap<PathBuf, String>>,
     pub submission: RefCell<Option<String>>,
     pub funnel: RefCell<Option<(String, String)>>,
+    pub roster: RefCell<Option<(Vec<String>, String)>>,
     pub plugin_list: RefCell<Result<String, String>>,
     pub claude_dirs: RefCell<Vec<(String, PathBuf)>>,
     pub root_scan: RefCell<crate::ports::RootScan>,
@@ -130,6 +131,7 @@ impl Default for Fake {
             tool_versions: RefCell::new(BTreeMap::new()),
             submission: RefCell::new(None),
             funnel: RefCell::new(None),
+            roster: RefCell::new(None),
             plugin_list: RefCell::new(Err("no fixture".into())),
             claude_dirs: RefCell::new(Vec::new()),
             root_scan: RefCell::new(crate::ports::RootScan::Seen(Vec::new())),
@@ -354,9 +356,40 @@ impl World for Fake {
     fn funnel_documents(&self) -> Option<(String, String)> {
         self.funnel.borrow().clone()
     }
+    fn declared_roster(&self) -> Option<(Vec<String>, String)> {
+        self.roster.borrow().clone()
+    }
     fn out(&self, s: &str) {
         self.stdout.borrow_mut().push(s.to_string());
     }
+}
+
+fn roster_of(f: &Fake, runes: &[&str]) {
+    *f.roster.borrow_mut() = Some((
+        runes.iter().map(|r| r.to_string()).collect(),
+        "/etc/spira.d/ops.toml".into(),
+    ));
+}
+
+#[test_id(t05ka9m)]
+#[test]
+fn a_roster_that_lacks_source_check_warns_with_the_command_that_turns_it_on_and_one_that_holds_it_is_ok(
+) {
+    let f = Fake::default();
+    roster_of(&f, &["builder", "skuld"]);
+    let out = check_source_check(&f);
+    assert_eq!(levels(&out), vec![Level::Warn]);
+    let text = format!("{:?}", out);
+    assert!(
+        text.contains("spira-config set spira.runes '[\\\"builder\\\",\\\"skuld\\\",\\\"source-check\\\"]' /etc/spira.d/ops.toml"),
+        "{text}"
+    );
+    roster_of(&f, &["builder", "source-check"]);
+    assert_eq!(levels(&check_source_check(&f)), vec![Level::Ok]);
+    *f.roster.borrow_mut() = None;
+    assert_eq!(levels(&check_source_check(&f)), vec![Level::Ok]);
+    roster_of(&f, &[]);
+    assert_eq!(levels(&check_source_check(&f)), vec![Level::Ok]);
 }
 
 fn levels(lines: &[Line]) -> Vec<Level> {

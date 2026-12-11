@@ -195,6 +195,9 @@ pub trait World {
     /// `tailscale status --json` and `tailscale serve status --json`; `None` when `tailscale` is absent or failed.
     fn funnel_documents(&self) -> Option<(String, String)>;
 
+    /// The `spira.runes` roster the config declares and the layer that declares it; `None` when none does.
+    fn declared_roster(&self) -> Option<(Vec<String>, String)>;
+
     fn out(&self, s: &str);
 }
 
