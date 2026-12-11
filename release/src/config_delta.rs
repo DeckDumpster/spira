@@ -392,6 +392,9 @@ pub(crate) fn apply(
             remove(t, k);
         }
         if let Some(v) = original.iter().find_map(|t| get(t, k)) {
+            if undo.replaced.contains_key(k) {
+                continue;
+            }
             undo.added.entry(k.clone()).or_insert_with(|| v.clone());
         }
     }
