@@ -1577,6 +1577,121 @@ fn a_github_bead_entering_a_terminal_state_enqueues_exactly_one_closeout() {
     );
 }
 
+/// A reference table the test can change between calls, as the content store's is.
+fn held_refs() -> (
+    std::sync::Arc<std::sync::Mutex<std::collections::BTreeMap<String, String>>>,
+    super::ExternalRefs,
+) {
+    let held = std::sync::Arc::new(std::sync::Mutex::new(Default::default()));
+    let read = std::sync::Arc::clone(&held);
+    (
+        held,
+        std::sync::Arc::new(move |id: &str| Ok(read.lock().unwrap().get(id).cloned())),
+    )
+}
+
+#[test_id(tl9n4rk)]
+#[test]
+fn a_reference_given_to_a_bead_owes_its_issue_one_closeout_whenever_the_bead_settles() {
+    let (s, _, _) = fresh();
+    let (held, refs) = held_refs();
+    let s = s.with_refs(refs);
+    let set = |id: &str, r: &str| {
+        held.lock().unwrap().insert(id.into(), r.into());
+    };
+
+    created(&s, "sp-ready");
+    set("sp-ready", "github:o/r#7");
+    s.relink_closeout("sp-ready", 150, &req("link-1")).unwrap();
+    assert!(
+        s.gh_closeouts().unwrap().is_empty(),
+        "nothing is owed before it settles"
+    );
+    dropped(&s, "sp-ready", "drop-ready");
+    assert_eq!(
+        s.gh_closeouts().unwrap().len(),
+        1,
+        "linked while READY: one row on landing"
+    );
+
+    created(&s, "sp-late");
+    let (_, fence) = s
+        .claim(
+            "sp-late",
+            &ev(BeadState::Ready, 0, claim("dwarf-1", 102), "dwarf-1", 100),
+            &req("claim-late"),
+        )
+        .unwrap();
+    s.holder_apply(
+        "sp-late",
+        &fence.unwrap(),
+        &ev(
+            BeadState::Working,
+            1,
+            BeadEventKind::Submit { tip: TIP.into() },
+            "dwarf-1",
+            107,
+        ),
+        &req("submit-late"),
+    )
+    .unwrap();
+    dropped(&s, "sp-late", "drop-late");
+    assert_eq!(
+        s.gh_closeouts().unwrap().len(),
+        1,
+        "a bead with no reference owes nothing"
+    );
+    set("sp-late", "github:o/r#8");
+    s.relink_closeout("sp-late", 300, &req("link-2")).unwrap();
+    let row = s
+        .gh_closeout("sp-late")
+        .unwrap()
+        .expect("linked after it settled");
+    assert_eq!(
+        (
+            row["external_ref"].as_str(),
+            row["outcome_state"].as_str(),
+            row["sha"].as_str(),
+            row["attempts"].as_u64(),
+            row["enqueued_at"].as_i64()
+        ),
+        (
+            Some("github:o/r#8"),
+            Some("DROPPED"),
+            Some(TIP),
+            Some(0),
+            Some(300)
+        )
+    );
+    s.relink_closeout("sp-late", 400, &req("link-3")).unwrap();
+    assert_eq!(
+        s.gh_closeouts().unwrap().len(),
+        2,
+        "setting it again adds no second row"
+    );
+    assert_eq!(
+        s.gh_closeout("sp-late").unwrap().unwrap(),
+        row,
+        "and leaves the row as it was"
+    );
+
+    set("sp-late", "github:o/r#9");
+    s.relink_closeout("sp-late", 500, &req("link-4")).unwrap();
+    let row = s.gh_closeout("sp-late").unwrap().unwrap();
+    assert_eq!(
+        (row["external_ref"].as_str(), row["sha"].as_str()),
+        (Some("github:o/r#9"), Some(TIP))
+    );
+    held.lock().unwrap().remove("sp-late");
+    s.relink_closeout("sp-late", 600, &req("link-5")).unwrap();
+    assert_eq!(
+        s.gh_closeout("sp-late").unwrap(),
+        None,
+        "clearing the reference removes the row"
+    );
+    assert_eq!(s.gh_closeouts().unwrap().len(), 1);
+}
+
 #[test_id(tobsi19)]
 #[test]
 fn a_bead_with_no_or_a_non_github_reference_enqueues_nothing() {

@@ -91,9 +91,10 @@ fn update_flags(flags: &[&str]) -> Result<Kind, String> {
             (bead::claimdesc::FORCE_FLAG, Some(reason)) if !reason.trim().is_empty() => forced = true,
             ("--add-label" | "--remove-label", Some(l)) if !l.is_empty() => {}
             ("--set-metadata", Some(kv)) if kv.split_once('=').is_some_and(|(k, _)| word(k)) => {}
+            ("--external-ref", Some(r)) if r.is_empty() || word(r) => {}
             ("--body-file", Some(&"-")) => body = true,
             ("--body-file", _) => return Err("update takes its description only as --body-file - (the request body)".into()),
-            _ => return Err(format!("update takes only --add-label/--remove-label <label>, --set-metadata <key=value>, --priority 0-4 and --force-claimed <reason> with a body, not `{f}`")),
+            _ => return Err(format!("update takes only --add-label/--remove-label <label>, --set-metadata <key=value>, --priority 0-4, --external-ref <ref> (empty clears it) and --force-claimed <reason> with a body, not `{f}`")),
         }
     }
     if bd_force && !assignee {
@@ -395,6 +396,14 @@ const NOT_MIRRORED: &str = "is in bd but was not mirrored to the lifecycle store
 /// A `dep add`/`dep remove` bd applied is mirrored into the lifecycle store, as `bead.sh` does.
 fn mirror_after(args: &[String], m: &mut dyn crate::callers::Machine) -> String {
     let a: Vec<&str> = args.iter().map(String::as_str).collect();
+    if let ["update", id, flags @ ..] = a.as_slice() {
+        if flags.contains(&"--external-ref") {
+            return match m.call(&["gh-closeout".into(), "relink".into(), (*id).into()]) {
+                (0, _) => String::new(),
+                (code, out) => format!("spira-lc content: LIFECYCLE: the reference on {id} is written but its GitHub closeout was not brought in line (exit {code}: {}); repair: spira-lc gh-closeout relink {id}\n", out.trim()),
+            };
+        }
+    }
     let (verb, id, dep, t) = match a.as_slice() {
         ["dep", "add", id, dep] => ("dep-add", id, dep, None),
         ["dep", "add", id, dep, "--type", t] => ("dep-add", id, dep, Some(*t)),
@@ -1071,6 +1080,14 @@ mod tests {
                 Kind::Write { body: false },
             ),
             (&["recompute-blocked"], Kind::Write { body: false }),
+            (
+                &["update", "sp-a", "--external-ref", "github:o/r#7"],
+                Kind::Write { body: false },
+            ),
+            (
+                &["update", "sp-a", "--external-ref", ""],
+                Kind::Write { body: false },
+            ),
             (
                 &["gate", "check", "--type", "gh:run"],
                 Kind::Write { body: false },
@@ -2190,6 +2207,35 @@ mod tests {
             m.0.iter().all(|c| !c[0].starts_with("dep-")),
             "a relate is no lifecycle edge: {:?}",
             m.0
+        );
+    }
+
+    #[test_id(tf6h1cd)]
+    #[test]
+    fn a_reference_update_through_the_door_relinks_its_closeout_and_reports_a_failure() {
+        let mut m = Recorder(Vec::new());
+        let args = v(&["update", "sp-a", "--external-ref", "github:o/r#7"]);
+        assert_eq!(after(&args, "", &mut m, &mut NoBd, 0), "");
+        assert_eq!(m.0, [v(&["gh-closeout", "relink", "sp-a"])]);
+        let mut m = Recorder(Vec::new());
+        after(
+            &v(&["update", "sp-a", "--priority", "1"]),
+            "",
+            &mut m,
+            &mut NoBd,
+            0,
+        );
+        assert!(m.0.is_empty(), "{:?}", m.0);
+        struct Down;
+        impl crate::callers::Machine for Down {
+            fn call(&mut self, _: &[String]) -> (i32, String) {
+                (2, "store down".into())
+            }
+        }
+        let report = after(&args, "", &mut Down, &mut NoBd, 0);
+        assert!(
+            report.contains("spira-lc gh-closeout relink sp-a") && report.contains("store down"),
+            "{report}"
         );
     }
 
