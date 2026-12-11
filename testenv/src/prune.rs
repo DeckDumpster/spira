@@ -145,12 +145,21 @@ impl Store<'_> {
         let raw: Vec<DockerImage> = self.json(&a)?;
         Some(
             raw.into_iter()
-                .map(|i| Image {
-                    id: i.id,
-                    names: Some(i.repo_tags),
-                    size: i.size,
-                    containers: 0,
-                    created: epoch_from_rfc3339(&i.created).unwrap_or(0),
+                .filter_map(|i| {
+                    let Some(created) = epoch_from_rfc3339(&i.created) else {
+                        (self.log)(&format!(
+                            "testenv: prune: image {} has no readable creation time — kept",
+                            short(&i.id)
+                        ));
+                        return None;
+                    };
+                    Some(Image {
+                        id: i.id,
+                        names: Some(i.repo_tags),
+                        size: i.size,
+                        containers: 0,
+                        created,
+                    })
                 })
                 .collect(),
         )

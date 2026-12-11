@@ -1306,6 +1306,7 @@ impl Driver<'_> {
             if let Err(why) = self.record_started(&name, found) {
                 self.err(&format!("testenv: {why}"));
                 self.pq(&["rm", "-f", &name]);
+                self.host.remove(&self.backend_record_file(&name));
                 return 1;
             }
         }

@@ -2460,6 +2460,26 @@ fn up_on_docker_asks_for_the_capability_and_confinement_changes_the_limits_and_a
     );
 }
 
+#[test_id(tkm25yu)]
+#[test]
+fn up_on_docker_succeeds_only_once_init_and_the_users_session_are_active() {
+    let f = docker_fake();
+    assert_eq!(docker_up(&f, &[]), 0);
+    assert!(f.called(&["exec", "n1", "systemctl", "is-active", "basic.target"]));
+    assert!(f.called(&["exec", "n1", "systemctl", "is-active", "user@1001.service"]));
+    let g = docker_fake();
+    g.when(
+        &["exec", "n1", "systemctl", "is-active", "basic.target"],
+        3,
+        "",
+    );
+    assert_eq!(
+        docker_up(&g, &[]),
+        1,
+        "init that never comes up is a failed up"
+    );
+}
+
 #[test_id(t8qt54h)]
 #[test]
 fn every_fixture_verb_on_docker_uses_docker_shaped_calls_and_none_of_podmans() {
@@ -2532,6 +2552,7 @@ fn up_on_docker_refuses_a_container_that_holds_another_image_than_the_lookup_res
         f.errs()
     );
     assert!(f.called(&["rm", "-f", "n1"]));
+    assert!(!f.is_file(Path::new("tmp/n1.container-backend.json")));
 }
 
 #[test_id(tf09fma)]
