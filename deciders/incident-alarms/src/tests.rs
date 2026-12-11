@@ -136,8 +136,21 @@ fn sent(r: &Request) -> Send {
     serde_json::from_str(&r.input).unwrap()
 }
 
+/// What a publish asks the store: the revision it expects and the section it writes.
+struct Publish {
+    body: serde_json::Value,
+    rev: String,
+}
+
 fn published(r: &Request) -> Publish {
-    serde_json::from_str(&r.input).unwrap()
+    assert_eq!(r.name, PUBLISH);
+    let argv = decider::store_argv(&r.input).unwrap();
+    assert_eq!(argv[..5], ["section", "publish-status", "--actor", "incident", "--expect-rev"]);
+    assert_eq!(argv[6], "--json");
+    Publish {
+        rev: argv[5].clone(),
+        body: serde_json::from_str(&argv[7]).unwrap(),
+    }
 }
 
 fn asking() -> Carry {
@@ -167,7 +180,7 @@ fn a_wake_asks_the_observe_for_the_attempt_reading_under_its_deadline() {
 #[test]
 fn a_changed_status_is_published_as_a_journaled_request_and_a_standing_one_as_a_quiet_write() {
     let first = observed(&Carry::default(), vec![]);
-    assert_eq!(asked(&first), ["request incident.alarms.publish"]);
+    assert_eq!(asked(&first), ["request store.call"]);
     let publish = request_of(&first.effects[0]);
     assert_eq!(
         (publish.key.as_str(), publish.deadline_ms),
@@ -179,7 +192,7 @@ fn a_changed_status_is_published_as_a_journaled_request_and_a_standing_one_as_a_
     let standing = observed_at(&first.carry, vec![], NOW + 60_000);
     assert_eq!(
         asked(&standing),
-        ["quiet incident.alarms.publish"],
+        ["quiet store.call"],
         "a new transition time alone is the standing status"
     );
     assert_eq!(standing.carry, first.carry);
@@ -195,7 +208,7 @@ fn a_standing_status_is_republished_as_a_quiet_write_once_its_section_reaches_ob
     assert_eq!(asked(&inside), Vec::<String>::new());
     assert_eq!(inside.next_wake_ms, Some(NOW + LATENCY_MS + 1000));
     let due = observed_at(&first.carry, vec![section], NOW + LATENCY_MS);
-    assert_eq!(asked(&due), ["quiet incident.alarms.publish"]);
+    assert_eq!(asked(&due), ["quiet store.call"]);
     let quiet = request_of(&due.effects[0]);
     assert_eq!(quiet.key, "incident.alarms:publish:7");
     assert_eq!(published(quiet).rev, "7");
@@ -237,7 +250,7 @@ fn a_condition_not_declared_page_on_raise_pages_nothing_and_the_section_is_still
         &Carry::default(),
         vec![section("Probe", "p", "Deep", "2026-01-01T00:00:00Z")],
     );
-    assert_eq!(asked(&d), ["request incident.alarms.publish"]);
+    assert_eq!(asked(&d), ["request store.call"]);
     assert!(d.carry.pages.is_empty());
 }
 
@@ -355,7 +368,7 @@ fn an_attempt_that_reached_no_one_is_published_as_an_undelivered_alarm() {
     let d = turn_at(&first.carry, &reading_of(&reading), Ok(&facts), NOW + 1000);
     assert_eq!(
         asked(&d),
-        ["request incident.alarms.publish"],
+        ["request store.call"],
         "the status changed"
     );
     let status = &published(request_of(&d.effects[0])).body["status"];

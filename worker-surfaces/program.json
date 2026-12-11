@@ -26,6 +26,11 @@
     "watch.throughput.close",
     "incident.alarms.page",
     "incident.alarms.floor_ask",
+    "mail.answers.observe",
+    "mail.answers.note",
+    "mail.answers.close",
+    "mail.answers.lift",
+    "mail.answers.answer",
     "mail.answers.inbox",
     "mail.answers.mark",
     "reconciler.mail"
@@ -36,6 +41,7 @@
     "margin.unseal": "{\"note\":\"\",\"say\":null}",
     "cr-cadence.observe": "{}",
     "mail.wake.observe": "{}",
+    "mail.answers.observe": "{}",
     "cockpit.ensure.observe": "{}",
     "concierge.ensure.observe": "{}",
     "incident.probe.send": "{}"

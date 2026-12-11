@@ -369,13 +369,15 @@ pub struct ProbeCfg<'a> {
     pub probe_last_file: &'a Path,
     /// The rune's own Claude config directory: the probe asks the account that refused.
     pub config_dir: Option<&'a Path>,
+    /// What the pause being probed was earned on: the directory, else the rune's own agent.
+    pub scope: Option<&'a Path>,
 }
 
 /// `capacity_paused`, run only from the process that owns the probe (dwarf). `probe` is
 /// `Some` on every real dwarf call site; a caller that passes `None` gets the file's plain
 /// answer with no probing at all — never wrong, just never early.
 pub fn paused(pause_file: &Path, now: i64, probe_window: i64, probe: Option<&ProbeCfg>) -> Verdict {
-    let dir = probe.and_then(|p| p.config_dir);
+    let dir = probe.and_then(|p| p.scope);
     if let Some((d, old)) = dir.and_then(|d| Some((d, earned_elsewhere(pause_file, d)?))) {
         return Verdict {
             state: Paused::Open,
@@ -415,20 +417,53 @@ pub fn paused(pause_file: &Path, now: i64, probe_window: i64, probe: Option<&Pro
     }
 }
 
-/// The account a rune's sessions sign in on: its own directory, or `None` for the default.
+/// The account a rune's sessions sign in on: its own directory, or `None` for the default; and the
+/// agent program it names, when it does.
 pub struct Account<'a> {
     pub rune: &'a str,
     pub dir: Option<&'a Path>,
+    pub agent: Option<&'a str>,
 }
 
 impl Account<'_> {
+    /// What this account's pause is kept per: its directory, else its own agent.
+    pub fn scope(&self) -> Option<PathBuf> {
+        self.dir
+            .map(Path::to_path_buf)
+            .or_else(|| self.agent.map(spira_config::claude_usage::agent_scope))
+    }
+
     pub fn pause_file(&self, conf: &Conf) -> PathBuf {
-        pause_path(&conf.capacity_pause(), self.rune, self.dir)
+        pause_path(&conf.capacity_pause(), self.rune, self.scope().as_deref())
     }
 
     pub fn probe_last_file(&self, conf: &Conf) -> PathBuf {
-        pause_path(&conf.capacity_probe_last(), self.rune, self.dir)
+        pause_path(
+            &conf.capacity_probe_last(),
+            self.rune,
+            self.scope().as_deref(),
+        )
     }
+}
+
+/// One account per directory `who` signs in on, or one on the default sign-in when it has none.
+pub fn accounts<'a>(rune: &'a str, who: &'a crate::conf::PersonaAccounts) -> Vec<Account<'a>> {
+    let agent = who.agent.as_deref();
+    if who.dirs.is_empty() {
+        return vec![Account {
+            rune,
+            dir: None,
+            agent,
+        }];
+    }
+    who.dirs
+        .iter()
+        .map(|d| Account {
+            rune,
+            dir: Some(d),
+            agent,
+        })
+        .collect()
 }
 
 /// `Conf`-driven convenience for dwarf's own call sites: builds the `ProbeCfg` from the
@@ -443,32 +478,46 @@ pub fn check_and_probe(
     acct: &Account,
     bus: &Bus,
 ) -> Verdict {
-    let agent = conf.agent();
-    let model = conf.capacity_probe_model();
+    let scope = acct.scope();
+    let (agent, model) = match acct.agent {
+        Some(own) => (
+            own.to_string(),
+            crate::conf::persona_model(acct.rune, &conf.s(spira_config::process::TOML_ENV)),
+        ),
+        None => (conf.agent(), Ok(conf.capacity_probe_model())),
+    };
     let probe_last = acct.probe_last_file(conf);
-    let probe_cfg = ProbeCfg {
+    let probe_cfg = model.as_deref().ok().map(|model| ProbeCfg {
         exec,
         agent_bin: &agent,
-        model: &model,
+        model,
         timeout_secs: conf.capacity_probe_timeout(),
         interval_secs: conf.capacity_probe_interval(),
         probe_last_file: &probe_last,
         config_dir: acct.dir,
-    };
+        scope: scope.as_deref(),
+    });
     let pause_file = acct.pause_file(conf);
     let mut v = paused(
         &pause_file,
         now,
         conf.capacity_probe_window(),
-        Some(&probe_cfg),
+        probe_cfg.as_ref(),
     );
+    if let Err(why) = &model {
+        v.log.push(format!("CAPACITY: {why} — not probing"));
+    }
     if v.clear_file {
         let _ = std::fs::remove_file(&pause_file);
         say(bus, &pause_file);
     }
-    let stale = match acct.dir {
-        None => rune_files(&conf.capacity_pause(), acct.rune),
-        Some(_) => Some(pause_dir(&conf.capacity_pause()).join(acct.rune))
+    let stale: Vec<PathBuf> = match (acct.dir, acct.agent) {
+        (None, None) => rune_files(&conf.capacity_pause(), acct.rune),
+        (None, Some(_)) => rune_files(&conf.capacity_pause(), acct.rune)
+            .into_iter()
+            .filter(|f| *f != pause_file)
+            .collect(),
+        (Some(_), _) => Some(pause_dir(&conf.capacity_pause()).join(acct.rune))
             .filter(|p| p.exists())
             .into_iter()
             .collect(),
@@ -971,6 +1020,7 @@ mod tests {
             interval_secs: 0,
             probe_last_file: probe_last,
             config_dir: None,
+            scope: None,
         }
     }
 
@@ -1084,6 +1134,7 @@ mod tests {
             interval_secs: 3600,
             probe_last_file: &probe_last,
             config_dir: None,
+            scope: None,
         };
         let v = paused(&pause, now + 10, 300, Some(&cfg)); // only 10s later, interval is 1h
         assert_eq!(v.state, Paused::Paused(86_390));
@@ -1144,6 +1195,7 @@ mod tests {
             &Account {
                 rune: "builder",
                 dir: Some(Path::new("new/dir")),
+                agent: None,
             },
             &Bus::Off,
         );
@@ -1176,6 +1228,7 @@ mod tests {
             &Account {
                 rune: "builder",
                 dir: None,
+                agent: None,
             },
             &Bus::Off,
         );
@@ -1188,6 +1241,154 @@ mod tests {
             "{:?}",
             v.log
         );
+    }
+
+    fn conf_with_personas(run: &Path, personas: &str) -> Conf {
+        let over = run.join("personas.toml");
+        std::fs::write(&over, personas).unwrap();
+        let mut vars = crate::tests::complete_vars();
+        vars.insert("SPIRA_RUN".into(), run.display().to_string());
+        vars.insert(
+            "SPIRA_TOML".into(),
+            format!("{}:{}", vars["SPIRA_TOML"], over.display()),
+        );
+        vars.insert(
+            "SPIRA_CAPACITY_PAUSE".into(),
+            run.join("capacity-pause").display().to_string(),
+        );
+        vars.insert(
+            "SPIRA_CAPACITY_PROBE_LAST".into(),
+            run.join("capacity-probe-last").display().to_string(),
+        );
+        Conf::new(
+            &crate::seam::Snapshot {
+                vars,
+                ..Default::default()
+            },
+            Path::new("h/spira"),
+        )
+    }
+
+    const OWN_AGENT_PERSONAS: &str = "[persona.builder]\nmodel = \"own-model\"\nagent = \"own-agent\"\n[persona.ops]\nmodel = \"ops-model\"\n";
+
+    #[test_id(toyktnm)]
+    #[test]
+    fn a_limit_one_agent_program_hit_leaves_a_persona_on_another_callable() {
+        let d = dir();
+        let conf = conf_with_personas(d.path(), OWN_AGENT_PERSONAS);
+        let own = Account {
+            rune: "builder",
+            dir: None,
+            agent: Some("own-agent"),
+        };
+        let other = Account {
+            rune: "ops",
+            dir: None,
+            agent: None,
+        };
+        let file = own.pause_file(&conf);
+        assert_ne!(file, other.pause_file(&conf));
+        let said = pause_set_in(
+            &file,
+            own.scope().as_deref(),
+            &conf.ledger(),
+            NOW,
+            900,
+            NOW + 864_000,
+            "limit",
+            &Bus::Off,
+        );
+        assert!(said.is_some());
+        let exec = FakeExec(Mutex::new(vec![]), 1);
+        let v = check_and_probe(&conf, &exec, NOW, &other, &Bus::Off);
+        assert_eq!(v.state, Paused::Open);
+        assert!(exec.0.lock().unwrap().is_empty());
+        let v = check_and_probe(&conf, &exec, NOW, &own, &Bus::Off);
+        assert!(matches!(v.state, Paused::Paused(_)), "{:?}", v.state);
+    }
+
+    #[test_id(trjy26r)]
+    #[test]
+    fn the_probe_of_a_persona_with_its_own_agent_runs_that_program_on_its_model_and_lifts_only_its_pause(
+    ) {
+        let d = dir();
+        let conf = conf_with_personas(d.path(), OWN_AGENT_PERSONAS);
+        let own = Account {
+            rune: "builder",
+            dir: None,
+            agent: Some("own-agent"),
+        };
+        let other = Account {
+            rune: "ops",
+            dir: None,
+            agent: None,
+        };
+        for a in [&own, &other] {
+            let file = a.pause_file(&conf);
+            pause_set_in(
+                &file,
+                a.scope().as_deref(),
+                &conf.ledger(),
+                NOW,
+                900,
+                NOW + 864_000,
+                "limit",
+                &Bus::Off,
+            );
+        }
+        let exec = FakeExec(Mutex::new(vec![]), 0);
+        let v = check_and_probe(&conf, &exec, NOW, &own, &Bus::Off);
+        assert_eq!(v.state, Paused::Open);
+        let ran = exec.0.lock().unwrap().clone();
+        assert_eq!(ran.len(), 1, "{ran:?}");
+        assert!(
+            ran[0].contains(" own-agent -p --model own-model") && !ran[0].contains(&conf.agent()),
+            "{ran:?}"
+        );
+        assert!(!own.pause_file(&conf).exists());
+        assert!(
+            other.pause_file(&conf).exists(),
+            "another program's pause stands"
+        );
+        let exec = FakeExec(Mutex::new(vec![]), 1);
+        let v = check_and_probe(&conf, &exec, NOW, &other, &Bus::Off);
+        assert!(matches!(v.state, Paused::Paused(_)), "{:?}", v.state);
+        let ran = exec.0.lock().unwrap().clone();
+        assert!(
+            ran.iter()
+                .all(|r| r.contains(&conf.agent()) && !r.contains("own-agent")),
+            "{ran:?}"
+        );
+    }
+
+    #[test_id(tz0aeoc)]
+    #[test]
+    fn what_reads_a_personas_pause_agrees_with_what_wrote_it() {
+        let d = dir();
+        let conf = conf_with_personas(d.path(), OWN_AGENT_PERSONAS);
+        let spec = conf.s(spira_config::process::TOML_ENV);
+        let own = Account {
+            rune: "builder",
+            dir: None,
+            agent: Some("own-agent"),
+        };
+        pause_set_in(
+            &own.pause_file(&conf),
+            own.scope().as_deref(),
+            &conf.ledger(),
+            NOW,
+            900,
+            NOW + 5_000,
+            "limit",
+            &Bus::Off,
+        );
+        let state = |rune: &str| {
+            let scopes = crate::conf::persona_pause_scopes(rune, &spec).unwrap();
+            rune_pause_state(&conf.capacity_pause(), rune, &scopes, NOW)
+        };
+        assert!(matches!(state("builder"), PauseState::Paused { .. }));
+        assert_eq!(state("ops"), PauseState::Open);
+        assert_eq!(rune_pauses(&conf.capacity_pause(), NOW).len(), 1);
     }
 
     #[test_id(twiii8z)]
@@ -1204,6 +1405,7 @@ mod tests {
             &Account {
                 rune: "builder",
                 dir: Some(Path::new("builder/dir")),
+                agent: None,
             },
             &Bus::Off,
         );
@@ -1233,6 +1435,7 @@ mod tests {
             &Account {
                 rune: "ops",
                 dir: None,
+                agent: None,
             },
             &Bus::Off,
         );
@@ -1346,6 +1549,7 @@ mod tests {
             &Account {
                 rune: "builder",
                 dir: Some(Path::new("acc/a")),
+                agent: None,
             },
             &Bus::Off,
         );

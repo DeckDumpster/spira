@@ -66,36 +66,7 @@ pub fn host_units() -> Result<Box<dyn runtime::units::Units>, String> {
     }
 }
 
-pub fn blocks_of(bead: &serde_json::Value) -> Vec<String> {
-    let id = bead.get("id").and_then(|v| v.as_str()).unwrap_or("");
-    let mut out: Vec<String> = bead
-        .get("dependencies")
-        .and_then(|d| d.as_array())
-        .map(|a| {
-            a.iter()
-                .filter(|d| {
-                    d.get("dep_type")
-                        .or_else(|| d.get("type"))
-                        .and_then(|t| t.as_str())
-                        == Some("blocks")
-                })
-                .filter(|d| {
-                    d.get("issue_id")
-                        .and_then(|i| i.as_str())
-                        .is_none_or(|i| i == id)
-                })
-                .filter_map(|d| {
-                    d.get("depends_on_id")
-                        .and_then(|i| i.as_str())
-                        .map(str::to_string)
-                })
-                .collect()
-        })
-        .unwrap_or_default();
-    out.sort();
-    out.dedup();
-    out
-}
+pub use decider::{blocks_of, is_bead_id};
 
 /// A commit-message pattern matching `id` as a whole bead id, not a prefix of another.
 pub fn id_pattern(id: &str) -> String {
@@ -115,14 +86,6 @@ fn git(root: &str, args: &[&str]) -> Result<(i32, String), String> {
         out.status.code().unwrap_or(-1),
         String::from_utf8_lossy(&out.stdout).trim().to_string(),
     ))
-}
-
-pub fn is_bead_id(s: &str) -> bool {
-    s.len() > 3
-        && s.starts_with("sp-")
-        && s[3..]
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || b == b'.')
 }
 
 impl RealSettler<'_> {
@@ -152,16 +115,66 @@ impl RealSettler<'_> {
             })
             .unwrap_or(&self.home_repo)
             .to_string();
-        let root = self
-            .registry
-            .root(&repo)
-            .ok_or_else(|| format!("repo {repo} has no checkout"))?;
-        let base = self
-            .registry
-            .base(&repo)
-            .filter(|b| !b.is_empty())
-            .ok_or_else(|| format!("repo {repo} has no landing ref"))?;
+        let (root, base) = place(&self.registry, &repo)?;
         Ok((repo, root, base))
+    }
+}
+
+/// The checkout and landing ref of `repo`.
+pub fn place(
+    registry: &spira_config::repos::Registry,
+    repo: &str,
+) -> Result<(String, String), String> {
+    let root = registry
+        .root(repo)
+        .ok_or_else(|| format!("repo {repo} has no checkout"))?;
+    let base = registry
+        .base(repo)
+        .filter(|b| !b.is_empty())
+        .ok_or_else(|| format!("repo {repo} has no landing ref"))?;
+    Ok((root, base))
+}
+
+/// The commit on `base` in the checkout `root` that names `fix`.
+pub fn landing_on(root: &str, base: &str, fix: &str) -> Result<Landing, String> {
+    let (rc, sha) = git(
+        root,
+        &[
+            "log",
+            base,
+            "--format=%H",
+            "-E",
+            "--grep",
+            &id_pattern(fix),
+            "-n",
+            "1",
+        ],
+    )?;
+    if rc != 0 || sha.is_empty() {
+        return Err(format!("no commit on {base} names {fix}"));
+    }
+    Ok(Landing { sha })
+}
+
+/// Whether the commit `landing` that landed `fix` in `repo` is in the active release: a repo other
+/// than `home_repo` has no release, so its landing stands.
+pub fn in_force(
+    registry: &spira_config::repos::Registry,
+    home_repo: &str,
+    release_sha: Option<&str>,
+    repo: &str,
+    fix: &str,
+) -> Result<Option<Landing>, String> {
+    let (root, base) = place(registry, repo)?;
+    let Landing { sha } = landing_on(&root, &base, fix)?;
+    if repo != home_repo {
+        return Ok(Some(Landing { sha }));
+    }
+    let release = release_sha.ok_or("the active release is not a commit sha")?;
+    match git(&root, &["merge-base", "--is-ancestor", &sha, release])?.0 {
+        0 => Ok(Some(Landing { sha })),
+        1 => Ok(None),
+        rc => Err(format!("git merge-base exited {rc}")),
     }
 }
 
@@ -197,96 +210,37 @@ impl Settler for RealSettler<'_> {
 
     fn fix_state(&self, fix: &str) -> Result<FixState, String> {
         match spira_store::lc_state::row(fix)? {
-            Some(r) if matches!(r.state.as_str(), "LANDED" | "DONE") => Ok(FixState::Landed),
-            Some(r) if r.state == "SUPERSEDED" => match r.reason.filter(|b| is_bead_id(b)) {
-                Some(by) => Ok(FixState::Superseded { by }),
-                None => Err("superseded with no successor recorded".into()),
-            },
-            Some(r) => Ok(FixState::Unlanded(r.state)),
+            Some(r) => crate::settle::fix_state_of(&r.state, r.reason.as_deref().unwrap_or("")),
             None => Err("no lifecycle row".into()),
         }
     }
 
     fn landing_on_base(&self, fix: &str) -> Result<Landing, String> {
         let (_, root, base) = self.where_landed(fix)?;
-        let (rc, sha) = git(
-            &root,
-            &[
-                "log",
-                &base,
-                "--format=%H",
-                "-E",
-                "--grep",
-                &id_pattern(fix),
-                "-n",
-                "1",
-            ],
-        )?;
-        if rc != 0 || sha.is_empty() {
-            return Err(format!("no commit on {base} names {fix}"));
-        }
-        Ok(Landing { sha })
+        landing_on(&root, &base, fix)
     }
 
     fn landing_in_force(&self, fix: &str) -> Result<Option<Landing>, String> {
-        let (repo, root, _) = self.where_landed(fix)?;
-        let Landing { sha } = self.landing_on_base(fix)?;
-        if repo != self.home_repo {
-            return Ok(Some(Landing { sha }));
-        }
-        let release = self
-            .release_sha
-            .as_deref()
-            .ok_or("the active release is not a commit sha")?;
-        match git(&root, &["merge-base", "--is-ancestor", &sha, release])?.0 {
-            0 => Ok(Some(Landing { sha })),
-            1 => Ok(None),
-            rc => Err(format!("git merge-base exited {rc}")),
-        }
-    }
-
-    fn detect(&self, c: &Candidate) -> Result<Detector, String> {
-        let Some(unit) = c
-            .external_ref
-            .as_deref()
-            .and_then(|r| r.strip_prefix("incident:"))
-        else {
-            return Ok(Detector::NoProbe);
-        };
-        if ![".service", ".timer", ".socket", ".scope"]
-            .iter()
-            .any(|s| unit.ends_with(s))
-        {
-            return Ok(Detector::NoProbe);
-        }
-        let units = self.units.as_ref().map_err(|e| format!("units: {e}"))?;
-        detector_of(
-            unit,
-            units
-                .facts(&runtime::units::UnitHandle::named(unit))
-                .map_err(|e| format!("units: {e}")),
+        let (repo, ..) = self.where_landed(fix)?;
+        in_force(
+            &self.registry,
+            &self.home_repo,
+            self.release_sha.as_deref(),
+            &repo,
+            fix,
         )
     }
 
+    fn detect(&self, c: &Candidate) -> Result<Detector, String> {
+        detect_in(&self.units, c.external_ref.as_deref())
+    }
+
     fn clearing(&self, c: &Candidate) -> Result<Option<String>, String> {
-        if spira_store::incident::Clear::of_labels(&c.labels)
-            != crate::clear::by(crate::clear::UNIT_DETECTOR)
-        {
-            return Ok(None);
-        }
-        let unit = c
-            .external_ref
-            .as_deref()
-            .and_then(|r| r.strip_prefix("incident:"))
-            .ok_or("no unit in the reference")?;
-        let filed = c.filed_at.ok_or("the filing time is unread")?;
-        let units = self.units.as_ref().map_err(|e| format!("units: {e}"))?;
-        unit_clearing(
-            unit,
-            units
-                .facts(&runtime::units::UnitHandle::named(unit))
-                .map_err(|e| format!("units: {e}")),
-            filed * 1000,
+        clearing_in(
+            &self.units,
+            &c.labels,
+            c.external_ref.as_deref(),
+            c.filed_at,
         )
     }
 
@@ -315,6 +269,56 @@ impl Settler for RealSettler<'_> {
     fn fired_label(&self, fixes: &[String]) -> String {
         crate::settle::fired_label(fixes)
     }
+}
+
+/// The detector of the incident whose reference is `external_ref`, read through `units`.
+pub fn detect_in(
+    units: &Result<Box<dyn runtime::units::Units>, String>,
+    external_ref: Option<&str>,
+) -> Result<Detector, String> {
+    let Some(unit) = external_ref.and_then(|r| r.strip_prefix("incident:")) else {
+        return Ok(Detector::NoProbe);
+    };
+    if ![".service", ".timer", ".socket", ".scope"]
+        .iter()
+        .any(|s| unit.ends_with(s))
+    {
+        return Ok(Detector::NoProbe);
+    }
+    let units = units.as_ref().map_err(|e| format!("units: {e}"))?;
+    detector_of(
+        unit,
+        units
+            .facts(&runtime::units::UnitHandle::named(unit))
+            .map_err(|e| format!("units: {e}")),
+    )
+}
+
+/// The reading that ended the condition of an incident filed with a unit detector, read through
+/// `units`; `Ok(None)` when it holds or the incident declares no such detector.
+pub fn clearing_in(
+    units: &Result<Box<dyn runtime::units::Units>, String>,
+    labels: &[String],
+    external_ref: Option<&str>,
+    filed_at: Option<u64>,
+) -> Result<Option<String>, String> {
+    if spira_store::incident::Clear::of_labels(labels)
+        != crate::clear::by(crate::clear::UNIT_DETECTOR)
+    {
+        return Ok(None);
+    }
+    let unit = external_ref
+        .and_then(|r| r.strip_prefix("incident:"))
+        .ok_or("no unit in the reference")?;
+    let filed = filed_at.ok_or("the filing time is unread")?;
+    let units = units.as_ref().map_err(|e| format!("units: {e}"))?;
+    unit_clearing(
+        unit,
+        units
+            .facts(&runtime::units::UnitHandle::named(unit))
+            .map_err(|e| format!("units: {e}")),
+        filed * 1000,
+    )
 }
 
 /// The 40-hex directory name of `$SPIRA_RELEASE`, when it is one.

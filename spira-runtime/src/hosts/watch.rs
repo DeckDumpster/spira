@@ -35,6 +35,20 @@ impl Effects {
         }
     }
 
+    /// What the mail observe was asked with: each mailbox's retained unread mail, under its own
+    /// prefix.
+    pub(crate) fn mail_track(&self, input: &str) {
+        let Ok(asked) = serde_json::from_str::<deciders::mail_answers::ObserveIn>(input) else {
+            return;
+        };
+        for (mailbox, published) in asked.published {
+            self.watch_track(&runtime_host::watch_topics::carried_under(
+                &deciders::mail_answers::mail_prefix(&mailbox),
+                published,
+            ));
+        }
+    }
+
     pub(crate) fn watch_publish(&self, input: &str) -> Result<String, String> {
         self.watch_topics().map_or_else(
             || Ok("not published: no broker configured".into()),

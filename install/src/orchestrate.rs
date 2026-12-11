@@ -318,11 +318,18 @@ pub fn wait_for_tcp_closed(deps: &dyn Deps, port: u16, max_secs: u64) -> bool {
     }
 }
 
+/// What phase 4's unit install did.
+pub enum Phase4 {
+    Installed(install_units::Report),
+    /// A deployment adapter owns the units: nothing was installed; the line says so.
+    Aside(String),
+}
+
 /// Phase 4's per-instance unit install, wired up from already-resolved host values and a
-/// pre-built manifest — the same [`install_units::run`] `deploy.sh`'s re-render step and
-/// `units-install` (the standalone binary) call, invoked here in-process rather than as a
-/// subprocess (root `install.sh` used to shell to `systemd/install.sh`; one binary now, so
-/// phase 4 is a function call, not a second process).
+/// pre-built manifest — the same [`install_units::run`] `units-install` calls, invoked here
+/// in-process rather than as a subprocess. It installs no unit while the deployment adapter
+/// `adapter` (`SPIRA_DEPLOY_ADAPTER`) owns them.
+#[allow(clippy::too_many_arguments)]
 pub fn phase_4_units(
     unit_dir: &Path,
     templates_dir: &Path,
@@ -331,7 +338,11 @@ pub fn phase_4_units(
     systemctl: &dyn Systemctl,
     suspended: &dyn Fn(&str) -> bool,
     world_halted: bool,
-) -> install_units::Report {
+    adapter: &str,
+) -> Result<Phase4, String> {
+    if let Some(line) = crate::adapter::aside("install", adapter)? {
+        return Ok(Phase4::Aside(line));
+    }
     let ctx = Ctx {
         unit_dir,
         templates_dir,
@@ -341,7 +352,7 @@ pub fn phase_4_units(
         suspended,
         world_halted,
     };
-    install_units::run(&ctx)
+    Ok(Phase4::Installed(install_units::run(&ctx)))
 }
 
 fn configured_path() -> String {

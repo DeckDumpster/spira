@@ -25,6 +25,7 @@ pub trait Hook {
 pub struct Settings {
     pub secret_file: PathBuf,
     pub funnel_port: u16,
+    pub tailscale: bool,
 }
 
 /// What a run says on each stream, none of it holding the secret.
@@ -109,6 +110,12 @@ pub fn run(hook: &dyn Hook, settings: &Settings) -> (i32, Said) {
 fn apply(hook: &dyn Hook, settings: &Settings, said: &mut Said) -> Result<(), String> {
     if settings.secret_file.as_os_str().is_empty() {
         return Err("SPIRA_FORGE_HOOK_SECRET_FILE is empty: name the credential file first".into());
+    }
+    if !settings.tailscale {
+        return Err(
+            "spira.tailscale is false: the webhook URL is built from this host's tailnet name, so none is set"
+                .into(),
+        );
     }
     let url = spira_config::funnel::url(&hook.tailnet_status()?, settings.funnel_port)
         .ok_or("tailscale reports no name for this host")?;
@@ -263,6 +270,7 @@ mod tests {
         Settings {
             secret_file: dir.join("creds").join("hook-secret"),
             funnel_port: 8443,
+            tailscale: true,
         }
     }
 
@@ -417,6 +425,31 @@ mod tests {
         assert!(!everything_said(&said).contains(&std::fs::read_to_string(&s.secret_file).unwrap()));
     }
 
+    #[test_id(t0oufxd)]
+    #[test]
+    fn with_tailscale_off_the_webhook_is_refused_without_asking_tailscale_or_the_app() {
+        struct Untouched;
+        impl Hook for Untouched {
+            fn tailnet_status(&self) -> Result<Value, String> {
+                panic!("tailscale was run")
+            }
+            fn config(&self) -> Result<Value, String> {
+                panic!("the app was read")
+            }
+            fn set(&self, _: &Value) -> Result<(), String> {
+                panic!("the app was written")
+            }
+        }
+        let dir = testkit::TempDir::new("webhook-off");
+        let off = Settings {
+            tailscale: false,
+            ..settings(dir.path())
+        };
+        let (code, said) = run(&Untouched, &off);
+        assert_eq!(code, 1);
+        assert!(said.err[0].contains("spira.tailscale"), "{said:?}");
+    }
+
     #[test_id(tfldk3t)]
     #[test]
     fn an_empty_secret_file_setting_is_refused_before_anything_is_written_or_sent() {
@@ -426,6 +459,7 @@ mod tests {
             &Settings {
                 secret_file: PathBuf::new(),
                 funnel_port: 8443,
+                tailscale: true,
             },
         );
         assert_eq!((code, app.patches.borrow().len()), (1, 0));

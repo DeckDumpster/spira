@@ -1,0 +1,8 @@
+stream = "task.mail.answers"
+
+[pools]
+"mail.answers.observe" = "store"
+"mail.answers.note" = "store"
+"mail.answers.close" = "store"
+"mail.answers.lift" = "store"
+"mail.answers.answer" = "store"

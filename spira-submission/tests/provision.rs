@@ -219,6 +219,35 @@ fn status_reports_a_missing_operator_grant() {
     let b = plan(false);
     let f = fake(0);
     let _env = testkit::env(&[("USER", Some("someone"))]);
-    let s = status(&NoOperator(&f), &b.plan);
+    let s = status(&NoOperator(&f), &b.plan, true);
     assert!(s.lines().any(|l| l == "operator=missing"), "{s}");
+}
+
+struct Recording<'a>(&'a Fake, std::cell::RefCell<Vec<String>>);
+
+impl Host for Recording<'_> {
+    fn run(&self, argv: &[&str]) -> Result<String, String> {
+        self.1.borrow_mut().push(argv.join(" "));
+        self.0.run(argv)
+    }
+    fn now(&self) -> i64 {
+        self.0.now
+    }
+}
+
+#[test_id(trfzvq9)]
+#[test]
+fn status_with_tailscale_off_runs_no_tailscale_and_still_reports_the_configured_plan() {
+    let _env = testkit::env_read();
+    let b = plan(true);
+    seed_cert(&b, FIXTURE_CERT);
+    let f = fake(NOT_AFTER - 10 * DAY);
+    let host = Recording(&f, Default::default());
+    let s = status(&host, &b.plan, false);
+    let ran = host.1.borrow().join("\n");
+    assert!(!ran.contains("tailscale"), "{ran}");
+    for key in ["listening=", "firewall=", "cert_days=10", "password="] {
+        assert!(s.lines().any(|l| l.starts_with(key)), "{key} in {s}");
+    }
+    assert!(!s.contains("tailnet"), "{s}");
 }

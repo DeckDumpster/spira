@@ -18,6 +18,7 @@ fn declared(carried: &Kept) -> BTreeMap<String, Vec<String>> {
                             .and_then(|v| v.as_str())
                             .unwrap_or(initially)
                             .to_string(),
+                        Arg::Ids(_) => String::new(),
                     })
                     .collect(),
             )),

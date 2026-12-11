@@ -1,0 +1,6 @@
+name = "incident.settle"
+mode = "act"
+wakes = ["lifecycle/", "planning/", "incidents/", "readiness/", "deliveries/"]
+reads = ["locks/lifecycle/"]
+effects = ["incident.settle.observe", "incident.settle.log", "store.call"]
+keys = ["SPIRA_RUNTIME_INCIDENT_SETTLE_SECS", "SPIRA_DB", "SPIRA_INCIDENT_LABEL", "SPIRA_HOME_REPO", "SPIRA_INCIDENT_LOG", "SPIRA_RELEASE", "SPIRA_RELEASES"]

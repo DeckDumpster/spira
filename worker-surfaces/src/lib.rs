@@ -7,6 +7,7 @@
 extern crate spira_test_id;
 
 pub mod alert;
+pub mod answers;
 pub mod cockpit_ensure;
 pub mod concierge_ensure;
 pub mod env;

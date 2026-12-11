@@ -1978,6 +1978,41 @@ impl Scripts for RealScripts {
             None,
         )
     }
+    #[allow(clippy::too_many_arguments)]
+    fn policy_round_vm(
+        &self,
+        tree: &Path,
+        results: &Path,
+        run: &spira_config::check_policy::RoundRun,
+        round: (&str, &str),
+        wall_secs: u64,
+        handle: &Path,
+        deny_list: &Path,
+    ) -> RunOut {
+        let spec = results.with_extension("policy-run.json");
+        let written = serde_json::to_string(run)
+            .map_err(|e| e.to_string())
+            .and_then(|t| fs::write(&spec, t).map_err(|e| e.to_string()));
+        if let Err(e) = written {
+            return RunOut {
+                rc: 127,
+                out: String::new(),
+                err: format!("cannot write {}: {e}", spec.display()),
+            };
+        }
+        let spec_arg = spec.to_string_lossy();
+        run_round_vm(
+            tree,
+            results,
+            &["--policy-run", &spec_arg],
+            round,
+            wall_secs,
+            handle,
+            Some(deny_list),
+            false,
+            None,
+        )
+    }
     fn pass_alive(&self, pid: u32) -> bool {
         // SAFETY: signal 0 only checks existence.
         unsafe { libc::kill(pid as libc::pid_t, 0) == 0 }
@@ -3398,6 +3433,13 @@ impl ConfigStore for RealConfig {
         let (mk, bk) = (format!("repo.{name}.mode"), format!("repo.{name}.base"));
         spira_config::set_paths_in_file(toml, &[(&mk, mode), (&bk, base)])
     }
+    fn check_policy(
+        &self,
+        toml: &Path,
+        name: &str,
+    ) -> Result<Option<spira_config::check_policy::CheckPolicy>, String> {
+        spira_config::check_policy::read_in(toml, name)
+    }
     fn set_legacy_map_row(
         &self,
         map: &Path,
@@ -3406,6 +3448,9 @@ impl ConfigStore for RealConfig {
         base: &str,
     ) -> Result<(), String> {
         spira_config::legacy_map::set_row_in_file(map, name, land, base)
+    }
+    fn gate_owned(&self, name: &str) -> Result<Vec<String>, String> {
+        spira_config::gate_owned::read(name)
     }
 }
 

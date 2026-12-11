@@ -676,6 +676,7 @@ fn run(argv: &[String]) -> Result<(), (u8, String)> {
                 warm_wait: a.warm_wait,
                 warm_pause: Duration::from_secs(1),
                 now: &std::time::Instant::now,
+                adapter: &release::deploy::RealAdapter::default(),
                 unit_ensure: &activate::ensure_new_units,
                 channel_plugin: &activate::install_channel_plugin,
                 report: &|l| eprintln!("{l}"),
@@ -702,6 +703,13 @@ fn run(argv: &[String]) -> Result<(), (u8, String)> {
                     release::prune::activate_and_prune(&ctx, &rest[0], a.hotfix.as_deref())
                         .map_err(fail)?;
                 println!("release: {} active; {} unit file(s) rewritten, restarted [{}], deferred to next start [{}], started [{}]; {} release(s) pruned", rest[0], s.rewritten.len(), s.restarted.join(" "), s.deferred.join(" "), s.started.join(" "), p.removed.len());
+                if !s.enabled.is_empty() || !s.removed.is_empty() {
+                    println!(
+                        "release: deployment adapter: enabled and started [{}], removed [{}]",
+                        s.enabled.join(" "),
+                        s.removed.join(" ")
+                    );
+                }
                 if !p.failed.is_empty() {
                     eprintln!(
                         "release: WARN: prune could not remove: {}",

@@ -19,6 +19,7 @@ mod hand_land;
 mod rebase;
 mod revert;
 mod round;
+mod round_policy;
 mod round_store;
 mod steward;
 mod transport;
@@ -212,6 +213,9 @@ impl Git for FGit {
         self.commits.borrow().contains(sha)
     }
     fn numstat(&self, _: &Path, a: &str, b: &str) -> Result<Vec<(String, u32, u32)>, String> {
+        if self.cannot_say.borrow().contains("numstat") {
+            return Err("git cannot say".into());
+        }
         Ok(self
             .stats
             .borrow()
@@ -817,6 +821,9 @@ struct FScripts {
     /// The repository each image check named.
     image_repos: RefCell<Vec<String>>,
     repo_testenv: RefCell<RunOut>,
+    /// The exit each registered round check ends with (absent = 0), and how often each ran.
+    policy_rc: RefCell<BTreeMap<String, i32>>,
+    policy_runs: RefCell<BTreeMap<String, usize>>,
     /// The status `ci.result` carries when it is not the one the exit code implies.
     repo_ci_status: RefCell<Option<String>>,
     /// The entry never reached its verdict, so no `ci.result` is left.
@@ -1152,6 +1159,54 @@ impl Scripts for FScripts {
             fs::write(results.join("ci.result"), format!("{status} 1 1\n")).unwrap();
         }
         out
+    }
+    #[allow(clippy::too_many_arguments)]
+    fn policy_round_vm(
+        &self,
+        tree: &Path,
+        results: &Path,
+        run: &spira_config::check_policy::RoundRun,
+        round: (&str, &str),
+        wall_secs: u64,
+        handle: &Path,
+        deny_list: &Path,
+    ) -> RunOut {
+        self.calls.borrow_mut().push(format!(
+            "policy-round-vm {} checks={} fixtures={} round={}/{} wall={wall_secs} deny={}",
+            tree.display(),
+            run.checks.iter().map(|c| c.name.as_str()).collect::<Vec<_>>().join(","),
+            run.fixtures.iter().map(|f| f.name.as_str()).collect::<Vec<_>>().join(","),
+            round.0,
+            round.1,
+            deny_list.display()
+        ));
+        fs::write(handle, "777").unwrap();
+        if let Some(f) = self.during_vm.borrow().as_ref() {
+            f();
+        }
+        fs::create_dir_all(results).unwrap();
+        let mut red = false;
+        for c in &run.checks {
+            *self.policy_runs.borrow_mut().entry(c.name.clone()).or_default() += 1;
+            let rc = self.policy_rc.borrow().get(&c.name).copied().unwrap_or(0);
+            red |= rc != 0;
+            let status = if rc == 0 { "ok" } else { "red" };
+            fs::write(
+                results.join(spira_config::check_policy::RoundRun::result_file(&c.name)),
+                format!("{status} 1 {rc}\n"),
+            )
+            .unwrap();
+            fs::write(
+                results.join(spira_config::check_policy::RoundRun::output_file(&c.name)),
+                format!("{} output\n", c.name),
+            )
+            .unwrap();
+        }
+        RunOut {
+            rc: i32::from(red),
+            out: String::new(),
+            err: String::new(),
+        }
     }
     fn stop_round_legs(&self, repo: &str, batch: &str) -> Result<Vec<String>, String> {
         let call = self.stop_round_legs_calls.get() + 1;
@@ -2447,9 +2502,17 @@ struct FConfig {
     rows: RefCell<BTreeMap<String, (String, String)>>,
     legacy: RefCell<BTreeMap<String, (String, String)>>,
     legacy_fail: Cell<bool>,
+    gate_owned: RefCell<BTreeMap<String, Result<Vec<String>, String>>>,
 }
 
 impl ConfigStore for FConfig {
+    fn gate_owned(&self, name: &str) -> Result<Vec<String>, String> {
+        self.gate_owned
+            .borrow()
+            .get(name)
+            .cloned()
+            .unwrap_or_else(|| Ok(Vec::new()))
+    }
     fn repo_row(&self, _: &Path, name: &str) -> Result<(String, String), String> {
         Ok(self.rows.borrow().get(name).cloned().unwrap_or_default())
     }
@@ -2458,6 +2521,13 @@ impl ConfigStore for FConfig {
             .borrow_mut()
             .insert(name.into(), (m.into(), b.into()));
         Ok(())
+    }
+    fn check_policy(
+        &self,
+        toml: &Path,
+        name: &str,
+    ) -> Result<Option<spira_config::check_policy::CheckPolicy>, String> {
+        spira_config::check_policy::read_in(toml, name)
     }
     fn set_legacy_map_row(&self, _: &Path, name: &str, l: &str, b: &str) -> Result<(), String> {
         if self.legacy_fail.get() {
