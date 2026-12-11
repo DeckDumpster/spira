@@ -1,14 +1,10 @@
-//! `watch.skew`'s row: its decision is the `watch.skew` decider's, called on the decider contract;
-//! here are the runners that read the host's release, git and queue lock into the snapshot, send
-//! the operator question, append the refresh log and run the refresh.
+//! The git program's `watch.skew` requests: the snapshot of the host's release, git and queue
+//! lock, the operator question, the refresh alarm line, and skew's own refresh.
 
 use decider::Decider;
-pub use deciders::watch_skew::*;
-use runtime::event::{EffectSpec, EventKind, Registration};
+use deciders::watch_skew::ports::World;
+use deciders::watch_skew::{Config, Decide, Mode, Question, Snapshot, Verify, ESCALATE, KEYS};
 use spira_config::process::cfg;
-use task_kernel::decide::{Decides, Wiring};
-
-use ports::World;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
@@ -23,40 +19,6 @@ pub fn pinned() -> Result<Config, String> {
     );
     Decide::configure(&values)
 }
-
-/// The decider on its own stream, refused when the keys do not resolve.
-pub fn registration(config: Result<Config, String>) -> Registration {
-    let wiring = Wiring {
-        stream: STREAM,
-        wake: TICK,
-        state: STATE,
-        heard: "watch.skew.heard",
-        source: None,
-    };
-    let refused = config.as_ref().err().cloned();
-    Registration::new(
-        NAME,
-        Decides::new(Decide, config.unwrap_or_default(), wiring),
-    )
-    .with_refused(refused)
-    .with_rows(runtime::row_codec!(STREAM, STATE, ROW_PARTS))
-}
-
-pub fn boot() -> (&'static str, &'static str, EventKind) {
-    ("watch.skew/boot", STREAM, EventKind::new(TICK, ""))
-}
-
-const ROW_PARTS: &[runtime::rows::Part] = &[
-    runtime::rows::Part::Map {
-        name: "escalated",
-        drop: &[],
-    },
-    runtime::rows::Part::Map {
-        name: "declined",
-        drop: &[],
-    },
-    runtime::rows::Part::Field("declined_since"),
-];
 
 /// The host's skew world, under the declared harness home.
 fn real() -> Result<skew::real::Real, String> {
@@ -165,16 +127,16 @@ pub fn observe() -> Result<String, String> {
 }
 
 /// `watch.skew.escalate`: the operator question, through the mail library in-process.
-pub fn escalate<E>(_: &E, _: &str, spec: &EffectSpec) -> Result<String, String> {
-    let q: Question = serde_json::from_str(&spec.input).map_err(|e| e.to_string())?;
+pub fn escalate(input: &str) -> Result<String, String> {
+    let q: Question = serde_json::from_str(input).map_err(|e| format!("{ESCALATE}: {e}"))?;
     real()?
         .mail_send_question(&q.subject, &q.body, &q.default)
         .map(|_| q.subject)
 }
 
 /// `watch.skew.log`: one line to `run/skew-refresh.log`, the refresh alarm log row.
-pub fn log<E>(_: &E, _: &str, spec: &EffectSpec) -> Result<String, String> {
-    real()?.run_log_append(skew::REFRESH_ALARM_LOG, &spec.input);
+pub fn log(input: &str) -> Result<String, String> {
+    real()?.run_log_append(skew::REFRESH_ALARM_LOG, input);
     Ok(skew::REFRESH_ALARM_LOG.into())
 }
 
@@ -188,50 +150,14 @@ pub fn refresh(input: &str) -> Result<String, String> {
     }
 }
 
+#[cfg(test)]
+mod tests {
+    use super::*;
 
-// ---- the task's row ----
-
-/// This task's row for a host whose settings are `S` and whose effects are `E`.
-pub struct Row<S, E>(std::marker::PhantomData<(S, E)>);
-
-impl<S: task_kernel::Settings + 'static, E: 'static> Row<S, E> {
-    pub const TASK: task_kernel::Task<S, E> = task_kernel::Task {
-        name: NAME,
-        reads: task_kernel::Reads::None,
-        plane: runtime::Plane::Work,
-        signal: &[],
-        boot,
-        cadence_ms: |_| CADENCE_MS,
-        files: skew_files::<S>,
-        units: |_| vec![],
-        forge: &[],
-        topics: &[task_kernel::topics::ALL_REF_TOPICS],
-        period: None,
-        effects: EFFECTS,
-        runners: &[(ESCALATE, escalate), (LOG, log)],
-        keys: &[KEYS],
-        wake: task_kernel::wake::keep,
-        build: |_| registration(pinned()),
-    };
-}
-
-/// The class each of this task's effects runs under.
-pub const CLASSES: &[(&str, runtime::pools::EffectClass)] = &[
-    ("watch.skew.escalate", runtime::pools::EffectClass::Store),
-    ("watch.skew.log", runtime::pools::EffectClass::Host),
-    ("watch.skew.observe", runtime::pools::EffectClass::Git),
-    ("watch.skew.refresh", runtime::pools::EffectClass::Git),
-];
-
-/// The release directory and the `.tags` directory under it: the `current` link is renamed over there.
-fn skew_files<S: task_kernel::Settings>(s: &S) -> Vec<std::path::PathBuf> {
-    let mut files: Vec<std::path::PathBuf> = s
-        .task_config()
-        .get("SPIRA_RELEASES")
-        .map(std::path::PathBuf::from)
-        .into_iter()
-        .flat_map(|d| [d.join(".tags"), d])
-        .collect();
-    files.extend(task_kernel::dirs::repo_map_files(s));
-    files
+    #[test_id(t76gxw7)]
+    #[test]
+    fn an_operator_question_with_unreadable_input_is_refused_before_any_mail_is_sent() {
+        let err = escalate("{").unwrap_err();
+        assert!(err.starts_with(ESCALATE), "{err}");
+    }
 }

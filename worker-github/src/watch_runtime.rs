@@ -1,71 +1,29 @@
-//! `watch.runtime`'s row: its decision is the `watch.runtime` decider's, called on the decider
-//! contract with the store's live beads read by the scheduler; here are the runners that read the
-//! registry's checkouts through git and the upstream tables through curl, file the bump, push the
-//! metrics and append the log.
+//! The GitHub program's `watch.runtime` requests: the registry's pin files through git and the
+//! upstream support tables through curl, the bump filed in the store, the metrics pushed and the
+//! `cannot check` log line appended.
 
 use std::collections::BTreeMap;
+use std::path::Path;
+use std::time::Duration;
 
-use decider::Decider;
-pub use deciders::watch_runtime::runtime_watch::urls::*;
-pub use deciders::watch_runtime::*;
-use runtime::event::{EventKind, Registration};
-use spira_config::process::cfg;
-use task_kernel::decide::{Decides, Wiring};
-
-pub const KEYS: &[&str] = &["SPIRA_RUN"];
-/// The least time between two ticks.
-pub const CADENCE_MS: u64 = 6 * 3_600_000;
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Config {
-    pub run: String,
-}
-
-impl Config {
-    pub fn pinned() -> Result<Config, String> {
-        Ok(Config {
-            run: cfg("SPIRA_RUN")?,
-        })
-    }
-}
-
-/// The decider on its own stream, refused when the runners' config does not resolve.
-pub fn registration(config: Result<Config, String>) -> Registration {
-    let decide = Decide::default();
-    let asks = decide.declares().to_vec();
-    let wiring = Wiring {
-        stream: STREAM,
-        wake: TICK,
-        state: STATE,
-        heard: "watch.runtime.heard",
-        source: None,
-    };
-    Registration::new(NAME, Decides::new(decide, (), wiring))
-        .with_refused(config.err())
-        .with_facts(&asks)
-        .with_rows(runtime::row_codec!(STREAM, STATE, ROW_PARTS))
-}
-
-pub fn boot() -> (&'static str, &'static str, EventKind) {
-    ("watch.runtime/boot", STREAM, EventKind::new(TICK, ""))
-}
-
-const ROW_PARTS: &[runtime::rows::Part] = &[runtime::rows::Part::Map {
-    name: "ledger",
-    drop: &[],
-}];
+use deciders::watch_runtime::runtime_watch::urls::*;
+use deciders::watch_runtime::{
+    needles, runtime_watch, Bump, Metrics, NodeTexts, Repo, Snapshot, COMPONENT, FILE_BUMP,
+    FILE_DEADLINE_MS, METRICS,
+};
+use spira_store::lc_call::LcClient;
 
 // batch-job: an upstream download, not a store read (runtime-watch's own fetch carried the same mark)
-const CURL_DEADLINE: std::time::Duration = std::time::Duration::from_secs(30);
+const CURL_DEADLINE: Duration = Duration::from_secs(30);
 /// A local git read: the 5 s call cap runtime-watch's `bounded("git")` held it to.
-const GIT_DEADLINE: std::time::Duration = std::time::Duration::from_secs(5);
+const GIT_DEADLINE: Duration = Duration::from_secs(5);
 
 /// One child: the git and curl class stay processes (W1), run through the `Proc` port.
 fn child(
     proc: &dyn runtime::ports::Proc,
     prog: &str,
     args: &[&str],
-    deadline: std::time::Duration,
+    deadline: Duration,
 ) -> Result<String, String> {
     answer_of(prog, run_child(proc, prog, args, deadline)?)
 }
@@ -74,7 +32,7 @@ fn run_child(
     proc: &dyn runtime::ports::Proc,
     prog: &str,
     args: &[&str],
-    deadline: std::time::Duration,
+    deadline: Duration,
 ) -> Result<runtime::ports::ProcOutput, String> {
     proc.run(&runtime::ports::ProcSpec {
         prog: prog.into(),
@@ -211,10 +169,9 @@ pub fn observe(
 
 /// The filing: the store's `work - file` (the body as the request body), then the label; the
 /// answer is the bead id, which the ledger records.
-pub fn file_bump(input: &str) -> Result<String, String> {
+pub fn file_bump(lc_socket: &Path, input: &str) -> Result<String, String> {
     let b: Bump = serde_json::from_str(input).map_err(|e| format!("{FILE_BUMP}: {e}"))?;
-    let lc = spira_store::lc_call::LcClient::configured()?
-        .within(std::time::Duration::from_millis(FILE_DEADLINE_MS));
+    let lc = LcClient::socket(lc_socket).within(Duration::from_millis(FILE_DEADLINE_MS));
     let out = lc
         .call_stdin(
             &[
@@ -281,9 +238,9 @@ pub fn metrics(endpoint: Option<&str>, input: &str) -> Result<String, String> {
 }
 
 /// A `cannot check` line appended to `run/runtime-watch.log`, the `runtime-watch|log` row.
-pub fn log(cfg: &Config, line: &str) -> Result<String, String> {
+pub fn log(run_dir: &Path, line: &str) -> Result<String, String> {
     use std::io::Write;
-    let path = std::path::Path::new(&cfg.run).join("runtime-watch.log");
+    let path = run_dir.join("runtime-watch.log");
     let mut f = std::fs::OpenOptions::new()
         .create(true)
         .append(true)
@@ -293,51 +250,37 @@ pub fn log(cfg: &Config, line: &str) -> Result<String, String> {
     Ok(path.display().to_string())
 }
 
+#[cfg(test)]
+mod tests {
+    use super::*;
 
-// ---- the task's row ----
+    #[test_id(t3nugpl)]
+    #[test]
+    fn a_filing_with_unreadable_input_is_refused_before_the_store_is_reached() {
+        let err = file_bump(Path::new("no-store.sock"), "{").unwrap_err();
+        assert!(err.starts_with(FILE_BUMP), "{err}");
+    }
 
-/// This task's row for a host whose settings are `S` and whose effects are `E`.
-pub struct Row<S, E>(std::marker::PhantomData<(S, E)>);
+    #[test_id(t8p0mct)]
+    #[test]
+    fn metrics_with_unreadable_input_are_refused_and_pushed_to_no_endpoint_when_none_is_set() {
+        let err = metrics(None, "{").unwrap_err();
+        assert!(err.starts_with(METRICS), "{err}");
+        assert_eq!(
+            metrics(None, r#"{"cannot_check":2,"filed":1}"#).unwrap(),
+            "2 cannot check, 1 filed"
+        );
+    }
 
-impl<S: task_kernel::Settings + 'static, E: crate::Host> Row<S, E> {
-    pub const TASK: task_kernel::Task<S, E> = task_kernel::Task {
-        name: NAME,
-        reads: task_kernel::Reads::Looks {
-            wakes: &["lifecycle/"],
-            looks: &["planning/", "readiness/"],
-        },
-        plane: runtime::Plane::Work,
-        signal: &[],
-        boot,
-        cadence_ms: |_| CADENCE_MS,
-        files: |s| task_kernel::dirs::repo_map_files(s),
-        units: |_| vec![],
-        forge: &[],
-        topics: &[task_kernel::topics::ALL_REF_TOPICS],
-        period: Some(task_kernel::Period::new(
-            task_kernel::Duty::Poll,
-            "the upstream support tables cannot push here",
-            |_| CADENCE_MS,
-        )),
-        effects: EFFECTS,
-        runners: &[
-            (FILE_BUMP, |_, _, s| file_bump(&s.input)),
-            (METRICS, |e, _, s| metrics(e.metrics_endpoint(), &s.input)),
-            (LOG, |_, _, s| log(&Config::pinned()?, &s.input)),
-        ],
-        keys: &[KEYS],
-        wake: task_kernel::wake::keep,
-        build: |_| registration(Config::pinned()),
-    };
+    #[test_id(tqfgk3e)]
+    #[test]
+    fn the_log_line_is_appended_under_the_run_directory_one_to_a_line() {
+        let run = testkit::TempDir::new("runtime-watch-log");
+        let path = log(run.path(), "cannot check rust").unwrap();
+        log(run.path(), "cannot check node").unwrap();
+        assert_eq!(
+            std::fs::read_to_string(path).unwrap(),
+            "cannot check rust\ncannot check node\n"
+        );
+    }
 }
-
-/// The class each of this task's effects runs under.
-pub const CLASSES: &[(&str, runtime::pools::EffectClass)] = &[
-    (
-        "watch.runtime.file_bump",
-        runtime::pools::EffectClass::Store,
-    ),
-    ("watch.runtime.log", runtime::pools::EffectClass::Host),
-    ("watch.runtime.metrics", runtime::pools::EffectClass::Host),
-    ("watch.runtime.observe", runtime::pools::EffectClass::Host),
-];

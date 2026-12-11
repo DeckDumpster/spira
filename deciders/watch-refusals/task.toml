@@ -1,0 +1,5 @@
+name = "watch.refusals"
+mode = "act"
+wakes = ["refusals/"]
+reads = ["lifecycle/", "locks/lifecycle/", "planning/", "readiness/", "incidents/"]
+effects = ["watch.refusals.file"]

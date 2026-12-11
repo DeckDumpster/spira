@@ -2,8 +2,8 @@
 //! and in-runner refusals it made there.
 
 use crate::api_budget;
+use deciders::watch_runtime as runtime_decides;
 use deciders::{intake_gh, intake_gh_closeout};
-use tasks_watch::watch_runtime;
 
 use crate::env::Env;
 
@@ -64,20 +64,26 @@ pub const TABLE: &[(&str, Runner)] = &[
     (intake_gh::FILE_UNTRUSTED, |env, input| {
         crate::intake_gh::run_file_untrusted(&env.lc_socket, input)
     }),
-    (intake_gh::DIGEST, |_, input| crate::intake_gh::run_digest(input)),
+    (intake_gh::DIGEST, |_, input| {
+        crate::intake_gh::run_digest(input)
+    }),
     (intake_gh::UNVERIFIABLE, |_, input| {
         crate::intake_gh::run_unverifiable(input)
     }),
-    (watch_runtime::OBSERVE, |env, _| {
-        watch_runtime::observe(&(env.registry)()?, &*env.proc)
+    (runtime_decides::OBSERVE, |env, _| {
+        crate::watch_runtime::observe(&(env.registry)()?, &*env.proc)
+    }),
+    (runtime_decides::FILE_BUMP, |env, input| {
+        crate::watch_runtime::file_bump(&env.lc_socket, input)
+    }),
+    (runtime_decides::METRICS, |env, input| {
+        crate::watch_runtime::metrics(env.forge.metrics_endpoint.as_deref(), input)
+    }),
+    (runtime_decides::LOG, |env, input| {
+        crate::watch_runtime::log(&env.run_dir, input)
     }),
     (deciders::deploy_verdict::OBSERVE, |env, input| {
-        crate::deploy_verdict::pr_snapshot(
-            &env.world,
-            &env.forge,
-            &crate::env::rev,
-            input,
-        )
+        crate::deploy_verdict::pr_snapshot(&env.world, &env.forge, &crate::env::rev, input)
     }),
 ];
 
@@ -322,8 +328,8 @@ pub(crate) mod tests {
     fn a_runtime_observe_reads_each_upstream_table_with_curl_and_carries_a_down_one_as_its_error() {
         let root = testkit::TempDir::new("github-watch-runtime");
         let said: Said = Arc::default();
-        let reply = run(&env(root.path(), &said), watch_runtime::OBSERVE, "{}").unwrap();
-        let snap: watch_runtime::Snapshot = serde_json::from_str(&reply).unwrap();
+        let reply = run(&env(root.path(), &said), runtime_decides::OBSERVE, "{}").unwrap();
+        let snap: runtime_decides::Snapshot = serde_json::from_str(&reply).unwrap();
         assert!(snap.repos.is_empty());
         assert_eq!(snap.rust, Ok("rust table".into()));
         let node: serde_json::Value = serde_json::from_str(snap.node.as_ref().unwrap()).unwrap();

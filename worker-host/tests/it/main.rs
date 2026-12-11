@@ -17,6 +17,7 @@ mod off_box;
 mod overrides;
 mod reconcile;
 mod sentinel_call;
+mod watchers;
 mod writer_grants;
 
 use std::sync::atomic::{AtomicBool, Ordering};
