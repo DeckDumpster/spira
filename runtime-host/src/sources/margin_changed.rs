@@ -660,4 +660,21 @@ mod tests {
         asking.fetch(&client, got.through, 0).await.unwrap();
         assert_eq!(h.join().unwrap(), [TOKEN, TOKEN]);
     }
+
+    #[test_id(tk8p2ys)]
+    #[tokio::test]
+    async fn a_refusal_of_the_kept_request_rebuilds_it_with_the_rotated_token_in_the_same_fetch() {
+        let dir = testkit::TempDir::new("margin-feed-kept-refusal");
+        let (base, h) = reader(vec![
+            (200, r#"{"last_seq":0,"changes":[]}"#.into()),
+            (401, "{}".into()),
+            (200, r#"{"last_seq":0,"changes":[]}"#.into()),
+        ]);
+        let client = client_over(&dir, &base);
+        let mut asking = Asking::default();
+        asking.fetch(&client, 0, 0).await.unwrap();
+        std::fs::write(dir.path().join("token"), "rotated\n").unwrap();
+        asking.fetch(&client, 0, 0).await.unwrap();
+        assert_eq!(h.join().unwrap(), [TOKEN, TOKEN, "rotated"]);
+    }
 }
