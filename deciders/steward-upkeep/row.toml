@@ -1,0 +1,3 @@
+[pools]
+"steward-upkeep.observe" = "store"
+"steward-upkeep.act" = "store"

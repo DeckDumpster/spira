@@ -661,6 +661,36 @@ mod tests {
         assert!(parse_item("nope", "sp-i", 100).is_err());
     }
 
+    #[test_id(tq2a6hn)]
+    #[test]
+    fn an_amendment_the_operator_accepted_is_committed_and_lands_and_its_brief_passes_the_check() {
+        let stale = BRIEF.replace("src/a.rs", "src/old.rs");
+        let renames = [("src/old.rs".to_string(), "src/a.rs".to_string())];
+        let exists = |p: &str| p == "src/a.rs";
+        assert!(
+            !brief::check(&stale, &exists).is_empty(),
+            "the brief has a broken pointer"
+        );
+        let amendments = spira_config::upkeep::broken_pointers(&stale, &exists, &renames);
+        let proposed = amendments[0]
+            .text
+            .clone()
+            .expect("a rename carries its text");
+        let f = Fake::answered();
+        assert!(rule(&f, &proposed).is_ok());
+        assert!(brief::check(&proposed, &exists).is_empty());
+        assert!(
+            f.log.borrow().iter().any(|l| l == "land spira/sp-i"),
+            "{:?}",
+            f.log
+        );
+        let refused_stale = rule(&f, &stale);
+        assert!(
+            refused_stale.is_err(),
+            "a brief with the broken pointer is not committed"
+        );
+    }
+
     #[test_id(tsjb4bc)]
     #[test]
     fn show_ask_json_is_read_as_the_record() {

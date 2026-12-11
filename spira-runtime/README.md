@@ -162,6 +162,12 @@ so it can publish it again.
 10. The unit backend is built once and shared by the unit effects and the `unit.ran` source.
 11. Sources start, the control socket is bound, `READY=1` is sent, and the host loop runs.
 
+### Holding its code in memory
+
+Before it reports ready, the scheduler raises its soft `RLIMIT_MEMLOCK` to the hard one and locks its code with `mlock2(MLOCK_ONFAULT)`: the program's executable mappings, its read-only mappings, then the loaded shared libraries' executable and read-only mappings, each in address order, until the limit. A page already resident is held at once, any other when first used; no page is read ahead. Its start wide event carries `code.bytes`, `code.held_bytes` (`VmLck` after the step), `code.held_through` and, when short, `code.held_short_by` (`RLIMIT_MEMLOCK hard=<bytes>`); a failed call is `code.hold_error`. A shortfall never stops the start.
+
+Under the host's limit the first `code.held_bytes` of code, in that order, is held. Without a higher limit the rest is not guaranteed: it can still be evicted and read back from disk. The setting is `LimitMEMLOCK` of the user manager (`user@.service`); no unit here sets it.
+
 ### The task table
 
 Each decider's row is composed by the build from its directory. The host machinery (settings loading, registration and waking, the engine's start-up, the control socket and status, re-pinning, the sink, the store projection and the sources) is [`runtime-host`](../runtime-host/src/lib.rs), which reads no row; this crate is `main` and the binding of the service's effects to it.
@@ -246,6 +252,7 @@ from the snapshot and its saved state and requests `watch.publish`.
 | `topic-feed` | `topic.feed` | holds `watch/topic-feed/broker` while the runtime is not subscribed to the broker | `watch/topic-feed/broker` |
 | `claim-count` | `lifecycle/`, `readiness/` | a live bead at or past its fourth builder claim | `watch/claim-count/<id>` |
 | `steward-overruled` | `facts/`, and the time the oldest return leaves the window | a product whose steward returns of the last 30 days, at least 10 of them, are overruled more than one time in ten | `watch/steward-overruled/<product>` |
+| `steward-upkeep` | `lifecycle/` | checks a product's brief against the landing ref after an item lands, and asks the operator for each amendment | none |
 | `bead-sweep` | `lifecycle/`, `readiness/`, `planning/`, cadence | classifies every live bead (OK, BLOCKED, HELD, ASK, SUSPECT); repairs an open bead with no lifecycle row | `watch/bead-sweep/<id>` |
 | `overrides` | boot, end of a landing, cadence | runs `overrides.sh apply`; the cadence pass is a probe | `watch/overrides/all` while the pass fails |
 | `readiness-dependents` | `lifecycle/` | has the dependents of each changed record judged again | none |

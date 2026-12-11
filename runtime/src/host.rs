@@ -15,6 +15,7 @@ use crate::pools::{ClassPools, Deferred, EffectClass, PoolCaps};
 use crate::ports::cpu_charge::{charging, Charge};
 use crate::ports::{read_calls_since, thread_cpu_us, thread_read_calls, Clock, VirtualClock};
 use crate::sources::{self, Source, Sources};
+use crate::turnwait::{judge, Sample, Sampler, Wait};
 use crate::wide::{Fields, WideSink};
 use crate::{Result, RuntimeError};
 
@@ -132,6 +133,10 @@ pub struct ServeOpts {
     pub before_turn: Option<TurnHook>,
     /// How long a turn may run before it leaves an overrun record; [`TURN_BUDGET`] when `None`.
     pub turn_budget: Option<Duration>,
+    /// Reads what the turn thread is waiting on; without it a turn past `max_sleep_ms` is never kicked for.
+    pub sampler: Option<Sampler>,
+    /// The watchdog period: how long past `max_sleep_ms` a fault wait keeps the kick.
+    pub watchdog_period_ms: Option<u64>,
 }
 
 /// See [`ServeOpts::before_turn`].
@@ -302,8 +307,31 @@ impl SpentLedger {
 
 struct Running {
     handle: Offloaded<TurnOut>,
-    began: Instant,
+    began: tokio::time::Instant,
     overrun: bool,
+    /// How long past `max_sleep` a fault has kept the kick; `None` while none has.
+    excused_ms: Option<u64>,
+    deadlined: bool,
+}
+
+fn wait_fields(
+    f: &mut Fields,
+    thread: Option<u64>,
+    last: Option<&Sample>,
+    excused_ms: Option<u64>,
+) {
+    let wait = last.map_or(Wait::Unread, Sample::wait);
+    f.insert("turn.wait".into(), wait.name().into());
+    if let Wait::Syscall(n) = wait {
+        f.insert("turn.wait_syscall".into(), n.into());
+    }
+    if let Some(t) = thread.or(last.map(|s| s.thread)) {
+        f.insert("turn.thread".into(), t.into());
+    }
+    if let Some(s) = last {
+        f.insert("turn.major_faults".into(), s.major_faults.into());
+    }
+    f.insert("turn.excused_ms".into(), excused_ms.unwrap_or(0).into());
 }
 
 pub async fn serve_with(
@@ -334,6 +362,10 @@ pub async fn serve_with(
     let mut next_timer: Option<u64> = None;
     let (mut backoff, mut retry_at) = (BACKOFF_FIRST, Instant::now());
     let mut journal_backoff = BACKOFF_FIRST;
+    let period = opts.watchdog_period_ms.map(Duration::from_millis);
+    let mut sampling: Option<Offloaded<Option<Sample>>> = None;
+    let mut sample_due = true;
+    let mut last_sample: Option<Sample> = None;
     let mut spent = SpentLedger::default();
     let emit = |f: Fields| {
         if let Some(s) = &opts.sink {
@@ -348,10 +380,53 @@ pub async fn serve_with(
         emit(spill_record(s));
         back_off(backoff, retry_at);
     };
+    let thread_of = || opts.sampler.as_ref().and_then(|s| s.probe.thread());
+    let settle = |res: Option<Sample>, last: &mut Option<Sample>, running: &mut Option<Running>| {
+        let (Some(k), Some(m), Some(p), Some(r)) =
+            (&opts.kick, max_sleep, period, running.as_mut())
+        else {
+            *last = res.or(*last);
+            return;
+        };
+        let held = busy.held_for();
+        if held > m {
+            let j = judge(last.as_ref(), res.as_ref(), held, m, p);
+            if j.kick {
+                r.excused_ms = Some(j.excused_ms);
+                k();
+            }
+            if j.deadline && r.excused_ms.is_some() && !r.deadlined {
+                r.deadlined = true;
+                let mut f = Fields::new();
+                f.insert("unit".into(), "loop.turn".into());
+                f.insert("outcome".into(), "fault_deadline".into());
+                f.insert(
+                    "turn.elapsed_ms".into(),
+                    (r.began.elapsed().as_millis() as u64).into(),
+                );
+                wait_fields(&mut f, thread_of(), res.as_ref(), r.excused_ms);
+                emit(f);
+            }
+        }
+        *last = res.or(*last);
+    };
     loop {
         if let Some(k) = &opts.kick {
             if max_sleep.is_none_or(|m| busy.held_for() <= m) {
                 k();
+            }
+        }
+        if let (Some(s), Some(_), true) = (&opts.sampler, period, std::mem::take(&mut sample_due)) {
+            if sampling.is_none() {
+                let probe = s.probe.clone();
+                sampling = s
+                    .pool
+                    .offload("turn.sample", None, move || probe.sample())
+                    .ok();
+            }
+            if let Some(res) = sampling.as_mut().and_then(Offloaded::try_take) {
+                sampling = None;
+                settle(res.ok().flatten(), &mut last_sample, &mut running);
             }
         }
         if running.is_none() && next_timer.is_some_and(|t| t <= clock.now_ms()) {
@@ -379,7 +454,11 @@ pub async fn serve_with(
             };
             let slot = Arc::new(Mutex::new(Some(turn)));
             let s = slot.clone();
+            let probe = opts.sampler.as_ref().map(|s| s.probe.clone());
             let job = move || {
+                if let Some(p) = &probe {
+                    p.turn_started();
+                }
                 run_turn(
                     s.lock()
                         .unwrap_or_else(|e| e.into_inner())
@@ -391,10 +470,13 @@ pub async fn serve_with(
                 Ok(handle) => {
                     backoff = BACKOFF_FIRST;
                     dirty = false;
+                    last_sample = None;
                     running = Some(Running {
                         handle,
-                        began: Instant::now(),
+                        began: tokio::time::Instant::now(),
                         overrun: false,
+                        excused_ms: None,
+                        deadlined: false,
                     });
                 }
                 Err(sp) => {
@@ -428,12 +510,19 @@ pub async fn serve_with(
         }
         if let Some(r) = &running {
             if !r.overrun {
-                wait = wait.min((r.began + budget).saturating_duration_since(now));
+                wait = wait
+                    .min((r.began + budget).saturating_duration_since(tokio::time::Instant::now()));
             }
         } else if dirty || !subs.is_empty() || wakes(&done) {
             wait = wait.min(retry_at.saturating_duration_since(now));
         }
+        let mut from_sample = false;
         tokio::select! {
+            res = async { (&mut sampling.as_mut().expect("guarded")).await }, if sampling.is_some() => {
+                from_sample = true;
+                sampling = None;
+                settle(res.ok().flatten(), &mut last_sample, &mut running);
+            }
             s = submissions.recv(), if open => match s {
                 Some(s) => subs.push(s),
                 None => open = false,
@@ -456,6 +545,7 @@ pub async fn serve_with(
                     f.insert("unit".into(), "loop.turn".into());
                     f.insert("outcome".into(), (if out.result.is_ok() { "ok" } else { "error" }).into());
                     f.insert("turn.elapsed_ms".into(), (r.began.elapsed().as_millis() as u64).into());
+                    wait_fields(&mut f, thread_of(), last_sample.as_ref(), r.excused_ms);
                     if let Some((name, ran)) = steps.longest() {
                         f.insert("turn.longest_step".into(), name.into());
                         f.insert("turn.longest_step_ms".into(), (ran.as_millis() as u64).into());
@@ -514,6 +604,7 @@ pub async fn serve_with(
                         f.insert("outcome".into(), "overrun".into());
                         f.insert("turn.elapsed_ms".into(), (r.began.elapsed().as_millis() as u64).into());
                         f.insert("handler.in_flight".into(), (busy.held_for() > Duration::ZERO).into());
+                        wait_fields(&mut f, thread_of(), last_sample.as_ref(), r.excused_ms);
                         if let Some(step) = steps.now() {
                             f.insert("turn.step".into(), step.name.into());
                             if !step.of.is_empty() {
@@ -526,6 +617,7 @@ pub async fn serve_with(
                 }
             }
         }
+        sample_due = !from_sample;
     }
 }
 
@@ -1165,6 +1257,292 @@ mod spent_tests {
         let mut h = Pool::new(1, 4).offload(what, None, job).unwrap();
         while h.try_take().is_none() {
             std::thread::yield_now();
+        }
+    }
+}
+
+#[cfg(test)]
+mod fault_wait_tests {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    use std::sync::Condvar;
+
+    use super::*;
+    use crate::offload::{Busy, Jobs, Run};
+    use crate::turnwait::{Syscall, TurnProbe};
+    use crate::{Command, Ctx, Event, EventKindTag, Handler, MemJournal, Projection, Registration};
+
+    const MAX_SLEEP_MS: u64 = 1_000;
+    const PERIOD_MS: u64 = 20_000;
+    const RELEASE_AT: Duration = Duration::from_millis(40_000);
+
+    /// `(entered, open)`: the handler has begun, and may return.
+    #[derive(Default)]
+    struct Gate(Mutex<(bool, bool)>, Condvar);
+    impl Gate {
+        fn open(&self) {
+            self.0.lock().unwrap().1 = true;
+            self.1.notify_all();
+        }
+        fn enter_and_hold(&self) {
+            let mut st = self.0.lock().unwrap();
+            st.0 = true;
+            self.1.notify_all();
+            while !st.1 {
+                st = self.1.wait(st).unwrap();
+            }
+        }
+        fn await_entered(&self) {
+            let st = self.0.lock().unwrap();
+            // clock-safe: caps the wait for the handler's own signal
+            let _ = self
+                .1
+                .wait_timeout_while(st, Duration::from_secs(5), |st| !st.0)
+                .unwrap();
+        }
+    }
+
+    struct Held(Arc<Gate>);
+    impl Handler for Held {
+        fn interests(&self) -> &[EventKindTag] {
+            &["held"]
+        }
+        fn handle(&self, _: &Ctx, _: &Projection, _: &Event) -> Vec<Command> {
+            self.0.enter_and_hold();
+            vec![]
+        }
+    }
+
+    struct Inline;
+    impl Jobs for Inline {
+        fn submit(&self, _: &'static str, run: Run) -> std::result::Result<(), usize> {
+            run()();
+            Ok(())
+        }
+        fn cap(&self) -> usize {
+            1
+        }
+    }
+
+    struct Script {
+        busy: Arc<Busy>,
+        gate: Arc<Gate>,
+        now_ms: Arc<AtomicU64>,
+        calls: AtomicU64,
+        turns: AtomicU64,
+        sample: fn(u64, Duration) -> Option<Sample>,
+    }
+    impl TurnProbe for Script {
+        fn turn_started(&self) {
+            self.turns.fetch_add(1, Ordering::SeqCst);
+        }
+        fn sample(&self) -> Option<Sample> {
+            self.now_ms.fetch_add(MAX_SLEEP_MS, Ordering::SeqCst);
+            // Virtual time runs ahead of the real thread: hold the loop until the handler is in.
+            // The first turn is empty; the submitted event is in the second.
+            if self.turns.load(Ordering::SeqCst) >= 2 {
+                self.gate.await_entered();
+            }
+            if self.busy.held_for() >= RELEASE_AT {
+                self.gate.open();
+            }
+            (self.sample)(
+                self.calls.fetch_add(1, Ordering::SeqCst),
+                self.busy.held_for(),
+            )
+        }
+    }
+
+    struct NoEffects;
+    impl EffectRunner for NoEffects {
+        fn run(&self, _: &str, _: &crate::EffectSpec) -> std::result::Result<String, String> {
+            Ok(String::new())
+        }
+    }
+
+    #[derive(Default)]
+    struct Records(Mutex<Vec<Fields>>);
+    impl WideSink for Records {
+        fn emit(&self, f: &Fields) {
+            self.0.lock().unwrap().push(f.clone());
+        }
+    }
+
+    fn sample(state: char, syscall: Syscall, cpu: u64, faults: u64) -> Option<Sample> {
+        Some(Sample {
+            thread: 77,
+            state,
+            major_faults: faults,
+            cpu_ticks: cpu,
+            syscall,
+        })
+    }
+
+    /// The kicks that came while the handler had been held past `max_sleep`, and the loop's records.
+    async fn run(sample_at: fn(u64, Duration) -> Option<Sample>) -> (Vec<Duration>, Vec<Fields>) {
+        let now_ms = Arc::new(AtomicU64::new(0));
+        let busy = {
+            let now_ms = now_ms.clone();
+            Arc::new(Busy::reading(move || {
+                Duration::from_millis(now_ms.load(Ordering::SeqCst))
+            }))
+        };
+        let gate = Arc::new(Gate::default());
+        let engine = Engine::open(
+            MemJournal::new(),
+            Arc::new(VirtualClock::new(0)),
+            vec![Registration::new("held", Held(gate.clone()))],
+            1,
+        )
+        .unwrap()
+        .with_busy(busy.clone());
+        let kicks = Arc::new(Mutex::new(Vec::new()));
+        let kick: Arc<dyn Fn() + Send + Sync> = {
+            let (kicks, busy) = (kicks.clone(), busy.clone());
+            Arc::new(move || kicks.lock().unwrap().push(busy.held_for()))
+        };
+        let records = Arc::new(Records::default());
+        let probe = Script {
+            busy,
+            gate,
+            now_ms,
+            calls: AtomicU64::new(0),
+            turns: AtomicU64::new(0),
+            sample: sample_at,
+        };
+        let (tx, rx) = mpsc::channel(1);
+        tx.send(Submit::new("e1", "s1", EventKind::new("held", "x")))
+            .await
+            .unwrap();
+        drop(tx);
+        let opts = ServeOpts {
+            kick: Some(kick),
+            max_sleep_ms: Some(MAX_SLEEP_MS),
+            sink: Some(records.clone()),
+            turn_budget: Some(Duration::from_millis(2_000)),
+            sampler: Some(Sampler {
+                probe: Arc::new(probe),
+                pool: Pool::over(Arc::new(Inline)),
+            }),
+            watchdog_period_ms: Some(PERIOD_MS),
+            ..ServeOpts::default()
+        };
+        serve_with(
+            engine,
+            Arc::new(VirtualClock::new(0)),
+            Arc::new(NoEffects),
+            PoolCaps::default(),
+            rx,
+            opts,
+        )
+        .await
+        .unwrap();
+        let late: Vec<Duration> = kicks
+            .lock()
+            .unwrap()
+            .iter()
+            .copied()
+            .filter(|h| *h > Duration::from_millis(MAX_SLEEP_MS))
+            .collect();
+        let records = records.0.lock().unwrap().clone();
+        (late, records)
+    }
+
+    fn outcomes(records: &[Fields]) -> Vec<String> {
+        records
+            .iter()
+            .filter(|f| f.get("unit") == Some(&"loop.turn".into()))
+            .filter_map(|f| match f.get("outcome") {
+                Some(crate::Value::Str(s)) => Some(s.clone()),
+                _ => None,
+            })
+            .collect()
+    }
+
+    fn deadline() -> Duration {
+        Duration::from_millis(MAX_SLEEP_MS + PERIOD_MS)
+    }
+
+    #[test_id(txktnbx)]
+    #[tokio::test(start_paused = true)]
+    async fn a_fault_wait_with_no_cpu_keeps_the_kick_until_one_watchdog_period_past_max_sleep() {
+        let (late, records) = run(|_, _| sample('D', Syscall::Outside, 5, 1)).await;
+        assert!(late.len() >= 2, "{late:?}");
+        assert!(late.iter().all(|h| *h <= deadline()), "{late:?}");
+        let ends = outcomes(&records);
+        assert_eq!(
+            ends.iter().filter(|o| *o == "fault_deadline").count(),
+            1,
+            "{ends:?}"
+        );
+    }
+
+    #[test_id(tmnlx03)]
+    #[tokio::test(start_paused = true)]
+    async fn an_excused_turn_whose_thread_ran_before_the_deadline_still_leaves_the_deadline_record()
+    {
+        let (_, records) = run(|_, held| {
+            if held < Duration::from_secs(10) {
+                sample('D', Syscall::Outside, 5, 1)
+            } else {
+                sample('R', Syscall::Running, 5, 1)
+            }
+        })
+        .await;
+        let ends = outcomes(&records);
+        assert_eq!(
+            ends.iter().filter(|o| *o == "fault_deadline").count(),
+            1,
+            "{ends:?}"
+        );
+    }
+
+    #[test_id(tmy1ib4)]
+    #[tokio::test(start_paused = true)]
+    async fn a_run_of_faults_with_growing_major_faults_and_no_cpu_keeps_the_kick() {
+        let (late, _) = run(|n, _| sample('D', Syscall::Outside, 5, n + 1)).await;
+        assert!(late.len() >= 2, "{late:?}");
+    }
+
+    #[test_id(tjui2ca)]
+    #[tokio::test(start_paused = true)]
+    async fn a_thread_on_cpu_in_a_system_call_looping_or_unread_is_withheld_past_max_sleep() {
+        let on_cpu: fn(u64, Duration) -> Option<Sample> =
+            |_, _| sample('R', Syscall::Running, 5, 0);
+        let in_call: fn(u64, Duration) -> Option<Sample> =
+            |_, _| sample('S', Syscall::Number(0), 5, 0);
+        let looping: fn(u64, Duration) -> Option<Sample> =
+            |n, _| sample('D', Syscall::Outside, 5 + n, n);
+        let unread: fn(u64, Duration) -> Option<Sample> = |_, _| None;
+        for (what, f) in [
+            ("cpu", on_cpu),
+            ("syscall", in_call),
+            ("loop", looping),
+            ("unread", unread),
+        ] {
+            let (late, records) = run(f).await;
+            assert!(late.is_empty(), "{what}: {late:?}");
+            assert!(
+                !outcomes(&records).contains(&"fault_deadline".to_string()),
+                "{what}"
+            );
+        }
+    }
+
+    #[test_id(t789ros)]
+    #[tokio::test(start_paused = true)]
+    async fn the_overrun_record_and_the_overrun_end_record_name_the_thread_the_wait_and_the_faults()
+    {
+        let (_, records) = run(|_, _| sample('D', Syscall::Outside, 5, 4)).await;
+        let loops: Vec<&Fields> = records
+            .iter()
+            .filter(|f| matches!(f.get("outcome"), Some(crate::Value::Str(s)) if s == "overrun" || s == "ok"))
+            .collect();
+        assert!(loops.len() >= 2, "{records:?}");
+        for f in loops {
+            assert_eq!(f.get("turn.thread"), Some(&77u64.into()), "{f:?}");
+            assert_eq!(f.get("turn.wait"), Some(&"fault".into()), "{f:?}");
+            assert_eq!(f.get("turn.major_faults"), Some(&4u64.into()), "{f:?}");
+            assert!(f.contains_key("turn.excused_ms"), "{f:?}");
         }
     }
 }

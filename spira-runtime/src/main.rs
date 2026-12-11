@@ -217,6 +217,7 @@ async fn serve(
         kick,
         max_sleep.map(|d| d.as_millis() as u64),
         Arc::new(move |engine| repin.apply(engine)),
+        notifier.watchdog_period().map(|d| d.as_millis() as u64),
     );
     serve_with(
         engine,

@@ -36,6 +36,8 @@ const LANDED_REVS_PER_TICK: usize = 1_000;
 const SWEEP_EVERY: Duration = Duration::from_secs(5);
 
 static SPANS: std::sync::OnceLock<spira_otel::Sink> = std::sync::OnceLock::new();
+/// What the start-up step that holds this server's code in memory found and the kernel counts.
+static CODE: std::sync::OnceLock<ports::code_hold::Record> = std::sync::OnceLock::new();
 static LEDGER: std::sync::OnceLock<Ledger> = std::sync::OnceLock::new();
 static DEADLINES: std::sync::OnceLock<Deadlines> = std::sync::OnceLock::new();
 
