@@ -5618,7 +5618,7 @@ fn a_failed_detached_activation_records_the_deploy_fault_in_its_own_unit() {
 #[test_id(tr6y9xe)]
 #[test]
 fn a_detached_activation_that_succeeds_leaves_no_marker() {
-    let (marker, r, exit_file) = detached_activation_from_a_unit_the_release_restarts(None);
+    let (marker, r, _exit_file) = detached_activation_from_a_unit_the_release_restarts(None);
     assert_eq!(r, "Ok(())");
     assert_eq!(marker, None);
 }

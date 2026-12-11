@@ -5390,7 +5390,7 @@ fn await_detached(
             }
             DetachedPoll::ExitUnknown => {
                 let err = fs::read_to_string(log).unwrap_or_default();
-                return Detached::Unread(exit_unknown_text(&unit, &err));
+                return Detached::Unread(exit_unknown_text(unit, &err));
             }
             DetachedPoll::Lost(why) => {
                 return Detached::Ended(cannot_run(format!("{unit} {why} in {}", log.display())))
