@@ -260,4 +260,18 @@ mod tests {
         let out = render("SP_INFLIGHT_SEG='\u{2699} ?rounds'\n");
         assert!(out[0].contains("?rounds"));
     }
+
+    #[test_id(tyzus33)]
+    #[test]
+    fn a_held_incoming_queue_shows_its_count_and_is_not_a_fault_inside_review_time() {
+        let snap = "SP_INFLIGHT_WORLD='running'\nSP_INFLIGHT_SEG='\u{2699} incoming held \u{b7} 3 (by ryan, since 2026-12-07 18:15Z, review by 2026-12-14) \u{b7} idle'\n".to_string();
+        let raw = inflight_section(&Snapshot::parse(&snap), 120, 700);
+        assert!(strip(&raw[0]).contains("incoming held \u{b7} 3 (by ryan"));
+        assert!(!raw[0].contains(BAD), "{:?}", raw[0]);
+        let f = Flight::from_snapshot(&Snapshot::parse(&snap), Some(10), 60);
+        assert!(f.html(700).contains("incoming held \u{b7} 3") && !f.unread());
+        let unread =
+            Snapshot::parse("SP_INFLIGHT_WORLD='running'\nSP_INFLIGHT_SEG='\u{2699} ?incoming'\n");
+        assert!(inflight_section(&unread, 120, 700)[0].contains(BAD));
+    }
 }

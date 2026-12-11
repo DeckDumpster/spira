@@ -6033,4 +6033,14 @@ BATCH
             );
         }
     }
+
+    #[test_id(t3intkj)]
+    #[test]
+    fn the_lifecycle_view_carries_the_incoming_hold_text_the_probe_composed() {
+        let seg = "\u{2699} incoming held \u{b7} 3 (by ryan, since 2026-12-07 18:15Z, review by 2026-12-14) \u{b7} idle";
+        let snap = crate::health::model::Snapshot::parse(&format!("SP_INFLIGHT_SEG='{seg}'\n"));
+        let view = Inflight::from_cockpit_env(&snap);
+        assert_eq!(view.seg, seg);
+        assert!(!view.seg.contains('?'));
+    }
 }
