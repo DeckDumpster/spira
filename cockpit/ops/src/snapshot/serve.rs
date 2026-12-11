@@ -924,7 +924,7 @@ mod tests {
         let watched = |spec: &TierSpec| tier_files(spec, run.path()).contains(&mark);
         assert!(watched(&FAST));
         assert!(!watched(&SLOW));
-        let before = stamp(&[mark.clone()]);
+        let before = stamp(std::slice::from_ref(&mark));
         std::fs::write(&mark, "re-pinned K 1 -> 2\n").unwrap();
         assert_ne!(stamp(&[mark]), before);
     }
