@@ -318,8 +318,8 @@ pub trait World {
     }
     /// Sends one finished operation to the log store; a world with none sends nothing.
     fn emit_op(&self, _op: &spira_otel::ops::Op) {}
-    /// `spira-lc certify <bead> <tip> <outcome> <detail> gate` (the machine reads its switch).
-    /// Returns spira-lc's stderr when it refused (a tip the row does not hold), else empty.
+    /// `spira-lc certify <bead> <tip> <outcome> <detail> gate ...`: its exit code and stdout, or why
+    /// it returned none (spawn failure, signal, deadline).
     #[allow(clippy::too_many_arguments)]
     fn lc_certify(
         &self,
@@ -330,7 +330,9 @@ pub trait World {
         step: &str,
         message: &str,
         deny: &str,
-    ) -> String;
+    ) -> crate::recording::Called;
+    /// `spira-lc show <bead>`: its exit code and stdout, or why it returned none.
+    fn lc_row(&self, bead: &str) -> crate::recording::Called;
     /// Records the red's failing tests and output tail as the bead's `eject-failure` fact, before its certify.
     fn lc_failure(&self, _bead: &str, _tip: &str, _files: &[String], _output: &str) {}
     /// Keeps `files` as one send-back log entry and references it from each bead's facts.

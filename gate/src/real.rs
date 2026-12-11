@@ -2,6 +2,8 @@
 
 use crate::compose::{self, Changed};
 use crate::ports::{BuildsFor, Conflict, Ctx, Merge, TargetOutcome, World};
+use crate::recording::called;
+use crate::recording::Called;
 use crate::telemetry::{BuildDir, BuilderMiss, PoolMiss};
 use spira_config::bounded::Counted as _;
 use spira_config::fact_kind;
@@ -1148,19 +1150,27 @@ impl World for Real {
         step: &str,
         message: &str,
         deny: &str,
-    ) -> String {
-        // spira-lc's caller verb: it reads the switch itself and answers "cannot tell" having
-        // touched nothing when it is off.
-        spira_config::bounded::bounded("spira-lc")
-            .args([
-                "certify", bead, tip, outcome, detail, "gate", step, message, deny,
-            ])
-            .stdin(Stdio::null())
-            .stderr(Stdio::piped())
-            .stdout(Stdio::null())
-            .output()
-            .map(|o| String::from_utf8_lossy(&o.stderr).trim().to_string())
-            .unwrap_or_default()
+    ) -> Called {
+        called(
+            spira_config::bounded::bounded("spira-lc")
+                .args([
+                    "certify", bead, tip, outcome, detail, "gate", step, message, deny,
+                ])
+                .stdin(Stdio::null())
+                .stderr(Stdio::null())
+                .stdout(Stdio::piped())
+                .output(),
+        )
+    }
+    fn lc_row(&self, bead: &str) -> Called {
+        called(
+            spira_config::bounded::bounded("spira-lc")
+                .args(["show", bead])
+                .stdin(Stdio::null())
+                .stderr(Stdio::null())
+                .stdout(Stdio::piped())
+                .output(),
+        )
     }
     fn lc_failure(&self, bead: &str, tip: &str, files: &[String], output: &str) {
         let _ = spira_config::ejection::record(

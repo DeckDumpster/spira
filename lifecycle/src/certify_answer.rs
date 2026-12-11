@@ -80,12 +80,17 @@ impl CertifyAnswer {
     /// stdout is not this answer, which the reader treats as no answer received.
     pub fn read(code: i32, stdout: &str) -> Option<CertifyAnswer> {
         let a: CertifyAnswer = serde_json::from_str(stdout.trim()).ok()?;
-        let agrees = match (code, a.result) {
-            (EXIT_APPLIED, CertifyResult::Applied | CertifyResult::Already) => true,
-            (EXIT_REFUSED, CertifyResult::Refused) => true,
-            (EXIT_CANNOT_TELL, CertifyResult::Refused | CertifyResult::Unavailable) => true,
-            _ => false,
-        };
+        let agrees = matches!(
+            (code, a.result),
+            (
+                EXIT_APPLIED,
+                CertifyResult::Applied | CertifyResult::Already
+            ) | (EXIT_REFUSED, CertifyResult::Refused)
+                | (
+                    EXIT_CANNOT_TELL,
+                    CertifyResult::Refused | CertifyResult::Unavailable
+                )
+        );
         agrees.then_some(a)
     }
 }

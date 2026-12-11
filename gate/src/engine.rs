@@ -11,10 +11,12 @@ use crate::parse::{self, Attribution};
 use crate::ports::{
     Call, Ctx, FlipAsk, FlipCall, FlipJudged, JudgeAsk, Judged, Merge, OtherRed, Side, World,
 };
+use crate::recording::{Offer, Recording};
 use crate::stall;
 use crate::stopped::Stopped;
 use crate::tier::{self, Tier};
 use crate::toolkey;
+use lifecycle::certify_answer::CertifyCause;
 use rebase_stale::merge_into;
 use spira_config::ejection;
 use spira_config::gate_source::{DefinitionAnswer, DefinitionSource};
@@ -104,6 +106,8 @@ struct State {
     target_cap_mib: u64,
     /// yield.sh records need the repository; armed once it resolved.
     armed: bool,
+    /// What the lifecycle came to hold of this run's verdict; set once the certify answer is in.
+    recording: Option<Recording>,
     gate_log: PathBuf,
     start: u64,
     waited: u64,
@@ -3249,6 +3253,7 @@ impl<'w, W: World> Trial<'w, W> {
         };
         let run = Path::new(&self.s.run);
         let why = format!("{} {}", outcome(vd.status), vd.reason);
+        r.recording = self.s.recording.clone();
         if let Err(e) = r
             .enter(GateState::Verdict, &why, w.now())
             .and_then(|_| w.machine_save(run, r))
@@ -3258,6 +3263,68 @@ impl<'w, W: World> Trial<'w, W> {
             ));
         }
         w.machine_clear_cancel(run, &r.id);
+    }
+
+    /// Hands the verdict to the lifecycle and says what it came to hold. A red gate hands its
+    /// failing output to the bead first. A run with no bead or no tip writes nothing.
+    fn record_verdict(&mut self, vd: &Verdict) -> Recording {
+        let w = self.w;
+        let tip = self.s.branch_tip.clone();
+        let rec = if let Some(r) = crate::recording::not_attempted(&self.s.bead, &tip) {
+            r
+        } else {
+            let (o, d) = match vd.status {
+                PASS => ("pass", self.s.key.clone()),
+                NOVERDICT | BASEFAIL => ("infra", vd.reason.clone()),
+                _ => ("red", vd.reason.clone()),
+            };
+            w.keep_logs(
+                &[self.s.bead.as_str()],
+                &[("trial.out".to_string(), vd.msg.clone().into_bytes())],
+            );
+            if o == "red" {
+                w.lc_failure(&self.s.bead, &tip, &self.changed_paths(), &vd.msg);
+            }
+            let (step, message) = if o == "red" {
+                spira_config::red_at::red_at(&self.s.suite, &vd.msg)
+            } else {
+                Default::default()
+            };
+            let deny = if o == "red" { &self.s.deny_judged } else { "" };
+            let bead = self.s.bead.as_str();
+            crate::recording::record(
+                &Offer {
+                    bead,
+                    tip: &tip,
+                    outcome: o,
+                },
+                &|| w.lc_certify(bead, &tip, o, &d, &step, &message, deny),
+                &|| w.lc_row(bead),
+            )
+        };
+        let log = if self.s.gate_log.as_os_str().is_empty() {
+            Path::new(&self.s.run).join("gate.log")
+        } else {
+            self.s.gate_log.clone()
+        };
+        let stale = if rec.cause == Some(CertifyCause::Stale) {
+            " tip-mismatch — the lifecycle row holds another tip; this verdict certifies nothing"
+        } else {
+            ""
+        };
+        w.append(
+            &log,
+            &format!(
+                "{} {} {} bead={} tested={} {}{stale}\n",
+                w.utc(),
+                self.s.repo_name,
+                self.a.branch,
+                self.s.bead,
+                tip,
+                rec.log_fields(),
+            ),
+        );
+        rec
     }
 
     fn ejected(&self, ctx: &Ctx) -> String {
@@ -3644,6 +3711,7 @@ impl<'w, W: World> Trial<'w, W> {
             }
         }
         vd = settle(vd);
+        self.s.recording = Some(self.record_verdict(&vd));
         self.conclude(&vd);
         if !self.s.repo.as_os_str().is_empty() {
             if let Some(sweep) = w.which("gate-sweep.sh") {
@@ -3844,6 +3912,7 @@ impl<'w, W: World> Trial<'w, W> {
             w.publish(&crate::publish::messages(
                 &run,
                 killed_by.as_ref(),
+                self.s.recording.as_ref(),
                 &self.s.branch_tree,
                 &self.s.red_tests,
                 w.stamp(),
@@ -3887,53 +3956,6 @@ impl<'w, W: World> Trial<'w, W> {
                 if !complaint.is_empty() {
                     eprintln!("{complaint}");
                 }
-            }
-        }
-        if !self.s.bead.is_empty() && !self.s.branch_tip.is_empty() && self.s.branch_tip != "-" {
-            let (o, d) = match vd.status {
-                PASS => ("pass", self.s.key.clone()),
-                NOVERDICT | BASEFAIL => ("infra", vd.reason.clone()),
-                _ => ("red", vd.reason.clone()),
-            };
-            w.keep_logs(
-                &[self.s.bead.as_str()],
-                &[("trial.out".to_string(), vd.msg.clone().into_bytes())],
-            );
-            if o == "red" {
-                w.lc_failure(
-                    &self.s.bead,
-                    &self.s.branch_tip,
-                    &self.changed_paths(),
-                    &vd.msg,
-                );
-            }
-            let (step, message) = if o == "red" {
-                spira_config::red_at::red_at(&self.s.suite, &vd.msg)
-            } else {
-                Default::default()
-            };
-            let refused = w.lc_certify(
-                &self.s.bead,
-                &self.s.branch_tip,
-                o,
-                &d,
-                &step,
-                &message,
-                if o == "red" { &self.s.deny_judged } else { "" },
-            );
-            if refused.contains("tip mismatch") && self.s.armed {
-                w.append(
-                    &self.s.gate_log,
-                    &format!(
-                        "{} {} {} tip-mismatch bead={} tested={} — the lifecycle row holds another tip; this {o} certifies nothing ({})\n",
-                        w.utc(),
-                        self.s.repo_name,
-                        self.a.branch,
-                        self.s.bead,
-                        self.s.branch_tip,
-                        refused.replace('\n', " ")
-                    ),
-                );
             }
         }
         vd.status

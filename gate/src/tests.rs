@@ -16,6 +16,8 @@ use std::path::{Path, PathBuf};
 
 const REPO: &str = "r/spira";
 const RUN: &str = "run";
+mod recording_trials;
+
 const BASE: &str = "local/main";
 const BR: &str = "spira/sp-a";
 const MERGE_SHA: &str = "m3rg3";
@@ -124,7 +126,8 @@ struct Fake {
     /// The line a gate's own warm directory adds, when one was adopted.
     warm_line: RefCell<Option<String>>,
     builders: RefCell<Vec<Option<crate::ports::Builder>>>,
-    lc_refusal: RefCell<String>,
+    /// The lifecycle the world's certify and row-read calls reach; none answers each certify as applied.
+    lifecycle: RefCell<Option<crate::lc_fixture::LcFixture>>,
     removed_trees: Cell<u32>,
     /// Every (profile directory, seconds) `note_first_build` was handed.
     first_builds: RefCell<Vec<(PathBuf, u64)>>,
@@ -395,7 +398,7 @@ impl Fake {
             pool_miss: Cell::new(crate::telemetry::PoolMiss::Empty),
             warm_line: RefCell::new(None),
             builders: RefCell::new(Vec::new()),
-            lc_refusal: RefCell::new(String::new()),
+            lifecycle: RefCell::new(None),
             removed_trees: Cell::new(0),
             first_builds: RefCell::new(Vec::new()),
             err: RefCell::new(Vec::new()),
@@ -1028,7 +1031,7 @@ impl World for Fake {
         step: &str,
         message: &str,
         deny: &str,
-    ) -> String {
+    ) -> crate::recording::Called {
         self.lc_denies.borrow_mut().push(deny.to_string());
         self.lc.borrow_mut().push(
             [bead, tip, outcome, detail, step, message]
@@ -1036,7 +1039,22 @@ impl World for Fake {
                 .map(|s| s.to_string())
                 .collect(),
         );
-        self.lc_refusal.borrow().clone()
+        match self.lifecycle.borrow().as_ref() {
+            Some(lc) => lc.certify(&[bead, tip, outcome, detail, "gate", step, message, deny]),
+            None => Ok((
+                0,
+                lifecycle::certify_answer::CertifyAnswer::new(
+                    lifecycle::certify_answer::CertifyResult::Applied,
+                )
+                .to_line(),
+            )),
+        }
+    }
+    fn lc_row(&self, bead: &str) -> crate::recording::Called {
+        match self.lifecycle.borrow().as_ref() {
+            Some(lc) => lc.row(bead),
+            None => Err("this world has no lifecycle".into()),
+        }
     }
     fn lc_gate_start(&self, bead: &str) {
         self.gate_starts.borrow_mut().push(bead.to_string());
@@ -3104,13 +3122,17 @@ fn a_pass_the_row_refuses_for_its_tip_says_so_in_gate_log() {
         .borrow_mut()
         .insert(MERGE_SHA.into(), (0, "test-a.sh ok".into()));
     f.runs.borrow_mut().insert(BASE.into(), (0, String::new()));
-    *f.lc_refusal.borrow_mut() =
-        "spira-lc certify: sp-a refused: tip mismatch: held 9b8e, gated 30f5".into();
+    *f.lifecycle.borrow_mut() = Some(crate::lc_fixture::LcFixture::with_row(
+        "sp-a",
+        lifecycle::bead::BeadState::Submitted,
+        "9b8e",
+    ));
     f.run();
     let rows = f.appended.borrow().clone();
     assert!(
-        rows.iter()
-            .any(|r| r.contains("tip-mismatch bead=sp-a") && r.contains("held 9b8e")),
+        rows.iter().any(|r| r.contains("tip-mismatch")
+            && r.contains("tested=spira/sp-a")
+            && r.contains("held=9b8e")),
         "{rows:?}"
     );
 
