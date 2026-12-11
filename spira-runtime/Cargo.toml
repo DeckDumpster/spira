@@ -36,7 +36,7 @@ path = "src/main.rs"
 test = false
 
 [features]
-integration = ["ports/integration", "state-store-sqlite/integration", "held-inputs/integration", "mail/integration", "runtime/integration", "spira-config/integration", "spira-store/integration", "store-view/integration", "spira-otel/integration", "system-paths/integration", "tsd/integration", "spira-pub/integration", "spira-sub/integration", "duty/integration", "task-kernel/integration", "runtime-host/integration", "runtime-watchers/integration", "spira-test-id/integration", "testkit/integration", "task-declaration/integration", "deciders/integration", "decider/integration", "pressure-topic/integration"]
+integration = ["ports/integration", "state-store-sqlite/integration", "held-inputs/integration", "mail/integration", "runtime/integration", "spira-config/integration", "spira-store/integration", "store-view/integration", "spira-otel/integration", "system-paths/integration", "tsd/integration", "spira-pub/integration", "spira-sub/integration", "task-kernel/integration", "runtime-host/integration", "runtime-watchers/integration", "spira-test-id/integration", "testkit/integration", "task-declaration/integration", "deciders/integration", "decider/integration", "pressure-topic/integration"]
 
 [build-dependencies]
 task-declaration = { path = "../task-declaration" }
@@ -52,20 +52,19 @@ ports = { path = "../ports" }
 system-paths = { path = "../system-paths" }
 spira-pub = { path = "../spira-pub" }
 pressure-topic = { path = "../pressure-topic" }
-spira-sub = { path = "../spira-sub" }
-duty = { path = "../duty" }
 mail = { path = "../mail" }
 held-inputs = { path = "../held-inputs" }
 runtime = { path = "../runtime" }
 spira-config = { path = "../spira-config" }
 spira-store = { path = "../spira-store" }
 spira-otel = { path = "../spira-otel" }
-tsd = { path = "../tsd" }
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["preserve_order"] }
 tokio = { version = "1", features = ["fs", "io-util", "macros", "net", "process", "rt", "rt-multi-thread", "signal", "sync", "test-util", "time"] }
 
 [dev-dependencies]
+spira-sub = { path = "../spira-sub" }
+tsd = { path = "../tsd" }
 decider = { path = "../decider" }
 spira-test-id = { path = "../spira-test-id" }
 store-view = { path = "../store-view" }

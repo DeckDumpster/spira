@@ -12,7 +12,7 @@ name = "task_kernel"
 path = "src/lib.rs"
 
 [features]
-integration = ["ports/integration", "release/integration", "spira-store/integration", "spira-world/integration", "store-view/integration", "runtime/integration", "spira-config/integration", "spira-pub/integration", "system-paths/integration", "spira-test-id/integration", "testkit/integration", "conditions/integration", "decider/integration", "task-names/integration", "watcher-pure/integration"]
+integration = ["ports/integration", "release/integration", "spira-store/integration", "store-view/integration", "runtime/integration", "spira-config/integration", "spira-pub/integration", "system-paths/integration", "spira-test-id/integration", "testkit/integration", "conditions/integration", "decider/integration", "task-names/integration", "watcher-pure/integration"]
 
 [dependencies]
 task-names = { path = "../task-names" }
@@ -26,7 +26,6 @@ serde_json = { version = "1", features = ["preserve_order"] }
 spira-config = { path = "../spira-config" }
 spira-pub = { path = "../spira-pub" }
 spira-store = { path = "../spira-store" }
-spira-world = { path = "../spira-world" }
 store-view = { path = "../store-view" }
 system-paths = { path = "../system-paths" }
 watcher-pure = { path = "../watcher-pure" }

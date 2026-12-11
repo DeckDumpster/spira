@@ -38,7 +38,7 @@ test = false
 test-bins = ["spira-config", "spira-runtime", "source-disk", "source-host", "source-reconciler", "source-strand", "source-submission", "source-tower", "source-watchers", "worker-git", "worker-github", "worker-host", "worker-housekeeping", "worker-surfaces"]
 
 [features]
-integration = ["runtime/integration", "spira-config/integration", "spira-store/integration", "spira-otel/integration", "state-store/integration", "system-paths/integration", "testkit/integration", "spira-test-id/integration", "spira-pub/integration", "spira-lint/integration", "task-declaration/integration"]
+integration = ["runtime/integration", "spira-config/integration", "spira-store/integration", "spira-otel/integration", "state-store/integration", "system-paths/integration", "testkit/integration", "spira-test-id/integration", "spira-pub/integration", "task-declaration/integration"]
 [dependencies]
 task-declaration = { path = "../task-declaration" }
 system-paths = { path = "../system-paths" }
@@ -53,7 +53,6 @@ spira-otel = { path = "../spira-otel" }
 state-store = { path = "../state-store" }
 runtime = { path = "../runtime" }
 spira-pub = { path = "../spira-pub" }
-spira-lint = { path = "../spira-lint" }
 libc = "0.2"
 
 [dev-dependencies]

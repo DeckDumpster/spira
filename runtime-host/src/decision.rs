@@ -2,8 +2,8 @@
 //! nothing new wakes no task.
 
 use serde_json::Value;
-use spira_desired_state::section::{parse_duration, parse_rfc3339, parse_section};
-use spira_desired_state::sections::host;
+use desired_state_pure::section::{parse_duration, parse_rfc3339, parse_section};
+use desired_state_pure::sections::host;
 
 /// One stored section as the tasks decide from it.
 #[derive(Clone, Debug, PartialEq, Eq)]

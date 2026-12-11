@@ -375,7 +375,7 @@ impl DeliveryLog for GithubLog {
         for r in rows {
             let at = r["delivered_at"]
                 .as_str()
-                .and_then(reconciler_engine::clock::epoch_of_iso)
+                .and_then(reconciler_pure::clock::epoch_of_iso)
                 .ok_or_else(|| format!("{path}: a delivery without a time"))?;
             match (r["id"].as_u64(), r["guid"].as_str(), r["event"].as_str()) {
                 (Some(id), Some(guid), Some(event)) => entries.push(Entry {
