@@ -1301,7 +1301,11 @@ mod tests {
             ),
             (
                 "drafts that added a mechanism, by what already existed",
-                &[verdicts, "adds_mechanism=\"yes\"", "existing"],
+                &[
+                    verdicts,
+                    "adds_mechanism=\"yes\",product=\"spira\"",
+                    "existing",
+                ],
                 None,
             ),
         ] {

@@ -319,7 +319,7 @@
             "type": "prometheus",
             "uid": "${DS_VM}"
           },
-          "expr": "sum by (product, existing) (sum_over_time(spira_steward_verdicts{pass=\"draft\",adds_mechanism=\"yes\",product=~\"$product\"}[$__range]))",
+          "expr": "sum by (product, existing) (sum_over_time(spira_steward_verdicts{pass=\"draft\",adds_mechanism=\"yes\",product=\"spira\"}[$__range]))",
           "legendFormat": "{{product}} {{existing}}",
           "refId": "A",
           "instant": true,
