@@ -352,3 +352,9 @@ fn a_pass_does_not_end_while_a_draft_has_no_verdict_and_does_once_it_does() {
     .unwrap();
     assert!(unjudged("sp-pass", &fake).is_none());
 }
+
+#[test_id(tqpe39p)]
+#[test]
+fn the_rune_the_roster_helpers_name_is_the_one_the_verdict_is_recorded_for() {
+    assert_eq!(spira_config::roster::SOURCE_CHECK, sc::RUNE);
+}

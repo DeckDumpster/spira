@@ -734,6 +734,9 @@ fn run(argv: &[String]) -> Result<(), (u8, String)> {
                     release::prune::activate_and_prune(&ctx, &rest[0], a.hotfix.as_deref())
                         .map_err(fail)?;
                 println!("release: {} active; {} unit file(s) rewritten, restarted [{}], deferred to next start [{}], started [{}]; {} release(s) pruned", rest[0], s.rewritten.len(), s.restarted.join(" "), s.deferred.join(" "), s.started.join(" "), p.removed.len());
+                for notice in &s.notices {
+                    println!("release: {notice}");
+                }
                 if !s.enabled.is_empty() || !s.removed.is_empty() {
                     println!(
                         "release: deployment adapter: enabled and started [{}], removed [{}]",
