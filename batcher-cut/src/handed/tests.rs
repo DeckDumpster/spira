@@ -86,3 +86,21 @@ fn a_round_the_store_lists_as_landed_is_settled_and_one_it_does_not_list_is_unkn
     assert_eq!(h.round_state("B7"), None);
     assert_eq!(h.round_state("B3"), None);
 }
+
+#[test_id(tg4n0ne)]
+#[test]
+fn a_carried_id_the_store_lists_no_row_for_is_covered_and_never_unhanded() {
+    let h = handed(Some("[]"), &["sp-gone"]);
+    assert_eq!(h.rows_of(&["sp-gone".into()]).unwrap(), Vec::<Value>::new());
+    assert_eq!(h.covered(), ["sp-gone"]);
+    assert!(h.unhanded().is_empty());
+}
+
+#[test_id(tu5h4nd)]
+#[test]
+fn an_id_asked_after_that_was_never_handed_is_unhanded_and_still_asked() {
+    let h = handed(Some("[]"), &["sp-gone"]);
+    assert!(h.rows_of(&["sp-parent".into()]).is_err());
+    assert_eq!(h.unhanded(), ["sp-parent"]);
+    assert_eq!(h.asked(), ["sp-parent"]);
+}

@@ -4121,6 +4121,7 @@ version = "0.1.0"
 dependencies = [
  "batcher-cut",
  "cockpit-collect",
+ "decider",
  "deciders",
  "forge",
  "install",
