@@ -608,6 +608,8 @@ fn is_concierge() -> bool {
 /// A request filed from a GitHub issue: its drafts carry the ref, so landing one closes the issue out.
 const GITHUB_REF_PREFIX: &str = "github:";
 
+const SKULD_RUNE: &str = "skuld";
+
 /// Whether `repo`'s landing ref holds a product brief.
 fn has_brief(repo: &str) -> Result<bool, String> {
     #[cfg(test)]
@@ -1037,11 +1039,16 @@ fn cmd_file(home: &str, args: &[String]) -> i32 {
     let mut stack_after: Option<String> = None;
     let mut part: Option<String> = None;
     let mut drafted_by: Option<String> = None;
+    let mut redraft_of: Option<String> = None;
     let mut depends_on: Vec<String> = Vec::new();
 
     let mut i = 1;
     while i < args.len() {
         match args[i].as_str() {
+            "--redraft-of" => {
+                i += 1;
+                redraft_of = args.get(i).cloned();
+            }
             "--drafted-by" => {
                 i += 1;
                 drafted_by = args.get(i).cloned();
@@ -1119,6 +1126,36 @@ fn cmd_file(home: &str, args: &[String]) -> i32 {
         if let Err(e) = std::fs::write(&path, text) {
             eprintln!("bead: writing {}: {e}", path.display());
             return 2;
+        }
+        body_file = Some(path.to_string_lossy().into_owned());
+    }
+
+    if let Some(named) = &redraft_of {
+        if for_rune.as_deref() != Some(SKULD_RUNE) {
+            complain(&format!(
+                "bead: --redraft-of applies only to a Skuld request (--for {SKULD_RUNE})"
+            ));
+            return 2;
+        }
+        let skuld_label = cfg_label("SPIRA_SKULD_LABEL");
+        let Some(row) = shown_row(named).filter(|r| r.labels.contains(&skuld_label)) else {
+            complain(&format!(
+                "bead: --redraft-of {named}: no such Skuld request"
+            ));
+            return 2;
+        };
+        let origin = bead::steward::redraft_of(&row.description).unwrap_or(named);
+        let body = body_file
+            .as_deref()
+            .map(|f| std::fs::read_to_string(f).unwrap_or_default())
+            .unwrap_or_default();
+        let path = env::temp_dir().join(format!("bead-redraft-{}.md", std::process::id()));
+        if let Err(e) = std::fs::write(
+            &path,
+            format!("{}\n\n{body}", bead::steward::redraft_line(origin)),
+        ) {
+            eprintln!("bead: writing {}: {e}", path.display());
+            return 1;
         }
         body_file = Some(path.to_string_lossy().into_owned());
     }
@@ -4098,6 +4135,82 @@ mod tests {
                 .map(|i| create[i + 1].as_str());
             assert_eq!(flag, carried, "{held}: {create:?}");
         }
+    }
+
+    #[test_id(td8qj0l)]
+    #[test]
+    fn a_skuld_redraft_request_records_its_origin_and_its_drafts_carry_the_origins_ref() {
+        let dir = testkit::TempDir::new("bead-redraft-of");
+        let orig = r#"[{"id":"sp-orig","labels":["spira","draft"],"external_ref":"github:o/r#7"}]"#;
+        let d = install(vec![
+            ("content show sp-orig", 0, orig),
+            ("content create", 0, "sp-re\n"),
+        ]);
+        let rc = file_as(
+            dir.path(),
+            Some("1"),
+            &["--for", "skuld", "--redraft-of", "sp-orig"],
+        );
+        assert_eq!(rc, 0, "{}", said());
+        let body = created_body(&d);
+        assert!(body.contains("Redraft of: sp-orig\n"), "{body}");
+        drop(d);
+
+        let redraft = r####"[{"id":"sp-re","labels":["spira","draft"],"description":"Redraft of: sp-orig\n","notes":"### Draft: T\n\n## Build\nthe thing"}]"####;
+        let d = install(vec![
+            ("content show sp-re", 0, redraft),
+            ("content show sp-orig", 0, orig),
+            ("content create", 0, "sp-new\n"),
+        ]);
+        assert_eq!(
+            file_as(dir.path(), Some("1"), &["--drafted-by", "sp-re"]),
+            0,
+            "{}",
+            said()
+        );
+        let sent_now = sent(&d);
+        let create = sent_now.iter().find(|a| a[1] == "create").expect("created");
+        let at = create
+            .iter()
+            .position(|a| a == "--external-ref")
+            .expect("ref");
+        assert_eq!(create[at + 1], "github:o/r#7");
+    }
+
+    #[test_id(trbxlxb)]
+    #[test]
+    fn a_redraft_of_a_redraft_names_the_first_origin() {
+        let dir = testkit::TempDir::new("bead-redraft-of-redraft");
+        let mid =
+            r#"[{"id":"sp-mid","labels":["spira","draft"],"description":"Redraft of: sp-orig\n"}]"#;
+        let d = install(vec![
+            ("content show sp-mid", 0, mid),
+            ("content create", 0, "sp-re\n"),
+        ]);
+        let rc = file_as(
+            dir.path(),
+            Some("1"),
+            &["--for", "skuld", "--redraft-of", "sp-mid"],
+        );
+        assert_eq!(rc, 0, "{}", said());
+        let body = created_body(&d);
+        assert!(body.contains("Redraft of: sp-orig\n"), "{body}");
+    }
+
+    #[test_id(tzqtvyn)]
+    #[test]
+    fn a_redraft_of_an_unknown_request_is_refused_naming_it_and_creates_nothing() {
+        let dir = testkit::TempDir::new("bead-redraft-of-unknown");
+        let d = install(vec![("content create", 0, "sp-re\n")]);
+        TEST_SAID.with(|s| s.borrow_mut().clear());
+        let rc = file_as(
+            dir.path(),
+            Some("1"),
+            &["--for", "skuld", "--redraft-of", "sp-nope"],
+        );
+        assert_eq!(rc, 2);
+        assert!(said().contains("sp-nope"), "{}", said());
+        assert!(sent(&d).iter().all(|a| a[1] != "create"));
     }
 
     const DRAFT_REQUEST: &str = r####"[{"id":"sp-req","labels":["spira","draft"],"notes":"### Draft: T\n\n## Build\nthe thing"}]"####;
