@@ -935,7 +935,7 @@ fn judge_reds<R: RoundRunner, O: RoundOps>(
             if said.outcome != Said::Unreached {
                 break (Some(said), what);
             }
-            match rerun_unreached(runner, ops, &red, &said, members, graph.as_ref())? {
+            match rerun_unreached(runner, ops, red, &said, members, graph.as_ref())? {
                 Unreached::Green(tests) => {
                     cleared.extend(flips_with(&tests, &said.diagnosis));
                     break (None, String::new());
