@@ -454,7 +454,7 @@ fn session(pass: &Pass, at: &Looking) -> Result<(), String> {
         .ok_or("work file printed no id")?;
     fact(at, &item, STEWARD_PASS.as_str(), &format!("{marker} {id}"))?;
     for a in pass.amendments.iter().filter(|a| a.text.is_none()) {
-        record(at, &item, &id, &pass.repo, a)?;
+        record(at, &item, id, &pass.repo, a)?;
     }
     Ok(())
 }
