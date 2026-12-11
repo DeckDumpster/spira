@@ -106,9 +106,6 @@ pub struct Settings {
     pub batcher_forge_enable: bool,
     /// The config document conf.sh resolved (`SPIRA_TOML_FILE`).
     pub toml: Option<PathBuf>,
-    /// `SPIRA_ASK_LABEL` (sp-31hjr): the label an operator ask carries — `ask_already_open`'s
-    /// own query, native now (family C).
-    pub ask_label: String,
     /// `SPIRA_NOVERDICT_MAX` (default 3): consecutive same-reason NO_VERDICTs before
     /// `spira_land_noverdict` escalates.
     pub noverdict_max: u32,
@@ -174,7 +171,6 @@ impl Settings {
             batcher_enable: true,
             batcher_forge_enable: true,
             toml: None,
-            ask_label: String::new(),
             noverdict_max: 3,
             noverdict_class_window: 86_400,
             gate_backoff: 300,
