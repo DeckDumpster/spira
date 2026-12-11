@@ -59,6 +59,8 @@ pub trait World {
     fn submitted_at(&self, item: &str) -> Option<i64>;
     fn send_back(&mut self, item: &str, tip: &str, why: &str) -> Result<(), String>;
     fn is_home(&self, repo: &str) -> Result<bool, String>;
+    /// The bead's own `github:` reference, if it has one.
+    fn github_ref(&self, id: &str) -> Result<Option<String>, String>;
     fn file(
         &mut self,
         title: &str,
@@ -66,6 +68,7 @@ pub trait World {
         repo: &str,
         body: &str,
         priority: i64,
+        issue: crate::bd::Issue,
     ) -> Result<String, String>;
     fn set_metadata(&mut self, id: &str, key: &str, value: &str) -> Result<(), String>;
     fn note(&mut self, id: &str, text: &str) -> Result<(), String>;
@@ -138,6 +141,7 @@ pub fn dispatch(request: &str, world: &mut dyn World) -> Result<Option<String>, 
             &repo,
             &pass.body(),
             row.priority,
+            crate::bd::Issue::Unstated,
         )
         .map_err(left)?;
     world
@@ -315,7 +319,7 @@ fn redraft_body(
     title: &str,
     verdict: &Verdict,
     quote: &str,
-    (origin, filed): (&str, &str),
+    filed: &str,
     draft: &str,
 ) -> String {
     let quoted = |text: &str| {
@@ -326,12 +330,19 @@ fn redraft_body(
             .join("\n")
     };
     format!(
-        "{}\n\nThe steward returned the draft \"{title}\" of {request}. Draft it again under that title, answering what it missed.\n\n## What the draft missed\n\n{}\n\nThe words it objects to: \"{quote}\"\n\n## The request as filed\n\n{}\n\n## The returned draft\n\n{}\n",
-        steward::redraft_line(origin),
+        "The steward returned the draft \"{title}\" of {request}. Draft it again under that title, answering what it missed.\n\n## What the draft missed\n\n{}\n\nThe words it objects to: \"{quote}\"\n\n## The request as filed\n\n{}\n\n## The returned draft\n\n{}\n",
         verdict.text,
         filed.trim(),
         quoted(draft)
     )
+}
+
+/// Whether the returned request resolves to a GitHub issue: its own reference, else its first origin's.
+fn has_issue(request: &str, origin: &str, world: &dyn World) -> Result<bool, String> {
+    if world.github_ref(request)?.is_some() {
+        return Ok(true);
+    }
+    Ok(origin != request && world.github_ref(origin)?.is_some())
 }
 
 /// `work verdict`: records one verdict against a draft of the pass's request, or against its
@@ -404,9 +415,13 @@ pub fn verdict(
             &title,
             &verdict,
             said.quote.as_deref().unwrap_or_default(),
-            (&origin, &filed),
+            &filed,
             &draft,
         );
+        let resolves = cannot(
+            &format!("reading the issue of {request}"),
+            has_issue(request, &origin, world),
+        )?;
         let redraft = cannot(
             "filing the redraft request; nothing was recorded",
             world.file(
@@ -415,6 +430,7 @@ pub fn verdict(
                 &pass.repo,
                 &body,
                 row.priority,
+                crate::bd::Issue::Redraft { request, resolves },
             ),
         )?;
         cannot(&format!("{redraft} was filed (do not return it again) but the draft was not declined on {request}"), world.set_metadata(request, &draft_key(DraftMark::Declined, &title), &format!("returned by the steward; redraft requested in {redraft}")))?;
@@ -645,6 +661,10 @@ impl World for Live {
         spira_config::process::cfg("SPIRA_HOME_REPO").map(|h| h == repo)
     }
 
+    fn github_ref(&self, id: &str) -> Result<Option<String>, String> {
+        Ok(crate::bd::external_ref_of(id)?.filter(|r| r.starts_with("github:")))
+    }
+
     fn file(
         &mut self,
         title: &str,
@@ -652,6 +672,7 @@ impl World for Live {
         repo: &str,
         body: &str,
         priority: i64,
+        issue: crate::bd::Issue,
     ) -> Result<String, String> {
         let priority = priority.to_string();
         crate::bd::file_child(
@@ -662,6 +683,7 @@ impl World for Live {
             Some(body),
             None,
             Some(&priority),
+            issue,
         )
     }
 
@@ -734,6 +756,8 @@ mod tests {
         rows: BTreeMap<String, Row>,
         briefed: bool,
         filed: Vec<(String, String, String, String)>,
+        refs: BTreeMap<String, String>,
+        issues: Vec<String>,
         counted: Vec<Counted>,
         priorities: Vec<i64>,
         changed: Vec<String>,
@@ -765,6 +789,9 @@ mod tests {
         fn is_home(&self, _: &str) -> Result<bool, String> {
             Ok(false)
         }
+        fn github_ref(&self, id: &str) -> Result<Option<String>, String> {
+            Ok(self.refs.get(id).cloned())
+        }
         fn file(
             &mut self,
             title: &str,
@@ -772,12 +799,23 @@ mod tests {
             repo: &str,
             body: &str,
             priority: i64,
+            issue: crate::bd::Issue,
         ) -> Result<String, String> {
             let id = format!("sp-new{}", self.filed.len());
             self.priorities.push(priority);
+            self.issues.push(format!("{issue:?}"));
             self.filed
                 .push((title.into(), persona.into(), repo.into(), body.into()));
-            self.rows.insert(id.clone(), row(title, body, ""));
+            let held = match issue {
+                crate::bd::Issue::Redraft { request, .. } => {
+                    let origin = steward::redraft_of(&self.rows[request].description)
+                        .unwrap_or(request)
+                        .to_string();
+                    format!("{}\n\n{body}", steward::redraft_line(&origin))
+                }
+                _ => body.to_string(),
+            };
+            self.rows.insert(id.clone(), row(title, &held, ""));
             Ok(id)
         }
         fn set_metadata(&mut self, id: &str, key: &str, value: &str) -> Result<(), String> {
@@ -1003,8 +1041,13 @@ mod tests {
         assert!(
             body.contains("brief: \"use the helper\"")
                 && body.contains("do both things")
-                && body.contains("> the A thing"),
+                && body.contains("> the A thing")
+                && !body.contains("Redraft of:"),
             "{body}"
+        );
+        assert_eq!(
+            w.issues[1],
+            r#"Redraft { request: "sp-req", resolves: false }"#
         );
         let drafts = ::bead::draft_dispositions(NOTES, &w.rows["sp-req"].metadata);
         assert!(
@@ -1064,9 +1107,42 @@ mod tests {
         say(&mut w, &second, &ret, why).expect("the objected words are not the request's own");
         let again = &w.filed.last().unwrap().3;
         assert!(
-            again.starts_with("Redraft of: sp-req\n") && again.contains("do both things"),
+            !again.contains("Redraft of:") && again.contains("do both things"),
             "{again}"
         );
+        assert_eq!(
+            w.issues.last().unwrap(),
+            r#"Redraft { request: "sp-new1", resolves: false }"#
+        );
+        assert!(w.rows["sp-new3"]
+            .description
+            .starts_with("Redraft of: sp-req\n"));
+    }
+
+    #[test_id(tn052wp)]
+    #[test]
+    fn a_return_of_a_request_with_an_issue_states_no_other_issue() {
+        for holder in ["sp-req", "sp-orig"] {
+            let (mut w, pass) = dispatched();
+            if holder == "sp-orig" {
+                w.rows.get_mut("sp-req").unwrap().description =
+                    "Redraft of: sp-orig\n\nthe request".into();
+                w.rows
+                    .insert("sp-orig".into(), row("Orig", "the request as filed", ""));
+            }
+            w.refs.insert(holder.into(), "github:o/r#7".into());
+            say(
+                &mut w,
+                &pass,
+                &["A", "return", "--quote", "the A thing", "-"],
+                Some("brief: \"use the helper\""),
+            )
+            .unwrap();
+            assert_eq!(
+                w.issues[1], r#"Redraft { request: "sp-req", resolves: true }"#,
+                "{holder}"
+            );
+        }
     }
 
     #[test_id(tu3gzdb)]
