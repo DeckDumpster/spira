@@ -8465,6 +8465,133 @@ fn a_rollback_whose_target_is_not_ready_stays_on_the_target_and_names_why() {
     assert_eq!(p.adapter.readied_shas(), [A]);
 }
 
+/// `A` then `B` activated, B's activation having changed a config key and saved its undo record.
+fn planned_a_then_b_that_changed_a_key() -> (Planned, FakeSystemctl) {
+    let (p, sc) = planned_a_then_a_sound_b();
+    p.release(
+        B,
+        &[("spira/config-delta.toml", "[spira]\nb_only_key = \"b\"\n")],
+    );
+    p.activate(&sc, A).unwrap();
+    p.run(&sc, &FakeNix::default(), |ctx| {
+        activate::activate(ctx, B, Some("hold the line"))
+    })
+    .unwrap();
+    let state = p.w.cfg.state_dir().unwrap();
+    assert!(config_delta::load_undo(&state, B).unwrap().is_some());
+    assert!(activate::read_hotfix(&state).unwrap().is_some());
+    p.adapter.readied.borrow_mut().clear();
+    (p, sc)
+}
+
+fn required_rollback(p: &Planned, sc: &FakeSystemctl) -> Result<String, String> {
+    p.run(sc, &FakeNix::default(), activate::rollback_requiring_ready)
+}
+
+fn records(p: &Planned) -> Value {
+    let state = p.w.cfg.state_dir().unwrap();
+    json!({
+        "history": activate::read_history(&state).unwrap().len(),
+        "hotfix": activate::read_hotfix(&state).unwrap().map(|h| (h.sha, h.reason, h.at)),
+        "retired": config_delta::load_retired(&state),
+        "undo": config_delta::load_undo(&state, B).unwrap().is_some(),
+        "deployed": format!("{:?}", deploy::read_record(&state).unwrap()),
+        "b_state": record_of(p, B).state().map(|s| format!("{s:?}")),
+    })
+}
+
+fn assert_refused_and_retained(
+    p: &Planned,
+    sc: &FakeSystemctl,
+    before: &Value,
+    records_before: &Value,
+    probed: &[&str],
+    e: &str,
+) {
+    assert!(e.contains(A) && e.contains("release rollback"), "{e}");
+    assert!(
+        e.contains(&format!("previous release {B} restored and ready")),
+        "{e}"
+    );
+    assert_eq!(current_of(&p.w), B);
+    assert_eq!(&p.standing(sc, &["web.service"]), before);
+    assert_eq!(&records(p), records_before);
+    assert_eq!(p.adapter.readied_shas(), probed);
+}
+
+#[test_id(tr1q7ke)]
+#[test]
+fn a_required_rollback_whose_target_is_not_ready_restores_the_starting_release_and_keeps_its_records(
+) {
+    let (p, sc) = planned_a_then_b_that_changed_a_key();
+    let before = p.standing(&sc, &["web.service"]);
+    let records_before = records(&p);
+    p.adapter.not_ready(A, "the worker pool is empty");
+
+    let e = required_rollback(&p, &sc).unwrap_err();
+
+    assert!(e.contains("the worker pool is empty"), "{e}");
+    assert_refused_and_retained(&p, &sc, &before, &records_before, &[A, B], &e);
+}
+
+#[test_id(t2d5vnm)]
+#[test]
+fn a_required_rollback_whose_unit_does_not_come_up_restores_the_starting_release_and_names_the_unit(
+) {
+    let (p, sc) = planned_a_then_b_that_changed_a_key();
+    let before = p.standing(&sc, &["web.service"]);
+    let records_before = records(&p);
+    sc.slow_starts.borrow_mut().insert("web.service".into(), 1);
+
+    let e = required_rollback(&p, &sc).unwrap_err();
+
+    assert!(
+        e.contains("web.service") && e.contains("did not come up"),
+        "{e}"
+    );
+    assert_refused_and_retained(&p, &sc, &before, &records_before, &[B], &e);
+}
+
+#[test_id(tk8w3zc)]
+#[test]
+fn a_required_rollback_retried_once_the_target_is_ready_stands_and_pops_the_history() {
+    let (p, sc) = planned_a_then_b_that_changed_a_key();
+    p.adapter.not_ready(A, "the worker pool is empty");
+    required_rollback(&p, &sc).unwrap_err();
+    p.adapter.verdicts.borrow_mut().remove(A);
+
+    let sha = required_rollback(&p, &sc).unwrap();
+
+    let state = p.w.cfg.state_dir().unwrap();
+    assert_eq!(activate::read_hotfix(&state).unwrap(), None);
+    assert_eq!(sha, A);
+    assert_eq!(current_of(&p.w), A);
+    assert_eq!(activate::read_history(&state).unwrap().len(), 1);
+    assert!(config_delta::load_undo(&state, B).unwrap().is_none());
+    let config = fs::read_to_string(p.w.cfg.toml_spec().unwrap()).unwrap();
+    assert!(!config.contains("b_only_key"), "{config}");
+}
+
+#[test_id(tz6b0hu)]
+#[test]
+fn a_required_rollback_with_no_adapter_and_units_up_behaves_as_a_plain_rollback() {
+    let (mut p, sc) = planned_a_then_a_sound_b();
+    p.w.cfg.deploy_adapter.clear();
+    p.activate(&sc, A).unwrap();
+    p.activate(&sc, B).unwrap();
+
+    let sha = required_rollback(&p, &sc).unwrap();
+
+    assert_eq!(sha, A);
+    assert_eq!(current_of(&p.w), A);
+    assert_eq!(
+        activate::read_history(&p.w.cfg.state_dir().unwrap())
+            .unwrap()
+            .len(),
+        1
+    );
+}
+
 #[test_id(toihmki)]
 #[test]
 fn release_status_json_prints_both_outcomes_of_a_failed_activation_as_fields() {

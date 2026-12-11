@@ -22,7 +22,7 @@ const USAGE: &str = "usage:
   release verify <sha> [--no-pre-activate]
   release config-stage <tree>   (prints SPIRA_TOML with <tree>'s config delta applied; the layers stay in a scratch dir)
   release activate <sha> [--hotfix <reason>] [--repo R] [--landed-ref REF] [--settle SECS] [--read-limit-ms MS] [--warm-wait SECS]
-  release rollback [--repo R] [--settle SECS]
+  release rollback [--require-ready] [--repo R] [--settle SECS]   (--require-ready: stand only on a target that comes up and is ready, else restore the starting release and exit 1)
   release prune [--keep N]
   release status [--json]
   release activating   (prints `none`, or the running activation's sha and the units it waits on, as JSON)
@@ -41,6 +41,7 @@ struct Args {
     target_dir: Option<PathBuf>,
     bin_dir: Option<PathBuf>,
     hotfix: Option<String>,
+    require_ready: bool,
     landed_ref: String,
     settle: Duration,
     steady: Duration,
@@ -62,6 +63,7 @@ fn parse(argv: &[String]) -> Result<Args, String> {
         target_dir: None,
         bin_dir: None,
         hotfix: None,
+        require_ready: false,
         landed_ref: "local/main".into(),
         settle: Duration::from_secs(3),
         steady: Duration::from_millis(3000),
@@ -119,6 +121,7 @@ fn parse(argv: &[String]) -> Result<Args, String> {
                 )
             }
             "--no-pre-activate" => a.pre_activate = false,
+            "--require-ready" => a.require_ready = true,
             "--dry-run" => a.dry_run = true,
             "--skip-restart" => a.skip_restart = true,
             "--json" => a.json = true,
@@ -715,6 +718,9 @@ fn run(argv: &[String]) -> Result<(), (u8, String)> {
             };
             if cmd == "activate" {
                 want(1)?;
+                if a.require_ready {
+                    return Err(usage_err("--require-ready belongs to `release rollback`; activation always undoes an unready release".into()));
+                }
                 if activate::current(&cfg).as_deref() != Some(rest[0].as_str()) {
                     record(
                         &cfg,
@@ -744,7 +750,11 @@ fn run(argv: &[String]) -> Result<(), (u8, String)> {
             } else {
                 want(0)?;
                 let from = activate::current(&cfg);
-                let sha = activate::rollback(&ctx).map_err(fail)?;
+                let sha = match a.require_ready {
+                    true => activate::rollback_requiring_ready(&ctx),
+                    false => activate::rollback(&ctx),
+                }
+                .map_err(fail)?;
                 if let Some(from) = from {
                     record(
                         &cfg,
