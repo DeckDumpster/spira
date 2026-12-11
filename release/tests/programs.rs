@@ -238,8 +238,7 @@ fn a_program_that_answers_after_the_old_five_second_budget_is_accepted_once_it_a
         });
         let started = std::time::Instant::now(); // clock-safe: stands past the old 5 s answer budget
         while started.elapsed() <= Duration::from_secs(5) {
-            // waits-on: the budget the program is held past; cap 5s
-            std::thread::sleep(Duration::from_millis(50));
+            std::thread::sleep(Duration::from_millis(50)); // clock-safe: stands past the old 5 s budget, capped at 5 s
         }
         std::fs::write(&release, "").unwrap();
         check.join().unwrap()
