@@ -84,14 +84,14 @@ fn install() -> RawFd {
 }
 
 fn link(pid: u32, what: &str) -> Option<String> {
-    std::fs::read_link(format!("/proc/{pid}/{what}"))
+    std::fs::read_link(format!("{}/{pid}/{what}", system_paths::PROC))
         .ok()
         .map(|p| p.display().to_string())
 }
 
 fn string_at(pid: u32, at: u64) -> Option<String> {
     use std::os::unix::fs::FileExt;
-    let mem = std::fs::File::open(format!("/proc/{pid}/mem")).ok()?;
+    let mem = std::fs::File::open(format!("{}/{pid}/mem", system_paths::PROC)).ok()?;
     let mut buf = vec![0u8; 4096];
     let n = mem.read_at(&mut buf, at).ok()?;
     let end = buf[..n].iter().position(|b| *b == 0)?;
@@ -176,7 +176,7 @@ fn path_calls_of(work: impl FnOnce() + Send + 'static) -> Vec<String> {
     // The listener ends with the filtered threads; give the supervisor its last notifications.
     let seen = seen.lock().unwrap();
     seen.iter()
-        .filter(|p| !p.starts_with("/proc/") && !is_database_file(p))
+        .filter(|p| !p.starts_with(&format!("{}/", system_paths::PROC)) && !is_database_file(p))
         .cloned()
         .collect()
 }
