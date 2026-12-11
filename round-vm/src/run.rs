@@ -860,11 +860,16 @@ mkdir -p "$CARGO_HOME/bin"
 have="$("$CARGO_HOME/bin/rustc" --version 2>/dev/null | cut -d' ' -f2)"
 # The image's toolchain must carry every component the tree declares; one it lacks is installed here.
 host="$("$CARGO_HOME/bin/rustc" -vV 2>/dev/null | sed -n 's/^host: //p')"
-installed="$(RUSTUP_HOME="$CARGO_HOME/rustup" rustup component list --installed --toolchain "$toolchain" 2>/dev/null || true)"
 lacks=""
-for c in $components; do
-    printf '%s\n' "$installed" | grep -qxF -e "$c" -e "$c-$host" || lacks="$lacks $c"
-done
+if command -v rustup >/dev/null 2>&1; then
+    if installed="$(RUSTUP_HOME="$CARGO_HOME/rustup" rustup component list --installed --toolchain "$toolchain" 2>/dev/null)"; then
+        for c in $components; do
+            printf '%s\n' "$installed" | grep -qxF -e "$c" -e "$c-$host" || lacks="$lacks $c"
+        done
+    else
+        lacks=" $components"
+    fi
+fi
 if [ -n "$toolchain" ] && { [ "$have" != "$toolchain" ] || [ -n "$lacks" ]; }; then
     echo "round-vm: round toolchain $toolchain (installed at round time; the image has ${have:-none})" >&2
     export RUSTUP_HOME="$CARGO_HOME/rustup"
@@ -7931,8 +7936,8 @@ mod tests {
                     "{name}: a right rustc with a missing component installs"
                 );
                 assert!(
-                    script.contains("rustup component list --installed --toolchain \"$toolchain\""),
-                    "{name}: the toolchain says what it has"
+                    script.contains("if command -v rustup >/dev/null 2>&1; then\n    if installed=\"$(RUSTUP_HOME=\"$CARGO_HOME/rustup\" rustup component list --installed --toolchain \"$toolchain\" 2>/dev/null)\"; then"),
+                    "{name}: only a rustup that is there is asked what the toolchain has, and its failure is not read as an answer"
                 );
                 assert!(
                     script.contains("grep -qxF -e \"$c\" -e \"$c-$host\" || lacks="),
