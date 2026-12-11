@@ -183,9 +183,10 @@ different release still loads:
 - A field no registry file declares is ignored with "not known to this release".
 - An enum value this release does not know is set aside; the reader that needs it refuses later.
 
-`validate_strict`, used by the CLI for a document on standard input, adds three rules: `id_prefix` is set
-whenever `[spira]` sets anything; the roster of personas covers the labels each partitioning persona needs;
-and every rostered persona declares a model. `load_strict` applies the first of them to a file.
+Three strict rules: `id_prefix` is set whenever `[spira]` sets anything; the roster of personas covers the
+labels each partitioning persona needs; and every rostered persona declares a model. `validate_strict`
+applies them to a document on standard input; `load_strict` and the `validate` verb on a file, or on the
+config `SPIRA_TOML` names, apply them to the layers merged (`require_file_strict`).
 
 The library calls accept a partial document. The `validate` verb does not: it refuses, one line per key, every
 key that resolution would refuse as not declared (`resolve::undeclared_refusals`).
