@@ -86,7 +86,7 @@ fn tmp_path(path: &Path) -> PathBuf {
 }
 
 /// Rewrite `path` without the rows stamped before `cutoff` (epoch seconds). A row whose `ts`
-/// cannot be read is kept. Nothing is touched when no row is old enough.
+/// cannot be read is kept. Nothing is written, not even the temp file, when no row is old enough.
 pub fn prune_file(path: &Path, cutoff: u64) -> Result<Pruned, String> {
     let err = |e: std::io::Error| format!("{}: {e}", path.display());
     let src = match File::open(path) {
@@ -95,6 +95,25 @@ pub fn prune_file(path: &Path, cutoff: u64) -> Result<Pruned, String> {
         Err(e) => return Err(err(e)),
     };
     let ino = src.metadata().map_err(err)?.ino();
+    let src = {
+        let mut rd = BufReader::with_capacity(1 << 20, src);
+        let mut line = Vec::new();
+        let mut kept = 0;
+        loop {
+            line.clear();
+            let n = rd.read_until(b'\n', &mut line).map_err(err)?;
+            if n == 0 || line.last() != Some(&b'\n') {
+                return Ok(Pruned { kept, dropped: 0 });
+            }
+            if row_epoch(&line).is_some_and(|t| t < cutoff) {
+                break;
+            }
+            kept += 1;
+        }
+        let mut f = rd.into_inner();
+        f.seek(SeekFrom::Start(0)).map_err(err)?;
+        f
+    };
     let tmp = tmp_path(path);
     let result = (|| -> Result<Pruned, String> {
         let mut out = File::create(&tmp).map_err(err)?;
@@ -266,6 +285,39 @@ mod tests {
             prune_file(&t.path().join("tsd/none.jsonl"), 0).unwrap(),
             Pruned::default()
         );
+    }
+
+    #[test_id(ttqe2k9)]
+    #[test]
+    fn a_prune_that_drops_nothing_writes_nothing() {
+        let t = testkit::TempDir::new("tsd-prune-nowrite");
+        let p = crate::family_path(t.path(), "f");
+        crate::append_line(&p, &row(1, 1)).unwrap();
+        crate::append_line(&p, "{\"no_ts\":true}").unwrap();
+        let dir = p.parent().unwrap().to_path_buf();
+        let (file_before, dir_before) = (
+            std::fs::metadata(&p).unwrap().modified().unwrap(),
+            std::fs::metadata(&dir).unwrap().modified().unwrap(),
+        );
+        let bytes = std::fs::read(&p).unwrap();
+        let s = prune_file(&p, NOW - 30 * DAY).unwrap();
+        assert_eq!(
+            s,
+            Pruned {
+                kept: 2,
+                dropped: 0
+            }
+        );
+        assert_eq!(std::fs::read(&p).unwrap(), bytes);
+        assert_eq!(
+            std::fs::metadata(&p).unwrap().modified().unwrap(),
+            file_before
+        );
+        assert_eq!(
+            std::fs::metadata(&dir).unwrap().modified().unwrap(),
+            dir_before
+        );
+        assert!(!tmp_path(&p).exists());
     }
 
     #[test_id(tr97w43)]

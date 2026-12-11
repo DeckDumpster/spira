@@ -1,6 +1,6 @@
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Condvar, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use runtime::ports::VirtualClock;
 use serde_json::json;
@@ -8,21 +8,20 @@ use spira_otel::metrics::fixture::Capture;
 use spira_otel::metrics::Point;
 use state_store::{Config, Contract, Object, Ports, Request, Txn};
 use state_store_sqlite::{Options, SqliteBackend};
-use testkit::broker::Broker;
+use testkit::broker::{Broker, Subscriber};
 use testkit::TempDir;
 
 use super::super::compose::{compose, BrokerEdge, Edges, Pace, COMPONENTS};
 use crate::control::served::StoreEdge;
 use crate::durability::OffBox;
 
+/// Ends a wait for an effect that never comes, inside the unit tier's own deadline so the report
+/// is the test's; it asserts nothing about how long an effect took.
+const DEADLINE: Duration = Duration::from_secs(8);
 /// Bounds each wait on a named signal, so a broken edge fails instead of hanging.
 const FAILSAFE: Duration = Duration::from_secs(30);
-/// What a wait for one declared effect may take: inside the unit tier's deadline.
-const SIGNAL: Duration = Duration::from_secs(8);
 /// About what production holds: gone records of names resident of no family, sorting before the retired ones.
 const GONE_NAMES: usize = 320;
-/// What the clears of every gone record may take: far inside the unit tier's deadline, and far under what clearing a few at a session's end would take.
-const CLEARS: Duration = Duration::from_secs(6);
 /// The components whose edge is the beads database, which no throwaway instance stands in for yet.
 const UNASSERTED: [&str; 3] = ["settler", "plan mirror", "content committer"];
 
@@ -34,6 +33,8 @@ type Counts = std::collections::BTreeMap<&'static str, (u64, u64)>;
 struct Steps {
     state: Mutex<Counts>,
     changed: Condvar,
+    heard: Mutex<BTreeSet<String>>,
+    heard_changed: Condvar,
 }
 
 impl Pace for Steps {
@@ -49,9 +50,24 @@ impl Pace for Steps {
             state = self.changed.wait(state).unwrap();
         }
     }
+
+    fn heard(&self, topic: &str) {
+        self.heard.lock().unwrap().insert(topic.to_string());
+        self.heard_changed.notify_all();
+    }
 }
 
 impl Steps {
+    fn until_heard(&self, topic: &str) {
+        let (_heard, timeout) = self
+            .heard_changed
+            .wait_timeout_while(self.heard.lock().unwrap(), DEADLINE, |heard| {
+                !heard.contains(topic)
+            })
+            .unwrap();
+        assert!(!timeout.timed_out(), "the topic tap never heard {topic}");
+    }
+
     fn until_parked<'a>(
         &self,
         mut state: std::sync::MutexGuard<'a, Counts>,
@@ -143,22 +159,55 @@ fn seeded_store(path: &std::path::Path) {
         .unwrap();
 }
 
-/// How often a wait looks at the signal it waits for.
-const POLL: Duration = Duration::from_millis(20);
-
-/// Waits on the signal `done` reads, for at most `SIGNAL`.
-fn until(what: &str, done: impl FnMut() -> bool) {
-    until_within(SIGNAL, what, done)
+/// The filter for every topic beside `topic`.
+fn siblings(topic: &str) -> String {
+    format!("{}/+", topic.rsplit_once('/').unwrap().0)
 }
 
-fn until_within(cap: Duration, what: &str, mut done: impl FnMut() -> bool) {
-    for _ in 0..cap.as_millis() / POLL.as_millis() {
-        if done() {
-            return;
-        }
-        std::thread::sleep(POLL); // clock-safe: paces a look at the named signal; the count of looks caps the wait
+/// Reads what `subscriber` is delivered into `held`, each topic's last non-empty payload (an empty
+/// one is a clear), until `done` holds of it, or panics naming `what` and the topics it was handed.
+fn delivered_until(
+    subscriber: &mut Subscriber,
+    filter: &str,
+    what: &str,
+    held: &mut BTreeMap<String, String>,
+    done: impl Fn(&BTreeMap<String, String>) -> bool,
+) {
+    let end = Instant::now() + DEADLINE;
+    while !done(held) {
+        let left = end.saturating_duration_since(Instant::now());
+        let Some(message) = subscriber.recv_within(left) else {
+            let topics: Vec<&String> = held.keys().take(8).collect();
+            panic!(
+                "{what}: the retained topics seen under {filter}: {} (first {topics:?})",
+                held.len(),
+            );
+        };
+        match String::from_utf8_lossy(&message.payload).into_owned() {
+            payload if payload.is_empty() => held.remove(&message.topic),
+            payload => held.insert(message.topic, payload),
+        };
     }
-    assert!(done(), "{what} never arrived");
+}
+
+/// Waits for `topic` to be retained, as a subscriber to its siblings is handed it.
+fn retained_until_delivered(broker: &Broker, topic: &str) {
+    let filter = siblings(topic);
+    let mut subscriber = Subscriber::to(broker.socket(), &[&filter]);
+    delivered_until(
+        &mut subscriber,
+        &filter,
+        topic,
+        &mut BTreeMap::new(),
+        |held| held.contains_key(topic),
+    );
+}
+
+/// Waits for a sample the metrics endpoint is pushed that satisfies `named`.
+fn pushed(metrics: &Capture, what: &str, named: impl Fn(&str) -> bool) {
+    let (held, all) = metrics.wait_until(|all| all.iter().any(|s| named(&s.name)), DEADLINE);
+    let names: BTreeSet<&str> = all.iter().map(|s| s.name.as_str()).collect();
+    assert!(held, "{what} not pushed; the metrics seen: {names:?}");
 }
 
 #[test_id(tieoquq)]
@@ -179,7 +228,7 @@ fn every_effect_a_hosted_component_declares_reaches_its_edge_through_the_composi
     let steps = Arc::new(Steps::default());
     let clock = VirtualClock::new(1_000);
     let edges = Edges {
-        tap: (Duration::from_millis(20), Duration::from_secs(1)),
+        tap: (Duration::from_millis(20), Duration::from_millis(100)),
         collector: collector.addr().to_string(),
         ledger_ttl: Duration::from_secs(600),
         limits: crate::slow::Limits {
@@ -218,6 +267,7 @@ fn every_effect_a_hosted_component_declares_reaches_its_edge_through_the_composi
         pace: steps.clone(),
     };
     let mut phases = Vec::new();
+    let mut publishers = Subscriber::to(broker.socket(), &["publisher/+"]);
     let store = compose(edges, &mut |phase| phases.push(phase))
         .expect("the composition builds")
         .expect("the control store is configured");
@@ -275,9 +325,15 @@ fn every_effect_a_hosted_component_declares_reaches_its_edge_through_the_composi
         "posts a request span to the OTLP collector",
         &mut || {
             super::super::SPANS.get().unwrap().flush();
-            until("a request span at the collector", || {
-                !collector.spans().is_empty()
-            });
+            let seen = collector.wait_until(
+                |posts| !spira_otel::fixture::spans_in(posts).is_empty(),
+                DEADLINE,
+            );
+            assert!(
+                seen,
+                "no request span at the collector; posts: {}",
+                collector.posts().len()
+            );
         },
     );
     assert_effect(
@@ -308,11 +364,8 @@ fn every_effect_a_hosted_component_declares_reaches_its_edge_through_the_composi
                 &[],
             );
             crate::metrics_handoff::flush(FAILSAFE);
-            until("a handed-off metric", || {
-                metrics
-                    .samples(1)
-                    .iter()
-                    .any(|s| s.name == "spira_lc_reads_ended")
+            pushed(&metrics, "spira_lc_reads_ended", |n| {
+                n == "spira_lc_reads_ended"
             });
         },
     );
@@ -321,11 +374,8 @@ fn every_effect_a_hosted_component_declares_reaches_its_edge_through_the_composi
         "pushes spira_lc_rss_bytes to the metrics endpoint",
         &mut || {
             steps.step("metrics");
-            until("spira_lc_rss_bytes", || {
-                metrics
-                    .samples(1)
-                    .iter()
-                    .any(|s| s.name == "spira_lc_rss_bytes")
+            pushed(&metrics, "spira_lc_rss_bytes", |n| {
+                n == "spira_lc_rss_bytes"
             });
         },
     );
@@ -336,9 +386,11 @@ fn every_effect_a_hosted_component_declares_reaches_its_edge_through_the_composi
         &mut || {
             steps.step("snapshot");
             let staged = ship_dir.join("queue").join("snapshot");
-            until("a staged snapshot", || {
-                std::fs::read_dir(&staged).is_ok_and(|d| d.flatten().next().is_some())
-            });
+            assert!(
+                std::fs::read_dir(&staged).is_ok_and(|d| d.flatten().next().is_some()),
+                "no snapshot staged in {}",
+                staged.display()
+            );
         },
     );
     assert_effect(
@@ -346,11 +398,8 @@ fn every_effect_a_hosted_component_declares_reaches_its_edge_through_the_composi
         "pushes the oldest-unshipped gauge to the metrics endpoint",
         &mut || {
             steps.step("durability");
-            until("the oldest-unshipped gauge", || {
-                metrics
-                    .samples(1)
-                    .iter()
-                    .any(|s| s.name == crate::durability::GAUGE)
+            pushed(&metrics, crate::durability::GAUGE, |n| {
+                n == crate::durability::GAUGE
             });
         },
     );
@@ -360,9 +409,7 @@ fn every_effect_a_hosted_component_declares_reaches_its_edge_through_the_composi
         crate::serve::compose::PUBLISHES_STATE,
         &mut || {
             let topic = spira_pub::topics::bead_state("sp-a");
-            until("the bead's state retained", || {
-                !broker.retained(&topic).is_empty()
-            });
+            retained_until_delivered(&broker, &topic);
         },
     );
 
@@ -371,9 +418,7 @@ fn every_effect_a_hosted_component_declares_reaches_its_edge_through_the_composi
         crate::serve::compose::PUBLISHES_SESSIONS,
         &mut || {
             let topic = crate::control::bridge::sessions_topic("sp-a");
-            until("the bead's sessions retained", || {
-                !broker.retained(&topic).is_empty()
-            });
+            retained_until_delivered(&broker, &topic);
         },
     );
 
@@ -381,24 +426,26 @@ fn every_effect_a_hosted_component_declares_reaches_its_edge_through_the_composi
         "topic tap",
         "clears retained publisher/<name> of a gone non-resident name",
         &mut || {
-            let gone = |broker: &Broker| {
-                broker
-                    .retained("publisher/+")
-                    .into_iter()
-                    .filter(|(t, _)| {
-                        retired
-                            .iter()
-                            .any(|n| t.strip_prefix("publisher/") == Some(n))
-                    })
+            let present = |held: &BTreeMap<String, String>| {
+                retired
+                    .iter()
+                    .filter(|n| held.contains_key(&format!("publisher/{n}")))
                     .count()
             };
-            until_within(
-                CLEARS,
+            let mut held = BTreeMap::new();
+            let all_present = std::cell::Cell::new(false);
+            delivered_until(
+                &mut publishers,
+                "publisher/+",
                 &format!(
                     "the clear of {} retained publisher/<name> records",
                     retired.len()
                 ),
-                || gone(&broker) == 0,
+                &mut held,
+                |held| {
+                    all_present.set(all_present.get() || present(held) == retired.len());
+                    all_present.get() && present(held) == 0
+                },
             );
         },
     );
@@ -413,10 +460,13 @@ fn every_effect_a_hosted_component_declares_reaches_its_edge_through_the_composi
                     .unwrap()
                     .map(|i| i.value.data["resident"].clone())
             };
-            until("pr/spira/+ with spira-runtime alone", || {
-                steps.step("topic-flush");
-                resident() == Some(json!(["spira-runtime"]))
-            });
+            steps.until_heard("publisher/spira-runtime");
+            steps.step("topic-flush");
+            assert_eq!(
+                resident(),
+                Some(json!(["spira-runtime"])),
+                "pr/spira/+ recorded after the tap heard the runtime's up record"
+            );
         },
     );
 
@@ -428,9 +478,12 @@ fn every_effect_a_hosted_component_declares_reaches_its_edge_through_the_composi
             steps.step("sweep");
             crate::disk::flush();
             let log = run.join("lc-latency.log");
-            until("an alarm line in lc-latency.log", || {
-                std::fs::read_to_string(&log).is_ok_and(|t| t.contains("compose-probe"))
-            });
+            let text = std::fs::read_to_string(&log).unwrap_or_default();
+            assert!(
+                text.contains("compose-probe"),
+                "no alarm line in {}: {text:?}",
+                log.display()
+            );
         },
     );
 

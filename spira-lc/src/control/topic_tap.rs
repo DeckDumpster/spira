@@ -493,6 +493,8 @@ fn start<B: Backend + Send + Sync + 'static>(
                 {
                     registry.heard_presence(name, &p.payload, heard_now.contract().wall_ms());
                 }
+                drop(registry);
+                beat.pace.heard(&topic);
             })
         }),
     )
