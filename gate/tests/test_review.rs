@@ -187,6 +187,7 @@ impl Deps for Fake {
         _prompt: &str,
         input: &str,
         cutoff: Duration,
+        _tree: &gate::test_review::Tree,
     ) -> Result<String, String> {
         self.seen
             .borrow_mut()
@@ -471,28 +472,26 @@ fn an_item_with_no_landing_or_branch_is_named_and_the_others_are_still_reviewed(
 
 #[test_id(t61yiti)]
 #[test]
-fn the_real_session_gives_the_agent_the_pack_on_stdin_and_no_tool_and_reads_its_result() {
+fn the_real_session_gives_the_agent_the_pack_on_stdin_and_the_four_tools_and_reads_its_result() {
     let dir = TempDir::new("test-review-agent");
     let agent = dir.path().join("agent");
     testkit::write_exe(
         &agent,
         "#!/bin/sh\nargs=\"$*\"\nin=$(cat)\ncase \"$args\" in *'--tools '*) ;; *) exit 8;; esac\nprintf '{\"result\":\"VERDICT: clean\\\\nNOTE: read %s\"}' \"$in\"\n",
     );
+    let tree = gate::test_review::Tree {
+        root: dir.path(),
+        rev: "abc",
+    };
+    let argv = gate::test_review::session::argv("m", "the rune", "gate-bin", &tree);
     let got = gate::test_review::session::ask(
         agent.to_str().unwrap(),
-        "m",
-        "the rune",
+        &argv,
         "THE-PACK",
         Duration::from_secs(30),
     )
     .unwrap();
     assert!(got.contains("NOTE: read THE-PACK"), "{got}");
-    let argv = gate::test_review::session::argv("m", "p");
-    let at = argv.iter().position(|a| a == "--tools").unwrap();
-    assert_eq!(argv[at + 1], "");
-    assert!(!argv
-        .iter()
-        .any(|a| a.contains("allowedTools") || a.contains("Bash")));
 }
 
 #[test_id(t24og9x)]
@@ -509,8 +508,7 @@ fn the_real_session_past_its_cutoff_is_ended_and_gives_no_answer() {
     );
     let e = gate::test_review::session::ask(
         agent.to_str().unwrap(),
-        "m",
-        "p",
+        &[],
         "pack",
         Duration::from_secs(1),
     )

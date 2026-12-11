@@ -9,6 +9,7 @@
 #[cfg(test)]
 #[macro_use]
 extern crate spira_test_id;
+pub mod bias;
 pub mod checkpoint;
 pub mod clock;
 pub mod cutover;

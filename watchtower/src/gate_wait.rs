@@ -75,12 +75,13 @@ pub fn compute(gate_log_text: &str, now: i64, window_s: i64) -> GateWait {
 }
 
 pub struct Silence {
-    /// Each unclaimed inbox job past the window: bead, repo, seconds waited; longest wait first.
+    /// Each inbox job the worker could have started for longer than the window: bead, repo,
+    /// seconds since it was queued; longest wait first.
     pub waiting: Vec<(String, String, i64)>,
     pub last_gate: Option<String>,
+    pub host_round_open: bool,
 }
 
-/// The newest timestamp in `gate.log`, for the alarm body only; it decides nothing.
 /// The epoch second of every timestamped row of the log.
 pub fn row_times(gate_log_text: &str) -> Vec<i64> {
     gate_log_text
@@ -91,6 +92,7 @@ pub fn row_times(gate_log_text: &str) -> Vec<i64> {
         .collect()
 }
 
+/// The newest timestamp in `gate.log`, for the alarm body only; it decides nothing.
 pub fn last_gate(gate_log_text: &str) -> Option<String> {
     gate_log_text
         .lines()
@@ -100,31 +102,52 @@ pub fn last_gate(gate_log_text: &str) -> Option<String> {
         .map(str::to_string)
 }
 
-/// A job has sat in the gate queue's inbox, unclaimed, for longer than the window. A claimed
-/// job is being gated, and an item with no job was taken by a round or is not queued yet.
+/// What the gate worker's pass would see, as far as holding a job back goes.
+pub struct Hold<'a> {
+    pub host_round_open: bool,
+    /// When the newest host round ended: a job it held back has been startable only since.
+    pub released_at: Option<i64>,
+    /// The worker's own rule, asked with a job's `express`.
+    pub startable: &'a dyn Fn(bool) -> bool,
+}
+
+/// The gate is silent when an inbox job the worker could start has waited so for longer than the
+/// window, with no gate claimed (a claimed job exists) and none finished (a `gate.log` row)
+/// inside it.
 pub fn silence(
     pending: &[(landing_pass::gateq::Where, landing_pass::gateq::Job)],
-    last_gate: Option<String>,
+    gate_log_text: &str,
+    hold: &Hold,
     now: i64,
     window_s: i64,
 ) -> Option<Silence> {
+    use landing_pass::gateq::Where;
+    if pending.iter().any(|(w, _)| matches!(w, Where::Claimed)) {
+        return None;
+    }
+    if row_times(gate_log_text).iter().any(|t| *t > now - window_s) {
+        return None;
+    }
     let mut waiting: Vec<(String, String, i64)> = pending
         .iter()
-        .filter(|(w, _)| matches!(w, landing_pass::gateq::Where::Inbox))
-        .map(|(_, j)| {
-            (
-                j.bead.clone(),
-                j.repo.clone(),
-                now - (j.queued / 1_000_000_000) as i64,
-            )
+        .filter(|(w, j)| matches!(w, Where::Inbox) && (hold.startable)(j.express))
+        .filter_map(|(_, j)| {
+            let queued = (j.queued / 1_000_000_000) as i64;
+            let held_until = if j.express { None } else { hold.released_at };
+            let startable_since = queued.max(held_until.unwrap_or(queued));
+            (now - startable_since > window_s)
+                .then(|| (j.bead.clone(), j.repo.clone(), now - queued))
         })
-        .filter(|(_, _, waited)| *waited > window_s)
         .collect();
     if waiting.is_empty() {
         return None;
     }
     waiting.sort_by(|a, b| b.2.cmp(&a.2).then_with(|| a.0.cmp(&b.0)));
-    Some(Silence { waiting, last_gate })
+    Some(Silence {
+        waiting,
+        last_gate: last_gate(gate_log_text),
+        host_round_open: hold.host_round_open,
+    })
 }
 
 /// The gates in the window that carry a test clock, sorted.

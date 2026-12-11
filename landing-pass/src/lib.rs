@@ -22,6 +22,7 @@ pub mod real;
 pub mod records;
 mod ref_moves;
 pub mod report;
+pub mod review;
 pub mod seam;
 pub mod signals;
 pub mod steward;

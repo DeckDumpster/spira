@@ -74,6 +74,28 @@ plan_of() {
     [ "${#PLAN[@]}" -gt 0 ] || { echo "metrics-ready: the launcher ran no container for $1:" >&2; cat "$work/plan.out" >&2; return 1; }
 }
 
+# Docker: the collector reads a 0644 copy of its config (the daemon's uid cannot open a private tree's file),
+# and writable service data is container-managed tmpfs, so no container writes under $work.
+docker_args() {
+    local out=() v rest
+    while [ $# -gt 0 ]; do
+        if [ "$1" = -v ]; then
+            v="$2" rest="${2#*:}"
+            case "$rest" in
+                /etc/otelcol/config.yaml:ro)
+                    mkdir -m 700 "$work/config" && cp "${v%%:*}" "$work/config/collector.yaml" && chmod 644 "$work/config/collector.yaml" || return 1
+                    v="$work/config/collector.yaml:$rest" ;;
+                *:*) ;;
+                /*) case "$v" in "$work"/data/*) out+=(--tmpfs "$rest"); shift 2; continue ;; esac; return 1 ;;
+            esac
+            out+=(-v "$v"); shift 2; continue
+        fi
+        case "$1" in --mount|--mount=*|--volume|--volume=*|-v?*) return 1 ;; esac
+        out+=("$1"); shift
+    done
+    args=("${out[@]}")
+}
+
 failed=0 passed=0 unrunnable=0
 for part in "${PARTS[@]}"; do
     plan_of "$part" || { failed=$((failed + 1)); continue; }
@@ -106,6 +128,10 @@ for part in "${PARTS[@]}"; do
     if [ "$part" = grafana ]; then
         plugins="$(. "$TREE/spira/metrics/stack.env" && ctr_grafana_plugin_dir metrics-ready "$VL_PLUGIN")" || { unrunnable=$((unrunnable + 1)); continue; }
         [ -z "$plugins" ] || args=(-v "$plugins:/var/lib/grafana/plugins:ro" "${args[@]}")
+    fi
+    if [ "$CTR_BACKEND" = docker ]; then
+        rm -rf "$work/config"
+        docker_args "${args[@]}" || { failed=$((failed + 1)); echo "metrics-ready: $unit: could not stage its Docker arguments" >&2; continue; }
     fi
     found=0
     # waits-on: the container's output, line by line; capped by $LIMIT through timeout on the attached podman

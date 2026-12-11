@@ -43,7 +43,7 @@ mod tests {
     #[test_id(tkkpdhx)]
     #[test]
     fn it_raises_one_alarm_at_its_threshold_and_none_one_step_below() {
-        let at = wake_at(&SweepData { gate_read: true, gate_silence: Some(Silence { waiting: vec![("sp-a".into(), "repo".into(), 3601)], last_gate: None }), ..readings(NOW_MS) }, &Carry::default(), NOW_MS);
+        let at = wake_at(&SweepData { gate_read: true, gate_silence: Some(Silence { waiting: vec![("sp-a".into(), "repo".into(), 3601)], last_gate: None, host_round_open: false }), ..readings(NOW_MS) }, &Carry::default(), NOW_MS);
         assert_eq!(alarms(&at).len(), 1, "{:?}", at.effects);
         let below = wake_at(&SweepData { gate_read: true, gate_silence: None, ..readings(NOW_MS) }, &Carry::default(), NOW_MS);
         assert!(alarms(&below).is_empty(), "{:?}", below.effects);
@@ -52,7 +52,7 @@ mod tests {
     #[test_id(tsnn0of)]
     #[test]
     fn it_files_the_alarm_under_the_configured_database_and_repository() {
-        let at = wake_at(&SweepData { gate_read: true, gate_silence: Some(Silence { waiting: vec![("sp-a".into(), "repo".into(), 3601)], last_gate: None }), ..readings(NOW_MS) }, &Carry::default(), NOW_MS);
+        let at = wake_at(&SweepData { gate_read: true, gate_silence: Some(Silence { waiting: vec![("sp-a".into(), "repo".into(), 3601)], last_gate: None, host_round_open: false }), ..readings(NOW_MS) }, &Carry::default(), NOW_MS);
         let f = &alarms(&at)[0];
         assert_eq!((f.db.as_str(), f.repo.as_str()), ("db-under-test", "repo-under-test"));
     }
@@ -60,7 +60,7 @@ mod tests {
     #[test_id(t25mswf)]
     #[test]
     fn it_clears_the_held_alarm_once_the_reading_returns_below_its_threshold() {
-        let raised = wake_at(&SweepData { gate_read: true, gate_silence: Some(Silence { waiting: vec![("sp-a".into(), "repo".into(), 3601)], last_gate: None }), ..readings(NOW_MS) }, &Carry::default(), NOW_MS);
+        let raised = wake_at(&SweepData { gate_read: true, gate_silence: Some(Silence { waiting: vec![("sp-a".into(), "repo".into(), 3601)], last_gate: None, host_round_open: false }), ..readings(NOW_MS) }, &Carry::default(), NOW_MS);
         let mut over = SweepData { gate_read: true, gate_silence: None, ..readings(NOW_MS) };
         over.held = vec!["incident:gate-silent".to_string()];
         let later = wake_at(&over, &raised.carry, NOW_MS + 60_000);
@@ -71,7 +71,7 @@ mod tests {
     #[test_id(tckzw9a)]
     #[test]
     fn it_does_not_clear_while_the_reading_is_still_over() {
-        let mut still = SweepData { gate_read: true, gate_silence: Some(Silence { waiting: vec![("sp-a".into(), "repo".into(), 3601)], last_gate: None }), ..readings(NOW_MS) };
+        let mut still = SweepData { gate_read: true, gate_silence: Some(Silence { waiting: vec![("sp-a".into(), "repo".into(), 3601)], last_gate: None, host_round_open: false }), ..readings(NOW_MS) };
         still.held = vec!["incident:gate-silent".to_string()];
         let got = wake_at(&still, &Carry::default(), NOW_MS);
         assert!(clears(&got).is_empty(), "{:?}", got.effects);
@@ -80,17 +80,17 @@ mod tests {
     #[test_id(t8ttb7x)]
     #[test]
     fn it_reminds_once_in_twenty_four_hours() {
-        let first = wake_at(&SweepData { gate_read: true, gate_silence: Some(Silence { waiting: vec![("sp-a".into(), "repo".into(), 3601)], last_gate: None }), ..readings(NOW_MS) }, &Carry::default(), NOW_MS);
-        let held = wake_at(&SweepData { gate_read: true, gate_silence: Some(Silence { waiting: vec![("sp-a".into(), "repo".into(), 3601)], last_gate: None }), ..readings(NOW_MS) }, &first.carry, NOW_MS + (REMIND_S - 1) * 1000);
+        let first = wake_at(&SweepData { gate_read: true, gate_silence: Some(Silence { waiting: vec![("sp-a".into(), "repo".into(), 3601)], last_gate: None, host_round_open: false }), ..readings(NOW_MS) }, &Carry::default(), NOW_MS);
+        let held = wake_at(&SweepData { gate_read: true, gate_silence: Some(Silence { waiting: vec![("sp-a".into(), "repo".into(), 3601)], last_gate: None, host_round_open: false }), ..readings(NOW_MS) }, &first.carry, NOW_MS + (REMIND_S - 1) * 1000);
         assert!(alarms(&held).is_empty(), "{:?}", held.effects);
-        let remind = wake_at(&SweepData { gate_read: true, gate_silence: Some(Silence { waiting: vec![("sp-a".into(), "repo".into(), 3601)], last_gate: None }), ..readings(NOW_MS) }, &first.carry, NOW_MS + REMIND_S * 1000);
+        let remind = wake_at(&SweepData { gate_read: true, gate_silence: Some(Silence { waiting: vec![("sp-a".into(), "repo".into(), 3601)], last_gate: None, host_round_open: false }), ..readings(NOW_MS) }, &first.carry, NOW_MS + REMIND_S * 1000);
         assert_eq!(alarms(&remind).len(), 1);
     }
 
     #[test_id(tiwpd4p)]
     #[test]
     fn a_source_reported_down_raises_nothing_and_leaves_what_is_carried() {
-        let first = wake_at(&SweepData { gate_read: true, gate_silence: Some(Silence { waiting: vec![("sp-a".into(), "repo".into(), 3601)], last_gate: None }), ..readings(NOW_MS) }, &Carry::default(), NOW_MS);
+        let first = wake_at(&SweepData { gate_read: true, gate_silence: Some(Silence { waiting: vec![("sp-a".into(), "repo".into(), 3601)], last_gate: None, host_round_open: false }), ..readings(NOW_MS) }, &Carry::default(), NOW_MS);
         let down = wake(&Decide::default(), Err("source-tower exited"), &first.carry, NOW_MS + 1_000, &config());
         assert!(down.effects.is_empty(), "{:?}", down.effects);
         assert_eq!(down.carry, first.carry);
