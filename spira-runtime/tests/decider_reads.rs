@@ -214,6 +214,8 @@ struct Made {
     verb: String,
     /// The in-process view answered it, so it never reached the store.
     held: bool,
+    /// The store refuses it to `spira-runtime` whatever it holds: it reads every bead ever filed.
+    whole_history: bool,
     answer: Result<(), String>,
 }
 
@@ -280,6 +282,7 @@ impl FactSource for Recording {
                             fact: fact.clone(),
                             verb: "list".into(),
                             held: true,
+                            whole_history: false,
                             answer: Ok(()),
                         });
                         continue;
@@ -306,12 +309,18 @@ impl FactSource for Recording {
                 .as_ref()
                 .and_then(|r| r.first())
                 .map_or(String::new(), |v| v.to_string());
-            let held = resolved.is_some_and(|r| store_view::held_read(&r).is_some());
+            let held = resolved
+                .as_ref()
+                .is_some_and(|r| store_view::held_read(r).is_some());
+            let whole_history = resolved
+                .as_ref()
+                .is_some_and(|r| spira_store::lc_call::reads_whole_history(r));
             let got = self.inner.fetch(task, std::slice::from_ref(&one));
             self.made.lock().unwrap().push(Made {
                 fact,
                 verb,
                 held,
+                whole_history,
                 answer: got.as_ref().map(|_| ()).map_err(Clone::clone),
             });
             if let Ok(f) = got {
@@ -378,7 +387,7 @@ fn findings(
         }
         for m in &tried {
             if let Err(why) = &m.answer {
-                if !REFUSABLE_VERBS.contains(&m.verb.as_str()) {
+                if m.whole_history || !REFUSABLE_VERBS.contains(&m.verb.as_str()) {
                     out.push(format!("{task}: read {} was refused: {why}", m.fact));
                 }
             }
@@ -622,12 +631,14 @@ fn the_check_names_a_planted_unmade_refused_unrecorded_and_undeclared_read() {
         ("content-only".to_string(), vec![live.clone()]),
         ("held".to_string(), vec![live.clone()]),
         ("keyless".to_string(), vec![live.clone()]),
+        ("whole".to_string(), vec![live.clone()]),
     ];
     let made_one = |verb: &str, held: bool, answer: Result<(), String>| {
         vec![Made {
             fact: "live".into(),
             verb: verb.into(),
             held,
+            whole_history: false,
             answer,
         }]
     };
@@ -644,6 +655,13 @@ fn the_check_names_a_planted_unmade_refused_unrecorded_and_undeclared_read() {
         ),
         ("held".to_string(), made_one("list", true, Ok(()))),
         ("keyless".to_string(), made_one("rc", false, Ok(()))),
+        (
+            "whole".to_string(),
+            vec![Made {
+                whole_history: true,
+                ..made_one("content", false, Err("refused".into())).remove(0)
+            }],
+        ),
     ]);
     let read = BTreeMap::from([
         ("refused".to_string(), vec!["lifecycle/".to_string()]),
@@ -658,6 +676,7 @@ fn the_check_names_a_planted_unmade_refused_unrecorded_and_undeclared_read() {
             "never: declared read live was never made",
             "refused: read live was refused: no",
             "silent: the store recorded no read",
+            "whole: read live was refused: refused",
             "bare planning/",
             "refused lifecycle/",
         ]
