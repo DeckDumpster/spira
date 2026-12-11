@@ -168,7 +168,7 @@ fn branch(
             None
         },
         holder_alive: handed && hel::reap::holder_alive(&e.run_dir, id),
-        br,
+        br: br.clone(),
         tip,
         pr_state,
         merge_sha: None,
