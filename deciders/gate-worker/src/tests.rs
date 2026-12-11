@@ -1035,6 +1035,9 @@ fn a_second_gate_waits_while_a_round_certifies_and_io_pressure_is_above_the_limi
     assert!(names(&observed(&busy, &snap)).is_empty());
     snap.io_some_avg10 = Some(20.0);
     assert_eq!(requests(&observed(&busy, &snap))[0].key, b.key());
+    snap.io_some_avg10 = Some(95.0);
+    let ended = carry(vec![Slot::default(), Slot::default()]);
+    assert_eq!(requests(&observed(&ended, &snap))[0].key, b.key());
 }
 
 #[test_id(thvbtcz)]
@@ -1065,12 +1068,4 @@ fn the_admission_decision_counts_the_gates_started_in_the_same_pass() {
     snap.io_some_avg10 = Some(50.0);
     let d = observed(&carry(vec![Slot::default(); 2]), &snap);
     assert_eq!(names(&d), [CLAIM]);
-}
-
-#[test_id(tuf6gs1)]
-#[test]
-fn the_io_pressure_reading_is_the_some_line_avg10() {
-    let body = "some avg10=40.91 avg60=38.00 avg300=5.00 total=1\nfull avg10=3.00 avg60=1.00 avg300=1.00 total=1\n";
-    assert_eq!(psi_some_avg10(body), Some(40.91));
-    assert_eq!(psi_some_avg10(""), None);
 }

@@ -265,16 +265,6 @@ pub fn admits_gate(running: usize, host_round_open: bool, io_some_avg10: Option<
     running == 0 || !host_round_open || io_some_avg10.is_none_or(|io| io <= limit)
 }
 
-/// The `some avg10` of a `/proc/pressure/<resource>` body.
-pub fn psi_some_avg10(text: &str) -> Option<f64> {
-    text.lines()
-        .find(|l| l.split_whitespace().next() == Some("some"))?
-        .split_whitespace()
-        .find_map(|w| w.strip_prefix("avg10="))?
-        .parse()
-        .ok()
-}
-
 /// The order jobs are taken in, smallest first: base fixes, then express, then the lowest
 /// priority number; among those, the repository running the fewest, then the oldest.
 pub fn order_key(

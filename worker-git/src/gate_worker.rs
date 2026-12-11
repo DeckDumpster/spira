@@ -139,9 +139,7 @@ pub fn observe(p: &Ports, input: &str) -> Result<String, String> {
     snap.free_slots =
         landing_pass::real::admission_free(&p.run_dir.join("gate-admission"), par) as u32;
     snap.host_round_open = host_round_open_in(p.vm_state_dir);
-    snap.io_some_avg10 = std::fs::read_to_string(round_vm::pressure::PSI_IO)
-        .ok()
-        .and_then(|t| deciders::gate_worker::psi_some_avg10(&t));
+    snap.io_some_avg10 = round_vm::pressure::read_psi(round_vm::pressure::PSI_IO, "some", "avg10");
     snap.now_ms = p.now_ms;
     for (i, slot) in carry.slots.iter().enumerate() {
         let (Some(job), true) = (&slot.job, slot.leg_started) else {
