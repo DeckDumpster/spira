@@ -11440,6 +11440,12 @@ fn the_test_time_reviewer_is_handed_every_executed_test_with_both_times_new_or_u
         ),
         "{input}"
     );
+    assert!(
+        input.contains("no finding may rest on a comparison with the landing ref or with other tests in this run")
+            && input.contains("A finding that stands on the test's code alone may still be raised")
+            && input.contains("s here, landing ref unreadable:"),
+        "{input}"
+    );
 }
 
 #[test_id(tc2m5i7)]

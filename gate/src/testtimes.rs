@@ -284,7 +284,9 @@ mod tests {
         );
         let good = input("sp-a", "abc", &rs, &Ok(BTreeMap::new()));
         assert!(
-            !good.contains("no finding may rest") && !good.contains("may still be raised"),
+            !good.contains("no finding may rest")
+                && !good.contains("may still be raised")
+                && !good.contains("landing ref unreadable:"),
             "{good}"
         );
     }
