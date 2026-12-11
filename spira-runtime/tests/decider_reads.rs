@@ -30,6 +30,8 @@ mod settings;
 const SEEDED_PREFIXES: [&str; 3] = ["deliveries/", "locks/lifecycle/", "planning/"];
 /// The bead a seeded scoped stop waits on, so `watch.mend.observe` reads its history.
 const STOPPED_ON: &str = "sp-seed-claimed";
+/// Long enough after the seeded rounds were cut that `requeue-orphans` judges each never begun.
+const AFTER_A_ROUND_IS_STALE_SECS: u64 = 3_600;
 /// Past the grace and backstop `settings_over` gives every row, so a row that raises has raised.
 const PAST_EVERY_GRACE_MS: u64 = 3_600_000;
 /// Verbs the test store cannot answer: they read the content store, or a tally the store's age fills.
@@ -68,7 +70,8 @@ fn event(store: &LcStore, id: &str, expect: &str, version: u32, kind: &str) {
 }
 
 /// Live items with a kept session, a delivered member of an open round, a WORKING item, and READY
-/// work blocked on it, carried by it, and claimable; returns the ids a carry names.
+/// work blocked on it, carried by it, and claimable; returns the ids a carry names, the WORKING
+/// item among them so a read of states by id reaches its claim lock.
 fn seed(store: &LcStore) -> Vec<String> {
     store.claimed("sp-seed-claimed", 1);
     store.ok(&[
@@ -131,8 +134,77 @@ fn seed(store: &LcStore) -> Vec<String> {
         inputs.extend(blocker.iter().flat_map(|b| ["--block", *b]));
         store.ok(&inputs);
     }
+    for id in ["sp-seed-stays", "sp-seed-ejected"] {
+        store.ok(&["create-bead", id, "--repo", "spira", "--ready"]);
+        event(
+            store,
+            id,
+            "READY",
+            0,
+            r#"{"Claim":{"holder":"dwarf-1","lease_until":4102444800}}"#,
+        );
+        event(
+            store,
+            id,
+            "WORKING",
+            1,
+            &format!(r#"{{"Submit":{{"tip":"{tip}"}}}}"#),
+        );
+    }
+    store.ok(&[
+        "cut",
+        "b-seed-ejected",
+        "--repo",
+        "spira",
+        "--head",
+        "h",
+        "--base",
+        "b",
+        "--members",
+        &format!("sp-seed-stays:{tip},sp-seed-ejected:{tip}"),
+        "--actor",
+        "t",
+    ]);
+    store.ok(&[
+        "eject-member",
+        "b-seed-ejected",
+        "--bead-id",
+        "sp-seed-ejected",
+        "--expect",
+        "OPEN",
+        "--version",
+        "2",
+        "--actor",
+        "t",
+        "--reason",
+        "r",
+    ]);
+    let shown: serde_json::Value =
+        serde_json::from_str(&store.ok(&["show", "sp-seed-ejected"])).expect("show is json");
+    let at: u32 = shown["bead"]["version"]
+        .as_str()
+        .and_then(|v| v.parse().ok())
+        .expect("a version");
+    event(
+        store,
+        "sp-seed-ejected",
+        "SUBMITTED",
+        at,
+        &format!(r#"{{"Reopened":{{"tip":"{tip}","cause":"t","bars_tip":false}}}}"#),
+    );
+    event(
+        store,
+        "sp-seed-ejected",
+        "REWORK",
+        at + 1,
+        r#"{"Claim":{"holder":"dwarf-3","lease_until":4102444800,"persona":"builder"}}"#,
+    );
     store.ok(&["set-carrier", "sp-seed-carried", "--by", "sp-seed-working"]);
-    vec!["sp-seed-claimed".into(), "sp-seed-member".into()]
+    vec![
+        "sp-seed-claimed".into(),
+        "sp-seed-member".into(),
+        "sp-seed-working".into(),
+    ]
 }
 
 /// One read the scheduler made for a task, and what the store answered.
@@ -332,8 +404,9 @@ fn findings(
 #[test_id(tm688r1)]
 #[test]
 fn every_store_read_a_task_declares_falls_under_a_prefix_its_row_declares() {
-    let store = LcStore::serving("decider-reads");
+    let mut store = LcStore::serving("decider-reads");
     let ids = seed(&store);
+    store.serve_again_at(spira_config::vtime::wall_epoch() + AFTER_A_ROUND_IS_STALE_SECS);
     let view: serde_json::Value =
         serde_json::from_str(&store.ok(&["claimable"])).expect("the claim view is json");
     let verdicts: BTreeMap<&str, &str> = view["beads"]
@@ -478,6 +551,17 @@ fn every_store_read_a_task_declares_falls_under_a_prefix_its_row_declares() {
         "each store effect the check carried out succeeded, but these failed: {carried:?}"
     );
     let read = read_by_task(&store);
+    for (task, prefix) in [
+        ("asks", "locks/lifecycle/"),
+        ("lc-orphans", "locks/lifecycle/"),
+        ("lc-orphans", "locks/round/"),
+    ] {
+        assert!(
+            read.get(task)
+                .is_some_and(|p| p.iter().any(|p| p.starts_with(prefix))),
+            "the store recorded no {prefix} read under {task}, so the seed did not drive it: {read:?}"
+        );
+    }
     assert!(
         read.get("watch.mend")
             .is_some_and(|p| p.iter().any(|p| p.starts_with("history/"))),
