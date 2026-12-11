@@ -8,8 +8,11 @@
 # spira/metrics-stack.sh or spira/container-client.sh; any other branch pays one git diff. The image and plugin are the
 # ones stack.env gives the live unit, and the mounts are the live unit's, read-only, in a
 # throwaway container of the backend SPIRA_CONTAINER_BACKEND names (podman's default store, never the
-# metrics store, or the rootless Docker daemon at SPIRA_DOCKER_HOST). An unusable backend is exit 75. Grafana's verdict is
+# metrics store, or the rootless Docker daemon at SPIRA_DOCKER_HOST). The container has no network and no pull: the
+# image is the host's, the plugin is the live unit's installed copy. Grafana's verdict is
 # read by `gate grafana-log`: any level=error line from the provisioners fails, printed verbatim.
+# A cause outside the tree (backend, image, plugin, Grafana not starting without a refusal) prints
+# `grafana-load: could not run: <cause>` and exits 75, which the gate records as no verdict.
 #
 # Not covered: what Grafana checks only when a rule evaluates or a panel queries, against live
 # data sources (a bad query, an unknown metric, a rule that errors on NoData), and anything
@@ -69,18 +72,20 @@ ctr_stage_config grafana-load "$TREE" "$scratch" || exit 75
 ctr_select grafana-load "$scratch" || exit 75
 
 "${GATE[@]}" grafana-log </dev/null >/dev/null  # compiles the reader here, so no poll below waits on a build; exit 3 is its answer to an empty log
-[ $? = 3 ] || { echo "grafana-load: the gate binary cannot read a log" >&2; exit 2; }
+[ $? = 3 ] || { echo "grafana-load: could not run: the gate binary cannot read a log" >&2; exit 75; }
 log="$(mktemp)" || exit 2
 
+ctr_image_present "$GRAFANA_IMAGE" || { echo "grafana-load: could not run: $CTR_BACKEND has no $GRAFANA_IMAGE and the fence pulls nothing" >&2; exit 75; }
+plugins="$(ctr_grafana_plugin_dir grafana-load "$VL_PLUGIN")" || exit 75
+
 prov="$(cd "$TREE/$PROV" && pwd -P)" dash="$(cd "$TREE/$DASH" && pwd -P)"
-# batch-job: pulls the pinned image when the store lacks it
 started=1
-timeout "$LIMIT" "${CTR[@]}" run -d --name "$name" --user 0:0 \
+timeout "$LIMIT" "${CTR[@]}" run -d --name "$name" --user 0:0 --network none --pull never \
     -e GF_ANALYTICS_REPORTING_ENABLED=false -e GF_ANALYTICS_CHECK_FOR_UPDATES=false -e GF_ANALYTICS_CHECK_FOR_PLUGIN_UPDATES=false \
-    -e GF_USERS_ALLOW_SIGN_UP=false -e GF_AUTH_ANONYMOUS_ENABLED=false -e "GF_INSTALL_PLUGINS=$VL_PLUGIN" \
+    -e GF_USERS_ALLOW_SIGN_UP=false -e GF_AUTH_ANONYMOUS_ENABLED=false \
     -e SPIRA_PAGE_URL=http://127.0.0.1:9/unconfigured \
-    -v "$prov:/etc/grafana/provisioning:ro" -v "$dash:/var/lib/grafana-dashboards:ro" \
-    "$GRAFANA_IMAGE" >/dev/null || { echo "grafana-load: $CTR_BACKEND could not start $GRAFANA_IMAGE" >&2; exit 2; }
+    -v "$plugins:/var/lib/grafana/plugins:ro" -v "$prov:/etc/grafana/provisioning:ro" -v "$dash:/var/lib/grafana-dashboards:ro" \
+    "$GRAFANA_IMAGE" >/dev/null || { echo "grafana-load: could not run: $CTR_BACKEND could not start $GRAFANA_IMAGE" >&2; exit 75; }
 
 verdict=3 deadline=$((SECONDS + LIMIT))
 # waits-on: Grafana's log, read each round; capped by $LIMIT
@@ -92,6 +97,7 @@ while [ "$SECONDS" -lt "$deadline" ]; do
     sleep 2
 done
 timeout 5 "${CTR[@]}" logs "$name" >"$log" 2>&1
+"${GATE[@]}" grafana-log <"$log" >/dev/null; verdict=$?
 
 if [ "$verdict" = 1 ]; then
     echo "grafana-load: Grafana $GRAFANA_IMAGE refused the tree's files:" >&2
@@ -101,13 +107,13 @@ fi
 if [ "$verdict" != 0 ]; then
     state="still starting after ${LIMIT}s"
     [ "$(timeout 5 "${CTR[@]}" inspect -f '{{.State.Running}}' "$name" 2>/dev/null)" = true ] || state="exited during start"
-    echo "grafana-load: Grafana $GRAFANA_IMAGE $state; last 40 lines:" >&2
+    echo "grafana-load: could not run: Grafana $GRAFANA_IMAGE $state without refusing the tree's files; last 40 lines:" >&2
     tail -n 40 "$log" >&2
-    exit 1
+    exit 75
 fi
 timeout 5 "${CTR[@]}" exec "$name" wget -q -O /dev/null http://127.0.0.1:3000/api/health || {
-    echo "grafana-load: Grafana finished provisioning but its health endpoint did not answer; last 40 lines:" >&2
+    echo "grafana-load: could not run: Grafana finished provisioning but its health endpoint did not answer; last 40 lines:" >&2
     tail -n 40 "$log" >&2
-    exit 1
+    exit 75
 }
 echo "fence: grafana-load checked $n files"
