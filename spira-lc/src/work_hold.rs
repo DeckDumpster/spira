@@ -151,6 +151,7 @@ mod tests {
                 at: 1_700_000_000_000,
             }),
             held: 0,
+            store_views: Default::default(),
             tasks: vec![],
             checks: vec![],
             classes: vec![],
