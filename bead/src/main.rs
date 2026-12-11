@@ -4823,6 +4823,16 @@ mod tests {
         );
     }
 
+    const DRAFT_ENDS: [&str; 7] = [
+        "\nOpen:",
+        "\n### Draft:",
+        "\n### Amend ",
+        "\nSubmitted: work committed on branch",
+        "\nNo progress (",
+        "\nSteward return overruled by ",
+        "\nDraft declined: ",
+    ];
+
     #[test_id(t15crjx)]
     #[test]
     fn the_personas_skuld_path_files_two_drafts_and_their_edge() {
@@ -4850,15 +4860,8 @@ mod tests {
             serde_json::to_string(notes).unwrap()
         );
         let dir = testkit::TempDir::new("bead-persona-skuld-path");
-        let boundaries = [
-            "\nOpen:",
-            "\n### Draft:",
-            "\n### Amend ",
-            "\nSubmitted: work committed on branch",
-            "\nNo progress (",
-            "\nSteward return overruled by ",
-            "\nDraft declined: ",
-        ];
+        let boundaries = DRAFT_ENDS;
+        assert!(paragraph.contains("`Draft declined: `"), "{paragraph}");
         for b in &boundaries {
             let text = b.trim_start_matches(['\n', '#', ' ']);
             let text = text.split(" <").next().unwrap_or(text).trim_end();
@@ -4974,15 +4977,7 @@ mod tests {
             .expect("the decline note");
         let notes = format!("{drafts}\n{note}");
 
-        let boundaries = [
-            "\nOpen:",
-            "\n### Draft:",
-            "\n### Amend ",
-            "\nSubmitted: work committed on branch",
-            "\nNo progress (",
-            "\nSteward return overruled by ",
-            "\nDraft declined: ",
-        ];
+        let boundaries = DRAFT_ENDS;
         let (_, rest) = notes.split_once("### Draft: B\n\n").unwrap();
         let end = boundaries
             .iter()
