@@ -76,7 +76,11 @@ fn answered(carried: &Carry, out: &str, stops: Vec<Stop>, now_ms: u64) -> Decisi
                 bead: s.bead.clone(),
                 state: s.state.clone(),
                 since: s.since,
-                unreadable: s.reached.clone().err().filter(|why| !why.starts_with("cannot tell")),
+                unreadable: s
+                    .reached
+                    .clone()
+                    .err()
+                    .filter(|why| !why.starts_with("cannot tell")),
             })
             .collect(),
     };
@@ -406,27 +410,58 @@ fn the_answer_to_a_log_append_or_a_lift_changes_nothing() {
 
 #[test_id(t741172)]
 #[test]
-fn each_stops_history_is_read_one_bead_a_turn_the_cursor_naming_it_and_nothing_is_asked_until_all_are_read() {
+fn each_stops_history_is_read_one_bead_a_turn_the_cursor_naming_it_and_nothing_is_asked_until_all_are_read(
+) {
     let observed = Standings {
         stops: vec![
-            Standing { repo: "a".into(), bead: "b-1".into(), state: "done".into(), since: 5, unreadable: None },
-            Standing { repo: "b".into(), bead: "b-2".into(), state: "done".into(), since: 5, unreadable: None },
+            Standing {
+                repo: "a".into(),
+                bead: "b-1".into(),
+                state: "done".into(),
+                since: 5,
+                unreadable: None,
+            },
+            Standing {
+                repo: "b".into(),
+                bead: "b-2".into(),
+                state: "done".into(),
+                since: 5,
+                unreadable: None,
+            },
         ],
     };
     let first = turn(
         &carry_of(&[]),
-        &observe_answer(Outcome::Succeeded(serde_json::to_string(&observed).unwrap())),
+        &observe_answer(Outcome::Succeeded(
+            serde_json::to_string(&observed).unwrap(),
+        )),
         Ok(&store("")),
         1_000,
     );
     assert_eq!(first.effects, [Effect::CarryUnjournaled]);
-    assert_eq!((first.carry.cursor.as_str(), first.next_wake_ms), ("b-1", Some(1_000)));
-    let second = turn(&first.carry, &Event::Woke, Ok(&with_history("", &history(true, 5))), 1_000);
+    assert_eq!(
+        (first.carry.cursor.as_str(), first.next_wake_ms),
+        ("b-1", Some(1_000))
+    );
+    let second = turn(
+        &first.carry,
+        &Event::Woke,
+        Ok(&with_history("", &history(true, 5))),
+        1_000,
+    );
     assert_eq!(second.effects, [Effect::CarryUnjournaled]);
     assert_eq!(second.carry.cursor, "b-2");
-    let third = turn(&second.carry, &Event::Woke, Ok(&with_history("", &history(false, 5))), 1_000);
+    let third = turn(
+        &second.carry,
+        &Event::Woke,
+        Ok(&with_history("", &history(false, 5))),
+        1_000,
+    );
     assert_eq!(third.effects, [Effect::CarryUnjournaled]);
-    assert_eq!(third.carry.cursor, NO_BEAD, "no history is asked for once all are read");
+    assert_eq!(
+        third.carry.cursor, NO_BEAD,
+        "no history is asked for once all are read"
+    );
     let judged = turn(&third.carry, &Event::Woke, Ok(&store("")), 1_000);
     assert_eq!(names(&judged), [LOG_APPEND, LIFT_STOP]);
     assert!(judged.carry.pass.is_none());
@@ -448,7 +483,8 @@ fn each_stops_history_is_read_one_bead_a_turn_the_cursor_naming_it_and_nothing_i
 
 #[test_id(tifetpf)]
 #[test]
-fn a_history_the_store_could_not_give_or_printed_unreadably_keeps_the_stop_and_logs_it_cannot_tell() {
+fn a_history_the_store_could_not_give_or_printed_unreadably_keeps_the_stop_and_logs_it_cannot_tell()
+{
     let observed = Standings {
         stops: vec![Standing {
             repo: "repo-a".into(),
@@ -460,7 +496,9 @@ fn a_history_the_store_could_not_give_or_printed_unreadably_keeps_the_stop_and_l
     };
     let first = turn(
         &carry_of(&[]),
-        &observe_answer(Outcome::Succeeded(serde_json::to_string(&observed).unwrap())),
+        &observe_answer(Outcome::Succeeded(
+            serde_json::to_string(&observed).unwrap(),
+        )),
         Ok(&store("")),
         0,
     );
@@ -472,15 +510,33 @@ fn a_history_the_store_could_not_give_or_printed_unreadably_keeps_the_stop_and_l
         requests(&judged)[0].input,
         "pause-sweep: kept repo-a: cannot tell: the store is down"
     );
-    let garbled = turn(&first.carry, &Event::Woke, Ok(&with_history("", "not json")), 0);
+    let garbled = turn(
+        &first.carry,
+        &Event::Woke,
+        Ok(&with_history("", "not json")),
+        0,
+    );
     let judged = turn(&garbled.carry, &Event::Woke, Ok(&store("")), 0);
-    assert!(requests(&judged)[0].input.starts_with("pause-sweep: kept repo-a: cannot tell: history"));
+    assert!(requests(&judged)[0]
+        .input
+        .starts_with("pause-sweep: kept repo-a: cannot tell: history"));
 }
 
 #[test_id(t8rkb6r)]
 #[test]
 fn the_carry_the_earlier_release_journaled_reads_back_with_no_pass_and_no_cursor() {
-    let legacy: Carry = serde_json::from_str(r#"{"seeded":true,"seen":["overdue:bat#3#unit"]}"#).unwrap();
+    let legacy: Carry =
+        serde_json::from_str(r#"{"seeded":true,"seen":["overdue:bat#3#unit"]}"#).unwrap();
     assert_eq!(legacy, carry_of(&["overdue:bat#3#unit"]));
     assert_eq!(legacy.cursor, NO_BEAD);
+}
+
+#[test_id(th9ehvy)]
+#[test]
+fn a_stop_is_lifted_only_by_an_applied_entry_into_its_state_since_it_was_set() {
+    let h = |to: &str, applied: u64, at: u64| serde_json::json!({"to_state": to, "applied": applied, "at": at.to_string()});
+    let rows = vec![h("REWORK", 1, 100), h("CERTIFIED", 1, 200)];
+    assert!(entered_state(&rows, "REWORK", 100));
+    assert!(!entered_state(&rows, "REWORK", 101));
+    assert!(!entered_state(&[h("REWORK", 0, 150)], "REWORK", 100));
 }
