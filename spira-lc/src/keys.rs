@@ -5,6 +5,8 @@ pub const LIFECYCLE: &str = "lifecycle/";
 pub const INCOMING_SWITCH: &str = "incoming-hold";
 /// Each hold the switch placed, `incoming-held/<id>`, until a release settles it.
 pub const INCOMING_HELD: &str = "incoming-held/";
+/// The operator's order of groups, one row while a bias is set.
+pub const BIAS_CURRENT: &str = "bias/current";
 pub const READINESS: &str = "readiness/";
 pub const DELIVERIES: &str = "deliveries/";
 pub const ASKS: &str = "asks/";
