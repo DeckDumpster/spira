@@ -333,6 +333,7 @@ db = "/fixture/userhome/spira/db"
 deferral_escalate_at = "5"
 design = ""
 deploy_adapter = ""
+deploy_ready_secs = 120
 desired_fragments_dir = "/fixture/userhome/.config/spira/desired.d"
 disk_floor_pct = "15"
 tmpfs_held_max_pct = 20

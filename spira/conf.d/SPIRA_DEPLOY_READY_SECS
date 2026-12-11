@@ -1,0 +1,7 @@
+TYPE=u64
+GROUP=release
+DOC=Seconds the deployment adapter's readiness probe may take to judge one release during an activation or rollback before it is stopped and the release counts as not ready
+SCHEMA=The deadline of `<adapter> ready`, which the adapter named by SPIRA_DEPLOY_ADAPTER runs once per judgement and which does its own waiting. A probe that overruns is stopped with everything it started and counts as not ready. Must be above zero when an adapter is named; read only then.
+DEFAULT<<'SPIRA_CONF_DEFAULT_EOF'
+    : "${SPIRA_DEPLOY_READY_SECS:=120}"
+SPIRA_CONF_DEFAULT_EOF
