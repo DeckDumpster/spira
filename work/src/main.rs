@@ -1030,29 +1030,33 @@ fn review(args: &[String]) -> i32 {
         }
     };
     let cfg = |k: &str| spira_config::process::cfg(k);
-    let persona = std::env::var("SPIRA_RUNE")
-        .ok()
-        .filter(|r| !r.is_empty())
-        .unwrap_or_else(|| "builder".to_string());
-    let (agent, model) = match (
-        cfg("SPIRA_AGENT"),
-        spira_config::process::spec().and_then(|t| work::review::persona_model(&persona, &t)),
-    ) {
-        (Ok(a), Ok(m)) if !a.is_empty() => (a, m),
-        (Err(e), _) | (_, Err(e)) => {
-            eprintln!("{}", refusal(R::ReviewConfig, "review", &[("err", &e)]));
+    let persona = session_persona();
+    let spec = spira_config::process::spec();
+    let model = spec
+        .clone()
+        .and_then(|t| work::review::persona_model(&persona, &t));
+    let agent = match &spec {
+        Ok(t) => work::review::reviewer_agent(
+            &persona,
+            t,
+            cfg("SPIRA_AGENT"),
+            &work::trusted::process_dirs(true),
+        ),
+        Err(e) => Err(work::review::AgentErr::Config(e.clone())),
+    };
+    let (agent, model) = match (agent, model) {
+        (Ok(a), Ok(m)) => (a, m),
+        (Err(work::review::AgentErr::Unset), _) => {
+            eprintln!("{}", refusal(R::ReviewAgentUnset, "review", &[]));
             return REFUSED;
         }
-        _ => {
-            eprintln!("{}", refusal(R::ReviewAgentUnset, "review", &[]));
+        (Err(work::review::AgentErr::Config(e)), _) | (_, Err(e)) => {
+            eprintln!("{}", refusal(R::ReviewConfig, "review", &[("err", &e)]));
             return REFUSED;
         }
     };
     let cwd = std::env::current_dir().unwrap_or_else(|_| ".".into());
     let secs = opts.timeout.as_secs();
-    let agent = work::trusted::resolve(&agent, &work::trusted::process_dirs(true))
-        .map(|p| p.display().to_string())
-        .unwrap_or(agent);
     match work::review::run(
         &agent,
         &work::review::agent_argv(&model),
@@ -1793,14 +1797,34 @@ fn flake_shell(root: &std::path::Path) -> Result<Option<repo_contract::shell::Sh
     }
 }
 
+fn session_persona() -> String {
+    std::env::var("SPIRA_RUNE")
+        .ok()
+        .filter(|r| !r.is_empty())
+        .unwrap_or_else(|| "builder".to_string())
+}
+
 /// Programs `work review` and `work checks` will exec that resolve nowhere, named so a missing
 /// one is seen on turn one. A row that declares `build` is built by `work checks`, so it is not one.
 fn unresolved_programs() -> Vec<String> {
     let dirs = work::trusted::process_dirs(true);
     let mut out = Vec::new();
-    match spira_config::process::cfg("SPIRA_AGENT") {
+    let persona = session_persona();
+    let persona_agent = spira_config::process::spec()
+        .and_then(|t| spira_config::persona_agent(&t, &persona));
+    let (agent, whose) = match persona_agent {
+        Ok(Some(own)) => (Ok(own), format!("persona.{persona}.agent")),
+        Ok(None) => (spira_config::process::cfg("SPIRA_AGENT"), "SPIRA_AGENT".to_string()),
+        Err(e) => {
+            out.push(format!(
+                "the reviewer's program cannot be judged: persona.{persona}.agent is unreadable ({e})"
+            ));
+            (Ok(String::new()), String::new())
+        }
+    };
+    match agent {
         Ok(a) if !a.is_empty() && work::trusted::resolve(&a, &dirs).is_none() => out.push(format!(
-            "the reviewer {a:?} (SPIRA_AGENT) does not resolve; `work review` cannot launch it"
+            "the reviewer {a:?} ({whose}) does not resolve; `work review` cannot launch it"
         )),
         _ => {}
     }

@@ -987,6 +987,7 @@ mod tests {
                 escalation_model: None,
                 claude_config_dir: None,
                 executor: None,
+                agent: None,
             },
         );
         assert_eq!(
@@ -1017,6 +1018,7 @@ mod tests {
                 escalation_model: None,
                 claude_config_dir: None,
                 executor: None,
+                agent: None,
             },
         );
         assert_eq!(

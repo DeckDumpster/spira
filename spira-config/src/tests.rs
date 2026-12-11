@@ -714,6 +714,41 @@ fn claude_config_dir_is_refused_on_a_rune_dwarf_does_not_start() {
     );
 }
 
+#[test_id(tv5x79d)]
+#[test]
+fn agent_sets_and_unsets_on_a_rune_dwarf_starts() {
+    let doc = validate("[persona.builder]\nmodel = \"m\"\n").unwrap();
+    let doc = set_path(&doc, "persona.builder.agent", "codex-stream").unwrap();
+    assert_eq!(
+        doc.persona["builder"].agent.as_deref(),
+        Some("codex-stream")
+    );
+    let out = toml::to_string_pretty(&doc).unwrap();
+    assert!(out.contains("agent = \"codex-stream\""), "{out}");
+    let doc = unset_path(&doc, "persona.builder.agent").unwrap();
+    assert_eq!(doc.persona["builder"].agent, None);
+}
+
+#[test_id(t35z0le)]
+#[test]
+fn an_empty_agent_is_refused_naming_the_key() {
+    let err = validate("[persona.builder]\nmodel = \"m\"\nagent = \"\"\n").unwrap_err();
+    assert!(
+        err.contains("persona.builder.agent") && err.contains("empty"),
+        "{err}"
+    );
+}
+
+#[test_id(trhj6a0)]
+#[test]
+fn agent_is_refused_on_a_rune_dwarf_does_not_start() {
+    let err = validate("[persona.concierge]\nmodel = \"m\"\nagent = \"x\"\n").unwrap_err();
+    assert!(
+        err.contains("persona.concierge.agent") && err.contains("not started by dwarf"),
+        "{err}"
+    );
+}
+
 #[test_id(tfcgsrn)]
 #[test]
 fn claude_config_dir_is_admitted_on_the_pilgrim() {
