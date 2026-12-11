@@ -62,7 +62,7 @@ pub fn ask(socket: &Path) -> Option<Hold> {
     };
     // clock-safe: the wait is capped by the reply the thread sends
     match rx.recv_timeout(ASK_WITHIN) {
-        Ok(Ok(doc)) => parse(&doc).unwrap_or_else(|e| not_answering(e)),
+        Ok(Ok(doc)) => parse(&doc).unwrap_or_else(&not_answering),
         Ok(Err(_)) => not_answering("nothing accepted a status request there".into()),
         Err(_) => not_answering(format!("no answer within {} ms", ASK_WITHIN.as_millis())),
     }
