@@ -2517,8 +2517,18 @@ enum FunnelPlan {
     Set(Vec<String>),
 }
 
+fn funnel_skipped_off(tailscale: bool) -> Option<&'static str> {
+    (!tailscale).then_some("the Funnel phase is skipped: spira.tailscale is false")
+}
+
 /// Phase 4.9: the Funnel mapping from `/github` to the `forge.changed` listener's loopback port, when the listener is configured.
 fn funnel_phase(dry: bool) -> Result<(), String> {
+    let tailscale = spira_config::process::cfg("SPIRA_TAILSCALE")
+        .and_then(|v| spira_config::funnel::tailscale_on(&v))?;
+    if let Some(why) = funnel_skipped_off(tailscale) {
+        skip(why);
+        return Ok(());
+    }
     let port = |k: &str| spira_config::process::cfg(k).map(|v| v.trim().parse::<u16>().ok());
     let (Some(hook), Some(funnel)) = (
         port("SPIRA_FORGE_HOOK_PORT")?,
@@ -3741,6 +3751,14 @@ mod funnel_tests {
     use super::*;
 
     const STATUS: &str = r#"{"BackendState":"Running","Self":{"DNSName":"box.tail.ts.net.","CapMap":{"funnel":null}}}"#;
+
+    #[test_id(t2uxuau)]
+    #[test]
+    fn the_funnel_phase_is_skipped_with_one_line_when_tailscale_is_off_and_not_otherwise() {
+        let said = funnel_skipped_off(false).expect("off skips");
+        assert!(!said.contains('\n') && said.contains("skipped"), "{said}");
+        assert_eq!(funnel_skipped_off(true), None);
+    }
 
     #[test_id(tkb4w2q)]
     #[test]

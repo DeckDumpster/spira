@@ -269,6 +269,16 @@ impl Values {
             .ok_or_else(|| format!("{key} is not among the keys the decider declared"))
     }
 
+    /// The value of `key` as `true` or `false`; anything else, an empty value included, is refused
+    /// naming the key.
+    pub fn flag(&self, key: &str) -> Result<bool, String> {
+        match self.get(key)?.trim() {
+            "1" | "true" => Ok(true),
+            "0" | "false" => Ok(false),
+            raw => Err(format!("{key} must be true or false, got {raw:?}")),
+        }
+    }
+
     /// The value of `key` as a number above zero; anything else is refused naming the key.
     pub fn positive<T: FromStr + PartialOrd + Default>(&self, key: &str) -> Result<T, String> {
         let raw = self.get(key)?;

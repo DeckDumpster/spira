@@ -6,6 +6,18 @@ use serde_json::Value;
 
 pub const PATH: &str = "/github"; // not a path: the URL path GitHub posts to
 
+/// Whether `spira.tailscale` is on, from the value the key resolved to. An unset or unreadable
+/// value is refused by name: Tailscale is never assumed either way.
+pub fn tailscale_on(raw: &str) -> Result<bool, String> {
+    match raw.trim() {
+        "1" | "true" => Ok(true),
+        "0" | "false" => Ok(false),
+        other => Err(format!(
+            "SPIRA_TAILSCALE must be true or false, got {other:?}"
+        )),
+    }
+}
+
 /// Why Funnel is not forwarding the webhook path.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Gap {

@@ -40,10 +40,18 @@ fn metrics() -> spira_otel::metrics::MetricsSink {
 
 fn status() -> i32 {
     match Plan::from_spira(format!("{}/ufw.conf", system_paths::guest::ETC_UFW).into()) {
-        Ok(plan) => {
-            print!("{}", provision::status(&RealHost, &plan));
-            0
-        }
+        Ok(plan) => match spira_config::process::cfg("SPIRA_TAILSCALE")
+            .and_then(|v| spira_config::funnel::tailscale_on(&v))
+        {
+            Ok(tailscale) => {
+                print!("{}", provision::status(&RealHost, &plan, tailscale));
+                0
+            }
+            Err(e) => {
+                eprintln!("spira-submission: {e}");
+                2
+            }
+        },
         Err(e) => {
             eprintln!("spira-submission: {e}");
             2
