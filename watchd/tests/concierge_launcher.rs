@@ -949,3 +949,77 @@ fn every_failed_start_reports_the_first_line_the_dead_pane_printed() {
         assert!(o.err.contains(cause), "{resume:?}: {}", o.err);
     }
 }
+
+fn start_env(fx: &Fx) -> Vec<(String, String)> {
+    let d = fx.path();
+    std::fs::create_dir_all(d.join("home/cockpit")).unwrap();
+    std::fs::write(d.join("home/cockpit/tmux-env.sh"), "").unwrap();
+    vec![
+        ("HOME".into(), d.display().to_string()),
+        ("SPIRA_TOML".into(), "fixture.toml".into()),
+    ]
+}
+
+fn stub_systemd_run_and_fast_sleep(fx: &Fx) {
+    let d = fx.path();
+    testkit::write_exe(
+        d.join("bin/systemd-run"),
+        "#!/bin/sh\nwhile [ \"$1\" != -- ]; do shift; done\nshift\nexec \"$@\"\n",
+    );
+    testkit::write_exe(d.join("bin/sleep"), "#!/bin/sh\nexec /usr/bin/sleep 0.2\n");
+}
+
+#[test_id(tgd1m3k)]
+#[test]
+fn two_overlapping_starts_launch_claude_once_and_the_second_finds_it_running() {
+    let fx = Fx::new();
+    let d = fx.path().to_path_buf();
+    stub_systemd_run_and_fast_sleep(&fx);
+    testkit::write_exe(
+        d.join("bin/tmux"),
+        "#!/bin/sh\nfor a; do case $a in\n  has-session) /usr/bin/sleep 0.3; [ -e \"$SPIRA_RUN/tmux-session\" ]; exit $?;;\n  list-panes) echo 0; exit 0;;\n  new-session) echo launch >> \"$SPIRA_RUN/launches\"; : > \"$SPIRA_RUN/tmux-session\"; exit 0;;\nesac; done\nexit 0\n",
+    );
+    let env = start_env(&fx);
+    let envr: Vec<(&str, &str)> = env.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
+    let (a, b) = std::thread::scope(|s| {
+        let a = s.spawn(|| fx.concierge(&["start"], &envr));
+        let b = s.spawn(|| fx.concierge(&["start"], &envr));
+        (a.join().unwrap(), b.join().unwrap())
+    });
+    assert_eq!(a.code, Some(0), "{}", a.err);
+    assert_eq!(b.code, Some(0), "{}", b.err);
+    let launches = std::fs::read_to_string(d.join("run/launches")).unwrap();
+    assert_eq!(launches.lines().count(), 1, "{launches}");
+    let outs = format!("{}{}", a.out, b.out);
+    assert_eq!(outs.matches("already running").count(), 1, "{outs}");
+    assert_eq!(
+        outs.matches("started as Remote Control").count(),
+        1,
+        "{outs}"
+    );
+}
+
+#[test_id(tr5e8zq)]
+#[test]
+fn a_start_replaces_the_launcher_whole_and_never_writes_one_a_pane_holds_open() {
+    use std::io::Read;
+    use std::os::unix::fs::PermissionsExt;
+    let fx = Fx::new();
+    let d = fx.path().to_path_buf();
+    stub_systemd_run_and_fast_sleep(&fx);
+    let env = start_env(&fx);
+    let envr: Vec<(&str, &str)> = env.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
+    let launcher = d.join("run/concierge-launch.sh");
+    fx.concierge(&["start", "--model", "model-first"], &envr);
+    let mut held = std::fs::File::open(&launcher).unwrap();
+    let first = std::fs::read_to_string(&launcher).unwrap();
+    assert!(first.contains("model-first"), "{first}");
+    fx.concierge(&["start", "--model", "model-second"], &envr);
+    let mut seen = String::new();
+    held.read_to_string(&mut seen).unwrap();
+    assert_eq!(seen, first, "the file a pane holds changed under it");
+    let now = std::fs::read_to_string(&launcher).unwrap();
+    assert!(now.contains("model-second") && now.ends_with('\n'), "{now}");
+    let mode = std::fs::metadata(&launcher).unwrap().permissions().mode();
+    assert_eq!(mode & 0o111, 0o111, "{mode:o}");
+}
