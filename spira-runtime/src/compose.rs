@@ -170,6 +170,7 @@ impl Hosted {
         kick: Arc<dyn Fn() + Send + Sync>,
         max_sleep_ms: Option<u64>,
         before_turn: TurnHook,
+        watchdog_period_ms: Option<u64>,
     ) -> ServeOpts {
         ServeOpts {
             kick: Some(kick),
@@ -178,6 +179,10 @@ impl Hosted {
             pool: None,
             before_turn: Some(before_turn),
             turn_budget: None,
+            sampler: Some(runtime::turnwait::Sampler::new(Arc::new(
+                runtime::turnwait::ProcProbe::new(std::path::Path::new(system_paths::PROC)),
+            ))),
+            watchdog_period_ms,
         }
     }
 }
