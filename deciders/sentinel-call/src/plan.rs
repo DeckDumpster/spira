@@ -253,6 +253,8 @@ pub struct CallPlan {
     pub bound: Vec<Bound>,
     /// Each rune that ends the pass with ready work (or an unreadable count) and no call, with the refusal that stopped it.
     pub uncalled: BTreeMap<String, String>,
+    /// Sessions a further pass could still start after this pass's calls; `i64::MAX` when nothing bounds task work.
+    pub open_room: i64,
     /// The first planned rune, in roster order, that got no call this pass for want of a slot.
     pub slot_refusal: Option<String>,
     /// The pass log, one line per refusal or call, as the binary printed them.
@@ -420,6 +422,54 @@ impl Planner<'_> {
             held: self.live_total(),
             holders: self.holders(|_| true),
         }
+    }
+
+    /// The limit with the least room for task work, counting the calls planned so far.
+    fn tightest_task_limit(&self) -> Option<TaskLimit> {
+        if self.w.throttled {
+            return Some(self.fleet_limit("throttle", 0));
+        }
+        let pool = self.limit_of(BUILD_DISK).map(|l| TaskLimit {
+            name: "pool".into(),
+            limit: l,
+            held: self.held(BUILD_DISK),
+            holders: self.holders(|r| r.uses.iter().any(|u| u == BUILD_DISK)),
+        });
+        let ceiling = self
+            .w
+            .max_live_dwarves
+            .map(|m| self.fleet_limit("ceiling", (m - self.hold_count()).max(0)));
+        // The ceiling wins a tie with room left: it counts every live dwarf, the pool only its class.
+        [pool, ceiling]
+            .into_iter()
+            .flatten()
+            .min_by_key(|l| (l.room(), l.room() > 0 && l.name != "ceiling"))
+    }
+
+    /// Sessions a further pass could still start after this one's calls: the task slots left, none
+    /// while a task rune's waiting work is refused, and the reactive work left waiting and not refused.
+    fn open_room(&self) -> i64 {
+        let refused = |r: &Rune| self.plan.uncalled.contains_key(&r.name);
+        let task = if self.w.task.iter().any(refused) {
+            0
+        } else {
+            self.tightest_task_limit().map_or(i64::MAX, |l| l.room())
+        };
+        let reactive: i64 = self
+            .w
+            .reactive
+            .iter()
+            .filter(|r| !refused(r))
+            .map(|r| {
+                let waiting = self.ready_of(&r.name).unwrap_or(0);
+                if r.single_flight {
+                    waiting.min((1 - self.live_of(&r.name)).max(0))
+                } else {
+                    waiting
+                }
+            })
+            .sum();
+        task.saturating_add(reactive)
     }
 
     fn set_task_limit(&mut self, limit: Option<TaskLimit>) {
@@ -751,24 +801,7 @@ pub fn plan(w: &CallWorld) -> CallPlan {
         }
     }
     let pool: Option<i64> = None;
-    let limit = if w.throttled {
-        Some(p.fleet_limit("throttle", 0))
-    } else {
-        let pool = p.limit_of(BUILD_DISK).map(|l| TaskLimit {
-            name: "pool".into(),
-            limit: l,
-            held: p.held(BUILD_DISK),
-            holders: p.holders(|r| r.uses.iter().any(|u| u == BUILD_DISK)),
-        });
-        let ceiling = w
-            .max_live_dwarves
-            .map(|m| p.fleet_limit("ceiling", (m - p.hold_count()).max(0)));
-        // The ceiling wins a tie with room left: it counts every live dwarf, the pool only its class.
-        [pool, ceiling]
-            .into_iter()
-            .flatten()
-            .min_by_key(|l| (l.room(), l.room() > 0 && l.name != "ceiling"))
-    };
+    let limit = p.tightest_task_limit();
     p.set_task_limit(limit);
     let mut hold: Option<String> = None;
     let mut reserve: Option<(i64, String)> = None;
@@ -827,6 +860,7 @@ pub fn plan(w: &CallWorld) -> CallPlan {
     p.plan.bound = p.bound();
     let called: Vec<&str> = p.plan.calls.iter().map(|c| c.rune.as_str()).collect();
     p.plan.uncalled.retain(|r, _| !called.contains(&r.as_str()));
+    p.plan.open_room = p.open_room();
     p.plan.slot_refusal = w
         .task
         .iter()

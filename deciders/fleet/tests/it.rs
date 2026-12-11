@@ -6,7 +6,7 @@ use std::sync::Arc;
 
 use runtime::taskrig::TaskRig;
 
-use super::registration;
+use super::{registered, registration};
 
 const DECLARATION: &str = include_str!("../task.toml");
 
@@ -31,6 +31,14 @@ fn claims(judged: usize) -> String {
 fn rig(
     live: Result<&'static str, &'static str>,
 ) -> (TaskRig, &'static str, runtime::event::EventKind) {
+    rig_with_room(live, 5)
+}
+
+/// The fleet beside a sentinel call whose last pass left `room` to start.
+fn rig_with_room(
+    live: Result<&'static str, &'static str>,
+    room: i64,
+) -> (TaskRig, &'static str, runtime::event::EventKind) {
     let (declared, reg) = registration::<deciders::fleet::Decide>(
         DECLARATION,
         &[
@@ -44,13 +52,50 @@ fn rig(
             ("SPIRA_SCOPE_LABEL", "spira-test"),
         ],
     );
+    let (scheduler_declared, scheduler) = registered::<deciders::sentinel_call::Decide>(
+        include_str!("../../sentinel-call/task.toml"),
+        include_str!("../../sentinel-call/row.toml"),
+        &[],
+    );
     let (_, stream, tick) = task_kernel::decide::boot(&declared.name);
-    let rig = TaskRig::new(1, reg)
-        .expect("the row boots")
+    let build_disk = deciders::sentinel_call::plan::BUILD_DISK;
+    let held = 5 - room;
+    let mut rig = TaskRig::among(1, vec![reg, scheduler])
+        .expect("the rows boot")
         .with_facts(Arc::new(Claims(claims(3))))
+        .double(deciders::sentinel_call::OBSERVE, move |_| {
+            let snap = deciders::sentinel_call::Snapshot {
+                roster: vec!["builder".into()],
+                runes: [(
+                    "builder".to_string(),
+                    deciders::sentinel_call::RuneCfg {
+                        elastic: true,
+                        uses: vec![build_disk.into()],
+                        ..Default::default()
+                    },
+                )]
+                .into(),
+                ready_by_rune: [("builder".to_string(), Some(0))].into(),
+                live_by_rune: [("builder".to_string(), held as u32)].into(),
+                class_limits: [(build_disk.to_string(), 5)].into(),
+                urgent: Some(vec![]),
+                express_ready: Some(0),
+                max_live: Some(9),
+                max_dwarves: Some(9),
+                ..Default::default()
+            };
+            serde_json::to_string(&snap).map_err(|e| e.to_string())
+        })
         .double("unit.live_dwarves", move |_| {
             live.map(str::to_string).map_err(str::to_string)
         });
+    let (_, scheduler_stream, scheduler_tick) = task_kernel::decide::boot_on(
+        &scheduler_declared.name,
+        scheduler_declared.stream.as_deref(),
+        scheduler_declared.tick.as_deref(),
+    );
+    rig.tick(scheduler_stream, scheduler_tick).expect("the scheduler ticks");
+    rig.advance(0).expect("the scheduler passes");
     (rig, stream, tick)
 }
 
@@ -82,4 +127,13 @@ fn a_host_program_that_does_not_answer_leaves_the_fleet_alone() {
         .requested()
         .iter()
         .any(|r| r.name == "unit.live_dwarves"));
+}
+
+#[test_id(tpq3x5m)]
+#[test]
+fn a_scheduler_with_no_room_over_a_full_class_is_no_gap_and_asks_for_no_call() {
+    let (mut rig, stream, tick) = rig_with_room(Ok(r#"{"live":5}"#), 0);
+    rig.tick(stream, tick).expect("the tick runs");
+    rig.advance(0).expect("the turn runs");
+    assert!(calls(&rig).is_empty());
 }

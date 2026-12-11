@@ -300,6 +300,8 @@ pub struct Carry {
     pub task_limit: Option<plan::TaskLimit>,
     /// Each rune that ended the last pass with ready work and no call, with why; `None` before the first pass.
     pub uncalled: Option<BTreeMap<String, String>>,
+    /// The sessions the last pass left room to start; `None` before the first pass.
+    pub open_room: Option<i64>,
     /// Why the last pass left a planned rune uncalled for want of a slot.
     pub slot_refusal: Option<String>,
     pub reading: Option<Reading>,
@@ -811,6 +813,7 @@ impl Decide {
         next.holds = hold_verdict(snap).1;
         next.task_limit = p.task_limit.clone();
         next.uncalled = Some(p.uncalled.clone());
+        next.open_room = Some(p.open_room);
         next.slot_refusal = p.slot_refusal.clone();
         next.reading = snap.read_at.clone().map(|at| Reading {
             at,
@@ -906,6 +909,7 @@ impl Decider for Decide {
         Row::Field("bound"),
         Row::Field("holds"),
         Row::Field("task_limit"),
+        Row::Field("open_room"),
         Row::Field("slot_refusal"),
         Row::Field("reading"),
         Row::Field("last_start"),
