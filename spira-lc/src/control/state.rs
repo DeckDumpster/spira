@@ -127,6 +127,7 @@ fn column(rec: &LifecycleRecord, r: Option<&Readiness>, view: &Value, name: &str
         ))),
         "stack_depth" => number(Some(i64::from(row.stack_depth))),
         "since" => number(row.since),
+        "unheld_at" => number(row.unheld_at),
         "worked_s" => number(Some(row.worked_s)),
         "sessions" => number(Some(i64::from(row.sessions))),
         "builder_claims" => number(Some(i64::from(row.builder_claims))),
@@ -155,6 +156,7 @@ fn column(rec: &LifecycleRecord, r: Option<&Readiness>, view: &Value, name: &str
             serde_json::to_value(t).unwrap_or(Value::Null)
         }),
         "claim_view" => view.clone(),
+        "claimable_since" => text(r.and_then(|r| r.claimable_since.as_deref())),
         "blocked_by" => Value::Array(
             r.map(|r| r.blocked_by.iter().cloned().map(Value::String).collect())
                 .unwrap_or_default(),
@@ -215,6 +217,7 @@ const LISTED: &[&str] = &[
     "stack",
     "stack_depth",
     "since",
+    "unheld_at",
     "worked_s",
     "sessions",
     "builder_claims",
@@ -230,6 +233,7 @@ const LISTED: &[&str] = &[
     "sifted_tip",
     "repo",
     "blocked_by",
+    "claimable_since",
     "claim_view",
     "claim",
     "carried_by",

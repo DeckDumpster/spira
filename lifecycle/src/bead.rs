@@ -205,6 +205,9 @@ pub struct LifecycleRow {
     /// When the row last entered its current state (the event's `at`); unset when that event carried none.
     #[serde(default)]
     pub since: Option<i64>,
+    /// When the last hold on the row was lifted; unset when none was or the event carried no time.
+    #[serde(default)]
+    pub unheld_at: Option<i64>,
     /// The one sanctioned way to put a bead ahead of the line; orthogonal to state.
     #[serde(default)]
     pub express: bool,
@@ -329,6 +332,7 @@ impl LifecycleRow {
             stack: Stack::new(),
             stack_depth: 0,
             since: None,
+            unheld_at: None,
             express: false,
             phase: None,
             disposition: None,
@@ -1380,6 +1384,7 @@ fn apply_transition(row: &LifecycleRow, ev: &BeadEvent) -> Outcome<LifecycleRow>
             }
             let mut new = row.clone();
             new.holds.remove(kind);
+            new.unheld_at = ev.at;
             if *kind == HoldKind::Manual {
                 if let Some(h) = new.manual_hold.take() {
                     let wrote = h.detail.as_deref().unwrap_or(h.cause.as_str());
@@ -1405,6 +1410,7 @@ fn apply_transition(row: &LifecycleRow, ev: &BeadEvent) -> Outcome<LifecycleRow>
             }
             let mut new = row.clone();
             new.holds.remove(&HoldKind::Ask);
+            new.unheld_at = ev.at;
             new.ask_since = None;
             new.reason = Some(format!("reply: {message_id}"));
             new.version += 1;
@@ -1420,6 +1426,7 @@ fn apply_transition(row: &LifecycleRow, ev: &BeadEvent) -> Outcome<LifecycleRow>
             }
             let mut new = row.clone();
             new.holds.remove(&HoldKind::Ask);
+            new.unheld_at = ev.at;
             new.ask_since = None;
             new.reason = Some("ask withdrawn".to_string());
             new.version += 1;
@@ -3520,6 +3527,25 @@ mod tests {
             50,
             "a backwards clock clamps to zero"
         );
+    }
+
+    #[test_id(tuh9w2k)]
+    #[test]
+    fn lifting_a_manual_hold_stamps_when_it_was_lifted() {
+        let mut r = row(BeadState::Ready);
+        r.holds.insert(HoldKind::Manual);
+        let mut e = ev(
+            BeadState::Ready,
+            r.version,
+            BeadEventKind::Unhold {
+                kind: HoldKind::Manual,
+                break_glass: BreakGlass::default(),
+            },
+        );
+        e.at = Some(91);
+        let out = apply(&r, &e);
+        assert!(out.applied, "{:?}", out.refusal);
+        assert_eq!(out.row.unheld_at, Some(91));
     }
 
     #[test_id(t63ftvu)]

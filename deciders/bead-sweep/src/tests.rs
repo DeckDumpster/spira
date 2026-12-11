@@ -67,6 +67,8 @@ fn listed_row(r: &Row) -> Value {
         "bead_id": r.id, "state": r.state, "holds": r.holds, "since": r.since,
         "blocked_by": r.blocked_by, "reason": r.reason, "lease_until": r.lease_until,
         "holder": r.holder, "claim_view": view, "express": r.express,
+        "unheld_at": r.unheld_at,
+        "claimable_since": r.claimable_at.map(|t| iso(t as u64)),
         "claim": if r.claim_unset { Value::Null } else { json!({}) },
     });
     if r.holds.iter().any(|h| h == "manual") {
@@ -518,6 +520,132 @@ fn a_full_pool_names_the_limit_the_scheduler_judged_and_the_beads_holding_it() {
         "{found:?}"
     );
     assert!(found[0].ends_with("working: sp-h P2"), "{found:?}");
+}
+
+fn full_pool(holders: &[&str], held: i64) -> Value {
+    let mut called = room(None);
+    called["task_limit"] = json!({"name": "pool", "limit": 5, "held": held, "holders": holders});
+    called
+}
+
+fn p0_waiting(age: f64) -> (Row, Bead) {
+    let mut r = row("sp-p", "READY", age);
+    r.claim = Some("claimable".into());
+    let mut b = bead("sp-p", &[]);
+    b.priority = 0;
+    (r, b)
+}
+
+fn holder(id: &str, priority: i64, took_min_ago: f64) -> (Row, Bead) {
+    let mut b = bead(id, &[]);
+    b.priority = priority;
+    (row(id, "WORKING", took_min_ago), b)
+}
+
+fn pool_of(item: (Row, Bead), holders: Vec<(Row, Bead)>) -> Snapshot {
+    let (mut rows, mut beads) = (vec![item.0], vec![item.1]);
+    for (r, b) in holders {
+        rows.push(r);
+        beads.push(b);
+    }
+    snap(rows, beads)
+}
+
+#[test_id(t0k3ndp)]
+#[test]
+fn a_pool_wait_counts_from_when_the_item_turned_claimable_not_from_the_row_entering_ready() {
+    let (mut r, b) = p0_waiting(300.0);
+    r.claimable_at = ago(1.0);
+    let called = full_pool(&["sp-h"], 1);
+    let s = pool_of((r.clone(), b.clone()), vec![holder("sp-h", 2, 0.5)]);
+    assert!(lines_with(&s, Some(called.clone())).is_empty());
+    r.claimable_at = ago(45.0);
+    let s = pool_of((r, b), vec![holder("sp-h", 2, 0.5)]);
+    let found = lines_with(&s, Some(called));
+    assert!(found[0].contains("WAITING over 45m for a builder slot"), "{found:?}");
+}
+
+#[test_id(t3rv7qa)]
+#[test]
+fn a_pool_wait_counts_from_the_last_hold_lifted() {
+    let (mut r, b) = p0_waiting(300.0);
+    r.unheld_at = ago(2.0);
+    let s = pool_of((r.clone(), b.clone()), vec![holder("sp-h", 2, 1.0)]);
+    assert_eq!(lines_with(&s, Some(full_pool(&["sp-h"], 1))), Vec::<String>::new());
+    r.unheld_at = ago(40.0);
+    let s = pool_of((r, b), vec![holder("sp-h", 2, 1.0)]);
+    let found = lines_with(&s, Some(full_pool(&["sp-h"], 1)));
+    assert!(found[0].contains("WAITING over 40m"), "{found:?}");
+}
+
+#[test_id(tq8d2mz)]
+#[test]
+fn a_full_pool_held_by_work_ranking_at_or_above_the_item_is_not_a_wait_to_report() {
+    let hs: Vec<_> = (0..5).map(|i| holder(&format!("sp-h{i}"), 0, 5.0)).collect();
+    let ids: Vec<String> = (0..5).map(|i| format!("sp-h{i}")).collect();
+    let ids: Vec<&str> = ids.iter().map(String::as_str).collect();
+    let s = pool_of(p0_waiting(60.0), hs);
+    assert!(lines_with(&s, Some(full_pool(&ids, 5))).is_empty());
+}
+
+#[test_id(tz5n1hc)]
+#[test]
+fn a_lower_ranked_holder_that_took_its_slot_after_the_item_was_claimable_is_reported() {
+    let s = pool_of(
+        p0_waiting(60.0),
+        vec![holder("sp-h", 0, 5.0), holder("sp-l", 2, 5.0)],
+    );
+    let found = lines_with(&s, Some(full_pool(&["sp-h", "sp-l"], 2)));
+    assert!(found[0].contains("(pool 2 of 5 held"), "{found:?}");
+    assert!(found[0].ends_with("sp-h P0, sp-l P2"), "{found:?}");
+}
+
+#[test_id(ts9w4ue)]
+#[test]
+fn a_lower_ranked_holder_that_took_its_slot_before_the_item_was_claimable_is_not_reported() {
+    let s = pool_of(p0_waiting(60.0), vec![holder("sp-l", 2, 120.0)]);
+    assert!(lines_with(&s, Some(full_pool(&["sp-l"], 1))).is_empty());
+}
+
+#[test_id(tb6y0xr)]
+#[test]
+fn a_leaked_slot_with_fewer_named_holders_than_held_is_reported() {
+    let hs: Vec<_> = (0..4).map(|i| holder(&format!("sp-h{i}"), 0, 5.0)).collect();
+    let s = pool_of(p0_waiting(60.0), hs);
+    let found = lines_with(&s, Some(full_pool(&["sp-h0", "sp-h1", "sp-h2", "sp-h3"], 5)));
+    assert_eq!(found.len(), 1, "{found:?}");
+}
+
+#[test_id(tc2m8gj)]
+#[test]
+fn a_holder_whose_row_the_sweep_cannot_read_is_reported() {
+    let s = pool_of(p0_waiting(60.0), vec![]);
+    assert_eq!(lines_with(&s, Some(full_pool(&["sp-gone"], 1))).len(), 1);
+}
+
+#[test_id(tf7h3sv)]
+#[test]
+fn a_claimable_rework_with_an_open_slot_is_still_unclaimed() {
+    let mut r = row("sp-w", "REWORK", 300.0);
+    r.claim = Some("claimable".into());
+    let s = snap(vec![r], vec![bead("sp-w", &[])]);
+    let found = lines_with(&s, Some(room(Some(NOW_MS - 3_000_000))));
+    assert_eq!(found.len(), 1, "{found:?}");
+    assert!(found[0].contains("UNCLAIMED REWORK"), "{found:?}");
+}
+
+#[test_id(tg1p6ke)]
+#[test]
+fn a_rework_pool_wait_counts_from_the_last_hold_lifted_not_from_rework_entry() {
+    let mut r = row("sp-p", "REWORK", 300.0);
+    r.claim = Some("claimable".into());
+    r.unheld_at = ago(2.0);
+    let s = pool_of((r.clone(), bead("sp-p", &[])), vec![holder("sp-h", 2, 1.0)]);
+    assert_eq!(lines_with(&s, Some(full_pool(&["sp-h"], 1))), Vec::<String>::new());
+    r.unheld_at = ago(40.0);
+    let s = pool_of((r, bead("sp-p", &[])), vec![holder("sp-h", 2, 1.0)]);
+    let found = lines_with(&s, Some(full_pool(&["sp-h"], 1)));
+    assert!(found[0].contains("REWORK P2 WAITING over 40m"), "{found:?}");
 }
 
 #[test_id(tlpuukv)]

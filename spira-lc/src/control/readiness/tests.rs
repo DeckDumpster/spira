@@ -224,6 +224,38 @@ fn a_blockers_hold_express_or_phase_since_judgement_does_not_conflict_the_claim(
     assert_eq!(r.state("sp-a"), "WORKING");
 }
 
+#[test_id(tcl4im1)]
+#[test]
+fn readiness_keeps_the_stamp_it_turned_claimable_at_until_it_stops_being_claimable() {
+    let r = Rig::new();
+    r.ok(&["create-bead", "sp-a", "--ready"]);
+    let at = |stamp: &str, claimable: bool| {
+        let body =
+            json!({ "computed_at": stamp, "entries": [{ "id": "sp-a", "claimable": claimable }] });
+        r.ok(&["publish-readiness", "--json", &body.to_string()]);
+        r.store
+            .readiness("sp-a")
+            .unwrap()
+            .unwrap()
+            .value
+            .claimable_since
+    };
+    assert_eq!(at("2026-11-01T12:00:00Z", false), None);
+    assert_eq!(
+        at("2026-11-01T12:05:00Z", true).as_deref(),
+        Some("2026-11-01T12:05:00Z")
+    );
+    assert_eq!(
+        at("2026-11-01T12:10:00Z", true).as_deref(),
+        Some("2026-11-01T12:05:00Z")
+    );
+    assert_eq!(at("2026-11-01T12:15:00Z", false), None);
+    assert_eq!(
+        at("2026-11-01T12:20:00Z", true).as_deref(),
+        Some("2026-11-01T12:20:00Z")
+    );
+}
+
 #[test_id(t7j32s9)]
 #[test]
 fn a_claim_records_the_edge_set_and_planning_watermark_it_was_judged_against() {
