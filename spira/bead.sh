@@ -2,7 +2,7 @@
 #
 # bead.sh — file a bead through the contract; never call bd create directly.
 #
-#   bead.sh file "<title>" --for <persona> --repo <name> [--priority N] [--body-file F] [--submitted --tip <sha>] [--json] [--parent <id>] [--target "<metric> <op> <value>"]
+#   bead.sh file "<title>" --for <persona> --repo <name> [--priority N] [--body-file F] [--submitted --tip <sha>] [--json] [--parent <id>] [--drafted-by <request>] [--depends-on <id>]... [--target "<metric> <op> <value>"]
 #   bead.sh file "<title>" --kind <kind> [--repo <name>] [--priority N] [--body-file F] [--submitted --tip <sha>] [--json] [--parent <id>] [--target "<metric> <op> <value>"]
 #                                     --submitted --tip <sha> files the item SUBMITTED at <sha> and
 #                                     creates refs/heads/spira/<id> there in the repo's checkout;
