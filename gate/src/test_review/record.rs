@@ -206,21 +206,26 @@ pub trait Effects {
     fn emit(&self, rec: &Record);
 }
 
+/// How a review ends: its verdict, who ended it and when.
+pub struct Ending<'a> {
+    pub verdict: &'a Verdict,
+    pub by: EndedBy,
+    pub now: u64,
+}
+
 /// Ends the running review of `bead` at `tip`; false when it is not running (it ended already).
 pub fn finish(
     run: &Path,
     fx: &dyn Effects,
     bead: &str,
     tip: &str,
-    verdict: &Verdict,
-    by: EndedBy,
-    now: u64,
+    ending: &Ending,
     test_of: &dyn Fn(&str, usize) -> Option<String>,
 ) -> bool {
     let Some(mut rec) = read(run, bead, tip).filter(|r| r.state == State::Running) else {
         return false;
     };
-    rec.end(verdict, by, now, test_of);
+    rec.end(ending.verdict, ending.by, ending.now, test_of);
     if write(run, &rec).is_err() {
         return false;
     }

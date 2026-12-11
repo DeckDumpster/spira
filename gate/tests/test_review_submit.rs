@@ -167,7 +167,7 @@ fn each_tool_answers_from_the_submitted_tip_and_not_the_working_tree() {
 #[test]
 fn a_path_outside_the_tree_and_a_tool_that_is_not_one_are_refused() {
     let f = fixture(true);
-    for path in ["../x", "/etc/passwd", "-p", ":0:x", ""] {
+    for path in ["../x", "//x", "-p", ":0:x", ""] {
         assert!(
             tools::call(&f.git(), &f.tip, tools::READ_FILE, &json!({"path": path})).is_err(),
             "{path}"
@@ -212,7 +212,7 @@ fn the_server_lists_exactly_the_four_tools_and_answers_a_call() {
 #[test]
 fn the_session_is_launched_with_the_four_tools_and_no_built_in_one() {
     let tree = Tree {
-        root: Path::new("/r"),
+        root: Path::new("r"),
         rev: "abc",
     };
     let argv = gate::test_review::session::argv("m", "p", "gate", &tree);
@@ -409,9 +409,11 @@ fn a_review_ended_by_a_pass_is_not_ended_again_by_its_late_session() {
         &left,
         "sp-x",
         &f.tip,
-        &none,
-        EndedBy::Pass,
-        1010,
+        &Ending {
+            verdict: &none,
+            by: EndedBy::Pass,
+            now: 1010
+        },
         &|_, _| None
     ));
     assert!(!record::finish(
@@ -419,9 +421,11 @@ fn a_review_ended_by_a_pass_is_not_ended_again_by_its_late_session() {
         &left,
         "sp-x",
         &f.tip,
-        &none,
-        EndedBy::Session,
-        1020,
+        &Ending {
+            verdict: &none,
+            by: EndedBy::Session,
+            now: 1020
+        },
         &|_, _| None
     ));
     let rec = record::read(&f.run(), "sp-x", &f.tip).unwrap();

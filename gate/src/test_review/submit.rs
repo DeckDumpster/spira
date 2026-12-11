@@ -101,8 +101,17 @@ pub fn run_session(
             Err(why) => (Verdict::None(why), EndedBy::Session),
         }
     };
-    record::finish(&run, fx, bead, tip, &verdict, by, now(), &|file, line| {
-        pack::test_id_at(git, tip, file, line)
-    });
+    record::finish(
+        &run,
+        fx,
+        bead,
+        tip,
+        &record::Ending {
+            verdict: &verdict,
+            by,
+            now: now(),
+        },
+        &|file, line| pack::test_id_at(git, tip, file, line),
+    );
     Ok(())
 }

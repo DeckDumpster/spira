@@ -46,17 +46,20 @@ pub fn end(bead: &str, tip: &str, by: EndedBy) {
     let Ok(run) = spira_config::process::cfg("SPIRA_RUN") else {
         return;
     };
+    let verdict = gate::test_review::verdict::Verdict::None(match by {
+        EndedBy::Pass => "the gate passed before the review ended".into(),
+        _ => "the review was cut at its cutoff".into(),
+    });
     record::finish(
         Path::new(&run),
         &session::Real,
         bead,
         tip,
-        &gate::test_review::verdict::Verdict::None(match by {
-            EndedBy::Pass => "the gate passed before the review ended".into(),
-            _ => "the review was cut at its cutoff".into(),
-        }),
-        by,
-        gate::test_review::now_secs(),
+        &record::Ending {
+            verdict: &verdict,
+            by,
+            now: gate::test_review::now_secs(),
+        },
         &|_, _| None,
     );
 }
