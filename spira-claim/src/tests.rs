@@ -1622,6 +1622,66 @@ mod claim_view_read {
         assert!(lc.contains_key("sp-a"));
     }
 
+    /// A claim view that carries a bias and the content of a parent that is no candidate.
+    struct Biased;
+
+    impl Transport for Biased {
+        fn exchange(&self, argv: &[String], _: Option<&str>, _: Duration) -> Result<Reply, String> {
+            let words: Vec<&str> = argv.iter().map(String::as_str).collect();
+            let out = match words.as_slice() {
+                ["claimable"] => {
+                    let bead = |id: &str, prio: i64, parent: Option<&str>, labels: &[&str]| {
+                        let mut content = plan_row(id, "task", prio);
+                        content["parent"] = json!(parent);
+                        content["labels"] = json!(labels);
+                        json!({ "bead_id": id, "verdict": "claimable", "blocker": null, "runes": ["builder"], "row": row(id, "READY"), "content": content })
+                    };
+                    json!({ "rev": 1, "cannot_tell": 0, "content_error": null,
+                        "bias": { "rules": ["label:a", "label:b"], "set_by": "op", "set_at": 0 },
+                        "parents": [{ "id": "sp-pa", "labels": ["a"], "issue_type": "task" }],
+                        "beads": [bead("sp-b0", 0, None, &["b"]), bead("sp-kid", 2, Some("sp-pa"), &[])] })
+                    .to_string()
+                }
+                _ => String::new(),
+            };
+            Ok(Reply {
+                code: 0,
+                out,
+                err: String::new(),
+                read_ended: false,
+            })
+        }
+    }
+
+    #[test_id(tvqnlev)]
+    #[test]
+    fn a_biased_claim_view_picks_the_first_groups_row_though_a_later_one_has_the_better_priority() {
+        let st = Store {
+            lc: LcClient::over(Arc::new(Biased), true),
+            lc_bin: "nonexistent/spira-lc".into(),
+            timeout: Duration::from_secs(1),
+            views: None,
+            readiness_alert: Default::default(),
+        };
+        let view = env_over(|env| viewed(&Args::parse(&[]).unwrap(), env, &st).unwrap());
+        let groups = view.groups.expect("the answer carried a bias");
+        let top = rank::top_tier(
+            &view.rows,
+            &rank::EpicLookup::default(),
+            &Default::default(),
+            Some(&groups.grouping()),
+        );
+        assert_eq!(top.len(), 1, "{top:?}");
+        assert!(top[0].starts_with("sp-kid|"), "{top:?}");
+        let unbiased = rank::top_tier(
+            &view.rows,
+            &rank::EpicLookup::default(),
+            &Default::default(),
+            None,
+        );
+        assert!(unbiased[0].starts_with("sp-b0|"), "{unbiased:?}");
+    }
+
     #[test_id(tlpbsnm)]
     #[test]
     fn bulk_counts_come_from_the_runes_the_view_names() {
