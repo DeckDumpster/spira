@@ -479,12 +479,7 @@ impl Handler for WatchPerf {
         if ev.kind.tag == TICK {
             let held =
                 watch_topics::carried(ROW, &carried::<Carry>(view, &ev.stream, STATE).published);
-            let mut cmds = pattern::tick(OBSERVE, held, OBSERVE_DEADLINE_MS);
-            cmds.push(Command::Timer {
-                at: ev.at + CADENCE_MS,
-                kind: EventKind::new(&ev.kind.tag, ""),
-            });
-            return cmds;
+            return pattern::tick(ev, OBSERVE, held, OBSERVE_DEADLINE_MS, ev.at + CADENCE_MS);
         }
         if ev.kind.tag == EFFECT_TIMED_OUT {
             return watch_topics::again(

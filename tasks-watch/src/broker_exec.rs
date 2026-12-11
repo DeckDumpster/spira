@@ -298,7 +298,7 @@ impl Handler for BrokerExec {
             return vec![];
         }
         if ev.kind.tag == TICK {
-            return pattern::tick(OBSERVE, String::new(), OBSERVE_DEADLINE_MS);
+            return pattern::probe(OBSERVE, String::new(), OBSERVE_DEADLINE_MS);
         }
         let mut cmds = pattern::on_answer(
             ctx,

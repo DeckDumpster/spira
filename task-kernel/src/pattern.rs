@@ -17,8 +17,24 @@ use serde::Serialize;
 use crate::answers::{answers_observe, carried};
 use crate::time::iso8601;
 
-/// The tick's commands: the observe probe. A row with a period arms its own next tick.
-pub fn tick(observe: &str, input: String, deadline_ms: u64) -> Vec<Command> {
+/// The tick's commands: the observe probe, then the next tick at `next_at`.
+pub fn tick(
+    ev: &Event,
+    observe: &str,
+    input: String,
+    deadline_ms: u64,
+    next_at: u64,
+) -> Vec<Command> {
+    let mut cmds = probe(observe, input, deadline_ms);
+    cmds.push(Command::Timer {
+        at: next_at,
+        kind: EventKind::new(&ev.kind.tag, ""),
+    });
+    cmds
+}
+
+/// The tick of a row with no period: the observe probe and no timer. Its next run comes from a cause or a `Command::Due`.
+pub fn probe(observe: &str, input: String, deadline_ms: u64) -> Vec<Command> {
     vec![Command::Probe(EffectSpec::probe(
         observe,
         input,
@@ -203,9 +219,17 @@ mod tests {
 
     #[test_id(two83x1)]
     #[test]
-    fn a_tick_probes_and_arms_no_timer() {
-        let out = tick("t.observe", "in".into(), 9);
-        assert_eq!(show(&out), ["probe t.observe|t.observe|in|9"]);
+    fn a_tick_probes_then_arms_the_next_tick_under_the_tag_it_was_woken_with() {
+        let ev = event("s", "t.tick", "boot", 5, "e", None);
+        let out = tick(&ev, "t.observe", "in".into(), 9, 700);
+        assert_eq!(
+            show(&out),
+            ["probe t.observe|t.observe|in|9", "timer 700 t.tick "]
+        );
+        assert_eq!(
+            show(&probe("t.observe", "in".into(), 9)),
+            ["probe t.observe|t.observe|in|9"]
+        );
     }
 
     fn answered(tag: &str, body: &str, observe: &str) -> (Projection, Event) {
