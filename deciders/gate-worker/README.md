@@ -4,7 +4,7 @@ Drains the local gate queue, `SPIRA_CERTIFY_PAR` slots at once, and files one ve
 A wake asks `worker-git` to observe (the queue, the host's gate admission, whether a host round
 is open and how each started leg ended). From that snapshot an idle slot claims the next job
 (fix branches, then express, then priority, then the repository running the fewest, then the
-oldest; only an express job while a host round is open), the claim asks the branch's tip, a tip
+oldest; only an express job while a host round is open; and no second gate while a host round is open and the host's io pressure `some avg10` is above `SPIRA_GATE_IO_SOME_AVG10_MAX`, until the pressure falls or the other gate ends), the claim asks the branch's tip, a tip
 that matches starts the gate as a transient unit keyed by its slot, and one that moved or is gone
 discards the claim. A leg that ended is filed: a verdict that is not PASS keeps its output first.
 A leg whose start was refused is filed as not started. A slot waiting on an answer for two
