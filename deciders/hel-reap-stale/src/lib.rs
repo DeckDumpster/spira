@@ -30,6 +30,10 @@ pub const KEYS: &[&str] = &[
     "SPIRA_RELEASE",
 ];
 
+/// The holder records whose writing or removal wakes the row; `hel::reap::HOLDER_RECORDS` is the
+/// list a holder is read from.
+pub const HOLDER_RECORDS: [&str; 3] = ["dwarf-*.pid", "hold-*.pid", "hold-*.unit"];
+
 /// The fact of the lifecycle rows of the listed trees' beads.
 pub const STATES: &str = "states";
 /// Stands for no id while no listed trees wait for their rows.
@@ -425,9 +429,9 @@ impl Decider for Decide {
     const WATCHES: &'static [Watch] = &[
         Watch::Worktrees,
         Watch::RepoMap,
-        Watch::File(Root::Run, "dwarf-*.pid"),
-        Watch::File(Root::Run, "hold-*.pid"),
-        Watch::File(Root::Run, "hold-*.unit"),
+        Watch::File(Root::Run, HOLDER_RECORDS[0]),
+        Watch::File(Root::Run, HOLDER_RECORDS[1]),
+        Watch::File(Root::Run, HOLDER_RECORDS[2]),
         Watch::EachDirFileUnder(Root::Run, "worktree", ".spira-keep"),
     ];
     const UNITS: &'static [&'static str] = &["*"];

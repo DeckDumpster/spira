@@ -216,3 +216,15 @@ fn the_removal_of_a_keep_marker_in_a_tree_wakes_the_row() {
     rig.advance(SETTLE_MS).expect("the pass settles");
     assert_eq!(listed(&listings), 2);
 }
+
+#[test_id(tq5dz9h)]
+#[test]
+fn the_row_declares_the_holder_records_and_the_end_of_any_unit_as_causes() {
+    let run = testkit::TempDir::new("reap-stale-declared");
+    let pins = Pins::of(&CONFIG, run.path());
+    let files = task_kernel::decide::watched::<Decide, _>(&pins);
+    for record in deciders::hel_reap_stale::HOLDER_RECORDS {
+        assert!(files.contains(&run.path().join(record)), "{record}");
+    }
+    assert_eq!(task_kernel::decide::units::<Decide, _>(&pins), ["*"]);
+}
