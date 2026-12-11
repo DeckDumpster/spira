@@ -172,6 +172,7 @@ mod backfill_claim;
 mod backfill_repo;
 mod bd;
 mod callers;
+pub use callers::{run as run_caller, Answer as CallerAnswer, Machine as CallerMachine};
 #[cfg(test)]
 mod child_spans;
 mod cite_check;
