@@ -139,6 +139,9 @@ pub struct Branch {
     pub content_on_base: bool,
     /// An open pull request whose branch no longer contains the base: it is refreshed.
     pub behind: bool,
+    /// The head the forge holds for the branch's open pull request, as a full object id; none is
+    /// a head that could not be read, which is neither equal to the tip nor different from it.
+    pub published: Option<String>,
     /// The pull request, read for a branch whose bead may be handed on.
     pub pr: Option<PrRead>,
 }
@@ -329,6 +332,16 @@ fn rebase(leg: &Leg) -> Request {
     act(REBASE, format!("{}/{}", leg.br, leg.base_sha), leg)
 }
 
+/// A refresh or publish of an open pull request: keyed by the tip too, so a resubmit at a new
+/// tip is not suppressed as a repeat of the earlier leg at the same base.
+fn rebase_open(leg: &Leg) -> Request {
+    act(
+        REBASE,
+        format!("{}/{}/{}", leg.br, leg.base_sha, leg.tip),
+        leg,
+    )
+}
+
 /// What one pass over the snapshot has decided so far.
 struct Pass<'a> {
     carry: &'a Carry,
@@ -378,8 +391,12 @@ impl Pass<'_> {
                 c.state = State::Done;
             }
             PrState::Open if b.behind => {
-                self.acts.push(rebase(leg));
+                self.acts.push(rebase_open(leg));
                 c.refreshes += 1;
+                c.state = State::Rebasing;
+            }
+            PrState::Open if b.published.as_deref().is_some_and(|head| head != b.tip) => {
+                self.acts.push(rebase_open(leg));
                 c.state = State::Rebasing;
             }
             PrState::Open => {}
