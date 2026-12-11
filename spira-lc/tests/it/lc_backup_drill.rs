@@ -95,11 +95,11 @@ impl Backup {
         self.dolt(&["sql", "-q", q]);
     }
 
-    /// One day of the store: a twentieth of the rows rewritten and committed, one backup run.
-    fn day(&self, n: usize) {
+    /// One day of the store: one row in `share` rewritten and committed, one backup run.
+    fn day(&self, n: usize, share: usize) {
         self.sql(&format!(
-            "UPDATE t SET v = repeat(md5(rand()), 4) WHERE id % 20 = {}",
-            n % 20
+            "UPDATE t SET v = repeat(md5(rand()), 4) WHERE id % {share} = {}",
+            n % share
         ));
         self.dolt(&["add", "-A"]);
         self.dolt(&["commit", "-m", &format!("day {n}")]);
@@ -141,6 +141,15 @@ impl Backup {
         tail.split_whitespace().next().unwrap().parse().unwrap()
     }
 
+    /// The size the backup dir was last built at, as the run recorded it.
+    fn built_bytes(&self) -> u64 {
+        std::fs::read_to_string(self.w.dir.join("run/lc-backup").join(DB).join("sync.bytes"))
+            .unwrap()
+            .trim()
+            .parse()
+            .unwrap()
+    }
+
     /// What the data alone holds: the store as it stands, collected.
     fn collected_bytes(&self) -> u64 {
         let copy = self.w.dir.join("collected");
@@ -172,7 +181,7 @@ fn files_under(dir: &Path) -> u64 {
 fn the_drills_restore_set_is_bounded_by_the_current_data_not_by_how_much_the_store_churned() {
     let b = Backup::new();
     for n in 0..CHURN_ROUNDS {
-        b.day(n);
+        b.day(n, 20);
     }
     let restored = b.restore_bytes();
     let data = b.collected_bytes();
@@ -180,4 +189,17 @@ fn the_drills_restore_set_is_bounded_by_the_current_data_not_by_how_much_the_sto
         restored * 2 <= data * 3,
         "the drill restores {restored} bytes of table files for {data} bytes of data after {CHURN_ROUNDS} committed days"
     );
+}
+
+#[test_id(tpyxrn1)]
+#[test]
+fn a_backup_dir_grown_past_twice_its_built_size_is_rebuilt_by_the_next_run() {
+    let b = Backup::new();
+    b.day(0, 2);
+    let first = b.built_bytes();
+    for n in 1..CHURN_ROUNDS {
+        b.day(n, 2);
+    }
+    let built = b.built_bytes();
+    assert!(built > first, "the dir was built at {first} bytes on day 0 and still at {built} after {CHURN_ROUNDS} days that rewrote half the rows");
 }
