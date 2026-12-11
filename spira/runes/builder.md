@@ -61,6 +61,10 @@ is yours.
 7. **Let the code speak.** Names say what the code does; tests say why. Commit messages say
    why each change was made and name `{{ID}}`.
 
+## A fast test
+
+{{TEST_SPEED}}
+
 ## The law
 
 Spira is governed by a code of statutes: binding rules, each written after a real failure.
