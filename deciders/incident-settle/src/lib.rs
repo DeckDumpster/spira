@@ -151,7 +151,7 @@ pub struct Config {
     pub label: String,
     /// `SPIRA_INCIDENT_LOG`, where the log lines go.
     pub log: String,
-    /// How long what only time settles waits to be looked at again.
+    /// The least gap between two looks, and how long a failed or lost write waits to be asked again.
     pub cadence_ms: u64,
 }
 
@@ -580,21 +580,6 @@ fn lost(carry: &Carry, write: &Write) -> Turn {
     }
 }
 
-/// What only time settles: an incident whose fixes have all landed but whose detector still
-/// fires (or cannot be read), or whose fix the active release does not yet carry.
-fn waits_on_time(inc: &Inc) -> bool {
-    let landed = !inc.fixes.is_empty()
-        && inc
-            .fixes
-            .iter()
-            .all(|f| matches!(f.state.as_str(), "LANDED" | "DROPPED"));
-    let uncarried = inc
-        .fixes
-        .iter()
-        .any(|f| f.state == "LANDED" && !matches!(f.landing, Landing::InForce(_)));
-    landed && (uncarried || matches!(inc.detector, Detector::Firing(_) | Detector::Err(_)))
-}
-
 fn rows(facts: &Facts, name: &str) -> Result<Vec<serde_json::Value>, String> {
     let text = facts.read(name)?;
     serde_json::from_str::<Vec<serde_json::Value>>(text.trim())
@@ -757,8 +742,7 @@ impl Decide {
                     return unchanged();
                 }
                 let snap = snapshot(&look, &readings);
-                let owed = snap.incidents.iter().any(waits_on_time);
-                (observed(config, carry, &snap, now), owed)
+                (observed(config, carry, &snap, now), false)
             }
             (OBSERVE, _) | (LOG, _) => unchanged(),
             (decider::STORE_CALL, outcome) => {
@@ -797,6 +781,7 @@ impl Decider for Decide {
     type Config = Config;
     const ROWS: &'static [Row] = &[Row::Map("incidents"), Row::Map("waiting")];
     const WATCHES: &'static [Watch] = &[Watch::Path(RELEASES_KEY)];
+    const UNITS: &'static [&'static str] = &["*"];
 
     fn min_gap_ms(config: &Config) -> u64 {
         config.cadence_ms

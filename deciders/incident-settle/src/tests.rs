@@ -427,7 +427,7 @@ fn a_superseded_fix_closes_through_its_landed_successor() {
 
 #[test_id(t6prfsl)]
 #[test]
-fn a_landed_fix_the_release_does_not_carry_waits_says_so_once_and_looks_again_a_cadence_later() {
+fn a_landed_fix_the_release_does_not_carry_waits_says_so_once_and_waits_for_the_activation() {
     let i = inc(
         "i1",
         vec![fix("f1", "LANDED", Landing::OnBase("beef".into()))],
@@ -440,7 +440,7 @@ fn a_landed_fix_the_release_does_not_carry_waits_says_so_once_and_looks_again_a_
     assert_eq!(r.deadline_ms, LOG_DEADLINE_MS);
     assert!(job(r).text.starts_with("settle: waiting i1:"));
     assert!(d.carry.waiting["i1"].starts_with("i1\t"));
-    assert_eq!(d.next_wake_ms, Some(NOW + CADENCE_MS));
+    assert_eq!(d.next_wake_ms, None);
     let again = observed(&d.carry, vec![i]);
     assert!(again.effects.is_empty());
     assert_eq!(again.carry, d.carry);
@@ -465,7 +465,7 @@ fn an_unlanded_fix_waits_and_is_not_looked_at_again_before_a_cause() {
 
 #[test_id(t7f6z4l)]
 #[test]
-fn a_firing_or_unreadable_detector_after_every_fix_landed_is_looked_at_again_a_cadence_later() {
+fn a_firing_or_unreadable_detector_after_every_fix_landed_arms_no_time() {
     let firing = inc(
         "i2",
         vec![fix("f", "LANDED", Landing::InForce("x".into()))],
@@ -477,10 +477,7 @@ fn a_firing_or_unreadable_detector_after_every_fix_landed_is_looked_at_again_a_c
         Detector::Err("e".into()),
     );
     for i in [firing, unreadable] {
-        assert_eq!(
-            observed(&Carry::default(), vec![i]).next_wake_ms,
-            Some(NOW + CADENCE_MS)
-        );
+        assert_eq!(observed(&Carry::default(), vec![i]).next_wake_ms, None);
     }
     let no_fix = inc("i5", vec![], Detector::Firing("d".into()));
     let d = observed(&Carry::default(), vec![no_fix]);
@@ -772,7 +769,7 @@ fn a_heard_event_changes_nothing() {
 
 #[test_id(t780eas)]
 #[test]
-fn a_decider_built_from_its_keys_logs_where_they_say_looks_again_a_cadence_later_and_settles_nothing_without_a_store(
+fn a_decider_built_from_its_keys_logs_where_they_say_and_settles_nothing_without_a_store(
 ) {
     let values = |db: &str, secs: &str| {
         Values::of([
@@ -795,7 +792,7 @@ fn a_decider_built_from_its_keys_logs_where_they_say_looks_again_a_cadence_later
     );
     let d = turn_with(&built, &Carry::default(), &observe_answer(&[uncarried]));
     assert_eq!(job(requests(&d)[0]).log, "log-pin");
-    assert_eq!(d.next_wake_ms, Some(NOW + CADENCE_MS));
+    assert_eq!(d.next_wake_ms, None);
     let blank = Decide::configure(&values("  ", "30")).unwrap();
     let d = turn_on(
         &blank,
