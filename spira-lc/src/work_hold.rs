@@ -166,6 +166,7 @@ mod tests {
         assert_eq!(mode, "observe");
     }
 
+    #[test_id(tr96k1e)]
     #[test]
     fn broker_exec_in_observe_mode_is_a_hold_and_another_task_in_observe_is_not() {
         let observing = |name: &str| {
