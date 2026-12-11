@@ -145,6 +145,7 @@
     "sift.observe": "{\"repos\":{}}",
     "sift.fetch_base": "{}",
     "sift.send_back": "{}",
+    "sift.record_pass": "{}",
     "landing.observe": "{\"forge_enabled\":false,\"repos\":[]}",
     "landing.fetch": "{}",
     "landing.deliver_pr_merged": "{}",

@@ -3193,45 +3193,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "tasks-sentinel"
-version = "0.1.0"
-dependencies = [
- "bead",
- "cockpit-collect",
- "decider",
- "deciders",
- "dwarf",
- "gate-worker",
- "hel",
- "landing-pass",
- "libc",
- "lifecycle",
- "mail",
- "queue",
- "round-vm",
- "runtime",
- "runtime-host",
- "sentinel",
- "serde",
- "serde_json",
- "sift",
- "spira-claim",
- "spira-config",
- "spira-pub",
- "spira-store",
- "spira-submission",
- "spira-test-id",
- "store-view",
- "system-paths",
- "task-declaration",
- "task-kernel",
- "testenv",
- "testkit",
- "tsd",
- "watchtower",
-]
-
-[[package]]
 name = "tasks-sweeps"
 version = "0.1.0"
 dependencies = [

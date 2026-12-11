@@ -410,6 +410,7 @@ mod tests {
             }),
             exec: Box::new(|_, _| unreachable!("no work request is run here")),
             overrides_held: Default::default(),
+            dial: runtime_host::dial::Dial::configured(),
             wiki: root.join("wiki"),
             mail: root.join("mail"),
             ask_label: "ask".into(),
