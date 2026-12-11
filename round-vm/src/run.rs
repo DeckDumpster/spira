@@ -628,7 +628,8 @@ mkdir -p ~/round-work/.runtime/spira/batch-results
 "#,
     round_copy_fn!(),
     container_client_fn!(),
-    r#"exec > >(round_copy ~/round-script.log)
+    r#"ctr_init || exit 2
+exec > >(round_copy ~/round-script.log)
 script_out_copy=${!:-}
 exec 2> >(round_copy ~/round-script.log ~/round-setup.log >&2)
 script_err_copy=${!:-}
@@ -12235,6 +12236,61 @@ esac
     }
 
     #[test_id(tmpz5fa)]
+    #[test]
+    fn a_host_pass_pulls_the_declared_image_then_runs_it_by_id_and_records_the_backend_daemon_and_image(
+    ) {
+        let (state, home) = pass_home("ci-pull");
+        let from = FOREIGN_SCRIPT.find("\nphase pull\n").unwrap();
+        let to = FOREIGN_SCRIPT.find("\nprintf 'tree=").unwrap();
+        let script = format!(
+            "res=\"$HOME/round-work/.runtime/spira/batch-results\"; mkdir -p \"$res\"\nphase() {{ :; }}\nimage=registry.example/rust:1 on_host=-\n{}\necho \"image=$image\"\n",
+            &FOREIGN_SCRIPT[from..to]
+        );
+        let (code, out) = client_shell(state.path(), home.path(), &script);
+        assert_eq!(code, 0, "{out}");
+        assert!(
+            out.contains("image=sha256:imageid"),
+            "the pass runs the ID: {out}"
+        );
+        let calls = fs::read_to_string(state.path().join("calls")).unwrap();
+        let (pull, inspect) = (
+            calls.find("pull --quiet registry.example/rust:1").unwrap(),
+            calls
+                .find("image inspect --format {{.Id}} registry.example/rust:1")
+                .unwrap(),
+        );
+        assert!(pull < inspect, "{calls}");
+        assert_eq!(
+            fs::read_to_string(
+                home.path()
+                    .join("round-work/.runtime/spira/batch-results/round-container-backend")
+            )
+            .unwrap(),
+            "backend=docker endpoint=unix:///run/fake/docker.sock daemon=dae1 image=sha256:imageid\n"
+        );
+        assert!(!state.path().join("podman-calls").exists());
+    }
+
+    #[test_id(tr905ba)]
+    #[test]
+    fn a_pull_the_daemon_refuses_is_exit_3_and_an_unreachable_daemon_is_exit_2_naming_it() {
+        let from = FOREIGN_SCRIPT.find("\nphase pull\n").unwrap();
+        let to = FOREIGN_SCRIPT.find("\nprintf 'tree=").unwrap();
+        let script = format!(
+            "res=\"$HOME/res\"; mkdir -p \"$res\"\nphase() {{ :; }}\nimage=registry.example/rust:1 on_host=-\n{}\n",
+            &FOREIGN_SCRIPT[from..to]
+        );
+        let (state, home) = pass_home("ci-pull-down");
+        fs::write(state.path().join("down"), "").unwrap();
+        let (code, out) = client_shell(state.path(), home.path(), &script);
+        assert_eq!(code, 2, "{out}");
+        assert!(
+            out.contains("docker at unix:///run/fake/docker.sock"),
+            "{out}"
+        );
+    }
+
+    #[test_id(t5hsrc6)]
     #[test]
     fn the_scripts_start_containers_only_through_the_selected_client() {
         let client = container_client_fn!();
