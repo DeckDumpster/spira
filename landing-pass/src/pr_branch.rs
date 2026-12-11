@@ -618,9 +618,6 @@ mod tests {
         fn in_round(&self, _id: &str) -> bool {
             false
         }
-        fn ask_open(&self, _label: &str, _subject: &str) -> bool {
-            false
-        }
         fn context(&self, id: &str, _now: i64) -> String {
             format!("(fixture context for {id})")
         }

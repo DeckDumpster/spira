@@ -56,6 +56,9 @@ pub struct RebaseLoopCtx<'a> {
     pub nfiles: u32,
 }
 
+/// Where every escalation of the landing pass goes: operating the loop is the Concierge's.
+pub const ESCALATE_TO: &str = "concierge";
+
 /// The mailbox and kind a rebase loop is escalated with: never an operator ask.
 pub const REBASE_LOOP_TO: (&str, &str) = ("concierge", "note");
 

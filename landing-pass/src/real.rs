@@ -344,10 +344,10 @@ impl<'a> RealLib<'a> {
         }
     }
 
-    /// lib.sh `ask_already_open <subject>` (sp-31hjr) — the strongest dedupe is "is it
-    /// already in front of him", so this asks the database.
+    /// A standing condition is mailed once: the escalation is already in the Concierge's
+    /// mailbox, read or not, under its subject.
     fn ask_already_open(&self, subject: &str) -> bool {
-        self.beads.ask_open(&self.s.ask_label, subject)
+        mailed_to_escalation_box(subject)
     }
 
     /// `mail send <to> --from <from> --subject <subject> --kind <kind> [--default <d>]`,
@@ -396,7 +396,7 @@ impl<'a> RealLib<'a> {
         let (subj, dflt, body) =
             crate::ask::machinery_mail(id, branch, repo, outcome, reason, n, &ev);
         mail_send(
-            "operator",
+            crate::ask::ESCALATE_TO,
             "Landing gate <gate@spira>",
             &subj,
             "question",
@@ -431,7 +431,7 @@ impl<'a> RealLib<'a> {
         let (subj, dflt, body) =
             crate::ask::machinery_class_mail(repo, reason, branches, outcome, n, &ev);
         mail_send(
-            "operator",
+            crate::ask::ESCALATE_TO,
             "Landing gate <gate@spira>",
             &subj,
             "question",
@@ -440,6 +440,21 @@ impl<'a> RealLib<'a> {
             &body,
         )
     }
+}
+
+fn mailed_to_escalation_box(subject: &str) -> bool {
+    if subject.is_empty() {
+        return false;
+    }
+    let Ok(env) = mail::env::Env::load() else {
+        return false;
+    };
+    let dir = mail::maildir::mail_dir(&env, crate::ask::ESCALATE_TO);
+    ["new", "cur"]
+        .iter()
+        .flat_map(|d| mail::maildir::sorted_entries(&dir.join(d)))
+        .filter_map(|f| std::fs::read_to_string(f).ok())
+        .any(|m| mail::message::header_ci_before_blank(&m, "subject").contains(subject))
 }
 
 /// `mail send <to> --from … --subject … --kind … [--default …] [--bead …]`, in-process through
@@ -717,7 +732,7 @@ impl<'a> Lib for RealLib<'a> {
         };
         let (subj, dflt, body) = crate::ask::red_recurring_mail(id, branch, repo, class, elapsed_h);
         self.send_mail(
-            "operator",
+            crate::ask::ESCALATE_TO,
             "Landing gate <gate@spira>",
             &subj,
             "question",
@@ -733,7 +748,7 @@ impl<'a> Lib for RealLib<'a> {
         }
         let (subj, dflt, body) = crate::ask::rebase_refused_mail(id, branch, repo, reason);
         self.send_mail(
-            "operator",
+            crate::ask::ESCALATE_TO,
             "Landing gate <gate@spira>",
             &subj,
             "question",
@@ -750,7 +765,7 @@ impl<'a> Lib for RealLib<'a> {
         }
         let (subj, body) = crate::ask::budget_deferred_mail(branch, repo, n);
         self.send_mail(
-            "operator",
+            crate::ask::ESCALATE_TO,
             "Landing gate <gate@spira>",
             &subj,
             "alert",
@@ -766,7 +781,7 @@ impl<'a> Lib for RealLib<'a> {
         }
         let (subj, body) = crate::ask::repo_unreadable_mail(repo, path);
         self.send_mail(
-            "operator",
+            crate::ask::ESCALATE_TO,
             "Landing gate <gate@spira>",
             &subj,
             "alert",
@@ -936,7 +951,7 @@ impl<'a> Lib for RealLib<'a> {
             &ctx,
         );
         self.send_mail(
-            "operator",
+            crate::ask::ESCALATE_TO,
             "Landing gate <gate@spira>",
             &subj,
             "question",
@@ -1081,49 +1096,6 @@ impl RealBeads {
             format!("bd show failed: {}", last.lines().next().unwrap_or("")),
         ))
     }
-
-    /// The open asks: their control-plane records (`spira-lc list-asks`), each titled from its
-    /// decision bead; under a fixture, bdsim's open beads carrying `label`.
-    fn open_asks(&self, label: &str) -> Result<Vec<serde_json::Value>, String> {
-        let (rc, raw) = match &self.fixture {
-            Some(fx) => {
-                let [flag, open] = spira_config::nonwork::status_args(
-                    spira_config::nonwork::Kind::Ask,
-                    spira_config::nonwork::Which::Open,
-                );
-                let mut c = command("bdsim");
-                c.arg(fx).args([
-                    "list", &flag, &open, "--label", label, "--limit", "0", "--json",
-                ]);
-                c.stdin(Stdio::null());
-                let (rc, so, _) = run_capture(c);
-                (rc, String::from_utf8_lossy(&so).into_owned())
-            }
-            None => {
-                let lc = self
-                    .lc()?
-                    .within(std::time::Duration::from_secs(self.timeout));
-                let (rc, so, _) = crate::lifecycle::run(&lc, &["list-asks"]);
-                (rc, so)
-            }
-        };
-        if rc != 0 {
-            return Err(format!("open asks: exited {rc}"));
-        }
-        let v: serde_json::Value = serde_json::from_str(json_only(&raw))
-            .map_err(|e| format!("open asks: not JSON ({e})"))?;
-        Ok(match v {
-            serde_json::Value::Object(mut o) if o.contains_key("items") => {
-                match o.remove("items") {
-                    Some(serde_json::Value::Array(a)) => a,
-                    _ => Vec::new(),
-                }
-            }
-            serde_json::Value::Array(a) => a,
-            o @ serde_json::Value::Object(_) => vec![o],
-            _ => Vec::new(),
-        })
-    }
 }
 
 /// Ids per `content show`: the service bounds each call, and one read of every id outran it.
@@ -1196,19 +1168,6 @@ impl Beads for RealBeads {
                 spira_store::lc_state::DeliveryState::from_str(&state)
                     == Some(spira_store::lc_state::DeliveryState::Batched)
             })
-    }
-    fn ask_open(&self, label: &str, subject: &str) -> bool {
-        if subject.is_empty() {
-            return false;
-        }
-        let Ok(items) = self.open_asks(label) else {
-            return false;
-        };
-        items.iter().any(|i| {
-            i.get("title")
-                .and_then(|t| t.as_str())
-                .is_some_and(|t| t.contains(subject))
-        })
     }
     fn context(&self, id: &str, now: i64) -> String {
         let Ok(raw) = self.show_raw(&[id.to_string()]) else {
@@ -3056,5 +3015,182 @@ mod image_check_answer_tests {
             parse_image_check("absent  executor=adapter-x\n"),
             ImageCheck::Unreadable(_)
         ));
+    }
+}
+
+#[cfg(test)]
+mod escalation_tests {
+    use super::*;
+    use crate::ports::Lib;
+    use spira_store::lc_call::{LcClient, Reply, Transport};
+    use std::sync::Arc;
+
+    struct Silent;
+
+    impl Transport for Silent {
+        fn exchange(
+            &self,
+            _argv: &[String],
+            _stdin: Option<&str>,
+            _d: std::time::Duration,
+        ) -> Result<Reply, String> {
+            Err("no store in this test".into())
+        }
+    }
+
+    struct Box_ {
+        _dir: testkit::TempDir,
+        mail: PathBuf,
+        toml: PathBuf,
+        home: PathBuf,
+    }
+
+    fn mail_box(tag: &str) -> Box_ {
+        let home = spira_config::resolve::locate_home_for_process().unwrap();
+        let dir = testkit::TempDir::new(tag);
+        let mail = dir.path().join("mail");
+        let run = dir.path().join("run");
+        let kinds = home.join("mail/kinds");
+        let toml = spira_config::process::fixture_toml(
+            dir.path(),
+            &[
+                ("SPIRA_MAIL", mail.to_str().unwrap()),
+                ("SPIRA_RUN", run.to_str().unwrap()),
+                ("SPIRA_MAIL_KINDS", kinds.to_str().unwrap()),
+                (
+                    "SPIRA_MAIL_INDEX",
+                    dir.path().join("index").to_str().unwrap(),
+                ),
+                ("SPIRA_DB", ""),
+            ],
+        );
+        Box_ {
+            _dir: dir,
+            mail,
+            toml,
+            home,
+        }
+    }
+
+    fn lib(dir: &Path) -> RealLib<'static> {
+        let out: &'static Reporter = Box::leak(Box::new(crate::report::Reporter::stdout(None)));
+        RealLib {
+            seam: SeamRunner {
+                home: dir.to_path_buf(),
+                out,
+            },
+            s: Settings::for_run(dir.to_path_buf()),
+            beads: RealBeads {
+                home: PathBuf::from(system_paths::NONEXISTENT),
+                timeout: 5,
+                home_repo: "spira".into(),
+                fixture: None,
+                lc_bin: None,
+                client: Some(LcClient::over(Arc::new(Silent), true)),
+            },
+            bus: spira_pub::report::Bus::Off,
+        }
+    }
+
+    fn delivered(b: &Box_, mailbox: &str) -> Vec<String> {
+        let dir = b.mail.join(mailbox);
+        ["new", "cur"]
+            .iter()
+            .flat_map(|d| mail::maildir::sorted_entries(&dir.join(d)))
+            .map(|f| std::fs::read_to_string(f).unwrap())
+            .collect()
+    }
+
+    fn header(msg: &str, name: &str) -> String {
+        mail::message::header_ci_before_blank(msg, name)
+            .trim()
+            .to_string()
+    }
+
+    fn escalations(l: &RealLib, b_repo: &Path) -> Vec<(String, String)> {
+        let repo = "spira";
+        let mut sent = Vec::new();
+        let (s, d, _) = crate::ask::red_recurring_mail("sp-a", "spira/sp-a", repo, "unit", 3);
+        l.ask_red_recurring("sp-a", "spira/sp-a", repo, "unit", "0");
+        sent.push((s, d));
+        let (s, d, _) = crate::ask::rebase_refused_mail("sp-b", "spira/sp-b", repo, "dirty");
+        l.ask_rebase_refused("sp-b", "spira/sp-b", repo, "dirty");
+        sent.push((s, d));
+        let (s, _) = crate::ask::budget_deferred_mail("spira/sp-c", repo, 2);
+        l.ask_budget_deferred("spira/sp-c", repo, 2);
+        sent.push((s, String::new()));
+        let gone = b_repo.join("gone");
+        let (s, _) = crate::ask::repo_unreadable_mail(repo, &gone);
+        l.ask_repo_unreadable(repo, &gone);
+        sent.push((s, String::new()));
+        let (s, d, _) = crate::ask::refresh_loop_mail(
+            "sp-f",
+            "spira/sp-f",
+            repo,
+            "local/main",
+            "?",
+            3,
+            3,
+            "(could not read sp-f — say so rather than pretend)",
+        );
+        l.ask_refresh_loop(b_repo, repo, "spira/sp-f", "sp-f", "local/main", 3);
+        sent.push((s, d));
+        let (s, d, _) =
+            crate::ask::machinery_mail("sp-d", "spira/sp-d", repo, "NO_VERDICT", "r", 2, "ev");
+        l.ask_machinery("sp-d", "spira/sp-d", repo, "NO_VERDICT", "r", 2, "ev")
+            .unwrap();
+        sent.push((s, d));
+        let (s, d, _) =
+            crate::ask::machinery_class_mail(repo, "r", "spira/sp-e", "NO_VERDICT", 2, "ev");
+        l.ask_machinery_class(repo, "r", "spira/sp-e", "NO_VERDICT", 2, "ev")
+            .unwrap();
+        sent.push((s, d));
+        sent
+    }
+
+    #[test_id(tqj4ghe)]
+    #[test]
+    fn every_escalation_reaches_the_concierge_and_none_goes_to_the_operator() {
+        let b = mail_box("landing-pass-escalate-concierge");
+        let _g = testkit::env(&[
+            ("SPIRA_HOME", b.home.to_str()),
+            ("SPIRA_TOML", b.toml.to_str()),
+            ("SPIRA_MAIL_FROM", None),
+            ("SPIRA_MAIL_LINT_CONSIDERED", None),
+        ]);
+        let l = lib(b._dir.path());
+        let sent = spira_config::process::with_fresh(|| escalations(&l, b._dir.path())).unwrap();
+        let got = delivered(&b, "concierge");
+        for (subject, default) in &sent {
+            let m = got
+                .iter()
+                .find(|m| header(m, "subject") == *subject)
+                .unwrap_or_else(|| panic!("no message for {subject:?} in {got:?}"));
+            assert_eq!(header(m, "x-spira-default"), *default, "{subject}");
+        }
+        assert_eq!((got.len(), sent.len()), (7, 7), "{got:?}");
+        assert_eq!(delivered(&b, "operator"), Vec::<String>::new());
+    }
+
+    #[test_id(tnk0w5y)]
+    #[test]
+    fn a_standing_condition_is_mailed_to_the_concierge_once_across_passes() {
+        let b = mail_box("landing-pass-escalate-once");
+        let _g = testkit::env(&[
+            ("SPIRA_HOME", b.home.to_str()),
+            ("SPIRA_TOML", b.toml.to_str()),
+            ("SPIRA_MAIL_FROM", None),
+            ("SPIRA_MAIL_LINT_CONSIDERED", None),
+        ]);
+        let l = lib(b._dir.path());
+        spira_config::process::with_fresh(|| {
+            for _pass in 0..2 {
+                l.ask_red_recurring("sp-a", "spira/sp-a", "spira", "unit", "0");
+                l.ask_budget_deferred("spira/sp-c", "spira", 2);
+            }
+        })
+        .unwrap();
+        let got = delivered(&b, "concierge");
+        assert_eq!(got.len(), 2, "one per condition, not per pass: {got:?}");
     }
 }
