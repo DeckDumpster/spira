@@ -195,3 +195,81 @@ fn a_tick_over_an_open_round_holding_a_gate_red_member_reads_the_store_only_as_d
         "the prefixes the declared facts read, and no others"
     );
 }
+
+#[test_id(trw1lcj)]
+#[test]
+fn a_red_record_carries_the_reruns_the_probes_directory_answered_without_the_member() {
+    use lifecycle::mending::{ProbeAnswer, ProbeRequest};
+    let dir = testkit::TempDir::new("batcher-it-reruns");
+    let env = batcher_cut::io::lifecycle_tests_env(&dir);
+    let probes = dir.join("rounds").join("B1.probes");
+    std::fs::create_dir_all(&probes).unwrap();
+    let req = ProbeRequest {
+        batch: "B1".into(),
+        pass: 1,
+        suite: "unit-tests".into(),
+        tests: vec!["FAIL bin tct5vdc".into()],
+        without: vec!["sp-one".into()],
+    };
+    let red = ProbeAnswer::Red {
+        failed: vec!["tct5vdc".into()],
+        kept: "k".into(),
+    };
+    let green = ProbeAnswer::Green { kept: "k".into() };
+    let none = ProbeAnswer::NoVerdict {
+        why: "w".into(),
+        kept: "k".into(),
+    };
+    for (name, suite, ans) in [
+        ("a", "unit-tests", Some(red.to_json())),
+        ("b", "suite-b", Some(green.to_json())),
+        ("c", "suite-c", Some(none.to_json())),
+        ("d", "suite-d", None),
+        ("e", "suite-e", Some("not json".into())),
+    ] {
+        let asked = ProbeRequest {
+            suite: suite.into(),
+            ..req.clone()
+        };
+        std::fs::write(probes.join(format!("{name}.req")), asked.to_json()).unwrap();
+        if let Some(ans) = ans {
+            std::fs::write(probes.join(format!("{name}.ans")), ans).unwrap();
+        }
+    }
+    let repo = batcher_cut::io::Repo {
+        name: REPO.into(),
+        path: dir.join("repo"),
+        base: "main".into(),
+        forge: dir.join("forge"),
+        land: batcher_cut::io::Land::Local,
+    };
+    let round = batcher_cut::io::OpenRound {
+        id: "B1".into(),
+        members: vec!["sp-one".into()],
+        tips: vec![TIP.into()],
+        phase: "attributing".into(),
+        red: true,
+        red_suites: vec!["unit-tests".into()],
+        ..Default::default()
+    };
+    let record = worker_git::batcher_local::red_record_of(&env, &repo, &round).expect("a record");
+    let got: Vec<(&str, &bl::RerunAnswer)> = record
+        .reruns
+        .iter()
+        .map(|r| (r.suite.as_str(), &r.answer))
+        .collect();
+    assert_eq!(
+        got,
+        [
+            (
+                "unit-tests",
+                &bl::RerunAnswer::Red {
+                    failed: vec!["tct5vdc".into()]
+                }
+            ),
+            ("suite-b", &bl::RerunAnswer::Green),
+            ("suite-c", &bl::RerunAnswer::NoVerdict),
+        ]
+    );
+    assert!(record.reruns.iter().all(|r| r.without == ["sp-one"]));
+}
