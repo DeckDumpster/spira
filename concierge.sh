@@ -478,7 +478,7 @@ start)
         exit 1
     fi
 
-    START_LOCK_WAIT=45
+    START_LOCK_WAIT="${CONCIERGE_START_LOCK_WAIT:-30}"
     exec 9>"$SPIRA_RUN/concierge-start.lock"
     flock -w "$START_LOCK_WAIT" 9 || {
         echo "concierge: another start still held $SPIRA_RUN/concierge-start.lock after $START_LOCK_WAIT seconds" >&2
@@ -604,9 +604,7 @@ start)
                 printf ' %q' "$OPENING_PROMPT"
             fi
             printf '\n'
-        } > "$tmp"
-        chmod +x "$tmp"
-        mv -f "$tmp" "$LAUNCHER"
+        } > "$tmp" && chmod +x "$tmp" && mv -f "$tmp" "$LAUNCHER" || { rm -f "$tmp"; return 1; }
     }
     [ -n "$RESUME_ID" ] && [ -n "$OPENING_PROMPT" ] &&
         printf 'concierge: resuming %s — --opening-prompt-file ignored (used only if the session must start fresh)\n' "$RESUME_ID" >&2

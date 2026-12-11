@@ -1023,3 +1023,90 @@ fn a_start_replaces_the_launcher_whole_and_never_writes_one_a_pane_holds_open() 
     let mode = std::fs::metadata(&launcher).unwrap().permissions().mode();
     assert_eq!(mode & 0o111, 0o111, "{mode:o}");
 }
+
+#[test_id(tw2n6hu)]
+#[test]
+fn a_start_that_cannot_get_the_start_lock_by_the_deadline_says_what_it_waited_for() {
+    let fx = Fx::new();
+    let d = fx.path().to_path_buf();
+    stub_systemd_run_and_fast_sleep(&fx);
+    let env = start_env(&fx);
+    let mut envr: Vec<(&str, &str)> = env.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
+    envr.push(("CONCIERGE_START_LOCK_WAIT", "1"));
+    let mut holder = Command::new("flock")
+        .arg(d.join("run/concierge-start.lock"))
+        .args(["sleep", "30"])
+        .process_group(0)
+        .spawn()
+        .unwrap();
+    let lock = d.join("run/concierge-start.lock");
+    let o = loop {
+        // clock-safe: the holder takes the lock within a moment; the cap is the test's own
+        let probe = Command::new("flock")
+            .args(["-n", lock.to_str().unwrap(), "true"])
+            .status();
+        if lock.exists() && probe.map(|s| !s.success()).unwrap_or(false) {
+            break fx.concierge(&["start"], &envr);
+        }
+        std::thread::yield_now();
+    };
+    let _ = Command::new("kill")
+        .arg("--")
+        .arg(format!("-{}", holder.id()))
+        .status();
+    let _ = holder.wait();
+    assert_eq!(o.code, Some(1), "{}", o.err);
+    assert!(
+        o.err.contains("concierge-start.lock after 1 seconds"),
+        "{}",
+        o.err
+    );
+}
+
+#[test_id(tyb4c9e)]
+#[test]
+fn a_process_the_start_left_running_does_not_keep_the_start_lock() {
+    let fx = Fx::new();
+    let d = fx.path().to_path_buf();
+    stub_systemd_run_and_fast_sleep(&fx);
+    testkit::write_exe(
+        d.join("bin/tmux"),
+        "#!/bin/sh\nfor a; do case $a in\n  has-session) exit 1;;\n  new-session) /usr/bin/sleep 30 >/dev/null 2>&1 & echo $! > \"$SPIRA_RUN/server-pid\"; exit 0;;\nesac; done\nexit 0\n",
+    );
+    let env = start_env(&fx);
+    let mut envr: Vec<(&str, &str)> = env.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
+    envr.push(("CONCIERGE_START_LOCK_WAIT", "1"));
+    fx.concierge(&["start"], &envr);
+    let pid = std::fs::read_to_string(d.join("run/server-pid")).unwrap();
+    let free = Command::new("flock")
+        .args([
+            "-n",
+            d.join("run/concierge-start.lock").to_str().unwrap(),
+            "true",
+        ])
+        .status()
+        .unwrap();
+    let _ = Command::new("kill").arg(pid.trim()).status();
+    assert!(free.success(), "a surviving child holds the start lock");
+}
+
+#[test_id(tk8d3pa)]
+#[test]
+fn an_overlapping_start_clears_a_dead_pane_the_first_left_and_starts_again() {
+    let fx = Fx::new();
+    let d = fx.path().to_path_buf();
+    stub_systemd_run_and_fast_sleep(&fx);
+    std::fs::write(d.join("run/tmux-session"), "").unwrap();
+    testkit::write_exe(
+        d.join("bin/tmux"),
+        "#!/bin/sh\nfor a; do case $a in\n  has-session) [ -e \"$SPIRA_RUN/tmux-session\" ]; exit $?;;\n  list-panes) [ -e \"$SPIRA_RUN/cleared\" ] && echo 0 || echo 1; exit 0;;\n  kill-session) : > \"$SPIRA_RUN/cleared\"; exit 0;;\n  new-session) echo launch >> \"$SPIRA_RUN/launches\"; exit 0;;\nesac; done\nexit 0\n",
+    );
+    let env = start_env(&fx);
+    let envr: Vec<(&str, &str)> = env.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
+    let o = fx.concierge(&["start"], &envr);
+    assert_eq!(o.code, Some(0), "{}", o.err);
+    assert!(o.out.contains("started as Remote Control"), "{}", o.out);
+    assert!(o.err.contains("pane is dead") || o.out.contains("pane is dead"));
+    let launches = std::fs::read_to_string(d.join("run/launches")).unwrap();
+    assert_eq!(launches.lines().count(), 1, "{launches}");
+}
