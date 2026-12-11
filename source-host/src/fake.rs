@@ -20,6 +20,10 @@ pub struct Fake {
     pub free: BTreeMap<String, i64>,
     /// What podman prints, by its first argument; a missing one failed.
     pub podman_out: BTreeMap<String, String>,
+    /// What docker prints, by its first argument after `-H <endpoint>`; a missing one failed.
+    pub docker_out: BTreeMap<String, String>,
+    /// Why the seams cannot be resolved.
+    pub seams_refused: Option<String>,
     pub server: Option<String>,
     pub sessions: Vec<String>,
     pub panes: String,
@@ -42,6 +46,8 @@ impl Default for Fake {
             file_states: BTreeMap::new(),
             free: BTreeMap::new(),
             podman_out: BTreeMap::new(),
+            docker_out: BTreeMap::new(),
+            seams_refused: None,
             server: None,
             sessions: vec![],
             panes: String::new(),
@@ -58,7 +64,7 @@ impl Fake {
         self.calls.lock().unwrap().push(line);
     }
 
-    fn with(&self, prefix: &str) -> Vec<String> {
+    pub fn with(&self, prefix: &str) -> Vec<String> {
         self.calls
             .lock()
             .unwrap()
@@ -72,6 +78,30 @@ impl Fake {
             .iter()
             .filter(|c| c.split(' ').next() == Some(first))
             .count()
+    }
+
+    pub fn docker_asked(&self, first: &str) -> usize {
+        self.with("docker ")
+            .iter()
+            .filter(|c| c.split(' ').nth(2) == Some(first))
+            .count()
+    }
+
+    /// Every call of a container client, by either backend.
+    pub fn client_calls(&self) -> Vec<String> {
+        let mut calls = self.with("podman ");
+        calls.extend(self.with("docker "));
+        calls
+    }
+
+    /// A fake that declares `backend` with its endpoint.
+    pub fn declaring(backend: &str, docker_host: &str) -> Fake {
+        let mut fake = Fake::default();
+        fake.config
+            .insert("SPIRA_CONTAINER_BACKEND".into(), backend.into());
+        fake.config
+            .insert("SPIRA_DOCKER_HOST".into(), docker_host.into());
+        fake
     }
 
     pub fn tmux_asked(&self) -> Vec<String> {
@@ -128,9 +158,13 @@ impl Host for Fake {
         self.free.get(path).copied()
     }
 
-    fn podman(&self, args: &[&str]) -> Option<String> {
-        self.call(format!("podman {}", args.join(" ")));
-        self.podman_out.get(args[0]).cloned()
+    fn container(&self, program: &str, args: &[&str], _: &[&str]) -> Option<String> {
+        self.call(format!("{program} {}", args.join(" ")));
+        match program {
+            "docker" => self.docker_out.get(*args.get(2)?),
+            _ => self.podman_out.get(args[0]),
+        }
+        .cloned()
     }
 
     fn tmux_ok(&self, args: &[&str]) -> bool {
@@ -156,7 +190,7 @@ impl Host for Fake {
         None
     }
 
-    fn run(&self, program: &str, args: &[&str]) -> Result<(), String> {
+    fn run(&self, program: &str, args: &[&str], _: &[&str]) -> Result<(), String> {
         self.call(
             format!("run {program} {}", args.join(" "))
                 .trim_end()
@@ -169,7 +203,10 @@ impl Host for Fake {
     }
 
     fn seams(&self) -> Result<reconciler::Seams, String> {
-        Ok(reconciler::Seams::bare())
+        match &self.seams_refused {
+            Some(why) => Err(why.clone()),
+            None => Ok(reconciler::Seams::bare()),
+        }
     }
 
     fn memo(&self) -> &Mutex<Memo> {

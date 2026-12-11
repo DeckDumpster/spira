@@ -22,7 +22,7 @@ const HOSTED: &[&str] = &[
     "intake.gh_closeout.drain",
 ];
 
-fn effects(running: bool) -> (Effects, super::World) {
+pub(crate) fn effects(running: bool) -> (Effects, super::World) {
     let w = world();
     let declared = runtime::programs::declared(&testkit::manifest_dir().join("..")).unwrap();
     let ours = declared.into_iter().find(|d| d.program == WORKER).unwrap();
@@ -35,7 +35,7 @@ fn effects(running: bool) -> (Effects, super::World) {
     (e, w)
 }
 
-fn ask(e: &Effects, name: &str, input: &str) -> Result<String, String> {
+pub(crate) fn ask(e: &Effects, name: &str, input: &str) -> Result<String, String> {
     e.run("k", &EffectSpec::keyed(name, "k", input, 30_000))
 }
 

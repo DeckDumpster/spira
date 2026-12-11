@@ -10,5 +10,5 @@ after. The next wake is the time the standing decline next alarms.
 
 `src/lib.rs` is the decision. `src/skew_core.rs` and `src/ports.rs` are skew's check and refresh over
 the `World` seam, which the `skew` program uses over the host; `src/release_tag.rs` is the release
-tags' one ordering. The row's runners in `tasks-watch` read the host, send the question, append the
-log and run the refresh.
+tags' one ordering. `worker-git` reads the host, sends the question, appends the log and runs the
+refresh.

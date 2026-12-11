@@ -10,7 +10,7 @@ use runtime_host::programs::Hosted;
 use spira_runtime::Effects;
 use testkit::lc_store::LcStore;
 
-use crate::{Program, OTHER_TASK, PROGRAM};
+use crate::{Program, PROGRAM};
 
 pub(crate) struct World {
     pub(crate) effects: Effects,
@@ -130,8 +130,8 @@ fn with_the_program_not_running_each_request_fails_naming_it_and_a_request_no_pr
         let why = ask(&w, name, input).unwrap_err();
         assert!(why.contains(PROGRAM), "{name}: {why}");
     }
-    let other = format!("{OTHER_TASK}.observe");
-    let ran = ask(&w, &other, "");
+    let other = "store.call";
+    let ran = ask(&w, other, r#"{"argv":["list-duties"]}"#);
     assert!(
         !ran.as_ref().is_err_and(|e| e.contains(PROGRAM)),
         "{other}: {ran:?}"

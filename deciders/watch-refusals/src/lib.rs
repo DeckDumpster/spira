@@ -5,7 +5,9 @@
 
 use std::collections::BTreeMap;
 
-use decider::{Arg, Ask, Decider, Decision, Effect, Event, Facts, Input, Outcome, Request, Values};
+use decider::{
+    Arg, Ask, Decider, Decision, Effect, Event, Facts, Input, Outcome, Request, Row, Values,
+};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use tower_readings::time::fmt_iso;
@@ -275,6 +277,12 @@ impl Default for Decide {
 impl Decider for Decide {
     type State = Carry;
     type Config = Config;
+
+    const ROWS: &'static [Row] = &[Row::Map("filed")];
+
+    fn min_gap_ms(_: &Config) -> u64 {
+        CADENCE_MS
+    }
 
     fn configure(_: &Values) -> Result<Config, String> {
         Ok(Config::pinned())

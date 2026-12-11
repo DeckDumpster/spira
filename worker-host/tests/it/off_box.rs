@@ -13,7 +13,7 @@ use runtime_host::programs::Hosted;
 use spira_runtime::Effects;
 use testkit::lc_store::LcStore;
 
-use crate::{fixture, settings_with, Program, Rev, OTHER_TASK, PROGRAM};
+use crate::{fixture, settings_with, Program, Rev, OTHER_EFFECT, OTHER_TASK, PROGRAM};
 
 type Said = Vec<(String, Result<String, String>)>;
 
@@ -25,7 +25,11 @@ struct Logged {
 
 impl runtime::host::EffectRunner for Logged {
     fn run(&self, key: &str, spec: &runtime::EffectSpec) -> Result<String, String> {
-        let said = self.effects.run(key, spec);
+        let said = if spec.name == OTHER_EFFECT {
+            Ok("{}".into())
+        } else {
+            self.effects.run(key, spec)
+        };
         self.said
             .lock()
             .unwrap()
@@ -106,7 +110,8 @@ fn run_hour(up: bool) -> Said {
     let start = clock.now_ms();
     let mut engine = Engine::open(MemJournal::new(), Arc::new(clock.clone()), registrations, 7)
         .expect("the engine opens")
-        .with_sweep(60_000, Arc::new(Rev));
+        .with_sweep(60_000, Arc::new(Rev))
+        .with_facts(Arc::new(crate::WithQueue::alone()));
     spira_runtime::start_causes(&mut engine, &settings, 0);
     let mut driver = VirtualDriver::new(engine, clock, logged.clone());
     let until = start + 3_600_000;
@@ -148,7 +153,7 @@ fn with_the_program_not_running_the_observe_fails_naming_it_and_another_row_runs
     assert!(
         said[observe..]
             .iter()
-            .any(|(n, r)| n == &format!("{OTHER_TASK}.observe") && r.is_ok()),
+            .any(|(n, r)| n == OTHER_EFFECT && r.is_ok()),
         "the other task's row ran after the observe failed: {said:#?}"
     );
 }

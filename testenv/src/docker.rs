@@ -51,14 +51,7 @@ pub struct ProcDocker {
     config_dir: PathBuf,
 }
 
-const CLIENT_ENV: [&str; 6] = [
-    "DOCKER_HOST",
-    "DOCKER_CONTEXT",
-    "DOCKER_CERT_PATH",
-    "DOCKER_TLS_VERIFY",
-    "DOCKER_TLS",
-    "DOCKER_API_VERSION",
-];
+use spira_config::container_backend::CLIENT_ENV;
 
 impl ProcDocker {
     pub fn new(endpoint: &str, scratch_root: &Path) -> Result<ProcDocker, String> {

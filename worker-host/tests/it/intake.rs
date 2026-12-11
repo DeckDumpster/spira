@@ -26,7 +26,7 @@ const HOSTED: &[&str] = &[
     "trigger.warden.file",
 ];
 
-fn effects(up: bool, store: &LcStore, root: &testkit::TempDir) -> Effects {
+pub(crate) fn effects(up: bool, store: &LcStore, root: &testkit::TempDir) -> Effects {
     let run = root.path().join("run");
     std::fs::create_dir_all(&run).unwrap();
     let toml = spira_config::process::fixture_toml(
@@ -68,7 +68,7 @@ fn effects(up: bool, store: &LcStore, root: &testkit::TempDir) -> Effects {
     }
 }
 
-fn ask(e: &Effects, name: &str, input: &str) -> Result<String, String> {
+pub(crate) fn ask(e: &Effects, name: &str, input: &str) -> Result<String, String> {
     e.run("k", &EffectSpec::keyed(name, "k", input, 30_000))
 }
 

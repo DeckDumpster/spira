@@ -1,0 +1,11 @@
+name = "watch.skew"
+mode = "act"
+effects = ["watch.skew.observe", "watch.skew.escalate", "watch.skew.log", "watch.skew.refresh"]
+keys = [
+  "SPIRA_RELEASES",
+  "SPIRA_RELEASE_REPO",
+  "SPIRA_GH_INTAKE_REPO",
+  "SPIRA_GH",
+  "SPIRA_RUN",
+  "SPIRA_QUEUE_DIR",
+]
