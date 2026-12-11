@@ -105,11 +105,12 @@ pub fn parse_answer(text: &str) -> Result<Option<String>, String> {
     if !findings.is_empty() {
         return Ok(Some(findings.join("\n")));
     }
-    match text.trim() {
-        "No findings." => Ok(None),
-        other => Err(format!(
+    let answer = text.trim();
+    match answer.lines().next().map(str::trim_end) {
+        Some("No findings.") => Ok(None),
+        _ => Err(format!(
             "the reviewer's answer is neither findings nor `No findings.`: {:?}",
-            other.chars().take(200).collect::<String>()
+            answer.chars().take(200).collect::<String>()
         )),
     }
 }
@@ -269,6 +270,13 @@ mod tests {
         );
         assert!(parse_answer("it looks fine to me").is_err());
         assert!(parse_answer("").is_err());
+    }
+
+    #[test_id(tji9v8w)]
+    #[test]
+    fn no_findings_with_trailing_prose_is_a_judged_pass() {
+        let said = "No findings.\n\nI couldn't read the landing-ref times (the log store didn't respond), so I judged the change on this run's times and the diff alone.";
+        assert_eq!(parse_answer(said), Ok(None));
     }
 
     #[test_id(t60m78p)]
