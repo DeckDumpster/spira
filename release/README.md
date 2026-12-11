@@ -253,6 +253,14 @@ file; an environment file in the unit, releases or run directory, or a file of t
 target that is a symlink, not a regular file, or in a directory that cannot be written; an installed unit
 the built-in renderer would manage here that the plan omits.
 
+While the key names an adapter, the record an activation keeps of its plan (`deployed`, below) is the one answer to "which units should this host have":
+`units-install --drift`, `--diff`, `--list-enable`, `--list-manifest` and `--list-manifest-union`, the
+uninstall list and the landing pass's test of whether an activation restarts its own unit read it, and none
+runs the adapter. Drift is a planned file that is missing or was changed (content or mode) since the
+activation placed it, and a unit nobody planned. `--list-manifest` also prints `environment <path>` for each
+planned environment file, which uninstall removes. A host that names an adapter and has no readable record
+answers that it cannot tell, and the listings fail naming the record; the built-in manifest never stands in.
+
 An accepted plan is switched in the same transaction as the config and the tool environment: its files are
 written (an environment file is created with its mode, never wider), `current` moves, and `unit-ensure` is
 not run. Plan services that are up and not one-shots are restarted in the usual order; each new unit the plan
@@ -267,14 +275,6 @@ state and units that were added are stopped and removed. What could not be resto
 `rollback` asks the adapter to render the previous release and judges that plan the same way. With the key
 emptied, the next activation or rollback removes the recorded files the built-in renderer does not manage,
 and its undo puts them back.
-
-While the key names an adapter, that record is the one answer to "which units should this host have":
-`units-install --drift`, `--diff`, `--list-enable`, `--list-manifest` and `--list-manifest-union`, the
-uninstall list and the landing pass's test of whether an activation restarts its own unit read it, and none
-runs the adapter. Drift is a planned file that is missing or was changed (content or mode) since the
-activation placed it, and a unit nobody planned. `--list-manifest` also prints `environment <path>` for each
-planned environment file, which uninstall removes. A host that names an adapter and has no readable record
-answers that it cannot tell, and the listings fail naming the record; the built-in manifest never stands in.
 
 ### Rollback, status and prune
 
