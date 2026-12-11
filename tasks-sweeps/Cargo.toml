@@ -15,7 +15,7 @@ name = "tasks_sweeps"
 path = "src/lib.rs"
 
 [features]
-integration = ["bead/integration", "decider/integration", "deciders/integration", "ctx-meter/integration", "hel/integration", "install/integration", "mail/integration", "reclaim/integration", "round-vm/integration", "runtime/integration", "spira-config/integration", "spira-otel/integration", "spira-pub/integration", "spira-store/integration", "spira-test-id/integration", "spira-world/integration", "state-store-sqlite/integration", "store-view/integration", "task-kernel/integration", "task-declaration/integration", "tsd/integration", "runtime-host/integration", "testkit/integration"]
+integration = ["bead/integration", "decider/integration", "deciders/integration", "ctx-meter/integration", "hel/integration", "install/integration", "mail/integration", "reclaim/integration", "round-vm/integration", "runtime/integration", "spira-config/integration", "spira-otel/integration", "spira-pub/integration", "spira-store/integration", "spira-test-id/integration", "spira-world/integration", "state-store-sqlite/integration", "store-view/integration", "task-kernel/integration", "task-declaration/integration", "tsd/integration", "runtime-host/integration", "testkit/integration", "release/integration", "system-paths/integration"]
 
 [build-dependencies]
 task-declaration = { path = "../task-declaration" }
@@ -50,6 +50,13 @@ tsd = { path = "../tsd" }
 inotify = { version = "0.11", default-features = false }
 
 [dev-dependencies]
+release = { path = "../release" }
+system-paths = { path = "../system-paths" }
 runtime-host = { path = "../runtime-host" }
 spira-test-id = { path = "../spira-test-id" }
 testkit = { path = "../testkit" }
+
+[[test]]
+name = "sweep_archive_stop"
+path = "tests/sweep_archive_stop.rs"
+required-features = ["integration"]

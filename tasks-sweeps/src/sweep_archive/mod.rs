@@ -8,7 +8,8 @@
 //!   does a line in `$SPIRA_ARCHIVE/heard.log` (the probe's own watch, for directories made since
 //!   the start) and the delivery of its files when the runtime starts; `SPIRA_RUNTIME_SWEEP_ARCHIVE_SECS` is the minimum
 //!   gap between two passes.
-//! - This task is the archive's only writer on a cause: no session-end hook archives anything.
+//! - This task is the archive's only writer on a cause: the `SessionEnd` hook only appends the ended
+//!   transcript's path to `heard.log`, which the first pass after a start reads.
 //!   `archive.sh sweep` is the operator's, and takes the same `flock` on `$SPIRA_ARCHIVE/.lock`.
 //! - **Single-flight:** yes. No `world guard`.
 //!

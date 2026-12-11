@@ -5,8 +5,8 @@
 //! passes is appended to [`heard_log`], which wakes the task wherever the write was and survives a
 //! stop. Across a restart it looks at that, at [`State::live`] (the transcripts written in the last
 //! [`LIVE_SECS`]) and at the names a changed project directory has gained.
-//! A transcript idle longer than that, appended to only while the runtime is stopped, is not
-//! found: nothing short of a stat of every source can see it.
+//! A transcript idle longer than that, appended to only while the runtime is stopped, is found
+//! through the path the client's `SessionEnd` hook (`session.sh end`) left in the log.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::Write;
