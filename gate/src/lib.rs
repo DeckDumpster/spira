@@ -40,6 +40,7 @@ pub mod stall;
 pub mod stopped;
 pub mod target;
 pub mod telemetry;
+pub mod test_review;
 pub mod testevents;
 pub mod testtimes;
 pub mod tier;
@@ -59,6 +60,7 @@ pub const USAGE: &str = "usage:
   gate check-crates [--repo <path>] < changed-paths                the packages cargo check must cover
   gate lint-run --tree <dir> --base <ref> [--bead <id>]             run the tree's lint step before a submit
   gate fence-run <name> --repo <root> --tip <sha> --base <ref> [--left-to-gate]   run one fence
+  gate test-review <item>...                                       review the tests of each named item; changes nothing
   gate status <bead>                                               print a gate run's record
   gate cancel <bead> [--why <text>]                                ask a gate run to stop
   gate -h | --help                                                 print this and do nothing else
