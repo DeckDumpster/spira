@@ -3196,6 +3196,25 @@ mod tests {
 
     #[test_id(txnewec)]
     #[test]
+    fn a_raw_diff_and_metadata_give_the_reach_of_the_crates_it_touches_and_reads() {
+        let (t, json) = fixture_tree();
+        let reached = |raw: &[u8]| reach(raw, json, t.path()).unwrap();
+        assert_eq!(
+            reached(b":100644 100644 aaa bbb M\0b/src/lib.rs\0").crates,
+            Some(BTreeSet::from(["b".to_string()]))
+        );
+        assert_eq!(
+            reached(b":100644 100644 aaa bbb M\0a/src/x.rs\0").crates,
+            Some(BTreeSet::from(["a".to_string(), "b".to_string()]))
+        );
+        assert_eq!(
+            reached(b":100644 100644 aaa bbb M\0Cargo.lock\0").crates,
+            None
+        );
+    }
+
+    #[test_id(tggvhj4)]
+    #[test]
     fn an_unreadable_metadata_gives_no_reach() {
         let tmp = testkit::TempDir::new("gate-reach-meta");
         assert!(reach(b"", "not json", tmp.path()).is_err());

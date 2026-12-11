@@ -879,6 +879,7 @@ fn rerun_unreachable<R: RoundRunner, O: RoundOps>(
     runner: &mut R,
     ops: &mut O,
     red: &Red,
+    reach: &mut Option<Option<RoundReach>>,
     members: &[Member],
     graph: Option<&PackageGraph>,
 ) -> Result<Option<(lifecycle::mending::ProbeAnswer, UnreachedRerun, Vec<String>)>, String> {
@@ -891,7 +892,7 @@ fn rerun_unreachable<R: RoundRunner, O: RoundOps>(
     let Some(crates) = failing_crates(red, graph) else {
         return Ok(None);
     };
-    let Some(reach) = ops.round_reach() else {
+    let Some(reach) = reach.get_or_insert_with(|| ops.round_reach()).clone() else {
         return Ok(None);
     };
     if crates
@@ -971,32 +972,19 @@ fn judge_reds<R: RoundRunner, O: RoundOps>(
     let (probe_dir, graph) = (ops.probe_dir(), ops.package_graph());
     let mut answers = vec![];
     let mut cleared: Vec<(String, String)> = vec![];
+    let mut reach = None;
     let asked = runner.now();
     for red in reds {
-        let reran = rerun_unreachable(runner, ops, red, members, graph.as_ref())?;
+        let reran = rerun_unreachable(runner, ops, red, &mut reach, members, graph.as_ref())?;
         let mut serve = || {
             if let Some(dir) = &probe_dir {
                 serve_probe_requests(runner, dir, members, graph.as_ref());
             }
         };
         use lifecycle::mending::ProbeAnswer;
-        match reran {
-            Some((ProbeAnswer::Green { .. }, record, ids)) => {
-                cleared.extend(flips_with(&ids, &record.reading));
-                continue;
-            }
-            Some((ProbeAnswer::Red { .. }, record, _)) => {
-                println!(
-                    "batcher: {} red: its rerun was red — waiting for its mender",
-                    red.name
-                );
-                answers.push((
-                    red,
-                    ops.await_rerun_red_mender(&red.name, members, &record, &mut serve),
-                ));
-                continue;
-            }
-            _ => {}
+        if let Some((ProbeAnswer::Green { .. }, record, ids)) = reran {
+            cleared.extend(flips_with(&ids, &record.reading));
+            continue;
         }
         println!("batcher: {} red: waiting for its mender", red.name);
         answers.push((
@@ -2195,8 +2183,9 @@ mod tests {
             Some(said(Outcome::Returned, &["m1"], "bad at x.rs:9")),
         );
         assert_eq!(f.reran, 1);
-        assert_eq!(ops.asked_again.len(), 1, "asked once");
-        let again = &ops.asked_again[0];
+        assert_eq!(ops.asked, ["unit-tests"], "asked once, as any red is");
+        assert!(ops.asked_again.is_empty(), "no mender row exists to re-ask");
+        let again = &ops.unreached[0];
         assert!(again.reading.contains("other/src/lib.rs"), "{again:?}");
         assert_eq!(again.answer, "red");
         assert_eq!(again.first_output, "first-run-of-test:t0aaaaa");
