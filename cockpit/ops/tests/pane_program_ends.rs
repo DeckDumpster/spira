@@ -291,3 +291,41 @@ fn a_pane_program_that_exits_on_sighup_still_ends_when_its_pane_is_closed() {
     assert_ended(&started, "pane closed");
     assert!(!c.pane_ids().contains(&pane));
 }
+
+#[test_id(t221y6l)]
+#[test]
+fn layout_respawn_pane_ends_a_sighup_ignoring_program_and_runs_the_new_command() {
+    let c = Cockpit::new("pane-ends-bin");
+    for i in 0..ROUNDS {
+        let pids = c.dir.join(format!("bin-{i}.pids"));
+        let pane = c
+            .tmux
+            .run(&[
+                "split-window",
+                "-P",
+                "-F",
+                "#{pane_id}",
+                "-d",
+                "-v",
+                "-t",
+                &c.session,
+                &stubborn(&pids, ""),
+            ])
+            .expect("split");
+        let started = recorded(&pids);
+        let marker = c.dir.join(format!("bin-new-{i}"));
+        let status = std::process::Command::new(env!("CARGO_BIN_EXE_layout"))
+            .env("TMUX_BIN", &c.tmux.bin)
+            .env_remove("TMUX")
+            .args([
+                "respawn-pane",
+                &pane,
+                &format!("touch {}; sleep 600", marker.display()),
+            ])
+            .status()
+            .expect("layout runs");
+        assert!(status.success());
+        assert_ended(&started, "layout respawn-pane");
+        assert!(waits_for(|| marker.exists().then_some(())).is_some());
+    }
+}
