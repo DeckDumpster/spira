@@ -1008,7 +1008,7 @@ fn a_start_refusal_is_said_once_with_its_full_text_and_a_refused_rune_is_not_cal
     let refusal = Refusal {
         kind: Kind::SignIn,
         rune: "builder".into(),
-        input: "/accounts/builder".into(),
+        input: "accounts/builder".into(),
         text: "builder: no sign-in in /accounts/builder. Fix: sign in".into(),
     };
     let mut s = snap(&[("builder", 3), ("scribe", 1)]);

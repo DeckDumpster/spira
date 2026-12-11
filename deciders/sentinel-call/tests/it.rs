@@ -341,13 +341,13 @@ mod standing_refusals {
     #[test]
     fn a_builder_that_refused_for_want_of_a_sign_in_is_not_called_again_until_the_directory_is_signed_in(
     ) {
-        episode(refusal(Kind::SignIn, "/accounts/builder"));
+        episode(refusal(Kind::SignIn, "accounts/builder"));
     }
 
     #[test_id(tetg7ph)]
     #[test]
     fn a_builder_that_refused_for_want_of_an_agent_program_is_not_called_again_until_it_exists() {
-        episode(refusal(Kind::Agent, "/opt/agent/bin/claude"));
+        episode(refusal(Kind::Agent, "opt/agent/bin/claude"));
     }
 
     #[test_id(txx3qmq)]

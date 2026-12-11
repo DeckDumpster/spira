@@ -127,7 +127,10 @@ mod tests {
     #[test]
     fn a_refusal_whose_input_has_changed_is_deleted_and_one_that_stands_is_kept() {
         let run = testkit::TempDir::new("start-refusal-standing");
-        let gone = refusal(Kind::Agent, "/nonexistent/agent-bin");
+        let gone = refusal(
+            Kind::Agent,
+            &run.path().join("agent-bin").display().to_string(),
+        );
         let here = refusal(Kind::Repo, "ghost");
         record(run.path(), &gone).unwrap();
         record(run.path(), &here).unwrap();
