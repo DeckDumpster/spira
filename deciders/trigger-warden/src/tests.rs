@@ -330,3 +330,20 @@ fn a_wake_with_no_window_in_the_carry_sets_it_and_probes_on_the_wake_after() {
     assert_eq!(first.next_wake_ms, Some(NOW_MS + SETTLE_MS));
     assert_eq!(at(&first.carry, NOW_MS + SETTLE_MS).effects.len(), 1);
 }
+
+#[test_id(tj4dc6z)]
+#[test]
+fn the_closed_read_takes_its_window_from_the_carry_and_that_window_opens_before_the_cooldown_does() {
+    let carry = settled_at(NOW_MS);
+    let asks = declared(&pinned());
+    let Some(Ask::Read { argv, .. }) = asks.iter().find(|a| matches!(a, Ask::Read { fact, .. } if fact == CLOSED)) else {
+        panic!("no closed read declared")
+    };
+    let Some(Arg::Carried { pointer, .. }) = argv.iter().find(|a| matches!(a, Arg::Carried { .. })) else {
+        panic!("the closed read takes no carried window")
+    };
+    let value = serde_json::to_value(&carry).unwrap();
+    assert_eq!(value.pointer(pointer).and_then(|v| v.as_str()), Some(carry.closed_after.as_str()));
+    let opens = reconciler_pure::clock::epoch_of_iso(&carry.closed_after).unwrap();
+    assert!(opens <= NOW_S - cooldown_s(&pinned()), "a close at the cooldown's start is read");
+}
