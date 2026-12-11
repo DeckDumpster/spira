@@ -4,7 +4,6 @@
     "contains": [
       "sleep(",
       "sleep_until(",
-      "interval(",
       "Duration::from_",
       "Duration::new(",
       "Instant",

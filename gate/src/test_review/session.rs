@@ -65,8 +65,19 @@ impl Deps for Real {
 
     fn landing_times(&self) -> Result<BTreeMap<String, u64>, String> {
         let url = spira_config::process::cfg("SPIRA_VICTORIALOGS_URL")?;
-        let days = spira_config::process::cfg(crate::testtimes::KEEP_DAYS_KEY)?;
-        crate::testtimes::read_landing(&url, &days)
+        let days = spira_config::process::cfg("SPIRA_OTEL_KEEP_DAYS")?;
+        let secs = days
+            .trim()
+            .parse::<u64>()
+            .ok()
+            .and_then(|d| d.checked_mul(24 * 3600))
+            .filter(|s| *s > 0)
+            .ok_or_else(|| {
+                format!("SPIRA_OTEL_KEEP_DAYS is not a positive number of days: {days:?}")
+            })?;
+        spira_otel::vlogs::Logs::new(&url)
+            .and_then(|l| l.landing_times(secs))
+            .map_err(|e| format!("the log store at {url:?}: {e}"))
     }
 
     fn run_dir(&self) -> Result<PathBuf, String> {

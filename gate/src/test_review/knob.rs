@@ -31,7 +31,7 @@ pub struct Sinks {
 pub fn sinks() -> &'static Sinks {
     static SINKS: OnceLock<Sinks> = OnceLock::new();
     SINKS.get_or_init(|| {
-        serde_json::from_str(include_str!("sinks.json")).expect("sinks.toml is part of this crate")
+        serde_json::from_str(include_str!("sinks.json")).expect("sinks.json is part of this crate")
     })
 }
 
