@@ -7663,7 +7663,7 @@ mod tests {
         );
     }
 
-    #[test_id(tju7gyt)]
+    #[test_id(te58ial)]
     #[test]
     fn host_preflight_finds_cargo_under_the_configured_cache_home_not_home() {
         let cargo = REMOTE_SCRIPT
@@ -7673,7 +7673,7 @@ mod tests {
         assert!(cargo < check, "the lookup follows the PATH it is judged by");
     }
 
-    #[test_id(t6dt95o)]
+    #[test_id(t5ndard)]
     #[test]
     fn preflight_refuses_an_absent_image_before_any_checkout_or_build() {
         let fit = REMOTE_SCRIPT.find("ctr_fit || exit 2").unwrap();
@@ -7688,7 +7688,7 @@ mod tests {
         assert!(REMOTE_SCRIPT[absent..checkout].contains("exit 3"));
     }
 
-    #[test_id(tmmxq1s)]
+    #[test_id(twkom2x)]
     #[test]
     fn preflight_passes_a_present_image_on_to_the_checkout() {
         let init = REMOTE_SCRIPT.find("ctr_init || exit 2").unwrap();
@@ -7700,7 +7700,7 @@ mod tests {
         );
     }
 
-    #[test_id(tdtblci)]
+    #[test_id(tfo7k67)]
     #[test]
     fn an_early_preflight_exit_leaves_a_runner_output_to_pull() {
         let truncate = REMOTE_SCRIPT.find(": > ~/round-runner.out").unwrap();
