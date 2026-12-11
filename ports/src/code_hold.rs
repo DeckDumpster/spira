@@ -183,7 +183,7 @@ pub fn held_through(regions: &[Region], held: &[Region]) -> Option<Kind> {
     through
 }
 
-const INFINITY: u64 = libc::RLIM_INFINITY as u64;
+const INFINITY: u64 = libc::RLIM_INFINITY;
 
 fn errno_text(call: &str) -> String {
     format!("{call}: {}", std::io::Error::last_os_error())
@@ -236,7 +236,7 @@ pub fn hold(regions: &[Region]) -> Record {
     let mut hard = INFINITY;
     match memlock() {
         Ok(mut lim) => {
-            hard = lim.rlim_max as u64;
+            hard = lim.rlim_max;
             if lim.rlim_cur != lim.rlim_max {
                 lim.rlim_cur = lim.rlim_max;
                 // SAFETY: `lim` is a valid rlimit.
