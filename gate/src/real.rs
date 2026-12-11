@@ -1249,21 +1249,7 @@ impl World for Real {
     fn landing_times(&self) -> Result<std::collections::BTreeMap<String, u64>, String> {
         let url = spira_config::process::cfg("SPIRA_VICTORIALOGS_URL")?;
         let days = spira_config::process::cfg(crate::testtimes::KEEP_DAYS_KEY)?;
-        let secs = days
-            .trim()
-            .parse::<u64>()
-            .ok()
-            .and_then(|d| d.checked_mul(24 * 3600))
-            .filter(|s| *s > 0)
-            .ok_or_else(|| {
-                format!(
-                    "{} is not a positive number of days: {days:?}",
-                    crate::testtimes::KEEP_DAYS_KEY
-                )
-            })?;
-        spira_otel::vlogs::Logs::new(&url)
-            .and_then(|l| l.landing_times(secs))
-            .map_err(|e| format!("the log store at {url:?}: {e}"))
+        crate::testtimes::read_landing(&url, &days)
     }
     fn review_test_times(
         &self,
