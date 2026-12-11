@@ -6,6 +6,7 @@ extern crate spira_test_id;
 
 mod cli;
 mod door;
+mod hold;
 mod lc_backup_drill;
 mod serve;
 mod submit;
@@ -20,6 +21,7 @@ pub struct World {
     pub dir: TempDir,
     pub socket: PathBuf,
     pub store: PathBuf,
+    pub runtime_socket: PathBuf,
     toml: PathBuf,
 }
 
@@ -38,7 +40,10 @@ impl World {
             store.display().to_string(),
             socket.display().to_string(),
         );
+        let runtime_socket = dir.join("runtime.sock");
+        let runtime = runtime_socket.display().to_string();
         let mut declared = vec![
+            ("SPIRA_RUNTIME_SOCKET", runtime.as_str()),
             ("SPIRA_WORKSPACES", workspaces.as_str()),
             ("SPIRA_RUN", &run_dir),
             ("SPIRA_LC_STORE_PATH", &store_path),
@@ -50,6 +55,7 @@ impl World {
             dir,
             socket,
             store,
+            runtime_socket,
             toml,
         }
     }
@@ -74,6 +80,28 @@ impl World {
 
 pub fn text(bytes: &[u8]) -> String {
     String::from_utf8_lossy(bytes).into_owned()
+}
+
+/// The scheduler's control socket, answering every request with one fixed document.
+pub struct FakeControl;
+
+impl FakeControl {
+    pub fn answering(w: &World, doc: &'static str) -> FakeControl {
+        use std::io::{BufRead, Write};
+        let listener = std::os::unix::net::UnixListener::bind(&w.runtime_socket).unwrap();
+        std::thread::spawn(move || {
+            for stream in listener.incoming().flatten() {
+                let mut line = String::new();
+                let _ = std::io::BufReader::new(&stream).read_line(&mut line);
+                let frame = format!("{{\"exit_code\":0,\"len\":{}}}\n{doc}", doc.len());
+                let _ = (&stream).write_all(frame.as_bytes());
+            }
+        });
+        FakeControl
+    }
+
+    pub const RUNNING: &'static str =
+        r#"{"at":1,"halted":false,"tasks":[{"name":"broker.exec","mode":"act"}]}"#;
 }
 
 /// `spira-lc serve` once it has said it is ready; ended with the test.

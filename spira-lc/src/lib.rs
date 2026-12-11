@@ -234,6 +234,7 @@ mod task_reads;
 mod verbs_on_store;
 mod wire;
 mod work;
+mod work_hold;
 
 use serde_json::Value;
 
