@@ -87,17 +87,17 @@ fn rulings_a_landing_touched_or_two_on_one_path_are_flagged_for_judgement() {
     let pair = rulings_to_judge(BRIEF, &[]);
     assert_eq!(pair.len(), 1, "{pair:?}");
     assert!(pair[0].starts_with("two rulings point at lib/id.rs"));
+}
 
-    #[test_id(tr1k6bh)]
-    #[test]
-    fn a_ruling_to_judge_is_one_amendment_with_no_text_and_the_same_line_keeps_its_key() {
-        let one = ruling_amendments(BRIEF, &[]);
-        let again = ruling_amendments(BRIEF, &["web/other.rs".to_string()]);
-        assert_eq!(one.len(), 1);
-        assert!(one[0].text.is_none() && one[0].kind == Kind::Ruling);
-        assert_eq!(
-            one[0].key, again[0].key,
-            "a later landing sees the same amendment"
-        );
-    }
+#[test_id(tr1k6bh)]
+#[test]
+fn a_ruling_to_judge_is_one_amendment_with_no_text_and_the_same_line_keeps_its_key() {
+    let one = ruling_amendments(BRIEF, &[]);
+    let again = ruling_amendments(BRIEF, &["web/other.rs".to_string()]);
+    assert_eq!(one.len(), 1);
+    assert!(one[0].text.is_none() && one[0].kind == Kind::Ruling);
+    assert_eq!(
+        one[0].key, again[0].key,
+        "a later landing sees the same amendment"
+    );
 }

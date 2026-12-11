@@ -794,6 +794,26 @@ mod tests {
         );
     }
 
+    #[test_id(tf6n2dz)]
+    #[test]
+    fn no_landing_path_depends_on_the_worker_or_the_deciders_that_do_the_upkeep() {
+        for krate in ["queue", "landing-pass", "batcher-cut", "gate", "round-vm"] {
+            let manifest = testkit::manifest_dir()
+                .join("..")
+                .join(krate)
+                .join("Cargo.toml");
+            let text = std::fs::read_to_string(&manifest).unwrap_or_default();
+            for dep in ["deciders", "worker-git"] {
+                assert!(
+                    !text
+                        .lines()
+                        .any(|l| l.trim_start().starts_with(&format!("{dep} "))),
+                    "{krate} depends on {dep}, which hosts the upkeep a landing must not wait on"
+                );
+            }
+        }
+    }
+
     fn amendment() -> Amendment {
         Amendment {
             kind: "pointer".into(),

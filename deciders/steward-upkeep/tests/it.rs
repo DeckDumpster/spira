@@ -145,21 +145,6 @@ fn a_landing_in_each_land_mode_starts_one_upkeep_pass_and_the_item_is_landed_whi
     assert!(passes >= MODES.len(), "each landing started a pass: {passes}");
 }
 
-#[test_id(tf6n2dz)]
-#[test]
-fn no_landing_path_depends_on_the_scheduler_task_that_does_the_upkeep() {
-    for krate in ["queue", "landing-pass", "batcher-cut", "gate", "round-vm"] {
-        let manifest = testkit::manifest_dir().join("..").join(krate).join("Cargo.toml");
-        let text = std::fs::read_to_string(&manifest).unwrap_or_default();
-        for dep in ["deciders", "worker-git"] {
-            assert!(
-                !text.lines().any(|l| l.trim_start().starts_with(&format!("{dep} "))),
-                "{krate} depends on {dep}, which hosts the upkeep a landing must not wait on"
-            );
-        }
-    }
-}
-
 #[test_id(tz4k8vq)]
 #[test]
 fn the_directory_alone_declares_the_two_requests_the_lifecycle_wake_and_no_period() {
