@@ -173,7 +173,6 @@ pub struct Destroy {
 #[derive(Clone, Debug)]
 pub struct Config {
     pub calendar: Calendar,
-    pub jitter_ms: u64,
     pub max_age: Result<Duration, String>,
 }
 
@@ -183,34 +182,6 @@ fn max_age(values: &Values) -> Result<Duration, String> {
         .parse::<u64>()
         .map(|h| Duration::from_secs(h * 3_600))
         .map_err(|_| format!("{MAX_AGE_KEY} must be a whole number of hours, got {raw:?}"))
-}
-
-fn jitter_ms(values: &Values) -> Result<u64, String> {
-    let raw = values.get(JITTER_KEY)?;
-    raw.trim()
-        .parse::<u64>()
-        .ok()
-        .and_then(|s| s.checked_mul(1000))
-        .ok_or_else(|| {
-            format!("{JITTER_KEY} must be a non-negative integer of seconds, got {raw:?}")
-        })
-}
-
-/// The jitter of a slot: the same for every turn that arms it, below the bound.
-fn jitter_of(slot_ms: u64, bound_ms: u64) -> u64 {
-    if bound_ms == 0 {
-        return 0;
-    }
-    let mut x = slot_ms.wrapping_add(0x9E37_79B9_7F4A_7C15);
-    x = (x ^ (x >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
-    x = (x ^ (x >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
-    (x ^ (x >> 31)) % bound_ms
-}
-
-/// When the next pass of the calendar falls: its next elapse after `now_ms`, and the slot's jitter.
-pub fn slot_ms(config: &Config, now_ms: u64) -> u64 {
-    let elapse = config.calendar.next_after(now_ms);
-    elapse + jitter_of(elapse, config.jitter_ms)
 }
 
 fn probe(input: &ObserveIn) -> Effect {
@@ -231,8 +202,8 @@ fn request(name: &str, key: String, input: String, deadline_ms: u64) -> Effect {
     })
 }
 
-/// The earliest moment an entry the pass kept stops being kept: a row-less one when it passes the
-/// scratch age, and an entry a keep marker or holder record holds, looked at again a cadence on.
+/// The earliest moment a row-less, unheld entry passes the scratch age. A held entry arms no time:
+/// its holder record or keep marker going wakes the row.
 pub fn due(
     config: &Config,
     snap: &Snapshot,
@@ -240,8 +211,7 @@ pub fn due(
     now_ms: u64,
 ) -> Option<u64> {
     let max_age = config.max_age.as_ref().ok()?.as_secs();
-    let ageing = snap
-        .entries
+    snap.entries
         .iter()
         .filter(|e| {
             e.held.is_none()
@@ -249,13 +219,8 @@ pub fn due(
                 && !rows.contains_key(&e.name)
                 && e.age_secs < max_age
         })
-        .map(|e| now_ms + (max_age - e.age_secs) * 1000);
-    let held = snap
-        .entries
-        .iter()
-        .any(|e| e.held.is_some())
-        .then(|| now_ms + config.calendar.next_after(0));
-    ageing.chain(held).min()
+        .map(|e| now_ms + (max_age - e.age_secs) * 1000)
+        .min()
 }
 
 /// The rows of the listed names, and none when the store holds no live row at all.
@@ -320,7 +285,6 @@ impl Decide {
 
     fn woke(&self, input: &Input<'_, Carry, Config>) -> Decision<Carry> {
         let carried = input.carried;
-        let slot = Some(slot_ms(input.config, input.now_ms));
         if !carried.listed {
             if carried.phase == Phase::Reaping {
                 eprintln!(
@@ -332,7 +296,7 @@ impl Decide {
                 input,
                 carried.clone(),
                 vec![probe(&ObserveIn::default())],
-                slot,
+                None,
             );
         }
         let waiting = Carry {
@@ -343,7 +307,7 @@ impl Decide {
         match rows_of(input.facts) {
             Ok(rows) => {
                 let asked = ObserveIn { rows: Some(rows) };
-                self.turn(input, waiting, vec![probe(&asked)], slot)
+                self.turn(input, waiting, vec![probe(&asked)], None)
             }
             Err(why) => {
                 eprintln!("{NAME}: the rows are unread, the pass is refused: {why}");
@@ -351,7 +315,7 @@ impl Decide {
                     phase: Phase::Refused,
                     ..carried.ended()
                 };
-                self.turn(input, refused, vec![], slot)
+                self.turn(input, refused, vec![], None)
             }
         }
     }
@@ -488,9 +452,8 @@ impl Decide {
             next.phase = Phase::Reaping;
             next.last_fired = Some(input.now_ms);
         }
-        let slot = slot_ms(input.config, input.now_ms);
-        let wake = due(input.config, &snap, &rows, input.now_ms).map_or(slot, |d| d.min(slot));
-        self.turn(input, next, effects, Some(wake))
+        let wake = due(input.config, &snap, &rows, input.now_ms);
+        self.turn(input, next, effects, wake)
     }
 
     fn answered(
@@ -542,7 +505,12 @@ impl Decider for Decide {
         Row::Field("listed"),
         Row::Field("ids"),
     ];
-    const WATCHES: &'static [Watch] = &[Watch::UnderTo(Root::Run, "worktree", 1)];
+    const WATCHES: &'static [Watch] = &[
+        Watch::UnderTo(Root::Run, "worktree", 1),
+        Watch::File(Root::Run, "dwarf-*.pid"),
+        Watch::File(Root::Run, "hold-*.pid"),
+        Watch::File(Root::Run, "hold-*.unit"),
+    ];
     const TOPICS: &'static [&'static str] = &["world/state"];
 
     fn min_gap_ms(config: &Config) -> u64 {
@@ -553,7 +521,6 @@ impl Decider for Decide {
         let raw = values.get(CALENDAR_KEY)?;
         Ok(Config {
             calendar: Calendar::parse(raw).map_err(|e| format!("{CALENDAR_KEY}: {e}"))?,
-            jitter_ms: jitter_ms(values)?,
             max_age: max_age(values),
         })
     }
