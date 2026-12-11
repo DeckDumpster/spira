@@ -11442,6 +11442,39 @@ fn the_test_time_reviewer_is_handed_every_executed_test_with_both_times_new_or_u
     );
 }
 
+#[test_id(tdn1w1d)]
+#[test]
+fn an_unreadable_landing_ref_is_named_on_stderr_whatever_the_reviewer_answers() {
+    let answers: [(Result<Option<String>, String>, i32); 3] = [
+        (Ok(None), PASS),
+        (Ok(Some("- tct5vdc — slow".into())), FAIL),
+        (
+            Err("the reviewer missed its 45s deadline".into()),
+            NOVERDICT,
+        ),
+    ];
+    for (answer, want) in answers {
+        let f = timed_fake();
+        *f.landing.borrow_mut() = Err("the log store refused: 503".into());
+        *f.time_review.borrow_mut() = answer;
+        assert_eq!(f.run(), want, "{}", f.stderr());
+        assert!(
+            f.stderr().contains("the log store refused: 503"),
+            "{}",
+            f.stderr()
+        );
+    }
+}
+
+#[test_id(tadfs04)]
+#[test]
+fn a_readable_landing_ref_prints_no_line_about_it() {
+    let f = timed_fake();
+    *f.landing.borrow_mut() = Ok([("tct5vdc".to_string(), 2000u64)].into());
+    assert_eq!(f.run(), PASS, "{}", f.stderr());
+    assert!(!f.stderr().contains("landing-ref"), "{}", f.stderr());
+}
+
 #[test_id(tc2m5i7)]
 #[test]
 fn a_finding_sends_the_submission_to_rework_with_its_tests_and_times_in_the_reason() {
