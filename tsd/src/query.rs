@@ -267,36 +267,6 @@ pub fn rework_of_typed<'a>(rows: impl IntoIterator<Item = &'a StageRow>) -> Valu
     Value::Array(out)
 }
 
-/// Pass wall time (p50, p90) and the three phases that took longest.
-pub fn sentinel(src: &Source, now: u64, hours: u64) -> Result<Value, Failure> {
-    let rows = src.rows("sentinel-phase", since(now, hours))?;
-    let mut per_pass: BTreeMap<&str, f64> = BTreeMap::new();
-    let mut per_phase: BTreeMap<&str, f64> = BTreeMap::new();
-    for r in &rows {
-        let (Some(pass), Some(check)) = (text(r, "pass"), text(r, "check")) else {
-            continue;
-        };
-        let secs = num(r, "secs").unwrap_or(0.0);
-        *per_pass.entry(pass).or_default() += secs;
-        *per_phase.entry(check).or_default() += secs;
-    }
-    let totals: Vec<f64> = per_pass.values().copied().collect();
-    let mut top: Vec<(&str, f64)> = per_phase.into_iter().collect();
-    top.sort_by(|a, b| {
-        b.1.partial_cmp(&a.1)
-            .unwrap_or(Ordering::Equal)
-            .then(a.0.cmp(b.0))
-    });
-    let top: Vec<String> = top
-        .iter()
-        .take(3)
-        .map(|(p, s)| format!("{p}:{}", int(*s)))
-        .collect();
-    Ok(
-        json!([{"p50": quantile(&totals, 0.5), "p90": quantile(&totals, 0.9), "passes": totals.len(), "top_phases": if top.is_empty() { Value::Null } else { json!(top) }}]),
-    )
-}
-
 /// One bead's timeline, oldest first: stage moves, dwarf sessions and gate runs.
 pub fn bead(src: &Source, id: &str) -> Result<Value, Failure> {
     let stage = src.rows(STAGE, 0)?;

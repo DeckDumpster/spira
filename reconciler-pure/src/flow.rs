@@ -35,11 +35,6 @@ const ROUND_HEALTH_MIN_FLIPS: u64 = 2;
 /// thrash this frequent is never healthy regardless of history.
 const ROUND_HEALTH_ABSOLUTE_FLOOR: f64 = 0.2;
 
-/// How many timer periods a sentinel pass may run before its own wall time is itself a flow
-/// gap (design reconciler-time-series-2026-09-27 §3: "pass wall time more than twice the
-/// timer period").
-const SENTINEL_OVERRUN_RATIO: f64 = 2.0;
-
 /// The percentile the dwell-regression invariant compares.
 pub const DWELL_REGRESSION_PERCENTILE: u64 = 90;
 
@@ -304,21 +299,6 @@ pub fn idle_capacity_raw(
                 "live {} < {} {} with {} ready, on two consecutive samples",
                 limit.held, limit.name, limit.limit, current.ready
             ),
-            since_hint: None,
-        }
-    } else {
-        RawStatus::Satisfied
-    }
-}
-
-/// "Sentinel overrun: pass wall time more than twice the timer period" (design §3) — only a
-/// pass running past double the period fires.
-pub fn sentinel_overrun_raw(pass_wall_secs: u64, timer_period_secs: u64) -> RawStatus {
-    let ceiling = timer_period_secs as f64 * SENTINEL_OVERRUN_RATIO;
-    if (pass_wall_secs as f64) > ceiling {
-        RawStatus::Gap {
-            desired: format!("<= {ceiling:.0}s ({SENTINEL_OVERRUN_RATIO:.0}x the {timer_period_secs}s timer period)"),
-            observed: format!("{pass_wall_secs}s"),
             since_hint: None,
         }
     } else {
@@ -794,34 +774,6 @@ mod tests {
             ..idle()
         };
         let s = idle_capacity_raw(&paused, &paused, &room(3));
-        assert_eq!(s, RawStatus::Satisfied);
-    }
-
-    // ── sentinel overrun ────────────────────────────────────────────────────────────────
-
-    #[test_id(ti6zw4h)]
-    #[test]
-    fn sentinel_overrun_satisfied_at_the_median_recon_finding() {
-        // The literal recon number (213s against a 2-minute/120s timer) is over one period
-        // but not two — this invariant's whole point is not to fire on that.
-        let s = sentinel_overrun_raw(213, 120);
-        assert_eq!(s, RawStatus::Satisfied);
-    }
-
-    #[test_id(tvxfqns)]
-    #[test]
-    fn sentinel_overrun_gap_past_twice_the_period() {
-        let s = sentinel_overrun_raw(241, 120);
-        assert!(
-            matches!(s, RawStatus::Gap { .. }),
-            "expected a gap, got {s:?}"
-        );
-    }
-
-    #[test_id(tot8fpa)]
-    #[test]
-    fn sentinel_overrun_satisfied_at_exactly_twice_the_period() {
-        let s = sentinel_overrun_raw(240, 120);
         assert_eq!(s, RawStatus::Satisfied);
     }
 

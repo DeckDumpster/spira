@@ -3,7 +3,6 @@ use decider::{Asked, Facts};
 use serde_json::json;
 
 const GAP: u64 = 60_000;
-const SENTINEL_TIMER: u64 = 100;
 
 fn row(shadow: &[&str]) -> Config {
     Config {
@@ -13,8 +12,16 @@ fn row(shadow: &[&str]) -> Config {
         grace_secs: 0,
         unobservable_grace_secs: 1_000_000,
         rework_window_hours: 6.0,
-        sentinel_timer_secs: SENTINEL_TIMER,
         shadow_kinds: shadow.iter().map(|s| s.to_string()).collect(),
+    }
+}
+
+fn calm_stage() -> Stage {
+    Stage {
+        dwell: vec![],
+        round_health: (0, 0, 0, 0),
+        rework: (0, 0, 0.0),
+        regression: vec![],
     }
 }
 
@@ -28,21 +35,18 @@ fn calm(now: u64) -> FlowSnapshot {
         backlog: Ok(0),
         baseline: Ok(0.0),
         velocity: Ok(vec![]),
-        stage: Ok(Stage {
-            dwell: vec![],
-            round_health: (0, 0, 0, 0),
-            rework: (0, 0, 0.0),
-            regression: vec![],
-        }),
+        stage: Ok(calm_stage()),
         slots: Err("no sample".into()),
-        sentinel: Ok(0),
         next_change: None,
     }
 }
 
 fn overrun(now: u64) -> FlowSnapshot {
     FlowSnapshot {
-        sentinel: Ok(SENTINEL_TIMER * 10),
+        stage: Ok(Stage {
+            rework: (3, 0, 24.0),
+            ..calm_stage()
+        }),
         ..calm(now)
     }
 }
@@ -142,10 +146,9 @@ fn a_wake_asks_the_world_with_the_windows_and_the_instant_in_seconds() {
         (
             params.window_hours,
             params.baseline_hours,
-            params.rework_window_hours,
-            params.sentinel_timer_secs
+            params.rework_window_hours
         ),
-        (0.5, 24.0, 6.0, SENTINEL_TIMER)
+        (0.5, 24.0, 6.0)
     );
     assert_eq!(d.next_wake_ms, None, "the row keeps no period");
     assert_eq!(d.carry, Carry::default());
@@ -262,25 +265,21 @@ fn a_confirmed_gap_is_mailed_once_and_recorded_with_every_status() {
     );
     assert_eq!(sent[0].deadline_ms, ACT_DEADLINE_MS);
     let mail = &mails(&d)[0];
-    assert_eq!(mail.subject, "FLOW: gap — flow:sentinel-overrun");
+    assert_eq!(mail.subject, "FLOW: gap — flow:rework");
     assert!(
         mail.body
             .ends_with("This has no deterministic remedy — it needs judgement, not a retry.\n"),
         "{}",
         mail.body
     );
-    assert_eq!(d.carry.words["flow:sentinel-overrun"], "gap");
-    assert_eq!(d.carry.alerted["flow:sentinel-overrun"], 1_000);
+    assert_eq!(d.carry.words["flow:rework"], "gap");
+    assert_eq!(d.carry.alerted["flow:rework"], 1_000);
     let st = statuses(&d);
     assert_eq!(st.ts, "1970-01-01T00:16:40Z");
     assert!(st.rows.len() > 10);
-    let overrun = st
-        .rows
-        .iter()
-        .find(|r| r["key"] == "flow:sentinel-overrun")
-        .unwrap();
+    let rework = st.rows.iter().find(|r| r["key"] == "flow:rework").unwrap();
     assert_eq!(
-        (&overrun["status"], &overrun["is_gap"]),
+        (&rework["status"], &rework["is_gap"]),
         (&json!("gap"), &json!(true))
     );
 }
@@ -302,14 +301,14 @@ fn a_gap_already_alerted_for_is_not_mailed_again() {
 #[test]
 fn a_shadowed_kind_is_recorded_but_never_mailed_or_marked_alerted() {
     let d = look(
-        &row(&["flow:sentinel-overrun"]),
+        &row(&["flow:rework"]),
         &overrun(1_000),
         &Carry::default(),
         1_000_000,
     );
     assert!(mails(&d).is_empty());
-    assert!(!d.carry.alerted.contains_key("flow:sentinel-overrun"));
-    assert_eq!(d.carry.words["flow:sentinel-overrun"], "gap");
+    assert!(!d.carry.alerted.contains_key("flow:rework"));
+    assert_eq!(d.carry.words["flow:rework"], "gap");
     let d = look(&row(&["*"]), &overrun(1_000), &Carry::default(), 1_000_000);
     assert!(mails(&d).is_empty());
     let kind = look(
@@ -479,10 +478,17 @@ fn idle_slots_under_a_judged_limit_with_no_refusal_are_a_gap_mailed_with_the_lim
 #[test]
 fn a_gap_that_closes_clears_its_alert_so_the_next_one_mails_again() {
     let first = look(&row(&[]), &overrun(1_000), &Carry::default(), 1_000_000);
-    let closed = look(&row(&[]), &calm(1_030), &first.carry, 1_030_000);
-    assert_eq!(closed.carry.words["flow:sentinel-overrun"], "satisfied");
-    assert!(!closed.carry.alerted.contains_key("flow:sentinel-overrun"));
-    assert!(!closed.carry.state.contains_key("flow:sentinel-overrun"));
+    let settled = FlowSnapshot {
+        stage: Ok(Stage {
+            rework: (0, 0, 24.0),
+            ..calm_stage()
+        }),
+        ..calm(1_030)
+    };
+    let closed = look(&row(&[]), &settled, &first.carry, 1_030_000);
+    assert_eq!(closed.carry.words["flow:rework"], "satisfied");
+    assert!(!closed.carry.alerted.contains_key("flow:rework"));
+    assert!(!closed.carry.state.contains_key("flow:rework"));
     let reopened = look(&row(&[]), &overrun(1_060), &closed.carry, 1_060_000);
     assert_eq!(mails(&reopened).len(), 1);
 }
@@ -497,7 +503,6 @@ fn the_config_is_read_from_the_declared_keys() {
         (GRACE_KEY, "0"),
         (UNOBSERVABLE_GRACE_KEY, "600"),
         (REWORK_WINDOW_KEY, "3"),
-        (SENTINEL_PERIOD_KEY, "90"),
         (SHADOW_KEY, "flow:rework  *"),
     ]);
     assert_eq!(
@@ -509,7 +514,6 @@ fn the_config_is_read_from_the_declared_keys() {
             grace_secs: 0,
             unobservable_grace_secs: 600,
             rework_window_hours: 3.0,
-            sentinel_timer_secs: 90,
             shadow_kinds: vec!["flow:rework".into(), "*".into()],
         })
     );

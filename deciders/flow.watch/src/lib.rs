@@ -1,5 +1,5 @@
 //! FLOW WATCH: the reconciler's flow pass. Backlog trend, stage velocity and its floor, stage dwell
-//! and its regression, round health, idle capacity, sentinel overrun and rework rate are each held
+//! and its regression, round health, idle capacity and rework rate are each held
 //! to the same hysteresis as the structural invariants. A woken turn asks the row's observe what the
 //! series read as; the turn that hears the answer judges it with the sentinel call's carry as its
 //! one fact. A confirmed gap leaves as one mail to the Concierge, and every verdict is recorded as a
@@ -18,10 +18,9 @@ use reconciler_pure::clock::iso_of;
 use reconciler_pure::core::{step, HysteresisState, RawStatus, Verdict};
 use reconciler_pure::flow::{
     backlog_trend_raw, dwell_key, dwell_raw, dwell_regression_raw, idle_capacity_raw, rework_raw,
-    round_health_raw, sentinel_overrun_raw, velocity_of_repos, BacklogObserved, BindingLimit,
-    DwellObserved, DwellReading, DwellRegressionObserved, ReworkObserved, RoundHealthObserved,
-    SlotsSample, StateDwell, VelocityObserved, BATCH_DWELL_STATES, BEAD_DWELL_STATES,
-    DWELL_REGRESSION_STATES,
+    round_health_raw, velocity_of_repos, BacklogObserved, BindingLimit, DwellObserved,
+    DwellReading, DwellRegressionObserved, ReworkObserved, RoundHealthObserved, SlotsSample,
+    StateDwell, VelocityObserved, BATCH_DWELL_STATES, BEAD_DWELL_STATES, DWELL_REGRESSION_STATES,
 };
 use reconciler_pure::record::{status_record, AlertedSinceMap, StateMap};
 use reconciler_pure::shadow::is_shadowed;
@@ -46,7 +45,6 @@ pub const BASELINE_KEY: &str = "SPIRA_FLOW_BASELINE_HOURS";
 pub const GRACE_KEY: &str = "SPIRA_FLOW_GRACE_SECS";
 pub const UNOBSERVABLE_GRACE_KEY: &str = "SPIRA_FLOW_UNOBSERVABLE_GRACE_SECS";
 pub const REWORK_WINDOW_KEY: &str = "SPIRA_FLOW_REWORK_WINDOW_HOURS";
-pub const SENTINEL_PERIOD_KEY: &str = "SPIRA_FLOW_SENTINEL_PERIOD_SECS";
 pub const SHADOW_KEY: &str = "SPIRA_RECONCILER_SHADOW_KINDS";
 /// The `bead-stage` exporter's checkpoint and the slots samples, under the run directory.
 const CHECKPOINT: &str = "tsd/.bead-stage-checkpoint-lifecycle.json";
@@ -66,7 +64,6 @@ pub struct Config {
     pub grace_secs: u64,
     pub unobservable_grace_secs: u64,
     pub rework_window_hours: f64,
-    pub sentinel_timer_secs: u64,
     pub shadow_kinds: Vec<String>,
 }
 
@@ -77,7 +74,6 @@ pub struct Params {
     pub window_hours: f64,
     pub baseline_hours: f64,
     pub rework_window_hours: f64,
-    pub sentinel_timer_secs: u64,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -143,7 +139,6 @@ pub struct FlowSnapshot {
     pub velocity: Result<Vec<RepoVelocity>, String>,
     pub stage: Result<Stage, String>,
     pub slots: Result<(Slots, Slots), String>,
-    pub sentinel: Result<u64, String>,
     /// The first instant a reading above can differ with nothing new written.
     pub next_change: Option<u64>,
 }
@@ -162,7 +157,6 @@ impl FlowSnapshot {
             velocity: Err(halted()),
             stage: Err(halted()),
             slots: Err(halted()),
-            sentinel: Err(halted()),
             next_change: None,
         }
     }
@@ -420,12 +414,6 @@ pub fn judge(
     };
     j.evaluate("flow:idle-capacity", idle_raw_status, true);
 
-    let sentinel_raw_status = match &snap.sentinel {
-        Ok(secs) => sentinel_overrun_raw(*secs, cfg.sentinel_timer_secs),
-        Err(e) => unobservable(e.clone()),
-    };
-    j.evaluate("flow:sentinel-overrun", sentinel_raw_status, true);
-
     match &snap.stage {
         Ok(Stage {
             rework: (reopens, landed, history_hours),
@@ -498,7 +486,6 @@ impl Config {
             window_hours: self.window_hours,
             baseline_hours: self.baseline_hours,
             rework_window_hours: self.rework_window_hours,
-            sentinel_timer_secs: self.sentinel_timer_secs,
         }
     }
 }
@@ -611,7 +598,6 @@ impl Decider for Decide {
             grace_secs: count(values, GRACE_KEY)?,
             unobservable_grace_secs: count(values, UNOBSERVABLE_GRACE_KEY)?,
             rework_window_hours: hours(values, REWORK_WINDOW_KEY)?,
-            sentinel_timer_secs: values.positive(SENTINEL_PERIOD_KEY)?,
             shadow_kinds: values
                 .get(SHADOW_KEY)?
                 .split_whitespace()

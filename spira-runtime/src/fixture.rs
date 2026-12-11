@@ -80,9 +80,7 @@ pub fn lookup(secs: &'static str) -> impl Fn(&str) -> Result<String, String> {
             "SPIRA_WIKI" | "SPIRA_MAIL" | "SPIRA_ASK_LABEL" | "SPIRA_QUEUE_DIR"
             | "SPIRA_REPO_MAP" => "q",
             "SPIRA_HOME_REPO" => "spira",
-            "SPIRA_FLOW_GRACE_SECS"
-            | "SPIRA_FLOW_UNOBSERVABLE_GRACE_SECS"
-            | "SPIRA_FLOW_SENTINEL_PERIOD_SECS" => "5",
+            "SPIRA_FLOW_GRACE_SECS" | "SPIRA_FLOW_UNOBSERVABLE_GRACE_SECS" => "5",
             "SPIRA_FLOW_WINDOW_HOURS"
             | "SPIRA_FLOW_BASELINE_HOURS"
             | "SPIRA_FLOW_REWORK_WINDOW_HOURS" => "0.5",
