@@ -15,6 +15,7 @@ mod funnel;
 pub mod groups;
 pub mod hosts;
 pub mod settings;
+pub mod status_verbs;
 pub mod waits;
 
 pub use effects::{Effects, Runner};

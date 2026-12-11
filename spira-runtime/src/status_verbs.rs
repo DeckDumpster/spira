@@ -4,7 +4,7 @@
 use runtime::engine::StatusBoard;
 use runtime::RuntimeError;
 
-use crate::sentinel_call::{Carry, NAME};
+use deciders::sentinel_call::{Carry, NAME};
 
 const NO_PASS: &str = "cannot tell: no call pass has run yet";
 

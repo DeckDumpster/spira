@@ -4,7 +4,10 @@
 
 use std::collections::BTreeMap;
 
-use decider::{Arg, Ask, Asked, Decider, Decision, Effect, Event, Input, Outcome, Request, Values};
+use decider::{
+    Arg, Ask, Asked, Decider, Decision, Effect, Event, Input, Outcome, Request, Root, Row, Values,
+    Watch,
+};
 use serde::{Deserialize, Serialize};
 use unit_model::{EventKind, UnitRan, UNIT_RAN};
 
@@ -894,6 +897,31 @@ impl Decider for Decide {
     type State = Carry;
     type Config = Config;
     const HEARS: &'static [&'static str] = &[CALL_WANTED, UNIT_RAN];
+    const NOTES: &'static [&'static str] = &[REFUSED];
+    const TOPICS: &'static [&'static str] = &["world/state", "stop/#", "throttle/queue"];
+    const ROWS: &'static [Row] = &[
+        Row::Field("state"),
+        Row::Field("refusal"),
+        Row::Field("room_since_ms"),
+        Row::Field("bound"),
+        Row::Field("holds"),
+        Row::Field("task_limit"),
+        Row::Field("slot_refusal"),
+        Row::Field("reading"),
+        Row::Field("last_start"),
+        Row::Field("starting"),
+        Row::Map("in_flight"),
+        Row::Map("legs"),
+        Row::Map("uncalled"),
+    ];
+    const WATCHES: &'static [Watch] = &[
+        Watch::TreeTo(Root::Run, 0),
+        Watch::UnderTo(Root::Run, "stack-conflict", 0),
+        Watch::ReleaseDirs,
+        Watch::RunesDir,
+        Watch::UnderTo(Root::Run, "worktree", 1),
+        Watch::BuildBases(2),
+    ];
 
     fn min_gap_ms(_: &Config) -> u64 {
         CADENCE_MS

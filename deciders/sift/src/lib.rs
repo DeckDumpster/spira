@@ -6,7 +6,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use decider::{
     Arg, Ask, Asked, Decider, Decision, Effect, Event, Input, Outcome as Answer, Request, Root,
-    Values, Watch,
+    Row, Values, Watch,
 };
 use serde::{Deserialize, Serialize};
 use task_names::Act;
@@ -41,7 +41,7 @@ pub const ACTS: &[(&str, u64)] = &[
     (RECORD_PASS, 10_000),
     (SUPERSEDE, 10_000),
 ];
-pub const EFFECTS: &[&str] = &[OBSERVE, FETCH_BASE, NOTE, SEND_BACK, RECORD_PASS, SUPERSEDE];
+pub const EFFECTS: &[&str] = &[OBSERVE, FETCH_BASE, SEND_BACK, RECORD_PASS, decider::STORE_CALL];
 pub const KEYS: &[&str] = &[
     "SPIRA_RUN",
     "SPIRA_LC_TIMEOUT",
@@ -729,13 +729,55 @@ impl Default for Decide {
     }
 }
 
+/// The bead whose evidence note `asked` is the store call for.
+fn noted_bead(asked: &Asked) -> Option<String> {
+    match decider::store_argv(&asked.input)?.as_slice() {
+        [work, id, note, dash] if work == "work" && note == "note" && dash == "-" => {
+            Some(id.clone())
+        }
+        _ => None,
+    }
+}
+
 fn deadline_of(name: &str) -> u64 {
     ACTS.iter()
         .find(|(n, _)| *n == name)
         .map_or(OBSERVE_DEADLINE_MS, |(_, d)| *d)
 }
 
+/// The evidence note and the supersede are plain writes: the scheduler's store call. The rest run
+/// in the program that owns what they touch.
 fn request(act: &Act) -> Effect {
+    let write = serde_json::from_str::<Write>(&act.input).unwrap_or_default();
+    let deadline_ms = deadline_of(&act.effect);
+    match act.effect.as_str() {
+        NOTE => {
+            return Effect::Request(Request::store_call_with_body(
+                &act.key,
+                &["work", &write.id, "note", "-"],
+                &write.text,
+                deadline_ms,
+            ))
+        }
+        SUPERSEDE => {
+            return Effect::Request(Request::store_call_with_body(
+                &act.key,
+                &[
+                    "close",
+                    &write.id,
+                    "--reason-file",
+                    "-",
+                    "--actor",
+                    "sift",
+                    "--superseded-by",
+                    &write.keeper,
+                ],
+                &format!("Sift: identical patch (patch-id) to {}.", write.keeper),
+                deadline_ms,
+            ))
+        }
+        _ => {}
+    }
     Effect::Request(Request {
         name: act.effect.clone(),
         key: act.key.clone(),
@@ -811,8 +853,35 @@ impl Decide {
         if !matches!(outcome, Answer::Succeeded(_)) && !lost {
             wake = Some(input.now_ms + CADENCE_MS);
         }
-        let write = serde_json::from_str::<Write>(&asked.input).ok();
+        let write = serde_json::from_str::<Write>(&asked.input)
+            .ok()
+            .filter(|_| asked.name != decider::STORE_CALL);
         match (asked.name.as_str(), outcome) {
+            (decider::STORE_CALL, _) if !lost => {
+                let Some(id) = noted_bead(asked) else {
+                    return self.unchanged(input);
+                };
+                let pending = next
+                    .pending
+                    .keys()
+                    .find_map(|k| {
+                        let tip = k.strip_prefix(&format!("{id}:"))?.strip_suffix(":note")?;
+                        Some((k.clone(), tip.to_string()))
+                    });
+                let why = match outcome {
+                    Answer::Failed(why) => why.clone(),
+                    _ => format!("timed out after {} ms", deadline_of(NOTE)),
+                };
+                let ok = matches!(outcome, Answer::Succeeded(_));
+                if let Some((key, tip)) = pending {
+                    let act = next.pending.remove(&key).expect("found above");
+                    if ok {
+                        effects.push(request(&act));
+                    } else if let Some(a) = next.sent.get_mut(&id).filter(|a| a.tip == tip) {
+                        a.outcome = Outcome::Failed(why);
+                    }
+                }
+            }
             (OBSERVE, Answer::Succeeded(body)) => match serde_json::from_str::<Snapshot>(body) {
                 Ok(snap) => return self.observed(input, &snap),
                 Err(_) => wake = Some(input.now_ms + CADENCE_MS),
@@ -828,7 +897,7 @@ impl Decide {
                     }));
                 }
             }
-            (NOTE | SEND_BACK, _) if !lost => {
+            (SEND_BACK, _) if !lost => {
                 let Some(w) = &write else {
                     return self.unchanged(input);
                 };
@@ -842,19 +911,11 @@ impl Decide {
                         a.outcome = outcome;
                     }
                 };
-                if asked.name == NOTE {
-                    match (next.pending.remove(&format!("{}:{}:note", w.id, w.tip)), ok) {
-                        (Some(act), true) => effects.push(request(&act)),
-                        (Some(_), false) => settle(Outcome::Failed(why)),
-                        (None, _) => {}
-                    }
+                settle(if ok {
+                    Outcome::Applied
                 } else {
-                    settle(if ok {
-                        Outcome::Applied
-                    } else {
-                        Outcome::Failed(why)
-                    });
-                }
+                    Outcome::Failed(why)
+                });
             }
             _ => {}
         }
@@ -877,7 +938,17 @@ impl Decide {
 impl Decider for Decide {
     type State = Carry;
     type Config = Config;
-    const WATCHES: &'static [Watch] = &[Watch::RepoMap, Watch::TreeTo(Root::Wiki, 0)];
+    const WATCHES: &'static [Watch] = &[
+        Watch::RepoMap,
+        Watch::TreeTo(Root::Wiki, 0),
+        Watch::UnderKeyTo {
+            key: "SPIRA_IDENTITY_PROJECTS",
+            root: Root::Wiki,
+            depth: 1,
+        },
+    ];
+    const TOPICS: &'static [&'static str] = &["ref/@land", "ref/+/refs/heads/spira/#"];
+    const ROWS: &'static [Row] = &[Row::Map("beads"), Row::Map("pending"), Row::Map("sent")];
 
     fn min_gap_ms(_: &Config) -> u64 {
         CADENCE_MS

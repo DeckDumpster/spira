@@ -1,54 +1,13 @@
-//! `sift`'s row: its decision is the `sift` decider's, called on the decider contract; here are
-//! the runners that read git, the identity pages and the registry for it and make the writes it
-//! asks for.
+//! What `sift` asks `worker-git` to run: the observe that reads git, the identity pages and the
+//! registry for its decider, the base fetch, the send-back and the recorded pass.
 
 use std::collections::BTreeMap;
 use std::path::Path;
 
 mod sifts;
-use decider::Decider;
 pub use deciders::sift::*;
-use runtime::event::*;
 pub use sifts::{observe_repo, Reads};
 use spira_store::lc_call::LcClient;
-use task_kernel::decide::{Decides, Wiring};
-
-/// The decider on its own stream, with the pool it declares read by the scheduler.
-pub fn registration(pinned: BTreeMap<String, String>) -> Registration {
-    let decide = Decide::default();
-    let asks = decide.declares().to_vec();
-    let wiring = Wiring {
-        stream: STREAM,
-        wake: TICK,
-        state: STATE,
-        heard: "sift.heard",
-        source: None,
-    };
-    Registration::new(NAME, Decides::new(decide, Config { pinned }, wiring))
-        .with_facts(&asks)
-        .with_rows(runtime::row_codec!(STREAM, STATE, ROW_PARTS))
-}
-
-pub fn boot() -> (&'static str, &'static str, EventKind) {
-    ("sift/boot", STREAM, EventKind::new(TICK, ""))
-}
-
-const ROW_PARTS: &[runtime::rows::Part] = &[
-    runtime::rows::Part::Map {
-        name: "beads",
-        drop: &[],
-    },
-    runtime::rows::Part::Map {
-        name: "pending",
-        drop: &[],
-    },
-    runtime::rows::Part::Map {
-        name: "sent",
-        drop: &[],
-    },
-];
-
-// The runners.
 
 /// What the runners the git program runs reach outside themselves through.
 pub struct Ports<'a> {
@@ -148,12 +107,6 @@ pub fn fetch_base(refs: &spira_pub::refs::RefBus, input: &str) -> Result<String,
     sifts::fetch_repo_base(refs, &reg, input, local).map(|()| format!("fetched {input}"))
 }
 
-pub fn note<E: crate::Host>(e: &E, spec: &EffectSpec) -> Result<String, String> {
-    let w = write_of(&spec.input, NOTE)?;
-    sifts::lc_note(&client(e.lc_socket(), spec.deadline_ms), &w.id, &w.text)
-        .map(|()| format!("noted {}", w.id))
-}
-
 /// `sift.send_back`: the send-back's logs copied into the run directory, then the send-back.
 pub fn send_back(e: &Ports, input: &str, deadline_ms: u64) -> Result<String, String> {
     let w = write_of(input, SEND_BACK)?;
@@ -174,161 +127,22 @@ pub fn send_back(e: &Ports, input: &str, deadline_ms: u64) -> Result<String, Str
     Ok(format!("sent {} back", w.id))
 }
 
-pub fn record_pass<E: crate::Host>(e: &E, spec: &EffectSpec) -> Result<String, String> {
-    let w = write_of(&spec.input, RECORD_PASS)?;
+/// `sift.record_pass`: the pass recorded for the tip the decider screened.
+pub fn record_pass(e: &Ports, input: &str, deadline_ms: u64) -> Result<String, String> {
+    let w = write_of(input, RECORD_PASS)?;
     let mut said = Vec::new();
-    sifts::lc_sifted(
-        &client(e.lc_socket(), spec.deadline_ms),
-        &w.id,
-        &w.tip,
-        &mut said,
-    )?;
-    Ok(String::from_utf8_lossy(&said).trim().to_string()).map(|s| {
-        if s.is_empty() {
-            format!("sifted {} at {}", w.id, w.tip)
-        } else {
-            s
-        }
+    sifts::lc_sifted(&client(e.lc_socket, deadline_ms), &w.id, &w.tip, &mut said)?;
+    let said = String::from_utf8_lossy(&said).trim().to_string();
+    Ok(if said.is_empty() {
+        format!("sifted {} at {}", w.id, w.tip)
+    } else {
+        said
     })
-}
-
-pub fn supersede<E: crate::Host>(e: &E, spec: &EffectSpec) -> Result<String, String> {
-    let w = write_of(&spec.input, SUPERSEDE)?;
-    sifts::lc_supersede(&client(e.lc_socket(), spec.deadline_ms), &w.id, &w.keeper)
-        .map(|()| format!("{} superseded by {}", w.id, w.keeper))
-}
-
-// ---- the task's row ----
-
-/// This task's row for a host whose settings are `S` and whose effects are `E`.
-pub struct Row<S, E>(std::marker::PhantomData<(S, E)>);
-
-impl<S: task_kernel::Settings + 'static, E: crate::Host> Row<S, E> {
-    pub const TASK: task_kernel::Task<S, E> = task_kernel::Task {
-        name: NAME,
-        reads: task_kernel::Reads::Looks {
-            wakes: &[
-                "lifecycle/",
-                "planning/",
-                "batches/",
-                "readiness/",
-                "deliveries/",
-            ],
-            looks: &["locks/lifecycle/"],
-        },
-        plane: runtime::Plane::Work,
-        signal: &[],
-        boot,
-        cadence_ms: |_| CADENCE_MS,
-        files: row_files::<S>,
-        units: |_| vec![],
-        forge: &[],
-        topics: &[
-            task_kernel::topics::LAND_REF_TOPICS,
-            task_kernel::topics::SPIRA_BRANCH_TOPICS,
-        ],
-        period: None,
-        effects: EFFECTS,
-        runners: &[
-            (NOTE, |e, _, s| note(e, s)),
-            (RECORD_PASS, |e, _, s| record_pass(e, s)),
-            (SUPERSEDE, |e, _, s| supersede(e, s)),
-        ],
-        keys: &[KEYS],
-        wake: task_kernel::wake::keep,
-        build: |s| registration(task_kernel::shape::pin(s, NAME, KEYS)),
-    };
-}
-
-/// The class each of this task's effects runs under.
-pub const CLASSES: &[(&str, runtime::pools::EffectClass)] = &[
-    ("sift.fetch_base", runtime::pools::EffectClass::Git),
-    ("sift.note", runtime::pools::EffectClass::Store),
-    ("sift.observe", runtime::pools::EffectClass::Git),
-    ("sift.record_pass", runtime::pools::EffectClass::Store),
-    ("sift.send_back", runtime::pools::EffectClass::Store),
-    ("sift.supersede", runtime::pools::EffectClass::Store),
-];
-
-fn row_files<S: task_kernel::Settings>(s: &S) -> Vec<std::path::PathBuf> {
-    [
-        task_kernel::decide::watched::<Decide, S>(s),
-        identity_files(s),
-    ]
-    .concat()
-}
-
-fn identity_files<S: task_kernel::Settings>(s: &S) -> Vec<std::path::PathBuf> {
-    let Some(rel) = s
-        .task_config()
-        .get("SPIRA_IDENTITY_PROJECTS")
-        .filter(|r| !r.is_empty())
-    else {
-        return vec![];
-    };
-    task_kernel::dirs::dirs_to_depth(&s.wiki().join(rel), 1)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    struct Wiki {
-        wiki: std::path::PathBuf,
-        config: BTreeMap<String, String>,
-    }
-
-    impl task_kernel::Settings for Wiki {
-        fn task_config(&self) -> &BTreeMap<String, String> {
-            &self.config
-        }
-        fn run_dir(&self) -> &std::path::Path {
-            std::path::Path::new("run")
-        }
-        fn queue_dir(&self) -> &std::path::Path {
-            std::path::Path::new("queue")
-        }
-        fn repo_map(&self) -> &std::path::Path {
-            std::path::Path::new("map-of-repos")
-        }
-        fn wiki(&self) -> &std::path::Path {
-            &self.wiki
-        }
-        fn observing(&self, _: &str) -> bool {
-            false
-        }
-    }
-
-    #[test_id(tq4mb9y)]
-    #[test]
-    fn a_change_to_the_repository_map_the_wiki_or_an_identity_project_directory_wakes_the_row() {
-        let dir = testkit::TempDir::new("sift-watch");
-        let wiki = dir.path().join("wiki");
-        std::fs::create_dir_all(wiki.join("proj/one/deep")).unwrap();
-        std::fs::create_dir_all(wiki.join("other")).unwrap();
-        let settings = |projects: &str| Wiki {
-            wiki: wiki.clone(),
-            config: [("SPIRA_IDENTITY_PROJECTS".to_string(), projects.to_string())].into(),
-        };
-        let files = |s: &Wiki| {
-            let mut f = row_files(s);
-            f.sort();
-            f
-        };
-        assert_eq!(
-            files(&settings("proj")),
-            [
-                wiki.clone(),
-                wiki.join("proj"),
-                wiki.join("proj/one"),
-                std::path::PathBuf::from("map-of-repos"),
-            ]
-        );
-        assert_eq!(
-            files(&settings("")),
-            [wiki.clone(), std::path::PathBuf::from("map-of-repos")]
-        );
-    }
 
     /// `sift::machine::Sifted` standing at `s`: the events that lead there.
     fn machine_at(id: &str, s: Sifted) -> sift::machine::Sifted {

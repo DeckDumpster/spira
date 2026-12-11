@@ -3,7 +3,7 @@ use std::sync::{Arc, Mutex};
 
 use runtime::ports::Proc;
 use runtime::units::Units;
-use tasks_sentinel::sentinel_call::{Calling, ProcessCalling};
+use crate::sentinel_call::{Calling, ProcessCalling};
 
 /// Runs the work request `id` to its bound: its exit code and what it printed.
 pub type Exec = Box<dyn Fn(&str, u64) -> (i32, String) + Send + Sync>;
@@ -31,6 +31,8 @@ pub struct Env {
     pub filings: Box<dyn filings_collect::World + Send + Sync>,
     pub repo_map: PathBuf,
     pub home_repo: String,
+    /// How the program reaches the broker, to say a stop it lifted.
+    pub dial: runtime_host::dial::Dial,
 }
 
 impl Env {
@@ -59,6 +61,7 @@ impl Env {
             proc: Arc::new(runtime::ports::SysProc),
             exec: Box::new(crate::exec::exec_program),
             overrides_held: Default::default(),
+            dial: runtime_host::dial::Dial::configured(),
         })
     }
 
@@ -114,8 +117,8 @@ impl Env {
     }
 
     /// Where the sentinel's runners work: the run directory, the store and the unit manager.
-    pub fn site(&self) -> tasks_sentinel::acts::Site<'_> {
-        tasks_sentinel::acts::Site {
+    pub fn site(&self) -> crate::acts::Site<'_> {
+        crate::acts::Site {
             run_dir: &self.run_dir,
             lc_socket: &self.lc_socket,
             units: self.units.as_deref(),

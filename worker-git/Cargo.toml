@@ -25,7 +25,7 @@ path = "tests/it/main.rs"
 required-features = ["integration"]
 
 [features]
-integration = ["decider/integration", "deciders/integration", "spira-test-id/integration", "testkit/integration", "landing-pass/integration", "ports/integration", "round-vm/integration", "runtime/integration", "spira-config/integration", "spira-otel/integration", "spira-pub/integration", "spira-store/integration", "tasks-sentinel/integration", "tasks-sweeps/integration", "batcher-cut/integration", "mail/integration", "spira-runtime/integration", "runtime-host/integration", "forge/integration", "cockpit-collect/integration", "install/integration", "queue/integration", "release/integration", "spira-world/integration", "tasks-watch/integration", "task-kernel/integration", "hel/integration", "bead/integration", "batcher/integration", "lifecycle/integration", "store-view/integration", "testenv/integration", "watchtower/integration", "incident/integration", "gate/integration"]
+integration = ["bead/integration", "sift/integration", "gate-worker/integration", "decider/integration", "spira-test-id/integration", "testkit/integration", "batcher/integration", "deciders/integration", "lifecycle/integration", "release/integration", "store-view/integration", "testenv/integration", "watchtower/integration", "landing-pass/integration", "ports/integration", "round-vm/integration", "runtime/integration", "spira-config/integration", "spira-otel/integration", "spira-pub/integration", "spira-store/integration", "tasks-sweeps/integration", "batcher-cut/integration", "mail/integration", "spira-runtime/integration", "runtime-host/integration", "forge/integration", "cockpit-collect/integration", "install/integration", "queue/integration", "spira-world/integration", "tasks-watch/integration", "task-kernel/integration", "incident/integration", "gate/integration"]
 
 [dependencies]
 incident = { path = "../incident" }
@@ -55,11 +55,13 @@ store-view = { path = "../store-view" }
 lifecycle = { path = "../lifecycle" }
 decider = { path = "../decider" }
 deciders = { path = "../deciders" }
-tasks-sentinel = { path = "../tasks-sentinel" }
 tasks-sweeps = { path = "../tasks-sweeps" }
 tasks-watch = { path = "../tasks-watch" }
 hel = { path = "../hel" }
 bead = { path = "../bead" }
+
+sift = { path = "../sift" }
+gate-worker = { path = "../gate-worker" }
 
 [dev-dependencies]
 gate = { path = "../gate" }
