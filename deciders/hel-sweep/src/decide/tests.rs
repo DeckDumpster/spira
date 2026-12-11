@@ -869,3 +869,33 @@ fn a_pull_request_delivery_is_carried_to_the_observe_until_that_repository_answe
     );
     assert!(answered.carry.pulled.is_empty());
 }
+
+#[test_id(t02frin)]
+#[test]
+fn the_key_the_engine_hears_for_a_pull_request_names_its_repository_to_the_decider() {
+    let key =
+        runtime::engine::forge_delivery(runtime::event::ForgeKind::PullRequest, "acme/widgets");
+    assert_eq!(
+        key.strip_prefix(PULL_REQUEST_DELIVERY),
+        Some("acme/widgets")
+    );
+}
+
+#[test_id(t0pn42q)]
+#[test]
+fn a_delivery_for_a_repository_no_observe_names_is_dropped_when_the_pass_ends() {
+    let carried = Carry {
+        pulled: ["acme/unregistered".to_string()].into(),
+        ..acting(vec![])
+    };
+    let d = observed_at(
+        &carried,
+        Snapshot {
+            repo: "widgets".into(),
+            forge: "acme/widgets".into(),
+            ..Snapshot::default()
+        },
+        NOW,
+    );
+    assert!(d.carry.pulled.is_empty(), "{:?}", d.carry.pulled);
+}

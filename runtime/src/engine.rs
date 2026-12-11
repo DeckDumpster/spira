@@ -445,6 +445,11 @@ pub const STORE_KEYS_OVERFLOW: &str = "store:*";
 /// What it carries for a `forge.changed` the task declared a kind of: this, then the kind.
 pub const FORGE_KIND_PREFIX: &str = "forge:";
 
+/// The key a task hears for a forge change of `kind` on `repository`.
+pub fn forge_delivery(kind: ForgeKind, repository: &str) -> String {
+    format!("{FORGE_KIND_PREFIX}{}:{repository}", kind.as_str())
+}
+
 /// The part of `key` up to and including its first `/`.
 fn key_prefix(key: &str) -> String {
     key.split_inclusive('/').next().unwrap_or(key).to_string()
@@ -2609,11 +2614,8 @@ impl Engine {
             if let Some(delay) = t.wake.delivery.delay_ms() {
                 t.forge_heard.entry(change.kind).or_insert(ev.at);
                 if t.wake.keys {
-                    t.pending_keys.insert(format!(
-                        "{FORGE_KIND_PREFIX}{}:{}",
-                        change.kind.as_str(),
-                        change.repository
-                    ));
+                    t.pending_keys
+                        .insert(forge_delivery(change.kind, &change.repository));
                 }
                 let cause = RunCause::new(CauseKind::Forge, &change.repository);
                 if flying.contains(name) {

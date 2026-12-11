@@ -606,6 +606,7 @@ fn settle(mut next: Carry, repo: &str, mut acts: Vec<Effect>) -> Stepped {
         next.phase = Phase::Idle;
         next.pass = None;
         next.walk = Walk::default();
+        next.pulled.clear();
     }
     Ok((next, acts))
 }
