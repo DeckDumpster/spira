@@ -2,8 +2,6 @@
 //! session: the reviewed diff, the pack's parts, the duration knobs, the verdict, and that nothing
 //! but the pack is written.
 
-#[macro_use]
-extern crate spira_test_id;
 
 use gate::test_review::git::Git;
 use gate::test_review::{run, Deps, ItemInfo, CUTOFF_KEY, MODEL_KEY};

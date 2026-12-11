@@ -4,8 +4,6 @@
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
-#[macro_use]
-extern crate spira_test_id;
 
 const OLD_HOME: &str = "spira-batch-stale";
 const THREE_DAYS: u64 = 3 * 24 * 3600;
