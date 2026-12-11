@@ -2971,6 +2971,7 @@ impl<'w, W: World> Trial<'w, W> {
             .cargo_metadata(tree, &self.s.path, ctx.var("HOME"))
             .and_then(|j| compose::parse_metadata(&j))
             .map(|m| compose::with_reads(m, tree))
+            .map(|m| compose::with_drives(m.clone(), &self.w.test_drives(tree, &m)))
     }
 
     fn fences_key(
