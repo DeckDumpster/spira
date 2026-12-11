@@ -1,8 +1,0 @@
-TYPE=u32
-GROUP=reflect
-DOC=The seconds between two judgements of a stuck plan by the reflect leg.
-DEFAULT<<'SPIRA_CONF_DEFAULT_EOF'
-    # The seconds between two judgements of a stuck plan by the reflect leg: one model call
-    # runs for minutes, so a plan that stays stuck is not judged again inside this time.
-    : "${SPIRA_INFERENCE_EVERY:=3600}"
-SPIRA_CONF_DEFAULT_EOF
