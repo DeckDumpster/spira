@@ -141,6 +141,7 @@ pub struct Progress {
     unpublished: Option<String>,
     place: Option<&'static str>,
     placement: Option<Value>,
+    recoverable: bool,
     last: Option<Value>,
     base: &'static str,
     detail: Option<String>,
@@ -250,6 +251,7 @@ impl Progress {
             unpublished: None,
             place: None,
             placement: None,
+            recoverable: false,
             last: None,
             base: "vm",
             detail: Some("leasing a VM".into()),
@@ -278,6 +280,12 @@ impl Progress {
 
     /// `argv` is run once per suite that goes red, with the suite's name appended; the pass
     /// does not wait for it.
+    /// The pass is held by an executor under its identifier, so this process dying does not end it.
+    pub fn recoverable(mut self, on: bool) -> Progress {
+        self.recoverable = on;
+        self
+    }
+
     pub fn on_red(mut self, argv: Option<Vec<String>>) -> Progress {
         self.on_red = argv.filter(|a| !a.is_empty());
         self
@@ -462,6 +470,7 @@ impl Progress {
             "suites_started": self.suites_started,
             "cap": self.cap,
             "pid": std::process::id(),
+            "recoverable": self.recoverable,
             "place": self.place,
             "placement": self.placement,
         });
