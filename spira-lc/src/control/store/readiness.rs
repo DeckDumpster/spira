@@ -89,7 +89,7 @@ impl<B: Backend> Store<B> {
                 let before = r.clone();
                 r.claimable_since = match (j.claimable, &before.claimable_since) {
                     (false, _) => None,
-                    (true, Some(at)) if before.claimable => Some(at.clone()),
+                    (true, _) if before.claimable => before.claimable_since.clone(),
                     (true, _) => Some(pass.judged_at.clone()),
                 };
                 r.claimable = j.claimable;

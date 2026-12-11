@@ -1384,7 +1384,7 @@ fn apply_transition(row: &LifecycleRow, ev: &BeadEvent) -> Outcome<LifecycleRow>
             }
             let mut new = row.clone();
             new.holds.remove(kind);
-            new.unheld_at = ev.at;
+            new.unheld_at = ev.at.or(new.unheld_at);
             if *kind == HoldKind::Manual {
                 if let Some(h) = new.manual_hold.take() {
                     let wrote = h.detail.as_deref().unwrap_or(h.cause.as_str());
@@ -1410,7 +1410,7 @@ fn apply_transition(row: &LifecycleRow, ev: &BeadEvent) -> Outcome<LifecycleRow>
             }
             let mut new = row.clone();
             new.holds.remove(&HoldKind::Ask);
-            new.unheld_at = ev.at;
+            new.unheld_at = ev.at.or(new.unheld_at);
             new.ask_since = None;
             new.reason = Some(format!("reply: {message_id}"));
             new.version += 1;
@@ -1426,7 +1426,7 @@ fn apply_transition(row: &LifecycleRow, ev: &BeadEvent) -> Outcome<LifecycleRow>
             }
             let mut new = row.clone();
             new.holds.remove(&HoldKind::Ask);
-            new.unheld_at = ev.at;
+            new.unheld_at = ev.at.or(new.unheld_at);
             new.ask_since = None;
             new.reason = Some("ask withdrawn".to_string());
             new.version += 1;

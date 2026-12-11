@@ -256,6 +256,24 @@ fn readiness_keeps_the_stamp_it_turned_claimable_at_until_it_stops_being_claimab
     );
 }
 
+#[test_id(tcl4im2)]
+#[test]
+fn a_record_already_claimable_with_no_stamp_is_not_stamped_by_a_later_pass() {
+    use state_store::{Object, Request, Txn};
+    let r = Rig::new();
+    r.ok(&["create-bead", "sp-a", "--ready"]);
+    let legacy = json!({ "claimable": true, "judged_for_claim": true, "judged_at": STAMP });
+    let txn = Txn::new().put(&keys::readiness("sp-a"), Object::new(legacy));
+    r.store
+        .contract()
+        .txn(&txn, &Request::new("legacy", "test", "legacy-readiness"))
+        .unwrap();
+    let body = json!({ "computed_at": "2026-11-02T00:00:00Z", "entries": [{ "id": "sp-a", "claimable": true, "verdict": "claimable" }] });
+    r.ok(&["publish-readiness", "--json", &body.to_string()]);
+    let kept = r.store.readiness("sp-a").unwrap().unwrap().value;
+    assert_eq!(kept.claimable_since, None);
+}
+
 #[test_id(t7j32s9)]
 #[test]
 fn a_claim_records_the_edge_set_and_planning_watermark_it_was_judged_against() {

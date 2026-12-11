@@ -648,6 +648,34 @@ fn a_rework_pool_wait_counts_from_the_last_hold_lifted_not_from_rework_entry() {
     assert!(found[0].contains("REWORK P2 WAITING over 40m"), "{found:?}");
 }
 
+#[test_id(tk8r2ye)]
+#[test]
+fn a_listed_row_carries_when_it_turned_claimable_and_when_its_hold_was_lifted() {
+    let listed = r#"[{"bead_id":"sp-a","state":"READY","since":100,"unheld_at":250,"claimable_since":"1970-01-01T00:05:00Z"},{"bead_id":"sp-b","state":"READY","unheld_at":null,"claimable_since":null}]"#;
+    let rows = store_part("ask", listed, &[]).unwrap();
+    assert_eq!((rows[0].unheld_at, rows[0].claimable_at), (Some(250.0), Some(300.0)));
+    assert_eq!((rows[1].unheld_at, rows[1].claimable_at), (None, None));
+}
+
+#[test_id(tm3d9wz)]
+#[test]
+fn a_ready_p0_with_an_open_slot_is_not_reported_as_a_pool_wait() {
+    let s = pool_of(p0_waiting(60.0), vec![holder("sp-h", 2, 5.0)]);
+    let found = lines_with(&s, Some(room(Some(NOW_MS - 3_000_000))));
+    assert!(found.is_empty(), "{found:?}");
+}
+
+#[test_id(tn6q1vb)]
+#[test]
+fn a_rework_item_is_reported_when_a_holder_that_took_its_slot_later_is_not_known_to_be_rework() {
+    let mut r = row("sp-p", "REWORK", 60.0);
+    r.claim = Some("claimable".into());
+    let mut b = bead("sp-p", &[]);
+    b.priority = 0;
+    let s = pool_of((r, b), vec![holder("sp-h", 0, 5.0)]);
+    assert_eq!(lines_with(&s, Some(full_pool(&["sp-h"], 1))).len(), 1);
+}
+
 #[test_id(tlpuukv)]
 #[test]
 fn a_ready_p2_is_not_a_pool_wait() {
