@@ -269,6 +269,7 @@ pub fn run(w: &World, r: &Round) -> i32 {
         } => pass_start(w, batch, repo.as_deref(), *resume),
         Round::SuitesStarted { batch, repo } => suites_started_verb(w, batch, repo.as_deref()),
         Round::Failed { batch, repo, suite } => failed_verb(w, batch, repo.as_deref(), suite),
+        Round::Reask { batch, repo, suite } => reask_verb(w, batch, repo.as_deref(), suite),
         Round::Mend {
             outcome,
             batch,
@@ -636,6 +637,36 @@ fn failed_verb(w: &World, batch: &str, repo: Option<&str>, suite: &str) -> i32 {
             }
         }
         sent?;
+        call_mender(w, c, kv, batch, suite, "", None);
+        Ok(())
+    })
+}
+
+/// A red whose mender answered `unreached` and whose same-tree rerun was red goes to a mender
+/// again: the settled row reopens and a mender item is filed for it afresh.
+fn reask_verb(w: &World, batch: &str, repo: Option<&str>, suite: &str) -> i32 {
+    if idents(w, "round reask", &[("suite", suite)]).is_err() {
+        return FAIL;
+    }
+    pass_verb(w, "round reask", batch, repo, |c, kv| {
+        let Some((pass, _)) = w.lc.batch_pass(batch) else {
+            return Err((FAIL, format!("spira-lc cannot say which pass {batch} is on")));
+        };
+        w.lc.mending_event(
+            batch,
+            pass,
+            suite,
+            &serde_json::json!({"Reopen": {"at": 0}}).to_string(),
+            "batcher",
+        )?;
+        let marker = mender_marker(&rounds_dir(c), batch, pass, suite);
+        let retired = marker.with_file_name(format!(
+            "{}.retired",
+            marker.file_name().map(|n| n.to_string_lossy()).unwrap_or_default()
+        ));
+        for stale in [&marker, &retired] {
+            let _ = fs::remove_file(stale);
+        }
         call_mender(w, c, kv, batch, suite, "", None);
         Ok(())
     })

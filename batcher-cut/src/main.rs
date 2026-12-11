@@ -832,6 +832,7 @@ impl drive::RoundOps for LiveOps<'_> {
         serve: &mut dyn FnMut(),
     ) -> Result<batcher::mender::Failure, String> {
         let batch = self.batch.ok_or("the round has no batch")?;
+        io::round_reask(self.env, self.repo, batch, red)?;
         self.wait_on_mender(batch, red, serve)
     }
 

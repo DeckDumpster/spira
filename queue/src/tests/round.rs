@@ -13641,6 +13641,33 @@ fn an_unreached_verdict_records_unreached_and_nothing_else() {
     assert!(!calls.iter().any(|c| c.contains("Flaky")), "{calls:?}");
 }
 
+#[test_id(th2y9ym)]
+#[test]
+fn reasking_a_red_reopens_its_row_and_files_a_second_mender_item() {
+    let t = round_world();
+    let batch = failed_round_with_mender(&t, "test-z.sh", "sp-m1");
+    let filed = |t: &T| {
+        t.lc.calls
+            .borrow()
+            .iter()
+            .filter(|c| c.starts_with("create-bead "))
+            .count()
+    };
+    let first = filed(&t);
+    assert_eq!(
+        t.run(&["round", "reask", &batch, "--suite", "test-z.sh"]),
+        0,
+        "{}",
+        t.err()
+    );
+    assert!(
+        t.lc.calls.borrow().iter().any(|c| c.contains("Reopen")),
+        "{:?}",
+        t.lc.calls.borrow()
+    );
+    assert_eq!(filed(&t), first + 1, "{:?}", t.lc.calls.borrow());
+}
+
 #[test_id(t1mwjfv)]
 #[test]
 fn a_flaky_verdict_records_flaky_and_runs_no_testenv() {

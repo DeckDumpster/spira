@@ -454,6 +454,10 @@ pub enum MendingEventKind {
     Unreached {
         at: i64,
     },
+    /// UNREACHED -> WAITING: the round's one same-tree rerun was red, so the red is asked again.
+    Reopen {
+        at: i64,
+    },
     /// The mender's own return, carrying its diagnosis and the members it sends back.
     Return {
         at: i64,
@@ -703,6 +707,17 @@ pub fn apply(row: &MendingRow, ev: &MendingEvent) -> Outcome<MendingRow> {
         (MendingState::Mending, MendingEventKind::Unreached { at }) => {
             settle(new, MendingState::Unreached, *at)
         }
+        (MendingState::Unreached, MendingEventKind::Reopen { .. }) => {
+            new.state = MendingState::Waiting;
+            new.picked_at = None;
+            new.deadline = None;
+            new.triage_ended_at = None;
+            new.diagnosis = None;
+            new.provisional = None;
+            new.compile = None;
+            new.checked.clear();
+            Outcome::applied(new)
+        }
         (
             MendingState::Mending,
             MendingEventKind::Return {
@@ -762,6 +777,7 @@ fn kind_name(kind: &MendingEventKind) -> &'static str {
         MendingEventKind::Flaky { .. } => "Flaky",
         MendingEventKind::Unsure { .. } => "Unsure",
         MendingEventKind::Unreached { .. } => "Unreached",
+        MendingEventKind::Reopen { .. } => "Reopen",
         MendingEventKind::Return { .. } => "Return",
         MendingEventKind::Await { .. } => "Await",
         MendingEventKind::Probe { .. } => "Probe",
@@ -792,6 +808,7 @@ fn event_probes() -> Vec<MendingEventKind> {
         MendingEventKind::Flaky { at: 50 },
         MendingEventKind::Unsure { at: 50 },
         MendingEventKind::Unreached { at: 50 },
+        MendingEventKind::Reopen { at: 50 },
         MendingEventKind::Return {
             at: 50,
             diagnosis: "d".into(),
@@ -1540,6 +1557,19 @@ mod tests {
         assert_eq!(MendingState::from_str(r.state.as_str()), Some(r.state));
         assert_ne!(r.state, MendingState::Flaky);
         assert_ne!(r.state, MendingState::Returned);
+    }
+
+    #[test_id(tmzx3tz)]
+    #[test]
+    fn an_unreached_row_reopens_to_waiting_with_no_pickup_and_only_from_unreached() {
+        let unreached = step(&picked(1000), MendingEventKind::Unreached { at: 1100 });
+        let r = step(&unreached, MendingEventKind::Reopen { at: 1200 });
+        assert_eq!(r.state, MendingState::Waiting);
+        assert_eq!((r.picked_at, r.deadline, r.diagnosis), (None, None, None));
+        assert!(matches!(
+            refusal(&picked(1000), MendingEventKind::Reopen { at: 1100 }),
+            Refusal::IllegalTransition { .. }
+        ));
     }
 
     #[test_id(tncnveq)]

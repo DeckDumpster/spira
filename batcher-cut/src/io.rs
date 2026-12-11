@@ -4322,6 +4322,16 @@ pub fn round_failed(env: &Env, repo: &Repo, batch: &str, suite: &str) -> Result<
     }
 }
 
+/// Reopens the settled row of `suite` and files its mender item afresh (`queue round reask`).
+pub fn round_reask(env: &Env, repo: &Repo, batch: &str, suite: &str) -> Result<(), String> {
+    let run = round_verb(env, &["reask", batch, &repo.name, "--suite", suite], "")?;
+    if run.code == Some(0) {
+        Ok(())
+    } else {
+        Err(verb_failed(&format!("queue round reask {suite}"), &run))
+    }
+}
+
 pub fn returned_lead(suites: &[String], pass: u32, batch: &str, why: &str) -> String {
     format!(
         "Returned by the mender of {} in pass {pass} of {batch}: {why}",
