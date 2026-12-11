@@ -236,6 +236,7 @@ fn the_source_ending_is_told_gone_once_after_the_grace_and_its_return_once() {
 #[test]
 fn the_issue_topics_go_out_under_the_scheduler_source_and_no_intake_publisher_is_ever_told_gone() {
     let (broker, rig) = (Broker::up(), Rig::new());
+    let mut sub = Subscriber::to(broker.socket(), &["issue/#"]);
     let scheduler = rig.scheduler(&broker);
     let said = r#"{"issue/r/7":{"state":"filed","at":1}}"#;
     let spec = EffectSpec::keyed(deciders::intake_gh::PUBLISH, "k", said, 1_000);
@@ -247,6 +248,6 @@ fn the_issue_topics_go_out_under_the_scheduler_source_and_no_intake_publisher_is
         *rig.names.lock().unwrap(),
         [runtime_host::pr_topics::SOURCE]
     );
-    assert_eq!(broker.retained("issue/#").len(), 1);
+    assert_eq!(sub.recv().topic, "issue/r/7");
     assert!(broker.retained("publisher/intake.gh").is_empty());
 }
