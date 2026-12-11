@@ -1,6 +1,5 @@
-//! What `sweep.tsd` decides: each wake asks the program that owns the run directory for every time-series
-//! family's oldest row, and a family whose oldest row is a full day past its retention is pruned by a
-//! request of its own, so each family file is rewritten about once a day. One prune in flight stops a later pass from asking another.
+//! What `sweep.tsd` decides: a family whose oldest row is a full day past its retention is pruned by a
+//! request of its own, so a file is rewritten about once a day. One prune in flight stops a later pass.
 
 use std::collections::BTreeMap;
 
