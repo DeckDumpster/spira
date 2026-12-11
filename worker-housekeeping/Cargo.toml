@@ -20,13 +20,15 @@ path = "src/main.rs"
 test = false
 
 [features]
-integration = ["deciders/integration", "spira-test-id/integration", "testkit/integration", "runtime/integration", "spira-config/integration", "ports/integration", "spira-otel/integration", "tasks-sweeps/integration", "tasks-sentinel/integration", "hel/integration", "mail/integration", "spira-pub/integration", "spira-store/integration", "store-view/integration", "task-kernel/integration", "state-store-sqlite/integration", "tsd/integration"]
+integration = ["deciders/integration", "spira-test-id/integration", "testkit/integration", "runtime/integration", "spira-config/integration", "ports/integration", "spira-otel/integration", "tasks-sweeps/integration", "tasks-sentinel/integration", "hel/integration", "mail/integration", "spira-pub/integration", "spira-store/integration", "store-view/integration", "task-kernel/integration", "state-store-sqlite/integration", "tsd/integration", "install/integration", "reclaim/integration"]
 
 [dependencies]
 deciders = { path = "../deciders" }
 hel = { path = "../hel" }
+install = { path = "../install" }
 mail = { path = "../mail" }
 ports = { path = "../ports" }
+reclaim = { path = "../reclaim" }
 runtime = { path = "../runtime" }
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["preserve_order"] }

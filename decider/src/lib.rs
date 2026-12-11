@@ -540,6 +540,16 @@ pub enum Watch {
         under: &'static str,
         below: &'static [&'static str],
     },
+    /// The directory the first of the declared config keys that holds a value names, else the one
+    /// beneath the root.
+    FirstPathOrUnder {
+        keys: &'static [&'static str],
+        root: Root,
+        under: &'static str,
+    },
+    /// The object directory and its `pack` directory of each registered repository and of the
+    /// wiki checkout.
+    ObjectDirs,
     /// The repository map.
     RepoMap,
     /// Each file of the configuration the process was started with.

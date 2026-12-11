@@ -3,9 +3,9 @@ use std::sync::Arc;
 
 use runtime::ports::Proc;
 use spira_store::lc_call::LcClient;
-use tasks_sweeps::{sweep_archive, sweep_reclaim};
+use tasks_sweeps::sweep_archive;
 
-use crate::{hel_reap, hel_sweep};
+use crate::{hel_reap, hel_sweep, sweep_reclaim};
 
 type Pins = Box<dyn Fn(&str) -> Result<String, String> + Send + Sync>;
 type Vars = Box<dyn Fn(&str) -> Option<String> + Send + Sync>;

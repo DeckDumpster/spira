@@ -582,6 +582,16 @@ fn resolve<S: crate::Settings>(
                 let base = keyed(key).or_else(|| root(r).map(|d| d.join(under)));
                 out.extend(base.iter().flat_map(|d| below.iter().map(|b| d.join(b))));
             }
+            Watch::FirstPathOrUnder {
+                keys,
+                root: r,
+                under,
+            } => out.extend(
+                keys.iter()
+                    .find_map(|k| keyed(k))
+                    .or_else(|| root(r).map(|d| d.join(under))),
+            ),
+            Watch::ObjectDirs => out.extend(crate::dirs::object_dirs(s)),
             Watch::RepoMap => out.extend(
                 crate::dirs::repo_map_files(s)
                     .into_iter()
@@ -673,7 +683,11 @@ fn declared_keys<D: Decider>(name: &str, keys: &[&str]) {
         Watch::EachWord { key, .. } | Watch::IfSet { key, .. } | Watch::PathOrBelow { key, .. } => Some(*key),
         _ => None,
     });
-    for key in D::UNIT_KEYS.iter().copied().chain(paths) {
+    let firsts = D::WATCHES.iter().flat_map(|w| match w {
+        Watch::FirstPathOrUnder { keys, .. } => keys.to_vec(),
+        _ => vec![],
+    });
+    for key in D::UNIT_KEYS.iter().copied().chain(paths).chain(firsts) {
         if !keys.contains(&key) {
             panic!("{name}: {key} names a unit or a path and is not among its declared keys — refusing");
         }
@@ -1714,6 +1728,31 @@ mod tests {
         assert_eq!(files("/far/dir"), [PathBuf::from("/far/dir/queue/a"), PathBuf::from("/far/dir/queue/b")]);
         let refused = std::panic::catch_unwind(|| declared_keys::<Scripted<Below>>("t", &[]));
         assert!(refused.is_err(), "the key is among those a declaration must name");
+    }
+
+    struct First;
+
+    impl Plan for First {
+        const WATCHES: &'static [Watch] = &[Watch::FirstPathOrUnder {
+            keys: &["A_KEY", "B_KEY"],
+            root: Root::Run,
+            under: "cache",
+        }];
+    }
+
+    #[test_id(tfp7ou2)]
+    #[test]
+    fn the_first_key_holding_a_value_names_the_directory_else_the_one_under_the_root() {
+        let files = |a: &str, b: &str| {
+            let pins = crate::fixture::Pins::of(&[("A_KEY", a), ("B_KEY", b)]);
+            resolve(<First as Plan>::WATCHES, &pins, None)
+        };
+        assert_eq!(files("/a", "/b"), [PathBuf::from("/a")]);
+        assert_eq!(files("", "/b"), [PathBuf::from("/b")]);
+        assert_eq!(files("", ""), [PathBuf::from("run/cache")]);
+        let refused =
+            std::panic::catch_unwind(|| declared_keys::<Scripted<First>>("t", &["A_KEY"]));
+        assert!(refused.is_err(), "every key it reads is among those a declaration must name");
     }
 
     struct Listed;

@@ -3,10 +3,10 @@
 
 use tasks_sentinel::sweep_target;
 use deciders::{hel_reap_stale, hel_reap_terminal};
-use tasks_sweeps::{sweep_archive, sweep_reclaim};
+use tasks_sweeps::sweep_archive;
 
 use crate::env::Env;
-use crate::{hel_reap, hel_sweep, lc_ship, mail_tidy, sweep_tsd};
+use crate::{hel_reap, hel_sweep, lc_ship, mail_tidy, sweep_reclaim, sweep_tsd};
 
 /// One effect's runner: the environment and the request's input in, the reply out.
 pub type Runner = fn(&Env, &str) -> Result<String, String>;
