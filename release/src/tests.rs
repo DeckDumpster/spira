@@ -4483,6 +4483,33 @@ fn the_trees_delta_loads_and_replaces_the_backup_age_and_database_defaults() {
     );
 }
 
+#[test_id(txw3vca)]
+#[test]
+fn activation_declares_the_reviewer_model_and_keeps_one_the_operator_set() {
+    let root = spira_config::resolve::checkout_root_for_process().unwrap();
+    let text = spira_config::delta::delta_text(&root.join("spira"))
+        .unwrap()
+        .unwrap();
+    let delta = crate::config_delta::Delta::parse(&text).unwrap();
+    let run = |live: &str| {
+        let live: toml::Table = live.parse().unwrap();
+        config_delta::apply(std::slice::from_ref(&live), &delta, &[], true)
+            .unwrap()
+            .1[0]["persona"]["reviewer"]["model"]
+            .as_str()
+            .map(str::to_string)
+    };
+    assert_eq!(run("[spira]\n").as_deref(), Some("claude-opus-5-5"));
+    assert_eq!(
+        run("[persona.reviewer]\nmodel = \"claude-opus-5-5\"\n").as_deref(),
+        Some("claude-opus-5-5")
+    );
+    assert_eq!(
+        run("[persona.reviewer]\nmodel = \"operator-pick\"\n").as_deref(),
+        Some("operator-pick")
+    );
+}
+
 #[test_id(tqqpp8f)]
 #[test]
 fn the_trees_delta_gives_the_runtime_overrides_backstop_the_registry_default() {

@@ -1169,6 +1169,14 @@ fn the_complete_fixture_reads_under_the_testkit_loaded_host_allowance() {
     assert_eq!(read, Some(testkit::LOADED_HOST_MAX_READ_MS));
 }
 
+#[test_id(t0rn7l7)]
+#[test]
+fn the_complete_fixture_declares_the_reviewer_persona_model() {
+    let doc = fixture_doc(&Default::default());
+    let model = doc.persona.get("reviewer").map(|p| p.model.as_str());
+    assert!(model.is_some_and(|m| !m.is_empty()), "got {model:?}");
+}
+
 #[test_id(t5v7sro)]
 #[test]
 fn every_export_key_is_registered() {
