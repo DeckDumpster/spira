@@ -77,6 +77,8 @@ for f in "${changed[@]}"; do
             git cat-file blob "$have" >"$scratch.base"
             if git merge-file -p "$top/$f" "$scratch.base" "$new" >"$scratch.merged"; then
                 cat "$scratch.merged" >"$top/$f"
+            else
+                echo "format-apply: $f has unstaged edits the format conflicts with; the index holds the formatted file and the working file is unchanged" >&2
             fi
             rm -f "$scratch.base" "$scratch.merged"
         fi
