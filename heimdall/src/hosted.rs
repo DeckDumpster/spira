@@ -554,6 +554,12 @@ mod tests {
             ..Readings::default()
         };
         assert_eq!(classify(&halted, &TH), []);
+        let draining = Readings {
+            world_halted: false,
+            world_draining: true,
+            ..halted
+        };
+        assert_eq!(classify(&draining, &TH), []);
     }
 
     #[test_id(tn6y1ld)]
