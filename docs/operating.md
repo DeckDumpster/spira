@@ -96,7 +96,7 @@ Work enters through the filing contract, applied by `bead` (reached as `bead.sh`
 
 ```
 bead.sh file "<title>" --for <persona> --repo <name> [--priority N] [--body-file F] \
-    [--depends-on <id>]... [--drafted-by <request>] [--express]
+    [--depends-on <id>]... [--drafted-by <request>] [--redraft-of <request>] [--express]
 ```
 
 `--for` chooses the persona, and the lane labels come from that persona's rune; they are never set by hand.

@@ -134,7 +134,7 @@ duty done --id <id> --did "<what was done>"      it is kept
 duty withdraw --id <id> --reason "<why>"         it is no longer owed
 ```
 
-A Skuld request DONE with unfiled drafts arrives on `watch/#` as `watch/skuld-drafts/<request>`: file its drafts, or decline one with `bead.sh decline-draft --request <id> --title "<title>" --reason "<why>"`. It clears when no draft is unfiled; add no per-request `bead/<id>/state` subscription for a Skuld request. For a repository with a product brief the line says while drafts await the steward's verdict: the system calls the steward, you do not, and you file once the condition names the filing command.
+A Skuld request DONE with unfiled drafts arrives on `watch/#` as `watch/skuld-drafts/<request>`: file its drafts, or decline one with `bead.sh decline-draft --request <id> --title "<title>" --reason "<why>"`. It clears when no draft is unfiled; add no per-request `bead/<id>/state` subscription for a Skuld request. For a repository with a product brief the line says while drafts await the steward's verdict: the system calls the steward, you do not, and you file once the condition names the filing command. A draft that cannot be filed as written is re-requested with `bead.sh file "<title>" --for skuld --repo <r> --body-file <the intent> --redraft-of <the request it came from>`: the new request records that origin, so an item filed from its draft carries the origin's GitHub issue and the issue stays open until the item settles.
 
 An open ask, an unread mail and a standing condition stay retained until their owner clears them; `spira-sub list` shows them.
 
