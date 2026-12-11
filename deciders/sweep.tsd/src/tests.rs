@@ -292,9 +292,8 @@ fn the_next_wake_is_the_earlier_of_the_next_slot_and_the_soonest_family_a_second
         None,
         "a family already past its bound is not due again"
     );
-    assert_eq!(
-        observed(&Carry::default(), &far).next_wake_ms.is_some(),
-        true
+    assert!(
+        observed(&Carry::default(), &far).next_wake_ms.is_some()
     );
 }
 
