@@ -512,6 +512,20 @@ mod tests {
         .unwrap()
     }
 
+    #[test_id(tt41lin)]
+    #[test]
+    fn tailscale_is_on_for_a_fresh_install_unless_answered_off() {
+        let d = testkit::TempDir::new("spira-config-init-tailscale");
+        let out = d.path().join("spira.toml");
+        let mut a = full();
+        a.remove("tailscale");
+        let text = render(&a, &out, &reg()).unwrap();
+        assert!(text.contains("tailscale = true"), "{text}");
+        a.insert("tailscale".into(), "false".into());
+        let text = render(&a, &out, &reg()).unwrap();
+        assert!(text.contains("tailscale = false"), "{text}");
+    }
+
     #[test_id(tsbl36w)]
     #[test]
     fn answers_parse_bare_quoted_and_prefixed_keys() {
