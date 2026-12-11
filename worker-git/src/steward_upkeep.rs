@@ -114,6 +114,14 @@ fn new_directories(added: &[&str], base: &Tree) -> Vec<String> {
     out
 }
 
+/// An amendment already asked: where, which, by what ask, and the surfaces it names.
+struct Made {
+    repo: String,
+    key: String,
+    ask: String,
+    covers: Vec<String>,
+}
+
 impl Looking<'_> {
     fn repo_of_item(&self, id: &str) -> Result<Option<String>, String> {
         let text = self
@@ -132,8 +140,8 @@ impl Looking<'_> {
             .map(str::to_string))
     }
 
-    /// Each amendment ever made, as `(repo, key, ask, covers)`.
-    fn made(&self) -> Result<Vec<(String, String, String, Vec<String>)>, String> {
+    /// Each amendment ever made.
+    fn made(&self) -> Result<Vec<Made>, String> {
         let listed = self
             .lc
             .answer(&["fact", "list", "--kinds", STEWARD_AMENDMENT.as_str()])
@@ -150,7 +158,12 @@ impl Looking<'_> {
                     .filter(|c| *c != "-")
                     .map(str::to_string)
                     .collect();
-                Some((repo.to_string(), key.to_string(), ask.to_string(), covers))
+                Some(Made {
+                    repo: repo.to_string(),
+                    key: key.to_string(),
+                    ask: ask.to_string(),
+                    covers,
+                })
             })
             .collect())
     }
@@ -255,20 +268,19 @@ impl Looking<'_> {
         let (made, asks) = (self.made()?, self.open_asks()?);
         let mut open: Vec<Open> = Vec::new();
         let mut covers: BTreeSet<String> = BTreeSet::new();
-        for (r, key, ask, cover) in made.iter().filter(|m| m.0 == repo) {
-            let _ = r;
-            if let Some(opened) = asks.get(ask) {
+        for m in made.iter().filter(|m| m.repo == repo) {
+            if let Some(opened) = asks.get(&m.ask) {
                 open.push(Open {
-                    key: key.clone(),
+                    key: m.key.clone(),
                     age_secs: (self.now_secs - opened).max(0) as u64,
                 });
-                covers.extend(cover.iter().cloned());
+                covers.extend(m.covers.iter().cloned());
             }
         }
         let known: BTreeSet<&str> = made
             .iter()
-            .filter(|m| m.0 == repo)
-            .map(|m| m.1.as_str())
+            .filter(|m| m.repo == repo)
+            .map(|m| m.key.as_str())
             .collect();
         let amendments: Vec<Amendment> = found
             .iter()
@@ -376,11 +388,7 @@ fn ask_body(repo: &str, head: &str, a: &Amendment, text: &str) -> String {
 }
 
 fn amend(repo: &str, head: &str, item: &str, a: &Amendment, at: &Looking) -> Result<(), String> {
-    if at
-        .made()?
-        .iter()
-        .any(|(r, key, ..)| r == repo && *key == a.key)
-    {
+    if at.made()?.iter().any(|m| m.repo == repo && m.key == a.key) {
         return Ok(());
     }
     let text = a
