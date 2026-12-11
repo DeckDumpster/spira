@@ -5,6 +5,7 @@
 use super::{push, Cfg, Kv};
 use crate::io;
 use crate::quoting::sanitize;
+use spira_store::incoming_hold::Shown;
 use std::path::Path;
 
 const MAX_ROWS: usize = 12;
@@ -25,21 +26,110 @@ pub enum World {
     Halted,
 }
 
+/// The incoming-hold switch as the store's typed `incoming-hold show` answer reported it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Incoming {
+    Off,
+    Held {
+        owner: String,
+        since: i64,
+        review_by: String,
+        overdue: bool,
+        standing: usize,
+    },
+    Unread,
+}
+
+const MAX_HOLD_PAGES: usize = 200;
+
+/// Every page of `incoming-hold show` as one `Incoming`; a page that cannot be read is `Unread`.
+fn incoming(show: &dyn Fn(Option<&str>) -> Option<String>) -> Incoming {
+    let page = |after: Option<&str>| -> Option<Shown> { serde_json::from_str(&show(after)?).ok() };
+    let Some(mut all) = page(None) else {
+        return Incoming::Unread;
+    };
+    for _ in 0..MAX_HOLD_PAGES {
+        let Some(after) = all.next.take() else {
+            return match all.on {
+                None => Incoming::Off,
+                Some(s) => Incoming::Held {
+                    owner: s.owner,
+                    since: s.since,
+                    review_by: s.review_by,
+                    overdue: all.overdue,
+                    standing: all.standing,
+                },
+            };
+        };
+        let Some(more) = page(Some(&after)) else {
+            return Incoming::Unread;
+        };
+        all.standing += more.standing;
+        all.next = more.next;
+    }
+    Incoming::Unread
+}
+
+fn utc_minute(t: i64) -> String {
+    let (days, secs) = (t.div_euclid(86_400), t.rem_euclid(86_400));
+    let z = days + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z.rem_euclid(146_097);
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 };
+    let y = yoe + era * 400 + i64::from(m <= 2);
+    format!(
+        "{y:04}-{m:02}-{d:02} {:02}:{:02}Z",
+        secs / 3600,
+        secs % 3600 / 60
+    )
+}
+
+fn incoming_part(incoming: &Incoming) -> Option<String> {
+    match incoming {
+        Incoming::Off => None,
+        Incoming::Unread => Some("?incoming".to_string()),
+        Incoming::Held {
+            owner,
+            since,
+            review_by,
+            overdue,
+            standing,
+        } => Some(format!(
+            "incoming held \u{b7} {standing} (by {}, since {}, review by {}{})",
+            sanitize(owner).replace('|', "/"),
+            utc_minute(*since),
+            sanitize(review_by).replace('|', "/"),
+            if *overdue { ", overdue" } else { "" }
+        )),
+    }
+}
+
 /// What the dwarf rows are read through.
 struct Dwarves<'a> {
     /// The control store's `list-attempts` answer; `None` when it could not be read.
     attempts: &'a dyn Fn() -> Option<String>,
     /// The model a rune's persona resolves to, when one does.
     model: &'a dyn Fn(&str) -> Option<String>,
+    /// `incoming-hold show [--after ID]`'s answer; `None` when it could not be read.
+    hold: &'a dyn Fn(Option<&str>) -> Option<String>,
 }
 
 pub fn inflight_keys(_cfg: &Cfg) -> Kv {
     let spec = spira_config::process::spec().ok();
     let attempts = || super::lc::verb(&["list-attempts"]);
     let model = |rune: &str| persona_model(spec.as_deref(), rune);
+    let hold = |after: Option<&str>| match after {
+        None => super::lc::verb(&["incoming-hold", "show"]),
+        Some(id) => super::lc::verb(&["incoming-hold", "show", "--after", id]),
+    };
     let src = Dwarves {
         attempts: &attempts,
         model: &model,
+        hold: &hold,
     };
     inflight_keys_with(&io::run_dir(), &src, round_rows)
 }
@@ -51,7 +141,7 @@ fn persona_model(spec: Option<&str>, rune: &str) -> Option<String> {
 
 fn inflight_keys_with(run: &Path, src: &Dwarves, rounds: impl FnOnce() -> Option<Vec<Row>>) -> Kv {
     let sources = [dwarf_rows(src), rounds()];
-    compose(&sources, world(run))
+    compose(&sources, world(run), &incoming(src.hold))
 }
 
 fn world(run: &Path) -> Option<World> {
@@ -123,7 +213,7 @@ fn plural(n: usize, one: &str, many: &str) -> String {
 
 /// The compact headline text. Same facts as the keys, composed once so the pane and Loom
 /// cannot disagree about what is running.
-pub fn segment(sources: &[Option<Vec<Row>>], world: Option<World>) -> String {
+pub fn segment(sources: &[Option<Vec<Row>>], world: Option<World>, incoming: &Incoming) -> String {
     let mut parts = Vec::new();
     for (i, (one, many)) in KINDS.iter().enumerate() {
         match &sources[i] {
@@ -150,13 +240,15 @@ pub fn segment(sources: &[Option<Vec<Row>>], world: Option<World>) -> String {
         }
     }
     let busy = parts.iter().any(|p| !p.starts_with('?'));
+    let work_parts = parts.len();
+    parts.extend(incoming_part(incoming));
     let tail = match (world, busy) {
         (Some(World::Halted), _) => "halted",
         (Some(World::Draining), true) => "draining",
         (Some(World::Draining), false) => "drained",
         (None, _) => "?world",
         (Some(World::Running), true) => "",
-        (Some(World::Running), false) if parts.is_empty() => "idle",
+        (Some(World::Running), false) if work_parts == 0 => "idle",
         (Some(World::Running), false) => "",
     };
     if !tail.is_empty() {
@@ -165,7 +257,7 @@ pub fn segment(sources: &[Option<Vec<Row>>], world: Option<World>) -> String {
     format!("\u{2699} {}", parts.join(" \u{b7} "))
 }
 
-pub fn compose(sources: &[Option<Vec<Row>>; 2], world: Option<World>) -> Kv {
+pub fn compose(sources: &[Option<Vec<Row>>; 2], world: Option<World>, incoming: &Incoming) -> Kv {
     let mut out = Kv::new();
     let mut total = 0;
     for (i, (one, _)) in KINDS.iter().enumerate() {
@@ -203,7 +295,11 @@ pub fn compose(sources: &[Option<Vec<Row>>; 2], world: Option<World>) -> Kv {
         None => "?",
     };
     push(&mut out, "SP_INFLIGHT_WORLD", w);
-    push(&mut out, "SP_INFLIGHT_SEG", segment(sources, world));
+    push(
+        &mut out,
+        "SP_INFLIGHT_SEG",
+        segment(sources, world, incoming),
+    );
     out
 }
 
@@ -257,6 +353,9 @@ mod tests {
             let src = Dwarves {
                 attempts: &attempts,
                 model: &model,
+                hold: &|_| {
+                    Some(r#"{"on":null,"overdue":false,"standing":0,"marked":[]}"#.to_string())
+                },
             };
             inflight_keys_with(self.dir.path(), &src, || Some(Vec::new()))
         }
@@ -269,7 +368,7 @@ mod tests {
             Some(vec![row("sp-1", "warden", None)]),
             Some(vec![row("spira/b1", "certifying", Some((412, Some(475))))]),
         ];
-        let kv = compose(&src, Some(World::Running));
+        let kv = compose(&src, Some(World::Running), &Incoming::Off);
         assert_eq!(
             get(&kv, "SP_INFLIGHT_SEG"),
             "\u{2699} 1 dwarf \u{b7} 1 round (412/475)"
@@ -286,7 +385,10 @@ mod tests {
     fn everything_stopped_is_idle() {
         let src = [Some(vec![]), Some(vec![])];
         assert_eq!(
-            get(&compose(&src, Some(World::Running)), "SP_INFLIGHT_SEG"),
+            get(
+                &compose(&src, Some(World::Running), &Incoming::Off),
+                "SP_INFLIGHT_SEG"
+            ),
             "\u{2699} idle"
         );
     }
@@ -295,14 +397,16 @@ mod tests {
     #[test]
     fn an_unreadable_source_is_a_question_mark_never_idle() {
         let src = [Some(vec![]), None];
-        let kv = compose(&src, Some(World::Running));
+        let kv = compose(&src, Some(World::Running), &Incoming::Off);
         assert_eq!(get(&kv, "SP_INFLIGHT_SEG"), "\u{2699} ?rounds");
         assert_eq!(get(&kv, "SP_INFLIGHT_ROUND_N"), "?");
         let all_dark = [None, None];
-        assert!(
-            !get(&compose(&all_dark, Some(World::Running)), "SP_INFLIGHT_SEG").contains("idle")
-        );
-        assert!(get(&compose(&src, None), "SP_INFLIGHT_SEG").contains("?world"));
+        assert!(!get(
+            &compose(&all_dark, Some(World::Running), &Incoming::Off),
+            "SP_INFLIGHT_SEG"
+        )
+        .contains("idle"));
+        assert!(get(&compose(&src, None, &Incoming::Off), "SP_INFLIGHT_SEG").contains("?world"));
     }
 
     #[test_id(tjjsrzp)]
@@ -310,12 +414,18 @@ mod tests {
     fn drain_reads_draining_with_work_and_drained_without() {
         let busy = [Some(vec![row("sp-1", "g", None)]), Some(vec![])];
         assert_eq!(
-            get(&compose(&busy, Some(World::Draining)), "SP_INFLIGHT_SEG"),
+            get(
+                &compose(&busy, Some(World::Draining), &Incoming::Off),
+                "SP_INFLIGHT_SEG"
+            ),
             "\u{2699} 1 dwarf \u{b7} draining"
         );
         let idle = [Some(vec![]), Some(vec![])];
         assert_eq!(
-            get(&compose(&idle, Some(World::Draining)), "SP_INFLIGHT_SEG"),
+            get(
+                &compose(&idle, Some(World::Draining), &Incoming::Off),
+                "SP_INFLIGHT_SEG"
+            ),
             "\u{2699} drained"
         );
     }
@@ -396,6 +506,80 @@ mod tests {
         }
     }
 
+    fn held(standing: usize, overdue: bool) -> Incoming {
+        Incoming::Held {
+            owner: "ryan".into(),
+            since: 1_796_667_300,
+            review_by: "2026-12-14".into(),
+            overdue,
+            standing,
+        }
+    }
+
+    fn seg_with(incoming: &Incoming) -> String {
+        let src = [Some(vec![]), Some(vec![])];
+        get(
+            &compose(&src, Some(World::Running), incoming),
+            "SP_INFLIGHT_SEG",
+        )
+        .to_string()
+    }
+
+    #[test_id(tg4aqvg)]
+    #[test]
+    fn a_standing_incoming_hold_is_in_the_segment_with_its_count_and_owner() {
+        let seg = seg_with(&held(3, false));
+        assert!(seg.contains("incoming held \u{b7} 3"), "{seg}");
+        assert!(
+            seg.contains("by ryan, since 2026-12-07 18:15Z, review by 2026-12-14"),
+            "{seg}"
+        );
+        assert!(!seg.contains("overdue") && !seg.contains('?'), "{seg}");
+        assert!(
+            seg.ends_with("idle"),
+            "a held queue is not running work: {seg}"
+        );
+    }
+
+    #[test_id(tcmyaig)]
+    #[test]
+    fn an_incoming_hold_past_its_review_time_says_overdue() {
+        assert!(seg_with(&held(3, true)).contains("overdue"));
+    }
+
+    #[test_id(t8yjp8w)]
+    #[test]
+    fn an_unreadable_incoming_hold_is_a_question_mark_and_an_off_one_changes_nothing() {
+        assert_eq!(
+            seg_with(&Incoming::Unread),
+            "\u{2699} ?incoming \u{b7} idle"
+        );
+        assert_eq!(seg_with(&Incoming::Off), "\u{2699} idle");
+    }
+
+    #[test_id(tp7xiz8)]
+    #[test]
+    fn the_incoming_hold_is_read_across_every_page_and_any_failed_page_is_unread() {
+        let on =
+            r#""on":{"owner":"o","why":"w","since":5,"review_by":"2026-12-14"},"overdue":false"#;
+        let pages = |after: Option<&str>| match after {
+            None => Some(format!(r#"{{{on},"standing":2,"marked":[],"next":"a"}}"#)),
+            Some("a") => Some(r#"{"on":null,"overdue":false,"standing":1,"marked":[]}"#.into()),
+            _ => None,
+        };
+        assert!(matches!(
+            incoming(&pages),
+            Incoming::Held { standing: 3, .. }
+        ));
+        let second_fails = |after: Option<&str>| match after {
+            None => pages(None),
+            _ => None,
+        };
+        assert_eq!(incoming(&second_fails), Incoming::Unread);
+        assert_eq!(incoming(&|_| None), Incoming::Unread);
+        assert_eq!(incoming(&|_| Some("garbage".into())), Incoming::Unread);
+    }
+
     #[test_id(tf58mjn)]
     #[test]
     fn an_unknown_total_is_shown_as_unknown() {
@@ -403,6 +587,10 @@ mod tests {
             Some(vec![]),
             Some(vec![row("a", "certifying", Some((3, None)))]),
         ];
-        assert!(get(&compose(&src, Some(World::Running)), "SP_INFLIGHT_SEG").contains("(3/?)"));
+        assert!(get(
+            &compose(&src, Some(World::Running), &Incoming::Off),
+            "SP_INFLIGHT_SEG"
+        )
+        .contains("(3/?)"));
     }
 }

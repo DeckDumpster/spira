@@ -4,7 +4,7 @@
 
 use ::bead::steward::{self, Called, Pass, Said, Sources, Target, Verdict};
 use ::bead::{draft_key, DraftMark};
-use spira_config::fact_kind::FactKind;
+use spira_config::fact_kind::{FactKind, STEWARD_DRAFT_RETURN};
 
 mod change;
 
@@ -73,10 +73,15 @@ pub trait World {
     fn count(&mut self, verdict: &Counted);
 }
 
+pub(crate) const DRAFT_PASS: &str = "draft";
+pub(crate) const CHANGE_PASS: &str = "change";
+
 /// One verdict, as telemetry sends it.
 #[derive(Debug, PartialEq, Eq)]
 pub struct Counted {
     pub product: String,
+    /// [`DRAFT_PASS`] or [`CHANGE_PASS`].
+    pub pass: &'static str,
     pub verdict: &'static str,
     pub seconds: i64,
     pub adds_mechanism: String,
@@ -415,6 +420,16 @@ pub fn verdict(
         cannot(&format!("{redraft} was filed (do not return it again) but the draft was not declined on {request}"), world.set_metadata(request, &draft_key(DraftMark::Declined, &title), &format!("returned by the steward; redraft requested in {redraft}")))?;
         answer.push_str(&format!("; {redraft} asks Skuld to redraft it"));
     }
+    if verdict.call == steward::Call::Return {
+        cannot(
+            "recording the return; the verdict was not recorded",
+            world.record(
+                target,
+                STEWARD_DRAFT_RETURN,
+                &format!("{} {title}", verdict.draft),
+            ),
+        )?;
+    }
     cannot(
         "recording the verdict",
         world.set_metadata(
@@ -437,6 +452,10 @@ pub fn verdict(
     let seconds = (world.now() - pass.ready).max(0);
     world.count(&Counted {
         product: pass.repo.clone(),
+        pass: match pass.target {
+            Target::Request(_) => DRAFT_PASS,
+            Target::Item(_) => CHANGE_PASS,
+        },
         verdict: verdict.call.as_str(),
         seconds,
         adds_mechanism: said.adds_mechanism.unwrap_or_default(),
@@ -670,6 +689,7 @@ impl World for Live {
         );
         let labels = [
             ("product", c.product.as_str()),
+            ("pass", c.pass),
             ("verdict", c.verdict),
             ("adds_mechanism", &c.adds_mechanism),
             ("existing", &c.existing),
@@ -808,6 +828,7 @@ mod tests {
         fn count(&mut self, c: &Counted) {
             self.counted.push(Counted {
                 product: c.product.clone(),
+                pass: c.pass,
                 verdict: c.verdict,
                 seconds: c.seconds,
                 adds_mechanism: c.adds_mechanism.clone(),
@@ -999,6 +1020,30 @@ mod tests {
         .is_err());
     }
 
+    #[test_id(thelfi9)]
+    #[test]
+    fn a_returned_draft_is_recorded_as_a_fact_and_counted_as_a_draft_pass() {
+        let (mut w, pass) = dispatched();
+        say(&mut w, &pass, &["B", "fits"], None).unwrap();
+        assert!(w.facts.is_empty(), "only a return is a fact");
+        say(
+            &mut w,
+            &pass,
+            &["A", "return", "--quote", "the A thing", "-"],
+            Some("brief: \"use the helper\""),
+        )
+        .unwrap();
+        let digest = ::bead::steward::digest(&::bead::draft_body(NOTES, "A").unwrap().body);
+        assert_eq!(
+            w.facts,
+            [("steward-draft-return".to_string(), format!("{digest} A"))]
+        );
+        assert_eq!(
+            w.counted.iter().map(|c| c.pass).collect::<Vec<_>>(),
+            ["draft", "draft"]
+        );
+    }
+
     #[test_id(tqsqgmb)]
     #[test]
     fn a_redraft_keeps_the_priority_and_is_judged_against_the_request_as_first_filed() {
@@ -1100,7 +1145,7 @@ mod tests {
         let mut w = submitted(&["lib/draw.rs"]);
         w.submitted = Some(10);
         say(&mut w, "sp-pass", &["Draw", "fits"], None).unwrap();
-        assert_eq!(w.counted[0].seconds, 150);
+        assert_eq!((w.counted[0].pass, w.counted[0].seconds), ("change", 150));
     }
 
     #[test_id(tb951x8)]

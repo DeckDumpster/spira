@@ -9,9 +9,9 @@ use crate::flag;
 
 pub const VERB: &str = "rc";
 
-/// The keys an rc call may write: the round records and their leases. A write
+/// The keys an rc call may write: the round records, their leases and the queue's stats record. A write
 /// anywhere else is refused, so this door cannot move bead state or any other owner's record.
-pub const WRITE_PREFIXES: &[&str] = &["batches/", "verdicts/", "locks/round/"];
+pub const WRITE_PREFIXES: &[&str] = &["batches/", "verdicts/", "locks/round/", "queue-stats/"];
 
 pub const USAGE: &str = "rc get|list|txn|lock|renew|release --json <body>|- (the round records' calls on the control store; JSON answers: 0 {\"ok\"}, 3 {\"error\"}, 2 {\"cannot_tell\"})";
 
@@ -306,5 +306,12 @@ mod tests {
             );
             assert_eq!(code, wire::REFUSED, "{out}");
         }
+    }
+
+    #[test_id(tly6yki)]
+    #[test]
+    fn the_queue_stats_record_is_writable_and_a_bead_row_is_not() {
+        assert!(admitted("queue-stats/totals").is_ok());
+        assert!(admitted("lifecycle/sp-a").is_err());
     }
 }

@@ -43,10 +43,7 @@ fn a_certified_row_with_a_landing_idle_past_the_limit_asks_once() {
     certified(&store);
     let (declared, reg) = registration::<deciders::landing_stale::Decide>(
         DECLARATION,
-        &[
-            ("SPIRA_LAND_STALE", "600"),
-            ("SPIRA_LAND_ESCALATE_EVERY", "3600"),
-        ],
+        &[("SPIRA_LAND_STALE", "600")],
     );
     let (_, stream, tick) = task_kernel::decide::boot(&declared.name);
     let stale = serde_json::to_string(&Seen {

@@ -1,4 +1,4 @@
-//! `layout up|down|status|ensure [--window <target>]` — see `src/layout.rs`.
+//! `layout up|down|status|ensure [--window <target>]`, `layout respawn-pane <pane> <command>` — see `src/layout.rs`.
 
 use std::process::ExitCode;
 
@@ -55,6 +55,17 @@ fn main() -> ExitCode {
         } else {
             i += 1;
         }
+    }
+
+    if action == "respawn-pane" {
+        return match rest.as_slice() {
+            [pane, cmd] if Tmux::new().respawn_pane(pane, cmd) => ExitCode::SUCCESS,
+            [_, _] => ExitCode::from(1),
+            _ => {
+                eprintln!("usage: layout respawn-pane <pane> <command>");
+                ExitCode::from(2)
+            }
+        };
     }
 
     let conf = match Conf::from_env() {

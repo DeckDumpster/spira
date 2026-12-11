@@ -113,8 +113,8 @@ fn batch_open_records_the_batch_then_opens_and_arms_its_pr_with_no_open_file() {
     assert!(created < armed, "{calls:?}");
     assert_eq!(
         door(&t).kinds.borrow().as_slice(),
-        ["queue.round-fields", "queue.round-fields"],
-        "open, then armed"
+        ["queue.round-fields", "queue.round-fields", "queue.stats"],
+        "open, then armed, then counted"
     );
     assert!(!t.qfile("open").exists());
     assert!(

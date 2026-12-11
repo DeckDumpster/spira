@@ -16,6 +16,7 @@ pub mod halt;
 pub mod landing;
 pub mod publish;
 pub mod queue_step;
+pub mod roundvm_section;
 pub mod run;
 pub mod sift;
 pub mod steward_change;

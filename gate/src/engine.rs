@@ -150,6 +150,8 @@ struct State {
     op_marks: OpMarks,
     /// The unit test phase failed and its nextest run named no test and printed no summary.
     nextest_unreported: bool,
+    /// Crates a deadline-cut unit test phase finished no test of, with the seconds of their tests that did finish.
+    left_to_round: Vec<(String, f64)>,
     /// Declared test binaries the trial found absent from its target directory.
     target_vanished: Vec<String>,
     /// The `bin` target names of the crates the composition's `test_bins` name.
@@ -1949,6 +1951,7 @@ impl<'w, W: World> Trial<'w, W> {
                     build_phase,
                     &mut tested,
                     &mut self.s.rebuilt,
+                    &mut self.s.left_to_round,
                 )
             };
             let first_env = env(&label, ctx.var("SPIRA_VERDICT_REPEAT_CONSIDERED"));
@@ -2074,13 +2077,21 @@ impl<'w, W: World> Trial<'w, W> {
                 );
             }
             let checked = fence::summary(&fences, &out);
+            let left = if self.s.left_to_round.is_empty() {
+                String::new()
+            } else {
+                format!(
+                    "\ngate: deadline — tests left to the round, {}",
+                    left_field(&self.s.left_to_round)
+                )
+            };
             return v(
                 PASS,
                 "pass",
                 if checked.is_empty() {
-                    format!("gate: gate PASS covered suites: {pass_suites}")
+                    format!("gate: gate PASS covered suites: {pass_suites}{left}")
                 } else {
-                    format!("gate: fences checked: {checked}\ngate: gate PASS covered suites: {pass_suites}")
+                    format!("gate: fences checked: {checked}\ngate: gate PASS covered suites: {pass_suites}{left}")
                 },
             );
         }
@@ -2329,6 +2340,7 @@ impl<'w, W: World> Trial<'w, W> {
                         Some(false),
                         &mut |_| {},
                         &mut self.s.rebuilt,
+                        &mut Vec::new(),
                     );
                     base_tiers = take_tiers(w, tiers_file.as_deref());
                     self.s.phases.extend(ph);
@@ -2401,6 +2413,7 @@ impl<'w, W: World> Trial<'w, W> {
                 None,
                 &mut |_| {},
                 &mut self.s.rebuilt,
+                &mut Vec::new(),
             );
             base_tiers = take_tiers(w, tiers_file.as_deref());
             let before_tests = r != 0
@@ -3592,8 +3605,13 @@ impl<'w, W: World> Trial<'w, W> {
         let recompiled =
             parse::recompiled_secs(self.s.phases.iter().map(|(n, s)| (n.as_str(), *s)))
                 .map_or(String::new(), |_| " test_recompiled=1".into());
+        let left = if self.s.left_to_round.is_empty() {
+            String::new()
+        } else {
+            format!(" left_to_round=\"{}\"", left_field(&self.s.left_to_round))
+        };
         format!(
-            " unit_build_secs={} unit_run_secs={} unit_tests={} unit_slowest={}{recompiled}",
+            " unit_build_secs={} unit_run_secs={} unit_tests={} unit_slowest={}{recompiled}{left}",
             self.unit_phase_secs("build"),
             self.unit_phase_secs("test"),
             t.tests,
@@ -3973,6 +3991,12 @@ pub fn describe(c: &Composition) -> String {
             )
         }
     }
+}
+
+/// `<n> crates: <crate>:<secs>s …`, the form the composition line uses for its crates.
+pub fn left_field(left: &[(String, f64)]) -> String {
+    let named: Vec<String> = left.iter().map(|(c, s)| format!("{c}:{s:.1}s")).collect();
+    format!("{} crates: {}", left.len(), named.join(" "))
 }
 
 /// Whether a phase's wall counts against SPIRA_GATE_DEADLINE (`base-` prefix ignored).
@@ -4402,6 +4426,7 @@ pub fn run_composed<W: World>(
     build_phase: Option<bool>,
     tested: &mut dyn FnMut(&str),
     rebuilt: &mut crate::rebuilt::Rebuilt,
+    left_to_round: &mut Vec<(String, f64)>,
 ) -> (i32, String, Vec<(String, u64)>) {
     vanished.clear();
     let first_state = if comp.suites_off() {
@@ -4720,7 +4745,47 @@ pub fn run_composed<W: World>(
         if timed && metered_unit {
             compile.add_build(read, if c.contains("--no-run") { &ran.1 } else { "" });
         }
-        let (r, mut o, wall) = ran;
+        let (mut r, mut o, wall) = ran;
+        let cut = unit_test && r == 124 && budget.is_none_or(|b| limits.deadline <= b);
+        let seen = if cut {
+            spira_config::unit_tier::results(&o)
+        } else {
+            Vec::new()
+        };
+        let yielded = !seen.is_empty();
+        if let (
+            true,
+            Composition::Unit {
+                crates, read_check, ..
+            },
+        ) = (yielded, comp)
+        {
+            let red = seen.iter().any(|t| {
+                matches!(
+                    t.outcome,
+                    spira_otel::testresult::Outcome::Fail
+                        | spira_otel::testresult::Outcome::Timeout
+                )
+            });
+            *left_to_round = compose::built_crates(crates, *read_check)
+                .into_iter()
+                .map(|c| {
+                    let secs = seen
+                        .iter()
+                        .filter(|t| t.crate_name() == c)
+                        .fold(0.0, |a, t| a + t.secs);
+                    (c, secs)
+                })
+                .collect();
+            left_to_round.sort_by(|a, b| b.1.total_cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+            r = i32::from(red);
+            o.push_str(&format!(
+                "\ngate: deadline — the test phase reached SPIRA_GATE_DEADLINE ({}s) and answers on the {} tests that finished; no crate's tests are known complete, so {} left to the round",
+                limits.deadline,
+                seen.len(),
+                left_field(left_to_round)
+            ));
+        }
         if asked.is_some() {
             o = rebuilt.phase(format!("{prefix}{name}"), wall, &o);
         }
@@ -4738,7 +4803,8 @@ pub fn run_composed<W: World>(
             let t = spira_config::unit_tier::timings(&o);
             let ran_nextest =
                 matches!(comp, Composition::Unit { targets, .. } if targets.lib || targets.bin);
-            *unreported = ran_nextest && r != 0 && r != 124 && r != NOVERDICT && !t.summarized;
+            *unreported =
+                ran_nextest && !yielded && r != 0 && r != 124 && r != NOVERDICT && !t.summarized;
             *unit = Some(t);
             tested(&o);
         }

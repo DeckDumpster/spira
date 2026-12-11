@@ -1,6 +1,6 @@
 //! `reflect-judge` through the scheduler's own call path: the row composed from its declaration,
 //! the engine reading a served `spira-lc` store of real rows, the judgement it asks for on a stuck
-//! plan once inside the cooldown, and the prefixes the store records being the declared reads.
+//! plan once, and the prefixes the store records being the declared reads.
 
 use std::sync::Arc;
 
@@ -24,7 +24,6 @@ fn a_stuck_plan_is_judged_once_with_its_open_beads_and_the_store_records_only_th
         &[
             ("SPIRA_SCOPE_LABEL", "spira-test"),
             ("SPIRA_SKIP_RECLAIM", "0"),
-            ("SPIRA_INFERENCE_EVERY", "7200"),
         ],
     );
     let (_, stream, tick) = task_kernel::decide::boot(&declared.name);

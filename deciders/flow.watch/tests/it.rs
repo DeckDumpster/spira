@@ -24,7 +24,6 @@ const CONFIG: &[(&str, &str)] = &[
     ("SPIRA_FLOW_GRACE_SECS", "0"),
     ("SPIRA_FLOW_UNOBSERVABLE_GRACE_SECS", "1000000"),
     ("SPIRA_FLOW_REWORK_WINDOW_HOURS", "3"),
-    ("SPIRA_FLOW_SENTINEL_PERIOD_SECS", "90"),
     ("SPIRA_RECONCILER_SHADOW_KINDS", ""),
 ];
 
@@ -42,12 +41,17 @@ fn boot() -> (&'static str, runtime::EventKind) {
     (stream, tick)
 }
 
-/// A world whose sentinel has overrun its timer ten times over, read at `now`.
+/// A world whose reopens outrun its landings over a full baseline of history, read at `now`.
 fn overrun(now: u64) -> String {
     let mut snap = FlowSnapshot::halted(now);
     snap.halted = false;
     snap.export = Ok(());
-    snap.sentinel = Ok(900);
+    snap.stage = Ok(deciders::flow_watch::Stage {
+        dwell: vec![],
+        round_health: (0, 0, 0, 0),
+        rework: (3, 0, 24.0),
+        regression: vec![],
+    });
     serde_json::to_string(&snap).unwrap()
 }
 
@@ -57,13 +61,13 @@ fn asked(rig: &TaskRig, name: &str) -> usize {
 
 #[test_id(ttzoyqg)]
 #[test]
-fn the_directory_alone_declares_the_three_requests_the_causes_the_eight_keys_and_no_period() {
+fn the_directory_alone_declares_the_three_requests_the_causes_the_seven_keys_and_no_period() {
     let (declared, _) = registered();
     assert_eq!(declared.name, NAME);
     assert_eq!(declared.effects, [OBSERVE, STATUS, MAIL]);
     assert_eq!(declared.wakes, ["lifecycle/", "planning/"]);
     assert_eq!(declared.reads, ["readiness/", "locks/lifecycle/"]);
-    assert_eq!(declared.keys.len(), 8);
+    assert_eq!(declared.keys.len(), 7);
     assert_eq!(declared.period, None, "a task runs on a cause, not on a period");
     assert!(declared.pools.values().all(|p| format!("{p:?}") == "Store"));
     assert_eq!(declared.pools.len(), 3, "each request runs in the store pool");
@@ -135,7 +139,7 @@ fn a_gap_is_mailed_once_and_the_carry_it_journaled_is_resumed_across_a_restart()
         .map(|e| serde_json::from_str(&e.kind.body).unwrap())
         .collect();
     assert_eq!(
-        journaled.last().and_then(|c| c.alerted.get("flow:sentinel-overrun")),
+        journaled.last().and_then(|c| c.alerted.get("flow:rework")),
         Some(&1_000)
     );
     rig.reopen(registered().1).unwrap();

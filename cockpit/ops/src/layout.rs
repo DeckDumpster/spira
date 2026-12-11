@@ -863,7 +863,7 @@ impl Layout {
         let sess = sess.unwrap();
 
         for p in self.all_tagged(window) {
-            self.tmux.run_ok(&["kill-pane", "-t", &p]);
+            self.tmux.kill_pane(&p);
         }
 
         let hea = self
@@ -895,7 +895,7 @@ impl Layout {
             format!("cockpit: no session pane in {window} — run 'layout up' to restore it")
         })?;
         for p in self.all_tagged(window) {
-            self.tmux.run_ok(&["kill-pane", "-t", &p]);
+            self.tmux.kill_pane(&p);
         }
         self.tmux
             .run_ok(&["set-option", "-w", "-u", "-t", window, "@cockpit_up"]);
@@ -1139,7 +1139,7 @@ impl Layout {
                     "{w}: closing the retired mail pane {}",
                     old.pane_id
                 ));
-                self.tmux.run_ok(&["kill-pane", "-t", &old.pane_id]);
+                self.tmux.kill_pane(&old.pane_id);
             }
             window_rows.retain(|r| r.tag != RETIRED_MAIL_TAG);
             if window_is_healthy(&window_rows, &facts) {
@@ -1197,7 +1197,7 @@ impl Layout {
             .collect();
         for &dup in health_panes.iter().skip(1) {
             self.heal_log(&format!("{window}: duplicate health pane {dup} — closing"));
-            self.tmux.run_ok(&["kill-pane", "-t", dup]);
+            self.tmux.kill_pane(dup);
         }
 
         if self.tagged(window, Role::Health).is_none() {
@@ -1250,7 +1250,7 @@ impl Layout {
         ));
         if let Some(anchor) = self.session_pane(window) {
             if anchor != h {
-                self.tmux.run_ok(&["kill-pane", "-t", &h]);
+                self.tmux.kill_pane(&h);
                 if let Some(nh) = self.split_health(&anchor) {
                     self.tag_pane(&nh, Role::Health);
                 }
@@ -1325,8 +1325,7 @@ impl Layout {
             role.as_str(),
             src.display()
         ));
-        self.tmux
-            .run_ok(&["respawn-pane", "-k", "-t", &pane, &self.conf.health_cmd()]);
+        self.tmux.respawn_pane(&pane, &self.conf.health_cmd());
         self.tag_pane(&pane, role);
     }
 }
@@ -1933,8 +1932,11 @@ mod tests {
                 .collect()
         };
         let calls = ensure_over("layout-ensure-retired-mail", rows, 0, |f| f);
-        assert_eq!(calls.len(), 2, "{calls:?}");
-        assert_eq!(calls[1], "kill-pane -t %3");
+        assert_eq!(
+            calls[1..],
+            ["display-message -p -t %3 #{pane_pid}", "kill-pane -t %3"],
+            "{calls:?}"
+        );
     }
 
     #[test_id(t68gges)]

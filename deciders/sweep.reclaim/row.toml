@@ -1,0 +1,5 @@
+stream = "task.sweep.reclaim"
+
+[pools]
+"sweep.reclaim.observe" = "store"
+"sweep.reclaim.maintain" = "git"

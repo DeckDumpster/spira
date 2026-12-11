@@ -1,0 +1,4 @@
+stream = "task.roundvm.section"
+
+[pools]
+"roundvm.section.publish" = "store"

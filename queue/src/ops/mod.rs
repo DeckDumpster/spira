@@ -404,15 +404,11 @@ pub fn landing_log_rotated(run: &Path) -> Vec<PathBuf> {
     found.into_iter().map(|(_, p)| p).collect()
 }
 
-/// Every kept landing log file, oldest first, then the live one; `None` when none can be read.
-pub fn landing_log_text(run: &Path) -> Option<String> {
-    let mut files = landing_log_rotated(run);
-    files.push(run.join("landing.log"));
-    let parts: Vec<String> = files
-        .iter()
-        .filter_map(|f| std::fs::read_to_string(f).ok())
-        .collect();
-    (!parts.is_empty()).then(|| parts.concat())
+/// Count `e` in the store's stats record. A failed write is said, never fatal to the act counted.
+pub fn record_stat(w: &World, e: &crate::stats::Event) {
+    if let Err(why) = w.lc.record_stat(e) {
+        w.err(format!("queue: the stats record did not take {e:?}: {why}"));
+    }
 }
 
 /// Rename the live log to `.1` once it holds `cap_bytes`, shifting the older files up and deleting

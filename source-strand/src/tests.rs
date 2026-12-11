@@ -171,6 +171,7 @@ fn the_classification_is_handed_on_row_for_row_with_whether_unrostered_beads_wer
         live: vec![],
         unrostered_judged: false,
         scheduler: None,
+        pause_end: Some(90),
     };
     let w = wire(&c, Some(70), Some(80));
     assert_eq!(
@@ -191,7 +192,10 @@ fn the_classification_is_handed_on_row_for_row_with_whether_unrostered_beads_wer
     );
     assert_eq!(w.strands[0].key(), "spira,plan:stale-blocked:sp-a");
     assert!(!w.unrostered_judged);
-    assert_eq!((w.snooze_end_s, w.diagnosis_lapse_s), (Some(70), Some(80)));
+    assert_eq!(
+        (w.snooze_end_s, w.diagnosis_lapse_s, w.pause_end_s),
+        (Some(70), Some(80), Some(90))
+    );
 }
 
 #[test_id(tfz71tb)]

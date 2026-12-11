@@ -82,7 +82,7 @@ cleared.
 
 **Reflection.** Reflection is the fallback for a stall no deterministic check explains.
 `deciders/reflect-judge` says yes only when the plan has zero ready beads, none in progress and some
-open, at most once per `SPIRA_INFERENCE_EVERY`; an unknown ready count is never judged. It sees no other
+open, once per distinct stuck set; an unknown ready count is never judged. It sees no other
 decider's acts, so a reclaim or a close reaches it as changed rows on its next wake. It does not count
 as open a bead under a manual hold inside its review-by time. `reflect::run` then builds a prompt from the content of up to 25 open plan beads and the
 live held rows (at most 40) and runs the judgement model with a deny-list of tools and a 600-second cap.

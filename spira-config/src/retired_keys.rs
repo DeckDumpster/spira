@@ -315,4 +315,6 @@ pub const RETIRED_SPIRA_KEYS: &[RetiredKey] = &[
     RetiredKey { key: "runtime_hel_reap_terminal_jitter_secs", bead: "sp-rdn9j6" },
     RetiredKey { key: "runtime_sweep_tsd_calendar", bead: "sp-rdn9j6" },
     RetiredKey { key: "read_watch_interval", bead: "sp-rdn9j6" },
+    RetiredKey { key: "gate_unit_max_crates", bead: "sp-0unvv5" },
+    RetiredKey { key: "flow_sentinel_period_secs", bead: "sp-sq4wnl" },
 ];

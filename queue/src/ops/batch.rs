@@ -1295,6 +1295,14 @@ fn publish(
     }
     let _ = fs::remove_file(c.s.run.join(format!("queue-stuck-{name}")));
     landing_log(&c.s.run, &format!("QUEUE BATCH {opened} repo={name} members={} gate_seconds=0 verdict=green source=open-batch", members.len()));
+    super::record_stat(
+        w,
+        &crate::stats::Event::Batch {
+            members: members.len() as u64,
+            verdict: Some("green".into()),
+            cost_seconds: 0,
+        },
+    );
     w.out(format!(
         "queue open-batch: PR {pr} opened — {} branches ({batch_br})",
         members.len()
