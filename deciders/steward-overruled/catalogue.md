@@ -8,4 +8,4 @@
 
 **Library:** `decider`
 
-**On failure:** Facts the scheduler could not fetch leave what is held; the next change reads again.
+**On failure:** Facts the scheduler could not fetch leave what is held; the next store change reads again.

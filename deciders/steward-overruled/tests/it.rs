@@ -29,7 +29,14 @@ fn rig(store: &LcStore) -> (TaskRig, &'static str, EventKind) {
 fn returned(store: &LcStore, item: &str) {
     store.ok(&["create-bead", item, "--repo", "spira", "--ready"]);
     store.ok(&[
-        "fact", "add", item, "--kind", "steward-verdict", "--actor", "steward", "--cause",
+        "fact",
+        "add",
+        item,
+        "--kind",
+        "steward-verdict",
+        "--actor",
+        "steward",
+        "--cause",
         &format!("tip-{item} return\nit skips the helper"),
     ]);
 }
@@ -43,7 +50,14 @@ fn a_turn_reads_the_returns_and_their_products_from_the_store_and_holds_the_over
     }
     for item in ["sp-r1", "sp-r2"] {
         store.ok(&[
-            "fact", "add", item, "--kind", "steward-overrule", "--actor", "pat", "--cause",
+            "fact",
+            "add",
+            item,
+            "--kind",
+            "steward-overrule",
+            "--actor",
+            "pat",
+            "--cause",
             &format!("tip-{item} by=pat\nit is right"),
         ]);
     }
@@ -57,6 +71,11 @@ fn a_turn_reads_the_returns_and_their_products_from_the_store_and_holds_the_over
         .collect();
     assert_eq!(published.len(), 1, "{published:?}");
     assert_eq!(published[0]["prefix"], "watch/steward-overruled");
-    let line = published[0]["set"]["spira"]["text"].as_str().unwrap_or_default();
-    assert!(line.contains("sp-r1") && line.contains("sp-r2"), "{published:?}");
+    let line = published[0]["set"]["spira"]["text"]
+        .as_str()
+        .unwrap_or_default();
+    assert!(
+        line.contains("sp-r1") && line.contains("sp-r2"),
+        "{published:?}"
+    );
 }

@@ -16,7 +16,11 @@ impl Store {
     }
 
     fn fact(&mut self, item: &str, kind: &str, cause: String, at: u64) {
-        let product = if item.starts_with("sp-deck") { "deck" } else { "spira" };
+        let product = if item.starts_with("sp-deck") {
+            "deck"
+        } else {
+            "spira"
+        };
         self.item(item, product);
         self.facts.push(serde_json::json!({
             "issue_id": item, "event_type": kind, "new_value": cause, "at": at.to_string()
@@ -24,11 +28,21 @@ impl Store {
     }
 
     fn returned(&mut self, item: &str, age: u64) {
-        self.fact(item, VERDICT, format!("tip-{item} return\nit skips the helper"), NOW_SECS - age);
+        self.fact(
+            item,
+            VERDICT,
+            format!("tip-{item} return\nit skips the helper"),
+            NOW_SECS - age,
+        );
     }
 
     fn overruled(&mut self, item: &str) {
-        self.fact(item, OVERRULE, format!("tip-{item} by=pat ruling=sp-r\nit is right"), NOW_SECS);
+        self.fact(
+            item,
+            OVERRULE,
+            format!("tip-{item} by=pat ruling=sp-r\nit is right"),
+            NOW_SECS,
+        );
     }
 
     fn returns(&mut self, from: usize, to: usize) {
@@ -45,7 +59,10 @@ impl Store {
             .collect();
         Facts {
             reads: [
-                (FACTS.to_string(), Value::Array(self.facts.clone()).to_string()),
+                (
+                    FACTS.to_string(),
+                    Value::Array(self.facts.clone()).to_string(),
+                ),
                 (ITEMS.to_string(), Value::Array(items).to_string()),
             ]
             .into(),
@@ -69,7 +86,11 @@ fn published(d: &Decision<Carry>) -> Vec<(String, String)> {
     d.effects
         .iter()
         .flat_map(|e| match e {
-            Effect::Publish(c) => c.set.iter().map(|(k, v)| (k.clone(), v.text.clone())).collect(),
+            Effect::Publish(c) => c
+                .set
+                .iter()
+                .map(|(k, v)| (k.clone(), v.text.clone()))
+                .collect(),
             _ => vec![],
         })
         .collect()
@@ -86,7 +107,14 @@ fn two_overruled_of_twelve_returns_raise_a_condition_naming_the_product_and_both
     assert_eq!(said.len(), 1, "{said:?}");
     let (product, line) = &said[0];
     assert_eq!(product, "spira");
-    for want in ["Product spira", "sp-3 (change)", "sp-7 (change)", "2 of 12", "steward's prompt", "brief"] {
+    for want in [
+        "Product spira",
+        "sp-3 (change)",
+        "sp-7 (change)",
+        "2 of 12",
+        "steward's prompt",
+        "brief",
+    ] {
         assert!(line.contains(want), "{want}: {line}");
     }
 }
@@ -140,7 +168,13 @@ fn products_are_judged_apart_and_a_held_line_is_not_said_again() {
     s.overruled("sp-3");
     s.overruled("sp-4");
     let first = turn(&s, &Carry::default(), NOW_SECS);
-    assert_eq!(published(&first).iter().map(|(p, _)| p.as_str()).collect::<Vec<_>>(), ["spira"]);
+    assert_eq!(
+        published(&first)
+            .iter()
+            .map(|(p, _)| p.as_str())
+            .collect::<Vec<_>>(),
+        ["spira"]
+    );
     assert!(turn(&s, &first.carry, NOW_SECS + 3_600).effects.is_empty());
 }
 
@@ -155,12 +189,15 @@ fn a_return_older_than_the_window_is_not_counted_and_the_oldest_one_wakes_the_ro
     s.overruled("sp-2");
     let d = turn(&s, &Carry::default(), NOW_SECS);
     assert_eq!(published(&d).len(), 1, "11 in the window, 2 overruled");
-    assert_eq!(d.next_wake_ms, Some((NOW_SECS - DAY + WINDOW_SECS + 1) * 1000));
+    assert_eq!(
+        d.next_wake_ms,
+        Some((NOW_SECS - DAY + WINDOW_SECS + 1) * 1000)
+    );
 }
 
 #[test_id(tn6gs4u)]
 #[test]
-fn a_read_that_failed_holds_what_stands_and_asks_again_after_the_gap() {
+fn a_read_that_failed_holds_what_stands_and_waits_for_the_next_store_change() {
     let d = Decide::default().decide(&Input {
         event: &Event::Woke,
         now_ms: 5_000,
@@ -170,7 +207,7 @@ fn a_read_that_failed_holds_what_stands_and_asks_again_after_the_gap() {
         config: &Config,
     });
     assert!(d.effects.is_empty());
-    assert_eq!(d.next_wake_ms, Some(5_000 + CADENCE_MS));
+    assert_eq!(d.next_wake_ms, None);
 }
 
 #[test_id(tj2vp9d)]
@@ -179,7 +216,55 @@ fn the_kinds_and_the_return_call_are_the_names_the_steward_records() {
     use spira_config::fact_kind::{STEWARD_DRAFT_RETURN, STEWARD_OVERRULE, STEWARD_VERDICT};
     assert_eq!(
         [VERDICT, DRAFT_RETURN, OVERRULE],
-        [STEWARD_VERDICT.as_str(), STEWARD_DRAFT_RETURN.as_str(), STEWARD_OVERRULE.as_str()]
+        [
+            STEWARD_VERDICT.as_str(),
+            STEWARD_DRAFT_RETURN.as_str(),
+            STEWARD_OVERRULE.as_str()
+        ]
     );
     assert_eq!(RETURN_CALL, spira_config::change_pass::RETURN);
+}
+
+#[test_id(tv4ec7a)]
+#[test]
+fn the_paths_the_condition_names_are_the_briefs_and_the_prompts_that_exist() {
+    assert_eq!(BRIEF_PATH, spira_config::BRIEF_PATH);
+    assert!(testkit::manifest_dir()
+        .join("..")
+        .join(PROMPT_PATH)
+        .is_file());
+    let mut s = Store::default();
+    s.returns(0, 12);
+    s.overruled("sp-3");
+    s.overruled("sp-7");
+    let (_, line) = &published(&turn(&s, &Carry::default(), NOW_SECS))[0];
+    assert!(
+        line.contains(PROMPT_PATH) && line.contains(BRIEF_PATH),
+        "{line}"
+    );
+}
+
+#[test_id(tq8lf2m)]
+#[test]
+fn the_next_read_starts_on_the_day_boundary_a_window_back_and_a_return_before_it_is_not_counted() {
+    let mut s = Store::default();
+    s.returns(0, 12);
+    s.overruled("sp-3");
+    s.overruled("sp-7");
+    let d = turn(&s, &Carry::default(), NOW_SECS);
+    let since: u64 = d.carry.since.parse().unwrap();
+    assert_eq!(since % DAY, 0);
+    assert!(since <= NOW_SECS - WINDOW_SECS && NOW_SECS - WINDOW_SECS - since < DAY);
+    let later = turn(&s, &d.carry, NOW_SECS + 40 * DAY);
+    assert!(
+        later
+            .effects
+            .iter()
+            .any(|e| matches!(e, Effect::Publish(c) if c.clear == ["spira"])),
+        "all returns have left the window"
+    );
+    assert_eq!(
+        later.carry.since.parse::<u64>().unwrap(),
+        (NOW_SECS + 10 * DAY) / DAY * DAY
+    );
 }

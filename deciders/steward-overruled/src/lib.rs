@@ -27,6 +27,8 @@ const OVERRULE: &str = "steward-overrule";
 const RETURN_CALL: &str = "return";
 const FACTS: &str = "facts";
 const ITEMS: &str = "items";
+const PROMPT_PATH: &str = "spira/runes/steward.md";
+const BRIEF_PATH: &str = ".spira/product.md";
 const DAY_SECS: u64 = 86_400;
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -120,7 +122,7 @@ pub fn returns(facts: &str, items: &str, now_secs: u64) -> Result<Vec<Return>, S
 /// The remedy comes before the items, so a cut line still says what to fix.
 fn line(product: &str, overruled: &[String], returns: usize) -> String {
     format!(
-        "Product {product}: more than one in ten of the steward's returns is overruled ({} of {returns} returns in 30 days). Fix the steward's prompt (spira/runes/steward.md) and {product}'s brief (.spira/product.md). Overruled returns: {}",
+        "Product {product}: more than one in ten of the steward's returns is overruled ({} of {returns} returns in 30 days). Fix the steward's prompt ({PROMPT_PATH}) and {product}'s brief ({BRIEF_PATH}). Overruled returns: {}",
         overruled.len(),
         overruled.join(", ")
     )
@@ -168,7 +170,11 @@ impl Default for Decide {
 }
 
 impl Decide {
-    fn woke(&self, input: &Input<'_, Carry, Config>, facts: &Facts) -> Result<Decision<Carry>, String> {
+    fn woke(
+        &self,
+        input: &Input<'_, Carry, Config>,
+        facts: &Facts,
+    ) -> Result<Decision<Carry>, String> {
         let now_secs = input.now_ms / 1000;
         let all = returns(facts.read(FACTS)?, facts.read(ITEMS)?, now_secs)?;
         let mut next = input.carried.clone();
@@ -236,7 +242,7 @@ impl Decider for Decide {
                 .facts
                 .map_err(str::to_string)
                 .and_then(|f| self.woke(input, f))
-                .unwrap_or_else(|_| unchanged(vec![], Some(input.now_ms + CADENCE_MS))),
+                .unwrap_or_else(|_| unchanged(vec![], None)),
         }
     }
 }
