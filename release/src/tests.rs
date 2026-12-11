@@ -4417,6 +4417,81 @@ fn a_drill_that_cannot_be_started_is_reported_and_the_activation_stands() {
     );
 }
 
+const SHIPPED_DRILL_FILES: [&str; 6] = [
+    "spira/lc-backup.sh",
+    "spira-lc/src/restore.rs",
+    "spira-lc/src/durability.rs",
+    "state-store-sqlite/src/durability/ship.rs",
+    "state-store-sqlite/src/migrations.rs",
+    "state-store-sqlite/src/lib.rs",
+];
+
+/// The shipped drill unit activated from a tree where only `changed` differs from the previous one.
+fn started_by_a_change_to_shipped(changed: &str) -> Vec<String> {
+    let root = spira_config::resolve::checkout_root_for_process().unwrap();
+    let unit = fs::read_to_string(root.join("systemd/lc-backup-drill.service")).unwrap();
+    let w = World::with_git_and_reg(FakeGit::default(), Registered::default());
+    let prev = "p".repeat(40);
+    for (name, version) in [(prev.as_str(), "v1"), (A, "v2")] {
+        let rel = w.cfg.releases.join(name);
+        file(&rel.join("systemd/lc-backup-drill.service"), &unit);
+        for f in SHIPPED_DRILL_FILES {
+            file(&rel.join(f), if f == changed { version } else { "v1" });
+        }
+    }
+    let rel = w.cfg.releases.join(A);
+    let m = Manifest {
+        commit: A.into(),
+        built: None,
+        repo: None,
+        entries: Manifest::scan(&rel).unwrap(),
+    };
+    fs::write(rel.join("MANIFEST"), m.render()).unwrap();
+    std::os::unix::fs::symlink(&prev, w.cfg.releases.join("current")).unwrap();
+    file(&w.cfg.unit_dir.join("lc-backup-drill.service"), &unit);
+    let sc = FakeSystemctl::new(w.cfg.unit_dir.clone());
+    let out = activate_with(&w, &sc).unwrap();
+    assert_eq!(
+        sc.starts.borrow().len(),
+        out.started.len(),
+        "{:?}",
+        out.started
+    );
+    out.started
+}
+
+#[test_id(tdtn3bu)]
+#[test]
+fn a_change_to_the_shippers_plumbing_starts_no_drill_in_the_shipped_unit() {
+    let started = started_by_a_change_to_shipped("spira-lc/src/durability.rs");
+    assert!(started.is_empty(), "{started:?}");
+}
+
+#[test_id(tdtn3bv)]
+#[test]
+fn a_change_to_what_the_drill_or_restore_runs_starts_the_drill_in_the_shipped_unit() {
+    for (path, named) in [
+        ("spira-lc/src/restore.rs", "spira-lc/src/restore.rs"),
+        ("spira/lc-backup.sh", "spira/lc-backup.sh"),
+        (
+            "state-store-sqlite/src/durability/ship.rs",
+            "state-store-sqlite/src/durability/",
+        ),
+        (
+            "state-store-sqlite/src/migrations.rs",
+            "state-store-sqlite/src/migrations.rs",
+        ),
+    ] {
+        let started = started_by_a_change_to_shipped(path);
+        assert!(
+            started.len() == 1
+                && started[0].starts_with("lc-backup-drill.service")
+                && started[0].contains(&format!("{named} changed")),
+            "{path}: {started:?}"
+        );
+    }
+}
+
 #[test_id(t76q7h5)]
 #[test]
 fn start_when_changed_lists_the_paths_of_the_key_and_nothing_else() {

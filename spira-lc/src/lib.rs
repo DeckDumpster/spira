@@ -219,6 +219,7 @@ mod reach;
 mod reconcile_content;
 mod repo_config;
 mod republish;
+mod restore;
 mod rows;
 mod serve;
 mod settle;
@@ -309,12 +310,12 @@ pub fn run_cli() -> i32 {
         }
         // The operator's restore and the drill read local files only, never the live store.
         Some("admin-restore") => {
-            let (code, out) = durability::admin_restore(&args[1..]);
+            let (code, out) = restore::admin_restore(&args[1..]);
             println!("{out}");
             return code;
         }
         Some("admin-drill") => {
-            let (code, out) = durability::admin_drill(&args[1..], lifecycle_run_dir);
+            let (code, out) = restore::admin_drill(&args[1..], lifecycle_run_dir);
             println!("{out}");
             return code;
         }
@@ -351,7 +352,7 @@ pub fn run_cli() -> i32 {
             let run = if verb == "admin-dolt-ship" {
                 durability::admin_dolt_ship
             } else {
-                durability::admin_dolt_assemble
+                restore::admin_dolt_assemble
             };
             let (code, out) = run(&args[1..]);
             if code == 0 {
