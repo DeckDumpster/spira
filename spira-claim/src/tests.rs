@@ -239,6 +239,10 @@ mod full_repositories {
             self.dir.path().join("builds")
         }
 
+        fn run(&self) -> std::path::PathBuf {
+            self.dir.path().join("run")
+        }
+
         /// spira's folders held to the ceiling by one builder and one gate.
         fn fill_spira(&self) -> [Lease; 2] {
             ["sp-b", "gate sp-g.1"].map(|who| {
@@ -258,7 +262,7 @@ mod full_repositories {
             let none = |_: &str| None;
             let config = Config {
                 runes: "builder".into(),
-                run: "nonexistent/run".into(),
+                run: self.run().display().to_string(),
                 queue_dir: "nonexistent/queue".into(),
                 build_base: base.into(),
                 build_ceiling: 2,
@@ -313,6 +317,23 @@ mod full_repositories {
         assert_eq!(fx.listed(), ["sp-open"]);
         drop(held);
         assert_eq!(fx.counted(), "builder 2 0 0 2\n");
+        assert_eq!(fx.listed(), ["sp-full", "sp-open"]);
+    }
+
+    #[test_id(txrhh2z)]
+    #[test]
+    fn a_repository_a_dwarf_refused_to_start_in_has_no_work_until_its_refusal_is_gone() {
+        let fx = Fixture::new();
+        let refused = spira_config::start_refusal::Refusal {
+            kind: spira_config::start_refusal::Kind::Repo,
+            rune: "builder".into(),
+            input: "other".into(),
+            text: "other has no checkout".into(),
+        };
+        spira_config::start_refusal::record(&fx.run(), &refused).unwrap();
+        assert_eq!(fx.listed(), ["sp-full"]);
+        assert_eq!(fx.counted(), "builder 1 0 0 2\n");
+        spira_config::start_refusal::clear(&fx.run(), &refused);
         assert_eq!(fx.listed(), ["sp-full", "sp-open"]);
     }
 

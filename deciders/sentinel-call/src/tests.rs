@@ -1001,3 +1001,56 @@ fn a_refused_task_rune_a_throttle_and_a_single_flight_cap_each_close_the_room_th
     single.live_by_rune.insert("watcher".into(), 1);
     assert_eq!(observed(&single, &observing(), NOW).carry.open_room, Some(0));
 }
+
+#[test_id(tqijptj)]
+#[test]
+fn a_start_refusal_is_said_once_with_its_full_text_and_a_refused_rune_is_not_called() {
+    let refusal = Refusal {
+        kind: Kind::SignIn,
+        rune: "builder".into(),
+        input: "accounts/builder".into(),
+        text: "builder: no sign-in in /accounts/builder. Fix: sign in".into(),
+    };
+    let mut s = snap(&[("builder", 3), ("scribe", 1)]);
+    s.start_refusals = vec![refusal.clone()];
+    let first = observed(&s, &observing(), NOW);
+    assert_eq!(called(&first), ["scribe"]);
+    let said: Vec<_> = first
+        .effects
+        .iter()
+        .filter_map(|e| match e {
+            Effect::Emit { tag, body, .. } if tag == START_REFUSED => Some(body.clone()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(said, std::slice::from_ref(&refusal.text));
+    let again = observed(
+        &s,
+        &Carry {
+            state: State::Observing,
+            ..first.carry
+        },
+        NOW + 1,
+    );
+    assert!(
+        again
+            .effects
+            .iter()
+            .all(|e| !matches!(e, Effect::Emit { tag, .. } if tag == START_REFUSED)),
+        "said again"
+    );
+}
+
+#[test_id(tt85rb3)]
+#[test]
+fn a_repository_refusal_is_said_but_withholds_no_rune_for_the_claim_does() {
+    let mut s = snap(&[("builder", 2)]);
+    s.start_refusals = vec![Refusal {
+        kind: Kind::Repo,
+        rune: "builder".into(),
+        input: "ghost".into(),
+        text: "builder: names repo:ghost".into(),
+    }];
+    let d = observed(&s, &observing(), NOW);
+    assert!(called(&d).contains(&"builder".to_string()));
+}
