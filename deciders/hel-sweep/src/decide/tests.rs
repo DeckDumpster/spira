@@ -830,3 +830,42 @@ fn the_decider_declares_the_store_read_of_live_rows_holding_an_ask_and_hears_uni
     );
     assert_eq!(names(&d), [CLOSE_ON_LAND, PRUNE]);
 }
+
+#[test_id(t8ginhk)]
+#[test]
+fn a_pull_request_delivery_is_carried_to_the_observe_until_that_repository_answers() {
+    let delivered = vec![format!("{PULL_REQUEST_DELIVERY}acme/widgets")];
+    let woke = Decide::default().decide(&Input {
+        event: &Event::Woke,
+        now_ms: NOW,
+        facts: Ok(&asking(&[])),
+        delivered: &delivered,
+        carried: &Carry::default(),
+        config: &config(),
+    });
+    let Effect::Probe(asked) = &woke.effects[0] else {
+        panic!("{:?}", woke.effects)
+    };
+    let input: ObserveIn = serde_json::from_str(&asked.input).unwrap();
+    assert_eq!(input.pulled, ["acme/widgets".to_string()].into());
+    let answered = observed_at(
+        &woke.carry,
+        Snapshot {
+            repo: "widgets".into(),
+            forge: "acme/gadgets".into(),
+            ..Snapshot::default()
+        },
+        NOW,
+    );
+    assert!(answered.carry.pulled.contains("acme/widgets"));
+    let answered = observed_at(
+        &woke.carry,
+        Snapshot {
+            repo: "widgets".into(),
+            forge: "acme/widgets".into(),
+            ..Snapshot::default()
+        },
+        NOW,
+    );
+    assert!(answered.carry.pulled.is_empty());
+}

@@ -2609,8 +2609,11 @@ impl Engine {
             if let Some(delay) = t.wake.delivery.delay_ms() {
                 t.forge_heard.entry(change.kind).or_insert(ev.at);
                 if t.wake.keys {
-                    t.pending_keys
-                        .insert(format!("{FORGE_KIND_PREFIX}{}", change.kind.as_str()));
+                    t.pending_keys.insert(format!(
+                        "{FORGE_KIND_PREFIX}{}:{}",
+                        change.kind.as_str(),
+                        change.repository
+                    ));
                 }
                 let cause = RunCause::new(CauseKind::Forge, &change.repository);
                 if flying.contains(name) {
@@ -5311,7 +5314,7 @@ mod tests {
         e.run_until_idle().unwrap();
         let last = seen.lock().unwrap().last().cloned().unwrap();
         assert!(
-            last.contains(&format!("{FORGE_KIND_PREFIX}pull_request"))
+            last.contains(&format!("{FORGE_KIND_PREFIX}pull_request:acme/widgets"))
                 && last.contains(&STORE_KEYS_OVERFLOW.to_string()),
             "{last:?}"
         );

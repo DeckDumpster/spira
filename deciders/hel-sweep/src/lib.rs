@@ -125,6 +125,8 @@ pub struct Snapshot {
     pub holders: BTreeMap<String, String>,
     /// The repositories after this one, in registry order: the next observe's input is the first.
     pub repos: Vec<String>,
+    /// The repository's forge slug, lowercase; empty when it has none.
+    pub forge: String,
     /// The branch this observe resumed after, empty from the start.
     pub resumed_after: String,
     /// The last branch judged by an observe its time slice cut, empty when it walked to the end.
@@ -149,6 +151,9 @@ impl Snapshot {
     }
 }
 
+/// The prefix of a `pull_request` delivery in a wake's deliveries; the rest names the repository.
+pub const PULL_REQUEST_DELIVERY: &str = "forge:pull_request:";
+
 /// What the observe is asked: the repository (the first registered when empty) and the resume
 /// cursor of each repository.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -156,6 +161,9 @@ impl Snapshot {
 pub struct ObserveIn {
     pub repo: String,
     pub cursors: BTreeMap<String, String>,
+    /// The forge repositories a `pull_request` delivery named since their last observe: the only
+    /// cause, besides a first look, to fetch a remote.
+    pub pulled: BTreeSet<String>,
 }
 
 /// The prune's answer: whether a branch sorts after the cursor it was asked with.
@@ -218,6 +226,9 @@ pub struct Carry {
     /// Each repository's resume cursor: branches sort by refname, so the next observe of it judges
     /// only those after this one.
     pub cursors: BTreeMap<String, String>,
+    /// Forge repositories (lowercase slugs) a `pull_request` delivery named, until an observe of
+    /// each has answered.
+    pub pulled: BTreeSet<String>,
 }
 
 /// One act of a pass, kept until it answers.
@@ -553,10 +564,11 @@ pub fn plan(
 }
 
 /// The observe of `repo` (the first registered when empty), handed every repository's cursor.
-pub fn observe_next(repo: &str, cursors: &BTreeMap<String, String>) -> Effect {
+pub fn observe_next(repo: &str, next: &Carry) -> Effect {
     let asked = ObserveIn {
         repo: repo.into(),
-        cursors: cursors.clone(),
+        cursors: next.cursors.clone(),
+        pulled: next.pulled.clone(),
     };
     Effect::Probe(Request {
         name: OBSERVE.into(),
@@ -586,10 +598,10 @@ fn settle(mut next: Carry, repo: &str, mut acts: Vec<Effect>) -> Stepped {
     }
     if next.pass.is_some() && !next.walk.live {
         next.walk.live = true;
-        acts.push(observe_next("", &next.cursors));
+        acts.push(observe_next("", &next));
     } else if next.pass.is_some() && !next.walk.repos_left.is_empty() {
         let r = next.walk.repos_left.remove(0);
-        acts.push(observe_next(&r, &next.cursors));
+        acts.push(observe_next(&r, &next));
     } else {
         next.phase = Phase::Idle;
         next.pass = None;
@@ -873,7 +885,7 @@ fn observed(cfg: &Config, carry: &Carry, s: &Snapshot, now_ms: u64) -> Stepped {
             next.phase = Phase::Idle;
         }
         // Nothing here; the remaining repositories are observed in turn.
-        let walk_on = left.first().map(|r| observe_next(r, &next.cursors));
+        let walk_on = left.first().map(|r| observe_next(r, &next));
         return Ok((next, walk_on.into_iter().collect()));
     }
     if !continuing {
