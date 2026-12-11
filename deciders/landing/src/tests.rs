@@ -1062,11 +1062,18 @@ fn a_resubmit_at_a_new_tip_with_the_base_unmoved_starts_a_new_leg() {
 
 #[test_id(t5pub03)]
 #[test]
-fn an_open_pr_whose_head_is_unread_and_equal_heads_start_no_leg() {
-    for published in [None, Some("t2")] {
-        let b = open_at("a", "t2", published);
-        assert!(decide(&Carry::default(), vec![b], vec![bead("a")])
-            .1
-            .is_empty());
-    }
+fn an_open_pr_whose_head_is_unread_starts_no_leg_and_records_none() {
+    let b = open_at("a", "t2", None);
+    let (c, acts) = decide(&Carry::default(), vec![b], vec![bead("a")]);
+    assert!(acts.is_empty());
+    assert!(c.branches.is_empty());
+}
+
+#[test_id(t5pub05)]
+#[test]
+fn an_open_pr_whose_head_equals_the_tip_starts_no_leg() {
+    let b = open_at("a", "t2", Some("t2"));
+    assert!(decide(&Carry::default(), vec![b], vec![bead("a")])
+        .1
+        .is_empty());
 }
