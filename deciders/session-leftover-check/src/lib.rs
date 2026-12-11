@@ -374,6 +374,30 @@ mod tests {
         );
         assert!(body.contains("cannot show: the container's create command"), "{body}");
         assert_eq!(reference, "incident:session-leftover-container-c1");
+        let volume = Seen {
+            objects: vec![object(Kind::Volume, "v1", &["sp-a1"])],
+            ..seen.clone()
+        };
+        let [Alarm::Raise { body, .. }] = &reading(&volume)[..] else {
+            panic!()
+        };
+        assert!(
+            body.contains("`docker -H unix:///run/user/1000/docker.sock volume inspect v1`"),
+            "{body}"
+        );
+        let nothing = Seen {
+            objects: vec![],
+            noted: vec!["incident:session-leftover-volume-gone".into()],
+            ..seen.clone()
+        };
+        assert_eq!(
+            reading(&nothing),
+            [Alarm::Clear {
+                references: vec!["incident:session-leftover-volume-gone".into()]
+            }]
+        );
+        let none = Seen { noted: vec![], ..nothing };
+        assert!(reading(&none).is_empty());
         assert!(!reading(&Seen { unsupported: vec![], ..seen }).iter().any(|a| matches!(a, Alarm::Raise{body,..} if body.contains("cannot show"))));
     }
 

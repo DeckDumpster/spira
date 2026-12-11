@@ -330,13 +330,17 @@ const DOCKER_CLIENT_ENV: [&str; 6] = [
     "DOCKER_API_VERSION",
 ];
 
-fn ran_docker(label: &str, endpoint: &str, args: &[&str]) -> Result<String, String> {
+fn docker_command(endpoint: &str, args: &[&str]) -> std::process::Command {
     let mut cmd = std::process::Command::new("docker");
     cmd.arg("-H").arg(endpoint).args(args);
     DOCKER_CLIENT_ENV.iter().for_each(|k| {
         cmd.env_remove(k);
     });
-    run_command(label, "docker", args, &mut cmd)
+    cmd
+}
+
+fn ran_docker(label: &str, endpoint: &str, args: &[&str]) -> Result<String, String> {
+    run_command(label, "docker", args, &mut docker_command(endpoint, args))
 }
 
 fn run_command(
@@ -557,8 +561,13 @@ pub fn read(env: &Env) -> Result<String, String> {
         lc: spira_store::lc_call::LcClient::configured()?,
         run: run.clone(),
     };
-    let seen = seen(&host, &beads, &host.backend, watchtower::incident::noted(&run))
-        .map_err(|e| format!("{FACT}: unobservable: {e}"))?;
+    let seen = seen(
+        &host,
+        &beads,
+        &host.backend,
+        watchtower::incident::noted(&run),
+    )
+    .map_err(|e| format!("{FACT}: unobservable: {e}"))?;
     super::said(FACT, &seen)
 }
 
@@ -711,10 +720,7 @@ mod tests {
     ) {
         let inspect = r#"[{"Id":"abc","Name":"/old","Mounts":[{"Source":"/r/worktree/sp-old1/src"}],"Config":{"WorkingDir":"/w","Labels":{},"Cmd":["sh"],"Entrypoint":null}}]"#;
         let ls = "{\"Name\":\"vol\",\"Labels\":\"a=b,path=/r/worktree/sp-old1\"}\n{\"Name\":\"other\",\"Labels\":\"\"}\n";
-        let host = Listed(
-            containers_of(inspect).unwrap(),
-            volumes_of(ls).unwrap(),
-        );
+        let host = Listed(containers_of(inspect).unwrap(), volumes_of(ls).unwrap());
         let seen = seen(&host, &Fixed, &docker(), vec![]).unwrap();
         assert_eq!(
             seen.objects
@@ -733,6 +739,44 @@ mod tests {
         let podman = super::seen(&host, &Fixed, &Backend::Podman, vec![]).unwrap();
         assert!(podman.unsupported.is_empty());
         assert_eq!(podman.backend.endpoint, None);
+    }
+
+    #[test_id(tyj5gmn)]
+    #[test]
+    fn the_docker_client_is_bound_to_the_configured_endpoint_whatever_the_environment_holds() {
+        let cmd = docker_command(DOCKER_ENDPOINT, &["volume", "ls"]);
+        let args: Vec<_> = cmd
+            .get_args()
+            .map(|a| a.to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(args, ["-H", DOCKER_ENDPOINT, "volume", "ls"]);
+        let mut removed: Vec<_> = cmd
+            .get_envs()
+            .filter(|(_, v)| v.is_none())
+            .map(|(k, _)| k.to_string_lossy().into_owned())
+            .collect();
+        let mut expected = DOCKER_CLIENT_ENV.to_vec();
+        expected.sort();
+        removed.sort();
+        assert_eq!(removed, expected);
+    }
+
+    #[test_id(tod4yyk)]
+    #[test]
+    fn the_harness_own_docker_container_stays_excluded_and_a_container_with_no_worktree_field_is_not_attributed(
+    ) {
+        let inspect = format!(
+            r#"[{{"Id":"abc","Name":"/hidden","Config":{{"Labels":{{}}}}}},{{"Id":"def","Name":"/{}x","Mounts":[{{"Source":"/r/worktree/sp-old1"}}]}}]"#,
+            testenv::container::DEFAULT_NAME
+        );
+        let host = Listed(containers_of(&inspect).unwrap(), vec![]);
+        let seen = seen(&host, &Fixed, &docker(), vec![]).unwrap();
+        assert!(
+            seen.objects.iter().all(|o| o.kind == Kind::Unit),
+            "{:?}",
+            seen.objects
+        );
+        assert!(!seen.unsupported.is_empty());
     }
 
     struct DaemonDown;
