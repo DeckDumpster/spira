@@ -1219,9 +1219,6 @@ const DOVECOT_DROPIN: &str = system_paths::DOVECOT_DROPIN;
 
 /// Release promotion runs unprivileged, so the drop-in is written only by the root installer phase.
 pub fn check_dovecot_dropin(w: &dyn World) -> Vec<Line> {
-    if matches!(tailscale_on(w), Ok(false)) {
-        return Vec::new();
-    }
     if !DOVECOT_UNIT_DIRS
         .iter()
         .any(|d| w.file_exists(&Path::new(d).join("dovecot.service")))
@@ -1476,20 +1473,12 @@ pub fn check_submission(w: &dyn World) -> Vec<Line> {
         ));
     } else {
         match get("firewall") {
-            "closed" if !tailscale => out.push(fail(
-                format!("spira-submission is listening on {addr} but the firewall has no allow rule for it"),
-                format!("As root: ufw allow in on {} to any port {} proto tcp", get("iface"), addr.rsplit(':').next().unwrap_or("")),
-            )),
             "closed" => out.push(fail(
-                format!("spira-submission is listening on {addr} but unreachable on the tailnet interface — the firewall has no allow rule for it"),
-                format!("As root: ufw allow in on {} to any port {} proto tcp (the scheduler's submission-provision task does this where it has sudo)", get("iface"), addr.rsplit(':').next().unwrap_or("")),
-            )),
-            "unknown" if !tailscale => out.push(warn(
-                format!("spira-submission is listening on {addr} but the firewall cannot be read, so reachability is unverified"),
-                "ufw is enabled and `sudo -n ufw status` is refused",
+                format!("spira-submission is listening on {addr} but {}the firewall has no allow rule for it", if tailscale { "unreachable on the tailnet interface — " } else { "" }),
+                format!("As root: ufw allow in on {} to any port {} proto tcp{}", get("iface"), addr.rsplit(':').next().unwrap_or(""), if tailscale { " (the scheduler's submission-provision task does this where it has sudo)" } else { "" }),
             )),
             "unknown" => out.push(warn(
-                format!("spira-submission is listening on {addr} but the firewall cannot be read, so tailnet reachability is unverified"),
+                format!("spira-submission is listening on {addr} but the firewall cannot be read, so {}reachability is unverified", if tailscale { "tailnet " } else { "" }),
                 "ufw is enabled and `sudo -n ufw status` is refused",
             )),
             _ => out.push(ok(format!("spira-submission listening on {addr}"))),
