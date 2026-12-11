@@ -999,9 +999,9 @@ impl LcClient {
             }
             if began.elapsed() >= RECORD_WAIT {
                 return Ok(Reply {
-                    code: CANNOT_TELL,
-                    out: record_timeout(id),
-                    err: String::new(),
+                    code: REFUSED,
+                    out: String::new(),
+                    err: record_timeout(id, &r.out),
                     read_ended: false,
                 });
             }
@@ -1075,9 +1075,54 @@ pub fn record_answer(record: &str) -> Result<Option<(i32, String)>, String> {
     )))
 }
 
-/// The text a client prints when a recorded request has not finished within [`RECORD_WAIT`].
-pub fn record_timeout(id: &str) -> String {
-    format!("cannot tell: request {id} had not finished after {}s; `spira-lc work-request show {id}` has its state", RECORD_WAIT.as_secs())
+/// How long after a request is recorded the scheduler may still start it: [`RECORD_WAIT`] less
+/// a margin, so a request the store still starts is one its client is still waiting for.
+pub fn start_wait() -> Duration {
+    RECORD_WAIT - START_MARGIN
+}
+
+const START_MARGIN: Duration = Duration::from_secs(15);
+
+/// `t` (epoch seconds) as `YYYY-MM-DDTHH:MM:SSZ`.
+pub fn utc_stamp(t: i64) -> String {
+    let (days, rem) = (t.div_euclid(86_400), t.rem_euclid(86_400));
+    let z = days + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z.rem_euclid(146_097);
+    let yoe = (doe - doe / 1_460 + doe / 36_524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 };
+    let y = yoe + era * 400 + i64::from(m <= 2);
+    format!(
+        "{y:04}-{m:02}-{d:02}T{:02}:{:02}:{:02}Z",
+        rem / 3_600,
+        rem % 3_600 / 60,
+        rem % 60
+    )
+}
+
+/// What a client prints, on stderr with exit 3, when it stops waiting on recorded request `id`.
+/// `record` is the request's last `work-request show` answer: a request not yet started is never
+/// run; one that started runs to its end.
+pub fn record_timeout(id: &str, record: &str) -> String {
+    let r: serde_json::Value = serde_json::from_str(record).unwrap_or_default();
+    let at = |k: &str| {
+        r[k].as_i64()
+            .map_or("an unknown time".to_string(), utc_stamp)
+    };
+    let waited = RECORD_WAIT.as_secs();
+    if r["state"] == "running" {
+        return format!(
+            "refused: request {id} started at {} and was still running after {waited}s; it runs to its end and records its answer. Its effect may still land: `work show` says where the item stands before you repeat it.",
+            at("started_at")
+        );
+    }
+    format!(
+        "refused: request {id} was recorded at {} and did not start within {waited}s (the scheduler may be halted, in observe mode, not answering or busy), so it will not be run. Next: `work note` with the tip you meant to submit, then exit.",
+        at("queued_at")
+    )
 }
 
 /// Print a service answer: a "cannot tell" refusal goes to stderr, so a caller capturing stdout
@@ -1155,6 +1200,29 @@ pub fn run_bounded(mut cmd: Command, limit: Duration) -> (i32, String) {
 
 #[cfg(test)]
 mod tests {
+    #[test_id(t7u4h2q)]
+    #[test]
+    fn a_client_that_stops_waiting_says_the_request_will_not_run_and_what_to_do_next() {
+        let queued = r#"{"state":"queued","queued_at":1796660954,"started_at":null}"#;
+        let said = super::record_timeout("wr-7817", queued);
+        assert!(said.contains("wr-7817"), "{said}");
+        assert!(said.contains("2026-12-07T"), "{said}");
+        assert!(said.contains("will not be run"), "{said}");
+        assert!(said.contains("`work note`"), "{said}");
+        assert!(!said.contains("nothing was recorded; retry"), "{said}");
+        assert!(!said.contains("spira-lc"), "{said}");
+    }
+
+    #[test_id(tid3e1j)]
+    #[test]
+    fn a_client_that_stops_waiting_on_a_started_request_does_not_say_it_will_not_run() {
+        let running = r#"{"state":"running","queued_at":1796660954,"started_at":1796660960}"#;
+        let said = super::record_timeout("wr-9", running);
+        assert!(said.contains("started at"), "{said}");
+        assert!(!said.contains("will not be run"), "{said}");
+        assert!(!said.contains("spira-lc"), "{said}");
+    }
+
     #[test_id(t6e45p3)]
     #[test]
     fn a_thread_read_answers_what_it_holds_sends_the_rest_and_lets_its_own_calls_through() {
