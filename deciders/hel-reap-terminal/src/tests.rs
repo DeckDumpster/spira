@@ -8,10 +8,10 @@ const NOW: u64 = 1_700_000_000_000;
 const HOUR: u64 = 3_600;
 const MAX_AGE_H: u64 = 24;
 
-fn values(secs: &str, max_age: &str) -> Values {
+fn values(cadence: &str, max_age: &str) -> Values {
     Values::of(KEYS.iter().map(|k| {
         let v = match *k {
-            CADENCE_KEY => secs,
+            CADENCE_KEY => cadence,
             MAX_AGE_KEY => max_age,
             _ => "x",
         };
@@ -143,7 +143,7 @@ fn listed(carried: &Carry, body: String) -> Decision<Carry> {
 
 #[test_id(t2p8wn8)]
 #[test]
-fn a_wake_asks_for_the_listing_and_arms_no_wake_of_its_own() {
+fn a_wake_asks_for_the_listing_and_arms_no_time_of_its_own() {
     let d = turn(&Carry::default(), Event::Woke, Ok(&facts(&["sp-a"], &[])));
     let [Effect::Probe(p)] = &d.effects[..] else {
         panic!("{:?}", d.effects)
@@ -164,10 +164,7 @@ fn the_min_gap_is_the_seconds_key_and_a_value_that_is_not_a_positive_number_refu
     assert_eq!(Decide::min_gap_ms(&config), 777_000);
     for bad in ["0", "x", "-1", "*-*-* *:20:00"] {
         let why = Decide::configure(&values(bad, "24")).unwrap_err();
-        assert!(
-            why.contains("SPIRA_RUNTIME_HEL_REAP_TERMINAL_SECS"),
-            "{bad:?}: {why}"
-        );
+        assert!(why.contains(CADENCE_KEY), "{bad:?}: {why}");
     }
 }
 
@@ -525,7 +522,7 @@ fn a_listing_or_scan_that_failed_or_is_not_one_changes_nothing() {
 
 #[test_id(tc8lcb3)]
 #[test]
-fn the_next_wake_is_the_soonest_moment_a_kept_entry_stops_being_kept_and_none_when_none_is() {
+fn a_scan_arms_the_soonest_scratch_age_deadline_of_an_unheld_row_less_entry_and_nothing_else() {
     let rows: BTreeMap<String, String> = [("live".to_string(), "WORKING".to_string())].into();
     let snap = |entries| Snapshot { entries };
     let ageing = snap(vec![
@@ -545,7 +542,7 @@ fn the_next_wake_is_the_soonest_moment_a_kept_entry_stops_being_kept_and_none_wh
     held.held = Some("a live holder record".into());
     assert_eq!(
         due(&config(), &snap(vec![held]), &BTreeMap::new(), NOW),
-        Some(NOW + 1_200_000)
+        None
     );
     assert_eq!(
         due(

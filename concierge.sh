@@ -82,8 +82,11 @@ spira_require claude tmux || exit 1
 
 TM="tmux -L $SOCKET"
 SCOPE_UNIT="spira-concierge-session"
+TMUX_UNIT_PREFIX="spira-concierge-tmux"
+TMUX_UNIT_FILE="$SPIRA_RUN/concierge-tmux.unit"
 CLAUDE_EXITED="$SPIRA_RUN/concierge-claude-exited"
 SCOPE_FREE_DEADLINE="${CONCIERGE_SCOPE_FREE_DEADLINE:-10}"
+LAUNCH_SETTLE="${CONCIERGE_LAUNCH_SETTLE:-3}"
 
 # compose_brief -> path of the rendered system prompt, or non-zero with a reason on stderr.
 #
@@ -627,15 +630,35 @@ start)
     # any more" — which is the defect this whole branch exists to fix (sp-aaew9).
     UNIT_ENV=(--setenv=SPIRA_RELEASE="$SPIRA_RELEASE" --setenv=SPIRA_TOML="$SPIRA_TOML" \
         --setenv=PATH="$PATH" --setenv=HOME="$HOME")
-    systemd-run --user --collect --quiet --remain-after-exit "${UNIT_ENV[@]}" -- \
-        tmux -L "$SOCKET" new-session -d -s "$SESSION" -c "$BRAIN" "$LAUNCHER" \
-        ';' set-option -t "$SESSION" remain-on-exit on \
-        ';' set-hook -g pane-died "run-shell \"touch '$CLAUDE_EXITED'\"" 9>&-
+    # A unit started while the server was already up holds nothing, and --remain-after-exit
+    # would keep it active; settle_tmux_units stops it and any earlier unit the server left.
+    launch_tmux_unit() {
+        LAUNCH_UNIT="$TMUX_UNIT_PREFIX-$(cat /proc/sys/kernel/random/uuid)"
+        LAUNCH_PRIOR="$(cat "$TMUX_UNIT_FILE" 2>/dev/null)"
+        LAUNCH_SERVER_WAS_UP=0
+        $TM list-sessions >/dev/null 2>&1 && LAUNCH_SERVER_WAS_UP=1
+        systemd-run --user --collect --quiet --remain-after-exit --unit="$LAUNCH_UNIT" "${UNIT_ENV[@]}" -- \
+            tmux -L "$SOCKET" new-session -d -s "$SESSION" -c "$BRAIN" "$1" \
+            ';' set-option -t "$SESSION" remain-on-exit on "${@:2}" 9>&-
+    }
+    settle_tmux_units() {
+        local holder="" u
+        if $TM list-sessions >/dev/null 2>&1; then
+            if [ "$LAUNCH_SERVER_WAS_UP" = 1 ]; then holder="$LAUNCH_PRIOR"; else holder="$LAUNCH_UNIT"; fi
+        fi
+        for u in "$LAUNCH_UNIT" "$LAUNCH_PRIOR"; do
+            [ -z "$u" ] || [ "$u" = "$holder" ] || systemctl --user stop "$u.service" 2>/dev/null
+        done
+        if [ -n "$holder" ]; then printf '%s\n' "$holder" > "$TMUX_UNIT_FILE"; else rm -f "$TMUX_UNIT_FILE"; fi
+    }
+    launch_tmux_unit "$LAUNCHER" \
+        ';' set-hook -g pane-died "run-shell \"touch '$CLAUDE_EXITED'\""
     dead_pane_output() {
         printf 'concierge: output from the dead pane:\n' >&2
         $TM capture-pane -t "$SESSION" -p -S - | grep -v '^[[:space:]]*$' >&2 || true
     }
-    sleep 3
+    sleep "$LAUNCH_SETTLE"
+    settle_tmux_units
     _dead="$($TM list-panes -t "$SESSION" -F '#{pane_dead}' 2>/dev/null | head -1)"
     if $TM has-session -t "$SESSION" 2>/dev/null && [ "$_dead" != 1 ]; then
         echo "concierge: started as Remote Control session '$SESSION'"
@@ -648,10 +671,11 @@ start)
         printf 'concierge: --resume %s has no transcript any more — starting fresh\n' "$RESUME_ID" >&2
         # Regenerate rather than filter: the launcher is one line, so grep -v would delete it.
         write_launcher
-        systemd-run --user --collect --quiet --remain-after-exit "${UNIT_ENV[@]}" -- \
-            tmux -L "$SOCKET" new-session -d -s "$SESSION" -c "$BRAIN" "$LAUNCHER" \
-            ';' set-option -t "$SESSION" remain-on-exit on 9>&-
-        sleep 3
+        $TM kill-session -t "$SESSION" 2>/dev/null
+        for _i in $(seq 50); do $TM list-sessions >/dev/null 2>&1 || break; sleep 0.1; done # waits-on: the tmux server exiting; cap 5s
+        launch_tmux_unit "$LAUNCHER"
+        sleep "$LAUNCH_SETTLE"
+        settle_tmux_units
         _dead="$($TM list-panes -t "$SESSION" -F '#{pane_dead}' 2>/dev/null | head -1)"
         if $TM has-session -t "$SESSION" 2>/dev/null && [ "$_dead" != 1 ]; then
             printf 'concierge: started FRESH (the recorded session could not be resumed)\n'

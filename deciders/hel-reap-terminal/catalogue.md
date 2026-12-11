@@ -1,6 +1,6 @@
 ### `hel.reap_terminal` (c)
 
-**Trigger:** Changes to its watched rows and worktree root, and the age deadline of its oldest unheld entry; never closer than `SPIRA_RUNTIME_HEL_REAP_TERMINAL_SECS`
+**Trigger:** A holder record under the run directory written or removed, a file under the worktree root, a lifecycle row moving, or the scratch-age deadline of an unheld row-less entry; never closer than `SPIRA_RUNTIME_HEL_REAP_TERMINAL_SECS`
 
 **Reads:** Worktrees and scratch entries of beads whose row is terminal
 

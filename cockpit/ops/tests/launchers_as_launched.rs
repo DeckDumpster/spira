@@ -44,6 +44,8 @@ impl Rig {
             run.display().to_string(),
             mail.display().to_string(),
         );
+        let brain = dir.join("brain").display().to_string();
+        std::fs::create_dir_all(&brain).unwrap();
         let toml = spira_config::process::fixture_toml(
             &dir,
             &[
@@ -51,6 +53,7 @@ impl Rig {
                 ("SPIRA_RUN", &run_s),
                 ("SPIRA_MAIL", &mail_s),
                 ("SPIRA_DB", ""),
+                ("SPIRA_WIKI", &brain),
             ],
         );
         let doc = spira_config::validate(&std::fs::read_to_string(&toml).unwrap()).unwrap();
@@ -552,4 +555,243 @@ fn cockpit_remote_status_runs_from_a_bare_ssh_environment_in_the_release_it_sits
         "{}",
         text(&unconfigured)
     );
+}
+
+const UNIT_SYSTEMD_RUN: &str = r#"#!/bin/sh
+unit=""; remain=0; scope=0
+while [ $# -gt 0 ]; do
+    case "$1" in
+    --unit=*) unit="${1#--unit=}" ;;
+    --remain-after-exit) remain=1 ;;
+    --scope) scope=1 ;;
+    --setenv=*) export "${1#--setenv=}" ;;
+    --) shift; break ;;
+    esac
+    shift
+done
+[ "$scope" = 1 ] && exec "$@"
+[ -n "$unit" ] || unit="run-u$$"
+mkdir -p "$STUB_UNITS/$unit"
+echo "$remain" > "$STUB_UNITS/$unit/remain"
+STUB_UNIT="$unit" setsid "$@" > /dev/null 2>&1 &
+echo "$!" > "$STUB_UNITS/$unit/pid"
+"#;
+const UNIT_SYSTEMCTL: &str = r#"#!/bin/sh
+shift
+case "$1" in
+stop)
+    unit="${2%.service}"
+    touch "$STUB_UNITS/$unit/stopped"
+    for env in /proc/[0-9]*/environ; do
+        if tr '\0' '\n' < "$env" 2>/dev/null | grep -qx "STUB_UNIT=$unit"; then
+            pid="${env#/proc/}"; kill "${pid%/environ}" 2>/dev/null
+        fi
+    done ;;
+show) echo inactive ;;
+esac
+exit 0
+"#;
+const UNIT_CLAUDE: &str =
+    "#!/bin/sh\ncase \" $* \" in *\" --resume \"*) sleep 0.1; exit 1 ;; esac\nexec sleep 600\n";
+const UNIT_RULE: &str = "#!/bin/sh\nprintf '## law-fixture\\nbody\\n'\n";
+const UNIT_RELEASE: &str = "#!/bin/sh\nexit 0\n";
+const UNIT_SPIRA_CONFIG: &str = "#!/bin/bash\ncase \"$1\" in resolve) cat \"$STUB_RESOLVED\" ;; env-bootstrap|deps) ;; rune) case \"$2\" in model) echo fixture-model ;; *) echo \"$4\" ;; esac ;; *) exit 1 ;; esac\n";
+
+/// A real tmux server on a private socket, driven by the real `concierge.sh`, with `claude`,
+/// `systemd-run` and `systemctl` replaced by stand-ins that model a transient unit: active
+/// while its process lives, and with `--remain-after-exit` until it is stopped.
+struct UnitRig {
+    rig: Rig,
+    socket: String,
+}
+
+impl Drop for UnitRig {
+    fn drop(&mut self) {
+        self.tmux(&["kill-server"]);
+    }
+}
+
+impl UnitRig {
+    fn new(tag: &str) -> UnitRig {
+        let rig = Rig::new();
+        let bin = rig.release.join("bin");
+        for (name, body) in [
+            ("systemd-run", UNIT_SYSTEMD_RUN),
+            ("systemctl", UNIT_SYSTEMCTL),
+            ("claude", UNIT_CLAUDE),
+            ("rule", UNIT_RULE),
+            ("release", UNIT_RELEASE),
+            ("spira-config", UNIT_SPIRA_CONFIG),
+        ] {
+            testkit::write_exe(bin.join(name), body);
+        }
+        std::fs::create_dir_all(rig.dir.join("units")).unwrap();
+        std::fs::create_dir_all(rig.dir.join("projects")).unwrap();
+        let socket = format!("concierge-{tag}-{}", std::process::id());
+        UnitRig { rig, socket }
+    }
+
+    fn brain(&self) -> PathBuf {
+        self.rig.dir.join("brain")
+    }
+
+    fn path(&self) -> String {
+        format!(
+            "{}:{}",
+            self.rig.release.join("bin").display(),
+            std::env::var("PATH").unwrap_or_else(|_| sys_path())
+        )
+    }
+
+    fn concierge(&self, verb: &[&str]) -> Output {
+        Command::new(repo().join("concierge.sh"))
+            .env_clear()
+            .env("HOME", &*self.rig.dir)
+            .env("PATH", self.path())
+            .env("TMUX_TMPDIR", &*self.rig.dir)
+            .env("STUB_RESOLVED", self.rig.dir.join("resolved.sh"))
+            .env("STUB_UNITS", self.rig.dir.join("units"))
+            .env("SPIRA_RELEASE", &self.rig.release)
+            .env("SPIRA_TOML", &self.rig.toml)
+            .env("SPIRA_TOKEN_PROJECTS", self.rig.dir.join("projects"))
+            .env("CONCIERGE_SOCKET", &self.socket)
+            .env("CONCIERGE_SESSION", &self.socket)
+            .env("CONCIERGE_LAUNCH_SETTLE", "0.15")
+            .args(verb)
+            .stdin(Stdio::null())
+            .output()
+            .unwrap()
+    }
+
+    fn tmux(&self, args: &[&str]) -> Output {
+        Command::new("tmux")
+            .env("PATH", self.path())
+            .env("TMUX_TMPDIR", &*self.rig.dir)
+            .args(["-L", &self.socket])
+            .args(args)
+            .output()
+            .unwrap()
+    }
+
+    fn units(&self) -> Vec<String> {
+        let mut v: Vec<String> = std::fs::read_dir(self.rig.dir.join("units"))
+            .unwrap()
+            .map(|e| e.unwrap().file_name().into_string().unwrap())
+            .collect();
+        v.sort();
+        v
+    }
+
+    /// Active as systemd documents it: not stopped, and either `--remain-after-exit` or the
+    /// main process still alive.
+    fn active_units(&self) -> Vec<String> {
+        self.units()
+            .into_iter()
+            .filter(|u| {
+                let d = self.rig.dir.join("units").join(u);
+                let remain = std::fs::read_to_string(d.join("remain")).unwrap_or_default();
+                let pid: u32 = std::fs::read_to_string(d.join("pid"))
+                    .ok()
+                    .and_then(|p| p.trim().parse().ok())
+                    .unwrap_or(0);
+                !d.join("stopped").exists() && (remain.trim() == "1" || testkit::alive(pid))
+            })
+            .collect()
+    }
+
+    /// The unit the live server was started in: the stand-in tags it into the environment of
+    /// everything it launches.
+    fn server_unit(&self) -> Option<String> {
+        let pid = self.tmux(&["display-message", "-p", "#{pid}"]);
+        let pid = String::from_utf8_lossy(&pid.stdout).trim().to_string();
+        let env = std::fs::read(Path::new(system_paths::PROC).join(&pid).join("environ")).ok()?;
+        env.split(|b| *b == 0)
+            .filter_map(|kv| {
+                std::str::from_utf8(kv)
+                    .ok()?
+                    .strip_prefix("STUB_UNIT=")
+                    .map(str::to_owned)
+            })
+            .next()
+    }
+
+    fn assert_only_the_servers_unit_is_active(&self) {
+        let active = self.active_units();
+        let holder = self.server_unit().expect("the server carries its unit");
+        assert_eq!(
+            active,
+            vec![holder],
+            "units {:?}: active ones must be exactly the one holding the server",
+            self.units()
+        );
+    }
+}
+
+// covers: UC-operator-launchers-15
+#[test_id(tcxunt1)]
+#[test]
+fn five_starts_and_stops_leave_one_active_unit_and_it_holds_the_server() {
+    let r = UnitRig::new("five");
+    for i in 0..5 {
+        let start = r.concierge(&["start"]);
+        assert!(
+            start.status.success(),
+            "start {i} ({:?}): {}",
+            start.status,
+            text(&start)
+        );
+        assert!(
+            text(&start).contains("started as Remote Control"),
+            "{}",
+            text(&start)
+        );
+        r.assert_only_the_servers_unit_is_active();
+        if i < 4 {
+            assert!(r.concierge(&["stop"]).status.success());
+        }
+    }
+}
+
+// covers: UC-operator-launchers-15
+#[test_id(tcxunt2)]
+#[test]
+fn a_start_beside_a_running_session_prints_already_running_and_creates_no_unit() {
+    let r = UnitRig::new("again");
+    let first = r.concierge(&["start"]);
+    assert!(first.status.success(), "{}", text(&first));
+    let before = r.units();
+    let again = r.concierge(&["start"]);
+    assert!(again.status.success(), "{}", text(&again));
+    assert!(
+        text(&again).contains("concierge: already running"),
+        "{}",
+        text(&again)
+    );
+    assert_eq!(r.units(), before);
+    r.assert_only_the_servers_unit_is_active();
+}
+
+// covers: UC-operator-launchers-15
+#[test_id(tcxunt3)]
+#[test]
+fn the_fresh_start_retry_leaves_one_active_unit_and_it_holds_the_server() {
+    let r = UnitRig::new("fresh");
+    std::fs::create_dir_all(r.rig.dir.join("run")).unwrap();
+    std::fs::write(
+        r.rig.dir.join("run/concierge-session"),
+        format!("gone-id\n{}\n", r.brain().display()),
+    )
+    .unwrap();
+    for i in 0..2 {
+        let start = r.concierge(&["start"]);
+        assert!(
+            start.status.success(),
+            "start {i} ({:?}): {}",
+            start.status,
+            text(&start)
+        );
+        assert!(text(&start).contains("started FRESH"), "{}", text(&start));
+        r.assert_only_the_servers_unit_is_active();
+        r.concierge(&["stop"]);
+    }
 }
