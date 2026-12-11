@@ -9,11 +9,11 @@ ctr_select() {   # ctr_select <fence> <scratch-dir>
     local fence="$1" scratch="$2" ep info rc
     CTR=() CTR_RM=() CTR_BACKEND="" CTR_ENDPOINT=""
     case "${SPIRA_CONTAINER_BACKEND:-}" in
-        podman)
-            CTR_BACKEND=podman CTR=(podman) CTR_RM=(rm -f -t 0 -v)
+        "podman")
+            CTR_BACKEND=podman CTR=(podman) CTR_RM=(rm -f -t 0 -v)  # batch-job: the argv only; each caller bounds its own calls
             command -v podman >/dev/null 2>&1 || { echo "$fence: container backend podman: podman is not on PATH" >&2; return 1; }
             ;;
-        docker)
+        "docker")
             ep="${SPIRA_DOCKER_HOST:-}"
             CTR_BACKEND=docker CTR_ENDPOINT="$ep" CTR_RM=(rm -f -v)
             case "$ep" in
@@ -21,7 +21,7 @@ ctr_select() {   # ctr_select <fence> <scratch-dir>
                 *) echo "$fence: container backend docker at '$ep': SPIRA_DOCKER_HOST is not a unix:// URL with an absolute path" >&2; return 1 ;;
             esac
             CTR=(env -u DOCKER_HOST -u DOCKER_CONTEXT -u DOCKER_TLS_VERIFY -u DOCKER_CERT_PATH -u DOCKER_API_VERSION
-                 "DOCKER_CONFIG=$scratch/docker-config" docker -H "$ep")
+                 "DOCKER_CONFIG=$scratch/docker-config" docker -H "$ep")  # batch-job: the argv only; each caller bounds its own calls
             mkdir -p "$scratch/docker-config" || return 1
             info="$(timeout 5 "${CTR[@]}" info --format '{{json .}}' 2>&1)"; rc=$?
             if [ "$rc" = 127 ]; then

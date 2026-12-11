@@ -389,12 +389,11 @@ fn grafana_load_removes_its_container_when_interrupted() {
             .dir
             .join("state")
             .join(format!("spira-grafana-load-{}", child.id()));
-        // clock-safe: caps the wait for the container marker the scripted client writes
         for _ in 0..600 {
             if marker.exists() {
                 break;
             }
-            std::thread::sleep(std::time::Duration::from_millis(50));
+            std::thread::sleep(std::time::Duration::from_millis(50)); // clock-safe: capped wait for the scripted client's marker
         }
         assert!(marker.exists(), "the fence never started its container");
         unsafe { libc::kill(child.id() as i32, libc::SIGTERM) };
