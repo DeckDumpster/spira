@@ -207,7 +207,7 @@ async fn serve(
         clock.clone(),
     )
     .with_repin(repin.clone())
-    .with_waits(tasks_landing::waits_of)
+    .with_waits(spira_runtime::waits::of)
     .with_verb(Arc::new(spira_runtime::status_verbs::answer))
     .with_forge_catchup(hosted.catchup.status.clone())
     .with_programs(programs.clone());

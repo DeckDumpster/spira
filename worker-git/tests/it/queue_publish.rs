@@ -1,0 +1,200 @@
+// The requests queue.step and publish make of the git program, through the service's `Effects`:
+// with the built program running each is answered by it, and with it not running each fails naming
+// it while a request no program hosts still runs; and the land it settles from the batch's record.
+
+use deciders::{publish as pb, queue_step as qs};
+use testkit::lc_store::LcStore;
+
+use super::{ask, OTHER_TASK, WORKER};
+
+const HOSTED: &[&str] = &[
+    qs::OBSERVE,
+    qs::FORGE_READ,
+    qs::PUSH,
+    qs::LAND,
+    qs::PR_CLOSE,
+    qs::CANCEL_RUNS,
+    qs::RERUN,
+    qs::JUDGEMENT,
+    qs::EJECT,
+    qs::RECONCILE,
+    qs::SWEEP,
+    qs::RECORD,
+    pb::OBSERVE,
+    pb::PUSH_BRANCH,
+    pb::PUSH_FORGE,
+    pb::PR_CREATE,
+    pb::PR_CLOSE,
+    pb::CANCEL_RUNS,
+    pb::RETIRE,
+    pb::RERUN,
+    pb::RECORD,
+    pb::SETTLE,
+    pb::START_CI,
+];
+
+#[test_id(ty5pl6n)]
+#[test]
+fn each_queue_step_and_publish_request_that_leaves_the_store_is_answered_by_the_running_program() {
+    for name in HOSTED {
+        if let Err(why) = ask(true, name, "not an input") {
+            assert!(
+                !why.contains("runs no effect") && !why.contains("not running"),
+                "{name}: {why}"
+            );
+        }
+    }
+}
+
+#[test_id(txb2ckd)]
+#[test]
+fn with_the_program_not_running_each_such_request_fails_naming_it_and_a_request_no_program_hosts_still_runs(
+) {
+    for name in HOSTED {
+        let why = ask(false, name, "{}").unwrap_err();
+        assert!(
+            why.contains(WORKER) && why.contains("not running"),
+            "{name}: {why}"
+        );
+    }
+    let other = ask(false, OTHER_TASK, "");
+    assert!(
+        other.as_ref().err().is_none_or(|why| !why.contains(WORKER)),
+        "{other:?}"
+    );
+}
+
+/// Batch `b-1` of `spira` cut and brought to GREEN at version 3.
+fn green_batch(store: &LcStore) {
+    store.ok(&[
+        "create-bead",
+        "sp-a",
+        "--repo",
+        "spira",
+        "--submitted-tip",
+        "tip1",
+    ]);
+    let row: serde_json::Value =
+        serde_json::from_str(&store.ok(&["list", "--ids", "sp-a"])).unwrap();
+    let version = row[0]["version"].to_string().trim_matches('"').to_string();
+    let pass = r#"{"GatePass":{"tip":"tip1","gate_key":"k1"}}"#;
+    store.ok(&[
+        "event",
+        "bead",
+        "sp-a",
+        "--expect",
+        "SUBMITTED",
+        "--version",
+        &version,
+        "--actor",
+        "test",
+        "--kind",
+        pass,
+    ]);
+    store.ok(&[
+        "cut",
+        "b-1",
+        "--repo",
+        "spira",
+        "--head",
+        "H",
+        "--base",
+        "B",
+        "--members",
+        "sp-a:tip1",
+        "--actor",
+        "test",
+    ]);
+    for (expect, version, kind) in [
+        ("OPEN", "1", r#"{"CiStarted":{"run":"r1"}}"#),
+        ("CI_RUNNING", "2", r#""Green""#),
+    ] {
+        store.ok(&[
+            "event",
+            "batch",
+            "b-1",
+            "--expect",
+            expect,
+            "--version",
+            version,
+            "--actor",
+            "test",
+            "--kind",
+            kind,
+        ]);
+    }
+}
+
+fn step(version: u64) -> qs::Step {
+    qs::Step {
+        repo: "spira".into(),
+        batch: "b-1".into(),
+        version,
+        head: "M1".into(),
+        ..qs::Step::default()
+    }
+}
+
+fn lc(store: &LcStore) -> queue::real::RealLc {
+    queue::real::RealLc {
+        bin: None,
+        client: Some(spira_store::lc_call::LcClient::socket(store.socket())),
+    }
+}
+
+struct Recorded {
+    asked: std::sync::Mutex<Vec<String>>,
+}
+
+impl spira_store::lc_call::Transport for Recorded {
+    fn exchange(
+        &self,
+        argv: &[String],
+        _: Option<&str>,
+        _: std::time::Duration,
+    ) -> Result<spira_store::lc_call::Reply, String> {
+        self.asked.lock().unwrap().push(argv[0].clone());
+        let (code, out) = match argv[0].as_str() {
+            "show-batch" => (0, r#"{"state":"LANDED","version":"4"}"#),
+            _ => (2, "batch b-1 is LANDED, not GREEN"),
+        };
+        Ok(spira_store::lc_call::Reply {
+            code,
+            out: out.into(),
+            ..Default::default()
+        })
+    }
+}
+
+#[test_id(tww3781)]
+#[test]
+fn a_land_whose_record_already_shows_landed_is_settled_and_asks_the_store_to_land_only_once() {
+    let transport = std::sync::Arc::new(Recorded {
+        asked: Default::default(),
+    });
+    let lc = queue::real::RealLc {
+        bin: None,
+        client: Some(spira_store::lc_call::LcClient::over(
+            transport.clone(),
+            true,
+        )),
+    };
+    worker_git::queue_step::land_on(&lc, &step(3))
+        .expect("a land asked again after its answer was lost is settled");
+    let asked = transport.asked.lock().unwrap().clone();
+    assert_eq!(
+        asked.iter().filter(|a| *a == "land").count(),
+        1,
+        "{asked:?}"
+    );
+}
+
+#[test_id(tnw9wog)]
+#[test]
+fn a_land_the_store_refuses_and_its_record_does_not_show_landed_fails_naming_the_batch() {
+    let store = LcStore::serving("queue-step-land-refused");
+    green_batch(&store);
+    let why = worker_git::queue_step::land_on(&lc(&store), &step(9)).unwrap_err();
+    assert!(why.contains("b-1") && why.contains("refused"), "{why}");
+    assert!(!store.ok(&["show-batch", "b-1"]).contains("LANDED"));
+}

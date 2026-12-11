@@ -69,6 +69,9 @@ impl EffectRunner for Effects {
             }
             return said;
         }
+        if let Some(task) = runtime_host::pr_topics::topic_of(spec) {
+            return self.pr_topics.publish(task, &spec.input);
+        }
         if spec.name == deciders::forge_hook::FUNNEL_RETURNED {
             return self.funnel_returned();
         }
@@ -202,5 +205,29 @@ mod tests {
                 .unwrap();
             assert_eq!(e.watch_topics.get().is_some(), tracked, "{input}");
         }
+    }
+
+    #[test_id(tk1nfix)]
+    #[test]
+    fn a_pr_topic_publish_of_either_task_goes_to_the_schedulers_publisher_and_to_no_program() {
+        let programs = Arc::new(Hosts(Mutex::new(vec![])));
+        let asked = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let counted = asked.clone();
+        let e = Effects {
+            pr_topics: runtime_host::pr_topics::PrPublishers::dialing(
+                runtime_host::dial::Dial::new(move |_| {
+                    counted.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                    Err(spira_pub::PubError::Config("no broker".into()))
+                }),
+            ),
+            ..effects(&programs)
+        };
+        for name in ["queue.step.pr_topic", "publish.pr_topic"] {
+            let spec = EffectSpec::keyed(name, "k", "{}", 1_000);
+            let said = e.run("k", &spec).expect(name);
+            assert!(said.contains("not published"), "{name}: {said}");
+        }
+        assert_eq!(asked.load(std::sync::atomic::Ordering::SeqCst), 1);
+        assert!(programs.0.lock().unwrap().is_empty());
     }
 }

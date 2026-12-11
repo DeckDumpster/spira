@@ -1,0 +1,6 @@
+name = "queue.step"
+mode = "act"
+wakes = ["batches/", "lifecycle/"]
+reads = ["planning/", "readiness/"]
+effects = ["unit.facts", "queue.step.observe", "queue.step.forge_read", "queue.step.push", "queue.step.land", "store.call", "queue.step.pr_close", "queue.step.cancel_runs", "queue.step.rerun", "queue.step.judgement", "queue.step.eject", "queue.step.reconcile", "queue.step.sweep", "queue.step.notify", "queue.step.record", "watch.publish", "queue.step.pr_topic"]
+keys = ["SPIRA_QUEUE_CI_MAXSEC", "SPIRA_QUEUE_CI_IDLE_SEC", "SPIRA_QUEUE_INFRA_RETRIES", "SPIRA_QUEUE_LOCK_WAIT", "SPIRA_QUEUE_LOCK_STARVE_MAX", "SPIRA_QUEUE_CAPACITY_BACKOFF_MIN", "SPIRA_QUEUE_CAPACITY_BACKOFF_MAX", "SPIRA_BATCHER_ENABLE", "SPIRA_FORGE", "SPIRA_QUEUE_DIR", "SPIRA_MENDER_LABEL", "SPIRA_RED_TRACKER_LABEL", "SPIRA_INCIDENT_PRIORITY", "SPIRA_PUBLISH_RED_PRIORITY", "SPIRA_PUBLISH_RED_ESCALATE_AFTER", "SPIRA_MAIL_SESSION_MAILBOX", "SPIRA_LC_TIMEOUT"]

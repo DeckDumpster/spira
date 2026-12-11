@@ -61,7 +61,7 @@ pub struct Env {
     /// Whether the batch machine is served from the control store.
     pub batches_on_store: bool,
     /// What publish last read from each repo's forge, kept for the life of the program.
-    pub publish_kept: tasks_landing::publish::edge::Kept,
+    pub publish_kept: crate::publish::Kept,
     pub repo_map: PathBuf,
     pub home_repo: String,
     /// A mapped repository's checkout and landing ref, as steward-change reads them.
@@ -146,8 +146,8 @@ impl Env {
             }),
             raise_alarm: Box::new(edge::alarm),
             clear_alarm: Box::new(edge::clear),
-            registry: Box::new(tasks_landing::queue_step::edge::registry),
-            forge: Box::new(tasks_landing::queue_step::edge::forge_call),
+            registry: Box::new(crate::queue_step::registry),
+            forge: Box::new(crate::queue_step::forge_call),
             batches_on_store,
             publish_kept: Default::default(),
             alerted: crate::alerted::Alerted::new(world),
@@ -214,28 +214,9 @@ fn ask_delivery(lc: &LcClient, run_dir: &std::path::Path) -> Said {
     })
 }
 
-impl tasks_landing::Outside for Env {
-    fn run_dir(&self) -> &Path {
-        &self.run_dir
-    }
-
-    fn queue_dir(&self) -> &Path {
-        &self.queue_dir
-    }
-
-    fn lc_socket(&self) -> &Path {
-        &self.lc_socket
-    }
-
-    fn refs(&self) -> &spira_pub::refs::RefBus {
-        &self.refs
-    }
-
-    fn batches_on_store(&self) -> bool {
-        self.batches_on_store
-    }
-
-    fn start_unit(
+impl Env {
+    /// Starts one unit leg of `task`.
+    pub fn start_unit(
         &self,
         task: &str,
         key: &str,
@@ -246,15 +227,16 @@ impl tasks_landing::Outside for Env {
         edge::start_unit(self.units.as_deref(), task, key, argv, vars, cwd)
     }
 
-    fn publish_kept(&self) -> &tasks_landing::publish::edge::Kept {
+    pub fn publish_kept(&self) -> &crate::publish::Kept {
         &self.publish_kept
     }
 
-    fn registry(&self) -> Result<spira_config::repos::Registry, String> {
+    pub fn registry(&self) -> Result<spira_config::repos::Registry, String> {
         (self.registry)()
     }
 
-    fn forge(
+    /// One forge verb in `repo`.
+    pub fn forge(
         &self,
         repo: &Path,
         verb: &str,
@@ -264,18 +246,13 @@ impl tasks_landing::Outside for Env {
         (self.forge)(repo, verb, args, input)
     }
 
-    fn git(
+    /// One git command in `dir`: its stdout, or why it failed.
+    pub fn git(
         &self,
         dir: &Path,
         args: &[&str],
         deadline: std::time::Duration,
     ) -> Result<String, String> {
-        tasks_landing::queue_step::edge::git_through(
-            &*self.proc,
-            Path::new("git"),
-            dir,
-            args,
-            deadline,
-        )
+        crate::queue_step::git_through(&*self.proc, Path::new("git"), dir, args, deadline)
     }
 }

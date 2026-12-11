@@ -75,7 +75,7 @@ pub const TABLE: &[(&str, Runner)] = &[
         crate::deploy_verdict::pr_snapshot(
             &env.world,
             &env.forge,
-            &tasks_landing::unpublished::rev,
+            &crate::env::rev,
             input,
         )
     }),

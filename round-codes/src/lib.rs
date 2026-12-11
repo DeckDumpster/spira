@@ -65,3 +65,9 @@ pub struct Message {
 /// The command, run inside a checkout, that builds the image a round will ask for of it.
 pub const HAND_BUILD: &str =
     "cargo run -q --locked --release -p testenv -- container image --tree .";
+
+/// The close reason a landed member's bead carries (law-closed-is-not-landed).
+pub fn land_close_reason(sha: &str) -> String {
+    let shown = if sha.is_empty() { "unknown" } else { sha };
+    format!("OUTCOME: landed\nClosed by the landing pass: work landed at {shown} (law-closed-is-not-landed).\n")
+}

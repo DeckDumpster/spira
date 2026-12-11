@@ -37,7 +37,7 @@ use runtime_host::composition::Composition;
 use serde::Deserialize;
 use sim::doubles::Doubles;
 use spira_runtime::{groups, registrations, Effects, Settings};
-use tasks_landing::{publish as pb, queue_step as qs};
+use deciders::{publish as pb, queue_step as qs};
 use deciders::{sentinel_call as sc, sift};
 
 pub const REPO: &str = "spira";

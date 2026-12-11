@@ -6,7 +6,8 @@
 use std::collections::BTreeMap;
 
 use decider::{
-    Arg, Ask, Asked, Decider, Decision, Effect, Event, Input, Outcome as Answer, Request, Values,
+    Arg, Ask, Asked, Decider, Decision, Effect, Event, ForgeKind, Input, Outcome as Answer,
+    Request, Root, Row, Values, Watch,
 };
 use serde::{Deserialize, Serialize};
 pub use task_names::{Act, CUT_WANTED, PUBLISH_WANTED};
@@ -45,7 +46,6 @@ pub const JUDGEMENT: &str = "queue.step.judgement";
 pub const EJECT: &str = "queue.step.eject";
 pub const RECONCILE: &str = "queue.step.reconcile";
 pub const SWEEP: &str = "queue.step.sweep";
-pub const FILE_BUG: &str = "queue.step.file_bug";
 pub const NOTIFY: &str = "queue.step.notify";
 pub const RECORD: &str = "queue.step.record";
 /// Publishes `pr/<repo>/<n>` for a batch PR this task read, stamped `queue.step`.
@@ -72,7 +72,6 @@ pub const ACTS: &[(&str, u64)] = &[
     (EJECT, 10_000),
     (RECONCILE, 10_000),
     (SWEEP, 10_000),
-    (FILE_BUG, 10_000),
     (NOTIFY, 5_000),
     (RECORD, 2_000),
     (PR_TOPIC, 10_000),
@@ -87,7 +86,7 @@ pub const EFFECTS: &[&str] = &[
     FORGE_READ,
     PUSH,
     LAND,
-    CLOSE_BEAD,
+    decider::STORE_CALL,
     PR_CLOSE,
     CANCEL_RUNS,
     RERUN,
@@ -95,7 +94,6 @@ pub const EFFECTS: &[&str] = &[
     EJECT,
     RECONCILE,
     SWEEP,
-    FILE_BUG,
     NOTIFY,
     RECORD,
     WATCH_PUBLISH,
@@ -158,7 +156,20 @@ pub enum Flip {
     Judged,
 }
 
-/// The forge reads for one open batch; `forge` is a verb and its args to the verb's stdout.
+/// The waits a carried body holds, one per waiting repository with its name; a body that does not
+/// parse is an error naming why.
+pub fn waits(body: &str) -> Result<Vec<(String, Waiting)>, String> {
+    let carry: Carry = if body.is_empty() {
+        Carry::default()
+    } else {
+        serde_json::from_str(body).map_err(|e| e.to_string())?
+    };
+    Ok(carry
+        .repos
+        .into_iter()
+        .filter_map(|(repo, rc)| Some((repo, rc.waiting?)))
+        .collect())
+}
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PublishRec {
@@ -426,7 +437,7 @@ pub struct Step {
     pub members: Vec<String>,
     #[serde(default)]
     pub bead: String,
-    /// RECORD's file under `queue/<repo>/`, NOTIFY's subject, FILE_BUG's title.
+    /// RECORD's file under `queue/<repo>/`, NOTIFY's subject.
     #[serde(default)]
     pub subject: String,
     #[serde(default)]
@@ -1503,6 +1514,8 @@ fn effects_of(acts: Vec<Act>) -> Vec<Effect> {
             );
         } else if a.effect == WATCH_PUBLISH {
             out.extend(serde_json::from_str(&a.input).ok().map(Effect::Publish));
+        } else if a.effect == CLOSE_BEAD {
+            out.extend(close_call(&a));
         } else {
             out.push(Effect::Request(Request {
                 deadline_ms: deadline_of(&a.effect),
@@ -1513,6 +1526,18 @@ fn effects_of(acts: Vec<Act>) -> Vec<Effect> {
         }
     }
     out
+}
+
+/// A landed member's bead closed with the landing's reason, as the store call the scheduler runs
+/// under this task's name.
+fn close_call(a: &Act) -> Option<Effect> {
+    let s: Step = serde_json::from_str(&a.input).ok()?;
+    Some(Effect::Request(Request::store_call_with_body(
+        &a.key,
+        &["close", &s.bead, "--reason-file", "-", "--actor", NAME],
+        &round_codes::land_close_reason(&s.head),
+        deadline_of(CLOSE_BEAD),
+    )))
 }
 
 fn earliest(a: Option<u64>, b: Option<u64>) -> Option<u64> {
@@ -1711,6 +1736,12 @@ impl Decide {
                 _ => self.unchanged(input, None),
             };
         }
+        if name == decider::STORE_CALL {
+            return self.unchanged(
+                input,
+                earliest(next_due(input.carried, input.now_ms), retry),
+            );
+        }
         if name == WATCH_PUBLISH {
             let again = lost
                 .then(|| serde_json::from_str::<conditions::Change>(&asked.input).ok())
@@ -1764,7 +1795,20 @@ impl Decide {
 impl Decider for Decide {
     type State = Carry;
     type Config = Config;
+    const ROWS: &'static [Row] = &[Row::Map("repos"), Row::Field("watch")];
+    const WATCHES: &'static [Watch] = &[
+        Watch::UnderTo(Root::Run, "", 0),
+        Watch::UnderTo(Root::Run, "stack-conflict", 0),
+        Watch::RepoMap,
+        Watch::EachRepo(Root::Queue, ""),
+    ];
+    const TOPICS: &'static [&'static str] = &["ref/@land", "world/state", "stop/#"];
+    const FORGE: &'static [ForgeKind] = &[ForgeKind::Check, ForgeKind::PullRequest];
     const HEARS: &'static [&'static str] = &[SETTLE_WANTED, UNIT_RAN];
+
+    fn min_gap_ms(_: &Config) -> u64 {
+        CADENCE_MS
+    }
 
     fn configure(values: &Values) -> Result<Config, String> {
         let pinned = KEYS

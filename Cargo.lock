@@ -2807,7 +2807,6 @@ dependencies = [
  "system-paths",
  "task-declaration",
  "task-kernel",
- "tasks-landing",
  "tasks-sweeps",
  "tasks-watch",
  "testkit",
@@ -2838,7 +2837,6 @@ dependencies = [
  "spira-runtime",
  "spira-test-id",
  "task-kernel",
- "tasks-landing",
  "test-registry",
  "testkit",
  "toml",
@@ -3132,32 +3130,6 @@ name = "task-names"
 version = "0.1.0"
 dependencies = [
  "serde",
-]
-
-[[package]]
-name = "tasks-landing"
-version = "0.1.0"
-dependencies = [
- "bead",
- "decider",
- "deciders",
- "forge",
- "hel",
- "landing-pass",
- "mail",
- "queue",
- "runtime",
- "runtime-host",
- "serde",
- "serde_json",
- "spira-config",
- "spira-pub",
- "spira-store",
- "spira-test-id",
- "store-view",
- "task-declaration",
- "task-kernel",
- "testkit",
 ]
 
 [[package]]
@@ -4037,6 +4009,7 @@ dependencies = [
  "forge",
  "gate",
  "gate-worker",
+ "hel",
  "incident",
  "install",
  "landing-pass",
@@ -4060,7 +4033,6 @@ dependencies = [
  "spira-world",
  "store-view",
  "task-kernel",
- "tasks-landing",
  "tasks-sweeps",
  "tasks-watch",
  "testenv",
@@ -4087,7 +4059,6 @@ dependencies = [
  "spira-store",
  "spira-test-id",
  "task-kernel",
- "tasks-landing",
  "tasks-watch",
  "testkit",
  "toml",

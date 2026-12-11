@@ -3,7 +3,6 @@
 
 pub mod cockpit;
 pub mod issues;
-pub mod landing;
 pub mod pressure;
 pub mod sweeps;
 pub mod watch;

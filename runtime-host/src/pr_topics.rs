@@ -38,6 +38,12 @@ pub fn tracked_in(spec: &runtime::event::EffectSpec) -> Option<(&str, Topics)> {
     Some((task, carried.tracked))
 }
 
+/// The task a pull-request topic publish is of, when `spec` is one: the scheduler's publisher
+/// holds the connection, so the publish is made here, whichever task asks.
+pub fn topic_of(spec: &runtime::event::EffectSpec) -> Option<&str> {
+    spec.name.strip_suffix(".pr_topic")
+}
+
 /// The publisher of every task's pr/# topics: the topics each task holds open are what a
 /// reconnect says again.
 pub struct PrTopics {

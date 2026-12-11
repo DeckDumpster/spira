@@ -32,7 +32,7 @@ fn leg_of(input: &str, effect: &str) -> Result<Leg, String> {
 /// state, whether its content is already on the base, whether it is behind, and whether a live
 /// dwarf still holds it. A branch whose bead `input` says is not handed on is read for its pull
 /// request's state alone: nothing else about it is decided.
-pub fn observe<E: crate::Outside>(e: &E, input: &str) -> Result<String, String> {
+pub fn observe(e: &crate::env::Env, input: &str) -> Result<String, String> {
     let asked: ObserveIn =
         serde_json::from_str(input).map_err(|e| format!("{OBSERVE}: bad input: {e}"))?;
     let enabled = spira_config::process::cfg("SPIRA_BATCHER_FORGE_ENABLE")?;
@@ -87,7 +87,7 @@ pub fn observe<E: crate::Outside>(e: &E, input: &str) -> Result<String, String> 
             landref: landref.clone(),
             ..Leg::default()
         };
-        let _ = fetch(e.refs(), &serde_json::to_string(&leg).unwrap_or_default());
+        let _ = fetch(&e.refs, &serde_json::to_string(&leg).unwrap_or_default());
         let base_sha = spira_config::git_refs::sha_of(std::path::Path::new(&path), &base_fq)
             .or_else(|| git(&path, &["rev-parse", "--verify", "--quiet", &base_fq], 10))
             .unwrap_or_default();
@@ -131,8 +131,8 @@ pub fn observe<E: crate::Outside>(e: &E, input: &str) -> Result<String, String> 
 }
 
 /// One branch's facts; `handed` is whether its bead may be handed on.
-fn branch<E: crate::Outside>(
-    e: &E,
+fn branch(
+    e: &crate::env::Env,
     path: &str,
     base_fq: &str,
     br: String,
@@ -165,7 +165,7 @@ fn branch<E: crate::Outside>(
         } else {
             None
         },
-        holder_alive: handed && hel::reap::holder_alive(e.run_dir(), id),
+        holder_alive: handed && hel::reap::holder_alive(&e.run_dir, id),
         br,
         tip,
         pr_state,
@@ -206,7 +206,7 @@ pub fn fetch(refs: &spira_pub::refs::RefBus, input: &str) -> Result<String, Stri
     let remote = spira_config::repos::ref_remote(&leg.landref, Some(&leg.path))
         .unwrap_or_else(|| "origin".into());
     let run = || git(&leg.path, &["fetch", "--quiet", &remote], 55);
-    crate::queue_step::edge::fetching(
+    crate::queue_step::fetching(
         refs,
         &leg.repo,
         std::path::Path::new(&leg.path),
@@ -329,13 +329,13 @@ pub fn reopen(input: &str) -> Result<String, String> {
 }
 
 /// `spira_event <kind> <id> <title> <detail>`: `bead::event::emit`, in this process.
-pub fn event<E: crate::Outside>(e: &E, input: &str) -> Result<String, String> {
+pub fn event(e: &crate::env::Env, input: &str) -> Result<String, String> {
     let leg = leg_of(input, EVENT)?;
     let now = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |d| d.as_secs() as i64);
     bead::event::emit(
-        e.run_dir(),
+        &e.run_dir,
         3_600,
         now,
         &leg.cause,
@@ -445,7 +445,7 @@ pub fn force_push(refs: &spira_pub::refs::RefBus, input: &str) -> Result<String,
             55,
         )
     };
-    match crate::queue_step::edge::fetching(
+    match crate::queue_step::fetching(
         refs,
         &leg.repo,
         std::path::Path::new(&leg.path),

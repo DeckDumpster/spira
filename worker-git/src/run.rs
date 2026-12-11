@@ -2,16 +2,15 @@
 //! in-runner refusals it made there.
 
 use crate::steward_change;
-use deciders::{batcher_forge as bf, batcher_local as bl, watch_throughput, watch_transitions};
+use deciders::{batcher_forge as bf, batcher_local as bl, publish as pb, queue_step as qs, watch_throughput, watch_transitions};
 use runtime::event::EffectSpec;
-use tasks_landing::{landing, publish as pb, queue_step as qs};
 use tasks_sweeps::roundvm_section;
 use tasks_watch::watch_skew;
 
 use crate::batcher_forge as forge;
 use crate::batcher_local as local;
 use crate::env::Env;
-use crate::{gate_worker, sift};
+use crate::{gate_worker, landing, publish as publish_edge, queue_step as step_edge, sift};
 
 /// One effect's runner: the environment and the request's input in, the reply out.
 pub type Runner = fn(&Env, &str) -> Result<String, String>;
@@ -191,70 +190,73 @@ pub const TABLE: &[(&str, Runner)] = &[
         landing::pr_automerge(input)
     }),
     (pb::OBSERVE, |env, input| {
-        publish(env, pb::OBSERVE, input, pb::edge::observe)
+        publish(env, pb::OBSERVE, input, publish_edge::observe)
     }),
     (pb::PUSH_BRANCH, |env, input| {
-        publish(env, pb::PUSH_BRANCH, input, pb::edge::push_branch)
+        publish(env, pb::PUSH_BRANCH, input, publish_edge::push_branch)
     }),
     (pb::PUSH_FORGE, |env, input| {
-        publish(env, pb::PUSH_FORGE, input, pb::edge::push_forge)
+        publish(env, pb::PUSH_FORGE, input, publish_edge::push_forge)
     }),
     (pb::PR_CREATE, |env, input| {
-        publish(env, pb::PR_CREATE, input, pb::edge::pr_create)
+        publish(env, pb::PR_CREATE, input, publish_edge::pr_create)
     }),
     (pb::PR_CLOSE, |env, input| {
-        publish(env, pb::PR_CLOSE, input, pb::edge::pr_close)
+        publish(env, pb::PR_CLOSE, input, publish_edge::pr_close)
     }),
     (pb::CANCEL_RUNS, |env, input| {
-        publish(env, pb::CANCEL_RUNS, input, pb::edge::cancel_runs)
+        publish(env, pb::CANCEL_RUNS, input, publish_edge::cancel_runs)
     }),
     (pb::RETIRE, |env, input| {
-        publish(env, pb::RETIRE, input, pb::edge::retire)
+        publish(env, pb::RETIRE, input, publish_edge::retire)
     }),
     (pb::RERUN, |env, input| {
-        publish(env, pb::RERUN, input, pb::edge::rerun)
+        publish(env, pb::RERUN, input, publish_edge::rerun)
     }),
     (pb::RECORD, |env, input| {
-        publish(env, pb::RECORD, input, pb::edge::record)
+        publish(env, pb::RECORD, input, publish_edge::record)
     }),
     (pb::SETTLE, |env, input| {
-        publish(env, pb::SETTLE, input, pb::edge::settle)
+        publish(env, pb::SETTLE, input, publish_edge::settle)
     }),
     (pb::START_CI, |env, input| {
-        publish(env, pb::START_CI, input, pb::edge::start_ci)
+        publish(env, pb::START_CI, input, publish_edge::start_ci)
     }),
     (qs::OBSERVE, |env, input| {
-        step(env, qs::OBSERVE, input, qs::edge::observe)
+        step(env, qs::OBSERVE, input, step_edge::observe)
     }),
     (qs::FORGE_READ, |env, input| {
-        step(env, qs::FORGE_READ, input, qs::edge::forge_read)
+        step(env, qs::FORGE_READ, input, step_edge::forge_read)
     }),
     (qs::PUSH, |env, input| {
-        step(env, qs::PUSH, input, qs::edge::push)
+        step(env, qs::PUSH, input, step_edge::push)
+    }),
+    (qs::LAND, |env, input| {
+        step(env, qs::LAND, input, step_edge::land)
     }),
     (qs::PR_CLOSE, |env, input| {
-        step(env, qs::PR_CLOSE, input, qs::edge::pr_close)
+        step(env, qs::PR_CLOSE, input, step_edge::pr_close)
     }),
     (qs::CANCEL_RUNS, |env, input| {
-        step(env, qs::CANCEL_RUNS, input, qs::edge::cancel_runs)
+        step(env, qs::CANCEL_RUNS, input, step_edge::cancel_runs)
     }),
     (qs::RERUN, |env, input| {
-        step(env, qs::RERUN, input, qs::edge::rerun)
+        step(env, qs::RERUN, input, step_edge::rerun)
     }),
     (qs::JUDGEMENT, |env, input| {
-        step(env, qs::JUDGEMENT, input, qs::edge::judgement)
+        step(env, qs::JUDGEMENT, input, step_edge::judgement)
     }),
     (qs::EJECT, |env, input| {
-        step(env, qs::EJECT, input, qs::edge::eject)
+        step(env, qs::EJECT, input, step_edge::eject)
     }),
     (qs::RECONCILE, |env, input| {
-        step(env, qs::RECONCILE, input, qs::edge::reconcile)
+        step(env, qs::RECONCILE, input, step_edge::reconcile)
     }),
     (qs::SWEEP, |env, input| {
-        step(env, qs::SWEEP, input, qs::edge::sweep)
+        step(env, qs::SWEEP, input, step_edge::sweep)
     }),
     (qs::RECORD, |env, input| {
-        step(env, qs::RECORD, input, qs::edge::record)
+        step(env, qs::RECORD, input, step_edge::record)
     }),
     (watch_skew::OBSERVE, |_, _| watch_skew::observe()),
     (watch_skew::REFRESH, |_, input| watch_skew::refresh(input)),
@@ -719,7 +721,7 @@ pub(crate) mod tests {
         assert!(pushed.lock().unwrap().is_empty(), "a look merges nothing");
         let said = run(&env, pb::SETTLE, &phase(pb::MERGE)).unwrap();
 
-        let settled: pb::edge::Settled = serde_json::from_str(&said).unwrap();
+        let settled: pb::Settled = serde_json::from_str(&said).unwrap();
         assert!(settled.settled && settled.why.is_empty(), "{said}");
         assert_eq!(
             *pushed.lock().unwrap(),
@@ -1204,7 +1206,7 @@ pub(crate) mod tests {
                 sift::OBSERVE => serde_json::from_str::<sift::Snapshot>(&a).map(drop),
                 landing::OBSERVE => serde_json::from_str::<landing::Snapshot>(&a).map(drop),
                 pb::OBSERVE => serde_json::from_str::<pb::Snapshot>(&a).map(drop),
-                pb::SETTLE => serde_json::from_str::<pb::edge::Settled>(&a).map(drop),
+                pb::SETTLE => serde_json::from_str::<pb::Settled>(&a).map(drop),
                 qs::OBSERVE => serde_json::from_str::<qs::Snapshot>(&a).map(drop),
                 qs::FORGE_READ => serde_json::from_str::<qs::ForgeAnswer>(&a).map(drop),
                 _ => serde_json::from_str::<serde_json::Value>(&a).map(drop),

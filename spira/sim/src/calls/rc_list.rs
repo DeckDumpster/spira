@@ -39,7 +39,7 @@ fn rc_list(at: &Asked, body: &str) -> Result<String, String> {
                     .into(),
             );
             if r.forge {
-                round.insert(tasks_landing::queue_step::FORGE_PHASE.into(), "open".into());
+                round.insert(deciders::queue_step::FORGE_PHASE.into(), "open".into());
                 if let Some(pr) = r.pr {
                     round.insert("pr".into(), pr.to_string().into());
                 }
