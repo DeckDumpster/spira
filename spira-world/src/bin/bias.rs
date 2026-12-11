@@ -4,7 +4,7 @@
 use spira_store::lc_call::LcClient;
 use spira_world::bias::{self, Cmd};
 
-fn run(args: &[String]) -> Result<Vec<String>, (i32, String)> {
+fn run(args: &[String]) -> Result<Vec<String>, bias::Failed> {
     let cmd = bias::parse(args).map_err(|e| (64, e))?;
     let client = LcClient::configured().map_err(|e| (1, e))?;
     let actor = spira_store::lc_call::session_actor();
@@ -13,7 +13,6 @@ fn run(args: &[String]) -> Result<Vec<String>, (i32, String)> {
         Cmd::Set(rules) => bias::set(&client, &rules, &actor).and_then(|()| bias::show(&client)),
         Cmd::Clear => bias::clear(&client, &actor).map(|()| vec!["no bias".into()]),
     }
-    .map_err(|e| (1, e))
 }
 
 fn main() {

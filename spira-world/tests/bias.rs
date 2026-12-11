@@ -169,6 +169,6 @@ fn set_refuses_a_flag_naming_the_setter_and_records_the_sessions_own_identity() 
 fn a_malformed_rule_is_refused_by_name_with_the_store_exit() {
     let r = Rig::new("bias-refuse");
     let (code, _, err) = r.bias(None, &["set", "issue:spira"]);
-    assert_eq!(code, 1);
+    assert_eq!(code, 3, "the store's refusal exit");
     assert!(err.contains("issue:spira"), "{err}");
 }

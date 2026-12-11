@@ -41,29 +41,32 @@ pub fn render(bias: Option<&Bias>) -> Vec<String> {
     lines
 }
 
-fn ask(client: &LcClient, argv: &[&str]) -> Result<String, String> {
-    let reply = client.call(argv).map_err(|e| e.to_string())?;
+/// Why a call failed, with the exit code the program ends on: the store's own for a refusal.
+pub type Failed = (i32, String);
+
+fn ask(client: &LcClient, argv: &[&str]) -> Result<String, Failed> {
+    let reply = client.call(argv).map_err(|e| (1, e.to_string()))?;
     if reply.code != 0 {
-        return Err(reply.text().to_string());
+        return Err((reply.code, reply.text().to_string()));
     }
     Ok(reply.out.trim().to_string())
 }
 
-pub fn show(client: &LcClient) -> Result<Vec<String>, String> {
+pub fn show(client: &LcClient) -> Result<Vec<String>, Failed> {
     let out = ask(client, &["bias", "show"])?;
     let bias: Option<Bias> =
-        serde_json::from_str(&out).map_err(|e| format!("spira-lc answered no JSON: {e}"))?;
+        serde_json::from_str(&out).map_err(|e| (1, format!("spira-lc answered no JSON: {e}")))?;
     Ok(render(bias.as_ref()))
 }
 
-pub fn set(client: &LcClient, rules: &[String], actor: &str) -> Result<(), String> {
+pub fn set(client: &LcClient, rules: &[String], actor: &str) -> Result<(), Failed> {
     let mut argv = vec!["bias", "set"];
     argv.extend(rules.iter().map(String::as_str));
     argv.extend(["--actor", actor]);
     ask(client, &argv).map(drop)
 }
 
-pub fn clear(client: &LcClient, actor: &str) -> Result<(), String> {
+pub fn clear(client: &LcClient, actor: &str) -> Result<(), Failed> {
     ask(client, &["bias", "clear", "--actor", actor]).map(drop)
 }
 

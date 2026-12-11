@@ -150,3 +150,31 @@ fn a_set_without_its_actor_is_cannot_tell_and_writes_nothing() {
     assert_eq!(code, crate::CANNOT_TELL);
     assert!(r.ok(&["bias", "show"]).is_null());
 }
+
+#[test_id(td14pfy)]
+#[test]
+fn a_bias_row_changes_nothing_the_claimable_answer_says() {
+    let r = Rig::new();
+    assert_eq!(
+        r.call(&["create-bead", "sp-a", "--ready", "--repo", "harness"])
+            .0,
+        0
+    );
+    let claimable = || {
+        let call = Call {
+            now: 1_000,
+            request: "t/claimable",
+            inputs: &claimable::FIXED,
+        };
+        claimable::run(
+            &r.store,
+            &["claimable".to_string()],
+            &claimable::FIXED,
+            &call,
+        )
+    };
+    let without = claimable();
+    assert_eq!(without.0, 0, "{}", without.1);
+    r.ok(&["bias", "set", "epic:sp-a", "label:x", "--actor", "op"]);
+    assert_eq!(claimable(), without);
+}
