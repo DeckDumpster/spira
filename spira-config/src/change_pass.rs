@@ -39,7 +39,7 @@ pub struct Selection {
     pub screens: Vec<ChangedScreen>,
 }
 
-fn under(listed: &str, changed: &str) -> bool {
+pub(crate) fn under(listed: &str, changed: &str) -> bool {
     let dir = listed.trim_end_matches('/');
     changed == dir
         || changed
@@ -85,10 +85,31 @@ pub fn selects(
 /// The file in a checkout's git directory that holds the surfaces open amendments name.
 pub const COVER_FILE: &str = "spira-amendment-cover";
 
+/// The git directory shared by `checkout` and its linked worktrees.
+fn common_git_dir(checkout: &Path) -> PathBuf {
+    let dot = checkout.join(".git");
+    let Ok(pointer) = std::fs::read_to_string(&dot) else {
+        return dot;
+    };
+    let linked = pointer.trim().strip_prefix("gitdir:").map(str::trim);
+    match linked.map(Path::new) {
+        Some(dir)
+            if dir
+                .parent()
+                .and_then(Path::file_name)
+                .is_some_and(|n| n == "worktrees") =>
+        {
+            dir.ancestors().nth(2).map_or(dot, Path::to_path_buf)
+        }
+        Some(dir) => dir.to_path_buf(),
+        None => dot,
+    }
+}
+
 /// The surfaces named in `checkout`'s open amendments, one path to a line. A file that cannot be
 /// read names none: the cover only adds passes, so a lost one costs the interim cover, not a landing.
 pub fn covered(checkout: &Path) -> Vec<String> {
-    std::fs::read_to_string(checkout.join(".git").join(COVER_FILE))
+    std::fs::read_to_string(common_git_dir(checkout).join(COVER_FILE))
         .map(|t| {
             t.lines()
                 .filter(|l| !l.is_empty())
@@ -100,7 +121,7 @@ pub fn covered(checkout: &Path) -> Vec<String> {
 
 /// Keeps `paths` as the surfaces `checkout`'s open amendments name.
 pub fn keep_covered(checkout: &Path, paths: &[String]) -> Result<(), String> {
-    let file = checkout.join(".git").join(COVER_FILE);
+    let file = common_git_dir(checkout).join(COVER_FILE);
     let tmp = file.with_extension("tmp");
     let text: String = paths.iter().map(|p| format!("{p}\n")).collect();
     std::fs::write(&tmp, text)
@@ -394,5 +415,24 @@ mod tests {
         assert_eq!(covered(dir.path()), ["web/a.rs", "web/b/"]);
         keep_covered(dir.path(), &[]).unwrap();
         assert!(covered(dir.path()).is_empty());
+    }
+
+    #[test_id(tl8w2xf)]
+    #[test]
+    fn a_linked_worktree_keeps_and_reads_the_cover_in_the_shared_git_directory() {
+        let main = testkit::TempDir::new("cover-main");
+        std::fs::create_dir_all(main.path().join(".git/worktrees/w")).unwrap();
+        let linked = testkit::TempDir::new("cover-linked");
+        std::fs::write(
+            linked.path().join(".git"),
+            format!(
+                "gitdir: {}\n",
+                main.path().join(".git/worktrees/w").display()
+            ),
+        )
+        .unwrap();
+        keep_covered(linked.path(), &changed(&["web/a.rs"])).unwrap();
+        assert_eq!(covered(main.path()), ["web/a.rs"]);
+        assert_eq!(covered(linked.path()), ["web/a.rs"]);
     }
 }

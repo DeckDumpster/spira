@@ -341,10 +341,16 @@ fn judge(section: &Section, faults: &mut Vec<Fault>) {
 
 /// `text` with `entry` as the last item under Rulings; `None` with no such section.
 pub fn with_ruling(text: &str, entry: &str) -> Option<String> {
+    with_entry(text, "Rulings", entry)
+}
+
+/// `text` with `entry` as the last item under `section`, a lone `none` there struck; `None` with
+/// no such section.
+pub fn with_entry(text: &str, section: &str, entry: &str) -> Option<String> {
     let mut lines: Vec<&str> = text.lines().collect();
     let head = lines.iter().position(|l| {
         l.strip_prefix("## ")
-            .is_some_and(|t| t.trim().eq_ignore_ascii_case("Rulings"))
+            .is_some_and(|t| t.trim().eq_ignore_ascii_case(section))
     })?;
     let end = lines[head + 1..]
         .iter()

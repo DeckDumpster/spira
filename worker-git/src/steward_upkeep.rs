@@ -263,7 +263,7 @@ impl Looking<'_> {
             .flat_map(|c| [Some(c.path.clone()), c.from.clone()])
             .flatten()
             .collect();
-        let judge = brief_upkeep::rulings_to_judge(&brief, &touched);
+        found.extend(brief_upkeep::ruling_amendments(&brief, &touched));
 
         let (made, asks) = (self.made()?, self.open_asks()?);
         let mut open: Vec<Open> = Vec::new();
@@ -293,7 +293,6 @@ impl Looking<'_> {
             head,
             items: ids,
             amendments,
-            judge,
             open,
             broken,
             covers: covers.into_iter().collect(),
@@ -405,6 +404,12 @@ fn amend(repo: &str, head: &str, item: &str, a: &Amendment, at: &Looking) -> Res
     };
     let json = serde_json::to_string(&message).map_err(|e| e.to_string())?;
     let ask = (at.send)(&json)?;
+    record(at, item, &ask, repo, a)
+}
+
+/// Marks `a` as handed to `by`, an ask or a session, so a later landing that sees the same fault
+/// does not hand it over again.
+fn record(at: &Looking, item: &str, by: &str, repo: &str, a: &Amendment) -> Result<(), String> {
     let covers = if a.covers.is_empty() {
         "-".to_string()
     } else {
@@ -414,7 +419,7 @@ fn amend(repo: &str, head: &str, item: &str, a: &Amendment, at: &Looking) -> Res
         at,
         item,
         STEWARD_AMENDMENT.as_str(),
-        &format!("{ask} {repo} {} {covers}", a.key),
+        &format!("{by} {repo} {} {covers}", a.key),
     )
 }
 
@@ -424,13 +429,12 @@ fn session(pass: &Pass, at: &Looking) -> Result<(), String> {
     if change_pass::at(&at.facts_of(&item)?, STEWARD_PASS, &marker).is_some() {
         return Ok(());
     }
-    let mut judge: Vec<String> = pass.judge.clone();
-    judge.extend(
-        pass.amendments
-            .iter()
-            .filter(|a| a.text.is_none())
-            .map(|a| format!("{}: {}", a.subject, a.why)),
-    );
+    let judge: Vec<String> = pass
+        .amendments
+        .iter()
+        .filter(|a| a.text.is_none())
+        .map(|a| format!("{}: {}", a.subject, a.why))
+        .collect();
     let body = upkeep_body(&pass.repo, &pass.head, pass.ready_secs, &judge);
     let short: String = pass.head.chars().take(10).collect();
     let title = format!("Steward upkeep: {} {short}", pass.repo);
@@ -448,7 +452,11 @@ fn session(pass: &Pass, at: &Looking) -> Result<(), String> {
         .map(str::trim)
         .find(|l| !l.is_empty())
         .ok_or("work file printed no id")?;
-    fact(at, &item, STEWARD_PASS.as_str(), &format!("{marker} {id}"))
+    fact(at, &item, STEWARD_PASS.as_str(), &format!("{marker} {id}"))?;
+    for a in pass.amendments.iter().filter(|a| a.text.is_none()) {
+        record(at, &item, &id, &pass.repo, a)?;
+    }
+    Ok(())
 }
 
 impl Looking<'_> {
@@ -707,10 +715,7 @@ mod tests {
         testkit::git(&dir, &["commit", "-qam", "edit"]);
         let snap = observed(&dir, &["sp-one"], &[("app", &base)]);
         let pass = &snap.passes[0];
-        assert!(
-            pass.amendments.is_empty() && pass.judge.is_empty() && pass.broken == 0,
-            "{pass:?}"
-        );
+        assert!(pass.amendments.is_empty() && pass.broken == 0, "{pass:?}");
         assert_eq!(
             deciders::steward_upkeep::actions(pass).len(),
             1,

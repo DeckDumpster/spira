@@ -116,10 +116,9 @@ pub struct Pass {
     pub head: String,
     /// The landed items this pass covers; the first carries the amendments' facts.
     pub items: Vec<String>,
-    /// The faults not yet asked: each amendment whose key is not open.
+    /// The faults not yet handed over: each amendment whose key is not known. Those with no text
+    /// are the steward's to judge.
     pub amendments: Vec<Amendment>,
-    /// What is left to judge: rulings, and faults that carry no text.
-    pub judge: Vec<String>,
     /// The amendments open before this pass.
     pub open: Vec<Open>,
     /// Pointers of the brief that do not resolve at `head`.
@@ -184,8 +183,7 @@ pub fn actions(pass: &Pass) -> Vec<Action> {
             amendment: a.clone(),
         })
         .collect();
-    let undecided = pass.amendments.iter().filter(|a| a.text.is_none()).count();
-    if undecided > 0 || !pass.judge.is_empty() {
+    if pass.amendments.iter().any(|a| a.text.is_none()) {
         out.push(Action::Session(pass.clone()));
     }
     out.push(Action::Settle(pass.clone()));

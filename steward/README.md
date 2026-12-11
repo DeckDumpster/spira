@@ -12,7 +12,7 @@ backticked file path it names present in that tree. A failure exits 1 and prints
 | Surfaces | names, in backticks, the path that serves it and its siblings |
 | Conventions | states the rule, then `example: ` a canonical path and `code: ` the shared code path |
 | Rulings | carries a `YYYY-MM-DD` date and the operator's words in quotes |
-| Known departures | names an item id, or reads `accepted, because ...` |
+| Known departures | names an item id, or reads `accepted, because ...`; it may add `still: `text` in `path`` (the departure stands while that text is in that file), which upkeep reads as the departure's own check |
 
 `steward look <repo> <branch>[@<commit>] <screen>...` captures the named screens of `spira/<id>`'s tip,
 or of the commit named (a landed one, its branch gone), through

@@ -118,8 +118,46 @@ fn a_landing_in_each_land_mode_starts_one_upkeep_pass_and_the_item_is_landed_whi
             "{id}: no ask was filed while the pass is pending"
         );
     }
+    let read = Landed {
+        store: StoreFacts {
+            lc_socket: store.socket().to_path_buf(),
+            bound: FETCH_BOUND,
+        },
+        landed: landed.clone(),
+    }
+    .fetch(
+        "steward-upkeep",
+        &[Ask::read(
+            "states",
+            ["list", "--bare", "--ids", &MODES.join(",")]
+                .map(decider::Arg::text)
+                .to_vec(),
+        )],
+    )
+    .expect("the engine's reads answer");
+    let rows: Vec<serde_json::Value> =
+        serde_json::from_str(read.read("states").unwrap()).expect("the states read is json");
+    for id in MODES {
+        let row = rows.iter().find(|r| r["bead_id"] == id).expect("the row is read");
+        assert_eq!(row["state"], "LANDED", "{id} is landed while its pass is pending");
+    }
     let passes = observed(&rig).len();
     assert!(passes >= MODES.len(), "each landing started a pass: {passes}");
+}
+
+#[test_id(tf6n2dz)]
+#[test]
+fn no_landing_path_depends_on_the_scheduler_task_that_does_the_upkeep() {
+    for krate in ["queue", "landing-pass", "batcher-cut", "gate", "round-vm"] {
+        let manifest = testkit::manifest_dir().join("..").join(krate).join("Cargo.toml");
+        let text = std::fs::read_to_string(&manifest).unwrap_or_default();
+        for dep in ["deciders", "worker-git"] {
+            assert!(
+                !text.lines().any(|l| l.trim_start().starts_with(&format!("{dep} "))),
+                "{krate} depends on {dep}, which hosts the upkeep a landing must not wait on"
+            );
+        }
+    }
 }
 
 #[test_id(tz4k8vq)]
@@ -130,6 +168,70 @@ fn the_directory_alone_declares_the_two_requests_the_lifecycle_wake_and_no_perio
     assert_eq!(declared.effects, [su::OBSERVE, su::ACT]);
     assert_eq!(declared.wakes, ["lifecycle/"]);
     assert_eq!(declared.period, None, "a task runs on a cause, not on a period");
+}
+
+/// The acts the decider asks for when the observe answers `pass` for the one landed item.
+fn acts_for(pass: su::Pass) -> Vec<su::Action> {
+    let store = LcStore::serving("steward-upkeep-pass");
+    store.ok(&["create-bead", "sp-one", "--repo", "spira", "--ready"]);
+    let landed = Arc::new(Mutex::new(vec!["sp-one".to_string()]));
+    let answer = serde_json::to_string(&su::Snapshot {
+        passes: vec![pass],
+        ..su::Snapshot::default()
+    })
+    .unwrap();
+    let (mut rig, stream, tick) = rig(&store, landed, move |_| Ok(answer.clone()));
+    rig.tick(stream, tick.clone()).expect("the first turn reads the head");
+    moved(&store, "sp-one");
+    rig.tick(stream, tick).expect("a turn reads what moved");
+    rig.advance(su::CADENCE_MS).expect("the moved item's state is read");
+    rig.requested()
+        .iter()
+        .filter(|q| q.name == su::ACT)
+        .map(|q| serde_json::from_str(&q.input).expect("an act is json"))
+        .collect()
+}
+
+fn found(kind: &str, key: &str, text: Option<&str>) -> su::Pass {
+    su::Pass {
+        repo: "spira".into(),
+        head: "h1".into(),
+        items: vec!["sp-one".into()],
+        amendments: vec![su::Amendment {
+            kind: kind.into(),
+            key: key.into(),
+            subject: key.into(),
+            why: "w".into(),
+            text: text.map(str::to_string),
+            covers: vec![],
+        }],
+        ..su::Pass::default()
+    }
+}
+
+#[test_id(tg3p7ya)]
+#[test]
+fn a_topic_publisher_the_brief_does_not_list_a_departure_gone_and_a_clean_landing_each_ask_as_they_should() {
+    let topic = acts_for(found("surface", "surface:topic:fresh/changed", Some("brief")));
+    let asks: Vec<&su::Action> = topic.iter().filter(|a| matches!(a, su::Action::Amend { .. })).collect();
+    assert_eq!(asks.len(), 1, "one ask for the unlisted topic: {topic:?}");
+    let strike = acts_for(found("departure", "departure:sp-fixer1", Some("brief without it")));
+    assert_eq!(
+        strike.iter().filter(|a| matches!(a, su::Action::Amend { .. })).count(),
+        1,
+        "one strike proposal: {strike:?}"
+    );
+    let clean = acts_for(su::Pass {
+        repo: "spira".into(),
+        head: "h1".into(),
+        items: vec!["sp-one".into()],
+        ..su::Pass::default()
+    });
+    assert_eq!(clean.len(), 1, "{clean:?}");
+    assert!(
+        matches!(clean[0], su::Action::Settle(_)),
+        "a landing with no candidate asks nothing and dispatches no steward session"
+    );
 }
 
 #[test_id(ts7j3pw)]

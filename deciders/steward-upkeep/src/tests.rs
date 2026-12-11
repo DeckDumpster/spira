@@ -97,13 +97,12 @@ fn amendment(key: &str, text: Option<&str>) -> Amendment {
     }
 }
 
-fn pass(amendments: Vec<Amendment>, judge: &[&str]) -> Pass {
+fn pass(amendments: Vec<Amendment>) -> Pass {
     Pass {
         repo: "r".into(),
         head: "h1".into(),
         items: vec!["sp-a".into()],
         amendments,
-        judge: judge.iter().map(|s| s.to_string()).collect(),
         ..Pass::default()
     }
 }
@@ -161,7 +160,6 @@ fn landings_that_arrive_while_a_pass_runs_go_out_as_one_pass_when_it_answers() {
 fn each_amendment_with_text_is_one_ask_keyed_by_the_amendment_and_one_without_goes_to_a_session() {
     let p = pass(
         vec![amendment("pointer:a", Some("t")), amendment("pointer:b", None)],
-        &[],
     );
     let d = looked(&Snapshot { passes: vec![p], ..Snapshot::default() }, &carrying(&[]));
     let keys: Vec<String> = acts(&d).into_iter().map(|(k, _)| k).collect();
@@ -181,7 +179,7 @@ fn each_amendment_with_text_is_one_ask_keyed_by_the_amendment_and_one_without_go
 #[test]
 fn a_pass_that_found_no_candidate_dispatches_no_session_and_asks_nothing() {
     let d = looked(
-        &Snapshot { passes: vec![pass(vec![], &[])], ..Snapshot::default() },
+        &Snapshot { passes: vec![pass(vec![])], ..Snapshot::default() },
         &carrying(&[]),
     );
     let all = acts(&d);
@@ -193,7 +191,7 @@ fn a_pass_that_found_no_candidate_dispatches_no_session_and_asks_nothing() {
 #[test]
 fn a_ruling_to_judge_dispatches_one_session_and_no_ask() {
     let d = looked(
-        &Snapshot { passes: vec![pass(vec![], &["a ruling the landing touched"])], ..Snapshot::default() },
+        &Snapshot { passes: vec![pass(vec![amendment("ruling:1", None)])], ..Snapshot::default() },
         &carrying(&[]),
     );
     let all = acts(&d);

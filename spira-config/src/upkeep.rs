@@ -4,6 +4,7 @@
 use serde::{Deserialize, Serialize};
 
 use crate::brief;
+use crate::change_pass::under;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -11,6 +12,7 @@ pub enum Kind {
     Pointer,
     Surface,
     Departure,
+    Ruling,
 }
 
 impl Kind {
@@ -19,6 +21,7 @@ impl Kind {
             Kind::Pointer => "pointer",
             Kind::Surface => "surface",
             Kind::Departure => "departure",
+            Kind::Ruling => "ruling",
         }
     }
 }
@@ -74,34 +77,9 @@ pub fn broken_pointers(
     out
 }
 
-fn under(listed: &str, path: &str) -> bool {
-    let dir = listed.trim_end_matches('/');
-    path == dir || path.strip_prefix(dir).is_some_and(|r| r.starts_with('/'))
-}
-
 /// Whether Surfaces or Conventions already list `path` or something above it.
 pub fn is_listed(text: &str, path: &str) -> bool {
     brief::listed(text).iter().any(|l| under(l, path))
-}
-
-/// `text` with `entry` as the last item of Surfaces; `None` with no such section.
-pub fn with_surface(text: &str, entry: &str) -> Option<String> {
-    let lines: Vec<&str> = text.lines().collect();
-    let head = lines.iter().position(|l| {
-        l.strip_prefix("## ")
-            .is_some_and(|t| t.trim().eq_ignore_ascii_case("Surfaces"))
-    })?;
-    let end = lines[head + 1..]
-        .iter()
-        .position(|l| l.starts_with("## "))
-        .map_or(lines.len(), |i| head + 1 + i);
-    let last = (head + 1..end)
-        .rev()
-        .find(|i| !lines[*i].trim().is_empty())
-        .unwrap_or(head);
-    let mut out: Vec<String> = lines.iter().map(|l| l.to_string()).collect();
-    out.insert(last + 1, format!("- {entry}"));
-    Some(format!("{}\n", out.join("\n")))
 }
 
 /// A surface the landing added that the brief does not list: `name` is what it is called, `kind`
@@ -118,7 +96,7 @@ pub fn unlisted_surface(text: &str, kind: &str, name: &str, path: &str) -> Optio
         why: format!(
             "the landing added the {kind} {name}, served by {path}, and Surfaces does not list it"
         ),
-        text: with_surface(text, &entry),
+        text: brief::with_entry(text, "Surfaces", &entry),
         covers: vec![path.to_string()],
     })
 }
@@ -198,6 +176,27 @@ pub fn rulings_to_judge(text: &str, changed: &[String]) -> Vec<String> {
         }
     }
     out
+}
+
+/// [`rulings_to_judge`] as amendments with no text to propose: what to judge is the steward's, and
+/// the same line is the same amendment however many landings see it.
+pub fn ruling_amendments(text: &str, changed: &[String]) -> Vec<Amendment> {
+    rulings_to_judge(text, changed)
+        .into_iter()
+        .map(|why| {
+            let hash = why.bytes().fold(0xcbf2_9ce4_8422_2325_u64, |h, b| {
+                (h ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3)
+            });
+            Amendment {
+                kind: Kind::Ruling,
+                key: format!("ruling:{hash:016x}"),
+                subject: why.chars().take(60).collect(),
+                why,
+                text: None,
+                covers: vec![],
+            }
+        })
+        .collect()
 }
 
 #[cfg(test)]
