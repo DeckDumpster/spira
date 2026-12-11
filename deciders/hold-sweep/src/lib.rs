@@ -11,7 +11,9 @@ mod rule;
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use decider::{Arg, Ask, Decider, Decision, Effect, Event, Input, Outcome, Request, Values};
+use decider::{
+    Arg, Ask, Decider, Decision, Effect, Event, Input, Outcome, Request, Root, Values, Watch,
+};
 use serde::{Deserialize, Serialize};
 
 pub use acts::{
@@ -39,6 +41,9 @@ pub const CLAIMS_KEY: &str = "SPIRA_NO_PROGRESS_BREAKER_CLAIMS";
 pub const WINDOW_KEY: &str = "SPIRA_NO_PROGRESS_BREAKER_WINDOW_MINUTES";
 pub const DEADLINE_KEY: &str = "SPIRA_HOLD_DIAGNOSIS_DEADLINE_SECS";
 pub const FALLBACK_KEY: &str = "SPIRA_HOLD_DIAGNOSIS_FALLBACK";
+/// The diagnosis cases' directory under the run directory, and every `spira/` branch of any repository.
+pub const DIAGNOSIS_DIR: &str = "hold-diagnosis";
+pub const SPIRA_BRANCH_TOPICS: &str = "ref/+/refs/heads/spira/#";
 
 const ASKS: &str = "asks";
 const HISTORY: &str = "history";
@@ -1084,6 +1089,9 @@ impl Decide {
 impl Decider for Decide {
     type State = Carry;
     type Config = Config;
+
+    const WATCHES: &'static [Watch] = &[Watch::File(Root::Run, DIAGNOSIS_DIR)];
+    const TOPICS: &'static [&'static str] = &[SPIRA_BRANCH_TOPICS];
 
     fn configure(values: &Values) -> Result<Config, String> {
         let parsed = |key: &str| -> Result<u32, String> {

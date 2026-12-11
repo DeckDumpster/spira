@@ -18,7 +18,7 @@ pub struct Env {
     pub calling: Box<dyn Calling + Send + Sync>,
     pub exec: Exec,
     /// What the last successful overrides pass read; a pass with nothing changed starts nothing.
-    pub overrides_held: runtime_watchers::wiki_git::Held,
+    pub overrides_held: crate::overrides::Held,
     pub wiki: PathBuf,
     pub mail: PathBuf,
     pub ask_label: String,
@@ -81,6 +81,39 @@ impl Env {
             ask_label: self.ask_label.clone(),
             ..Default::default()
         }
+    }
+
+    /// What the flow reads are asked through: [`Env::world`] and the flow's own keys.
+    pub fn flow_world(&self) -> Result<task_kernel::world::World, String> {
+        use spira_config::process::cfg;
+        fn optional<T: std::str::FromStr>(key: &str) -> Result<Option<T>, String> {
+            let raw = cfg(key)?;
+            match raw.trim() {
+                "" => Ok(None),
+                v => v
+                    .parse()
+                    .map(Some)
+                    .map_err(|_| format!("{key} is not a valid value: {raw:?}")),
+            }
+        }
+        Ok(task_kernel::world::World {
+            metrics_endpoint: self.metrics_endpoint.clone(),
+            scope_label: cfg("SPIRA_SCOPE_LABEL")?,
+            velocity_floor: optional("SPIRA_FLOW_VELOCITY_FLOOR")?,
+            dwell_limit: optional("SPIRA_FLOW_DWELL_LIMIT_SECS")?,
+            export_bin: "tsd-lifecycle-export".into(),
+            ..self.world()
+        })
+    }
+
+    /// What the bead sweep's reads are asked through: [`Env::world`], the repository map and the queue.
+    pub fn sweep_world(&self) -> Result<task_kernel::world::World, String> {
+        use spira_config::process::cfg;
+        Ok(task_kernel::world::World {
+            repo_map: PathBuf::from(cfg("SPIRA_REPO_MAP")?),
+            queue_dir: PathBuf::from(cfg("SPIRA_QUEUE_DIR")?),
+            ..self.world()
+        })
     }
 
     /// Where the sentinel's runners work: the run directory, the store and the unit manager.

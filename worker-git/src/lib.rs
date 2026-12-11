@@ -15,6 +15,7 @@ pub mod gate_worker;
 pub mod halt;
 pub mod run;
 pub mod sift;
+pub mod steward_change;
 pub mod transitions;
 
 use std::io::{BufRead, Write};

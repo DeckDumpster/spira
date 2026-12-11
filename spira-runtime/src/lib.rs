@@ -11,6 +11,7 @@ pub mod effects;
 mod fixture;
 #[cfg(test)]
 mod fixture_deciders;
+mod funnel;
 pub mod groups;
 pub mod hosts;
 pub mod settings;

@@ -25,7 +25,7 @@ path = "tests/it/main.rs"
 required-features = ["integration"]
 
 [features]
-integration = ["unit-model/integration", "decider/integration", "deciders/integration", "spira-test-id/integration", "testkit/integration", "runtime/integration", "spira-config/integration", "spira-otel/integration", "spira-store/integration", "bead/integration", "queue/integration", "watchtower/integration", "cockpit-collect/integration", "sentinel/integration", "spira-claim/integration", "groomer/integration", "mimir-trigger/integration", "store-view/integration", "tasks-watch/integration", "incident/integration", "state-store-sqlite/integration", "tasks-sweeps/integration", "tsd/integration", "runtime-watchers/integration", "spira-runtime/integration", "runtime-host/integration", "task-kernel/integration", "filings-collect/integration", "dwarf/integration", "release/integration", "spira-pub/integration", "mail/integration"]
+integration = ["unit-model/integration", "decider/integration", "deciders/integration", "spira-test-id/integration", "testkit/integration", "runtime/integration", "spira-config/integration", "spira-otel/integration", "spira-store/integration", "bead/integration", "queue/integration", "watchtower/integration", "cockpit-collect/integration", "sentinel/integration", "spira-claim/integration", "groomer/integration", "mimir-trigger/integration", "store-view/integration", "tasks-watch/integration", "incident/integration", "state-store-sqlite/integration", "tasks-sweeps/integration", "tsd/integration", "spira-runtime/integration", "runtime-host/integration", "task-kernel/integration", "filings-collect/integration", "dwarf/integration", "release/integration", "spira-pub/integration", "mail/integration", "reconciler/integration", "reconciler-engine/integration", "reconciler-flow/integration", "tsd-lifecycle-export/integration"]
 
 [dependencies]
 mail = { path = "../mail" }
@@ -39,7 +39,6 @@ serde_json = { version = "1", features = ["preserve_order"] }
 spira-config = { path = "../spira-config" }
 spira-otel = { path = "../spira-otel" }
 spira-store = { path = "../spira-store" }
-runtime-watchers = { path = "../runtime-watchers" }
 incident = { path = "../incident" }
 state-store-sqlite = { path = "../state-store-sqlite" }
 tasks-sweeps = { path = "../tasks-sweeps" }
@@ -59,6 +58,10 @@ runtime-host = { path = "../runtime-host" }
 unit-model = { path = "../unit-model" }
 tasks-watch = { path = "../tasks-watch" }
 task-kernel = { path = "../task-kernel" }
+reconciler = { path = "../reconciler" }
+reconciler-engine = { path = "../reconciler-engine" }
+reconciler-flow = { path = "../reconciler-flow" }
+tsd-lifecycle-export = { path = "../tsd-lifecycle-export" }
 
 [dev-dependencies]
 decider = { path = "../decider" }

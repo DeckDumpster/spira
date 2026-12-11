@@ -5,48 +5,25 @@ version = "0.1.0"
 edition = "2021"
 publish = false
 autotests = false
-description = "runtime-watchers — the scheduler's watcher rows: handlers that read what the world looks like from an observe effect and publish what changed."
+description = "runtime-watchers — the checks the scheduler's engine runs for itself: the heartbeat, the topic feed and the wake audit."
 
 [lib]
 name = "runtime_watchers"
 path = "src/lib.rs"
 
 [features]
-integration = ["task-declaration/integration", "mail/integration", "testkit/integration", "cockpit-ops/integration", "spira-claim/integration", "store-view/integration", "tsd-lifecycle-export/integration", "bead/integration", "cr/integration", "design-review/integration", "margin-client/integration", "reconciler/integration", "reconciler-engine/integration", "reconciler-flow/integration", "release/integration", "runtime/integration", "sentinel/integration", "spira-test-id/integration", "spira-config/integration", "spira-otel/integration", "spira-pub/integration", "spira-world/integration", "spira-store/integration", "task-kernel/integration", "tsd/integration", "decider/integration", "deciders/integration"]
+integration = ["mail/integration", "release/integration", "testkit/integration", "runtime/integration", "spira-test-id/integration", "store-view/integration", "task-kernel/integration"]
 
 [dependencies]
-bead = { path = "../bead" }
-decider = { path = "../decider" }
-deciders = { path = "../deciders" }
-cockpit-ops = { path = "../cockpit/ops" }
-cr = { path = "../cr" }
-design-review = { path = "../design-review" }
 mail = { path = "../mail" }
-margin-client = { path = "../margin-client" }
-reconciler = { path = "../reconciler" }
-reconciler-engine = { path = "../reconciler-engine" }
-reconciler-flow = { path = "../reconciler-flow" }
 release = { path = "../release" }
 runtime = { path = "../runtime" }
-sentinel = { path = "../sentinel" }
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["preserve_order"] }
-spira-claim = { path = "../spira-claim" }
-spira-config = { path = "../spira-config" }
-spira-otel = { path = "../spira-otel" }
-spira-pub = { path = "../spira-pub" }
-spira-store = { path = "../spira-store" }
-spira-world = { path = "../spira-world" }
 store-view = { path = "../store-view" }
 task-kernel = { path = "../task-kernel" }
-tsd = { path = "../tsd" }
-tsd-lifecycle-export = { path = "../tsd-lifecycle-export" }
-toml = "0.8"
 ureq = { version = "2", default-features = false, features = ["tls"] }
 
 [dev-dependencies]
 spira-test-id = { path = "../spira-test-id" }
 testkit = { path = "../testkit" }
-
-[build-dependencies]
-task-declaration = { path = "../task-declaration" }

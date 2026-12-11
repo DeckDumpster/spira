@@ -1,0 +1,3 @@
+[pools]
+"bead-sweep.observe" = "store"
+"bead-sweep.repair" = "store"

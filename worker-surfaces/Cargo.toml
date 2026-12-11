@@ -25,7 +25,7 @@ path = "tests/it/main.rs"
 required-features = ["integration"]
 
 [features]
-integration = ["spira-submission/integration", "deciders/integration", "spira-test-id/integration", "testkit/integration", "runtime/integration", "spira-config/integration", "spira-otel/integration", "mail/integration", "cockpit-ops/integration", "release/integration", "spira-sub/integration", "ports/integration", "reconciler/integration", "reconciler-engine/integration", "runtime-host/integration", "runtime-watchers/integration", "spira-store/integration", "system-paths/integration", "task-kernel/integration", "incident/integration", "duty/integration", "spira-runtime/integration"]
+integration = ["spira-submission/integration", "deciders/integration", "spira-test-id/integration", "testkit/integration", "runtime/integration", "spira-config/integration", "spira-otel/integration", "mail/integration", "cockpit-ops/integration", "release/integration", "spira-sub/integration", "ports/integration", "reconciler/integration", "reconciler-engine/integration", "runtime-host/integration", "spira-store/integration", "system-paths/integration", "task-kernel/integration", "incident/integration", "duty/integration", "spira-runtime/integration", "cr/integration", "design-review/integration", "margin-client/integration", "spira-pub/integration"]
 
 [dependencies]
 cockpit-ops = { path = "../cockpit/ops" }
@@ -36,7 +36,6 @@ reconciler-engine = { path = "../reconciler-engine" }
 runtime = { path = "../runtime" }
 runtime-host = { path = "../runtime-host" }
 release = { path = "../release" }
-runtime-watchers = { path = "../runtime-watchers" }
 serde_json = { version = "1", features = ["preserve_order"] }
 spira-config = { path = "../spira-config" }
 spira-otel = { path = "../spira-otel" }
@@ -47,8 +46,12 @@ task-kernel = { path = "../task-kernel" }
 deciders = { path = "../deciders" }
 incident = { path = "../incident" }
 duty = { path = "../duty" }
-
 spira-submission = { path = "../spira-submission" }
+cr = { path = "../cr" }
+design-review = { path = "../design-review" }
+margin-client = { path = "../margin-client" }
+serde = { version = "1", features = ["derive"] }
+spira-pub = { path = "../spira-pub" }
 
 [dev-dependencies]
 spira-runtime = { path = "../spira-runtime" }

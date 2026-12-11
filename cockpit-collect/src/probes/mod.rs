@@ -572,7 +572,10 @@ fn sanitize_line(l: &str) -> &str {
 /// Whether each loop task is armed, which the loop's readers consume. A task idle because
 /// nothing it reads moved owes no wake and is armed; only an owed wake past due is not. A reader
 /// asks the scheduler (`cockpit_ops::health::ages::LOOP_PULSE`) and the snapshot does not store it.
-const LOOP_TIMERS: [(&str, &str); 1] = [("SP_SENTINEL_TIMER", spira_config::scheduler_link::SENTINEL_TASK)];
+const LOOP_TIMERS: [(&str, &str); 1] = [(
+    "SP_SENTINEL_TIMER",
+    spira_config::scheduler_link::SENTINEL_TASK,
+)];
 
 /// [`LOOP_TIMERS`] from one `scheduler tasks` reply of its task: `1` while the task acts and owes no wake
 /// already past the scheduler's last turn, `0` not, `?` when the reply failed, did not parse or
@@ -2035,8 +2038,7 @@ mod tests {
             [("SP_SENTINEL_TIMER", "0".to_string())],
             "an owed wake already past due is off"
         );
-        let observing =
-            r#"{"at":1,"tasks":[{"name":"dead-holder-reclaim","mode":"observe","next_due_at":null}]}"#;
+        let observing = r#"{"at":1,"tasks":[{"name":"dead-holder-reclaim","mode":"observe","next_due_at":null}]}"#;
         assert_eq!(
             loop_pulse(Ok(observing.to_string())),
             [("SP_SENTINEL_TIMER", "0".to_string())],

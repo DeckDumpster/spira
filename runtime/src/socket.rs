@@ -450,7 +450,10 @@ mod tests {
         });
         let heard = Heard::default();
         let j = SocketJournal::new(&path, Shipper::start("http://127.0.0.1:9"));
-        assert!(j.boot_heard(&heard).is_err(), "the second ask gets no reply");
+        assert!(
+            j.boot_heard(&heard).is_err(),
+            "the second ask gets no reply"
+        );
         t.join().unwrap();
         assert_eq!(
             *heard.0.lock().unwrap(),

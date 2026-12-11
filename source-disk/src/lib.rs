@@ -226,8 +226,10 @@ mod tests {
         serde_json::from_str::<deciders::sentinel_wire::HeldSeen>(wire("alarms.held")).unwrap();
         serde_json::from_str::<deciders::sentinel_wire::SlowSeen>(wire("slow-query.read")).unwrap();
         serde_json::from_str::<deciders::sentinel_wire::DoltSeen>(wire("dolt-log.read")).unwrap();
-        serde_json::from_str::<deciders::queue_starved::Seen>(wire("stack-conflicts.read")).unwrap();
-        serde_json::from_str::<deciders::pilgrimage_close::Seen>(wire("push-branches.read")).unwrap();
+        serde_json::from_str::<deciders::queue_starved::Seen>(wire("stack-conflicts.read"))
+            .unwrap();
+        serde_json::from_str::<deciders::pilgrimage_close::Seen>(wire("push-branches.read"))
+            .unwrap();
         serde_json::from_str::<deciders::landing_start::Seen>(wire(host::landing::FACT)).unwrap();
     }
 }

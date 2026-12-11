@@ -9,6 +9,11 @@
 extern crate spira_test_id;
 
 mod backup_age;
+mod bead_sweep;
+mod flow_watch;
+mod hold_sweep;
+mod overrides;
+mod writer_grants;
 mod intake;
 mod off_box;
 mod reconcile;
@@ -293,4 +298,124 @@ fn with_the_program_not_running_the_check_fails_naming_it_the_ask_stays_open_and
             .any(|(n, r)| n == &format!("{OTHER_TASK}.observe") && r.is_ok()),
         "the other task's row ran after the check failed: {said:#?}"
     );
+}
+
+/// What an effect the test keeps instead of sending answers: `None` leaves it to the service.
+pub(crate) type Keep = dyn Fn(&runtime::EffectSpec) -> Option<Result<String, String>> + Send + Sync;
+
+/// The effects of one row's hour, each answer kept.
+struct Kept {
+    effects: Effects,
+    said: Mutex<Said>,
+    keep: Box<Keep>,
+}
+
+impl runtime::host::EffectRunner for Kept {
+    fn run(&self, key: &str, spec: &runtime::EffectSpec) -> Result<String, String> {
+        let said = (self.keep)(spec).unwrap_or_else(|| self.effects.run(key, spec));
+        self.said
+            .lock()
+            .unwrap()
+            .push((spec.name.clone(), said.clone()));
+        said
+    }
+
+    fn class(&self, spec: &runtime::EffectSpec) -> runtime::pools::EffectClass {
+        self.effects.class(spec)
+    }
+}
+
+/// The task `task` and another one run through the engine for an hour of virtual time over `run`,
+/// with the scheduler's config naming `pinned`, the program's effects answered by the program `up`
+/// says is running and the facts by `facts`; what every effect answered, in order.
+pub(crate) fn hour_of(
+    task: &str,
+    up: bool,
+    run: &std::path::Path,
+    pinned: &[(&str, &str)],
+    facts: Arc<dyn runtime::facts::FactSource>,
+    keep: Box<Keep>,
+) -> Said {
+    let store = LcStore::serving("host-engine-path");
+    let root = testkit::TempDir::new("host-engine-path");
+    let mut pairs = vec![
+        ("SPIRA_RUN", run.to_string_lossy().into_owned()),
+        (
+            "SPIRA_LC_SOCKET",
+            store.socket().to_string_lossy().into_owned(),
+        ),
+        (runtime::units::UNITS_KEY, "scripted".to_string()),
+    ];
+    pairs.extend(pinned.iter().map(|(k, v)| (*k, v.to_string())));
+    let borrowed: Vec<(&str, &str)> = pairs.iter().map(|(k, v)| (*k, v.as_str())).collect();
+    let toml = spira_config::process::fixture_toml(root.path(), &borrowed);
+    let home = spira_config::resolve::locate_home_for_process().unwrap();
+    let env = vec![
+        (
+            spira_config::process::TOML_ENV,
+            toml.to_string_lossy().into_owned(),
+        ),
+        ("SPIRA_HOME", home.to_string_lossy().into_owned()),
+        ("PATH", std::env::var("PATH").unwrap_or_default()),
+    ];
+    let named: std::collections::BTreeMap<String, String> = env
+        .iter()
+        .map(|(k, v)| (k.to_string(), v.clone()))
+        .collect();
+    spira_config::process::config_with(&named).expect("the scheduler's config resolves");
+    let settings = settings_with(pinned);
+    let registrations: Vec<_> = spira_runtime::registrations(&settings)
+        .into_iter()
+        .filter(|r| r.name == task || r.name == OTHER_TASK)
+        .collect();
+    assert_eq!(registrations.len(), 2, "{task} and {OTHER_TASK} are rows");
+    let declared = runtime::programs::declared(&testkit::manifest_dir().join("..")).unwrap();
+    let effects = declared
+        .into_iter()
+        .find(|d| d.program == PROGRAM)
+        .map(|d| d.effects)
+        .unwrap_or_default();
+    let programs =
+        Hosted::new([PROGRAM.to_string()], Arc::new(Program { env, up })).running(PROGRAM, effects);
+    let world = task_kernel::world::World {
+        lc_socket: store.socket().to_path_buf(),
+        run_dir: run.to_path_buf(),
+        ..Default::default()
+    };
+    let kept = Arc::new(Kept {
+        effects: Effects {
+            world,
+            programs: Some(Arc::new(programs)),
+            ..Effects::default()
+        },
+        said: Default::default(),
+        keep,
+    });
+    let clock = VirtualClock::new(1_000_000);
+    let start = clock.now_ms();
+    let mut engine = Engine::open(MemJournal::new(), Arc::new(clock.clone()), registrations, 7)
+        .expect("the engine opens")
+        .with_sweep(60_000, Arc::new(Rev))
+        .with_facts(facts);
+    spira_runtime::start_causes(&mut engine, &settings, 0);
+    let mut driver = VirtualDriver::new(engine, clock, kept.clone());
+    let until = start + 3_600_000;
+    loop {
+        let more = driver.step(until).expect("the loop runs");
+        for name in [task, OTHER_TASK] {
+            driver.engine_mut().wake(name);
+        }
+        if !more {
+            break;
+        }
+    }
+    let said = kept.said.lock().unwrap().clone();
+    said
+}
+
+/// That `said` holds the other task's row answering after the entry at `from`.
+pub(crate) fn other_task_ran_after(said: &Said, from: usize) -> bool {
+    said[from..]
+        .iter()
+        .any(|(n, r)| n == &format!("{OTHER_TASK}.observe") && r.is_ok())
 }

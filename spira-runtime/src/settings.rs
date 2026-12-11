@@ -4,7 +4,6 @@
 use std::path::PathBuf;
 
 use runtime_host::HostSettings;
-use runtime_watchers::config::WatcherConfigs;
 use spira_config::process::cfg;
 use task_kernel::world::World;
 
@@ -15,7 +14,6 @@ pub struct Settings {
     pub host: HostSettings,
     pub heartbeat_url: String,
     pub heartbeat_secs: u64,
-    pub watchers: WatcherConfigs,
     pub world: World,
 }
 
@@ -64,18 +62,15 @@ impl runtime_host::Pinned for Settings {
 
     /// FNV-1a over the pinned values, so two records with one hash ran on one configuration.
     fn hash(&self) -> String {
-        let (h, w) = (&self.host, &self.watchers);
+        let h = &self.host;
         let text = format!(
-            "{}\n{}\n{}\n{:?}\n{}\n{}\n{:?}\n{:?}\n{:?}\n{:?}\n{:?}\n{}\n{:?}\n{}\n{}",
+            "{}\n{}\n{}\n{:?}\n{}\n{}\n{:?}\n{:?}\n{}\n{:?}\n{}\n{}",
             self.heartbeat_url,
             self.heartbeat_secs,
             h.stall_limit,
             h.metrics_endpoint,
             h.run_dir.display(),
             h.lc_socket.display(),
-            w.forge,
-            w.reconciler,
-            w.tasks,
             self.world,
             h.effective_modes,
             h.control_socket.display(),
@@ -114,10 +109,6 @@ impl Settings {
         "SPIRA_FLOW_VELOCITY_FLOOR",
         "SPIRA_FLOW_DWELL_LIMIT_SECS",
         "SPIRA_ROUND_VM_STATE_DIR",
-        "SPIRA_GH_API",
-        "SPIRA_BROKER_GH_TOKEN",
-        "SPIRA_BROKER_GH_CONFIG_DIR",
-        "SPIRA_GH",
     ];
 
     /// Every key `from_lookup` may read, each once: the host's, the service's, the real sources'
@@ -143,12 +134,8 @@ impl Settings {
     }
 
     pub fn load() -> Result<Settings, String> {
-        let mut settings = Self::from_lookup(&cfg)?
-            .with_environment(&|k| std::env::var(k).ok().filter(|v| !v.is_empty()))?;
-        settings.watchers.reconciler.home = spira_config::resolve::locate_home_for_process()?
-            .to_string_lossy()
-            .into_owned();
-        Ok(settings)
+        Self::from_lookup(&cfg)?
+            .with_environment(&|k| std::env::var(k).ok().filter(|v| !v.is_empty()))
     }
 
     /// The directories only the service's environment names.
@@ -214,7 +201,6 @@ impl Settings {
                 "SPIRA_HOME_REPO is empty — no task can tell which repo is the home one".into(),
             );
         }
-        let watchers = WatcherConfigs::read(&get, &home_repo, &host.run_dir)?;
         let world = World {
             control_socket: host.control_socket.clone(),
             proc_dir: PathBuf::from(system_paths::PROC),
@@ -246,7 +232,6 @@ impl Settings {
         };
         let mut settings = Settings {
             host,
-            watchers,
             world,
             heartbeat_url: get("SPIRA_RUNTIME_HEARTBEAT_URL")?,
             heartbeat_secs: positive(

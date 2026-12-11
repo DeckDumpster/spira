@@ -5,7 +5,9 @@
 //! review is an event on `watch/cr-cadence/event`.
 
 use conditions::{digest_id, report, resend, Standing, Watching};
-use decider::{Ask, Decider, Decision, Effect, Event, Input, Outcome, Request, Values, PUBLISH};
+use decider::{
+    Ask, Decider, Decision, Effect, Event, Input, Outcome, Request, Root, Values, Watch, PUBLISH,
+};
 use serde::{Deserialize, Serialize};
 
 pub const NAME: &str = "cr-cadence";
@@ -244,6 +246,12 @@ impl Decide {
 impl Decider for Decide {
     type State = Carry;
     type Config = Config;
+
+    const WATCHES: &'static [Watch] = &[Watch::UnderTo(Root::Run, "cr", 1)];
+
+    fn min_gap_ms(config: &Config) -> u64 {
+        config.interval_ms
+    }
 
     fn configure(values: &Values) -> Result<Config, String> {
         Ok(Config {

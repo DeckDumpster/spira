@@ -16,6 +16,7 @@ use runtime_host::programs::{Child, Hosted, Spawn, Started};
 use spira_runtime::{groups, Effects, Settings};
 
 mod engine_checks;
+mod overrides;
 #[path = "../support/settings.rs"]
 mod settings;
 mod sources_tailscale;

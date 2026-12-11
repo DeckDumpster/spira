@@ -14,7 +14,11 @@ pub use decider::STORE_CALL;
 
 /// Runs the [`STORE_CALL`] request `input` on the store at `socket`, held to `bound`, with its body
 /// as the call's stdin; the answer is what the call printed.
-pub fn store_call(socket: &std::path::Path, bound: Duration, input: &str) -> Result<String, String> {
+pub fn store_call(
+    socket: &std::path::Path,
+    bound: Duration,
+    input: &str,
+) -> Result<String, String> {
     let argv = decider::store_argv(input)
         .ok_or_else(|| format!("{STORE_CALL} was asked with {input:?}, which is no argv"))?;
     let argv: Vec<&str> = argv.iter().map(String::as_str).collect();
@@ -128,7 +132,10 @@ mod tests {
             "[]",
         );
         let why = refused.expect_err("no argv is no call");
-        assert!(why.contains("store.call") && why.contains("no argv"), "{why}");
+        assert!(
+            why.contains("store.call") && why.contains("no argv"),
+            "{why}"
+        );
     }
 
     use super::*;
@@ -188,7 +195,9 @@ mod tests {
         }
     }
 
-    fn recording_store(socket: &std::path::Path) -> std::thread::JoinHandle<(Vec<String>, Option<String>)> {
+    fn recording_store(
+        socket: &std::path::Path,
+    ) -> std::thread::JoinHandle<(Vec<String>, Option<String>)> {
         use std::io::{BufRead, Read, Write};
         let listener = std::os::unix::net::UnixListener::bind(socket).expect("binds");
         std::thread::spawn(move || {
@@ -216,15 +225,23 @@ mod tests {
 
     #[test_id(t1ardt8)]
     #[test]
-    fn a_store_call_with_a_body_hands_the_store_the_argv_and_the_body_as_stdin_and_one_without_hands_none() {
+    fn a_store_call_with_a_body_hands_the_store_the_argv_and_the_body_as_stdin_and_one_without_hands_none(
+    ) {
         let dir = testkit::TempDir::new("facts-body");
         let argv = ["create", "--title", "t", "--body-file", "-"];
         let body = "first line\nsecond line\n";
         for (input, stdin) in [
-            (decider::Request::store_call_with_body("k", &argv, body, 1_000).input, Some(body)),
+            (
+                decider::Request::store_call_with_body("k", &argv, body, 1_000).input,
+                Some(body),
+            ),
             (decider::Request::store_call("k", &argv, 1_000).input, None),
         ] {
-            let socket = dir.join(if stdin.is_some() { "body.sock" } else { "bare.sock" });
+            let socket = dir.join(if stdin.is_some() {
+                "body.sock"
+            } else {
+                "bare.sock"
+            });
             let store = recording_store(&socket);
             let answer = store_call(&socket, Duration::from_secs(5), &input);
             let (reached, read) = store.join().expect("the store recorded the call");

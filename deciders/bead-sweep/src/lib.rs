@@ -11,7 +11,9 @@ mod hold;
 use std::collections::{BTreeMap, BTreeSet};
 
 use conditions::{report, resend, Change, Published};
-use decider::{Arg, Ask, Decider, Decision, Effect, Event, Facts, Input, Outcome, Request, Values};
+use decider::{
+    Arg, Ask, Decider, Decision, Effect, Event, Facts, Input, Outcome, Request, Root, Values, Watch,
+};
 use serde::{Deserialize, Serialize};
 use nonwork_pure::{is_open, status_args, status_of, Kind, Which};
 use serde_json::Value;
@@ -35,6 +37,8 @@ pub const CERT_KEY: &str = "SPIRA_BEAD_SWEEP_CERT_MIN";
 pub const WAIT_KEY: &str = "SPIRA_BEAD_SWEEP_WAIT_MIN";
 pub const BATCH_KEY: &str = "SPIRA_BEAD_SWEEP_BATCH_MIN";
 pub const STOP_REVIEW_KEY: &str = "SPIRA_SCOPED_STOP_REVIEW_SECS";
+/// The topics of the scoped stops, overload holds and capacity pauses.
+pub const STOPS_TOPIC: &str = "stop/#";
 
 /// The declared reads: the live rows, the live content beads, and the rows of the ids the last
 /// turn carried.
@@ -1171,9 +1175,18 @@ impl Decider for Decide {
 
     const ROWS: &'static [decider::Row] = &[
         decider::Row::Map("published"),
-        decider::Row::Field("seen"),
+        decider::Row::Set("seen"),
         decider::Row::Field("asking"),
     ];
+    const WATCHES: &'static [Watch] = &[
+        Watch::RepoMap,
+        Watch::EachDirFile(Root::Queue, "integrations"),
+    ];
+    const TOPICS: &'static [&'static str] = &[STOPS_TOPIC];
+
+    fn min_gap_ms(config: &Config) -> u64 {
+        config.interval_ms
+    }
 
     fn configure(values: &Values) -> Result<Config, String> {
         Ok(Config {

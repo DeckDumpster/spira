@@ -1,17 +1,22 @@
-//! `bead-sweep` through the scheduler's own call path: the row the scheduler runs (its stream, row
-//! codec and wrapper, from `runtime_watchers::bead_sweep`), the engine fetching the lifecycle reads
+//! `bead-sweep` through the scheduler's own call path: the row composed from its directory's
+//! declaration alone, the engine fetching the lifecycle reads
 //! the decider declares from a served `spira-lc` store under the task's name, the live content beads
 //! answered at the fact source in the JSON `content list` prints, and the file reads answered by a
 //! double of the observe.
 
 use std::sync::{Arc, Mutex};
 
-use decider::{Ask, Decider, Facts, Values};
+use decider::{Ask, Decider, Facts};
 use deciders::bead_sweep as bs;
 use runtime::facts::FactSource;
 use runtime::taskrig::TaskRig;
 use runtime_host::facts::{StoreFacts, FETCH_BOUND};
 use testkit::lc_store::LcStore;
+
+const DECLARATION: &str = include_str!("../task.toml");
+const ROW: &str = include_str!("../row.toml");
+
+use super::registration_with_row;
 
 const CONFIG: &[(&str, &str)] = &[
     ("SPIRA_RUNTIME_BEAD_SWEEP_SECS", "120"),
@@ -54,9 +59,7 @@ fn an_open_bead_with_no_lifecycle_row_is_sent_for_repair_and_a_blocked_one_is_no
 ) {
     let store = LcStore::serving("bead-sweep-it");
     store.ok(&["create-bead", "sp-rowed", "--repo", "spira", "--ready"]);
-    let config =
-        bs::Decide::configure(&Values::of(CONFIG.iter().copied())).expect("the config reads");
-    let reg = runtime_watchers::bead_sweep::registration(config);
+    let (declared, reg) = registration_with_row::<bs::Decide>(DECLARATION, ROW, CONFIG);
     let printed = serde_json::json!([
         {"id": "sp-rowed", "status": "open", "labels": ["repo:spira"], "priority": 2, "title": "has a row"},
         {"id": "sp-rowless", "status": "open", "labels": ["repo:spira"], "priority": 1, "title": "has none"},
@@ -79,7 +82,7 @@ fn an_open_bead_with_no_lifecycle_row_is_sent_for_repair_and_a_blocked_one_is_no
         .double(bs::OBSERVE, move |_| Ok(files.clone()))
         .double(bs::REPAIR, |_| Err("the repair is not run here".into()))
         .double("watch.publish", |_| Ok(String::new()));
-    let (_, stream, tick) = runtime_watchers::bead_sweep::boot();
+    let (_, stream, tick) = task_kernel::decide::boot(&declared.name);
     rig.tick(stream, tick).expect("the turn reads the store");
     rig.advance(0).expect("the observe is answered at once");
     let repairs: Vec<bs::Repair> = rig
@@ -113,4 +116,124 @@ fn an_open_bead_with_no_lifecycle_row_is_sent_for_repair_and_a_blocked_one_is_no
         recorded.iter().any(|p| p == "lifecycle/"),
         "the lifecycle reads are the task's: {read}"
     );
+}
+
+#[test_id(te2qikp)]
+#[test]
+fn the_directory_alone_declares_the_two_requests_the_causes_the_nine_keys_and_no_period() {
+    let (declared, _) = registration_with_row::<bs::Decide>(DECLARATION, ROW, CONFIG);
+    assert_eq!(declared.name, bs::NAME);
+    assert_eq!(declared.effects, [bs::OBSERVE, bs::REPAIR]);
+    assert_eq!(declared.wakes, ["lifecycle/", "readiness/", "planning/"]);
+    assert_eq!(declared.reads, ["locks/lifecycle/"]);
+    assert_eq!(declared.keys.len(), 9);
+    assert_eq!(declared.period, None, "a task runs on a cause, not on a period");
+    assert_eq!(declared.pools.len(), 2, "each request runs in the store pool");
+}
+
+struct Queued {
+    config: std::collections::BTreeMap<String, String>,
+    queue: std::path::PathBuf,
+}
+
+impl task_kernel::Settings for Queued {
+    fn task_config(&self) -> &std::collections::BTreeMap<String, String> {
+        &self.config
+    }
+    fn run_dir(&self) -> &std::path::Path {
+        std::path::Path::new("")
+    }
+    fn queue_dir(&self) -> &std::path::Path {
+        &self.queue
+    }
+    fn repo_map(&self) -> &std::path::Path {
+        std::path::Path::new("map")
+    }
+    fn wiki(&self) -> &std::path::Path {
+        std::path::Path::new("")
+    }
+    fn observing(&self, _: &str) -> bool {
+        false
+    }
+}
+
+#[test_id(t3xqpju)]
+#[test]
+fn the_row_wakes_on_the_repository_map_each_repositorys_integrations_record_and_the_stop_topics() {
+    let queue = testkit::TempDir::new("bead-sweep-queue");
+    queue.mkdir("app");
+    let pins = Queued {
+        config: CONFIG.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect(),
+        queue: queue.path().to_path_buf(),
+    };
+    let watched = task_kernel::decide::watched::<bs::Decide, _>(&pins);
+    assert_eq!(
+        watched,
+        [
+            std::path::PathBuf::from("map"),
+            queue.path().join("app/integrations")
+        ]
+    );
+    assert_eq!(<bs::Decide as Decider>::TOPICS, [bs::STOPS_TOPIC]);
+}
+
+#[test_id(t42wy8r)]
+#[test]
+fn the_rows_the_earlier_release_wrote_join_back_into_the_carry_with_each_seen_line_and_each_held_condition() {
+    use std::collections::BTreeMap;
+    let line = "SUSPECT sp-a READY POISONED (x)";
+    let rows: BTreeMap<String, String> = [
+        ("asking".to_string(), r#""sp-a,sp-b""#.to_string()),
+        (
+            "published/sp-a".to_string(),
+            r#"{"key":"sp-a","value":{"level":"P2","text":"SUSPECT sp-a READY POISONED (x)","since":1,"at":2}}"#.to_string(),
+        ),
+        (format!("seen/{line}"), line.to_string()),
+    ]
+    .into();
+    let carry: bs::Carry =
+        serde_json::from_str(&task_kernel::decide::join::<bs::Decide>(&rows)).unwrap();
+    assert_eq!(carry.asking, "sp-a,sp-b");
+    assert_eq!(carry.seen.iter().map(String::as_str).collect::<Vec<_>>(), [line]);
+    assert_eq!(carry.published["sp-a"].text, line);
+    assert_eq!(task_kernel::decide::split::<bs::Decide>(&serde_json::to_string(&carry).unwrap()), rows);
+}
+
+#[test_id(t3x12wk)]
+#[test]
+fn an_observe_that_failed_or_was_lost_at_a_restart_repairs_nothing_and_is_asked_again_a_sweep_later() {
+    let store = LcStore::serving("bead-sweep-failed");
+    store.ok(&["create-bead", "sp-rowed", "--repo", "spira", "--ready"]);
+    let (declared, reg) = registration_with_row::<bs::Decide>(DECLARATION, ROW, CONFIG);
+    let (_, stream, tick) = task_kernel::decide::boot(&declared.name);
+    let facts = |printed: &str| {
+        Arc::new(WithContent {
+            store: StoreFacts {
+                lc_socket: store.socket().to_path_buf(),
+                bound: FETCH_BOUND,
+            },
+            printed: printed.to_string(),
+            fetched_under: Mutex::default(),
+        })
+    };
+    let mut failed = TaskRig::new(1, reg)
+        .unwrap()
+        .with_facts(facts("[]"))
+        .double(bs::OBSERVE, |_| Err("worker-host exited".into()))
+        .double(bs::REPAIR, |_| Ok("{}".into()))
+        .double("watch.publish", |_| Ok(String::new()));
+    failed.tick(stream, tick.clone()).unwrap();
+    failed.advance(120_000).unwrap();
+    let observes = |rig: &TaskRig| rig.requested().iter().filter(|q| q.name == bs::OBSERVE).count();
+    assert!(observes(&failed) >= 2, "{:?}", failed.requested());
+    assert!(failed.requested().iter().all(|q| q.name != bs::REPAIR));
+
+    let mut lost = TaskRig::new(1, registration_with_row::<bs::Decide>(DECLARATION, ROW, CONFIG).1)
+        .unwrap()
+        .with_facts(facts("[]"))
+        .hanging(bs::OBSERVE);
+    lost.tick(stream, tick).unwrap();
+    lost.reopen(registration_with_row::<bs::Decide>(DECLARATION, ROW, CONFIG).1).unwrap();
+    lost.boot_again().unwrap();
+    assert!(lost.requested().iter().all(|q| q.name != bs::REPAIR));
 }

@@ -32,7 +32,8 @@ fn a_bead_nobody_created_is_not_shown() {
 
 #[test_id(t4ruggq)]
 #[test]
-fn republish_dependents_is_a_verb_the_serving_store_answers_and_a_store_with_no_planning_plane_cannot_tell() {
+fn republish_dependents_is_a_verb_the_serving_store_answers_and_a_store_with_no_planning_plane_cannot_tell(
+) {
     let w = World::new(&[]);
     let _server = Server::start(&w);
     let made = w.run(&["create-bead", "sp-a", "--ready"]);
@@ -51,7 +52,10 @@ fn republish_dependents_is_a_verb_the_serving_store_answers_and_a_store_with_no_
 fn republish_dependents_refuses_a_call_naming_more_records_than_one_takes() {
     let w = World::new(&[]);
     let _server = Server::start(&w);
-    let many = (0..101).map(|n| format!("sp-{n}")).collect::<Vec<_>>().join(",");
+    let many = (0..101)
+        .map(|n| format!("sp-{n}"))
+        .collect::<Vec<_>>()
+        .join(",");
     let asked = w.run(&["republish-dependents", "--changed", &many]);
     let said = format!("{}{}", text(&asked.stdout), text(&asked.stderr));
     assert!(!asked.status.success(), "{said}");
