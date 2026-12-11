@@ -244,8 +244,7 @@ fn build_spira_env(dry: bool, home: &str, release_root: Option<&Path>) -> Result
         return Ok(());
     }
     let root = root.expect("a plan to build implies a flake");
-    let tailscale = spira_config::process::cfg("SPIRA_TAILSCALE")
-        .and_then(|v| spira_config::funnel::tailscale_on(&v))?;
+    let tailscale = tailscale_opted_in()?;
     let gc = match gc_plan(
         spira_config::process::cfg("SPIRA_NIX_PROFILE_BIN"),
         spira_config::process::cfg("SPIRA_RUN"),
@@ -2537,10 +2536,14 @@ fn funnel_skipped_off(tailscale: bool) -> Option<&'static str> {
     (!tailscale).then_some("the Funnel phase is skipped: spira.tailscale is false")
 }
 
+fn tailscale_opted_in() -> Result<bool, String> {
+    spira_config::process::cfg("SPIRA_TAILSCALE")
+        .and_then(|v| spira_config::funnel::tailscale_on(&v))
+}
+
 /// Phase 4.9: the Funnel mapping from `/github` to the `forge.changed` listener's loopback port, when the listener is configured.
 fn funnel_phase(dry: bool) -> Result<(), String> {
-    let tailscale = spira_config::process::cfg("SPIRA_TAILSCALE")
-        .and_then(|v| spira_config::funnel::tailscale_on(&v))?;
+    let tailscale = tailscale_opted_in()?;
     if let Some(why) = funnel_skipped_off(tailscale) {
         skip(why);
         return Ok(());
@@ -3339,8 +3342,12 @@ mod nix_gc_tests {
             build_spira_env_with(false, &home, &f.root, tailscale, &run, None, None).unwrap();
             targets.into_inner()
         };
-        let [off] = &built(false)[..] else { panic!("one build") };
-        let [on] = &built(true)[..] else { panic!("one build") };
+        let [off] = &built(false)[..] else {
+            panic!("one build")
+        };
+        let [on] = &built(true)[..] else {
+            panic!("one build")
+        };
         assert!(off.ends_with("#spira-env"), "{off}");
         assert!(on.ends_with("#spira-env-tailscale"), "{on}");
     }
