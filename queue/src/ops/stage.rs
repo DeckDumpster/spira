@@ -57,10 +57,12 @@ type Admitted = (
     BTreeMap<String, Vec<String>>,
     Vec<String>,
     Vec<String>,
+    Vec<super::round::Skip>,
 );
 
 /// The members a stage or promote may take: the admitted ones blocker-first, each one's unlanded
-/// blockers, the skips, and the admitted members still SUBMITTED (provisional).
+/// blockers, the skips, the admitted members still SUBMITTED (provisional), and the skips that
+/// name a kind.
 fn push_provisional(kv: &mut Kv, members: &[Member], provisional: &[String]) {
     let ids: Vec<&str> = members
         .iter()
@@ -72,7 +74,16 @@ fn push_provisional(kv: &mut Kv, members: &[Member], provisional: &[String]) {
     }
 }
 
-fn admit(w: &World, c: &Ctx, path: &Path, by: &str, wanted: Vec<Member>) -> Admitted {
+fn admit(
+    w: &World,
+    c: &Ctx,
+    path: &Path,
+    base_sha: &str,
+    by: &str,
+    wanted: Vec<Member>,
+) -> Admitted {
+    let own_gate = super::own_gate::OwnGate::new(w, c, path, base_sha);
+    let mut kinded = Vec::new();
     let mut provisional = Vec::new();
     let mut skips = Vec::new();
     let mut admitted = Vec::new();
@@ -100,6 +111,11 @@ fn admit(w: &World, c: &Ctx, path: &Path, by: &str, wanted: Vec<Member>) -> Admi
                         continue;
                     }
                     if r.state == "SUBMITTED" {
+                        if let Some(refused) = own_gate.refusal(&m.id, &tip) {
+                            skips.push(refused.why.clone());
+                            kinded.push(refused);
+                            continue;
+                        }
                         provisional.push(m.id.clone());
                     }
                     blocked_by.insert(m.id.clone(), r.blocked_by);
@@ -121,6 +137,7 @@ fn admit(w: &World, c: &Ctx, path: &Path, by: &str, wanted: Vec<Member>) -> Admi
         blocked_by,
         skips,
         provisional,
+        kinded,
     )
 }
 
@@ -232,7 +249,8 @@ pub fn stage(
         ));
         return FAIL;
     };
-    let (admitted, blocked_by, more, provisional) = admit(w, &c, &path, by, wanted);
+    let (admitted, blocked_by, more, provisional, kinded) =
+        admit(w, &c, &path, &landed_sha, by, wanted);
     skips.extend(more);
 
     let batch = name
@@ -299,8 +317,14 @@ pub fn stage(
             ));
         }
     }
-    for s in &skips {
+    for s in skips
+        .iter()
+        .filter(|s| !kinded.iter().any(|k| &k.why == *s))
+    {
         w.out(format!("queue {label}: skip — {s}"));
+    }
+    for s in &kinded {
+        w.out(super::round::refused_record(s));
     }
     if merged.is_empty() {
         w.err(format!("queue {label}: nothing stageable for {repo_name}"));
@@ -829,8 +853,8 @@ pub fn promote(w: &World, by: &str, repo: Option<&str>) -> i32 {
         };
 
         let staged_members = kv.members();
-        let (admitted, blocked_by, skips, provisional) =
-            admit(w, &c, &path, by, staged_members.clone());
+        let (admitted, blocked_by, skips, provisional, _) =
+            admit(w, &c, &path, &base_sha, by, staged_members.clone());
         let tips_kept = admitted.len() == staged_members.len()
             && admitted.iter().all(|a| {
                 staged_members

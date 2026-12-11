@@ -125,6 +125,20 @@ file's content; a symlink is refused.
 A check whose `argv` runs a script from the candidate's tree leaves that script in the candidate's hands:
 the policy fixes what runs, not what a script of the tree does.
 
+### The gate-owned paths of a repository
+
+`spira-config repo own set <name> <path>...` replaces the repository's list of gate-owned paths in one write;
+`show <name>` prints it; `rm <name>` clears it and keeps the registration. A path is repo-relative, has no
+`..` and no whitespace, and is listed once; a trailing `/` makes it a directory prefix, as in an `own` line of
+`gate.steps`. A change to an owned path enters a round only after its own gate has passed it at that tip; the
+landing pass queues that gate, so a deployment needs no producer of its own.
+
+The list lives in `[repo.<name>] gate_owned`. A bad path is refused naming the repository and the path. The
+list is refused on any mode other than `queue.local`, and changing the mode of a repository that has one is
+refused; the refusal names `repo own rm`. `repo check` fails for a repository that has the list and whose gate
+runs no check of its own (no `gate.steps`, no `ci_entry` with a tier, no column), and says how to give it one.
+The list works with or without a check policy.
+
 ## How it works
 
 ### The registry

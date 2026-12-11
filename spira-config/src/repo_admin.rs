@@ -697,6 +697,11 @@ pub fn set(name: &str, field: &str, value: &str, t: &Targets) -> Result<(String,
                         .expect("a queue mode refuses a policy")
                 ));
             }
+            if !crate::gate_owned::read_in(toml, name)?.is_empty() {
+                if let Some(refusal) = crate::gate_owned::refusal_for_mode(name, q.mode()) {
+                    return Err(format!("repo set: {refusal}"));
+                }
+            }
             land = q.mode().to_string();
             (row.land, "mode", land.clone())
         }
@@ -1061,6 +1066,12 @@ fn show(repo: &Path, land_ref: &str, rel: &str) -> Option<String> {
     git(repo, &["show", &format!("{land_ref}:{rel}")]).ok()
 }
 
+fn owns_exit() -> String {
+    format!(
+        "; gate-owned paths are registered, and a change to one waits for a gate pass it cannot get — add a gate.steps file with a `step`, or a `ci_entry` and a tier to {TESTENV_DECL}, or clear them with `spira-config repo own rm <name>`"
+    )
+}
+
 fn gate_detail(reg: &Registry, name: &str, path: &Path, land: &str) -> Result<String, String> {
     use crate::gate_source::{resolve, GateSource};
     match crate::check_policy::read(name) {
@@ -1074,6 +1085,8 @@ fn gate_detail(reg: &Registry, name: &str, path: &Path, land: &str) -> Result<St
         }
         Ok(None) => {}
     }
+    let owned = crate::gate_owned::read(name)
+        .map_err(|e| format!("the registered gate-owned paths cannot be read: {e}"))?;
     let declaration = show(path, land, TESTENV_DECL);
     let mode = reg.land(name);
     let column = reg.gate(name).unwrap_or_default();
@@ -1087,6 +1100,14 @@ fn gate_detail(reg: &Registry, name: &str, path: &Path, land: &str) -> Result<St
     .map_err(|e| format!("{TESTENV_DECL} on {land} does not parse: {e}"))?;
     match source {
         GateSource::Steps => Ok(format!("gate.steps on {land}")),
+        GateSource::Testenv { tiers, build_tier }
+            if !owned.is_empty() && tiers.is_empty() && !build_tier =>
+        {
+            Err(format!(
+                "certifies nothing: {TESTENV_DECL} on {land} declares no tier its gate would run{}",
+                owns_exit()
+            ))
+        }
         GateSource::Testenv { tiers, build_tier } => Ok(format!(
             "testenv default tiers: {}{}",
             tiers.join(", "),
@@ -1101,7 +1122,12 @@ fn gate_detail(reg: &Registry, name: &str, path: &Path, land: &str) -> Result<St
             Ok("certifies nothing; the pull request's CI judges".to_string())
         }
         GateSource::Nothing { .. } => Err(format!(
-            "certifies nothing: {land} has no gate.steps and no ci_entry in {TESTENV_DECL}"
+            "certifies nothing: {land} has no gate.steps and no ci_entry in {TESTENV_DECL}{}",
+            if owned.is_empty() {
+                String::new()
+            } else {
+                owns_exit()
+            }
         )),
     }
 }
@@ -1427,6 +1453,26 @@ mod tests {
         let _env = testkit::env(&[("SPIRA_TOML", Some(f.toml.to_str().unwrap()))]);
         let detail = gate_detail(&reg(&f), "fixture", f._d.path(), "local/main").unwrap();
         assert!(detail.contains("the operator's check policy"), "{detail}");
+    }
+
+    #[test_id(th4p0zk)]
+    #[test]
+    fn a_repository_with_gate_owned_paths_and_no_gate_of_its_own_fails_the_gate_piece_saying_how_to_give_it_one(
+    ) {
+        let f = fx();
+        let t = registered(&f);
+        let _env = testkit::env(&[("SPIRA_TOML", Some(f.toml.to_str().unwrap()))]);
+        let nothing = |f: &Fx| gate_detail(&reg(f), "fixture", f._d.path(), "local/main");
+        let bare = nothing(&f).unwrap_err();
+        assert!(!bare.contains("gate-owned"), "{bare}");
+        crate::repo_own::set("fixture", &["ci/checks.toml".to_string()], &t).unwrap();
+        let e = nothing(&f).unwrap_err();
+        assert!(
+            e.contains("gate-owned") && e.contains("gate.steps") && e.contains("ci_entry"),
+            "{e}"
+        );
+        crate::repo_own::rm("fixture", &t).unwrap();
+        assert!(!nothing(&f).unwrap_err().contains("gate-owned"));
     }
 
     #[test_id(txwf3lf)]

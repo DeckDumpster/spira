@@ -3348,6 +3348,9 @@ impl ConfigStore for RealConfig {
     ) -> Result<(), String> {
         spira_config::legacy_map::set_row_in_file(map, name, land, base)
     }
+    fn gate_owned(&self, name: &str) -> Result<Vec<String>, String> {
+        spira_config::gate_owned::read(name)
+    }
 }
 
 // ------------------------------------------------------------------ clock, env and stdio

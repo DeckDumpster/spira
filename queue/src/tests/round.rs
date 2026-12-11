@@ -3642,6 +3642,152 @@ fn stage_admits_a_submitted_member_recording_it_provisional() {
     assert_eq!(kv_of(&t, "round-staged")["provisional"], "sp-s");
 }
 
+/// How a gate comes to own `ci/checks.toml` in these tests.
+#[derive(Clone, Copy)]
+enum Owns {
+    Registered,
+    OwnLine,
+}
+
+fn owning_checks(t: &T, how: Owns) {
+    match how {
+        Owns::Registered => {
+            t.config
+                .gate_owned
+                .borrow_mut()
+                .insert("spira".into(), Ok(vec!["ci/checks.toml".into()]));
+        }
+        Owns::OwnLine => {
+            t.git.files.borrow_mut().insert(
+                "b0:gate.steps".into(),
+                "step true\nown ci/checks.toml\n".into(),
+            );
+            for id in ["sp-a", "sp-s"] {
+                content_row(t, id, &[]);
+            }
+        }
+    }
+}
+
+fn certify(t: &T, id: &str) {
+    let mut rows = t.lc.rows.borrow_mut();
+    let row = rows.as_mut().unwrap().iter_mut().find(|r| r.bead_id == id);
+    row.unwrap().state = "CERTIFIED".into();
+}
+
+fn refused_line(t: &T) -> String {
+    t.out()
+        .lines()
+        .find(|l| l.starts_with("refused=sp-s kind=gate-unjudged why="))
+        .unwrap_or_else(|| panic!("no gate-unjudged refusal in {}{}", t.out(), t.err()))
+        .to_string()
+}
+
+#[test_id(t8zt2ki)]
+#[test]
+fn open_refuses_a_submitted_member_changing_an_owned_path_and_admits_it_once_certified() {
+    for how in [Owns::Registered, Owns::OwnLine] {
+        let t = round_world();
+        owning_checks(&t, how);
+        t.lc_row("sp-s", "SUBMITTED", "ts", 100);
+        t.git.stat("local/main", "ts", &[("ci/checks.toml", 1, 0)]);
+        assert_ne!(t.run(&["round", "open", "--members", "sp-a,sp-s"]), 0);
+        let line = refused_line(&t);
+        assert!(
+            line.contains("ci/checks.toml") && line.contains("gate passes it at that tip"),
+            "{line}"
+        );
+        assert!(!t.lc.has("cut"), "no round is opened");
+        certify(&t, "sp-s");
+        assert_eq!(
+            t.run(&["round", "open", "--members", "sp-a,sp-s"]),
+            0,
+            "{}",
+            t.err()
+        );
+    }
+}
+
+#[test_id(tyrwrh3)]
+#[test]
+fn open_admits_a_submitted_member_changing_nothing_the_gate_owns() {
+    for how in [Owns::Registered, Owns::OwnLine] {
+        let t = round_world();
+        owning_checks(&t, how);
+        t.lc_row("sp-s", "SUBMITTED", "ts", 100);
+        t.git.stat("local/main", "ts", &[("docs/a.md", 1, 0)]);
+        assert_eq!(
+            t.run(&["round", "open", "--members", "sp-a,sp-s"]),
+            0,
+            "{}",
+            t.err()
+        );
+        assert_eq!(kv_of(&t, "round")["provisional"], "sp-s");
+    }
+}
+
+#[test_id(tcs5myh)]
+#[test]
+fn open_keeps_a_submitted_member_out_when_the_registration_or_its_diff_cannot_be_read() {
+    let t = round_world();
+    t.config
+        .gate_owned
+        .borrow_mut()
+        .insert("spira".into(), Err("repo.spira.gate_owned: broken".into()));
+    t.lc_row("sp-s", "SUBMITTED", "ts", 100);
+    assert_ne!(t.run(&["round", "open", "--members", "sp-s"]), 0);
+    let line = refused_line(&t);
+    assert!(
+        line.contains("could not be read") && line.contains("repo.spira.gate_owned: broken"),
+        "{line}"
+    );
+
+    let t = round_world();
+    owning_checks(&t, Owns::Registered);
+    t.git.cannot_say.borrow_mut().insert("numstat");
+    t.lc_row("sp-s", "SUBMITTED", "ts", 100);
+    assert_ne!(t.run(&["round", "open", "--members", "sp-s"]), 0);
+    let line = refused_line(&t);
+    assert!(
+        line.contains("changed paths") && line.contains("could not be read"),
+        "{line}"
+    );
+}
+
+#[test_id(ty61dty)]
+#[test]
+fn stage_refuses_a_submitted_member_changing_an_owned_path_and_admits_it_once_certified() {
+    for how in [Owns::Registered, Owns::OwnLine] {
+        let t = round_world();
+        owning_checks(&t, how);
+        t.lc_row("sp-s", "SUBMITTED", "ts", 100);
+        t.git.stat("local/main", "ts", &[("ci/checks.toml", 1, 0)]);
+        assert_eq!(
+            t.run(&["round", "open", "--members", "sp-a:ta"]),
+            0,
+            "{}",
+            t.err()
+        );
+        t.git.ancestor("ta", "merged-ta");
+        t.git.ancestor("merged-ta", "merged-ts");
+        t.git
+            .trees
+            .borrow_mut()
+            .insert("merged-ts".into(), T_ROUND.into());
+        let _ = t.out();
+        assert_ne!(t.run(&["round", "stage", "--members", "sp-s:ts"]), 0);
+        let line = refused_line(&t);
+        assert!(line.contains("ci/checks.toml"), "{line}");
+        certify(&t, "sp-s");
+        assert_eq!(
+            t.run(&["round", "stage", "--members", "sp-s:ts"]),
+            0,
+            "{}",
+            t.err()
+        );
+    }
+}
+
 #[test_id(tvnwam0)]
 #[test]
 fn open_and_stage_refuse_a_held_submitted_member_naming_the_hold_but_let_a_person_past_a_manual_one(
@@ -7217,6 +7363,50 @@ fn promote_discards_when_a_staged_member_moved() {
     assert_eq!(t.run(&["round", "promote"]), 1);
     assert!(t.err().contains("no longer admissible"), "{}", t.err());
     assert!(!t.qfile("round-staged").exists() && !t.lc.has("promote "));
+}
+
+#[test_id(ttynha6)]
+#[test]
+fn promote_discards_a_staged_submitted_member_whose_gate_owns_a_path_it_changes_or_cannot_be_read()
+{
+    for registration in [
+        Ok(vec!["ci/checks.toml".to_string()]),
+        Err("broken".to_string()),
+    ] {
+        let (t, n, s) = staged_behind_green();
+        t.lc.batch_states
+            .borrow_mut()
+            .insert(s, ("STAGED".into(), "0".into()));
+        assert_eq!(t.run(&["round", "land", &n]), 0, "{}", t.err());
+        t.lc.batch_states
+            .borrow_mut()
+            .insert(n, ("LANDED".into(), "9".into()));
+        t.config
+            .gate_owned
+            .borrow_mut()
+            .insert("spira".into(), registration.clone());
+        t.git.stat("local/main", "tb", &[("ci/checks.toml", 1, 0)]);
+        let mut rows = t.lc.rows.borrow_mut();
+        rows.as_mut()
+            .unwrap()
+            .iter_mut()
+            .find(|r| r.bead_id == "sp-b")
+            .unwrap()
+            .state = "SUBMITTED".into();
+        drop(rows);
+        assert_eq!(t.run(&["round", "promote"]), 1);
+        let why = if registration.is_ok() {
+            "ci/checks.toml"
+        } else {
+            "broken"
+        };
+        assert!(
+            t.err().contains("no longer admissible") && t.err().contains(why),
+            "{}",
+            t.err()
+        );
+        assert!(!t.qfile("round-staged").exists() && !t.lc.has("promote "));
+    }
 }
 
 #[test_id(tl3uc50)]

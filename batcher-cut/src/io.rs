@@ -728,60 +728,23 @@ fn pool_rows(rows: &[serde_json::Value], repo: &str, land: Land) -> (Vec<PoolRow
     (pool, left)
 }
 
-/// Leaves out each provisional row that changes a file the gate declares its own: such a
-/// change enters a cut only once its own gate certified it.
-fn gate_own_left_out(
-    pool: Vec<PoolRow>,
-    own: &gate::def::Def,
-    changed: &BTreeMap<String, Vec<String>>,
-) -> (Vec<PoolRow>, Vec<LeftOut>) {
-    let mut kept = Vec::new();
-    let mut left = Vec::new();
-    for row in pool {
-        let paths: Vec<String> = if row.5 {
-            changed
-                .get(&row.0)
-                .into_iter()
-                .flatten()
-                .filter(|p| own.owns(p))
-                .cloned()
-                .collect()
-        } else {
-            Vec::new()
-        };
-        if paths.is_empty() {
-            kept.push(row);
-        } else {
-            left.push(LeftOut {
-                id: row.0,
-                tip: row.1,
-                cause: Cause::GateUnjudged { paths },
-            });
-        }
-    }
-    (kept, left)
-}
-
-/// The provisional rows the gate definition text holds out of the cut. No text (an ungated
-/// landing ref) holds out nothing. A definition that does not read, or a diff that cannot be
-/// read, holds the row out: a control that cannot check refuses.
+/// Leaves out each provisional row that changes a path its repository's gate owns: such a
+/// change enters a cut only once its own gate certified it. An owned set or a diff that cannot
+/// be read holds the row out too: a control that cannot check refuses.
 fn gate_own_apply(
     pool: Vec<PoolRow>,
-    text: Option<&str>,
+    owned: Result<Vec<String>, String>,
     changed: &mut dyn FnMut(&PoolRow) -> Result<Vec<String>, String>,
 ) -> (Vec<PoolRow>, Vec<LeftOut>) {
-    let Some(text) = text else {
-        return (pool, Vec::new());
-    };
     let unjudged = |r: PoolRow, why: String| LeftOut {
         id: r.0,
         tip: r.1,
         cause: Cause::GateUnjudged { paths: vec![why] },
     };
-    let def = match gate::def::parse(text) {
-        Ok(d) => d,
-        Err(e) => {
-            let why = format!("{} on the landing ref does not read: {e}", gate::def::PATH);
+    let owned = match owned {
+        Ok(o) if o.is_empty() => return (pool, Vec::new()),
+        Ok(o) => o,
+        Err(why) => {
             let (provisional, certified): (Vec<_>, Vec<_>) = pool.into_iter().partition(|r| r.5);
             return (
                 certified,
@@ -792,27 +755,27 @@ fn gate_own_apply(
             );
         }
     };
-    let mut map = BTreeMap::new();
-    let mut left = Vec::new();
-    let mut readable = Vec::new();
+    let (mut kept, mut left) = (Vec::new(), Vec::new());
     for r in pool {
         if !r.5 {
-            readable.push(r);
+            kept.push(r);
             continue;
         }
         match changed(&r) {
-            Ok(paths) => {
-                map.insert(r.0.clone(), paths);
-                readable.push(r);
-            }
+            Ok(paths) => match gate::def::touched(&owned, &paths) {
+                hit if hit.is_empty() => kept.push(r),
+                hit => left.push(LeftOut {
+                    id: r.0,
+                    tip: r.1,
+                    cause: Cause::GateUnjudged { paths: hit },
+                }),
+            },
             Err(e) => left.push(unjudged(
                 r,
                 format!("its changed paths could not be read: {e}"),
             )),
         }
     }
-    let (kept, owned) = gate_own_left_out(readable, &def, &map);
-    left.extend(owned);
     (kept, left)
 }
 
@@ -840,8 +803,11 @@ fn gate_own_check(repo: &Repo, pool: Vec<PoolRow>) -> Result<(Vec<PoolRow>, Vec<
         return Ok((pool, Vec::new()));
     }
     let base_sha = resolve_base_sha(repo)?;
-    let text = gate_def_at(repo, &base_sha)?;
-    Ok(gate_own_apply(pool, text.as_deref(), &mut |r| {
+    let owned = gate::def::owned(
+        spira_config::gate_owned::read(&repo.name),
+        gate_def_at(repo, &base_sha),
+    );
+    Ok(gate_own_apply(pool, owned, &mut |r| {
         changed_paths_checked(repo, &base_sha, &r.1)
     }))
 }
@@ -6365,6 +6331,158 @@ mod red_record_reads {
         assert_eq!(
             red_named(dir.path(), "B1", &["unit-tests".into()]),
             "red suites: unit-tests; unit-tests failed: tm688r1, tkpcut1"
+        );
+    }
+}
+
+#[cfg(test)]
+mod gate_own_tests {
+    use super::*;
+    use spira_test_id::test_id;
+
+    struct Fx {
+        _dir: testkit::TempDir,
+        repo: Repo,
+        toml: PathBuf,
+        ci: String,
+        docs: String,
+    }
+
+    fn pool(id: &str, tip: &str, provisional: bool) -> PoolRow {
+        (id.into(), tip.into(), 0, false, Vec::new(), provisional)
+    }
+
+    fn commit_on(path: &Path, branch: &str, file: &str, body: &str) -> String {
+        testkit::git(path, &["checkout", "-q", "-b", branch, "main"]);
+        std::fs::create_dir_all(path.join(file).parent().unwrap()).unwrap();
+        std::fs::write(path.join(file), body).unwrap();
+        testkit::git(path, &["add", "."]);
+        testkit::git(path, &["commit", "-qm", branch]);
+        testkit::git(path, &["rev-parse", "HEAD"])
+    }
+
+    /// A queue.local repository on `main`, with `main_files` committed and `owned` registered.
+    fn fixture(main_files: &[(&str, &str)], owned: Option<&str>) -> Fx {
+        let dir = testkit::TempDir::new("gate-own");
+        let path = dir.path().join("repo");
+        std::fs::create_dir(&path).unwrap();
+        testkit::git(&path, &["init", "-q", "-b", "main"]);
+        std::fs::write(path.join("README.md"), "x\n").unwrap();
+        for (f, body) in main_files {
+            std::fs::write(path.join(f), body).unwrap();
+        }
+        testkit::git(&path, &["add", "."]);
+        testkit::git(&path, &["commit", "-qm", "base"]);
+        let ci = commit_on(&path, "ci", "ci/checks.toml", "changed\n");
+        let docs = commit_on(&path, "docs", "docs/a.md", "doc\n");
+        testkit::git(&path, &["checkout", "-q", "main"]);
+        let toml = spira_config::process::fixture_toml(dir.path(), &[]);
+        let mut section = format!(
+            "\n[repo.r]\npath = \"{}\"\nmode = \"queue.local\"\nbase = \"main\"\nlanes = [\"plan\"]\n",
+            path.display()
+        );
+        if let Some(o) = owned {
+            section.push_str(&format!("gate_owned = [\"{o}\"]\n"));
+        }
+        let text = std::fs::read_to_string(&toml).unwrap();
+        std::fs::write(&toml, text + &section).unwrap();
+        let repo = Repo {
+            name: "r".into(),
+            path,
+            base: "main".into(),
+            forge: PathBuf::from("forge"),
+            land: Land::Local,
+        };
+        Fx {
+            _dir: dir,
+            repo,
+            toml,
+            ci,
+            docs,
+        }
+    }
+
+    fn check(f: &Fx, rows: Vec<PoolRow>) -> (Vec<String>, Vec<(String, Cause)>) {
+        let _env = testkit::env(&[("SPIRA_TOML", Some(&f.toml.to_string_lossy()))]);
+        let (kept, left) = gate_own_check(&f.repo, rows).unwrap();
+        (
+            kept.into_iter().map(|r| r.0).collect(),
+            left.into_iter().map(|l| (l.id, l.cause)).collect(),
+        )
+    }
+
+    fn paths(c: &Cause) -> Vec<String> {
+        match c {
+            Cause::GateUnjudged { paths } => paths.clone(),
+            _ => panic!("not gate-unjudged"),
+        }
+    }
+
+    #[test_id(tfw5dqj)]
+    #[test]
+    fn a_registered_path_leaves_out_a_submitted_change_to_it_until_it_is_certified_with_no_gate_steps(
+    ) {
+        let f = fixture(&[], Some("ci/checks.toml"));
+        let (kept, left) = check(
+            &f,
+            vec![pool("sp-ci", &f.ci, true), pool("sp-docs", &f.docs, true)],
+        );
+        assert_eq!(kept, ["sp-docs"]);
+        assert_eq!(left.len(), 1);
+        assert_eq!(paths(&left[0].1), ["ci/checks.toml"]);
+        let (kept, left) = check(&f, vec![pool("sp-ci", &f.ci, false)]);
+        assert_eq!((kept, left.len()), (vec!["sp-ci".to_string()], 0));
+    }
+
+    #[test_id(tmzw8bk)]
+    #[test]
+    fn a_candidate_that_deletes_the_own_line_covering_a_file_it_changes_is_still_left_out() {
+        let f = fixture(&[("gate.steps", "step true\nown ci/checks.toml\n")], None);
+        testkit::git(&f.repo.path, &["checkout", "-q", "-b", "drop", "main"]);
+        std::fs::write(f.repo.path.join("gate.steps"), "step true\n").unwrap();
+        std::fs::create_dir_all(f.repo.path.join("ci")).unwrap();
+        std::fs::write(f.repo.path.join("ci/checks.toml"), "weaker\n").unwrap();
+        testkit::git(&f.repo.path, &["add", "."]);
+        testkit::git(&f.repo.path, &["commit", "-qm", "drop"]);
+        let tip = testkit::git(&f.repo.path, &["rev-parse", "HEAD"]);
+        testkit::git(&f.repo.path, &["checkout", "-q", "main"]);
+        let (kept, left) = check(&f, vec![pool("sp-drop", &tip, true)]);
+        assert!(kept.is_empty(), "{kept:?}");
+        assert_eq!(paths(&left[0].1), ["ci/checks.toml"]);
+    }
+
+    #[test_id(trvv0hu)]
+    #[test]
+    fn an_unreadable_registration_and_an_unreadable_diff_each_leave_out_a_submitted_member_naming_the_cause(
+    ) {
+        let f = fixture(&[], Some("ci/checks.toml"));
+        let (kept, left) = check(
+            &f,
+            vec![
+                pool("sp-nodiff", &"0".repeat(40), true),
+                pool("sp-docs", &f.docs, true),
+            ],
+        );
+        assert_eq!(kept, ["sp-docs"]);
+        assert!(paths(&left[0].1)[0].contains("changed paths could not be read"));
+        let mut text = std::fs::read_to_string(&f.toml).unwrap();
+        text = text.replace(
+            "gate_owned = [\"ci/checks.toml\"]",
+            "gate_owned = [\"/abs\"]",
+        );
+        std::fs::write(&f.toml, text).unwrap();
+        let (kept, left) = check(
+            &f,
+            vec![
+                pool("sp-docs", &f.docs, true),
+                pool("sp-certified", &f.docs, false),
+            ],
+        );
+        assert_eq!(kept, ["sp-certified"]);
+        let why = &paths(&left[0].1)[0];
+        assert!(
+            why.contains("registered gate-owned paths") && why.contains("repo.r.gate_owned"),
+            "{why}"
         );
     }
 }

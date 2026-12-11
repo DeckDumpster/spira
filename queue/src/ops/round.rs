@@ -2520,6 +2520,7 @@ fn open_with_steps(
     let mut blockers: BTreeMap<String, Vec<String>> = BTreeMap::new();
     let mut provisional: Vec<String> = Vec::new();
     let in_force = super::in_force::InForce::new(w, &c, &path, &landed_sha, claims);
+    let own_gate = super::own_gate::OwnGate::new(w, &c, &path, &landed_sha);
     in_force.settle_raised();
     let mut used: Vec<Carried> = Vec::new();
     let riding: Vec<(String, String)> = named
@@ -2572,19 +2573,22 @@ fn open_with_steps(
                             let state = w.lc.bead_row(dep).map(|d| d.state).unwrap_or_else(|| "unknown".into());
                             skips.push(skip(&m.id, "blocked", format!("{}: depends on {dep} ({state}) — not admitted until it lands", m.id)))
                         }
-                        None if super::simple::lands_by_lint(w, &c, &path, &base, &tip) => {
-                            skips.push(skip(&m.id, "text-only", crate::text_only::skip_line(&m.id)))
-                        }
-                        None => match super::steward::admit(w, &c, &path, &m.id, &tip, None) {
-                            Err(why) => skips.push(skip(&m.id, "steward", why)),
-                            Ok(_) => {
-                                if r.state == "SUBMITTED" {
-                                    provisional.push(m.id.clone());
-                                }
-                                used.extend(claimed);
-                                blockers.insert(m.id.clone(), r.blocked_by.clone());
-                                admitted.push(Member { id: m.id, tip })
+                        None => match (r.state == "SUBMITTED").then(|| own_gate.refusal(&m.id, &tip)).flatten() {
+                            Some(refused) => skips.push(refused),
+                            None if super::simple::lands_by_lint(w, &c, &path, &base, &tip) => {
+                                skips.push(skip(&m.id, "text-only", crate::text_only::skip_line(&m.id)))
                             }
+                            None => match super::steward::admit(w, &c, &path, &m.id, &tip, None) {
+                                Err(why) => skips.push(skip(&m.id, "steward", why)),
+                                Ok(_) => {
+                                    if r.state == "SUBMITTED" {
+                                        provisional.push(m.id.clone());
+                                    }
+                                    used.extend(claimed);
+                                    blockers.insert(m.id.clone(), r.blocked_by.clone());
+                                    admitted.push(Member { id: m.id, tip })
+                                }
+                            },
                         },
                     },
                 },
