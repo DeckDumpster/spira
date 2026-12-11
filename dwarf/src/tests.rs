@@ -318,7 +318,7 @@ pub(crate) mod verdict_run {
                 ("spira-claim", Some("rejections")) => Out::ok(self.rejections),
                 ("spira-claim", Some("select")) => Out::ok("-\t-\t-\t-\t-\tsp-x\n"),
                 ("spira-lc", Some("list")) => Out::ok("[]"),
-                ("spira-lc", Some("show")) => Out::ok(serde_json::json!({"bead": {"bead_id": "sp-x", "state": self.left.lock().unwrap().unwrap_or("WORKING"), "holder": *self.holder.lock().unwrap(), "holds": self.holds, "ask_since": self.ask_since.lock().unwrap().to_string(), "disposition": self.disposition.unwrap_or(""), "disposition_note": "stalled"}}).to_string()),
+                ("spira-lc", Some("show")) => Out::ok(serde_json::json!({"bead": {"bead_id": "sp-x", "state": if self.holder.lock().unwrap().is_empty() { "READY" } else { self.left.lock().unwrap().unwrap_or("WORKING") }, "holder": *self.holder.lock().unwrap(), "holds": self.holds, "ask_since": self.ask_since.lock().unwrap().to_string(), "disposition": self.disposition.unwrap_or(""), "disposition_note": "stalled"}}).to_string()),
                 _ => Out::ok(""),
             }
         }
