@@ -9,9 +9,9 @@ use doctor::real::Real;
 use std::path::Path;
 
 const ENDPOINT: &str = "unix:///run/fake/docker.sock";
-const DOCKER_ROOT: &str = "/fixture/docker-root";
-const PODMAN_GRAPHROOT: &str = "/fixture/podman-graphroot";
-const PODMAN_VOLUMES: &str = "/fixture/podman-volumes";
+const DOCKER_ROOT: &str = "fixture/docker-root";
+const PODMAN_GRAPHROOT: &str = "fixture/podman-graphroot";
+const PODMAN_VOLUMES: &str = "fixture/podman-volumes";
 
 /// Writes `bin/docker` and `bin/podman`; `calls_<name>` in `dir` records each call.
 fn clients(dir: &Path, docker_answers: bool, podman_answers: bool) {
