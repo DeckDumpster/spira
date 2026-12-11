@@ -24,7 +24,7 @@ pub mod verdicts;
 use std::collections::{BTreeMap, HashMap};
 
 pub use drafts::{
-    draft_body, draft_dispositions, draft_key, Disposition, Draft, DraftMark,
+    draft_body, draft_dispositions, draft_key, Disposition, Draft, DraftMark, DECLINE_NOTE_PREFIX,
     HARNESS_NO_PROGRESS_NOTE, HARNESS_OVERRULE_NOTE, HARNESS_SUBMIT_NOTE,
 };
 use drafts::{
@@ -2029,6 +2029,31 @@ mod tests {
         )
         .unwrap_err();
         assert!(err.contains("holds this body verbatim"), "{err}");
+    }
+
+    #[test_id(tw5qqms)]
+    #[test]
+    fn a_decline_note_ends_the_draft_before_it() {
+        let notes = "### Draft: A\n\nbody a\nDepends: none\n### Draft: B\n\nbody b\nDepends: none\nDraft declined: \"A\" — dup of sp-x";
+        let l = vec!["skuld".to_string()];
+        assert!(skuld_drafted("B", "body b\nDepends: none", "skuld", "sp-r", &l, notes).is_ok());
+        let body = draft_body(notes, "B").expect("draft B").body;
+        assert_eq!(body, "body b\nDepends: none");
+        let mut metadata = serde_json::Map::new();
+        let verdict = drafts::Verdict {
+            call: drafts::Call::Fits,
+            draft: drafts::digest("body b\nDepends: none"),
+            text: String::new(),
+        };
+        metadata.insert(
+            drafts::draft_key(drafts::DraftMark::Verdict, "B"),
+            serde_json::Value::String(verdict.encode()),
+        );
+        metadata.insert(
+            drafts::draft_key(drafts::DraftMark::Declined, "A"),
+            serde_json::Value::String("dup of sp-x".into()),
+        );
+        assert!(!drafts::unjudged(notes, &metadata).contains(&"B".to_string()));
     }
 
     #[test_id(t7lt8f9)]
