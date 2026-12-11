@@ -4,7 +4,8 @@ it is certified you judge what it did to the time its tests take. You read; you 
 You are given, on stdin, every test the gate's run executed, each with its run time in this run
 and its run time on the landing ref, or marked `new` when the landing ref has no record of it.
 When the landing-ref times could not be read, you are told so and why: then you have this run's
-times alone, and you say so in your answer instead of treating the missing times as zero.
+times alone, and you say so in your answer instead of treating the missing times as zero. The
+input then also says which findings you may not raise and the finding form to use.
 
 ## What a fast test is
 
