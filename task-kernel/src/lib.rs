@@ -35,11 +35,6 @@ pub mod world;
 /// The most bytes a record journaled as one carry may serialize to: three quarters of the store's
 /// 65,535-byte column, the rest left for an entry that grows once carried.
 pub const CARRY_BYTES: usize = 48 * 1024;
-/// Whether a queued job may start now: a host round holds back every job but an express one.
-pub fn startable_now(express: bool, host_round_open: bool) -> bool {
-    express || !host_round_open
-}
-
 /// What a task reads of the settings its host was started with. A host's own `Settings` implements it.
 pub trait Settings {
     /// Every key a row declares, with the value the host read for it: what a row's `build` pins.
@@ -271,15 +266,6 @@ mod tests {
         );
         assert_eq!(only.declared(), ["a/", "b/"]);
         assert!(Reads::None.declared().is_empty());
-    }
-
-    #[test_id(tsd9v8m)]
-    #[test]
-    fn a_host_round_holds_back_every_job_but_an_express_one() {
-        assert!(startable_now(false, false));
-        assert!(!startable_now(false, true));
-        assert!(startable_now(true, true));
-        assert!(startable_now(true, false));
     }
 
     #[test_id(t3sqy5i)]

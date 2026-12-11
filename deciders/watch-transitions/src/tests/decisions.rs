@@ -833,6 +833,22 @@ fn the_table_line_carries_dependency_pr_host_and_blind_ask_clauses() {
     assert!(line.contains("BLIND ASK: no date"), "{line}");
 }
 
+#[test_id(tn1h4ld)]
+#[test]
+fn a_held_gate_job_carries_its_wait_on_the_table_line_without_making_a_line_due() {
+    let mut held = bead_in("s3", "a", "SUBMITTED", NOW - (3 * 3600 + 5 * 60));
+    held.gate = Some(Gating::HeldByHostRound);
+    let s = readable(vec![held]);
+    let one = first(&s);
+    let line = table_line_of(&one);
+    assert!(
+        line.contains("gate held behind host round: s3 3h05m"),
+        "{line}"
+    );
+    let two = pass(&s, &one.carry, NOW + 60);
+    assert_eq!(table_line_of(&two), "");
+}
+
 #[test_id(tqi7m0n)]
 #[test]
 fn the_newest_event_is_kept_when_a_later_snapshot_forgets_it_or_names_an_older_one() {

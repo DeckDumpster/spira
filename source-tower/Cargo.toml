@@ -25,13 +25,15 @@ path = "tests/it/main.rs"
 required-features = ["integration"]
 
 [features]
-integration = ["spira-test-id/integration", "testkit/integration", "tower-readings/integration", "runtime/integration", "spira-config/integration", "spira-otel/integration", "spira-pub/integration", "watchtower/integration", "spira-store/integration", "cockpit-ops/integration", "release/integration", "system-paths/integration", "strand/integration", "ports/integration", "landing-pass/integration"]
+integration = ["spira-test-id/integration", "testkit/integration", "tower-readings/integration", "runtime/integration", "spira-config/integration", "spira-otel/integration", "spira-pub/integration", "watchtower/integration", "spira-store/integration", "cockpit-ops/integration", "release/integration", "system-paths/integration", "strand/integration", "ports/integration", "landing-pass/integration", "deciders/integration", "round-vm/integration"]
 
 [dependencies]
 cockpit-ops = { path = "../cockpit/ops" }
+deciders = { path = "../deciders" }
 landing-pass = { path = "../landing-pass" }
 ports = { path = "../ports" }
 release = { path = "../release" }
+round-vm = { path = "../round-vm" }
 runtime = { path = "../runtime" }
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["preserve_order"] }
