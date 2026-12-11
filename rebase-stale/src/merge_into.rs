@@ -264,17 +264,17 @@ pub fn move_branch_past(
         }
         other => return Err(format!("held: {branch} is {other:?}")),
     }
+    if !repo.ok(["update-ref", &format!("refs/heads/{branch}"), to, from]) {
+        return Err(format!(
+            "{branch} moved from {from} while it was being resolved"
+        ));
+    }
     if let Some((_, full)) = &superseded {
         if !repo.ok(["update-ref", &format!("{SUPERSEDED_PREFIX}{id}"), full]) {
             return Err(format!(
                 "held: {branch} is {holder:?}; not reset to {to}: the old tip {full} could not be kept at {SUPERSEDED_PREFIX}{id}"
             ));
         }
-    }
-    if !repo.ok(["update-ref", &format!("refs/heads/{branch}"), to, from]) {
-        return Err(format!(
-            "{branch} moved from {from} while it was being resolved"
-        ));
     }
     match (holder, superseded) {
         (_, Some((path, _))) => {
