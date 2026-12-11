@@ -8678,3 +8678,55 @@ fn a_push_mode_publish_of_a_head_landed_by_lint_goes_ahead_and_a_stopped_lane_or
     assert_eq!(t.run(&["publish"]), 0, "{}\n{}", t.out(), t.err());
     assert!(t.lib.has("push origin m3:refs/heads/main"));
 }
+
+fn round_governed_by(t: &mut T, digest: &str) -> spira_config::check_policy::CheckPolicy {
+    let text = format!(
+        "[[check]]\nname = \"fast\"\nargv = [\"true\"]\nimage = \"img\"\n\
+         [[round_check]]\nname = \"slow\"\nargv = [\"true\"]\nimage = \"img\"\nfixtures = [\"data\"]\n\
+         [[fixture]]\nname = \"data\"\npath = \"/data\"\nsha256 = \"{digest}\"\n"
+    );
+    let policy = spira_config::check_policy::CheckPolicy::parse("spira", &text).unwrap();
+    let at = format!("repo.spira.{}", spira_config::check_policy::FIELD);
+    let body = policy
+        .to_toml()
+        .unwrap()
+        .replace("[[", &format!("[[{at}."))
+        .replace("\n[fixture", &format!("\n[{at}.fixture"));
+    let toml = t.dir.join("policy.toml");
+    fs::write(&toml, format!("[{at}]\n{body}")).unwrap();
+    t.lib.toml = Some(toml);
+    policy
+}
+
+#[test_id(tw9d4hb)]
+#[test]
+fn a_push_mode_publish_of_a_round_governed_repo_needs_a_round_pass_in_force_whatever_the_marker_says(
+) {
+    let mut t = push_mode_world();
+    let (a, b) = ("a".repeat(64), "b".repeat(64));
+    let earned = round_governed_by(&mut t, &a);
+    let tree = "3".repeat(40);
+    t.git.trees.borrow_mut().insert("m3".into(), tree.clone());
+    let mut cert = gate::cert::Cert::lint_only("spira", tree, "m3", "sp-x", "t".into(), 1);
+    cert.source = gate::cert::Source::Round;
+    cert.suites = earned.round_check_record().join(",");
+    cert.policy = earned.round_identity();
+    cert.fixtures = vec![("data".into(), a)];
+    gate::cert::write(&t.lib.s.run.join("verdicts"), &cert).unwrap();
+
+    let current = round_governed_by(&mut t, &b);
+    assert_eq!(t.run(&["publish"]), 1, "{}", t.out());
+    let err = t.err();
+    assert!(
+        err.contains("fixture data") && err.contains("queue round certify"),
+        "{err}"
+    );
+    assert!(!t.lib.has("push "), "{:?}", t.lib.calls.borrow());
+
+    cert.suites = current.round_check_record().join(",");
+    cert.policy = current.round_identity();
+    cert.fixtures = vec![("data".into(), b)];
+    gate::cert::write(&t.lib.s.run.join("verdicts"), &cert).unwrap();
+    assert_eq!(t.run(&["publish"]), 0, "{}\n{}", t.out(), t.err());
+    assert!(t.lib.has("push origin m3:refs/heads/main"));
+}

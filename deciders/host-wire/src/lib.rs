@@ -22,7 +22,7 @@ pub const LOCKS_READ: &str = "source-host.queue-locks.read";
 pub const UNIT_START: &str = "host.unit.start";
 /// `systemctl --user enable [--now] <unit>`.
 pub const UNIT_ENABLE: &str = "host.unit.enable";
-/// `target-reap`, then podman's image and volume prunes, each whether or not the last succeeded.
+/// `target-reap`, then the declared container backend's image and volume prunes, each whether or not the last succeeded.
 pub const DISK_PRUNE: &str = "host.disk.prune";
 /// `systemctl --user start --no-block` of the store's online collection.
 pub const STORE_GC: &str = "host.store.gc";
@@ -85,7 +85,7 @@ pub struct UnitsSeen {
     pub activation: Option<Result<Option<Activation>, String>>,
 }
 
-/// The input of [`DISK_READ`]: the operator's paths; the program adds the store's and podman's.
+/// The input of [`DISK_READ`]: the operator's paths; the program adds the store's and the declared container backend's storage root.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct DiskAsk {
@@ -109,6 +109,9 @@ pub struct PathSeen {
 pub struct DiskSeen {
     pub held: Option<String>,
     pub paths: Vec<PathSeen>,
+    /// Why the container backend's root was not asked: the declaration was refused or its client
+    /// could not be named. Absent when the backend answered or failed as a client.
+    pub backend_refused: Option<String>,
 }
 
 /// The input of [`COCKPIT_READ`].
@@ -150,10 +153,12 @@ pub struct ReleaseSeen {
 #[serde(default)]
 pub struct ImagesSeen {
     pub held: Option<String>,
-    /// podman's storage root; none when podman is absent or did not say.
+    /// The declared container backend's storage root; none when it is absent or did not say.
     pub root: Option<String>,
-    /// Dangling images; none when podman could not list them.
+    /// Dangling images; none when the backend could not list them.
     pub dangling: Option<u64>,
+    /// The name of the backend that was asked; absent in the default answer.
+    pub backend: Option<String>,
 }
 
 /// A queue lock someone else holds.

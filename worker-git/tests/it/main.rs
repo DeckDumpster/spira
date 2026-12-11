@@ -9,11 +9,13 @@ extern crate spira_test_id;
 mod batcher_executor;
 mod batcher_gate_red;
 mod ci_spill;
+mod landing_published;
 mod pr_track;
 mod publish_push;
 mod queue_publish;
 mod sift_fetch;
 mod sift_pass;
+mod watch_skew;
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
@@ -130,8 +132,8 @@ impl runtime::changes::Changes for Rev {
     }
 }
 
-struct World {
-    root: testkit::TempDir,
+pub(crate) struct World {
+    pub(crate) root: testkit::TempDir,
     toml: std::path::PathBuf,
 }
 
@@ -151,7 +153,7 @@ impl World {
 }
 
 /// A run directory whose gate queue holds one job, and the program's config naming it.
-fn world() -> World {
+pub(crate) fn world() -> World {
     let root = testkit::TempDir::new("git-engine-path");
     let run = root.path().join("run");
     std::fs::create_dir_all(&run).unwrap();
@@ -493,7 +495,7 @@ fn ask(running: bool, name: &str, input: &str) -> Result<String, String> {
     ask_in(&world(), running, name, input)
 }
 
-fn ask_in(w: &World, running: bool, name: &str, input: &str) -> Result<String, String> {
+pub(crate) fn ask_in(w: &World, running: bool, name: &str, input: &str) -> Result<String, String> {
     let effects = Effects {
         programs: Some(Arc::new(hosted(w, running))),
         ..Effects::default()

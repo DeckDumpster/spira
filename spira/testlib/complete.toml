@@ -383,6 +383,8 @@ gate_deadline = 300
 gate_build_stall = 300
 gate_judge_deadline_secs = 45
 gate_judge_model = "claude-fixture-judge"
+test_review_model = "claude-fixture-reviewer"
+test_review_cutoff_secs = 33
 lc_request_ledger_secs = 120
 lc_request_deadline_ms = 3000
 lc_answer_ms = 100
@@ -401,6 +403,7 @@ gate_builder_dir_wait_secs = 120
 gate_rebuild_explain_secs = 60
 gate_lock_wait = "0"
 gate_timeout = "2700"
+gate_io_some_avg10_max = "20"
 gate_worker = 1
 gh = "gh"
 gh_api = "https://api.github.com"
@@ -953,9 +956,6 @@ system_prompt = "replace"
 [persona.pilgrim.lease]
 minutes = 70
 heartbeat_seconds = 30
-
-[persona.reviewer]
-model = "claude-opus-5-5"
 
 [persona.skuld]
 model = "claude-opus-5-5"

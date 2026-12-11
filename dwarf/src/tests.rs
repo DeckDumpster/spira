@@ -697,6 +697,41 @@ pub(crate) mod verdict_run {
         assert_requeued_unjudged(&store, "unmapped-repo");
     }
 
+    #[test_id(tmy5vpp)]
+    #[test]
+    fn a_second_claim_naming_a_repository_already_refused_is_requeued_without_another_park() {
+        let run = testkit::TempDir::new("dwarf-unmapped-twice");
+        let claim_once = || {
+            let store = Claimable {
+                proposal: UNSTACKED,
+                ..Default::default()
+            };
+            let mode = Mode::Directed(crate::direct::Direct {
+                bead: "sp-x".into(),
+                by: "concierge".into(),
+                reason: "loop fix".into(),
+                replaced: None,
+            });
+            claim_in(
+                &store,
+                &CountingBd(Default::default()),
+                run.path(),
+                mode,
+                |_| {},
+            );
+            store.called(&["park_unmapped"]).len()
+        };
+        assert_eq!(claim_once(), 1);
+        assert_eq!(
+            claim_once(),
+            0,
+            "a second item for the same repository was parked again"
+        );
+        let recorded = spira_config::start_refusal::read_all(run.path());
+        assert_eq!(recorded.len(), 1, "{recorded:?}");
+        assert_eq!(recorded[0].kind, spira_config::start_refusal::Kind::Repo);
+    }
+
     type ClaimedRepoView = (Option<String>, String, String);
 
     struct RepoBd(&'static str);
@@ -2659,6 +2694,777 @@ pub(crate) mod verdict_run {
         }
     }
 
+    /// A lifecycle store of several beads that models what a launch profile needs of it: the row
+    /// keeps the first assignment a claim carries, and every claim and release is an event.
+    #[derive(Default)]
+    struct Profiled {
+        rows: Mutex<BTreeMap<String, (String, String, Option<lifecycle::bead::LaunchAssignment>)>>,
+        ready: Mutex<Vec<String>>,
+        events: Mutex<Vec<String>>,
+        assignments: Mutex<Vec<String>>,
+        rejections: &'static str,
+        cut_reply: std::sync::atomic::AtomicBool,
+        /// What the fake adapter answers the readiness verb, by the profile asked about (`-`
+        /// for none); open when unset.
+        answers: Mutex<BTreeMap<String, Out>>,
+        /// Every program run through this port, and each readiness question as `ready <profile>`.
+        calls: Mutex<Vec<String>>,
+        /// The sign-in directory (ninth argument) each claim carried.
+        claim_dirs: Mutex<Vec<(String, String)>>,
+    }
+    impl Profiled {
+        fn answer(&self, profile: &str, out: Out) {
+            self.answers.lock().unwrap().insert(profile.into(), out);
+        }
+        fn asked(&self) -> Vec<String> {
+            self.calls
+                .lock()
+                .unwrap()
+                .iter()
+                .filter(|c| c.starts_with("ready "))
+                .cloned()
+                .collect()
+        }
+        fn ran(&self, prog: &str) -> bool {
+            self.calls.lock().unwrap().iter().any(|c| c == prog)
+        }
+        fn file(&self, id: &str) {
+            self.rows
+                .lock()
+                .unwrap()
+                .insert(id.into(), ("READY".into(), String::new(), None));
+        }
+        fn record(&self, id: &str, a: lifecycle::bead::LaunchAssignment) {
+            self.rows.lock().unwrap().get_mut(id).unwrap().2 = Some(a);
+        }
+        fn recorded(&self, id: &str) -> Option<lifecycle::bead::LaunchAssignment> {
+            self.rows.lock().unwrap().get(id)?.2.clone()
+        }
+        fn state(&self, id: &str) -> String {
+            self.rows.lock().unwrap()[id].0.clone()
+        }
+        fn events_of(&self, id: &str) -> Vec<String> {
+            let tail = format!(" {id}");
+            self.events
+                .lock()
+                .unwrap()
+                .iter()
+                .filter(|e| e.ends_with(&tail) || e.contains(&format!("{tail} ")))
+                .cloned()
+                .collect()
+        }
+        fn release(&self, id: &str) {
+            let mut rows = self.rows.lock().unwrap();
+            let row = rows.get_mut(id).unwrap();
+            if row.0 == "WORKING" {
+                *row = ("READY".into(), String::new(), row.2.take());
+                self.events.lock().unwrap().push(format!("release {id}"));
+            }
+        }
+    }
+    impl Exec for Profiled {
+        fn exec(&self, prog: &str, args: &[String], _: Option<Vec<u8>>, _: Option<&Path>) -> Out {
+            self.calls.lock().unwrap().push(prog.to_string());
+            if prog == system_paths::USR_BIN_ENV && args.iter().any(|a| a == "ready") {
+                let file = std::fs::read_to_string(args.last().unwrap()).unwrap();
+                let ask: serde_json::Value = serde_json::from_str(&file).unwrap();
+                let profile = ask["profile"].as_str().unwrap_or("-").to_string();
+                self.calls.lock().unwrap().push(format!("ready {profile}"));
+                return self
+                    .answers
+                    .lock()
+                    .unwrap()
+                    .get(&profile)
+                    .cloned()
+                    .unwrap_or_else(|| Out::ok("open\n"));
+            }
+            match (prog, args.first().map(String::as_str)) {
+                ("spira-claim", Some("stack")) => Out::ok(UNSTACKED),
+                ("spira-claim", Some("rejections")) => Out::ok(self.rejections),
+                ("spira-claim", Some("select")) => Out::ok(
+                    self.ready
+                        .lock()
+                        .unwrap()
+                        .iter()
+                        .map(|id| format!("-\t-\t-\t-\t-\t{id}\n"))
+                        .collect::<String>(),
+                ),
+                ("spira-lc", Some("list")) => Out::ok("[]"),
+                ("spira-lc", Some("unclaim")) => {
+                    self.release(&args[1]);
+                    Out::ok("")
+                }
+                ("spira-lc", Some("show")) => match self.rows.lock().unwrap().get(&args[1]) {
+                    None => Out {
+                        code: 1,
+                        ..Default::default()
+                    },
+                    Some((state, holder, launch)) => {
+                        let mut bead = serde_json::json!({"bead_id": args[1], "state": state, "holder": holder, "holds": []});
+                        if let Some(l) = launch {
+                            bead["launch"] = serde_json::to_value(l).unwrap();
+                        }
+                        Out::ok(serde_json::json!({ "bead": bead }).to_string())
+                    }
+                },
+                ("spira-claim" | "spira-lc", _) => Out::ok(""),
+                _ => Out {
+                    code: 1,
+                    ..Default::default()
+                },
+            }
+        }
+    }
+    impl Seam for Profiled {
+        fn call(&self, f: &str, a: &[String]) -> Out {
+            match f {
+                "lc_claim_bead" => {
+                    self.claim_dirs
+                        .lock()
+                        .unwrap()
+                        .push((a[0].clone(), a[8].clone()));
+                    let mut rows = self.rows.lock().unwrap();
+                    let row = rows.get_mut(&a[0]).unwrap();
+                    if row.0 != "READY" {
+                        return Out {
+                            code: if row.1 == a[1] { 0 } else { 3 },
+                            ..Default::default()
+                        };
+                    }
+                    if let (None, Some(launch)) = (&row.2, a.get(9)) {
+                        row.2 = Some(serde_json::from_str(launch).unwrap());
+                        self.assignments.lock().unwrap().push(a[0].clone());
+                    }
+                    *row = ("WORKING".into(), a[1].clone(), row.2.take());
+                    let profile = row
+                        .2
+                        .as_ref()
+                        .map_or("-".to_string(), |l| l.profile.clone());
+                    self.events
+                        .lock()
+                        .unwrap()
+                        .push(format!("claim {profile} {}", a[0]));
+                    let cut = self
+                        .cut_reply
+                        .swap(false, std::sync::atomic::Ordering::SeqCst);
+                    Out {
+                        code: if cut { 2 } else { 0 },
+                        ..Default::default()
+                    }
+                }
+                "release_own_claim" => {
+                    self.release(&a[0]);
+                    Out::ok("")
+                }
+                _ => Out::ok(""),
+            }
+        }
+    }
+
+    /// bd as the claim path reads it: a record, with no repository, for any bead shown.
+    struct AnyBead;
+    impl Bd for AnyBead {
+        fn bd(&self, a: &[String]) -> Out {
+            match a {
+                [show, id, ..] if show == "show" => Out::ok(format!(r#"[{{"id":"{id}"}}]"#)),
+                _ => Out::ok("[]"),
+            }
+        }
+    }
+
+    const PROFILE_AGENTS: [&str; 2] = ["agent-a", "agent-b"];
+
+    /// The config over the complete fixture: profiles A and B on the agents `agents` made, A on
+    /// `a_executor`, and the builder's `policy` and any `extra` persona keys.
+    fn profiled_over(root: &Path, a_executor: &str, policy: &str, extra: &str) -> String {
+        let agents = root.join("agents");
+        std::fs::create_dir_all(&agents).unwrap();
+        for name in PROFILE_AGENTS {
+            testkit::write_exe(agents.join(name), "#!/bin/sh\n");
+        }
+        let a_executor = match a_executor {
+            "local" => String::new(),
+            far => format!(
+                "executor = \"far\"\n[executor.far]\ncommand = [\"{}/{far}\", \"--zone\", \"z\"]\n",
+                root.join("adapters").display()
+            ),
+        };
+        let at = |n: &str| agents.join(n).display().to_string();
+        // the executor key belongs to a profile table, so it follows the table's own keys
+        let (a_head, a_tail) = a_executor
+            .split_once("[executor.far]")
+            .map_or((a_executor.clone(), String::new()), |(h, t)| {
+                (h.to_string(), format!("[executor.far]{t}"))
+            });
+        format!(
+            "{a_tail}[launch_profile.A]\n{a_head}agent = \"{}\"\nmodel = \"model-a\"\n\n[launch_profile.B]\nagent = \"{}\"\nmodel = \"model-b\"\n\n[persona.builder]\nmodel = \"persona-model\"\nlaunch_policy = {policy}\n{extra}\n[persona.ops]\nmodel = \"ops-model\"\n",
+            at("agent-a"),
+            at("agent-b"),
+        )
+    }
+
+    /// One dwarf's pass over `store`'s ready set under the config `over`, with `paused` profiles'
+    /// agents out of capacity: the lines it logged, the bead it claimed, and what `then` read off the run.
+    fn profiled_pass<T>(
+        root: &Path,
+        store: &Profiled,
+        over: &str,
+        paused: &[&str],
+        then: impl FnOnce(&mut Run) -> T,
+    ) -> (Vec<String>, Option<String>, T) {
+        let _otel = OTEL.lock().unwrap_or_else(|e| e.into_inner());
+        let run = root.join("run");
+        std::fs::create_dir_all(&run).unwrap();
+        let mut vars = crate::tests::complete_vars();
+        vars.insert("SPIRA_REPO".into(), "shared".into());
+        vars.insert("SPIRA_RUN".into(), run.display().to_string());
+        vars.insert("SPIRA_TOML".into(), spec_over(root, over));
+        vars.insert(
+            "SPIRA_CAPACITY_PAUSE".into(),
+            root.join("pause").display().to_string(),
+        );
+        vars.insert(
+            "SPIRA_CAPACITY_PROBE_LAST".into(),
+            root.join("probe-last").display().to_string(),
+        );
+        let sink = Mute::default();
+        let mut out = None;
+        with_run_launching(
+            vars,
+            &AnyBead,
+            NoCommits,
+            store,
+            &|| 0,
+            store,
+            &sink,
+            &NoLaunch,
+            "",
+            |r| {
+                r.mode = Mode::Claim;
+                r.claim_bin = "spira-claim".into();
+                r.ledger = Ledger {
+                    path: root.join("ledger.log"),
+                    dry: false,
+                };
+                r.resolve_sign_in().unwrap();
+                r.check_controller_agent().unwrap();
+                for agent in PROFILE_AGENTS {
+                    let program = root.join("agents").join(agent).display().to_string();
+                    let acct = crate::capacity::Account {
+                        rune: "builder",
+                        dir: None,
+                        agent: Some(&program),
+                    };
+                    let file = acct.pause_file(&r.conf);
+                    if paused.contains(&agent) {
+                        crate::capacity::pause_set_in(
+                            &file,
+                            acct.scope().as_deref(),
+                            &root.join("capacity-ledger"),
+                            0,
+                            100_000,
+                            100_000,
+                            "fixture",
+                            &spira_pub::report::Bus::Off,
+                        );
+                    } else {
+                        let _ = std::fs::remove_file(&file);
+                    }
+                }
+                let _ = r.claim();
+                out = Some(then(r));
+            },
+        );
+        let claimed = store
+            .rows
+            .lock()
+            .unwrap()
+            .iter()
+            .find(|(_, row)| row.0 == "WORKING")
+            .map(|(id, _)| id.clone());
+        let lines = sink.0.lock().unwrap().clone();
+        (lines, claimed, out.unwrap())
+    }
+
+    /// What a claimed profiled bead's session would run: its program, model and executor.
+    fn runs_on(r: &mut Run) -> Option<(String, String, Option<crate::executor::Registered>)> {
+        r.s.launch.as_ref()?;
+        r.resolve_executor().unwrap();
+        let argv = r.claude_argv(Path::new("system-prompt")).unwrap();
+        Some((
+            r.agent_bin().unwrap(),
+            model_of(&argv).to_string(),
+            r.s.executor.clone(),
+        ))
+    }
+
+    fn id_mapping_to(profile: &str, weights: &BTreeMap<String, u32>, from: usize) -> String {
+        (from..)
+            .map(|i| format!("sp-p{i:03}"))
+            .find(|id| spira_config::launch::pick(id, weights) == Some(profile))
+            .unwrap()
+    }
+
+    fn weights(a: u32, b: u32) -> BTreeMap<String, u32> {
+        [("A".to_string(), a), ("B".to_string(), b)].into()
+    }
+
+    #[test_id(tlpa001)]
+    #[test]
+    fn thirty_beads_filed_with_no_profile_are_claimed_each_on_its_assigned_profiles_agent_and_model(
+    ) {
+        let root = testkit::TempDir::new("dwarf-profiles-thirty");
+        let over = profiled_over(root.path(), "local", "{ A = 2, B = 1 }", "");
+        let agents = root.path().join("agents");
+        let weights = weights(2, 1);
+        let store = Profiled::default();
+        let ids: Vec<String> = (0..30).map(|i| format!("sp-p{i:03}")).collect();
+        let mut seen = BTreeMap::<String, usize>::new();
+        for id in &ids {
+            store.file(id);
+            *store.ready.lock().unwrap() = vec![id.clone()];
+            let (_, claimed, ran) = profiled_pass(root.path(), &store, &over, &[], runs_on);
+            assert_eq!(claimed.as_deref(), Some(id.as_str()));
+            let (agent, model, executor) = ran.unwrap();
+            let want = spira_config::launch::pick(id, &weights).unwrap();
+            assert_eq!(
+                agent,
+                agents
+                    .join(format!("agent-{}", want.to_lowercase()))
+                    .display()
+                    .to_string()
+            );
+            assert_eq!(model, format!("model-{}", want.to_lowercase()));
+            assert_eq!(executor, None);
+            assert_eq!(store.recorded(id).unwrap().profile, want);
+            *seen.entry(want.to_string()).or_default() += 1;
+            store.release(id);
+        }
+        assert_eq!(seen, [("A".to_string(), 22), ("B".to_string(), 8)].into());
+    }
+
+    #[test_id(tlpa002)]
+    #[test]
+    fn a_dwarf_passes_over_a_bead_whose_profile_is_paused_claims_the_next_and_records_nothing_on_the_skipped(
+    ) {
+        let root = testkit::TempDir::new("dwarf-profiles-paused");
+        let over = profiled_over(root.path(), "local", "{ A = 1, B = 1 }", "");
+        let w = weights(1, 1);
+        let agent_a = root.path().join("agents/agent-a").display().to_string();
+        let on_a = id_mapping_to("A", &w, 0);
+        let on_b = id_mapping_to("B", &w, 0);
+        let store = Profiled::default();
+        store.file(&on_a);
+        store.file(&on_b);
+        store.record(
+            &on_a,
+            lifecycle::bead::LaunchAssignment {
+                profile: "A".into(),
+                executor: "local".into(),
+                agent: agent_a.clone(),
+                model: "model-a".into(),
+                policy_version: "old".into(),
+            },
+        );
+        *store.ready.lock().unwrap() = vec![on_a.clone(), on_b.clone()];
+        let (lines, _, _) = profiled_pass(root.path(), &store, &over, &["agent-a"], |_| ());
+        assert_eq!(store.events_of(&on_b)[0], format!("claim B {on_b}"));
+        assert!(
+            store.events_of(&on_a).is_empty(),
+            "{:?}",
+            store.events.lock().unwrap()
+        );
+        assert_eq!(store.state(&on_a), "READY");
+        assert!(
+            lines
+                .iter()
+                .any(|l| l.contains(&on_a) && l.contains("profile A")),
+            "{lines:?}"
+        );
+        store.release(&on_b);
+        let before = store.events.lock().unwrap().len();
+        *store.ready.lock().unwrap() = vec![on_a.clone()];
+        let (_, claimed, _) = profiled_pass(root.path(), &store, &over, &["agent-a"], |_| ());
+        assert_eq!(claimed, None);
+        assert_eq!(
+            store.events.lock().unwrap().len(),
+            before,
+            "a second pass records nothing"
+        );
+        let (_, claimed, ran) = profiled_pass(root.path(), &store, &over, &[], runs_on);
+        assert_eq!(claimed.as_deref(), Some(on_a.as_str()));
+        assert_eq!(ran.unwrap().0, agent_a);
+    }
+
+    #[test_id(tlpa003)]
+    #[test]
+    fn a_recorded_bead_keeps_its_agent_and_model_through_a_policy_change_and_runs_a_changed_executor_command(
+    ) {
+        let root = testkit::TempDir::new("dwarf-profiles-recorded");
+        let w = weights(1, 1);
+        let on_a = id_mapping_to("A", &w, 0);
+        let store = Profiled::default();
+        store.file(&on_a);
+        *store.ready.lock().unwrap() = vec![on_a.clone()];
+        let adapter = |name: &str| {
+            root.path()
+                .join("adapters")
+                .join(name)
+                .display()
+                .to_string()
+        };
+        let before = profiled_over(root.path(), "adapter-1", "{ A = 1, B = 1 }", "");
+        let (_, claimed, ran) = profiled_pass(root.path(), &store, &before, &[], runs_on);
+        assert_eq!(claimed.as_deref(), Some(on_a.as_str()));
+        assert_eq!(ran.unwrap().2.unwrap().argv[0], adapter("adapter-1"));
+        store.release(&on_a);
+        let after = profiled_over(root.path(), "adapter-2", "{ A = 0, B = 1 }", "");
+        let (_, claimed, ran) = profiled_pass(root.path(), &store, &after, &[], runs_on);
+        assert_eq!(claimed.as_deref(), Some(on_a.as_str()));
+        let (agent, model, executor) = ran.unwrap();
+        assert!(agent.ends_with("agents/agent-a"), "{agent}");
+        assert_eq!(model, "model-a");
+        assert_eq!(
+            executor.unwrap().argv,
+            [adapter("adapter-2").as_str(), "--zone", "z"]
+        );
+        assert_eq!(store.recorded(&on_a).unwrap().policy_version.len(), 64);
+        let fresh = "sp-newly-filed";
+        store.file(fresh);
+        *store.ready.lock().unwrap() = vec![fresh.into()];
+        profiled_pass(root.path(), &store, &after, &[], |_| ());
+        assert_eq!(store.recorded(fresh).unwrap().profile, "B");
+    }
+
+    #[test_id(tlpa004)]
+    #[test]
+    fn a_recorded_executor_that_is_no_longer_registered_leaves_the_bead_ready_and_names_it() {
+        let root = testkit::TempDir::new("dwarf-profiles-gone");
+        let over = profiled_over(root.path(), "local", "{ A = 1, B = 1 }", "");
+        let store = Profiled::default();
+        store.file("sp-gone");
+        store.record(
+            "sp-gone",
+            lifecycle::bead::LaunchAssignment {
+                profile: "A".into(),
+                executor: "vanished".into(),
+                agent: "agent-a".into(),
+                model: "model-a".into(),
+                policy_version: "old".into(),
+            },
+        );
+        *store.ready.lock().unwrap() = vec!["sp-gone".into()];
+        let (lines, claimed, _) = profiled_pass(root.path(), &store, &over, &[], |_| ());
+        assert_eq!(claimed, None);
+        assert!(store.events.lock().unwrap().is_empty());
+        let said = lines.iter().find(|l| l.contains("sp-gone")).unwrap();
+        assert!(
+            said.contains("profile A") && said.contains("\"vanished\""),
+            "{lines:?}"
+        );
+    }
+
+    #[test_id(tlpa007)]
+    #[test]
+    fn a_recorded_agent_that_is_not_an_executable_program_leaves_the_bead_ready_and_names_it() {
+        let root = testkit::TempDir::new("dwarf-profiles-noagent");
+        let over = profiled_over(root.path(), "local", "{ A = 1, B = 1 }", "");
+        let store = Profiled::default();
+        store.file("sp-noagent");
+        let missing = root.path().join("no-such-agent");
+        store.record(
+            "sp-noagent",
+            lifecycle::bead::LaunchAssignment {
+                profile: "A".into(),
+                executor: "local".into(),
+                agent: missing.to_string_lossy().into_owned(),
+                model: "model-a".into(),
+                policy_version: "old".into(),
+            },
+        );
+        *store.ready.lock().unwrap() = vec!["sp-noagent".into()];
+        let (lines, claimed, _) = profiled_pass(root.path(), &store, &over, &[], |_| ());
+        assert_eq!(claimed, None);
+        assert!(store.events.lock().unwrap().is_empty());
+        assert!(
+            lines
+                .iter()
+                .any(|l| l.contains("sp-noagent") && l.contains("not an executable program")),
+            "{lines:?}"
+        );
+    }
+
+    /// A persona with no launch policy whose sessions run on the registered executor `far`, with `keys` as its own.
+    fn far_persona_over(root: &Path, keys: &str) -> String {
+        format!(
+            "[executor.far]\ncommand = [\"{}/far\"]\n[persona.builder]\nmodel = \"persona-model\"\nexecutor = \"far\"\n{keys}\n[persona.ops]\nmodel = \"ops-model\"\n",
+            root.join("adapters").display()
+        )
+    }
+
+    fn one_ready_bead(id: &str) -> Profiled {
+        let store = Profiled::default();
+        store.file(id);
+        *store.ready.lock().unwrap() = vec![id.into()];
+        store
+    }
+
+    #[test_id(t1yq97t)]
+    #[test]
+    fn a_registered_persona_whose_agent_is_absent_on_the_controller_claims_on_the_executors_open_answer(
+    ) {
+        let root = testkit::TempDir::new("dwarf-far-agent");
+        let over = far_persona_over(root.path(), "agent = \"absent/own-agent\"");
+        let store = one_ready_bead("sp-far");
+        let (lines, claimed, ran) = profiled_pass(root.path(), &store, &over, &[], |r| {
+            r.resolve_executor().unwrap();
+            (r.agent_bin().unwrap(), r.s.executor.is_some())
+        });
+        assert_eq!(claimed.as_deref(), Some("sp-far"), "{lines:?}");
+        assert_eq!(ran, ("absent/own-agent".to_string(), true));
+        assert_eq!(store.asked(), ["ready -"]);
+        assert!(!store.ran("timeout"), "no capacity probe on the controller");
+        assert!(store.recorded("sp-far").is_none());
+    }
+
+    #[test_id(tgrf21t)]
+    #[test]
+    fn a_registered_persona_whose_sign_in_is_absent_on_the_controller_claims_on_the_executors_open_answer(
+    ) {
+        let root = testkit::TempDir::new("dwarf-far-sign-in");
+        let none = root.path().join("no-sign-in");
+        let over = far_persona_over(
+            root.path(),
+            &format!("claude_config_dir = \"{}\"", none.display()),
+        );
+        let store = one_ready_bead("sp-far");
+        let (lines, claimed, dir) = profiled_pass(root.path(), &store, &over, &[], |r| {
+            r.s.claude_config_dir.clone()
+        });
+        assert_eq!(claimed.as_deref(), Some("sp-far"), "{lines:?}");
+        assert_eq!(dir, None);
+        assert_eq!(store.asked(), ["ready -"]);
+    }
+
+    #[test_id(t5lbuks)]
+    #[test]
+    fn a_mixed_policy_passes_over_its_local_candidates_on_the_controllers_refusal_and_claims_the_registered_one(
+    ) {
+        let root = testkit::TempDir::new("dwarf-mixed");
+        let over = profiled_over(
+            root.path(),
+            "far",
+            "{ A = 1, B = 1 }",
+            "agent = \"absent/own-agent\"",
+        );
+        let w = weights(1, 1);
+        let (on_a, on_b) = (id_mapping_to("A", &w, 0), id_mapping_to("B", &w, 0));
+        let store = Profiled::default();
+        store.file(&on_a);
+        store.file(&on_b);
+        *store.ready.lock().unwrap() = vec![on_b.clone(), on_a.clone()];
+        let (lines, claimed, dir) = profiled_pass(root.path(), &store, &over, &[], |r| {
+            r.s.claude_config_dir.clone()
+        });
+        assert_eq!(claimed.as_deref(), Some(on_a.as_str()), "{lines:?}");
+        assert_eq!(dir, None);
+        assert_eq!(store.asked(), ["ready A"]);
+        assert_eq!(store.state(&on_b), "READY");
+        assert!(store.events_of(&on_b).is_empty());
+        assert!(
+            lines.iter().any(|l| l.contains(&on_b)
+                && l.contains(
+                    "persona.builder.agent \"absent/own-agent\" is not an executable program"
+                )),
+            "{lines:?}"
+        );
+    }
+
+    #[test_id(t9oz4ja)]
+    #[test]
+    fn a_registered_claim_of_a_persona_that_also_signs_in_locally_carries_no_sign_in_directory() {
+        let root = testkit::TempDir::new("dwarf-mixed-dir");
+        let dir = signed_in_dir(root.path());
+        let over = profiled_over(
+            root.path(),
+            "far",
+            "{ A = 1, B = 1 }",
+            &format!("claude_config_dir = \"{}\"", dir.display()),
+        );
+        let w = weights(1, 1);
+        let (on_a, on_b) = (id_mapping_to("A", &w, 0), id_mapping_to("B", &w, 0));
+        let store = Profiled::default();
+        store.file(&on_a);
+        store.file(&on_b);
+        for (id, want) in [(&on_a, ""), (&on_b, dir.to_str().unwrap())] {
+            *store.ready.lock().unwrap() = vec![id.clone()];
+            let (lines, claimed, held) = profiled_pass(root.path(), &store, &over, &[], |r| {
+                r.s.claude_config_dir.clone()
+            });
+            assert_eq!(claimed.as_deref(), Some(id.as_str()), "{lines:?}");
+            assert_eq!(held.is_some(), !want.is_empty(), "{id}");
+            assert_eq!(
+                store.claim_dirs.lock().unwrap().last().unwrap(),
+                &(id.clone(), want.to_string())
+            );
+        }
+    }
+
+    #[test_id(twx4lc2)]
+    #[test]
+    fn an_executor_that_reports_a_profile_unavailable_leaves_its_bead_ready_with_the_reason_and_the_next_claims(
+    ) {
+        for why in ["capacity until 14:00", "workspace /srv/work is full"] {
+            let root = testkit::TempDir::new("dwarf-far-full");
+            let over = profiled_over(root.path(), "far", "{ A = 1, B = 1 }", "");
+            let w = weights(1, 1);
+            let (on_a, on_b) = (id_mapping_to("A", &w, 0), id_mapping_to("B", &w, 0));
+            let store = Profiled::default();
+            store.file(&on_a);
+            store.file(&on_b);
+            store.answer("A", Out::ok(format!("unavailable {why}\n")));
+            *store.ready.lock().unwrap() = vec![on_a.clone(), on_b.clone()];
+            let (lines, claimed, _) = profiled_pass(root.path(), &store, &over, &[], |_| ());
+            assert_eq!(claimed.as_deref(), Some(on_b.as_str()), "{lines:?}");
+            assert_eq!(store.state(&on_a), "READY");
+            assert!(store.events_of(&on_a).is_empty());
+            assert!(store.recorded(&on_a).is_none());
+            assert!(
+                lines.iter().any(|l| l.contains(&on_a) && l.contains(why)),
+                "{lines:?}"
+            );
+        }
+    }
+
+    #[test_id(t9xtmr0)]
+    #[test]
+    fn an_executor_that_cannot_answer_readiness_leaves_the_bead_unclaimed_and_is_named_with_its_stderr(
+    ) {
+        let cases = [
+            Out::fail(3, "worker unreachable"),
+            Out::fail(124, ""),
+            Out::fail(2, "unknown verb ready"),
+            Out::ok(""),
+            Out::ok("open\nopen\n"),
+            Out::ok("maybe\n"),
+            Out::ok("unavailable\n"),
+        ];
+        for answer in cases {
+            let root = testkit::TempDir::new("dwarf-far-unreadable");
+            let over = profiled_over(root.path(), "far", "{ A = 1, B = 0 }", "");
+            let w = weights(1, 0);
+            let on_a = id_mapping_to("A", &w, 0);
+            let store = one_ready_bead(&on_a);
+            store.answer("A", answer.clone());
+            let (lines, claimed, _) = profiled_pass(root.path(), &store, &over, &[], |_| ());
+            assert_eq!(claimed, None, "{answer:?}");
+            assert!(store.events.lock().unwrap().is_empty());
+            let said = lines.iter().find(|l| l.contains(&on_a)).unwrap();
+            assert!(
+                said.contains("executor far")
+                    && said.contains("`ready`")
+                    && said.contains(answer.stderr.trim()),
+                "{said}"
+            );
+        }
+    }
+
+    #[test_id(t7n6nk9)]
+    #[test]
+    fn a_recorded_registered_profile_is_asked_again_when_the_policy_would_now_assign_another() {
+        let root = testkit::TempDir::new("dwarf-far-recorded");
+        let over = profiled_over(root.path(), "far", "{ A = 0, B = 1 }", "");
+        let store = one_ready_bead("sp-rec");
+        store.record(
+            "sp-rec",
+            lifecycle::bead::LaunchAssignment {
+                profile: "A".into(),
+                executor: "far".into(),
+                agent: root.path().join("agents/agent-a").display().to_string(),
+                model: "model-a".into(),
+                policy_version: "old".into(),
+            },
+        );
+        let (_, claimed, _) = profiled_pass(root.path(), &store, &over, &[], |_| ());
+        assert_eq!(claimed.as_deref(), Some("sp-rec"));
+        assert_eq!(store.asked(), ["ready A"]);
+        assert_eq!(store.recorded("sp-rec").unwrap().profile, "A");
+    }
+
+    #[test_id(t7mnozq)]
+    #[test]
+    fn a_profile_is_asked_once_for_every_candidate_of_a_claim_pass() {
+        let root = testkit::TempDir::new("dwarf-far-memo");
+        let over = profiled_over(root.path(), "far", "{ A = 1, B = 0 }", "");
+        let store = Profiled::default();
+        let ids = ["sp-m1", "sp-m2", "sp-m3"];
+        for id in ids {
+            store.file(id);
+        }
+        *store.ready.lock().unwrap() = ids.map(String::from).to_vec();
+        store.answer("A", Out::ok("unavailable full\n"));
+        profiled_pass(root.path(), &store, &over, &[], |_| ());
+        assert_eq!(store.asked(), ["ready A"]);
+    }
+
+    #[test_id(tlpa005)]
+    #[test]
+    fn a_claim_whose_reply_was_cut_after_it_committed_leaves_one_assignment_and_one_live_claim() {
+        let root = testkit::TempDir::new("dwarf-profiles-cut");
+        let over = profiled_over(root.path(), "local", "{ A = 1, B = 1 }", "");
+        let store = Profiled::default();
+        store.file("sp-cut");
+        *store.ready.lock().unwrap() = vec!["sp-cut".into()];
+        store
+            .cut_reply
+            .store(true, std::sync::atomic::Ordering::SeqCst);
+        let (_, claimed, _) = profiled_pass(root.path(), &store, &over, &[], |_| ());
+        assert_eq!(
+            claimed.as_deref(),
+            Some("sp-cut"),
+            "the committed claim is read back as applied"
+        );
+        store.release("sp-cut");
+        let (_, claimed, _) = profiled_pass(root.path(), &store, &over, &[], |_| ());
+        assert_eq!(claimed.as_deref(), Some("sp-cut"));
+        assert_eq!(
+            *store.assignments.lock().unwrap(),
+            ["sp-cut"],
+            "one assignment record"
+        );
+        let live = store
+            .rows
+            .lock()
+            .unwrap()
+            .values()
+            .filter(|r| r.0 == "WORKING")
+            .count();
+        assert_eq!(live, 1, "one WORKING claim");
+    }
+
+    #[test_id(tlpa006)]
+    #[test]
+    fn a_profiled_bead_rejected_twice_runs_the_personas_escalation_model_on_its_profiles_agent() {
+        let root = testkit::TempDir::new("dwarf-profiles-escalated");
+        let over = profiled_over(
+            root.path(),
+            "local",
+            "{ A = 1, B = 1 }",
+            "escalation_model = \"strong-model\"",
+        );
+        let store = Profiled {
+            rejections: r#"{"rejections":2,"stronger_rejections":0,"history":[]}"#,
+            ..Default::default()
+        };
+        let on_a = id_mapping_to("A", &weights(1, 1), 0);
+        store.file(&on_a);
+        *store.ready.lock().unwrap() = vec![on_a];
+        let (_, _, ran) = profiled_pass(root.path(), &store, &over, &[], runs_on);
+        let (agent, model, _) = ran.unwrap();
+        assert!(agent.ends_with("agents/agent-a"), "{agent}");
+        assert_eq!(model, "strong-model");
+    }
+
     /// A launcher whose session asks `door` three things while it runs: its own item, another
     /// item, and its own item as another persona. Each answer's exit code is kept.
     struct Asks(Mutex<Vec<i64>>);
@@ -2896,6 +3702,57 @@ pub(crate) mod verdict_run {
         ] {
             assert!(lines.contains(want), "{want} not in {lines}");
         }
+    }
+
+    #[test_id(t3xfo1f)]
+    #[test]
+    fn a_rune_whose_agent_program_does_not_exist_refuses_before_any_claim_or_launch_and_records_it()
+    {
+        let root = testkit::TempDir::new("dwarf-agent-refused");
+        let absent = root.path().join("bin/no-such-agent");
+        let mut vars = crate::tests::complete_vars();
+        vars.insert("SPIRA_REPO".into(), "shared".into());
+        vars.insert("SPIRA_RUN".into(), root.path().display().to_string());
+        vars.insert("SPIRA_AGENT".into(), absent.display().to_string());
+        vars.insert(
+            "SPIRA_TOML".into(),
+            spec_over(root.path(), &builder_names(None)),
+        );
+        let (cap, seam, sink) = (
+            Capture(Default::default()),
+            Seams(Default::default()),
+            Loud::default(),
+        );
+        let rc = with_run_launching(
+            vars,
+            &NoBd,
+            Dirty(vec![]),
+            &Lc,
+            &|| 0,
+            &seam,
+            &sink,
+            &cap,
+            "",
+            |r| {
+                r.mode = Mode::Claim;
+                r.rune.labels = r.conf.s("SPIRA_SCOPE_LABEL");
+                r.main()
+            },
+        );
+        assert_eq!(rc, 1);
+        assert!(cap.0.lock().unwrap().is_empty(), "the launcher ran");
+        assert!(
+            seam.0.lock().unwrap().is_empty(),
+            "a claim was made: {:?}",
+            seam.0.lock().unwrap()
+        );
+        let lines = sink.0.lock().unwrap().join("\n");
+        assert!(lines.contains(&absent.display().to_string()), "{lines}");
+        let recorded = spira_config::start_refusal::read_all(root.path());
+        assert_eq!(recorded.len(), 1, "{recorded:?}");
+        assert_eq!(recorded[0].kind, spira_config::start_refusal::Kind::Agent);
+        assert_eq!(recorded[0].input, absent.display().to_string());
+        assert!(lines.contains(&recorded[0].text), "{lines}");
     }
 
     struct Checkpointed {

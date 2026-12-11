@@ -147,7 +147,7 @@ fn line(r: &Req, now_ms: u64) -> String {
         };
     }
     format!(
-        "Skuld request {id} \"{title}\" P{n} — {} drafts, {} unfiled — file: skuld-file.sh {id} {n}; decline one: bead.sh decline-draft --request {id} --title \"<title>\" --reason \"<why>\"",
+        "Skuld request {id} \"{title}\" P{n} — {} drafts, {} unfiled — drafts: work read {id}; file each in order: bead.sh file \"<title>\" --for builder --repo <repo> --priority {n} --body-file <its body> --drafted-by {id} [--depends-on <id>]...; decline one: bead.sh decline-draft --request {id} --title \"<title>\" --reason \"<why>\"",
         r.drafts, r.unfiled
     )
 }
@@ -697,7 +697,14 @@ mod tests {
         assert_eq!(held(&d), ["sp-r"]);
         assert_eq!(d.carry.through, Some(60));
         let line = &d.carry.watch.held[0].line;
-        assert!(line.contains("2 drafts, 1 unfiled") && line.contains("skuld-file.sh sp-r 2"), "{line}");
+        assert!(line.contains("2 drafts, 1 unfiled")
+                && line.contains("work read sp-r")
+                && line.contains("bead.sh file \"<title>\" --for builder")
+                && line.contains("--priority 2")
+                && line.contains("--drafted-by sp-r")
+                && !line.contains("skuld-file.sh"),
+            "{line}"
+        );
         assert_eq!(published(&d)[0].prefix, "watch/skuld-drafts");
         assert!(!unjournaled(&d));
         assert_eq!(d.carry.look, None);

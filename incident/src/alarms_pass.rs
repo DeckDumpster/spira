@@ -471,7 +471,15 @@ pub fn send(d: &Delivery, input: &str) -> Result<String, String> {
         fallback: &d.fallback,
         clock: &runtime::ports::WallClock,
     };
-    let ask = deliver(&ports, &d.cfg, CALLER, &s.kind, &s.reference, &s.message, d.cfg.fallback)?;
+    let ask = deliver(
+        &ports,
+        &d.cfg,
+        CALLER,
+        &s.kind,
+        &s.reference,
+        &s.message,
+        d.cfg.fallback,
+    )?;
     match s.binding {
         Some(b) => Ok(format!("{b}\t{ask}")),
         None => Ok(ask),

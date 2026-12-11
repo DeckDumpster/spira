@@ -2335,6 +2335,78 @@ fn activation_holds_a_retired_key_the_release_being_replaced_still_declares() {
     assert!(txn.deferred.is_empty());
 }
 
+#[test_id(tkwmzx5)]
+#[test]
+fn a_box_holding_the_reviewer_persona_keeps_it_through_the_retiring_activation_and_loses_it_at_the_next(
+) {
+    let w = World::with_git(delta_git(""));
+    let spec = w.cfg.toml_spec().unwrap();
+    file(
+        Path::new(&spec),
+        "[spira]\nid_prefix = \"sp\"\n[persona.reviewer]\nmodel = \"claude-opus-5-5\"\n[persona.steward]\nmodel = \"claude-opus-5-5\"\n",
+    );
+    let root = spira_config::resolve::checkout_root_for_process().unwrap();
+    let text = spira_config::delta::delta_text(&root.join("spira"))
+        .unwrap()
+        .unwrap();
+    let shipped = config_delta::Delta::parse(&text).unwrap();
+    let state = w.cfg.state_dir().unwrap();
+    fs::create_dir_all(&state).unwrap();
+    let live = || {
+        fs::read_to_string(&spec)
+            .unwrap()
+            .parse::<toml::Table>()
+            .unwrap()
+    };
+    let activate = |rel: &Path, delta: &config_delta::Delta| {
+        let txn = config_delta::prepare(&w.cfg, rel, delta, true).unwrap();
+        txn.apply_pre().unwrap();
+        config_delta::save_retired(&state, &txn.deferred).unwrap();
+        txn.apply_post().unwrap();
+        txn
+    };
+    fs::create_dir_all(&w.cfg.releases).unwrap();
+    let switch = |to: &Path| {
+        let _ = fs::remove_file(w.cfg.releases.join("current"));
+        std::os::unix::fs::symlink(to, w.cfg.releases.join("current")).unwrap();
+    };
+    let previous = tree_declaring(&w.cfg.releases.join("previous"), &[]);
+    switch(&previous);
+
+    let release = |name: &str| {
+        let rel = tree_declaring(&w.cfg.releases.join(name), &[]);
+        fs::create_dir_all(rel.join("bin")).unwrap();
+        testkit::write_exe(rel.join("bin/spira-config"), "#!/bin/sh\nexit 0\n");
+        rel
+    };
+    let first = release("first");
+    let txn = activate(&first, &shipped);
+    assert!(
+        live()["persona"]
+            .as_table()
+            .unwrap()
+            .contains_key("reviewer"),
+        "the previous release's gate still reads it: {:?}",
+        live()
+    );
+    assert!(
+        txn.deferred.contains(&"persona.reviewer".to_string()),
+        "{:?}",
+        txn.deferred
+    );
+
+    switch(&first);
+    let second = release("second");
+    activate(&second, &config_delta::Delta::default());
+    let after = live();
+    let personas = after["persona"].as_table().unwrap();
+    assert!(!personas.contains_key("reviewer"), "{after:?}");
+    assert_eq!(
+        personas["steward"]["model"].as_str(),
+        Some("claude-opus-5-5")
+    );
+}
+
 #[test_id(t9wvj3w)]
 #[test]
 fn activation_keeps_a_retired_key_the_release_being_activated_declares_again() {
@@ -4582,33 +4654,6 @@ fn the_trees_delta_loads_and_replaces_the_backup_age_and_database_defaults() {
             .get("spira.lc_backup_db")
             .and_then(|v| v.as_str()),
         Some("spira")
-    );
-}
-
-#[test_id(txw3vca)]
-#[test]
-fn activation_declares_the_reviewer_model_and_keeps_one_the_operator_set() {
-    let root = spira_config::resolve::checkout_root_for_process().unwrap();
-    let text = spira_config::delta::delta_text(&root.join("spira"))
-        .unwrap()
-        .unwrap();
-    let delta = crate::config_delta::Delta::parse(&text).unwrap();
-    let run = |live: &str| {
-        let live: toml::Table = live.parse().unwrap();
-        config_delta::apply(std::slice::from_ref(&live), &delta, &[], true)
-            .unwrap()
-            .1[0]["persona"]["reviewer"]["model"]
-            .as_str()
-            .map(str::to_string)
-    };
-    assert_eq!(run("[spira]\n").as_deref(), Some("claude-opus-5-5"));
-    assert_eq!(
-        run("[persona.reviewer]\nmodel = \"claude-opus-5-5\"\n").as_deref(),
-        Some("claude-opus-5-5")
-    );
-    assert_eq!(
-        run("[persona.reviewer]\nmodel = \"operator-pick\"\n").as_deref(),
-        Some("operator-pick")
     );
 }
 
@@ -8465,6 +8510,133 @@ fn a_rollback_whose_target_is_not_ready_stays_on_the_target_and_names_why() {
     assert_eq!(p.adapter.readied_shas(), [A]);
 }
 
+/// `A` then `B` activated, B's activation having changed a config key and saved its undo record.
+fn planned_a_then_b_that_changed_a_key() -> (Planned, FakeSystemctl) {
+    let (p, sc) = planned_a_then_a_sound_b();
+    p.release(
+        B,
+        &[("spira/config-delta.toml", "[spira]\nb_only_key = \"b\"\n")],
+    );
+    p.activate(&sc, A).unwrap();
+    p.run(&sc, &FakeNix::default(), |ctx| {
+        activate::activate(ctx, B, Some("hold the line"))
+    })
+    .unwrap();
+    let state = p.w.cfg.state_dir().unwrap();
+    assert!(config_delta::load_undo(&state, B).unwrap().is_some());
+    assert!(activate::read_hotfix(&state).unwrap().is_some());
+    p.adapter.readied.borrow_mut().clear();
+    (p, sc)
+}
+
+fn required_rollback(p: &Planned, sc: &FakeSystemctl) -> Result<String, String> {
+    p.run(sc, &FakeNix::default(), activate::rollback_requiring_ready)
+}
+
+fn records(p: &Planned) -> Value {
+    let state = p.w.cfg.state_dir().unwrap();
+    json!({
+        "history": activate::read_history(&state).unwrap().len(),
+        "hotfix": activate::read_hotfix(&state).unwrap().map(|h| (h.sha, h.reason, h.at)),
+        "retired": config_delta::load_retired(&state),
+        "undo": config_delta::load_undo(&state, B).unwrap().is_some(),
+        "deployed": format!("{:?}", deploy::read_record(&state).unwrap()),
+        "b_state": record_of(p, B).state().map(|s| format!("{s:?}")),
+    })
+}
+
+fn assert_refused_and_retained(
+    p: &Planned,
+    sc: &FakeSystemctl,
+    before: &Value,
+    records_before: &Value,
+    probed: &[&str],
+    e: &str,
+) {
+    assert!(e.contains(A) && e.contains("release rollback"), "{e}");
+    assert!(
+        e.contains(&format!("previous release {B} restored and ready")),
+        "{e}"
+    );
+    assert_eq!(current_of(&p.w), B);
+    assert_eq!(&p.standing(sc, &["web.service"]), before);
+    assert_eq!(&records(p), records_before);
+    assert_eq!(p.adapter.readied_shas(), probed);
+}
+
+#[test_id(tr1q7ke)]
+#[test]
+fn a_required_rollback_whose_target_is_not_ready_restores_the_starting_release_and_keeps_its_records(
+) {
+    let (p, sc) = planned_a_then_b_that_changed_a_key();
+    let before = p.standing(&sc, &["web.service"]);
+    let records_before = records(&p);
+    p.adapter.not_ready(A, "the worker pool is empty");
+
+    let e = required_rollback(&p, &sc).unwrap_err();
+
+    assert!(e.contains("the worker pool is empty"), "{e}");
+    assert_refused_and_retained(&p, &sc, &before, &records_before, &[A, B], &e);
+}
+
+#[test_id(t2d5vnm)]
+#[test]
+fn a_required_rollback_whose_unit_does_not_come_up_restores_the_starting_release_and_names_the_unit(
+) {
+    let (p, sc) = planned_a_then_b_that_changed_a_key();
+    let before = p.standing(&sc, &["web.service"]);
+    let records_before = records(&p);
+    sc.slow_starts.borrow_mut().insert("web.service".into(), 1);
+
+    let e = required_rollback(&p, &sc).unwrap_err();
+
+    assert!(
+        e.contains("web.service") && e.contains("did not come up"),
+        "{e}"
+    );
+    assert_refused_and_retained(&p, &sc, &before, &records_before, &[B], &e);
+}
+
+#[test_id(tk8w3zc)]
+#[test]
+fn a_required_rollback_retried_once_the_target_is_ready_stands_and_pops_the_history() {
+    let (p, sc) = planned_a_then_b_that_changed_a_key();
+    p.adapter.not_ready(A, "the worker pool is empty");
+    required_rollback(&p, &sc).unwrap_err();
+    p.adapter.verdicts.borrow_mut().remove(A);
+
+    let sha = required_rollback(&p, &sc).unwrap();
+
+    let state = p.w.cfg.state_dir().unwrap();
+    assert_eq!(activate::read_hotfix(&state).unwrap(), None);
+    assert_eq!(sha, A);
+    assert_eq!(current_of(&p.w), A);
+    assert_eq!(activate::read_history(&state).unwrap().len(), 1);
+    assert!(config_delta::load_undo(&state, B).unwrap().is_none());
+    let config = fs::read_to_string(p.w.cfg.toml_spec().unwrap()).unwrap();
+    assert!(!config.contains("b_only_key"), "{config}");
+}
+
+#[test_id(tz6b0hu)]
+#[test]
+fn a_required_rollback_with_no_adapter_and_units_up_behaves_as_a_plain_rollback() {
+    let (mut p, sc) = planned_a_then_a_sound_b();
+    p.w.cfg.deploy_adapter.clear();
+    p.activate(&sc, A).unwrap();
+    p.activate(&sc, B).unwrap();
+
+    let sha = required_rollback(&p, &sc).unwrap();
+
+    assert_eq!(sha, A);
+    assert_eq!(current_of(&p.w), A);
+    assert_eq!(
+        activate::read_history(&p.w.cfg.state_dir().unwrap())
+            .unwrap()
+            .len(),
+        1
+    );
+}
+
 #[test_id(toihmki)]
 #[test]
 fn release_status_json_prints_both_outcomes_of_a_failed_activation_as_fields() {
@@ -8547,6 +8719,114 @@ fn an_activation_with_no_adapter_asks_no_probe_and_records_no_outcome() {
         last.get("ready").is_none() && last.get("previous").is_none(),
         "{last}"
     );
+}
+
+/// A world whose one config layer holds `layer`, a delta adding `spira.runtime_intake_gh_secs`
+/// and a validator that accepts anything.
+fn prepared_layer(layer: &str, delta: &str) -> (World, config_delta::Txn, PathBuf) {
+    let w = World::with_git(delta_git(""));
+    let path = PathBuf::from(w.cfg.toml_spec().unwrap());
+    file(&path, layer);
+    let rel = w.cfg.releases.join("new");
+    fs::create_dir_all(rel.join("bin")).unwrap();
+    testkit::write_exe(rel.join("bin/spira-config"), "#!/bin/sh\nexit 0\n");
+    tree_declaring(&rel, &["SPIRA_OTHER_SECS"]);
+    let delta = config_delta::Delta::parse(delta).unwrap();
+    let txn = config_delta::prepare(&w.cfg, &rel, &delta, false).unwrap();
+    (w, txn, path)
+}
+
+const OPERATOR_LAYER: &str =
+    "[spira]\nid_prefix = \"sp\"\nmax_dwarves = 0\nround_vm_disk_need_gib = 3\n";
+const ADDS_A_KEY: &str = "[spira]\nruntime_intake_gh_secs = 60\n";
+
+fn operator_sets_max_dwarves(path: &Path) {
+    let text = fs::read_to_string(path).unwrap();
+    file(path, &text.replace("max_dwarves = 0", "max_dwarves = 5"));
+}
+
+#[test_id(ta5st8b)]
+#[test]
+fn a_key_set_while_an_activation_runs_survives_its_writes() {
+    let (_w, txn, path) = prepared_layer(OPERATOR_LAYER, ADDS_A_KEY);
+    operator_sets_max_dwarves(&path);
+    txn.apply_pre().unwrap();
+    txn.apply_post().unwrap();
+    let t: toml::Table = fs::read_to_string(&path).unwrap().parse().unwrap();
+    assert_eq!(t["spira"]["max_dwarves"].as_integer(), Some(5));
+    assert_eq!(t["spira"]["runtime_intake_gh_secs"].as_integer(), Some(60));
+}
+
+#[test_id(tyei95a)]
+#[test]
+fn a_key_set_while_an_activation_runs_survives_its_rollback_which_removes_only_the_added_key() {
+    let (_w, txn, path) = prepared_layer(OPERATOR_LAYER, ADDS_A_KEY);
+    txn.apply_pre().unwrap();
+    operator_sets_max_dwarves(&path);
+    assert!(txn.restore().is_empty());
+    let t: toml::Table = fs::read_to_string(&path).unwrap().parse().unwrap();
+    assert_eq!(t["spira"]["max_dwarves"].as_integer(), Some(5));
+    assert!(t["spira"].get("runtime_intake_gh_secs").is_none());
+}
+
+#[test_id(t8eludf)]
+#[test]
+fn a_layer_nobody_touched_during_the_activation_ends_as_the_whole_layer_write_left_it() {
+    let (_w, txn, path) = prepared_layer(OPERATOR_LAYER, ADDS_A_KEY);
+    txn.apply_pre().unwrap();
+    txn.apply_post().unwrap();
+    let after = fs::read_to_string(&path).unwrap();
+    let want: toml::Table = OPERATOR_LAYER.parse().unwrap();
+    let mut want = want;
+    want["spira"]
+        .as_table_mut()
+        .unwrap()
+        .insert("runtime_intake_gh_secs".into(), 60.into());
+    assert_eq!(after, toml::to_string_pretty(&want).unwrap());
+    assert!(txn.restore().is_empty());
+    assert_eq!(fs::read_to_string(&path).unwrap(), OPERATOR_LAYER);
+}
+
+#[test_id(tlba3ma)]
+#[test]
+fn a_key_set_between_the_pre_and_post_writes_survives_the_post_write() {
+    let layer = OPERATOR_LAYER.to_string();
+    let (_w, txn, path) = prepared_layer(&layer, "[spira]\nruntime_intake_gh_secs = 60\n");
+    txn.apply_pre().unwrap();
+    operator_sets_max_dwarves(&path);
+    let text = fs::read_to_string(&path).unwrap();
+    file(&path, &format!("{text}other_key = 9\n"));
+    txn.apply_post().unwrap();
+    let t: toml::Table = fs::read_to_string(&path).unwrap().parse().unwrap();
+    assert_eq!(t["spira"]["max_dwarves"].as_integer(), Some(5));
+    assert_eq!(t["spira"]["other_key"].as_integer(), Some(9));
+}
+
+#[test_id(taa4xhj)]
+#[test]
+fn a_key_the_delta_sets_outright_takes_the_deltas_value_over_a_concurrent_set() {
+    let (_w, txn, path) = prepared_layer(OPERATOR_LAYER, "[spira]\nruntime_intake_gh_secs = 60\n");
+    drop(txn);
+    let mut delta = config_delta::Delta::default();
+    delta
+        .replaced
+        .insert("spira.max_dwarves".into(), toml::Value::Integer(7));
+    let rel = _w.cfg.releases.join("new");
+    let txn = config_delta::prepare(&_w.cfg, &rel, &delta, false).unwrap();
+    operator_sets_max_dwarves(&path);
+    txn.apply_pre().unwrap();
+    let t: toml::Table = fs::read_to_string(&path).unwrap().parse().unwrap();
+    assert_eq!(t["spira"]["max_dwarves"].as_integer(), Some(7));
+}
+
+#[test_id(trtawdj)]
+#[test]
+fn a_layer_that_cannot_be_parsed_at_write_time_is_refused_not_overwritten() {
+    let (_w, txn, path) = prepared_layer(OPERATOR_LAYER, ADDS_A_KEY);
+    file(&path, "[spira\nbroken");
+    let e = txn.apply_pre().unwrap_err();
+    assert!(e.contains("cannot parse"), "{e}");
+    assert_eq!(fs::read_to_string(&path).unwrap(), "[spira\nbroken");
 }
 
 #[test_id(tvnbyqa)]

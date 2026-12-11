@@ -203,12 +203,76 @@ fn slowest_query(window_secs: u64) -> String {
     )
 }
 
-/// The newest passing record of each test the rounds ran: the run time of a test on the landing ref.
-pub fn landing_query(window_secs: u64) -> String {
+const FIRST_PROBE_SECS: u64 = 3600;
+const PROBE_GROWTH: u64 = 4;
+
+/// The windows the newest round is looked for in, each wider than the last; the last is the retention.
+fn probe_windows(retention_secs: u64) -> Vec<u64> {
+    let mut out = vec![];
+    let mut w = FIRST_PROBE_SECS;
+    while w < retention_secs {
+        out.push(w);
+        w *= PROBE_GROWTH;
+    }
+    out.push(retention_secs);
+    out
+}
+
+/// How long before its newest passing record a round's records can start: they ship together.
+const ROUND_SPAN_SECS: i64 = 3 * 3600;
+
+/// The round and time of the newest passing record the rounds shipped in the last `window_secs`.
+pub fn newest_round_query(window_secs: u64) -> String {
     format!(
-        "{} source:round outcome:pass | stats by (test_id, crate, name) row_max(_time, duration_ms) newest",
+        "{} source:round outcome:pass round:* | sort by (_time desc) limit 1 | fields round, _time",
         window(window_secs)
     )
+}
+
+/// The newest passing record of each test one round ran, read in the round's own hours: the run
+/// time of a test on the landing ref. `newest` is the round's newest record's epoch second.
+pub fn landing_query(newest: i64, round: &str) -> String {
+    format!(
+        "_time:[{}, {}] _msg:\"{EVENT}\" source:round outcome:pass round:={} | stats by (test_id, crate, name) row_max(_time, duration_ms) newest",
+        rfc3339(newest - ROUND_SPAN_SECS),
+        rfc3339(newest + 1),
+        quote(round)
+    )
+}
+
+fn rfc3339(epoch: i64) -> String {
+    let (y, m, d) = crate::civil(epoch.div_euclid(86_400));
+    let rest = epoch.rem_euclid(86_400);
+    format!(
+        "{y:04}-{m:02}-{d:02}T{:02}:{:02}:{:02}Z",
+        rest / 3600,
+        rest % 3600 / 60,
+        rest % 60
+    )
+}
+
+/// The epoch second of an RFC 3339 UTC stamp such as `2026-12-10T06:05:34.5Z`.
+fn epoch_of(stamp: &str) -> std::result::Result<i64, LogsError> {
+    let bad = || LogsError::Malformed(format!("not an RFC 3339 UTC time: {stamp:?}"));
+    let (date, time) = stamp
+        .trim_end_matches('Z')
+        .split_once('T')
+        .ok_or_else(bad)?;
+    let num = |s: Option<&str>| s.and_then(|v| v.split('.').next()?.parse::<i64>().ok());
+    let mut d = date.split('-');
+    let (y, m, day) = (num(d.next()), num(d.next()), num(d.next()));
+    let mut t = time.split(':');
+    let (h, mi, sec) = (num(t.next()), num(t.next()), num(t.next()));
+    let (Some(y), Some(m), Some(day), Some(h), Some(mi), Some(sec)) = (y, m, day, h, mi, sec)
+    else {
+        return Err(bad());
+    };
+    let y = if m <= 2 { y - 1 } else { y };
+    let era = y.div_euclid(400);
+    let yoe = y.rem_euclid(400);
+    let doy = (153 * (if m > 2 { m - 3 } else { m + 9 }) + 2) / 5 + day - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    Ok((era * 146_097 + doe - 719_468) * 86_400 + h * 3600 + mi * 60 + sec)
 }
 
 /// A test's key in [`Logs::landing_times`]: its id, or its crate and name when it has none.
@@ -365,14 +429,30 @@ impl Logs {
         Ok(out)
     }
 
-    /// Each test's run time in milliseconds in the newest round that passed it within the last
-    /// `window_secs`, keyed by [`landing_key`].
+    /// Each test's run time in milliseconds in the newest round that passed tests within the last
+    /// `retention_secs`, keyed by [`landing_key`]. The round is looked for in growing windows, so
+    /// the store reads what a round's age needs, and its records alone are then grouped.
     pub fn landing_times(
         &self,
-        window_secs: u64,
+        retention_secs: u64,
     ) -> std::result::Result<BTreeMap<String, u64>, LogsError> {
+        let mut found = None;
+        for w in probe_windows(retention_secs) {
+            if let Some(row) = self.rows(&newest_round_query(w))?.first() {
+                found = Some((
+                    epoch_of(field(row, "_time")?)?,
+                    field(row, "round")?.to_string(),
+                ));
+                break;
+            }
+        }
+        let (newest, round) = found.ok_or_else(|| {
+            LogsError::Malformed(format!(
+                "no round shipped a passing test.result in the last {retention_secs}s"
+            ))
+        })?;
         let mut out = BTreeMap::new();
-        for row in self.rows(&landing_query(window_secs))? {
+        for row in self.rows(&landing_query(newest, &round))? {
             let newest = field(&row, "newest")?;
             let newest: Value = serde_json::from_str(newest)
                 .map_err(|e| LogsError::Malformed(format!("newest: {e}")))?;
@@ -387,6 +467,11 @@ impl Logs {
                 &label(&row, "name"),
             );
             out.insert(key, ms);
+        }
+        if out.is_empty() {
+            return Err(LogsError::Malformed(format!(
+                "round {round} answered no passing test"
+            )));
         }
         Ok(out)
     }
@@ -422,27 +507,86 @@ mod tests {
     use super::*;
     use crate::vlogs::fake::{FakeLogs, Script};
 
+    fn round_rows() -> String {
+        [
+            r#"{"test_id":"tm1a9x4","crate":"queue","name":"a::tm1a9x4","newest":"{\"duration_ms\":\"2500\"}"}"#,
+            r#"{"test_id":"","crate":"queue","name":"b::no_id","newest":"{\"duration_ms\":\"40\"}"}"#,
+        ]
+        .join("\n")
+    }
+
+    const NEWEST: &str = r#"{"round":"b7","_time":"2026-12-10T06:05:34.5Z"}"#;
+    const NEWEST_AT: i64 = 1_796_882_734;
+
+    fn ok(body: &str) -> Script {
+        Script {
+            status: 200,
+            body: body.into(),
+            hang: false,
+        }
+    }
+
     #[test_id(t3iezmu)]
     #[test]
     fn a_tests_landing_time_is_its_newest_passing_round_record_keyed_by_id_or_crate_and_name() {
         let fake = FakeLogs::start();
-        fake.answer(
-            "source:round",
-            Script {
-                status: 200,
-                body: [
-                    r#"{"test_id":"tm1a9x4","crate":"queue","name":"a::tm1a9x4","newest":"{\"duration_ms\":\"2500\"}"}"#,
-                    r#"{"test_id":"","crate":"queue","name":"b::no_id","newest":"{\"duration_ms\":\"40\"}"}"#,
-                ]
-                .join("\n"),
-                hang: false,
-            },
-        );
+        fake.answer("limit 1", ok(NEWEST));
+        fake.answer("round:=\"b7\"", ok(&round_rows()));
         let got = Logs::new(&fake.url()).unwrap().landing_times(3600).unwrap();
         assert_eq!(got.len(), 2, "{got:?}");
         assert_eq!(got["tm1a9x4"], 2500);
         assert_eq!(got["queue b::no_id"], 40);
-        assert!(fake.queries()[0].contains("row_max(_time, duration_ms)"));
+        let queries = fake.queries();
+        assert_eq!(queries[0], newest_round_query(3600));
+        assert_eq!(queries[1], landing_query(NEWEST_AT, "b7"));
+        assert!(queries[1].contains("row_max(_time, duration_ms)"));
+    }
+
+    #[test_id(tn7xq3b)]
+    #[test]
+    fn a_rounds_hours_are_a_window_of_stamps_that_read_back_to_the_same_second() {
+        assert_eq!(epoch_of("2026-12-10T06:05:34.5Z").unwrap(), NEWEST_AT);
+        assert_eq!(rfc3339(NEWEST_AT), "2026-12-10T06:05:34Z");
+        assert_eq!(
+            landing_query(NEWEST_AT, "b7"),
+            "_time:[2026-12-10T03:05:34Z, 2026-12-10T06:05:35Z] _msg:\"test.result\" source:round outcome:pass round:=\"b7\" | stats by (test_id, crate, name) row_max(_time, duration_ms) newest"
+        );
+        assert!(epoch_of("yesterday").is_err());
+    }
+
+    #[test_id(tw5c8nr)]
+    #[test]
+    fn a_newest_round_that_cannot_be_found_is_an_error_and_never_an_empty_set() {
+        let none = FakeLogs::start();
+        let err = Logs::new(&none.url())
+            .unwrap()
+            .landing_times(86_400)
+            .unwrap_err();
+        assert!(err.to_string().contains("no round shipped"), "{err}");
+        let down = FakeLogs::start();
+        down.answer(
+            "limit 1",
+            Script {
+                status: 503,
+                body: "busy".into(),
+                hang: false,
+            },
+        );
+        let err = Logs::new(&down.url())
+            .unwrap()
+            .landing_times(86_400)
+            .unwrap_err();
+        assert!(matches!(err, LogsError::Status(503, _)), "{err}");
+        let empty = FakeLogs::start();
+        empty.answer("limit 1", ok(NEWEST));
+        let err = Logs::new(&empty.url())
+            .unwrap()
+            .landing_times(86_400)
+            .unwrap_err();
+        assert!(
+            err.to_string().contains("answered no passing test"),
+            "{err}"
+        );
     }
 
     fn group(id: &str, hash: &str, outcome: &str, n: u32, first: &str, last: &str) -> String {

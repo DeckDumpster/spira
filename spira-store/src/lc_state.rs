@@ -90,6 +90,8 @@ pub struct Row {
     pub tip: Option<String>,
     /// The deny list a REWORK row's gate red at `tip` was judged under.
     pub red_deny: Option<String>,
+    /// The launch profile the row's sessions run on, as the lifecycle machine recorded it.
+    pub launch: Option<lifecycle::bead::LaunchAssignment>,
 }
 
 impl Row {
@@ -202,6 +204,17 @@ pub fn express(v: Option<&Value>) -> Result<bool, String> {
     }
 }
 
+/// The `launch` field: absent or null is none; anything that is not a whole assignment is an error,
+/// never "none", so a bead with a record we cannot read is not run on a guessed profile.
+fn launch(v: Option<&Value>) -> Result<Option<lifecycle::bead::LaunchAssignment>, String> {
+    match v {
+        None | Some(Value::Null) => Ok(None),
+        Some(o) => serde_json::from_value(o.clone())
+            .map(Some)
+            .map_err(|e| format!("launch is not a launch assignment: {e}")),
+    }
+}
+
 pub fn row_of(r: &Value) -> Result<Row, String> {
     let id = scalar(r.get("bead_id")).unwrap_or_default();
     let at = |e: String| format!("{id}: {e}");
@@ -222,6 +235,7 @@ pub fn row_of(r: &Value) -> Result<Row, String> {
         builder_claims: scalar(r.get("builder_claims")).and_then(|x| x.trim().parse().ok()),
         tip: scalar(r.get("tip")).filter(|x| !x.is_empty()),
         red_deny: scalar(r.get("red_deny")).filter(|x| !x.is_empty()),
+        launch: launch(r.get("launch")).map_err(at)?,
         bead_id: id,
     })
 }
@@ -634,6 +648,22 @@ mod tests {
         );
         assert_eq!(snooze_until("snooze-until:soon"), None);
         assert!(names_directive("see snooze-until:7") && !names_directive("blocker unlanded"));
+    }
+
+    #[test_id(tl9row1)]
+    #[test]
+    fn a_rows_launch_assignment_is_read_whole_and_one_that_is_not_whole_is_an_error() {
+        let whole = serde_json::json!({"profile": "A", "executor": "local", "agent": "a", "model": "m", "policy_version": "v"});
+        let r = row_of(&serde_json::json!({"bead_id": "sp-a", "state": "READY", "launch": whole}))
+            .unwrap();
+        assert_eq!(r.launch.unwrap().profile, "A");
+        let none = row_of(&serde_json::json!({"bead_id": "sp-a", "state": "READY"})).unwrap();
+        assert_eq!(none.launch, None);
+        let e = row_of(
+            &serde_json::json!({"bead_id": "sp-a", "state": "READY", "launch": {"profile": "A"}}),
+        )
+        .unwrap_err();
+        assert!(e.contains("sp-a") && e.contains("launch"), "{e}");
     }
 
     #[test_id(tpuuuxp)]

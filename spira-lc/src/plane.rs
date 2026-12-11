@@ -213,6 +213,7 @@ mod tests {
             persona: None,
             directed: None,
             account: None,
+            launch: None,
         };
         assert_eq!(
             p.apply("sp-a453hs", "dwarf-1", &claim).0,
@@ -266,6 +267,7 @@ mod tests {
                     persona: None,
                     directed: None,
                     account: None,
+                    launch: None,
                 },
                 BeadEventKind::Submit { tip: tip.into() },
             ];
@@ -307,6 +309,7 @@ mod tests {
                 persona: None,
                 directed: None,
                 account: None,
+                launch: None,
             },
             BeadEventKind::Submit {
                 tip: "0123456789abcdef0123456789abcdef01234567".into(),

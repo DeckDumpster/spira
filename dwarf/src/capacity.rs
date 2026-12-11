@@ -478,7 +478,6 @@ pub fn check_and_probe(
     acct: &Account,
     bus: &Bus,
 ) -> Verdict {
-    let scope = acct.scope();
     let (agent, model) = match acct.agent {
         Some(own) => (
             own.to_string(),
@@ -486,10 +485,48 @@ pub fn check_and_probe(
         ),
         None => (conf.agent(), Ok(conf.capacity_probe_model())),
     };
+    check_account(conf, exec, now, acct, bus, &agent, model, true)
+}
+
+/// [`check_and_probe`] for a launch profile: `acct.agent` is the profile's agent and `model` its
+/// model. Another profile's pause file is never `acct`'s to remove, so no stale file is swept.
+pub fn check_and_probe_profile(
+    conf: &Conf,
+    exec: &dyn Exec,
+    now: i64,
+    acct: &Account,
+    model: &str,
+    bus: &Bus,
+) -> Verdict {
+    let agent = acct.agent.map_or_else(|| conf.agent(), str::to_string);
+    check_account(
+        conf,
+        exec,
+        now,
+        acct,
+        bus,
+        &agent,
+        Ok(model.to_string()),
+        false,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn check_account(
+    conf: &Conf,
+    exec: &dyn Exec,
+    now: i64,
+    acct: &Account,
+    bus: &Bus,
+    agent: &str,
+    model: Result<String, String>,
+    sweep_stale: bool,
+) -> Verdict {
+    let scope = acct.scope();
     let probe_last = acct.probe_last_file(conf);
     let probe_cfg = model.as_deref().ok().map(|model| ProbeCfg {
         exec,
-        agent_bin: &agent,
+        agent_bin: agent,
         model,
         timeout_secs: conf.capacity_probe_timeout(),
         interval_secs: conf.capacity_probe_interval(),
@@ -512,6 +549,7 @@ pub fn check_and_probe(
         say(bus, &pause_file);
     }
     let stale: Vec<PathBuf> = match (acct.dir, acct.agent) {
+        _ if !sweep_stale => vec![],
         (None, None) => rune_files(&conf.capacity_pause(), acct.rune),
         (None, Some(_)) => rune_files(&conf.capacity_pause(), acct.rune)
             .into_iter()

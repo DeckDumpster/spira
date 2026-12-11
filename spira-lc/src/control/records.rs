@@ -104,6 +104,9 @@ pub struct Readiness {
     /// The producer's own clock, as it stamped the pass.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub judged_at: Option<String>,
+    /// The pass stamp at which the record last turned claimable; unset while it is not.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub claimable_since: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub judged_at_planning_watermark: Option<String>,
     #[serde(default)]

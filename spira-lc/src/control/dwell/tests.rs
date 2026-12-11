@@ -59,6 +59,7 @@ fn work<B: state_store::Backend>(s: &Store<B>, id: &str, repo: &str, at: i64, su
         persona: None,
         directed: None,
         account: None,
+        launch: None,
     };
     let (out, fence) = s
         .claim(
@@ -1521,6 +1522,73 @@ fn what_a_request_folds_while_a_read_is_held_is_kept_when_the_read_ends() {
             .iter()
             .map(|l| l.at)
             .collect::<Vec<_>>(),
-        [2_800]
+        [2_800, 3_500]
     );
+}
+
+#[test_id(t6yxvkf)]
+#[test]
+fn a_content_on_base_arrival_in_landed_is_reported_once_under_its_repo_at_its_time() {
+    let s = fresh();
+    for (id, repo, at) in [
+        ("sp-a", "spira", 3_000),
+        ("sp-b", "spira", 3_000),
+        ("sp-c", "other", 3_100),
+    ] {
+        work(&s, id, repo, 2_000, Some(2_500));
+        landed_at(
+            &s,
+            id,
+            BeadState::Submitted,
+            BeadEventKind::ContentOnBase {
+                proof: "merge-tree:x".into(),
+            },
+            at,
+        );
+    }
+    let d = dwell(
+        &s,
+        &[
+            "--now",
+            "4000",
+            "--window",
+            "100000",
+            "--landed-after",
+            "2999",
+        ],
+    );
+    let landed = &d["landed_after"];
+    let at = |repo: &str| -> Vec<(i64, String)> {
+        landed[repo]
+            .as_array()
+            .unwrap_or(&vec![])
+            .iter()
+            .map(|l| {
+                (
+                    l["at"].as_i64().unwrap(),
+                    l["commit"].as_str().unwrap().to_string(),
+                )
+            })
+            .collect()
+    };
+    assert_eq!(
+        at("spira"),
+        [(3_000, String::new()), (3_000, String::new())],
+        "{d}"
+    );
+    assert_eq!(at("other"), [(3_100, String::new())], "{d}");
+}
+
+#[test_id(twslv12)]
+#[test]
+fn an_arrival_and_a_delivered_for_the_same_landing_are_counted_once_with_the_commit() {
+    let mut idx = super::super::LastIndex::default();
+    let mut repo = |_: &str| Ok(Some("spira".to_string()));
+    idx.fold("Delivered", "sp-a", 3_000, "abc123", &mut repo)
+        .unwrap();
+    idx.fold_states("sp-a", 3_000, ("IN_DELIVERY", "LANDED"), &mut repo)
+        .unwrap();
+    let landed = &idx.landed_after(0, 0)["spira"];
+    assert_eq!(landed.len(), 1, "{landed:?}");
+    assert_eq!((landed[0].at, landed[0].commit.as_str()), (3_000, "abc123"));
 }

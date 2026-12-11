@@ -25,6 +25,7 @@
     "incident.probe.send",
     "watch.throughput.file",
     "watch.throughput.close",
+    "watch.refusals.file",
     "incident.alarms.page",
     "incident.alarms.floor_ask",
     "mail.answers.observe",

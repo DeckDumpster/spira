@@ -88,6 +88,8 @@ pub struct SessionFields {
     pub out_tok: Option<i64>,
     pub think_tok: Option<i64>,
     pub cost_usd: Option<f64>,
+    /// The launch profile and model a profiled run ran on.
+    pub launch: Option<(String, String)>,
 }
 
 fn q(v: Option<i64>) -> String {
@@ -104,8 +106,12 @@ impl SessionFields {
     }
 
     pub fn render(&self) -> String {
+        let launch = self
+            .launch
+            .as_ref()
+            .map_or(String::new(), |(p, m)| format!(" profile={p} model={m}"));
         format!(
-            "wall_s={} api_s={} turns={} in_tok={} cache_read_tok={} out_tok={} think_tok={} cost_usd={}",
+            "wall_s={} api_s={} turns={} in_tok={} cache_read_tok={} out_tok={} think_tok={} cost_usd={}{launch}",
             q(self.wall_s),
             q(self.api_s),
             q(self.turns),
@@ -170,6 +176,7 @@ pub fn session_fields(segment: &str) -> SessionFields {
             1.0,
         ),
         cost_usd: last(&|d| numeric(d.get("total_cost_usd"))),
+        launch: None,
     }
 }
 
@@ -298,6 +305,7 @@ mod tests {
             out_tok: Some(30),
             think_tok: Some(0),
             cost_usd: Some(0.12345),
+            launch: None,
         };
         l.done(4, "ops", "sweep", 1, "sweep", &f);
         let text = std::fs::read_to_string(d.join("dwarf-ledger.log")).unwrap();
@@ -445,5 +453,18 @@ mod tests {
             l.starts_with("=== spira attempt 2 dwarf=andvari at=1970-01-01T00:00:00Z kept="),
             "{l}"
         );
+    }
+
+    #[test_id(tl9ledg)]
+    #[test]
+    fn a_profiled_runs_ledger_line_names_its_profile_and_model_and_an_unprofiled_ones_does_not() {
+        let plain = SessionFields::default().render();
+        assert!(!plain.contains("profile="), "{plain}");
+        let profiled = SessionFields {
+            launch: Some(("A".into(), "model-a".into())),
+            ..Default::default()
+        }
+        .render();
+        assert_eq!(profiled, format!("{plain} profile=A model=model-a"));
     }
 }

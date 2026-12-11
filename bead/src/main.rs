@@ -74,7 +74,7 @@ fn main() {
         },
         _ => {
             eprintln!(
-                "usage: bead.sh file \"<title>\" --for <persona> --repo <name> [--priority N] [--body-file F] [--express] [--submitted --tip <sha>] [--contract-fix] [--depends-on <id>]... [--json]\n       bead.sh file \"<title>\" --kind <kind> [--repo <name>] [--part N (proposal)] [--priority N] [--body-file F] [--express] [--submitted --tip <sha>] [--json]\n       --submitted --tip <sha> files the item SUBMITTED at <sha> and creates refs/heads/spira/<id> there in the repo checkout\n       bead.sh pilgrimage <design-file> --repo <name> --after <build-id>... [--priority N]\n       bead.sh amend <id> [--note \"<text>\"] [--priority N] [--body-file F --replace | --append-body F] [--express]\n       bead.sh amend <id> --live --note \"<text>\" | --append-body F [--ack-within <dur>]\n       bead.sh amend <id> --ack <amend-id> --accept | --decline \"<why>\"\n       bead.sh amend --enforce <amend-id>\n       bead.sh label add|remove <id> <label>\n       bead.sh drop <id> --reason <text>\n       bead.sh decline-draft --request <id> --title \"<draft title>\" --reason \"<why>\"   (exit 0 recorded, 2 refused)\n       bead.sh dep add <id> <depends-on-id> [--type <type>]\n       bead.sh dep remove <id> <depends-on-id>\n       bead.sh lint [--all|<id>...]\n       bead.sh contract\n       bead event <kind> <target|-> <title> [detail]"
+                "usage: bead.sh file \"<title>\" --for <persona> --repo <name> [--priority N] [--body-file F] [--express] [--submitted --tip <sha>] [--contract-fix] [--depends-on <id>]... [--drafted-by <request>] [--json]\n       bead.sh file \"<title>\" --kind <kind> [--repo <name>] [--part N (proposal)] [--priority N] [--body-file F] [--express] [--submitted --tip <sha>] [--json]\n       --submitted --tip <sha> files the item SUBMITTED at <sha> and creates refs/heads/spira/<id> there in the repo checkout\n       bead.sh pilgrimage <design-file> --repo <name> --after <build-id>... [--priority N]\n       bead.sh amend <id> [--note \"<text>\"] [--priority N] [--body-file F --replace | --append-body F] [--express]\n       bead.sh amend <id> --live --note \"<text>\" | --append-body F [--ack-within <dur>]\n       bead.sh amend <id> --ack <amend-id> --accept | --decline \"<why>\"\n       bead.sh amend --enforce <amend-id>\n       bead.sh label add|remove <id> <label>\n       bead.sh drop <id> --reason <text>\n       bead.sh decline-draft --request <id> --title \"<draft title>\" --reason \"<why>\"   (exit 0 recorded, 2 refused)\n       bead.sh dep add <id> <depends-on-id> [--type <type>]\n       bead.sh dep remove <id> <depends-on-id>\n       bead.sh lint [--all|<id>...]\n       bead.sh contract\n       bead event <kind> <target|-> <title> [detail]"
             );
             2
         }
@@ -608,6 +608,8 @@ fn is_concierge() -> bool {
 /// A request filed from a GitHub issue: its drafts carry the ref, so landing one closes the issue out.
 const GITHUB_REF_PREFIX: &str = "github:";
 
+const SKULD_RUNE: &str = "skuld";
+
 /// Whether `repo`'s landing ref holds a product brief.
 fn has_brief(repo: &str) -> Result<bool, String> {
     #[cfg(test)]
@@ -641,7 +643,7 @@ struct Drafted {
 fn skuld_gate(
     op: &str,
     title: &str,
-    body: &str,
+    body: Option<&str>,
     drafted_by: Option<&str>,
     repo: Option<&str>,
     express: bool,
@@ -657,6 +659,17 @@ fn skuld_gate(
     let (_, shown) = door(&s(&["show", id, "--json"]));
     let Some(row) = parse_show_row(&shown) else {
         return refuse(format!("--drafted-by {id}: no such bead; get a draft or review: bead.sh file \"<title>\" --for skuld --repo <r> --body-file <intent or draft>"));
+    };
+    let taken;
+    let body = match body {
+        Some(b) => b,
+        None => match bead::draft_to_file(title, id, &row.notes) {
+            Ok(t) => {
+                taken = t;
+                &taken
+            }
+            Err(why) => return refuse(why),
+        },
     };
     let verdict = bead::steward::recorded(&row.metadata, title);
     let plain = bead::steward::without_section(body, verdict.as_ref());
@@ -1037,11 +1050,16 @@ fn cmd_file(home: &str, args: &[String]) -> i32 {
     let mut stack_after: Option<String> = None;
     let mut part: Option<String> = None;
     let mut drafted_by: Option<String> = None;
+    let mut redraft_of: Option<String> = None;
     let mut depends_on: Vec<String> = Vec::new();
 
     let mut i = 1;
     while i < args.len() {
         match args[i].as_str() {
+            "--redraft-of" => {
+                i += 1;
+                redraft_of = args.get(i).cloned();
+            }
             "--drafted-by" => {
                 i += 1;
                 drafted_by = args.get(i).cloned();
@@ -1123,6 +1141,45 @@ fn cmd_file(home: &str, args: &[String]) -> i32 {
         body_file = Some(path.to_string_lossy().into_owned());
     }
 
+    if let Some(named) = &redraft_of {
+        if for_rune.as_deref() != Some(SKULD_RUNE) {
+            complain(&format!(
+                "bead: --redraft-of applies only to a Skuld request (--for {SKULD_RUNE})"
+            ));
+            return 2;
+        }
+        let skuld_label = cfg_label("SPIRA_SKULD_LABEL");
+        let Some(row) = shown_row(named).filter(|r| r.labels.contains(&skuld_label)) else {
+            complain(&format!(
+                "bead: --redraft-of {named}: no such Skuld request"
+            ));
+            return 2;
+        };
+        let origin = bead::steward::redraft_of(&row.description).unwrap_or(named);
+        let body = match body_file
+            .as_deref()
+            .map(std::fs::read_to_string)
+            .transpose()
+        {
+            Ok(b) => b.unwrap_or_default(),
+            Err(e) => {
+                complain(&format!(
+                    "bead: --redraft-of: cannot read the body file: {e}"
+                ));
+                return 2;
+            }
+        };
+        let path = env::temp_dir().join(format!("bead-redraft-{}.md", std::process::id()));
+        if let Err(e) = std::fs::write(
+            &path,
+            format!("{}\n\n{body}", bead::steward::redraft_line(origin)),
+        ) {
+            eprintln!("bead: writing {}: {e}", path.display());
+            return 1;
+        }
+        body_file = Some(path.to_string_lossy().into_owned());
+    }
+
     let parent_cmdline = std::fs::read(format!(
         "{}/{}/cmdline",
         system_paths::PROC,
@@ -1138,14 +1195,13 @@ fn cmd_file(home: &str, args: &[String]) -> i32 {
     ) {
         let body = body_file
             .as_deref()
-            .map(|f| std::fs::read_to_string(f).unwrap_or_default())
-            .unwrap_or_default();
+            .map(|f| std::fs::read_to_string(f).unwrap_or_default());
         let Drafted {
             id, request, body, ..
         } = match skuld_gate(
             "file",
             &title,
-            &body,
+            body.as_deref(),
             drafted_by.as_deref(),
             repo.as_deref(),
             express,
@@ -1158,7 +1214,7 @@ fn cmd_file(home: &str, args: &[String]) -> i32 {
         github_ref = Some(origin.map_or(request.external_ref, |o| o.external_ref))
             .filter(|r| r.starts_with(GITHUB_REF_PREFIX));
         if let Some(why) = bead::depends_refusal(&body, &depends_on) {
-            eprintln!("bead: refusing: {why}");
+            complain(&format!("bead: refusing: {why}"));
             return 2;
         }
         let path = env::temp_dir().join(format!("bead-drafted-{}.md", std::process::id()));
@@ -1885,7 +1941,7 @@ fn cmd_amend(home: &str, args: &[String]) -> i32 {
             match skuld_gate(
                 "amend",
                 &title,
-                &body,
+                Some(&body),
                 drafted_by.as_deref(),
                 repo.as_deref(),
                 false,
@@ -3814,6 +3870,16 @@ mod tests {
         concierge: Option<&str>,
         extra: &[&str],
     ) -> i32 {
+        file_titled(dir, "T", rune, concierge, extra)
+    }
+
+    fn file_titled(
+        dir: &std::path::Path,
+        title: &str,
+        rune: &str,
+        concierge: Option<&str>,
+        extra: &[&str],
+    ) -> i32 {
         let map = dir.join("fixture.repos");
         std::fs::write(&map, format!("home|{}|push\n", dir.join("home").display())).unwrap();
         let toml = spira_config::process::fixture_toml(
@@ -3842,14 +3908,20 @@ mod tests {
         let body = dir.join("body.md");
         std::fs::write(&body, "## Build\nthe thing").unwrap();
         TEST_SCHEMA_TYPE.with(|t| t.set(Some("task")));
-        let mut args = argv(&["T", "--repo", "home"]);
-        if !extra.contains(&"--body-file") {
+        let mut args = argv(&[title, "--repo", "home"]);
+        if !extra.contains(&"--body-file") && !extra.contains(&"--no-body") {
             args.extend(argv(&["--body-file", &body.to_string_lossy()]));
         }
         if !extra.contains(&"--kind") && !extra.contains(&"--for") {
             args.extend(argv(&["--for", "builder"]));
         }
-        args.extend(argv(extra));
+        args.extend(argv(
+            &extra
+                .iter()
+                .copied()
+                .filter(|a| *a != "--no-body")
+                .collect::<Vec<_>>(),
+        ));
         spira_config::process::with_fresh(|| cmd_file(&spira_home, &args))
             .expect("the fixture resolves")
     }
@@ -4100,6 +4172,102 @@ mod tests {
         }
     }
 
+    #[test_id(td8qj0l)]
+    #[test]
+    fn a_skuld_redraft_request_records_its_origin_and_its_drafts_carry_the_origins_ref() {
+        let dir = testkit::TempDir::new("bead-redraft-of");
+        let orig = r#"[{"id":"sp-orig","labels":["spira","draft"],"external_ref":"github:o/r#7"}]"#;
+        let d = install(vec![
+            ("content show sp-orig", 0, orig),
+            ("content create", 0, "sp-re\n"),
+        ]);
+        let rc = file_as(
+            dir.path(),
+            Some("1"),
+            &["--for", "skuld", "--redraft-of", "sp-orig"],
+        );
+        assert_eq!(rc, 0, "{}", said());
+        let body = created_body(&d);
+        assert!(body.contains("Redraft of: sp-orig\n"), "{body}");
+        drop(d);
+
+        let redraft = r####"[{"id":"sp-re","labels":["spira","draft"],"description":"Redraft of: sp-orig\n","notes":"### Draft: T\n\n## Build\nthe thing"}]"####;
+        let d = install(vec![
+            ("content show sp-re", 0, redraft),
+            ("content show sp-orig", 0, orig),
+            ("content create", 0, "sp-new\n"),
+        ]);
+        assert_eq!(
+            file_as(dir.path(), Some("1"), &["--drafted-by", "sp-re"]),
+            0,
+            "{}",
+            said()
+        );
+        let sent_now = sent(&d);
+        let create = sent_now.iter().find(|a| a[1] == "create").expect("created");
+        let at = create
+            .iter()
+            .position(|a| a == "--external-ref")
+            .expect("ref");
+        assert_eq!(create[at + 1], "github:o/r#7");
+    }
+
+    #[test_id(trbxlxb)]
+    #[test]
+    fn a_redraft_of_a_redraft_names_the_first_origin() {
+        let dir = testkit::TempDir::new("bead-redraft-of-redraft");
+        let mid =
+            r#"[{"id":"sp-mid","labels":["spira","draft"],"description":"Redraft of: sp-orig\n"}]"#;
+        let d = install(vec![
+            ("content show sp-mid", 0, mid),
+            ("content create", 0, "sp-re\n"),
+        ]);
+        let rc = file_as(
+            dir.path(),
+            Some("1"),
+            &["--for", "skuld", "--redraft-of", "sp-mid"],
+        );
+        assert_eq!(rc, 0, "{}", said());
+        let body = created_body(&d);
+        assert!(body.contains("Redraft of: sp-orig\n"), "{body}");
+    }
+
+    #[test_id(tzqtvyn)]
+    #[test]
+    fn a_redraft_of_an_unknown_request_is_refused_naming_it_and_creates_nothing() {
+        let dir = testkit::TempDir::new("bead-redraft-of-unknown");
+        let d = install(vec![("content create", 0, "sp-re\n")]);
+        TEST_SAID.with(|s| s.borrow_mut().clear());
+        let rc = file_as(
+            dir.path(),
+            Some("1"),
+            &["--for", "skuld", "--redraft-of", "sp-nope"],
+        );
+        assert_eq!(rc, 2);
+        assert!(said().contains("sp-nope"), "{}", said());
+        assert!(sent(&d).iter().all(|a| a[1] != "create"));
+    }
+
+    #[test_id(t8pjtdo)]
+    #[test]
+    fn a_redraft_of_a_bead_that_is_no_skuld_request_or_for_another_persona_is_refused() {
+        let dir = testkit::TempDir::new("bead-redraft-of-refusals");
+        let plain = r#"[{"id":"sp-plain","labels":["spira"]}]"#;
+        for extra in [
+            &["--for", "skuld", "--redraft-of", "sp-plain"][..],
+            &["--for", "builder", "--redraft-of", "sp-plain"][..],
+        ] {
+            let d = install(vec![
+                ("content show sp-plain", 0, plain),
+                ("content create", 0, "sp-re\n"),
+            ]);
+            TEST_SAID.with(|s| s.borrow_mut().clear());
+            assert_eq!(file_as(dir.path(), Some("1"), extra), 2, "{extra:?}");
+            assert!(said().contains("--redraft-of"), "{}", said());
+            assert!(sent(&d).iter().all(|a| a[1] != "create"), "{extra:?}");
+        }
+    }
+
     const DRAFT_REQUEST: &str = r####"[{"id":"sp-req","labels":["spira","draft"],"notes":"### Draft: T\n\n## Build\nthe thing"}]"####;
 
     fn filed_key() -> String {
@@ -4199,6 +4367,123 @@ mod tests {
         );
     }
 
+    #[test_id(t15crjx)]
+    #[test]
+    fn the_personas_skuld_path_files_two_drafts_and_their_edge() {
+        let persona =
+            std::fs::read_to_string(testkit::manifest_dir().join("../spira/runes/concierge.md"))
+                .unwrap();
+        let ask =
+            r#"bead.sh file "<title>" --for skuld --repo <repo> --priority <n> --body-file <file>"#;
+        let read = "work read <request>";
+        let file = r#"bead.sh file "<title>" --for builder --repo <repo> --priority <n> --body-file <its body> --drafted-by <request>"#;
+        let decline =
+            r#"bead.sh decline-draft --request <request> --title "<title>" --reason "<why>""#;
+        for template in [ask, read, file, decline, "`--depends-on <id>`"] {
+            assert!(persona.contains(template), "persona lacks {template}");
+        }
+        let start = persona
+            .find("A builder item you file is a Skuld draft")
+            .unwrap();
+        let paragraph = persona[start..].split("\n\n").next().unwrap();
+        assert!(!paragraph.contains("dep add"), "{paragraph}");
+
+        let notes = "### Draft: First\n\n## Build\nthe first\nDepends: none\n### Draft: Second\n\n## Build\nthe second\nDepends: draft 1\nOpen: nothing\nSubmitted: work committed on branch x";
+        let request = format!(
+            r#"[{{"id":"sp-req","labels":["spira","draft"],"notes":{}}}]"#,
+            serde_json::to_string(notes).unwrap()
+        );
+        let dir = testkit::TempDir::new("bead-persona-skuld-path");
+        let boundaries = [
+            "\nOpen:",
+            "\n### Draft:",
+            "\n### Amend ",
+            "\nSubmitted: work committed on branch",
+            "\nNo progress (",
+            "\nSteward return overruled by ",
+        ];
+        for b in &boundaries {
+            let text = b.trim_start_matches(['\n', '#', ' ']);
+            let text = text.split(" <").next().unwrap_or(text).trim_end();
+            assert!(paragraph.contains(text), "persona does not name {text}");
+        }
+        let cut = |title: &str| {
+            let (_, rest) = notes
+                .split_once(&format!("### Draft: {title}\n\n"))
+                .unwrap();
+            let end = boundaries
+                .iter()
+                .filter_map(|m| rest.find(m))
+                .min()
+                .unwrap_or(rest.len());
+            rest[..end].trim().to_string()
+        };
+        let body_file = |name: &str, body: String| {
+            let f = dir.path().join(name);
+            std::fs::write(&f, body).unwrap();
+            f.to_string_lossy().into_owned()
+        };
+        let first = body_file("first.md", cut("First"));
+        let second = body_file("second.md", cut("Second"));
+        assert!(cut("Second").ends_with("Depends: draft 1"));
+        let file_args = |body: &str, more: &[&str]| {
+            let mut a = vec![
+                "--for",
+                "builder",
+                "--priority",
+                "2",
+                "--body-file",
+                body,
+                "--drafted-by",
+                "sp-req",
+            ];
+            a.extend(more);
+            a.into_iter().map(String::from).collect::<Vec<_>>()
+        };
+        let run = |title: &str, args: &[String]| {
+            let args: Vec<&str> = args.iter().map(String::as_str).collect();
+            file_titled(dir.path(), title, "", Some("1"), &args)
+        };
+        let d = install(vec![
+            (
+                "content show sp-req",
+                0,
+                Box::leak(request.into_boxed_str()),
+            ),
+            (
+                "content show sp-one",
+                0,
+                r#"[{"id":"sp-one","labels":["spira"]}]"#,
+            ),
+            ("content create", 0, "sp-two\n"),
+        ]);
+        d.first
+            .lock()
+            .unwrap()
+            .push(("content create", 0, "sp-one\n"));
+        assert_eq!(run("First", &file_args(&first, &[])), 0, "{}", said());
+        TEST_SAID.with(|s| s.borrow_mut().clear());
+        assert_eq!(run("Second", &file_args(&second, &[])), 2);
+        let refusal = said();
+        assert!(refusal.contains("--depends-on"), "{refusal}");
+        let before = sent(&d).iter().filter(|a| a[1] == "create").count();
+        assert_eq!(before, 1);
+        assert_eq!(
+            run("Second", &file_args(&second, &["--depends-on", "sp-one"])),
+            0,
+            "{}",
+            said()
+        );
+        let sent = sent(&d);
+        assert_eq!(sent.iter().filter(|a| a[1] == "create").count(), 2);
+        assert_eq!(
+            sent.iter().filter(|a| a[1] == "dep").collect::<Vec<_>>(),
+            vec![&argv(&[
+                "content", "dep", "add", "sp-two", "sp-one", "--type", "blocks"
+            ])]
+        );
+    }
+
     const BRIEF: &str = "## Conventions\n- use the helper\n";
 
     #[test_id(tkpvoih)]
@@ -4293,6 +4578,13 @@ mod tests {
     }
 
     fn request_with(verdict: Option<(bead::steward::Call, &str, &str)>) -> &'static str {
+        request_noting("### Draft: T\n\n## Build\nthe thing", verdict)
+    }
+
+    fn request_noting(
+        notes: &str,
+        verdict: Option<(bead::steward::Call, &str, &str)>,
+    ) -> &'static str {
         let mut metadata = serde_json::Map::new();
         if let Some((call, judged, text)) = verdict {
             let v = bead::steward::Verdict {
@@ -4305,7 +4597,7 @@ mod tests {
                 v.encode().into(),
             );
         }
-        let row = serde_json::json!([{"id": "sp-req", "labels": ["spira", "draft"], "notes": "### Draft: T\n\n## Build\nthe thing", "metadata": metadata}]);
+        let row = serde_json::json!([{"id": "sp-req", "labels": ["spira", "draft"], "notes": notes, "metadata": metadata}]);
         Box::leak(row.to_string().into_boxed_str())
     }
 
@@ -4382,6 +4674,147 @@ mod tests {
             );
             assert_eq!(created_body(&d), want);
         }
+    }
+
+    fn file_from_request(
+        notes: &str,
+        verdict: Option<(bead::steward::Call, &str, &str)>,
+    ) -> (i32, Arc<Door>) {
+        let dir = testkit::TempDir::new("bead-file-from-request");
+        let d = install(vec![
+            ("content show sp-req", 0, request_noting(notes, verdict)),
+            ("content create", 0, "sp-new\n"),
+        ]);
+        let rc = file_as(
+            dir.path(),
+            Some("1"),
+            &["--drafted-by", "sp-req", "--no-body"],
+        );
+        (rc, d)
+    }
+
+    fn created(d: &Door) -> bool {
+        sent(d).iter().any(|a| a[1] == "create")
+    }
+
+    #[test_id(tjn1ki3)]
+    #[test]
+    fn a_draft_is_filed_from_its_request_through_its_open_line_whatever_follows() {
+        let draft = "## Build\nthe thing\n\nOpen: is it?; default: yes";
+        for after in [
+            "\n### Framing: x\nsome words\n### Harness\n\nSubmitted: work committed on branch b",
+            "\n### Draft: U\n\n## Build\nother",
+            "",
+        ] {
+            let notes = format!("### Draft: T\n\n{draft}{after}");
+            let (rc, d) = file_from_request(&notes, None);
+            assert_eq!(rc, 0, "{after}: {}", said());
+            assert_eq!(
+                created_body(&d),
+                format!("Drafted by Skuld: sp-req\n\n{draft}"),
+                "{after}"
+            );
+            assert!(
+                sent(&d)
+                    .iter()
+                    .any(|a| a.iter().any(|x| x == &format!("{}=sp-new", filed_key()))),
+                "{:?}",
+                sent(&d)
+            );
+        }
+    }
+
+    #[test_id(tqe5l0a)]
+    #[test]
+    fn a_draft_with_no_open_line_is_filed_from_its_request_to_its_end() {
+        for after in [
+            "\n### Draft: U\n\n## Build\nother",
+            "\nSubmitted: work committed on branch b",
+        ] {
+            let notes = format!("### Draft: T\n\n## Build\nthe thing{after}");
+            let (rc, d) = file_from_request(&notes, None);
+            assert_eq!(rc, 0, "{after}: {}", said());
+            assert_eq!(
+                created_body(&d),
+                "Drafted by Skuld: sp-req\n\n## Build\nthe thing",
+                "{after}"
+            );
+        }
+    }
+
+    #[test_id(tsl9d2m)]
+    #[test]
+    fn the_later_of_two_drafts_of_a_title_is_filed_from_its_request() {
+        let notes = "### Draft: T\n\n## Build\nfirst\n### Draft: T\n\n## Build\nsecond";
+        let (rc, d) = file_from_request(notes, None);
+        assert_eq!(rc, 0, "{}", said());
+        assert_eq!(
+            created_body(&d),
+            "Drafted by Skuld: sp-req\n\n## Build\nsecond"
+        );
+    }
+
+    #[test_id(tvx7c4b)]
+    #[test]
+    fn a_draft_filed_from_its_request_meets_the_steward_for_a_repository_with_a_brief() {
+        use bead::steward::Call;
+        let draft = "## Build\nthe thing\n\nOpen: q; default: d";
+        let notes = format!("### Draft: T\n\n{draft}\n### Framing: x\nwords");
+        briefed();
+        let (rc, d) = file_from_request(&notes, Some((Call::Fits, draft, "")));
+        assert_eq!(rc, 0, "{}", said());
+        assert_eq!(
+            created_body(&d),
+            format!("Drafted by Skuld: sp-req\n\n{draft}")
+        );
+        briefed();
+        let (rc, d) = file_from_request(&notes, Some((Call::FitsWith, draft, "- use it")));
+        assert_eq!(rc, 0, "{}", said());
+        assert_eq!(
+            created_body(&d),
+            format!(
+                "Drafted by Skuld: sp-req\n\n{}",
+                bead::steward::with_section(draft, "- use it")
+            )
+        );
+        briefed();
+        let (rc, d) = file_from_request(&notes, None);
+        assert_eq!(rc, 2);
+        assert!(!created(&d));
+    }
+
+    #[test_id(tuo3h8r)]
+    #[test]
+    fn a_title_the_request_does_not_hold_or_holds_amended_files_nothing() {
+        let (rc, d) = file_from_request("### Draft: Other\n\n## Build\nx", None);
+        assert_eq!(rc, 2);
+        assert!(!created(&d));
+        let said_held = said();
+        assert!(said_held.contains("\"Other\""), "{said_held}");
+        let notes = "### Draft: T\n\n## Build\nx\n### Amend sp-abc123: T\n\nevidence";
+        let (rc, d) = file_from_request(notes, None);
+        assert_eq!(rc, 2);
+        assert!(!created(&d));
+        assert!(said().contains("amendment"), "{}", said());
+        let (rc, d) = file_from_request("### Draft: T\n## Build\nx", None);
+        assert_eq!(rc, 2);
+        assert!(!created(&d));
+        assert!(said().contains("no blank line"), "{}", said());
+    }
+
+    #[test_id(t2b6w9z)]
+    #[test]
+    fn a_body_past_its_drafts_end_is_told_to_file_without_a_body_file() {
+        let err = bead::skuld_drafted(
+            "T",
+            "## Build\nx\nOpen: q\n### Framing: x\nwords",
+            "draft",
+            "sp-req",
+            &["draft".to_string()],
+            "### Draft: T\n\n## Build\nx\nOpen: q\n### Framing: x\nwords",
+        )
+        .unwrap_err();
+        assert!(err.contains("without --body-file"), "{err}");
     }
 
     #[test_id(tzg2xag)]

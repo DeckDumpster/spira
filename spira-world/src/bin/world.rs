@@ -214,7 +214,8 @@ fn runtime_socket_or_die() -> PathBuf {
 
 /// `scheduler halt <why>` on the runtime's control socket, said in one line either way.
 fn halt_scheduler(c: &dyn Control, why: &str) -> bool {
-    match scheduler::halt(c, why) {
+    let actor = spira_config::holds::actor().unwrap_or_else(|_| spira_world::stoprec::ACTOR.into());
+    match scheduler::halt(c, &format!("{why} (set by {actor})")) {
         Ok(reply) => {
             println!("  scheduler halted ({reply}) — effects held, observation continues");
             true
@@ -658,57 +659,106 @@ fn default_drain_timeout() -> Result<u64, String> {
     spira_config::process::cfg_parse("SPIRA_DRAIN_TTL")
 }
 
-fn cmd_drain(args: &[String]) -> i32 {
-    let ttl = default_drain_timeout().unwrap_or_else(|e| die(&e));
-    let mut dtimeout: u64 = ttl;
-    let mut dfor: u64 = dtimeout;
-    let mut dslay = false;
-    let mut reboot = false;
-    let mut for_given = false;
-    let mut until = String::new();
-    let mut owner = "concierge".to_string();
-    let mut owner_pid: Option<u32> = None;
-    let mut owner_unit: Option<String> = None;
+struct DrainArgs {
+    timeout: Option<u64>,
+    for_secs: Option<u64>,
+    slay: bool,
+    reboot: bool,
+    until: Option<String>,
+    owner: Option<String>,
+    owner_pid: Option<u32>,
+    owner_unit: Option<String>,
+}
+
+enum DrainParse {
+    Help,
+    Args(DrainArgs),
+}
+
+/// A flag's value: the next token, unless it is absent or begins with `-`.
+fn flag_value<'a>(args: &'a [String], i: usize, flag: &str) -> Result<&'a str, String> {
+    match args.get(i + 1) {
+        Some(v) if !v.starts_with('-') => Ok(v),
+        _ => Err(format!("{flag} needs a value")),
+    }
+}
+
+fn number_flag<T: std::str::FromStr>(args: &[String], i: usize, flag: &str) -> Result<T, String> {
+    let v = flag_value(args, i, flag)?;
+    v.parse()
+        .map_err(|_| format!("{flag} wants a number, not {v:?}"))
+}
+
+fn is_help(a: &str) -> bool {
+    a == "--help" || a == "-h"
+}
+
+fn parse_drain_args(args: &[String]) -> Result<DrainParse, String> {
+    if args.iter().any(|a| is_help(a)) {
+        return Ok(DrainParse::Help);
+    }
+    let mut out = DrainArgs {
+        timeout: None,
+        for_secs: None,
+        slay: false,
+        reboot: false,
+        until: None,
+        owner: None,
+        owner_pid: None,
+        owner_unit: None,
+    };
     let mut i = 0;
     while i < args.len() {
-        match args[i].as_str() {
+        let flag = args[i].as_str();
+        match flag {
             "--reboot" => {
-                reboot = true;
+                out.reboot = true;
                 i += 1;
+                continue;
             }
-            "--until" => {
-                until = args.get(i + 1).cloned().unwrap_or_default();
-                i += 2;
-            }
-            "--owner" => {
-                owner = args.get(i + 1).cloned().unwrap_or(owner);
-                i += 2;
-            }
-            "--owner-pid" => {
-                owner_pid = args.get(i + 1).and_then(|v| v.parse().ok());
-                i += 2;
-            }
-            "--owner-unit" => {
-                owner_unit = args.get(i + 1).cloned().filter(|v| !v.is_empty());
-                i += 2;
-            }
-            "--timeout" => {
-                dtimeout = args.get(i + 1).and_then(|v| v.parse().ok()).unwrap_or(ttl);
-                i += 2;
-            }
-            "--for" => {
-                dfor = args.get(i + 1).and_then(|v| v.parse().ok()).unwrap_or(ttl);
-                for_given = true;
-                i += 2;
-            }
+            "--until" => out.until = Some(flag_value(args, i, flag)?.to_string()),
+            "--owner" => out.owner = Some(flag_value(args, i, flag)?.to_string()),
+            "--owner-unit" => out.owner_unit = Some(flag_value(args, i, flag)?.to_string()),
+            "--owner-pid" => out.owner_pid = Some(number_flag(args, i, flag)?),
+            "--timeout" => out.timeout = Some(number_flag(args, i, flag)?),
+            "--for" => out.for_secs = Some(number_flag(args, i, flag)?),
             "--deadline" => {
-                dtimeout = args.get(i + 1).and_then(|v| v.parse().ok()).unwrap_or(ttl);
-                dslay = true;
-                i += 2;
+                out.timeout = Some(number_flag(args, i, flag)?);
+                out.slay = true;
             }
-            _ => break,
+            other => return Err(format!("unrecognised argument {other:?}")),
+        }
+        i += 2;
+    }
+    Ok(DrainParse::Args(out))
+}
+
+/// Prints the usage and returns 0 for help; refuses a bad argument with 64 before any state is touched.
+fn cmd_drain(args: &[String]) -> i32 {
+    match parse_drain_args(args) {
+        Ok(DrainParse::Help) => {
+            println!("{USAGE}");
+            0
+        }
+        Ok(DrainParse::Args(parsed)) => drain(parsed),
+        Err(why) => {
+            eprintln!("spira: drain: {why}; nothing was drained\n{USAGE}");
+            64
         }
     }
+}
+
+fn drain(parsed: DrainArgs) -> i32 {
+    let ttl = default_drain_timeout().unwrap_or_else(|e| die(&e));
+    let for_given = parsed.for_secs.is_some();
+    let dslay = parsed.slay;
+    let dtimeout = parsed.timeout.unwrap_or(ttl);
+    let dfor = parsed.for_secs.unwrap_or(ttl);
+    let reboot = parsed.reboot;
+    let until = parsed.until.unwrap_or_default();
+    let owner = parsed.owner.unwrap_or_else(|| "concierge".to_string());
+    let owner_pid = parsed.owner_pid;
+    let owner_unit = parsed.owner_unit.filter(|v| !v.is_empty());
 
     let run = run_or_die();
     let _ = std::fs::create_dir_all(&run);
@@ -1671,7 +1721,9 @@ fn main() {
             64
         }
     };
+    let asked_for_help = cmd == "drain" && rest.iter().any(|a| is_help(a));
     if rc == 0
+        && !asked_for_help
         && matches!(
             cmd.as_str(),
             "stop" | "start" | "drain" | "resume" | "cutover-mode"

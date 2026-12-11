@@ -290,6 +290,75 @@ fn a_current_plan_moves_the_remote_to_the_head_and_is_settled_once_and_a_head_wi
     assert_eq!(f.settled_records(), 0);
 }
 
+const DIGEST_A: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+const DIGEST_B: &str = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
+
+impl Fixture {
+    fn policy(digest: &str) -> spira_config::check_policy::CheckPolicy {
+        spira_config::check_policy::CheckPolicy::parse(
+            REPO,
+            &format!(
+                "[[check]]\nname = \"fast\"\nargv = [\"true\"]\nimage = \"img\"\n\
+                 [[round_check]]\nname = \"slow\"\nargv = [\"true\"]\nimage = \"img\"\nfixtures = [\"data\"]\n\
+                 [[fixture]]\nname = \"data\"\npath = \"/data\"\nsha256 = \"{digest}\"\n"
+            ),
+        )
+        .unwrap()
+    }
+
+    fn register_policy(&self, digest: &str) {
+        let toml = &self._world.toml;
+        let text = std::fs::read_to_string(toml).unwrap();
+        let text = text.split("\n# policy\n").next().unwrap();
+        let at = format!("repo.{REPO}");
+        let field = spira_config::check_policy::FIELD;
+        let body = Self::policy(digest)
+            .to_toml()
+            .unwrap()
+            .replace("[[", &format!("[[{at}.{field}."))
+            .replace("\n[fixture", &format!("\n[{at}.{field}.fixture"));
+        std::fs::write(
+            toml,
+            format!(
+                "{text}\n# policy\n[{at}]\npath = \"{}\"\nmode = \"queue.local\"\n[{at}.{field}]\n{body}",
+                self.checkout.display()
+            ),
+        )
+        .unwrap();
+    }
+
+    fn round_green(&self, sha: &str, digest: &str) {
+        let tree = testkit::git(&self.checkout, &["rev-parse", &format!("{sha}^{{tree}}")]);
+        let policy = Self::policy(digest);
+        let mut cert = gate::cert::Cert::lint_only(REPO, tree, sha, "x", "test".into(), 1);
+        cert.source = gate::cert::Source::Round;
+        cert.suites = policy.round_check_record().join(",");
+        cert.policy = policy.round_identity();
+        cert.fixtures = vec![("data".into(), digest.into())];
+        gate::cert::write(&self.run.join("verdicts"), &cert).unwrap();
+    }
+}
+
+#[test_id(tk7r2xw)]
+#[test]
+fn a_round_governed_head_is_pushed_only_under_the_round_checks_in_force_and_settled_once() {
+    let f = fixture();
+    f.register_policy(DIGEST_A);
+    f.round_green(&f.c, DIGEST_A);
+    f.register_policy(DIGEST_B);
+    let said = f.push_forge(&f.plan(&f.a, &f.c)).unwrap();
+    assert_eq!(said.outcome.as_str(), "missing", "{said:?}");
+    assert!(said.command.contains("queue round certify"), "{said:?}");
+    assert_eq!(f.remote_tip(), f.a);
+    assert_eq!((f.settled_records(), f.push_lines()), (0, 0));
+
+    f.round_green(&f.c, DIGEST_B);
+    let said = f.push_forge(&f.plan(&f.a, &f.c)).unwrap();
+    assert_eq!(said.outcome.as_str(), "settled", "{said:?}");
+    assert_eq!(f.remote_tip(), f.c);
+    assert_eq!((f.settled_records(), f.push_lines()), (1, 1));
+}
+
 #[test_id(tglc3hv)]
 #[test]
 fn an_update_whose_reply_was_lost_is_settled_once_by_reading_the_remote_and_never_updated_twice() {

@@ -5,7 +5,7 @@
 use deciders::sentinel_call as sc;
 
 use crate::reconcile::{ask, world, World};
-use crate::{OTHER_TASK, PROGRAM};
+use crate::PROGRAM;
 
 const CLAIMS: &str = r#"{"rev":4,"beads":[]}"#;
 
@@ -99,10 +99,68 @@ fn with_the_program_not_running_each_request_fails_naming_it_and_a_request_no_pr
     }
     assert!(!w.run.join("lane-preemptions").exists());
     assert_eq!(spira_config::holds::standing(&w.run).unwrap().len(), 1);
-    let other = format!("{OTHER_TASK}.observe");
-    let ran = ask(&w, &other, "");
+    let other = "store.call";
+    let ran = ask(&w, other, r#"{"argv":["list-duties"]}"#);
     assert!(
         !ran.as_ref().is_err_and(|e| e.contains(PROGRAM)),
         "{other}: {ran:?}"
     );
+}
+
+#[test_id(trtwyts)]
+#[test]
+fn the_observe_reports_a_refusal_whose_input_still_refuses_and_ends_the_episode_of_one_that_does_not(
+) {
+    use spira_config::start_refusal::{self as refusals, Kind, Refusal};
+    let w = world(true);
+    let present = w.run.join("agent-bin");
+    testkit::write_exe(&present, "#!/bin/sh\n");
+    let missing = w.run.join("no-such-agent");
+    let refusal = |input: &std::path::Path| Refusal {
+        kind: Kind::Agent,
+        rune: "builder".into(),
+        input: input.display().to_string(),
+        text: "builder: no agent. Fix: install it".into(),
+    };
+    let signed = w.run.join("signed-in");
+    let unsigned = w.run.join("unsigned");
+    std::fs::create_dir_all(&signed).unwrap();
+    std::fs::create_dir_all(&unsigned).unwrap();
+    std::fs::write(
+        signed.join(".credentials.json"),
+        r#"{"claudeAiOauth":{"refreshToken":"t"}}"#,
+    )
+    .unwrap();
+    let sign_in = |dir: &std::path::Path| Refusal {
+        kind: Kind::SignIn,
+        ..refusal(dir)
+    };
+    let unregistered = Refusal {
+        kind: Kind::Repo,
+        ..refusal(std::path::Path::new("ghost-repo"))
+    };
+    for r in [
+        refusal(&present),
+        refusal(&missing),
+        sign_in(&signed),
+        sign_in(&unsigned),
+        unregistered.clone(),
+    ] {
+        refusals::record(&w.run, &r).unwrap();
+    }
+    let observed = |claimable: &str| -> sc::Snapshot {
+        let input = serde_json::json!({ "claimable": claimable }).to_string();
+        serde_json::from_str(&ask(&w, sc::OBSERVE, &input).unwrap()).unwrap()
+    };
+    let mut standing = vec![refusal(&missing), sign_in(&unsigned), unregistered];
+    standing.sort();
+    assert_eq!(observed(CLAIMS).start_refusals, standing);
+    assert_eq!(refusals::read_all(&w.run), standing);
+    std::fs::write(
+        unsigned.join(".credentials.json"),
+        r#"{"claudeAiOauth":{"refreshToken":"t"}}"#,
+    )
+    .unwrap();
+    standing.retain(|r| *r != sign_in(&unsigned));
+    assert_eq!(observed(CLAIMS).start_refusals, standing);
 }

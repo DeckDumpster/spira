@@ -196,6 +196,9 @@ pub struct CallWorld {
     pub holds: Vec<SlotHold>,
     /// Why `host/pressure` could not be read, while it could not: the holds stand.
     pub band_unread: Option<String>,
+    /// Each rune a dwarf refused to start for a cause that stands until its input changes, with
+    /// the refusal's full line.
+    pub start_refusals: BTreeMap<String, String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -625,7 +628,7 @@ impl Planner<'_> {
         self.w
             .task
             .iter()
-            .filter(|t| !t.elastic && self.w.capacity_refusal(&t.name).is_none())
+            .filter(|t| !t.elastic && self.w.call_refusal(&t.name).is_none())
             .filter(|t| self.free(&t.name, pool) > 0)
             .find_map(|t| {
                 let n = self.ready_of(&t.name).filter(|n| *n > 0)?;
@@ -680,6 +683,14 @@ impl Planner<'_> {
 }
 
 impl CallWorld {
+    /// Why `rune` may not be called: a standing start refusal, else for want of capacity.
+    fn call_refusal(&self, rune: &str) -> Option<String> {
+        self.start_refusals
+            .get(rune)
+            .cloned()
+            .or_else(|| self.capacity_refusal(rune))
+    }
+
     /// Why `rune` may not be called for want of capacity: its own account's pause when it signs
     /// in from its own directory, the default sign-in's otherwise. `None` when its account is open.
     fn capacity_refusal(&self, rune: &str) -> Option<String> {
@@ -758,7 +769,7 @@ pub fn plan(w: &CallWorld) -> CallPlan {
     let roster: Vec<&Rune> = w.task.iter().chain(&w.reactive).collect();
     let refusals: BTreeMap<&str, String> = roster
         .iter()
-        .filter_map(|r| Some((r.name.as_str(), w.capacity_refusal(&r.name)?)))
+        .filter_map(|r| Some((r.name.as_str(), w.call_refusal(&r.name)?)))
         .collect();
     let nobody_callable = if roster.is_empty() {
         w.capacity_refusal("").is_some()

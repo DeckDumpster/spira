@@ -35,3 +35,8 @@ testkit = { path = "../testkit" }
 name = "cli"
 path = "tests/cli.rs"
 required-features = ["integration"]
+
+[[test]]
+name = "test_wrapper"
+path = "tests/test_wrapper.rs"
+required-features = ["integration"]

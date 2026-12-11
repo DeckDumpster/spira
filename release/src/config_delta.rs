@@ -336,6 +336,8 @@ pub struct Txn {
     post: Vec<Table>,
     /// What puts the config back for a rollback: the keys this added, the values this dropped.
     pub undo: Delta,
+    /// Key paths (and the tables under them) the delta sets outright: a concurrent change to one does not stop the write.
+    forced: Vec<String>,
     /// The dropped keys this activation leaves in the config until the next one.
     pub deferred: Vec<String>,
 }
@@ -843,10 +845,86 @@ pub fn prepare(cfg: &Config, rel: &Path, delta: &Delta, defer: bool) -> Result<T
         pre,
         post,
         undo,
+        forced: forced_paths(delta),
         deferred,
     };
     txn.validate(cfg, rel)?;
     Ok(txn)
+}
+
+fn forced_paths(delta: &Delta) -> Vec<String> {
+    let personas = delta
+        .renamed
+        .iter()
+        .filter(|(f, _)| !is_spira_key(f))
+        .flat_map(|(f, t)| [f.clone(), t.clone()]);
+    delta.replaced.keys().cloned().chain(personas).collect()
+}
+
+fn leaves(t: &Table) -> BTreeMap<String, Value> {
+    fn walk(prefix: &str, t: &Table, out: &mut BTreeMap<String, Value>) {
+        for (k, v) in t {
+            let path = if prefix.is_empty() {
+                k.clone()
+            } else {
+                format!("{prefix}.{k}")
+            };
+            match v {
+                Value::Table(inner) => walk(&path, inner, out),
+                _ => {
+                    out.insert(path, v.clone());
+                }
+            }
+        }
+    }
+    let mut out = BTreeMap::new();
+    walk("", t, &mut out);
+    out
+}
+
+/// `current` with each key that differs between `base` and `target` moved to `target`'s value,
+/// unless `current` no longer holds `base`'s value for it and the key is not `forced`.
+fn merge(
+    base: &Table,
+    target: &Table,
+    current: &Table,
+    forced: &[String],
+) -> Result<Table, String> {
+    let (from, to) = (leaves(base), leaves(target));
+    let mut out = current.clone();
+    let keys: std::collections::BTreeSet<&String> = from.keys().chain(to.keys()).collect();
+    for k in keys {
+        if from.get(k) == to.get(k) {
+            continue;
+        }
+        let under = |p: &String| k == p || k.starts_with(&format!("{p}."));
+        if !forced.iter().any(under) && get(current, k) != from.get(k) {
+            continue;
+        }
+        match to.get(k) {
+            Some(v) => set(&mut out, k, v.clone())?,
+            None => {
+                remove(&mut out, k);
+                prune_empty_parents(&mut out, k, target);
+            }
+        }
+    }
+    Ok(out)
+}
+
+/// Drop the tables a removed key `path` left empty, unless `keep` holds them.
+fn prune_empty_parents(t: &mut Table, path: &str, keep: &Table) {
+    let parts: Vec<&str> = path.split('.').collect();
+    for n in (1..parts.len()).rev() {
+        let parent = parts[..n].join(".");
+        let empty = get(t, &parent)
+            .and_then(Value::as_table)
+            .is_some_and(Table::is_empty);
+        if !empty || get(keep, &parent).is_some() {
+            return;
+        }
+        remove(t, &parent);
+    }
 }
 
 fn refuse_empty_required(post: &[Table], rel: &Path) -> Result<(), String> {
@@ -979,14 +1057,43 @@ impl Txn {
             .map_err(|e| format!("cannot write {}: {e}", self.files[i].display()))
     }
 
+    /// The layer as it stands; `None` when the file is absent. A layer that cannot be read or
+    /// parsed is an error, not a licence to overwrite it from the copy read at the start.
+    fn on_disk(&self, i: usize) -> Result<Option<Table>, String> {
+        let p = &self.files[i];
+        match fs::read_to_string(p) {
+            Ok(t) => t
+                .parse()
+                .map(Some)
+                .map_err(|e| format!("cannot parse {}: {e}", p.display())),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+            Err(e) => Err(format!("cannot read {}: {e}", p.display())),
+        }
+    }
+
+    /// Move layer `i` from `base` to `target`, applied to the layer as it stands now: a key
+    /// changed since `base` was read keeps its value. A layer still equal to `base` is written
+    /// whole from `target`.
+    fn write_layer_change(&self, i: usize, base: &Table, target: &Table) -> Result<(), String> {
+        let to = match self.on_disk(i)? {
+            Some(current) if current != *base => {
+                let merged = merge(base, target, &current, &self.forced)?;
+                if merged == current {
+                    return Ok(());
+                }
+                merged
+            }
+            _ => target.clone(),
+        };
+        let text = toml::to_string_pretty(&Value::Table(to)).map_err(|e| e.to_string())?;
+        self.write_layer(i, &text)
+    }
+
     fn write_changed(&self, from: &[Table], to: &[Table]) -> Result<(), String> {
         for i in 0..to.len() {
-            if from[i] == to[i] {
-                continue;
+            if from[i] != to[i] {
+                self.write_layer_change(i, &from[i], &to[i])?;
             }
-            let text =
-                toml::to_string_pretty(&Value::Table(to[i].clone())).map_err(|e| e.to_string())?;
-            self.write_layer(i, &text)?;
         }
         Ok(())
     }
@@ -1015,14 +1122,27 @@ impl Txn {
         self.write_changed(&self.pre, &self.post)
     }
 
-    /// Put every layer back as it was found. Returns the problems it hit.
+    /// Undo what this activation wrote to every layer, leaving any other key as it finds it.
+    /// Returns the problems it hit.
     pub fn restore(&self) -> Vec<String> {
         let mut errs = Vec::new();
         for i in 0..self.files.len() {
-            if self.original[i] != self.post[i] {
-                if let Err(e) = self.write_layer(i, &self.original_text[i]) {
-                    errs.push(e);
+            if self.original[i] == self.post[i] {
+                continue;
+            }
+            let ours =
+                |c: &Table| *c == self.pre[i] || *c == self.post[i] || *c == self.original[i];
+            let result = self.on_disk(i).and_then(|disk| match disk {
+                Some(current) if !ours(&current) => {
+                    let m = merge(&self.post[i], &self.original[i], &current, &[])?;
+                    let text =
+                        toml::to_string_pretty(&Value::Table(m)).map_err(|e| e.to_string())?;
+                    self.write_layer(i, &text)
                 }
+                _ => self.write_layer(i, &self.original_text[i]),
+            });
+            if let Err(e) = result {
+                errs.push(e);
             }
         }
         errs
@@ -1047,9 +1167,10 @@ mod retire_tests {
             files: vec![file.clone()],
             original_text: vec!["old = 1\n".into()],
             original: vec!["old = 1".parse().unwrap()],
-            pre: vec![Table::new()],
-            post: vec![Table::new()],
+            pre: vec!["new = 1".parse().unwrap()],
+            post: vec!["new = 1".parse().unwrap()],
             undo: Delta::default(),
+            forced: Vec::new(),
             deferred: Vec::new(),
         };
 

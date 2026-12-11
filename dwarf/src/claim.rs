@@ -284,6 +284,10 @@ pub fn unless_taken(
     }
 }
 
+/// The candidate was passed over before any Claim was sent: its launch profile is out of
+/// capacity, cannot be read, or runs on an executor that is no longer registered. The row is untouched.
+pub const LC_SKIPPED: i32 = 5;
+
 /// A claim whose answer could not be read, and whose read-back could not tell either: the
 /// dwarf may hold the bead, so the loop stops rather than claim a second (sp-druc64).
 pub const LC_UNKNOWN: i32 = -1;
@@ -506,6 +510,10 @@ pub fn lc_claim_loop<A: Into<Attempt>>(
                 answered = true;
                 let reason = reason.trim();
                 logs.push(format!("{who}: ranked candidate {id} is already taken ({reason}) — no Claim sent, trying the next ranked candidate"));
+            }
+            LC_SKIPPED => {
+                answered = true;
+                logs.push(format!("{who}: {}", reason.trim()));
             }
             LC_UNKNOWN => {
                 logs.push(format!(

@@ -119,9 +119,16 @@ pub fn rev(git: &std::path::Path, repo: &std::path::Path, name: &str) -> Result<
     }
     let out = SysProc.run(&ProcSpec {
         prog: git.display().to_string(),
-        args: ["-C", &repo.display().to_string(), "rev-parse", "-q", "--verify", name]
-            .map(String::from)
-            .to_vec(),
+        args: [
+            "-C",
+            &repo.display().to_string(),
+            "rev-parse",
+            "-q",
+            "--verify",
+            name,
+        ]
+        .map(String::from)
+        .to_vec(),
         stdin: vec![],
         deadline: std::time::Duration::from_secs(5),
     })?;

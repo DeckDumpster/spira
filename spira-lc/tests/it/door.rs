@@ -1,4 +1,4 @@
-use crate::{text, Server, World};
+use crate::{text, FakeControl, Server, World};
 use spira_store::session_door::{Binding, SessionDoor};
 use std::io::{Read, Write};
 use std::os::unix::net::UnixStream;
@@ -44,6 +44,7 @@ fn door_for(w: &World, item: &str) -> SessionDoor {
 
 fn two_beads() -> (World, Server) {
     let w = World::new(&[]);
+    FakeControl::answering(&w, FakeControl::RUNNING);
     let server = Server::start(&w);
     for id in ["sp-a", "sp-b"] {
         let made = w.run(&["create-bead", id, "--ready"]);

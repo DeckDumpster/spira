@@ -168,8 +168,8 @@ pub fn run(verb: &str, args: &[String], m: &mut dyn Machine) -> Answer {
                 }),
                 None => Err(unknown_kind(&pos[1])),
             });
-            if a.code == REFUSED && a.stderr.contains("BreakGlassIncomplete") {
-                a.stderr = format!("{}\nlc: this is a verification hold on the tip a round ejected red; lifting it needs --reason, --evidence and --evidence-tip\n", a.stderr.trim_end());
+            if a.code == REFUSED {
+                a.stderr = unhold_exit(m, &pos[0], &pos[1], &actor, a.stderr);
             }
             a
         }
@@ -486,6 +486,61 @@ pub(crate) fn is_iso_date(v: &str) -> bool {
                 && num(11..13) < 24
                 && num(14..16) < 60
                 && num(17..19) < 60))
+}
+
+/// A refused unhold's text with what the hold waits on and the command that lifts it, as the
+/// row now stands. A refusal this does not recognise comes back as it was.
+fn unhold_exit(m: &mut dyn Machine, id: &str, kind: &str, actor: &str, refusal: String) -> String {
+    let said = refusal.trim_end();
+    if said.starts_with("refused: Terminal") {
+        return format!("{said}\nlc: {id} is closed (its terminal state): it holds nothing to lift — nothing sent\n");
+    }
+    if said.starts_with("refused: AwaitingReply") {
+        let since = show(m, id)
+            .ok()
+            .map(|v| bead_field(&v, "ask_since"))
+            .filter(|t| !t.is_empty() && t != "null")
+            .map_or(String::new(), |t| format!(" since {t} (epoch seconds)"));
+        let reply = match newest_hold_seq(m, id, "ask") {
+            Some(seq) => format!("spira-lc reply {id} seq:{seq}"),
+            None => format!("spira-lc reply {id} seq:<N> (N is the seq of the newest Hold event of kind ask in `spira-lc history {id}`)"),
+        };
+        return format!("{said}\nlc: {id} waits on the operator's answer to its ask{since}; an unhold does not lift an ask\nlc: record the answer: {reply}\nlc: or, if the ask is moot: spira-lc withdraw-ask {id}\n");
+    }
+    if said.contains("BreakGlassIncomplete") {
+        let tip = show(m, id)
+            .ok()
+            .map(|v| bead_field(&v, "ejected_red_tip"))
+            .filter(|t| !t.is_empty() && t != "null");
+        let tip = tip.unwrap_or_else(|| "<tip>".into());
+        return format!("{said}\nlc: this is a verification hold on the tip a round ejected red, {tip}; lifting it needs --reason, --evidence and --evidence-tip\nlc: spira-lc unhold {id} {kind} {actor} --reason <why> --evidence <checks run on the tip> --evidence-tip {tip}\n");
+    }
+    refusal
+}
+
+/// The seq of the newest applied Hold event of `kind` in the bead's history, or None when the
+/// history cannot be read or holds none.
+fn newest_hold_seq(m: &mut dyn Machine, id: &str, kind: &str) -> Option<String> {
+    let (rc, out) = m.call(&[
+        "history".into(),
+        id.into(),
+        "--machine".into(),
+        "bead".into(),
+    ]);
+    if rc != 0 {
+        return None;
+    }
+    let v: Value = serde_json::from_str(out.trim()).ok()?;
+    v.as_array()?
+        .iter()
+        .rev()
+        .find(|r| {
+            s(r, "event") == "Hold"
+                && r["evidence"]["Hold"]["kind"]
+                    .as_str()
+                    .is_some_and(|k| k.eq_ignore_ascii_case(kind))
+        })
+        .map(|r| s(r, "seq"))
 }
 
 /// Whether the bead's history has a Hold event at `seq`. Err: the history could not be read
@@ -884,11 +939,11 @@ fn deliver(args: &[String], m: &mut dyn Machine) -> Answer {
     };
     match plan_delivery(&delivery, &shown) {
         Step::Bead { kind, .. } => {
-            let proof = match &kind {
+            let proof = match &*kind {
                 BeadEventKind::ContentOnBase { proof } => proof.clone(),
                 _ => String::new(),
             };
-            let ans = with_row(m, &id, actor, |_| Ok(kind.clone()));
+            let ans = with_row(m, &id, actor, |_| Ok((*kind).clone()));
             let how = if sub == "pr-merged" { "merged pull request" } else { "push" };
             let line = if ans.code == 0 {
                 let to = if sub == "pr-merged" { "LANDED" } else { "CERTIFIED -> LANDED" };
@@ -962,6 +1017,7 @@ fn claim_unheld(
         persona: None,
         directed: None,
         account: None,
+        launch: None,
     };
     let _ = event(
         m,

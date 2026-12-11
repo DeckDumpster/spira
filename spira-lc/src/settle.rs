@@ -826,6 +826,7 @@ mod tests {
             persona: None,
             directed: None,
             account: None,
+            launch: None,
         })
         .unwrap();
         w.ok(&[

@@ -411,6 +411,12 @@ impl Ground for OnWorld<'_> {
     fn fix_forward_live(&self, bead: &str) -> bool {
         self.w.lib.bead_live(bead)
     }
+    fn round_policy(
+        &self,
+        repo: &str,
+    ) -> Result<Option<spira_config::check_policy::CheckPolicy>, String> {
+        super::land::round_policy(self.w, repo)
+    }
     fn note(&self, line: &str) {
         self.w.out(format!("{}: {line}", self.label));
     }

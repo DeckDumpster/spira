@@ -54,6 +54,13 @@ Rune keys read from `<home>/runes/<rune>.rune` (see `conf.rs`, `Rune::from_vars`
 The session's model is not a rune key at launch: it is `persona.<rune>.model` in the config document
 `SPIRA_TOML` names, or `persona.<rune>.escalation_model` when the bead's rejection history calls for it.
 
+A persona with `persona.<rune>.launch_policy` (profile name to weight) runs each bead on one `[launch_profile.<name>]`
+(`executor`, `agent`, `model`). The first claim of a bead assigns it a profile, picked from the bead id and the policy's
+content, and records it on the lifecycle row with the claim; every later claim runs the recorded agent and model, on the
+executor the recorded name resolves to now. A profile's capacity pause is kept per its own agent and sign-in, so a paused
+profile passes over only its own beads, which stay READY. A twice-rejected bead's model is the persona's
+`escalation_model` on its profile's agent.
+
 Config keys read include `SPIRA_RUN`, `SPIRA_MAIL`, `SPIRA_WIKI`, `SPIRA_REPO_MAP`, `SPIRA_SCOPE_LABEL`,
 `SPIRA_MAX_DWARVES`, `SPIRA_CLAIM_RETRIES`, `SPIRA_CLAIM_RETRY_DELAY_S`, `SPIRA_WORLD_STOP_LABEL`,
 `SPIRA_THRASH_MINUTES`, `SPIRA_THRASH_STREAK_CAP`, `SPIRA_VERDICT_WINDOW`, `SPIRA_RAPID_RECUR_THRESHOLD`,
@@ -260,6 +267,7 @@ byte-identical on every executor.
 
 | Verb | The adapter owes |
 |---|---|
+| `ready` | Whether a launch can run there: its agent, its sign-in, its account's capacity and room, whatever the worker needs. Asked before a claim, never with a bead: the request is `<run>/<persona>.<profile, or the executor's name without a launch policy>.ready.json` (owner-only) holding `executor`, `persona`, `profile` (null without a policy), `agent` and `model`. Answer with exit 0 and exactly one stdout line, `open` or `unavailable <why>`, `<why>` being the adapter's own words. Anything else is unreadable and the candidate is left unclaimed; so is an adapter that does not know the verb. |
 | `prepare` | The environment: the item's worktree at `commit`; `store_address` reachable, and nothing else of the service. |
 | `run` | The session: the task on stdin, the agent's output on stdout and stderr (dwarf appends it to `<run>/<bead>.log`), its exit code as the adapter's own. TERM ends the whole session tree. Mail and amendment hooks run as on `local`. |
 | `sync` | Every commit the session made is on `branch` in `repo`, and the item's worktree follows it. Only that branch is written. Run before a `work submit` of the session is relayed and when the session ends. |
@@ -267,7 +275,7 @@ byte-identical on every executor.
 | `compiling` | Exit 0 while a compile the session started runs, else 1. Compile time is left out of the session cap. |
 | `stop` | Ends the session tree if it still runs. |
 
-A step other than `run` is cut at `STEP_DEADLINE_SECS`; `procs` and `compiling` at five seconds. An adapter
+An adapter must answer every verb it is given, and exit non-zero on one it does not know: a verb it ignores reads as success. For a launch on a registered executor dwarf consults nothing on the controller before the claim: not the agent, the sign-in, the capacity pause nor the probe; the answer to `ready` stands in for them, and the session's environment carries no sign-in directory chosen here. A step other than `run` is cut at `STEP_DEADLINE_SECS`; `ready` at `SPIRA_CAPACITY_PROBE_TIMEOUT`; `procs` and `compiling` at five seconds. An adapter
 that cannot prepare, start or keep the session writes why to `failure_file`. A non-empty file is the executor's
 failure whatever the adapter exits with: dwarf asks the adapter to `stop`, closes the session's door, ends the
 run as a harness failure carrying the adapter's message, and the item is released with no attempt charged.

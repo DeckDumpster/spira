@@ -16,7 +16,7 @@ use crate::event::*;
 use crate::firings::{CauseKind, RunCause};
 use crate::journal::{
     is_outcome, EffectRow, Journal, Poison, ScheduleRow, StateRow, Turn, CARRY_KEY, HALTED_KEY,
-    HELD_KEY, SCHEDULER_TASK,
+    HALT_NOTE_KEY, HELD_KEY, SCHEDULER_TASK,
 };
 use crate::marker::{Mark, Marker, NullMarker};
 use crate::offload::{Busy, Steps};
@@ -287,11 +287,20 @@ pub struct SchedulerStatus {
     #[serde(flatten)]
     pub ship: Option<ShipStatus>,
     pub halted: bool,
+    /// Why and when the halt in force was given; none while running.
+    pub halt: Option<HaltNote>,
     pub held: usize,
     pub store_views: StoreViewsStatus,
     pub tasks: Vec<TaskStatus>,
     pub checks: Vec<CheckStatus>,
     pub classes: Vec<ClassStatus>,
+}
+
+/// The reason a halt was given with, and the engine clock when it was taken.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, serde::Deserialize)]
+pub struct HaltNote {
+    pub reason: String,
+    pub at: u64,
 }
 
 /// Whether the store views are installed, and when they are not, why.
@@ -515,6 +524,7 @@ pub struct Engine {
     memory_only: BTreeSet<String>,
     local_seq: u64,
     halted: bool,
+    halt_note: Option<HaltNote>,
     /// The writes held since the halt, each an [`EFFECT_HELD`] event, in the order they were held.
     held: Vec<Event>,
     tracks: BTreeMap<String, Track>,
@@ -886,6 +896,7 @@ impl Engine {
             memory_only: BTreeSet::new(),
             local_seq: 0,
             halted: false,
+            halt_note: None,
             held: vec![],
             tracks: BTreeMap::new(),
             owners: BTreeMap::new(),
@@ -1015,6 +1026,10 @@ impl Engine {
         };
         match (row.task.as_str(), row.skey.as_str()) {
             (SCHEDULER_TASK, HALTED_KEY) => self.halted = row.value == "1",
+            (SCHEDULER_TASK, HALT_NOTE_KEY) => {
+                self.halt_note =
+                    Some(serde_json::from_str(&row.value).map_err(|e| bad(HALT_NOTE_KEY, e))?)
+            }
             (SCHEDULER_TASK, HELD_KEY) => {
                 self.held = serde_json::from_str(&row.value).map_err(|e| bad(HELD_KEY, e))?;
                 for held in &self.held {
@@ -1430,6 +1445,7 @@ impl Engine {
             passed_at: self.passed_at,
             ship: self.ship_status(),
             halted: self.halted,
+            halt: self.halt_note.clone().filter(|_| self.halted),
             held: self.held.len(),
             store_views: self.store_views.clone(),
             tasks,
@@ -1774,6 +1790,10 @@ impl Engine {
         match ev.kind.tag.as_str() {
             SCHEDULER_HALTED => {
                 self.halted = true;
+                self.halt_note = Some(HaltNote {
+                    reason: ev.kind.body.clone(),
+                    at: ev.at,
+                });
                 self.dirty_halt = true;
             }
             SCHEDULER_RESUMED => {
@@ -1827,6 +1847,10 @@ impl Engine {
             EventKind::new(SCHEDULER_HALTED, why),
         )?;
         self.halted = true;
+        self.halt_note = Some(HaltNote {
+            reason: why.to_string(),
+            at,
+        });
         self.dirty_halt = true;
         Ok(())
     }
@@ -3369,6 +3393,13 @@ impl Engine {
                 halted,
             ));
             changed.push((SCHEDULER_TASK.into(), HELD_KEY.into(), held.clone(), held));
+            let note = serde_json::to_string(&self.halt_note).unwrap_or_default();
+            changed.push((
+                SCHEDULER_TASK.into(),
+                HALT_NOTE_KEY.into(),
+                note.clone(),
+                note,
+            ));
         }
         let (mut rows, mut moved_only) = (vec![], vec![]);
         for name in std::mem::take(&mut self.dirty_wake) {
@@ -4187,6 +4218,44 @@ mod tests {
         );
         assert_eq!(answered(700, "w.land", ok()), Some(500));
         assert_eq!(answered(800, "w.observe", ok()), Some(800));
+    }
+
+    #[test_id(txyowbj)]
+    #[test]
+    fn a_halt_reports_its_reason_and_time_until_the_resume_and_survives_a_restart() {
+        let clock = VirtualClock::new(0);
+        let journal = MemJournal::new();
+        let open = || {
+            Engine::open(
+                journal.clone(),
+                Arc::new(clock.clone()),
+                vec![Registration::new("w", Asks)],
+                1,
+            )
+            .unwrap()
+        };
+        let mut e = open();
+        assert_eq!(e.status().halt, None);
+        clock.advance_to(700);
+        e.submit(
+            "h",
+            HALT_STREAM,
+            EventKind::new(SCHEDULER_HALTED, "drain: planted"),
+        )
+        .unwrap();
+        e.run_until_idle().unwrap();
+        let note = Some(HaltNote {
+            reason: "drain: planted".into(),
+            at: 700,
+        });
+        assert_eq!(e.status().halt, note);
+        drop(e);
+        let mut e = open();
+        assert_eq!(e.status().halt, note, "a restart keeps the halt's reason");
+        e.submit("r", HALT_STREAM, EventKind::new(SCHEDULER_RESUMED, ""))
+            .unwrap();
+        e.run_until_idle().unwrap();
+        assert_eq!(e.status().halt, None);
     }
 
     struct Waker(std::sync::atomic::AtomicBool);

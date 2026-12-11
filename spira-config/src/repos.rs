@@ -658,6 +658,12 @@ impl Registry {
     /// name (or a missing map) is `None` — never a guessed default (lib.sh's own comment:
     /// "a default of the home checkout is precisely how another repository's bead gets
     /// 'fixed' in the home repo").
+    /// Whether `name` resolves to a root that is a git checkout.
+    pub fn has_checkout(&self, name: &str) -> bool {
+        self.root(name)
+            .is_some_and(|root| Path::new(&root).join(".git").exists())
+    }
+
     pub fn root(&self, name: &str) -> Option<String> {
         let name = if name.is_empty() {
             self.home.clone()

@@ -166,6 +166,7 @@ fn claim_of_b_on(r: &Rig, tip: &str) -> crate::control::store::Outcome {
         persona: None,
         directed: None,
         account: None,
+        launch: None,
     };
     let ev = lifecycle::bead::BeadEvent {
         expect: BeadState::Ready,

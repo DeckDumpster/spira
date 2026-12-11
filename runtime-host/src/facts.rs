@@ -64,7 +64,9 @@ impl FactSource for StoreFacts {
                         match a {
                             Arg::Text(t) => owned.push(t.clone()),
                             Arg::Carried { pointer, .. } => {
-                                return Err(format!("{fact}: {pointer} reached the store unresolved"))
+                                return Err(format!(
+                                    "{fact}: {pointer} reached the store unresolved"
+                                ))
                             }
                             Arg::Ids(picks) => {
                                 let ids = decider::ids_of(picks, &facts.reads);

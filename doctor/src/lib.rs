@@ -948,9 +948,15 @@ pub fn check_dwarf_build(w: &dyn World) -> Vec<Line> {
 pub fn check_disk_placement(w: &dyn World) -> Vec<Line> {
     use ports::Placement;
     let disks = w.mounted_disks();
-    w.placement_roots()
-        .iter()
-        .map(|(key, path)| {
+    let refusal = w.container_backend_refusal().map(|why| {
+        fail(
+            format!("container store roots: {why}"),
+            "the declared container backend cannot be read, so no client was asked where its store lives.",
+        )
+    });
+    refusal
+        .into_iter()
+        .chain(w.placement_roots().iter().map(|(key, path)| {
             let Some(path) = path else {
                 return warn(format!("{key}: cannot tell where it lands"), "no path is configured or the owning tool did not answer; a root nobody can name may sit on the root filesystem.");
             };
@@ -969,7 +975,7 @@ pub fn check_disk_placement(w: &dyn World) -> Vec<Line> {
             Placement::Elsewhere => ok(format!("{key} {} is off the root filesystem", path.display())),
             Placement::Unresolved(why) => warn(format!("{key}: cannot tell where {} lands", path.display()), why),
             }
-        })
+        }))
         .collect()
 }
 
