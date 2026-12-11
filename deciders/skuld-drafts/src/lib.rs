@@ -287,12 +287,12 @@ fn file(r: &Req, now_ms: u64, catchup: bool) -> (Effect, Filing) {
     let repo = r.repo.clone().unwrap_or_default();
     let body = Pass { request: r.id.clone(), repo: repo.clone(), ready, catchup, drafts: r.owed.clone() }.body();
     let priority = r.priority.to_string();
-    let argv = [
+    let filing = [
         "work", "-", "file", &pass_title(&r.id), "--for", source_check::RUNE, "--repo", &repo,
         "--priority", &priority, "--body-file", "-", "--stdin", &body, "--actor", source_check::DISPATCHER,
     ];
     (
-        Effect::Request(Request::store_call(&format!("{NAME}:file:{}:{}", r.id, r.owed), &argv, FILE_DEADLINE_MS)),
+        Effect::Request(Request::store_call(&format!("{NAME}:file:{}:{}", r.id, r.owed), &filing, FILE_DEADLINE_MS)),
         Filing { request: r.id.clone(), drafts: r.owed.clone(), ready, catchup },
     )
 }
@@ -631,7 +631,7 @@ impl Decide {
         let (request, drafts) = match (body.and_then(|b| Pass::parse(b)), recorded) {
             (Some(p), _) => (p.request, p.drafts),
             (None, Some(kv)) => {
-                let Some(called) = kv.splitn(4, '@').nth(2) else {
+                let Some(called) = kv.split('@').nth(2) else {
                     return Self::unchanged(carry, None);
                 };
                 (argv.get(2).cloned().unwrap_or_default(), called.to_string())

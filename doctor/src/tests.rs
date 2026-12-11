@@ -367,7 +367,7 @@ impl World for Fake {
 fn roster_of(f: &Fake, runes: &[&str]) {
     *f.roster.borrow_mut() = Some((
         runes.iter().map(|r| r.to_string()).collect(),
-        "/etc/spira.d/ops.toml".into(),
+        "ops.toml".into(),
     ));
 }
 
@@ -381,7 +381,7 @@ fn a_roster_that_lacks_source_check_warns_with_the_command_that_turns_it_on_and_
     assert_eq!(levels(&out), vec![Level::Warn]);
     let text = format!("{:?}", out);
     assert!(
-        text.contains("spira-config set spira.runes '[\\\"builder\\\",\\\"skuld\\\",\\\"source-check\\\"]' /etc/spira.d/ops.toml"),
+        text.contains("spira-config set spira.runes '[\\\"builder\\\",\\\"skuld\\\",\\\"source-check\\\"]' ops.toml"),
         "{text}"
     );
     roster_of(&f, &["builder", "source-check"]);

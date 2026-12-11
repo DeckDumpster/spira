@@ -20,8 +20,6 @@ fn row(title: &str, description: &str, notes: &str) -> Row {
         title: title.into(),
         description: description.into(),
         notes: notes.into(),
-        priority: 2,
-        labels: vec!["skuld".into(), "repo:spira".into()],
         external_ref: String::new(),
         metadata: serde_json::Map::new(),
     }
@@ -53,13 +51,11 @@ impl World for Fake {
     fn row(&self, id: &str) -> Result<Row, String> {
         let r = self.rows.get(id).ok_or("no such row")?;
         Ok(Row {
-            labels: r.labels.clone(),
             metadata: r.metadata.clone(),
             title: r.title.clone(),
             description: r.description.clone(),
             notes: r.notes.clone(),
             external_ref: r.external_ref.clone(),
-            priority: r.priority,
         })
     }
     fn design(&self, path: &str) -> Result<Option<String>, String> {

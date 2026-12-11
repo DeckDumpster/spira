@@ -15,8 +15,6 @@ pub struct Row {
     pub title: String,
     pub description: String,
     pub notes: String,
-    pub priority: i64,
-    pub labels: Vec<String>,
     pub external_ref: String,
     pub metadata: serde_json::Map<String, serde_json::Value>,
 }
@@ -337,8 +335,6 @@ impl World for Live {
             title: crate::bd::title(id)?.ok_or_else(|| format!("no such bead {id}"))?,
             description: crate::bd::description(id)?,
             notes: crate::bd::notes(id)?,
-            priority: crate::bd::priority(id)?,
-            labels: crate::bd::labels(id)?,
             external_ref: crate::bd::external_ref_of(id)?.unwrap_or_default(),
             metadata: crate::bd::metadata(id)?,
         })

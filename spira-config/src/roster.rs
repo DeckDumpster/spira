@@ -53,8 +53,8 @@ mod tests {
     fn the_command_names_the_roster_with_the_persona_added_and_the_file() {
         let roster = ["builder".to_string(), "skuld".to_string()];
         assert_eq!(
-            enabling_command(&roster, "source-check", "/etc/x.toml"),
-            r#"spira-config set spira.runes '["builder","skuld","source-check"]' /etc/x.toml"#
+            enabling_command(&roster, "source-check", "x.toml"),
+            r#"spira-config set spira.runes '["builder","skuld","source-check"]' x.toml"#
         );
     }
 
