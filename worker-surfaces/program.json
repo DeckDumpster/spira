@@ -18,6 +18,8 @@
     "concierge.ensure.alert",
     "operator.note",
     "duties.mail",
+    "queue.step.notify",
+    "publish.notify",
     "flow.watch.mail",
     "watch.backup_age.mail",
     "watch.store_unit.mail",

@@ -98,6 +98,8 @@ pub const TABLE: &[(&str, Runner)] = &[
         mail::deploy_note,
     ),
     (deciders::duties::MAIL, mail::duty_overdue),
+    (deciders::queue_step::NOTIFY, mail::queue_note),
+    (deciders::publish::NOTIFY, mail::queue_note),
     (runtime_watchers::flow_watch::MAIL, mail::flow_note),
     (deciders::incident_probe::SEND, |env, input| {
         crate::incident_probe::send(env.mails.base.as_ref(), &*env.clock, &env.run_dir, input)

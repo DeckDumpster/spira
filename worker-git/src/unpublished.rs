@@ -4,7 +4,7 @@
 use std::path::Path;
 use std::time::Duration;
 
-use crate::queue_step::edge::git_with;
+use crate::queue_step::git_with;
 
 /// Whether the landing ref and the forge's remote-tracking ref are one commit already: no fetch can
 /// make them agree, and the first one that moves the forge past it is seen after the landing ref moves.

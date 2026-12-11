@@ -2807,7 +2807,6 @@ dependencies = [
  "task-declaration",
  "task-kernel",
  "tasks-batcher",
- "tasks-landing",
  "tasks-sentinel",
  "tasks-sweeps",
  "tasks-watch",
@@ -2824,6 +2823,7 @@ version = "0.1.0"
 dependencies = [
  "batcher-cut",
  "decider",
+ "deciders",
  "lifecycle",
  "runtime",
  "runtime-host",
@@ -2838,7 +2838,6 @@ dependencies = [
  "spira-test-id",
  "task-kernel",
  "tasks-batcher",
- "tasks-landing",
  "tasks-sentinel",
  "test-registry",
  "testkit",
@@ -3165,32 +3164,6 @@ dependencies = [
  "testkit",
  "tsd",
  "watchtower",
-]
-
-[[package]]
-name = "tasks-landing"
-version = "0.1.0"
-dependencies = [
- "bead",
- "decider",
- "deciders",
- "forge",
- "hel",
- "landing-pass",
- "mail",
- "queue",
- "runtime",
- "runtime-host",
- "serde",
- "serde_json",
- "spira-config",
- "spira-pub",
- "spira-store",
- "spira-test-id",
- "store-view",
- "task-declaration",
- "task-kernel",
- "testkit",
 ]
 
 [[package]]
@@ -4102,11 +4075,13 @@ version = "0.1.0"
 dependencies = [
  "batcher",
  "batcher-cut",
+ "bead",
  "cockpit-collect",
  "decider",
  "deciders",
  "forge",
  "gate",
+ "hel",
  "incident",
  "install",
  "landing-pass",
@@ -4131,7 +4106,6 @@ dependencies = [
  "store-view",
  "task-kernel",
  "tasks-batcher",
- "tasks-landing",
  "tasks-sentinel",
  "tasks-sweeps",
  "tasks-watch",
@@ -4160,7 +4134,6 @@ dependencies = [
  "spira-store",
  "spira-test-id",
  "task-kernel",
- "tasks-landing",
  "tasks-sentinel",
  "tasks-watch",
  "testkit",

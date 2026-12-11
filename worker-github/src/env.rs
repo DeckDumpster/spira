@@ -52,7 +52,22 @@ impl runtime_watchers::world::Landing for Landed {
         repo: &std::path::Path,
         name: &str,
     ) -> Result<String, String> {
-        tasks_landing::unpublished::rev(git, repo, name)
+        use runtime::ports::{Proc, ProcSpec, SysProc};
+        if let Some(sha) = spira_config::git_refs::sha_of(repo, name) {
+            return Ok(sha);
+        }
+        let out = SysProc.run(&ProcSpec {
+            prog: git.display().to_string(),
+            args: ["-C", &repo.display().to_string(), "rev-parse", "-q", "--verify", name]
+                .map(String::from)
+                .to_vec(),
+            stdin: vec![],
+            deadline: std::time::Duration::from_secs(5),
+        })?;
+        let sha = String::from_utf8_lossy(&out.stdout).trim().to_string();
+        Some(sha)
+            .filter(|s| out.code == Some(0) && !s.is_empty())
+            .ok_or_else(|| format!("cannot resolve {name}"))
     }
 }
 

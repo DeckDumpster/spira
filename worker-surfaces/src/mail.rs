@@ -145,3 +145,26 @@ pub fn duty_overdue(env: &Env, input: &str) -> Result<String, String> {
         false,
     )
 }
+
+/// `queue.step.notify` and `publish.notify`: a note to the session mailbox about the repository
+/// the request's `repo` names, with its `subject` and `body`.
+pub fn queue_note(env: &Env, input: &str) -> Result<String, String> {
+    let asked: serde_json::Value =
+        serde_json::from_str(input).map_err(|e| format!("bad input: {e}"))?;
+    let field = |k: &str| asked[k].as_str().unwrap_or_default();
+    let mailbox = (env.pins)("SPIRA_MAIL_SESSION_MAILBOX")?;
+    send(
+        env.mails.base.as_ref(),
+        Letter {
+            mailbox: &mailbox,
+            from: "queue <queue@spira>",
+            subject: field("subject"),
+            kind: "note",
+            default: "",
+            class: "",
+            bead: "",
+            digest: false,
+            body: format!("## Note\nRepository: {}\n{}\n", field("repo"), field("body")),
+        },
+    )
+}

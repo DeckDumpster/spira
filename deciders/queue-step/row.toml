@@ -1,0 +1,17 @@
+stream = "task.queue.step"
+
+[pools]
+"queue.step.cancel_runs" = "forge"
+"queue.step.eject" = "store"
+"queue.step.forge_read" = "forge"
+"queue.step.judgement" = "unit"
+"queue.step.land" = "store"
+"queue.step.notify" = "store"
+"queue.step.observe" = "store"
+"queue.step.pr_close" = "forge"
+"queue.step.push" = "git"
+"queue.step.reconcile" = "store"
+"queue.step.pr_topic" = "host"
+"queue.step.record" = "host"
+"queue.step.rerun" = "forge"
+"queue.step.sweep" = "store"

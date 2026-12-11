@@ -52,13 +52,13 @@ fn an_observe_the_program_runs_hands_the_topics_it_tracks_to_the_publisher_and_n
 ) {
     let tracked = r#"{"repos":{},"read":true,"tracked":{"pr/r/9":{"state":"OPENED"}}}"#;
     assert_eq!(
-        dialed(tasks_landing::publish::OBSERVE, tracked),
+        dialed(deciders::publish::OBSERVE, tracked),
         [runtime_host::pr_topics::SOURCE]
     );
     assert_eq!(
-        dialed(tasks_landing::queue_step::OBSERVE, tracked),
+        dialed(deciders::queue_step::OBSERVE, tracked),
         [runtime_host::pr_topics::SOURCE]
     );
-    assert!(dialed(tasks_landing::publish::SETTLE, tracked).is_empty());
-    assert!(dialed(tasks_landing::publish::OBSERVE, r#"{"repos":{}}"#).is_empty());
+    assert!(dialed(deciders::publish::SETTLE, tracked).is_empty());
+    assert!(dialed(deciders::publish::OBSERVE, r#"{"repos":{}}"#).is_empty());
 }

@@ -37,7 +37,7 @@ use serde::Deserialize;
 use sim::doubles::Doubles;
 use spira_runtime::{groups, registrations, Effects, Settings};
 use tasks_batcher::{batcher_forge as bf, batcher_local as bl};
-use tasks_landing::{publish as pb, queue_step as qs};
+use deciders::{publish as pb, queue_step as qs};
 use tasks_sentinel::{sentinel_call as sc, sift};
 
 pub const REPO: &str = "spira";

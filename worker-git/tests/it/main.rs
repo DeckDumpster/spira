@@ -9,6 +9,7 @@ extern crate spira_test_id;
 mod ci_spill;
 mod pr_track;
 mod publish_push;
+mod queue_publish;
 mod sift_fetch;
 
 use std::sync::atomic::{AtomicBool, Ordering};

@@ -6,8 +6,8 @@
 use std::collections::BTreeMap;
 
 use decider::{
-    Arg, Ask, Asked, Decider, Decision, Effect, Event, Input, Outcome as Answer, Request, Row,
-    Values,
+    Arg, Ask, Asked, Decider, Decision, Effect, Event, ForgeKind, Input, Outcome as Answer,
+    Request, Root, Row, Values, Watch,
 };
 use serde::{Deserialize, Serialize};
 use task_names::EventKindTag;
@@ -1799,7 +1799,20 @@ impl Decider for Decide {
     type State = Kept;
     type Config = Config;
     const ROWS: &'static [Row] = &[Row::Map("repos"), Row::Map("asked")];
+    const WATCHES: &'static [Watch] = &[
+        Watch::UnderTo(Root::Run, "", 0),
+        Watch::UnderTo(Root::Run, "stack-conflict", 0),
+        Watch::RepoMap,
+        Watch::EachRepo(Root::Queue, ""),
+    ];
+    const TOPICS: &'static [&'static str] = &["ref/@land", "world/state", "stop/#"];
+    const DELIVERS_KEYS: bool = true;
+    const FORGE: &'static [ForgeKind] = &[ForgeKind::PullRequest, ForgeKind::Push];
     const HEARS: &'static [&'static str] = &[PUBLISH_WANTED];
+
+    fn min_gap_ms(_: &Config) -> u64 {
+        MIN_GAP_MS
+    }
 
     fn configure(values: &Values) -> Result<Config, String> {
         let pinned = KEYS
