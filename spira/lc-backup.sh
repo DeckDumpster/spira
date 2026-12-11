@@ -506,7 +506,7 @@ cmd_drill() {
     fi
     _LCB_DRILL_DEADLINE=$(( $(date +%s) + SPIRA_LC_BACKUP_DRILL_WAIT_SECS ))
     _LCB_LAP="$(_lcb_now_ns)"; _LCB_PHASES=""
-    _lcb_drill_mark "" "quiet wait"
+    _lcb_drill_mark "${only:-$(_lcb_dbs)}" "quiet wait"
     _lcb_drill_wait_quiet ${only:-$(_lcb_dbs)} || return 1
     _lcb_lap "quiet wait"
     _LCB_QUIET="$_LCB_PHASES"
@@ -514,8 +514,7 @@ cmd_drill() {
     return "$rc"
 }
 
-# The drill runs in a group of its own so an operator stop reaches every child, and this process, not
-# the drill, writes what the stop leaves: the scratch directories it removes and the verdict it records.
+# A stop is handled by the supervisor, not the drill: only it outlives the drill's children and subshells.
 _lcb_drill_mark() { [ -z "${_LCB_DRILL_MARKS:-}" ] || printf '%s\t%s\t%s\n' "$1" "$2" "${3:-}" >> "$_LCB_DRILL_MARKS"; }
 
 _lcb_drill_stopped() {
@@ -524,7 +523,7 @@ _lcb_drill_stopped() {
     IFS=$'\t' read -r db phase _ <<<"$last"
     while IFS=$'\t' read -r _ _ scratch; do [ -z "$scratch" ] || rm -rf "$scratch"; done < "$_LCB_DRILL_MARKS" 2>/dev/null
     msg="lc-backup: drill: stopped by the operator during ${phase:-start-up}"
-    [ -z "$db" ] || { mkdir -p "$(dirname "$(_lcb_verdict "$db")")" && printf '%s\n' "$msg" > "$(_lcb_verdict "$db")"; }
+    for db in $db; do mkdir -p "$(dirname "$(_lcb_verdict "$db")")" && printf '%s\n' "$msg" > "$(_lcb_verdict "$db")"; done
     printf '%s\n' "$msg" >&2
     command -v systemd-cat >/dev/null 2>&1 && printf '%s\n' "$msg" | systemd-cat -t lc-backup-drill -p notice
 }

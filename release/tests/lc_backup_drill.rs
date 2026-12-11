@@ -80,7 +80,7 @@ impl Rig {
         );
         write_exe(
             bin.join("dolt"),
-            &format!("#!/bin/bash\ncase \"$1 $2\" in 'backup restore') {BLOCK} ;; esac\nexit 0\n"),
+            &format!("#!/bin/bash\ncase \"$1 $2\" in 'backup restore') {BLOCK} ;; 'sql -q') [ -z \"$STUB_BUSY\" ] || {{ echo $$ > \"$STUB_BLOCKED\"; exit 1; }} ;; esac\nexit 0\n"),
         );
         write_exe(
             bin.join("mail"),
@@ -145,14 +145,14 @@ impl Rig {
     }
 
     /// Runs the drill until its stub blocks, then stops it as an operator does.
-    fn stop_drill(&self, args: &[&str]) -> std::process::ExitStatus {
-        let mut child = testkit::ChildGuard::spawn(&mut self.command(args));
+    fn stop_drill(&self, args: &[&str], env: &[(&str, &str)]) -> std::process::ExitStatus {
+        let mut child = testkit::ChildGuard::spawn(self.command(args).envs(env.iter().copied()));
         let marker = self.dir.join("blocked");
         polled("the drill reached its blocking stub", || {
             marker.exists().then_some(())
         });
         assert!(
-            !self.scratch().is_empty(),
+            env.iter().any(|(k, _)| *k == "STUB_BUSY") || !self.scratch().is_empty(),
             "the drill holds a scratch directory while it runs"
         );
         // SAFETY: plain signal(2) to the script's own pid, as `systemctl stop` sends the main process.
@@ -185,7 +185,7 @@ fn unit() -> String {
 #[test]
 fn a_control_drill_stopped_by_the_operator_removes_its_scratch_directory_and_records_a_stop() {
     let rig = Rig::new(true);
-    let status = rig.stop_drill(&["drill"]);
+    let status = rig.stop_drill(&["drill"], &[]);
     assert_eq!(rig.scratch(), Vec::<String>::new());
     assert_eq!(
         status.code(),
@@ -203,12 +203,46 @@ fn a_control_drill_stopped_by_the_operator_removes_its_scratch_directory_and_rec
 #[test]
 fn a_per_database_drill_stopped_by_the_operator_removes_its_scratch_directory_and_records_a_stop() {
     let rig = Rig::new(false);
-    let status = rig.stop_drill(&["drill"]);
+    let ok = rig.dir.join("run/lc-backup/beads/drill.ok");
+    std::fs::create_dir_all(ok.parent().unwrap()).unwrap();
+    std::fs::write(&ok, "1700000000\n").unwrap();
+    let status = rig.stop_drill(&["drill"], &[]);
     assert_eq!(rig.scratch(), Vec::<String>::new());
     assert_eq!(status.code(), Some(0));
     assert_eq!(
         rig.verdict("beads").trim(),
         "lc-backup: drill: stopped by the operator during restore"
+    );
+    assert_eq!(
+        std::fs::read_to_string(&ok).unwrap(),
+        "1700000000\n",
+        "the last passing drill still counts"
+    );
+    let said = explain(&rig, "signal", "TERM", None);
+    assert!(
+        said.contains("stopped by the operator during restore"),
+        "{said}"
+    );
+    assert_eq!(rig.mail(), "");
+    explain(&rig, "timeout", "TERM", None);
+    assert!(
+        rig.mail().contains(
+            "restore drill FAILED — lc-backup: drill: hit TimeoutStartSec during restore"
+        ),
+        "{}",
+        rig.mail()
+    );
+}
+
+#[test_id(teqyv2b)]
+#[test]
+fn a_drill_stopped_while_it_waits_for_a_quiet_store_records_the_stop_for_each_database() {
+    let rig = Rig::new(false);
+    let status = rig.stop_drill(&["drill"], &[("STUB_BUSY", "1")]);
+    assert_eq!(status.code(), Some(0));
+    assert_eq!(
+        rig.verdict("beads").trim(),
+        "lc-backup: drill: stopped by the operator during quiet wait"
     );
     assert!(!rig.dir.join("run/lc-backup/beads/drill.ok").exists());
 }
@@ -267,14 +301,22 @@ fn explain_drill_still_mails_a_timeout_and_a_failing_exit_and_any_other_signal()
 
 #[test_id(tc9rj86)]
 #[test]
-fn the_drill_unit_counts_a_sigterm_exit_as_success_and_keeps_its_timeout_and_post_step() {
+fn the_drill_unit_leaves_a_clean_script_exit_unfailed_and_keeps_its_timeout_and_post_step() {
     let text = unit();
-    assert!(
-        text.lines().any(|l| l == "SuccessExitStatus=SIGTERM"),
-        "{text}"
-    );
-    assert!(text.lines().any(|l| l == "TimeoutStartSec=8h"));
+    let line = |want: &str| text.lines().any(|l| l == want);
+    assert!(line("Type=oneshot") && line("TimeoutStartSec=8h"), "{text}");
     assert!(text
         .lines()
         .any(|l| l.starts_with("ExecStopPost=") && l.ends_with("lc-backup.sh explain-drill")));
+    for key in [
+        "KillMode=",
+        "SuccessExitStatus=",
+        "Restart=",
+        "RestartPreventExitStatus=",
+    ] {
+        assert!(
+            !text.lines().any(|l| l.starts_with(key)),
+            "{key} would change what a stop leaves: {text}"
+        );
+    }
 }
