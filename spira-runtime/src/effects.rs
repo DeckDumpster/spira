@@ -32,12 +32,23 @@ pub struct Effects {
     /// The watch rows' publisher, built at its first use; `None` when the configuration names
     /// no broker.
     pub watch_topics: OnceLock<Option<runtime_host::watch_topics::WatchTopics>>,
+    /// The pressure band's publisher, built at the first host section: the band's source lives as
+    /// long as this process, whichever program instance runs a turn.
+    pub pressure: OnceLock<Result<watchtower::pressure_topic::Pressure, String>>,
+    /// The publisher of `issue/<repo>/<n>`, built at its first use for the same reason.
+    pub issues: OnceLock<Option<runtime_host::resident_topics::ResidentTopics>>,
     /// The source programs the scheduler hosts, which a message to one is sent to.
     pub programs: Option<Arc<dyn runtime::programs::Programs>>,
 }
 
 impl EffectRunner for Effects {
     fn run(&self, key: &str, spec: &EffectSpec) -> Result<String, String> {
+        if spec.name == deciders::intake_gh::OBSERVE {
+            self.issue_topics();
+        }
+        if spec.name == deciders::intake_gh::PUBLISH {
+            return self.issues_publish(&spec.input);
+        }
         let programs = self.programs.as_deref();
         if programs.is_some_and(|p| runtime::programs::route(p, spec, 0).is_some()) {
             // The publisher lives here, so what a row last published is held here too.
@@ -45,6 +56,9 @@ impl EffectRunner for Effects {
                 self.mail_track(&spec.input);
             } else {
                 self.watch_track(&spec.input);
+            }
+            if spec.name == deciders::host_checks_wire::HOST_SECTION {
+                self.pressure_band();
             }
             if let Some((task, open)) = runtime_host::pr_topics::tracked_in(spec) {
                 self.pr_topics.track(task, open);
@@ -54,6 +68,9 @@ impl EffectRunner for Effects {
                 self.unit_moved(spec, answer);
             }
             return said;
+        }
+        if let Some(task) = runtime_host::pr_topics::topic_of(spec) {
+            return self.pr_topics.publish(task, &spec.input);
         }
         if spec.name == deciders::forge_hook::FUNNEL_RETURNED {
             return self.funnel_returned();
@@ -188,5 +205,29 @@ mod tests {
                 .unwrap();
             assert_eq!(e.watch_topics.get().is_some(), tracked, "{input}");
         }
+    }
+
+    #[test_id(tk1nfix)]
+    #[test]
+    fn a_pr_topic_publish_of_either_task_goes_to_the_schedulers_publisher_and_to_no_program() {
+        let programs = Arc::new(Hosts(Mutex::new(vec![])));
+        let asked = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let counted = asked.clone();
+        let e = Effects {
+            pr_topics: runtime_host::pr_topics::PrPublishers::dialing(
+                runtime_host::dial::Dial::new(move |_| {
+                    counted.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                    Err(spira_pub::PubError::Config("no broker".into()))
+                }),
+            ),
+            ..effects(&programs)
+        };
+        for name in ["queue.step.pr_topic", "publish.pr_topic"] {
+            let spec = EffectSpec::keyed(name, "k", "{}", 1_000);
+            let said = e.run("k", &spec).expect(name);
+            assert!(said.contains("not published"), "{name}: {said}");
+        }
+        assert_eq!(asked.load(std::sync::atomic::Ordering::SeqCst), 1);
+        assert!(programs.0.lock().unwrap().is_empty());
     }
 }

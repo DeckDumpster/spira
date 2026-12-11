@@ -20,7 +20,7 @@ path = "src/main.rs"
 test = false
 
 [features]
-integration = ["deciders/integration", "spira-test-id/integration", "testkit/integration", "runtime/integration", "spira-config/integration", "ports/integration", "spira-otel/integration", "tasks-sentinel/integration", "hel/integration", "mail/integration", "spira-pub/integration", "spira-store/integration", "store-view/integration", "task-kernel/integration", "state-store-sqlite/integration", "tsd/integration", "install/integration", "reclaim/integration", "ctx-meter/integration"]
+integration = ["testenv/integration", "deciders/integration", "spira-test-id/integration", "testkit/integration", "runtime/integration", "spira-config/integration", "ports/integration", "spira-otel/integration", "hel/integration", "mail/integration", "spira-pub/integration", "spira-store/integration", "store-view/integration", "task-kernel/integration", "state-store-sqlite/integration", "tsd/integration", "install/integration", "reclaim/integration", "ctx-meter/integration"]
 
 [dependencies]
 ctx-meter = { path = "../ctx-meter" }
@@ -43,12 +43,13 @@ spira-store = { path = "../spira-store" }
 state-store-sqlite = { path = "../state-store-sqlite" }
 store-view = { path = "../store-view" }
 task-kernel = { path = "../task-kernel" }
-tasks-sentinel = { path = "../tasks-sentinel" }
+runtime-host = { path = "../runtime-host" }
 tsd = { path = "../tsd" }
 
 [target.'cfg(target_os = "linux")'.dependencies]
 inotify = { version = "0.11", default-features = false }
 
 [dev-dependencies]
+testenv = { path = "../testenv" }
 spira-test-id = { path = "../spira-test-id" }
 testkit = { path = "../testkit" }

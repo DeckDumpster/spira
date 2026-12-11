@@ -2,16 +2,15 @@
 //! in-runner refusals it made there.
 
 use crate::steward_change;
-use deciders::{batcher_forge as bf, batcher_local as bl, watch_throughput, watch_transitions};
+use deciders::{batcher_forge as bf, batcher_local as bl, publish as pb, queue_step as qs, watch_throughput, watch_transitions};
 use runtime::event::EffectSpec;
-use tasks_landing::{landing, publish as pb, queue_step as qs};
-use tasks_sentinel::{gate_worker, sift};
 use tasks_watch::watch_skew;
 
 use crate::batcher_forge as forge;
 use crate::batcher_local as local;
 use crate::env::Env;
 use crate::roundvm_section;
+use crate::{gate_worker, landing, publish as publish_edge, queue_step as step_edge, sift};
 
 /// One effect's runner: the environment and the request's input in, the reply out.
 pub type Runner = fn(&Env, &str) -> Result<String, String>;
@@ -32,6 +31,9 @@ pub const TABLE: &[(&str, Runner)] = &[
     }),
     (gate_worker::RECOVER, |env, input| {
         gate_worker::recover(&env.gate(), input)
+    }),
+    (gate_worker::WITHDRAW, |env, input| {
+        gate_worker::withdraw(&env.gate(), input)
     }),
     (gate_worker::RETAIN_OUTPUT, |env, input| {
         gate_worker::retain_output(&env.gate(), input)
@@ -158,6 +160,9 @@ pub const TABLE: &[(&str, Runner)] = &[
     (sift::SEND_BACK, |env, input| {
         sift::send_back(&env.sift(), input, deadline(sift::ACTS, sift::SEND_BACK))
     }),
+    (sift::RECORD_PASS, |env, input| {
+        sift::record_pass(&env.sift(), input, deadline(sift::ACTS, sift::RECORD_PASS))
+    }),
     (landing::OBSERVE, |env, input| landing::observe(env, input)),
     (landing::FETCH, |env, input| {
         landing::fetch(&env.refs, input)
@@ -185,70 +190,73 @@ pub const TABLE: &[(&str, Runner)] = &[
         landing::pr_automerge(input)
     }),
     (pb::OBSERVE, |env, input| {
-        publish(env, pb::OBSERVE, input, pb::edge::observe)
+        publish(env, pb::OBSERVE, input, publish_edge::observe)
     }),
     (pb::PUSH_BRANCH, |env, input| {
-        publish(env, pb::PUSH_BRANCH, input, pb::edge::push_branch)
+        publish(env, pb::PUSH_BRANCH, input, publish_edge::push_branch)
     }),
     (pb::PUSH_FORGE, |env, input| {
-        publish(env, pb::PUSH_FORGE, input, pb::edge::push_forge)
+        publish(env, pb::PUSH_FORGE, input, publish_edge::push_forge)
     }),
     (pb::PR_CREATE, |env, input| {
-        publish(env, pb::PR_CREATE, input, pb::edge::pr_create)
+        publish(env, pb::PR_CREATE, input, publish_edge::pr_create)
     }),
     (pb::PR_CLOSE, |env, input| {
-        publish(env, pb::PR_CLOSE, input, pb::edge::pr_close)
+        publish(env, pb::PR_CLOSE, input, publish_edge::pr_close)
     }),
     (pb::CANCEL_RUNS, |env, input| {
-        publish(env, pb::CANCEL_RUNS, input, pb::edge::cancel_runs)
+        publish(env, pb::CANCEL_RUNS, input, publish_edge::cancel_runs)
     }),
     (pb::RETIRE, |env, input| {
-        publish(env, pb::RETIRE, input, pb::edge::retire)
+        publish(env, pb::RETIRE, input, publish_edge::retire)
     }),
     (pb::RERUN, |env, input| {
-        publish(env, pb::RERUN, input, pb::edge::rerun)
+        publish(env, pb::RERUN, input, publish_edge::rerun)
     }),
     (pb::RECORD, |env, input| {
-        publish(env, pb::RECORD, input, pb::edge::record)
+        publish(env, pb::RECORD, input, publish_edge::record)
     }),
     (pb::SETTLE, |env, input| {
-        publish(env, pb::SETTLE, input, pb::edge::settle)
+        publish(env, pb::SETTLE, input, publish_edge::settle)
     }),
     (pb::START_CI, |env, input| {
-        publish(env, pb::START_CI, input, pb::edge::start_ci)
+        publish(env, pb::START_CI, input, publish_edge::start_ci)
     }),
     (qs::OBSERVE, |env, input| {
-        step(env, qs::OBSERVE, input, qs::edge::observe)
+        step(env, qs::OBSERVE, input, step_edge::observe)
     }),
     (qs::FORGE_READ, |env, input| {
-        step(env, qs::FORGE_READ, input, qs::edge::forge_read)
+        step(env, qs::FORGE_READ, input, step_edge::forge_read)
     }),
     (qs::PUSH, |env, input| {
-        step(env, qs::PUSH, input, qs::edge::push)
+        step(env, qs::PUSH, input, step_edge::push)
+    }),
+    (qs::LAND, |env, input| {
+        step(env, qs::LAND, input, step_edge::land)
     }),
     (qs::PR_CLOSE, |env, input| {
-        step(env, qs::PR_CLOSE, input, qs::edge::pr_close)
+        step(env, qs::PR_CLOSE, input, step_edge::pr_close)
     }),
     (qs::CANCEL_RUNS, |env, input| {
-        step(env, qs::CANCEL_RUNS, input, qs::edge::cancel_runs)
+        step(env, qs::CANCEL_RUNS, input, step_edge::cancel_runs)
     }),
     (qs::RERUN, |env, input| {
-        step(env, qs::RERUN, input, qs::edge::rerun)
+        step(env, qs::RERUN, input, step_edge::rerun)
     }),
     (qs::JUDGEMENT, |env, input| {
-        step(env, qs::JUDGEMENT, input, qs::edge::judgement)
+        step(env, qs::JUDGEMENT, input, step_edge::judgement)
     }),
     (qs::EJECT, |env, input| {
-        step(env, qs::EJECT, input, qs::edge::eject)
+        step(env, qs::EJECT, input, step_edge::eject)
     }),
     (qs::RECONCILE, |env, input| {
-        step(env, qs::RECONCILE, input, qs::edge::reconcile)
+        step(env, qs::RECONCILE, input, step_edge::reconcile)
     }),
     (qs::SWEEP, |env, input| {
-        step(env, qs::SWEEP, input, qs::edge::sweep)
+        step(env, qs::SWEEP, input, step_edge::sweep)
     }),
     (qs::RECORD, |env, input| {
-        step(env, qs::RECORD, input, qs::edge::record)
+        step(env, qs::RECORD, input, step_edge::record)
     }),
     (watch_skew::OBSERVE, |_, _| watch_skew::observe()),
     (watch_skew::REFRESH, |_, input| watch_skew::refresh(input)),
@@ -392,6 +400,7 @@ pub(crate) mod tests {
                     .push(format!("hold {bead}: {why}"));
                 Ok(())
             }),
+            bead_state: Box::new(|_| Ok(None)),
             vm_config: Box::new(|| Err("no VM pool is configured here".into())),
             batcher_env: Box::new(|| Ok(batcher_cut::io::lifecycle_tests_env(Path::new(".")))),
             find_repo: Box::new(|_, name| {
@@ -712,7 +721,7 @@ pub(crate) mod tests {
         assert!(pushed.lock().unwrap().is_empty(), "a look merges nothing");
         let said = run(&env, pb::SETTLE, &phase(pb::MERGE)).unwrap();
 
-        let settled: pb::edge::Settled = serde_json::from_str(&said).unwrap();
+        let settled: pb::Settled = serde_json::from_str(&said).unwrap();
         assert!(settled.settled && settled.why.is_empty(), "{said}");
         assert_eq!(
             *pushed.lock().unwrap(),
@@ -824,6 +833,76 @@ pub(crate) mod tests {
             1,
             "no git is run for an unregistered repo"
         );
+    }
+
+    fn in_state(mut env: Env, state: &'static str) -> Env {
+        env.bead_state = Box::new(move |_| Ok(Some(state.to_string())));
+        env
+    }
+
+    fn gate_running(run: &Path, bead: &str) {
+        let mut r = gate::machine::Run::new(bead, "feature", REPO);
+        r.record(gate::machine::GateState::Queued, "q", 1).unwrap();
+        gate::machine::save(run, &r).unwrap();
+    }
+
+        #[test_id(t32bwbs)]
+        #[test]
+    fn a_sent_back_beads_queued_job_is_dropped_and_its_running_gate_is_asked_to_cancel() {
+        let root = testkit::TempDir::new("git-gate-withdraw");
+        let dir = root.path();
+        let said: Said = Arc::default();
+        let env = in_state(env(dir, &said), "REWORK");
+        let job = queued(dir, &[]);
+        assert!(run(&env, gate_worker::WITHDRAW, "sp-red").is_ok());
+        assert!(names(&dir.join("gate-worker/inbox")).is_empty());
+        assert!(said
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|s| s.starts_with("say gate/") && s.ends_with("\"dropped\"")));
+
+        assert!(GateQueue::new(dir).enqueue(&job).unwrap());
+        run(&env, gate_worker::CLAIM, &slot_job(&job)).unwrap();
+        let early = run(&env, gate_worker::WITHDRAW, "sp-red").unwrap_err();
+        assert!(early.contains("no gate run"), "{early}");
+        gate_running(dir, "sp-red");
+        run(&env, gate_worker::WITHDRAW, "sp-red").unwrap();
+        assert!(gate::machine::cancel_requested(dir, "sp-red"));
+    }
+
+        #[test_id(t52votj)]
+        #[test]
+    fn a_bead_not_in_rework_keeps_its_gate_when_a_stale_send_back_is_heard() {
+        let root = testkit::TempDir::new("git-gate-keeps");
+        let dir = root.path();
+        let said: Said = Arc::default();
+        let env = in_state(env(dir, &said), "SUBMITTED");
+        let job = queued(dir, &[]);
+        run(&env, gate_worker::CLAIM, &slot_job(&job)).unwrap();
+        gate_running(dir, "sp-red");
+        run(&env, gate_worker::WITHDRAW, "sp-red").unwrap();
+        assert!(!gate::machine::cancel_requested(dir, "sp-red"));
+        assert_eq!(names(&dir.join("gate-worker/claimed/0")).len(), 1);
+    }
+
+    #[test_id(tkk44hq)]
+    #[test]
+    fn a_gate_cancelled_by_a_send_back_files_no_verdict_for_a_later_submission_of_the_tip_to_find() {
+        let root = testkit::TempDir::new("git-gate-cancelled-filing");
+        let dir = root.path();
+        let said: Said = Arc::default();
+        let job = queued(dir, &[]);
+        let out = "gate: VERDICT=NO_VERDICT reason=cancelled branch=feature repo=r suite=-\n";
+        for (state, kept) in [("REWORK", false), ("SUBMITTED", true)] {
+            let env = in_state(env(dir, &said), state);
+            run(&env, gate_worker::CLAIM, &slot_job(&job)).unwrap();
+            run(&env, gate_worker::COMPLETE, &ended(dir, &job, 75, out)).unwrap();
+            let q = GateQueue::new(dir);
+            assert_eq!(q.peek_done(REPO, "feature", "abc123").is_some(), kept, "{state}");
+            drop(q.take_done(REPO, "feature", "abc123"));
+            assert!(q.enqueue(&job).unwrap());
+        }
     }
 
     #[test_id(tx6x2pp)]
@@ -1127,7 +1206,7 @@ pub(crate) mod tests {
                 sift::OBSERVE => serde_json::from_str::<sift::Snapshot>(&a).map(drop),
                 landing::OBSERVE => serde_json::from_str::<landing::Snapshot>(&a).map(drop),
                 pb::OBSERVE => serde_json::from_str::<pb::Snapshot>(&a).map(drop),
-                pb::SETTLE => serde_json::from_str::<pb::edge::Settled>(&a).map(drop),
+                pb::SETTLE => serde_json::from_str::<pb::Settled>(&a).map(drop),
                 qs::OBSERVE => serde_json::from_str::<qs::Snapshot>(&a).map(drop),
                 qs::FORGE_READ => serde_json::from_str::<qs::ForgeAnswer>(&a).map(drop),
                 _ => serde_json::from_str::<serde_json::Value>(&a).map(drop),

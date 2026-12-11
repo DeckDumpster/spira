@@ -37,7 +37,7 @@ pub struct Judged<'a> {
 
 /// Each tier's tests: a tier's output ends at its substep marker, and each is its own nextest
 /// run. Output after the last marker is the tier that was cut before it could print one.
-pub(crate) fn by_tier(out: &str, targets: Targets) -> Vec<(Tier, TestLine)> {
+fn by_tier(out: &str, targets: Targets) -> Vec<(Tier, TestLine)> {
     let mut found = Vec::new();
     let mut run = String::new();
     let mut unit_ended = false;

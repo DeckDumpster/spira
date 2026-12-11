@@ -1,0 +1,16 @@
+stream = "task.publish"
+
+[pools]
+"publish.cancel_runs" = "forge"
+"publish.pr_topic" = "host"
+"publish.retire" = "git"
+"publish.notify" = "store"
+"publish.observe" = "store"
+"publish.pr_close" = "forge"
+"publish.pr_create" = "forge"
+"publish.push_branch" = "git"
+"publish.push_forge" = "git"
+"publish.record" = "host"
+"publish.rerun" = "forge"
+"publish.settle" = "git"
+"publish.start_ci" = "forge"

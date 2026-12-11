@@ -7,7 +7,7 @@ A wake asks `worker-surfaces` to observe. From the snapshot: no tailnet address 
 holds a condition; a certificate that is missing or under 30 days from expiry is renewed first and
 the rest waits on that answer; otherwise each empty setting is set to its default, a drifted,
 missing or wrongly moded password file is rewritten, and a closed firewall port is opened. The
-`submission` source is asked to reload once every set has an answer, or at once after a renewal
+`source-submission` program is asked to reload once every set has an answer, or at once after a renewal
 that changed the certificate with nothing to set. A set lost at a restart returns the task to idle:
 whether it was written is unknown, so the next observe decides again.
 

@@ -360,7 +360,10 @@ computed by `spira_pub::topics::family`. To add one:
    thing it describes ends; `chatter` is an event and is forgotten.
 2. Make the payload one JSON object, and pass variable levels through `topics::segment`.
 3. A long-lived publisher calls `resident()` and re-sends its retained values from an `on_connect` hook, so
-   subscribers are told when it goes and state survives a broker restart.
+   subscribers are told when it goes and state survives a broker restart. A topic a task publishes from a
+   turn is published by the scheduler's resident source (`spira-runtime`, `pr_topics::source_publisher`),
+   never by the program that runs the turn: that program ends with the turn, and its going would be
+   announced as the topic's source gone.
 4. Add the family to the table in [messaging and law](components/messaging-and-law.md).
 
 From a script, `spira-pub --as <name> --topic <topic> --class <state|chatter> < payload.json` does the

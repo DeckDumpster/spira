@@ -40,7 +40,7 @@ pub fn looking<T>(
         .parse()
         .map(std::time::Duration::from_secs)
         .map_err(|e| format!("CALL_TIMEOUT_SECS: {e}"))?;
-    let git = |dir: &Path, args: &[&str]| tasks_landing::Outside::git(env, dir, args, bound);
+    let git = |dir: &Path, args: &[&str]| env.git(dir, args, bound);
     with(&Looking {
         lc: &env.lc,
         run: &env.run_dir,

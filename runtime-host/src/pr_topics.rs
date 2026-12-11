@@ -12,11 +12,11 @@ use crate::resident_topics::ResidentTopics;
 
 pub use task_kernel::pr_told::*;
 
-/// The name every task's pr/# publishes go out under: the one resident source of the family,
-/// connected for the life of the process.
+/// The name every task's `pr/#`, `host/pressure` and `issue/#` publishes go out under: the one resident
+/// source of those families, connected for the life of the process.
 pub const SOURCE: &str = "spira-runtime";
 
-const FAMILIES: &[&str] = &["pr/+/+"];
+const FAMILIES: &[&str] = &["pr/+/+", "host/pressure", "issue/+/+"];
 
 /// A publisher under `SOURCE`. Every one is built here: they share one presence record, so each
 /// must announce the same families.
@@ -36,6 +36,12 @@ pub fn tracked_in(spec: &runtime::event::EffectSpec) -> Option<(&str, Topics)> {
     let task = spec.name.strip_suffix(".observe")?;
     let carried: Carried = serde_json::from_str(&spec.input).ok()?;
     Some((task, carried.tracked))
+}
+
+/// The task a pull-request topic publish is of, when `spec` is one: the scheduler's publisher
+/// holds the connection, so the publish is made here, whichever task asks.
+pub fn topic_of(spec: &runtime::event::EffectSpec) -> Option<&str> {
+    spec.name.strip_suffix(".pr_topic")
 }
 
 /// The publisher of every task's pr/# topics: the topics each task holds open are what a

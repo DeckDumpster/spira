@@ -56,7 +56,7 @@ impl Env {
                     &spira_config::process::cfg("SPIRA_RELEASE")?,
                     &reap_lc,
                     |home| {
-                        tasks_sentinel::held_inputs::held_registry(
+                        runtime_host::held_inputs::held_registry(
                             &run,
                             "hel",
                             std::env::vars().collect(),

@@ -2,8 +2,8 @@
 //! composition drives of the group's components.
 
 pub mod cockpit;
-pub mod landing;
-pub mod sentinel;
+pub mod issues;
+pub mod pressure;
 pub mod watch;
 pub mod watchers;
 

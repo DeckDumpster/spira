@@ -435,7 +435,7 @@ fn a_push_that_succeeded_asks_to_land_under_the_batch_and_version_and_a_land_clo
     );
     let closed: Vec<&str> = requests(&landed)
         .iter()
-        .filter(|r| r.name == CLOSE_BEAD)
+        .filter(|r| r.name == decider::STORE_CALL)
         .map(|r| r.key.as_str())
         .collect();
     assert_eq!(closed, ["sp-a/head1", "sp-b/head1"]);

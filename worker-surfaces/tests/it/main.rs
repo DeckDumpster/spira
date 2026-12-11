@@ -21,6 +21,7 @@ const WORKER: &str = "worker-surfaces";
 const TASK: &str = "mail.wake";
 const OTHER_TASK: &str = runtime::heartbeat::CHECK;
 const MAILBOX: &str = "operator";
+const SESSION_MAILBOX: &str = "session-box";
 
 struct World {
     root: testkit::TempDir,
@@ -45,6 +46,7 @@ fn world() -> World {
         "From: fixture\nSubject: one\n\nunread\n",
     )
     .unwrap();
+    let kinds = testkit::manifest_dir().join("../spira/mail/kinds");
     let marker = root.path().join("woken");
     let wake = root.path().join("wake-me");
     testkit::write_exe(
@@ -64,6 +66,8 @@ fn world() -> World {
                 &root.path().join("no-store.sock").to_string_lossy(),
             ),
             ("SPIRA_MAIL", &mail.to_string_lossy()),
+            ("SPIRA_MAIL_SESSION_MAILBOX", SESSION_MAILBOX),
+            ("SPIRA_MAIL_KINDS", &kinds.to_string_lossy()),
             ("SPIRA_METRICS_ENDPOINT", ""),
         ],
     );
@@ -551,5 +555,33 @@ fn the_throughput_filing_and_close_are_answered_by_the_running_program_and_fail_
             down.contains(WORKER) && down.contains("not running"),
             "{down}"
         );
+    }
+}
+
+#[test_id(twqliuk)]
+#[test]
+fn the_notes_the_queue_step_and_publish_ask_are_mailed_by_the_running_program_and_fail_naming_it_when_it_is_not(
+) {
+    let w = world();
+    let up = effects_over(&w, true);
+    for name in [deciders::queue_step::NOTIFY, deciders::publish::NOTIFY] {
+        let input = r#"{"repo":"spira","subject":"held","body":"waiting on a check"}"#;
+        ask(&up, name, input).unwrap_or_else(|e| panic!("{name}: {e}"));
+    }
+    let sent: Vec<_> = std::fs::read_dir(w.mail.join(SESSION_MAILBOX).join("cur"))
+        .expect("the note reached the session mailbox")
+        .map(|f| std::fs::read_to_string(f.unwrap().path()).unwrap())
+        .collect();
+    assert_eq!(sent.len(), 2, "{sent:?}");
+    assert!(
+        sent.iter()
+            .all(|m| m.contains("Repository: spira") && m.contains("waiting on a check")),
+        "{sent:?}"
+    );
+
+    let down = effects_over(&world(), false);
+    for name in [deciders::queue_step::NOTIFY, deciders::publish::NOTIFY] {
+        let why = ask(&down, name, "{}").unwrap_err();
+        assert!(why.contains(WORKER), "{name}: {why}");
     }
 }

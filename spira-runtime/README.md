@@ -75,7 +75,7 @@ The service's own keys follow. Each task row and each source adds its own; `chec
 | `SPIRA_HOME_REPO`, `SPIRA_REPO_MAP`, `SPIRA_QUEUE_DIR` | repositories and queues |
 | `SPIRA_MAIL`, `SPIRA_MAIL_READERS`, `SPIRA_WIKI`, `SPIRA_ASK_LABEL`, `SPIRA_SCOPE_LABEL` | mailboxes, wiki, labels |
 | `SPIRA_GH`, `SPIRA_GH_API`, `SPIRA_BROKER_GH_TOKEN`, `SPIRA_BROKER_GH_CONFIG_DIR` | forge access |
-| `SPIRA_SUBMISSION_ADDR`, `_PORT`, `_CERT`, `_KEY`, `_PASSWORD_FILE`, `_USER`, `_FROM`, `_RCPT_DOMAIN` | the SMTP submission listener |
+| `SPIRA_SUBMISSION_ADDR`, `_PORT`, `_CERT`, `_KEY`, `_PASSWORD_FILE`, `_USER`, `_FROM`, `_RCPT_DOMAIN` | the SMTP submission listener, which runs in the `source-submission` program, not in this process |
 | `SPIRA_MARGIN_URL`, `SPIRA_MARGIN_TOKEN_FILE` | the review reader's change feed |
 | `SPIRA_RUNTIME_LOG_DEBUG`, `SPIRA_RUNTIME_LOG_CAP_MB`, `SPIRA_RUNTIME_LOG_KEEP` | the wide event log |
 
@@ -207,18 +207,22 @@ All are refused under virtual time, where scripted sources stand in.
 |---|---|---|
 | `mail.arrived` | `new/` and `cur/` of each mailbox in `SPIRA_MAIL_READERS` (inotify on Linux, a listing every 250 ms elsewhere) | `mail.arrived` with the mailbox and whether a machine event mail is among the unread; once at start per mailbox holding unread mail |
 | `unit.ran` | the unit backend's completions, drained every 500 ms | `unit.ran` on the stream of the task whose name the unit carries, else on `units`; rows that declare a unit hear `unit/<name>/ran` instead |
-| `submission` | an implicit-TLS SMTP listener | `submission.accepted` after delivering the message, `submission.refused` for each refusal |
 | `store.changed` | the store's `watch` request, held open on the store socket | memory-only `store.changed` with the revision and the keys that changed, or a reload flag |
 | `file.changed` | inotify on every file and directory a row declares | `file.changed` with the paths that changed; every declared path once at start |
 | `topic.changed` | the broker, subscribed to every filter a row declares; dormant while none does | memory-only `topic.changed` per message, what is retained again at each subscribe; `topic.feed` when the subscription is made or lost |
 | `margin.changed` | a 30 second long-poll of the reader's change feed | memory-only `margin.changed` per answer with changes; `margin.unreachable` once when it starts failing |
 
-The SMTP client hears `250` only after its event is journaled and `451` otherwise; a message whose id is
-already in a mailbox is not delivered twice. The store source applies each answer to the in-process views
+The store source applies each answer to the in-process views
 before sending its event, and sends the next watch only then, so a full queue holds the watch back. The
-margin source retries from 1 second, doubling to 30. The submission source is dormant without an address and
-certificate, the margin source without a URL, and the context source unless
+margin source retries from 1 second, doubling to 30. The margin source is dormant without a URL, and the context source unless
 `SPIRA_RUNTIME_COCKPIT_TIER_WRITE` is true.
+
+The SMTP submission listener is the `source-submission` program, hosted like the other source programs
+and resident: one instance is started with the scheduler and again, after 1 second doubling to 30, when
+it ends. It writes `submission.accepted` and `submission.refused` on its socket unasked; the host submits
+them on the same channel as every source's and tells the program whether `submission.accepted` was
+journaled, so the client hears `250` only then and `451` otherwise. `submission-provision`'s reload is a
+message to it. A failure of the program, or an address it refuses, stops nothing else.
 
 ### Watchers
 

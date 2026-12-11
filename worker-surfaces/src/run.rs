@@ -4,7 +4,7 @@
 use crate::answers;
 use crate::margin_comments as margin;
 use deciders::{incident_alarms, mail_answers as mail_reconcile};
-use tasks_sentinel::submission_provision as provision;
+use crate::submission_provision as provision;
 
 use crate::alert;
 use crate::env::Env;
@@ -103,6 +103,8 @@ pub const TABLE: &[(&str, Runner)] = &[
     }),
     (deciders::deploy_verdict::OPERATOR_NOTE, mail::deploy_note),
     (deciders::duties::MAIL, mail::duty_overdue),
+    (deciders::queue_step::NOTIFY, mail::queue_note),
+    (deciders::publish::NOTIFY, mail::queue_note),
     (deciders::flow_watch::MAIL, mail::flow_note),
     (deciders::incident_probe::SEND, |env, input| {
         crate::incident_probe::send(env.mails.base.as_ref(), &*env.clock, &env.run_dir, input)

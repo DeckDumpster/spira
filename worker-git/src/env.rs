@@ -4,13 +4,14 @@ use std::sync::Arc;
 use batcher_cut::io;
 use runtime::ports::{Clock, Proc};
 use spira_store::lc_call::LcClient;
-use tasks_sentinel::gate_worker;
+use crate::gate_worker;
 
 use crate::batcher_local as edge;
 
 type Pins = Box<dyn Fn(&str) -> Result<String, String> + Send + Sync>;
 type RepoRoot = Box<dyn Fn(&str) -> Result<Option<String>, String> + Send + Sync>;
 type Hold = Box<dyn Fn(&str, &str) -> Result<(), String> + Send + Sync>;
+type BeadState = Box<dyn Fn(&str) -> Result<Option<String>, String> + Send + Sync>;
 type Make<T> = Box<dyn Fn() -> Result<T, String> + Send + Sync>;
 type Said = Box<dyn Fn(&str) -> Result<String, String> + Send + Sync>;
 type FindRepo = Box<dyn Fn(&io::Env, &str) -> Result<io::Repo, String> + Send + Sync>;
@@ -39,6 +40,7 @@ pub struct Env {
     pub say: landing_pass::gateq::Say,
     pub repo_root: RepoRoot,
     pub hold: Hold,
+    pub bead_state: BeadState,
     /// The VM pool's config, read again for each section read.
     pub vm_config: Make<round_vm::config::Config>,
     /// The batchers' seam, built again for each request.
@@ -59,7 +61,7 @@ pub struct Env {
     /// Whether the batch machine is served from the control store.
     pub batches_on_store: bool,
     /// What publish last read from each repo's forge, kept for the life of the program.
-    pub publish_kept: tasks_landing::publish::edge::Kept,
+    pub publish_kept: crate::publish::Kept,
     pub repo_map: PathBuf,
     pub home_repo: String,
     /// A mapped repository's checkout and landing ref, as steward-change reads them.
@@ -83,6 +85,7 @@ impl Env {
         let batches_on_store =
             spira_config::process::cfg_parse::<u8>("SPIRA_LC_LIFECYCLE_ON_STORE")? != 0;
         let hold_lc = lc.within(std::time::Duration::from_secs(5));
+        let state_lc = hold_lc.clone();
         let queue_dir = PathBuf::from(cfg("SPIRA_QUEUE_DIR")?);
         let repo_map = PathBuf::from(cfg("SPIRA_REPO_MAP")?);
         let home_repo = cfg("SPIRA_HOME_REPO")?;
@@ -126,6 +129,9 @@ impl Env {
                     Err(format!("spira-lc hold exited {}: {}", r.code, r.why()))
                 }
             }),
+            bead_state: Box::new(move |bead| {
+                spira_store::lc_state::row_on(&state_lc, bead).map(|r| r.map(|r| r.state))
+            }),
             vm_config: Box::new(round_vm::config::Config::load),
             batcher_env: Box::new(edge::env),
             find_repo: Box::new(batcher_cut::find_repo),
@@ -140,8 +146,8 @@ impl Env {
             }),
             raise_alarm: Box::new(edge::alarm),
             clear_alarm: Box::new(edge::clear),
-            registry: Box::new(tasks_landing::queue_step::edge::registry),
-            forge: Box::new(tasks_landing::queue_step::edge::forge_call),
+            registry: Box::new(crate::queue_step::registry),
+            forge: Box::new(crate::queue_step::forge_call),
             batches_on_store,
             publish_kept: Default::default(),
             alerted: crate::alerted::Alerted::new(world),
@@ -172,8 +178,8 @@ impl Env {
     }
 
     /// sift's ports.
-    pub fn sift(&self) -> tasks_sentinel::sift::Ports<'_> {
-        tasks_sentinel::sift::Ports {
+    pub fn sift(&self) -> crate::sift::Ports<'_> {
+        crate::sift::Ports {
             lc_socket: &self.lc_socket,
             run_dir: &self.run_dir,
             refs: &self.refs,
@@ -192,6 +198,7 @@ impl Env {
             proc: &*self.proc,
             repo_root: &*self.repo_root,
             hold: &*self.hold,
+            bead_state: &*self.bead_state,
         }
     }
 }
@@ -207,28 +214,9 @@ fn ask_delivery(lc: &LcClient, run_dir: &std::path::Path) -> Said {
     })
 }
 
-impl tasks_landing::Outside for Env {
-    fn run_dir(&self) -> &Path {
-        &self.run_dir
-    }
-
-    fn queue_dir(&self) -> &Path {
-        &self.queue_dir
-    }
-
-    fn lc_socket(&self) -> &Path {
-        &self.lc_socket
-    }
-
-    fn refs(&self) -> &spira_pub::refs::RefBus {
-        &self.refs
-    }
-
-    fn batches_on_store(&self) -> bool {
-        self.batches_on_store
-    }
-
-    fn start_unit(
+impl Env {
+    /// Starts one unit leg of `task`.
+    pub fn start_unit(
         &self,
         task: &str,
         key: &str,
@@ -239,15 +227,16 @@ impl tasks_landing::Outside for Env {
         edge::start_unit(self.units.as_deref(), task, key, argv, vars, cwd)
     }
 
-    fn publish_kept(&self) -> &tasks_landing::publish::edge::Kept {
+    pub fn publish_kept(&self) -> &crate::publish::Kept {
         &self.publish_kept
     }
 
-    fn registry(&self) -> Result<spira_config::repos::Registry, String> {
+    pub fn registry(&self) -> Result<spira_config::repos::Registry, String> {
         (self.registry)()
     }
 
-    fn forge(
+    /// One forge verb in `repo`.
+    pub fn forge(
         &self,
         repo: &Path,
         verb: &str,
@@ -257,18 +246,13 @@ impl tasks_landing::Outside for Env {
         (self.forge)(repo, verb, args, input)
     }
 
-    fn git(
+    /// One git command in `dir`: its stdout, or why it failed.
+    pub fn git(
         &self,
         dir: &Path,
         args: &[&str],
         deadline: std::time::Duration,
     ) -> Result<String, String> {
-        tasks_landing::queue_step::edge::git_through(
-            &*self.proc,
-            Path::new("git"),
-            dir,
-            args,
-            deadline,
-        )
+        crate::queue_step::git_through(&*self.proc, Path::new("git"), dir, args, deadline)
     }
 }

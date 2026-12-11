@@ -231,32 +231,26 @@ impl Pressure {
         }
     }
 
-    /// On the broker the configuration names.
-    pub fn configured(run: &Path, cgroup_root: &str) -> Result<Pressure, String> {
-        let p = Publisher::new("watchtower")
-            .map(|p| Pressure::new(p, run))
-            .map_err(|e| e.to_string())?;
-        Ok(
-            match manager_cgroup(
-                &Path::new(system_paths::PROC_SELF).join("cgroup"),
-                Path::new(cgroup_root),
-            ) {
-                Some(root) => p.units_in(root),
-                None => {
-                    crate::log::log(&format!("watchtower: pressure topic — no user@ cgroup under {cgroup_root}; {TOPIC} carries no consumers"));
-                    p
-                }
-            },
-        )
+    /// Over `publisher`, with the user's units read from the cgroup `own` sits in under `cgroup_root`.
+    pub fn on(publisher: Publisher, run: &Path, cgroup_root: &str) -> Pressure {
+        let p = Pressure::new(publisher, run);
+        match manager_cgroup(
+            &Path::new(system_paths::PROC_SELF).join("cgroup"),
+            Path::new(cgroup_root),
+        ) {
+            Some(root) => p.units_in(root),
+            None => {
+                crate::log::log(&format!("watchtower: pressure topic — no user@ cgroup under {cgroup_root}; {TOPIC} carries no consumers"));
+                p
+            }
+        }
     }
 
-    /// Connects now when a band is recorded, so a long-lived process republishes it rather than
-    /// waiting for the next crossing.
-    pub fn reconnect_recorded(&self) {
-        if recorded(&self.record).is_some() {
-            // A failure is logged by the publisher, which connects when the broker returns.
-            let _ = self.publisher.connect();
-        }
+    /// Connects now, so the source is seen as up before the first crossing and a recorded band
+    /// is republished at once.
+    pub fn connect(&self) {
+        // A failure is logged by the publisher, which connects when the broker returns.
+        let _ = self.publisher.connect();
     }
 
     /// One pass over `psi_dir`'s `cpu` and `io` files; `None` when neither crossed. The band is recorded only once the

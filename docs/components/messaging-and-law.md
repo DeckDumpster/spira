@@ -57,7 +57,7 @@ message or a timer it set itself; the channel wakes on a transcript write.
    guards, and files an *ask*: a bead that tracks the question. The message lands in the operator's maildir.
 2. The runtime's mail task publishes each unread message on `mail/<mailbox>/<id>`, so sessions that
    subscribe (the Concierge subscribes to its own mailbox) are told through the bus.
-3. The operator replies from a mail client. The client submits over SMTP to the `submission` source, which
+3. The operator replies from a mail client. The client submits over SMTP to the `source-submission` program, which
    uses `spira-submission`'s protocol rules and hands the message to `mail`'s `sendmail` path. That delivers
    the reply to the asker's mailbox and marks the original replied.
 4. The mail task runs `mail`'s reconcile steps: note the answer on the ask and on the work bead, close the
@@ -109,14 +109,14 @@ value; such topics are cleared when the thing they describe ends. Every payload 
 | `test/<id>/red` | `gate` | no | `tree`, `touches_crate`, `at` |
 | `review/<id>` | `cr`, `design-review`, the runtime's `margin-comments` | yes | `kind` (`opened`, `comment`, `published`, `approved`, `closed`), `surface` (`doc`, `margin`), `link`; `ask`; a comment's `id`, `author`, `anchor`, `comment`; a doc verdict's `read_through` |
 | `pr/<repo>/<n>` | runtime task that read the pull request: `queue.step` for `spira/queue/` batch pull requests, `publish` for `spira/publish/` ones | yes | `state`, `sha`, `at`, `fail` |
-| `issue/<repo>/<number>` | runtime task `intake.gh` | yes | `state`, `reason`, `commit`, `pr`, `at` |
+| `issue/<repo>/<number>` | runtime task `intake.gh`, published by the scheduler's resident source, `spira-runtime` | yes | `state`, `reason`, `commit`, `pr`, `at` |
 | `mail/<mailbox>/<id>` | runtime mail task | yes, cleared when read | `from`, `subject`, `kind`, `at` |
 | `watch/<row>/<subject>` | runtime watch tasks; `dwarf` for `watch/dwarf/submit-blocked`; `queue` and `batcher-cut` for `watch/in-force/<blocker>` | yes, cleared when the condition ends | `level`, `text`, `since`, `at` |
 | `watch/<writer>/event` | runtime watch tasks; `dwarf`, `testenv`, `watchdog` through `Reporter`; `spira/overrides.sh` through the program | no | `level`, `text`, `at` |
 | `alarm/<key>` | `heimdall`, `incident` | yes, cleared when ended | `text`, `since`, `at` |
 | `alarm/strand/<name>` | `strand` | yes | `text`, `since`, `at` |
 | `alarm/watchdog` | `watchdog` | yes, cleared on each healthy pass | `text`, `since`, `at` |
-| `host/pressure` | `watchtower` | yes | `cpu`, `io`, `cpu_over`, `io_over`, `at` |
+| `host/pressure` | the scheduler's resident source, `spira-runtime` | yes | `cpu`, `io`, `cpu_over`, `io_over`, `at` |
 | `release/active` | `release` at activation | yes | `sha`, `at`, `restarted` |
 | `world/state` | `world` (stop, start, drain, resume, cutover-mode) | yes | `state` (`running`, `draining`, `halted`), `by`, `why`, `at`, `halted_planes` |
 | `stop/<scope>` | whoever sets or lifts it: `world`, `queue`, `batcher-cut`, `dwarf`, `dwarves`, `slay`, the runtime's lift effects | yes, cleared on lift | the stop's own record; `<scope>` is the repository, `reserve-<bead>`, the hold's id, the capacity-pause file's name, or `incoming` (its record is the lifecycle store's) |
@@ -141,7 +141,7 @@ publisher's absence blinds which subscription.
   channel plugin and creates the operator's mailbox.
 - From [stores](stores.md) and [lifecycle](lifecycle.md): the content door for statute and runbook keys and
   for bead notes; lifecycle verbs to file, close and answer asks and to lift ask holds; the topic record.
-- From [runtime](runtime.md) and [runtime tasks](runtime-tasks.md): the `submission` source that hosts the
+- From [runtime](runtime.md) and [runtime tasks](runtime-tasks.md): the `source-submission` program that holds the
   SMTP listener, and the tasks that provision it, reconcile mail, publish unread mail and lint the shelf.
 - From [foundations](foundations.md): bounded child processes, virtual time, and metrics.
 - A running broker. Publishers and subscribers tolerate its absence and recover without a restart, but

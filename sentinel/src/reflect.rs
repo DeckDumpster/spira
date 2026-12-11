@@ -292,6 +292,16 @@ pub fn blocked_rows(rows: &[spira_store::lc_state::Row]) -> String {
         .join("\n")
 }
 
+/// The verb of `spira-runtime` that runs the leg.
+pub const VERB: &str = "reflect";
+
+/// The bead ids a reflect unit was started with: each argument may carry several, space-separated.
+pub fn ids_of(args: impl IntoIterator<Item = String>) -> Vec<String> {
+    args.into_iter()
+        .flat_map(|a| a.split_whitespace().map(str::to_string).collect::<Vec<_>>())
+        .collect()
+}
+
 /// The leg, end to end, over the stalled bead ids. Prints the run's header and the model's answer
 /// (the unit's output is the reflect log), files a recurring check, mails an escalation.
 pub fn run(ids: &[String]) -> Result<String, String> {

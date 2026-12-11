@@ -6,9 +6,10 @@ use std::sync::{Arc, Mutex};
 
 use deciders::gate_worker as gw;
 use runtime::journal::{Journal, StateRow, Turn};
+use runtime::event::{TopicChanged, TOPIC_STREAM};
 use runtime::taskrig::TaskRig;
 
-use super::registration;
+use super::{declared_wake, registration, Pins};
 
 const DECLARATION: &str = include_str!("../task.toml");
 const CONFIG: &[(&str, &str)] = &[
@@ -47,6 +48,7 @@ fn rig(snapshot: &Shared) -> (TaskRig, &'static str, runtime::event::EventKind) 
         .double(gw::RETAIN_OUTPUT, |_| Ok(String::new()))
         .double(gw::DISCARD, |_| Ok(String::new()))
         .double(gw::RECOVER, |_| Ok(String::new()))
+        .double(gw::WITHDRAW, |_| Ok(String::new()))
         .double(gw::UNIT_START, |_| Ok(String::new()));
     (rig, stream, tick)
 }
@@ -228,4 +230,42 @@ fn a_slot_journaled_waiting_on_an_answer_is_recovered_once_it_has_waited_too_lon
         assert_eq!(recovered, ["0"], "{state}");
         assert_eq!(count(&rig, gw::COMPLETE), 0, "{state}");
     }
+}
+
+#[test_id(tamejeq)]
+#[test]
+fn a_bead_state_message_sending_an_item_back_withdraws_its_gate_and_one_that_does_not_asks_nothing() {
+    let run = testkit::TempDir::new("gate-worker-withdraw");
+    let (declared, reg) = registration::<gw::Decide>(DECLARATION, CONFIG);
+    let wake = declared_wake::<gw::Decide>(&declared, &Pins::of(CONFIG, run.path()));
+    let snapshot: Shared = Arc::new(Mutex::new(gw::Snapshot::default()));
+    let seen = snapshot.clone();
+    let (_, stream, tick) = task_kernel::decide::boot(gw::NAME);
+    let mut rig = TaskRig::new(1, reg.with_wake(wake))
+        .expect("the row boots from its declaration")
+        .double(gw::OBSERVE, move |_| {
+            Ok(serde_json::to_string(&*seen.lock().unwrap()).unwrap())
+        })
+        .double(gw::WITHDRAW, |_| Ok(String::new()))
+        .with_sweep();
+    rig.tick(stream, tick).unwrap();
+    let said = |rig: &mut TaskRig, bead: &str, from: &str, to: &str| {
+        let payload = serde_json::json!({"state": to, "from": from}).to_string();
+        let delivery = TopicChanged {
+            topic: format!("bead/{bead}/state"),
+            payload,
+        };
+        rig.deliver(TOPIC_STREAM, delivery.kind()).unwrap();
+        rig.advance(gw::CADENCE_MS).unwrap();
+    };
+    said(&mut rig, "sp-a", "WORKING", "SUBMITTED");
+    assert_eq!(count(&rig, gw::WITHDRAW), 0);
+    said(&mut rig, "sp-a", "SUBMITTED", "REWORK");
+    let withdrawn: Vec<_> = rig
+        .requested()
+        .iter()
+        .filter(|q| q.name == gw::WITHDRAW)
+        .map(|q| q.key.clone())
+        .collect();
+    assert_eq!(withdrawn, ["sp-a"]);
 }

@@ -15,6 +15,7 @@ pub mod run;
 pub mod sweep_archive;
 pub mod sweep_reclaim;
 pub mod sweep_tsd;
+pub mod sweep_target;
 
 use std::io::{BufRead, Write};
 

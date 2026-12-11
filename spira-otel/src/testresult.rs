@@ -203,23 +203,6 @@ fn slowest_query(window_secs: u64) -> String {
     )
 }
 
-/// The newest passing record of each test the rounds ran: the run time of a test on the landing ref.
-pub fn landing_query(window_secs: u64) -> String {
-    format!(
-        "{} source:round outcome:pass | stats by (test_id, crate, name) row_max(_time, duration_ms) newest",
-        window(window_secs)
-    )
-}
-
-/// A test's key in [`Logs::landing_times`]: its id, or its crate and name when it has none.
-pub fn landing_key(test_id: &str, crate_name: &str, name: &str) -> String {
-    if test_id.is_empty() {
-        format!("{crate_name} {name}")
-    } else {
-        test_id.to_string()
-    }
-}
-
 fn field<'a>(row: &'a Value, key: &str) -> std::result::Result<&'a str, LogsError> {
     row.get(key)
         .and_then(Value::as_str)
@@ -365,32 +348,6 @@ impl Logs {
         Ok(out)
     }
 
-    /// Each test's run time in milliseconds in the newest round that passed it within the last
-    /// `window_secs`, keyed by [`landing_key`].
-    pub fn landing_times(
-        &self,
-        window_secs: u64,
-    ) -> std::result::Result<BTreeMap<String, u64>, LogsError> {
-        let mut out = BTreeMap::new();
-        for row in self.rows(&landing_query(window_secs))? {
-            let newest = field(&row, "newest")?;
-            let newest: Value = serde_json::from_str(newest)
-                .map_err(|e| LogsError::Malformed(format!("newest: {e}")))?;
-            let ms = match &newest["duration_ms"] {
-                Value::String(s) => s.parse::<u64>().ok(),
-                v => v.as_u64(),
-            }
-            .ok_or_else(|| LogsError::Malformed("newest has no duration_ms".into()))?;
-            let key = landing_key(
-                &label(&row, "test_id"),
-                &label(&row, "crate"),
-                &label(&row, "name"),
-            );
-            out.insert(key, ms);
-        }
-        Ok(out)
-    }
-
     /// Whether any record arrived in the last `window_secs`; the store stops at the first.
     pub fn has_test_result(&self, window_secs: u64) -> std::result::Result<bool, LogsError> {
         Ok(!self
@@ -421,29 +378,6 @@ impl Logs {
 mod tests {
     use super::*;
     use crate::vlogs::fake::{FakeLogs, Script};
-
-    #[test_id(t3iezmu)]
-    #[test]
-    fn a_tests_landing_time_is_its_newest_passing_round_record_keyed_by_id_or_crate_and_name() {
-        let fake = FakeLogs::start();
-        fake.answer(
-            "source:round",
-            Script {
-                status: 200,
-                body: [
-                    r#"{"test_id":"tm1a9x4","crate":"queue","name":"a::tm1a9x4","newest":"{\"duration_ms\":\"2500\"}"}"#,
-                    r#"{"test_id":"","crate":"queue","name":"b::no_id","newest":"{\"duration_ms\":\"40\"}"}"#,
-                ]
-                .join("\n"),
-                hang: false,
-            },
-        );
-        let got = Logs::new(&fake.url()).unwrap().landing_times(3600).unwrap();
-        assert_eq!(got.len(), 2, "{got:?}");
-        assert_eq!(got["tm1a9x4"], 2500);
-        assert_eq!(got["queue b::no_id"], 40);
-        assert!(fake.queries()[0].contains("row_max(_time, duration_ms)"));
-    }
 
     fn group(id: &str, hash: &str, outcome: &str, n: u32, first: &str, last: &str) -> String {
         format!(

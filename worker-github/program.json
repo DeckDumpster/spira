@@ -9,7 +9,6 @@
     "intake.gh.file_untrusted",
     "intake.gh.digest",
     "intake.gh.unverifiable",
-    "intake.gh.publish",
     "intake.gh_closeout.observe"
   ],
   "default_answers": {

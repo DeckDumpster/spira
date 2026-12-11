@@ -3411,6 +3411,33 @@ pub fn red_named(run: &Path, batch: &str, suites: &[String]) -> String {
     parts.join("; ")
 }
 
+/// The reruns a mender asked of the round that its runner has answered, in request order.
+pub fn probe_reruns(
+    run: &Path,
+    batch: &str,
+) -> Vec<(lifecycle::mending::ProbeRequest, lifecycle::mending::ProbeAnswer)> {
+    let Ok(entries) = fs::read_dir(run.join("rounds").join(format!("{batch}.probes"))) else {
+        return Vec::new();
+    };
+    let mut asked: Vec<PathBuf> = entries
+        .flatten()
+        .map(|e| e.path())
+        .filter(|p| p.extension().is_some_and(|x| x == "req"))
+        .collect();
+    asked.sort();
+    asked
+        .into_iter()
+        .filter_map(|req| {
+            let asked = lifecycle::mending::ProbeRequest::from_json(&fs::read_to_string(&req).ok()?)?;
+            let answer = lifecycle::mending::ProbeAnswer::from_json(
+                &fs::read_to_string(req.with_extension("ans")).ok()?,
+            )
+            .ok()?;
+            Some((asked, answer))
+        })
+        .collect()
+}
+
 /// The kept output of the round's `workspace-build` step.
 pub fn workspace_build_output(run: &Path, batch: &str) -> Option<String> {
     fs::read_to_string(round_results_dir(run, batch).join("workspace-build.out")).ok()
