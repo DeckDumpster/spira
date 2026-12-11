@@ -1145,10 +1145,19 @@ fn cmd_file(home: &str, args: &[String]) -> i32 {
             return 2;
         };
         let origin = bead::steward::redraft_of(&row.description).unwrap_or(named);
-        let body = body_file
+        let body = match body_file
             .as_deref()
-            .map(|f| std::fs::read_to_string(f).unwrap_or_default())
-            .unwrap_or_default();
+            .map(std::fs::read_to_string)
+            .transpose()
+        {
+            Ok(b) => b.unwrap_or_default(),
+            Err(e) => {
+                complain(&format!(
+                    "bead: --redraft-of: cannot read the body file: {e}"
+                ));
+                return 2;
+            }
+        };
         let path = env::temp_dir().join(format!("bead-redraft-{}.md", std::process::id()));
         if let Err(e) = std::fs::write(
             &path,
@@ -4211,6 +4220,26 @@ mod tests {
         assert_eq!(rc, 2);
         assert!(said().contains("sp-nope"), "{}", said());
         assert!(sent(&d).iter().all(|a| a[1] != "create"));
+    }
+
+    #[test_id(t8pjtdo)]
+    #[test]
+    fn a_redraft_of_a_bead_that_is_no_skuld_request_or_for_another_persona_is_refused() {
+        let dir = testkit::TempDir::new("bead-redraft-of-refusals");
+        let plain = r#"[{"id":"sp-plain","labels":["spira"]}]"#;
+        for extra in [
+            &["--for", "skuld", "--redraft-of", "sp-plain"][..],
+            &["--for", "builder", "--redraft-of", "sp-plain"][..],
+        ] {
+            let d = install(vec![
+                ("content show sp-plain", 0, plain),
+                ("content create", 0, "sp-re\n"),
+            ]);
+            TEST_SAID.with(|s| s.borrow_mut().clear());
+            assert_eq!(file_as(dir.path(), Some("1"), extra), 2, "{extra:?}");
+            assert!(said().contains("--redraft-of"), "{}", said());
+            assert!(sent(&d).iter().all(|a| a[1] != "create"), "{extra:?}");
+        }
     }
 
     const DRAFT_REQUEST: &str = r####"[{"id":"sp-req","labels":["spira","draft"],"notes":"### Draft: T\n\n## Build\nthe thing"}]"####;
