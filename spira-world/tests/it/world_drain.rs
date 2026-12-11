@@ -387,3 +387,18 @@ fn every_verb_refuses_an_argument_it_does_not_accept_before_it_acts() {
         rig.unchanged(&before, &what);
     }
 }
+
+#[test_id(tvb3x7q)]
+#[test]
+fn bare_world_still_runs_status() {
+    let rig = Rig::new("verbs-bare");
+    let ran = rig.world(&[]);
+    assert!(
+        !ran.stdout.contains("drain [--until WHAT]")
+            && !ran.stderr.contains("drain [--until WHAT]"),
+        "{}{}",
+        ran.stdout,
+        ran.stderr
+    );
+    assert!(!ran.stdout.is_empty(), "{}", ran.stderr);
+}

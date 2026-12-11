@@ -1210,10 +1210,7 @@ fn cmd_hold_incoming(args: &[String]) -> i32 {
                 return 64;
             }
         };
-        *slot = it
-            .next()
-            .cloned()
-            .filter(|v| !v.trim().is_empty() && !v.starts_with('-'));
+        *slot = it.next().cloned().filter(|v| !v.trim().is_empty());
         if slot.is_none() {
             eprintln!("spira: hold-incoming: {f} needs a value; nothing was changed\n{USAGE}");
             return 64;
@@ -1917,11 +1914,13 @@ mod tests {
             assert!(maintenance_args(&bad).is_err(), "{bad:?}");
             assert_eq!(cmd_store_maintenance(&bad), 2, "{bad:?}");
         }
-        let ok =
-            maintenance_args(&a(&["--owner", "o", "--why", "w", "--", "ls", "--owner"])).unwrap();
+        let ok = maintenance_args(&a(&[
+            "--owner", "o", "--why", "w", "--", "ls", "--owner", "--help",
+        ]))
+        .unwrap();
         assert_eq!(
             (ok.owner.as_str(), ok.why.as_str(), ok.command),
-            ("o", "w", a(&["ls", "--owner"]))
+            ("o", "w", a(&["ls", "--owner", "--help"]))
         );
     }
 
