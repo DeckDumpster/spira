@@ -164,25 +164,23 @@ fn siblings(topic: &str) -> String {
     format!("{}/+", topic.rsplit_once('/').unwrap().0)
 }
 
-/// Waits for what the broker delivers under `filter` to satisfy `done`, each topic's last
-/// non-empty payload (an empty one is a clear), or panics naming `what` and the topics it was handed.
+/// Reads what `subscriber` is delivered into `held`, each topic's last non-empty payload (an empty
+/// one is a clear), until `done` holds of it, or panics naming `what` and the topics it was handed.
 fn delivered_until(
-    broker: &Broker,
+    subscriber: &mut Subscriber,
     filter: &str,
     what: &str,
+    held: &mut BTreeMap<String, String>,
     done: impl Fn(&BTreeMap<String, String>) -> bool,
 ) {
-    let mut held = BTreeMap::new();
-    let mut subscriber = Subscriber::to(broker.socket(), &[filter]);
     let end = Instant::now() + DEADLINE;
-    while !done(&held) {
+    while !done(held) {
         let left = end.saturating_duration_since(Instant::now());
         let Some(message) = subscriber.recv_within(left) else {
             let topics: Vec<&String> = held.keys().take(8).collect();
             panic!(
-                "{what}: the retained topics seen under {filter}: {} (first {:?})",
+                "{what}: the retained topics seen under {filter}: {} (first {topics:?})",
                 held.len(),
-                topics
             );
         };
         match String::from_utf8_lossy(&message.payload).into_owned() {
@@ -190,6 +188,19 @@ fn delivered_until(
             payload => held.insert(message.topic, payload),
         };
     }
+}
+
+/// Waits for `topic` to be retained, as a subscriber to its siblings is handed it.
+fn retained_until_delivered(broker: &Broker, topic: &str) {
+    let filter = siblings(topic);
+    let mut subscriber = Subscriber::to(broker.socket(), &[&filter]);
+    delivered_until(
+        &mut subscriber,
+        &filter,
+        topic,
+        &mut BTreeMap::new(),
+        |held| held.contains_key(topic),
+    );
 }
 
 /// Waits for a sample the metrics endpoint is pushed that satisfies `named`.
@@ -217,7 +228,7 @@ fn every_effect_a_hosted_component_declares_reaches_its_edge_through_the_composi
     let steps = Arc::new(Steps::default());
     let clock = VirtualClock::new(1_000);
     let edges = Edges {
-        tap: (Duration::from_millis(20), Duration::from_secs(1)),
+        tap: (Duration::from_millis(20), Duration::from_millis(100)),
         collector: collector.addr().to_string(),
         ledger_ttl: Duration::from_secs(600),
         limits: crate::slow::Limits {
@@ -256,6 +267,7 @@ fn every_effect_a_hosted_component_declares_reaches_its_edge_through_the_composi
         pace: steps.clone(),
     };
     let mut phases = Vec::new();
+    let mut publishers = Subscriber::to(broker.socket(), &["publisher/+"]);
     let store = compose(edges, &mut |phase| phases.push(phase))
         .expect("the composition builds")
         .expect("the control store is configured");
@@ -397,9 +409,7 @@ fn every_effect_a_hosted_component_declares_reaches_its_edge_through_the_composi
         crate::serve::compose::PUBLISHES_STATE,
         &mut || {
             let topic = spira_pub::topics::bead_state("sp-a");
-            delivered_until(&broker, &siblings(&topic), &topic, |held| {
-                held.contains_key(&topic)
-            });
+            retained_until_delivered(&broker, &topic);
         },
     );
 
@@ -408,9 +418,7 @@ fn every_effect_a_hosted_component_declares_reaches_its_edge_through_the_composi
         crate::serve::compose::PUBLISHES_SESSIONS,
         &mut || {
             let topic = crate::control::bridge::sessions_topic("sp-a");
-            delivered_until(&broker, &siblings(&topic), &topic, |held| {
-                held.contains_key(&topic)
-            });
+            retained_until_delivered(&broker, &topic);
         },
     );
 
@@ -418,20 +426,26 @@ fn every_effect_a_hosted_component_declares_reaches_its_edge_through_the_composi
         "topic tap",
         "clears retained publisher/<name> of a gone non-resident name",
         &mut || {
-            let gone = |held: &BTreeMap<String, String>| {
+            let present = |held: &BTreeMap<String, String>| {
                 retired
                     .iter()
                     .filter(|n| held.contains_key(&format!("publisher/{n}")))
                     .count()
             };
+            let mut held = BTreeMap::new();
+            let all_present = std::cell::Cell::new(false);
             delivered_until(
-                &broker,
+                &mut publishers,
                 "publisher/+",
                 &format!(
                     "the clear of {} retained publisher/<name> records",
                     retired.len()
                 ),
-                |held| gone(held) == 0,
+                &mut held,
+                |held| {
+                    all_present.set(all_present.get() || present(held) == retired.len());
+                    all_present.get() && present(held) == 0
+                },
             );
         },
     );

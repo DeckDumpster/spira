@@ -233,13 +233,13 @@ impl Subscriber {
                     Ok(Ok(Event::Incoming(Packet::Publish(p)))) => return Some(p.into()),
                     Ok(Ok(_)) => {}
                     Err(rumqttc::RecvTimeoutError::Timeout) => return None,
-                    other => panic!("the subscription ended: {other:?}"),
+                    other => panic!("no message arrived: {other:?}"),
                 },
                 Link::V5(_, connection) => match connection.recv_timeout(left) {
                     Ok(Ok(Event5::Incoming(Packet5::Publish(p)))) => return Some(p.into()),
                     Ok(Ok(_)) => {}
                     Err(rumqttc::v5::RecvTimeoutError::Timeout) => return None,
-                    other => panic!("the subscription ended: {other:?}"),
+                    other => panic!("no message arrived: {other:?}"),
                 },
             }
         }
@@ -247,26 +247,8 @@ impl Subscriber {
 
     /// The next message; panics when none arrives.
     pub fn recv(&mut self) -> Delivered {
-        use rumqttc::v5::mqttbytes::v5::Packet as Packet5;
-        use rumqttc::v5::Event as Event5;
-        use rumqttc::{Event, Packet};
-        if let Some(delivered) = self.early.pop_front() {
-            return delivered;
-        }
-        loop {
-            match &mut self.link {
-                Link::V3(_, connection) => match connection.recv_timeout(FAILSAFE) {
-                    Ok(Ok(Event::Incoming(Packet::Publish(p)))) => return p.into(),
-                    Ok(Ok(_)) => {}
-                    other => panic!("no message arrived: {other:?}"),
-                },
-                Link::V5(_, connection) => match connection.recv_timeout(FAILSAFE) {
-                    Ok(Ok(Event5::Incoming(Packet5::Publish(p)))) => return p.into(),
-                    Ok(Ok(_)) => {}
-                    other => panic!("no message arrived: {other:?}"),
-                },
-            }
-        }
+        self.recv_within(FAILSAFE)
+            .unwrap_or_else(|| panic!("no message arrived within {FAILSAFE:?}"))
     }
 }
 
