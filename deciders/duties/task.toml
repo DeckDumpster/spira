@@ -1,0 +1,6 @@
+name = "duties"
+mode = "act"
+wakes = ["lifecycle/", "duties/", "batches/"]
+reads = ["lifecycle/", "duties/", "batches/", "deliveries/", "locks/lifecycle/", "planning/", "readiness/"]
+effects = ["duties.release", "store.call", "duties.mail", "watch.publish"]
+keys = ["SPIRA_RELEASES"]

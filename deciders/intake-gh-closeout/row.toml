@@ -1,0 +1,5 @@
+stream = "task.intake.gh_closeout"
+
+[pools]
+"intake.gh_closeout.observe" = "store"
+"intake.gh_closeout.drain" = "forge"

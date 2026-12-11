@@ -1,0 +1,5 @@
+name = "trigger.warden"
+mode = "act"
+wakes = ["planning/", "lifecycle/"]
+effects = ["trigger.warden.observe", "trigger.warden.file"]
+keys = ["SPIRA_RUNTIME_TRIGGER_WARDEN_SECS", "SPIRA_SCOPE_LABEL", "SPIRA_WARDEN_LABEL", "SPIRA_RUN"]

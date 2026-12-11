@@ -559,6 +559,12 @@ pub trait Decider: Send + Sync {
     /// The facts a turn is given.
     fn declares(&self) -> &[Ask];
 
+    /// The facts a turn is given when what they ask depends on the config; the scheduler registers
+    /// these, and a decider whose asks never depend on it leaves [`declares`](Self::declares) as they are.
+    fn declares_for(&self, _config: &Self::Config) -> Vec<Ask> {
+        self.declares().to_vec()
+    }
+
     fn decide(&self, input: &Input<'_, Self::State, Self::Config>) -> Decision<Self::State>;
 }
 

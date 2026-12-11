@@ -112,7 +112,7 @@ fn an_error_in_a_crate_relative_file_is_touched_by_no_member() {
     assert_eq!(touchers(&at("spira-runtime/src/lib.rs"), &ds).len(), 1);
 }
 
-const E0061: &str = "error[E0061]: this function takes 3 arguments but 2 arguments were supplied\n   --> tasks-intake/src/intake_filings.rs:180:17\n    |\n180 |         let gap = min_gap_ms(a, b);\n    |                   ^^^^^^^^^^------ an argument of type `u64` is missing\n    |\nnote: function defined here\n   --> task-kernel/src/decide.rs:42:8\n    |\n42  | pub fn min_gap_ms(a: u64, b: u64) -> u64 {\n    |        ^^^^^^^^^^\n\nerror: aborting due to 1 previous error\n";
+const E0061: &str = "error[E0061]: this function takes 3 arguments but 2 arguments were supplied\n   --> deciders/intake-filings/src/lib.rs:180:17\n    |\n180 |         let gap = min_gap_ms(a, b);\n    |                   ^^^^^^^^^^------ an argument of type `u64` is missing\n    |\nnote: function defined here\n   --> task-kernel/src/decide.rs:42:8\n    |\n42  | pub fn min_gap_ms(a: u64, b: u64) -> u64 {\n    |        ^^^^^^^^^^\n\nerror: aborting due to 1 previous error\n";
 
 #[test_id(t7x55wx)]
 #[test]
@@ -144,7 +144,7 @@ fn an_error_whose_note_names_a_definition_is_tied_only_to_the_member_that_change
         (
             "b1".to_string(),
             diff(
-                "tasks-intake/src/intake_filings.rs",
+                "deciders/intake-filings/src/lib.rs",
                 "+let gap = min_gap_ms(a, b);",
             ),
         ),

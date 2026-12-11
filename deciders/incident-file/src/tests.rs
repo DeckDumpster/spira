@@ -18,16 +18,34 @@ fn waiting(state: &str, retry_at: Option<i64>, claim_until: Option<i64>) -> Wait
     }
 }
 
-fn snapshot(rows: Vec<Waiting>) -> String {
-    serde_json::to_string(&Snapshot { rows }).unwrap()
+/// `incidents list` as the store prints it for the rows `rows` stands for, keyed `row-<i>`.
+fn listing(rows: &[Waiting]) -> Facts {
+    let rows: Vec<Value> = rows
+        .iter()
+        .enumerate()
+        .map(|(i, w)| {
+            serde_json::json!({
+                "key": format!("row-{i}"), "state": w.state, "retry_at": w.retry_at,
+                "claim": w.claim_until.map(|until| serde_json::json!({"by": "t", "until": until, "events": 1})),
+                "lanes": w.lanes, "reference": "r", "title": "t", "body": "b",
+            })
+        })
+        .collect();
+    Facts {
+        reads: [(INCIDENTS.to_string(), Value::Array(rows).to_string())].into(),
+        ..Facts::default()
+    }
 }
 
 fn turn(event: Event, now_ms: u64) -> Decision<()> {
-    let facts = Facts::default();
-    Decide.decide(&Input {
+    turn_on(event, now_ms, &Facts::default())
+}
+
+fn turn_on(event: Event, now_ms: u64, facts: &Facts) -> Decision<()> {
+    Decide::default().decide(&Input {
         event: &event,
         now_ms,
-        facts: Ok(&facts),
+        facts: Ok(facts),
         delivered: &[],
         carried: &(),
         config: &config(),
@@ -44,10 +62,23 @@ fn answered(name: &str, outcome: Outcome) -> Event {
     }
 }
 
+/// The turn a wake over `rows` calls for, and for a refused row the turn its lanes' answer calls.
 fn looked(rows: Vec<Waiting>, now_ms: u64) -> Decision<()> {
-    turn(
-        answered(OBSERVE, Outcome::Succeeded(snapshot(rows))),
+    let facts = listing(&rows);
+    let woke = turn_on(Event::Woke, now_ms, &facts);
+    let [Effect::Probe(_)] = &woke.effects[..] else {
+        return woke;
+    };
+    let lanes = Lanes(
+        rows.iter()
+            .enumerate()
+            .map(|(i, w)| (format!("row-{i}"), w.lanes_now.clone()))
+            .collect(),
+    );
+    turn_on(
+        answered(OBSERVE, Outcome::Succeeded(serde_json::to_string(&lanes).unwrap())),
         now_ms,
+        &facts,
     )
 }
 
@@ -61,18 +92,59 @@ fn requested(d: &Decision<()>) -> Vec<(&str, &str, u64)> {
         .collect()
 }
 
-#[test_id(tnghcdg)]
+#[test_id(t78ril3)]
 #[test]
-fn a_wake_probes_the_rows_with_the_pinned_config_and_asks_for_no_wake() {
-    let d = turn(Event::Woke, 7);
+fn a_wake_over_a_refused_row_asks_its_lanes_with_the_pinned_config_and_only_the_refused_rows() {
+    let rows = [waiting("pending", None, None), waiting("refused", None, None)];
+    let d = turn_on(Event::Woke, 7, &listing(&rows));
     let [Effect::Probe(p)] = &d.effects[..] else {
         panic!("expected one probe: {:?}", d.effects)
     };
     assert_eq!((p.name.as_str(), p.deadline_ms), (OBSERVE, OBSERVE_DEADLINE_MS));
-    let pinned: BTreeMap<String, String> = serde_json::from_str(&p.input).unwrap();
-    assert_eq!(pinned, config().pinned);
-    assert_eq!(pinned[MAP_KEY], MAP);
+    let look: Look = serde_json::from_str(&p.input).unwrap();
+    assert_eq!(look.config, config().pinned);
+    assert_eq!(look.config[MAP_KEY], MAP);
+    assert_eq!(look.rows.len(), 1);
+    assert_eq!(look.rows[0]["key"], "row-1");
     assert_eq!(d.next_wake_ms, None);
+}
+
+#[test_id(tafghe3)]
+#[test]
+fn a_wake_with_no_refused_row_asks_nothing_but_files_what_is_pending() {
+    let d = turn_on(Event::Woke, 7, &listing(&[waiting("pending", None, None)]));
+    assert_eq!(requested(&d), [(RUN, NAME, RUN_DEADLINE_MS)]);
+    let none = turn_on(Event::Woke, 7, &listing(&[]));
+    assert_eq!((none.effects.len(), none.next_wake_ms), (0, None));
+}
+
+#[test_id(t8g3ze4)]
+#[test]
+fn rows_the_store_cannot_list_are_tried_again_a_minute_later() {
+    let d = Decide::default().decide(&Input {
+        event: &Event::Woke,
+        now_ms: 5,
+        facts: Err("store unavailable"),
+        delivered: &[],
+        carried: &(),
+        config: &config(),
+    });
+    assert_eq!((d.effects.len(), d.next_wake_ms), (0, Some(5 + AFTER_FAILURE_MS)));
+    let garbled = Facts {
+        reads: [(INCIDENTS.to_string(), "not json".to_string())].into(),
+        ..Facts::default()
+    };
+    let d = turn_on(Event::Woke, 5, &garbled);
+    assert_eq!((d.effects.len(), d.next_wake_ms), (0, Some(5 + AFTER_FAILURE_MS)));
+}
+
+#[test_id(txl7rot)]
+#[test]
+fn the_decider_declares_the_incident_rows_as_its_one_fact() {
+    assert_eq!(
+        Decide::default().declares(),
+        [Ask::read(INCIDENTS, vec![Arg::text("incidents"), Arg::text("list")])]
+    );
 }
 
 #[test_id(tmjvr75)]

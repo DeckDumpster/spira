@@ -1,0 +1,6 @@
+name = "intake.gh"
+mode = "act"
+wakes = ["planning/", "lifecycle/"]
+reads = ["planning/", "lifecycle/", "readiness/", "locks/lifecycle/"]
+effects = ["intake.gh.observe", "intake.gh.file_work", "intake.gh.file_untrusted", "store.call", "intake.gh.digest", "intake.gh.unverifiable", "intake.gh.publish", "watch.publish"]
+keys = ["SPIRA_GH_INTAKE_REPO", "SPIRA_GH_INTAKE_BEAD_REPO", "SPIRA_GH_INTAKE_PRIORITY", "SPIRA_GH_INTAKE_API", "SPIRA_SCOPE_LABEL", "SPIRA_SKULD_LABEL", "SPIRA_MAIL_BIN"]

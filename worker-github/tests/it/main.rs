@@ -16,6 +16,8 @@ use runtime::{Engine, MemJournal};
 use runtime_host::programs::{Child, Hosted, Spawn, Started};
 use spira_runtime::{Effects, Settings};
 
+mod intake;
+
 const WORKER: &str = "worker-github";
 const HOME_REPO: &str = "fixture-home";
 const TASK: &str = "deploy.verdict";
@@ -197,16 +199,11 @@ fn world() -> World {
 
 /// The two rows run through the engine for two hours of virtual time, with the program running
 /// or never started.
-fn run_rows(w: &World, running: bool) -> Said {
+/// The program started once over `w`'s config, or never when `started` is already set.
+fn once_over(w: &World, started: AtomicBool) -> Once {
     let home = spira_config::resolve::locate_home_for_process().unwrap();
-    let settings = settings();
-    let registrations: Vec<_> = spira_runtime::registrations(&settings)
-        .into_iter()
-        .filter(|r| r.name == TASK || r.name == OTHER_TASK)
-        .collect();
-    assert_eq!(registrations.len(), 2);
     let bin = testkit::bin_exe(WORKER);
-    let once = Once {
+    Once {
         dir: bin.parent().unwrap().to_path_buf(),
         env: vec![
             (
@@ -216,8 +213,18 @@ fn run_rows(w: &World, running: bool) -> Said {
             ("SPIRA_HOME", home.to_string_lossy().into_owned()),
             ("PATH", std::env::var("PATH").unwrap_or_default()),
         ],
-        started: AtomicBool::new(!running),
-    };
+        started,
+    }
+}
+
+fn run_rows(w: &World, running: bool) -> Said {
+    let settings = settings();
+    let registrations: Vec<_> = spira_runtime::registrations(&settings)
+        .into_iter()
+        .filter(|r| r.name == TASK || r.name == OTHER_TASK)
+        .collect();
+    assert_eq!(registrations.len(), 2);
+    let once = once_over(w, AtomicBool::new(!running));
     let declared = runtime::programs::declared(&testkit::manifest_dir().join("..")).unwrap();
     let ours = declared.into_iter().find(|d| d.program == WORKER).unwrap();
     let programs = Hosted::new([WORKER.to_string()], Arc::new(once)).running(WORKER, ours.effects);

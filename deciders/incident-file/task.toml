@@ -1,0 +1,6 @@
+name = "incident.file"
+mode = "act"
+wakes = ["incidents/"]
+reads = ["facts/", "lifecycle/", "locks/lifecycle/", "planning/", "readiness/"]
+effects = ["incident.file.observe", "incident.file.run"]
+keys = ["SPIRA_REPO_MAP", "SPIRA_INCIDENT_DRAIN_BATCH"]

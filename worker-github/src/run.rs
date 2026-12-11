@@ -3,7 +3,7 @@
 
 use runtime_watchers::api_budget;
 use runtime_watchers::world::Watched;
-use tasks_intake::{intake_gh, intake_gh_closeout};
+use deciders::{intake_gh, intake_gh_closeout};
 use tasks_watch::watch_runtime;
 
 use crate::env::{Env, Landed};
@@ -26,11 +26,12 @@ pub type Runner = fn(&Env, &str) -> Result<String, String>;
 /// Every effect the program runs, by name.
 pub const TABLE: &[(&str, Runner)] = &[
     (intake_gh::OBSERVE, |env, input| {
+        env.issues.connect();
         let http = (env.gh_http)();
         let now_secs = || env.clock.now_ms() / 1000;
         let repos = || Ok(((env.home)()?, (env.held_registry)(intake_gh::NAME)?));
-        let said = intake_gh::observe(
-            &intake_gh::ObservePorts {
+        let said = crate::intake_gh::observe(
+            &crate::intake_gh::ObservePorts {
                 run: &env.run_dir,
                 repos: &repos,
                 stamp: &env.stamp,
@@ -44,7 +45,7 @@ pub const TABLE: &[(&str, Runner)] = &[
         said
     }),
     (intake_gh_closeout::DRAIN, |env, input| {
-        let p = (env.closeout)(intake_gh_closeout::mail_bin(input))?;
+        let p = (env.closeout)(crate::closeout::mail_bin(input))?;
         let deps = gh_intake::closeout::Deps {
             bd: &*p.bd,
             gh: &*p.gh,
@@ -54,8 +55,22 @@ pub const TABLE: &[(&str, Runner)] = &[
             lc: &*p.lc,
             co: &*p.co,
         };
-        intake_gh_closeout::drain(&deps, &env.run_dir, input)
+        crate::closeout::drain(&deps, &env.run_dir, input)
     }),
+    (intake_gh_closeout::OBSERVE, |env, _| {
+        crate::closeout::observe(&env.run_dir)
+    }),
+    (intake_gh::FILE_WORK, |env, input| {
+        crate::intake_gh::run_file_work(&env.lc_socket, input)
+    }),
+    (intake_gh::FILE_UNTRUSTED, |env, input| {
+        crate::intake_gh::run_file_untrusted(&env.lc_socket, input)
+    }),
+    (intake_gh::DIGEST, |_, input| crate::intake_gh::run_digest(input)),
+    (intake_gh::UNVERIFIABLE, |_, input| {
+        crate::intake_gh::run_unverifiable(input)
+    }),
+    (intake_gh::PUBLISH, |env, input| env.issues.publish(input)),
     (watch_runtime::OBSERVE, |env, _| {
         watch_runtime::observe(&(env.registry)()?, &*env.proc)
     }),
@@ -264,6 +279,10 @@ pub(crate) mod tests {
         let home = run.to_path_buf();
         Env {
             run_dir: run.to_path_buf(),
+            lc_socket: run.join("no-store.sock"),
+            issues: crate::issues::Issues::dialing(runtime_host::dial::Dial::new(|_| {
+                Err(spira_pub::PubError::Config("no broker here".into()))
+            })),
             clock: Arc::new(At),
             proc: Arc::new(Upstream(proc_said)),
             home: Box::new(move || Ok(home.clone())),
@@ -428,7 +447,7 @@ pub(crate) mod tests {
         named.sort_unstable();
         table.sort_unstable();
         assert_eq!(named, table);
-        let other = run(&env(root.path(), &Arc::default()), "intake.gh.publish", "").unwrap_err();
+        let other = run(&env(root.path(), &Arc::default()), "intake.filings.ack", "").unwrap_err();
         assert!(other.contains("runs no effect"), "{other}");
     }
 }

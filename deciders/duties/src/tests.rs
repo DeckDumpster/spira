@@ -105,6 +105,10 @@ fn answered(name: &str, input: &str, body: &str) -> Event {
     }
 }
 
+fn mark_input(as_: &str) -> String {
+    serde_json::json!({ "argv": ["mark-duty", "d1", "--as", as_] }).to_string()
+}
+
 fn named(d: &Decision<Carry>) -> Vec<(String, String)> {
     d.effects
         .iter()
@@ -128,7 +132,8 @@ fn asked(d: &Decision<Carry>, name: &str) -> Vec<Request> {
 fn marks(d: &Decision<Carry>) -> Vec<(String, String)> {
     named(d)
         .into_iter()
-        .filter(|(n, _)| n == MARK_DUE || n == MARK_OVERDUE)
+        .filter(|(n, _)| n == STORE_CALL)
+        .map(|(_, key)| (key.split('/').nth(2).unwrap_or_default().to_string(), key))
         .collect()
 }
 
@@ -207,8 +212,8 @@ fn a_duty_whose_item_has_reached_its_state_is_marked_due_once_under_its_version(
     assert_eq!(
         marks(&d),
         [
-            (MARK_DUE.to_string(), "duties/d1/due/3".to_string()),
-            (MARK_DUE.to_string(), "duties/d2/due/3".to_string())
+            ("due".to_string(), "duties/d1/due/3".to_string()),
+            ("due".to_string(), "duties/d2/due/3".to_string())
         ]
     );
     let mut w = world(vec![waiting_on("d1", "LANDED")]);
@@ -220,13 +225,13 @@ fn a_duty_whose_item_has_reached_its_state_is_marked_due_once_under_its_version(
 #[test]
 fn a_duty_marked_due_is_published_due_and_one_marked_overdue_is_published_and_mailed() {
     let w = world(vec![]);
-    let due = Marked { moved: true, duty: waiting_on("d1", "LANDED") };
-    let d = turn(&w, answered(MARK_DUE, "", &serde_json::to_string(&due).unwrap()), &[], &Carry::default(), NOW_MS);
+    let due = waiting_on("d1", "LANDED");
+    let d = turn(&w, answered(STORE_CALL, &mark_input("due"), &serde_json::to_string(&due).unwrap()), &[], &Carry::default(), NOW_MS);
     assert_eq!(publishes(&d)[0].set["d1"]["state"], "DUE");
     assert_eq!(d.carry.held["d1"].topic["state"], "DUE");
     assert!(asked(&d, MAIL).is_empty());
-    let late = Marked { moved: true, duty: Duty { overdue: true, ..waiting_on("d2", "LANDED") } };
-    let d = turn(&w, answered(MARK_OVERDUE, "", &serde_json::to_string(&late).unwrap()), &[], &Carry::default(), NOW_MS);
+    let late = Duty { overdue: true, ..waiting_on("d2", "LANDED") };
+    let d = turn(&w, answered(STORE_CALL, &mark_input("overdue"), &serde_json::to_string(&late).unwrap()), &[], &Carry::default(), NOW_MS);
     assert_eq!(publishes(&d)[0].set["d2"]["state"], "OVERDUE");
     let mail = asked(&d, MAIL);
     assert_eq!(mail.len(), 1);
@@ -238,13 +243,12 @@ fn a_duty_marked_due_is_published_due_and_one_marked_overdue_is_published_and_ma
 #[test]
 fn a_mark_that_moved_nothing_or_an_answer_that_is_not_json_is_ignored() {
     let w = world(vec![]);
-    let unmoved = Marked { moved: false, duty: waiting_on("d1", "LANDED") };
-    for (name, body) in [(MARK_DUE, serde_json::to_string(&unmoved).unwrap()), (MARK_OVERDUE, "not json".into())] {
-        let d = turn(&w, answered(name, "", &body), &[], &Carry::default(), NOW_MS);
-        assert!(d.effects.is_empty() && d.carry == Carry::default(), "{name}");
+    for (input, body) in [(mark_input("overdue"), "not json".to_string()), (r#"{"argv":["show","x"]}"#.to_string(), serde_json::to_string(&waiting_on("d1", "LANDED")).unwrap())] {
+        let d = turn(&w, answered(STORE_CALL, &input, &body), &[], &Carry::default(), NOW_MS);
+        assert!(d.effects.is_empty() && d.carry == Carry::default(), "{input}");
     }
-    let moved = Marked { moved: true, ..unmoved };
-    let d = turn(&w, answered(MARK_DUE, "", &serde_json::to_string(&moved).unwrap()), &[], &Carry::default(), NOW_MS);
+    let moved = serde_json::to_string(&waiting_on("d1", "LANDED")).unwrap();
+    let d = turn(&w, answered(STORE_CALL, &mark_input("due"), &moved), &[], &Carry::default(), NOW_MS);
     assert_eq!(d.effects.len(), 1);
 }
 
@@ -256,7 +260,7 @@ fn a_duty_past_its_deadline_is_marked_overdue_under_its_version_and_the_next_dea
     let mut w = world(vec![late, soon]);
     w.items = vec![("it", "READY")];
     let d = boot(&w, &carry("it"));
-    assert_eq!(marks(&d), [(MARK_OVERDUE.to_string(), "duties/late/overdue/3".to_string())]);
+    assert_eq!(marks(&d), [("overdue".to_string(), "duties/late/overdue/3".to_string())]);
     assert_eq!(d.next_wake_ms, Some(NOW_MS + 60_000));
     let at_most_a_second_on = Duty { deadline: NOW_S, ..waiting_on("edge", "LANDED") };
     let mut w = world(vec![at_most_a_second_on, Duty { deadline: NOW_S + 1, ..waiting_on("next", "LANDED") }]);
@@ -275,8 +279,8 @@ fn a_duty_is_marked_due_and_then_overdue_when_its_item_landed_and_its_deadline_p
     assert_eq!(
         marks(&d),
         [
-            (MARK_DUE.to_string(), "duties/d1/due/3".to_string()),
-            (MARK_OVERDUE.to_string(), "duties/d1/overdue/3".to_string())
+            ("due".to_string(), "duties/d1/due/3".to_string()),
+            ("overdue".to_string(), "duties/d1/overdue/3".to_string())
         ]
     );
 }
@@ -319,7 +323,7 @@ fn a_duty_waiting_on_a_round_or_an_idle_fleet_is_marked_due_when_the_fleet_says_
     w.batches = vec![("other", "MERGED")];
     w.working = true;
     let d = boot(&w, &carry(NO_IDS));
-    assert_eq!(marks(&d), [(MARK_DUE.to_string(), "duties/r/due/3".to_string())]);
+    assert_eq!(marks(&d), [("due".to_string(), "duties/r/due/3".to_string())]);
 }
 
 #[test_id(trt91cl)]
@@ -342,8 +346,8 @@ fn a_duty_whose_release_is_active_is_asked_of_the_disk_and_marked_due_on_the_ans
     assert_eq!(
         marks(&answer),
         [
-            (MARK_DUE.to_string(), "duties/n/due/3".to_string()),
-            (MARK_DUE.to_string(), "duties/c/due/3".to_string())
+            ("due".to_string(), "duties/n/due/3".to_string()),
+            ("due".to_string(), "duties/c/due/3".to_string())
         ]
     );
 }
@@ -455,15 +459,15 @@ fn a_wake_with_facts_the_scheduler_could_not_fetch_decides_nothing() {
 fn a_failed_request_a_heard_event_and_an_unknown_answer_ask_for_nothing() {
     let w = world(vec![]);
     for event in [
-        Event::Answered { asked: Asked { name: MARK_DUE.into(), input: String::new() }, outcome: Outcome::Failed("x".into()) },
+        Event::Answered { asked: Asked { name: STORE_CALL.into(), input: mark_input("due") }, outcome: Outcome::Failed("x".into()) },
         Event::Heard { tag: "t".into(), body: String::new() },
         answered("other", "", "{}"),
     ] {
         let d = turn(&w, event, &[], &Carry::default(), NOW_MS);
         assert!(d.effects.is_empty() && d.next_wake_ms.is_none());
     }
-    let due = Marked { moved: true, duty: waiting_on("d1", "LANDED") };
-    let succeeded = answered(MARK_DUE, "", &serde_json::to_string(&due).unwrap());
+    let due = waiting_on("d1", "LANDED");
+    let succeeded = answered(STORE_CALL, &mark_input("due"), &serde_json::to_string(&due).unwrap());
     assert_eq!(turn(&w, succeeded, &[], &Carry::default(), NOW_MS).effects.len(), 1);
 }
 
@@ -484,7 +488,7 @@ fn a_page_that_left_duties_out_is_walked_on_from_its_last_and_none_of_its_topics
     let mut second = world(vec![waiting_on("d2", "LANDED")]);
     second.items = vec![("it", "LANDED")];
     let d = boot(&second, &d.carry);
-    assert_eq!(marks(&d), [(MARK_DUE.to_string(), "duties/d2/due/3".to_string())]);
+    assert_eq!(marks(&d), [("due".to_string(), "duties/d2/due/3".to_string())]);
     assert_eq!(d.carry.after, NO_CURSOR);
     assert!(publishes(&d).is_empty() && d.carry.held.contains_key("gone"));
     assert_eq!(boot(&world(vec![]), &d.carry).carry.held.len(), 0);

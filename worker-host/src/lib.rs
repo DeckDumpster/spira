@@ -10,12 +10,16 @@ pub mod backup_age;
 pub mod design_pages;
 pub mod dwarf_usage;
 pub mod env;
+pub mod duties_release;
 pub mod exec;
+pub mod filings;
+pub mod incident_file;
 pub mod incident_probe;
 pub mod off_box;
 pub mod persona_ops;
 pub mod run;
 pub mod store_unit;
+pub mod triggers;
 pub mod unit_usage;
 
 use std::io::{BufRead, Write};

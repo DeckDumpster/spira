@@ -115,6 +115,8 @@ impl Decider for Decide {
     type State = Carry;
     type Config = Config;
 
+    const TOPICS: &'static [&'static str] = &["world/state"];
+
     fn min_gap_ms(config: &Config) -> u64 {
         config.cadence_ms
     }

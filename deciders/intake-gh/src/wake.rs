@@ -9,7 +9,7 @@ use decider::{Asked, Decision, Effect, Input, Outcome, Request};
 use super::judge::{keeping_the_end, publication, retry_by, standing, unclaimable, Topics};
 use super::text::{in_flight, BeadFact};
 use super::{
-    not_created, Act, Carry, Config, DoorRefused, Filing, ObserveIn, Pages, Pinned, Ref, Refusal, Settled, Snapshot, FILE_WORK, LIFECYCLE, NAME, NO_IDS, OBSERVE,
+    not_created, Act, Carry, Close, Config, DoorRefused, Filing, Note, ObserveIn, Pages, Pinned, Ref, Refusal, Settled, Snapshot, CLOSE_PROMOTED, FILE_WORK, LIFECYCLE, NAME, NO_IDS, NOTE_SEEN, OBSERVE,
     OBSERVE_DEADLINE_MS, PUBLISH, REFS, RETRY_MS,
 };
 
@@ -257,6 +257,28 @@ fn judged(input: &In, snap: &Snapshot) -> Decision<Carry> {
         .iter()
         .map(|a| match a.name {
             PUBLISH => request(a),
+            NOTE_SEEN => serde_json::from_str::<Note>(&a.input).map_or_else(
+                |_| request(a),
+                |n| {
+                    Effect::Request(Request::store_call_with_body(
+                        &a.key,
+                        &["content", "note", &n.id, "--stdin"],
+                        &n.text,
+                        a.deadline_ms,
+                    ))
+                },
+            ),
+            CLOSE_PROMOTED => serde_json::from_str::<Close>(&a.input).map_or_else(
+                |_| request(a),
+                |c| {
+                    Effect::Request(Request::store_call_with_body(
+                        &a.key,
+                        &["close", &c.id, "--reason-file", "-", "--actor", "gh-intake"],
+                        &c.reason,
+                        a.deadline_ms,
+                    ))
+                },
+            ),
             _ => request(&Act {
                 input: serde_json::json!({ "cfg": input.config.0, "act": serde_json::from_str::<serde_json::Value>(&a.input).unwrap_or_default() }).to_string(),
                 ..a.clone()

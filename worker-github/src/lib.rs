@@ -6,7 +6,10 @@
 #[macro_use]
 extern crate spira_test_id;
 
+pub mod closeout;
 pub mod env;
+pub mod intake_gh;
+pub mod issues;
 pub mod run;
 
 use std::io::{BufRead, Write};

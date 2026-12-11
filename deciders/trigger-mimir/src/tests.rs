@@ -1,4 +1,5 @@
 use super::*;
+use crate::trigger_groom::{LIVE, OPEN};
 use decider::{Effect, Facts};
 
 const NOW_S: i64 = 10_000;
@@ -72,13 +73,50 @@ fn answered(name: &str, outcome: Outcome) -> Event {
     }
 }
 
+fn reading(s: &Snapshot) -> Reading {
+    Reading {
+        halted: s.halted,
+        lane_admitted: s.lane_admitted,
+        watermark: s.watermark,
+        landings_since_watermark: s.landings_since_watermark,
+        invalid_closed_raw: s.invalid_closed_raw.clone(),
+    }
+}
+
+/// The store rows the snapshot's open count stands for: that many trigger beads, each with a READY
+/// row; an unreadable count is a list that is no list.
+fn facts_of(s: &Snapshot) -> Facts {
+    let (open, live) = match &s.open_triggers {
+        Ok(n) => (
+            (0..*n).map(|i| serde_json::json!({"id": format!("t-{i}")})).collect::<Vec<_>>(),
+            (0..*n)
+                .map(|i| serde_json::json!({"bead_id": format!("t-{i}"), "state": "READY", "holds": []}))
+                .collect::<Vec<_>>(),
+        ),
+        Err(_) => (vec![], vec![]),
+    };
+    let text = |rows: Vec<serde_json::Value>| match &s.open_triggers {
+        Ok(_) => serde_json::Value::Array(rows).to_string(),
+        Err(_) => "not a list".to_string(),
+    };
+    Facts {
+        reads: [(OPEN.to_string(), text(open)), (LIVE.to_string(), text(live))].into(),
+        ..Facts::default()
+    }
+}
+
+/// The turn the look's answer calls: the reading outside the store, and the store rows `s` stands for.
 fn looked(s: &Snapshot, carried: &Carry) -> Decision<Carry> {
-    turn(
-        answered(OBSERVE, Outcome::Succeeded(serde_json::to_string(s).unwrap())),
-        &[],
-        carried,
-        NOW_MS,
-    )
+    let carried = Carry { lastpass: s.lastpass, ..carried.clone() };
+    let facts = facts_of(s);
+    Decide.decide(&Input {
+        event: &answered(OBSERVE, Outcome::Succeeded(serde_json::to_string(&reading(s)).unwrap())),
+        now_ms: NOW_MS,
+        facts: Ok(&facts),
+        delivered: &[],
+        carried: &carried,
+        config: &config(),
+    })
 }
 
 fn finished(at: u64) -> String {

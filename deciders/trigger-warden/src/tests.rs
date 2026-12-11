@@ -1,4 +1,5 @@
 use super::*;
+use crate::trigger_groom::{LIVE, OPEN};
 use decider::Facts;
 
 const NOW_S: u64 = 10_000;
@@ -48,17 +49,64 @@ fn turn(event: Event, now_ms: u64) -> Decision<()> {
     })
 }
 
+/// `epoch` seconds as the store prints a close: a UTC stamp with a fraction and a zone.
+fn closed_at(epoch: u64) -> String {
+    let (days, rest) = ((epoch / 86_400) as i64, epoch % 86_400);
+    let z = days + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z.rem_euclid(146_097);
+    let yoe = (doe - doe / 1_460 + doe / 36_524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 };
+    let y = yoe + era * 400 + i64::from(m <= 2);
+    format!("{y:04}-{m:02}-{d:02}T{:02}:{:02}:{:02}.123Z", rest / 3_600, rest % 3_600 / 60, rest % 60)
+}
+
+/// The store rows a snapshot stands for: its open sweeps, each with a READY row, and one closed
+/// sweep when it knows a close; an unreadable count is a list that is no list.
+fn facts_of(s: &Snapshot) -> Facts {
+    let Ok(open) = s.open_sweeps else {
+        return Facts {
+            reads: [(OPEN.to_string(), "not a list".to_string()), (LIVE.to_string(), "not a list".to_string())].into(),
+            ..Facts::default()
+        };
+    };
+    let mut beads: Vec<serde_json::Value> = (0..open).map(|i| serde_json::json!({"id": format!("t-{i}")})).collect();
+    let mut live: Vec<serde_json::Value> = (0..open)
+        .map(|i| serde_json::json!({"bead_id": format!("t-{i}"), "state": "READY", "holds": []}))
+        .collect();
+    if s.last_close > 0 {
+        beads.push(serde_json::json!({"id": "closed-1", "closed_at": closed_at(s.last_close)}));
+        live.push(serde_json::json!({"bead_id": "closed-1", "state": "LANDED", "holds": []}));
+    }
+    Facts {
+        reads: [
+            (OPEN.to_string(), serde_json::Value::Array(beads).to_string()),
+            (LIVE.to_string(), serde_json::Value::Array(live).to_string()),
+        ]
+        .into(),
+        ..Facts::default()
+    }
+}
+
 fn looked(s: &Snapshot) -> Decision<()> {
-    turn(
-        Event::Answered {
+    let facts = facts_of(s);
+    Decide.decide(&Input {
+        event: &Event::Answered {
             asked: Asked {
                 name: OBSERVE.into(),
                 input: String::new(),
             },
-            outcome: Outcome::Succeeded(serde_json::to_string(s).unwrap()),
+            outcome: Outcome::Succeeded(serde_json::to_string(&Reading { halted: s.halted }).unwrap()),
         },
-        NOW_MS,
-    )
+        now_ms: NOW_MS,
+        facts: Ok(&facts),
+        delivered: &[],
+        carried: &(),
+        config: &config(),
+    })
 }
 
 #[test_id(txtz59o)]
@@ -207,4 +255,18 @@ fn an_unreadable_look_a_failed_one_and_a_heard_event_ask_for_nothing() {
         assert_eq!((d.effects.len(), d.next_wake_ms), (0, None));
     }
     assert_eq!(looked(&snap()).effects.len(), 1);
+}
+
+#[test_id(tv8m5dg)]
+#[test]
+fn the_last_close_is_the_newest_closed_at_among_the_sweeps_and_zero_when_none_closed_or_none_reads() {
+    let facts = |open: &str| Facts {
+        reads: [(OPEN.to_string(), open.to_string())].into(),
+        ..Facts::default()
+    };
+    let rows = r#"[{"id":"a","closed_at":"1970-01-01T00:00:10Z"},{"id":"b","closed_at":"1970-01-01T00:01:00Z"},{"id":"c"}]"#;
+    assert_eq!(last_close(Ok(&facts(rows))), 60);
+    assert_eq!(last_close(Ok(&facts("[]"))), 0);
+    assert_eq!(last_close(Ok(&facts("not rows"))), 0);
+    assert_eq!(last_close(Err("no facts")), 0);
 }
