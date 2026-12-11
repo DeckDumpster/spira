@@ -56,6 +56,7 @@ forge_hook_io_secs = 10
 forge_hook_max_conns = 16
 forge_hook_funnel_port = "8443"
 tailscale_socket = "/var/run/tailscale/tailscaled.sock"
+tailscale = true
 transitions_working_min = 2
 transitions_submit_bound = 5400
 transitions_cut_bound = 2700

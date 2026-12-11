@@ -68,6 +68,7 @@ fn webhook() -> ExitCode {
                 .trim()
                 .parse()
                 .map_err(|_| "SPIRA_FORGE_HOOK_FUNNEL_PORT: not a port".to_string())?,
+            tailscale: spira_config::funnel::tailscale_on(&cfg("SPIRA_TAILSCALE")?)?,
         };
         Ok::<_, String>((forge::webhook::RealHook::configured()?, settings))
     })();

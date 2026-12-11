@@ -906,3 +906,4 @@ skip_reclaim
 inference_every
 epic_labels
 default_watchers
+tailscale

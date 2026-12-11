@@ -23,6 +23,7 @@ pub const RENEW_DAYS: u32 = 30;
 pub const DAY_MS: u64 = 86_400_000;
 
 pub const KEYS: &[&str] = &[
+    "SPIRA_TAILSCALE",
     "SPIRA_SUBMISSION_PORT",
     "SPIRA_SUBMISSION_ADDR",
     "SPIRA_SUBMISSION_CERT",
@@ -465,7 +466,7 @@ impl Decide {
     }
 
     fn acted(
-        input: &Input<'_, Carry, ()>,
+        input: &Input<'_, Carry, bool>,
         mut next: Carry,
         acts: Vec<Act>,
         held: Option<Vec<Standing>>,
@@ -486,8 +487,32 @@ impl Decide {
         }
     }
 
+    /// With Tailscale off the task asks nothing of the host and publishes nothing but the release
+    /// of a tailnet condition it held while Tailscale was on.
+    fn off(input: &Input<'_, Carry, bool>) -> Decision<Carry> {
+        let mut carry = input.carried.clone();
+        let held: Vec<Standing> = carry
+            .watch
+            .held
+            .iter()
+            .filter(|h| !h.id.starts_with(TAILSCALE))
+            .cloned()
+            .collect();
+        let effects = carry
+            .watch
+            .pass(NAME, held, input.now_ms)
+            .map(Effect::Publish)
+            .into_iter()
+            .collect();
+        Decision {
+            carry,
+            effects,
+            next_wake_ms: None,
+        }
+    }
+
     fn answered(
-        input: &Input<'_, Carry, ()>,
+        input: &Input<'_, Carry, bool>,
         name: &str,
         request: &str,
         body: Option<&str>,
@@ -554,7 +579,7 @@ impl Decide {
 
 impl Decider for Decide {
     type State = Carry;
-    type Config = ();
+    type Config = bool;
 
     const ROWS: &'static [Row] = &[
         Row::Field("state"),
@@ -563,20 +588,24 @@ impl Decider for Decide {
     ];
     const WATCHES: &'static [Watch] = &[Watch::Home(DIR_UNDER_HOME), Watch::System("ufw/ufw.conf")];
 
-    fn min_gap_ms(_: &()) -> u64 {
+    fn min_gap_ms(_: &bool) -> u64 {
         MIN_GAP_MS
     }
 
-    fn configure(values: &Values) -> Result<(), String> {
-        KEYS.iter().try_for_each(|k| values.get(k).map(|_| ()))
+    fn configure(values: &Values) -> Result<bool, String> {
+        KEYS.iter().try_for_each(|k| values.get(k).map(|_| ()))?;
+        values.flag("SPIRA_TAILSCALE")
     }
 
     fn declares(&self) -> &[Ask] {
         &self.asks
     }
 
-    fn decide(&self, input: &Input<'_, Carry, ()>) -> Decision<Carry> {
+    fn decide(&self, input: &Input<'_, Carry, bool>) -> Decision<Carry> {
         let carry = input.carried;
+        if !*input.config {
+            return Self::off(input);
+        }
         let mut decision = match input.event {
             Event::Woke => Decision {
                 carry: carry.clone(),

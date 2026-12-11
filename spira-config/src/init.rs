@@ -506,7 +506,7 @@ mod tests {
         parse_answers(
             concat!(
                 "# a box\ninstance = acc\nid_prefix = sp\nhome_repo = scratch\ndb = b/db\nrun = b/run\nreleases = \"b/rel\"\ncr_tz = UTC\ncr_open_hour = 6\nspira.dolt_data = b/dolt\noperated = 0\n",
-                "spira.metrics_flush_minutes = 60\nspira.gate_target_cap_mib = 81920\n",
+                "spira.metrics_flush_minutes = 60\nspira.gate_target_cap_mib = 81920\nspira.tailscale = true\n",
             ),
         )
         .unwrap()

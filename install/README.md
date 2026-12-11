@@ -94,7 +94,7 @@ order. A failed phase stops the run.
 | 4.4–4.5 | Starts the content reader and the control store. Seeds the statutes once the content store answers, sweeps stale certify locks, and enables lingering so user units run without a login. |
 | 4.7 desired state | Composes the default desired-state document with any fragments. |
 | 4.8 round records | Removes leftover per-repository round record files, refusing while one names a round the store still holds open. |
-| 4.9 funnel mapping | With the `forge.changed` listener configured, maps Tailscale Funnel's `/github` on `spira.forge_hook_funnel_port` to the listener's loopback port. Refuses a port that already serves another handler, since Funnel is per port; warns and continues while tailscale is down. |
+| 4.9 funnel mapping | With `spira.tailscale` true and the `forge.changed` listener configured, maps Tailscale Funnel's `/github` on `spira.forge_hook_funnel_port` to the listener's loopback port. Refuses a port that already serves another handler, since Funnel is per port; warns and continues while tailscale is down. | With `spira.tailscale` false it runs no `tailscale` and says it skipped the phase.
 | 5 hooks | Installs the bead-exclusion hook in the home repository, the session hook, the channel plugin, and alert intake when a glob is configured. |
 | 6 cockpit | Brings the cockpit layout up. |
 | 7 verify | Runs the readiness script and restarts the loom. Not ready gives exit 3. |
