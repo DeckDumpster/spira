@@ -5,7 +5,7 @@
 use deciders::sentinel_call as sc;
 
 use crate::reconcile::{ask, world, World};
-use crate::{OTHER_TASK, PROGRAM};
+use crate::PROGRAM;
 
 const CLAIMS: &str = r#"{"rev":4,"beads":[]}"#;
 
@@ -99,8 +99,8 @@ fn with_the_program_not_running_each_request_fails_naming_it_and_a_request_no_pr
     }
     assert!(!w.run.join("lane-preemptions").exists());
     assert_eq!(spira_config::holds::standing(&w.run).unwrap().len(), 1);
-    let other = format!("{OTHER_TASK}.observe");
-    let ran = ask(&w, &other, "");
+    let other = "store.call";
+    let ran = ask(&w, other, r#"{"argv":["list-duties"]}"#);
     assert!(
         !ran.as_ref().is_err_and(|e| e.contains(PROGRAM)),
         "{other}: {ran:?}"

@@ -35,6 +35,9 @@ use testkit::lc_store::LcStore;
 pub(crate) const PROGRAM: &str = "worker-host";
 const ASK: &str = "sp-ask1";
 pub(crate) const OTHER_TASK: &str = "broker.exec";
+/// The other task's request: one the scheduler-side harness answers itself, so it runs whichever
+/// program is up.
+pub(crate) const OTHER_EFFECT: &str = deciders::broker_exec::RUN;
 
 pub(crate) fn fixture(key: &str) -> String {
     let fixture: toml::Table = spira_config::process::complete_fixture_text()
@@ -119,8 +122,9 @@ impl runtime::facts::FactSource for Listed {
 
 impl runtime::host::EffectRunner for Logged {
     fn run(&self, key: &str, spec: &runtime::EffectSpec) -> Result<String, String> {
-        let said = self
-            .asks(spec)
+        let said = (spec.name == OTHER_EFFECT)
+            .then(|| Ok("{}".to_string()))
+            .or_else(|| self.asks(spec))
             .unwrap_or_else(|| self.effects.run(key, spec));
         self.said
             .lock()
@@ -177,6 +181,57 @@ impl Spawn for Program {
         Ok(Started {
             socket: ours,
             child: Box::new(Running(child)),
+        })
+    }
+}
+
+/// `inner`'s facts, and for the other task one queued work request.
+pub(crate) struct WithQueue(
+    pub(crate) Arc<dyn runtime::facts::FactSource>,
+    std::sync::atomic::AtomicUsize,
+);
+
+/// How many looks at the queue find the request: enough to run after any first failure.
+const QUEUE_LOOKS: usize = 50;
+
+struct Empty;
+
+impl runtime::facts::FactSource for Empty {
+    fn fetch(&self, _: &str, _: &[decider::Ask]) -> Result<decider::Facts, String> {
+        Ok(decider::Facts::default())
+    }
+}
+
+impl WithQueue {
+    pub(crate) fn over(inner: Arc<dyn runtime::facts::FactSource>) -> Self {
+        WithQueue(inner, Default::default())
+    }
+
+    /// For a test whose own task reads no facts.
+    pub(crate) fn alone() -> Self {
+        WithQueue::over(Arc::new(Empty))
+    }
+}
+
+impl runtime::facts::FactSource for WithQueue {
+    fn fetch(&self, task: &str, asks: &[decider::Ask]) -> Result<decider::Facts, String> {
+        if task != OTHER_TASK {
+            return self.0.fetch(task, asks);
+        }
+        let waiting = self.1.fetch_add(1, Ordering::SeqCst) < QUEUE_LOOKS;
+        let queued = if waiting {
+            r#"[{"id":"sp-w1","bound_ms":1000}]"#
+        } else {
+            "[]"
+        };
+        let reads = [
+            (deciders::broker_exec::QUEUED, queued),
+            (deciders::broker_exec::RUNNING, "[]"),
+        ]
+        .map(|(k, v)| (k.to_string(), v.to_string()));
+        Ok(decider::Facts {
+            reads: reads.into(),
+            ..decider::Facts::default()
         })
     }
 }
@@ -251,7 +306,7 @@ fn run_hour(up: bool) -> (Said, bool) {
     let mut engine = Engine::open(journal.clone(), Arc::new(clock.clone()), registrations, 7)
         .expect("the engine opens")
         .with_sweep(60_000, Arc::new(Rev))
-        .with_facts(Arc::new(Listed(logged.clone())));
+        .with_facts(Arc::new(WithQueue::over(Arc::new(Listed(logged.clone())))));
     spira_runtime::start_causes(&mut engine, &settings, 0);
     let mut driver = VirtualDriver::new(engine, clock, logged.clone());
     let until = start + 3_600_000;
@@ -296,7 +351,7 @@ fn with_the_program_not_running_the_check_fails_naming_it_the_ask_stays_open_and
     assert!(
         said[check..]
             .iter()
-            .any(|(n, r)| n == &format!("{OTHER_TASK}.observe") && r.is_ok()),
+            .any(|(n, r)| n == OTHER_EFFECT && r.is_ok()),
         "the other task's row ran after the check failed: {said:#?}"
     );
 }
@@ -313,7 +368,10 @@ struct Kept {
 
 impl runtime::host::EffectRunner for Kept {
     fn run(&self, key: &str, spec: &runtime::EffectSpec) -> Result<String, String> {
-        let said = (self.keep)(spec).unwrap_or_else(|| self.effects.run(key, spec));
+        let said = (spec.name == OTHER_EFFECT)
+            .then(|| Ok("{}".to_string()))
+            .or_else(|| (self.keep)(spec))
+            .unwrap_or_else(|| self.effects.run(key, spec));
         self.said
             .lock()
             .unwrap()
@@ -397,7 +455,7 @@ pub(crate) fn hour_of(
     let mut engine = Engine::open(MemJournal::new(), Arc::new(clock.clone()), registrations, 7)
         .expect("the engine opens")
         .with_sweep(60_000, Arc::new(Rev))
-        .with_facts(facts);
+        .with_facts(Arc::new(WithQueue::over(facts)));
     spira_runtime::start_causes(&mut engine, &settings, 0);
     let mut driver = VirtualDriver::new(engine, clock, kept.clone());
     let until = start + 3_600_000;
@@ -418,5 +476,5 @@ pub(crate) fn hour_of(
 pub(crate) fn other_task_ran_after(said: &Said, from: usize) -> bool {
     said[from..]
         .iter()
-        .any(|(n, r)| n == &format!("{OTHER_TASK}.observe") && r.is_ok())
+        .any(|(n, r)| n == OTHER_EFFECT && r.is_ok())
 }

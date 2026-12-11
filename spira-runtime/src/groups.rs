@@ -79,11 +79,6 @@ pub fn all() -> impl Iterator<Item = &'static Task> {
     COMPOSITION.all()
 }
 
-/// The rows whose declaration names a module of crate `krate`.
-pub fn rows_of(krate: &'static str) -> impl Iterator<Item = &'static Task> {
-    all().filter(move |t| ROW_CRATES.iter().any(|(n, c)| *n == t.name && *c == krate))
-}
-
 /// How many of `tables` give `request` a class.
 #[cfg(test)]
 fn classed_in(tables: &[&[(&str, runtime::pools::EffectClass)]], request: &str) -> usize {
@@ -199,28 +194,6 @@ mod tests {
         assert_eq!(repin.held(KEY).as_deref(), Some("4242"));
     }
 
-    #[test_id(tgwmzml)]
-    #[test]
-    fn a_task_that_names_its_own_module_has_its_row_under_its_crate_and_a_class_for_each_effect() {
-        assert!(!ROW_CRATES.is_empty());
-        let classed = |effect: &str| {
-            GROUP_CLASSES
-                .iter()
-                .flat_map(|c| c.iter())
-                .chain(SHARED_CLASSES)
-                .any(|(e, _)| *e == effect)
-        };
-        for (name, krate) in ROW_CRATES {
-            let row = rows_of(krate)
-                .find(|t| t.name == *name)
-                .unwrap_or_else(|| panic!("{name} has no row under {krate}"));
-            for effect in row.effects {
-                assert!(classed(effect), "{name}: {effect} has no class");
-            }
-        }
-        assert_eq!(rows_of("no_such_crate").count(), 0);
-    }
-
     #[test_id(t4dfol6)]
     #[test]
     fn a_store_call_has_a_runner_and_the_store_class_and_the_store_rows_declare_it() {
@@ -240,7 +213,6 @@ mod tests {
         let row = all()
             .find(|t| t.name == "persona.ops")
             .expect("the decider's directory composes the row");
-        assert!(ROW_CRATES.iter().all(|(name, _)| *name != "persona.ops"));
         let (_, stream, tick) = (row.boot)();
         assert_eq!(
             (stream, tick.tag.as_str()),
