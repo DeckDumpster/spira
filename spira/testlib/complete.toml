@@ -390,6 +390,7 @@ sub_gone_grace_secs = 7
 gate_target_cap_mib = 55555
 gate_deadline = 300
 gate_build_stall = 300
+gate_unit_max_crates = 120
 gate_judge_deadline_secs = 45
 gate_judge_model = "claude-fixture-judge"
 lc_request_ledger_secs = 120
