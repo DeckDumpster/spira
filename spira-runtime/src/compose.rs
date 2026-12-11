@@ -58,7 +58,7 @@ pub struct Hosted {
 type LogAttr = (String, spira_otel::logs::Attr);
 
 /// Holds this process's code in memory and records it, as the start record's `code.*` fields.
-fn hold_code(emit: &dyn Fn(&str, &[(String, spira_otel::logs::Attr)])) -> ports::code_hold::Record {
+fn hold_code(emit: &dyn Fn(&str, &[LogAttr])) -> ports::code_hold::Record {
     let code = ports::code_hold::hold_process();
     let attrs: Vec<(String, spira_otel::logs::Attr)> = code
         .fields()
