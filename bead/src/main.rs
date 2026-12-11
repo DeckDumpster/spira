@@ -4394,19 +4394,28 @@ mod tests {
             serde_json::to_string(notes).unwrap()
         );
         let dir = testkit::TempDir::new("bead-persona-skuld-path");
+        let boundaries = [
+            "\nOpen:",
+            "\n### Draft:",
+            "\n### Amend ",
+            "\nSubmitted: work committed on branch",
+            "\nNo progress (",
+            "\nSteward return overruled by ",
+        ];
+        for b in &boundaries {
+            let text = b.trim_start_matches(['\n', '#', ' ']);
+            let text = text.split(" <").next().unwrap_or(text).trim_end();
+            assert!(paragraph.contains(text), "persona does not name {text}");
+        }
         let cut = |title: &str| {
             let (_, rest) = notes
                 .split_once(&format!("### Draft: {title}\n\n"))
                 .unwrap();
-            let end = [
-                "\nOpen:",
-                "\n### Draft:",
-                "\nSubmitted: work committed on branch",
-            ]
-            .iter()
-            .filter_map(|m| rest.find(m))
-            .min()
-            .unwrap_or(rest.len());
+            let end = boundaries
+                .iter()
+                .filter_map(|m| rest.find(m))
+                .min()
+                .unwrap_or(rest.len());
             rest[..end].trim().to_string()
         };
         let body_file = |name: &str, body: String| {
