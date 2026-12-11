@@ -45,36 +45,45 @@ pub trait Menders {
 pub fn parse_rows(json: &str) -> Result<Vec<Row>, String> {
     let v: Vec<Value> =
         serde_json::from_str(json).map_err(|e| format!("mending list: unparsed reply: {e}"))?;
-    Ok(v.iter()
-        .filter_map(|r| {
-            Some(Row {
-                pass: u32::try_from(r.get("pass")?.as_u64()?).ok()?,
-                suite: r.get("suite")?.as_str()?.to_string(),
-                state: r.get("state")?.as_str()?.to_string(),
-                deadline: r.get("deadline").and_then(Value::as_i64),
-                diagnosis: r
-                    .get("diagnosis")
-                    .and_then(Value::as_str)
-                    .unwrap_or("")
-                    .to_string(),
-                returned: r
-                    .get("returned")
-                    .and_then(Value::as_array)
-                    .map(|a| {
-                        a.iter()
-                            .filter_map(|m| m.as_str().map(String::from))
-                            .collect()
-                    })
-                    .unwrap_or_default(),
-                picked_at: r.get("picked_at").and_then(Value::as_i64),
-                failed_at: r.get("failed_at").and_then(Value::as_i64),
-                expired: r.get("expired").and_then(Value::as_bool).unwrap_or(false),
-                provisional: r
-                    .get("provisional")
-                    .and_then(|p| serde_json::from_value(p.clone()).ok()),
+    v.iter().filter_map(row_of).collect()
+}
+
+fn row_of(r: &Value) -> Option<Result<Row, String>> {
+    let provisional = match r.get("provisional") {
+        None | Some(Value::Null) => None,
+        Some(p) => match serde_json::from_value(p.clone()) {
+            Ok(p) => Some(p),
+            Err(e) => {
+                return Some(Err(format!(
+                    "mending list: unparsed provisional verdict: {e}"
+                )))
+            }
+        },
+    };
+    Some(Ok(Row {
+        pass: u32::try_from(r.get("pass")?.as_u64()?).ok()?,
+        suite: r.get("suite")?.as_str()?.to_string(),
+        state: r.get("state")?.as_str()?.to_string(),
+        deadline: r.get("deadline").and_then(Value::as_i64),
+        diagnosis: r
+            .get("diagnosis")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_string(),
+        returned: r
+            .get("returned")
+            .and_then(Value::as_array)
+            .map(|a| {
+                a.iter()
+                    .filter_map(|m| m.as_str().map(String::from))
+                    .collect()
             })
-        })
-        .collect())
+            .unwrap_or_default(),
+        picked_at: r.get("picked_at").and_then(Value::as_i64),
+        failed_at: r.get("failed_at").and_then(Value::as_i64),
+        expired: r.get("expired").and_then(Value::as_bool).unwrap_or(false),
+        provisional,
+    }))
 }
 
 fn live(r: &Row) -> bool {
@@ -518,5 +527,13 @@ mod tests {
             })
         );
         assert!(matches!(said[2].lapse, Some(Lapse::Expired { .. })));
+    }
+
+    #[test_id(tpr0v1d)]
+    #[test]
+    fn a_provisional_verdict_that_cannot_be_read_is_an_error_not_an_unjudged_expiry() {
+        let planted =
+            r#"[{"pass":1,"suite":"s","state":"FLAKY","expired":true,"provisional":"Sleepy"}]"#;
+        assert!(parse_rows(planted).unwrap_err().contains("provisional"));
     }
 }

@@ -572,10 +572,7 @@ fn a_dwarf_may_not_create_a_worktree_by_subagent_or_tool_and_is_told_the_exit() 
     ] {
         let (rc, out) = feed(tool, input);
         assert!(rc == 0 && blocked(&out), "{tool} not refused: {out}");
-        assert!(
-            out.contains("work split") && out.contains("without isolation"),
-            "{out}"
-        );
+        assert!(out.contains("work split") && out.contains("without isolation"), "{out}");
     }
     let (rc, out) = feed("Agent", serde_json::json!({"prompt": "x"}));
     assert!(rc == 0 && !blocked(&out), "{out}");

@@ -12,12 +12,12 @@ mod backup_age;
 mod bead_sweep;
 mod flow_watch;
 mod hold_sweep;
+mod overrides;
+mod writer_grants;
 mod intake;
 mod off_box;
-mod overrides;
 mod reconcile;
 mod sentinel_call;
-mod writer_grants;
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};

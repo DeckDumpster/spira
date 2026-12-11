@@ -2102,6 +2102,24 @@ mod tests {
         nobody_leaves(&ops);
     }
 
+    #[test_id(tkor1us)]
+    #[test]
+    fn a_commit_an_expired_mender_left_beats_its_provisional_flaky_too() {
+        let mut f = Fake::of(vec![red(&["test-a.sh"])]);
+        let mut ops = Ops {
+            expired: vec!["test-a.sh"],
+            moved_branches: [("m2".to_string(), "m2-late-mend".to_string())].into(),
+            ..Ops::saying("test-a.sh", settled(Outcome::Flaky, "flaky", &[]))
+        };
+        let end = run(&mut f, &mut ops, three());
+        assert!(ops.disabled.is_empty(), "{:?}", ops.disabled);
+        assert_eq!(
+            ops.rebuilt[0][1],
+            ("m2".to_string(), "m2-late-mend".to_string())
+        );
+        assert_eq!(landed(&end), ["m1", "m2", "m3"]);
+    }
+
     #[test_id(tq4m7wd)]
     #[test]
     fn a_red_whose_mender_row_nobody_picked_up_ends_the_round_naming_the_pickup_and_why() {

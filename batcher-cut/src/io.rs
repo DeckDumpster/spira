@@ -3415,10 +3415,7 @@ pub fn red_named(run: &Path, batch: &str, suites: &[String]) -> String {
 pub fn probe_reruns(
     run: &Path,
     batch: &str,
-) -> Vec<(
-    lifecycle::mending::ProbeRequest,
-    lifecycle::mending::ProbeAnswer,
-)> {
+) -> Vec<(lifecycle::mending::ProbeRequest, lifecycle::mending::ProbeAnswer)> {
     let Ok(entries) = fs::read_dir(run.join("rounds").join(format!("{batch}.probes"))) else {
         return Vec::new();
     };
@@ -3431,8 +3428,7 @@ pub fn probe_reruns(
     asked
         .into_iter()
         .filter_map(|req| {
-            let asked =
-                lifecycle::mending::ProbeRequest::from_json(&fs::read_to_string(&req).ok()?)?;
+            let asked = lifecycle::mending::ProbeRequest::from_json(&fs::read_to_string(&req).ok()?)?;
             let answer = lifecycle::mending::ProbeAnswer::from_json(
                 &fs::read_to_string(req.with_extension("ans")).ok()?,
             )
@@ -4851,8 +4847,7 @@ pub fn round_certifiable(env: &Env, repo: &Repo, batch: &str) -> Result<(), Stri
 /// corpus or the tree's declaration, certify them. A policy that cannot be read governs too, so no
 /// other certification stands in for it.
 pub fn policy_governs(repo: &Repo) -> bool {
-    spira_config::check_policy::read(&repo.name)
-        .map_or(true, |p| p.is_some_and(|p| p.governs_rounds()))
+    spira_config::check_policy::read(&repo.name).map_or(true, |p| p.is_some_and(|p| p.governs_rounds()))
 }
 
 /// Why a green round's evidence is not a pass of the registered round checks in force, or `None`
@@ -4886,9 +4881,7 @@ pub fn round_evidence_stale(env: &Env, repo: &Repo, round: &OpenRound) -> Option
         .filter(|c| c.source == gate::cert::Source::Round);
     match cert {
         Some(c) => gate::cert::round_evidence_gap(&policy, &c),
-        None => Some(format!(
-            "no pass of the registered round checks is recorded for tree {tree}"
-        )),
+        None => Some(format!("no pass of the registered round checks is recorded for tree {tree}")),
     }
 }
 

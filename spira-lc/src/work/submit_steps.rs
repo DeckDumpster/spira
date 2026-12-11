@@ -337,15 +337,13 @@ pub(super) fn apply(
     if let Some(c) = checkout {
         match base_of(c) {
             Ok(base) if base == prep.base => {}
-            Ok(base) => {
-                return Outcome::invalidated(
-                    "base",
-                    format!(
+            Ok(base) => return Outcome::invalidated(
+                "base",
+                format!(
                     "the landing ref {} is at {base}, not the {} preparation judged; prepare again",
                     c.landref, prep.base
                 ),
-                )
-            }
+            ),
             Err(e) => return Outcome::unavailable(format!("cannot tell: {e}")),
         }
     }

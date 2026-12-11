@@ -1,14 +1,12 @@
 //! One effect, run whole: the runner each task ran in the scheduler, with the store calls and
 //! in-runner refusals it made there.
 
-use deciders::{
-    duties, incident_file, intake_filings, trigger_groom, trigger_mimir, trigger_warden,
-};
 use runtime::ports::Clock;
 use runtime::units;
+use deciders::{duties, incident_file, intake_filings, trigger_groom, trigger_mimir, trigger_warden};
 
-use crate::acts;
 use crate::persona_ops;
+use crate::acts;
 use crate::sentinel_call;
 use tasks_watch::broker_exec;
 
@@ -222,8 +220,8 @@ pub const TABLE: &[(&str, Runner)] = &[
         crate::incident_file::run(&env.lc_socket, input)
     }),
     (duties::RELEASE, |env, input| {
-        let ask: duties::ReleaseAsk = serde_json::from_str(input)
-            .map_err(|e| format!("{}: bad input: {e}", duties::RELEASE))?;
+        let ask: duties::ReleaseAsk =
+            serde_json::from_str(input).map_err(|e| format!("{}: bad input: {e}", duties::RELEASE))?;
         let repo = spira_config::repos::root_in_map(&env.repo_map, &env.home_repo)?;
         crate::duties_release::release(
             &ask,
@@ -268,9 +266,9 @@ mod tests {
     use std::path::{Path, PathBuf};
     use std::sync::{Arc, Mutex};
 
-    use crate::attempts::Attempts;
     use runtime::units::{UnitFacts, UnitHandle, UnitProps, UnitSpec, Units};
     use sentinel_call::{Calling, Capacity};
+    use crate::attempts::Attempts;
 
     use super::*;
 

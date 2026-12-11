@@ -118,6 +118,7 @@ fn file_on(
     )
 }
 
+
 #[cfg(test)]
 mod tests {
     use std::sync::{Arc, Mutex};
@@ -168,10 +169,7 @@ mod tests {
     const OPEN_ONE: &str = r#"[{"id":"sp-open"}]"#;
     const READY_ONE: &str = r#"[{"bead_id":"sp-open","state":"READY"}]"#;
 
-    fn refused(
-        store: Store,
-        guard: fn(&Result<u64, String>) -> Result<(), String>,
-    ) -> (String, usize) {
+    fn refused(store: Store, guard: fn(&Result<u64, String>) -> Result<(), String>) -> (String, usize) {
         let store = Arc::new(store);
         let lc = LcClient::over(store.clone(), true);
         let why = file_on(&lc, &filing(), guard).unwrap_err();
@@ -187,15 +185,10 @@ mod tests {
 
     #[test_id(ttdkmh6)]
     #[test]
-    fn a_trigger_whose_open_item_appeared_after_its_decision_files_nothing_whichever_trigger_files()
-    {
+    fn a_trigger_whose_open_item_appeared_after_its_decision_files_nothing_whichever_trigger_files() {
         for guard in [guard as fn(&_) -> _, warden_guard] {
             let (why, creates) = refused(
-                Store {
-                    beads: OPEN_ONE,
-                    live: READY_ONE,
-                    calls: Mutex::default(),
-                },
+                Store { beads: OPEN_ONE, live: READY_ONE, calls: Mutex::default() },
                 guard,
             );
             assert!(why.contains("already open"), "{why}");
@@ -207,11 +200,7 @@ mod tests {
     #[test]
     fn a_recount_that_cannot_be_read_files_nothing() {
         let (why, creates) = refused(
-            Store {
-                beads: "not json",
-                live: "[]",
-                calls: Mutex::default(),
-            },
+            Store { beads: "not json", live: "[]", calls: Mutex::default() },
             guard,
         );
         assert!(why.contains("cannot count open triggers"), "{why}");
@@ -223,8 +212,6 @@ mod tests {
     fn only_a_readable_zero_passes_the_guard_and_the_wardens_names_its_sweep() {
         assert_eq!(guard(&Ok(0)), Ok(()));
         assert!(guard(&Ok(1)).is_err() && guard(&Err("x".into())).is_err());
-        assert!(warden_guard(&Ok(2))
-            .unwrap_err()
-            .contains("a sweep is open or unreadable"));
+        assert!(warden_guard(&Ok(2)).unwrap_err().contains("a sweep is open or unreadable"));
     }
 }

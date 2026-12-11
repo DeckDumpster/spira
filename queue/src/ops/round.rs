@@ -4348,9 +4348,9 @@ fn check_verdicts(
 ) -> (Vec<String>, Vec<String>) {
     let (mut reds, mut unjudged) = (Vec::new(), Vec::new());
     for check in &p.round_check {
-        let status = fs::read_to_string(results.join(
-            spira_config::check_policy::RoundRun::result_file(&check.name),
-        ))
+        let status = fs::read_to_string(
+            results.join(spira_config::check_policy::RoundRun::result_file(&check.name)),
+        )
         .ok()
         .and_then(|t| t.split_whitespace().next().map(str::to_string));
         match status.as_deref() {
@@ -4569,18 +4569,9 @@ fn native_round_pass(
             pass_verdict_event(w, batch, &Verdict::Incomplete(&bounded_text(&why)), false),
         );
         let shown = tail(&format!("{}{}", out.out, out.err), 40);
-        w.err(format!(
-            "queue {label}: {why}; the round is not judged\n{shown}"
-        ));
+        w.err(format!("queue {label}: {why}; the round is not judged\n{shown}"));
         say_fault(w, &why);
-        return Err(faulted_pass(
-            w,
-            by,
-            label,
-            c,
-            batch,
-            &format!("{why}\n{shown}"),
-        ));
+        return Err(faulted_pass(w, by, label, c, batch, &format!("{why}\n{shown}")));
     }
     let record = p.round_check_record();
     Ok(Native {
@@ -4827,15 +4818,7 @@ fn certify_pass_run(
                     .then(|| gate::own::ci_entry(&wt))
                     .flatten();
                 let (now, _) = executor_inputs(
-                    w,
-                    c,
-                    &kv,
-                    batch,
-                    &head,
-                    context,
-                    host_only,
-                    None,
-                    ci.as_ref(),
+                    w, c, &kv, batch, &head, context, host_only, None, ci.as_ref(),
                 );
                 if let Some(why) = round_exec::stale_evidence(&kv, &now) {
                     w.err(format!("queue {label}: {why} — refused"));
@@ -4948,15 +4931,7 @@ fn certify_pass_run(
             if let (Some(context), Some((Plan::Fresh { id, ends }, deny))) = (&context, exec_plan) {
                 let only = rerun.as_ref().map(|(step, _)| step.as_str());
                 let (inputs, _) = executor_inputs(
-                    w,
-                    c,
-                    &kv,
-                    batch,
-                    &head,
-                    context,
-                    host_only,
-                    only,
-                    ci_decl.as_ref(),
+                    w, c, &kv, batch, &head, context, host_only, only, ci_decl.as_ref(),
                 );
                 round_exec::record(&mut kv, &id, &inputs, ends.is_some());
                 exec = Some((id, ends, Some(deny)));
@@ -4986,10 +4961,7 @@ fn certify_pass_run(
                 }
                 if ended.held {
                     if let Err(e) = w.scripts.end_executor_pass(&c.r.name, &ended.id, false) {
-                        w.err(format!(
-                            "queue {label}: pass {} could not be ended on the executor: {e}",
-                            ended.id
-                        ));
+                        w.err(format!("queue {label}: pass {} could not be ended on the executor: {e}", ended.id));
                     }
                 }
             }
@@ -5618,7 +5590,8 @@ fn finish_green(
     policy: &PolicyRead,
     earned: Option<&PolicyPass>,
 ) -> i32 {
-    let tree = match write_round_certificate(w, label, c, path, batch, head, who, policy, earned) {
+    let tree = match write_round_certificate(w, label, c, path, batch, head, who, policy, earned)
+    {
         Ok(t) => t,
         Err(rc) => return rc,
     };

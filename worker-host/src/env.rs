@@ -1,9 +1,9 @@
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
-use crate::sentinel_call::{Calling, ProcessCalling};
 use runtime::ports::Proc;
 use runtime::units::Units;
+use crate::sentinel_call::{Calling, ProcessCalling};
 
 /// Runs the work request `id` to its bound: its exit code and what it printed.
 pub type Exec = Box<dyn Fn(&str, u64) -> (i32, String) + Send + Sync>;

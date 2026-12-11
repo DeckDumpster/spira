@@ -6,17 +6,17 @@
 #[macro_use]
 extern crate spira_test_id;
 
+pub mod cr_cadence;
 pub mod alert;
 pub mod answers;
 pub mod cockpit_ensure;
 pub mod concierge_ensure;
-pub mod cr_cadence;
 pub mod env;
 pub mod incident_probe;
 pub mod mail;
-pub mod mail_wake;
 pub mod margin_comments;
 pub mod review_topics;
+pub mod mail_wake;
 pub mod run;
 pub mod submission_provision;
 pub mod throughput;

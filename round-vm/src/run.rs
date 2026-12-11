@@ -4720,10 +4720,7 @@ fn on_vm_run(
         });
         let _ = fs::remove_dir_all(&staged);
         if let Err(e) = pushed {
-            eprintln!(
-                "round-vm run: the round checks' fixtures did not reach VM {}: {e}",
-                vm.handle
-            );
+            eprintln!("round-vm run: the round checks' fixtures did not reach VM {}: {e}", vm.handle);
             progress.marks().lose("a fixture did not reach the VM");
             progress.finish(&results_dir, 2);
             return 2;
