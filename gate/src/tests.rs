@@ -11177,7 +11177,7 @@ fn a_red_trial_publishes_its_result_and_its_red_test() {
 
     assert_eq!(
         published(&f, "gate/spira/sp-a"),
-        serde_json::json!({"status": "FAIL", "rc": 1, "reason": "branch-red", "over_cap": false, "killed_by": null})
+        serde_json::json!({"status": "FAIL", "rc": 1, "reason": "branch-red", "over_cap": false, "killed_by": null, "recording": {"outcome": "applied", "tip": "spira/sp-a"}})
     );
     let red = published(&f, "test/t0aaaaa/red");
     assert_eq!(
