@@ -1,5 +1,5 @@
 //! The loop world: the service's own registrations (`spira_runtime::registrations`, every row of
-//! `groups::all()`) on the `VirtualDriver` under virtual time, every effect answered by a double
+//! `tasks::all()`) on the `VirtualDriver` under virtual time, every effect answered by a double
 //! (ruling D6 of the scheduler consolidation design). The dwarf sessions and the round's legs are
 //! units on the simulator's manager (`ScriptedUnits`); their ends reach the owning task's stream
 //! through the service's own `unit.ran` source. Every other effect answers the quiet world
@@ -39,7 +39,7 @@ use runtime_host::composition::Composition;
 use serde::Deserialize;
 use sim::doubles::Doubles;
 use spira_claim::rank::{self, EpicLookup, Grouping, ReadyRow};
-use spira_runtime::{groups, registrations, Effects, Settings};
+use spira_runtime::{registrations, tasks, Effects, Settings};
 
 pub const REPO: &str = "spira";
 pub const RUNE: &str = "builder";
@@ -1712,7 +1712,7 @@ pub fn on(d: Doubles, w: &Arc<World>, name: &str, f: WorldDouble) -> Doubles {
 /// The quiet world of the service: every effect a composed row declares or runs, shared ones
 /// included, answers `{}`.
 pub fn quiet_service() -> Doubles {
-    quiet_composition(&spira_runtime::groups::COMPOSITION)
+    quiet_composition(&spira_runtime::tasks::COMPOSITION)
 }
 
 fn quiet_composition(c: &Composition<Settings, Effects>) -> Doubles {
@@ -2045,7 +2045,7 @@ pub fn run_with_fixtures(
     let journal: Arc<dyn Journal> = MemJournal::new();
     let facts = Arc::new(WorldFacts::new(world.clone(), journal.clone()));
     let mut regs = registrations(&settings);
-    let mut boots: BTreeMap<String, (String, runtime::EventKind)> = groups::all()
+    let mut boots: BTreeMap<String, (String, runtime::EventKind)> = tasks::all()
         .map(|t| {
             let (_, stream, kind) = (t.boot)();
             (t.name.to_string(), (stream.to_string(), kind))
@@ -2490,7 +2490,6 @@ mod quiet_service_tests {
         keys: &[],
         build: |_| panic!("not built"),
     }];
-    static GROUPS: &[&[Task<Settings, Effects>]] = &[ROWS];
     static SHARED_ROUTES: &[(&str, task_kernel::Runner<Effects>)] = &[(SHARED, run_runner)];
 
     fn ask(d: &Doubles, name: &str) -> Result<String, String> {
@@ -2511,7 +2510,7 @@ mod quiet_service_tests {
     fn a_composed_fixture_rows_effects_and_shared_routes_answer_empty_and_any_other_name_is_refused(
     ) {
         let c: Composition<Settings, Effects> = Composition {
-            groups: GROUPS,
+            rows: ROWS,
             shared: SHARED_ROUTES,
             signal_effects: &[],
             classes: &[],
@@ -2536,7 +2535,7 @@ mod quiet_service_tests {
     #[test]
     fn the_service_quiet_world_answers_every_effect_its_composed_rows_declare_or_route() {
         let d = quiet_service();
-        let c = &spira_runtime::groups::COMPOSITION;
+        let c = &spira_runtime::tasks::COMPOSITION;
         let names: Vec<&str> = c
             .all()
             .flat_map(|t| t.effects.iter().copied())

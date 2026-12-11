@@ -7,7 +7,7 @@ use runtime_host::HostSettings;
 use spira_config::process::cfg;
 use task_kernel::world::World;
 
-use crate::groups::COMPOSITION;
+use crate::tasks::COMPOSITION;
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Settings {
@@ -94,7 +94,7 @@ fn positive<T: std::str::FromStr + PartialOrd + Default>(
 
 impl Settings {
     /// The keys the service reads for what its tasks share (the world, the forge); the host's own
-    /// are `HostSettings::KEYS`, and a task's own are on its row in `groups::all()`.
+    /// are `HostSettings::KEYS`, and a task's own are on its row in `tasks::all()`.
     pub const SERVICE_KEYS: &'static [&'static str] = &[
         "SPIRA_RUNTIME_HEARTBEAT_URL",
         "SPIRA_RUNTIME_HEARTBEAT_SECS",

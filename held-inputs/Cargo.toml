@@ -1,0 +1,21 @@
+[package]
+name = "held-inputs"
+license.workspace = true
+version = "0.1.0"
+edition = "2021"
+publish = false
+autotests = false
+description = "held-inputs — a key cheap to take over what an answer read (stats, listings, ref metadata, counters of what was heard), so an answer stands while its key is unmoved."
+
+[features]
+integration = ["runtime/integration", "spira-config/integration", "spira-test-id/integration", "store-view/integration", "testkit/integration"]
+
+[dependencies]
+runtime = { path = "../runtime" }
+spira-config = { path = "../spira-config" }
+store-view = { path = "../store-view" }
+
+[dev-dependencies]
+libc = "0.2"
+spira-test-id = { path = "../spira-test-id" }
+testkit = { path = "../testkit" }

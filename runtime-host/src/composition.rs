@@ -29,18 +29,18 @@ pub type StoreViews = (
     PathBuf,
 );
 
-/// Every group's rows with what the host cannot read from a row: the effects several rows share,
-/// each effect's class, and the hooks the groups hand it.
+/// Every decider's row with what the host cannot read from a row: the effects several rows share,
+/// each effect's class, and the hooks the host hands it.
 pub struct Composition<S: 'static, E: 'static> {
-    /// Every group's rows, in boot order.
-    pub groups: &'static [&'static [Task<S, E>]],
+    /// Every row, in boot order.
+    pub rows: &'static [Task<S, E>],
     /// Effects more than one task emits, each with its runner.
     pub shared: &'static [(&'static str, Runner<E>)],
     /// Shared effects that run through a halt whichever task asks for them.
     pub signal_effects: &'static [&'static str],
-    /// The class of each effect, by group; a name no group lists runs under `Host`.
-    pub classes: &'static [&'static [(&'static str, EffectClass)]],
-    /// The class of the effects no single group owns.
+    /// The class of each effect a row's requests run in; a name nothing lists runs under `Host`.
+    pub classes: &'static [(&'static str, EffectClass)],
+    /// The class of the effects no single row owns.
     pub shared_classes: &'static [(&'static str, EffectClass)],
     /// Every task the release declares, with its default mode.
     pub declared: &'static [crate::modes::Declared],
@@ -48,7 +48,7 @@ pub struct Composition<S: 'static, E: 'static> {
     pub extra_forge_kinds: fn(&S) -> BTreeSet<runtime::ForgeKind>,
     /// The registered name of the `unit.ran` source.
     pub unit_ran: &'static str,
-    /// Why a re-pin of `key` must wait, when a group is mid-act on it.
+    /// Why a re-pin of `key` must wait, when a decider is mid-act on it.
     pub repin_hold: fn(&Engine, &str) -> Option<&'static str>,
     pub routes: OnceLock<BTreeMap<&'static str, Runner<E>>>,
 }
@@ -69,12 +69,12 @@ pub struct EngineEdges {
 
 impl<S: Pinned, E: 'static> Composition<S, E> {
     pub fn all(&self) -> impl Iterator<Item = &'static Task<S, E>> {
-        self.groups.iter().flat_map(|g| g.iter())
+        self.rows.iter()
     }
 
-    /// Every task of the composed groups, in boot order, each in its effective mode,
+    /// Every task, in boot order, each in its effective mode,
     /// on its row's plane, with its row's signal effects and the shared ones let through a halt.
-    /// The settings' constructor refuses a declared task no group has a row for, and a row nothing declares.
+    /// The settings' constructor refuses a declared task no row exists for, and a row nothing declares.
     pub fn registrations(&self, s: &S) -> Vec<Registration> {
         let mut regs = crate::modes::apply(
             self.all().map(|t| self.registration(t, s)).collect(),
@@ -220,12 +220,11 @@ impl<S: Pinned, E: 'static> Composition<S, E> {
         }
     }
 
-    /// The class `spec` runs under. A name no group lists has no runner either; it runs, and
+    /// The class `spec` runs under. A name no row lists has no runner either; it runs, and
     /// fails at once, under Host.
     pub fn class(&self, spec: &EffectSpec) -> EffectClass {
         self.classes
             .iter()
-            .flat_map(|c| c.iter())
             .chain(self.shared_classes)
             .find(|(name, _)| *name == spec.name)
             .map_or(EffectClass::Host, |(_, class)| *class)

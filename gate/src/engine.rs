@@ -2179,6 +2179,10 @@ impl<'w, W: World> Trial<'w, W> {
                 return v(NOVERDICT, "cache-wait", format!(
                     "gate: {name}'s suites trial waited for the repository's warm cache, which a host round held past the wait's bound; it judged nothing and {br} was not judged.\ngate: the runner's output below names the holder.\ngate: command: {cmd}\n{out}"));
             }
+            if let Some((fence, cause)) = parse::fence_could_not_run(&out) {
+                return v(NOVERDICT, "harness-fault", format!(
+                    "gate: the {fence} fence could not run — {cause}\ngate: this is the host, not a fault in {br}; it judged nothing.\ngate: command: {cmd}\n{out}"));
+            }
             return v(NOVERDICT, "harness-fault", format!(
                 "gate: {name}'s own gate reported a harness fault (exit {NOVERDICT}) — container or install failed.\ngate: command: {cmd}\n{out}"));
         }

@@ -285,6 +285,19 @@ pub fn bash_paths(cmd: &str) -> Vec<String> {
     out
 }
 
+/// A fence's own refusal `<fence>: could not run: <cause>`, the last one printed: what it is
+/// and why the host, not the tree, stopped it.
+pub fn fence_could_not_run(out: &str) -> Option<(String, String)> {
+    out.lines().rev().find_map(|l| {
+        let (fence, cause) = l.trim().split_once(": could not run: ")?;
+        let named = !fence.is_empty()
+            && fence
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_');
+        named.then(|| (fence.to_string(), cause.trim().to_string()))
+    })
+}
+
 /// The last `batch: harness fault — container died mid-batch (<detail>)` detail, if any.
 pub fn harness_fault_detail(out: &str) -> Option<String> {
     const MARK: &str = "batch: harness fault — container died mid-batch (";
@@ -855,6 +868,22 @@ mod tests {
             "{d}"
         );
         assert_eq!(fault_detail("gate: command: x"), "");
+    }
+
+    #[test_id(t5lcw2r)]
+    #[test]
+    fn a_fences_could_not_run_line_names_the_fence_and_the_cause_and_a_sentence_is_no_fence() {
+        let out =
+            "x\nmetrics-ready: could not run: podman has no image\nmetrics-ready: another cause\n";
+        assert_eq!(
+            fence_could_not_run(out),
+            Some(("metrics-ready".into(), "podman has no image".into()))
+        );
+        assert_eq!(
+            fence_could_not_run("the fence said: could not run: here"),
+            None
+        );
+        assert_eq!(fence_could_not_run("nothing"), None);
     }
 
     #[test_id(t95tvs6)]

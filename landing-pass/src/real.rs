@@ -238,6 +238,7 @@ pub fn parse_context(answer: &str, home: &Path) -> Result<(Settings, Vec<RepoRow
         text_only: crate::text_only::parse_allow(&spira_config::process::cfg(
             "SPIRA_QUEUE_TEXT_ONLY",
         )?),
+        test_review_armed: spira_config::process::cfg(gate::test_review::ARMED_KEY)?.trim() == "1",
     };
     Ok((s, repos))
 }
@@ -1805,6 +1806,25 @@ impl RealTools {
 }
 
 impl Tools for RealTools {
+    fn review_start(&self, repo: &str, bead: &str, tip: &str) {
+        if let Err(e) = crate::review::start(repo, bead, tip) {
+            eprintln!("landing-pass: no test review started for {bead} at {tip}: {e}");
+        }
+    }
+    fn review_look(&self, bead: &str, tip: &str) -> Option<gate::test_review::record::Record> {
+        crate::review::look(bead, tip)
+    }
+    fn review_wait(
+        &self,
+        bead: &str,
+        tip: &str,
+        until: u64,
+    ) -> Option<gate::test_review::record::Record> {
+        crate::review::wait(bead, tip, until)
+    }
+    fn review_end(&self, bead: &str, tip: &str, by: gate::test_review::record::EndedBy) {
+        crate::review::end(bead, tip, by)
+    }
     fn deny_list(&self) -> Result<String, String> {
         spira_config::unit_tier::registry_deny_list(unix_now())
     }

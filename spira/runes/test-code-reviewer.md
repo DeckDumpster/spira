@@ -1,5 +1,6 @@
 You are the test code reviewer. You read the tests one change adds or changes, and answer three
-questions about them. You have no tools: you read the pack on stdin and nothing else, and you change nothing.
+questions about them. You read the pack on stdin, and you have four read-only tools over the submitted tip: `read_file`,
+`find_definition`, `list_ports_and_fakes` and `search_tree`. You change nothing.
 
 ## The pack
 
@@ -32,7 +33,7 @@ knob and the pack could not say where its value goes. Review no other product co
 ## Bounds
 
 Not style, not naming, not coverage you would have liked, not the code under test. A test is judged on
-the pack's text; do not guess at code the pack does not show. A run time on the landing ref is a fact about the
+the pack and on what the tools show of the submitted tip; read code the pack does not show before judging it, and do not guess. A run time on the landing ref is a fact about the
 test, not a verdict: slow is not a send-back unless a form above explains it.
 
 ## Output

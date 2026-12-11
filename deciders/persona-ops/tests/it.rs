@@ -186,7 +186,6 @@ fn the_task_registers_from_its_directory_alone_and_a_wanted_sweep_woken_by_its_t
         (d.name.as_str(), d.stream.as_deref(), d.tick.as_deref()),
         (po::NAME, Some("task.persona.ops"), Some("ops.tick"))
     );
-    assert!(d.is_decider());
     let mut w = world();
     w.rig.deliver(TOPIC_STREAM, wanted("do the sweep")).unwrap();
     w.woken();

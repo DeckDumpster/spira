@@ -144,7 +144,7 @@ fn the_row_is_composed_from_the_directory_alone_and_a_cause_it_declares_wakes_it
 ) {
     let d = declared();
     assert!(
-        d.is_decider() && d.wakes == ["lifecycle/", "planning/"],
+        d.wakes == ["lifecycle/", "planning/"],
         "{d:?}"
     );
     assert_eq!(d.stream_name(), "task.landing");

@@ -124,7 +124,7 @@ fn a_tick_over_an_open_round_holding_a_gate_red_member_reads_the_store_only_as_d
 ) {
     let store = serving_a_round_holding_a_gate_red_member();
     let settings = crate::settings();
-    let row = spira_runtime::groups::all()
+    let row = spira_runtime::tasks::all()
         .find(|t| t.name == bl::NAME)
         .expect("the service composes batcher.local");
     let (_, stream, tick) = (row.boot)();

@@ -10,7 +10,6 @@
 extern crate spira_test_id;
 pub use reconciler_pure::{alert, core};
 pub mod clock;
-pub mod decision;
 pub mod effect;
 pub mod io;
 pub mod lc;

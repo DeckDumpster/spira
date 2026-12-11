@@ -36,7 +36,7 @@ path = "src/main.rs"
 test = false
 
 [features]
-integration = ["ports/integration", "state-store-sqlite/integration", "cockpit-collect/integration", "cockpit-ops/integration", "incident/integration", "install/integration", "mail/integration", "round-vm/integration", "runtime/integration", "sentinel/integration", "spira-config/integration", "spira-store/integration", "store-view/integration", "spira-otel/integration", "system-paths/integration", "tsd/integration", "spira-pub/integration", "spira-sub/integration", "duty/integration", "task-kernel/integration", "runtime-host/integration", "runtime-watchers/integration", "spira-test-id/integration", "testkit/integration", "task-declaration/integration", "deciders/integration", "decider/integration", "watchtower/integration"]
+integration = ["ports/integration", "state-store-sqlite/integration", "held-inputs/integration", "mail/integration", "runtime/integration", "spira-config/integration", "spira-store/integration", "store-view/integration", "spira-otel/integration", "system-paths/integration", "tsd/integration", "spira-pub/integration", "spira-sub/integration", "task-kernel/integration", "runtime-host/integration", "runtime-watchers/integration", "spira-test-id/integration", "testkit/integration", "task-declaration/integration", "deciders/integration", "decider/integration", "pressure-topic/integration"]
 
 [build-dependencies]
 task-declaration = { path = "../task-declaration" }
@@ -51,26 +51,20 @@ state-store-sqlite = { path = "../state-store-sqlite" }
 ports = { path = "../ports" }
 system-paths = { path = "../system-paths" }
 spira-pub = { path = "../spira-pub" }
-watchtower = { path = "../watchtower" }
-spira-sub = { path = "../spira-sub" }
-duty = { path = "../duty" }
-install = { path = "../install" }
+pressure-topic = { path = "../pressure-topic" }
 mail = { path = "../mail" }
-cockpit-collect = { path = "../cockpit-collect" }
-cockpit-ops = { path = "../cockpit/ops" }
-sentinel = { path = "../sentinel" }
+held-inputs = { path = "../held-inputs" }
 runtime = { path = "../runtime" }
 spira-config = { path = "../spira-config" }
 spira-store = { path = "../spira-store" }
 spira-otel = { path = "../spira-otel" }
-tsd = { path = "../tsd" }
-round-vm = { path = "../round-vm" }
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["preserve_order"] }
 tokio = { version = "1", features = ["fs", "io-util", "macros", "net", "process", "rt", "rt-multi-thread", "signal", "sync", "test-util", "time"] }
-incident = { path = "../incident" }
 
 [dev-dependencies]
+spira-sub = { path = "../spira-sub" }
+tsd = { path = "../tsd" }
 decider = { path = "../decider" }
 spira-test-id = { path = "../spira-test-id" }
 store-view = { path = "../store-view" }

@@ -120,11 +120,15 @@ pub const HARNESS_NO_PROGRESS_NOTE: &str = "No progress (";
 /// The start of the note an overrule writes, on a request whose drafts it must not move.
 pub const HARNESS_OVERRULE_NOTE: &str = "Steward return overruled by ";
 
+/// The start of the note `bead.sh decline-draft` writes; a draft before it ends there.
+pub const DECLINE_NOTE_PREFIX: &str = "Draft declined: ";
+
 pub fn is_harness_note(line: &str) -> bool {
     [
         HARNESS_SUBMIT_NOTE,
         HARNESS_NO_PROGRESS_NOTE,
         HARNESS_OVERRULE_NOTE,
+        DECLINE_NOTE_PREFIX,
     ]
     .iter()
     .any(|mark| line.starts_with(mark))
