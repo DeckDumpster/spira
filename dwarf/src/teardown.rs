@@ -1203,8 +1203,6 @@ impl Run<'_> {
         }
     }
 
-    /// The disposition branches that `exit $rc` inside the case: identity removed LAST, then
-    /// the ledger line.
     /// The sha of a release activation that was running at any moment of this dwarf's life.
     fn activation_during_run(&self) -> Option<String> {
         let state = release::deploy::state_dir(self.run_dir());
@@ -1218,6 +1216,8 @@ impl Run<'_> {
         }
     }
 
+    /// The disposition branches that `exit $rc` inside the case: identity removed LAST, then
+    /// the ledger line.
     fn finish(&self, rc: i32, status: &str) -> i32 {
         // dwarf.sh exited inside the case without removing the pidfile or the mailbox; the
         // pidfile is removed here after every bead operation (DESIGN.md §2.10.7).

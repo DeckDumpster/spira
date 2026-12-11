@@ -8582,3 +8582,41 @@ fn an_activation_run_whose_process_died_is_not_a_run() {
     fs::write(d.path().join("activation-runs"), "start 100 deadbeef\n").unwrap();
     assert_eq!(crate::waiting::ran_between(d.path(), 0, u64::MAX), Ok(None));
 }
+
+#[test_id(tei9c0s)]
+#[test]
+fn an_activation_is_recorded_as_running_from_its_first_step_to_its_last() {
+    let w = world_activating_a_changed_unit();
+    let state = w.cfg.state_dir().unwrap();
+    let (sc, reads, nix) = (
+        FakeSystemctl::new(w.cfg.unit_dir.clone()),
+        FakeReads::serving(),
+        FakeNix::default(),
+    );
+    let during = RefCell::new(vec![]);
+    let report = |_: &str| {
+        during
+            .borrow_mut()
+            .push(crate::waiting::ran_between(&state, 0, u64::MAX));
+    };
+    let ctx = activate::Ctx {
+        report: &report,
+        ..ctx_with_nix(&w, &sc, &nix, &reads)
+    };
+    crate::prune::activate_and_prune(&ctx, A, None).unwrap();
+    assert!(!during.borrow().is_empty());
+    assert!(during
+        .borrow()
+        .iter()
+        .all(|r| r == &Ok(Some(A.to_string()))));
+    assert_eq!(
+        crate::waiting::ran_between(&state, u64::MAX - 1, u64::MAX),
+        Ok(None)
+    );
+    assert!(
+        std::fs::read_to_string(state.join("activation-runs"))
+            .unwrap()
+            .contains("end "),
+        "the run is closed when the activation returns"
+    );
+}
