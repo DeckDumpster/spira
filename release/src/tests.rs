@@ -6166,6 +6166,77 @@ fn activation_refuses_a_required_key_a_layer_already_sets_empty() {
     assert!(err.contains("spira.metrics_podman_root"), "{err}");
 }
 
+fn plant_margin_rows(rel: &Path) {
+    let tree = spira_config::resolve::checkout_root_for_process().unwrap();
+    for key in ["SPIRA_MARGIN_URL", "SPIRA_MARGIN_TOKEN_FILE"] {
+        let row = fs::read_to_string(tree.join("spira/conf.d").join(key)).unwrap();
+        file(&rel.join("spira/conf.d").join(key), &row);
+    }
+}
+
+const MARGIN_OFF: &str = "margin_url = \"\"\nmargin_token_file = \"\"\n";
+
+#[test_id(t8mg0ff)]
+#[test]
+fn activation_accepts_both_margin_keys_empty_and_still_names_another_empty_required_key() {
+    let (w, rel) = required_key_world("[spira]\nid_prefix = \"sp\"\n");
+    plant_margin_rows(&rel);
+    let off = config_delta::Delta::parse(&format!(
+        "[spira]\n{MARGIN_OFF}metrics_podman_root = \"/srv/x\"\n"
+    ))
+    .unwrap();
+    config_delta::prepare(&w.cfg, &rel, &off, true).expect("Margin disabled is a valid config");
+    let both = config_delta::Delta::parse(&format!(
+        "[spira]\n{MARGIN_OFF}metrics_podman_root = \"\"\n"
+    ))
+    .unwrap();
+    let err = config_delta::prepare(&w.cfg, &rel, &both, true)
+        .err()
+        .expect("the planted key is still refused");
+    assert!(err.contains("SPIRA_METRICS_PODMAN_ROOT"), "{err}");
+    assert!(
+        !err.contains("SPIRA_MARGIN_URL") && !err.contains("SPIRA_MARGIN_TOKEN_FILE"),
+        "{err}"
+    );
+}
+
+#[test_id(t8mg0fv)]
+#[test]
+fn verify_stages_a_config_with_both_margin_keys_empty() {
+    let (w, rel) = required_key_world(&format!(
+        "[spira]\nid_prefix = \"sp\"\nmetrics_podman_root = \"/srv/x\"\n{MARGIN_OFF}"
+    ));
+    plant_margin_rows(&rel);
+    file(
+        &rel.join("spira/config-delta.toml"),
+        &format!("[spira]\n{MARGIN_OFF}"),
+    );
+    let (dir, _) = verify::staged_config(&w.cfg, &rel)
+        .unwrap_or_else(|e| panic!("{e}"))
+        .expect("a staged config");
+    let _ = fs::remove_dir_all(dir);
+}
+
+#[test_id(t8mg0fc)]
+#[test]
+fn completing_a_delta_does_not_demand_the_margin_keys_but_demands_another_required_key() {
+    let (_w, rel) = required_key_world("[spira]\nid_prefix = \"sp\"\n");
+    plant_margin_rows(&rel);
+    let nothing_known = TempDir::new("no-active-release");
+    let err = config_delta::complete(
+        &[toml::map::Map::new()],
+        &rel,
+        Some(nothing_known.path()),
+        None,
+    )
+    .expect_err("the planted key is demanded");
+    assert!(err.contains("SPIRA_METRICS_PODMAN_ROOT"), "{err}");
+    assert!(
+        !err.contains("SPIRA_MARGIN_URL") && !err.contains("SPIRA_MARGIN_TOKEN_FILE"),
+        "{err}"
+    );
+}
+
 // ---------------------------------------------------------------- restart downtime
 
 use spira_otel::metrics::fixture::{Capture, Sample};
