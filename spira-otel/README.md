@@ -31,9 +31,7 @@ No program. The modules, and what other crates use them for:
 
 The crate reads no configuration. Callers resolve `SPIRA_METRICS_ENDPOINT` (metrics store, `host:port`),
 `SPIRA_VICTORIALOGS_URL` and the Collector's address through [`spira-config`](../spira-config/README.md) and
-pass them in. An empty or absent metrics endpoint disables `MetricsSink::push` silently. Two environment
-variables are read directly, both set by a caller timing the process: `PERFWATCH_PHASES` (print phase timings
-at exit) and `PERFWATCH_T0_US` (the caller's start stamp).
+pass them in. An empty or absent metrics endpoint disables `MetricsSink::push` silently.
 
 Metric names a run emits:
 
@@ -75,10 +73,7 @@ no endpoint can be given one by `set_endpoint` before it ends, for a config that
 `atexit` hook. `process::finish(code)` takes the run and ends it. If the process leaves through a deep
 `process::exit` without finishing, the hook pushes the run with `error_class="exit_unrecorded"`. `discard`
 ends the run with no push, for a hot read path. The process run's push deadline is 250 ms; `Run::begin` allows 1 s, `set_endpoint` 2 s, and `Run::on` keeps
-its caller's sink. When `PERFWATCH_PHASES` is set, the process run prints `PERFWATCH_PHASES=name=ms,...` and
-`PERFWATCH_END_US=<epoch µs>` to stderr at exit: phases recorded with `phase`, a computed `client` remainder
-and the `push` time; given `PERFWATCH_T0_US`, also `spawn`, `load` and `config` derived from the process start
-time in `/proc/self/stat`.
+its caller's sink.
 
 **The bounded queue.** `push::Push<T>` is one queue and one writer thread, shared by the span sink and
 `LogPush`. `emit` never blocks: an item is refused and counted when the queue is closed or an item or byte

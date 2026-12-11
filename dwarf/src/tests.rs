@@ -4076,6 +4076,178 @@ pub(crate) mod verdict_run {
         }
     }
 
+    const DEATH_AT: i64 = 1_796_700_742;
+    const PRE_SESSION_LINE: &str = "2026-12-08T03:30:00Z done nordri sp-a rc=143 status=pre-session wall_s=? api_s=0 turns=0\n";
+
+    struct Unverified(Seams);
+    impl Seam for Unverified {
+        fn call(&self, f: &str, a: &[String]) -> Out {
+            let out = self.0.call(f, a);
+            match f {
+                "lc_bead_verified" => Out {
+                    code: 1,
+                    ..Default::default()
+                },
+                _ => out,
+            }
+        }
+    }
+
+    struct Died {
+        ledger: Vec<String>,
+        notes: Vec<String>,
+        seam: Vec<(String, Vec<String>)>,
+        parked: bool,
+    }
+
+    /// `runs` builder runs of sp-a that die before their session, started at `DEATH_AT - 20`,
+    /// over a ledger that begins as `prior` and a release state directory `record` has filled.
+    fn deaths_before_session<G>(prior: &str, runs: usize, record: impl FnOnce(&Path) -> G) -> Died {
+        let dir = testkit::TempDir::new("dwarf-activation-stopped");
+        let _record = record(&dir.path().join("release"));
+        let mut vars = crate::tests::complete_vars();
+        vars.insert("SPIRA_RUN".into(), dir.path().display().to_string());
+        vars.insert("SPIRA_RAPID_RECUR_THRESHOLD".into(), "3".into());
+        let ledger = dir.path().join("dwarf-ledger.log");
+        std::fs::write(&ledger, prior).unwrap();
+        let (seam, exec) = (
+            Unverified(Seams(Default::default())),
+            Calls(Default::default()),
+        );
+        let (bd, sink) = (Notes(Default::default()), Mute::default());
+        for _ in 0..runs {
+            with_run_sink(
+                vars.clone(),
+                &bd,
+                Dirty(vec![]),
+                &exec,
+                &|| DEATH_AT,
+                &seam,
+                &sink,
+                "",
+                |r| {
+                    r.t0 = DEATH_AT - 20;
+                    r.ledger = Ledger {
+                        path: ledger.clone(),
+                        dry: false,
+                    };
+                    r.s.bead = "sp-a".into();
+                    r.hb_done.store(true, std::sync::atomic::Ordering::SeqCst);
+                    r.teardown(143)
+                },
+            );
+        }
+        let bd = bd.0.lock().unwrap().clone();
+        let holds = exec
+            .0
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|(p, a, _)| p == "spira-lc" && a.first().map(String::as_str) == Some("hold"));
+        let seam = seam.0 .0.lock().unwrap().clone();
+        Died {
+            ledger: std::fs::read_to_string(&ledger)
+                .unwrap()
+                .lines()
+                .map(String::from)
+                .collect(),
+            notes: bd
+                .iter()
+                .filter(|a| a[0] == "note")
+                .map(|a| a[2].clone())
+                .collect(),
+            parked: holds || bd.iter().any(|a| a.iter().any(|w| w == "overseer")),
+            seam,
+        }
+    }
+
+    const SHA: &str = "9014d8ef7e56";
+
+    fn assert_stopped_by_activation(got: &Died) {
+        let last = got.ledger.last().unwrap();
+        assert!(last.contains(" status=activation-stopped "), "{last}");
+        assert!(
+            got.seam
+                .iter()
+                .any(|(f, a)| f == "bump_requeue" && a == &["sp-a", "unjudged-activation"]),
+            "{:?}",
+            got.seam
+        );
+        assert!(got.seam.iter().any(|(f, _)| f == "release_own_claim"));
+        assert_eq!(
+            got.notes.last().map(String::as_str),
+            Some(&*format!("Stopped by release activation {SHA} before its session started. Released, no attempt charged."))
+        );
+    }
+
+    #[test_id(tqgx2m8)]
+    #[test]
+    fn a_run_that_dies_before_its_session_while_an_activation_ran_is_released_and_not_charged() {
+        let got = deaths_before_session("", 1, |state| {
+            std::fs::create_dir_all(state).unwrap();
+            let at = DEATH_AT - 10;
+            std::fs::write(
+                state.join("activation-runs"),
+                format!("start {} {SHA}\nend {}\n", at - 5, at + 5),
+            )
+            .unwrap();
+        });
+        assert_stopped_by_activation(&got);
+    }
+
+    #[test_id(t8fw4cz)]
+    #[test]
+    fn a_death_after_the_activations_unit_wait_ended_but_while_it_still_runs_is_not_charged() {
+        let got = deaths_before_session("", 1, |state| {
+            std::fs::create_dir_all(state).unwrap();
+            std::fs::write(
+                state.join("activation-spans"),
+                format!("start {}\nend {}\n", DEATH_AT - 27, DEATH_AT - 5),
+            )
+            .unwrap();
+            release::waiting::begin_run(state, SHA).expect("the run is recorded")
+        });
+        assert_stopped_by_activation(&got);
+    }
+
+    #[test_id(t5yhd6e)]
+    #[test]
+    fn four_runs_stopped_by_an_activation_leave_the_item_unparked() {
+        let got = deaths_before_session("", 4, |state| {
+            std::fs::create_dir_all(state).unwrap();
+            std::fs::write(
+                state.join("activation-runs"),
+                format!("start {} {SHA}\nend {}\n", DEATH_AT - 100, DEATH_AT + 100),
+            )
+            .unwrap();
+        });
+        assert_eq!(got.ledger.len(), 4, "{:?}", got.ledger);
+        assert!(!got.parked, "{:?}", got.notes);
+    }
+
+    #[test_id(tkm3p7a)]
+    #[test]
+    fn with_no_activation_a_pre_session_death_is_charged_and_three_of_them_park() {
+        let got = deaths_before_session(&PRE_SESSION_LINE.repeat(2), 1, |state| {
+            std::fs::create_dir_all(state).unwrap();
+            std::fs::write(
+                state.join("activation-runs"),
+                format!("start {} {SHA}\nend {}\n", DEATH_AT - 900, DEATH_AT - 800),
+            )
+            .unwrap();
+        });
+        assert!(got.ledger.last().unwrap().contains(" status=pre-session "));
+        assert!(
+            got.notes
+                .iter()
+                .any(|n| n.starts_with("Pre-session death (rc=143)")),
+            "{:?}",
+            got.notes
+        );
+        assert!(!got.seam.iter().any(|(f, _)| f == "bump_requeue"));
+        assert!(got.parked, "{:?}", got.notes);
+    }
+
     fn assert_nothing_parked(got: &Refused) {
         assert!(got.holds.is_empty() && got.mails == 0, "{got:?}");
         assert!(

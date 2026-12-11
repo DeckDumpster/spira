@@ -8655,4 +8655,75 @@ fn a_layer_that_cannot_be_parsed_at_write_time_is_refused_not_overwritten() {
     let e = txn.apply_pre().unwrap_err();
     assert!(e.contains("cannot parse"), "{e}");
     assert_eq!(fs::read_to_string(&path).unwrap(), "[spira\nbroken");
+
+#[test_id(tvnbyqa)]
+#[test]
+fn an_activation_run_is_seen_while_it_runs_and_for_the_window_it_ran_in() {
+    let d = TempDir::new("waiting-run");
+    let ask = |from, to| crate::waiting::ran_between(d.path(), from, to);
+    assert_eq!(ask(0, u64::MAX), Ok(None), "no activation ever ran");
+    let run = crate::waiting::begin_run(d.path(), A).expect("the run is recorded");
+    assert_eq!(
+        ask(0, u64::MAX),
+        Ok(Some(A.to_string())),
+        "running, though no unit wait is open"
+    );
+    drop(run);
+    assert_eq!(
+        ask(0, u64::MAX),
+        Ok(Some(A.to_string())),
+        "ended inside the window"
+    );
+    assert_eq!(ask(0, 1), Ok(None), "a window that closed before it began");
+    assert_eq!(
+        ask(u64::MAX - 1, u64::MAX),
+        Ok(None),
+        "a window that opened after it ended"
+    );
+}
+
+#[test_id(tbex3cs)]
+#[test]
+fn an_activation_run_whose_process_died_is_not_a_run() {
+    let d = TempDir::new("waiting-run-dead");
+    fs::write(d.path().join("activation-runs"), "start 100 deadbeef\n").unwrap();
+    assert_eq!(crate::waiting::ran_between(d.path(), 0, u64::MAX), Ok(None));
+}
+
+#[test_id(tei9c0s)]
+#[test]
+fn an_activation_is_recorded_as_running_from_its_first_step_to_its_last() {
+    let w = world_activating_a_changed_unit();
+    let state = w.cfg.state_dir().unwrap();
+    let (sc, reads, nix) = (
+        FakeSystemctl::new(w.cfg.unit_dir.clone()),
+        FakeReads::serving(),
+        FakeNix::default(),
+    );
+    let during = RefCell::new(vec![]);
+    let report = |_: &str| {
+        during
+            .borrow_mut()
+            .push(crate::waiting::ran_between(&state, 0, u64::MAX));
+    };
+    let ctx = activate::Ctx {
+        report: &report,
+        ..ctx_with_nix(&w, &sc, &nix, &reads)
+    };
+    crate::prune::activate_and_prune(&ctx, A, None).unwrap();
+    assert!(!during.borrow().is_empty());
+    assert!(during
+        .borrow()
+        .iter()
+        .all(|r| r == &Ok(Some(A.to_string()))));
+    assert_eq!(
+        crate::waiting::ran_between(&state, u64::MAX - 1, u64::MAX),
+        Ok(None)
+    );
+    assert!(
+        std::fs::read_to_string(state.join("activation-runs"))
+            .unwrap()
+            .contains("end "),
+        "the run is closed when the activation returns"
+    );
 }

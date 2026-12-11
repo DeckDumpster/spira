@@ -33,6 +33,9 @@ pub struct WorkRequest {
     pub stdin: Option<String>,
     /// How long the runner may take, in milliseconds: the verb's own bound.
     pub bound_ms: u64,
+    /// How long its caller waits for the runner to start it, in milliseconds; 0 records no wait.
+    #[serde(default)]
+    pub wait_ms: u64,
     pub state: String,
     pub code: Option<i32>,
     pub output: String,
@@ -42,12 +45,21 @@ pub struct WorkRequest {
     pub finished_at: Option<i64>,
 }
 
+impl WorkRequest {
+    /// When its caller stops waiting for it to start, in epoch seconds; `None` when none is recorded.
+    pub fn caller_gave_up_at(&self) -> Option<i64> {
+        (self.wait_ms > 0).then(|| self.queued_at + (self.wait_ms / 1000) as i64)
+    }
+}
+
 /// What `take` found.
 #[derive(Debug, PartialEq)]
 pub enum Take {
     Taken(Box<WorkRequest>),
     /// Not queued: another runner has it, or it is finished.
     NotQueued(String),
+    /// Its caller had stopped waiting: finished, never run.
+    Abandoned(Box<WorkRequest>),
     Absent,
 }
 
@@ -87,6 +99,7 @@ pub struct NewRequest<'a> {
     pub argv: &'a [String],
     pub stdin: Option<&'a str>,
     pub bound_ms: u64,
+    pub wait_ms: u64,
 }
 
 impl<B: Backend> Store<B> {
@@ -107,6 +120,7 @@ impl<B: Backend> Store<B> {
                 argv: new.argv.to_vec(),
                 stdin: new.stdin.map(str::to_string),
                 bound_ms: new.bound_ms,
+                wait_ms: new.wait_ms,
                 state: QUEUED.into(),
                 code: None,
                 output: String::new(),
@@ -175,15 +189,31 @@ impl<B: Backend> Store<B> {
         Ok(out)
     }
 
-    /// Moves a queued request to running; refused when it is not queued.
+    /// Moves a queued request to running; refused when it is not queued. One whose caller's wait
+    /// has ended at `at` is finished abandoned instead and never starts.
     pub fn take_work_request(&self, id: &str, at: i64, base: &str) -> Result<Take> {
-        self.move_work_request(id, base, "take", |r| {
+        let taken = self.move_work_request(id, base, "take", |r| {
             if r.state != QUEUED {
                 return Err(r.state.clone());
+            }
+            if let Some(gave_up) = r.caller_gave_up_at().filter(|t| at >= *t) {
+                r.state = DONE.into();
+                r.code = Some(REFUSED);
+                r.output = format!(
+                    "refused: the caller stopped waiting at {}; the request was recorded at {} and never started, so it was not run",
+                    spira_store::lc_call::utc_stamp(gave_up),
+                    spira_store::lc_call::utc_stamp(r.queued_at),
+                );
+                r.finished_at = Some(at);
+                return Ok(());
             }
             r.state = RUNNING.into();
             r.started_at = Some(at);
             Ok(())
+        })?;
+        Ok(match taken {
+            Take::Taken(r) if r.state == DONE => Take::Abandoned(r),
+            other => other,
         })
     }
 
@@ -280,6 +310,9 @@ pub fn run<B: Backend>(store: &Store<B>, args: &[String], base: &str, now: i64) 
             let bound_ms = flag(rest, "--bound-ms")
                 .and_then(|v| v.parse().ok())
                 .unwrap_or(0);
+            let wait_ms = flag(rest, "--wait-ms")
+                .and_then(|v| v.parse().ok())
+                .unwrap_or(0);
             match store.put_work_request(
                 &NewRequest {
                     bead: &bead,
@@ -287,6 +320,7 @@ pub fn run<B: Backend>(store: &Store<B>, args: &[String], base: &str, now: i64) 
                     argv: &argv,
                     stdin: flag(rest, "--stdin").as_deref(),
                     bound_ms,
+                    wait_ms,
                 },
                 now,
                 base,
@@ -302,6 +336,7 @@ pub fn run<B: Backend>(store: &Store<B>, args: &[String], base: &str, now: i64) 
             };
             match store.take_work_request(&id, now, base) {
                 Ok(Take::Taken(r)) => (0, shown(&r)),
+                Ok(Take::Abandoned(r)) => (REFUSED, r.output),
                 Ok(Take::NotQueued(state)) => (
                     REFUSED,
                     format!("refused: {VERB} {id} is {state}, not queued"),
@@ -329,6 +364,7 @@ pub fn run<B: Backend>(store: &Store<B>, args: &[String], base: &str, now: i64) 
                 Ok(Take::NotQueued(state)) => {
                     (REFUSED, format!("refused: {VERB} {id} is already {state}"))
                 }
+                Ok(Take::Abandoned(r)) => (REFUSED, r.output),
                 Ok(Take::Absent) => (REFUSED, format!("refused: {VERB} {id}: no such request")),
                 Err(e) => cannot(e.to_string()),
             }
@@ -381,11 +417,80 @@ mod tests {
                 argv: &["work".into(), "sp-a".into(), "submit".into()],
                 stdin: Some("body"),
                 bound_ms: 300_000,
+                wait_ms: 0,
             },
             10,
             tag,
         )
         .unwrap()
+    }
+
+    fn put_waiting(s: &Store<MemBackend>, wait_ms: u64) -> String {
+        s.put_work_request(
+            &NewRequest {
+                bead: "sp-a",
+                actor: "builder",
+                argv: &["work".into(), "sp-a".into(), "submit".into()],
+                stdin: None,
+                bound_ms: 300_000,
+                wait_ms,
+            },
+            10,
+            "w1",
+        )
+        .unwrap()
+    }
+
+    #[test_id(ttpsms5)]
+    #[test]
+    fn a_request_whose_caller_stopped_waiting_is_finished_abandoned_and_never_taken() {
+        let s = store();
+        let id = put_waiting(&s, 5_000);
+        let Take::Abandoned(r) = s.take_work_request(&id, 15, "t1").unwrap() else {
+            panic!("a request past its caller's wait must not be taken");
+        };
+        assert_eq!(
+            (r.state.as_str(), r.code, r.started_at),
+            (DONE, Some(REFUSED), None)
+        );
+        assert!(
+            r.output
+                .contains("caller stopped waiting at 1970-01-01T00:00:15Z"),
+            "{}",
+            r.output
+        );
+        assert!(s.work_requests_in(QUEUED).unwrap().is_empty());
+        assert!(s.work_requests_in(RUNNING).unwrap().is_empty());
+        assert_eq!(s.work_request(&id).unwrap().unwrap().state, DONE);
+    }
+
+    #[test_id(t7zfznw)]
+    #[test]
+    fn the_take_verb_answers_exit_3_with_the_reason_for_an_abandoned_request() {
+        let s = store();
+        let id = put_waiting(&s, 5_000);
+        let args: Vec<String> = ["work-request", "take", &id].map(String::from).into();
+        let (code, said) = run(&s, &args, "t1", 15);
+        assert_eq!(code, REFUSED);
+        assert!(
+            said.starts_with("refused: the caller stopped waiting at"),
+            "{said}"
+        );
+        assert_eq!(s.work_request(&id).unwrap().unwrap().started_at, None);
+    }
+
+    #[test_id(tl74l28)]
+    #[test]
+    fn a_request_taken_before_its_caller_stopped_waiting_runs_and_records_its_answer() {
+        let s = store();
+        let id = put_waiting(&s, 5_000);
+        assert!(
+            matches!(s.take_work_request(&id, 14, "t1").unwrap(), Take::Taken(r) if r.state == RUNNING)
+        );
+        let Take::Taken(r) = s.finish_work_request(&id, 0, "ok", 400, "f1").unwrap() else {
+            panic!("a started request records its answer however late");
+        };
+        assert_eq!((r.code, r.output.as_str()), (Some(0), "ok"));
     }
 
     #[test_id(tjn7o0u)]

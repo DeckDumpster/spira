@@ -5,15 +5,23 @@
 //! that comes back is what each prefix's latest observe carried, with every publish since on top.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 
 use serde_json::{json, Value};
-use spira_pub::{Class, Publisher};
+use spira_pub::{Class, Publisher, Retained};
 pub use task_kernel::watch_topics::*;
 
 /// How long the broker is given to take a clear before it is kept to be sent again.
 const CLEAR_DEADLINE: std::time::Duration = std::time::Duration::from_secs(5);
+
+/// How long a first read of what the broker holds waits for its retained burst.
+const HELD_DEADLINE: std::time::Duration = std::time::Duration::from_secs(2);
+
+/// The broker's retained values under the two prefixes this publishes.
+const MIRRORED: [&str; 2] = ["watch/#", "mail/#"];
+
+static MIRRORS: AtomicU64 = AtomicU64::new(0);
 
 fn topic(prefix: &str, subject: &str) -> String {
     format!("{prefix}/{}", spira_pub::segment(subject))
@@ -32,12 +40,21 @@ struct State {
     touched: BTreeMap<String, u64>,
     /// Topics cleared here that the broker has not been seen to take.
     uncleared: BTreeSet<String>,
+    /// Whether a connect has been said yet.
+    connected: bool,
+    /// Held topics the broker was read to hold equal before the first connect: that connect does
+    /// not say them.
+    quiet: BTreeSet<String>,
 }
 
 pub struct WatchTopics {
     publisher: Publisher,
     state: Arc<Mutex<State>>,
     asked_to_connect: AtomicBool,
+    /// What the broker holds under each prefix; none when a mirror could not be started.
+    mirrors: Vec<Retained>,
+    /// Whether a read of the mirrors has failed: later reads then wait for nothing.
+    unmirrored: AtomicBool,
     /// Held across one track or publish, so a clear never overtakes the set it follows.
     sending: Mutex<()>,
 }
@@ -52,9 +69,14 @@ impl WatchTopics {
         let republish = state.clone();
         publisher.resident();
         publisher.on_connect(move |again| {
-            let state = lock(&republish);
+            let mut state = lock(&republish);
+            let quiet = std::mem::take(&mut state.quiet);
+            state.connected = true;
             for (prefix, published) in &state.held {
                 for (subject, value) in published {
+                    if quiet.contains(&topic(prefix, subject)) {
+                        continue;
+                    }
                     // A refusal is the publisher's to log; nothing here can mend it.
                     let _ = again.publish(Class::State, &topic(prefix, subject), value);
                 }
@@ -63,16 +85,53 @@ impl WatchTopics {
                 let _ = again.clear(cleared);
             }
         });
+        let mirrors = MIRRORED
+            .iter()
+            .filter_map(|filter| {
+                let id = format!(
+                    "spira-watch-held-{}-{}",
+                    std::process::id(),
+                    MIRRORS.fetch_add(1, Ordering::Relaxed)
+                );
+                Retained::on(publisher.socket(), filter, &id)
+                    .inspect_err(|e| eprintln!("watch rows: {e}"))
+                    .ok()
+            })
+            .collect();
         WatchTopics {
             publisher,
             state,
+            mirrors,
+            unmirrored: AtomicBool::new(false),
             asked_to_connect: AtomicBool::new(false),
             sending: Mutex::new(()),
         }
     }
 
+    /// What the broker holds now under each topic, or `None` when that cannot be vouched for:
+    /// a broker that is down, or has not ended its retained burst, is not read as holding.
+    fn broker_holds(&self) -> Option<BTreeMap<String, Vec<u8>>> {
+        let wait = if self.unmirrored.load(Ordering::SeqCst) {
+            std::time::Duration::ZERO
+        } else {
+            HELD_DEADLINE
+        };
+        let mut all = BTreeMap::new();
+        for mirror in &self.mirrors {
+            match mirror.values(wait) {
+                Ok(values) => all.extend(values),
+                Err(_) => {
+                    self.unmirrored.store(true, Ordering::SeqCst);
+                    return None;
+                }
+            }
+        }
+        (self.mirrors.len() == MIRRORED.len()).then_some(all)
+    }
+
     /// Takes the carried state an observe was asked with. Whatever of it this process has never
-    /// said is published, so a restarted process says it again.
+    /// said, and the broker does not hold equal, is published, so a restarted process says again
+    /// what was lost.
     pub fn track(&self, input: &str) {
         let Ok(Carried { prefix, published }) = serde_json::from_str::<Carried<Value>>(input)
         else {
@@ -86,6 +145,15 @@ impl WatchTopics {
                 .filter(|(s, _)| !state.touched.contains_key(&topic(&prefix, s)))
                 .collect()
         };
+        let (unsaid, said): (Vec<_>, Vec<_>) = match Some(&unsaid)
+            .filter(|u| !u.is_empty())
+            .and_then(|_| self.broker_holds())
+        {
+            Some(held) => unsaid.into_iter().partition(|(s, v)| {
+                held.get(&topic(&prefix, s)).map(Vec::as_slice) != Some(v.to_string().as_bytes())
+            }),
+            None => (unsaid, Vec::new()),
+        };
         if !unsaid.is_empty() && !self.asked_to_connect.swap(true, Ordering::SeqCst) {
             // A failure is logged by the publisher, which connects when the broker appears.
             let _ = self.publisher.connect();
@@ -97,10 +165,20 @@ impl WatchTopics {
         }
         // Held only after the publishes: the connect hook takes this lock while they wait.
         let mut state = lock(&self.state);
-        for (subject, _) in &unsaid {
+        for (subject, _) in unsaid.iter().chain(&said) {
             state.touched.entry(topic(&prefix, subject)).or_default();
         }
-        state.held.entry(prefix).or_default().extend(unsaid);
+        // What the broker holds equal is kept for a later connect, and not said at the first.
+        if !state.connected {
+            state
+                .quiet
+                .extend(said.iter().map(|(s, _)| topic(&prefix, s)));
+        }
+        state
+            .held
+            .entry(prefix)
+            .or_default()
+            .extend(unsaid.into_iter().chain(said));
         drop(state);
         self.send_clears();
     }
