@@ -7463,7 +7463,6 @@ fn a_planned_file_that_is_gone_or_changed_afterwards_is_a_departure_named_by_pat
     let said: Vec<_> = record
         .departures()
         .into_iter()
-        .map(|(verb, path, why)| (verb, path, why))
         .collect();
 
     let paths: Vec<_> = said.iter().map(|(v, p, _)| (*v, p.clone())).collect();
