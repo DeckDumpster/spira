@@ -489,6 +489,9 @@ fn class_window_closed(anchor: &Path, window: i64, now: u64) -> bool {
 }
 
 impl<'a> Lib for RealLib<'a> {
+    fn gate_owned(&self, repo: &str) -> Result<Vec<String>, String> {
+        spira_config::gate_owned::read(repo)
+    }
     fn reopen(&self, id: &str, cause: &str, note: &str) {
         self.seam.call(Op::Reopen, &[id, cause, note]);
     }
@@ -1479,6 +1482,19 @@ impl Git for RealGit {
         let mut c = git(repo);
         c.args(["diff", "--name-only", "--no-renames", from, to]);
         git_out(c).map(|s| s.lines().map(str::to_string).collect())
+    }
+    fn read_at(&self, repo: &Path, rev: &str, path: &str) -> Result<Option<String>, String> {
+        let mut c = git(repo);
+        c.args(["ls-tree", "--name-only", rev, "--", path]);
+        let listed = git_out(c).ok_or_else(|| format!("git ls-tree {rev} -- {path} failed"))?;
+        if listed.is_empty() {
+            return Ok(None);
+        }
+        let mut c = git(repo);
+        c.args(["show", &format!("{rev}:{path}")]);
+        git_out(c)
+            .map(Some)
+            .ok_or_else(|| format!("{path} on {rev} could not be read"))
     }
     fn brief_at(&self, repo: &Path, rev: &str) -> Result<Option<String>, String> {
         spira_config::change_pass::read_brief(rev, |args| {

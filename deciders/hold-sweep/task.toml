@@ -1,0 +1,28 @@
+name = "hold-sweep"
+mode = "act"
+wakes = ["lifecycle/", "readiness/", "planning/"]
+reads = ["locks/lifecycle/", "history/", "deliveries/", "asks/"]
+effects = ["hold-sweep.observe", "hold-sweep.record", "hold-sweep.start", "hold-sweep.case", "hold-sweep.file", "reconciler.mail", "store.call"]
+keys = [
+  "SPIRA_RUNES",
+  "SPIRA_STRANDED_RUNNER_MIN_AGE",
+  "SPIRA_LC_PASSWORD_FILE",
+  "SPIRA_METRICS_ENDPOINT",
+  "SPIRA_MAIL",
+  "SPIRA_RECONCILER_SHADOW_KINDS",
+  "SPIRA_QUEUE_DIR",
+  "SPIRA_REPO_MAP",
+  "SPIRA_RELEASES",
+  "SPIRA_MAX_LIVE_DWARVES",
+  "SPIRA_MAX_DWARVES",
+  "SPIRA_RECONCILER_GRACE_SECS",
+  "SPIRA_MAIN_HEALTH_ACTIVATION_GRACE_SECS",
+  "SPIRA_MAIN_HEALTH_FENCE_DEADLINE_SECS",
+  "SPIRA_INSTANCE",
+  "SPIRA_NO_PROGRESS_BREAKER_CLAIMS",
+  "SPIRA_NO_PROGRESS_BREAKER_WINDOW_MINUTES",
+  "SPIRA_HOLD_DIAGNOSIS_DEADLINE_SECS",
+  "SPIRA_HOLD_DIAGNOSIS_FALLBACK",
+  "SPIRA_WARDEN_LABEL",
+  "SPIRA_SCOPE_LABEL",
+]

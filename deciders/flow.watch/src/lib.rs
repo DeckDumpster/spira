@@ -10,7 +10,9 @@
 
 use std::collections::BTreeMap;
 
-use decider::{Ask, Decider, Decision, Effect, Event, Input, Outcome, Request, Values};
+use decider::{
+    Ask, Decider, Decision, Effect, Event, Input, Outcome, Request, Root, Values, Watch,
+};
 use reconciler_pure::alert::{compose_alert, should_alert};
 use reconciler_pure::clock::iso_of;
 use reconciler_pure::core::{step, HysteresisState, RawStatus, Verdict};
@@ -46,6 +48,11 @@ pub const UNOBSERVABLE_GRACE_KEY: &str = "SPIRA_FLOW_UNOBSERVABLE_GRACE_SECS";
 pub const REWORK_WINDOW_KEY: &str = "SPIRA_FLOW_REWORK_WINDOW_HOURS";
 pub const SENTINEL_PERIOD_KEY: &str = "SPIRA_FLOW_SENTINEL_PERIOD_SECS";
 pub const SHADOW_KEY: &str = "SPIRA_RECONCILER_SHADOW_KINDS";
+/// The `bead-stage` exporter's checkpoint and the slots samples, under the run directory.
+const CHECKPOINT: &str = "tsd/.bead-stage-checkpoint-lifecycle.json";
+const SLOTS_FAMILY: &str = "tsd/slots.jsonl";
+/// The topic of the world's halt and drain.
+pub const WORLD_STATE_TOPIC: &str = "world/state";
 
 const OBSERVE_DEADLINE_MS: u64 = 120_000;
 const ACT_DEADLINE_MS: u64 = 30_000;
@@ -586,6 +593,15 @@ impl Decider for Decide {
 
     const ROWS: &'static [decider::Row] =
         &[decider::Row::Map("state"), decider::Row::Map("alerted")];
+    const WATCHES: &'static [Watch] = &[
+        Watch::File(Root::Run, CHECKPOINT),
+        Watch::File(Root::Run, SLOTS_FAMILY),
+    ];
+    const TOPICS: &'static [&'static str] = &[WORLD_STATE_TOPIC];
+
+    fn min_gap_ms(config: &Config) -> u64 {
+        config.look_gap_ms
+    }
 
     fn configure(values: &Values) -> Result<Config, String> {
         Ok(Config {

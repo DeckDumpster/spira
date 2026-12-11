@@ -62,6 +62,8 @@ pub const RC_CANCELLED: i32 = 130;
 /// rc for a run killed because the batch's `--deadline` passed (DESIGN.md D7). Outside
 /// 0..=255, so no process can exit with it.
 pub const RC_DEADLINE: i32 = -124;
+/// rc for a tier the container backend could not host: unfit, or answering differently from its check.
+pub const RC_BACKEND: i32 = -125;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ExecRequest {
@@ -270,11 +272,69 @@ pub trait ContainerRuntime: Send + Sync {
         to: &Path,
         deadline: Option<Instant>,
     ) -> Result<(), String>;
+    /// Before any tier starts: whether the backend is fit to run `images`, with what it
+    /// found written under `results`. Err is the whole line, naming the cause.
+    fn check_backend(&self, _images: &[String], _results: &Path) -> Result<(), String> {
+        Ok(())
+    }
+    /// Removes a run directory whose files a container's user namespace owns.
+    fn tree_remover(&self) -> TreeRemover {
+        podman_tree_remover()
+    }
+}
+
+/// Removes everything under a directory, including files a mapped user owns; true when nothing is left.
+pub type TreeRemover = std::sync::Arc<dyn Fn(&Path) -> bool + Send + Sync>;
+
+/// `podman unshare rm -rf` after a plain removal that left something.
+pub fn podman_tree_remover() -> TreeRemover {
+    std::sync::Arc::new(|run| {
+        let _ = fs::remove_dir_all(run);
+        if !run.exists() {
+            return true;
+        }
+        // batch-job: removing a multi-gigabyte run directory takes as long as its size
+        match crate::util::podman_command_from_env() {
+            Ok(mut c) => {
+                let _ = c.args(["unshare", "rm", "-rf"]).arg(run).counted().status();
+            }
+            Err(e) => eprintln!("testenv: {e}; {} left in place", run.display()),
+        }
+        !run.exists()
+    })
+}
+
+/// The run-directory remover of the backend the config file selects.
+pub fn declared_tree_remover() -> Result<TreeRemover, String> {
+    let scratch_root = crate::worktree::scratch_root_declared()?;
+    Ok(select(Default::default(), Default::default(), scratch_root)?.tree_remover())
+}
+
+/// The runtime the config file selects: Podman, or the rootless Docker daemon it names.
+pub fn select(
+    exe: PathBuf,
+    harness: PathBuf,
+    scratch_root: PathBuf,
+) -> Result<Box<dyn ContainerRuntime>, String> {
+    use spira_config::container_backend::Backend;
+    Ok(match Backend::declared()? {
+        Backend::Podman => Box::new(Podman {
+            exe,
+            harness,
+            scratch_root,
+        }),
+        Backend::Docker { endpoint } => Box::new(crate::docker::Docker::new(
+            &endpoint,
+            &scratch_root,
+            exe,
+            harness,
+        )?),
+    })
 }
 
 static TMP_SEQ: AtomicU64 = AtomicU64::new(0);
 
-fn temp_output() -> PathBuf {
+pub(crate) fn temp_output() -> PathBuf {
     std::env::temp_dir().join(format!(
         "testenv-exec-{}-{}",
         std::process::id(),
@@ -364,7 +424,7 @@ fn st_signal(st: &std::process::ExitStatus) -> i32 {
     st.signal().unwrap_or(0)
 }
 
-fn read_lossy(p: &Path) -> String {
+pub(crate) fn read_lossy(p: &Path) -> String {
     let mut buf = Vec::new();
     if let Ok(mut f) = File::open(p) {
         let _ = std::io::copy(&mut f, &mut buf);
@@ -433,7 +493,7 @@ impl Podman {
     }
     pub fn exec_command(&self, req: &ExecRequest) -> Result<Command, String> {
         let mut cmd = self.command()?;
-        cmd.args(podman_exec_args(req));
+        cmd.args(engine_exec_args(req));
         Ok(cmd)
     }
     fn podman_out(&self, args: &[&str]) -> Option<String> {
@@ -465,7 +525,7 @@ impl Podman {
     }
 }
 
-pub fn podman_exec_args(req: &ExecRequest) -> Vec<String> {
+pub fn engine_exec_args(req: &ExecRequest) -> Vec<String> {
     let mut a = vec!["exec".to_string()];
     if let Some(u) = &req.user {
         a.push("--user".into());
@@ -481,7 +541,7 @@ pub fn podman_exec_args(req: &ExecRequest) -> Vec<String> {
 }
 
 /// One `podman exec`, cut at the request's deadline as it stands while the child runs.
-fn exec_via(cmd: Command, req: &ExecRequest) -> ExecOutcome {
+pub(crate) fn exec_via(cmd: Command, req: &ExecRequest) -> ExecOutcome {
     let (path, temp) = match &req.output {
         Some(p) => (p.clone(), false),
         None => (temp_output(), true),
@@ -573,37 +633,11 @@ impl ContainerRuntime for Podman {
     }
 
     fn testenv_detached(&self, args: &[String]) {
-        use std::os::unix::process::CommandExt;
-        // batch-job: a detached teardown, bounded by podman's own rm; the orphan sweep
-        // removes whatever it leaves
-        let _ = Command::new(&self.exe)
-            .arg("container")
-            .args(args)
-            .env("SPIRA_TESTENV_HARNESS", &self.harness)
-            .env_remove("SPIRA_ARTIFACTS")
-            .env_remove("SPIRA_ARTIFACTS_ROOT")
-            // Never the caller's cwd: a gate's is the worktree it is about to remove.
-            .current_dir("/")
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .process_group(0)
-            .counted()
-            .spawn();
+        testenv_detached(&self.exe, &self.harness, args)
     }
 
     fn testenv(&self, args: &[String], deadline: Option<Instant>) -> ExecOutcome {
-        let mut cmd = Command::new(&self.exe);
-        cmd.arg("container")
-            .args(args)
-            .env("SPIRA_TESTENV_HARNESS", &self.harness)
-            .stdin(Stdio::null())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::inherit());
-        // Never let an inherited artifacts dir reach the driver (DESIGN.md §5).
-        cmd.env_remove("SPIRA_ARTIFACTS")
-            .env_remove("SPIRA_ARTIFACTS_ROOT");
-        capture_bounded(cmd, deadline)
+        testenv_container(&self.exe, &self.harness, args, deadline)
     }
 
     fn copy_out(
@@ -627,6 +661,47 @@ impl ContainerRuntime for Podman {
             Err(format!("podman cp {name}:{from} rc={}", out.rc))
         }
     }
+}
+
+/// `<exe> container <args>` spawned detached and never waited on.
+pub(crate) fn testenv_detached(exe: &Path, harness: &Path, args: &[String]) {
+    use std::os::unix::process::CommandExt;
+    // batch-job: a detached teardown, bounded by the engine's own rm; the orphan sweep
+    // removes whatever it leaves
+    let _ = Command::new(exe)
+        .arg("container")
+        .args(args)
+        .env("SPIRA_TESTENV_HARNESS", harness)
+        .env_remove("SPIRA_ARTIFACTS")
+        .env_remove("SPIRA_ARTIFACTS_ROOT")
+        // Never the caller's cwd: a gate's is the worktree it is about to remove.
+        .current_dir("/")
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .process_group(0)
+        .counted()
+        .spawn();
+}
+
+/// `<exe> container <args>`, stdout captured, bounded by `deadline`.
+pub(crate) fn testenv_container(
+    exe: &Path,
+    harness: &Path,
+    args: &[String],
+    deadline: Option<Instant>,
+) -> ExecOutcome {
+    let mut cmd = Command::new(exe);
+    cmd.arg("container")
+        .args(args)
+        .env("SPIRA_TESTENV_HARNESS", harness)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::inherit());
+    // Never let an inherited artifacts dir reach the driver (DESIGN.md §5).
+    cmd.env_remove("SPIRA_ARTIFACTS")
+        .env_remove("SPIRA_ARTIFACTS_ROOT");
+    capture_bounded(cmd, deadline)
 }
 
 /// Run `cmd` (stdout piped by the caller) to completion or `deadline`, whichever is first;
@@ -732,7 +807,7 @@ mod tests {
         req.deadline = Some(std::time::Instant::now() + std::time::Duration::from_millis(200));
         req.compile = compile;
         let mut cmd = std::process::Command::new(&podman);
-        cmd.args(super::podman_exec_args(&req));
+        cmd.args(super::engine_exec_args(&req));
         super::exec_via(cmd, &req).rc
     }
 
@@ -844,7 +919,7 @@ mod tests {
             .user("spirauser")
             .env(&[("A".into(), "1".into()), ("B".into(), "".into())]);
         assert_eq!(
-            podman_exec_args(&req),
+            engine_exec_args(&req),
             vec![
                 "exec",
                 "--user",

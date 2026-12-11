@@ -423,18 +423,20 @@ fn publish_share(args: &RunArgs, deps: &Deps) -> i32 {
             return 0;
         }
     };
-    foreign_cache(&deps.settings, &repo.name)
+    foreign_cache(&deps.settings, &repo.name, deps.rt)
         .shared(Some(foreign::Share { key, keep: false }))
         .publish_share(&|m| deps.log(m));
     0
 }
 
-fn foreign_cache(s: &Settings, repo: &str) -> foreign::Cache {
-    foreign::Cache::new(&spira_config::foreign_cache::root(&s.run), repo).bounded(foreign::Bound {
-        max_bytes: s.foreign_target_max_gib << 30,
-        idle: (s.foreign_target_idle_hours > 0)
-            .then(|| Duration::from_secs(s.foreign_target_idle_hours * 3600)),
-    })
+fn foreign_cache(s: &Settings, repo: &str, rt: &dyn ContainerRuntime) -> foreign::Cache {
+    foreign::Cache::new(&spira_config::foreign_cache::root(&s.run), repo)
+        .bounded(foreign::Bound {
+            max_bytes: s.foreign_target_max_gib << 30,
+            idle: (s.foreign_target_idle_hours > 0)
+                .then(|| Duration::from_secs(s.foreign_target_idle_hours * 3600)),
+        })
+        .removing_with(rt.tree_remover())
 }
 
 fn report(n: usize, deps: &Deps) -> i32 {
@@ -613,7 +615,19 @@ fn run_foreign(
         return Finish::fault(2, "results-dir", 0);
     }
     *started.borrow_mut() = Some(results.clone());
-    let cache = foreign_cache(s, repo).shared(args.share.clone());
+    let images: std::collections::BTreeSet<String> = tiers
+        .iter()
+        .filter(|t| decl.tier[*t].needs.is_empty())
+        .map(|t| decl.image_for(t).to_string())
+        .collect();
+    if let Err(line) = deps
+        .rt
+        .check_backend(&images.into_iter().collect::<Vec<_>>(), &results)
+    {
+        stderr(&format!("batch: {line}"));
+        return Finish::fault(2, "container-backend", 0);
+    }
+    let cache = foreign_cache(s, repo, deps.rt).shared(args.share.clone());
     let cap = args.deadline.or(decl.cap).unwrap_or(foreign::DEFAULT_CAP);
     let t0 = Instant::now();
     let pending = std::sync::Mutex::new(Vec::<String>::new());

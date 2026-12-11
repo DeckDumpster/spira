@@ -1,15 +1,15 @@
 //! One effect, run whole: the runner each task ran in the scheduler, with the store calls and
 //! in-runner refusals it made there.
 
-use deciders::{watch_throughput, watch_transitions};
+use crate::steward_change;
+use deciders::{batcher_forge as bf, batcher_local as bl, watch_throughput, watch_transitions};
 use runtime::event::EffectSpec;
-use runtime_watchers::steward_change;
-use tasks_batcher::batcher_forge::{self as bf, edge as forge};
-use tasks_batcher::batcher_local::{self as bl, edge as local};
 use tasks_landing::{landing, publish as pb, queue_step as qs};
 use tasks_sentinel::{gate_worker, sift};
 use tasks_watch::watch_skew;
 
+use crate::batcher_forge as forge;
+use crate::batcher_local as local;
 use crate::env::Env;
 use crate::roundvm_section;
 
@@ -256,6 +256,7 @@ pub const TABLE: &[(&str, Runner)] = &[
         crate::ci_spill::observe(&env.repo_map, &env.home_repo, input)
     }),
     (steward_change::OBSERVE, steward_observe),
+    (steward_change::ACT, steward_act),
     (watch_throughput::OBSERVE, |env, input| {
         env.alerted.throughput_snapshot(input)
     }),
@@ -276,24 +277,22 @@ pub const TABLE: &[(&str, Runner)] = &[
 /// steward-change's observe over the program's store, checkouts and git, at the program's time.
 fn steward_observe(env: &Env, input: &str) -> Result<String, String> {
     let asked: steward_change::Asked = serde_json::from_str(input).unwrap_or_default();
-    let allowed = (env.pins)("SPIRA_STEWARD_DEADLINE_SECS")?;
-    let bound = spira_config::bounded::CALL_TIMEOUT_SECS
-        .parse()
-        .map(std::time::Duration::from_secs)
-        .map_err(|e| format!("CALL_TIMEOUT_SECS: {e}"))?;
-    let git =
-        |dir: &std::path::Path, args: &[&str]| tasks_landing::Outside::git(env, dir, args, bound);
-    let at = steward_change::Looking {
-        lc: &env.lc,
-        run: &env.run_dir,
-        repo_of: &*env.checkout_of,
-        git: &git,
-        allowed_secs: allowed.trim().parse().map_err(|_| {
-            format!("SPIRA_STEWARD_DEADLINE_SECS is not a valid value: {allowed:?}")
-        })?,
-        now_secs: (env.clock.now_ms() / 1000) as i64,
-    };
-    steward_change::observe(&asked, &at)
+    steward_change::looking(env, |at| steward_change::observe(&asked, at))
+}
+
+/// steward-change's act: files the owed pass or records the landing, and counts the landing.
+fn steward_act(env: &Env, input: &str) -> Result<String, String> {
+    let action: steward_change::Action =
+        serde_json::from_str(input).map_err(|e| format!("steward-change input: {e}"))?;
+    let sink = spira_otel::metrics::MetricsSink::for_component(
+        spira_config::process::metrics_endpoint().as_deref(),
+        steward_change::NAME,
+    );
+    steward_change::looking(env, |at| {
+        steward_change::act(&action, at, &|product, captures| {
+            steward_change::count_landed(&sink, product, captures)
+        })
+    })
 }
 
 /// The deadline `acts` gives `effect`: the one the scheduler sent it under.
@@ -608,6 +607,58 @@ pub(crate) mod tests {
                 }],
                 ..Snapshot::default()
             }
+        );
+    }
+
+    /// A store that keeps each write it is asked.
+    struct Kept(Arc<std::sync::Mutex<Vec<String>>>);
+
+    impl spira_store::lc_call::Transport for Kept {
+        fn exchange(
+            &self,
+            argv: &[String],
+            _: Option<&str>,
+            _: std::time::Duration,
+        ) -> Result<spira_store::lc_call::Reply, String> {
+            self.0.lock().unwrap().push(argv.join(" "));
+            Ok(spira_store::lc_call::Reply::default())
+        }
+    }
+
+    #[test_id(tls15az)]
+    #[test]
+    fn a_landed_item_is_recorded_as_a_fact_through_the_programs_store_by_the_act() {
+        let root = testkit::TempDir::new("git-steward-act");
+        let kept = Arc::new(std::sync::Mutex::new(vec![]));
+        let mut env = env(root.path(), &Arc::default());
+        env.lc = spira_store::lc_call::LcClient::over(Arc::new(Kept(kept.clone())), true);
+        env.pins = Box::new(|k| match k {
+            "SPIRA_STEWARD_DEADLINE_SECS" => Ok("3600".into()),
+            _ => Err(format!("{k} is not pinned here")),
+        });
+        let item = steward_change::Item {
+            id: "sp-landed".into(),
+            tip: TIP.into(),
+            repo: REPO.into(),
+            landed: true,
+            ..Default::default()
+        };
+        let action = steward_change::Action::Landed(item);
+
+        let said = run(
+            &env,
+            steward_change::ACT,
+            &serde_json::to_string(&action).unwrap(),
+        )
+        .unwrap();
+
+        assert_eq!(said, "done");
+        let wrote = kept.lock().unwrap().clone();
+        assert_eq!(wrote.len(), 1, "{wrote:?}");
+        assert!(
+            wrote[0].starts_with("fact add sp-landed --kind")
+                && wrote[0].ends_with(&format!("--actor steward-change --cause {TIP} captures=no")),
+            "{wrote:?}"
         );
     }
 

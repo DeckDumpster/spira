@@ -8,8 +8,14 @@ use std::process::{Command, Stdio};
 /// image-copy scratch sits beside testenv's own and never falls to `/var/tmp`.
 pub const PODMAN_TMP: &str = "podman-tmp";
 
+/// How many podman commands this test process built: a run on another backend leaves it at zero.
+#[cfg(test)]
+pub static PODMAN_COMMANDS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
 /// `podman` with `TMPDIR` under `scratch_root`, whatever environment the caller has.
 pub fn podman_command(scratch_root: &Path) -> Result<Command, String> {
+    #[cfg(test)]
+    PODMAN_COMMANDS.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
     let tmp = scratch_root.join(PODMAN_TMP);
     std::fs::create_dir_all(&tmp)
         .map_err(|e| format!("cannot make podman's TMPDIR {}: {e}", tmp.display()))?;

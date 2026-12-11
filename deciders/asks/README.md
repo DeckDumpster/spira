@@ -12,3 +12,7 @@ asks under `SPIRA_ASK_LABEL`, the states of the `work-bead:` ids it carried from
 and the design pages `worker-host` answers to `design-asks.observe`. An item whose state it has
 not read yet settles nothing until the turn after, which it asks for at once. A read that fails
 or cannot be parsed changes nothing.
+
+Reading an item that is WORKING also reads its claim lock under `locks/lifecycle/` for the lease,
+which `asks` does not use: the state change it acts on is already a wake on `lifecycle/`, so it
+looks at the lock and does not wake on it.

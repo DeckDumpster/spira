@@ -359,6 +359,24 @@ file, appended there for the process that started the run. These runs are not ve
 a per-repository warm build cache under a lock; a tier that finds it held waits, bounded by the cap, and
 ends `reason=cache-wait` naming the holder.
 
+**The container backend.** `SPIRA_CONTAINER_BACKEND` (`podman`, the shipped value, or `docker`) selects what runs
+a tier; with `docker`, `SPIRA_DOCKER_HOST` is the rootless daemon's `unix://` endpoint, and `DOCKER_HOST`,
+`DOCKER_CONTEXT` and the client's own configuration never choose it. An unknown backend, or `docker` without an
+endpoint, refuses naming the key. Before any tier starts the run checks the backend: the client runs, the
+endpoint answers, the daemon is rootless and enforces the CPU and pids limits (it needs cgroup v2 with systemd),
+and each tier's image resolves, pulled when absent, to an image ID that the tier then runs. Any failure ends
+`VERDICT FAULT rc=2 reason=container-backend` naming the backend, the endpoint, the cause and the fix, and
+Podman is never tried instead. `container-backend.check.json` and `<tier>.container-backend.json` in the results
+record the backend, endpoint, daemon ID and image ID at the check and at each tier's container; a difference is
+a `container-backend` fault. A Docker tier gets the mounts, environment, CPU share and pids limit a Podman tier
+gets and nothing added; the warm cache is an overlay volume on the daemon, so the tier reads it and writes its
+own layer. Docker has no `run --timeout`, so a watchdog process outside `testenv` removes the container at
+its bound. Everything `testenv` made carries the label `spira.testenv.owner=<container name>`, and a run's
+cleanup and `session-reap` remove only those. The fixture container (`testenv container …`) runs on the selected
+backend too: on Docker it starts systemd as init with `AUDIT_CONTROL`, `systempaths=unconfined` and
+`apparmor=unconfined` and nothing more, on the daemon's bridge, from the image ID the lookup resolved, and `up` refuses a
+daemon it cannot show to be rootless. `testenv container running` lists the running containers of the selected backend.
+
 ### The container driver
 
 `testenv container` owns the fixture container end to end, and a run drives it by starting its own
@@ -492,6 +510,7 @@ next run boots cold.
 | `rc=4 reason=build` | The workspace under test does not compile. | Fix the branch. |
 | `reason=build-hang` | A compile was still running at `SPIRA_TESTENV_BUILD_HANG_SECS`. | Retry; inspect the build log. |
 | `reason=container-died`, `exec-storm`, `user-account`, `exec-lost`, `disk-full` | The container or podman failed under the suites. The line names the container, and says "state unknown" when the lookup itself failed rather than claim an exit status it never read. | Retry; the tree was not judged. |
+| `reason=container-backend` | The selected backend is missing or unfit, or the daemon or image a tier found is not the one the check recorded. | Fix what the line names; select `podman` to run without Docker. |
 | `reason=container-run`, `cache-wait`, `no-test-entry`, `test-entry-invalid` | For a repository with its own tiers: podman failed, the warm cache stayed held, or the declaration is absent or does not parse. | Fix the declaration or wait. |
 | `reason=declaration` | Git could not read the declaration of the commit under test. The line above carries Git's error. | Repair the repository or retry; the tree was not judged. |
 | `reason=over-cap` | The run exceeded its cap and stopped itself, or the cap check killed it. | Narrow the selection or raise the cap. |

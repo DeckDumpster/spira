@@ -194,8 +194,14 @@ impl World {
             "SPIRA_TOML".into(),
             sb.p().join("cfg.toml").display().to_string(),
         );
+        let tailscale = if reg.tailscale.is_empty() {
+            "false".into()
+        } else {
+            reg.tailscale.clone()
+        };
         let reg = Registered {
             instance: "prod".into(),
+            tailscale,
             ..reg
         };
         let flags = Flags {
@@ -5048,7 +5054,7 @@ fn verify_a_flake_release(nix: FakeNix, installed: &[&str], more_rows: &str) -> 
     let [NixCall::Build { target, out, .. }] = &log[..] else {
         panic!("want one build and no root: {log:?}")
     };
-    assert_eq!(target, &spira_env::target(&rel));
+    assert_eq!(target, &spira_env::target(&rel, false));
     assert_ne!(out, &env_link(&w));
     assert!(
         fs::symlink_metadata(out).is_err() && !out.parent().unwrap().exists(),
@@ -5875,7 +5881,45 @@ fn spira_env_target_names_the_release_directory_not_the_symlink_to_it() {
         "path:{}#spira-env",
         fs::canonicalize(&real).unwrap().display()
     );
-    assert_eq!(spira_env::target(&td.path().join("current")), want);
+    assert_eq!(spira_env::target(&td.path().join("current"), false), want);
+}
+
+#[test_id(t4uelnb)]
+#[test]
+fn the_env_target_names_the_tailscale_package_only_where_tailscale_is_on_and_an_unset_key_is_refused(
+) {
+    let td = TempDir::new("env-target-ts");
+    assert!(spira_env::target(td.path(), true).ends_with("#spira-env-tailscale"));
+    assert!(spira_env::target(td.path(), false).ends_with("#spira-env"));
+    let flags = Flags {
+        releases: Some(td.path().join("rel")),
+        run: None,
+        keep: Some(2),
+    };
+    let reg = Registered::default();
+    let mut env = Env::new();
+    env.insert("SPIRA_UNIT_DIR".into(), td.path().display().to_string());
+    let cfg = Config::resolve_with(&flags, &env, None, &reg).unwrap();
+    assert!(cfg.tailscale().unwrap_err().contains("SPIRA_TAILSCALE"));
+    let on = Registered {
+        tailscale: "true".into(),
+        ..reg
+    };
+    let cfg = Config::resolve_with(&flags, &env, None, &on).unwrap();
+    assert_eq!(cfg.tailscale(), Ok(true));
+}
+
+#[test_id(tgn1vo2)]
+#[test]
+fn a_deps_check_whose_tailscale_key_is_unreadable_reports_it_by_name_and_builds_nothing() {
+    let t = TempDir::new("env-deps-ts");
+    let (rel, _home, nix) = stamping(&t);
+    let p = crate::verify::deps_problems(&rel, "", &nix, Err("SPIRA_TAILSCALE is not set".into()));
+    assert!(
+        p[0].contains("cannot build") && p[0].contains("SPIRA_TAILSCALE"),
+        "{p:?}"
+    );
+    assert!(nix.log.borrow().is_empty());
 }
 
 const STAMP: &str = spira_config::SPIRA_ENV_SOURCE_REL;
@@ -5900,7 +5944,7 @@ fn stamping(t: &TempDir) -> (PathBuf, PathBuf, FakeNix) {
 fn a_built_env_is_stamped_with_the_digest_of_the_releases_flake() {
     let t = TempDir::new("env-stamp");
     let (rel, home, nix) = stamping(&t);
-    spira_env::build(&nix, &rel, &home).unwrap();
+    spira_env::build(&nix, &rel, &home, false).unwrap();
     let want = spira_env::flake_digest(&rel).unwrap();
     assert_eq!(
         fs::read_to_string(home.join(STAMP)).unwrap(),
@@ -5929,7 +5973,7 @@ fn a_failed_env_build_writes_no_stamp() {
         fails: Some("boom"),
         ..nix
     };
-    spira_env::build(&nix, &rel, &home).unwrap_err();
+    spira_env::build(&nix, &rel, &home, false).unwrap_err();
     assert!(!home.join(STAMP).exists());
 }
 
@@ -6164,6 +6208,77 @@ fn activation_refuses_a_required_key_a_layer_already_sets_empty() {
         .err()
         .expect("refused");
     assert!(err.contains("spira.metrics_podman_root"), "{err}");
+}
+
+fn plant_margin_rows(rel: &Path) {
+    let tree = spira_config::resolve::checkout_root_for_process().unwrap();
+    for key in ["SPIRA_MARGIN_URL", "SPIRA_MARGIN_TOKEN_FILE"] {
+        let row = fs::read_to_string(tree.join("spira/conf.d").join(key)).unwrap();
+        file(&rel.join("spira/conf.d").join(key), &row);
+    }
+}
+
+const MARGIN_OFF: &str = "margin_url = \"\"\nmargin_token_file = \"\"\n";
+
+#[test_id(t8mg0ff)]
+#[test]
+fn activation_accepts_both_margin_keys_empty_and_still_names_another_empty_required_key() {
+    let (w, rel) = required_key_world("[spira]\nid_prefix = \"sp\"\n");
+    plant_margin_rows(&rel);
+    let off = config_delta::Delta::parse(&format!(
+        "[spira]\n{MARGIN_OFF}metrics_podman_root = \"/srv/x\"\n"
+    ))
+    .unwrap();
+    config_delta::prepare(&w.cfg, &rel, &off, true).expect("Margin disabled is a valid config");
+    let both = config_delta::Delta::parse(&format!(
+        "[spira]\n{MARGIN_OFF}metrics_podman_root = \"\"\n"
+    ))
+    .unwrap();
+    let err = config_delta::prepare(&w.cfg, &rel, &both, true)
+        .err()
+        .expect("the planted key is still refused");
+    assert!(err.contains("SPIRA_METRICS_PODMAN_ROOT"), "{err}");
+    assert!(
+        !err.contains("SPIRA_MARGIN_URL") && !err.contains("SPIRA_MARGIN_TOKEN_FILE"),
+        "{err}"
+    );
+}
+
+#[test_id(t8mg0fv)]
+#[test]
+fn verify_stages_a_config_with_both_margin_keys_empty() {
+    let (w, rel) = required_key_world(&format!(
+        "[spira]\nid_prefix = \"sp\"\nmetrics_podman_root = \"/srv/x\"\n{MARGIN_OFF}"
+    ));
+    plant_margin_rows(&rel);
+    file(
+        &rel.join("spira/config-delta.toml"),
+        &format!("[spira]\n{MARGIN_OFF}"),
+    );
+    let (dir, _) = verify::staged_config(&w.cfg, &rel)
+        .unwrap_or_else(|e| panic!("{e}"))
+        .expect("a staged config");
+    let _ = fs::remove_dir_all(dir);
+}
+
+#[test_id(t8mg0fc)]
+#[test]
+fn completing_a_delta_does_not_demand_the_margin_keys_but_demands_another_required_key() {
+    let (_w, rel) = required_key_world("[spira]\nid_prefix = \"sp\"\n");
+    plant_margin_rows(&rel);
+    let nothing_known = TempDir::new("no-active-release");
+    let err = config_delta::complete(
+        &[toml::map::Map::new()],
+        &rel,
+        Some(nothing_known.path()),
+        None,
+    )
+    .expect_err("the planted key is demanded");
+    assert!(err.contains("SPIRA_METRICS_PODMAN_ROOT"), "{err}");
+    assert!(
+        !err.contains("SPIRA_MARGIN_URL") && !err.contains("SPIRA_MARGIN_TOKEN_FILE"),
+        "{err}"
+    );
 }
 
 // ---------------------------------------------------------------- restart downtime
@@ -7362,15 +7477,23 @@ fn an_adapter_activation_installs_its_plan_with_modes_restarts_what_runs_and_sta
         !p.unit("spira-extra-prod.service").exists(),
         "no built-in template is rendered"
     );
-    let record = fs::read_to_string(p.w.cfg.state_dir().unwrap().join("deployed")).unwrap();
+    let record = deploy::Record::read(&p.w.cfg.state_dir().unwrap()).unwrap();
+    let placed: Vec<_> = record
+        .files
+        .iter()
+        .map(|f| (f.kind, f.path.clone(), f.mode, f.enabled))
+        .collect();
     assert_eq!(
-        record,
-        format!(
-            "unit {}\nunit {}\nenvironment {}\n",
-            p.unit("web.service").display(),
-            p.unit("worker.service").display(),
-            p.env("web.env").display()
-        )
+        placed,
+        [
+            (deploy::Kind::Unit, p.unit("web.service"), 0o644, true),
+            (deploy::Kind::Unit, p.unit("worker.service"), 0o644, true),
+            (deploy::Kind::Environment, p.env("web.env"), 0o600, false),
+        ]
+    );
+    assert_eq!(
+        record.files[0].digest,
+        fsutil::sha256_bytes(svc("a").as_bytes())
     );
     let ask = &p.adapter.asked.borrow()[0];
     assert_eq!(ask["sha"], A);
@@ -7431,6 +7554,103 @@ fn an_adapter_activation_whose_service_fails_puts_back_every_file_mode_config_an
     assert!(
         !p.unit("added.service").exists() && sc.state("added.service").unwrap().active != "active"
     );
+}
+
+/// The record as the readers see it, which must describe the files in place and the enabled
+/// units `enabled` names.
+fn assert_record_describes(p: &Planned, enabled: &[&str], at: &str) {
+    let record = deploy::Record::read(&p.w.cfg.state_dir().unwrap()).unwrap();
+    assert_eq!(record.departures(), vec![], "{at}");
+    assert_eq!(record.enabled_units(), enabled, "{at}");
+}
+
+#[test_id(t51nrc7)]
+#[test]
+fn the_record_describes_the_files_in_place_after_an_activation_and_after_a_failed_one_is_undone() {
+    let (p, sc) = planned_a_then_b();
+
+    p.activate(&sc, A).unwrap();
+    assert_record_describes(&p, &["web.service", "dropped.service"], "after A");
+    p.activate(&sc, B).unwrap_err();
+
+    assert_record_describes(&p, &["web.service", "dropped.service"], "after B is undone");
+}
+
+#[test_id(twhtnqh)]
+#[test]
+fn the_record_describes_the_files_in_place_after_a_rollback() {
+    let (p, sc) = planned_a_then_b();
+    p.release(B, &[]);
+    p.adapter.plan(
+        B,
+        vec![
+            unit_entry(&p.unit("web.service"), &svc("b"), true),
+            unit_entry(&p.unit("added.service"), &svc("n"), false),
+            env_entry(&p.env("web.env"), "TOKEN=b", "0640"),
+        ],
+    );
+    p.activate(&sc, A).unwrap();
+    p.activate(&sc, B).unwrap();
+    assert_record_describes(&p, &["web.service"], "after B");
+
+    p.rollback(&sc).unwrap();
+
+    assert_record_describes(
+        &p,
+        &["web.service", "dropped.service"],
+        "after the rollback",
+    );
+}
+
+#[test_id(t6pj7a1)]
+#[test]
+fn a_planned_file_that_is_gone_or_changed_afterwards_is_a_departure_named_by_path_without_content()
+{
+    let (p, sc) = planned_a_then_b();
+    p.activate(&sc, A).unwrap();
+    let record = deploy::Record::read(&p.w.cfg.state_dir().unwrap()).unwrap();
+    assert_eq!(record.departures(), vec![], "positive control: clean first");
+
+    fs::remove_file(p.unit("dropped.service")).unwrap();
+    file(&p.unit("web.service"), &svc("edited by hand"));
+    file(&p.env("web.env"), "TOKEN=hunter2-edited");
+    let said: Vec<_> = record.departures().into_iter().collect();
+
+    let paths: Vec<_> = said.iter().map(|(v, p, _)| (*v, p.clone())).collect();
+    assert_eq!(
+        paths,
+        [
+            ("DIFFERS", p.unit("web.service")),
+            ("MISSING", p.unit("dropped.service")),
+            ("DIFFERS", p.env("web.env")),
+        ]
+    );
+    let held = fs::read_to_string(p.w.cfg.state_dir().unwrap().join("deployed")).unwrap();
+    for text in said.iter().map(|(_, _, w)| w.clone()).chain([held]) {
+        assert!(
+            !text.contains("hunter2") && !text.contains("TOKEN"),
+            "{text}"
+        );
+    }
+}
+
+#[test_id(tiyz63f)]
+#[test]
+fn a_host_that_names_an_adapter_with_no_readable_record_is_not_answered_from_the_builtin_manifest()
+{
+    let p = Planned::new();
+    let state = p.w.cfg.state_dir().unwrap();
+    let named = p.w.cfg.deploy_adapter.clone();
+    fs::create_dir_all(&state).unwrap();
+
+    assert_eq!(deploy::expected("", &state), Ok(deploy::Expected::Builtin));
+    let missing = deploy::expected(&named, &state).unwrap_err();
+    assert!(missing.contains("deployed"), "{missing}");
+    file(&state.join("deployed"), "unit not a record\n");
+    let unreadable = deploy::expected(&named, &state).unwrap_err();
+    assert!(unreadable.contains("deployed"), "{unreadable}");
+    file(&state.join("deployed"), "");
+    assert!(deploy::expected(&named, &state).is_err(), "no unit listed");
 }
 
 /// A plan that is one problem: what it says, and what the refusal must name.
@@ -7507,6 +7727,14 @@ fn planned_problems(p: &Planned) -> Vec<(&'static str, String, &'static str)> {
             "an environment file that is the operator's config",
             plan(vec![good("a.service"), env_entry(&cfg_file, "A=1", "0600")]),
             "file of the operator's config",
+        ),
+        (
+            "a path with a newline, which the line-based record cannot hold",
+            plan(vec![
+                good("a.service"),
+                env_entry(&p.env("a\nb.env"), "A=1", "0600"),
+            ]),
+            "not a normalised absolute path",
         ),
         (
             "a masked target",

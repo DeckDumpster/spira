@@ -481,13 +481,16 @@ version_probe = ""
             .split_once("spira-env = pkgs.buildEnv {")
             .expect("flake.nix defines spira-env")
             .1;
-        let list = env
-            .split_once("paths =")
-            .expect("spira-env lists paths")
-            .1
-            .split_once('[')
-            .unwrap()
-            .1;
+        let paths = env.split_once("paths =").expect("spira-env lists paths").1;
+        let named = paths.split_once(';').unwrap().0.trim();
+        let paths = if named.chars().all(|c| c.is_alphanumeric() || c == '-' || c == '_') {
+            code.split_once(&format!("{named} ="))
+                .unwrap_or_else(|| panic!("flake.nix binds {named}"))
+                .1
+        } else {
+            paths
+        };
+        let list = paths.split_once('[').unwrap().1;
         list.split_once(';')
             .unwrap()
             .0
@@ -510,6 +513,7 @@ version_probe = ""
             "clang" => "llvmPackages.clang-unwrapped",
             "rust-code-analysis-cli" => "rust-code-analysis",
             "eu-stack" => "elfutils",
+            "docker" => "docker-client",
             other => other,
         }
     }

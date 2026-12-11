@@ -60,6 +60,13 @@ impl TempDir {
     pub fn path(&self) -> &Path {
         &self.0
     }
+
+    /// The directory `rel` under this one, and every directory above it, created.
+    pub fn mkdir(&self, rel: &str) -> PathBuf {
+        let dir = self.0.join(rel);
+        std::fs::create_dir_all(&dir).unwrap_or_else(|e| panic!("mkdir {}: {e}", dir.display()));
+        dir
+    }
 }
 
 impl Deref for TempDir {

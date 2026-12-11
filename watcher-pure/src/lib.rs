@@ -7,8 +7,8 @@
 extern crate spira_test_id;
 
 pub mod activation;
-pub mod alert;
 pub mod age;
+pub mod alert;
 pub mod ask;
 pub mod dependency;
 pub mod facts;

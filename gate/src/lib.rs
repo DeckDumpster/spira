@@ -5,6 +5,9 @@
 #[cfg(test)]
 #[macro_use]
 extern crate spira_test_id;
+/// The transcript line naming the landing-ref commit the gate merged the branch onto.
+pub const BASE_LINE: &str = "gate: BASE=";
+
 pub mod buildtiming;
 pub mod cert;
 pub mod cgroup;
@@ -38,6 +41,7 @@ pub mod stopped;
 pub mod target;
 pub mod telemetry;
 pub mod testevents;
+pub mod testtimes;
 pub mod tier;
 pub mod toolkey;
 pub mod unitrecord;

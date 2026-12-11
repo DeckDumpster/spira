@@ -1,0 +1,5 @@
+name = "deploy.verdict"
+mode = "act"
+effects = ["deploy.verdict.observe", "operator.note"]
+signal = ["operator.note"]
+keys = ["SPIRA_PR_DEPLOY_GIVEUP"]

@@ -461,6 +461,8 @@ pub enum Row {
     Field(&'static str),
     /// An object field, one row for each entry.
     Map(&'static str),
+    /// A field of strings, one row for each element, which the row holds as it is.
+    Set(&'static str),
 }
 
 /// How a decider keeps a carry whose rows are not whole fields or entries: `split` writes the rows
@@ -527,6 +529,8 @@ pub enum Watch {
         root: Root,
         path: &'static str,
     },
+    /// The file of this name in each directory directly under the root.
+    EachDirFile(Root, &'static str),
     /// The directory at the path the declared config key holds, else the one under the root, and
     /// the directories below it down to this many levels.
     PathOrTreeTo {

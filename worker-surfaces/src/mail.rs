@@ -60,7 +60,7 @@ pub fn operator(
 
 /// `operator.note`: the deploy verdict `input` holds, folded into the operator's digest.
 pub fn deploy_note(env: &Env, input: &str) -> Result<String, String> {
-    let note: runtime_watchers::deploy_verdict::Note =
+    let note: deciders::deploy_verdict::Note =
         serde_json::from_str(input).map_err(|e| e.to_string())?;
     operator(
         env,
@@ -74,7 +74,7 @@ pub fn deploy_note(env: &Env, input: &str) -> Result<String, String> {
 
 /// `flow.watch.mail`: the note `input` holds, to the Concierge.
 pub fn flow_note(env: &Env, input: &str) -> Result<String, String> {
-    let note: runtime_watchers::flow_watch::Mail =
+    let note: deciders::flow_watch::Mail =
         serde_json::from_str(input).map_err(|e| e.to_string())?;
     send(
         env.mails.concierge.as_ref(),

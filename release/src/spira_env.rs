@@ -107,18 +107,32 @@ pub fn has_flake(release_root: &Path) -> bool {
     release_root.join("flake.nix").is_file() && release_root.join("flake.lock").is_file()
 }
 
-/// The flake reference for the release's `spira-env`. The root is resolved through its symlinks:
+/// The flake package an install links: the one with the pinned `tailscale` only where `spira.tailscale` is on.
+pub fn package(tailscale: bool) -> &'static str {
+    if tailscale {
+        "spira-env-tailscale"
+    } else {
+        "spira-env"
+    }
+}
+
+/// The flake reference for the release's env package. The root is resolved through its symlinks:
 /// nix copies a symlinked `path:` root into the store as a symlink, and a relative target (the
 /// `current` link to `spira-<name>`) then resolves against `/nix/store`, which pure evaluation refuses.
-pub fn target(release_root: &Path) -> String {
+pub fn target(release_root: &Path, tailscale: bool) -> String {
     let resolved =
         std::fs::canonicalize(release_root).unwrap_or_else(|_| release_root.to_path_buf());
-    format!("path:{}#spira-env", resolved.display())
+    format!("path:{}#{}", resolved.display(), package(tailscale))
 }
 
 /// Builds `release_root`'s env into `home`'s env link, roots the env it replaced and stamps the
 /// release's flake digest beside it. On `Err` the link is as it was. An unchanged lock rebuilds to the same store path.
-pub fn build(nix: &dyn Nix, release_root: &Path, home: &Path) -> Result<Built, String> {
+pub fn build(
+    nix: &dyn Nix,
+    release_root: &Path,
+    home: &Path,
+    tailscale: bool,
+) -> Result<Built, String> {
     let out = home.join(spira_config::SPIRA_ENV_REL);
     if let Some(parent) = out.parent() {
         std::fs::create_dir_all(parent)
@@ -127,7 +141,7 @@ pub fn build(nix: &dyn Nix, release_root: &Path, home: &Path) -> Result<Built, S
     let before = std::fs::canonicalize(&out).ok();
     let digest = flake_digest(release_root)?;
     let stamp_before = std::fs::read_to_string(home.join(spira_config::SPIRA_ENV_SOURCE_REL)).ok();
-    nix.build(&target(release_root), &out)?;
+    nix.build(&target(release_root, tailscale), &out)?;
     let after = std::fs::canonicalize(&out)
         .map_err(|e| format!("the build left no env at {}: {e}", out.display()))?;
     let built = Built {

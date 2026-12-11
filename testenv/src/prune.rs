@@ -30,8 +30,10 @@ pub enum Landing {
 }
 
 pub struct Store<'a> {
-    /// `podman <args>`: rc and stdout.
+    /// `<engine> <args>`: rc and stdout.
     pub podman: &'a dyn Fn(&[String]) -> (i32, String),
+    /// The engine is Docker, whose listings and removal differ from Podman's.
+    pub docker: bool,
     pub log: &'a dyn Fn(&str),
 }
 
@@ -47,6 +49,33 @@ struct Image {
     containers: u64,
     #[serde(rename = "Created", default)]
     created: i64,
+}
+
+#[derive(Deserialize)]
+struct DockerImage {
+    #[serde(rename = "Id")]
+    id: String,
+    #[serde(rename = "RepoTags", default)]
+    repo_tags: Vec<String>,
+    #[serde(rename = "Size", default)]
+    size: u64,
+    #[serde(rename = "Created", default)]
+    created: String,
+}
+
+/// Seconds since the epoch of an RFC 3339 UTC time (`2026-12-10T18:30:08.123Z`).
+fn epoch_from_rfc3339(text: &str) -> Option<i64> {
+    let (date, time) = text.split_once('T')?;
+    let mut d = date.split('-').map(|p| p.parse::<i64>().ok());
+    let (y, m, day) = (d.next()??, d.next()??, d.next()??);
+    let mut c = time.get(..8)?.split(':').map(|p| p.parse::<i64>().ok());
+    let (h, mi, s) = (c.next()??, c.next()??, c.next()??);
+    let y = if m <= 2 { y - 1 } else { y };
+    let era = y.div_euclid(400);
+    let yoe = y.rem_euclid(400);
+    let doy = (153 * (if m > 2 { m - 3 } else { m + 9 }) + 2) / 5 + day - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    Some((era * 146_097 + doe - 719_468) * 86_400 + h * 3600 + mi * 60 + s)
 }
 
 #[derive(Deserialize)]
@@ -91,6 +120,71 @@ impl Store<'_> {
             .map(Option::unwrap_or_default)
     }
 
+    /// The non-empty lines the engine prints for `args`; None when it fails.
+    fn lines(&self, args: &[&str]) -> Option<Vec<String>> {
+        let args: Vec<String> = args.iter().map(|a| a.to_string()).collect();
+        let (rc, out) = (self.podman)(&args);
+        (rc == 0).then(|| {
+            out.lines()
+                .map(|l| l.trim().to_string())
+                .filter(|l| !l.is_empty())
+                .collect()
+        })
+    }
+
+    /// Docker's images that match `filter`, read from `image inspect` into Podman's shape.
+    fn docker_images(&self, filter: &str) -> Option<Vec<Image>> {
+        let mut ids = self.lines(&["image", "ls", "-q", "--no-trunc", "--filter", filter])?;
+        ids.sort();
+        ids.dedup();
+        if ids.is_empty() {
+            return Some(Vec::new());
+        }
+        let mut a = vec!["image", "inspect"];
+        a.extend(ids.iter().map(String::as_str));
+        let raw: Vec<DockerImage> = self.json(&a)?;
+        Some(
+            raw.into_iter()
+                .filter_map(|i| {
+                    let Some(created) = epoch_from_rfc3339(&i.created) else {
+                        (self.log)(&format!(
+                            "testenv: prune: image {} has no readable creation time — kept",
+                            short(&i.id)
+                        ));
+                        return None;
+                    };
+                    Some(Image {
+                        id: i.id,
+                        names: Some(i.repo_tags),
+                        size: i.size,
+                        containers: 0,
+                        created,
+                    })
+                })
+                .collect(),
+        )
+    }
+
+    fn images(&self, filter: &str) -> Option<Vec<Image>> {
+        if self.docker {
+            return self.docker_images(filter);
+        }
+        self.json::<Image>(&["images", "--format", "json", "--filter", filter])
+    }
+
+    fn volumes(&self) -> Option<Vec<Volume>> {
+        if !self.docker {
+            return self.json::<Volume>(&["volume", "ls", "--format", "json"]);
+        }
+        let names = self.lines(&["volume", "ls", "-q"])?;
+        if names.is_empty() {
+            return Some(Vec::new());
+        }
+        let mut a = vec!["volume", "inspect"];
+        a.extend(names.iter().map(String::as_str));
+        self.json(&a)
+    }
+
     fn ok(&self, args: &[&str]) -> bool {
         let args: Vec<String> = args.iter().map(|a| a.to_string()).collect();
         (self.podman)(&args).0 == 0
@@ -99,6 +193,15 @@ impl Store<'_> {
     /// Every image id some container, in any state, was created from. None when podman
     /// cannot say: the caller then removes nothing.
     fn images_in_use(&self) -> Option<BTreeSet<String>> {
+        if self.docker {
+            let ids = self.lines(&["ps", "-a", "-q", "--no-trunc"])?;
+            if ids.is_empty() {
+                return Some(BTreeSet::new());
+            }
+            let mut a = vec!["container", "inspect", "--format", "{{.Image}}"];
+            a.extend(ids.iter().map(String::as_str));
+            return Some(self.lines(&a)?.into_iter().collect());
+        }
         let cs: Vec<Container> = self.json(&["ps", "-a", "--format", "json"])?;
         Some(
             cs.into_iter()
@@ -120,6 +223,9 @@ impl Store<'_> {
     /// only ever after the caller has found no container using it. podman also deletes the
     /// untagged parents nothing else needs, and says so on stdout; the count is logged.
     fn remove_image(&self, img: &Image, what: &str) -> bool {
+        if self.docker {
+            return self.remove_docker_image(img, what);
+        }
         if img.names.as_ref().is_some_and(|n| n.len() > 1) && !self.ok(&["untag", &img.id]) {
             (self.log)(&format!(
                 "testenv: prune: podman refused to untag {what} image {} ({}) — kept",
@@ -152,6 +258,31 @@ impl Store<'_> {
         }
     }
 
+    /// Docker removes an image once its last name goes; an image with no name goes by its id.
+    fn remove_docker_image(&self, img: &Image, what: &str) -> bool {
+        let names = img.names.clone().unwrap_or_default();
+        let targets: Vec<&str> = if names.is_empty() {
+            vec![img.id.as_str()]
+        } else {
+            names.iter().map(String::as_str).collect()
+        };
+        let removed = targets.iter().all(|t| self.ok(&["rmi", t]));
+        (self.log)(&if removed {
+            format!(
+                "testenv: prune: removed {what} image {} ({})",
+                short(&img.id),
+                human(img.size)
+            )
+        } else {
+            format!(
+                "testenv: prune: docker refused to remove {what} image {} ({}) — kept",
+                short(&img.id),
+                human(img.size)
+            )
+        });
+        removed
+    }
+
     /// After `current` (a `localhost/spira-testenv:<tag>` ref) was built or pulled: remove
     /// every testenv image except `current` and the newest other one, then the dangling
     /// images created at or after `since` (a build's own start, in epoch seconds, so a
@@ -164,9 +295,7 @@ impl Store<'_> {
             return 0;
         };
         let reference = format!("reference={IMAGE_REPO}");
-        let Some(mut tagged) =
-            self.json::<Image>(&["images", "--format", "json", "--filter", &reference])
-        else {
+        let Some(mut tagged) = self.images(&reference) else {
             (self.log)("testenv: prune: podman cannot list testenv images — removing no image");
             return 0;
         };
@@ -229,9 +358,7 @@ impl Store<'_> {
                 freed += img.size;
             }
         }
-        let Some(dangling) =
-            self.json::<Image>(&["images", "--format", "json", "--filter", "dangling=true"])
-        else {
+        let Some(dangling) = self.images("dangling=true") else {
             (self.log)("testenv: prune: podman cannot list dangling images — removing none");
             return freed;
         };
@@ -272,7 +399,7 @@ impl Store<'_> {
         if cap == 0 {
             return 0;
         }
-        let Some(all) = self.json::<Volume>(&["volume", "ls", "--format", "json"]) else {
+        let Some(all) = self.volumes() else {
             (self.log)("testenv: sweep: podman cannot list volumes — sweeping none");
             return 0;
         };
@@ -434,6 +561,7 @@ mod tests {
         let log = |_: &str| {};
         let st = Store {
             podman: &podman,
+            docker: false,
             log: &log,
         };
         let walked = std::cell::RefCell::new(Vec::<String>::new());
@@ -464,6 +592,17 @@ mod tests {
             2,
             "an unprobed filesystem leaves no bound"
         );
+    }
+
+    #[test_id(tkvzngi)]
+    #[test]
+    fn a_dockers_rfc3339_creation_time_is_read_as_epoch_seconds() {
+        assert_eq!(epoch_from_rfc3339("1970-01-01T00:00:00Z"), Some(0));
+        assert_eq!(
+            epoch_from_rfc3339("2026-12-10T18:30:08.123456789Z"),
+            Some(1_796_927_408)
+        );
+        assert_eq!(epoch_from_rfc3339("not a time"), None);
     }
 
     #[test_id(th37pih)]

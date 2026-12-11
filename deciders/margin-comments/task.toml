@@ -1,0 +1,4 @@
+name = "margin-comments"
+mode = "act"
+effects = ["margin.deliver", "margin.publish"]
+keys = ["SPIRA_RUNTIME_SWEEP_SECS"]

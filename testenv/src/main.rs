@@ -7,7 +7,7 @@ use std::process::ExitCode;
 use testenv::build::Cargo;
 use testenv::cli;
 use testenv::run::{self, Deps, Harness};
-use testenv::runtime::{self, Podman};
+use testenv::runtime;
 
 /// Spawn `testenv warm refill <i>` detached: its own process group, no stdio of ours (a
 /// gate reading our stdout must not wait on it), output appended to
@@ -142,13 +142,17 @@ fn real_main() -> ExitCode {
                 return ExitCode::from(2);
             }
         };
-        let scratch_root = testenv::worktree::scratch_root_declared().unwrap_or_default();
-        let rt = Podman {
-            exe: Default::default(),
-            harness: Default::default(),
-            scratch_root,
+        let selected = testenv::worktree::scratch_root_declared().and_then(|scratch_root| {
+            runtime::select(Default::default(), Default::default(), scratch_root)
+        });
+        let rt = match selected {
+            Ok(rt) => rt,
+            Err(e) => {
+                eprintln!("session-reap: {e}");
+                return ExitCode::from(2);
+            }
         };
-        let rc = testenv::session_reap::main(&args[1..], &run, &rt);
+        let rc = testenv::session_reap::main(&args[1..], &run, rt.as_ref());
         return ExitCode::from(rc.clamp(0, 255) as u8);
     }
     // `testenv owed <tip> <repo>` — the declared tiers a tip's diff obliges it to have passed.
@@ -195,18 +199,24 @@ fn real_main() -> ExitCode {
                 )
             })
         };
-        let rt = harness.as_ref().and_then(|h| {
-            Some(Podman {
-                exe: std::env::current_exe().ok()?,
-                harness: h.clone(),
-                scratch_root: testenv::worktree::scratch_root_declared().ok()?,
-            })
-        });
+        let rt = match harness.as_ref().map(|h| {
+            runtime::select(
+                std::env::current_exe().unwrap_or_default(),
+                h.clone(),
+                testenv::worktree::scratch_root_declared()?,
+            )
+        }) {
+            Some(Err(e)) => {
+                eprintln!("shots: {e}");
+                return ExitCode::from(2);
+            }
+            other => other.and_then(Result::ok),
+        };
         let rc = testenv::shots::main(
             &args[1..],
             &run,
             &resolve,
-            rt.as_ref().map(|r| r as &dyn runtime::ContainerRuntime),
+            rt.as_deref(),
             harness.as_deref(),
         );
         return ExitCode::from(rc.clamp(0, 255) as u8);
@@ -227,18 +237,24 @@ fn real_main() -> ExitCode {
         let harness = Harness::locate(&env).map(|h| h.root);
         let home = harness.clone().unwrap_or_default();
         let registry = spira_config::repos::Registry::from_env(std::env::vars().collect(), &home);
-        let rt = harness.as_ref().and_then(|h| {
-            Some(Podman {
-                exe: std::env::current_exe().ok()?,
-                harness: h.clone(),
-                scratch_root: testenv::worktree::scratch_root_declared().ok()?,
-            })
-        });
+        let rt = match harness.as_ref().map(|h| {
+            runtime::select(
+                std::env::current_exe().unwrap_or_default(),
+                h.clone(),
+                testenv::worktree::scratch_root_declared()?,
+            )
+        }) {
+            Some(Err(e)) => {
+                eprintln!("ui: {e}");
+                return ExitCode::from(2);
+            }
+            other => other.and_then(Result::ok),
+        };
         let rc = testenv::ui::main(
             &args[1..],
             &run,
             &|n| registry.root(n).map(std::path::PathBuf::from),
-            rt.as_ref().map(|r| r as &dyn runtime::ContainerRuntime),
+            rt.as_deref(),
         );
         return ExitCode::from(rc.clamp(0, 255) as u8);
     }
@@ -336,10 +352,13 @@ fn real_main() -> ExitCode {
             return ExitCode::from(2);
         }
     };
-    let rt = Podman {
-        exe,
-        harness: harness.root.clone(),
-        scratch_root,
+    let rt = match runtime::select(exe, harness.root.clone(), scratch_root) {
+        Ok(rt) => rt,
+        Err(e) => {
+            eprintln!("batch: {e}");
+            println!("VERDICT FAULT rc=2 ran=0 reason=container-backend");
+            return ExitCode::from(2);
+        }
     };
     let stdin = || {
         let mut s = String::new();
@@ -403,7 +422,7 @@ fn real_main() -> ExitCode {
         spira_config::repos::Registry::from_env(std::env::vars().collect(), &harness.root);
     let repo_root = |name: &str| registry.root(name).map(std::path::PathBuf::from);
     let deps = Deps {
-        rt: &rt,
+        rt: rt.as_ref(),
         tier_host: &testenv::tierhost::RoundVm {
             round_vm: spira_config::release_env::tool("round-vm").map(std::path::PathBuf::from),
         },

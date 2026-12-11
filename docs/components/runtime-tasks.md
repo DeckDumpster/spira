@@ -34,7 +34,7 @@ the task without running it:
 `spira-runtime`'s `groups::all()` walks the rows of every composed group in `groups::GROUPS` order.
 `runtime_host::Composition` registers them and declares their ticks, so a task
 that has a row is a task a cause can wake. A group names what it asks of the service in a `Host` trait over
-the effects (and, for `runtime-watchers`, a `Config` trait over the settings); the service implements them in
+the effects; the service implements them in
 `spira-runtime/src/hosts/`.
 
 ### What a decider's directory declares
@@ -153,7 +153,7 @@ Each group crate declares its own rows in its `TASKS` list; the service composes
 | Letter | Group crate | Shared kit |
 |---|---|---|
 | `CORE` | `runtime-watchers`: the service's own watchers; its `checks` module holds the engine checks (`heartbeat`, `topic-feed`, `wake-audit`), which are no task | `runtime-watchers/src/` |
-| `a` | `tasks-sentinel`, `tasks-batcher`, `tasks-landing`: dispatch, gating, rounds, landing | `task-kernel`'s `akit.rs` |
+| `a` | `tasks-sentinel`, `tasks-landing`: dispatch, gating, rounds, landing | `task-kernel`'s `akit.rs` |
 | `d` | `tasks-watch`: watcher and alarm timers | `task-kernel`'s `pattern.rs` |
 | `f` | the fleet and intake tasks, each a decider under `deciders/` | `task-kernel`'s `flow.rs` |
 
@@ -162,10 +162,8 @@ Each group crate declares its own rows in its `TASKS` list; the service composes
 Each task has a directory, `<group crate>/tasks/<task name>/`, holding its declaration, `task.toml`, and
 its page, `catalogue.md`: Trigger, Reads, Writes or publishes, Library and On failure. The letter in a
 page's heading is the task's group above. The module of a task is
-`<group crate>/src/<name with dots and hyphens as underscores>.rs`, except in `runtime-watchers`, where the
-directory holds the task's code too: `task.rs` and its row, `row.rs` with the row's effect classes, and as the
-task needs them `config.rs` (its pinned config), `reads.rs` (its snapshot reads) and the host bindings
-`spira-runtime` compiles from the directory, `host.rs` over its effects and `settings.rs` over its settings.
+`<group crate>/src/<name with dots and hyphens as underscores>.rs`, except a decider's, whose directory under
+`deciders/` holds the task's code, tests and declaration.
 Removing such a task is deleting its directory.
 
 List the pages with `git ls-files '*/tasks/*/catalogue.md'`, and the declarations with

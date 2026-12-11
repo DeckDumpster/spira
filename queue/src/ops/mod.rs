@@ -17,6 +17,7 @@ pub mod rebase;
 pub mod reconcile;
 pub mod revert;
 pub mod round;
+mod round_exec;
 mod round_files;
 mod round_rerun;
 pub mod simple;

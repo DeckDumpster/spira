@@ -353,6 +353,10 @@ impl Decider for Decide {
 
     const HEARS: &'static [&'static str] = &[MARGIN_CHANGED, MARGIN_UNREACHABLE];
 
+    fn min_gap_ms(config: &Config) -> u64 {
+        config.sweep_ms
+    }
+
     fn configure(values: &Values) -> Result<Config, String> {
         Ok(Config {
             sweep_ms: values.positive::<u64>(SWEEP_KEY)? * 1000,
