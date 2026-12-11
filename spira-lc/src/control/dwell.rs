@@ -14,8 +14,9 @@
 //!   reached, so a kind not seen is known only to be older than it.
 //!   `Deliver` is also the newest cut round's `opened_at` per repo, read from the round records
 //!   every cut writes, so a cut is seen whatever the audit scan covered.
-//! - **landed_after**: with `--landed-after T`, per repo, every arrival in LANDED from a working state newer than `T` (by any event, each once), oldest
-//!   first, each with the commit its audit recorded (empty when it recorded none).
+//! - **landed_after**: with `--landed-after T`, per repo, each arrival in LANDED from a working
+//!   state newer than `T`, by any event and once, oldest first, with the commit its audit
+//!   recorded (empty when none).
 //!
 //! The answer is complete or it names its horizon; it never reads an empty log as "no events".
 
