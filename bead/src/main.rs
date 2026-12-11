@@ -3028,7 +3028,10 @@ fn cmd_decline_draft(args: &[String]) -> i32 {
         ));
         return 1;
     }
-    let rc = put_note(&request, &format!("Draft declined: \"{title}\" — {reason}"));
+    let rc = put_note(
+        &request,
+        &format!("{}\"{title}\" — {reason}", bead::DECLINE_NOTE_PREFIX),
+    );
     if rc != 0 {
         complain(&format!(
             "bead: decline-draft: recorded on {request}, but its note was not written"
@@ -4854,6 +4857,7 @@ mod tests {
             "\nSubmitted: work committed on branch",
             "\nNo progress (",
             "\nSteward return overruled by ",
+            "\nDraft declined: ",
         ];
         for b in &boundaries {
             let text = b.trim_start_matches(['\n', '#', ' ']);
@@ -4935,6 +4939,92 @@ mod tests {
                 "content", "dep", "add", "sp-two", "sp-one", "--type", "blocks"
             ])]
         );
+    }
+
+    #[test_id(t5n29mq)]
+    #[test]
+    fn a_last_draft_after_a_decline_is_filed_without_the_decline_line() {
+        let drafts = "### Draft: A\n\n## Build\nbody a\nDepends: none\n### Draft: B\n\n## Build\nbody b\nDepends: none";
+        let labels = r#""labels":["spira","draft"]"#;
+        let show = |notes: &str| -> &'static str {
+            Box::leak(
+                format!(
+                    r#"[{{"id":"sp-req",{labels},"notes":{}}}]"#,
+                    serde_json::to_string(notes).unwrap()
+                )
+                .into_boxed_str(),
+            )
+        };
+        let d = install(vec![("content show sp-req", 0, show(drafts))]);
+        assert_eq!(
+            cmd_decline_draft(&argv(&[
+                "--request",
+                "sp-req",
+                "--title",
+                "A",
+                "--reason",
+                "dup of sp-x"
+            ])),
+            0
+        );
+        let note = writes(&d)
+            .into_iter()
+            .find(|(a, _)| a[1] == "note")
+            .and_then(|(_, text)| text)
+            .expect("the decline note");
+        let notes = format!("{drafts}\n{note}");
+
+        let boundaries = [
+            "\nOpen:",
+            "\n### Draft:",
+            "\n### Amend ",
+            "\nSubmitted: work committed on branch",
+            "\nNo progress (",
+            "\nSteward return overruled by ",
+            "\nDraft declined: ",
+        ];
+        let (_, rest) = notes.split_once("### Draft: B\n\n").unwrap();
+        let end = boundaries
+            .iter()
+            .filter_map(|m| rest.find(m))
+            .min()
+            .unwrap_or(rest.len());
+        let body = rest[..end].trim().to_string();
+        assert_eq!(body, "## Build\nbody b\nDepends: none");
+
+        let dir = testkit::TempDir::new("bead-decline-last-draft");
+        let f = dir.path().join("b.md");
+        std::fs::write(&f, &body).unwrap();
+        let f = f.to_string_lossy().into_owned();
+        let d = install(vec![
+            ("content show sp-req", 0, show(&notes)),
+            ("content create", 0, "sp-b\n"),
+        ]);
+        let args = [
+            "--for",
+            "builder",
+            "--repo",
+            "home",
+            "--priority",
+            "1",
+            "--body-file",
+            &f,
+            "--drafted-by",
+            "sp-req",
+        ];
+        assert_eq!(
+            file_titled(dir.path(), "B", "", Some("1"), &args),
+            0,
+            "{}",
+            said()
+        );
+        let created = writes(&d)
+            .into_iter()
+            .find(|(a, _)| a[1] == "create")
+            .expect("a create");
+        let text = created.1.unwrap_or_else(|| created.0.join(" "));
+        assert!(text.contains("## Build\nbody b\nDepends: none"), "{text}");
+        assert!(!text.contains("Draft declined:"), "{text}");
     }
 
     const BRIEF: &str = "## Conventions\n- use the helper\n";
@@ -5466,6 +5556,7 @@ mod tests {
             note.1.as_deref(),
             Some("Draft declined: \"T\" — dup of sp-x")
         );
+        assert!(note.1.unwrap().starts_with(bead::DECLINE_NOTE_PREFIX));
 
         let d = install(vec![("content show sp-req", 0, DRAFT_REQUEST)]);
         assert_eq!(
