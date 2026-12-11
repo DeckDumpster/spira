@@ -11956,3 +11956,30 @@ fn the_definition_of_a_policy_repository_names_the_policy_and_needs_no_declarati
         .unwrap_err()
         .contains("surprise"));
 }
+
+#[test_id(te4zg0u)]
+#[test]
+fn a_fence_that_could_not_run_for_a_cause_outside_the_tree_is_a_no_verdict_naming_it() {
+    let f = fences_fake(&["spira/metrics/grafana/dashboards/x.json"]);
+    let out = "grafana-load: could not run: the Grafana plugin victoriametrics-logs-datasource 0.33.1 is not installed under /m/grafana/plugins\ngrafana-load: the live unit installs it on its first start";
+    f.runs
+        .borrow_mut()
+        .insert(MERGE_SHA.into(), (75, out.into()));
+    assert_eq!(f.run(), NOVERDICT, "{}", f.stderr());
+    let vl = f.full_verdict_line();
+    assert!(
+        !vl.contains("branch-red") && !f.stderr().contains("branch-red"),
+        "{vl}"
+    );
+    let said = f.stderr();
+    assert!(said.contains("the grafana-load fence could not run — the Grafana plugin victoriametrics-logs-datasource 0.33.1 is not installed"), "{said}");
+    assert!(
+        said.contains("the live unit installs it on its first start"),
+        "{said}"
+    );
+    assert!(
+        !meter(&f).contains("base-fences"),
+        "no base trial: {}",
+        meter(&f)
+    );
+}

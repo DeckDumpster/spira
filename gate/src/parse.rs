@@ -286,6 +286,19 @@ pub fn bash_paths(cmd: &str) -> Vec<String> {
 }
 
 /// The last `batch: harness fault — container died mid-batch (<detail>)` detail, if any.
+/// A fence's own refusal `<fence>: could not run: <cause>`, the last one printed: what it is
+/// and why the host, not the tree, stopped it.
+pub fn fence_could_not_run(out: &str) -> Option<(String, String)> {
+    out.lines().rev().find_map(|l| {
+        let (fence, cause) = l.trim().split_once(": could not run: ")?;
+        let named = !fence.is_empty()
+            && fence
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_');
+        named.then(|| (fence.to_string(), cause.trim().to_string()))
+    })
+}
+
 pub fn harness_fault_detail(out: &str) -> Option<String> {
     const MARK: &str = "batch: harness fault — container died mid-batch (";
     let mut last = None;
