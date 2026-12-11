@@ -7359,7 +7359,7 @@ fn planned_problems(p: &Planned) -> Vec<(&'static str, String, &'static str)> {
     let good = |name: &str| unit_entry(&p.unit(name), &svc("x"), false);
     let plan = |files: Vec<Value>| json!({ "files": files }).to_string();
     let masked = p.unit("masked.service");
-    std::os::unix::fs::symlink("/dev/null", &masked).unwrap();
+    std::os::unix::fs::symlink(system_paths::DEV_NULL, &masked).unwrap();
     let dir_target = p.unit("dir.service");
     fs::create_dir_all(&dir_target).unwrap();
     let locked = p.w._sb.p().join("locked");
@@ -7503,8 +7503,14 @@ fn a_refusal_lists_every_problem_the_plan_has() {
 #[test_id(t9hkw3c)]
 #[test]
 fn an_adapter_that_is_not_an_executable_path_is_refused_by_its_key_and_nothing_changes() {
-    for value in ["relative/adapter", "/no/such/adapter"] {
+    for relative in [true, false] {
         let mut p = Planned::new();
+        let value = if relative {
+            "relative/adapter".to_string()
+        } else {
+            p.w._sb.p().join("missing").display().to_string()
+        };
+        let value = value.as_str();
         p.w.cfg.deploy_adapter = value.into();
         let sc = p.sc();
         let before = p.standing(&sc, &[]);

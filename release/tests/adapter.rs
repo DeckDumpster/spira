@@ -33,6 +33,7 @@ impl Host {
 
     fn render(&self, program: &Path, secs: &str) -> Result<deploy::Plan, String> {
         let releases = self.dir.join("rel");
+        let config = self.dir.join("config.toml");
         let rules = Rules {
             unit_dir: &self.units,
             releases: &releases,
@@ -45,7 +46,7 @@ impl Host {
             release: &releases.join(SHA),
             instance: "prod",
             unit_dir: &self.units,
-            config: "/config.toml",
+            config: &config.display().to_string(),
         };
         let adapter = RealAdapter {
             deadline_secs: secs.into(),
@@ -75,7 +76,10 @@ fn a_real_adapter_is_asked_render_with_the_request_on_stdin_and_its_plan_is_read
     assert_eq!(asked["sha"], SHA);
     assert_eq!(asked["instance"], "prod");
     assert_eq!(asked["unit_dir"], h.units.display().to_string());
-    assert_eq!(asked["config"], "/config.toml");
+    assert_eq!(
+        asked["config"],
+        h.dir.join("config.toml").display().to_string()
+    );
 }
 
 #[test_id(tz4w8nk)]
