@@ -6,6 +6,7 @@ use super::{
     czar_ok, idents, landing_log, lock, lock_held_by_caller, repo_path, resolve, take_lock,
     title_line, Acquire, Ctx, World, FAIL, OK,
 };
+use crate::direct::{self, Ground, Hold, Missing, Moved, Outcome, Plan};
 use crate::model::{LandMode, Member};
 use crate::ports::Divergence;
 use crate::records::{self, write_atomic, Kv};
@@ -145,36 +146,33 @@ pub fn publish_with(w: &World, repo: Option<&str>, lock_held: bool) -> i32 {
         return OK;
     }
 
-    // This exact head already went red (marker left by _verdict_settle_publish_red);
-    // republishing it unchanged is a retry with no changed input (law-a-retry-must-change-an-input).
-    let red_file = c.queue_file("publish-red");
-    if let Ok(Some(kv)) = records::read_kv(&red_file) {
-        if kv.get("head") == Some(head_sha.as_str()) {
-            let fid = kv.get("fix_forward").unwrap_or("<unknown>");
-            let tracked = fid.starts_with(|ch: char| ch.is_ascii_alphanumeric());
-            if tracked && !w.lib.bead_live(fid) {
-                w.out(format!("queue publish: fix-forward {fid} for {name} is closed and {base} has not moved past the red head — no fix is in flight; republishing"));
-                landing_log(
-                    &c.s.run,
-                    &format!(
-                        "QUEUE PUBLISH_FIX_FORWARD_DEAD {} repo={name} fix_forward={fid} head={head_sha}",
-                        w.clock.now()
-                    ),
-                );
-                let _ = std::fs::remove_file(&red_file);
-            } else {
-                w.out(format!("queue publish: waiting on fix-forward {fid} for {name} — {base} has not moved past the red head"));
-                landing_log(
-                    &c.s.run,
-                    &format!(
-                        "QUEUE PUBLISH_WAIT {} repo={name} fix_forward={fid} head={head_sha}",
-                        w.clock.now()
-                    ),
-                );
-                return OK;
-            }
-        } else {
-            let _ = std::fs::remove_file(&red_file);
+    let plan = Plan {
+        repo: name.clone(),
+        remote: remote.clone(),
+        branch: forge_branch.clone(),
+        expect: forge_sha.clone(),
+        head: head_sha.clone(),
+    };
+    let ground = OnWorld {
+        w,
+        c: &c,
+        label: "queue publish",
+    };
+    if push_mode {
+        return publish_direct(w, &ground, &plan, &base);
+    }
+    match ground
+        .target(&name)
+        .and_then(|t| direct::hold(&ground, &plan, &t))
+    {
+        Ok(Some(Hold::Red { fix_forward })) => {
+            w.out(format!("queue publish: waiting on fix-forward {fix_forward} for {name} — {base} has not moved past the red head"));
+            return OK;
+        }
+        Ok(_) => {}
+        Err(e) => {
+            w.err(format!("queue publish: {e}"));
+            return FAIL;
         }
     }
 
@@ -221,9 +219,7 @@ pub fn publish_with(w: &World, repo: Option<&str>, lock_held: bool) -> i32 {
         }
     }
 
-    let open = (!push_mode)
-        .then(|| open_publish_at(w, &c, &path, &remote, &head_sha))
-        .flatten();
+    let open = open_publish_at(w, &c, &path, &remote, &head_sha);
     if let Some((pr, branch)) = open {
         let rec = publish_record(
             &pr,
@@ -255,32 +251,6 @@ pub fn publish_with(w: &World, repo: Option<&str>, lock_held: bool) -> i32 {
     if let Err(e) = super::batch::write_deny_list_variable(w, &c, &path, &head_sha) {
         w.err(format!("queue publish: {e} — nothing pushed"));
         return FAIL;
-    }
-
-    if push_mode {
-        if !super::push(
-            w,
-            &c.r.name,
-            &path,
-            &remote,
-            &format!("{head_sha}:refs/heads/{forge_branch}"),
-        ) {
-            w.err(format!(
-                "queue publish: could not push {head_sha} to {remote}/{forge_branch}"
-            ));
-            return FAIL;
-        }
-        landing_log(
-            &c.s.run,
-            &format!(
-                "QUEUE PUBLISH_PUSH {} repo={name} remote={remote} branch={forge_branch} from={forge_sha} to={head_sha}",
-                w.clock.now()
-            ),
-        );
-        w.out(format!(
-            "queue publish: pushed {name} {base} ({head_sha}) to {remote}/{forge_branch}, was {forge_sha}"
-        ));
-        return OK;
     }
 
     let stamp = w.clock.stamp();
@@ -357,6 +327,182 @@ pub fn publish_with(w: &World, repo: Option<&str>, lock_held: bool) -> i32 {
         ids.len()
     ));
     OK
+}
+
+/// The world `queue publish` runs in, as the direct-publication engine reads and writes it.
+pub(super) struct OnWorld<'a> {
+    pub w: &'a World<'a>,
+    pub c: &'a Ctx,
+    /// What a line this prints is prefixed with.
+    pub label: &'static str,
+}
+
+impl Ground for OnWorld<'_> {
+    fn run_dir(&self) -> &std::path::Path {
+        &self.c.s.run
+    }
+    fn queue_dir(&self) -> &std::path::Path {
+        &self.c.s.queue_dir
+    }
+    fn verdicts_dir(&self) -> std::path::PathBuf {
+        super::land::verdicts_dir(self.w, &self.c.s)
+    }
+    fn now(&self) -> u64 {
+        self.w.clock.now()
+    }
+    fn target(&self, repo: &str) -> Result<direct::Target, String> {
+        let r = &self.c.r;
+        let dir = r
+            .path
+            .clone()
+            .ok_or_else(|| format!("no such repo: {repo}"))?;
+        let (remote, branch) = r
+            .publish
+            .clone()
+            .ok_or_else(|| format!("cannot resolve a forge target for {repo}"))?;
+        Ok(direct::Target {
+            dir,
+            remote,
+            branch,
+            push_mode: r.publish_mode == PublishMode::Push,
+            unpublished: r.unpublished,
+            landref: r.landref.clone(),
+        })
+    }
+    fn rev(&self, dir: &std::path::Path, rev: &str) -> Result<Option<String>, String> {
+        Ok(self.w.git.rev_parse(dir, rev))
+    }
+    fn ancestor(&self, dir: &std::path::Path, a: &str, b: &str) -> Result<bool, String> {
+        self.w.git.ancestry(dir, a, b)
+    }
+    fn log_range(
+        &self,
+        dir: &std::path::Path,
+        range: &str,
+    ) -> Result<Vec<crate::model::RangeCommit>, String> {
+        self.w.git.log_range(dir, range)
+    }
+    fn remote_tip(
+        &self,
+        dir: &std::path::Path,
+        remote: &str,
+        branch: &str,
+    ) -> Result<Option<String>, String> {
+        self.w.git.remote_tip(dir, remote, branch)
+    }
+    fn fetch(&self, dir: &std::path::Path, remote: &str, branch: &str) -> Result<(), String> {
+        super::fetch(self.w, &self.c.r.name, dir, remote, branch)
+    }
+    fn push_leased(&self, dir: &std::path::Path, plan: &Plan) -> Result<(), String> {
+        let refname = format!("refs/remotes/{}/{}", plan.remote, plan.branch);
+        super::saying(self.w, &plan.repo, dir, &refname, || {
+            self.w.lib.push_leased(
+                dir,
+                &plan.remote,
+                &format!("{}:refs/heads/{}", plan.head, plan.branch),
+                &plan.branch,
+                &plan.expect,
+            )
+        })
+    }
+    fn members(&self, dir: &std::path::Path, expect: &str, head: &str) -> Result<usize, String> {
+        range_members(self.w, dir, expect, head).map(|m| m.len())
+    }
+    fn fix_forward_live(&self, bead: &str) -> bool {
+        self.w.lib.bead_live(bead)
+    }
+    fn note(&self, line: &str) {
+        self.w.out(format!("{}: {line}", self.label));
+    }
+    fn grep_files(
+        &self,
+        dir: &std::path::Path,
+        rev: &str,
+        needle: &str,
+        glob: &str,
+    ) -> Result<Vec<String>, String> {
+        self.w.git.grep_files(dir, rev, needle, glob)
+    }
+    fn read_at(
+        &self,
+        dir: &std::path::Path,
+        rev: &str,
+        path: &str,
+    ) -> Result<Option<String>, String> {
+        self.w.git.read_at(dir, rev, path)
+    }
+    fn deny_snapshot(&self, at: u64) -> Result<String, String> {
+        self.w.scripts.deny_list(at)
+    }
+    fn variable_set(&self, dir: &std::path::Path, name: &str, value: &str) -> Result<(), String> {
+        self.w.forge.variable_set(&self.c.s.forge, dir, name, value)
+    }
+}
+
+/// A direct publication, settled or refused; every refusal says what was expected and found.
+fn publish_direct(w: &World, ground: &OnWorld, plan: &Plan, base: &str) -> i32 {
+    let who = w.env.var("USER").unwrap_or_else(|| "unknown".into());
+    let over = direct::Override {
+        reason: w.env.var(local_pass::OVERRIDE_ENV),
+        who: who.clone(),
+    };
+    let name = &plan.repo;
+    match direct::apply(ground, plan, Some(&over)) {
+        Ok(Outcome::Settled { overridden, .. }) => {
+            if let Some(why) = overridden {
+                w.out(format!(
+                    "queue publish: full-suite local-pass check for {} OVERRIDDEN by {who}: {why}",
+                    plan.head
+                ));
+            }
+            w.out(format!(
+                "queue publish: pushed {name} {base} ({}) to {}/{}, was {}",
+                plan.head, plan.remote, plan.branch, plan.expect
+            ));
+            OK
+        }
+        Ok(Outcome::Dropped(moved)) => {
+            let what = match &moved {
+                Moved::Diverged { .. } => "refusing a non-fast-forward push",
+                _ => "nothing pushed",
+            };
+            w.err(format!("queue publish: {moved} — {what}"));
+            FAIL
+        }
+        Ok(Outcome::Held(Hold::Unpublished)) => {
+            w.out(format!(
+                "queue publish: {name} is declared unpublished — skipped"
+            ));
+            OK
+        }
+        Ok(Outcome::Held(Hold::Stopped(why))) => {
+            w.out(format!("queue publish: {name} publish lane stopped on purpose by {why} — nothing pushed; lift with: world.sh unpause --repo {name} --lanes publish"));
+            OK
+        }
+        Ok(Outcome::Held(Hold::Record(pr))) => {
+            w.err(format!("queue publish: a publish PR is already open for {name} (pr={pr}) — settle it first"));
+            FAIL
+        }
+        Ok(Outcome::Held(Hold::Red { fix_forward })) => {
+            w.out(format!("queue publish: waiting on fix-forward {fix_forward} for {name} — {base} has not moved past the red head"));
+            OK
+        }
+        Ok(Outcome::Missing(Missing::NoBead { range })) => {
+            w.err(format!("queue publish: {name} has new commits on {base} ({range}) but none landed a bead (no land commit, and no bead the store records LANDED at a tip in the range) — refusing"));
+            FAIL
+        }
+        Ok(Outcome::Missing(Missing::Evidence { why, .. })) => {
+            w.err(format!(
+                "queue publish: refusing to publish {}: {why}",
+                plan.head
+            ));
+            FAIL
+        }
+        Err(e) => {
+            w.err(format!("queue publish: {e}"));
+            FAIL
+        }
+    }
 }
 
 #[allow(clippy::too_many_arguments)]

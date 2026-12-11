@@ -5349,7 +5349,7 @@ pub(super) fn write_round_certificate(
         policy: identity,
         fixtures,
     };
-    let verdicts = gate::cert::verdicts_dir(w.var("SPIRA_VERDICTS").as_deref(), &c.s.run);
+    let verdicts = super::land::verdicts_dir(w, &c.s);
     if let Err(e) = gate::cert::write(&verdicts, &cert) {
         w.err(format!(
             "queue {label}: cannot record the round certificate for {head}: {e}"
