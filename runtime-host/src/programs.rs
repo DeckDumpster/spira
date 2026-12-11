@@ -777,6 +777,34 @@ mod tests {
         assert_eq!(of_release_bin(&bin).unwrap().names(), ["fixture-source"]);
     }
 
+    #[test_id(t3eh8ll)]
+    #[test]
+    fn a_declared_resident_program_is_hosted_by_its_own_source_and_never_started_by_a_message() {
+        let release = testkit::TempDir::new("release-resident");
+        let bin = release.path().join("bin");
+        std::fs::create_dir_all(&bin).unwrap();
+        let dir = release.path().join("source-fixture");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(
+            dir.join("program.json"),
+            r#"{"program":"source-fixture","resident":"listen","effects":["fixture.reload"]}"#,
+        )
+        .unwrap();
+        let host = of_release_bin(&bin).unwrap();
+        assert_eq!(host.names(), ["source-fixture"]);
+        assert!(host.runs("source-fixture", "fixture.reload"));
+        assert!(
+            host.start().is_empty(),
+            "no start of its own: the source starts it"
+        );
+        let rows = host.rows();
+        assert_eq!((rows.len(), rows[0].kind), (1, "source"));
+        let sources = host.sources();
+        assert_eq!(sources.len(), 1);
+        assert_eq!(sources[0].name(), "source-fixture");
+        assert!(host.sources().is_empty(), "the supervisors are taken once");
+    }
+
     fn state(host: &Hosted) -> State {
         host.rows().remove(0).state
     }

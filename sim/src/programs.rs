@@ -71,8 +71,19 @@ impl ProgramDouble {
         double
     }
 
+    /// Answers the next message with `step`.
+    pub fn push(&self, step: Step) {
+        self.state().script.push_back(step);
+    }
+
     /// Says `event` unasked at virtual time `at_ms`.
     pub fn publishing(self, at_ms: u64, event: Published) -> Self {
+        self.publish(at_ms, event);
+        self
+    }
+
+    /// [`ProgramDouble::publishing`] on a double already shared.
+    pub fn publish(&self, at_ms: u64, event: Published) {
         let mut state = self.state();
         let at = state
             .publishing
@@ -80,8 +91,6 @@ impl ProgramDouble {
             .take_while(|(t, _)| *t <= at_ms)
             .count();
         state.publishing.insert(at, (at_ms, event));
-        drop(state);
-        self
     }
 
     /// Starts a resident program that has exited.

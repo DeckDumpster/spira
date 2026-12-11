@@ -145,6 +145,33 @@ pub fn resident(
     (handle, source)
 }
 
+/// How long to wait before starting again: `first`, doubling to `cap` while the program keeps
+/// ending, and `first` again once an instance has run for as long as `cap`.
+struct Backoff {
+    first: Duration,
+    cap: Duration,
+    next: Duration,
+}
+
+impl Backoff {
+    fn new((first, cap): (Duration, Duration)) -> Backoff {
+        Backoff {
+            first,
+            cap,
+            next: first,
+        }
+    }
+
+    fn after_run(&mut self, ran: Duration) -> Duration {
+        if ran >= self.cap {
+            self.next = self.first;
+        }
+        let wait = self.next;
+        self.next = (wait * 2).min(self.cap);
+        wait
+    }
+}
+
 type Pending = Arc<Mutex<HashMap<u64, std_mpsc::Sender<Result<String, String>>>>>;
 
 impl Source for Resident {
@@ -160,8 +187,7 @@ impl Source for Resident {
 impl Resident {
     async fn supervise(mut self, tx: mpsc::Sender<Submit>) {
         let program = self.handle.program.clone();
-        let (first, cap) = self.backoff;
-        let mut wait = first;
+        let mut backoff = Backoff::new(self.backoff);
         let mut ended = false;
         loop {
             while ended {
@@ -185,14 +211,11 @@ impl Resident {
             ended = true;
             self.handle.down(&how);
             say(format!("spira-runtime: {program} ended: {how}")).await;
-            if began.elapsed() >= cap {
-                wait = first;
-            }
+            let wait = backoff.after_run(began.elapsed());
             tokio::select! {
                 _ = tokio::time::sleep(wait) => {} // clock-safe: paces the restart of a program that ended, on the source's own task
                 _ = tx.closed() => return,
             }
-            wait = (wait * 2).min(cap);
         }
     }
 
@@ -342,4 +365,88 @@ async fn say(line: String) {
         Arc::new(move || eprintln!("{}", crate::stamped(&line))),
     )
     .await;
+}
+
+#[cfg(test)]
+mod tests {
+
+    use runtime::programs::Message;
+
+    use super::*;
+
+    struct Ends(Arc<Mutex<Vec<Instant>>>);
+
+    struct Gone;
+
+    impl Child for Gone {
+        fn exited(&mut self) -> Option<String> {
+            Some("exit status: 1".into())
+        }
+
+        fn stop(&mut self, _: Duration) -> String {
+            "exit status: 1".into()
+        }
+    }
+
+    impl Spawn for Ends {
+        fn start(&self, _: &str) -> Result<crate::programs::Started, String> {
+            self.0.lock().unwrap().push(Instant::now());
+            let (ours, _theirs) =
+                std::os::unix::net::UnixStream::pair().map_err(|e| e.to_string())?;
+            Ok(crate::programs::Started {
+                socket: ours,
+                child: Box::new(Gone),
+            })
+        }
+    }
+
+    fn message() -> Message {
+        Message {
+            program: "source-fixture".into(),
+            fact: "f".into(),
+            input: String::new(),
+            now_ms: 0,
+            deadline_ms: 1_000,
+        }
+    }
+
+    #[test_id(tr7p64e)]
+    #[test]
+    fn the_wait_before_a_start_again_doubles_from_1s_to_30s_and_begins_again_after_a_long_run() {
+        let mut backoff = Backoff::new((BACKOFF_FIRST, BACKOFF_CAP));
+        let waits: Vec<u64> = (0..8)
+            .map(|_| backoff.after_run(Duration::ZERO).as_secs())
+            .collect();
+        assert_eq!(waits, [1, 2, 4, 8, 16, 30, 30, 30]);
+        assert_eq!(backoff.after_run(BACKOFF_CAP).as_secs(), 1);
+        assert_eq!(backoff.after_run(Duration::from_secs(29)).as_secs(), 2);
+    }
+
+    #[test_id(tu2l93h)]
+    #[tokio::test(start_paused = true)]
+    async fn a_message_to_a_resident_program_that_is_down_fails_naming_it_at_once() {
+        let starts = Arc::new(Mutex::new(vec![]));
+        let (handle, source) = resident(
+            "source-fixture",
+            "listen",
+            Arc::new(Ends(starts.clone())),
+            (BACKOFF_FIRST, BACKOFF_CAP),
+        );
+        let (tx, _rx) = mpsc::channel(1);
+        let _running = tokio::spawn(Box::new(source).run(tx));
+        while !matches!(handle.state(), crate::programs::State::Stopped(_)) {
+            tokio::time::sleep(Duration::from_millis(10)).await; // clock-safe: paused time, waiting on the supervisor to see the end
+        }
+        let asked = handle.clone();
+        let reply = tokio::task::spawn_blocking(move || asked.ask(&message()))
+            .await
+            .unwrap();
+        let Reply::Failed(why) = reply else {
+            panic!("a program that is down answers nothing")
+        };
+        assert!(
+            why.contains("source-fixture") && why.contains("exit status: 1"),
+            "{why}"
+        );
+    }
 }

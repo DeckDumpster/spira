@@ -3,5 +3,8 @@
   "resident": "listen",
   "effects": [
     "submission-provision.unit_restart"
-  ]
+  ],
+  "default_answers": {
+    "submission-provision.unit_restart": "{\"dormant\":\"simulated\"}"
+  }
 }

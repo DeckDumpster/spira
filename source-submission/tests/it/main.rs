@@ -6,6 +6,7 @@
 extern crate spira_test_id;
 
 mod rig;
+mod sim;
 
 use std::sync::atomic::Ordering;
 
