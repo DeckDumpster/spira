@@ -551,11 +551,17 @@ fn every_store_read_a_task_declares_falls_under_a_prefix_its_row_declares() {
         "each store effect the check carried out succeeded, but these failed: {carried:?}"
     );
     let read = read_by_task(&store);
-    assert!(
-        read.get("asks")
-            .is_some_and(|p| p.iter().any(|p| p.starts_with("locks/lifecycle/"))),
-        "asks reads the states of the items its asks name, and the store reads the claim lock of a WORKING one: {read:?}"
-    );
+    for (task, prefix) in [
+        ("asks", "locks/lifecycle/"),
+        ("lc-orphans", "locks/lifecycle/"),
+        ("lc-orphans", "locks/round/"),
+    ] {
+        assert!(
+            read.get(task)
+                .is_some_and(|p| p.iter().any(|p| p.starts_with(prefix))),
+            "the store recorded no {prefix} read under {task}, so the seed did not drive it: {read:?}"
+        );
+    }
     assert!(
         read.get("watch.mend")
             .is_some_and(|p| p.iter().any(|p| p.starts_with("history/"))),
@@ -697,13 +703,7 @@ fn a_wait_begun_before_the_write_ends_when_the_views_watch_reports_it() {
         })
     };
     begun.recv().expect("the waiter begins");
-    store.ok(&[
-        "create-bead",
-        "sp-wait-written",
-        "--repo",
-        "spira",
-        "--ready",
-    ]);
+    store.ok(&["create-bead", "sp-wait-written", "--repo", "spira", "--ready"]);
     assert_eq!(waiter.join().expect("the waiter ends"), Ok(()));
 }
 

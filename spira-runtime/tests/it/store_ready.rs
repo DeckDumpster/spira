@@ -32,10 +32,7 @@ fn a_boot_is_woken_by_each_start_the_store_says_and_not_again_by_one_it_has_hear
         SERVE_LC,
         &format!("store-ready-{}", std::process::id()),
     ));
-    assert!(
-        serving.wait(ANSWERED),
-        "the start said before the boot began"
-    );
+    assert!(serving.wait(ANSWERED), "the start said before the boot began");
     assert!(
         !serving.wait(UNANSWERED),
         "a start already heard does not wake the boot again"
