@@ -554,6 +554,31 @@ fn a_dwarf_may_not_write_prod_or_config_by_tool() {
 }
 
 // covers: UC-safety-fences-02
+#[test_id(t2bn9y0)]
+#[test]
+fn a_dwarf_may_not_create_a_worktree_by_subagent_or_tool_and_is_told_the_exit() {
+    let f = Fence::new();
+    let feed = |tool: &str, input: serde_json::Value| {
+        f.feed(
+            &serde_json::json!({"tool_name": tool, "tool_input": input}).to_string(),
+            &[DWARF],
+        )
+    };
+    let isolated = serde_json::json!({"prompt": "x", "isolation": "worktree"});
+    for (tool, input) in [
+        ("Agent", isolated.clone()),
+        ("Task", isolated),
+        ("EnterWorktree", serde_json::json!({})),
+    ] {
+        let (rc, out) = feed(tool, input);
+        assert!(rc == 0 && blocked(&out), "{tool} not refused: {out}");
+        assert!(out.contains("work split") && out.contains("without isolation"), "{out}");
+    }
+    let (rc, out) = feed("Agent", serde_json::json!({"prompt": "x"}));
+    assert!(rc == 0 && !blocked(&out), "{out}");
+}
+
+// covers: UC-safety-fences-02
 #[test_id(tzma72p)]
 #[test]
 fn a_dwarf_may_not_write_config_by_shell_or_run_in_background() {
