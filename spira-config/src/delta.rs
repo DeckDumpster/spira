@@ -370,7 +370,10 @@ mod tests {
         let text = merge_delta_texts(&[
             part("config-delta.toml", "[spira]\nk = 1\n"),
             part("config-delta.d/a.toml", "removed = [\"spira.x\"]\n"),
-            part("config-delta.d/b.toml", "removed = [\"spira.y\"]\n"),
+            part(
+                "config-delta.d/b.toml",
+                "removed = [\"spira.y\"]\n",
+            ),
         ])
         .unwrap()
         .unwrap();

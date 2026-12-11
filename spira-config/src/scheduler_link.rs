@@ -507,20 +507,14 @@ mod tests {
 
     #[test_id(tjvgw99)]
     #[test]
-    fn a_cockpit_writer_that_stopped_is_overdue_by_how_long_ago_it_owed_a_run_and_a_live_one_is_not(
-    ) {
+    fn a_cockpit_writer_that_stopped_is_overdue_by_how_long_ago_it_owed_a_run_and_a_live_one_is_not() {
         let run = testkit::TempDir::new("cockpit-writer-pulse");
         let owed = 1_900_000_000_000u64;
         crate::scheduler_link::record_cockpit_writer(run.path(), owed - 15_000, owed).unwrap();
         let reply = crate::scheduler_link::cockpit_writer_reply(run.path()).unwrap();
-        let overdue =
-            |now_s: i64| crate::scheduler_link::cockpit_writer_overdue(Some(&reply), now_s);
+        let overdue = |now_s: i64| crate::scheduler_link::cockpit_writer_overdue(Some(&reply), now_s);
         assert_eq!(overdue(1_900_000_000 - 3), Some(0), "not yet owed");
-        assert_eq!(
-            overdue(1_900_000_000 + 90),
-            Some(90),
-            "stopped, and 90 s late"
-        );
+        assert_eq!(overdue(1_900_000_000 + 90), Some(90), "stopped, and 90 s late");
         assert_eq!(
             crate::scheduler_link::last_fired_ms(&reply, crate::scheduler_link::COCKPIT_WRITER),
             Some(owed - 15_000)
@@ -535,19 +529,10 @@ mod tests {
         let writer = r#"{"tasks":[{"name":"cockpit-snapshot","next_due_at":5000}]}"#;
         let reply = r#"{"tasks":[{"name":"dead-holder-reclaim","last_fired_at":1}]}"#;
         let both = crate::scheduler_link::with_writer_row(Some(reply.into()), writer).unwrap();
-        assert_eq!(
-            crate::scheduler_link::cockpit_writer_overdue(Some(&both), 9),
-            Some(4)
-        );
-        assert_eq!(
-            crate::scheduler_link::last_fired_ms(&both, "dead-holder-reclaim"),
-            Some(1)
-        );
+        assert_eq!(crate::scheduler_link::cockpit_writer_overdue(Some(&both), 9), Some(4));
+        assert_eq!(crate::scheduler_link::last_fired_ms(&both, "dead-holder-reclaim"), Some(1));
         let alone = crate::scheduler_link::with_writer_row(None, writer).unwrap();
-        assert_eq!(
-            crate::scheduler_link::cockpit_writer_overdue(Some(&alone), 9),
-            Some(4)
-        );
+        assert_eq!(crate::scheduler_link::cockpit_writer_overdue(Some(&alone), 9), Some(4));
     }
 
     #[test_id(thbnubu)]
