@@ -7,8 +7,9 @@
 # Runs only when the diff base...head touches spira/metrics/stack.env or spira/metrics-stack.sh; any
 # other branch pays one git diff. Arguments and mounts are what the tree's launcher passes to podman
 # (captured through a stub), the text is the one it waits for, the image is stack.env's. Containers run on the
-# backend SPIRA_CONTAINER_BACKEND names, unpublished and on no network, and are removed on every exit; an
-# unusable backend is exit 75.
+# backend SPIRA_CONTAINER_BACKEND names, unpublished and on no network, and are removed on every exit. Nothing is
+# fetched: an image the store lacks, or a Grafana plugin the live unit installed at another version, prints
+# `metrics-ready: could not run: <cause>` and exits 75, as does an unusable backend. A host with no installed plugin copy starts Grafana without the plugin and says so.
 #
 # Not covered: that the service works after its ready text, and the launcher's published ports.
 
@@ -73,7 +74,7 @@ plan_of() {
     [ "${#PLAN[@]}" -gt 0 ] || { echo "metrics-ready: the launcher ran no container for $1:" >&2; cat "$work/plan.out" >&2; return 1; }
 }
 
-failed=0 passed=0
+failed=0 passed=0 unrunnable=0
 for part in "${PARTS[@]}"; do
     plan_of "$part" || { failed=$((failed + 1)); continue; }
     args=() unit=""
@@ -83,6 +84,7 @@ for part in "${PARTS[@]}"; do
             --replace|--cgroups=split|--sdnotify=ignore) ;;
             --name) unit="$2"; shift ;;
             --network|-p) shift ;;
+            -e) case "$2" in GF_INSTALL_PLUGINS=*) shift ;; *) args+=("$1") ;; esac ;;
             *) args+=("$1") ;;
         esac
         shift
@@ -97,20 +99,20 @@ for part in "${PARTS[@]}"; do
     name="$run_id-$unit" log="$work/$unit.log"
     : > "$log"
     if ! ctr_image_present "$image"; then
-        # batch-job: pulls the pinned image when absent
-        if ! timeout "$LIMIT" "${CTR[@]}" pull -q "$image" >"$log" 2>&1; then
-            failed=$((failed + 1))
-            echo "metrics-ready: $unit ($image) could not be pulled within ${LIMIT}s. Last lines:" >&2
-            tail -n 20 "$log" >&2
-            continue
-        fi
+        unrunnable=$((unrunnable + 1))
+        echo "metrics-ready: could not run: $CTR_BACKEND has no $image for $unit and the fence pulls nothing" >&2
+        continue
+    fi
+    if [ "$part" = grafana ]; then
+        plugins="$(. "$TREE/spira/metrics/stack.env" && ctr_grafana_plugin_dir metrics-ready "$VL_PLUGIN")" || { unrunnable=$((unrunnable + 1)); continue; }
+        [ -z "$plugins" ] || args=(-v "$plugins:/var/lib/grafana/plugins:ro" "${args[@]}")
     fi
     found=0
     # waits-on: the container's output, line by line; capped by $LIMIT through timeout on the attached podman
     while IFS= read -r line; do
         printf '%s\n' "$line" >> "$log"
         case "$line" in *"$ready"*) found=1; break ;; esac
-    done < <(timeout "$LIMIT" "${CTR[@]}" run --name "$name" "${args[@]}" 2>&1)  # batch-job: attached for the container's life
+    done < <(timeout "$LIMIT" "${CTR[@]}" run --name "$name" --network none --pull never "${args[@]}" 2>&1)  # batch-job: attached for the container's life
     timeout 5 "${CTR[@]}" rm -f -v "$name" >/dev/null 2>&1
     if [ "$found" = 1 ]; then
         passed=$((passed + 1))
@@ -123,4 +125,5 @@ for part in "${PARTS[@]}"; do
 done
 
 [ "$failed" = 0 ] || { echo "metrics-ready: $failed of ${#PARTS[@]} services failed" >&2; exit 1; }
+[ "$unrunnable" = 0 ] || exit 75
 echo "fence: metrics-ready checked $passed services"
