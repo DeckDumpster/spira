@@ -12,9 +12,74 @@ pub struct PackageGraph {
     pub dirs: BTreeMap<String, String>,
     /// Test target name -> the packages with a test target of that name.
     pub tests: BTreeMap<String, Vec<String>>,
+    /// Package -> the workspace packages it depends on, of any kind.
+    pub deps: BTreeMap<String, BTreeSet<String>>,
 }
 
-impl PackageGraph {}
+/// Whether a member's change can reach the packages of the failing tests in the build graph.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Reach {
+    /// The packages of the change that are, or are depended on by, a failing test's package.
+    Reaches(Vec<String>),
+    NotReach,
+    CannotTell(String),
+}
+
+impl PackageGraph {
+    /// The package whose directory holds `path`: the deepest one.
+    fn owner_of(&self, path: &str) -> Option<&str> {
+        self.dirs
+            .iter()
+            .filter(|(_, d)| {
+                d.is_empty()
+                    || path
+                        .strip_prefix(d.as_str())
+                        .is_some_and(|r| r.starts_with('/'))
+            })
+            .max_by_key(|(_, d)| d.len())
+            .map(|(name, _)| name.as_str())
+    }
+
+    /// Whether the change to `changed` files reaches `failing` packages: a file is read as
+    /// reaching when its package is a failing one or one a failing one depends on. A file no
+    /// package holds is beyond the graph, and the answer is then that it cannot be told.
+    pub fn reach(&self, changed: &[String], failing: &[String]) -> Reach {
+        if failing.is_empty() {
+            return Reach::CannotTell(
+                "the red names no failing test of a workspace package".into(),
+            );
+        }
+        if let Some(missing) = failing.iter().find(|p| !self.dirs.contains_key(*p)) {
+            return Reach::CannotTell(format!("{missing} is not a package of the build graph"));
+        }
+        let mut under: BTreeSet<&str> = failing.iter().map(String::as_str).collect();
+        let mut todo: Vec<&str> = under.iter().copied().collect();
+        while let Some(p) = todo.pop() {
+            for d in self.deps.get(p).into_iter().flatten() {
+                if under.insert(d.as_str()) {
+                    todo.push(d.as_str());
+                }
+            }
+        }
+        let mut reached = BTreeSet::new();
+        for file in changed {
+            match self.owner_of(file) {
+                None => return Reach::CannotTell(format!(
+                    "{file} is held by no package, so the build graph does not say what reads it"
+                )),
+                Some(owner) if under.contains(owner) => {
+                    reached.insert(owner.to_string());
+                }
+                Some(_) => {}
+            }
+        }
+        if reached.is_empty() {
+            Reach::NotReach
+        } else {
+            Reach::Reaches(reached.into_iter().collect())
+        }
+    }
+}
 
 impl PackageGraph {
     /// Each `dir:<directory>` word as the package that lives there, and each `test:<target>` word
@@ -336,6 +401,7 @@ mod tests {
                 ("shared".to_string(), vec!["a".to_string(), "b".to_string()]),
             ]
             .into(),
+            ..Default::default()
         };
         let words = |w: &[&str]| w.iter().map(|s| s.to_string()).collect::<Vec<_>>();
         assert_eq!(
@@ -354,10 +420,77 @@ mod tests {
             ]
             .into(),
             tests: [("it".to_string(), vec!["a".to_string(), "b".to_string()])].into(),
+            ..Default::default()
         };
         assert_eq!(
             rerun_scope(&["FAIL test:it x::y".to_string()], Some(&g)),
             vec!["a=x::y".to_string(), "b=x::y".to_string()]
+        );
+    }
+
+    fn reach_graph() -> PackageGraph {
+        PackageGraph {
+            dirs: [
+                ("app".to_string(), "app".to_string()),
+                ("lib".to_string(), "lib".to_string()),
+                ("lib-deep".to_string(), "lib/deep".to_string()),
+                ("other".to_string(), "other".to_string()),
+            ]
+            .into(),
+            deps: [
+                ("app".to_string(), ["lib".to_string()].into()),
+                ("lib".to_string(), ["lib-deep".to_string()].into()),
+            ]
+            .into(),
+            ..Default::default()
+        }
+    }
+
+    #[test_id(t2b12lm)]
+    #[test]
+    fn a_change_reaches_a_failing_package_through_its_own_directory_and_its_dependencies() {
+        let g = reach_graph();
+        let files = |f: &[&str]| f.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        let app = vec!["app".to_string()];
+        assert_eq!(
+            g.reach(&files(&["app/src/x.rs"]), &app),
+            Reach::Reaches(vec!["app".into()])
+        );
+        assert_eq!(
+            g.reach(&files(&["lib/deep/src/y.rs"]), &app),
+            Reach::Reaches(vec!["lib-deep".into()])
+        );
+        assert_eq!(
+            g.reach(&files(&["lib/src/z.rs", "other/a.rs"]), &app),
+            Reach::Reaches(vec!["lib".into()])
+        );
+    }
+
+    #[test_id(tonenwe)]
+    #[test]
+    fn a_change_to_a_package_nothing_failing_depends_on_does_not_reach() {
+        let g = reach_graph();
+        let lib = vec!["lib".to_string()];
+        assert_eq!(
+            g.reach(&["other/a.rs".into(), "app/b.rs".into()], &lib),
+            Reach::NotReach
+        );
+    }
+
+    #[test_id(tbqec40)]
+    #[test]
+    fn a_file_no_package_holds_or_a_red_naming_no_package_cannot_be_told() {
+        let g = reach_graph();
+        let app = vec!["app".to_string()];
+        assert!(
+            matches!(g.reach(&["Cargo.lock".into()], &app), Reach::CannotTell(w) if w.contains("Cargo.lock"))
+        );
+        assert!(matches!(
+            g.reach(&["other/a.rs".into()], &[]),
+            Reach::CannotTell(_)
+        ));
+        assert!(
+            matches!(g.reach(&["app/a.rs".into()], &["ghost".to_string()]), Reach::CannotTell(w) if w.contains("ghost"))
         );
     }
 }

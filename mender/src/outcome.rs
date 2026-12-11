@@ -1,4 +1,4 @@
-//! The five triage outcomes and what each must carry before the machine is asked to apply it.
+//! The six triage outcomes and what each must carry before the machine is asked to apply it.
 
 use serde_json::{json, Value};
 
@@ -9,6 +9,7 @@ pub enum Kind {
     Flaky,
     Return,
     Unsure,
+    Unreached,
 }
 
 impl Kind {
@@ -19,9 +20,16 @@ impl Kind {
             "flaky" => Kind::Flaky,
             "return" => Kind::Return,
             "unsure" => Kind::Unsure,
+            "unreached" => Kind::Unreached,
             _ => return None,
         })
     }
+}
+
+/// Whether `text` holds `id` as a whole word, so `sp-a` is not found in `sp-ab`.
+fn names_word(text: &str, id: &str) -> bool {
+    text.split(|c: char| !(c.is_ascii_alphanumeric() || c == '-' || c == '_'))
+        .any(|w| w == id)
 }
 
 /// `path.ext:LINE` — the shape a returned member's builder can act on without starting blind.
@@ -73,6 +81,10 @@ pub fn validate(a: &Answer) -> Result<String, String> {
             Some(c) => Ok(format!("{d}\nchecks: {c}")),
         },
         _ if a.checks.is_some() => Err("--checks belongs to mended alone".into()),
+        Kind::Unreached => match a.round.iter().find(|m| !names_word(d, m)) {
+            Some(m) => Err(format!("unreached: the diagnosis must name every member of the round and say why its change does not reach the failing tests; {m} is not named; the spec's members: {}", a.round.join(", "))),
+            None => Ok(d.to_string()),
+        },
         _ => Ok(d.to_string()),
     }
 }
@@ -87,6 +99,7 @@ pub fn terminal_event(kind: Kind, diagnosis: &str, members: &[&str]) -> Value {
         Kind::Environment => json!({"Environment": {"at": 0}}),
         Kind::Flaky => json!({"Flaky": {"at": 0}}),
         Kind::Unsure => json!({"Unsure": {"at": 0}}),
+        Kind::Unreached => json!({"Unreached": {"at": 0}}),
         Kind::Return => json!({"Return": {"at": 0, "diagnosis": diagnosis, "members": members}}),
     }
 }
@@ -114,6 +127,7 @@ mod tests {
             ("flaky", Kind::Flaky),
             ("return", Kind::Return),
             ("unsure", Kind::Unsure),
+            ("unreached", Kind::Unreached),
         ] {
             assert_eq!(Kind::parse(s), Some(k));
         }
@@ -164,6 +178,7 @@ mod tests {
             Kind::Flaky,
             Kind::Return,
             Kind::Unsure,
+            Kind::Unreached,
         ] {
             assert!(validate(&a(k, "  \n", Some("x"))).is_err());
         }
@@ -185,6 +200,26 @@ mod tests {
         for bad in [ret(&[]), ret(&["sp-z"]), ret(&["sp-a", "sp-z"])] {
             assert!(bad.unwrap_err().contains("sp-a, sp-b"));
         }
+    }
+
+    #[test_id(tqygho1)]
+    #[test]
+    fn an_unreached_diagnosis_names_every_member_of_the_round_or_is_refused_naming_the_one_left_out(
+    ) {
+        let unreached = |diagnosis| {
+            validate(&Answer {
+                kind: Kind::Unreached,
+                diagnosis,
+                checks: None,
+                members: &[],
+                round: &["sp-a", "sp-b"],
+            })
+        };
+        assert!(unreached("sp-a touches release, sp-b touches runtime: neither reaches it").is_ok());
+        let err = unreached("sp-a touches release only").unwrap_err();
+        assert!(err.contains("sp-b is not named"), "{err}");
+        assert!(unreached("sp-a sp-b").is_ok());
+        assert!(unreached("sp-ab and sp-b").is_err(), "sp-a is not sp-ab");
     }
 
     #[test_id(tvn7ozu)]
