@@ -7425,7 +7425,7 @@ mod tests {
             Some(assignment("A")),
             "a later claim's assignment is not taken"
         );
-        let json = serde_json::to_value(&LifecycleRow::filed("sp-test")).unwrap();
+        let json = serde_json::to_value(LifecycleRow::filed("sp-test")).unwrap();
         assert!(json.get("launch").is_none(), "a row with none prints none");
     }
 
