@@ -203,7 +203,7 @@ fn memlock() -> Result<libc::rlimit, String> {
 
 /// `VmLck` of `/proc/self/status`, in bytes: the kernel's count of locked memory.
 pub fn vm_lck() -> Result<u64, String> {
-    let status = std::fs::read_to_string("/proc/self/status")
+    let status = std::fs::read_to_string(format!("{}/status", system_paths::PROC_SELF))
         .map_err(|e| format!("read /proc/self/status: {e}"))?;
     status
         .lines()
@@ -215,8 +215,8 @@ pub fn vm_lck() -> Result<u64, String> {
 
 /// Holds this process's own code: see [`hold`].
 pub fn hold_process() -> Record {
-    let maps = std::fs::read_to_string("/proc/self/maps");
-    let exe = std::fs::read_link("/proc/self/exe");
+    let maps = std::fs::read_to_string(format!("{}/maps", system_paths::PROC_SELF));
+    let exe = std::fs::read_link(format!("{}/exe", system_paths::PROC_SELF));
     match (maps, exe) {
         (Ok(maps), Ok(exe)) => hold(&regions_of(&maps, &exe.to_string_lossy())),
         (Err(e), _) | (_, Err(e)) => {
@@ -305,7 +305,7 @@ pub fn hold(regions: &[Region]) -> Record {
 mod tests {
     use super::*;
 
-    const EXE: &str = "/opt/spira/bin/prog";
+    const EXE: &str = "/opt/spira/bin/prog"; // not a path: a name the fixture maps lines carry
 
     fn maps() -> String {
         [

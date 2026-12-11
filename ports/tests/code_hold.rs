@@ -52,7 +52,7 @@ impl Map {
     }
 
     fn smaps(&self, key: &str) -> usize {
-        let text = std::fs::read_to_string("/proc/self/smaps").unwrap();
+        let text = std::fs::read_to_string(format!("{}/smaps", system_paths::PROC_SELF)).unwrap();
         let mut inside = false;
         for line in text.lines() {
             if let Some((range, _)) = line.split_once(' ') {
