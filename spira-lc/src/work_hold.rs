@@ -61,7 +61,7 @@ pub fn ask(socket: &Path) -> Option<Hold> {
         })
     };
     // clock-safe: the wait is capped by the reply the thread sends
-    match rx.recv_timeout(ASK_WITHIN) {
+    match rx.recv_timeout(ASK_WITHIN + Duration::from_millis(250)) {
         Ok(Ok(doc)) => parse(&doc).unwrap_or_else(&not_answering),
         Ok(Err(_)) => not_answering("nothing accepted a status request there".into()),
         Err(_) => not_answering(format!("no answer within {} ms", ASK_WITHIN.as_millis())),
@@ -77,7 +77,7 @@ pub fn refusal(verb: &str, hold: &Hold) -> String {
             format!(
                 "{} since {}",
                 reason.as_deref().map_or_else(
-                    || "halt set with no reason on record".into(),
+                    || "halt set by an unknown party, with no reason on record".into(),
                     |r| format!("halt set: {r}")
                 ),
                 since_ms.map_or_else(|| "a time not on record".into(), local_time),
@@ -139,6 +139,33 @@ mod tests {
     }
 
     #[test_id(tzn09vq)]
+    #[test]
+    fn the_schedulers_own_status_document_reads_as_a_halt_and_its_mode_names_read_as_observe() {
+        let status = runtime::engine::SchedulerStatus {
+            at: 5,
+            passed_at: None,
+            ship: None,
+            halted: true,
+            halt: Some(runtime::engine::HaltNote {
+                reason: "drain".into(),
+                at: 1_700_000_000_000,
+            }),
+            held: 0,
+            tasks: vec![],
+            checks: vec![],
+            classes: vec![],
+        };
+        assert_eq!(
+            parse(&serde_json::to_string(&status).unwrap()),
+            Ok(Some(Hold::Halted {
+                reason: Some("drain".into()),
+                since_ms: Some(1_700_000_000_000)
+            }))
+        );
+        let mode = serde_json::to_value(runtime::event::Mode::Observe).unwrap();
+        assert_eq!(mode, "observe");
+    }
+
     #[test]
     fn broker_exec_in_observe_mode_is_a_hold_and_another_task_in_observe_is_not() {
         let observing = |name: &str| {

@@ -1296,6 +1296,19 @@ mod tests {
         words.iter().map(|w| w.to_string()).collect()
     }
 
+    #[test_id(t8sc47l)]
+    #[test]
+    fn a_recorded_request_with_no_answer_is_not_said_to_be_unrecorded() {
+        let said = help::refusal(
+            help::R::RecordedUnfinished,
+            "",
+            &[("err", "cannot tell: x")],
+        );
+        assert!(said.contains("was recorded"), "{said}");
+        assert!(!said.contains("nothing was recorded; retry"), "{said}");
+        assert!(!said.contains("spira-lc"), "{said}");
+    }
+
     #[test_id(t9sqdp1)]
     #[test]
     fn a_verb_naming_another_bead_is_refused_and_the_bound_bead_is_not() {
