@@ -4007,6 +4007,7 @@ fn claimable_by_a_builder(f: &mut Fake, id: &str) -> bool {
                 persona: None,
                 directed: None,
                 account: None,
+                launch: None,
             },
             actor: "dwarf-2".into(),
             at: None,
@@ -4090,6 +4091,7 @@ fn reopen_then_resubmit(args: &[&str]) -> (LifecycleRow, Option<lifecycle::Refus
             persona: None,
             directed: None,
             account: None,
+            launch: None,
         },
     );
     assert!(claimed.applied, "{args:?}: {:?}", claimed.refusal);
@@ -4530,6 +4532,7 @@ fn claim_for(f: &mut Fake, id: &str, holder: &str) {
         persona: None,
         directed: None,
         account: None,
+        launch: None,
     })
     .unwrap();
     let (rc, out) = f.call(&v(&[

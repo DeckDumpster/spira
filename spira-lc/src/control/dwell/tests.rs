@@ -59,6 +59,7 @@ fn work<B: state_store::Backend>(s: &Store<B>, id: &str, repo: &str, at: i64, su
         persona: None,
         directed: None,
         account: None,
+        launch: None,
     };
     let (out, fence) = s
         .claim(

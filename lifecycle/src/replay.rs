@@ -61,6 +61,7 @@ mod tests {
                     persona: None,
                     directed: None,
                     account: None,
+                    launch: None,
                 },
             ),
             bead_ev(
@@ -129,6 +130,7 @@ mod tests {
                     persona: None,
                     directed: None,
                     account: None,
+                    launch: None,
                 },
             ),
             bead_ev(
@@ -161,6 +163,7 @@ mod tests {
                     persona: None,
                     directed: None,
                     account: None,
+                    launch: None,
                 },
             ),
         ];

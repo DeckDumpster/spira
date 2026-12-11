@@ -235,6 +235,9 @@ pub struct LifecycleRow {
     /// a row claimed before the field existed, which reads as READY.
     #[serde(default)]
     pub claimed_from: Option<BeadState>,
+    /// The launch profile this bead's sessions run on, assigned once by the first claim carrying one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub launch: Option<LaunchAssignment>,
     /// Seconds of completed WORKING sessions.
     #[serde(default)]
     pub worked_s: i64,
@@ -338,6 +341,7 @@ impl LifecycleRow {
             round_red_cause: None,
             sifted_tip: None,
             claimed_from: None,
+            launch: None,
             worked_s: 0,
             sessions: 0,
             builder_claims: 0,
@@ -386,6 +390,17 @@ fn retire_certifies_nothing(row: &mut LifecycleRow) {
 /// Prefix of the reason an IN_DELIVERY row carries once a red gate verdict at its tip arrived.
 pub const GATE_RED_MARK: &str = "gate-red: ";
 
+/// The launch profile a bead's sessions run on: its name and what it named when assigned, and
+/// the digest of the policy that picked it. Recorded once, at the first claim that carries one.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct LaunchAssignment {
+    pub profile: String,
+    pub executor: String,
+    pub agent: String,
+    pub model: String,
+    pub policy_version: String,
+}
+
 /// Who directed the dwarf that made this claim, why, and which dwarf held the bead before.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Direction {
@@ -419,6 +434,9 @@ pub enum BeadEventKind {
         directed: Option<Direction>,
         #[serde(default)]
         account: Option<String>,
+        /// Kept on the row only when it has none: the first assignment stands for every later claim.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        launch: Option<LaunchAssignment>,
     },
     Release,
     HolderDead,
@@ -872,6 +890,12 @@ pub fn apply(row: &LifecycleRow, ev: &BeadEvent) -> Outcome<LifecycleRow> {
     let mut out = apply_transition(row, ev);
     if out.applied {
         record_builder_session(row, ev, &mut out.row);
+        if let BeadEventKind::Claim {
+            launch: Some(l), ..
+        } = &ev.kind
+        {
+            out.row.launch = out.row.launch.take().or_else(|| Some(l.clone()));
+        }
     }
     let entered = out.row.state != row.state;
     if out.applied && entered {
@@ -2502,6 +2526,7 @@ fn edge_probes() -> Vec<BeadEventKind> {
             persona: None,
             directed: None,
             account: None,
+            launch: None,
         },
         BeadEventKind::Release,
         BeadEventKind::HolderDead,
@@ -2789,6 +2814,7 @@ mod tests {
             persona: None,
             directed: None,
             account: None,
+            launch: None,
         }
     }
 
@@ -2954,6 +2980,7 @@ mod tests {
                 persona: None,
                 directed: None,
                 account: None,
+                launch: None,
             },
             BeadEventKind::Release,
             BeadEventKind::HolderDead,
@@ -3189,6 +3216,7 @@ mod tests {
             persona: None,
             directed: None,
             account: None,
+            launch: None,
         };
         let working = apply(&r, &ev(BeadState::Rework, r.version, claim));
         assert!(working.applied, "{:?}", working.refusal);
@@ -3306,6 +3334,7 @@ mod tests {
             persona: None,
             directed: None,
             account: None,
+            launch: None,
         };
         let step = |r: &LifecycleRow, kind: BeadEventKind, at: i64| {
             let mut e = ev(r.state, r.version, kind);
@@ -3363,6 +3392,7 @@ mod tests {
             persona: persona.map(String::from),
             directed,
             account: None,
+            launch: None,
         }
     }
 
@@ -4615,6 +4645,7 @@ mod tests {
                 persona: None,
                 directed: None,
                 account: None,
+                launch: None,
             },
         );
         let out = apply(&r, &e);
@@ -4641,6 +4672,7 @@ mod tests {
             persona: Some("builder".into()),
             directed: Some(by),
             account: None,
+            launch: None,
         };
         let wire = serde_json::to_value(&k).unwrap();
         assert_eq!(
@@ -4671,6 +4703,7 @@ mod tests {
                 persona: persona.map(String::from),
                 directed: None,
                 account: None,
+                launch: None,
             };
             apply(&LifecycleRow::filed("sp-x"), &ev(BeadState::Ready, 0, k)).row
         };
@@ -5050,6 +5083,7 @@ mod tests {
                 persona: None,
                 directed: None,
                 account: None,
+                launch: None,
             },
         );
         let out = apply(&r, &e);
@@ -5075,6 +5109,7 @@ mod tests {
                 persona: None,
                 directed: None,
                 account: None,
+                launch: None,
             },
         );
         let out = apply(&r, &e);
@@ -5767,6 +5802,7 @@ mod tests {
                     persona: None,
                     directed: None,
                     account: None,
+                    launch: None,
                 },
             ),
             (
@@ -5865,6 +5901,7 @@ mod tests {
                     persona: None,
                     directed: None,
                     account: None,
+                    launch: None,
                 },
             ),
         );
@@ -6137,6 +6174,7 @@ mod tests {
                     persona: None,
                     directed: None,
                     account: None,
+                    launch: None,
                 },
             ),
         );
@@ -6391,6 +6429,7 @@ mod tests {
             persona: None,
             directed: None,
             account: None,
+            launch: None,
         };
         for state in [BeadState::Ready, BeadState::Rework] {
             let mut r = row(state);
@@ -6765,6 +6804,7 @@ mod tests {
                 persona: None,
                 directed: None,
                 account: None,
+                launch: None,
             },
         )
     }
@@ -7289,6 +7329,7 @@ mod tests {
                         persona: None,
                         directed: None,
                         account: None,
+                        launch: None,
                     },
                 )
             },
@@ -7322,6 +7363,7 @@ mod tests {
             persona: None,
             directed: None,
             account: None,
+            launch: None,
         };
         apply(
             &back.row,
@@ -7331,6 +7373,60 @@ mod tests {
             },
         )
         .row
+    }
+
+    fn assignment(profile: &str) -> LaunchAssignment {
+        LaunchAssignment {
+            profile: profile.into(),
+            executor: "local".into(),
+            agent: format!("{profile}-agent"),
+            model: format!("{profile}-model"),
+            policy_version: "v1".into(),
+        }
+    }
+
+    fn claim_assigning(row: &LifecycleRow, holder: &str, l: LaunchAssignment) -> LifecycleRow {
+        let k = BeadEventKind::Claim {
+            holder: holder.into(),
+            lease_until: 600,
+            stack: Stack::new(),
+            stack_depth: 0,
+            stack_max_depth: 4,
+            persona: None,
+            directed: None,
+            account: None,
+            launch: Some(l),
+        };
+        let out = apply(
+            row,
+            &BeadEvent {
+                actor: holder.into(),
+                ..ev(row.state, row.version, k)
+            },
+        );
+        assert!(out.applied);
+        out.row
+    }
+
+    #[test_id(tl9assg)]
+    #[test]
+    fn the_first_claims_launch_assignment_stands_through_release_and_every_later_claim() {
+        let first = claim_assigning(&LifecycleRow::filed("sp-test"), "dwarf-a", assignment("A"));
+        assert_eq!(first.launch, Some(assignment("A")));
+        let released = apply(
+            &first,
+            &ev(BeadState::Working, first.version, BeadEventKind::Release),
+        )
+        .row;
+        assert_eq!(released.launch, Some(assignment("A")), "a release keeps it");
+        let again = claim_assigning(&released, "dwarf-b", assignment("B"));
+        assert_eq!(
+            again.launch,
+            Some(assignment("A")),
+            "a later claim's assignment is not taken"
+        );
+        let json = serde_json::to_value(&LifecycleRow::filed("sp-test")).unwrap();
+        assert!(json.get("launch").is_none(), "a row with none prints none");
     }
 
     #[test_id(tatx97n)]
@@ -7418,6 +7514,7 @@ mod tests {
                     persona: None,
                     directed: None,
                     account: None,
+                    launch: None,
                 },
             )
         };
@@ -7601,6 +7698,7 @@ mod tests {
                         persona: None,
                         directed: None,
                         account: None,
+                        launch: None,
                     },
                 )
             },
@@ -7772,6 +7870,7 @@ mod tests {
                         persona: None,
                         directed: None,
                         account: None,
+                        launch: None,
                     },
                 )
             },
@@ -8033,6 +8132,7 @@ mod tests {
             persona: None,
             directed: None,
             account: None,
+            launch: None,
         }
     }
 
@@ -8051,6 +8151,7 @@ mod tests {
             persona: None,
             directed,
             account: None,
+            launch: None,
         }
     }
 
