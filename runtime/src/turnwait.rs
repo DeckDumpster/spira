@@ -64,6 +64,10 @@ pub trait TurnProbe: Send + Sync {
     /// Called on the turn thread as a turn starts.
     fn turn_started(&self);
     fn sample(&self) -> Option<Sample>;
+    /// The turn thread's kernel id once a turn has started on it.
+    fn thread(&self) -> Option<u64> {
+        None
+    }
 }
 
 /// A probe and the pool its samples are taken on.
@@ -101,16 +105,16 @@ pub fn judge(
     period: Duration,
 ) -> Judged {
     let late = held.saturating_sub(max_sleep);
-    let faulting = matches!((prev, now), (Some(p), Some(n))
-        if n.wait() == Wait::Fault && n.cpu_ticks == p.cpu_ticks);
-    if !faulting {
-        return Judged::default();
-    }
     if late > period {
         return Judged {
             deadline: true,
             ..Judged::default()
         };
+    }
+    let faulting = matches!((prev, now), (Some(p), Some(n))
+        if n.wait() == Wait::Fault && n.cpu_ticks == p.cpu_ticks);
+    if !faulting {
+        return Judged::default();
     }
     Judged {
         kick: true,
@@ -185,43 +189,51 @@ pub fn parse_syscall(line: &str) -> Option<Syscall> {
 
 /// The live probe: the turn thread's files under `<proc>/self/task/<tid>/`.
 pub struct ProcProbe {
-    proc_root: std::path::PathBuf,
     files: Mutex<Option<ThreadFiles>>,
     base: AtomicU64,
+    tid: AtomicU64,
 }
 
 impl ProcProbe {
-    pub fn new(proc_root: &Path) -> Self {
+    pub fn new() -> Self {
         ProcProbe {
-            proc_root: proc_root.to_path_buf(),
             files: Mutex::new(None),
             base: AtomicU64::new(0),
+            tid: AtomicU64::new(0),
         }
     }
 
     fn files(&self) -> std::sync::MutexGuard<'_, Option<ThreadFiles>> {
         self.files.lock().unwrap_or_else(|e| e.into_inner()) // loop-safe: held for one procfs read
     }
+}
 
-    fn current_tid(&self) -> Option<u64> {
-        let link = std::fs::read_link(self.proc_root.join("thread-self")).ok()?;
-        link.file_name()?.to_str()?.parse().ok()
+impl Default for ProcProbe {
+    fn default() -> Self {
+        Self::new()
     }
 }
 
 impl TurnProbe for ProcProbe {
     fn turn_started(&self) {
-        let Some(tid) = self.current_tid() else {
+        let Some(tid) = crate::offload::own_tid().map(u64::from) else {
             return;
         };
+        self.tid.store(tid, Ordering::Relaxed);
         let mut files = self.files();
         if files.as_ref().is_none_or(|f| f.tid() != tid) {
-            let dir = self.proc_root.join("self/task").join(tid.to_string());
+            let dir = Path::new(system_paths::PROC)
+                .join("self/task")
+                .join(tid.to_string());
             *files = ThreadFiles::open(&dir.join("stat"), &dir.join("syscall"), tid).ok();
         }
         if let Some(s) = files.as_mut().and_then(|f| f.read()) {
             self.base.store(s.major_faults, Ordering::Relaxed);
         }
+    }
+
+    fn thread(&self) -> Option<u64> {
+        Some(self.tid.load(Ordering::Relaxed)).filter(|t| *t != 0)
     }
 
     fn sample(&self) -> Option<Sample> {
@@ -343,8 +355,9 @@ mod tests {
         let spin = {
             let (stop, tid_tx) = (stop.clone(), tid_tx.clone());
             std::thread::spawn(move || {
-                let probe = ProcProbe::new(Path::new(system_paths::PROC));
-                tid_tx.send(probe.current_tid().unwrap()).unwrap();
+                tid_tx
+                    .send((true, u64::from(crate::offload::own_tid().unwrap())))
+                    .unwrap();
                 while !stop.load(Ordering::Relaxed) {
                     std::hint::spin_loop();
                 }
@@ -352,12 +365,15 @@ mod tests {
         };
         let (pipe_r, pipe_w) = std::io::pipe().unwrap();
         let block = std::thread::spawn(move || {
-            let probe = ProcProbe::new(Path::new(system_paths::PROC));
-            tid_tx.send(probe.current_tid().unwrap()).unwrap();
+            tid_tx
+                .send((false, u64::from(crate::offload::own_tid().unwrap())))
+                .unwrap();
             let mut r = pipe_r;
             let _ = r.read(&mut [0u8; 1]);
         });
-        let tids = [tid_rx.recv().unwrap(), tid_rx.recv().unwrap()];
+        let mut tids = [tid_rx.recv().unwrap(), tid_rx.recv().unwrap()];
+        tids.sort();
+        let tids = [tids[1].1, tids[0].1];
         let read_at = |tid: u64| {
             let dir = proc.join("self/task").join(tid.to_string());
             ThreadFiles::open(&dir.join("stat"), &dir.join("syscall"), tid).unwrap()
@@ -369,8 +385,9 @@ mod tests {
                 .is_some_and(|s| s.wait() == Wait::Syscall(0) && s.state == 'S')
         };
         // clock-safe: the threads are made runnable or blocked by the kernel; the loop ends on the state itself
-        let ok =
-            (0..2_000_000).any(|_| want_cpu(&mut a)) && (0..2_000_000).any(|_| want_read(&mut b));
+        let cpu = (0..20_000).any(|_| want_cpu(&mut a));
+        let blocked = (0..20_000).any(|_| want_read(&mut b));
+        let ok = cpu && blocked;
         stop.store(true, Ordering::Relaxed);
         drop(pipe_w);
         spin.join().unwrap();
@@ -379,5 +396,29 @@ mod tests {
             ok,
             "the spinning thread reads cpu and the pipe reader reads syscall 0"
         );
+    }
+
+    #[test_id(t7kvjyf)]
+    #[test]
+    fn the_live_probe_has_no_sample_before_a_turn_and_reads_the_turn_thread_after_it() {
+        std::thread::spawn(|| {
+            let probe = ProcProbe::new();
+            assert_eq!((probe.thread(), probe.sample()), (None, None));
+            probe.turn_started();
+            let tid = u64::from(crate::offload::own_tid().unwrap());
+            assert_eq!(probe.thread(), Some(tid));
+            let s = probe.sample().unwrap();
+            assert_eq!(s.thread, tid);
+            let dir = Path::new(system_paths::PROC)
+                .join("self/task")
+                .join(tid.to_string());
+            let raw = ThreadFiles::open(&dir.join("stat"), &dir.join("syscall"), tid)
+                .unwrap()
+                .read()
+                .unwrap();
+            assert!(s.major_faults <= raw.major_faults);
+        })
+        .join()
+        .unwrap();
     }
 }

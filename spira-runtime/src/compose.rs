@@ -180,7 +180,7 @@ impl Hosted {
             before_turn: Some(before_turn),
             turn_budget: None,
             sampler: Some(runtime::turnwait::Sampler::new(Arc::new(
-                runtime::turnwait::ProcProbe::new(std::path::Path::new(system_paths::PROC)),
+                runtime::turnwait::ProcProbe::new(),
             ))),
             watchdog_period_ms,
         }

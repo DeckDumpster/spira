@@ -314,14 +314,21 @@ struct Running {
     deadlined: bool,
 }
 
-fn wait_fields(f: &mut Fields, last: Option<&Sample>, excused_ms: Option<u64>) {
+fn wait_fields(
+    f: &mut Fields,
+    thread: Option<u64>,
+    last: Option<&Sample>,
+    excused_ms: Option<u64>,
+) {
     let wait = last.map_or(Wait::Unread, Sample::wait);
     f.insert("turn.wait".into(), wait.name().into());
     if let Wait::Syscall(n) = wait {
         f.insert("turn.wait_syscall".into(), n.into());
     }
+    if let Some(t) = thread.or(last.map(|s| s.thread)) {
+        f.insert("turn.thread".into(), t.into());
+    }
     if let Some(s) = last {
-        f.insert("turn.thread".into(), s.thread.into());
         f.insert("turn.major_faults".into(), s.major_faults.into());
     }
     f.insert("turn.excused_ms".into(), excused_ms.unwrap_or(0).into());
@@ -373,6 +380,7 @@ pub async fn serve_with(
         emit(spill_record(s));
         back_off(backoff, retry_at);
     };
+    let thread_of = || opts.sampler.as_ref().and_then(|s| s.probe.thread());
     let settle = |res: Option<Sample>, last: &mut Option<Sample>, running: &mut Option<Running>| {
         let (Some(k), Some(m), Some(p), Some(r)) =
             (&opts.kick, max_sleep, period, running.as_mut())
@@ -396,7 +404,7 @@ pub async fn serve_with(
                     "turn.elapsed_ms".into(),
                     (r.began.elapsed().as_millis() as u64).into(),
                 );
-                wait_fields(&mut f, res.as_ref(), r.excused_ms);
+                wait_fields(&mut f, thread_of(), res.as_ref(), r.excused_ms);
                 emit(f);
             }
         }
@@ -462,6 +470,7 @@ pub async fn serve_with(
                 Ok(handle) => {
                     backoff = BACKOFF_FIRST;
                     dirty = false;
+                    last_sample = None;
                     running = Some(Running {
                         handle,
                         began: tokio::time::Instant::now(),
@@ -536,7 +545,7 @@ pub async fn serve_with(
                     f.insert("unit".into(), "loop.turn".into());
                     f.insert("outcome".into(), (if out.result.is_ok() { "ok" } else { "error" }).into());
                     f.insert("turn.elapsed_ms".into(), (r.began.elapsed().as_millis() as u64).into());
-                    wait_fields(&mut f, last_sample.as_ref(), r.excused_ms);
+                    wait_fields(&mut f, thread_of(), last_sample.as_ref(), r.excused_ms);
                     if let Some((name, ran)) = steps.longest() {
                         f.insert("turn.longest_step".into(), name.into());
                         f.insert("turn.longest_step_ms".into(), (ran.as_millis() as u64).into());
@@ -595,7 +604,7 @@ pub async fn serve_with(
                         f.insert("outcome".into(), "overrun".into());
                         f.insert("turn.elapsed_ms".into(), (r.began.elapsed().as_millis() as u64).into());
                         f.insert("handler.in_flight".into(), (busy.held_for() > Duration::ZERO).into());
-                        wait_fields(&mut f, last_sample.as_ref(), r.excused_ms);
+                        wait_fields(&mut f, thread_of(), last_sample.as_ref(), r.excused_ms);
                         if let Some(step) = steps.now() {
                             f.insert("turn.step".into(), step.name.into());
                             if !step.of.is_empty() {
@@ -1320,7 +1329,7 @@ mod fault_wait_tests {
         now_ms: Arc<AtomicU64>,
         calls: AtomicU64,
         turns: AtomicU64,
-        sample: fn(u64) -> Option<Sample>,
+        sample: fn(u64, Duration) -> Option<Sample>,
     }
     impl TurnProbe for Script {
         fn turn_started(&self) {
@@ -1336,7 +1345,10 @@ mod fault_wait_tests {
             if self.busy.held_for() >= RELEASE_AT {
                 self.gate.open();
             }
-            (self.sample)(self.calls.fetch_add(1, Ordering::SeqCst))
+            (self.sample)(
+                self.calls.fetch_add(1, Ordering::SeqCst),
+                self.busy.held_for(),
+            )
         }
     }
 
@@ -1366,7 +1378,7 @@ mod fault_wait_tests {
     }
 
     /// The kicks that came while the handler had been held past `max_sleep`, and the loop's records.
-    async fn run(sample_at: fn(u64) -> Option<Sample>) -> (Vec<Duration>, Vec<Fields>) {
+    async fn run(sample_at: fn(u64, Duration) -> Option<Sample>) -> (Vec<Duration>, Vec<Fields>) {
         let now_ms = Arc::new(AtomicU64::new(0));
         let busy = {
             let now_ms = now_ms.clone();
@@ -1453,7 +1465,7 @@ mod fault_wait_tests {
     #[test_id(txktnbx)]
     #[tokio::test(start_paused = true)]
     async fn a_fault_wait_with_no_cpu_keeps_the_kick_until_one_watchdog_period_past_max_sleep() {
-        let (late, records) = run(|_| sample('D', Syscall::Outside, 5, 1)).await;
+        let (late, records) = run(|_, _| sample('D', Syscall::Outside, 5, 1)).await;
         assert!(late.len() >= 2, "{late:?}");
         assert!(late.iter().all(|h| *h <= deadline()), "{late:?}");
         let ends = outcomes(&records);
@@ -1466,18 +1478,41 @@ mod fault_wait_tests {
 
     #[test_id(tmnlx03)]
     #[tokio::test(start_paused = true)]
+    async fn an_excused_turn_whose_thread_ran_before_the_deadline_still_leaves_the_deadline_record()
+    {
+        let (_, records) = run(|_, held| {
+            if held < Duration::from_secs(10) {
+                sample('D', Syscall::Outside, 5, 1)
+            } else {
+                sample('R', Syscall::Running, 5, 1)
+            }
+        })
+        .await;
+        let ends = outcomes(&records);
+        assert_eq!(
+            ends.iter().filter(|o| *o == "fault_deadline").count(),
+            1,
+            "{ends:?}"
+        );
+    }
+
+    #[test_id(tmy1ib4)]
+    #[tokio::test(start_paused = true)]
     async fn a_run_of_faults_with_growing_major_faults_and_no_cpu_keeps_the_kick() {
-        let (late, _) = run(|n| sample('D', Syscall::Outside, 5, n + 1)).await;
+        let (late, _) = run(|n, _| sample('D', Syscall::Outside, 5, n + 1)).await;
         assert!(late.len() >= 2, "{late:?}");
     }
 
     #[test_id(tjui2ca)]
     #[tokio::test(start_paused = true)]
     async fn a_thread_on_cpu_in_a_system_call_looping_or_unread_is_withheld_past_max_sleep() {
-        let on_cpu: fn(u64) -> Option<Sample> = |_| sample('R', Syscall::Running, 5, 0);
-        let in_call: fn(u64) -> Option<Sample> = |_| sample('S', Syscall::Number(0), 5, 0);
-        let looping: fn(u64) -> Option<Sample> = |n| sample('D', Syscall::Outside, 5 + n, n);
-        let unread: fn(u64) -> Option<Sample> = |_| None;
+        let on_cpu: fn(u64, Duration) -> Option<Sample> =
+            |_, _| sample('R', Syscall::Running, 5, 0);
+        let in_call: fn(u64, Duration) -> Option<Sample> =
+            |_, _| sample('S', Syscall::Number(0), 5, 0);
+        let looping: fn(u64, Duration) -> Option<Sample> =
+            |n, _| sample('D', Syscall::Outside, 5 + n, n);
+        let unread: fn(u64, Duration) -> Option<Sample> = |_, _| None;
         for (what, f) in [
             ("cpu", on_cpu),
             ("syscall", in_call),
@@ -1497,7 +1532,7 @@ mod fault_wait_tests {
     #[tokio::test(start_paused = true)]
     async fn the_overrun_record_and_the_overrun_end_record_name_the_thread_the_wait_and_the_faults()
     {
-        let (_, records) = run(|_| sample('D', Syscall::Outside, 5, 4)).await;
+        let (_, records) = run(|_, _| sample('D', Syscall::Outside, 5, 4)).await;
         let loops: Vec<&Fields> = records
             .iter()
             .filter(|f| matches!(f.get("outcome"), Some(crate::Value::Str(s)) if s == "overrun" || s == "ok"))
