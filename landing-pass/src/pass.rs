@@ -1187,6 +1187,12 @@ impl<'a> Pass<'a> {
             self.log(&format!(
                 "CHECK6 {id}: gate-worker filed no verdict for {br} at {tip} — gating it again"
             ));
+        } else if let Some(why) = q
+            .peek_done(name, br, tip)
+            .and_then(|d| self.stale_gate_pass(w, br, tip, &d.run))
+        {
+            drop(q.take_done(name, br, tip));
+            self.log(&format!("CHECK6 {id}: gate-worker's pass for {br} at {tip} is set aside — {why}; gating it again"));
         } else if let Some(d) = q.take_done(name, br, tip) {
             self.log(&format!(
                 "CHECK6 {id}: gate-worker's verdict for {br} at {tip} is in — applying it"
@@ -1217,6 +1223,57 @@ impl<'a> Pass<'a> {
             Err(e) => self.log(&format!("CHECK6 {id}: could not queue {br} for gate-worker ({e}) — it stays unjudged this pass")),
         }
         Flow::Next
+    }
+
+    /// Why a filed PASS may not certify `tip`: it changes a path its repository's gate owns, and
+    /// the gate judged it on a landing ref whose gate-owned files have since changed, or the
+    /// pass cannot be compared with the landing ref. None when the pass stands.
+    fn stale_gate_pass(&self, w: &Walk, br: &str, tip: &str, run: &GateRun) -> Option<String> {
+        if run.outcome != GateOutcome::Pass {
+            return None;
+        }
+        let (path, name) = (&w.repo.path, &w.repo.name);
+        let owned = match gate::def::owned(
+            self.lib.gate_owned(name),
+            self.git.read_at(path, &w.base, gate::def::PATH),
+        ) {
+            Ok(o) if o.is_empty() => return None,
+            Ok(o) => o,
+            Err(e) => {
+                return Some(format!(
+                    "whether {br} changes a path its gate owns cannot be told: {e}"
+                ))
+            }
+        };
+        let now = self.base_sha(w);
+        if now.is_empty() {
+            return Some(format!("the landing ref {} did not resolve", w.base));
+        }
+        let Some(from) = self.git.merge_base(path, &now, tip) else {
+            return Some(format!("where {br} forked from {now} could not be read"));
+        };
+        let Some(changed) = self.git.changed_paths(path, &from, tip) else {
+            return Some(format!("the paths {br} changes at {tip} could not be read"));
+        };
+        if gate::def::touched(&owned, &changed).is_empty() {
+            return None;
+        }
+        let Some(judged) = run.merged_onto() else {
+            return Some(format!("it changes a path its gate owns and the pass records no landing-ref commit it was judged on; the landing ref is {now}"));
+        };
+        if judged == now {
+            return None;
+        }
+        let Some(moved) = self.git.changed_paths(path, judged, &now) else {
+            return Some(format!("it changes a path its gate owns; the paths between {judged}, where it was judged, and {now} could not be read"));
+        };
+        let hit = gate::def::touched(&owned, &moved);
+        (!hit.is_empty()).then(|| {
+            format!(
+                "judged on {judged}, but {now} has since changed {}, which its gate owns",
+                hit.join(" ")
+            )
+        })
     }
 
     /// §4.2 before the gate: one judgement per tip, then the budget. Ok(the tip to gate).

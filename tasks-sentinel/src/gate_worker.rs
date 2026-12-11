@@ -4,12 +4,11 @@
 
 use std::collections::BTreeMap;
 
+use deciders::gate_worker::{gate_timeout, lock_wait, KILLED};
 pub use deciders::gate_worker::{
-    Carry,
-    leg_key, leg_paths, Filing, Job, Leg, Slot, SlotJob, Snapshot, State, CLAIM, COMPLETE,
+    leg_key, leg_paths, Carry, Filing, Job, Leg, Slot, SlotJob, Snapshot, State, CLAIM, COMPLETE,
     DISCARD, KEYS, NAME, NOT_STARTED, OBSERVE, RECOVER, RETAIN_OUTPUT, TIP,
 };
-use deciders::gate_worker::{lock_wait, gate_timeout, KILLED};
 
 /// `classify`'s answer: the verdict and the reason a non-verdict carries.
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -354,12 +353,49 @@ mod tests {
         assert_eq!(get("PATH"), Some("rel/bin:rel/spira:tail"));
     }
 
+    #[test_id(t0c0q7h)]
+    #[test]
+    fn a_filed_pass_carries_the_landing_commit_the_gate_merged_onto() {
+        let dir = testkit::TempDir::new("gate-filing-base");
+        let out_path = dir.path().join("gate.out");
+        std::fs::write(&out_path, "gate: BASE=b1\ngate: VERDICT=PASS\n").unwrap();
+        let job = landing_pass::gateq::Job::new("spira", "spira/sp-a", "sp-a", "t1", false);
+        let q = landing_pass::gateq::GateQueue::new(dir.path());
+        q.enqueue(&job).unwrap();
+        q.claim(0).unwrap();
+        let proc = runtime::ports::SysProc;
+        let p = crate::gate_worker::Ports {
+            run_dir: dir.path(),
+            say: std::sync::Arc::new(|_, _| {}),
+            pins: &|_| Ok(String::new()),
+            units: None,
+            vm_state_dir: None,
+            now_ms: 0,
+            proc: &proc,
+            repo_root: &|_| Ok(None),
+            hold: &|_, _| Ok(()),
+        };
+        let filing = crate::gate_worker::Filing {
+            slot: 0,
+            job: crate::gate_worker::task_job(&job),
+            rc: Some(0),
+            out_path: out_path.display().to_string(),
+            started_ms: 1,
+            finished_ms: 2,
+        };
+        crate::gate_worker::complete(&p, &serde_json::to_string(&filing).unwrap()).unwrap();
+        let done = q.peek_done("spira", "spira/sp-a", "t1").unwrap();
+        assert_eq!(done.run.merged_onto(), Some("b1"));
+    }
+
     #[test_id(tm8vwec)]
     #[test]
     fn the_deciders_copy_of_the_ordering_rule_agrees_with_the_gate_queues() {
-        for (fix, express, priority, running, queued) in
-            [(true, false, 2, 1, 5), (false, true, 0, 0, 9), (false, false, 7, 3, 1)]
-        {
+        for (fix, express, priority, running, queued) in [
+            (true, false, 2, 1, 5),
+            (false, true, 0, 0, 9),
+            (false, false, 7, 3, 1),
+        ] {
             assert_eq!(
                 deciders::gate_worker::order_key(fix, express, priority, running, queued),
                 landing_pass::gateq::order_key(fix, express, priority, running, queued)

@@ -87,10 +87,14 @@ pub trait Git {
     fn log_subjects(&self, repo: &Path, range: &str, paths: &[&str]) -> Option<String>;
     /// `git log -1 --format=%B <sha>^{commit}` — the full commit message body.
     fn commit_body(&self, repo: &Path, sha: &str) -> Option<String>;
+    /// `path` in `rev`'s tree; `Ok(None)` when the tree holds none, `Err` when git cannot say.
+    fn read_at(&self, repo: &Path, rev: &str, path: &str) -> Result<Option<String>, String>;
 }
 
 /// The lib.sh seam (DESIGN.md §6). Every call is one fixed script; every value on stdin.
 pub trait Lib {
+    /// The gate-owned paths registered for `repo`; Err when the registration cannot be read.
+    fn gate_owned(&self, repo: &str) -> Result<Vec<String>, String>;
     fn reopen(&self, id: &str, cause: &str, note: &str);
     fn event(&self, kind: &str, id: &str, title: &str, detail: &str);
     fn noverdict(&self, id: &str, branch: &str, repo: &str, reason: &str, outcome: &str, out: &str);

@@ -408,6 +408,9 @@ mod tests {
         }
     }
     impl Lib for FLib {
+        fn gate_owned(&self, _: &str) -> Result<Vec<String>, String> {
+            Ok(Vec::new())
+        }
         fn reopen(&self, id: &str, cause: &str, note: &str) {
             self.rec(format!("reopen {id} {cause}"));
             self.notes.borrow_mut().push(note.to_string());
@@ -506,6 +509,9 @@ mod tests {
         briefed: RefCell<HashMap<String, (String, Vec<String>)>>,
     }
     impl Git for FGit {
+        fn read_at(&self, _: &Path, _: &str, _: &str) -> Result<Option<String>, String> {
+            Ok(None)
+        }
         fn brief_at(&self, _: &Path, rev: &str) -> Result<Option<String>, String> {
             Ok(self.briefed.borrow().get(rev).map(|(b, _)| b.clone()))
         }
@@ -1245,6 +1251,9 @@ mod tests {
         // already carries br's work by overriding content_on_base via a second fixture git.
         struct DupGit(FGit);
         impl Git for DupGit {
+            fn read_at(&self, r: &Path, rev: &str, p: &str) -> Result<Option<String>, String> {
+                self.0.read_at(r, rev, p)
+            }
             fn brief_at(&self, r: &Path, rev: &str) -> Result<Option<String>, String> {
                 self.0.brief_at(r, rev)
             }
