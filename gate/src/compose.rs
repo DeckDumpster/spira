@@ -102,11 +102,9 @@ pub enum Composition {
         touched: Vec<String>,
         crates: Vec<String>,
         targets: Targets,
-        /// Dependents the selection computed and the cap dropped; sorted. The round tests them.
-        dropped: Vec<String>,
         /// The workspace crates `crates` declare in `test-bins`, sorted: built before the tests run.
         test_bins: Vec<String>,
-        /// The store-read check runs although the cap dropped its crate ([`READ_CHECK_ID`]).
+        /// The store-read check runs although the selection leaves out its crate ([`READ_CHECK_ID`]).
         read_check: bool,
     },
     /// The gate string with suites off: nothing buildable changed. Under `gate_mode = fences`
@@ -295,8 +293,6 @@ pub fn select_crates(
 pub struct Forces {
     /// `SPIRA_GATE_ALL=1`: the caller asked for the full corpus.
     pub gate_all: bool,
-    /// `SPIRA_GATE_UNIT_MAX_CRATES`: the most crates the unit tier may select before it narrows.
-    pub unit_cap: Option<usize>,
 }
 
 /// `gate_mode = fences` in force and nothing forcing the whole sequence: the trial runs the
@@ -338,7 +334,7 @@ pub fn compose(
                 touched.insert(n);
             }
         }
-        return unit_of(touched, readers, members, forces.unit_cap);
+        return unit_of(touched, readers, members);
     }
     let members = match members {
         Ok(m) => m,
@@ -374,11 +370,10 @@ pub fn compose(
             targets: targets_of(&all, members),
             test_bins: test_bins_of(&all, members),
             crates: all,
-            dropped: Vec::new(),
             read_check: false,
         };
     }
-    unit_of(touched, readers, members, forces.unit_cap)
+    unit_of(touched, readers, members)
 }
 
 const SIM: &str = "spira-sim";
@@ -401,7 +396,7 @@ pub fn built_crates(crates: &[String], read_check: bool) -> Vec<String> {
 }
 
 /// A touched crate declares a decider or task (it depends on the declaration crate) and `reached`
-/// depends on it: the cap never drops `reached`'s tests for it.
+/// depends on it.
 fn declares_reaching(touched: &BTreeSet<String>, members: &[Member], reached: &str) -> bool {
     touched.iter().any(|t| {
         members
@@ -417,7 +412,6 @@ fn unit_of(
     mut touched: BTreeSet<String>,
     readers: BTreeSet<String>,
     members: &[Member],
-    cap: Option<usize>,
 ) -> Composition {
     if touched.is_empty() && readers.is_empty() {
         return Composition::Fences;
@@ -428,14 +422,7 @@ fn unit_of(
         crates.dedup();
         crates
     };
-    let full = within(with_transitive_dependents(&touched, members));
-    let mut crates = full.clone();
-    if cap.is_some_and(|c| crates.len() > c) {
-        crates = within(with_dependents(&touched, members));
-        if cap.is_some_and(|c| crates.len() > c) {
-            crates = within(touched.iter().cloned().collect());
-        }
-    }
+    let mut crates = within(with_transitive_dependents(&touched, members));
     if declares_reaching(&touched, members, SIM) && !crates.iter().any(|c| c == SIM) {
         crates.push(SIM.into());
         crates.sort();
@@ -443,15 +430,13 @@ fn unit_of(
     let read_check =
         declares_reaching(&touched, members, RUNTIME) && !crates.iter().any(|c| c == RUNTIME);
     touched.extend(readers.iter().cloned());
-    let dropped = full.into_iter().filter(|c| !crates.contains(c)).collect();
-    // After the cap: the unifier is no part of what is tested.
+    // The unifier is no part of what is tested.
     with_unifier(&mut crates, members);
     Composition::Unit {
         touched: touched.into_iter().collect(),
         targets: targets_of(&crates, members),
         test_bins: test_bins_of(&built_crates(&crates, read_check), members),
         crates,
-        dropped,
         read_check,
     }
 }
@@ -1438,84 +1423,17 @@ mod tests {
         );
     }
 
-    #[test_id(tfo5rl3)]
-    #[test]
-    fn a_selection_over_the_cap_narrows_to_direct_dependents_then_to_the_touched_crates() {
-        let w = ws();
-        let at = |cap: Option<usize>, mode| {
-            crates(&compose(
-                mode,
-                &Forces {
-                    unit_cap: cap,
-                    ..Forces::default()
-                },
-                &ch(&["spira-config/src/lib.rs"]),
-                Ok(&w),
-            ))
-        };
-        for mode in [GateMode::Unit, GateMode::Fences] {
-            assert_eq!(
-                at(None, mode),
-                v(&["dwarf", "landing-pass", "queue", "spira-config"])
-            );
-            assert_eq!(
-                at(Some(4), mode),
-                v(&["dwarf", "landing-pass", "queue", "spira-config"]),
-                "at the cap is within it"
-            );
-            assert_eq!(at(Some(3), mode), v(&["dwarf", "queue", "spira-config"]));
-            assert_eq!(
-                at(Some(1), mode),
-                v(&["spira-config"]),
-                "the touched crate is always tested"
-            );
-        }
-    }
-
-    #[test_id(t252a29)]
-    #[test]
-    fn a_selection_the_cap_narrows_names_the_dependents_it_dropped() {
-        let w = ws();
-        let at = |cap| {
-            compose(
-                GateMode::Fences,
-                &Forces {
-                    unit_cap: cap,
-                    ..Forces::default()
-                },
-                &ch(&["spira-config/src/lib.rs"]),
-                Ok(&w),
-            )
-        };
-        let Composition::Unit {
-            crates, dropped, ..
-        } = at(Some(1))
-        else {
-            panic!("not unit")
-        };
-        assert_eq!(crates, v(&["spira-config"]));
-        assert_eq!(dropped, v(&["dwarf", "landing-pass", "queue"]));
-        let Composition::Unit { dropped, .. } = at(None) else {
-            panic!("not unit")
-        };
-        assert!(dropped.is_empty());
-    }
-
     #[test_id(td2t29g)]
     #[test]
-    fn a_reader_of_a_touched_file_survives_the_cap() {
+    fn a_reader_of_a_touched_file_is_in_the_selection() {
         let w = ws();
-        let f = Forces {
-            unit_cap: Some(1),
-            ..Forces::default()
-        };
         let got = compose(
             GateMode::Unit,
-            &f,
-            &ch(&["spira-config/src/lib.rs", "systemd/a.service"]),
+            &Forces::default(),
+            &ch(&["queue/src/lib.rs", "systemd/a.service"]),
             Ok(&w),
         );
-        assert_eq!(crates(&got), v(&["release", "spira-config"]));
+        assert_eq!(crates(&got), v(&["landing-pass", "queue", "release"]));
     }
 
     fn sim_ws() -> Vec<Member> {
@@ -1542,114 +1460,61 @@ mod tests {
 
     #[test_id(t3b8m1q)]
     #[test]
-    fn a_change_to_a_declaring_crate_selects_the_simulation_whatever_the_cap() {
+    fn a_change_to_a_declaring_crate_selects_the_simulation_and_every_dependent() {
         let w = sim_ws();
-        let at = |mode, path: &str, cap| {
-            let c = compose(
-                mode,
-                &Forces {
-                    unit_cap: Some(cap),
-                    ..Forces::default()
-                },
-                &ch(&[path]),
-                Ok(&w),
-            );
-            let Composition::Unit {
-                crates, dropped, ..
-            } = c
+        let at = |mode, path: &str| {
+            let Composition::Unit { crates, .. } =
+                compose(mode, &Forces::default(), &ch(&[path]), Ok(&w))
             else {
                 panic!("not unit")
             };
-            (crates, dropped)
+            crates
         };
         for mode in [GateMode::Unit, GateMode::Fences] {
-            for path in ["deciders/hold/src/lib.rs", "tasks-watch/src/lib.rs"] {
-                let (crates, dropped) = at(mode, path, 20);
-                assert!(
-                    crates.contains(&"spira-sim".to_string()),
-                    "{path}: {crates:?}"
-                );
-                assert!(
-                    !dropped.contains(&"spira-sim".to_string()),
-                    "{path}: {dropped:?}"
-                );
-                assert_eq!(
-                    dropped.is_empty(),
-                    path.starts_with("tasks-"),
-                    "the cap still drops the rest: {dropped:?}"
-                );
+            let crates = at(mode, "deciders/hold/src/lib.rs");
+            for c in ["spira-sim", "spira-runtime", "d00", "d21", "deciders"] {
+                assert!(crates.contains(&c.to_string()), "{c}: {crates:?}");
             }
-            let (crates, dropped) = at(mode, "plain/src/lib.rs", 1);
             assert_eq!(
-                crates,
-                v(&["plain"]),
-                "reaches the simulation, declares nothing"
+                at(mode, "plain/src/lib.rs"),
+                v(&["plain", "spira-runtime", "spira-sim"]),
+                "reaches the simulation through the runtime"
             );
-            assert!(dropped.contains(&"spira-sim".to_string()), "{dropped:?}");
-            let (crates, dropped) = at(mode, "spira-config/src/lib.rs", 1);
-            assert_eq!(crates, v(&["spira-config"]));
-            assert_eq!(dropped, v(&["queue"]));
+            assert_eq!(
+                at(mode, "spira-config/src/lib.rs"),
+                v(&["queue", "spira-config"])
+            );
         }
     }
 
     #[test_id(tgvvf0h)]
     #[test]
-    fn a_change_to_a_declaring_crate_runs_the_read_check_whatever_the_cap() {
+    fn a_change_to_a_declaring_crate_tests_the_runtime_that_holds_the_read_check() {
         let w = sim_ws();
-        let phase = |mode, path: &str, cap| {
-            let c = compose(
-                mode,
-                &Forces {
-                    unit_cap: Some(cap),
-                    ..Forces::default()
-                },
-                &ch(&[path]),
-                Ok(&w),
-            );
-            let Composition::Unit {
-                crates,
-                targets,
-                test_bins,
-                read_check,
-                ..
-            } = c
-            else {
-                panic!("not unit")
-            };
-            let [build, test] = unit_commands_with(
-                &crates,
-                &test_bins,
-                targets,
-                read_check,
-                4,
-                &Default::default(),
-            );
-            (crates, build, test)
-        };
         for mode in [GateMode::Unit, GateMode::Fences] {
             for path in ["deciders/hold/src/lib.rs", "tasks-watch/src/lib.rs"] {
-                let (crates, build, test) = phase(mode, path, 1);
-                assert!(!crates.contains(&"spira-runtime".to_string()), "{crates:?}");
-                assert!(build.1.contains("-p spira-runtime"), "{path}: {}", build.1);
-                let read = test
-                    .1
-                    .split("; ")
-                    .find(|c| c.contains(READ_CHECK_ID))
-                    .unwrap_or_else(|| panic!("{path}: {}", test.1));
-                assert!(
-                    read.contains(&format!("--test '*' -E 'test({READ_CHECK_ID})'")),
-                    "{path}: {read}"
+                let Composition::Unit {
+                    crates,
+                    targets,
+                    test_bins,
+                    read_check,
+                    ..
+                } = compose(mode, &Forces::default(), &ch(&[path]), Ok(&w))
+                else {
+                    panic!("not unit")
+                };
+                assert!(crates.contains(&"spira-runtime".to_string()), "{crates:?}");
+                assert!(!read_check, "the runtime's own tests already run it");
+                let [build, _] = unit_commands_with(
+                    &crates,
+                    &test_bins,
+                    targets,
+                    read_check,
+                    4,
+                    &Default::default(),
                 );
-                for p in build_selection(&build.1) {
-                    assert!(read.contains(&format!("-p {p} ")), "{path}: {p}: {read}");
-                }
+                assert!(build.1.contains("-p spira-runtime"), "{path}: {}", build.1);
             }
-            let (_, build, test) = phase(mode, "plain/src/lib.rs", 1);
-            assert!(!test.1.contains(READ_CHECK_ID), "{}", test.1);
-            assert!(!build.1.contains("spira-runtime"), "{}", build.1);
-            let (crates, _, test) = phase(mode, "deciders/hold/src/lib.rs", 200);
-            assert!(crates.contains(&"spira-runtime".to_string()));
-            assert!(!test.1.contains(READ_CHECK_ID), "{}", test.1);
         }
     }
 
@@ -1712,7 +1577,6 @@ mod tests {
                     touched: vec!["gate".into()],
                     crates: vec!["gate".into()],
                     targets: Targets::default(),
-                    dropped: vec![],
                     test_bins: vec![],
                 },
             ),
@@ -1723,7 +1587,6 @@ mod tests {
                     touched: vec!["gate".into()],
                     crates: vec!["gate".into()],
                     targets: Targets::default(),
-                    dropped: vec![],
                     test_bins: vec![],
                 },
             ),
@@ -1734,7 +1597,6 @@ mod tests {
                     touched: vec!["gate".into()],
                     crates: vec!["gate".into()],
                     targets: Targets::default(),
-                    dropped: vec![],
                     test_bins: vec![],
                 },
             ),
@@ -1745,7 +1607,6 @@ mod tests {
                     touched: vec!["ops".into()],
                     crates: vec!["ops".into()],
                     targets: Targets::default(),
-                    dropped: vec![],
                     test_bins: vec![],
                 },
             ),
@@ -1756,7 +1617,6 @@ mod tests {
                     touched: vec!["ops".into()],
                     crates: vec!["ops".into()],
                     targets: Targets::default(),
-                    dropped: vec![],
                     test_bins: vec![],
                 },
             ),
@@ -1780,7 +1640,6 @@ mod tests {
                     touched: vec!["release".into()],
                     crates: vec!["release".into()],
                     targets: Targets::default(),
-                    dropped: vec![],
                     test_bins: vec![],
                 },
             ),
@@ -1791,7 +1650,6 @@ mod tests {
                     touched: vec!["release".into()],
                     crates: vec!["release".into()],
                     targets: Targets::default(),
-                    dropped: vec![],
                     test_bins: vec![],
                 },
             ),
@@ -1816,7 +1674,6 @@ mod tests {
                         "spira-config".into(),
                     ],
                     targets: Targets::default(),
-                    dropped: vec![],
                     test_bins: vec![],
                 },
             ),
@@ -1841,7 +1698,6 @@ mod tests {
                         "spira-config".into(),
                     ],
                     targets: Targets::default(),
-                    dropped: vec![],
                     test_bins: vec![],
                 },
             ),
@@ -1866,7 +1722,6 @@ mod tests {
                         "spira-config".into(),
                     ],
                     targets: Targets::default(),
-                    dropped: vec![],
                     test_bins: vec![],
                 },
             ),
@@ -2292,7 +2147,6 @@ mod tests {
             touched: vec![],
             crates: vec![],
             targets: Targets::default(),
-            dropped: vec![],
             test_bins: vec![],
         };
         assert_eq!(u.label(), "unit");
@@ -2504,26 +2358,22 @@ mod tests {
 
     #[test_id(t3q0two)]
     #[test]
-    fn a_unit_selection_takes_the_unifier_after_the_cap_and_names_no_test_kind_for_it() {
+    fn a_unit_selection_takes_the_unifier_after_the_dependents_and_names_no_test_kind_for_it() {
         let u = tier::UNIFIER_PACKAGE;
         let mut members = vec![m("a", "a", &[]), m("b", "b", &["a"]), m(u, "unify", &[])];
         members[2].targets = ALL;
         let touched = BTreeSet::from(["a".to_string()]);
-        let comp = unit_of(touched, BTreeSet::new(), &members, Some(1));
+        let comp = unit_of(touched, BTreeSet::new(), &members);
         let Composition::Unit {
-            crates,
-            targets,
-            dropped,
-            ..
+            crates, targets, ..
         } = comp
         else {
             panic!("{comp:?}");
         };
-        assert_eq!(crates, ["a", u]);
-        assert_eq!(dropped, ["b"]);
+        assert_eq!(crates, ["a", "b", u]);
         assert_eq!(targets, Targets::default());
         assert_eq!(
-            unit_of(BTreeSet::new(), BTreeSet::new(), &members, None),
+            unit_of(BTreeSet::new(), BTreeSet::new(), &members),
             Composition::Fences
         );
     }
@@ -2884,17 +2734,14 @@ mod tests {
 
     #[test_id(t7xl0o4)]
     #[test]
-    fn a_touched_only_selection_builds_the_binaries_its_crates_declare_and_tests_only_the_selection(
+    fn a_selection_builds_the_binaries_its_crates_declare_and_tests_only_the_selection(
     ) {
         let ws = declared_ws();
-        let forces = Forces {
-            gate_all: false,
-            unit_cap: Some(2),
-        };
+        let forces = Forces::default();
         let got = compose(
             GateMode::Unit,
             &forces,
-            &touched(&["watchtower/src/lib.rs", "spira-config/src/lib.rs"]),
+            &touched(&["watchtower/src/lib.rs"]),
             Ok(&ws),
         );
         let Composition::Unit {
@@ -2906,7 +2753,7 @@ mod tests {
         else {
             panic!("not unit: {got:?}")
         };
-        assert_eq!(crates, &["spira-config", "watchtower"]);
+        assert_eq!(crates, &["watchtower"]);
         assert_eq!(test_bins, &["spira-config", "spira-lc", "testenv"]);
         let [b, t] = unit_commands_with(crates, test_bins, *targets, false, 4, &Default::default());
         let (bins, tests) = b.1.split_once(" && ").unwrap();
@@ -3086,7 +2933,6 @@ mod tests {
             touched: vec!["tsd".into()],
             crates: vec!["tsd".into()],
             targets: Targets::default(),
-            dropped: vec![],
             test_bins: vec![],
         }
     }

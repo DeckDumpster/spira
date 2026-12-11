@@ -939,7 +939,6 @@ mod tests {
             crates: vec!["gate".into()],
             targets: Default::default(),
             test_bins: vec![],
-            dropped: vec![],
         };
         assert_eq!(branch_type(&unit), "rust-only");
         assert_eq!(branch_type(&Composition::Fences), "nothing-buildable");

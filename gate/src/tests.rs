@@ -281,7 +281,6 @@ fn ctx() -> Ctx {
         ("SPIRA_GATE_DEADLINE", "300"),
         ("SPIRA_GATE_BUILD_STALL", "300"),
         ("SPIRA_GATE_JUDGE_DEADLINE_SECS", "45"),
-        ("SPIRA_GATE_UNIT_MAX_CRATES", "7"),
         ("SPIRA_GATE_BUILDER_DIR_WAIT_SECS", "120"),
         ("SPIRA_GATE_REBUILD_EXPLAIN_SECS", "60"),
         ("SPIRA_GATE_TARGET_CAP_MIB", "12288"),
@@ -3525,35 +3524,50 @@ fn a_gate_whose_test_phase_did_not_run_records_no_unit_timings() {
 
 #[test_id(tr50aw7)]
 #[test]
-fn the_unit_cap_the_config_names_narrows_the_crates_the_gate_builds() {
-    let f = unit_fake(&["spira-config/src/lib.rs"]);
-    f.put_var("SPIRA_GATE_UNIT_MAX_CRATES", "1");
-    assert_eq!(f.run(), PASS, "{}", f.stderr());
-    assert!(
-        f.cmds.borrow()[1].ends_with(
-            "--features integration --config profile.dev.incremental=false -p spira-config"
-        ),
-        "{:?}",
-        f.cmds.borrow()
-    );
+fn a_unit_gate_builds_every_dependent_whatever_a_stale_crate_cap_says_in_both_modes() {
+    for mode in [GateMode::Unit, GateMode::Fences] {
+        for cap in [Some("1"), None] {
+            let f = unit_fake(&["spira-config/src/lib.rs"]);
+            *f.mode.borrow_mut() = Ok(mode);
+            if let Some(c) = cap {
+                f.put_var("SPIRA_GATE_UNIT_MAX_CRATES", c);
+            }
+            assert_eq!(f.run(), PASS, "{}", f.stderr());
+            assert!(
+                f.cmds.borrow()[1].ends_with(
+                    "--features integration --config profile.dev.incremental=false -p queue -p spira-config"
+                ),
+                "{mode:?} {cap:?}: {:?}",
+                f.cmds.borrow()
+            );
+            assert!(
+                !meter(&f).contains("compose=suites"),
+                "{mode:?} {cap:?}: {}",
+                meter(&f)
+            );
+        }
+    }
 }
 
 #[test_id(ts5h8xe)]
 #[test]
-fn a_narrowed_unit_gate_names_the_dependents_it_left_to_the_round() {
-    let f = unit_fake(&["spira-config/src/lib.rs"]);
-    f.put_var("SPIRA_GATE_UNIT_MAX_CRATES", "1");
-    assert_eq!(f.run(), PASS, "{}", f.stderr());
-    assert!(
-        f.stderr().contains("narrowed past SPIRA_GATE_UNIT_MAX_CRATES=1: not tested here (the round tests them): queue"),
-        "{}",
-        f.stderr()
-    );
+fn a_unit_gate_leaves_nothing_to_the_round_and_says_so_in_no_narrowing_line() {
+    for mode in [GateMode::Unit, GateMode::Fences] {
+        let f = unit_fake(&["spira-config/src/lib.rs"]);
+        *f.mode.borrow_mut() = Ok(mode);
+        f.put_var("SPIRA_GATE_UNIT_MAX_CRATES", "1");
+        assert_eq!(f.run(), PASS, "{}", f.stderr());
+        let e = f.stderr();
+        assert!(e.contains("composition=unit"), "{e}");
+        assert!(e.contains("2 crates: queue spira-config"), "{e}");
+        assert!(!e.contains("narrowed past"), "{e}");
+        assert!(!e.contains("not tested here"), "{e}");
+    }
 }
 
 #[test_id(t4c9n2w)]
 #[test]
-fn a_narrowed_unit_gate_on_a_decider_path_still_tests_the_simulation() {
+fn a_unit_gate_on_a_decider_path_still_tests_the_simulation() {
     let f = unit_fake(&["deciders/hold/src/lib.rs"]);
     f.put_var("SPIRA_GATE_UNIT_MAX_CRATES", "1");
     let meta = metadata_json(&[
@@ -3571,16 +3585,15 @@ fn a_narrowed_unit_gate_on_a_decider_path_still_tests_the_simulation() {
         f.cmds.borrow()
     );
     assert!(
-        f.stderr()
-            .contains("not tested here (the round tests them): spira-runtime"),
-        "{}",
-        f.stderr()
+        f.cmds.borrow().iter().any(|c| c.contains("-p spira-runtime")),
+        "{:?}",
+        f.cmds.borrow()
     );
 }
 
 #[test_id(t4jq2iu)]
 #[test]
-fn a_narrowed_unit_gate_on_a_decider_path_runs_the_read_check_and_fails_when_it_is_red() {
+fn a_unit_gate_on_a_decider_path_runs_the_read_check_and_fails_when_it_is_red() {
     let f = unit_fake(&["deciders/hold/src/lib.rs"]);
     f.put_var("SPIRA_GATE_UNIT_MAX_CRATES", "1");
     let meta = metadata_json(&[
@@ -3600,10 +3613,7 @@ fn a_narrowed_unit_gate_on_a_decider_path_runs_the_read_check_and_fails_when_it_
     );
     assert_eq!(f.run(), FAIL, "{}", f.stderr());
     assert!(
-        f.cmds.borrow().iter().any(|c| c.contains(&format!(
-            "-p spira-runtime -p spira-sim --test '*' -E 'test({})'",
-            crate::compose::READ_CHECK_ID
-        ))),
+        f.cmds.borrow().iter().any(|c| c.contains("-p spira-runtime -p spira-sim")),
         "{:?}",
         f.cmds.borrow()
     );
@@ -3623,16 +3633,17 @@ fn a_narrowed_unit_gate_on_a_decider_path_runs_the_read_check_and_fails_when_it_
 
 #[test_id(tj9up2l)]
 #[test]
-fn a_unit_cap_that_is_not_a_positive_count_runs_the_gate_string_whole() {
+fn a_crate_cap_that_is_not_a_positive_count_changes_nothing_the_gate_selects() {
     for bad in ["0", "", "many"] {
         let f = unit_fake(&["spira-config/src/lib.rs"]);
         f.put_var("SPIRA_GATE_UNIT_MAX_CRATES", bad);
         assert_eq!(f.run(), PASS, "{bad:?}: {}", f.stderr());
         assert!(
-            meter(&f).contains("compose=suites(unit-cap-config)"),
+            meter(&f).contains("compose=unit"),
             "{bad:?}: {}",
             meter(&f)
         );
+        assert!(!f.stderr().contains("not a positive crate count"), "{}", f.stderr());
     }
 }
 

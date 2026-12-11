@@ -1722,7 +1722,7 @@ impl<'w, W: World> Trial<'w, W> {
             w, mode, &comp, &ctx, &repo, &base_rev, &rev, &tree,
         ))
         .into();
-        w.eprint(&describe(&comp, ctx.var("SPIRA_GATE_UNIT_MAX_CRATES")));
+        w.eprint(&describe(&comp));
         let jobs = compose::jobs(key::digits(&ctx.host_cores).unwrap_or(1));
 
         let compiling = self.compile_env(&ctx, &tmpdir);
@@ -2777,19 +2777,8 @@ impl<'w, W: World> Trial<'w, W> {
         if mode == GateMode::Suites {
             return Composition::Suites { why: "mode".into() };
         }
-        let Some(unit_cap) = key::digits(ctx.var("SPIRA_GATE_UNIT_MAX_CRATES")).filter(|n| *n > 0)
-        else {
-            self.w.eprint(&format!(
-                "gate: SPIRA_GATE_UNIT_MAX_CRATES={:?} is not a positive crate count",
-                ctx.var("SPIRA_GATE_UNIT_MAX_CRATES")
-            ));
-            return Composition::Suites {
-                why: "unit-cap-config".into(),
-            };
-        };
         let forces = Forces {
             gate_all: ctx.var("SPIRA_GATE_ALL") == "1",
-            unit_cap: Some(unit_cap as usize),
         };
         let changed = match self.w.diff_raw(repo, base, rev) {
             Ok(c) => c,
@@ -4015,7 +4004,7 @@ pub fn tools_field(from: &str) -> String {
 }
 
 /// The line the trial prints once it has chosen what to run.
-pub fn describe(c: &Composition, unit_cap: &str) -> String {
+pub fn describe(c: &Composition) -> String {
     match c {
         Composition::Suites { why } => format!(
             "gate: composition=suites ({why}) — the repository's gate string, whole"
@@ -4023,18 +4012,13 @@ pub fn describe(c: &Composition, unit_cap: &str) -> String {
         Composition::Fences => {
             "gate: composition=fences — the fences and the build fence, suites off (nothing buildable touched, or gate_mode=fences)".into()
         }
-        Composition::Unit { touched, crates, dropped, .. } => {
-            let line = format!(
+        Composition::Unit { touched, crates, .. } => {
+            format!(
                 "gate: composition=unit — fences (suites off, no build fence: the build phase is the compile check), then cargo build and test on the host for {} crates: {} (touched: {})",
                 crates.len(),
                 crates.join(" "),
                 touched.join(" ")
-            );
-            if dropped.is_empty() {
-                line
-            } else {
-                format!("{line} — narrowed past SPIRA_GATE_UNIT_MAX_CRATES={unit_cap}: not tested here (the round tests them): {}", dropped.join(" "))
-            }
+            )
         }
     }
 }
