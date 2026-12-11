@@ -4,7 +4,7 @@ license.workspace = true
 version = "1.0.0"
 edition = "2021"
 autotests = false
-description = "steward — a product's brief and the rulings that change it (`brief-check`, `rule`), and `machinery`: what Spira already has of one kind, read from a checkout's code and the running system."
+description = "steward — a product's brief and the rulings that change it (`brief-check`, `rule`, `overrule`), and `machinery`: what Spira already has of one kind, read from a checkout's code and the running system."
 
 [[bin]]
 name = "steward"
@@ -12,13 +12,14 @@ path = "src/main.rs"
 test = false
 
 [features]
-integration = ["hel/integration", "runtime/integration", "spira-config/integration", "spira-pub/integration", "spira-store/integration", "spira-otel/integration", "testkit/integration", "testenv/integration", "spira-test-id/integration"]
+integration = ["bead/integration", "hel/integration", "runtime/integration", "spira-config/integration", "spira-pub/integration", "spira-store/integration", "spira-otel/integration", "testkit/integration", "testenv/integration", "spira-test-id/integration"]
 
 [package.metadata.spira]
-test-bins = ["spira-config", "spira-lc"]
+test-bins = ["bead", "spira-config", "spira-lc", "testenv"]
 
 [dependencies]
 serde_json = { version = "1", features = ["preserve_order"] }
+bead = { path = "../bead" }
 spira-config = { path = "../spira-config" }
 spira-store = { path = "../spira-store" }
 spira-otel = { path = "../spira-otel" }
@@ -32,3 +33,7 @@ hel = { path = "../hel" }
 spira-test-id = { path = "../spira-test-id" }
 testkit = { path = "../testkit" }
 
+[[test]]
+name = "overrule_binary"
+path = "tests/overrule_binary.rs"
+required-features = ["integration"]

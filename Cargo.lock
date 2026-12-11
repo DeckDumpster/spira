@@ -3000,6 +3000,7 @@ dependencies = [
 name = "steward"
 version = "1.0.0"
 dependencies = [
+ "bead",
  "hel",
  "regex",
  "runtime",

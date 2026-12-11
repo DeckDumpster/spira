@@ -119,6 +119,11 @@ pub(super) fn verdict(
     let standing = cannot(&format!("reading {item}'s row"), world.standing(item))?;
     let awaits = standing.awaits && standing.tip == tip;
     let facts = cannot(&format!("reading {item}'s verdicts"), world.facts(item))?;
+    if change_pass::at(&facts, spira_config::fact_kind::STEWARD_OVERRULE, tip).is_some() {
+        return Err(refused(format!(
+            "the operator overruled the return of {item} at {tip}; it takes no further verdict"
+        )));
+    }
     match change_pass::verdict_at(&facts, tip) {
         // A return whose item never moved is said again.
         Some(change_pass::RETURN) if awaits => {}

@@ -339,6 +339,34 @@ fn judge(section: &Section, faults: &mut Vec<Fault>) {
     }
 }
 
+/// `text` with `entry` as the last item under Rulings; `None` with no such section.
+pub fn with_ruling(text: &str, entry: &str) -> Option<String> {
+    let mut lines: Vec<&str> = text.lines().collect();
+    let head = lines.iter().position(|l| {
+        l.strip_prefix("## ")
+            .is_some_and(|t| t.trim().eq_ignore_ascii_case("Rulings"))
+    })?;
+    let end = lines[head + 1..]
+        .iter()
+        .position(|l| l.starts_with("## "))
+        .map_or(lines.len(), |i| head + 1 + i);
+    let mut body: Vec<&str> = lines[head + 1..end]
+        .iter()
+        .copied()
+        .filter(|l| !l.trim().eq_ignore_ascii_case("none"))
+        .collect();
+    while body.last().is_some_and(|l| l.trim().is_empty()) {
+        body.pop();
+    }
+    let item = format!("- {entry}");
+    body.push(&item);
+    if end < lines.len() {
+        body.push("");
+    }
+    lines.splice(head + 1..end, body);
+    Some(format!("{}\n", lines.join("\n")))
+}
+
 /// Every fault of `text`, in section order; `exists` says whether a pointed-at path is in the tree.
 pub fn check(text: &str, exists: &dyn Fn(&str) -> bool) -> Vec<Fault> {
     let sections = parse(text);
@@ -401,6 +429,29 @@ mod tests {
             .iter()
             .map(|f| f.to_string())
             .collect()
+    }
+
+    #[test_id(tyw0he8)]
+    #[test]
+    fn a_ruling_is_appended_under_rulings_whether_the_section_has_entries_or_none() {
+        let entry = "2026-12-08: \"yes\"";
+        for text in [
+            GOOD.to_string(),
+            GOOD.replace("- 2026-12-05: \"take your defaults. approved.\"", "none"),
+        ] {
+            let ruled = with_ruling(&text, entry).unwrap();
+            assert_eq!(faults(&ruled), Vec::<String>::new(), "{ruled}");
+            assert!(
+                ruled.contains("- 2026-12-08: \"yes\"\n\n## Known departures"),
+                "{ruled}"
+            );
+        }
+        let last = "## Rulings\n- 2026-12-05: \"a\"\n";
+        assert_eq!(
+            with_ruling(last, entry).unwrap(),
+            format!("{last}- {entry}\n")
+        );
+        assert_eq!(with_ruling("## Purpose\nx\n", entry), None);
     }
 
     #[test_id(tb39qta)]

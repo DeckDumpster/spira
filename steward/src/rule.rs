@@ -37,6 +37,10 @@ pub struct ItemRecord {
     pub held_by: Option<String>,
     /// Lifecycle holds (ask, wait, manual, poison): the queue certifies no held row.
     pub holds: Vec<String>,
+    /// The tip its work was submitted at.
+    pub tip: Option<String>,
+    /// Why it is in its state.
+    pub reason: Option<String>,
 }
 
 /// The item's row in `spira-lc list --ids`'s JSON.
@@ -55,6 +59,8 @@ pub fn parse_item(json: &str, id: &str, now: i64) -> Result<Option<ItemRecord>, 
         state: row.state,
         held_by: v["takeover"]["by"].as_str().map(String::from).or(leased),
         holds: row.holds,
+        tip: row.tip,
+        reason: row.reason,
     }))
 }
 
@@ -196,7 +202,8 @@ pub fn message(ask: &str, operator: &str, record: &AskRecord) -> String {
     format!("steward: rule the product brief on ask {ask}\n\nAsk: {ask}\nAnswer ({operator}{how}): \"{}\"\n", record.quote.trim())
 }
 
-fn check_item(p: &dyn Ports, repo: &str, item: &str) -> Result<(), Failure> {
+/// Whether `item`'s branch can take a ruling's commit.
+pub fn check_item(p: &dyn Ports, repo: &str, item: &str) -> Result<(), Failure> {
     let refuse = |r| Err(Failure::Refused(r));
     let record = p.item(item).map_err(Failure::CannotTell)?;
     let Some(record) = record.filter(|r| r.repo == repo) else {
@@ -267,6 +274,18 @@ pub fn run(
             operator,
         }));
     }
+    commit(p, repo, item, brief_text, &message(ask, &operator, &record))
+}
+
+/// The one way a brief change is committed and landed: on `item`'s branch, checked, changing the
+/// brief alone, `message` saying whose ruling it is.
+pub fn commit(
+    p: &dyn Ports,
+    repo: &str,
+    item: &str,
+    brief_text: &str,
+    message: &str,
+) -> Result<String, Failure> {
     check_item(p, repo, item)?;
     let faults = brief::check(brief_text, &|path| {
         path == BRIEF_PATH || p.exists_at_landing_ref(path)
@@ -277,7 +296,7 @@ pub fn run(
         )));
     }
     let prepared = p
-        .prepare(item, brief_text, &message(ask, &operator, &record))
+        .prepare(item, brief_text, message)
         .map_err(Failure::CannotTell)?;
     if prepared.changed != [BRIEF_PATH] {
         p.discard(&prepared);
@@ -328,6 +347,8 @@ mod tests {
                     state: "READY".into(),
                     held_by: None,
                     holds: Vec::new(),
+                    tip: None,
+                    reason: None,
                 }),
                 foreign: 0,
                 queue_fails: false,

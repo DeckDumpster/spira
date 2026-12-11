@@ -1189,6 +1189,25 @@ mod tests {
             .contains("already has a verdict"));
     }
 
+    #[test_id(t2hr69j)]
+    #[test]
+    fn an_overruled_return_takes_no_further_verdict_and_is_not_sent_back_again() {
+        let mut w = submitted(&["lib/draw.rs"]);
+        w.facts
+            .push(("steward-verdict".into(), "t1 return\nwhy".into()));
+        w.facts
+            .push(("steward-overrule".into(), "t1 by=pat\nfine".into()));
+        let refused = say(
+            &mut w,
+            "sp-pass",
+            &RETURNS,
+            Some("brief: \"use the helper\""),
+        )
+        .unwrap_err();
+        assert!(refused.1.contains("overruled"), "{refused:?}");
+        assert!(w.sent_back.is_empty());
+    }
+
     #[test_id(tga29oj)]
     #[test]
     fn the_pass_filed_with_an_express_item_reads_the_tip_that_landed() {
