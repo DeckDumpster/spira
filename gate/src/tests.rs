@@ -1754,7 +1754,8 @@ fn the_base_trial_judges_the_base_the_merge_was_cut_from() {
 
 #[test_id(t5s13l6)]
 #[test]
-fn the_transcript_names_the_landing_commit_the_branch_was_merged_onto_not_the_one_the_ref_moved_to() {
+fn the_transcript_names_the_landing_commit_the_branch_was_merged_onto_not_the_one_the_ref_moved_to()
+{
     let f = Fake::new();
     *f.landref_tips.borrow_mut() = vec!["old-base".into(), "new-base".into()];
     assert_eq!(f.run(), PASS);

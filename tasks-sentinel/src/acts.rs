@@ -124,7 +124,6 @@ pub fn recompute_blocked() -> Result<String, String> {
     ))
 }
 
-
 /// `sentinel-pass.pilgrimage_close`: CHECK 1's delivery, then the close. Every subscriber is
 /// told first; one that cannot be reached leaves the epic open with a note and fails the
 /// effect, so the marker drops and the next pass retries.
@@ -568,7 +567,6 @@ pub fn host_section(site: &Site) -> Result<String, String> {
     watchtower::host_real::publish(site.run_dir, now)
 }
 
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -732,7 +730,13 @@ mod tests {
     #[test]
     fn the_landing_leg_has_a_runtime_cap_only_when_one_is_pinned_and_appends_to_the_landing_log() {
         let run = Path::new("run");
-        let capped = landing_props(&Write { max_secs: 90, ..Write::default() }, run);
+        let capped = landing_props(
+            &Write {
+                max_secs: 90,
+                ..Write::default()
+            },
+            run,
+        );
         assert_eq!(capped.runtime_max_ms, Some(90_000));
         assert_eq!(capped.output_append, Some(run.join("landing.log")));
         assert_eq!(landing_props(&Write::default(), run).runtime_max_ms, None);

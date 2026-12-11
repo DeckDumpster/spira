@@ -1,8 +1,8 @@
 //! The data this pass handles (DESIGN.md §3), as typed values with their on-disk and
 //! on-the-wire formats.
 
-use serde::{Deserialize, Serialize};
 use gate::BASE_LINE;
+use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 
 /// A repository's land mode as lib.sh `repo_land` reports it (`queue.forge` → `queue`).
@@ -467,7 +467,8 @@ impl GateRun {
         self.out
             .lines()
             .filter_map(|l| l.strip_prefix(BASE_LINE))
-            .map(str::trim).rfind(|c| !c.is_empty())
+            .map(str::trim)
+            .rfind(|c| !c.is_empty())
     }
     /// The gate ended at its cap or was killed before any verdict: a host fault, not the branch's.
     pub fn cap_death(&self) -> bool {

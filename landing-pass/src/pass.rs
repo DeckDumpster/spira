@@ -1239,13 +1239,19 @@ impl<'a> Pass<'a> {
         ) {
             Ok(o) if o.is_empty() => return None,
             Ok(o) => o,
-            Err(e) => return Some(format!("whether {br} changes a path its gate owns cannot be told: {e}")),
+            Err(e) => {
+                return Some(format!(
+                    "whether {br} changes a path its gate owns cannot be told: {e}"
+                ))
+            }
         };
         let now = self.base_sha(w);
         if now.is_empty() {
             return Some(format!("the landing ref {} did not resolve", w.base));
         }
-        let from = self.git.merge_base(path, &now, tip).unwrap_or_else(|| now.clone());
+        let Some(from) = self.git.merge_base(path, &now, tip) else {
+            return Some(format!("where {br} forked from {now} could not be read"));
+        };
         let Some(changed) = self.git.changed_paths(path, &from, tip) else {
             return Some(format!("the paths {br} changes at {tip} could not be read"));
         };

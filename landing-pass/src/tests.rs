@@ -103,6 +103,8 @@ struct FakeGit {
     briefs: RefCell<HashMap<String, String>>,
     /// (from, to) → the paths between two commits, asked before `changed`.
     between: RefCell<HashMap<(String, String), Vec<String>>>,
+    /// What `merge_base` answers; None is a merge base git could not give.
+    fork: RefCell<Option<String>>,
 }
 
 impl FakeGit {
@@ -211,7 +213,7 @@ impl Git for FakeGit {
         self.grep.borrow().get(g).cloned()
     }
     fn merge_base(&self, _: &Path, _: &str, _: &str) -> Option<String> {
-        None
+        self.fork.borrow().clone()
     }
     fn brief_at(&self, _: &Path, rev: &str) -> Result<Option<String>, String> {
         Ok(self.briefs.borrow().get(rev).cloned())
@@ -221,7 +223,11 @@ impl Git for FakeGit {
     }
     fn changed_paths(&self, _: &Path, from: &str, to: &str) -> Option<Vec<String>> {
         self.rec(format!("changed_paths {to}"));
-        if let Some(p) = self.between.borrow().get(&(from.to_string(), to.to_string())) {
+        if let Some(p) = self
+            .between
+            .borrow()
+            .get(&(from.to_string(), to.to_string()))
+        {
             return Some(p.clone());
         }
         self.changed.borrow().get(to).cloned()
@@ -6290,8 +6296,15 @@ const OWNED: &str = "ci/gate.toml";
 fn owned_pass(h: &H, judged: Option<&str>) {
     h.lib.owned.borrow_mut().push(OWNED.into());
     h.closed("sp-a", "t1");
-    h.git.shas.borrow_mut().insert("origin/main".into(), "b2".into());
-    h.git.changed.borrow_mut().insert("t1".into(), vec![OWNED.into()]);
+    h.git
+        .shas
+        .borrow_mut()
+        .insert("origin/main".into(), "b2".into());
+    h.git
+        .changed
+        .borrow_mut()
+        .insert("t1".into(), vec![OWNED.into()]);
+    *h.git.fork.borrow_mut() = Some("b0".into());
     let out = match judged {
         Some(c) => format!("gate: BASE={c}\ngate: VERDICT=PASS\n"),
         None => "gate: VERDICT=PASS\n".to_string(),
@@ -6317,7 +6330,11 @@ fn a_pass_judged_before_a_gate_owned_path_landed_does_not_certify_and_the_tip_is
     owned_pass(&h, Some("b1"));
     lands(&h, &[OWNED]);
     h.run();
-    assert!(h.lc.certified.borrow().is_empty(), "{:?}", h.lc.certified.borrow());
+    assert!(
+        h.lc.certified.borrow().is_empty(),
+        "{:?}",
+        h.lc.certified.borrow()
+    );
     assert_eq!(jobs_queued(&h), 1);
     assert!(h.logged("b1") && h.logged("b2") && h.logged(OWNED));
     h.run();
@@ -6331,7 +6348,9 @@ fn a_pass_judged_before_a_gate_owned_path_landed_does_not_certify_and_the_tip_is
 fn file_verdict_on(h: &H, id: &str, tip: &str, base: &str) {
     let q = crate::gateq::GateQueue::new(&h.s.run);
     q.claim(0).unwrap();
-    let job = q.claimed_job(0, "spira", &format!("spira/{id}"), tip).unwrap();
+    let job = q
+        .claimed_job(0, "spira", &format!("spira/{id}"), tip)
+        .unwrap();
     q.complete(
         0,
         &crate::gateq::Done {
@@ -6361,7 +6380,10 @@ fn a_landing_that_touches_no_gate_owned_path_leaves_the_pass_good() {
 fn a_change_to_no_gate_owned_path_certifies_on_its_pass_after_any_landing() {
     let h = h_worker(LandMode::Queue);
     owned_pass(&h, Some("b1"));
-    h.git.changed.borrow_mut().insert("t1".into(), vec!["src/a.rs".into()]);
+    h.git
+        .changed
+        .borrow_mut()
+        .insert("t1".into(), vec!["src/a.rs".into()]);
     lands(&h, &[OWNED]);
     h.run();
     assert_eq!(*h.lc.certified.borrow(), vec!["sp-a t1 pass"]);
@@ -6394,8 +6416,14 @@ fn a_fail_on_a_gate_owned_change_is_applied_whatever_the_landing_ref_did() {
     let h = h_worker(LandMode::Queue);
     h.lib.owned.borrow_mut().push(OWNED.into());
     h.closed("sp-a", "t1");
-    h.git.shas.borrow_mut().insert("origin/main".into(), "b2".into());
-    h.git.changed.borrow_mut().insert("t1".into(), vec![OWNED.into()]);
+    h.git
+        .shas
+        .borrow_mut()
+        .insert("origin/main".into(), "b2".into());
+    h.git
+        .changed
+        .borrow_mut()
+        .insert("t1".into(), vec![OWNED.into()]);
     lands(&h, &[OWNED]);
     file_verdict(
         &h,
@@ -6405,6 +6433,64 @@ fn a_fail_on_a_gate_owned_change_is_applied_whatever_the_landing_ref_did() {
         "gate: BASE=b1\ngate: VERDICT=FAIL reason=suite-red branch=b repo=spira suite=x\n",
     );
     h.run();
-    assert!(h.lib.has("reopen sp-a cert-gate-red"), "{:?}", h.lib.calls.borrow());
+    assert!(
+        h.lib.has("reopen sp-a cert-gate-red"),
+        "{:?}",
+        h.lib.calls.borrow()
+    );
     assert_eq!(jobs_queued(&h), 0);
+}
+
+#[test_id(tzzzzz1)]
+#[test]
+fn a_gate_owned_pass_that_would_certify_does_not_when_the_tip_moved_the_item_left_or_a_hold_blocks_it(
+) {
+    let moved = h_worker(LandMode::Queue);
+    owned_pass(&moved, Some("b2"));
+    moved
+        .git
+        .refs
+        .borrow_mut()
+        .retain(|(b, _)| b != "spira/sp-a");
+    moved.git.add("spira/sp-a", "t2");
+    moved.run();
+    assert!(moved.lc.certified.borrow().is_empty());
+
+    let left = h_worker(LandMode::Queue);
+    owned_pass(&left, Some("b2"));
+    left.bead("sp-a", "IN_DELIVERY", &[]);
+    left.run();
+    assert!(left.lc.certified.borrow().is_empty());
+
+    let held = h_worker(LandMode::Queue);
+    owned_pass(&held, Some("b2"));
+    held_submitted(&held, &["wait"]);
+    held.run();
+    assert!(held.lc.certified.borrow().is_empty());
+}
+
+#[test_id(tzzzzz2)]
+#[test]
+fn a_gate_owned_no_verdict_leaves_the_item_submitted_and_a_merge_base_git_cannot_give_sets_the_pass_aside(
+) {
+    let h = h_worker(LandMode::Queue);
+    owned_pass(&h, Some("b2"));
+    *h.git.fork.borrow_mut() = None;
+    h.run();
+    assert!(h.lc.certified.borrow().is_empty());
+    assert_eq!(jobs_queued(&h), 1);
+
+    let nv = h_worker(LandMode::Queue);
+    nv.lib.owned.borrow_mut().push(OWNED.into());
+    nv.closed("sp-a", "t1");
+    file_verdict(
+        &nv,
+        "sp-a",
+        "t1",
+        75,
+        "gate: BASE=b1\ngate: VERDICT=NO_VERDICT reason=infra\n",
+    );
+    nv.run();
+    assert!(!nv.lc.certified.borrow().iter().any(|c| c.ends_with("pass")));
+    assert!(!nv.lib.has("reopen"));
 }
