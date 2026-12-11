@@ -792,7 +792,7 @@ mod tests {
         };
         assert_eq!(list("service.pipelines.traces.receivers"), ["otlp"]);
         assert_eq!(list("service.pipelines.traces.exporters"), ["spanmetrics"]);
-        assert!(list("service.pipelines.logs.receivers").contains(&"otlp".to_string()));
+        assert_eq!(list("service.pipelines.logs.receivers"), ["otlp"]);
         assert_eq!(
             list("service.pipelines.logs.exporters"),
             ["otlphttp/victorialogs"]
