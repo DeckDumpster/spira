@@ -148,6 +148,7 @@ dependencies = [
  "batcher-pure",
  "forge",
  "lifecycle",
+ "serde_json",
  "source-reads",
  "spira-config",
  "spira-test-id",

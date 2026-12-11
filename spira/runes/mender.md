@@ -31,7 +31,11 @@ body names the failure spec (`spec: <path>`); every verb below takes that path a
    the members changing the image recipe or the code that runs the suites, config key changes,
    added lines equal to a failed assertion's, lint findings with the members holding their paths,
    members touching the suite, and members that entered at a conflict resolution; every match, in
-   round order. And decide by asking the round:
+   round order. The pack's reach section says, per member, whether its change reaches the
+   packages of the failing tests in the build graph, or that it cannot tell and why. When that
+   reading and the diffs show that no member's change reaches the failing tests, answer
+   `unreached` at once; do not rerun without each member, which cannot finish at a loaded host's
+   pace. And decide by asking the round:
    - `work mender rerun <spec> --without <id>[,<id>…]` — runs the failing tests on the round's
      tree without those members and the members stacked on them. It answers green, red (with
      the tests that failed) or no verdict (with why, "deadline" if your deadline came first),
@@ -61,6 +65,7 @@ menders of this round), `work mender passes <spec>` (earlier passes), `work mend
 | `flaky` | the test is unreliable | the evidence it passed or failed independent of the diffs |
 | `return` | a member's code is at fault and the fix is out of your reach | the defect as `<file>:<line>`, and why; the member sent back, named with `--member <bead>` (repeat for each) |
 | `unsure` | you cannot tell | what you ruled out |
+| `unreached` | the reach reading and the diffs show no member's change reaches the failing tests | a diagnosis naming every member of the round and why its change does not reach them; the round reruns the failing tests once on the same tree, and lands the round if they pass; refused for a `merge:` failure and for a red the round has already rerun |
 
 A guess never ejects anyone. Only `return` sends a member back, and only with a diagnosis a
 builder can act on without starting blind.

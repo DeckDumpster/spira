@@ -19,6 +19,7 @@ pub enum MendingState {
     Flaky,
     Returned,
     Unsure,
+    Unreached,
 }
 
 impl MendingState {
@@ -35,6 +36,7 @@ impl MendingState {
             MendingState::Flaky => "FLAKY",
             MendingState::Returned => "RETURNED",
             MendingState::Unsure => "UNSURE",
+            MendingState::Unreached => "UNREACHED",
         }
     }
 
@@ -48,6 +50,7 @@ impl MendingState {
             "FLAKY" => MendingState::Flaky,
             "RETURNED" => MendingState::Returned,
             "UNSURE" => MendingState::Unsure,
+            "UNREACHED" => MendingState::Unreached,
             _ => return None,
         })
     }
@@ -187,6 +190,51 @@ pub struct ProbeRequest {
     pub tests: Vec<String>,
     /// The members the run leaves out, stacked dependents included, sorted.
     pub without: Vec<String>,
+}
+
+/// The one same-tree rerun a round made of a red whose mender answered `unreached`, kept beside
+/// the probe requests where a later mender and the refusal of a second `unreached` read it.
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct UnreachedRerun {
+    pub suite: String,
+    /// The mender's diagnosis: its reading of which members reach the failing tests.
+    pub reading: String,
+    /// `green`, `red` or `no verdict: <why>`.
+    pub answer: String,
+    pub first_output: String,
+    pub rerun_output: String,
+}
+
+impl UnreachedRerun {
+    pub fn path(dir: &str, suite: &str) -> String {
+        let safe: String = suite
+            .chars()
+            .map(|c| {
+                if c.is_ascii_alphanumeric() || c == '-' {
+                    c
+                } else {
+                    '_'
+                }
+            })
+            .collect();
+        format!("{}/unreached-{safe}.json", dir.trim_end_matches('/'))
+    }
+
+    pub fn to_json(&self) -> String {
+        serde_json::to_string(self).unwrap_or_default()
+    }
+
+    pub fn from_json(text: &str) -> Result<Self, String> {
+        serde_json::from_str(text).map_err(|e| e.to_string())
+    }
+
+    /// What a refusal of a second `unreached` says of this rerun.
+    pub fn refusal(&self) -> String {
+        format!(
+            "the round already reran {} once on the same tree for unreachability, and the rerun was {}; answer with another kind",
+            self.suite, self.answer
+        )
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -402,6 +450,14 @@ pub enum MendingEventKind {
     Unsure {
         at: i64,
     },
+    /// No round member's change reaches the failing tests: the round reruns them once.
+    Unreached {
+        at: i64,
+    },
+    /// UNREACHED -> WAITING: the round's one same-tree rerun was red, so the red is asked again.
+    Reopen {
+        at: i64,
+    },
     /// The mender's own return, carrying its diagnosis and the members it sends back.
     Return {
         at: i64,
@@ -492,6 +548,19 @@ pub fn apply(row: &MendingRow, ev: &MendingEvent) -> Outcome<MendingRow> {
             },
         );
     }
+    if let (MendingState::Unreached, MendingEventKind::Reopen { .. }) = (row.state, &ev.kind) {
+        let mut new = row.clone();
+        new.version += 1;
+        new.state = MendingState::Waiting;
+        new.picked_at = None;
+        new.deadline = None;
+        new.triage_ended_at = None;
+        new.diagnosis = None;
+        new.provisional = None;
+        new.compile = None;
+        new.checked.clear();
+        return Outcome::applied(new);
+    }
     if row.state.is_terminal() {
         return Outcome::refuse(
             row.clone(),
@@ -536,6 +605,9 @@ pub fn apply(row: &MendingRow, ev: &MendingEvent) -> Outcome<MendingRow> {
         }
         (MendingState::Waiting, MendingEventKind::Unsure { at }) if triager => {
             settle(new, MendingState::Unsure, *at)
+        }
+        (MendingState::Waiting, MendingEventKind::Unreached { at }) if triager => {
+            settle(new, MendingState::Unreached, *at)
         }
         (
             MendingState::Waiting,
@@ -645,6 +717,9 @@ pub fn apply(row: &MendingRow, ev: &MendingEvent) -> Outcome<MendingRow> {
         (MendingState::Mending, MendingEventKind::Unsure { at }) => {
             settle(new, MendingState::Unsure, *at)
         }
+        (MendingState::Mending, MendingEventKind::Unreached { at }) => {
+            settle(new, MendingState::Unreached, *at)
+        }
         (
             MendingState::Mending,
             MendingEventKind::Return {
@@ -674,7 +749,7 @@ pub fn apply(row: &MendingRow, ev: &MendingEvent) -> Outcome<MendingRow> {
 }
 
 /// Every state the machine has, in declaration order.
-pub const STATES: [MendingState; 7] = [
+pub const STATES: [MendingState; 8] = [
     MendingState::Waiting,
     MendingState::Mending,
     MendingState::Mended,
@@ -682,6 +757,7 @@ pub const STATES: [MendingState; 7] = [
     MendingState::Flaky,
     MendingState::Returned,
     MendingState::Unsure,
+    MendingState::Unreached,
 ];
 
 /// One legal move of the mending machine: `event` takes a row in `from` to `to`.
@@ -702,6 +778,8 @@ fn kind_name(kind: &MendingEventKind) -> &'static str {
         MendingEventKind::Environment { .. } => "Environment",
         MendingEventKind::Flaky { .. } => "Flaky",
         MendingEventKind::Unsure { .. } => "Unsure",
+        MendingEventKind::Unreached { .. } => "Unreached",
+        MendingEventKind::Reopen { .. } => "Reopen",
         MendingEventKind::Return { .. } => "Return",
         MendingEventKind::Await { .. } => "Await",
         MendingEventKind::Probe { .. } => "Probe",
@@ -731,6 +809,8 @@ fn event_probes() -> Vec<MendingEventKind> {
         MendingEventKind::Environment { at: 50 },
         MendingEventKind::Flaky { at: 50 },
         MendingEventKind::Unsure { at: 50 },
+        MendingEventKind::Unreached { at: 50 },
+        MendingEventKind::Reopen { at: 50 },
         MendingEventKind::Return {
             at: 50,
             diagnosis: "d".into(),
@@ -1210,9 +1290,14 @@ mod tests {
         assert!(has(MendingState::Mending, "Mended", MendingState::Mended));
         assert!(has(MendingState::Mending, "Expire", MendingState::Returned));
         assert!(has(MendingState::Waiting, "Flaky", MendingState::Flaky));
+        assert!(has(
+            MendingState::Unreached,
+            "Reopen",
+            MendingState::Waiting
+        ));
         assert!(edges
             .iter()
-            .all(|e| !e.from.is_terminal() && e.from != e.to));
+            .all(|e| e.from != e.to && (!e.from.is_terminal() || e.event == "Reopen")));
         assert!(event_names().contains(&"Await"));
     }
 
@@ -1470,6 +1555,30 @@ mod tests {
         ));
     }
 
+    #[test_id(tl4uowv)]
+    #[test]
+    fn an_unreached_outcome_settles_a_row_as_its_own_state_which_reads_back_by_name() {
+        let r = step(&picked(1000), MendingEventKind::Unreached { at: 1100 });
+        assert_eq!(r.state, MendingState::Unreached);
+        assert!(r.state.is_terminal());
+        assert_eq!(MendingState::from_str(r.state.as_str()), Some(r.state));
+        assert_ne!(r.state, MendingState::Flaky);
+        assert_ne!(r.state, MendingState::Returned);
+    }
+
+    #[test_id(tmzx3tz)]
+    #[test]
+    fn an_unreached_row_reopens_to_waiting_with_no_pickup_and_only_from_unreached() {
+        let unreached = step(&picked(1000), MendingEventKind::Unreached { at: 1100 });
+        let r = step(&unreached, MendingEventKind::Reopen { at: 1200 });
+        assert_eq!(r.state, MendingState::Waiting);
+        assert_eq!((r.picked_at, r.deadline, r.diagnosis), (None, None, None));
+        assert!(matches!(
+            refusal(&picked(1000), MendingEventKind::Reopen { at: 1100 }),
+            Refusal::IllegalTransition { .. }
+        ));
+    }
+
     #[test_id(tncnveq)]
     #[test]
     fn every_outcome_settles_a_row_before_its_deadline() {
@@ -1481,6 +1590,10 @@ mod tests {
             ),
             (MendingEventKind::Flaky { at: 1299 }, MendingState::Flaky),
             (MendingEventKind::Unsure { at: 1299 }, MendingState::Unsure),
+            (
+                MendingEventKind::Unreached { at: 1299 },
+                MendingState::Unreached,
+            ),
             (
                 MendingEventKind::Return {
                     at: 1299,
@@ -1512,6 +1625,7 @@ mod tests {
             MendingEventKind::Environment { at: 1300 },
             MendingEventKind::Flaky { at: 1300 },
             MendingEventKind::Unsure { at: 1300 },
+            MendingEventKind::Unreached { at: 1300 },
             MendingEventKind::Return {
                 at: 1300,
                 diagnosis: "late".into(),
@@ -1743,6 +1857,10 @@ mod tests {
                 ),
                 (MendingEventKind::Flaky { at: 5 }, MendingState::Flaky),
                 (MendingEventKind::Unsure { at: 5 }, MendingState::Unsure),
+                (
+                    MendingEventKind::Unreached { at: 5 },
+                    MendingState::Unreached,
+                ),
                 (MendingEventKind::Mended { at: 5 }, MendingState::Mended),
                 (
                     MendingEventKind::Return {
