@@ -140,6 +140,8 @@ struct Fake {
     touched: RefCell<Result<Vec<Changed>, String>>,
     /// `cargo metadata` JSON by the revision the tree holds (the last checkout).
     metadata: RefCell<HashMap<String, Result<String, String>>>,
+    /// What each member's integration tests call, by member name.
+    drives: RefCell<HashMap<String, Vec<String>>>,
     /// (status, output) of a unit phase by (tree revision, the phase's first word after
     /// `cargo build …` is the build, `cargo test …` the tests.
     unit_runs: RefCell<UnitRuns>,
@@ -409,6 +411,7 @@ impl Fake {
             policy: RefCell::new(Ok(None)),
             touched: RefCell::new(Ok(Vec::new())),
             metadata: RefCell::new(HashMap::new()),
+            drives: RefCell::new(HashMap::new()),
             unit_runs: RefCell::new(HashMap::new()),
             timing_report: RefCell::new(None),
             writes: RefCell::default(),
@@ -1280,6 +1283,9 @@ impl World for Fake {
         _: &str,
     ) -> Result<Option<spira_config::check_policy::CheckPolicy>, String> {
         self.policy.borrow().clone()
+    }
+    fn test_drives(&self, _: &Path, _: &[crate::compose::Member]) -> HashMap<String, Vec<String>> {
+        self.drives.borrow().clone()
     }
     fn cargo_metadata(&self, _: &Path, _: &str, _: &str) -> Result<String, String> {
         let at = self.checkouts.borrow().last().cloned().unwrap_or_default();
@@ -3575,6 +3581,44 @@ fn a_narrowed_unit_gate_on_a_decider_path_still_tests_the_simulation() {
             .contains("not tested here (the round tests them): spira-runtime"),
         "{}",
         f.stderr()
+    );
+}
+
+#[test_id(tfre20v)]
+#[test]
+fn a_narrowed_unit_gate_still_tests_the_crates_that_drive_a_changed_task_crate() {
+    let f = unit_fake(&["tasks-batcher/src/lib.rs", "wide/src/lib.rs"]);
+    f.put_var("SPIRA_GATE_UNIT_MAX_CRATES", "1");
+    let meta = metadata_json(&[
+        ("task-declaration", &[]),
+        ("tasks-batcher", &["task-declaration"]),
+        ("wide", &[]),
+        ("driver", &["tasks-batcher"]),
+        ("bystander", &["tasks-batcher"]),
+        ("wide-user", &["wide"]),
+    ]);
+    f.metadata.borrow_mut().insert(MERGE_SHA.into(), Ok(meta));
+    f.drives
+        .borrow_mut()
+        .insert("driver".into(), vec!["tasks-batcher".into()]);
+    f.drives
+        .borrow_mut()
+        .insert("wide-user".into(), vec!["wide".into()]);
+    assert_eq!(f.run(), PASS, "{}", f.stderr());
+    let cmds = f.cmds.borrow().join("\n");
+    assert!(cmds.contains("-p driver"), "{cmds}");
+    assert!(!cmds.contains("-p bystander"), "{cmds}");
+    assert!(!cmds.contains("-p wide-user"), "{cmds}");
+    let err = f.stderr();
+    let left = err
+        .lines()
+        .find(|l| l.contains("not tested here (the round tests them)"))
+        .and_then(|l| l.split("(the round tests them)").nth(1))
+        .unwrap_or_else(|| panic!("{err}"));
+    assert!(!left.contains("driver"), "{left}");
+    assert!(
+        left.contains("bystander") && left.contains("wide-user"),
+        "{left}"
     );
 }
 
@@ -8929,6 +8973,7 @@ fn the_tools_closure_follows_build_dependencies_and_not_dev_ones() {
         targets: Default::default(),
         test_bins: vec![],
         reads: vec![],
+        drives: vec![],
         bins: vec![],
         test_wrapper: false,
     };

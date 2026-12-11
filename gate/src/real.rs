@@ -824,6 +824,13 @@ impl World for Real {
         let doc = spira_config::load(&p).ok()?;
         spira_config::said(doc.spira.as_ref()?.get_u32("SPIRA_CERTIFY_PAR")).map(u64::from)
     }
+    fn test_drives(
+        &self,
+        tree: &Path,
+        members: &[compose::Member],
+    ) -> std::collections::HashMap<String, Vec<String>> {
+        compose::scan_drives(members, tree)
+    }
     fn cargo_metadata(&self, tree: &Path, path: &str, home: &str) -> Result<String, String> {
         // batch-job: cargo runs for as long as its work does
         let o = Command::new("cargo")
