@@ -70,8 +70,7 @@ pub fn members<W: World>(w: &W, ctx: &Ctx, tree: &Path) -> Result<Vec<compose::M
         Ok(path) => w
             .cargo_metadata(tree, &path, ctx.var("HOME"))
             .and_then(|j| compose::parse_metadata(&j))
-            .map(|m| compose::with_reads(m, tree))
-            .map(|m| compose::with_drives(m.clone(), &w.test_drives(tree, &m))),
+            .map(|m| compose::with_reads(m, tree)),
         Err(e) => Err(e),
     }
 }
@@ -940,7 +939,6 @@ mod tests {
             crates: vec!["gate".into()],
             targets: Default::default(),
             test_bins: vec![],
-            dropped: vec![],
         };
         assert_eq!(branch_type(&unit), "rust-only");
         assert_eq!(branch_type(&Composition::Fences), "nothing-buildable");

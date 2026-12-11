@@ -120,7 +120,6 @@ pub const RETIRED_VARS: &[&str] = &[
     "SPIRA_GATE_DEADLINE",
     "SPIRA_GATE_JUDGE_DEADLINE_SECS",
     "SPIRA_GATE_JUDGE_MODEL",
-    "SPIRA_GATE_UNIT_MAX_CRATES",
     "SPIRA_GATE_BUILD_STALL",
     "SPIRA_GATE_BUILDER_DIR_WAIT_SECS",
     "SPIRA_GATE_REBUILD_EXPLAIN_SECS",
@@ -823,13 +822,6 @@ impl World for Real {
         let p = spira_config::discover(None)?;
         let doc = spira_config::load(&p).ok()?;
         spira_config::said(doc.spira.as_ref()?.get_u32("SPIRA_CERTIFY_PAR")).map(u64::from)
-    }
-    fn test_drives(
-        &self,
-        tree: &Path,
-        members: &[compose::Member],
-    ) -> std::collections::HashMap<String, Vec<String>> {
-        compose::scan_drives(members, tree)
     }
     fn cargo_metadata(&self, tree: &Path, path: &str, home: &str) -> Result<String, String> {
         // batch-job: cargo runs for as long as its work does

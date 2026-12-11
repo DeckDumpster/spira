@@ -141,7 +141,6 @@ struct Fake {
     /// `cargo metadata` JSON by the revision the tree holds (the last checkout).
     metadata: RefCell<HashMap<String, Result<String, String>>>,
     /// What each member's integration tests call, by member name.
-    drives: RefCell<HashMap<String, Vec<String>>>,
     /// (status, output) of a unit phase by (tree revision, the phase's first word after
     /// `cargo build …` is the build, `cargo test …` the tests.
     unit_runs: RefCell<UnitRuns>,
@@ -279,7 +278,6 @@ fn ctx() -> Ctx {
         ("SPIRA_GATE_DEADLINE", "300"),
         ("SPIRA_GATE_BUILD_STALL", "300"),
         ("SPIRA_GATE_JUDGE_DEADLINE_SECS", "45"),
-        ("SPIRA_GATE_UNIT_MAX_CRATES", "7"),
         ("SPIRA_GATE_BUILDER_DIR_WAIT_SECS", "120"),
         ("SPIRA_GATE_REBUILD_EXPLAIN_SECS", "60"),
         ("SPIRA_GATE_TARGET_CAP_MIB", "12288"),
@@ -407,7 +405,6 @@ impl Fake {
             policy: RefCell::new(Ok(None)),
             touched: RefCell::new(Ok(Vec::new())),
             metadata: RefCell::new(HashMap::new()),
-            drives: RefCell::new(HashMap::new()),
             unit_runs: RefCell::new(HashMap::new()),
             timing_report: RefCell::new(None),
             writes: RefCell::default(),
@@ -1262,9 +1259,6 @@ impl World for Fake {
         _: &str,
     ) -> Result<Option<spira_config::check_policy::CheckPolicy>, String> {
         self.policy.borrow().clone()
-    }
-    fn test_drives(&self, _: &Path, _: &[crate::compose::Member]) -> HashMap<String, Vec<String>> {
-        self.drives.borrow().clone()
     }
     fn cargo_metadata(&self, _: &Path, _: &str, _: &str) -> Result<String, String> {
         let at = self.checkouts.borrow().last().cloned().unwrap_or_default();
@@ -3510,35 +3504,50 @@ fn a_gate_whose_test_phase_did_not_run_records_no_unit_timings() {
 
 #[test_id(tr50aw7)]
 #[test]
-fn the_unit_cap_the_config_names_narrows_the_crates_the_gate_builds() {
-    let f = unit_fake(&["spira-config/src/lib.rs"]);
-    f.put_var("SPIRA_GATE_UNIT_MAX_CRATES", "1");
-    assert_eq!(f.run(), PASS, "{}", f.stderr());
-    assert!(
-        f.cmds.borrow()[1].ends_with(
-            "--features integration --config profile.dev.incremental=false -p spira-config"
-        ),
-        "{:?}",
-        f.cmds.borrow()
-    );
+fn a_unit_gate_builds_every_dependent_whatever_a_stale_crate_cap_says_in_both_modes() {
+    for mode in [GateMode::Unit, GateMode::Fences] {
+        for cap in [Some("1"), None] {
+            let f = unit_fake(&["spira-config/src/lib.rs"]);
+            *f.mode.borrow_mut() = Ok(mode);
+            if let Some(c) = cap {
+                f.put_var("SPIRA_GATE_UNIT_MAX_CRATES", c);
+            }
+            assert_eq!(f.run(), PASS, "{}", f.stderr());
+            assert!(
+                f.cmds.borrow()[1].ends_with(
+                    "--features integration --config profile.dev.incremental=false -p queue -p spira-config"
+                ),
+                "{mode:?} {cap:?}: {:?}",
+                f.cmds.borrow()
+            );
+            assert!(
+                !meter(&f).contains("compose=suites"),
+                "{mode:?} {cap:?}: {}",
+                meter(&f)
+            );
+        }
+    }
 }
 
 #[test_id(ts5h8xe)]
 #[test]
-fn a_narrowed_unit_gate_names_the_dependents_it_left_to_the_round() {
-    let f = unit_fake(&["spira-config/src/lib.rs"]);
-    f.put_var("SPIRA_GATE_UNIT_MAX_CRATES", "1");
-    assert_eq!(f.run(), PASS, "{}", f.stderr());
-    assert!(
-        f.stderr().contains("narrowed past SPIRA_GATE_UNIT_MAX_CRATES=1: not tested here (the round tests them): queue"),
-        "{}",
-        f.stderr()
-    );
+fn a_unit_gate_leaves_nothing_to_the_round_and_says_so_in_no_narrowing_line() {
+    for mode in [GateMode::Unit, GateMode::Fences] {
+        let f = unit_fake(&["spira-config/src/lib.rs"]);
+        *f.mode.borrow_mut() = Ok(mode);
+        f.put_var("SPIRA_GATE_UNIT_MAX_CRATES", "1");
+        assert_eq!(f.run(), PASS, "{}", f.stderr());
+        let e = f.stderr();
+        assert!(e.contains("composition=unit"), "{e}");
+        assert!(e.contains("2 crates: queue spira-config"), "{e}");
+        assert!(!e.contains("narrowed past"), "{e}");
+        assert!(!e.contains("not tested here"), "{e}");
+    }
 }
 
 #[test_id(t4c9n2w)]
 #[test]
-fn a_narrowed_unit_gate_on_a_decider_path_still_tests_the_simulation() {
+fn a_unit_gate_on_a_decider_path_still_tests_the_simulation() {
     let f = unit_fake(&["deciders/hold/src/lib.rs"]);
     f.put_var("SPIRA_GATE_UNIT_MAX_CRATES", "1");
     let meta = metadata_json(&[
@@ -3556,16 +3565,15 @@ fn a_narrowed_unit_gate_on_a_decider_path_still_tests_the_simulation() {
         f.cmds.borrow()
     );
     assert!(
-        f.stderr()
-            .contains("not tested here (the round tests them): spira-runtime"),
-        "{}",
-        f.stderr()
+        f.cmds.borrow().iter().any(|c| c.contains("-p spira-runtime")),
+        "{:?}",
+        f.cmds.borrow()
     );
 }
 
 #[test_id(tfre20v)]
 #[test]
-fn a_narrowed_unit_gate_still_tests_the_crates_that_drive_a_changed_task_crate() {
+fn a_unit_gate_tests_every_dependent_of_a_changed_task_crate() {
     let f = unit_fake(&["tasks-batcher/src/lib.rs", "wide/src/lib.rs"]);
     f.put_var("SPIRA_GATE_UNIT_MAX_CRATES", "1");
     let meta = metadata_json(&[
@@ -3577,33 +3585,17 @@ fn a_narrowed_unit_gate_still_tests_the_crates_that_drive_a_changed_task_crate()
         ("wide-user", &["wide"]),
     ]);
     f.metadata.borrow_mut().insert(MERGE_SHA.into(), Ok(meta));
-    f.drives
-        .borrow_mut()
-        .insert("driver".into(), vec!["tasks-batcher".into()]);
-    f.drives
-        .borrow_mut()
-        .insert("wide-user".into(), vec!["wide".into()]);
     assert_eq!(f.run(), PASS, "{}", f.stderr());
     let cmds = f.cmds.borrow().join("\n");
     assert!(cmds.contains("-p driver"), "{cmds}");
-    assert!(!cmds.contains("-p bystander"), "{cmds}");
-    assert!(!cmds.contains("-p wide-user"), "{cmds}");
-    let err = f.stderr();
-    let left = err
-        .lines()
-        .find(|l| l.contains("not tested here (the round tests them)"))
-        .and_then(|l| l.split("(the round tests them)").nth(1))
-        .unwrap_or_else(|| panic!("{err}"));
-    assert!(!left.contains("driver"), "{left}");
-    assert!(
-        left.contains("bystander") && left.contains("wide-user"),
-        "{left}"
-    );
+    assert!(cmds.contains("-p bystander"), "{cmds}");
+    assert!(cmds.contains("-p wide-user"), "{cmds}");
+    assert!(!f.stderr().contains("not tested here"), "{}", f.stderr());
 }
 
 #[test_id(t4jq2iu)]
 #[test]
-fn a_narrowed_unit_gate_on_a_decider_path_runs_the_read_check_and_fails_when_it_is_red() {
+fn a_unit_gate_on_a_decider_path_tests_the_runtime_that_holds_the_read_check_and_fails_when_it_is_red() {
     let f = unit_fake(&["deciders/hold/src/lib.rs"]);
     f.put_var("SPIRA_GATE_UNIT_MAX_CRATES", "1");
     let meta = metadata_json(&[
@@ -3623,10 +3615,7 @@ fn a_narrowed_unit_gate_on_a_decider_path_runs_the_read_check_and_fails_when_it_
     );
     assert_eq!(f.run(), FAIL, "{}", f.stderr());
     assert!(
-        f.cmds.borrow().iter().any(|c| c.contains(&format!(
-            "-p spira-runtime -p spira-sim --test '*' -E 'test({})'",
-            crate::compose::READ_CHECK_ID
-        ))),
+        f.cmds.borrow().iter().any(|c| c.contains("nextest") && c.contains("-p spira-runtime") && c.contains("-p spira-sim")),
         "{:?}",
         f.cmds.borrow()
     );
@@ -3635,6 +3624,7 @@ fn a_narrowed_unit_gate_on_a_decider_path_runs_the_read_check_and_fails_when_it_
         "{}",
         f.verdict_line()
     );
+    assert!(f.stderr().contains("tm688r1"), "{}", f.stderr());
     assert!(
         f.stderr()
             .lines()
@@ -3646,16 +3636,24 @@ fn a_narrowed_unit_gate_on_a_decider_path_runs_the_read_check_and_fails_when_it_
 
 #[test_id(tj9up2l)]
 #[test]
-fn a_unit_cap_that_is_not_a_positive_count_runs_the_gate_string_whole() {
-    for bad in ["0", "", "many"] {
-        let f = unit_fake(&["spira-config/src/lib.rs"]);
-        f.put_var("SPIRA_GATE_UNIT_MAX_CRATES", bad);
-        assert_eq!(f.run(), PASS, "{bad:?}: {}", f.stderr());
-        assert!(
-            meter(&f).contains("compose=suites(unit-cap-config)"),
-            "{bad:?}: {}",
-            meter(&f)
-        );
+fn a_crate_cap_that_is_not_a_positive_count_changes_nothing_the_gate_selects() {
+    for mode in [GateMode::Unit, GateMode::Fences] {
+        for bad in ["0", "", "many"] {
+            let f = unit_fake(&["spira-config/src/lib.rs"]);
+            *f.mode.borrow_mut() = Ok(mode);
+            f.put_var("SPIRA_GATE_UNIT_MAX_CRATES", bad);
+            assert_eq!(f.run(), PASS, "{mode:?} {bad:?}: {}", f.stderr());
+            assert!(
+                meter(&f).contains("compose=unit"),
+                "{mode:?} {bad:?}: {}",
+                meter(&f)
+            );
+            assert!(
+                !f.stderr().contains("not a positive crate count"),
+                "{}",
+                f.stderr()
+            );
+        }
     }
 }
 
@@ -8952,7 +8950,6 @@ fn the_tools_closure_follows_build_dependencies_and_not_dev_ones() {
         targets: Default::default(),
         test_bins: vec![],
         reads: vec![],
-        drives: vec![],
         bins: vec![],
         test_wrapper: false,
     };

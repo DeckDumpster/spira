@@ -282,12 +282,6 @@ pub trait World {
     /// `cargo metadata --format-version 1 --no-deps --offline` in `tree` with `path` as PATH →
     /// stdout, or Err(stderr).
     fn cargo_metadata(&self, tree: &Path, path: &str, home: &str) -> Result<String, String>;
-    /// For each member, the dependencies whose library its integration tests call in `tree`.
-    fn test_drives(
-        &self,
-        tree: &Path,
-        members: &[crate::compose::Member],
-    ) -> std::collections::HashMap<String, Vec<String>>;
 
     // ---- helpers the gate runs (DESIGN.md "Non-goals": not ported here)
     /// `bash -n` over a script's content → Err(bash's message).

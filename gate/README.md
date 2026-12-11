@@ -66,7 +66,7 @@ red counts only while the identity in force equals the recorded one. `gate --def
 candidate's hands. A repository with no policy is gated as before.
 
 Config keys it reads include `SPIRA_REPO_MAP`, `SPIRA_GATE_BUDGET`, `SPIRA_GATE_DEADLINE`,
-`SPIRA_GATE_TIMEOUT`, `SPIRA_GATE_LOCK_WAIT`, `SPIRA_GATE_BUILD_STALL`, `SPIRA_GATE_UNIT_MAX_CRATES`,
+`SPIRA_GATE_TIMEOUT`, `SPIRA_GATE_LOCK_WAIT`, `SPIRA_GATE_BUILD_STALL`,
 `SPIRA_GATE_TARGET_CAP_MIB`, `SPIRA_GATE_TARGET_ROOT`, `SPIRA_GATE_CPU_QUOTA`, `SPIRA_GATE_LOG`,
 `SPIRA_CERTIFY_PAR`, `SPIRA_VERDICTS`, `SPIRA_VERDICT_TTL`, `SPIRA_TMPFS_SHED_FREE_MIB`,
 `SPIRA_GATE_BUILDER_DIR_WAIT_SECS`, `SPIRA_GATE_REBUILD_EXPLAIN_SECS`, `SPIRA_PATH`, `SPIRA_BUILD_CACHE`, and the unit and
@@ -224,7 +224,7 @@ config registry) are added to the selection.
 | `suites`, any branch | `suites(mode)` | The gate command, whole. The diff and the workspace graph are not read. |
 | `unit` or `fences`, `SPIRA_GATE_ALL=1` | `suites(gate-all)` | The gate command, whole. |
 | `unit`, a script touched | `suites(script)` | The gate command, whole. |
-| `unit`, the workspace graph or the crate cap unreadable | `suites(no-metadata)`, `suites(unit-cap-config)` | The gate command, whole: what cannot be judged gets the stronger check. |
+| `unit`, the workspace graph unreadable | `suites(no-metadata)` | The gate command, whole: what cannot be judged gets the stronger check. |
 | `unit` or `fences`, crates touched | `unit` | The fences, then the build and test phases over the selected crates. |
 | `unit` or `fences`, nothing buildable | `fences` | The fences only. |
 
@@ -234,9 +234,8 @@ not validate is reported on stderr and read as `suites`, so a typing mistake can
 repository gated through its testenv declaration composes as suites whatever the mode.
 
 The selected crates are the touched ones plus every member that depends on one of them, directly or through
-others. Past `SPIRA_GATE_UNIT_MAX_CRATES` the selection narrows to direct dependents, then to the touched
-crates alone, and the composition line names the dependents left out; the round tests them. A workspace-wide
-input selects every member and is not narrowed.
+others, however many that is: no crate count narrows it, and the test deadline is what bounds the gate. A
+workspace-wide input selects every member.
 
 A unit composition drops the step `bash spira/build-fence.sh` from the gate command wherever it is a whole
 element of the `&&` chain, because its own build phase is the compile check; every other composition runs the
