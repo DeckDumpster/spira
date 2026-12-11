@@ -400,7 +400,7 @@ fn mirror_after(args: &[String], m: &mut dyn crate::callers::Machine) -> String 
         if flags.contains(&"--external-ref") {
             return match m.call(&["gh-closeout".into(), "relink".into(), (*id).into()]) {
                 (0, _) => String::new(),
-                (code, out) => format!("spira-lc content: LIFECYCLE: the reference on {id} is written but its GitHub closeout was not brought in line (exit {code}: {}); repair: spira-lc gh-closeout relink {id}\n", out.trim()),
+                (code, out) => format!("spira-lc content: LIFECYCLE: the reference on {id} {NOT_MIRRORED} as its closeout (exit {code}: {}); repair: spira-lc gh-closeout relink {id}\n", out.trim()),
             };
         }
     }

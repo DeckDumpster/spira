@@ -4719,6 +4719,18 @@ mod tests {
         assert!(sent_writes[1].1.clone().unwrap().contains("none"));
     }
 
+    #[test_id(tb6n0ys)]
+    #[test]
+    fn external_ref_whose_update_fails_exits_nonzero_and_records_no_note() {
+        let d = install(vec![
+            ("content show sp-a", 0, BARE),
+            ("content update", 3, ""),
+        ]);
+        let args = ["sp-a", "--set", "github:o/r#7", "--why", "w"];
+        assert_eq!(external_ref_as(Some("operator"), &args), 3);
+        assert!(sent(&d).iter().all(|a| a[1] != "note"), "{:?}", sent(&d));
+    }
+
     #[test_id(t2ke7hv)]
     #[test]
     fn external_ref_with_nothing_to_change_sends_neither_update_nor_note() {

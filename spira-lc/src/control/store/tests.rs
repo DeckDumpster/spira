@@ -1692,6 +1692,35 @@ fn a_reference_given_to_a_bead_owes_its_issue_one_closeout_whenever_the_bead_set
     assert_eq!(s.gh_closeouts().unwrap().len(), 1);
 }
 
+#[test_id(tz1c8ve)]
+#[test]
+fn a_reference_update_through_the_door_changes_the_stores_closeout_row() {
+    struct OnStore<'a>(&'a Store<MemBackend>);
+    impl crate::callers::Machine for OnStore<'_> {
+        fn call(&mut self, args: &[String]) -> (i32, String) {
+            crate::control::gh_closeout::run(self.0, args, "door-req")
+        }
+    }
+    let (s, _, _) = fresh();
+    let (held, refs) = held_refs();
+    let s = s.with_refs(refs);
+    created(&s, "sp-a");
+    dropped(&s, "sp-a", "drop-a");
+    held.lock()
+        .unwrap()
+        .insert("sp-a".into(), "github:o/r#7".into());
+    let w = crate::callers::world::World::new();
+    let update: Vec<String> = ["update", "sp-a", "--external-ref", "github:o/r#7"]
+        .map(String::from)
+        .into();
+    let report = crate::content::after(&update, "", &mut OnStore(&s), &mut &w, 0);
+    assert_eq!(report, "");
+    assert_eq!(
+        s.gh_closeout("sp-a").unwrap().unwrap()["external_ref"],
+        "github:o/r#7"
+    );
+}
+
 #[test_id(tobsi19)]
 #[test]
 fn a_bead_with_no_or_a_non_github_reference_enqueues_nothing() {
