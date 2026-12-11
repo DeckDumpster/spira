@@ -697,6 +697,111 @@ pub(crate) mod verdict_run {
         assert_requeued_unjudged(&store, "unmapped-repo");
     }
 
+    struct RepoBd(&'static str);
+    impl Bd for RepoBd {
+        fn bd(&self, a: &[String]) -> Out {
+            match a.first().map(String::as_str) {
+                Some("show") => Out::ok(format!(r#"[{{"id":"sp-x","labels":["{}"]}}]"#, self.0)),
+                _ => Out::ok("[]"),
+            }
+        }
+    }
+
+    /// The repository a directed claim of an item naming `repo:x` works at, under a
+    /// the config declaring `[repo.x]` and a `repo_map` key at `map_file` (written with
+    /// `map_row` when given). The config is named by `SPIRA_TOML` in the dwarf's snapshot only.
+    fn claimed_repo(map_row: Option<&str>) -> (Vec<String>, String, PathBuf) {
+        let work = testkit::TempDir::new("dwarf-toml-registry");
+        let (toml_checkout, map_checkout) = (work.path().join("x"), work.path().join("y"));
+        for c in [&toml_checkout, &map_checkout] {
+            std::fs::create_dir_all(c.join(".git")).unwrap();
+        }
+        let map_file = work.path().join("repos.map");
+        if let Some(row) = map_row {
+            std::fs::write(
+                &map_file,
+                row.replace("MAPPED", &map_checkout.display().to_string()),
+            )
+            .unwrap();
+        }
+        let over = format!(
+            "[spira]\nrepo_map = \"{}\"\n[repo.x]\npath = \"{}\"\nmode = \"queue.local\"\nbase = \"local/main\"\n",
+            map_file.display(),
+            toml_checkout.display()
+        );
+        let mut vars = super::complete_vars();
+        vars.insert("SPIRA_TOML".into(), spec_over(work.path(), &over));
+        vars.insert("SPIRA_RUN".into(), work.path().display().to_string());
+        vars.remove("SPIRA_REPO_MAP");
+        let store = Claimable {
+            proposal: UNSTACKED,
+            ..Default::default()
+        };
+        let sink = Mute::default();
+        let ledger = work.path().join("dwarf-ledger.log");
+        let seen = Mutex::new(PathBuf::new());
+        with_run_launching(
+            vars,
+            &RepoBd("repo:x"),
+            Dirty(vec![]),
+            &store,
+            &|| 0,
+            &store,
+            &sink,
+            &NoLaunch,
+            "",
+            |r| {
+                r.mode = Mode::Directed(crate::direct::Direct {
+                    bead: "sp-x".into(),
+                    by: "concierge".into(),
+                    reason: "loop fix".into(),
+                    replaced: None,
+                });
+                r.claim_bin = "spira-claim".into();
+                r.ledger = Ledger {
+                    path: ledger.clone(),
+                    dry: false,
+                };
+                let _ = r.claim();
+                *seen.lock().unwrap() = r.s.repo.clone();
+            },
+        );
+        let lines = sink.0.lock().unwrap().clone();
+        let repo = seen.into_inner().unwrap();
+        (
+            lines,
+            std::fs::read_to_string(&ledger).unwrap_or_default(),
+            repo,
+        )
+    }
+
+    #[test_id(tr3gtml)]
+    #[test]
+    fn a_claim_naming_a_repository_only_the_toml_declares_works_it_at_that_checkout() {
+        let (lines, ledger, repo) = claimed_repo(None);
+        assert!(
+            !lines
+                .iter()
+                .any(|l| l.contains("does not resolve to a checkout")),
+            "{lines:?}"
+        );
+        assert!(!ledger.contains("unmapped-repo"), "{ledger}");
+        assert!(repo.ends_with("x"), "{repo:?}");
+    }
+
+    #[test_id(tr3mapd)]
+    #[test]
+    fn a_claim_resolves_a_repository_from_the_map_file_when_one_exists() {
+        let (lines, _, repo) = claimed_repo(Some("x | MAPPED | queue.local | local/main\n"));
+        assert!(
+            !lines
+                .iter()
+                .any(|l| l.contains("does not resolve to a checkout")),
+            "{lines:?}"
+        );
+        assert!(repo.ends_with("y"), "{repo:?}");
+    }
+
     #[test_id(tf9lqjz)]
     #[test]
     fn a_directed_claim_is_sent_unstacked_past_a_blocked_stack_proposal() {
@@ -2291,7 +2396,8 @@ pub(crate) mod verdict_run {
                 r.s.logf = Some(root.join("log"));
                 r.rune = Rune::from_vars("builder", &Default::default());
                 r.s.executor =
-                    crate::executor::resolve("builder", &r.conf.s(spira_config::process::TOML_ENV)).unwrap();
+                    crate::executor::resolve("builder", &r.conf.s(spira_config::process::TOML_ENV))
+                        .unwrap();
                 let bin = root.join("model-bin");
                 std::fs::create_dir_all(&bin).unwrap();
                 testkit::write_exe(bin.join("work"), "#!/bin/sh\n");
@@ -2473,7 +2579,8 @@ pub(crate) mod verdict_run {
 
     #[test_id(t4juzvk)]
     #[test]
-    fn two_configs_differing_only_in_agent_and_model_claim_the_same_record_and_each_launches_its_own() {
+    fn two_configs_differing_only_in_agent_and_model_claim_the_same_record_and_each_launches_its_own(
+    ) {
         let claim_under = |over: &str| {
             let root = testkit::TempDir::new("dwarf-claim-agent");
             let store = Claimable {
@@ -2520,8 +2627,14 @@ pub(crate) mod verdict_run {
                 .collect::<Vec<_>>()
         };
         assert!(!c1.is_empty());
-        assert_eq!((l1[0].0.as_str(), model_of(&l1[0].1)), (one.as_str(), "model-one"));
-        assert_eq!((l2[0].0.as_str(), model_of(&l2[0].1)), (two.as_str(), "model-two"));
+        assert_eq!(
+            (l1[0].0.as_str(), model_of(&l1[0].1)),
+            (one.as_str(), "model-one")
+        );
+        assert_eq!(
+            (l2[0].0.as_str(), model_of(&l2[0].1)),
+            (two.as_str(), "model-two")
+        );
         assert_eq!(said(&h1, &c1), said(&h2, &c2));
         for call in c1.iter().chain(&c2).flatten() {
             assert!(
@@ -4184,8 +4297,14 @@ pub(crate) mod verdict_run {
         vars.insert("SPIRA_REPO".into(), "shared".into());
         vars.insert("SPIRA_ALLOW_PROD_DIRTY".into(), String::new());
         vars.insert("SPIRA_RUN".into(), run.display().to_string());
-        vars.insert("SPIRA_REPO_MAP".into(), map.display().to_string());
-        vars.insert("SPIRA_HOME_REPO".into(), repos[0].to_string());
+        let toml = spira_config::process::fixture_toml(
+            run,
+            &[
+                ("SPIRA_REPO_MAP", map.to_str().unwrap()),
+                ("SPIRA_HOME_REPO", repos[0]),
+            ],
+        );
+        vars.insert("SPIRA_TOML".into(), toml.display().to_string());
         let sink = Mute::default();
         let rc = with_run_sink(
             vars,
