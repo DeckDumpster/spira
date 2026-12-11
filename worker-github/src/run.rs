@@ -64,9 +64,7 @@ pub const TABLE: &[(&str, Runner)] = &[
     (intake_gh::FILE_UNTRUSTED, |env, input| {
         crate::intake_gh::run_file_untrusted(&env.lc_socket, input)
     }),
-    (intake_gh::DIGEST, |_, input| {
-        crate::intake_gh::run_digest(input)
-    }),
+    (intake_gh::DIGEST, |_, input| crate::intake_gh::run_digest(input)),
     (intake_gh::UNVERIFIABLE, |_, input| {
         crate::intake_gh::run_unverifiable(input)
     }),

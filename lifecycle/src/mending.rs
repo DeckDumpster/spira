@@ -1,7 +1,8 @@
 //! The MENDING machine: one row per (batch, pass, suite) failure, from the moment a mender is
 //! picked for it to its outcome. The deadline is fixed at pickup from evidence the caller
 //! supplies, and only the time a compile runs moves it; past it the only transition is `Expire`,
-//! which the machine applies as a return carrying whatever diagnosis exists.
+//! which settles the row at the mender's last provisional verdict, or returns it naming nobody
+//! when it recorded none.
 
 use std::collections::BTreeMap;
 
@@ -68,9 +69,12 @@ pub struct MendingRow {
     /// Every path reading and rerun the mender asked for, with its answer, in call order.
     #[serde(default)]
     pub probes: Vec<ProbeRecord>,
-    /// Returned by `Expire`: no verdict was given, unlike a `Return`.
+    /// Settled by `Expire`: the deadline ended it, not a verdict given in time.
     #[serde(default)]
     pub expired: bool,
+    /// The verdict the mender last leaned to; the row settles at it if the deadline comes first.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub provisional: Option<Provisional>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub report: Option<MendReport>,
     /// The compile running now, which the deadline does not count.
@@ -80,6 +84,41 @@ pub struct MendingRow {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub checked: Vec<CheckRun>,
     pub version: Version,
+}
+
+/// A verdict recorded while the mender still works. `Mended` is not one: a mend is its commit.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub enum Provisional {
+    Environment,
+    Flaky,
+    Return { members: Vec<String> },
+    Unsure,
+}
+
+impl Provisional {
+    pub fn name(&self) -> &'static str {
+        match self {
+            Provisional::Environment => "environment",
+            Provisional::Flaky => "flaky",
+            Provisional::Return { .. } => "return",
+            Provisional::Unsure => "unsure",
+        }
+    }
+
+    fn state(&self) -> MendingState {
+        match self {
+            Provisional::Environment => MendingState::Environment,
+            Provisional::Flaky => MendingState::Flaky,
+            Provisional::Return { .. } => MendingState::Returned,
+            Provisional::Unsure => MendingState::Unsure,
+        }
+    }
+}
+
+/// How a failure settled by its deadline at a provisional verdict is worded, in the round's log
+/// and the retirement of its mender item.
+pub fn settled_at_deadline(kind: &str) -> String {
+    format!("settled at its deadline on the mender's provisional {kind}")
 }
 
 /// The process running a mender's `work test`: a pid and its start time, since a pid is reused.
@@ -261,6 +300,7 @@ impl MendingRow {
             returned: Vec::new(),
             probes: Vec::new(),
             expired: false,
+            provisional: None,
             report: None,
             compile: None,
             checked: Vec::new(),
@@ -287,12 +327,20 @@ impl MendingRow {
             .filter(|_| self.state == MendingState::Mending)
     }
 
-    /// How a RETURNED row's failure ended, worded for the item filed to mend it.
+    /// How a failure that ended without its mender's word was ended, worded for the item filed to
+    /// mend it.
     pub fn end_account(&self) -> Option<String> {
+        let said = self.diagnosis.as_deref().unwrap_or("").trim();
+        if let Some(p) = self.provisional.as_ref().filter(|_| self.expired) {
+            let what = settled_at_deadline(p.name());
+            return Some(match said {
+                "" => what,
+                said => format!("{what}: {said}"),
+            });
+        }
         if self.state != MendingState::Returned {
             return None;
         }
-        let said = self.diagnosis.as_deref().unwrap_or("").trim();
         let with = |what: String, text: &str| match text {
             "" => what,
             text => format!("{what}; partial diagnosis: {text}"),
@@ -335,6 +383,12 @@ pub enum MendingEventKind {
     /// Replaces the diagnosis written so far. Moves no state and no deadline.
     Diagnosis {
         text: String,
+    },
+    /// While MENDING, before the deadline: the verdict the failure settles at if none comes in
+    /// time, with the diagnosis that goes with it. Replaces the one recorded before.
+    Provisional {
+        verdict: Provisional,
+        diagnosis: String,
     },
     Mended {
         at: i64,
@@ -574,6 +628,11 @@ pub fn apply(row: &MendingRow, ev: &MendingEvent) -> Outcome<MendingRow> {
             new.diagnosis = Some(text.clone());
             Outcome::applied(new)
         }
+        (MendingState::Mending, MendingEventKind::Provisional { verdict, diagnosis }) => {
+            new.provisional = Some(verdict.clone());
+            new.diagnosis = Some(diagnosis.clone());
+            Outcome::applied(new)
+        }
         (MendingState::Mending, MendingEventKind::Mended { at }) => {
             settle(new, MendingState::Mended, *at)
         }
@@ -599,7 +658,13 @@ pub fn apply(row: &MendingRow, ev: &MendingEvent) -> Outcome<MendingRow> {
             settle(new, MendingState::Returned, *at)
         }
         (MendingState::Mending, MendingEventKind::Expire { at }) if row.overdue(*at) => {
-            new.state = MendingState::Returned;
+            new.state = new
+                .provisional
+                .as_ref()
+                .map_or(MendingState::Returned, Provisional::state);
+            if let Some(Provisional::Return { members }) = &new.provisional {
+                new.returned = members.clone();
+            }
             new.expired = true;
             new.compile = None;
             Outcome::applied(new)
@@ -632,6 +697,7 @@ fn kind_name(kind: &MendingEventKind) -> &'static str {
         MendingEventKind::Pickup { .. } => "Pickup",
         MendingEventKind::TriageEnded { .. } => "TriageEnded",
         MendingEventKind::Diagnosis { .. } => "Diagnosis",
+        MendingEventKind::Provisional { .. } => "Provisional",
         MendingEventKind::Mended { .. } => "Mended",
         MendingEventKind::Environment { .. } => "Environment",
         MendingEventKind::Flaky { .. } => "Flaky",
@@ -657,6 +723,10 @@ fn event_probes() -> Vec<MendingEventKind> {
         },
         MendingEventKind::TriageEnded { at: 50 },
         MendingEventKind::Diagnosis { text: "d".into() },
+        MendingEventKind::Provisional {
+            verdict: Provisional::Flaky,
+            diagnosis: "d".into(),
+        },
         MendingEventKind::Mended { at: 50 },
         MendingEventKind::Environment { at: 50 },
         MendingEventKind::Flaky { at: 50 },
@@ -1316,6 +1386,62 @@ mod tests {
             },
         );
         assert!(!returned.expired);
+    }
+
+    fn provisionally(v: Provisional) -> MendingRow {
+        step(
+            &picked(1000),
+            MendingEventKind::Provisional {
+                verdict: v,
+                diagnosis: "leaning".into(),
+            },
+        )
+    }
+
+    #[test_id(t11s8kj)]
+    #[test]
+    fn an_expiry_settles_at_the_last_provisional_verdict_and_none_expires_as_a_bare_return() {
+        let at_deadline = |r: &MendingRow| step(r, MendingEventKind::Expire { at: 1300 });
+        let flaky = at_deadline(&provisionally(Provisional::Flaky));
+        assert_eq!(flaky.state, MendingState::Flaky);
+        assert_eq!(flaky.deadline, Some(1300));
+        assert_eq!(flaky.diagnosis.as_deref(), Some("leaning"));
+        assert!(flaky.expired);
+        let ret = at_deadline(&provisionally(Provisional::Return {
+            members: vec!["sp-a".into()],
+        }));
+        assert_eq!(ret.state, MendingState::Returned);
+        assert_eq!(ret.returned, ["sp-a"]);
+        assert!(ret.expired);
+        let later = step(
+            &provisionally(Provisional::Flaky),
+            MendingEventKind::Provisional {
+                verdict: Provisional::Unsure,
+                diagnosis: "second thoughts".into(),
+            },
+        );
+        assert_eq!(at_deadline(&later).state, MendingState::Unsure);
+        let bare = at_deadline(&picked(1000));
+        assert_eq!(bare.state, MendingState::Returned);
+        assert!(bare.returned.is_empty() && bare.expired);
+    }
+
+    #[test_id(tsvq67y)]
+    #[test]
+    fn a_settled_failure_is_accounted_as_settled_by_its_deadline_and_a_timely_verdict_is_not() {
+        let r = step(
+            &provisionally(Provisional::Environment),
+            MendingEventKind::Expire { at: 1300 },
+        );
+        assert_eq!(
+            r.end_account().unwrap(),
+            "settled at its deadline on the mender's provisional environment: leaning"
+        );
+        let timely = step(
+            &provisionally(Provisional::Environment),
+            MendingEventKind::Environment { at: 1100 },
+        );
+        assert_eq!(timely.end_account(), None);
     }
 
     #[test_id(tibwmbw)]

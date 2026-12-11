@@ -800,6 +800,34 @@ fn an_expired_rows_branch_move_is_the_rounds_tip_while_the_row_stays_returned() 
     );
 }
 
+#[test_id(toxsp1a)]
+#[test]
+fn an_expired_row_settled_at_a_provisional_verdict_still_carries_a_branch_move_and_keeps_its_state()
+{
+    let r = Rig::new();
+    r.suites();
+    r.fail("test-a.sh");
+    r.pickup("test-a.sh", "0");
+    r.ok(&[
+        "mending",
+        "event",
+        "b-1",
+        "--pass",
+        "1",
+        "--suite",
+        "test-a.sh",
+        "--kind",
+        r#"{"Provisional":{"verdict":"Environment","diagnosis":"box"}}"#,
+        "--actor",
+        "mender",
+    ]);
+    r.ok(&["mending", "sweep", "--actor", "batcher"]);
+    let members = format!("sp-a:{T1}:{T2}");
+    assert_eq!(r.carry("test-a.sh", &members), (0, "CARRIED".into()));
+    assert_eq!(r.row_state("test-a.sh"), MendingState::Environment);
+    assert_eq!(r.tip_of_sp_a(), format!(r#"{{"sp-a":"{T2}"}}"#));
+}
+
 #[test_id(tldan14)]
 #[test]
 fn only_a_row_that_expired_can_carry_a_branch_move() {
@@ -1059,6 +1087,37 @@ fn an_expired_failure_retires_its_ready_mender_item_with_the_expiry_as_its_reaso
             .unwrap()
             .starts_with("mender expired at"),
         "{row:?}"
+    );
+    assert!(!offered(&r, "sp-m"));
+}
+
+#[test_id(ttmjfji)]
+#[test]
+fn a_swept_overdue_row_settles_at_its_provisional_verdict_and_retires_its_item_naming_it() {
+    let r = bound();
+    r.pickup("test-a.sh", "0");
+    r.ok(&[
+        "mending",
+        "event",
+        "b-1",
+        "--pass",
+        "1",
+        "--suite",
+        "test-a.sh",
+        "--kind",
+        r#"{"Provisional":{"verdict":"Flaky","diagnosis":"leaning flaky"}}"#,
+        "--actor",
+        "mender",
+    ]);
+    assert_eq!(r.ok(&["mending", "sweep", "--actor", "sweeper"]), "1");
+    assert_eq!(r.row_state("test-a.sh"), MendingState::Flaky);
+    let row = bead_row(&r, "sp-m");
+    assert_eq!(row.state, lifecycle::bead::BeadState::Dropped);
+    let why = row.reason.as_deref().unwrap();
+    assert!(
+        why.contains("settled at its deadline on the mender's provisional flaky")
+            && why.contains("leaning flaky"),
+        "{why}"
     );
     assert!(!offered(&r, "sp-m"));
 }

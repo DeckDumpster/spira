@@ -496,24 +496,26 @@ fn settled_state(row: &serde_json::Value) -> Option<&str> {
         .filter(|s| !matches!(*s, "WAITING" | "MENDING"))
 }
 
-pub fn finish(
-    w: &dyn World,
-    spec_path: &str,
+/// A kind, the members it names and the diagnosis to keep, valid for `spec` exactly as an outcome is.
+fn answer<'a>(
+    spec: &Spec,
     kind: &str,
     diagnosis: &str,
     checks: Option<&str>,
-    members: &[&str],
-) -> Reply {
-    let spec = load_spec(w, spec_path)?;
+    members: &'a [&'a str],
+    own: &'a [&'a str],
+) -> Result<(Kind, String, &'a [&'a str]), String> {
     let kind = Kind::parse(kind).ok_or_else(|| {
-        format!("{kind:?} is not an outcome: mended | environment | flaky | return | unsure")
+        format!(
+            "{kind:?} is not an outcome: mended | {}",
+            outcome::PROVISIONAL_KINDS
+        )
     })?;
     if spec.merge.is_some() && matches!(kind, Kind::Environment | Kind::Flaky) {
         return Err("a member's merge conflict is neither environment nor flaky: mend it, return it, or say unsure".into());
     }
-    let own: Vec<&str> = spec.merge.iter().map(|m| m.bead.as_str()).collect();
     let members = if members.is_empty() && kind == Kind::Return {
-        &own[..]
+        own
     } else {
         members
     };
@@ -525,6 +527,45 @@ pub fn finish(
         members,
         round: &round,
     })?;
+    Ok((kind, text, members))
+}
+
+fn own_members(spec: &Spec) -> Vec<&str> {
+    spec.merge.iter().map(|m| m.bead.as_str()).collect()
+}
+
+/// Records the verdict the failure settles at if the deadline comes first. It meets the bar an
+/// outcome of the same kind meets, and a refusal records nothing.
+pub fn provisional(
+    w: &dyn World,
+    spec_path: &str,
+    kind: &str,
+    diagnosis: &str,
+    members: &[&str],
+) -> Reply {
+    let spec = load_spec(w, spec_path)?;
+    if Kind::parse(kind).is_some_and(|k| !k.provisional()) {
+        return Err(format!(
+            "a mend is its commit, not a leaning: a provisional verdict is {}",
+            outcome::PROVISIONAL_KINDS
+        ));
+    }
+    let own = own_members(&spec);
+    let (kind, text, members) = answer(&spec, kind, diagnosis, None, members, &own)?;
+    event(w, &spec, outcome::provisional_event(kind, &text, members))
+}
+
+pub fn finish(
+    w: &dyn World,
+    spec_path: &str,
+    kind: &str,
+    diagnosis: &str,
+    checks: Option<&str>,
+    members: &[&str],
+) -> Reply {
+    let spec = load_spec(w, spec_path)?;
+    let own = own_members(&spec);
+    let (kind, text, members) = answer(&spec, kind, diagnosis, checks, members, &own)?;
     let row = target_row(w, &spec);
     if let Some(state) = row.as_ref().and_then(settled_state) {
         return Ok(format!(
@@ -1387,6 +1428,76 @@ mod tests {
         assert!(
             sequence.contains("work mender rerun <spec> --without"),
             "{sequence}"
+        );
+    }
+
+    #[test_id(tqii1zb)]
+    #[test]
+    fn the_mender_rune_names_diagnose_with_a_kind_as_the_way_to_record_a_provisional_verdict() {
+        let rune = include_str!("../../spira/runes/mender.md")
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ");
+        assert!(
+            rune.contains("`work mender diagnose <spec> <kind>`"),
+            "{rune}"
+        );
+    }
+
+    #[test_id(td3kvz7)]
+    #[test]
+    fn a_provisional_verdict_is_recorded_as_a_typed_event_and_diagnose_without_a_kind_is_as_before()
+    {
+        let w = Fake::new();
+        provisional(&w, "spec", "flaky", "leaning flaky", &[]).unwrap();
+        provisional(&w, "spec", "return", "bad at x/y.rs:9", &["sp-a"]).unwrap();
+        diagnose(&w, "spec", "plain").unwrap();
+        let calls: Vec<String> = w
+            .lc_calls()
+            .into_iter()
+            .filter(|c| c.contains("mending event"))
+            .collect();
+        assert!(
+            calls[0].contains(r#"{"Provisional":{"verdict":"Flaky","diagnosis":"leaning flaky"}}"#),
+            "{calls:?}"
+        );
+        assert!(
+            calls[1].contains(r#""verdict":{"Return":{"members":["sp-a"]}}"#),
+            "{calls:?}"
+        );
+        assert!(
+            calls[2].contains(r#"{"Diagnosis":{"text":"plain"}}"#),
+            "{calls:?}"
+        );
+    }
+
+    #[test_id(t7iplun)]
+    #[test]
+    fn a_refused_provisional_verdict_records_nothing_and_names_the_rule() {
+        let w = Fake::new();
+        for (kind, text, members) in [
+            ("return", "no line cited", &["sp-a"][..]),
+            ("return", "bad at x/y.rs:9", &[][..]),
+            ("return", "bad at x/y.rs:9", &["sp-z"][..]),
+            ("mended", "fixed", &[][..]),
+            ("flaky", "ok", &["sp-a"][..]),
+            ("fixed", "ok", &[][..]),
+        ] {
+            let err = provisional(&w, "spec", kind, text, members).unwrap_err();
+            assert!(!err.is_empty());
+        }
+        assert!(
+            provisional(&w, "spec", "return", "no line cited", &["sp-a"])
+                .unwrap_err()
+                .contains("<file>:<line>")
+        );
+        assert!(provisional(&w, "spec", "mended", "fixed", &[])
+            .unwrap_err()
+            .contains("not a leaning"));
+        assert!(
+            w.lc_calls().iter().all(|c| !c.contains("mending event")),
+            "{:?}",
+            w.lc_calls()
         );
     }
 

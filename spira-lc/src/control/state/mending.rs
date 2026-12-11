@@ -620,7 +620,7 @@ impl<B: Backend> Mender<'_, B> {
     }
 
     /// Records the branch moves an expired row's mender left, so the round's next pass is built
-    /// on them. The row stays as it expired: this is no verdict on the failure.
+    /// on them. The row stays as it expired: the carry does not change how it settled.
     fn carry(&self, args: &[String]) -> Reply {
         let row = self.target(args)?;
         let actor = actor(args, "mending carry")?;
@@ -628,7 +628,7 @@ impl<B: Backend> Mender<'_, B> {
             CANNOT_TELL,
             "mending carry: --members bead:from:to,... is required".to_string(),
         ))?;
-        if !(row.state == MendingState::Returned && row.expired) {
+        if !row.expired {
             let illegal = Refusal::IllegalTransition {
                 state: row.state.as_str().into(),
                 event: "Carried".into(),

@@ -10,7 +10,7 @@ use std::process::Command;
 use mender::probe::{ProbeAnswer, ProbeRequest};
 use mender::verbs::{self, World};
 
-const USAGE: &str = "mender hold read <spec> | hold verdict <spec> <split|missing-input|harness|rewrite> --detail <text> [--default <text>] --evidence <text> (diagnosis on stdin) | death <log|pressure|gates|sccache> <spec> | death verdict <spec> <branch|host|unsure> [--evidence <text>] (diagnosis on stdin) | start <spec> | pack <spec> | diff <spec> <bead> | bead <id> | members <spec> | failures <spec> | passes <spec> | verdicts <spec> | landing <spec> | paths <spec> | attribution <spec> | rerun <spec> --without <id>[,<id>…] | move <spec> <bead> <commit> | triaged <spec> | diagnose <spec> (text on stdin) | outcome <spec> <mended|environment|flaky|return|unsure> [--checks <text>] [--member <bead>]... (diagnosis on stdin)";
+const USAGE: &str = "mender hold read <spec> | hold verdict <spec> <split|missing-input|harness|rewrite> --detail <text> [--default <text>] --evidence <text> (diagnosis on stdin) | death <log|pressure|gates|sccache> <spec> | death verdict <spec> <branch|host|unsure> [--evidence <text>] (diagnosis on stdin) | start <spec> | pack <spec> | diff <spec> <bead> | bead <id> | members <spec> | failures <spec> | passes <spec> | verdicts <spec> | landing <spec> | paths <spec> | attribution <spec> | rerun <spec> --without <id>[,<id>…] | move <spec> <bead> <commit> | triaged <spec> | diagnose <spec> [<environment|flaky|return|unsure> [--member <bead>]...] (text on stdin) | outcome <spec> <mended|environment|flaky|return|unsure> [--checks <text>] [--member <bead>]... (diagnosis on stdin)";
 
 struct Real;
 
@@ -120,6 +120,13 @@ fn outcome_flags<'a>(flags: &[&'a str]) -> Result<Flags<'a>, String> {
     Ok((checks, members))
 }
 
+fn provisional_members<'a>(flags: &[&'a str]) -> Result<Vec<&'a str>, String> {
+    match outcome_flags(flags)? {
+        (Some(_), _) => Err("--checks belongs to mended alone".into()),
+        (None, members) => Ok(members),
+    }
+}
+
 fn run(args: &[String]) -> Result<String, String> {
     let a: Vec<&str> = args.iter().map(String::as_str).collect();
     let w = Real;
@@ -164,6 +171,10 @@ fn run(args: &[String]) -> Result<String, String> {
         }
         ["triaged", spec] => verbs::triaged(&w, spec),
         ["diagnose", spec] => verbs::diagnose(&w, spec, &stdin()),
+        ["diagnose", spec, kind, flags @ ..] => {
+            let members = provisional_members(flags)?;
+            verbs::provisional(&w, spec, kind, &stdin(), &members)
+        }
         ["outcome", spec, kind, flags @ ..] => {
             let (checks, members) = outcome_flags(flags)?;
             verbs::finish(&w, spec, kind, &stdin(), checks, &members)
@@ -195,7 +206,20 @@ fn main() {
 
 #[cfg(test)]
 mod tests {
-    use super::outcome_flags;
+    use super::{outcome_flags, provisional_members};
+
+    #[test_id(tbqja5o)]
+    #[test]
+    fn a_provisional_verdict_takes_members_and_refuses_checks() {
+        assert_eq!(
+            provisional_members(&["--member", "sp-a"]).unwrap(),
+            vec!["sp-a"]
+        );
+        assert!(provisional_members(&[]).unwrap().is_empty());
+        assert!(provisional_members(&["--checks", "x"])
+            .unwrap_err()
+            .contains("mended alone"));
+    }
 
     #[test_id(tbwp7rv)]
     #[test]
