@@ -1,6 +1,6 @@
 //! The ops pane's loop over a scripted terminal and clock, on a planted document: an idle pane
 //! starts no thread and writes no file, its ages move with the clock alone, and a replaced
-//! document shows on the next repaint. One test, so it owns its process and its thread set.
+//! document shows on the next repaint. Nextest runs it in a process of its own, so it owns its thread set.
 
 use cockpit_ops::lcpane::{self, Clock, Terminal};
 use cockpit_ops::lcview::{document_path, tails_path, Meta, Row, Snapshot, Tail};
