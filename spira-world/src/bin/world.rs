@@ -213,9 +213,8 @@ fn runtime_socket_or_die() -> PathBuf {
 }
 
 /// `scheduler halt <why>` on the runtime's control socket, said in one line either way.
-fn halt_scheduler(why: &str) -> bool {
-    let sock = runtime_socket_or_die();
-    match scheduler::halt(&scheduler::Socket(&sock), why) {
+fn halt_scheduler(c: &dyn Control, why: &str) -> bool {
+    match scheduler::halt(c, why) {
         Ok(reply) => {
             println!("  scheduler halted ({reply}) — effects held, observation continues");
             true
@@ -244,10 +243,9 @@ fn lift_scheduler(c: &dyn Control, stopped: bool) -> Option<Result<String, Strin
     (!stopped).then(|| scheduler::resume(c))
 }
 
-/// `scheduler resume` on the runtime's control socket, said in one line either way.
-fn resume_scheduler() -> bool {
-    let sock = runtime_socket_or_die();
-    match lift_scheduler(&scheduler::Socket(&sock), false).expect("not stopped") {
+/// Says in one line either way how a `scheduler resume` went.
+fn say_resumed(r: Result<String, String>) -> bool {
+    match r {
         Ok(reply) => {
             println!("  scheduler resumed ({reply})");
             true
@@ -456,8 +454,11 @@ fn cmd_stop(args: &[String]) -> i32 {
     }
     // The loop is the scheduler's tasks: a work halt is one `scheduler halt`, which holds
     // every task's effects and keeps observing. The scheduler has no per-plane halt.
-    let halt_failed =
-        halts_work && !halt_scheduler(if why.is_empty() { "world stop" } else { &why });
+    let halt_failed = halts_work
+        && !halt_scheduler(
+            &scheduler::Socket(&runtime_socket_or_die()),
+            if why.is_empty() { "world stop" } else { &why },
+        );
     say_world(
         spira_world::stoprec::ACTOR,
         if why.is_empty() { "unstated" } else { &why },
@@ -626,7 +627,11 @@ fn cmd_start(args: &[String]) -> i32 {
         );
     }
     let mut degraded = Vec::new();
-    if planes.contains(&Plane::Work) && !resume_scheduler() {
+    if planes.contains(&Plane::Work)
+        && !say_resumed(scheduler::resume(&scheduler::Socket(
+            &runtime_socket_or_die(),
+        )))
+    {
         degraded.push(format!("the scheduler did not take the resume; check: systemctl --user status spira-runtime{}.service", sfx_or_die()));
     }
     say_world(spira_world::stoprec::ACTOR, "world start");
@@ -854,7 +859,7 @@ fn cmd_drain(args: &[String]) -> i32 {
         waited += 10;
     }
 
-    println!("spira: DRAINED — no dwarf running, calls gated");
+    println!("spira: DRAINED — no dwarf running; new dwarves are refused, the scheduler runs");
     println!("spira: resume with: {exe} resume");
     0
 }
@@ -914,9 +919,12 @@ fn cmd_resume() -> i32 {
     if was_draining {
         let _ = std::fs::remove_file(drain_stamp_or_die());
     }
-    // A stopped world is lifted by `start`, never by `resume`: the scheduler stays halted
-    // while the work plane's stamp is present.
-    if halt_stamp_or_die().is_file() {
+    // A stopped world is lifted by `start`, never by `resume`.
+    let lifted = lift_scheduler(
+        &scheduler::Socket(&runtime_socket_or_die()),
+        halt_stamp_or_die().is_file(),
+    );
+    if lifted.is_none() {
         say_world(spira_world::stoprec::ACTOR, "world resume: still stopped");
         println!(
             "spira: {} — the world is stopped; the scheduler stays halted until: world.sh start",
@@ -938,7 +946,7 @@ fn cmd_resume() -> i32 {
             "world resume",
         );
     }
-    let resumed = resume_scheduler();
+    let resumed = say_resumed(lifted.expect("a stopped world returned above"));
     say_world(spira_world::stoprec::ACTOR, "world resume");
     if was_draining {
         println!("spira: calls resumed");
@@ -1724,6 +1732,13 @@ mod tests {
         assert_eq!(run_command(&a(&["sh", "-c", "kill -9 $$"])), 137);
     }
 
+    #[test_id(tdr6m8x)]
+    #[test]
+    fn a_draining_world_with_a_running_scheduler_is_not_a_disagreement() {
+        let running = scheduler::parse_status(r#"{"at":1,"halted":false,"tasks":[]}"#).unwrap();
+        assert_eq!(scheduler::mismatch(false, &running), None);
+    }
+
     struct Recorder(std::cell::RefCell<Vec<String>>);
 
     impl Control for Recorder {
@@ -1758,7 +1773,7 @@ mod tests {
 
     #[test_id(tdr9s3w)]
     #[test]
-    fn a_stop_sends_the_scheduler_halt() {
+    fn the_stops_halt_goes_to_the_scheduler_as_scheduler_halt() {
         let rec = Recorder(Default::default());
         scheduler::halt(&rec, "world stop").unwrap();
         assert_eq!(
