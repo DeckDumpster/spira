@@ -2813,6 +2813,7 @@ dependencies = [
  "toml",
  "tsd",
  "ureq",
+ "watchtower",
 ]
 
 [[package]]
