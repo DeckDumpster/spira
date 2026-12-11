@@ -15,12 +15,11 @@ fn config() -> Config {
     }
 }
 
-fn facts(open: &[&str], closed: &[&str]) -> Facts {
+fn facts(open: &[&str]) -> Facts {
     let rows = |ids: &[&str]| serde_json::to_string(&ids.iter().map(|i| serde_json::json!({ "id": i })).collect::<Vec<_>>()).unwrap();
     Facts {
         reads: [
             (OPEN_ASKS.to_string(), rows(open)),
-            (CLOSED_ASKS.to_string(), rows(closed)),
             (STORE_PROBE.to_string(), "[]".to_string()),
         ]
         .into(),
@@ -58,7 +57,7 @@ fn msg(path: &str, subject: &str, age: u64, unread: bool) -> Msg {
 
 fn observed(carry: &Carry, messages: Vec<Msg>, facts: &Facts) -> Decision<Carry> {
     let snapshot = Snapshot { messages, error: None };
-    turn(carry, &answer(OBSERVE, Outcome::Succeeded(serde_json::to_string(&snapshot).unwrap())), Ok(facts))
+    turn(carry, &answer(STATUS, Outcome::Succeeded(serde_json::to_string(&snapshot).unwrap())), Ok(facts))
 }
 
 fn archived(d: &Decision<Carry>) -> Vec<String> {
@@ -74,8 +73,11 @@ fn archived(d: &Decision<Carry>) -> Vec<String> {
     }
 }
 
-fn paths_archived(messages: Vec<Msg>, open: &[&str], closed: &[&str]) -> Vec<String> {
-    archived(&observed(&Carry::default(), messages, &facts(open, closed)))
+fn paths_archived(mut messages: Vec<Msg>, open: &[&str], closed: &[&str]) -> Vec<String> {
+    for m in &mut messages {
+        m.bead_closed = m.bead.as_deref().map(|b| closed.contains(&b));
+    }
+    archived(&observed(&Carry::default(), messages, &facts(open)))
 }
 
 #[test_id(tmqwktf)]
@@ -173,7 +175,7 @@ fn a_read_digest_and_a_read_alarm_whose_condition_ended_go_but_a_raised_or_unkno
 #[test]
 fn a_pass_that_keeps_everything_leaves_the_carry_alone_and_asks_for_nothing() {
     let carry = Carry { phase: Phase::Archived };
-    let d = observed(&carry, vec![msg("fresh", "a", 1, true)], &facts(&[], &[]));
+    let d = observed(&carry, vec![msg("fresh", "a", 1, true)], &facts(&[]));
     assert_eq!((d.carry, d.effects), (carry, vec![]));
 }
 
@@ -181,7 +183,7 @@ fn a_pass_that_keeps_everything_leaves_the_carry_alone_and_asks_for_nothing() {
 #[test]
 fn a_refused_snapshot_an_unset_store_or_label_and_unreadable_facts_decide_nothing() {
     let old = vec![msg("old", "a", 9_000_000, false)];
-    let good = facts(&[], &[]);
+    let good = facts(&[]);
     let plain = Snapshot { messages: old.clone(), error: None };
     let body = |s: &Snapshot| answer(OBSERVE, Outcome::Succeeded(serde_json::to_string(s).unwrap()));
     let errored = Snapshot { messages: old, error: Some("mailbox not found".into()) };
@@ -223,7 +225,7 @@ fn a_refused_snapshot_an_unset_store_or_label_and_unreadable_facts_decide_nothin
 #[test_id(t0u920c)]
 #[test]
 fn the_same_batch_has_the_same_idempotency_key_and_another_batch_does_not() {
-    let key = |path: &str| match &observed(&Carry::default(), vec![msg(path, "a", 9_000, false)], &facts(&[], &[])).effects[..] {
+    let key = |path: &str| match &observed(&Carry::default(), vec![msg(path, "a", 9_000, false)], &facts(&[])).effects[..] {
         [Effect::Request(r)] => r.key.clone(),
         other => panic!("{other:?}"),
     };
@@ -259,7 +261,7 @@ fn an_archive_answer_outside_a_decided_pass_and_an_observe_that_is_not_a_snapsho
         answer(OBSERVE, Outcome::TimedOut { lost_at_restart: true }),
         answer(OBSERVE, Outcome::Shadowed),
     ] {
-        let d = turn(&idle, &event, Ok(&facts(&[], &[])));
+        let d = turn(&idle, &event, Ok(&facts(&[])));
         assert_eq!((d.carry, d.effects, d.next_wake_ms), (idle.clone(), vec![], None));
     }
 }
@@ -270,10 +272,10 @@ fn the_next_look_is_when_the_soonest_freshness_runs_out_and_a_message_past_its_w
     let mut urgent = msg("u", "u", 0, false);
     urgent.urgent = true;
     let soon = vec![msg("a", "a", 3_000, true), msg("b", "b", 1_000, true), urgent];
-    let d = observed(&Carry::default(), soon, &facts(&[], &[]));
+    let d = observed(&Carry::default(), soon, &facts(&[]));
     assert_eq!(d.next_wake_ms, Some(NOW + 600_000));
     for messages in [vec![msg("read", "r", 0, false)], vec![msg("a", "a", 7_200, true)]] {
-        assert_eq!(observed(&Carry::default(), messages, &facts(&[], &[])).next_wake_ms, None);
+        assert_eq!(observed(&Carry::default(), messages, &facts(&[])).next_wake_ms, None);
     }
 }
 
@@ -302,7 +304,7 @@ fn the_row_is_configured_by_its_keys_and_an_unreadable_window_or_cadence_refuses
 
 #[test_id(telmy57)]
 #[test]
-fn the_asks_are_listed_under_the_configured_label_in_the_live_and_the_closed_status() {
+fn the_open_asks_are_listed_under_the_configured_label_and_no_closed_list_is_declared() {
     let asks = Decide::for_config(&config()).unwrap();
     let argv = |fact: &str| match asks.declares().iter().find(|a| matches!(a, Ask::Read { fact: f, .. } if f == fact)) {
         Some(Ask::Read { argv, .. }) => argv.clone(),
@@ -322,7 +324,7 @@ fn the_asks_are_listed_under_the_configured_label_in_the_live_and_the_closed_sta
         text(OPEN_ASKS),
         "content list --status open,in_progress,blocked,deferred --label ask --limit 0 --brief --json"
     );
-    assert_eq!(text(CLOSED_ASKS), "content list --status closed --label ask --limit 0 --brief --json");
+    assert_eq!(asks.declares().len(), 2, "the open asks and the control are the only reads declared as facts");
     assert_eq!(text(STORE_PROBE), "content list --limit 1 --brief --json");
 }
 
@@ -337,4 +339,73 @@ fn the_mail_root_and_the_mailbox_directories_are_watched() {
             PathBuf::from("mail-root/operator/cur"),
         ]
     );
+}
+
+fn named(path: &str, subject: &str, bead: &str) -> Msg {
+    let mut m = msg(path, subject, 10, true);
+    m.bead = Some(bead.into());
+    m
+}
+
+fn looked_up(d: &Decision<Carry>) -> Lookup {
+    match d.effects.as_slice() {
+        [Effect::Probe(r)] => {
+            assert_eq!((r.name.as_str(), r.deadline_ms), (STATUS, STATUS_DEADLINE_MS));
+            serde_json::from_str(&r.input).unwrap()
+        }
+        other => panic!("{other:?}"),
+    }
+}
+
+#[test_id(tpq0v1d)]
+#[test]
+fn the_mailbox_answer_asks_the_status_of_the_beads_fresh_messages_name_that_are_not_open_asks_and_decides_nothing_yet() {
+    let mut old = msg("old", "o", 9_000, true);
+    old.bead = Some("sp-old".into());
+    let messages = vec![
+        named("a", "a", "sp-1"),
+        named("b", "b", "sp-1"),
+        named("c", "c", "sp-open"),
+        old,
+        msg("none", "n", 10, true),
+    ];
+    let snapshot = Snapshot { messages, error: None };
+    let body = serde_json::to_string(&snapshot).unwrap();
+    let d = turn(&Carry::default(), &answer(OBSERVE, Outcome::Succeeded(body)), Ok(&facts(&["sp-open"])));
+    let lookup = looked_up(&d);
+    assert_eq!(lookup.beads, ["sp-1"]);
+    assert_eq!(lookup.snapshot, snapshot);
+    assert_eq!(d.carry, Carry::default());
+}
+
+#[test_id(tm8xk3w)]
+#[test]
+fn a_mailbox_naming_no_bead_to_look_up_is_decided_from_the_observe_answer_alone() {
+    let snapshot = Snapshot { messages: vec![msg("old", "a", 9_000_000, false)], error: None };
+    let body = serde_json::to_string(&snapshot).unwrap();
+    let d = turn(&Carry::default(), &answer(OBSERVE, Outcome::Succeeded(body)), Ok(&facts(&[])));
+    assert_eq!(archived(&d), ["old"]);
+}
+
+#[test_id(tn4zr7e)]
+#[test]
+fn a_fresh_message_whose_beads_status_could_not_be_read_is_kept() {
+    let mut unread = named("unread", "s", "sp-1");
+    unread.bead_closed = None;
+    let mut open = named("open", "t", "sp-2");
+    open.bead_closed = Some(false);
+    let mut closed = named("closed", "u", "sp-3");
+    closed.bead_closed = Some(true);
+    assert_eq!(archived(&observed(&Carry::default(), vec![unread, open, closed], &facts(&[]))), ["closed"]);
+}
+
+#[test_id(tz2hb9s)]
+#[test]
+fn a_refused_observe_asks_no_status_and_a_status_answer_without_facts_decides_nothing() {
+    let snapshot = Snapshot { messages: vec![named("a", "a", "sp-1")], error: None };
+    let body = serde_json::to_string(&snapshot).unwrap();
+    for event in [OBSERVE, STATUS] {
+        let d = turn(&Carry::default(), &answer(event, Outcome::Succeeded(body.clone())), Err("the store is down"));
+        assert_eq!((d.carry.phase, d.effects.len()), (Phase::Refused, 0), "{event}");
+    }
 }
