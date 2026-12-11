@@ -122,12 +122,45 @@ fn the_observe_reports_a_refusal_whose_input_still_refuses_and_ends_the_episode_
         input: input.display().to_string(),
         text: "builder: no agent. Fix: install it".into(),
     };
-    refusals::record(&w.run, &refusal(&present)).unwrap();
-    refusals::record(&w.run, &refusal(&missing)).unwrap();
+    let signed = w.run.join("signed-in");
+    let unsigned = w.run.join("unsigned");
+    std::fs::create_dir_all(&signed).unwrap();
+    std::fs::create_dir_all(&unsigned).unwrap();
+    std::fs::write(
+        signed.join(".credentials.json"),
+        r#"{"claudeAiOauth":{"refreshToken":"t"}}"#,
+    )
+    .unwrap();
+    let sign_in = |dir: &std::path::Path| Refusal {
+        kind: Kind::SignIn,
+        ..refusal(dir)
+    };
+    let unregistered = Refusal {
+        kind: Kind::Repo,
+        ..refusal(std::path::Path::new("ghost-repo"))
+    };
+    for r in [
+        refusal(&present),
+        refusal(&missing),
+        sign_in(&signed),
+        sign_in(&unsigned),
+        unregistered.clone(),
+    ] {
+        refusals::record(&w.run, &r).unwrap();
+    }
     let observed = |claimable: &str| -> sc::Snapshot {
         let input = serde_json::json!({ "claimable": claimable }).to_string();
         serde_json::from_str(&ask(&w, sc::OBSERVE, &input).unwrap()).unwrap()
     };
-    assert_eq!(observed(CLAIMS).start_refusals, vec![refusal(&missing)]);
-    assert_eq!(refusals::read_all(&w.run), vec![refusal(&missing)]);
+    let mut standing = vec![refusal(&missing), sign_in(&unsigned), unregistered];
+    standing.sort();
+    assert_eq!(observed(CLAIMS).start_refusals, standing);
+    assert_eq!(refusals::read_all(&w.run), standing);
+    std::fs::write(
+        unsigned.join(".credentials.json"),
+        r#"{"claudeAiOauth":{"refreshToken":"t"}}"#,
+    )
+    .unwrap();
+    standing.retain(|r| *r != sign_in(&unsigned));
+    assert_eq!(observed(CLAIMS).start_refusals, standing);
 }

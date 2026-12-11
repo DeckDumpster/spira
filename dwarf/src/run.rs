@@ -792,7 +792,7 @@ impl<'a> Run<'a> {
             ),
             None => {
                 let agent = self.conf.agent();
-                if !agent.contains('/') || is_executable(Path::new(&agent)) {
+                if !agent.contains('/') || spira_config::start_refusal::agent_present(&agent) {
                     return None;
                 }
                 let text = format!("{f}: SPIRA_AGENT names {agent}, which is not an executable program — not starting a session. Install it there, or set spira.agent to a program that exists: spira-config set spira.agent <path> \"$SPIRA_TOML\"");
@@ -1444,7 +1444,7 @@ impl<'a> Run<'a> {
         };
         let root = self.conf.repos.root(&self.s.repo_name);
         let repo = root.clone().map(PathBuf::from).unwrap_or_default();
-        if root.is_none() || !repo.join(".git").exists() {
+        if !self.conf.repos.has_checkout(&self.s.repo_name) {
             let text = format!(
                 "{}: {} names repo:{}, which repo-map does not resolve to a checkout. Register it: spira-config repo add {} --path <checkout> --queue local|forge",
                 self.f(),

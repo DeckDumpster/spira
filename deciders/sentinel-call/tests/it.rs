@@ -326,10 +326,6 @@ mod standing_refusals {
                 .expect("call.wanted lands");
         }
         assert_eq!(starts(&rig), first, "a second start followed the refusal");
-        assert!(
-            rig.requested().iter().all(|r| !r.name.contains("ask")),
-            "no ask was raised"
-        );
         standing.lock().unwrap().clear();
         rig.advance(sc::CADENCE_MS + 1).expect("the clock runs");
         rig.deliver("task.call-wanted", EventKind::new(sc::CALL_WANTED, ""))

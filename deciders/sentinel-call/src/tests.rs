@@ -542,7 +542,7 @@ fn a_clear_band_lifts_each_standing_hold_keyed_by_its_id_and_frees_its_slot() {
         ("h1", NOW, Some(false))
     );
     assert!(d.carry.holds.is_empty());
-    assert!(called(&d).contains(&"builder".to_string()));
+    assert_eq!(called(&d), ["builder"]);
 }
 
 #[test_id(tpio70m)]
@@ -583,7 +583,7 @@ fn a_full_fleet_with_a_p0_express_bead_waiting_preempts_the_youngest_reactive_dw
         ("watcher", "sp-young", "sp-x", NOW)
     );
     assert_eq!(requests(&d, PREEMPT_LOG)[0].key, "sp-young:sp-x");
-    assert!(called(&d).contains(&"builder".to_string()));
+    assert_eq!(called(&d), ["builder"]);
 }
 
 #[test_id(tmmhg3w)]
@@ -710,7 +710,7 @@ fn the_last_slot_goes_to_the_builder_when_the_batcher_is_at_its_single_flight_ca
     let mut s = slot_world((4, rank(true, 0)), (1, 1, rank(false, 2)));
     s.max_dwarves = Some(5);
     let d = observed(&s, &observing(), NOW);
-    assert!(called(&d).contains(&"builder".to_string()));
+    assert_eq!(called(&d), ["builder"]);
     assert!(!d.carry.uncalled.unwrap().contains_key("builder"));
 }
 

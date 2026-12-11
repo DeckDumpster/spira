@@ -16,7 +16,10 @@ fn file_name(r: &Refusal) -> String {
             }
         })
         .collect();
-    format!("{}.{}.{safe}.json", r.rune, r.kind.slug())
+    match r.kind {
+        Kind::Repo => format!("{}.{safe}.json", r.kind.slug()),
+        _ => format!("{}.{}.{safe}.json", r.rune, r.kind.slug()),
+    }
 }
 
 /// Whether the input of `r` still refuses. `repo_resolves` answers for a repository name.

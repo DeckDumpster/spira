@@ -519,13 +519,7 @@ fn standing_refusals(run: &Path) -> Vec<spira_config::start_refusal::Refusal> {
     let registry = spira_config::resolve::locate_home_for_process().map(|home| {
         spira_config::repos::Registry::from_env_checkout(std::env::vars().collect(), &home)
     });
-    let resolves = |name: &str| {
-        registry
-            .as_ref()
-            .ok()
-            .and_then(|r| r.root(name))
-            .is_some_and(|root| Path::new(&root).join(".git").exists())
-    };
+    let resolves = |name: &str| registry.as_ref().is_ok_and(|r| r.has_checkout(name));
     spira_config::start_refusal::standing(run, &resolves)
 }
 
