@@ -538,8 +538,8 @@ impl<'a> Run<'a> {
         );
     }
 
-    /// The last `n` `done` lines this bead has in the ledger, a held worktree and a refused
-    /// build folder lease excluded: neither says anything about the bead.
+    /// The last `n` `done` lines this bead has in the ledger, a held worktree, a refused
+    /// build folder lease and an activation's stop excluded: none says anything about the bead.
     pub(crate) fn recent_done_lines(&self, id: &str, n: usize) -> Vec<String> {
         let Ok(text) = std::fs::read_to_string(self.conf.ledger()) else {
             return vec![];
@@ -549,6 +549,7 @@ impl<'a> Run<'a> {
             .lines()
             .filter(|l| {
                 needle.is_match(l)
+                    && !decide::stopped_by_activation(l)
                     && ![" status=worktree-held ", " status=lease-refused "]
                         .iter()
                         .any(|s| l.contains(s))

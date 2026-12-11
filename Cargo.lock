@@ -582,6 +582,7 @@ dependencies = [
  "lifecycle",
  "ports",
  "regex",
+ "release",
  "runtime",
  "serde",
  "serde_json",
