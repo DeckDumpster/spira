@@ -3090,9 +3090,7 @@ impl HaltPorts for FakeHalt {
         1100
     }
     fn running_containers(&self) -> Result<Vec<String>, String> {
-        self.listing_fails
-            .then(|| Err("backend down".to_string()))
-            .unwrap_or_else(|| Ok(self.live_containers.clone()))
+        if self.listing_fails { Err("backend down".to_string()) } else { Ok(self.live_containers.clone()) }
     }
     fn teardown(&self, name: &str) -> bool {
         self.torn.borrow_mut().push(name.into());
