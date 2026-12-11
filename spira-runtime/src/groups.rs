@@ -4,8 +4,8 @@
 use std::sync::OnceLock;
 
 use runtime::units;
-use runtime_host::Composition;
 use runtime_host::facts::STORE_CALL;
+use runtime_host::Composition;
 use task_kernel::answers::WATCH_PUBLISH;
 
 use crate::{Effects, Settings};
@@ -21,11 +21,16 @@ include!(concat!(env!("OUT_DIR"), "/declared.rs"));
 static SHARED: &[(&str, crate::effects::Runner)] = &[
     (WATCH_PUBLISH, |e, _, s| e.watch_publish(&s.input)),
     (STORE_CALL, |e, _, s| {
-        runtime_host::facts::store_call(&e.world.lc_socket, runtime_host::facts::FETCH_BOUND, &s.input)
+        runtime_host::facts::store_call(
+            &e.world.lc_socket,
+            runtime_host::facts::FETCH_BOUND,
+            &s.input,
+        )
     }),
-    (tasks_sentinel::submission_provision::UNIT_RESTART, |_, _, s| {
-        runtime_host::sources::submission::reload(s.input.trim())
-    }),
+    (
+        tasks_sentinel::submission_provision::UNIT_RESTART,
+        |_, _, s| runtime_host::sources::submission::reload(s.input.trim()),
+    ),
 ];
 
 /// Effects that run through a halt whichever task asks for them: a watch topic is how a stopped
@@ -91,8 +96,11 @@ mod tests {
     fn a_request_a_decider_pools_is_classed_by_no_one_else_and_a_second_statement_is_found() {
         let pooled = [("x.fetch", runtime::pools::EffectClass::Store)];
         assert_eq!(classed_in(&[&pooled, &pooled], "x.fetch"), 2);
-        let tables: Vec<&[(&str, runtime::pools::EffectClass)]> =
-            GROUP_CLASSES.iter().copied().chain([SHARED_CLASSES]).collect();
+        let tables: Vec<&[(&str, runtime::pools::EffectClass)]> = GROUP_CLASSES
+            .iter()
+            .copied()
+            .chain([SHARED_CLASSES])
+            .collect();
         for (request, _) in DECIDER_CLASSES {
             assert_eq!(classed_in(&tables, request), 1, "{request}");
         }
@@ -142,7 +150,9 @@ mod tests {
         assert!(SHARED.iter().any(|(e, _)| *e == STORE_CALL));
         assert!(SHARED_CLASSES.contains(&(STORE_CALL, runtime::pools::EffectClass::Store)));
         for name in ["junk-row", "hold-lift", "epic-edges"] {
-            let row = all().find(|t| t.name == name).unwrap_or_else(|| panic!("no row {name}"));
+            let row = all()
+                .find(|t| t.name == name)
+                .unwrap_or_else(|| panic!("no row {name}"));
             assert!(row.effects.contains(&STORE_CALL), "{name}");
         }
     }
@@ -155,10 +165,18 @@ mod tests {
             .expect("the decider's directory composes the row");
         assert!(ROW_CRATES.iter().all(|(name, _)| *name != "persona.ops"));
         let (_, stream, tick) = (row.boot)();
-        assert_eq!((stream, tick.tag.as_str()), ("task.persona.ops", "ops.tick"));
+        assert_eq!(
+            (stream, tick.tag.as_str()),
+            ("task.persona.ops", "ops.tick")
+        );
         assert_eq!(row.topics, ["world/state", "stop/#", "persona/ops/pass"]);
         assert_eq!(row.period.map(|p| p.why), None);
-        for effect in ["persona.ops.observe", "persona.ops.brief", "unit.start", "unit.stop"] {
+        for effect in [
+            "persona.ops.observe",
+            "persona.ops.brief",
+            "unit.start",
+            "unit.stop",
+        ] {
             assert!(row.effects.contains(&effect), "{effect}");
         }
     }
