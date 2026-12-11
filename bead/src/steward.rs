@@ -341,6 +341,8 @@ pub fn redraft_of(description: &str) -> Option<&str> {
 pub enum Target {
     Request(String),
     Item(String),
+    /// A landing's upkeep of the brief, read at this head of the landing ref.
+    Upkeep(String),
 }
 
 /// The tip of a submitted item a pass reads, and the commit its diff is taken from.
@@ -363,6 +365,7 @@ impl Pass {
         let (field, id) = match &self.target {
             Target::Request(id) => ("Request", id),
             Target::Item(id) => ("Item", id),
+            Target::Upkeep(head) => ("Upkeep", head),
         };
         let change = self.change.as_ref().map_or(String::new(), |c| {
             format!("Tip: {}\nBase: {}\n", c.tip, c.base)
@@ -378,9 +381,10 @@ impl Pass {
                 .map(str::trim)
                 .map(str::to_string)
         };
-        let target = match field("Request") {
-            Some(id) => Target::Request(id),
-            None => Target::Item(field("Item")?),
+        let target = match (field("Request"), field("Upkeep")) {
+            (Some(id), _) => Target::Request(id),
+            (None, Some(head)) => Target::Upkeep(head),
+            (None, None) => Target::Item(field("Item")?),
         };
         Some(Pass {
             target,
@@ -391,6 +395,22 @@ impl Pass {
                 .map(|(tip, base)| Change { tip, base }),
         })
     }
+}
+
+/// The body of an upkeep pass: the landing ref's head it reads, and what the landing left for the
+/// steward to judge, one line each.
+pub fn upkeep_body(repo: &str, head: &str, ready: i64, judge: &[String]) -> String {
+    let pass = Pass {
+        target: Target::Upkeep(head.to_string()),
+        repo: repo.to_string(),
+        ready,
+        change: None,
+    };
+    let listed: String = judge.iter().map(|j| format!("- {j}\n")).collect();
+    format!(
+        "{}\n## To judge\n{listed}\nFor each, decide whether the brief needs amending and, if so, ask the operator with the proposed brief text and a default (`work ask`); then `work done`.\n",
+        pass.body().lines().take(3).collect::<Vec<_>>().join("\n")
+    )
 }
 
 #[cfg(test)]
