@@ -230,6 +230,24 @@ fn sign_in() -> Result<Option<std::path::PathBuf>, String> {
     Ok(signed.map(|s| s.dir))
 }
 
+/// The program the judgement call runs: the sentinel's own `agent`, which must exist and is never
+/// replaced, else `SPIRA_AGENT`.
+pub fn agent(
+    get: &dyn Fn(&str) -> Result<String, String>,
+    spec: &str,
+    path: &str,
+) -> Result<String, String> {
+    match spira_config::persona_agent(spec, RUNE)? {
+        Some(own) => dwarf::conf::resolve_own_agent(RUNE, &own, path),
+        None => Some(get("SPIRA_AGENT")?)
+            .filter(|a| !a.is_empty())
+            .ok_or_else(|| {
+                "SPIRA_AGENT is empty: name the agent program, or unset it for the registry default"
+                    .into()
+            }),
+    }
+}
+
 impl Cfg {
     /// From the one config door; a key that does not resolve refuses the run naming it.
     pub fn resolve() -> Result<Cfg, String> {
@@ -242,7 +260,11 @@ impl Cfg {
             })
         };
         Ok(Cfg {
-            agent: Some(get("SPIRA_AGENT")?).filter(|a| !a.is_empty()).ok_or("SPIRA_AGENT is empty: name the agent program, or unset it for the registry default")?,
+            agent: agent(
+                &get,
+                &spira_config::process::spec()?,
+                &std::env::var("PATH").unwrap_or_default(),
+            )?,
             claude_config_dir: sign_in()?,
             model: get("SPIRA_REFLECT_MODEL")?,
             design: get("SPIRA_DESIGN").unwrap_or_default(),
@@ -392,5 +414,49 @@ fn file_bead(title: &str, body: &str) -> Result<(), String> {
         Ok(())
     } else {
         Err(format!("bead.sh file exited {:?}", o.code))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn spec(dir: &testkit::TempDir, body: &str) -> String {
+        let f = dir.join("conf.toml");
+        std::fs::write(&f, format!("[spira]\nid_prefix = \"sp\"\n{body}")).unwrap();
+        f.display().to_string()
+    }
+
+    fn installation(k: &str) -> Result<String, String> {
+        assert_eq!(k, "SPIRA_AGENT");
+        Ok("installed-agent".into())
+    }
+
+    #[test_id(todeqoo)]
+    #[test]
+    fn the_reflection_runs_the_sentinels_own_agent_and_without_one_the_installations() {
+        let t = testkit::TempDir::new("reflect-agent");
+        testkit::write_exe(t.join("own-agent"), "#!/bin/sh\n");
+        let path = t.path().display().to_string();
+        let own = spec(&t, "[persona.sentinel]\nagent = \"own-agent\"\n");
+        assert_eq!(
+            agent(&installation, &own, &path).unwrap(),
+            t.join("own-agent").display().to_string()
+        );
+        let none = spec(&t, "[persona.sentinel]\nclaude_config_dir = \"/abs/dir\"\n");
+        assert_eq!(
+            agent(&installation, &none, &path).unwrap(),
+            "installed-agent"
+        );
+    }
+
+    #[test_id(t6qot88)]
+    #[test]
+    fn a_sentinel_agent_that_does_not_exist_is_refused_by_name_and_never_replaced() {
+        let t = testkit::TempDir::new("reflect-agent-missing");
+        let path = t.path().display().to_string();
+        let own = spec(&t, "[persona.sentinel]\nagent = \"absent-agent\"\n");
+        let e = agent(&installation, &own, &path).unwrap_err();
+        assert!(e.contains("absent-agent"), "{e}");
     }
 }

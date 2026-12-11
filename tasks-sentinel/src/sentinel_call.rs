@@ -213,7 +213,7 @@ fn own_dirs<'a>(runes: impl IntoIterator<Item = &'a String>) -> BTreeMap<String,
     runes
         .into_iter()
         .filter_map(|r| {
-            Some((r.clone(), doc.persona.get(r)?.claude_config_dirs()))
+            Some((r.clone(), doc.persona.get(r)?.pause_scopes()))
                 .filter(|(_, d)| !d.is_empty())
         })
         .collect()

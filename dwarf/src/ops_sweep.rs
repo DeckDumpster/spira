@@ -224,7 +224,8 @@ pub fn brief(
     std::fs::write(&sys_file, sys).map_err(|e| format!("{}: {e}", sys_file.display()))?;
     std::fs::write(&task_file, task).map_err(|e| format!("{}: {e}", task_file.display()))?;
     let _ = std::fs::write(run.join(format!("sweep-{f}-{id}.name")), &name);
-    if cfg.agent.is_empty() {
+    let own_agent = spira_config::persona_agent(&cfg.toml, f)?;
+    if own_agent.is_none() && cfg.agent.is_empty() {
         return Err("SPIRA_AGENT is empty — no agent to run".into());
     }
     let mut session = base.clone();
@@ -248,6 +249,12 @@ pub fn brief(
     let mut model_env = crate::restrict::unbound_env(&session, &model_bin);
     model_env.extend(crate::restrict::declared_env(f, &rune.env, &session)?);
     model_env.extend(sign_in.as_deref().map(crate::restrict::sign_in_pair));
+    let agent = match own_agent {
+        Some(own) => {
+            conf::resolve_own_agent(f, &own, model_env.get("PATH").map_or("", String::as_str))?
+        }
+        None => cfg.agent.clone(),
+    };
     let mut argv = vec![system_paths::USR_BIN_ENV.to_string(), "-i".to_string()];
     argv.extend(model_env.into_iter().map(|(k, v)| format!("{k}={v}")));
     argv.extend(pin_exec_prefix(&release));
@@ -258,7 +265,7 @@ pub fn brief(
         "sh".to_string(),
         task_file.display().to_string(),
         log.display().to_string(),
-        cfg.agent.clone(),
+        agent,
     ]);
     argv.extend(claude_args(
         home, run, &cfg.prod, rune, &sys_file, &cfg.toml,
@@ -576,6 +583,58 @@ mod tests {
                 && line.contains("80.00%/h")
                 && line.contains(&format!("signing in on {}", b.display())),
             "{line}"
+        );
+    }
+
+    fn brief_with_ops_agent(tag: &str, agent: &str) -> (Result<SweepBrief, String>, PathBuf) {
+        let (_root, home, run, rel) = setup(tag, true);
+        let c = cfg(&home);
+        let own = home.join("own-agent");
+        testkit::write_exe(&own, "#!/bin/sh\n");
+        let named = if agent.is_empty() {
+            own.display().to_string()
+        } else {
+            agent.to_string()
+        };
+        std::fs::write(
+            &c.toml,
+            format!("[persona.ops]\nmodel = \"own-model\"\nagent = \"{named}\"\n"),
+        )
+        .unwrap();
+        let out = brief(
+            &home,
+            &run,
+            &rune_for_test(),
+            "task",
+            "r1",
+            &c,
+            0,
+            &base(&home, &rel),
+            &exe(&rel),
+            &|| Ok("[]".into()),
+        );
+        (out, own)
+    }
+
+    #[test_id(te70i0f)]
+    #[test]
+    fn the_ops_session_runs_its_personas_own_agent_and_not_the_installations() {
+        let (b, own) = brief_with_ops_agent("own-agent", "");
+        let argv = b.unwrap().argv;
+        assert!(argv.contains(&own.display().to_string()), "{argv:?}");
+        let m = argv.iter().position(|a| a == "--model").unwrap();
+        assert_eq!(argv[m + 1], "own-model", "{argv:?}");
+        assert!(!argv.iter().any(|a| a == "opt/agent"), "{argv:?}");
+    }
+
+    #[test_id(tjg9y2v)]
+    #[test]
+    fn an_ops_agent_that_does_not_exist_is_refused_by_name_and_the_installations_is_not_run() {
+        let (b, _) = brief_with_ops_agent("missing-agent", "absent/ops-agent");
+        let e = b.unwrap_err();
+        assert!(
+            e.contains("absent/ops-agent") && e.contains("persona.ops.agent"),
+            "{e}"
         );
     }
 

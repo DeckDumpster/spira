@@ -70,7 +70,18 @@ fn run_main() -> ExitCode {
         world_halted,
     };
 
-    let r = ensure::run(&ctx, retire);
+    let adapter = bootstrap::declared(release::deploy::KEY).unwrap_or_default();
+    let r = match ensure::run_under(&ctx, retire, &adapter) {
+        Ok(ensure::Under::Ran(r)) => r,
+        Ok(ensure::Under::Aside(line)) => {
+            println!("{line}");
+            return ExitCode::SUCCESS;
+        }
+        Err(e) => {
+            eprintln!("unit-ensure: {e}");
+            return ExitCode::from(1);
+        }
+    };
     for e in &r.errors {
         eprintln!("unit-ensure: {e}");
     }

@@ -334,17 +334,19 @@ fn operator_granted(host: &dyn Host) -> Option<bool> {
 }
 
 /// What `doctor` reads: one `key=value` per line.
-pub fn status(host: &dyn Host, plan: &Plan) -> String {
+pub fn status(host: &dyn Host, plan: &Plan, tailscale: bool) -> String {
     let mut out = Vec::new();
     let configured = !plan.addr.is_empty();
-    let ip = host
-        .run(&["tailscale", "ip", "-4"])
-        .ok()
-        .and_then(|o| tailnet_ip(&o));
     out.push(format!("configured={}", u8::from(configured)));
-    out.push(format!("tailnet={}", u8::from(ip.is_some())));
-    if ip.is_some() && operator_granted(host) == Some(false) {
-        out.push("operator=missing".into());
+    if tailscale {
+        let ip = host
+            .run(&["tailscale", "ip", "-4"])
+            .ok()
+            .and_then(|o| tailnet_ip(&o));
+        out.push(format!("tailnet={}", u8::from(ip.is_some())));
+        if ip.is_some() && operator_granted(host) == Some(false) {
+            out.push("operator=missing".into());
+        }
     }
     if !configured {
         return out.join("\n") + "\n";

@@ -352,6 +352,16 @@ exits 124, records `over-cap guard=ci-entry-cap` in `round-fault-kind` and write
 list, when given, is mounted into the container and named by `SPIRA_TEST_DENY_LIST`. No suite ordering,
 lint, fences or binaries apply to such a pass.
 
+### The round checks of a check policy
+
+`round-vm run <tree> --policy-run <file>` runs the registered round checks of a repository with a check
+policy (`spira-config::check_policy::RoundRun` as JSON) in place of a CI entry point. The host copies each
+named fixture, verifies the copy against its registered digest, and pushes it to `~/round-fixtures` on the
+VM; each check then runs once in its own image with its fixtures mounted read-only at the guest fixture
+path (named by `SPIRA_FIXTURE_<NAME>`), or directly on the VM when it declares `needs`. Each leaves
+`check.<name>.result` (`ok`, `red` or `fault`, seconds, exit) and `check.<name>.out` in the results; the
+fixtures are removed when the entry ends.
+
 ### Templates
 
 `template` clones a machine, runs the guest set-up, builds the tree's test image on it so the template keeps

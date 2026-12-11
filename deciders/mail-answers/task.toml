@@ -1,0 +1,4 @@
+name = "mail.answers"
+mode = "act"
+effects = ["mail.answers.observe", "mail.answers.note", "mail.answers.close", "mail.answers.lift", "mail.answers.answer", "mail.answers.inbox", "mail.answers.mark", "watch.publish"]
+keys = ["SPIRA_RUNTIME_MAIL_ANSWERS_SECS", "SPIRA_MAIL", "SPIRA_DB", "SPIRA_BDQ_CONN_RETRIES", "SPIRA_MAIL_READERS"]

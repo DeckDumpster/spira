@@ -68,6 +68,13 @@ pub fn account_key(dir: &Path) -> String {
     dir.to_string_lossy().replace('/', "%")
 }
 
+/// The pause scope of a persona that runs its own agent program on the default sign-in: it takes
+/// the place of a config directory in a pause file's name and second line, so that program's limit
+/// is its own.
+pub fn agent_scope(agent: &str) -> PathBuf {
+    PathBuf::from(format!("agent:{agent}"))
+}
+
 /// The capacity-pause (or probe-last) file of `rune` signed in on `dir`: `<default>.d/<rune>@<key>`.
 pub fn pause_file(default: &Path, rune: &str, dir: &Path) -> PathBuf {
     let mut d = default.as_os_str().to_owned();

@@ -297,16 +297,7 @@ pub fn attempt_reading(all: &[Attempt], now: u64) -> AttemptReading {
 
 /// `section publish-status` of `body` against revision `rev`.
 pub fn publish_section(lc: &dyn Lc, body: &Value, rev: &str) -> Result<(), String> {
-    let (code, v) = lc.call(&argv(&[
-        "section",
-        "publish-status",
-        "--actor",
-        alarms::OWNER,
-        "--expect-rev",
-        rev,
-        "--json",
-        &body.to_string(),
-    ]));
+    let (code, v) = lc.call(&publish_argv(body, rev));
     if code != 0 {
         return Err(format!(
             "publish Alarms/{}: exit {code}: {v}",
@@ -432,6 +423,58 @@ pub fn probe_health(run_dir: &Path, now: u64, max_age_secs: u64) -> Result<(), S
             now.saturating_sub(last.at)
         )),
         _ => Ok(()),
+    }
+}
+
+/// The ports a page delivers through: the store, mail in-process with its mailbox fallback, the
+/// wall clock.
+pub struct Delivery {
+    pub lc: reconciler_engine::lc::Socket,
+    pub primary: MailPrimary,
+    pub fallback: MaildirFallback,
+    pub cfg: Config,
+}
+
+impl Delivery {
+    /// Delivery through the mail environment `env`, the store behind `lc` and the run directory.
+    pub fn of(
+        env: mail::env::Env,
+        lc: spira_store::lc_call::LcClient,
+        run_dir: &Path,
+    ) -> Result<Delivery, String> {
+        let bd = mail::bead::BdCli::configured(env.bd_conn_retries)?;
+        let fallback = MaildirFallback {
+            mail_root: env.mail_root.clone(),
+            mute: env.mute,
+        };
+        let cfg = Config {
+            run_dir: run_dir.to_path_buf(),
+            host: crate::intake::hostname(),
+            fallback: true,
+        };
+        Ok(Delivery {
+            lc: reconciler_engine::lc::Socket(lc),
+            primary: MailPrimary { env, bd },
+            fallback,
+            cfg,
+        })
+    }
+}
+
+/// A page or the floor's ask, `deliver`ed (primary, then the fallback), which records each attempt
+/// itself. A page answers the ask; a floor ask answers `<binding>\t<ask>`.
+pub fn send(d: &Delivery, input: &str) -> Result<String, String> {
+    let s: Send = serde_json::from_str(input).map_err(|e| e.to_string())?;
+    let ports = Ports {
+        lc: &d.lc,
+        primary: &d.primary,
+        fallback: &d.fallback,
+        clock: &runtime::ports::WallClock,
+    };
+    let ask = deliver(&ports, &d.cfg, CALLER, &s.kind, &s.reference, &s.message, d.cfg.fallback)?;
+    match s.binding {
+        Some(b) => Ok(format!("{b}\t{ask}")),
+        None => Ok(ask),
     }
 }
 

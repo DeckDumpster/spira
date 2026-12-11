@@ -1177,6 +1177,32 @@ mod tests {
         assert_eq!(kind_for("builder"), "starved");
     }
 
+    #[test_id(tpuvicc)]
+    #[test]
+    fn a_limit_on_one_agent_program_starves_only_the_partitions_of_runes_that_run_it() {
+        let run = testkit::TempDir::new("strand-agent-pause");
+        let default = run.path().join("capacity-pause");
+        let cfg = Config {
+            capacity_pause: Some(default.clone()),
+            ..Config::test_fixture()
+        };
+        let scope = spira_config::claude_usage::agent_scope("own-agent");
+        let own = |r: &str| {
+            if r == "builder" {
+                vec![scope.clone()]
+            } else {
+                vec![]
+            }
+        };
+        let file = spira_config::claude_usage::pause_file(&default, "builder", &scope);
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        std::fs::write(&file, format!("5000 iso why\n{}\n", scope.display())).unwrap();
+        let now = 1_000;
+        let paused = |rune: &str| probe::partition_capacity(&cfg, now, &[rune.to_string()], &own);
+        assert!(paused("builder").is_some());
+        assert_eq!(paused("ops"), None);
+    }
+
     #[test_id(tvk1v0j)]
     #[test]
     fn a_rune_on_two_directories_is_paused_only_when_both_are() {
