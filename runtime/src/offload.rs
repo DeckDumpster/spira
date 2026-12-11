@@ -113,7 +113,7 @@ pub struct ThreadJobs {
 }
 
 /// The calling thread's kernel id, from the `<pid>/task/<tid>` that `thread-self` links to.
-fn own_tid() -> Option<u32> {
+pub(crate) fn own_tid() -> Option<u32> {
     let link =
         std::fs::read_link(std::path::Path::new(system_paths::PROC).join("thread-self")).ok()?;
     link.file_name()?.to_str()?.parse().ok()

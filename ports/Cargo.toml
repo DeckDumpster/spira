@@ -6,6 +6,12 @@ edition = "2021"
 publish = false
 description = "ports — the Clock, Proc, Rng and Fs ports, each with its real and its simulated implementation."
 
+autotests = false
+
+[[test]]
+name = "code_hold"
+required-features = ["integration"]
+
 [features]
 integration = ["spira-test-id/integration", "system-paths/integration", "testkit/integration"]
 
