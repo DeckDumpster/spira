@@ -204,7 +204,7 @@ fn the_removal_of_a_keep_marker_in_a_tree_wakes_the_row() {
     store.ok(&["create-bead", "sp-a", "--repo", "spira", "--ready"]);
     let run = testkit::TempDir::new("reap-stale-keep");
     let tree = run.path().join("worktree/sp-a");
-    testkit::mkdirs(&[tree.clone()]);
+    testkit::mkdirs(std::slice::from_ref(&tree));
     let held = Arc::new(AtomicBool::new(true));
     let (mut rig, stream, tick, listings) = watching(&store, run.path(), held.clone());
     rig.tick(stream, tick).expect("the tick wakes the task");
