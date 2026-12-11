@@ -591,8 +591,30 @@ show) echo inactive ;;
 esac
 exit 0
 "#;
-const UNIT_CLAUDE: &str =
-    "#!/bin/sh\ncase \" $* \" in *\" --resume \"*) sleep 0.1; exit 1 ;; esac\nexec sleep 600\n";
+const UNIT_CLAUDE: &str = r#"#!/bin/sh
+settle="$STUB_UNITS/../settle"
+mkdir -p "$settle"
+case " $* " in
+*" --resume "*) rm -f "$STUB_EXITED"; touch "$settle/resumed"; exit 1 ;;
+esac
+touch "$settle/up"
+exec sleep 600
+"#;
+/// Stands in for the settle `sleep`: returns when the stub client has either come up or been seen
+/// dead by tmux (the pane-died hook's marker), under a deadline, so the check that follows never
+/// runs before the event it judges.
+const UNIT_SETTLE_SLEEP: &str = r#"#!/bin/sh
+[ "$1" = "0.15" ] || exec /bin/sleep "$@"
+settle="$STUB_UNITS/../settle"
+i=0
+while [ "$i" -lt 2000 ]; do
+    if [ -e "$settle/up" ]; then rm -f "$settle/up"; exit 0; fi
+    if [ -e "$settle/resumed" ] && [ -e "$STUB_EXITED" ]; then rm -f "$settle/resumed"; exit 0; fi
+    /bin/sleep 0.01
+    i=$((i + 1))
+done
+exit 0
+"#;
 const UNIT_RULE: &str = "#!/bin/sh\nprintf '## law-fixture\\nbody\\n'\n";
 const UNIT_RELEASE: &str = "#!/bin/sh\nexit 0\n";
 const UNIT_SPIRA_CONFIG: &str = "#!/bin/bash\ncase \"$1\" in resolve) cat \"$STUB_RESOLVED\" ;; env-bootstrap|deps) ;; rune) case \"$2\" in model) echo fixture-model ;; *) echo \"$4\" ;; esac ;; *) exit 1 ;; esac\n";
@@ -619,6 +641,7 @@ impl UnitRig {
             ("systemd-run", UNIT_SYSTEMD_RUN),
             ("systemctl", UNIT_SYSTEMCTL),
             ("claude", UNIT_CLAUDE),
+            ("sleep", UNIT_SETTLE_SLEEP),
             ("rule", UNIT_RULE),
             ("release", UNIT_RELEASE),
             ("spira-config", UNIT_SPIRA_CONFIG),
@@ -651,6 +674,10 @@ impl UnitRig {
             .env("TMUX_TMPDIR", &*self.rig.dir)
             .env("STUB_RESOLVED", self.rig.dir.join("resolved.sh"))
             .env("STUB_UNITS", self.rig.dir.join("units"))
+            .env(
+                "STUB_EXITED",
+                self.rig.dir.join("run/concierge-claude-exited"),
+            )
             .env("SPIRA_RELEASE", &self.rig.release)
             .env("SPIRA_TOML", &self.rig.toml)
             .env("SPIRA_TOKEN_PROJECTS", self.rig.dir.join("projects"))
