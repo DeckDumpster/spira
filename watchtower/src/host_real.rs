@@ -116,7 +116,11 @@ pub fn pass(now: u64, cfg: &Cfg) -> Result<String, String> {
 /// One pass over the host section, as the sentinel's conditions check ran it after its probes.
 pub fn section(run: &Path, now: u64) -> Result<String, String> {
     let getenv = crate::process::getenv;
-    cfg_of(run, getenv("SPIRA_TMP_PROBE_PATH"), getenv("SPIRA_PSI_DIR")).and_then(|c| pass(now, &c))
+    cfg_of(run, getenv("SPIRA_TMP_PROBE_PATH"), psi_dir()).and_then(|c| pass(now, &c))
+}
+
+fn psi_dir() -> Option<String> {
+    crate::process::getenv("SPIRA_PSI_DIR")
 }
 
 /// The cgroup root the pressure band's consumers are read under.
@@ -128,8 +132,7 @@ pub fn cgroup_root() -> String {
 /// One pressure pass on `pressure`, its log line written. Run by the process that holds the
 /// publisher: the one whose life is the band's.
 pub fn pressure_pass(pressure: Result<&Pressure, &String>, now: u64) {
-    let psi_dir =
-        crate::process::getenv("SPIRA_PSI_DIR").unwrap_or_else(|| DEFAULT_PSI_DIR.to_string());
+    let psi_dir = psi_dir().unwrap_or_else(|| DEFAULT_PSI_DIR.to_string());
     let said = crate::pressure_topic::run_pass(
         pressure,
         Path::new(&psi_dir),
