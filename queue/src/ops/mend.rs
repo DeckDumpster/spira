@@ -158,12 +158,13 @@ pub fn run(
                 "returned",
             )
         }
-        "environment" | "flaky" | "unsure" => {
+        "environment" | "flaky" | "unsure" | "unreached" => {
             write_diagnosis();
             stamp_triage(&send, now());
             let (name, did) = match outcome {
                 "environment" => ("Environment", "recorded as the environment"),
                 "flaky" => ("Flaky", "recorded as flaky"),
+                "unreached" => ("Unreached", "recorded as unreached"),
                 _ => ("Unsure", "recorded as unsure"),
             };
             let r = send(serde_json::json!({ name: {"at": now()} }));

@@ -281,7 +281,7 @@ pub enum Round {
         repo: Option<String>,
         suite: String,
     },
-    /// A mender's outcome for one failure (`mended|return|environment|flaky|unsure`), or `triage-ended`.
+    /// A mender's outcome for one failure (`mended|return|environment|flaky|unsure|unreached`), or `triage-ended`.
     Mend {
         outcome: String,
         batch: String,
@@ -686,7 +686,7 @@ fn parse_round(args: &[String]) -> Result<Round, Usage> {
             repo: pos.next(),
             suite: need("--suite", suite)?,
         }),
-        "mended" | "return" | "environment" | "flaky" | "unsure" | "triage-ended" => {
+        "mended" | "return" | "environment" | "flaky" | "unsure" | "unreached" | "triage-ended" => {
             Ok(Round::Mend {
                 outcome: verb.clone(),
                 batch: need("batch id", pos.next())?,

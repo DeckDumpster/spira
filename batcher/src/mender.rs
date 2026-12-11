@@ -12,6 +12,7 @@ pub enum Outcome {
     Flaky,
     Returned,
     Unsure,
+    Unreached,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

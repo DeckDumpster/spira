@@ -133,7 +133,7 @@ pub struct FilterRed {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Answer {
     pub red: String,
-    /// `returned`, `flaky`, `environment`, `mended`, `unsure` or `none`.
+    /// `returned`, `flaky`, `environment`, `mended`, `unsure`, `unreached` or `none`.
     pub said: &'static str,
     pub owners: Vec<Id>,
     /// Seconds from asking about the round's reds to having every answer.
@@ -151,6 +151,7 @@ impl Answer {
                 Said::Environment => ("environment", vec![]),
                 Said::Mended => ("mended", vec![]),
                 Said::Unsure => ("unsure", vec![]),
+                Said::Unreached => ("unreached", vec![]),
             },
         };
         Answer {
@@ -251,7 +252,37 @@ pub trait RoundOps {
     fn probe_dir(&self) -> Option<std::path::PathBuf> {
         None
     }
+    /// Each same-tree rerun the round has made of a red whose mender answered `unreached`.
+    fn unreached_reruns(&self) -> Vec<UnreachedRerun> {
+        vec![]
+    }
+    /// Keeps a same-tree rerun on the round's record, with the mender's reading of reach and
+    /// both runs' output, where a later mender and the refusal of a second `unreached` read it.
+    fn record_unreached(&mut self, _rerun: &UnreachedRerun) -> Result<(), String> {
+        Ok(())
+    }
+    /// The output of the pass that ran `red`, as its first run.
+    fn first_run_output(&self, _red: &str) -> String {
+        String::new()
+    }
+    /// Files one fix item for each test (registry id, the mender's reading) that went green on
+    /// the same tree; no registry row is written and nothing is disabled.
+    fn file_unreached_flips(&mut self, _flips: &[(String, String)]) -> Result<(), String> {
+        Ok(())
+    }
+    /// Asks a mender for `red` again after its same-tree rerun was red; the rerun is in its pack.
+    fn await_rerun_red_mender(
+        &mut self,
+        _red: &str,
+        _members: &[Member],
+        _rerun: &UnreachedRerun,
+        _serve: &mut dyn FnMut(),
+    ) -> Result<crate::mender::Failure, String> {
+        Err("no mender can be asked about the rerun".into())
+    }
 }
+
+pub use lifecycle::mending::UnreachedRerun;
 
 /// The round-level pseudo-suite name a workspace build failure (exit 4) reports under —
 /// never a real `test-*.sh` file, so it can't collide with one a suite selection would pick.
@@ -662,6 +693,8 @@ fn mender_row(red: &str) -> &str {
 struct Red {
     name: String,
     tests: Option<Vec<String>>,
+    /// The failing-test lines a rerun of this red runs.
+    failed: Vec<String>,
 }
 
 impl Red {
@@ -669,6 +702,7 @@ impl Red {
         Red {
             name: name.to_string(),
             tests: None,
+            failed: vec![],
         }
     }
 
@@ -676,6 +710,7 @@ impl Red {
         Red {
             name: f.name.clone(),
             tests: flip_ids(&f.failed),
+            failed: f.failed.clone(),
         }
     }
 
@@ -683,6 +718,7 @@ impl Red {
         Red {
             name: name.to_string(),
             tests: Some(vec![format!("suite:{name}")]),
+            failed: vec![],
         }
     }
 }
@@ -711,6 +747,8 @@ impl Unjudged<'_> {
 struct Judged {
     members: Vec<Member>,
     disabled: Vec<String>,
+    /// The tests an `unreached` rerun showed green: judged as if they had never been red.
+    cleared: Vec<String>,
     secs: u64,
 }
 
@@ -757,6 +795,82 @@ fn take_tips(members: &mut [Member], tips: &BTreeMap<Id, String>) -> bool {
     moved
 }
 
+enum Unreached {
+    /// The failing tests passed on the same tree: the red is judged as if it had been green.
+    Green(Vec<String>),
+    /// The rerun was red, and the red went to a mender again with both runs.
+    Red(Result<crate::mender::Failure, String>),
+    Unjudged(String),
+}
+
+/// What a mender's `unreached` comes to: the red's failing tests run once on the round's own tree,
+/// and what they did is kept on the round's record.
+fn rerun_unreached<R: RoundRunner, O: RoundOps>(
+    runner: &mut R,
+    ops: &mut O,
+    red: &Red,
+    said: &crate::mender::Failure,
+    members: &[Member],
+    graph: Option<&PackageGraph>,
+) -> Result<Unreached, String> {
+    use lifecycle::mending::{ProbeAnswer, ProbeRequest};
+    let row = mender_row(&red.name);
+    if let Some(earlier) = ops.unreached_reruns().iter().find(|r| r.suite == row) {
+        return Ok(Unreached::Unjudged(format!(
+            "{}; it was answered unreached again",
+            earlier.refusal()
+        )));
+    }
+    let ids = match red
+        .tests
+        .as_deref()
+        .filter(|ids| ids.len() <= MAX_FLIP_TESTS)
+    {
+        Some(ids) => ids.to_vec(),
+        None => {
+            return Ok(Unreached::Unjudged(
+                "it names no test the round can rerun and file".into(),
+            ))
+        }
+    };
+    let req = ProbeRequest {
+        batch: String::new(),
+        pass: 0,
+        suite: red.name.clone(),
+        tests: red.failed.clone(),
+        without: vec![],
+    };
+    println!(
+        "batcher: {} red: its mender said unreached — rerunning its tests once on the round's tree",
+        red.name
+    );
+    let answer = rerun(runner, &req, members, graph);
+    let kept = answer.kept().to_string();
+    let record = UnreachedRerun {
+        suite: row.to_string(),
+        reading: said.diagnosis.clone(),
+        answer: answer.label(),
+        first_output: ops.first_run_output(&red.name),
+        rerun_output: kept,
+    };
+    ops.record_unreached(&record)?;
+    Ok(match answer {
+        ProbeAnswer::Green { .. } => Unreached::Green(ids),
+        ProbeAnswer::NoVerdict { why, .. } => {
+            Unreached::Unjudged(format!("its same-tree rerun gave no verdict ({why})"))
+        }
+        ProbeAnswer::Red { .. } => {
+            let probe_dir = ops.probe_dir();
+            let mut serve = || {
+                if let Some(dir) = &probe_dir {
+                    serve_probe_requests(runner, dir, members, graph);
+                }
+            };
+            Unreached::Red(ops.await_rerun_red_mender(&red.name, members, &record, &mut serve))
+        }
+    })
+}
+
 /// Every red of a round comes through here: its mender is asked, and what it answers is done.
 /// `Err` is how the round ends. Returns leave first; any red with no answer to execute then
 /// ends the round unjudged.
@@ -790,30 +904,49 @@ fn judge_reds<R: RoundRunner, O: RoundOps>(
     }
     let mut returned: BTreeMap<Id, (Vec<String>, Vec<String>)> = BTreeMap::new();
     let mut flips: Vec<(String, String)> = vec![];
+    let mut cleared: Vec<(String, String)> = vec![];
     let mut unjudged: Vec<Unjudged> = vec![];
     let mut mended = false;
     for (red, answer) in answers {
         let name = &red.name;
-        let said = match answer {
-            Ok(said) => said,
-            Err(why) => {
-                unjudged.push(Unjudged {
-                    row: Some(mender_row(name)),
-                    ..Unjudged::of(
-                        name,
-                        format!("{name} red: its mender gave no answer ({why})"),
-                    )
-                });
-                continue;
+        let mut answer = answer;
+        let (said, what) = loop {
+            let said = match answer {
+                Ok(said) => said,
+                Err(why) => {
+                    unjudged.push(Unjudged {
+                        row: Some(mender_row(name)),
+                        ..Unjudged::of(
+                            name,
+                            format!("{name} red: its mender gave no answer ({why})"),
+                        )
+                    });
+                    break (None, String::new());
+                }
+            };
+            let what = match said.lapsed() {
+                Some(lapse) => format!("{name} red: {lapse}"),
+                None => format!(
+                    "{name} red: its mender said {:?}: {}",
+                    said.outcome, said.diagnosis
+                ),
+            };
+            if said.outcome != Said::Unreached {
+                break (Some(said), what);
+            }
+            match rerun_unreached(runner, ops, &red, &said, members, graph.as_ref())? {
+                Unreached::Green(tests) => {
+                    cleared.extend(flips_with(&tests, &said.diagnosis));
+                    break (None, String::new());
+                }
+                Unreached::Unjudged(why) => {
+                    unjudged.push(Unjudged::of(name, format!("{what}; {why}")));
+                    break (None, String::new());
+                }
+                Unreached::Red(next) => answer = next,
             }
         };
-        let what = match said.lapsed() {
-            Some(lapse) => format!("{name} red: {lapse}"),
-            None => format!(
-                "{name} red: its mender said {:?}: {}",
-                said.outcome, said.diagnosis
-            ),
-        };
+        let Some(said) = said else { continue };
         match said.outcome {
             Said::Returned => {
                 let named: Vec<&Id> = said
@@ -850,6 +983,7 @@ fn judge_reds<R: RoundRunner, O: RoundOps>(
             },
             Said::Mended => mended = true,
             Said::Environment | Said::Unsure => unjudged.push(Unjudged::of(name, what)),
+            Said::Unreached => unjudged.push(Unjudged::of(name, what)),
         }
     }
     let names: Vec<&str> = reds.iter().map(|r| r.name.as_str()).collect();
@@ -908,6 +1042,15 @@ fn judge_reds<R: RoundRunner, O: RoundOps>(
             ));
         }
     }
+    if !cleared.is_empty() {
+        if let Err(e) = ops.file_unreached_flips(&cleared) {
+            let ids: Vec<&str> = cleared.iter().map(|(t, _)| t.as_str()).collect();
+            unjudged.push(Unjudged::of(
+                &names,
+                format!("cannot file the fix items of {}: {e}", ids.join(", ")),
+            ));
+        }
+    }
     let mut moved = !out.is_empty();
     let silent: Vec<&str> = unjudged.iter().filter_map(|u| u.row).collect();
     if !silent.is_empty() {
@@ -941,6 +1084,7 @@ fn judge_reds<R: RoundRunner, O: RoundOps>(
     Ok(Ok(Judged {
         members: rest,
         disabled,
+        cleared: cleared.into_iter().map(|(t, _)| t).collect(),
         secs,
     }))
 }
@@ -1236,7 +1380,10 @@ fn attribute_members<R: RoundRunner, O: RoundOps>(
                     suites = s
                         .reds
                         .into_iter()
-                        .filter(|r| !judged.disabled.contains(&format!("suite:{r}")))
+                        .filter(|r| {
+                            let id = format!("suite:{r}");
+                            !judged.disabled.contains(&id) && !judged.cleared.contains(&id)
+                        })
                         .collect();
                     kind = MainKind::Verify;
                 }
@@ -1338,6 +1485,8 @@ mod tests {
         second_filter: Option<FilterRed>,
         prior_suites: Vec<String>,
         prior_build: Option<String>,
+        /// What every rerun finds, when it is not decided by the members.
+        rerun_says: Option<bool>,
         stall: Option<u64>,
         abandoned_at: Option<u64>,
         ejected_beside: Vec<(u64, Vec<String>)>,
@@ -1433,7 +1582,11 @@ mod tests {
         }
         fn filter_green_in(&mut self, _: &str, _: &[String], members: &[Member]) -> Option<bool> {
             self.reran += 1;
-            Some(!members.iter().any(|m| m.id == "m3"))
+            self.rerun_says
+                .or(Some(!members.iter().any(|m| m.id == "m3")))
+        }
+        fn probe_kept(&self) -> String {
+            "rerun-output".into()
         }
     }
 
@@ -1469,6 +1622,12 @@ mod tests {
         live_rows: Vec<String>,
         /// Where each member's branch stands now.
         heads: BTreeMap<Id, String>,
+        /// The same-tree reruns the round kept, the fix items it filed, and the answer of the
+        /// mender asked again after a red rerun.
+        unreached: Vec<UnreachedRerun>,
+        filed: Vec<Vec<String>>,
+        then_says: Option<Failure>,
+        asked_again: Vec<UnreachedRerun>,
     }
 
     impl Ops {
@@ -1585,6 +1744,33 @@ mod tests {
             self.recorded
                 .push((a.red.clone(), a.said, a.owners.clone()));
         }
+        fn unreached_reruns(&self) -> Vec<UnreachedRerun> {
+            self.unreached.clone()
+        }
+        fn record_unreached(&mut self, rerun: &UnreachedRerun) -> Result<(), String> {
+            self.unreached.push(rerun.clone());
+            Ok(())
+        }
+        fn first_run_output(&self, red: &str) -> String {
+            format!("first-run-of-{red}")
+        }
+        fn file_unreached_flips(&mut self, flips: &[(String, String)]) -> Result<(), String> {
+            self.filed
+                .push(flips.iter().map(|(t, _)| t.clone()).collect());
+            Ok(())
+        }
+        fn await_rerun_red_mender(
+            &mut self,
+            _: &str,
+            _: &[Member],
+            rerun: &UnreachedRerun,
+            _: &mut dyn FnMut(),
+        ) -> Result<Failure, String> {
+            self.asked_again.push(rerun.clone());
+            self.then_says
+                .clone()
+                .ok_or_else(|| "no verdict by the deadline".into())
+        }
         fn mended_tips(&mut self, _: &[Member]) -> Result<BTreeMap<Id, String>, String> {
             Ok(self.tips.clone())
         }
@@ -1689,6 +1875,85 @@ mod tests {
                 assert_eq!(landed(&end), ids(&members));
             },
         );
+    }
+
+    fn unreached_round(
+        members: Vec<Member>,
+        rerun_green: bool,
+        then: Option<Failure>,
+    ) -> (Fake, Ops, RoundEnd) {
+        let mut f = Fake {
+            prior_filter: Some(integration_red()),
+            rerun_says: Some(rerun_green),
+            ..Fake::default()
+        };
+        let mut ops = Ops {
+            then_says: then,
+            ..Ops::default()
+        };
+        ops.says.insert(
+            "unit-tests",
+            said(
+                Outcome::Unreached,
+                &[],
+                "no member reaches the failing test",
+            ),
+        );
+        let end = run(&mut f, &mut ops, members);
+        (f, ops, end)
+    }
+
+    #[test_id(tbqh160)]
+    #[test]
+    fn an_unreached_answer_whose_same_tree_rerun_is_green_lands_every_member_and_files_the_flip() {
+        for members in [vec![member("m1")], three()] {
+            let (f, ops, end) = unreached_round(members.clone(), true, None);
+            assert_eq!(landed(&end), ids(&members));
+            assert_eq!(f.reran, 1, "one rerun, on the same tree");
+            assert_eq!(ops.filed, [vec!["test:t0aaaaa".to_string()]]);
+            assert_eq!(ops.unreached.len(), 1);
+            let kept = &ops.unreached[0];
+            assert_eq!(kept.answer, "green");
+            assert_eq!(kept.reading, "no member reaches the failing test");
+            assert_eq!(kept.first_output, "first-run-of-integration-tests");
+            assert_eq!(kept.rerun_output, "rerun-output");
+            assert!(
+                ops.ejected.is_empty() && ops.disabled.is_empty(),
+                "no charge, no registry row"
+            );
+            assert!(ops.incidents.is_empty(), "{:?}", ops.incidents);
+            assert_eq!(ops.recorded[0].1, "unreached");
+        }
+    }
+
+    #[test_id(txyq4a2)]
+    #[test]
+    fn an_unreached_answer_whose_rerun_is_red_goes_to_a_mender_with_both_runs_and_is_not_rerun_again(
+    ) {
+        let (f, ops, end) = unreached_round(
+            three(),
+            false,
+            Some(said(Outcome::Returned, &["m1"], "bad at x.rs:9")),
+        );
+        assert_eq!(f.reran, 1);
+        assert_eq!(ops.asked_again.len(), 1);
+        let again = &ops.asked_again[0];
+        assert_eq!(again.answer, "red");
+        assert_eq!(again.first_output, "first-run-of-integration-tests");
+        assert_eq!(again.rerun_output, "rerun-output");
+        assert_eq!(ops.gone(), ["m1"]);
+        assert_eq!(landed(&end), ["m2", "m3"]);
+        assert!(ops.filed.is_empty());
+
+        let (f, ops, end) = unreached_round(
+            three(),
+            false,
+            Some(said(Outcome::Unreached, &[], "still unreached")),
+        );
+        assert_eq!(f.reran, 1, "a second unreached makes no second rerun");
+        let why = held_why(end);
+        assert!(why.contains("already reran unit-tests once"), "{why}");
+        assert!(ops.ejected.is_empty());
     }
 
     #[test_id(ts0i41p)]

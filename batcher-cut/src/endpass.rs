@@ -90,6 +90,7 @@ fn outcome(state: &str) -> Option<Outcome> {
         "FLAKY" => Outcome::Flaky,
         "RETURNED" => Outcome::Returned,
         "UNSURE" => Outcome::Unsure,
+        "UNREACHED" => Outcome::Unreached,
         _ => return None,
     })
 }
