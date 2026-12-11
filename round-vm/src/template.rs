@@ -268,6 +268,7 @@ pub trait Guest {
     /// `host_addr` (this box's own LAN address; empty skips the cache), installing
     /// `toolchain` (empty: leave rustup's default alone) at `cache_home` (empty: the
     /// template's own ambient `CARGO_HOME`): (exit code, stdout). 255 is ssh itself.
+    #[allow(clippy::too_many_arguments)]
     fn prepare(
         &self,
         addr: &str,
@@ -341,6 +342,7 @@ impl Guest for SshRemote {
         Ok(())
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn prepare(
         &self,
         addr: &str,
@@ -555,6 +557,7 @@ mod tests {
                 .push(format!("upload {addr} {commit} {dir}"));
             Ok(())
         }
+        #[allow(clippy::too_many_arguments)]
         fn prepare(
             &self,
             addr: &str,
