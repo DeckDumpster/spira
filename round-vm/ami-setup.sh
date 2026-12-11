@@ -11,7 +11,7 @@ apt-get update -qq
 apt-get install -y -qq podman git curl build-essential pkg-config libssl-dev openssh-server jq sqlite3 xz-utils python3 make bubblewrap
 systemctl enable --now ssh
 mkdir -p /root/.ssh && chmod 700 /root/.ssh
-bash -s -- "$tree" "${SPIRA_TEMPLATE_HOST_ADDR:-}" "$toolchain" "$cache_home" < "$tree/round-vm/src/template.sh"
+bash -s -- "$tree" "${SPIRA_TEMPLATE_HOST_ADDR:-}" "$toolchain" "$cache_home" "${SPIRA_TEMPLATE_COMPONENTS:-}" < "$tree/round-vm/src/template.sh"
 # template.sh removes its work dir, which may be ours: cargo install needs a cwd that exists.
 cd /
 env_bin="$(readlink -f "${HOME:-/root}/spira-env")/bin"

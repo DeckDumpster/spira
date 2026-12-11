@@ -2,19 +2,27 @@ set -euo pipefail
 : "${USER:=$(id -un)}"
 : "${HOME:=$(getent passwd "$(id -u)" | cut -d: -f6)}"
 export HOME USER
-work="$1" host_addr="$2" toolchain="$3" cache_home="$4"
+work="$1" host_addr="$2" toolchain="$3" cache_home="$4" components="${5:-}"
 cd "$work"
 export CARGO_HOME="${cache_home:-$HOME/.cargo}"
 mkdir -p "$CARGO_HOME/bin"
 # toolchain-begin
 have=""
 [ -x "$CARGO_HOME/bin/rustc" ] && have="$("$CARGO_HOME/bin/rustc" --version 2>/dev/null | cut -d' ' -f2)"
-# clippy: the round runs `gate spawn-tally`, and the minimal profile carries none.
-if [ -n "$toolchain" ] && { [ "$have" != "$toolchain" ] || [ ! -x "$CARGO_HOME/bin/cargo-clippy" ]; }; then
+host=""
+[ -x "$CARGO_HOME/bin/rustc" ] && host="$("$CARGO_HOME/bin/rustc" -vV 2>/dev/null | sed -n 's/^host: //p')"
+installed="$(RUSTUP_HOME="$CARGO_HOME/rustup" rustup component list --installed --toolchain "$toolchain" 2>/dev/null || true)"
+lacks=""
+for c in $components; do
+    printf '%s\n' "$installed" | grep -qxF -e "$c" -e "$c-$host" || lacks="$lacks $c"
+done
+if [ -n "$toolchain" ] && { [ "$have" != "$toolchain" ] || [ -n "$lacks" ]; }; then
     echo "round toolchain $toolchain (installed at round time; the image has ${have:-none}); must match the host's rustc byte-for-byte, sp-xjnzl" >&2
     command -v rustup >/dev/null 2>&1 || apt-get install -y -qq rustup >&2
     export RUSTUP_HOME="$CARGO_HOME/rustup"
-    rustup toolchain install "$toolchain" --profile minimal --component clippy --no-self-update >&2
+    component_args=()
+    for c in $components; do component_args+=(--component "$c"); done
+    rustup toolchain install "$toolchain" --profile minimal "${component_args[@]}" --no-self-update >&2
     for b in "$RUSTUP_HOME"/toolchains/"$toolchain"-*/bin/*; do ln -sfn "$b" "$CARGO_HOME/bin/${b##*/}"; done
 fi
 # toolchain-end
@@ -22,7 +30,9 @@ fi
 if [ -n "$toolchain" ]; then
     (
         export RUSTUP_HOME="${HOME}/.rustup"
-        rustup toolchain install "$toolchain" --profile minimal --no-self-update >&2
+        component_args=()
+        for c in $components; do component_args+=(--component "$c"); done
+        rustup toolchain install "$toolchain" --profile minimal "${component_args[@]}" --no-self-update >&2
         rustup default "$toolchain" >&2
     )
 fi
