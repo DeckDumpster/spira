@@ -1,0 +1,6 @@
+name = "steward-upkeep"
+mode = "act"
+wakes = ["lifecycle/"]
+reads = ["locks/lifecycle/", "readiness/"]
+effects = ["steward-upkeep.observe", "steward-upkeep.act"]
+keys = []
