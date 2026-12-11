@@ -87,3 +87,120 @@ fn hold_held_and_unhold_are_answered_by_the_socket_with_the_clis_exit_codes() {
         "a refusal keeps its text, on stderr: {err}"
     );
 }
+
+fn hold_seq(w: &World, c: &Content, id: &str) -> String {
+    let history: serde_json::Value =
+        serde_json::from_str(&over(w, c, &["history", id, "--machine", "bead"], None).1).unwrap();
+    let rows = history.as_array().unwrap();
+    let hold = rows.iter().rev().find(|r| r["event"] == "Hold").unwrap();
+    hold["seq"].to_string().trim_matches('"').to_string()
+}
+
+#[test_id(tbg8bua)]
+#[test]
+fn a_refused_unhold_of_an_ask_names_the_reply_that_lifts_it() {
+    let (w, c) = (World::new(), Content::default());
+    filed(&w, "sp-a");
+    let (code, _, err) = over(
+        &w,
+        &c,
+        &["hold", "sp-a", "ask", "which way?", "dwarf"],
+        None,
+    );
+    assert_eq!(code, 0, "{err}");
+    let seq = hold_seq(&w, &c, "sp-a");
+    let (code, _, err) = over(&w, &c, &["unhold", "sp-a", "ask", "concierge"], None);
+    assert_eq!(code, 3, "{err}");
+    assert!(
+        err.contains(&format!("spira-lc reply sp-a seq:{seq}")),
+        "{err}"
+    );
+    assert!(err.contains("spira-lc withdraw-ask sp-a"), "{err}");
+    assert!(err.contains("since 17"), "the ask's age is named: {err}");
+    assert!(!err.contains("Some("), "{err}");
+    let (code, _, err) = over(&w, &c, &["reply", "sp-a", &format!("seq:{seq}")], None);
+    assert_eq!(code, 0, "{err}");
+    assert_eq!(over(&w, &c, &["held", "sp-a", "ask"], None).0, 1);
+}
+
+#[test_id(tojnj58)]
+#[test]
+fn a_refused_unhold_of_a_red_tip_hold_names_the_tip_to_pass() {
+    let (w, c) = (World::new(), Content::default());
+    let tip = "c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3";
+    w.file("sp-a", "task", None, &[]);
+    let req = |n: &str| state_store::Request::new(n, "test", "t");
+    w.store
+        .create(
+            "sp-a",
+            Some("harness"),
+            Some(tip),
+            crate::callers::world::AT,
+            &req("create"),
+        )
+        .unwrap();
+    let kind = serde_json::to_string(&lifecycle::bead::BeadEventKind::Reopened {
+        tip: tip.into(),
+        cause: "red".into(),
+        bars_tip: true,
+    })
+    .unwrap();
+    let (code, _, err) = over(
+        &w,
+        &c,
+        &[
+            "event",
+            "bead",
+            "sp-a",
+            "--expect",
+            "SUBMITTED",
+            "--version",
+            "1",
+            "--actor",
+            "round",
+            "--kind",
+            &kind,
+        ],
+        None,
+    );
+    assert_eq!(code, 0, "{err}");
+    let (code, _, err) = over(
+        &w,
+        &c,
+        &[
+            "hold",
+            "sp-a",
+            "manual",
+            "verify",
+            "concierge",
+            "--purpose",
+            "verify",
+        ],
+        None,
+    );
+    assert_eq!(code, 0, "{err}");
+    let before = over(&w, &c, &["show", "sp-a"], None).1;
+    let (code, _, err) = over(&w, &c, &["unhold", "sp-a", "manual", "concierge"], None);
+    assert_eq!(code, 3, "{err}");
+    assert!(err.contains(&format!("--evidence-tip {tip}")), "{err}");
+    assert!(
+        err.contains("spira-lc unhold sp-a manual concierge --reason"),
+        "{err}"
+    );
+    assert_eq!(over(&w, &c, &["show", "sp-a"], None).1, before);
+}
+
+#[test_id(tefcqnu)]
+#[test]
+fn a_refused_unhold_of_a_closed_item_says_there_is_nothing_to_lift() {
+    let (w, c) = (World::new(), Content::default());
+    filed(&w, "sp-a");
+    w.drop("sp-a");
+    let (code, _, err) = over(&w, &c, &["unhold", "sp-a", "manual", "concierge"], None);
+    assert_eq!(code, 3, "{err}");
+    assert!(
+        err.contains("closed") && err.contains("nothing to lift"),
+        "{err}"
+    );
+    assert!(!err.contains("Some("), "{err}");
+}

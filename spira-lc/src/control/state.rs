@@ -497,6 +497,8 @@ pub(crate) fn refusal_text(refusal: lifecycle::Refusal) -> String {
         lifecycle::Refusal::LandingStands { why, exit } => {
             format!("refused: LandingStands: {why}; {exit}")
         }
+        lifecycle::Refusal::AwaitingReply { exit, .. } => format!("refused: AwaitingReply: {exit}"),
+        lifecycle::Refusal::Terminal { state } => format!("refused: Terminal: the item is {state}"),
         other => format!("refused: {:?}", Some(other)),
     }
 }
