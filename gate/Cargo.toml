@@ -49,3 +49,8 @@ required-features = ["integration"]
 name = "test_review"
 path = "tests/test_review.rs"
 required-features = ["integration"]
+
+[[test]]
+name = "test_review_submit"
+path = "tests/test_review_submit.rs"
+required-features = ["integration"]

@@ -925,6 +925,7 @@ impl<'a> Pass<'a> {
             ));
             return Flow::Next;
         }
+        self.review_beside_gate(&w.repo.name, id, &tip);
         let g = self.run_gate(&w.repo.name, br, id);
         self.certify_judge(w, br, id, bead, &tip, g, &Cell::new(false))
     }
@@ -1193,6 +1194,11 @@ impl<'a> Pass<'a> {
         {
             drop(q.take_done(name, br, tip));
             self.log(&format!("CHECK6 {id}: gate-worker's pass for {br} at {tip} is set aside — {why}; gating it again"));
+        } else if self.fail_waits_for_review(&q, name, br, id, tip) {
+            self.log(&format!(
+                "CHECK6 {id}: gate-worker's FAIL for {br} at {tip} waits for the test review, at most to its cutoff"
+            ));
+            return Flow::Next;
         } else if let Some(d) = q.take_done(name, br, tip) {
             self.log(&format!(
                 "CHECK6 {id}: gate-worker's verdict for {br} at {tip} is in — applying it"
@@ -1342,6 +1348,7 @@ impl<'a> Pass<'a> {
         }
         self.files.forget_marked(br);
         self.note_gate_run(br, &tip, &g);
+        let review = self.review_at_verdict(id, &tip, g.outcome);
         if g.outcome != GateOutcome::Pass {
             let reason = g.reason_or("unspecified");
             self.log(&format!(
@@ -1409,7 +1416,7 @@ impl<'a> Pass<'a> {
                     regate.set(self.no_verdict_path(w, br, id, &tip, &g, &reason, moved))
                 }
                 _ => {
-                    return self.reopen_red(
+                    return self.reopen_red_with(
                         w,
                         br,
                         id,
@@ -1417,6 +1424,7 @@ impl<'a> Pass<'a> {
                         &reason,
                         format!("branch {br} failed {}'s certification gate.", w.repo.name),
                         "certification gate",
+                        &review.map(|r| r.send_backs_text()).unwrap_or_default(),
                     )
                 }
             }
@@ -1430,6 +1438,9 @@ impl<'a> Pass<'a> {
         self.files.clear_noverdict(&self.bus, name, id, br);
         self.files.note_gate_judged(br);
         self.settle_unjudged(name, br, &tip, "pass");
+        if let Some(rec) = review.filter(|r| r.sends_back()) {
+            return self.reopen_review(br, id, &rec);
+        }
         let (closed, st) = self.handed_on_now(id);
         if !closed {
             self.log(&format!(
@@ -1699,6 +1710,22 @@ impl<'a> Pass<'a> {
         why: String,
         check: &str,
     ) -> Flow {
+        self.reopen_red_with(w, br, id, g, reason, why, check, "")
+    }
+
+    /// `reopen_red`, the note also carrying the test review's send-backs (`sent_back`, one line each).
+    #[allow(clippy::too_many_arguments)]
+    fn reopen_red_with(
+        &self,
+        w: &Walk,
+        br: &str,
+        id: &str,
+        g: &GateRun,
+        reason: &str,
+        why: String,
+        check: &str,
+        sent_back: &str,
+    ) -> Flow {
         let name = &w.repo.name;
         let (closed, st) = self.handed_on_now(id);
         if !closed && st != "REWORK" {
@@ -1716,8 +1743,13 @@ impl<'a> Pass<'a> {
                 if st.is_empty() { "-" } else { st }
             ),
         };
+        let review_part = if sent_back.is_empty() {
+            String::new()
+        } else {
+            format!("\n\nThe test code reviewer sent these tests back:\n{sent_back}")
+        };
         let note = format!(
-            "Reopened by sentinel: {why} The branch carries {n} commit(s) from the previous session — the next dwarf should resume from the existing work, not restart.{red_part}\n\n\n{}",
+            "Reopened by sentinel: {why} The branch carries {n} commit(s) from the previous session — the next dwarf should resume from the existing work, not restart.{red_part}{review_part}\n\n\n{}",
             tail_lines(&g.out, 20)
         );
         let cause = crate::model::red_cause("cert-gate-red", reason);
@@ -1733,6 +1765,96 @@ impl<'a> Pass<'a> {
             id,
             &format!("reopened {id} — {br} failed {name}'s {check}"),
             &tail_lines(&g.out, 3),
+        );
+        Flow::Next
+    }
+
+    /// Starts the test code reviewer's session for the tip the gate is about to judge.
+    pub(crate) fn review_beside_gate(&self, repo: &str, id: &str, tip: &str) {
+        if self.s.test_review_armed {
+            self.tools.review_start(repo, id, tip);
+        }
+    }
+
+    /// A filed FAIL waits while the tip's review runs, until the review's cutoff.
+    fn fail_waits_for_review(
+        &self,
+        q: &GateQueue,
+        repo: &str,
+        br: &str,
+        id: &str,
+        tip: &str,
+    ) -> bool {
+        self.s.test_review_armed
+            && q.peek_done(repo, br, tip)
+                .is_some_and(|d| d.run.outcome == GateOutcome::Fail)
+            && self.tools.review_look(id, tip).is_some_and(|r| {
+                r.state == gate::test_review::record::State::Running
+                    && self.clock.now() < r.deadline()
+            })
+    }
+
+    /// The review of `tip` as the gate's verdict meets it: a PASS ends a review still running; a FAIL
+    /// waits for one, to its cutoff. Some only for an ended review.
+    fn review_at_verdict(
+        &self,
+        id: &str,
+        tip: &str,
+        outcome: GateOutcome,
+    ) -> Option<gate::test_review::record::Record> {
+        use gate::test_review::record::{EndedBy, State};
+        if !self.s.test_review_armed {
+            return None;
+        }
+        let mut rec = self.tools.review_look(id, tip)?;
+        if rec.state == State::Running {
+            match outcome {
+                GateOutcome::Pass => {
+                    self.tools.review_end(id, tip, EndedBy::Pass);
+                    return None;
+                }
+                GateOutcome::Fail => {
+                    if self.clock.now() < rec.deadline() {
+                        rec = self.tools.review_wait(id, tip, rec.deadline())?;
+                    }
+                    if rec.state == State::Running {
+                        self.tools.review_end(id, tip, EndedBy::Cut);
+                        rec = self.tools.review_look(id, tip)?;
+                    }
+                }
+                _ => return None,
+            }
+        }
+        (rec.state == State::Ended).then_some(rec)
+    }
+
+    /// The gate passed and the test code reviewer sent tests back: the item returns with the send-backs alone.
+    fn reopen_review(&self, br: &str, id: &str, rec: &gate::test_review::record::Record) -> Flow {
+        let (closed, st) = self.handed_on_now(id);
+        if !closed && st != "REWORK" {
+            self.log(&format!(
+                "CHECK6 {id}: bead is now {st} (was closed at scan time) — not reopening {br}"
+            ));
+            return Flow::Next;
+        }
+        let note = format!(
+            "Reopened by sentinel: the gate passed {br}, and the test code reviewer sent these tests back. The branch keeps the work of the previous session — the next dwarf should resume from it.\n{}",
+            rec.send_backs_text()
+        );
+        let cause = "cert-test-review-red";
+        if !closed {
+            self.record_rework(id, cause, &note);
+            return Flow::Next;
+        }
+        self.lib.reopen(id, cause, &note);
+        self.out.progress(&format!(
+            "reopened {id} — the test code reviewer sent tests back"
+        ));
+        self.lib.event(
+            "bead.reopened",
+            id,
+            &format!("reopened {id} — {br}'s tests were sent back by the test code reviewer"),
+            &rec.send_backs_text(),
         );
         Flow::Next
     }
@@ -1907,6 +2029,7 @@ impl<'a> Pass<'a> {
                     continue;
                 }
                 let wait = gate_lock_wait(self.s.gate_timeout, self.s.gate_lock_wait.as_deref());
+                self.review_beside_gate(&name, &id, &tip);
                 let ticket = self.tools.gate_start(&br, &name, &wait, &id);
                 let fix = is_base_fix(bead.external_ref.as_deref(), &name);
                 inflight.push(Job {

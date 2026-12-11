@@ -5,8 +5,11 @@
 pub mod git;
 pub mod knob;
 pub mod pack;
+pub mod record;
 pub mod rust_src;
 pub mod session;
+pub mod submit;
+pub mod tools;
 pub mod verdict;
 
 use git::Git;
@@ -18,6 +21,7 @@ use verdict::Verdict;
 
 pub const PROMPT: &str = include_str!("../../../spira/runes/test-code-reviewer.md");
 pub const MODEL_KEY: &str = "SPIRA_TEST_REVIEW_MODEL";
+pub const ARMED_KEY: &str = "SPIRA_TEST_REVIEW_ARMED";
 pub const CUTOFF_KEY: &str = "SPIRA_TEST_REVIEW_CUTOFF_SECS";
 
 pub struct ItemInfo {
@@ -38,15 +42,22 @@ pub trait Deps {
         prompt: &str,
         input: &str,
         cutoff: Duration,
+        tree: &Tree,
     ) -> Result<String, String>;
 }
 
-struct Settings {
-    model: String,
-    cutoff: Duration,
+/// The commit of a repository the session's tools read.
+pub struct Tree<'a> {
+    pub root: &'a Path,
+    pub rev: &'a str,
 }
 
-fn settings(deps: &dyn Deps) -> Result<Settings, String> {
+pub struct Settings {
+    pub model: String,
+    pub cutoff: Duration,
+}
+
+pub fn settings(deps: &dyn Deps) -> Result<Settings, String> {
     let get = |key: &str| {
         deps.cfg(key)
             .map_err(|e| format!("{key} is not set: {e}"))
@@ -113,7 +124,16 @@ fn review_one(
     std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
     let path = dir.join(format!("{id}-{}.md", &rev[..rev.len().min(12)]));
     std::fs::write(&path, &text).map_err(|e| format!("{}: {e}", path.display()))?;
-    let verdict = match deps.session(&set.model, PROMPT, &text, set.cutoff) {
+    let verdict = match deps.session(
+        &set.model,
+        PROMPT,
+        &text,
+        set.cutoff,
+        &Tree {
+            root: git.root(),
+            rev: &rev,
+        },
+    ) {
         Ok(answer) => verdict::parse(&answer),
         Err(why) => Verdict::None(why),
     };
@@ -159,15 +179,7 @@ pub fn main(args: &[String], home: &Path) -> i32 {
         eprintln!("gate test-review: usage: gate test-review <item>...");
         return 2;
     }
-    let located = (|| {
-        let reg =
-            spira_config::repos::Registry::from_env_checkout(std::env::vars().collect(), home);
-        let root = reg
-            .root(reg.home_repo())
-            .ok_or_else(|| format!("no checkout of {}", reg.home_repo()))?;
-        let landing = spira_config::repos::landref_explained(&reg, &root)?;
-        Ok::<_, String>((PathBuf::from(root), landing))
-    })();
+    let located = located(home);
     match located {
         Ok((root, landing)) => run(
             &session::Real,
@@ -181,5 +193,81 @@ pub fn main(args: &[String], home: &Path) -> i32 {
             eprintln!("gate test-review: {e}");
             1
         }
+    }
+}
+
+/// `gate test-review-tools <root> <rev>` serves the session's four tools on stdio;
+/// `gate test-review-run <repo> <bead> <tip>` runs the session of a review a pass began.
+pub fn detached_main(args: &[String], home: &Path) -> i32 {
+    match args {
+        [_, root, rev] if args[0] == "test-review-tools" => {
+            tools::serve(
+                &Git::new(Path::new(root)),
+                rev,
+                &mut std::io::stdin().lock(),
+                &mut std::io::stdout(),
+            );
+            0
+        }
+        [_, repo, bead, tip]
+            if args[0] == "test-review-run" && [repo, bead, tip].iter().all(|a| valid_id(a)) =>
+        {
+            match run_review(home, repo, bead, tip) {
+                Ok(()) => 0,
+                Err(e) => {
+                    eprintln!("gate test-review-run: {bead}: {e}");
+                    1
+                }
+            }
+        }
+        _ => {
+            eprintln!("gate: usage: gate test-review-tools <root> <rev> | gate test-review-run <repo> <bead> <tip>");
+            2
+        }
+    }
+}
+
+pub fn now_secs() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs())
+}
+
+/// The home repository's checkout and its landing ref.
+pub fn located(home: &Path) -> Result<(PathBuf, String), String> {
+    let reg = spira_config::repos::Registry::from_env_checkout(std::env::vars().collect(), home);
+    let root = reg
+        .root(reg.home_repo())
+        .ok_or_else(|| format!("no checkout of {}", reg.home_repo()))?;
+    let landing = spira_config::repos::landref_explained(&reg, &root)?;
+    Ok((PathBuf::from(root), landing))
+}
+
+/// Begins and runs the review of `bead`'s `tip` when `repo` is the home repository, review is armed and the tip's diff holds a test.
+fn run_review(home: &Path, repo: &str, bead: &str, tip: &str) -> Result<(), String> {
+    let deps = &session::Real;
+    let (root, landing) = located(home)?;
+    let reg = spira_config::repos::Registry::from_env_checkout(std::env::vars().collect(), home);
+    if reg.home_repo() != repo {
+        return Ok(());
+    }
+    let armed = deps.cfg(ARMED_KEY)?.trim() == "1";
+    let git = Git::new(&root);
+    let started = submit::start(&submit::Call {
+        run: &deps.run_dir()?,
+        git: &git,
+        landing: &landing,
+        bead,
+        tip,
+        armed,
+        cutoff_secs: settings(deps)?.cutoff.as_secs(),
+        now: now_secs(),
+    });
+    match started {
+        submit::Started::Started => {
+            submit::run_session(deps, deps, &git, &landing, bead, tip, &now_secs)
+        }
+        submit::Started::Failed(e) => Err(e),
+        _ => Ok(()),
     }
 }

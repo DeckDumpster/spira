@@ -172,6 +172,23 @@ pub enum ImageCheck {
 
 /// The harness programs the pass runs as subprocesses (DESIGN.md §2.5).
 pub trait Tools {
+    /// Starts the test code reviewer's session for `bead`'s tip beside the gate run, when it is due.
+    fn review_start(&self, _repo: &str, _bead: &str, _tip: &str) {}
+    /// The review of `bead` at `tip`; None when it has none.
+    fn review_look(&self, _bead: &str, _tip: &str) -> Option<gate::test_review::record::Record> {
+        None
+    }
+    /// The review once it ends or `until` (unix seconds) passes, whichever is first.
+    fn review_wait(
+        &self,
+        bead: &str,
+        tip: &str,
+        _until: u64,
+    ) -> Option<gate::test_review::record::Record> {
+        self.review_look(bead, tip)
+    }
+    /// Ends a running review with no verdict, recording who ended it.
+    fn review_end(&self, _bead: &str, _tip: &str, _by: gate::test_review::record::EndedBy) {}
     /// The test registry's deny list in force now, as `test-registry deny-list` prints it.
     fn deny_list(&self) -> Result<String, String>;
     /// The host's pressure readings now: one `cpu|memory|io <psi line>` per line.
