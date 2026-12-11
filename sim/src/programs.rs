@@ -5,7 +5,7 @@ use std::collections::{BTreeMap, VecDeque};
 use std::path::Path;
 use std::sync::Mutex;
 
-use runtime::programs::{declared, Declaration, Message, Programs, Reply};
+use runtime::programs::{declared, Declaration, Message, Programs, Published, Reply};
 
 /// What the program does with the next message.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -26,6 +26,8 @@ struct State {
     running: bool,
     /// The facts answered from no script and no declared default.
     undeclared: Vec<String>,
+    /// What it says unasked, by the virtual time it says it.
+    publishing: VecDeque<(u64, Published)>,
 }
 
 /// One program, by name, answering from a script; an empty script answers the fact's default, or
@@ -35,6 +37,9 @@ pub struct ProgramDouble {
     fallback: String,
     defaults: BTreeMap<String, String>,
     effects: Vec<String>,
+    /// A resident program is running from the start, and once it has exited answers nothing until
+    /// [`ProgramDouble::restart`].
+    resident: bool,
     state: Mutex<State>,
 }
 
@@ -45,6 +50,7 @@ impl ProgramDouble {
             fallback: fallback.into(),
             defaults: BTreeMap::new(),
             effects: vec![],
+            resident: false,
             state: Mutex::default(),
         }
     }
@@ -54,7 +60,42 @@ impl ProgramDouble {
         let mut double = ProgramDouble::new(&declaration.program, "");
         double.defaults = declaration.default_answers.clone();
         double.effects = declaration.effects.clone();
+        if declaration.resident.is_some() {
+            double.resident = true;
+            *double.state() = State {
+                running: true,
+                started: 1,
+                ..State::default()
+            };
+        }
         double
+    }
+
+    /// Says `event` unasked at virtual time `at_ms`.
+    pub fn publishing(self, at_ms: u64, event: Published) -> Self {
+        let mut state = self.state();
+        let at = state
+            .publishing
+            .iter()
+            .take_while(|(t, _)| *t <= at_ms)
+            .count();
+        state.publishing.insert(at, (at_ms, event));
+        drop(state);
+        self
+    }
+
+    /// Starts a resident program that has exited.
+    pub fn restart(&self) {
+        let mut state = self.state();
+        if !state.running {
+            state.running = true;
+            state.started += 1;
+        }
+    }
+
+    /// Whether it is running.
+    pub fn running(&self) -> bool {
+        self.state().running
     }
 
     pub fn then(self, step: Step) -> Self {
@@ -106,6 +147,9 @@ impl Programs for ProgramDouble {
         if state.script.front() == Some(&Step::Withhold) {
             return Reply::Withheld;
         }
+        if self.resident && !state.running {
+            return Reply::Failed(format!("{} is not running", self.name));
+        }
         if !state.running {
             state.running = true;
             state.started += 1;
@@ -127,6 +171,27 @@ impl Programs for ProgramDouble {
                 })
             }
         }
+    }
+
+    fn published_at(&self) -> Option<u64> {
+        let state = self.state();
+        state
+            .running
+            .then(|| state.publishing.front().map(|(at, _)| *at))
+            .flatten()
+    }
+
+    fn take_published(&self, now_ms: u64) -> Vec<(u64, Published)> {
+        let mut state = self.state();
+        if !state.running {
+            return vec![];
+        }
+        let due = state
+            .publishing
+            .iter()
+            .take_while(|(at, _)| *at <= now_ms)
+            .count();
+        state.publishing.drain(..due).collect()
     }
 }
 
@@ -200,6 +265,20 @@ impl Programs for ShippedPrograms {
             Some(program) => program.ask(message),
             None => Reply::Failed(format!("no program {} is hosted", message.program)),
         }
+    }
+
+    fn published_at(&self) -> Option<u64> {
+        self.0.values().filter_map(Programs::published_at).min()
+    }
+
+    fn take_published(&self, now_ms: u64) -> Vec<(u64, Published)> {
+        let mut due: Vec<_> = self
+            .0
+            .values()
+            .flat_map(|p| p.take_published(now_ms))
+            .collect();
+        due.sort_by_key(|(at, _)| *at);
+        due
     }
 }
 

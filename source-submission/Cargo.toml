@@ -1,0 +1,48 @@
+[package]
+name = "source-submission"
+license.workspace = true
+version = "0.1.0"
+edition = "2021"
+publish = false
+autotests = false
+description = "source-submission — the source program that holds the SMTP submission listener: it delivers each accepted message into the mailboxes, publishes submission.accepted and submission.refused to the scheduler on the socket it was started with, and reloads its config when asked."
+
+[package.metadata.spira]
+test-bins = ["source-submission"]
+
+[lib]
+name = "source_submission"
+path = "src/lib.rs"
+
+[[bin]]
+name = "source-submission"
+path = "src/main.rs"
+test = false
+
+[[test]]
+name = "it"
+path = "tests/it/main.rs"
+required-features = ["integration"]
+
+[features]
+integration = ["mail/integration", "release/integration", "runtime/integration", "runtime-host/integration", "sim/integration", "spira-config/integration", "spira-otel/integration", "spira-submission/integration", "spira-test-id/integration", "task-kernel/integration", "testkit/integration"]
+
+[dependencies]
+mail = { path = "../mail" }
+runtime = { path = "../runtime" }
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", features = ["preserve_order"] }
+spira-config = { path = "../spira-config" }
+spira-otel = { path = "../spira-otel" }
+spira-submission = { path = "../spira-submission" }
+task-kernel = { path = "../task-kernel" }
+tokio = { version = "1", features = ["io-util", "macros", "net", "rt", "sync", "time"] }
+tokio-rustls = { version = "0.26", default-features = false, features = ["ring", "tls12"] }
+
+[dev-dependencies]
+libc = "0.2"
+release = { path = "../release" }
+runtime-host = { path = "../runtime-host" }
+sim = { path = "../sim" }
+spira-test-id = { path = "../spira-test-id" }
+testkit = { path = "../testkit" }

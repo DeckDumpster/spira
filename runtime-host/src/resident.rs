@@ -1,0 +1,345 @@
+//! A resident source program: one instance the scheduler keeps running, started again when it
+//! ends, that may publish events unasked as well as answer messages. Both travel its one socket;
+//! the scheduler alone decides where an event lands among its others, because the event is
+//! submitted on the host's channel like any source's.
+
+use std::collections::HashMap;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::mpsc as std_mpsc;
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use runtime::event::EventKind;
+use runtime::host::Submit;
+use runtime::programs::{Journaled, Published, Reply, Request, Response};
+use runtime::sources::{on_pool, Running, Source};
+use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+use tokio::net::unix::OwnedWriteHalf;
+use tokio::net::UnixStream;
+use tokio::sync::{mpsc, Mutex as AsyncMutex};
+use tokio::task::JoinSet;
+use tokio::time::{timeout, Instant};
+
+use crate::programs::{Child, Spawn, Stop};
+
+/// The wait before the first start again after the program ends, doubling to [`BACKOFF_CAP`] while
+/// it keeps ending.
+pub const BACKOFF_FIRST: Duration = Duration::from_secs(1);
+pub const BACKOFF_CAP: Duration = Duration::from_secs(30);
+
+/// How long the program is given to be seen to exit once its socket closed.
+const EXIT_GRACE: Duration = Duration::from_millis(500);
+/// How long a write to the program, or the journaling of its event, may take.
+const IO_BOUND: Duration = Duration::from_millis(runtime::programs::DEADLINE_MAX_MS);
+
+enum Live {
+    Up,
+    Down(Stop),
+}
+
+struct Call {
+    request: Request,
+    reply: std_mpsc::Sender<Result<String, String>>,
+}
+
+/// What the rest of the host sees of a resident program: whether it is up, and how to ask it.
+pub struct Handle {
+    program: String,
+    live: Mutex<Live>,
+    busy: Mutex<usize>,
+    calls: mpsc::UnboundedSender<Call>,
+    ids: AtomicU64,
+}
+
+fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+impl Handle {
+    /// Its state as the status document lists it.
+    pub fn state(&self) -> crate::programs::State {
+        match (&*lock(&self.live), *lock(&self.busy)) {
+            (_, n) if n > 0 => crate::programs::State::Running(n),
+            (Live::Down(stop), _) => crate::programs::State::Stopped(stop.clone()),
+            (Live::Up, _) => crate::programs::State::Waiting,
+        }
+    }
+
+    /// Sends `m` and waits for the program's reply under its deadline. A program that is not
+    /// running fails the message naming it.
+    pub fn ask(&self, m: &runtime::programs::Message) -> Reply {
+        if let Live::Down(stop) = &*lock(&self.live) {
+            return Reply::Failed(format!("{} is not running: {}", self.program, stop.how));
+        }
+        let (reply, answer) = std_mpsc::channel();
+        let call = Call {
+            request: Request {
+                id: self.ids.fetch_add(1, Ordering::Relaxed),
+                fact: m.fact.clone(),
+                input: m.input.clone(),
+                now_ms: m.now_ms,
+                deadline_ms: m.deadline_ms,
+            },
+            reply,
+        };
+        if self.calls.send(call).is_err() {
+            return Reply::Failed(format!("{} is not running: not hosted", self.program));
+        }
+        *lock(&self.busy) += 1;
+        // waits-on: the program's reply, or its end; cap the message's deadline
+        let got = answer.recv_timeout(Duration::from_millis(m.deadline_ms));
+        *lock(&self.busy) -= 1;
+        match got {
+            Ok(Ok(ok)) => Reply::Answered(ok),
+            Ok(Err(why)) => Reply::Failed(why),
+            Err(_) => Reply::Failed(format!(
+                "{} did not answer within {} ms (the deadline passed)",
+                self.program, m.deadline_ms
+            )),
+        }
+    }
+
+    fn up(&self) {
+        *lock(&self.live) = Live::Up;
+    }
+
+    fn down(&self, how: &str) {
+        *lock(&self.live) = Live::Down(Stop {
+            how: how.into(),
+            at_ms: crate::programs::now_ms(),
+        });
+    }
+}
+
+/// The source that keeps one program running and carries its events.
+pub struct Resident {
+    handle: Arc<Handle>,
+    spawn: Arc<dyn Spawn>,
+    start_fact: String,
+    calls: mpsc::UnboundedReceiver<Call>,
+    backoff: (Duration, Duration),
+}
+
+/// A resident program, as its handle and the source that supervises it.
+pub fn resident(
+    program: &str,
+    start_fact: &str,
+    spawn: Arc<dyn Spawn>,
+    backoff: (Duration, Duration),
+) -> (Arc<Handle>, Resident) {
+    let (calls_tx, calls) = mpsc::unbounded_channel();
+    let handle = Arc::new(Handle {
+        program: program.into(),
+        live: Mutex::new(Live::Up),
+        busy: Mutex::new(0),
+        calls: calls_tx,
+        ids: AtomicU64::new(1),
+    });
+    let source = Resident {
+        handle: handle.clone(),
+        spawn,
+        start_fact: start_fact.into(),
+        calls,
+        backoff,
+    };
+    (handle, source)
+}
+
+type Pending = Arc<Mutex<HashMap<u64, std_mpsc::Sender<Result<String, String>>>>>;
+
+impl Source for Resident {
+    fn name(&self) -> &str {
+        &self.handle.program
+    }
+
+    fn run(self: Box<Self>, tx: mpsc::Sender<Submit>) -> Running {
+        Box::pin(self.supervise(tx))
+    }
+}
+
+impl Resident {
+    async fn supervise(mut self, tx: mpsc::Sender<Submit>) {
+        let program = self.handle.program.clone();
+        let (first, cap) = self.backoff;
+        let mut wait = first;
+        let mut ended = false;
+        loop {
+            while ended {
+                let Ok(call) = self.calls.try_recv() else {
+                    break;
+                };
+                let _ = call.reply.send(Err(format!("{program} is not running")));
+            }
+            if tx.is_closed() {
+                return;
+            }
+            let began = Instant::now();
+            let how = match self.spawn.start(&program) {
+                Ok(started) => {
+                    self.handle.up();
+                    self.serve(started.socket, started.child, &tx).await
+                }
+                Err(why) => Some(format!("{program} could not be started: {why}")),
+            };
+            let Some(how) = how else { return };
+            ended = true;
+            self.handle.down(&how);
+            say(format!("spira-runtime: {program} ended: {how}")).await;
+            if began.elapsed() >= cap {
+                wait = first;
+            }
+            tokio::select! {
+                _ = tokio::time::sleep(wait) => {} // clock-safe: paces the restart of a program that ended, on the source's own task
+                _ = tx.closed() => return,
+            }
+            wait = (wait * 2).min(cap);
+        }
+    }
+
+    /// Serves one instance until it ends; how it ended, or `None` when the scheduler is stopping.
+    async fn serve(
+        &mut self,
+        socket: std::os::unix::net::UnixStream,
+        child: Box<dyn Child>,
+        tx: &mpsc::Sender<Submit>,
+    ) -> Option<String> {
+        let program = self.handle.program.clone();
+        let child = Arc::new(Mutex::new(Some(child)));
+        let ended = |why: String| {
+            let child = child.clone();
+            async move {
+                let status = on_pool(
+                    "resident stop",
+                    Arc::new(move || {
+                        lock(&child)
+                            .take()
+                            .map_or_else(|| "gone".into(), |mut c| c.stop(EXIT_GRACE))
+                    }),
+                )
+                .await
+                .unwrap_or_default();
+                Some(format!("{program} {why}: {status}"))
+            }
+        };
+        let stream = socket
+            .set_nonblocking(true)
+            .and_then(|()| UnixStream::from_std(socket));
+        let Ok(stream) = stream else {
+            return ended("socket unusable".into()).await;
+        };
+        let (read, write) = stream.into_split();
+        let write = Arc::new(AsyncMutex::new(write));
+        let pending: Pending = Arc::default();
+        let mut lines = BufReader::new(read).lines();
+        let mut events = JoinSet::new();
+        let first = Call {
+            request: Request {
+                id: 0,
+                fact: self.start_fact.clone(),
+                input: String::new(),
+                now_ms: crate::programs::now_ms(),
+                deadline_ms: IO_BOUND.as_millis() as u64,
+            },
+            reply: std_mpsc::channel().0,
+        };
+        if !send(&write, &pending, first).await {
+            return ended("exited".into()).await;
+        }
+        let why = loop {
+            tokio::select! {
+                _ = tx.closed() => return None,
+                line = lines.next_line() => match line {
+                    Ok(Some(line)) => {
+                        if let Ok(r) = serde_json::from_str::<Response>(&line) {
+                            let sent = lock(&pending).remove(&r.id);
+                            if let Some(sent) = sent {
+                                let _ = sent.send(match (r.ok, r.err) {
+                                    (Some(ok), _) => Ok(ok),
+                                    (None, err) => Err(format!("{}: {}", self.handle.program, err.unwrap_or_default())),
+                                });
+                            }
+                        } else if let Ok(p) = serde_json::from_str::<PublishedLine>(&line) {
+                            events.spawn(journal(p.published, tx.clone(), write.clone()));
+                        }
+                    }
+                    _ => break "exited",
+                },
+                Some(call) = self.calls.recv() => {
+                    if !send(&write, &pending, call).await {
+                        break "exited";
+                    }
+                }
+                Some(_) = events.join_next(), if !events.is_empty() => {}
+            }
+        };
+        let gone = format!("{} exited", self.handle.program);
+        for (_, sent) in lock(&pending).drain() {
+            let _ = sent.send(Err(gone.clone()));
+        }
+        events.abort_all();
+        ended(why.into()).await
+    }
+}
+
+#[derive(serde::Deserialize)]
+struct PublishedLine {
+    published: Published,
+}
+
+/// Writes `call`'s request, remembering who hears the reply; `false` when the program cannot be written to.
+async fn send(write: &Arc<AsyncMutex<OwnedWriteHalf>>, pending: &Pending, call: Call) -> bool {
+    let Ok(line) = serde_json::to_string(&call.request) else {
+        let _ = call.reply.send(Err("the message cannot be written".into()));
+        return true;
+    };
+    lock(pending).insert(call.request.id, call.reply);
+    let wrote = timeout(IO_BOUND, async {
+        let mut w = write.lock().await;
+        w.write_all(format!("{line}\n").as_bytes()).await?;
+        w.flush().await
+    })
+    .await;
+    matches!(wrote, Ok(Ok(())))
+}
+
+/// Submits one event of the program's and, when it waits, tells it whether it was journaled.
+async fn journal(p: Published, tx: mpsc::Sender<Submit>, write: Arc<AsyncMutex<OwnedWriteHalf>>) {
+    let kind = EventKind::new(&p.tag, &p.body);
+    let (submit, heard) = if p.wait {
+        let (s, rx) = Submit::with_reply(&p.id, &p.stream, kind);
+        (s, Some(rx))
+    } else {
+        (Submit::new(&p.id, &p.stream, kind), None)
+    };
+    let sent = tx.send(submit).await;
+    let Some(heard) = heard else { return };
+    let err = match sent {
+        Err(_) => Some("the scheduler is not taking submissions".to_string()),
+        Ok(()) => match timeout(IO_BOUND, heard).await {
+            Ok(Ok(Ok(()))) => None,
+            Ok(Ok(Err(e))) => Some(e),
+            Ok(Err(_)) => Some("the scheduler dropped the submission".into()),
+            Err(_) => Some("the scheduler did not journal the submission in time".into()),
+        },
+    };
+    let Ok(line) = serde_json::to_string(&Journaled {
+        event: p.event,
+        err,
+    }) else {
+        return;
+    };
+    let _ = timeout(IO_BOUND, async {
+        let mut w = write.lock().await;
+        w.write_all(format!("{line}\n").as_bytes()).await?;
+        w.flush().await
+    })
+    .await;
+}
+
+async fn say(line: String) {
+    let _ = on_pool(
+        "source",
+        Arc::new(move || eprintln!("{}", crate::stamped(&line))),
+    )
+    .await;
+}

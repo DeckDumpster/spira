@@ -1,0 +1,7 @@
+{
+  "program": "source-submission",
+  "resident": "listen",
+  "effects": [
+    "submission-provision.unit_restart"
+  ]
+}

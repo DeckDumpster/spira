@@ -15,6 +15,7 @@ pub mod notify;
 pub mod pr_topics;
 pub mod programs;
 pub mod repin;
+pub mod resident;
 pub mod resident_topics;
 pub mod settings;
 pub mod sink;
@@ -30,6 +31,8 @@ pub use settings::{HostSettings, Pinned};
 pub fn stamped(line: &str) -> String {
     format!(
         "{} {line}",
-        task_kernel::time::iso8601(runtime::ports::Clock::now_ms(&runtime::ports::WallClock) / 1000)
+        task_kernel::time::iso8601(
+            runtime::ports::Clock::now_ms(&runtime::ports::WallClock) / 1000
+        )
     )
 }

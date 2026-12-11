@@ -905,6 +905,11 @@ impl VirtualDriver {
                 due.extend(x.take_due(now));
             }
         }
+        if let Some(programs) = &self.programs {
+            due.extend(programs.take_published(now).into_iter().map(|(_, p)| {
+                Submit::new(&p.id, &p.stream, crate::EventKind::new(&p.tag, &p.body))
+            }));
+        }
         for s in due {
             accept(&mut self.engine, s)?;
         }
@@ -924,6 +929,7 @@ impl VirtualDriver {
         let next = [
             self.engine.next_timer_at(),
             sources::next_at(&mut self.sources),
+            self.programs.as_deref().and_then(|p| p.published_at()),
         ]
         .into_iter()
         .flatten()
