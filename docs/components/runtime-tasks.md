@@ -21,7 +21,7 @@ the task without running it:
 
 - **`boot`:** The tick a cause wakes the task with: an id, the task's stream, and the tick kind. The first one after a start carries the boot body. Starting the process runs none.
 
-- **`cadence_ms`:** The least time between two ticks. For a calendar task it is the first elapse.
+- **`cadence_ms`:** The least time between two ticks.
 
 - **`topics`:** MQTT filters (`+`, `#`). A message on a topic one selects runs the task, which reads it from `Ctx::delivered`. A run carries the newest payload of each topic heard since the last run, not each message, so a declared topic states what stands (a retained value), never one-shot events.
 
@@ -72,9 +72,6 @@ A handler is pure. It receives one event and a projection of its own stream, and
 - **Machine.** The same, plus long legs that run as transient units. The task starts a unit with the
   shared `unit.start` effect and the leg ends when the `unit.ran` source reports the unit's exit. The carry
   names the phase, and every move is checked against the task's transition table.
-- **Calendar.** The tick is the next elapse of a calendar expression (`runtime::calendar`), optionally with
-  a seeded jitter. Timers live in memory, so the carry records the last fire and the first tick after a start fires one
-  catch-up pass when a slot was missed across a restart.
 - **Source-driven.** No timer of its own: the task hears an event that a **source** submits.
 
 The shared plumbing lives in `task-kernel`: `akit.rs`, `kit.rs` and its `hosted!` macro, `pattern.rs` and `flow.rs`.
@@ -84,8 +81,6 @@ The shared plumbing lives in `task-kernel`: `akit.rs`, `kit.rs` and its `hosted!
 - **Start:** Nothing runs because the process started. A row runs when a cause delivers: a retained topic, its files (each delivered once at start), the store views' first load, a unit's end, its period, or a restored `Due`.
 
 - **Interval:** The handler arms `Command::Timer` one cadence ahead. One timer is pending per (stream, tag); arming again replaces it.
-
-- **Calendar:** The cadence key holds a calendar expression; the handler arms the next elapse.
 
 - **Store change:** `reads: Reads::Only(prefixes)` registers a `runtime::Wake` with `polls: false`: the task runs when the `store.changed` source reports a change under a prefix, or at a time it asked for with `Command::Due`, and otherwise does not poll. `Reads::Polled(prefixes)` wakes it early on a change, at most once per cadence, and keeps its own timer. `Reads::None` and `Reads::Undeclarable(reason)` register no wake.
 

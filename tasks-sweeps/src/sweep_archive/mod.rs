@@ -127,11 +127,9 @@ pub const SPEC: Spec = Spec {
     probe: OBSERVE,
     probe_deadline_ms: 60_000,
     cadence_key: CADENCE_KEY,
-    calendar: false,
     effects: EFFECTS,
     keys: KEYS,
     probe_input_key: None,
-    jitter_key: None,
 };
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -1875,7 +1873,6 @@ const ROW_PARTS: &[runtime::rows::Part] = &[
 
 task_kernel::hosted!(
     SweepArchive,
-    catch_up = task_kernel::kit::no_catch_up,
     extra = {
         fn persisted(carry: &Carry) -> Carry {
             Carry {

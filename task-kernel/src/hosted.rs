@@ -4,33 +4,24 @@
 #[macro_export]
 macro_rules! hosted {
     ($ty:ident) => {
-        $crate::hosted!($ty, catch_up = $crate::kit::no_catch_up);
+        $crate::hosted!($ty, off_journal = false, failure = $crate::kit::plain_failure);
     };
     ($ty:ident, off_journal) => {
-        $crate::hosted!($ty, catch_up = $crate::kit::no_catch_up, off_journal = true);
+        $crate::hosted!($ty, off_journal = true, failure = $crate::kit::plain_failure);
     };
-    ($ty:ident, catch_up = $catch_up:path) => {
-        $crate::hosted!($ty, catch_up = $catch_up, off_journal = false);
+    ($ty:ident, failure = $failure:path) => {
+        $crate::hosted!($ty, off_journal = false, failure = $failure);
     };
-    ($ty:ident, catch_up = $catch_up:path, off_journal = $off:expr) => {
-        $crate::hosted!($ty, catch_up = $catch_up, off_journal = $off, failure = $crate::kit::plain_failure);
+    ($ty:ident, failure = $failure:path, extra = { $($extra:item)* }) => {
+        $crate::hosted!($ty, off_journal = false, failure = $failure, extra = { $($extra)* });
     };
-    ($ty:ident, catch_up = $catch_up:path, failure = $failure:path) => {
-        $crate::hosted!($ty, catch_up = $catch_up, off_journal = false, failure = $failure);
-    };
-    ($ty:ident, catch_up = $catch_up:path, failure = $failure:path, extra = { $($extra:item)* }) => {
-        $crate::hosted!($ty, catch_up = $catch_up, off_journal = false, failure = $failure, extra = { $($extra)* });
-    };
-    ($ty:ident, catch_up = $catch_up:path, extra = { $($extra:item)* }) => {
-        $crate::hosted!($ty, catch_up = $catch_up, off_journal = false, failure = $crate::kit::plain_failure, extra = { $($extra)* });
+    ($ty:ident, extra = { $($extra:item)* }) => {
+        $crate::hosted!($ty, off_journal = false, failure = $crate::kit::plain_failure, extra = { $($extra)* });
     };
     ($ty:ident, off_journal, extra = { $($extra:item)* }) => {
-        $crate::hosted!($ty, catch_up = $crate::kit::no_catch_up, off_journal = true, failure = $crate::kit::plain_failure, extra = { $($extra)* });
+        $crate::hosted!($ty, off_journal = true, failure = $crate::kit::plain_failure, extra = { $($extra)* });
     };
-    ($ty:ident, extra = { $($extra:item)* }, failure = $failure:path) => {
-        $crate::hosted!($ty, catch_up = $crate::kit::no_catch_up, off_journal = false, failure = $failure, extra = { $($extra)* });
-    };
-    ($ty:ident, catch_up = $catch_up:path, off_journal = $off:expr, failure = $failure:path $(, extra = { $($extra:item)* })?) => {
+    ($ty:ident, off_journal = $off:expr, failure = $failure:path $(, extra = { $($extra:item)* })?) => {
         impl $crate::kit::Stub for $ty {
             type Snapshot = Snapshot;
             type Carry = Carry;
@@ -40,7 +31,7 @@ macro_rules! hosted {
 
             fn from_cfg(get: &dyn Fn(&str) -> Result<String, String>) -> Result<Self, String> {
                 let cfg = $crate::kit::configure(KEYS, get)?;
-                Ok($ty { cadence: $crate::kit::cadence(&cfg, CADENCE_KEY, SPEC.calendar, SPEC.jitter_key)?, cfg })
+                Ok($ty { cadence: $crate::kit::cadence(&cfg, CADENCE_KEY)?, cfg })
             }
 
             fn cadence(&self) -> &$crate::kit::Cadence {
@@ -53,10 +44,6 @@ macro_rules! hosted {
 
             fn decide(cfg: &$crate::kit::Cfg, carry: &Carry, input: &$crate::kit::Input<Snapshot>, now_ms: u64) -> $crate::kit::Decision<Carry> {
                 decide(cfg, carry, input, now_ms)
-            }
-
-            fn catch_up(carry: &Carry, now_ms: u64, cadence: &$crate::kit::Cadence) -> Option<String> {
-                $catch_up(carry, now_ms, cadence)
             }
 
             fn failure_body(request: &runtime::event::EffectSpec, body: &str) -> String {

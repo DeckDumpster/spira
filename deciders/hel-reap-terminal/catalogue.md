@@ -1,6 +1,6 @@
 ### `hel.reap_terminal` (c)
 
-**Trigger:** Calendar `SPIRA_RUNTIME_HEL_REAP_TERMINAL_CALENDAR` with jitter; one catch-up pass
+**Trigger:** Changes to its watched rows and worktree root, and the age deadline of its oldest unheld entry; never closer than `SPIRA_RUNTIME_HEL_REAP_TERMINAL_SECS`
 
 **Reads:** Worktrees and scratch entries of beads whose row is terminal
 

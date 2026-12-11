@@ -10,7 +10,7 @@ use runtime::taskrig::TaskRig;
 use runtime_host::facts::{StoreFacts, FETCH_BOUND};
 use testkit::lc_store::LcStore;
 
-use super::registration_with_boot;
+use super::{declared_wake, registration_with_boot, Pins};
 
 const DECLARATION: &str = include_str!("../task.toml");
 const ROW: &str = include_str!("../row.toml");
@@ -25,8 +25,7 @@ fn rig(
         DECLARATION,
         ROW,
         &[
-            ("SPIRA_RUNTIME_HEL_REAP_TERMINAL_CALENDAR", "*-*-* *:20:00"),
-            ("SPIRA_RUNTIME_HEL_REAP_TERMINAL_JITTER_SECS", "60"),
+            ("SPIRA_RUNTIME_HEL_REAP_TERMINAL_SECS", "1200"),
             ("SPIRA_SCRATCH_MAX_AGE_HOURS", "48"),
             ("SPIRA_RUN", "elsewhere"),
             ("SPIRA_REAPLOG", "elsewhere/reap.log"),
@@ -96,4 +95,21 @@ fn a_state_local_main_journaled_mid_pass_is_what_the_first_turn_acts_on() {
     let last: serde_json::Value = serde_json::from_str(states(&rig).last().expect("a state")).unwrap();
     assert_eq!(last["last_fired"], 7, "{last}");
     assert_eq!(last["open"], serde_json::json!([]), "{last}");
+}
+
+#[test_id(twjy2si)]
+#[test]
+fn the_registered_row_keeps_at_least_the_seconds_key_between_two_turns() {
+    let declared = task_declaration::parse(DECLARATION).expect("the declaration parses");
+    let run = testkit::TempDir::new("hel-reap-terminal-gap");
+    let keys: Vec<(&str, &str)> = declared
+        .keys
+        .iter()
+        .map(|k| match k.as_str() {
+            "SPIRA_RUNTIME_HEL_REAP_TERMINAL_SECS" => (k.as_str(), "777"),
+            _ => (k.as_str(), "48"),
+        })
+        .collect();
+    let wake = declared_wake::<Decide>(&declared, &Pins::of(&keys, run.path()));
+    assert_eq!(wake.min_gap_ms, 777_000);
 }

@@ -17,12 +17,12 @@ The library composes these alarm lines:
 | `PERF UNRUNNABLE <name>: <error> (after <ms>ms; phases ...)` | The probe could not be started, exited non-zero, or gave no answer within the deadline. |
 | `PERF TIMEOUT <name> timed out at <ms>ms twice in a row (limit <L>ms); top callers: ...` | Produced only when the caller marks a timing as timed out, which the scheduler task does. |
 
-Config keys: `SPIRA_READ_WATCH_BUDGET_MS`, `SPIRA_READ_WATCH_INTERVAL`, `SPIRA_READ_WATCH_REMIND`.
+Config keys: `SPIRA_READ_WATCH_BUDGET_MS`, `SPIRA_READ_WATCH_REMIND`.
 
 The probes file has one probe per line, `<name><TAB><command>`; blank lines and lines starting `#` are
 skipped. The shipped list is `spira/perf-probes`.
 
-Library: `Probe`, `parse_probes`, `Settings`, `Health`, `Timing`, `Pass`, `due`, `settle`, `alarms`,
+Library: `Probe`, `parse_probes`, `Settings`, `Health`, `Timing`, `Pass`, `settle`, `alarms`,
 `slow_samples`, `caller_counts`, `top_callers`, `alarm_key`, `alarm_probe`, `push_timings`.
 
 Under the scheduler, each standing alarm is held as a retained value on `watch/perf-watch/<probe>`. Probe
@@ -36,7 +36,7 @@ None of its own. The scheduler task keeps the health record as its carried state
 
 ## How it works
 
-`due` skips a pass when the health record's `pass` time is younger than the interval. The task runs the
+The task runs the
 probes and reads the stats; a probe that honours the environment variable named by
 `spira_otel::metrics::process::PHASES_ENV` reports named phases on stderr, and `breakdown` adds the unclaimed remainder
 and names the slowest phase in words.
@@ -62,5 +62,5 @@ alarm prints.
 
 ## How it is tested
 
-Unit tests in `src/lib.rs` run `due`, `settle` and `alarms` over hand-built timings and stats output. `tests/no_fork_edges.rs` (feature `integration`) scans for unmarked launches of harness programs.
+Unit tests in `src/lib.rs` run `settle` and `alarms` over hand-built timings and stats output. `tests/no_fork_edges.rs` (feature `integration`) scans for unmarked launches of harness programs.
 The task has no test of its own beyond the library's.

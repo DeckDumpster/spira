@@ -118,11 +118,9 @@ pub const SPEC: Spec = Spec {
     probe: OBSERVE,
     probe_deadline_ms: 10_000,
     cadence_key: CADENCE_KEY,
-    calendar: false,
     effects: EFFECTS,
     keys: KEYS,
     probe_input_key: Some(MAILBOX_KEY),
-    jitter_key: None,
 };
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -430,7 +428,6 @@ const ROW_PARTS: &[runtime::rows::Part] = &[runtime::rows::Part::Field("phase")]
 
 task_kernel::hosted!(
     MailTidy,
-    catch_up = task_kernel::kit::no_catch_up,
     extra = {
         fn due_after(cfg: &Cfg, _carry: &Carry, snapshot: &Snapshot, now_ms: u64) -> Option<u64> {
             due(cfg, snapshot, now_ms)

@@ -8,11 +8,10 @@ const NOW: u64 = 1_700_000_000_000;
 const HOUR: u64 = 3_600;
 const MAX_AGE_H: u64 = 24;
 
-fn values(calendar: &str, jitter: &str, max_age: &str) -> Values {
+fn values(secs: &str, max_age: &str) -> Values {
     Values::of(KEYS.iter().map(|k| {
         let v = match *k {
-            CALENDAR_KEY => calendar,
-            JITTER_KEY => jitter,
+            CADENCE_KEY => secs,
             MAX_AGE_KEY => max_age,
             _ => "x",
         };
@@ -21,7 +20,7 @@ fn values(calendar: &str, jitter: &str, max_age: &str) -> Values {
 }
 
 fn config() -> Config {
-    Decide::configure(&values("*-*-* *:20:00", "120", "24")).unwrap()
+    Decide::configure(&values("1200", "24")).unwrap()
 }
 
 fn facts(live: &[&str], rows: &[(&str, &str)]) -> Facts {
@@ -144,7 +143,7 @@ fn listed(carried: &Carry, body: String) -> Decision<Carry> {
 
 #[test_id(t2p8wn8)]
 #[test]
-fn a_wake_asks_for_the_listing_and_arms_the_next_slot_of_the_calendar_inside_its_jitter() {
+fn a_wake_asks_for_the_listing_and_arms_no_wake_of_its_own() {
     let d = turn(&Carry::default(), Event::Woke, Ok(&facts(&["sp-a"], &[])));
     let [Effect::Probe(p)] = &d.effects[..] else {
         panic!("{:?}", d.effects)
@@ -154,32 +153,19 @@ fn a_wake_asks_for_the_listing_and_arms_the_next_slot_of_the_calendar_inside_its
         serde_json::from_str::<ObserveIn>(&p.input).unwrap().rows,
         None
     );
-    let slot = config().calendar.next_after(NOW);
-    let wake = d.next_wake_ms.expect("the next slot is armed");
-    assert!((slot..slot + 120_000).contains(&wake), "{wake} for {slot}");
+    assert_eq!(d.next_wake_ms, None);
     assert_eq!(d.carry, Carry::default());
-    let again = turn(&Carry::default(), Event::Woke, Ok(&facts(&[], &[])));
-    assert_eq!(
-        again.next_wake_ms, d.next_wake_ms,
-        "a slot is armed at one time however often"
-    );
 }
 
 #[test_id(th08veb)]
 #[test]
-fn a_calendar_with_no_jitter_fires_on_its_slot_and_one_that_is_not_a_calendar_refuses_the_decider()
-{
-    let exact = Decide::configure(&values("*-*-* *:20:00", "0", "24")).unwrap();
-    let d = turn_with(&exact, &Carry::default(), Event::Woke, Ok(&facts(&[], &[])));
-    assert_eq!(d.next_wake_ms, Some(exact.calendar.next_after(NOW)));
-    for bad in [
-        ("monthly", "0"),
-        ("*-*-* *:20:00", "x"),
-        ("*-*-* *:20:00", "-1"),
-    ] {
-        let why = Decide::configure(&values(bad.0, bad.1, "24")).unwrap_err();
+fn the_min_gap_is_the_seconds_key_and_a_value_that_is_not_a_positive_number_refuses_the_decider() {
+    let config = Decide::configure(&values("777", "24")).unwrap();
+    assert_eq!(Decide::min_gap_ms(&config), 777_000);
+    for bad in ["0", "x", "-1", "*-*-* *:20:00"] {
+        let why = Decide::configure(&values(bad, "24")).unwrap_err();
         assert!(
-            why.contains("SPIRA_RUNTIME_HEL_REAP_TERMINAL"),
+            why.contains("SPIRA_RUNTIME_HEL_REAP_TERMINAL_SECS"),
             "{bad:?}: {why}"
         );
     }
@@ -385,7 +371,7 @@ fn a_scan_arriving_in_a_reaping_pass_ends_that_pass_and_acts_on_nothing() {
 #[test]
 fn a_scratch_age_that_is_not_a_whole_number_of_hours_refuses_the_scan() {
     for bad in ["x", "", "-1"] {
-        let config = Decide::configure(&values("*-*-* *:20:00", "0", bad)).unwrap();
+        let config = Decide::configure(&values("1200", bad)).unwrap();
         assert!(
             config
                 .max_age
@@ -539,9 +525,7 @@ fn a_listing_or_scan_that_failed_or_is_not_one_changes_nothing() {
 
 #[test_id(tc8lcb3)]
 #[test]
-fn the_next_wake_is_the_slot_or_the_soonest_moment_a_kept_entry_stops_being_kept() {
-    let slot = config().calendar.next_after(NOW);
-    let slot = slot..slot + 120_000;
+fn the_next_wake_is_the_soonest_moment_a_kept_entry_stops_being_kept_and_none_when_none_is() {
     let rows: BTreeMap<String, String> = [("live".to_string(), "WORKING".to_string())].into();
     let snap = |entries| Snapshot { entries };
     let ageing = snap(vec![
@@ -556,12 +540,12 @@ fn the_next_wake_is_the_slot_or_the_soonest_moment_a_kept_entry_stops_being_kept
         &[("live", "WORKING")],
         vec![entry("live", None, 0)],
     );
-    assert!(slot.contains(&quiet.next_wake_ms.unwrap()));
+    assert_eq!(quiet.next_wake_ms, None);
     let mut held = entry("h", None, 0);
     held.held = Some("a live holder record".into());
     assert_eq!(
         due(&config(), &snap(vec![held]), &BTreeMap::new(), NOW),
-        Some(NOW + config().calendar.next_after(0))
+        Some(NOW + 1_200_000)
     );
     assert_eq!(
         due(

@@ -4,14 +4,9 @@
 //!
 //! ## Tick
 //!
-//! - **Calendar:** `OnCalendar=*-*-* 04:20:00`, `AccuracySec=5min`, `Persistent=true`, no
-//!   `RandomizedDelaySec` (unit file). Under S8, `next_after(now)` on the `runtime::calendar`
-//!   parser.
-//! - **Catch-up:** an overdue tick fires **once** (systemd `Persistent=true` semantics today).
-//!   `last_fired` is carried in an emitted `sweep.tsd.state` event, since `Command::Timer` is
-//!   memory-only (`runtime/src/event.rs:290-300`); at boot, `next_after(last_fired) <= now` fires
-//!   one tick immediately.
-//! - **Wakes:** none. **Single-flight:** a tick with a prune in flight re-arms and does nothing.
+//! - **Cadence:** none. The row has no period: it runs on a change under `run/tsd` and at the
+//!   deadline `due` arms, and two runs are never closer than `SPIRA_RUNTIME_SWEEP_TSD_SECS`.
+//! - **Single-flight:** an observe with a prune in flight does nothing.
 //! - **Guard:** none. The unit has no `ExecStartPre=world guard`; retention runs while the world
 //!   is halted. Kept.
 //!
@@ -95,8 +90,7 @@ pub const OBSERVE: &str = "sweep.tsd.observe";
 pub const PRUNE: &str = "sweep.tsd.prune";
 pub const EFFECTS: &[&str] = &[OBSERVE, PRUNE];
 
-/// `OnCalendar=*-*-* 04:20:00`, no jitter.
-pub const CADENCE_KEY: &str = "SPIRA_RUNTIME_SWEEP_TSD_CALENDAR";
+pub const CADENCE_KEY: &str = "SPIRA_RUNTIME_SWEEP_TSD_SECS";
 pub const KEEP_DAYS_KEY: &str = "SPIRA_TSD_KEEP_DAYS";
 pub const BY_FAMILY_KEY: &str = "SPIRA_TSD_KEEP_DAYS_BY_FAMILY";
 pub const KEYS: &[&str] = &[CADENCE_KEY, "SPIRA_RUN", KEEP_DAYS_KEY, BY_FAMILY_KEY];
@@ -109,11 +103,9 @@ pub const SPEC: Spec = Spec {
     probe: OBSERVE,
     probe_deadline_ms: 10_000,
     cadence_key: CADENCE_KEY,
-    calendar: true,
     effects: EFFECTS,
     keys: KEYS,
     probe_input_key: None,
-    jitter_key: None,
 };
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -336,7 +328,6 @@ const ROW_PARTS: &[runtime::rows::Part] = &[
 
 task_kernel::hosted!(
     SweepTsd,
-    catch_up = task_kernel::kit::catch_up_always,
     extra = {
         fn due_after(_cfg: &Cfg, _carry: &Carry, snapshot: &Snapshot, now_ms: u64) -> Option<u64> {
             due(snapshot, now_ms)
@@ -599,11 +590,20 @@ mod tests {
         let idle = serde_json::to_string(&Snapshot::default()).unwrap();
         task_kernel::kit::testing::t2_silent::<SweepTsd>(
             &[
-                (CADENCE_KEY, "*-*-* 04:20:00"),
+                (CADENCE_KEY, "15600"),
                 (KEEP_DAYS_KEY, "30"),
                 (BY_FAMILY_KEY, ""),
             ],
             &idle,
         );
+    }
+
+    #[test_id(t7rwk2m)]
+    #[test]
+    fn the_registered_row_keeps_at_least_the_seconds_key_between_two_runs() {
+        let settings = crate::tests::pins(KEYS, &[(CADENCE_KEY, "777")]);
+        let row = &Row::<crate::tests::Pins, crate::tests::Nowhere>::TASK;
+        assert!(row.period.is_none());
+        assert_eq!((row.cadence_ms)(&settings), 777_000);
     }
 }

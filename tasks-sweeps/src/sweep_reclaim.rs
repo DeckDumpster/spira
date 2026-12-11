@@ -147,11 +147,9 @@ pub const SPEC: Spec = Spec {
     probe: OBSERVE,
     probe_deadline_ms: 120_000,
     cadence_key: CADENCE_KEY,
-    calendar: false,
     effects: EFFECTS,
     keys: KEYS,
     probe_input_key: None,
-    jitter_key: None,
 };
 
 /// `Reclaim`, or why a candidate is skipped (`judge`).
@@ -763,7 +761,6 @@ const ROW_PARTS: &[runtime::rows::Part] = &[
 
 task_kernel::hosted!(
     SweepReclaim,
-    catch_up = task_kernel::kit::no_catch_up,
     extra = {
         fn due_after(cfg: &Cfg, _carry: &Carry, snapshot: &Snapshot, now_ms: u64) -> Option<u64> {
             tmp_due(cfg, snapshot, now_ms)

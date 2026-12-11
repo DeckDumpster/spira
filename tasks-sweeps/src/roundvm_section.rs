@@ -41,11 +41,9 @@ pub const SPEC: Spec = Spec {
     probe: OBSERVE,
     probe_deadline_ms: 10_000,
     cadence_key: "",
-    calendar: false,
     effects: EFFECTS,
     keys: KEYS,
     probe_input_key: None,
-    jitter_key: None,
 };
 
 pub type Snapshot = Reading;
@@ -157,10 +155,6 @@ impl Stub for RoundvmSection {
 
     fn decide(cfg: &Cfg, carry: &Carry, input: &Input<Snapshot>, now_ms: u64) -> Decision<Carry> {
         decide(cfg, carry, input, now_ms)
-    }
-
-    fn catch_up(_: &Carry, _: u64, _: &Cadence) -> Option<String> {
-        None
     }
 
     fn due_after(_: &Cfg, _: &Carry, reading: &Reading, now_ms: u64) -> Option<u64> {

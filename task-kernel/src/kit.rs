@@ -3,7 +3,6 @@
 
 use std::collections::BTreeMap;
 
-use runtime::calendar::Calendar;
 use runtime::event::*;
 use runtime::units::{UnitRan, UNIT_RAN};
 use serde::de::DeserializeOwned;
@@ -37,9 +36,8 @@ fn published<C: Serialize>(carry: &C) -> Published {
 /// A task's configured values, by key: every key of its row, read once at build.
 pub type Cfg = BTreeMap<String, String>;
 
-/// The body of a boot tick. A calendar task's boot tick arms its first elapse and runs
-/// nothing unless `catch_up` resumes a pass; any other task's runs the pass unless
-/// `resume_at` defers it. Every other tick (body [`FIRE`]) runs the pass. A calendar pass is stamped by `Input::Fire` when it starts.
+/// The body of a boot tick: it runs the pass unless `resume_at` defers it. Every other tick
+/// (body [`FIRE`]) runs the pass.
 pub const BOOT: &str = "boot";
 pub const FIRE: &str = "";
 
@@ -59,42 +57,18 @@ pub const fn interests(tick: EventKindTag) -> [EventKindTag; 5] {
 pub enum Cadence {
     /// A monotonic interval: the next tick is a period after this one.
     Every(u64),
-    /// An `OnCalendar` spec (S8): the next tick is the next elapse.
-    /// The jitter bound in ms: each fire lands in `[elapse, elapse + bound)`; 0 is exact.
-    Calendar(Calendar, u64),
 }
 
 impl Cadence {
     pub fn next(&self, now_ms: u64) -> u64 {
         match self {
             Cadence::Every(ms) => now_ms + ms,
-            Cadence::Calendar(c, _) => c.next_after(now_ms),
         }
     }
 
-    /// What the boot tick at virtual 0 arms: the period, or for a calendar the first
-    /// elapse after the epoch. The row's `cadence_ms` is this.
+    /// What the boot tick at virtual 0 arms. The row's `cadence_ms` is this.
     pub fn first_ms(&self) -> u64 {
         self.next(0)
-    }
-
-    pub fn is_calendar(&self) -> bool {
-        matches!(self, Cadence::Calendar(..))
-    }
-
-    pub fn jitter_ms(&self) -> u64 {
-        match self {
-            Cadence::Calendar(_, bound) => *bound,
-            Cadence::Every(_) => 0,
-        }
-    }
-
-    /// When a tick armed after `now_ms` fires: [`Cadence::next`] plus a seeded draw below the jitter bound.
-    pub fn fire_at(&self, now_ms: u64, ctx: &Ctx) -> u64 {
-        match self {
-            Cadence::Calendar(_, bound) if *bound > 0 => self.next(now_ms) + ctx.rand_u64() % bound,
-            _ => self.next(now_ms),
-        }
     }
 }
 
@@ -109,17 +83,14 @@ pub struct Spec {
     /// read it makes.
     pub probe: &'static str,
     pub probe_deadline_ms: u64,
-    /// The key holding the interval in seconds, or the `OnCalendar` spec.
+    /// The key holding the interval in seconds.
     pub cadence_key: &'static str,
-    pub calendar: bool,
     /// Every effect and probe name the task may ask for.
     pub effects: &'static [&'static str],
     /// Every config key building the task reads.
     pub keys: &'static [&'static str],
     /// The key whose value is the observe probe's input, for a task with one; most send none.
     pub probe_input_key: Option<&'static str>,
-    /// The key holding a calendar task's jitter in seconds; `None` fires exactly on the slot.
-    pub jitter_key: Option<&'static str>,
 }
 
 /// What `decide` is handed.
@@ -206,11 +177,7 @@ pub trait Stub: Handler + Sized + 'static {
         input: &Input<Self::Snapshot>,
         now_ms: u64,
     ) -> Decision<Self::Carry>;
-    /// A calendar task's boot tick: the probe input to observe at once because a restart
-    /// lost a slot or a pass, or `None`. The timer that held the slot lives in memory only.
-    /// A resumed pass is stamped by `Input::Fire`, as a slot's is.
-    fn catch_up(carry: &Self::Carry, now_ms: u64, cadence: &Cadence) -> Option<String>;
-    /// A non-calendar task's boot tick: when its pass is next due, or `None` to run it now.
+    /// A task's boot tick: when its pass is next due, or `None` to run it now.
     fn resume_at(_carry: &Self::Carry, _cadence: &Cadence, _now_ms: u64) -> Option<u64> {
         None
     }
@@ -292,36 +259,11 @@ pub fn configure(
         .collect()
 }
 
-/// The cadence from `cfg[key]`: positive seconds, or an `OnCalendar` spec.
-pub fn cadence(
-    cfg: &Cfg,
-    key: &str,
-    calendar: bool,
-    jitter_key: Option<&str>,
-) -> Result<Cadence, String> {
+/// The cadence from `cfg[key]`: positive seconds.
+pub fn cadence(cfg: &Cfg, key: &str) -> Result<Cadence, String> {
     let raw = cfg
         .get(key)
         .ok_or_else(|| format!("{key} is read but not declared"))?;
-    if calendar {
-        let jitter_ms = match jitter_key {
-            None => 0,
-            Some(j) => {
-                let v = cfg
-                    .get(j)
-                    .ok_or_else(|| format!("{j} is read but not declared"))?;
-                v.trim()
-                    .parse::<u64>()
-                    .ok()
-                    .and_then(|s| s.checked_mul(1000))
-                    .ok_or_else(|| {
-                        format!("{j} must be a non-negative integer of seconds, got {v:?}")
-                    })?
-            }
-        };
-        return Calendar::parse(raw)
-            .map(|c| Cadence::Calendar(c, jitter_ms))
-            .map_err(|e| format!("{key}: {e}"));
-    }
     raw.trim()
         .parse::<u64>()
         .ok()
@@ -358,21 +300,9 @@ pub fn boot<T: Stub>() -> (&'static str, &'static str, EventKind) {
     )
 }
 
-/// [`Stub::catch_up`] for a task whose boot tick only arms the next slot.
-pub fn no_catch_up<C>(_: &C, _: u64, _: &Cadence) -> Option<String> {
-    None
-}
-
-/// [`Stub::catch_up`] for a calendar row that wakes on what it reads: a restart loses the `Due` its last observe armed, so the boot tick observes.
-pub fn catch_up_always<C>(_: &C, _: u64, _: &Cadence) -> Option<String> {
-    Some(String::new())
-}
-
 /// The first interval of the row's cadence, from its config: how long a check that found something held waits to look again.
 pub fn first_cadence_ms(cfg: &Cfg, spec: &Spec) -> Option<u64> {
-    cadence(cfg, spec.cadence_key, spec.calendar, spec.jitter_key)
-        .ok()
-        .map(|c| c.first_ms())
+    cadence(cfg, spec.cadence_key).ok().map(|c| c.first_ms())
 }
 
 /// [`Stub::failure_body`] for a task that needs only the outcome's own text.
@@ -397,9 +327,7 @@ pub fn handle<T: Stub>(t: &T, ctx: &Ctx, view: &Projection, ev: &Event) -> Vec<C
         return vec![];
     }
     if ev.kind.tag == spec.tick {
-        let mut cmds = vec![];
-        let boot_tick = ev.kind.body == BOOT;
-        if boot_tick && !t.cadence().is_calendar() {
+        if ev.kind.body == BOOT {
             let due = T::resume_at(
                 &carried::<T::Carry>(view, &stream, spec.state),
                 t.cadence(),
@@ -412,35 +340,14 @@ pub fn handle<T: Stub>(t: &T, ctx: &Ctx, view: &Projection, ev: &Event) -> Vec<C
                 }];
             }
         }
-        let booting = boot_tick && t.cadence().is_calendar();
-        let resumed = if booting {
-            T::catch_up(
-                &carried::<T::Carry>(view, &stream, spec.state),
-                ev.at,
-                t.cadence(),
-            )
-        } else {
-            None
-        };
-        if t.cadence().is_calendar() && (!booting || resumed.is_some()) {
-            cmds.extend(run(t, ctx, view, &stream, Input::Fire, ev.at));
-        }
-        if !booting {
-            let input = T::probe_input(t.cfg(), &carried::<T::Carry>(view, &stream, spec.state));
-            cmds.push(Command::Probe(EffectSpec::probe(
-                spec.probe,
-                input,
-                spec.probe_deadline_ms,
-            )));
-        } else if let Some(input) = resumed {
-            cmds.push(Command::Probe(EffectSpec::probe(
-                spec.probe,
-                input,
-                spec.probe_deadline_ms,
-            )));
-        }
+        let input = T::probe_input(t.cfg(), &carried::<T::Carry>(view, &stream, spec.state));
+        let mut cmds = vec![Command::Probe(EffectSpec::probe(
+            spec.probe,
+            input,
+            spec.probe_deadline_ms,
+        ))];
         cmds.push(Command::Timer {
-            at: t.cadence().fire_at(ev.at, ctx),
+            at: t.cadence().next(ev.at),
             kind: EventKind::new(spec.tick, FIRE),
         });
         return cmds;
@@ -680,7 +587,7 @@ pub mod testing {
         assert_eq!(row.stream(), T::SPEC.stream);
     }
 
-    /// `T` booted: with a period, its boot tick arms the first tick in `[first_ms, first_ms + jitter)`; without one, an hour on
+    /// `T` booted: with a period, its boot tick arms the first tick at `first_ms`; without one, an hour on
     /// the engine's sweep runs it no tick because time passed.
     pub fn boots_by_period<T: Stub>(
         has_period: bool,
@@ -694,7 +601,6 @@ pub mod testing {
             "{}: cadence",
             T::SPEC.name
         );
-        let h_jitter_ms = h.cadence().jitter_ms();
         let (_, stream, kind) = boot::<T>();
         assert_eq!(stream, T::SPEC.stream);
         if has_period {
@@ -703,7 +609,12 @@ pub mod testing {
             let armed = rig.engine().next_timer_at().unwrap_or_else(|| {
                 panic!("{}: the boot tick must arm the first tick", T::SPEC.name)
             });
-            assert!((first_ms..=first_ms + h_jitter_ms.saturating_sub(1)).contains(&armed), "{}: the boot tick must arm the first tick in [{first_ms}, {first_ms} + {h_jitter_ms} ms), got {armed}", T::SPEC.name);
+            assert_eq!(
+                armed,
+                first_ms,
+                "{}: the boot tick must arm the first tick",
+                T::SPEC.name
+            );
             rig
         } else {
             let wake = runtime::Wake {
@@ -893,31 +804,13 @@ mod tests {
 
     #[test_id(tc0g81d)]
     #[test]
-    fn a_cadence_is_positive_seconds_or_a_calendar_and_nothing_else() {
+    fn a_cadence_is_positive_seconds_and_nothing_else() {
         let cfg = |v: &str| configure(&["K"], &pins(&[("K", v)])).unwrap();
-        assert_eq!(
-            cadence(&cfg("60"), "K", false, None).unwrap(),
-            Cadence::Every(60_000)
-        );
-        assert!(cadence(&cfg("0"), "K", false, None).is_err());
-        assert!(cadence(&cfg("soon"), "K", false, None).is_err());
-        assert!(cadence(&cfg("*-*-* 04:20:00"), "K", true, None)
-            .unwrap()
-            .is_calendar());
-        assert!(cadence(&cfg("60"), "ABSENT", false, None).is_err());
-    }
-
-    #[test_id(txrg1qj)]
-    #[test]
-    fn a_calendar_jitter_is_whole_seconds_and_a_period_has_none() {
-        let cfg = configure(&["K", "J"], &pins(&[("K", "*-*-* 04:20:00"), ("J", "300")])).unwrap();
-        assert_eq!(
-            cadence(&cfg, "K", true, Some("J")).unwrap().jitter_ms(),
-            300_000
-        );
-        assert_eq!(Cadence::Every(5).jitter_ms(), 0);
-        let bad = configure(&["K", "J"], &pins(&[("K", "*-*-* 04:20:00"), ("J", "-1")])).unwrap();
-        assert!(cadence(&bad, "K", true, Some("J")).is_err());
+        assert_eq!(cadence(&cfg("60"), "K").unwrap(), Cadence::Every(60_000));
+        assert!(cadence(&cfg("0"), "K").is_err());
+        assert!(cadence(&cfg("soon"), "K").is_err());
+        assert!(cadence(&cfg("*-*-* 04:20:00"), "K").is_err());
+        assert!(cadence(&cfg("60"), "ABSENT").is_err());
     }
 
     use crate::fixture::{event, requested, show, view, Pins};
@@ -936,12 +829,12 @@ mod tests {
         watch: crate::watch_topics::Watched,
     }
 
-    struct Fake<const CAL: bool, const RETRY: bool> {
+    struct Fake<const RETRY: bool> {
         cadence: Cadence,
         cfg: Cfg,
     }
 
-    impl<const CAL: bool, const RETRY: bool> Handler for Fake<CAL, RETRY> {
+    impl<const RETRY: bool> Handler for Fake<RETRY> {
         fn interests(&self) -> &[EventKindTag] {
             &[]
         }
@@ -950,7 +843,7 @@ mod tests {
         }
     }
 
-    impl<const CAL: bool, const RETRY: bool> Stub for Fake<CAL, RETRY> {
+    impl<const RETRY: bool> Stub for Fake<RETRY> {
         type Snapshot = Snap;
         type Carry = Carry;
         const SPEC: Spec = Spec {
@@ -961,11 +854,9 @@ mod tests {
             probe: "t.observe",
             probe_deadline_ms: 77,
             cadence_key: "period",
-            calendar: CAL,
             effects: &["t.write", "t.quiet", "t.read"],
             keys: &["period"],
             probe_input_key: None,
-            jitter_key: None,
         };
         const ROWS: &'static [runtime::rows::Part] = &[];
         const RETRY_PROBE: bool = RETRY;
@@ -976,7 +867,7 @@ mod tests {
         fn from_cfg(get: &dyn Fn(&str) -> Result<String, String>) -> Result<Self, String> {
             let cfg = configure(Self::SPEC.keys, get)?;
             Ok(Fake {
-                cadence: cadence(&cfg, "period", CAL, None)?,
+                cadence: cadence(&cfg, "period")?,
                 cfg,
             })
         }
@@ -1018,9 +909,6 @@ mod tests {
             }
             Ok((next, acts))
         }
-        fn catch_up(carry: &Carry, _: u64, _: &Cadence) -> Option<String> {
-            (carry.n == 1).then(|| "resume".to_string())
-        }
         fn resume_at(carry: &Carry, _: &Cadence, now_ms: u64) -> Option<u64> {
             match carry.n {
                 3 => Some(now_ms + 500),
@@ -1049,9 +937,8 @@ mod tests {
         }
     }
 
-    type Every = Fake<false, false>;
-    type Retrying = Fake<false, true>;
-    type Calendared = Fake<true, false>;
+    type Every = Fake<false>;
+    type Retrying = Fake<true>;
 
     fn stub<T: Stub>(period: &str) -> T {
         T::from_cfg(&pins(&[("period", period)])).unwrap()
@@ -1126,49 +1013,6 @@ mod tests {
         assert_eq!(out, [observe_probe(""), timer(61_000)]);
         let out = handled(&stub::<Every>("60"), &[carried_at(4)], &tick(BOOT, 1_000));
         assert_eq!(out, [observe_probe(""), timer(61_000)]);
-    }
-
-    #[test_id(t07efwe)]
-    #[test]
-    fn a_boot_tick_of_a_calendar_task_arms_its_first_elapse_and_runs_nothing() {
-        let out = handled(&stub::<Calendared>("*-*-* 04:20:00"), &[], &tick(BOOT, 0));
-        assert_eq!(out, [timer(15_600_000)]);
-    }
-
-    #[test_id(tl8il9v)]
-    #[test]
-    fn a_boot_tick_of_a_calendar_task_resumes_a_pass_the_restart_lost() {
-        let out = handled(
-            &stub::<Calendared>("*-*-* 04:20:00"),
-            &[carried_at(1)],
-            &tick(BOOT, 0),
-        );
-        let fired = Carry {
-            n: 1,
-            last: "fire".into(),
-            ..Default::default()
-        };
-        assert_eq!(
-            out,
-            [
-                format!("note {}", stated(&fired)),
-                observe_probe("resume"),
-                timer(15_600_000),
-            ]
-        );
-    }
-
-    #[test_id(t5qefsh)]
-    #[test]
-    fn a_fire_of_a_calendar_task_runs_the_pass_before_it_probes() {
-        let out = handled(
-            &stub::<Calendared>("*-*-* 04:20:00"),
-            &[],
-            &tick(FIRE, 15_600_000),
-        );
-        assert!(out[0].starts_with("note t.state"), "{out:?}");
-        assert_eq!(out[1], observe_probe(""));
-        assert_eq!(out[2], timer(15_600_000 + 86_400_000));
     }
 
     #[test_id(t3jzfdy)]
@@ -1417,18 +1261,9 @@ mod tests {
 
     #[test_id(t5yp8ze)]
     #[test]
-    fn a_cadence_next_is_a_period_on_or_the_next_elapse_and_a_jittered_fire_stays_inside_its_bound()
-    {
+    fn a_cadence_next_is_a_period_on() {
         assert_eq!(Cadence::Every(500).next(10), 510);
-        let cal = Cadence::Calendar(Calendar::parse("*-*-* 04:20:00").unwrap(), 5_000);
-        assert_eq!(cal.first_ms(), 15_600_000);
-        assert_eq!(cal.next(15_600_000), 15_600_000 + 86_400_000);
-        let ctx = Ctx::new(0, 9);
-        let at = cal.fire_at(0, &ctx);
-        assert!((15_600_000..15_605_000).contains(&at), "{at}");
-        let exact = Cadence::Calendar(Calendar::parse("*-*-* 04:20:00").unwrap(), 0);
-        assert_eq!(exact.fire_at(0, &ctx), 15_600_000);
-        assert_eq!(Cadence::Every(500).fire_at(10, &ctx), 510);
+        assert_eq!(Cadence::Every(500).first_ms(), 500);
     }
 
     #[test_id(tnvp7qu)]
