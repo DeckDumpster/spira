@@ -23,6 +23,7 @@ use serde::Serialize;
 use spira_submission::IO_TIMEOUT;
 use tokio::io::{AsyncBufReadExt, BufReader};
 use tokio::net::UnixStream;
+use tokio::sync::mpsc;
 use tokio::time::Instant;
 
 use crate::link::Link;
@@ -33,10 +34,10 @@ pub use task_kernel::submission::DORMANT_RECHECK;
 pub const NAME: &str = "source-submission";
 /// The fact the scheduler sends after each start: take the address, if configured.
 pub const LISTEN: &str = "listen";
-/// The effect `submission-provision` asks for: read the config anew and listen on what it says.
-pub const RELOAD: &str = "submission-provision.unit_restart";
 /// The source a reload names.
-pub const SOURCE: &str = "submission";
+pub use deciders::submission_provision::SUBMISSION_SOURCE as SOURCE;
+/// The effect `submission-provision` asks for: read the config anew and listen on what it says.
+pub use deciders::submission_provision::UNIT_RESTART as RELOAD;
 
 /// The config and the mail environment one round of listening serves, read anew.
 pub struct Round {
@@ -207,11 +208,40 @@ async fn answer(listener: &mut Listener, request: &Request) -> Result<String, St
     }
 }
 
+/// What the scheduler says on the socket, read on a task of its own so that a reload in progress
+/// never holds up the word that an event was journaled: each message is handed on, each
+/// `Journaled` is told to the sessions at once.
+async fn read_lines(
+    from: tokio::net::unix::OwnedReadHalf,
+    link: Arc<Link>,
+    requests: mpsc::UnboundedSender<Request>,
+) -> std::io::Result<()> {
+    let mut lines = BufReader::new(from).lines();
+    while let Some(line) = lines.next_line().await? {
+        if let Ok(request) = serde_json::from_str::<Request>(&line) {
+            if requests.send(request).is_err() {
+                break;
+            }
+        } else if let Ok(j) = serde_json::from_str::<Journaled>(&line) {
+            link.journaled(j);
+        } else {
+            link.reply(&Response {
+                id: 0,
+                ok: None,
+                err: Some(format!("{NAME}: unreadable message")),
+            })
+            .await;
+        }
+    }
+    Ok(())
+}
+
 /// Serves `socket` until the scheduler closes it.
 pub async fn serve(socket: UnixStream, read: Reader, timing: Timing) -> std::io::Result<()> {
     let (from, to) = socket.into_split();
     let link = Arc::new(Link::new(to, timing.io));
-    let mut lines = BufReader::new(from).lines();
+    let (requests, mut inbound) = mpsc::unbounded_channel();
+    let reader = tokio::spawn(read_lines(from, link.clone(), requests));
     let mut listener = Listener {
         read,
         link: link.clone(),
@@ -227,25 +257,14 @@ pub async fn serve(socket: UnixStream, read: Reader, timing: Timing) -> std::io:
             }
         };
         tokio::select! {
-            line = lines.next_line() => match line? {
-                None => return Ok(()),
-                Some(line) => {
-                    if let Ok(request) = serde_json::from_str::<Request>(&line) {
-                        let response = match answer(&mut listener, &request).await {
-                            Ok(ok) => Response { id: request.id, ok: Some(ok), err: None },
-                            Err(err) => Response { id: request.id, ok: None, err: Some(err) },
-                        };
-                        link.reply(&response).await;
-                    } else if let Ok(j) = serde_json::from_str::<Journaled>(&line) {
-                        link.journaled(j);
-                    } else {
-                        link.reply(&Response {
-                            id: 0,
-                            ok: None,
-                            err: Some(format!("{NAME}: unreadable message")),
-                        })
-                        .await;
-                    }
+            got = inbound.recv() => match got {
+                None => return reader.await.unwrap_or(Ok(())),
+                Some(request) => {
+                    let response = match answer(&mut listener, &request).await {
+                        Ok(ok) => Response { id: request.id, ok: Some(ok), err: None },
+                        Err(err) => Response { id: request.id, ok: None, err: Some(err) },
+                    };
+                    link.reply(&response).await;
                 }
             },
             () = due => listener.recheck().await,

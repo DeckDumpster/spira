@@ -188,12 +188,9 @@ impl Resident {
     async fn supervise(mut self, tx: mpsc::Sender<Submit>) {
         let program = self.handle.program.clone();
         let mut backoff = Backoff::new(self.backoff);
-        let mut ended = false;
         loop {
-            if ended {
-                while let Ok(call) = self.calls.try_recv() {
-                    let _ = call.reply.send(Err(format!("{program} is not running")));
-                }
+            while let Ok(call) = self.calls.try_recv() {
+                let _ = call.reply.send(Err(format!("{program} is not running")));
             }
             if tx.is_closed() {
                 return;
@@ -207,7 +204,6 @@ impl Resident {
                 Err(why) => Some(format!("{program} could not be started: {why}")),
             };
             let Some(how) = how else { return };
-            ended = true;
             self.handle.down(&how);
             say(format!("spira-runtime: {program} ended: {how}")).await;
             let wait = backoff.after_run(began.elapsed());
@@ -373,7 +369,7 @@ mod tests {
 
     use super::*;
 
-    struct Ends(Arc<Mutex<Vec<Instant>>>);
+    struct Ends(Arc<Mutex<Vec<Instant>>>, mpsc::UnboundedSender<()>);
 
     struct Gone;
 
@@ -390,6 +386,7 @@ mod tests {
     impl Spawn for Ends {
         fn start(&self, _: &str) -> Result<crate::programs::Started, String> {
             self.0.lock().unwrap().push(Instant::now());
+            let _ = self.1.send(());
             let (ours, _theirs) =
                 std::os::unix::net::UnixStream::pair().map_err(|e| e.to_string())?;
             Ok(crate::programs::Started {
@@ -421,6 +418,29 @@ mod tests {
         assert_eq!(backoff.after_run(Duration::from_secs(29)).as_secs(), 2);
     }
 
+    #[test_id(txj98si)]
+    #[tokio::test(start_paused = true)]
+    async fn a_supervised_program_that_ends_is_started_again_after_1s_then_2s_then_4s() {
+        let starts = Arc::new(Mutex::new(vec![]));
+        let (told, mut started) = mpsc::unbounded_channel();
+        let (_, source) = resident(
+            "source-fixture",
+            "listen",
+            Arc::new(Ends(starts.clone(), told)),
+            (BACKOFF_FIRST, BACKOFF_CAP),
+        );
+        let (tx, rx) = mpsc::channel(1);
+        let running = tokio::spawn(Box::new(source).run(tx));
+        for _ in 0..4 {
+            started.recv().await.expect("the supervisor starts it");
+        }
+        drop(rx);
+        running.await.unwrap();
+        let at = starts.lock().unwrap().clone();
+        let gaps: Vec<u64> = at.windows(2).map(|w| (w[1] - w[0]).as_secs()).collect();
+        assert_eq!(gaps, [1, 2, 4]);
+    }
+
     #[test_id(tu2l93h)]
     #[tokio::test(start_paused = true)]
     async fn a_message_to_a_resident_program_that_is_down_fails_naming_it_at_once() {
@@ -428,7 +448,7 @@ mod tests {
         let (handle, source) = resident(
             "source-fixture",
             "listen",
-            Arc::new(Ends(starts.clone())),
+            Arc::new(Ends(starts.clone(), mpsc::unbounded_channel().0)),
             (BACKOFF_FIRST, BACKOFF_CAP),
         );
         let (tx, _rx) = mpsc::channel(1);

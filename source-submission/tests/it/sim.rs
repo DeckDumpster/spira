@@ -148,7 +148,7 @@ fn the_reload_is_answered_by_the_double_and_fails_naming_it_once_it_has_exited_w
     assert!(
         failed
             .iter()
-            .any(|b| b.contains(&format!("{PROGRAM} exited"))),
+            .any(|b| b.contains(&format!("{PROGRAM} exited: exit status: 2"))),
         "the reload that finds it exiting fails naming it: {failed:?}"
     );
     assert!(
@@ -158,4 +158,15 @@ fn the_reload_is_answered_by_the_double_and_fails_naming_it_once_it_has_exited_w
         "a reload after it has exited fails naming it: {failed:?}"
     );
     assert_eq!(*w.other_ran.lock().unwrap(), 1, "another task still runs");
+
+    let double = w.programs.program(PROGRAM).unwrap();
+    double.restart();
+    double.push(Step::Answer(r#"{"listening":"127.0.0.1:2588"}"#.into()));
+    w.driver
+        .engine_mut()
+        .start("asks5", EventKind::new(ASK, ""));
+    w.driver.settle().unwrap();
+    assert!(outcomes(&w, "effect.succeeded")
+        .iter()
+        .any(|b| b.contains("127.0.0.1:2588")));
 }

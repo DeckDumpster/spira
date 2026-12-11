@@ -239,18 +239,10 @@ mod tests {
             .expect("the decider's directory composes the row");
         assert!(ROW_CRATES.iter().all(|(name, _)| *name != "persona.ops"));
         let (_, stream, tick) = (row.boot)();
-        assert_eq!(
-            (stream, tick.tag.as_str()),
-            ("task.persona.ops", "ops.tick")
-        );
+        assert_eq!((stream, tick.tag.as_str()), ("task.persona.ops", "ops.tick"));
         assert_eq!(row.topics, ["world/state", "stop/#", "persona/ops/pass"]);
         assert_eq!(row.period.map(|p| p.why), None);
-        for effect in [
-            "persona.ops.observe",
-            "persona.ops.brief",
-            "unit.start",
-            "unit.stop",
-        ] {
+        for effect in ["persona.ops.observe", "persona.ops.brief", "unit.start", "unit.stop"] {
             assert!(row.effects.contains(&effect), "{effect}");
         }
     }

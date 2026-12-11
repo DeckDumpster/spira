@@ -102,11 +102,6 @@ impl ProgramDouble {
         }
     }
 
-    /// Whether it is running.
-    pub fn running(&self) -> bool {
-        self.state().running
-    }
-
     pub fn then(self, step: Step) -> Self {
         self.state().script.push_back(step);
         self

@@ -2,9 +2,10 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
-use runtime::programs::{Request, Response};
+use runtime::programs::{Journaled, Request, Response};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::net::UnixStream;
+use tokio::sync::mpsc;
 
 use super::*;
 
@@ -177,4 +178,51 @@ async fn the_program_ends_when_the_schedulers_end_of_the_socket_closes() {
     });
     drop(scheduler);
     assert!(program.await.unwrap().is_ok());
+}
+
+#[test_id(tav1fpb)]
+#[tokio::test]
+async fn the_word_that_an_event_was_journaled_is_heard_while_a_message_waits_unanswered() {
+    let (ours, theirs) = UnixStream::pair().unwrap();
+    let (from, to) = theirs.into_split();
+    let link = Arc::new(Link::new(to, FAST.io));
+    let (requests, mut unanswered) = mpsc::unbounded_channel();
+    tokio::spawn(read_lines(from, link.clone(), requests));
+    let (read, mut write) = ours.into_split();
+    let held = Request {
+        id: 1,
+        fact: LISTEN.into(),
+        input: String::new(),
+        now_ms: 0,
+        deadline_ms: 5_000,
+    };
+    let line = serde_json::to_string(&held).unwrap();
+    write
+        .write_all(format!("{line}\n").as_bytes())
+        .await
+        .unwrap();
+    let publishing = tokio::spawn({
+        let link = link.clone();
+        async move {
+            link.publish(
+                "submission/<m>",
+                "submission",
+                runtime::event::EventKind::new("submission.accepted", "{}"),
+                true,
+                Duration::from_secs(5),
+            )
+            .await
+        }
+    });
+    let mut lines = BufReader::new(read).lines();
+    let said = lines.next_line().await.unwrap().expect("the event line");
+    let published: serde_json::Value = serde_json::from_str(&said).unwrap();
+    let event = published["published"]["event"].as_u64().unwrap();
+    let journaled = serde_json::to_string(&Journaled { event, err: None }).unwrap();
+    write
+        .write_all(format!("{journaled}\n").as_bytes())
+        .await
+        .unwrap();
+    assert_eq!(publishing.await.unwrap(), Ok(()));
+    assert_eq!(unanswered.recv().await.map(|r| r.id), Some(1));
 }

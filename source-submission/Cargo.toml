@@ -25,9 +25,10 @@ path = "tests/it/main.rs"
 required-features = ["integration"]
 
 [features]
-integration = ["mail/integration", "release/integration", "runtime/integration", "runtime-host/integration", "sim/integration", "spira-config/integration", "spira-otel/integration", "spira-submission/integration", "spira-test-id/integration", "task-kernel/integration", "testkit/integration"]
+integration = ["deciders/integration", "mail/integration", "release/integration", "runtime/integration", "runtime-host/integration", "sim/integration", "spira-config/integration", "spira-otel/integration", "spira-submission/integration", "spira-test-id/integration", "task-kernel/integration", "testkit/integration"]
 
 [dependencies]
+deciders = { path = "../deciders" }
 mail = { path = "../mail" }
 runtime = { path = "../runtime" }
 serde = { version = "1", features = ["derive"] }
