@@ -96,7 +96,7 @@ pub fn observe(e: &crate::env::Env, input: &str) -> Result<String, String> {
             .map(|(br, tip)| {
                 let id = br.trim_start_matches("spira/");
                 let handed = !asked.not_handed.contains(id);
-                branch(e, &path, &base_fq, &landref, br.clone(), tip, id, handed)
+                branch(e, &path, &landref, br.clone(), tip, id, handed)
             })
             .collect();
         let listed = forge("pr-list-mine", &path, &[], None);
@@ -134,14 +134,14 @@ pub fn observe(e: &crate::env::Env, input: &str) -> Result<String, String> {
 fn branch(
     e: &crate::env::Env,
     path: &str,
-    base_fq: &str,
     landref: &str,
     br: String,
     tip: String,
     id: &str,
     handed: bool,
 ) -> Branch {
-    let br_name = br.clone();
+    let base_fq = spira_config::repos::qualify_base_ref(landref, path);
+    let base_fq = base_fq.as_str();
     let pr = forge("pr-state", path, &[&br], None)
         .stdout()
         .map(|s| s.trim().to_string());
@@ -175,7 +175,7 @@ fn branch(
         content_on_base,
         behind,
         published: if pr_state == PrState::Open {
-            published_head(path, landref, &br_name)
+            published_head(path, landref, &br)
         } else {
             None
         },
