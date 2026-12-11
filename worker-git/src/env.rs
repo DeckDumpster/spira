@@ -11,6 +11,7 @@ use crate::batcher_local as edge;
 type Pins = Box<dyn Fn(&str) -> Result<String, String> + Send + Sync>;
 type RepoRoot = Box<dyn Fn(&str) -> Result<Option<String>, String> + Send + Sync>;
 type Hold = Box<dyn Fn(&str, &str) -> Result<(), String> + Send + Sync>;
+type BeadState = Box<dyn Fn(&str) -> Result<Option<String>, String> + Send + Sync>;
 type Make<T> = Box<dyn Fn() -> Result<T, String> + Send + Sync>;
 type Said = Box<dyn Fn(&str) -> Result<String, String> + Send + Sync>;
 type FindRepo = Box<dyn Fn(&io::Env, &str) -> Result<io::Repo, String> + Send + Sync>;
@@ -39,6 +40,7 @@ pub struct Env {
     pub say: landing_pass::gateq::Say,
     pub repo_root: RepoRoot,
     pub hold: Hold,
+    pub bead_state: BeadState,
     /// The VM pool's config, read again for each section read.
     pub vm_config: Make<round_vm::config::Config>,
     /// The batchers' seam, built again for each request.
@@ -83,6 +85,7 @@ impl Env {
         let batches_on_store =
             spira_config::process::cfg_parse::<u8>("SPIRA_LC_LIFECYCLE_ON_STORE")? != 0;
         let hold_lc = lc.within(std::time::Duration::from_secs(5));
+        let state_lc = hold_lc.clone();
         let queue_dir = PathBuf::from(cfg("SPIRA_QUEUE_DIR")?);
         let repo_map = PathBuf::from(cfg("SPIRA_REPO_MAP")?);
         let home_repo = cfg("SPIRA_HOME_REPO")?;
@@ -125,6 +128,9 @@ impl Env {
                 } else {
                     Err(format!("spira-lc hold exited {}: {}", r.code, r.why()))
                 }
+            }),
+            bead_state: Box::new(move |bead| {
+                spira_store::lc_state::row_on(&state_lc, bead).map(|r| r.map(|r| r.state))
             }),
             vm_config: Box::new(round_vm::config::Config::load),
             batcher_env: Box::new(edge::env),
@@ -192,6 +198,7 @@ impl Env {
             proc: &*self.proc,
             repo_root: &*self.repo_root,
             hold: &*self.hold,
+            bead_state: &*self.bead_state,
         }
     }
 }

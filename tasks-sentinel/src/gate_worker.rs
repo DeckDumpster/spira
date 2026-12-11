@@ -7,7 +7,7 @@ use std::collections::BTreeMap;
 pub use deciders::gate_worker::{
     Carry,
     leg_key, leg_paths, Filing, Job, Leg, Slot, SlotJob, Snapshot, State, CLAIM, COMPLETE,
-    DISCARD, KEYS, NAME, NOT_STARTED, OBSERVE, RECOVER, RETAIN_OUTPUT, TIP,
+    DISCARD, KEYS, NAME, NOT_STARTED, OBSERVE, RECOVER, RETAIN_OUTPUT, TIP, WITHDRAW,
 };
 use deciders::gate_worker::{lock_wait, gate_timeout, KILLED};
 
@@ -72,6 +72,8 @@ pub struct Ports<'a> {
     pub repo_root: &'a dyn Fn(&str) -> Result<Option<String>, String>,
     /// Holds a bead with a reason.
     pub hold: &'a dyn Fn(&str, &str) -> Result<(), String>,
+    /// A bead's lifecycle state; `None` when it has no row.
+    pub bead_state: &'a dyn Fn(&str) -> Result<Option<String>, String>,
 }
 
 fn queue(p: &Ports) -> landing_pass::gateq::GateQueue {
@@ -331,6 +333,20 @@ pub fn recover(p: &Ports, input: &str) -> Result<String, String> {
     Ok(format!("slot {slot} recovered"))
 }
 
+/// A sent-back bead's gate leaves the queue; one whose row is not in REWORK keeps its gate.
+pub fn withdraw(p: &Ports, bead: &str) -> Result<String, String> {
+    match (p.bead_state)(bead)? {
+        Some(state) if state == "REWORK" => queue(p)
+            .withdraw_bead(bead, &format!("{bead} is sent back: its gate is withdrawn"))
+            .map(|done| format!("{bead}: {done}"))
+            .map_err(|why| format!("{WITHDRAW}: {why}")),
+        state => Ok(format!(
+            "{bead} is {}, not sent back: its gate stays",
+            state.as_deref().unwrap_or("without a row")
+        )),
+    }
+}
+
 pub use task_kernel::unit_env::base_env;
 
 #[cfg(test)]
@@ -375,6 +391,7 @@ mod tests {
             proc: &proc,
             repo_root: &|_| Ok(None),
             hold: &|_, _| Ok(()),
+            bead_state: &|_| Ok(None),
         };
         let filing = crate::gate_worker::Filing {
             slot: 0,
