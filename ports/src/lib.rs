@@ -4,6 +4,7 @@
 #[macro_use]
 extern crate spira_test_id;
 
+pub mod code_hold;
 pub mod cpu_charge;
 pub mod fs;
 pub mod net;

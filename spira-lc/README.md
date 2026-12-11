@@ -199,6 +199,12 @@ The service starts no child process for a request. A work verb that needs to run
 it, runs `spira-lc work-exec <id>` under a time bound, and records the exit code and output, which the client
 waits for.
 
+### Holding its code in memory
+
+Before it reports ready, `spira-lc serve` raises its soft `RLIMIT_MEMLOCK` to the hard one and locks its code with `mlock2(MLOCK_ONFAULT)`: the program's executable mappings, its read-only mappings, then the loaded shared libraries' executable and read-only mappings, each in address order, until the limit. A page already resident is held at once, any other when first used; no page is read ahead. Its `code` start line carries `code.bytes`, `code.held_bytes` (`VmLck` after the step), `code.held_through` and, when short, `code.held_short_by` (`RLIMIT_MEMLOCK hard=<bytes>`); a failed call is `code.hold_error`. A shortfall never stops the start.
+
+Under the host's limit the first `code.held_bytes` of code, in that order, is held. Without a higher limit the rest is not guaranteed: it can still be evicted and read back from disk. The setting is `LimitMEMLOCK` of the user manager (`user@.service`); no unit here sets it.
+
 ### Applying an event
 
 `event` loads the row, calls the machine's `apply`, and commits the new row together with its audit entry in

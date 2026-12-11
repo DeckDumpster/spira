@@ -41,6 +41,7 @@ pub struct Notifier {
     dest: Option<SocketAddr>,
     sock: UnixDatagram,
     every: Option<Duration>,
+    period: Option<Duration>,
     clock: Clock,
     base: Instant,
     last: AtomicU64,
@@ -66,6 +67,7 @@ impl Notifier {
             dest,
             sock,
             every,
+            period: watchdog_usec.filter(|u| *u > 0).map(Duration::from_micros),
             base: clock(),
             clock,
             last: AtomicU64::new(0),
@@ -85,6 +87,11 @@ impl Notifier {
     /// Longest the loop may go without a turn: a third of the watchdog period.
     pub fn max_sleep(&self) -> Option<Duration> {
         self.every
+    }
+
+    /// The watchdog period systemd gave the unit.
+    pub fn watchdog_period(&self) -> Option<Duration> {
+        self.period
     }
 
     fn send(&self, msg: &str) {
@@ -134,6 +141,18 @@ mod tests {
             loop_period(Some(SIX_SECONDS_US)),
             Some(Duration::from_secs(2))
         );
+    }
+
+    #[test_id(t44hsq8)]
+    #[test]
+    fn the_notifier_reports_the_whole_watchdog_period_and_none_without_one() {
+        let n = Notifier::new(None, Some(SIX_SECONDS_US)).unwrap();
+        assert_eq!(n.watchdog_period(), Some(Duration::from_secs(6)));
+        assert_eq!(
+            Notifier::new(None, Some(0)).unwrap().watchdog_period(),
+            None
+        );
+        assert_eq!(Notifier::new(None, None).unwrap().watchdog_period(), None);
     }
 
     #[test_id(takokuk)]
