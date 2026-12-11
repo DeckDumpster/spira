@@ -260,10 +260,104 @@ impl Rule for IntegrationClosed {
     }
 }
 
+const ONE_PROGRAM: &str = "one-test-program";
+const REASON_TAG: &str = "# one-test-program:";
+
+/// `one-test-program` — a crate links one `tests/` program; a further `[[test]]` states why it cannot share it.
+#[derive(Default)]
+pub struct OneTestProgram {
+    checked: Cell<Option<usize>>,
+}
+
+fn judge_one_program(manifest: &str, text: &str) -> Vec<Finding> {
+    let lines: Vec<&str> = text.lines().collect();
+    let mut out = Vec::new();
+    let mut seen = 0;
+    for (i, l) in lines.iter().enumerate() {
+        if l.trim() != "[[test]]" {
+            continue;
+        }
+        seen += 1;
+        if seen == 1 {
+            continue;
+        }
+        let name = lines[i + 1..]
+            .iter()
+            .take_while(|n| !n.trim_start().starts_with('['))
+            .find_map(|n| {
+                let (k, v) = n.split_once('=')?;
+                (k.trim() == "name").then(|| v.trim().trim_matches('"').to_string())
+            })
+            .unwrap_or_default();
+        let reason = i
+            .checked_sub(1)
+            .map(|j| lines[j].trim())
+            .and_then(|p| p.strip_prefix(REASON_TAG))
+            .map(str::trim)
+            .unwrap_or("");
+        if reason.is_empty() {
+            out.push(Finding {
+                rule: ONE_PROGRAM,
+                path: manifest.into(),
+                line: Some(i + 1),
+                message: format!(
+                    "[[test]] {name} is a second test program, and every one links the crate's whole dependency graph again; add its file as a module of the `it` target (tests/it/main.rs), or state why it cannot share one on the line above as `{REASON_TAG} <reason>`"
+                ),
+            });
+        }
+    }
+    out
+}
+
+impl Rule for OneTestProgram {
+    fn name(&self) -> &'static str {
+        ONE_PROGRAM
+    }
+
+    fn applies_to(&self, e: &Entry) -> bool {
+        e.path == "Cargo.toml" || e.path.ends_with("/Cargo.toml")
+    }
+
+    fn check(&self, tree: &Tree) -> Result<Vec<Finding>, LintError> {
+        self.checked.set(None);
+        let mut out = Vec::new();
+        let mut manifests = 0;
+        for e in crate::scope(tree, self)? {
+            let Some(c) = tree.content(e) else { continue };
+            let text = String::from_utf8_lossy(c);
+            if !text.lines().any(|l| l.trim() == "[[test]]") {
+                continue;
+            }
+            manifests += 1;
+            out.extend(judge_one_program(&e.path, &text));
+        }
+        if manifests == 0 {
+            return Err(LintError::Refused(
+                "no manifest declares a [[test]] — nothing to lint".into(),
+            ));
+        }
+        if out.is_empty() {
+            self.checked.set(Some(manifests));
+        }
+        Ok(out)
+    }
+
+    fn checked(&self) -> Option<(usize, String)> {
+        self.checked
+            .get()
+            .map(|n| (n, "manifests with test targets".into()))
+    }
+
+    fn hint(&self) -> &'static str {
+        "Add the file as a module of the crate's one `it` test target (tests/it/main.rs); a target that cannot share it says why on the line above its [[test]]: `# one-test-program: <reason>`."
+    }
+}
+
 pub fn rules() -> Vec<Box<dyn crate::Rule>> {
     vec![
         Box::new(IntegrationOptIn::default()),
         Box::new(IntegrationClosed::default()),
+        Box::new(OneTestProgram::default()),
     ]
 }
 
@@ -286,6 +380,57 @@ mod tests {
         IntegrationOptIn::default()
             .check(&tree)
             .map(|v| v.iter().map(|f| f.to_string()).collect())
+    }
+
+    fn one_program(manifest: &str) -> Result<Vec<String>, LintError> {
+        let t = TempDir::new("otp");
+        t.write("a/Cargo.toml", manifest);
+        let tree = Tree::from_paths(t.path(), ["a/Cargo.toml"], std::iter::empty::<&str>());
+        OneTestProgram::default()
+            .check(&tree)
+            .map(|v| v.iter().map(|f| f.to_string()).collect())
+    }
+
+    const TWO: &str = "[package]\nname = \"a\"\n\n[[test]]\nname = \"it\"\nrequired-features = [\"integration\"]\n\n[[test]]\nname = \"extra\"\nrequired-features = [\"integration\"]\n";
+
+    #[test_id(t41cw32)]
+    #[test]
+    fn a_second_test_program_without_a_reason_is_one_finding_naming_it() {
+        let r = one_program(TWO).unwrap();
+        assert_eq!(r.len(), 1, "{r:?}");
+        assert!(
+            r[0].contains("extra") && r[0].contains("`it` target"),
+            "{r:?}"
+        );
+        assert!(r[0].contains("# one-test-program: <reason>"), "{r:?}");
+    }
+
+    #[test_id(tuhbqps)]
+    #[test]
+    fn a_second_test_program_with_its_reason_above_it_passes() {
+        let m = TWO.replace(
+            "[[test]]\nname = \"extra\"",
+            "# one-test-program: needs its own main\n[[test]]\nname = \"extra\"",
+        );
+        assert_eq!(one_program(&m).unwrap(), Vec::<String>::new());
+    }
+
+    #[test_id(tg06m3h)]
+    #[test]
+    fn an_empty_reason_is_a_finding_too() {
+        let m = TWO.replace(
+            "[[test]]\nname = \"extra\"",
+            "# one-test-program:   \n[[test]]\nname = \"extra\"",
+        );
+        assert_eq!(one_program(&m).unwrap().len(), 1);
+    }
+
+    #[test_id(tnavgab)]
+    #[test]
+    fn a_manifest_with_one_test_program_passes_and_a_tree_with_none_refuses() {
+        let one = TWO.split("\n[[test]]\nname = \"extra\"").next().unwrap();
+        assert_eq!(one_program(one).unwrap(), Vec::<String>::new());
+        assert!(one_program("[package]\nname = \"a\"\n").is_err());
     }
 
     #[test_id(tsi84x0)]

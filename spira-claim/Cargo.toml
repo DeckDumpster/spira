@@ -11,18 +11,8 @@ name = "spira_claim"
 path = "src/lib.rs"
 
 [[test]]
-name = "bin_is_built"
-path = "tests/bin_is_built.rs"
-required-features = ["integration"]
-
-[[test]]
-name = "unread_config"
-path = "tests/unread_config.rs"
-required-features = ["integration"]
-
-[[test]]
-name = "no_fork_edges"
-path = "tests/no_fork_edges.rs"
+name = "it"
+path = "tests/it/main.rs"
 required-features = ["integration"]
 
 [features]
@@ -40,11 +30,6 @@ runtime = { path = "../runtime" }
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["preserve_order"] }
 store-view = { path = "../store-view" }
-
-[[test]]
-name = "lapse_topic"
-path = "tests/lapse_topic.rs"
-required-features = ["integration"]
 
 [[bin]]
 name = "spira-claim"

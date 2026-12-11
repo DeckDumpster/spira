@@ -14,14 +14,15 @@ name = "spira-submission"
 path = "src/main.rs"
 test = false
 
+# one-test-program: edits the process environment through testkit::env, which env-edit-shared-binary refuses in a module of a multi-file target
 [[test]]
 name = "provision"
 path = "tests/provision.rs"
 required-features = ["integration"]
 
 [[test]]
-name = "submission"
-path = "tests/submission.rs"
+name = "it"
+path = "tests/it/main.rs"
 required-features = ["integration"]
 
 [features]
