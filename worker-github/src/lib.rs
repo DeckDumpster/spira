@@ -13,6 +13,7 @@ pub mod env;
 pub mod forge;
 pub mod intake_gh;
 pub mod run;
+pub mod watch_runtime;
 
 use std::io::{BufRead, Write};
 

@@ -189,7 +189,10 @@ mod tests {
             .expect("a task's own effect of the unit class");
         e.run("k", &EffectSpec::keyed(start, "k", "", 1_000))
             .unwrap();
-        assert!(units_count() > before + 1, "a task's unit start is told too");
+        assert!(
+            units_count() > before + 1,
+            "a task's unit start is told too"
+        );
     }
 
     #[test_id(tl1nl1b)]

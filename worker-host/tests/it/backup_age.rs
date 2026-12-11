@@ -14,7 +14,7 @@ use spira_runtime::Effects;
 use task_kernel::alert::Alert;
 use testkit::lc_store::LcStore;
 
-use crate::{fixture, settings_with, Program, Rev, OTHER_TASK, PROGRAM};
+use crate::{fixture, settings_with, Program, Rev, OTHER_EFFECT, OTHER_TASK, PROGRAM};
 
 /// Pinned away from the shipped default, so a reader that ignores the key is seen.
 const MAX_AGE_S: u64 = 7_200;
@@ -30,7 +30,9 @@ struct Logged {
 
 impl runtime::host::EffectRunner for Logged {
     fn run(&self, key: &str, spec: &runtime::EffectSpec) -> Result<String, String> {
-        let said = if spec.name == backup_age::MAIL {
+        let said = if spec.name == OTHER_EFFECT {
+            Ok("{}".into())
+        } else if spec.name == backup_age::MAIL {
             let alert: Alert = serde_json::from_str(&spec.input).map_err(|e| e.to_string())?;
             self.mailed.lock().unwrap().push(alert);
             Ok("sent".into())
@@ -132,7 +134,8 @@ fn run_hour(up: bool) -> (Said, Vec<Alert>) {
     let journal = MemJournal::new();
     let mut engine = Engine::open(journal.clone(), Arc::new(clock.clone()), registrations, 7)
         .expect("the engine opens")
-        .with_sweep(60_000, Arc::new(Rev));
+        .with_sweep(60_000, Arc::new(Rev))
+        .with_facts(Arc::new(crate::WithQueue::alone()));
     spira_runtime::start_causes(&mut engine, &settings, 0);
     let mut driver = VirtualDriver::new(engine, clock, logged.clone());
     let until = start + 3_600_000;
@@ -188,7 +191,7 @@ fn with_the_program_not_running_the_observe_fails_naming_it_nothing_is_mailed_an
     assert!(
         said[observe..]
             .iter()
-            .any(|(n, r)| n == &format!("{OTHER_TASK}.observe") && r.is_ok()),
+            .any(|(n, r)| n == OTHER_EFFECT && r.is_ok()),
         "the other task's row ran after the observe failed: {said:#?}"
     );
 }

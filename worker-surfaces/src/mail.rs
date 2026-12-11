@@ -164,7 +164,11 @@ pub fn queue_note(env: &Env, input: &str) -> Result<String, String> {
             class: "",
             bead: "",
             digest: false,
-            body: format!("## Note\nRepository: {}\n{}\n", field("repo"), field("body")),
+            body: format!(
+                "## Note\nRepository: {}\n{}\n",
+                field("repo"),
+                field("body")
+            ),
         },
     )
 }

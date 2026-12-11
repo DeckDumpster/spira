@@ -804,7 +804,11 @@ mod tests {
         let (carry, acts) = step(&c, &carry, without_facts(), NOW_MS + 120_000);
         let raises = named(&acts, RAISE);
         assert_eq!(raises.len(), 1);
-        assert!(raises[0].input.contains("batcher.local"), "{}", raises[0].input);
+        assert!(
+            raises[0].input.contains("batcher.local"),
+            "{}",
+            raises[0].input
+        );
         assert!(carry.alarms.contains_key(key));
         let (carry, acts) = step(&c, &carry, healthy(), NOW_MS + 240_000);
         assert!(named(&acts, CLEAR).is_empty());

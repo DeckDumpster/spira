@@ -1,0 +1,4 @@
+name = "watch.mend"
+mode = "act"
+wakes = ["mendings/", "mends/", "history/"]
+effects = ["watch.mend.observe", "watch.mend.log_append", "watch.mend.lift_stop"]

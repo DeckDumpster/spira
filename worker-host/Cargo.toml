@@ -25,7 +25,7 @@ path = "tests/it/main.rs"
 required-features = ["integration"]
 
 [features]
-integration = ["unit-model/integration", "decider/integration", "deciders/integration", "spira-test-id/integration", "testkit/integration", "runtime/integration", "spira-config/integration", "spira-otel/integration", "spira-store/integration", "bead/integration", "queue/integration", "watchtower/integration", "cockpit-collect/integration", "sentinel/integration", "spira-claim/integration", "groomer/integration", "mimir-trigger/integration", "store-view/integration", "tasks-watch/integration", "incident/integration", "state-store-sqlite/integration", "tsd/integration", "spira-runtime/integration", "runtime-host/integration", "task-kernel/integration", "filings-collect/integration", "dwarf/integration", "release/integration", "spira-pub/integration", "mail/integration", "reconciler/integration", "reconciler-engine/integration", "reconciler-flow/integration", "tsd-lifecycle-export/integration"]
+integration = ["unit-model/integration", "decider/integration", "deciders/integration", "spira-test-id/integration", "testkit/integration", "runtime/integration", "spira-config/integration", "spira-otel/integration", "spira-store/integration", "bead/integration", "queue/integration", "watchtower/integration", "cockpit-collect/integration", "sentinel/integration", "spira-claim/integration", "groomer/integration", "mimir-trigger/integration", "store-view/integration", "incident/integration", "state-store-sqlite/integration", "tsd/integration", "spira-runtime/integration", "runtime-host/integration", "task-kernel/integration", "filings-collect/integration", "dwarf/integration", "release/integration", "spira-pub/integration", "mail/integration", "reconciler/integration", "reconciler-engine/integration", "reconciler-flow/integration", "tsd-lifecycle-export/integration"]
 
 [dependencies]
 mail = { path = "../mail" }
@@ -55,7 +55,6 @@ spira-claim = { path = "../spira-claim" }
 spira-pub = { path = "../spira-pub" }
 runtime-host = { path = "../runtime-host" }
 unit-model = { path = "../unit-model" }
-tasks-watch = { path = "../tasks-watch" }
 task-kernel = { path = "../task-kernel" }
 reconciler = { path = "../reconciler" }
 reconciler-engine = { path = "../reconciler-engine" }
