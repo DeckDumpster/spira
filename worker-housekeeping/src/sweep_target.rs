@@ -182,7 +182,9 @@ pub fn remove_foreign_run(input: &str) -> Result<String, String> {
         ));
     }
     let bytes = testenv::reap::size_of(path);
-    if testenv::foreign::remove_run_dir(path) {
+    let removed = testenv::runtime::declared_tree_remover()
+        .map_err(|e| format!("{REMOVE_FOREIGN_RUN}: {e}"))?;
+    if removed(path) {
         Ok(bytes.to_string())
     } else {
         Err(format!(

@@ -26,6 +26,11 @@ name = "target-reap"
 path = "src/target_reap_main.rs"
 test = false
 
+[[test]]
+name = "docker_client"
+path = "tests/docker_client.rs"
+required-features = ["integration"]
+
 [features]
 integration = ["dwarf/integration", "ports/integration", "spira-pub/integration", "gate/integration", "runtime/integration", "spira-config/integration", "spira-store/integration", "spira-otel/integration", "system-paths/integration", "testkit/integration", "tsd/integration", "spira-test-id/integration", "hel/integration"]
 [dependencies]

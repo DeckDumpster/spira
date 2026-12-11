@@ -62,6 +62,8 @@ pub const RC_CANCELLED: i32 = 130;
 /// rc for a run killed because the batch's `--deadline` passed (DESIGN.md D7). Outside
 /// 0..=255, so no process can exit with it.
 pub const RC_DEADLINE: i32 = -124;
+/// rc for a tier the container backend could not host: unfit, or answering differently from its check.
+pub const RC_BACKEND: i32 = -125;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ExecRequest {
@@ -270,11 +272,70 @@ pub trait ContainerRuntime: Send + Sync {
         to: &Path,
         deadline: Option<Instant>,
     ) -> Result<(), String>;
+    /// Before any tier starts: whether the backend is fit to run `images`, with what it
+    /// found written under `results`. Err is the whole line, naming the cause.
+    fn check_backend(&self, _images: &[String], _results: &Path) -> Result<(), String> {
+        Ok(())
+    }
+    /// Err names why this backend cannot run the fixture container.
+    fn fixture_supported(&self) -> Result<(), String> {
+        Ok(())
+    }
+    /// Removes a run directory whose files a container's user namespace owns.
+    fn tree_remover(&self) -> TreeRemover {
+        podman_tree_remover()
+    }
+}
+
+/// Removes everything under a directory, including files a mapped user owns; true when nothing is left.
+pub type TreeRemover = std::sync::Arc<dyn Fn(&Path) -> bool + Send + Sync>;
+
+/// `podman unshare rm -rf` after a plain removal that left something.
+pub fn podman_tree_remover() -> TreeRemover {
+    std::sync::Arc::new(|run| {
+        let _ = fs::remove_dir_all(run);
+        if !run.exists() {
+            return true;
+        }
+        // batch-job: removing a multi-gigabyte run directory takes as long as its size
+        match crate::util::podman_command_from_env() {
+            Ok(mut c) => {
+                let _ = c.args(["unshare", "rm", "-rf"]).arg(run).counted().status();
+            }
+            Err(e) => eprintln!("testenv: {e}; {} left in place", run.display()),
+        }
+        !run.exists()
+    })
+}
+
+/// The run-directory remover of the backend the config file selects.
+pub fn declared_tree_remover() -> Result<TreeRemover, String> {
+    let scratch_root = crate::worktree::scratch_root_declared()?;
+    Ok(select(Default::default(), Default::default(), scratch_root)?.tree_remover())
+}
+
+/// The runtime the config file selects: Podman, or the rootless Docker daemon it names.
+pub fn select(
+    exe: PathBuf,
+    harness: PathBuf,
+    scratch_root: PathBuf,
+) -> Result<Box<dyn ContainerRuntime>, String> {
+    use spira_config::container_backend::Backend;
+    Ok(match Backend::declared()? {
+        Backend::Podman => Box::new(Podman {
+            exe,
+            harness,
+            scratch_root,
+        }),
+        Backend::Docker { endpoint } => {
+            Box::new(crate::docker::Docker::new(&endpoint, &scratch_root)?)
+        }
+    })
 }
 
 static TMP_SEQ: AtomicU64 = AtomicU64::new(0);
 
-fn temp_output() -> PathBuf {
+pub(crate) fn temp_output() -> PathBuf {
     std::env::temp_dir().join(format!(
         "testenv-exec-{}-{}",
         std::process::id(),
@@ -364,7 +425,7 @@ fn st_signal(st: &std::process::ExitStatus) -> i32 {
     st.signal().unwrap_or(0)
 }
 
-fn read_lossy(p: &Path) -> String {
+pub(crate) fn read_lossy(p: &Path) -> String {
     let mut buf = Vec::new();
     if let Ok(mut f) = File::open(p) {
         let _ = std::io::copy(&mut f, &mut buf);

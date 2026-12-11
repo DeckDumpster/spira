@@ -10,6 +10,7 @@ pub mod build;
 pub mod cap;
 pub mod cli;
 pub mod container;
+pub mod docker;
 pub mod fixture;
 pub mod foreign;
 pub mod hand;
