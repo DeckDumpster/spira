@@ -40,6 +40,8 @@ activation, the readiness check and the watchtower call them; so does an operato
 | `usage [--interval SECS]` | CPU, IO, memory and disk of each live dwarf |
 | `usage bead <id> [--days N]` | a bead's sessions and totals from the metrics store |
 
+**Program `bias`:** `bias set <rule>...`, `show` and `clear` keep the operator's order of groups as one row in the control store (`issues:<repo>`, `request:<id>`, `epic:<id>`, `label:<label>`; `rest` is implied last). The setter is the session's own identity; no flag names one.
+
 **Program `slay`:** `slay --bead <id> [--why T] [--keep-work] [--close REASON | --reopen]`. Exit 0 when the
 dwarf is stopped and the bead is consistent, 1 when a step could not be done, 2 on a usage error or an
 unknown bead.

@@ -28,6 +28,7 @@ pub fn is_verb(verb: &str) -> bool {
         || mending::VERBS.contains(&verb)
         || conditions::VERBS.contains(&verb)
         || incidents::VERBS.contains(&verb)
+        || bias::VERBS.contains(&verb)
         || incoming::VERBS.contains(&verb)
         || submits::VERBS.contains(&verb)
 }
@@ -60,6 +61,7 @@ pub fn run<B: Backend>(store: &Store<B>, args: &[String], call: &Call) -> (i32, 
         Some(v) if mending::VERBS.contains(&v) => mending::run(store, args, call),
         Some(v) if conditions::VERBS.contains(&v) => conditions::run(store, args, call),
         Some(v) if incidents::VERBS.contains(&v) => incidents::run(store, args, call),
+        Some(v) if bias::VERBS.contains(&v) => bias::run(store, args, call),
         Some(v) if incoming::VERBS.contains(&v) => incoming::run(store, args, call),
         Some(v) if submits::VERBS.contains(&v) => submits::run(store, args, call),
         Some("promote-filed") => promote(store, rest, call),
@@ -852,6 +854,7 @@ fn fill_missing_repo<B: Backend>(
 
 mod asks;
 mod attempts;
+mod bias;
 mod cascades;
 mod conditions;
 mod duties;
