@@ -298,6 +298,7 @@ mod tests {
             Outcome::Unsure,
             Outcome::Environment,
             Outcome::Flaky,
+            Outcome::Unreached,
         ] {
             let d = decide(&round(), &mended(&[]), &[merge_failure("b", outcome)]);
             assert_eq!(

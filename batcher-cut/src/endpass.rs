@@ -500,6 +500,14 @@ impl<M: Menders> Menders for OneSuite<'_, M> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test_id(tygk57p)]
+    #[test]
+    fn an_unreached_row_reads_as_the_unreached_outcome_and_no_other() {
+        assert_eq!(outcome("UNREACHED"), Some(Outcome::Unreached));
+        assert_ne!(outcome("UNREACHED"), outcome("FLAKY"));
+        assert_ne!(outcome("UNREACHED"), outcome("RETURNED"));
+    }
     use spira_test_id::test_id;
 
     #[test_id(teo0dvg)]

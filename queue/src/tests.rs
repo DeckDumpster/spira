@@ -1208,8 +1208,16 @@ impl Scripts for FScripts {
         self.calls.borrow_mut().push(format!(
             "policy-round-vm {} checks={} fixtures={} round={}/{} wall={wall_secs} deny={}",
             tree.display(),
-            run.checks.iter().map(|c| c.name.as_str()).collect::<Vec<_>>().join(","),
-            run.fixtures.iter().map(|f| f.name.as_str()).collect::<Vec<_>>().join(","),
+            run.checks
+                .iter()
+                .map(|c| c.name.as_str())
+                .collect::<Vec<_>>()
+                .join(","),
+            run.fixtures
+                .iter()
+                .map(|f| f.name.as_str())
+                .collect::<Vec<_>>()
+                .join(","),
             round.0,
             round.1,
             deny_list.display()
@@ -1221,7 +1229,11 @@ impl Scripts for FScripts {
         fs::create_dir_all(results).unwrap();
         let mut red = false;
         for c in &run.checks {
-            *self.policy_runs.borrow_mut().entry(c.name.clone()).or_default() += 1;
+            *self
+                .policy_runs
+                .borrow_mut()
+                .entry(c.name.clone())
+                .or_default() += 1;
             let rc = self.policy_rc.borrow().get(&c.name).copied().unwrap_or(0);
             red |= rc != 0;
             let status = if rc == 0 { "ok" } else { "red" };

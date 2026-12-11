@@ -117,16 +117,26 @@ fn a_failing_round_check_is_red_whatever_the_member_declares_and_nothing_lands()
         assert_eq!(t.run(&["round", "certify", &batch]), 1, "{}", t.err());
         assert!(t.out().contains("red=slow"), "{}", t.out());
         assert!(
-            t.out().lines().any(|l| l.starts_with("red-output=") && l.ends_with("check.slow.out")),
+            t.out()
+                .lines()
+                .any(|l| l.starts_with("red-output=") && l.ends_with("check.slow.out")),
             "{}",
             t.out()
         );
         assert!(
-            !t.scripts.calls.borrow().iter().any(|c| c.starts_with("repo-round-vm ")),
+            !t.scripts
+                .calls
+                .borrow()
+                .iter()
+                .any(|c| c.starts_with("repo-round-vm ")),
             "the tree's declaration is never run: {:?}",
             t.scripts.calls.borrow()
         );
-        assert!(!gate::cert::path(&t.s().run.join("verdicts"), "spira", super::round::T_ROUND).unwrap().exists());
+        assert!(
+            !gate::cert::path(&t.s().run.join("verdicts"), "spira", super::round::T_ROUND)
+                .unwrap()
+                .exists()
+        );
         assert_eq!(t.run(&["round", "land", &batch]), 1);
         assert_eq!(t.landed_ref().as_deref(), Some("b0"), "declares={declares}");
     }
@@ -139,14 +149,22 @@ fn the_slow_round_check_runs_once_in_the_round_and_the_round_lands_without_an_at
     let batch = open(&t, "sp-a:ta,sp-b:tb");
     assert_eq!(t.run(&["round", "certify", &batch]), 0, "{}", t.err());
     assert_eq!(runs(&t, "slow"), 1);
-    assert_eq!(runs(&t, "fast"), 0, "a gate check is not run by the round unless it is a round check");
+    assert_eq!(
+        runs(&t, "fast"),
+        0,
+        "a gate check is not run by the round unless it is a round check"
+    );
     let calls = t.scripts.calls.borrow().clone();
     assert!(
-        calls.iter().any(|c| c.starts_with("policy-round-vm ") && c.contains("checks=slow fixtures=data")),
+        calls
+            .iter()
+            .any(|c| c.starts_with("policy-round-vm ") && c.contains("checks=slow fixtures=data")),
         "{calls:?}"
     );
     let cert = certificate(&t);
-    let p = spira_config::check_policy::read_in(&doc.toml, "spira").unwrap().unwrap();
+    let p = spira_config::check_policy::read_in(&doc.toml, "spira")
+        .unwrap()
+        .unwrap();
     assert_eq!(cert.policy, p.round_identity());
     assert_eq!(cert.fixtures, vec![("data".to_string(), digest_of(&doc))]);
     assert_eq!(cert.suites, p.round_check_record().join(","));
@@ -166,7 +184,13 @@ fn a_green_round_lands_only_under_the_round_checks_and_fixture_digests_in_force(
 
     // A change to the gate checks alone does not stop the landing: it does not move the round identity.
     register(&t, &doc, "true --changed", "make-slow", &good);
-    let head = ["land-local", "--head", "merged-tb", "--members", "sp-a:ta,sp-b:tb"];
+    let head = [
+        "land-local",
+        "--head",
+        "merged-tb",
+        "--members",
+        "sp-a:ta,sp-b:tb",
+    ];
     let _ = fs::remove_file(t.qfile("round"));
     assert_eq!(t.run(&head), 0, "{}", t.err());
     assert_eq!(t.landed_ref().as_deref(), Some("merged-tb"));
@@ -187,7 +211,11 @@ fn a_green_round_lands_only_under_the_round_checks_and_fixture_digests_in_force(
         let record = fs::read_to_string(t.qfile("round")).unwrap();
         let _ = fs::remove_file(t.qfile("round"));
         assert_eq!(t.run(&head), 1, "{what}: land-local");
-        assert!(t.err().contains(what) && t.err().contains("refused, nothing changed"), "{what}: {}", t.err());
+        assert!(
+            t.err().contains(what) && t.err().contains("refused, nothing changed"),
+            "{what}: {}",
+            t.err()
+        );
         assert_eq!(t.landed_ref().as_deref(), Some("b0"));
         fs::write(t.qfile("round"), record).unwrap();
         if digest == good {
@@ -203,10 +231,10 @@ fn a_green_round_lands_only_under_the_round_checks_and_fixture_digests_in_force(
     let (t, _doc) = policy_world();
     let batch = open(&t, "sp-a:ta,sp-b:tb");
     assert_eq!(t.run(&["round", "certify", &batch]), 0, "{}", t.err());
-    t.git
-        .trees
-        .borrow_mut()
-        .insert("merged-tb".into(), "4444444444444444444444444444444444444444".into());
+    t.git.trees.borrow_mut().insert(
+        "merged-tb".into(),
+        "4444444444444444444444444444444444444444".into(),
+    );
     let _ = fs::remove_file(t.qfile("round"));
     assert_eq!(t.run(&head), 1);
     assert!(t.err().contains("no round GREEN"), "{}", t.err());
@@ -221,9 +249,17 @@ fn a_changed_round_check_makes_certify_run_the_current_checks_on_the_green_round
     register(&t, &doc, "true", "make-other", &digest_of(&doc));
     assert_eq!(t.run(&["round", "land", &batch]), 1);
     assert!(t.err().contains("round check slow"), "{}", t.err());
-    assert!(t.err().contains("queue round certify"), "the refusal names its exit: {}", t.err());
+    assert!(
+        t.err().contains("queue round certify"),
+        "the refusal names its exit: {}",
+        t.err()
+    );
     assert_eq!(t.run(&["round", "certify", &batch]), 0, "{}", t.err());
-    assert_eq!(runs(&t, "slow"), 2, "the current round checks ran on the green round");
+    assert_eq!(
+        runs(&t, "slow"),
+        2,
+        "the current round checks ran on the green round"
+    );
     assert_eq!(t.run(&["round", "land", &batch]), 0, "{}", t.err());
     assert_eq!(t.landed_ref().as_deref(), Some("merged-tb"));
 }
@@ -243,14 +279,27 @@ fn a_certify_of_a_green_round_under_the_checks_in_force_earns_nothing_again() {
 fn attest_with_ran_alone_is_refused_until_a_pass_of_the_round_checks_is_recorded() {
     let (t, _doc) = policy_world();
     let batch = open(&t, "sp-a:ta,sp-b:tb");
-    let attest = ["round", "certify", &batch, "--attest", "merged-tb", "--ran", "3"];
+    let attest = [
+        "round",
+        "certify",
+        &batch,
+        "--attest",
+        "merged-tb",
+        "--ran",
+        "3",
+    ];
     assert_eq!(t.run(&attest), 1);
     let e = t.err();
     assert!(
-        e.contains("--ran alone is no evidence") && e.contains(&format!("queue round certify {batch}")),
+        e.contains("--ran alone is no evidence")
+            && e.contains(&format!("queue round certify {batch}")),
         "{e}"
     );
-    assert!(!gate::cert::path(&t.s().run.join("verdicts"), "spira", super::round::T_ROUND).unwrap().exists());
+    assert!(
+        !gate::cert::path(&t.s().run.join("verdicts"), "spira", super::round::T_ROUND)
+            .unwrap()
+            .exists()
+    );
     assert_eq!(t.run(&["round", "certify", &batch]), 0, "{}", t.err());
     assert_eq!(runs(&t, "slow"), 1);
 }
@@ -263,11 +312,19 @@ fn a_fixture_of_another_digest_is_a_pass_with_no_verdict_and_no_member_is_ejecte
     fs::write(&doc.fixture, "corpus v2").unwrap();
     let rc = t.run(&["round", "certify", &batch]);
     assert_ne!(rc, 0);
-    assert!(t.err().contains("fixture data") && t.err().contains("no check ran"), "{}", t.err());
+    assert!(
+        t.err().contains("fixture data") && t.err().contains("no check ran"),
+        "{}",
+        t.err()
+    );
     assert_eq!(runs(&t, "slow"), 0, "no check started");
     assert!(!t.lc.has("eject-member") && !t.lib.has("bead_reopen"));
     assert!(t.out().contains("fault="), "{}", t.out());
-    assert!(!gate::cert::path(&t.s().run.join("verdicts"), "spira", super::round::T_ROUND).unwrap().exists());
+    assert!(
+        !gate::cert::path(&t.s().run.join("verdicts"), "spira", super::round::T_ROUND)
+            .unwrap()
+            .exists()
+    );
 }
 
 #[test_id(tzrcgot)]
@@ -279,11 +336,24 @@ fn a_member_ejected_on_a_round_check_red_is_gated_next_by_the_gate_checks_only()
     assert_eq!(t.run(&["round", "certify", &batch]), 1);
     let eject = |suites: &str| {
         t.run(&[
-            "round", "eject", &batch, "sp-b", "--reason", "red", "--no-rebuild", "--red", "--suites", suites,
+            "round",
+            "eject",
+            &batch,
+            "sp-b",
+            "--reason",
+            "red",
+            "--no-rebuild",
+            "--red",
+            "--suites",
+            suites,
         ])
     };
     assert_eq!(eject("nothing-registered"), 1);
-    assert!(t.err().contains("gate checks: fast") && t.err().contains("round checks: slow"), "{}", t.err());
+    assert!(
+        t.err().contains("gate checks: fast") && t.err().contains("round checks: slow"),
+        "{}",
+        t.err()
+    );
     assert_eq!(eject("slow"), 0, "{}", t.err());
     assert!(
         t.lib.has("bead_reopen sp-b eject-red "),
@@ -302,22 +372,42 @@ fn a_staged_pass_is_attested_at_promotion_only_while_its_identity_is_in_force() 
         t.lib.toml = Some(toml);
         let n = open(&t, "sp-a:ta");
         assert_eq!(t.run(&["round", "certify", &n]), 0, "{}", t.err());
-        t.lc.batch_states.borrow_mut().insert(n.clone(), ("GREEN".into(), "5".into()));
+        t.lc.batch_states
+            .borrow_mut()
+            .insert(n.clone(), ("GREEN".into(), "5".into()));
         t.git.ancestor("ta", "merged-ta");
         t.git.ancestor("merged-ta", "merged-tb");
-        t.git.trees.borrow_mut().insert("merged-tb".into(), "5555555555555555555555555555555555555555".into());
+        t.git.trees.borrow_mut().insert(
+            "merged-tb".into(),
+            "5555555555555555555555555555555555555555".into(),
+        );
         t.io.out.borrow_mut().clear();
         assert_eq!(
-            t.run(&["round", "stage", "--members", "sp-b:tb", "--name", "spira-staged"]),
+            t.run(&[
+                "round",
+                "stage",
+                "--members",
+                "sp-b:tb",
+                "--name",
+                "spira-staged"
+            ]),
             0,
             "{}",
             t.err()
         );
         assert_eq!(t.run(&["round", "stage-test"]), 0, "{}", t.err());
-        assert_eq!(runs(&t, "slow"), 2, "the open round's pass and the staged pass");
+        assert_eq!(
+            runs(&t, "slow"),
+            2,
+            "the open round's pass and the staged pass"
+        );
         assert_eq!(t.run(&["round", "land", &n]), 0, "{}", t.err());
-        t.lc.batch_states.borrow_mut().insert(n.clone(), ("LANDED".into(), "9".into()));
-        t.lc.batch_states.borrow_mut().insert("spira-staged".into(), ("CI_RUNNING".into(), "2".into()));
+        t.lc.batch_states
+            .borrow_mut()
+            .insert(n.clone(), ("LANDED".into(), "9".into()));
+        t.lc.batch_states
+            .borrow_mut()
+            .insert("spira-staged".into(), ("CI_RUNNING".into(), "2".into()));
         if changed {
             register(&t, &doc, "true", "make-other", &digest_of(&doc));
         }
@@ -360,6 +450,11 @@ fn a_policy_with_no_round_checks_leaves_the_rounds_of_the_repository_as_they_wer
     let batch = open(&t, "sp-a:ta,sp-b:tb");
     assert_eq!(t.run(&["round", "certify", &batch]), 0, "{}", t.err());
     assert_eq!(runs(&t, "fast"), 0);
-    assert!(t.scripts.calls.borrow().iter().any(|c| c.starts_with("round-vm ")));
+    assert!(t
+        .scripts
+        .calls
+        .borrow()
+        .iter()
+        .any(|c| c.starts_with("round-vm ")));
     assert_eq!(t.run(&["round", "land", &batch]), 0, "{}", t.err());
 }

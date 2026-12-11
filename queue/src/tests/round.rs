@@ -13625,6 +13625,22 @@ fn a_mend_is_built_on_the_round_tip_when_the_bead_was_only_mended_in_another_rou
     assert!(t.lc.has("mend "), "{:?}", t.lc.calls.borrow());
 }
 
+#[test_id(t6t7u8v)]
+#[test]
+fn an_unreached_verdict_records_unreached_and_nothing_else() {
+    let t = round_world();
+    let batch = failed_round_with_mender(&t, "test-z.sh", "sp-m1");
+    assert_eq!(
+        t.run(&["round", "unreached", &batch, "test-z.sh", "--reason=x"]),
+        0,
+        "{}",
+        t.err()
+    );
+    let calls = t.lc.calls.borrow();
+    assert!(calls.iter().any(|c| c.contains("Unreached")), "{calls:?}");
+    assert!(!calls.iter().any(|c| c.contains("Flaky")), "{calls:?}");
+}
+
 #[test_id(t1mwjfv)]
 #[test]
 fn a_flaky_verdict_records_flaky_and_runs_no_testenv() {
