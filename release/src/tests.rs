@@ -8573,7 +8573,7 @@ fn operator_sets_max_dwarves(path: &Path) {
     file(path, &text.replace("max_dwarves = 0", "max_dwarves = 5"));
 }
 
-#[test_id(tmp000a)]
+#[test_id(ta5st8b)]
 #[test]
 fn a_key_set_while_an_activation_runs_survives_its_writes() {
     let (_w, txn, path) = prepared_layer(OPERATOR_LAYER, ADDS_A_KEY);
@@ -8585,7 +8585,7 @@ fn a_key_set_while_an_activation_runs_survives_its_writes() {
     assert_eq!(t["spira"]["runtime_intake_gh_secs"].as_integer(), Some(60));
 }
 
-#[test_id(tmp000b)]
+#[test_id(tyei95a)]
 #[test]
 fn a_key_set_while_an_activation_runs_survives_its_rollback_which_removes_only_the_added_key() {
     let (_w, txn, path) = prepared_layer(OPERATOR_LAYER, ADDS_A_KEY);
@@ -8597,7 +8597,7 @@ fn a_key_set_while_an_activation_runs_survives_its_rollback_which_removes_only_t
     assert!(t["spira"].get("runtime_intake_gh_secs").is_none());
 }
 
-#[test_id(tmp000c)]
+#[test_id(t8eludf)]
 #[test]
 fn a_layer_nobody_touched_during_the_activation_ends_as_the_whole_layer_write_left_it() {
     let (_w, txn, path) = prepared_layer(OPERATOR_LAYER, ADDS_A_KEY);
@@ -8615,7 +8615,7 @@ fn a_layer_nobody_touched_during_the_activation_ends_as_the_whole_layer_write_le
     assert_eq!(fs::read_to_string(&path).unwrap(), OPERATOR_LAYER);
 }
 
-#[test_id(tmp000d)]
+#[test_id(tlba3ma)]
 #[test]
 fn a_key_set_between_the_pre_and_post_writes_survives_the_post_write() {
     let layer = OPERATOR_LAYER.to_string();
@@ -8630,7 +8630,7 @@ fn a_key_set_between_the_pre_and_post_writes_survives_the_post_write() {
     assert_eq!(t["spira"]["other_key"].as_integer(), Some(9));
 }
 
-#[test_id(tmp000e)]
+#[test_id(taa4xhj)]
 #[test]
 fn a_key_the_delta_sets_outright_takes_the_deltas_value_over_a_concurrent_set() {
     let (_w, txn, path) = prepared_layer(OPERATOR_LAYER, "[spira]\nruntime_intake_gh_secs = 60\n");
@@ -8647,7 +8647,7 @@ fn a_key_the_delta_sets_outright_takes_the_deltas_value_over_a_concurrent_set() 
     assert_eq!(t["spira"]["max_dwarves"].as_integer(), Some(7));
 }
 
-#[test_id(tmp000f)]
+#[test_id(trtawdj)]
 #[test]
 fn a_layer_that_cannot_be_parsed_at_write_time_is_refused_not_overwritten() {
     let (_w, txn, path) = prepared_layer(OPERATOR_LAYER, ADDS_A_KEY);
