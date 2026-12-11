@@ -539,6 +539,8 @@ impl Decider for Decide {
         Row::Field("open"),
         Row::Map("roots"),
         Row::Field("prune"),
+        Row::Field("listed"),
+        Row::Field("ids"),
     ];
     const WATCHES: &'static [Watch] = &[Watch::UnderTo(Root::Run, "worktree", 1)];
     const TOPICS: &'static [&'static str] = &["world/state"];

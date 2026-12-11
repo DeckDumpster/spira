@@ -84,6 +84,7 @@ fn carried_text(
     let carry: serde_json::Value =
         serde_json::from_str(own).map_err(|e| format!("{fact}: the carry is unreadable: {e}"))?;
     match carry.pointer(pointer) {
+        None | Some(serde_json::Value::Null) => Ok(initially.to_string()),
         Some(serde_json::Value::String(s)) => Ok(s.clone()),
         Some(v @ (serde_json::Value::Number(_) | serde_json::Value::Bool(_))) => Ok(v.to_string()),
         other => Err(format!(
@@ -185,7 +186,14 @@ mod tests {
             argv(read(Some(r#"{"through":7}"#)).unwrap()),
             [decider::Arg::text("7")]
         );
-        for own in [r#"{"through":[1]}"#, r#"{"other":1}"#, "garbage"] {
+        for own in [r#"{"other":1}"#, r#"{"through":null}"#] {
+            assert_eq!(
+                argv(read(Some(own)).unwrap()),
+                [decider::Arg::text("0")],
+                "{own}"
+            );
+        }
+        for own in [r#"{"through":[1]}"#, r#"{"through":{}}"#, "garbage"] {
             let why = read(Some(own)).unwrap_err();
             assert!(why.starts_with("seq:"), "{own}: {why}");
         }
@@ -297,11 +305,36 @@ mod tests {
         );
         let why = settle(
             &[Ask::read("want", vec![decider::Arg::carried("/want", "0")])], // not a path: a JSON pointer into the carry
-            Some(r#"{"other":1}"#),
+            Some(r#"{"want":[1]}"#),
             |_| None,
         )
         .unwrap_err();
         assert!(why.contains("want") && why.contains("/want"), "{why}");
+    }
+
+    #[test_id(tv5ca5r)]
+    #[test]
+    fn a_carried_read_whose_field_is_missing_or_null_takes_its_declared_initial_and_other_carries_are_still_refused(
+    ) {
+        let read = |own: &str| {
+            settle(
+                &[Ask::read("want", vec![decider::Arg::carried("/want", "dflt")])], // not a path: a JSON pointer into the carry
+                Some(own),
+                |_| None,
+            )
+        };
+        for own in [r#"{"other":1}"#, r#"{"want":null}"#] {
+            let settled = read(own).unwrap();
+            assert_eq!(
+                settled.fetch,
+                [Ask::read("want", vec![decider::Arg::text("dflt")])],
+                "{own}"
+            );
+        }
+        for own in [r#"{"want":[1]}"#, r#"{"want":{}}"#, "garbage"] {
+            let why = read(own).unwrap_err();
+            assert!(why.starts_with("want:"), "{own}: {why}");
+        }
     }
 
     #[test_id(tw6m3kx)]

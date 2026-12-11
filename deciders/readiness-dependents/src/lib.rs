@@ -45,6 +45,11 @@ pub struct Carry {
 }
 
 impl Carry {
+    /// A carry journaled before its reads were kept: its reads would settle to their defaults.
+    fn lacks_reads(&self) -> bool {
+        self.through.is_some() && (self.since.is_empty() || self.until.is_empty())
+    }
+
     fn with_reads(mut self) -> Carry {
         self.since = self.through.unwrap_or(0).to_string();
         self.until = self
@@ -251,6 +256,7 @@ impl Decider for Decide {
         let carry = input.carried;
         match input.event {
             Event::Woke if carry.judging.is_some() => Self::unchanged(carry, None),
+            Event::Woke if carry.lacks_reads() => Self::unread(input),
             Event::Woke => input
                 .facts
                 .map_err(str::to_string)

@@ -500,3 +500,17 @@ fn a_page_that_left_duties_out_is_walked_on_from_its_last_and_none_of_its_topics
         .any(|a| matches!(a, Ask::Read { fact, argv } if fact == OPEN && argv.contains(&cursor)));
     assert!(after);
 }
+
+#[test_id(tdrpn5o)]
+#[test]
+fn every_carry_field_survives_the_declared_rows() {
+    let carry = Carry {
+        held: [("d-1".to_string(), Held { owner: "o".into(), version: 4, topic: json!({"due": true}) })].into(),
+        ids: Some("d-1,d-2".into()),
+        after: "d-9".into(),
+    };
+    let body = serde_json::to_string(&carry).unwrap();
+    let rows = task_kernel::decide::split::<Decide>(&body);
+    let back: Carry = serde_json::from_str(&task_kernel::decide::join::<Decide>(&rows)).unwrap();
+    assert_eq!(back, carry);
+}
