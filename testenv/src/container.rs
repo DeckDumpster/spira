@@ -468,7 +468,6 @@ impl Driver<'_> {
     }
 
     /// Local, else pulled from the registry and retagged, else built. The local ref.
-
     pub fn ensure_image(&self) -> Option<String> {
         self.acquire_image(true)
     }
@@ -1194,11 +1193,11 @@ impl Driver<'_> {
             (
                 [
                     "--tmpfs",
-                    "/run",
+                    system_paths::RUN,
                     "--tmpfs",
-                    "/run/lock",
+                    &format!("{}/lock", system_paths::RUN),
                     "--tmpfs",
-                    "/tmp",
+                    system_paths::TMP,
                     "-e",
                     "container=docker",
                 ]
