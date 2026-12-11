@@ -42,6 +42,11 @@ pub fn judgeable(
         .collect()
 }
 
+/// The text a draft or amendment of `title` stands as, the one its digest is of.
+pub fn body_of(notes: &str, title: &str) -> Option<String> {
+    last_note(notes, title).map(|(_, d)| d.body)
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Call {
     Match,

@@ -1,0 +1,209 @@
+//! The ledger a source-check session records: one row a line, each field after the first
+//! separated by ` | `. A row it cannot read refuses the whole ledger, so no count rests on a
+//! guess about what a line meant.
+
+use serde_json::{json, Value};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Mark {
+    Delivered,
+    Missing,
+    Weakened,
+    Contradicted,
+    Deferred,
+}
+
+impl Mark {
+    fn parse(s: &str) -> Option<Mark> {
+        Some(match s {
+            "delivered" => Mark::Delivered,
+            "missing" => Mark::Missing,
+            "weakened" => Mark::Weakened,
+            "contradicted" => Mark::Contradicted,
+            "deferred" => Mark::Deferred,
+            _ => return None,
+        })
+    }
+
+    fn word(self) -> &'static str {
+        match self {
+            Mark::Delivered => "delivered",
+            Mark::Missing => "missing",
+            Mark::Weakened => "weakened",
+            Mark::Contradicted => "contradicted",
+            Mark::Deferred => "deferred",
+        }
+    }
+
+    fn fails(self) -> bool {
+        matches!(self, Mark::Missing | Mark::Weakened | Mark::Contradicted)
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Premise {
+    True,
+    False,
+    CouldNotCheck,
+}
+
+#[derive(Debug, Default, PartialEq)]
+pub struct Ledger {
+    requirements: Vec<(String, Mark, Option<String>)>,
+    adds: Vec<String>,
+    identity: Vec<(String, [String; 3])>,
+    premises: Vec<(String, Premise, Option<String>)>,
+    acceptance: Vec<(String, bool)>,
+    findings: Vec<String>,
+}
+
+fn unquoted(s: &str) -> String {
+    let s = s.trim();
+    s.strip_prefix('"')
+        .and_then(|t| t.strip_suffix('"'))
+        .unwrap_or(s)
+        .to_string()
+}
+
+fn squeezed(s: &str) -> String {
+    s.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+const FORMS: &str = "requirement: \"<the source's words>\" | delivered|missing|weakened|contradicted|deferred [| \"<the draft line>\"]; adds: <text>; identity: <thing> | name: holds|differs | place: holds|differs | authority: holds|differs; premise: \"<claim>\" | true | <path at the landing ref>, or false, or could-not-check; acceptance: <step> | passes|fails; finding: <text>";
+
+impl Ledger {
+    /// The ledger `text` holds. A quoted draft line must be one of the judged `bodies`, and a premise
+    /// marked true must name a path `path_exists` finds.
+    pub fn parse(
+        text: &str,
+        bodies: &[&str],
+        path_exists: &dyn Fn(&str) -> bool,
+    ) -> Result<Ledger, String> {
+        let mut ledger = Ledger::default();
+        let held: Vec<String> = bodies.iter().map(|b| squeezed(b)).collect();
+        for line in text.lines().map(str::trim).filter(|l| !l.is_empty()) {
+            let (kind, rest) = line.split_once(':').ok_or_else(|| {
+                format!("cannot read the ledger row {line:?}; the forms are {FORMS}")
+            })?;
+            let fields: Vec<&str> = rest.split(" | ").map(str::trim).collect();
+            let bad = |why: &str| format!("the ledger row {line:?}: {why}; the forms are {FORMS}");
+            match kind.trim() {
+                "requirement" => {
+                    let [quote, mark, tail @ ..] = fields.as_slice() else {
+                        return Err(bad("a requirement names its quote and its mark"));
+                    };
+                    let mark = Mark::parse(mark).ok_or_else(|| bad("an unknown mark"))?;
+                    let said = tail.first().map(|l| unquoted(l)).filter(|l| !l.is_empty());
+                    if mark == Mark::Delivered && said.is_none() {
+                        return Err(bad(
+                            "a delivered requirement quotes the draft line that delivers it",
+                        ));
+                    }
+                    if let Some(line) = &said {
+                        if !held.iter().any(|b| b.contains(&squeezed(line))) {
+                            return Err(bad(
+                                "the draft line quoted is in none of the drafts judged",
+                            ));
+                        }
+                    }
+                    if unquoted(quote).is_empty() {
+                        return Err(bad("an empty quote of the source"));
+                    }
+                    ledger.requirements.push((unquoted(quote), mark, said));
+                }
+                "adds" => ledger.adds.push(rest.trim().to_string()),
+                "identity" => {
+                    let [thing, rest @ ..] = fields.as_slice() else {
+                        return Err(bad("an identity names the thing drafted"));
+                    };
+                    let mut held = [String::new(), String::new(), String::new()];
+                    for (at, key) in ["name", "place", "authority"].into_iter().enumerate() {
+                        let value = rest
+                            .iter()
+                            .find_map(|f| f.strip_prefix(key)?.strip_prefix(':'))
+                            .map(str::trim)
+                            .filter(|v| matches!(*v, "holds" | "differs"))
+                            .ok_or_else(|| bad(&format!("{key} is `holds` or `differs`")))?;
+                        held[at] = value.to_string();
+                    }
+                    ledger.identity.push(((*thing).to_string(), held));
+                }
+                "premise" => {
+                    let [claim, mark, tail @ ..] = fields.as_slice() else {
+                        return Err(bad("a premise names its claim and its mark"));
+                    };
+                    let path = tail
+                        .first()
+                        .map(|p| p.trim_matches('`').to_string())
+                        .filter(|p| !p.is_empty());
+                    let mark = match *mark {
+                        "true" => Premise::True,
+                        "false" => Premise::False,
+                        "could-not-check" => Premise::CouldNotCheck,
+                        _ => return Err(bad("a premise is true, false or could-not-check")),
+                    };
+                    if mark == Premise::True {
+                        let Some(path) = &path else {
+                            return Err(bad(
+                                "a premise marked true names its path at the landing ref",
+                            ));
+                        };
+                        if !path_exists(path) {
+                            return Err(bad(&format!("the landing ref holds no path `{path}`")));
+                        }
+                    }
+                    ledger.premises.push((unquoted(claim), mark, path));
+                }
+                "acceptance" => {
+                    let [step, mark] = fields.as_slice() else {
+                        return Err(bad("an acceptance step names itself and passes or fails"));
+                    };
+                    let passes = match *mark {
+                        "passes" => true,
+                        "fails" => false,
+                        _ => return Err(bad("an acceptance step passes or fails")),
+                    };
+                    ledger.acceptance.push(((*step).to_string(), passes));
+                }
+                "finding" => ledger.findings.push(rest.trim().to_string()),
+                other => return Err(bad(&format!("an unknown row kind {other:?}"))),
+            }
+        }
+        Ok(ledger)
+    }
+
+    /// The rows that make a verdict gaps: a requirement missing, weakened or contradicted, a
+    /// premise that is false, an acceptance step that fails, and a finding.
+    pub fn failures(&self) -> usize {
+        self.requirements
+            .iter()
+            .filter(|(_, m, _)| m.fails())
+            .count()
+            + self
+                .premises
+                .iter()
+                .filter(|(_, p, _)| *p == Premise::False)
+                .count()
+            + self.acceptance.iter().filter(|(_, ok)| !ok).count()
+            + self.findings.len()
+    }
+
+    pub fn walks_the_source(&self) -> bool {
+        !self.requirements.is_empty()
+    }
+
+    pub fn finds(&self, words: &str) -> bool {
+        self.findings.iter().any(|f| f.contains(words))
+    }
+
+    pub fn json(&self) -> Value {
+        json!({
+            "requirements": self.requirements.iter().map(|(q, m, l)| json!({"quote": q, "mark": m.word(), "draft_line": l})).collect::<Vec<_>>(),
+            "adds": self.adds,
+            "identity": self.identity.iter().map(|(t, [n, p, a])| json!({"thing": t, "name": n, "place": p, "authority": a})).collect::<Vec<_>>(),
+            "premises": self.premises.iter().map(|(c, p, path)| json!({"claim": c, "mark": match p { Premise::True => "true", Premise::False => "false", Premise::CouldNotCheck => "could-not-check" }, "path": path})).collect::<Vec<_>>(),
+            "acceptance": self.acceptance.iter().map(|(s, ok)| json!({"step": s, "passes": ok})).collect::<Vec<_>>(),
+            "findings": self.findings,
+        })
+    }
+}

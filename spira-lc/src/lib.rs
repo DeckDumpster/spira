@@ -225,6 +225,7 @@ mod serve;
 mod settle;
 mod skew;
 mod slow;
+mod source_check;
 mod steward_pass;
 mod store_gauges;
 mod store_gc;

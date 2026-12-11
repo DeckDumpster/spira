@@ -292,6 +292,20 @@ pub static ENTRIES: &[Entry] = &[
         ],
         refusals: &[],
     },
+    Entry {
+        verb: "source-verdict",
+        group: Group::Ask,
+        does: "The source-check persona's: `show` prints the request's source resolved, its own body as the brief under review, each draft and amendment to judge with its digest, and the repository and its landing ref; otherwise records one verdict, `match` or `gaps <n>`, on the request with the ledger on stdin.",
+        when: "Source-check persona only, once for the pass's request.",
+        args: &["show", "match | gaps <n>   (the ledger on stdin: requirement:, adds:, identity:, premise:, acceptance: and finding: rows, one a line)"],
+        checks: &[
+            "a match is refused over a missing, weakened or contradicted requirement, a false premise, a failed acceptance step or a finding; gaps <n> is refused unless n is the count of those",
+            "a delivered requirement quotes a line of a draft judged, and a premise marked true names a path at the landing ref",
+            "a request that names no source, or one that does not resolve, is never a match",
+            "a draft or amendment takes one verdict over its title and digest",
+        ],
+        refusals: &[],
+    },
     lane("ask", "Posts a question to the operator's mailbox, or the Concierge's.", "A question outside your bead needs an answer; always give a default. One the Concierge can act on goes `--to concierge`; a class is for a decision that is the operator's.", &["--subject <q>", "--kind question", "--default <what you would do>", "[--to operator|concierge]   (default operator)", "--class <permissions|policy|destructive|design>   (operator only; refused with --to concierge)", "--body-file -   (the body on stdin; an operator question or decision needs filled ## Question, ## Default, ## Class basis and ## What was read, the last naming the approved designs, operator rulings and statutes you read and why none answers it)"]),
     Entry {
         verb: "blocked",

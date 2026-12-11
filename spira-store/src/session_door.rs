@@ -31,6 +31,7 @@ pub const BOUND_VERBS: &[&str] = &[
     "logs",
     "cite-check",
     "verdict",
+    "source-verdict",
 ];
 
 pub const LANE_VERBS: &[&str] = &[
@@ -332,7 +333,7 @@ fn judge_work(b: &Binding, rest: &[String]) -> Result<(), String> {
             return Err(format!("`--for` names a persona other than {}", b.persona));
         }
     }
-    if bound && verb != "verdict" {
+    if bound && !matches!(verb.as_str(), "verdict" | "source-verdict") {
         if let Some(other) = foreign_item(b, verb, args) {
             return Err(format!(
                 "`work {verb}` names {other}, which is not this session's item"
