@@ -1,5 +1,5 @@
 //! `release session-hook`: register, inspect, prune and remove the coding agent client's
-//! `SessionStart` hook in its own settings file, and remove the Spira `statusLine` an earlier
+//! `SessionStart` and `SessionEnd` hooks in its own settings file and each persona's, and remove the Spira `statusLine` an earlier
 //! release registered there (DESIGN.md "session-hook"). Replaces `spira/install-session-hook.sh`.
 //!
 //! **THE DEFECT THIS FIXES (sp-7jr34, P0).** The bash script computed its `HOOK` path from
@@ -26,7 +26,10 @@ use std::path::{Path, PathBuf};
 /// matches every `source`, which is the point (the client's hook-input schema restricts
 /// `SessionStart`'s `source` to `startup`, `resume`, `clear`, `compact` and `fork`; naming a
 /// subset is how a hook goes missing from exactly the case it was written for).
-pub const EVENTS: &[&str] = &["SessionStart"];
+pub const EVENTS: &[&str] = &["SessionStart", "SessionEnd"];
+
+/// The argument the `SessionEnd` registration gives the hook, which then only spools the ended transcript's path for the archive.
+pub const END_ARG: &str = "end";
 
 /// A retired event: stripped on install, never (re-)added. `PostCompact` used to carry this
 /// hook too, before `SessionStart`'s own `source=compact` was known to fire on every
@@ -82,6 +85,19 @@ impl Paths {
             self.hook.display()
         )
     }
+
+    pub fn end_command(&self) -> String {
+        format!("{} {END_ARG}", self.hook_command())
+    }
+
+    /// The command registered under `event`.
+    pub fn command_for(&self, event: &str) -> String {
+        if event == "SessionEnd" {
+            self.end_command()
+        } else {
+            self.hook_command()
+        }
+    }
 }
 
 /// Resolve [`Paths`] against release root `current` (typically `<releases>/current` — never a
@@ -99,6 +115,26 @@ pub fn resolve(current: &Path, tail: &str, toml: &str, settings: PathBuf) -> Res
         toml: toml.to_string(),
         hook: current.join("spira/hooks/session.sh"),
     })
+}
+
+/// The settings files the hook is registered in: the client's own, then `settings.json` of each
+/// `claude_config_dir` a persona signs in from, which the client reads instead of it. A directory
+/// not yet made is skipped: the sign-in makes it, and a settings file there would pass for one.
+pub fn settings_files(client: PathBuf, spec: &str) -> Result<Vec<PathBuf>, String> {
+    let doc = spira_config::load(Path::new(spec))?;
+    let mut files = vec![client];
+    for dir in doc
+        .persona
+        .values()
+        .flat_map(|p| p.claude_config_dirs())
+        .filter(|d| d.is_dir())
+    {
+        let file = dir.join("settings.json");
+        if !files.contains(&file) {
+            files.push(file);
+        }
+    }
+    Ok(files)
 }
 
 /// Read the settings document: `{}` if the file does not exist, an error naming the file if
@@ -238,7 +274,7 @@ fn remove_meter(doc: &mut Value) -> bool {
     ours
 }
 
-/// `install`: register exactly one Spira `SessionStart` entry addressed through `p.release`
+/// `install`: register exactly one Spira entry per [`EVENTS`] event addressed through `p.release`
 /// (requirement 1), converging any number of earlier Spira entries to one (requirement 2), and
 /// remove a Spira `statusLine`. Refuses, changing nothing, if the hook is not
 /// an executable file — a registered command that does not exist is a hook error reported to
@@ -251,12 +287,11 @@ pub fn install(doc: &mut Value, p: &Paths) -> Result<Vec<String>, String> {
         ));
     }
     let mut changed = Vec::new();
-    let want_hook = p.hook_command();
     {
         let hooks = hooks_mut(doc);
         for &ev in EVENTS {
             let (mut entries, _dropped) = strip(as_entries(hooks, ev), |c| is_ours(c, HOOK_SUFFIX));
-            entries.push(hook_entry(&want_hook));
+            entries.push(hook_entry(&p.command_for(ev)));
             hooks.insert(ev.into(), Value::Array(entries));
             changed.push(ev.to_string());
         }
@@ -369,7 +404,7 @@ pub fn status(doc: &Value, p: &Paths) -> (Vec<String>, bool) {
             ));
             ok = false;
         } else {
-            lines.push(format!("  ok      {ev:<14} {}", p.hook_command()));
+            lines.push(format!("  ok      {ev:<14} {}", p.command_for(ev)));
             if mine.len() > 1 {
                 lines.push(format!("  DUP     {ev:<14} {} extra Spira entry/entries registered — run install to converge", mine.len() - 1));
                 ok = false;
@@ -414,6 +449,45 @@ mod tests {
             toml: "c/one-source.toml".into(),
             hook: PathBuf::from(format!("{current}/spira/hooks/session.sh")),
         }
+    }
+
+    #[test_id(tn0e4rk)]
+    #[test]
+    fn install_registers_the_session_end_command_beside_the_start_one() {
+        let mut doc = json!({});
+        let paths = p("r/spira-releases/current");
+        install_bypassing_exec_check(&mut doc, &paths);
+        assert_eq!(
+            doc["hooks"]["SessionEnd"][0]["hooks"][0]["command"],
+            json!(format!("{} end", paths.hook_command()))
+        );
+        assert_eq!(
+            doc["hooks"]["SessionStart"][0]["hooks"][0]["command"],
+            json!(paths.hook_command())
+        );
+    }
+
+    #[test_id(tp7y2cs)]
+    #[test]
+    fn a_persona_config_dir_is_a_settings_file_once_it_exists_and_the_clients_own_is_not_repeated()
+    {
+        let dir = testkit::TempDir::new("session-hook-files");
+        let (made, absent) = (dir.join("made"), dir.join("absent"));
+        std::fs::create_dir_all(&made).unwrap();
+        let client = dir.join("client.json");
+        let toml = dir.join("accounts.toml");
+        std::fs::write(
+            &toml,
+            format!(
+                "[persona.a]\nclaude_config_dir = {:?}\n[persona.b]\nclaude_config_dir = [{:?}, {:?}]\n",
+                made.display().to_string(),
+                made.display().to_string(),
+                absent.display().to_string(),
+            ),
+        )
+        .unwrap();
+        let files = settings_files(client.clone(), &toml.display().to_string()).unwrap();
+        assert_eq!(files, [client, made.join("settings.json")]);
     }
 
     #[test_id(tgg2hv0)]
@@ -643,11 +717,10 @@ mod tests {
     /// tests above are about the JSON transformation alone, so they call the two mutating
     /// halves directly rather than standing up real executable fixtures for every case.
     fn install_bypassing_exec_check(doc: &mut Value, p: &Paths) {
-        let want_hook = p.hook_command();
         let hooks = hooks_mut(doc);
         for &ev in EVENTS {
             let (mut entries, _) = strip(as_entries(hooks, ev), |c| is_ours(c, HOOK_SUFFIX));
-            entries.push(hook_entry(&want_hook));
+            entries.push(hook_entry(&p.command_for(ev)));
             hooks.insert(ev.into(), Value::Array(entries));
         }
         for &ev in RETIRE_EVENTS {

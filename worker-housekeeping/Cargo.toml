@@ -20,7 +20,7 @@ path = "src/main.rs"
 test = false
 
 [features]
-integration = ["runtime-host/integration", "testenv/integration", "deciders/integration", "spira-test-id/integration", "testkit/integration", "runtime/integration", "spira-config/integration", "ports/integration", "spira-otel/integration", "hel/integration", "mail/integration", "spira-pub/integration", "spira-store/integration", "store-view/integration", "task-kernel/integration", "state-store-sqlite/integration", "tsd/integration", "install/integration", "reclaim/integration", "ctx-meter/integration"]
+integration = ["runtime-host/integration", "testenv/integration", "deciders/integration", "spira-test-id/integration", "testkit/integration", "runtime/integration", "spira-config/integration", "ports/integration", "spira-otel/integration", "hel/integration", "mail/integration", "spira-pub/integration", "spira-store/integration", "store-view/integration", "task-kernel/integration", "state-store-sqlite/integration", "tsd/integration", "install/integration", "reclaim/integration", "ctx-meter/integration", "release/integration", "system-paths/integration"]
 
 [dependencies]
 ctx-meter = { path = "../ctx-meter" }
@@ -51,5 +51,12 @@ tsd = { path = "../tsd" }
 inotify = { version = "0.11", default-features = false }
 
 [dev-dependencies]
+release = { path = "../release" }
+system-paths = { path = "../system-paths" }
 spira-test-id = { path = "../spira-test-id" }
 testkit = { path = "../testkit" }
+
+[[test]]
+name = "sweep_archive_stop"
+path = "tests/sweep_archive_stop.rs"
+required-features = ["integration"]

@@ -306,8 +306,34 @@ fn session_hook_cmd(env: &config::Env, a: &Args, rest: &[String]) -> Result<(), 
                 Ok(PathBuf::from(s))
             }
         })?;
+    let spec = spira_config::process::spec().map_err(fail_err)?;
+    let targets = session_hook::settings_files(settings, &spec).map_err(fail_err)?;
+    let mut failed = false;
+    for settings in targets {
+        if let Err((code, why)) = session_hook_one(env, a, sub, srest, &spec, settings) {
+            if code != 1 || !why.is_empty() {
+                return Err((code, why));
+            }
+            failed = true;
+        }
+    }
+    if failed {
+        return Err((1, String::new()));
+    }
+    Ok(())
+}
+
+/// One settings file's `install|status|uninstall|prune`.
+fn session_hook_one(
+    env: &config::Env,
+    a: &Args,
+    sub: &str,
+    srest: &[String],
+    toml: &str,
+    settings: PathBuf,
+) -> Result<(), (u8, String)> {
     let mut doc = session_hook::load(&settings).map_err(fail_err)?;
-    match sub.as_str() {
+    match sub {
         "uninstall" => {
             if !srest.is_empty() {
                 return Err(usage_err(
@@ -337,9 +363,8 @@ fn session_hook_cmd(env: &config::Env, a: &Args, rest: &[String]) -> Result<(), 
     }
 
     let (current, tail) = release_root_for_session_hook(&a.flags, env)?;
-    let toml = spira_config::process::spec().map_err(fail_err)?;
-    let paths = session_hook::resolve(&current, &tail, &toml, settings).map_err(fail_err)?;
-    match sub.as_str() {
+    let paths = session_hook::resolve(&current, &tail, toml, settings).map_err(fail_err)?;
+    match sub {
         "install" => {
             if !srest.is_empty() {
                 return Err(usage_err("session-hook install takes no arguments".into()));

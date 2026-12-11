@@ -28,6 +28,24 @@
 # client hook a `.sh` name and the two cannot collide.
 set -uo pipefail
 
+# `session.sh end` is the SessionEnd registration: it only spools the ended transcript's path
+# for the runtime's sweep.archive, which stores it at its next start if the runtime is stopped
+# and so was not watching (a running one hears the write itself, so a line lost to its log's rewrite costs nothing). Before the dwarf exit below: a dwarf's sessions are archived too.
+if [ "${1:-}" = end ]; then
+    . "$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)/conf.sh" || exit 0
+    path="$(python3 -I -c 'import json, sys
+try:
+    p = json.load(sys.stdin).get("transcript_path")
+except ValueError:
+    p = None
+if isinstance(p, str) and p.endswith(".jsonl") and "\n" not in p:
+    print(p)' 2>/dev/null)"
+    if [ -n "$path" ] && mkdir -p "$SPIRA_ARCHIVE" 2>/dev/null; then
+        printf '%s\n' "$path" >> "$SPIRA_ARCHIVE/heard.log" 2>/dev/null
+    fi
+    exit 0
+fi
+
 # A DWARF MUST NEVER SEE THIS OUTPUT. dwarf.sh exports SPIRA_DWARF into every session it
 # calls, and this hook fires for every Claude session on the box. A dwarf that sees the
 # latch block obeys it — it attaches a persistent Monitor, which holds its session open for
