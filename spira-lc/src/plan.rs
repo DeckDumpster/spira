@@ -461,9 +461,24 @@ pub fn items_held(ids: &[&str], fetch: &ItemLookup) -> Result<Vec<Value>, String
     items_under(&ITEMS, current_watermark(), ids, fetch)
 }
 
+/// [`items_held`] of the rows [`fetch_claim_items`] reads, held apart from the plain ones.
+pub fn claim_items_held(ids: &[&str], fetch: &ItemLookup) -> Result<Vec<Value>, String> {
+    static ITEMS: HeldItems = Mutex::new((None, BTreeMap::new()));
+    if ids.is_empty() {
+        return Ok(Vec::new());
+    }
+    items_under(&ITEMS, current_watermark(), ids, fetch)
+}
+
 /// The plan rows of `ids` read from the content store, as [`items_held`] holds them.
 pub fn fetch_items(conn: &dyn Sql, cdb: &str, ids: &[&str]) -> Result<Vec<Value>, String> {
     fetch_with(conn, cdb, ids, false, false)
+}
+
+/// [`fetch_items`] rows with the GitHub reference and drafting request of each, which the
+/// groups of a bias are decided from.
+pub fn fetch_claim_items(conn: &dyn Sql, cdb: &str, ids: &[&str]) -> Result<Vec<Value>, String> {
+    fetch_rows(conn, cdb, ids, false, false, true)
 }
 
 type HeldItems = Mutex<(Option<u64>, BTreeMap<String, Option<Value>>)>;
@@ -1045,6 +1060,18 @@ fn fetch_with(
     full: bool,
     open: bool,
 ) -> Result<Vec<Value>, String> {
+    fetch_rows(conn, cdb, ids, full, open, false)
+}
+
+/// `claim` adds each row's GitHub reference and drafting request, read from the same query.
+fn fetch_rows(
+    conn: &dyn Sql,
+    cdb: &str,
+    ids: &[&str],
+    full: bool,
+    open: bool,
+    claim: bool,
+) -> Result<Vec<Value>, String> {
     // An empty id list is an empty answer: it needs no store, so it is decided before the
     // content database is resolved (r-auto-148: an unconfigured test process was refused here).
     if ids.is_empty() {
@@ -1060,14 +1087,28 @@ fn fetch_with(
             .map_err(|f| format!("cannot tell: {}", f.text()))
     };
     let text = if full { TEXT_COLUMNS } else { "" };
+    let claim_columns = if claim {
+        ", external_ref, metadata"
+    } else {
+        ""
+    };
     let live = if open { " AND status <> 'closed'" } else { "" };
     let issues = q(format!(
-        "SELECT id, title, priority, issue_type, status, DATE_FORMAT(defer_until, '{RFC3339}') AS defer_until, DATE_FORMAT(created_at, '{RFC3339}') AS created_at, DATE_FORMAT(updated_at, '{RFC3339}') AS updated_at{text} \
+        "SELECT id, title, priority, issue_type, status, DATE_FORMAT(defer_until, '{RFC3339}') AS defer_until, DATE_FORMAT(created_at, '{RFC3339}') AS created_at, DATE_FORMAT(updated_at, '{RFC3339}') AS updated_at{text}{claim_columns} \
          FROM {cdb}.issues WHERE id IN ({list}){live} ORDER BY id"
     ))?;
     let labels = q(format!("SELECT issue_id, label FROM {cdb}.labels WHERE issue_id IN ({list}) ORDER BY issue_id, label"))?;
     let deps = edges_where(conn, cdb, ids, false)?;
     let mut out = assemble(&issues, &labels, &deps);
+    if claim {
+        for (row, issue) in out
+            .iter_mut()
+            .zip(issues.iter().filter(|i| s(i, "id").is_some()))
+        {
+            row["external_ref"] = json!(s(issue, "external_ref"));
+            row["drafted_by"] = json!(drafted_by(issue));
+        }
+    }
     if full {
         for (row, issue) in out
             .iter_mut()
@@ -1085,6 +1126,18 @@ fn fetch_with(
         }
     }
     Ok(out)
+}
+
+/// The Skuld request an item's metadata names as the one it was drafted from.
+fn drafted_by(issue: &Value) -> Option<String> {
+    let meta: Value = match issue.get("metadata")? {
+        Value::String(text) => serde_json::from_str(text).ok()?,
+        other => other.clone(),
+    };
+    meta.get(bead::DRAFTED_BY_KEY)?
+        .as_str()
+        .filter(|r| !r.is_empty())
+        .map(str::to_string)
 }
 
 /// The pane's window on the content store: live beads plus the last day's closures.
@@ -1327,6 +1380,38 @@ mod tests {
     }
 
     const DB: &str = "`beads`";
+
+    /// A store holding one item filed from a GitHub issue and drafted from a request.
+    struct Drafted(Mutex<Vec<String>>);
+
+    impl Sql for Drafted {
+        fn rows(&self, sql: &str) -> Result<Vec<Value>, crate::content_sql::Failure> {
+            self.0.lock().unwrap().push(sql.to_string());
+            if sql.contains(".labels") || sql.contains(".dependencies") {
+                return Ok(Vec::new());
+            }
+            Ok(vec![
+                json!({ "id": "a", "title": "ta", "priority": 2, "issue_type": "task", "status": "open",
+                "external_ref": "github:o/spira#7", "metadata": "{\"drafted_by\":\"sp-r\",\"other\":1}" }),
+            ])
+        }
+    }
+
+    #[test_id(tyduxy9)]
+    #[test]
+    fn the_claim_read_returns_the_reference_and_the_drafting_request_and_the_plain_read_neither() {
+        let db = Drafted(Mutex::new(Vec::new()));
+        let claim = fetch_claim_items(&db, DB, &["a"]).unwrap();
+        assert_eq!(claim[0]["external_ref"], "github:o/spira#7");
+        assert_eq!(claim[0]["drafted_by"], "sp-r");
+        let plain = fetch_items(&db, DB, &["a"]).unwrap();
+        assert!(plain[0].get("external_ref").is_none() && plain[0].get("drafted_by").is_none());
+        let seen = db.0.lock().unwrap();
+        let issues: Vec<&String> = seen.iter().filter(|q| q.contains(".issues")).collect();
+        assert_eq!(issues.len(), 2);
+        assert!(issues[0].contains("external_ref, metadata"));
+        assert!(!issues[1].contains("metadata"));
+    }
 
     fn a(x: &[&str]) -> Vec<String> {
         x.iter().map(|s| s.to_string()).collect()

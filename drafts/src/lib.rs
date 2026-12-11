@@ -237,6 +237,9 @@ pub fn draft_dispositions(
         .collect()
 }
 
+/// The item-metadata key naming the Skuld request an item was drafted from.
+pub const DRAFTED_BY_KEY: &str = "drafted_by";
+
 /// The request-metadata key naming the pass dispatched for it ([`Called`]).
 pub const PASS_KEY: &str = "steward_pass";
 

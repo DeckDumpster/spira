@@ -24,7 +24,7 @@ pub mod verdicts;
 use std::collections::{BTreeMap, HashMap};
 
 pub use drafts::{
-    draft_body, draft_dispositions, draft_key, Disposition, Draft, DraftMark,
+    draft_body, draft_dispositions, draft_key, Disposition, Draft, DraftMark, DRAFTED_BY_KEY,
     HARNESS_NO_PROGRESS_NOTE, HARNESS_OVERRULE_NOTE, HARNESS_SUBMIT_NOTE,
 };
 use drafts::{
