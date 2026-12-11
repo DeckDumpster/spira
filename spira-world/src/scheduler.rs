@@ -1,5 +1,5 @@
 //! The world acts on the scheduler, not on timers. Every loop unit is a task inside
-//! `spira-runtime serve`, so `world stop`/`drain` is `scheduler halt <reason>` (every task's
+//! `spira-runtime serve`, so `world stop` is `scheduler halt <reason>` (every task's
 //! effects held, observation continues) and `world start`/`resume` is `scheduler resume`, both
 //! on the runtime's control socket (`SPIRA_RUNTIME_SOCKET`, S14). `world status` reads
 //! `scheduler status`: the halt state and each task's last fired, next due and lag.

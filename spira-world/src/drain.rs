@@ -4,6 +4,17 @@
 
 use std::path::{Path, PathBuf};
 
+/// What a drain does and does not stop, as the stamp, `drain` and `status` say it.
+pub const REFUSES: &str = "new dwarves are refused; the scheduler runs";
+
+/// The drain stamp: the time, the note, the holds line, then the record.
+pub fn stamp_text(when: &str, exe: &str, holds: &str, d: &Drain) -> String {
+    format!(
+        "{when}\n{REFUSES}. Lift with: {exe} resume\n{holds}\n{}",
+        d.render()
+    )
+}
+
 pub const PAGED_CAP: &str = "cap";
 pub const PAGED_ORPHAN: &str = "orphan";
 
@@ -134,7 +145,7 @@ pub fn check(
 
     if owner_alive(&d) == Some(false) && !already_paged(stamp, PAGED_ORPHAN) {
         let body = format!(
-            "The drain's owner is gone and nothing has lifted it.\n\n{held}\n\nThe drain stays in force: calls are gated. Decide, then lift with: world.sh resume\n"
+            "The drain's owner is gone and nothing has lifted it.\n\n{held}\n\nThe drain stays in force: new dwarves are refused. Decide, then lift with: world.sh resume\n"
         );
         return if page("ORPHANED DRAIN: owner is dead, drain still in force", &body) {
             record_paged(stamp, PAGED_ORPHAN);
@@ -147,7 +158,7 @@ pub fn check(
     let over = matches!((d.cap_secs, d.age_secs(now)), (Some(c), Some(a)) if a >= c);
     if over && !already_paged(stamp, PAGED_CAP) {
         let body = format!(
-            "A drain has been in force past its cap. The cap pages; it does not lift.\n\n{held}\n\nThe drain stays in force: calls are gated. Lift with: world.sh resume\n"
+            "A drain has been in force past its cap. The cap pages; it does not lift.\n\n{held}\n\nThe drain stays in force: new dwarves are refused. Lift with: world.sh resume\n"
         );
         return if page("DRAIN past its cap — still in force", &body) {
             record_paged(stamp, PAGED_CAP);
@@ -186,6 +197,16 @@ mod tests {
     #[test]
     fn a_stamp_round_trips_through_render_and_parse() {
         assert_eq!(Drain::parse(&drain().render()), drain());
+    }
+
+    #[test_id(tdr4a1k)]
+    #[test]
+    fn the_drain_stamp_says_new_dwarves_are_refused_and_never_that_effects_are_held() {
+        let text = stamp_text("t", "world.sh", "holds until resume", &drain());
+        assert!(text.contains("new dwarves are refused"), "{text}");
+        assert!(text.contains("the scheduler runs"), "{text}");
+        assert!(!text.contains("holds its effects"), "{text}");
+        assert_eq!(Drain::parse(&text), drain());
     }
 
     #[test_id(t7ulopb)]

@@ -1,8 +1,8 @@
 //! world.sh — stop and start Spira as a whole. Replaces spira/world.sh (bash).
 //!
 //! THE LOOP IS THE SCHEDULER. Every loop unit is a task inside `spira-runtime serve`, so
-//! `stop` and `drain` are `scheduler halt <reason>` (every task's effects held, observation
-//! continues) and `start` and `resume` are `scheduler resume`, on the control socket
+//! `stop` is `scheduler halt <reason>` (every task's effects held, observation
+//! continues); `drain` refuses new dwarves and halts nothing. `start` and `resume` are `scheduler resume`, on the control socket
 //! `SPIRA_RUNTIME_SOCKET`; `status` reads `scheduler status`. The `world.halted` stamps are
 //! still written by the same action for every reader not yet converted. The keep list
 //! (`spira_world::scheduler::KEEP`: the scheduler, lc-serve's socket, dolt, the watchdog) is
@@ -227,10 +227,27 @@ fn halt_scheduler(why: &str) -> bool {
     }
 }
 
+/// Writes the drain stamp and says whether the scheduler is running. A drain sends the
+/// scheduler nothing: it refuses new dwarves and holds no effect.
+fn engage_drain(c: &dyn Control, stamp: &std::path::Path, text: &str) -> String {
+    let _ = std::fs::write(stamp, text);
+    match scheduler::report(c) {
+        (scheduler::RC_RUNNING, _) => "scheduler RUNNING".to_string(),
+        (scheduler::RC_HALTED, _) => "scheduler is HALTED by a stop, not by this drain".to_string(),
+        (_, lines) => format!("scheduler UNKNOWN — {}", lines.join(" ")),
+    }
+}
+
+/// `scheduler resume`, except while the work plane's stamp stands: a stopped world is lifted
+/// by `start`, so the scheduler stays halted and nothing is sent.
+fn lift_scheduler(c: &dyn Control, stopped: bool) -> Option<Result<String, String>> {
+    (!stopped).then(|| scheduler::resume(c))
+}
+
 /// `scheduler resume` on the runtime's control socket, said in one line either way.
 fn resume_scheduler() -> bool {
     let sock = runtime_socket_or_die();
-    match scheduler::resume(&scheduler::Socket(&sock)) {
+    match lift_scheduler(&scheduler::Socket(&sock), false).expect("not stopped") {
         Ok(reply) => {
             println!("  scheduler resumed ({reply})");
             true
@@ -705,13 +722,15 @@ fn cmd_drain(args: &[String]) -> i32 {
         since_epoch: Some(now_epoch()),
     };
     let _ = std::fs::remove_file(spira_world::drain::paged_marker(&drain_stamp_or_die()));
-    let _ = std::fs::write(
-        drain_stamp_or_die(),
-        format!(
-            "{}\ncalls gated; the scheduler observes and holds its effects. Lift with: {exe} resume\n{}\n{}",
-            spira_world::clock::local_stamp(spira_world::clock::now()),
+    let sock = runtime_socket_or_die();
+    let scheduler_line = engage_drain(
+        &scheduler::Socket(&sock),
+        &drain_stamp_or_die(),
+        &spira_world::drain::stamp_text(
+            &spira_world::clock::local_stamp(spira_world::clock::now()),
+            &exe,
             spira_world::DRAIN_HOLDS_UNTIL_RESUME,
-            drain.render()
+            &drain,
         ),
     );
     if reboot {
@@ -737,11 +756,12 @@ fn cmd_drain(args: &[String]) -> i32 {
         None,
         &drain.until,
     );
-    println!("spira: draining — no new dwarves; live dwarves finish, the scheduler observes but holds its effects");
+    println!(
+        "spira: draining — {}; live dwarves finish",
+        spira_world::drain::REFUSES
+    );
+    println!("  {scheduler_line}");
     let drain_why = format!("world drain: {}", drain.until);
-    if !halt_scheduler(&drain_why) {
-        eprintln!("spira: the drain stamp is written but the scheduler did not take the halt; rerun: {exe} drain");
-    }
     say_world(&drain.owner, &drain_why);
 
     let limit = if dslay { dtimeout } else { dfor };
@@ -1702,6 +1722,49 @@ mod tests {
         let a = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
         assert_eq!(run_command(&a(&["sh", "-c", "exit 3"])), 3);
         assert_eq!(run_command(&a(&["sh", "-c", "kill -9 $$"])), 137);
+    }
+
+    struct Recorder(std::cell::RefCell<Vec<String>>);
+
+    impl Control for Recorder {
+        fn call(&self, argv: &[&str]) -> Result<String, String> {
+            self.0.borrow_mut().push(argv.join(" "));
+            Ok(r#"{"at":1,"halted":false,"tasks":[]}"#.into())
+        }
+    }
+
+    #[test_id(tdr7c2m)]
+    #[test]
+    fn a_drain_writes_its_stamp_and_sends_the_scheduler_no_halt() {
+        let dir = testkit::TempDir::new("world-drain-nohalt");
+        let stamp = dir.path().join("world.draining");
+        let rec = Recorder(Default::default());
+        let line = engage_drain(&rec, &stamp, "stamp text");
+        assert_eq!(std::fs::read_to_string(&stamp).unwrap(), "stamp text");
+        let sent = rec.0.borrow();
+        assert!(!sent.iter().any(|c| c.contains("halt")), "{sent:?}");
+        assert!(line.contains("RUNNING"), "{line}");
+    }
+
+    #[test_id(tdr8p5q)]
+    #[test]
+    fn resume_while_the_world_is_stopped_sends_no_scheduler_resume_and_otherwise_sends_one() {
+        let rec = Recorder(Default::default());
+        assert!(lift_scheduler(&rec, true).is_none());
+        assert!(rec.0.borrow().is_empty());
+        assert!(lift_scheduler(&rec, false).unwrap().is_ok());
+        assert_eq!(*rec.0.borrow(), vec!["scheduler resume".to_string()]);
+    }
+
+    #[test_id(tdr9s3w)]
+    #[test]
+    fn a_stop_sends_the_scheduler_halt() {
+        let rec = Recorder(Default::default());
+        scheduler::halt(&rec, "world stop").unwrap();
+        assert_eq!(
+            *rec.0.borrow(),
+            vec!["scheduler halt world stop".to_string()]
+        );
     }
 
     #[test_id(t297zbf)]
