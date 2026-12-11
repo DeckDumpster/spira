@@ -582,6 +582,7 @@ fn a_one_member_red_round_whose_attribution_ended_with_no_outcome_ejects_its_mem
         evidence: "unit-tests failed: tm688r1, tkpcut1".into(),
         suites: vec!["unit-tests".into()],
         build: vec![],
+        reruns: vec![],
     };
     let d = attributed_with_no_outcome(recorded(record, &["b1"]));
     let eject = leg_asked(&d, EJECT);
@@ -599,6 +600,7 @@ fn a_build_red_tied_to_one_members_changed_definition_ejects_that_member_and_cer
         evidence: "error[E0061]".into(),
         suites: vec!["workspace-build".into()],
         build: vec![e0061(&[("b2", MIN_GAP)]); 3],
+        reruns: vec![],
     };
     let round = recorded(record, &["b1", "b2", "b3"]);
     let d = attributed_with_no_outcome(round.clone());
@@ -625,11 +627,50 @@ fn a_build_red_tied_to_two_members_or_to_none_still_pauses_with_no_outcome() {
             evidence: "error[E0061]".into(),
             suites: vec!["workspace-build".into()],
             build: ties,
+            reruns: vec![],
         };
         let round = recorded(record, &["b1", "b2", "b3"]);
         let adopted = observed(&Kept::default(), red_listed(round, None));
         let ended = leg_ran(&adopted.carry, Exit::Code(0), "");
         assert_eq!(asked(&ended, EJECT), 0);
         assert!(leg_asked(&ended, PAUSE).why.contains("with no outcome"));
+    }
+}
+
+fn rerun_without(answer: RerunAnswer) -> RedRecord {
+    RedRecord {
+        evidence: "unit-tests failed: tct5vdc".into(),
+        suites: vec!["unit-tests".into()],
+        build: vec![],
+        reruns: vec![Rerun {
+            suite: "unit-tests".into(),
+            without: vec!["b1".into()],
+            answer,
+        }],
+    }
+}
+
+#[test_id(twfohu8)]
+#[test]
+fn a_one_member_round_whose_rerun_without_it_stayed_red_abandons_uncharged_and_ejects_nothing() {
+    let red = RerunAnswer::Red { failed: vec!["tct5vdc".into()] };
+    let adopted = observed(&Kept::default(), red_listed(recorded(rerun_without(red), &["b1"]), None));
+    let d = leg_ran(&adopted.carry, Exit::Code(0), "");
+    assert_eq!(asked(&d, EJECT), 0, "{:?}", names(&d));
+    assert_eq!(asked(&d, PAUSE), 0);
+    let abandon = leg_asked(&d, ABANDON);
+    assert_eq!(abandon.bead, ROUND_UNJUDGED);
+    for named in ["b1", "unit-tests", "tct5vdc"] {
+        assert!(abandon.why.contains(named), "{}", abandon.why);
+    }
+}
+
+#[test_id(tg3awhs)]
+#[test]
+fn a_one_member_round_whose_rerun_without_it_was_green_or_gave_no_verdict_still_ejects_it() {
+    for answer in [RerunAnswer::Green, RerunAnswer::NoVerdict] {
+        let d = attributed_with_no_outcome(recorded(rerun_without(answer), &["b1"]));
+        assert_eq!(leg_asked(&d, EJECT).held.expect("held").id, "b1");
+        assert_eq!(asked(&d, ABANDON), 0);
     }
 }
