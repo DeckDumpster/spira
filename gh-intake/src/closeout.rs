@@ -276,13 +276,15 @@ fn settle(d: &Deps, ctx: &Ctx, p: &Pending, asked: &BTreeSet<String>) -> (Verdic
     }
     if p.outcome_state != "LANDED" {
         match filed_through_bead(d, id) {
-            Ok(true) => return (
-                Verdict::Done,
-                vec![format!(
+            Ok(true) => {
+                return (
+                    Verdict::Done,
+                    vec![format!(
                     "gh-closeout {id}: filed through bead, so its settlement says nothing on {}",
                     p.external_ref
                 )],
-            ),
+                )
+            }
             Ok(false) => {}
             Err(why) => return (Verdict::Failed, vec![format!("gh-closeout {id}: {why}")]),
         }

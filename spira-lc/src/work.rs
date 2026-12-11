@@ -2582,16 +2582,17 @@ fn cmd_file(bead_id: &str, args: &[String], verb: &str) -> (i32, String) {
     }
     let actor = flag(args, "--actor").unwrap_or_default();
     let body = split_reserved(args).stdin;
-    let bound_ref =
-        match crate::bd::external_ref_of(bead_id) {
-            Ok(r) => r,
-            Err(e) => return (
+    let bound_ref = match crate::bd::external_ref_of(bead_id) {
+        Ok(r) => r,
+        Err(e) => {
+            return (
                 CANNOT_TELL,
                 format!(
                     "cannot tell: work {verb}: reading {bead_id}'s issue: {e}; nothing was filed"
                 ),
-            ),
-        };
+            )
+        }
+    };
     let stated = match issue_stated(
         verb,
         flag(args, "--issue").as_deref(),
