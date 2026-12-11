@@ -8618,7 +8618,7 @@ fn a_layer_nobody_touched_during_the_activation_ends_as_the_whole_layer_write_le
 #[test_id(tmp000d)]
 #[test]
 fn a_key_set_between_the_pre_and_post_writes_survives_the_post_write() {
-    let layer = format!("{OPERATOR_LAYER}");
+    let layer = OPERATOR_LAYER.to_string();
     let (_w, txn, path) = prepared_layer(&layer, "[spira]\nruntime_intake_gh_secs = 60\n");
     txn.apply_pre().unwrap();
     operator_sets_max_dwarves(&path);
