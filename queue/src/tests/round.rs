@@ -6758,6 +6758,25 @@ pub(super) fn staged_behind_green() -> (T, String, String) {
     (t, n, "spira-staged".into())
 }
 
+#[test_id(tqdw709)]
+#[test]
+fn suites_started_on_a_staged_batch_sends_nothing_and_says_it_is_staged() {
+    let (t, _n, s) = staged_behind_green();
+    t.io.out.borrow_mut().clear();
+    assert_eq!(t.run(&["round", "suites-started", &s]), 0, "{}", t.err());
+    assert!(
+        !t.lc
+            .calls
+            .borrow()
+            .iter()
+            .any(|c| c.starts_with(&format!("event batch {s} "))),
+        "{:?}",
+        t.lc.calls.borrow()
+    );
+    let out = t.io.out.borrow().clone();
+    assert!(out.contains(&s) && out.contains("staged"), "{out}");
+}
+
 #[test_id(tvk6pky)]
 #[test]
 fn a_stage_refuses_naming_the_gate_timeout_key_when_it_does_not_resolve_and_runs_no_gate() {

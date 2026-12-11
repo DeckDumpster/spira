@@ -612,6 +612,12 @@ fn pass_start(w: &World, batch: &str, repo: Option<&str>, resume: bool) -> i32 {
 }
 
 fn suites_started_verb(w: &World, batch: &str, repo: Option<&str>) -> i32 {
+    if w.lc.batch_state(batch).is_some_and(|(s, _)| s == "STAGED") {
+        w.out(format!(
+            "queue round suites-started: {batch} is staged and has no lifecycle pass; nothing recorded"
+        ));
+        return OK;
+    }
     pass_verb(w, "round suites-started", batch, repo, |_, _| {
         suites_started(w, batch, true)
     })
@@ -650,7 +656,10 @@ fn reask_verb(w: &World, batch: &str, repo: Option<&str>, suite: &str) -> i32 {
     }
     pass_verb(w, "round reask", batch, repo, |c, kv| {
         let Some((pass, _)) = w.lc.batch_pass(batch) else {
-            return Err((FAIL, format!("spira-lc cannot say which pass {batch} is on")));
+            return Err((
+                FAIL,
+                format!("spira-lc cannot say which pass {batch} is on"),
+            ));
         };
         w.lc.mending_event(
             batch,
@@ -662,7 +671,10 @@ fn reask_verb(w: &World, batch: &str, repo: Option<&str>, suite: &str) -> i32 {
         let marker = mender_marker(&rounds_dir(c), batch, pass, suite);
         let retired = marker.with_file_name(format!(
             "{}.retired",
-            marker.file_name().map(|n| n.to_string_lossy()).unwrap_or_default()
+            marker
+                .file_name()
+                .map(|n| n.to_string_lossy())
+                .unwrap_or_default()
         ));
         for stale in [&marker, &retired] {
             let _ = fs::remove_file(stale);

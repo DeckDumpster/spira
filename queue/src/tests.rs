@@ -2065,6 +2065,9 @@ impl Lc for FLc {
         self.calls.borrow_mut().push(format!(
             "stage {id} {head} {base} {members} behind {parent}"
         ));
+        self.batch_states
+            .borrow_mut()
+            .insert(id.into(), ("STAGED".into(), "0".into()));
         Ok("0".into())
     }
     fn promote(
@@ -2190,6 +2193,9 @@ impl Lc for FLc {
             self.stale_batch_events
                 .set(self.stale_batch_events.get() - 1);
             return Err((1, "refused: StaleVersion { given: 4, current: 5 }".into()));
+        }
+        if s == "STAGED" && kind.starts_with("{\"SuitesStarted\"") {
+            return Err((3, "refused: Some(IllegalTransition)".into()));
         }
         if self
             .batch_event_refused
