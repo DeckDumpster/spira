@@ -29,7 +29,7 @@ suite, repository, base, the suite's output, the built tree and the member beads
 | `death verdict <case> <branch\|host\|unsure> [--evidence <text>]` | The one write for a dead gate: the diagnosis on stdin. `branch` and `host` are refused without evidence, and any answer after the case's deadline. |
 | `outcome <spec> <kind> [--checks …] [--member <id>]…` | Records the verdict; the diagnosis is read from stdin. |
 
-Outcome kinds: `mended`, `environment`, `flaky`, `unsure`, `return`.
+Outcome kinds: `mended`, `environment`, `flaky`, `unsure`, `return`, `unreached`. `unreached` says no member's change reaches the failing tests; its diagnosis names every member of the round, and it is refused for a `merge:` failure and for a red the round has already rerun once for unreachability. The pack's reach section reads, per member, whether its change reaches the failing tests' packages in the build graph, or says it cannot tell and why.
 
 Config keys: `SPIRA_MENDER_DEADLINE_SECS`, `SPIRA_WIKI`, `SPIRA_METRICS_ENDPOINT`. Exit 0 on success, 2 on
 any error, printed as `mender: <reason>`.
@@ -66,7 +66,7 @@ write the answer beside it; the batcher answers while it waits on its menders, t
 The call and its answer are an event on the mending row, and an identical rerun later in the pass is answered from it.
 
 `outcome` is the only write that ends the row. It validates the answer, stamps the end of triage if
-`triaged` has not, records the diagnosis, and then sends the verdict. `environment`, `flaky` and `unsure` are terminal events
+`triaged` has not, records the diagnosis, and then sends the verdict. `environment`, `flaky`, `unsure` and `unreached` are terminal events
 carrying the diagnosis. `return` names the members at fault and requires the diagnosis to cite at least
 one `<file>:<line>`; the named ids must be members of the round. `mended` means the session committed a
 repair on a member's branch: it requires `--checks` naming what was re-run, each member's branch head must
@@ -81,7 +81,7 @@ tips.
 | `--checks` with a kind other than `mended` | `--checks belongs to mended alone` | Drop the flag. |
 | `--member` with a kind other than `return` | `--member belongs to return alone` | Drop the flag. |
 | `return` without a `<file>:<line>` citation, or naming a non-member | refusal naming the rule | Cite the line; name members. |
-| Unknown outcome kind | `… is not an outcome: mended \| environment \| flaky \| return \| unsure` | Use a listed kind. |
+| Unknown outcome kind | `… is not an outcome: mended \| environment \| flaky \| return \| unsure \| unreached` | Use a listed kind. |
 | Row already settled | `no-op: … is already <state>; no event sent`, exit 0 | Nothing; the row was settled or returned. |
 | `mended` branch head does not descend from the certified tip | refusal naming the member | Rebuild the repair on the certified tip. |
 

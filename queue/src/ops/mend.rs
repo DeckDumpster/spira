@@ -1,4 +1,4 @@
-//! `queue round mended|return|environment|flaky|unsure|triage-ended <batch> <failure>`: a
+//! `queue round mended|return|environment|flaky|unsure|unreached|triage-ended <batch> <failure>`: a
 //! mender's outcome for one failed suite. The verbs only record; the batcher decides the next
 //! pass from the recorded outcomes. Everything that bounds a mender (deadline, caps, the
 //! escalation check, one writer per branch) is enforced by spira-lc, not here.
@@ -86,9 +86,9 @@ pub fn run(
         return USAGE;
     }
     let merge_of = mending::merge_member(suite);
-    if merge_of.is_some() && matches!(outcome, "environment" | "flaky") {
+    if merge_of.is_some() && matches!(outcome, "environment" | "flaky" | "unreached") {
         w.err(format!(
-            "queue {label}: {suite} is a member's merge conflict, which is neither environment nor flaky: mend it, return it, or say unsure"
+            "queue {label}: {suite} is a member's merge conflict, which is neither environment, flaky nor unreached: mend it, return it, or say unsure"
         ));
         return USAGE;
     }

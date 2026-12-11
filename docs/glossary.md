@@ -355,7 +355,7 @@ reading order see [concepts](concepts.md); for how they fit on one machine see
 - **Member**: one bead, with its tip, in a round; a provisional member was cut straight from `SUBMITTED`.
   [queue](../queue/README.md)
 - **Mender**: a dwarf assigned to judge one failing suite of a round pass; its outcome is `mended`,
-  `environment`, `flaky`, `unsure` or `return`. [mender](../mender/README.md)
+  `environment`, `flaky`, `unsure`, `unreached` or `return`. [mender](../mender/README.md)
 - **Mending**: the lifecycle record of one failed suite of one pass, keyed `batch#pass#suite`.
   [lifecycle](components/lifecycle.md)
 - **Missed wake-up**: a store change found only by the periodic sweep, reported as `wake.sweep_found`.
