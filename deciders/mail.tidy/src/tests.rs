@@ -409,3 +409,14 @@ fn a_refused_observe_asks_no_status_and_a_status_answer_without_facts_decides_no
         assert_eq!((d.carry.phase, d.effects.len()), (Phase::Refused, 0), "{event}");
     }
 }
+
+#[test_id(tr6ke2j)]
+#[test]
+fn one_pass_asks_the_status_of_no_more_beads_than_fit_the_status_deadline() {
+    let messages: Vec<Msg> = (0..STATUS_MAX_BEADS + 5).map(|i| named(&format!("m{i}"), &format!("s{i}"), &format!("sp-{i:02}"))).collect();
+    let body = serde_json::to_string(&Snapshot { messages, error: None }).unwrap();
+    let d = turn(&Carry::default(), &answer(OBSERVE, Outcome::Succeeded(body)), Ok(&facts(&[])));
+    let beads = looked_up(&d).beads;
+    assert_eq!(beads.len(), STATUS_MAX_BEADS);
+    assert_eq!(beads[0], "sp-00");
+}

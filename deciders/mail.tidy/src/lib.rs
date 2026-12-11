@@ -18,6 +18,9 @@ pub const ARCHIVE: &str = "mail.tidy.archive";
 
 pub const OBSERVE_DEADLINE_MS: u64 = 10_000;
 pub const STATUS_DEADLINE_MS: u64 = 10_000;
+/// Beads read per pass: each read answers within the store's request deadline, and all of them
+/// inside [`STATUS_DEADLINE_MS`].
+pub const STATUS_MAX_BEADS: usize = 8;
 pub const ARCHIVE_DEADLINE_MS: u64 = 5_000;
 
 pub const URGENT_MAX_S: u64 = 604_800;
@@ -223,7 +226,7 @@ fn to_look_up(config: &Config, snapshot: &Snapshot, facts: &Facts, now_ms: u64) 
         .filter(|m| is_fresh(m, now_ms / 1000, config.fresh_s))
         .filter_map(|m| m.bead.as_deref().filter(|b| !b.is_empty() && !open.contains(*b)))
         .collect();
-    Ok(beads.into_iter().map(str::to_string).collect())
+    Ok(beads.into_iter().take(STATUS_MAX_BEADS).map(str::to_string).collect())
 }
 
 fn archive_of(config: &Config, snapshot: &Snapshot, facts: &Facts, now_ms: u64) -> Result<Option<Archive>, String> {
