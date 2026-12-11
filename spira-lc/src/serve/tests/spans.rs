@@ -1019,10 +1019,11 @@ fn a_ledgered_writes_span_says_how_long_the_ledger_lock_and_its_disk_took() {
     let _env = testkit::env_read();
     let sink = Spans::new();
     let r = rig(false, three_seconds());
-    let dir = testkit::TempDir::new("lc-span-ledger");
     let door = Arc::new(super::Door {
-        ledger: super::Ledger::keeping(std::time::Duration::from_secs(60), dir.join("kept"))
-            .unwrap(),
+        ledger: super::Ledger::keeping(
+            std::time::Duration::from_secs(60),
+            super::super::record::Record::in_process(Duration::from_secs(60), None),
+        ),
         work: Arc::clone(&r.door.work),
         deadlines: three_seconds(),
         task_reads: None,

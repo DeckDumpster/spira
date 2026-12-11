@@ -34,6 +34,10 @@ Environment=SPIRA_LC_USER=spira_lc
 Environment=SPIRA_LC_SOCKET=%t/spira-lc/sock
 Type=notify
 NotifyAccess=main
+# One memory file holds the request record across this unit's restarts and kills; the manager keeps
+# it while the unit is loaded. A restart of the user manager empties it, so the stop writes the record too.
+FileDescriptorStoreMax=1
+FileDescriptorStorePreserve=yes
 # serve binds the socket once it can answer, tells systemd READY then, and removes the socket on
 # stop: a restart returns only when the store answers, and while it starts the path is absent.
 # The bound covers a migration over the production store (118 s once); a start past it is a

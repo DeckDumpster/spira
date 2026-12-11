@@ -173,105 +173,7 @@ struct LedgerState {
     changed: std::sync::Condvar,
     /// Where each answer is also kept, so a write cut by a restart is answered from the
     /// record by the next process instead of being applied again.
-    kept: Option<KeptAnswers>,
-}
-
-/// The directory of answers kept across a restart, one file per request id.
-struct KeptAnswers {
-    dir: std::path::PathBuf,
-    swept: std::sync::Mutex<Instant>,
-}
-
-/// Where a served process keeps its answers, under the run directory.
-const KEPT_DIR: &str = "lc-ledger";
-
-impl KeptAnswers {
-    fn file(&self, id: &str) -> std::path::PathBuf {
-        let name: String = id
-            .bytes()
-            .map(|b| {
-                if b.is_ascii_alphanumeric() {
-                    (b as char).to_string()
-                } else {
-                    format!("_{b:02x}")
-                }
-            })
-            .collect();
-        self.dir.join(name)
-    }
-
-    fn begun(&self, id: &str) -> std::path::PathBuf {
-        self.file(id).with_extension("begun")
-    }
-
-    /// Marks `id` as being applied, so a process that dies mid-write leaves a trace the next one finds.
-    fn begin(&self, id: &str) {
-        if let Err(e) = std::fs::write(self.begun(id), b"") {
-            eprintln!("spira-lc serve: request {id} not marked as begun: {e}");
-        }
-    }
-
-    /// Whether an earlier process began `id` and never kept an answer to it.
-    fn began_unanswered(&self, id: &str, ttl: Duration) -> bool {
-        std::fs::metadata(self.begun(id))
-            .ok()
-            .and_then(|m| m.modified().ok())
-            .is_some_and(|at| at.elapsed().unwrap_or_default() < ttl)
-    }
-
-    fn read(&self, id: &str, ttl: Duration) -> Option<Answer> {
-        let path = self.file(id);
-        let age = std::fs::metadata(&path)
-            .ok()?
-            .modified()
-            .ok()?
-            .elapsed()
-            .unwrap_or_default();
-        if age >= ttl {
-            return None;
-        }
-        let v: serde_json::Value = serde_json::from_slice(&std::fs::read(&path).ok()?).ok()?;
-        Some(Answer {
-            code: v["code"].as_i64()? as i32,
-            stdout: v["stdout"].as_str()?.to_string(),
-            stderr: v["stderr"].as_str()?.to_string(),
-            ..Default::default()
-        })
-    }
-
-    fn write(&self, id: &str, ans: &Answer, ttl: Duration) {
-        let path = self.file(id);
-        let body =
-            serde_json::json!({ "code": ans.code, "stdout": ans.stdout, "stderr": ans.stderr })
-                .to_string();
-        let tmp = path.with_extension("tmp");
-        if let Err(e) = std::fs::write(&tmp, body).and_then(|()| std::fs::rename(&tmp, &path)) {
-            eprintln!("spira-lc serve: answer to request {id} not kept for a restart: {e}");
-        }
-        let _ = std::fs::remove_file(self.begun(id));
-        self.sweep(ttl);
-    }
-
-    fn sweep(&self, ttl: Duration) {
-        {
-            let mut at = self.swept.lock().unwrap_or_else(|e| e.into_inner());
-            if at.elapsed() < ttl {
-                return;
-            }
-            *at = Instant::now();
-        }
-        #[cfg(test)]
-        run_hold(&SWEEP_HOLD);
-        for entry in std::fs::read_dir(&self.dir).into_iter().flatten().flatten() {
-            if entry
-                .metadata()
-                .and_then(|m| m.modified())
-                .is_ok_and(|m| m.elapsed().unwrap_or_default() >= ttl)
-            {
-                let _ = std::fs::remove_file(entry.path());
-            }
-        }
-    }
+    kept: Option<record::Record>,
 }
 
 #[cfg(test)]
@@ -281,8 +183,8 @@ type Hold = std::thread::LocalKey<std::cell::RefCell<Option<Box<dyn FnOnce()>>>>
 thread_local! {
     /// Run once on this thread with the slots mutex held, just before it parks on an in-flight id.
     static PARK_HOLD: std::cell::RefCell<Option<Box<dyn FnOnce()>>> = const { std::cell::RefCell::new(None) };
-    /// Run once by this thread's next sweep, before it walks the directory.
-    static SWEEP_HOLD: std::cell::RefCell<Option<Box<dyn FnOnce()>>> = const { std::cell::RefCell::new(None) };
+    /// Run once on this thread when it looks `id` up in the kept record.
+    static LOOKUP_HOLD: std::cell::RefCell<Option<Box<dyn FnOnce()>>> = const { std::cell::RefCell::new(None) };
 }
 
 #[cfg(test)]
@@ -310,9 +212,9 @@ impl Settle {
         if let Some(kept) = &self.ledger.0.kept {
             phases::time(Phase::LedgerIo, || {
                 if ans.rejudge {
-                    let _ = std::fs::remove_file(kept.begun(&self.id));
+                    kept.clear(&self.id);
                 } else {
-                    kept.write(&self.id, ans, self.ledger.0.ttl);
+                    kept.answer(&self.id, ans);
                 }
             });
         }
@@ -357,21 +259,20 @@ impl Ledger {
         }))
     }
 
-    /// A ledger that also keeps its answers in `dir`, and answers from what an earlier process kept there.
-    pub(crate) fn keeping(ttl: Duration, dir: std::path::PathBuf) -> Result<Ledger, String> {
-        std::fs::create_dir_all(&dir)
-            .map_err(|e| format!("cannot create {}: {e}", dir.display()))?;
-        let kept = KeptAnswers {
-            dir,
-            swept: std::sync::Mutex::new(Instant::now() - ttl),
-        };
-        kept.sweep(ttl);
-        Ok(Ledger(Arc::new(LedgerState {
+    /// A ledger that also keeps its answers in `kept`, and answers from what an earlier process kept there.
+    pub(crate) fn keeping(ttl: Duration, kept: record::Record) -> Ledger {
+        Ledger(Arc::new(LedgerState {
             ttl,
             slots: Default::default(),
             changed: Default::default(),
             kept: Some(kept),
-        })))
+        }))
+    }
+
+    /// Writes the kept record once to the run directory, for the start after a restart of the
+    /// service manager. Returns how many entries it held.
+    pub(crate) fn write_at_stop(&self) -> Result<usize, String> {
+        self.0.kept.as_ref().map_or(Ok(0), |k| k.write_at_stop())
     }
 
     #[cfg(test)]
@@ -461,13 +362,15 @@ impl Ledger {
             id: id.to_string(),
             recorded: false,
         };
-        // The slot is claimed, so the disk is touched without the mutex every other id needs.
         if let Some(kept) = &self.0.kept {
             let earlier = phases::time(Phase::LedgerIo, || {
-                let earlier = kept.read(id, self.0.ttl).or_else(|| {
-                    kept.began_unanswered(id, self.0.ttl)
-                        .then(|| unknown_landing(id))
-                });
+                #[cfg(test)]
+                run_hold(&LOOKUP_HOLD);
+                let earlier = match kept.lookup(id) {
+                    Some(record::Kept::Answered(ans)) => Some(ans),
+                    Some(record::Kept::Begun) => Some(unknown_landing(id)),
+                    None => None,
+                };
                 if earlier.is_none() {
                     kept.begin(id);
                 }
@@ -667,8 +570,17 @@ pub fn run(args: &[String]) -> i32 {
     }
     spira_lc::metrics_handoff::flush(Duration::from_secs(1));
     crate::disk::flush();
+    keep_record_for_next_start(LEDGER.get());
     eprintln!("{}", stopped_line(drained, took, answered, wall_ms()));
     0
+}
+
+/// The stop's one write of the request record, after the drain, for a start that finds the
+/// service manager's store empty.
+pub(crate) fn keep_record_for_next_start(ledger: Option<&Ledger>) {
+    if let Some(Err(e)) = ledger.map(Ledger::write_at_stop) {
+        eprintln!("spira-lc serve: the request record is not kept for the next start: {e}");
+    }
 }
 
 /// Says `serve/spira-lc` on this connect and on each later one, so a broker that was down at
@@ -2411,6 +2323,8 @@ pub fn notify_ready(socket: Option<&str>) -> Result<(), String> {
 }
 
 pub(crate) mod compose;
+mod previous;
+pub(crate) mod record;
 
 #[cfg(test)]
 mod tests;

@@ -226,6 +226,7 @@ fn every_effect_a_hosted_component_declares_reaches_its_edge_through_the_composi
     let off_box = dir.join("off-box");
     let ship_dir = dir.join("ship");
     let steps = Arc::new(Steps::default());
+    let handed: Arc<std::sync::Mutex<Option<std::os::fd::OwnedFd>>> = Default::default();
     let clock = VirtualClock::new(1_000);
     let edges = Edges {
         tap: (Duration::from_millis(20), Duration::from_millis(100)),
@@ -265,6 +266,16 @@ fn every_effect_a_hosted_component_declares_reaches_its_edge_through_the_composi
         }),
         clock: Arc::new(clock),
         pace: steps.clone(),
+        fdstore: Some(super::super::record::FdStore {
+            stored: None,
+            deposit: {
+                let handed = handed.clone();
+                Box::new(move |fd| {
+                    *handed.lock().unwrap() = Some(fd.try_clone().map_err(|e| e.to_string())?);
+                    Ok(())
+                })
+            },
+        }),
     };
     let mut phases = Vec::new();
     let mut publishers = Subscriber::to(broker.socket(), &["publisher/+"]);
@@ -343,13 +354,18 @@ fn every_effect_a_hosted_component_declares_reaches_its_edge_through_the_composi
     );
     assert_effect(
         "request ledger",
-        "keeps an answer under the run directory's kept-answers directory",
+        "keeps an answer in the memory record handed to the descriptor store",
         &mut || {
-            let kept = run.join(super::super::KEPT_DIR);
-            let held = std::fs::read_dir(&kept)
-                .map(|d| d.flatten().count())
-                .unwrap_or(0);
-            assert!(held > 0, "no kept answer in {}", kept.display());
+            use std::os::unix::fs::FileExt;
+            let fd = handed
+                .lock()
+                .unwrap()
+                .take()
+                .expect("no record was handed over");
+            let mut held = vec![0u8; 4096];
+            let n = std::fs::File::from(fd).read_at(&mut held, 0).unwrap();
+            let held = String::from_utf8_lossy(&held[..n]);
+            assert!(held.contains("compose-1"), "the record holds: {held}");
         },
     );
 
