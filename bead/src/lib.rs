@@ -490,25 +490,27 @@ pub fn draft_to_file(title: &str, request: &str, notes: &str) -> Result<String, 
             titles_held(&notes)
         )
     };
-    let Some((survivor, start)) = headed(&notes, title).last() else {
-        return Err(held(&format!("no `### Draft: {title}` note on {request}")));
+    let Some((survivor, draft)) = last_note(&notes, title) else {
+        let why = match headed(&notes, title).last() {
+            None => format!("no `### Draft: {title}` note on {request}"),
+            Some((_, None)) => format!("the `### Draft: {title}` line on {request} has no blank line after it, so no draft is read under it"),
+            Some(_) => format!("the last note titled {title:?} on {request} has no text"),
+        };
+        return Err(held(&why));
     };
     if survivor.is_some() {
         return Err(held(&format!("the last note titled {title:?} on {request} is an amendment, so there is no draft of it to file")));
     }
-    let Some(start) = start else {
-        return Err(held(&format!("the `### Draft: {title}` line on {request} has no blank line after it, so no draft is read under it")));
+    let Some(open) = draft.open else {
+        return Ok(draft.body);
     };
-    let rest = &notes[start..];
-    let (end, open) = note_end(rest, true, 0);
-    let end = end + open.map_or(0, |o| o.len());
-    let text = rest[..end].trim();
-    if text.is_empty() {
-        return Err(held(&format!(
-            "the `### Draft: {title}` note on {request} has no text"
-        )));
-    }
-    Ok(text.to_string())
+    let at = notes
+        .find(&draft.body)
+        .expect("last_note's body is cut from notes")
+        + draft.body.len();
+    let gap = &notes[at..];
+    let through = gap.find(&open).expect("the Open: line follows its draft") + open.len();
+    Ok(format!("{}{}", draft.body, &gap[..through]))
 }
 
 /// How a held draft and a filed body that do not match differ: both lengths in bytes, then the

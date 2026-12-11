@@ -4527,6 +4527,10 @@ mod tests {
         assert_eq!(rc, 2);
         assert!(!created(&d));
         assert!(said().contains("amendment"), "{}", said());
+        let (rc, d) = file_from_request("### Draft: T\n## Build\nx", None);
+        assert_eq!(rc, 2);
+        assert!(!created(&d));
+        assert!(said().contains("no blank line"), "{}", said());
     }
 
     #[test_id(t2b6w9z)]
