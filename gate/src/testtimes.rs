@@ -72,6 +72,9 @@ pub fn rows(steps: &[String], targets: Targets) -> Vec<Row> {
     by_key.into_values().collect()
 }
 
+/// What the reviewer may and may not conclude when the landing ref's times are unreadable.
+const UNREADABLE_RULE: &str = "Without the landing ref's times, no finding may rest on a comparison with the landing ref or with other tests in this run: not that a test got slower, and not that a test is slow next to the others.\nA finding that stands on the test's code alone may still be raised, such as a unit test that starts a program (law-a-unit-test-calls-no-binary) or waits on the clock.\nWrite such a finding in this form, with the landing-ref time as the words `landing ref unreadable`, never a number:\n\n    - <test id, or crate and name> — <seconds in this run>s here, landing ref unreadable: <what in the test's code breaks the law, and the change to make>\n\nIf no test breaks the law on its code alone, answer `No findings.`\n";
+
 /// What the reviewer is handed: each test with both its times, or why the landing ref's are absent.
 pub fn input(
     bead: &str,
@@ -86,7 +89,7 @@ pub fn input(
             times.len()
         )),
         Err(why) => s.push_str(&format!(
-            "UNREADABLE: {why}\nNo test below has a landing-ref time to show; this is not a time of zero.\n"
+            "UNREADABLE: {why}\nNo test below has a landing-ref time to show; this is not a time of zero.\n\n{UNREADABLE_RULE}"
         )),
     }
     s.push_str(&format!(
@@ -269,6 +272,38 @@ mod tests {
         assert!(
             !text.contains("on the landing ref\n") && !text.contains(" 0.000s"),
             "{text}"
+        );
+    }
+
+    #[test_id(tr4d7ue)]
+    #[test]
+    fn an_unreadable_landing_source_tells_the_reviewer_what_it_may_and_may_not_conclude() {
+        let rs = rows(&[STEP.to_string()], UNIT);
+        let bad = input("sp-a", "abc", &rs, &Err("down".to_string()));
+        assert!(
+            bad.contains("no finding may rest on a comparison with the landing ref or with other tests in this run"),
+            "{bad}"
+        );
+        assert!(
+            bad.contains("A finding that stands on the test's code alone may still be raised"),
+            "{bad}"
+        );
+        assert!(bad.contains("s here, landing ref unreadable:"), "{bad}");
+        let p = prompt(&["STATUTE-ONE".to_string()]);
+        assert!(
+            p.contains("unless the input says the landing-ref times are unreadable"),
+            "{p}"
+        );
+        assert!(
+            p.contains("s here, <seconds on the landing ref>s on the landing ref (or new)"),
+            "{p}"
+        );
+        let good = input("sp-a", "abc", &rs, &Ok(BTreeMap::new()));
+        assert!(
+            !good.contains("no finding may rest")
+                && !good.contains("may still be raised")
+                && !good.contains("landing ref unreadable:"),
+            "{good}"
         );
     }
 
