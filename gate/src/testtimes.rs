@@ -95,23 +95,24 @@ pub fn input(
     s
 }
 
-/// The finding lines of the reviewer's answer; `None` for `No findings.`. Anything else is no answer.
+/// A first line of `No findings.` is a pass whatever follows; otherwise the `- ` lines are the findings.
 pub fn parse_answer(text: &str) -> Result<Option<String>, String> {
-    let findings: Vec<&str> = text
+    let answer = text.trim();
+    if answer.lines().next().map(str::trim_end) == Some("No findings.") {
+        return Ok(None);
+    }
+    let findings: Vec<&str> = answer
         .lines()
         .map(str::trim_end)
         .filter(|l| l.starts_with("- "))
         .collect();
-    if !findings.is_empty() {
-        return Ok(Some(findings.join("\n")));
-    }
-    match text.trim() {
-        "No findings." => Ok(None),
-        other => Err(format!(
+    if findings.is_empty() {
+        return Err(format!(
             "the reviewer's answer is neither findings nor `No findings.`: {:?}",
-            other.chars().take(200).collect::<String>()
-        )),
+            answer.chars().take(200).collect::<String>()
+        ));
     }
+    Ok(Some(findings.join("\n")))
 }
 
 /// The reviewer's system prompt with the craft and the statutes, as read, in it.
@@ -269,6 +270,17 @@ mod tests {
         );
         assert!(parse_answer("it looks fine to me").is_err());
         assert!(parse_answer("").is_err());
+    }
+
+    #[test_id(tji9v8w)]
+    #[test]
+    fn no_findings_with_trailing_prose_is_a_judged_pass() {
+        let said = "No findings.\n\nI couldn't read the landing-ref times (the log store didn't respond), so I judged the change on this run's times and the diff alone.";
+        assert_eq!(parse_answer(said), Ok(None));
+        assert_eq!(
+            parse_answer("No findings.\n\n- the log store didn't respond"),
+            Ok(None)
+        );
     }
 
     #[test_id(t60m78p)]
