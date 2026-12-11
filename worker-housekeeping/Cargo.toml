@@ -57,10 +57,11 @@ spira-test-id = { path = "../spira-test-id" }
 testkit = { path = "../testkit" }
 
 [[test]]
-name = "sweep_archive_stop"
-path = "tests/sweep_archive_stop.rs"
+name = "it"
+path = "tests/it/main.rs"
 required-features = ["integration"]
 
+# one-test-program: edits the process environment through testkit::env, which env-edit-shared-binary refuses in a module of a multi-file target
 [[test]]
 name = "hel_sweep_fetch"
 path = "tests/hel_sweep_fetch.rs"

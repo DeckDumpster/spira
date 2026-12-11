@@ -11,13 +11,8 @@ name = "cockpit-collect"
 path = "src/main.rs"
 
 [[test]]
-name = "no_fork_edges"
-path = "tests/no_fork_edges.rs"
-required-features = ["integration"]
-
-[[test]]
-name = "snapshot_topic"
-path = "tests/snapshot_topic.rs"
+name = "it"
+path = "tests/it/main.rs"
 required-features = ["integration"]
 
 [features]
