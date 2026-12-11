@@ -792,6 +792,7 @@ fn judge_reds<R: RoundRunner, O: RoundOps>(
     let mut flips: Vec<(String, String)> = vec![];
     let mut unjudged: Vec<Unjudged> = vec![];
     let mut mended = false;
+    let mut precarried = Carried::default();
     for (red, answer) in answers {
         let name = &red.name;
         let said = match answer {
@@ -807,6 +808,22 @@ fn judge_reds<R: RoundRunner, O: RoundOps>(
                 continue;
             }
         };
+        let settled = matches!(said.lapse, Some(crate::mender::Lapse::Settled { .. }));
+        if settled {
+            let held = ops.carry_expired_mend(&[mender_row(name)], members);
+            let carried = held.unwrap_or_else(|e| {
+                println!("batcher: what the expired menders left cannot be told: {e}");
+                Carried::default()
+            });
+            if take_tips(&mut members.to_vec(), &carried.tips) {
+                println!(
+                    "batcher: {name} red: its mender left a commit on a member branch past its deadline; the provisional {:?} is not acted on",
+                    said.outcome
+                );
+                precarried.tips.extend(carried.tips);
+                continue;
+            }
+        }
         let what = match said.lapsed() {
             Some(lapse) => format!("{name} red: {lapse}"),
             None => format!(
@@ -814,6 +831,9 @@ fn judge_reds<R: RoundRunner, O: RoundOps>(
                 said.outcome, said.diagnosis
             ),
         };
+        if settled {
+            println!("batcher: {what}");
+        }
         match said.outcome {
             Said::Returned => {
                 let named: Vec<&Id> = said
@@ -831,10 +851,10 @@ fn judge_reds<R: RoundRunner, O: RoundOps>(
                 for id in named {
                     let (suites, why) = returned.entry(id.clone()).or_default();
                     suites.push(name.clone());
-                    why.push(format!(
-                        "{} — returned by the mender of {name}",
-                        said.diagnosis
-                    ));
+                    why.push(match settled {
+                        true => what.clone(),
+                        false => format!("{} — returned by the mender of {name}", said.diagnosis),
+                    });
                 }
             }
             Said::Flaky => match red
@@ -842,7 +862,10 @@ fn judge_reds<R: RoundRunner, O: RoundOps>(
                 .as_deref()
                 .filter(|ids| ids.len() <= MAX_FLIP_TESTS)
             {
-                Some(ids) => flips.extend(flips_with(ids, &said.diagnosis)),
+                Some(ids) => flips.extend(flips_with(
+                    ids,
+                    &said.lapsed().filter(|_| settled).unwrap_or(said.diagnosis),
+                )),
                 None => unjudged.push(Unjudged::of(
                     name,
                     format!("{what}, with no test the registry can disable"),
@@ -908,7 +931,7 @@ fn judge_reds<R: RoundRunner, O: RoundOps>(
             ));
         }
     }
-    let mut moved = !out.is_empty();
+    let mut moved = !out.is_empty() || take_tips(&mut rest, &precarried.tips);
     let silent: Vec<&str> = unjudged.iter().filter_map(|u| u.row).collect();
     if !silent.is_empty() {
         let carried = ops.carry_expired_mend(&silent, &rest).unwrap_or_else(|e| {
@@ -1451,6 +1474,7 @@ mod tests {
         failing: Vec<(Id, String, Vec<String>)>,
         tips: BTreeMap<Id, String>,
         disabled: Vec<Vec<String>>,
+        disabled_why: Vec<String>,
         judged_before: Vec<Vec<String>>,
         refuse_eject: Option<String>,
         refuse_disable: Option<String>,
@@ -1545,6 +1569,8 @@ mod tests {
             if let Some(why) = &self.refuse_disable {
                 return Err(why.clone());
             }
+            self.disabled_why
+                .extend(flips.iter().map(|(_, why)| why.clone()));
             self.disabled
                 .push(flips.iter().map(|(t, _)| t.clone()).collect());
             Ok(())
@@ -2003,6 +2029,77 @@ mod tests {
             assert_eq!(ops.details, [why]);
             nobody_leaves(&ops);
         }
+    }
+
+    fn settled(outcome: Outcome, kind: &str, members: &[&str]) -> Failure {
+        Failure {
+            lapse: Some(Lapse::Settled { kind: kind.into() }),
+            ..said(outcome, members, "leaning on it")
+        }
+    }
+
+    const SETTLED_FLAKY: &str = "settled at its deadline on the mender's provisional flaky";
+
+    #[test_id(t6if9so)]
+    #[test]
+    fn a_red_whose_row_expired_at_a_provisional_flaky_disables_the_tests_and_lands_the_round() {
+        let mut f = Fake::of(vec![red(&["test-a.sh"])]);
+        let mut ops = Ops::saying("test-a.sh", settled(Outcome::Flaky, "flaky", &[]));
+        let end = run(&mut f, &mut ops, three());
+        assert_eq!(ops.disabled, [vec!["suite:test-a.sh".to_string()]]);
+        assert_eq!(landed(&end), ["m1", "m2", "m3"]);
+        assert!(
+            ops.disabled_why[0].starts_with(SETTLED_FLAKY),
+            "{:?}",
+            ops.disabled_why
+        );
+    }
+
+    #[test_id(tt2xmx3)]
+    #[test]
+    fn a_red_whose_row_expired_at_a_provisional_return_ejects_the_named_member_saying_so() {
+        let mut f = Fake::of(vec![red(&["test-a.sh"]), red(&[])]);
+        let mut ops = Ops::saying("test-a.sh", settled(Outcome::Returned, "return", &["m2"]));
+        run(&mut f, &mut ops, three());
+        assert_eq!(ops.ejected, [("m2".to_string(), true)]);
+        let why = &ops.returned[0].1;
+        assert!(
+            why.contains("settled at its deadline on the mender's provisional return")
+                && why.contains("leaning on it"),
+            "{why}"
+        );
+    }
+
+    #[test_id(tyvqxp4)]
+    #[test]
+    fn a_red_whose_row_expired_at_a_provisional_unsure_ends_unjudged_naming_the_settlement() {
+        let mut f = Fake::of(vec![red(&["test-a.sh"])]);
+        let mut ops = Ops::saying("test-a.sh", settled(Outcome::Unsure, "unsure", &[]));
+        let why = held_why(run(&mut f, &mut ops, three()));
+        assert!(
+            why.contains("settled at its deadline on the mender's provisional unsure"),
+            "{why}"
+        );
+        assert!(why.contains(UNJUDGED_END), "{why}");
+        nobody_leaves(&ops);
+    }
+
+    #[test_id(terf9e7)]
+    #[test]
+    fn a_commit_an_expired_mender_left_is_carried_and_its_provisional_return_is_not_acted_on() {
+        let mut f = Fake::of(vec![red(&["test-a.sh"])]);
+        let mut ops = Ops {
+            expired: vec!["test-a.sh"],
+            moved_branches: [("m2".to_string(), "m2-late-mend".to_string())].into(),
+            ..Ops::saying("test-a.sh", settled(Outcome::Returned, "return", &["m3"]))
+        };
+        let end = run(&mut f, &mut ops, three());
+        assert_eq!(
+            ops.rebuilt[0][1],
+            ("m2".to_string(), "m2-late-mend".to_string())
+        );
+        assert_eq!(landed(&end), ["m1", "m2", "m3"]);
+        nobody_leaves(&ops);
     }
 
     #[test_id(tq4m7wd)]

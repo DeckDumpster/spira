@@ -1810,11 +1810,14 @@ fn unresolved_programs() -> Vec<String> {
     let dirs = work::trusted::process_dirs(true);
     let mut out = Vec::new();
     let persona = session_persona();
-    let persona_agent = spira_config::process::spec()
-        .and_then(|t| spira_config::persona_agent(&t, &persona));
+    let persona_agent =
+        spira_config::process::spec().and_then(|t| spira_config::persona_agent(&t, &persona));
     let (agent, whose) = match persona_agent {
         Ok(Some(own)) => (Ok(own), format!("persona.{persona}.agent")),
-        Ok(None) => (spira_config::process::cfg("SPIRA_AGENT"), "SPIRA_AGENT".to_string()),
+        Ok(None) => (
+            spira_config::process::cfg("SPIRA_AGENT"),
+            "SPIRA_AGENT".to_string(),
+        ),
         Err(e) => {
             out.push(format!(
                 "the reviewer's program cannot be judged: persona.{persona}.agent is unreadable ({e})"

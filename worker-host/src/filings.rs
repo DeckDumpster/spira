@@ -82,8 +82,7 @@ pub fn observe(w: &dyn World, input: &str) -> Result<String, String> {
             home: h.home,
         })
         .collect();
-    serde_json::to_string(&Snapshot { hosts, outbox })
-    .map_err(|e| e.to_string())
+    serde_json::to_string(&Snapshot { hosts, outbox }).map_err(|e| e.to_string())
 }
 
 /// `intake.filings.file`: a new builder bead; answers its id under its key.

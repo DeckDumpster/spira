@@ -4,6 +4,7 @@
 //! last deadline whatever the rows say or fail to say.
 
 use batcher::mender::{Failure, Lapse, Outcome};
+use lifecycle::mending::Provisional;
 use serde_json::Value;
 use std::collections::BTreeMap;
 
@@ -26,6 +27,8 @@ pub struct Row {
     pub failed_at: Option<i64>,
     /// RETURNED by the deadline, not by anyone's verdict.
     pub expired: bool,
+    /// The verdict the mender last leaned to, which an expired row settled at.
+    pub provisional: Option<Provisional>,
 }
 
 pub trait Menders {
@@ -66,6 +69,9 @@ pub fn parse_rows(json: &str) -> Result<Vec<Row>, String> {
                 picked_at: r.get("picked_at").and_then(Value::as_i64),
                 failed_at: r.get("failed_at").and_then(Value::as_i64),
                 expired: r.get("expired").and_then(Value::as_bool).unwrap_or(false),
+                provisional: r
+                    .get("provisional")
+                    .and_then(|p| serde_json::from_value(p.clone()).ok()),
             })
         })
         .collect())
@@ -170,6 +176,11 @@ fn why_unpicked<M: Menders>(m: &mut M, rows: &[Row]) -> String {
 /// `queue round return` refuses to name nobody, so a RETURNED row that names nobody was not a
 /// mender's verdict.
 fn lapse(r: &Row) -> Option<Lapse> {
+    if let Some(p) = r.provisional.as_ref().filter(|_| r.expired) {
+        return Some(Lapse::Settled {
+            kind: p.name().into(),
+        });
+    }
     (r.state == "RETURNED" && r.returned.is_empty()).then(|| match r.expired {
         true => Lapse::Expired {
             deadline: r
@@ -473,5 +484,39 @@ impl<M: Menders> Menders for OneSuite<'_, M> {
     }
     fn uncalled(&mut self, rune: &str) -> Result<Option<String>, String> {
         self.inner.uncalled(rune)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use spira_test_id::test_id;
+
+    #[test_id(teo0dvg)]
+    #[test]
+    fn an_expired_row_settled_at_a_provisional_return_names_its_members_and_the_settlement() {
+        let rows = parse_rows(
+            r#"[{"pass":1,"suite":"s","state":"RETURNED","deadline":5,"diagnosis":"d","returned":["sp-a"],"expired":true,"provisional":{"Return":{"members":["sp-a"]}}},
+                {"pass":1,"suite":"t","state":"FLAKY","deadline":5,"diagnosis":"d","expired":true,"provisional":"Flaky"},
+                {"pass":1,"suite":"u","state":"RETURNED","deadline":5,"diagnosis":"d","expired":true}]"#,
+        )
+        .unwrap();
+        let said: Vec<Failure> = rows.into_iter().map(|r| failure(r, 900, "")).collect();
+        assert_eq!(said[0].outcome, Outcome::Returned);
+        assert_eq!(said[0].members, ["sp-a"]);
+        assert_eq!(
+            said[0].lapse,
+            Some(Lapse::Settled {
+                kind: "return".into()
+            })
+        );
+        assert_eq!(said[1].outcome, Outcome::Flaky);
+        assert_eq!(
+            said[1].lapse,
+            Some(Lapse::Settled {
+                kind: "flaky".into()
+            })
+        );
+        assert!(matches!(said[2].lapse, Some(Lapse::Expired { .. })));
     }
 }

@@ -41,7 +41,10 @@ fn copy_tree(from: &Path, to: &Path) -> Result<(), String> {
             .map(|_| ())
             .map_err(|e| format!("{}: {e}", from.display()))
     } else {
-        Err(format!("{} is neither a file nor a directory", from.display()))
+        Err(format!(
+            "{} is neither a file nor a directory",
+            from.display()
+        ))
     }
 }
 
@@ -165,9 +168,18 @@ mod tests {
             "{e}"
         );
         assert!(e.contains("-e 'K=it'\\''s'"), "{e}");
-        assert!(e.contains("check.slow.result") && e.contains("check.slow.out"), "{e}");
-        assert!(!e.contains("check.fast"), "a gate check is not run unless it is a round check");
-        assert!(e.contains("rm -rf \"$fx\""), "the staged fixtures are removed");
+        assert!(
+            e.contains("check.slow.result") && e.contains("check.slow.out"),
+            "{e}"
+        );
+        assert!(
+            !e.contains("check.fast"),
+            "a gate check is not run unless it is a round check"
+        );
+        assert!(
+            e.contains("rm -rf \"$fx\""),
+            "the staged fixtures are removed"
+        );
     }
 
     #[test_id(tndltoc)]
@@ -189,7 +201,10 @@ mod tests {
         assert_eq!(ok.ci_image.as_deref(), Some(crate::run::ON_HOST));
         assert!(ok.ci_entry.unwrap().contains("check.slow.result"));
         let e = args(&["--ci-entry", "x"]).unwrap_err();
-        assert!(e.contains("--policy-run") && e.contains("--ci-entry"), "{e}");
+        assert!(
+            e.contains("--policy-run") && e.contains("--ci-entry"),
+            "{e}"
+        );
     }
 
     #[test_id(t8t3qtr)]
@@ -205,7 +220,10 @@ mod tests {
         assert_eq!(fs::read_to_string(staged.join("data/a")).unwrap(), "one");
         fs::write(f.join("a"), "two").unwrap();
         let e = stage(&r, &staged).unwrap_err();
-        assert!(e.contains("fixture data") && e.contains(&r.fixtures[0].sha256), "{e}");
+        assert!(
+            e.contains("fixture data") && e.contains(&r.fixtures[0].sha256),
+            "{e}"
+        );
         let _: &Fixture = &r.fixtures[0];
     }
 }

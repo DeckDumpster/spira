@@ -549,7 +549,9 @@ mod tests {
         assert!(refusal("r", "queue.local", &both).is_none());
         let e = refusal("r", "push", &both).unwrap();
         assert!(e.contains("round_check") && e.contains("push"), "{e}");
-        assert!(refusal("r", "pr", &both).unwrap().contains("repo policy rm r"));
+        assert!(refusal("r", "pr", &both)
+            .unwrap()
+            .contains("repo policy rm r"));
     }
 
     #[test_id(tc71qc4)]
@@ -574,7 +576,10 @@ mod tests {
     fn a_name_in_both_lists_is_one_check() {
         let same = GOOD.replace("[[fixture]]", "[[round_check]]\nname = \"lint\"\nargv = [\"sh\", \"-c\", \"true\"]\nimage = \"img\"\nfixtures = [\"data\"]\n[[fixture]]");
         CheckPolicy::parse("r", &same).unwrap();
-        let other = same.replace("round_check]]\nname = \"lint\"\nargv = [\"sh\", \"-c\", \"true\"]", "round_check]]\nname = \"lint\"\nargv = [\"sh\"]");
+        let other = same.replace(
+            "round_check]]\nname = \"lint\"\nargv = [\"sh\", \"-c\", \"true\"]",
+            "round_check]]\nname = \"lint\"\nargv = [\"sh\"]",
+        );
         let e = CheckPolicy::parse("r", &other).unwrap_err();
         assert!(e.contains("round_check[0].name"), "{e}");
     }

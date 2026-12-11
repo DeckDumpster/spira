@@ -844,8 +844,8 @@ pub(crate) mod tests {
         gate::machine::save(run, &r).unwrap();
     }
 
-        #[test_id(t32bwbs)]
-        #[test]
+    #[test_id(t32bwbs)]
+    #[test]
     fn a_sent_back_beads_queued_job_is_dropped_and_its_running_gate_is_asked_to_cancel() {
         let root = testkit::TempDir::new("git-gate-withdraw");
         let dir = root.path();
@@ -869,8 +869,8 @@ pub(crate) mod tests {
         assert!(gate::machine::cancel_requested(dir, "sp-red"));
     }
 
-        #[test_id(t52votj)]
-        #[test]
+    #[test_id(t52votj)]
+    #[test]
     fn a_bead_not_in_rework_keeps_its_gate_when_a_stale_send_back_is_heard() {
         let root = testkit::TempDir::new("git-gate-keeps");
         let dir = root.path();
@@ -886,7 +886,8 @@ pub(crate) mod tests {
 
     #[test_id(tkk44hq)]
     #[test]
-    fn a_gate_cancelled_by_a_send_back_files_no_verdict_for_a_later_submission_of_the_tip_to_find() {
+    fn a_gate_cancelled_by_a_send_back_files_no_verdict_for_a_later_submission_of_the_tip_to_find()
+    {
         let root = testkit::TempDir::new("git-gate-cancelled-filing");
         let dir = root.path();
         let said: Said = Arc::default();
@@ -897,7 +898,11 @@ pub(crate) mod tests {
             run(&env, gate_worker::CLAIM, &slot_job(&job)).unwrap();
             run(&env, gate_worker::COMPLETE, &ended(dir, &job, 75, out)).unwrap();
             let q = GateQueue::new(dir);
-            assert_eq!(q.peek_done(REPO, "feature", "abc123").is_some(), kept, "{state}");
+            assert_eq!(
+                q.peek_done(REPO, "feature", "abc123").is_some(),
+                kept,
+                "{state}"
+            );
             drop(q.take_done(REPO, "feature", "abc123"));
             assert!(q.enqueue(&job).unwrap());
         }
