@@ -456,6 +456,12 @@ fn attempts(
         let answer = once(limit.max(Duration::from_millis(1)));
         let not_running = matches!(answer, Err(Fail::NotRunning(_)));
         let last = match answer {
+            Ok(r) if request.is_none() && r.code == CANNOT_TELL && r.text() == DEADLINE_ANSWER => {
+                return Err(Fail::Final(format!(
+                    "cannot tell: {verb}: the store cut the read at its deadline after {} ms; it was not sent again",
+                    since().as_millis()
+                )));
+            }
             Ok(r) if was_cut(&r) => r.text(),
             Err(Fail::Dropped(m) | Fail::NotRunning(m)) => m,
             Ok(r) => {
@@ -2188,6 +2194,8 @@ mod tests {
         spira_config::process::with_fresh(f).expect("the fixture resolves")
     }
 
+    const RESTART_CUT_ANSWER: &str = "cannot tell: spira-lc stopped for a restart before this request finished (drain bound 60 s)";
+
     fn read_is_asked_again_after(answers: &'static [(i32, &'static str)]) {
         let dir = testkit::TempDir::new("lc-call-read-cut");
         let path = dir.join("sock");
@@ -2207,16 +2215,38 @@ mod tests {
         );
     }
 
+    fn read_cut_at_the_deadline_is_answered_once(argv: &[&str], verb: &str) {
+        let dir = testkit::TempDir::new("lc-call-read-deadline");
+        let path = dir.join("sock");
+        let heads = answers_in_turn(&path, &[(CANNOT_TELL, DEADLINE_ANSWER), (0, "row")]);
+        let got = configured(&dir, &[], || LcClient::socket(&path).call(argv));
+        let why = got.expect_err("the cut is the answer").to_string();
+        assert!(
+            why.contains(verb) && why.contains("at its deadline") && why.contains("not sent again"),
+            "{why}"
+        );
+        assert_eq!(heads.lock().unwrap().len(), 1, "one send");
+    }
+
     #[test_id(tbj3uwt)]
     #[test]
-    fn a_read_cut_at_the_deadline_is_asked_again_and_answered() {
-        read_is_asked_again_after(&[(CANNOT_TELL, DEADLINE_ANSWER), (0, "row")]);
+    fn a_read_cut_at_the_deadline_is_answered_at_once_and_not_sent_again() {
+        read_cut_at_the_deadline_is_answered_once(&["show", "sp-a"], "show");
+    }
+
+    #[test_id(t2y45dq)]
+    #[test]
+    fn a_content_list_cut_at_the_deadline_fails_naming_content_list_after_one_send() {
+        read_cut_at_the_deadline_is_answered_once(
+            &["content", "list", "--repo", "x"],
+            "content list",
+        );
     }
 
     #[test_id(txuhlxc)]
     #[test]
     fn a_read_cut_by_a_restart_answer_is_asked_again_and_answered() {
-        read_is_asked_again_after(&[(CANNOT_TELL, "cannot tell: spira-lc stopped for a restart before this request finished (drain bound 60 s)"), (0, "row")]);
+        read_is_asked_again_after(&[(CANNOT_TELL, RESTART_CUT_ANSWER), (0, "row")]);
     }
 
     #[test_id(tpr8gwa)]
@@ -2258,7 +2288,7 @@ mod tests {
     fn a_client_whose_config_lacks_the_retry_budget_refuses_naming_the_key() {
         let dir = testkit::TempDir::new("lc-call-nokey");
         let path = dir.join("sock");
-        let heads = answers_in_turn(&path, &[(CANNOT_TELL, DEADLINE_ANSWER)]);
+        let heads = answers_in_turn(&path, &[(CANNOT_TELL, RESTART_CUT_ANSWER)]);
         let toml = spira_config::process::fixture_toml_without(dir.path(), &[], RETRY_BUDGET_KEY);
         let _env = testkit::env(&[(spira_config::process::TOML_ENV, toml.to_str())]);
         let refused = LcClient::socket(&path)
@@ -2279,7 +2309,7 @@ mod tests {
     fn a_callers_own_ceiling_ends_the_retries_before_the_configured_budget_does() {
         let dir = testkit::TempDir::new("lc-call-ceiling");
         let path = dir.join("sock");
-        let _heads = answers_in_turn(&path, &[(CANNOT_TELL, DEADLINE_ANSWER)]);
+        let _heads = answers_in_turn(&path, &[(CANNOT_TELL, RESTART_CUT_ANSWER)]);
         let clock = Arc::new(Virtual::default());
         let declare = [
             ("SPIRA_LC_RETRY_BUDGET_MS", "60000"),
