@@ -532,6 +532,14 @@ pub enum Watch {
         under: &'static str,
         depth: usize,
     },
+    /// Each of `below` under the directory the declared config key holds, else under the one
+    /// beneath the root.
+    PathOrBelow {
+        key: &'static str,
+        root: Root,
+        under: &'static str,
+        below: &'static [&'static str],
+    },
     /// The repository map.
     RepoMap,
     /// Each file of the configuration the process was started with.

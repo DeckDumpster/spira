@@ -63,12 +63,12 @@ fn run(check_only: bool) -> Result<(), Stamped> {
         let mode = settings
             .host
             .effective_modes
-            .get(tasks_sweeps::lc_ship::NAME)
+            .get(deciders::lc_ship::NAME)
             .copied()
             .unwrap_or(runtime::Mode::Observe);
-        tasks_sweeps::lc_ship::check_credentials(
+        spira_runtime::ship_credentials::check(
             mode,
-            &spira_config::process::cfg(tasks_sweeps::lc_ship::URL_KEY)?,
+            &spira_config::process::cfg(deciders::lc_ship::URL_KEY)?,
             |k| std::env::var(k).ok(),
         )?;
         let refused: Vec<String> = spira_runtime::groups::all()

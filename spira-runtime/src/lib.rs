@@ -14,6 +14,7 @@ mod fixture_deciders;
 pub mod groups;
 pub mod hosts;
 pub mod settings;
+pub mod ship_credentials;
 
 pub use effects::{Effects, Runner};
 pub use settings::Settings;

@@ -1,0 +1,4 @@
+name = "lc.ship"
+mode = "act"
+effects = ["lc.ship.observe", "lc.ship.drain", "lc.ship.drain_snapshot"]
+keys = ["SPIRA_LC_SHIP_SECS", "SPIRA_LC_SHIP_DIR"]

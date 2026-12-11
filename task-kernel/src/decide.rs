@@ -578,6 +578,10 @@ fn resolve<S: crate::Settings>(
                     .iter()
                     .flat_map(|d| crate::dirs::dirs_to_depth(d, depth)),
             ),
+            Watch::PathOrBelow { key, root: r, under, below } => {
+                let base = keyed(key).or_else(|| root(r).map(|d| d.join(under)));
+                out.extend(base.iter().flat_map(|d| below.iter().map(|b| d.join(b))));
+            }
             Watch::RepoMap => out.extend(
                 crate::dirs::repo_map_files(s)
                     .into_iter()
@@ -666,7 +670,7 @@ fn declared_keys<D: Decider>(name: &str, keys: &[&str]) {
         | Watch::PathTreeTo(k, _)
         | Watch::PathList(k)
         | Watch::Numbered(_, _, k) => Some(*k),
-        Watch::EachWord { key, .. } | Watch::IfSet { key, .. } => Some(*key),
+        Watch::EachWord { key, .. } | Watch::IfSet { key, .. } | Watch::PathOrBelow { key, .. } => Some(*key),
         _ => None,
     });
     for key in D::UNIT_KEYS.iter().copied().chain(paths) {
@@ -1689,6 +1693,27 @@ mod tests {
         );
         assert!(!named.contains(&set.join("child/deep")), "{named:?}");
         assert!(!named.contains(&PathBuf::from("run/fallback")), "{named:?}");
+    }
+
+    struct Below;
+
+    impl Plan for Below {
+        const WATCHES: &'static [Watch] = &[Watch::PathOrBelow {
+            key: "DIR_KEY",
+            root: Root::Run,
+            under: "ship",
+            below: &["queue/a", "queue/b"],
+        }];
+    }
+
+    #[test_id(tchmpn1)]
+    #[test]
+    fn paths_below_the_directory_a_key_names_replace_the_same_paths_below_its_default() {
+        let files = |dir: &str| resolve(<Below as Plan>::WATCHES, &crate::fixture::Pins::of(&[("DIR_KEY", dir)]), None);
+        assert_eq!(files(""), [PathBuf::from("run/ship/queue/a"), PathBuf::from("run/ship/queue/b")]);
+        assert_eq!(files("/far/dir"), [PathBuf::from("/far/dir/queue/a"), PathBuf::from("/far/dir/queue/b")]);
+        let refused = std::panic::catch_unwind(|| declared_keys::<Scripted<Below>>("t", &[]));
+        assert!(refused.is_err(), "the key is among those a declaration must name");
     }
 
     struct Listed;
