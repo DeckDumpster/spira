@@ -2615,6 +2615,43 @@ fn an_undo_record_in_the_old_added_shape_still_loads_for_a_rollback() {
     assert_eq!(d.added.get("spira.old"), Some(&toml::Value::Integer(5)));
 }
 
+#[test_id(tvbn4yk)]
+#[test]
+fn an_activation_that_adds_and_drops_one_key_writes_an_undo_a_rollback_reads() {
+    let tmp = TempDir::new("both-ways-undo");
+    let layers =
+        vec![
+            toml::from_str::<toml::map::Map<String, toml::Value>>("[spira]\nother = 1\n").unwrap(),
+        ];
+    let delta = config_delta::Delta::parse("[spira]\nk = 7\n").unwrap();
+    let (_, post, undo) =
+        config_delta::apply(&layers, &delta, &["spira.k".to_string()], true).unwrap();
+    assert!(
+        post[0]["spira"].get("k").is_none(),
+        "the retired key is dropped"
+    );
+    config_delta::save_undo(tmp.path(), "abc", &undo).unwrap();
+    let loaded = config_delta::load_undo(tmp.path(), "abc").unwrap().unwrap();
+    let (_, back, _) = config_delta::apply(&post, &loaded, &[], false).unwrap();
+    assert_eq!(
+        back, layers,
+        "the key is absent again, as before the activation"
+    );
+}
+
+#[test_id(t464bf9)]
+#[test]
+fn an_undo_record_naming_a_key_both_ways_restores_the_dropped_value() {
+    let tmp = TempDir::new("both-ways-record");
+    let p = config_delta::undo_path(tmp.path(), "abc");
+    fs::create_dir_all(p.parent().unwrap()).unwrap();
+    fs::write(&p, "removed = [\"spira.k\"]\n[spira]\nk = 5\n").unwrap();
+    let d = config_delta::load_undo(tmp.path(), "abc").unwrap().unwrap();
+    let layers = vec![toml::map::Map::new()];
+    let (_, back, _) = config_delta::apply(&layers, &d, &[], false).unwrap();
+    assert_eq!(back[0]["spira"]["k"], toml::Value::Integer(5));
+}
+
 #[test_id(t11wawa)]
 #[test]
 fn a_delta_with_a_nested_table_round_trips_through_render() {

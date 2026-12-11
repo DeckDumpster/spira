@@ -63,6 +63,23 @@ impl Delta {
     }
 
     pub fn parse(text: &str) -> Result<Delta, String> {
+        let d = Self::parse_unchecked(text)?;
+        if let Some(k) = d.removed.iter().find(|k| d.added.contains_key(*k)) {
+            return Err(format!("{k} is both added and removed"));
+        }
+        Ok(d)
+    }
+
+    /// An undo record: a key it names both ways is restored to its added value, the one the
+    /// activation dropped.
+    fn parse_undo(text: &str) -> Result<Delta, String> {
+        let mut d = Self::parse_unchecked(text)?;
+        let added = &d.added;
+        d.removed.retain(|k| !added.contains_key(k));
+        Ok(d)
+    }
+
+    fn parse_unchecked(text: &str) -> Result<Delta, String> {
         let Value::Table(mut top) = text.parse::<Value>().map_err(|e| e.to_string())? else {
             return Err("not a TOML table".into());
         };
@@ -112,9 +129,6 @@ impl Delta {
             if k.split('.').any(str::is_empty) {
                 return Err(format!("{k:?} is not a dotted key path"));
             }
-        }
-        if let Some(k) = d.removed.iter().find(|k| d.added.contains_key(*k)) {
-            return Err(format!("{k} is both added and removed"));
         }
         Ok(d)
     }
@@ -215,7 +229,7 @@ pub fn undo_path(state: &Path, sha: &str) -> PathBuf {
 pub fn load_undo(state: &Path, sha: &str) -> Result<Option<Delta>, String> {
     let p = undo_path(state, sha);
     match fs::read_to_string(&p) {
-        Ok(t) => Delta::parse(&t)
+        Ok(t) => Delta::parse_undo(&t)
             .or_else(|e| legacy_undo(&t).ok_or(e))
             .map(Some)
             .map_err(|e| format!("{}: {e}", p.display())),
@@ -374,14 +388,14 @@ pub(crate) fn apply(
         .iter()
         .chain(delta.removed.iter().filter(|_| !defer));
     for k in dropping {
-        let mut dropped = None;
         for t in post.iter_mut() {
-            if let Some(v) = remove(t, k) {
-                dropped.get_or_insert(v);
-            }
+            remove(t, k);
         }
-        if let Some(v) = dropped {
-            undo.added.insert(k.clone(), v);
+        if let Some(v) = original.iter().find_map(|t| get(t, k)) {
+            if undo.replaced.contains_key(k) {
+                continue;
+            }
+            undo.added.entry(k.clone()).or_insert_with(|| v.clone());
         }
     }
     for (from, to) in delta.renamed.iter().filter(|(f, _)| !is_spira_key(f)) {
