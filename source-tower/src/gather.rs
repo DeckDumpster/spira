@@ -498,7 +498,7 @@ fn read_gate_queue(
         .filter(|(w, _)| matches!(w, landing_pass::gateq::Where::Inbox))
         .map(|(_, j)| (j.queued / 1_000_000_000) as i64)
         .collect();
-    let host_round_open = host_round_open_in(host_state_dir);
+    let host_round_open = host_state_dir.is_some_and(round_vm::host::HostSlot::is_held);
     let hold = gate_wait::Hold {
         host_round_open,
         released_at: newest_mtime(&run.join("rounds")),
@@ -513,14 +513,9 @@ fn read_gate_queue(
 
 /// The state dir the gate worker reads the host round slot from; `None` reads as no host round.
 fn host_state_dir() -> Option<std::path::PathBuf> {
-    spira_config::process::cfg("SPIRA_ROUND_VM_STATE_DIR")
+    round_vm::config::Config::load()
         .ok()
-        .filter(|d| !d.trim().is_empty())
-        .map(std::path::PathBuf::from)
-}
-
-fn host_round_open_in(state_dir: Option<&std::path::Path>) -> bool {
-    state_dir.is_some_and(round_vm::host::HostSlot::is_held)
+        .map(|c| round_vm::cli::pool_for(&c).state_dir)
 }
 
 /// The newest modification time among the files directly under `dir`.
@@ -778,6 +773,17 @@ mod gate_silence_tests {
         assert!(f.read("").1.is_none());
         f.round_ended(3601);
         assert!(f.read("").1.is_some());
+    }
+
+    #[test_id(tc4l9mx)]
+    #[test]
+    fn a_job_waiting_while_another_is_claimed_is_not_silence() {
+        let f = fixture();
+        f.queue("sp-old", 5000, false);
+        f.queue("sp-new", 100, false);
+        let q = GateQueue::new(f.run.path());
+        assert!(q.claim(0).is_some());
+        assert!(f.read("").1.is_none());
     }
 
     #[test_id(tn8b4ay)]
