@@ -39,6 +39,8 @@ pub trait DockerCli: Send + Sync {
         timeout: Option<Duration>,
         deadline: Option<Instant>,
     ) -> i32;
+    /// `docker exec` for `req`, bounded by its timeout and its live deadline.
+    fn exec(&self, req: &ExecRequest) -> ExecOutcome;
     /// Removes `container` once `bound` has passed, from a process of its own that outlives `testenv`.
     fn watchdog(&self, container: &str, bound: Duration) -> Result<(), String>;
 }
@@ -144,6 +146,10 @@ impl DockerCli for ProcDocker {
         runtime::run_bounded(self.command(args), out, timeout, deadline)
     }
 
+    fn exec(&self, req: &ExecRequest) -> ExecOutcome {
+        runtime::exec_via(self.command(&runtime::engine_exec_args(req)), req)
+    }
+
     fn watchdog(&self, container: &str, bound: Duration) -> Result<(), String> {
         use std::os::unix::process::CommandExt;
         let env = spira_config::release_env::child_path_env_for_process()?;
@@ -168,6 +174,8 @@ struct State {
 pub struct Docker {
     cli: Arc<dyn DockerCli>,
     state: Arc<Mutex<State>>,
+    exe: PathBuf,
+    harness: PathBuf,
 }
 
 fn args(a: &[&str]) -> Vec<String> {
@@ -175,17 +183,25 @@ fn args(a: &[&str]) -> Vec<String> {
 }
 
 impl Docker {
-    pub fn new(endpoint: &str, scratch_root: &Path) -> Result<Docker, String> {
-        Ok(Docker::with_cli(Arc::new(ProcDocker::new(
-            endpoint,
-            scratch_root,
-        )?)))
+    pub fn new(
+        endpoint: &str,
+        scratch_root: &Path,
+        exe: PathBuf,
+        harness: PathBuf,
+    ) -> Result<Docker, String> {
+        Ok(Docker {
+            exe,
+            harness,
+            ..Docker::with_cli(Arc::new(ProcDocker::new(endpoint, scratch_root)?))
+        })
     }
 
     pub fn with_cli(cli: Arc<dyn DockerCli>) -> Docker {
         Docker {
             cli,
             state: Arc::default(),
+            exe: PathBuf::new(),
+            harness: PathBuf::new(),
         }
     }
 
@@ -496,16 +512,6 @@ pub fn create_args(req: &RunRequest, image_id: &str) -> Vec<String> {
     a
 }
 
-fn refused() -> ExecOutcome {
-    ExecOutcome {
-        rc: 127,
-        output: format!("testenv: {FIXTURE_REFUSAL}\n"),
-    }
-}
-
-pub const FIXTURE_REFUSAL: &str =
-    "the docker container backend does not support the fixture container (testenv container …); select podman for it";
-
 impl ContainerRuntime for Docker {
     fn run_once(&self, req: &RunRequest) -> ExecOutcome {
         let rc = match self.tier(req) {
@@ -524,8 +530,8 @@ impl ContainerRuntime for Docker {
         }
     }
 
-    fn exec(&self, _: &ExecRequest) -> ExecOutcome {
-        refused()
+    fn exec(&self, req: &ExecRequest) -> ExecOutcome {
+        self.cli.exec(req)
     }
 
     fn inspect(&self, name: &str, format: &str) -> Option<String> {
@@ -557,28 +563,44 @@ impl ContainerRuntime for Docker {
     fn purge(&self, name: &str) {
         self.ok(&["rm", "-f", name]);
         self.remove_volumes_of(name);
+        let base = crate::fixture::volume_base(name);
+        for suffix in ["cargo-reg", "cargo-git"] {
+            self.ok(&["volume", "rm", &format!("{base}-{suffix}")]);
+        }
     }
 
     fn rename(&self, from: &str, to: &str) -> bool {
         self.ok(&["rename", from, to])
     }
 
-    fn testenv_detached(&self, _: &[String]) {}
-
-    fn testenv(&self, _: &[String], _: Option<Instant>) -> ExecOutcome {
-        refused()
+    fn testenv_detached(&self, args: &[String]) {
+        runtime::testenv_detached(&self.exe, &self.harness, args)
     }
 
-    fn copy_out(&self, _: &str, _: &str, _: &Path, _: Option<Instant>) -> Result<(), String> {
-        Err(FIXTURE_REFUSAL.into())
+    fn testenv(&self, args: &[String], deadline: Option<Instant>) -> ExecOutcome {
+        runtime::testenv_container(&self.exe, &self.harness, args, deadline)
+    }
+
+    fn copy_out(
+        &self,
+        name: &str,
+        from: &str,
+        to: &Path,
+        deadline: Option<Instant>,
+    ) -> Result<(), String> {
+        let out = self.cli.query(
+            &args(&["cp", &format!("{name}:{from}"), &to.display().to_string()]),
+            deadline,
+        );
+        if out.ok() {
+            Ok(())
+        } else {
+            Err(format!("docker cp {name}:{from} rc={}", out.rc))
+        }
     }
 
     fn check_backend(&self, images: &[String], results: &Path) -> Result<(), String> {
         self.checked(images, results)
-    }
-
-    fn fixture_supported(&self) -> Result<(), String> {
-        Err(FIXTURE_REFUSAL.into())
     }
 
     fn tree_remover(&self) -> TreeRemover {
@@ -671,6 +693,8 @@ pub mod scripted {
         pub starts: Vec<(String, Option<Duration>)>,
         pub create_reports_image: Option<String>,
         pub daemon_id_after_check: Option<String>,
+        pub exec_rc: i32,
+        pub exec_output: String,
     }
 
     pub struct Scripted {
@@ -707,6 +731,8 @@ pub mod scripted {
                     starts: vec![],
                     create_reports_image: None,
                     daemon_id_after_check: None,
+                    exec_rc: 0,
+                    exec_output: String::new(),
                 }),
             })
         }
@@ -909,6 +935,15 @@ pub mod scripted {
                     d.down = Some(1);
                     1
                 }
+            }
+        }
+
+        fn exec(&self, req: &ExecRequest) -> ExecOutcome {
+            let mut d = self.daemon.lock().unwrap();
+            d.calls.push(runtime::engine_exec_args(req));
+            ExecOutcome {
+                rc: d.exec_rc,
+                output: d.exec_output.clone(),
             }
         }
 
@@ -1339,18 +1374,16 @@ mod tests {
 
     #[test_id(tztt9b3)]
     #[test]
-    fn the_fixture_container_is_refused_and_starts_nothing() {
+    fn a_fixture_exec_runs_on_the_daemon_and_a_purge_takes_its_cargo_volumes_with_it() {
         let s = Scripted::new();
         let d = docker(&s);
-        assert!(d
-            .fixture_supported()
-            .unwrap_err()
-            .contains("does not support"));
-        assert_eq!(d.testenv(&args(&["up"]), None).rc, 127);
-        d.testenv_detached(&args(&["down"]));
-        assert_eq!(d.exec(&ExecRequest::new("c", &["x"])).rc, 127);
-        assert!(d.copy_out("c", "x", Path::new("y"), None).is_err());
-        assert!(s.calls().is_empty(), "{:?}", s.calls());
+        let req = ExecRequest::new("spira-testenv", &["true"]).user("spirauser");
+        assert_eq!(d.exec(&req).rc, 0);
+        assert!(s.called(&["exec", "--user", "spirauser", "spira-testenv", "true"]));
+        d.purge("spira-testenv-reap-7");
+        assert!(s.called(&["rm", "-f", "spira-testenv-reap-7"]));
+        assert!(s.called(&["volume", "rm", "spira-testenv-cargo-reg"]));
+        assert!(s.called(&["volume", "rm", "spira-testenv-cargo-git"]));
     }
 
     #[test_id(tyswv9q)]

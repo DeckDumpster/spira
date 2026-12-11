@@ -7,6 +7,16 @@ use super::*;
 use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, BTreeSet};
 
+struct Selected(Backend);
+
+impl Default for Selected {
+    fn default() -> Self {
+        Selected(Backend::Podman)
+    }
+}
+
+const DOCKER_ENDPOINT: &str = "unix:///run/user/4242/docker.sock";
+
 type Rule = Box<dyn Fn(&[String]) -> Option<(i32, String)>>;
 
 #[derive(Default)]
@@ -21,6 +31,7 @@ struct Fake {
     /// pid -> ppid; a pid present here is live.
     procs: RefCell<BTreeMap<u32, u32>>,
     me: u32,
+    backend: Selected,
     /// The build: how many waits until it exits, its rc, and its log.
     build_waits: Cell<u32>,
     build_rc: Cell<i32>,
@@ -130,7 +141,10 @@ impl Fake {
 }
 
 impl Host for Fake {
-    fn podman(&self, args: &[String], _io: Io) -> (i32, String) {
+    fn backend(&self) -> &Backend {
+        &self.backend.0
+    }
+    fn engine(&self, args: &[String], _io: Io) -> (i32, String) {
         self.calls.borrow_mut().push(args.to_vec());
         for r in self.rules.borrow().iter().rev() {
             if let Some(x) = r(args) {
@@ -1423,7 +1437,8 @@ fn linked_git_common_dir_follows_the_dot_git_file_to_the_common_dir() {
     std::fs::write(wt.join(".git"), format!("gitdir: {}\n", admin.display())).unwrap();
     assert_eq!(
         RealHost {
-            scratch_root: PathBuf::new()
+            scratch_root: PathBuf::new(),
+            backend: Backend::Podman,
         }
         .linked_git_common_dir(&wt),
         Some(std::fs::canonicalize(&common).unwrap())
@@ -1431,7 +1446,8 @@ fn linked_git_common_dir_follows_the_dot_git_file_to_the_common_dir() {
     std::fs::create_dir_all(d.join("clone").join(".git")).unwrap();
     assert_eq!(
         RealHost {
-            scratch_root: PathBuf::new()
+            scratch_root: PathBuf::new(),
+            backend: Backend::Podman,
         }
         .linked_git_common_dir(&d.join("clone")),
         None
@@ -1894,6 +1910,7 @@ fn symlinked_targets_finds_a_real_symlinked_build_dir_and_collapses_a_shared_roo
 
     let got = RealHost {
         scratch_root: PathBuf::new(),
+        backend: Backend::Podman,
     }
     .symlinked_targets(&target);
     assert_eq!(
@@ -1911,7 +1928,8 @@ fn symlinked_targets_is_empty_for_an_ordinary_non_symlinked_target_dir() {
     std::fs::create_dir_all(target.join("debug")).unwrap();
     assert_eq!(
         RealHost {
-            scratch_root: PathBuf::new()
+            scratch_root: PathBuf::new(),
+            backend: Backend::Podman,
         }
         .symlinked_targets(&target),
         Vec::<PathBuf>::new()
@@ -1923,7 +1941,8 @@ fn symlinked_targets_is_empty_for_an_ordinary_non_symlinked_target_dir() {
 fn symlinked_targets_is_empty_for_a_target_dir_that_does_not_exist() {
     assert_eq!(
         RealHost {
-            scratch_root: PathBuf::new()
+            scratch_root: PathBuf::new(),
+            backend: Backend::Podman,
         }
         .symlinked_targets(Path::new("nonexistent/target")),
         Vec::<PathBuf>::new()
@@ -1942,7 +1961,8 @@ fn real_copy_file_follows_a_symlinked_source_and_refuses_a_dangling_one() {
     let dest = root.join("ctx/testenv/.stage");
     assert_eq!(
         RealHost {
-            scratch_root: PathBuf::new()
+            scratch_root: PathBuf::new(),
+            backend: Backend::Podman,
         }
         .copy_file(&root.join("bin/spira-config"), &dest),
         Ok(())
@@ -1953,14 +1973,16 @@ fn real_copy_file_follows_a_symlinked_source_and_refuses_a_dangling_one() {
     std::fs::set_permissions(&dest, std::os::unix::fs::PermissionsExt::from_mode(0o444)).unwrap();
     assert_eq!(
         RealHost {
-            scratch_root: PathBuf::new()
+            scratch_root: PathBuf::new(),
+            backend: Backend::Podman,
         }
         .copy_file(&root.join("bin/spira-config"), &dest),
         Ok(())
     );
     std::os::unix::fs::symlink("../store/absent", root.join("bin/dangling")).unwrap();
     assert!(RealHost {
-        scratch_root: PathBuf::new()
+        scratch_root: PathBuf::new(),
+        backend: Backend::Podman,
     }
     .copy_file(&root.join("bin/dangling"), &dest)
     .is_err());
@@ -2352,4 +2374,330 @@ fn the_image_takes_git_python3_tmux_flock_tar_and_gunzip_from_nix_not_apt() {
         ["python3-pip"],
         "the duckdb step purges only pip: aerc depends on Debian python3, and purging it removes aerc"
     );
+}
+
+// ---- the fixture container on the docker backend (sp-qu98zw) ---------------------------
+
+const IMAGE_ID: &str = "sha256:0a1b2c";
+
+fn docker_fake() -> Fake {
+    let mut f = Fake::new();
+    f.backend = Selected(Backend::Docker {
+        endpoint: DOCKER_ENDPOINT.into(),
+    });
+    harness(&f, "h");
+    f.when(&["container", "inspect"], 1, "");
+    f.when(
+        &["container", "inspect", "--format"],
+        0,
+        &format!("{IMAGE_ID}\n"),
+    );
+    f.when(
+        &["image", "inspect", "--format", "{{.Id}}"],
+        0,
+        &format!("{IMAGE_ID}\n"),
+    );
+    f.when(&["info", "--format", "{{.ID}}"], 0, "daemon-1\n");
+    f.when(
+        &["info", "--format", "{{.SecurityOptions}}"],
+        0,
+        "[name=seccomp,profile=builtin name=rootless name=cgroupns]\n",
+    );
+    f
+}
+
+fn docker_up(f: &Fake, extra: &[&str]) -> i32 {
+    let c = Conf {
+        cpus: Some("6".into()),
+        ..conf("h")
+    };
+    let mut a = vec!["--name", "n1", "--checkout", "wt", "--memory", "9g"];
+    a.extend_from_slice(extra);
+    Driver { host: f, conf: &c }.cmd_up(&args(&a))
+}
+
+fn flag_values(run: &[String], flag: &str) -> Vec<String> {
+    run.windows(2)
+        .filter(|w| w[0] == flag)
+        .map(|w| w[1].clone())
+        .collect()
+}
+
+#[test_id(t41v9et)]
+#[test]
+fn up_on_docker_asks_for_the_capability_and_confinement_changes_the_limits_and_an_isolated_network_only(
+) {
+    let f = docker_fake();
+    assert_eq!(docker_up(&f, &[]), 0);
+    let run = &f.calls_with("run")[0];
+    assert_eq!(flag_values(run, "--cap-add"), ["AUDIT_CONTROL"]);
+    assert_eq!(
+        flag_values(run, "--security-opt"),
+        ["systempaths=unconfined", "apparmor=unconfined"]
+    );
+    assert_eq!(flag_values(run, "--network"), ["bridge"]);
+    assert_eq!(flag_values(run, "--pids-limit"), ["32768"]);
+    assert_eq!(flag_values(run, "--cpus"), ["6"]);
+    assert_eq!(flag_values(run, "--memory"), ["9g"]);
+    for refused in [
+        "--privileged",
+        "--systemd=true",
+        "--pid",
+        "--userns",
+        "--device",
+    ] {
+        assert!(!run.iter().any(|a| a == refused), "{refused}: {run:?}");
+    }
+    assert!(
+        !run.iter()
+            .any(|a| a.contains("docker.sock") || a == "host" || a.contains("unmask")),
+        "{run:?}"
+    );
+    assert_eq!(
+        run.last().unwrap(),
+        IMAGE_ID,
+        "the container runs the ID the lookup resolved"
+    );
+}
+
+#[test_id(t8qt54h)]
+#[test]
+fn every_fixture_verb_on_docker_uses_docker_shaped_calls_and_none_of_podmans() {
+    let f = docker_fake();
+    let c = conf("h");
+    let d = Driver { host: &f, conf: &c };
+    assert_eq!(d.cmd_image(), 0);
+    assert_eq!(docker_up(&f, &[]), 0);
+    assert_eq!(d.cmd_exec(&args(&["--name", "n1", "true"])), 0);
+    assert_eq!(d.cmd_probe(&args(&["--name", "n1"])), 0);
+    f.when(&["container", "inspect"], 1, "");
+    assert_eq!(down(&f, &["--name", "n1", "--no-grace"]), 0);
+    for call in f.calls.borrow().iter() {
+        let podmans = matches!(
+            call.first().map(String::as_str),
+            Some("image") | Some("container")
+        ) && call.get(1).map(String::as_str) == Some("exists");
+        assert!(!podmans, "{call:?}");
+        assert!(
+            !call
+                .iter()
+                .any(|a| a == "--systemd=true" || a.starts_with("unmask=")),
+            "{call:?}"
+        );
+    }
+    assert!(f.called(&["rm", "-f", "n1"]), "docker rm has no -t");
+    assert!(f
+        .calls_with("rm")
+        .iter()
+        .all(|c| !c.contains(&"-t".to_string())));
+    let exec = f.replaced.borrow().clone().unwrap();
+    assert_eq!(exec[0], "exec");
+}
+
+#[test_id(tyhyse4)]
+#[test]
+fn up_on_docker_records_the_backend_endpoint_daemon_and_image_at_the_check_and_at_the_start() {
+    let f = docker_fake();
+    assert_eq!(docker_up(&f, &[]), 0);
+    let text =
+        String::from_utf8(f.read(Path::new("tmp/n1.container-backend.json")).unwrap()).unwrap();
+    let rows: Vec<serde_json::Value> = text
+        .lines()
+        .map(|l| serde_json::from_str(l).unwrap())
+        .collect();
+    let stages: Vec<&str> = rows.iter().map(|r| r["stage"].as_str().unwrap()).collect();
+    assert_eq!(stages, ["check", "up"]);
+    for r in &rows {
+        assert_eq!(r["backend"], "docker");
+        assert_eq!(r["endpoint"], DOCKER_ENDPOINT);
+        assert_eq!(r["daemon_id"], "daemon-1");
+        assert_eq!(r["image_id"], IMAGE_ID);
+    }
+    assert_eq!(down(&f, &["--name", "n1"]), 0);
+    assert!(
+        !f.is_file(Path::new("tmp/n1.container-backend.json")),
+        "down removes the record"
+    );
+}
+
+#[test_id(t10nxfw)]
+#[test]
+fn up_on_docker_refuses_a_container_that_holds_another_image_than_the_lookup_resolved() {
+    let f = docker_fake();
+    f.when(&["container", "inspect", "--format"], 0, "sha256:other\n");
+    assert_eq!(docker_up(&f, &[]), 1);
+    assert!(
+        f.errs().contains("not sha256:0a1b2c the check found"),
+        "{}",
+        f.errs()
+    );
+    assert!(f.called(&["rm", "-f", "n1"]));
+}
+
+#[test_id(tf09fma)]
+#[test]
+fn up_on_docker_refuses_when_the_daemons_mode_is_unknown_or_not_rootless() {
+    for (rc, out, why) in [
+        (1, "", "cannot tell whether the docker daemon is rootless"),
+        (
+            0,
+            "[name=seccomp,profile=builtin]\n",
+            "the docker daemon is not rootless",
+        ),
+    ] {
+        let f = docker_fake();
+        f.when(&["info", "--format", "{{.SecurityOptions}}"], rc, out);
+        assert_eq!(docker_up(&f, &[]), 1);
+        assert!(f.errs().contains(why), "{}", f.errs());
+        assert!(f.calls_with("run").is_empty());
+    }
+}
+
+#[test_id(tiwhc7m)]
+#[test]
+fn up_no_build_on_docker_with_an_absent_image_is_image_not_ready_and_builds_nothing() {
+    let f = docker_fake();
+    f.when(&["image", "inspect"], 1, "");
+    assert_eq!(docker_up(&f, &["--no-build"]), RC_IMAGE_NOT_READY);
+    assert!(f.calls_with("build").is_empty() && f.calls_with("run").is_empty());
+}
+
+#[test_id(tjgdizm)]
+#[test]
+fn a_live_foreign_owner_blocks_down_on_docker() {
+    let f = docker_fake();
+    f.procs.borrow_mut().insert(900, 1);
+    f.file("tmp/c.owner", "900\n");
+    assert_eq!(down(&f, &["--name", "c"]), 1);
+    assert!(f.calls_with("stop").is_empty() && f.calls_with("rm").is_empty());
+    assert!(f.is_file(Path::new("tmp/c.owner")));
+}
+
+#[test_id(t799q56)]
+#[test]
+fn running_lists_the_names_the_backend_reports_and_fails_when_it_cannot() {
+    let f = docker_fake();
+    f.when(&["ps", "--format"], 0, "a\n\nb\n");
+    let c = conf("h");
+    assert_eq!(Driver { host: &f, conf: &c }.cmd_running(), 0);
+    assert_eq!(*f.out.borrow(), ["a", "b"]);
+    let g = docker_fake();
+    g.when(&["ps", "--format"], 1, "");
+    assert_eq!(Driver { host: &g, conf: &c }.cmd_running(), 1);
+    assert!(g.out.borrow().is_empty());
+}
+
+#[test_id(tmbp498)]
+#[test]
+fn the_real_host_on_docker_runs_the_docker_client_on_the_declared_endpoint() {
+    let root = testkit::TempDir::new("docker-real-host");
+    let host = RealHost {
+        scratch_root: root.path().to_path_buf(),
+        backend: Backend::Docker {
+            endpoint: DOCKER_ENDPOINT.into(),
+        },
+    };
+    let c = host.engine_command(&args(&["ps"])).unwrap();
+    assert_eq!(c.get_program(), "docker");
+    let a: Vec<_> = c
+        .get_args()
+        .map(|a| a.to_string_lossy().into_owned())
+        .collect();
+    assert_eq!(a, ["-H", DOCKER_ENDPOINT, "ps"]);
+}
+
+fn docker_store(f: &Fake) {
+    let image = |id: &str, tag: &str, size: u64, created: &str| {
+        format!("{{\"Id\":\"{id}\",\"RepoTags\":[\"localhost/spira-testenv:{tag}\"],\"Size\":{size},\"Created\":\"{created}\"}}")
+    };
+    f.when(&["ps", "-a", "-q", "--no-trunc"], 0, "");
+    f.when(
+        &[
+            "image",
+            "ls",
+            "-q",
+            "--no-trunc",
+            "--filter",
+            "reference=localhost/spira-testenv",
+        ],
+        0,
+        "sha256:new\nsha256:old\nsha256:older\n",
+    );
+    f.when(
+        &[
+            "image",
+            "ls",
+            "-q",
+            "--no-trunc",
+            "--filter",
+            "dangling=true",
+        ],
+        0,
+        "",
+    );
+    f.when(
+        &["image", "inspect", "sha256:new"],
+        0,
+        &format!(
+            "[{},{},{}]",
+            image("sha256:new", "n", 1, "2026-12-10T00:00:30Z"),
+            image("sha256:old", "p", 1, "2026-12-09T00:00:00Z"),
+            image("sha256:older", "q", 1, "2026-12-01T00:00:00Z"),
+        ),
+    );
+}
+
+#[test_id(ttgoufq)]
+#[test]
+fn a_prune_on_docker_lists_by_the_harnesss_reference_and_removes_the_oldest_superseded_image_only()
+{
+    let f = docker_fake();
+    docker_store(&f);
+    let c = conf("h");
+    Driver { host: &f, conf: &c }.with_store(|st| {
+        st.prune_images("localhost/spira-testenv:n", &Landing::Unregistered, None)
+    });
+    assert_eq!(
+        f.calls_with("rmi"),
+        [args(&["rmi", "localhost/spira-testenv:q"])],
+        "{:?}",
+        f.calls.borrow()
+    );
+    assert!(
+        f.calls_with("image")
+            .iter()
+            .all(|c| c[1] != "ls" || c.contains(&"--filter".to_string())),
+        "no image is listed without a harness filter"
+    );
+}
+
+#[test_id(tmgafxb)]
+#[test]
+fn a_volume_sweep_on_docker_removes_only_unit_target_volumes() {
+    let f = docker_fake();
+    let unit = format!("{UNIT_TARGET_VOLUME}-a");
+    f.when(
+        &["volume", "ls", "-q"],
+        0,
+        &format!("{unit}\nsomeone-elses\n"),
+    );
+    f.when(
+        &["volume", "inspect"],
+        0,
+        &format!("[{{\"Name\":\"{unit}\",\"Mountpoint\":\"v/a\"}},{{\"Name\":\"someone-elses\",\"Mountpoint\":\"v/o\"}}]"),
+    );
+    f.when(&["ps", "-a", "--filter"], 0, "");
+    let c = conf("h");
+    let freed = Driver { host: &f, conf: &c }
+        .with_store(|st| st.sweep_target_volumes_with(5, &|_| None, &|_| (10, 0)));
+    assert_eq!(freed, 10);
+    assert_eq!(
+        f.calls_with("volume")
+            .iter()
+            .filter(|c| c[1] == "rm")
+            .collect::<Vec<_>>()
+            .len(),
+        1
+    );
+    assert!(f.called(&["volume", "rm", &unit]));
 }

@@ -6,6 +6,7 @@ use crate::prune::Landing;
 use crate::settings::Source;
 use regex::Regex;
 use spira_config::bounded::Counted as _;
+use spira_config::container_backend::Backend;
 use spira_config::process::{cfg, cfg_parse};
 use spira_config::recipe::HAND_BUILD;
 use std::os::fd::AsFd;
@@ -42,6 +43,10 @@ pub fn unit_target_volume(branch: Option<&str>, tree: &str) -> String {
 pub const ISOLATED_NETWORK: &str = "pasta:-T,none,--no-map-gw";
 /// pasta is rootless-only; rootful podman's default bridge does not forward host loopback.
 pub const ISOLATED_NETWORK_ROOTFUL: &str = "bridge";
+/// Docker's default bridge; a rootless daemon's bridge is inside its own network namespace, so the host's loopback is not on it.
+pub const DOCKER_NETWORK: &str = "bridge";
+const PODMAN_LIFT_SYSTEM_PATHS: &str = "unmask=/proc/*";
+const DOCKER_LIFT_SYSTEM_PATHS: &str = "systempaths=unconfined";
 pub const DEFAULT_NAME: &str = "spira-testenv";
 /// Every container `up` starts carries it, so admission counts every caller's containers.
 pub const TESTENV_LABEL: &str = "spira.testenv=1";
@@ -71,10 +76,13 @@ pub trait Build {
 }
 
 pub trait Host {
-    fn podman(&self, args: &[String], io: Io) -> (i32, String);
-    /// `podman build <args>` with stdout+stderr into `log`, buildah's `TMPDIR` set to `tmp`.
+    /// The container backend every engine call below goes to.
+    fn backend(&self) -> &Backend;
+    /// `<engine> <args>` on [`Host::backend`].
+    fn engine(&self, args: &[String], io: Io) -> (i32, String);
+    /// `<engine> build <args>` with stdout+stderr into `log`; Podman's buildah gets `TMPDIR` set to `tmp`.
     fn build(&self, args: &[String], log: &Path, tmp: &Path) -> Box<dyn Build + '_>;
-    /// Replace this process with `podman <args>` (exec); returns only on failure.
+    /// Replace this process with `<engine> <args>` (exec); returns only on failure.
     fn exec_replace(&self, args: &[String]) -> i32;
     fn read(&self, p: &Path) -> Option<Vec<u8>>;
     fn is_file(&self, p: &Path) -> bool;
@@ -190,11 +198,12 @@ pub const RC_QUEUE: i32 = 71;
 pub const HARNESS_MARKER: &str = "spira/testenv/Containerfile";
 
 pub const USAGE: &[&str] = &[
-    "usage: testenv container up|down|exec|probe|tag|image|publish [OPTIONS]",
+    "usage: testenv container up|down|exec|probe|tag|image|publish|prune|running [OPTIONS]",
     "  up      [--name NAME] [--checkout PATH] [--queue-timeout SECS] [--pids-limit N] [--memory SIZE] [--testdb-cache DIR] [--state-volume]",
     "  down    [--name NAME] [--volumes | --volumes-of NAME] [--no-grace] [--force-foreign]",
     "  exec    [--name NAME] [--user USER] CMD ARGS...",
     "  probe   [--name NAME]",
+    "  running  # the name of every running container on the selected backend, one per line",
     "  tag     [--tree PATH]  # print the computed image tag (the build closure hash) of PATH's Containerfile",
     "  image   [--tree PATH]  # acquire the image (pull if configured, else build); print its ref",
     "  publish          # push the image to SPIRA_TESTENV_REGISTRY under that tag",
@@ -219,6 +228,11 @@ fn podman_build_command(
         .stderr(stderr);
     crate::util::close_inherited_fds(&mut c);
     c
+}
+
+struct DockerImage {
+    daemon: String,
+    id: String,
 }
 
 pub struct Driver<'a> {
@@ -395,32 +409,65 @@ impl Driver<'_> {
     }
 
     fn with_store<T>(&self, f: impl FnOnce(&crate::prune::Store) -> T) -> T {
-        let podman = |a: &[String]| self.host.podman(a, Io::Quiet);
+        let engine = |a: &[String]| self.host.engine(a, Io::Quiet);
         let log = |l: &str| self.err(l);
         f(&crate::prune::Store {
-            podman: &podman,
+            podman: &engine,
+            docker: self.docker(),
             log: &log,
         })
     }
 
-    fn pq(&self, args: &[&str]) -> bool {
-        self.host.podman(&sv(args), Io::Quiet).0 == 0
+    fn docker(&self) -> bool {
+        matches!(self.host.backend(), Backend::Docker { .. })
     }
 
-    /// Local, else pulled from the registry and retagged, else built. The local ref.
-    /// The network mode that keeps a container off the host's loopback, chosen by what
-    /// podman itself reports; None when it cannot say (fail closed).
-    fn isolated_network(&self) -> Option<&'static str> {
-        let (rc, out) = self.host.podman(
+    fn image_exists(&self, img: &str) -> bool {
+        if self.docker() {
+            self.pq(&["image", "inspect", img])
+        } else {
+            self.pq(&["image", "exists", img])
+        }
+    }
+
+    fn container_exists(&self, name: &str) -> bool {
+        if self.docker() {
+            self.pq(&["container", "inspect", name])
+        } else {
+            self.pq(&["container", "exists", name])
+        }
+    }
+
+    fn pq(&self, args: &[&str]) -> bool {
+        self.host.engine(&sv(args), Io::Quiet).0 == 0
+    }
+
+    /// The network mode that keeps a container off the host's loopback, chosen by what the
+    /// engine itself reports; Err names why it cannot say (fail closed).
+    fn isolated_network(&self) -> Result<&'static str, String> {
+        if self.docker() {
+            let (rc, out) = self.host.engine(
+                &sv(&["info", "--format", "{{.SecurityOptions}}"]),
+                Io::Quiet,
+            );
+            return match (rc, out.contains("name=rootless")) {
+                (0, true) => Ok(DOCKER_NETWORK),
+                (0, false) => Err("the docker daemon is not rootless; refusing to start without network isolation".into()),
+                _ => Err("cannot tell whether the docker daemon is rootless; refusing to start without network isolation".into()),
+            };
+        }
+        let (rc, out) = self.host.engine(
             &sv(&["info", "--format", "{{.Host.Security.Rootless}}"]),
             Io::Quiet,
         );
         match (rc, out.trim()) {
-            (0, "true") => Some(ISOLATED_NETWORK),
-            (0, "false") => Some(ISOLATED_NETWORK_ROOTFUL),
-            _ => None,
+            (0, "true") => Ok(ISOLATED_NETWORK),
+            (0, "false") => Ok(ISOLATED_NETWORK_ROOTFUL),
+            _ => Err("cannot tell whether podman is rootless; refusing to start without network isolation".into()),
         }
     }
+
+    /// Local, else pulled from the registry and retagged, else built. The local ref.
 
     pub fn ensure_image(&self) -> Option<String> {
         self.acquire_image(true)
@@ -430,7 +477,7 @@ impl Driver<'_> {
     fn acquire_image(&self, build: bool) -> Option<String> {
         let tag = self.image_tag()?;
         let img = self.image_ref(&tag);
-        if self.pq(&["image", "exists", &img]) {
+        if self.image_exists(&img) {
             return Some(img);
         }
         if let Some(remote) = self.remote_ref(&tag) {
@@ -731,7 +778,7 @@ impl Driver<'_> {
             return 1;
         }
         self.err(&format!("testenv: pushing {remote}"));
-        if self.host.podman(&sv(&["push", &remote]), Io::ToStderr).0 != 0 {
+        if self.host.engine(&sv(&["push", &remote]), Io::ToStderr).0 != 0 {
             self.err("testenv publish: push failed");
             return 1;
         }
@@ -741,6 +788,93 @@ impl Driver<'_> {
 
     fn owner_file(&self, name: &str) -> PathBuf {
         self.host.owner_dir().join(format!("{name}.owner"))
+    }
+
+    fn backend_record_file(&self, name: &str) -> PathBuf {
+        self.host
+            .owner_dir()
+            .join(format!("{name}.container-backend.json"))
+    }
+
+    /// The daemon's ID and the ID `img` has on it, recorded as the check stage; the container
+    /// is then started from that ID, never from the name that could move.
+    fn resolve_docker_image(&self, name: &str, img: &str) -> Result<DockerImage, String> {
+        let (rc, daemon) = self
+            .host
+            .engine(&sv(&["info", "--format", "{{.ID}}"]), Io::Quiet);
+        let daemon = daemon.trim().to_string();
+        if rc != 0 || daemon.is_empty() {
+            return Err("the docker daemon does not report its ID; refusing to start".into());
+        }
+        let (rc, id) = self.host.engine(
+            &sv(&["image", "inspect", "--format", "{{.Id}}", img]),
+            Io::Quiet,
+        );
+        let id = id.trim().to_string();
+        if rc != 0 || id.is_empty() {
+            return Err(format!(
+                "cannot resolve {img} to an image ID on the docker daemon"
+            ));
+        }
+        let found = DockerImage { daemon, id };
+        self.append_backend_record(name, "check", img, &found)?;
+        Ok(found)
+    }
+
+    /// The start stage: the daemon is the one the check found and the container holds the image ID the check resolved.
+    fn record_started(&self, name: &str, found: &DockerImage) -> Result<(), String> {
+        let (_, daemon) = self
+            .host
+            .engine(&sv(&["info", "--format", "{{.ID}}"]), Io::Quiet);
+        if daemon.trim() != found.daemon {
+            return Err(format!(
+                "the docker daemon is {}, not {} the check found",
+                daemon.trim(),
+                found.daemon
+            ));
+        }
+        let (_, image) = self.host.engine(
+            &sv(&["container", "inspect", "--format", "{{.Image}}", name]),
+            Io::Quiet,
+        );
+        if image.trim() != found.id {
+            return Err(format!(
+                "{name} runs {}, not {} the check found",
+                image.trim(),
+                found.id
+            ));
+        }
+        self.append_backend_record(name, "up", &found.id, found)
+    }
+
+    fn append_backend_record(
+        &self,
+        name: &str,
+        stage: &str,
+        image: &str,
+        found: &DockerImage,
+    ) -> Result<(), String> {
+        let Backend::Docker { endpoint } = self.host.backend() else {
+            return Ok(());
+        };
+        let file = self.backend_record_file(name);
+        let mut text =
+            String::from_utf8_lossy(&self.host.read(&file).unwrap_or_default()).into_owned();
+        text.push_str(
+            &serde_json::json!({
+                "backend": "docker",
+                "endpoint": endpoint,
+                "stage": stage,
+                "container": name,
+                "image": image,
+                "daemon_id": found.daemon,
+                "image_id": found.id,
+            })
+            .to_string(),
+        );
+        text.push('\n');
+        self.host.write(&file, &text);
+        Ok(())
     }
 
     /// The file podman writes the container's id into, where the usage sampler names its scope from.
@@ -763,7 +897,7 @@ impl Driver<'_> {
     }
 
     fn running_count(&self) -> Option<usize> {
-        let (rc, out) = self.host.podman(
+        let (rc, out) = self.host.engine(
             &sv(&["ps", "-q", "--filter", &format!("label={TESTENV_LABEL}")]),
             Io::Quiet,
         );
@@ -819,7 +953,7 @@ impl Driver<'_> {
     fn exec_out(&self, name: &str, argv: &[&str]) -> Option<String> {
         let mut a = vec!["exec", name];
         a.extend_from_slice(argv);
-        let (rc, out) = self.host.podman(&sv(&a), Io::Quiet);
+        let (rc, out) = self.host.engine(&sv(&a), Io::Quiet);
         (rc == 0).then_some(out)
     }
 
@@ -1005,7 +1139,7 @@ impl Driver<'_> {
                 return 1;
             }
         };
-        if self.pq(&["container", "exists", &name]) {
+        if self.container_exists(&name) {
             self.err(&format!("testenv: {name} already exists; nothing to do"));
             return 0;
         }
@@ -1042,9 +1176,12 @@ impl Driver<'_> {
                     .flat_map(|p| [s("--volume"), format!("{}:{}:ro", p.display(), p.display())]),
             )
             .collect();
-        let Some(network) = self.isolated_network() else {
-            self.err("testenv: cannot tell whether podman is rootless; refusing to start without network isolation");
-            return 1;
+        let network = match self.isolated_network() {
+            Ok(n) => n,
+            Err(why) => {
+                self.err(&format!("testenv: {why}"));
+                return 1;
+            }
         };
         if let Some((key, ceiling)) = self.kernel_task_ceiling_below(pids_limit) {
             self.err(&format!(
@@ -1052,6 +1189,39 @@ impl Driver<'_> {
                 pids_limit
             ));
             return 1;
+        }
+        let (init_options, lift_system_paths): (Vec<String>, &str) = if self.docker() {
+            (
+                [
+                    "--tmpfs",
+                    "/run",
+                    "--tmpfs",
+                    "/run/lock",
+                    "--tmpfs",
+                    "/tmp",
+                    "-e",
+                    "container=docker",
+                ]
+                .map(s)
+                .into(),
+                DOCKER_LIFT_SYSTEM_PATHS,
+            )
+        } else {
+            (vec![s("--systemd=true")], PODMAN_LIFT_SYSTEM_PATHS)
+        };
+        let mut img = img;
+        let mut fixture_image = None;
+        if self.docker() {
+            match self.resolve_docker_image(&name, &img) {
+                Ok(found) => {
+                    img = found.id.clone();
+                    fixture_image = Some(found);
+                }
+                Err(why) => {
+                    self.err(&format!("testenv: {why}"));
+                    return 1;
+                }
+            }
         }
         // podman refuses a cidfile that exists.
         let cid = self.cid_file(&name);
@@ -1063,7 +1233,10 @@ impl Driver<'_> {
             name.clone(),
             s("--cidfile"),
             cid.display().to_string(),
-            s("--systemd=true"),
+        ]
+        .into_iter()
+        .chain(init_options)
+        .chain([
             // THE CALLER'S LOGINUID IS NOT THE CONTAINER'S BUSINESS. podman 4.x (the EC2 round
             // image's) hands the container the loginuid of whoever ran it — 0 under an ssh
             // session — and changing a set loginuid needs CAP_AUDIT_CONTROL, which the default
@@ -1088,14 +1261,13 @@ impl Driver<'_> {
             // rootless and rootful alike. Rootful is the round VMs' podman (the round runs as
             // root there); under it this also hands the container's root a writable /proc/sys.
             s("--security-opt"),
-            s("unmask=/proc/*"),
+            s(lift_system_paths),
             // Rootful podman confines the container with AppArmor's containers-default, which
             // denies mount and grants no userns, so bwrap could make neither its namespace nor
             // its mounts. Rootless podman applies no profile; this names that for both.
             s("--security-opt"),
             s("apparmor=unconfined"),
-        ]
-        .into_iter()
+        ])
         .chain(self.conf.cpus.iter().flat_map(|c| [s("--cpus"), c.clone()]))
         .chain(memory.iter().flat_map(|m| [s("--memory"), m.clone()]))
         .chain(extra_mounts)
@@ -1124,9 +1296,19 @@ impl Driver<'_> {
             img,
         ])
         .collect();
-        if self.host.podman(&run, Io::Loud).0 != 0 {
-            self.err(&format!("testenv: podman run {name} failed"));
+        if self.host.engine(&run, Io::Loud).0 != 0 {
+            self.err(&format!(
+                "testenv: {} run {name} failed",
+                self.host.backend().name()
+            ));
             return 1;
+        }
+        if let Some(found) = &fixture_image {
+            if let Err(why) = self.record_started(&name, found) {
+                self.err(&format!("testenv: {why}"));
+                self.pq(&["rm", "-f", &name]);
+                return 1;
+            }
         }
         // First writer wins: a caller (the runner) may already have claimed it.
         let owner = self.owner_file(&name);
@@ -1243,15 +1425,20 @@ impl Driver<'_> {
         if no_grace {
             // A batch's container holds nothing worth a clean shutdown: its results are
             // already on the host. `stop`'s grace was most of a 33 s teardown (sp-ikh6qw).
-            self.pq(&["rm", "-f", "-t", "0", &name]);
+            if self.docker() {
+                self.pq(&["rm", "-f", &name]);
+            } else {
+                self.pq(&["rm", "-f", "-t", "0", &name]);
+            }
         } else {
             self.pq(&["stop", &name]);
             self.pq(&["rm", &name]);
         }
         // A failed teardown keeps the owner file, so an orphan sweep can still find both.
-        if !self.pq(&["container", "exists", &name]) {
+        if !self.container_exists(&name) {
             self.host.remove(&owner);
             self.host.remove(&self.cid_file(&name));
+            self.host.remove(&self.backend_record_file(&name));
         }
         if let Some(base) = volumes_of.as_deref().or(volumes.then_some(name.as_str())) {
             self.pq(&["volume", "rm", &format!("{base}-cargo-reg")]);
@@ -1311,6 +1498,24 @@ impl Driver<'_> {
             return 1;
         }
         self.host.exec_replace(&Self::exec_args(&name, &user, cmd))
+    }
+
+    /// Prints the name of every running container on the selected backend; 1 when it cannot list them.
+    pub fn cmd_running(&self) -> i32 {
+        let (rc, out) = self
+            .host
+            .engine(&sv(&["ps", "--format", "{{.Names}}"]), Io::Quiet);
+        if rc != 0 {
+            self.err(&format!(
+                "testenv running: the {} backend did not list its containers (rc={rc})",
+                self.host.backend().name()
+            ));
+            return 1;
+        }
+        for name in out.lines().map(str::trim).filter(|l| !l.is_empty()) {
+            self.host.out(name);
+        }
+        0
     }
 
     pub fn cmd_probe(&self, args: &[String]) -> i32 {
@@ -1375,6 +1580,7 @@ impl Driver<'_> {
             Some("down") => self.cmd_down(rest),
             Some("exec") => self.cmd_exec(rest),
             Some("probe") => self.cmd_probe(rest),
+            Some("running") if rest.is_empty() => self.cmd_running(),
             Some("tag") if rest.is_empty() => self.cmd_tag(),
             Some("image") if rest.is_empty() => self.cmd_image(),
             Some("publish") => self.cmd_publish(),
@@ -1466,6 +1672,7 @@ fn extract_closure(repo: &str, rev: &str, into: &Path) -> Result<(), String> {
 /// The real host.
 pub struct RealHost {
     pub scratch_root: PathBuf,
+    pub backend: Backend,
 }
 
 struct RealBuild(std::process::Child);
@@ -1514,18 +1721,30 @@ pub fn human(bytes: u64) -> String {
 }
 
 impl RealHost {
-    /// The command for `podman <args>`, `TMPDIR` on the scratch root.
-    pub fn podman_command(&self, args: &[String]) -> Result<std::process::Command, String> {
-        let mut c = crate::util::podman_command(&self.scratch_root)?;
-        c.args(args);
-        Ok(c)
+    /// The command for `<engine> <args>` on the selected backend: podman with `TMPDIR` on the
+    /// scratch root, or the docker client bound to the declared endpoint alone.
+    pub fn engine_command(&self, args: &[String]) -> Result<std::process::Command, String> {
+        match &self.backend {
+            Backend::Podman => {
+                let mut c = crate::util::podman_command(&self.scratch_root)?;
+                c.args(args);
+                Ok(c)
+            }
+            Backend::Docker { endpoint } => {
+                Ok(crate::docker::ProcDocker::new(endpoint, &self.scratch_root)?.command(args))
+            }
+        }
     }
 }
 
 impl Host for RealHost {
-    fn podman(&self, args: &[String], io: Io) -> (i32, String) {
+    fn backend(&self) -> &Backend {
+        &self.backend
+    }
+
+    fn engine(&self, args: &[String], io: Io) -> (i32, String) {
         use std::process::Stdio;
-        let mut c = match self.podman_command(args) {
+        let mut c = match self.engine_command(args) {
             Ok(c) => c,
             Err(e) => {
                 eprintln!("testenv: {e}");
@@ -1584,7 +1803,17 @@ impl Host for RealHost {
         let Ok(g) = f.try_clone() else {
             return Box::new(FailedBuild);
         };
-        let mut c = podman_build_command(args, f, g, tmp);
+        let mut c = match &self.backend {
+            Backend::Podman => podman_build_command(args, f, g, tmp),
+            Backend::Docker { .. } => match self.engine_command(args) {
+                Ok(mut c) => {
+                    c.stdin(std::process::Stdio::null()).stdout(f).stderr(g);
+                    crate::util::close_inherited_fds(&mut c);
+                    c
+                }
+                Err(_) => return Box::new(FailedBuild),
+            },
+        };
         match c.counted().spawn() {
             Ok(c) => Box::new(RealBuild(c)),
             Err(_) => Box::new(FailedBuild),
@@ -1592,7 +1821,7 @@ impl Host for RealHost {
     }
 
     fn exec_replace(&self, args: &[String]) -> i32 {
-        let mut c = match self.podman_command(args) {
+        let mut c = match self.engine_command(args) {
             Ok(c) => c,
             Err(e) => {
                 eprintln!("testenv exec: {e}");
@@ -1605,7 +1834,7 @@ impl Host for RealHost {
         crate::util::close_inherited_fds(&mut c);
         use std::os::unix::process::CommandExt;
         let e = c.exec();
-        eprintln!("testenv exec: podman: {e}");
+        eprintln!("testenv exec: {}: {e}", self.backend.name());
         127
     }
 
@@ -1812,9 +2041,17 @@ pub fn main(args: &[String], harness: Option<PathBuf>) -> i32 {
             return 1;
         }
     };
+    let backend = match Backend::declared() {
+        Ok(b) => b,
+        Err(e) => {
+            eprintln!("testenv container: {e}");
+            return 2;
+        }
+    };
     Driver {
         host: &RealHost {
             scratch_root: conf.scratch_root.clone(),
+            backend,
         },
         conf: &conf,
     }
@@ -1848,6 +2085,7 @@ mod tmpdir_tests {
         let root = testkit::TempDir::new("podman-tmp-host");
         let host = RealHost {
             scratch_root: root.path().to_path_buf(),
+            backend: Backend::Podman,
         };
         for args in [
             &["pull", "-q", "r/i:t"][..],
@@ -1856,7 +2094,7 @@ mod tmpdir_tests {
             &["rm", "c"],
         ] {
             let args: Vec<String> = args.iter().map(|a| a.to_string()).collect();
-            let c = host.podman_command(&args).unwrap();
+            let c = host.engine_command(&args).unwrap();
             assert_eq!(
                 tmpdir(&c),
                 Some(root.path().join(crate::util::PODMAN_TMP)),

@@ -44,7 +44,7 @@ choose the daemon. The client comes from `flake.nix`; the daemon is the host's, 
 delegation and subuid ranges. It must be rootless, run under cgroup v2 with systemd so the CPU and pids limits are
 enforced (Docker ignores them otherwise), and be able to mount an overlay filesystem in its user namespace. A run on a
 daemon that is missing, not rootless or cannot enforce the limits ends `VERDICT FAULT rc=2 reason=container-backend`
-and names the cause; Podman is never tried instead. The fixture container (`testenv container …`) runs on Podman only.
+and names the cause; Podman is never tried instead. The fixture container (`testenv container …`) runs on the selected backend.
 
 **Programs only test fixtures use.** `flake.nix`'s separate `spira-dev-env` supplies `bd`. `bd-embedded` is a
 CGO build of `bd` that you put on `PATH` under that name, and `bdsim` is built from this tree.

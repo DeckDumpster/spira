@@ -372,8 +372,10 @@ a `container-backend` fault. A Docker tier gets the mounts, environment, CPU sha
 gets and nothing added; the warm cache is an overlay volume on the daemon, so the tier reads it and writes its
 own layer. Docker has no `run --timeout`, so a watchdog process outside `testenv` removes the container at
 its bound. Everything `testenv` made carries the label `spira.testenv.owner=<container name>`, and a run's
-cleanup and `session-reap` remove only those. The fixture container (`testenv container …`) is Podman only:
-on Docker its verbs refuse and start nothing.
+cleanup and `session-reap` remove only those. The fixture container (`testenv container …`) runs on the selected
+backend too: on Docker it starts systemd as init with `AUDIT_CONTROL`, `systempaths=unconfined` and
+`apparmor=unconfined` and nothing more, on the daemon's bridge, from the image ID the lookup resolved, and `up` refuses a
+daemon it cannot show to be rootless. `testenv container running` lists the running containers of the selected backend.
 
 ### The container driver
 

@@ -39,3 +39,8 @@ rebase-stale = { path = "../rebase-stale" }
 spira-test-id = { path = "../spira-test-id" }
 testkit = { path = "../testkit" }
 
+
+[[test]]
+name = "gate_sweep"
+path = "tests/gate_sweep.rs"
+required-features = ["integration"]

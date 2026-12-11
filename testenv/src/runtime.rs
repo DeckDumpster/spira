@@ -277,10 +277,6 @@ pub trait ContainerRuntime: Send + Sync {
     fn check_backend(&self, _images: &[String], _results: &Path) -> Result<(), String> {
         Ok(())
     }
-    /// Err names why this backend cannot run the fixture container.
-    fn fixture_supported(&self) -> Result<(), String> {
-        Ok(())
-    }
     /// Removes a run directory whose files a container's user namespace owns.
     fn tree_remover(&self) -> TreeRemover {
         podman_tree_remover()
@@ -327,9 +323,12 @@ pub fn select(
             harness,
             scratch_root,
         }),
-        Backend::Docker { endpoint } => {
-            Box::new(crate::docker::Docker::new(&endpoint, &scratch_root)?)
-        }
+        Backend::Docker { endpoint } => Box::new(crate::docker::Docker::new(
+            &endpoint,
+            &scratch_root,
+            exe,
+            harness,
+        )?),
     })
 }
 
@@ -494,7 +493,7 @@ impl Podman {
     }
     pub fn exec_command(&self, req: &ExecRequest) -> Result<Command, String> {
         let mut cmd = self.command()?;
-        cmd.args(podman_exec_args(req));
+        cmd.args(engine_exec_args(req));
         Ok(cmd)
     }
     fn podman_out(&self, args: &[&str]) -> Option<String> {
@@ -526,7 +525,7 @@ impl Podman {
     }
 }
 
-pub fn podman_exec_args(req: &ExecRequest) -> Vec<String> {
+pub fn engine_exec_args(req: &ExecRequest) -> Vec<String> {
     let mut a = vec!["exec".to_string()];
     if let Some(u) = &req.user {
         a.push("--user".into());
@@ -542,7 +541,7 @@ pub fn podman_exec_args(req: &ExecRequest) -> Vec<String> {
 }
 
 /// One `podman exec`, cut at the request's deadline as it stands while the child runs.
-fn exec_via(cmd: Command, req: &ExecRequest) -> ExecOutcome {
+pub(crate) fn exec_via(cmd: Command, req: &ExecRequest) -> ExecOutcome {
     let (path, temp) = match &req.output {
         Some(p) => (p.clone(), false),
         None => (temp_output(), true),
@@ -634,37 +633,11 @@ impl ContainerRuntime for Podman {
     }
 
     fn testenv_detached(&self, args: &[String]) {
-        use std::os::unix::process::CommandExt;
-        // batch-job: a detached teardown, bounded by podman's own rm; the orphan sweep
-        // removes whatever it leaves
-        let _ = Command::new(&self.exe)
-            .arg("container")
-            .args(args)
-            .env("SPIRA_TESTENV_HARNESS", &self.harness)
-            .env_remove("SPIRA_ARTIFACTS")
-            .env_remove("SPIRA_ARTIFACTS_ROOT")
-            // Never the caller's cwd: a gate's is the worktree it is about to remove.
-            .current_dir("/")
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .process_group(0)
-            .counted()
-            .spawn();
+        testenv_detached(&self.exe, &self.harness, args)
     }
 
     fn testenv(&self, args: &[String], deadline: Option<Instant>) -> ExecOutcome {
-        let mut cmd = Command::new(&self.exe);
-        cmd.arg("container")
-            .args(args)
-            .env("SPIRA_TESTENV_HARNESS", &self.harness)
-            .stdin(Stdio::null())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::inherit());
-        // Never let an inherited artifacts dir reach the driver (DESIGN.md §5).
-        cmd.env_remove("SPIRA_ARTIFACTS")
-            .env_remove("SPIRA_ARTIFACTS_ROOT");
-        capture_bounded(cmd, deadline)
+        testenv_container(&self.exe, &self.harness, args, deadline)
     }
 
     fn copy_out(
@@ -688,6 +661,47 @@ impl ContainerRuntime for Podman {
             Err(format!("podman cp {name}:{from} rc={}", out.rc))
         }
     }
+}
+
+/// `<exe> container <args>` spawned detached and never waited on.
+pub(crate) fn testenv_detached(exe: &Path, harness: &Path, args: &[String]) {
+    use std::os::unix::process::CommandExt;
+    // batch-job: a detached teardown, bounded by the engine's own rm; the orphan sweep
+    // removes whatever it leaves
+    let _ = Command::new(exe)
+        .arg("container")
+        .args(args)
+        .env("SPIRA_TESTENV_HARNESS", harness)
+        .env_remove("SPIRA_ARTIFACTS")
+        .env_remove("SPIRA_ARTIFACTS_ROOT")
+        // Never the caller's cwd: a gate's is the worktree it is about to remove.
+        .current_dir("/")
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .process_group(0)
+        .counted()
+        .spawn();
+}
+
+/// `<exe> container <args>`, stdout captured, bounded by `deadline`.
+pub(crate) fn testenv_container(
+    exe: &Path,
+    harness: &Path,
+    args: &[String],
+    deadline: Option<Instant>,
+) -> ExecOutcome {
+    let mut cmd = Command::new(exe);
+    cmd.arg("container")
+        .args(args)
+        .env("SPIRA_TESTENV_HARNESS", harness)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::inherit());
+    // Never let an inherited artifacts dir reach the driver (DESIGN.md §5).
+    cmd.env_remove("SPIRA_ARTIFACTS")
+        .env_remove("SPIRA_ARTIFACTS_ROOT");
+    capture_bounded(cmd, deadline)
 }
 
 /// Run `cmd` (stdout piped by the caller) to completion or `deadline`, whichever is first;
@@ -793,7 +807,7 @@ mod tests {
         req.deadline = Some(std::time::Instant::now() + std::time::Duration::from_millis(200));
         req.compile = compile;
         let mut cmd = std::process::Command::new(&podman);
-        cmd.args(super::podman_exec_args(&req));
+        cmd.args(super::engine_exec_args(&req));
         super::exec_via(cmd, &req).rc
     }
 
@@ -905,7 +919,7 @@ mod tests {
             .user("spirauser")
             .env(&[("A".into(), "1".into()), ("B".into(), "".into())]);
         assert_eq!(
-            podman_exec_args(&req),
+            engine_exec_args(&req),
             vec![
                 "exec",
                 "--user",
