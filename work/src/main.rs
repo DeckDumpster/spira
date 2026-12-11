@@ -1030,10 +1030,7 @@ fn review(args: &[String]) -> i32 {
         }
     };
     let cfg = |k: &str| spira_config::process::cfg(k);
-    let persona = std::env::var("SPIRA_RUNE")
-        .ok()
-        .filter(|r| !r.is_empty())
-        .unwrap_or_else(|| "builder".to_string());
+    let persona = session_persona();
     let spec = spira_config::process::spec();
     let model = spec
         .clone()
@@ -1800,20 +1797,27 @@ fn flake_shell(root: &std::path::Path) -> Result<Option<repo_contract::shell::Sh
     }
 }
 
+fn session_persona() -> String {
+    std::env::var("SPIRA_RUNE")
+        .ok()
+        .filter(|r| !r.is_empty())
+        .unwrap_or_else(|| "builder".to_string())
+}
+
 /// Programs `work review` and `work checks` will exec that resolve nowhere, named so a missing
 /// one is seen on turn one. A row that declares `build` is built by `work checks`, so it is not one.
 fn unresolved_programs() -> Vec<String> {
     let dirs = work::trusted::process_dirs(true);
     let mut out = Vec::new();
-    let persona = std::env::var("SPIRA_RUNE")
-        .ok()
-        .filter(|r| !r.is_empty())
-        .unwrap_or_else(|| "builder".to_string());
+    let persona = session_persona();
     let (agent, whose) = match spira_config::process::spec()
         .and_then(|t| spira_config::persona_agent(&t, &persona))
     {
         Ok(Some(own)) => (Ok(own), format!("persona.{persona}.agent")),
-        _ => (spira_config::process::cfg("SPIRA_AGENT"), "SPIRA_AGENT".to_string()),
+        _ => (
+            spira_config::process::cfg("SPIRA_AGENT"),
+            "SPIRA_AGENT".to_string(),
+        ),
     };
     match agent {
         Ok(a) if !a.is_empty() && work::trusted::resolve(&a, &dirs).is_none() => out.push(format!(

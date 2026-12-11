@@ -438,7 +438,11 @@ impl Account<'_> {
     }
 
     pub fn probe_last_file(&self, conf: &Conf) -> PathBuf {
-        pause_path(&conf.capacity_probe_last(), self.rune, self.scope().as_deref())
+        pause_path(
+            &conf.capacity_probe_last(),
+            self.rune,
+            self.scope().as_deref(),
+        )
     }
 }
 
@@ -446,11 +450,19 @@ impl Account<'_> {
 pub fn accounts<'a>(rune: &'a str, who: &'a crate::conf::PersonaAccounts) -> Vec<Account<'a>> {
     let agent = who.agent.as_deref();
     if who.dirs.is_empty() {
-        return vec![Account { rune, dir: None, agent }];
+        return vec![Account {
+            rune,
+            dir: None,
+            agent,
+        }];
     }
     who.dirs
         .iter()
-        .map(|d| Account { rune, dir: Some(d), agent })
+        .map(|d| Account {
+            rune,
+            dir: Some(d),
+            agent,
+        })
         .collect()
 }
 
@@ -1297,7 +1309,8 @@ mod tests {
 
     #[test_id(trjy26r)]
     #[test]
-    fn the_probe_of_a_persona_with_its_own_agent_runs_that_program_on_its_model_and_lifts_only_its_pause() {
+    fn the_probe_of_a_persona_with_its_own_agent_runs_that_program_on_its_model_and_lifts_only_its_pause(
+    ) {
         let d = dir();
         let conf = conf_with_personas(d.path(), OWN_AGENT_PERSONAS);
         let own = Account {
@@ -1333,13 +1346,17 @@ mod tests {
             "{ran:?}"
         );
         assert!(!own.pause_file(&conf).exists());
-        assert!(other.pause_file(&conf).exists(), "another program's pause stands");
+        assert!(
+            other.pause_file(&conf).exists(),
+            "another program's pause stands"
+        );
         let exec = FakeExec(Mutex::new(vec![]), 1);
         let v = check_and_probe(&conf, &exec, NOW, &other, &Bus::Off);
         assert!(matches!(v.state, Paused::Paused(_)), "{:?}", v.state);
         let ran = exec.0.lock().unwrap().clone();
         assert!(
-            ran.iter().all(|r| r.contains(&conf.agent()) && !r.contains("own-agent")),
+            ran.iter()
+                .all(|r| r.contains(&conf.agent()) && !r.contains("own-agent")),
             "{ran:?}"
         );
     }

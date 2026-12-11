@@ -1187,7 +1187,13 @@ mod tests {
             ..Config::test_fixture()
         };
         let scope = spira_config::claude_usage::agent_scope("own-agent");
-        let own = |r: &str| if r == "builder" { vec![scope.clone()] } else { vec![] };
+        let own = |r: &str| {
+            if r == "builder" {
+                vec![scope.clone()]
+            } else {
+                vec![]
+            }
+        };
         let file = spira_config::claude_usage::pause_file(&default, "builder", &scope);
         std::fs::create_dir_all(file.parent().unwrap()).unwrap();
         std::fs::write(&file, format!("5000 iso why\n{}\n", scope.display())).unwrap();

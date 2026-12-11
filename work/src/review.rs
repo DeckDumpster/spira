@@ -110,7 +110,9 @@ pub fn reviewer_agent(
             }),
         None => match installation.map_err(AgentErr::Config)? {
             a if a.is_empty() => Err(AgentErr::Unset),
-            a => Ok(resolve(&a, dirs).map(|p| p.display().to_string()).unwrap_or(a)),
+            a => Ok(resolve(&a, dirs)
+                .map(|p| p.display().to_string())
+                .unwrap_or(a)),
         },
     }
 }
@@ -288,7 +290,8 @@ mod agent_tests {
 
     #[test_id(tm34oey)]
     #[test]
-    fn a_persona_that_names_an_agent_reviews_with_it_and_one_that_does_not_uses_the_installations() {
+    fn a_persona_that_names_an_agent_reviews_with_it_and_one_that_does_not_uses_the_installations()
+    {
         let t = testkit::TempDir::new("review-agent");
         program(&t, "own-agent");
         program(&t, "installed-agent");
@@ -308,7 +311,10 @@ mod agent_tests {
     fn a_persona_agent_that_does_not_resolve_is_refused_by_name_and_never_replaced() {
         let t = testkit::TempDir::new("review-agent-missing");
         program(&t, "installed-agent");
-        let spec = spec_with(&t, "[persona.builder]\nmodel = \"m\"\nagent = \"absent-agent\"\n");
+        let spec = spec_with(
+            &t,
+            "[persona.builder]\nmodel = \"m\"\nagent = \"absent-agent\"\n",
+        );
         let dirs = [t.path().to_path_buf()];
         match reviewer_agent("builder", &spec, Ok("installed-agent".into()), &dirs) {
             Err(AgentErr::Config(e)) => assert!(e.contains("absent-agent"), "{e}"),

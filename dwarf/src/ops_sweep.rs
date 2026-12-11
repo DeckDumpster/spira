@@ -250,11 +250,9 @@ pub fn brief(
     model_env.extend(crate::restrict::declared_env(f, &rune.env, &session)?);
     model_env.extend(sign_in.as_deref().map(crate::restrict::sign_in_pair));
     let agent = match own_agent {
-        Some(own) => conf::resolve_own_agent(
-            f,
-            &own,
-            model_env.get("PATH").map_or("", String::as_str),
-        )?,
+        Some(own) => {
+            conf::resolve_own_agent(f, &own, model_env.get("PATH").map_or("", String::as_str))?
+        }
         None => cfg.agent.clone(),
     };
     let mut argv = vec![system_paths::USR_BIN_ENV.to_string(), "-i".to_string()];
@@ -593,7 +591,11 @@ mod tests {
         let c = cfg(&home);
         let own = home.join("own-agent");
         testkit::write_exe(&own, "#!/bin/sh\n");
-        let named = if agent.is_empty() { own.display().to_string() } else { agent.to_string() };
+        let named = if agent.is_empty() {
+            own.display().to_string()
+        } else {
+            agent.to_string()
+        };
         std::fs::write(
             &c.toml,
             format!("[persona.ops]\nmodel = \"own-model\"\nagent = \"{named}\"\n"),
@@ -628,9 +630,12 @@ mod tests {
     #[test_id(tjg9y2v)]
     #[test]
     fn an_ops_agent_that_does_not_exist_is_refused_by_name_and_the_installations_is_not_run() {
-        let (b, _) = brief_with_ops_agent("missing-agent", "/absent/ops-agent");
+        let (b, _) = brief_with_ops_agent("missing-agent", "absent/ops-agent");
         let e = b.unwrap_err();
-        assert!(e.contains("/absent/ops-agent") && e.contains("persona.ops.agent"), "{e}");
+        assert!(
+            e.contains("absent/ops-agent") && e.contains("persona.ops.agent"),
+            "{e}"
+        );
     }
 
     #[test_id(t9ht0lc)]

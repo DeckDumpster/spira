@@ -239,7 +239,12 @@ pub fn agent(
 ) -> Result<String, String> {
     match spira_config::persona_agent(spec, RUNE)? {
         Some(own) => dwarf::conf::resolve_own_agent(RUNE, &own, path),
-        None => Some(get("SPIRA_AGENT")?).filter(|a| !a.is_empty()).ok_or_else(|| "SPIRA_AGENT is empty: name the agent program, or unset it for the registry default".into()),
+        None => Some(get("SPIRA_AGENT")?)
+            .filter(|a| !a.is_empty())
+            .ok_or_else(|| {
+                "SPIRA_AGENT is empty: name the agent program, or unset it for the registry default"
+                    .into()
+            }),
     }
 }
 
@@ -255,13 +260,21 @@ impl Cfg {
             })
         };
         Ok(Cfg {
-            agent: agent(&get, &spira_config::process::spec()?, &std::env::var("PATH").unwrap_or_default())?,
+            agent: agent(
+                &get,
+                &spira_config::process::spec()?,
+                &std::env::var("PATH").unwrap_or_default(),
+            )?,
             claude_config_dir: sign_in()?,
             model: get("SPIRA_REFLECT_MODEL")?,
             design: get("SPIRA_DESIGN").unwrap_or_default(),
             operator: get("SPIRA_OPERATOR")?,
             ledger: get("SPIRA_REFLECT_LEDGER")?.into(),
-            recur: Recur { days: num("SPIRA_REFLECT_RECUR_DAYS")?, hits: num("SPIRA_REFLECT_RECUR_HITS")?.max(1) as usize, weekly_cap: num("SPIRA_REFLECT_RECUR_WEEKLY_CAP")?.max(0) as usize },
+            recur: Recur {
+                days: num("SPIRA_REFLECT_RECUR_DAYS")?,
+                hits: num("SPIRA_REFLECT_RECUR_HITS")?.max(1) as usize,
+                weekly_cap: num("SPIRA_REFLECT_RECUR_WEEKLY_CAP")?.max(0) as usize,
+            },
         })
     }
 }
@@ -435,7 +448,10 @@ mod tests {
             t.join("own-agent").display().to_string()
         );
         let none = spec(&t, "[persona.sentinel]\nclaude_config_dir = \"/abs/dir\"\n");
-        assert_eq!(agent(&installation, &none, &path).unwrap(), "installed-agent");
+        assert_eq!(
+            agent(&installation, &none, &path).unwrap(),
+            "installed-agent"
+        );
     }
 
     #[test_id(t6qot88)]

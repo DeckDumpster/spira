@@ -719,7 +719,10 @@ fn claude_config_dir_is_refused_on_a_rune_dwarf_does_not_start() {
 fn agent_sets_and_unsets_on_a_rune_dwarf_starts() {
     let doc = validate("[persona.builder]\nmodel = \"m\"\n").unwrap();
     let doc = set_path(&doc, "persona.builder.agent", "codex-stream").unwrap();
-    assert_eq!(doc.persona["builder"].agent.as_deref(), Some("codex-stream"));
+    assert_eq!(
+        doc.persona["builder"].agent.as_deref(),
+        Some("codex-stream")
+    );
     let out = toml::to_string_pretty(&doc).unwrap();
     assert!(out.contains("agent = \"codex-stream\""), "{out}");
     let doc = unset_path(&doc, "persona.builder.agent").unwrap();
@@ -730,7 +733,10 @@ fn agent_sets_and_unsets_on_a_rune_dwarf_starts() {
 #[test]
 fn an_empty_agent_is_refused_naming_the_key() {
     let err = validate("[persona.builder]\nmodel = \"m\"\nagent = \"\"\n").unwrap_err();
-    assert!(err.contains("persona.builder.agent") && err.contains("empty"), "{err}");
+    assert!(
+        err.contains("persona.builder.agent") && err.contains("empty"),
+        "{err}"
+    );
 }
 
 #[test_id(trhj6a0)]

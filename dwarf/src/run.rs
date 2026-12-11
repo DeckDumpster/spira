@@ -766,7 +766,8 @@ impl<'a> Run<'a> {
             self.log(line);
         }
         self.s.claude_config_dir = signed.map(|s| s.dir);
-        self.s.own_agent = spira_config::persona_agent(&self.conf.s("SPIRA_TOML"), self.f())?;
+        self.s.own_agent =
+            spira_config::persona_agent(&self.conf.s(spira_config::process::TOML_ENV), self.f())?;
         Ok(())
     }
 
@@ -1557,8 +1558,11 @@ impl<'a> Run<'a> {
         self.d.env.set("BEAD_ID", &bead);
         self.d.env.set("SPIRA_MAIL", &mail);
         self.d.env.set("SPIRA_MAIL_FROM", &self.rune.mail_from());
-        self.s.executor = crate::executor::resolve(&self.rune.name, &self.conf.s(spira_config::process::TOML_ENV))
-            .map_err(|e| Abort::Harness(format!("{}: {bead}: {e}", self.f())))?;
+        self.s.executor = crate::executor::resolve(
+            &self.rune.name,
+            &self.conf.s(spira_config::process::TOML_ENV),
+        )
+        .map_err(|e| Abort::Harness(format!("{}: {bead}: {e}", self.f())))?;
         self.s.feed = self.open_session_feed();
         self.start_heartbeat(sc);
         self.phase("building");

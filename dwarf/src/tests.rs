@@ -2291,7 +2291,8 @@ pub(crate) mod verdict_run {
                 r.s.logf = Some(root.join("log"));
                 r.rune = Rune::from_vars("builder", &Default::default());
                 r.s.executor =
-                    crate::executor::resolve("builder", &r.conf.s(spira_config::process::TOML_ENV)).unwrap();
+                    crate::executor::resolve("builder", &r.conf.s(spira_config::process::TOML_ENV))
+                        .unwrap();
                 let bin = root.join("model-bin");
                 std::fs::create_dir_all(&bin).unwrap();
                 testkit::write_exe(bin.join("work"), "#!/bin/sh\n");
@@ -2398,7 +2399,8 @@ pub(crate) mod verdict_run {
 
     #[test_id(trvfe6c)]
     #[test]
-    fn an_item_session_runs_its_personas_own_agent_on_its_model_and_another_persona_runs_the_installations() {
+    fn an_item_session_runs_its_personas_own_agent_on_its_model_and_another_persona_runs_the_installations(
+    ) {
         let root = testkit::TempDir::new("dwarf-own-agent");
         let (program, over) = agent_named(root.path(), "own-agent", "own-model");
         let (res, seen) = launch_of(root.path(), "builder", &over);
@@ -2411,7 +2413,9 @@ pub(crate) mod verdict_run {
         assert_eq!(seen.len(), 1, "{seen:?}");
         assert_ne!(seen[0].0, program);
         assert!(
-            seen[0].0.ends_with(&crate::tests::complete_vars()["SPIRA_AGENT"]),
+            seen[0]
+                .0
+                .ends_with(&crate::tests::complete_vars()["SPIRA_AGENT"]),
             "{:?}",
             seen[0].0
         );
@@ -2422,10 +2426,10 @@ pub(crate) mod verdict_run {
     #[test]
     fn a_persona_agent_that_does_not_exist_is_refused_by_name_and_nothing_is_launched() {
         let root = testkit::TempDir::new("dwarf-missing-agent");
-        let over = "[persona.builder]\nmodel = \"m\"\nagent = \"/absent/own-agent\"\n";
+        let over = "[persona.builder]\nmodel = \"m\"\nagent = \"absent/own-agent\"\n";
         let (res, seen) = launch_of(root.path(), "builder", over);
         let e = res.unwrap_err();
-        assert!(e.contains("/absent/own-agent"), "{e}");
+        assert!(e.contains("absent/own-agent"), "{e}");
         assert!(seen.is_empty(), "{seen:?}");
     }
 
