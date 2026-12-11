@@ -8655,6 +8655,7 @@ fn a_layer_that_cannot_be_parsed_at_write_time_is_refused_not_overwritten() {
     let e = txn.apply_pre().unwrap_err();
     assert!(e.contains("cannot parse"), "{e}");
     assert_eq!(fs::read_to_string(&path).unwrap(), "[spira\nbroken");
+}
 
 #[test_id(tvnbyqa)]
 #[test]
