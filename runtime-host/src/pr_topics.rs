@@ -12,11 +12,11 @@ use crate::resident_topics::ResidentTopics;
 
 pub use task_kernel::pr_told::*;
 
-/// The name every task's pr/# publishes go out under: the one resident source of the family,
-/// connected for the life of the process.
+/// The name every task's `pr/#`, `host/pressure` and `issue/#` publishes go out under: the one resident
+/// source of those families, connected for the life of the process.
 pub const SOURCE: &str = "spira-runtime";
 
-const FAMILIES: &[&str] = &["pr/+/+"];
+const FAMILIES: &[&str] = &["pr/+/+", "host/pressure", "issue/+/+"];
 
 /// A publisher under `SOURCE`. Every one is built here: they share one presence record, so each
 /// must announce the same families.

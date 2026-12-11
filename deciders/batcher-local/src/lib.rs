@@ -362,6 +362,25 @@ pub struct RedRecord {
     /// One entry per compile error of a `workspace-build` red.
     #[serde(default)]
     pub build: Vec<BuildTie>,
+    /// What the round's mender reruns answered, as the round's probe answers hold them.
+    #[serde(default)]
+    pub reruns: Vec<Rerun>,
+}
+
+/// One rerun of a suite a mender asked of the round, and its typed answer.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Rerun {
+    pub suite: String,
+    /// The members the run left out.
+    pub without: Vec<String>,
+    pub answer: RerunAnswer,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum RerunAnswer {
+    Green,
+    Red { failed: Vec<String> },
+    NoVerdict,
 }
 
 /// A compile error and the members it is tied to.
@@ -3372,6 +3391,43 @@ impl Machine<'_> {
         true
     }
 
+    /// A one-member round the record clears is abandoned uncharged as unjudged. True when it was.
+    pub fn abandon_the_cleared_member(&mut self) -> bool {
+        let Some(cleared) = self.cleared_by_rerun() else {
+            return false;
+        };
+        let why = format!(
+            "local corpus red — the attribution leg ended with no outcome; {cleared}; no member is charged"
+        );
+        self.go(Trigger::RerunBlocked);
+        self.record_unjudged(&why);
+        self.abandon_uncharged(ROUND_UNJUDGED, &why);
+        self.finish(pace::Outcome::AttributionFaulted, &why);
+        true
+    }
+
+    /// The round's only member, when a rerun of a red suite without it came back red: the base is
+    /// red, so nothing ties the member. The reason names the member and that rerun.
+    pub fn cleared_by_rerun(&self) -> Option<String> {
+        let record = self.rc.red_record.as_ref()?;
+        let [(id, _)] = self.rc.members.as_slice() else {
+            return None;
+        };
+        record.reruns.iter().find_map(|r| {
+            let RerunAnswer::Red { failed } = &r.answer else {
+                return None;
+            };
+            (record.suites.contains(&r.suite) && r.without.contains(id)).then(|| {
+                format!(
+                    "{id} is cleared: the rerun of {} without {} was red on its own ({}) — the base is red",
+                    r.suite,
+                    r.without.join(","),
+                    failed.join(", ")
+                )
+            })
+        })
+    }
+
     /// The one member the record ties to the red, and the evidence that ties it.
     pub fn tied_member(&self) -> Option<(String, String)> {
         let record = self.rc.red_record.as_ref();
@@ -3990,6 +4046,7 @@ impl Machine<'_> {
                         "local corpus red — held before reaching CI: {why}"
                     ));
                 }
+                None if self.abandon_the_cleared_member() => {}
                 None if self.eject_the_one_the_record_ties() => {}
                 None => {
                     self.go(Trigger::RerunBlocked);

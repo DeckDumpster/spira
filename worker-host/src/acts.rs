@@ -551,12 +551,13 @@ pub fn deploy(site: &Site, input: &str) -> Result<String, String> {
     serde_json::to_string(&answer).map_err(|err| format!("{DEPLOY}: {err}"))
 }
 
-/// `sentinel-pass.host_section`: the pressure band published, then the host section.
+/// `sentinel-pass.host_section`: the host section. The pressure band is published by the
+/// scheduler, which outlives the turn.
 pub fn host_section(site: &Site) -> Result<String, String> {
     let now = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |d| d.as_secs());
-    watchtower::host_real::publish(site.run_dir, now)
+    watchtower::host_real::section(site.run_dir, now)
 }
 
 #[cfg(test)]

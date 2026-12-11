@@ -49,7 +49,10 @@ fn gating(j: &Job) -> Slot {
 }
 
 fn carry(slots: Vec<Slot>) -> Carry {
-    Carry { slots }
+    Carry {
+        slots,
+        ..Carry::default()
+    }
 }
 
 fn turn(slots: usize, carried: &Carry, event: Event, now_ms: u64) -> Decision<Carry> {
@@ -566,9 +569,7 @@ fn the_environment_a_claim_recorded_is_the_legs_and_is_dropped_from_the_carry_on
     let j = job("r", "b", "abc");
     let mut claimed = slot(State::Claimed, &j);
     claimed.env = vec![("PATH".into(), "rel/bin".into())];
-    let carried = Carry {
-        slots: vec![claimed],
-    };
+    let carried = carry(vec![claimed]);
     let d = answer(&carried, TIP, &j, 0, Outcome::Succeeded("abc".into()));
     let Some(Effect::Request(start)) = d.effects.first() else {
         panic!("{:?}", d.effects)
@@ -901,4 +902,120 @@ fn the_decider_declares_no_fact_hears_a_units_end_and_waits_the_cadence_between_
     assert!(Decide::default().declares().is_empty());
     assert_eq!(Decide::HEARS, [UNIT_RAN]);
     assert_eq!(Decide::min_gap_ms(&config(1)), CADENCE_MS);
+}
+
+fn moved(bead: &str, from: &str, to: &str) -> String {
+    let payload = serde_json::json!({"state": to, "from": from, "actor": "a", "at": 1}).to_string();
+    format!(
+        "topic:{}",
+        serde_json::json!({"topic": format!("bead/{bead}/state"), "payload": payload})
+    )
+}
+
+fn woke_hearing(carried: &Carry, delivered: &[String], now: u64) -> Decision<Carry> {
+    let facts = Facts::default();
+    Decide::default().decide(&Input {
+        event: &Event::Woke,
+        now_ms: now,
+        facts: Ok(&facts),
+        delivered,
+        carried,
+        config: &config(1),
+    })
+}
+
+fn withdrawals(d: &Decision<Carry>) -> Vec<String> {
+    requests(d)
+        .iter()
+        .filter(|r| r.name == WITHDRAW)
+        .map(|r| r.key.clone())
+        .collect()
+}
+
+#[test_id(t7tokhl)]
+#[test]
+fn a_bead_heard_leaving_submitted_for_rework_is_asked_to_withdraw_its_gate_and_owed_until_it_has() {
+    let d = woke_hearing(
+        &carry(vec![]),
+        &[moved("sp-a", "SUBMITTED", "REWORK")],
+        NOW,
+    );
+    assert_eq!(withdrawals(&d), ["sp-a"]);
+    assert!(d.effects.iter().any(|e| matches!(e, Effect::Probe(r) if r.name == OBSERVE)));
+    assert!(d.carry.owed.contains("sp-a"));
+
+    let done = turn(
+        1,
+        &d.carry,
+        Event::Answered {
+            asked: Asked {
+                name: WITHDRAW.into(),
+                input: "sp-a".into(),
+            },
+            outcome: ok("dropped"),
+        },
+        NOW,
+    );
+    assert!(done.carry.owed.is_empty());
+}
+
+#[test_id(t4s0kkz)]
+#[test]
+fn a_refused_withdrawal_stays_owed_and_is_asked_again_at_the_next_wake() {
+    let owed = Carry {
+        owed: ["sp-a".to_string()].into(),
+        ..carry(vec![])
+    };
+    let refused = turn(
+        1,
+        &owed,
+        Event::Answered {
+            asked: Asked {
+                name: WITHDRAW.into(),
+                input: "sp-a".into(),
+            },
+            outcome: failed(),
+        },
+        NOW,
+    );
+    assert!(refused.carry.owed.contains("sp-a"));
+    assert_eq!(refused.next_wake_ms, Some(NOW + CADENCE_MS));
+    let again = woke_hearing(&refused.carry, &[], NOW + CADENCE_MS);
+    assert_eq!(withdrawals(&again), ["sp-a"]);
+}
+
+#[test_id(tbh21bb)]
+#[test]
+fn only_a_move_from_submitted_to_rework_on_a_bead_state_topic_withdraws() {
+    for (from, to) in [
+        ("WORKING", "REWORK"),
+        ("SUBMITTED", "CERTIFIED"),
+        ("REWORK", "SUBMITTED"),
+    ] {
+        let d = woke_hearing(&carry(vec![]), &[moved("sp-a", from, to)], NOW);
+        assert!(withdrawals(&d).is_empty(), "{from} -> {to}");
+        assert!(d.carry.owed.is_empty(), "{from} -> {to}");
+    }
+    let other = format!(
+        "topic:{}",
+        serde_json::json!({"topic": "gate/r/sp-a", "payload": r#"{"state":"REWORK","from":"SUBMITTED"}"#})
+    );
+    let d = woke_hearing(&carry(vec![]), &[other], NOW);
+    assert!(withdrawals(&d).is_empty());
+    assert!(Decide::TOPICS.contains(&"bead/+/state"));
+}
+
+#[test_id(ttuamha)]
+#[test]
+fn what_is_owed_is_kept_as_its_own_row_and_reads_back_whole() {
+    let carried = Carry {
+        owed: ["sp-a".to_string(), "sp-b".to_string()].into(),
+        ..carry(vec![gating(&job("r", "b", "t"))])
+    };
+    let rows = split_slots(&serde_json::to_string(&carried).unwrap());
+    assert!(rows.contains_key("owed"));
+    assert_eq!(
+        serde_json::from_str::<Carry>(&join_slots(&rows)).unwrap(),
+        carried
+    );
 }

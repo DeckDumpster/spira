@@ -282,6 +282,12 @@ pub trait World {
     /// `cargo metadata --format-version 1 --no-deps --offline` in `tree` with `path` as PATH →
     /// stdout, or Err(stderr).
     fn cargo_metadata(&self, tree: &Path, path: &str, home: &str) -> Result<String, String>;
+    /// For each member, the dependencies whose library its integration tests call in `tree`.
+    fn test_drives(
+        &self,
+        tree: &Path,
+        members: &[crate::compose::Member],
+    ) -> std::collections::HashMap<String, Vec<String>>;
 
     // ---- helpers the gate runs (DESIGN.md "Non-goals": not ported here)
     /// `bash -n` over a script's content → Err(bash's message).
@@ -360,21 +366,6 @@ pub trait World {
     /// (unavailable, missed its deadline, or answered outside `test`, `host`, `branch`).
     fn judge_flip(&self, _ask: &FlipAsk) -> Result<FlipJudged, String> {
         Err("no gate judge in this world".into())
-    }
-    /// Each test's run time in milliseconds on the landing ref, from the rounds' records, keyed as
-    /// `spira_otel::testresult::landing_key`; Err is why they cannot be read.
-    fn landing_times(&self) -> Result<std::collections::BTreeMap<String, u64>, String> {
-        Err("no log store in this world".into())
-    }
-    /// Asks the test-time reviewer to judge `input` in `tree`: Some(findings), or None for no
-    /// finding; Err when it cannot answer (unresolved, failed, or past its deadline).
-    fn review_test_times(
-        &self,
-        _input: &str,
-        _tree: &Path,
-        _deadline_secs: u64,
-    ) -> Result<Option<String>, String> {
-        Err("no test-time reviewer in this world".into())
     }
     /// The branch's diff against `base`, as text.
     fn diff_text(&self, _repo: &Path, _base: &str, _rev: &str) -> Result<String, String> {

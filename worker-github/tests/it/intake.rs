@@ -18,7 +18,6 @@ const HOSTED: &[&str] = &[
     "intake.gh.file_untrusted",
     "intake.gh.digest",
     "intake.gh.unverifiable",
-    "intake.gh.publish",
     "intake.gh_closeout.observe",
     "intake.gh_closeout.drain",
 ];

@@ -12,7 +12,6 @@ pub mod deploy_verdict;
 pub mod env;
 pub mod forge;
 pub mod intake_gh;
-pub mod issues;
 pub mod run;
 
 use std::io::{BufRead, Write};

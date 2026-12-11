@@ -35,12 +35,13 @@ The alert causes `classify` can produce:
 | `gate-noverdict-streak/<repo>` | Since the last PASS, N different beads ended `NO_VERDICT` for the same reason. |
 | `gate-cold-streak/<repo>` | The newest N gates that prepared a build directory all built it cold. Raised, it stands until one builds `builder` or `warm`. |
 | `builder-still:<bead>` | A live builder's command tree has written nothing for longer than `still_secs`. |
+| `facts-unavailable/<task>` | A scheduler task's turns have all lacked their facts for longer than `facts_secs`: the alert says the task is stopped and names its age, turn count and latest reason. Not judged while the world is halted or draining; an unreadable `scheduler status` holds a raised one. |
 | `broker-down` | The broker refused or timed out a connect on two passes running (handled in `broker`, not `classify`). |
 
 Config keys are read by the task, not by this crate: `SPIRA_HEIMDALL_CONFIRM`, `SPIRA_HEIMDALL_CLEAR`,
 `SPIRA_HEIMDALL_REFRESH`, `SPIRA_HEIMDALL_PASS_STALE`,
 `SPIRA_HEIMDALL_RED_STREAK`, `SPIRA_HEIMDALL_NOVERDICT_STREAK`, `SPIRA_HEIMDALL_COLD_STREAK` (the cold run's
-length; 0 turns the check off), `SPIRA_HEIMDALL_STILL_SECS`, and the cadence key
+length; 0 turns the check off), `SPIRA_HEIMDALL_STILL_SECS`, `SPIRA_HEIMDALL_FACTS_SECS`, and the cadence key
 `SPIRA_RUNTIME_HEIMDALL_WATCH_SECS`.
 
 Topics published: one retained value per firing key on `alarm/<key>` (the key passed through

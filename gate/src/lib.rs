@@ -41,7 +41,6 @@ pub mod stopped;
 pub mod target;
 pub mod telemetry;
 pub mod testevents;
-pub mod testtimes;
 pub mod tier;
 pub mod toolkey;
 pub mod unitrecord;

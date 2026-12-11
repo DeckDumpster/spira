@@ -181,14 +181,16 @@ async fn serve(
     .map_err(|e| e.to_string())??;
     let engine = engine.with_forge_repos(repos.clone());
     let (tx, rx) = mpsc::channel(SUBMIT_QUEUE);
-    let _sources = hosted
-        .sources(
-            &settings,
-            &|k: &str| spira_config::process::cfg(k),
-            store,
-            repos,
-        )?
-        .start(tx.clone());
+    let mut sources = hosted.sources(
+        &settings,
+        &|k: &str| spira_config::process::cfg(k),
+        store,
+        repos,
+    )?;
+    for resident in programs.iter().flat_map(|p| p.sources()) {
+        sources.register(resident).map_err(|e| e.to_string())?;
+    }
+    let _sources = sources.start(tx.clone());
     let repin = Arc::new(runtime_host::repin::Repin::new(
         &spira_runtime::groups::COMPOSITION,
         settings.clone(),

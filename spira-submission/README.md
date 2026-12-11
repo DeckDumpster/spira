@@ -4,7 +4,7 @@
 mail in local maildirs (see [`mail`](../mail/README.md)); a client can read those directly, but sending a
 reply needs something that accepts SMTP. This crate holds the protocol, the configuration and the
 provisioning readings of a small SMTP submission listener that accepts mail from one authenticated user, for
-local mailboxes only. The runtime's `submission` source is that listener and hands each message to the
+local mailboxes only. The `source-submission` program the scheduler hosts is that listener and hands each message to the
 `mail` crate's `sendmail` path; its `submission-provision` task provisions what the listener needs: a TLS
 certificate, a password file and a firewall rule. The crate's own program only reports.
 
