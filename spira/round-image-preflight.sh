@@ -65,12 +65,10 @@ fi
 # conf.sh resolves this tree's keys, and the box declares a new one only once activation applies the tree's delta.
 # Staging gets a scratch of its own, so cleanup cannot remove layers the caller staged.
 stage="$(mktemp -d)" || exit 75
-refused='round-image-preflight: cannot stage the tree config delta'
-[ "$FORCE" = 1 ] || refused="$refused; rebase onto $BASE and rerun"
-_t="$(TMPDIR="$stage" release config-stage "$HERE/..")" || { echo "$refused" >&2; exit 75; }
-export SPIRA_TOML="$_t"
-. "$HERE/conf.sh"
+hint=""
+[ "$FORCE" = 1 ] || hint="; rebase onto $BASE and rerun"
 . "$HERE/container-client.sh"
+ctr_stage_config round-image-preflight "$HERE/.." "$stage" "$hint" || exit 75
 
 _disk_leaves() {   # _disk_leaves <sysfs-device-dir> -> "<disk> <rotational>" per backing disk; 2 when one cannot be read
     local dir="$1" slave rc=0
@@ -101,7 +99,7 @@ case "$ROOT" in
 esac
 mkdir -p "$ROOT" || exit 75
 ROOT="$(realpath "$ROOT")"
-storage="$(ctr_storage_dir)"
+storage="$(ctr_storage_dir round-image-preflight)" || exit 75
 for what_path in "SPIRA_PREFLIGHT_CACHE_ROOT:$ROOT" ${storage:+"the $CTR_BACKEND daemon's storage:$storage"}; do
     what="${what_path%%:*}" path="${what_path#*:}"
     dev="$(rotational_device "$SYSFS" "$path")"; rot=$?

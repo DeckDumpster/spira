@@ -52,7 +52,7 @@ state="$STUB_STATE"
 case "$verb" in
 info)
     case "$*" in
-    *DockerRootDir*) echo "$STUB_STORAGE" ;;
+    *DockerRootDir*) [ -n "${STUB_NO_STORAGE:-}" ] || echo "$STUB_STORAGE" ;;
     *) if [ -n "${STUB_ROOTFUL:-}" ]; then echo '{"SecurityOptions":["name=seccomp"]}'; else echo '{"SecurityOptions":["name=seccomp","name=rootless"]}'; fi ;;
     esac ;;
 run)
@@ -62,6 +62,7 @@ run)
     echo running > "$state/$name"
     if [ "$detached" = 1 ]; then echo "$name"; exit 0; fi
     [ ! -f "$STUB_RUN_OUT" ] || cat "$STUB_RUN_OUT"
+    [ -z "${STUB_RUN_SLEEP:-}" ] || sleep "$STUB_RUN_SLEEP"
     echo exited > "$state/$name"
     exit "${STUB_RUN_RC:-0}" ;;
 logs) cat "$STUB_LOGS" ;;
@@ -600,4 +601,87 @@ fn the_sweep_removes_an_orphaned_grafana_container_and_keeps_one_whose_process_l
         assert_eq!(rig.state(), want);
         rig.assert_endpoint_only();
     }
+}
+
+fn interrupted_leaves_nothing(rig: &Rig, script: &str, args: &[&str], container: &str) {
+    let mut child = rig.command(script, args).spawn().unwrap();
+    let prefix = format!("{container}-{}", child.id());
+    let started = || rig.state().iter().any(|n| n.starts_with(&prefix));
+    for _ in 0..600 {
+        if started() {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50)); // clock-safe: capped wait for the scripted client's marker
+    }
+    assert!(started(), "the fence never started its container");
+    unsafe { libc::kill(child.id() as i32, libc::SIGTERM) };
+    child.wait().unwrap();
+    assert!(rig.state().is_empty(), "container left: {:?}", rig.state());
+}
+
+// covers: UC-safety-fences-36
+#[test_id(tn5k8vz)]
+#[test]
+fn round_image_preflight_and_metrics_ready_leave_no_container_when_interrupted() {
+    for b in BOTH {
+        let mut rig = Rig::new(b);
+        rig.disk("1:1", 0);
+        rig.disk("2:2", 0);
+        rig.set("STUB_RUN_SLEEP", "3");
+        let (tree, sysfs) = (
+            rig.tree.display().to_string(),
+            rig.dir.join("sysfs").display().to_string(),
+        );
+        interrupted_leaves_nothing(
+            &rig,
+            "round-image-preflight.sh",
+            &["--tree", &tree, "--sysfs", &sysfs, "--force"],
+            "spira-round-image-preflight",
+        );
+        interrupted_leaves_nothing(
+            &rig,
+            "metrics-ready.sh",
+            &["--tree", &tree, "--force"],
+            "spira-metrics-ready",
+        );
+    }
+}
+
+// covers: UC-safety-fences-36
+#[test_id(tc3y7ud)]
+#[test]
+fn round_image_preflight_and_metrics_ready_leave_no_container_at_their_time_limit() {
+    for b in BOTH {
+        let mut rig = Rig::new(b);
+        rig.disk("1:1", 0);
+        rig.disk("2:2", 0);
+        rig.set("STUB_RUN_SLEEP", "3");
+        rig.set("SPIRA_PREFLIGHT_TIMEOUT", "1");
+        let (rc, out) = rig.preflight(&["--force"]);
+        assert_eq!(rc, 1, "{out}");
+        assert!(out.contains("killed at the 1s limit"), "{out}");
+        assert!(rig.state().is_empty(), "container left: {:?}", rig.state());
+        let (rc, out) = rig.metrics(&["--force", "--timeout", "1"]);
+        assert_eq!(rc, 1, "{out}");
+        assert!(rig.state().is_empty(), "container left: {:?}", rig.state());
+        rig.assert_endpoint_only();
+    }
+}
+
+// covers: UC-safety-fences-36
+#[test_id(tx2b9ge)]
+#[test]
+fn round_image_preflight_refuses_a_daemon_that_reports_no_storage_directory() {
+    let mut rig = Rig::new(Backend::Docker);
+    rig.disk("1:1", 0);
+    rig.set("STUB_NO_STORAGE", "1");
+    let (rc, out) = rig.preflight(&["--force"]);
+    assert_eq!(rc, 75, "{out}");
+    assert!(
+        out.contains("docker")
+            && out.contains(&rig.endpoint)
+            && out.contains("no storage directory"),
+        "{out}"
+    );
+    assert!(!rig.calls().iter().any(|c| c.contains(" run ")));
 }

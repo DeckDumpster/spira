@@ -44,14 +44,17 @@ ctr_image_present() {   # ctr_image_present <image>
     else timeout 5 "${CTR[@]}" image inspect "$1" >/dev/null 2>&1; fi
 }
 
-ctr_storage_dir() {   # the directory the daemon keeps images and layers in; empty for a backend whose storage the caller names
+ctr_storage_dir() {   # prints the directory the daemon keeps its layers in, none for a backend whose storage the caller names; 1 when the daemon will not say
+    local dir
     [ "$CTR_BACKEND" = docker ] || return 0
-    timeout 5 "${CTR[@]}" info --format '{{.DockerRootDir}}' 2>/dev/null
+    dir="$(timeout 5 "${CTR[@]}" info --format '{{.DockerRootDir}}' 2>/dev/null)" && [ -n "$dir" ] \
+        || { echo "$1: container backend docker at $CTR_ENDPOINT: the daemon reports no storage directory" >&2; return 1; }
+    printf '%s\n' "$dir"
 }
 
-ctr_stage_config() {   # ctr_stage_config <fence> <tree> <scratch-dir>: source the tree's config, staged like the preflight does
+ctr_stage_config() {   # ctr_stage_config <fence> <tree> <scratch-dir> [refusal-suffix]: source the tree's config, staged against the live one
     local fence="$1" tree="$2" scratch="$3" toml
-    toml="$(TMPDIR="$scratch" release config-stage "$tree")" || { echo "$fence: cannot stage the tree config delta" >&2; return 1; }
+    toml="$(TMPDIR="$scratch" release config-stage "$tree")" || { echo "$fence: cannot stage the tree config delta${4:-}" >&2; return 1; }
     export SPIRA_TOML="$toml"
     . "$tree/spira/conf.sh" || return 1
 }
