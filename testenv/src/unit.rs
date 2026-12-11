@@ -1228,7 +1228,6 @@ mod tests {
             bins: vec![],
             test_wrapper: false,
             reads: vec![],
-            drives: vec![],
         };
         let members = [
             m("outer", "outer"),
