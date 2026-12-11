@@ -181,6 +181,7 @@ impl claimable::Inputs for Reads {
                 let id = row["id"].as_str().unwrap().to_string();
                 row["external_ref"] = serde_json::json!(format!("github:o/spira#{id}"));
                 row["drafted_by"] = serde_json::json!("sp-r");
+                row["labels"] = serde_json::json!([format!("g-{}", &id[3..4])]);
                 row
             })
             .collect())
@@ -327,6 +328,68 @@ fn a_bias_row_adds_only_the_bias_and_the_parents_to_the_claimable_answer() {
         let content = bead["content"].as_object_mut().unwrap();
         content.remove("external_ref");
         content.remove("drafted_by");
+        content.remove("labels");
     }
     assert_eq!(with, without);
+}
+
+#[test_id(tkc3x7p)]
+#[test]
+fn bias_groups_counts_a_group_wholly_in_flight_as_matched_and_not_claimable() {
+    let r = Rig::new();
+    for id in ["sp-a1", "sp-b1", "sp-c1"] {
+        assert_eq!(
+            r.call(&["create-bead", id, "--ready", "--repo", "harness"])
+                .0,
+            0
+        );
+        assert_eq!(r.call(&["set-claim-inputs", id]).0, 0);
+    }
+    let mut working = r.store.record("sp-a1").unwrap().unwrap().value;
+    working.row.state = lifecycle::bead::BeadState::Working;
+    let t = state_store::Txn::new().put(
+        crate::keys::lifecycle("sp-a1").as_str(),
+        state_store::Object::new(crate::control::records::encode(&working).unwrap()),
+    );
+    r.store
+        .contract()
+        .txn(&t, &state_store::Request::new("t/working", "op", "lc.test"))
+        .unwrap();
+    r.ok(&[
+        "bias",
+        "set",
+        "label:g-a",
+        "label:g-b",
+        "label:g-c",
+        "--actor",
+        "op",
+    ]);
+    let reads = Reads::default();
+    let call = Call {
+        now: 1_000,
+        request: "t/groups",
+        inputs: &reads,
+    };
+    let args = vec!["bias".to_string(), "groups".to_string()];
+    let (code, out) = state::run(&r.store, &args, &call);
+    assert_eq!(code, 0, "{out}");
+    let standing: spira_store::bias::Standing = serde_json::from_str(&out).unwrap();
+    let seen: Vec<(&str, usize, usize)> = standing
+        .groups
+        .iter()
+        .map(|g| (g.group.as_str(), g.matched, g.claimable))
+        .collect();
+    assert_eq!(
+        seen,
+        [
+            ("label:g-a", 1, 0),
+            ("label:g-b", 1, 1),
+            ("label:g-c", 1, 1),
+            ("rest", 0, 0)
+        ]
+    );
+    assert_eq!(standing.next.unwrap().group, "label:g-b");
+    r.ok(&["bias", "clear", "--actor", "op"]);
+    let (code, out) = state::run(&r.store, &args, &call);
+    assert_eq!((code, out.as_str()), (0, "null"));
 }
