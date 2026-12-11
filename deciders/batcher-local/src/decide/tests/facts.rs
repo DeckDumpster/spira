@@ -132,3 +132,33 @@ fn a_round_carried_this_turn_whose_fact_is_still_empty_is_neither_certified_land
     }
     assert!(!no_batch(&d.carry), "the round is still the carry's");
 }
+
+#[test_id(tf8u2ag)]
+#[test]
+fn a_turn_whose_facts_could_not_be_fetched_asks_no_observe_and_names_the_reason_it_logs_and_looks_again_a_cadence_later() {
+    let why = "rows: /want/rows of the carry is None, not a scalar";
+    for event in [
+        Event::Woke,
+        Event::Heard {
+            tag: WORK_SUBMITTED.into(),
+            body: String::new(),
+        },
+    ] {
+        let decision = Decide::default().decide(&Input {
+            event: &event,
+            now_ms: NOW,
+            facts: Err(why),
+            delivered: &[],
+            carried: &Kept::default(),
+            config: &config_with(Policy::default()),
+        });
+        assert!(
+            !names(&decision).contains(&OBSERVE.to_string()),
+            "{:?}",
+            names(&decision)
+        );
+        assert_eq!(decision.next_wake_ms, Some(NOW + CADENCE_MS));
+    }
+    let line = unavailable_line(why);
+    assert!(line.contains(why) && line.contains(NAME), "{line}");
+}
