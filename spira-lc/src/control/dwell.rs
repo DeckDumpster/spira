@@ -14,7 +14,7 @@
 //!   reached, so a kind not seen is known only to be older than it.
 //!   `Deliver` is also the newest cut round's `opened_at` per repo, read from the round records
 //!   every cut writes, so a cut is seen whatever the audit scan covered.
-//! - **landed_after**: with `--landed-after T`, per repo, every Delivered newer than `T`, oldest
+//! - **landed_after**: with `--landed-after T`, per repo, every arrival in LANDED from a working state newer than `T` (by any event, each once), oldest
 //!   first, each with the commit its audit recorded (empty when it recorded none).
 //!
 //! The answer is complete or it names its horizon; it never reads an empty log as "no events".
@@ -172,7 +172,9 @@ pub struct LastIndex {
     /// The oldest audit time read.
     horizon: i64,
     pub(super) last: BTreeMap<String, BTreeMap<String, i64>>,
-    delivered: BTreeMap<String, BTreeSet<(i64, String)>>,
+    /// Per repo, every landing as `(at, bead)` with the commit a Delivered audit recorded (empty
+    /// when none did): an arrival in LANDED by any event, each once.
+    delivered: BTreeMap<String, BTreeMap<(i64, String), String>>,
     /// Per bead, its repo and every applied transition into or out of LANDED or CERTIFIED, as
     /// `(at, from_state, to_state)`.
     transitions: BTreeMap<String, (String, BTreeSet<Move>)>,
@@ -222,8 +224,10 @@ impl LastIndex {
                 self.note_last(&repo, &kind, at);
             }
         }
-        for (repo, ats) in read.delivered {
-            self.delivered.entry(repo).or_default().extend(ats);
+        for (repo, landings) in read.delivered {
+            for (key, commit) in landings {
+                self.note_landing(&repo, key, &commit);
+            }
         }
         for (bead, (repo, moves)) in read.transitions {
             self.transitions
@@ -250,12 +254,21 @@ impl LastIndex {
         let Some(repo) = repo(id)? else { return Ok(()) };
         self.note_last(&repo, event, at);
         if event == "Delivered" {
-            self.delivered
-                .entry(repo)
-                .or_default()
-                .insert((at, commit.to_string()));
+            self.note_landing(&repo, (at, id.to_string()), commit);
         }
         Ok(())
+    }
+
+    fn note_landing(&mut self, repo: &str, key: (i64, String), commit: &str) {
+        let slot = self
+            .delivered
+            .entry(repo.to_string())
+            .or_default()
+            .entry(key)
+            .or_default();
+        if slot.is_empty() {
+            *slot = commit.to_string();
+        }
     }
 
     fn note_last(&mut self, repo: &str, kind: &str, at: i64) {
@@ -284,6 +297,7 @@ impl LastIndex {
         let Some(repo) = repo(id)? else { return Ok(()) };
         if to == landed && BeadState::from_str(from).is_some_and(|f| !f.is_terminal()) {
             self.note_last(&repo, "Delivered", at);
+            self.note_landing(&repo, (at, id.to_string()), "");
         }
         self.transitions
             .entry(id.to_string())
@@ -296,7 +310,7 @@ impl LastIndex {
     fn prune(&mut self, floor: i64) {
         self.delivered
             .values_mut()
-            .for_each(|ats| ats.retain(|(at, _)| *at >= floor));
+            .for_each(|l| l.retain(|(at, _), _| *at >= floor));
         self.transitions
             .values_mut()
             .for_each(|(_, t)| t.retain(|(at, _, _)| *at >= floor));
@@ -306,10 +320,10 @@ impl LastIndex {
     /// Per repo, the Delivered newer than `t` and at or after `floor`, oldest first.
     pub(super) fn landed_after(&self, t: i64, floor: i64) -> BTreeMap<String, Vec<Landing>> {
         let from = t.max(floor.saturating_sub(1));
-        let landings = |ats: &BTreeSet<(i64, String)>| -> Vec<Landing> {
+        let landings = |ats: &BTreeMap<(i64, String), String>| -> Vec<Landing> {
             ats.iter()
-                .filter(|(at, _)| *at > from)
-                .map(|(at, commit)| Landing {
+                .filter(|((at, _), _)| *at > from)
+                .map(|((at, _), commit)| Landing {
                     at: *at,
                     commit: commit.clone(),
                 })
