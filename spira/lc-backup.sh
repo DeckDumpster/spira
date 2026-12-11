@@ -99,6 +99,20 @@ _lcb_work() { printf '%s/lc-backup/%s' "$SPIRA_RUN" "$1"; }
 # The local backup dir dolt syncs into; it persists between runs so each sync writes only new table files.
 _lcb_sync_dir() { printf '%s/%s' "$SPIRA_LC_BACKUP_SYNC_DIR" "$1"; }
 
+_lcb_dir_bytes() { du -sb "$1" 2>/dev/null | cut -f1; }
+_lcb_built_bytes() { printf '%s/sync.bytes' "$(_lcb_work "$1")"; }
+
+# A sync copies the store's table files whole, unreachable chunks included, and the backup dir
+# never drops one; a restore reads all of them. Past twice the size it was built at (or never
+# built here), the dir is rebuilt from a collected store, so a restore reads what the data
+# holds and not what its churn left.
+_lcb_sync_dir_outgrown() {
+    local built have
+    read -r built < "$(_lcb_built_bytes "$1")" 2>/dev/null || return 0
+    have="$(_lcb_dir_bytes "$2")"
+    [ "${have:-0}" -gt $(( ${built:-0} * 2 )) ]
+}
+
 _lcb_run_db() {
     local db="$1" lock
     lock="$(_lcb_lock "$db")" || return 1
@@ -107,15 +121,26 @@ _lcb_run_db() {
 }
 
 _lcb_run_db_locked() {
-    local db="$1" out head sync stamp wm
+    local db="$1" out head sync target stamp wm
     _lcb_require_db "$db" || return 1
     wm="$(_lcb_plan_watermark)"
     out="$(_lcb_sql "$db" -q "CALL DOLT_COMMIT('-Am', 'lc-backup $(date -u +%Y-%m-%dT%H:%M:%SZ)')" 2>&1)" \
         || case "$out" in *"nothing to commit"*) ;; *) echo "lc-backup: commit failed: $out" >&2; return 1 ;; esac
     sync="$(_lcb_sync_dir "$db")"
-    mkdir -p "$sync" || return 1
-    out="$(_lcb_sql "$db" -r csv -q "SELECT commit_hash FROM dolt_log LIMIT 1; CALL DOLT_BACKUP('sync-url', 'file://$sync')" 2>&1)" \
+    target="$sync"
+    if _lcb_sync_dir_outgrown "$db" "$sync"; then
+        out="$(_lcb_sql "$db" -q "CALL DOLT_GC()" 2>&1)" || { echo "lc-backup: collecting $db failed: $out" >&2; return 1; }
+        target="$sync.new"; rm -rf "$target"
+    fi
+    mkdir -p "$target" || return 1
+    out="$(_lcb_sql "$db" -r csv -q "SELECT commit_hash FROM dolt_log LIMIT 1; CALL DOLT_BACKUP('sync-url', 'file://$target')" 2>&1)" \
         || { echo "lc-backup: local sync of $db failed: $out" >&2; return 1; }
+    if [ "$target" != "$sync" ]; then
+        rm -rf "$sync.old"
+        { [ ! -e "$sync" ] || mv "$sync" "$sync.old"; } && mv "$target" "$sync" && rm -rf "$sync.old" \
+            && _lcb_dir_bytes "$sync" > "$(_lcb_built_bytes "$db")" \
+            || { echo "lc-backup: $db's rebuilt backup dir cannot replace $sync" >&2; return 1; }
+    fi
     head="$(printf '%s\n' "$out" | sed -n '2p')"
     case "$head" in *[!0-9a-v]*|"") head="" ;; esac
     [ -n "$head" ] || { echo "lc-backup: synced but cannot read $db's head commit" >&2; return 1; }
