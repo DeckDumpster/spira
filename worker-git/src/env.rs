@@ -202,8 +202,8 @@ fn ask_delivery(lc: &LcClient, run_dir: &std::path::Path) -> Said {
     let (lc, run_dir) = (lc.clone(), run_dir.to_path_buf());
     Box::new(move |input| {
         let env = mail::env::Env::load().map_err(|e| format!("mail environment: {e}"))?;
-        let delivery = tasks_reconcile::incident_alarms::Delivery::of(env, lc.clone(), &run_dir)?;
-        tasks_reconcile::incident_alarms::send(&delivery, input)
+        let delivery = incident::alarms_pass::Delivery::of(env, lc.clone(), &run_dir)?;
+        incident::alarms_pass::send(&delivery, input)
     })
 }
 

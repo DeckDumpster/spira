@@ -88,12 +88,11 @@ fn scan(input: &str) -> Effect {
 }
 
 fn skew_check() -> Effect {
-    Effect::Request(Request {
-        name: SKEW_CHECK.into(),
-        key: format!("content.close:skew-check:{NOW}"),
-        input: String::new(),
-        deadline_ms: SKEW_CHECK_DEADLINE_MS,
-    })
+    Effect::Request(Request::store_call(
+        &format!("content.close:skew-check:{NOW}"),
+        &["skew-check"],
+        SKEW_CHECK_DEADLINE_MS,
+    ))
 }
 
 fn close_request(id: &str) -> Effect {
@@ -487,7 +486,8 @@ fn a_skew_check_lost_at_a_restart_is_asked_again() {
     let lost = Outcome::TimedOut {
         lost_at_restart: true,
     };
-    let d = turn(&c, &answer(SKEW_CHECK, "", lost), Ok(&Facts::default()));
+    let Effect::Request(asked) = skew_check() else { unreachable!() };
+    let d = turn(&c, &answer(SKEW_CHECK, &asked.input, lost), Ok(&Facts::default()));
     assert_eq!((d.carry, d.effects), (c, vec![skew_check()]));
 }
 

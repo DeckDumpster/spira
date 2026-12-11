@@ -1,6 +1,9 @@
 //! The sentinel's pure core as a library, for the scheduler's `sentinel-call` task
 //! and the sentinel runners of the host program: what the binary decides, without the binary's IO, and the
 //! in-process doors its reads go through.
+#[cfg(test)]
+#[macro_use]
+extern crate spira_test_id;
 
 pub mod ask;
 pub mod edge;

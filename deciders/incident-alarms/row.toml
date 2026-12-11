@@ -1,0 +1,6 @@
+stream = "task.incident.alarms"
+
+[pools]
+"incident.alarms.observe" = "store"
+"incident.alarms.page" = "store"
+"incident.alarms.floor_ask" = "store"

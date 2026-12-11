@@ -379,7 +379,7 @@ pub fn dwarves_live_total(cfg: &Config) -> u32 {
 // Correct refusals the starved rule must recognise
 // ------------------------------------------------------------------------------------------
 
-/// `persona.<rune>.claude_config_dir`, in list order; empty when unset or the config cannot be read.
+/// The pause scopes of `rune` (its config directories, else its own agent), in list order; empty when it shares the installation's pause or the config cannot be read.
 pub fn own_dirs(rune: &str) -> Vec<PathBuf> {
     let Some(spec) = spira_config::process::spec().ok() else {
         return vec![];
@@ -389,7 +389,7 @@ pub fn own_dirs(rune: &str) -> Vec<PathBuf> {
     };
     doc.persona
         .get(rune)
-        .map(|p| p.claude_config_dirs())
+        .map(|p| p.pause_scopes())
         .unwrap_or_default()
 }
 

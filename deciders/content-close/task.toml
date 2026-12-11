@@ -1,0 +1,5 @@
+name = "content.close"
+mode = "act"
+wakes = ["lifecycle/", "planning/", "asks/"]
+effects = ["content.close.observe", "content.close.close", "store.call"]
+keys = ["SPIRA_RUNTIME_CONTENT_CLOSE_SECS"]

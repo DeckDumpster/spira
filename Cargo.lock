@@ -1056,6 +1056,7 @@ name = "incident"
 version = "1.0.0"
 dependencies = [
  "bead",
+ "decider",
  "incident-pure",
  "lifecycle",
  "mail",
@@ -1082,6 +1083,7 @@ dependencies = [
 name = "incident-pure"
 version = "0.1.0"
 dependencies = [
+ "decider",
  "desired-state-pure",
  "reconciler-pure",
  "round-codes",
@@ -2261,8 +2263,10 @@ dependencies = [
  "spira-config",
  "spira-desired-state",
  "spira-store",
+ "spira-test-id",
  "strand",
  "system-paths",
+ "testkit",
  "tsd",
 ]
 
@@ -2803,7 +2807,6 @@ dependencies = [
  "task-declaration",
  "task-kernel",
  "tasks-landing",
- "tasks-reconcile",
  "tasks-sentinel",
  "tasks-sweeps",
  "tasks-watch",
@@ -3154,28 +3157,6 @@ dependencies = [
  "task-declaration",
  "task-kernel",
  "testkit",
-]
-
-[[package]]
-name = "tasks-reconcile"
-version = "0.1.0"
-dependencies = [
- "decider",
- "deciders",
- "incident",
- "mail",
- "reconciler-engine",
- "runtime",
- "runtime-host",
- "serde",
- "serde_json",
- "spira-config",
- "spira-store",
- "spira-test-id",
- "task-declaration",
- "task-kernel",
- "testkit",
- "tsd",
 ]
 
 [[package]]
@@ -4091,6 +4072,7 @@ dependencies = [
  "decider",
  "deciders",
  "forge",
+ "incident",
  "install",
  "landing-pass",
  "lifecycle",
@@ -4114,7 +4096,6 @@ dependencies = [
  "store-view",
  "task-kernel",
  "tasks-landing",
- "tasks-reconcile",
  "tasks-sentinel",
  "tasks-sweeps",
  "tasks-watch",
@@ -4160,6 +4141,7 @@ dependencies = [
  "filings-collect",
  "groomer",
  "incident",
+ "mail",
  "mimir-trigger",
  "release",
  "runtime",
@@ -4176,7 +4158,6 @@ dependencies = [
  "state-store-sqlite",
  "store-view",
  "task-kernel",
- "tasks-reconcile",
  "tasks-sentinel",
  "tasks-sweeps",
  "tasks-watch",
@@ -4232,7 +4213,6 @@ dependencies = [
  "spira-test-id",
  "system-paths",
  "task-kernel",
- "tasks-reconcile",
  "tasks-sentinel",
  "testkit",
  "toml",

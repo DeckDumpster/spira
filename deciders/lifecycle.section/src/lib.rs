@@ -1,19 +1,15 @@
 //! What `lifecycle.section` decides: each wake asks the store to publish its `lifecycle` section,
-//! and the answer says when to ask again. The call is the row's runner of [`PUBLISH`].
+//! and the answer says when to ask again. The publish is a store call the scheduler runs.
 
-use decider::{Ask, Asked, Decider, Decision, Effect, Event, Input, Outcome, Request, Values};
+use decider::{Ask, Asked, Decider, Decision, Effect, Event, Input, Outcome, Request, Root, Row, Values, Watch};
 use serde::{Deserialize, Serialize};
 
 pub const NAME: &str = "lifecycle.section";
-pub const STREAM: &str = "task.lifecycle.section";
-pub const TICK: &str = "lifecycle.section.tick";
-pub const STATE: &str = "lifecycle.section.state";
 
-pub const PUBLISH: &str = "lifecycle.section.publish";
-pub const EFFECTS: &[&str] = &[PUBLISH];
+pub const PUBLISH: &str = decider::STORE_CALL;
+pub const PUBLISH_ARGV: &[&str] = &["publish-section", "lifecycle"];
 
 pub const CADENCE_KEY: &str = "SPIRA_RUNTIME_LIFECYCLE_SECTION_SECS";
-pub const KEYS: &[&str] = &[CADENCE_KEY];
 
 pub const PUBLISH_DEADLINE_MS: u64 = 5_000;
 
@@ -57,12 +53,11 @@ pub struct Config {
 }
 
 fn publish(now_ms: u64) -> Effect {
-    Effect::Probe(Request {
-        name: PUBLISH.into(),
-        key: format!("section/lifecycle@{}", now_ms / 60_000),
-        input: String::new(),
-        deadline_ms: PUBLISH_DEADLINE_MS,
-    })
+    Effect::Probe(Request::store_call(
+        &format!("section/lifecycle@{}", now_ms / 60_000),
+        PUBLISH_ARGV,
+        PUBLISH_DEADLINE_MS,
+    ))
 }
 
 /// How long ago the store says the section was published, when its reason names an age (`…, 300s old`).
@@ -100,6 +95,12 @@ pub struct Decide;
 impl Decider for Decide {
     type State = Carry;
     type Config = Config;
+    const ROWS: &'static [Row] = &[Row::Field("phase"), Row::Field("published_at")];
+    const WATCHES: &'static [Watch] = &[
+        Watch::File(Root::Run, "tsd/cert-pass.jsonl"),
+        Watch::File(Root::Run, "tsd/round-attribution.jsonl"),
+    ];
+    const TOPICS: &'static [&'static str] = &["world/state"];
 
     fn min_gap_ms(config: &Config) -> u64 {
         config.cadence_ms

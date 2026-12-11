@@ -94,7 +94,7 @@ pub fn run_observe(e: &Place, input: &str) -> Result<String, String> {
         .unwrap_or_else(|| run.join("capacity-pause"));
     let own = spira_config::process::spec()
         .ok()
-        .and_then(|spec| dwarf::conf::persona_claude_config_dirs(RUNE, &spec).ok())
+        .and_then(|spec| dwarf::conf::persona_pause_scopes(RUNE, &spec).ok())
         .unwrap_or_default();
     let pause = match dwarf::capacity::rune_pause_state(&pause_file, RUNE, &own, now_secs()) {
         dwarf::capacity::PauseState::Open => Pause::Open,

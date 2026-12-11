@@ -928,7 +928,7 @@ fn the_declared_content_read_is_every_live_status_with_no_limit() {
         .iter()
         .map(|a| match a {
             Arg::Text(t) => t.clone(),
-            Arg::Carried { .. } => panic!("carried"),
+            Arg::Carried { .. } | Arg::Ids(_) => panic!("carried"),
         })
         .collect();
     assert_eq!(

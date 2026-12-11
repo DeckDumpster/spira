@@ -204,4 +204,4 @@ raised ten times is noted once, only the raise that notes a condition asks the s
 the program says `noted`, then `deduped`, and fails when the broker takes nothing. The `incident-stub-bd` program is a stand-in
 bead store for other crates' tests. Delivery to a real mailbox, the off-host heartbeat and the whole
 alarms pass against a live store are not exercised here; the tasks are tested in
-`spira-runtime/tests/it/` and `tasks-reconcile/tasks/`, and `deciders/incident-probe/`.
+`spira-runtime/tests/it/` and `deciders/`, and `deciders/incident-probe/`.
