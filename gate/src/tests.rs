@@ -11445,6 +11445,14 @@ fn a_reviewer_that_cannot_answer_is_no_verdict_naming_the_cause() {
     }
 }
 
+#[test_id(tjpqtr8)]
+#[test]
+fn a_run_that_executed_no_test_asks_no_reviewer_and_stays_a_pass() {
+    let f = unit_fake(&["spira-config/src/lib.rs"]);
+    assert_eq!(f.run(), PASS, "{}", f.stderr());
+    assert!(f.time_asks.borrow().is_empty());
+}
+
 fn argv(words: &[&str]) -> Vec<String> {
     words.iter().map(|w| w.to_string()).collect()
 }

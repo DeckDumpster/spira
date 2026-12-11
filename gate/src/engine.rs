@@ -3222,10 +3222,6 @@ impl<'w, W: World> Trial<'w, W> {
         Ok(text)
     }
 
-    /// EJECTED SUITES: the first line of `$SPIRA_RUN/ejected/<bead>` — the suites a
-    /// withdrawal is known to have reddened (spira-claim reopen writes it). Its own
-    /// directory, not the retired landstate ledger's (sp-2c1n0).
-    /// Records the run's move to `to`. A move the machine refuses, or cannot write, or a
     /// The reviewer's judgement of the run times of the tests this passing run executed: a
     /// finding is the branch's red, an answer it cannot give is no verdict, none leaves the PASS.
     fn judge_test_times(
@@ -3260,6 +3256,10 @@ impl<'w, W: World> Trial<'w, W> {
         }
     }
 
+    /// EJECTED SUITES: the first line of `$SPIRA_RUN/ejected/<bead>` — the suites a
+    /// withdrawal is known to have reddened (spira-claim reopen writes it). Its own
+    /// directory, not the retired landstate ledger's (sp-2c1n0).
+    /// Records the run's move to `to`. A move the machine refuses, or cannot write, or a
     /// `gate cancel` found at the boundary, is the NO_VERDICT that ends the run.
     fn mv(&mut self, to: GateState, reason: &str) -> Result<(), Verdict> {
         let w = self.w;

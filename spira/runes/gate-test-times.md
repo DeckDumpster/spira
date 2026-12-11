@@ -19,8 +19,8 @@ times alone, and you say so in your answer instead of treating the missing times
 Read the times as you would read code. Find the tests this change made slower, and the tests it
 added that are slow for what they check. For each, look at the test and at what the change did
 to the code under it, and decide whether it still holds to the law above. There is no number to
-stay under: a test at one second that was at a tenth of one is a finding, and a test at a
-second that was always there is not.
+stay under: a test the change made slower is a finding, and a slow test that was always there
+is not unless the change added it.
 
 ## Output
 

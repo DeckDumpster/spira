@@ -18,8 +18,9 @@ pub const STATUTES: [&str; 2] = [
     "law-unit-tests-run-under-a-second",
     "law-a-unit-test-calls-no-binary",
 ];
-/// How far back a round's record of a test still stands for its time on the landing ref.
-pub const LANDING_WINDOW_SECS: u64 = 7 * 24 * 3600;
+/// The key naming how many days the log store keeps its records: a round's record stands for a
+/// test's landing-ref time for as long as the store holds it.
+pub const KEEP_DAYS_KEY: &str = "SPIRA_OTEL_KEEP_DAYS";
 
 /// One test the gate's run executed.
 #[derive(Clone, Debug, PartialEq)]
@@ -66,7 +67,7 @@ pub fn input(
     let mut s = format!("bead {bead} at tip {tip}\n\n## Landing-ref times\n\n");
     match landing {
         Ok(times) => s.push_str(&format!(
-            "read from the rounds' test.result records: {} test(s) have one; a test with none is `new`.\n",
+            "each test's time in the newest round that passed it (the rounds test the tree that lands): {} test(s) have one; a test with none is `new`.\n",
             times.len()
         )),
         Err(why) => s.push_str(&format!(
@@ -284,8 +285,61 @@ mod tests {
 
     #[test_id(tolku39)]
     #[test]
-    fn the_builders_rune_states_the_craft_the_reviewer_reads() {
+    fn the_builders_rune_takes_the_craft_from_the_file_the_reviewer_reads() {
         let builder = include_str!("../../spira/runes/builder.md");
-        assert!(builder.contains(TEST_SPEED.trim_end()));
+        assert!(builder.contains("{{TEST_SPEED}}"));
+    }
+
+    fn stub(dir: &testkit::TempDir, body: &str) -> std::path::PathBuf {
+        let agent = dir.path().join("agent");
+        testkit::write_exe(&agent, &format!("#!/bin/sh\ncat >/dev/null\n{body}\n"));
+        agent
+    }
+
+    fn session(agent: &Path, deadline: Duration) -> Result<Option<String>, String> {
+        ask(
+            agent.to_str().unwrap(),
+            "m",
+            "P",
+            Path::new("."),
+            "in",
+            deadline,
+        )
+    }
+
+    #[test_id(t1bsn9t)]
+    #[test]
+    fn a_session_answers_findings_or_none_and_each_way_it_cannot_names_its_cause() {
+        let dir = testkit::TempDir::new("gate-test-times-session");
+        let said = |text: &str| format!("printf '{{\"result\":\"{text}\"}}'");
+        let finding = stub(
+            &dir,
+            &said("- tct5vdc — 10.6s here, 2.0s on the landing ref"),
+        );
+        assert_eq!(
+            session(&finding, Duration::from_secs(30)),
+            Ok(Some(
+                "- tct5vdc — 10.6s here, 2.0s on the landing ref".to_string()
+            ))
+        );
+        stub(&dir, &said("No findings."));
+        assert_eq!(
+            session(&dir.path().join("agent"), Duration::from_secs(30)),
+            Ok(None)
+        );
+        stub(&dir, "echo boom >&2; exit 1");
+        let failed = session(&dir.path().join("agent"), Duration::from_secs(30)).unwrap_err();
+        assert!(
+            failed.contains("failed") && failed.contains("boom"),
+            "{failed}"
+        );
+        stub(&dir, "echo garbage");
+        let garbled = session(&dir.path().join("agent"), Duration::from_secs(30)).unwrap_err();
+        assert!(garbled.contains("no result"), "{garbled}");
+        stub(&dir, "exec tail -f /dev/null");
+        let late = session(&dir.path().join("agent"), Duration::from_millis(300)).unwrap_err();
+        assert!(late.contains("missed its"), "{late}");
+        let absent = session(&dir.path().join("none"), Duration::from_secs(30)).unwrap_err();
+        assert!(absent.contains("cannot launch"), "{absent}");
     }
 }
