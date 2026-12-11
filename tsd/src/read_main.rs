@@ -2,7 +2,7 @@
 // tsd::store::MOVED is read from the metrics store and the command refuses, with a named error
 // and a non-zero exit, when the store is unreachable or holds no row for the window.
 //
-// usage: tsd-read where|rework|sentinel|time [<hours>]
+// usage: tsd-read where|rework|time [<hours>]
 //        tsd-read bead <id>
 //        tsd-read baseline <family> <field> <hours>
 //        tsd-read rate <family> <hours>
@@ -25,7 +25,7 @@ use tsd::store::Reader;
 const DEFAULT_HOURS: u64 = 720;
 
 fn usage() -> Failure {
-    Failure { code: 2, message: "usage: tsd-read where|rework|sentinel|time [<hours>] | bead <id> | baseline <family> <field> <hours> | rate <family> <hours> | dwell <family> <field> <p> [<hours>] | by-group <family> <group> <field> [<hours>] | count-by <family> <group> [<hours>]".into() }
+    Failure { code: 2, message: "usage: tsd-read where|rework|time [<hours>] | bead <id> | baseline <family> <field> <hours> | rate <family> <hours> | dwell <family> <field> <p> [<hours>] | by-group <family> <group> <field> [<hours>] | count-by <family> <group> [<hours>]".into() }
 }
 
 fn bad(what: &str, v: &str) -> Failure {
@@ -93,11 +93,6 @@ fn run(args: &[String]) -> Result<String, Failure> {
     match args.first().map(String::as_str) {
         Some("where") => json(query::wip(&src, now, hours(a(1))?.unwrap_or(DEFAULT_HOURS))),
         Some("rework") => json(query::rework(
-            &src,
-            now,
-            hours(a(1))?.unwrap_or(DEFAULT_HOURS),
-        )),
-        Some("sentinel") => json(query::sentinel(
             &src,
             now,
             hours(a(1))?.unwrap_or(DEFAULT_HOURS),

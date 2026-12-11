@@ -1233,3 +1233,62 @@ fn local_cannot_be_registered_and_an_adapter_is_an_absolute_program() {
     let e = validate("[executor.far]\n").unwrap_err();
     assert!(e.contains("executor.far.command"), "{e}");
 }
+
+// ---- the roster rules on a file ----
+fn strict_file(dir: &std::path::Path, name: &str, text: &str) -> Result<(), String> {
+    let p = layer(dir, name, text);
+    load_strict(std::path::Path::new(&p)).map(drop)
+}
+
+#[test_id(t9dk5t2)]
+#[test]
+fn a_file_with_a_rostered_persona_and_no_model_is_refused_by_the_strict_load() {
+    let d = testkit::TempDir::new("spira-config-roster-model");
+    let head = "[spira]\nid_prefix = \"sp\"\nrunes = [\"ops\", \"warden\"]\n[persona.ops]\nmodel = \"m\"\n";
+    let e = strict_file(d.path(), "a.toml", head).unwrap_err();
+    assert!(e.contains("persona.warden.model"), "{e}");
+    let fixed = format!("{head}[persona.warden]\nmodel = \"m\"\n");
+    strict_file(d.path(), "b.toml", &fixed).unwrap();
+}
+
+#[test_id(t4ox3z4)]
+#[test]
+fn a_file_with_a_partition_label_for_an_unrostered_persona_is_refused_by_the_strict_load() {
+    let d = testkit::TempDir::new("spira-config-roster-label");
+    let text = "[spira]\nid_prefix = \"sp\"\nrunes = [\"ops\"]\nwarden_label = \"w\"\n[persona.ops]\nmodel = \"m\"\n";
+    let e = strict_file(d.path(), "a.toml", text).unwrap_err();
+    assert!(
+        e.contains("spira.warden_label") && e.contains("spira.runes"),
+        "{e}"
+    );
+}
+
+#[test_id(tr0fxva)]
+#[test]
+fn a_model_in_the_override_layer_satisfies_a_roster_in_the_base() {
+    let d = testkit::TempDir::new("spira-config-roster-layers");
+    let base = layer(
+        d.path(),
+        "base.toml",
+        "[spira]\nid_prefix = \"sp\"\nrunes = [\"warden\"]\n",
+    );
+    let over = layer(d.path(), "o.toml", "[persona.warden]\nmodel = \"m\"\n");
+    load_strict(std::path::Path::new(&format!("{base}:{over}"))).unwrap();
+    let e = load_strict(std::path::Path::new(&base)).unwrap_err();
+    assert!(e.contains("persona.warden.model"), "{e}");
+}
+
+#[test_id(tc6v1ha)]
+#[test]
+fn the_file_refusals_name_a_missing_id_prefix_and_a_missing_model_together() {
+    let d = testkit::TempDir::new("spira-config-roster-both");
+    let p = layer(d.path(), "a.toml", "[spira]\nrunes = [\"warden\"]\n");
+    let path = std::path::Path::new(&p);
+    let (doc, _) = load_with_warnings(path).unwrap();
+    let lines = file_strict_refusals(path, &doc);
+    assert!(lines.iter().any(|l| l.contains("id_prefix")), "{lines:?}");
+    assert!(
+        lines.iter().any(|l| l.contains("persona.warden.model")),
+        "{lines:?}"
+    );
+}

@@ -20,19 +20,17 @@ hysteresis from `reconciler-engine`, and mails the Concierge on a confirmed gap.
 | `dwell_raw` | `flow:dwell:bead:<state>`, `flow:dwell:batch:<state>` | the p95 of stays that ended in the window exceeds the limit, or twice the baseline when no limit is set |
 | `round_health_raw` | `flow:round-health` | transitions back to red after CERTIFIED or LANDED are too frequent |
 | `idle_capacity_raw` | `flow:idle-capacity` | two samples a pass apart both show room under the binding limit while ready work exists |
-| `sentinel_overrun_raw` | `flow:sentinel-overrun` | a sentinel pass ran longer than twice its period |
 | `rework_raw` | `flow:rework` | reopens per landed bead exceed one, or there were reopens and nothing landed |
 | `dwell_regression_raw` | `flow:dwell-regression:<state>` | a state's p90 dwell exceeds three times its trailing baseline |
 
 `io` functions used by the scheduler: `stage_rows`, `dwell_metrics`,
 `round_health_metrics`, `rework_metrics`, `dwell_regression_metrics`, `backlog_of`, `is_waiting_unheld`,
-`backlog_baseline_in_process`, `append_backlog_sample_in_process`, `slots_samples_in_process`,
-`sentinel_pass_wall_seconds`; and, for the instant a reading next changes with nothing written, `ages_out_next`,
+`backlog_baseline_in_process`, `append_backlog_sample_in_process`, `slots_samples_in_process`; and, for the instant a reading next changes with nothing written, `ages_out_next`,
 `stage_ages_next`, `backlog_turns_at` and `slots_settle_at`.
 
 Config keys read by the task: `SPIRA_RUNTIME_RECONCILER_BACKSTOP_SECS` (the least time between looks), `SPIRA_FLOW_WINDOW_HOURS`,
 `SPIRA_FLOW_BASELINE_HOURS`, `SPIRA_FLOW_GRACE_SECS`, `SPIRA_FLOW_UNOBSERVABLE_GRACE_SECS`,
-`SPIRA_FLOW_REWORK_WINDOW_HOURS`, `SPIRA_FLOW_SENTINEL_PERIOD_SECS`, `SPIRA_RECONCILER_SHADOW_KINDS`,
+`SPIRA_FLOW_REWORK_WINDOW_HOURS`, `SPIRA_RECONCILER_SHADOW_KINDS`,
 `SPIRA_FLOW_VELOCITY_FLOOR` and `SPIRA_FLOW_DWELL_LIMIT_SECS` (the floor and limit).
 
 ## State it owns

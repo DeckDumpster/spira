@@ -51,6 +51,8 @@ pub enum Pick {
     Blocks,
     /// The successor each superseded lifecycle row names as its reason.
     Successors,
+    /// The item each fact row is about: its `issue_id`.
+    Issues,
 }
 
 /// The sorted, distinct ids `picks` name among `reads`, the facts read so far by name. A fact not
@@ -64,10 +66,15 @@ pub fn ids_of(picks: &[(String, Pick)], reads: &BTreeMap<String, String>) -> Vec
             .and_then(|v| v.as_array().cloned())
             .unwrap_or_default();
         for row in &rows {
-            let text = |k: &str| row.get(k).and_then(serde_json::Value::as_str).map(str::to_string);
+            let text = |k: &str| {
+                row.get(k)
+                    .and_then(serde_json::Value::as_str)
+                    .map(str::to_string)
+            };
             match pick {
                 Pick::Rows => ids.extend(text("bead_id").or_else(|| text("id"))),
                 Pick::Blocks => ids.extend(blocks_of(row)),
+                Pick::Issues => ids.extend(text("issue_id")),
                 Pick::Successors => {
                     if text("state").as_deref() == Some("SUPERSEDED") {
                         ids.extend(text("reason").filter(|r| is_bead_id(r)));
@@ -83,17 +90,31 @@ pub fn ids_of(picks: &[(String, Pick)], reads: &BTreeMap<String, String>) -> Vec
 
 /// The ids a content row's `blocks` dependencies name.
 pub fn blocks_of(row: &serde_json::Value) -> Vec<String> {
-    let id = row.get("id").and_then(serde_json::Value::as_str).unwrap_or("");
+    let id = row
+        .get("id")
+        .and_then(serde_json::Value::as_str)
+        .unwrap_or("");
     let mut out: Vec<String> = row
         .get("dependencies")
         .and_then(serde_json::Value::as_array)
         .into_iter()
         .flatten()
         .filter(|d| {
-            d.get("dep_type").or_else(|| d.get("type")).and_then(serde_json::Value::as_str) == Some("blocks")
+            d.get("dep_type")
+                .or_else(|| d.get("type"))
+                .and_then(serde_json::Value::as_str)
+                == Some("blocks")
         })
-        .filter(|d| d.get("issue_id").and_then(serde_json::Value::as_str).is_none_or(|i| i == id))
-        .filter_map(|d| d.get("depends_on_id").and_then(serde_json::Value::as_str).map(str::to_string))
+        .filter(|d| {
+            d.get("issue_id")
+                .and_then(serde_json::Value::as_str)
+                .is_none_or(|i| i == id)
+        })
+        .filter_map(|d| {
+            d.get("depends_on_id")
+                .and_then(serde_json::Value::as_str)
+                .map(str::to_string)
+        })
         .collect();
     out.sort();
     out.dedup();
@@ -102,7 +123,11 @@ pub fn blocks_of(row: &serde_json::Value) -> Vec<String> {
 
 /// Whether `s` is a bead id: `sp-` and then letters, digits and dots.
 pub fn is_bead_id(s: &str) -> bool {
-    s.len() > 3 && s.starts_with("sp-") && s[3..].bytes().all(|b| b.is_ascii_alphanumeric() || b == b'.')
+    s.len() > 3
+        && s.starts_with("sp-")
+        && s[3..]
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'.')
 }
 
 impl Arg {
@@ -507,6 +532,9 @@ pub enum Watch {
     PathList(&'static str),
     /// The directory `<root>/<under>` and the directories below it down to this many levels.
     UnderTo(Root, &'static str, usize),
+    /// The path under each configuration directory of each persona's Claude account, and the
+    /// directories below it down to this many levels.
+    PersonaTreeTo(&'static str, usize),
     /// `<root>/<under>/<n>` for each `n` below the number the declared config key holds.
     Numbered(Root, &'static str, &'static str),
     /// The file or directory at this path under `$HOME`.
@@ -536,6 +564,24 @@ pub enum Watch {
         under: &'static str,
         depth: usize,
     },
+    /// Each of `below` under the directory the declared config key holds, else under the one
+    /// beneath the root.
+    PathOrBelow {
+        key: &'static str,
+        root: Root,
+        under: &'static str,
+        below: &'static [&'static str],
+    },
+    /// The directory the first of the declared config keys that holds a value names, else the one
+    /// beneath the root.
+    FirstPathOrUnder {
+        keys: &'static [&'static str],
+        root: Root,
+        under: &'static str,
+    },
+    /// The object directory and its `pack` directory of each registered repository and of the
+    /// wiki checkout.
+    ObjectDirs,
     /// The repository map.
     RepoMap,
     /// Each file of the configuration the process was started with.

@@ -395,18 +395,26 @@ fn record(
             by,
             &format!("{tip} by={by} authority={name} ruling={ruling}\n{why}"),
         )?,
-        Returned::Draft { title, digest, .. } => p.set_metadata(
-            item,
-            &draft_key(DraftMark::Overrule, title),
-            &Overrule {
-                draft: digest.clone(),
-                why: why.into(),
-                by: by.clone(),
-                authority: name.clone(),
-                ruling: ruling.into(),
-            }
-            .encode(),
-        )?,
+        Returned::Draft { title, digest, .. } => {
+            p.set_metadata(
+                item,
+                &draft_key(DraftMark::Overrule, title),
+                &Overrule {
+                    draft: digest.clone(),
+                    why: why.into(),
+                    by: by.clone(),
+                    authority: name.clone(),
+                    ruling: ruling.into(),
+                }
+                .encode(),
+            )?;
+            p.fact(
+                item,
+                STEWARD_OVERRULE,
+                by,
+                &format!("{digest} by={by} authority={name} ruling={ruling}\n{why}"),
+            )?
+        }
     }
     p.note(
         item,
@@ -838,5 +846,11 @@ mod tests {
         let declined = format!("metadata {}=", draft_key(DraftMark::Declined, "B"));
         assert!(f.log.borrow().contains(&declined), "{:?}", f.log.borrow());
         assert_eq!(f.logged("absolve"), 0);
+        let fact = format!("fact pat {} by=", digest("body"));
+        assert!(
+            f.log.borrow().iter().any(|l| l.starts_with(&fact)),
+            "{:?}",
+            f.log.borrow()
+        );
     }
 }

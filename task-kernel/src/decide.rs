@@ -402,7 +402,9 @@ pub fn registration_on<D: Decider + Default + 'static>(
     declared_keys::<D>(name, keys);
     let configured = configured::<D>(keys, config).and_then(|c| {
         if periodic && D::period_ms(&c) == 0 {
-            return Err(format!("{name}: it declares a period and its length is zero — refusing"));
+            return Err(format!(
+                "{name}: it declares a period and its length is zero — refusing"
+            ));
         }
         Ok(c)
     });
@@ -411,8 +413,11 @@ pub fn registration_on<D: Decider + Default + 'static>(
         .ok()
         .and_then(D::for_config)
         .unwrap_or_default();
-    let wiring = Wiring::derived(name, source_of(name, decider.declares(), effects).as_deref())
-        .on(stream, tick);
+    let wiring = Wiring::derived(
+        name,
+        source_of(name, decider.declares(), effects).as_deref(),
+    )
+    .on(stream, tick);
     let asks: Vec<Ask> = match &configured {
         Ok(c) => decider.declares_for(c),
         Err(_) => decider.declares().to_vec(),
@@ -530,6 +535,23 @@ fn resolve<S: crate::Settings>(
                     .iter()
                     .flat_map(|d| crate::dirs::dirs_to_depth(&d.join(under), depth)),
             ),
+            Watch::PersonaTreeTo(under, depth) => {
+                let personas = spira_config::process::spec()
+                    .and_then(|spec| spira_config::load(std::path::Path::new(&spec)))
+                    .map(|doc| doc.persona)
+                    .unwrap_or_default();
+                let roots: std::collections::BTreeSet<PathBuf> = personas
+                    .iter()
+                    .filter(|(rune, _)| !rune.is_empty() && !rune.contains('/'))
+                    .flat_map(|(_, p)| p.claude_config_dirs())
+                    .map(|d| d.join(under))
+                    .collect();
+                out.extend(
+                    roots
+                        .iter()
+                        .flat_map(|d| crate::dirs::dirs_to_depth(d, depth)),
+                );
+            }
             Watch::File(r, path) => out.extend(root(r).map(|d| d.join(path))),
             Watch::Path(key) => out.extend(keyed(key)),
             Watch::PathUnder(key, under) => out.extend(keyed(key).map(|d| d.join(under))),
@@ -573,7 +595,11 @@ fn resolve<S: crate::Settings>(
                     .map(|h| PathBuf::from(h).join(path)),
             ),
             Watch::System(path) => out.push(PathBuf::from(system_paths::ETC).join(path)),
-            Watch::EachWord { key, root: r, under } => {
+            Watch::EachWord {
+                key,
+                root: r,
+                under,
+            } => {
                 let base = root(r).map(|d| d.join(under));
                 let words = s.task_config().get(key).cloned().unwrap_or_default();
                 out.extend(base.iter().flat_map(|b| {
@@ -594,12 +620,36 @@ fn resolve<S: crate::Settings>(
                     .flat_map(|d| crate::dirs::subdirs(d))
                     .map(|d| d.join(name)),
             ),
-            Watch::PathOrTreeTo { key, root: r, under, depth } => out.extend(
+            Watch::PathOrTreeTo {
+                key,
+                root: r,
+                under,
+                depth,
+            } => out.extend(
                 keyed(key)
                     .or_else(|| root(r).map(|d| d.join(under)))
                     .iter()
                     .flat_map(|d| crate::dirs::dirs_to_depth(d, depth)),
             ),
+            Watch::PathOrBelow {
+                key,
+                root: r,
+                under,
+                below,
+            } => {
+                let base = keyed(key).or_else(|| root(r).map(|d| d.join(under)));
+                out.extend(base.iter().flat_map(|d| below.iter().map(|b| d.join(b))));
+            }
+            Watch::FirstPathOrUnder {
+                keys,
+                root: r,
+                under,
+            } => out.extend(
+                keys.iter()
+                    .find_map(|k| keyed(k))
+                    .or_else(|| root(r).map(|d| d.join(under))),
+            ),
+            Watch::ObjectDirs => out.extend(crate::dirs::object_dirs(s)),
             Watch::RepoMap => out.extend(
                 crate::dirs::repo_map_files(s)
                     .into_iter()
@@ -619,7 +669,11 @@ fn resolve<S: crate::Settings>(
                     .iter()
                     .flat_map(|b| crate::dirs::dirs_to_depth(b, depth)),
             ),
-            Watch::UnderKeyTo { key, root: r, depth } => {
+            Watch::UnderKeyTo {
+                key,
+                root: r,
+                depth,
+            } => {
                 if let Some(rel) = s.task_config().get(key).filter(|v| !v.is_empty()) {
                     out.extend(
                         root(r)
@@ -708,10 +762,16 @@ fn declared_keys<D: Decider>(name: &str, keys: &[&str]) {
         | Watch::PathTreeTo(k, _)
         | Watch::PathList(k)
         | Watch::Numbered(_, _, k) => Some(*k),
-        Watch::EachWord { key, .. } | Watch::IfSet { key, .. } => Some(*key),
+        Watch::EachWord { key, .. } | Watch::IfSet { key, .. } | Watch::PathOrBelow { key, .. } => {
+            Some(*key)
+        }
         _ => None,
     });
-    for key in D::UNIT_KEYS.iter().copied().chain(paths) {
+    let firsts = D::WATCHES.iter().flat_map(|w| match w {
+        Watch::FirstPathOrUnder { keys, .. } => keys.to_vec(),
+        _ => vec![],
+    });
+    for key in D::UNIT_KEYS.iter().copied().chain(paths).chain(firsts) {
         if !keys.contains(&key) {
             panic!("{name}: {key} names a unit or a path and is not among its declared keys — refusing");
         }
@@ -1638,7 +1698,11 @@ mod tests {
         }
 
         fn decide(&self, input: &Input<'_, u32, String>) -> Decision<u32> {
-            Decision { effects: vec![], carry: *input.carried, next_wake_ms: None }
+            Decision {
+                effects: vec![],
+                carry: *input.carried,
+                next_wake_ms: None,
+            }
         }
     }
 
@@ -1646,11 +1710,22 @@ mod tests {
     #[test]
     fn a_decider_watches_under_a_keys_directory_the_config_layers_the_tmux_socket_directory_and_the_paths_its_config_names(
     ) {
-        let _env = testkit::env(&[("SPIRA_TOML", Some("a.toml:b.toml")), ("TMUX_TMPDIR", Some("tmx"))]);
+        let _env = testkit::env(&[
+            ("SPIRA_TOML", Some("a.toml:b.toml")),
+            ("TMUX_TMPDIR", Some("tmx")),
+        ]);
         let pins = crate::fixture::Pins::of(&[("DIR_KEY", "rel"), ("NAME_KEY", "boxes")]);
         let files = watched::<Rooted, _>(&pins);
-        let socket = files.iter().find(|f| f.starts_with("tmx")).expect("the socket directory");
-        assert!(socket.file_name().is_some_and(|n| n.to_string_lossy().starts_with("tmux-")), "{files:?}");
+        let socket = files
+            .iter()
+            .find(|f| f.starts_with("tmx"))
+            .expect("the socket directory");
+        assert!(
+            socket
+                .file_name()
+                .is_some_and(|n| n.to_string_lossy().starts_with("tmux-")),
+            "{files:?}"
+        );
         let others: Vec<_> = files.iter().filter(|f| *f != socket).cloned().collect();
         assert_eq!(
             others,
@@ -1661,7 +1736,10 @@ mod tests {
                 PathBuf::from("boxes/named"),
             ]
         );
-        let unset = watched::<Rooted, _>(&crate::fixture::Pins::of(&[("DIR_KEY", ""), ("NAME_KEY", "boxes")]));
+        let unset = watched::<Rooted, _>(&crate::fixture::Pins::of(&[
+            ("DIR_KEY", ""),
+            ("NAME_KEY", "boxes"),
+        ]));
         assert!(!unset.contains(&PathBuf::from("bin")), "{unset:?}");
         let refused = watched::<Rooted, _>(&crate::fixture::Pins::of(&[("DIR_KEY", "rel")]));
         assert!(!refused.iter().any(|f| f.ends_with("named")), "{refused:?}");
@@ -1839,6 +1917,114 @@ mod tests {
         assert!(!named.contains(&PathBuf::from("run/fallback")), "{named:?}");
     }
 
+    struct Below;
+
+    impl Plan for Below {
+        const WATCHES: &'static [Watch] = &[Watch::PathOrBelow {
+            key: "DIR_KEY",
+            root: Root::Run,
+            under: "ship",
+            below: &["queue/a", "queue/b"],
+        }];
+    }
+
+    #[test_id(tchmpn1)]
+    #[test]
+    fn paths_below_the_directory_a_key_names_replace_the_same_paths_below_its_default() {
+        let files = |dir: &str| {
+            resolve(
+                <Below as Plan>::WATCHES,
+                &crate::fixture::Pins::of(&[("DIR_KEY", dir)]),
+                None,
+            )
+        };
+        assert_eq!(
+            files(""),
+            [
+                PathBuf::from("run/ship/queue/a"),
+                PathBuf::from("run/ship/queue/b")
+            ]
+        );
+        assert_eq!(
+            files("far/dir"),
+            [
+                PathBuf::from("far/dir/queue/a"),
+                PathBuf::from("far/dir/queue/b")
+            ]
+        );
+        let refused = std::panic::catch_unwind(|| declared_keys::<Scripted<Below>>("t", &[]));
+        assert!(
+            refused.is_err(),
+            "the key is among those a declaration must name"
+        );
+    }
+
+    struct First;
+
+    impl Plan for First {
+        const WATCHES: &'static [Watch] = &[Watch::FirstPathOrUnder {
+            keys: &["A_KEY", "B_KEY"],
+            root: Root::Run,
+            under: "cache",
+        }];
+    }
+
+    #[test_id(tfp7ou2)]
+    #[test]
+    fn the_first_key_holding_a_value_names_the_directory_else_the_one_under_the_root() {
+        let files = |a: &str, b: &str| {
+            let pins = crate::fixture::Pins::of(&[("A_KEY", a), ("B_KEY", b)]);
+            resolve(<First as Plan>::WATCHES, &pins, None)
+        };
+        assert_eq!(files("a/dir", "b/dir"), [PathBuf::from("a/dir")]);
+        assert_eq!(files("", "b/dir"), [PathBuf::from("b/dir")]);
+        assert_eq!(files("", ""), [PathBuf::from("run/cache")]);
+        let refused =
+            std::panic::catch_unwind(|| declared_keys::<Scripted<First>>("t", &["A_KEY"]));
+        assert!(
+            refused.is_err(),
+            "every key it reads is among those a declaration must name"
+        );
+    }
+
+    struct Personas;
+
+    impl Plan for Personas {
+        const WATCHES: &'static [Watch] = &[Watch::PersonaTreeTo("projects", 1)];
+    }
+
+    #[test_id(temoifp)]
+    #[test]
+    fn a_path_under_each_persona_configuration_directory_is_watched_with_the_directories_below_it()
+    {
+        let dir = testkit::TempDir::new("decide-persona");
+        let account = dir.path().join("account");
+        std::fs::create_dir_all(account.join("projects/p1")).unwrap();
+        let complete = spira_config::resolve::locate_home_for_process()
+            .unwrap()
+            .join("testlib/complete.toml");
+        let doc = std::fs::read_to_string(complete).unwrap().replacen(
+            "[persona.batcher]\n",
+            &format!(
+                "[persona.batcher]\nclaude_config_dir = {:?}\n",
+                account.display().to_string()
+            ),
+            1,
+        );
+        let toml = dir.path().join("personas.toml");
+        std::fs::write(&toml, doc).unwrap();
+        let _env = testkit::env(&[("SPIRA_TOML", Some(toml.to_str().unwrap()))]);
+        let files = resolve(
+            <Personas as Plan>::WATCHES,
+            &crate::fixture::Pins::of(&[]),
+            None,
+        );
+        assert_eq!(
+            files,
+            [account.join("projects"), account.join("projects/p1")]
+        );
+    }
+
     struct Listed;
 
     impl Plan for Listed {
@@ -1851,24 +2037,33 @@ mod tests {
 
     #[test_id(tgiumfa)]
     #[test]
-    fn a_list_a_subtree_and_numbered_directories_of_a_key_are_each_watched_and_the_keys_are_declared() {
+    fn a_list_a_subtree_and_numbered_directories_of_a_key_are_each_watched_and_the_keys_are_declared(
+    ) {
         let dir = testkit::TempDir::new("decide-watch-forms");
         let cache = dir.path().join("run/cache");
         std::fs::create_dir_all(cache.join("repo/runs")).unwrap();
-        let pins = crate::fixture::Pins::of(&[
-            ("ROOTS_KEY", "a/one  b/two"),
-            ("SLOTS_KEY", "3"),
-        ]);
+        let pins = crate::fixture::Pins::of(&[("ROOTS_KEY", "a/one  b/two"), ("SLOTS_KEY", "3")]);
         let files = resolve(<Listed as Plan>::WATCHES, &pins, None);
         for path in ["a/one", "b/two"] {
             assert!(files.contains(&PathBuf::from(path)), "{path} in {files:?}");
         }
-        let legs: Vec<PathBuf> = (0..3).map(|n| PathBuf::from("run/legs").join(n.to_string())).collect();
+        let legs: Vec<PathBuf> = (0..3)
+            .map(|n| PathBuf::from("run/legs").join(n.to_string()))
+            .collect();
         assert!(legs.iter().all(|l| files.contains(l)), "{files:?}");
         assert!(!files.contains(&PathBuf::from("run/legs/3")), "{files:?}");
-        let none = resolve(<Listed as Plan>::WATCHES, &crate::fixture::Pins::of(&[]), None);
-        assert!(none.contains(&PathBuf::from("run/legs/0")) && !none.contains(&PathBuf::from("run/legs/1")), "{none:?}");
-        let refused = std::panic::catch_unwind(|| declared_keys::<Scripted<Listed>>("t", &["ROOTS_KEY"]));
+        let none = resolve(
+            <Listed as Plan>::WATCHES,
+            &crate::fixture::Pins::of(&[]),
+            None,
+        );
+        assert!(
+            none.contains(&PathBuf::from("run/legs/0"))
+                && !none.contains(&PathBuf::from("run/legs/1")),
+            "{none:?}"
+        );
+        let refused =
+            std::panic::catch_unwind(|| declared_keys::<Scripted<Listed>>("t", &["ROOTS_KEY"]));
         let why = *refused.unwrap_err().downcast::<String>().unwrap();
         assert!(why.contains("SLOTS_KEY"), "{why}");
     }
@@ -1882,8 +2077,15 @@ mod tests {
     #[test_id(tm2jxdh)]
     #[test]
     fn a_path_under_the_system_directory_and_one_under_home_are_each_watched() {
-        let files = resolve(<Placed as Plan>::WATCHES, &crate::fixture::Pins::of(&[]), None);
-        assert!(files.contains(&PathBuf::from(system_paths::ETC).join("ufw/ufw.conf")), "{files:?}");
+        let files = resolve(
+            <Placed as Plan>::WATCHES,
+            &crate::fixture::Pins::of(&[]),
+            None,
+        );
+        assert!(
+            files.contains(&PathBuf::from(system_paths::ETC).join("ufw/ufw.conf")),
+            "{files:?}"
+        );
         let home = std::env::var_os("HOME").filter(|h| !h.is_empty());
         assert_eq!(
             files.contains(&PathBuf::from(home.clone().unwrap_or_default()).join("a/b")),

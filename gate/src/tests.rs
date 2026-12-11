@@ -3565,7 +3565,10 @@ fn a_unit_gate_on_a_decider_path_still_tests_the_simulation() {
         f.cmds.borrow()
     );
     assert!(
-        f.cmds.borrow().iter().any(|c| c.contains("-p spira-runtime")),
+        f.cmds
+            .borrow()
+            .iter()
+            .any(|c| c.contains("-p spira-runtime")),
         "{:?}",
         f.cmds.borrow()
     );
@@ -3595,7 +3598,8 @@ fn a_unit_gate_tests_every_dependent_of_a_changed_task_crate() {
 
 #[test_id(t4jq2iu)]
 #[test]
-fn a_unit_gate_on_a_decider_path_tests_the_runtime_that_holds_the_read_check_and_fails_when_it_is_red() {
+fn a_unit_gate_on_a_decider_path_tests_the_runtime_that_holds_the_read_check_and_fails_when_it_is_red(
+) {
     let f = unit_fake(&["deciders/hold/src/lib.rs"]);
     f.put_var("SPIRA_GATE_UNIT_MAX_CRATES", "1");
     let meta = metadata_json(&[
@@ -3615,7 +3619,9 @@ fn a_unit_gate_on_a_decider_path_tests_the_runtime_that_holds_the_read_check_and
     );
     assert_eq!(f.run(), FAIL, "{}", f.stderr());
     assert!(
-        f.cmds.borrow().iter().any(|c| c.contains("nextest") && c.contains("-p spira-runtime") && c.contains("-p spira-sim")),
+        f.cmds.borrow().iter().any(|c| c.contains("nextest")
+            && c.contains("-p spira-runtime")
+            && c.contains("-p spira-sim")),
         "{:?}",
         f.cmds.borrow()
     );
@@ -8421,8 +8427,61 @@ fn a_build_that_outlasts_the_deadline_still_reaches_a_verdict() {
 
 #[test_id(tdjsdvb)]
 #[test]
-fn tests_that_outlast_the_deadline_are_a_deadline_naming_the_test_phase() {
-    let f = unit_fake(&["gate/src/x.rs"]);
+fn tests_that_reach_the_deadline_answer_on_what_finished_and_name_the_crates_left_to_the_round() {
+    for mode in [GateMode::Unit, GateMode::Fences] {
+        let f = unit_fake(&["spira-config/src/lib.rs"]);
+        *f.mode.borrow_mut() = Ok(mode);
+        f.phase_secs.set(20);
+        f.build_script.set(Some((900, 60, 900)));
+        f.unit_runs.borrow_mut().insert(
+            (MERGE_SHA.into(), "test"),
+            (124, CUT_AFTER_QUEUE_PASSED.into()),
+        );
+        assert_eq!(f.run(), PASS, "{mode:?}: {}", f.stderr());
+        let m = f.stderr();
+        assert!(
+            m.contains("tests left to the round, 2 crates: queue:1.5s spira-config:0.0s"),
+            "{mode:?}: {m}"
+        );
+        assert!(
+            meter(&f).contains("left_to_round=\"2 crates: queue:1.5s spira-config:0.0s\""),
+            "{mode:?}: {}",
+            meter(&f)
+        );
+    }
+}
+
+#[test_id(t9ie7n3)]
+#[test]
+fn tests_that_reach_the_deadline_with_a_finished_test_red_are_red_naming_it() {
+    for mode in [GateMode::Unit, GateMode::Fences] {
+        let f = unit_fake(&["spira-config/src/lib.rs"]);
+        *f.mode.borrow_mut() = Ok(mode);
+        f.phase_secs.set(20);
+        f.build_script.set(Some((900, 60, 900)));
+        f.unit_runs.borrow_mut().insert(
+            (MERGE_SHA.into(), "test"),
+            (124, format!("{CUT_AFTER_QUEUE_PASSED}\n        FAIL [   0.500s] ( 2/9) queue::tests t::tbadbad")),
+        );
+        let rc = f.run();
+        assert_eq!(rc, FAIL, "{mode:?}: {}", f.stderr());
+        assert!(
+            f.verdict_line().contains("VERDICT=FAIL"),
+            "{mode:?}: {}",
+            f.verdict_line()
+        );
+        assert!(
+            f.stderr().contains("t::tbadbad"),
+            "{mode:?}: {}",
+            f.stderr()
+        );
+    }
+}
+
+#[test_id(tkx5w2h)]
+#[test]
+fn tests_cut_at_the_deadline_with_none_finished_are_still_a_deadline() {
+    let f = unit_fake(&["spira-config/src/lib.rs"]);
     f.phase_secs.set(20);
     f.build_script.set(Some((900, 60, 900)));
     f.unit_runs
@@ -8434,12 +8493,9 @@ fn tests_that_outlast_the_deadline_are_a_deadline_naming_the_test_phase() {
         "{}",
         f.verdict_line()
     );
-    assert!(
-        f.stderr().contains("phase `test` was running"),
-        "{}",
-        f.stderr()
-    );
 }
+
+const CUT_AFTER_QUEUE_PASSED: &str = "        PASS [   1.500s] ( 1/9) queue::tests t::tgoodgd";
 
 #[test_id(to1kmlx)]
 #[test]

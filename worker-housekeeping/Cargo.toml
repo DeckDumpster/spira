@@ -20,27 +20,43 @@ path = "src/main.rs"
 test = false
 
 [features]
-integration = ["testenv/integration", "deciders/integration", "spira-test-id/integration", "testkit/integration", "runtime/integration", "spira-config/integration", "ports/integration", "spira-otel/integration", "tasks-sweeps/integration", "runtime-host/integration", "hel/integration", "spira-pub/integration", "spira-store/integration", "store-view/integration", "task-kernel/integration"]
+integration = ["runtime-host/integration", "testenv/integration", "deciders/integration", "spira-test-id/integration", "testkit/integration", "runtime/integration", "spira-config/integration", "ports/integration", "spira-otel/integration", "hel/integration", "mail/integration", "spira-pub/integration", "spira-store/integration", "store-view/integration", "task-kernel/integration", "state-store-sqlite/integration", "tsd/integration", "install/integration", "reclaim/integration", "ctx-meter/integration", "release/integration", "system-paths/integration"]
 
 [dependencies]
+ctx-meter = { path = "../ctx-meter" }
 deciders = { path = "../deciders" }
 hel = { path = "../hel" }
+install = { path = "../install" }
+mail = { path = "../mail" }
+libc = "0.2"
 ports = { path = "../ports" }
+reclaim = { path = "../reclaim" }
 runtime = { path = "../runtime" }
+ring = "0.17"
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["preserve_order"] }
+sha2 = { version = "0.10", features = ["compress"] }
 spira-config = { path = "../spira-config" }
 spira-otel = { path = "../spira-otel" }
 spira-pub = { path = "../spira-pub" }
 spira-store = { path = "../spira-store" }
+state-store-sqlite = { path = "../state-store-sqlite" }
 store-view = { path = "../store-view" }
 task-kernel = { path = "../task-kernel" }
 runtime-host = { path = "../runtime-host" }
-tasks-sweeps = { path = "../tasks-sweeps" }
-
 testenv = { path = "../testenv" }
-libc = "0.2"
+tsd = { path = "../tsd" }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+inotify = { version = "0.11", default-features = false }
 
 [dev-dependencies]
+release = { path = "../release" }
+system-paths = { path = "../system-paths" }
 spira-test-id = { path = "../spira-test-id" }
 testkit = { path = "../testkit" }
+
+[[test]]
+name = "sweep_archive_stop"
+path = "tests/sweep_archive_stop.rs"
+required-features = ["integration"]

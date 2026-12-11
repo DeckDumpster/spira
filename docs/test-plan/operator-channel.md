@@ -123,7 +123,7 @@ The "file::case" entries use the mapper's case names. The cost column shows ci_s
 | 21 | none — RETIRED | — | mechanism deleted (sp-xsl8i); see UC-operator-channel-21 |
 | 22 | none — RETIRED | — | mechanism deleted (sp-xsl8i); see UC-operator-channel-22 |
 | 23 | none — RETIRED | — | mechanism deleted (sp-xsl8i); see UC-operator-channel-23 |
-| 24 | test-sentinel.sh (3 cases) | T3, 5 s; misnamed | **MERGE-INTO test-verdict-flow.sh** (same testdb). Rename the section "land_escalate". Set `SPIRA_LAND_ESCALATE_EVERY=0` explicitly |
+| 24 | test-sentinel.sh (3 cases) | T3, 5 s; misnamed | **MERGE-INTO test-verdict-flow.sh** (same testdb). Rename the section "land_escalate". |
 | 25 | test-skew-escalate.sh (all) | T2, 2 s | KEEP. Fix the header (still says SPIRA_NOTIFY/ask.sh) |
 | 26 | test-verify-asks.sh (all 9 groups) | T3, 31 s (6 reset/seed cycles) | **DEMOTE-TO-T1** for the sweep classification (stub `cockpit_beads` rows). Keep 1 real `--apply` close at T3 on a single seed |
 | 27 | test-watchd-tail.sh (all 12) | T3-ish, 60 s (≈17 s fixed sleeps + 8 s polls) | KEEP at T2, but **replace fixed sleeps with polling** on `tailers`/output. Relax the ≤3 s wall-clock assert to "refused before the next event" |

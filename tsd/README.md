@@ -27,7 +27,6 @@ Exit 0 on success, 2 with `tsd-write: <reason>` on stderr otherwise.
 |---|---|
 | `where [h]` | JSON: work in progress and dwell per bead stage now. |
 | `rework [h]` | JSON: reopens against beads landed, overall and by reason. |
-| `sentinel [h]` | JSON: pass wall time (p50, p90) and the three slowest phases. |
 | `time [h]` | JSON: seconds in dwarf sessions, gate runs, batch rounds and empty slots. |
 | `bead ID` | JSON: one bead's timeline of stage moves, dwarf sessions and gate runs. |
 | `baseline F FIELD h` | JSON: average of a field and the row count. |

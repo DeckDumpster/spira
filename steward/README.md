@@ -70,6 +70,13 @@ that screen and a sibling were captured at the tip. A tip with no verdict by `SP
 on `watch/steward-change/<item>`. An express item, or a break-glass landing, is never held: its pass is
 filed once it has landed. Neither path rebases a selected tip while it still merges.
 
+## Overruled returns
+
+Every return is a fact: `steward-verdict` on a submitted tip, `steward-draft-return` on the request or item
+whose draft it declined, each beginning with the tip or the draft's digest; a `steward-overrule` fact beginning with the same word overrules it. The `steward-overruled` decider holds `watch/steward-overruled/<product>`
+while more than one in ten of a product's returns of the last 30 days is overruled, once it has 10. The
+"Product stewards" Grafana row charts the passes, overrules, pass minutes, captures and mechanism answers.
+
 ## machinery
 
 `steward machinery <tables|topics|tasks|verbs|keys> [--checkout <dir>] [--lc-socket <path>] [--runtime-socket <path>] [--sub-dir <dir>]`

@@ -412,34 +412,47 @@ fn pause_until(path: &Path, now: i64, own: Option<&Path>) -> Option<i64> {
     (at > now).then_some(at)
 }
 
-/// Some(detail) while the capacity pause of the account `rune`'s sessions sign in on runs, given the
-/// rune's own directories (none: the default sign-in's). Read-only (DESIGN.md §2.3). Each directory has its
+/// When the capacity pause of the account `rune`'s sessions sign in on ends, given the rune's own
+/// directories (none: the default sign-in's). Read-only (DESIGN.md §2.3). Each directory has its
 /// own pause file, `<default>.d/<rune>@<key>`; the rune is paused only when every one is.
-fn capacity_in(cfg: &Config, now: i64, rune: &str, own: &[PathBuf]) -> Option<String> {
+fn capacity_end(cfg: &Config, now: i64, rune: &str, own: &[PathBuf]) -> Option<i64> {
     let default = cfg.capacity_pause_path()?;
-    let at = if own.is_empty() {
-        pause_until(&default, now, None)?
-    } else {
-        let ends: Vec<Option<i64>> = own
-            .iter()
-            .map(|d| {
-                pause_until(
-                    &spira_config::claude_usage::pause_file(&default, rune, d),
-                    now,
-                    Some(d),
-                )
-            })
-            .collect();
-        ends.into_iter()
-            .collect::<Option<Vec<i64>>>()?
-            .into_iter()
-            .min()?
-    };
-    Some(format!(
-        "the account is out for another {}s (until {})",
-        at - now,
-        crate::timefmt::local_hhmm(at)
-    ))
+    if own.is_empty() {
+        return pause_until(&default, now, None);
+    }
+    let ends: Vec<Option<i64>> = own
+        .iter()
+        .map(|d| {
+            pause_until(
+                &spira_config::claude_usage::pause_file(&default, rune, d),
+                now,
+                Some(d),
+            )
+        })
+        .collect();
+    ends.into_iter()
+        .collect::<Option<Vec<i64>>>()?
+        .into_iter()
+        .min()
+}
+
+/// When the pause that starves a partition ends: the earliest end among its runes, which are all
+/// paused. A partition naming no rune is read on the default sign-in.
+pub fn partition_capacity_end(
+    cfg: &Config,
+    now: i64,
+    runes: &[String],
+    own: &dyn Fn(&str) -> Vec<PathBuf>,
+) -> Option<i64> {
+    if runes.is_empty() {
+        return capacity_end(cfg, now, "", &[]);
+    }
+    runes
+        .iter()
+        .map(|r| capacity_end(cfg, now, r, &own(r)))
+        .collect::<Option<Vec<i64>>>()?
+        .into_iter()
+        .min()
 }
 
 /// The pause that starves a partition: every one of its runes is out of capacity on its own
@@ -450,18 +463,12 @@ pub fn partition_capacity(
     runes: &[String],
     own: &dyn Fn(&str) -> Vec<PathBuf>,
 ) -> Option<String> {
-    if runes.is_empty() {
-        return capacity_in(cfg, now, "", &[]);
-    }
-    let paused: Vec<Option<String>> = runes
-        .iter()
-        .map(|r| capacity_in(cfg, now, r, &own(r)))
-        .collect();
-    paused
-        .iter()
-        .all(Option::is_some)
-        .then(|| paused.into_iter().flatten().next())
-        .flatten()
+    let at = partition_capacity_end(cfg, now, runes, own)?;
+    Some(format!(
+        "the account is out for another {}s (until {})",
+        at - now,
+        crate::timefmt::local_hhmm(at)
+    ))
 }
 
 pub fn throttle(cfg: &Config) -> Throttle {

@@ -25,6 +25,7 @@ fn classified(strands: Vec<Strand>) -> Classified {
         unrostered_judged: true,
         snooze_end_s: None,
         diagnosis_lapse_s: None,
+        pause_end_s: None,
     }
 }
 
@@ -199,10 +200,17 @@ fn an_escalation_that_was_withheld_or_failed_is_asked_again_on_the_next_turn() {
             0
         );
         assert_eq!(
+            unmarked.next_wake_ms,
+            Some(ms(NOW_S + 1) + EVERY_MS),
+            "a refused escalation is asked again a cadence later"
+        );
+        assert_eq!(
             escalations(&woke(&c, &unmarked.carry, NOW_S + 120)).len(),
             1
         );
     }
+    let said = answer(&past, ESCALATE, escalated("mailed"), NOW_S + 1);
+    assert_eq!(said.next_wake_ms, None);
 }
 
 #[test_id(te0ev62)]
@@ -351,6 +359,43 @@ fn an_unescalated_episode_that_ends_has_its_case_closed_and_a_new_sighting_start
         back.carry.episodes["spira,plan:stuck:sp-b"].first,
         NOW_S + 240
     );
+}
+
+#[test_id(tgrcarm)]
+#[test]
+fn a_standing_unescalated_finding_arms_the_end_of_its_grace_and_no_interval() {
+    let c = classified(vec![strand("spira,plan", "stuck", "sp-g", Disposition::Escalate)]);
+    let seen = woke(&c, &State::default(), NOW_S);
+    assert_eq!(seen.next_wake_ms, Some(ms(NOW_S + GRACE_S)));
+    let later = woke(&c, &seen.carry, NOW_S + 300);
+    assert_eq!(later.next_wake_ms, Some(ms(NOW_S + GRACE_S)));
+}
+
+#[test_id(tpsearm)]
+#[test]
+fn a_standing_finding_arms_a_pause_end_that_comes_before_its_grace_end() {
+    let mut c = classified(vec![strand("spira,plan", "stuck", "sp-p", Disposition::Escalate)]);
+    c.pause_end_s = Some(NOW_S + 60);
+    assert_eq!(
+        woke(&c, &State::default(), NOW_S).next_wake_ms,
+        Some(ms(NOW_S + 60))
+    );
+}
+
+#[test_id(tnonmar)]
+#[test]
+fn a_finding_that_names_no_time_arms_nothing() {
+    let c = classified(vec![strand(
+        "spira,plan",
+        "stale-blocked",
+        "sp-n",
+        Disposition::Act,
+    )]);
+    let acted = woke(&c, &State::default(), NOW_S);
+    assert_eq!(acted.next_wake_ms, None, "the fix ran: nothing names a time");
+    let escalated = woke(&c, &acted.carry, NOW_S + 120);
+    assert_eq!(escalations(&escalated).len(), 1);
+    assert_eq!(escalated.next_wake_ms, None);
 }
 
 #[test_id(tclhklv)]

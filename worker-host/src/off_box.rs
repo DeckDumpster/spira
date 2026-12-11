@@ -3,11 +3,11 @@
 
 use std::path::Path;
 
+use deciders::lc_ship::{LastDrain, LAST_DRAIN};
 use deciders::watch_off_box::{Shipped, DIR_KEY, URL_KEY};
 use spira_config::process::cfg;
 use state_store_sqlite::durability::revlog::{REVLOG, SNAPSHOT};
 use state_store_sqlite::durability::ship;
-use tasks_sweeps::lc_ship::{LastDrain, LAST_DRAIN};
 
 fn mtime_ms(path: &Path) -> Result<u64, String> {
     let t = std::fs::metadata(path)
@@ -69,7 +69,7 @@ mod tests {
     fn the_deciders_copy_of_the_shippers_cycle_is_the_shippers_own() {
         for (max_age, ship_s) in [(0, 0), (60, 30), (3_600, 30), (3_600, 1_200), (u64::MAX, 7)] {
             let stage_s = ship::stage_every_ms(ship_s, max_age) / 1_000;
-            let theirs = tasks_sweeps::lc_ship::PUT_DEADLINE
+            let theirs = deciders::lc_ship::PUT_DEADLINE
                 .as_secs()
                 .saturating_add(stage_s)
                 .saturating_add(ship_s.saturating_mul(2));
@@ -81,7 +81,7 @@ mod tests {
         }
         assert_eq!(
             deciders::watch_off_box::PUT_DEADLINE_S,
-            tasks_sweeps::lc_ship::PUT_DEADLINE.as_secs()
+            deciders::lc_ship::PUT_DEADLINE.as_secs()
         );
     }
 

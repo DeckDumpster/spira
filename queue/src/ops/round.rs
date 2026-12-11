@@ -612,6 +612,12 @@ fn pass_start(w: &World, batch: &str, repo: Option<&str>, resume: bool) -> i32 {
 }
 
 fn suites_started_verb(w: &World, batch: &str, repo: Option<&str>) -> i32 {
+    if w.lc.batch_state(batch).is_some_and(|(s, _)| s == "STAGED") {
+        w.out(format!(
+            "queue round suites-started: {batch} is staged and has no lifecycle pass; nothing recorded"
+        ));
+        return OK;
+    }
     pass_verb(w, "round suites-started", batch, repo, |_, _| {
         suites_started(w, batch, true)
     })
@@ -650,7 +656,10 @@ fn reask_verb(w: &World, batch: &str, repo: Option<&str>, suite: &str) -> i32 {
     }
     pass_verb(w, "round reask", batch, repo, |c, kv| {
         let Some((pass, _)) = w.lc.batch_pass(batch) else {
-            return Err((FAIL, format!("spira-lc cannot say which pass {batch} is on")));
+            return Err((
+                FAIL,
+                format!("spira-lc cannot say which pass {batch} is on"),
+            ));
         };
         w.lc.mending_event(
             batch,
@@ -662,7 +671,10 @@ fn reask_verb(w: &World, batch: &str, repo: Option<&str>, suite: &str) -> i32 {
         let marker = mender_marker(&rounds_dir(c), batch, pass, suite);
         let retired = marker.with_file_name(format!(
             "{}.retired",
-            marker.file_name().map(|n| n.to_string_lossy()).unwrap_or_default()
+            marker
+                .file_name()
+                .map(|n| n.to_string_lossy())
+                .unwrap_or_default()
         ));
         for stale in [&marker, &retired] {
             let _ = fs::remove_file(stale);
@@ -6514,24 +6526,15 @@ fn land(w: &World, by: &str, batch: &str, repo: Option<&str>, token: Option<&str
     }
 }
 
-/// The head the landing log records for `batch`'s ROUND-LAND when it is on the landing ref: a
-/// land driven again after it ran (its outcome unread) is answered, not refused for a round that
-/// ended by landing.
+/// The sha the round's record says it landed at, when that is on the landing ref: a land driven
+/// again after it ran (its outcome unread) is answered, not refused for a round that ended by landing.
 fn landed_head(w: &World, c: &Ctx, path: &Path, batch: &str) -> Option<String> {
     if unrecorded_marker(c, batch).exists() {
         return None;
     }
-    let log = super::landing_log_text(&c.s.run)?;
-    let (repo, id) = (format!(" repo={} ", c.r.name), format!(" batch={batch} "));
-    let head = log
-        .lines()
-        .filter(|l| l.starts_with("QUEUE ROUND-LAND ") && l.contains(&repo) && l.contains(&id))
-        .filter_map(|l| l.split(" head=").nth(1)?.split(' ').next())
-        .next_back()?;
+    let head = w.lc.batch(&c.r.name, batch).ok()??.landed_sha()?;
     let base = c.r.landref.clone()?;
-    w.git
-        .is_ancestor(path, head, &base)
-        .then(|| head.to_string())
+    w.git.is_ancestor(path, &head, &base).then_some(head)
 }
 
 /// `Err` is a refusal that landed nothing; `Ok` is the exit of a land that ran.

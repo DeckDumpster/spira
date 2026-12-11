@@ -4,6 +4,7 @@
 //! the state the earlier release journaled.
 
 use std::collections::BTreeMap;
+use std::sync::atomic::{AtomicU8, Ordering};
 use std::sync::{Arc, Mutex};
 
 use decider::{Ask, Decider, Facts};
@@ -11,13 +12,13 @@ use deciders::incident_settle::{
     Decide, Detector, Landing, Look, Reading, Readings, CADENCE_KEY, FIXES, FIX_CONTENT, HOPS, INCIDENTS, LOG,
     NAME, OBSERVE, RELEASES_KEY,
 };
-use runtime::event::{EventKind, Registration};
+use runtime::event::{EventKind, Registration, TopicChanged, TOPIC_STREAM};
 use runtime::journal::{Journal, StateRow, Turn};
 use runtime::taskrig::TaskRig;
 use runtime_host::facts::{store_call, FETCH_BOUND, STORE_CALL};
 use testkit::lc_store::LcStore;
 
-use super::registration_with_row;
+use super::{declared_wake, registration_with_row, Pins};
 
 const DECLARATION: &str = include_str!("../task.toml");
 const ROW: &str = include_str!("../row.toml");
@@ -312,4 +313,96 @@ fn a_persisting_alarm_asks_the_served_store_for_a_note_and_a_label_it_has_the_ve
     let why = runtime::ports::task_scope::as_task(NAME, || store_call(&label_socket, FETCH_BOUND, &label))
         .expect_err("the served store has no content database");
     assert!(why.contains("no content writer"), "the label verb reaches the content writer: {why}");
+}
+
+const ABSENT: u8 = 0;
+const ARRIVED: u8 = 1;
+
+/// A rig with the row's declared wake, whose observe reads the fix on the base alone until `state`
+/// is `ARRIVED`, and then in force, with a detector quiet (or, in `firing`, still firing
+/// until then).
+fn woken_rig(state: &Arc<AtomicU8>, firing_until_arrived: bool) -> (TaskRig, Writes, Pins) {
+    let run = testkit::TempDir::new("incident-settle-wake");
+    let pins = Pins::of(&config(), run.path());
+    let (declared, reg) = registration_with_row::<Decide>(DECLARATION, ROW, &config());
+    let wake = declared_wake::<Decide>(&declared, &pins);
+    assert_eq!(wake.units, ["*"]);
+    let seen = state.clone();
+    let writes: Writes = Arc::default();
+    let kept = writes.clone();
+    let rig = TaskRig::new(1, reg.with_wake(wake))
+        .expect("the row boots")
+        .with_sweep()
+        .with_facts(Arc::new(Rows { asked: Arc::default() }))
+        .double(OBSERVE, move |input| {
+            let look: Look = serde_json::from_str(input).map_err(|e| e.to_string())?;
+            let here = seen.load(Ordering::SeqCst) == ARRIVED;
+            let incidents = look
+                .incidents
+                .iter()
+                .map(|i| Reading {
+                    id: i.id.clone(),
+                    landings: i
+                        .fixes
+                        .iter()
+                        .map(|_| if here || firing_until_arrived { Landing::InForce("abc123".into()) } else { Landing::OnBase("abc123".into()) })
+                        .collect(),
+                    detector: if firing_until_arrived && !here {
+                        Detector::Firing("u.service is failed".into())
+                    } else {
+                        Detector::Quiet
+                    },
+                    fired: "settle-fired:pin".into(),
+                    ..Reading::default()
+                })
+                .collect();
+            serde_json::to_string(&Readings { incidents }).map_err(|e| e.to_string())
+        })
+        .double(LOG, |_| Ok("logged".into()))
+        .double(STORE_CALL, move |input| {
+            kept.lock().unwrap().push(decider::store_argv(input).ok_or("no argv")?);
+            Ok(String::new())
+        });
+    (rig, writes, pins)
+}
+
+#[test_id(tr7k3pe)]
+#[test]
+fn a_fix_not_yet_in_force_waits_for_the_activation_and_the_changed_releases_directory_closes_the_incident() {
+    let state = Arc::new(AtomicU8::new(ABSENT));
+    let (mut rig, writes, _) = woken_rig(&state, false);
+    let (stream, tick) = boot();
+    rig.tick(stream, tick).expect("the tick runs");
+    assert_eq!(requested(&rig, OBSERVE), 1);
+    rig.advance(3_600_000).expect("an idle hour passes");
+    assert_eq!(requested(&rig, OBSERVE), 1, "no time re-looks at a fix not in force");
+    assert!(writes.lock().unwrap().is_empty());
+    state.store(ARRIVED, Ordering::SeqCst);
+    rig.deliver_files(&["pinned/releases/current"]).expect("the activation is heard");
+    rig.advance(120_000).expect("the gap passes");
+    assert_eq!(requested(&rig, OBSERVE), 2);
+    assert_eq!(
+        *writes.lock().unwrap(),
+        [["close", "sp-inc", "--reason-file", "-", "--actor", "incident"].map(String::from)]
+    );
+}
+
+#[test_id(t2m9xwc)]
+#[test]
+fn a_firing_detector_waits_for_the_end_of_its_unit_and_the_quiet_reading_after_it_closes_the_incident() {
+    let state = Arc::new(AtomicU8::new(ABSENT));
+    let (mut rig, writes, _) = woken_rig(&state, true);
+    let (stream, tick) = boot();
+    rig.tick(stream, tick).expect("the tick runs");
+    assert_eq!(requested(&rig, OBSERVE), 1);
+    let closes = |writes: &Writes| writes.lock().unwrap().iter().filter(|w| w[0] == "close").count();
+    rig.advance(3_600_000).expect("an idle hour passes");
+    assert_eq!(requested(&rig, OBSERVE), 1, "no time re-looks at a firing detector");
+    assert_eq!(closes(&writes), 0);
+    state.store(ARRIVED, Ordering::SeqCst);
+    let end = TopicChanged { topic: spira_pub::units::topic("u.service"), payload: "ended".into() };
+    rig.deliver(TOPIC_STREAM, end.kind()).expect("the end is heard");
+    rig.advance(120_000).expect("the gap passes");
+    assert_eq!(requested(&rig, OBSERVE), 2);
+    assert_eq!(closes(&writes), 1);
 }

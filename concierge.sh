@@ -478,6 +478,12 @@ start)
         exit 1
     fi
 
+    START_LOCK_WAIT="${CONCIERGE_START_LOCK_WAIT:-30}"
+    exec 9>"$SPIRA_RUN/concierge-start.lock"
+    flock -w "$START_LOCK_WAIT" 9 || {
+        echo "concierge: another start still held $SPIRA_RUN/concierge-start.lock after $START_LOCK_WAIT seconds" >&2
+        exit 1
+    }
     if $TM has-session -t "$SESSION" 2>/dev/null; then
         # remain-on-exit keeps the session after its client dies, so has-session alone cannot
         # tell a running concierge from a corpse; a dead pane is cleared and started below.
@@ -579,6 +585,7 @@ start)
     # write_launcher [resume-id] — the one place the launcher is composed, so the fresh retry
     # below cannot drift from the first launch in what it exports.
     write_launcher() {
+        local tmp="$LAUNCHER.$$"
         {
             printf '#!/usr/bin/env bash\n'
             printf 'export SPIRA_CONCIERGE=1\n'
@@ -597,8 +604,7 @@ start)
                 printf ' %q' "$OPENING_PROMPT"
             fi
             printf '\n'
-        } > "$LAUNCHER"
-        chmod +x "$LAUNCHER"
+        } > "$tmp" && chmod +x "$tmp" && mv -f "$tmp" "$LAUNCHER" || { rm -f "$tmp"; return 1; }
     }
     [ -n "$RESUME_ID" ] && [ -n "$OPENING_PROMPT" ] &&
         printf 'concierge: resuming %s — --opening-prompt-file ignored (used only if the session must start fresh)\n' "$RESUME_ID" >&2
@@ -624,7 +630,7 @@ start)
     systemd-run --user --collect --quiet --remain-after-exit "${UNIT_ENV[@]}" -- \
         tmux -L "$SOCKET" new-session -d -s "$SESSION" -c "$BRAIN" "$LAUNCHER" \
         ';' set-option -t "$SESSION" remain-on-exit on \
-        ';' set-hook -g pane-died "run-shell \"touch '$CLAUDE_EXITED'\""
+        ';' set-hook -g pane-died "run-shell \"touch '$CLAUDE_EXITED'\"" 9>&-
     dead_pane_output() {
         printf 'concierge: output from the dead pane:\n' >&2
         $TM capture-pane -t "$SESSION" -p -S - | grep -v '^[[:space:]]*$' >&2 || true
@@ -644,7 +650,7 @@ start)
         write_launcher
         systemd-run --user --collect --quiet --remain-after-exit "${UNIT_ENV[@]}" -- \
             tmux -L "$SOCKET" new-session -d -s "$SESSION" -c "$BRAIN" "$LAUNCHER" \
-            ';' set-option -t "$SESSION" remain-on-exit on
+            ';' set-option -t "$SESSION" remain-on-exit on 9>&-
         sleep 3
         _dead="$($TM list-panes -t "$SESSION" -F '#{pane_dead}' 2>/dev/null | head -1)"
         if $TM has-session -t "$SESSION" 2>/dev/null && [ "$_dead" != 1 ]; then

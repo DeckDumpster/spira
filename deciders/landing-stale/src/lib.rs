@@ -1,6 +1,6 @@
 //! LANDING STALE: landable work, no leg running and none completed within `SPIRA_LAND_STALE` is
-//! asked about once, and not again within `SPIRA_LAND_ESCALATE_EVERY`. The ask is refused by its
-//! runner while an open ask carries the subject.
+//! asked about once per stall. A stall ends when the landing unit next ends; a later stall is asked
+//! about again. The ask is refused by its runner while an open ask carries the subject.
 
 use decider::{Ask, Decider, Decision, Effect, Event, Input, Request, Values};
 use serde::{Deserialize, Serialize};
@@ -37,16 +37,18 @@ pub fn escalation(age_secs: u64, log_tail: &str) -> Escalation {
     }
 }
 
-/// When the last escalation was asked, epoch milliseconds.
+/// The end of the landing, in epoch seconds, that the stall last asked about was counted from.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Carry {
-    pub escalated_at_ms: Option<u64>,
+    pub escalated_stall_secs: Option<u64>,
 }
+
+/// The age is floored to a second each time it is read, so one end reads as a second either side.
+const SAME_END_SECS: u64 = 2;
 
 /// The limits of the escalation, as pinned.
 pub struct Config {
     pub stale_secs: u64,
-    pub escalate_every_secs: u64,
 }
 
 pub struct Decide {
@@ -72,7 +74,6 @@ impl Decider for Decide {
     fn configure(values: &Values) -> Result<Config, String> {
         Ok(Config {
             stale_secs: values.positive("SPIRA_LAND_STALE")?,
-            escalate_every_secs: values.positive("SPIRA_LAND_ESCALATE_EVERY")?,
         })
     }
 
@@ -103,28 +104,30 @@ impl Decider for Decide {
             return quiet(None);
         }
         let (now, cfg) = (input.now_ms, input.config);
-        let last = input.carried.escalated_at_ms;
-        let floor_secs = last.map_or(u64::MAX, |at| now.saturating_sub(at) / 1000);
-        if age > cfg.stale_secs && floor_secs >= cfg.escalate_every_secs {
-            let e = escalation(age, &seen.log_tail);
-            return Decision {
-                effects: vec![Effect::Request(Request {
-                    name: ASK.into(),
-                    key: format!("stale-landing:{}", now / 1000),
-                    input: serde_json::to_string(&e).unwrap_or_default(),
-                    deadline_ms: DEADLINE_MS,
-                })],
-                carry: Carry {
-                    escalated_at_ms: Some(now),
-                },
-                next_wake_ms: Some(now + cfg.escalate_every_secs * 1000),
-            };
+        if age <= cfg.stale_secs {
+            return quiet(Some(now + (cfg.stale_secs + 1 - age) * 1000));
         }
-        let at = match last {
-            Some(at) if age > cfg.stale_secs => at + cfg.escalate_every_secs * 1000,
-            _ => now + (cfg.stale_secs + 1).saturating_sub(age) * 1000,
-        };
-        quiet(Some(at).filter(|t| *t > now))
+        let ended = (now / 1000).saturating_sub(age);
+        if input
+            .carried
+            .escalated_stall_secs
+            .is_some_and(|at| at.abs_diff(ended) <= SAME_END_SECS)
+        {
+            return quiet(None);
+        }
+        let e = escalation(age, &seen.log_tail);
+        Decision {
+            effects: vec![Effect::Request(Request {
+                name: ASK.into(),
+                key: format!("stale-landing:{ended}"),
+                input: serde_json::to_string(&e).unwrap_or_default(),
+                deadline_ms: DEADLINE_MS,
+            })],
+            carry: Carry {
+                escalated_stall_secs: Some(ended),
+            },
+            next_wake_ms: None,
+        }
     }
 }
 
@@ -135,14 +138,13 @@ mod tests {
 
     const NOW_MS: u64 = 10_000_000;
     const STALE: u64 = 600;
-    const EVERY: u64 = 3_600;
+    const HOUR_MS: u64 = 3_600_000;
     const CERTIFIED: &str = r#"[{"bead_id":"sp-a","state":"CERTIFIED"}]"#;
     const NOTHING: &str = r#"[{"bead_id":"sp-a","state":"WORKING"}]"#;
 
     fn config() -> Config {
         Config {
             stale_secs: STALE,
-            escalate_every_secs: EVERY,
         }
     }
 
@@ -194,10 +196,10 @@ mod tests {
         let [(key, ask)] = &asks(&d)[..] else {
             panic!("{:?}", d.effects)
         };
-        assert_eq!(key, "stale-landing:10000");
+        assert_eq!(key, "stale-landing:9399");
         assert_eq!(*ask, escalation(601, "boom\n"));
         assert!(ask.subject.contains("601s") && ask.text.ends_with("boom\n"));
-        assert_eq!(d.carry.escalated_at_ms, Some(NOW_MS));
+        assert_eq!(d.carry.escalated_stall_secs, Some(9_399));
     }
 
     #[test_id(tvkqbb1)]
@@ -211,20 +213,24 @@ mod tests {
 
     #[test_id(t87dehc)]
     #[test]
-    fn it_is_not_repeated_within_the_floor_and_is_asked_again_once_it_ends() {
-        let seen = idle_for(9_000);
-        let within = Carry {
-            escalated_at_ms: Some(NOW_MS - (EVERY - 1) * 1000),
-        };
-        let d = turn_with(&seen, CERTIFIED, &within, NOW_MS);
-        assert!(asks(&d).is_empty(), "{:?}", d.effects);
-        assert_eq!(d.carry, within);
-        let due = Carry {
-            escalated_at_ms: Some(NOW_MS - EVERY * 1000),
-        };
-        let d = turn_with(&seen, CERTIFIED, &due, NOW_MS);
-        assert_eq!(asks(&d).len(), 1);
-        assert_eq!(d.carry.escalated_at_ms, Some(NOW_MS));
+    fn a_stall_is_asked_once_and_a_later_stall_is_asked_again() {
+        let first = turn(&idle_for(601));
+        assert_eq!(asks(&first).len(), 1);
+        let later = turn_with(&idle_for(601 + 3_600), CERTIFIED, &first.carry, NOW_MS + HOUR_MS);
+        assert!(asks(&later).is_empty(), "{:?}", later.effects);
+        assert_eq!(later.carry, first.carry);
+        let relanded = turn_with(&idle_for(601), CERTIFIED, &first.carry, NOW_MS + HOUR_MS);
+        assert_eq!(asks(&relanded).len(), 1);
+    }
+
+    #[test_id(t4gk2w9)]
+    #[test]
+    fn one_end_read_a_second_off_is_one_stall_and_an_end_beyond_the_tolerance_is_another() {
+        let first = turn(&idle_for(601));
+        let off_by_one = turn_with(&idle_for(601), CERTIFIED, &first.carry, NOW_MS + 1_000);
+        assert!(asks(&off_by_one).is_empty(), "{:?}", off_by_one.effects);
+        let off_by_three = turn_with(&idle_for(601), CERTIFIED, &first.carry, NOW_MS + 3_000);
+        assert_eq!(asks(&off_by_three).len(), 1);
     }
 
     #[test_id(t7yrr01)]
@@ -264,16 +270,13 @@ mod tests {
 
     #[test_id(t490n1s)]
     #[test]
-    fn the_next_wake_is_the_moment_the_leg_turns_stale_then_the_end_of_the_floor() {
+    fn the_only_wake_armed_is_the_moment_the_landing_turns_stale() {
         let d = turn(&idle_for(100));
         assert_eq!(d.next_wake_ms, Some(NOW_MS + (STALE + 1 - 100) * 1000));
-        let asked = Carry {
-            escalated_at_ms: Some(9_000_000),
-        };
-        let d = turn_with(&idle_for(700), CERTIFIED, &asked, NOW_MS);
-        assert_eq!(d.next_wake_ms, Some(9_000_000 + EVERY * 1000));
-        let d = turn(&idle_for(9_000));
-        assert_eq!(d.next_wake_ms, Some(NOW_MS + EVERY * 1000));
+        let asked = turn(&idle_for(700));
+        assert_eq!(asked.next_wake_ms, None);
+        let escalated = turn_with(&idle_for(9_000), CERTIFIED, &asked.carry, NOW_MS);
+        assert_eq!(escalated.next_wake_ms, None);
     }
 
     #[test_id(tu95wgq)]
@@ -288,9 +291,9 @@ mod tests {
             config: &config(),
         });
         assert!(down.effects.is_empty());
-        let why = Decide::configure(&Values::of([("SPIRA_LAND_STALE", "1800")]))
+        let why = Decide::configure(&Values::of([("SPIRA_LAND_STALE", "0")]))
             .err()
             .expect("refused");
-        assert!(why.contains("SPIRA_LAND_ESCALATE_EVERY"), "{why}");
+        assert!(why.contains("SPIRA_LAND_STALE"), "{why}");
     }
 }

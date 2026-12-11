@@ -39,6 +39,7 @@ kinds! {
     DOCTOR_PROBE = "__doctor_probe__",
     CHECK_WAIVED_DISABLED = "check-waived-disabled",
     REVIEW_SEEN = "review-seen",
+    STEWARD_DRAFT_RETURN = "steward-draft-return",
     STEWARD_VERDICT = "steward-verdict",
     STEWARD_PASS = "steward-pass",
     STEWARD_WANTED = "steward-wanted",

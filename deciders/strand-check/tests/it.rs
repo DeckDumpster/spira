@@ -3,7 +3,7 @@
 //! escalation however many reads follow.
 
 use deciders::strand_check::{
-    Classified, Disposition, Escalation, Raised, Strand, CLASSIFIED, ESCALATE, HOLD_MS, PROGRAM,
+    Classified, Disposition, Escalation, Raised, Strand, CLASSIFIED, ESCALATE, PROGRAM,
     RECORD,
 };
 use runtime::taskrig::TaskRig;
@@ -26,6 +26,7 @@ fn stuck() -> String {
         unrostered_judged: true,
         snooze_end_s: None,
         diagnosis_lapse_s: None,
+        pause_end_s: None,
     })
     .unwrap()
 }
@@ -60,16 +61,16 @@ fn a_row_classified_past_the_grace_raises_one_escalation() {
         escalations(&rig).is_empty(),
         "a row first seen waits out the grace"
     );
-    const { assert!(GRACE_S * 1000 < HOLD_MS) };
-    rig.advance(HOLD_MS).expect("the hold's re-read runs");
+    rig.advance(GRACE_S * 1000)
+        .expect("the re-read at the grace end runs");
     let raised = escalations(&rig);
     assert_eq!(raised.len(), 1, "{:?}", rig.requested());
     assert_eq!(
         (raised[0].id.as_str(), raised[0].title.as_str()),
         ("sp-x", "Spira: sp-x is stranded (stuck)")
     );
-    rig.advance(HOLD_MS).expect("the next re-read runs");
-    rig.advance(HOLD_MS).expect("the one after runs");
+    rig.advance(GRACE_S * 1000).expect("the next re-read runs");
+    rig.advance(GRACE_S * 1000).expect("the one after runs");
     assert_eq!(
         escalations(&rig).len(),
         1,

@@ -654,43 +654,6 @@ pub fn slots_samples(
     Ok((sample(&rows[1])?, sample(&rows[0])?))
 }
 
-/// The most recently observed sentinel pass's total wall time: every `sentinel-phase` row for
-/// the pass with the latest timestamp, summed — sentinel.sh's own `_phase` gives every second
-/// of a pass to exactly one CHECK row, so the sum over one `pass` id is that pass's wall time.
-/// Only rows within `window_secs` are read: a sentinel that has not run in that long is `Err`,
-/// not a stale pass read as healthy. Returned with the instant the pass leaves that window.
-pub fn sentinel_pass_wall_seconds(
-    endpoint: Option<&str>,
-    now: u64,
-    window_secs: u64,
-) -> Result<(u64, Option<u64>), String> {
-    let rows = held_rows().from(endpoint, "sentinel-phase", now.saturating_sub(window_secs))?;
-    if rows.is_empty() {
-        return Err(format!(
-            "sentinel-phase: no row since {}",
-            tsd::iso_utc(now.saturating_sub(window_secs))
-        ));
-    }
-    let wall = sentinel_wall(&rows)
-        .ok_or_else(|| "sentinel-phase: no row carries a pass id".to_string())?;
-    let newest = rows.iter().filter_map(tsd::query::ts_of).max();
-    Ok((wall, ages_out_next(now, newest, &[window_secs])))
-}
-
-pub fn sentinel_wall(rows: &[Value]) -> Option<u64> {
-    let latest = rows
-        .iter()
-        .filter_map(|r| Some((tsd::query::ts_of(r)?, tsd::query::text(r, "pass")?)))
-        .max_by_key(|(t, _)| *t)?
-        .1;
-    let total: f64 = rows
-        .iter()
-        .filter(|r| tsd::query::text(r, "pass") == Some(latest))
-        .filter_map(|r| tsd::query::num(r, "secs"))
-        .sum();
-    Some(total as u64)
-}
-
 /// Reopens (transitions to REWORK) and beads landed over `window_hours`, plus how many hours
 /// of `bead-stage` history exist at all — the caller holds the rework invariant report-only
 /// until that history passes 24h (design: "report-only for 24h, then alerting"), since a
@@ -1357,25 +1320,5 @@ mod held_rows_tests {
             [0, behind, behind],
             "the whole retention once, then only past the newest held"
         );
-    }
-
-    #[test_id(tez4htr)]
-    #[test]
-    fn a_second_sentinel_read_asks_only_past_the_newest_row_and_still_refuses_an_aged_out_window() {
-        let store = FakeStore::start();
-        push(&store, "sentinel-phase", NOW - 100, "p1");
-        assert_eq!(
-            sentinel_pass_wall_seconds(Some(store.addr()), NOW, 3_600),
-            Ok((5, Some(NOW - 100 + 3_601)))
-        );
-        assert_eq!(
-            sentinel_pass_wall_seconds(Some(store.addr()), NOW + 60, 3_600).map(|(wall, _)| wall),
-            Ok(5)
-        );
-        assert_eq!(
-            store.export_starts(),
-            [(NOW - 3_600) as i64, (NOW - 100 - LATE_ROW_SECS) as i64]
-        );
-        assert!(sentinel_pass_wall_seconds(Some(store.addr()), NOW + 7_200, 3_600).is_err());
     }
 }

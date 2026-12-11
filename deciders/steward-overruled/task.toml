@@ -1,0 +1,6 @@
+name = "steward-overruled"
+mode = "act"
+wakes = ["facts/"]
+reads = ["planning/"]
+effects = ["watch.publish"]
+keys = []

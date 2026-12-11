@@ -26,8 +26,6 @@ pub const RECORD: &str = "strand.record";
 pub const UNROSTERED: &str = "unrostered";
 /// The only kind with a mechanical fix: the store's cached blocked flag, recomputed.
 pub const STALE_BLOCKED: &str = "stale-blocked";
-/// How long a standing finding is held before it is read again.
-pub const HOLD_MS: u64 = 600_000;
 /// The least time between two reads: the sentinel pass's cadence, which strand ran in.
 pub const EVERY_MS: u64 = 120_000;
 const ACT_DEADLINE_MS: u64 = 30_000;
@@ -69,6 +67,9 @@ pub struct Classified {
     /// When the first diagnosis a stranded row waits on lapses, epoch seconds.
     #[serde(default)]
     pub diagnosis_lapse_s: Option<i64>,
+    /// When the first capacity pause that starves a partition ends, epoch seconds.
+    #[serde(default)]
+    pub pause_end_s: Option<i64>,
 }
 
 /// One episode: a row standing continuously since `first`, and when it was acted on and escalated
@@ -334,12 +335,21 @@ pub fn pass(c: &Classified, was: &State, now_ms: u64, grace_s: i64) -> Decision<
     }
     let owed = c.strands.iter().any(|r| r.disp != Disposition::Info)
         || next.alarms.keys().any(|k| !next.episodes.contains_key(k));
+    let secs = |s: i64| s.max(0) as u64 * 1000;
     let mut wake = vec![];
     if owed {
-        wake.push(now_ms + HOLD_MS);
-        wake.extend(c.diagnosis_lapse_s.map(|s| s.max(0) as u64 * 1000));
+        wake.extend(c.diagnosis_lapse_s.map(secs));
+        wake.extend(c.pause_end_s.map(secs));
     }
-    wake.extend(c.snooze_end_s.map(|s| s.max(0) as u64 * 1000));
+    wake.extend(c.snooze_end_s.map(secs));
+    wake.extend(
+        c.strands
+            .iter()
+            .filter(|r| r.disp == Disposition::Escalate && r.part != UNROSTERED)
+            .filter_map(|r| next.episodes.get(&r.key()))
+            .filter(|e| e.escalated == 0)
+            .map(|e| secs(e.first + grace_s)),
+    );
     recorded(was, &next, &mut effects, now_ms);
     Decision {
         effects,
@@ -374,6 +384,14 @@ fn raised(name: &str, input: &str, outcome: &Outcome) -> Option<(String, bool)> 
             Alarm::Clear { .. } => None,
         },
         _ => None,
+    }
+}
+
+/// Whether the answer to an escalation or an alarm says the ask must be made again.
+fn failed(name: &str, input: &str, outcome: &Outcome) -> bool {
+    match raised(name, input, outcome) {
+        Some((_, took)) => !took,
+        None => name == ALARM && !matches!(outcome, Outcome::Succeeded(_)),
     }
 }
 
@@ -458,7 +476,7 @@ impl Decider for Decide {
                 Decision {
                     effects,
                     carry: next,
-                    next_wake_ms: None,
+                    next_wake_ms: failed(&asked.name, &asked.input, outcome).then_some(input.now_ms + EVERY_MS),
                 }
             }
             (Event::Heard { .. }, _) => quiet(input.carried.clone(), None),

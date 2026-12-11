@@ -502,6 +502,7 @@ fn a_round_with_the_broker_stopped_ends_as_it_does_with_none() {
 #[test]
 fn a_land_that_waited_on_the_lock_while_another_lander_landed_the_round_answers_already_landed() {
     let t = round_world();
+    let store = t.lc.store.get_or_init(MemDoor::default);
     *t.scripts.round_vm.borrow_mut() = RunOut::default();
     *t.scripts.round_vm_results.borrow_mut() = vec![("test-a.sh".into(), "ok 3 1 fp p e 0".into())];
     assert_eq!(
@@ -514,15 +515,13 @@ fn a_land_that_waited_on_the_lock_while_another_lander_landed_the_round_answers_
     assert_eq!(t.run(&["round", "certify", &batch]), 0, "{}", t.err());
 
     let held = std::rc::Rc::new(std::cell::RefCell::new(Some(t.hold_lock())));
-    let (h, log, b) = (held.clone(), t.s().run.join("landing.log"), batch.clone());
+    let (h, b) = (held.clone(), batch.clone());
     let git: *const FGit = &t.git;
+    let store: *const MemDoor = store;
     *t.clock.on_sleep.borrow_mut() = Some(Box::new(move || {
-        let line = format!("QUEUE ROUND-LAND 1 repo=spira batch={b} by=other head=merged-tb members=sp-a:ta,sp-b:tb\n");
-        let mut all = fs::read_to_string(&log).unwrap_or_default();
-        all.push_str(&line);
-        fs::write(&log, all).unwrap();
         // SAFETY: the world outlives the verb that sleeps.
-        let git = unsafe { &*git };
+        let (git, store) = unsafe { (&*git, &*store) };
+        store.step_reason("spira", &b, "LANDED", None, Some("merged-tb"));
         git.set("refs/heads/local/main", "merged-tb");
         git.ancestor("merged-tb", "local/main");
         h.borrow_mut().take();
@@ -534,12 +533,6 @@ fn a_land_that_waited_on_the_lock_while_another_lander_landed_the_round_answers_
         "{}",
         t.out()
     );
-    let landed = t
-        .landing_log()
-        .lines()
-        .filter(|l| l.starts_with("QUEUE ROUND-LAND ") && l.contains(&format!(" batch={batch} ")))
-        .count();
-    assert_eq!(landed, 1, "{}", t.landing_log());
     assert!(
         !t.lc.has(&format!("land {batch}")),
         "{:?}",
@@ -547,46 +540,50 @@ fn a_land_that_waited_on_the_lock_while_another_lander_landed_the_round_answers_
     );
 }
 
-#[test_id(tftrst9)]
+#[test_id(tgs6psk)]
 #[test]
-fn a_land_that_waited_on_the_lock_finds_the_landing_in_a_rotated_log_file() {
+fn a_land_driven_again_answers_already_landed_from_the_store_with_an_empty_landing_log() {
     let t = round_world();
-    *t.scripts.round_vm.borrow_mut() = RunOut::default();
-    *t.scripts.round_vm_results.borrow_mut() = vec![("test-a.sh".into(), "ok 3 1 fp p e 0".into())];
-    assert_eq!(
-        t.run(&["round", "open", "--members", "sp-a:ta,sp-b"]),
-        0,
+    let store = t.lc.store.get_or_init(MemDoor::default);
+    store.put_round("spira", "r-done", "GREEN", &[("sp-a", "ta")], 10);
+    store.step_reason("spira", "r-done", "LANDED", None, Some("merged-tb"));
+    t.git.set("refs/heads/local/main", "merged-tb");
+    t.git.ancestor("merged-tb", "local/main");
+    assert!(!t.s().run.join("landing.log").exists());
+    assert_eq!(t.run(&["round", "land", "r-done"]), 0, "{}", t.err());
+    assert!(
+        t.out().contains("round r-done already landed at merged-tb"),
         "{}",
-        t.err()
+        t.out()
     );
-    let batch = batch_of(&t);
-    assert_eq!(t.run(&["round", "certify", &batch]), 0, "{}", t.err());
+    let writes =
+        t.lc.calls
+            .borrow()
+            .iter()
+            .filter(|c| c.starts_with("land ") || c.starts_with("event "))
+            .count();
+    assert_eq!(writes, 0, "{:?}", t.lc.calls.borrow());
+}
 
-    let held = std::rc::Rc::new(std::cell::RefCell::new(Some(t.hold_lock())));
-    let (h, log, b) = (held.clone(), t.s().run.join("landing.log.1"), batch.clone());
-    let git: *const FGit = &t.git;
-    *t.clock.on_sleep.borrow_mut() = Some(Box::new(move || {
-        let line = format!("QUEUE ROUND-LAND 1 repo=spira batch={b} by=other head=merged-tb members=sp-a:ta,sp-b:tb\n");
-        let mut all = fs::read_to_string(&log).unwrap_or_default();
-        all.push_str(&line);
-        fs::write(&log, all).unwrap();
-        // SAFETY: the world outlives the verb that sleeps.
-        let git = unsafe { &*git };
-        git.set("refs/heads/local/main", "merged-tb");
-        git.ancestor("merged-tb", "local/main");
-        h.borrow_mut().take();
-    }));
-    assert_eq!(t.run(&["round", "land", &batch]), 0, "{}", t.err());
+#[test_id(tfp99k3)]
+#[test]
+fn a_landing_log_line_does_not_answer_a_land_whose_store_record_is_not_landed() {
+    let t = round_world();
+    let store = t.lc.store.get_or_init(MemDoor::default);
+    store.put_round("spira", "r-live", "GREEN", &[("sp-a", "ta")], 10);
+    t.git.set("refs/heads/local/main", "merged-tb");
+    t.git.ancestor("merged-tb", "local/main");
+    fs::write(
+        t.s().run.join("landing.log"),
+        "QUEUE ROUND-LAND 1 repo=spira batch=r-live by=other head=merged-tb members=sp-a:ta\n",
+    )
+    .unwrap();
+    let (rc, e) = err_of(&t, || t.run(&["round", "land", "r-live"]));
+    assert!(!t.out().contains("already landed"), "{}{e}", t.out());
+    assert_eq!(rc, crate::ops::LAND_BASE_MOVED, "{e}");
     assert!(
-        t.out()
-            .contains(&format!("round {batch} already landed at merged-tb")),
-        "{}",
-        t.out()
-    );
-    assert!(
-        !t.lc.has(&format!("land {batch}")),
-        "{:?}",
-        t.lc.calls.borrow()
+        e.contains("round r-live was cut before local/main moved"),
+        "{e}"
     );
 }
 
@@ -1159,7 +1156,10 @@ fn regate_clears_a_gate_back_off_and_records_who_and_why_three_ways() {
 }
 
 fn certified_round() -> (T, String) {
-    let mut t = round_world();
+    certified_round_in(round_world())
+}
+
+fn certified_round_in(mut t: T) -> (T, String) {
     t.lib.s.home_repo = "spira".into();
     *t.scripts.round_vm.borrow_mut() = RunOut::default();
     *t.scripts.round_vm_results.borrow_mut() = vec![("test-a.sh".into(), "ok 3 1 fp p e 0".into())];
@@ -1171,7 +1171,11 @@ fn certified_round() -> (T, String) {
     );
     let batch = batch_of(&t);
     assert_eq!(t.run(&["round", "certify", &batch]), 0, "{}", t.err());
-    let wt = PathBuf::from(&kv_of(&t, "round")["worktree"]);
+    let wt = match t.lc.batch("spira", &batch) {
+        Ok(Some(rec)) => rec.kv.get("worktree").unwrap().to_string(),
+        _ => kv_of(&t, "round")["worktree"].clone(),
+    };
+    let wt = PathBuf::from(wt);
     fs::create_dir_all(wt.join("target/release")).unwrap();
     std::os::unix::fs::symlink(
         std::env::current_exe().unwrap(),
@@ -6756,6 +6760,25 @@ pub(super) fn staged_behind_green() -> (T, String, String) {
         t.err()
     );
     (t, n, "spira-staged".into())
+}
+
+#[test_id(tqdw709)]
+#[test]
+fn suites_started_on_a_staged_batch_sends_nothing_and_says_it_is_staged() {
+    let (t, _n, s) = staged_behind_green();
+    t.io.out.borrow_mut().clear();
+    assert_eq!(t.run(&["round", "suites-started", &s]), 0, "{}", t.err());
+    assert!(
+        !t.lc
+            .calls
+            .borrow()
+            .iter()
+            .any(|c| c.starts_with(&format!("event batch {s} "))),
+        "{:?}",
+        t.lc.calls.borrow()
+    );
+    let out = t.io.out.borrow().clone();
+    assert!(out.contains(&s) && out.contains("staged"), "{out}");
 }
 
 #[test_id(tvk6pky)]
@@ -12798,7 +12821,9 @@ fn a_round_cut_before_its_base_moved_refuses_land_as_base_moved() {
 #[test_id(tp18tq2)]
 #[test]
 fn land_driven_again_on_a_landed_round_answers_landed_instead_of_no_open_round() {
-    let (t, batch) = certified_round();
+    let t = round_world();
+    t.lc.store.get_or_init(MemDoor::default);
+    let (t, batch) = certified_round_in(t);
     assert_eq!(t.run(&["round", "land", &batch]), 0, "{}", t.err());
     t.git.ancestor("merged-tb", "local/main");
     let landed_calls =
@@ -12828,7 +12853,9 @@ fn land_driven_again_on_a_landed_round_answers_landed_instead_of_no_open_round()
 #[test_id(tfh9w4m)]
 #[test]
 fn land_driven_again_refuses_when_the_record_is_not_on_the_landing_ref_or_names_another_batch() {
-    let (t, batch) = certified_round();
+    let t = round_world();
+    t.lc.store.get_or_init(MemDoor::default);
+    let (t, batch) = certified_round_in(t);
     assert_eq!(t.run(&["round", "land", &batch]), 0, "{}", t.err());
     let (rc, e) = err_of(&t, || t.run(&["round", "land", &batch]));
     assert_eq!(rc, 1, "a head off the landing ref is not landed: {e}");

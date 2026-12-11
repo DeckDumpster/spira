@@ -5,7 +5,7 @@ that is running. It covers what grows without bound on a long-lived host: abando
 temp root, a build cache with no size limit, log files that units append to forever, and git object stores
 awaiting maintenance. Apart from capping a log, it only selects: it returns candidates and verdicts, and the
 caller does the removing. Its one caller is the scheduler's `sweep.reclaim` task
-(`tasks-sweeps/tasks/sweep.reclaim/`), which runs hourly and also while the world is halted, since
+(`deciders/sweep.reclaim/`), which runs hourly and also while the world is halted, since
 freeing disk needs no work loop.
 
 ## Interface
