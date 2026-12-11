@@ -22,6 +22,21 @@ pub const STATUTES: [&str; 2] = [
 /// test's landing-ref time for as long as the store holds it.
 pub const KEEP_DAYS_KEY: &str = "SPIRA_OTEL_KEEP_DAYS";
 
+/// Each test's time in the newest round that passed it, read from the log store at `url`, which
+/// keeps `days` days of records.
+pub fn read_landing(url: &str, days: &str) -> Result<BTreeMap<String, u64>, String> {
+    let secs = days
+        .trim()
+        .parse::<u64>()
+        .ok()
+        .and_then(|d| d.checked_mul(24 * 3600))
+        .filter(|s| *s > 0)
+        .ok_or_else(|| format!("{KEEP_DAYS_KEY} is not a positive number of days: {days:?}"))?;
+    spira_otel::vlogs::Logs::new(url)
+        .and_then(|l| l.landing_times(secs))
+        .map_err(|e| format!("the log store at {url:?}: {e}"))
+}
+
 /// One test the gate's run executed.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Row {
@@ -353,5 +368,76 @@ mod tests {
         assert!(late.contains("missed its"), "{late}");
         let absent = session(&dir.path().join("none"), Duration::from_secs(30)).unwrap_err();
         assert!(absent.contains("cannot launch"), "{absent}");
+    }
+
+    fn fake_round(window: u64, body: &str) -> spira_otel::vlogs::fake::FakeLogs {
+        use spira_otel::vlogs::fake::Script;
+        let fake = spira_otel::vlogs::fake::FakeLogs::start();
+        let script = |body: &str| Script {
+            status: 200,
+            body: body.into(),
+            hang: false,
+        };
+        fake.answer(
+            &spira_otel::testresult::newest_round_query(window),
+            script(r#"{"round":"b3","_time":"2026-12-10T06:05:34Z"}"#),
+        );
+        fake.answer("round:=\"b3\"", script(body));
+        fake
+    }
+
+    #[test_id(tj3m6ze)]
+    #[test]
+    fn the_landing_read_sends_the_same_queries_for_14_days_of_retention_and_for_365() {
+        let sent = |days: &str| {
+            let fake = fake_round(
+                3600,
+                r#"{"test_id":"tct5vdc","crate":"c","name":"n","newest":"{\"duration_ms\":\"2000\"}"}"#,
+            );
+            read_landing(&fake.url(), days).unwrap();
+            fake.queries()
+        };
+        assert_eq!(sent("14"), sent("365"));
+    }
+
+    #[test_id(tv8d1ka)]
+    #[test]
+    fn a_round_three_days_old_gives_its_times_and_a_test_it_did_not_pass_is_new() {
+        let fake = fake_round(
+            921_600,
+            r#"{"test_id":"tct5vdc","crate":"c","name":"n","newest":"{\"duration_ms\":\"2000\"}"}"#,
+        );
+        let landing = read_landing(&fake.url(), "14");
+        let rows = rows(&[STEP.to_string()], UNIT);
+        let text = input("sp-a", "abc", &rows, &landing);
+        assert!(text.contains("2.000s on the landing ref"), "{text}");
+        assert!(text.contains("0.250s in this run\tnew"), "{text}");
+    }
+
+    #[test_id(tz4k8vc)]
+    #[test]
+    fn a_log_store_that_refuses_the_newest_round_read_is_the_reads_error() {
+        let fake = spira_otel::vlogs::fake::FakeLogs::start();
+        fake.answer(
+            "limit 1",
+            spira_otel::vlogs::fake::Script {
+                status: 503,
+                body: "busy".into(),
+                hang: false,
+            },
+        );
+        let err = read_landing(&fake.url(), "14").unwrap_err();
+        assert!(
+            err.contains("the log store at") && err.contains("503"),
+            "{err}"
+        );
+    }
+
+    #[test_id(tr2h7pw)]
+    #[test]
+    fn a_newest_round_that_cannot_be_found_is_the_reads_error_naming_that() {
+        let fake = spira_otel::vlogs::fake::FakeLogs::start();
+        let err = read_landing(&fake.url(), "14").unwrap_err();
+        assert!(err.contains("no round shipped"), "{err}");
     }
 }
