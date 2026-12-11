@@ -515,6 +515,7 @@ pub fn stage_test(w: &World, by: &str, repo: Option<&str>) -> i32 {
             false,
             None,
             Some(&parent),
+            None,
         ),
         Err(e) => return unsnapshotted(w, &c, &batch, &head, &e),
     };

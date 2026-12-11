@@ -1,0 +1,192 @@
+//! A pass sent to a repository's named round executor, through `queue round certify`: its
+//! identifier and inputs are on the round's record before it is sent, and a certify that finds
+//! the pass again takes it up instead of judging it left open.
+
+use super::round::{batch_of, events_of, kv_of, round_world};
+use super::*;
+
+fn executor_world() -> (T, String) {
+    let t = round_world();
+    *t.scripts.executor.borrow_mut() = Some(ExecutorContext {
+        driver: "release=1;contract=c1".into(),
+        policy: "none".into(),
+    });
+    *t.lc.batch_view.borrow_mut() = Some(("OPEN".into(), 0, 0, String::new()));
+    *t.scripts.round_vm_results.borrow_mut() = vec![("test-a.sh".into(), "ok".into())];
+    assert_eq!(
+        t.run(&["round", "open", "--members", "sp-a:ta"]),
+        0,
+        "{}",
+        t.err()
+    );
+    let batch = batch_of(&t);
+    (t, batch)
+}
+
+fn left_open(t: &T) {
+    *t.lc.batch_view.borrow_mut() = Some(("CI_RUNNING".into(), 1, 1, "suites".into()));
+    t.scripts.pass_alive.set(false);
+}
+
+fn passes_named(t: &T) -> Vec<String> {
+    t.scripts
+        .calls
+        .borrow()
+        .iter()
+        .filter(|c| c.starts_with("round-vm "))
+        .filter_map(|c| c.split(" pass=").nth(1).map(str::to_string))
+        .collect()
+}
+
+#[test_id(tkehy1m)]
+#[test]
+fn the_pass_and_its_inputs_are_on_the_round_record_before_the_executor_is_asked() {
+    let (t, batch) = executor_world();
+    let seen = std::rc::Rc::new(std::cell::RefCell::new(String::new()));
+    let (record, at) = (t.qfile("round"), seen.clone());
+    *t.scripts.during_vm.borrow_mut() = Some(Box::new(move || {
+        *at.borrow_mut() = fs::read_to_string(&record).unwrap_or_default();
+    }));
+    assert_eq!(t.run(&["round", "certify", &batch]), 0, "{}", t.err());
+    let seen = seen.borrow();
+    for want in [
+        format!("exec-pass={batch}.p1"),
+        "exec-in.head=".to_string(),
+        "exec-in.base=".to_string(),
+        "exec-in.member.sp-a=ta".to_string(),
+        "exec-in.driver=release=1;contract=c1".to_string(),
+    ] {
+        assert!(seen.contains(&want), "{want}: {seen}");
+    }
+    assert_eq!(passes_named(&t), [format!("{batch}.p1")]);
+}
+
+#[test_id(tj26ub1)]
+#[test]
+fn a_repository_with_no_executor_is_sent_no_pass_identifier_and_records_none() {
+    let (t, batch) = executor_world();
+    *t.scripts.executor.borrow_mut() = None;
+    assert_eq!(t.run(&["round", "certify", &batch]), 0, "{}", t.err());
+    assert!(passes_named(&t).is_empty());
+    assert!(!kv_of(&t, "round").keys().any(|k| k.starts_with("exec-")));
+}
+
+#[test_id(t2nfadl)]
+#[test]
+fn an_unreachable_executor_is_no_verdict_charges_nobody_and_the_next_certify_asks_for_the_same_pass(
+) {
+    let (t, batch) = executor_world();
+    t.scripts.executor_down.set(true);
+    let rc = t.run(&["round", "certify", &batch]);
+    assert_eq!(rc, crate::ops::round::FAULT, "{}", t.err());
+    assert!(
+        !events_of(&t, &batch)
+            .iter()
+            .any(|e| e.contains("PassIncomplete") || e.contains("Verdict")),
+        "{:?}",
+        events_of(&t, &batch)
+    );
+    assert!(t.scripts.ended_passes.borrow().is_empty());
+    t.scripts.executor_down.set(false);
+    left_open(&t);
+    let started = events_of(&t, &batch).len();
+    assert_eq!(t.run(&["round", "certify", &batch]), 0, "{}", t.err());
+    assert_eq!(passes_named(&t), vec![format!("{batch}.p1"), format!("{batch}.p1")]);
+    let after = &events_of(&t, &batch)[started..];
+    assert!(
+        !after
+            .iter()
+            .any(|e| e.contains("PassIncomplete") || e.contains("PassStarted")),
+        "recovery records no incomplete pass and no new pass start: {after:?}"
+    );
+}
+
+#[test_id(tuumm7c)]
+#[test]
+fn a_changed_test_policy_keeps_the_earlier_pass_on_the_record_and_runs_a_new_one() {
+    let (t, batch) = executor_world();
+    t.scripts.executor_down.set(true);
+    t.run(&["round", "certify", &batch]);
+    t.scripts.executor_down.set(false);
+    left_open(&t);
+    assert_eq!(
+        t.run(&["round", "certify", &batch, "--place", "host"]),
+        0,
+        "{}",
+        t.err()
+    );
+    assert_eq!(
+        passes_named(&t),
+        [format!("{batch}.p1"), format!("{batch}.p2")]
+    );
+    let out = t.out();
+    assert!(
+        out.contains("host-only (false then, true now)")
+            && out.contains("its evidence is refused for this state"),
+        "{out}"
+    );
+    let rec = kv_of(&t, "round");
+    assert_eq!(rec.get("exec-pass"), Some(&format!("{batch}.p2")));
+    assert_eq!(
+        rec.get(&format!("exec-prior.{batch}.p1.host-only")),
+        Some(&"false".to_string())
+    );
+    assert_eq!(
+        *t.scripts.ended_passes.borrow(),
+        [format!("{batch}.p1 stop"), format!("{batch}.p2 ack")]
+    );
+}
+
+#[test_id(t0mzo41)]
+#[test]
+fn a_changed_driver_contract_names_the_driver_and_runs_a_new_pass() {
+    let (t, batch) = executor_world();
+    t.scripts.executor_down.set(true);
+    t.run(&["round", "certify", &batch]);
+    t.scripts.executor_down.set(false);
+    left_open(&t);
+    *t.scripts.executor.borrow_mut() = Some(ExecutorContext {
+        driver: "release=1;contract=c2".into(),
+        policy: "none".into(),
+    });
+    assert_eq!(t.run(&["round", "certify", &batch]), 0, "{}", t.err());
+    assert!(t.out().contains("driver (release=1;contract=c1 then"), "{}", t.out());
+    assert_eq!(passes_named(&t).len(), 2);
+}
+
+#[test_id(tanptoz)]
+#[test]
+fn a_judged_pass_is_acknowledged_after_its_verdict_and_an_open_one_is_not() {
+    let (t, batch) = executor_world();
+    assert_eq!(t.run(&["round", "certify", &batch]), 0, "{}", t.err());
+    assert_eq!(
+        *t.scripts.ended_passes.borrow(),
+        [format!("{batch}.p1 ack")]
+    );
+    assert_eq!(
+        kv_of(&t, "round").get("exec-state").map(String::as_str),
+        Some("acked")
+    );
+    let (t, batch) = executor_world();
+    t.scripts.executor_down.set(true);
+    t.run(&["round", "certify", &batch]);
+    assert!(t.scripts.ended_passes.borrow().is_empty());
+}
+
+#[test_id(t7jvmxz)]
+#[test]
+fn abandoning_a_round_stops_the_pass_it_has_on_the_executor() {
+    let (t, batch) = executor_world();
+    t.scripts.executor_down.set(true);
+    t.run(&["round", "certify", &batch]);
+    assert_eq!(
+        t.run(&["round", "abandon", &batch, "--reason", "no longer wanted"]),
+        0,
+        "{}",
+        t.err()
+    );
+    assert_eq!(
+        *t.scripts.ended_passes.borrow(),
+        [format!("{batch}.p1 stop")]
+    );
+}

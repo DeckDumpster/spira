@@ -480,6 +480,8 @@ pub trait Scripts {
     /// `deny_list` is the round's snapshot file, handed to round-vm as `--deny-list`.
     /// `host_only` pins the pass to this host (`--place host`): it never runs on a VM.
     /// `only` is `--only <step>`: set up, then run that one step whole and nothing else.
+    /// `pass` is `--pass-id`: the identifier of the pass on the repository's round executor, which
+    /// the round's record names so a later process can find the pass there.
     /// `lint_batch` is `--lint-batch`: the unlanded batch `tree` is stacked on, whose members the
     /// lint is told beside the round's.
     #[allow(clippy::too_many_arguments)]
@@ -495,6 +497,7 @@ pub trait Scripts {
         host_only: bool,
         only: Option<&str>,
         lint_batch: Option<&str>,
+        pass: Option<&str>,
     ) -> RunOut;
     /// `test-registry deny-list --at <at>`: the registry's deny-list snapshot, the text a round hands to every pass.
     fn deny_list(&self, at: u64) -> Result<String, String>;
@@ -518,7 +521,16 @@ pub trait Scripts {
         wall_secs: u64,
         handle: &Path,
         deny_list: &Path,
+        pass: Option<&str>,
     ) -> RunOut;
+    /// What a pass of `repo` sent to its named round executor is tied to besides the tree: the
+    /// round driver's release and build contract, and the controller-owned check policy in force.
+    /// None when `repo` names no executor, whose passes keep the places' own handling.
+    fn executor_context(&self, repo: &str) -> Option<ExecutorContext>;
+    /// `round-vm end-pass --repo <repo> --pass <pass> [--ack]`: the executor stops the pass
+    /// (unless `ack`) and releases what it kept for it; an executor that is unreachable is
+    /// asked again when it next answers.
+    fn end_executor_pass(&self, repo: &str, pass: &str, ack: bool) -> Result<(), String>;
     fn pass_alive(&self, pid: u32) -> bool;
     /// `rebase-stale <id> <repo>` for every id, bounded-parallel: (id, result) in input order.
     fn rebase_stale(&self, ids: &[String], repo: &str) -> Vec<(String, RunOut)>;
@@ -529,6 +541,13 @@ pub trait Scripts {
     fn prebuild_start(&self, repo: &str, head: &str, log: &Path) -> Result<(), String>;
     /// `bash <tree>/spira/boundary.sh sync`: regenerate the wiki page from the landed manifest.
     fn boundary_sync(&self, tree: &Path) -> RunOut;
+}
+
+/// What a pass on a round executor is tied to besides its tree.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ExecutorContext {
+    pub driver: String,
+    pub policy: String,
 }
 
 /// A finished child: its exit status (127 when it could not run), stdout and stderr.

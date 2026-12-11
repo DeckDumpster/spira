@@ -25,7 +25,7 @@ pub(super) fn round_world() -> T {
     t
 }
 
-fn kv_of(t: &T, name: &str) -> BTreeMap<String, String> {
+pub(super) fn kv_of(t: &T, name: &str) -> BTreeMap<String, String> {
     fs::read_to_string(t.qfile(name))
         .unwrap_or_default()
         .lines()
@@ -5246,7 +5246,7 @@ fn blocked_on_takes_precedence_when_a_member_is_also_stacked_on_the_ejected_one(
     assert!(!t.out().contains("stacked on sp-a"), "{}", t.out());
 }
 
-fn events_of(t: &T, batch: &str) -> Vec<String> {
+pub(super) fn events_of(t: &T, batch: &str) -> Vec<String> {
     let prefix = format!("event batch {batch} ");
     t.lc.calls
         .borrow()

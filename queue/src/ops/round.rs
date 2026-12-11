@@ -11,6 +11,7 @@ use std::path::{Path, PathBuf};
 use super::batch::lc_return;
 use super::helpers::report_refused_filing;
 use super::land::land_local_deferring;
+use super::round_exec::{self, Plan};
 use super::round_files;
 use super::round_rerun;
 use super::stage;
@@ -24,7 +25,7 @@ use crate::cli::{Carried, Round, Text};
 use crate::ident::bounded_text;
 use crate::lock::Guard;
 use crate::model::{parse_members, render_members, EjectCause, LandMode, Member};
-use crate::ports::{ImageCheck, NotFiled};
+use crate::ports::{ExecutorContext, ImageCheck, NotFiled};
 use crate::records::{self, one_line, write_atomic, Kv};
 use spira_config::results_retention::RoundsScope;
 use spira_config::scoped_stop;
@@ -3900,6 +3901,22 @@ fn no_output_pass(w: &World, label: &str, c: &Ctx, batch: &str, err: &str) -> i3
     VM_NO_OUTPUT
 }
 
+const EXECUTOR_UNAVAILABLE: &str = "runner.unavailable";
+
+fn executor_unavailable(results: &Path) -> bool {
+    results.join(EXECUTOR_UNAVAILABLE).exists()
+}
+
+/// The round executor could not be reached: no verdict, no member charged, and the pass is
+/// still open there under its identifier, which the next certify asks for again.
+fn unavailable_pass(w: &World, label: &str, c: &Ctx, batch: &str, pass: &str) -> i32 {
+    let why = format!(
+        "the round executor is unreachable; pass {pass} stays open there and the next certify asks for it again"
+    );
+    w.err(format!("queue {label}: {why}; the round is not judged"));
+    infra_pass(w, label, c, batch, &why)
+}
+
 const INFRA_KEY: &str = "infra-fault";
 
 /// A pass that never reached a suite or a CI entry (no VM, boot, checkout or image) holds no
@@ -4328,6 +4345,14 @@ fn refuse_ejected_in_tree(
 }
 
 #[allow(clippy::too_many_arguments)]
+/// The pass a certify sent to the repository's round executor: acknowledged once its verdict is
+/// on the record, never while the executor could not be reached.
+#[derive(Default)]
+struct Sent {
+    pass: Option<String>,
+    unavailable: bool,
+}
+
 fn certify_pass(
     w: &World,
     by: &str,
@@ -4341,13 +4366,107 @@ fn certify_pass(
     host_only: bool,
     over: &mut Option<Cut>,
 ) -> i32 {
+    let mut sent = Sent::default();
+    let rc = certify_pass_run(
+        w,
+        by,
+        label,
+        c,
+        path,
+        batch,
+        attest,
+        attested_ran,
+        rehead,
+        host_only,
+        over,
+        &mut sent,
+    );
+    if let Some(pass) = sent.pass.as_deref().filter(|_| !sent.unavailable) {
+        acknowledge_pass(w, label, c, batch, pass);
+    }
+    rc
+}
+
+/// Releases what the executor kept of `pass` once the round holds a verdict of it. A pass still
+/// open is left, so the next certify collects it again.
+fn acknowledge_pass(w: &World, label: &str, c: &Ctx, batch: &str, pass: &str) {
+    if phase_of(w, batch) == "certifying" {
+        return;
+    }
+    if let Err(e) = w.scripts.end_executor_pass(&c.r.name, pass, true) {
+        w.err(format!(
+            "queue {label}: pass {pass} of {batch} is judged but the executor was not told: {e}; it is released when the round next ends a pass"
+        ));
+        return;
+    }
+    let Ok(_g) = lock(w, label, c) else { return };
+    let Ok(mut kv) = load(w, label, c, batch) else {
+        return;
+    };
+    if round_exec::recorded_pass(&kv) == Some(pass) {
+        round_exec::acknowledged(&mut kv);
+        let _ = save(w, label, c, &kv);
+    }
+}
+
+/// What a certify finds the pass of a round on a named executor to be: the inputs it is tied to.
+fn executor_inputs(
+    w: &World,
+    c: &Ctx,
+    kv: &Kv,
+    batch: &str,
+    head: &str,
+    context: &ExecutorContext,
+    host_only: bool,
+    only: Option<&str>,
+    ci: Option<&gate::own::CiEntry>,
+) -> (round_exec::Inputs, String) {
+    let results = rounds_dir(c).join(format!("{batch}.results"));
+    let kept = ci
+        .is_none()
+        .then(|| fs::read_to_string(results.join(DENY_LIST)).ok())
+        .flatten();
+    let deny = kept
+        .or_else(|| w.scripts.deny_list(w.clock.now()).ok())
+        .unwrap_or_default();
+    let ci = ci.map(|e| (e.command.as_str(), e.image.as_deref().unwrap_or(""), e.workdir.as_str()));
+    let inputs = round_exec::Inputs::of(
+        kv.get("base").unwrap_or(""),
+        head,
+        &kv.members(),
+        context,
+        &round_exec::Selection {
+            host_only,
+            only,
+            deny_list: &deny,
+            ci,
+        },
+    );
+    (inputs, deny)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn certify_pass_run(
+    w: &World,
+    by: &str,
+    label: &str,
+    c: &Ctx,
+    path: &Path,
+    batch: &str,
+    attest: Option<&str>,
+    attested_ran: Option<usize>,
+    rehead: Option<&str>,
+    host_only: bool,
+    over: &mut Option<Cut>,
+    sent: &mut Sent,
+) -> i32 {
     let who = actor(w);
     if attest.is_some() && attested_ran.unwrap_or(0) == 0 {
         w.err(format!("queue {label}: --attest needs --ran <n> with n > 0 — nothing ran; a vacuous pass is not a certificate"));
         return FAIL;
     }
 
-    let (head, wt, run_id, pass, rerun, base) = {
+    let (head, wt, run_id, pass, rerun, base, exec) = {
         let _g = match lock(w, label, c) {
             Ok(g) => g,
             // A busy lock keeps its own exit (LOCK_BUSY), so a caller retries on the code.
@@ -4406,7 +4525,23 @@ fn certify_pass(
         // A round the lifecycle already holds GREEN was certified; what is missing (the
         // certificate, after a lost reply) is completed without running the pass again: a
         // verified result is never redone (law-a-lost-verified-result-is-data-loss; r-auto-22).
+        let context = attest
+            .is_none()
+            .then(|| w.scripts.executor_context(&c.r.name))
+            .flatten();
         if phase_of(w, batch) == "green" {
+            if let (Some(context), Some(_)) = (&context, round_exec::recorded_pass(&kv)) {
+                let ci = gate::own::declares_own_testenv(&wt)
+                    .then(|| gate::own::ci_entry(&wt))
+                    .flatten();
+                let (now, _) = executor_inputs(
+                    w, c, &kv, batch, &head, context, host_only, None, ci.as_ref(),
+                );
+                if let Some(why) = round_exec::stale_evidence(&kv, &now) {
+                    w.err(format!("queue {label}: {why} — refused"));
+                    return FAIL;
+                }
+            }
             if save(w, label, c, &kv).is_err() {
                 return FAIL;
             }
@@ -4435,7 +4570,18 @@ fn certify_pass(
             .ok()
             .and_then(|t| t.trim().parse::<u32>().ok())
             .is_some_and(|p| w.scripts.pass_alive(p));
-        if phase_of(w, batch) == "certifying" && !live {
+        let ci_decl = (attest.is_none() && gate::own::declares_own_testenv(&wt))
+            .then(|| gate::own::ci_entry(&wt))
+            .flatten();
+        let exec_plan = context.as_ref().map(|context| {
+            let (inputs, deny) = executor_inputs(
+                w, c, &kv, batch, &head, context, host_only, None, ci_decl.as_ref(),
+            );
+            let open = phase_of(w, batch) == "certifying" && !live;
+            (round_exec::plan(&kv, batch, open, &inputs), deny)
+        });
+        let recovering = matches!(exec_plan, Some((Plan::Recover { .. }, _)));
+        if phase_of(w, batch) == "certifying" && !live && !recovering {
             let left = Verdict::Incomplete("the pass was left open: no run holds it");
             warn_unrecorded(
                 w,
@@ -4471,26 +4617,66 @@ fn certify_pass(
                     kv.get(PASS_TREES).unwrap_or("").split_whitespace().count(),
                 )
             });
-        kv.remove("red");
-        match head_tree {
-            Some(tree) => record_pass_tree(&mut kv, &tree),
-            None => w.err(format!("queue {label}: WARNING — the tree of this pass of {batch} could not be read; the round record does not name it")),
-        }
-        let ride = Ride::with(w, &kv);
-        let started = start_pass_with(w, batch, &head, false, &ride);
-        if let Err((rc, out)) = started {
-            w.err(format!(
-                "queue {label}: spira-lc refused to start the round {batch} (rc={rc}): {out}"
-            ));
-            return FAIL;
-        }
-        if ride.save_rest(w, label, c, &kv).is_err() {
-            return FAIL;
+        let trees = kv.get(PASS_TREES).unwrap_or("").split_whitespace().count();
+        let rerun = match &exec_plan {
+            Some((Plan::Recover { only, .. }, _)) => only.clone().map(|step| (step, trees)),
+            _ => rerun,
+        };
+        let mut exec = None;
+        if recovering {
+            if let Some((Plan::Recover { id, .. }, deny)) = exec_plan {
+                w.out(format!(
+                    "queue {label}: pass {id} of {batch} is on the round executor with these inputs; it is attached to or collected, not started again"
+                ));
+                exec = Some((id, None, Some(deny)));
+            }
+        } else {
+            kv.remove("red");
+            match head_tree {
+                Some(tree) => record_pass_tree(&mut kv, &tree),
+                None => w.err(format!("queue {label}: WARNING — the tree of this pass of {batch} could not be read; the round record does not name it")),
+            }
+            if let (Some(context), Some((Plan::Fresh { id, ends }, deny))) = (&context, exec_plan) {
+                let only = rerun.as_ref().map(|(step, _)| step.as_str());
+                let (inputs, _) = executor_inputs(
+                    w, c, &kv, batch, &head, context, host_only, only, ci_decl.as_ref(),
+                );
+                round_exec::record(&mut kv, &id, &inputs, ends.is_some());
+                exec = Some((id, ends, Some(deny)));
+            }
+            let ride = Ride::with(w, &kv);
+            let started = start_pass_with(w, batch, &head, false, &ride);
+            if let Err((rc, out)) = started {
+                w.err(format!(
+                    "queue {label}: spira-lc refused to start the round {batch} (rc={rc}): {out}"
+                ));
+                return FAIL;
+            }
+            if ride.save_rest(w, label, c, &kv).is_err() {
+                return FAIL;
+            }
         }
         mark_running(c, batch);
         let pass = w.lc.batch_pass(batch).map(|(n, _)| n);
         let base = kv.get("base").unwrap_or("").to_string();
-        (head, wt, run_id, pass, rerun, base)
+        (head, wt, run_id, pass, rerun, base, exec)
+    };
+    let (exec_pass, exec_deny) = match exec {
+        Some((id, ends, deny)) => {
+            if let Some(ended) = ends {
+                if let Some(why) = round_exec::refusal(&ended, &id) {
+                    w.out(format!("queue {label}: {why}"));
+                }
+                if ended.held {
+                    if let Err(e) = w.scripts.end_executor_pass(&c.r.name, &ended.id, false) {
+                        w.err(format!("queue {label}: pass {} could not be ended on the executor: {e}", ended.id));
+                    }
+                }
+            }
+            sent.pass = Some(id.clone());
+            (Some(id), deny)
+        }
+        None => (None, None),
     };
 
     let mut reds: Vec<String> = Vec::new();
@@ -4542,8 +4728,13 @@ fn certify_pass(
             c.s.round_wall_secs,
             &handle_of(c, batch),
             &deny_path,
+            exec_pass.as_deref(),
         );
         let _ = fs::remove_file(handle_of(c, batch));
+        if let Some(pass) = exec_pass.as_deref().filter(|_| executor_unavailable(&results)) {
+            sent.unavailable = true;
+            return unavailable_pass(w, label, c, batch, pass);
+        }
         let wall = w.clock.now().saturating_sub(began);
         ran = 1;
         timings = Timings {
@@ -4622,7 +4813,9 @@ fn certify_pass(
             &results,
             &spira_config::red_pass::dir(&rounds_dir(c), batch),
         );
-        let kept_deny = fs::read_to_string(results.join(DENY_LIST)).ok();
+        let kept_deny = fs::read_to_string(results.join(DENY_LIST))
+            .ok()
+            .or(exec_deny);
         let only_dir = rounds_dir(c).join(format!("{batch}.only"));
         if rerun.is_some() {
             let _ = fs::remove_dir_all(&only_dir);
@@ -4651,7 +4844,14 @@ fn certify_pass(
             host_only,
             rerun.as_ref().map(|(step, _)| step.as_str()),
             None,
+            exec_pass.as_deref(),
         );
+        let ran_in = if rerun.is_some() { &only_dir } else { &results };
+        if let Some(pass) = exec_pass.as_deref().filter(|_| executor_unavailable(ran_in)) {
+            sent.unavailable = true;
+            let _ = fs::remove_dir_all(&only_dir);
+            return unavailable_pass(w, label, c, batch, pass);
+        }
         let slot_holder = (out.rc == HOST_SLOT_HELD).then(|| {
             let dir = if rerun.is_some() { &only_dir } else { &results };
             fs::read_to_string(dir.join(HOST_SLOT_HOLDER_FILE))
@@ -5504,6 +5704,8 @@ fn eject(
             Ok(_) => {}
             Err(e) => unstopped = Some(e),
         }
+        end_kept_pass(w, label, &c, &kv);
+        round_exec::acknowledged(&mut kv);
     }
     retire_menders(w, &c, batch, &format!("{id} ejected"));
     if survivors.is_empty() {
@@ -6441,6 +6643,20 @@ fn name_surviving_driver(w: &World, label: &str, c: &Ctx, batch: &str) {
 }
 
 #[allow(clippy::too_many_arguments)]
+/// A pass the executor still keeps for a round that is ending, or whose pass is superseded:
+/// stopped there, with what it kept released. An executor that cannot be reached is asked again
+/// when it next answers.
+fn end_kept_pass(w: &World, label: &str, c: &Ctx, kv: &Kv) {
+    let Some(pass) = round_exec::recorded_pass(kv).filter(|_| round_exec::kept(kv)) else {
+        return;
+    };
+    if let Err(e) = w.scripts.end_executor_pass(&c.r.name, pass, false) {
+        w.err(format!(
+            "queue {label}: pass {pass} could not be ended on the executor: {e}"
+        ));
+    }
+}
+
 fn close_abandoned(
     w: &World,
     by: &str,
@@ -6513,6 +6729,7 @@ fn close_abandoned(
         }
         w.out(format!("queue {label}: {}: {state}", m.id));
     }
+    end_kept_pass(w, label, c, kv);
     retire_menders(w, c, batch, "round abandoned");
     drop_or_warn(w, label, c, batch, "abandoned");
     remove_unheld_tree(w, c, path, &worktree_of(kv), batch);
