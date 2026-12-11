@@ -930,14 +930,14 @@ impl TestDeadlines {
     }
 }
 
-/// The words the wrapper is probed with: what the config passes it ahead of a command, then a
-/// command that succeeds at once.
-pub fn wrapper_probe(deadline: (u64, u64)) -> Vec<String> {
-    vec![
-        deadline.0.to_string(),
-        deadline.1.to_string(),
-        "true".into(),
-    ]
+/// The words the wrapper is probed with: what the nextest `config` has it take ahead of a
+/// command, then a command that succeeds at once. `None` when the config names no wrapper.
+pub fn wrapper_probe(config: &str) -> Option<Vec<String>> {
+    let line = config.lines().find(|l| l.contains("command-line = "))?;
+    let line = line.split('"').nth(1)?;
+    let mut words: Vec<String> = line.split_whitespace().skip(1).map(String::from).collect();
+    words.push("true".into());
+    Some(words)
 }
 
 /// `cargo test <rest>` as the nextest run that ends a test at its deadline; any other command as it is.
@@ -1304,6 +1304,20 @@ mod tests {
 
     fn argv(words: &[&str]) -> Vec<String> {
         words.iter().map(|w| w.to_string()).collect()
+    }
+
+    #[test_id(tsfkk6j)]
+    #[test]
+    fn the_wrapper_is_probed_with_the_words_the_config_has_it_take() {
+        let d = TestDeadlines {
+            unit: (7, 3),
+            tests: (11, 4),
+        };
+        assert_eq!(
+            wrapper_probe(&d.config(true)),
+            Some(argv(&["7", "3", "true"]))
+        );
+        assert_eq!(wrapper_probe(&d.config(false)), None);
     }
 
     #[test_id(t9sqdp1)]
