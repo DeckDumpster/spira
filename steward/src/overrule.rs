@@ -736,7 +736,7 @@ mod tests {
     fn a_person_at_a_terminal_is_the_operator_and_an_agent_session_is_not() {
         assert!(at_own_terminal(true, &|_| false));
         assert!(!at_own_terminal(false, &|_| false));
-        for mark in ["CLAUDECODE", "SPIRA_RUNE", "SPIRA_CONCIERGE"] {
+        for mark in ["CLAUDECODE", "AI_AGENT"] {
             assert!(!at_own_terminal(true, &|k| k == mark), "{mark}");
         }
         let f = Fake {

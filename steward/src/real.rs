@@ -10,14 +10,7 @@ use std::io::IsTerminal;
 use std::path::{Path, PathBuf};
 
 /// Set by an agent session in the environment of what it runs.
-const SESSION_MARKS: [&str; 6] = [
-    "CLAUDECODE",
-    "AI_AGENT",
-    "SPIRA_RUNE",
-    "SPIRA_DWARF",
-    "SPIRA_CONCIERGE",
-    "SPIRA_WORK_BEAD_ID",
-];
+const SESSION_MARKS: [&str; 2] = ["CLAUDECODE", "AI_AGENT"];
 
 /// Whether a person is at their own terminal: no agent session's mark, and stdin a terminal.
 pub fn at_own_terminal(terminal: bool, set: &dyn Fn(&str) -> bool) -> bool {
@@ -199,7 +192,7 @@ impl overrule::Ports for Real {
     }
 
     fn session(&self) -> String {
-        ["BEADS_ACTOR", "SPIRA_RUNE", "USER"]
+        ["BEADS_ACTOR", "USER"]
             .iter()
             .find_map(|k| std::env::var(k).ok().filter(|v| !v.is_empty()))
             .unwrap_or_else(|| "unknown".into())
