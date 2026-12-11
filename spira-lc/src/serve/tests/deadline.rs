@@ -502,8 +502,11 @@ fn a_journal_call_cut_at_its_deadline_is_logged_with_its_subcommand_and_the_phas
     let _env = testkit::env(&[("SPIRA_SLOW_QUERY_LOG", Some(log.to_str().unwrap()))]);
     let (release, held) = std::sync::mpsc::channel::<()>();
     let held = Mutex::new(held);
+    let (opened, phase_open) = std::sync::mpsc::channel::<()>();
+    let opened = Mutex::new(opened);
     let work: super::Work = Arc::new(move |_| {
         let _waiting = state_store::phases::begin(state_store::phases::Phase::WriterWait);
+        let _ = opened.lock().unwrap_or_else(|e| e.into_inner()).send(());
         let _ = held.lock().unwrap_or_else(|e| e.into_inner()).recv();
         crate::callers::Answer::out(0, String::new())
     });
@@ -513,7 +516,11 @@ fn a_journal_call_cut_at_its_deadline_is_logged_with_its_subcommand_and_the_phas
         deadlines: fifty_ms(),
         task_reads: None,
     });
-    let got = send(&door, &["journal", "turn", "{}"], None);
+    let got = send_cut_after(&door, &["journal", "turn", "{}"], None, move || {
+        phase_open
+            .recv_timeout(Duration::from_secs(5)) // clock-safe: caps a wait for the worker's phase-open signal
+            .expect("the work opens its phase");
+    });
     assert_eq!(got, (2, "cannot tell: deadline".to_string()));
     assert_eq!(
         logged_fields(&log),
