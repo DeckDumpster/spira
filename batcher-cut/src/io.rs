@@ -5694,6 +5694,36 @@ pub fn flip_body(test: &str, round_branch: &str, red_output: Option<&Path>) -> S
     )
 }
 
+/// File the fix item for a test that went green on a same-tree rerun after its mender said no
+/// member reaches it; nothing is disabled.
+pub fn file_unreached_flip_bead(
+    env: &Env,
+    repo: &Repo,
+    test: &str,
+    round_branch: &str,
+    reading: &str,
+    red_output: Option<&Path>,
+) -> Result<String, String> {
+    let title = format!(
+        "{}: {test} was red in a batcher round and green on a rerun of the same tree — fix or delete it",
+        repo.name
+    );
+    let failing = red_output
+        .and_then(|d| spira_config::red_pass::failing_block(d, test))
+        .map(|b| format!("\n\nFailing lines of {test} in the red pass:\n{b}"))
+        .unwrap_or_default();
+    let body = format!(
+        "{test} was red on the round tree ({round_branch}); its mender found that no round member's change reaches it, and the round reran it once on the same tree, where it passed. The round went on as if the red had been green, and nothing was disabled.\n\n## The mender's reading\n\n{reading}\n\n## Build\n\nFind the nondeterminism in {test}, then fix or delete the test.{failing}\n"
+    );
+    gate::flip::file_fix_via(
+        &|c| crate::gitport::output(c),
+        &env.run.join("tmp"),
+        &repo.name,
+        &title,
+        &body,
+    )
+}
+
 pub use gate::flip::{parse_disabled_row, DisabledRow};
 
 /// `test-registry disable` of `test` for the registry's own hold, as the batcher.

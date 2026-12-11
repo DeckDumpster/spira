@@ -261,8 +261,8 @@ pub trait RoundOps {
     fn record_unreached(&mut self, _rerun: &UnreachedRerun) -> Result<(), String> {
         Ok(())
     }
-    /// The output of the pass that ran `red`, as its first run.
-    fn first_run_output(&self, _red: &str) -> String {
+    /// The failing output of `tests` (registry ids) in the pass that ran them red: their first run.
+    fn first_run_output(&mut self, _tests: &[String]) -> String {
         String::new()
     }
     /// Files one fix item for each test (registry id, the mender's reading) that went green on
@@ -850,7 +850,7 @@ fn rerun_unreached<R: RoundRunner, O: RoundOps>(
         suite: row.to_string(),
         reading: said.diagnosis.clone(),
         answer: answer.label(),
-        first_output: ops.first_run_output(&red.name),
+        first_output: ops.first_run_output(&ids),
         rerun_output: kept,
     };
     ops.record_unreached(&record)?;
@@ -1751,8 +1751,8 @@ mod tests {
             self.unreached.push(rerun.clone());
             Ok(())
         }
-        fn first_run_output(&self, red: &str) -> String {
-            format!("first-run-of-{red}")
+        fn first_run_output(&mut self, tests: &[String]) -> String {
+            format!("first-run-of-{}", tests.join(","))
         }
         fn file_unreached_flips(&mut self, flips: &[(String, String)]) -> Result<(), String> {
             self.filed
@@ -1915,7 +1915,7 @@ mod tests {
             let kept = &ops.unreached[0];
             assert_eq!(kept.answer, "green");
             assert_eq!(kept.reading, "no member reaches the failing test");
-            assert_eq!(kept.first_output, "first-run-of-integration-tests");
+            assert_eq!(kept.first_output, "first-run-of-test:t0aaaaa");
             assert_eq!(kept.rerun_output, "rerun-output");
             assert!(
                 ops.ejected.is_empty() && ops.disabled.is_empty(),
@@ -1939,7 +1939,7 @@ mod tests {
         assert_eq!(ops.asked_again.len(), 1);
         let again = &ops.asked_again[0];
         assert_eq!(again.answer, "red");
-        assert_eq!(again.first_output, "first-run-of-integration-tests");
+        assert_eq!(again.first_output, "first-run-of-test:t0aaaaa");
         assert_eq!(again.rerun_output, "rerun-output");
         assert_eq!(ops.gone(), ["m1"]);
         assert_eq!(landed(&end), ["m2", "m3"]);
