@@ -16,7 +16,6 @@ pub enum R {
     NoBinding,
     IdPrefix,
     SocketUnreachable,
-    RecordedUnfinished,
     StoreNotRunning,
     SubmitNoTip,
     SubmitTipArg,
@@ -70,7 +69,6 @@ impl R {
         R::NoBinding,
         R::IdPrefix,
         R::SocketUnreachable,
-        R::RecordedUnfinished,
         R::StoreNotRunning,
         R::SubmitNoTip,
         R::SubmitTipArg,
@@ -234,7 +232,6 @@ pub const GENERAL: Entry = Entry {
         Refusal { id: R::NoBinding, text: "cannot tell: SPIRA_WORK_BEAD_ID is not set — this environment is not bound to a bead", fix: "run inside the bead's session; exit 2 means nothing was done and a retry is safe" },
         Refusal { id: R::IdPrefix, text: "cannot tell: spira.id_prefix, the prefix of this installation's bead ids, cannot be used: {err}", fix: "nothing was done; report it in a note or to the operator, and retry once spira.id_prefix is set" },
         Refusal { id: R::SocketUnreachable, text: "cannot tell: {err}", fix: "nothing was recorded; retry. If it persists, leave a note with the evidence and exit non-zero" },
-        Refusal { id: R::RecordedUnfinished, text: "cannot tell: {err}", fix: "the request was recorded and may still be carried out; do not send it again. Leave a note with your tip and exit non-zero; the item keeps its branch" },
         Refusal { id: R::StoreNotRunning, text: "store not running: nothing was sent; waited {secs}s", fix: "nothing was recorded; run the same verb again" },
     ],
 };

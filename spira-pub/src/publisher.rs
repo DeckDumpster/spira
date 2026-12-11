@@ -288,6 +288,11 @@ impl Publisher {
         })
     }
 
+    /// The broker socket this publisher dials.
+    pub fn socket(&self) -> &std::path::Path {
+        &self.inner.socket
+    }
+
     /// Declares that this publisher lives as long as what it publishes, and says so on every
     /// later message. Call it before the first publish: a connection's last will is fixed
     /// when it is made.

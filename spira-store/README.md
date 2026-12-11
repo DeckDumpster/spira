@@ -106,7 +106,7 @@ these functions.
 | `cannot tell: the lifecycle service took the request but its reply was lost (…)` | The connection dropped, or the reply was malformed, after the request was sent. | For a write, do not assume it failed: read the state, or resend under the same request id. |
 | `cannot tell: deadline` (exit 2) | The server cut the call at its own deadline. | The client resends it itself, within the budget. |
 | `cannot tell: the lifecycle service socket (SPIRA_LC_SOCKET) does not resolve: …` | The configuration does not declare the key. | Fix the configuration. |
-| `cannot tell: request wr-N had not finished after 330s; …` | A recorded request is still queued or running. | `spira-lc work-request show wr-N`. |
+| `refused: request wr-N was recorded at … and did not start within 330s … will not be run` (exit 3, stderr) | The scheduler did not take the request before the caller stopped waiting; the store finishes it abandoned when it next offers it. | `work note` with the tip you meant to submit, then exit. |
 | `<bin> <argv> timed out after Ns` | Direct mode: the program ran past the deadline. | Retry; check the store. |
 | `list-asks: not an array` / `row without ask_id` | An unreadable list. It is an error, never an empty list. | Check the server's answer. |
 

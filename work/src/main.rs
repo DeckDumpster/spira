@@ -411,7 +411,7 @@ fn answered(send: Transport, req: &[String], wait: Duration) -> Result<(i32, Str
             return Ok(answer);
         }
         if began.elapsed() >= RECORD_WAIT {
-            return Err(Unsent::Recorded(record_timeout(id)));
+            return Err(Unsent::GaveUp(record_timeout(id, &out)));
         }
         std::thread::sleep(RECORD_POLL); // waits-on: the scheduler finishing the recorded request; cap RECORD_WAIT
     }
@@ -471,20 +471,16 @@ fn send_to(
 /// Why a request got no answer: no store answered the socket (nothing was sent), or anything else.
 #[derive(Debug)]
 enum Unsent {
-    NotRunning {
-        waited_secs: u64,
-        why: String,
-    },
+    NotRunning { waited_secs: u64, why: String },
     Other(String),
-    /// The request is recorded; only its answer is missing.
-    Recorded(String),
+    GaveUp(String),
 }
 
 impl std::fmt::Display for Unsent {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Unsent::NotRunning { why, .. } => f.write_str(why),
-            Unsent::Other(e) | Unsent::Recorded(e) => f.write_str(e),
+            Unsent::Other(e) | Unsent::GaveUp(e) => f.write_str(e),
         }
     }
 }
@@ -506,8 +502,11 @@ fn report_unsent(e: Unsent) -> i32 {
                 &[("secs", &waited_secs.to_string())]
             )
         ),
-        Unsent::Recorded(e) => eprintln!("{}", refusal(R::RecordedUnfinished, "", &[("err", &e)])),
         Unsent::Other(e) => eprintln!("{}", refusal(R::SocketUnreachable, "", &[("err", &e)])),
+        Unsent::GaveUp(text) => {
+            eprintln!("{text}");
+            return REFUSED;
+        }
     }
     CANNOT_TELL
 }
