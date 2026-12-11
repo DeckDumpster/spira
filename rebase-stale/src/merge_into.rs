@@ -220,6 +220,9 @@ pub fn unresolved_paths(files: &[ConflictFile]) -> String {
     }
 }
 
+/// The ref that keeps the tip a member's worktree was reset past.
+pub const SUPERSEDED_PREFIX: &str = "refs/spira/superseded/";
+
 /// Moves `refs/heads/spira/<id>` from `from` to `to` by compare-and-swap, once nobody holds the
 /// branch. A leftover worktree on it is brought along; a live, dirty or foreign holder refuses.
 pub fn move_branch(
@@ -230,21 +233,138 @@ pub fn move_branch(
     to: &str,
     status: &dyn Fn(&str) -> BeadStatus,
 ) -> Result<(), String> {
+    move_branch_past(repo, run, id, from, to, "", status)
+}
+
+/// [`move_branch`] for a branch whose member recorded `old_tip` (possibly abbreviated): a worktree
+/// that holds only that tip is brought to `to`, the tip kept at `refs/spira/superseded/<id>`.
+pub fn move_branch_past(
+    repo: &Git,
+    run: &Path,
+    id: &str,
+    from: &str,
+    to: &str,
+    old_tip: &str,
+    status: &dyn Fn(&str) -> BeadStatus,
+) -> Result<(), String> {
     let branch = format!("spira/{id}");
     let holder = classify_with(repo, &branch, id, run, status);
+    let mut superseded = None;
     match &holder {
         Holder::None | Holder::Leftover { .. } => {}
+        Holder::Dirty { path, .. } if !old_tip.is_empty() => {
+            match supersedable(repo, path, id, old_tip, to) {
+                Ok(full) => superseded = Some((path.clone(), full)),
+                Err(why) => {
+                    return Err(format!(
+                        "held: {branch} is {holder:?}; not reset to {to}: {why}"
+                    ))
+                }
+            }
+        }
         other => return Err(format!("held: {branch} is {other:?}")),
+    }
+    if let Some((_, full)) = &superseded {
+        if !repo.ok(["update-ref", &format!("{SUPERSEDED_PREFIX}{id}"), full]) {
+            return Err(format!(
+                "held: {branch} is {holder:?}; not reset to {to}: the old tip {full} could not be kept at {SUPERSEDED_PREFIX}{id}"
+            ));
+        }
     }
     if !repo.ok(["update-ref", &format!("refs/heads/{branch}"), to, from]) {
         return Err(format!(
             "{branch} moved from {from} while it was being resolved"
         ));
     }
-    if let Holder::Leftover { path } = holder {
-        let _ = Git::new(path, &repo.name, &repo.email).run(["reset", "-q", "--hard", "HEAD"]);
+    match (holder, superseded) {
+        (_, Some((path, _))) => {
+            let wt = Git::new(path, &repo.name, &repo.email);
+            let reset = wt.run(["reset", "-q", "--hard", to]);
+            if !reset.ok {
+                return Err(format!(
+                    "{branch} moved, but its worktree could not be reset to {to}: {}",
+                    reset.stderr.trim()
+                ));
+            }
+        }
+        (Holder::Leftover { path }, None) => {
+            let _ = Git::new(path, &repo.name, &repo.email).run(["reset", "-q", "--hard", "HEAD"]);
+        }
+        _ => {}
     }
     Ok(())
+}
+
+/// The full sha of `old_tip` when the worktree at `path` holds that commit and nothing else, and
+/// resetting it to `to` overwrites no ignored file; otherwise the condition that failed.
+fn supersedable(
+    repo: &Git,
+    path: &Path,
+    id: &str,
+    old_tip: &str,
+    to: &str,
+) -> Result<String, String> {
+    let wt = Git::new(path, &repo.name, &repo.email);
+    if wt.mid_rebase() || wt.mid_merge() {
+        return Err("a rebase or merge is in progress there".into());
+    }
+    let hex = (4..=40).contains(&old_tip.len()) && old_tip.bytes().all(|b| b.is_ascii_hexdigit());
+    let full = hex
+        .then(|| repo.rev(old_tip))
+        .flatten()
+        .filter(|f| f.len() == 40)
+        .ok_or_else(|| format!("the recorded old tip {old_tip:?} is not one commit"))?;
+    match wt.out(["symbolic-ref", "-q", "HEAD"]) {
+        Some(head) if head == format!("refs/heads/spira/{id}") => {}
+        Some(head) => return Err(format!("its HEAD is {head}, not spira/{id}")),
+        None if wt.rev("HEAD").as_deref() == Some(full.as_str()) => {}
+        None => return Err(format!("its HEAD is detached somewhere other than {full}")),
+    }
+    let status = wt
+        .out(["status", "--porcelain", "-z", "--ignored"])
+        .ok_or("its status cannot be read")?;
+    let entries: Vec<&str> = status.split('\0').collect();
+    if entries.iter().any(|e| e.starts_with("??")) {
+        return Err("it has untracked files".into());
+    }
+    if !wt.ok(["diff", "--quiet"]) {
+        return Err("its files differ from its index".into());
+    }
+    let index_tree = wt.out(["write-tree"]).ok_or("its index cannot be read")?;
+    if repo
+        .out(["rev-parse", &format!("{full}^{{tree}}")])
+        .as_deref()
+        != Some(index_tree.trim())
+    {
+        return Err(format!("its index is not the tree of {full}"));
+    }
+    for ignored in entries.iter().filter_map(|e| e.strip_prefix("!! ")) {
+        let tracked = repo.out(["ls-tree", "-r", "--name-only", to, "--", ignored]);
+        if tracked.is_none_or(|t| !t.trim().is_empty()) {
+            return Err(format!("the ignored {ignored} is tracked at {to}"));
+        }
+    }
+    Ok(full)
+}
+
+/// Deletes `refs/spira/superseded/<id>` of every item whose lifecycle row is terminal; the ids it
+/// deleted. An item whose row cannot be read keeps its ref.
+pub fn prune_superseded(repo: &Git, status: &dyn Fn(&str) -> BeadStatus) -> Vec<String> {
+    let listed = repo
+        .out(["for-each-ref", "--format=%(refname)", SUPERSEDED_PREFIX])
+        .unwrap_or_default();
+    let mut gone = vec![];
+    for name in listed.lines() {
+        let Some(id) = name.strip_prefix(SUPERSEDED_PREFIX) else {
+            continue;
+        };
+        let terminal =
+            matches!(status(id), BeadStatus::Known(s) if spira_store::lc_state::is_terminal(&s));
+        if terminal && repo.ok(["update-ref", "-d", name]) {
+            gone.push(id.to_string());
+        }
+    }
+    gone
 }
 
 #[cfg(test)]
@@ -508,6 +628,186 @@ mod tests {
         let w = Git::new(&wt, "t", "t@example.invalid");
         assert_eq!(w.porcelain().unwrap(), "");
         assert_eq!(w.rev("HEAD").unwrap(), later);
+    }
+
+    /// Moves `spira/sp-x` onto a commit that does not descend from its tip, as a judgement's rebase does.
+    fn rebase_elsewhere(g: &Git, tmp: &testkit::TempDir, onto: &str, text: &str) -> String {
+        let tip = g.rev("spira/sp-x").unwrap();
+        let dir = tmp.path().join("rebased");
+        assert!(
+            g.run([
+                "worktree".as_ref(),
+                "add".as_ref(),
+                "-q".as_ref(),
+                "--detach".as_ref(),
+                dir.as_os_str(),
+                onto.as_ref()
+            ])
+            .ok
+        );
+        let e = Git::new(&dir, "t", "t@example.invalid");
+        std::fs::write(dir.join("f.txt"), text).unwrap();
+        assert!(e.run(["commit", "-q", "-a", "-m", "rebased"]).ok);
+        let c = e.rev("HEAD").unwrap();
+        assert!(g.run(["update-ref", "refs/heads/spira/sp-x", &c, &tip]).ok);
+        c
+    }
+
+    /// A member's worktree still holding its certified tip after the judgement rebased its branch.
+    fn superseded_member(tmp: &testkit::TempDir) -> (Git, PathBuf, PathBuf, String, String) {
+        let (g, certified, onto) = repo_with(tmp, "a\n", "a\nm\n", "a\no\n", "f.txt");
+        let (run, wt) = leftover_on(tmp, &g, &certified);
+        let moved = rebase_elsewhere(&g, tmp, &onto, "a\no\nm\n");
+        (g, run, wt, certified, moved)
+    }
+
+    fn move_past(g: &Git, run: &Path, old: &str, to: &str) -> Result<(), String> {
+        let known = |_: &str| BeadStatus::Known("CERTIFIED".into());
+        move_branch_past(g, run, "sp-x", to, to, old, &known)
+    }
+
+    #[test_id(tn4r8ye)]
+    #[test]
+    fn a_worktree_holding_only_the_old_tip_is_brought_to_the_moved_head_and_the_tip_is_kept_by_a_ref(
+    ) {
+        let tmp = testkit::TempDir::new("merge-into-superseded");
+        let (g, run, wt, certified, moved) = superseded_member(&tmp);
+        let short = &certified[..12];
+        move_past(&g, &run, short, &moved).unwrap();
+        let w = Git::new(&wt, "t", "t@example.invalid");
+        assert_eq!(w.porcelain().unwrap(), "");
+        assert_eq!(w.rev("HEAD").unwrap(), moved);
+        assert_eq!(
+            std::fs::read_to_string(wt.join("f.txt")).unwrap(),
+            "a\no\nm\n"
+        );
+        assert_eq!(g.rev("refs/spira/superseded/sp-x").unwrap(), certified);
+    }
+
+    #[test_id(tq1w5hc)]
+    #[test]
+    fn a_worktree_with_more_than_the_old_tip_is_kept_and_the_error_names_the_condition() {
+        let hold_pid = |run: &Path, _: &Path| {
+            std::fs::write(run.join("hold-sp-x.pid"), std::process::id().to_string()).unwrap()
+        };
+        let untracked = |_: &Path, wt: &Path| std::fs::write(wt.join("new.txt"), "mine\n").unwrap();
+        let rebasing = |_: &Path, wt: &Path| {
+            let w = Git::new(wt, "t", "t@example.invalid");
+            std::fs::create_dir_all(w.git_path("rebase-merge").unwrap()).unwrap();
+        };
+        let edited = |_: &Path, wt: &Path| std::fs::write(wt.join("f.txt"), "precious\n").unwrap();
+        let cases: [(&str, &dyn Fn(&Path, &Path), &str); 4] = [
+            ("an untracked file", &untracked, "untracked"),
+            (
+                "a rebase in progress",
+                &rebasing,
+                "rebase or merge is in progress",
+            ),
+            ("a live holder", &hold_pid, "hold-sp-x.pid"),
+            ("an edit", &edited, "uncommitted changes"),
+        ];
+        for (what, spoil, named) in cases {
+            let tmp = testkit::TempDir::new("merge-into-superseded-kept");
+            let (g, run, wt, certified, moved) = superseded_member(&tmp);
+            spoil(&run, &wt);
+            let before = std::fs::read_to_string(wt.join("f.txt")).unwrap();
+            let err = move_past(&g, &run, &certified, &moved).unwrap_err();
+            assert!(err.contains(named), "{what}: {err}");
+            assert_eq!(
+                std::fs::read_to_string(wt.join("f.txt")).unwrap(),
+                before,
+                "{what}"
+            );
+            assert!(g.rev("refs/spira/superseded/sp-x").is_none(), "{what}");
+            assert!(wt.exists(), "{what}");
+        }
+    }
+
+    #[test_id(tj6s3pa)]
+    #[test]
+    fn an_old_tip_that_resolves_to_no_single_commit_keeps_the_worktree() {
+        let tmp = testkit::TempDir::new("merge-into-superseded-unresolved");
+        let (g, run, wt, _certified, moved) = superseded_member(&tmp);
+        for old in ["0123456789ab", "zz", "HEAD", "abc"] {
+            let err = move_past(&g, &run, old, &moved).unwrap_err();
+            assert!(err.contains("is not one commit"), "{old}: {err}");
+        }
+        assert_eq!(std::fs::read_to_string(wt.join("f.txt")).unwrap(), "a\nm\n");
+    }
+
+    #[test_id(tw2x9ld)]
+    #[test]
+    fn an_ignored_file_stays_through_the_reset_unless_the_moved_head_tracks_it() {
+        let tmp = testkit::TempDir::new("merge-into-superseded-ignored");
+        let (g, run, wt, certified, moved) = superseded_member(&tmp);
+        std::fs::write(g.git_path("info/exclude").unwrap(), "*.log\n").unwrap();
+        std::fs::write(wt.join("scratch.log"), "mine\n").unwrap();
+        move_past(&g, &run, &certified, &moved).unwrap();
+        assert_eq!(
+            std::fs::read_to_string(wt.join("scratch.log")).unwrap(),
+            "mine\n"
+        );
+        assert_eq!(
+            Git::new(&wt, "t", "t@example.invalid").rev("HEAD").unwrap(),
+            moved
+        );
+
+        let tmp = testkit::TempDir::new("merge-into-superseded-ignored-tracked");
+        let (g, run, wt, certified, _moved) = superseded_member(&tmp);
+        std::fs::write(g.git_path("info/exclude").unwrap(), "*.log\n").unwrap();
+        std::fs::write(wt.join("scratch.log"), "mine\n").unwrap();
+        let dir = tmp.path().join("tracks");
+        let onto = g.rev("main").unwrap();
+        assert!(
+            g.run([
+                "worktree".as_ref(),
+                "add".as_ref(),
+                "-q".as_ref(),
+                "--detach".as_ref(),
+                dir.as_os_str(),
+                onto.as_ref()
+            ])
+            .ok
+        );
+        let e = Git::new(&dir, "t", "t@example.invalid");
+        std::fs::write(dir.join("scratch.log"), "theirs\n").unwrap();
+        assert!(e.run(["add", "-f", "scratch.log"]).ok);
+        assert!(e.run(["commit", "-q", "-m", "tracks it"]).ok);
+        let head = e.rev("HEAD").unwrap();
+        let from = g.rev("spira/sp-x").unwrap();
+        assert!(
+            g.run(["update-ref", "refs/heads/spira/sp-x", &head, &from])
+                .ok
+        );
+        let err = move_past(&g, &run, &certified, &head).unwrap_err();
+        assert!(
+            err.contains("ignored") && err.contains("scratch.log"),
+            "{err}"
+        );
+        assert_eq!(
+            std::fs::read_to_string(wt.join("scratch.log")).unwrap(),
+            "mine\n"
+        );
+    }
+
+    #[test_id(tp5c7gk)]
+    #[test]
+    fn a_superseded_ref_is_deleted_once_its_item_is_terminal_and_kept_while_it_is_not_or_unreadable(
+    ) {
+        let tmp = testkit::TempDir::new("merge-into-superseded-prune");
+        let (g, run, _wt, certified, moved) = superseded_member(&tmp);
+        move_past(&g, &run, &certified, &moved).unwrap();
+        let name = "refs/spira/superseded/sp-x";
+        for kept in [
+            BeadStatus::Known("SUBMITTED".into()),
+            BeadStatus::Unreachable,
+        ] {
+            assert!(prune_superseded(&g, &|_: &str| kept.clone()).is_empty());
+            assert_eq!(g.rev(name).unwrap(), certified);
+        }
+        let landed = |_: &str| BeadStatus::Known("LANDED".into());
+        assert_eq!(prune_superseded(&g, &landed), ["sp-x"]);
+        assert!(g.rev(name).is_none());
     }
 
     #[test_id(tbbh9q5)]
