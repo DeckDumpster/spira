@@ -227,7 +227,7 @@ mod tests {
     #[test]
     fn one_end_read_a_second_off_is_one_stall_and_an_end_beyond_the_tolerance_is_another() {
         let first = turn(&idle_for(601));
-        let off_by_one = turn_with(&idle_for(602), CERTIFIED, &first.carry, NOW_MS + 61_000);
+        let off_by_one = turn_with(&idle_for(601), CERTIFIED, &first.carry, NOW_MS + 1_000);
         assert!(asks(&off_by_one).is_empty(), "{:?}", off_by_one.effects);
         let off_by_three = turn_with(&idle_for(601), CERTIFIED, &first.carry, NOW_MS + 3_000);
         assert_eq!(asks(&off_by_three).len(), 1);
