@@ -147,7 +147,7 @@ fn a_pass_reads_the_status_of_the_beads_the_mailbox_names_and_lists_no_closed_as
     let mailbox = serde_json::to_string(&Snapshot {
         messages: vec![
             fresh("mail-root/operator/new/closed", "c", Some("sp-closed")),
-            fresh("mail-root/operator/new/open", "o", Some("sp-open")),
+            fresh("mail-root/operator/new/live", "o", Some("sp-open")),
             fresh("mail-root/operator/new/none", "n", None),
         ],
         error: None,
