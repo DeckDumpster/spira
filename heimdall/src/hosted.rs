@@ -22,6 +22,54 @@ pub struct Readings {
     pub gate_runs: Vec<(String, Vec<serde_json::Value>)>,
     /// Each live builder whose command tree has stopped moving.
     pub stills: Vec<Still>,
+    /// Each scheduler task whose latest turns all lacked facts, from `scheduler status`.
+    pub facts_runs: Vec<FactsRun>,
+}
+
+/// A task's unbroken run of turns without facts, as its `scheduler status` row reports it.
+#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
+pub struct FactsRun {
+    pub task: String,
+    /// When the run's first turn happened, epoch seconds.
+    pub since: i64,
+    pub turns: u64,
+    /// The latest turn's reason: the read or carried pointer.
+    pub why: String,
+}
+
+pub const FACTS_PREFIX: &str = "facts-unavailable/";
+
+/// The scheduler's facts runs, or none when `scheduler status` could not be read: that is
+/// "cannot tell", never "no task is without facts".
+pub fn facts_runs(status: Option<&serde_json::Value>) -> Option<Vec<FactsRun>> {
+    let rows = status?["tasks"].as_array()?;
+    Some(
+        rows.iter()
+            .filter_map(|t| {
+                let run = t.get("facts_unavailable").filter(|r| r.is_object())?;
+                Some(FactsRun {
+                    task: t["name"].as_str()?.to_string(),
+                    since: (run["since"].as_u64()? / 1000) as i64,
+                    turns: run["turns"].as_u64().unwrap_or(0),
+                    why: run["why"].as_str().unwrap_or_default().to_string(),
+                })
+            })
+            .collect(),
+    )
+}
+
+/// With `scheduler status` unread, a facts alert already raised neither confirms nor ends.
+pub fn hold_facts(raised: &[String], firing: &mut Vec<Firing>) {
+    for key in raised.iter().filter(|k| k.starts_with(FACTS_PREFIX)) {
+        if !firing.iter().any(|f| &f.key == key) {
+            firing.push(Firing {
+                key: key.clone(),
+                title: format!("{key}: the task is stopped without facts (scheduler status unreadable; holding)"),
+                evidence: "`scheduler status` could not be read; this holds until a turn of the task gets its facts.".into(),
+            });
+        }
+    }
 }
 
 /// A builder's `<bead>.still` file.
@@ -44,6 +92,7 @@ pub struct Thresholds {
     pub noverdict_streak: i64,
     pub cold_streak: i64,
     pub still_secs: i64,
+    pub facts_secs: i64,
 }
 
 fn age(sec: i64) -> String {
@@ -75,6 +124,18 @@ pub fn classify(r: &Readings, th: &Thresholds) -> Vec<Firing> {
                 format!("The Spira sentinel is {} late for a wake it is owed", age(r.now - at)),
                 format!("OVERDUE   {}\nTHRESHOLD {}s\nARMED     yes\n\nNothing is being claimed, landed, reaped or reclaimed while this holds.\nDwarves already running are unaffected and will finish.", age(r.now - at), th.pass_stale),
             );
+        }
+    }
+    if !r.world_halted && !r.world_draining {
+        for FactsRun { task, since, turns, why } in &r.facts_runs {
+            if r.now - since > th.facts_secs {
+                let silent = age(r.now - since);
+                out.push(Firing {
+                    key: format!("{FACTS_PREFIX}{task}"),
+                    title: format!("{task}: stopped — its facts have been unavailable on every turn for {silent}"),
+                    evidence: format!("TASK      {task}\nNO FACTS  {silent}\nTURNS     {turns}\nREASON    {why}\nTHRESHOLD {}s\n\nThe task decides nothing while its facts are unavailable. It resumes on the first turn that gets them.", th.facts_secs),
+                });
+            }
         }
     }
     for (repo, rows) in &r.gate_runs {
@@ -252,6 +313,7 @@ mod tests {
         noverdict_streak: 4,
         cold_streak: 8,
         still_secs: 180,
+        facts_secs: 900,
     };
 
     /// The episode's rows, newest first: every gate cold, with each miss pair it reported.
@@ -433,6 +495,81 @@ mod tests {
         };
         assert_eq!(late(TH.pass_stale + 1), ["sentinel-stale"]);
         assert!(late(TH.pass_stale).is_empty());
+    }
+
+    fn run(task: &str, since: i64, turns: u64, why: &str) -> FactsRun {
+        FactsRun {
+            task: task.into(),
+            since,
+            turns,
+            why: why.into(),
+        }
+    }
+
+    fn facts_firings(runs: Vec<FactsRun>) -> Vec<Firing> {
+        classify(
+            &Readings {
+                now: 10_000,
+                sentinel_armed: true,
+                facts_runs: runs,
+                ..Readings::default()
+            },
+            &TH,
+        )
+    }
+
+    #[test_id(tfk3w8n)]
+    #[test]
+    fn a_task_without_facts_past_the_threshold_fires_naming_the_task_age_turns_and_reason() {
+        let f = facts_firings(vec![
+            run("batcher.local", 10_000 - 1_260, 42, "seq: store unavailable"),
+            run("other", 10_000 - 100, 3, "x"),
+        ]);
+        assert_eq!(
+            f.iter().map(|f| f.key.as_str()).collect::<Vec<_>>(),
+            ["facts-unavailable/batcher.local"]
+        );
+        let first = f[0].title.lines().next().unwrap();
+        assert!(first.contains("stopped"), "{first}");
+        for line in [
+            "TASK      batcher.local",
+            "NO FACTS  21m",
+            "TURNS     42",
+            "REASON    seq: store unavailable",
+        ] {
+            assert!(f[0].evidence.lines().any(|l| l == line), "{line}: {f:?}");
+        }
+    }
+
+    #[test_id(t7cq2me)]
+    #[test]
+    fn a_facts_run_exactly_at_the_threshold_or_none_fires_nothing() {
+        assert_eq!(facts_firings(vec![run("t", 10_000 - TH.facts_secs, 5, "w")]), []);
+        assert_eq!(facts_firings(vec![]), []);
+        let halted = Readings {
+            now: 10_000,
+            sentinel_armed: true,
+            world_halted: true,
+            facts_runs: vec![run("t", 0, 5, "w")],
+            ..Readings::default()
+        };
+        assert_eq!(classify(&halted, &TH), []);
+    }
+
+    #[test_id(tn6y1ld)]
+    #[test]
+    fn the_facts_runs_come_from_the_status_rows_that_carry_one_and_an_unread_status_is_no_answer() {
+        let doc = serde_json::json!({"tasks":[
+            {"name":"batcher.local","facts_unavailable":{"since":8_000_000,"at":9_000_000,"turns":7,"why":"seq: gone"}},
+            {"name":"healthy"}
+        ]});
+        assert_eq!(
+            facts_runs(Some(&doc)),
+            Some(vec![run("batcher.local", 8_000, 7, "seq: gone")])
+        );
+        assert_eq!(facts_runs(Some(&serde_json::json!({"tasks":[]}))), Some(vec![]));
+        assert_eq!(facts_runs(None), None);
+        assert_eq!(facts_runs(Some(&serde_json::json!({"x":1}))), None);
     }
 
     #[test_id(tnk5fnw)]

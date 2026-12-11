@@ -30,6 +30,7 @@ pub const KEYS: &[&str] = &[
     "SPIRA_HEIMDALL_NOVERDICT_STREAK",
     "SPIRA_HEIMDALL_COLD_STREAK",
     "SPIRA_HEIMDALL_STILL_SECS",
+    "SPIRA_HEIMDALL_FACTS_SECS",
 ];
 
 /// One effect a pass asks for: its name, its idempotency key, its input and its deadline.
@@ -78,6 +79,10 @@ pub struct Snapshot {
     pub sentinel_unread: bool,
     /// Live builders whose command tree has stopped moving.
     pub stills: Vec<Still>,
+    /// Tasks whose turns have all lacked facts, from `scheduler status`.
+    pub facts_runs: Vec<crate::hosted::FactsRun>,
+    /// `scheduler status` could not be read; a raised facts alert is held, not cleared.
+    pub facts_unread: bool,
     /// What one connect to the broker found.
     pub broker: crate::broker::Reading,
 }
@@ -188,6 +193,7 @@ fn readings(snap: &Snapshot, now: i64) -> crate::hosted::Readings {
         world_draining: snap.world_draining,
         gate_runs: snap.gate_runs.clone(),
         stills: snap.stills.clone(),
+        facts_runs: snap.facts_runs.clone(),
     }
 }
 
@@ -219,6 +225,7 @@ pub const BROKER_DEADLINE_MS: u64 = 30_000;
 fn unread(snap: &Snapshot, key: &str) -> bool {
     match key {
         "sentinel-stale" => snap.sentinel_unread,
+        _ if key.starts_with(crate::hosted::FACTS_PREFIX) => snap.facts_unread,
         _ => snap.gate_runs_unread && crate::streak::is_streak(key),
     }
 }
@@ -247,6 +254,7 @@ pub fn decide(cfg: &Cfg, carry: &Carry, snap: &Snapshot, now_ms: u64) -> Decisio
         noverdict_streak: count(cfg, "SPIRA_HEIMDALL_NOVERDICT_STREAK")?,
         cold_streak: count(cfg, "SPIRA_HEIMDALL_COLD_STREAK")?,
         still_secs: optional(cfg, "SPIRA_HEIMDALL_STILL_SECS").unwrap_or(i64::MAX),
+        facts_secs: num(cfg, "SPIRA_HEIMDALL_FACTS_SECS")?,
     };
     let now = (now_ms / 1000) as i64;
     let mut firing = crate::hosted::classify(&readings(snap, now), &th);
@@ -260,6 +268,9 @@ pub fn decide(cfg: &Cfg, carry: &Carry, snap: &Snapshot, now_ms: u64) -> Decisio
     } else {
         snap.alert_rows.clone()
     };
+    if snap.facts_unread {
+        crate::hosted::hold_facts(&held, &mut firing);
+    }
     if snap.gate_runs_unread {
         crate::streak::hold(&held, &mut firing);
     } else if th.cold_streak > 0 {
@@ -471,6 +482,7 @@ mod tests {
             ("SPIRA_HEIMDALL_CLEAR", clear),
             ("SPIRA_HEIMDALL_REFRESH", "100"),
             ("SPIRA_HEIMDALL_PASS_STALE", "60"),
+            ("SPIRA_HEIMDALL_FACTS_SECS", "60"),
             ("SPIRA_HEIMDALL_RED_STREAK", "0"),
             ("SPIRA_HEIMDALL_NOVERDICT_STREAK", "0"),
             ("SPIRA_HEIMDALL_COLD_STREAK", "0"),
@@ -767,5 +779,55 @@ mod tests {
         let (next, acts) = step(&c, &raised, held, NOW_MS + 120_000);
         assert!(named(&acts, CLEAR).is_empty());
         assert_eq!(next.keys[key].phase, Phase::Firing);
+    }
+
+    fn without_facts() -> Snapshot {
+        Snapshot {
+            facts_runs: vec![crate::hosted::FactsRun {
+                task: "batcher.local".into(),
+                since: 1_000,
+                turns: 9,
+                why: "seq: gone".into(),
+            }],
+            ..healthy()
+        }
+    }
+
+    #[test_id(tq4v8zr)]
+    #[test]
+    fn a_facts_alert_confirms_on_the_configured_sightings_and_clears_when_a_turn_gets_its_facts() {
+        let key = "facts-unavailable/batcher.local";
+        let c = cfg("2", "2");
+        let (carry, acts) = step(&c, &Carry::default(), without_facts(), NOW_MS);
+        assert!(named(&acts, RAISE).is_empty());
+        assert_eq!(carry.keys[key].phase, Phase::Seen);
+        let (carry, acts) = step(&c, &carry, without_facts(), NOW_MS + 120_000);
+        let raises = named(&acts, RAISE);
+        assert_eq!(raises.len(), 1);
+        assert!(raises[0].input.contains("batcher.local"), "{}", raises[0].input);
+        assert!(carry.alarms.contains_key(key));
+        let (carry, acts) = step(&c, &carry, healthy(), NOW_MS + 240_000);
+        assert!(named(&acts, CLEAR).is_empty());
+        let (carry, acts) = step(&c, &carry, healthy(), NOW_MS + 360_000);
+        assert_eq!(named(&acts, CLEAR).len(), 1);
+        assert_eq!(carry.keys[key].phase, Phase::Cleared);
+    }
+
+    #[test_id(t5s1g3p)]
+    #[test]
+    fn a_raised_facts_alert_stands_while_scheduler_status_is_unread() {
+        let key = "facts-unavailable/batcher.local";
+        let c = cfg("1", "1");
+        let (raised, acts) = step(&c, &Carry::default(), without_facts(), NOW_MS);
+        assert_eq!(named(&acts, RAISE).len(), 1);
+        let held = Snapshot {
+            facts_unread: true,
+            alert_rows: vec![key.into()],
+            ..healthy()
+        };
+        let (next, acts) = step(&c, &raised, held, NOW_MS + 120_000);
+        assert!(named(&acts, CLEAR).is_empty());
+        assert_eq!(next.keys[key].phase, Phase::Firing);
+        assert!(!next.alarms[key].clearing);
     }
 }
