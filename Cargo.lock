@@ -486,6 +486,7 @@ dependencies = [
  "sim",
  "source-watchers",
  "spira-pub",
+ "spira-store",
  "spira-test-id",
  "task-declaration",
  "task-kernel",

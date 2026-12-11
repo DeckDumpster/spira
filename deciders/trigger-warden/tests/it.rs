@@ -27,7 +27,7 @@ fn woken(given: Arc<Given>, halted: bool) -> (Vec<String>, Vec<String>) {
         })
         .double(warden::FILE, |_| Ok("sp-new".into()));
     rig.tick(&stream, tick).expect("the wake runs");
-    rig.advance(0).expect("the turn runs");
+    rig.advance(1_000).expect("the window turn, then the turn that decides");
     let inputs = rig.requested().iter().map(|r| r.input.clone()).collect();
     (names(&rig), inputs)
 }
