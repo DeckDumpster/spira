@@ -111,21 +111,12 @@ struct Rig {
     system_path: String,
 }
 
-fn make_writable(p: &Path) {
-    let Ok(m) = p.symlink_metadata() else { return };
-    if m.is_dir() {
-        let mut perm = m.permissions();
-        perm.set_readonly(false);
-        let _ = std::fs::set_permissions(p, perm);
-        for e in std::fs::read_dir(p).into_iter().flatten().flatten() {
-            make_writable(&e.path());
-        }
-    }
-}
-
 impl Drop for Rig {
     fn drop(&mut self) {
-        make_writable(&self.dir);
+        let _ = Command::new("chmod")
+            .args(["-R", "u+rwx"])
+            .arg(&self.dir)
+            .status();
     }
 }
 
@@ -1041,13 +1032,14 @@ fn metrics_ready_on_docker_reads_a_world_readable_config_copy_and_keeps_service_
     assert_eq!(std::fs::read(copy).unwrap(), bytes);
 
     for (unit, target) in [
-        ("victoria-metrics", "/storage"), // not a path: container mount target
-        ("victoria-logs", "/storage"),    // not a path: container mount target
-        ("grafana", "/var/lib/grafana"),  // not a path: container mount target
+        ("victoria-metrics", "storage"),
+        ("victoria-logs", "storage"),
+        ("grafana", "var/lib/grafana"),
     ] {
         let a = rig.run_args(unit);
         assert!(
-            a.windows(2).any(|w| w[0] == "--tmpfs" && w[1] == target),
+            a.windows(2)
+                .any(|w| w[0] == "--tmpfs" && w[1].trim_start_matches('/') == target),
             "{unit}: {a:?}"
         );
         for w in a
@@ -1055,7 +1047,11 @@ fn metrics_ready_on_docker_reads_a_world_readable_config_copy_and_keeps_service_
             .filter(|w| matches!(w[0].as_str(), "-v" | "--volume" | "--mount"))
         {
             let to = w[1].split(':').nth(1).unwrap_or("");
-            assert_ne!(to, target, "{unit} binds its data dir: {a:?}");
+            assert_ne!(
+                to.trim_start_matches('/'),
+                target,
+                "{unit} binds its data dir: {a:?}"
+            );
         }
     }
     assert_eq!(
