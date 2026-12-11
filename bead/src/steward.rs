@@ -578,6 +578,16 @@ mod tests {
         );
     }
 
+    #[test_id(tz0y4ae)]
+    #[test]
+    fn an_upkeep_pass_body_parses_back_to_its_head_and_lists_what_to_judge() {
+        let body = upkeep_body("app", "abc123", 40, &["a ruling".into()]);
+        let pass = Pass::parse(&body).expect("an upkeep body is a pass");
+        assert_eq!(pass.target, Target::Upkeep("abc123".into()));
+        assert_eq!((pass.repo.as_str(), pass.ready), ("app", 40));
+        assert!(body.contains("## To judge\n- a ruling\n"));
+    }
+
     #[test_id(tv07t9f)]
     #[test]
     fn a_pass_body_reads_back() {

@@ -247,6 +247,7 @@ from the snapshot and its saved state and requests `watch.publish`.
 | `topic-feed` | `topic.feed` | holds `watch/topic-feed/broker` while the runtime is not subscribed to the broker | `watch/topic-feed/broker` |
 | `claim-count` | `lifecycle/`, `readiness/` | a live bead at or past its fourth builder claim | `watch/claim-count/<id>` |
 | `steward-overruled` | `facts/`, and the time the oldest return leaves the window | a product whose steward returns of the last 30 days, at least 10 of them, are overruled more than one time in ten | `watch/steward-overruled/<product>` |
+| `steward-upkeep` | `lifecycle/` | checks a product's brief against the landing ref after an item lands, and asks the operator for each amendment | none |
 | `bead-sweep` | `lifecycle/`, `readiness/`, `planning/`, cadence | classifies every live bead (OK, BLOCKED, HELD, ASK, SUSPECT); repairs an open bead with no lifecycle row | `watch/bead-sweep/<id>` |
 | `overrides` | boot, end of a landing, cadence | runs `overrides.sh apply`; the cadence pass is a probe | `watch/overrides/all` while the pass fails |
 | `readiness-dependents` | `lifecycle/` | has the dependents of each changed record judged again | none |
