@@ -326,15 +326,6 @@ pub fn redraft_line(origin: &str) -> String {
     format!("{REDRAFT_OF}{origin}")
 }
 
-/// `body` without any `Redraft of:` line, and the blank lines that followed it at the head.
-pub fn without_redraft_line(body: &str) -> String {
-    body.split_inclusive('\n')
-        .filter(|l| !l.starts_with(REDRAFT_OF))
-        .collect::<String>()
-        .trim_start_matches(['\r', '\n'])
-        .to_string()
-}
-
 /// The request a redraft request descends from, as the operator filed it: its own body is the
 /// steward's return, so everything that means "the request" reads the origin.
 pub fn redraft_of(description: &str) -> Option<&str> {

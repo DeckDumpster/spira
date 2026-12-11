@@ -59,7 +59,6 @@ struct Store {
     holds: Vec<(Kind, String)>,
     history: BTreeMap<String, Vec<Value>>,
     rows: BTreeMap<String, String>,
-    issues: BTreeMap<String, String>,
     asks: Option<String>,
     down: Option<String>,
 }
@@ -102,8 +101,6 @@ impl Store {
             }
         });
         reads.insert(ROW.into(), row);
-        let issue = self.issues.get(cursor).cloned();
-        reads.insert(ISSUE.into(), issue.unwrap_or_else(|| json!([{"id": cursor}]).to_string()));
         Ok(Facts {
             reads,
             ..Facts::default()
@@ -590,8 +587,6 @@ fn an_answered_trip_executes_each_verdict_step_by_step_and_is_not_tripped_again(
         assert_eq!(stores[1][..2], ["work", "-"]);
         assert_eq!(stores[1][2], "file");
         assert_eq!(stores[1][4..8], ["--for", persona, "--repo", "spira"].map(String::from));
-        let stated = if persona == "skuld" { vec!["--no-issue".to_string()] } else { vec![] };
-        assert_eq!(stores[1][8..8 + stated.len()], stated[..], "{stores:?}");
         let cases = got.cases();
         assert_eq!(cases[0].op, CaseOp::Mark("note".into()));
         assert_eq!(cases[1].op, CaseOp::Mark("filing".into()));
@@ -602,18 +597,6 @@ fn an_answered_trip_executes_each_verdict_step_by_step_and_is_not_tripped_again(
         let again = run.pass(NOW + 1600, ok);
         assert_eq!(again.names(), [OBSERVE], "the handled trip is not tripped or started again");
     }
-}
-
-#[test_id(tsh0u82)]
-#[test]
-fn a_rewrite_request_for_an_item_with_an_issue_states_that_issue() {
-    let mut store = tripped();
-    store.issues.insert("sp-x".into(), json!([{"id": "sp-x", "external_ref": "github:o/r#7"}]).to_string());
-    let mut run = run(store);
-    run.observed.cases.insert(trip_stem(), case_view(NOW + 900, Some(verdict(VerdictKind::Rewrite)), &[]));
-    let got = run.pass(NOW + 1000, ok);
-    let stores = got.stores();
-    assert_eq!(stores[1][8..10], ["--issue", "github:o/r#7"].map(String::from), "{stores:?}");
 }
 
 fn kind_word(kind: VerdictKind) -> &'static str {
@@ -907,8 +890,7 @@ fn the_decider_declares_the_holds_of_each_kind_the_open_asks_and_one_beads_histo
     let cursor = Arg::carried("/cursor", NO_BEAD); // not a path: a JSON pointer into the carry
     assert_eq!(named(HISTORY)[1], cursor);
     assert_eq!(named(ROW)[2], cursor);
-    assert_eq!(named(ISSUE)[2], cursor);
-    assert_eq!(asks.len(), 8);
+    assert_eq!(asks.len(), 7);
 }
 
 #[test_id(to76bxc)]

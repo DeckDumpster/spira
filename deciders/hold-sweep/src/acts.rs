@@ -100,9 +100,6 @@ pub struct Diag {
     pub history: String,
     /// What `spira-lc list --ids <bead>` printed.
     pub row: String,
-    /// What `spira-lc content show <bead> --json` printed.
-    #[serde(default)]
-    pub issue: String,
 }
 
 impl Diag {
@@ -118,14 +115,6 @@ impl Diag {
         text(&self.row_of(bead)?, "repo")
             .filter(|r| !r.is_empty())
             .ok_or_else(|| format!("spira-lc list --ids {bead}: the row names no repo"))
-    }
-
-    /// The bead's `github:` reference; `Err` when its show answer cannot be read.
-    pub fn github_ref(&self, bead: &str) -> Result<Option<String>, String> {
-        let shown: Value = serde_json::from_str(self.issue.trim())
-            .map_err(|e| format!("spira-lc content show {bead}: not JSON: {e}"))?;
-        let row = shown.as_array().and_then(|rows| rows.first()).unwrap_or(&shown);
-        Ok(text(row, "external_ref").filter(|r| r.starts_with("github:")))
     }
 
     fn row_lines(&self, bead: &str) -> String {
@@ -335,7 +324,7 @@ fn execute(
         },
     );
     let reference = format!("hold-diagnosis:{bead}:{trigger}:{id}");
-    let request = |steps: &mut Vec<Step>, persona: &str, verb: &str, stated: &[&str]| {
+    let request = |steps: &mut Vec<Step>, persona: &str, verb: &str| {
         let title = format!("{verb} {bead}: {}", first_line(&answer.detail));
         let body = format!("item: {bead}\nheld by its {trigger}\n\n{account}");
         once(
@@ -345,29 +334,17 @@ fn execute(
             Step::Store {
                 argv: [
                     "work", "-", "file", &title, "--for", persona, "--repo", &repo,
+                    "--body-file", "-", "--stdin", &body, "--actor", ACTOR,
                 ]
-                .into_iter()
-                .chain(stated.iter().copied())
-                .chain(["--body-file", "-", "--stdin", &body, "--actor", ACTOR])
                 .map(String::from)
-                .collect(),
+                .to_vec(),
                 wrap: None,
             },
         );
     };
     match answer.kind {
-        VerdictKind::Split => request(steps, "groomer", "split", &[]),
-        VerdictKind::Rewrite => {
-            let issue = ctx
-                .diag
-                .ok_or_else(|| format!("spira-lc content show {bead}: not read"))?
-                .github_ref(bead)?;
-            let stated = match issue.as_deref() {
-                Some(r) => vec!["--issue", r],
-                None => vec!["--no-issue"],
-            };
-            request(steps, "skuld", "rewrite", &stated)
-        }
+        VerdictKind::Split => request(steps, "groomer", "split"),
+        VerdictKind::Rewrite => request(steps, "skuld", "rewrite"),
         VerdictKind::Harness => {
             let title = format!(
                 "{bead} held by its {trigger}: harness defect — {}",
