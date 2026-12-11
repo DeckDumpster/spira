@@ -19,6 +19,7 @@ mod hand_land;
 mod rebase;
 mod revert;
 mod round;
+mod round_exec;
 mod round_policy;
 mod round_store;
 mod steward;
@@ -813,6 +814,12 @@ struct FScripts {
     clear_landed: RefCell<Option<Result<Vec<String>, String>>>,
     /// Answers `round_vm` gives before it falls back to `round_vm`.
     round_vm_queue: RefCell<Vec<RunOut>>,
+    /// What the repository's round executor is tied to; None names no executor.
+    executor: RefCell<Option<ExecutorContext>>,
+    /// The executor was unreachable for every pass `round_vm` and `repo_round_vm` are asked for.
+    executor_down: Cell<bool>,
+    /// The executor's pass ends the executor was asked to make, as `<pass> <stop|ack>`.
+    ended_passes: RefCell<Vec<String>>,
     /// `round-vm recipe-sha` of the release and of the round tree; None is unreadable.
     recipe_release: RefCell<Option<String>>,
     recipe_tree: RefCell<Option<String>>,
@@ -971,6 +978,15 @@ impl Scripts for FScripts {
     fn pass_alive(&self, _: u32) -> bool {
         self.pass_alive.get()
     }
+    fn executor_context(&self, _: &str) -> Option<ExecutorContext> {
+        self.executor.borrow().clone()
+    }
+    fn end_executor_pass(&self, _: &str, pass: &str, ack: bool) -> Result<(), String> {
+        self.ended_passes
+            .borrow_mut()
+            .push(format!("{pass} {}", if ack { "ack" } else { "stop" }));
+        Ok(())
+    }
     fn rebase_stale(&self, ids: &[String], repo: &str) -> Vec<(String, RunOut)> {
         ids.iter()
             .map(|id| {
@@ -1029,9 +1045,10 @@ impl Scripts for FScripts {
         host_only: bool,
         only: Option<&str>,
         lint_batch: Option<&str>,
+        pass: Option<&str>,
     ) -> RunOut {
         self.calls.borrow_mut().push(format!(
-            "round-vm {} base={base} round={}/{} wall={wall_secs}{}{}{}{}",
+            "round-vm {} base={base} round={}/{} wall={wall_secs}{}{}{}{}{}",
             tree.display(),
             round.0,
             round.1,
@@ -1042,13 +1059,21 @@ impl Scripts for FScripts {
             only.map(|o| format!(" only={o}")).unwrap_or_default(),
             lint_batch
                 .map(|b| format!(" lint-batch={b}"))
-                .unwrap_or_default()
+                .unwrap_or_default(),
+            pass.map(|p| format!(" pass={p}")).unwrap_or_default()
         ));
         fs::write(handle, "777").unwrap();
         if let Some(f) = self.during_vm.borrow().as_ref() {
             f();
         }
         fs::create_dir_all(results).unwrap();
+        if pass.is_some() && self.executor_down.get() {
+            fs::write(results.join("runner.unavailable"), "").unwrap();
+            return RunOut {
+                rc: 2,
+                ..Default::default()
+            };
+        }
         if only.is_some() {
             for (suite, status) in self.only_results.borrow().iter() {
                 fs::write(
@@ -1120,22 +1145,31 @@ impl Scripts for FScripts {
         wall_secs: u64,
         handle: &Path,
         deny_list: &Path,
+        pass: Option<&str>,
     ) -> RunOut {
         self.calls.borrow_mut().push(format!(
-            "repo-round-vm {} entry={} image={} workdir={} round={}/{} wall={wall_secs} deny={}",
+            "repo-round-vm {} entry={} image={} workdir={} round={}/{} wall={wall_secs} deny={}{}",
             tree.display(),
             entry.command,
             entry.image.as_deref().unwrap_or_default(),
             entry.workdir,
             round.0,
             round.1,
-            deny_list.display()
+            deny_list.display(),
+            pass.map(|p| format!(" pass={p}")).unwrap_or_default()
         ));
         fs::write(handle, "777").unwrap();
         if let Some(f) = self.during_vm.borrow().as_ref() {
             f();
         }
         fs::create_dir_all(results).unwrap();
+        if pass.is_some() && self.executor_down.get() {
+            fs::write(results.join("runner.unavailable"), "").unwrap();
+            return RunOut {
+                rc: 2,
+                ..Default::default()
+            };
+        }
         let out = self.repo_testenv.borrow().clone();
         if let Some(fault) = self.repo_round_fault.borrow().as_ref() {
             fs::write(results.join("round-fault.out"), fault).unwrap();

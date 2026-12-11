@@ -25,7 +25,7 @@ pub(super) fn round_world() -> T {
     t
 }
 
-fn kv_of(t: &T, name: &str) -> BTreeMap<String, String> {
+pub(super) fn kv_of(t: &T, name: &str) -> BTreeMap<String, String> {
     fs::read_to_string(t.qfile(name))
         .unwrap_or_default()
         .lines()
@@ -5392,7 +5392,7 @@ fn blocked_on_takes_precedence_when_a_member_is_also_stacked_on_the_ejected_one(
     assert!(!t.out().contains("stacked on sp-a"), "{}", t.out());
 }
 
-fn events_of(t: &T, batch: &str) -> Vec<String> {
+pub(super) fn events_of(t: &T, batch: &str) -> Vec<String> {
     let prefix = format!("event batch {batch} ");
     t.lc.calls
         .borrow()
@@ -6543,6 +6543,26 @@ fn a_red_eject_while_a_pass_runs_records_the_red_and_stops_the_legs_with_no_leas
             .cloned()
             .collect();
     assert_eq!(members.len(), 1, "{members:?}");
+}
+
+#[test_id(tdtd6og)]
+#[test]
+fn a_red_eject_while_a_pass_runs_on_an_executor_stops_that_pass_there() {
+    let (t, batch) = pass_world();
+    lease_held_by_the_batcher(&t, &batch);
+    let record = t.qfile("round");
+    let mut kept = fs::read_to_string(&record).unwrap();
+    kept.push_str(&format!("exec-pass={batch}.p1\nexec-state=sent\n"));
+    fs::write(&record, kept).unwrap();
+    assert_eq!(red_eject_beside_pass(&t, &batch, "sp-b"), 0, "{}", t.err());
+    assert_eq!(
+        *t.scripts.ended_passes.borrow(),
+        [format!("{batch}.p1 stop")]
+    );
+    assert_eq!(
+        kv_of(&t, "round").get("exec-state").map(String::as_str),
+        Some("acked")
+    );
 }
 
 #[test_id(tp36974)]

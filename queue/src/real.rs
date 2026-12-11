@@ -1864,6 +1864,7 @@ impl Scripts for RealScripts {
         host_only: bool,
         only: Option<&str>,
         lint_batch: Option<&str>,
+        pass: Option<&str>,
     ) -> RunOut {
         run_round_vm(
             tree,
@@ -1875,6 +1876,7 @@ impl Scripts for RealScripts {
             deny_list,
             host_only,
             only,
+            pass,
         )
     }
     fn deny_list(&self, at: u64) -> Result<String, String> {
@@ -1958,6 +1960,7 @@ impl Scripts for RealScripts {
         wall_secs: u64,
         handle: &Path,
         deny_list: &Path,
+        pass: Option<&str>,
     ) -> RunOut {
         run_round_vm(
             tree,
@@ -1976,7 +1979,47 @@ impl Scripts for RealScripts {
             Some(deny_list),
             false,
             None,
+            pass,
         )
+    }
+    fn executor_context(&self, repo: &str) -> Option<ExecutorContext> {
+        spira_config::round_executor::read(repo).ok().flatten()?;
+        let driver = spira_config::release_env::tool("round-vm")
+            .ok()
+            .and_then(|bin| {
+                // FORK-EDGE: machine leg round-vm (driver)
+                stdout_of(Command::new(bin).arg("driver"))
+            })
+            .map(|t| t.lines().collect::<Vec<_>>().join(";"))
+            .unwrap_or_else(|| "unreadable".into());
+        let policy = match spira_config::check_policy::read(repo) {
+            Ok(Some(p)) => p.identity(),
+            Ok(None) => "none".into(),
+            Err(e) => format!("unreadable: {e}"),
+        };
+        Some(ExecutorContext { driver, policy })
+    }
+    fn end_executor_pass(&self, repo: &str, pass: &str, ack: bool) -> Result<(), String> {
+        let bin = spira_config::release_env::tool("round-vm")?;
+        // batch-job: the adapter reaches another host; bounded by its own deadline here
+        // FORK-EDGE: machine leg round-vm (end-pass)
+        let mut cmd = spira_config::bounded::bounded_for(&bin, "120s");
+        cmd.args(["end-pass", "--repo", repo, "--pass", pass]);
+        if ack {
+            cmd.arg("--ack");
+        }
+        let out = cmd
+            .stdin(Stdio::null())
+            .output()
+            .map_err(|e| format!("{bin} end-pass: {e}"))?;
+        match out.status.code() {
+            Some(0) => Ok(()),
+            code => Err(format!(
+                "{bin} end-pass exited {}: {}",
+                code.unwrap_or(-1),
+                String::from_utf8_lossy(&out.stderr).trim()
+            )),
+        }
     }
     #[allow(clippy::too_many_arguments)]
     fn policy_round_vm(
@@ -2010,6 +2053,7 @@ impl Scripts for RealScripts {
             handle,
             Some(deny_list),
             false,
+            None,
             None,
         )
     }
@@ -2173,6 +2217,7 @@ fn run_round_vm(
     deny_list: Option<&Path>,
     host_only: bool,
     only: Option<&str>,
+    pass: Option<&str>,
 ) -> RunOut {
     // batch-job: round-vm enforces the cap itself, on the suites alone; this is its hang guard
     // FORK-EDGE: machine leg round-vm (certify)
@@ -2205,6 +2250,7 @@ fn run_round_vm(
                 .flatten(),
         )
         .args(only.iter().flat_map(|o| ["--only", *o]))
+        .args(pass.iter().flat_map(|p| ["--pass-id", *p]))
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
