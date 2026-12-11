@@ -121,3 +121,29 @@ fn stop_still_stops_the_container_with_ignore_and_the_grace() {
         h.podman_calls()
     );
 }
+
+#[test_id(tmse5d1)]
+#[test]
+fn the_collector_mounts_only_its_config_and_leaves_no_state_directory() {
+    let h = Host::new("exit 0");
+    let mounts = |part: &str| -> Vec<String> {
+        h.run(&[part]);
+        let calls = h.podman_calls();
+        let run = calls.lines().rev().find(|l| l.contains(" run ")).unwrap();
+        run.split_whitespace()
+            .skip_while(|w| *w != "-v")
+            .filter(|w| w.starts_with('/'))
+            .map(String::from)
+            .collect()
+    };
+
+    let logs = mounts("logs");
+    assert!(
+        logs.iter().any(|m| m.ends_with(":/storage")),
+        "positive control: a mount is seen: {logs:?}"
+    );
+    let collector = mounts("collector");
+    assert_eq!(collector.len(), 1, "{collector:?}");
+    assert!(collector[0].ends_with("collector.yaml:/etc/otelcol/config.yaml:ro"));
+    assert!(!h.dir.join("data/collector").exists());
+}
