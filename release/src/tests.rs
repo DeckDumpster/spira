@@ -7664,7 +7664,7 @@ fn an_environment_files_content_appears_in_no_error_report_or_record() {
 fn a_secret_is_created_with_its_planned_mode_and_never_wider_while_it_is_written() {
     let dir = TempDir::new("deploy-secret");
     let path = dir.join("web.env");
-    let old = std::fs::read_dir(&dir.path()).unwrap().count();
+    let old = std::fs::read_dir(dir.path()).unwrap().count();
     assert_eq!(old, 0);
     deploy::write_file(&path, SECRET.as_bytes(), 0o600).unwrap();
     let mode = |f: &Path| fs::metadata(f).unwrap().permissions().mode() & 0o7777;
