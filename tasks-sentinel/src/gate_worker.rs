@@ -284,6 +284,14 @@ pub fn complete(p: &Ports, input: &str) -> Result<String, String> {
             )
         })?;
     let word = run.outcome.word();
+    let cancelled = run.outcome == landing_pass::model::GateOutcome::NoVerdict
+        && run.reason.as_deref() == Some("cancelled");
+    let (repo, branch, tip, bead) = (
+        job.repo.clone(),
+        job.branch.clone(),
+        job.tip.clone(),
+        job.bead.clone(),
+    );
     let settled = q
         .settle(
             f.slot,
@@ -304,6 +312,10 @@ pub fn complete(p: &Ports, input: &str) -> Result<String, String> {
     };
     if let landing_pass::gateq::Settled::Held(h) = &settled {
         word = hold_verdictless(h, p.hold);
+    }
+    if cancelled && matches!((p.bead_state)(&bead), Ok(Some(s)) if s == "REWORK") {
+        drop(q.take_done(&repo, &branch, &tip));
+        word = "cancelled, sent back: nothing kept".to_string();
     }
     let (out, rc) = leg_paths(&p.run_dir.display().to_string(), f.slot, "gate", &f.job);
     let _ = std::fs::remove_file(out);

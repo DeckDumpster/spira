@@ -881,6 +881,25 @@ pub(crate) mod tests {
         assert_eq!(names(&dir.join("gate-worker/claimed/0")).len(), 1);
     }
 
+    #[test_id(tkk44hq)]
+    #[test]
+    fn a_gate_cancelled_by_a_send_back_files_no_verdict_for_a_later_submission_of_the_tip_to_find() {
+        let root = testkit::TempDir::new("git-gate-cancelled-filing");
+        let dir = root.path();
+        let said: Said = Arc::default();
+        let job = queued(dir, &[]);
+        let out = "gate: VERDICT=NO_VERDICT reason=cancelled branch=feature repo=r suite=-\n";
+        for (state, kept) in [("REWORK", false), ("SUBMITTED", true)] {
+            let env = in_state(env(dir, &said), state);
+            run(&env, gate_worker::CLAIM, &slot_job(&job)).unwrap();
+            run(&env, gate_worker::COMPLETE, &ended(dir, &job, 75, out)).unwrap();
+            let q = GateQueue::new(dir);
+            assert_eq!(q.peek_done(REPO, "feature", "abc123").is_some(), kept, "{state}");
+            drop(q.take_done(REPO, "feature", "abc123"));
+            assert!(q.enqueue(&job).unwrap());
+        }
+    }
+
     #[test_id(tx6x2pp)]
     #[test]
     fn a_discarded_claim_is_dropped_and_a_recovered_one_goes_back_to_the_inbox() {
