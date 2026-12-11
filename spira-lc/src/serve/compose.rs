@@ -9,7 +9,7 @@ use std::time::Duration;
 use runtime::ports::{Clock, VirtualClock, WallClock};
 use spira_otel::metrics::MetricsSink;
 
-use super::{Deadlines, Ledger, DEADLINES, KEPT_DIR, LEDGER, SPANS, SWEEP_EVERY};
+use super::{record, Deadlines, Ledger, DEADLINES, LEDGER, SPANS, SWEEP_EVERY};
 use crate::control::served::{Served, StoreEdge};
 use crate::control::store::Store;
 use crate::durability::OffBox;
@@ -35,7 +35,7 @@ pub(crate) const COMPONENTS: &[Component] = &[
     },
     Component {
         name: "request ledger",
-        effects: &["keeps an answer under the run directory's kept-answers directory"],
+        effects: &["keeps an answer in the memory record handed to the descriptor store"],
     },
     Component {
         name: "metrics handoff",
@@ -128,6 +128,8 @@ pub(crate) struct Edges {
     pub broker: Result<BrokerEdge, String>,
     pub clock: Arc<dyn Clock>,
     pub pace: Arc<dyn Pace>,
+    /// The service manager's descriptor store, when this process was started with one.
+    pub fdstore: Option<record::FdStore>,
 }
 
 impl Edges {
@@ -181,6 +183,7 @@ impl Edges {
             ),
             clock: Arc::new(WallClock),
             pace: Arc::new(Sleeps),
+            fdstore: record::FdStore::from_env(),
         })
     }
 }
@@ -209,7 +212,7 @@ impl Edges {
 /// Starts everything the server hosts, announcing each start-up phase through `mark`, and returns
 /// the control store the request path reads. A failure is the line `serve` stops with.
 pub(crate) fn compose(
-    edges: Edges,
+    mut edges: Edges,
     mark: &mut dyn FnMut(&'static str),
 ) -> Result<Option<Arc<Store<Served>>>, String> {
     crate::disk::install(crate::disk::LogWriter::new(
@@ -227,14 +230,21 @@ pub(crate) fn compose(
             .is_ok(),
         "the request-span sink",
     )?;
-    let ledger = edges
+    let fdstore = edges.fdstore.take();
+    let ledger = match edges
         .run_dir
         .clone()
-        .and_then(|run| Ledger::keeping(edges.ledger_ttl, run.join(KEPT_DIR)))
-        .unwrap_or_else(|e| {
+        .and_then(|run| record::open(edges.ledger_ttl, &run, fdstore))
+    {
+        Ok((kept, start)) => {
+            eprintln!("{}", start.line());
+            Ledger::keeping(edges.ledger_ttl, kept)
+        }
+        Err(e) => {
             eprintln!("spira-lc serve: answers are not kept across a restart: {e}");
             Ledger::new(edges.ledger_ttl)
-        });
+        }
+    };
     once(LEDGER.set(ledger).is_ok(), "the request ledger")?;
     crate::slow::pin_limits(edges.limits.clone());
     once(

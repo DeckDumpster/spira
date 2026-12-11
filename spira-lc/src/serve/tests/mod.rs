@@ -12,6 +12,7 @@ mod holds;
 mod late;
 mod ledger_io;
 mod lifecycle_rows;
+mod previous_files;
 mod request_id;
 mod restart;
 mod served;
