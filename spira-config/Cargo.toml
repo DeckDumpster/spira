@@ -67,7 +67,6 @@ path = "src/build_dir_main.rs"
 [[bin]]
 name = "stall-capture"
 path = "src/stall_capture_main.rs"
-test = false
 
 [dev-dependencies]
 spira-test-id = { path = "../spira-test-id" }

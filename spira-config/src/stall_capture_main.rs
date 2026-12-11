@@ -200,9 +200,13 @@ struct CpuWait {
 
 impl CpuWait {
     fn poll(&mut self, root: u32) -> Duration {
+        self.poll_in(system_paths::PROC, root)
+    }
+
+    fn poll_in(&mut self, proc: &str, root: u32) -> Duration {
         let mut pids = vec![root];
         while let Some(pid) = pids.pop() {
-            let dir = format!("{}/{pid}/task", system_paths::PROC);
+            let dir = format!("{proc}/{pid}/task");
             let Ok(tasks) = std::fs::read_dir(&dir) else {
                 continue;
             };
@@ -230,6 +234,10 @@ impl CpuWait {
         }
         Duration::from_nanos(self.last_ns.values().sum())
     }
+}
+
+fn past_own_deadline(wall: Duration, waited: Duration, deadline: Duration) -> bool {
+    wall.saturating_sub(waited) >= deadline
 }
 
 struct Watch {
@@ -382,7 +390,7 @@ fn main() -> ExitCode {
                 .lock()
                 .unwrap_or_else(|e| e.into_inner())
                 .poll(pid);
-            if own_deadline.is_some_and(|d| wall.saturating_sub(waited) >= d) {
+            if own_deadline.is_some_and(|d| past_own_deadline(wall, waited, d)) {
                 monitored.ended_at_deadline.store(true, Ordering::SeqCst);
                 capture(
                     &mut std::io::stderr().lock(),
@@ -418,5 +426,50 @@ fn main() -> ExitCode {
             ExitCode::from(128u8.wrapping_add(sig as u8))
         }
         None => ExitCode::from(status.code().unwrap_or(1) as u8),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use spira_test_id::test_id;
+
+    fn thread(proc: &testkit::TempDir, pid: u32, tid: u32, waited_ns: u64, children: &str) {
+        let dir = proc.path().join(format!("{pid}/task/{tid}"));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("schedstat"), format!("999 {waited_ns} 3\n")).unwrap();
+        std::fs::write(dir.join("children"), children).unwrap();
+    }
+
+    #[test_id(tw5cahe)]
+    #[test]
+    fn time_waiting_for_a_cpu_is_summed_over_every_thread_of_the_process_tree() {
+        let proc = testkit::TempDir::new("cpu-wait-tree");
+        thread(&proc, 10, 10, 1_000_000_000, "11");
+        thread(&proc, 10, 12, 250_000_000, "");
+        thread(&proc, 11, 11, 2_000_000_000, "");
+        let waited = CpuWait::default().poll_in(proc.path().to_str().unwrap(), 10);
+        assert_eq!(waited, Duration::from_millis(3250));
+    }
+
+    #[test_id(t6imfgm)]
+    #[test]
+    fn a_thread_that_exited_keeps_the_wait_last_read_of_it() {
+        let proc = testkit::TempDir::new("cpu-wait-exited");
+        thread(&proc, 10, 10, 4_000_000_000, "");
+        let root = proc.path().to_str().unwrap();
+        let mut wait = CpuWait::default();
+        wait.poll_in(root, 10);
+        std::fs::remove_dir_all(proc.path().join("10")).unwrap();
+        assert_eq!(wait.poll_in(root, 10), Duration::from_secs(4));
+    }
+
+    #[test_id(tppsdh9)]
+    #[test]
+    fn a_test_is_past_its_deadline_on_its_own_time_not_the_time_it_waited_for_a_cpu() {
+        let s = Duration::from_secs;
+        assert!(!past_own_deadline(s(6), s(5), s(2)));
+        assert!(past_own_deadline(s(7), s(5), s(2)));
+        assert!(!past_own_deadline(s(1), s(3), s(2)));
     }
 }
