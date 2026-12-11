@@ -548,6 +548,19 @@ pub fn apply(row: &MendingRow, ev: &MendingEvent) -> Outcome<MendingRow> {
             },
         );
     }
+    if let (MendingState::Unreached, MendingEventKind::Reopen { .. }) = (row.state, &ev.kind) {
+        let mut new = row.clone();
+        new.version += 1;
+        new.state = MendingState::Waiting;
+        new.picked_at = None;
+        new.deadline = None;
+        new.triage_ended_at = None;
+        new.diagnosis = None;
+        new.provisional = None;
+        new.compile = None;
+        new.checked.clear();
+        return Outcome::applied(new);
+    }
     if row.state.is_terminal() {
         return Outcome::refuse(
             row.clone(),
@@ -706,17 +719,6 @@ pub fn apply(row: &MendingRow, ev: &MendingEvent) -> Outcome<MendingRow> {
         }
         (MendingState::Mending, MendingEventKind::Unreached { at }) => {
             settle(new, MendingState::Unreached, *at)
-        }
-        (MendingState::Unreached, MendingEventKind::Reopen { .. }) => {
-            new.state = MendingState::Waiting;
-            new.picked_at = None;
-            new.deadline = None;
-            new.triage_ended_at = None;
-            new.diagnosis = None;
-            new.provisional = None;
-            new.compile = None;
-            new.checked.clear();
-            Outcome::applied(new)
         }
         (
             MendingState::Mending,
@@ -1288,9 +1290,14 @@ mod tests {
         assert!(has(MendingState::Mending, "Mended", MendingState::Mended));
         assert!(has(MendingState::Mending, "Expire", MendingState::Returned));
         assert!(has(MendingState::Waiting, "Flaky", MendingState::Flaky));
+        assert!(has(
+            MendingState::Unreached,
+            "Reopen",
+            MendingState::Waiting
+        ));
         assert!(edges
             .iter()
-            .all(|e| !e.from.is_terminal() && e.from != e.to));
+            .all(|e| e.from != e.to && (!e.from.is_terminal() || e.event == "Reopen")));
         assert!(event_names().contains(&"Await"));
     }
 
