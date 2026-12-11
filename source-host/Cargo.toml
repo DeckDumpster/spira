@@ -5,7 +5,7 @@ version = "0.1.0"
 edition = "2021"
 publish = false
 autotests = false
-description = "source-host — the source program that reads the host for the reconciler's host rows (systemd units, free disk, the cockpit's tmux, the release checkout, podman's dangling images, held queue locks) and runs the steps they take; it answers the scheduler one message at a time on a local socket and exits when the scheduler is gone."
+description = "source-host — the source program that reads the host for the reconciler's host rows (systemd units, free disk, the cockpit's tmux, the release checkout, the declared container backend's dangling images, held queue locks) and runs the steps they take; it answers the scheduler one message at a time on a local socket and exits when the scheduler is gone."
 
 [lib]
 name = "source_host"
@@ -15,6 +15,11 @@ path = "src/lib.rs"
 name = "source-host"
 path = "src/main.rs"
 test = false
+
+[[test]]
+name = "container_backend"
+path = "tests/container_backend.rs"
+required-features = ["integration"]
 
 [features]
 integration = ["deciders/integration", "install/integration", "ports/integration", "reconciler/integration", "release/integration", "runtime/integration", "spira-config/integration", "spira-ctrl/integration", "spira-otel/integration", "spira-test-id/integration", "testkit/integration", "unit-run/integration"]
