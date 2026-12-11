@@ -4099,6 +4099,7 @@ dependencies = [
  "batcher-cut",
  "bead",
  "cockpit-collect",
+ "decider",
  "deciders",
  "forge",
  "install",

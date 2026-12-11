@@ -211,6 +211,16 @@ impl Programs for Canned {
     }
 }
 
+/// The scheduler's fact source with a store that holds nothing: each turn's declared reads are
+/// answered, so a task that observes only from fetched facts still observes.
+struct NoReads;
+
+impl runtime::facts::FactSource for NoReads {
+    fn fetch(&self, _task: &str, _asks: &[decider::Ask]) -> Result<decider::Facts, String> {
+        Ok(decider::Facts::default())
+    }
+}
+
 /// The program as the service hosts it: started once with `w`'s config, or never when `running` is false.
 fn hosted(w: &World, running: bool) -> Hosted {
     let home = spira_config::resolve::locate_home_for_process().unwrap();
@@ -286,7 +296,8 @@ fn drive_with(
     let journal = MemJournal::new();
     let mut engine = Engine::open(journal, Arc::new(clock.clone()), registrations, 7)
         .expect("the engine opens")
-        .with_sweep(60_000, Arc::new(Rev));
+        .with_sweep(60_000, Arc::new(Rev))
+        .with_facts(Arc::new(NoReads));
     spira_runtime::start_causes(&mut engine, &settings, 0);
     let mut driver = VirtualDriver::new(engine, clock, logged.clone());
     let until = now_ms + 3_600_000;
