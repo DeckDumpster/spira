@@ -467,9 +467,7 @@ impl GateRun {
         self.out
             .lines()
             .filter_map(|l| l.strip_prefix(BASE_LINE))
-            .map(str::trim)
-            .filter(|c| !c.is_empty())
-            .next_back()
+            .map(str::trim).rfind(|c| !c.is_empty())
     }
     /// The gate ended at its cap or was killed before any verdict: a host fault, not the branch's.
     pub fn cap_death(&self) -> bool {
