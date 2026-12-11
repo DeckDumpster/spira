@@ -101,6 +101,10 @@ const COMMIT: [&str; 4] = ["-c", "user.name=t", "-c", "user.email=t@example.com"
 
 impl Rig {
     fn new(backend: Backend) -> Rig {
+        Rig::with_metrics_data(backend, true)
+    }
+
+    fn with_metrics_data(backend: Backend, set: bool) -> Rig {
         let dir = TempDir::new("container-fences");
         let endpoint = format!("unix://{}/rootless.sock", dir.display());
         let (name, host) = match backend {
@@ -114,7 +118,11 @@ impl Rig {
                 ("SPIRA_DOCKER_HOST", host),
                 (
                     "SPIRA_METRICS_DATA",
-                    &dir.join("metrics-data").display().to_string(),
+                    &if set {
+                        dir.join("metrics-data").display().to_string()
+                    } else {
+                        String::new()
+                    },
                 ),
                 (
                     "SPIRA_PREFLIGHT_CACHE_ROOT",
@@ -367,10 +375,20 @@ fn grafana_load_passes_a_finished_provisioning_and_removes_its_container() {
         assert!(out.contains("fence: grafana-load checked"), "{out}");
         assert!(rig.state().is_empty(), "container left: {:?}", rig.state());
         rig.assert_endpoint_only();
-        assert!(rig
-            .calls()
+        let calls = rig.calls();
+        let run = calls
             .iter()
-            .any(|c| c.contains(" run -d --name spira-grafana-load-")));
+            .find(|c| c.contains(" run -d --name spira-grafana-load-"))
+            .unwrap_or_else(|| panic!("no run: {calls:?}"));
+        let plugins = format!(
+            "{}:/var/lib/grafana/plugins:ro",
+            rig.dir.join("metrics-data/grafana/plugins").display()
+        );
+        assert!(run.contains("--network none"), "{run}");
+        assert!(run.contains("--pull never"), "{run}");
+        assert!(!run.contains("GF_INSTALL_PLUGINS"), "{run}");
+        assert!(run.contains(&plugins), "{run}");
+        assert!(run.contains("docker.io/grafana/grafana:11.2.0"), "{run}");
     }
 }
 
@@ -460,28 +478,34 @@ fn grafana_load_with_a_health_endpoint_that_is_down_could_not_run() {
 }
 
 // covers: UC-safety-fences-36
-#[test_id(t7n2fd2)]
+#[test_id(t2rq0hi)]
 #[test]
-fn grafana_load_starts_the_live_grafana_with_no_network_no_pull_and_the_installed_plugin() {
-    for b in BOTH {
-        let rig = Rig::new(b);
+fn a_host_with_no_installed_plugin_copy_still_gives_a_verdict_and_mounts_no_plugin() {
+    for fence in ["grafana", "metrics"] {
+        let rig = Rig::with_metrics_data(Backend::Podman, false);
         write(rig.dir.join("logs"), PROVISIONED);
-        let (rc, out) = rig.grafana(&["--force"]);
-        assert_eq!(rc, 0, "{out}");
-        let calls = rig.calls();
-        let run = calls
-            .iter()
-            .find(|c| c.contains(" run -d --name spira-grafana-load-"))
-            .unwrap_or_else(|| panic!("no run: {calls:?}"));
-        let plugins = format!(
-            "{}:/var/lib/grafana/plugins:ro",
-            rig.dir.join("metrics-data/grafana/plugins").display()
+        write(
+            rig.dir.join("run-out"),
+            "starting server at x\nstarted server at y\nEverything is ready\nHTTP Server Listen\n",
         );
-        assert!(run.contains("--network none"), "{run}");
-        assert!(run.contains("--pull never"), "{run}");
-        assert!(!run.contains("GF_INSTALL_PLUGINS"), "{run}");
-        assert!(run.contains(&plugins), "{run}");
-        assert!(run.contains("docker.io/grafana/grafana:11.2.0"), "{run}");
+        let (rc, out) = if fence == "grafana" {
+            rig.grafana(&["--force"])
+        } else {
+            rig.metrics(&["--force"])
+        };
+        assert_eq!(rc, 0, "{fence}: {out}");
+        assert!(
+            out.contains(
+                "no installed copy of the Grafana plugin victoriametrics-logs-datasource 0.33.1"
+            ),
+            "{fence}: {out}"
+        );
+        let calls = rig.calls();
+        assert!(calls.iter().any(|c| c.contains(" run ")), "{calls:?}");
+        assert!(
+            !calls.iter().any(|c| c.contains("lib/grafana/plugins")),
+            "{calls:?}"
+        );
     }
 }
 
