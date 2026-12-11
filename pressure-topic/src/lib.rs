@@ -329,10 +329,10 @@ mod env_tests {
     #[test]
     fn the_psi_directory_and_cgroup_root_are_the_environments_when_set_and_the_kernels_otherwise() {
         let _env = testkit::env(&[
-            ("SPIRA_PSI_DIR", Some("/fixture/psi")),
+            ("SPIRA_PSI_DIR", Some("fixture/psi")),
             ("SPIRA_CGROUP_ROOT", Some("")),
         ]);
-        assert_eq!(psi_dir(), "/fixture/psi");
+        assert_eq!(psi_dir(), "fixture/psi");
         assert_eq!(cgroup_root(), system_paths::SYS_FS_CGROUP);
     }
 }

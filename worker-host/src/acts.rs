@@ -572,13 +572,13 @@ mod tests {
     #[test]
     fn the_reflect_leg_is_started_as_this_program_with_the_sentinels_verb_and_the_bead_ids() {
         let argv = reflect_argv(
-            std::path::Path::new("/r/bin/worker-host"),
+            std::path::Path::new("r/bin/worker-host"),
             &["a".into(), "b".into()],
         );
         assert_eq!(REFLECT_BIN, crate::NAME);
         assert_eq!(
             argv,
-            ["/r/bin/worker-host", sentinel::reflect::VERB, "a", "b"]
+            ["r/bin/worker-host", sentinel::reflect::VERB, "a", "b"]
         );
     }
 
