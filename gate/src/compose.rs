@@ -53,8 +53,6 @@ pub struct Member {
     pub test_wrapper: bool,
     /// Tree paths its sources read outside its own directory ([`with_reads`]).
     pub reads: Vec<String>,
-    /// The subset of `deps` whose library its integration tests call ([`with_drives`]).
-    pub drives: Vec<String>,
 }
 
 impl From<&Member> for spira_config::input_hash::Member {
@@ -209,66 +207,6 @@ pub fn with_reads(mut members: Vec<Member>, tree: &std::path::Path) -> Vec<Membe
             .get(m.name.as_str())
             .map(|p| p.iter().map(|s| s.to_string()).collect())
             .unwrap_or_default();
-    }
-    members
-}
-
-/// For each member with integration tests, the dependencies whose library those tests call: a
-/// `<lib>::` path in a source under the member's `tests/`.
-pub fn scan_drives(members: &[Member], tree: &std::path::Path) -> HashMap<String, Vec<String>> {
-    let mut out = HashMap::new();
-    for m in members
-        .iter()
-        .filter(|m| m.targets.test && !m.dir.is_empty())
-    {
-        let mut texts = Vec::new();
-        rs_texts(&tree.join(&m.dir).join("tests"), &mut texts);
-        let driven: Vec<String> = m
-            .deps
-            .iter()
-            .filter(|d| {
-                let path = format!("{}::", d.replace('-', "_"));
-                texts.iter().any(|t| calls_path(t, &path))
-            })
-            .cloned()
-            .collect();
-        if !driven.is_empty() {
-            out.insert(m.name.clone(), driven);
-        }
-    }
-    out
-}
-
-fn rs_texts(dir: &std::path::Path, out: &mut Vec<String>) {
-    let Ok(rd) = std::fs::read_dir(dir) else {
-        return;
-    };
-    for e in rd.flatten() {
-        let p = e.path();
-        match e.file_type() {
-            Ok(t) if t.is_dir() => rs_texts(&p, out),
-            Ok(t) if t.is_file() && p.extension().is_some_and(|x| x == "rs") => {
-                out.extend(std::fs::read_to_string(&p))
-            }
-            _ => {}
-        }
-    }
-}
-
-/// `path` (`name::`) appears in `text` as the start of a path, not the tail of a longer name.
-fn calls_path(text: &str, path: &str) -> bool {
-    text.match_indices(path).any(|(i, _)| {
-        !text[..i]
-            .chars()
-            .next_back()
-            .is_some_and(|c| c.is_alphanumeric() || c == '_')
-    })
-}
-
-/// `members` with what each one's integration tests call, as [`scan_drives`] found it.
-pub fn with_drives(mut members: Vec<Member>, found: &HashMap<String, Vec<String>>) -> Vec<Member> {
-    for m in &mut members {
-        m.drives = found.get(&m.name).cloned().unwrap_or_default();
     }
     members
 }
@@ -701,7 +639,6 @@ pub fn parse_metadata(json: &str) -> Result<Vec<Member>, String> {
                 bins: bins.clone(),
                 test_wrapper: *test_wrapper,
                 reads: Vec::new(),
-                drives: Vec::new(),
             }
         })
         .collect();
@@ -1400,7 +1337,6 @@ mod tests {
             bins: vec![],
             test_wrapper: false,
             reads: vec![],
-            drives: vec![],
         }
     }
 
@@ -1549,52 +1485,6 @@ mod tests {
                 v(&["queue", "spira-config"])
             );
         }
-    }
-
-    #[test_id(tt26gpp)]
-    #[test]
-    fn a_change_to_a_declaring_crate_selects_the_members_that_drive_it() {
-        let mut w = sim_ws();
-        for (name, driven) in [("d00", "deciders"), ("d01", "spira-config")] {
-            w.iter_mut().find(|m| m.name == name).unwrap().drives = vec![driven.into()];
-        }
-        for mode in [GateMode::Unit, GateMode::Fences] {
-            let Composition::Unit { crates, .. } = compose(
-                mode,
-                &Forces::default(),
-                &ch(&["deciders/hold/src/lib.rs"]),
-                Ok(&w),
-            ) else {
-                panic!("not unit")
-            };
-            for d in ["d00", "d01"] {
-                assert!(crates.contains(&d.to_string()), "{d}: {crates:?}");
-            }
-        }
-    }
-
-    #[test_id(tojgied)]
-    #[test]
-    fn the_integration_sources_that_call_a_dependency_are_found_in_the_tree() {
-        let t = testkit::TempDir::new("gate-drives");
-        let write = |p: &str, c: &str| {
-            let f = t.path().join(p);
-            std::fs::create_dir_all(f.parent().unwrap()).unwrap();
-            std::fs::write(f, c).unwrap();
-        };
-        write("a/tests/it/main.rs", "fn t() { tasks_batcher::run(); }\n");
-        write("b/tests/t.rs", "fn t() { my_tasks_batcher::run(); }\n");
-        write("c/src/lib.rs", "fn t() { tasks_batcher::run(); }\n");
-        let mut ms: Vec<Member> = ["a", "b", "c"]
-            .iter()
-            .map(|n| m(n, n, &["tasks-batcher"]))
-            .collect();
-        for x in &mut ms {
-            x.targets.test = true;
-        }
-        let got = scan_drives(&ms, t.path());
-        assert_eq!(got.get("a"), Some(&v(&["tasks-batcher"])));
-        assert_eq!(got.len(), 1, "{got:?}");
     }
 
     #[test_id(tgvvf0h)]
