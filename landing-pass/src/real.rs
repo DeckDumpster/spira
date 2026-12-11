@@ -225,7 +225,6 @@ pub fn parse_context(answer: &str, home: &Path) -> Result<(Settings, Vec<RepoRow
         // Empty only when conf.sh itself did not run (a stand-in lib.sh in a unit test);
         // in production conf.sh always sets SPIRA_ASK_LABEL before this seam reads it, so
         // no fallback literal belongs here (law-schema-over-code).
-        ask_label: g("ask_label"),
         noverdict_max: num("noverdict_max", 3).max(1) as u32,
         noverdict_class_window: num("noverdict_class_window", 86_400).max(0),
         gate_backoff: num("gate_backoff", 300).max(0),
@@ -430,6 +429,9 @@ impl<'a> RealLib<'a> {
             .unwrap_or("");
         let (subj, dflt, body) =
             crate::ask::machinery_class_mail(repo, reason, branches, outcome, n, &ev);
+        if self.ask_already_open(&subj) {
+            return Ok(());
+        }
         mail_send(
             crate::ask::ESCALATE_TO,
             "Landing gate <gate@spira>",
@@ -731,6 +733,9 @@ impl<'a> Lib for RealLib<'a> {
             0
         };
         let (subj, dflt, body) = crate::ask::red_recurring_mail(id, branch, repo, class, elapsed_h);
+        if self.ask_already_open(&subj) {
+            return;
+        }
         self.send_mail(
             crate::ask::ESCALATE_TO,
             "Landing gate <gate@spira>",
@@ -950,6 +955,9 @@ impl<'a> Lib for RealLib<'a> {
             self.s.pr_refresh_max,
             &ctx,
         );
+        if self.ask_already_open(&subj) {
+            return;
+        }
         self.send_mail(
             crate::ask::ESCALATE_TO,
             "Landing gate <gate@spira>",
@@ -3167,6 +3175,13 @@ mod escalation_tests {
                 .find(|m| header(m, "subject") == *subject)
                 .unwrap_or_else(|| panic!("no message for {subject:?} in {got:?}"));
             assert_eq!(header(m, "x-spira-default"), *default, "{subject}");
+            assert!(!m.contains("Routed here"), "{subject}");
+            let kind = if default.is_empty() {
+                "alert"
+            } else {
+                "question"
+            };
+            assert_eq!(header(m, "x-spira-kind"), kind, "{subject}");
         }
         assert_eq!((got.len(), sent.len()), (7, 7), "{got:?}");
         assert_eq!(delivered(&b, "operator"), Vec::<String>::new());
@@ -3179,18 +3194,21 @@ mod escalation_tests {
         let _g = testkit::env(&[
             ("SPIRA_HOME", b.home.to_str()),
             ("SPIRA_TOML", b.toml.to_str()),
+            (
+                "SPIRA_MAIL_REPEAT_CONSIDERED",
+                Some("the pass is under test: only its own check may dedupe"),
+            ),
             ("SPIRA_MAIL_FROM", None),
             ("SPIRA_MAIL_LINT_CONSIDERED", None),
         ]);
         let l = lib(b._dir.path());
         spira_config::process::with_fresh(|| {
             for _pass in 0..2 {
-                l.ask_red_recurring("sp-a", "spira/sp-a", "spira", "unit", "0");
-                l.ask_budget_deferred("spira/sp-c", "spira", 2);
+                escalations(&l, b._dir.path());
             }
         })
         .unwrap();
         let got = delivered(&b, "concierge");
-        assert_eq!(got.len(), 2, "one per condition, not per pass: {got:?}");
+        assert_eq!(got.len(), 7, "one per condition, not per pass: {got:?}");
     }
 }
