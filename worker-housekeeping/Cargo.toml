@@ -20,7 +20,7 @@ path = "src/main.rs"
 test = false
 
 [features]
-integration = ["testenv/integration", "deciders/integration", "spira-test-id/integration", "testkit/integration", "runtime/integration", "spira-config/integration", "ports/integration", "spira-otel/integration", "hel/integration", "mail/integration", "spira-pub/integration", "spira-store/integration", "store-view/integration", "task-kernel/integration", "state-store-sqlite/integration", "tsd/integration", "install/integration", "reclaim/integration", "ctx-meter/integration"]
+integration = ["runtime-host/integration", "testenv/integration", "deciders/integration", "spira-test-id/integration", "testkit/integration", "runtime/integration", "spira-config/integration", "ports/integration", "spira-otel/integration", "hel/integration", "mail/integration", "spira-pub/integration", "spira-store/integration", "store-view/integration", "task-kernel/integration", "state-store-sqlite/integration", "tsd/integration", "install/integration", "reclaim/integration", "ctx-meter/integration"]
 
 [dependencies]
 ctx-meter = { path = "../ctx-meter" }
