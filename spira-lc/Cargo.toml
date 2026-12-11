@@ -12,7 +12,7 @@ path = "tests/it/main.rs"
 required-features = ["integration"]
 
 [features]
-integration = ["spira-claim/integration", "system-paths/integration", "bead/integration", "lifecycle/integration", "runtime/integration", "spira-config/integration", "spira-store/integration", "spira-desired-state/integration", "spira-otel/integration", "spira-pub/integration", "state-store/integration", "state-store-sqlite/integration", "testkit/integration", "tsd/integration", "spira-test-id/integration", "ports/integration", "mail/integration"]
+integration = ["spira-claim/integration", "drafts/integration", "system-paths/integration", "bead/integration", "lifecycle/integration", "runtime/integration", "spira-config/integration", "spira-store/integration", "spira-desired-state/integration", "spira-otel/integration", "spira-pub/integration", "state-store/integration", "state-store-sqlite/integration", "testkit/integration", "tsd/integration", "spira-test-id/integration", "ports/integration", "mail/integration"]
 
 [dependencies]
 system-paths = { path = "../system-paths" }

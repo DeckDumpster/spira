@@ -2950,7 +2950,7 @@ fn cmd_backfill_drafted_by(args: &[String]) -> i32 {
             return 2;
         }
     };
-    let (code, listing) = door(&s(&["list", "--limit", "0", "--json"]));
+    let (code, listing) = door(&s(&["list", "--limit", "0", "--json"])); // BDQ_READ_CONSIDERED="a once-run backfill reads the open items through the content door, as every read here"
     let Ok(serde_json::Value::Array(listed)) = serde_json::from_str(&listing) else {
         complain(&format!(
             "bead: backfill-drafted-by: the listing could not be read (exit {code})"
