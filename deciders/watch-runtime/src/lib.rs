@@ -6,7 +6,9 @@
 
 use std::collections::BTreeMap;
 
-use decider::{Arg, Ask, Decider, Decision, Effect, Event, Facts, Input, Outcome, Request, Row, Values};
+use decider::{
+    Arg, Ask, Decider, Decision, Effect, Event, Facts, Input, Outcome, Request, Row, Values, Watch,
+};
 use serde::{Deserialize, Serialize};
 
 pub mod runtime_watch;
@@ -24,6 +26,10 @@ pub const METRICS: &str = "watch.runtime.metrics";
 pub const LOG: &str = "watch.runtime.log";
 pub const EFFECTS: &[&str] = &[OBSERVE, FILE_BUMP, METRICS, LOG];
 /// The unit argv; no config key carries them.
+/// The least time between two turns, and the poll that notices the upstream tables moving.
+pub const CADENCE_MS: u64 = 6 * 3_600_000;
+/// Every ref of any repository.
+pub const ALL_REF_TOPICS: &str = "ref/#";
 pub const PERSONA: &str = "builder";
 pub const MAX_FILES: usize = 10;
 /// The store's live beads, as the decider declares the read.
@@ -387,6 +393,18 @@ impl Decider for Decide {
     type Config = ();
 
     const ROWS: &'static [Row] = &[Row::Map("ledger")];
+
+    const TOPICS: &'static [&'static str] = &[ALL_REF_TOPICS];
+
+    const WATCHES: &'static [Watch] = &[Watch::RepoMap];
+
+    fn min_gap_ms(_: &()) -> u64 {
+        CADENCE_MS
+    }
+
+    fn period_ms(_: &()) -> u64 {
+        CADENCE_MS
+    }
 
     fn configure(_: &Values) -> Result<(), String> {
         Ok(())

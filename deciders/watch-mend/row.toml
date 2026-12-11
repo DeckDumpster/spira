@@ -1,0 +1,4 @@
+stream = "watch.mend"
+
+[pools]
+"watch.mend.observe" = "store"

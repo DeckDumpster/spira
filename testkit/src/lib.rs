@@ -1684,6 +1684,11 @@ pub mod otlp {
             Sink { addr, got }
         }
 
+        /// Every body pushed so far.
+        pub fn received(&self) -> String {
+            String::from_utf8_lossy(&self.got.lock().expect("sink lock")).into_owned()
+        }
+
         /// Waits up to `within` for every needle to appear in the pushed bodies; panics naming the missing ones.
         pub fn expect(&self, needles: &[&str], within: Duration) -> String {
             let end = Instant::now() + within;

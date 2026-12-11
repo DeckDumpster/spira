@@ -20,14 +20,7 @@ pub fn image_ref(tag: &str) -> String {
     format!("localhost/spira-testenv:{tag}")
 }
 
-const CLIENT_ENV: [&str; 6] = [
-    "DOCKER_HOST",
-    "DOCKER_CONTEXT",
-    "DOCKER_CERT_PATH",
-    "DOCKER_TLS_VERIFY",
-    "DOCKER_TLS",
-    "DOCKER_API_VERSION",
-];
+use spira_config::container_backend::CLIENT_ENV;
 
 /// The container client of one backend. Nothing but the declared endpoint chooses the daemon.
 pub struct Client {
