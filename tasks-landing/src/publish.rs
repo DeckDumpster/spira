@@ -48,8 +48,8 @@ pub mod edge {
 
     pub use super::Settled;
     use super::{
-        Created, Looked, ObserveIn, Observed, Pr, Pub, PublishRec, Repo, Snapshot, Trail, MERGE,
-        PHASE,
+        Created, Looked, ObserveIn, Observed, Pr, Pub, Push, Pushed, PublishRec, Repo, Snapshot,
+        Trail, MERGE, PHASE,
     };
     use crate::queue_step::edge::{forge, forge_call, git, moving, queue_kv, root};
     use crate::{Host, Outside};
@@ -364,6 +364,8 @@ pub mod edge {
                 Repo {
                     mode: "queue.local".into(),
                     publish_mode: publish_mode.into(),
+                    remote: target.as_ref().map(|t| t.0.clone()).unwrap_or_default(),
+                    forge_branch: target.as_ref().map(|t| t.1.clone()).unwrap_or_default(),
                     unpublished: target.is_none(),
                     stopped,
                     publish_rec,
@@ -416,27 +418,227 @@ pub mod edge {
         json(&Pub { branch, ..p })
     }
 
-    /// `publish_mode = push`: the forge branch fast-forwarded to the head (`:224-245`).
+    /// `publish_mode = push`: the plan applied through queue's direct publication, under the
+    /// queue lock. A plan that has gone stale writes nothing.
     pub fn push_forge<E: Outside>(e: &E, _: &str, spec: &EffectSpec) -> Result<String, String> {
+        use queue::lock::Acquire;
         let p = input(spec)?;
         let reg = e.registry()?;
-        let (remote, branch) = target(&reg, &p.repo)?;
-        let dir = root(&reg, &p.repo)?;
-        moving(
-            e,
-            &p.repo,
-            &dir,
-            &format!("refs/remotes/{remote}/{branch}"),
-            &p.head,
-            || {
-                e.git(
-                    &dir,
-                    &["push", &remote, &format!("{}:refs/heads/{branch}", p.head)],
-                    Duration::from_secs(55),
+        let ground = Direct { e, reg: &reg };
+        let _held = match queue::lock::try_lock_as(e.queue_dir(), &p.repo, "publish.push_forge") {
+            Acquire::Held(g) => g,
+            Acquire::Busy => {
+                return json(&Pushed {
+                    outcome: Push::Busy,
+                    why: "another queue operation holds the lock".into(),
+                    command: String::new(),
+                })
+            }
+            Acquire::Unopenable => return Err(format!("{}: cannot open the queue lock", p.repo)),
+        };
+        let plan = queue::direct::Plan {
+            repo: p.repo,
+            remote: p.remote,
+            branch: p.branch,
+            expect: p.base,
+            head: p.head,
+        };
+        json(&pushed(queue::direct::apply(&ground, &plan, None)?))
+    }
+
+    fn pushed(outcome: queue::direct::Outcome) -> Pushed {
+        use queue::direct::{Missing, Outcome};
+        let said = |outcome, why: String, command: String| Pushed {
+            outcome,
+            why,
+            command,
+        };
+        match outcome {
+            Outcome::Settled { .. } => said(Push::Settled, String::new(), String::new()),
+            Outcome::Dropped(moved) => said(Push::Dropped, moved.to_string(), String::new()),
+            Outcome::Held(hold) => said(Push::Held, hold.to_string(), String::new()),
+            Outcome::Missing(Missing::Evidence { why, command }) => {
+                said(Push::Missing, why, command)
+            }
+            Outcome::Missing(missing) => said(Push::Missing, missing.to_string(), String::new()),
+        }
+    }
+
+    /// A git command that failed with nothing on stderr found nothing, as `rev-parse -q` and `grep -l`
+    /// do; any other failure is one the caller cannot go on from.
+    fn silent_is_none(answer: Result<String, String>) -> Result<Option<String>, String> {
+        match answer {
+            Err(why) if why.starts_with("git ") && why.trim_end().ends_with(':') => Ok(None),
+            answer => answer.map(Some),
+        }
+    }
+
+    /// The landing runners' host, as the direct publication reads and writes it.
+    struct Direct<'a, E> {
+        e: &'a E,
+        reg: &'a spira_config::repos::Registry,
+    }
+
+    impl<E: Outside> Direct<'_, E> {
+        fn git(&self, dir: &std::path::Path, args: &[&str]) -> Result<String, String> {
+            self.e.git(dir, args, Duration::from_secs(5))
+        }
+    }
+
+    impl<E: Outside> queue::direct::Ground for Direct<'_, E> {
+        fn run_dir(&self) -> &std::path::Path {
+            self.e.run_dir()
+        }
+        fn queue_dir(&self) -> &std::path::Path {
+            self.e.queue_dir()
+        }
+        fn verdicts_dir(&self) -> std::path::PathBuf {
+            queue::direct::process_verdicts_dir(self.e.run_dir())
+        }
+        fn now(&self) -> u64 {
+            spira_config::vtime::now_epoch()
+        }
+        fn target(&self, repo: &str) -> Result<queue::direct::Target, String> {
+            let forge = spira_config::repos::publish_forge(self.reg, repo, &BTreeMap::new());
+            Ok(queue::direct::Target {
+                dir: root(self.reg, repo)?,
+                unpublished: forge.is_none(),
+                remote: forge.clone().map(|f| f.0).unwrap_or_default(),
+                branch: forge.map(|f| f.1).unwrap_or_default(),
+                push_mode: spira_config::repos::publish_mode(self.reg, repo)
+                    == spira_config::PublishMode::Push,
+                landref: spira_config::repos::landref(self.reg, repo),
+            })
+        }
+        fn rev(&self, dir: &std::path::Path, rev: &str) -> Result<Option<String>, String> {
+            silent_is_none(self.git(dir, &["rev-parse", "--verify", "-q", rev]))
+        }
+        fn ancestor(&self, dir: &std::path::Path, a: &str, b: &str) -> Result<bool, String> {
+            self.git(dir, &["rev-list", "-n", "1", a, &format!("^{b}")])
+                .map(|left| left.is_empty())
+        }
+        fn log_range(
+            &self,
+            dir: &std::path::Path,
+            range: &str,
+        ) -> Result<Vec<queue::model::RangeCommit>, String> {
+            self.git(dir, &["log", "-z", "--format=%H%x1f%P%x1f%s", range])
+                .map(|log| queue::publish_range::parse_log(&log))
+        }
+        fn remote_tip(
+            &self,
+            dir: &std::path::Path,
+            remote: &str,
+            branch: &str,
+        ) -> Result<Option<String>, String> {
+            // batch-job: a network read of the remote, bounded by the request's own deadline
+            self.e
+                .git(
+                    dir,
+                    &["ls-remote", remote, &format!("refs/heads/{branch}")],
+                    Duration::from_secs(30),
                 )
-            },
-        )?;
-        Ok("{}".into())
+                .map(|out| out.split_whitespace().next().map(str::to_string))
+        }
+        fn fetch(&self, dir: &std::path::Path, remote: &str, branch: &str) -> Result<(), String> {
+            fetch_forge(
+                (self.e.refs(), ""),
+                dir,
+                remote,
+                branch,
+                Duration::from_secs(30),
+            )
+            .map(|_| ())
+        }
+        fn push_leased(
+            &self,
+            dir: &std::path::Path,
+            plan: &queue::direct::Plan,
+        ) -> Result<(), String> {
+            let (remote, branch) = (&plan.remote, &plan.branch);
+            moving(
+                self.e,
+                &plan.repo,
+                dir,
+                &format!("refs/remotes/{remote}/{branch}"),
+                &plan.head,
+                || {
+                    self.e.git(
+                        dir,
+                        &[
+                            "push",
+                            &format!("--force-with-lease=refs/heads/{branch}:{}", plan.expect),
+                            remote,
+                            &format!("{}:refs/heads/{branch}", plan.head),
+                        ],
+                        Duration::from_secs(55),
+                    )
+                },
+            )
+        }
+        fn members(&self, dir: &std::path::Path, expect: &str, head: &str) -> Result<usize, String> {
+            range_members(self.e, dir, expect, head).map(|m| m.len())
+        }
+        fn fix_forward_live(&self, bead: &str) -> bool {
+            crate::queue_step::edge::lc(self.e.lc_socket())
+                .answer(&["show", bead])
+                .ok()
+                .is_some_and(|o| super::fix_forward_live(&o))
+        }
+        fn grep_files(
+            &self,
+            dir: &std::path::Path,
+            rev: &str,
+            needle: &str,
+            glob: &str,
+        ) -> Result<Vec<String>, String> {
+            silent_is_none(self.git(
+                dir,
+                &[
+                    "grep",
+                    "-l",
+                    "-F",
+                    "-e",
+                    needle,
+                    rev,
+                    "--",
+                    &format!(":(glob){glob}"),
+                ],
+            ))
+            .map(|out| {
+                out.unwrap_or_default()
+                    .lines()
+                    .filter_map(|l| l.strip_prefix(&format!("{rev}:")).map(String::from))
+                    .collect()
+            })
+        }
+        fn read_at(
+            &self,
+            dir: &std::path::Path,
+            rev: &str,
+            path: &str,
+        ) -> Result<Option<String>, String> {
+            match self.git(dir, &["show", &format!("{rev}:{path}")]) {
+                Err(why) if why.contains("does not exist") || why.contains("exists on disk") => {
+                    Ok(None)
+                }
+                shown => shown.map(Some),
+            }
+        }
+        fn deny_snapshot(&self, at: u64) -> Result<String, String> {
+            queue::real::deny_list_snapshot(at)
+        }
+        fn variable_set(
+            &self,
+            dir: &std::path::Path,
+            name: &str,
+            value: &str,
+        ) -> Result<(), String> {
+            let r = self.e.forge(dir, "variable-set", &[name], Some(value.as_bytes()))?;
+            r.ok()
+                .then_some(())
+                .ok_or_else(|| format!("variable-set {name}: {}", r.err.trim()))
+        }
     }
 
     /// The publish PR from the pushed branch onto the forge branch, preflighted.

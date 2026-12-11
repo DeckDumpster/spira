@@ -189,6 +189,11 @@ pub struct Repo {
     pub mode: String,
     /// `pr` or `push`.
     pub publish_mode: String,
+    /// Where a `push`-mode repo publishes: the remote and its branch.
+    #[serde(default)]
+    pub remote: String,
+    #[serde(default)]
+    pub forge_branch: String,
     pub unpublished: bool,
     pub stopped: bool,
     pub publish_rec: Option<PublishRec>,
@@ -389,6 +394,13 @@ pub struct RepoCarry {
     /// The `pr/<repo>/<n>` states this task has published for the repo's publish PRs.
     #[serde(default)]
     pub told: Told,
+    /// The plan of a direct update whose outcome is not known: read against the remote before
+    /// anything is planned again.
+    #[serde(default)]
+    pub pushing: Option<Pub>,
+    /// The head whose missing evidence was last told about: one note per head.
+    #[serde(default)]
+    pub unproven_head: Option<String>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -432,10 +444,14 @@ pub struct Pub {
     pub pr: u64,
     #[serde(default)]
     pub head: String,
+    /// The remote revision a direct update was decided from.
     #[serde(default)]
     pub base: String,
     #[serde(default)]
     pub branch: String,
+    /// PUSH_FORGE: the remote the branch is on.
+    #[serde(default)]
+    pub remote: String,
     /// RECORD: the record's fields to set (`rerun`, `alarmed`), or `adopt`.
     #[serde(default)]
     pub record: BTreeMap<String, String>,
@@ -472,6 +488,34 @@ pub fn pr_title(head: &str, repo: &str) -> String {
 pub struct Created {
     #[serde(default)]
     pub pr: u64,
+}
+
+/// What `publish.push_forge` did with its plan.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Push {
+    /// The remote holds the head, and the publication is recorded.
+    #[default]
+    Settled,
+    /// The landed head, the destination or the remote revision moved: the plan is stale.
+    Dropped,
+    /// Something holds the publication.
+    Held,
+    /// The head has no landed bead or no evidence.
+    Missing,
+    /// The queue lock is held by another operation.
+    Busy,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Pushed {
+    #[serde(default)]
+    pub outcome: Push,
+    #[serde(default)]
+    pub why: String,
+    /// What produces the missing evidence.
+    #[serde(default)]
+    pub command: String,
 }
 
 /// The phase of a settle: the look reads under the queue lock, the merge acts on what it saw.
@@ -801,6 +845,11 @@ impl Machine<'_> {
             return;
         }
         self.go(Trigger::Tick);
+        if let Some(plan) = self.rc.pushing.clone().filter(|_| r.publish_mode == "push") {
+            self.go(Trigger::OpenPush);
+            self.acts.push(reconciling(&plan).act(PUSH_FORGE));
+            return;
+        }
         let rec = r.publish_rec.as_ref();
         // `:39-50`, `:54`: a repo that does not publish, or whose publish lane is stopped.
         if r.mode != "queue.local" || r.unpublished || r.stopped {
@@ -1056,13 +1105,14 @@ impl Machine<'_> {
         };
         if r.publish_mode == "push" {
             self.go(Trigger::OpenPush);
-            self.acts.push(
-                Pub {
-                    key: format!("{}/forge/{}", self.repo, r.head_sha),
-                    ..at
-                }
-                .act(PUSH_FORGE),
-            );
+            let plan = Pub {
+                key: format!("{}/forge/{}", self.repo, r.head_sha),
+                remote: r.remote.clone(),
+                branch: r.forge_branch.clone(),
+                ..at
+            };
+            self.rc.pushing = Some(plan.clone());
+            self.acts.push(plan.act(PUSH_FORGE));
         } else {
             self.go(Trigger::OpenAncestor);
             self.acts.push(
@@ -1176,7 +1226,42 @@ impl Machine<'_> {
                 self.go(Trigger::QueueStepSettled);
             }
             (State::Opening, PUSH_FORGE, true) => {
-                self.go(Trigger::EffectSucceeded);
+                let pushed: Pushed = serde_json::from_str(body).unwrap_or_default();
+                self.rc.spent = false;
+                self.rc.pushing = None;
+                match pushed.outcome {
+                    Push::Settled | Push::Dropped | Push::Held | Push::Busy => {
+                        self.rc.refused_head = None;
+                        self.go(Trigger::EffectSucceeded);
+                    }
+                    Push::Missing => {
+                        self.go(Trigger::EffectFailed);
+                        if self.rc.unproven_head.as_deref() != Some(p.head.as_str()) {
+                            self.rc.unproven_head = Some(p.head.clone());
+                            let how = if pushed.command.is_empty() {
+                                String::new()
+                            } else {
+                                format!(" Produce it with: {}.", pushed.command)
+                            };
+                            self.notify(
+                                0,
+                                format!("publish refused for {}", self.repo),
+                                format!(
+                                    "{} cannot be published: {}.{how} It is published once that is recorded.",
+                                    p.head,
+                                    pushed.why.trim_end_matches('.')
+                                ),
+                            );
+                        }
+                    }
+                }
+            }
+            (State::Opening, PUSH_FORGE, false)
+                if body.starts_with("timed out") && !p.key.ends_with(RECONCILE) =>
+            {
+                // Whether the remote took the update is unknown: read it before mailing anything.
+                self.go(Trigger::PushSucceeded);
+                self.acts.push(reconciling(p).act(PUSH_FORGE));
             }
             (_, RETIRE, false) => {
                 self.notify(
@@ -1199,6 +1284,18 @@ impl Machine<'_> {
             }
             _ => {}
         }
+    }
+}
+
+/// The suffix of the key a plan is asked again under, to read the remote before writing it.
+const RECONCILE: &str = ":reconcile";
+
+/// The plan asked again under its own key, to read the remote before anything is written.
+fn reconciling(plan: &Pub) -> Pub {
+    let key = plan.key.trim_end_matches(RECONCILE);
+    Pub {
+        key: format!("{key}{RECONCILE}"),
+        ..plan.clone()
     }
 }
 
@@ -1438,12 +1535,22 @@ fn flying(listed: &str) -> Result<BTreeMap<String, Vec<String>>, String> {
     Ok(by_repo)
 }
 
-/// Whether a settle's answer says the queue lock was busy, which no event reports.
+/// Whether a settle's or an update's answer says the queue lock was busy, which no event reports.
 fn busy(effect: &str, ok: bool, body: &str) -> bool {
-    effect == SETTLE
-        && ok
-        && (serde_json::from_str::<Settled>(body).is_ok_and(|s| s.busy)
-            || serde_json::from_str::<Looked>(body).is_ok_and(|l| l.busy))
+    ok && match effect {
+        SETTLE => {
+            serde_json::from_str::<Settled>(body).is_ok_and(|s| s.busy)
+                || serde_json::from_str::<Looked>(body).is_ok_and(|l| l.busy)
+        }
+        PUSH_FORGE => answer_of(body) == Push::Busy,
+        _ => false,
+    }
+}
+
+fn answer_of(body: &str) -> Push {
+    serde_json::from_str::<Pushed>(body)
+        .map(|p| p.outcome)
+        .unwrap_or_default()
 }
 
 impl Decide {
@@ -1660,13 +1767,20 @@ impl Decide {
                     input.now_ms / 1000,
                 );
                 let waiting = busy(effect, ok, &body);
-                if waiting || (!ok && !lost) {
+                let unproven = effect == PUSH_FORGE && ok && answer_of(&body) == Push::Missing;
+                if waiting || unproven || (!ok && !lost) {
                     let mut rc = next.repos.get(&p.repo).cloned().unwrap_or_default();
                     // A busy queue lock has no event of its own, and is soon free.
                     rc.retry_at_ms = input.now_ms + if waiting { MIN_GAP_MS } else { CADENCE_MS };
                     store(&mut next, &p.repo, rc);
                 }
-                self.stepped(input, next, acts)
+                let dropped = effect == PUSH_FORGE && ok && answer_of(&body) == Push::Dropped;
+                let mut stepped = self.stepped(input, next, acts);
+                if dropped {
+                    // The plan is stale: the repository is read again at once.
+                    stepped.effects.push(self.observe(input, true).effects.remove(0));
+                }
+                stepped
             }
             _ => self.unchanged(input, retry),
         };

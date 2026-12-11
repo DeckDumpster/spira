@@ -127,6 +127,7 @@ _un_manifest="$(owned.sh list "${SPIRA_INSTANCE:-prod}" 2>/dev/null)" || {
 # Build parallel arrays for grouped display.
 _un_unit_names=()
 _un_unit_paths=()
+_un_env_files=()
 _un_linger_user=""
 _un_session_settings=""
 _un_dropin_paths=()
@@ -137,6 +138,7 @@ while IFS='|' read -r kind id loc phase retention; do
     [ -n "$kind" ] || continue
     case "$kind" in
         unit)         _un_unit_names+=("$id"); _un_unit_paths+=("$loc") ;;
+        environment-file) _un_env_files+=("$loc") ;;
         linger)       _un_linger_user="$id" ;;
         session-hook) [ -z "$_un_session_settings" ] && _un_session_settings="$loc" ;;
         alert-dropin) _un_dropin_ids+=("$id"); _un_dropin_paths+=("$loc") ;;
@@ -172,6 +174,7 @@ fi
 printf 'Spira instance: %s\n' "${SPIRA_INSTANCE:-prod}"
 
 _un_lines "units (stop, disable, remove)" "${_un_unit_names[@]+"${_un_unit_names[@]}"}"
+_un_lines "environment files (remove)" "${_un_env_files[@]+"${_un_env_files[@]}"}"
 [ -n "$_un_linger_user" ] && printf '\n  linger: %s\n' "$_un_linger_user"
 _un_lines "~/.local/bin symlinks" "${_un_bin_links[@]+"${_un_bin_links[@]}"}"
 [ -n "$_un_session_settings" ] && printf '\n  session hooks: %s\n' "$_un_session_settings"
@@ -323,6 +326,12 @@ if [ "${#_un_unit_names[@]}" -gt 0 ]; then
         rm -f "$SPIRA_RUN/cockpit.env" && printf '  removed %s (the stopped collector'"'"'s snapshot)\n' "$SPIRA_RUN/cockpit.env"
     fi
 fi
+
+for _un_f in "${_un_env_files[@]+"${_un_env_files[@]}"}"; do
+    [ -f "$_un_f" ] || continue
+    rm -f "$_un_f" && printf '  removed %s (placed by the deployment adapter'"'"'s plan)\n' "$_un_f"
+done
+unset _un_f
 
 # ---------------------------------------------------------------------------
 # 2. LINGER. Disable only if install.sh's own stamp says THIS install turned it on

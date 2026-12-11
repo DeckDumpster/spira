@@ -13,7 +13,7 @@ use crate::pve::{HttpTransport, Pve};
 use crate::run::{parse_run_args, run, salvage_results, GitHost, RunEnv, SshRemote};
 use crate::schema::ProcId;
 
-pub const USAGE: &str = "usage: round-vm release <handle>|run <tree-dir> [--suites <csv>] [--maxpar <n>] [--toolchain <ver>] [--results-dir <dir>] [--attr-spool <dir> [--no-corpus]] [--on-red <command>]|status [--json]|template [--adopt <vmid>]|refresh <tree-dir> [--ref <rev>] [--toolchain <ver>]|recipe-sha [--tree <dir>]|driver|image-check --repo <name> --tree <dir> --rev <sha>";
+pub const USAGE: &str = "usage: round-vm release <handle>|run <tree-dir> [--suites <csv>] [--maxpar <n>] [--toolchain <ver>] [--results-dir <dir>] [--attr-spool <dir> [--no-corpus]] [--on-red <command>]|status [--json]|template [--adopt <vmid>]|refresh <tree-dir> [--ref <rev>] [--toolchain <ver>]|recipe-sha [--tree <dir>]|driver|image-check --repo <name> --tree <dir> --rev <sha>|end-pass --repo <name> --pass <id> [--ack]";
 
 /// The signal handler's whole salvage. It must stay under `queue/src/real.rs`'s `timeout -k 5`,
 /// leaving the rest of those 5 s for `alive`, `hold` and `release_owned_by`.
@@ -243,6 +243,9 @@ pub fn main_with(args: Vec<String>) -> i32 {
     if args.first().map(String::as_str) == Some("image-check") {
         return image_check_verb(&args[1..]);
     }
+    if args.first().map(String::as_str) == Some("end-pass") {
+        return end_pass_verb(&args[1..]);
+    }
     if args.first().map(String::as_str) == Some("preflight-plan") {
         return preflight_plan_verb(&args[1..]);
     }
@@ -379,10 +382,13 @@ pub fn main_with(args: Vec<String>) -> i32 {
                 .and_then(|a| crate::run::topic_batch(a))
                 .map(str::to_string);
             let sig_scratch = cfg.state_dir.join(format!(".salvage.{}", me.pid));
-            let sig_executor = run_args
-                .as_ref()
-                .and_then(|a| a.executor.clone())
-                .map(crate::executor::Executor::new);
+            let sig_executor = run_args.as_ref().and_then(|a| {
+                let program = a.executor.clone()?;
+                Some(match a.pass_id.as_deref() {
+                    Some(pass) => crate::executor::Executor::for_pass(program, pass),
+                    None => crate::executor::Executor::new(program),
+                })
+            });
             let sig_hosts = [
                 crate::host::round_home(&cfg.run_dir),
                 crate::host::foreign_home(&cfg.run_dir),
@@ -406,7 +412,7 @@ pub fn main_with(args: Vec<String>) -> i32 {
                         }
                     }
                 }
-                if let Some(ex) = &sig_executor {
+                if let Some(ex) = sig_executor.as_ref().filter(|ex| !ex.recoverable) {
                     ex.stop();
                     let left = deadline.saturating_duration_since(Instant::now());
                     let remote = std::sync::Arc::new(crate::executor::ExecutorRemote(ex.clone()));
@@ -702,6 +708,56 @@ fn build_template(
                 if refresh { "refresh" } else { "template" }
             );
             1
+        }
+    }
+}
+
+const END_PASS_USAGE: &str =
+    "round-vm end-pass: usage: round-vm end-pass --repo NAME --pass ID [--ack]";
+
+/// `round-vm end-pass --repo NAME --pass ID [--ack]`: the repository's round executor stops the
+/// pass and releases what it kept for it; with `--ack` the pass is over and only what it kept is
+/// released. An executor that cannot be reached is asked when it next answers. A repository with
+/// no executor has nothing to end.
+fn end_pass_verb(args: &[String]) -> i32 {
+    let (mut repo, mut pass, mut ack) = (None, None, false);
+    let mut it = args.iter();
+    while let Some(flag) = it.next() {
+        match (flag.as_str(), it.as_slice()) {
+            ("--ack", _) => ack = true,
+            ("--repo", [_, ..]) if repo.is_none() => repo = it.next(),
+            ("--pass", [_, ..]) if pass.is_none() => pass = it.next(),
+            _ => {
+                eprintln!("{END_PASS_USAGE}");
+                return 2;
+            }
+        }
+    }
+    let (Some(repo), Some(pass)) = (repo, pass) else {
+        eprintln!("{END_PASS_USAGE}");
+        return 2;
+    };
+    let program = match spira_config::round_executor::read(repo) {
+        Ok(Some(p)) => p,
+        Ok(None) => return 0,
+        Err(e) => {
+            eprintln!("round-vm end-pass: {e}");
+            return 2;
+        }
+    };
+    let cfg = match Config::load() {
+        Ok(c) => c,
+        Err(e) => {
+            eprintln!("{e}");
+            return 2;
+        }
+    };
+    crate::executor::settle_owed(&cfg.state_dir, &program);
+    match crate::executor::end_pass(&cfg.state_dir, &program, pass, !ack) {
+        Ok(()) => 0,
+        Err(e) => {
+            eprintln!("round-vm end-pass: {e}");
+            2
         }
     }
 }

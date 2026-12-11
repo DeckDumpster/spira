@@ -10,6 +10,7 @@ mod batcher_executor;
 mod batcher_gate_red;
 mod ci_spill;
 mod pr_track;
+mod publish_push;
 mod sift_fetch;
 
 use std::sync::atomic::{AtomicBool, Ordering};

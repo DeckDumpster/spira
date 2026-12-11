@@ -31,7 +31,7 @@ impl Kind {
         }
     }
 
-    fn producer(self) -> &'static str {
+    pub fn producer(self) -> &'static str {
         match self {
             Kind::FullSuite => "a green round, or `queue hand-land --evidence-full-suite`",
             Kind::Smoke => "release smoke-local <tree-at-that-commit> (a green run records it)",

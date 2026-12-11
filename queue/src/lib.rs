@@ -6,6 +6,7 @@ extern crate spira_test_id;
 pub mod batches;
 pub mod cli;
 pub mod conf;
+pub mod direct;
 pub mod ident;
 pub mod lock;
 pub mod model;

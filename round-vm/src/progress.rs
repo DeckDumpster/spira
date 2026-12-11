@@ -141,6 +141,7 @@ pub struct Progress {
     unpublished: Option<String>,
     place: Option<&'static str>,
     placement: Option<Value>,
+    recoverable: bool,
     last: Option<Value>,
     base: &'static str,
     detail: Option<String>,
@@ -250,6 +251,7 @@ impl Progress {
             unpublished: None,
             place: None,
             placement: None,
+            recoverable: false,
             last: None,
             base: "vm",
             detail: Some("leasing a VM".into()),
@@ -274,6 +276,12 @@ impl Progress {
 
     pub fn marks(&self) -> Marks {
         self.marks.clone()
+    }
+
+    /// The pass is held by an executor under its identifier, so this process dying does not end it.
+    pub fn recoverable(mut self, on: bool) -> Progress {
+        self.recoverable = on;
+        self
     }
 
     /// `argv` is run once per suite that goes red, with the suite's name appended; the pass
@@ -462,6 +470,7 @@ impl Progress {
             "suites_started": self.suites_started,
             "cap": self.cap,
             "pid": std::process::id(),
+            "recoverable": self.recoverable,
             "place": self.place,
             "placement": self.placement,
         });
@@ -600,6 +609,19 @@ mod tests {
         fs::create_dir_all(&res).unwrap();
         let (_p, heard) = started(&res, "r1", "p1", 3, 777);
         assert_eq!(heard.last()["pid"], std::process::id());
+    }
+
+    #[test_id(to1zjot)]
+    #[test]
+    fn a_pass_an_executor_holds_says_so_in_its_progress_so_a_watchdog_waits_for_it() {
+        let d = TempDir::new();
+        let res = d.path().join("res");
+        fs::create_dir_all(&res).unwrap();
+        let (mut p, heard) = started(&res, "r1", "p1", 3, 777);
+        assert_eq!(heard.last()["recoverable"], false);
+        p = p.recoverable(true);
+        p.place(&res, "executor");
+        assert_eq!(heard.last()["recoverable"], true);
     }
 
     #[test_id(t523so8)]
