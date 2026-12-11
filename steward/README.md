@@ -12,7 +12,7 @@ backticked file path it names present in that tree. A failure exits 1 and prints
 | Surfaces | names, in backticks, the path that serves it and its siblings |
 | Conventions | states the rule, then `example: ` a canonical path and `code: ` the shared code path |
 | Rulings | carries a `YYYY-MM-DD` date and the operator's words in quotes |
-| Known departures | names an item id, or reads `accepted, because ...` |
+| Known departures | names an item id, or reads `accepted, because ...`; it may add `still: `text` in `path`` (the departure stands while that text is in that file), which upkeep reads as the departure's own check |
 
 `steward look <repo> <branch>[@<commit>] <screen>...` captures the named screens of `spira/<id>`'s tip,
 or of the commit named (a landed one, its branch gone), through
@@ -76,6 +76,27 @@ Every return is a fact: `steward-verdict` on a submitted tip, `steward-draft-ret
 whose draft it declined, each beginning with the tip or the draft's digest; a `steward-overrule` fact beginning with the same word overrules it. The `steward-overruled` decider holds `watch/steward-overruled/<product>`
 while more than one in ten of a product's returns of the last 30 days is overruled, once it has 10. The
 "Product stewards" Grafana row charts the passes, overrules, pass minutes, captures and mechanism answers.
+
+## Keeping the brief current
+
+The `steward-upkeep` task is woken by the `LANDED` transition of an item, in every land mode, and
+checks the brief against the landing ref's new head. No landing path waits on it and its failure holds
+nothing. Landings that arrive while a pass runs fold into one pass over the newest head.
+
+- A path the brief points at that no longer resolves is an amendment, with the corrected text when the
+  landing renamed it.
+- A table, topic, task or verb (`steward machinery`, before and after, for Spira) or a new directory
+  (other products) that Surfaces does not list is an amendment that adds an entry.
+- A known departure whose fixing item landed, and whose paths are gone or whose `still: \`text\` in
+  \`path\`` no longer holds, is proposed for striking.
+- A ruling that points at a path the landing changed, or two rulings pointing at one path, are put to
+  a steward session, which is dispatched only when the pass found a candidate.
+
+Each amendment is one ask to the operator carrying the whole proposed brief and a default, recorded as a
+`steward-amendment` fact so a later landing does not ask it again. Accepting it is `steward rule` with
+that ask. While one is open, a change to a surface it names is passed to the steward as if the brief
+listed it. The "Product stewards" row shows each product's open amendments, the oldest one's age and its
+broken pointers.
 
 ## machinery
 

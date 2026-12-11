@@ -19,6 +19,11 @@ Environment=SPIRA_RELEASE=@SPIRA_RELEASE@
 Environment=SPIRA_TOML=@SPIRA_TOML@
 Environment=PATH=@SPIRA_RELEASE@/bin:@SPIRA_RELEASE@/spira:@SPIRA_ENV_PATH@:/usr/local/bin:/usr/bin:/bin@SPIRA_PATH_TAIL@
 Type=simple
+NotifyAccess=main
+# One memory file holds the request record across this unit's restarts and kills; the manager keeps
+# it while the unit is loaded. A restart of the user manager empties it, so the stop writes the record too.
+FileDescriptorStoreMax=1
+FileDescriptorStorePreserve=yes
 User=spira-lc
 Group=spira
 RuntimeDirectory=spira-lc

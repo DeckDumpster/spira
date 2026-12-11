@@ -19,7 +19,10 @@ fn selection(
         "reading the diff",
         world.changed(repo, &change.base, &change.tip),
     )?;
-    Ok((change_pass::select(brief, &paths), diff))
+    Ok((
+        change_pass::select(brief, &paths, &world.covered(repo)),
+        diff,
+    ))
 }
 
 /// The item's request, brief, diff and branch. Its notes, the builder's account, are not read.

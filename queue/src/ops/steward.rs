@@ -38,6 +38,7 @@ pub fn admit(
             Ok(stat.into_iter().map(|(p, ..)| p).collect())
         },
         || w.lc.facts(id, &change_pass::KINDS),
+        &change_pass::covered(path),
     )
     .map_err(unread)?;
     let express = || {
@@ -63,8 +64,12 @@ pub fn selected(w: &World, c: &Ctx, path: &Path, tip: &str) -> bool {
         return false;
     };
     let brief = w.git.read_at(path, tip, spira_config::BRIEF_PATH);
-    change_pass::selects(brief.map_err(|e| format!("{e:?}")), || {
-        let stat = w.git.numstat(path, &from, tip).ok()?;
-        Some(stat.into_iter().map(|(p, ..)| p).collect())
-    })
+    change_pass::selects(
+        brief.map_err(|e| format!("{e:?}")),
+        || {
+            let stat = w.git.numstat(path, &from, tip).ok()?;
+            Some(stat.into_iter().map(|(p, ..)| p).collect())
+        },
+        &change_pass::covered(path),
+    )
 }

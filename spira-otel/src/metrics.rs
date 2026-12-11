@@ -1415,6 +1415,36 @@ mod tests {
         }
     }
 
+    #[test_id(t5ua9wd)]
+    #[test]
+    fn the_product_stewards_row_charts_open_amendments_their_age_and_broken_pointers_by_product() {
+        let dash: serde_json::Value = serde_json::from_str(include_str!(
+            "../../spira/metrics/grafana/dashboards/product-stewards.json"
+        ))
+        .unwrap();
+        let panels = dash["panels"].as_array().unwrap();
+        for (title, series) in [
+            ("open brief amendments", "spira_steward_amendments_open"),
+            (
+                "age of the oldest open brief amendment",
+                "spira_steward_amendment_age_seconds",
+            ),
+            ("broken brief pointers", "spira_steward_broken_pointers"),
+        ] {
+            let panel = panels
+                .iter()
+                .find(|p| p["title"] == title)
+                .unwrap_or_else(|| panic!("no panel {title:?}"));
+            let expr = panel["targets"][0]["expr"].as_str().unwrap();
+            for part in [series, "by (product", "product=~\"$product\""] {
+                assert!(expr.contains(part), "{title}: {part}: {expr}");
+            }
+        }
+        let ids: Vec<u64> = panels.iter().filter_map(|p| p["id"].as_u64()).collect();
+        let unique: std::collections::BTreeSet<&u64> = ids.iter().collect();
+        assert_eq!(unique.len(), ids.len(), "each panel has its own id");
+    }
+
     #[test_id(tyobx53)]
     #[test]
     fn a_settled_sink_yields_the_push_a_run_made_and_none_when_it_made_none() {
