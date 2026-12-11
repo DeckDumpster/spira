@@ -1,5 +1,3 @@
-#[macro_use]
-extern crate spira_test_id;
 use std::path::Path;
 use std::process::{Command, Output};
 
