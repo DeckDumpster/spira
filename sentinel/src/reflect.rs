@@ -270,11 +270,7 @@ impl Cfg {
             design: get("SPIRA_DESIGN").unwrap_or_default(),
             operator: get("SPIRA_OPERATOR")?,
             ledger: get("SPIRA_REFLECT_LEDGER")?.into(),
-            recur: Recur {
-                days: num("SPIRA_REFLECT_RECUR_DAYS")?,
-                hits: num("SPIRA_REFLECT_RECUR_HITS")?.max(1) as usize,
-                weekly_cap: num("SPIRA_REFLECT_RECUR_WEEKLY_CAP")?.max(0) as usize,
-            },
+            recur: Recur { days: num("SPIRA_REFLECT_RECUR_DAYS")?, hits: num("SPIRA_REFLECT_RECUR_HITS")?.max(1) as usize, weekly_cap: num("SPIRA_REFLECT_RECUR_WEEKLY_CAP")?.max(0) as usize },
         })
     }
 }

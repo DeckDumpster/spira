@@ -2291,8 +2291,7 @@ pub(crate) mod verdict_run {
                 r.s.logf = Some(root.join("log"));
                 r.rune = Rune::from_vars("builder", &Default::default());
                 r.s.executor =
-                    crate::executor::resolve("builder", &r.conf.s(spira_config::process::TOML_ENV))
-                        .unwrap();
+                    crate::executor::resolve("builder", &r.conf.s(spira_config::process::TOML_ENV)).unwrap();
                 let bin = root.join("model-bin");
                 std::fs::create_dir_all(&bin).unwrap();
                 testkit::write_exe(bin.join("work"), "#!/bin/sh\n");
@@ -2474,7 +2473,7 @@ pub(crate) mod verdict_run {
 
     #[test_id(t4juzvk)]
     #[test]
-    fn a_claim_is_the_same_whichever_agent_and_model_the_persona_is_configured_with() {
+    fn two_configs_differing_only_in_agent_and_model_claim_the_same_record_and_each_launches_its_own() {
         let claim_under = |over: &str| {
             let root = testkit::TempDir::new("dwarf-claim-agent");
             let store = Claimable {
@@ -2505,22 +2504,28 @@ pub(crate) mod verdict_run {
                 .into_iter()
                 .map(|c| c.into_iter().map(|a| a.replace(&root, "<run>")).collect())
                 .collect::<Vec<Vec<String>>>();
-            (holder, calls)
+            let launch_root = testkit::TempDir::new("dwarf-claim-launch");
+            let (res, seen) = launch_of(launch_root.path(), "builder", over);
+            res.unwrap();
+            (holder, calls, seen)
         };
-        let plain = "[persona.builder]\nmodel = \"model-one\"\n";
-        let own = "[persona.builder]\nmodel = \"model-two\"\nagent = \"/some/own-agent\"\n";
-        let (h1, c1) = claim_under(plain);
-        let (h2, c2) = claim_under(own);
+        let programs = testkit::TempDir::new("dwarf-claim-agents");
+        let (one, plain) = agent_named(programs.path(), "agent-one", "model-one");
+        let (two, own) = agent_named(programs.path(), "agent-two", "model-two");
+        let (h1, c1, l1) = claim_under(&plain);
+        let (h2, c2, l2) = claim_under(&own);
         let said = |h: &str, c: &[Vec<String>]| {
             c.iter()
                 .map(|l| l.join(" ").replace(h, "<holder>"))
                 .collect::<Vec<_>>()
         };
         assert!(!c1.is_empty());
+        assert_eq!((l1[0].0.as_str(), model_of(&l1[0].1)), (one.as_str(), "model-one"));
+        assert_eq!((l2[0].0.as_str(), model_of(&l2[0].1)), (two.as_str(), "model-two"));
         assert_eq!(said(&h1, &c1), said(&h2, &c2));
         for call in c1.iter().chain(&c2).flatten() {
             assert!(
-                !call.contains("model-") && !call.contains("own-agent"),
+                !call.contains("model-") && !call.contains("agent-"),
                 "{call}"
             );
         }
