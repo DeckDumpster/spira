@@ -287,12 +287,18 @@ pub fn collect(
         });
         out.gate_slow_judged = gate_wait::judged(&gate_log_text, now, 86400, GATE_SLOW_MIN_ROWS);
         out.gate_build_p90 = gate_wait::build_p90(&gate_log_text, now, 86400);
-        let (read, silence, queued) =
-            read_gate_queue(run, &gate_log_text, now, cfg.gate_silence_window_s);
+        let (read, silence, queued) = read_gate_queue(
+            run,
+            &gate_log_text,
+            host_state_dir().as_deref(),
+            now,
+            cfg.gate_silence_window_s,
+        );
         out.gate_read = read;
         out.gate_silence = silence.map(|s| Silence {
             waiting: s.waiting,
             last_gate: s.last_gate,
+            host_round_open: s.host_round_open,
         });
         gate_queued = queued;
         gate_slow_flips_at = gate_wait::slow_flips_at(
@@ -479,6 +485,7 @@ pub fn collect(
 fn read_gate_queue(
     run: &std::path::Path,
     gate_log_text: &str,
+    host_state_dir: Option<&std::path::Path>,
     now: i64,
     window_s: i64,
 ) -> (bool, Option<gate_wait::Silence>, Vec<i64>) {
@@ -491,11 +498,38 @@ fn read_gate_queue(
         .filter(|(w, _)| matches!(w, landing_pass::gateq::Where::Inbox))
         .map(|(_, j)| (j.queued / 1_000_000_000) as i64)
         .collect();
+    let host_round_open = host_round_open_in(host_state_dir);
+    let hold = gate_wait::Hold {
+        host_round_open,
+        released_at: newest_mtime(&run.join("rounds")),
+        startable: &|express| deciders::gate_worker::startable_now(express, host_round_open),
+    };
     (
         true,
-        gate_wait::silence(&pending, gate_wait::last_gate(gate_log_text), now, window_s),
+        gate_wait::silence(&pending, gate_log_text, &hold, now, window_s),
         queued,
     )
+}
+
+/// The state dir the gate worker reads the host round slot from; `None` reads as no host round.
+fn host_state_dir() -> Option<std::path::PathBuf> {
+    spira_config::process::cfg("SPIRA_ROUND_VM_STATE_DIR")
+        .ok()
+        .filter(|d| !d.trim().is_empty())
+        .map(std::path::PathBuf::from)
+}
+
+fn host_round_open_in(state_dir: Option<&std::path::Path>) -> bool {
+    state_dir.is_some_and(round_vm::host::HostSlot::is_held)
+}
+
+/// The newest modification time among the files directly under `dir`.
+fn newest_mtime(dir: &std::path::Path) -> Option<i64> {
+    std::fs::read_dir(dir)
+        .ok()?
+        .flatten()
+        .filter_map(|e| mtime_secs(&e.path()))
+        .max()
 }
 
 /// The modification times of the counters `worst_noverdict` reads.
@@ -656,4 +690,142 @@ fn read_snapshot(
     env.merge_lines(&content, "SP_");
     env.age_forms(now);
     (age, age.is_none())
+}
+
+#[cfg(test)]
+mod gate_silence_tests {
+    use super::*;
+    use landing_pass::gateq::{GateQueue, Job};
+
+    const NOW: i64 = 1_800_000_000;
+    const WINDOW: i64 = 3600;
+
+    struct Fixture {
+        run: testkit::TempDir,
+        state: testkit::TempDir,
+    }
+
+    fn fixture() -> Fixture {
+        let f = Fixture {
+            run: testkit::TempDir::new("gate-silence-run"),
+            state: testkit::TempDir::new("gate-silence-state"),
+        };
+        std::fs::create_dir_all(f.run.path().join("gate-worker").join("inbox")).unwrap();
+        f
+    }
+
+    impl Fixture {
+        fn queue(&self, bead: &str, age_s: i64, express: bool) {
+            let mut job = Job::new("repo", &format!("spira/{bead}"), bead, "tip", false)
+                .with_express(express);
+            job.queued = ((NOW - age_s) as u128) * 1_000_000_000;
+            GateQueue::new(self.run.path()).enqueue(&job).unwrap();
+        }
+
+        fn round_ended(&self, ago_s: i64) {
+            let dir = self.run.path().join("rounds");
+            std::fs::create_dir_all(&dir).unwrap();
+            let f = std::fs::File::create(dir.join("round-1.out")).unwrap();
+            f.set_modified(
+                std::time::UNIX_EPOCH + std::time::Duration::from_secs((NOW - ago_s) as u64),
+            )
+            .unwrap();
+        }
+
+        fn read(&self, log: &str) -> (bool, Option<gate_wait::Silence>) {
+            let (read, silence, _) =
+                read_gate_queue(self.run.path(), log, Some(self.state.path()), NOW, WINDOW);
+            (read, silence)
+        }
+    }
+
+    fn row_ago(s: i64) -> String {
+        format!(
+            "{} gate repo spira/x PASS waited=5\n",
+            watchtower::log::fmt_iso(NOW - s)
+        )
+    }
+
+    #[test_id(tjg7l1c)]
+    #[test]
+    fn a_gate_that_finished_inside_the_window_is_not_silent() {
+        let f = fixture();
+        f.queue("sp-a", 3601, false);
+        let (read, silence) = f.read(&row_ago(300));
+        assert!(read);
+        assert!(silence.is_none());
+    }
+
+    #[test_id(tq2m9fe)]
+    #[test]
+    fn a_job_a_held_host_round_keeps_back_is_not_silence() {
+        let f = fixture();
+        for i in 0..6 {
+            f.queue(&format!("sp-{i}"), 3601 + i, false);
+        }
+        let _slot = round_vm::host::HostSlot::try_take(f.state.path())
+            .unwrap()
+            .unwrap();
+        assert!(f.read("").1.is_none());
+    }
+
+    #[test_id(t5xk0wd)]
+    #[test]
+    fn a_job_is_not_silence_until_a_window_after_the_slot_was_released() {
+        let f = fixture();
+        f.queue("sp-a", 3601, false);
+        f.round_ended(60);
+        assert!(f.read("").1.is_none());
+        f.round_ended(3601);
+        assert!(f.read("").1.is_some());
+    }
+
+    #[test_id(tn8b4ay)]
+    #[test]
+    fn an_express_job_is_silence_while_the_slot_is_held() {
+        let f = fixture();
+        f.queue("sp-x", 3601, true);
+        f.queue("sp-n", 3700, false);
+        let _slot = round_vm::host::HostSlot::try_take(f.state.path())
+            .unwrap()
+            .unwrap();
+        let s = f
+            .read("")
+            .1
+            .expect("the worker would start the express job");
+        assert_eq!(s.waiting.len(), 1);
+        assert_eq!(s.waiting[0].0, "sp-x");
+        assert!(s.host_round_open);
+    }
+
+    #[test_id(tw3c6vz)]
+    #[test]
+    fn a_startable_job_with_no_claim_and_no_row_is_silence_and_its_body_says_what_was_measured() {
+        let f = fixture();
+        f.queue("sp-a", 3601, false);
+        let s = f.read("").1.expect("silence");
+        assert!(!s.host_round_open);
+        let d = tower_readings::SweepData {
+            gate_read: true,
+            gate_silence: Some(Silence {
+                waiting: s.waiting,
+                last_gate: s.last_gate,
+                host_round_open: s.host_round_open,
+            }),
+            ..Default::default()
+        };
+        let who = tower_readings::escalate::Who {
+            db: "db",
+            repo: "repo",
+        };
+        let body = &tower_readings::escalate::gate_silent(&d, &who)[0].body;
+        assert!(body.contains("sp-a (repo, queued 3601s ago)"), "{body}");
+        assert!(body.contains("Last claim: none in the window"), "{body}");
+        assert!(
+            body.contains("Last finished gate: none in the window"),
+            "{body}"
+        );
+        assert!(body.contains("Host round slot: free"), "{body}");
+        assert!(!body.contains("Nothing is claiming them"), "{body}");
+    }
 }

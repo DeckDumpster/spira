@@ -65,9 +65,11 @@ pub struct GateWait {
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Silence {
-    /// Each unclaimed inbox job past the window: bead, repo, seconds waited; longest wait first.
+    /// Each inbox job the worker could have started for longer than the window: bead, repo,
+    /// seconds since it was queued; longest wait first.
     pub waiting: Vec<(String, String, i64)>,
     pub last_gate: Option<String>,
+    pub host_round_open: bool,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
