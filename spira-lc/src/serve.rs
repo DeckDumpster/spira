@@ -568,13 +568,17 @@ pub fn run(args: &[String]) -> i32 {
     }
     spira_lc::metrics_handoff::flush(Duration::from_secs(1));
     crate::disk::flush();
-    if let Some(ledger) = LEDGER.get() {
-        if let Err(e) = ledger.write_at_stop() {
-            eprintln!("spira-lc serve: the request record is not kept for the next start: {e}");
-        }
-    }
+    keep_record_for_next_start(LEDGER.get());
     eprintln!("{}", stopped_line(drained, took, answered, wall_ms()));
     0
+}
+
+/// The stop's one write of the request record, after the drain, for a start that finds the
+/// service manager's store empty.
+pub(crate) fn keep_record_for_next_start(ledger: Option<&Ledger>) {
+    if let Some(Err(e)) = ledger.map(Ledger::write_at_stop) {
+        eprintln!("spira-lc serve: the request record is not kept for the next start: {e}");
+    }
 }
 
 /// Says `serve/spira-lc` on this connect and on each later one, so a broker that was down at

@@ -262,7 +262,8 @@ fn a_stop_writes_the_record_so_a_restart_of_the_manager_that_empties_the_store_k
             kept_answer("y-kept")
         })
         .unwrap();
-    assert_eq!(before.ledger.write_at_stop(), Ok(2));
+    super::super::keep_record_for_next_start(Some(&before.ledger));
+    assert!(service.run.join("kept-answers-at-stop").exists());
 
     let empty = super::super::record::FdStore {
         stored: None,

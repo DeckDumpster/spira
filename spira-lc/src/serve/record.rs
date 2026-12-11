@@ -205,11 +205,10 @@ impl Record {
             if let Parsed::Set(id, e) = p {
                 if e.live(now, self.ttl) {
                     taken += 1;
-                    merge(&mut inner.entries, id, e);
+                    self.merged(&mut inner, id, e);
                 }
             }
         }
-        self.rewrite(&mut inner);
         taken
     }
 
@@ -219,9 +218,19 @@ impl Record {
             return false;
         }
         let mut inner = self.inner();
-        merge(&mut inner.entries, id, e);
-        self.rewrite(&mut inner);
+        self.merged(&mut inner, id, e);
         true
+    }
+
+    /// Merges `e` in and appends it to the memory file when it changed what is held.
+    fn merged(&self, inner: &mut Inner, id: String, e: Entry) {
+        let before = inner.entries.get(&id).map(|o| (o.at_ms, o.kept.clone()));
+        merge(&mut inner.entries, id.clone(), e);
+        let now = &inner.entries[&id];
+        if before != Some((now.at_ms, now.kept.clone())) {
+            let text = line(&id, Some(now), now.at_ms);
+            self.append(inner, &text);
+        }
     }
 
     pub(crate) fn lookup(&self, id: &str) -> Option<Kept> {
@@ -408,6 +417,9 @@ pub(super) fn deposit(socket: Option<&str>, fd: &OwnedFd) -> Result<(), String> 
         .ok_or("NOTIFY_SOCKET is not set")?;
     let fail = |e: std::io::Error| format!("cannot hand the record to systemd at {s}: {e}");
     let sock = std::os::unix::net::UnixDatagram::unbound().map_err(fail)?;
+    if s.len() >= std::mem::size_of_val(&sockaddr(s).0.sun_path) {
+        return Err(format!("{s} is too long for a socket address"));
+    }
     let (addr, len) = sockaddr(s);
     let message = format!("FDSTORE=1\nFDNAME={STORE_NAME}\n");
     let mut iov = libc::iovec {
@@ -501,10 +513,12 @@ pub(crate) fn open(
     }
     if let Err(e) = std::fs::remove_file(&at_stop) {
         if e.kind() != std::io::ErrorKind::NotFound {
-            return Err(format!("cannot remove {}: {e}", at_stop.display()));
+            eprintln!("spira-lc serve: cannot remove {}: {e}", at_stop.display());
         }
     }
-    super::previous::import(run, &record)?;
+    if let Err(e) = super::previous::import(run, &record) {
+        eprintln!("spira-lc serve: the previous version's answers are not all kept: {e}");
+    }
     Ok((
         record,
         LedgerStart {
