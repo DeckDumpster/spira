@@ -3,9 +3,7 @@
 
 use std::path::Path;
 
-use deciders::lc_ship::{
-    LastDrain, Queue, Snapshot, LAST_DRAIN, PUT_DEADLINE, REVLOG, SNAPSHOT, SUM,
-};
+use deciders::lc_ship::{LastDrain, Queue, Snapshot, LAST_DRAIN, PUT_DEADLINE, REVLOG, SNAPSHOT, SUM};
 pub use deciders::lc_ship::{DIR_KEY, DRAIN, DRAIN_SNAPSHOT, OBSERVE, URL_KEY};
 use runtime::ports::Clock as _;
 use state_store_sqlite::durability::put::{Dest, S3Creds, Uploader};
@@ -31,8 +29,7 @@ pub fn observe(env: &Env) -> Result<String, String> {
     };
     if !url.is_empty() {
         for (kind, q) in [(REVLOG, &mut snap.revlog), (SNAPSHOT, &mut snap.snapshot)] {
-            let queued =
-                |kind: &str| ship::names(&runtime::ports::RealFs, &dir.join("queue").join(kind));
+            let queued = |kind: &str| ship::names(&runtime::ports::RealFs, &dir.join("queue").join(kind));
             let mut names = queued(kind)?;
             if kind == SNAPSHOT {
                 names.extend(queued(SUM)?);
@@ -70,15 +67,9 @@ fn drain_of(env: &Env, kind: &str, dir: &str) -> Result<String, String> {
         uploaded,
         error: ran.as_ref().err().cloned(),
     };
-    let recorded = serde_json::to_vec(&last)
-        .map_err(|e| e.to_string())
-        .and_then(|b| {
-            ship::write_durably(
-                &runtime::ports::RealFs,
-                &Path::new(dir).join(LAST_DRAIN),
-                &b,
-            )
-        });
+    let recorded = serde_json::to_vec(&last).map_err(|e| e.to_string()).and_then(|b| {
+        ship::write_durably(&runtime::ports::RealFs, &Path::new(dir).join(LAST_DRAIN), &b)
+    });
     ran.and_then(|said| recorded.map(|()| said))
 }
 
@@ -105,8 +96,7 @@ fn upload(
         creds,
         deadline: PUT_DEADLINE,
     };
-    let sent =
-        ship::drain_kind(&runtime::ports::RealFs, Path::new(dir), kind, &put).map_err(early)?;
+    let sent = ship::drain_kind(&runtime::ports::RealFs, Path::new(dir), kind, &put).map_err(early)?;
     let n = sent.uploaded.len() as u64;
     match sent.failed {
         Some(e) => Err((n, format!("{n} object(s) uploaded, then: {e}"))),

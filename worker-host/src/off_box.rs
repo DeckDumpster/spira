@@ -3,11 +3,11 @@
 
 use std::path::Path;
 
-use deciders::lc_ship::{LastDrain, LAST_DRAIN};
 use deciders::watch_off_box::{Shipped, DIR_KEY, URL_KEY};
 use spira_config::process::cfg;
 use state_store_sqlite::durability::revlog::{REVLOG, SNAPSHOT};
 use state_store_sqlite::durability::ship;
+use deciders::lc_ship::{LastDrain, LAST_DRAIN};
 
 fn mtime_ms(path: &Path) -> Result<u64, String> {
     let t = std::fs::metadata(path)

@@ -637,12 +637,7 @@ fn resolve<S: crate::Settings>(
                     .iter()
                     .flat_map(|d| crate::dirs::dirs_to_depth(d, depth)),
             ),
-            Watch::PathOrBelow {
-                key,
-                root: r,
-                under,
-                below,
-            } => {
+            Watch::PathOrBelow { key, root: r, under, below } => {
                 let base = keyed(key).or_else(|| root(r).map(|d| d.join(under)));
                 out.extend(base.iter().flat_map(|d| below.iter().map(|b| d.join(b))));
             }
@@ -768,9 +763,7 @@ fn declared_keys<D: Decider>(name: &str, keys: &[&str]) {
         | Watch::PathTreeTo(k, _)
         | Watch::PathList(k)
         | Watch::Numbered(_, _, k) => Some(*k),
-        Watch::EachWord { key, .. } | Watch::IfSet { key, .. } | Watch::PathOrBelow { key, .. } => {
-            Some(*key)
-        }
+        Watch::EachWord { key, .. } | Watch::IfSet { key, .. } | Watch::PathOrBelow { key, .. } => Some(*key),
         _ => None,
     });
     let firsts = D::WATCHES.iter().flat_map(|w| match w {
@@ -1937,32 +1930,11 @@ mod tests {
     #[test_id(tchmpn1)]
     #[test]
     fn paths_below_the_directory_a_key_names_replace_the_same_paths_below_its_default() {
-        let files = |dir: &str| {
-            resolve(
-                <Below as Plan>::WATCHES,
-                &crate::fixture::Pins::of(&[("DIR_KEY", dir)]),
-                None,
-            )
-        };
-        assert_eq!(
-            files(""),
-            [
-                PathBuf::from("run/ship/queue/a"),
-                PathBuf::from("run/ship/queue/b")
-            ]
-        );
-        assert_eq!(
-            files("far/dir"),
-            [
-                PathBuf::from("far/dir/queue/a"),
-                PathBuf::from("far/dir/queue/b")
-            ]
-        );
+        let files = |dir: &str| resolve(<Below as Plan>::WATCHES, &crate::fixture::Pins::of(&[("DIR_KEY", dir)]), None);
+        assert_eq!(files(""), [PathBuf::from("run/ship/queue/a"), PathBuf::from("run/ship/queue/b")]);
+        assert_eq!(files("far/dir"), [PathBuf::from("far/dir/queue/a"), PathBuf::from("far/dir/queue/b")]);
         let refused = std::panic::catch_unwind(|| declared_keys::<Scripted<Below>>("t", &[]));
-        assert!(
-            refused.is_err(),
-            "the key is among those a declaration must name"
-        );
+        assert!(refused.is_err(), "the key is among those a declaration must name");
     }
 
     struct First;
@@ -1987,10 +1959,7 @@ mod tests {
         assert_eq!(files("", ""), [PathBuf::from("run/cache")]);
         let refused =
             std::panic::catch_unwind(|| declared_keys::<Scripted<First>>("t", &["A_KEY"]));
-        assert!(
-            refused.is_err(),
-            "every key it reads is among those a declaration must name"
-        );
+        assert!(refused.is_err(), "every key it reads is among those a declaration must name");
     }
 
     struct Personas;
@@ -2001,34 +1970,21 @@ mod tests {
 
     #[test_id(temoifp)]
     #[test]
-    fn a_path_under_each_persona_configuration_directory_is_watched_with_the_directories_below_it()
-    {
+    fn a_path_under_each_persona_configuration_directory_is_watched_with_the_directories_below_it() {
         let dir = testkit::TempDir::new("decide-persona");
         let account = dir.path().join("account");
         std::fs::create_dir_all(account.join("projects/p1")).unwrap();
-        let complete = spira_config::resolve::locate_home_for_process()
-            .unwrap()
-            .join("testlib/complete.toml");
+        let complete = spira_config::resolve::locate_home_for_process().unwrap().join("testlib/complete.toml");
         let doc = std::fs::read_to_string(complete).unwrap().replacen(
             "[persona.batcher]\n",
-            &format!(
-                "[persona.batcher]\nclaude_config_dir = {:?}\n",
-                account.display().to_string()
-            ),
+            &format!("[persona.batcher]\nclaude_config_dir = {:?}\n", account.display().to_string()),
             1,
         );
         let toml = dir.path().join("personas.toml");
         std::fs::write(&toml, doc).unwrap();
         let _env = testkit::env(&[("SPIRA_TOML", Some(toml.to_str().unwrap()))]);
-        let files = resolve(
-            <Personas as Plan>::WATCHES,
-            &crate::fixture::Pins::of(&[]),
-            None,
-        );
-        assert_eq!(
-            files,
-            [account.join("projects"), account.join("projects/p1")]
-        );
+        let files = resolve(<Personas as Plan>::WATCHES, &crate::fixture::Pins::of(&[]), None);
+        assert_eq!(files, [account.join("projects"), account.join("projects/p1")]);
     }
 
     struct Listed;
