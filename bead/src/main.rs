@@ -269,6 +269,7 @@ fn door_create(
     submitted: Option<(&str, &str)>,
     repo: Option<&str>,
     drafted_by: Option<&str>,
+    through_bead: bool,
 ) -> i32 {
     if incident.is_none() && blockers.is_empty() && lookup_title.is_none() && !express {
         return put(&args.iter().map(String::as_str).collect::<Vec<_>>(), body);
@@ -286,6 +287,7 @@ fn door_create(
         submitted,
         repo,
         drafted_by,
+        through_bead,
     );
     if let Some(text) = id_text {
         let _ = write!(out, "{text}");
@@ -308,6 +310,7 @@ fn door_create_writes(
     submitted: Option<(&str, &str)>,
     repo: Option<&str>,
     drafted_by: Option<&str>,
+    through_bead: bool,
 ) -> i32 {
     let submitted_tip = submitted.map(|(tip, _)| tip);
     let argv_owned = args.to_vec();
@@ -426,6 +429,12 @@ fn door_create_writes(
     if let (Some(request), Some(title)) = (drafted_by, title) {
         if let Err(why) = record_filed(request, title, &new_id) {
             say_unrecorded(&new_id, title, request, &why);
+        }
+    }
+    if through_bead {
+        if let Err(why) = set_request_metadata(&new_id, bead::FILED_THROUGH_BEAD_KEY, "true") {
+            complain(&format!("bead: file: {new_id} filed but not recorded as filed through bead ({why}), so it has no lifecycle row and cannot be claimed. Once the content door answers: spira-lc content update {new_id} --set-metadata {}=true, then spira-lc create-bead {new_id} --ready", bead::FILED_THROUGH_BEAD_KEY));
+            return 1;
         }
     }
     let mut rc = 0;
@@ -747,7 +756,8 @@ fn file_express_pass(home: &str, item: &str, repo: &str) {
             None,
             Some(repo),
             None,
-        ) {
+         false,
+) {
             0 => lc()?
                 .answer(&[
                     "fact",
@@ -1636,19 +1646,10 @@ fn cmd_file(home: &str, args: &[String], parent_cmdline: &[u8]) -> i32 {
             tip.as_deref().zip(checkout.as_deref()),
             Some(repo.as_str()),
             request_id.as_deref(),
+            is_skuld_request,
         );
         let printed = String::from_utf8_lossy(&printed);
         print!("{printed}");
-        if rc == 0 && is_skuld_request {
-            if let Some(new_id) = parse_created_id(&printed) {
-                if let Err(why) =
-                    set_request_metadata(&new_id, bead::FILED_THROUGH_BEAD_KEY, "true")
-                {
-                    complain(&format!("bead: file: {new_id} filed, but not recorded as filed through bead: {why}; its settlement would act on its issue. Record it: spira-lc content update {new_id} --set-metadata {}=true", bead::FILED_THROUGH_BEAD_KEY));
-                    return 1;
-                }
-            }
-        }
         // An item whose express mark failed (rc 1) is still filed, and still read once it lands.
         if express && requires_skuld(home, &for_rune) {
             match (has_brief(&repo), parse_created_id(&printed)) {
@@ -1751,6 +1752,7 @@ fn cmd_file(home: &str, args: &[String], parent_cmdline: &[u8]) -> i32 {
             None,
             None,
             None,
+            false,
         );
         if rc == 0 {
             spira_otel::metrics::process::count(
@@ -3385,7 +3387,8 @@ mod tests {
                 false,
                 None,
                 Some("r"),
-                None
+                None,
+                false,
             ),
             0
         );
@@ -3536,7 +3539,8 @@ mod tests {
                 false,
                 None,
                 Some("r"),
-                None
+                None,
+                false,
             ),
             0
         );
@@ -3569,7 +3573,8 @@ mod tests {
                 false,
                 None,
                 Some("r"),
-                None
+                None,
+                false,
             ),
             0
         );
@@ -3613,6 +3618,7 @@ mod tests {
             None,
             Some("r"),
             None,
+            false,
         );
         let log = d.log.lock().unwrap().clone();
         (rc, d, log)
@@ -3693,7 +3699,8 @@ mod tests {
                 false,
                 None,
                 Some("r"),
-                Some("sp-req")
+                Some("sp-req"),
+                false,
             ),
             0
         );
@@ -3724,7 +3731,8 @@ mod tests {
                 false,
                 None,
                 Some("r"),
-                Some("sp-req")
+                Some("sp-req"),
+                false,
             ),
             0
         );
@@ -3760,7 +3768,8 @@ mod tests {
                     false,
                     None,
                     Some("r"),
-                    None
+                    None,
+                    false,
                 ),
                 0
             );
@@ -3808,7 +3817,8 @@ mod tests {
                 false,
                 None,
                 Some("r"),
-                None
+                None,
+                false,
             ),
             0
         );
@@ -3896,6 +3906,7 @@ mod tests {
             Some((TIP, "co")),
             Some("r"),
             None,
+            false,
         );
         (rc, d, String::from_utf8(out).unwrap())
     }
@@ -4607,6 +4618,44 @@ mod tests {
     }
 
     #[test_id(to8el9y)]
+    #[test]
+    fn a_request_whose_record_failed_is_not_promoted_and_names_the_repair() {
+        let dir = testkit::TempDir::new("bead-skuld-record-fails");
+        let d = install(vec![
+            ("content create", 0, "sp-new\n"),
+            ("content update", 1, "store down"),
+        ]);
+        TEST_SAID.with(|s| s.borrow_mut().clear());
+        let rc = file_as(dir.path(), None, &["--for", "skuld", "--no-issue"]);
+        assert_eq!(rc, 1, "{}", said());
+        assert!(
+            said().contains("--set-metadata") && said().contains("sp-new"),
+            "{}",
+            said()
+        );
+        assert!(
+            d.sent
+                .lock()
+                .unwrap()
+                .iter()
+                .all(|(a, _)| a[0] != "promote-filed" && a[1] != "dep"),
+            "{:?}",
+            d.sent.lock().unwrap()
+        );
+    }
+
+    #[test_id(tr9pdqs)]
+    #[test]
+    fn a_redraft_line_is_dropped_only_where_a_line_begins_with_it_and_the_rest_is_kept_as_written()
+    {
+        let body = "Redraft of: sp-a\n\nfirst\r\nsay Redraft of: x here\nRedraft of: sp-b\nlast\n";
+        assert_eq!(
+            bead::steward::without_redraft_line(body),
+            "first\r\nsay Redraft of: x here\nlast\n"
+        );
+    }
+
+    #[test_id(t63387s)]
     #[test]
     fn a_skuld_request_is_recorded_as_filed_through_bead_and_a_builder_item_is_not() {
         let dir = testkit::TempDir::new("bead-skuld-recorded");

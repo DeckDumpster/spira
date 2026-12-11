@@ -274,20 +274,14 @@ fn settle(d: &Deps, ctx: &Ctx, p: &Pending, asked: &BTreeSet<String>) -> (Verdic
     if let Some(ask) = p.ask_id.as_deref().filter(|a| !a.is_empty()) {
         return follow_ask(d, ctx, p, ask);
     }
-    if p.outcome_state != "LANDED" {
-        match filed_through_bead(d, id) {
-            Ok(true) => {
-                return (
-                    Verdict::Done,
-                    vec![format!(
-                    "gh-closeout {id}: filed through bead, so its settlement says nothing on {}",
-                    p.external_ref
-                )],
-                )
-            }
-            Ok(false) => {}
-            Err(why) => return (Verdict::Failed, vec![format!("gh-closeout {id}: {why}")]),
-        }
+    if p.outcome_state != "LANDED" && filed_through_bead(d, ctx, id) {
+        return (
+            Verdict::Done,
+            vec![format!(
+                "gh-closeout {id}: filed through bead, so its settlement says nothing on {}",
+                p.external_ref
+            )],
+        );
     }
     if p.outcome_state == "LANDED" {
         let sha = match d.lc.bead(id) {
@@ -327,16 +321,28 @@ fn settle(d: &Deps, ctx: &Ctx, p: &Pending, asked: &BTreeSet<String>) -> (Verdic
     }
 }
 
-/// Whether `id` is a Skuld request filed through `bead file --for skuld`, by the fact recorded
-/// on it at filing. Its settlement never reaches the issue: only its items speak for it.
-fn filed_through_bead(d: &Deps, id: &str) -> Result<bool, String> {
-    let shown = d.bd.show_json(id).ok_or_else(|| {
-        "its row could not be read, so whether it was filed through bead is unknown".to_string()
-    })?;
-    Ok(show_row(&shown)
-        .and_then(|r| r.get("metadata"))
-        .and_then(|m| m.get(bead::FILED_THROUGH_BEAD_KEY))
-        .is_some_and(|v| v.as_str() == Some("true") || v.as_bool() == Some(true)))
+/// Whether `id` is a Skuld-labelled request filed through `bead file --for skuld`, by the fact
+/// recorded on it at filing. Its settlement never reaches the issue: only its items speak for it.
+/// A row that cannot be read is not such a request: the settlement reads the same row itself.
+fn filed_through_bead(d: &Deps, ctx: &Ctx, id: &str) -> bool {
+    let Some(shown) = d.bd.show_json(id) else {
+        return false;
+    };
+    let Some(row) = show_row(&shown) else {
+        return false;
+    };
+    let skuld = row
+        .get("labels")
+        .and_then(|l| l.as_array())
+        .is_some_and(|l| {
+            l.iter()
+                .any(|l| l.as_str() == Some(ctx.skuld_label.as_str()))
+        });
+    skuld
+        && row
+            .get("metadata")
+            .and_then(|m| m.get(bead::FILED_THROUGH_BEAD_KEY))
+            .is_some_and(|v| v.as_str() == Some("true"))
 }
 
 fn close_landed(d: &Deps, ctx: &Ctx, id: &str, sha: &str) -> (Verdict, Vec<String>) {
@@ -1614,6 +1620,37 @@ mod tests {
                 ),
             }
         }
+    }
+
+    #[test_id(tpni4eb)]
+    #[test]
+    fn a_bead_without_the_skuld_label_or_with_an_unreadable_row_settles_as_it_always_did() {
+        let tmp = testkit::TempDir::new("gh-intake-settle-unmarked");
+        let (w, gh, mail) = (
+            request_world(true, "DROPPED", "unwanted", "moot: gone", false),
+            FakeGh::default(),
+            FakeMail::default(),
+        );
+        w.show.borrow_mut().get_mut("sp-req").unwrap()["labels"] =
+            serde_json::json!(["repo:fixture"]);
+        drain_over(&w, &gh, &mail, tmp.path());
+        assert!(
+            bodies(&gh).join("").contains("No longer applicable"),
+            "{:?}",
+            bodies(&gh)
+        );
+        let tmp = testkit::TempDir::new("gh-intake-settle-unreadable");
+        let (w, gh, mail) = (
+            request_world(true, "DROPPED", "unwanted", "moot: gone", false),
+            FakeGh::default(),
+            FakeMail::default(),
+        );
+        w.show.borrow_mut().remove("sp-req");
+        drain_over(&w, &gh, &mail, tmp.path());
+        assert!(
+            !w.rows.borrow().is_empty(),
+            "the unreadable row is retried, not dropped silently"
+        );
     }
 
     #[test_id(tn3ckel)]

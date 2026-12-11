@@ -2582,8 +2582,14 @@ fn cmd_file(bead_id: &str, args: &[String], verb: &str) -> (i32, String) {
     }
     let actor = flag(args, "--actor").unwrap_or_default();
     let body = split_reserved(args).stdin;
-    let bound_ref = match crate::bd::external_ref_of(bead_id) {
-        Ok(r) => r,
+    let given = flag(args, "--issue");
+    let no_issue = args.iter().any(|a| a == "--no-issue");
+    let reads_bound = verb == "split" || (given.is_none() && lane_requires_skuld(&persona));
+    let bound_ref = match reads_bound
+        .then(|| crate::bd::external_ref_of(bead_id))
+        .transpose()
+    {
+        Ok(r) => r.flatten(),
         Err(e) => {
             return (
                 CANNOT_TELL,
@@ -2593,12 +2599,7 @@ fn cmd_file(bead_id: &str, args: &[String], verb: &str) -> (i32, String) {
             )
         }
     };
-    let stated = match issue_stated(
-        verb,
-        flag(args, "--issue").as_deref(),
-        args.iter().any(|a| a == "--no-issue"),
-        bound_ref.as_deref(),
-    ) {
+    let stated = match issue_stated(verb, given.as_deref(), no_issue, bound_ref.as_deref()) {
         Ok(s) => s,
         Err(why) => return (REFUSED, why),
     };
@@ -2623,7 +2624,7 @@ fn cmd_file(bead_id: &str, args: &[String], verb: &str) -> (i32, String) {
         body: body.as_deref(),
         priority: rank.as_ref().map(|r| r.priority),
         statement: rank.as_ref().and_then(|r| r.statement.as_deref()),
-        issue: stated.piece.as_deref(),
+        issue: piece_issue(stated.piece.as_deref(), no_issue),
         review_issue: stated.review.as_deref(),
     };
     let file = |f: &Filing, parent: Option<&str>, considered: Option<&str>| {
@@ -2635,8 +2636,7 @@ fn cmd_file(bead_id: &str, args: &[String], verb: &str) -> (i32, String) {
             f.body,
             considered,
             f.priority.map(|p| p.to_string()).as_deref(),
-            f.issue
-                .map_or(crate::bd::Issue::Unstated, crate::bd::Issue::Named),
+            f.issue,
         )
     };
     let note = |id: &str, text: &str| crate::bd::note(id, text).map(|_| ());
@@ -2834,8 +2834,8 @@ struct Filing<'a> {
     body: Option<&'a str>,
     priority: Option<i64>,
     statement: Option<&'a str>,
-    /// The GitHub issue the filed bead is created for.
-    issue: Option<&'a str>,
+    /// What the filed bead says of its GitHub issue.
+    issue: crate::bd::Issue<'a>,
     /// The issue its Skuld review request states; none is `--no-issue`.
     review_issue: Option<&'a str>,
 }
@@ -2848,6 +2848,15 @@ struct Stated {
 }
 
 const GITHUB_REF: &str = "github:";
+
+/// What the filed bead is told of its issue: the reference it carries, else `--no-issue` when given.
+fn piece_issue(piece: Option<&str>, no_issue: bool) -> crate::bd::Issue<'_> {
+    match (piece, no_issue) {
+        (Some(r), _) => crate::bd::Issue::Named(r),
+        (None, true) => crate::bd::Issue::Absent,
+        (None, false) => crate::bd::Issue::Unstated,
+    }
+}
 
 /// What `--issue`/`--no-issue` and the bound bead's reference make of a filing. A split piece
 /// carries its split bead's reference; a follow-up carries only the one it is given.
@@ -5139,7 +5148,7 @@ mod tests {
             body: Some("## Build\nthe thing\n"),
             priority: Some(3),
             statement: None,
-            issue: None,
+            issue: crate::bd::Issue::Unstated,
             review_issue: None,
         }
     }
@@ -5425,7 +5434,7 @@ mod tests {
                 verb: "split",
                 prerequisite,
                 priority: None,
-                issue: Some("github:o/r#8"),
+                issue: crate::bd::Issue::Named("github:o/r#8"),
                 review_issue: Some("github:o/r#8"),
                 ..filing()
             };
@@ -5474,6 +5483,18 @@ mod tests {
     }
 
     #[test_id(tzksjvw)]
+    #[test]
+    fn a_no_issue_filing_passes_no_issue_on_and_a_silent_one_passes_nothing() {
+        use crate::bd::Issue;
+        assert_eq!(super::piece_issue(None, true), Issue::Absent);
+        assert_eq!(super::piece_issue(None, false), Issue::Unstated);
+        assert_eq!(
+            super::piece_issue(Some("github:o/r#7"), false),
+            Issue::Named("github:o/r#7")
+        );
+    }
+
+    #[test_id(t3zhlo5)]
     #[test]
     fn a_split_piece_carries_its_split_beads_issue_and_refuses_a_different_statement() {
         let stated =

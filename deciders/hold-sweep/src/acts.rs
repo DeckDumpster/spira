@@ -335,16 +335,7 @@ fn execute(
         },
     );
     let reference = format!("hold-diagnosis:{bead}:{trigger}:{id}");
-    let issue = ctx
-        .diag
-        .ok_or_else(|| format!("spira-lc content show {bead}: not read"))?
-        .github_ref(bead)?;
-    let request = |steps: &mut Vec<Step>, persona: &str, verb: &str| {
-        let stated: Vec<&str> = match (persona, issue.as_deref()) {
-            ("skuld", Some(r)) => vec!["--issue", r],
-            ("skuld", None) => vec!["--no-issue"],
-            _ => vec![],
-        };
+    let request = |steps: &mut Vec<Step>, persona: &str, verb: &str, stated: &[&str]| {
         let title = format!("{verb} {bead}: {}", first_line(&answer.detail));
         let body = format!("item: {bead}\nheld by its {trigger}\n\n{account}");
         once(
@@ -356,7 +347,7 @@ fn execute(
                     "work", "-", "file", &title, "--for", persona, "--repo", &repo,
                 ]
                 .into_iter()
-                .chain(stated)
+                .chain(stated.iter().copied())
                 .chain(["--body-file", "-", "--stdin", &body, "--actor", ACTOR])
                 .map(String::from)
                 .collect(),
@@ -365,8 +356,18 @@ fn execute(
         );
     };
     match answer.kind {
-        VerdictKind::Split => request(steps, "groomer", "split"),
-        VerdictKind::Rewrite => request(steps, "skuld", "rewrite"),
+        VerdictKind::Split => request(steps, "groomer", "split", &[]),
+        VerdictKind::Rewrite => {
+            let issue = ctx
+                .diag
+                .ok_or_else(|| format!("spira-lc content show {bead}: not read"))?
+                .github_ref(bead)?;
+            let stated = match issue.as_deref() {
+                Some(r) => vec!["--issue", r],
+                None => vec!["--no-issue"],
+            };
+            request(steps, "skuld", "rewrite", &stated)
+        }
         VerdictKind::Harness => {
             let title = format!(
                 "{bead} held by its {trigger}: harness defect — {}",
