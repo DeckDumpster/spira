@@ -1,5 +1,5 @@
 //! FLOW WATCH: the reconciler's flow pass. Backlog trend, stage velocity and its floor, stage dwell
-//! and its regression, round health, idle capacity, sentinel overrun and rework rate are each held
+//! and its regression, round health, idle capacity and rework rate are each held
 //! to the same hysteresis as the structural invariants. A woken turn asks the row's observe what the
 //! series read as; the turn that hears the answer judges it with the sentinel call's carry as its
 //! one fact. A confirmed gap leaves as one mail to the Concierge, and every verdict is recorded as a
@@ -18,10 +18,9 @@ use reconciler_pure::clock::iso_of;
 use reconciler_pure::core::{step, HysteresisState, RawStatus, Verdict};
 use reconciler_pure::flow::{
     backlog_trend_raw, dwell_key, dwell_raw, dwell_regression_raw, idle_capacity_raw, rework_raw,
-    round_health_raw, velocity_of_repos, BacklogObserved, BindingLimit,
-    DwellObserved, DwellReading, DwellRegressionObserved, ReworkObserved, RoundHealthObserved,
-    SlotsSample, StateDwell, VelocityObserved, BATCH_DWELL_STATES, BEAD_DWELL_STATES,
-    DWELL_REGRESSION_STATES,
+    round_health_raw, velocity_of_repos, BacklogObserved, BindingLimit, DwellObserved,
+    DwellReading, DwellRegressionObserved, ReworkObserved, RoundHealthObserved, SlotsSample,
+    StateDwell, VelocityObserved, BATCH_DWELL_STATES, BEAD_DWELL_STATES, DWELL_REGRESSION_STATES,
 };
 use reconciler_pure::record::{status_record, AlertedSinceMap, StateMap};
 use reconciler_pure::shadow::is_shadowed;

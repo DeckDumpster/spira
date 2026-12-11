@@ -61,7 +61,7 @@ fn asked(rig: &TaskRig, name: &str) -> usize {
 
 #[test_id(ttzoyqg)]
 #[test]
-fn the_directory_alone_declares_the_three_requests_the_causes_the_eight_keys_and_no_period() {
+fn the_directory_alone_declares_the_three_requests_the_causes_the_seven_keys_and_no_period() {
     let (declared, _) = registered();
     assert_eq!(declared.name, NAME);
     assert_eq!(declared.effects, [OBSERVE, STATUS, MAIL]);

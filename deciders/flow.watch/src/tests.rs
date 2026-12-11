@@ -16,6 +16,15 @@ fn row(shadow: &[&str]) -> Config {
     }
 }
 
+fn calm_stage() -> Stage {
+    Stage {
+        dwell: vec![],
+        round_health: (0, 0, 0, 0),
+        rework: (0, 0, 0.0),
+        regression: vec![],
+    }
+}
+
 fn calm(now: u64) -> FlowSnapshot {
     FlowSnapshot {
         now,
@@ -26,18 +35,23 @@ fn calm(now: u64) -> FlowSnapshot {
         backlog: Ok(0),
         baseline: Ok(0.0),
         velocity: Ok(vec![]),
-        stage: Ok(Stage {
-            dwell: vec![],
-            round_health: (0, 0, 0, 0),
-            rework: (0, 0, 0.0),
-            regression: vec![],
-        }),
+        stage: Ok(calm_stage()),
         slots: Err("no sample".into()),
         next_change: None,
     }
 }
 
-fn idle(now: u64) -> FlowSnapshot {
+fn overrun(now: u64) -> FlowSnapshot {
+    FlowSnapshot {
+        stage: Ok(Stage {
+            rework: (3, 0, 24.0),
+            ..calm_stage()
+        }),
+        ..calm(now)
+    }
+}
+
+fn idle_slots(now: u64) -> FlowSnapshot {
     let slots = Slots {
         live: 0,
         ceiling: 4,
@@ -48,16 +62,6 @@ fn idle(now: u64) -> FlowSnapshot {
         slots: Ok((slots, slots)),
         ..calm(now)
     }
-}
-
-fn judged_limit() -> Facts {
-    called(json!({"task_limit": {"name": "builders", "limit": 4, "held": 0}}))
-}
-
-/// The turn that hears the look answered, with the scheduler's task limit judged.
-fn look_judged(cfg: &Config, snap: &FlowSnapshot, carry: &Carry, at_ms: u64) -> Decision<Carry> {
-    let body = serde_json::to_string(snap).unwrap();
-    turn(cfg, answered(Outcome::Succeeded(body)), carry, &judged_limit(), at_ms)
 }
 
 fn called(c: serde_json::Value) -> Facts {
@@ -139,7 +143,11 @@ fn a_wake_asks_the_world_with_the_windows_and_the_instant_in_seconds() {
     let params: Params = serde_json::from_str(&observe[0].input).unwrap();
     assert_eq!(params, row(&[]).params(90));
     assert_eq!(
-        (params.window_hours, params.baseline_hours, params.rework_window_hours),
+        (
+            params.window_hours,
+            params.baseline_hours,
+            params.rework_window_hours
+        ),
         (0.5, 24.0, 6.0)
     );
     assert_eq!(d.next_wake_ms, None, "the row keeps no period");
@@ -245,7 +253,7 @@ fn an_answer_to_anything_but_the_look_decides_nothing() {
 #[test_id(tbe6a8t)]
 #[test]
 fn a_confirmed_gap_is_mailed_once_and_recorded_with_every_status() {
-    let d = look_judged(&row(&[]), &idle(1_000), &Carry::default(), 1_000_000);
+    let d = look(&row(&[]), &overrun(1_000), &Carry::default(), 1_000_000);
     let sent = requests(&d, MAIL);
     assert_eq!(sent.len(), 1);
     assert_eq!(
@@ -257,25 +265,21 @@ fn a_confirmed_gap_is_mailed_once_and_recorded_with_every_status() {
     );
     assert_eq!(sent[0].deadline_ms, ACT_DEADLINE_MS);
     let mail = &mails(&d)[0];
-    assert_eq!(mail.subject, "FLOW: gap — flow:idle-capacity");
+    assert_eq!(mail.subject, "FLOW: gap — flow:rework");
     assert!(
         mail.body
             .ends_with("This has no deterministic remedy — it needs judgement, not a retry.\n"),
         "{}",
         mail.body
     );
-    assert_eq!(d.carry.words["flow:idle-capacity"], "gap");
-    assert_eq!(d.carry.alerted["flow:idle-capacity"], 1_000);
+    assert_eq!(d.carry.words["flow:rework"], "gap");
+    assert_eq!(d.carry.alerted["flow:rework"], 1_000);
     let st = statuses(&d);
     assert_eq!(st.ts, "1970-01-01T00:16:40Z");
     assert!(st.rows.len() > 10);
-    let idle_row = st
-        .rows
-        .iter()
-        .find(|r| r["key"] == "flow:idle-capacity")
-        .unwrap();
+    let rework = st.rows.iter().find(|r| r["key"] == "flow:rework").unwrap();
     assert_eq!(
-        (&idle_row["status"], &idle_row["is_gap"]),
+        (&rework["status"], &rework["is_gap"]),
         (&json!("gap"), &json!(true))
     );
 }
@@ -283,8 +287,8 @@ fn a_confirmed_gap_is_mailed_once_and_recorded_with_every_status() {
 #[test_id(t0c7s0p)]
 #[test]
 fn a_gap_already_alerted_for_is_not_mailed_again() {
-    let first = look_judged(&row(&[]), &idle(1_000), &Carry::default(), 1_000_000);
-    let again = look_judged(&row(&[]), &idle(1_030), &first.carry, 1_030_000);
+    let first = look(&row(&[]), &overrun(1_000), &Carry::default(), 1_000_000);
+    let again = look(&row(&[]), &overrun(1_030), &first.carry, 1_030_000);
     assert!(mails(&again).is_empty());
     assert_eq!(
         again.carry, first.carry,
@@ -296,20 +300,20 @@ fn a_gap_already_alerted_for_is_not_mailed_again() {
 #[test_id(t57vlqp)]
 #[test]
 fn a_shadowed_kind_is_recorded_but_never_mailed_or_marked_alerted() {
-    let d = look_judged(
-        &row(&["flow:idle-capacity"]),
-        &idle(1_000),
+    let d = look(
+        &row(&["flow:rework"]),
+        &overrun(1_000),
         &Carry::default(),
         1_000_000,
     );
     assert!(mails(&d).is_empty());
-    assert!(!d.carry.alerted.contains_key("flow:idle-capacity"));
-    assert_eq!(d.carry.words["flow:idle-capacity"], "gap");
-    let d = look_judged(&row(&["*"]), &idle(1_000), &Carry::default(), 1_000_000);
+    assert!(!d.carry.alerted.contains_key("flow:rework"));
+    assert_eq!(d.carry.words["flow:rework"], "gap");
+    let d = look(&row(&["*"]), &overrun(1_000), &Carry::default(), 1_000_000);
     assert!(mails(&d).is_empty());
-    let kind = look_judged(
+    let kind = look(
         &row(&["flow"]),
-        &idle(1_000),
+        &overrun(1_000),
         &Carry::default(),
         1_000_000,
     );
@@ -325,7 +329,7 @@ fn a_shadowed_kind_is_recorded_but_never_mailed_or_marked_alerted() {
 fn a_gap_inside_its_grace_is_not_mailed_and_wakes_when_the_grace_ends() {
     let mut cfg = row(&[]);
     cfg.grace_secs = 300;
-    let d = look_judged(&cfg, &idle(1_000), &Carry::default(), 1_000_000);
+    let d = look(&cfg, &overrun(1_000), &Carry::default(), 1_000_000);
     assert!(mails(&d).is_empty());
     assert_eq!(d.next_wake_ms, Some((1_000 + 300) * 1000));
 }
@@ -390,15 +394,15 @@ fn the_earlier_of_a_grace_end_and_an_age_change_is_the_wake() {
     cfg.grace_secs = 300;
     let snap = FlowSnapshot {
         next_change: Some(900_000),
-        ..idle(1_000)
+        ..overrun(1_000)
     };
-    let d = look_judged(&cfg, &snap, &Carry::default(), 1_000_000);
+    let d = look(&cfg, &snap, &Carry::default(), 1_000_000);
     assert_eq!(d.next_wake_ms, Some(1_300_000));
     let snap = FlowSnapshot {
         next_change: Some(1_100),
-        ..idle(1_000)
+        ..overrun(1_000)
     };
-    let d = look_judged(&cfg, &snap, &Carry::default(), 1_000_000);
+    let d = look(&cfg, &snap, &Carry::default(), 1_000_000);
     assert_eq!(d.next_wake_ms, Some(1_100_000));
 }
 
@@ -427,7 +431,7 @@ fn a_key_no_longer_judged_is_left_out_of_the_carry() {
 #[test_id(toi28v3)]
 #[test]
 fn idle_capacity_is_unobservable_until_the_scheduler_has_judged_its_limit() {
-    let d = look(&row(&[]), &idle(10), &Carry::default(), 10_000);
+    let d = look(&row(&[]), &idle_slots(10), &Carry::default(), 10_000);
     assert_eq!(d.carry.words["flow:idle-capacity"], "unobservable");
 }
 
@@ -435,7 +439,7 @@ fn idle_capacity_is_unobservable_until_the_scheduler_has_judged_its_limit() {
 #[test]
 fn a_slot_refusal_makes_idle_capacity_satisfied_whatever_the_slots_read() {
     assert_eq!(Decide::default().declares(), &[Ask::carry(CALL)]);
-    let body = serde_json::to_string(&idle(10)).unwrap();
+    let body = serde_json::to_string(&idle_slots(10)).unwrap();
     let facts = called(json!({
         "task_limit": {"name": "t", "limit": 4, "held": 0},
         "slot_refusal": "full",
@@ -453,7 +457,7 @@ fn a_slot_refusal_makes_idle_capacity_satisfied_whatever_the_slots_read() {
 #[test_id(tnywnxj)]
 #[test]
 fn idle_slots_under_a_judged_limit_with_no_refusal_are_a_gap_mailed_with_the_limit_named() {
-    let body = serde_json::to_string(&idle(10)).unwrap();
+    let body = serde_json::to_string(&idle_slots(10)).unwrap();
     let facts = called(json!({"task_limit": {"name": "builders", "limit": 4, "held": 0}}));
     let d = turn(
         &row(&[]),
@@ -473,20 +477,19 @@ fn idle_slots_under_a_judged_limit_with_no_refusal_are_a_gap_mailed_with_the_lim
 #[test_id(tk14lxf)]
 #[test]
 fn a_gap_that_closes_clears_its_alert_so_the_next_one_mails_again() {
-    let first = look_judged(&row(&[]), &idle(1_000), &Carry::default(), 1_000_000);
-    let full = called(json!({"task_limit": {"name": "builders", "limit": 4, "held": 4}}));
-    let body = serde_json::to_string(&idle(1_030)).unwrap();
-    let closed = turn(
-        &row(&[]),
-        answered(Outcome::Succeeded(body)),
-        &first.carry,
-        &full,
-        1_030_000,
-    );
-    assert_eq!(closed.carry.words["flow:idle-capacity"], "satisfied");
-    assert!(!closed.carry.alerted.contains_key("flow:idle-capacity"));
-    assert!(!closed.carry.state.contains_key("flow:idle-capacity"));
-    let reopened = look_judged(&row(&[]), &idle(1_060), &closed.carry, 1_060_000);
+    let first = look(&row(&[]), &overrun(1_000), &Carry::default(), 1_000_000);
+    let settled = FlowSnapshot {
+        stage: Ok(Stage {
+            rework: (0, 0, 24.0),
+            ..calm_stage()
+        }),
+        ..calm(1_030)
+    };
+    let closed = look(&row(&[]), &settled, &first.carry, 1_030_000);
+    assert_eq!(closed.carry.words["flow:rework"], "satisfied");
+    assert!(!closed.carry.alerted.contains_key("flow:rework"));
+    assert!(!closed.carry.state.contains_key("flow:rework"));
+    let reopened = look(&row(&[]), &overrun(1_060), &closed.carry, 1_060_000);
     assert_eq!(mails(&reopened).len(), 1);
 }
 
