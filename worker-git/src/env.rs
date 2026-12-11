@@ -50,6 +50,8 @@ pub struct Env {
     pub round_land: Land,
     pub rounds: Rounds,
     pub send_ask: Said,
+    /// Files one amendment ask to the operator, as a message in JSON; answers the ask's id.
+    pub send_amendment: Said,
     /// The mail environment the Concierge's questions are sent under, loaded for each ask.
     pub concierge_mail: Make<mail::env::Env>,
     pub raise_alarm: Said,
@@ -139,6 +141,7 @@ impl Env {
             round_land: Box::new(io::round_land),
             rounds: Box::new(edge::fresh_rounds),
             send_ask: ask_delivery(&lc, &run_dir),
+            send_amendment: amendment_delivery(),
             concierge_mail: Box::new(|| {
                 mail::env::Env::load()
                     .map(mail::env::Env::for_concierge)
@@ -211,6 +214,17 @@ fn ask_delivery(lc: &LcClient, run_dir: &std::path::Path) -> Said {
         let env = mail::env::Env::load().map_err(|e| format!("mail environment: {e}"))?;
         let delivery = incident::alarms_pass::Delivery::of(env, lc.clone(), &run_dir)?;
         incident::alarms_pass::send(&delivery, input)
+    })
+}
+
+/// Files an amendment ask through the mail the Concierge's and the floor's asks go by.
+fn amendment_delivery() -> Said {
+    Box::new(|input| {
+        use incident::alarms_pass::{MailPrimary, Message, Primary};
+        let message: Message = serde_json::from_str(input).map_err(|e| e.to_string())?;
+        let env = mail::env::Env::load().map_err(|e| format!("mail environment: {e}"))?;
+        let bd = mail::bead::BdCli::configured(env.bd_conn_retries)?;
+        MailPrimary { env, bd }.send(&message)
     })
 }
 

@@ -16,6 +16,7 @@ pub mod rule;
 pub mod scan;
 #[cfg(test)]
 mod tests;
+pub mod upkeep;
 
 pub use answer::{machinery, Answer, Entry, Kind, Running, KINDS};
 
