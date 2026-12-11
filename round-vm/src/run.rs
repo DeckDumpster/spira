@@ -13,6 +13,7 @@ use std::time::Duration;
 use std::time::Instant;
 
 use serde_json::Value;
+use spira_config::container_backend::Backend;
 use spira_config::round_reads;
 
 use crate::config::{Config, PveEnv};
@@ -196,8 +197,10 @@ pub trait Host: Sync {
     fn drop_round_ref(&self, round_ref: &str);
     /// The testenv image tag `commit` of `tree` needs, computed without a checkout.
     fn image_tag(&self, tree: &Path, commit: &str) -> Result<String, String>;
-    /// Whether this host's own container store (the operator's) holds `localhost/spira-testenv:<tag>`.
-    fn image_present(&self, tag: &str) -> bool;
+    /// Whether the container store of the declared backend holds `localhost/spira-testenv:<tag>`.
+    fn image_present(&self, tag: &str) -> Result<bool, String>;
+    /// `Err` naming the backend and endpoint when the declared backend does not answer.
+    fn backend_fit(&self) -> Result<(), String>;
     /// Fetches `branch` of `tree`'s repository into the mirror as `refs/heads/<as_ref>`; the
     /// tree sha it points at.
     fn mirror_ref(&self, tree: &Path, branch: &str, as_ref: &str) -> Result<String, String>;
@@ -254,6 +257,9 @@ pub struct BatchJob {
     pub round_batch: String,
     /// The batch's members, each of whose rows the lint excuses; empty reds a lint.
     pub members: Vec<String>,
+    /// The container backend the pass starts its containers on: the declared one on this host,
+    /// always Podman in a round VM.
+    pub container: Backend,
     /// Set by the host when the VM showed no sign of the round: `run_batch` stops the batch's ssh.
     pub cancel: Cancel,
 }
@@ -410,6 +416,58 @@ pub(crate) use round_copy_fn;
 #[cfg(test)]
 pub(crate) const ROUND_COPY_FN: &str = round_copy_fn!();
 
+/// The container client a pass starts its containers with, on the backend the host sent (`$27`, `$28`):
+/// a round VM's is always Podman. An unusable backend is a fault with no verdict, never an absent image.
+macro_rules! container_client_fn {
+    () => {
+        r#"ctr_argv=() ctr_daemon=""
+ctr_init() {
+    case "$ctr_backend" in
+        podman) ctr_argv=(podman) ;;
+        docker)
+            mkdir -p "$HOME/docker-config" || return 1
+            ctr_argv=(env -u DOCKER_HOST -u DOCKER_CONTEXT -u DOCKER_TLS_VERIFY -u DOCKER_CERT_PATH -u DOCKER_API_VERSION "DOCKER_CONFIG=$HOME/docker-config" docker -H "$ctr_endpoint") ;;
+        *) echo "round-vm: CONTAINER-BACKEND: container backend '$ctr_backend' is not podman or docker" >&2; return 1 ;;
+    esac
+    export SPIRA_CONTAINER_BACKEND="$ctr_backend" SPIRA_DOCKER_HOST="$ctr_endpoint"
+}
+ctr() { "${ctr_argv[@]}" "$@"; }
+ctr_where() { if [ "$ctr_backend" = docker ]; then echo "docker at $ctr_endpoint"; else echo "$ctr_backend"; fi; }
+ctr_fit() {
+    local out
+    ctr_init || return 1
+    if [ "$ctr_backend" = docker ]; then
+        out="$(timeout 20 "${ctr_argv[@]}" info --format '{{.ID}} {{.SecurityOptions}}' 2>&1)" \
+            || { echo "round-vm: CONTAINER-BACKEND: container backend $(ctr_where): the daemon does not answer (${out##*$'\n'})" >&2; return 1; }
+        case "$out" in
+            *name=rootless*) ;;
+            *) echo "round-vm: CONTAINER-BACKEND: container backend $(ctr_where): the daemon is not rootless" >&2; return 1 ;;
+        esac
+        ctr_daemon="${out%% *}"
+    else
+        out="$(timeout 20 "${ctr_argv[@]}" info --format '{{.Host.Hostname}}' 2>&1)" \
+            || { echo "round-vm: CONTAINER-BACKEND: container backend $(ctr_where): the daemon does not answer (${out##*$'\n'})" >&2; return 1; }
+        ctr_daemon="$out"
+    fi
+}
+ctr_image_id() { ctr image inspect --format '{{.Id}}' "$1" 2>/dev/null; }
+ctr_record() {
+    printf 'backend=%s endpoint=%s daemon=%s image=%s\n' "$ctr_backend" "$ctr_endpoint" "$ctr_daemon" "$1" > "$HOME/round-work/.runtime/spira/batch-results/round-container-backend"
+}
+ctr_remove_cid() {
+    local cid
+    cid="$(cat "$1" 2>/dev/null)" || return 0
+    [ -n "$cid" ] || return 0
+    if [ "$ctr_backend" = podman ]; then
+        timeout 30 podman rm --force --ignore --time 0 "$cid"
+    else
+        timeout 30 "${ctr_argv[@]}" rm --force --volumes "$cid"
+    fi
+}
+"#
+    };
+}
+
 /// The VM side of a round for a registered repository that is not the harness: clone the round's
 /// tree and run the repository's own CI entry point (`${14}`) in its declared image (`${21}`). Its exit status is the one verdict,
 /// written as `ci.result`, so the round covers what CI covers by construction. An entry that runs past the
@@ -418,7 +476,7 @@ pub(crate) const ROUND_COPY_FN: &str = round_copy_fn!();
 /// the container's own `pids.max`, as observed, not as asked for.
 pub const FOREIGN_SCRIPT: &str = concat!(
     r#"set -euo pipefail
-host_addr="$1" port="$2" cache_home="$6" round_ref="${12}" round_sha="${13}" entry="${14}" deny_list="${19:-}" image="${21}" workdir="${22:-/work}" pids_limit="${24:-}" on_host="-"
+host_addr="$1" port="$2" cache_home="$6" round_ref="${12}" round_sha="${13}" entry="${14}" deny_list="${19:-}" image="${21}" workdir="${22:-/work}" pids_limit="${24:-}" on_host="-" ctr_backend="${27}" ctr_endpoint="${28:-}"
 [ -n "$pids_limit" ] || { echo "round-vm: the host sent no pids limit" >&2; exit 2; }
 export pids_limit
 export PATH="/usr/local/bin:/usr/local/sbin:/usr/sbin:/usr/bin:/sbin:/bin"
@@ -427,10 +485,12 @@ rm -rf ~/round-bins ~/round-work ~/round-clone ~/round-setup.log ~/round-shims ~
     r#"
 "#,
     round_copy_fn!(),
+    container_client_fn!(),
     r#"exec 2> >(round_copy ~/round-setup.log >&2)
 exec 1>&2
 res="$HOME/round-work/.runtime/spira/batch-results"
 mkdir -p "$res"
+ctr_init || exit 2
 "#,
     phase_stamp_fn!(),
     r#"round_phase=start
@@ -450,9 +510,15 @@ if [ "$got" != "$round_sha" ]; then
 fi
 cd ~/round-work
 phase pull
-if [ "$image" != "$on_host" ] && ! podman pull --quiet "$image" >&2; then
-    echo "round-vm: podman pull $image failed" >&2
-    exit 3
+if [ "$image" != "$on_host" ]; then
+    ctr_fit || exit 2
+    if ! ctr pull --quiet "$image" >&2; then
+        echo "round-vm: $ctr_backend pull $image failed" >&2
+        exit 3
+    fi
+    image_id="$(ctr_image_id "$image")" || { echo "round-vm: $ctr_backend holds no $image after its pull" >&2; exit 3; }
+    image="$image_id"
+    ctr_record "$image_id"
 fi
 printf 'tree=%s\n' "$(git rev-parse 'HEAD^{tree}')" > "$res/batch.meta"
 cache=()
@@ -482,7 +548,7 @@ t0=$(date +%s)
 rc=0
 : > "$res/ci.out"
 if [ "$image" != "$on_host" ]; then
-timeout -k 5 "$9" podman run --cidfile "$HOME/"#,
+timeout -k 5 "$9" "${ctr_argv[@]}" run --cidfile "$HOME/"#,
     crate::entry_cid_file!(),
     r#"" --rm -v "$HOME/round-work:$workdir:Z" -w "$workdir" --pids-limit "$pids_limit" "${cache[@]}" "${deny[@]}" "$image" bash -c ': > .runtime/spira/batch-results/ci.started; printf "round-vm: container pids.max %s\n" "$(cat /sys/fs/cgroup/pids.max 2>&1)"; exec bash -c "$1"' round-vm "$entry" 2>&1 | round_copy "$res/ci.out" || rc=${PIPESTATUS[0]}
 else
@@ -491,8 +557,8 @@ fi
 spent=$(( $(date +%s) - t0 ))
 # The elapsed time tells the cap's cut from an entry killed early with the same status.
 if { [ "$rc" -eq 124 ] || [ "$rc" -eq 137 ]; } && [ "$spent" -ge "$9" ]; then
-    # A killed podman client leaves its container running, which on the host outlives the round.
-    timeout 30 podman rm --force --ignore --time 0 --cidfile "$HOME/"#,
+    # A killed client leaves its container running, which on the host outlives the round.
+    ctr_remove_cid "$HOME/"#,
     crate::entry_cid_file!(),
     r#"" >/dev/null 2>&1 || true
     echo "round-vm: OVER-CAP: guard=ci-entry-cap phase=entry elapsed=${spent}s cap=${9}s — the CI entry ran past the cap" >&2
@@ -500,7 +566,7 @@ if { [ "$rc" -eq 124 ] || [ "$rc" -eq 137 ]; } && [ "$spent" -ge "$9" ]; then
     exit 124
 fi
 if [ "$rc" -eq 125 ]; then
-    echo "round-vm: podman run $image failed before the entry ran" >&2
+    echo "round-vm: $ctr_backend run $image failed before the entry ran" >&2
     exit 3
 fi
 if [ "$rc" -eq 0 ]; then status=ok; else status=red; fi
@@ -555,12 +621,13 @@ pub const REMOTE_SCRIPT: &str = concat!(
 unset SPIRA_HOME
 host_addr="$1" port="$2" suites="$3" maxpar="$4" toolchain="$5" cache_home="$6" registry="$7" setup_alarm="$8" cap="$9" post_guard="${10}" lint="${11}" round_ref="${12}" round_sha="${13}"
 testenv_limits="${15:-}" resume_url="${16:-}" fences="${17:-}" want_tag="${18:-}"
-deny_list="${19:-}" deny_filter_line="${20:-}" only="${23:-}" round_batch="${25:-}" members="${26:-}"
+deny_list="${19:-}" deny_filter_line="${20:-}" only="${23:-}" round_batch="${25:-}" members="${26:-}" ctr_backend="${27}" ctr_endpoint="${28:-}"
 rm -rf ~/round-bins ~/round-launcher.env ~/round-setup.log ~/round-script.log ~/round-work/.runtime/spira/batch-results/round-phases
 mkdir -p ~/round-work/.runtime/spira/batch-results
 : > ~/round-runner.out
 "#,
     round_copy_fn!(),
+    container_client_fn!(),
     r#"exec > >(round_copy ~/round-script.log)
 script_out_copy=${!:-}
 exec 2> >(round_copy ~/round-script.log ~/round-setup.log >&2)
@@ -614,7 +681,8 @@ if ! command -v cargo >/dev/null 2>&1; then
     echo "round-vm: cargo not found on PATH ($PATH) — the template is missing a Rust toolchain" >&2
     exit 127
 fi
-if [ -n "$want_tag" ] && ! podman image exists "localhost/spira-testenv:$want_tag" 2>/dev/null; then
+if [ -n "$want_tag" ]; then ctr_fit || exit 2; fi
+if [ -n "$want_tag" ] && ! ctr_image_id "localhost/spira-testenv:$want_tag" >/dev/null; then
     echo "round-vm: IMAGE-ABSENT: localhost/spira-testenv:$want_tag is not in this round's container store — refusing before any build (law-unexpected-image-builds-are-killed-then-fixed); put it in the store the round uses (the template for a VM, the operator's own for a host round)" >&2
     exit 3
 fi
@@ -678,7 +746,8 @@ own_dirs() {
 disk_walks=()
 disk_report() {
     local phase="$1" graph total
-    graph="$(podman info --format '{{.Store.GraphRoot}}' 2>/dev/null || true)"
+    if [ "$ctr_backend" = docker ]; then graph_format='{{.DockerRootDir}}'; else graph_format='{{.Store.GraphRoot}}'; fi
+    graph="$(ctr info --format "$graph_format" 2>/dev/null || true)"
     fs_line "$phase" fs-home "$HOME"
     fs_line "$phase" fs-tmpdir "${TMPDIR:-/tmp}"
     fs_line "$phase" fs-shared-tmp /tmp
@@ -1189,6 +1258,7 @@ image_absent_red() {
     exit 1
 }
 phase image
+ctr_fit || exit 2
 tag="$(testenv container tag)" || tag=""
 # A ROUND NEVER COLD-BUILDS ITS IMAGE (law-unexpected-image-builds-are-killed-then-fixed,
 # sp-lktok). An absent image means this VM predates the template, or the template predates
@@ -1196,15 +1266,17 @@ tag="$(testenv container tag)" || tag=""
 # the critical path. Exit 3 (cannot tell): no verdict was reached.
 if [ -z "$tag" ]; then
     image_absent_red "round-vm: IMAGE-ABSENT: testenv could not compute the image tag for this tree — refusing to run (a round never builds its image)"
-elif podman image exists "localhost/spira-testenv:$tag" 2>/dev/null; then
+elif image_id="$(ctr_image_id "localhost/spira-testenv:$tag")"; then
     echo "round-vm: template image: localhost/spira-testenv:$tag present" >&2
+    ctr_record "$image_id"
 else
     image_absent_red "round-vm: IMAGE-ABSENT: localhost/spira-testenv:$tag is not on this VM — refusing to cold-build it (law-unexpected-image-builds-are-killed-then-fixed); refresh the template with round-vm template"
 fi
 # sp-7dmcls: the test sandbox (tools/test-sandbox/runner) runs bwrap inside this image under
 # rootful podman, as testenv starts it (unmasked /proc, AppArmor-unconfined). Proved here,
 # before any suite, in bwrap's own words: a refusal now names its cause instead of a red suite.
-if bwrap_probe="$(podman run --rm --security-opt 'unmask=/proc/*' --security-opt apparmor=unconfined "localhost/spira-testenv:$tag" runuser -u spirauser -- bwrap --unshare-user --unshare-pid --ro-bind / / --proc /proc true 2>&1)"; then
+if [ "$ctr_backend" = podman ]; then probe_opts=(--security-opt 'unmask=/proc/*' --security-opt apparmor=unconfined); else probe_opts=(); fi
+if bwrap_probe="$(ctr run --rm "${probe_opts[@]}" "$image_id" runuser -u spirauser -- bwrap --unshare-user --unshare-pid --ro-bind / / --proc /proc true 2>&1)"; then
     echo "round-vm: BWRAP-PROBE: ok — bwrap made its namespaces and /proc inside localhost/spira-testenv:$tag as spirauser" >&2
 else
     echo "round-vm: BWRAP-PROBE-FAILED: bwrap cannot sandbox a test inside localhost/spira-testenv:$tag: $bwrap_probe" >&2
@@ -1718,6 +1790,11 @@ pub(crate) fn remote_args(job: &BatchJob) -> Vec<String> {
     args.push(job.pids_limit.to_string());
     args.push(job.round_batch.clone());
     args.push(job.members.join(" "));
+    args.push(job.container.name().to_string());
+    args.push(match &job.container {
+        Backend::Podman => String::new(),
+        Backend::Docker { endpoint } => endpoint.clone(),
+    });
     args
 }
 
@@ -2273,15 +2350,12 @@ impl Host for GitHost {
         r
     }
 
-    fn image_present(&self, tag: &str) -> bool {
-        command("podman")
-            .args(crate::host::image_exists_args(tag))
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .counted()
-            .status()
-            .is_ok_and(|s| s.success())
+    fn image_present(&self, tag: &str) -> Result<bool, String> {
+        crate::host::image_present(tag)
+    }
+
+    fn backend_fit(&self) -> Result<(), String> {
+        crate::host::backend_fit()
     }
 
     fn fences(&self, tree: &Path) -> Result<String, String> {
@@ -4429,14 +4503,29 @@ fn place_on_host(
     progress: &Mutex<crate::progress::Progress>,
     results_dir: &Path,
 ) -> HostPlacement {
-    let absent = host_lacks_image(env, args, commit);
+    let checked = host_lacks_image(env, args, commit);
     let nameless = (args.ci_entry.is_some() && args.round_repo.is_none())
         .then(|| "no --round-repo names the repository's warm cache".to_string());
     if args.pin_host {
-        return pin_to_host(env, absent, nameless, progress, results_dir);
+        return match checked {
+            Ok(absent) => pin_to_host(env, absent, nameless, progress, results_dir),
+            Err(why) => HostPlacement::Refused {
+                why: format!("{why}; the run was pinned by --place host and never runs on a VM"),
+                held_by: None,
+            },
+        };
     }
     let Some(plan) = env.host_plan else {
         return HostPlacement::NotOffered(None);
+    };
+    let absent = match checked {
+        Ok(absent) => absent,
+        Err(why) => {
+            return HostPlacement::Refused {
+                why: format!("{why}; no VM is leased"),
+                held_by: None,
+            }
+        }
     };
     if let Some(why) = nameless {
         return HostPlacement::NotOffered(Some(Decision {
@@ -4560,7 +4649,7 @@ fn await_slot<S>(wall: Duration, w: SlotWait<S>) -> Result<(S, Option<Duration>)
 /// `present`, or `absent <tag>`: whether the host's store holds the image `commit` of `tree` needs.
 pub fn image_check(host: &dyn Host, tree: &Path, commit: &str) -> Result<String, String> {
     let tag = host.image_tag(tree, commit)?;
-    Ok(if host.image_present(&tag) {
+    Ok(if host.image_present(&tag)? {
         "present".to_string()
     } else {
         format!("absent {tag}")
@@ -4584,13 +4673,15 @@ pub fn executor_image_check(
 
 /// The harness image tag the host's store lacks; a foreign round runs its declared image,
 /// which its script pulls. A tree whose tag cannot be computed is not judged here: the
-/// round's own preflight refuses it, and no round builds.
-fn host_lacks_image(env: &RunEnv, args: &RunArgs, commit: &str) -> Option<String> {
+/// round's own preflight refuses it, and no round builds. `Err` is a backend that cannot say.
+fn host_lacks_image(env: &RunEnv, args: &RunArgs, commit: &str) -> Result<Option<String>, String> {
     if args.ci_entry.is_some() {
-        return None;
+        return env.host.backend_fit().map(|()| None);
     }
-    let tag = env.host.image_tag(&args.tree_dir, commit).ok()?;
-    (!env.host.image_present(&tag)).then_some(tag)
+    let Ok(tag) = env.host.image_tag(&args.tree_dir, commit) else {
+        return Ok(None);
+    };
+    Ok((!env.host.image_present(&tag)?).then_some(tag))
 }
 
 const PINNED_WHY: &str = "pinned: --place host";
@@ -4720,12 +4811,19 @@ fn on_vm_run(
         });
         let _ = fs::remove_dir_all(&staged);
         if let Err(e) = pushed {
-            eprintln!("round-vm run: the round checks' fixtures did not reach VM {}: {e}", vm.handle);
+            eprintln!(
+                "round-vm run: the round checks' fixtures did not reach VM {}: {e}",
+                vm.handle
+            );
             progress.marks().lose("a fixture did not reach the VM");
             progress.finish(&results_dir, 2);
             return 2;
         }
     }
+    let container = match env.host_plan {
+        Some(plan) if vm.handle == crate::host::HOST_HANDLE => plan.container.clone(),
+        _ => Backend::Podman,
+    };
     progress.enter(&results_dir, "build", Some(format!("VM {}", vm.handle)));
     let job = BatchJob {
         host_addr: host_addr.to_string(),
@@ -4758,6 +4856,7 @@ fn on_vm_run(
         only: args.only.clone().unwrap_or_default(),
         round_batch: args.round_batch.clone().unwrap_or_default(),
         members: lint_members(env, args),
+        container,
         cancel: Default::default(),
     };
     if let (Some(dir), None) = (&cfg.resume_credentials, &args.ci_entry) {
@@ -5945,7 +6044,7 @@ mod tests {
             "beside the bubblewrap install"
         );
         let probe = REMOTE_SCRIPT
-            .find(r#"podman run --rm --security-opt 'unmask=/proc/*' --security-opt apparmor=unconfined "localhost/spira-testenv:$tag" runuser -u spirauser -- bwrap --unshare-user --unshare-pid --ro-bind / / --proc /proc true"#)
+            .find(r#"ctr run --rm "${probe_opts[@]}" "$image_id" runuser -u spirauser -- bwrap --unshare-user --unshare-pid --ro-bind / / --proc /proc true"#)
             .expect("the round probes bwrap inside its image");
         assert!(
             probe > REMOTE_SCRIPT.find("phase image").unwrap(),
@@ -7292,7 +7391,10 @@ mod tests {
     #[test]
     fn the_remote_script_says_whether_the_template_holds_the_rounds_image() {
         let clone = REMOTE_SCRIPT.find("git clone").unwrap();
-        let check = clone + REMOTE_SCRIPT[clone..].find("podman image exists").unwrap();
+        let check = clone
+            + REMOTE_SCRIPT[clone..]
+                .find("ctr_image_id \"localhost/spira-testenv:$tag\"")
+                .unwrap();
         let batch = REMOTE_SCRIPT.find("testenv --mode parallel").unwrap();
         assert!(
             clone < check && check < batch,
@@ -7587,6 +7689,16 @@ mod tests {
                 "",
                 "",
                 tag,
+                "",
+                "",
+                "",
+                "",
+                "",
+                "",
+                "",
+                "",
+                "podman",
+                "",
             ])
             .env_clear()
             .env("HOME", home)
@@ -7622,7 +7734,10 @@ mod tests {
         let cache = testkit::TempDir::new("round-vm-pf-cache-img");
         fs::create_dir_all(cache.path().join("bin")).unwrap();
         testkit::write_exe(cache.path().join("bin/cargo"), "#!/bin/sh\nexit 0\n");
-        testkit::write_exe(cache.path().join("bin/podman"), "#!/bin/sh\nexit 1\n");
+        testkit::write_exe(
+            cache.path().join("bin/podman"),
+            "#!/bin/sh\ncase \"$1\" in info) echo host; exit 0;; esac\necho 'Error: image not known' >&2\nexit 125\n",
+        );
         let (rc, err, _) = preflight_tag(
             home.path(),
             cache.path().to_str().unwrap(),
@@ -7644,7 +7759,10 @@ mod tests {
         let cache = testkit::TempDir::new("round-vm-pf-cache-img-ok");
         fs::create_dir_all(cache.path().join("bin")).unwrap();
         testkit::write_exe(cache.path().join("bin/cargo"), "#!/bin/sh\nexit 0\n");
-        testkit::write_exe(cache.path().join("bin/podman"), "#!/bin/sh\nexit 0\n");
+        testkit::write_exe(
+            cache.path().join("bin/podman"),
+            "#!/bin/sh\ncase \"$1\" in info) echo host;; image) echo sha256:abc;; esac\nexit 0\n",
+        );
         let (_, err, _) = preflight_tag(
             home.path(),
             cache.path().to_str().unwrap(),
@@ -8674,6 +8792,7 @@ mod tests {
             pids_limit: 32768,
             round_batch: String::new(),
             members: Vec::new(),
+            container: Backend::Podman,
             cancel: Default::default(),
         }
     }
@@ -8682,7 +8801,7 @@ mod tests {
     #[test]
     fn remote_command_keeps_empty_arguments_in_place() {
         let cmd = remote_command(&sample_job());
-        assert_eq!(cmd, format!("bash -c {} launcher '10.0.0.1' '9430' '' '16' '1.82.0' 'opt/spira/cargo' 'registry.example/spira' '45' '900' '600' '' 'refs/rounds/7-abc' 'abc' 'deploy/ci.sh all' 'testenv_suite_cap = 600\n' '' '' '' '' '' 'registry.example/rust:1' 'work' '' '32768' '' ''", shell_quote(REMOTE_LAUNCHER)));
+        assert_eq!(cmd, format!("bash -c {} launcher '10.0.0.1' '9430' '' '16' '1.82.0' 'opt/spira/cargo' 'registry.example/spira' '45' '900' '600' '' 'refs/rounds/7-abc' 'abc' 'deploy/ci.sh all' 'testenv_suite_cap = 600\n' '' '' '' '' '' 'registry.example/rust:1' 'work' '' '32768' '' '' 'podman' ''", shell_quote(REMOTE_LAUNCHER)));
         assert_eq!(shell_quote("a'b"), "'a'\\''b'");
     }
 
@@ -8773,6 +8892,8 @@ mod tests {
                 ("round_sha", job.round_sha.clone()),
                 ("host_addr", job.host_addr.clone()),
                 ("port", job.mirror_port.to_string()),
+                ("ctr_backend", "podman".into()),
+                ("ctr_endpoint", String::new()),
             ],
         );
     }
@@ -8822,6 +8943,8 @@ mod tests {
                 ("only", "integration-tests".into()),
                 ("round_batch", "batch-sentinel".into()),
                 ("members", "sp-a sp-b".into()),
+                ("ctr_backend", "podman".into()),
+                ("ctr_endpoint", String::new()),
             ],
         );
     }
@@ -8900,7 +9023,7 @@ mod tests {
     #[test_id(t536igw)]
     #[test]
     fn the_foreign_script_runs_the_entry_inside_the_declared_image_unless_told_to_run_on_the_vm() {
-        assert!(FOREIGN_SCRIPT.contains(concat!(r#"podman run --cidfile "$HOME/"#, crate::entry_cid_file!(), r#"" --rm -v "$HOME/round-work:$workdir:Z" -w "$workdir" --pids-limit "$pids_limit" "${cache[@]}" "${deny[@]}" "$image" bash -c ': > .runtime/spira/batch-results/ci.started; printf "round-vm: container pids.max %s\n" "$(cat /sys/fs/cgroup/pids.max 2>&1)"; exec bash -c "$1"' round-vm "$entry" 2>&1"#)));
+        assert!(FOREIGN_SCRIPT.contains(concat!(r#""${ctr_argv[@]}" run --cidfile "$HOME/"#, crate::entry_cid_file!(), r#"" --rm -v "$HOME/round-work:$workdir:Z" -w "$workdir" --pids-limit "$pids_limit" "${cache[@]}" "${deny[@]}" "$image" bash -c ': > .runtime/spira/batch-results/ci.started; printf "round-vm: container pids.max %s\n" "$(cat /sys/fs/cgroup/pids.max 2>&1)"; exec bash -c "$1"' round-vm "$entry" 2>&1"#)));
         let marker = format!(
             "bash -c ': > {}{CI_STARTED_FILE}; ",
             REMOTE_RESULTS.trim_start_matches("round-work/")
@@ -8920,7 +9043,7 @@ mod tests {
         assert!(!FOREIGN_SCRIPT
             .lines()
             .any(|l| l.starts_with(r#"bash -c "$entry" 2>&1"#)));
-        assert!(FOREIGN_SCRIPT.contains("round-vm: podman pull $image failed"));
+        assert!(FOREIGN_SCRIPT.contains("round-vm: $ctr_backend pull $image failed"));
         let refusal = FOREIGN_SCRIPT.find(r#"[ -n "$pids_limit" ] || { echo "round-vm: the host sent no pids limit" >&2; exit 2; }"#).expect("an empty limit is refused");
         assert!(
             refusal < FOREIGN_SCRIPT.find("git clone").unwrap(),
@@ -8942,10 +9065,10 @@ mod tests {
         assert!(FOREIGN_SCRIPT.contains("> \"$res/round-phase\""));
         let entry = FOREIGN_SCRIPT.find("\nphase entry\n").unwrap();
         let run = FOREIGN_SCRIPT
-            .find("timeout -k 5 \"$9\" podman run ")
+            .find("timeout -k 5 \"$9\" \"${ctr_argv[@]}\" run ")
             .expect("the entry runs under the cap");
         assert!(
-            entry < run && !FOREIGN_SCRIPT[..entry].contains("timeout "),
+            entry < run && !FOREIGN_SCRIPT[..entry].contains("timeout -k"),
             "the cap covers the entry alone"
         );
         let cut = &FOREIGN_SCRIPT[run..FOREIGN_SCRIPT.find("> \"$res/ci.result\"").unwrap()];
@@ -9004,14 +9127,14 @@ mod tests {
         };
         let cmd = remote_command(&job);
         let tail = format!(
-            "'{}' '{}' 'registry.example/rust:1' 'work' '' '32768' '' ''",
+            "'{}' '{}' 'registry.example/rust:1' 'work' '' '32768' '' '' 'podman' ''",
             text,
             deny.config_filter_line()
         );
         assert!(cmd.ends_with(&tail), "{cmd}");
         job.deny_list = String::new();
         assert!(remote_command(&job)
-            .ends_with(" '' '' 'registry.example/rust:1' 'work' '' '32768' '' ''"));
+            .ends_with(" '' '' 'registry.example/rust:1' 'work' '' '32768' '' '' 'podman' ''"));
     }
 
     #[test_id(thuax12)]
@@ -9041,7 +9164,9 @@ mod tests {
             only: "integration-tests".into(),
             ..sample_job()
         };
-        assert!(remote_command(&job).ends_with(" 'work' 'integration-tests' '32768' '' ''"));
+        assert!(
+            remote_command(&job).ends_with(" 'work' 'integration-tests' '32768' '' '' 'podman' ''")
+        );
         let only = REMOTE_SCRIPT.find("if [ -n \"$only\" ]; then").unwrap();
         let exit = only + REMOTE_SCRIPT[only..].find("exit \"$rc\"\nfi\n").unwrap();
         assert!(
@@ -9508,9 +9633,11 @@ mod tests {
             pids_limit: 1,
             round_batch: String::new(),
             members: Vec::new(),
+            container: Backend::Podman,
             cancel: Default::default(),
         };
-        assert!(remote_command(&job).ends_with("'x' 's3://bkt/pre' '' '' '' '' '' '' '' '1' '' ''"));
+        assert!(remote_command(&job)
+            .ends_with("'x' 's3://bkt/pre' '' '' '' '' '' '' '' '1' '' '' 'podman' ''"));
         assert!(
             !REMOTE_SCRIPT.contains("AWS_SECRET_ACCESS_KEY"),
             "the script never carries a key"
@@ -9833,6 +9960,9 @@ mod tests {
         assert!(!a.iter().any(|x| x == "192.168.1.56"));
     }
 
+    const DOWN: &str = "container backend docker at unix:///run/user/1/docker.sock: the daemon does not answer (refused)";
+    const DOCKER: &str = "unix:///run/user/1/docker.sock";
+
     struct FakeHost;
     impl Host for FakeHost {
         fn is_checkout(&self, tree: &Path) -> bool {
@@ -9852,12 +9982,20 @@ mod tests {
                 Err("no closure".into())
             } else if tree.ends_with("newer-image") {
                 Ok("tagB".into())
+            } else if tree.ends_with("backend-down") {
+                Ok("tagDown".into())
             } else {
                 Ok("tagA".into())
             }
         }
-        fn image_present(&self, tag: &str) -> bool {
-            tag != "tagB"
+        fn image_present(&self, tag: &str) -> Result<bool, String> {
+            if tag == "tagDown" {
+                return Err(DOWN.into());
+            }
+            Ok(tag != "tagB")
+        }
+        fn backend_fit(&self) -> Result<(), String> {
+            Ok(())
         }
         fn mirror_ref(&self, _: &Path, branch: &str, _: &str) -> Result<String, String> {
             if branch == "missing" {
@@ -10913,7 +11051,7 @@ echo '[{"batch_id":"r-1","pass":"2","members":[{"bead_id":"sp-a"},{"bead_id":"sp
             ..REMOTE_SCRIPT
                 .find("# The phase reports see only their instants")
                 .unwrap()];
-        let script = format!("set -Eeuo pipefail\ndisk_out=\"$HOME/disk-usage\"\n{ROUND_COPY_FN}\n{funcs}own_dirs() {{ :; }}\nfs_used() {{ echo 42; }}\npodman() {{ :; }}\ndisk_report build\nwait\n");
+        let script = format!("set -Eeuo pipefail\ndisk_out=\"$HOME/disk-usage\"\n{ROUND_COPY_FN}\n{funcs}own_dirs() {{ :; }}\nfs_used() {{ echo 42; }}\nctr() {{ :; }}\nctr_backend=podman\ndisk_report build\nwait\n");
         // law-a-unit-test-calls-no-binary: the script is the unit under test.
         let out = bash(&home, &path, &script);
         let err = String::from_utf8_lossy(&out.stderr);
@@ -11685,6 +11823,7 @@ echo '[{"batch_id":"r-1","pass":"2","members":[{"bead_id":"sp-a"},{"bead_id":"sp
     fn host_plan(remote: FakeRemote, load: crate::pressure::HostLoad) -> crate::host::HostPlan {
         crate::host::HostPlan {
             home: PathBuf::from("unused"),
+            container: Backend::Podman,
             load: Box::new(move || load),
             remote: Box::new(remote),
             foreign_remote: Box::new(FakeRemote::green()),
@@ -11875,6 +12014,240 @@ echo '[{"batch_id":"r-1","pass":"2","members":[{"bead_id":"sp-a"},{"bead_id":"sp
                 .contains("localhost/spira-testenv:tagB"),
             "{v}"
         );
+    }
+
+    #[test_id(tvzuie5)]
+    #[test]
+    fn a_vm_pass_is_sent_podman_and_no_endpoint_though_the_controller_selected_docker() {
+        let fx = fixture();
+        let mut plan = host_plan(FakeRemote::green(), CALM);
+        plan.container = Backend::Docker {
+            endpoint: DOCKER.into(),
+        };
+        let vm_remote = FakeRemote::green();
+        let a = RunArgs {
+            tree_dir: fx.d.path().join("newer-image"),
+            base: Some("main".into()),
+            ..round_args(&fx)
+        };
+        go_with_host(&fx, &vm_remote, &plan, &a);
+        assert_ne!(recorded_where(&fx), "host");
+        let jobs = vm_remote.jobs.lock().unwrap();
+        assert!(!jobs.is_empty(), "the VM ran a pass");
+        for j in jobs.iter().filter(|j| j.starts_with("bash -c ")) {
+            assert!(j.ends_with(" 'podman' ''"), "{j}");
+            assert!(!j.contains("docker"), "{j}");
+        }
+    }
+
+    #[test_id(t3o5qec)]
+    #[test]
+    fn a_host_pass_is_sent_the_selected_backend_and_its_endpoint() {
+        let fx = fixture();
+        let host_remote = std::sync::Arc::new(FakeRemote::green());
+        let mut plan = host_plan(FakeRemote::green(), CALM);
+        plan.container = Backend::Docker {
+            endpoint: DOCKER.into(),
+        };
+        plan.remote = Box::new(SharedRemote(host_remote.clone()));
+        go_with_host(&fx, &FakeRemote::green(), &plan, &round_args(&fx));
+        assert_eq!(recorded_where(&fx), "host");
+        let jobs = host_remote.jobs.lock().unwrap();
+        assert!(
+            jobs.iter()
+                .any(|j| j.starts_with("bash -c ") && j.ends_with(&format!(" 'docker' '{DOCKER}'"))),
+            "{jobs:?}"
+        );
+    }
+
+    #[test_id(tbeung8)]
+    #[test]
+    fn a_backend_that_cannot_say_ends_the_round_with_no_verdict_naming_it_and_leases_no_vm() {
+        for pin_host in [false, true] {
+            let fx = fixture();
+            let plan = host_plan(FakeRemote::green(), CALM);
+            let a = RunArgs {
+                tree_dir: fx.d.path().join("backend-down"),
+                base: Some("main".into()),
+                pin_host,
+                ..round_args(&fx)
+            };
+            assert_eq!(
+                go_with_host(&fx, &FakeRemote::green(), &plan, &a),
+                2,
+                "pinned: {pin_host}"
+            );
+            assert_eq!(fx.fp.count("clone"), 0, "no VM is leased");
+            let refusal = fx.last_said()["placement"]["refusal"]
+                .as_str()
+                .unwrap()
+                .to_string();
+            assert!(
+                refusal.contains(DOCKER) && refusal.contains("docker"),
+                "{refusal}"
+            );
+            assert!(
+                !refusal.contains("does not hold"),
+                "an unusable backend is not an absent image: {refusal}"
+            );
+        }
+    }
+
+    const CLIENT_PRELUDE: &str = "ctr_backend=docker ctr_endpoint=unix:///run/fake/docker.sock\n";
+
+    /// A scripted Docker client over a directory standing for the daemon: `containers/<id>` per
+    /// container, `calls` the arguments of every call, `down` makes every call fail.
+    fn fake_docker(dir: &Path) -> PathBuf {
+        fs::create_dir_all(dir.join("containers")).unwrap();
+        let bin = dir.join("docker");
+        testkit::write_exe(
+            &bin,
+            r#"#!/bin/sh
+st="${FAKE_DOCKER_STATE:?}"
+echo "$*" >> "$st/calls"
+[ "$1" = -H ] && { echo "$2" >> "$st/endpoints"; shift 2; }
+case "$1" in
+info) [ -e "$st/down" ] && { echo "Cannot connect to the Docker daemon" >&2; exit 1; }
+      [ -e "$st/rootful" ] && { echo "dae1 [name=seccomp]"; exit 0; }
+      echo "dae1 [name=seccomp name=rootless]" ;;
+pull) exit 0 ;;
+image) [ -e "$st/no-image" ] && { echo "Error response from daemon: No such image: $4" >&2; exit 1; }
+       echo sha256:imageid ;;
+rm) shift; for a in "$@"; do case "$a" in -*) ;; *) rm -f "$st/containers/$a" ;; esac; done ;;
+run) shift
+     while [ $# -gt 0 ]; do case "$1" in --cidfile) cidfile="$2"; shift 2 ;; --rm) shift ;; --pids-limit|-v|-w|-e) shift 2 ;; -*) shift ;; *) break ;; esac; done
+     cid="ctr$$"; echo "$cid" > "$cidfile"; : > "$st/containers/$cid"
+     for last; do :; done
+     trap 'kill $child 2>/dev/null; exit 143' TERM
+     sh -c "$last" & child=$!
+     wait $child; rc=$?
+     rm -f "$st/containers/$cid"
+     exit $rc ;;
+esac
+"#,
+        );
+        testkit::write_exe(
+            dir.join("podman"),
+            "#!/bin/sh\necho \"$*\" >> \"${FAKE_DOCKER_STATE:?}/podman-calls\"\nexit 1\n",
+        );
+        bin
+    }
+
+    fn client_shell(dir: &Path, home: &Path, script: &str) -> (i32, String) {
+        let prelude = format!(
+            "set -euo pipefail\n{CLIENT_PRELUDE}{ROUND_COPY_FN}\n{}\n",
+            container_client_fn!()
+        );
+        let o = command("bash")
+            .args(["-c", &format!("{prelude}{script}")])
+            .env_clear()
+            .env("HOME", home)
+            .env("FAKE_DOCKER_STATE", dir)
+            .env(
+                "PATH",
+                format!("{}:{}", dir.display(), system_paths::SYSTEM_PATH_MIN),
+            )
+            .stdin(Stdio::null())
+            .output()
+            .unwrap();
+        (
+            o.status.code().unwrap_or(-1),
+            format!(
+                "{}{}",
+                String::from_utf8_lossy(&o.stdout),
+                String::from_utf8_lossy(&o.stderr)
+            ),
+        )
+    }
+
+    fn entry_segment(entry: &str, cap: u64) -> String {
+        let from = FOREIGN_SCRIPT.find("\nphase entry\n").unwrap();
+        format!(
+            "phase() {{ :; }}\nres=\"$HOME/res\"; mkdir -p \"$res\"; cd \"$HOME\"\nset -- 1 2 3 4 5 6 7 8 {cap}\nimage=sha256:imageid workdir=/work pids_limit=64 on_host=- entry={} cache=() deny=()\nctr_init\n{}",
+            shell_quote(entry),
+            &FOREIGN_SCRIPT[from..]
+        )
+    }
+
+    fn pass_home(tag: &str) -> (testkit::TempDir, testkit::TempDir) {
+        let state = testkit::TempDir::new(&format!("{tag}-daemon"));
+        fake_docker(state.path());
+        let home = testkit::TempDir::new(&format!("{tag}-home"));
+        (state, home)
+    }
+
+    #[test_id(tgzx9qg)]
+    #[test]
+    fn a_host_pass_on_docker_runs_a_ci_entry_to_a_pass_and_to_a_red_and_calls_no_podman() {
+        for (entry, rc, status) in [("true", 0, "ok"), ("exit 3", 1, "red")] {
+            let (state, home) = pass_home("ci-run");
+            let (code, out) = client_shell(state.path(), home.path(), &entry_segment(entry, 30));
+            assert_eq!(code, rc, "{out}");
+            let result = fs::read_to_string(home.path().join("res/ci.result")).unwrap();
+            assert!(result.starts_with(status), "{result}");
+            let calls = fs::read_to_string(state.path().join("calls")).unwrap();
+            assert!(calls.contains(" run --cidfile "), "{calls}");
+            assert!(
+                !state.path().join("podman-calls").exists(),
+                "podman was called"
+            );
+            assert!(
+                fs::read_to_string(state.path().join("endpoints"))
+                    .unwrap()
+                    .lines()
+                    .all(|e| e == "unix:///run/fake/docker.sock"),
+                "every call goes to the declared endpoint"
+            );
+        }
+    }
+
+    #[test_id(tvvuc8u)]
+    #[test]
+    fn a_ci_entry_past_its_cap_leaves_no_container_of_its_pass_and_keeps_an_unrelated_one() {
+        let (state, home) = pass_home("ci-cap");
+        fs::write(state.path().join("containers/unrelated"), "").unwrap();
+        let (code, out) = client_shell(state.path(), home.path(), &entry_segment("sleep 30", 1));
+        assert_eq!(code, 124, "{out}");
+        let left: Vec<String> = fs::read_dir(state.path().join("containers"))
+            .unwrap()
+            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(left, ["unrelated"], "{out}");
+        assert!(fs::read_to_string(home.path().join("res/round-fault-kind"))
+            .unwrap()
+            .starts_with("over-cap"));
+    }
+
+    #[test_id(tkox0xj)]
+    #[test]
+    fn a_daemon_that_does_not_answer_ends_a_pass_with_no_verdict_naming_the_backend_and_endpoint() {
+        for marker in ["down", "rootful"] {
+            let (state, home) = pass_home("ci-down");
+            fs::write(state.path().join(marker), "").unwrap();
+            let (code, out) = client_shell(state.path(), home.path(), "ctr_fit || exit 2\n");
+            assert_eq!(code, 2, "{out}");
+            assert!(
+                out.contains("container backend docker at unix:///run/fake/docker.sock"),
+                "{out}"
+            );
+            assert!(!out.contains("IMAGE-ABSENT"), "{out}");
+        }
+    }
+
+    #[test_id(tmpz5fa)]
+    #[test]
+    fn the_scripts_start_containers_only_through_the_selected_client() {
+        let client = container_client_fn!();
+        for (name, script) in [("round", REMOTE_SCRIPT), ("foreign", FOREIGN_SCRIPT)] {
+            let rest = script.replace(client, "");
+            for verb in ["run", "pull", "image", "info", "rm", "exec"] {
+                assert!(
+                    !rest.contains(&format!("podman {verb}")),
+                    "{name} starts `podman {verb}` outside the client"
+                );
+            }
+            assert!(rest.contains("ctr_backend=\"${27}\""), "{name}");
+        }
     }
 
     #[test_id(tbj84wa)]
@@ -12264,7 +12637,7 @@ echo '[{"batch_id":"r-1","pass":"2","members":[{"bead_id":"sp-a"},{"bead_id":"sp
         let jobs = remote.jobs.lock().unwrap();
         assert!(
             jobs.iter()
-                .any(|j| j.starts_with("bash -c ") && j.ends_with(" '12345' 'r-1' ''")),
+                .any(|j| j.starts_with("bash -c ") && j.ends_with(" '12345' 'r-1' '' 'podman' ''")),
             "{jobs:?}"
         );
     }

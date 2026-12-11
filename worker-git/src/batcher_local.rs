@@ -328,6 +328,7 @@ pub fn observe(p: &Ports, input: &str) -> Result<String, String> {
         };
         seen.live_legs = live_legs(units);
         seen.scoped_batches = units.and_then(|u| scoped_batches_in(u, &name, &carried));
+        let backend_fault = std::cell::RefCell::new(None);
         seen.images_present = carried
             .repos
             .get(&name)
@@ -335,10 +336,16 @@ pub fn observe(p: &Ports, input: &str) -> Result<String, String> {
                 bl::images_held(rc, &|tag, want| match &want.executor {
                     Some(_) => spira_config::release_env::tool("round-vm")
                         .is_ok_and(|rv| executor_holds_image(&rv, &name, &repo.path, &want.tip)),
-                    None => host_holds_image(tag),
+                    None => host_holds_image(tag).unwrap_or_else(|why| {
+                        backend_fault.borrow_mut().get_or_insert(why);
+                        false
+                    }),
                 })
             })
             .unwrap_or_default();
+        if let Some(why) = backend_fault.into_inner() {
+            return Err(why);
+        }
         seen.image_trees = image_trees(&env.run, &name);
         seen.recuts = overrides(&env.run, &name, carried.repos.get(&name));
         (seen.settled, seen.landed) = carried
@@ -365,12 +372,10 @@ fn overrides(run: &Path, repo: &str, rc: Option<&bl::RepoCarry>) -> Vec<pace::Re
     files.recuts()
 }
 
-/// The check round-vm makes of the host store before it places a round there.
-pub fn host_holds_image(tag: &str) -> bool {
-    spira_config::bounded::bounded("podman")
-        .args(round_vm::host::image_exists_args(tag))
-        .output()
-        .is_ok_and(|o| o.status.success())
+/// The check round-vm makes of the host store before it places a round there: the declared
+/// backend's, and `Err` when that backend cannot say, which is not an absent image.
+pub fn host_holds_image(tag: &str) -> Result<bool, String> {
+    round_vm::host::image_present(tag)
 }
 
 /// Whether the round executor `repo` names holds the image `rev` needs, by `round_vm image-check`;
@@ -1632,4 +1637,44 @@ fn apply_pause(run: &Path, leg: &Leg, now: u64) -> Result<(), String> {
         files.set_pause(&leg.why, "batcher", &leg.why, now)?;
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use spira_test_id::test_id;
+
+    #[test_id(th37ukw)]
+    #[test]
+    fn the_batchers_image_check_asks_the_declared_docker_daemon_and_calls_no_podman() {
+        let state = testkit::TempDir::new("batcher-image-docker");
+        let endpoint = "unix:///run/user/1/docker.sock";
+        let held = "localhost/spira-testenv:held";
+        testkit::write_exe(
+            state.path().join("docker"),
+            &format!(
+                "#!/bin/sh\nshift 2\ncase \"$1\" in info) echo '[name=rootless]' ;; image) [ \"$5\" = {held} ] && exit 0; echo 'No such image' >&2; exit 1 ;; esac\n"
+            ),
+        );
+        testkit::write_exe(
+            state.path().join("podman"),
+            &format!(
+                "#!/bin/sh\ntouch {}/podman-called\nexit 1\n",
+                state.path().display()
+            ),
+        );
+        let path = format!(
+            "{}:{}",
+            state.path().display(),
+            std::env::var("PATH").unwrap_or_default()
+        );
+        let _env = testkit::env(&[
+            ("SPIRA_CONTAINER_BACKEND", Some("docker")),
+            ("SPIRA_DOCKER_HOST", Some(endpoint)),
+            ("PATH", Some(&path)),
+        ]);
+        assert_eq!(host_holds_image("held"), Ok(true));
+        assert_eq!(host_holds_image("other"), Ok(false));
+        assert!(!state.path().join("podman-called").exists());
+    }
 }

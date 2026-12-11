@@ -8,7 +8,7 @@ machine cloned from a template on the local hypervisor; it pushes the tree, runs
 the results home and destroys the machine. [`queue`](../queue/README.md) (`round certify`) and
 [`batcher-cut`](../batcher-cut/README.md) start it; tasks in [`spira-runtime`](../spira-runtime/README.md)
 use it as a library to publish its status. It calls the hypervisor's HTTP API, `ssh`,
-`rsync`, `git`, `podman` and `spira-lc`. See [rounds and landing](../docs/components/rounds-and-landing.md).
+`rsync`, `git`, a container client (`podman` or `docker`, see below) and `spira-lc`. See [rounds and landing](../docs/components/rounds-and-landing.md).
 
 ## Interface
 
@@ -76,6 +76,20 @@ connection is read from the file `SPIRA_PVE_ENV` names: `PVE_API_HOST`, `PVE_API
 
 Library entry points other crates use: `pool::Pool` (`status_json`), `section::{read, publish}`, `config::Config`, `recipe::sha` and
 `host::image_exists_args`.
+
+## Container backend
+
+A pass placed on this host starts every container (the image checks, the bubblewrap probe, a foreign
+image's pull and `ci_entry` run, and the removal of a container a cap or a stopped pass left) on the
+backend `SPIRA_CONTAINER_BACKEND` names, a Docker one at the `SPIRA_DOCKER_HOST` endpoint and never at the
+environment's `DOCKER_HOST`. The image the check found is run by its ID, and the pass records the
+backend, endpoint, daemon ID and image ID in `round-container-backend` beside its results. A pass in a
+round VM always uses the VM's Podman, whatever the controller selected; the controller's Docker keys are
+not sent to it.
+
+A backend that does not answer (client missing, endpoint silent, daemon not rootless) is a fault with no
+verdict, naming the backend and endpoint: the image check answers `Err`, `run` exits 2 and nobody is
+blamed. It is never read as an absent image and a round never falls to the other backend.
 
 ## State it owns
 
@@ -343,7 +357,7 @@ having built is exactly the tree the host sent; any other tree is refused and no
 
 A repository that is not the harness runs `FOREIGN_SCRIPT` instead: it clones the tree and runs the
 repository's own CI entry point in its declared image. Its exit status is the one verdict, written as
-`ci.result` (`ok` or `red`) beside `ci.out`, the entry's output. The entry runs in a `podman run --rm` of
+`ci.result` (`ok` or `red`) beside `ci.out`, the entry's output. The entry runs in a `run --rm` of the selected backend's client, on the image's ID, of
 `--ci-image` with the tree mounted at `--ci-workdir`, under `SPIRA_TESTENV_PIDS_LIMIT`. Its own shell writes
 `ci.started` before the command, which is how a caller tells a pass whose entry never started from one that
 lost its connection later. A failed image pull, or a container that could not start, is a fault with exit 3
@@ -394,7 +408,7 @@ fenced on the exact name this run gave it; one that cannot be destroyed is named
 | exit 2, "outside testenv's contract" | the round script ended on a code that is no verdict | read the output; `round-fault.out` names the phase |
 | exit 2, "cannot list the tree's fences" | `gate fences` failed on the tree, so the round would judge nothing they guard | fix the tree's `gate.steps` |
 | exit 3, `IMAGE-ABSENT` | the machine's container store lacks the tree's test image | refresh the template, or put the image in the host's store |
-| exit 3, "podman pull ... failed" | a foreign repository's declared image could not be pulled | fix the image reference or the registry; nobody is blamed |
+| exit 3, "<backend> pull ... failed" | a foreign repository's declared image could not be pulled | fix the image reference or the registry; nobody is blamed |
 | exit 1, `LINT/FENCE RED before the suites` | the lint or a fence refused the merged tree | read `spira-lint.out` or `fence-<name>.out` in the results |
 | `SETUP-SLOW` on stderr | set-up ran past `SPIRA_ROUND_VM_SETUP_ALARM_SECS` | refresh the template so it holds what was built or fetched |
 | "refusing to destroy VM ..." | the machine lacks the pool's tag or is not named as the pool named it | nothing is touched; inspect the machine by hand |
