@@ -755,13 +755,17 @@ impl<'a> Run<'a> {
     // ==== the whole run ================================================================
 
     pub(crate) fn resolve_sign_in(&mut self) -> Result<(), String> {
-        let signed = restrict::sign_in_dir(
+        let signed = restrict::sign_in_checked(
             self.f(),
             &self.conf.s("SPIRA_TOML"),
             self.run_dir(),
             &self.conf.capacity_pause(),
             self.now(),
-        )?;
+        )
+        .map_err(|e| {
+            self.record_refusal(e.refusal.as_ref());
+            e.text
+        })?;
         if let Some(line) = signed.as_ref().and_then(|s| s.pick_line.as_deref()) {
             self.log(line);
         }
@@ -769,6 +773,38 @@ impl<'a> Run<'a> {
         self.s.own_agent =
             spira_config::persona_agent(&self.conf.s(spira_config::process::TOML_ENV), self.f())?;
         Ok(())
+    }
+
+    /// Leaves the typed record of a refusal that stands until its input changes; `true` when no
+    /// record of it stood.
+    fn record_refusal(&self, r: Option<&spira_config::start_refusal::Refusal>) -> bool {
+        r.is_some_and(|r| spira_config::start_refusal::record(self.run_dir(), r).unwrap_or(true))
+    }
+
+    /// The agent program must be there before anything is claimed.
+    fn agent_refusal(&self) -> Option<spira_config::start_refusal::Refusal> {
+        let f = self.f();
+        let (input, text) = match &self.s.own_agent {
+            Some(own) => (
+                own.clone(),
+                self.agent_bin().err()?
+                    + &format!(". Install it there, or put {f} back on the default agent: spira-config unset persona.{f}.agent \"$SPIRA_TOML\""),
+            ),
+            None => {
+                let agent = self.conf.agent();
+                if !agent.contains('/') || is_executable(Path::new(&agent)) {
+                    return None;
+                }
+                let text = format!("{f}: SPIRA_AGENT names {agent}, which is not an executable program — not starting a session. Install it there, or set spira.agent to a program that exists: spira-config set spira.agent <path> \"$SPIRA_TOML\"");
+                (agent, text)
+            }
+        };
+        Some(spira_config::start_refusal::Refusal {
+            kind: spira_config::start_refusal::Kind::Agent,
+            rune: f.to_string(),
+            input,
+            text,
+        })
     }
 
     pub fn main(&mut self) -> i32 {
@@ -789,6 +825,13 @@ impl<'a> Run<'a> {
         if let Err(why) = self.resolve_sign_in() {
             self.die_line(&why);
             return 1;
+        }
+        if self.mode != Mode::DryRun {
+            if let Some(r) = self.agent_refusal() {
+                self.record_refusal(Some(&r));
+                self.die_line(&r.text);
+                return 1;
+            }
         }
         self.ledger.trim();
         self.ledger.born(self.now(), self.f(), self.pid);
@@ -1402,13 +1445,23 @@ impl<'a> Run<'a> {
         let root = self.conf.repos.root(&self.s.repo_name);
         let repo = root.clone().map(PathBuf::from).unwrap_or_default();
         if root.is_none() || !repo.join(".git").exists() {
-            self.log(&format!(
-                "{}: {} names repo:{}, which repo-map does not resolve to a checkout",
+            let text = format!(
+                "{}: {} names repo:{}, which repo-map does not resolve to a checkout. Register it: spira-config repo add {} --path <checkout> --queue local|forge",
                 self.f(),
                 c.id,
+                self.s.repo_name,
                 self.s.repo_name
-            ));
-            self.sdo("park_unmapped", &s(&[&c.id, &self.s.repo_name]));
+            );
+            self.log(&text);
+            let first = self.record_refusal(Some(&spira_config::start_refusal::Refusal {
+                kind: spira_config::start_refusal::Kind::Repo,
+                rune: self.f().to_string(),
+                input: self.s.repo_name.clone(),
+                text,
+            }));
+            if first {
+                self.sdo("park_unmapped", &s(&[&c.id, &self.s.repo_name]));
+            }
             self.bump_requeue("unjudged-unmapped-repo");
             self.ledger_done(1, "unmapped-repo");
             // DESIGN.md §8.2: the world stopped for this bead is started again even here.

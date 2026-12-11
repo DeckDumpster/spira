@@ -2898,6 +2898,57 @@ pub(crate) mod verdict_run {
         }
     }
 
+    #[test_id(t3xfo1f)]
+    #[test]
+    fn a_rune_whose_agent_program_does_not_exist_refuses_before_any_claim_or_launch_and_records_it()
+    {
+        let root = testkit::TempDir::new("dwarf-agent-refused");
+        let absent = root.path().join("bin/no-such-agent");
+        let mut vars = crate::tests::complete_vars();
+        vars.insert("SPIRA_REPO".into(), "shared".into());
+        vars.insert("SPIRA_RUN".into(), root.path().display().to_string());
+        vars.insert("SPIRA_AGENT".into(), absent.display().to_string());
+        vars.insert(
+            "SPIRA_TOML".into(),
+            spec_over(root.path(), &builder_names(None)),
+        );
+        let (cap, seam, sink) = (
+            Capture(Default::default()),
+            Seams(Default::default()),
+            Loud::default(),
+        );
+        let rc = with_run_launching(
+            vars,
+            &NoBd,
+            Dirty(vec![]),
+            &Lc,
+            &|| 0,
+            &seam,
+            &sink,
+            &cap,
+            "",
+            |r| {
+                r.mode = Mode::Claim;
+                r.rune.labels = r.conf.s("SPIRA_SCOPE_LABEL");
+                r.main()
+            },
+        );
+        assert_eq!(rc, 1);
+        assert!(cap.0.lock().unwrap().is_empty(), "the launcher ran");
+        assert!(
+            seam.0.lock().unwrap().is_empty(),
+            "a claim was made: {:?}",
+            seam.0.lock().unwrap()
+        );
+        let lines = sink.0.lock().unwrap().join("\n");
+        assert!(lines.contains(&absent.display().to_string()), "{lines}");
+        let recorded = spira_config::start_refusal::read_all(root.path());
+        assert_eq!(recorded.len(), 1, "{recorded:?}");
+        assert_eq!(recorded[0].kind, spira_config::start_refusal::Kind::Agent);
+        assert_eq!(recorded[0].input, absent.display().to_string());
+        assert!(lines.contains(&recorded[0].text), "{lines}");
+    }
+
     struct Checkpointed {
         id: &'static str,
         persona: String,
