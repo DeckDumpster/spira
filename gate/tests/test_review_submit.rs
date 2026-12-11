@@ -355,7 +355,7 @@ fn review(answer: Result<String, String>) -> (Fixture, Left, Record, u32) {
 #[test_id(tnf6c1y)]
 #[test]
 fn a_send_back_is_recorded_with_its_test_id_once_in_the_item_note_and_in_the_otlp_record() {
-    let line = format!("VERDICT: send-back\n- krate/tests/it.rs:10 — question 3 — reads the real clock where krate has a Clock port\nNOTE: odd");
+    let line = "VERDICT: send-back\n- krate/tests/it.rs:10 — question 3 — reads the real clock where krate has a Clock port\nNOTE: odd".to_string();
     let (_f, left, rec, sessions) = review(Ok(line));
     assert_eq!(sessions, 1);
     assert_eq!(
