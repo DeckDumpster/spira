@@ -109,7 +109,7 @@ fn the_directory_alone_declares_the_stream_the_four_requests_the_keys_and_no_per
 fn the_row_wakes_on_the_transcript_root_its_project_directories_and_the_heard_log_at_least_the_cadence_apart(
 ) {
     let projects = testkit::TempDir::new("sweep-archive-projects");
-    std::fs::create_dir_all(projects.path().join("proj")).unwrap();
+    testkit::mkdirs(&[projects.path().join("proj")]);
     let archive = testkit::TempDir::new("sweep-archive-store");
     let run = testkit::TempDir::new("sweep-archive-run");
     let (projects_dir, archive_dir) = (

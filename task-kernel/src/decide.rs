@@ -1742,7 +1742,7 @@ mod tests {
     fn paths_below_the_directory_a_key_names_replace_the_same_paths_below_its_default() {
         let files = |dir: &str| resolve(<Below as Plan>::WATCHES, &crate::fixture::Pins::of(&[("DIR_KEY", dir)]), None);
         assert_eq!(files(""), [PathBuf::from("run/ship/queue/a"), PathBuf::from("run/ship/queue/b")]);
-        assert_eq!(files("/far/dir"), [PathBuf::from("/far/dir/queue/a"), PathBuf::from("/far/dir/queue/b")]);
+        assert_eq!(files("far/dir"), [PathBuf::from("far/dir/queue/a"), PathBuf::from("far/dir/queue/b")]);
         let refused = std::panic::catch_unwind(|| declared_keys::<Scripted<Below>>("t", &[]));
         assert!(refused.is_err(), "the key is among those a declaration must name");
     }
@@ -1764,8 +1764,8 @@ mod tests {
             let pins = crate::fixture::Pins::of(&[("A_KEY", a), ("B_KEY", b)]);
             resolve(<First as Plan>::WATCHES, &pins, None)
         };
-        assert_eq!(files("/a", "/b"), [PathBuf::from("/a")]);
-        assert_eq!(files("", "/b"), [PathBuf::from("/b")]);
+        assert_eq!(files("a/dir", "b/dir"), [PathBuf::from("a/dir")]);
+        assert_eq!(files("", "b/dir"), [PathBuf::from("b/dir")]);
         assert_eq!(files("", ""), [PathBuf::from("run/cache")]);
         let refused =
             std::panic::catch_unwind(|| declared_keys::<Scripted<First>>("t", &["A_KEY"]));
@@ -1784,7 +1784,8 @@ mod tests {
         let dir = testkit::TempDir::new("decide-persona");
         let account = dir.path().join("account");
         std::fs::create_dir_all(account.join("projects/p1")).unwrap();
-        let doc = include_str!("../../spira/testlib/complete.toml").replacen(
+        let complete = spira_config::resolve::locate_home_for_process().unwrap().join("testlib/complete.toml");
+        let doc = std::fs::read_to_string(complete).unwrap().replacen(
             "[persona.batcher]\n",
             &format!("[persona.batcher]\nclaude_config_dir = {:?}\n", account.display().to_string()),
             1,
