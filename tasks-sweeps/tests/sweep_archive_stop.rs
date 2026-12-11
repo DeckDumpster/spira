@@ -210,6 +210,10 @@ impl Rig {
 }
 
 fn stopped_appends_then_start(root: Root, history: usize) -> usize {
+    stopped_appends(root, history, true)
+}
+
+fn stopped_appends(root: Root, history: usize, hooked: bool) -> usize {
     let rig = Rig::new(root);
     rig.archived(history);
     let file = rig.projects().join("-work-p0").join("s0.jsonl");
@@ -220,7 +224,9 @@ fn stopped_appends_then_start(root: Root, history: usize) -> usize {
     f.write_all(b"{\"resumed\":true}\n{\"and\":\"ended\"}\n")
         .unwrap();
     drop(f);
-    rig.session_ended(&file);
+    if hooked {
+        rig.session_ended(&file);
+    }
 
     archive::trace();
     let mut fresh = Sweeper::default();
@@ -228,6 +234,14 @@ fn stopped_appends_then_start(root: Root, history: usize) -> usize {
     let ops = archive::traced().len();
     let len = std::fs::metadata(&file).unwrap().len();
     let rel = rig.rel("-work-p0/s0.jsonl");
+    if !hooked {
+        assert!(
+            snapshot.sources.is_empty(),
+            "{root:?}: {:?}",
+            snapshot.sources
+        );
+        return ops;
+    }
     assert!(
         snapshot
             .sources
@@ -255,5 +269,13 @@ fn the_pass_after_a_start_does_the_same_filesystem_work_over_10_transcripts_and_
         let few = stopped_appends_then_start(root, 10);
         let many = stopped_appends_then_start(root, 1000);
         assert_eq!(few, many, "{root:?}");
+    }
+}
+
+#[test_id(t264xka)]
+#[test]
+fn without_the_session_end_hook_the_pass_after_a_start_does_not_find_it() {
+    for root in [Root::Default, Root::Persona] {
+        stopped_appends(root, 10, false);
     }
 }

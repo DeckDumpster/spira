@@ -30,7 +30,7 @@ set -uo pipefail
 
 # `session.sh end` is the SessionEnd registration: it only spools the ended transcript's path
 # for the runtime's sweep.archive, which stores it at its next start if the runtime is stopped
-# and so was not watching. Before the dwarf exit below: a dwarf's sessions are archived too.
+# and so was not watching (a running one hears the write itself, so a line lost to its log's rewrite costs nothing). Before the dwarf exit below: a dwarf's sessions are archived too.
 if [ "${1:-}" = end ]; then
     . "$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)/conf.sh" || exit 0
     path="$(python3 -I -c 'import json, sys

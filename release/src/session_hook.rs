@@ -1,5 +1,5 @@
 //! `release session-hook`: register, inspect, prune and remove the coding agent client's
-//! `SessionStart` hook in its own settings file, and remove the Spira `statusLine` an earlier
+//! `SessionStart` and `SessionEnd` hooks in its own settings file and each persona's, and remove the Spira `statusLine` an earlier
 //! release registered there (DESIGN.md "session-hook"). Replaces `spira/install-session-hook.sh`.
 //!
 //! **THE DEFECT THIS FIXES (sp-7jr34, P0).** The bash script computed its `HOOK` path from
@@ -274,7 +274,7 @@ fn remove_meter(doc: &mut Value) -> bool {
     ours
 }
 
-/// `install`: register exactly one Spira `SessionStart` entry addressed through `p.release`
+/// `install`: register exactly one Spira entry per [`EVENTS`] event addressed through `p.release`
 /// (requirement 1), converging any number of earlier Spira entries to one (requirement 2), and
 /// remove a Spira `statusLine`. Refuses, changing nothing, if the hook is not
 /// an executable file — a registered command that does not exist is a hook error reported to
