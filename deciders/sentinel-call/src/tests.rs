@@ -979,3 +979,25 @@ fn a_full_class_leaves_task_room_none_and_a_waiting_reactive_rune_still_counts()
     assert_eq!(called(&d), ["watcher"]);
     assert_eq!(d.carry.open_room, Some(1), "the reactive work this pass's call left waiting");
 }
+
+#[test_id(tf0ur3k)]
+#[test]
+fn a_refused_task_rune_a_throttle_and_a_single_flight_cap_each_close_the_room_they_hold() {
+    let mut paused = disk_world(5, 1);
+    paused.ready_by_rune.insert("watcher".into(), Some(0));
+    paused.capacity_by_rune.insert("builder".into(), Capacity::Paused);
+    let d = observed(&paused, &observing(), NOW);
+    assert!(d.carry.uncalled.as_ref().unwrap().contains_key("builder"));
+    assert_eq!(d.carry.open_room, Some(0), "class room is not room for work a refusal holds");
+
+    let mut throttled = disk_world(5, 1);
+    throttled.ready_by_rune.insert("watcher".into(), Some(0));
+    throttled.throttle = true;
+    assert_eq!(observed(&throttled, &observing(), NOW).carry.open_room, Some(0));
+
+    let mut single = disk_world(1, 1);
+    single.runes.get_mut("watcher").unwrap().single_flight = true;
+    single.ready_by_rune.insert("watcher".into(), Some(3));
+    single.live_by_rune.insert("watcher".into(), 1);
+    assert_eq!(observed(&single, &observing(), NOW).carry.open_room, Some(0));
+}
