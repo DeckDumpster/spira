@@ -1116,7 +1116,19 @@ mod classify_tests {
         lc_rows: Result<Vec<spira_store::lc_state::Row>, String>,
         labels: Option<&str>,
     ) -> Classified {
+        classified_paused(lc_rows, labels, None)
+    }
+
+    /// As [`classified`], with the account paused until `pause_until` (epoch seconds) when given.
+    fn classified_paused(
+        lc_rows: Result<Vec<spira_store::lc_state::Row>, String>,
+        labels: Option<&str>,
+        pause_until: Option<i64>,
+    ) -> Classified {
         let t = testkit::TempDir::new("strand-classify");
+        if let Some(at) = pause_until {
+            std::fs::write(t.join("capacity-pause"), format!("{at} iso why\n")).unwrap();
+        }
         std::fs::write(
             t.join("sentinel.log"),
             "t: state: open=1\nCHECK7 builder: not evaluated (pass budget exhausted)\n",
@@ -1126,6 +1138,7 @@ mod classify_tests {
             run: Some(t.path().to_path_buf()),
             home: Some(t.path().to_path_buf()),
             labels: labels.map(str::to_string),
+            capacity_pause: Some(t.join("capacity-pause")),
             ..Config::test_fixture()
         };
         let read = Read {
@@ -1172,6 +1185,22 @@ mod classify_tests {
             "positive control: the narrowed partition was classified"
         );
         assert!(!narrowed.unrostered_judged);
+    }
+
+    #[test_id(t8q50j3)]
+    #[test]
+    fn the_classification_carries_the_end_of_a_pause_in_force_and_none_once_it_has_ended() {
+        let paused = classified_paused(Ok(Vec::new()), None, Some(1_000_600));
+        assert!(
+            paused.rows.iter().any(|r| r.row.kind == "capacity-paused"),
+            "positive control: the pause starves the partition"
+        );
+        assert_eq!(paused.pause_end, Some(1_000_600));
+        assert_eq!(
+            classified_paused(Ok(Vec::new()), None, Some(1_000_000)).pause_end,
+            None
+        );
+        assert_eq!(classified(Ok(Vec::new()), None).pause_end, None);
     }
 
     #[test_id(t3edvqo)]

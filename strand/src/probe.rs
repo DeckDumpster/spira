@@ -436,15 +436,6 @@ fn capacity_end(cfg: &Config, now: i64, rune: &str, own: &[PathBuf]) -> Option<i
         .min()
 }
 
-fn capacity_in(cfg: &Config, now: i64, rune: &str, own: &[PathBuf]) -> Option<String> {
-    let at = capacity_end(cfg, now, rune, own)?;
-    Some(format!(
-        "the account is out for another {}s (until {})",
-        at - now,
-        crate::timefmt::local_hhmm(at)
-    ))
-}
-
 /// When the pause that starves a partition ends: the earliest end among its runes, which are all
 /// paused. A partition naming no rune is read on the default sign-in.
 pub fn partition_capacity_end(
@@ -472,18 +463,12 @@ pub fn partition_capacity(
     runes: &[String],
     own: &dyn Fn(&str) -> Vec<PathBuf>,
 ) -> Option<String> {
-    if runes.is_empty() {
-        return capacity_in(cfg, now, "", &[]);
-    }
-    let paused: Vec<Option<String>> = runes
-        .iter()
-        .map(|r| capacity_in(cfg, now, r, &own(r)))
-        .collect();
-    paused
-        .iter()
-        .all(Option::is_some)
-        .then(|| paused.into_iter().flatten().next())
-        .flatten()
+    let at = partition_capacity_end(cfg, now, runes, own)?;
+    Some(format!(
+        "the account is out for another {}s (until {})",
+        at - now,
+        crate::timefmt::local_hhmm(at)
+    ))
 }
 
 pub fn throttle(cfg: &Config) -> Throttle {
