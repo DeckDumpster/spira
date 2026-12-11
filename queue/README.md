@@ -49,7 +49,7 @@ Verbs for submitting and for single beads:
 | `protect` | set branch protection, requiring the `gate` check, on a `queue.forge` repository's base branch and leave the receipt `<run>/queue-protected-<repo>` |
 | `check-config`, `stats`, `backfill-carriers [--apply]` | config check, counters, a repair |
 
-`stats` reads `<run>/landing.log` and prints five lines: `caught`, `escaped`, `batches` with its member
+`stats` reads the counts the acts keep in the control store's `queue-stats/totals` record (a failed `submit` gate, a passing one's gate seconds, an opened batch's members, local verdict and gate seconds), never `landing.log`, and counts only what was recorded since the record began. It prints five lines: `caught`, `escaped`, `batches` with its member
 count, `local_red_rate` and `cost` (average gate seconds per branch).
 
 An option is accepted as `--k v` or `--k=v`. Free text and member lists may be given as `--reason-file F`

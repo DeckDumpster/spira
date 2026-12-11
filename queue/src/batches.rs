@@ -91,6 +91,15 @@ pub fn state_word(stored: &str) -> Option<&'static str> {
         .map(BatchState::as_str)
 }
 
+impl BatchRecord {
+    /// The sha the round landed at: `Some` only for a round the machine has moved to LANDED.
+    pub fn landed_sha(&self) -> Option<String> {
+        (self.state == BatchState::Landed.as_str())
+            .then(|| text(&self.item.value.data, "reason"))
+            .flatten()
+    }
+}
+
 pub fn key(repo: &str, id: &str) -> String {
     format!("{PREFIX}{repo}/{id}")
 }
@@ -408,6 +417,18 @@ pub mod mem {
         /// One machine step of round `id` to `state`, with the queue's fields `round` written in
         /// the same txn when given, as spira-lc's `--round` writes them.
         pub fn step(&self, repo: &str, id: &str, state: &str, round: Option<&Kv>) {
+            self.step_reason(repo, id, state, round, None);
+        }
+
+        /// [`MemDoor::step`] that also keeps `reason` on the record, as a landing keeps its sha.
+        pub fn step_reason(
+            &self,
+            repo: &str,
+            id: &str,
+            state: &str,
+            round: Option<&Kv>,
+            reason: Option<&str>,
+        ) {
             let k = key(repo, id);
             let Some(item) = self.store.get(&k).unwrap() else {
                 return;
@@ -418,6 +439,9 @@ pub mod mem {
             value.data["version"] = n.into();
             if let Some(kv) = round {
                 value.data["round"] = Value::Object(fields(kv));
+            }
+            if let Some(r) = reason {
+                value.data["reason"] = Value::String(r.into());
             }
             let t = Txn::new().put(&k, value);
             assert!(self.store.txn(&t, &self.request("step")).unwrap().succeeded);
