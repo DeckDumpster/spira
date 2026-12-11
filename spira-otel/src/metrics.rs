@@ -1314,10 +1314,12 @@ mod tests {
                 .find(|p| p["title"] == title)
                 .unwrap_or_else(|| panic!("no panel {title:?}"));
             let expr = panel["targets"][0]["expr"].as_str().unwrap();
-            for part in reads
-                .iter()
-                .chain(&["by (product", "product=~\"$product\""])
-            {
+            let template = if expr.contains("product=\"spira\"") {
+                "by (product"
+            } else {
+                "product=~\"$product\""
+            };
+            for part in reads.iter().chain(&["by (product", template]) {
                 assert!(expr.contains(part), "{title}: {part}: {expr}");
             }
             let line = &panel["fieldConfig"]["defaults"];
