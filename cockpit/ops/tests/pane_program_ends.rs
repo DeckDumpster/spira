@@ -314,7 +314,7 @@ fn layout_respawn_pane_ends_a_sighup_ignoring_program_and_runs_the_new_command()
             .expect("split");
         let started = recorded(&pids);
         let marker = c.dir.join(format!("bin-new-{i}"));
-        let status = std::process::Command::new(env!("CARGO_BIN_EXE_layout"))
+        let status = std::process::Command::new(testkit::bin_exe("layout"))
             .env("TMUX_BIN", &c.tmux.bin)
             .env_remove("TMUX")
             .args([
