@@ -7718,12 +7718,15 @@ fn a_pass_red_only_in_workspace_build_is_path_attributed_and_the_reading_kept_fo
     );
     assert!(!asked[0].contains("could not compile"), "{}", asked[0]);
 
-    assert!(
-        t.lc.calls
+    assert_eq!(
+        t.lib
+            .calls
             .borrow()
             .iter()
-            .any(|c| c.contains("\"Failed\"") && c.contains("workspace-build")),
-        "certify opens the build red's mender row on the pass it judged"
+            .filter(|c| c.starts_with("create_bug"))
+            .count(),
+        1,
+        "certify files the build red's mender before the pass is judged"
     );
     assert_eq!(
         t.run(&["round", "failed", &batch, "--suite", "workspace-build"]),

@@ -4331,9 +4331,9 @@ fn check_verdicts(
 ) -> (Vec<String>, Vec<String>) {
     let (mut reds, mut unjudged) = (Vec::new(), Vec::new());
     for check in &p.round_check {
-        let status = fs::read_to_string(results.join(
-            spira_config::check_policy::RoundRun::result_file(&check.name),
-        ))
+        let status = fs::read_to_string(
+            results.join(spira_config::check_policy::RoundRun::result_file(&check.name)),
+        )
         .ok()
         .and_then(|t| t.split_whitespace().next().map(str::to_string));
         match status.as_deref() {
@@ -4552,18 +4552,9 @@ fn native_round_pass(
             pass_verdict_event(w, batch, &Verdict::Incomplete(&bounded_text(&why)), false),
         );
         let shown = tail(&format!("{}{}", out.out, out.err), 40);
-        w.err(format!(
-            "queue {label}: {why}; the round is not judged\n{shown}"
-        ));
+        w.err(format!("queue {label}: {why}; the round is not judged\n{shown}"));
         say_fault(w, &why);
-        return Err(faulted_pass(
-            w,
-            by,
-            label,
-            c,
-            batch,
-            &format!("{why}\n{shown}"),
-        ));
+        return Err(faulted_pass(w, by, label, c, batch, &format!("{why}\n{shown}")));
     }
     let record = p.round_check_record();
     Ok(Native {
@@ -5379,7 +5370,8 @@ fn finish_green(
     policy: &PolicyRead,
     earned: Option<&PolicyPass>,
 ) -> i32 {
-    let tree = match write_round_certificate(w, label, c, path, batch, head, who, policy, earned) {
+    let tree = match write_round_certificate(w, label, c, path, batch, head, who, policy, earned)
+    {
         Ok(t) => t,
         Err(rc) => return rc,
     };
