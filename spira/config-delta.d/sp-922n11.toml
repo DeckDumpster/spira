@@ -1,3 +1,0 @@
-[spira]
-container_backend = "podman"
-docker_host = ""

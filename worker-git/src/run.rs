@@ -1,15 +1,15 @@
 //! One effect, run whole: the runner each task ran in the scheduler, with the store calls and
 //! in-runner refusals it made there.
 
-use deciders::{watch_throughput, watch_transitions};
+use deciders::{batcher_forge as bf, batcher_local as bl, watch_throughput, watch_transitions};
 use runtime::event::EffectSpec;
 use runtime_watchers::steward_change;
-use tasks_batcher::batcher_forge::{self as bf, edge as forge};
-use tasks_batcher::batcher_local::{self as bl, edge as local};
 use tasks_landing::{landing, publish as pb, queue_step as qs};
 use tasks_sweeps::roundvm_section;
 use tasks_watch::watch_skew;
 
+use crate::batcher_forge as forge;
+use crate::batcher_local as local;
 use crate::env::Env;
 use crate::{gate_worker, sift};
 

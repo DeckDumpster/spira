@@ -483,7 +483,8 @@ fn build_env(ctx: &Ctx, rel: &Path, sha: &str) -> Result<Option<spira_env::Built
     let home = ctx.cfg.home()?;
     let link = home.join(spira_config::SPIRA_ENV_REL);
     let held = fs::canonicalize(&link).ok();
-    let built = spira_env::build(ctx.nix, rel, &home).map_err(|e| {
+    let tailscale = ctx.cfg.tailscale()?;
+    let built = spira_env::build(ctx.nix, rel, &home, tailscale).map_err(|e| {
         // Claimed only when true: a root that failed may also have failed to put the link back.
         let unchanged = if fs::canonicalize(&link).ok() == held {
             "; nothing changed"

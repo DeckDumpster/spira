@@ -6,7 +6,8 @@ use std::collections::BTreeMap;
 
 use batcher_pure::pace;
 use decider::{
-    Arg, Asked, Decider, Decision, Effect, Event, Facts, Input, Outcome, Request, Row, Values,
+    Arg, Asked, Decider, Decision, Effect, Event, Facts, Input, Outcome, Request, Root, Row, Values,
+    Watch,
 };
 use task_names::{CUT_WANTED, LOST_AT_RESTART, SHADOWED, WORK_SUBMITTED};
 use unit_model::{
@@ -647,7 +648,27 @@ impl Decider for Decide {
     type State = Kept;
     type Config = Config;
     const ROWS: &'static [Row] = &[Row::Map("repos"), Row::Map("asked"), Row::Field("want")];
+    const WATCHES: &'static [Watch] = &[
+        Watch::RepoMap,
+        Watch::TreeTo(Root::Run, 0),
+        Watch::File(Root::Run, "stack-conflict"),
+        Watch::EachRepo(Root::Run, "rounds-pace"),
+        Watch::EachRepo(Root::Queue, ""),
+        Watch::File(Root::Run, "rounds"),
+        Watch::File(Root::Run, "worktree"),
+    ];
+    const TOPICS: &'static [&'static str] = &[
+        "gate/+/+",
+        "ref/@land",
+        "ref/+/refs/heads/spira/#",
+        "world/state",
+        "stop/#",
+    ];
     const HEARS: &'static [&'static str] = &[WORK_SUBMITTED, CUT_WANTED, UNIT_RAN];
+
+    fn min_gap_ms(_: &Config) -> u64 {
+        CADENCE_MS
+    }
 
     fn configure(values: &Values) -> Result<Config, String> {
         let pinned: BTreeMap<String, String> = KEYS

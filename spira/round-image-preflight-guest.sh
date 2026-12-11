@@ -45,7 +45,7 @@ out=""
 while [ $# -gt 0 ]; do [ "$1" = -o ] && out="$2"; shift; done
 store=/nix-preflight-env; mkdir -p "$store/bin"
 printf '#!/bin/sh\n[ "$1" = --stop-server ] && exit 0\nexec "$@"\n' > "$store/bin/sccache"
-for t in tailscale tailscaled node npm npx; do printf '#!/bin/sh\nexit 0\n' > "$store/bin/$t"; done
+for t in node npm npx; do printf '#!/bin/sh\nexit 0\n' > "$store/bin/$t"; done
 chmod +x "$store"/bin/*
 [ -z "$out" ] || ln -sfn "$store" "$out"
 SHIM

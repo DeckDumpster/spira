@@ -74,6 +74,9 @@ pub struct Registered {
     pub deploy_ready_secs_refusal: String,
     /// Why `broker_socket` could not be read, when it could not.
     pub broker_socket_refusal: String,
+    pub tailscale: String,
+    /// Why `tailscale` could not be read, when it could not.
+    pub tailscale_refusal: String,
 }
 
 #[derive(Debug, Clone)]
@@ -99,6 +102,8 @@ pub struct Config {
     repo_map: String,
     broker_socket: String,
     pub broker_socket_refusal: String,
+    tailscale: String,
+    tailscale_refusal: String,
     /// `SPIRA_DEPLOY_ADAPTER`: the adapter that names a release's unit files; empty is the built-in renderer.
     pub deploy_adapter: String,
     /// Why `deploy_adapter` could not be read, when it could not: an activation then refuses.
@@ -162,7 +167,10 @@ impl Config {
         // An active registry older than the key refuses it; only a switch needs the answer.
         let deploy_adapter = cfg(crate::deploy::KEY);
         let deploy_ready_secs = cfg(crate::deploy::READY_KEY);
+        let tailscale = cfg("SPIRA_TAILSCALE");
         let reg = Registered {
+            tailscale_refusal: tailscale.as_ref().err().cloned().unwrap_or_default(),
+            tailscale: tailscale.unwrap_or_default(),
             releases: cfg("SPIRA_RELEASES")?,
             run: cfg("SPIRA_RUN")?,
             releases_keep: cfg("SPIRA_RELEASES_KEEP")?,
@@ -261,6 +269,8 @@ impl Config {
             repo_map: reg.repo_map.clone(),
             broker_socket: reg.broker_socket.clone(),
             broker_socket_refusal: reg.broker_socket_refusal.clone(),
+            tailscale: reg.tailscale.clone(),
+            tailscale_refusal: reg.tailscale_refusal.clone(),
             deploy_adapter: reg.deploy_adapter.clone(),
             deploy_adapter_refusal: reg.deploy_adapter_refusal.clone(),
             deploy_ready_secs: reg.deploy_ready_secs.clone(),
@@ -296,6 +306,14 @@ impl Config {
     /// through a [`Config`] field resolved at construction instead.
     fn env(&self, key: &str) -> Option<String> {
         nonempty_opt(self.env.get(key))
+    }
+
+    /// `spira.tailscale`: which env a build links. Refused by name when unset or unreadable.
+    pub fn tailscale(&self) -> Result<bool, String> {
+        if !self.tailscale_refusal.is_empty() {
+            return Err(self.tailscale_refusal.clone());
+        }
+        spira_config::funnel::tailscale_on(&self.tailscale)
     }
 
     pub fn home(&self) -> Result<PathBuf, String> {

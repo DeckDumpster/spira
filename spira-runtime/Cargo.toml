@@ -28,7 +28,7 @@ path = "src/main.rs"
 test = false
 
 [features]
-integration = ["ports/integration", "cockpit-collect/integration", "cockpit-ops/integration", "incident/integration", "install/integration", "mail/integration", "reconciler/integration", "reconciler-engine/integration", "round-vm/integration", "runtime/integration", "sentinel/integration", "spira-config/integration", "spira-store/integration", "store-view/integration", "spira-otel/integration", "system-paths/integration", "tsd/integration", "spira-pub/integration", "spira-sub/integration", "duty/integration", "task-kernel/integration", "runtime-host/integration", "tasks-sweeps/integration", "tasks-watch/integration", "tasks-batcher/integration", "tasks-landing/integration", "runtime-watchers/integration", "spira-test-id/integration", "testkit/integration", "task-declaration/integration", "deciders/integration", "decider/integration"]
+integration = ["ports/integration", "cockpit-collect/integration", "cockpit-ops/integration", "incident/integration", "install/integration", "mail/integration", "reconciler/integration", "reconciler-engine/integration", "round-vm/integration", "runtime/integration", "sentinel/integration", "spira-config/integration", "spira-store/integration", "store-view/integration", "spira-otel/integration", "system-paths/integration", "tsd/integration", "spira-pub/integration", "spira-sub/integration", "duty/integration", "task-kernel/integration", "runtime-host/integration", "tasks-sweeps/integration", "tasks-watch/integration", "tasks-landing/integration", "runtime-watchers/integration", "spira-test-id/integration", "testkit/integration", "task-declaration/integration", "deciders/integration", "decider/integration"]
 
 [build-dependencies]
 task-declaration = { path = "../task-declaration" }
@@ -40,7 +40,6 @@ deciders = { path = "../deciders" }
 runtime-host = { path = "../runtime-host" }
 runtime-watchers = { path = "../runtime-watchers" }
 tasks-landing = { path = "../tasks-landing" }
-tasks-batcher = { path = "../tasks-batcher" }
 tasks-sweeps = { path = "../tasks-sweeps" }
 tasks-watch = { path = "../tasks-watch" }
 ports = { path = "../ports" }
