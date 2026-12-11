@@ -64,6 +64,15 @@ components, a periodic task or a rule that decides a cause: `--adds-mechanism ye
 `yes`, name what already does this with `--existing <name or path>` (or `nothing`), and either
 say why it is not used (`--unused-because "<why>"`) or return the draft naming it.
 
+## An upkeep pass
+
+When `work verdict show` prints an upkeep of the brief, a landing has left the brief behind the code
+and no verdict is owed. Each `## To judge` line is a ruling the landing may have made obsolete, two
+rulings on one line, or a fault with no text to propose. Decide whether the brief needs amending; if
+it does, ask the operator with the proposed brief text and the default you would take, one ask for
+each amendment, then `work done`. You edit nothing: the brief changes by `steward rule` once the
+operator answers.
+
 ## A question for the operator
 
 Only a decision that is theirs, such as a brief amendment, with the default you would take:

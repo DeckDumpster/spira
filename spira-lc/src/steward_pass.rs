@@ -59,6 +59,10 @@ pub trait World {
     fn submitted_at(&self, item: &str) -> Option<i64>;
     fn send_back(&mut self, item: &str, tip: &str, why: &str) -> Result<(), String>;
     fn is_home(&self, repo: &str) -> Result<bool, String>;
+    /// The surfaces the repository's open amendments name, which the change pass treats as listed.
+    fn covered(&self, _repo: &str) -> Vec<String> {
+        Vec::new()
+    }
     fn file(
         &mut self,
         title: &str,
@@ -196,6 +200,7 @@ pub fn unjudged(bound: &str, world: &dyn World) -> Option<(i32, String)> {
             return change::unjudged(&id, &change, world);
         }
         Ok::<_, (i32, String)>(match &pass.target {
+            Target::Upkeep(_) => vec![],
             Target::Request(id) => {
                 let row = cannot(&format!("reading {id}"), world.row(id))?;
                 steward::unjudged(&row.notes, &row.metadata)
@@ -242,9 +247,21 @@ pub fn show(bound: &str, world: &dyn World) -> Result<String, (i32, String)> {
     if let Some((id, change)) = change_of(&pass, world)? {
         return change::show(&id, &pass.repo, &change, world);
     }
-    let (Target::Request(id) | Target::Item(id)) = &pass.target;
+    if let Target::Upkeep(head) = &pass.target {
+        let row = cannot(&format!("reading {bound}"), world.row(bound))?;
+        let sources = cannot("reading the brief", world.sources(&pass.repo, None))?;
+        return Ok(format!(
+            "# Upkeep of the brief after a landing, read at {head}\n\n{}\n\n# The brief\n\n{}\n",
+            row.description.trim(),
+            sources.brief().trim()
+        ));
+    }
+    let (Target::Request(id) | Target::Item(id)) = &pass.target else {
+        unreachable!("an upkeep pass was answered above")
+    };
     let row = cannot(&format!("reading {id}"), world.row(id))?;
     let mut out = match &pass.target {
+        Target::Upkeep(_) => unreachable!("an upkeep pass was answered above"),
         Target::Request(id) => {
             let (origin, filed) = as_filed(id, &row, world)?;
             format!(
@@ -350,7 +367,11 @@ pub fn verdict(
     if let Some((item, change)) = change_of(&pass, world)? {
         return change::verdict(&item, &pass, &change, &title, said, world);
     }
-    let (Target::Request(target) | Target::Item(target)) = &pass.target;
+    let (Target::Request(target) | Target::Item(target)) = &pass.target else {
+        return Err(refused(format!(
+            "{bound} is an upkeep pass: it owes no verdict; ask the operator with `work ask`, then `work done`"
+        )));
+    };
     let row = cannot(&format!("reading {target}"), world.row(target))?;
     let (origin, filed) = as_filed(target, &row, world)?;
     let (draft, request_body) = match &pass.target {
@@ -371,6 +392,7 @@ pub fn verdict(
         }
         // A landed item has no request of its own here, so no quote is the request's.
         Target::Item(_) => (row.description.clone(), String::new()),
+        Target::Upkeep(_) => unreachable!("an upkeep pass was refused above"),
     };
     if steward::recorded(&row.metadata, &title).is_some_and(|v| v.draft == steward::digest(&draft))
     {
@@ -454,7 +476,7 @@ pub fn verdict(
         product: pass.repo.clone(),
         pass: match pass.target {
             Target::Request(_) => DRAFT_PASS,
-            Target::Item(_) => CHANGE_PASS,
+            Target::Item(_) | Target::Upkeep(_) => CHANGE_PASS,
         },
         verdict: verdict.call.as_str(),
         seconds,
@@ -643,6 +665,13 @@ impl World for Live {
 
     fn is_home(&self, repo: &str) -> Result<bool, String> {
         spira_config::process::cfg("SPIRA_HOME_REPO").map(|h| h == repo)
+    }
+
+    fn covered(&self, repo: &str) -> Vec<String> {
+        match steward::checkout_of(repo) {
+            Ok(Some((root, _))) => spira_config::change_pass::covered(&root),
+            _ => Vec::new(),
+        }
     }
 
     fn file(

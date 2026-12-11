@@ -46,6 +46,7 @@ kinds! {
     STEWARD_SKIPPED = "steward-skipped",
     STEWARD_LANDED = "steward-landed",
     STEWARD_OVERRULE = "steward-overrule",
+    STEWARD_AMENDMENT = "steward-amendment",
 }
 
 impl FactKind {

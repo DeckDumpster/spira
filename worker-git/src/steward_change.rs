@@ -108,7 +108,7 @@ impl Looking<'_> {
             .lines()
             .map(str::to_string)
             .collect();
-        Ok(change_pass::select(&brief, &changed).map(|_| base))
+        Ok(change_pass::select(&brief, &changed, &change_pass::covered(&checkout)).map(|_| base))
     }
 
     fn item(&self, id: &str, tip: &str, facts: &Facts, content: Content) -> Item {
