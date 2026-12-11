@@ -219,6 +219,8 @@ impl ResultRecord {
     ) -> Self {
         let (status, fingerprint) = if is_podman_exec_lost(rc, output) {
             (Status::Fault, "fault:podman-exec-lost".to_string())
+        } else if is_docker_exec_lost(rc, output) {
+            (Status::Fault, "fault:docker-exec-lost".to_string())
         } else {
             match rc {
                 0 => (Status::Ok, "-".to_string()),
@@ -353,6 +355,23 @@ pub fn red_suite_line(suite: &str, rec: &ResultRecord, output: &str) -> String {
 /// same exit file itself before giving up and leaving this signature in `output` at all.
 pub fn is_podman_exec_lost(rc: i32, output: &str) -> bool {
     rc == 255 && output.contains("Error: timed out waiting for file") && output.contains("/exit/")
+}
+
+/// The docker client could not read the exec's exit status from the daemon: its own error is
+/// the output's last line and the rc is the client's (1, or 125 for a daemon error), not the
+/// suite's. Matched on that last line, so a suite that prints the same words and goes on is
+/// not excused.
+pub fn is_docker_exec_lost(rc: i32, output: &str) -> bool {
+    matches!(rc, 1 | 125)
+        && output
+            .lines()
+            .rev()
+            .find(|l| !l.trim().is_empty())
+            .is_some_and(|l| {
+                l.starts_with("Error response from daemon:")
+                    || l.starts_with("Cannot connect to the Docker daemon")
+                    || l.starts_with("error during connect:")
+            })
 }
 
 /// bash `$(cat file)` then `printf '%s\n'`: trailing newlines stripped, exactly one added.
@@ -557,6 +576,36 @@ mod tests {
         assert_eq!(m(1, false).status, Status::Red);
         assert!(!m(1, true).status.blocking());
         assert!(m(124, false).status.blocking());
+    }
+
+    #[test_id(t9r58hk)]
+    #[test]
+    fn a_docker_client_that_lost_the_exit_status_is_a_fault_and_a_suite_that_prints_its_words_is_not(
+    ) {
+        let lost = "ok 1 - a\nError response from daemon: No such exec instance: 3f2a\n";
+        for rc in [1, 125] {
+            let rec = ResultRecord::from_exit(
+                rc,
+                12,
+                lost,
+                "s.sh",
+                true,
+                Mode::Parallel,
+                Producer::Explicit,
+                0,
+            );
+            assert_eq!(rec.status, Status::Fault, "rc {rc}");
+            assert_eq!(rec.fingerprint, "fault:docker-exec-lost");
+        }
+        let own = "Error response from daemon: quoted by the suite\nnot ok 1 - boom\n";
+        assert!(
+            !is_docker_exec_lost(1, own),
+            "the client's error is the last line, not any line"
+        );
+        assert!(
+            !is_docker_exec_lost(2, lost),
+            "another rc is the suite's own"
+        );
     }
 
     /// sp-3azqi positive control: seen red first (before this fix, rc=255 fell into the

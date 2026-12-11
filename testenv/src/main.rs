@@ -284,17 +284,6 @@ fn real_main() -> ExitCode {
     if args.first().map(String::as_str) == Some("container") {
         let env = |k: &str| std::env::var(k).ok();
         let harness = Harness::locate(&env).map(|h| h.root);
-        match spira_config::container_backend::Backend::declared() {
-            Ok(spira_config::container_backend::Backend::Podman) => {}
-            Ok(_) => {
-                eprintln!("container: {}", testenv::docker::FIXTURE_REFUSAL);
-                return ExitCode::from(2);
-            }
-            Err(e) => {
-                eprintln!("container: {e}");
-                return ExitCode::from(2);
-            }
-        }
         let rc = testenv::container::main(&args[1..], harness);
         return ExitCode::from(rc.clamp(0, 255) as u8);
     }

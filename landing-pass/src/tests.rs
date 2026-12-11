@@ -3069,6 +3069,7 @@ struct FakeHalt {
     ignores_term: bool,
     signals: RefCell<Vec<(String, i32)>>,
     live_containers: Vec<String>,
+    listing_fails: bool,
     torn: RefCell<Vec<String>>,
     /// Each repo's `queue batch show` answer; a repo not named has no batch open.
     shown: Vec<(String, Result<String, String>)>,
@@ -3088,8 +3089,8 @@ impl HaltPorts for FakeHalt {
     fn now(&self) -> u64 {
         1100
     }
-    fn running_containers(&self) -> Vec<String> {
-        self.live_containers.clone()
+    fn running_containers(&self) -> Result<Vec<String>, String> {
+        if self.listing_fails { Err("backend down".to_string()) } else { Ok(self.live_containers.clone()) }
     }
     fn teardown(&self, name: &str) -> bool {
         self.torn.borrow_mut().push(name.into());
@@ -3119,6 +3120,7 @@ fn halt_setup(ignores_term: bool) -> (crate::testutil::TmpDir, FakeHalt) {
         ignores_term,
         signals: RefCell::new(vec![]),
         live_containers: vec!["c2".into()],
+        listing_fails: false,
         torn: RefCell::new(vec![]),
         shown: vec![],
     };
@@ -3235,6 +3237,36 @@ fn halt_terms_then_kills_records_why_and_tears_down_only_live_containers() {
     assert_eq!(
         out.last().unwrap(),
         "landing: halted — interrupted at phase=gate in spira (100s)"
+    );
+}
+
+// covers: UC-landing-merge-queue-24
+#[test_id(tkqc17d)]
+#[test]
+fn halt_tears_down_every_recorded_container_when_the_backend_cannot_list_the_running_ones() {
+    let (dir, mut ports) = halt_setup(false);
+    ports.listing_fails = true;
+    let cx = HaltCtx {
+        files: Files::new(&dir),
+        grace: 3,
+        self_pid: 1,
+        repos: None,
+    };
+    let (rc, out, _) = halt::halt(
+        &cx,
+        &HaltArgs {
+            reason: "operator".into(),
+            dry_run: false,
+        },
+        &ports,
+        &FakeGit::default(),
+    );
+    assert_eq!(rc, 0);
+    assert_eq!(*ports.torn.borrow(), vec!["c1", "c2"]);
+    assert!(
+        out.iter()
+            .any(|l| l.contains("cannot list running containers") && l.contains("backend down")),
+        "{out:?}"
     );
 }
 

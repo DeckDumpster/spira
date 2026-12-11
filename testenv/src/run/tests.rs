@@ -1451,30 +1451,6 @@ mod admission_wait {
         assert!(!create.iter().any(|x| x.contains("docker.sock")));
     }
 
-    #[test_id(tdkrfix)]
-    #[test]
-    fn the_fixture_path_on_docker_is_a_container_backend_fault_that_starts_nothing() {
-        let s = Scripted::new();
-        let rt = crate::docker::Docker::with_cli(s.clone());
-        let run = foreign_run_via(
-            "testenv-docker-fixture",
-            FIXTURE_REPO,
-            None,
-            &[],
-            &crate::fixture::fake::NO_HOST,
-            &|_| Ok(None),
-            &["--suites", "unit-tests"],
-            &rt,
-        );
-        assert!(
-            run.seen.contains("VERDICT FAULT rc=2")
-                && run.seen.contains("reason=container-backend"),
-            "{}",
-            run.seen
-        );
-        assert!(s.calls().is_empty(), "{:?}", s.calls());
-    }
-
     fn policy_of(text: &str) -> spira_config::check_policy::CheckPolicy {
         spira_config::check_policy::CheckPolicy::parse("repo", text).unwrap()
     }

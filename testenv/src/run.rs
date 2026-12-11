@@ -1627,12 +1627,7 @@ fn run_recorded(
             ));
             return Finish::fault(2, "no-test-entry", 0);
         }
-        None => {
-            if let Err(line) = deps.rt.fixture_supported() {
-                stderr(&format!("batch: {line}"));
-                return Finish::fault(2, "container-backend", 0);
-            }
-        }
+        None => {}
     }
 
     // ---- --artifacts: validate the prebuilt set before anything else (DESIGN.md D8) ----
