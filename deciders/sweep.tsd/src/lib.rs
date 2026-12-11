@@ -1,6 +1,6 @@
 //! What `sweep.tsd` decides: each wake asks the program that owns the run directory for every time-series
-//! family's oldest row, and a family whose oldest row is past its retention is pruned by a request of its
-//! own. One prune in flight stops a later pass from asking another.
+//! family's oldest row, and a family whose oldest row is a full day past its retention is pruned by a
+//! request of its own, so each family file is rewritten about once a day. One prune in flight stops a later pass from asking another.
 
 use std::collections::BTreeMap;
 
@@ -22,6 +22,9 @@ pub const OBSERVE_DEADLINE_MS: u64 = 10_000;
 pub const PRUNE_DEADLINE_MS: u64 = 300_000;
 
 const DAY_SECS: u64 = 86_400;
+
+/// How far past its bound a family's oldest row must be before the family is pruned, so one rewrite drops a day of rows.
+const PRUNE_SLACK_SECS: u64 = DAY_SECS;
 
 /// The longest trailing window, in days, any reader queries a family over; a family is kept at least
 /// this long. A family absent here is bounded only by one day. `tsd::prune::READER_WINDOW_DAYS` is the
@@ -95,14 +98,13 @@ pub struct Config {
     pub calendar: Calendar,
 }
 
-/// The first moment a family's oldest row is past its retention: a second after `oldest_ts + keep_days`,
-/// the bound a pass prunes strictly past.
+/// The first moment a family's oldest row is a full day past its retention, when a pass prunes it.
 pub fn due(snap: &Snapshot, now_ms: u64) -> Option<u64> {
     snap.families
         .iter()
         .filter_map(|f| {
             let days = keep_days(&f.family, snap.default_days, &snap.overrides);
-            Some(f.oldest_ts? + u64::from(days) * DAY_SECS * 1000 + 1000)
+            Some(f.oldest_ts? + u64::from(days) * DAY_SECS * 1000 + PRUNE_SLACK_SECS * 1000)
         })
         .filter(|at| *at > now_ms)
         .min()
@@ -138,7 +140,7 @@ impl Decide {
         for f in &snap.families {
             let days = keep_days(&f.family, snap.default_days, &snap.overrides);
             let cutoff = now.saturating_sub(u64::from(days) * DAY_SECS);
-            if f.oldest_ts.is_some_and(|ts| ts / 1000 < cutoff) {
+            if f.oldest_ts.is_some_and(|ts| ts / 1000 + PRUNE_SLACK_SECS <= cutoff) {
                 let prune = Prune {
                     family: f.family.clone(),
                     keep_days: days,

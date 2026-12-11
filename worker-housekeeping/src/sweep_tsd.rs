@@ -108,4 +108,65 @@ mod tests {
             .unwrap_err()
             .contains("not a family"));
     }
+
+    #[test_id(t6rghr3)]
+    #[test]
+    fn a_family_file_is_rewritten_at_most_once_a_day_and_keeps_nothing_past_its_bound() {
+        use decider::{Asked, Decider, Effect, Event, Input, Outcome, Values};
+        use deciders::sweep_tsd::{due, Carry, Decide};
+        use std::os::unix::fs::MetadataExt;
+        const DAY: u64 = 86_400;
+        let run = testkit::TempDir::new("sweep-tsd-daily");
+        let start = 1_790_000_000u64;
+        let path = tsd::family_path(run.path(), "zz");
+        for m in 0..33 * 24 * 60u64 {
+            let ts = tsd::iso_utc(start - 33 * DAY + m * 60);
+            tsd::append_line(&path, &format!("{{\"ts\":\"{ts}\",\"n\":{m}}}")).unwrap();
+        }
+        let config = Decide::configure(&Values::of([
+            (deciders::sweep_tsd::CALENDAR_KEY, "*-*-* 04:20:00"),
+            (KEEP_DAYS_KEY, "30"),
+            (BY_FAMILY_KEY, ""),
+        ]))
+        .unwrap();
+        let snapshot = |run: &Path| -> Snapshot {
+            serde_json::from_str(&observe(run, "30", "").unwrap()).unwrap()
+        };
+        let (mut now_ms, end_ms) = (start * 1000, (start + 2 * DAY) * 1000);
+        let mut rewrites: Vec<u64> = vec![];
+        loop {
+            let snap = snapshot(run.path());
+            let event = Event::Answered {
+                asked: Asked { name: OBSERVE.into(), input: String::new() },
+                outcome: Outcome::Succeeded(serde_json::to_string(&snap).unwrap()),
+            };
+            let carried = Carry::default();
+            let d = Decide.decide(&Input {
+                event: &event,
+                now_ms,
+                facts: Ok(&decider::Facts::default()),
+                delivered: &[],
+                carried: &carried,
+                config: &config,
+            });
+            for e in d.effects {
+                let Effect::Request(r) = e else { panic!("{e:?}") };
+                let before = std::fs::metadata(&path).unwrap().ino();
+                prune(run.path(), &r.input).unwrap();
+                if std::fs::metadata(&path).unwrap().ino() != before {
+                    rewrites.push(now_ms);
+                }
+                let oldest = snapshot(run.path()).families[0].oldest_ts.unwrap() / 1000;
+                assert!(oldest >= now_ms / 1000 - 30 * DAY);
+            }
+            match due(&snapshot(run.path()), now_ms) {
+                Some(at) if at < end_ms => now_ms = at,
+                _ => break,
+            }
+        }
+        assert!(!rewrites.is_empty() && rewrites.len() <= 2, "{rewrites:?}");
+        for w in rewrites.windows(2) {
+            assert!(w[1] - w[0] >= DAY * 1000, "{rewrites:?}");
+        }
+    }
 }
