@@ -64,21 +64,6 @@ pub fn bead_condition(until: &str) -> Option<Result<(String, String), String>> {
     )
 }
 
-/// Whether lifecycle `history` rows show the bead entering `state` at or after `since`.
-pub fn entered_state(history: &[serde_json::Value], state: &str, since: u64) -> bool {
-    let num = |v: Option<&serde_json::Value>| {
-        v.and_then(|x| {
-            x.as_u64()
-                .or_else(|| x.as_str().and_then(|s| s.parse().ok()))
-        })
-    };
-    history.iter().any(|r| {
-        r.get("to_state").and_then(|v| v.as_str()) == Some(state)
-            && num(r.get("applied")).unwrap_or(0) == 1
-            && num(r.get("at")).is_some_and(|at| at >= since)
-    })
-}
-
 pub fn parse_lanes(csv: &str) -> Result<Vec<String>, String> {
     let mut out: Vec<String> = Vec::new();
     for l in csv.split(',').map(str::trim).filter(|l| !l.is_empty()) {
@@ -595,26 +580,6 @@ mod tests {
             1
         )
         .is_err());
-    }
-
-    #[test_id(tl0d7f9)]
-    #[test]
-    fn a_bead_that_passed_through_the_state_since_the_pause_counts() {
-        let h = |to: &str, at: u64| serde_json::json!({"to_state": to, "applied": 1, "at": at.to_string()});
-        let rows = vec![h("REWORK", 100), h("CERTIFIED", 200)];
-        assert!(entered_state(&rows, "REWORK", 100));
-        assert!(
-            !entered_state(&rows, "REWORK", 101),
-            "an entry before the pause is not a release"
-        );
-        assert!(
-            !entered_state(
-                &[serde_json::json!({"to_state": "REWORK", "applied": 0, "at": 150})],
-                "REWORK",
-                100
-            ),
-            "a refused event did not happen"
-        );
     }
 
     #[test_id(thomhnn)]

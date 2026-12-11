@@ -36,7 +36,7 @@ path = "src/main.rs"
 test = false
 
 [features]
-integration = ["ports/integration", "state-store-sqlite/integration", "cockpit-collect/integration", "cockpit-ops/integration", "incident/integration", "install/integration", "mail/integration", "round-vm/integration", "runtime/integration", "sentinel/integration", "spira-config/integration", "spira-store/integration", "store-view/integration", "spira-otel/integration", "system-paths/integration", "tsd/integration", "spira-pub/integration", "spira-sub/integration", "duty/integration", "task-kernel/integration", "runtime-host/integration", "tasks-watch/integration", "runtime-watchers/integration", "spira-test-id/integration", "testkit/integration", "task-declaration/integration", "deciders/integration", "decider/integration", "watchtower/integration"]
+integration = ["ports/integration", "state-store-sqlite/integration", "cockpit-collect/integration", "cockpit-ops/integration", "incident/integration", "install/integration", "mail/integration", "round-vm/integration", "runtime/integration", "sentinel/integration", "spira-config/integration", "spira-store/integration", "store-view/integration", "spira-otel/integration", "system-paths/integration", "tsd/integration", "spira-pub/integration", "spira-sub/integration", "duty/integration", "task-kernel/integration", "runtime-host/integration", "runtime-watchers/integration", "spira-test-id/integration", "testkit/integration", "task-declaration/integration", "deciders/integration", "decider/integration", "watchtower/integration"]
 
 [build-dependencies]
 task-declaration = { path = "../task-declaration" }
@@ -48,7 +48,6 @@ deciders = { path = "../deciders" }
 runtime-host = { path = "../runtime-host" }
 runtime-watchers = { path = "../runtime-watchers" }
 state-store-sqlite = { path = "../state-store-sqlite" }
-tasks-watch = { path = "../tasks-watch" }
 ports = { path = "../ports" }
 system-paths = { path = "../system-paths" }
 spira-pub = { path = "../spira-pub" }

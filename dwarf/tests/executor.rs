@@ -11,7 +11,10 @@ use std::process::Command;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use dwarf::executor::{request_path, AdapterLauncher, Placement, Registered};
+use dwarf::executor::{
+    request_path, AdapterLauncher, Placement, Readiness, ReadyRequest, Registered,
+};
+use dwarf::ports::{Env, RealExec};
 use dwarf::session::{RealLauncher, SessionClock, SessionSpec, Stop, WallClock};
 use spira_store::session_door::{Binding, SessionDoor};
 
@@ -489,4 +492,91 @@ fn a_registered_session_cannot_open_the_controllers_repository_or_run_directory(
             "no user namespaces here: the fixture ran the session unisolated, nothing proven"
         );
     }
+}
+
+/// The fixture adapter asked `ready` through dwarf's own verb runner, answering `answer`
+/// (`None`: the verb absent), cut at `secs`.
+fn ready_answer(answer: Option<&str>, secs: u64) -> (Readiness, Rig) {
+    let rig = Rig::new();
+    match answer {
+        Some(a) => std::fs::write(rig.adapter.join("ready-answer"), a).unwrap(),
+        None => rig.flag("without-ready"),
+    }
+    let exec = Registered {
+        name: "far".into(),
+        argv: vec![rig.adapter.join("adapter").display().to_string()],
+    };
+    let env = Env::new(Default::default(), Default::default());
+    let request = rig.run.join("builder.far.ready.json");
+    let got = exec.ask_ready(
+        &RealExec {
+            env: &env,
+            timeout: None,
+        },
+        &request,
+        &std::env::var("PATH").unwrap(),
+        secs,
+        &ReadyRequest {
+            persona: "builder",
+            profile: None,
+            agent: "worker-only/agent",
+            model: "m",
+        },
+    );
+    (got, rig)
+}
+
+#[test_id(tr8d3kf)]
+#[test]
+fn a_filed_bead_asks_no_adapter_and_the_ready_verb_is_asked_only_by_a_claim() {
+    let rig = Rig::new();
+    assert!(rig.verbs().is_empty(), "{:?}", rig.verbs());
+    let (got, rig) = ready_answer(Some("open"), 30);
+    assert_eq!(got, Readiness::Open);
+    assert_eq!(rig.verbs(), ["ready"]);
+}
+
+#[test_id(tu5n2cw)]
+#[test]
+fn an_adapter_that_reports_unavailable_gives_its_own_reason() {
+    for why in ["capacity until 14:00", "workspace /srv/w is full"] {
+        let (got, _) = ready_answer(Some(&format!("unavailable {why}")), 30);
+        assert_eq!(got, Readiness::Unavailable(why.into()));
+    }
+}
+
+#[test_id(tw4j9hs)]
+#[test]
+fn an_adapter_that_fails_overruns_is_silent_or_lacks_the_verb_is_unreadable_and_never_open() {
+    let cases = [
+        (Some("fail"), 30, "worker unreachable"),
+        (Some("hang"), 1, "cut at its deadline"),
+        (Some("silent"), 30, "0 stdout lines"),
+        (None, 30, "unknown verb ready"),
+    ];
+    for (answer, secs, said) in cases {
+        let (got, _) = ready_answer(answer, secs);
+        let Readiness::Unreadable(text) = got else {
+            panic!("{answer:?} read as {got:?}");
+        };
+        assert!(
+            text.contains("executor far") && text.contains("`ready`") && text.contains(said),
+            "{text}"
+        );
+    }
+}
+
+#[test_id(tx7b1qe)]
+#[test]
+fn the_fixture_exits_non_zero_saying_so_on_a_verb_it_does_not_know() {
+    let rig = Rig::new();
+    let request = rig.run.join("x.json");
+    std::fs::write(&request, "{}").unwrap();
+    let out = Command::new(rig.adapter.join("adapter"))
+        .args(["no-such-verb"])
+        .arg(&request)
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(2));
+    assert!(String::from_utf8_lossy(&out.stderr).contains("unknown verb"));
 }

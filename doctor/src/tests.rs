@@ -288,6 +288,9 @@ impl World for Fake {
     fn dwarf_build_bases(&self) -> Vec<PathBuf> {
         self.build_base.borrow().clone()
     }
+    fn container_backend_refusal(&self) -> Option<String> {
+        None
+    }
     fn placement_roots(&self) -> Vec<(String, Option<PathBuf>)> {
         self.placements
             .borrow()
@@ -1348,20 +1351,25 @@ fn the_real_placement_roots_list_the_podman_volume_path_with_or_without_an_answe
         roots.iter().find(|(n, _)| n == k).map(|(_, p)| p.clone())
     };
 
-    let silent = real(&empty).placement_roots();
-    assert_eq!(find(&silent, "podman volume path"), Some(None));
+    let toml = spira_config::process::fixture_home().join("testlib/complete.toml");
+    let _env = testkit::env(&[("SPIRA_TOML", toml.to_str())]);
+    spira_config::process::with_fresh(|| {
+        let silent = real(&empty).placement_roots();
+        assert_eq!(find(&silent, "podman volume path"), Some(None));
 
-    let podman = bin.join("podman");
-    testkit::write_exe(&podman, "#!/bin/sh\nprintf '%s' \"$3\"\n");
-    let answered = real(&bin).placement_roots();
-    assert_eq!(
-        find(&answered, "podman graphroot"),
-        Some(Some("{{.Store.GraphRoot}}".into()))
-    );
-    assert_eq!(
-        find(&answered, "podman volume path"),
-        Some(Some("{{.Store.VolumePath}}".into()))
-    );
+        let podman = bin.join("podman");
+        testkit::write_exe(&podman, "#!/bin/sh\nprintf '%s' \"$3\"\n");
+        let answered = real(&bin).placement_roots();
+        assert_eq!(
+            find(&answered, "podman graphroot"),
+            Some(Some("{{.Store.GraphRoot}}".into()))
+        );
+        assert_eq!(
+            find(&answered, "podman volume path"),
+            Some(Some("{{.Store.VolumePath}}".into()))
+        );
+    })
+    .unwrap();
 }
 
 #[test_id(tkxu05r)]

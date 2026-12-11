@@ -8,9 +8,9 @@ use runtime::ports::Clock;
 use runtime::units;
 
 use crate::acts;
+use crate::broker_exec;
 use crate::persona_ops;
 use crate::sentinel_call;
-use tasks_watch::broker_exec;
 
 use crate::env::Env;
 
@@ -119,7 +119,7 @@ pub const TABLE: &[(&str, Runner)] = &[
     (persona_ops::CLEANUP, |env, input| {
         persona_ops::run_cleanup(&env.place(), input)
     }),
-    (broker_exec::RUN, |env, input| {
+    (deciders::broker_exec::RUN, |env, input| {
         broker_exec::run(&env.lc_socket, input, &*env.exec)
     }),
     (deciders::asks_verify::CHECK, crate::asks_verify::check),
@@ -133,6 +133,15 @@ pub const TABLE: &[(&str, Runner)] = &[
         crate::content_close::observe,
     ),
     (deciders::content_close::CLOSE, crate::content_close::close),
+    (deciders::watch_mend::OBSERVE, |env, _| {
+        crate::watch_mend::observe(&env.run_dir)
+    }),
+    (deciders::watch_mend::LOG_APPEND, |env, input| {
+        crate::watch_mend::log_append(&env.run_dir, input)
+    }),
+    (deciders::watch_mend::LIFT_STOP, |env, input| {
+        crate::watch_mend::lift_stop(&env.run_dir, &|stop| env.dial.say_stop(stop), input)
+    }),
     (deciders::overrides::APPLY, |env, _input| {
         crate::overrides::apply(&env.overrides_dir, &env.overrides_held)
     }),

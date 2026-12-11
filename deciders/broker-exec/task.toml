@@ -1,0 +1,4 @@
+name = "broker.exec"
+mode = "act"
+wakes = ["work-requests/", "work-request-index/"]
+effects = ["broker.exec.run"]

@@ -2803,7 +2803,6 @@ dependencies = [
  "system-paths",
  "task-declaration",
  "task-kernel",
- "tasks-watch",
  "testkit",
  "tokio",
  "toml",
@@ -3125,31 +3124,6 @@ name = "task-names"
 version = "0.1.0"
 dependencies = [
  "serde",
-]
-
-[[package]]
-name = "tasks-watch"
-version = "0.1.0"
-dependencies = [
- "decider",
- "deciders",
- "incident",
- "reconciler-engine",
- "runtime",
- "runtime-host",
- "serde",
- "serde_json",
- "skew",
- "spira-config",
- "spira-otel",
- "spira-pub",
- "spira-store",
- "spira-test-id",
- "state-store-sqlite",
- "store-view",
- "task-declaration",
- "task-kernel",
- "testkit",
 ]
 
 [[package]]
@@ -3983,6 +3957,7 @@ dependencies = [
  "serde",
  "serde_json",
  "sift",
+ "skew",
  "spira-config",
  "spira-otel",
  "spira-pub",
@@ -3992,7 +3967,6 @@ dependencies = [
  "spira-world",
  "store-view",
  "task-kernel",
- "tasks-watch",
  "testenv",
  "testkit",
  "toml",
@@ -4017,7 +3991,6 @@ dependencies = [
  "spira-store",
  "spira-test-id",
  "task-kernel",
- "tasks-watch",
  "testkit",
  "toml",
  "ureq",
@@ -4058,7 +4031,6 @@ dependencies = [
  "state-store-sqlite",
  "store-view",
  "task-kernel",
- "tasks-watch",
  "testkit",
  "toml",
  "tsd",

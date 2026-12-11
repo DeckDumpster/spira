@@ -58,7 +58,7 @@ fn answer(clock: &dyn Clock, host: &dyn Host, request: &Request) -> Result<Strin
         "disk.read" => said(&read::disk(host, &input(fact, text)?, now_s)),
         "cockpit.read" => said(&read::cockpit(host, &input(fact, text)?)),
         "release.read" => said(&read::release(host)),
-        "images.read" => said(&read::images(host, now_s)),
+        "images.read" => said(&read::images(host, now_s)?),
         "queue-locks.read" => said(&read::locks(host)),
         wire::UNIT_START
         | wire::UNIT_ENABLE
@@ -146,7 +146,7 @@ mod tests {
     #[test_id(t42y07y)]
     #[test]
     fn each_fact_the_declaration_names_is_answered_under_its_message_id_and_another_is_an_error() {
-        let host = Fake::default();
+        let host = Fake::declaring("podman", "");
         let found = runtime::programs::declared(&testkit::manifest_dir().join("..")).unwrap();
         let ours = found.iter().find(|d| d.program == NAME).unwrap();
         for fact in &ours.facts {

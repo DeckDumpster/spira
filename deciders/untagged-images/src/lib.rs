@@ -1,7 +1,7 @@
-//! UNTAGGED IMAGES: the positive control on testenv's own image cleanup. A podman store holding
+//! UNTAGGED IMAGES: the positive control on testenv's own image cleanup. The declared container backend's store holding
 //! more dangling images than the configured bound is a gap, because the disk under it fills
 //! silently otherwise. No step is declared: a gap standing past the grace is handed to an incident.
-//! No podman storage root (podman absent) is no check.
+//! No storage root (the backend absent) is no check.
 
 use decider::{Ask, Decider, Decision, Input, Row, Values};
 
@@ -35,9 +35,10 @@ fn judge(body: &str, max: u64) -> Result<Judged, String> {
     let reading = match (&seen.held, &seen.root, seen.dangling) {
         (Some(_), _, _) => Reading::Unknown,
         (None, None, _) => Reading::Gap(0.0),
-        (None, Some(_), None) => {
-            Reading::Unreadable("podman could not list its dangling images".into())
-        }
+        (None, Some(_), None) => Reading::Unreadable(format!(
+            "{} could not list its dangling images",
+            seen.backend.as_deref().unwrap_or("the container backend")
+        )),
         (None, Some(_), Some(n)) => Reading::Gap(if n > max { 1.0 } else { 0.0 }),
     };
     Ok(Judged {
@@ -87,6 +88,7 @@ mod tests {
             held: None,
             root: root.map(String::from),
             dangling,
+            backend: Some("docker".into()),
         }
     }
 
@@ -139,16 +141,19 @@ mod tests {
 
     #[test_id(tjfrdqa)]
     #[test]
-    fn images_at_the_bound_or_no_podman_store_are_no_gap() {
+    fn images_at_the_bound_or_no_backend_store_are_no_gap() {
         assert!(raised(&turns_until(GRACE_MS * 2, &seen(Some("graph"), Some(7)))).is_empty());
         assert!(raised(&turns_until(GRACE_MS * 2, &seen(None, None))).is_empty());
     }
 
     #[test_id(tcl9ktg)]
     #[test]
-    fn a_store_podman_could_not_list_is_unreadable() {
-        let d = turns_until(0, &seen(Some("graph"), None));
-        assert!(d[0].carry.keep.unreadable.is_some());
+    fn a_store_the_backend_could_not_list_is_unreadable_naming_the_backend() {
+        let body = serde_json::to_string(&seen(Some("graph"), None)).unwrap();
+        let Reading::Unreadable(why) = judge(&body, 7).unwrap().reading else {
+            panic!("a root with no count must be unreadable")
+        };
+        assert!(why.starts_with("docker could not list"), "{why}");
     }
 
     #[test_id(tsxpssk)]

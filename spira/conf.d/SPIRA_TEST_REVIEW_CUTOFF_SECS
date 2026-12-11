@@ -1,0 +1,6 @@
+TYPE=u64
+GROUP=gate
+DOC=SPIRA_TEST_REVIEW_CUTOFF_SECS — Seconds the test code reviewer's session may run; one that has not answered by then ends with no verdict.
+DEFAULT<<'SPIRA_CONF_DEFAULT_EOF'
+    : "${SPIRA_TEST_REVIEW_CUTOFF_SECS:=90}"
+SPIRA_CONF_DEFAULT_EOF
