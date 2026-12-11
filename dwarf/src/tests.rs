@@ -2709,6 +2709,8 @@ pub(crate) mod verdict_run {
         answers: Mutex<BTreeMap<String, Out>>,
         /// Every program run through this port, and each readiness question as `ready <profile>`.
         calls: Mutex<Vec<String>>,
+        /// The sign-in directory (ninth argument) each claim carried.
+        claim_dirs: Mutex<Vec<(String, String)>>,
     }
     impl Profiled {
         fn answer(&self, profile: &str, out: Out) {
@@ -2817,6 +2819,10 @@ pub(crate) mod verdict_run {
         fn call(&self, f: &str, a: &[String]) -> Out {
             match f {
                 "lc_claim_bead" => {
+                    self.claim_dirs
+                        .lock()
+                        .unwrap()
+                        .push((a[0].clone(), a[8].clone()));
                     let mut rows = self.rows.lock().unwrap();
                     let row = rows.get_mut(&a[0]).unwrap();
                     if row.0 != "READY" {
@@ -3257,8 +3263,12 @@ pub(crate) mod verdict_run {
         store.file(&on_a);
         store.file(&on_b);
         *store.ready.lock().unwrap() = vec![on_b.clone(), on_a.clone()];
-        let (lines, claimed, _) = profiled_pass(root.path(), &store, &over, &[], |_| ());
+        let (lines, claimed, dir) = profiled_pass(root.path(), &store, &over, &[], |r| {
+            r.s.claude_config_dir.clone()
+        });
         assert_eq!(claimed.as_deref(), Some(on_a.as_str()), "{lines:?}");
+        assert_eq!(dir, None);
+        assert_eq!(store.asked(), ["ready A"]);
         assert_eq!(store.state(&on_b), "READY");
         assert!(store.events_of(&on_b).is_empty());
         assert!(
@@ -3271,6 +3281,36 @@ pub(crate) mod verdict_run {
     }
 
     #[test_id(t9oz4ja)]
+    #[test]
+    fn a_registered_claim_of_a_persona_that_also_signs_in_locally_carries_no_sign_in_directory() {
+        let root = testkit::TempDir::new("dwarf-mixed-dir");
+        let dir = signed_in_dir(root.path());
+        let over = profiled_over(
+            root.path(),
+            "far",
+            "{ A = 1, B = 1 }",
+            &format!("claude_config_dir = \"{}\"", dir.display()),
+        );
+        let w = weights(1, 1);
+        let (on_a, on_b) = (id_mapping_to("A", &w, 0), id_mapping_to("B", &w, 0));
+        let store = Profiled::default();
+        store.file(&on_a);
+        store.file(&on_b);
+        for (id, want) in [(&on_a, ""), (&on_b, dir.to_str().unwrap())] {
+            *store.ready.lock().unwrap() = vec![id.clone()];
+            let (lines, claimed, held) = profiled_pass(root.path(), &store, &over, &[], |r| {
+                r.s.claude_config_dir.clone()
+            });
+            assert_eq!(claimed.as_deref(), Some(id.as_str()), "{lines:?}");
+            assert_eq!(held.is_some(), !want.is_empty(), "{id}");
+            assert_eq!(
+                store.claim_dirs.lock().unwrap().last().unwrap(),
+                &(id.clone(), want.to_string())
+            );
+        }
+    }
+
+    #[test_id(twx4lc2)]
     #[test]
     fn an_executor_that_reports_a_profile_unavailable_leaves_its_bead_ready_with_the_reason_and_the_next_claims(
     ) {
