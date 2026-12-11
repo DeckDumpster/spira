@@ -45,7 +45,6 @@ impl runtime::event::Handler for Nothing {
 
 /// A decider the walk reached, and the carries it was judged against.
 struct Walked {
-    task: &'static str,
     asks: Vec<Ask>,
     kept: Vec<(&'static str, String)>,
 }
@@ -118,7 +117,7 @@ fn walk(
     }
     found.sort();
     found.dedup();
-    Some((Walked { task, asks, kept }, found))
+    Some((Walked { asks, kept }, found))
 }
 
 /// Walks each decider row; one that cannot be judged is reported by name.
