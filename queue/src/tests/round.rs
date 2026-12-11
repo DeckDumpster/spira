@@ -15469,6 +15469,32 @@ fn a_detached_activation_that_exits_1_names_its_status_and_its_last_line_in_the_
     assert!(!mail.1.contains("exited 0"), "{mails:?}");
 }
 
+#[test_id(t8gezl1)]
+#[test]
+fn a_collected_activation_with_no_recorded_exit_is_a_deploy_fault_saying_the_status_is_unknown() {
+    let (t, batch) = deploy_faulting_round(true);
+    t.scripts.detached_exit_unknown.set(true);
+    t.scripts.leave_current.set(true);
+    assert_eq!(
+        t.run(&["round", "land", &batch]),
+        crate::ops::DEPLOY_FAULT,
+        "{}",
+        t.err()
+    );
+    let m = fs::read_to_string(t.qfile("deploy-fault")).unwrap();
+    let mails = t.lib.mails.borrow();
+    let mail = &mails
+        .iter()
+        .find(|(_, b)| b.contains("DEPLOY FAULT:"))
+        .unwrap()
+        .1;
+    for text in [&m, mail] {
+        assert!(text.contains("exit status is unknown"), "{text}");
+        assert!(text.contains("release: last"), "{text}");
+        assert!(!text.contains("exited "), "{text}");
+    }
+}
+
 fn unread_activation_round(leave_current: bool) -> (T, String) {
     let (t, batch) = deploy_faulting_round(true);
     t.scripts.detached_unread.set(true);

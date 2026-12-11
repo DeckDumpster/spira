@@ -775,6 +775,8 @@ struct FScripts {
     leave_current: Cell<bool>,
     /// A detached run whose unit state cannot be read once it has run.
     detached_unread: Cell<bool>,
+    /// A detached run whose unit was collected before its exit was seen, recording none.
+    detached_exit_unknown: Cell<bool>,
     detached_keys: RefCell<Vec<String>>,
     /// `ActiveState` answers in order (the last repeats; empty reads `active`), and the units asked about.
     unit_states: RefCell<std::collections::VecDeque<String>>,
@@ -1208,16 +1210,8 @@ impl Scripts for FScripts {
         self.calls.borrow_mut().push(format!(
             "policy-round-vm {} checks={} fixtures={} round={}/{} wall={wall_secs} deny={}",
             tree.display(),
-            run.checks
-                .iter()
-                .map(|c| c.name.as_str())
-                .collect::<Vec<_>>()
-                .join(","),
-            run.fixtures
-                .iter()
-                .map(|f| f.name.as_str())
-                .collect::<Vec<_>>()
-                .join(","),
+            run.checks.iter().map(|c| c.name.as_str()).collect::<Vec<_>>().join(","),
+            run.fixtures.iter().map(|f| f.name.as_str()).collect::<Vec<_>>().join(","),
             round.0,
             round.1,
             deny_list.display()
@@ -1229,11 +1223,7 @@ impl Scripts for FScripts {
         fs::create_dir_all(results).unwrap();
         let mut red = false;
         for c in &run.checks {
-            *self
-                .policy_runs
-                .borrow_mut()
-                .entry(c.name.clone())
-                .or_default() += 1;
+            *self.policy_runs.borrow_mut().entry(c.name.clone()).or_default() += 1;
             let rc = self.policy_rc.borrow().get(&c.name).copied().unwrap_or(0);
             red |= rc != 0;
             let status = if rc == 0 { "ok" } else { "red" };
@@ -1364,6 +1354,9 @@ impl Scripts for FScripts {
                 .args(&argv[1..])
                 .status()
                 .unwrap();
+        }
+        if self.detached_exit_unknown.get() {
+            return Detached::Unread("spira-run-release_2dactivate-x.service was collected before its exit status was seen and recorded none, so the exit status is unknown: release: first | release: last".into());
         }
         if self.detached_unread.get() {
             return Detached::Unread("cannot read the state of spira-run-release_2dactivate-x.service: systemd: LoadUnit: no reply within 5s, 24 reads in a row".into());

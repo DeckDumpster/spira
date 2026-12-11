@@ -5383,18 +5383,9 @@ fn await_detached(
             }
             DetachedPoll::ExitUnknown => {
                 let err = fs::read_to_string(log).unwrap_or_default();
-                let lines: Vec<&str> = err
-                    .lines()
-                    .map(str::trim)
-                    .filter(|l| !l.is_empty())
-                    .collect();
-                let said = if lines.is_empty() {
-                    "no output".to_string()
-                } else {
-                    lines.join(" | ")
-                };
                 return Detached::Unread(format!(
-                    "{unit} was collected before its exit status was seen and recorded none, so the exit status is unknown: {said}"
+                    "{unit} was collected before its exit status was seen and recorded none, so the exit status is unknown: {}",
+                    crate::ops::deploy::failure_lines(&err)
                 ));
             }
             DetachedPoll::Lost(why) => {

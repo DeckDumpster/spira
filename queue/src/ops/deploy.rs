@@ -155,17 +155,21 @@ fn step_in(
 
 /// The fault text of a `release` step that exited `rc` having said `err`.
 pub(crate) fn step_failure(what: &str, rc: i32, err: &str) -> String {
+    format!("release {what} exited {rc}: {}", failure_lines(err))
+}
+
+/// A step's stderr as one line: its non-empty lines joined, or `no output`.
+pub(crate) fn failure_lines(err: &str) -> String {
     let lines: Vec<&str> = err
         .lines()
         .map(str::trim)
         .filter(|l| !l.is_empty())
         .collect();
-    let why = if lines.is_empty() {
+    if lines.is_empty() {
         "no output".to_string()
     } else {
         lines.join(" | ")
-    };
-    format!("release {what} exited {rc}: {why}")
+    }
 }
 
 /// Build (from the tested binaries) and verify `head`'s release; the sha on success.
