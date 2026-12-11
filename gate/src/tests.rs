@@ -140,6 +140,8 @@ struct Fake {
     touched: RefCell<Result<Vec<Changed>, String>>,
     /// `cargo metadata` JSON by the revision the tree holds (the last checkout).
     metadata: RefCell<HashMap<String, Result<String, String>>>,
+    /// What each member's integration tests call, by member name.
+    drives: RefCell<HashMap<String, Vec<String>>>,
     /// (status, output) of a unit phase by (tree revision, the phase's first word after
     /// `cargo build …` is the build, `cargo test …` the tests.
     unit_runs: RefCell<UnitRuns>,
@@ -162,10 +164,6 @@ struct Fake {
     marks: RefCell<std::collections::VecDeque<spira_otel::cgroup::Mark>>,
     ops: RefCell<Vec<spira_otel::ops::Op>>,
     otlp_endpoint: RefCell<String>,
-    landing: RefCell<Result<std::collections::BTreeMap<String, u64>, String>>,
-    time_review: RefCell<Result<Option<String>, String>>,
-    /// What the test-time reviewer was handed, and the deadline it was given.
-    time_asks: RefCell<Vec<(String, u64)>>,
     ls_tree_inputs: RefCell<String>,
     load_reads: Cell<u32>,
     repo_build_secs: Cell<Option<u64>>,
@@ -408,6 +406,7 @@ impl Fake {
             policy: RefCell::new(Ok(None)),
             touched: RefCell::new(Ok(Vec::new())),
             metadata: RefCell::new(HashMap::new()),
+            drives: RefCell::new(HashMap::new()),
             unit_runs: RefCell::new(HashMap::new()),
             timing_report: RefCell::new(None),
             writes: RefCell::default(),
@@ -419,9 +418,6 @@ impl Fake {
             phase_secs: Cell::new(7),
             marks: RefCell::new(Default::default()),
             otlp_endpoint: RefCell::new(String::new()),
-            landing: RefCell::new(Ok(Default::default())),
-            time_review: RefCell::new(Ok(None)),
-            time_asks: RefCell::new(Vec::new()),
             ls_tree_inputs: RefCell::new(String::new()),
             load_reads: Cell::new(0),
             ops: RefCell::new(Vec::new()),
@@ -926,20 +922,6 @@ impl World for Fake {
         self.prior_since.borrow_mut().push(since);
         self.prior_failures.borrow().clone()
     }
-    fn landing_times(&self) -> Result<std::collections::BTreeMap<String, u64>, String> {
-        self.landing.borrow().clone()
-    }
-    fn review_test_times(
-        &self,
-        input: &str,
-        _tree: &Path,
-        deadline_secs: u64,
-    ) -> Result<Option<String>, String> {
-        self.time_asks
-            .borrow_mut()
-            .push((input.to_string(), deadline_secs));
-        self.time_review.borrow().clone()
-    }
     fn gate_judge(&self, ask: &JudgeAsk) -> Result<Judged, String> {
         let reruns = self
             .judge_calls
@@ -1279,6 +1261,9 @@ impl World for Fake {
         _: &str,
     ) -> Result<Option<spira_config::check_policy::CheckPolicy>, String> {
         self.policy.borrow().clone()
+    }
+    fn test_drives(&self, _: &Path, _: &[crate::compose::Member]) -> HashMap<String, Vec<String>> {
+        self.drives.borrow().clone()
     }
     fn cargo_metadata(&self, _: &Path, _: &str, _: &str) -> Result<String, String> {
         let at = self.checkouts.borrow().last().cloned().unwrap_or_default();
@@ -3588,6 +3573,44 @@ fn a_unit_gate_on_a_decider_path_still_tests_the_simulation() {
         f.cmds.borrow().iter().any(|c| c.contains("-p spira-runtime")),
         "{:?}",
         f.cmds.borrow()
+    );
+}
+
+#[test_id(tfre20v)]
+#[test]
+fn a_narrowed_unit_gate_still_tests_the_crates_that_drive_a_changed_task_crate() {
+    let f = unit_fake(&["tasks-batcher/src/lib.rs", "wide/src/lib.rs"]);
+    f.put_var("SPIRA_GATE_UNIT_MAX_CRATES", "1");
+    let meta = metadata_json(&[
+        ("task-declaration", &[]),
+        ("tasks-batcher", &["task-declaration"]),
+        ("wide", &[]),
+        ("driver", &["tasks-batcher"]),
+        ("bystander", &["tasks-batcher"]),
+        ("wide-user", &["wide"]),
+    ]);
+    f.metadata.borrow_mut().insert(MERGE_SHA.into(), Ok(meta));
+    f.drives
+        .borrow_mut()
+        .insert("driver".into(), vec!["tasks-batcher".into()]);
+    f.drives
+        .borrow_mut()
+        .insert("wide-user".into(), vec!["wide".into()]);
+    assert_eq!(f.run(), PASS, "{}", f.stderr());
+    let cmds = f.cmds.borrow().join("\n");
+    assert!(cmds.contains("-p driver"), "{cmds}");
+    assert!(!cmds.contains("-p bystander"), "{cmds}");
+    assert!(!cmds.contains("-p wide-user"), "{cmds}");
+    let err = f.stderr();
+    let left = err
+        .lines()
+        .find(|l| l.contains("not tested here (the round tests them)"))
+        .and_then(|l| l.split("(the round tests them)").nth(1))
+        .unwrap_or_else(|| panic!("{err}"));
+    assert!(!left.contains("driver"), "{left}");
+    assert!(
+        left.contains("bystander") && left.contains("wide-user"),
+        "{left}"
     );
 }
 
@@ -8940,6 +8963,7 @@ fn the_tools_closure_follows_build_dependencies_and_not_dev_ones() {
         targets: Default::default(),
         test_bins: vec![],
         reads: vec![],
+        drives: vec![],
         bins: vec![],
         test_wrapper: false,
     };
@@ -11358,110 +11382,6 @@ fn a_collector_that_is_down_leaves_the_verdict_a_pass_and_says_what_was_lost() {
         "the verdict line stays last: {}",
         f.stderr()
     );
-}
-
-// ------------------------------------------------------------ the test-time reviewer
-
-const SLOW_STEP: &str = "        PASS [   0.250s] ( 1/2) spira-config a::t0aaaaa\n        PASS [  10.600s] ( 2/2) spira-config a::tct5vdc\n     Summary [  10.9s] 2 tests run: 2 passed, 0 skipped\ngate-substep unit secs=11\n";
-
-fn timed_fake() -> Fake {
-    let f = unit_fake(&["spira-config/src/lib.rs"]);
-    f.unit_runs
-        .borrow_mut()
-        .insert((MERGE_SHA.into(), "test"), (0, SLOW_STEP.into()));
-    f
-}
-
-#[test_id(tboa0rd)]
-#[test]
-fn the_test_time_reviewer_is_handed_every_executed_test_with_both_times_new_or_unreadable() {
-    let f = timed_fake();
-    *f.landing.borrow_mut() = Ok([("tct5vdc".to_string(), 2000u64)].into());
-    assert_eq!(f.run(), PASS, "{}", f.stderr());
-    let asks = f.time_asks.borrow();
-    assert_eq!(asks.len(), 1);
-    let (input, deadline) = &asks[0];
-    assert_eq!(*deadline, 45);
-    assert!(
-        input.contains(
-            "tct5vdc\tspira-config a::tct5vdc\t10.600s in this run\t2.000s on the landing ref"
-        ),
-        "{input}"
-    );
-    assert!(
-        input.contains("t0aaaaa\tspira-config a::t0aaaaa\t0.250s in this run\tnew"),
-        "{input}"
-    );
-    let g = timed_fake();
-    *g.landing.borrow_mut() = Err("the log store refused: 503".into());
-    g.run();
-    let input = &g.time_asks.borrow()[0].0;
-    assert!(
-        input.contains("UNREADABLE: the log store refused: 503"),
-        "{input}"
-    );
-    assert!(
-        input.contains(
-            "tct5vdc\tspira-config a::tct5vdc\t10.600s in this run\tlanding ref unreadable"
-        ),
-        "{input}"
-    );
-}
-
-#[test_id(tc2m5i7)]
-#[test]
-fn a_finding_sends_the_submission_to_rework_with_its_tests_and_times_in_the_reason() {
-    let f = timed_fake();
-    *f.time_review.borrow_mut() = Ok(Some(
-        "- tct5vdc — 10.6s here, 2.0s on the landing ref: spawns git".into(),
-    ));
-    assert_eq!(f.run(), FAIL, "{}", f.stderr());
-    let m = f.stderr();
-    assert!(
-        m.contains("- tct5vdc — 10.6s here, 2.0s on the landing ref"),
-        "{m}"
-    );
-    assert!(
-        f.written
-            .borrow()
-            .iter()
-            .all(|(_, c)| !c.contains("compose=unit")),
-        "a finding writes no passing verdict"
-    );
-}
-
-#[test_id(tq9daf8)]
-#[test]
-fn no_finding_leaves_the_gate_a_pass() {
-    let f = timed_fake();
-    assert_eq!(f.run(), PASS, "{}", f.stderr());
-    assert_eq!(
-        f.time_asks.borrow().len(),
-        1,
-        "positive control: it was asked"
-    );
-}
-
-#[test_id(t1br1nn)]
-#[test]
-fn a_reviewer_that_cannot_answer_is_no_verdict_naming_the_cause() {
-    for cause in [
-        "the reviewer missed its 45s deadline",
-        "cannot launch claude: not found",
-    ] {
-        let f = timed_fake();
-        *f.time_review.borrow_mut() = Err(cause.into());
-        assert_eq!(f.run(), NOVERDICT, "{}", f.stderr());
-        assert!(f.stderr().contains(cause), "{}", f.stderr());
-    }
-}
-
-#[test_id(tjpqtr8)]
-#[test]
-fn a_run_that_executed_no_test_asks_no_reviewer_and_stays_a_pass() {
-    let f = unit_fake(&["spira-config/src/lib.rs"]);
-    assert_eq!(f.run(), PASS, "{}", f.stderr());
-    assert!(f.time_asks.borrow().is_empty());
 }
 
 fn argv(words: &[&str]) -> Vec<String> {

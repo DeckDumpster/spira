@@ -4,7 +4,7 @@
 
 **Reads:** The tailnet state, the certificate's remaining life, the submission settings, the firewall (`submission-provision.observe` of `worker-surfaces`)
 
-**Writes or publishes:** Renews the certificate, sets empty submission settings, writes the password file, opens the firewall port, reloads the `submission` source (`submission-provision.unit_restart` of `worker-surfaces`); condition on `watch/submission-provision/all`
+**Writes or publishes:** Renews the certificate, sets empty submission settings, writes the password file, opens the firewall port, reloads the `submission` listener (`submission-provision.unit_restart` of `source-submission`); condition on `watch/submission-provision/all`
 
 **Library:** `deciders` (the decision and the messages to the program); `worker-surfaces` (the reads and the writes, over `spira-submission`)
 

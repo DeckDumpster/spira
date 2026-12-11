@@ -12,14 +12,14 @@ use testkit::lc_store::LcStore;
 
 use crate::{Program, OTHER_TASK, PROGRAM};
 
-struct World {
-    effects: Effects,
-    run: std::path::PathBuf,
+pub(crate) struct World {
+    pub(crate) effects: Effects,
+    pub(crate) run: std::path::PathBuf,
     _root: testkit::TempDir,
     _store: LcStore,
 }
 
-fn world(up: bool) -> World {
+pub(crate) fn world(up: bool) -> World {
     let store = LcStore::serving("host-reconcile-requests");
     let root = testkit::TempDir::new("host-reconcile");
     let run = root.path().join("run");
@@ -68,7 +68,7 @@ fn world(up: bool) -> World {
     }
 }
 
-fn ask(w: &World, name: &str, input: &str) -> Result<String, String> {
+pub(crate) fn ask(w: &World, name: &str, input: &str) -> Result<String, String> {
     use runtime::host::EffectRunner;
     w.effects
         .run(name, &EffectSpec::keyed(name, name, input, 10_000))

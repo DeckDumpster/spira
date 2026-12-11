@@ -20,7 +20,7 @@ path = "src/main.rs"
 test = false
 
 [features]
-integration = ["deciders/integration", "spira-test-id/integration", "testkit/integration", "runtime/integration", "spira-config/integration", "ports/integration", "spira-otel/integration", "tasks-sweeps/integration", "tasks-sentinel/integration", "hel/integration", "spira-pub/integration", "spira-store/integration", "store-view/integration", "task-kernel/integration"]
+integration = ["testenv/integration", "deciders/integration", "spira-test-id/integration", "testkit/integration", "runtime/integration", "spira-config/integration", "ports/integration", "spira-otel/integration", "tasks-sweeps/integration", "runtime-host/integration", "hel/integration", "spira-pub/integration", "spira-store/integration", "store-view/integration", "task-kernel/integration"]
 
 [dependencies]
 deciders = { path = "../deciders" }
@@ -35,8 +35,11 @@ spira-pub = { path = "../spira-pub" }
 spira-store = { path = "../spira-store" }
 store-view = { path = "../store-view" }
 task-kernel = { path = "../task-kernel" }
-tasks-sentinel = { path = "../tasks-sentinel" }
+runtime-host = { path = "../runtime-host" }
 tasks-sweeps = { path = "../tasks-sweeps" }
+
+testenv = { path = "../testenv" }
+libc = "0.2"
 
 [dev-dependencies]
 spira-test-id = { path = "../spira-test-id" }

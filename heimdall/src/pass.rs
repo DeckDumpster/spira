@@ -100,6 +100,7 @@ pub fn observe(d: &Deps) -> Snapshot {
         .as_ref()
         .and_then(|s| s["tasks"].as_array())
         .is_none_or(|rows| !rows.iter().any(|t| t["name"] == SENTINEL_TASK));
+    let facts = crate::hosted::facts_runs(status.as_ref());
     let ops = LcConditions {
         client: d.lc.clone(),
     };
@@ -131,6 +132,8 @@ pub fn observe(d: &Deps) -> Snapshot {
         gate_runs: gate_runs.clone().unwrap_or_default(),
         gate_runs_unread: gate_runs.is_none(),
         sentinel_unread,
+        facts_runs: facts.clone().unwrap_or_default(),
+        facts_unread: facts.is_none(),
         stills: stills(d.run_dir),
         broker: crate::broker::check(d.bus),
     }

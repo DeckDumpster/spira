@@ -207,6 +207,17 @@ pub struct EffectFailure {
     pub at: u64,
 }
 
+/// An unbroken run of turns on which a task's declared facts were unavailable.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct FactsRun {
+    /// Engine clock at the run's first turn.
+    pub since: u64,
+    /// Engine clock at its latest turn.
+    pub at: u64,
+    pub turns: u64,
+    pub why: String,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct TaskStatus {
     pub name: String,
@@ -237,6 +248,8 @@ pub struct TaskStatus {
     pub refused: Option<String>,
     /// Why a restart left the task unwoken: its saved revision was absent, unreadable or ahead of the store. Its tick clears it.
     pub stalled: Option<String>,
+    /// Set while the task's latest turn had no facts to decide from; the first turn that gets them clears it.
+    pub facts_unavailable: Option<FactsRun>,
 }
 
 /// An engine check's report: when it last ran, how that ended and when it is next due.
@@ -311,6 +324,7 @@ struct Track {
     commands: Option<FireCommands>,
     runs_by_wake: BTreeMap<String, u64>,
     sweep_found: u64,
+    facts_run: Option<FactsRun>,
 }
 
 /// A task that declared its reads: what the engine knows of its tick, once the tick has run.
@@ -1336,6 +1350,7 @@ impl Engine {
                     sweep_found: t.map_or(0, |t| t.sweep_found),
                     refused: r.refused.clone(),
                     stalled: self.ticking.get(&r.name).and_then(|t| t.stalled.clone()),
+                    facts_unavailable: t.and_then(|t| t.facts_run.clone()),
                 }
             })
             .collect();
@@ -3022,11 +3037,33 @@ impl Engine {
                 ctx
             } else {
                 let step = self.steps.enter("facts", name);
-                let facts = self.fetch_facts(name, &reg.facts);
+                let fetched = self.fetch_facts(name, &reg.facts);
                 drop(step);
-                if let Err(why) = &facts {
-                    ctx.event().set("facts.unavailable", why.as_str());
-                }
+                let t = self.tracks.entry(name.to_string()).or_default();
+                let facts = match fetched {
+                    Ok(facts) => {
+                        t.facts_run = None;
+                        Ok(facts)
+                    }
+                    Err((why, recorded)) => {
+                        ctx.event().set("facts.unavailable", recorded.as_str());
+                        t.facts_run = Some(match t.facts_run.take() {
+                            Some(run) => FactsRun {
+                                at: now,
+                                turns: run.turns + 1,
+                                why: recorded,
+                                ..run
+                            },
+                            None => FactsRun {
+                                since: now,
+                                at: now,
+                                turns: 1,
+                                why: recorded,
+                            },
+                        });
+                        Err(why)
+                    }
+                };
                 ctx.with_facts(Some(facts))
             };
             let began = Instant::now();
@@ -3109,19 +3146,27 @@ impl Engine {
         &self,
         task: &str,
         asks: &[decider::Ask],
-    ) -> std::result::Result<decider::Facts, String> {
+    ) -> std::result::Result<decider::Facts, (String, String)> {
         let own = self
             .noted_carry
             .get(task)
             .cloned()
             .or_else(|| self.carried_of(task));
-        let settled = crate::facts::settle(asks, own.as_deref(), |t| self.carried_of(t))?;
+        let settled = crate::facts::settle(asks, own.as_deref(), |t| self.carried_of(t))
+            .map_err(|why| (why.clone(), why))?;
+        let named = |why: String| {
+            let recorded = format!("{}: {why}", crate::facts::names(&settled.fetch));
+            (why, recorded)
+        };
         let mut facts = match (&self.facts, settled.fetch.is_empty()) {
             (_, true) => decider::Facts::default(),
             (Some(source), false) => {
-                crate::ports::task_scope::as_task(task, || source.fetch(task, &settled.fetch))?
+                crate::ports::task_scope::as_task(task, || source.fetch(task, &settled.fetch))
+                    .map_err(named)?
             }
-            (None, false) => return Err("the scheduler has no source of facts".into()),
+            (None, false) => {
+                return Err(named("the scheduler has no source of facts".into()));
+            }
         };
         facts.carries = settled.carries;
         Ok(facts)

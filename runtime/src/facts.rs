@@ -58,6 +58,20 @@ pub fn settle(
     Ok(settled)
 }
 
+/// The reads `asks` make, for a reason that names what was being fetched.
+pub fn names(asks: &[Ask]) -> String {
+    asks.iter()
+        .map(|ask| match ask {
+            Ask::LiveLifecycle => "live lifecycle".to_string(),
+            Ask::WikiDirty => "wiki dirty".to_string(),
+            Ask::Read { fact, .. } => fact.clone(),
+            Ask::Carry { task } => format!("carry of {task}"),
+            Ask::Published { fact } => (*fact).to_string(),
+        })
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
 fn carried_text(
     fact: &str,
     own: Option<&str>,
@@ -201,5 +215,133 @@ mod tests {
         let unused = Arc::new(Source(Mutex::new(vec![]), Ok(vec![])));
         assert_eq!(turn(&[], Some(unused.clone())), ["none"]);
         assert!(unused.0.lock().unwrap().is_empty());
+    }
+
+    struct Acts;
+
+    impl Handler for Acts {
+        fn interests(&self) -> &[EventKindTag] {
+            &[TICK]
+        }
+
+        fn handle(&self, _: &Ctx, _: &Projection, _: &Event) -> Vec<Command> {
+            vec![Command::Emit(EventKind::new("t.done", ""))]
+        }
+    }
+
+    fn rig_with(
+        declares: &[Ask],
+        source: Option<Arc<Source>>,
+        handler: impl Handler + 'static,
+    ) -> TaskRig {
+        let reg = Registration::new("t", handler).with_facts(declares);
+        let mut rig = TaskRig::new(1, reg).expect("boots");
+        if let Some(source) = source {
+            rig = rig.with_facts(source);
+        }
+        rig
+    }
+
+    fn tick(rig: &mut TaskRig) {
+        rig.tick("t.stream", EventKind::new(TICK, ""))
+            .expect("ticks");
+        rig.advance(1000).expect("advances");
+    }
+
+    fn dispatches(rig: &TaskRig) -> Vec<crate::wide::Fields> {
+        rig.wide_records()
+            .into_iter()
+            .filter(|r| r.get("unit") == Some(&crate::wide::Value::Str("dispatch".into())))
+            .collect()
+    }
+
+    fn unavailable(rig: &TaskRig) -> Vec<String> {
+        dispatches(rig)
+            .iter()
+            .filter_map(|r| match r.get("facts.unavailable") {
+                Some(crate::wide::Value::Str(s)) => Some(s.clone()),
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[test_id(tq4v8cn)]
+    #[test]
+    fn a_turn_whose_source_failed_records_the_task_and_the_fact_it_was_fetching_though_it_ended_ok()
+    {
+        let failing = Arc::new(Source(Mutex::new(vec![]), Err("store unavailable")));
+        let mut rig = rig_with(&[Ask::read("seq", vec![])], Some(failing), Acts);
+        tick(&mut rig);
+        let rows = dispatches(&rig);
+        assert_eq!(rows.len(), 1, "{rows:?}");
+        assert_eq!(
+            rows[0].get("handler"),
+            Some(&crate::wide::Value::Str("t".into()))
+        );
+        assert_eq!(
+            rows[0].get("outcome"),
+            Some(&crate::wide::Value::Str("ok".into()))
+        );
+        assert_eq!(unavailable(&rig), ["seq: store unavailable"]);
+    }
+
+    #[test_id(tb9e2wd)]
+    #[test]
+    fn a_turn_with_no_source_and_a_turn_whose_carry_pointer_does_not_resolve_say_which_read_failed()
+    {
+        let mut rig = rig_with(&[Ask::LiveLifecycle], None, Acts);
+        tick(&mut rig);
+        assert_eq!(
+            unavailable(&rig),
+            ["live lifecycle: the scheduler has no source of facts"]
+        );
+        let why = settle(
+            &[Ask::read("want", vec![decider::Arg::carried("/want", "0")])], // not a path: a JSON pointer into the carry
+            Some(r#"{"other":1}"#),
+            |_| None,
+        )
+        .unwrap_err();
+        assert!(why.contains("want") && why.contains("/want"), "{why}");
+    }
+
+    #[test_id(tw6m3kx)]
+    #[test]
+    fn status_shows_the_run_of_turns_without_facts_and_the_first_turn_with_facts_clears_it() {
+        let source = Arc::new(Source(Mutex::new(vec![]), Err("store unavailable")));
+        let mut rig = rig_with(&[Ask::read("seq", vec![])], Some(source), Acts);
+        let run = |rig: &TaskRig| rig.engine().status().tasks[0].facts_unavailable.clone();
+        assert_eq!(run(&rig), None);
+        let mut firsts = vec![];
+        for _ in 0..3 {
+            tick(&mut rig);
+            firsts.push(run(&rig).expect("a run"));
+        }
+        assert_eq!(firsts[0].turns, 1);
+        let last = &firsts[2];
+        assert_eq!(last.turns, 3);
+        assert_eq!(last.since, firsts[0].since);
+        assert!(last.at > last.since, "{last:?}");
+        assert_eq!(last.why, "seq: store unavailable");
+        let mut ok = rig_with(
+            &[Ask::read("seq", vec![])],
+            Some(Arc::new(Source(Mutex::new(vec![]), Ok(vec![])))),
+            Acts,
+        );
+        tick(&mut ok);
+        assert_eq!(run(&ok), None);
+    }
+
+    #[test_id(tn5r7yh)]
+    #[test]
+    fn a_task_with_facts_or_with_none_declared_writes_no_unavailable_record() {
+        let source = Arc::new(Source(Mutex::new(vec![]), Ok(vec![])));
+        let mut fetched = rig_with(&[Ask::LiveLifecycle], Some(source), Acts);
+        tick(&mut fetched);
+        let mut none = rig_with(&[], None, Acts);
+        tick(&mut none);
+        for rig in [&fetched, &none] {
+            assert!(unavailable(rig).is_empty());
+            assert_eq!(rig.engine().status().tasks[0].facts_unavailable, None);
+        }
     }
 }

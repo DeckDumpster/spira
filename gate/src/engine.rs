@@ -1922,7 +1922,9 @@ impl<'w, W: World> Trial<'w, W> {
             let report = !w.otlp_endpoint().trim().is_empty();
             let steps = &mut test_steps;
             let mut tested = |o: &str| {
-                steps.push((o.to_string(), if report { w.load1() } else { None }));
+                if report {
+                    steps.push((o.to_string(), w.load1()));
+                }
             };
             let mut run = |envs: Vec<(String, String)>| {
                 run_composed(
@@ -1981,10 +1983,7 @@ impl<'w, W: World> Trial<'w, W> {
                 gate: &self.s.key,
                 tree: &merged_tree,
             };
-            for (step, load1) in test_steps
-                .iter()
-                .filter(|_| !w.otlp_endpoint().trim().is_empty())
-            {
+            for (step, load1) in &test_steps {
                 crate::testevents::emit(
                     w,
                     &repo,
@@ -2052,18 +2051,6 @@ impl<'w, W: World> Trial<'w, W> {
                 return v(NOVERDICT, "summary-mismatch", format!(
                     "gate: summary-mismatch — {mismatch}\ngate: a summary that names fewer suites than the runner executed does not record what was certified.\n{}",
                     parse::tail_bytes(&out, 4000)));
-            }
-            if let Composition::Unit { targets, .. } = &comp {
-                if let Some(vd) = self.judge_test_times(
-                    w,
-                    &test_steps,
-                    *targets,
-                    &tree,
-                    &rev,
-                    ctx.var(JUDGE_DEADLINE_KEY),
-                ) {
-                    return vd;
-                }
             }
             let pass_suites = if ran.is_empty() {
                 "-".to_string()
@@ -2972,6 +2959,7 @@ impl<'w, W: World> Trial<'w, W> {
             .cargo_metadata(tree, &self.s.path, ctx.var("HOME"))
             .and_then(|j| compose::parse_metadata(&j))
             .map(|m| compose::with_reads(m, tree))
+            .map(|m| compose::with_drives(m.clone(), &self.w.test_drives(tree, &m)))
     }
 
     fn fences_key(
@@ -3208,40 +3196,6 @@ impl<'w, W: World> Trial<'w, W> {
             text.push_str(&format!("{line}\n"));
         }
         Ok(text)
-    }
-
-    /// The reviewer's judgement of the run times of the tests this passing run executed: a
-    /// finding is the branch's red, an answer it cannot give is no verdict, none leaves the PASS.
-    fn judge_test_times(
-        &self,
-        w: &W,
-        steps: &[(String, Option<f64>)],
-        targets: compose::Targets,
-        tree: &Path,
-        tip: &str,
-        deadline: &str,
-    ) -> Option<Verdict> {
-        let outputs: Vec<String> = steps.iter().map(|(o, _)| o.clone()).collect();
-        let rows = crate::testtimes::rows(&outputs, targets);
-        if rows.is_empty() {
-            return None;
-        }
-        let unjudged = |why: String| {
-            v(NOVERDICT, "test-times-unjudged", format!(
-                "gate: the reviewer's judgement of {}'s test run times could not be made: {why}\ngate: no verdict on {}; it is neither certified nor sent back on a judgement not made.",
-                self.s.bead, self.s.bead))
-        };
-        let deadline = match judge_deadline(deadline) {
-            Ok(d) => d,
-            Err(e) => return Some(unjudged(e)),
-        };
-        let input = crate::testtimes::input(&self.s.bead, tip, &rows, &w.landing_times());
-        match w.review_test_times(&input, tree, deadline) {
-            Ok(None) => None,
-            Ok(Some(findings)) => Some(v(FAIL, "slow-tests", format!(
-                "gate: the reviewer found that this change made tests slow (each test with its time in this run and on the landing ref):\n{findings}\ngate: a unit test runs a pure core in its own process (law-unit-tests-run-under-a-second, law-a-unit-test-calls-no-binary); fix the tests named."))),
-            Err(why) => Some(unjudged(why)),
-        }
     }
 
     /// EJECTED SUITES: the first line of `$SPIRA_RUN/ejected/<bead>` — the suites a

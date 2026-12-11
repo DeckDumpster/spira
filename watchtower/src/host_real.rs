@@ -7,6 +7,7 @@ use std::path::{Path, PathBuf};
 use reconciler_engine::lc::Socket;
 
 use crate::host_section::{self as hs, Cfg, Config, Ports, Reaper, Stale};
+use crate::pressure_topic::Pressure;
 
 /// The filesystem root, where the host section measures the root role.
 pub const ROOT_PATH: &str = system_paths::ROOT;
@@ -112,30 +113,33 @@ pub fn pass(now: u64, cfg: &Cfg) -> Result<String, String> {
     ))
 }
 
-/// The pressure band published, then one pass over the host section, as the sentinel's
-/// conditions check ran them after its probes.
-pub fn publish(run: &Path, now: u64) -> Result<String, String> {
+/// One pass over the host section, as the sentinel's conditions check ran it after its probes.
+pub fn section(run: &Path, now: u64) -> Result<String, String> {
     let getenv = crate::process::getenv;
-    let psi_dir = getenv("SPIRA_PSI_DIR");
-    let pressure_dir = psi_dir.clone().unwrap_or_else(|| DEFAULT_PSI_DIR.into());
-    if let Some(line) = publish_pressure(now, run, Path::new(&pressure_dir)) {
-        crate::log::log(&line);
-    }
-    cfg_of(run, getenv("SPIRA_TMP_PROBE_PATH"), psi_dir).and_then(|c| pass(now, &c))
+    cfg_of(run, getenv("SPIRA_TMP_PROBE_PATH"), psi_dir()).and_then(|c| pass(now, &c))
 }
 
-/// This process outlives its passes, so it keeps one publisher: it stays connected and
-/// republishes the recorded band to a broker that comes back.
-fn publish_pressure(now: u64, run: &Path, psi_dir: &Path) -> Option<String> {
-    use crate::pressure_topic::{run_pass, Pressure};
-    static PRESSURE: std::sync::OnceLock<Result<Pressure, String>> = std::sync::OnceLock::new();
-    let held = PRESSURE.get_or_init(|| {
-        Pressure::configured(
-            run,
-            &crate::process::getenv("SPIRA_CGROUP_ROOT")
-                .unwrap_or_else(|| system_paths::SYS_FS_CGROUP.to_string()),
-        )
-        .inspect(Pressure::reconnect_recorded)
-    });
-    run_pass(held.as_ref(), psi_dir, &spira_config::process::cfg, now)
+fn psi_dir() -> Option<String> {
+    crate::process::getenv("SPIRA_PSI_DIR")
+}
+
+/// The cgroup root the pressure band's consumers are read under.
+pub fn cgroup_root() -> String {
+    crate::process::getenv("SPIRA_CGROUP_ROOT")
+        .unwrap_or_else(|| system_paths::SYS_FS_CGROUP.to_string())
+}
+
+/// One pressure pass on `pressure`, its log line written. Run by the process that holds the
+/// publisher: the one whose life is the band's.
+pub fn pressure_pass(pressure: Result<&Pressure, &String>, now: u64) {
+    let psi_dir = psi_dir().unwrap_or_else(|| DEFAULT_PSI_DIR.to_string());
+    let said = crate::pressure_topic::run_pass(
+        pressure,
+        Path::new(&psi_dir),
+        &spira_config::process::cfg,
+        now,
+    );
+    if let Some(line) = said {
+        crate::log::log(&line);
+    }
 }

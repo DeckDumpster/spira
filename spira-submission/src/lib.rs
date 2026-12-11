@@ -204,7 +204,9 @@ pub fn probe_config() -> Arc<ClientConfig> {
     Arc::new(cfg)
 }
 
-pub fn connect_tls(addr: SocketAddr) -> Result<StreamOwned<ClientConnection, TcpStream>, String> {
+pub type TlsClient = StreamOwned<ClientConnection, TcpStream>;
+
+pub fn connect_tls(addr: SocketAddr) -> Result<TlsClient, String> {
     let tcp = TcpStream::connect_timeout(&addr, Duration::from_secs(5))
         .map_err(|e| format!("connect {addr}: {e}"))?;
     tcp.set_read_timeout(Some(Duration::from_secs(5))).ok();

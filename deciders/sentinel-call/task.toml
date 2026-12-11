@@ -1,0 +1,22 @@
+name = "sentinel-call"
+mode = "act"
+wakes = ["lifecycle/", "readiness/", "planning/"]
+reads = ["locks/lifecycle/"]
+effects = [
+    "sentinel-call.observe",
+    "sentinel-call.unit_start",
+    "sentinel-call.preempt",
+    "sentinel-call.preempt_log",
+    "sentinel-call.metric",
+    "sentinel-call.hold_lift",
+]
+keys = [
+    "SPIRA_RUN",
+    "SPIRA_RUNES",
+    "SPIRA_MAX_DWARVES",
+    "SPIRA_MAX_LIVE_DWARVES",
+    "SPIRA_LIMIT_CPU",
+    "SPIRA_LIMIT_MEMORY",
+    "SPIRA_LIMIT_NETWORK",
+    "SPIRA_QUEUE_THROTTLE_OVERRIDE",
+]

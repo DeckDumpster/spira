@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use decider::{Ask, Codec, Decider, Decision, Effect, Event, Input, Outcome, Request, Values};
 use serde::{Deserialize, Serialize};
@@ -12,6 +12,7 @@ pub const DISCARD: &str = "gate.worker.discard";
 pub const RETAIN_OUTPUT: &str = "gate.worker.retain_output";
 pub const COMPLETE: &str = "gate.worker.complete";
 pub const RECOVER: &str = "gate.worker.recover";
+pub const WITHDRAW: &str = "gate.worker.withdraw";
 pub const UNIT_START: &str = "unit.start";
 
 /// The least time between two passes, and how long after a failed request it looks again.
@@ -135,6 +136,8 @@ pub struct Stall {
 #[serde(from = "WrittenCarry", into = "WrittenCarry")]
 pub struct Carry {
     pub slots: Vec<Slot>,
+    /// Beads sent back whose gate is not yet withdrawn, until a withdrawal succeeds.
+    pub owed: BTreeSet<String>,
 }
 
 /// A carry as it is written: the slots up to the last one in use, and how many slots there are,
@@ -144,6 +147,8 @@ struct WrittenCarry {
     slots: Vec<Slot>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     width: Option<usize>,
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    owed: BTreeSet<String>,
 }
 
 impl From<Carry> for WrittenCarry {
@@ -159,6 +164,7 @@ impl From<Carry> for WrittenCarry {
         WrittenCarry {
             width: (slots.len() < width).then_some(width),
             slots,
+            owed: c.owed,
         }
     }
 }
@@ -167,7 +173,10 @@ impl From<WrittenCarry> for Carry {
     fn from(w: WrittenCarry) -> Self {
         let mut slots = w.slots;
         slots.resize(slots.len().max(w.width.unwrap_or(0)), Slot::default());
-        Carry { slots }
+        Carry {
+            slots,
+            owed: w.owed,
+        }
     }
 }
 
@@ -193,6 +202,9 @@ fn split_slots(body: &str) -> BTreeMap<String, String> {
         })
         .collect();
     rows.insert("width".into(), width.to_string());
+    if !written.owed.is_empty() {
+        rows.insert("owed".into(), serde_json::to_string(&written.owed).unwrap_or_default());
+    }
     rows
 }
 
@@ -212,7 +224,11 @@ fn join_slots(rows: &BTreeMap<String, String>) -> String {
         slots[i] = slot;
     }
     slots.resize(slots.len().max(width), Slot::default());
-    serde_json::to_string(&Carry { slots }).unwrap_or_default()
+    let owed = rows
+        .get("owed")
+        .and_then(|o| serde_json::from_str(o).ok())
+        .unwrap_or_default();
+    serde_json::to_string(&Carry { slots, owed }).unwrap_or_default()
 }
 
 /// A slot's request input: the slot and its job.
@@ -586,6 +602,30 @@ fn answered(
     (next, acts)
 }
 
+/// The beads a delivered `bead/<id>/state` message says left `SUBMITTED` for `REWORK`.
+pub fn sent_back(delivered: &[String]) -> BTreeSet<String> {
+    #[derive(Deserialize)]
+    struct Told {
+        topic: String,
+        payload: String,
+    }
+    #[derive(Deserialize)]
+    struct Moved {
+        state: String,
+        from: Option<String>,
+    }
+    delivered
+        .iter()
+        .filter_map(|d| serde_json::from_str::<Told>(d.strip_prefix("topic:")?).ok())
+        .filter_map(|t| {
+            let moved = serde_json::from_str::<Moved>(&t.payload).ok()?;
+            let sent_back = moved.state == "REWORK" && moved.from.as_deref() == Some("SUBMITTED");
+            let bead = t.topic.strip_prefix("bead/")?.strip_suffix("/state")?;
+            (sent_back && !bead.is_empty() && !bead.contains('/')).then(|| bead.to_string())
+        })
+        .collect()
+}
+
 #[derive(Deserialize)]
 struct UnitKey {
     key: String,
@@ -611,7 +651,7 @@ impl Decider for Decide {
         split: split_slots,
         join: join_slots,
     });
-    const TOPICS: &'static [&'static str] = &["gate/+/+", "ref/#"];
+    const TOPICS: &'static [&'static str] = &["gate/+/+", "ref/#", "bead/+/state"];
     const HEARS: &'static [&'static str] = &[UNIT_RAN];
     const WATCHES: &'static [decider::Watch] = &[
         decider::Watch::File(decider::Root::Run, "gate-worker/legs"),
@@ -668,7 +708,15 @@ impl Decider for Decide {
         let mut effects = vec![];
         let mut wakes = vec![];
         match input.event {
-            Event::Woke => effects.push(probe()),
+            Event::Woke => {
+                next.owed.extend(sent_back(input.delivered));
+                effects.push(probe());
+                effects.extend(
+                    next.owed
+                        .iter()
+                        .map(|bead| act(WITHDRAW, bead.clone(), bead.clone())),
+                );
+            }
             Event::Heard { tag, body } if tag == UNIT_RAN && own_leg_ran(body) => {
                 effects.push(probe())
             }
@@ -682,6 +730,10 @@ impl Decider for Decide {
                     wakes.push(now + CADENCE_MS);
                 }
                 match (asked.name.as_str(), outcome) {
+                    (WITHDRAW, Outcome::Succeeded(_)) => {
+                        next.owed.remove(&asked.input);
+                    }
+                    (WITHDRAW, _) => wakes.push(now + CADENCE_MS),
                     (OBSERVE, Outcome::Succeeded(body)) => {
                         if let Ok(snap) = serde_json::from_str::<Snapshot>(body) {
                             let (n, acts) = pass(&carry, &snap, now);

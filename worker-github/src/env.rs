@@ -24,7 +24,6 @@ pub struct ClosePorts {
 pub struct Env {
     pub run_dir: PathBuf,
     pub lc_socket: PathBuf,
-    pub issues: crate::issues::Issues,
     pub clock: Arc<dyn Clock>,
     pub proc: Arc<dyn Proc>,
     /// The home checkout the repositories are registered under.
@@ -68,14 +67,13 @@ impl Env {
         let close_lc = lc.clone();
         Ok(Env {
             lc_socket: PathBuf::from(cfg("SPIRA_LC_SOCKET")?),
-            issues: crate::issues::Issues::dialing(runtime_host::dial::Dial::configured()),
             run_dir,
             clock,
             proc: Arc::new(runtime::ports::SysProc),
             home: Box::new(spira_config::resolve::locate_home_for_process),
             held_registry: Box::new(move |who| {
                 let home = spira_config::resolve::locate_home_for_process()?;
-                Ok(tasks_sentinel::held_inputs::held_registry(
+                Ok(runtime_host::held_inputs::held_registry(
                     &held_run,
                     who,
                     std::env::vars().collect(),
@@ -87,7 +85,7 @@ impl Env {
                 Ok(Registry::from_env(std::env::vars().collect(), &home))
             }),
             stamp: |files| {
-                tasks_sentinel::held_inputs::stamp(|i| files.iter().for_each(|f| i.file(f)))
+                runtime_host::held_inputs::stamp(|i| files.iter().for_each(|f| i.file(f)))
             },
             gh_http: Box::new(|| Box::new(gh_intake::real::RealHttp::from_broker())),
             closeout: Box::new(move |mail_bin| {
