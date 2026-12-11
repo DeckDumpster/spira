@@ -9,7 +9,7 @@ writes, which library crate holds its logic, and what happens when it fails.
 ## What a task is
 
 A task is one row of type `task_kernel::Task`, declared by the group crate that owns its logic
-(`tasks-sentinel`, `runtime-watchers` and the rest). No file lists every task: the
+(`runtime-watchers` and the rest). No file lists every task: the
 service composes the groups it depends on, and a row declares everything the host needs to know about
 the task without running it:
 
@@ -153,7 +153,7 @@ Each group crate declares its own rows in its `TASKS` list; the service composes
 | Letter | Group crate | Shared kit |
 |---|---|---|
 | `CORE` | `runtime-watchers`: the service's own watchers; its `checks` module holds the engine checks (`heartbeat`, `topic-feed`, `wake-audit`), which are no task | `runtime-watchers/src/` |
-| `a` | `tasks-sentinel`, `tasks-landing`: dispatch, gating, rounds, landing | `task-kernel`'s `akit.rs` |
+| `a` | `tasks-landing`: dispatch, gating, rounds, landing | `task-kernel`'s `akit.rs` |
 | `c` | `tasks-sweeps` | `task-kernel`'s `kit.rs` |
 | `d` | `tasks-watch`: watcher and alarm timers | `task-kernel`'s `pattern.rs` |
 | `f` | the fleet and intake tasks, each a decider under `deciders/` | `task-kernel`'s `flow.rs` |

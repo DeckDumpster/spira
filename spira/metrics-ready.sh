@@ -6,13 +6,15 @@
 #
 # Runs only when the diff base...head touches spira/metrics/stack.env or spira/metrics-stack.sh; any
 # other branch pays one git diff. Arguments and mounts are what the tree's launcher passes to podman
-# (captured through a stub), the text is the one it waits for, the image is stack.env's. Containers run in
-# the default podman store, unpublished and on no network, and are removed on every exit.
+# (captured through a stub), the text is the one it waits for, the image is stack.env's. Containers run on the
+# backend SPIRA_CONTAINER_BACKEND names, unpublished and on no network, and are removed on every exit; an
+# unusable backend is exit 75.
 #
 # Not covered: that the service works after its ready text, and the launcher's published ports.
 
-# covers: spira/metrics-ready.sh spira/metrics-stack.sh spira/metrics/stack.env
+# covers: spira/metrics-ready.sh spira/container-client.sh spira/metrics-stack.sh spira/metrics/stack.env
 set -uo pipefail
+HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)"
 
 TREE="$PWD" BASE="" HEAD_REF=HEAD FORCE=0 LIMIT=120
 while [ $# -gt 0 ]; do
@@ -29,7 +31,7 @@ PARTS=(vm logs collector grafana)
 
 if [ "$FORCE" != 1 ]; then
     [ -n "$BASE" ] || { echo "metrics-ready: no base given (--base)" >&2; exit 2; }
-    touched="$(git -C "$TREE" diff --name-only "$BASE...$HEAD_REF" -- spira/metrics/stack.env spira/metrics-stack.sh)" || exit 2
+    touched="$(git -C "$TREE" diff --name-only "$BASE...$HEAD_REF" -- spira/metrics/stack.env spira/metrics-stack.sh spira/container-client.sh)" || exit 2
     if [ -z "$touched" ]; then
         echo "metrics-ready: skipped; the diff touches neither stack.env nor metrics-stack.sh, no container started"
         echo "fence: metrics-ready checked ${#PARTS[@]} services (0 touched, no container started)"
@@ -38,17 +40,20 @@ if [ "$FORCE" != 1 ]; then
     echo "metrics-ready: inputs touched: $(echo $touched)"
 fi
 
-command -v podman >/dev/null 2>&1 || { echo "metrics-ready: podman not found on PATH" >&2; exit 2; }
 [ -f "$TREE/spira/metrics-stack.sh" ] || { echo "metrics-ready: the tree carries no spira/metrics-stack.sh" >&2; exit 2; }
 
 work="$(mktemp -d)" || exit 2
 run_id="spira-metrics-ready-$$"
+CTR=()
 cleanup() {
-    timeout 5 podman ps -a --filter "name=^$run_id-" --format '{{.Names}}' 2>/dev/null | while IFS= read -r c; do timeout 5 podman rm -f -v "$c" >/dev/null 2>&1; done
+    [ "${#CTR[@]}" -gt 0 ] && timeout 5 "${CTR[@]}" ps -a --filter "name=^$run_id-" --format '{{.Names}}' 2>/dev/null | while IFS= read -r c; do timeout 5 "${CTR[@]}" rm -f -v "$c" >/dev/null 2>&1; done
     rm -rf "$work"
 }
 trap cleanup EXIT
 trap 'exit 130' INT TERM
+. "$HERE/container-client.sh"
+ctr_stage_config metrics-ready "$TREE" "$work" || exit 75
+ctr_select metrics-ready "$work" || exit 75
 
 mkdir "$work/stub" && cat > "$work/stub/podman" <<'STUB' && chmod +x "$work/stub/podman" || exit 2
 #!/bin/sh
@@ -91,9 +96,9 @@ for part in "${PARTS[@]}"; do
     fi
     name="$run_id-$unit" log="$work/$unit.log"
     : > "$log"
-    if ! timeout 5 podman image exists "$image" 2>/dev/null; then
+    if ! ctr_image_present "$image"; then
         # batch-job: pulls the pinned image when absent
-        if ! timeout "$LIMIT" podman pull -q "$image" >"$log" 2>&1; then
+        if ! timeout "$LIMIT" "${CTR[@]}" pull -q "$image" >"$log" 2>&1; then
             failed=$((failed + 1))
             echo "metrics-ready: $unit ($image) could not be pulled within ${LIMIT}s. Last lines:" >&2
             tail -n 20 "$log" >&2
@@ -105,8 +110,8 @@ for part in "${PARTS[@]}"; do
     while IFS= read -r line; do
         printf '%s\n' "$line" >> "$log"
         case "$line" in *"$ready"*) found=1; break ;; esac
-    done < <(timeout "$LIMIT" podman run --name "$name" "${args[@]}" 2>&1)  # batch-job: attached for the container's life
-    timeout 5 podman rm -f -v "$name" >/dev/null 2>&1
+    done < <(timeout "$LIMIT" "${CTR[@]}" run --name "$name" "${args[@]}" 2>&1)  # batch-job: attached for the container's life
+    timeout 5 "${CTR[@]}" rm -f -v "$name" >/dev/null 2>&1
     if [ "$found" = 1 ]; then
         passed=$((passed + 1))
         echo "metrics-ready: $unit ($image) printed '$ready'"

@@ -4,7 +4,7 @@
 use crate::answers;
 use crate::margin_comments as margin;
 use deciders::{incident_alarms, mail_answers as mail_reconcile};
-use tasks_sentinel::submission_provision as provision;
+use crate::submission_provision as provision;
 
 use crate::alert;
 use crate::env::Env;

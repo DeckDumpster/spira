@@ -7,7 +7,7 @@ use std::collections::BTreeMap;
 use std::path::Path;
 
 use serde::Deserialize;
-use tasks_sentinel::sentinel_call as sc;
+use deciders::sentinel_call as sc;
 
 pub const DRIVER: &str = "calls";
 

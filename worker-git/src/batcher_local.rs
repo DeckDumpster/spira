@@ -11,9 +11,11 @@ use batcher_cut::pace;
 use runtime::units::{ScopeSpec, UnitSpec, UNIT_RUN_SCOPE, UNIT_START};
 
 use bl::{
-    Assembled, BuildTie, Landed, Leg, Member, Opened, Promoted, RedRecord, Repo, Round, Snapshot,
+    Assembled, BuildTie, Landed, Leg, Member, Opened, Promoted, RedRecord, Repo, Rerun,
+    RerunAnswer, Round, Snapshot,
 };
 use deciders::batcher_local as bl;
+use lifecycle::mending::ProbeAnswer;
 
 /// Each gate-red row's mark, followed by where the gate recorded the failure when it did.
 pub(super) fn with_failing(
@@ -804,10 +806,23 @@ pub fn red_record_of(
             }
         }
     }
+    let reruns = io::probe_reruns(&env.run, &r.id)
+        .into_iter()
+        .map(|(asked, answer)| Rerun {
+            suite: asked.suite,
+            without: asked.without,
+            answer: match answer {
+                ProbeAnswer::Green { .. } => RerunAnswer::Green,
+                ProbeAnswer::Red { failed, .. } => RerunAnswer::Red { failed },
+                ProbeAnswer::NoVerdict { .. } => RerunAnswer::NoVerdict,
+            },
+        })
+        .collect();
     Some(RedRecord {
         evidence,
         suites: r.red_suites.clone(),
         build,
+        reruns,
     })
 }
 

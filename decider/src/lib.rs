@@ -547,6 +547,19 @@ pub enum Watch {
     /// For each registered repository, the directory of its name under `<root>/<under>`; `under`
     /// empty is the root itself.
     EachRepo(Root, &'static str),
+    /// The directory holding the running release, where its `current` link is renamed over.
+    ReleaseDirs,
+    /// The personas' rune directory.
+    RunesDir,
+    /// Each configured build-output base and the directories below it down to this many levels.
+    BuildBases(usize),
+    /// The directory `<root>/<value of the declared config key>` and the directories below it down
+    /// to this many levels; nothing while the key is empty.
+    UnderKeyTo {
+        key: &'static str,
+        root: Root,
+        depth: usize,
+    },
 }
 
 /// The kinds of forge change a decider can declare, as the scheduler's forge deliveries reduce to.
@@ -612,6 +625,10 @@ pub trait Decider: Send + Sync {
 
     /// The forge kinds whose change wakes the decider.
     const FORGE: &'static [ForgeKind] = &[];
+
+    /// The tags of the events the decider emits onto its own stream that are noted in memory and
+    /// not journaled.
+    const NOTES: &'static [&'static str] = &[];
 
     /// The tags of the events, whatever stream carries them, that wake the decider with
     /// [`Event::Heard`].
