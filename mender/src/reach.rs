@@ -8,11 +8,10 @@ use crate::pack::tail;
 use crate::pack::{Member, Spec};
 use crate::verbs::World;
 
-fn reading(
-    w: &dyn World,
-    spec: &Spec,
-    members: &[Member],
-) -> Result<(Vec<String>, Vec<(String, Reach)>), String> {
+/// The failing packages and each member's reach of them.
+type Reading = (Vec<String>, Vec<(String, Reach)>);
+
+fn reading(w: &dyn World, spec: &Spec, members: &[Member]) -> Result<Reading, String> {
     let dir = spec.tree.as_deref().unwrap_or(&spec.repo);
     let meta = w.cargo_metadata(dir)?;
     let graph = PackageGraph::from_metadata(&meta)
