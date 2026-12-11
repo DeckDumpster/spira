@@ -281,7 +281,7 @@ failure whatever the adapter exits with: dwarf asks the adapter to `stop`, close
 run as a harness failure carrying the adapter's message, and the item is released with no attempt charged.
 A failed `sync` is the same failure. The cap (124) and a stop (128 plus the signal) are reported by dwarf
 itself from the adapter's process. `dwarf/tests/fixtures/executor-adapter.sh` is a fixture adapter, used by
-`dwarf/tests/executor.rs`; it places the session in its own namespaces when the host allows them.
+`dwarf/tests/it/executor.rs`; it places the session in its own namespaces when the host allows them.
 
 **Sweep.** `--sweep` runs the persona with no bead: the same capacity checks, an identity file whose lease a
 side thread renews, the statutes plus the given prompt (or the rune's prompt) as the brief, and a `done`
