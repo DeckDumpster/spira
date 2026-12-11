@@ -231,8 +231,8 @@ fn request(name: &str, key: String, input: String, deadline_ms: u64) -> Effect {
     })
 }
 
-/// The earliest moment an entry the pass kept stops being kept: a row-less one when it passes the
-/// scratch age, and an entry a keep marker or holder record holds, looked at again a cadence on.
+/// The earliest moment a row-less, unheld entry passes the scratch age. A held entry arms no time:
+/// its holder record or keep marker going wakes the row.
 pub fn due(
     config: &Config,
     snap: &Snapshot,
@@ -240,8 +240,7 @@ pub fn due(
     now_ms: u64,
 ) -> Option<u64> {
     let max_age = config.max_age.as_ref().ok()?.as_secs();
-    let ageing = snap
-        .entries
+    snap.entries
         .iter()
         .filter(|e| {
             e.held.is_none()
@@ -249,13 +248,8 @@ pub fn due(
                 && !rows.contains_key(&e.name)
                 && e.age_secs < max_age
         })
-        .map(|e| now_ms + (max_age - e.age_secs) * 1000);
-    let held = snap
-        .entries
-        .iter()
-        .any(|e| e.held.is_some())
-        .then(|| now_ms + config.calendar.next_after(0));
-    ageing.chain(held).min()
+        .map(|e| now_ms + (max_age - e.age_secs) * 1000)
+        .min()
 }
 
 /// The rows of the listed names, and none when the store holds no live row at all.
@@ -542,7 +536,12 @@ impl Decider for Decide {
         Row::Field("listed"),
         Row::Field("ids"),
     ];
-    const WATCHES: &'static [Watch] = &[Watch::UnderTo(Root::Run, "worktree", 1)];
+    const WATCHES: &'static [Watch] = &[
+        Watch::UnderTo(Root::Run, "worktree", 1),
+        Watch::File(Root::Run, "dwarf-*.pid"),
+        Watch::File(Root::Run, "hold-*.pid"),
+        Watch::File(Root::Run, "hold-*.unit"),
+    ];
     const TOPICS: &'static [&'static str] = &["world/state"];
 
     fn min_gap_ms(config: &Config) -> u64 {

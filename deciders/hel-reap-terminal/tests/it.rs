@@ -4,13 +4,13 @@
 
 use std::sync::{Arc, Mutex};
 
-use deciders::hel_reap_terminal::{Decide, Listing, ObserveIn};
+use deciders::hel_reap_terminal::{Decide, Entry, Listing, ObserveIn, Snapshot};
 use runtime::event::EventKind;
 use runtime::taskrig::TaskRig;
 use runtime_host::facts::{StoreFacts, FETCH_BOUND};
 use testkit::lc_store::LcStore;
 
-use super::registration_with_boot;
+use super::{declared_wake, registration_with_boot, Pins};
 
 const DECLARATION: &str = include_str!("../task.toml");
 const ROW: &str = include_str!("../row.toml");
@@ -96,4 +96,95 @@ fn a_state_local_main_journaled_mid_pass_is_what_the_first_turn_acts_on() {
     let last: serde_json::Value = serde_json::from_str(states(&rig).last().expect("a state")).unwrap();
     assert_eq!(last["last_fired"], 7, "{last}");
     assert_eq!(last["open"], serde_json::json!([]), "{last}");
+}
+
+const HOUR_MS: u64 = 3_600_000;
+
+fn held_rig(
+    store: &LcStore,
+    run: &testkit::TempDir,
+    held: Arc<Mutex<bool>>,
+    seen: Arc<Mutex<Vec<ObserveIn>>>,
+) -> (TaskRig, &'static str, EventKind) {
+    store.ok(&["create-bead", "sp-other", "--repo", "spira", "--ready"]);
+    let config = [
+        ("SPIRA_RUNTIME_HEL_REAP_TERMINAL_CALENDAR", "*-*-* *:20:00"),
+        ("SPIRA_RUNTIME_HEL_REAP_TERMINAL_JITTER_SECS", "60"),
+        ("SPIRA_SCRATCH_MAX_AGE_HOURS", "48"),
+        ("SPIRA_RUN", run.path().to_str().unwrap()),
+        ("SPIRA_REAPLOG", "elsewhere/reap.log"),
+        ("SPIRA_RELEASE", "r1"),
+    ];
+    let (declared, reg, (stream, tick)) = registration_with_boot::<Decide>(DECLARATION, ROW, &config);
+    let wake = declared_wake::<Decide>(&declared, &Pins::of(&config, run.path()));
+    let rig = TaskRig::new(1, reg.with_wake(wake))
+        .expect("the row boots")
+        .with_sweep()
+        .with_facts(Arc::new(StoreFacts {
+            lc_socket: store.socket().to_path_buf(),
+            bound: FETCH_BOUND,
+        }))
+        .double(OBSERVE, move |input| {
+            let asked: ObserveIn = serde_json::from_str(input).expect("the observe input is json");
+            let scan = asked.rows.is_some();
+            seen.lock().unwrap().push(asked);
+            if !scan {
+                return Ok(serde_json::to_string(&Listing {
+                    halted: false,
+                    names: vec!["x".into()],
+                })
+                .unwrap());
+            }
+            let entry = Entry {
+                name: "x".into(),
+                is_dir: true,
+                age_secs: 0,
+                held: held.lock().unwrap().then(|| "hold-x.pid".to_string()),
+                ..Default::default()
+            };
+            Ok(serde_json::to_string(&Snapshot { entries: vec![entry] }).unwrap())
+        });
+    (rig, stream, tick)
+}
+
+fn scans(seen: &Mutex<Vec<ObserveIn>>) -> usize {
+    seen.lock().unwrap().iter().filter(|a| a.rows.is_some()).count()
+}
+
+const MIN_MS: u64 = 60_000;
+
+#[test_id(tx1ter3)]
+#[test]
+fn a_held_entry_costs_no_pass_beyond_the_calendar_slots_over_two_hours() {
+    let store = LcStore::serving("hel-reap-terminal-it-held");
+    let run = testkit::TempDir::new("reap-terminal-run");
+    let seen = Arc::new(Mutex::new(vec![]));
+    let (mut rig, stream, tick) = held_rig(&store, &run, Arc::new(Mutex::new(true)), seen.clone());
+    rig.tick(stream, tick).expect("the tick wakes the task");
+    rig.advance(MIN_MS).expect("the first pass runs");
+    assert_eq!(scans(&seen), 1, "{:?}", seen.lock().unwrap());
+    rig.advance(50 * MIN_MS).expect("the 00:20 slot passes");
+    assert_eq!(scans(&seen), 2, "a held entry re-armed the row");
+    rig.advance(50 * MIN_MS).expect("the 01:20 slot passes");
+    assert_eq!(scans(&seen), 3, "a held entry re-armed the row");
+}
+
+#[test_id(tx1ter4)]
+#[test]
+fn a_holder_record_removed_wakes_the_row_and_a_lease_renewal_wakes_nothing() {
+    let store = LcStore::serving("hel-reap-terminal-it-holder");
+    let run = testkit::TempDir::new("reap-terminal-run");
+    let seen = Arc::new(Mutex::new(vec![]));
+    let held = Arc::new(Mutex::new(true));
+    let (mut rig, stream, tick) = held_rig(&store, &run, held.clone(), seen.clone());
+    rig.tick(stream, tick).expect("the tick wakes the task");
+    rig.advance(22 * MIN_MS).expect("the first pass and the 00:20 slot run");
+    assert_eq!(scans(&seen), 2, "{:?}", seen.lock().unwrap());
+    rig.deliver_files(&[run.path().join("hold-x.lease").to_str().unwrap()]).expect("a renewal is delivered");
+    rig.advance(28 * MIN_MS).expect("settled");
+    assert_eq!(scans(&seen), 2, "a lease renewal woke the row");
+    *held.lock().unwrap() = false;
+    rig.deliver_files(&[run.path().join("hold-x.pid").to_str().unwrap()]).expect("the removal is delivered");
+    rig.advance(10 * MIN_MS).expect("settled");
+    assert_eq!(scans(&seen), 3, "the removal woke nothing");
 }

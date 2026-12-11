@@ -561,7 +561,7 @@ fn the_next_wake_is_the_slot_or_the_soonest_moment_a_kept_entry_stops_being_kept
     held.held = Some("a live holder record".into());
     assert_eq!(
         due(&config(), &snap(vec![held]), &BTreeMap::new(), NOW),
-        Some(NOW + config().calendar.next_after(0))
+        None
     );
     assert_eq!(
         due(
