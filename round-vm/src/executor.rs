@@ -641,8 +641,11 @@ impl Host for ExecutorHost<'_> {
     fn image_tag(&self, tree: &Path, commit: &str) -> Result<String, String> {
         self.inner.image_tag(tree, commit)
     }
-    fn image_present(&self, _tag: &str) -> bool {
+    fn image_present(&self, _tag: &str) -> Result<bool, String> {
         unreachable!("a pass on an executor asks the executor, never this host's store")
+    }
+    fn backend_fit(&self) -> Result<(), String> {
+        unreachable!("a pass on an executor asks the executor, never this host's backend")
     }
     fn mirror_ref(&self, tree: &Path, branch: &str, as_ref: &str) -> Result<String, String> {
         let tree_arg = tree.to_string_lossy();
