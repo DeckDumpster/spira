@@ -58,3 +58,15 @@ ctr_stage_config() {   # ctr_stage_config <fence> <tree> <scratch-dir> [refusal-
     export SPIRA_TOML="$toml"
     . "$tree/spira/conf.sh" || return 1
 }
+
+ctr_grafana_plugin_dir() {   # ctr_grafana_plugin_dir <fence> "<plugin id> <version>": prints the live unit's installed copy of that plugin's directory, nothing when the host keeps none; 1 after saying why it cannot
+    local fence="$1" id="${2%% *}" ver="${2##* }" dir have
+    if [ -z "${SPIRA_METRICS_DATA:-}" ]; then
+        echo "$fence: no installed copy of the Grafana plugin $id $ver on this host (SPIRA_METRICS_DATA is empty); Grafana starts without it, so what only the plugin decides is not judged" >&2
+        return 0
+    fi
+    dir="$SPIRA_METRICS_DATA/grafana/plugins"
+    have="$(grep -m1 '"version"' "$dir/$id/plugin.json" 2>/dev/null | sed 's/.*"version"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/')"
+    [ "$have" = "$ver" ] || { echo "$fence: could not run: $dir/$id holds ${have:+version }${have:-no plugin}, not the pinned $id $ver; a fence downloads nothing, the live unit installs it when it starts on an empty data directory" >&2; return 1; }
+    printf '%s\n' "$dir"
+}
