@@ -2,7 +2,7 @@ name = "sweep.tsd"
 mode = "act"
 effects = ["sweep.tsd.observe", "sweep.tsd.prune"]
 keys = [
-    "SPIRA_RUNTIME_SWEEP_TSD_CALENDAR",
+    "SPIRA_RUNTIME_SWEEP_TSD_SECS",
     "SPIRA_RUN",
     "SPIRA_TSD_KEEP_DAYS",
     "SPIRA_TSD_KEEP_DAYS_BY_FAMILY",

@@ -1,0 +1,5 @@
+removed = ["spira.runtime_hel_reap_terminal_calendar", "spira.runtime_hel_reap_terminal_jitter_secs", "spira.runtime_sweep_tsd_calendar", "spira.read_watch_interval"]
+
+[spira]
+runtime_hel_reap_terminal_secs = 1200
+runtime_sweep_tsd_secs = 15600

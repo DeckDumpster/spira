@@ -6,7 +6,6 @@
 use std::collections::BTreeMap;
 use std::time::Duration;
 
-use decider::calendar::Calendar;
 use decider::{
     Arg, Ask, Asked, Decider, Decision, Effect, Event, Facts, Input, Outcome, Request, Root, Row,
     Values, Watch,
@@ -22,12 +21,10 @@ pub const REMOVE_SCRATCH: &str = "hel.reap_terminal.remove_scratch";
 pub const PRUNE: &str = "hel.reap_terminal.prune";
 pub const EFFECTS: &[&str] = &[OBSERVE, DESTROY_WORKTREE, REMOVE_SCRATCH, PRUNE];
 
-pub const CALENDAR_KEY: &str = "SPIRA_RUNTIME_HEL_REAP_TERMINAL_CALENDAR";
-pub const JITTER_KEY: &str = "SPIRA_RUNTIME_HEL_REAP_TERMINAL_JITTER_SECS";
+pub const CADENCE_KEY: &str = "SPIRA_RUNTIME_HEL_REAP_TERMINAL_SECS";
 pub const MAX_AGE_KEY: &str = "SPIRA_SCRATCH_MAX_AGE_HOURS";
 pub const KEYS: &[&str] = &[
-    CALENDAR_KEY,
-    JITTER_KEY,
+    CADENCE_KEY,
     MAX_AGE_KEY,
     "SPIRA_RUN",
     "SPIRA_REAPLOG",
@@ -172,7 +169,7 @@ pub struct Destroy {
 
 #[derive(Clone, Debug)]
 pub struct Config {
-    pub calendar: Calendar,
+    pub min_gap_ms: u64,
     pub max_age: Result<Duration, String>,
 }
 
@@ -514,13 +511,12 @@ impl Decider for Decide {
     const TOPICS: &'static [&'static str] = &["world/state"];
 
     fn min_gap_ms(config: &Config) -> u64 {
-        config.calendar.next_after(0)
+        config.min_gap_ms
     }
 
     fn configure(values: &Values) -> Result<Config, String> {
-        let raw = values.get(CALENDAR_KEY)?;
         Ok(Config {
-            calendar: Calendar::parse(raw).map_err(|e| format!("{CALENDAR_KEY}: {e}"))?,
+            min_gap_ms: values.positive::<u64>(CADENCE_KEY)? * 1000,
             max_age: max_age(values),
         })
     }

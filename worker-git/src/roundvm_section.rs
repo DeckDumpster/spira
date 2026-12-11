@@ -25,7 +25,10 @@ mod tests {
     #[test_id(ttuklym)]
     #[test]
     fn the_deciders_age_limit_and_reading_are_the_librarys() {
-        assert_eq!(deciders::roundvm_section::MAX_AGE_SECS, round_vm::section::MAX_AGE_SECS);
+        assert_eq!(
+            deciders::roundvm_section::MAX_AGE_SECS,
+            round_vm::section::MAX_AGE_SECS
+        );
         let reading = round_vm::section::Reading {
             passes: 2,
             infra_incomplete_share: 0.5,

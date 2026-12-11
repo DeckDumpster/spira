@@ -5,7 +5,7 @@
 use std::sync::Arc;
 
 use deciders::sweep_tsd::{
-    Decide, Family, Prune, Snapshot, CALENDAR_KEY, KEEP_DAYS_KEY, NAME, OBSERVE, PRUNE,
+    Decide, Family, Prune, Snapshot, CADENCE_KEY, KEEP_DAYS_KEY, NAME, OBSERVE, PRUNE,
 };
 use runtime::event::EventKind;
 use runtime::taskrig::{self, TaskRig};
@@ -17,7 +17,7 @@ const ROW: &str = include_str!("../row.toml");
 const STATE: &str = "sweep.tsd.state";
 
 fn set() -> Vec<(&'static str, &'static str)> {
-    vec![(CALENDAR_KEY, "*-*-* 04:20:00"), (KEEP_DAYS_KEY, "3")]
+    vec![(CADENCE_KEY, "15600"), (KEEP_DAYS_KEY, "3")]
 }
 
 fn snapshot() -> String {
