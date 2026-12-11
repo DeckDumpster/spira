@@ -10,12 +10,12 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::{Duration, SystemTime};
 
-use runtime::ports::SysProc;
 use deciders::sweep_archive::{Snapshot, Store};
+use runtime::ports::SysProc;
+use testkit::TempDir;
 use worker_housekeeping::sweep_archive::archive::{self, Paths};
 use worker_housekeeping::sweep_archive::live::{Sweeper, LIVE_SECS};
 use worker_housekeeping::sweep_archive::paths;
-use testkit::TempDir;
 
 const SPIRA_CONFIG: &str = "#!/bin/bash\ncase \"$1\" in resolve) cat \"$STUB_RESOLVED\" ;; env-bootstrap) ;; *) exit 1 ;; esac\n";
 const RUNE: &str = "scribe";
