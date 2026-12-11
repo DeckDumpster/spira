@@ -715,6 +715,10 @@ fn run(argv: &[String]) -> Result<(), (u8, String)> {
             };
             if cmd == "activate" {
                 want(1)?;
+                let _run = cfg
+                    .state_dir()
+                    .ok()
+                    .and_then(|state| release::waiting::begin_run(&state, &rest[0]));
                 if activate::current(&cfg).as_deref() != Some(rest[0].as_str()) {
                     record(
                         &cfg,

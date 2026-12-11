@@ -14,7 +14,7 @@ name = "dwarf"
 path = "src/main.rs"
 
 [features]
-integration = ["ports/integration", "lifecycle/integration", "bead/integration", "runtime/integration", "spira-config/integration", "spira-store/integration", "spira-otel/integration", "strand/integration", "testkit/integration", "system-paths/integration", "spira-claim/integration", "spira-test-id/integration", "spira-pub/integration", "gate/integration", "spira-lint/integration"]
+integration = ["ports/integration", "lifecycle/integration", "bead/integration", "runtime/integration", "spira-config/integration", "spira-store/integration", "spira-otel/integration", "strand/integration", "testkit/integration", "system-paths/integration", "spira-claim/integration", "spira-test-id/integration", "spira-pub/integration", "gate/integration", "spira-lint/integration", "release/integration"]
 [dependencies]
 gate = { path = "../gate" }
 ports = { path = "../ports" }
@@ -26,6 +26,7 @@ spira-pub = { path = "../spira-pub" }
 spira-lint = { path = "../spira-lint" }
 strand = { path = "../strand" }
 runtime = { path = "../runtime" }
+release = { path = "../release" }
 system-paths = { path = "../system-paths" }
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["preserve_order"] }

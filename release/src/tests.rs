@@ -8548,3 +8548,37 @@ fn an_activation_with_no_adapter_asks_no_probe_and_records_no_outcome() {
         "{last}"
     );
 }
+
+#[test_id(tvnbyqa)]
+#[test]
+fn an_activation_run_is_seen_while_it_runs_and_for_the_window_it_ran_in() {
+    let d = TempDir::new("waiting-run");
+    let ask = |from, to| crate::waiting::ran_between(d.path(), from, to);
+    assert_eq!(ask(0, u64::MAX), Ok(None), "no activation ever ran");
+    let run = crate::waiting::begin_run(d.path(), A).expect("the run is recorded");
+    assert_eq!(
+        ask(0, u64::MAX),
+        Ok(Some(A.to_string())),
+        "running, though no unit wait is open"
+    );
+    drop(run);
+    assert_eq!(
+        ask(0, u64::MAX),
+        Ok(Some(A.to_string())),
+        "ended inside the window"
+    );
+    assert_eq!(ask(0, 1), Ok(None), "a window that closed before it began");
+    assert_eq!(
+        ask(u64::MAX - 1, u64::MAX),
+        Ok(None),
+        "a window that opened after it ended"
+    );
+}
+
+#[test_id(tbex3cs)]
+#[test]
+fn an_activation_run_whose_process_died_is_not_a_run() {
+    let d = TempDir::new("waiting-run-dead");
+    fs::write(d.path().join("activation-runs"), "start 100 deadbeef\n").unwrap();
+    assert_eq!(crate::waiting::ran_between(d.path(), 0, u64::MAX), Ok(None));
+}

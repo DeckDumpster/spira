@@ -15,6 +15,10 @@ pub const RECORD: &str = "activating";
 /// `start <epoch>` and `end <epoch>` lines, one pair per wait; the newest [`MARKS_KEPT`].
 const SPANS: &str = "activation-spans";
 const MARKS_KEPT: usize = 100;
+/// The lock held from an activation's first step to its last, and the `start <epoch> <sha>` /
+/// `end <epoch>` lines of the runs that have ended.
+const RUN_RECORD: &str = "activation-run";
+const RUNS: &str = "activation-runs";
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Waiting {
@@ -39,14 +43,18 @@ fn wall() -> u64 {
 /// Never fails the activation: a span that is not written only leaves its restarts unexplained.
 /// The caller holds the record's lock, so marks are not written concurrently.
 fn mark(state: &Path, word: &str, at: u64) {
-    let path = state.join(SPANS);
+    mark_in(state, SPANS, &format!("{word} {at}"));
+}
+
+fn mark_in(state: &Path, file: &str, entry: &str) {
+    let path = state.join(file);
     let old = fs::read_to_string(&path).unwrap_or_default();
     let lines: Vec<&str> = old.lines().collect();
     let mut text: String = lines[lines.len().saturating_sub(MARKS_KEPT - 1)..]
         .iter()
         .map(|l| format!("{l}\n"))
         .collect();
-    text.push_str(&format!("{word} {at}\n"));
+    text.push_str(&format!("{entry}\n"));
     if let Err(e) = crate::fsutil::write_atomic(&path, &text) {
         eprintln!("release: WARN: {e}");
     }
@@ -175,6 +183,112 @@ pub fn spans(state: &Path) -> Result<Vec<(u64, Option<u64>)>, String> {
     }
     spans.extend(open.filter(|_| running).map(|from| (from, None)));
     Ok(spans)
+}
+
+/// Held for the whole of one `release activate`, its first step to its last; dropping it ends
+/// the run.
+pub struct Run {
+    file: File,
+    state: PathBuf,
+}
+
+/// Records that `sha`'s activation is running. `None` when the record cannot be taken or
+/// written: the activation goes on, only unrecorded.
+pub fn begin_run(state: &Path, sha: &str) -> Option<Run> {
+    let said =
+        |e: &dyn std::fmt::Display| eprintln!("release: WARN: activation run not recorded: {e}");
+    if let Err(e) = fs::create_dir_all(state) {
+        said(&e);
+        return None;
+    }
+    let mut file = match OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .read(true)
+        .write(true)
+        .open(state.join(RUN_RECORD))
+    {
+        Ok(f) => f,
+        Err(e) => {
+            said(&e);
+            return None;
+        }
+    };
+    if let Err(e) = lock(&file, libc::LOCK_EX) {
+        said(&e);
+        return None;
+    }
+    if let Err(e) = file
+        .set_len(0)
+        .and_then(|()| file.rewind())
+        .and_then(|()| file.write_all(sha.as_bytes()))
+        .and_then(|()| file.sync_data())
+    {
+        said(&e);
+        return None;
+    }
+    mark_in(state, RUNS, &format!("start {} {sha}", wall()));
+    Some(Run {
+        file,
+        state: state.to_path_buf(),
+    })
+}
+
+impl Drop for Run {
+    fn drop(&mut self) {
+        mark_in(&self.state, RUNS, &format!("end {}", wall()));
+        let _ = self.file.set_len(0);
+        let _ = lock(&self.file, libc::LOCK_UN);
+    }
+}
+
+/// The sha of an activation that was running at any moment from `from` to `to` (epoch
+/// seconds, both included), the newest when several were. A run whose process died wrote no
+/// end and is not counted. `Err` when the record cannot be read: that is not "none".
+pub fn ran_between(state: &Path, from: u64, to: u64) -> Result<Option<String>, String> {
+    let path = state.join(RUN_RECORD);
+    let mut found = None;
+    match File::open(&path) {
+        Ok(file) => {
+            if lock(&file, libc::LOCK_SH).is_err() {
+                for _ in 0..SETTLE_TRIES {
+                    let sha = fs::read_to_string(&path)
+                        .map_err(|e| format!("{}: {e}", path.display()))?;
+                    if !sha.is_empty() {
+                        found = Some(sha);
+                        break;
+                    }
+                    if lock(&file, libc::LOCK_SH).is_ok() {
+                        break;
+                    }
+                    std::thread::sleep(SETTLE_PAUSE); // clock-safe: the holder writes its record right after locking
+                }
+            }
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(e) => return Err(format!("{}: {e}", path.display())),
+    }
+    let runs = state.join(RUNS);
+    let text = match fs::read_to_string(&runs) {
+        Ok(t) => t,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
+        Err(e) => return Err(format!("{}: {e}", runs.display())),
+    };
+    let mut ended = None;
+    let mut open: Option<(u64, &str)> = None;
+    for line in text.lines() {
+        let mut w = line.split(' ');
+        match (w.next(), w.next().and_then(|a| a.parse::<u64>().ok())) {
+            (Some("start"), Some(at)) => open = w.next().map(|sha| (at, sha)),
+            (Some("end"), Some(at)) => {
+                if let Some((_, sha)) = open.take().filter(|(s, _)| *s <= to && at >= from) {
+                    ended = Some(sha.to_string());
+                }
+            }
+            _ => {}
+        }
+    }
+    Ok(found.or(ended))
 }
 
 /// An empty record is one still being written, or one whose holder is closing it: the close is

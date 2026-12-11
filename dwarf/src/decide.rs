@@ -79,6 +79,7 @@ pub enum NoteKey {
     Submitted,
     YieldHeadless,
     PreSession,
+    ActivationStopped,
     HarnessRed,
     LeaseRefused,
     Unlanded,
@@ -103,6 +104,8 @@ pub struct DispositionIn {
     pub operator_wait: bool,
     pub yield_headless: bool,
     pub session_started: bool,
+    /// The release whose activation ran while this run lived.
+    pub activation: Option<String>,
     pub harness_red: bool,
     pub lease_refused: bool,
     pub outcome: Option<String>,
@@ -131,6 +134,15 @@ fn d(status: &str, charge: bool, cause: Option<&str>, note: NoteKey) -> Disposit
         requeue_cause: cause.map(|s| s.to_string()),
         note,
     }
+}
+
+/// The ledger status of a run a release activation stopped before its session started.
+pub const ACTIVATION_STOPPED: &str = "activation-stopped";
+
+/// Whether a `done` line says a release activation stopped the run: it is neither a failure
+/// of the item nor a recovery from one, so no streak counts it or ends on it.
+pub fn stopped_by_activation(line: &str) -> bool {
+    line.contains(&format!(" status={ACTIVATION_STOPPED} "))
 }
 
 /// `outcome_charges`: only a session that ran to its own end (`unlanded`) may charge —
@@ -287,6 +299,14 @@ pub fn disposition(i: &DispositionIn) -> Disposition {
         return d("yield-headless", true, None, YieldHeadless);
     }
     if !i.session_started {
+        if i.activation.is_some() {
+            return d(
+                ACTIVATION_STOPPED,
+                false,
+                Some("unjudged-activation"),
+                ActivationStopped,
+            );
+        }
         return d("pre-session", true, None, PreSession);
     }
     let outcome = i.outcome.clone().filter(|o| o != "-").unwrap_or_default();
@@ -599,7 +619,7 @@ fn truthy(v: Option<&serde_json::Value>) -> bool {
 pub fn rapid_recur_streak(lines: &[&str]) -> i64 {
     let re = regex::Regex::new(r"wall_s=(\?|[0-9.]+)").unwrap();
     let mut count = 0i64;
-    for line in lines {
+    for line in lines.iter().filter(|l| !stopped_by_activation(l)) {
         match re.captures(line) {
             Some(m) if &m[1] == "?" || m[1].parse::<f64>().is_ok_and(|f| f < 10.0) => count += 1,
             _ => count = 0,
@@ -612,7 +632,7 @@ pub fn rapid_recur_streak(lines: &[&str]) -> i64 {
 /// line. Wall time plays no part: a start that works for minutes before failing still streaks.
 pub fn harness_red_streak(lines: &[&str]) -> i64 {
     let mut count = 0i64;
-    for line in lines {
+    for line in lines.iter().filter(|l| !stopped_by_activation(l)) {
         if line.contains(" status=harness-red ") {
             count += 1;
         } else {
@@ -1201,6 +1221,51 @@ mod tests {
             1,
             "the streak resets AFTER the real run, not before it"
         );
+    }
+
+    #[test_id(tr0wzpq)]
+    #[test]
+    fn an_activations_stop_neither_counts_toward_a_streak_nor_resets_it() {
+        let done = |status: &str| {
+            format!("2026-09-27T00:00:00Z done f b rc=143 status={status} wall_s=1 api_s=1 turns=1")
+        };
+        let (pre, stopped, red) = (
+            done("pre-session"),
+            done(ACTIVATION_STOPPED),
+            done("harness-red"),
+        );
+        assert_eq!(rapid_recur_streak(&[&pre, &pre, &stopped, &pre]), 3);
+        assert_eq!(
+            rapid_recur_streak(&[&stopped, &stopped, &stopped, &stopped]),
+            0
+        );
+        assert_eq!(harness_red_streak(&[&red, &red, &stopped, &red]), 3);
+    }
+
+    #[test_id(tn3k9ws)]
+    #[test]
+    fn a_run_that_died_before_its_session_while_an_activation_ran_is_not_charged() {
+        let mut i = base();
+        i.session_started = false;
+        i.activation = Some("9014d8ef7e56".into());
+        assert_eq!(
+            disposition(&i),
+            d(
+                "activation-stopped",
+                false,
+                Some("unjudged-activation"),
+                NoteKey::ActivationStopped
+            )
+        );
+        i.harness_red = true;
+        assert_eq!(
+            disposition(&i).note,
+            NoteKey::HarnessRed,
+            "decided earlier, stays"
+        );
+        i.harness_red = false;
+        i.activation = None;
+        assert_eq!(disposition(&i).note, NoteKey::PreSession);
     }
 
     // ---- sp-1zxru: no-progress exits ----------------------------------------------------
