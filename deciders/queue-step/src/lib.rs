@@ -139,6 +139,9 @@ pub struct OpenBatch {
     /// The record carries `judgement`, in either mode.
     #[serde(default)]
     pub judged: bool,
+    /// The judgement the record names; empty when it names none.
+    #[serde(default)]
+    pub judgement: String,
     /// The failing checks of the PR's CI as the forge last said them; empty unless it is red, and when the check was held rather than read.
     #[serde(default)]
     pub fail: String,
@@ -213,6 +216,13 @@ pub enum PrState {
     Merged,
 }
 
+impl Repo {
+    /// The observe read the judgement the batch's record names as ended.
+    fn judgement_ended_for(&self, b: &OpenBatch) -> bool {
+        !b.judgement.is_empty() && self.judgement_ended == b.judgement
+    }
+}
+
 /// One repository in `queue` or `queue.local` mode.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Repo {
@@ -229,6 +239,9 @@ pub struct Repo {
     pub sealed_base: Option<String>,
     pub lock_skips: u32,
     pub provisional_reds: Vec<String>,
+    /// The judgement the observe read terminal on its lifecycle row; empty while it is live or unreadable.
+    #[serde(default)]
+    pub judgement_ended: String,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -384,12 +397,28 @@ pub struct RepoCarry {
     /// The batch whose failed judgement was told, so its re-driven legs mail no more.
     #[serde(default)]
     pub failed_said: Option<String>,
+    /// The ended judgement the last leg on a batch was driven for, and how it ended.
+    #[serde(default)]
+    pub driven: Option<Driven>,
     /// What this repo's pass is waiting on outside the scheduler, for the task table.
     #[serde(default)]
     pub waiting: Option<Waiting>,
     /// A batch held for its owner, as `id:version`, and the check it answered: read once, then only its PR's state.
     #[serde(default)]
     pub held_check: Option<(String, Check)>,
+}
+
+/// A verdict leg driven because a batch's judgement ended: the identity it ran under and its result.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Driven {
+    /// The batch, as `id:version`.
+    pub batch: String,
+    pub judgement: String,
+    /// The leg's unit key.
+    pub leg: String,
+    /// The leg ended red, or never started.
+    #[serde(default)]
+    pub failed: bool,
 }
 
 /// An outside wait as the carry holds it; `since_ms` stays while the rest of it holds.
@@ -607,17 +636,40 @@ impl Machine<'_> {
         }
     }
 
-    fn judgement_failed(&mut self, why: &str) {
+    fn judgement_failed(&mut self, cause: &str) {
         self.go(Trigger::JudgementRanFailed);
         let b = self.step_of();
+        let leg = self.rc.leg.clone();
+        let driven = self
+            .rc
+            .driven
+            .as_mut()
+            .filter(|d| leg.as_deref() == Some(d.leg.as_str()));
+        let (said, why) = match driven {
+            Some(d) => {
+                d.failed = true;
+                let unit = UnitHandle::of(NAME, &d.leg).map_or_else(|_| d.leg.clone(), |h| h.name);
+                (
+                    format!("{}/{}", d.batch, d.judgement),
+                    format!(
+                        "the queue's verdict pass on batch {} after judgement {} ended {cause}; it is not run again for this batch and judgement — the refusal is in the log of unit {unit}; once the refused member is put right, run `queue verdict {}` by hand",
+                        b.batch, d.judgement, self.repo
+                    ),
+                )
+            }
+            None => (
+                self.rc.batch.clone().unwrap_or_default(),
+                format!("the queue's verdict pass on a red batch {cause}; the next tick drives it again"),
+            ),
+        };
         // The engine refuses a repeated key only while the first is in flight.
-        if self.rc.failed_said != self.rc.batch {
+        if self.rc.failed_said.as_deref() != Some(said.as_str()) {
             self.notify(
                 format!("judgement for {} failed", b.batch),
-                why.to_string(),
+                why,
                 &b.batch,
             );
-            self.rc.failed_said = self.rc.batch.clone();
+            self.rc.failed_said = Some(said);
         }
         // Never settled: a still-red batch must be driven again.
         self.release();
@@ -646,9 +698,7 @@ impl Machine<'_> {
             // Never settled: the pass also exits 0 with the batch open (a re-run in flight, a busy lock).
             self.release();
         } else {
-            self.judgement_failed(
-                "the queue's verdict pass on a red batch failed; the next tick drives it again",
-            );
+            self.judgement_failed("failed");
         }
     }
 
@@ -712,7 +762,7 @@ impl Machine<'_> {
         if self.rc.state == State::Judging {
             // The leg's end arrives as its own `unit.ran` (`on_ran`); none by the cap is a failure.
             if self.now_ms.saturating_sub(self.rc.leg_at_ms) > JUDGEMENT_CAP_MS {
-                self.judgement_failed("the queue's verdict pass on a red batch did not finish in time; the next tick drives it again");
+                self.judgement_failed("did not finish in time");
             }
             return;
         }
@@ -780,8 +830,18 @@ impl Machine<'_> {
             return;
         }
         if (b.judged || b.flip == Flip::Judged) && !ended {
-            self.rc.batch = None;
-            self.go(Trigger::Nothing);
+            if b.batcher_owned && repo.check == Check::Red && repo.judgement_ended_for(b) {
+                if self.judgement_spent(&id, b) {
+                    self.rc.batch = None;
+                    self.go(Trigger::Nothing);
+                } else {
+                    self.go(Trigger::CheckRedBatcherOwned);
+                    self.start_judgement(repo, b, at, Some(&id));
+                }
+            } else {
+                self.rc.batch = None;
+                self.go(Trigger::Nothing);
+            }
             self.rc.last_check = repo.check;
             return;
         }
@@ -874,25 +934,7 @@ impl Machine<'_> {
             }
             Check::Red => {
                 self.go(Trigger::CheckRedBatcherOwned);
-                let unit = unit_key(
-                    self.repo,
-                    &format!("{}/{}", b.id, b.sealed_head),
-                    "judgement",
-                    1,
-                );
-                self.rc.leg = Some(unit.clone());
-                self.rc.leg_at_ms = self.now_ms;
-                self.rc.leg_batch = self.rc.batch.clone();
-                self.rc.base = repo.base_sha.clone();
-                self.rc.mode = self.mode.clone();
-                self.acts.push(
-                    Step {
-                        key: unit.clone(),
-                        unit,
-                        ..at
-                    }
-                    .act(JUDGEMENT),
-                );
+                self.start_judgement(repo, b, at, None);
             }
             Check::HarnessFault => {
                 self.go(Trigger::CheckHarnessFault);
@@ -935,6 +977,42 @@ impl Machine<'_> {
             }
         }
         self.rc.last_check = repo.check;
+    }
+
+    /// The verdict leg for a red batch; `ended` is the batch's identity when it is driven because its judgement ended.
+    fn start_judgement(&mut self, repo: &Repo, b: &OpenBatch, at: Step, ended: Option<&str>) {
+        let round = match ended {
+            Some(_) => format!("{}/{}/{}", b.id, b.sealed_head, b.judgement),
+            None => format!("{}/{}", b.id, b.sealed_head),
+        };
+        let unit = unit_key(self.repo, &round, "judgement", 1);
+        self.rc.driven = ended.map(|batch| Driven {
+            batch: batch.to_string(),
+            judgement: b.judgement.clone(),
+            leg: unit.clone(),
+            failed: false,
+        });
+        self.rc.leg = Some(unit.clone());
+        self.rc.leg_at_ms = self.now_ms;
+        self.rc.leg_batch = self.rc.batch.clone();
+        self.rc.base = repo.base_sha.clone();
+        self.rc.mode = self.mode.clone();
+        self.acts.push(
+            Step {
+                key: unit.clone(),
+                unit,
+                ..at
+            }
+            .act(JUDGEMENT),
+        );
+    }
+
+    /// A leg already failed for this batch and this judgement: only a new input drives it again.
+    fn judgement_spent(&self, id: &str, b: &OpenBatch) -> bool {
+        self.rc
+            .driven
+            .as_ref()
+            .is_some_and(|d| d.failed && d.batch == id && d.judgement == b.judgement)
     }
 
     fn outcome(&mut self, effect: &str, ok: bool, body: &str, s: &Step) {
@@ -995,7 +1073,7 @@ impl Machine<'_> {
                 self.rc.batch = None;
             }
             (State::Judging, JUDGEMENT) if !ok => {
-                self.judgement_failed(&format!("the judgement did not start: {}", body.trim()))
+                self.judgement_failed(&format!("did not start: {}", body.trim()))
             }
             (State::Settling, RERUN) => {
                 self.go(Trigger::RerunAnswered);
@@ -1288,6 +1366,8 @@ const UNIT_FACTS_DEADLINE_MS: u64 = 10_000;
 pub struct ObserveIn {
     pub now_ms: u64,
     pub tracked: Topics,
+    /// Each repository's open batch's judgement, whose lifecycle row the observe reads.
+    pub judgements: BTreeMap<String, String>,
 }
 
 /// What of one repository's forge the decider plans to read.
@@ -1424,6 +1504,7 @@ fn round_of(id: String, fields: &BTreeMap<String, String>) -> Round {
         owner: get("owner").unwrap_or_default().to_string(),
         flip: Flip::No,
         judged: flip.judged,
+        judgement: get("judgement").unwrap_or_default().to_string(),
         fail: String::new(),
         id,
     };
@@ -1567,8 +1648,21 @@ impl Decide {
     /// The observe, and a `unit.facts` read for each judgement leg in flight, so a leg whose
     /// `unit.ran` was lost still ends.
     fn observe(&self, input: &Input<'_, Carry, Config>) -> Decision<Carry> {
+        let judgements = input
+            .facts
+            .ok()
+            .and_then(|f| f.read(BATCHES).ok())
+            .and_then(|listed| open_batches(listed).ok())
+            .map(|open| {
+                open.into_iter()
+                    .filter(|(_, (b, _))| !b.judgement.is_empty())
+                    .map(|(repo, (b, _))| (repo, b.judgement))
+                    .collect()
+            })
+            .unwrap_or_default();
         let ask = ObserveIn {
             now_ms: input.now_ms,
+            judgements,
             tracked: input
                 .carried
                 .repos

@@ -258,7 +258,9 @@ pub trait Git {
         git_email: &str,
     ) -> rebase_stale::merge_into::Outcome;
     /// Moves `refs/heads/spira/<id>` from `from` to `to` by compare-and-swap, once no live,
-    /// dirty or foreign worktree holds it.
+    /// dirty or foreign worktree holds it. A worktree holding only `old_tip` (empty: none
+    /// recorded) is reset to `to`, the tip kept at `refs/spira/superseded/<id>`.
+    #[allow(clippy::too_many_arguments)]
     fn move_branch(
         &self,
         repo: &Path,
@@ -266,8 +268,15 @@ pub trait Git {
         id: &str,
         from: &str,
         to: &str,
+        old_tip: &str,
         status: &dyn Fn(&str) -> rebase_stale::seam::BeadStatus,
     ) -> Result<(), String>;
+    /// Deletes `refs/spira/superseded/<id>` of every item whose row is terminal; the ids deleted.
+    fn prune_superseded(
+        &self,
+        repo: &Path,
+        status: &dyn Fn(&str) -> rebase_stale::seam::BeadStatus,
+    ) -> Vec<String>;
     /// `status --porcelain` is empty.
     fn is_clean(&self, wt: &Path) -> bool;
 }

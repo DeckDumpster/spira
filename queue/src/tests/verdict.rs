@@ -4344,6 +4344,53 @@ fn the_worktree_of_a_member_the_judgement_moved_is_brought_to_the_branch_head() 
     );
 }
 
+#[test_id(tz3v6qa)]
+#[test]
+fn a_kept_member_worktree_is_named_with_its_condition_and_the_member_is_still_requeued_at_the_head()
+{
+    let t = T::new(LandMode::Queue);
+    judged_batch(&t, "sp-a:ta", "DONE");
+    t.git.set("refs/heads/spira/sp-a", "fixa");
+    *t.git.move_fail.borrow_mut() =
+        Some("held: spira/sp-a is Dirty; not reset to fixa: it has untracked files".into());
+    t.forge.status.borrow_mut().push(Some(RED_LINES.into()));
+    assert_eq!(t.run(&["verdict", "spira"]), 0, "{}", t.err());
+    assert!(
+        t.err().contains("sp-a's worktree is not at fixa") && t.err().contains("untracked files"),
+        "{}",
+        t.err()
+    );
+    assert!(t.lc.has("submit_only sp-a fixa"));
+    assert!(
+        t.out().contains("sp-a requeued SUBMITTED at fixa"),
+        "{}",
+        t.out()
+    );
+    assert_eq!(
+        *t.git.moved_past.borrow(),
+        [("sp-a".to_string(), "ta".to_string())],
+        "the move is given the tip the batch recorded"
+    );
+}
+
+#[test_id(tk2h8ye)]
+#[test]
+fn a_judged_pass_deletes_the_superseded_ref_of_a_terminal_item_and_keeps_a_live_ones() {
+    let t = T::new(LandMode::Queue);
+    judged_batch(&t, "sp-a:ta", "DONE");
+    t.git.set("refs/heads/spira/sp-a", "fixa");
+    t.git
+        .superseded
+        .borrow_mut()
+        .extend(["sp-a".to_string(), "sp-z".to_string()]);
+    t.lc.bead_rows
+        .borrow_mut()
+        .insert("sp-z".into(), ("LANDED".into(), "1".into()));
+    t.forge.status.borrow_mut().push(Some(RED_LINES.into()));
+    assert_eq!(t.run(&["verdict", "spira"]), 0, "{}", t.err());
+    assert_eq!(*t.git.superseded.borrow(), ["sp-a"]);
+}
+
 #[test_id(tb8c2fn)]
 #[test]
 fn a_member_spira_lc_refuses_keeps_the_record_so_the_next_pass_settles_it() {

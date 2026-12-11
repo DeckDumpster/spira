@@ -72,6 +72,10 @@ struct FGit {
     resolve_fail: RefCell<BTreeMap<String, Vec<rebase_stale::resolve::ConflictFile>>>,
     /// Why a branch move is refused, when it is.
     move_fail: RefCell<Option<String>>,
+    /// The items whose `refs/spira/superseded/<id>` the repository holds.
+    superseded: RefCell<Vec<String>>,
+    /// The old tip each branch move was given, by item.
+    moved_past: RefCell<Vec<(String, String)>>,
     /// Tips whose rebase onto the round's head conflicts, with the paths it names.
     rebase_fail: RefCell<BTreeMap<String, Vec<String>>>,
     /// Tips that conflict with the base, with the paths the merge names.
@@ -461,8 +465,12 @@ impl Git for FGit {
         id: &str,
         from: &str,
         to: &str,
+        old_tip: &str,
         _: &dyn Fn(&str) -> rebase_stale::seam::BeadStatus,
     ) -> Result<(), String> {
+        self.moved_past
+            .borrow_mut()
+            .push((id.to_string(), old_tip.to_string()));
         self.calls
             .borrow_mut()
             .push(format!("move-branch {id} {from} {to}"));
@@ -470,6 +478,18 @@ impl Git for FGit {
             Some(why) => Err(why),
             None => Ok(()),
         }
+    }
+    fn prune_superseded(
+        &self,
+        _: &Path,
+        status: &dyn Fn(&str) -> rebase_stale::seam::BeadStatus,
+    ) -> Vec<String> {
+        let mut kept = self.superseded.borrow_mut();
+        let (gone, left): (Vec<String>, Vec<String>) = kept.drain(..).partition(|id| {
+            matches!(status(id), rebase_stale::seam::BeadStatus::Known(s) if spira_store::lc_state::is_terminal(&s))
+        });
+        *kept = left;
+        gone
     }
     fn is_clean(&self, _: &Path) -> bool {
         true
