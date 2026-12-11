@@ -109,3 +109,109 @@ fn a_real_adapter_that_overruns_its_deadline_is_killed_and_refused() {
 
     assert!(e.contains("overran its deadline"), "{e}");
 }
+
+fn ready(h: &Host, program: &Path, secs: f64) -> Result<(), String> {
+    let units = vec!["web.service".to_string()];
+    let releases = h.dir.join("rel");
+    let request = deploy::ReadyRequest {
+        sha: SHA,
+        release: &releases.join(SHA),
+        instance: "prod",
+        units: &units,
+    };
+    let adapter = RealAdapter::default();
+    match deploy::ready(
+        &adapter,
+        program,
+        &request,
+        std::time::Duration::from_secs_f64(secs),
+    ) {
+        release::machine::Ready::Yes => Ok(()),
+        release::machine::Ready::No(why) => Err(why),
+    }
+}
+
+#[test_id(tsrgmjt)]
+#[test]
+fn a_real_probe_is_asked_ready_with_the_request_on_stdin_and_exit_zero_is_ready() {
+    let h = Host::new();
+    let program = h.adapter(&format!(
+        "[ \"$1\" = ready ] || exit 3\ncat > \"{}/asked.json\"",
+        h.dir.display()
+    ));
+
+    ready(&h, &program, 10.0).unwrap();
+
+    let asked: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(h.dir.join("asked.json")).unwrap()).unwrap();
+    assert_eq!(asked["sha"], SHA);
+    assert_eq!(asked["instance"], "prod");
+    assert_eq!(asked["units"], serde_json::json!(["web.service"]));
+    assert_eq!(
+        asked["release"],
+        h.dir.join("rel").join(SHA).display().to_string()
+    );
+}
+
+#[test_id(t8kz8y1)]
+#[test]
+fn a_real_probe_that_exits_non_zero_is_not_ready_and_the_reason_is_its_last_stderr_line() {
+    let h = Host::new();
+    let program = h.adapter(
+        "echo 'TOKEN=hunter2'\necho 'warming up' >&2\necho 'db refused the login' >&2\nexit 9",
+    );
+
+    let why = ready(&h, &program, 10.0).unwrap_err();
+
+    assert_eq!(why, "db refused the login");
+}
+
+#[test_id(tuxnbqj)]
+#[test]
+fn a_probe_that_cannot_be_run_is_not_ready_and_says_so() {
+    let h = Host::new();
+
+    let why = ready(&h, &h.dir.join("missing"), 10.0).unwrap_err();
+
+    assert!(why.contains("missing"), "{why}");
+}
+
+#[test_id(thlc5y7)]
+#[test]
+fn a_probe_that_overruns_is_stopped_with_what_it_started_and_is_not_ready() {
+    let h = Host::new();
+    let pidfile = h.dir.join("child.pid");
+    let program = h.adapter(&format!(
+        "sleep 300 >/dev/null 2>&1 &\necho $! > \"{}\"\nwait",
+        pidfile.display()
+    ));
+
+    // clock-safe: the deadline is the behaviour under test; the probe never answers.
+    let why = ready(&h, &program, 0.5).unwrap_err();
+
+    assert!(why.contains("overran its deadline"), "{why}");
+    let child: libc::pid_t = std::fs::read_to_string(&pidfile)
+        .unwrap()
+        .trim()
+        .parse()
+        .unwrap();
+    assert!(exited(child), "the probe's child {child} is still running");
+}
+
+/// Whether `pid` has exited: a pidfd turns readable at its exit, and a process already reaped
+/// cannot be opened.
+fn exited(pid: libc::pid_t) -> bool {
+    let fd = unsafe { libc::syscall(libc::SYS_pidfd_open, pid, 0) };
+    if fd < 0 {
+        return true;
+    }
+    let mut p = libc::pollfd {
+        fd: fd as i32,
+        events: libc::POLLIN,
+        revents: 0,
+    };
+    // clock-safe: the pidfd is the signal; the cap only bounds a child that was never killed.
+    let readable = unsafe { libc::poll(&mut p, 1, 10_000) } == 1;
+    unsafe { libc::close(fd as i32) };
+    readable
+}

@@ -267,6 +267,37 @@ state and units that were added are stopped and removed. What could not be resto
 emptied, the next activation or rollback removes the recorded files the built-in renderer does not manage,
 and its undo puts them back.
 
+#### Readiness
+
+With an adapter named, `<adapter> ready` judges a release once the built-in checks pass. It gets one JSON
+object on stdin:
+
+```json
+{"sha": "<sha>", "release": "<releases>/<sha>", "instance": "prod", "units": ["web.service"]}
+```
+
+`units` are the units of the plan. Exit 0 is ready; any other exit is not ready and its reason is the last
+line it wrote to stderr. The probe does its own waiting: it is started once per judgement and never run
+again on a clock. `SPIRA_DEPLOY_READY_SECS` (`spira.deploy_ready_secs`, default 120, above zero) is its
+deadline; a probe that overruns is stopped with everything it started and is not ready, as is one that
+cannot be run. An unreadable deadline refuses the activation before anything changes.
+
+The probe runs before the activation is recorded or announced, while `release activating` still names it.
+Not ready undoes the activation as any failed check does. After an undo that restarted units, the restored
+release's units are checked up and the probe is asked about it. The error of `release activate` then states
+why the new release failed and whether the restored one is ready, or that there was no previous release; a
+restored release that is not ready is reported and nothing further is switched. `release rollback` asks the
+probe about its target after the switch; not ready is a non-zero exit and the target stays current.
+
+The record keeps both outcomes as fields of the event, which `release status --json` prints:
+
+| event | field | value |
+| --- | --- | --- |
+| `activated`, `rolled_back` | `ready` | `{"ready": true}` or `{"ready": false, "reason": "..."}`; absent when the probe was not asked of this release |
+| `rolled_back` | `previous` | `{"sha": "<sha>", "ready": true}`, the same with `"ready": false` and a `reason`, or `{"sha": null}` when there was no previous release; absent when the undo restarted nothing |
+
+Records written before these fields load without them.
+
 ### Rollback, status and prune
 
 `rollback` needs at least two entries in `history` and requires `current` to equal the top one. It prepares
