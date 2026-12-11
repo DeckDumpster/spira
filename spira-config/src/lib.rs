@@ -284,20 +284,30 @@ pub fn load_with_warnings(path: &Path) -> Result<(SpiraToml, Vec<String>), Strin
     load_layered(&path.to_string_lossy())
 }
 
-/// [`load_with_warnings`] plus [`require_file_strict`], over the config in force, layers and all.
+/// [`load_with_warnings`] plus [`file_strict_refusals`], over the config in force, layers and all.
 pub fn load_strict(path: &Path) -> Result<(SpiraToml, Vec<String>), String> {
     let (doc, warnings) = load_with_warnings(path)?;
-    require_file_strict(path, &doc)?;
+    let refusals = file_strict_refusals(path, &doc);
+    if !refusals.is_empty() {
+        return Err(refusals.join("; "));
+    }
     Ok((doc, warnings))
 }
 
-/// The strict rules for a loaded config: [`require_id_prefix`] and the persona roster rules,
-/// the latter judged on the layers merged, so a model in one layer satisfies a roster in another.
-pub fn require_file_strict(path: &Path, doc: &SpiraToml) -> Result<(), String> {
-    require_id_prefix(doc)?;
-    let root = toml::Value::Table(merge_layers(&path.to_string_lossy())?);
-    require_roster_covers_partitions(&root)?;
-    require_roster_declares_models(&root)
+/// Every strict refusal of a loaded config, one per rule: [`require_id_prefix`] and the persona
+/// roster rules, the latter judged on the layers merged, so a model in one layer satisfies a
+/// roster in another.
+pub fn file_strict_refusals(path: &Path, doc: &SpiraToml) -> Vec<String> {
+    let mut refusals: Vec<String> = require_id_prefix(doc).err().into_iter().collect();
+    match merge_layers(&path.to_string_lossy()) {
+        Ok(root) => {
+            let root = toml::Value::Table(root);
+            refusals.extend(require_roster_covers_partitions(&root).err());
+            refusals.extend(require_roster_declares_models(&root).err());
+        }
+        Err(e) => refusals.push(e),
+    }
+    refusals
 }
 
 static DOCUMENTS_VALIDATED: AtomicUsize = AtomicUsize::new(0);

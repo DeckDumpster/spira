@@ -1277,3 +1277,18 @@ fn a_model_in_the_override_layer_satisfies_a_roster_in_the_base() {
     let e = load_strict(std::path::Path::new(&base)).unwrap_err();
     assert!(e.contains("persona.warden.model"), "{e}");
 }
+
+#[test_id(tc6v1ha)]
+#[test]
+fn the_file_refusals_name_a_missing_id_prefix_and_a_missing_model_together() {
+    let d = testkit::TempDir::new("spira-config-roster-both");
+    let p = layer(d.path(), "a.toml", "[spira]\nrunes = [\"warden\"]\n");
+    let path = std::path::Path::new(&p);
+    let (doc, _) = load_with_warnings(path).unwrap();
+    let lines = file_strict_refusals(path, &doc);
+    assert!(lines.iter().any(|l| l.contains("id_prefix")), "{lines:?}");
+    assert!(
+        lines.iter().any(|l| l.contains("persona.warden.model")),
+        "{lines:?}"
+    );
+}

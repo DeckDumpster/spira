@@ -273,17 +273,17 @@ fn cmd_validate(file: Option<&str>) -> ExitCode {
     }
     // STRICT: the config in force must name its id prefix (sp-k6m1m). doctor and the
     // release's pre-activate run this, so a release is never activated over one without it.
-    let strict = match &stdin {
-        Some(text) => validate_strict(text).map(drop),
+    let strict: Vec<String> = match &stdin {
+        Some(text) => validate_strict(text).err().into_iter().collect(),
         None => match file.map(PathBuf::from).map_or_else(named_config, Ok) {
-            Ok(path) => spira_config::require_file_strict(&path, &doc),
-            Err(e) => Err(e),
+            Ok(path) => spira_config::file_strict_refusals(&path, &doc),
+            Err(e) => vec![e],
         },
     };
     let missing = spira_config::registry::for_process()
         .and_then(|r| undeclared_refusals(&doc, &r.keys))
         .unwrap_or_else(|e| vec![e]);
-    let errors: Vec<String> = strict.err().into_iter().chain(missing).collect();
+    let errors: Vec<String> = strict.into_iter().chain(missing).collect();
     if errors.is_empty() {
         println!("ok");
         return ExitCode::SUCCESS;
