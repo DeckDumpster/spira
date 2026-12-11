@@ -66,6 +66,7 @@ pub fn wire(
         unrostered_judged: c.unrostered_judged,
         snooze_end_s,
         diagnosis_lapse_s,
+        pause_end_s: c.pause_end,
     }
 }
 
