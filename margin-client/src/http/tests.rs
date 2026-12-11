@@ -52,6 +52,7 @@ fn client(dir: &TempDir, base: &str) -> HttpMargin {
         base: base.to_string(),
         token_file: file.to_str().unwrap().to_string(),
         timeout: Duration::from_secs(CALL_SECS),
+        held: Default::default(),
     }
 }
 
@@ -500,6 +501,7 @@ fn a_changes_request_carries_the_after_the_clamped_wait_and_a_deadline_of_call_p
         base: "http://reader:1".into(),
         token_file: token.to_str().unwrap().into(),
         timeout: Duration::from_secs(5),
+        held: Default::default(),
     };
     let req = reader.changes_request(3, 7).unwrap();
     assert_eq!(
@@ -548,4 +550,91 @@ fn a_changes_request_that_got_no_answer_is_said_with_the_token_redacted() {
         "{said}"
     );
     assert!(said.contains("<token>") && !said.contains(TOKEN), "{said}");
+}
+
+/// Answers each request with the next status in `statuses` (a `{}` body) and hands back the bearer each carried.
+fn serve_statuses(statuses: Vec<u16>) -> (String, std::thread::JoinHandle<Vec<String>>) {
+    let l = TcpListener::bind("127.0.0.1:0").unwrap();
+    let base = format!("http://{}", l.local_addr().unwrap());
+    let h = std::thread::spawn(move || {
+        let mut bearers = Vec::new();
+        for status in statuses {
+            let (mut s, _) = l.accept().unwrap();
+            let raw = read_request(&mut s);
+            let bearer = raw
+                .lines()
+                .find_map(|l| l.strip_prefix("authorization: Bearer "))
+                .or_else(|| {
+                    raw.lines()
+                        .find_map(|l| l.strip_prefix("Authorization: Bearer "))
+                })
+                .unwrap_or("")
+                .to_string();
+            bearers.push(bearer);
+            write!(s, "HTTP/1.1 {status} X\r\nContent-Type: application/json\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{{}}").unwrap();
+        }
+        bearers
+    });
+    (base, h)
+}
+
+#[test_id(tgk7q2a)]
+#[test]
+fn the_token_file_is_read_once_and_later_calls_and_change_requests_carry_the_held_token() {
+    let dir = TempDir::new("margin-held");
+    let (base, h) = serve_statuses(vec![200, 200, 200]);
+    let m = client(&dir, &base);
+    m.close("c1").unwrap();
+    std::fs::remove_file(&m.token_file).unwrap();
+    m.close("c1").unwrap();
+    m.close("c1").unwrap();
+    assert_eq!(m.changes_request(1, 0).unwrap().token, TOKEN);
+    assert_eq!(m.clone().changes_request(1, 0).unwrap().token, TOKEN);
+    assert_eq!(h.join().unwrap(), [TOKEN; 3]);
+}
+
+#[test_id(tq5d1nz)]
+#[test]
+fn a_rotated_token_file_takes_effect_on_the_use_after_the_first_refusal() {
+    let dir = TempDir::new("margin-rotate-after-refusal");
+    let (base, h) = serve_statuses(vec![200, 401, 200]);
+    let m = client(&dir, &base);
+    m.close("c1").unwrap();
+    std::fs::write(&m.token_file, "rotated\n").unwrap();
+    assert!(m.close("c1").unwrap_err().contains("HTTP 401"));
+    m.close("c1").unwrap();
+    assert_eq!(h.join().unwrap(), [TOKEN, TOKEN, "rotated"]);
+}
+
+#[test_id(tf9w4hc)]
+#[test]
+fn a_refusal_reported_by_the_change_feed_drops_the_token_every_clone_holds() {
+    let dir = TempDir::new("margin-feed-refusal");
+    let m = client(&dir, "http://reader:1");
+    let clone = m.clone();
+    assert_eq!(m.changes_request(0, 0).unwrap().token, TOKEN);
+    std::fs::write(&m.token_file, "rotated").unwrap();
+    assert_eq!(clone.changes_request(0, 0).unwrap().token, TOKEN);
+    m.token_refused();
+    assert_eq!(clone.changes_request(0, 0).unwrap().token, "rotated");
+}
+
+#[test_id(tj2x6ub)]
+#[test]
+fn a_failed_read_is_not_held_so_the_next_use_reads_again() {
+    let dir = TempDir::new("margin-failed-read");
+    let file = dir.path().join("late");
+    let m = HttpMargin {
+        base: "http://reader:1".into(),
+        token_file: file.to_str().unwrap().into(),
+        timeout: Duration::from_secs(5),
+        held: Default::default(),
+    };
+    let e = m.changes_request(0, 0).err().unwrap();
+    assert!(
+        e.contains(TOKEN_FILE_KEY) && e.contains(file.to_str().unwrap()),
+        "{e}"
+    );
+    std::fs::write(&file, TOKEN).unwrap();
+    assert_eq!(m.changes_request(0, 0).unwrap().token, TOKEN);
 }

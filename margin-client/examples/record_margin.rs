@@ -116,6 +116,7 @@ fn main() -> Result<(), String> {
         base: local,
         token_file,
         timeout: Duration::from_secs(5),
+        held: Default::default(),
     };
     scenario::run(&reader)?;
     let tape = log.lock().unwrap();

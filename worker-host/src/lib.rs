@@ -11,6 +11,7 @@ pub mod asks_verify;
 pub mod attempts;
 pub mod backup_age;
 pub mod bead_sweep;
+pub mod broker_exec;
 pub mod claim_fact;
 pub mod content_close;
 pub mod design_pages;
@@ -33,6 +34,7 @@ pub mod sentinel_call;
 pub mod store_unit;
 pub mod triggers;
 pub mod unit_usage;
+pub mod watch_mend;
 pub mod writer_grants;
 
 use std::io::{BufRead, Write};

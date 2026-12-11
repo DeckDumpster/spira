@@ -41,7 +41,7 @@ None. The token file is read, never written. The example program `record_margin`
 
 ## How it works
 
-Each call reads the token file afresh, so a rotated token takes effect on the next call without a restart.
+The token file is read at the first call and the token is held in memory, shared by every clone of the client; no later call or change-feed request reads the file. A refusal (HTTP 401 or 403), whether seen by a call or reported through `token_refused` by the change feed, drops the held token, and so does a failed read: the next use reads the file again, so a rotated token takes effect without a restart. The client never resends a refused call itself.
 The token goes in an `Authorization: Bearer` header and never appears on a command line or in output: a
 transport error message has the token replaced by `<token>` before it is returned.
 

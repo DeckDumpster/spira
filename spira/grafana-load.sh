@@ -9,7 +9,7 @@
 # ones stack.env gives the live unit, and the mounts are the live unit's, read-only, in a
 # throwaway container of the backend SPIRA_CONTAINER_BACKEND names (podman's default store, never the
 # metrics store, or the rootless Docker daemon at SPIRA_DOCKER_HOST). The container has no network and no pull: the
-# image is the host's, the plugin is the live unit's installed copy. Grafana's verdict is
+# image is the host's, the plugin is the live unit's installed copy, or absent (said on stderr) where the host keeps none, as in a round. Grafana's verdict is
 # read by `gate grafana-log`: any level=error line from the provisioners fails, printed verbatim.
 # A cause outside the tree (backend, image, plugin, Grafana not starting without a refusal) prints
 # `grafana-load: could not run: <cause>` and exits 75, which the gate records as no verdict.
@@ -84,7 +84,7 @@ timeout "$LIMIT" "${CTR[@]}" run -d --name "$name" --user 0:0 --network none --p
     -e GF_ANALYTICS_REPORTING_ENABLED=false -e GF_ANALYTICS_CHECK_FOR_UPDATES=false -e GF_ANALYTICS_CHECK_FOR_PLUGIN_UPDATES=false \
     -e GF_USERS_ALLOW_SIGN_UP=false -e GF_AUTH_ANONYMOUS_ENABLED=false \
     -e SPIRA_PAGE_URL=http://127.0.0.1:9/unconfigured \
-    -v "$plugins:/var/lib/grafana/plugins:ro" -v "$prov:/etc/grafana/provisioning:ro" -v "$dash:/var/lib/grafana-dashboards:ro" \
+    ${plugins:+-v "$plugins:/var/lib/grafana/plugins:ro"} -v "$prov:/etc/grafana/provisioning:ro" -v "$dash:/var/lib/grafana-dashboards:ro" \
     "$GRAFANA_IMAGE" >/dev/null || { echo "grafana-load: could not run: $CTR_BACKEND could not start $GRAFANA_IMAGE" >&2; exit 75; }
 
 verdict=3 deadline=$((SECONDS + LIMIT))

@@ -6,6 +6,7 @@
 //! derives is captured ONCE at startup, so every check reads a consistent snapshot rather than re-sourcing per call.
 
 use crate::ports::{Placement, RootScan, RootWriter, StoreMeta, World};
+use spira_config::container_backend::Backend;
 use spira_config::fact_kind::FactKind;
 use std::collections::BTreeMap;
 use std::net::{TcpStream, ToSocketAddrs};
@@ -659,12 +660,22 @@ impl World for Real {
     }
 
     fn placement_roots(&self) -> Vec<(String, Option<PathBuf>)> {
-        let mut roots = podman_placement_roots(|field| self.podman_store_path(field));
+        let mut roots = match Backend::declared() {
+            Ok(Backend::Podman) => podman_placement_roots(|field| self.podman_store_path(field)),
+            Ok(Backend::Docker { endpoint }) => {
+                vec![("docker root dir".into(), self.docker_root_dir(&endpoint))]
+            }
+            Err(_) => Vec::new(),
+        };
         roots.extend(placement_roots_from(
             |k| spira_config::process::cfg(k).ok(),
             spira_config::build_dir::configured_bases(),
         ));
         roots
+    }
+
+    fn container_backend_refusal(&self) -> Option<String> {
+        Backend::declared().err()
     }
 
     fn placement_of(&self, p: &Path) -> Placement {
@@ -912,6 +923,35 @@ impl Real {
         let bin = self.which("podman")?;
         let mut cmd = spira_config::bounded::bounded(bin);
         cmd.args(["info", "--format", &format!("{{{{.Store.{field}}}}}")])
+            .stdin(Stdio::null())
+            .stderr(Stdio::null());
+        let o = cmd.output().ok().filter(|o| o.status.success())?;
+        let v = String::from_utf8_lossy(&o.stdout).trim().to_string();
+        (!v.is_empty()).then(|| PathBuf::from(v))
+    }
+}
+
+/// Variables through which the Docker client would pick a daemon other than the declared one.
+const DOCKER_CLIENT_VARS: [&str; 6] = [
+    "DOCKER_HOST",
+    "DOCKER_CONTEXT",
+    "DOCKER_CERT_PATH",
+    "DOCKER_TLS_VERIFY",
+    "DOCKER_TLS",
+    "DOCKER_API_VERSION",
+];
+
+impl Real {
+    fn docker_root_dir(&self, endpoint: &str) -> Option<PathBuf> {
+        let bin = self.which("docker")?;
+        let mut cmd = spira_config::bounded::bounded(bin);
+        cmd.env_clear()
+            .envs(
+                self.env
+                    .iter()
+                    .filter(|(k, _)| !DOCKER_CLIENT_VARS.contains(&k.as_str())),
+            )
+            .args(["-H", endpoint, "info", "--format", "{{.DockerRootDir}}"])
             .stdin(Stdio::null())
             .stderr(Stdio::null());
         let o = cmd.output().ok().filter(|o| o.status.success())?;

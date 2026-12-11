@@ -109,6 +109,15 @@ fn main() {
         std::process::exit(rc);
     }
     let mut home = None;
+    if argv.first().map(String::as_str) == Some("test-review") {
+        match default_home() {
+            Ok(h) => std::process::exit(gate::test_review::main(&argv[1..], &h)),
+            Err(e) => {
+                eprintln!("gate test-review: {e}");
+                std::process::exit(2);
+            }
+        }
+    }
     if argv.first().map(String::as_str) == Some("--home") {
         if argv.len() < 2 {
             eprintln!("gate: --home needs a directory");

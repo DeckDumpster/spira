@@ -88,6 +88,7 @@ struct Rig {
     tree: PathBuf,
     endpoint: String,
     env: Vec<(String, String)>,
+    system_path: String,
 }
 
 fn write(path: impl AsRef<Path>, text: &str) {
@@ -100,6 +101,10 @@ const COMMIT: [&str; 4] = ["-c", "user.name=t", "-c", "user.email=t@example.com"
 
 impl Rig {
     fn new(backend: Backend) -> Rig {
+        Rig::with_metrics_data(backend, true)
+    }
+
+    fn with_metrics_data(backend: Backend, set: bool) -> Rig {
         let dir = TempDir::new("container-fences");
         let endpoint = format!("unix://{}/rootless.sock", dir.display());
         let (name, host) = match backend {
@@ -113,7 +118,11 @@ impl Rig {
                 ("SPIRA_DOCKER_HOST", host),
                 (
                     "SPIRA_METRICS_DATA",
-                    &dir.join("metrics-data").display().to_string(),
+                    &if set {
+                        dir.join("metrics-data").display().to_string()
+                    } else {
+                        String::new()
+                    },
                 ),
                 (
                     "SPIRA_PREFLIGHT_CACHE_ROOT",
@@ -194,6 +203,7 @@ impl Rig {
             tree,
             endpoint,
             env: vec![],
+            system_path: sys_path(),
             dir,
         }
     }
@@ -231,6 +241,30 @@ impl Rig {
         self.env.push((k.into(), v.into()));
     }
 
+    fn system_bin(&self) -> PathBuf {
+        let bin = self.dir.join("sysbin");
+        if bin.exists() {
+            return bin;
+        }
+        std::fs::create_dir_all(&bin).unwrap();
+        for d in self.system_path.split(':') {
+            let Ok(entries) = std::fs::read_dir(d) else {
+                continue;
+            };
+            for e in entries.flatten() {
+                let name = e.file_name();
+                if name == "docker"
+                    || name == "podman"
+                    || bin.join(&name).symlink_metadata().is_ok()
+                {
+                    continue;
+                }
+                let _ = std::os::unix::fs::symlink(e.path(), bin.join(&name));
+            }
+        }
+        bin
+    }
+
     fn command(&self, script: &str, args: &[&str]) -> Command {
         let mut c = Command::new("bash");
         c.arg(spira().join(script))
@@ -238,7 +272,11 @@ impl Rig {
             .env_clear()
             .env(
                 "PATH",
-                format!("{}:{}", self.dir.join("bin").display(), sys_path()),
+                format!(
+                    "{}:{}",
+                    self.dir.join("bin").display(),
+                    self.system_bin().display()
+                ),
             )
             .env("HOME", &*self.dir)
             .env("TMPDIR", &*self.dir)
@@ -440,6 +478,38 @@ fn grafana_load_with_a_health_endpoint_that_is_down_could_not_run() {
 }
 
 // covers: UC-safety-fences-36
+#[test_id(t2rq0hi)]
+#[test]
+fn a_host_with_no_installed_plugin_copy_still_gives_a_verdict_and_mounts_no_plugin() {
+    for fence in ["grafana", "metrics"] {
+        let rig = Rig::with_metrics_data(Backend::Podman, false);
+        write(rig.dir.join("logs"), PROVISIONED);
+        write(
+            rig.dir.join("run-out"),
+            "starting server at x\nstarted server at y\nEverything is ready\nHTTP Server Listen\n",
+        );
+        let (rc, out) = if fence == "grafana" {
+            rig.grafana(&["--force"])
+        } else {
+            rig.metrics(&["--force"])
+        };
+        assert_eq!(rc, 0, "{fence}: {out}");
+        assert!(
+            out.contains(
+                "no installed copy of the Grafana plugin victoriametrics-logs-datasource 0.33.1"
+            ),
+            "{fence}: {out}"
+        );
+        let calls = rig.calls();
+        assert!(calls.iter().any(|c| c.contains(" run ")), "{calls:?}");
+        assert!(
+            !calls.iter().any(|c| c.contains("lib/grafana/plugins")),
+            "{calls:?}"
+        );
+    }
+}
+
+// covers: UC-safety-fences-36
 #[test_id(tqkdaz9)]
 #[test]
 fn a_fence_whose_image_or_plugin_the_host_lacks_could_not_run_and_starts_nothing() {
@@ -626,6 +696,81 @@ fn a_rootful_daemon_and_a_missing_client_are_refused_and_podman_is_never_tried()
         out.contains("docker client is not runnable") && out.contains(&rig.endpoint),
         "{out}"
     );
+    assert!(rig.tripwire().is_empty());
+}
+
+fn decoy_system_path(rig: &mut Rig) {
+    let decoys = rig.dir.join("decoys");
+    std::fs::create_dir_all(&decoys).unwrap();
+    let log = rig.dir.join("decoy-log");
+    for n in ["docker", "podman"] {
+        testkit::write_exe(
+            decoys.join(n),
+            &format!(
+                "#!/bin/bash\necho \"$(basename \"$0\") $*\" >> '{}'\necho 'Cannot connect to the Docker daemon' >&2\nexit 1\n",
+                log.display()
+            ),
+        );
+    }
+    rig.system_path = format!("{}:{}", decoys.display(), sys_path());
+}
+
+fn decoy_log(rig: &Rig) -> String {
+    std::fs::read_to_string(rig.dir.join("decoy-log")).unwrap_or_default()
+}
+
+fn assert_decoy_is_resolved_by_the_unfiltered_path(rig: &Rig, client: &str) {
+    let o = Command::new("bash")
+        .args(["-c", &format!("{client} info")])
+        .env_clear()
+        .env(
+            "PATH",
+            format!("{}:{}", rig.dir.join("bin").display(), rig.system_path),
+        )
+        .output()
+        .unwrap();
+    assert_eq!(o.status.code(), Some(1));
+    assert!(
+        decoy_log(rig).contains(&format!("{client} info")),
+        "{client} decoy not resolved"
+    );
+    std::fs::remove_file(rig.dir.join("decoy-log")).unwrap();
+}
+
+// covers: UC-safety-fences-36
+#[test_id(tdk5r2n)]
+#[test]
+fn a_missing_docker_client_is_not_found_whatever_docker_the_system_path_holds() {
+    let mut rig = Rig::new(Backend::Docker);
+    decoy_system_path(&mut rig);
+    std::fs::remove_file(rig.dir.join("bin/docker")).unwrap();
+    assert_decoy_is_resolved_by_the_unfiltered_path(&rig, "docker");
+    let (rc, out) = rig.metrics(&["--force"]);
+    assert_eq!(rc, 75, "{out}");
+    assert!(
+        out.contains("docker client is not runnable") && out.contains(&rig.endpoint),
+        "{out}"
+    );
+    assert!(!out.contains("endpoint does not answer"), "{out}");
+    assert!(decoy_log(&rig).is_empty(), "{}", decoy_log(&rig));
+    assert!(rig.tripwire().is_empty());
+}
+
+// covers: UC-safety-fences-36
+#[test_id(tp7c3wq)]
+#[test]
+fn a_missing_podman_client_is_not_found_whatever_podman_the_system_path_holds() {
+    let mut rig = Rig::new(Backend::Podman);
+    decoy_system_path(&mut rig);
+    std::fs::remove_file(rig.dir.join("bin/podman")).unwrap();
+    assert_decoy_is_resolved_by_the_unfiltered_path(&rig, "podman");
+    let (rc, out) = rig.metrics(&["--force"]);
+    assert_eq!(rc, 75, "{out}");
+    assert!(
+        out.contains("container backend podman: podman is not on PATH"),
+        "{out}"
+    );
+    assert!(decoy_log(&rig).is_empty(), "{}", decoy_log(&rig));
     assert!(rig.tripwire().is_empty());
 }
 

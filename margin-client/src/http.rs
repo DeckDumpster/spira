@@ -1,4 +1,4 @@
-//! `HttpMargin`: the reader over HTTP with a bearer token read from a file at each use.
+//! `HttpMargin`: the reader over HTTP with a bearer token read from a file at first use and after a refusal.
 
 use crate::{
     Anchor, Changes, Collection, CollectionInfo, Comment, CommentRef, Doc, DocRef, Margin, Source,
@@ -8,10 +8,21 @@ use serde::de::DeserializeOwned;
 use serde::Deserialize;
 use serde_json::{json, Value};
 use std::collections::HashMap;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 pub const CALL_SECS: u64 = 5;
 const API: &str = "/api"; // not a path: the reader's route prefix
+
+/// The token held in memory, shared by every clone of one client.
+#[derive(Clone, Default)]
+pub struct HeldToken(Arc<Mutex<Option<String>>>);
+
+impl std::fmt::Debug for HeldToken {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("HeldToken")
+    }
+}
 
 #[derive(Clone, Debug)]
 pub struct HttpMargin {
@@ -19,6 +30,7 @@ pub struct HttpMargin {
     pub token_file: String,
     /// What a request/response call waits for the reader's answer.
     pub timeout: Duration,
+    pub held: HeldToken,
 }
 
 impl HttpMargin {
@@ -37,10 +49,26 @@ impl HttpMargin {
             base: get(URL_KEY)?.trim_end_matches('/').to_string(),
             token_file: get(TOKEN_FILE_KEY)?,
             timeout: Duration::from_secs(CALL_SECS),
+            held: HeldToken::default(),
         })
     }
 
+    /// Says the reader refused the token: the next use reads the file again.
+    pub fn token_refused(&self) {
+        *self.held.0.lock().unwrap_or_else(|e| e.into_inner()) = None;
+    }
+
     fn token(&self) -> Result<String, String> {
+        let mut held = self.held.0.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(t) = held.as_ref() {
+            return Ok(t.clone());
+        }
+        let t = self.read_token_file()?;
+        *held = Some(t.clone());
+        Ok(t)
+    }
+
+    fn read_token_file(&self) -> Result<String, String> {
         let text = std::fs::read_to_string(&self.token_file)
             .map_err(|e| format!("{TOKEN_FILE_KEY}: cannot read {}: {e}", self.token_file))?;
         let t = text.trim();
@@ -81,6 +109,9 @@ impl HttpMargin {
         match sent {
             Ok(r) => r.into_string().map_err(|e| e.to_string()).and_then(|t| serde_json::from_str::<T>(&t).map_err(|e| e.to_string())).map_err(|e| format!("the reader at {} answered {method} {route} with a reply that is not the expected JSON: {e}", self.base)),
             Err(ureq::Error::Status(code, r)) => {
+                if matches!(code, 401 | 403) {
+                    self.token_refused();
+                }
                 let said = r.into_string().unwrap_or_default();
                 Err(format!("the reader at {} refused {method} {}: HTTP {code}: {}", self.base, route.split('?').next().unwrap_or(route), said.trim().chars().take(300).collect::<String>()))
             }
@@ -401,7 +432,7 @@ impl ChangesRequest {
 }
 
 impl HttpMargin {
-    /// The request for the changes after `after`, held up to `hold_secs`; reads the token file.
+    /// The request for the changes after `after`, held up to `hold_secs`.
     pub fn changes_request(&self, after: u64, hold_secs: u64) -> Result<ChangesRequest, String> {
         let wait = hold_secs.min(MAX_WAIT_SECS);
         Ok(ChangesRequest {

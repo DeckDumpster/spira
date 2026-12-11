@@ -440,7 +440,6 @@ pub(crate) fn other_task_ran_after(said: &Said, from: usize) -> bool {
     said[from..]
         .iter()
         .any(|(n, _, _)| n == runtime::heartbeat::PING)
-
 }
 
 /// The service's effects over the program, started on its first request or never.
@@ -584,4 +583,20 @@ fn the_notes_the_queue_step_and_publish_ask_are_mailed_by_the_running_program_an
         let why = ask(&down, name, "{}").unwrap_err();
         assert!(why.contains(WORKER), "{name}: {why}");
     }
+}
+
+#[test_id(tu3wxxv)]
+#[test]
+fn the_refusals_filing_is_answered_by_the_running_program_and_fails_naming_it_when_it_is_not() {
+    let name = deciders::watch_refusals::FILE;
+    let answered = ask(&effects_over(&world(), true), name, "not a request").unwrap_err();
+    assert!(
+        answered.contains(name) && !answered.contains("not running"),
+        "{answered}"
+    );
+    let down = ask(&effects_over(&world(), false), name, "not a request").unwrap_err();
+    assert!(
+        down.contains(WORKER) && down.contains("not running"),
+        "{down}"
+    );
 }

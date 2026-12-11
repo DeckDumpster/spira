@@ -395,7 +395,7 @@ The machine-readable path:
     )
 }
 
-/// The craft of a fast test: the file the gate's test-time reviewer reads too.
+/// The craft of a fast test, carried in the builder's prompt.
 pub const TEST_SPEED: &str = include_str!("../../spira/runes/test-speed.md");
 
 /// The builder's whole system prompt: its rune with the three session substitutions and the

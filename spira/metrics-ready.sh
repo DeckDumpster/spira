@@ -8,8 +8,8 @@
 # other branch pays one git diff. Arguments and mounts are what the tree's launcher passes to podman
 # (captured through a stub), the text is the one it waits for, the image is stack.env's. Containers run on the
 # backend SPIRA_CONTAINER_BACKEND names, unpublished and on no network, and are removed on every exit. Nothing is
-# fetched: an image the store lacks, or a Grafana plugin the live unit has not installed, prints
-# `metrics-ready: could not run: <cause>` and exits 75, as does an unusable backend.
+# fetched: an image the store lacks, or a Grafana plugin the live unit installed at another version, prints
+# `metrics-ready: could not run: <cause>` and exits 75, as does an unusable backend. A host with no installed plugin copy starts Grafana without the plugin and says so.
 #
 # Not covered: that the service works after its ready text, and the launcher's published ports.
 
@@ -105,7 +105,7 @@ for part in "${PARTS[@]}"; do
     fi
     if [ "$part" = grafana ]; then
         plugins="$(. "$TREE/spira/metrics/stack.env" && ctr_grafana_plugin_dir metrics-ready "$VL_PLUGIN")" || { unrunnable=$((unrunnable + 1)); continue; }
-        args=(-v "$plugins:/var/lib/grafana/plugins:ro" "${args[@]}")
+        [ -z "$plugins" ] || args=(-v "$plugins:/var/lib/grafana/plugins:ro" "${args[@]}")
     fi
     found=0
     # waits-on: the container's output, line by line; capped by $LIMIT through timeout on the attached podman

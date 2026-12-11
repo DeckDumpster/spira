@@ -1,0 +1,3 @@
+[spira]
+test_review_model = "claude-opus-5-5"
+test_review_cutoff_secs = 90

@@ -127,7 +127,13 @@ pub fn classify(r: &Readings, th: &Thresholds) -> Vec<Firing> {
         }
     }
     if !r.world_halted && !r.world_draining {
-        for FactsRun { task, since, turns, why } in &r.facts_runs {
+        for FactsRun {
+            task,
+            since,
+            turns,
+            why,
+        } in &r.facts_runs
+        {
             if r.now - since > th.facts_secs {
                 let silent = age(r.now - since);
                 out.push(Firing {
@@ -522,7 +528,12 @@ mod tests {
     #[test]
     fn a_task_without_facts_past_the_threshold_fires_naming_the_task_age_turns_and_reason() {
         let f = facts_firings(vec![
-            run("batcher.local", 10_000 - 1_260, 42, "seq: store unavailable"),
+            run(
+                "batcher.local",
+                10_000 - 1_260,
+                42,
+                "seq: store unavailable",
+            ),
             run("other", 10_000 - 100, 3, "x"),
         ]);
         assert_eq!(
@@ -544,7 +555,10 @@ mod tests {
     #[test_id(t7cq2me)]
     #[test]
     fn a_facts_run_exactly_at_the_threshold_or_none_fires_nothing() {
-        assert_eq!(facts_firings(vec![run("t", 10_000 - TH.facts_secs, 5, "w")]), []);
+        assert_eq!(
+            facts_firings(vec![run("t", 10_000 - TH.facts_secs, 5, "w")]),
+            []
+        );
         assert_eq!(facts_firings(vec![]), []);
         let halted = Readings {
             now: 10_000,
@@ -573,7 +587,10 @@ mod tests {
             facts_runs(Some(&doc)),
             Some(vec![run("batcher.local", 8_000, 7, "seq: gone")])
         );
-        assert_eq!(facts_runs(Some(&serde_json::json!({"tasks":[]}))), Some(vec![]));
+        assert_eq!(
+            facts_runs(Some(&serde_json::json!({"tasks":[]}))),
+            Some(vec![])
+        );
         assert_eq!(facts_runs(None), None);
         assert_eq!(facts_runs(Some(&serde_json::json!({"x":1}))), None);
     }

@@ -1,10 +1,14 @@
 //! What `watch.mend` decides: from the store's mender-bounds answer (a declared read) and the
-//! scoped stops the observe reads, which breaches and stop findings to log, once each while they
-//! stand, and which stops to lift. A lift repeats each turn until the stop is gone; its line does not.
+//! scoped stops the observe reads from files, which breaches and stop findings to log, once each
+//! while they stand, and which stops to lift. Whether a stop's bead reached its state is read from
+//! the bead's history, one bead a turn, the cursor naming it. A lift repeats each turn until the
+//! stop is gone; its line does not.
 
 use std::collections::BTreeSet;
 
-use decider::{Arg, Ask, Decider, Decision, Effect, Event, Facts, Input, Outcome, Request, Values};
+use decider::{
+    Arg, Ask, Decider, Decision, Effect, Event, Facts, Input, Outcome, Request, Row, Values,
+};
 use serde::{Deserialize, Serialize};
 
 pub const NAME: &str = "watch.mend";
@@ -15,9 +19,17 @@ pub const OBSERVE: &str = "watch.mend.observe";
 pub const LOG_APPEND: &str = "watch.mend.log_append";
 pub const LIFT_STOP: &str = "watch.mend.lift_stop";
 pub const EFFECTS: &[&str] = &[OBSERVE, LOG_APPEND, LIFT_STOP];
+/// The least time between two ticks.
+pub const CADENCE_MS: u64 = 120_000;
+/// The topic of the scoped stops, overload holds and capacity pauses.
+pub const STOPS_TOPIC: &str = "stop/#";
 
 /// The store's `mend-watch --times` answer, as the decider declares the read.
 pub const MEND_WATCH: &str = "mend-watch";
+/// The history of the bead the cursor names, as the decider declares the read.
+pub const HISTORY: &str = "history";
+/// Stands for no bead in the history read while no stop's bead is being read.
+const NO_BEAD: &str = "none";
 
 pub const OBSERVE_DEADLINE_MS: u64 = 15_000;
 pub const ACT_DEADLINE_MS: u64 = 5_000;
@@ -46,11 +58,23 @@ pub struct Stop {
     pub reached: Result<bool, String>,
 }
 
+/// A scoped stop with a bead condition as the observe read it from the files: its condition, and
+/// why the condition cannot be read when it cannot. Whether the bead reached its state is not
+/// the observe's to say.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Standing {
+    pub repo: String,
+    pub bead: String,
+    pub state: String,
+    pub since: u64,
+    pub unreadable: Option<String>,
+}
+
 /// What the observe answers: each scoped stop with a bead condition.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
-pub struct Stops {
-    pub stops: Vec<Stop>,
+pub struct Standings {
+    pub stops: Vec<Standing>,
 }
 
 /// One turn's view: the store's breaches and times, and the stops.
@@ -67,12 +91,34 @@ pub struct Snapshot {
     pub stops: Vec<Stop>,
 }
 
-/// `seen := keys of this snapshot`, so a breach that clears and returns is announced again.
+/// The stops of a turn as they are read: those still to read the history of, and those read.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Pass {
+    pub standing: Vec<Standing>,
+    pub read: Vec<Stop>,
+}
+
+/// `seen := keys of this snapshot`, so a breach that clears and returns is announced again. The
+/// pass and the cursor are the turn's own and are not kept.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Carry {
     pub seeded: bool,
     pub seen: BTreeSet<String>,
+    pub pass: Option<Pass>,
+    /// The bead whose history the next turn is given.
+    pub cursor: String,
+}
+
+impl Default for Carry {
+    fn default() -> Self {
+        Carry {
+            seeded: false,
+            seen: BTreeSet::new(),
+            pass: None,
+            cursor: NO_BEAD.to_string(),
+        }
+    }
 }
 
 /// One breach of the mender bounds: its `seen` key and its log line.
@@ -170,6 +216,7 @@ pub fn decide(carry: &Carry, snap: &Snapshot, now_ms: u64) -> (Carry, Vec<Effect
         Carry {
             seeded: true,
             seen: found.into_iter().map(|(k, _, _)| k).collect(),
+            ..carry.clone()
         },
         acts,
     )
@@ -224,7 +271,7 @@ fn time_of(out: &str, prefix: &str) -> Option<u64> {
 }
 
 /// The turn's view from the store's answer and the observe's stops, at `now_ms`.
-pub fn snapshot(out: &str, stops: Stops, now_ms: u64) -> Snapshot {
+pub fn snapshot(out: &str, stops: Vec<Stop>, now_ms: u64) -> Snapshot {
     let now = now_ms / 1000;
     let (overdue, mends) = parse_breaches(out, now);
     Snapshot {
@@ -233,7 +280,7 @@ pub fn snapshot(out: &str, stops: Stops, now_ms: u64) -> Snapshot {
         next_age_out: time_of(out, NEXT_AGE_OUT),
         overdue,
         mends,
-        stops: stops.stops,
+        stops,
     }
 }
 
@@ -246,20 +293,91 @@ pub fn next_time(snap: &Snapshot) -> Option<u64> {
         .map(|s| s * 1000)
 }
 
-fn observed(
+/// The turn's decision from the store's answer and the stops read.
+fn judged(
     carry: &Carry,
-    body: &str,
     facts: Result<&Facts, &str>,
+    stops: Vec<Stop>,
     now_ms: u64,
-) -> Option<Decision<Carry>> {
-    let stops: Stops = serde_json::from_str(body).ok()?;
-    let out = facts.ok()?.read(MEND_WATCH).ok()?;
+) -> Decision<Carry> {
+    let kept = Carry {
+        pass: None,
+        cursor: NO_BEAD.to_string(),
+        ..carry.clone()
+    };
+    let Some(out) = facts.ok().and_then(|f| f.read(MEND_WATCH).ok()) else {
+        return Decision {
+            effects: vec![],
+            carry: kept,
+            next_wake_ms: None,
+        };
+    };
     let snap = snapshot(out, stops, now_ms);
-    let (next, effects) = decide(carry, &snap, now_ms);
-    Some(Decision {
+    let (next, effects) = decide(&kept, &snap, now_ms);
+    Decision {
         effects,
         carry: next,
         next_wake_ms: next_time(&snap),
+    }
+}
+
+/// The turn reading the next stop's history, or when none is left to read, judging: at once on the
+/// facts in hand, else on a turn of its own, whose facts name no bead's history.
+fn advance(
+    carry: &Carry,
+    mut pass: Pass,
+    facts: Result<&Facts, &str>,
+    now_ms: u64,
+    judge_now: bool,
+) -> Decision<Carry> {
+    while let Some(first) = pass.standing.first() {
+        let Some(why) = first.unreadable.clone() else {
+            break;
+        };
+        let first = pass.standing.remove(0);
+        pass.read.push(Stop {
+            repo: first.repo,
+            bead: first.bead,
+            state: first.state,
+            since: first.since,
+            reached: Err(why),
+        });
+    }
+    let cursor = match pass.standing.first() {
+        None if judge_now => return judged(carry, facts, pass.read, now_ms),
+        None => NO_BEAD.to_string(),
+        Some(next) => next.bead.clone(),
+    };
+    Decision {
+        effects: vec![Effect::CarryUnjournaled],
+        carry: Carry {
+            cursor,
+            pass: Some(pass),
+            ..carry.clone()
+        },
+        next_wake_ms: Some(now_ms),
+    }
+}
+
+/// Whether the history the store printed shows the bead entering the stop's state since it was set.
+fn entered(history: &str, state: &str, since: u64) -> Result<bool, String> {
+    serde_json::from_str::<Vec<serde_json::Value>>(history)
+        .map_err(|e| format!("cannot tell: history: {e}"))
+        .map(|rows| entered_state(&rows, state, since))
+}
+
+/// Whether lifecycle `history` rows show the bead entering `state` at or after `since`.
+pub fn entered_state(history: &[serde_json::Value], state: &str, since: u64) -> bool {
+    let num = |v: Option<&serde_json::Value>| {
+        v.and_then(|x| {
+            x.as_u64()
+                .or_else(|| x.as_str().and_then(|s| s.parse().ok()))
+        })
+    };
+    history.iter().any(|r| {
+        r.get("to_state").and_then(|v| v.as_str()) == Some(state)
+            && num(r.get("applied")).unwrap_or(0) == 1
+            && num(r.get("at")).is_some_and(|at| at >= since)
     })
 }
 
@@ -270,17 +388,60 @@ pub struct Decide {
 impl Default for Decide {
     fn default() -> Self {
         Decide {
-            asks: vec![Ask::read(
-                MEND_WATCH,
-                vec![Arg::text("mend-watch"), Arg::text("--times")],
-            )],
+            asks: vec![
+                Ask::read(
+                    MEND_WATCH,
+                    vec![Arg::text("mend-watch"), Arg::text("--times")],
+                ),
+                Ask::read(
+                    HISTORY,
+                    vec![
+                        Arg::text("history"),
+                        Arg::carried("/cursor", NO_BEAD), // not a path: a JSON pointer into the carry
+                        Arg::text("--machine"),
+                        Arg::text("bead"),
+                    ],
+                ),
+            ],
         }
+    }
+}
+
+impl Decide {
+    /// One turn of reading: the history of the stop at the front of the pass.
+    fn read(&self, input: &Input<'_, Carry, ()>, mut pass: Pass) -> Decision<Carry> {
+        let carry = input.carried;
+        if pass.standing.is_empty() {
+            return judged(carry, input.facts, pass.read, input.now_ms);
+        }
+        let first = pass.standing.remove(0);
+        let reached = input
+            .facts
+            .map_err(|why| format!("cannot tell: {why}"))
+            .and_then(|f| f.read(HISTORY).map_err(|why| format!("cannot tell: {why}")))
+            .and_then(|history| entered(history, &first.state, first.since));
+        pass.read.push(Stop {
+            repo: first.repo,
+            bead: first.bead,
+            state: first.state,
+            since: first.since,
+            reached,
+        });
+        advance(carry, pass, input.facts, input.now_ms, false)
     }
 }
 
 impl Decider for Decide {
     type State = Carry;
     type Config = ();
+
+    const ROWS: &'static [Row] = &[Row::Field("seeded"), Row::Field("seen")];
+
+    const TOPICS: &'static [&'static str] = &[STOPS_TOPIC];
+
+    fn min_gap_ms(_: &()) -> u64 {
+        CADENCE_MS
+    }
 
     fn configure(_: &Values) -> Result<(), String> {
         Ok(())
@@ -298,21 +459,34 @@ impl Decider for Decide {
             next_wake_ms: None,
         };
         match input.event {
-            Event::Woke => Decision {
-                effects: vec![Effect::Probe(Request {
-                    name: OBSERVE.into(),
-                    key: OBSERVE.into(),
-                    input: String::new(),
-                    deadline_ms: OBSERVE_DEADLINE_MS,
-                })],
-                ..unchanged()
+            Event::Woke => match &carry.pass {
+                Some(pass) => self.read(input, pass.clone()),
+                None => Decision {
+                    effects: vec![Effect::Probe(Request {
+                        name: OBSERVE.into(),
+                        key: OBSERVE.into(),
+                        input: String::new(),
+                        deadline_ms: OBSERVE_DEADLINE_MS,
+                    })],
+                    ..unchanged()
+                },
             },
             Event::Answered {
                 asked,
                 outcome: Outcome::Succeeded(body),
-            } if asked.name == OBSERVE => {
-                observed(carry, body, input.facts, input.now_ms).unwrap_or_else(unchanged)
-            }
+            } if asked.name == OBSERVE => match serde_json::from_str::<Standings>(body) {
+                Ok(listed) => advance(
+                    carry,
+                    Pass {
+                        standing: listed.stops,
+                        read: vec![],
+                    },
+                    input.facts,
+                    input.now_ms,
+                    true,
+                ),
+                Err(_) => unchanged(),
+            },
             Event::Answered { .. } | Event::Heard { .. } => unchanged(),
         }
     }

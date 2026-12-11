@@ -7,13 +7,14 @@ use deciders::{
     watch_transitions,
 };
 use runtime::event::EffectSpec;
-use tasks_watch::watch_skew;
 
 use crate::batcher_forge as forge;
 use crate::batcher_local as local;
 use crate::env::Env;
 use crate::roundvm_section;
+use crate::watch_skew;
 use crate::{gate_worker, landing, publish as publish_edge, queue_step as step_edge, sift};
+use deciders::watch_skew as skew_decides;
 
 /// One effect's runner: the environment and the request's input in, the reply out.
 pub type Runner = fn(&Env, &str) -> Result<String, String>;
@@ -261,8 +262,12 @@ pub const TABLE: &[(&str, Runner)] = &[
     (qs::RECORD, |env, input| {
         step(env, qs::RECORD, input, step_edge::record)
     }),
-    (watch_skew::OBSERVE, |_, _| watch_skew::observe()),
-    (watch_skew::REFRESH, |_, input| watch_skew::refresh(input)),
+    (skew_decides::OBSERVE, |_, _| watch_skew::observe()),
+    (skew_decides::REFRESH, |_, input| watch_skew::refresh(input)),
+    (skew_decides::ESCALATE, |_, input| {
+        watch_skew::escalate(input)
+    }),
+    (skew_decides::LOG, |_, input| watch_skew::log(input)),
     (deciders::watch_ci_spill::OBSERVE, |env, input| {
         crate::ci_spill::observe(&env.repo_map, &env.home_repo, input)
     }),
@@ -1163,7 +1168,9 @@ pub(crate) mod tests {
         let reads = |e: &str| -> Result<(), serde_json::Error> {
             let a = answer(e);
             match e {
-                watch_skew::OBSERVE => serde_json::from_str::<watch_skew::Snapshot>(&a).map(drop),
+                skew_decides::OBSERVE => {
+                    serde_json::from_str::<skew_decides::Snapshot>(&a).map(drop)
+                }
                 deciders::watch_ci_spill::OBSERVE => {
                     serde_json::from_str::<deciders::watch_ci_spill::Snapshot>(&a).map(drop)
                 }
@@ -1180,7 +1187,7 @@ pub(crate) mod tests {
             }
         };
         for e in [
-            watch_skew::OBSERVE,
+            skew_decides::OBSERVE,
             deciders::watch_ci_spill::OBSERVE,
             steward_change::OBSERVE,
             watch_throughput::OBSERVE,
@@ -1188,9 +1195,9 @@ pub(crate) mod tests {
         ] {
             assert!(reads(e).is_ok(), "{e}: {:?}", answer(e));
         }
-        let quiet: watch_skew::Snapshot =
-            serde_json::from_str(&answer(watch_skew::OBSERVE)).unwrap();
-        let config = watch_skew::Config {
+        let quiet: skew_decides::Snapshot =
+            serde_json::from_str(&answer(skew_decides::OBSERVE)).unwrap();
+        let config = skew_decides::Config {
             releases: "rel".into(),
             release_repo: "file:releases".into(),
             gh_intake_repo: "intake/repo".into(),
@@ -1198,7 +1205,7 @@ pub(crate) mod tests {
             run: "run".into(),
             queue_dir: "q".into(),
         };
-        let (_, acts) = watch_skew::decide(&Default::default(), &quiet, 0, &config);
+        let (_, acts) = skew_decides::decide(&Default::default(), &quiet, 0, &config);
         assert!(acts.is_empty(), "{acts:?}");
     }
 

@@ -2,7 +2,7 @@
 
 **Trigger:** Its own wake at the reconciler backstop
 
-**Reads:** `source-host.images.read`: podman's storage root and its dangling image count
+**Reads:** `source-host.images.read`: the declared container backend's storage root and its dangling image count
 
 **Writes or publishes:** an incident `reconciler:untagged-images` for a gap standing past the grace
 

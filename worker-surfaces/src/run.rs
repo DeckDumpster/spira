@@ -3,8 +3,8 @@
 
 use crate::answers;
 use crate::margin_comments as margin;
-use deciders::{incident_alarms, mail_answers as mail_reconcile};
 use crate::submission_provision as provision;
+use deciders::{incident_alarms, mail_answers as mail_reconcile};
 
 use crate::alert;
 use crate::env::Env;
@@ -114,6 +114,9 @@ pub const TABLE: &[(&str, Runner)] = &[
     }),
     (deciders::watch_throughput::CLOSE, |_env, input| {
         crate::throughput::close(input)
+    }),
+    (deciders::watch_refusals::FILE, |_env, input| {
+        crate::refusals::file(input)
     }),
     (incident_alarms::PAGE, mail::alarm),
     (incident_alarms::FLOOR_ASK, mail::alarm),

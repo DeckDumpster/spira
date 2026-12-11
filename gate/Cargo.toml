@@ -44,3 +44,8 @@ testkit = { path = "../testkit" }
 name = "gate_sweep"
 path = "tests/gate_sweep.rs"
 required-features = ["integration"]
+
+[[test]]
+name = "test_review"
+path = "tests/test_review.rs"
+required-features = ["integration"]

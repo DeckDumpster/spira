@@ -69,8 +69,26 @@ impl Fx {
     }
 
     fn run_script(&self, script: &Path, args: &[&str], env: &[(&str, &str)]) -> Out {
+        self.run_script_under(None, script, args, env)
+    }
+
+    fn concierge_under_umask(&self, umask: &str, args: &[&str], env: &[(&str, &str)]) -> Out {
+        let script = self.path().join("home/concierge.sh");
+        self.run_script_under(Some(umask), &script, args, env)
+    }
+
+    fn run_script_under(
+        &self,
+        umask: Option<&str>,
+        script: &Path,
+        args: &[&str],
+        env: &[(&str, &str)],
+    ) -> Out {
         let d = self.path();
         let mut cmd = Command::new("bash");
+        if let Some(umask) = umask {
+            cmd.args(["-c", "umask \"$0\" && exec bash \"$@\"", umask]);
+        }
         cmd.arg(script).args(args).env_clear();
         cmd.env("PATH", format!("{}:/usr/bin:/bin", d.join("bin").display()))
             .env("SPIRA_HOME", d.join("home"))
@@ -1002,6 +1020,22 @@ fn two_overlapping_starts_launch_claude_once_and_the_second_finds_it_running() {
 #[test_id(tr5e8zq)]
 #[test]
 fn a_start_replaces_the_launcher_whole_and_never_writes_one_a_pane_holds_open() {
+    replaced_launcher_mode("022");
+}
+
+#[test_id(tk7mq2e)]
+#[test]
+fn under_umask_077_a_start_leaves_a_launcher_private_and_owner_executable() {
+    assert_eq!(replaced_launcher_mode("077"), 0o700);
+}
+
+#[test_id(t2oj02j)]
+#[test]
+fn under_umask_022_a_start_leaves_a_launcher_executable_by_all() {
+    assert_eq!(replaced_launcher_mode("022"), 0o755);
+}
+
+fn replaced_launcher_mode(umask: &str) -> u32 {
     use std::io::Read;
     use std::os::unix::fs::PermissionsExt;
     let fx = Fx::new();
@@ -1009,19 +1043,21 @@ fn a_start_replaces_the_launcher_whole_and_never_writes_one_a_pane_holds_open() 
     stub_systemd_run_and_fast_sleep(&fx);
     let env = start_env(&fx);
     let envr: Vec<(&str, &str)> = env.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
+    let start = |model: &str| fx.concierge_under_umask(umask, &["start", "--model", model], &envr);
     let launcher = d.join("run/concierge-launch.sh");
-    fx.concierge(&["start", "--model", "model-first"], &envr);
+    start("model-first");
     let mut held = std::fs::File::open(&launcher).unwrap();
     let first = std::fs::read_to_string(&launcher).unwrap();
     assert!(first.contains("model-first"), "{first}");
-    fx.concierge(&["start", "--model", "model-second"], &envr);
+    start("model-second");
     let mut seen = String::new();
     held.read_to_string(&mut seen).unwrap();
     assert_eq!(seen, first, "the file a pane holds changed under it");
     let now = std::fs::read_to_string(&launcher).unwrap();
     assert!(now.contains("model-second") && now.ends_with('\n'), "{now}");
-    let mode = std::fs::metadata(&launcher).unwrap().permissions().mode();
-    assert_eq!(mode & 0o111, 0o111, "{mode:o}");
+    let mode = std::fs::metadata(&launcher).unwrap().permissions().mode() & 0o777;
+    assert!(mode & 0o100 != 0, "launcher lacks owner execute: {mode:o}");
+    mode
 }
 
 #[test_id(tw2n6hu)]
