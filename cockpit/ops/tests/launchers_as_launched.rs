@@ -704,7 +704,7 @@ impl UnitRig {
     fn server_unit(&self) -> Option<String> {
         let pid = self.tmux(&["display-message", "-p", "#{pid}"]);
         let pid = String::from_utf8_lossy(&pid.stdout).trim().to_string();
-        let env = std::fs::read(Path::new("/proc").join(&pid).join("environ")).ok()?;
+        let env = std::fs::read(Path::new(system_paths::PROC).join(&pid).join("environ")).ok()?;
         env.split(|b| *b == 0)
             .filter_map(|kv| {
                 std::str::from_utf8(kv)
