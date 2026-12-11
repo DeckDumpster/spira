@@ -531,7 +531,7 @@ fn switch(
     ctx: &Ctx,
     sha: &str,
     install_new: bool,
-    live: &dyn Fn(&[String], Option<&Ready>) -> Result<(), String>,
+    live: &Live<'_>,
     intent: &Intent,
     judged: &Judged,
 ) -> Result<Switched, String> {
@@ -1624,6 +1624,9 @@ struct Intent {
     probe: Option<Probe>,
 }
 
+/// Records an activation that stands: the units it restarted and the probe's outcome.
+type Live<'a> = dyn Fn(&[String], Option<&Ready>) -> Result<(), String> + 'a;
+
 /// How a switch asks the adapter whether a release is ready.
 struct Probe {
     program: PathBuf,
@@ -1763,7 +1766,7 @@ fn switch_with_config(
     sha: &str,
     txn: Option<&Txn>,
     install_new: bool,
-    live: &dyn Fn(&[String], Option<&Ready>) -> Result<(), String>,
+    live: &Live<'_>,
     judged: &Judged,
 ) -> Result<(Switched, Option<String>), String> {
     let rel = verify::release_dir(ctx.cfg, sha)?;
