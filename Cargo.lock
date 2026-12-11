@@ -485,6 +485,7 @@ dependencies = [
  "runtime-watchers",
  "serde",
  "serde_json",
+ "sha2",
  "sim",
  "source-watchers",
  "spira-config",
@@ -2805,11 +2806,11 @@ dependencies = [
  "spira-store",
  "spira-sub",
  "spira-test-id",
+ "state-store-sqlite",
  "store-view",
  "system-paths",
  "task-declaration",
  "task-kernel",
- "tasks-sweeps",
  "tasks-watch",
  "testkit",
  "tokio",
@@ -3132,41 +3133,6 @@ name = "task-names"
 version = "0.1.0"
 dependencies = [
  "serde",
-]
-
-[[package]]
-name = "tasks-sweeps"
-version = "0.1.0"
-dependencies = [
- "bead",
- "ctx-meter",
- "decider",
- "deciders",
- "hel",
- "inotify",
- "install",
- "libc",
- "mail",
- "reclaim",
- "ring",
- "round-vm",
- "runtime",
- "runtime-host",
- "serde",
- "serde_json",
- "sha2",
- "spira-config",
- "spira-otel",
- "spira-pub",
- "spira-store",
- "spira-test-id",
- "spira-world",
- "state-store-sqlite",
- "store-view",
- "task-declaration",
- "task-kernel",
- "testkit",
- "tsd",
 ]
 
 [[package]]
@@ -4035,7 +4001,6 @@ dependencies = [
  "spira-world",
  "store-view",
  "task-kernel",
- "tasks-sweeps",
  "tasks-watch",
  "testenv",
  "testkit",
@@ -4102,7 +4067,6 @@ dependencies = [
  "state-store-sqlite",
  "store-view",
  "task-kernel",
- "tasks-sweeps",
  "tasks-watch",
  "testkit",
  "toml",
@@ -4116,24 +4080,32 @@ dependencies = [
 name = "worker-housekeeping"
 version = "0.1.0"
 dependencies = [
+ "ctx-meter",
  "deciders",
  "hel",
+ "inotify",
+ "install",
  "libc",
+ "mail",
  "ports",
+ "reclaim",
+ "ring",
  "runtime",
  "runtime-host",
  "serde",
  "serde_json",
+ "sha2",
  "spira-config",
  "spira-otel",
  "spira-pub",
  "spira-store",
  "spira-test-id",
+ "state-store-sqlite",
  "store-view",
  "task-kernel",
- "tasks-sweeps",
  "testenv",
  "testkit",
+ "tsd",
 ]
 
 [[package]]

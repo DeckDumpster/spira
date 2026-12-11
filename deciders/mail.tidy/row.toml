@@ -1,0 +1,4 @@
+stream = "task.mail.tidy"
+
+[pools]
+"mail.tidy.observe" = "store"

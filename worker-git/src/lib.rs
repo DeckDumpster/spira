@@ -13,6 +13,7 @@ pub mod ci_spill;
 pub mod env;
 pub mod gate_worker;
 pub mod halt;
+pub mod roundvm_section;
 pub mod landing;
 pub mod publish;
 pub mod queue_step;

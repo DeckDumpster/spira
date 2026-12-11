@@ -15,6 +15,7 @@ mod funnel;
 pub mod groups;
 pub mod hosts;
 pub mod settings;
+pub mod ship_credentials;
 pub mod status_verbs;
 pub mod waits;
 

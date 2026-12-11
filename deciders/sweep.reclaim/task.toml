@@ -1,0 +1,21 @@
+name = "sweep.reclaim"
+mode = "act"
+effects = [
+    "sweep.reclaim.observe",
+    "sweep.reclaim.trim_cache",
+    "sweep.reclaim.maintain",
+    "sweep.reclaim.remove_tmp",
+    "sweep.reclaim.cap_log",
+]
+keys = [
+    "SPIRA_RUNTIME_SWEEP_RECLAIM_SECS",
+    "SPIRA_RECLAIM_CACHE_DIR",
+    "SPIRA_SCCACHE_DAV_ROOT",
+    "SPIRA_RUN",
+    "SPIRA_RECLAIM_CACHE_CAP_GIB",
+    "SPIRA_TMP_PROBE_PATH",
+    "SPIRA_RECLAIM_TMP_IDLE_HOURS",
+    "SPIRA_RECLAIM_LOG_CAP_MB",
+    "SPIRA_RECLAIM_LOG_KEEP",
+    "SPIRA_WIKI",
+]

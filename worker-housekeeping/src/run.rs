@@ -3,18 +3,9 @@
 
 use crate::sweep_target;
 use deciders::{hel_reap_stale, hel_reap_terminal};
-use tasks_sweeps::{lc_ship, mail_tidy, sweep_archive, sweep_reclaim, sweep_tsd};
 
 use crate::env::Env;
-use crate::{hel_reap, hel_sweep};
-
-fn part_bytes(env: &Env) -> Result<u64, String> {
-    let key = "SPIRA_LC_BACKUP_PART_BYTES";
-    let text = env.pin(key)?;
-    text.trim()
-        .parse()
-        .map_err(|_| format!("{key} must be a whole number, got {text:?}"))
-}
+use crate::{hel_reap, hel_sweep, lc_ship, mail_tidy, sweep_archive, sweep_reclaim, sweep_tsd};
 
 /// One effect's runner: the environment and the request's input in, the reply out.
 pub type Runner = fn(&Env, &str) -> Result<String, String>;
@@ -140,33 +131,12 @@ pub const TABLE: &[(&str, Runner)] = &[
     (sweep_archive::RECLAIM, |env, input| {
         sweep_archive::reclaim(&(env.archive_paths)()?, input)
     }),
-    (mail_tidy::OBSERVE, |env, input| {
-        serde_json::to_string(&mail_tidy::observe(&env.lc, input, mail_tidy::wall_secs()))
-            .map_err(|e| e.to_string())
-    }),
+    (mail_tidy::OBSERVE, |env, input| mail_tidy::observe(env, input)),
     (mail_tidy::ARCHIVE, |_env, input| mail_tidy::archive(input)),
-    (lc_ship::OBSERVE, |env, _input| {
-        lc_ship::observe(
-            env.run_dir(),
-            &env.pin(lc_ship::URL_KEY)?,
-            &env.pin(lc_ship::DIR_KEY)?,
-        )
-    }),
-    (lc_ship::DRAIN, |env, input| {
-        lc_ship::drain(
-            &env.pin(lc_ship::URL_KEY)?,
-            input,
-            &*env.vars,
-            part_bytes(env)?,
-        )
-    }),
+    (lc_ship::OBSERVE, |env, _input| lc_ship::observe(env)),
+    (lc_ship::DRAIN, |env, input| lc_ship::drain(env, input)),
     (lc_ship::DRAIN_SNAPSHOT, |env, input| {
-        lc_ship::drain_snapshot(
-            &env.pin(lc_ship::URL_KEY)?,
-            input,
-            &*env.vars,
-            part_bytes(env)?,
-        )
+        lc_ship::drain_snapshot(env, input)
     }),
 ];
 

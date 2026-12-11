@@ -9,7 +9,12 @@ extern crate spira_test_id;
 pub mod env;
 pub mod hel_reap;
 pub mod hel_sweep;
+pub mod lc_ship;
+pub mod mail_tidy;
 pub mod run;
+pub mod sweep_archive;
+pub mod sweep_reclaim;
+pub mod sweep_tsd;
 pub mod sweep_target;
 
 use std::io::{BufRead, Write};

@@ -4,12 +4,12 @@
 use crate::steward_change;
 use deciders::{batcher_forge as bf, batcher_local as bl, publish as pb, queue_step as qs, watch_throughput, watch_transitions};
 use runtime::event::EffectSpec;
-use tasks_sweeps::roundvm_section;
 use tasks_watch::watch_skew;
 
 use crate::batcher_forge as forge;
 use crate::batcher_local as local;
 use crate::env::Env;
+use crate::roundvm_section;
 use crate::{gate_worker, landing, publish as publish_edge, queue_step as step_edge, sift};
 
 /// One effect's runner: the environment and the request's input in, the reply out.
