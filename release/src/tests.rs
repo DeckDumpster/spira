@@ -6229,8 +6229,7 @@ fn completing_a_delta_does_not_demand_the_margin_keys_but_demands_another_requir
         Some(nothing_known.path()),
         None,
     )
-    .err()
-    .expect("the planted key is demanded");
+    .expect_err("the planted key is demanded");
     assert!(err.contains("SPIRA_METRICS_PODMAN_ROOT"), "{err}");
     assert!(
         !err.contains("SPIRA_MARGIN_URL") && !err.contains("SPIRA_MARGIN_TOKEN_FILE"),
