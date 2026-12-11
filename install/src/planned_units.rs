@@ -1,9 +1,6 @@
-//! What `units-install` prints on a host that names a deployment adapter: the units and files
-//! its last activation recorded, in the line formats the manifest and `--diff` have always used.
-
+use crate::unit_drift::UnitDrift;
 use crate::units_cli::Mode;
 use release::deploy::{Expected, Kind, Record};
-use std::path::Path;
 
 /// What a mode prints and exits with.
 #[derive(Debug, PartialEq, Eq)]
@@ -14,34 +11,44 @@ pub struct Answer {
 
 /// `Ok(None)` when the host names no adapter, so the built-in manifest answers. With an adapter
 /// named the plan answers, or `Err` says why it cannot: the built-in manifest never stands in.
+/// `drift` is the drift check for the plan; `--diff` prints what it finds.
 pub fn answer(
     mode: Mode,
     expected: Result<Expected, String>,
-    unit_dir: &Path,
+    drift: &dyn Fn(&Record) -> UnitDrift,
 ) -> Result<Option<Answer>, String> {
     let record = match expected? {
         Expected::Builtin => return Ok(None),
         Expected::Planned(record) => record,
     };
+    let lines = |text: &str| text.lines().map(str::to_string).collect();
     Ok(Some(match mode {
         Mode::ListEnable => Answer {
-            lines: enable_lines(&record),
+            lines: record.enabled_units(),
             exit: 0,
         },
-        Mode::Diff => {
-            let lines = diff_lines(&record, unit_dir);
-            let exit = u8::from(!lines.is_empty());
-            Answer { lines, exit }
-        }
-        _ => Answer {
+        Mode::ListManifest | Mode::ListManifestUnion => Answer {
             lines: manifest_lines(&record),
             exit: 0,
         },
+        Mode::Diff => match drift(&record) {
+            UnitDrift::Clean => Answer {
+                lines: Vec::new(),
+                exit: 0,
+            },
+            UnitDrift::Drift(text) => Answer {
+                lines: lines(&text),
+                exit: 1,
+            },
+            UnitDrift::Unreadable => {
+                return Err("the unit directory or the recorded plan could not be read".into())
+            }
+        },
+        other => return Err(format!("{other:?} is not answered from a plan")),
     }))
 }
 
-/// `--list-manifest` and `--list-manifest-union`: `unit <installed-name>` per planned unit, and
-/// `environment <path>` per planned environment file.
+/// `unit <installed-name>` per planned unit, and `environment <path>` per planned environment file.
 pub fn manifest_lines(record: &Record) -> Vec<String> {
     record
         .files
@@ -51,47 +58,6 @@ pub fn manifest_lines(record: &Record) -> Vec<String> {
             Kind::Environment => format!("environment {}", f.path.display()),
         })
         .collect()
-}
-
-/// `--list-enable`: the planned units the plan enables.
-pub fn enable_lines(record: &Record) -> Vec<String> {
-    record.enabled_units()
-}
-
-/// `--diff`: each planned file that is missing or changed since it was placed, and each `spira-*`
-/// unit in `unit_dir` that nobody planned. A line names a file by its path and never by its content.
-pub fn diff_lines(record: &Record, unit_dir: &Path) -> Vec<String> {
-    let mut lines: Vec<String> = record
-        .departures()
-        .into_iter()
-        .map(|(verb, path, why)| {
-            let verb = if verb == "MISSING" {
-                "MISSING "
-            } else {
-                "DIFFERS "
-            };
-            format!("{verb} {} ({why})", path.display())
-        })
-        .collect();
-    let mut unplanned: Vec<_> = std::fs::read_dir(unit_dir)
-        .into_iter()
-        .flatten()
-        .flatten()
-        .filter(|e| e.file_type().is_ok_and(|t| t.is_file()))
-        .map(|e| e.path())
-        .filter(|p| {
-            let name = p.file_name().unwrap_or_default().to_string_lossy();
-            name.starts_with("spira-") && !record.has_unit(&name)
-        })
-        .collect();
-    unplanned.sort();
-    lines.extend(unplanned.iter().map(|p| {
-        format!(
-            "UNPLANNED {} (a spira unit no activation planned)",
-            p.display()
-        )
-    }));
-    lines
 }
 
 #[cfg(test)]
@@ -177,6 +143,12 @@ mod tests {
             }
         }
 
+        fn answer(&self, mode: Mode) -> Result<Option<Answer>, String> {
+            answer(mode, self.expected(), &|r| {
+                plan_drift_with(&self.units, r, "", "", &|_| false)
+            })
+        }
+
         fn drift(&self) -> UnitDrift {
             plan_drift_with(&self.units, &self.record(), "", "", &|_| false)
         }
@@ -189,11 +161,9 @@ mod tests {
         let h = Host::activated();
 
         assert_eq!(h.drift(), UnitDrift::Clean);
-        let enabled = answer(Mode::ListEnable, h.expected(), &h.units)
-            .unwrap()
-            .unwrap();
+        let enabled = h.answer(Mode::ListEnable).unwrap().unwrap();
         assert_eq!(enabled.lines, ["shop-web.service"]);
-        let diff = answer(Mode::Diff, h.expected(), &h.units).unwrap().unwrap();
+        let diff = h.answer(Mode::Diff).unwrap().unwrap();
         assert_eq!((diff.lines, diff.exit), (vec![], 0));
     }
 
@@ -216,7 +186,7 @@ mod tests {
         let UnitDrift::Drift(drift) = h.drift() else {
             panic!("expected drift")
         };
-        let diff = answer(Mode::Diff, h.expected(), &h.units).unwrap().unwrap();
+        let diff = h.answer(Mode::Diff).unwrap().unwrap();
 
         for said in [drift, diff.lines.join("\n")] {
             for path in [
@@ -263,7 +233,7 @@ mod tests {
         let env = h.dir.join("etc/web.env");
 
         for mode in [Mode::ListManifest, Mode::ListManifestUnion] {
-            let said = answer(mode, h.expected(), &h.units).unwrap().unwrap();
+            let said = h.answer(mode).unwrap().unwrap();
             assert_eq!(
                 said.lines,
                 [
@@ -297,7 +267,7 @@ mod tests {
                 Mode::ListEnable,
                 Mode::Diff,
             ] {
-                let e = answer(mode, h.expected(), &h.units).unwrap_err();
+                let e = h.answer(mode).unwrap_err();
                 assert!(
                     e.contains(&*record.to_string_lossy()),
                     "{what} {mode:?}: {e}"
@@ -317,6 +287,79 @@ mod tests {
         let none = deploy::expected("", &h.state);
 
         assert_eq!(none, Ok(Expected::Builtin));
-        assert_eq!(answer(Mode::ListEnable, none, &h.units), Ok(None));
+        assert_eq!(
+            answer(Mode::ListEnable, none, &|_| UnitDrift::Clean),
+            Ok(None)
+        );
+    }
+
+    #[test_id(tmhuzq6)]
+    #[test]
+    fn diff_says_what_the_drift_check_says_including_a_declared_local_unit() {
+        let h = Host::activated();
+        let local = "[[unit]]\npath = \"spira-local-prod.service\"\npermanent = true\n";
+        std::fs::write(h.units.join("spira-local-prod.service"), UNIT).unwrap();
+        let with = |local: &str| {
+            answer(Mode::Diff, h.expected(), &|r| {
+                plan_drift_with(&h.units, r, local, "", &|_| false)
+            })
+            .unwrap()
+            .unwrap()
+        };
+
+        let undeclared = with("");
+        let declared = with(local);
+
+        assert_eq!(undeclared.exit, 1, "positive control: undeclared is drift");
+        assert!(undeclared
+            .lines
+            .iter()
+            .any(|l| l.contains("spira-local-prod.service")));
+        assert_eq!(
+            declared,
+            Answer {
+                lines: vec![],
+                exit: 0
+            }
+        );
+    }
+
+    #[test_id(tdwvn7b)]
+    #[test]
+    fn a_mode_that_is_not_answered_from_a_plan_is_refused_not_given_the_manifest() {
+        let h = Host::activated();
+
+        for mode in [
+            Mode::Drift,
+            Mode::ListOptional,
+            Mode::Render,
+            Mode::ListUnion,
+        ] {
+            assert!(h.answer(mode).is_err(), "{mode:?}");
+        }
+    }
+
+    #[test_id(t6wvnfy)]
+    #[test]
+    fn the_production_drift_check_judges_the_plan_when_an_adapter_is_named() {
+        let _env = testkit::env(&[("SPIRA_TOML", None)]);
+        let h = Host::activated();
+        assert_eq!(
+            units_drift_for(&h.units, h.expected()),
+            (UnitDrift::Clean, None)
+        );
+
+        std::fs::write(
+            h.units.join("shop-web.service"),
+            "[Service]\nExecStart=/bin/false\n",
+        )
+        .unwrap();
+
+        let (drift, why) = units_drift_for(&h.units, h.expected());
+        let UnitDrift::Drift(text) = drift else {
+            panic!("expected drift")
+        };
+        assert!(text.contains("shop-web.service"), "{text}");
+        assert_eq!(why, None);
     }
 }

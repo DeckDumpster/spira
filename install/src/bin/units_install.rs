@@ -83,11 +83,10 @@ fn run_main() -> ExitCode {
         m @ (Mode::ListManifest | Mode::ListManifestUnion | Mode::ListEnable | Mode::Diff),
     ) = mode
     {
-        match install::planned_units::answer(
-            m,
-            install::adapter::expected(),
-            &bootstrap::unit_dir(),
-        ) {
+        let dir = bootstrap::unit_dir();
+        let drift =
+            |record: &release::deploy::Record| install::unit_drift::plan_drift_here(&dir, record);
+        match install::planned_units::answer(m, install::adapter::expected(), &drift) {
             Ok(Some(answer)) => {
                 if answer.lines.is_empty() && m == Mode::Diff {
                     println!("installed units match the plan the last activation recorded");

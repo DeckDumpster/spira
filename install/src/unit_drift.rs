@@ -255,10 +255,36 @@ pub fn units_drift_for(
         Ok(e) => e,
         Err(why) => return (UnitDrift::Unreadable, Some(why)),
     };
-    let instance = spira_config::process::cfg("SPIRA_INSTANCE")
-        .ok()
-        .filter(|s| !s.is_empty())
-        .unwrap_or_else(|| "prod".into());
+    let drift = match expected {
+        release::deploy::Expected::Builtin => {
+            let instance = spira_config::process::cfg("SPIRA_INSTANCE")
+                .ok()
+                .filter(|s| !s.is_empty())
+                .unwrap_or_else(|| "prod".into());
+            declared_with(|local, local_path, is_done| {
+                units_drift_with(
+                    unitdir,
+                    shipped_names(&instance),
+                    local,
+                    local_path,
+                    is_done,
+                )
+            })
+        }
+        release::deploy::Expected::Planned(record) => plan_drift_here(unitdir, &record),
+    };
+    (drift, None)
+}
+
+/// [`plan_drift_with`] for this box's `SPIRA_LOCAL_UNITS` and lifecycle store.
+pub fn plan_drift_here(unitdir: &Path, record: &release::deploy::Record) -> UnitDrift {
+    declared_with(|local, local_path, is_done| {
+        plan_drift_with(unitdir, record, local, local_path, is_done)
+    })
+}
+
+/// Hands `judge` this box's local-units manifest and its answer to whether a retiring bead landed.
+fn declared_with(judge: impl FnOnce(&str, &str, &dyn Fn(&str) -> bool) -> UnitDrift) -> UnitDrift {
     let local_path = spira_config::process::cfg("SPIRA_LOCAL_UNITS").unwrap_or_default();
     let local = std::fs::read_to_string(&local_path).unwrap_or_default();
     let is_done = |bead: &str| {
@@ -272,19 +298,7 @@ pub fn units_drift_for(
                     .any(|r| r.bead_id == bead && r.state == "LANDED")
             })
     };
-    let drift = match expected {
-        release::deploy::Expected::Builtin => units_drift_with(
-            unitdir,
-            shipped_names(&instance),
-            &local,
-            &local_path,
-            &is_done,
-        ),
-        release::deploy::Expected::Planned(record) => {
-            plan_drift_with(unitdir, &record, &local, &local_path, &is_done)
-        }
-    };
-    (drift, None)
+    judge(&local, &local_path, &is_done)
 }
 
 #[cfg(test)]

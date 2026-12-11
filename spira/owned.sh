@@ -210,9 +210,9 @@ _unit_status() {
     fi
     # install.sh --diff: MISSING  <name> (not installed), DIFFERS  <name>
     # A unit not mentioned at all passed the diff comparison and is present.
-    if printf '%s\n' "$_diff_out" | grep -qE "^MISSING[[:space:]]+(.*/)?${name}([[:space:]]|$)"; then
+    if printf '%s\n' "$_diff_out" | grep -qE "^MISSING[[:space:]]+${name}([[:space:]]|$)"; then
         printf 'absent'
-    elif printf '%s\n' "$_diff_out" | grep -qE "^DIFFERS[[:space:]]+(.*/)?${name}([[:space:]]|$)"; then
+    elif printf '%s\n' "$_diff_out" | grep -qE "^DIFFERS[[:space:]]+${name}([[:space:]]|$)"; then
         printf 'drifted'
     else
         printf 'present'

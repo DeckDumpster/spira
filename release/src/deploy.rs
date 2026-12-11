@@ -472,7 +472,7 @@ impl Placed {
         let same = fsutil::sha256_bytes(&bytes) == self.digest && mode == Some(self.mode);
         (!same).then(|| {
             (
-                "CHANGED",
+                "DIFFERS",
                 format!("planned {what}, changed since the activation placed it"),
             )
         })

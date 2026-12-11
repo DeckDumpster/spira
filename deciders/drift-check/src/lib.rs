@@ -69,7 +69,7 @@ pub fn unit_files(probe: &str) -> Vec<String> {
     probe
         .lines()
         .filter_map(|l| {
-            ["UNSHIPPED ", "RETIRE-NOW ", "MISSING ", "CHANGED "]
+            ["UNSHIPPED ", "RETIRE-NOW ", "MISSING ", "DIFFERS "]
                 .iter()
                 .find_map(|verb| l.strip_prefix(verb))
         })
@@ -300,7 +300,7 @@ mod tests {
     #[test_id(tspbrwu)]
     #[test]
     fn a_planned_file_that_is_missing_or_changed_is_listed_with_the_unshipped_ones() {
-        let probe = "MISSING /u/shop-sweep.timer (planned unit, not on the host)\nCHANGED /u/shop-web.service (planned unit, changed since the activation placed it)\nUNSHIPPED /u/spira-x-prod.service (y)\n";
+        let probe = "MISSING /u/shop-sweep.timer (planned unit, not on the host)\nDIFFERS /u/shop-web.service (planned unit, changed since the activation placed it)\nUNSHIPPED /u/spira-x-prod.service (y)\n";
 
         assert_eq!(
             unit_files(probe),

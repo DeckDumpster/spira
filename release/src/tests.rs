@@ -7460,18 +7460,15 @@ fn a_planned_file_that_is_gone_or_changed_afterwards_is_a_departure_named_by_pat
     fs::remove_file(p.unit("dropped.service")).unwrap();
     file(&p.unit("web.service"), &svc("edited by hand"));
     file(&p.env("web.env"), "TOKEN=hunter2-edited");
-    let said: Vec<_> = record
-        .departures()
-        .into_iter()
-        .collect();
+    let said: Vec<_> = record.departures().into_iter().collect();
 
     let paths: Vec<_> = said.iter().map(|(v, p, _)| (*v, p.clone())).collect();
     assert_eq!(
         paths,
         [
-            ("CHANGED", p.unit("web.service")),
+            ("DIFFERS", p.unit("web.service")),
             ("MISSING", p.unit("dropped.service")),
-            ("CHANGED", p.env("web.env")),
+            ("DIFFERS", p.env("web.env")),
         ]
     );
     let held = fs::read_to_string(p.w.cfg.state_dir().unwrap().join("deployed")).unwrap();
@@ -7576,6 +7573,14 @@ fn planned_problems(p: &Planned) -> Vec<(&'static str, String, &'static str)> {
             "an environment file that is the operator's config",
             plan(vec![good("a.service"), env_entry(&cfg_file, "A=1", "0600")]),
             "file of the operator's config",
+        ),
+        (
+            "a path with a newline, which the line-based record cannot hold",
+            plan(vec![
+                good("a.service"),
+                env_entry(&p.env("a\nb.env"), "A=1", "0600"),
+            ]),
+            "not a normalised absolute path",
         ),
         (
             "a masked target",
