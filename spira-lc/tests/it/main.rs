@@ -6,6 +6,7 @@ extern crate spira_test_id;
 
 mod cli;
 mod door;
+mod lc_backup_drill;
 mod serve;
 mod submit;
 

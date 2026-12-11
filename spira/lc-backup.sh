@@ -417,7 +417,7 @@ _lcb_drill_db_locked() {
     [ "${#fails[@]}" = 0 ] || { t1="$(printf '%s\nlc-backup: drill: ' "${fails[@]}")"; _lcb_drill_fail "$db" "${t1%$'\n'lc-backup: drill: }" >/dev/null; }
     rm -rf "$scratch"
     if [ "$rc" = 0 ]; then
-        local note="identical at $head"
+        local note="identical at $head, restore set ${_LCB_BYTES:-?} bytes"
         [ "$live_head" = "$head" ] || note="$note; restored head $live_head is newer than the stamped head $head"
         local line="lc-backup: drill ok — $db: $(printf '%s\n' "$tables" | wc -l) table(s) $note$(_lcb_phases_note)"
         printf '%s\n' "$line" > "$verdict"
