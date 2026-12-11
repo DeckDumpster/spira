@@ -1302,6 +1302,14 @@ impl<'a> Run<'a> {
                 assignment.profile, assignment.executor
             )
         })?;
+        if assignment.agent.contains('/')
+            && !spira_config::start_refusal::agent_present(&assignment.agent)
+        {
+            return Err(format!(
+                "{id} is assigned profile {}, whose agent {} is not an executable program — not claimed",
+                assignment.profile, assignment.agent
+            ));
+        }
         let open = *probed
             .entry(assignment.profile.clone())
             .or_insert_with(|| self.profile_open(&assignment, who));

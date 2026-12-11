@@ -3123,6 +3123,36 @@ pub(crate) mod verdict_run {
         );
     }
 
+    #[test_id(tlpa007)]
+    #[test]
+    fn a_recorded_agent_that_is_not_an_executable_program_leaves_the_bead_ready_and_names_it() {
+        let root = testkit::TempDir::new("dwarf-profiles-noagent");
+        let over = profiled_over(root.path(), "local", "{ A = 1, B = 1 }", "");
+        let store = Profiled::default();
+        store.file("sp-noagent");
+        let missing = root.path().join("no-such-agent");
+        store.record(
+            "sp-noagent",
+            lifecycle::bead::LaunchAssignment {
+                profile: "A".into(),
+                executor: "local".into(),
+                agent: missing.to_string_lossy().into_owned(),
+                model: "model-a".into(),
+                policy_version: "old".into(),
+            },
+        );
+        *store.ready.lock().unwrap() = vec!["sp-noagent".into()];
+        let (lines, claimed, _) = profiled_pass(root.path(), &store, &over, &[], |_| ());
+        assert_eq!(claimed, None);
+        assert!(store.events.lock().unwrap().is_empty());
+        assert!(
+            lines
+                .iter()
+                .any(|l| l.contains("sp-noagent") && l.contains("not an executable program")),
+            "{lines:?}"
+        );
+    }
+
     #[test_id(tlpa005)]
     #[test]
     fn a_claim_whose_reply_was_cut_after_it_committed_leaves_one_assignment_and_one_live_claim() {
