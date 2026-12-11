@@ -285,7 +285,6 @@ pub fn bash_paths(cmd: &str) -> Vec<String> {
     out
 }
 
-/// The last `batch: harness fault — container died mid-batch (<detail>)` detail, if any.
 /// A fence's own refusal `<fence>: could not run: <cause>`, the last one printed: what it is
 /// and why the host, not the tree, stopped it.
 pub fn fence_could_not_run(out: &str) -> Option<(String, String)> {
@@ -299,6 +298,7 @@ pub fn fence_could_not_run(out: &str) -> Option<(String, String)> {
     })
 }
 
+/// The last `batch: harness fault — container died mid-batch (<detail>)` detail, if any.
 pub fn harness_fault_detail(out: &str) -> Option<String> {
     const MARK: &str = "batch: harness fault — container died mid-batch (";
     let mut last = None;
@@ -868,6 +868,22 @@ mod tests {
             "{d}"
         );
         assert_eq!(fault_detail("gate: command: x"), "");
+    }
+
+    #[test_id(t5lcw2r)]
+    #[test]
+    fn a_fences_could_not_run_line_names_the_fence_and_the_cause_and_a_sentence_is_no_fence() {
+        let out =
+            "x\nmetrics-ready: could not run: podman has no image\nmetrics-ready: another cause\n";
+        assert_eq!(
+            fence_could_not_run(out),
+            Some(("metrics-ready".into(), "podman has no image".into()))
+        );
+        assert_eq!(
+            fence_could_not_run("the fence said: could not run: here"),
+            None
+        );
+        assert_eq!(fence_could_not_run("nothing"), None);
     }
 
     #[test_id(t95tvs6)]
