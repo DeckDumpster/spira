@@ -29,6 +29,7 @@ pub mod kit_bump;
 pub mod manifest;
 pub mod operator_links;
 pub mod orchestrate;
+pub mod planned_units;
 pub mod round_records;
 pub mod seed_instance;
 pub mod systemctl;

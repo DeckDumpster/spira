@@ -25,7 +25,7 @@ path = "tests/it/main.rs"
 required-features = ["integration"]
 
 [features]
-integration = ["decider/integration", "spira-test-id/integration", "testkit/integration", "batcher/integration", "deciders/integration", "lifecycle/integration", "release/integration", "store-view/integration", "testenv/integration", "watchtower/integration", "landing-pass/integration", "ports/integration", "round-vm/integration", "runtime/integration", "spira-config/integration", "spira-otel/integration", "spira-pub/integration", "spira-store/integration", "tasks-sentinel/integration", "tasks-sweeps/integration", "batcher-cut/integration", "mail/integration", "spira-runtime/integration", "runtime-host/integration", "forge/integration", "tasks-landing/integration", "cockpit-collect/integration", "install/integration", "queue/integration", "spira-world/integration", "tasks-watch/integration", "tasks-batcher/integration", "runtime-watchers/integration", "task-kernel/integration", "incident/integration"]
+integration = ["decider/integration", "spira-test-id/integration", "testkit/integration", "batcher/integration", "deciders/integration", "lifecycle/integration", "release/integration", "store-view/integration", "testenv/integration", "watchtower/integration", "landing-pass/integration", "ports/integration", "round-vm/integration", "runtime/integration", "spira-config/integration", "spira-otel/integration", "spira-pub/integration", "spira-store/integration", "tasks-sentinel/integration", "tasks-sweeps/integration", "batcher-cut/integration", "mail/integration", "spira-runtime/integration", "runtime-host/integration", "forge/integration", "tasks-landing/integration", "cockpit-collect/integration", "install/integration", "queue/integration", "spira-world/integration", "tasks-watch/integration", "tasks-batcher/integration", "runtime-watchers/integration", "task-kernel/integration", "incident/integration", "gate/integration"]
 
 [dependencies]
 incident = { path = "../incident" }
@@ -63,6 +63,7 @@ tasks-sweeps = { path = "../tasks-sweeps" }
 tasks-watch = { path = "../tasks-watch" }
 
 [dev-dependencies]
+gate = { path = "../gate" }
 runtime-host = { path = "../runtime-host" }
 spira-runtime = { path = "../spira-runtime" }
 spira-test-id = { path = "../spira-test-id" }

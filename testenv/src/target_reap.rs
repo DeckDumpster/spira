@@ -182,11 +182,19 @@ pub fn run(args: &[String], out: &mut dyn Write, err: &mut dyn Write) -> u8 {
 
     let foreign_root = PathBuf::from(spira_config::process::cfg("SPIRA_RUN").unwrap_or_default())
         .join("foreign-cache");
-    let gone = crate::foreign::reap_stale_runs(
+    let remover = match crate::runtime::declared_tree_remover() {
+        Ok(r) => r,
+        Err(e) => {
+            let _ = writeln!(err, "target-reap: {e}");
+            return 2;
+        }
+    };
+    let gone = crate::foreign::reap_stale_runs_with(
         &foreign_root,
         crate::foreign::STALE_RUN_AGE,
         dry,
         &busy_fn,
+        &*remover,
     );
     let _ = writeln!(
         out,

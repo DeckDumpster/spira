@@ -1363,3 +1363,185 @@ fn a_request_shadowed_under_observe_is_not_asked_again_and_is_looked_at_a_cadenc
     );
     assert_eq!(shadowed.next_wake_ms, Some(NOW + CADENCE_MS));
 }
+
+fn plan() -> Pub {
+    Pub {
+        remote: "origin".into(),
+        branch: "main".into(),
+        key: "r/forge/h2".into(),
+        ..at_head()
+    }
+}
+
+fn pushed(outcome: Push, why: &str, command: &str) -> Answer {
+    Answer::Succeeded(
+        serde_json::to_string(&Pushed {
+            outcome,
+            why: why.into(),
+            command: command.into(),
+        })
+        .unwrap(),
+    )
+}
+
+fn pushing() -> Kept {
+    carried_with(RepoCarry {
+        state: State::Opening,
+        pushing: Some(plan()),
+        ..RepoCarry::default()
+    })
+}
+
+#[test_id(t91bgh4)]
+#[test]
+fn a_direct_update_is_planned_with_its_remote_branch_expected_revision_and_head() {
+    let r = Repo {
+        publish_mode: "push".into(),
+        remote: "origin".into(),
+        forge_branch: "main".into(),
+        ..repo()
+    };
+    let d = turn(observed(r), &Kept::default(), &quiet());
+    let p = asked(&d, PUSH_FORGE);
+    assert_eq!(
+        (p.remote.as_str(), p.branch.as_str(), p.base.as_str(), p.head.as_str()),
+        ("origin", "main", "h1", "h2")
+    );
+}
+
+#[test_id(takw59x)]
+#[test]
+fn a_dropped_plan_mails_nothing_and_observes_again_at_once() {
+    let d = turn(
+        outcome(PUSH_FORGE, &plan(), pushed(Push::Dropped, "the remote moved", "")),
+        &pushing(),
+        &quiet(),
+    );
+    assert!(names(&d).is_empty(), "{:?}", names(&d));
+    assert_eq!(state_in(&d), State::Idle);
+    assert!(d.carry.repos.get(R).is_none_or(|rc| rc.pushing.is_none()));
+    assert!(probe_of(&d).read, "the forge is read again, not remembered");
+}
+
+fn probe_of(d: &Decision<Kept>) -> ObserveIn {
+    let Some(Effect::Probe(r)) = d.effects.iter().find(|e| matches!(e, Effect::Probe(_))) else {
+        panic!("no probe: {:?}", d.effects)
+    };
+    serde_json::from_str(&r.input).unwrap()
+}
+
+#[test_id(tps324d)]
+#[test]
+fn a_held_plan_mails_nothing_and_is_planned_again_when_the_hold_is_lifted() {
+    let d = turn(
+        outcome(PUSH_FORGE, &plan(), pushed(Push::Held, "publish lane stopped", "")),
+        &pushing(),
+        &quiet(),
+    );
+    assert!(names(&d).is_empty(), "{:?}", names(&d));
+    let lifted = Repo {
+        publish_mode: "push".into(),
+        kept: true,
+        ..repo()
+    };
+    let d = turn(observed(lifted), &d.carry, &quiet());
+    assert_eq!(names(&d), [PUSH_FORGE]);
+}
+
+#[test_id(t23ygzp)]
+#[test]
+fn a_busy_queue_lock_is_tried_again_after_the_minimum_gap_with_no_mail() {
+    let d = turn(
+        outcome(PUSH_FORGE, &plan(), pushed(Push::Busy, "the lock is held", "")),
+        &pushing(),
+        &quiet(),
+    );
+    assert!(names(&d).is_empty(), "{:?}", names(&d));
+    assert_eq!(d.carry.repos[R].retry_at_ms, NOW + MIN_GAP_MS);
+    assert_eq!(state_in(&d), State::Idle);
+}
+
+#[test_id(tlm5biv)]
+#[test]
+fn missing_evidence_is_mailed_once_per_head_naming_the_command_that_produces_it() {
+    let missing = || {
+        outcome(
+            PUSH_FORGE,
+            &plan(),
+            pushed(Push::Missing, "no full-suite local-pass record", "queue hand-land --evidence-full-suite"),
+        )
+    };
+    let d = turn(missing(), &pushing(), &quiet());
+    assert_eq!(names(&d), [NOTIFY]);
+    let note = asked(&d, NOTIFY);
+    assert!(
+        note.body.contains("queue hand-land --evidence-full-suite") && note.body.contains("h2"),
+        "{note:?}"
+    );
+    assert_eq!(d.carry.repos[R].retry_at_ms, NOW + CADENCE_MS);
+    let again = turn(missing(), &pushing_with(&d), &quiet());
+    assert!(names(&again).is_empty(), "{:?}", names(&again));
+    let moved = Pub {
+        head: "h3".into(),
+        ..plan()
+    };
+    let new_head = turn(
+        outcome(
+            PUSH_FORGE,
+            &moved,
+            pushed(Push::Missing, "no full-suite local-pass record", "queue hand-land --evidence-full-suite"),
+        ),
+        &pushing_with(&d),
+        &quiet(),
+    );
+    assert_eq!(names(&new_head), [NOTIFY]);
+}
+
+fn pushing_with(d: &Decision<Kept>) -> Kept {
+    let mut kept = d.carry.clone();
+    kept.repos.get_mut(R).unwrap().state = State::Opening;
+    kept
+}
+
+#[test_id(tvkthcm)]
+#[test]
+fn a_timed_out_update_is_reconciled_against_the_remote_before_anything_is_mailed() {
+    let d = turn(
+        outcome(PUSH_FORGE, &plan(), Answer::TimedOut { lost_at_restart: false }),
+        &pushing(),
+        &quiet(),
+    );
+    assert_eq!(names(&d), [PUSH_FORGE], "no mail, the plan is asked again");
+    let again = asked(&d, PUSH_FORGE);
+    assert_eq!((again.head.as_str(), again.base.as_str()), ("h2", "h1"));
+    assert!(requests(&d)[0].key.ends_with(":reconcile"));
+    assert!(d.carry.repos[R].pushing.is_some(), "still unknown");
+
+    let still = turn(
+        outcome(PUSH_FORGE, &again, Answer::TimedOut { lost_at_restart: false }),
+        &pushing_with(&d),
+        &quiet(),
+    );
+    assert_eq!(names(&still), [NOTIFY], "a reconcile that cannot settle it is mailed");
+}
+
+#[test_id(t4vpclz)]
+#[test]
+fn an_update_of_unknown_outcome_is_read_against_the_remote_before_a_new_plan_is_made() {
+    let r = Repo {
+        publish_mode: "push".into(),
+        remote: "origin".into(),
+        forge_branch: "main".into(),
+        forge_sha: Some("h2".into()),
+        head_sha: "h2".into(),
+        ..repo()
+    };
+    let lost = carried_with(RepoCarry {
+        state: State::Idle,
+        pushing: Some(plan()),
+        ..RepoCarry::default()
+    });
+    let d = turn(observed(r), &lost, &quiet());
+    assert_eq!(names(&d), [PUSH_FORGE], "the remote already holds h2: it is settled, not idle");
+    assert_eq!(asked(&d, PUSH_FORGE).base, "h1");
+}

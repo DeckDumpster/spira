@@ -69,8 +69,9 @@ pub fn unit_files(probe: &str) -> Vec<String> {
     probe
         .lines()
         .filter_map(|l| {
-            l.strip_prefix("UNSHIPPED ")
-                .or_else(|| l.strip_prefix("RETIRE-NOW "))
+            ["UNSHIPPED ", "RETIRE-NOW ", "MISSING ", "DIFFERS "]
+                .iter()
+                .find_map(|verb| l.strip_prefix(verb))
         })
         .map(|l| std::path::Path::new(l.split_once(" (").map_or(l, |(path, _)| path)))
         .filter_map(|path| {
@@ -295,6 +296,17 @@ mod tests {
 
     const NOW_MS: u64 = 1_000_000;
     const UNITS: &str = "UNSHIPPED u/spira-old.service (not in the manifest)\nRETIRE-NOW u/spira-x.service.d/over.conf\nhint: run install";
+
+    #[test_id(tspbrwu)]
+    #[test]
+    fn a_planned_file_that_is_missing_or_changed_is_listed_with_the_unshipped_ones() {
+        let probe = "MISSING /u/shop-sweep.timer (planned unit, not on the host)\nDIFFERS /u/shop-web.service (planned unit, changed since the activation placed it)\nUNSHIPPED /u/spira-x-prod.service (y)\n";
+
+        assert_eq!(
+            unit_files(probe),
+            ["shop-sweep.timer", "shop-web.service", "spira-x-prod.service"]
+        );
+    }
 
     fn seen(checkout: Probed, units: Probed, bdi: Probed, noted: &[&str]) -> Seen {
         Seen {

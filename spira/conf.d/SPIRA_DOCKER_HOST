@@ -1,0 +1,9 @@
+TYPE=string
+GROUP=testenv
+DOC=THE ROOTLESS DOCKER DAEMON'S ENDPOINT, a unix:// URL with an absolute path. Required when SPIRA_CONTAINER_BACKEND is docker, unused otherwise; DOCKER_HOST, DOCKER_CONTEXT and the Docker client's own configuration never choose the daemon.
+DEFAULT<<'SPIRA_CONF_DEFAULT_EOF'
+    # THE ROOTLESS DOCKER DAEMON'S ENDPOINT: a unix:// URL with an absolute path. Required when
+    # SPIRA_CONTAINER_BACKEND is docker, unused otherwise. Empty with docker selected refuses
+    # every testenv run, naming this key; no endpoint is guessed.
+    : "${SPIRA_DOCKER_HOST:=}"
+SPIRA_CONF_DEFAULT_EOF

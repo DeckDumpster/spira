@@ -58,6 +58,7 @@
             dolt          # 2.4.2 — the SQL server under the bead store
             duckdb        # the query layer over run/tsd
             gh
+            docker-client # the client testenv runs tiers through when SPIRA_CONTAINER_BACKEND is docker; the daemon is the host's
             mosquitto     # 2.1.2 — the harness's MQTT broker (systemd/spira-broker.service)
             jq
             zstd

@@ -57,6 +57,7 @@ pub mod claude_signin;
 pub mod claude_usage;
 pub mod cockpit_hooks;
 pub mod compile_clock;
+pub mod container_backend;
 pub mod containment;
 pub mod convert;
 pub mod cut_hold;

@@ -25,7 +25,7 @@ pub(super) fn round_world() -> T {
     t
 }
 
-fn kv_of(t: &T, name: &str) -> BTreeMap<String, String> {
+pub(super) fn kv_of(t: &T, name: &str) -> BTreeMap<String, String> {
     fs::read_to_string(t.qfile(name))
         .unwrap_or_default()
         .lines()
@@ -5392,7 +5392,7 @@ fn blocked_on_takes_precedence_when_a_member_is_also_stacked_on_the_ejected_one(
     assert!(!t.out().contains("stacked on sp-a"), "{}", t.out());
 }
 
-fn events_of(t: &T, batch: &str) -> Vec<String> {
+pub(super) fn events_of(t: &T, batch: &str) -> Vec<String> {
     let prefix = format!("event batch {batch} ");
     t.lc.calls
         .borrow()
@@ -6543,6 +6543,26 @@ fn a_red_eject_while_a_pass_runs_records_the_red_and_stops_the_legs_with_no_leas
             .cloned()
             .collect();
     assert_eq!(members.len(), 1, "{members:?}");
+}
+
+#[test_id(tdtd6og)]
+#[test]
+fn a_red_eject_while_a_pass_runs_on_an_executor_stops_that_pass_there() {
+    let (t, batch) = pass_world();
+    lease_held_by_the_batcher(&t, &batch);
+    let record = t.qfile("round");
+    let mut kept = fs::read_to_string(&record).unwrap();
+    kept.push_str(&format!("exec-pass={batch}.p1\nexec-state=sent\n"));
+    fs::write(&record, kept).unwrap();
+    assert_eq!(red_eject_beside_pass(&t, &batch, "sp-b"), 0, "{}", t.err());
+    assert_eq!(
+        *t.scripts.ended_passes.borrow(),
+        [format!("{batch}.p1 stop")]
+    );
+    assert_eq!(
+        kv_of(&t, "round").get("exec-state").map(String::as_str),
+        Some("acked")
+    );
 }
 
 #[test_id(tp36974)]
@@ -7700,6 +7720,7 @@ fn a_pass_red_only_in_workspace_build_is_path_attributed_and_the_reading_kept_fo
         out: String::new(),
         err: "round-vm: building\nerror[E0062]: field `key` specified more than once\n   --> spira-config/src/retired_keys.rs:1104:9\n    |\n\nerror: could not compile `spira-config`\nround-vm: the round's workspace build failed".into(),
     };
+    t.lc.late_boundaries.set(true);
     assert_eq!(t.run(&["round", "certify", &batch]), 1, "{}", t.err());
     let asked: Vec<String> = t
         .scripts
@@ -7718,9 +7739,19 @@ fn a_pass_red_only_in_workspace_build_is_path_attributed_and_the_reading_kept_fo
     assert!(!asked[0].contains("could not compile"), "{}", asked[0]);
 
     assert_eq!(
+        t.lib
+            .calls
+            .borrow()
+            .iter()
+            .filter(|c| c.starts_with("create_bug"))
+            .count(),
+        1,
+        "certify files the build red's mender before the pass is judged"
+    );
+    assert_eq!(
         t.run(&["round", "failed", &batch, "--suite", "workspace-build"]),
         0,
-        "{}",
+        "a repeated report of an opened row is not an error: {}",
         t.err()
     );
     let calls = t.lib.calls.borrow();
@@ -7735,6 +7766,24 @@ fn a_pass_red_only_in_workspace_build_is_path_attributed_and_the_reading_kept_fo
         ),
         "{}",
         bugs[0]
+    );
+}
+
+#[test_id(tjjwsve)]
+#[test]
+fn a_failed_report_the_machine_cannot_take_exits_nonzero_naming_the_unopened_row() {
+    let (t, batch) = judged_red_world();
+    assert_eq!(
+        t.run(&["round", "failed", &batch, "--suite", "workspace-build"]),
+        1,
+        "{}",
+        t.out()
+    );
+    assert!(
+        t.err()
+            .contains("no mender row of workspace-build was opened"),
+        "{}",
+        t.err()
     );
 }
 

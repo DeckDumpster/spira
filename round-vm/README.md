@@ -170,7 +170,10 @@ and is the same in every call of one run. The adapter answers by exit status:
 | `run` | the job as JSON on stdin | the pass's log on stdout and stderr, which `round-vm` shows on its own stderr; the exit status is the pass's. Runs the round on checkout `round` in the adapter's own working directory |
 | `attr` | `--name attr-<job>`, the job as JSON on stdin | exit status of the rerun on checkout `attr-<job>`; its results are fetched from `attr-results/<job>/` |
 | `fetch` | `--path REL --into DIR` | copies what the executor holds at `REL` into the existing local directory `DIR`: a `REL` ending in `/` is a directory whose contents go in, any other is one file. Called while `run` is still going and again after it, for results, logs, the time series and the binaries. Status 66 when `REL` does not exist |
-| `stop` | none | none. Ends the pass in flight; called when `round-vm` is signalled or gives up on a pass |
+| `start` | the job as JSON on stdin | none. Starts the pass named by `--round` and returns at once; the pass runs on the executor, apart from this call. Asked again for an identifier it already knows, it starts nothing. The pass's own output is kept as `round-pass.log` |
+| `status` | none | stdout `unknown`, `running` or `finished <exit>`: what the executor holds under `--round`. `finished` carries the pass's own exit code, which is never 69 or 255 |
+| `ack` | none | none. Drops the results and checkouts kept for the pass; asked again it does nothing. Until it is asked the executor keeps a finished pass's results |
+| `stop` | none | none. Ends the pass in flight; called when `round-vm` gives up on a pass or ends one on purpose. A pass started with `start` is not stopped by a signal to `round-vm` |
 | `release` | none | none. Drops every checkout this run prepared; called once when the run ends |
 
 `REL` is relative to the home the pass runs in on the executor: `round-work/.runtime/spira/batch-results/` for
@@ -182,6 +185,26 @@ pass on a machine leaves. The `run` job carries `commit`, `suites`, `maxpar`, `t
 the `attr` job carries `job`, `name`, `suites`, `build` and `toolchain`, with the `build` word of the spool
 protocol. Binaries are installed only when the tree the executor reports having built is exactly the tree
 that was sent, as for any pass.
+
+#### A pass that outlives its controller
+
+`round-vm run --pass-id ID` (`queue round certify` passes it, from the round's record) names the pass.
+`<name>` in every call of that pass is `ID` rather than `round-<pid>`. Before anything is prepared or started,
+`round-vm` asks `status`: a pass the executor holds is attached to (`running`) or collected (`finished`), and
+nothing is prepared, cleared or started again, however long the controller was away. Only an `unknown` pass
+is prepared and sent with `start`, so a controller that died before learning whether its `start` arrived finds
+the pass there or not and sends it at most once. The pass's log is shown from `round-pass.log` when it has
+finished, and its results and artifacts are fetched as for any pass. A running pass keeps the run's caps from
+the time this process began watching it.
+
+`run --pass-id` does not release anything. The queue calls `round-vm end-pass --repo NAME --pass ID --ack`
+once the pass's verdict is on the round's record, and without `--ack` to stop a pass on purpose (the round is
+abandoned, a member ejected beside the pass, or the pass superseded by one on other inputs). A release that
+finds the executor unreachable is listed in `executor-owed` in the state directory, and made the next time
+`round-vm` reaches that executor.
+
+An executor that cannot be reached ends the run with exit 2, no verdict, and the file `runner.unavailable` in
+the results. The pass is still open under the same identifier: the next `run --pass-id ID` asks for it.
 
 ### A pass on the host
 

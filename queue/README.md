@@ -153,6 +153,7 @@ own CI run on the sealed head is green.
 | `<queue_dir>/<repo>/step.lock` | a file lock that admits one `step` per repository; it is not the queue lock, which the verdict takes itself inside the step |
 | `<queue_dir>/<repo>/open`, `publish`, `round`, `round.<batch>`, `round-seq` | `key=value` files for the open forge batch, the publish pull request and round sequence numbers |
 | `<queue_dir>/<repo>/closed-pr<n>-<stamp>` | an abandoned forge batch's record, kept with the reason and actor appended |
+| `<queue_dir>/<repo>/published/<remote>-<branch>-<from>-<to>` | the record of a direct publication settled: `repo=`, `remote=`, `branch=`, `from=`, `to=`; whether a publication is settled is read from it and from the remote, never from `landing.log` |
 | `<queue_dir>/<repo>/publish-red` | `head=`, `fix_forward=` and `suites=` for the head whose publish went red, so the same head is not published again unchanged |
 | `<queue_dir>/<repo>/lock-skips`, `capacity-backoff`, `publish-fault-retries`, `deploy-fault` | counters and markers: verdict passes skipped for a busy lock, the wait after a capacity fault, reruns of a faulted publish run, a landing whose release was not activated |
 | `<queue_dir>/<repo>/cut-hold` | placed by `hand-land` while it runs; the batcher's cut honours it |
@@ -473,8 +474,19 @@ forge branch and the landing ref is a member, as is a bead landed by `hand-land`
 commit, when the store records it landed at a tip in the range. The lifecycle row is consulted only for a
 member's tip. Membership therefore survives any pruning of other records.
 
-The deny-list variable is written before the push. A repository whose publish mode is `push` is pushed
-straight to the forge branch, logged as `QUEUE PUBLISH_PUSH`, and has no pull request. Otherwise the head
+The deny-list variable is written before the push. A repository whose publish mode is `push` has no pull
+request: it is published as a plan (the repository, the remote and branch, the remote revision it was
+decided from, and the landed head) by one path that `queue publish` and the `publish` task's
+`publish.push_forge` request share. Under the queue lock it writes the remote only while the repository
+still publishes by `push` to that remote and branch, the landing ref is still at the head, nothing holds
+the publication, the range landed a bead, and the head has its evidence (a full-suite pass, a logged
+override for `queue publish`, or a lint-only certificate on every landing since a commit with a pass or
+since the remote revision). The expected revision must be an ancestor of the head. The update is made
+conditionally: it takes effect only if the branch is still at the expected revision, and a plan that has
+gone stale writes nothing. A publication is settled when the remote branch is read holding the head, so an
+update whose reply was lost is settled by reading the remote, without a second update. Settling writes a
+record under `<queue_dir>/<repo>/published/` (repository, remote, branch, from, to) and one
+`QUEUE PUBLISH_PUSH` line, once. Otherwise the head
 is pushed to `spira/publish/<stamp>`, the pull request is created with the member list as its body, and
 the `publish` record is written.
 
