@@ -15,6 +15,10 @@ name = "it"
 required-features = ["integration"]
 
 [[test]]
+name = "pressure_source"
+required-features = ["integration"]
+
+[[test]]
 name = "decider_reads"
 required-features = ["integration"]
 
@@ -28,7 +32,7 @@ path = "src/main.rs"
 test = false
 
 [features]
-integration = ["ports/integration", "cockpit-collect/integration", "cockpit-ops/integration", "incident/integration", "install/integration", "mail/integration", "round-vm/integration", "runtime/integration", "sentinel/integration", "spira-config/integration", "spira-store/integration", "store-view/integration", "spira-otel/integration", "system-paths/integration", "tsd/integration", "spira-pub/integration", "spira-sub/integration", "duty/integration", "task-kernel/integration", "runtime-host/integration", "tasks-sweeps/integration", "tasks-sentinel/integration", "tasks-watch/integration", "runtime-watchers/integration", "tasks-landing/integration", "spira-test-id/integration", "testkit/integration", "task-declaration/integration", "deciders/integration", "decider/integration"]
+integration = ["ports/integration", "cockpit-collect/integration", "cockpit-ops/integration", "incident/integration", "install/integration", "mail/integration", "round-vm/integration", "runtime/integration", "sentinel/integration", "spira-config/integration", "spira-store/integration", "store-view/integration", "spira-otel/integration", "system-paths/integration", "tsd/integration", "spira-pub/integration", "spira-sub/integration", "duty/integration", "task-kernel/integration", "runtime-host/integration", "tasks-sweeps/integration", "tasks-sentinel/integration", "tasks-watch/integration", "runtime-watchers/integration", "tasks-landing/integration", "spira-test-id/integration", "testkit/integration", "task-declaration/integration", "deciders/integration", "decider/integration", "watchtower/integration"]
 
 [build-dependencies]
 task-declaration = { path = "../task-declaration" }
@@ -46,6 +50,7 @@ tasks-sentinel = { path = "../tasks-sentinel" }
 ports = { path = "../ports" }
 system-paths = { path = "../system-paths" }
 spira-pub = { path = "../spira-pub" }
+watchtower = { path = "../watchtower" }
 spira-sub = { path = "../spira-sub" }
 duty = { path = "../duty" }
 install = { path = "../install" }

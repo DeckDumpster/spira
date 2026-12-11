@@ -861,17 +861,6 @@ pub fn run_unverifiable(input: &str) -> Result<String, String> {
         .ok_or_else(|| format!("could not send: {subject}"))
 }
 
-/// `intake.gh.publish`: the issues that changed, each retained on its own topic.
-pub fn run_publish(
-    topics: Option<&runtime_host::resident_topics::ResidentTopics>,
-    input: &str,
-) -> Result<String, String> {
-    topics.map_or_else(
-        || Ok("not published: no broker configured".into()),
-        |t| t.publish(input),
-    )
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
