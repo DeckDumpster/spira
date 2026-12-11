@@ -8,12 +8,13 @@ use crate::deploy;
 use crate::downtime::Timings;
 use crate::fsutil;
 use crate::git::Git;
-use crate::machine::{self, ReleaseState};
+use crate::machine::{self, Detail, Previous, Ready, ReleaseState};
 use crate::spira_env;
 use crate::systemctl::Systemctl;
 use crate::units;
 use crate::verify;
 use spira_config::bounded::Counted as _;
+use std::cell::RefCell;
 use std::collections::BTreeSet;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -448,6 +449,8 @@ pub struct Switched {
     pub enabled: Vec<String>,
     /// The files the last plan placed that this switch took away.
     pub removed: Vec<String>,
+    /// A rollback only: why the adapter's probe says the target is not ready. The target stays current.
+    pub not_ready: Option<String>,
 }
 
 /// A unit a rollback could not bring up, and how it stood.
@@ -528,8 +531,9 @@ fn switch(
     ctx: &Ctx,
     sha: &str,
     install_new: bool,
-    live: &dyn Fn(&[String]) -> Result<(), String>,
+    live: &dyn Fn(&[String], Option<&Ready>) -> Result<(), String>,
     intent: &Intent,
+    judged: &Judged,
 ) -> Result<Switched, String> {
     let cfg = ctx.cfg;
     let rel = verify::release_dir(cfg, sha)?;
@@ -815,12 +819,16 @@ fn switch(
     }
     out.restarted = units::restart_order(STORE_SERVER, &up);
     let waited_on = units::depended_on(&up);
-    let _waiting = if out.restarted.is_empty() {
+    let mut held = out.restarted.clone();
+    if intent.probe.is_some() {
+        held.extend(out.enabled.iter().cloned());
+    }
+    let _waiting = if held.is_empty() {
         None
     } else {
         match cfg
             .state_dir()
-            .and_then(|state| crate::waiting::begin(&state, sha, &out.restarted))
+            .and_then(|state| crate::waiting::begin(&state, sha, &held))
         {
             Ok(held) => Some(held),
             Err(e) => {
@@ -936,8 +944,19 @@ fn switch(
             restart_again_under_target(ctx, &out.restarted, &attempted, &failed, &mut timings);
         failed.clear();
     }
+    if let (Some(probe), true) = (&intent.probe, failed.is_empty() && out.down.is_empty()) {
+        let units: Vec<String> = intent.plan.iter().flat_map(planned_names).collect();
+        let answer = ask_ready(ctx, probe, sha, &units);
+        if let Ready::No(why) = &answer {
+            match install_new {
+                true => failed.push(format!("{sha} is not ready: {why}")),
+                false => out.not_ready = Some(why.clone()),
+            }
+        }
+        *judged.ready.borrow_mut() = Some(answer);
+    }
     if failed.is_empty() {
-        if let Err(e) = live(&out.restarted) {
+        if let Err(e) = live(&out.restarted, judged.ready.borrow().as_ref()) {
             failed.push(format!("cannot record the activation of {sha}: {e}"));
         }
     }
@@ -951,8 +970,12 @@ fn switch(
             &attempted,
             snap.as_ref(),
         );
+        *judged.why.borrow_mut() = one_line(&failed.join("; "));
+        let restored = restored_outcome(ctx, intent.probe.as_ref(), prev.as_deref(), &attempted);
+        let verdict = restored.as_ref().map(describe_restored).unwrap_or_default();
+        *judged.previous.borrow_mut() = restored;
         return Err(format!(
-            "activating {sha} failed, rolled back to {}:\n  {}{undo}",
+            "activating {sha} failed, rolled back to {}:\n  {}{undo}{verdict}",
             prev.as_deref().unwrap_or("no current release"),
             failed.join("\n  ")
         ));
@@ -970,6 +993,87 @@ fn switch(
         ensure_window_indexes(ctx, &rel, sha);
     }
     Ok(out)
+}
+
+fn planned_names(plan: &deploy::Plan) -> Vec<String> {
+    plan.units().map(deploy::Entry::name).collect()
+}
+
+fn ask_ready(ctx: &Ctx, probe: &Probe, sha: &str, units: &[String]) -> Ready {
+    eprintln!("release: asking the deployment adapter whether {sha} is ready");
+    deploy::ready(
+        ctx.adapter,
+        &probe.program,
+        &deploy::ReadyRequest {
+            sha,
+            release: &ctx.cfg.releases.join(sha),
+            instance: &ctx.cfg.instance(),
+            units,
+        },
+        probe.deadline,
+    )
+}
+
+/// After an undo: whether the release put back works. `None` when no probe is asked of it: no
+/// adapter, or an undo that restarted nothing. Its units are checked up before the probe is asked,
+/// and a unit that is not up is the answer.
+fn restored_outcome(
+    ctx: &Ctx,
+    probe: Option<&Probe>,
+    prev: Option<&str>,
+    restarted: &[String],
+) -> Option<Previous> {
+    let probe = probe?;
+    let Some(prev) = prev else {
+        return Some(Previous::NoRelease);
+    };
+    if restarted.is_empty() {
+        return None;
+    }
+    let mut down = Vec::new();
+    let mut settled = Vec::new();
+    for s in crate::systemctl::await_settled_at(ctx.sc, restarted, ctx.settle, ctx.now) {
+        match s.state {
+            Ok(st) if st.active == "active" => settled.push(s.unit),
+            Ok(st) => down.push(format!(
+                "{}: not up (ActiveState={}, Result={})",
+                s.unit, st.active, st.result
+            )),
+            Err(e) => down.push(format!("{}: cannot read its state: {e}", s.unit)),
+        }
+    }
+    down.extend(stayed_up(ctx, &settled, &OwnLogs::default()));
+    let ready = if down.is_empty() {
+        let units = match probe.previous_units.as_slice() {
+            [] => restarted,
+            named => named,
+        };
+        ask_ready(ctx, probe, prev, units)
+    } else {
+        Ready::No(one_line(&down.join("; ")))
+    };
+    Some(Previous::Release {
+        sha: prev.to_string(),
+        ready,
+    })
+}
+
+fn describe_restored(p: &Previous) -> String {
+    match p {
+        Previous::NoRelease => "\n  there was no previous release to restore".into(),
+        Previous::Release {
+            sha,
+            ready: Ready::Yes,
+        } => {
+            format!("\n  previous release {sha} restored and ready")
+        }
+        Previous::Release {
+            sha,
+            ready: Ready::No(why),
+        } => {
+            format!("\n  previous release {sha} restored and NOT READY: {why}")
+        }
+    }
 }
 
 /// Removes the `~/.local/bin` links this release left pointing at nothing; run once the
@@ -1516,6 +1620,25 @@ struct Intent {
     plan: Option<deploy::Plan>,
     /// The files the last plan placed that this switch takes away.
     removals: Vec<(deploy::Kind, PathBuf)>,
+    /// The adapter's readiness probe; `None` when no adapter is named.
+    probe: Option<Probe>,
+}
+
+/// How a switch asks the adapter whether a release is ready.
+struct Probe {
+    program: PathBuf,
+    deadline: Duration,
+    /// The units the last plan placed: what the probe is told of the release being restored.
+    previous_units: Vec<String>,
+}
+
+/// What the switch learned that the release's record keeps: set as it learns, read by the caller
+/// when the switch fails.
+#[derive(Default)]
+struct Judged {
+    ready: RefCell<Option<Ready>>,
+    previous: RefCell<Option<Previous>>,
+    why: RefCell<String>,
 }
 
 impl Intent {
@@ -1548,6 +1671,10 @@ fn intend(ctx: &Ctx, sha: &str, rel: &Path, txn: Option<&Txn>) -> Result<Intent,
         ));
     }
     let program = deploy::adapter_path(&cfg.deploy_adapter)?;
+    let deadline = program
+        .as_ref()
+        .map(|_| deploy::ready_deadline(&cfg.deploy_ready_secs, &cfg.deploy_ready_secs_refusal))
+        .transpose()?;
     let record = deploy::read_record(&cfg.state_dir()?)?;
     let instance = cfg.instance();
     let Some(program) = program else {
@@ -1564,6 +1691,7 @@ fn intend(ctx: &Ctx, sha: &str, rel: &Path, txn: Option<&Txn>) -> Result<Intent,
         return Ok(Intent {
             plan: None,
             removals: deploy::removals(&record, None, &managed)?,
+            probe: None,
         });
     };
     let host = cfg.host_values()?;
@@ -1609,9 +1737,20 @@ fn intend(ctx: &Ctx, sha: &str, rel: &Path, txn: Option<&Txn>) -> Result<Intent,
     }
     let plan = plan?;
     let removals = deploy::removals(&record, Some(&plan), &|_, _| false)?;
+    let previous_units = record
+        .iter()
+        .filter(|(k, _)| *k == deploy::Kind::Unit)
+        .filter_map(|(_, p)| p.file_name())
+        .map(|n| n.to_string_lossy().into_owned())
+        .collect();
     Ok(Intent {
         plan: Some(plan),
         removals,
+        probe: deadline.map(|deadline| Probe {
+            program,
+            deadline,
+            previous_units,
+        }),
     })
 }
 
@@ -1624,7 +1763,8 @@ fn switch_with_config(
     sha: &str,
     txn: Option<&Txn>,
     install_new: bool,
-    live: &dyn Fn(&[String]) -> Result<(), String>,
+    live: &dyn Fn(&[String], Option<&Ready>) -> Result<(), String>,
+    judged: &Judged,
 ) -> Result<(Switched, Option<String>), String> {
     let rel = verify::release_dir(ctx.cfg, sha)?;
     let problems = verify::check_files(&rel, sha);
@@ -1638,7 +1778,7 @@ fn switch_with_config(
     if let Some(t) = txn {
         t.apply_pre()?;
     }
-    let out = match switch(ctx, sha, install_new, live, &intent) {
+    let out = match switch(ctx, sha, install_new, live, &intent, judged) {
         Ok(o) => o,
         Err(e) => {
             let undo = txn.map(Txn::restore).unwrap_or_default();
@@ -1905,14 +2045,19 @@ pub fn activate(ctx: &Ctx, sha: &str, hotfix_reason: Option<&str>) -> Result<Swi
         activated.push(entry);
     }
     let recorded = std::cell::Cell::new(false);
-    let live = |restarted: &[String]| {
+    let live = |restarted: &[String], ready: Option<&Ready>| {
         write_history(&state, &activated)?;
-        if let Err(e) = machine::enter_with(
+        let detail = Detail {
+            restarted: restarted.to_vec(),
+            ready: ready.cloned(),
+            previous: None,
+        };
+        if let Err(e) = machine::enter_detailed(
             &state,
             sha,
             ReleaseState::Activated,
             "current switched",
-            restarted,
+            &detail,
         ) {
             return write_history(&state, &history).and(Err(e));
         }
@@ -1939,7 +2084,8 @@ pub fn activate(ctx: &Ctx, sha: &str, hotfix_reason: Option<&str>) -> Result<Swi
         write_hotfix(&state, None)?;
         cleared = true;
     }
-    let (out, late) = match switch_with_config(ctx, sha, txn.as_ref(), true, &live) {
+    let judged = Judged::default();
+    let (out, late) = match switch_with_config(ctx, sha, txn.as_ref(), true, &live, &judged) {
         Ok(done) => done,
         Err(e) => {
             let unrecorded = recorded
@@ -1951,7 +2097,7 @@ pub fn activate(ctx: &Ctx, sha: &str, hotfix_reason: Option<&str>) -> Result<Swi
                         .then(|| write_hotfix(&state, standing.as_ref()))
                         .and_then(Result::err)
                 })
-                .or_else(|| undone_in_record(&state, sha).err());
+                .or_else(|| undone_in_record(&state, sha, &judged).err());
             return Err(match unrecorded {
                 Some(why) => {
                     format!("{e}\n  THE RECORD OF THE UNDONE ACTIVATION IS STILL THERE: {why}")
@@ -2008,14 +2154,25 @@ fn clear_publish_backlog_conditions(ctx: &Ctx, p: &spira_pub::Publisher) {
 
 /// A failed activation leaves its release `rolled_back`, whether or not it got as far as
 /// `activated`. A release that never reached `published` has no activation to undo.
-fn undone_in_record(state: &Path, sha: &str) -> Result<(), String> {
+fn undone_in_record(state: &Path, sha: &str, judged: &Judged) -> Result<(), String> {
+    const WHY_CHARS: usize = 500;
     match machine::load(state, sha)?.and_then(|r| r.state()) {
-        None | Some(ReleaseState::Published | ReleaseState::Activated) => machine::enter(
-            state,
-            sha,
-            ReleaseState::RolledBack,
-            "activation failed and was undone",
-        ),
+        None | Some(ReleaseState::Published | ReleaseState::Activated) => {
+            let why = judged.why.borrow();
+            let reason = match why.as_str() {
+                "" => "activation failed and was undone".to_string(),
+                w => format!(
+                    "activation failed and was undone: {}",
+                    w.chars().take(WHY_CHARS).collect::<String>()
+                ),
+            };
+            let detail = Detail {
+                restarted: Vec::new(),
+                ready: judged.ready.borrow().clone(),
+                previous: judged.previous.borrow().clone(),
+            };
+            machine::enter_detailed(state, sha, ReleaseState::RolledBack, &reason, &detail)
+        }
         Some(_) => Ok(()),
     }
 }
@@ -2050,7 +2207,14 @@ pub fn rollback(ctx: &Ctx) -> Result<String, String> {
         }
         None => None,
     };
-    let (switched, late) = switch_with_config(ctx, &prev.sha, txn.as_ref(), false, &|_| Ok(()))?;
+    let (switched, late) = switch_with_config(
+        ctx,
+        &prev.sha,
+        txn.as_ref(),
+        false,
+        &|_, _| Ok(()),
+        &Judged::default(),
+    )?;
     config_delta::clear_undo(&state, &top.sha);
     config_delta::save_retired(&state, &[])?;
     history.pop();
@@ -2081,9 +2245,17 @@ pub fn rollback(ctx: &Ctx) -> Result<String, String> {
             units.join("\n  ")
         ));
     }
-    match late {
-        Some(e) => Err(e),
-        None => Ok(prev.sha),
+    let mut problems: Vec<String> = Vec::new();
+    if let Some(why) = switched.not_ready {
+        problems.push(format!(
+            "rolled back to {}, which stays current; the deployment adapter says it is not ready: {why}",
+            prev.sha
+        ));
+    }
+    problems.extend(late);
+    match problems.is_empty() {
+        true => Ok(prev.sha),
+        false => Err(problems.join("\n  ")),
     }
 }
 
