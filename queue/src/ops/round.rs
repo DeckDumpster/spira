@@ -624,9 +624,18 @@ fn failed_verb(w: &World, batch: &str, repo: Option<&str>, suite: &str) -> i32 {
     }
     pass_verb(w, "round failed", batch, repo, |c, kv| {
         suites_started(w, batch, false)?;
-        pass_event(w, batch, |_, n, _| {
+        let sent = pass_event(w, batch, |_, n, _| {
             Some(serde_json::json!({"Failed": {"suite": suite, "n": n}}).to_string())
-        })?;
+        });
+        if let Err((rc, out)) = &sent {
+            let opened = w.lc.batch_pass(batch).is_some_and(|(pass, _)| {
+                mender_marker(&rounds_dir(c), batch, pass, suite).exists()
+            });
+            if let (Some(n), false, true) = (late_pass(out), opened, suite == BUILD_RED) {
+                return Err((*rc, format!("no mender row of {suite} was opened: pass {n} already has its verdict, so its Failed event cannot be taken")));
+            }
+        }
+        sent?;
         call_mender(w, c, kv, batch, suite, "", None);
         Ok(())
     })
@@ -659,10 +668,9 @@ fn raise_unreported_reds(w: &World, c: &Ctx, batch: &str, kv: &Kv, reds: &[Strin
     let rd = rounds_dir(c);
     let unreported: Vec<&String> = reds
         .iter()
-        .filter(|s| *s != BUILD_RED && !mender_marker(&rd, batch, pass, s).exists())
+        .filter(|s| !mender_marker(&rd, batch, pass, s).exists())
         .collect();
-    let build_red = reds.iter().any(|s| s == BUILD_RED);
-    if unreported.is_empty() && !build_red {
+    if unreported.is_empty() {
         return;
     }
     let results = rd.join(format!("{batch}.results"));
@@ -691,9 +699,6 @@ fn raise_unreported_reds(w: &World, c: &Ctx, batch: &str, kv: &Kv, reds: &[Strin
         _ => String::new(),
     };
     let _ = fs::remove_file(&reds_file);
-    if build_red {
-        let _ = write_atomic(&build_attribution_file(&rd, batch, pass), &attribution);
-    }
     for suite in unreported {
         let sent = suites_started(w, batch, false).and_then(|()| {
             pass_event(w, batch, |_, n, _| {
@@ -733,15 +738,6 @@ pub(super) fn call_mender(
         return;
     }
     let results = rounds_dir(c).join(format!("{batch}.results"));
-    let kept;
-    let attribution = if attribution.is_empty() && suite == BUILD_RED {
-        let file = build_attribution_file(&rounds_dir(c), batch, pass);
-        kept = fs::read_to_string(&file).unwrap_or_default();
-        let _ = fs::remove_file(&file);
-        kept.as_str()
-    } else {
-        attribution
-    };
     let output = output
         .map(str::to_string)
         .or_else(|| phase_evidence(&results, suite, failure_excerpt))
@@ -3442,10 +3438,6 @@ fn build_error_lines(log: &str) -> String {
             None => format!("{head}\n"),
         })
         .collect()
-}
-
-fn build_attribution_file(rd: &Path, batch: &str, pass: impl std::fmt::Display) -> PathBuf {
-    rd.join(format!("{batch}.build-attribution-{pass}"))
 }
 
 /// The phase the round's `round-phase` marker names, with the marker's line.

@@ -7720,6 +7720,7 @@ fn a_pass_red_only_in_workspace_build_is_path_attributed_and_the_reading_kept_fo
         out: String::new(),
         err: "round-vm: building\nerror[E0062]: field `key` specified more than once\n   --> spira-config/src/retired_keys.rs:1104:9\n    |\n\nerror: could not compile `spira-config`\nround-vm: the round's workspace build failed".into(),
     };
+    t.lc.late_boundaries.set(true);
     assert_eq!(t.run(&["round", "certify", &batch]), 1, "{}", t.err());
     let asked: Vec<String> = t
         .scripts
@@ -7738,9 +7739,19 @@ fn a_pass_red_only_in_workspace_build_is_path_attributed_and_the_reading_kept_fo
     assert!(!asked[0].contains("could not compile"), "{}", asked[0]);
 
     assert_eq!(
+        t.lib
+            .calls
+            .borrow()
+            .iter()
+            .filter(|c| c.starts_with("create_bug"))
+            .count(),
+        1,
+        "certify files the build red's mender before the pass is judged"
+    );
+    assert_eq!(
         t.run(&["round", "failed", &batch, "--suite", "workspace-build"]),
         0,
-        "{}",
+        "a repeated report of an opened row is not an error: {}",
         t.err()
     );
     let calls = t.lib.calls.borrow();
@@ -7755,6 +7766,24 @@ fn a_pass_red_only_in_workspace_build_is_path_attributed_and_the_reading_kept_fo
         ),
         "{}",
         bugs[0]
+    );
+}
+
+#[test_id(tjjwsve)]
+#[test]
+fn a_failed_report_the_machine_cannot_take_exits_nonzero_naming_the_unopened_row() {
+    let (t, batch) = judged_red_world();
+    assert_eq!(
+        t.run(&["round", "failed", &batch, "--suite", "workspace-build"]),
+        1,
+        "{}",
+        t.out()
+    );
+    assert!(
+        t.err()
+            .contains("no mender row of workspace-build was opened"),
+        "{}",
+        t.err()
     );
 }
 
