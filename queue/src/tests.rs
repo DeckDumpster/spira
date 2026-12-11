@@ -170,6 +170,9 @@ impl Git for FGit {
         self.commits.borrow().contains(sha)
     }
     fn numstat(&self, _: &Path, a: &str, b: &str) -> Result<Vec<(String, u32, u32)>, String> {
+        if self.cannot_say.borrow().contains("numstat") {
+            return Err("git cannot say".into());
+        }
         Ok(self
             .stats
             .borrow()
@@ -2373,9 +2376,17 @@ struct FConfig {
     rows: RefCell<BTreeMap<String, (String, String)>>,
     legacy: RefCell<BTreeMap<String, (String, String)>>,
     legacy_fail: Cell<bool>,
+    gate_owned: RefCell<BTreeMap<String, Result<Vec<String>, String>>>,
 }
 
 impl ConfigStore for FConfig {
+    fn gate_owned(&self, name: &str) -> Result<Vec<String>, String> {
+        self.gate_owned
+            .borrow()
+            .get(name)
+            .cloned()
+            .unwrap_or_else(|| Ok(Vec::new()))
+    }
     fn repo_row(&self, _: &Path, name: &str) -> Result<(String, String), String> {
         Ok(self.rows.borrow().get(name).cloned().unwrap_or_default())
     }
