@@ -7,6 +7,7 @@ use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 
+use crate::batches::mem::MemDoor;
 use crate::cli::{self, Cmd};
 use crate::model::{BeadRow, LandMode, LcBeadRow, RangeCommit};
 use crate::ports::*;
@@ -1798,8 +1799,16 @@ impl FLc {
 
     /// [`FLc::store_step`], with the queue's fields of the round in the step's txn.
     fn store_step_with(&self, id: &str, state: &str, round: Option<&Kv>) {
+        self.store_step_reason(id, state, round, None);
+    }
+
+    /// [`FLc::store_step_with`], keeping `reason` on the record (a landing's sha).
+    fn store_step_reason(&self, id: &str, state: &str, round: Option<&Kv>, reason: Option<&str>) {
         if let Some((repo, ..)) = self.store.get().and_then(|d| d.find(id)) {
-            self.store.get().unwrap().step(&repo, id, state, round);
+            self.store
+                .get()
+                .unwrap()
+                .step_reason(&repo, id, state, round, reason);
         }
     }
 }
@@ -2344,7 +2353,7 @@ impl Lc for FLc {
         match self.land_refused.get() {
             Some(why) => Err((3, why.into())),
             None => {
-                self.store_step(id, "LANDED");
+                self.store_step_reason(id, "LANDED", None, Some(sha));
                 Ok(())
             }
         }
@@ -6349,39 +6358,74 @@ fn a_rollback_publishes_the_land_refs_old_and_new_commit_retained() {
 
 // ------------------------------------------------------------------------------- misc
 
-#[test_id(tquxhah)]
-#[test]
-fn stats_reads_the_landing_log() {
-    let t = T::new(LandMode::Queue);
-    fs::write(t.s().run.join("landing.log"), "QUEUE CAUGHT 1 branch=x\n").unwrap();
-    assert_eq!(t.run(&["stats"]), 0);
-    assert!(t.out().starts_with("caught:          1\n"));
+fn stats_of(t: &T) -> String {
+    let from = t.io.out.borrow().len();
+    assert_eq!(t.run(&["stats"]), 0, "{}", t.err());
+    t.out()[from..].to_string()
 }
 
-#[test_id(t743cqi)]
+#[test_id(tdvdd4r)]
 #[test]
-fn stats_reads_lines_that_exist_only_in_a_rotated_landing_log() {
+fn stats_counts_a_submit_whose_gate_fails_as_caught() {
     let t = T::new(LandMode::Queue);
+    t.lc.store.get_or_init(MemDoor::default);
+    t.git.set("refs/heads/spira/sp-a", "t1");
+    t.scripts.gate_rc.set(75);
+    assert_eq!(t.run(&["submit", "spira/sp-a"]), 75);
+    assert!(stats_of(&t).starts_with("caught:          1\n"));
+}
+
+#[test_id(t6z02gl)]
+#[test]
+fn stats_counts_the_gate_seconds_of_a_passing_submit_as_cost() {
+    let t = T::new(LandMode::Queue);
+    t.lc.store.get_or_init(MemDoor::default);
+    t.git.set("refs/heads/spira/sp-a", "t1");
+    let now = t.clock.now.clone();
+    *t.scripts.during_gate.borrow_mut() = Some(Box::new(move || now.set(now.get() + 90)));
+    assert_eq!(t.run(&["submit", "spira/sp-a"]), 0, "{}", t.err());
+    let out = stats_of(&t);
+    assert!(out.contains("caught:          0\n"), "{out}");
+    let cost = t.lc.stats().unwrap().cost;
+    assert_eq!(cost, 90, "{out}");
+}
+
+#[test_id(tb9ck0j)]
+#[test]
+fn stats_counts_an_opened_batch_its_members_and_its_green_local_verdict() {
+    let t = certifies_nothing_world();
+    t.lc.store.get_or_init(MemDoor::default);
+    t.git.set("refs/heads/spira/sp-c", "tc");
+    t.git
+        .branches
+        .borrow_mut()
+        .push(("spira/sp-c".into(), "tc".into()));
+    t.lc_row_certifies_nothing("sp-s", "ts", 1);
+    t.lc_row("sp-c", "CERTIFIED", "tc", 2);
+    assert_eq!(t.run(&["open-batch"]), 0, "{}\n{}", t.out(), t.err());
+    let out = stats_of(&t);
+    assert!(out.contains("batches:         1 (2 members)"), "{out}");
+    assert!(out.contains("local_red_rate:  0/1 (0%)"), "{out}");
+    assert!(t.landing_log().contains("QUEUE BATCH "));
+}
+
+#[test_id(tof3kni)]
+#[test]
+fn stats_prints_the_escaped_count_from_the_store() {
+    let t = T::new(LandMode::Queue);
+    t.lc.store.get_or_init(MemDoor::default);
+    assert!(t.lc.record_stat(&crate::stats::Event::Escaped).unwrap());
+    assert!(stats_of(&t).contains("escaped:         1\n"));
+}
+
+#[test_id(tz1vakg)]
+#[test]
+fn stats_does_not_import_the_landing_log() {
+    let t = T::new(LandMode::Queue);
+    t.lc.store.get_or_init(MemDoor::default);
     fs::write(t.s().run.join("landing.log.1"), "QUEUE CAUGHT 1 branch=x\n").unwrap();
     fs::write(t.s().run.join("landing.log"), "QUEUE CAUGHT 2 branch=y\n").unwrap();
-    assert_eq!(t.run(&["stats"]), 0);
-    assert!(t.out().starts_with("caught:          2\n"), "{}", t.out());
-}
-
-#[test_id(tqxg7aa)]
-#[test]
-fn landing_log_text_reads_kept_files_oldest_first_then_the_live_one() {
-    let t = T::new(LandMode::Queue);
-    let run = t.s().run.clone();
-    assert_eq!(crate::ops::landing_log_text(&run), None);
-    fs::write(run.join("landing.log.2"), "a\n").unwrap();
-    fs::write(run.join("landing.log.10"), "0\n").unwrap();
-    fs::write(run.join("landing.log.1"), "b\n").unwrap();
-    fs::write(run.join("landing.log"), "c\n").unwrap();
-    assert_eq!(
-        crate::ops::landing_log_text(&run).as_deref(),
-        Some("0\na\nb\nc\n")
-    );
+    assert!(stats_of(&t).starts_with("caught:          0\n"));
 }
 
 #[test_id(tdx4oen)]

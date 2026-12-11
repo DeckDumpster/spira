@@ -695,6 +695,17 @@ pub trait Lc {
     fn batch(&self, repo: &str, id: &str) -> Result<Option<BatchRecord>, String> {
         batches::batch(self.rounds_door().ok_or(NO_STORE)?, repo, id)
     }
+    /// Counts `e` in the store's stats record; `Ok(false)` while the machine is not on the store.
+    fn record_stat(&self, e: &crate::stats::Event) -> Result<bool, String> {
+        match self.rounds_door() {
+            Some(d) => crate::stats::record(d, e).map(|()| true),
+            None => Ok(false),
+        }
+    }
+    /// The counts of the store's stats record.
+    fn stats(&self) -> Result<crate::stats::Stats, String> {
+        crate::stats::read(self.rounds_door().ok_or(NO_STORE)?)
+    }
     /// The queue's own fields of round `kv` written into its record.
     fn save_batch(&self, repo: &str, kv: &Kv) -> Result<(), String> {
         batches::save(self.rounds_door().ok_or(NO_STORE)?, repo, kv)

@@ -95,6 +95,7 @@ pub fn submit(w: &World, branch: &str, repo: Option<&str>) -> i32 {
             &c.s.run,
             &format!("QUEUE CAUGHT {} branch={id}", w.clock.now()),
         );
+        super::record_stat(w, &crate::stats::Event::Caught);
         return rc;
     }
     let cost = w.clock.now().saturating_sub(start);
@@ -105,6 +106,7 @@ pub fn submit(w: &World, branch: &str, repo: Option<&str>) -> i32 {
             w.clock.now()
         ),
     );
+    super::record_stat(w, &crate::stats::Event::GateCost { seconds: cost });
 
     match mode {
         LandMode::Queue | LandMode::QueueLocal => {
@@ -629,12 +631,19 @@ pub fn protect(w: &World, repo: Option<&str>) -> i32 {
 }
 
 pub fn stats(w: &World) -> i32 {
-    let Ok(c) = resolve(w, "stats", None) else {
+    if resolve(w, "stats", None).is_err() {
         return FAIL;
-    };
-    let log = super::landing_log_text(&c.s.run).unwrap_or_default();
-    w.io.out(&crate::stats::render(&crate::stats::tally(&log)));
-    OK
+    }
+    match w.lc.stats() {
+        Ok(s) => {
+            w.io.out(&crate::stats::render(&s));
+            OK
+        }
+        Err(e) => {
+            w.err(format!("queue stats: cannot read the stats record: {e}"));
+            FAIL
+        }
+    }
 }
 
 /// The operator's cut (`flush`). A step never cuts: the batcher tasks own cutting, and a

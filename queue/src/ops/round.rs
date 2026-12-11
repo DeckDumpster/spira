@@ -6526,24 +6526,15 @@ fn land(w: &World, by: &str, batch: &str, repo: Option<&str>, token: Option<&str
     }
 }
 
-/// The head the landing log records for `batch`'s ROUND-LAND when it is on the landing ref: a
-/// land driven again after it ran (its outcome unread) is answered, not refused for a round that
-/// ended by landing.
+/// The sha the round's record says it landed at, when that is on the landing ref: a land driven
+/// again after it ran (its outcome unread) is answered, not refused for a round that ended by landing.
 fn landed_head(w: &World, c: &Ctx, path: &Path, batch: &str) -> Option<String> {
     if unrecorded_marker(c, batch).exists() {
         return None;
     }
-    let log = super::landing_log_text(&c.s.run)?;
-    let (repo, id) = (format!(" repo={} ", c.r.name), format!(" batch={batch} "));
-    let head = log
-        .lines()
-        .filter(|l| l.starts_with("QUEUE ROUND-LAND ") && l.contains(&repo) && l.contains(&id))
-        .filter_map(|l| l.split(" head=").nth(1)?.split(' ').next())
-        .next_back()?;
+    let head = w.lc.batch(&c.r.name, batch).ok()??.landed_sha()?;
     let base = c.r.landref.clone()?;
-    w.git
-        .is_ancestor(path, head, &base)
-        .then(|| head.to_string())
+    w.git.is_ancestor(path, &head, &base).then_some(head)
 }
 
 /// `Err` is a refusal that landed nothing; `Ok` is the exit of a land that ran.
