@@ -241,7 +241,19 @@ fn is_exact_fold(tree: &Tree, parent: &str, fold: &str, deleted: &[&str]) -> boo
     let Ok(folded) = show(fold, DELTA) else {
         return false;
     };
-    matches!((normalized(&merged), normalized(&folded)), (Ok(a), Ok(b)) if a == b)
+    let (Ok(a), Ok(mut b)) = (normalized(&merged), normalized(&folded)) else {
+        return false;
+    };
+    let kept_from_base = show(parent, DELTA)
+        .ok()
+        .and_then(|t| normalized(&t).ok())
+        .and_then(|v| v.get("removed_tasks").cloned());
+    if let toml::Value::Table(t) = &mut b {
+        if t.get("removed_tasks") == kept_from_base.as_ref() {
+            t.remove("removed_tasks");
+        }
+    }
+    a == b
 }
 
 fn is_fold_commit(tree: &Tree, commit: &str) -> bool {
@@ -569,6 +581,32 @@ mod tests {
             1,
             "a fold that drops the fragment's entry is an edit"
         );
+    }
+
+    #[test_id(tq9f05s)]
+    #[test]
+    fn a_fold_may_keep_or_drop_the_base_removed_tasks_but_not_a_removed_entry() {
+        const BASE: &str = "removed_tasks = [\"t.one\"]\nremoved = [\"spira.a\"]\n";
+        const KEPT: &str = "removed_tasks = [\"t.one\"]\nremoved = [\"spira.a\", \"spira.b\"]\n";
+        const DROPPED: &str = "removed = [\"spira.a\", \"spira.b\"]\n";
+        const INVENTED: &str =
+            "removed_tasks = [\"t.zzz\"]\nremoved = [\"spira.a\", \"spira.b\"]\n";
+        const LOST: &str = "removed_tasks = [\"t.one\"]\nremoved = [\"spira.b\"]\n";
+        let t = TempDir::new("folded-removed-tasks");
+        let check = |fold: &'static str| {
+            t.write(DELTA, fold);
+            let commits: &'static [(&str, &str, &str, &str)] =
+                Box::leak(Box::new([("F", FOLD_ST, fold, BASE)]));
+            ConfigDeltaFolded
+                .check(&folded_tree(&t, FOLD_ST, BASE, FRAG_A, commits))
+                .unwrap()
+                .len()
+        };
+        assert_eq!(check(KEPT), 0);
+        assert_eq!(check(DROPPED), 0);
+        assert_eq!(check(LOST), 1);
+        assert_eq!(check(INVENTED), 1);
+        assert_eq!(check("removed = []\n"), 1);
     }
 
     #[test_id(t1yefca)]
