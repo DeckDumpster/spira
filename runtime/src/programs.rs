@@ -24,6 +24,11 @@ pub struct Declaration {
     pub effects: Vec<String>,
     #[serde(default)]
     pub default_answers: BTreeMap<String, String>,
+    /// A program that stays running: the host holds one instance, starts it again when it ends,
+    /// and sends it this fact after each start. It may say things the scheduler did not ask for
+    /// ([`Published`]).
+    #[serde(default)]
+    pub resident: Option<String>,
 }
 
 /// The declarations in the directories directly under `root`, by program. A hidden directory and
@@ -65,6 +70,26 @@ pub struct Request {
 pub struct Response {
     pub id: u64,
     pub ok: Option<String>,
+    pub err: Option<String>,
+}
+
+/// A line a resident program writes without being asked: an event for the scheduler to journal.
+/// The program is told whether it was journaled by a [`Journaled`] line of the same `event`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Published {
+    pub event: u64,
+    pub id: String,
+    pub stream: String,
+    pub tag: String,
+    pub body: String,
+    /// Whether the program waits to hear the event journaled.
+    pub wait: bool,
+}
+
+/// The scheduler's line back for a [`Published`] that asked to wait.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Journaled {
+    pub event: u64,
     pub err: Option<String>,
 }
 
@@ -134,6 +159,17 @@ pub trait Programs: Send + Sync {
 
     /// Sends `message` and waits for its reply, under its deadline.
     fn ask(&self, message: &Message) -> Reply;
+
+    /// The earliest virtual time a double has an event to publish; a real host publishes as its
+    /// programs say, and has none.
+    fn published_at(&self) -> Option<u64> {
+        None
+    }
+
+    /// The events a double publishes at or before `now_ms`, in order.
+    fn take_published(&self, _now_ms: u64) -> Vec<(u64, Published)> {
+        vec![]
+    }
 }
 
 /// `link` over the message `spec` is, if one of its programs runs the effect or publishes what
