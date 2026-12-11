@@ -7,7 +7,6 @@
 //! |---|---|---|
 //! | `mail.arrived` | inotify on Linux, a directory listing elsewhere ([`watch`]) | [`mail`] |
 //! | `unit.ran` | the unit manager's completions: systemd over D-Bus, or the host's `ProcessUnits` | [`units`] |
-//! | `submission` | `spira-submission`'s SMTP listener and sessions as tasks on the loop, delivering through the `mail` crate | [`smtp`] |
 //! | `store.changed` | the store's `watch` feed, a socket on the scheduler's loop that keeps the in-process store views current | [`store_changed`] |
 //! | `file.changed` | inotify on every file and directory a task row declares ([`files`]) | [`files`] |
 //! | `forge.changed` | a loopback HTTP listener for signed GitHub App deliveries; dormant while its port or secret file is empty; reads GitHub's delivery log on start and when Funnel returns ([`forge_catchup`]) | [`forge_hook`] |
@@ -23,7 +22,6 @@ use runtime::sources::Sources;
 use runtime::units::UnitCompletions;
 
 use self::mail::MailArrived;
-use self::submission::Submission;
 
 pub mod files;
 pub mod forge_catchup;
@@ -31,9 +29,7 @@ pub mod forge_hook;
 pub mod funnel;
 pub mod mail;
 pub mod margin_changed;
-pub mod smtp;
 pub mod store_changed;
-pub mod submission;
 pub mod topic;
 pub mod units;
 pub mod watch;
@@ -42,14 +38,6 @@ pub mod watch;
 pub const KEYS: &[&str] = &[
     "SPIRA_MAIL_READERS",
     "SPIRA_MAIL",
-    "SPIRA_SUBMISSION_ADDR",
-    "SPIRA_SUBMISSION_PORT",
-    "SPIRA_SUBMISSION_CERT",
-    "SPIRA_SUBMISSION_KEY",
-    "SPIRA_SUBMISSION_PASSWORD_FILE",
-    "SPIRA_SUBMISSION_USER",
-    "SPIRA_SUBMISSION_FROM",
-    "SPIRA_SUBMISSION_RCPT_DOMAIN",
     "SPIRA_RUN",
     "SPIRA_BROKER_SOCKET",
     "SPIRA_FORGE_HOOK_PORT",
@@ -69,8 +57,7 @@ pub const KEYS: &[&str] = &[
 
 /// The real sources, from pinned config read once here: the registered mailboxes
 /// (`SPIRA_MAIL_READERS` under `SPIRA_MAIL`), the unit manager's completions (`completions`, the
-/// same instance the host's `unit.*` effects run on), and the submission listener (dormant when
-/// `SPIRA_SUBMISSION_ADDR` or its certificate settings are empty), and, when the store views
+/// same instance the host's `unit.*` effects run on), and, when the store views
 /// were installed at boot, the watch that keeps them current (`store.changed`), and the watch over the `declared` files (`file.changed`) and the subscription to
 /// the `declared` topics (`topic.changed`).
 pub fn real(
@@ -98,12 +85,6 @@ pub fn real(
         stream_of,
     )))
     .map_err(|e| e.to_string())?;
-    let (addr, port) = match spira_submission::Config::from_values(cfg)? {
-        Some(c) => (c.addr.to_string(), c.port),
-        None => (String::new(), 0),
-    };
-    s.register(Box::new(Submission { addr, port }))
-        .map_err(|e| e.to_string())?;
     if let Some((views, table, socket)) = store {
         s.register(Box::new(store_changed::StoreChanged {
             views,

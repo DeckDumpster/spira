@@ -1,0 +1,8 @@
+TYPE=u64
+GROUP=heimdall
+DOC=Seconds a scheduler task's turns may all lack their facts before Heimdall raises facts-unavailable/<task>, which says the task is stopped.
+DEFAULT<<'SPIRA_CONF_DEFAULT_EOF'
+    # A task without facts decides nothing, and nothing else reports it; the same pace as a
+    # stale sentinel.
+    : "${SPIRA_HEIMDALL_FACTS_SECS:=900}"
+SPIRA_CONF_DEFAULT_EOF

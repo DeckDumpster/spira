@@ -8,6 +8,12 @@ use runtime::units::ScriptedUnits;
 use runtime_host::sources::forge_hook::Admit;
 
 fn register(tailscale: &str, socket: &str) -> Result<(), String> {
+    registered(tailscale, socket, "").map(|_| ())
+}
+
+/// The names of the sources registered, with the submission address set to `submission`
+/// (empty leaves the fixture's).
+fn registered(tailscale: &str, socket: &str, submission: &str) -> Result<Vec<String>, String> {
     let fixture: toml::Table = spira_config::process::complete_fixture_text()
         .parse()
         .expect("complete.toml parses");
@@ -15,6 +21,7 @@ fn register(tailscale: &str, socket: &str) -> Result<(), String> {
         match k {
             "SPIRA_TAILSCALE" => Ok(tailscale.to_string()),
             "SPIRA_TAILSCALE_SOCKET" => Ok(socket.to_string()),
+            "SPIRA_SUBMISSION_ADDR" if !submission.is_empty() => Ok(submission.into()),
             "SPIRA_FORGE_HOOK_PORT" => Ok("8123".into()),
             "SPIRA_FORGE_HOOK_SECRET_FILE" => Ok("hook-secret".into()),
             "SPIRA_RUN" | "SPIRA_MAIL" => Ok("run".into()),
@@ -34,7 +41,7 @@ fn register(tailscale: &str, socket: &str) -> Result<(), String> {
         Admit::default(),
         ("unit.ran", Arc::new(|_| None)),
     )
-    .map(|_| ())
+    .map(|s| s.names())
 }
 
 #[test_id(ttttpkn)]
@@ -48,4 +55,11 @@ fn with_tailscale_off_the_sources_register_with_the_listener_configured_and_no_s
 fn with_tailscale_on_the_listener_still_needs_the_socket() {
     let e = register("true", "").unwrap_err();
     assert!(e.contains("SPIRA_TAILSCALE_SOCKET"), "{e}");
+}
+
+#[test_id(tmosxx8)]
+#[test]
+fn a_wildcard_submission_address_does_not_stop_the_sources_registering() {
+    let names = registered("false", "", "0.0.0.0").expect("the sources register");
+    assert!(!names.is_empty());
 }

@@ -12,7 +12,7 @@ name = "runtime_host"
 path = "src/lib.rs"
 
 [features]
-integration = ["forge/integration", "gh-intake/integration", "hel/integration", "mail/integration", "reconciler-engine/integration", "spira-otel/integration", "spira-submission/integration", "watchdog/integration", "cockpit-collect/integration", "margin-client/integration", "runtime/integration", "spira-config/integration", "spira-pub/integration", "spira-store/integration", "store-view/integration", "task-kernel/integration", "spira-test-id/integration", "testkit/integration", "decider/integration", "ports/integration"]
+integration = ["forge/integration", "gh-intake/integration", "hel/integration", "mail/integration", "reconciler-engine/integration", "spira-otel/integration", "watchdog/integration", "cockpit-collect/integration", "margin-client/integration", "runtime/integration", "spira-config/integration", "spira-pub/integration", "spira-store/integration", "store-view/integration", "task-kernel/integration", "spira-test-id/integration", "testkit/integration", "decider/integration", "ports/integration"]
 
 [dependencies]
 bytes = "1"
@@ -26,7 +26,6 @@ ports = { path = "../ports" }
 mail = { path = "../mail" }
 sha2 = { version = "0.10", features = ["compress"] }
 spira-otel = { path = "../spira-otel" }
-spira-submission = { path = "../spira-submission" }
 watchdog = { path = "../watchdog" }
 cockpit-collect = { path = "../cockpit-collect" }
 http-body-util = "0.1"

@@ -2064,7 +2064,6 @@ dependencies = [
  "spira-otel",
  "spira-pub",
  "spira-store",
- "spira-submission",
  "spira-test-id",
  "store-view",
  "task-kernel",
@@ -2551,6 +2550,29 @@ dependencies = [
 ]
 
 [[package]]
+name = "source-submission"
+version = "0.1.0"
+dependencies = [
+ "deciders",
+ "libc",
+ "mail",
+ "release",
+ "runtime",
+ "runtime-host",
+ "serde",
+ "serde_json",
+ "sim",
+ "spira-config",
+ "spira-otel",
+ "spira-submission",
+ "spira-test-id",
+ "task-kernel",
+ "testkit",
+ "tokio",
+ "tokio-rustls",
+]
+
+[[package]]
 name = "source-tower"
 version = "0.1.0"
 dependencies = [
@@ -2792,6 +2814,7 @@ dependencies = [
  "toml",
  "tsd",
  "ureq",
+ "watchtower",
 ]
 
 [[package]]

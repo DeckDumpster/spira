@@ -1,12 +1,12 @@
 //! The event shapes of the `submission` source: the operator's mail client submitted a message
-//! over SMTP. The listener is the host's (`spira-runtime`'s `sources::submission`).
+//! over SMTP. The listener is the `source-submission` program's.
 
 use std::time::Duration;
 
 use runtime::event::{EventKind, EventKindTag};
 use serde::{Deserialize, Serialize};
 
-/// The source's registered name.
+/// The listener's name in its log lines.
 pub const NAME: &str = "submission";
 /// The stream every submission event lands on.
 pub const STREAM: &str = "submission";

@@ -32,12 +32,23 @@ pub struct Effects {
     /// The watch rows' publisher, built at its first use; `None` when the configuration names
     /// no broker.
     pub watch_topics: OnceLock<Option<runtime_host::watch_topics::WatchTopics>>,
+    /// The pressure band's publisher, built at the first host section: the band's source lives as
+    /// long as this process, whichever program instance runs a turn.
+    pub pressure: OnceLock<Result<watchtower::pressure_topic::Pressure, String>>,
+    /// The publisher of `issue/<repo>/<n>`, built at its first use for the same reason.
+    pub issues: OnceLock<Option<runtime_host::resident_topics::ResidentTopics>>,
     /// The source programs the scheduler hosts, which a message to one is sent to.
     pub programs: Option<Arc<dyn runtime::programs::Programs>>,
 }
 
 impl EffectRunner for Effects {
     fn run(&self, key: &str, spec: &EffectSpec) -> Result<String, String> {
+        if spec.name == deciders::intake_gh::OBSERVE {
+            self.issue_topics();
+        }
+        if spec.name == deciders::intake_gh::PUBLISH {
+            return self.issues_publish(&spec.input);
+        }
         let programs = self.programs.as_deref();
         if programs.is_some_and(|p| runtime::programs::route(p, spec, 0).is_some()) {
             // The publisher lives here, so what a row last published is held here too.
@@ -45,6 +56,9 @@ impl EffectRunner for Effects {
                 self.mail_track(&spec.input);
             } else {
                 self.watch_track(&spec.input);
+            }
+            if spec.name == deciders::host_checks_wire::HOST_SECTION {
+                self.pressure_band();
             }
             if let Some((task, open)) = runtime_host::pr_topics::tracked_in(spec) {
                 self.pr_topics.track(task, open);

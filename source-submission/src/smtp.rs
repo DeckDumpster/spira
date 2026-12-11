@@ -1,30 +1,25 @@
-//! The real `submission` source (`task_kernel::submission`): `spira-submission`'s implicit-TLS SMTP
-//! listener on the scheduler's loop. The listener and each connection are tasks of one `JoinSet`:
-//! `tokio-rustls` over `TcpStream`, every read, write and handshake step bounded by
-//! `IO_TIMEOUT`, the protocol the pure `spira_submission::smtp::Session`. What blocks (the
-//! certificate, the password file, in-process delivery, log lines) goes to the offload pool. An
-//! accepted message is delivered, then submitted as `submission.accepted` with a reply channel,
-//! and the client hears `250` only once the event is journaled, `451` otherwise; every refusal is
-//! submitted as `submission.refused`. A full channel suspends the session whose submission
-//! waits, never the loop.
+//! The SMTP submission listener and its sessions, tasks of the program's own runtime:
+//! `tokio-rustls` over `TcpStream`, every read, write and handshake step bounded by `IO_TIMEOUT`,
+//! the protocol the pure `spira_submission::smtp::Session`. What blocks (the certificate, the
+//! password file, delivery, log lines) runs on the blocking pool. An accepted message is
+//! delivered, then published as `submission.accepted` and the client hears `250` only once the
+//! scheduler has journaled it, `451` otherwise; every refusal is published as `submission.refused`.
 
-use std::future::Future;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
-use runtime::host::Submit;
-use runtime::sources::on_pool;
 use spira_submission::smtp::{Envelope, Session, Step};
-use spira_submission::IO_TIMEOUT;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
-use tokio::sync::mpsc;
+use tokio::sync::oneshot;
 use tokio::task::JoinSet;
 use tokio::time::timeout;
 use tokio_rustls::TlsAcceptor;
 
 use task_kernel::submission::{submit_id, Accepted, Refused, STREAM};
+
+use crate::link::Link;
 
 /// How long a failing accept backs off.
 const ACCEPT_BACKOFF: Duration = Duration::from_millis(200);
@@ -75,43 +70,34 @@ fn wall_ms() -> u64 {
         .unwrap_or(0) // clock-safe: stamps a wire event's id, not a decision
 }
 
-/// What the sessions answer through.
+/// Runs `f` on the blocking pool.
+async fn blocking<T: Send + 'static>(f: impl FnOnce() -> T + Send + 'static) -> Option<T> {
+    tokio::task::spawn_blocking(f).await.ok()
+}
+
+/// Says one line in this program's log, which is the scheduler's.
+pub async fn say(what: String) {
+    let _ = blocking(move || eprintln!("source-submission: {what}")).await;
+}
+
+/// What the sessions answer through: the scheduler, by the program's link to it.
 pub struct EventSink {
-    pub tx: mpsc::Sender<Submit>,
+    pub link: Arc<Link>,
     pub delivery: Option<Delivery>,
     /// How long the client waits for its event to be journaled before it hears `451`.
     pub reply_within: Duration,
 }
 
 impl EventSink {
-    async fn journaled(
-        &self,
-        s: Submit,
-        rx: tokio::sync::oneshot::Receiver<Result<(), String>>,
-    ) -> Result<(), String> {
-        self.tx
-            .send(s)
-            .await
-            .map_err(|_| "the scheduler is not taking submissions".to_string())?;
-        match timeout(self.reply_within, rx).await {
-            Ok(Ok(r)) => r,
-            Ok(Err(_)) => Err("the scheduler dropped the submission".into()),
-            Err(_) => Err("the scheduler did not journal the submission in time".into()),
-        }
-    }
-
-    /// Delivers `message`, then submits its event and waits for it to be journaled.
+    /// Delivers `message`, then publishes its event and waits for it to be journaled.
     pub async fn accept(&self, env: &Envelope<'_>, message: Vec<u8>) -> Result<(), String> {
         let delivery = self
             .delivery
             .clone()
             .ok_or("no mail environment configured")?;
-        on_pool(
-            "submission deliver",
-            Arc::new(move || delivery.deliver(&message)),
-        )
-        .await
-        .map_err(|e| e.to_string())??;
+        blocking(move || delivery.deliver(&message))
+            .await
+            .ok_or("delivery did not finish")??;
         let a = Accepted {
             peer: env.peer.into(),
             user: env.user.into(),
@@ -120,12 +106,15 @@ impl EventSink {
             message_id: env.message_id.into(),
             in_reply_to: Some(env.in_reply_to.to_string()).filter(|s| !s.is_empty()),
         };
-        let (s, rx) = Submit::with_reply(
-            &submit_id(Some(env.message_id), env.peer, wall_ms()),
-            STREAM,
-            a.event_kind(),
-        );
-        self.journaled(s, rx).await
+        self.link
+            .publish(
+                &submit_id(Some(env.message_id), env.peer, wall_ms()),
+                STREAM,
+                a.event_kind(),
+                true,
+                self.reply_within,
+            )
+            .await
     }
 
     pub async fn refused(&self, peer: &str, user: &str, from: &str, reason: &str) {
@@ -136,128 +125,102 @@ impl EventSink {
             reason: reason.into(),
         };
         let _ = self
-            .tx
-            .send(Submit::new(
+            .link
+            .publish(
                 &submit_id(None, peer, wall_ms()),
                 STREAM,
                 r.event_kind(),
-            ))
+                false,
+                self.reply_within,
+            )
             .await;
     }
 
     async fn attempt(&self, peer: &str, user: &str, from: &str, outcome: &str) {
         let line = spira_submission::smtp::attempt_line(peer, user, from, outcome);
-        let _ = on_pool(
-            "submission log",
-            Arc::new(move || eprintln!("spira-submission: {line}")),
-        )
-        .await;
+        let _ = blocking(move || eprintln!("spira-submission: {line}")).await;
         if let Some(reason) = spira_submission::smtp::refusal_reason(outcome) {
             self.refused(peer, user, from, reason).await;
         }
     }
 }
 
-/// Parks until `stop` or until `tx` closes: the source registered but not configured, or its
-/// listener unbound.
-async fn dormant(tx: &mpsc::Sender<Submit>, stop: impl Future<Output = ()>) {
-    tokio::select! {
-        _ = stop => {}
-        _ = tx.closed() => {}
+/// A listener bound, serving until [`Serving::release`]d.
+pub struct Serving {
+    pub addr: std::net::SocketAddr,
+    release: Option<oneshot::Sender<oneshot::Sender<()>>>,
+}
+
+impl Serving {
+    /// Closes the listening socket, which the next bind of its address needs, and lets the open
+    /// sessions go on to their end.
+    pub async fn release(mut self) {
+        if let Some(release) = self.release.take() {
+            let (released, done) = oneshot::channel();
+            if release.send(released).is_ok() {
+                let _ = done.await;
+            }
+        }
     }
 }
 
-async fn say(what: String) {
-    let _ = on_pool(
-        "source",
-        Arc::new(move || eprintln!("spira-runtime: source submission: {what}")),
-    )
-    .await;
-}
-
-/// Serves `cfg` until `tx` closes or `stop` resolves (a reload); `None` (the box is not
-/// configured, as `spira_submission::Config::from_spira` says) or a certificate or key that is
-/// not a file is dormant, never a failure. A
-/// listener that cannot bind is said once and the source parks dormant. The listener is dropped
-/// on return, so the next round can bind the same address; on `stop` the open sessions go on to
-/// their end, on a closed channel they are cut.
-pub async fn run(
-    cfg: Option<spira_submission::Config>,
+/// Binds `cfg`'s address and serves it on its own task; the sessions are tasks of that one.
+pub async fn listen(
+    cfg: spira_submission::Config,
     delivery: Option<Delivery>,
-    tx: mpsc::Sender<Submit>,
-    stop: impl Future<Output = ()>,
-) {
-    run_within(cfg, delivery, tx, stop, IO_TIMEOUT, IO_TIMEOUT).await
-}
-
-/// [`run`] with `io` bounding every read, write and handshake step and `reply` the wait for a journaled reply.
-pub async fn run_within(
-    cfg: Option<spira_submission::Config>,
-    delivery: Option<Delivery>,
-    tx: mpsc::Sender<Submit>,
-    stop: impl Future<Output = ()>,
+    link: Arc<Link>,
     io: Duration,
     reply: Duration,
-) {
-    tokio::pin!(stop);
-    let cfg = match cfg {
-        Some(c) => on_pool(
-            "submission config",
-            Arc::new(move || Some(c.clone()).filter(|c| c.cert.is_file() && c.key.is_file())),
-        )
+) -> Result<Serving, String> {
+    let listener = TcpListener::bind(cfg.socket())
         .await
-        .unwrap_or(None),
-        None => None,
-    };
-    let Some(cfg) = cfg else {
-        return dormant(&tx, stop).await;
-    };
-    let listener = match TcpListener::bind(cfg.socket()).await {
-        Ok(l) => l,
-        Err(e) => {
-            say(format!("bind {}: {e}", cfg.socket())).await;
-            return dormant(&tx, stop).await;
-        }
-    };
-    serve(listener, cfg, delivery, tx, stop, io, reply).await
+        .map_err(|e| format!("bind {}: {e}", cfg.socket()))?;
+    let addr = listener.local_addr().unwrap_or_else(|_| cfg.socket());
+    let (release, released) = oneshot::channel();
+    tokio::spawn(serve(listener, cfg, delivery, link, released, io, reply));
+    Ok(Serving {
+        addr,
+        release: Some(release),
+    })
 }
 
-/// [`run_within`] on a listener already bound.
 async fn serve(
     listener: TcpListener,
     cfg: spira_submission::Config,
     delivery: Option<Delivery>,
-    tx: mpsc::Sender<Submit>,
-    stop: impl Future<Output = ()>,
+    link: Arc<Link>,
+    release: oneshot::Receiver<oneshot::Sender<()>>,
     io: Duration,
     reply: Duration,
 ) {
-    tokio::pin!(stop);
+    tokio::pin!(release);
     let cfg = Arc::new(cfg);
     let sink = Arc::new(EventSink {
-        tx: tx.clone(),
+        link,
         delivery,
         reply_within: reply,
     });
     let mut sessions = JoinSet::new();
+    let mut listener = Some(listener);
     loop {
         tokio::select! {
-            _ = &mut stop => {
-                drop(listener);
-                tokio::spawn(async move { while sessions.join_next().await.is_some() {} });
-                return;
+            released = &mut release, if listener.is_some() => {
+                listener = None;
+                if let Ok(released) = released {
+                    let _ = released.send(());
+                }
             }
-            _ = tx.closed() => return,
-            accepted = listener.accept() => match accepted {
+            accepted = async { listener.as_ref().expect("guarded").accept().await }, if listener.is_some() => match accepted {
                 Ok((tcp, _)) => {
                     sessions.spawn(connection(tcp, cfg.clone(), sink.clone(), io));
                 }
                 Err(e) => {
                     say(format!("accept: {e}")).await;
-                    tokio::time::sleep(ACCEPT_BACKOFF).await; // clock-safe: backs off a failing accept on the source's own task
+                    tokio::time::sleep(ACCEPT_BACKOFF).await; // clock-safe: backs off a failing accept on the listener's own task
                 }
             },
             Some(_) = sessions.join_next(), if !sessions.is_empty() => {}
+            else => return,
         }
     }
 }
@@ -274,13 +237,10 @@ async fn connection(
         .peer_addr()
         .map_or("unknown".to_string(), |a| a.to_string());
     let (c, k) = (cfg.cert.clone(), cfg.key.clone());
-    let tls_cfg = match on_pool(
-        "submission tls",
-        Arc::new(move || spira_submission::server_config(&c, &k)),
-    )
-    .await
-    .map_err(|e| e.to_string())
-    .and_then(|r| r)
+    let tls_cfg = match blocking(move || spira_submission::server_config(&c, &k))
+        .await
+        .ok_or_else(|| "the certificate was not read".to_string())
+        .and_then(|r| r)
     {
         Ok(c) => c,
         Err(e) => {
@@ -330,15 +290,11 @@ async fn connection(
                 } => sink.attempt(&peer, &user, &from, &outcome).await,
                 Step::Verify { password } => {
                     let p = policy.clone();
-                    let ok = on_pool(
-                        "submission credential",
-                        Arc::new({
-                            let password = password.clone();
-                            move || spira_submission::smtp::verify_credential(&p, &password)
-                        }),
-                    )
-                    .await
-                    .unwrap_or(false);
+                    let password = password.clone();
+                    let ok =
+                        blocking(move || spira_submission::smtp::verify_credential(&p, &password))
+                            .await
+                            .unwrap_or(false);
                     steps.extend(session.verified(ok));
                 }
                 Step::Accept { envelope, message } => steps

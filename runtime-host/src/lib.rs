@@ -16,6 +16,7 @@ pub mod notify;
 pub mod pr_topics;
 pub mod programs;
 pub mod repin;
+pub mod resident;
 pub mod resident_topics;
 pub mod settings;
 pub mod sink;

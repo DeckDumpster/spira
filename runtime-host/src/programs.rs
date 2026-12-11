@@ -15,6 +15,10 @@ use std::time::{Duration, Instant};
 use ports::Counted as _;
 use runtime::programs::{declared, Message, Programs, Reply, Request, Response};
 
+fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(|e| e.into_inner())
+}
+
 /// A program that reads nothing cannot hold a write past this.
 const WRITE_TIMEOUT: Duration = Duration::from_millis(runtime::programs::DEADLINE_MAX_MS);
 
@@ -104,11 +108,17 @@ fn of_release_bin(bin: &std::path::Path) -> Option<Hosted> {
     let found = declared(bin.parent()?).ok()?;
     (!found.is_empty()).then(|| {
         let mut hosted = Hosted::new(
-            found.iter().map(|d| d.program.clone()),
+            found
+                .iter()
+                .filter(|d| d.resident.is_none())
+                .map(|d| d.program.clone()),
             Arc::new(Binaries(bin.to_path_buf())),
         );
         for d in found {
-            hosted = hosted.running(&d.program, d.effects);
+            hosted = match d.resident {
+                Some(start) => hosted.resident(&d.program, &start, d.effects),
+                None => hosted.running(&d.program, d.effects),
+            };
         }
         hosted
     })
@@ -164,7 +174,7 @@ pub struct Row {
     pub state: State,
 }
 
-fn kind_of(program: &str) -> &'static str {
+pub(crate) fn kind_of(program: &str) -> &'static str {
     if program.starts_with("worker-") {
         "worker"
     } else {
@@ -172,7 +182,7 @@ fn kind_of(program: &str) -> &'static str {
     }
 }
 
-fn now_ms() -> u64 {
+pub(crate) fn now_ms() -> u64 {
     runtime::ports::Clock::now_ms(&runtime::ports::WallClock)
 }
 
@@ -183,6 +193,9 @@ pub struct Hosted {
     programs: BTreeMap<String, Mutex<Vec<Running>>>,
     effects: BTreeMap<String, Vec<String>>,
     ids: AtomicU64,
+    /// Programs that stay running, each held by its own supervising source.
+    residents: BTreeMap<String, Arc<crate::resident::Handle>>,
+    supervisors: Mutex<Vec<crate::resident::Resident>>,
 }
 
 impl Hosted {
@@ -200,7 +213,36 @@ impl Hosted {
                 .collect(),
             effects: BTreeMap::new(),
             ids: AtomicU64::new(1),
+            residents: BTreeMap::new(),
+            supervisors: Mutex::new(vec![]),
         }
+    }
+
+    /// Hosts `program` as one that stays running: its source ([`Hosted::sources`]) starts it, sends
+    /// it `start` after each start and starts it again when it ends. It runs the effects `names`.
+    pub fn resident(
+        mut self,
+        program: &str,
+        start: &str,
+        names: impl IntoIterator<Item = String>,
+    ) -> Hosted {
+        let (handle, source) = crate::resident::resident(
+            program,
+            start,
+            self.spawn.clone(),
+            (crate::resident::BACKOFF_FIRST, crate::resident::BACKOFF_CAP),
+        );
+        self.residents.insert(program.into(), handle);
+        lock(&self.supervisors).push(source);
+        self.running(program, names)
+    }
+
+    /// The sources that run the resident programs; each is taken once.
+    pub fn sources(&self) -> Vec<Box<dyn runtime::sources::Source>> {
+        std::mem::take(&mut *lock(&self.supervisors))
+            .into_iter()
+            .map(|s| Box::new(s) as Box<dyn runtime::sources::Source>)
+            .collect()
     }
 
     /// Says `program` runs the effects `names` by their own names.
@@ -230,34 +272,42 @@ impl Hosted {
     /// Every hosted program with the state the host last saw it in. A waiting instance that has
     /// exited since is seen to have by this look.
     pub fn rows(&self) -> Vec<Row> {
-        self.programs
+        let mut rows: Vec<Row> = self
+            .residents
             .iter()
-            .map(|(program, idle)| {
-                let gone = {
-                    let mut idle = idle.lock().unwrap_or_else(|e| e.into_inner());
-                    let ended: Vec<_> = idle.iter_mut().map(|r| r.child.exited()).collect();
-                    ended
-                        .iter()
-                        .all(Option::is_some)
-                        .then(|| ended.into_iter().flatten().next())
-                        .flatten()
-                };
-                if let Some(how) = gone {
-                    self.stopped(program, &how);
-                }
-                let seen = self.seen(program).expect("a seen record per program");
-                let state = match (&seen.stopped, seen.busy) {
-                    (_, n) if n > 0 => State::Running(n),
-                    (Some(stop), _) => State::Stopped(stop.clone()),
-                    _ => State::Waiting,
-                };
-                Row {
-                    program: program.clone(),
-                    kind: kind_of(program),
-                    state,
-                }
+            .map(|(program, handle)| Row {
+                program: program.clone(),
+                kind: kind_of(program),
+                state: handle.state(),
             })
-            .collect()
+            .collect();
+        rows.extend(self.programs.iter().map(|(program, idle)| {
+            let gone = {
+                let mut idle = idle.lock().unwrap_or_else(|e| e.into_inner());
+                let ended: Vec<_> = idle.iter_mut().map(|r| r.child.exited()).collect();
+                ended
+                    .iter()
+                    .all(Option::is_some)
+                    .then(|| ended.into_iter().flatten().next())
+                    .flatten()
+            };
+            if let Some(how) = gone {
+                self.stopped(program, &how);
+            }
+            let seen = self.seen(program).expect("a seen record per program");
+            let state = match (&seen.stopped, seen.busy) {
+                (_, n) if n > 0 => State::Running(n),
+                (Some(stop), _) => State::Stopped(stop.clone()),
+                _ => State::Waiting,
+            };
+            Row {
+                program: program.clone(),
+                kind: kind_of(program),
+                state,
+            }
+        }));
+        rows.sort_by(|a, b| a.program.cmp(&b.program));
+        rows
     }
 
     /// Starts every program and returns. Nothing waits for one to answer; a program that cannot be
@@ -367,7 +417,14 @@ impl Hosted {
 
 impl Programs for Hosted {
     fn names(&self) -> Vec<String> {
-        self.programs.keys().cloned().collect()
+        let mut names: Vec<String> = self
+            .programs
+            .keys()
+            .chain(self.residents.keys())
+            .cloned()
+            .collect();
+        names.sort();
+        names
     }
 
     fn runs(&self, program: &str, name: &str) -> bool {
@@ -377,6 +434,9 @@ impl Programs for Hosted {
     }
 
     fn ask(&self, m: &Message) -> Reply {
+        if let Some(resident) = self.residents.get(&m.program) {
+            return resident.ask(m);
+        }
         let Some(idle) = self.programs.get(&m.program) else {
             return Reply::Failed(format!("no program {} is hosted", m.program));
         };
@@ -715,6 +775,34 @@ mod tests {
         )
         .unwrap();
         assert_eq!(of_release_bin(&bin).unwrap().names(), ["fixture-source"]);
+    }
+
+    #[test_id(t3eh8ll)]
+    #[test]
+    fn a_declared_resident_program_is_hosted_by_its_own_source_and_never_started_by_a_message() {
+        let release = testkit::TempDir::new("release-resident");
+        let bin = release.path().join("bin");
+        std::fs::create_dir_all(&bin).unwrap();
+        let dir = release.path().join("source-fixture");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(
+            dir.join("program.json"),
+            r#"{"program":"source-fixture","resident":"listen","effects":["fixture.reload"]}"#,
+        )
+        .unwrap();
+        let host = of_release_bin(&bin).unwrap();
+        assert_eq!(host.names(), ["source-fixture"]);
+        assert!(host.runs("source-fixture", "fixture.reload"));
+        assert!(
+            host.start().is_empty(),
+            "no start of its own: the source starts it"
+        );
+        let rows = host.rows();
+        assert_eq!((rows.len(), rows[0].kind), (1, "source"));
+        let sources = host.sources();
+        assert_eq!(sources.len(), 1);
+        assert_eq!(sources[0].name(), "source-fixture");
+        assert!(host.sources().is_empty(), "the supervisors are taken once");
     }
 
     fn state(host: &Hosted) -> State {

@@ -25,7 +25,6 @@ pub type Runner = fn(&Env, &str) -> Result<String, String>;
 /// Every effect the program runs, by name.
 pub const TABLE: &[(&str, Runner)] = &[
     (intake_gh::OBSERVE, |env, input| {
-        env.issues.connect();
         let http = (env.gh_http)();
         let now_secs = || env.clock.now_ms() / 1000;
         let repos = || Ok(((env.home)()?, (env.held_registry)(intake_gh::NAME)?));
@@ -69,7 +68,6 @@ pub const TABLE: &[(&str, Runner)] = &[
     (intake_gh::UNVERIFIABLE, |_, input| {
         crate::intake_gh::run_unverifiable(input)
     }),
-    (intake_gh::PUBLISH, |env, input| env.issues.publish(input)),
     (watch_runtime::OBSERVE, |env, _| {
         watch_runtime::observe(&(env.registry)()?, &*env.proc)
     }),
@@ -284,9 +282,6 @@ pub(crate) mod tests {
         Env {
             run_dir: run.to_path_buf(),
             lc_socket: run.join("no-store.sock"),
-            issues: crate::issues::Issues::dialing(runtime_host::dial::Dial::new(|_| {
-                Err(spira_pub::PubError::Config("no broker here".into()))
-            })),
             clock: Arc::new(At),
             proc: Arc::new(Upstream(proc_said)),
             home: Box::new(move || Ok(home.clone())),
