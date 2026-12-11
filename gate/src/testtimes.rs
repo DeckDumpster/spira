@@ -368,7 +368,7 @@ mod tests {
         };
         fake.answer(
             &spira_otel::testresult::newest_round_query(window),
-            script(r#"{"round":"b3"}"#),
+            script(r#"{"round":"b3","_time":"2026-12-10T06:05:34Z"}"#),
         );
         fake.answer("round:=\"b3\"", script(body));
         fake
@@ -400,6 +400,25 @@ mod tests {
         let text = input("sp-a", "abc", &rows, &landing);
         assert!(text.contains("2.000s on the landing ref"), "{text}");
         assert!(text.contains("0.250s in this run\tnew"), "{text}");
+    }
+
+    #[test_id(tz4k8vc)]
+    #[test]
+    fn a_log_store_that_refuses_the_newest_round_read_is_the_reads_error() {
+        let fake = spira_otel::vlogs::fake::FakeLogs::start();
+        fake.answer(
+            "limit 1",
+            spira_otel::vlogs::fake::Script {
+                status: 503,
+                body: "busy".into(),
+                hang: false,
+            },
+        );
+        let err = read_landing(&fake.url(), "14").unwrap_err();
+        assert!(
+            err.contains("the log store at") && err.contains("503"),
+            "{err}"
+        );
     }
 
     #[test_id(tr2h7pw)]
