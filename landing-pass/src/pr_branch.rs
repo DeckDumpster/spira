@@ -642,7 +642,7 @@ mod tests {
         fn pressure(&self) -> String {
             String::new()
         }
-        fn image_check(&self, _: &Path, _: &str) -> crate::ports::ImageCheck {
+        fn image_check(&self, _: &str, _: &Path, _: &str) -> crate::ports::ImageCheck {
             crate::ports::ImageCheck::Present
         }
         fn gate(&self, _: &str, _: &str, _: &str, _: &str) -> (i32, String) {

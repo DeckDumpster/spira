@@ -2,7 +2,6 @@
 //! composition drives of the group's components.
 
 pub mod cockpit;
-pub mod intake;
 pub mod landing;
 pub mod sentinel;
 pub mod sweeps;

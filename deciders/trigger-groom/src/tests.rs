@@ -41,30 +41,69 @@ fn skip(s: &Snapshot) -> String {
     }
 }
 
-fn turn(event: Event, delivered: &[String], carried: &Carry, now_ms: u64) -> Decision<Carry> {
-    let facts = Facts::default();
+fn turn_on(event: Event, delivered: &[String], carried: &Carry, now_ms: u64, facts: &Facts) -> Decision<Carry> {
     Decide.decide(&Input {
         event: &event,
         now_ms,
-        facts: Ok(&facts),
+        facts: Ok(facts),
         delivered,
         carried,
         config: &config(),
     })
 }
 
-fn looked(s: &Snapshot, carried: &Carry) -> Decision<Carry> {
-    turn(
+fn turn(event: Event, delivered: &[String], carried: &Carry, now_ms: u64) -> Decision<Carry> {
+    turn_on(event, delivered, carried, now_ms, &Facts::default())
+}
+
+fn reading(s: &Snapshot) -> Reading {
+    Reading {
+        halted: s.halted,
+        lane_admitted: s.lane_admitted,
+        landings_since_lastpass: s.landings_since_lastpass,
+        home_repo: s.home_repo.clone(),
+    }
+}
+
+/// The store rows a snapshot's counts stand for: the trigger beads (`open_triggers` of them, each
+/// with a READY row) and other READY rows up to `live_owing`; an unreadable count is a list that is no list.
+fn facts_of(s: &Snapshot) -> Facts {
+    let open = match &s.open_triggers {
+        Ok(n) => serde_json::Value::Array((0..*n).map(|i| serde_json::json!({"id": format!("t-{i}")})).collect()),
+        Err(_) => serde_json::Value::String("not a list".into()),
+    };
+    let live = match &s.live_owing {
+        Ok(owing) => {
+            let triggers = s.open_triggers.as_ref().copied().unwrap_or(0);
+            let ids = (0..triggers).map(|i| format!("t-{i}")).chain((triggers..*owing).map(|i| format!("w-{i}")));
+            serde_json::Value::Array(ids.map(|id| serde_json::json!({"bead_id": id, "state": "READY", "holds": []})).collect())
+        }
+        Err(_) => serde_json::Value::String("not a list".into()),
+    };
+    let text = |v: serde_json::Value| match v {
+        serde_json::Value::String(s) => s,
+        v => v.to_string(),
+    };
+    Facts {
+        reads: [(OPEN.to_string(), text(open)), (LIVE.to_string(), text(live))].into(),
+        ..Facts::default()
+    }
+}
+
+/// The turn the look's answer calls: the reading outside the store, and the store rows `s` stands for.
+fn looked(s: &Snapshot, _carried: &Carry) -> Decision<Carry> {
+    turn_on(
         Event::Answered {
             asked: Asked {
                 name: OBSERVE.into(),
                 input: String::new(),
             },
-            outcome: Outcome::Succeeded(serde_json::to_string(s).unwrap()),
+            outcome: Outcome::Succeeded(serde_json::to_string(&reading(s)).unwrap()),
         },
         &[],
-        carried,
+        &Carry { lastpass: s.lastpass },
         NOW_MS,
+        &facts_of(s),
     )
 }
 
@@ -326,4 +365,53 @@ fn an_unreadable_look_a_failed_one_and_a_heard_event_ask_for_nothing_and_keep_th
         assert_eq!((d.effects.len(), d.next_wake_ms, d.carry.clone()), (0, None, kept.clone()));
     }
     assert_eq!(looked(&snap(), &kept).effects.len(), 1);
+}
+
+fn rows(open: &str, live: &str) -> Facts {
+    Facts {
+        reads: [(OPEN.to_string(), open.to_string()), (LIVE.to_string(), live.to_string())].into(),
+        ..Facts::default()
+    }
+}
+
+#[test_id(tc6u1ho)]
+#[test]
+fn a_trigger_bead_counts_open_only_while_its_row_is_before_the_builders_handoff_and_unpoisoned() {
+    let open = r#"[{"id":"a"},{"id":"b"},{"id":"c"},{"id":"d"}]"#;
+    let live = r#"[
+        {"bead_id":"a","state":"WORKING"},
+        {"bead_id":"b","state":"LANDED"},
+        {"bead_id":"c","state":"READY","holds":["poison"]},
+        {"bead_id":"z","state":"READY"}
+    ]"#;
+    assert_eq!(open_triggers(Ok(&rows(open, live))), Ok(1));
+    assert_eq!(open_triggers(Ok(&rows("[]", "not read"))), Ok(0), "no bead is no read of the rows");
+}
+
+#[test_id(tf3a7sn)]
+#[test]
+fn an_answer_that_is_not_a_list_or_names_a_hold_that_is_no_name_is_an_error_and_never_zero() {
+    assert!(open_triggers(Ok(&rows("{}", "[]"))).is_err());
+    assert!(open_triggers(Ok(&rows(r#"[{"id":"a"}]"#, "{}"))).is_err());
+    let odd = r#"[{"bead_id":"a","state":"READY","holds":[1]}]"#;
+    assert!(open_triggers(Ok(&rows(r#"[{"id":"a"}]"#, odd))).is_err());
+    assert!(live_owing(Ok(&rows("[]", odd))).is_err());
+    assert!(open_triggers(Err("no facts")).is_err());
+}
+
+#[test_id(tj9d4wr)]
+#[test]
+fn the_rows_owing_the_builder_are_the_ready_working_and_rework_ones() {
+    let live = r#"[{"bead_id":"a","state":"READY"},{"bead_id":"b","state":"WORKING"},
+        {"bead_id":"c","state":"REWORK"},{"bead_id":"d","state":"CERTIFIED"}]"#;
+    assert_eq!(live_owing(Ok(&rows("[]", live))), Ok(3));
+}
+
+#[test_id(tq2x8ke)]
+#[test]
+fn the_open_read_is_asked_under_the_dedup_labels_the_config_pins_and_the_live_read_beside_it() {
+    let asks = trigger_asks(&pinned(), "SPIRA_GROOMER_LABEL");
+    let label = dedup_labels(&pinned(), "SPIRA_GROOMER_LABEL");
+    assert!(matches!(&asks[0], Ask::Read { fact, argv } if fact == OPEN && argv.contains(&Arg::Text(label.clone()))));
+    assert!(matches!(&asks[1], Ask::Read { fact, .. } if fact == LIVE));
 }

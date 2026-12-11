@@ -8,8 +8,8 @@ use decider::{Ask, Asked, Decider, Decision, Event, Input, Outcome, Values};
 use serde::{Deserialize, Serialize};
 
 use crate::trigger_groom::{
-    dedup_labels, dedup_list, file_request, heard_pass, look_request, pinned_of, Bead, Config,
-    Verdict,
+    dedup_labels, dedup_list, file_request, heard_pass, look_request, open_triggers, pinned_of,
+    trigger_asks, Bead, Config, Verdict,
 };
 
 pub const NAME: &str = "trigger.mimir";
@@ -47,7 +47,17 @@ pub const PASS_TOPIC: &str = "persona/mimir/pass";
 const KEY_PREFIX: &str = "mimir-sweep";
 pub const DEADLINE_MS: u64 = 120_000;
 
-/// What [`OBSERVE`] answers.
+/// What [`OBSERVE`] answers: what lies outside the store.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Reading {
+    pub halted: bool,
+    pub lane_admitted: bool,
+    pub watermark: i64,
+    pub landings_since_watermark: u64,
+    pub invalid_closed_raw: String,
+}
+
+/// What the decision is made from: the reading, and the store rows the scheduler delivered.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Snapshot {
     pub halted: bool,
@@ -257,6 +267,11 @@ impl Decider for Decide {
         decider::Row::Field("filed_at"),
         decider::Row::Field("lastpass"),
     ];
+    const WATCHES: &'static [decider::Watch] = &[
+        decider::Watch::File(decider::Root::Run, "mimir.watermark"),
+        decider::Watch::RepoMap,
+    ];
+    const TOPICS: &'static [&'static str] = &["ref/@land", "world/state", PASS_TOPIC];
 
     fn min_gap_ms(config: &Config) -> u64 {
         config.cadence_ms
@@ -271,6 +286,10 @@ impl Decider for Decide {
 
     fn declares(&self) -> &[Ask] {
         &[]
+    }
+
+    fn declares_for(&self, config: &Config) -> Vec<Ask> {
+        trigger_asks(&config.pinned, "SPIRA_MIMIR_LABEL")
     }
 
     fn decide(&self, input: &Input<'_, Carry, Config>) -> Decision<Carry> {
@@ -305,8 +324,17 @@ impl Decider for Decide {
                 asked: Asked { name, .. },
                 outcome: Outcome::Succeeded(body),
             } if name == OBSERVE => {
-                let Ok(snap) = serde_json::from_str::<Snapshot>(body) else {
+                let Ok(reading) = serde_json::from_str::<Reading>(body) else {
                     return nothing(carry);
+                };
+                let snap = Snapshot {
+                    halted: reading.halted,
+                    open_triggers: open_triggers(input.facts),
+                    lane_admitted: reading.lane_admitted,
+                    lastpass: carry.lastpass,
+                    watermark: reading.watermark,
+                    landings_since_watermark: reading.landings_since_watermark,
+                    invalid_closed_raw: reading.invalid_closed_raw,
                 };
                 let effects = match judge(&snap, config, (input.now_ms / 1000) as i64) {
                     Verdict::Skip(_) => vec![],

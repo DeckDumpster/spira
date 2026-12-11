@@ -1,0 +1,6 @@
+name = "trigger.mimir"
+mode = "act"
+wakes = ["planning/", "lifecycle/"]
+reads = ["readiness/", "locks/lifecycle/"]
+effects = ["trigger.mimir.observe", "trigger.mimir.file"]
+keys = ["SPIRA_RUNTIME_TRIGGER_MIMIR_SECS", "SPIRA_RUN", "SPIRA_REPO_MAP", "SPIRA_PLAN_LABEL", "SPIRA_INCIDENT_LABEL", "SPIRA_GROOMER_LABEL", "SPIRA_MIMIR_LABEL", "SPIRA_SPIKE_LABEL", "SPIRA_CZAR_LABEL", "SPIRA_SCOPE_LABEL", "SPIRA_MIMIR_MAX_GAP_SECONDS", "SPIRA_MIMIR_LANDING_INTERVAL", "SPIRA_MIMIR_MAX_BEADS", "SPIRA_METRICS_ENDPOINT"]

@@ -1,0 +1,5 @@
+stream = "task.trigger.mimir"
+
+[pools]
+"trigger.mimir.observe" = "store"
+"trigger.mimir.file" = "store"

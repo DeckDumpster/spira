@@ -1,0 +1,6 @@
+name = "intake.gh_closeout"
+mode = "act"
+wakes = ["gh-closeout/"]
+reads = ["deliveries/", "lifecycle/", "locks/lifecycle/", "readiness/"]
+effects = ["intake.gh_closeout.observe", "intake.gh_closeout.drain"]
+keys = ["SPIRA_RUNTIME_GH_CLOSEOUT_SECS", "SPIRA_MAIL_BIN", "SPIRA_SKULD_LABEL"]

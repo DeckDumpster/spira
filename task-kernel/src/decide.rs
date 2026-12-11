@@ -403,12 +403,13 @@ pub fn registration_on<D: Decider + Default + 'static>(
         .unwrap_or_default();
     let wiring = Wiring::derived(name, source_of(name, decider.declares(), effects).as_deref())
         .on(stream, tick);
-    let asks: Vec<Ask> = decider
-        .declares()
-        .iter()
-        .filter(|a| a.published().is_none())
-        .cloned()
-        .collect();
+    let asks: Vec<Ask> = match &configured {
+        Ok(c) => decider.declares_for(c),
+        Err(_) => decider.declares().to_vec(),
+    }
+    .into_iter()
+    .filter(|a| a.published().is_none())
+    .collect();
     let rows = RowCodec {
         stream: wiring.stream,
         also: &[],

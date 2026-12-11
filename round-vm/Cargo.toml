@@ -10,12 +10,17 @@ description = "round-vm — a pool of one ephemeral round VM from the hypervisor
 
 # The real-nextest tests run the wrapper nextest puts around each test.
 [package.metadata.spira]
-test-bins = ["spira-config"]
+test-bins = ["spira-config", "testenv"]
 
 [[bin]]
 name = "round-vm"
 path = "src/main.rs"
 test = false
+
+[[test]]
+name = "executor"
+path = "tests/executor.rs"
+required-features = ["integration"]
 
 [features]
 integration = ["ports/integration", "runtime/integration", "spira-config/integration", "spira-store/integration", "spira-otel/integration", "testkit/integration", "tsd/integration", "spira-desired-state/integration", "reconciler-engine/integration", "gate/integration", "system-paths/integration", "spira-test-id/integration", "spira-pub/integration"]

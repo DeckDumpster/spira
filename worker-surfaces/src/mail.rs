@@ -122,3 +122,26 @@ pub fn alarm(env: &Env, input: &str) -> Result<String, String> {
         .ok_or("no mail environment configured")?;
     send(&Delivery::of(base, env.lc.clone(), &env.run_dir)?, input)
 }
+/// `duties.mail`: the operator mail for a duty that went overdue.
+pub fn duty_overdue(env: &Env, input: &str) -> Result<String, String> {
+    use deciders::duties::{Duty, OPERATOR_FROM};
+    let d: Duty = serde_json::from_str(input).map_err(|e| format!("bad input: {e}"))?;
+    let item = d
+        .item
+        .as_deref()
+        .map(|i| format!(" on {i}"))
+        .unwrap_or_default();
+    operator(
+        env,
+        OPERATOR_FROM,
+        &format!("Duty overdue: {}{item}", d.duty_id),
+        &format!(
+            "{} owes: {}\nDeadline passed at {}; state {}.\n",
+            d.owner,
+            d.text,
+            duty::instant::utc(d.deadline),
+            d.state
+        ),
+        false,
+    )
+}
