@@ -43,6 +43,9 @@ pub struct Effects {
 
 impl EffectRunner for Effects {
     fn run(&self, key: &str, spec: &EffectSpec) -> Result<String, String> {
+        if spec.name == deciders::intake_gh::OBSERVE {
+            self.issue_topics();
+        }
         if spec.name == deciders::intake_gh::PUBLISH {
             return self.issues_publish(&spec.input);
         }

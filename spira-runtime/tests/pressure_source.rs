@@ -61,6 +61,7 @@ impl Rig {
         let env = testkit::env(&[
             ("SPIRA_TOML", Some(toml.to_str().unwrap())),
             ("SPIRA_PSI_DIR", Some(psi.path().to_str().unwrap())),
+            ("SPIRA_CGROUP_ROOT", Some(psi.path().to_str().unwrap())),
             ("SPIRA_PRESSURE_CPU_AVG300", Some("20")),
             ("SPIRA_PRESSURE_IO_AVG300", Some("20")),
         ]);
@@ -172,6 +173,11 @@ fn turns_whose_program_instances_end_tell_the_pressure_subscribers_nothing_gone(
     let (_, presence) = heard(broker.socket(), &mut core, &mut sub);
     assert_eq!(states(&presence), ["up"], "{presence:?}");
     assert_eq!(
+        presence[0]["families"],
+        json!(["pr/+/+", "host/pressure", "issue/+/+"]),
+        "the source announces every family it is the resident of"
+    );
+    assert_eq!(
         *rig.names.lock().unwrap(),
         [runtime_host::pr_topics::SOURCE],
         "the band goes out under the scheduler's one source name"
@@ -236,8 +242,15 @@ fn the_source_ending_is_told_gone_once_after_the_grace_and_its_return_once() {
 #[test]
 fn the_issue_topics_go_out_under_the_scheduler_source_and_no_intake_publisher_is_ever_told_gone() {
     let (broker, rig) = (Broker::up(), Rig::new());
-    let mut sub = Subscriber::to(broker.socket(), &["issue/#"]);
+    let mut sub = Subscriber::to(broker.socket(), &["issue/#", "publisher/#"]);
     let scheduler = rig.scheduler(&broker);
+    let observe = EffectSpec::keyed(deciders::intake_gh::OBSERVE, "o", "{}", 1_000);
+    scheduler.run("o", &observe).unwrap();
+    assert_eq!(
+        sub.recv().topic,
+        "publisher/spira-runtime",
+        "the source reads up before any issue moves"
+    );
     let said = r#"{"issue/r/7":{"state":"filed","at":1}}"#;
     let spec = EffectSpec::keyed(deciders::intake_gh::PUBLISH, "k", said, 1_000);
     assert_eq!(
