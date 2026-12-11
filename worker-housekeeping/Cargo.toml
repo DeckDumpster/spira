@@ -44,12 +44,12 @@ state-store-sqlite = { path = "../state-store-sqlite" }
 store-view = { path = "../store-view" }
 task-kernel = { path = "../task-kernel" }
 runtime-host = { path = "../runtime-host" }
+testenv = { path = "../testenv" }
 tsd = { path = "../tsd" }
 
 [target.'cfg(target_os = "linux")'.dependencies]
 inotify = { version = "0.11", default-features = false }
 
 [dev-dependencies]
-testenv = { path = "../testenv" }
 spira-test-id = { path = "../spira-test-id" }
 testkit = { path = "../testkit" }
