@@ -309,7 +309,7 @@ facts it declared and the values of its declared config keys, and answers with e
 and when to wake next (`decider`). Adding one edits nothing outside its own directory:
 
 1. Create `deciders/<name>/`.
-2. In it write `task.toml`, which names no `group`: `name`, `mode`, and what the row carries, which is
+2. In it write `task.toml`: `name`, `mode`, and what the row carries, which is
    `wakes` (store prefixes), `reads` (store lookups that wake nothing), `effects`, `keys` (the config keys
    whose values reach the decider).
 3. In `src/lib.rs` export `Decide`, which implements `decider::Decider`: `configure` reads the values of
@@ -326,27 +326,12 @@ declaration; no manifest, table, host method or settings field names the decider
 
 ### Adding a scheduler task
 
-A task that is not a decider is one row of type `task_kernel::Task`, declared in the `TASKS` list of the group crate that owns its
-logic (`tasks-<group>/src/lib.rs`), and declared by a `task.toml`. Nothing
-central lists every task: `spira-runtime`'s build reads the `task.toml` files under the workspace and
-generates the table the scheduler iterates.
+A task is a decider; see "Adding a decider". Nothing central lists every task: `spira-runtime`'s build
+reads the `task.toml` files under `deciders/` and generates the table the scheduler iterates, and refuses
+one that names a `group` or lies elsewhere. The simulator's quiet world answers every effect the composed
+rows declare, so nothing under `sim/` changes.
 
-1. Write the handler as a pure function from an event and the task's own history to commands. It does no
-   input or output; anything outside the process is an effect with a runner.
-2. Add the row: `name`, `reads` (the store prefixes that should wake it), `plane` and `signal` (which
-   effects run through a halt), `boot`, `cadence_ms`, `effects` and `runners`, `keys`, and `build`. What the row asks of the service's effects or
-   settings is a method of the group's `Host` (or `Config`) trait, implemented in `spira-runtime/src/hosts/`.
-   A decider is a directory, `deciders/<name>/`, that the build turns into a row; `runtime-watchers` holds no
-   task, only the engine's own checks.
-3. Beside the task's code add a `task.toml` giving its `name`, its default `mode` (`observe` or `act`) and the
-   `group` type that holds its row (`crate_name::Type`). The scheduler refuses to start with a row no
-   `task.toml` declares, or a declaration no group has a row for.
-4. Declare the effects on the row. The simulator's quiet world answers every effect the composed rows declare, so
-   nothing under `sim/` changes.
-5. Test the handler with `TaskRig`, under virtual time and with no process.
-
-`spira-runtime check-config` proves every key the task table reads resolves. To remove a task, delete its `task.toml` and its row
-(for a decider, its directory); activation drops
+`spira-runtime check-config` proves every key the task table reads resolves. To remove a task, delete its directory; activation drops
 an operator override naming it. The handler shapes and triggers are described in
 [runtime tasks](components/runtime-tasks.md).
 
