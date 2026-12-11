@@ -177,7 +177,7 @@ ensure_session_pane() {
     fi
     if pane_is_concierge_client "$p"; then echo "  session pane: attached to the concierge"; return 0; fi
     [ -x "$HERE/concierge.sh" ] || { echo "  session pane: no concierge.sh" >&2; return 1; }
-    tmux respawn-pane -k -t "$p" "$HERE/concierge.sh here" 2>/dev/null || { echo "  session pane: respawn failed" >&2; return 1; }
+    layout respawn-pane "$p" "$HERE/concierge.sh here" 2>/dev/null || { echo "  session pane: respawn failed" >&2; return 1; }
     local i; for i in 1 2 3 4 5 6 7 8 9 10; do
         pane_is_concierge_client "$p" && { echo "  session pane: attached to the concierge (respawned)"; return 0; }
         sleep 0.5

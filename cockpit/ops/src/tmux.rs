@@ -88,6 +88,54 @@ pub fn descendants_of(root: u32, pairs: &[(u32, u32)]) -> usize {
     count
 }
 
+fn tree_of(root: i32) -> Vec<i32> {
+    let mut all = vec![root];
+    let mut i = 0;
+    while i < all.len() && all.len() < 4096 {
+        for c in crate::procfs::children_of(all[i]) {
+            if !all.contains(&c) {
+                all.push(c);
+            }
+        }
+        i += 1;
+    }
+    all
+}
+
+fn running(pid: i32) -> bool {
+    std::fs::read_to_string(format!("{}/{pid}/stat", system_paths::PROC))
+        .ok()
+        .and_then(|s| {
+            s.rfind(')')
+                .and_then(|c| s.get(c + 2..c + 3).map(|st| st != "Z"))
+        })
+        .unwrap_or(false)
+}
+
+fn signal_all(pids: &[i32], sig: i32) {
+    for &p in pids {
+        // SAFETY: kill(2) on a pid read from the pane's own process tree.
+        unsafe { libc::kill(p, sig) };
+    }
+}
+
+/// Ends `pids`, SIGTERM first so a program can clean up, then SIGKILL for whatever is
+/// still running after the grace. Returns once none of them is running.
+fn end_tree(pids: &[i32]) {
+    signal_all(pids, libc::SIGTERM);
+    for round in 0..2 {
+        for _ in 0..100 {
+            if !pids.iter().any(|&p| running(p)) {
+                return;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10)); // clock-safe: polls /proc for the exit
+        }
+        if round == 0 {
+            signal_all(pids, libc::SIGKILL);
+        }
+    }
+}
+
 /// Thin wrapper over the `tmux` binary. Every call strips `TMUX`/`TMUX_PANE` from the
 /// child's environment (see module docs).
 pub struct Tmux {
@@ -316,12 +364,30 @@ impl Tmux {
         ])
     }
 
-    pub fn kill_pane(&self, pane: &str) {
-        self.ok(&["kill-pane", "-t", pane]);
+    /// Closes the pane and ends its program and everything it started: tmux sends only
+    /// SIGHUP, which a program may ignore and outlive its pane in its own scope unit. The
+    /// tree is read from the pane before tmux acts and ended after, since closing the pane
+    /// may remove it.
+    pub fn kill_pane(&self, pane: &str) -> bool {
+        let tree = self.pane_tree(pane);
+        let ok = self.ok(&["kill-pane", "-t", pane]);
+        end_tree(&tree);
+        ok
     }
 
     pub fn respawn_pane(&self, pane: &str, cmd: &str) -> bool {
-        self.ok(&["respawn-pane", "-k", "-t", pane, cmd])
+        let tree = self.pane_tree(pane);
+        let ok = self.ok(&["respawn-pane", "-k", "-t", pane, cmd]);
+        end_tree(&tree);
+        ok
+    }
+
+    fn pane_tree(&self, pane: &str) -> Vec<i32> {
+        self.stdout(&["display-message", "-p", "-t", pane, "#{pane_pid}"])
+            .and_then(|s| s.trim().parse::<i32>().ok())
+            .filter(|&p| p > 1)
+            .map(tree_of)
+            .unwrap_or_default()
     }
 
     pub fn select_pane(&self, pane: &str) {
