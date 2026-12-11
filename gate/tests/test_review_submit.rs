@@ -5,7 +5,7 @@
 extern crate spira_test_id;
 
 use gate::test_review::git::Git;
-use gate::test_review::record::{self, Effects, EndedBy, Record, State};
+use gate::test_review::record::{self, Effects, EndedBy, Ending, Record, State};
 use gate::test_review::submit::{run_session, start, Call, Started, CUT};
 use gate::test_review::{tools, Deps, ItemInfo, Tree, ARMED_KEY, CUTOFF_KEY, MODEL_KEY};
 use serde_json::json;
