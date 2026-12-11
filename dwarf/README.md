@@ -85,7 +85,7 @@ Topics published (retained, through the broker): `session/<bead>/state` and
 | `<run>/worktree/<bead>/` | The bead's git worktree on branch `spira/<bead>`. |
 | `<run>/dwarf/<bead>.stop` | A stop request: one line of reason. |
 | `<run>/capacity-pause`, `capacity-probe-last`, `capacity-withdrawn` | The account capacity pause, the last probe time, and the ledger of refusals already repaid. |
-| `<run>/capacity-pause.d/<rune>@<key>`, `capacity-probe-last.d/<rune>@<key>` | The same for a rune that signs in from its own `claude_config_dir`, one file per (rune, directory); `<key>` is the directory path with `/` as `%`. The pause's second line names that directory, and a pause naming another is ignored and removed. A rune is paused only when every directory it lists is. |
+| `<run>/capacity-pause.d/<rune>@<key>`, `capacity-probe-last.d/<rune>@<key>` | The same for a rune that signs in from its own `claude_config_dir`, one file per (rune, directory); `<key>` is the directory path with `/` as `%`. The pause's second line names that directory, and a pause naming another is ignored and removed. A rune is paused only when every directory it lists is. A rune that names its own `agent` and no directory keeps `<rune>@agent:<program>` instead, so one program's limit pauses only the runes that run it. |
 | `<mail>/dwarf-<bead>/{new,cur,tmp}` | The dwarf's mailbox, open while its session runs. |
 | `<gitdir>/spira-dirty-before` | Files dirty in the worktree before the session, one per line. |
 | Lifecycle facts `session` and `checkpointed` | `session` is `<uuid> <rune> <persona hash> <worktree>`; `checkpointed` is an epoch. |

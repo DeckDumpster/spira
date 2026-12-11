@@ -203,20 +203,7 @@ impl Tier {
     }
 }
 
-/// The variable that tells a check where its fixture is mounted.
-pub fn fixture_env(name: &str) -> String {
-    let word: String = name
-        .chars()
-        .map(|c| {
-            if c.is_ascii_alphanumeric() {
-                c.to_ascii_uppercase()
-            } else {
-                '_'
-            }
-        })
-        .collect();
-    format!("SPIRA_FIXTURE_{word}")
-}
+pub use spira_config::check_policy::fixture_env;
 
 /// What a tier's fixtures add to its container: their read-only mounts and the variables naming
 /// where each is.

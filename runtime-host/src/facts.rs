@@ -58,15 +58,26 @@ impl FactSource for StoreFacts {
             match ask {
                 Ask::LiveLifecycle => facts.live = self.live()?,
                 Ask::Read { fact, argv } => {
-                    let argv = argv
-                        .iter()
-                        .map(|a| match a {
-                            Arg::Text(t) => Ok(t.as_str()),
+                    let mut owned: Vec<String> = vec![];
+                    let mut named_none = false;
+                    for a in argv {
+                        match a {
+                            Arg::Text(t) => owned.push(t.clone()),
                             Arg::Carried { pointer, .. } => {
-                                Err(format!("{fact}: {pointer} reached the store unresolved"))
+                                return Err(format!("{fact}: {pointer} reached the store unresolved"))
                             }
-                        })
-                        .collect::<Result<Vec<_>, _>>()?;
+                            Arg::Ids(picks) => {
+                                let ids = decider::ids_of(picks, &facts.reads);
+                                named_none |= ids.is_empty();
+                                owned.push(ids.join(","));
+                            }
+                        }
+                    }
+                    if named_none {
+                        facts.reads.insert(fact.clone(), "[]".into());
+                        continue;
+                    }
+                    let argv: Vec<&str> = owned.iter().map(String::as_str).collect();
                     let printed = self.read(&argv)?; // BDQ_READ_CONSIDERED="the decider's declared control-store read, made under its name"
                     facts.reads.insert(fact.clone(), printed);
                 }

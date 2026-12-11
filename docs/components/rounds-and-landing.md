@@ -43,7 +43,11 @@ the queued modes.
    screens it (is the bead really handed on, is the content already on the base, does a live dwarf still
    hold it) and puts a gate request in its gate queue. A green gate records the tip as certified. The same
    can be done directly with `queue submit`. A repository's pool is its beads that are submitted or
-   certified and not held; a tip that is still only submitted joins a round as a provisional member.
+   certified and not held; a tip that is still only submitted joins a round as a provisional member, unless
+   it changes a path its repository's gate owns: those registered with `spira-config repo own` and the `own`
+   lines of the landing ref's `gate.steps`. Such a tip joins only once its gate has passed it, whether the
+   batcher cuts the round or someone opens or stages it with `queue round`. The pass queues that gate for each
+   unheld submitted tip, so a deployment needs no producer of its own.
 
 3. **Screen.** [`sift`](../../sift/README.md) judges each pooled tip once per tip and base: does it still
    merge, is it a duplicate of another tip, is it stacked on something in rework, does it break a
@@ -146,6 +150,16 @@ Within a pass, each suite or step leaves a result whose first word is passing (`
 | `hel` | the chokepoint for destroying worktrees and branches, and the sweep that uses it | [README](../../hel/README.md) |
 | `forge` | the single seam onto the forge | [README](../../forge/README.md) |
 | `broker` | narrow, audited access to forge data and short-lived credentials | [README](../../broker/README.md) |
+
+## A repository with a check policy
+
+A `queue.local` repository may register, with `spira-config repo policy`, fast gate checks and full round
+checks, and fixtures with registered digests. Its round runs each registered round check once on a round VM
+(never the tree's declaration, which a member could rewrite), records a pass in the tree certificate under
+the round identity and the fixtures' digests, and lands only on such a pass for the exact tree under the
+identity in force. A change to the registered round checks or fixtures makes a green round unlandable until
+`round certify` runs the current ones on it; a change to the gate checks alone does not. See `queue`'s
+README, "A round of a repository with a check policy".
 
 ## Contracts with other groups
 

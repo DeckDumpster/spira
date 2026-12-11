@@ -12,6 +12,7 @@ use super::registration;
 
 const DECLARATION: &str = include_str!("../task.toml");
 const CONFIG: &[(&str, &str)] = &[
+    ("SPIRA_TAILSCALE", "true"),
     ("SPIRA_SUBMISSION_PORT", "587"),
     ("SPIRA_SUBMISSION_ADDR", ""),
     ("SPIRA_SUBMISSION_CERT", ""),
@@ -175,4 +176,20 @@ fn a_set_in_flight_at_the_restart_is_lost_and_the_task_asks_the_observe_again() 
     woken(&mut rig, stream, &tick);
     assert_eq!(count(&rig, sp::OBSERVE), 1);
     assert_eq!(count(&rig, sp::CONFIG_SET), 1);
+}
+
+#[test_id(t6ojf0u)]
+#[test]
+fn with_tailscale_off_the_row_boots_from_its_declaration_and_a_wake_asks_the_host_nothing() {
+    let config: Vec<(&str, &str)> = CONFIG
+        .iter()
+        .map(|(k, v)| (*k, if *k == "SPIRA_TAILSCALE" { "false" } else { v }))
+        .collect();
+    let (_, reg) = registration::<sp::Decide>(DECLARATION, &config);
+    let (_, stream, tick) = task_kernel::decide::boot(sp::NAME);
+    let mut rig = TaskRig::new(1, reg)
+        .expect("the row boots from its declaration")
+        .double("watch.publish", |_| Ok(String::new()));
+    woken(&mut rig, stream, &tick);
+    assert!(rig.requested().is_empty(), "{:?}", rig.requested());
 }

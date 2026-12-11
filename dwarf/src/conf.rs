@@ -343,6 +343,50 @@ pub fn persona_claude_config_dirs(name: &str, spec: &str) -> Result<Vec<PathBuf>
         .unwrap_or_default())
 }
 
+/// The program a persona's own `agent` names, found as `SPIRA_AGENT` is: a path as given, a bare
+/// name on `path`. One that is not there is refused by name; the caller never runs another.
+pub fn resolve_own_agent(persona: &str, agent: &str, path: &str) -> Result<String, String> {
+    let found = if agent.contains('/') {
+        crate::escape::is_executable(Path::new(agent)).then(|| agent.to_string())
+    } else {
+        crate::escape::find_on_path(path, agent, crate::escape::is_executable)
+    };
+    found.ok_or_else(|| {
+        format!("persona.{persona}.agent {agent:?} is not an executable program — not starting a session")
+    })
+}
+
+/// What `persona.<name>` keeps its capacity pauses per: the config directories its sessions sign in
+/// from and the agent program it names, when it does.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct PersonaAccounts {
+    pub dirs: Vec<PathBuf>,
+    pub agent: Option<String>,
+}
+
+impl PersonaAccounts {
+    /// The pause scopes, as `PersonaSection::pause_scopes` names them.
+    pub fn scopes(&self) -> Vec<PathBuf> {
+        match (&self.agent, self.dirs.is_empty()) {
+            (Some(a), true) => vec![spira_config::claude_usage::agent_scope(a)],
+            _ => self.dirs.clone(),
+        }
+    }
+}
+
+/// [`PersonaAccounts`] of `name` from `spec`; a config that cannot be read is an `Err`.
+pub fn persona_accounts(name: &str, spec: &str) -> Result<PersonaAccounts, String> {
+    Ok(PersonaAccounts {
+        dirs: persona_claude_config_dirs(name, spec)?,
+        agent: spira_config::persona_agent(spec, name)?,
+    })
+}
+
+/// [`PersonaAccounts::scopes`] of `name` from `spec`.
+pub fn persona_pause_scopes(name: &str, spec: &str) -> Result<Vec<PathBuf>, String> {
+    Ok(persona_accounts(name, spec)?.scopes())
+}
+
 /// Where the harness's `spira/` directory is: `--home`, else `SPIRA_HOME`, else
 /// `$SPIRA_RELEASE/spira` — declared, never searched for. A refusal names what is missing.
 pub fn resolve_home(flag: Option<&str>, env: &BTreeMap<String, String>) -> Result<PathBuf, String> {

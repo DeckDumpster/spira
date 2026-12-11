@@ -132,7 +132,7 @@ All batch events from `queue` carry the actor `queue`. "Raw" here is `spira-lc e
 | `STAGED` | `Promote` | `OPEN` | `queue`, verb `promote` |
 | `STAGED` | `Discard` | `DISCARDED` | `queue`, raw, when the parent fails |
 | `OPEN` | `MemberAdded` | `OPEN` | `spira-lc cut` and `stage`, once per member. |
-| `OPEN`, `ATTRIBUTING`, `REBUILDING` | `PassStarted` | `CI_RUNNING` (build) | `queue`, raw; the pass number rises by one |
+| `OPEN`, `ATTRIBUTING`, `REBUILDING`, `GREEN` | `PassStarted` | `CI_RUNNING` (build) | `queue`, raw; the pass number rises by one |
 | `CI_RUNNING` | `SuitesStarted` | `CI_RUNNING` (suites) | `queue`, raw |
 | `CI_RUNNING` | `Failed` | `CI_RUNNING` | `queue`, raw, once per failed suite |
 | `CI_RUNNING` | `PassGreen` | `GREEN` | `queue`, raw |

@@ -1400,9 +1400,20 @@ pub fn check_snapshot_fresh(w: &dyn World) -> Vec<Line> {
 
 // ============================================================================ forge webhook
 
+/// Whether `spira.tailscale` is on, or the line that says the key cannot be read.
+fn tailscale_on(w: &dyn World) -> Result<bool, Line> {
+    spira_config::funnel::tailscale_on(&w.env("SPIRA_TAILSCALE").unwrap_or_default())
+        .map_err(|e| fail(e, "Set it: spira-config set spira.tailscale true|false"))
+}
+
 /// Whether Tailscale Funnel maps `/github` to the `forge.changed` listener. Silent while the listener is not configured.
 /// Detects only: `spira-install` sets the mapping (`law-detect-drift-never-install`).
 pub fn check_funnel(w: &dyn World) -> Vec<Line> {
+    match tailscale_on(w) {
+        Ok(true) => {}
+        Ok(false) => return Vec::new(),
+        Err(line) => return vec![line],
+    }
     let port = |k: &str| w.env(k).and_then(|v| v.trim().parse::<u16>().ok());
     let (Some(hook), Some(funnel)) = (
         port("SPIRA_FORGE_HOOK_PORT"),
@@ -1429,11 +1440,17 @@ pub fn check_submission(w: &dyn World) -> Vec<Line> {
     let Some(text) = w.submission_status() else {
         return Vec::new();
     };
+    let tailscale = match tailscale_on(w) {
+        Ok(on) => on,
+        Err(line) => return vec![line],
+    };
     let kv: std::collections::BTreeMap<&str, &str> =
         text.lines().filter_map(|l| l.split_once('=')).collect();
     let get = |k: &str| kv.get(k).copied().unwrap_or("");
     if get("configured") != "1" {
-        return vec![if get("operator") == "missing" {
+        return vec![if !tailscale {
+            ok("spira-submission is not configured (spira.submission_addr empty)")
+        } else if get("operator") == "missing" {
             warn(
                 "spira-submission cannot get a tailscale certificate: this user is not the tailscale operator, so submission stays unconfigured",
                 "Run once: sudo tailscale set --operator=$USER (the scheduler's submission-provision task then provisions on its daily run)",
@@ -1457,29 +1474,39 @@ pub fn check_submission(w: &dyn World) -> Vec<Line> {
     } else {
         match get("firewall") {
             "closed" => out.push(fail(
-                format!("spira-submission is listening on {addr} but unreachable on the tailnet interface — the firewall has no allow rule for it"),
-                format!("As root: ufw allow in on {} to any port {} proto tcp (the scheduler's submission-provision task does this where it has sudo)", get("iface"), addr.rsplit(':').next().unwrap_or("")),
+                format!("spira-submission is listening on {addr} but {}the firewall has no allow rule for it", if tailscale { "unreachable on the tailnet interface — " } else { "" }),
+                format!("As root: ufw allow in on {} to any port {} proto tcp{}", get("iface"), addr.rsplit(':').next().unwrap_or(""), if tailscale { " (the scheduler's submission-provision task does this where it has sudo)" } else { "" }),
             )),
             "unknown" => out.push(warn(
-                format!("spira-submission is listening on {addr} but the firewall cannot be read, so tailnet reachability is unverified"),
+                format!("spira-submission is listening on {addr} but the firewall cannot be read, so {}reachability is unverified", if tailscale { "tailnet " } else { "" }),
                 "ufw is enabled and `sudo -n ufw status` is refused",
             )),
             _ => out.push(ok(format!("spira-submission listening on {addr}"))),
         }
     }
+    let check = if tailscale {
+        "Check the scheduler's submission-provision task: world scheduler-status"
+    } else {
+        "Check spira.submission_cert and the certificate it names"
+    };
+    let check_pw = if tailscale {
+        "Check the scheduler's submission-provision task: world scheduler-status"
+    } else {
+        "Check spira.submission_password_file and spira.submission_users_file"
+    };
     match get("cert_days").parse::<i64>() {
-        Err(_) => out.push(fail("spira-submission has no readable certificate", "Check the scheduler's submission-provision task: world scheduler-status")),
-        Ok(d) if d <= 0 => out.push(fail("spira-submission certificate has expired", "Check the scheduler's submission-provision task: world scheduler-status")),
+        Err(_) => out.push(fail("spira-submission has no readable certificate", check)),
+        Ok(d) if d <= 0 => out.push(fail("spira-submission certificate has expired", check)),
         Ok(d) if d < 21 => out.push(warn(
             format!("spira-submission certificate expires in {d} days — the renewal timer is not keeping it fresh"),
-            "Check the scheduler's submission-provision task: world scheduler-status",
+            check,
         )),
         Ok(d) => out.push(ok(format!("spira-submission certificate has {d} days left"))),
     }
     match get("password") {
-        "missing" => out.push(fail("spira-submission password file is missing", "Check the scheduler's submission-provision task: world scheduler-status")),
-        "mode" => out.push(fail("spira-submission password file has group or other permission bits — the server refuses it", "Check the scheduler's submission-provision task: world scheduler-status")),
-        "drifted" => out.push(fail("spira-submission password file has drifted from the IMAP users file — the phone's password no longer matches", "Check the scheduler's submission-provision task: world scheduler-status")),
+        "missing" => out.push(fail("spira-submission password file is missing", check_pw)),
+        "mode" => out.push(fail("spira-submission password file has group or other permission bits — the server refuses it", check_pw)),
+        "drifted" => out.push(fail("spira-submission password file has drifted from the IMAP users file — the phone's password no longer matches", check_pw)),
         "nosource" => out.push(fail("spira-submission cannot read its password source (spira.submission_users_file)", "")),
         "ok" => out.push(ok("spira-submission password file matches the IMAP users file")),
         _ => {}

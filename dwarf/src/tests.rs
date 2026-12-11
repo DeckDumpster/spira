@@ -2328,6 +2328,209 @@ pub(crate) mod verdict_run {
         assert!(!ops.contains_key("CLAUDE_CONFIG_DIR"), "{ops:?}");
     }
 
+    struct Launched(Mutex<Vec<(String, Vec<String>)>>);
+    impl Launcher for Launched {
+        fn run(&self, spec: &SessionSpec, _: &Stop) -> i32 {
+            self.0
+                .lock()
+                .unwrap()
+                .push((spec.prog.clone(), spec.args.clone()));
+            0
+        }
+    }
+
+    fn model_of(args: &[String]) -> &str {
+        let at = args.iter().position(|a| a == "--model").unwrap();
+        &args[at + 1]
+    }
+
+    fn agent_named(root: &Path, name: &str, model: &str) -> (String, String) {
+        let program = root.join(name);
+        testkit::write_exe(&program, "#!/bin/sh\n");
+        let program = program.display().to_string();
+        let over = format!(
+            "[persona.builder]\nmodel = \"{model}\"\nagent = \"{program}\"\n[persona.ops]\nmodel = \"ops-model\"\n"
+        );
+        (program, over)
+    }
+
+    /// The program and arguments `Run::session` launches for `rune` under `over`, or why it did not.
+    fn launch_of(
+        root: &Path,
+        rune: &str,
+        over: &str,
+    ) -> (Result<(), String>, Vec<(String, Vec<String>)>) {
+        let _otel = OTEL.lock().unwrap_or_else(|e| e.into_inner());
+        let launched = Launched(Default::default());
+        let mut vars = crate::tests::complete_vars();
+        vars.insert("SPIRA_REPO".into(), "shared".into());
+        vars.insert("SPIRA_TOML".into(), spec_over(root, over));
+        let cwd = std::env::current_dir().unwrap();
+        let res = with_run_launching(
+            vars,
+            &NoBd,
+            Dirty(vec![]),
+            &Lc,
+            &|| 0,
+            &Seams(Default::default()),
+            &Mute::default(),
+            &launched,
+            "",
+            |r| {
+                r.s.logf = Some(root.join("log"));
+                r.rune = Rune::from_vars(rune, &Default::default());
+                r.resolve_sign_in()?;
+                let bin = root.join("model-bin");
+                std::fs::create_dir_all(&bin).unwrap();
+                testkit::write_exe(bin.join("work"), "#!/bin/sh\n");
+                r.d.env.set(
+                    spira_config::release_env::MODEL_BIN_OVERRIDE_ENV,
+                    &bin.display().to_string(),
+                );
+                r.conf.run = root.join("run");
+                r.session(root).map_err(|a| format!("{a:?}"))
+            },
+        );
+        std::env::set_current_dir(cwd).unwrap();
+        let seen = launched.0.lock().unwrap().clone();
+        (res, seen)
+    }
+
+    #[test_id(trvfe6c)]
+    #[test]
+    fn an_item_session_runs_its_personas_own_agent_on_its_model_and_another_persona_runs_the_installations(
+    ) {
+        let root = testkit::TempDir::new("dwarf-own-agent");
+        let (program, over) = agent_named(root.path(), "own-agent", "own-model");
+        let (res, seen) = launch_of(root.path(), "builder", &over);
+        res.unwrap();
+        assert_eq!(seen.len(), 1, "{seen:?}");
+        assert_eq!(seen[0].0, program);
+        assert_eq!(model_of(&seen[0].1), "own-model");
+        let (res, seen) = launch_of(root.path(), "ops", &over);
+        res.unwrap();
+        assert_eq!(seen.len(), 1, "{seen:?}");
+        assert_ne!(seen[0].0, program);
+        assert!(
+            seen[0]
+                .0
+                .ends_with(&crate::tests::complete_vars()["SPIRA_AGENT"]),
+            "{:?}",
+            seen[0].0
+        );
+        assert_eq!(model_of(&seen[0].1), "ops-model");
+    }
+
+    #[test_id(tdpyfju)]
+    #[test]
+    fn a_persona_agent_that_does_not_exist_is_refused_by_name_and_nothing_is_launched() {
+        let root = testkit::TempDir::new("dwarf-missing-agent");
+        let over = "[persona.builder]\nmodel = \"m\"\nagent = \"absent/own-agent\"\n";
+        let (res, seen) = launch_of(root.path(), "builder", over);
+        let e = res.unwrap_err();
+        assert!(e.contains("absent/own-agent"), "{e}");
+        assert!(seen.is_empty(), "{seen:?}");
+    }
+
+    #[test_id(t9pdpz9)]
+    #[test]
+    fn a_sweep_runs_its_personas_own_agent() {
+        let _otel = OTEL.lock().unwrap_or_else(|e| e.into_inner());
+        let root = testkit::TempDir::new("dwarf-sweep-own-agent");
+        let (program, over) = agent_named(root.path(), "own-agent", "own-model");
+        let launched = Launched(Default::default());
+        let mut vars = crate::tests::complete_vars();
+        vars.insert("SPIRA_REPO".into(), "shared".into());
+        vars.insert(
+            "SPIRA_RUN".into(),
+            root.path().join("run").display().to_string(),
+        );
+        vars.insert("SPIRA_TOML".into(), spec_over(root.path(), &over));
+        let cwd = std::env::current_dir().unwrap();
+        let res = with_run_launching(
+            vars,
+            &NoBd,
+            Dirty(vec![]),
+            &Lc,
+            &|| 0,
+            &Live(0),
+            &Mute::default(),
+            &launched,
+            "",
+            |r| {
+                r.rune = Rune::from_vars("builder", &Default::default());
+                r.resolve_sign_in()?;
+                Ok::<i32, String>(r.sweep(None))
+            },
+        );
+        std::env::set_current_dir(cwd).unwrap();
+        res.unwrap();
+        let seen = launched.0.lock().unwrap();
+        assert_eq!(seen.len(), 1, "{seen:?}");
+        assert_eq!(seen[0].0, program);
+        assert_eq!(model_of(&seen[0].1), "own-model");
+    }
+
+    #[test_id(t4juzvk)]
+    #[test]
+    fn two_configs_differing_only_in_agent_and_model_claim_the_same_record_and_each_launches_its_own() {
+        let claim_under = |over: &str| {
+            let root = testkit::TempDir::new("dwarf-claim-agent");
+            let store = Claimable {
+                proposal: UNSTACKED,
+                ..Default::default()
+            };
+            let spec = spec_over(root.path(), over);
+            let mode = Mode::Directed(crate::direct::Direct {
+                bead: "sp-x".into(),
+                by: "concierge".into(),
+                reason: "loop fix".into(),
+                replaced: None,
+            });
+            claim_prepared(
+                &store,
+                &CountingBd(Default::default()),
+                root.path(),
+                mode,
+                |r| {
+                    r.conf.v.insert("SPIRA_TOML".into(), spec);
+                },
+                |_| {},
+            );
+            let holder = store.holder.lock().unwrap().clone();
+            let calls = store.calls.lock().unwrap().clone();
+            let root = root.path().display().to_string();
+            let calls = calls
+                .into_iter()
+                .map(|c| c.into_iter().map(|a| a.replace(&root, "<run>")).collect())
+                .collect::<Vec<Vec<String>>>();
+            let launch_root = testkit::TempDir::new("dwarf-claim-launch");
+            let (res, seen) = launch_of(launch_root.path(), "builder", over);
+            res.unwrap();
+            (holder, calls, seen)
+        };
+        let programs = testkit::TempDir::new("dwarf-claim-agents");
+        let (one, plain) = agent_named(programs.path(), "agent-one", "model-one");
+        let (two, own) = agent_named(programs.path(), "agent-two", "model-two");
+        let (h1, c1, l1) = claim_under(&plain);
+        let (h2, c2, l2) = claim_under(&own);
+        let said = |h: &str, c: &[Vec<String>]| {
+            c.iter()
+                .map(|l| l.join(" ").replace(h, "<holder>"))
+                .collect::<Vec<_>>()
+        };
+        assert!(!c1.is_empty());
+        assert_eq!((l1[0].0.as_str(), model_of(&l1[0].1)), (one.as_str(), "model-one"));
+        assert_eq!((l2[0].0.as_str(), model_of(&l2[0].1)), (two.as_str(), "model-two"));
+        assert_eq!(said(&h1, &c1), said(&h2, &c2));
+        for call in c1.iter().chain(&c2).flatten() {
+            assert!(
+                !call.contains("model-") && !call.contains("agent-"),
+                "{call}"
+            );
+        }
+    }
+
     /// A launcher whose session asks `door` three things while it runs: its own item, another
     /// item, and its own item as another persona. Each answer's exit code is kept.
     struct Asks(Mutex<Vec<i64>>);

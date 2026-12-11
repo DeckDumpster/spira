@@ -1,19 +1,17 @@
 //! What `mail.answers` decides: from the unread mail and the replies the observe read, which
 //! mailbox topics to publish and which store steps each reply still needs; from each step's
 //! answer, which line of the reply ledger to record. The observe (the maildir and the ledger),
-//! each step, each ledger line and each inbox row are requests answered by the row's runners.
+//! each step, each ledger line and each inbox row are requests `worker-surfaces` answers; the
+//! publish of a mailbox's topic is the scheduler's.
 
 use std::collections::{BTreeMap, BTreeSet};
 
 use conditions::{fnv1a, report, split, Change};
-use decider::{Ask, Asked, Decider, Decision, Effect, Event, Input, Outcome, Request, Row, Values};
+use decider::{Ask, Asked, Decider, Decision, Effect, Event, Input, Outcome, Request, Row, Values, Watch};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 pub const NAME: &str = "mail.answers";
-pub const STREAM: &str = "task.mail.answers";
-pub const TICK: &str = "mail.answers.tick";
-pub const STATE: &str = "mail.answers.state";
 pub const ARRIVED: &str = "mail.arrived";
 
 pub const OBSERVE: &str = "mail.answers.observe";
@@ -23,19 +21,10 @@ pub const LIFT: &str = "mail.answers.lift";
 pub const ANSWER: &str = "mail.answers.answer";
 pub const INBOX: &str = "mail.answers.inbox";
 pub const MARK: &str = "mail.answers.mark";
-pub const PUBLISH: &str = "mail.publish";
-pub const WATCH_PUBLISH: &str = decider::PUBLISH;
-pub const EFFECTS: &[&str] = &[
-    OBSERVE,
-    NOTE,
-    CLOSE,
-    LIFT,
-    ANSWER,
-    INBOX,
-    MARK,
-    PUBLISH,
-    WATCH_PUBLISH,
-];
+pub const PUBLISH: &str = decider::PUBLISH;
+/// What a mailbox publish was named before it ran as the scheduler's own publish: one lost at a
+/// restart under this name is still marked unknown.
+pub const LEGACY_PUBLISH: &str = "mail.publish";
 
 /// A step failing this often is abandoned.
 pub const MAX_ATTEMPTS: u32 = 30;
@@ -44,14 +33,7 @@ pub const CADENCE_KEY: &str = "SPIRA_RUNTIME_MAIL_ANSWERS_SECS";
 pub const READERS_KEY: &str = "SPIRA_MAIL_READERS";
 pub const RETRIES_KEY: &str = "SPIRA_BDQ_CONN_RETRIES";
 pub const DB_KEY: &str = "SPIRA_DB";
-pub const KEYS: &[&str] = &[
-    CADENCE_KEY,
-    "SPIRA_MAIL",
-    DB_KEY,
-    "SPIRA_RUN",
-    RETRIES_KEY,
-    READERS_KEY,
-];
+pub const MAIL_KEY: &str = "SPIRA_MAIL";
 
 const STORE_MS: u64 = 15_000;
 const INBOX_MS: u64 = 10_000;
@@ -463,6 +445,7 @@ impl Decider for Decide {
     type Config = Config;
     const ROWS: &'static [Row] = &[Row::Map("published"), Row::Field("seq")];
     const HEARS: &'static [&'static str] = &[ARRIVED];
+    const WATCHES: &'static [Watch] = &[Watch::PathTreeTo(MAIL_KEY, 2)];
 
     fn min_gap_ms(config: &Config) -> u64 {
         config.gap_ms
@@ -513,7 +496,7 @@ impl Decider for Decide {
                     }
                     _ => kept(vec![]),
                 },
-                PUBLISH => Decision {
+                PUBLISH | LEGACY_PUBLISH => Decision {
                     effects: vec![],
                     carry: match outcome {
                         Outcome::Succeeded(_) => carry.clone(),

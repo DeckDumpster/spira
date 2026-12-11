@@ -4,6 +4,7 @@
 use crate::broker;
 use crate::config::Config;
 use crate::config_delta::{self, Txn};
+use crate::deploy;
 use crate::downtime::Timings;
 use crate::fsutil;
 use crate::git::Git;
@@ -190,6 +191,8 @@ pub struct Ctx<'a> {
     pub now: &'a dyn Fn() -> Instant,
     /// Where the lines that state a measurement, and a post-activation warning, go.
     pub report: &'a dyn Fn(&str),
+    /// Asks the deployment adapter `SPIRA_DEPLOY_ADAPTER` names for a release's files.
+    pub adapter: &'a dyn deploy::Adapter,
     /// Installs the units the new release adds: [`ensure_new_units`], which runs its `unit-ensure`.
     pub unit_ensure: &'a dyn Fn(&Config, &str) -> Result<(), String>,
     /// Gives the client the channel plugin the new release ships: [`install_channel_plugin`].
@@ -441,6 +444,10 @@ pub struct Switched {
     /// `~/.local/bin` links into the releases directory or the tool environment that pointed
     /// at nothing once this release was current, each as "link -> old target", now removed.
     pub unlinked: Vec<String>,
+    /// A deployment adapter's plan: the units enabled and started because they are new.
+    pub enabled: Vec<String>,
+    /// The files the last plan placed that this switch took away.
+    pub removed: Vec<String>,
 }
 
 /// A unit a rollback could not bring up, and how it stood.
@@ -517,28 +524,29 @@ fn collect_superseded_env(ctx: &Ctx, env: Option<&spira_env::Built>, rel: &Path)
 /// Switch the running system onto release `sha`: render and install units, swap
 /// `current`, daemon-reload, restart what changed, check it came up, and undo all of it
 /// when something did not.
-pub fn switch(
+fn switch(
     ctx: &Ctx,
     sha: &str,
     install_new: bool,
     live: &dyn Fn(&[String]) -> Result<(), String>,
+    intent: &Intent,
 ) -> Result<Switched, String> {
     let cfg = ctx.cfg;
     let rel = verify::release_dir(cfg, sha)?;
-    let problems = verify::check_files(&rel, sha);
-    if !problems.is_empty() {
-        return Err(format!(
-            "release {sha} does not match its MANIFEST; not activating:\n  {}",
-            problems.join("\n  ")
-        ));
-    }
     let instance = cfg.instance();
     let host = cfg.host_values()?;
     let mut changes = Vec::new();
     let mut rendered = Vec::new();
     let mut errors = Vec::new();
     let mut retiring = Vec::new();
-    for m in units::installed(&cfg.unit_dir, &rel, &instance)? {
+    let builtin = match &intent.plan {
+        Some(plan) => {
+            rendered = planned_units(plan);
+            Vec::new()
+        }
+        None => units::installed(&cfg.unit_dir, &rel, &instance)?,
+    };
+    for m in builtin {
         // sp-xtdqi-2: a template whose gate has closed (its installing key is unset) is
         // never rendered — not even to discover it is unchanged. The unit was installed
         // before the gate existed (a hand-render, or an earlier release that had no gate at
@@ -586,6 +594,17 @@ pub fn switch(
         ));
     }
 
+    let snap = (!intent.is_idle())
+        .then(|| {
+            deploy::Snapshot::take(
+                ctx.sc,
+                &cfg.state_dir()?,
+                intent.plan.as_ref(),
+                &intent.removals,
+            )
+        })
+        .transpose()?;
+
     // Before any unit changes: units resolve their tools through the env this links.
     let env = build_env(ctx, &rel, sha)?;
 
@@ -608,12 +627,22 @@ pub fn switch(
             ));
         }
     }
+    if let (Some(snap), Some(plan)) = (&snap, &intent.plan) {
+        if let Err(e) = snap.place(plan) {
+            let errs = snap
+                .restore_files()
+                .into_iter()
+                .chain(restore_env(ctx, env.as_ref()).err());
+            return Err(format!("{e}{}", incomplete(errs)));
+        }
+    }
     if let Err(e) = fsutil::atomic_symlink(&cur_link, sha) {
         restore_files(&changes);
-        return Err(format!(
-            "{e}{}",
-            incomplete(restore_env(ctx, env.as_ref()).err())
-        ));
+        let errs = snap
+            .iter()
+            .flat_map(deploy::Snapshot::restore_files)
+            .chain(restore_env(ctx, env.as_ref()).err());
+        return Err(format!("{e}{}", incomplete(errs)));
     }
     eprintln!(
         "release: current -> {sha} ({} unit file(s) rewritten)",
@@ -639,8 +668,33 @@ pub fn switch(
             ),
         }
     }
+    if let Some(snap) = &snap {
+        let taken = snap
+            .take_away(ctx.sc, &intent.removals)
+            .and_then(|()| snap.write_record(intent.plan.as_ref()));
+        if let Err(e) = taken {
+            let undo = undo(
+                ctx,
+                env.as_ref(),
+                &changes,
+                None,
+                prev.as_deref(),
+                &[],
+                Some(snap),
+            );
+            return Err(format!("{e}; rolled back{undo}"));
+        }
+    }
     if let Err(e) = ctx.sc.daemon_reload() {
-        let undo = undo(ctx, env.as_ref(), &changes, None, prev.as_deref(), &[]);
+        let undo = undo(
+            ctx,
+            env.as_ref(),
+            &changes,
+            None,
+            prev.as_deref(),
+            &[],
+            snap.as_ref(),
+        );
         return Err(format!("daemon-reload failed: {e}; rolled back{undo}"));
     }
 
@@ -651,7 +705,15 @@ pub fn switch(
         match follow_broker_conf(cfg, &rel, &host) {
             Ok(replaced) => replaced,
             Err(e) => {
-                let undo = undo(ctx, env.as_ref(), &changes, None, prev.as_deref(), &[]);
+                let undo = undo(
+                    ctx,
+                    env.as_ref(),
+                    &changes,
+                    None,
+                    prev.as_deref(),
+                    &[],
+                    snap.as_ref(),
+                );
                 return Err(format!("{e}; nothing was restarted; rolled back{undo}"));
             }
         }
@@ -659,7 +721,24 @@ pub fn switch(
         None
     };
 
-    if install_new {
+    let mut enabled = Vec::new();
+    if let (Some(plan), Some(snap)) = (&intent.plan, &snap) {
+        match snap.enable_new(ctx.sc, plan) {
+            Ok(started) => enabled = started,
+            Err(e) => {
+                let undo = undo(
+                    ctx,
+                    env.as_ref(),
+                    &changes,
+                    conf.as_ref(),
+                    prev.as_deref(),
+                    &[],
+                    Some(snap),
+                );
+                return Err(format!("{e}; nothing was restarted; rolled back{undo}"));
+            }
+        }
+    } else if install_new {
         let before = unit_files(&cfg.unit_dir);
         if let Err(e) = (ctx.unit_ensure)(cfg, sha) {
             let added: Vec<String> = unit_files(&cfg.unit_dir)
@@ -673,6 +752,7 @@ pub fn switch(
                 conf.as_ref(),
                 prev.as_deref(),
                 &[],
+                snap.as_ref(),
             );
             let shipped = if added.is_empty() {
                 String::new()
@@ -686,8 +766,23 @@ pub fn switch(
     }
 
     let mut out = Switched {
-        rewritten: changes.iter().map(|c| c.unit.clone()).collect(),
+        rewritten: changes
+            .iter()
+            .map(|c| c.unit.clone())
+            .chain(
+                intent
+                    .plan
+                    .iter()
+                    .flat_map(|_| rendered.iter().filter(|r| r.3).map(|r| r.0.clone())),
+            )
+            .collect(),
         retired,
+        enabled,
+        removed: intent
+            .removals
+            .iter()
+            .map(|(_, p)| p.display().to_string())
+            .collect(),
         ..Default::default()
     };
     let mut up = Vec::new();
@@ -705,6 +800,7 @@ pub fn switch(
                     conf.as_ref(),
                     prev.as_deref(),
                     &[],
+                    snap.as_ref(),
                 );
                 return Err(format!(
                     "cannot read the state of {unit}: {e}; rolled back{undo}"
@@ -735,6 +831,7 @@ pub fn switch(
                     conf.as_ref(),
                     prev.as_deref(),
                     &[],
+                    snap.as_ref(),
                 );
                 return Err(format!("cannot record that {sha} waits on its units, so the reconciler would restart them: {e}; nothing was restarted; rolled back{undo}"));
             }
@@ -852,6 +949,7 @@ pub fn switch(
             conf.as_ref(),
             prev.as_deref(),
             &attempted,
+            snap.as_ref(),
         );
         return Err(format!(
             "activating {sha} failed, rolled back to {}:\n  {}{undo}",
@@ -1365,10 +1463,16 @@ fn undo(
     conf: Option<&ReplacedConf>,
     prev: Option<&str>,
     restarted: &[String],
+    snap: Option<&deploy::Snapshot>,
 ) -> String {
     // The env goes first: what is restarted below must resolve the old release's tools.
     let mut errs: Vec<String> = restore_env(ctx, env).err().into_iter().collect();
+    errs.extend(snap.map(|s| s.undo_added(ctx.sc)).unwrap_or_default());
     errs.extend(restore_files(changes));
+    errs.extend(
+        snap.map(deploy::Snapshot::restore_files)
+            .unwrap_or_default(),
+    );
     errs.extend(conf.and_then(|c| c.restore().err()));
     let cur_link = ctx.cfg.releases.join(CURRENT);
     match prev {
@@ -1391,6 +1495,7 @@ fn undo(
             errs.push(format!("restart {u} on the previous release: {e}"));
         }
     }
+    errs.extend(snap.map(|s| s.restore_units(ctx.sc)).unwrap_or_default());
     incomplete(errs)
 }
 
@@ -1401,6 +1506,113 @@ fn incomplete(errs: impl IntoIterator<Item = String>) -> String {
     } else {
         format!("\n  UNDO INCOMPLETE:\n    {}", errs.join("\n    "))
     }
+}
+
+/// What the deployment adapter, or the record of its last plan, asks a switch to do besides
+/// what the built-in renderer does.
+#[derive(Default)]
+struct Intent {
+    /// The adapter's accepted plan; `None` selects the built-in renderer.
+    plan: Option<deploy::Plan>,
+    /// The files the last plan placed that this switch takes away.
+    removals: Vec<(deploy::Kind, PathBuf)>,
+}
+
+impl Intent {
+    fn is_idle(&self) -> bool {
+        self.plan.is_none() && self.removals.is_empty()
+    }
+}
+
+/// The units of `plan` already on the host as the switch's render step holds them: name, text now,
+/// text planned, changed. A new unit is started by the switch, not restarted by it.
+fn planned_units(plan: &deploy::Plan) -> Vec<(String, String, String, bool)> {
+    plan.units()
+        .filter(|e| e.path.exists())
+        .map(|e| {
+            let old = fs::read_to_string(&e.path).unwrap_or_default();
+            let changed = old != e.content;
+            (e.name(), old, e.content.clone(), changed)
+        })
+        .collect()
+}
+
+/// Judges what `sha` is to be switched onto before anything changes: the adapter's plan, or
+/// without an adapter the recorded files of a plan that the built-in renderer does not manage.
+fn intend(ctx: &Ctx, sha: &str, rel: &Path, txn: Option<&Txn>) -> Result<Intent, String> {
+    let cfg = ctx.cfg;
+    if !cfg.deploy_adapter_refusal.is_empty() {
+        return Err(format!(
+            "cannot tell whether a deployment adapter is named, so no renderer is chosen; nothing changed: {}",
+            cfg.deploy_adapter_refusal
+        ));
+    }
+    let program = deploy::adapter_path(&cfg.deploy_adapter)?;
+    let record = deploy::read_record(&cfg.state_dir()?)?;
+    let instance = cfg.instance();
+    let Some(program) = program else {
+        if record.is_empty() {
+            return Ok(Intent::default());
+        }
+        let templates = units::templates(rel)?;
+        let managed = |kind: deploy::Kind, path: &Path| {
+            kind == deploy::Kind::Unit
+                && path.file_name().is_some_and(|n| {
+                    units::template_for(&n.to_string_lossy(), &templates, &instance).is_some()
+                })
+        };
+        return Ok(Intent {
+            plan: None,
+            removals: deploy::removals(&record, None, &managed)?,
+        });
+    };
+    let host = cfg.host_values()?;
+    let managed = units::installed(&cfg.unit_dir, rel, &instance)?
+        .into_iter()
+        .filter(|m| units::gate_open(&m.template, &host))
+        .map(|m| m.installed)
+        .collect();
+    let rules = deploy::Rules {
+        unit_dir: &cfg.unit_dir,
+        releases: &cfg.releases,
+        run: cfg.run.as_deref(),
+        config_files: cfg
+            .toml_spec()
+            .iter()
+            .flat_map(|s| s.split(':').map(PathBuf::from))
+            .collect(),
+        managed,
+    };
+    let scratch = txn.map(|_| config_delta::scratch_dir()).transpose()?;
+    let config = match (txn, &scratch) {
+        (Some(t), Some(dir)) => t.stage(dir),
+        _ => cfg
+            .toml_spec()
+            .ok_or_else(|| "SPIRA_TOML names no config to show the adapter".to_string()),
+    };
+    let plan = config.and_then(|config| {
+        deploy::render(
+            ctx.adapter,
+            &program,
+            &deploy::Request {
+                sha,
+                release: rel,
+                instance: &instance,
+                unit_dir: &cfg.unit_dir,
+                config: &config,
+            },
+            &rules,
+        )
+    });
+    if let Some(dir) = scratch {
+        let _ = fs::remove_dir_all(dir);
+    }
+    let plan = plan?;
+    let removals = deploy::removals(&record, Some(&plan), &|_, _| false)?;
+    Ok(Intent {
+        plan: Some(plan),
+        removals,
+    })
 }
 
 /// Switch onto `sha` with the config changes `delta` carries: validated by `sha`'s own
@@ -1414,10 +1626,19 @@ fn switch_with_config(
     install_new: bool,
     live: &dyn Fn(&[String]) -> Result<(), String>,
 ) -> Result<(Switched, Option<String>), String> {
+    let rel = verify::release_dir(ctx.cfg, sha)?;
+    let problems = verify::check_files(&rel, sha);
+    if !problems.is_empty() {
+        return Err(format!(
+            "release {sha} does not match its MANIFEST; not activating:\n  {}",
+            problems.join("\n  ")
+        ));
+    }
+    let intent = intend(ctx, sha, &rel, txn)?;
     if let Some(t) = txn {
         t.apply_pre()?;
     }
-    let out = match switch(ctx, sha, install_new, live) {
+    let out = match switch(ctx, sha, install_new, live, &intent) {
         Ok(o) => o,
         Err(e) => {
             let undo = txn.map(Txn::restore).unwrap_or_default();

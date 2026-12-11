@@ -6,5 +6,5 @@ unread mail of each reader's mailbox and, on a wake, the replies still owed with
 ledger. Each step the ledger has not recorded is asked once; its answer is recorded in the
 ledger by the next request, so a step the ledger holds is not asked again and a failed step is
 asked again a cadence later, until it has failed too often and is reported. The retained mailbox
-topics follow the unread mail. `src/lib.rs` is the decision; the row's runners in
-`tasks-reconcile` read the maildir and the ledger and call the store.
+topics follow the unread mail. `src/lib.rs` is the decision; the
+program's runners in `worker-surfaces` read the maildir and the ledger and call the store.

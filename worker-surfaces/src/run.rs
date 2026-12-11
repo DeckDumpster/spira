@@ -1,8 +1,9 @@
 //! One effect, run whole: the runner each task ran in the scheduler, with the store calls, mail
 //! and in-runner refusals it made there.
 
+use crate::answers;
 use crate::margin_comments as margin;
-use tasks_reconcile::{incident_alarms, mail_reconcile};
+use deciders::{incident_alarms, mail_answers as mail_reconcile};
 use tasks_sentinel::submission_provision as provision;
 
 use crate::alert;
@@ -114,8 +115,13 @@ pub const TABLE: &[(&str, Runner)] = &[
     }),
     (incident_alarms::PAGE, mail::alarm),
     (incident_alarms::FLOOR_ASK, mail::alarm),
-    (mail_reconcile::INBOX, mail::inbox),
-    (mail_reconcile::MARK, mail::mark),
+    (mail_reconcile::OBSERVE, answers::observe),
+    (mail_reconcile::NOTE, answers::note),
+    (mail_reconcile::CLOSE, answers::close),
+    (mail_reconcile::LIFT, answers::lift),
+    (mail_reconcile::ANSWER, answers::answer),
+    (mail_reconcile::INBOX, answers::inbox),
+    (mail_reconcile::MARK, answers::mark),
     (deciders::hold_sweep::MAIL, mail::reconciler),
 ];
 
@@ -435,7 +441,7 @@ pub(crate) mod tests {
             run(&env, mail_reconcile::MARK, &job("close")),
             Ok("m1/close".into())
         );
-        let ledger = mail_reconcile::ledger_under(&root.path().join("run"));
+        let ledger = answers::ledger_under(&root.path().join("run"));
         assert!(std::fs::read_dir(&ledger).unwrap().next().is_some());
     }
 

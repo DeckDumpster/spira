@@ -1056,6 +1056,7 @@ name = "incident"
 version = "1.0.0"
 dependencies = [
  "bead",
+ "decider",
  "incident-pure",
  "lifecycle",
  "mail",
@@ -1082,6 +1083,7 @@ dependencies = [
 name = "incident-pure"
 version = "0.1.0"
 dependencies = [
+ "decider",
  "desired-state-pure",
  "reconciler-pure",
  "round-codes",
@@ -2240,8 +2242,10 @@ dependencies = [
  "spira-config",
  "spira-desired-state",
  "spira-store",
+ "spira-test-id",
  "strand",
  "system-paths",
+ "testkit",
  "tsd",
 ]
 
@@ -2781,7 +2785,6 @@ dependencies = [
  "task-kernel",
  "tasks-batcher",
  "tasks-landing",
- "tasks-reconcile",
  "tasks-sentinel",
  "tasks-sweeps",
  "tasks-watch",
@@ -3165,28 +3168,6 @@ dependencies = [
  "task-declaration",
  "task-kernel",
  "testkit",
-]
-
-[[package]]
-name = "tasks-reconcile"
-version = "0.1.0"
-dependencies = [
- "decider",
- "deciders",
- "incident",
- "mail",
- "reconciler-engine",
- "runtime",
- "runtime-host",
- "serde",
- "serde_json",
- "spira-config",
- "spira-store",
- "spira-test-id",
- "task-declaration",
- "task-kernel",
- "testkit",
- "tsd",
 ]
 
 [[package]]
@@ -4096,14 +4077,17 @@ dependencies = [
 name = "worker-git"
 version = "0.1.0"
 dependencies = [
+ "batcher",
  "batcher-cut",
  "bead",
  "cockpit-collect",
  "decider",
  "deciders",
  "forge",
+ "incident",
  "install",
  "landing-pass",
+ "lifecycle",
  "mail",
  "ports",
  "queue",
@@ -4120,15 +4104,17 @@ dependencies = [
  "spira-store",
  "spira-test-id",
  "spira-world",
+ "store-view",
  "task-kernel",
  "tasks-batcher",
  "tasks-landing",
- "tasks-reconcile",
  "tasks-sentinel",
  "tasks-sweeps",
  "tasks-watch",
+ "testenv",
  "testkit",
  "toml",
+ "watchtower",
 ]
 
 [[package]]
@@ -4168,6 +4154,7 @@ dependencies = [
  "filings-collect",
  "groomer",
  "incident",
+ "mail",
  "mimir-trigger",
  "reconciler",
  "reconciler-engine",
@@ -4186,7 +4173,6 @@ dependencies = [
  "state-store-sqlite",
  "store-view",
  "task-kernel",
- "tasks-reconcile",
  "tasks-sentinel",
  "tasks-sweeps",
  "tasks-watch",
@@ -4247,7 +4233,6 @@ dependencies = [
  "spira-test-id",
  "system-paths",
  "task-kernel",
- "tasks-reconcile",
  "tasks-sentinel",
  "testkit",
  "toml",

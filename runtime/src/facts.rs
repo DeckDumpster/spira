@@ -44,6 +44,7 @@ pub fn settle(
                         Arg::Carried { pointer, initially } => {
                             carried_text(fact, own, pointer, initially).map(Arg::Text)
                         }
+                        Arg::Ids(picks) => Ok(Arg::Ids(picks.clone())),
                     })
                     .collect::<Result<_, _>>()?;
                 settled.fetch.push(Ask::Read {

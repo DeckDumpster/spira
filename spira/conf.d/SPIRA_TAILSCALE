@@ -1,0 +1,8 @@
+TYPE=bool
+GROUP=forge-hook
+DOC=Whether this install uses Tailscale: Funnel for the forge.changed listener, and the tailnet address and certificate for spira-submission
+SCHEMA=Whether this install uses Tailscale. False: no Spira component runs `tailscale` or reads tailscaled, and none raises a condition, warning or doctor line because Tailscale is absent; spira-submission serves only what its own keys name. True: the Funnel watcher, submission provisioning, doctor and spira-install use Tailscale. No default: the shipped spira.toml carries it.
+DEFAULT<<'SPIRA_CONF_DEFAULT_EOF'
+    # NO DEFAULT. Resolves to an empty string unless the environment or spira.toml sets
+    # it (law-a-config-value-has-no-fallback).
+SPIRA_CONF_DEFAULT_EOF

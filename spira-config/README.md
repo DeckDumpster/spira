@@ -116,14 +116,38 @@ sha256 = "<64 hex digits>"    # what `repo policy digest <path>` prints
 The policy lives in `[repo.<name>.check_policy]`, outside every checkout. It is refused, naming the
 repository and the field, when it is written and when it is read, if it has an unknown field, a duplicate or
 undeclared name, an empty check list or `argv`, a malformed digest, or a check that has both `needs` and
-`fixtures`. It is refused on a repository whose verdict is not what lands a change (`pr`, `queue.forge`,
-`queue.local`) and on the home repository; changing a repository's mode to a refused one while it has a policy
+`fixtures`. It is refused on a repository whose verdict is not what lands a change (`pr`, `queue.forge`)
+and on the home repository; changing a repository's mode to a refused one while it has a policy
 is refused too, and the refusal names `repo policy rm`. A policy that cannot be read is an error for every
 reader; none falls back to the tree's declaration. A directory's digest covers every relative path and every
 file's content; a symlink is refused.
 
+A `queue.local` repository's policy has two independent lists: `[[check]]`, the fast gate checks each
+candidate passes, and `[[round_check]]`, the full round checks of the combined round, of the same shape and
+drawing on the same fixtures. A check may be in either list or both; a name in both is one check and must
+be declared alike. `repo policy set` refuses a `queue.local` policy with either list empty, and round checks
+on any other mode, naming the field. The **round identity** (`show` prints it as `round identity`) is a digest
+over the round checks and the registered digests of the fixtures they name, so changing only the gate checks
+leaves round evidence valid, and the reverse. A round of such a repository is certified by running every
+round check, and lands only on a recorded pass of them for its tree under the identity in force
+(see `queue`'s README).
+
 A check whose `argv` runs a script from the candidate's tree leaves that script in the candidate's hands:
 the policy fixes what runs, not what a script of the tree does.
+
+### The gate-owned paths of a repository
+
+`spira-config repo own set <name> <path>...` replaces the repository's list of gate-owned paths in one write;
+`show <name>` prints it; `rm <name>` clears it and keeps the registration. A path is repo-relative, has no
+`..` and no whitespace, and is listed once; a trailing `/` makes it a directory prefix, as in an `own` line of
+`gate.steps`. A change to an owned path enters a round only after its own gate has passed it at that tip; the
+landing pass queues that gate, so a deployment needs no producer of its own.
+
+The list lives in `[repo.<name>] gate_owned`. A bad path is refused naming the repository and the path. The
+list is refused on any mode other than `queue.local`, and changing the mode of a repository that has one is
+refused; the refusal names `repo own rm`. `repo check` fails for a repository that has the list and whose gate
+runs no check of its own (no `gate.steps`, no `ci_entry` with a tier, no column), and says how to give it one.
+The list works with or without a check policy.
 
 ## How it works
 
@@ -170,7 +194,7 @@ A `[repo.<name>]` table carries `path`, `mode` (how work lands: `push`, `pr`, `h
 `queue.local`; the reader `Registry::land` answers `queue` for `queue.forge`), `base`, `format`,
 `lanes`, `forge`, `gate_mode` (`unit`, `suites` or `fences`) and `round_executor` (the absolute path of the adapter program that runs the repository's rounds on another host; see [`round-vm`](../round-vm/README.md)). A `[persona.<name>]` table carries exactly these fields: `model`
 (required), `tools`, `labels`, `reactive`, `uses`, `single_flight`, `lease` (`minutes`,
-`heartbeat_seconds`), `system_prompt` (`append` or `replace`) and `escalation_model`. A `[publish.<name>]`
+`heartbeat_seconds`), `system_prompt` (`append` or `replace`), `escalation_model` and `agent` (the program its sessions run; unset, `SPIRA_AGENT`). A `[publish.<name>]`
 table names a remote, branch and mode; the remote `none` means the repository publishes nowhere.
 
 Outside `[spira]`, a table has a fixed set of fields. `validate` reports a field it does not know as a
@@ -295,6 +319,7 @@ delta lists added keys in document shape (`[spira]`, `[repo.*]` tables), the lis
 | Two fragments set one key to different values | Error naming both files. |
 | A table against a non-table, or any disagreement under `renamed` | Error. |
 | `removed` | Unioned. |
+| `removed_tasks` | Discarded: nothing reads it, so it never conflicts and a fold drops it. |
 | A fragment sets a key the base lists in `removed` | The key is revived: dropped from `removed`, unless a fragment also removes it. |
 | A key ends up both set and in `removed` | The set value is dropped. |
 

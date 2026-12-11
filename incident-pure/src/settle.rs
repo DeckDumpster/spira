@@ -43,6 +43,18 @@ pub struct Landing {
     pub sha: String,
 }
 
+/// The state of a fix from its lifecycle row's `state` and `reason`.
+pub fn fix_state_of(state: &str, reason: &str) -> Result<FixState, String> {
+    match state {
+        "LANDED" | "DONE" => Ok(FixState::Landed),
+        "SUPERSEDED" if decider::is_bead_id(reason) => Ok(FixState::Superseded {
+            by: reason.to_string(),
+        }),
+        "SUPERSEDED" => Err("superseded with no successor recorded".into()),
+        other => Ok(FixState::Unlanded(other.to_string())),
+    }
+}
+
 pub trait Settler {
     fn candidates(&self) -> Result<Vec<Candidate>, String>;
     fn fix_state(&self, fix: &str) -> Result<FixState, String>;
