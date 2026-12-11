@@ -3989,6 +3989,7 @@ dependencies = [
  "spira-store",
  "spira-test-id",
  "spira-world",
+ "steward",
  "store-view",
  "task-kernel",
  "tasks-watch",

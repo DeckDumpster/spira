@@ -2,6 +2,7 @@
 //! in-runner refusals it made there.
 
 use crate::steward_change;
+use crate::steward_upkeep;
 use deciders::{
     batcher_forge as bf, batcher_local as bl, publish as pb, queue_step as qs, watch_throughput,
     watch_transitions,
@@ -268,6 +269,8 @@ pub const TABLE: &[(&str, Runner)] = &[
     }),
     (steward_change::OBSERVE, steward_observe),
     (steward_change::ACT, steward_act),
+    (steward_upkeep::OBSERVE, upkeep_observe),
+    (steward_upkeep::ACT, upkeep_act),
     (watch_throughput::OBSERVE, |env, input| {
         env.alerted.throughput_snapshot(input)
     }),
@@ -304,6 +307,44 @@ fn steward_act(env: &Env, input: &str) -> Result<String, String> {
             steward_change::count_landed(&sink, product, captures)
         })
     })
+}
+
+/// Runs `with` over a look at the program's store, checkouts and git, at the program's time.
+fn upkeeping<T>(
+    env: &Env,
+    with: impl FnOnce(&steward_upkeep::Looking) -> Result<T, String>,
+) -> Result<T, String> {
+    let bound = spira_config::bounded::CALL_TIMEOUT_SECS
+        .parse()
+        .map(std::time::Duration::from_secs)
+        .map_err(|e| format!("CALL_TIMEOUT_SECS: {e}"))?;
+    let git = |dir: &std::path::Path, args: &[&str]| env.git(dir, args, bound);
+    with(&steward_upkeep::Looking {
+        lc: &env.lc,
+        run: &env.run_dir,
+        home_repo: &env.home_repo,
+        repo_of: &*env.checkout_of,
+        git: &git,
+        send: &*env.send_amendment,
+        now_secs: (env.clock.now_ms() / 1000) as i64,
+    })
+}
+
+/// steward-upkeep's observe: the brief of each landed repository against its landing ref's head.
+fn upkeep_observe(env: &Env, input: &str) -> Result<String, String> {
+    let asked: steward_upkeep::Asked = serde_json::from_str(input).unwrap_or_default();
+    upkeeping(env, |at| steward_upkeep::observe(&asked, at))
+}
+
+/// steward-upkeep's act: one amendment ask, the steward session, or the pass's settle.
+fn upkeep_act(env: &Env, input: &str) -> Result<String, String> {
+    let action: steward_upkeep::Action =
+        serde_json::from_str(input).map_err(|e| format!("steward-upkeep input: {e}"))?;
+    let sink = spira_otel::metrics::MetricsSink::for_component(
+        spira_config::process::metrics_endpoint().as_deref(),
+        steward_upkeep::NAME,
+    );
+    upkeeping(env, |at| steward_upkeep::act(&action, at, &sink))
 }
 
 /// The deadline `acts` gives `effect`: the one the scheduler sent it under.
@@ -421,6 +462,7 @@ pub(crate) mod tests {
             round_land: Box::new(|_, _, _| Err("no queue here".into())),
             rounds: Box::new(|_| Err("no store here".into())),
             send_ask: Box::new(|_| Err("no mail here".into())),
+            send_amendment: Box::new(|_| Err("no mail here".into())),
             concierge_mail: Box::new(|| Err("no mail here".into())),
             raise_alarm: Box::new(|_| Err("no incident here".into())),
             clear_alarm: Box::new(|_| Err("no incident here".into())),
@@ -1170,6 +1212,9 @@ pub(crate) mod tests {
                 steward_change::OBSERVE => {
                     serde_json::from_str::<steward_change::Snapshot>(&a).map(drop)
                 }
+                steward_upkeep::OBSERVE => {
+                    serde_json::from_str::<steward_upkeep::Snapshot>(&a).map(drop)
+                }
                 watch_throughput::OBSERVE => {
                     serde_json::from_str::<watch_throughput::Snapshot>(&a).map(drop)
                 }
@@ -1183,6 +1228,7 @@ pub(crate) mod tests {
             watch_skew::OBSERVE,
             deciders::watch_ci_spill::OBSERVE,
             steward_change::OBSERVE,
+            steward_upkeep::OBSERVE,
             watch_throughput::OBSERVE,
             watch_transitions::OBSERVE,
         ] {
