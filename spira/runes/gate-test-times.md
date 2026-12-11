@@ -17,7 +17,7 @@ input then also says which findings you may not raise and the finding form to us
 
 ## What to judge
 
-Read the times as you would read code. Find the tests this change made slower, and the tests it
+Read the times as you would read code. Find the tests this change made slower (only where the landing-ref times are readable), and the tests it
 added that are slow for what they check. For each, look at the test and at what the change did
 to the code under it, and decide whether it still holds to the law above. There is no number to
 stay under: a test the change made slower is a finding, and a slow test that was always there
@@ -31,4 +31,4 @@ Otherwise a short list, one finding per line, most serious first, exactly in thi
 
     - <test id, or crate and name> — <seconds in this run>s here, <seconds on the landing ref>s on the landing ref (or new): <what in the change or the test made it slow, and the change to make>
 
-Every finding names the test and both its times. Nothing before the list and nothing after it.
+Every finding names the test and both its times, unless the input says the landing-ref times are unreadable: then it gives the form to use, and that form overrides this one. Nothing before the list and nothing after it.

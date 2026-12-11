@@ -273,6 +273,15 @@ mod tests {
             "{bad}"
         );
         assert!(bad.contains("s here, landing ref unreadable:"), "{bad}");
+        let p = prompt(&["STATUTE-ONE".to_string()]);
+        assert!(
+            p.contains("unless the input says the landing-ref times are unreadable"),
+            "{p}"
+        );
+        assert!(
+            p.contains("s here, <seconds on the landing ref>s on the landing ref (or new)"),
+            "{p}"
+        );
         let good = input("sp-a", "abc", &rs, &Ok(BTreeMap::new()));
         assert!(
             !good.contains("no finding may rest") && !good.contains("may still be raised"),
