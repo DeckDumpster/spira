@@ -9,11 +9,11 @@ ctr_select() {   # ctr_select <fence> <scratch-dir>
     local fence="$1" scratch="$2" ep info rc
     CTR=() CTR_RM=() CTR_BACKEND="" CTR_ENDPOINT=""
     case "${SPIRA_CONTAINER_BACKEND:-}" in
-        "podman")
+        "podman")  # batch-job: a case label, no call
             CTR_BACKEND=podman CTR=(podman) CTR_RM=(rm -f -t 0 -v)  # batch-job: the argv only; each caller bounds its own calls
             command -v podman >/dev/null 2>&1 || { echo "$fence: container backend podman: podman is not on PATH" >&2; return 1; }
             ;;
-        "docker")
+        "docker")  # batch-job: a case label, no call
             ep="${SPIRA_DOCKER_HOST:-}"
             CTR_BACKEND=docker CTR_ENDPOINT="$ep" CTR_RM=(rm -f -v)
             case "$ep" in
