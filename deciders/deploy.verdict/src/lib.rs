@@ -19,6 +19,8 @@ pub const TICK: &str = "deploy.verdict.tick";
 pub const STATE: &str = "deploy.verdict.state";
 pub const OBSERVE: &str = "deploy.verdict.observe";
 pub const OPERATOR_NOTE: &str = "operator.note";
+/// The shortest time between two looks: the deliveries of one push and its checks arrive together.
+pub const CADENCE_MS: u64 = 5_000;
 pub const GIVEUP_KEY: &str = "SPIRA_PR_DEPLOY_GIVEUP";
 /// The row its conditions are retained under: `watch/deploy-verdict/<repo>`.
 pub const WATCH_ROW: &str = "deploy-verdict";
@@ -431,6 +433,13 @@ impl Decide {
 impl Decider for Decide {
     type State = Carry;
     type Config = Config;
+
+    const ROWS: &'static [decider::Row] = &[decider::Row::Map("repos"), decider::Row::Field("watch")];
+    const FORGE: &'static [decider::ForgeKind] = &[decider::ForgeKind::Push, decider::ForgeKind::Check];
+
+    fn min_gap_ms(_: &Config) -> u64 {
+        CADENCE_MS
+    }
 
     fn configure(values: &Values) -> Result<Config, String> {
         Ok(Config {

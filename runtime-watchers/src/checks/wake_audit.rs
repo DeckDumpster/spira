@@ -7,6 +7,7 @@
 //! that clears when nothing is undeclared and that a restart does not raise again. The other causes are events on `watch/wake-audit/event`.
 
 use std::collections::BTreeMap;
+use std::path::Path;
 
 use runtime::event::*;
 use serde::{Deserialize, Serialize};
@@ -256,7 +257,7 @@ impl Handler for WakeAudit {
 }
 
 /// What the audit asks of the host's effects.
-pub trait HostBinding: crate::Host {
+pub trait HostBinding: super::Host {
     fn task_reads_undeclared(&self) -> Result<String, String>;
 }
 
@@ -265,7 +266,7 @@ pub fn task_reads_undeclared<'a, S: 'static, E: 'static>(
     lc_socket: &std::path::Path,
     rows: impl Iterator<Item = &'a task_kernel::Task<S, E>>,
 ) -> Result<String, String> {
-    let said = crate::reconcile_host::lc_read(lc_socket, &["task-reads"])?; // BDQ_READ_CONSIDERED="the spira-lc store door, not a bd read"
+    let said = lc_read(lc_socket, &["task-reads"])?; // BDQ_READ_CONSIDERED="the spira-lc store door, not a bd read"
     let read: BTreeMap<String, Vec<String>> =
         serde_json::from_str(&said).map_err(|e| format!("task-reads unparsed: {e}"))?;
     undeclared_in(&read, rows)
@@ -283,6 +284,14 @@ pub fn undeclared_in<'a, S: 'static, E: 'static>(
             .map(|t| t.reads.declared())
     };
     serde_json::to_string(&undeclared(read, declared)).map_err(|e| e.to_string())
+}
+
+/// One read of the store: the view's, when it holds the read, else the store's socket.
+fn lc_read(socket: &Path, argv: &[&str]) -> Result<String, String> {
+    match store_view::held_read(argv) {
+        Some(held) => held.map_err(|e| e.to_string()),
+        None => task_kernel::world::lc_call(socket, argv).map_err(|e| e.to_string()),
+    }
 }
 
 #[cfg(test)]

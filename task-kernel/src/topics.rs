@@ -179,8 +179,13 @@ mod tests {
 
     #[test_id(tdb0azk)]
     #[test]
-    fn a_scoped_registry_is_the_one_a_row_sees_until_its_guard_drops_and_nothing_is_read_from_the_process() {
-        let _env = testkit::env(&[("SPIRA_TOML", None), ("SPIRA_HOME", None), ("SPIRA_RELEASE", None)]);
+    fn a_scoped_registry_is_the_one_a_row_sees_until_its_guard_drops_and_nothing_is_read_from_the_process(
+    ) {
+        let _env = testkit::env(&[
+            ("SPIRA_TOML", None),
+            ("SPIRA_HOME", None),
+            ("SPIRA_RELEASE", None),
+        ]);
         let env = [("SPIRA_HOME_REPO".to_string(), "alpha".to_string())].into();
         let reg = spira_config::repos::Registry::new(
             Some("alpha|sim/alpha|queue.local\nbeta|sim/beta|queue.forge\n"),
@@ -190,7 +195,10 @@ mod tests {
         assert_eq!(registry().map(|r| r.all()), None);
         {
             let _scope = scoped_registry(reg);
-            assert_eq!(registry().map(|r| r.all()), Some(vec!["alpha".to_string(), "beta".to_string()]));
+            assert_eq!(
+                registry().map(|r| r.all()),
+                Some(vec!["alpha".to_string(), "beta".to_string()])
+            );
             assert_eq!(
                 crate::dirs::repo_dirs(|r| std::path::PathBuf::from(r)),
                 [std::path::PathBuf::from("alpha"), "beta".into()]

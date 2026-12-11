@@ -1547,7 +1547,8 @@ fn main() {
             let now = std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
                 .map_or(0, |d| d.as_secs() as i64);
-            match scheduler::cockpit_age(spira_config::scheduler_link::cockpit_writer_status(), now) {
+            match scheduler::cockpit_age(spira_config::scheduler_link::cockpit_writer_status(), now)
+            {
                 Ok(age) => {
                     println!("{age}");
                     0

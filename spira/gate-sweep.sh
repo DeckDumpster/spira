@@ -75,22 +75,26 @@ done < <(git -C "$REPO" worktree list --porcelain 2>/dev/null | awk '/^worktree 
 [ "$removed" -gt 0 ] && printf 'gate-sweep: removed %d stale gate worktree(s)\n' "$removed" >&2
 
 # BATCH HOME SWEEP — remove /tmp/spira-batch-* fixture homes orphaned by SIGKILL.
-# A home is stale when its container is absent from `podman ps` AND its mtime exceeds
-# the suite timeout.  A home that is too recent is skipped even if the container is
-# gone — it may belong to a batch that just started and has not yet written its owner
-# file (law-bound-the-rare-path).
+# A home is stale when its container is not among the running ones the selected container
+# backend lists (`testenv container running`) AND its mtime exceeds the suite timeout.  A
+# home that is too recent is skipped even if the container is gone — it may belong to a batch
+# that just started and has not yet written its owner file (law-bound-the-rare-path).  A
+# listing that fails proves no container absent, so no home is removed.
 # SPIRA_PODMAN_PS_FILE: testing seam — a file whose lines are treated as running
-# container names, replacing the live podman ps call.
+# container names, replacing the live listing.
 # SPIRA_BATCH_HOME_GLOB: testing seam — overrides the /tmp/spira-batch-* glob so a
 # suite can sweep only its own fixtures without touching a live container's home.
 _batch_timeout="${SPIRA_SUITE_TIMEOUT:-$MAX_AGE}"
 _batch_glob="${SPIRA_BATCH_HOME_GLOB:-/tmp/spira-batch-*}"
+_listing_failed=0
 if [ -n "${SPIRA_PODMAN_PS_FILE:-}" ] && [ -f "${SPIRA_PODMAN_PS_FILE}" ]; then
     _live_containers="$(cat "${SPIRA_PODMAN_PS_FILE}" 2>/dev/null || true)"
-else
-    _live_containers="$(timeout 5 podman ps --format '{{.Names}}' 2>/dev/null || true)"
+elif ! _live_containers="$(timeout 5 testenv container running 2>/dev/null)"; then
+    _listing_failed=1
+    printf 'gate-sweep: the container backend did not list its running containers; removing no batch home\n' >&2
 fi
 for _bh in $_batch_glob; do
+    [ "$_listing_failed" -eq 0 ] || break
     case "$_bh" in *.owner) continue ;; esac
     [ -e "$_bh" ] || continue
     _bh_name="$(basename "$_bh")"

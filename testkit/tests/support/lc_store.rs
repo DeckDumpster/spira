@@ -66,12 +66,20 @@ impl LcStore {
         };
         let created = store.lc(&["admin-create-store"]);
         assert!(created.status.success(), "{}", text(&created.stderr));
+        store.serve(None);
+        store
+    }
+
+    fn serve(&mut self, now: Option<u64>) {
+        let mut command = self.command(&["serve"]);
+        if let Some(now) = now {
+            command.env("SPIRA_NOW", now.to_string());
+        }
         #[allow(
             clippy::disallowed_methods,
             reason = "test scaffolding: no scheduler task starts it"
         )]
-        let mut child = store
-            .command(&["serve"])
+        let mut child = command
             .stderr(Stdio::piped())
             .spawn()
             .expect("spira-lc serve runs");
@@ -86,8 +94,17 @@ impl LcStore {
             said.push_str(&line);
         }
         std::thread::spawn(move || std::io::copy(&mut stderr, &mut std::io::sink()));
-        store.child = Some(child);
-        store
+        self.child = Some(child);
+    }
+
+    /// Serves the same store again with its clock pinned at `now` epoch seconds, so what it holds
+    /// has aged to that moment.
+    pub fn serve_again_at(&mut self, now: u64) {
+        if let Some(mut child) = self.child.take() {
+            let _ = child.kill();
+            let _ = child.wait();
+        }
+        self.serve(Some(now));
     }
 
     /// The socket the store is served on.

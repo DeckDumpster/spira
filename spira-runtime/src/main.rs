@@ -89,12 +89,7 @@ fn run(check_only: bool) -> Result<(), Stamped> {
     }
     let marker =
         Arc::new(FileMarker::open(settings.host.marker_path()?).map_err(|e| e.to_string())?);
-    if let Some(credential) = settings
-        .watchers
-        .reconciler
-        .values
-        .get("SPIRA_LC_PASSWORD_FILE")
-    {
+    if let Ok(credential) = spira_config::process::cfg("SPIRA_LC_PASSWORD_FILE") {
         // Before any thread exists: the programs the reconciler launches read the store's credential from their environment.
         std::env::set_var("SPIRA_LC_PASSWORD_FILE", credential);
     }
@@ -196,17 +191,14 @@ async fn serve(
         sources.register(resident).map_err(|e| e.to_string())?;
     }
     let _sources = sources.start(tx.clone());
-    let home = settings.watchers.reconciler.home.clone();
     let repin = Arc::new(runtime_host::repin::Repin::new(
         &spira_runtime::groups::COMPOSITION,
         settings.clone(),
         Arc::new(|keys: &[String]| spira_config::process::fresh(keys)),
         Arc::new(|k: &str| spira_config::process::cfg(k)),
-        Arc::new(move |lookup| {
-            let mut next = Settings::from_lookup(lookup)?
-                .with_environment(&|k| std::env::var(k).ok().filter(|v| !v.is_empty()))?;
-            next.watchers.reconciler.home = home.clone();
-            Ok(next)
+        Arc::new(|lookup| {
+            Settings::from_lookup(lookup)?
+                .with_environment(&|k| std::env::var(k).ok().filter(|v| !v.is_empty()))
         }),
     ));
     let control = runtime_host::status::Control::new(

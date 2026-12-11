@@ -1,0 +1,13 @@
+stream = "task.batcher.forge"
+
+[pools]
+"batcher.forge.arm" = "forge"
+"batcher.forge.assemble" = "git"
+"batcher.forge.batch_open" = "forge"
+"batcher.forge.fetch" = "git"
+"batcher.forge.file" = "store"
+"batcher.forge.note_left_out" = "store"
+"batcher.forge.observe" = "store"
+"batcher.forge.shots" = "container"
+"batcher.forge.verdict_write" = "store"
+"batcher.forge.withdraw" = "store"

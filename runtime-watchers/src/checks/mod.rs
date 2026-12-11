@@ -10,6 +10,14 @@ use runtime::Wake;
 pub mod topic_feed;
 pub mod wake_audit;
 
+/// What the checks ask of the host's effects.
+pub trait Host: 'static {
+    fn run_dir(&self) -> &std::path::Path;
+    fn ping(&self, spec: &runtime::EffectSpec) -> Result<String, String>;
+    /// Hands the publisher what an observe was asked with.
+    fn watch_track(&self, input: &str);
+}
+
 /// What the checks read of the service's settings.
 pub struct CheckConfig {
     pub heartbeat_secs: u64,
@@ -114,7 +122,7 @@ mod tests {
         asked: RefCell<Vec<String>>,
     }
 
-    impl crate::Host for Host {
+    impl super::Host for Host {
         fn run_dir(&self) -> &Path {
             Path::new("run-dir-not-a-release")
         }

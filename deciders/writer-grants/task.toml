@@ -1,0 +1,4 @@
+name = "writer-grants"
+mode = "act"
+effects = ["writer-grants.observe"]
+keys = ["SPIRA_RUNTIME_WRITER_GRANTS_SECS"]

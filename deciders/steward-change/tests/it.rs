@@ -15,7 +15,8 @@ const TIP: &str = "0123456789abcdef";
 
 use super::registration;
 
-const DECLARATION: &str = "name = \"steward-change\"\nmode = \"act\"\n";
+const DECLARATION: &str = include_str!("../task.toml");
+const CONFIG: &[(&str, &str)] = &[(sc::DEADLINE_KEY, "7200")];
 
 /// The store's facts, its row of the owed item marked LANDED at a tip: the served fixture cannot
 /// take an item into LANDED, which asks a content store it does not have.
@@ -71,7 +72,7 @@ fn a_landed_item_in_the_facts_is_recorded_through_its_act_and_the_store_records_
 ) {
     let store = LcStore::serving("steward-change-it");
     store.ok(&["create-bead", "sp-landed", "--repo", "spira", "--ready"]);
-    let (declared, reg) = registration::<sc::Decide>(DECLARATION, &[]);
+    let (declared, reg) = registration::<sc::Decide>(DECLARATION, CONFIG);
     let mut rig = TaskRig::new(1, reg)
         .expect("the row boots")
         .with_facts(Arc::new(Landed {
@@ -102,8 +103,8 @@ fn a_landed_item_in_the_facts_is_recorded_through_its_act_and_the_store_records_
     ]);
     rig.tick(stream, tick)
         .expect("the next turn reads what moved");
-    rig.advance(0)
-        .expect("the moved item's state is read at once");
+    rig.advance(sc::CADENCE_MS)
+        .expect("the moved item's state is read at the next turn the gap allows");
     let acts: Vec<(String, sc::Action)> = rig
         .requested()
         .iter()
@@ -126,5 +127,86 @@ fn a_landed_item_in_the_facts_is_recorded_through_its_act_and_the_store_records_
     assert!(
         under.iter().any(|p| p == "lifecycle/"),
         "the lifecycle reads are the task's: {read}"
+    );
+}
+
+#[test_id(t8x5637)]
+#[test]
+fn the_directory_alone_declares_the_two_requests_the_wakes_the_reads_and_no_period() {
+    let (declared, _) = registration::<sc::Decide>(DECLARATION, CONFIG);
+    assert_eq!(declared.name, sc::NAME);
+    assert_eq!(declared.effects, [sc::OBSERVE, sc::ACT]);
+    assert_eq!(declared.wakes, ["lifecycle/", "planning/", "facts/"]);
+    assert_eq!(declared.reads, ["locks/lifecycle/", "readiness/"]);
+    assert_eq!(declared.keys, [sc::DEADLINE_KEY]);
+    assert_eq!(declared.period, None, "a task runs on a cause, not on a period");
+}
+
+/// A store in memory whose states read answers one landed row, whichever ids it was asked for.
+struct Landing;
+
+impl FactSource for Landing {
+    fn fetch(&self, _: &str, asks: &[Ask]) -> Result<Facts, String> {
+        let mut facts = Facts::default();
+        for ask in asks {
+            let Ask::Read { fact, .. } = ask else {
+                continue;
+            };
+            let printed = match fact.as_str() {
+                "head" | "moved" => r#"{"seq":5,"keys":[]}"#.to_string(),
+                "states" => format!(
+                    r#"[{{"bead_id":"sp-owed","state":"LANDED","tip":"{TIP}"}}]"#
+                ),
+                _ => "[]".to_string(),
+            };
+            facts.reads.insert(fact.clone(), printed);
+        }
+        Ok(facts)
+    }
+}
+
+/// The ids the observe was asked about as landed.
+fn landed_asked(rig: &TaskRig) -> Vec<String> {
+    rig.requested()
+        .iter()
+        .filter(|q| q.name == sc::OBSERVE)
+        .flat_map(|q| serde_json::from_str::<sc::Asked>(&q.input).unwrap().landed)
+        .map(|row| row.bead_id)
+        .collect()
+}
+
+fn landing_rig(journaled: Option<&sc::Carry>) -> TaskRig {
+    let (declared, reg) = registration::<sc::Decide>(DECLARATION, CONFIG);
+    let mut rig = TaskRig::new(1, reg)
+        .expect("the row boots")
+        .with_facts(Arc::new(Landing))
+        .double(sc::OBSERVE, |_| Ok("{}".into()))
+        .double("watch.publish", |_| Ok(String::new()));
+    let (_, stream, tick) = task_kernel::decide::boot(&declared.name);
+    if let Some(carry) = journaled {
+        rig.deliver(
+            stream,
+            runtime::EventKind::new(sc::STATE, &serde_json::to_string(carry).unwrap()),
+        )
+        .expect("the journaled carry is delivered");
+    }
+    rig.tick(stream, tick).expect("the first turn reads");
+    rig
+}
+
+#[test_id(tdid9at)]
+#[test]
+fn the_state_the_earlier_release_journaled_is_resumed_so_an_owed_landing_is_asked_about_on_the_first_turn(
+) {
+    let owing = sc::Carry {
+        through: Some(5),
+        owing: vec!["sp-owed".into()],
+        ids: "sp-owed".into(),
+        ..sc::Carry::default()
+    };
+    assert_eq!(landed_asked(&landing_rig(Some(&owing))), ["sp-owed"]);
+    assert!(
+        landed_asked(&landing_rig(None)).is_empty(),
+        "with nothing journaled the same row is not owed"
     );
 }

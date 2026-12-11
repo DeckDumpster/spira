@@ -26,7 +26,7 @@ The detectors, by the name the sentinel runs them under (`<name>-check`):
 | `dolt-drop` | A burst of dropped store client connections in the last `SPIRA_DOLT_DROP_WINDOW_MINS` minutes, outside every activation the release record shows | Raises it once; clears it when it leaves the window. |
 | `slow-query` | New rows in the store's slow-query log | Raises it. A request that spent most of its time waiting for its work to begin is a pre-work stall (`REQUEST-STALLED`, or named so among the cuts), never query-attributable. |
 | `drift` | Installed files that differ from the active release | Raises it. |
-| `session-leftover` | A podman container, volume or user unit that names the worktree or bead of a session that has ended and whose bead has no live holder | Raises one alarm per object, `incident:session-leftover-<kind>-<object>`, naming the kind, the object, the bead and the session uuid; clears it when the object is gone or the bead has a holder again. Removes and stops nothing. |
+| `session-leftover` | A container or volume of the selected backend (podman or rootless Docker) or a user unit that names the worktree or bead of a session that has ended and whose bead has no live holder | Raises one alarm per object, `incident:session-leftover-<kind>-<object>`, naming the kind, the object, the bead and the session uuid; clears it when the object is gone or the bead has a holder again. Removes and stops nothing. |
 
 ### Host state a session leaves outside its control group
 
@@ -37,7 +37,8 @@ by a host restart. The kinds, and whether `session-leftover` covers each:
 | Kind | Where it lives | Covered | Why |
 |---|---|---|---|
 | podman container | Its own `libpod-*.scope` under the user manager | yes | Listed with its mounts, working directory, create command and labels; named by a worktree path or bead id. |
-| podman volume | podman's storage | yes, by name or label | A volume that carries the bead id in its name or labels. One named by something else (a project's own short name for the work) is not attributable. |
+| docker container | The rootless daemon, not the session's control group | yes | As podman, without the create command, which Docker does not record; the alarm lists it as unsupported. |
+| podman or docker volume | the backend's storage | yes, by name or label | A volume that carries the bead id in its name or labels. One named by something else (a project's own short name for the work) is not attributable. |
 | podman image | podman's storage | no | An image is shared and content-addressed; nothing in its definition says which session built it. |
 | user unit, transient (`systemd-run --user`) | The user manager | yes | Its working directory, exec lines, environment and fragment path name the worktree or bead. |
 | user unit, installed under the user's systemd config directory | That directory | yes | Its `WorkingDirectory=` and `Exec*=` lines; comments never attribute. |

@@ -1,0 +1,5 @@
+stream = "watch.deploy-verdict"
+
+[pools]
+"deploy.verdict.observe" = "forge"
+"operator.note" = "store"

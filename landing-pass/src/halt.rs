@@ -16,8 +16,9 @@ pub trait HaltPorts {
     fn signal(&self, pid: &str, sig: i32);
     fn sleep1(&self);
     fn now(&self) -> u64;
-    /// `podman ps --format {{.Names}}`.
-    fn running_containers(&self) -> Vec<String>;
+    /// `testenv container running`: the names the selected container backend lists as running;
+    /// Err when it cannot list them.
+    fn running_containers(&self) -> Result<Vec<String>, String>;
     /// `testenv container down --name <c> --volumes --force-foreign`.
     fn teardown(&self, name: &str) -> bool;
     /// `queue batch show --repo <repo>`: the repo's open forge batch record, wherever the queue
@@ -130,8 +131,16 @@ pub fn halt(
     cx.files.clear_run();
 
     let live = ports.running_containers();
+    if let Err(why) = &live {
+        out.push(format!(
+            "landing: WARNING — cannot list running containers ({why}); tearing down every recorded one"
+        ));
+    }
     for c in &containers {
-        if live.iter().any(|l| l == c) {
+        if live
+            .as_ref()
+            .map_or(true, |live| live.iter().any(|l| l == c))
+        {
             out.push(format!("landing: tearing down container {c}"));
             if !ports.teardown(c) {
                 out.push(format!(
@@ -195,15 +204,15 @@ fn cleanup_orphan_batch_branches(
 }
 
 pub struct RealHalt {
-    /// PATH for podman and testenv (see [`child_path`]); None inherits the caller's.
+    /// PATH for testenv (see [`child_path`]); None inherits the caller's.
     pub path: Option<String>,
     /// The `queue` whose `batch show` names each forge repo's open batch.
     pub queue: PathBuf,
 }
 
-/// The PATH halt's podman and testenv run under. landing.sh halt sourced conf.sh, which
+/// The PATH halt's testenv runs under. landing.sh halt sourced conf.sh, which
 /// rebuilt PATH with `SPIRA_PATH` first; the binary is exec'd directly (by the czar, by an
-/// operator), so it must apply the same seam or a podman on `SPIRA_PATH` is never found.
+/// operator), so it must apply the same seam or a testenv on `SPIRA_PATH` is never found.
 /// conf.sh's own answer (the context seam's `path`) wins; without a context, `SPIRA_PATH`
 /// is prepended to the inherited PATH; with neither, None (inherit).
 pub fn child_path(
@@ -240,17 +249,23 @@ impl HaltPorts for RealHalt {
     fn now(&self) -> u64 {
         crate::util::unix_now()
     }
-    fn running_containers(&self) -> Vec<String> {
-        let mut c = crate::util::command("podman");
+    fn running_containers(&self) -> Result<Vec<String>, String> {
+        let mut c = crate::util::command("testenv");
         if let Some(p) = &self.path {
             c.env("PATH", p);
         }
-        c.args(["ps", "--format", "{{.Names}}"]);
-        let (_, so, _) = crate::util::run_capture(c);
-        String::from_utf8_lossy(&so)
+        c.args(["container", "running"]);
+        let (rc, so, se) = crate::util::run_capture(c);
+        if rc != 0 {
+            return Err(format!(
+                "testenv container running exited {rc}: {}",
+                String::from_utf8_lossy(&se).trim()
+            ));
+        }
+        Ok(String::from_utf8_lossy(&so)
             .lines()
             .map(String::from)
-            .collect()
+            .collect())
     }
     fn teardown(&self, name: &str) -> bool {
         // --force-foreign: the pass that owned this container was just signalled to death,

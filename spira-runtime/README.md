@@ -9,7 +9,7 @@ records what the loop did, and a control socket. The unit manager starts it; the
 journal; [`spira-world`](../spira-world/README.md) halts and resumes it; the
 [`watchdog`](../watchdog/README.md) restarts it when it stops turning. The tasks, each declared by the group crate that owns its logic, are
 catalogued in [runtime tasks](../docs/components/runtime-tasks.md); this document covers the host around
-them and the watcher tasks in `runtime-watchers`.
+them and the engine checks in `runtime-watchers`.
 
 ## Interface
 
@@ -226,9 +226,8 @@ message to it. A failure of the program, or an address it refuses, stops nothing
 
 ### Watchers
 
-The rows of `runtime-watchers` are watchers; `wake-audit` and `topic-feed` below are engine checks, run by the engine and reported under `checks`. A watcher's handler is pure. On its tick it requests an
-observe effect; the runner takes a snapshot (`runtime-watchers`' `world.rs` reads files under `<run>` and the store socket;
-`wiki_git.rs` runs bounded git, tmux and script children; `forge.rs` asks the forge); the handler decides
+`wake-audit` and `topic-feed` below are engine checks of `runtime-watchers`, run by the engine and reported under `checks`. A watcher's handler is pure. On its tick it requests an
+observe effect; the runner takes a snapshot (a hosted program reads files under `<run>`, the store socket, git and the forge); the handler decides
 from the snapshot and its saved state and requests `watch.publish`.
 
 | Watcher | Runs on | Condition or action | Topic |
@@ -282,7 +281,7 @@ tasks that pin it.
 
 ### Hosts
 
-`runtime-watchers`' `reconcile_host.rs` gives the reconciler its reads in-process: unit states from one bus snapshot per pass,
+`worker-host`'s `hold_sweep.rs` gives the reconciler its reads: unit states from one bus snapshot per pass,
 disk use, the store, the forge. `Effects::once` asks the store `journal has-done <id>` before a remedy or a
 mail and records `journal done <id>` after. `runtime-host`'s `broker_host.rs` runs brokered work as `timeout -k 5 <bound>
 spira-lc work-exec <id>`. `forge.rs` makes one REST call per question with ETag validation. Every read goes
