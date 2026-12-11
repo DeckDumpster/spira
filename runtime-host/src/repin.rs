@@ -210,6 +210,16 @@ impl<S: Pinned, E: 'static> Repin<S, E> {
             st.pinned = pinned;
             st.waits = waits;
         }
+        let run_dir = &self.base.host().run_dir;
+        if !run_dir.as_os_str().is_empty() {
+            let marked = std::fs::write(
+                run_dir.join(cockpit_collect::probes::inputs::REPINNED_FILE),
+                format!("{}\n", lines.join("\n")),
+            );
+            if let Err(e) = marked {
+                eprintln!("spira-runtime: the re-pin was not marked for the cockpit: {e}");
+            }
+        }
         for line in lines {
             eprintln!("spira-runtime: {line}");
             let id = format!("{REPINNED}/{}/{}", engine.now_ms(), line.replace(' ', "_"));
@@ -278,11 +288,15 @@ mod tests {
     }
 
     fn pins(step: &str) -> Pins {
+        pins_in(step, Default::default())
+    }
+
+    fn pins_in(step: &str, run_dir: std::path::PathBuf) -> Pins {
         Pins(HostSettings {
             stall_limit: 1,
             sweep_secs: 1,
             metrics_endpoint: None,
-            run_dir: Default::default(),
+            run_dir,
             runtime_dir: Default::default(),
             lc_socket: Default::default(),
             victorialogs_url: String::new(),
@@ -411,5 +425,33 @@ mod tests {
         repin.apply(&mut engine);
         assert_eq!(repin.held("STEP").as_deref(), Some("2"));
         assert_eq!(refused(&engine), None);
+    }
+
+    #[test_id(tmi87z4)]
+    #[test]
+    fn a_value_taken_is_marked_for_the_cockpit_under_the_run_dir_and_one_refused_is_not() {
+        let run = testkit::TempDir::new("repin-marker");
+        let marker = run
+            .path()
+            .join(cockpit_collect::probes::inputs::REPINNED_FILE);
+        let mut engine = engine_at("1");
+        for (wanted, marked) in [("0", false), ("2", true)] {
+            let repin = Repin::new(
+                &COMPOSITION,
+                pins_in("1", run.path().to_path_buf()),
+                Arc::new(move |_: &[String]| Ok([("STEP".to_string(), wanted.to_string())].into())),
+                Arc::new(|_: &str| Ok("1".to_string())),
+                {
+                    let run = run.path().to_path_buf();
+                    Arc::new(move |lookup| Ok(pins_in(&lookup("STEP")?, run.clone())))
+                },
+            );
+            repin.request("STEP").unwrap();
+            repin.apply(&mut engine);
+            assert_eq!(marker.exists(), marked, "{wanted}");
+        }
+        assert!(std::fs::read_to_string(&marker)
+            .unwrap()
+            .contains("re-pinned STEP 1 -> 2"));
     }
 }

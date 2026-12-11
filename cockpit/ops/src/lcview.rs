@@ -1520,9 +1520,16 @@ pub struct Closed24h {
     /// When the counts were read, in epoch seconds; 0 when not known. They change only on a pass that reads them.
     #[serde(default)]
     pub at: i64,
+    /// When the oldest applied move counted in the last hour's edge rates was made.
+    #[serde(skip)]
+    pub applied_oldest: Option<i64>,
+    #[serde(skip)]
+    pub closed_oldest: Option<i64>,
 }
 
-const DAY_SECS: u64 = 86_400;
+pub const DAY_SECS: u64 = 86_400;
+/// The window of the applied edge rates.
+pub const EDGE_WINDOW_SECS: i64 = 3_600;
 
 /// The label of the closed counts' window: the 24 h before the pass that read them, and how long ago that pass was.
 fn closed_window(s: &Snapshot) -> String {
@@ -1561,13 +1568,47 @@ pub fn closed_24h(logs: &spira_otel::vlogs::Logs) -> Result<Closed24h, String> {
         superseded: into("bead", "SUPERSEDED")?,
         batches_landed: into("batch", "LANDED")?,
         at: 0,
+        applied_oldest: None,
+        closed_oldest: None,
     })
 }
+
+/// When the oldest move `c` counts was made; `None` when it counts none.
+pub fn oldest_closed_24h(
+    logs: &spira_otel::vlogs::Logs,
+    c: &Closed24h,
+) -> Result<Option<i64>, String> {
+    let counted = [
+        ("bead", "LANDED", c.landed),
+        ("bead", "DROPPED", c.dropped),
+        ("bead", "SUPERSEDED", c.superseded),
+        ("batch", "LANDED", c.batches_landed),
+    ];
+    let mut oldest: Option<i64> = None;
+    for (machine, to, _) in counted.into_iter().filter(|(.., n)| *n > 0) {
+        let filter = spira_otel::vlogs::transitions_filter(machine, Some(to), DAY_SECS);
+        let first = logs.first_time(&filter).map_err(|e| e.to_string())?;
+        let at = first.and_then(|t| bead::claimdesc::parse_iso(&t));
+        oldest = oldest.into_iter().chain(at).min();
+    }
+    Ok(oldest)
+}
+fn applied_filter() -> String {
+    spira_otel::vlogs::transitions_filter("bead", None, EDGE_WINDOW_SECS as u64)
+}
+
+/// When the oldest move [`applied_edges_1h`] counts was made; `None` when it counts none.
+pub fn oldest_applied_1h(logs: &spira_otel::vlogs::Logs) -> Result<Option<i64>, String> {
+    let first = logs
+        .first_time(&applied_filter())
+        .map_err(|e| e.to_string())?;
+    Ok(first.and_then(|t| bead::claimdesc::parse_iso(&t)))
+}
+
 /// The applied bead moves of the last hour, per (from, to), counted by VictoriaLogs, as `ops_edges` rows.
 pub fn applied_edges_1h(logs: &spira_otel::vlogs::Logs) -> Result<Vec<EdgeRow>, String> {
-    use spira_otel::vlogs::transitions_filter;
     let groups = logs
-        .count_groups(&transitions_filter("bead", None, 3_600), &["from", "to"])
+        .count_groups(&applied_filter(), &["from", "to"])
         .map_err(|e| e.to_string())?;
     Ok(groups
         .into_iter()

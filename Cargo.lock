@@ -299,6 +299,7 @@ dependencies = [
  "runtime",
  "serde_json",
  "spira-config",
+ "spira-desired-state",
  "spira-otel",
  "spira-pub",
  "spira-store",

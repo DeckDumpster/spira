@@ -2,9 +2,10 @@
 //! `spira-lc section snapshot`. A reading the snapshot does not carry is an absent key, never 0.
 //! `-` is a declared none (no floor, no distance function), distinct from an absent key's `?`.
 
-use super::{push, Kv};
+use super::{inputs, push, Kv};
 use crate::quoting::parse_iso8601;
 use serde_json::Value;
+use spira_desired_state::section::parse_duration;
 use spira_store::lc_call::LcClient;
 
 pub fn goodput_keys() -> Kv {
@@ -42,6 +43,7 @@ pub fn keys_at(client: &LcClient) -> Kv {
     }
 
     push(&mut out, "SP_GP_SEC_N", sections.len().to_string());
+    let mut turns: Option<i64> = None;
     for (i, entry) in entries.iter().enumerate() {
         let Some(s) = entry.get("section") else {
             continue;
@@ -49,12 +51,21 @@ pub fn keys_at(client: &LcClient) -> Kv {
         let r = section_ref(s);
         let fresh = entry["freshness"]["state"].as_str().map(str::to_lowercase);
         push(&mut out, &format!("SP_GP_SEC{i}_REF"), plain(&r));
-        if let Some(t) = s["metadata"]["observedAt"].as_str().and_then(parse_iso8601) {
+        let observed = s["metadata"]["observedAt"].as_str().and_then(parse_iso8601);
+        if let Some(t) = observed {
             push(&mut out, &format!("SP_GP_SEC{i}_AT"), t.to_string());
         }
         if let Some(f) = fresh {
+            // Fresh while its age is at most `max_age`, so stale from the second after.
+            let age = s["metadata"]["max_age"].as_str().and_then(parse_duration);
+            if let Some((t, max)) = observed.zip(age).filter(|_| f == "fresh") {
+                turns = turns.into_iter().chain([t + max as i64 + 1]).min();
+            }
             push(&mut out, &format!("SP_GP_SEC{i}_FRESH"), f);
         }
+    }
+    if let Some(at) = turns {
+        push(&mut out, inputs::DUE, at.to_string());
     }
     out
 }
@@ -157,6 +168,20 @@ mod tests {
                 || key.contains("BINDING")
                 || key.contains("STEP")),
             "no loop's ranking is shown: {k:?}"
+        );
+    }
+
+    #[test_id(tnato9f)]
+    #[test]
+    fn the_first_fresh_section_to_turn_stale_names_the_second_it_does() {
+        let (c, _) = client(&[("section snapshot", 0, &snapshot())]);
+        let kv = keys_at(&c);
+        let turns = parse_iso8601("2026-11-12T14:09:20Z").unwrap() + 15 * 60 + 1;
+        let due: Vec<_> = kv.iter().filter(|(k, _)| k == inputs::DUE).collect();
+        assert_eq!(
+            due,
+            [&(inputs::DUE.to_string(), turns.to_string())],
+            "one time: a fragment keeps one value a key"
         );
     }
 

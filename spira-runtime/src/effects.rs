@@ -64,8 +64,8 @@ impl EffectRunner for Effects {
                 self.pr_topics.track(task, open);
             }
             let said = runtime_host::programs::ask(programs, spec);
-            if let Ok(answer) = &said {
-                self.unit_moved(spec, answer);
+            if said.is_ok() {
+                self.unit_moved(spec);
             }
             return said;
         }
@@ -166,8 +166,8 @@ mod tests {
 
     #[test_id(tfxwd3m)]
     #[test]
-    fn a_unit_verb_or_a_dwarf_start_a_program_ran_is_told_to_the_cockpits_probes() {
-        use cockpit_collect::probes::inputs::{settle_until, units_count};
+    fn a_unit_verb_or_a_unit_start_a_program_ran_is_told_to_the_cockpits_probes() {
+        use cockpit_collect::probes::inputs::units_count;
         let e = Effects {
             programs: Some(Arc::new(Runs)),
             ..Effects::default()
@@ -186,7 +186,7 @@ mod tests {
             .expect("a task's own effect of the unit class");
         e.run("k", &EffectSpec::keyed(start, "k", "", 1_000))
             .unwrap();
-        assert!(settle_until() > 0, "a dwarf's start begins the settle");
+        assert!(units_count() > before + 1, "a task's unit start is told too");
     }
 
     #[test_id(tl1nl1b)]

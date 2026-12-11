@@ -8,8 +8,8 @@ use crate::health::sections::RATELIM_STALE_SECS;
 use crate::lcview::{
     apply_claim_views, carry_forward, holder_pid, latest_gate_runs, live_row, num, own_ids,
     repo_column, tail_lines, text, BatchRow, Closed24h, DwellRow, EdgeRow, FullAt, GraphEdge,
-    Inflight, LiveDwarf, MenderRow, Meta, PassProgress, Row, Snapshot, Tail, VmRun, Week,
-    TAIL_BYTES,
+    Inflight, LiveDwarf, MenderRow, Meta, PassProgress, Row, Snapshot, Tail, VmRun, Week, DAY_SECS,
+    EDGE_WINDOW_SECS, TAIL_BYTES,
 };
 use spira_config::repos::Registry;
 use spira_store::lc_call::LcError;
@@ -50,10 +50,10 @@ pub fn victorialogs(
 ) -> Result<(Closed24h, Vec<EdgeRow>), String> {
     let logs =
         spira_otel::vlogs::Logs::new(&cfg("SPIRA_VICTORIALOGS_URL")?).map_err(|e| e.to_string())?;
-    Ok((
-        crate::lcview::closed_24h(&logs)?,
-        crate::lcview::applied_edges_1h(&logs)?,
-    ))
+    let mut closed = crate::lcview::closed_24h(&logs)?;
+    closed.applied_oldest = crate::lcview::oldest_applied_1h(&logs)?;
+    closed.closed_oldest = crate::lcview::oldest_closed_24h(&logs, &closed)?;
+    Ok((closed, crate::lcview::applied_edges_1h(&logs)?))
 }
 
 /// What `gather_config` read, and the stamp of the config layers it was read under.
@@ -94,6 +94,7 @@ pub struct Held {
     config: Option<ConfigRead>,
     base: Option<BaseRead>,
     ejects: Option<((String, usize), Vec<i64>)>,
+    window_due: Option<i64>,
 }
 
 impl Held {
@@ -109,12 +110,11 @@ impl Held {
         }
     }
 
-    /// Whether either group's last answer names a source that failed.
-    pub fn unsure(&self) -> bool {
-        [&self.fast, &self.slow]
-            .into_iter()
-            .flatten()
-            .any(|s| !s.errors.is_empty() || !s.store_errors.is_empty())
+    /// When the slow group's windowed counts are next read again though nothing moves: when the
+    /// oldest entry of one leaves its window, or the logs' hold ends after a pass that answered
+    /// from it.
+    pub fn window_due(&self) -> Option<i64> {
+        self.window_due
     }
 
     /// The document the fast group's `Held` and the slow group's make together; `None` until each
@@ -1023,8 +1023,14 @@ pub fn gather_slow(env: &Env, now: i64, held: &mut Held) {
         }
         Err(e) => store_failed(&mut s, e),
     }
+    let mut refused_due = None;
     match lc_json(env, &["ops-view", "ops_edges"]) {
         Ok(rows) => {
+            refused_due = rows
+                .iter()
+                .filter_map(|e| num(&e["falls_at"]))
+                .filter(|t| *t > now)
+                .min();
             s.edges = rows
                 .iter()
                 .map(|e| EdgeRow {
@@ -1058,7 +1064,9 @@ pub fn gather_slow(env: &Env, now: i64, held: &mut Held) {
             .as_ref()
             .is_some_and(|c| now - c.at + CLOSED_24H_SLACK_SECS < CLOSED_24H_HOLD_SECS)
     });
+    held.window_due = None;
     if let Some(l) = standing {
+        held.window_due = l.closed.as_ref().map(|c| c.at + CLOSED_24H_HOLD_SECS);
         s.closed = l.closed.clone();
         s.edges.retain(|e| e.kind != "applied");
         s.edges
@@ -1066,6 +1074,17 @@ pub fn gather_slow(env: &Env, now: i64, held: &mut Held) {
     } else {
         match (env.logs)() {
             Ok((c, applied)) => {
+                let moved = applied
+                    .iter()
+                    .any(|e| e.n_1h > 0)
+                    .then(|| c.applied_oldest.unwrap_or(now) + EDGE_WINDOW_SECS + 1);
+                let closed = c.closed_oldest.map(|at| at + DAY_SECS as i64 + 1);
+                // The logs are read at most once a hold, so no earlier time is worth naming.
+                held.window_due = moved
+                    .into_iter()
+                    .chain(closed)
+                    .min()
+                    .map(|at| at.max(now + CLOSED_24H_HOLD_SECS));
                 s.closed = Some(Closed24h { at: now, ..c });
                 s.edges.retain(|e| e.kind != "applied");
                 s.edges.extend(applied);
@@ -1076,6 +1095,7 @@ pub fn gather_slow(env: &Env, now: i64, held: &mut Held) {
             }
         }
     }
+    held.window_due = held.window_due.into_iter().chain(refused_due).min();
     if let Some(l) = &last {
         carry_forward(&mut s, l);
     }
@@ -1281,6 +1301,87 @@ mod tests {
             2,
             "a pass a hair before the hold ends reads again, as one on the hold does"
         );
+    }
+
+    #[test_id(tsewo7w)]
+    #[test]
+    fn the_log_counts_name_when_their_oldest_move_leaves_the_hour_and_when_a_held_read_ends() {
+        let dir = testkit::TempDir::new("lcgather-logs-due");
+        let moved = std::cell::Cell::new(2);
+        let logs = || {
+            Ok((
+                Closed24h {
+                    applied_oldest: Some(9_000),
+                    ..Default::default()
+                },
+                vec![EdgeRow {
+                    kind: "applied".into(),
+                    n_1h: moved.get(),
+                    ..Default::default()
+                }],
+            ))
+        };
+        let lc = answered;
+        let e = Env {
+            logs: &logs,
+            ..env(dir.path(), &lc)
+        };
+        let mut held = Held::default();
+        gather_slow(&e, 10_000, &mut held);
+        assert_eq!(held.window_due(), Some(9_000 + EDGE_WINDOW_SECS + 1));
+        gather_slow(&e, 10_060, &mut held);
+        assert_eq!(held.window_due(), Some(10_000 + CLOSED_24H_HOLD_SECS));
+        moved.set(0);
+        gather_slow(&e, 10_000 + CLOSED_24H_HOLD_SECS, &mut held);
+        assert_eq!(held.window_due(), None, "nothing counted, nothing to leave");
+    }
+
+    #[test_id(tkl7wsd)]
+    #[test]
+    fn a_refusal_only_hour_names_when_its_count_falls() {
+        let dir = testkit::TempDir::new("lcgather-refused-due");
+        let lc = |args: &[&str]| -> Result<String, LcError> {
+            Ok(match args {
+                ["ops-view", "ops_edges"] => serde_json::json!([
+                    {"kind": "refused", "from_state": "READY", "event": "Submit",
+                     "refusal": "IllegalTransition", "n_1h": "2", "falls_at": "12000"},
+                ])
+                .to_string(),
+                _ => "[]".into(),
+            })
+        };
+        let logs = || Ok((Closed24h::default(), vec![]));
+        let e = Env {
+            logs: &logs,
+            ..env(dir.path(), &lc)
+        };
+        let mut held = Held::default();
+        gather_slow(&e, 10_000, &mut held);
+        assert_eq!(held.window_due(), Some(12_000));
+    }
+
+    #[test_id(tky4wn7)]
+    #[test]
+    fn a_closed_only_day_names_when_its_oldest_close_leaves_it() {
+        let dir = testkit::TempDir::new("lcgather-closed-due");
+        let logs = || {
+            Ok((
+                Closed24h {
+                    landed: 1,
+                    closed_oldest: Some(5_000),
+                    ..Default::default()
+                },
+                vec![],
+            ))
+        };
+        let lc = answered;
+        let e = Env {
+            logs: &logs,
+            ..env(dir.path(), &lc)
+        };
+        let mut held = Held::default();
+        gather_slow(&e, 10_000, &mut held);
+        assert_eq!(held.window_due(), Some(5_000 + DAY_SECS as i64 + 1));
     }
 
     #[test_id(ti6bcsn)]

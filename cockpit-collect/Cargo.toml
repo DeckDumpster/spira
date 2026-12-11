@@ -28,6 +28,7 @@ lifecycle = { path = "../lifecycle" }
 bead = { path = "../bead" }
 serde_json = { version = "1", features = ["preserve_order"] }
 spira-config = { path = "../spira-config" }
+spira-desired-state = { path = "../desired-state" }
 spira-store = { path = "../spira-store" }
 spira-otel = { path = "../spira-otel" }
 strand = { path = "../strand" }

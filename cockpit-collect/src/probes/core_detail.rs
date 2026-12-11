@@ -1,6 +1,6 @@
 //! `core_detail_keys` — the slow-tier AWAITING-CI counts the watchtower sweep reads.
 
-use super::{push, Cfg, Kv};
+use super::{inputs, push, Cfg, Kv};
 use crate::io;
 use crate::quoting::parse_iso8601;
 use serde_json::Value;
@@ -23,7 +23,8 @@ fn gate_rows() -> Option<Vec<Value>> {
     })
 }
 
-/// `ci_max` of `0` disables the deadline; a park whose `created_at` cannot be parsed is overdue
+/// `ci_max` of `0` disables the deadline; a park is overdue from `ci_max` seconds old, and the
+/// first such time still to come is the answer's [`inputs::DUE`]. A park whose `created_at` cannot be parsed is overdue
 /// regardless, being a data fault and not a timing one.
 fn awaiting_ci_keys(rows: Option<Vec<Value>>, ci_max: i64, now: i64) -> Kv {
     let mut out = Kv::new();
@@ -48,6 +49,7 @@ fn awaiting_ci_keys(rows: Option<Vec<Value>>, ci_max: i64, now: i64) -> Kv {
     });
 
     let (mut watch, mut stuck) = (0, 0);
+    let mut due: Option<i64> = None;
     let mut age = "-".to_string();
     for (n, i) in gated.iter().take(20).enumerate() {
         let t = i
@@ -57,15 +59,21 @@ fn awaiting_ci_keys(rows: Option<Vec<Value>>, ci_max: i64, now: i64) -> Kv {
         if n == 0 {
             age = t.map_or_else(|| "?".to_string(), |t| t.to_string());
         }
-        if t.is_none_or(|t| ci_max > 0 && (now - t) > ci_max) {
+        if t.is_none_or(|t| ci_max > 0 && (now - t) >= ci_max) {
             stuck += 1;
         } else {
             watch += 1;
+            if let Some(at) = t.filter(|_| ci_max > 0).map(|t| t + ci_max) {
+                due = Some(due.map_or(at, |d| d.min(at)));
+            }
         }
     }
     push(&mut out, "SP_AWAITING_N", watch.to_string());
     push(&mut out, "SP_AWAITING_STUCK", stuck.to_string());
     push(&mut out, "SP_AWAITING_AGE", age);
+    if let Some(at) = due {
+        push(&mut out, inputs::DUE, at.to_string());
+    }
     out
 }
 
@@ -107,6 +115,28 @@ mod tests {
             "0 disables the deadline"
         );
         assert_eq!(awaiting_ci_keys(Some(vec![]), 600, now).len(), 3);
+    }
+
+    #[test_id(tt2ubbq)]
+    #[test]
+    fn a_park_inside_its_deadline_names_the_second_it_turns_overdue() {
+        let now = parse_iso8601("2026-01-01T01:00:00Z").unwrap();
+        let rows = vec![
+            gate("g-newer", "2026-01-01T00:59:00Z"),
+            gate("g-over", "2026-01-01T00:00:00Z"),
+            gate("g-next", "2026-01-01T00:55:00Z"),
+        ];
+        let due = parse_iso8601("2026-01-01T01:05:00Z").unwrap();
+        let kv = awaiting_ci_keys(Some(rows.clone()), 600, now);
+        assert_eq!(get(&kv, inputs::DUE), due.to_string());
+        let kv = awaiting_ci_keys(Some(rows), 600, due);
+        assert_eq!(get(&kv, "SP_AWAITING_STUCK"), "2", "overdue at that second");
+        assert_eq!(get(&kv, inputs::DUE), (due + 240).to_string());
+        let past = vec![gate("g-over", "2026-01-01T00:00:00Z")];
+        assert_eq!(
+            get(&awaiting_ci_keys(Some(past), 600, now), inputs::DUE),
+            "absent"
+        );
     }
 
     #[test_id(t3dmvuf)]

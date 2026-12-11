@@ -49,17 +49,14 @@ struct Job {
     reply: mpsc::Sender<Option<(i64, Kv)>>,
     /// The key of the probe's inputs, taken before it runs, so a write during it is read next pass.
     key: Option<Key>,
-    /// How long an answer showing something live stands: its tier's cadence.
-    live_hold: i64,
 }
 
-/// An answer that stands while its probe's key is `digest` and the clock is before `until`; one
-/// that shows something live stands to `until` whatever its key does.
+/// An answer that stands while its probe's key is `digest` and, when its values name a time,
+/// the clock is before it.
 #[derive(Clone, Copy)]
 struct Standing {
     digest: u64,
-    until: i64,
-    live: bool,
+    until: Option<i64>,
 }
 
 struct Memory {
@@ -206,7 +203,6 @@ fn work(n: &str, jobs: mpsc::Receiver<Job>) {
         children,
         reply,
         key,
-        live_hold,
     }) = jobs.recv()
     {
         let at = io::now();
@@ -230,13 +226,11 @@ fn work(n: &str, jobs: mpsc::Receiver<Job>) {
         if let Some(kv) = &got {
             m.last_good.insert(n.to_string(), (at, kv.clone()));
             if let Some(key) = key {
-                let until = inputs::stands_until(n, kv, at, live_hold).min(at + key.max_age);
                 m.standing.insert(
                     n.to_string(),
                     Standing {
                         digest: key.digest,
-                        until,
-                        live: live_hold > 0 && inputs::shows_live(n, kv),
+                        until: inputs::named_time(n, kv, at),
                     },
                 );
             }
@@ -256,14 +250,16 @@ pub fn observe(probes: &[(String, Duration)]) -> Vec<Fragment> {
 
 /// [`observe_gated`] holding nothing.
 pub fn observe_with(probes: &[(String, Duration)], run: fn(&str) -> Option<Kv>) -> Vec<Fragment> {
-    observe_gated(probes, run, &|_| None, 0)
+    observe_gated(probes, run, &|_| None)
 }
 
 /// `name`'s standing answer under `key`, when its inputs are unmoved and it still stands.
 fn standing(name: &str, key: Key, now: i64) -> Option<Fragment> {
     let m = lock();
     m.standing.get(name).filter(|s| {
-        (s.live || s.digest == key.digest) && now < s.until && !m.running.contains(name)
+        s.digest == key.digest
+            && s.until.is_none_or(|until| now < until)
+            && !m.running.contains(name)
     })?;
     m.last_good.get(name).map(|(at, kv)| Fragment {
         name: name.into(),
@@ -284,7 +280,6 @@ pub fn observe_gated(
     probes: &[(String, Duration)],
     run: fn(&str) -> Option<Kv>,
     key_of: &dyn Fn(&str) -> Option<Key>,
-    live_hold: i64,
 ) -> Vec<Fragment> {
     let start = Instant::now();
     let now = io::now();
@@ -314,7 +309,6 @@ pub fn observe_gated(
                 children: caller.as_ref().map(|_| children.clone()),
                 reply: tx,
                 key,
-                live_hold,
             },
         ) {
             waiting.push((name.clone(), *timeout, Some(rx)));
@@ -690,7 +684,6 @@ mod tests {
                 children: None,
                 reply: tx,
                 key: None,
-                live_hold: 0
             }
         ));
         rx.recv().unwrap();
@@ -746,7 +739,6 @@ mod tests {
                 children: None,
                 reply: tx,
                 key: None,
-                live_hold: 0
             }
         ));
         rx.recv().unwrap();
@@ -794,7 +786,6 @@ mod tests {
                 children: None,
                 reply: tx,
                 key: None,
-                live_hold: 0
             }
         ));
         rx.recv().unwrap();
@@ -891,33 +882,26 @@ mod tests {
             *n += 1;
             Some(vec![("SP_RUN".into(), n.to_string())])
         }
-        let observe = |name: &str, digest: u64, max_age: i64| {
+        let observe = |name: &str, digest: u64| {
             let f = observe_gated(
                 &[(name.to_string(), Duration::from_secs(30))],
                 counted,
-                &|_| Some(Key { digest, max_age }),
-                0,
+                &|_| Some(Key { digest }),
             )
             .remove(0);
             (f.status, f.kv[0].1.clone())
         };
         let ran = |n: &str| ("ok", n.to_string());
-        assert_eq!(observe("gated", 1, 600), ran("1"));
+        assert_eq!(observe("gated", 1), ran("1"));
         assert_eq!(
-            observe("gated", 1, 600),
+            observe("gated", 1),
             ran("1"),
             "an unmoved key answers from memory"
         );
         assert_eq!(
-            observe("gated", 2, 600),
+            observe("gated", 2),
             ran("2"),
             "a moved key reads again in the same pass"
-        );
-        assert_eq!(observe("expired", 1, 0), ran("1"));
-        assert_eq!(
-            observe("expired", 1, 0),
-            ran("2"),
-            "an answer past its hold is read again"
         );
         let ungated = || {
             observe_with(&[("ungated".to_string(), Duration::from_secs(30))], counted)[0].kv[0]
@@ -927,58 +911,26 @@ mod tests {
         assert_eq!((ungated(), ungated()), ("1".to_string(), "2".to_string()));
     }
 
-    #[test_id(t4itx0m)]
+    #[test_id(t8dfh0m)]
     #[test]
-    fn a_live_answer_stands_for_the_tiers_cadence_whatever_its_key_does() {
+    fn an_answer_stands_until_the_time_it_names_and_then_is_read_again() {
         static RUNS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
-        fn live_now(_: &str) -> Option<Kv> {
+        fn due_at_1100(_: &str) -> Option<Kv> {
             RUNS.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-            Some(vec![("SP_DWARF_N".into(), "1".into())])
+            Some(vec![(inputs::DUE.into(), "1100".into())])
         }
-        let probes = [("now".to_string(), Duration::from_secs(30))];
-        observe_gated(
-            &probes,
-            live_now,
-            &|_| {
-                Some(Key {
-                    digest: 1,
-                    max_age: 600,
-                })
-            },
-            15,
-        );
-        observe_gated(
-            &probes,
-            live_now,
-            &|_| {
-                Some(Key {
-                    digest: 1,
-                    max_age: 600,
-                })
-            },
-            15,
-        );
-        assert_eq!(
-            RUNS.load(std::sync::atomic::Ordering::SeqCst),
-            1,
-            "an unmoved key under a live hold answers from memory"
-        );
-        observe_gated(
-            &probes,
-            live_now,
-            &|_| {
-                Some(Key {
-                    digest: 2,
-                    max_age: 600,
-                })
-            },
-            15,
-        );
-        assert_eq!(
-            RUNS.load(std::sync::atomic::Ordering::SeqCst),
-            1,
-            "a moved key does not cut a live hold short"
-        );
+        let observe = |now: u64| {
+            spira_config::vtime::with_now_for_test(now, || {
+                observe_gated(
+                    &[("due".to_string(), Duration::from_secs(30))],
+                    due_at_1100,
+                    &|_| Some(Key { digest: 1 }),
+                );
+            });
+            RUNS.load(std::sync::atomic::Ordering::SeqCst)
+        };
+        assert_eq!((observe(1000), observe(1099)), (1, 1));
+        assert_eq!(observe(1100), 2);
     }
 
     // covers: UC-cockpit-observability-02
