@@ -1239,6 +1239,7 @@ impl Lib for RealLib {
             ],
         )
         .stdin(Stdio::null())
+        .counted()
         .output()
         .map_err(|e| e.to_string())?;
         if o.status.success() {
