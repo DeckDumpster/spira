@@ -1,4 +1,4 @@
-//! SESSION LEFTOVER: a podman container, volume or user unit that names the worktree or bead of a
+//! SESSION LEFTOVER: a container of the selected backend, volume or user unit that names the worktree or bead of a
 //! session that has ended, with no live holder, gate run or round. Detect only: nothing is removed
 //! or stopped.
 
@@ -53,17 +53,38 @@ pub struct Bead {
     pub run_live: bool,
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+/// The container backend the reading was taken from; a Docker daemon is named by its endpoint.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Backend {
+    pub name: String,
+    pub endpoint: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Seen {
     pub objects: Vec<Object>,
     pub beads: Vec<Bead>,
     pub noted: Vec<String>,
+    pub backend: Backend,
+    /// What the backend cannot show, so that an object it hides is not read as an object that is absent.
+    pub unsupported: Vec<String>,
 }
 
 struct Leftover<'a> {
     object: &'a Object,
     bead: &'a Bead,
     session: &'a str,
+    backend: &'a Backend,
+    unsupported: &'a [String],
+}
+
+impl Backend {
+    fn client(&self) -> String {
+        match &self.endpoint {
+            Some(endpoint) => format!("{} -H {endpoint}", self.name),
+            None => self.name.clone(),
+        }
+    }
 }
 
 impl Leftover<'_> {
@@ -77,15 +98,26 @@ impl Leftover<'_> {
 
     fn alarm(&self) -> Alarm {
         let (kind, name) = (self.object.kind.word(), &self.object.name);
+        let client = self.backend.client();
         let inspect = match self.object.kind {
-            Kind::Container => format!("podman container inspect {name}"),
-            Kind::Volume => format!("podman volume inspect {name}"),
+            Kind::Container => format!("{client} container inspect {name}"),
+            Kind::Volume => format!("{client} volume inspect {name}"),
             Kind::Unit => format!("systemctl --user status {name}"),
         };
+        let unsupported = if self.unsupported.is_empty() {
+            String::new()
+        } else {
+            format!(
+                "\nThe {backend} backend cannot show: {}. An object this hides may be missing from this reading.\n",
+                self.unsupported.join(", "),
+                backend = self.backend.name,
+            )
+        };
         let body = format!(
-            "The {kind} `{name}` names {bead}, whose session {session} has ended and which has no live holder, gate run or round. A session's podman containers and volumes and its `systemctl --user` units live outside its control group, so ending the session did not end them.\n\nInspect it with `{inspect}`; nothing has been removed or stopped.\n",
+            "The {kind} `{name}` names {bead}, whose session {session} has ended and which has no live holder, gate run or round. A session's {backend} containers and volumes and its `systemctl --user` units live outside its control group, so ending the session did not end them.\n{unsupported}\nInspect it with `{inspect}`; nothing has been removed or stopped.\n",
             bead = self.bead.id,
             session = self.session,
+            backend = self.backend.name,
         );
         let title = format!(
             "SESSION LEFTOVER: {kind} {name} of {} ({})",
@@ -117,6 +149,8 @@ fn leftovers(seen: &Seen) -> Vec<Leftover<'_>> {
                 object,
                 bead,
                 session,
+                backend: &seen.backend,
+                unsupported: &seen.unsupported,
             })
         })
         .collect();
@@ -217,6 +251,19 @@ mod tests {
         }
     }
 
+    fn quiet() -> Seen {
+        Seen {
+            objects: vec![],
+            beads: vec![],
+            noted: vec![],
+            backend: Backend {
+                name: "podman".into(),
+                endpoint: None,
+            },
+            unsupported: vec![],
+        }
+    }
+
     fn turn(event: &Event) -> Decision<()> {
         Decide.decide(&Input {
             event,
@@ -279,7 +326,7 @@ mod tests {
                 ended("sp-a1"),
                 ended("sp-b2"),
             ],
-            noted: vec![],
+            ..quiet()
         };
         let [Alarm::Raise {
             title,
@@ -302,6 +349,34 @@ mod tests {
         assert_eq!(cause, "session-leftover");
     }
 
+    #[test_id(t9bj5fm)]
+    #[test]
+    fn a_docker_leftover_inspects_against_the_daemon_and_lists_what_the_backend_cannot_show() {
+        let seen = Seen {
+            objects: vec![object(Kind::Container, "c1", &["sp-a1"])],
+            beads: vec![ended("sp-a1")],
+            backend: Backend {
+                name: "docker".into(),
+                endpoint: Some("unix:///run/user/1000/docker.sock".into()),
+            },
+            unsupported: vec!["the container's create command".into()],
+            ..quiet()
+        };
+        let [Alarm::Raise {
+            body, reference, ..
+        }] = &reading(&seen)[..]
+        else {
+            panic!()
+        };
+        assert!(
+            body.contains("`docker -H unix:///run/user/1000/docker.sock container inspect c1`"),
+            "{body}"
+        );
+        assert!(body.contains("cannot show: the container's create command"), "{body}");
+        assert_eq!(reference, "incident:session-leftover-container-c1");
+        assert!(!reading(&Seen { unsupported: vec![], ..seen }).iter().any(|a| matches!(a, Alarm::Raise{body,..} if body.contains("cannot show"))));
+    }
+
     #[test_id(tfmryt7)]
     #[test]
     fn the_cap_holds_back_the_twenty_first_new_leftover_but_not_one_already_held() {
@@ -312,7 +387,7 @@ mod tests {
                 .map(|n| object(Kind::Container, n, &["sp-a1"]))
                 .collect(),
             beads: vec![ended("sp-a1")],
-            noted: vec![],
+            ..quiet()
         };
         let raised = reading(&seen);
         assert_eq!(raised.len(), CAP);
@@ -344,7 +419,7 @@ mod tests {
             let seen = Seen {
                 objects: vec![object(Kind::Unit, "u.service", &["sp-b2", "sp-a1"])],
                 beads: vec![ended("sp-b2"), bead],
-                noted: vec![],
+                ..quiet()
             };
             assert!(reading(&seen).is_empty());
         }
@@ -361,6 +436,7 @@ mod tests {
                 "incident:session-leftover-volume-gone".into(),
                 "incident:other".into(),
             ],
+            ..quiet()
         };
         let alarms = reading(&seen);
         assert_eq!(

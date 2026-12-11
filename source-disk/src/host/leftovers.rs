@@ -1,11 +1,12 @@
-//! `leftovers.read`, for `session-leftover-check`: the podman containers and volumes and user units
+//! `leftovers.read`, for `session-leftover-check`: the containers of the selected backend and volumes and user units
 //! that name a bead by its worktree or gate tree, and for each named bead its latest session and
 //! whether anything live still owns it. A listing or holder read that fails is the answer's error.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
-use deciders::session_leftover_check::{Bead, Kind, Object, Seen};
+use deciders::session_leftover_check::{Backend as SeenBackend, Bead, Kind, Object, Seen};
+use spira_config::container_backend::Backend;
 
 use crate::sentinel::Env;
 
@@ -108,10 +109,20 @@ pub fn beads_named(text: &str) -> Vec<String> {
 }
 
 /// The objects that name a bead, and what each named bead's session and owners are.
-pub fn seen(host: &dyn Host, beads: &dyn Beads, noted: Vec<String>) -> Result<Seen, String> {
+pub fn seen(
+    host: &dyn Host,
+    beads: &dyn Beads,
+    backend: &Backend,
+    noted: Vec<String>,
+) -> Result<Seen, String> {
+    let on = match backend {
+        Backend::Podman => "podman".to_string(),
+        Backend::Docker { endpoint } => format!("docker at {endpoint}"),
+    };
     let listed = [
-        host.containers().map_err(|e| format!("containers: {e}"))?,
-        host.volumes().map_err(|e| format!("volumes: {e}"))?,
+        host.containers()
+            .map_err(|e| format!("containers ({on}): {e}"))?,
+        host.volumes().map_err(|e| format!("volumes ({on}): {e}"))?,
         host.units().map_err(|e| format!("units: {e}"))?,
     ]
     .concat();
@@ -159,12 +170,28 @@ pub fn seen(host: &dyn Host, beads: &dyn Beads, noted: Vec<String>) -> Result<Se
         objects,
         beads: named,
         noted,
+        backend: SeenBackend {
+            name: backend.name().into(),
+            endpoint: match backend {
+                Backend::Podman => None,
+                Backend::Docker { endpoint } => Some(endpoint.clone()),
+            },
+        },
+        unsupported: unsupported(backend),
     })
 }
 
-/// The host as `podman` and the user manager answer it.
+/// The observations a backend cannot provide.
+fn unsupported(backend: &Backend) -> Vec<String> {
+    match backend {
+        Backend::Podman => vec![],
+        Backend::Docker { .. } => vec!["the container's create command".into()],
+    }
+}
+
+/// The host as the container backend and the user manager answer it.
 pub struct RealHost {
-    pub podman: String,
+    pub backend: Backend,
     pub systemctl: String,
     pub unit_dir: PathBuf,
 }
@@ -181,7 +208,7 @@ fn strings(v: &serde_json::Value, out: &mut Vec<String>) {
     }
 }
 
-/// `podman container inspect` as objects: mounts, working directory, create command, labels.
+/// `container inspect` as objects: mounts, working directory, create command, labels.
 pub fn containers_of(inspect: &str) -> Result<Vec<Found>, String> {
     let rows: Vec<serde_json::Value> =
         serde_json::from_str(inspect).map_err(|e| format!("unparsed inspect: {e}"))?;
@@ -215,10 +242,18 @@ pub fn containers_of(inspect: &str) -> Result<Vec<Found>, String> {
         .collect())
 }
 
-/// `podman volume ls --format json` as objects: name and labels.
+/// `volume ls --format json` as objects: name and labels. Podman prints one array, Docker one object a line.
 pub fn volumes_of(ls: &str) -> Result<Vec<Found>, String> {
-    let rows: Vec<serde_json::Value> =
-        serde_json::from_str(ls).map_err(|e| format!("unparsed volume list: {e}"))?;
+    let unparsed = |e: serde_json::Error| format!("unparsed volume list: {e}");
+    let rows: Vec<serde_json::Value> = if ls.trim_start().starts_with('[') {
+        serde_json::from_str(ls).map_err(unparsed)?
+    } else {
+        ls.lines()
+            .filter(|l| !l.trim().is_empty())
+            .map(serde_json::from_str)
+            .collect::<Result<_, _>>()
+            .map_err(unparsed)?
+    };
     Ok(rows
         .iter()
         .map(|r| {
@@ -283,8 +318,34 @@ pub fn unit_file_text(content: &str) -> String {
 }
 
 fn ran(label: &str, bin: &str, args: &[&str]) -> Result<String, String> {
-    let out = watchtower::deadline::output(label, std::process::Command::new(bin).args(args))
-        .map_err(|e| format!("{bin}: {e}"))?;
+    run_command(label, bin, args, &mut std::process::Command::new(bin).args(args))
+}
+
+const DOCKER_CLIENT_ENV: [&str; 6] = [
+    "DOCKER_HOST",
+    "DOCKER_CONTEXT",
+    "DOCKER_CERT_PATH",
+    "DOCKER_TLS_VERIFY",
+    "DOCKER_TLS",
+    "DOCKER_API_VERSION",
+];
+
+fn ran_docker(label: &str, endpoint: &str, args: &[&str]) -> Result<String, String> {
+    let mut cmd = std::process::Command::new("docker");
+    cmd.arg("-H").arg(endpoint).args(args);
+    DOCKER_CLIENT_ENV.iter().for_each(|k| {
+        cmd.env_remove(k);
+    });
+    run_command(label, "docker", args, &mut cmd)
+}
+
+fn run_command(
+    label: &str,
+    bin: &str,
+    args: &[&str],
+    cmd: &mut std::process::Command,
+) -> Result<String, String> {
+    let out = watchtower::deadline::output(label, cmd).map_err(|e| format!("{bin}: {e}"))?;
     if !out.status.success() {
         return Err(format!(
             "{bin} {}: {}",
@@ -320,30 +381,39 @@ fn with_unit_files(dir: &Path, mut by_name: BTreeMap<String, Found>) -> Result<V
     Ok(by_name.into_values().collect())
 }
 
+impl RealHost {
+    fn client(&self, label: &str, args: &[&str]) -> Result<String, String> {
+        match &self.backend {
+            Backend::Podman => ran(label, "podman", args),
+            Backend::Docker { endpoint } => ran_docker(label, endpoint, args),
+        }
+    }
+}
+
 impl Host for RealHost {
     fn containers(&self) -> Result<Vec<Found>, String> {
-        let ids = ran(
-            "podman ps",
-            &self.podman,
+        let ids = self.client(
+            "container ps",
             &["ps", "-a", "--no-trunc", "--format", "{{.ID}}"],
         )?;
         let ids: Vec<&str> = ids.split_whitespace().collect();
         if ids.is_empty() {
             return Ok(Vec::new());
         }
-        let args: Vec<&str> = ["container", "inspect", "--format", "json"]
+        let format: &[&str] = match self.backend {
+            Backend::Podman => &["--format", "json"],
+            Backend::Docker { .. } => &[],
+        };
+        let args: Vec<&str> = ["container", "inspect"]
             .into_iter()
+            .chain(format.iter().copied())
             .chain(ids)
             .collect();
-        containers_of(&ran("podman inspect", &self.podman, &args)?)
+        containers_of(&self.client("container inspect", &args)?)
     }
 
     fn volumes(&self) -> Result<Vec<Found>, String> {
-        volumes_of(&ran(
-            "podman volume ls",
-            &self.podman,
-            &["volume", "ls", "--format", "json"],
-        )?)
+        volumes_of(&self.client("volume ls", &["volume", "ls", "--format", "json"])?)
     }
 
     fn units(&self) -> Result<Vec<Found>, String> {
@@ -476,7 +546,10 @@ impl Beads for RealBeads {
 pub fn read(env: &Env) -> Result<String, String> {
     let run = PathBuf::from((env.cfg)("SPIRA_RUN")?);
     let host = RealHost {
-        podman: "podman".into(),
+        backend: Backend::parse(
+            &(env.cfg)(spira_config::container_backend::BACKEND_KEY)?,
+            &(env.cfg)(spira_config::container_backend::DOCKER_HOST_KEY)?,
+        )?,
         systemctl: "systemctl".into(),
         unit_dir: install::unit_drift::default_unit_dir(),
     };
@@ -484,7 +557,7 @@ pub fn read(env: &Env) -> Result<String, String> {
         lc: spira_store::lc_call::LcClient::configured()?,
         run: run.clone(),
     };
-    let seen = seen(&host, &beads, watchtower::incident::noted(&run))
+    let seen = seen(&host, &beads, &host.backend, watchtower::incident::noted(&run))
         .map_err(|e| format!("{FACT}: unobservable: {e}"))?;
     super::said(FACT, &seen)
 }
@@ -561,7 +634,7 @@ mod tests {
             container(testenv::container::DEFAULT_NAME, &wt("sp-old1")),
             container("fresh", &wt("sp-new1")),
         ]);
-        let seen = seen(&host, &Fixed, vec!["incident:x".into()]).unwrap();
+        let seen = seen(&host, &Fixed, &Backend::Podman, vec!["incident:x".into()]).unwrap();
         assert_eq!(
             seen.objects
                 .iter()
@@ -601,8 +674,89 @@ mod tests {
     #[test_id(t89y3l2)]
     #[test]
     fn a_listing_that_fails_makes_the_whole_reading_an_error() {
-        let err = seen(&NoUserManager(vec![]), &Fixed, vec![]).unwrap_err();
+        let err = seen(&NoUserManager(vec![]), &Fixed, &Backend::Podman, vec![]).unwrap_err();
         assert!(err.starts_with("units: "), "{err}");
+    }
+
+    const DOCKER_ENDPOINT: &str = "unix:///run/user/4242/docker.sock";
+
+    fn docker() -> Backend {
+        Backend::Docker {
+            endpoint: DOCKER_ENDPOINT.into(),
+        }
+    }
+
+    struct Listed(Vec<Found>, Vec<Found>);
+
+    impl Host for Listed {
+        fn containers(&self) -> Result<Vec<Found>, String> {
+            Ok(self.0.clone())
+        }
+        fn volumes(&self) -> Result<Vec<Found>, String> {
+            Ok(self.1.clone())
+        }
+        fn units(&self) -> Result<Vec<Found>, String> {
+            Ok(vec![Found {
+                kind: Kind::Unit,
+                name: "u.service".into(),
+                text: "WorkingDirectory=/r/worktree/sp-old1".into(),
+                state: None,
+            }])
+        }
+    }
+
+    #[test_id(t3x0luy)]
+    #[test]
+    fn docker_output_yields_the_container_and_volume_of_an_ended_session_and_names_the_create_command_unsupported(
+    ) {
+        let inspect = r#"[{"Id":"abc","Name":"/old","Mounts":[{"Source":"/r/worktree/sp-old1/src"}],"Config":{"WorkingDir":"/w","Labels":{},"Cmd":["sh"],"Entrypoint":null}}]"#;
+        let ls = "{\"Name\":\"vol\",\"Labels\":\"a=b,path=/r/worktree/sp-old1\"}\n{\"Name\":\"other\",\"Labels\":\"\"}\n";
+        let host = Listed(
+            containers_of(inspect).unwrap(),
+            volumes_of(ls).unwrap(),
+        );
+        let seen = seen(&host, &Fixed, &docker(), vec![]).unwrap();
+        assert_eq!(
+            seen.objects
+                .iter()
+                .map(|o| (o.kind, o.name.as_str()))
+                .collect::<Vec<_>>(),
+            [
+                (Kind::Container, "old"),
+                (Kind::Volume, "vol"),
+                (Kind::Unit, "u.service")
+            ]
+        );
+        assert_eq!(seen.backend.name, "docker");
+        assert_eq!(seen.backend.endpoint.as_deref(), Some(DOCKER_ENDPOINT));
+        assert_eq!(seen.unsupported, ["the container's create command"]);
+        let podman = super::seen(&host, &Fixed, &Backend::Podman, vec![]).unwrap();
+        assert!(podman.unsupported.is_empty());
+        assert_eq!(podman.backend.endpoint, None);
+    }
+
+    struct DaemonDown;
+
+    impl Host for DaemonDown {
+        fn containers(&self) -> Result<Vec<Found>, String> {
+            Err("docker ps: cannot connect".into())
+        }
+        fn volumes(&self) -> Result<Vec<Found>, String> {
+            Ok(vec![])
+        }
+        fn units(&self) -> Result<Vec<Found>, String> {
+            Ok(vec![])
+        }
+    }
+
+    #[test_id(tqpigl3)]
+    #[test]
+    fn a_daemon_that_does_not_answer_is_an_error_naming_the_backend_and_endpoint() {
+        let err = seen(&DaemonDown, &Fixed, &docker(), vec![]).unwrap_err();
+        assert!(
+            err.contains("docker") && err.contains(DOCKER_ENDPOINT),
+            "{err}"
+        );
     }
 
     #[test_id(tyk67vm)]
