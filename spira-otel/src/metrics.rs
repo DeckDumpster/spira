@@ -701,14 +701,27 @@ pub mod fixture {
 
     pub struct Capture {
         pub addr: String,
-        seen: Arc<Mutex<Vec<Sample>>>,
+        seen: Arc<Seen>,
+    }
+
+    #[derive(Default)]
+    struct Seen {
+        held: Mutex<Held>,
+        recorded: std::sync::Condvar,
+        looked: std::sync::Condvar,
+    }
+
+    #[derive(Default)]
+    struct Held {
+        samples: Vec<Sample>,
+        looks: usize,
     }
 
     impl Capture {
         pub fn start() -> Capture {
             let l = TcpListener::bind("127.0.0.1:0").unwrap();
             let addr = l.local_addr().unwrap().to_string();
-            let seen: Arc<Mutex<Vec<Sample>>> = Arc::default();
+            let seen: Arc<Seen> = Arc::default();
             let out = seen.clone();
             std::thread::spawn(move || {
                 for c in l.incoming() {
@@ -746,7 +759,8 @@ pub mod fixture {
                         let _ = c.write_all(NO_CONTENT);
                         continue;
                     };
-                    let mut v = out.lock().unwrap();
+                    let mut held = out.held.lock().unwrap();
+                    let v = &mut held.samples;
                     for rm in req.resource_metrics {
                         for sm in rm.scope_metrics {
                             for m in sm.metrics {
@@ -776,7 +790,8 @@ pub mod fixture {
                             }
                         }
                     }
-                    drop(v);
+                    drop(held);
+                    out.recorded.notify_all();
                     // Answered only once recorded: a pusher that has its reply may read its samples.
                     let _ = c.write_all(NO_CONTENT);
                 }
@@ -790,20 +805,49 @@ pub mod fixture {
             let (mut last, mut stable) = (0, 0);
             while stable < 3 && Instant::now() < end {
                 std::thread::sleep(Duration::from_millis(20));
-                let n = self.seen.lock().unwrap().len();
+                let n = self.seen.held.lock().unwrap().samples.len();
                 stable = if n > 0 && n == last { stable + 1 } else { 0 };
                 last = n;
             }
-            self.seen.lock().unwrap().clone()
+            self.seen.held.lock().unwrap().samples.clone()
         }
 
         /// Samples received so far, waiting up to thirty seconds for at least `n`.
         pub fn samples(&self, n: usize) -> Vec<Sample> {
-            let end = Instant::now() + Duration::from_secs(30);
-            while self.seen.lock().unwrap().len() < n && Instant::now() < end {
-                std::thread::sleep(Duration::from_millis(10));
-            }
-            self.seen.lock().unwrap().clone()
+            self.wait_until(|all| all.len() >= n, Duration::from_secs(30))
+                .1
+        }
+
+        /// Blocks until a wait has read the samples `n` times: how often the fixture looked.
+        pub fn looks_reach(&self, n: usize, cap: Duration) -> usize {
+            let g = self.seen.held.lock().unwrap();
+            let (g, _) = self
+                .seen
+                .looked
+                .wait_timeout_while(g, cap, |h| h.looks < n)
+                .unwrap();
+            g.looks
+        }
+
+        /// Blocks until `done` holds of the samples received, woken by each one recorded, or `cap`
+        /// passes; whether it held, and the samples then.
+        pub fn wait_until(
+            &self,
+            done: impl Fn(&[Sample]) -> bool,
+            cap: Duration,
+        ) -> (bool, Vec<Sample>) {
+            let g = self.seen.held.lock().unwrap();
+            let (g, _) = self
+                .seen
+                .recorded
+                .wait_timeout_while(g, cap, |h| {
+                    h.looks += 1;
+                    self.seen.looked.notify_all();
+                    !done(&h.samples)
+                })
+                .unwrap();
+            let held = done(&g.samples);
+            (held, g.samples.clone())
         }
 
         /// A run of `component`/`operation` was pushed, whatever its outcome.
@@ -1083,6 +1127,41 @@ mod tests {
             .map(|m| m.name.as_str())
             .collect();
         assert_eq!(names, ["second", "third"]);
+    }
+
+    #[test_id(trycq1h)]
+    #[test]
+    fn samples_returns_on_the_nth_push_from_another_thread_looking_once_before_and_once_after_it() {
+        let cap = std::sync::Arc::new(fixture::Capture::start());
+        let waiter = {
+            let cap = cap.clone();
+            std::thread::spawn(move || cap.samples(1))
+        };
+        assert_eq!(
+            cap.looks_reach(1, Duration::from_secs(30)),
+            1,
+            "the wait never looked"
+        );
+        assert_eq!(
+            cap.looks_reach(2, Duration::from_millis(200)),
+            1,
+            "a wait with nothing pushed looked again"
+        );
+        let sink = MetricsSink::new(Some(&cap.addr), "fixture", Duration::from_secs(30));
+        sink.push(
+            &[Point::Count {
+                name: "one",
+                value: 1,
+            }],
+            &[],
+        );
+        let got = waiter.join().unwrap();
+        assert!(got.iter().any(|s| s.name == "one"));
+        assert_eq!(
+            cap.looks_reach(0, Duration::ZERO),
+            2,
+            "one look to wait, one when woken"
+        );
     }
 
     #[test_id(tx4rtn1)]
