@@ -1,9 +1,6 @@
 //! `world drain` as a binary: help and refusals leave every observable untouched; a
 //! well-formed drain changes all of them.
 
-#[macro_use]
-extern crate spira_test_id;
-
 use std::collections::BTreeSet;
 use std::os::unix::net::UnixListener;
 use std::path::PathBuf;
