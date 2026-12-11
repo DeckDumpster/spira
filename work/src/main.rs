@@ -321,9 +321,7 @@ fn main() {
             "file-followup" | "split" | "submit" | "ack" | "verdict"
         );
     let wait = if runs_tool { TOOL_TIMEOUT } else { REPLY_WAIT };
-    let asked = std::time::Instant::now();
     let answer = answered(&send, &req, wait);
-    spira_otel::metrics::process::phase("reply", asked.elapsed().as_millis() as u64);
     match answer {
         Ok((code, out)) => {
             spira_store::lc_call::print_answer(code, &out);

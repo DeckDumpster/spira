@@ -1102,10 +1102,10 @@ mod tests {
     #[test_id(t6en63m)]
     #[test]
     fn machinery_names_are_the_unindented_lines_of_its_answer() {
-        let answer = "machinery \"tasks\" of /x\nrunning system: read\nwatch.perf\n    cause: tick\nbead-sweep\n";
+        let answer = "machinery \"tasks\" of /x\nrunning system: read\nwatch.skew\n    cause: tick\nbead-sweep\n";
         assert_eq!(
             machinery_names(answer).collect::<Vec<_>>(),
-            ["watch.perf", "bead-sweep"]
+            ["watch.skew", "bead-sweep"]
         );
     }
 

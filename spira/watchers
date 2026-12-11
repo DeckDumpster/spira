@@ -77,11 +77,6 @@
 # concierge-guard and its log row (it re-armed the inbox waiter
 # that is abolished).
 
-# PERF-WATCH is the alarm log of the hot read paths (spira/perf-probes): the watch.perf task
-# appends one line per path over the limit, with the top callers lc-serve counted. A quiet log
-# means every path answered inside the limit.
-perf-watch|log|@SPIRA_RUN@/perf-watch.log
-
 # DOLT-COLLECT is where `store-persist run` records a failed daily collection or copy rebuild: one
 # line per failing database per day, carrying Dolt's own error. Nothing else writes the log, and a
 # quiet log means collections are landing.

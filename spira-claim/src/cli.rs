@@ -1611,7 +1611,6 @@ fn rune_ready_over(
         Ok(f) => f,
         Err(e) => return unanswered(a, "rune_ready", 1, &e),
     };
-    let store_read = std::time::Instant::now();
     let view = match open().and_then(|st| claimable_over(a, env, &st)) {
         Ok(mut v) => {
             withhold_full(&mut v, me, &full, &env.config.home_repo);
@@ -1619,7 +1618,6 @@ fn rune_ready_over(
         }
         Err(e) => return unanswered(a, "rune_ready", 1, first_line(&e)),
     };
-    spira_otel::metrics::process::phase("store", store_read.elapsed().as_millis() as u64);
     let (mine, dropped) = taken_split(&view, me);
     if json && a.has("--freshness") {
         return Outcome::ok(format!(

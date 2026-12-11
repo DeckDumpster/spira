@@ -322,7 +322,7 @@ mod tests {
         assert!(faults.is_empty(), "{faults:?}");
         assert!(rows.iter().all(|r| r.kind == Kind::Log), "{rows:?}");
         assert!(
-            rows.iter().any(|r| r.name == "perf-watch"),
+            rows.iter().any(|r| r.name == "dolt-collect"),
             "positive control: the read contract rows were parsed"
         );
     }
