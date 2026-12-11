@@ -71,12 +71,12 @@ scratch="$(mktemp -d)" || exit 2
 ctr_stage_config grafana-load "$TREE" "$scratch" || exit 75
 ctr_select grafana-load "$scratch" || exit 75
 
+ctr_image_present "$GRAFANA_IMAGE" || { echo "grafana-load: could not run: $CTR_BACKEND has no $GRAFANA_IMAGE and the fence pulls nothing" >&2; exit 75; }
+plugins="$(ctr_grafana_plugin_dir grafana-load "$VL_PLUGIN")" || exit 75
+
 "${GATE[@]}" grafana-log </dev/null >/dev/null  # compiles the reader here, so no poll below waits on a build; exit 3 is its answer to an empty log
 [ $? = 3 ] || { echo "grafana-load: could not run: the gate binary cannot read a log" >&2; exit 75; }
 log="$(mktemp)" || exit 2
-
-ctr_image_present "$GRAFANA_IMAGE" || { echo "grafana-load: could not run: $CTR_BACKEND has no $GRAFANA_IMAGE and the fence pulls nothing" >&2; exit 75; }
-plugins="$(ctr_grafana_plugin_dir grafana-load "$VL_PLUGIN")" || exit 75
 
 prov="$(cd "$TREE/$PROV" && pwd -P)" dash="$(cd "$TREE/$DASH" && pwd -P)"
 started=1

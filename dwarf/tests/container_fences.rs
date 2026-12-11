@@ -337,10 +337,20 @@ fn grafana_load_passes_a_finished_provisioning_and_removes_its_container() {
         assert!(out.contains("fence: grafana-load checked"), "{out}");
         assert!(rig.state().is_empty(), "container left: {:?}", rig.state());
         rig.assert_endpoint_only();
-        assert!(rig
-            .calls()
+        let calls = rig.calls();
+        let run = calls
             .iter()
-            .any(|c| c.contains(" run -d --name spira-grafana-load-")));
+            .find(|c| c.contains(" run -d --name spira-grafana-load-"))
+            .unwrap_or_else(|| panic!("no run: {calls:?}"));
+        let plugins = format!(
+            "{}:/var/lib/grafana/plugins:ro",
+            rig.dir.join("metrics-data/grafana/plugins").display()
+        );
+        assert!(run.contains("--network none"), "{run}");
+        assert!(run.contains("--pull never"), "{run}");
+        assert!(!run.contains("GF_INSTALL_PLUGINS"), "{run}");
+        assert!(run.contains(&plugins), "{run}");
+        assert!(run.contains("docker.io/grafana/grafana:11.2.0"), "{run}");
     }
 }
 
@@ -427,32 +437,6 @@ fn grafana_load_with_a_health_endpoint_that_is_down_could_not_run() {
     assert!(out.contains("could not run: Grafana"), "{out}");
     assert!(out.contains("health endpoint did not answer"), "{out}");
     assert!(rig.state().is_empty());
-}
-
-// covers: UC-safety-fences-36
-#[test_id(t7n2fd2)]
-#[test]
-fn grafana_load_starts_the_live_grafana_with_no_network_no_pull_and_the_installed_plugin() {
-    for b in BOTH {
-        let rig = Rig::new(b);
-        write(rig.dir.join("logs"), PROVISIONED);
-        let (rc, out) = rig.grafana(&["--force"]);
-        assert_eq!(rc, 0, "{out}");
-        let calls = rig.calls();
-        let run = calls
-            .iter()
-            .find(|c| c.contains(" run -d --name spira-grafana-load-"))
-            .unwrap_or_else(|| panic!("no run: {calls:?}"));
-        let plugins = format!(
-            "{}:/var/lib/grafana/plugins:ro",
-            rig.dir.join("metrics-data/grafana/plugins").display()
-        );
-        assert!(run.contains("--network none"), "{run}");
-        assert!(run.contains("--pull never"), "{run}");
-        assert!(!run.contains("GF_INSTALL_PLUGINS"), "{run}");
-        assert!(run.contains(&plugins), "{run}");
-        assert!(run.contains("docker.io/grafana/grafana:11.2.0"), "{run}");
-    }
 }
 
 // covers: UC-safety-fences-36
