@@ -493,11 +493,13 @@ impl ExecutorRemote {
         let rc = loop {
             match ex.status()? {
                 PassState::Finished(rc) => break rc,
-                PassState::Unknown => return Err(format!(
+                PassState::Unknown => {
+                    return Err(format!(
                     "executor {} lost pass {}: it answers unknown for a pass it was started with",
                     ex.label(),
                     ex.round
-                )),
+                ))
+                }
                 PassState::Running => {}
             }
             if job.cancel.is_raised() {

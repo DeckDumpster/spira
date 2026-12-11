@@ -5744,8 +5744,9 @@ fn eject(
             Ok(_) => {}
             Err(e) => unstopped = Some(e),
         }
-        end_kept_pass(w, label, &c, &kv);
-        round_exec::acknowledged(&mut kv);
+        if end_kept_pass(w, label, &c, &kv) {
+            round_exec::acknowledged(&mut kv);
+        }
     }
     retire_menders(w, &c, batch, &format!("{id} ejected"));
     if survivors.is_empty() {
@@ -6685,14 +6686,18 @@ fn name_surviving_driver(w: &World, label: &str, c: &Ctx, batch: &str) {
 /// A pass the executor still keeps for a round that is ending, or whose pass is superseded:
 /// stopped there, with what it kept released. An executor that cannot be reached is asked again
 /// when it next answers.
-fn end_kept_pass(w: &World, label: &str, c: &Ctx, kv: &Kv) {
+fn end_kept_pass(w: &World, label: &str, c: &Ctx, kv: &Kv) -> bool {
     let Some(pass) = round_exec::recorded_pass(kv).filter(|_| round_exec::kept(kv)) else {
-        return;
+        return true;
     };
-    if let Err(e) = w.scripts.end_executor_pass(&c.r.name, pass, false) {
-        w.err(format!(
-            "queue {label}: pass {pass} could not be ended on the executor: {e}"
-        ));
+    match w.scripts.end_executor_pass(&c.r.name, pass, false) {
+        Ok(()) => true,
+        Err(e) => {
+            w.err(format!(
+                "queue {label}: pass {pass} could not be ended on the executor: {e}"
+            ));
+            false
+        }
     }
 }
 
@@ -6769,7 +6774,7 @@ fn close_abandoned(
         }
         w.out(format!("queue {label}: {}: {state}", m.id));
     }
-    end_kept_pass(w, label, c, kv);
+    let _ = end_kept_pass(w, label, c, kv);
     retire_menders(w, c, batch, "round abandoned");
     drop_or_warn(w, label, c, batch, "abandoned");
     remove_unheld_tree(w, c, path, &worktree_of(kv), batch);

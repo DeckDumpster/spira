@@ -278,14 +278,14 @@ impl Progress {
         self.marks.clone()
     }
 
-    /// `argv` is run once per suite that goes red, with the suite's name appended; the pass
-    /// does not wait for it.
     /// The pass is held by an executor under its identifier, so this process dying does not end it.
     pub fn recoverable(mut self, on: bool) -> Progress {
         self.recoverable = on;
         self
     }
 
+    /// `argv` is run once per suite that goes red, with the suite's name appended; the pass
+    /// does not wait for it.
     pub fn on_red(mut self, argv: Option<Vec<String>>) -> Progress {
         self.on_red = argv.filter(|a| !a.is_empty());
         self
@@ -609,6 +609,19 @@ mod tests {
         fs::create_dir_all(&res).unwrap();
         let (_p, heard) = started(&res, "r1", "p1", 3, 777);
         assert_eq!(heard.last()["pid"], std::process::id());
+    }
+
+    #[test_id(to1zjot)]
+    #[test]
+    fn a_pass_an_executor_holds_says_so_in_its_progress_so_a_watchdog_waits_for_it() {
+        let d = TempDir::new();
+        let res = d.path().join("res");
+        fs::create_dir_all(&res).unwrap();
+        let (mut p, heard) = started(&res, "r1", "p1", 3, 777);
+        assert_eq!(heard.last()["recoverable"], false);
+        p = p.recoverable(true);
+        p.place(&res, "executor");
+        assert_eq!(heard.last()["recoverable"], true);
     }
 
     #[test_id(t523so8)]
