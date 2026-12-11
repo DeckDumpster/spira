@@ -43,11 +43,10 @@ impl Host {
             .env(
                 "PATH",
                 format!(
-                    "{}:{}:{}:{}",
+                    "{}:{}:{}",
                     self.dir.join("bin").display(),
                     spira.display(),
-                    system_paths::USR_BIN,
-                    system_paths::BIN
+                    std::env::var("PATH").unwrap_or_default()
                 ),
             )
             .env("SPIRA_HOME", &spira)
@@ -98,7 +97,11 @@ fn start_exits_2_with_podmans_error_when_the_network_cannot_be_created() {
     let out = h.run(&["logs"]);
 
     assert_eq!(out.status.code(), Some(2), "{}", stderr(&out));
-    assert!(stderr(&out).contains("Error: netavark: cannot create bridge"), "{}", stderr(&out));
+    assert!(
+        stderr(&out).contains("Error: netavark: cannot create bridge"),
+        "{}",
+        stderr(&out)
+    );
     assert!(!h.podman_calls().lines().any(|l| l.contains(" run ")));
 }
 
@@ -111,7 +114,9 @@ fn stop_still_stops_the_container_with_ignore_and_the_grace() {
 
     assert!(out.status.success(), "{}", stderr(&out));
     assert!(
-        h.podman_calls().lines().any(|l| l.ends_with("stop --ignore -t 10 victoria-logs")),
+        h.podman_calls()
+            .lines()
+            .any(|l| l.ends_with("stop --ignore -t 10 victoria-logs")),
         "{}",
         h.podman_calls()
     );
