@@ -415,3 +415,31 @@ fn the_open_read_is_asked_under_the_dedup_labels_the_config_pins_and_the_live_re
     assert!(matches!(&asks[0], Ask::Read { fact, argv } if fact == OPEN && argv.contains(&Arg::Text(label.clone()))));
     assert!(matches!(&asks[1], Ask::Read { fact, .. } if fact == LIVE));
 }
+
+#[test_id(to756bn)]
+#[test]
+fn no_read_a_trigger_declares_is_one_the_store_refuses_the_runtime() {
+    let pinned: BTreeMap<String, String> = [
+        ("SPIRA_GROOMER_LABEL", "g"),
+        ("SPIRA_MIMIR_LABEL", "m"),
+        ("SPIRA_WARDEN_LABEL", "w"),
+    ]
+    .map(|(k, v)| (k.to_string(), v.to_string()))
+    .into();
+    for key in ["SPIRA_GROOMER_LABEL", "SPIRA_MIMIR_LABEL", "SPIRA_WARDEN_LABEL"] {
+        let asks = trigger_asks(&pinned, key);
+        assert!(!asks.is_empty());
+        for ask in asks {
+            let Ask::Read { fact, argv } = ask else { continue };
+            let words: Vec<String> = argv
+                .iter()
+                .map(|a| match a {
+                    Arg::Text(t) => t.clone(),
+                    Arg::Carried { initially, .. } => initially.clone(),
+                    Arg::Ids(_) => String::new(),
+                })
+                .collect();
+            assert!(!spira_store::lc_call::reads_whole_history(&words), "{key}/{fact} is a whole-history read: {words:?}");
+        }
+    }
+}
