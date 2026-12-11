@@ -15,6 +15,19 @@ fn sys_path() -> String {
     format!("{}:{}", system_paths::USR_BIN, system_paths::BIN)
 }
 
+fn rustup_home() -> PathBuf {
+    std::env::var_os("RUSTUP_HOME").map_or_else(
+        || PathBuf::from(std::env::var_os("HOME").unwrap()).join(".rustup"),
+        PathBuf::from,
+    )
+}
+
+fn cargo_dir() -> PathBuf {
+    std::env::split_paths(&std::env::var_os("PATH").unwrap())
+        .find(|d| d.join("cargo").is_file())
+        .expect("cargo is on the test's PATH")
+}
+
 fn spira() -> PathBuf {
     testkit::manifest_dir()
         .join("../spira")
@@ -86,9 +99,15 @@ impl Rig {
         c.env_clear()
             .env(
                 "PATH",
-                format!("{}:{}", self.dir.join("bin").display(), sys_path()),
+                format!(
+                    "{}:{}:{}",
+                    self.dir.join("bin").display(),
+                    sys_path(),
+                    cargo_dir().display()
+                ),
             )
             .env("HOME", &*self.dir)
+            .env("RUSTUP_HOME", rustup_home())
             .env("SPIRA_TOML", &self.toml)
             .env("GIT_CONFIG_GLOBAL", system_paths::DEV_NULL)
             .env("GIT_CONFIG_NOSYSTEM", "1")
@@ -572,7 +591,10 @@ fn a_dwarf_may_not_create_a_worktree_by_subagent_or_tool_and_is_told_the_exit() 
     ] {
         let (rc, out) = feed(tool, input);
         assert!(rc == 0 && blocked(&out), "{tool} not refused: {out}");
-        assert!(out.contains("work split") && out.contains("without isolation"), "{out}");
+        assert!(
+            out.contains("work split") && out.contains("without isolation"),
+            "{out}"
+        );
     }
     let (rc, out) = feed("Agent", serde_json::json!({"prompt": "x"}));
     assert!(rc == 0 && !blocked(&out), "{out}");
@@ -1899,5 +1921,172 @@ fn a_boundary_check_over_a_document_without_its_markers_fails_naming_it() {
         text(&ok).contains("fence: boundary checked 1 shipped paths"),
         "{}",
         text(&ok)
+    );
+}
+
+const UNFORMATTED: &str = "pub fn f( a:u32 )->u32{ a+1 }\n";
+const FORMATTED: &str = "pub fn f(a: u32) -> u32 {\n    a + 1\n}\n";
+
+fn blob(r: &Path, rev_path: &str) -> String {
+    let o = Command::new("git")
+        .arg("-C")
+        .arg(r)
+        .args(["show", rev_path])
+        .output()
+        .unwrap();
+    String::from_utf8(o.stdout).unwrap()
+}
+
+/// A crate in `r`; with `declare`, the repository declares its formatter.
+fn crate_in(r: &Path, declare: bool) {
+    std::fs::create_dir_all(r.join("c/src")).unwrap();
+    std::fs::write(
+        r.join("Cargo.toml"),
+        "[workspace]\nmembers = [\"c\"]\nresolver = \"2\"\n",
+    )
+    .unwrap();
+    std::fs::write(
+        r.join("c/Cargo.toml"),
+        "[package]\nname = \"c\"\nversion = \"0.0.0\"\nedition = \"2021\"\n",
+    )
+    .unwrap();
+    std::fs::write(r.join("c/src/lib.rs"), FORMATTED).unwrap();
+    std::fs::copy(
+        testkit::manifest_dir().join("../rust-toolchain.toml"),
+        r.join("rust-toolchain.toml"),
+    )
+    .unwrap();
+    git(r, &["add", "-f", "Cargo.toml", "rust-toolchain.toml", "c"]);
+    if declare {
+        std::fs::create_dir_all(r.join(".spira")).unwrap();
+        std::fs::write(
+            r.join(".spira/format.toml"),
+            "glob = \"**/*.rs\"\nrun = \"cargo fmt --all\"\n",
+        )
+        .unwrap();
+        git(r, &["add", "-f", ".spira/format.toml"]);
+    }
+    git(r, &["commit", "-q", "--no-verify", "-m", "seed: a crate"]);
+}
+
+// covers: UC-safety-fences-22
+#[test_id(tf0rm47)]
+#[test]
+fn a_commit_in_a_repository_declaring_a_formatter_records_the_formatted_staged_files_only() {
+    let rig = Rig::new(&[]);
+    let r = armed_clone(&rig);
+    crate_in(&r, true);
+    std::fs::create_dir_all(r.join("c/tests/fixtures")).unwrap();
+    std::fs::write(r.join("c/src/other.rs"), FORMATTED).unwrap();
+    std::fs::write(r.join("c/src/lib.rs"), format!("mod other;\n{FORMATTED}")).unwrap();
+    git(&r, &["add", "-f", "c"]);
+    git(&r, &["commit", "-q", "--no-verify", "-m", "seed: a module"]);
+
+    let staged = format!("mod other;\n{UNFORMATTED}");
+    stage(&r, "c/src/lib.rs", &staged);
+    stage(&r, "c/tests/fixtures/f.rs", UNFORMATTED);
+    // An unstaged hunk in the staged file, and an unstaged unformatted file.
+    let with_hunk = format!("// unstaged\n{staged}");
+    std::fs::write(r.join("c/src/lib.rs"), &with_hunk).unwrap();
+    std::fs::write(r.join("c/src/other.rs"), UNFORMATTED).unwrap();
+
+    let (ok, out) = through_the_hook(&rig, &r, "op", "");
+    assert!(ok, "{out}");
+    assert_eq!(
+        blob(&r, "HEAD:c/src/lib.rs"),
+        format!("mod other;\n{FORMATTED}"),
+        "the commit records rustfmt's output"
+    );
+    assert_eq!(
+        blob(&r, "HEAD:c/tests/fixtures/f.rs"),
+        UNFORMATTED,
+        "a file outside the crate's module tree is committed as staged"
+    );
+    assert_eq!(
+        std::fs::read_to_string(r.join("c/src/lib.rs")).unwrap(),
+        format!("// unstaged\nmod other;\n{FORMATTED}"),
+        "the unstaged hunk survives, over the formatted content"
+    );
+    assert_eq!(
+        std::fs::read_to_string(r.join("c/src/other.rs")).unwrap(),
+        UNFORMATTED,
+        "an unstaged file is left as it was"
+    );
+    assert_eq!(blob(&r, ":c/src/other.rs"), FORMATTED);
+}
+
+// covers: UC-safety-fences-22
+#[test_id(tm6dwj3)]
+#[test]
+fn a_commit_in_a_repository_declaring_no_formatter_records_the_staged_content() {
+    let rig = Rig::new(&[]);
+    let r = armed_clone(&rig);
+    crate_in(&r, false);
+    stage(&r, "c/src/lib.rs", UNFORMATTED);
+    let (ok, out) = through_the_hook(&rig, &r, "op", "");
+    assert!(ok, "{out}");
+    assert_eq!(blob(&r, "HEAD:c/src/lib.rs"), UNFORMATTED);
+}
+
+// covers: UC-safety-fences-22
+#[test_id(tr0w5ab)]
+#[test]
+fn the_format_row_formats_exactly_the_files_the_branch_changed_and_applies_rather_than_refuses() {
+    let checks =
+        std::fs::read_to_string(testkit::manifest_dir().join("../.spira/checks.toml")).unwrap();
+    let clippy = checks.find("name = \"clippy\"").unwrap();
+    let format = checks.find("name = \"format\"").unwrap();
+    assert!(clippy < format, "the format row runs after the clippy row");
+    let run = checks[format..]
+        .lines()
+        .find_map(|l| l.strip_prefix("run = \""))
+        .unwrap();
+    assert!(
+        run.contains("format-apply.sh branch") && run.contains("--fix"),
+        "the row applies: {run}"
+    );
+
+    let rig = Rig::new(&[]);
+    let r = armed_clone(&rig);
+    crate_in(&r, true);
+    git(&r, &["update-ref", "refs/heads/base", "HEAD"]);
+    std::fs::write(r.join("c/src/untouched.rs"), UNFORMATTED).unwrap();
+    git(&r, &["add", "-f", "c/src/untouched.rs"]);
+    git(
+        &r,
+        &[
+            "commit",
+            "-q",
+            "--no-verify",
+            "-m",
+            "base: an unformatted file the branch does not touch",
+        ],
+    );
+    git(&r, &["update-ref", "refs/heads/base", "HEAD"]);
+    stage(&r, "c/src/lib.rs", UNFORMATTED);
+    must(rig.git(
+        &r,
+        "op",
+        &["commit", "-q", "--no-verify", "-m", "sp-test: unformatted"],
+    ));
+
+    let mut c = rig.cmd("bash");
+    c.current_dir(&r)
+        .arg(spira().join("format-apply.sh"))
+        .args(["branch", "base", "--fix"]);
+    let out = must(c);
+    assert!(out.contains("c/src/lib.rs"), "{out}");
+    assert_eq!(
+        std::fs::read_to_string(r.join("c/src/lib.rs")).unwrap(),
+        FORMATTED
+    );
+    assert_eq!(
+        std::fs::read_to_string(r.join("c/src/untouched.rs")).unwrap(),
+        UNFORMATTED,
+        "a file the branch did not change is left alone"
+    );
+    assert_eq!(
+        git(&r, &["status", "--porcelain", "-uno"]),
+        "M c/src/lib.rs"
     );
 }

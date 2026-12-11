@@ -1,0 +1,2 @@
+glob = "**/*.rs"
+run = "cargo fmt --all"

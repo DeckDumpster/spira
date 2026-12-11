@@ -8,6 +8,9 @@
 #      that wrote the defect, not at certification
 #   3. branch-guard.sh staged   — refuses dwarf-identity commits on the base branch
 #
+# Before them all, format-apply.sh staged rewrites the staged files into the repository's
+# declared formatter's output (.spira/format.toml); a repository declaring none commits as staged.
+#
 # Armed by `exclude.sh install`, which sets core.hooksPath to this directory. That is why
 # the hook is TRACKED rather than copied into .git/hooks: .git/hooks is not cloned, so a
 # colleague would get the harness with its fences quietly missing. Tracked, it travels; one
@@ -37,12 +40,13 @@ for _d in "$_hook_dir/../../bin" "$_hook_dir/.."; do
 done
 export PATH
 unset _hook_dir _d
-for _t in exclude.sh spira-lint branch-guard.sh; do
+for _t in exclude.sh spira-lint branch-guard.sh format-apply.sh; do
     command -v "$_t" >/dev/null 2>&1 || {
         echo "pre-commit: $_t is not on PATH — the launcher sets PATH to a release; refusing to commit unchecked" >&2
         exit 1
     }
 done
+format-apply.sh staged || exit 1
 exclude.sh staged || exit 1
 # LINT THE TREE BEING COMMITTED, NOT THE WORKING TREE (sp-ipwlic). spira-lint walks
 # `git ls-files` plus untracked files, so run against the work tree it judged every
