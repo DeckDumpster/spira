@@ -1087,9 +1087,18 @@ fn metrics_ready_on_podman_binds_the_trees_config_and_scratch_data_as_before() {
         a.contains(&format!("-v {}:/etc/otelcol/config.yaml:ro", cfg.display())),
         "{a}"
     );
-    for unit in ["victoria-metrics", "victoria-logs", "grafana"] {
+    for (unit, target) in [
+        ("victoria-metrics", ":/storage"),
+        ("victoria-logs", ":/storage"),
+        ("grafana", ":/var/lib/grafana"),
+    ] {
         let a = rig.run_args(unit);
         assert!(!a.iter().any(|x| x == "--tmpfs"), "{unit}: {a:?}");
+        assert!(
+            a.windows(2)
+                .any(|w| w[0] == "-v" && w[1].ends_with(target) && w[1].contains("/data/")),
+            "{unit} lost its scratch data bind: {a:?}"
+        );
     }
     rig.assert_nothing_left();
 }

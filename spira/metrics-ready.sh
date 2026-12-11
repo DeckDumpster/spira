@@ -86,10 +86,11 @@ docker_args() {
                     mkdir -m 700 "$work/config" && cp "${v%%:*}" "$work/config/collector.yaml" && chmod 644 "$work/config/collector.yaml" || return 1
                     v="$work/config/collector.yaml:$rest" ;;
                 *:*) ;;
-                /*) case "$v" in "$work"/data/*) out+=(--tmpfs "$rest"); shift 2; continue ;; esac ;;
+                /*) case "$v" in "$work"/data/*) out+=(--tmpfs "$rest"); shift 2; continue ;; esac; return 1 ;;
             esac
             out+=(-v "$v"); shift 2; continue
         fi
+        case "$1" in --mount|--mount=*|--volume|--volume=*|-v?*) return 1 ;; esac
         out+=("$1"); shift
     done
     args=("${out[@]}")
