@@ -144,7 +144,7 @@ fn listed(carried: &Carry, body: String) -> Decision<Carry> {
 
 #[test_id(t2p8wn8)]
 #[test]
-fn a_wake_asks_for_the_listing_and_arms_the_next_slot_of_the_calendar_inside_its_jitter() {
+fn a_wake_asks_for_the_listing_and_arms_no_time_of_its_own() {
     let d = turn(&Carry::default(), Event::Woke, Ok(&facts(&["sp-a"], &[])));
     let [Effect::Probe(p)] = &d.effects[..] else {
         panic!("{:?}", d.effects)
@@ -154,35 +154,15 @@ fn a_wake_asks_for_the_listing_and_arms_the_next_slot_of_the_calendar_inside_its
         serde_json::from_str::<ObserveIn>(&p.input).unwrap().rows,
         None
     );
-    let slot = config().calendar.next_after(NOW);
-    let wake = d.next_wake_ms.expect("the next slot is armed");
-    assert!((slot..slot + 120_000).contains(&wake), "{wake} for {slot}");
+    assert_eq!(d.next_wake_ms, None);
     assert_eq!(d.carry, Carry::default());
-    let again = turn(&Carry::default(), Event::Woke, Ok(&facts(&[], &[])));
-    assert_eq!(
-        again.next_wake_ms, d.next_wake_ms,
-        "a slot is armed at one time however often"
-    );
 }
 
 #[test_id(th08veb)]
 #[test]
-fn a_calendar_with_no_jitter_fires_on_its_slot_and_one_that_is_not_a_calendar_refuses_the_decider()
-{
-    let exact = Decide::configure(&values("*-*-* *:20:00", "0", "24")).unwrap();
-    let d = turn_with(&exact, &Carry::default(), Event::Woke, Ok(&facts(&[], &[])));
-    assert_eq!(d.next_wake_ms, Some(exact.calendar.next_after(NOW)));
-    for bad in [
-        ("monthly", "0"),
-        ("*-*-* *:20:00", "x"),
-        ("*-*-* *:20:00", "-1"),
-    ] {
-        let why = Decide::configure(&values(bad.0, bad.1, "24")).unwrap_err();
-        assert!(
-            why.contains("SPIRA_RUNTIME_HEL_REAP_TERMINAL"),
-            "{bad:?}: {why}"
-        );
-    }
+fn a_calendar_that_is_not_one_refuses_the_decider() {
+    let why = Decide::configure(&values("monthly", "0", "24")).unwrap_err();
+    assert!(why.contains("SPIRA_RUNTIME_HEL_REAP_TERMINAL"), "{why}");
 }
 
 #[test_id(tmh3fyl)]
@@ -539,9 +519,7 @@ fn a_listing_or_scan_that_failed_or_is_not_one_changes_nothing() {
 
 #[test_id(tc8lcb3)]
 #[test]
-fn the_next_wake_is_the_slot_or_the_soonest_moment_a_kept_entry_stops_being_kept() {
-    let slot = config().calendar.next_after(NOW);
-    let slot = slot..slot + 120_000;
+fn a_scan_arms_the_soonest_scratch_age_deadline_of_an_unheld_row_less_entry_and_nothing_else() {
     let rows: BTreeMap<String, String> = [("live".to_string(), "WORKING".to_string())].into();
     let snap = |entries| Snapshot { entries };
     let ageing = snap(vec![
@@ -556,7 +534,7 @@ fn the_next_wake_is_the_slot_or_the_soonest_moment_a_kept_entry_stops_being_kept
         &[("live", "WORKING")],
         vec![entry("live", None, 0)],
     );
-    assert!(slot.contains(&quiet.next_wake_ms.unwrap()));
+    assert_eq!(quiet.next_wake_ms, None);
     let mut held = entry("h", None, 0);
     held.held = Some("a live holder record".into());
     assert_eq!(
