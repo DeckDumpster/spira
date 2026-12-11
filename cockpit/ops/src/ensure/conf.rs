@@ -11,6 +11,7 @@ pub struct Conf {
     pub release: PathBuf,
     pub toml: String,
     pub run: PathBuf,
+    pub collector: String,
     pub reboot_marker: PathBuf,
     pub projects: PathBuf,
     pub brain: PathBuf,
@@ -63,6 +64,7 @@ impl Conf {
         Ok(Conf {
             release,
             toml,
+            collector: r.get("SPIRA_OTEL_COLLECTOR_ENDPOINT").to_string(),
             reboot_marker: run.join("world.reboot-drain"),
             run,
             projects: PathBuf::from(r.get("SPIRA_TOKEN_PROJECTS")),

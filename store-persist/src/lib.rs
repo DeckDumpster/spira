@@ -29,6 +29,7 @@ pub const KEY_MAX_LAG: &str = "SPIRA_DOLT_PERSIST_MAX_LAG_SECS";
 pub const KEY_COMPACT_PCT: &str = "SPIRA_DOLT_PERSIST_COMPACT_PCT";
 pub const KEY_GC_INTERVAL: &str = "SPIRA_DOLT_PERSIST_GC_INTERVAL_SECS";
 pub const KEY_HISTORY_KEEP: &str = "SPIRA_DOLT_PERSIST_HISTORY_KEEP";
+const KEY_COLLECTOR: &str = "SPIRA_OTEL_COLLECTOR_ENDPOINT";
 pub const KEY_RUN: &str = "SPIRA_RUN";
 pub const KEY_TMP_PRESSURE_PCT: &str = "SPIRA_DOLT_TMP_PRESSURE_PCT";
 pub const KEY_TMP_TTL: &str = "SPIRA_DOLT_TMP_TTL";
@@ -68,6 +69,8 @@ pub struct Config {
     /// Seconds between online collections of the live store by `run`; 0 leaves it to the daily rebuild.
     pub gc_interval_secs: u64,
     pub run: PathBuf,
+    /// The Collector's OTLP/HTTP endpoint; empty sends no operation records.
+    pub collector: String,
     /// Commits `compact` leaves in a database's log, the oldest squashed into one base; 0 keeps all.
     pub history_keep: u64,
     /// Filesystem use, in percent, at or above which `prune_tmp` cuts the largest spill.
@@ -103,6 +106,7 @@ impl Config {
             compact_pct: num(KEY_COMPACT_PCT)?,
             gc_interval_secs: num(KEY_GC_INTERVAL)?,
             run: PathBuf::from(need(KEY_RUN)?),
+            collector: get(KEY_COLLECTOR).unwrap_or_default(),
             history_keep: num(KEY_HISTORY_KEEP)?,
             tmp_pressure_pct: num(KEY_TMP_PRESSURE_PCT)?,
             tmp_ttl_secs: num(KEY_TMP_TTL)?,
@@ -906,13 +910,11 @@ fn squash_history(
     let cost = before
         .zip(spira_otel::cgroup::Mark::own())
         .map(|(b, a)| a.cost_since(&b));
-    if !cfg.run.as_os_str().is_empty() {
-        spira_otel::ops::emit(
-            &cfg.run,
-            "store-persist",
-            &squash_op(db, start, began.elapsed(), rewrite.is_ok(), cost),
-        );
-    }
+    spira_otel::ops::emit(
+        &cfg.collector,
+        "store-persist",
+        &squash_op(db, start, began.elapsed(), rewrite.is_ok(), cost),
+    );
     match rewrite {
         Ok(()) => {
             let now = dolt

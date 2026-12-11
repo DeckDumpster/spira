@@ -395,13 +395,12 @@ pub fn admin_dolt_ship(args: &[String]) -> (i32, String) {
     let cost = before
         .zip(spira_otel::cgroup::Mark::own())
         .map(|(b, a)| a.cost_since(&b));
-    if let (Some(op), Ok(run)) = (
-        ship_op(db, start, began.elapsed(), code, cost),
-        spira_config::process::cfg("SPIRA_RUN"),
-    ) {
-        if !run.is_empty() {
-            spira_otel::ops::emit(Path::new(&run), "spira-lc", &op);
-        }
+    if let Some(op) = ship_op(db, start, began.elapsed(), code, cost) {
+        spira_otel::ops::emit(
+            &spira_config::process::collector_endpoint(),
+            "spira-lc",
+            &op,
+        );
     }
     (code, line)
 }

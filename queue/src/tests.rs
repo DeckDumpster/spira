@@ -2739,6 +2739,8 @@ struct T {
     io: Cap,
     rounds: crate::round_bus::RoundBus,
     refs: spira_pub::refs::RefBus,
+    /// Where the world's round events are sent.
+    collector: spira_otel::fixture::Collector,
 }
 
 const REPO: &str = "repo";
@@ -2838,6 +2840,7 @@ impl T {
             activated: scripts.activated.clone(),
             ..lc
         };
+        let collector = spira_otel::fixture::Collector::start();
         T {
             dir,
             git,
@@ -2852,11 +2855,24 @@ impl T {
                 extra_ms: Default::default(),
                 on_sleep: RefCell::default(),
             },
-            env: FEnv::default(),
+            env: FEnv {
+                resolved: RefCell::new(BTreeMap::from([(
+                    "SPIRA_OTEL_COLLECTOR_ENDPOINT".to_string(),
+                    collector.addr().to_string(),
+                )])),
+                ..FEnv::default()
+            },
             io: Cap::default(),
             rounds: crate::round_bus::RoundBus::off(),
             refs: spira_pub::refs::RefBus::off(),
+            collector,
         }
+    }
+
+    /// Every round event the world has sent, as the fixture Collector received it.
+    fn round_events(&self) -> Vec<spira_otel::fixture::Event> {
+        spira_otel::logs::drain(std::time::Duration::from_secs(30));
+        self.collector.events()
     }
 
     fn run(&self, args: &[&str]) -> i32 {

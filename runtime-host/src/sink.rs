@@ -1,4 +1,4 @@
-//! Wide events as OTLP log records through the collector's file receiver. Nothing here names a field.
+//! Wide events as OTLP log records sent to the collector. Nothing here names a field.
 
 use runtime::{Fields, Value, WideSink};
 use spira_otel::logs::{Attr, LogQueue, LogSink};
@@ -70,7 +70,7 @@ impl OtlpSink {
     /// Each record that carries a measurement also pushes it, from a second queue of `cap` records.
     pub fn with_metrics(sink: LogSink, cap: usize, metrics: MetricsSink, debug: bool) -> OtlpSink {
         // Fed by `pass_on` alone, so this queue's own log sink is never written.
-        let meter = LogSink::new(std::path::PathBuf::new(), "")
+        let meter = LogSink::new("", "")
             .queue_then(cap, move |body, attrs| push_metrics(&metrics, body, attrs));
         OtlpSink {
             meter: Some(meter),
@@ -316,13 +316,13 @@ mod tests {
             rig = rig.with_facts(source);
         }
         rig.tick("t.stream", EventKind::new(TICK, "")).unwrap();
-        let dir = testkit::TempDir::new("sink-routine");
-        let sink = OtlpSink::new(LogSink::new(dir.path(), "rt"), 64, false);
+        let fake = spira_otel::fixture::Collector::start();
+        let sink = OtlpSink::new(LogSink::new(fake.addr(), "rt"), 64, false);
         for fields in rig.wide_records() {
             sink.emit(&fields);
         }
         sink.close();
-        spira_otel::logs::read_all(dir.path(), "rt").len()
+        fake.events().len()
     }
 
     struct Fetching;
@@ -353,17 +353,16 @@ mod tests {
             .unwrap()
             .with_facts(std::sync::Arc::new(Failing));
         rig.tick("t.stream", EventKind::new(TICK, "")).unwrap();
-        let dir = testkit::TempDir::new("sink-facts");
-        let sink = OtlpSink::new(LogSink::new(dir.path(), "rt"), 64, false);
+        let fake = spira_otel::fixture::Collector::start();
+        let sink = OtlpSink::new(LogSink::new(fake.addr(), "rt"), 64, false);
         for fields in rig.wide_records() {
             sink.emit(&fields);
         }
         sink.close();
-        let written = spira_otel::logs::read_all(dir.path(), "rt");
-        let attr = |r: &Vec<(String, serde_json::Value)>, k: &str| {
-            r.iter()
-                .find(|(n, _)| n == k)
-                .and_then(|(_, v)| v["stringValue"].as_str().map(String::from))
+        let written = fake.events();
+        let attr = |r: &spira_otel::fixture::Event, k: &str| match r.attr(k) {
+            Some(Attr::Str(s)) => Some(s.clone()),
+            _ => None,
         };
         let hit: Vec<_> = written
             .iter()

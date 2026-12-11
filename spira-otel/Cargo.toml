@@ -3,6 +3,7 @@ name = "spira-otel"
 license.workspace = true
 version = "1.0.0"
 edition = "2021"
+autotests = false
 description = "spira-otel — one OTLP span per call, pushed to an OpenTelemetry Collector from a bounded queue; OTLP metrics and log records; a VictoriaLogs shipper and reader."
 
 [features]
@@ -20,3 +21,8 @@ serde_json = { version = "1", features = ["preserve_order"] }
 [dev-dependencies]
 spira-test-id = { path = "../spira-test-id" }
 testkit = { path = "../testkit" }
+
+[[test]]
+name = "emit_exit"
+path = "tests/emit_exit.rs"
+required-features = ["integration"]

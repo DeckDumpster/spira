@@ -19,6 +19,7 @@ pub struct Files {
     run: PathBuf,
     repo: String,
     dir: PathBuf,
+    collector: String,
 }
 
 impl Files {
@@ -28,6 +29,7 @@ impl Files {
             run: run.to_path_buf(),
             repo: repo.to_string(),
             dir: run.join("rounds-pace").join(repo),
+            collector: spira_config::process::collector_endpoint(),
         }
     }
     /// Publishing on `bus` instead of the configured broker.
@@ -83,7 +85,7 @@ impl Files {
             let _ = writeln!(f, "{line}");
         }
         spira_otel::rounds::emit(
-            &self.run,
+            &self.collector,
             "batcher",
             kind,
             &self.repo,

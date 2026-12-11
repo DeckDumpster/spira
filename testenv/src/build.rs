@@ -172,16 +172,11 @@ fn build_in(
     let cost = before
         .zip(spira_otel::cgroup::Mark::own())
         .map(|(b, a)| a.cost_since(&b));
-    if let Some(run) = spira_config::process::cfg("SPIRA_RUN")
-        .ok()
-        .filter(|r| !r.is_empty())
-    {
-        spira_otel::ops::emit(
-            Path::new(&run),
-            "testenv",
-            &build_op(worktree, start, t0.elapsed(), built.as_ref().err(), cost),
-        );
-    }
+    spira_otel::ops::emit(
+        &spira_config::process::collector_endpoint(),
+        "testenv",
+        &build_op(worktree, start, t0.elapsed(), built.as_ref().err(), cost),
+    );
     built
 }
 
