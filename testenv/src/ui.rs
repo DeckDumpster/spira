@@ -204,7 +204,7 @@ pub fn main(
     );
     let o = rt.run_once(&req);
     rt.purge(&name);
-    let _ = crate::foreign::remove_run_dir(&scratch);
+    let _ = (rt.tree_remover())(&scratch);
     print!("{}", std::fs::read_to_string(&log).unwrap_or_default());
     o.rc
 }
