@@ -23,9 +23,9 @@ fn gate_rows() -> Option<Vec<Value>> {
     })
 }
 
-/// `ci_max` of `0` disables the deadline; a park is overdue from `ci_max` seconds old, and the
-/// first such time still to come is the answer's [`inputs::DUE`]. A park whose `created_at` cannot be parsed is overdue
-/// regardless, being a data fault and not a timing one.
+/// `ci_max` of `0` disables the deadline; a park whose `created_at` cannot be parsed is overdue
+/// regardless, being a data fault and not a timing one. The first second a watched park turns
+/// overdue is the answer's [`inputs::DUE`].
 fn awaiting_ci_keys(rows: Option<Vec<Value>>, ci_max: i64, now: i64) -> Kv {
     let mut out = Kv::new();
     let Some(rows) = rows else {
@@ -59,11 +59,11 @@ fn awaiting_ci_keys(rows: Option<Vec<Value>>, ci_max: i64, now: i64) -> Kv {
         if n == 0 {
             age = t.map_or_else(|| "?".to_string(), |t| t.to_string());
         }
-        if t.is_none_or(|t| ci_max > 0 && (now - t) >= ci_max) {
+        if t.is_none_or(|t| ci_max > 0 && (now - t) > ci_max) {
             stuck += 1;
         } else {
             watch += 1;
-            if let Some(at) = t.filter(|_| ci_max > 0).map(|t| t + ci_max) {
+            if let Some(at) = t.filter(|_| ci_max > 0).map(|t| t + ci_max + 1) {
                 due = Some(due.map_or(at, |d| d.min(at)));
             }
         }
@@ -126,7 +126,7 @@ mod tests {
             gate("g-over", "2026-01-01T00:00:00Z"),
             gate("g-next", "2026-01-01T00:55:00Z"),
         ];
-        let due = parse_iso8601("2026-01-01T01:05:00Z").unwrap();
+        let due = parse_iso8601("2026-01-01T01:05:01Z").unwrap();
         let kv = awaiting_ci_keys(Some(rows.clone()), 600, now);
         assert_eq!(get(&kv, inputs::DUE), due.to_string());
         let kv = awaiting_ci_keys(Some(rows), 600, due);

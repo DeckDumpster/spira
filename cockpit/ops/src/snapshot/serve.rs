@@ -374,31 +374,48 @@ impl Wakes {
     /// Returns when tier `i` was woken or `deadline` came, neither before `earliest`; a wake that
     /// comes sooner is held until then. No `deadline` waits for a wake alone.
     fn wait_from(&self, i: usize, earliest: Instant, deadline: Option<Instant>) -> bool {
-        let deadline = deadline.map(|d| d.max(earliest));
         let mut p = self.pending.lock().unwrap_or_else(|e| e.into_inner());
         loop {
             let now = Instant::now();
-            if now >= earliest && std::mem::take(&mut p[i]) {
-                return true;
-            }
-            if deadline.is_some_and(|d| now >= d) {
-                return false;
-            }
-            let until = if now < earliest {
-                Some(earliest)
-            } else {
-                deadline
-            };
-            p = match until {
-                Some(t) => {
-                    self.moved
-                        .wait_timeout(p, t - now)
-                        .unwrap_or_else(|e| e.into_inner())
-                        .0
+            match after(now, earliest, deadline, p[i]) {
+                Step::Woken => {
+                    p[i] = false;
+                    return true;
                 }
-                None => self.moved.wait(p).unwrap_or_else(|e| e.into_inner()),
-            };
+                Step::Elapsed => return false,
+                Step::Until(Some(t)) => {
+                    p = self
+                        .moved
+                        .wait_timeout(p, t.saturating_duration_since(now))
+                        .unwrap_or_else(|e| e.into_inner())
+                        .0;
+                }
+                Step::Until(None) => p = self.moved.wait(p).unwrap_or_else(|e| e.into_inner()),
+            }
         }
+    }
+}
+
+/// What a tier's wait does next.
+#[derive(Debug, PartialEq, Eq)]
+enum Step {
+    Woken,
+    Elapsed,
+    Until(Option<Instant>),
+}
+
+/// The next step of a wait at `now` for a tier that is `pending` a wake: nothing ends before
+/// `earliest`, and with no `deadline` only a wake does.
+fn after(now: Instant, earliest: Instant, deadline: Option<Instant>, pending: bool) -> Step {
+    let deadline = deadline.map(|d| d.max(earliest));
+    if now >= earliest && pending {
+        Step::Woken
+    } else if deadline.is_some_and(|d| now >= d) {
+        Step::Elapsed
+    } else if now < earliest {
+        Step::Until(Some(earliest))
+    } else {
+        Step::Until(deadline)
     }
 }
 
@@ -877,6 +894,39 @@ mod tests {
             0,
             "a tier that shows no dwarf is not woken by one"
         );
+    }
+
+    #[test_id(tw5mlay)]
+    #[test]
+    fn a_wake_inside_the_gap_is_held_to_its_end_and_a_deadline_inside_it_is_lifted_to_it() {
+        let t0 = Instant::now();
+        let at = |s: u64| t0 + Duration::from_secs(s);
+        assert_eq!(after(at(1), at(5), None, true), Step::Until(Some(at(5))));
+        assert_eq!(after(at(5), at(5), None, true), Step::Woken);
+        assert_eq!(
+            after(at(2), at(5), Some(at(3)), false),
+            Step::Until(Some(at(5)))
+        );
+        assert_eq!(after(at(5), at(5), Some(at(3)), false), Step::Elapsed);
+        assert_eq!(after(at(9), at(5), None, false), Step::Until(None));
+        assert_eq!(
+            after(at(9), at(5), Some(at(20)), false),
+            Step::Until(Some(at(20)))
+        );
+    }
+
+    #[test_id(tfe83ir)]
+    #[test]
+    fn the_scheduler_marking_a_value_it_took_is_a_file_the_fast_tier_watches_and_the_others_do_not()
+    {
+        let run = testkit::TempDir::new("snapshot-repin-mark");
+        let mark = run.path().join(inputs::REPINNED_FILE);
+        let watched = |spec: &TierSpec| tier_files(spec, run.path()).contains(&mark);
+        assert!(watched(&FAST));
+        assert!(!watched(&SLOW));
+        let before = stamp(&[mark.clone()]);
+        std::fs::write(&mark, "re-pinned K 1 -> 2\n").unwrap();
+        assert_ne!(stamp(&[mark]), before);
     }
 
     #[test_id(t8z8g0m)]
