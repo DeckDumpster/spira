@@ -664,7 +664,7 @@ fn stale_why(manifest_dir: &Path, bin: &Path, name: &str) -> Option<String> {
     }
     // cargo does not relink for a file it left out of the binary (a cfg(test) module, a manifest
     // edit), so only what its dep-info lists can make the binary stale.
-    let (compiled, unknown) = compiled_inputs(&root, bin, name, &crates);
+    let (compiled, unknown, judged_by) = compiled_inputs(&root, bin, name, &crates);
     let head = |changed: SystemTime, file: &Path| {
         format!(
             "binary {name} at {} was built {} and {} changed after it ({})",
@@ -675,16 +675,12 @@ fn stale_why(manifest_dir: &Path, bin: &Path, name: &str) -> Option<String> {
         )
     };
     let provenance = format!(
-        " [the binary is member {package}'s, found under {}, and its dep-info is {}]",
+        " [the binary is member {package}'s, built into the `{}` target dir {}; judged by {judged_by}]",
+        bin.parent()
+            .and_then(Path::file_name)
+            .and_then(OsStr::to_str)
+            .unwrap_or("?"),
         bin.parent().unwrap_or(bin).display(),
-        if bin.with_extension("d").is_file() {
-            bin.with_extension("d").display().to_string()
-        } else {
-            format!(
-                "the deps/ units beside it ({} compiled inputs read)",
-                compiled.len()
-            )
-        }
     );
     if let Some((changed, _, file)) = newer.iter().filter(|(.., f)| compiled.contains(*f)).max() {
         return Some(format!(
@@ -724,13 +720,18 @@ fn compiled_inputs(
     bin: &Path,
     name: &str,
     crates: &[CrateInputs],
-) -> (BTreeSet<PathBuf>, BTreeSet<usize>) {
+) -> (BTreeSet<PathBuf>, BTreeSet<usize>, String) {
     let describes =
         |inputs: &BTreeSet<PathBuf>, i: usize| crates[i].files.iter().any(|f| inputs.contains(f));
     if let Ok(text) = std::fs::read_to_string(bin.with_extension("d")) {
         let inputs = dep_info_inputs(root, &text);
         if (0..crates.len()).any(|i| describes(&inputs, i)) {
-            return (inputs, BTreeSet::new());
+            let by = format!(
+                "{} ({} inputs)",
+                bin.with_extension("d").display(),
+                inputs.len()
+            );
+            return (inputs, BTreeSet::new(), by);
         }
     }
     let deps = DepsDir::read(bin);
@@ -745,7 +746,12 @@ fn compiled_inputs(
             compiled.extend(inputs);
         }
     }
-    (compiled, unknown)
+    let by = format!(
+        "the deps/ units beside it, no usable {} ({} compiled inputs)",
+        bin.with_extension("d").display(),
+        compiled.len()
+    );
+    (compiled, unknown, by)
 }
 
 /// `<profile>/deps` beside a binary.
@@ -1250,9 +1256,8 @@ mod tests {
             ),
             "`cargo build -p me --bins`".to_string(),
             "`testenv --tests ".to_string(),
-            "member me's, found under ".to_string(),
-            t.join("target/debug").display().to_string(),
-            "its dep-info is ".to_string(),
+            "member me's, built into the `debug` target dir ".to_string(),
+            "judged by the deps/ units beside it, no usable ".to_string(),
         ] {
             assert!(why.contains(&needle), "{needle:?} missing from {why}");
         }
@@ -1308,7 +1313,10 @@ mod tests {
         );
         std::fs::write(t.join("target/debug/tool.d"), dep_info).unwrap();
         age(&t.join("dep/src/lib.rs"), 300);
-        assert!(refusal(&t).contains("dep/src/lib.rs"));
+        let why = refusal(&t);
+        assert!(why.contains("dep/src/lib.rs"), "{why}");
+        let judged = format!("judged by {}/target/debug/tool.d (2 inputs)]", t.display());
+        assert!(why.contains(&judged), "{judged:?} missing from {why}");
     }
 
     const BIN_HASH: &str = "0123456789abcdef";
@@ -1405,6 +1413,12 @@ mod tests {
             let why = round_refusal(&t);
             let needle = format!("{} changed after it (1970-01-01T00:05:00Z): rebuild it with `cargo build -p me --bins`", t.join(changed).display());
             assert!(why.contains(&needle), "{needle:?} missing from {why}");
+            assert!(
+                why.contains("built into the `unittest` target dir ")
+                    && why.contains("judged by the deps/ units beside it, no usable ")
+                    && why.contains("(2 compiled inputs)]"),
+                "{why}"
+            );
         }
     }
 
