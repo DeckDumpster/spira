@@ -32,7 +32,6 @@ pub struct Edges {
     pub logs: LogSink,
     pub log_queue: usize,
     pub debug: bool,
-    pub vm_pool: Option<Arc<round_vm::pool::Pool>>,
     /// Where the engine marks the handler call in progress.
     pub marker: Arc<dyn Marker>,
     pub clock: Arc<dyn Clock>,
@@ -102,7 +101,6 @@ pub fn compose(settings: &Settings, edges: Edges) -> Hosted {
         units: Some(edges.units.units()),
         board: Some(board.clone()),
         forge_catchup: Some(catchup.clone()),
-        vm_pool: edges.vm_pool,
         programs: edges.programs,
         ..Effects::default()
     });
@@ -367,7 +365,6 @@ mod tests {
             logs: LogSink::new("", "spira-runtime"),
             log_queue: 8,
             debug: false,
-            vm_pool: None,
             marker: Arc::new(NullMarker),
             clock,
             programs: None,

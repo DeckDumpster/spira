@@ -60,7 +60,7 @@ impl UnitCompletions for Counted {
     fn ended(&self) -> runtime::Result<Vec<(UnitRan, RanOutput)>> {
         let ended = self.0.ended()?;
         if !ended.is_empty() {
-            cockpit_collect::probes::inputs::units_moved();
+            held_inputs::units_moved();
         }
         Ok(ended)
     }

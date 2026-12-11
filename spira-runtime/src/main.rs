@@ -13,7 +13,7 @@ use spira_runtime::compose::{compose, Edges};
 use spira_runtime::Settings;
 use tokio::sync::mpsc;
 
-const USAGE: &str = "usage: spira-runtime serve|check-config|reflect <ids>…";
+const USAGE: &str = "usage: spira-runtime serve|check-config";
 
 /// The OTLP log queue: a full queue drops and counts rather than blocking the loop.
 const LOG_QUEUE: usize = 1024;
@@ -34,17 +34,6 @@ fn check() -> Result<(), String> {
 }
 
 fn main() {
-    if std::env::args().nth(1).as_deref() == Some(sentinel::reflect::VERB) {
-        let ids = sentinel::reflect::ids_of(std::env::args().skip(2));
-        match sentinel::reflect::run(&ids) {
-            Ok(log) => print!("{log}"),
-            Err(e) => {
-                eprintln!("spira-runtime reflect: {e}"); // loop-safe: no event loop exists on this path
-                std::process::exit(1); // loop-safe: same
-            }
-        }
-        return;
-    }
     let verb = std::env::args().nth(1);
     if std::env::args().count() != 2 || !matches!(verb.as_deref(), Some("serve" | "check-config")) {
         eprintln!("{USAGE}");
@@ -137,9 +126,6 @@ async fn serve(
         logs,
         log_queue: LOG_QUEUE,
         debug,
-        vm_pool: round_vm::config::Config::load()
-            .ok()
-            .map(|c| Arc::new(round_vm::cli::pool_for(&c))),
         marker,
         clock: clock.clone(),
         programs: programs

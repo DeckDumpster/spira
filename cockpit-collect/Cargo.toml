@@ -21,8 +21,9 @@ path = "tests/snapshot_topic.rs"
 required-features = ["integration"]
 
 [features]
-integration = ["ports/integration", "bead/integration", "dwarf/integration", "runtime/integration", "spira-config/integration", "spira-store/integration", "spira-otel/integration", "store-view/integration", "strand/integration", "testkit/integration", "tsd/integration", "system-paths/integration", "spira-test-id/integration", "reconciler-engine/integration", "spira-pub/integration", "cockpit-ops/integration", "lifecycle/integration", "spira-desired-state/integration"]
+integration = ["ports/integration", "bead/integration", "dwarf/integration", "runtime/integration", "spira-config/integration", "spira-store/integration", "spira-otel/integration", "store-view/integration", "strand/integration", "testkit/integration", "tsd/integration", "system-paths/integration", "spira-test-id/integration", "reconciler-engine/integration", "spira-pub/integration", "cockpit-ops/integration", "lifecycle/integration", "spira-desired-state/integration", "held-inputs/integration"]
 [dependencies]
+held-inputs = { path = "../held-inputs" }
 dwarf = { path = "../dwarf" }
 lifecycle = { path = "../lifecycle" }
 bead = { path = "../bead" }

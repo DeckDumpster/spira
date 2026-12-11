@@ -23,8 +23,6 @@ pub struct Effects {
     /// The unit manager every `unit.*` effect runs on: `SystemdUnits` on Linux, `ProcessUnits`
     /// elsewhere (chosen in `main.rs`), `ScriptedUnits` in tests.
     pub units: Option<Arc<dyn runtime::units::Units>>,
-    /// The VM pool the cockpit document's VM rows are read from; none reads as an error row.
-    pub vm_pool: Option<Arc<round_vm::pool::Pool>>,
     /// The publisher of `ref/<repo>/<refname>` for the refs this process moves.
     pub refs: spira_pub::refs::RefBus,
     /// The publishers of `pr/<repo>/<n>`, one per task that reads a pull request.
@@ -34,7 +32,7 @@ pub struct Effects {
     pub watch_topics: OnceLock<Option<runtime_host::watch_topics::WatchTopics>>,
     /// The pressure band's publisher, built at the first host section: the band's source lives as
     /// long as this process, whichever program instance runs a turn.
-    pub pressure: OnceLock<Result<watchtower::pressure_topic::Pressure, String>>,
+    pub pressure: OnceLock<Result<pressure_topic::Pressure, String>>,
     /// The publisher of `issue/<repo>/<n>`, built at its first use for the same reason.
     pub issues: OnceLock<Option<runtime_host::resident_topics::ResidentTopics>>,
     /// The source programs the scheduler hosts, which a message to one is sent to.
@@ -45,11 +43,10 @@ impl Effects {
     /// Tells the cockpit's probes that the effect `spec` moved a unit:
     /// a unit verb by the unit it was handed, any other effect of the unit class by its class.
     pub(crate) fn unit_moved(&self, spec: &EffectSpec) {
-        use cockpit_collect::probes::inputs;
         if runtime::units::EFFECTS.contains(&spec.name.as_str()) {
-            inputs::unit_effect(&spec.name);
+            held_inputs::unit_effect(&spec.name);
         } else if self.class(spec) == runtime::pools::EffectClass::Unit {
-            inputs::units_moved();
+            held_inputs::units_moved();
         }
     }
 }
@@ -183,7 +180,7 @@ mod tests {
     #[test_id(tfxwd3m)]
     #[test]
     fn a_unit_verb_or_a_unit_start_a_program_ran_is_told_to_the_cockpits_probes() {
-        use cockpit_collect::probes::inputs::units_count;
+        use held_inputs::units_count;
         let e = Effects {
             programs: Some(Arc::new(Runs)),
             ..Effects::default()

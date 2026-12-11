@@ -213,7 +213,7 @@ impl<S: Pinned, E: 'static> Repin<S, E> {
         let run_dir = &self.base.host().run_dir;
         if !run_dir.as_os_str().is_empty() {
             let marked = std::fs::write(
-                run_dir.join(cockpit_collect::probes::inputs::REPINNED_FILE),
+                run_dir.join(held_inputs::REPINNED_FILE),
                 format!("{}\n", lines.join("\n")),
             );
             if let Err(e) = marked {
@@ -431,9 +431,7 @@ mod tests {
     #[test]
     fn a_value_taken_is_marked_for_the_cockpit_under_the_run_dir_and_one_refused_is_not() {
         let run = testkit::TempDir::new("repin-marker");
-        let marker = run
-            .path()
-            .join(cockpit_collect::probes::inputs::REPINNED_FILE);
+        let marker = run.path().join(held_inputs::REPINNED_FILE);
         let mut engine = engine_at("1");
         for (wanted, marked) in [("0", false), ("2", true)] {
             let repin = Repin::new(

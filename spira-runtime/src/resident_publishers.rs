@@ -71,6 +71,10 @@ impl Effects {
     }
 }
 
+fn say(line: &str) {
+    println!("{}", runtime_host::stamped(&format!("spira: {line}")));
+}
+
 impl Effects {
     /// One pressure pass, published under the scheduler's resident source name: the program that
     /// runs the host section starts for a turn and ends, so it cannot hold the publisher.
@@ -83,17 +87,25 @@ impl Effects {
                     runtime_host::pr_topics::SOURCE
                 )
             })?;
-            let pressure = watchtower::pressure_topic::Pressure::on(
-                publisher,
-                run,
-                &watchtower::host_real::cgroup_root(),
-            );
+            let (pressure, said) =
+                pressure_topic::Pressure::on(publisher, run, &pressure_topic::cgroup_root());
+            if let Some(said) = said {
+                say(&format!("pressure topic — {said}"));
+            }
             pressure.connect();
             Ok(pressure)
         });
         let now = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .map_or(0, |d| d.as_secs());
-        watchtower::host_real::pressure_pass(held.as_ref(), now);
+        let said = pressure_topic::run_pass(
+            held.as_ref(),
+            std::path::Path::new(&pressure_topic::psi_dir()),
+            &spira_config::process::cfg,
+            now,
+        );
+        if let Some(line) = said {
+            say(&line);
+        }
     }
 }
