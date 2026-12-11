@@ -79,10 +79,21 @@ pub struct State {
     pub own_agent: Option<String>,
     /// `persona.<rune>.launch_policy`, resolved; `None` runs the persona's own launch.
     pub launch_policy: Option<spira_config::launch::Policy>,
+    /// The registered executor `persona.<rune>.executor` names, which a persona with no launch
+    /// policy launches on; `None` is `local`.
+    pub persona_executor: Option<crate::executor::Registered>,
+    /// Why this persona's `local` launches cannot run on this machine, for a persona whose other
+    /// launches are registered and so are not refused with it.
+    pub local_refusal: Option<String>,
     /// The launch profile the claimed bead runs on, recorded on its row.
     pub launch: Option<lifecycle::bead::LaunchAssignment>,
     /// The rune's configured Claude config directory, once `main` has found a sign-in in it.
     pub claude_config_dir: Option<PathBuf>,
+    /// Whether this machine's sign-in and agent are checked for the run: a persona with a `local`
+    /// launch, or a sweep.
+    pub controller_checked: bool,
+    /// Whether a failed controller check passes over the `local` candidates and lets the run go on.
+    pub tolerates_local_refusal: bool,
     /// Why each directed claim attempt was turned away, for the refusal the launcher reports.
     pub refused: Vec<String>,
     pub dwarf: String,
@@ -167,6 +178,14 @@ pub const PHASE_REFUSED: i32 = 3;
 struct Launching {
     assignment: lifecycle::bead::LaunchAssignment,
     fresh: bool,
+    registered: bool,
+}
+
+/// What one claim pass has already learned about a launch, so a launch is judged once a pass.
+#[derive(Default)]
+struct Judged {
+    local_open: std::collections::BTreeMap<String, bool>,
+    asked: std::collections::BTreeMap<String, executor::Readiness>,
 }
 
 pub struct Run<'a> {
@@ -770,26 +789,56 @@ impl<'a> Run<'a> {
     // ==== the whole run ================================================================
 
     pub(crate) fn resolve_sign_in(&mut self) -> Result<(), String> {
+        let spec = self.conf.s(spira_config::process::TOML_ENV);
+        self.s.own_agent = spira_config::persona_agent(&spec, self.f())?;
+        self.s.launch_policy = conf::persona_launch_policy(self.f(), &spec)?;
+        self.s.persona_executor = executor::resolve(self.f(), &spec)?;
+        let (any_local, any_registered) = self.launch_kinds();
+        let sweep = matches!(self.mode, Mode::Sweep { .. });
+        self.s.controller_checked = sweep || any_local;
+        self.s.tolerates_local_refusal = any_registered && !sweep;
+        if !self.s.controller_checked {
+            return Ok(());
+        }
         let signed = restrict::sign_in_checked(
             self.f(),
-            &self.conf.s("SPIRA_TOML"),
+            &spec,
             self.run_dir(),
             &self.conf.capacity_pause(),
             self.now(),
-        )
-        .map_err(|e| {
-            self.record_refusal(e.refusal.as_ref());
-            e.text
-        })?;
+        );
+        let signed = match signed {
+            Ok(s) => s,
+            Err(e) if self.s.tolerates_local_refusal => {
+                self.s.local_refusal = Some(e.text);
+                return Ok(());
+            }
+            Err(e) => {
+                self.record_refusal(e.refusal.as_ref());
+                return Err(e.text);
+            }
+        };
         if let Some(line) = signed.as_ref().and_then(|s| s.pick_line.as_deref()) {
             self.log(line);
         }
         self.s.claude_config_dir = signed.map(|s| s.dir);
-        self.s.own_agent =
-            spira_config::persona_agent(&self.conf.s(spira_config::process::TOML_ENV), self.f())?;
-        self.s.launch_policy =
-            conf::persona_launch_policy(self.f(), &self.conf.s(spira_config::process::TOML_ENV))?;
         Ok(())
+    }
+
+    /// Whether any launch this persona can be given runs on `local`, and whether any runs on a
+    /// registered executor.
+    fn launch_kinds(&self) -> (bool, bool) {
+        let local = |name: &str| name == spira_config::LOCAL_EXECUTOR;
+        match &self.s.launch_policy {
+            Some(p) => (
+                p.profiles.values().any(|p| local(&p.executor)),
+                p.profiles.values().any(|p| !local(&p.executor)),
+            ),
+            None => (
+                self.s.persona_executor.is_none(),
+                self.s.persona_executor.is_some(),
+            ),
+        }
     }
 
     /// Leaves the typed record of a refusal that stands until its input changes; `true` when no
@@ -824,6 +873,23 @@ impl<'a> Run<'a> {
         })
     }
 
+    /// The controller's agent check, for a run that launches on it. A persona that also launches
+    /// on registered executors is not refused: its `local` candidates are passed over instead.
+    pub(crate) fn check_controller_agent(&mut self) -> Result<(), String> {
+        if self.mode == Mode::DryRun || !self.s.controller_checked {
+            return Ok(());
+        }
+        let Some(r) = self.agent_refusal() else {
+            return Ok(());
+        };
+        if self.s.tolerates_local_refusal {
+            self.s.local_refusal.get_or_insert(r.text);
+            return Ok(());
+        }
+        self.record_refusal(Some(&r));
+        Err(r.text)
+    }
+
     pub fn main(&mut self) -> i32 {
         if let Err(lines) = conf::fenced(
             self.f(),
@@ -843,12 +909,9 @@ impl<'a> Run<'a> {
             self.die_line(&why);
             return 1;
         }
-        if self.mode != Mode::DryRun {
-            if let Some(r) = self.agent_refusal() {
-                self.record_refusal(Some(&r));
-                self.die_line(&r.text);
-                return 1;
-            }
+        if let Err(text) = self.check_controller_agent() {
+            self.die_line(&text);
+            return 1;
         }
         self.ledger.trim();
         self.ledger.born(self.now(), self.f(), self.pid);
@@ -974,7 +1037,7 @@ impl<'a> Run<'a> {
 
     /// The account out of capacity (or its pause file unreadable): nothing could run, so no claim.
     fn capacity_decline(&mut self) -> Option<i32> {
-        if self.s.launch_policy.is_some() {
+        if self.s.launch_policy.is_some() || self.s.persona_executor.is_some() {
             return None;
         }
         match self.capacity_check().state {
@@ -1100,7 +1163,7 @@ impl<'a> Run<'a> {
         };
         let mut stacks = std::collections::BTreeMap::new();
         let mut assigned = std::collections::BTreeMap::new();
-        let mut probed = std::collections::BTreeMap::new();
+        let mut judged = Judged::default();
         let mut stack_refusals = Vec::new();
         let (won, logs, unreachable) = claim::lc_claim_loop(
             ids,
@@ -1119,7 +1182,7 @@ impl<'a> Run<'a> {
                 let exec = self.d.exec;
                 let sleep = self.d.sleep;
                 claim::unless_taken(directed, exec, id, tries, delay, sleep, || {
-                    let launch = match self.launch_for(id, who, &mut probed) {
+                    let launch = match self.launch_for(id, who, &mut judged) {
                         Ok(l) => l,
                         Err(reason) => {
                             return claim::Attempt {
@@ -1147,6 +1210,9 @@ impl<'a> Run<'a> {
                             reason: reason.to_string(),
                         };
                     }
+                    let registered = launch
+                        .as_ref()
+                        .map_or(self.s.persona_executor.is_some(), |l| l.registered);
                     let mut claim_args = s(&[
                         id,
                         &holder,
@@ -1160,6 +1226,7 @@ impl<'a> Run<'a> {
                             .s
                             .claude_config_dir
                             .as_deref()
+                            .filter(|_| !registered)
                             .map(|d| d.display().to_string())
                             .unwrap_or_default(),
                     ]);
@@ -1223,6 +1290,9 @@ impl<'a> Run<'a> {
         };
         self.s.stack = stacks.remove(&id).unwrap_or_default();
         if let Some(l) = assigned.remove(&id) {
+            if l.executor != spira_config::LOCAL_EXECUTOR {
+                self.s.claude_config_dir = None;
+            }
             self.s.own_agent = Some(l.agent.clone());
             self.s.launch = Some(l);
         }
@@ -1272,17 +1342,28 @@ impl<'a> Run<'a> {
         }
     }
 
-    /// What a profiled persona's claim of `id` runs on: the profile its row records, else the one
-    /// the policy assigns it now. `Ok(None)`: the persona has no policy. `Err`: the candidate is
-    /// passed over, with the line saying why — its profile is out of capacity or unreadable, its
-    /// row cannot be read, or its recorded executor is no longer registered.
+    /// What a claim of `id` runs on, judged where it runs. A profiled persona's claim runs on the
+    /// profile its row records, else the one the policy assigns it now; `Ok(None)` is a persona
+    /// with no policy. `Err`: the candidate is passed over or left unclaimed, with the line saying
+    /// why — its executor reports it unavailable or cannot answer, its profile is out of capacity,
+    /// its row cannot be read, or its recorded executor is no longer registered.
     fn launch_for(
         &self,
         id: &str,
         who: &str,
-        probed: &mut std::collections::BTreeMap<String, bool>,
+        judged: &mut Judged,
     ) -> Result<Option<Launching>, String> {
         let Some(policy) = &self.s.launch_policy else {
+            let Some(exec) = &self.s.persona_executor else {
+                return Ok(None);
+            };
+            let agent = self
+                .s
+                .own_agent
+                .clone()
+                .unwrap_or_else(|| self.conf.agent());
+            let model = self.session_model()?;
+            self.ready_on(exec, id, None, &agent, &model, judged)?;
             return Ok(None);
         };
         let tries = self.conf.i("SPIRA_CLAIM_RETRIES").max(1) as u32;
@@ -1296,12 +1377,33 @@ impl<'a> Run<'a> {
         };
         let spec = self.conf.s(spira_config::process::TOML_ENV);
         let what = format!("{id}'s profile {}", assignment.profile);
-        executor::resolve_named(&spec, &what, &assignment.executor).map_err(|e| {
+        let exec = executor::resolve_named(&spec, &what, &assignment.executor).map_err(|e| {
             format!(
                 "{id} is assigned profile {} on executor {:?}, which cannot be resolved ({e}) — not claimed",
                 assignment.profile, assignment.executor
             )
         })?;
+        if let Some(exec) = &exec {
+            self.ready_on(
+                exec,
+                id,
+                Some(&assignment.profile),
+                &assignment.agent,
+                &assignment.model,
+                judged,
+            )?;
+            return Ok(Some(Launching {
+                assignment,
+                fresh,
+                registered: true,
+            }));
+        }
+        if let Some(why) = &self.s.local_refusal {
+            return Err(format!(
+                "{id} is assigned local profile {} — passed over: {why}",
+                assignment.profile
+            ));
+        }
         if assignment.agent.contains('/')
             && !spira_config::start_refusal::agent_present(&assignment.agent)
         {
@@ -1310,7 +1412,8 @@ impl<'a> Run<'a> {
                 assignment.profile, assignment.agent
             ));
         }
-        let open = *probed
+        let open = *judged
+            .local_open
             .entry(assignment.profile.clone())
             .or_insert_with(|| self.profile_open(&assignment, who));
         if !open {
@@ -1319,7 +1422,66 @@ impl<'a> Run<'a> {
                 assignment.profile
             ));
         }
-        Ok(Some(Launching { assignment, fresh }))
+        Ok(Some(Launching {
+            assignment,
+            fresh,
+            registered: false,
+        }))
+    }
+
+    /// Asks `exec`'s adapter, once a claim pass per launch, whether the launch can run there.
+    /// `Ok` is open; the `Err` is the line for the candidate.
+    fn ready_on(
+        &self,
+        exec: &executor::Registered,
+        id: &str,
+        profile: Option<&str>,
+        agent: &str,
+        model: &str,
+        judged: &mut Judged,
+    ) -> Result<(), String> {
+        let key = format!("{}\0{}", exec.name, profile.unwrap_or_default());
+        let answer = judged
+            .asked
+            .entry(key)
+            .or_insert_with(|| self.ask_ready(exec, profile, agent, model))
+            .clone();
+        let on = match profile {
+            Some(p) => format!("profile {p} on executor {}", exec.name),
+            None => format!("executor {}", exec.name),
+        };
+        match answer {
+            executor::Readiness::Open => Ok(()),
+            executor::Readiness::Unavailable(why) => Err(format!(
+                "{id} is assigned {on}, which reports it unavailable: {why} — passed over"
+            )),
+            executor::Readiness::Unreadable(why) => {
+                Err(format!("{id} is assigned {on}: {why} — not claimed"))
+            }
+        }
+    }
+
+    fn ask_ready(
+        &self,
+        exec: &executor::Registered,
+        profile: Option<&str>,
+        agent: &str,
+        model: &str,
+    ) -> executor::Readiness {
+        let request = executor::ready_request_path(self.run_dir(), self.f(), profile, &exec.name);
+        let path = self.d.env.child().get("PATH").cloned().unwrap_or_default();
+        exec.ask_ready(
+            self.d.exec,
+            &request,
+            &path,
+            self.conf.capacity_probe_timeout(),
+            &executor::ReadyRequest {
+                persona: self.f(),
+                profile,
+                agent,
+                model,
+            },
+        )
     }
 
     /// Whether the launch profile's own account may be called now; a pause that cannot be read is not open.
@@ -2553,8 +2715,16 @@ impl<'a> Run<'a> {
     }
 
     /// The program this rune's sessions run: its own `agent`, which must exist and is never
-    /// replaced, else `SPIRA_AGENT`.
+    /// replaced, else `SPIRA_AGENT`. On a registered executor it is the name as configured: the
+    /// worker resolves it.
     pub(crate) fn agent_bin(&self) -> Result<String, String> {
+        if self.s.executor.is_some() {
+            return Ok(self
+                .s
+                .own_agent
+                .clone()
+                .unwrap_or_else(|| self.conf.agent()));
+        }
         let path = self.d.env.child().get("PATH").cloned().unwrap_or_default();
         if let Some(own) = &self.s.own_agent {
             return conf::resolve_own_agent(self.f(), own, &path);
