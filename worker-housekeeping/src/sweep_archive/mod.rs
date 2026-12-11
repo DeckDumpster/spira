@@ -130,3 +130,23 @@ fn push_written(endpoint: Option<&str>) {
         );
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test_id(tvh2264)]
+    #[test]
+    fn a_configured_transcript_directory_that_is_missing_refuses_the_observe_naming_the_key() {
+        let root = testkit::TempDir::new("sweep-archive-missing");
+        let paths = archive::Paths {
+            archive: root.path().join("archive"),
+            projects: root.path().join("absent"),
+            default_projects: root.path().join("default"),
+            extra: vec![],
+            worktree_root: root.path().join("worktree"),
+        };
+        let refused = observe(&paths).unwrap_err();
+        assert!(refused.contains("SPIRA_TOKEN_PROJECTS"), "{refused}");
+    }
+}

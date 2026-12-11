@@ -10,6 +10,7 @@ pub const NAME: &str = "roundvm.section";
 pub const OBSERVE: &str = "roundvm.section.observe";
 pub const PUBLISH: &str = "roundvm.section.publish";
 
+pub const STATE_DIR_KEY: &str = "SPIRA_ROUND_VM_STATE_DIR";
 pub const SECTION_KEY: &str = "VmPool/pool";
 pub const OBSERVE_DEADLINE_MS: u64 = 10_000;
 pub const PUBLISH_DEADLINE_MS: u64 = 30_000;
@@ -58,14 +59,20 @@ impl Decider for Decide {
     const ROWS: &'static [decider::Row] = &[decider::Row::Field("published")];
     const WATCHES: &'static [Watch] = &[
         Watch::File(Root::Run, "tsd/cert-pass.jsonl"),
-        Watch::File(Root::Run, "round-vm/pool.json"),
+        Watch::PathOrBelow {
+            key: STATE_DIR_KEY,
+            root: Root::Run,
+            under: "round-vm",
+            below: &["pool.json"],
+        },
     ];
 
     fn min_gap_ms(_: &()) -> u64 {
         CADENCE_MS
     }
 
-    fn configure(_: &Values) -> Result<(), String> {
+    fn configure(values: &Values) -> Result<(), String> {
+        values.get(STATE_DIR_KEY)?;
         Ok(())
     }
 

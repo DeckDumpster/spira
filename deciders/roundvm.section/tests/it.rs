@@ -4,7 +4,7 @@
 
 use std::sync::Arc;
 
-use deciders::roundvm_section::{Decide, Reading, NAME, OBSERVE, PUBLISH};
+use deciders::roundvm_section::{Decide, Reading, NAME, OBSERVE, PUBLISH, STATE_DIR_KEY};
 use runtime::journal::{Journal, StateRow, Turn};
 use runtime::taskrig::TaskRig;
 
@@ -12,6 +12,10 @@ use super::{declared_wake, registered, rig_of, Given, Pins};
 
 const DECLARATION: &str = include_str!("../task.toml");
 const ROW: &str = include_str!("../row.toml");
+
+fn set() -> Vec<(&'static str, &'static str)> {
+    vec![(STATE_DIR_KEY, "")]
+}
 
 fn reading(passes: u64) -> Reading {
     Reading {
@@ -25,7 +29,7 @@ fn reading(passes: u64) -> Reading {
 
 /// The row over a program that reads `reading` and publishes whatever it reads.
 fn rig() -> (TaskRig, String, runtime::event::EventKind) {
-    let (declared, reg) = registered::<Decide>(DECLARATION, ROW, &[]);
+    let (declared, reg) = registered::<Decide>(DECLARATION, ROW, &set());
     let (rig, stream, tick) = rig_of(&declared, reg, Arc::new(Given::default()));
     let rig = rig
         .double(OBSERVE, |_| Ok(serde_json::to_string(&reading(4)).unwrap()))
@@ -43,11 +47,12 @@ fn asked(rig: &TaskRig) -> Vec<(String, String, bool)> {
 #[test_id(tuju8ou)]
 #[test]
 fn the_directory_alone_declares_the_stream_what_it_reads_its_two_requests_and_the_pool_of_the_publish() {
-    let (declared, _) = registered::<Decide>(DECLARATION, ROW, &[]);
+    let (declared, _) = registered::<Decide>(DECLARATION, ROW, &set());
     assert_eq!(declared.name, NAME);
     assert_eq!(declared.stream.as_deref(), Some("task.roundvm.section"));
     assert_eq!(declared.reads, ["telemetry/sections/"]);
     assert_eq!(declared.effects, [OBSERVE, PUBLISH]);
+    assert_eq!(declared.keys, [STATE_DIR_KEY]);
     assert_eq!(declared.pools.get(PUBLISH), Some(&task_declaration::Pool::Store));
     assert_eq!(declared.pools.get(OBSERVE), None, "the observe runs in the host pool");
     assert_eq!(declared.period, None, "a task runs on a cause, not on a period");
@@ -58,14 +63,18 @@ fn the_directory_alone_declares_the_stream_what_it_reads_its_two_requests_and_th
 #[test]
 fn the_row_wakes_on_the_pass_family_and_the_pools_state_file_at_least_five_minutes_apart() {
     let run = testkit::TempDir::new("roundvm-section-wake");
-    let (declared, _) = registered::<Decide>(DECLARATION, ROW, &[]);
-    let wake = declared_wake::<Decide>(&declared, &Pins::of(&[], run.path()));
+    let (declared, _) = registered::<Decide>(DECLARATION, ROW, &set());
+    let wake = declared_wake::<Decide>(&declared, &Pins::of(&[(STATE_DIR_KEY, "")], run.path()));
     assert_eq!(
         wake.files,
         [run.path().join("tsd/cert-pass.jsonl"), run.path().join("round-vm/pool.json")]
     );
     assert_eq!(wake.min_gap_ms, 300_000);
     assert!(wake.reads.is_empty(), "the telemetry sections are looked at, never woken on");
+    let far = testkit::TempDir::new("roundvm-section-far");
+    let far_dir = far.path().display().to_string();
+    let named = declared_wake::<Decide>(&declared, &Pins::of(&[(STATE_DIR_KEY, &far_dir)], run.path()));
+    assert_eq!(named.files, [run.path().join("tsd/cert-pass.jsonl"), far.path().join("pool.json")]);
 }
 
 #[test_id(tydjvt9)]
@@ -100,7 +109,7 @@ fn the_reading_the_earlier_release_journaled_is_resumed_so_an_unchanged_reading_
             ..Turn::default()
         })
         .expect("the carry is stored");
-    let (declared, reg) = registered::<Decide>(DECLARATION, ROW, &[]);
+    let (declared, reg) = registered::<Decide>(DECLARATION, ROW, &set());
     let _ = declared;
     resumed.reopen(reg).expect("the runtime restarts");
     resumed.tick(&stream, tick).expect("the tick runs");

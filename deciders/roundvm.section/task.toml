@@ -2,3 +2,4 @@ name = "roundvm.section"
 mode = "act"
 reads = ["telemetry/sections/"]
 effects = ["roundvm.section.observe", "roundvm.section.publish"]
+keys = ["SPIRA_ROUND_VM_STATE_DIR"]
