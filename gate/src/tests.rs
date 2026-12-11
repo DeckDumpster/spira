@@ -3593,7 +3593,7 @@ fn a_unit_gate_on_a_decider_path_still_tests_the_simulation() {
 
 #[test_id(t4jq2iu)]
 #[test]
-fn a_unit_gate_on_a_decider_path_runs_the_read_check_and_fails_when_it_is_red() {
+fn a_unit_gate_on_a_decider_path_tests_the_runtime_that_holds_the_read_check_and_fails_when_it_is_red() {
     let f = unit_fake(&["deciders/hold/src/lib.rs"]);
     f.put_var("SPIRA_GATE_UNIT_MAX_CRATES", "1");
     let meta = metadata_json(&[
@@ -3613,7 +3613,7 @@ fn a_unit_gate_on_a_decider_path_runs_the_read_check_and_fails_when_it_is_red() 
     );
     assert_eq!(f.run(), FAIL, "{}", f.stderr());
     assert!(
-        f.cmds.borrow().iter().any(|c| c.contains("-p spira-runtime -p spira-sim")),
+        f.cmds.borrow().iter().any(|c| c.contains("nextest") && c.contains("-p spira-runtime") && c.contains("-p spira-sim")),
         "{:?}",
         f.cmds.borrow()
     );

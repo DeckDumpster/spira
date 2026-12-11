@@ -1495,7 +1495,6 @@ mod tests {
             for path in ["deciders/hold/src/lib.rs", "tasks-watch/src/lib.rs"] {
                 let Composition::Unit {
                     crates,
-                    targets,
                     test_bins,
                     read_check,
                     ..
@@ -1505,15 +1504,19 @@ mod tests {
                 };
                 assert!(crates.contains(&"spira-runtime".to_string()), "{crates:?}");
                 assert!(!read_check, "the runtime's own tests already run it");
-                let [build, _] = unit_commands_with(
+                let [build, test] = unit_commands_with(
                     &crates,
                     &test_bins,
-                    targets,
+                    Targets {
+                        lib: true,
+                        ..Targets::default()
+                    },
                     read_check,
                     4,
                     &Default::default(),
                 );
                 assert!(build.1.contains("-p spira-runtime"), "{path}: {}", build.1);
+                assert!(test.1.contains("spira-runtime"), "{path}: {}", test.1);
             }
         }
     }
@@ -2033,7 +2036,6 @@ mod tests {
         assert!(fences_only(GateMode::Fences, &Forces::default()));
         let all = Forces {
             gate_all: true,
-            ..Forces::default()
         };
         assert!(!fences_only(GateMode::Fences, &all));
         assert_eq!(
@@ -2125,7 +2127,6 @@ mod tests {
         let rs = ch(&["gate/src/x.rs"]);
         let f = Forces {
             gate_all: true,
-            ..Forces::default()
         };
         assert_eq!(
             compose(GateMode::Unit, &f, &rs, Ok(&w)).label(),

@@ -1418,7 +1418,6 @@ impl<'w, W: World> Trial<'w, W> {
                 mode,
                 &Forces {
                     gate_all: ctx.var("SPIRA_GATE_ALL") == "1",
-                    ..Forces::default()
                 },
             );
         let (cmd, tree_def) = match (fences_only, tree_def) {
