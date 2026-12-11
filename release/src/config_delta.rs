@@ -643,8 +643,8 @@ pub fn complete(
 
 /// The tasks the release at `rel` declares; `None` for a tree that declares none.
 fn declared_tasks(rel: &Path) -> Result<Option<Vec<String>>, String> {
-    let found = task_declaration::scan(rel)?;
-    Ok((!found.is_empty()).then(|| found.into_iter().map(|d| d.name).collect()))
+    let found = task_declaration::declared_names(rel)?;
+    Ok((!found.is_empty()).then_some(found))
 }
 
 /// The called personas `home` ships; empty when it has no runes to read.

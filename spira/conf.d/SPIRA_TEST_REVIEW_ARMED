@@ -1,0 +1,6 @@
+TYPE=bool
+GROUP=gate
+DOC=SPIRA_TEST_REVIEW_ARMED — 1 starts the test code reviewer's session beside the gate run of a submitted tip that adds or changes a test, and joins its send-backs to the gate's verdict; 0 starts none and certification is the gate's alone.
+DEFAULT<<'SPIRA_CONF_DEFAULT_EOF'
+    : "${SPIRA_TEST_REVIEW_ARMED:=0}"
+SPIRA_CONF_DEFAULT_EOF

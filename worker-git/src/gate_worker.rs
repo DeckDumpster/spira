@@ -206,7 +206,12 @@ pub fn claim(p: &Ports, input: &str) -> Result<String, String> {
     let sj = slot_job(input, CLAIM)?;
     queue(p)
         .claim_job(sj.slot, &sj.job.repo, &sj.job.branch, &sj.job.tip)
-        .map(|_| format!("slot {} claimed {}", sj.slot, sj.job.key()))
+        .map(|_| {
+            if let Err(e) = landing_pass::review::start(&sj.job.repo, &sj.job.bead, &sj.job.tip) {
+                eprintln!("{CLAIM}: no test review for {}: {e}", sj.job.key());
+            }
+            format!("slot {} claimed {}", sj.slot, sj.job.key())
+        })
         .ok_or_else(|| format!("{CLAIM}: {} is no longer queued — refused", sj.job.key()))
 }
 

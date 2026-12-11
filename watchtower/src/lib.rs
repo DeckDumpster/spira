@@ -20,8 +20,6 @@ pub mod lapsed;
 pub mod lc;
 pub mod lock_holders;
 pub mod log;
-pub mod pressure_topic;
 pub mod process;
-pub mod psi;
 pub mod seams;
 pub mod sweep;

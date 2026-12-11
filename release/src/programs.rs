@@ -29,6 +29,13 @@ pub const LIMITS: Limits = Limits {
     exit: Duration::from_secs(5),
 };
 
+/// For a test that expects every program to answer and exit: past these a program is hung, and the
+/// check reports and reaps it well inside the integration harness's own deadline.
+pub const HUNG: Limits = Limits {
+    answer: Duration::from_secs(30),
+    exit: Duration::from_secs(30),
+};
+
 /// A problem per program of release `rel` that does not start, answer or exit. `env` overrides the
 /// caller's own, as pre-activate's does. A release with no declarations has none to check;
 /// one whose declarations cannot be read is refused.

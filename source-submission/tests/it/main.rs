@@ -141,11 +141,8 @@ fn the_release_check_of_the_same_configuration_passes_and_the_serving_listener_k
     let first = client(rig.port(), "hunter2", MAIL_ID);
     assert!(first.contains("250 2.0.0 queued"), "{first}");
     let release = rig.release_of_the_binary();
-    let problems = release::programs::problems(
-        release.path(),
-        &rig.program_env(),
-        release::programs::LIMITS,
-    );
+    let problems =
+        release::programs::problems(release.path(), &rig.program_env(), release::programs::HUNG);
     assert_eq!(problems, Vec::<String>::new());
     let after = client(rig.port(), "hunter2", "<after-check@spira>");
     assert!(after.contains("250 2.0.0 queued"), "{after}");

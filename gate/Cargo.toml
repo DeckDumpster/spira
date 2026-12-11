@@ -44,3 +44,8 @@ testkit = { path = "../testkit" }
 name = "it"
 path = "tests/it/main.rs"
 required-features = ["integration"]
+
+[[test]]
+name = "test_review_submit"
+path = "tests/test_review_submit.rs"
+required-features = ["integration"]

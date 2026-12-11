@@ -15,6 +15,11 @@ name = "world"
 path = "src/bin/world.rs"
 
 [[bin]]
+name = "bias"
+path = "src/bin/bias.rs"
+test = false
+
+[[bin]]
 name = "dwarves"
 path = "src/bin/dwarves.rs"
 test = false

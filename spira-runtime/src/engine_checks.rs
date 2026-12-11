@@ -8,7 +8,7 @@ impl runtime_watchers::checks::wake_audit::HostBinding for Effects {
     fn task_reads_undeclared(&self) -> Result<String, String> {
         runtime_watchers::checks::wake_audit::task_reads_undeclared(
             &self.world.lc_socket,
-            crate::groups::all(),
+            crate::tasks::all(),
         )
     }
 }

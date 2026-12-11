@@ -25,7 +25,24 @@ fn serve() -> Result<(), String> {
         .map_err(|e| e.to_string())
 }
 
+fn reflect() -> i32 {
+    let ids = sentinel::reflect::ids_of(std::env::args().skip(2));
+    match sentinel::reflect::run(&ids) {
+        Ok(log) => {
+            print!("{log}");
+            0
+        }
+        Err(e) => {
+            eprintln!("worker-host reflect: {e}"); // loop-safe: no event loop here
+            1
+        }
+    }
+}
+
 fn main() {
+    if std::env::args().nth(1).as_deref() == Some(sentinel::reflect::VERB) {
+        std::process::exit(reflect()); // loop-safe: no event loop here
+    }
     let run = spira_otel::metrics::Run::begin(
         spira_config::process::cfg("SPIRA_METRICS_ENDPOINT")
             .ok()

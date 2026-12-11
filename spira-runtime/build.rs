@@ -1,8 +1,6 @@
 //! Generates the scheduler's task table from the `task.toml` files under the workspace: the
-//! declared tasks, and the groups and effect classes of the rows they name. No task and no crate
-//! is listed here.
+//! declared tasks, and the rows and effect classes composed from them. No task is listed here.
 
-use std::collections::BTreeSet;
 use std::fmt::Write;
 use std::path::PathBuf;
 
@@ -16,19 +14,9 @@ fn main() {
             println!("cargo:rerun-if-changed={}", entry.path().display());
         }
     }
-    let declared =
-        task_declaration::scan(&root).unwrap_or_else(|e| panic!("task declarations: {e}"));
-    let deciders: Vec<&task_declaration::Declaration> =
-        declared.iter().filter(|d| d.is_decider()).collect();
-    for d in &deciders {
-        if !d.path.starts_with(task_declaration::DECIDERS_DIR) || d.directory().is_none() {
-            panic!(
-                "{}: a task that names no group is a decider and lives in a directory under {}/",
-                d.path.display(),
-                task_declaration::DECIDERS_DIR
-            );
-        }
-    }
+    let declared = task_declaration::scan_workspace(&root)
+        .unwrap_or_else(|e| panic!("task declarations: {e}"));
+    let deciders: Vec<&task_declaration::Declaration> = declared.iter().collect();
 
     let mut out = String::new();
     out.push_str("pub static DECLARED: &[runtime_host::modes::Declared] = &[\n");
@@ -54,32 +42,6 @@ fn main() {
     }
     out.push_str("];\n\n");
 
-    let groups: BTreeSet<&str> = declared.iter().filter_map(|d| d.group_type()).collect();
-    let rows: BTreeSet<(&str, &str)> = declared.iter().filter_map(|d| d.row_parts()).collect();
-    out.push_str("pub static GROUPS: &[&[Task]] = &[\n");
-    for g in &groups {
-        writeln!(out, "    {g}::<Settings, Effects>::TASKS,").unwrap();
-    }
-    for (c, m) in &rows {
-        writeln!(out, "    &[{c}::{m}::Row::<Settings, Effects>::TASK],").unwrap();
-    }
-    out.push_str("    DeciderRows::<Settings, Effects>::TASKS,\n");
-    out.push_str(
-        "];\n\npub static GROUP_CLASSES: &[&[(&str, runtime::pools::EffectClass)]] = &[\n",
-    );
-    let crates: BTreeSet<&str> = groups
-        .iter()
-        .map(|g| g.split("::").next().unwrap())
-        .collect();
-    for c in crates {
-        writeln!(out, "    {c}::CLASSES,").unwrap();
-    }
-    out.push_str("    DECIDER_CLASSES,\n");
-    for (c, m) in &rows {
-        writeln!(out, "    {c}::{m}::CLASSES,").unwrap();
-    }
-    out.push_str("];\n");
-
     out.push_str(
         &task_declaration::rows_source("deciders", &deciders).unwrap_or_else(|e| panic!("{e}")),
     );
@@ -99,39 +61,4 @@ fn main() {
         .push_str(&task_declaration::rows_source("self", &fixed).unwrap_or_else(|e| panic!("{e}")));
     std::fs::write(out_dir.join("fixture_deciders.rs"), fixture)
         .expect("the generated fixture rows");
-    task_hosts(&root, &declared);
-}
-
-/// The host bindings a declared task keeps beside its row (`host.rs` over `Effects`,
-/// `settings.rs` over `Settings`), compiled as modules of `hosts` so no file of this crate names a
-/// task.
-fn task_hosts(root: &std::path::Path, declared: &[task_declaration::Declaration]) {
-    let mut out = String::new();
-    for d in declared {
-        let Some(dir) = d.path.parent() else { continue };
-        for file in ["host", "settings"] {
-            let path = root.join(dir).join(format!("{file}.rs"));
-            if path.is_file() {
-                let krate = dir
-                    .components()
-                    .next()
-                    .unwrap()
-                    .as_os_str()
-                    .to_string_lossy();
-                let name = task_declaration::module_ident(&format!(
-                    "{krate}_{}_{file}",
-                    d.directory().unwrap()
-                ));
-                let path = std::fs::canonicalize(&path).expect("a task file");
-                writeln!(
-                    out,
-                    "#[path = {:?}]\nmod {name};",
-                    path.display().to_string()
-                )
-                .unwrap();
-            }
-        }
-    }
-    let dest = PathBuf::from(std::env::var("OUT_DIR").unwrap()).join("task_hosts.rs");
-    std::fs::write(dest, out).expect("the generated host bindings");
 }

@@ -59,16 +59,6 @@ pub fn current_activation_in(releases: &[release::machine::Release]) -> Option<A
     activation_window_in(releases, now, bound)
 }
 
-/// The line the transitions log keeps for an unreadable store held stopped by a live maintenance.
-pub fn maintenance_wait(m: &spira_world::freeze::Maintenance) -> String {
-    watcher_pure::activation::maintenance_wait(&m.owner, m.since, &m.why)
-}
-
-/// The one page for a maintenance whose owning process is gone with the hold still on.
-pub fn maintenance_orphaned(m: &spira_world::freeze::Maintenance) -> String {
-    watcher_pure::activation::maintenance_orphaned(&m.owner, m.since, m.pid)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -88,15 +78,6 @@ mod tests {
                     previous: None,
                 })
                 .collect(),
-        }
-    }
-
-    fn maintenance() -> spira_world::freeze::Maintenance {
-        spira_world::freeze::Maintenance {
-            owner: "me".into(),
-            why: "compacting".into(),
-            since: 0,
-            pid: 77,
         }
     }
 
@@ -214,12 +195,11 @@ mod tests {
     #[test_id(tmn9ud5)]
     #[test]
     fn a_live_maintenance_is_a_wait_line_and_an_orphaned_one_is_a_page_naming_the_pid() {
-        let m = maintenance();
         assert_eq!(
-            maintenance_wait(&m),
+            watcher_pure::activation::maintenance_wait("me", 0, "compacting"),
             "WAIT BLIND: store stopped for maintenance by me since 1970-01-01T00:00:00Z: compacting"
         );
-        let page = maintenance_orphaned(&m);
+        let page = watcher_pure::activation::maintenance_orphaned("me", 0, 77);
         assert!(page.starts_with("P0 BLIND: "));
         assert!(page.contains("by me since 1970-01-01T00:00:00Z is orphaned (pid 77 gone)"));
         assert!(page.ends_with("run world thaw-store"));

@@ -6,7 +6,7 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
-use reconciler_engine::decision::{decision_of, Decision};
+use crate::decision::{decision_of, Decision};
 use runtime::host::Submit;
 use runtime::sources::{on_pool, Running, Source};
 use runtime::StoreChanged as Body;

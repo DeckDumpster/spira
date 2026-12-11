@@ -12,6 +12,7 @@ const TRACKING: &str = "refs/remotes/origin/main";
 
 /// A checkout of a bare remote, which then takes one commit more than the checkout has fetched.
 struct Fixture {
+    _store: testkit::lc_store::LcStore,
     world: World,
     checkout: PathBuf,
     ahead: String,
@@ -26,6 +27,7 @@ fn commit(dir: &Path, file: &str) -> String {
 
 fn fixture() -> Fixture {
     let root = testkit::TempDir::new("git-sift-fetch");
+    let store = testkit::lc_store::LcStore::serving("git-sift-fetch");
     let remote = root.path().join("remote.git");
     let repos = root.path().join("repos");
     let checkout = repos.join(HOME_REPO);
@@ -60,10 +62,7 @@ fn fixture() -> Fixture {
         root.path(),
         &[
             ("SPIRA_RUN", &run.to_string_lossy()),
-            (
-                "SPIRA_LC_SOCKET",
-                &root.path().join("no-store.sock").to_string_lossy(),
-            ),
+            ("SPIRA_LC_SOCKET", &store.socket().to_string_lossy()),
             ("SPIRA_REPO_MAP", &map.to_string_lossy()),
             ("SPIRA_HOME_REPO", HOME_REPO),
             ("SPIRA_CERTIFY_PAR", "1"),
@@ -72,6 +71,7 @@ fn fixture() -> Fixture {
         ],
     );
     Fixture {
+        _store: store,
         world: World { root, toml },
         checkout,
         ahead,

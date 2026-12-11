@@ -41,10 +41,10 @@ rustls = { version = "0.23", default-features = false, features = ["logging", "r
 rustls-pemfile = "2"
 sha2 = { version = "0.10", features = ["compress"] }
 system-paths = { path = "../system-paths" }
+toml = "0.8"
 
 [dev-dependencies]
 ports = { path = "../ports" }
 runtime = { path = "../runtime" }
 spira-test-id = { path = "../spira-test-id" }
 testkit = { path = "../testkit" }
-toml = "0.8"

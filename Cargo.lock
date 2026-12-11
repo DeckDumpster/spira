@@ -293,6 +293,7 @@ dependencies = [
  "bead",
  "cockpit-ops",
  "dwarf",
+ "held-inputs",
  "libc",
  "lifecycle",
  "ports",
@@ -952,6 +953,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "held-inputs"
+version = "0.1.0"
+dependencies = [
+ "libc",
+ "runtime",
+ "spira-config",
+ "spira-test-id",
+ "store-view",
+ "testkit",
+]
+
+[[package]]
 name = "hex"
 version = "0.4.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1583,6 +1596,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "pressure-topic"
+version = "0.1.0"
+dependencies = [
+ "serde_json",
+ "spira-config",
+ "spira-pub",
+ "spira-test-id",
+ "system-paths",
+ "testkit",
+]
+
+[[package]]
 name = "proc-macro2"
 version = "1.0.107"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1901,7 +1926,6 @@ dependencies = [
  "serde_json",
  "sha2",
  "spira-config",
- "spira-lint",
  "spira-otel",
  "spira-pub",
  "spira-store",
@@ -2034,11 +2058,12 @@ name = "runtime-host"
 version = "0.1.0"
 dependencies = [
  "bytes",
- "cockpit-collect",
  "decider",
+ "desired-state-pure",
  "forge",
  "gh-intake",
  "hel",
+ "held-inputs",
  "http-body-util",
  "hyper",
  "hyper-util",
@@ -2047,7 +2072,7 @@ dependencies = [
  "mail",
  "margin-client",
  "ports",
- "reconciler-engine",
+ "reconciler-pure",
  "ring",
  "rumqttc",
  "runtime",
@@ -2572,9 +2597,11 @@ name = "source-tower"
 version = "0.1.0"
 dependencies = [
  "cockpit-ops",
+ "deciders",
  "landing-pass",
  "ports",
  "release",
+ "round-vm",
  "runtime",
  "serde",
  "serde_json",
@@ -2776,20 +2803,15 @@ dependencies = [
 name = "spira-runtime"
 version = "1.0.0"
 dependencies = [
- "cockpit-collect",
- "cockpit-ops",
  "decider",
  "deciders",
- "duty",
- "incident",
- "install",
+ "held-inputs",
  "mail",
  "ports",
- "round-vm",
+ "pressure-topic",
  "runtime",
  "runtime-host",
  "runtime-watchers",
- "sentinel",
  "serde",
  "serde_json",
  "spira-config",
@@ -2808,7 +2830,6 @@ dependencies = [
  "toml",
  "tsd",
  "ureq",
- "watchtower",
 ]
 
 [[package]]
@@ -3111,7 +3132,6 @@ dependencies = [
  "spira-pub",
  "spira-store",
  "spira-test-id",
- "spira-world",
  "store-view",
  "system-paths",
  "task-names",
@@ -3720,6 +3740,7 @@ dependencies = [
  "landing-pass",
  "libc",
  "ports",
+ "pressure-topic",
  "reconciler-engine",
  "release",
  "runtime",
