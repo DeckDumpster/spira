@@ -1,5 +1,5 @@
 //! REFLECT JUDGE: a plan with nothing claimable and nothing working, whose open beads are not
-//! parked, is judged by a model leg, at most once in `SPIRA_INFERENCE_EVERY`.
+//! parked, is judged by a model leg once per distinct stuck set.
 
 use decider::{Arg, Ask, Decider, Decision, Effect, Event, Input, Request, Values};
 use serde::{Deserialize, Serialize};
@@ -17,19 +17,17 @@ const CLAIMABLE: &str = "claimable";
 pub const REFLECT: &str = "sentinel-pass.reflect";
 const DEADLINE_MS: u64 = 10_000;
 
-/// What is carried: when the last judgement was asked for.
+/// What is carried: the stuck set last judged, sorted; `None` while the plan is not starved.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Carry {
-    pub inference_last_ms: Option<u64>,
+    pub judged: Option<Vec<String>>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Config {
     pub scope: String,
     pub skip_reclaim: bool,
-    /// The cooldown between two judgements.
-    pub every_ms: u64,
 }
 
 /// What the reflect leg's runner is handed.
@@ -92,7 +90,6 @@ impl Decider for Decide {
         Ok(Config {
             scope: values.get("SPIRA_SCOPE_LABEL")?.to_string(),
             skip_reclaim: values.get("SPIRA_SKIP_RECLAIM")?.trim() == "1",
-            every_ms: values.positive::<u64>("SPIRA_INFERENCE_EVERY")? * 1000,
         })
     }
 
@@ -117,31 +114,25 @@ impl Decider for Decide {
             (Event::Woke, Err(why)) => Some(Err(why.to_string())),
             _ => None,
         };
-        let cooled = carry
-            .inference_last_ms
-            .is_none_or(|last| now_ms.saturating_sub(last) >= config.every_ms);
-        if let Some(Ok(Some(ids))) = &read {
-            if cooled {
-                carry.inference_last_ms = Some(now_ms);
-                effects.push(Effect::Request(Request {
-                    name: REFLECT.into(),
-                    key: format!("reflect:{}", now_ms / 1000),
-                    input: serde_json::to_string(&Write {
-                        ids: &ids[..ids.len().min(REFLECT_IDS)],
-                    })
-                    .unwrap_or_default(),
-                    deadline_ms: DEADLINE_MS,
-                }));
+        match &read {
+            Some(Ok(Some(ids))) => {
+                let shown = &ids[..ids.len().min(REFLECT_IDS)];
+                let mut set = shown.to_vec();
+                set.sort();
+                if carry.judged.as_ref() != Some(&set) {
+                    carry.judged = Some(set);
+                    effects.push(Effect::Request(Request {
+                        name: REFLECT.into(),
+                        key: format!("reflect:{}", now_ms / 1000),
+                        input: serde_json::to_string(&Write { ids: shown }).unwrap_or_default(),
+                        deadline_ms: DEADLINE_MS,
+                    }));
+                }
             }
+            Some(Ok(None)) => carry.judged = None,
+            _ => {}
         }
-        let cooling_until = carry
-            .inference_last_ms
-            .map(|last| last + config.every_ms)
-            .filter(|at| *at > now_ms);
-        let next_wake_ms = match (&read, cooling_until) {
-            (Some(Err(_)), _) => Some(now_ms + EVERY_MS),
-            (_, until) => until,
-        };
+        let next_wake_ms = matches!(read, Some(Err(_))).then_some(now_ms + EVERY_MS);
         Decision {
             effects,
             carry,
@@ -156,13 +147,12 @@ mod tests {
     use decider::Facts;
 
     const NOW_MS: u64 = 10_000_000;
-    const EVERY_MS_: u64 = 3_600_000;
+    const HOUR_MS: u64 = 3_600_001;
 
     fn config() -> Config {
         Config {
             scope: "spira".into(),
             skip_reclaim: false,
-            every_ms: EVERY_MS_,
         }
     }
 
@@ -214,26 +204,42 @@ mod tests {
         assert_eq!(got.len(), 1, "{:?}", d.effects);
         assert_eq!(got[0].0, "reflect:10000");
         assert_eq!(got[0].1, serde_json::json!({"ids":["sp-a","sp-b"]}));
-        assert_eq!(d.carry.inference_last_ms, Some(NOW_MS));
+        assert_eq!(d.carry.judged, Some(vec!["sp-a".to_string(), "sp-b".to_string()]));
     }
 
-    #[test_id(t01jo5u)]
+    #[test_id(tpnmqk2)]
     #[test]
-    fn no_second_judgement_inside_the_cooldown_and_one_after_it() {
+    fn a_standing_stall_is_judged_once_and_a_changed_stuck_set_is_judged_again() {
         let first = turn(NOW_MS, &Carry::default());
-        let inside = turn(NOW_MS + EVERY_MS_ - 1, &first.carry);
-        assert!(judged(&inside).is_empty());
-        assert_eq!(inside.carry, first.carry);
-        let after = turn(NOW_MS + EVERY_MS_, &first.carry);
-        assert_eq!(judged(&after).len(), 1);
-        assert_eq!(after.carry.inference_last_ms, Some(NOW_MS + EVERY_MS_));
+        let later = turn(NOW_MS + HOUR_MS, &first.carry);
+        assert!(judged(&later).is_empty());
+        assert_eq!(later.carry, first.carry);
+        let one_gone = r#"[{"id":"sp-a","labels":["spira","plan"]}]"#;
+        let changed = turn_with(&config(), NOW_MS + HOUR_MS, ROWS_READY, one_gone, NOTHING_CLAIMABLE, &first.carry);
+        assert_eq!(judged(&changed)[0].1, serde_json::json!({"ids":["sp-a"]}));
+        let three = r#"[{"id":"sp-a","labels":["spira","plan"]},{"id":"sp-b","labels":["spira","plan"]},{"id":"sp-c","labels":["spira","plan"]}]"#;
+        let rows_three = r#"[{"bead_id":"sp-a","state":"READY"},{"bead_id":"sp-b","state":"READY"},{"bead_id":"sp-c","state":"READY"}]"#;
+        let grown = turn_with(&config(), NOW_MS + HOUR_MS, rows_three, three, NOTHING_CLAIMABLE, &first.carry);
+        assert_eq!(judged(&grown).len(), 1);
     }
 
-    #[test_id(tga0dk0)]
+    #[test_id(t3hjz8o)]
     #[test]
-    fn the_next_wake_after_a_judgement_is_one_cooldown_later() {
+    fn a_plan_that_recovers_and_starves_again_over_the_same_set_is_judged_again() {
+        let first = turn(NOW_MS, &Carry::default());
+        let ready = r#"{"content_error":null,"beads":[{"bead_id":"sp-a","verdict":"claimable","content":{"labels":["spira","plan"]}}]}"#;
+        let recovered = turn_with(&config(), NOW_MS + 1_000, ROWS_READY, BEADS_OPEN, ready, &first.carry);
+        assert!(judged(&recovered).is_empty());
+        let again = turn(NOW_MS + 2_000, &recovered.carry);
+        assert_eq!(judged(&again).len(), 1);
+    }
+
+    #[test_id(tasqvva)]
+    #[test]
+    fn no_wake_is_armed_for_a_judgement() {
         let d = turn(NOW_MS, &Carry::default());
-        assert_eq!(d.next_wake_ms, Some(NOW_MS + EVERY_MS_));
+        assert_eq!(d.next_wake_ms, None);
+        assert_eq!(turn(NOW_MS + HOUR_MS, &d.carry).next_wake_ms, None);
     }
 
     #[test_id(tchulyu)]
@@ -280,13 +286,13 @@ mod tests {
 
     #[test_id(toakg53)]
     #[test]
-    fn a_read_that_could_not_be_made_judges_nothing_leaves_the_cooldown_and_looks_again_one_cadence_on() {
-        let carried = Carry { inference_last_ms: Some(NOW_MS - 1_000) };
+    fn a_read_that_could_not_be_made_judges_nothing_keeps_what_was_judged_and_looks_again_one_cadence_on() {
+        let carried = Carry { judged: Some(vec!["sp-a".to_string()]) };
         for claimable in ["not json", r#"{"content_error":"down","beads":[]}"#] {
-            let d = turn_with(&config(), NOW_MS + EVERY_MS_, ROWS_READY, BEADS_OPEN, claimable, &carried);
+            let d = turn_with(&config(), NOW_MS + HOUR_MS, ROWS_READY, BEADS_OPEN, claimable, &carried);
             assert!(judged(&d).is_empty());
             assert_eq!(d.carry, carried);
-            assert_eq!(d.next_wake_ms, Some(NOW_MS + EVERY_MS_ + EVERY_MS));
+            assert_eq!(d.next_wake_ms, Some(NOW_MS + HOUR_MS + EVERY_MS));
         }
         let down = Decide::default().decide(&Input {
             event: &Event::Woke,
