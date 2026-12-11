@@ -7,13 +7,8 @@ autotests = false
 description = "reconciler-flow — flow invariants (backlog trend, stage velocities vs a trailing baseline, stage dwell, round health) over the run/tsd/ time series."
 
 [[test]]
-name = "no_fork_edges"
-path = "tests/no_fork_edges.rs"
-required-features = ["integration"]
-
-[[test]]
-name = "store_parity"
-path = "tests/store_parity.rs"
+name = "it"
+path = "tests/it/main.rs"
 required-features = ["integration"]
 
 [features]

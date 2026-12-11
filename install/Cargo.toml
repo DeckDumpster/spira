@@ -27,13 +27,8 @@ path = "src/bin/unit_ensure.rs"
 test = false
 
 [[test]]
-name = "owned"
-path = "tests/owned.rs"
-required-features = ["integration"]
-
-[[test]]
-name = "metrics_stack"
-path = "tests/metrics_stack.rs"
+name = "it"
+path = "tests/it/main.rs"
 required-features = ["integration"]
 
 [features]

@@ -1,0 +1,6 @@
+#[macro_use]
+extern crate spira_test_id;
+
+mod admit_cli;
+mod fresh_clone;
+mod set_release;

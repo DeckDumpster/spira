@@ -15,6 +15,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use runtime_host::programs::{Child, Hosted, Spawn, Started};
 use spira_runtime::{groups, Effects, Settings};
 
+mod decider_facts;
 mod engine_checks;
 mod overrides;
 #[path = "../support/settings.rs"]
