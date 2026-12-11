@@ -153,6 +153,51 @@ pub struct ProbeRequest {
     pub without: Vec<String>,
 }
 
+/// The one same-tree rerun a round made of a red whose mender answered `unreached`, kept beside
+/// the probe requests where a later mender and the refusal of a second `unreached` read it.
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct UnreachedRerun {
+    pub suite: String,
+    /// The mender's diagnosis: its reading of which members reach the failing tests.
+    pub reading: String,
+    /// `green`, `red` or `no verdict: <why>`.
+    pub answer: String,
+    pub first_output: String,
+    pub rerun_output: String,
+}
+
+impl UnreachedRerun {
+    pub fn path(dir: &str, suite: &str) -> String {
+        let safe: String = suite
+            .chars()
+            .map(|c| {
+                if c.is_ascii_alphanumeric() || c == '-' {
+                    c
+                } else {
+                    '_'
+                }
+            })
+            .collect();
+        format!("{}/unreached-{safe}.json", dir.trim_end_matches('/'))
+    }
+
+    pub fn to_json(&self) -> String {
+        serde_json::to_string(self).unwrap_or_default()
+    }
+
+    pub fn from_json(text: &str) -> Result<Self, String> {
+        serde_json::from_str(text).map_err(|e| e.to_string())
+    }
+
+    /// What a refusal of a second `unreached` says of this rerun.
+    pub fn refusal(&self) -> String {
+        format!(
+            "the round already reran {} once on the same tree for unreachability, and the rerun was {}; answer with another kind",
+            self.suite, self.answer
+        )
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum ProbeAnswer {
     Green { kept: String },

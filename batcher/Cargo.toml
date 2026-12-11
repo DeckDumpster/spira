@@ -12,6 +12,7 @@ batcher-pure = { path = "../batcher-pure" }
 spira-config = { path = "../spira-config" }
 lifecycle = { path = "../lifecycle" }
 source-reads = { path = "../source-reads" }
+serde_json = { version = "1", features = ["preserve_order"] }
 
 [dev-dependencies]
 spira-test-id = { path = "../spira-test-id" }

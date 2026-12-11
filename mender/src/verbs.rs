@@ -27,6 +27,10 @@ pub trait World {
     fn probe_request(&self, dir: &str, id: &str, req: &ProbeRequest) -> Result<(), String>;
     /// What the round answered to `id`, `None` while it has not.
     fn probe_answer(&self, dir: &str, id: &str) -> Result<Option<ProbeAnswer>, String>;
+    /// `cargo metadata --no-deps` of the workspace in `dir`.
+    fn cargo_metadata(&self, dir: &str) -> Result<String, String> {
+        Err(format!("no cargo metadata of {dir} is available here"))
+    }
 }
 
 type Reply = Result<String, String>;
@@ -148,6 +152,16 @@ pub fn pack(w: &dyn World, spec_path: &str) -> Reply {
         "\n## Fast tool: attribution\n\n{}",
         crate::attribution::report(w, &spec, &ms)
     ));
+    text.push_str(&format!(
+        "\n## Reach in the build graph\n\nWhether each member's change reaches the packages of the failing tests: a reading, not a verdict.\n\n{}",
+        crate::reach::report(w, &spec, &ms)
+    ));
+    if let Some(rerun) = crate::reach::earlier_rerun(w, &spec) {
+        text.push_str(&format!(
+            "\n## Earlier rerun for unreachability\n\n{}",
+            crate::reach::earlier_report(&rerun)
+        ));
+    }
     text.push_str("\n## Whole bead of each member\n");
     for m in &ms {
         text.push_str(&format!("\n{}\n", bead(w, &m.bead)?));
@@ -506,10 +520,15 @@ pub fn finish(
 ) -> Reply {
     let spec = load_spec(w, spec_path)?;
     let kind = Kind::parse(kind).ok_or_else(|| {
-        format!("{kind:?} is not an outcome: mended | environment | flaky | return | unsure")
+        format!("{kind:?} is not an outcome: mended | environment | flaky | return | unsure | unreached")
     })?;
-    if spec.merge.is_some() && matches!(kind, Kind::Environment | Kind::Flaky) {
-        return Err("a member's merge conflict is neither environment nor flaky: mend it, return it, or say unsure".into());
+    if spec.merge.is_some() && matches!(kind, Kind::Environment | Kind::Flaky | Kind::Unreached) {
+        return Err("a member's merge conflict is neither environment, flaky nor unreached: mend it, return it, or say unsure".into());
+    }
+    if kind == Kind::Unreached {
+        if let Some(rerun) = crate::reach::earlier_rerun(w, &spec) {
+            return Err(format!("unreached: {}", rerun.refusal()));
+        }
     }
     let own: Vec<&str> = spec.merge.iter().map(|m| m.bead.as_str()).collect();
     let members = if members.is_empty() && kind == Kind::Return {
@@ -851,6 +870,7 @@ mod tests {
         asked: RefCell<Vec<ProbeRequest>>,
         /// What the round answers to each request, in order; an empty script never answers.
         script: RefCell<Vec<ProbeAnswer>>,
+        metadata: Option<String>,
     }
 
     impl Fake {
@@ -866,6 +886,7 @@ mod tests {
                 clock: std::cell::Cell::new(1000),
                 asked: RefCell::new(vec![]),
                 script: RefCell::new(vec![]),
+                metadata: None,
             };
             f.files.insert("spec".into(), spec.into());
             f.lc_answers.insert(
@@ -934,6 +955,11 @@ mod tests {
         fn probe_request(&self, _dir: &str, _id: &str, req: &ProbeRequest) -> Result<(), String> {
             self.asked.borrow_mut().push(req.clone());
             Ok(())
+        }
+        fn cargo_metadata(&self, dir: &str) -> Result<String, String> {
+            self.metadata
+                .clone()
+                .ok_or_else(|| format!("no cargo metadata of {dir}"))
         }
         fn probe_answer(&self, _dir: &str, _id: &str) -> Result<Option<ProbeAnswer>, String> {
             let mut script = self.script.borrow_mut();
@@ -1388,6 +1414,131 @@ mod tests {
             sequence.contains("work mender rerun <spec> --without"),
             "{sequence}"
         );
+    }
+
+    #[test_id(t1dr1g1)]
+    #[test]
+    fn the_mender_rune_names_unreached_in_its_outcomes_and_says_to_answer_it_at_once() {
+        let rune = include_str!("../../spira/runes/mender.md");
+        let flat = rune.split_whitespace().collect::<Vec<_>>().join(" ");
+        let from = flat.find("## The outcomes").expect("an outcomes table");
+        assert!(
+            flat[from..].contains("| `unreached` |"),
+            "{}",
+            &flat[from..]
+        );
+        assert!(
+            flat.contains("answer `unreached` at once; do not rerun without each member"),
+            "{flat}"
+        );
+    }
+
+    fn graph_metadata() -> String {
+        r#"{"workspace_root":"/w","packages":[
+          {"name":"queue","manifest_path":"/w/queue/Cargo.toml","dependencies":[{"name":"reconciler-flow"}],"targets":[]},
+          {"name":"reconciler-flow","manifest_path":"/w/reconciler-flow/Cargo.toml","dependencies":[],"targets":[]},
+          {"name":"spira-runtime","manifest_path":"/w/spira-runtime/Cargo.toml","dependencies":[],"targets":[]},
+          {"name":"mender","manifest_path":"/w/mender/Cargo.toml","dependencies":[],"targets":[]}]}"#
+            .to_string()
+    }
+
+    #[test_id(tw4yho1)]
+    #[test]
+    fn the_pack_reads_for_each_member_whether_its_change_reaches_the_failing_tests() {
+        let mut w = round("FAIL queue::t one_test\n");
+        w.metadata = Some(graph_metadata());
+        for id in ["sp-etgz99", "sp-iudkox", "sp-other", "sp-onetgz"] {
+            let row = format!(r#"[{{"id":"{id}","labels":[]}}]"#);
+            w.lc_answers.insert(format!("content show {id}"), (0, row));
+        }
+        let text = pack(&w, "spec").unwrap();
+        for want in [
+            "failing packages: queue",
+            "- sp-iudkox: reaches, through reconciler-flow",
+            "- sp-etgz99: does not reach",
+            "- sp-other: does not reach",
+            "- sp-onetgz: cannot tell: docs/x.md is held by no package",
+        ] {
+            assert!(text.contains(want), "{want} missing: {text}");
+        }
+        w.metadata = None;
+        let text = pack(&w, "spec").unwrap();
+        assert!(
+            text.contains("- sp-iudkox: cannot tell: no cargo metadata of repo"),
+            "{text}"
+        );
+    }
+
+    #[test_id(tkaddtk)]
+    #[test]
+    fn an_unreached_outcome_names_every_member_and_sends_its_own_event() {
+        let w = Fake::new();
+        let err = finish(&w, "spec", "unreached", "sp-a is in docs", None, &[]).unwrap_err();
+        assert!(err.contains("sp-b is not named"), "{err}");
+        finish(
+            &w,
+            "spec",
+            "unreached",
+            "sp-a and sp-b change docs only",
+            None,
+            &[],
+        )
+        .unwrap();
+        assert!(
+            w.lc_calls().iter().any(|c| c.contains("\"Unreached\"")),
+            "{:?}",
+            w.lc_calls()
+        );
+    }
+
+    #[test_id(tj7snp9)]
+    #[test]
+    fn an_unreached_outcome_is_refused_for_a_red_the_round_has_already_rerun() {
+        let mut w = Fake::new();
+        w.files.insert(
+            "spec".into(),
+            r#"{"batch":"r-9","pass":3,"suite":"unit-tests","repo":"repo","base":"main","output":"o","probes":"spool",
+                "members":[{"bead":"sp-a","tip":"aaa"},{"bead":"sp-b","tip":"bbb"}]}"#
+                .into(),
+        );
+        let earlier = lifecycle::mending::UnreachedRerun {
+            suite: "unit-tests".into(),
+            answer: "red".into(),
+            ..Default::default()
+        };
+        w.files.insert(
+            lifecycle::mending::UnreachedRerun::path("spool", "unit-tests"),
+            earlier.to_json(),
+        );
+        let err = finish(
+            &w,
+            "spec",
+            "unreached",
+            "sp-a and sp-b change docs",
+            None,
+            &[],
+        )
+        .unwrap_err();
+        assert!(
+            err.contains("already reran unit-tests once") && err.contains("was red"),
+            "{err}"
+        );
+        assert!(!w.lc_calls().iter().any(|c| c.contains("mending event")));
+    }
+
+    #[test_id(tzaub5y)]
+    #[test]
+    fn an_unreached_outcome_is_refused_for_a_merge_conflict() {
+        let mut w = Fake::new();
+        w.files.insert(
+            "spec".into(),
+            r#"{"batch":"r-9","pass":0,"suite":"merge:sp-a","repo":"repo","base":"main","output":"o",
+                "members":[{"bead":"sp-a","tip":"aaa"},{"bead":"sp-b","tip":"bbb"}],
+                "merge":{"bead":"sp-a","onto":"c","onto_label":"sp-b"}}"#
+                .into(),
+        );
+        let err = finish(&w, "spec", "unreached", "sp-a sp-b", None, &[]).unwrap_err();
+        assert!(err.contains("merge conflict"), "{err}");
     }
 
     #[test_id(tk80j1x)]

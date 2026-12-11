@@ -3044,44 +3044,9 @@ pub fn eject_member_noted(
     }
 }
 
-/// The workspace packages, their directories and their test targets, from `cargo metadata --no-deps` output.
+/// The workspace packages, their directories, dependencies and test targets, from `cargo metadata --no-deps` output.
 pub fn package_graph(metadata_json: &str) -> Option<batcher::unitattr::PackageGraph> {
-    let v: serde_json::Value = serde_json::from_str(metadata_json).ok()?;
-    let root = v["workspace_root"].as_str()?.trim_end_matches('/');
-    let mut g = batcher::unitattr::PackageGraph::default();
-    let packages = v["packages"].as_array()?;
-    for p in packages {
-        let dir = Path::new(p["manifest_path"].as_str()?).parent()?.to_str()?;
-        g.dirs.insert(
-            p["name"].as_str()?.to_string(),
-            dir.strip_prefix(root)?.trim_start_matches('/').to_string(),
-        );
-    }
-    for p in packages {
-        let name = p["name"].as_str()?;
-        for d in p["dependencies"].as_array().into_iter().flatten() {
-            if let Some(dep) = d["name"].as_str().filter(|n| g.dirs.contains_key(*n)) {
-                g.deps
-                    .entry(name.to_string())
-                    .or_default()
-                    .insert(dep.to_string());
-            }
-        }
-    }
-    for p in packages {
-        for t in p["targets"].as_array().into_iter().flatten() {
-            let is_test = t["kind"]
-                .as_array()
-                .is_some_and(|k| k.iter().any(|k| k == "test"));
-            if let (true, Some(name)) = (is_test, t["name"].as_str()) {
-                g.tests
-                    .entry(name.to_string())
-                    .or_default()
-                    .push(p["name"].as_str()?.to_string());
-            }
-        }
-    }
-    Some(g)
+    batcher::unitattr::PackageGraph::from_metadata(metadata_json)
 }
 
 /// The saved output of each red suite as (suite, text): from `results`, else from the corpus

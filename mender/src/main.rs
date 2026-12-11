@@ -10,7 +10,7 @@ use std::process::Command;
 use mender::probe::{ProbeAnswer, ProbeRequest};
 use mender::verbs::{self, World};
 
-const USAGE: &str = "mender hold read <spec> | hold verdict <spec> <split|missing-input|harness|rewrite> --detail <text> [--default <text>] --evidence <text> (diagnosis on stdin) | death <log|pressure|gates|sccache> <spec> | death verdict <spec> <branch|host|unsure> [--evidence <text>] (diagnosis on stdin) | start <spec> | pack <spec> | diff <spec> <bead> | bead <id> | members <spec> | failures <spec> | passes <spec> | verdicts <spec> | landing <spec> | paths <spec> | attribution <spec> | rerun <spec> --without <id>[,<id>…] | move <spec> <bead> <commit> | triaged <spec> | diagnose <spec> (text on stdin) | outcome <spec> <mended|environment|flaky|return|unsure> [--checks <text>] [--member <bead>]... (diagnosis on stdin)";
+const USAGE: &str = "mender hold read <spec> | hold verdict <spec> <split|missing-input|harness|rewrite> --detail <text> [--default <text>] --evidence <text> (diagnosis on stdin) | death <log|pressure|gates|sccache> <spec> | death verdict <spec> <branch|host|unsure> [--evidence <text>] (diagnosis on stdin) | start <spec> | pack <spec> | diff <spec> <bead> | bead <id> | members <spec> | failures <spec> | passes <spec> | verdicts <spec> | landing <spec> | paths <spec> | attribution <spec> | rerun <spec> --without <id>[,<id>…] | move <spec> <bead> <commit> | triaged <spec> | diagnose <spec> (text on stdin) | outcome <spec> <mended|environment|flaky|return|unsure|unreached> [--checks <text>] [--member <bead>]... (diagnosis on stdin)";
 
 struct Real;
 
@@ -76,6 +76,28 @@ impl World for Real {
                 .map_err(|e| format!("{path}: {e}")),
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
             Err(e) => Err(format!("{path}: {e}")),
+        }
+    }
+
+    fn cargo_metadata(&self, dir: &str) -> Result<String, String> {
+        // EXTERNAL: cargo — the workspace's package graph
+        let out = spira_config::bounded::bounded("cargo")
+            .current_dir(dir)
+            .args([
+                "metadata",
+                "--format-version",
+                "1",
+                "--no-deps",
+                "--offline",
+            ])
+            .output()
+            .map_err(|e| format!("cargo metadata: {e}"))?;
+        match out.status.success() {
+            true => Ok(String::from_utf8_lossy(&out.stdout).into_owned()),
+            false => Err(format!(
+                "cargo metadata in {dir} failed: {}",
+                String::from_utf8_lossy(&out.stderr).trim()
+            )),
         }
     }
 

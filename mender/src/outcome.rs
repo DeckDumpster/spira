@@ -215,7 +215,9 @@ mod tests {
                 round: &["sp-a", "sp-b"],
             })
         };
-        assert!(unreached("sp-a touches release, sp-b touches runtime: neither reaches it").is_ok());
+        assert!(
+            unreached("sp-a touches release, sp-b touches runtime: neither reaches it").is_ok()
+        );
         let err = unreached("sp-a touches release only").unwrap_err();
         assert!(err.contains("sp-b is not named"), "{err}");
         assert!(unreached("sp-a sp-b").is_ok());

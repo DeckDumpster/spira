@@ -26,6 +26,63 @@ pub enum Reach {
 }
 
 impl PackageGraph {
+    /// The graph of `cargo metadata --no-deps` output.
+    pub fn from_metadata(metadata_json: &str) -> Option<PackageGraph> {
+        let v: serde_json::Value = serde_json::from_str(metadata_json).ok()?;
+        let root = v["workspace_root"].as_str()?.trim_end_matches('/');
+        let mut g = PackageGraph::default();
+        let packages = v["packages"].as_array()?;
+        for p in packages {
+            let dir = std::path::Path::new(p["manifest_path"].as_str()?)
+                .parent()?
+                .to_str()?;
+            g.dirs.insert(
+                p["name"].as_str()?.to_string(),
+                dir.strip_prefix(root)?.trim_start_matches('/').to_string(),
+            );
+        }
+        for p in packages {
+            let name = p["name"].as_str()?;
+            for d in p["dependencies"].as_array().into_iter().flatten() {
+                if let Some(dep) = d["name"].as_str().filter(|n| g.dirs.contains_key(*n)) {
+                    g.deps
+                        .entry(name.to_string())
+                        .or_default()
+                        .insert(dep.to_string());
+                }
+            }
+            for t in p["targets"].as_array().into_iter().flatten() {
+                let is_test = t["kind"]
+                    .as_array()
+                    .is_some_and(|k| k.iter().any(|k| k == "test"));
+                if let (true, Some(target)) = (is_test, t["name"].as_str()) {
+                    g.tests
+                        .entry(target.to_string())
+                        .or_default()
+                        .push(name.to_string());
+                }
+            }
+        }
+        Some(g)
+    }
+
+    /// The packages of the failing tests `output` lists, as `rerun_scope` names them.
+    pub fn failing_packages(&self, output: &str) -> Vec<String> {
+        let mut out: Vec<String> = vec![];
+        for line in failing_lines(output) {
+            let Some([_, binary, _]) = failing_words(&line) else {
+                continue;
+            };
+            let package = binary.split("::").next().unwrap_or(binary);
+            for p in self.owners(package) {
+                if !out.contains(&p) {
+                    out.push(p);
+                }
+            }
+        }
+        out
+    }
+
     /// The package whose directory holds `path`: the deepest one.
     fn owner_of(&self, path: &str) -> Option<&str> {
         self.dirs
@@ -64,9 +121,11 @@ impl PackageGraph {
         let mut reached = BTreeSet::new();
         for file in changed {
             match self.owner_of(file) {
-                None => return Reach::CannotTell(format!(
+                None => {
+                    return Reach::CannotTell(format!(
                     "{file} is held by no package, so the build graph does not say what reads it"
-                )),
+                ))
+                }
                 Some(owner) if under.contains(owner) => {
                     reached.insert(owner.to_string());
                 }
@@ -491,6 +550,26 @@ mod tests {
         ));
         assert!(
             matches!(g.reach(&["app/a.rs".into()], &["ghost".to_string()]), Reach::CannotTell(w) if w.contains("ghost"))
+        );
+    }
+
+    #[test_id(tdgrlk6)]
+    #[test]
+    fn cargo_metadata_gives_directories_dependencies_and_test_targets_and_the_failing_packages() {
+        let meta = r#"{"workspace_root":"/w","packages":[
+          {"name":"app","manifest_path":"/w/app/Cargo.toml","dependencies":[{"name":"lib"},{"name":"serde"}],"targets":[{"kind":["test"],"name":"it"}]},
+          {"name":"lib","manifest_path":"/w/lib/Cargo.toml","dependencies":[],"targets":[]}]}"#;
+        let g = PackageGraph::from_metadata(meta).unwrap();
+        assert_eq!(g.dirs["lib"], "lib");
+        assert_eq!(g.deps["app"], ["lib".to_string()].into());
+        assert_eq!(g.tests["it"], ["app".to_string()]);
+        assert_eq!(
+            g.failing_packages(
+                "FAIL app::bin a::t
+FAIL test:it x::y
+"
+            ),
+            ["app"]
         );
     }
 }
