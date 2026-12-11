@@ -224,6 +224,56 @@ fn a_blockers_hold_express_or_phase_since_judgement_does_not_conflict_the_claim(
     assert_eq!(r.state("sp-a"), "WORKING");
 }
 
+#[test_id(tcl4im1)]
+#[test]
+fn readiness_keeps_the_stamp_it_turned_claimable_at_until_it_stops_being_claimable() {
+    let r = Rig::new();
+    r.ok(&["create-bead", "sp-a", "--ready"]);
+    let at = |stamp: &str, claimable: bool| {
+        let body =
+            json!({ "computed_at": stamp, "entries": [{ "id": "sp-a", "claimable": claimable }] });
+        r.ok(&["publish-readiness", "--json", &body.to_string()]);
+        r.store
+            .readiness("sp-a")
+            .unwrap()
+            .unwrap()
+            .value
+            .claimable_since
+    };
+    assert_eq!(at("2026-11-01T12:00:00Z", false), None);
+    assert_eq!(
+        at("2026-11-01T12:05:00Z", true).as_deref(),
+        Some("2026-11-01T12:05:00Z")
+    );
+    assert_eq!(
+        at("2026-11-01T12:10:00Z", true).as_deref(),
+        Some("2026-11-01T12:05:00Z")
+    );
+    assert_eq!(at("2026-11-01T12:15:00Z", false), None);
+    assert_eq!(
+        at("2026-11-01T12:20:00Z", true).as_deref(),
+        Some("2026-11-01T12:20:00Z")
+    );
+}
+
+#[test_id(tcl4im2)]
+#[test]
+fn a_record_already_claimable_with_no_stamp_is_not_stamped_by_a_later_pass() {
+    use state_store::{Object, Request, Txn};
+    let r = Rig::new();
+    r.ok(&["create-bead", "sp-a", "--ready"]);
+    let legacy = json!({ "claimable": true, "judged_for_claim": true, "judged_at": STAMP });
+    let txn = Txn::new().put(&keys::readiness("sp-a"), Object::new(legacy));
+    r.store
+        .contract()
+        .txn(&txn, &Request::new("legacy", "test", "legacy-readiness"))
+        .unwrap();
+    let body = json!({ "computed_at": "2026-11-02T00:00:00Z", "entries": [{ "id": "sp-a", "claimable": true, "verdict": "claimable" }] });
+    r.ok(&["publish-readiness", "--json", &body.to_string()]);
+    let kept = r.store.readiness("sp-a").unwrap().unwrap().value;
+    assert_eq!(kept.claimable_since, None);
+}
+
 #[test_id(t7j32s9)]
 #[test]
 fn a_claim_records_the_edge_set_and_planning_watermark_it_was_judged_against() {

@@ -532,6 +532,7 @@ fn switch(
     ctx: &Ctx,
     sha: &str,
     install_new: bool,
+    require_ready: bool,
     live: &Live<'_>,
     intent: &Intent,
     judged: &Judged,
@@ -937,7 +938,8 @@ fn switch(
             }
         }
     }
-    if !failed.is_empty() && !install_new {
+    let undoes_failure = install_new || require_ready;
+    if !failed.is_empty() && !undoes_failure {
         for f in &failed {
             eprintln!("release: {f}");
         }
@@ -949,7 +951,7 @@ fn switch(
         let units: Vec<String> = intent.plan.iter().flat_map(planned_names).collect();
         let answer = ask_ready(ctx, probe, sha, &units);
         if let Ready::No(why) = &answer {
-            match install_new {
+            match undoes_failure {
                 true => failed.push(format!("{sha} is not ready: {why}")),
                 false => out.not_ready = Some(why.clone()),
             }
@@ -975,9 +977,15 @@ fn switch(
         let restored = restored_outcome(ctx, intent.probe.as_ref(), prev.as_deref(), &attempted);
         let verdict = restored.as_ref().map(describe_restored).unwrap_or_default();
         *judged.previous.borrow_mut() = restored;
+        let standing = prev.as_deref().unwrap_or("no current release");
+        if !install_new {
+            return Err(format!(
+                "rollback to {sha} refused, {standing} restored:\n  {}{undo}{verdict}\n  plain `release rollback` selects {sha} even when it is not ready",
+                failed.join("\n  ")
+            ));
+        }
         return Err(format!(
-            "activating {sha} failed, rolled back to {}:\n  {}{undo}{verdict}",
-            prev.as_deref().unwrap_or("no current release"),
+            "activating {sha} failed, rolled back to {standing}:\n  {}{undo}{verdict}",
             failed.join("\n  ")
         ));
     }
@@ -1767,6 +1775,7 @@ fn switch_with_config(
     sha: &str,
     txn: Option<&Txn>,
     install_new: bool,
+    require_ready: bool,
     live: &Live<'_>,
     judged: &Judged,
 ) -> Result<(Switched, Option<String>), String> {
@@ -1782,7 +1791,7 @@ fn switch_with_config(
     if let Some(t) = txn {
         t.apply_pre()?;
     }
-    let out = match switch(ctx, sha, install_new, live, &intent, judged) {
+    let out = match switch(ctx, sha, install_new, require_ready, live, &intent, judged) {
         Ok(o) => o,
         Err(e) => {
             let undo = txn.map(Txn::restore).unwrap_or_default();
@@ -2089,7 +2098,7 @@ pub fn activate(ctx: &Ctx, sha: &str, hotfix_reason: Option<&str>) -> Result<Swi
         cleared = true;
     }
     let judged = Judged::default();
-    let (out, late) = match switch_with_config(ctx, sha, txn.as_ref(), true, &live, &judged) {
+    let (out, late) = match switch_with_config(ctx, sha, txn.as_ref(), true, true, &live, &judged) {
         Ok(done) => done,
         Err(e) => {
             let unrecorded = recorded
@@ -2181,8 +2190,19 @@ fn undone_in_record(state: &Path, sha: &str, judged: &Judged) -> Result<(), Stri
     }
 }
 
-/// `release rollback`: activate the release below the top of the history stack.
+/// `release rollback`: activate the release below the top of the history stack, leaving it
+/// current even when it is not ready.
 pub fn rollback(ctx: &Ctx) -> Result<String, String> {
+    rollback_with(ctx, false)
+}
+
+/// `release rollback --require-ready`: the same, but the switch is undone, and nothing recorded,
+/// unless the target comes up and is ready.
+pub fn rollback_requiring_ready(ctx: &Ctx) -> Result<String, String> {
+    rollback_with(ctx, true)
+}
+
+fn rollback_with(ctx: &Ctx, require_ready: bool) -> Result<String, String> {
     let state = ctx.cfg.state_dir()?;
     let mut history = read_history(&state)?;
     let Some(top) = history.last().cloned() else {
@@ -2216,6 +2236,7 @@ pub fn rollback(ctx: &Ctx) -> Result<String, String> {
         &prev.sha,
         txn.as_ref(),
         false,
+        require_ready,
         &|_, _| Ok(()),
         &Judged::default(),
     )?;

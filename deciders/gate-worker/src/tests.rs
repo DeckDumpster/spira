@@ -10,6 +10,7 @@ fn config(slots: usize) -> Config {
         run_dir: "run-pin".into(),
         lock_wait: 5_400,
         cpu_weight: None,
+        io_some_avg10_max: 20.0,
     }
 }
 
@@ -818,6 +819,7 @@ fn values(par: &str, timeout: &str, lock: &str) -> Values {
         ("SPIRA_GATE_LOCK_WAIT", lock),
         ("SPIRA_RUN", "r"),
         ("SPIRA_BUILD_CPU_WEIGHT", " 30 "),
+        ("SPIRA_GATE_IO_SOME_AVG10_MAX", " 12.5 "),
     ])
 }
 
@@ -830,6 +832,7 @@ fn the_slots_the_certify_key_names_and_the_lock_wait_folded_from_the_timeout_are
         (c.slots, c.run_dir.as_str(), c.lock_wait, c.cpu_weight),
         (3, "r", 200, Some(30))
     );
+    assert_eq!(Decide::configure(&values("3", "100", "")).unwrap().io_some_avg10_max, 12.5);
     assert_eq!(
         Decide::configure(&values("3", "100", "900"))
             .unwrap()
@@ -1018,4 +1021,51 @@ fn what_is_owed_is_kept_as_its_own_row_and_reads_back_whole() {
         serde_json::from_str::<Carry>(&join_slots(&rows)).unwrap(),
         carried
     );
+}
+
+#[test_id(tomkvw0)]
+#[test]
+fn a_second_gate_waits_while_a_round_certifies_and_io_pressure_is_above_the_limit() {
+    let (a, b) = (job("r", "a", "1"), job("r", "b", "2"));
+    let busy = carry(vec![gating(&a), Slot::default()]);
+    let mut snap = snapshot(vec![b.clone()], 1);
+    snap.host_round_open = true;
+    snap.io_some_avg10 = Some(20.1);
+    snap.inbox[0].express = true;
+    assert!(names(&observed(&busy, &snap)).is_empty());
+    snap.io_some_avg10 = Some(20.0);
+    assert_eq!(requests(&observed(&busy, &snap))[0].key, b.key());
+    snap.io_some_avg10 = Some(95.0);
+    let ended = carry(vec![Slot::default(), Slot::default()]);
+    assert_eq!(requests(&observed(&ended, &snap))[0].key, b.key());
+}
+
+#[test_id(thvbtcz)]
+#[test]
+fn io_pressure_never_holds_back_the_first_gate_or_a_second_one_with_no_round_certifying() {
+    let (a, b) = (job("r", "a", "1"), Job { express: true, ..job("r", "b", "2") });
+    let mut snap = snapshot(vec![b.clone()], 1);
+    snap.io_some_avg10 = Some(90.0);
+    snap.host_round_open = true;
+    assert_eq!(requests(&observed(&carry(vec![Slot::default(); 2]), &snap))[0].key, b.key());
+    snap.host_round_open = false;
+    assert_eq!(requests(&observed(&carry(vec![gating(&a), Slot::default()]), &snap))[0].key, b.key());
+    snap.host_round_open = true;
+    snap.io_some_avg10 = None;
+    assert_eq!(requests(&observed(&carry(vec![gating(&a), Slot::default()]), &snap))[0].key, b.key());
+}
+
+#[test_id(ttlqvlr)]
+#[test]
+fn the_admission_decision_counts_the_gates_started_in_the_same_pass() {
+    assert!(admits_gate(0, true, Some(99.0), 20.0));
+    assert!(!admits_gate(1, true, Some(20.5), 20.0));
+    assert!(admits_gate(1, true, Some(20.0), 20.0));
+    assert!(admits_gate(1, false, Some(99.0), 20.0));
+    let express = |b: &str| Job { express: true, ..job("r", b, "1") };
+    let mut snap = snapshot(vec![express("a"), express("b")], 2);
+    snap.host_round_open = true;
+    snap.io_some_avg10 = Some(50.0);
+    let d = observed(&carry(vec![Slot::default(); 2]), &snap);
+    assert_eq!(names(&d), [CLAIM]);
 }

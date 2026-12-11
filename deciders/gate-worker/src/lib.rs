@@ -28,6 +28,7 @@ pub const KEYS: &[&str] = &[
     "SPIRA_GATE_LOCK_WAIT",
     "SPIRA_RUN",
     "SPIRA_BUILD_CPU_WEIGHT",
+    "SPIRA_GATE_IO_SOME_AVG10_MAX",
 ];
 
 /// The status a leg that ended without writing one is classified under: killed.
@@ -57,7 +58,7 @@ impl Job {
 }
 
 /// What the observe read: the queue, the host's gate admission and each started leg's end.
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Snapshot {
     pub inbox: Vec<Job>,
     pub claimed: BTreeMap<usize, Vec<Job>>,
@@ -82,6 +83,9 @@ pub struct Snapshot {
     /// A round placed on this host holds the host round slot; only an express job is claimed meanwhile.
     #[serde(default)]
     pub host_round_open: bool,
+    /// The host's io pressure `some avg10`; `None` when it could not be read.
+    #[serde(default)]
+    pub io_some_avg10: Option<f64>,
     /// What a transient unit does not inherit: release, PATH, HOME and the config spec.
     #[serde(default)]
     pub base_env: Vec<(String, String)>,
@@ -255,6 +259,12 @@ pub fn startable_now(express: bool, host_round_open: bool) -> bool {
     express || !host_round_open
 }
 
+/// Whether a gate may start with `running` others held: a second one waits while a round
+/// certifies and the host's io pressure is above `limit`. An unread pressure admits.
+pub fn admits_gate(running: usize, host_round_open: bool, io_some_avg10: Option<f64>, limit: f64) -> bool {
+    running == 0 || !host_round_open || io_some_avg10.is_none_or(|io| io <= limit)
+}
+
 /// The order jobs are taken in, smallest first: base fixes, then express, then the lowest
 /// priority number; among those, the repository running the fewest, then the oldest.
 pub fn order_key(
@@ -371,6 +381,8 @@ pub struct Config {
     pub run_dir: String,
     pub lock_wait: u64,
     pub cpu_weight: Option<u64>,
+    /// `SPIRA_GATE_IO_SOME_AVG10_MAX`.
+    pub io_some_avg10_max: f64,
 }
 
 fn act(name: &str, key: impl Into<String>, input: impl Into<String>) -> Effect {
@@ -455,7 +467,7 @@ fn watchdog(slot: &mut Slot, now_ms: u64) -> bool {
 /// What the observe's snapshot moves each slot to. An idle slot claims the next job while host
 /// admission has room and, while a host round is open, only an express one; a slot whose leg
 /// ended moves on to filing; a slot stuck on an answer is recovered.
-fn pass(carry: &Carry, snap: &Snapshot, now_ms: u64) -> (Carry, Vec<Effect>) {
+fn pass(config: &Config, carry: &Carry, snap: &Snapshot, now_ms: u64) -> (Carry, Vec<Effect>) {
     let mut next = carry.clone();
     let mut acts = vec![];
     let held: Vec<String> = carry
@@ -464,6 +476,7 @@ fn pass(carry: &Carry, snap: &Snapshot, now_ms: u64) -> (Carry, Vec<Effect>) {
         .filter_map(|s| s.job.as_ref().map(Job::key))
         .collect();
     let mut free = snap.free_slots;
+    let mut running = held.len();
     let startable =
         |j: &&Job| !held.contains(&j.key()) && startable_now(j.express, snap.host_round_open);
     let mut queue = Snapshot {
@@ -476,8 +489,17 @@ fn pass(carry: &Carry, snap: &Snapshot, now_ms: u64) -> (Carry, Vec<Effect>) {
             *slot = Slot::default();
         }
         match (slot.state, slot.job.clone()) {
-            (State::Idle, _) if free > 0 => {
+            (State::Idle, _)
+                if free > 0
+                    && admits_gate(
+                        running,
+                        snap.host_round_open,
+                        snap.io_some_avg10,
+                        config.io_some_avg10_max,
+                    ) =>
+            {
                 let Some(job) = pick(&queue) else { continue };
+                running += 1;
                 queue.inbox.retain(|j| j.key() != job.key());
                 *queue.running_by_repo.entry(job.repo.clone()).or_default() += 1;
                 free -= 1;
@@ -677,6 +699,11 @@ impl Decider for Decide {
                 .trim()
                 .parse()
                 .ok(),
+            io_some_avg10_max: values
+                .get("SPIRA_GATE_IO_SOME_AVG10_MAX")?
+                .trim()
+                .parse()
+                .map_err(|_| "SPIRA_GATE_IO_SOME_AVG10_MAX must be a number".to_string())?,
         })
     }
 
@@ -736,7 +763,7 @@ impl Decider for Decide {
                     (WITHDRAW, _) => wakes.push(now + CADENCE_MS),
                     (OBSERVE, Outcome::Succeeded(body)) => {
                         if let Ok(snap) = serde_json::from_str::<Snapshot>(body) {
-                            let (n, acts) = pass(&carry, &snap, now);
+                            let (n, acts) = pass(config, &carry, &snap, now);
                             next = n;
                             effects = acts;
                             wakes.extend(

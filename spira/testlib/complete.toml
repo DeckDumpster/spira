@@ -319,6 +319,7 @@ gate_builder_dir_wait_secs = 120
 gate_rebuild_explain_secs = 60
 gate_lock_wait = "0"
 gate_timeout = "2700"
+gate_io_some_avg10_max = "20"
 gate_worker = 1
 gh = "gh"
 gh_api = "https://api.github.com"

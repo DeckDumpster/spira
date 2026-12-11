@@ -18,6 +18,7 @@ const CONFIG: &[(&str, &str)] = &[
     ("SPIRA_GATE_LOCK_WAIT", ""),
     ("SPIRA_RUN", "run/x"),
     ("SPIRA_BUILD_CPU_WEIGHT", ""),
+    ("SPIRA_GATE_IO_SOME_AVG10_MAX", "20"),
 ];
 
 fn job() -> gw::Job {

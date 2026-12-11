@@ -16,7 +16,7 @@ Programs: `bead`, and `bdsim`, a test stand-in that answers bead-store subcomman
 
 | Verb | What it does |
 |---|---|
-| `file "<title>" --for <persona> --repo <name> [--priority N] [--body-file F] [--express] [--depends-on <id>]… [--stack-after <id>] [--parent <id>] [--drafted-by <request>] [--target …] [--json]` | Files a work bead for a persona. |
+| `file "<title>" --for <persona> --repo <name> [--priority N] [--body-file F] [--express] [--depends-on <id>]… [--stack-after <id>] [--parent <id>] [--drafted-by <request>] [--target …] [--json]` | Files a work bead for a persona. With `--drafted-by` and no `--body-file`, the body is the request's last draft of the title, through its `Open:` line. |
 | `file "<title>" --kind <kind> [--repo <name>] [--part N]` | Files a non-work bead (a question, an incident, a proposal). |
 | `file … --submitted --tip <sha>` | Files a work bead already SUBMITTED, creating its branch at the tip. |
 | `pilgrimage <design-file> --repo <name> --after <build-id>… [--priority N]` | Files a design's pilgrimage bead, blocked by the build beads. |
@@ -58,7 +58,8 @@ one lane plus `repo:<name>`. It then runs the guards in order and stops at the f
    `refuse` match stops the write, and an unreadable registry refuses everything.
 4. A persona whose rune sets `RUNE_REQUIRES_BUILD_SPEC` needs a `## Build` heading with content.
 5. A persona whose rune sets `RUNE_REQUIRES_SKULD` needs `--drafted-by <request>`, and the body must match
-   the text under `### Draft: <title>` in that request's notes exactly. The fence binds a filing made by
+   the text under `### Draft: <title>` in that request's notes exactly; with no `--body-file` the body is
+   taken from the request: the last draft of that title, through its `Open:` line. The fence binds a filing made by
    the Concierge session (`SPIRA_CONCIERGE=1`), except one whose parent process is `rule`. For a
    repository whose landing ref holds `.spira/product.md`, that draft's title and text also need a steward
    verdict of fits or fits-with; fits-with appends its `## Fits with` section. `--express` skips the verdict
