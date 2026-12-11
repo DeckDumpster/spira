@@ -33,8 +33,7 @@ pub const EFFECTS: &[&str] = &[
     OBSERVE,
     FILE_WORK,
     FILE_UNTRUSTED,
-    NOTE_SEEN,
-    CLOSE_PROMOTED,
+    decider::STORE_CALL,
     DIGEST,
     UNVERIFIABLE,
     PUBLISH,
@@ -396,6 +395,7 @@ impl Decider for Decide {
         Row::Field("asking"),
     ];
     const FORGE: &'static [ForgeKind] = &[ForgeKind::Issue];
+    const DELIVERS_KEYS: bool = true;
 
     fn configure(values: &Values) -> Result<Config, String> {
         KEYS.iter()

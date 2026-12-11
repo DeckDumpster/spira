@@ -567,7 +567,7 @@ fn attributed_with_no_outcome(round: Round) -> Decision<Kept> {
 
 fn e0061(tied: &[(&str, &str)]) -> BuildTie {
     BuildTie {
-        error: "error[E0061]: this function takes 3 arguments but 2 were supplied at tasks-intake/src/intake_filings.rs:180".into(),
+        error: "error[E0061]: this function takes 3 arguments but 2 were supplied at deciders/intake-filings/src/lib.rs:180".into(),
         note: "task-kernel/src/decide.rs:42".into(),
         tied: tied.iter().map(|(m, l)| (m.to_string(), l.to_string())).collect(),
     }

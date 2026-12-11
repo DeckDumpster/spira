@@ -25,28 +25,28 @@ path = "tests/it/main.rs"
 required-features = ["integration"]
 
 [features]
-integration = ["spira-test-id/integration", "testkit/integration", "runtime/integration", "spira-config/integration", "ports/integration", "spira-otel/integration", "gh-intake/integration", "deciders/integration", "spira-store/integration", "task-kernel/integration", "tasks-intake/integration", "tasks-landing/integration", "tasks-sentinel/integration", "tasks-watch/integration", "spira-runtime/integration", "runtime-host/integration"]
+integration = ["spira-test-id/integration", "testkit/integration", "runtime/integration", "spira-config/integration", "ports/integration", "spira-otel/integration", "spira-pub/integration", "gh-intake/integration", "spira-store/integration", "task-kernel/integration", "deciders/integration", "tasks-landing/integration", "tasks-sentinel/integration", "tasks-watch/integration", "spira-runtime/integration", "runtime-host/integration"]
 
 [dependencies]
+deciders = { path = "../deciders" }
 gh-intake = { path = "../gh-intake" }
 ports = { path = "../ports" }
 runtime = { path = "../runtime" }
-deciders = { path = "../deciders" }
+runtime-host = { path = "../runtime-host" }
 serde = { version = "1", features = ["derive"] }
-toml = "0.8"
-ureq = { version = "2", default-features = false, features = ["tls"] }
 serde_json = { version = "1", features = ["preserve_order"] }
 spira-config = { path = "../spira-config" }
 spira-otel = { path = "../spira-otel" }
+spira-pub = { path = "../spira-pub" }
 spira-store = { path = "../spira-store" }
 task-kernel = { path = "../task-kernel" }
-tasks-intake = { path = "../tasks-intake" }
 tasks-landing = { path = "../tasks-landing" }
 tasks-sentinel = { path = "../tasks-sentinel" }
 tasks-watch = { path = "../tasks-watch" }
+toml = "0.8"
+ureq = { version = "2", default-features = false, features = ["tls"] }
 
 [dev-dependencies]
-runtime-host = { path = "../runtime-host" }
 spira-runtime = { path = "../spira-runtime" }
 spira-test-id = { path = "../spira-test-id" }
 testkit = { path = "../testkit" }

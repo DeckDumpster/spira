@@ -53,7 +53,18 @@
     "sentinel-pass.unit_restart",
     "sentinel-pass.sccache_note",
     "sentinel-pass.deploy",
-    "sentinel-pass.host_section"
+    "sentinel-pass.host_section",
+    "intake.filings.file",
+    "intake.filings.append",
+    "incident.file.observe",
+    "incident.file.run",
+    "duties.release",
+    "trigger.groom.observe",
+    "trigger.groom.file",
+    "trigger.mimir.observe",
+    "trigger.mimir.file",
+    "trigger.warden.observe",
+    "trigger.warden.file"
   ],
   "default_answers": {
     "persona.ops.observe": "{}",
@@ -80,6 +91,11 @@
     "hold-sweep.case": "{}",
     "hold-sweep.file": "{}",
     "hold-sweep.record": "{}",
-    "flow.watch.status": "{}"
+    "flow.watch.status": "{}",
+    "incident.file.observe": "{}",
+    "duties.release": "{}",
+    "trigger.groom.observe": "{}",
+    "trigger.mimir.observe": "{}",
+    "trigger.warden.observe": "{}"
   }
 }

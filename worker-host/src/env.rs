@@ -29,6 +29,8 @@ pub struct Env {
     pub unit_usage: Mutex<crate::unit_usage::Tracker>,
     /// The filing hosts' outboxes, over ssh, and the store's beads.
     pub filings: Box<dyn filings_collect::World + Send + Sync>,
+    pub repo_map: PathBuf,
+    pub home_repo: String,
 }
 
 impl Env {
@@ -42,6 +44,8 @@ impl Env {
                 spira_store::lc_call::LcClient::socket(&lc_socket),
             )),
             lc_socket: lc_socket.clone(),
+            repo_map: PathBuf::from(spira_config::process::cfg("SPIRA_REPO_MAP")?),
+            home_repo: spira_config::process::cfg("SPIRA_HOME_REPO")?,
             wiki: PathBuf::from(spira_config::process::cfg("SPIRA_WIKI")?),
             mail: PathBuf::from(spira_config::process::cfg("SPIRA_MAIL")?),
             ask_label: spira_config::process::cfg("SPIRA_ASK_LABEL")?,
@@ -123,6 +127,13 @@ impl Env {
             run_dir: &self.run_dir,
             lc_socket: &self.lc_socket,
             units: self.units.as_deref(),
+        }
+    }
+
+    pub fn triggers(&self) -> crate::triggers::Place<'_> {
+        crate::triggers::Place {
+            run_dir: &self.run_dir,
+            lc_socket: &self.lc_socket,
         }
     }
 }

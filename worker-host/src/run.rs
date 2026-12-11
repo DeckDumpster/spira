@@ -2,7 +2,7 @@
 //! in-runner refusals it made there.
 
 use runtime::units;
-use tasks_intake::intake_filings;
+use deciders::{duties, incident_file, intake_filings, trigger_groom, trigger_mimir, trigger_warden};
 
 use crate::persona_ops;
 use tasks_reconcile::asks_verify;
@@ -173,10 +173,53 @@ pub const TABLE: &[(&str, Runner)] = &[
         crate::flow_watch::Flow(&env.flow_world()?).flow_status(input)
     }),
     (intake_filings::OBSERVE, |env, input| {
-        intake_filings::observe(&*env.filings, input)
+        crate::filings::observe(&*env.filings, input)
+    }),
+    (intake_filings::FILE, |env, input| {
+        crate::filings::file(&*env.filings, input)
+    }),
+    (intake_filings::APPEND, |env, input| {
+        crate::filings::append(&*env.filings, input)
     }),
     (intake_filings::ACK, |env, input| {
-        intake_filings::ack(&*env.filings, input)
+        crate::filings::ack(&*env.filings, input)
+    }),
+    (incident_file::OBSERVE, |_env, input| {
+        crate::incident_file::observe(input)
+    }),
+    (incident_file::RUN, |env, input| {
+        crate::incident_file::run(&env.lc_socket, input)
+    }),
+    (duties::RELEASE, |env, input| {
+        let ask: duties::ReleaseAsk =
+            serde_json::from_str(input).map_err(|e| format!("{}: bad input: {e}", duties::RELEASE))?;
+        let repo = spira_config::repos::root_in_map(&env.repo_map, &env.home_repo)?;
+        crate::duties_release::release(
+            &ask,
+            &crate::duties_release::Disk {
+                releases: ask.releases.clone().into(),
+                repo: repo.into(),
+                git: task_kernel::git_read::git_ok,
+            },
+        )
+    }),
+    (trigger_groom::OBSERVE, |env, input| {
+        crate::triggers::groom_observe(&env.triggers(), input)
+    }),
+    (trigger_groom::FILE, |env, input| {
+        crate::triggers::file(&env.triggers(), input, crate::triggers::guard)
+    }),
+    (trigger_mimir::OBSERVE, |env, input| {
+        crate::triggers::mimir_observe(&env.triggers(), input)
+    }),
+    (trigger_mimir::FILE, |env, input| {
+        crate::triggers::file(&env.triggers(), input, crate::triggers::guard)
+    }),
+    (trigger_warden::OBSERVE, |env, input| {
+        crate::triggers::warden_observe(&env.triggers(), input)
+    }),
+    (trigger_warden::FILE, |env, input| {
+        crate::triggers::file(&env.triggers(), input, crate::triggers::warden_guard)
     }),
 ];
 
@@ -376,6 +419,8 @@ mod tests {
             },
             unit_usage: Default::default(),
             filings: Box::new(Outboxes::default()),
+            repo_map: root.join("registry"),
+            home_repo: "home".into(),
         }
     }
 

@@ -14,6 +14,7 @@ mod flow_watch;
 mod hold_sweep;
 mod overrides;
 mod writer_grants;
+mod intake;
 mod off_box;
 
 use std::sync::atomic::{AtomicBool, Ordering};

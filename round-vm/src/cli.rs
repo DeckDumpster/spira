@@ -13,7 +13,7 @@ use crate::pve::{HttpTransport, Pve};
 use crate::run::{parse_run_args, run, salvage_results, GitHost, RunEnv, SshRemote};
 use crate::schema::ProcId;
 
-pub const USAGE: &str = "usage: round-vm release <handle>|run <tree-dir> [--suites <csv>] [--maxpar <n>] [--toolchain <ver>] [--results-dir <dir>] [--attr-spool <dir> [--no-corpus]] [--on-red <command>]|status [--json]|template [--adopt <vmid>]|refresh <tree-dir> [--ref <rev>] [--toolchain <ver>]|recipe-sha [--tree <dir>]|image-check --tree <dir> --rev <sha>";
+pub const USAGE: &str = "usage: round-vm release <handle>|run <tree-dir> [--suites <csv>] [--maxpar <n>] [--toolchain <ver>] [--results-dir <dir>] [--attr-spool <dir> [--no-corpus]] [--on-red <command>]|status [--json]|template [--adopt <vmid>]|refresh <tree-dir> [--ref <rev>] [--toolchain <ver>]|recipe-sha [--tree <dir>]|image-check --repo <name> --tree <dir> --rev <sha>";
 
 /// The signal handler's whole salvage. It must stay under `queue/src/real.rs`'s `timeout -k 5`,
 /// leaving the rest of those 5 s for `alive`, `hold` and `release_owned_by`.
@@ -276,6 +276,24 @@ pub fn main_with(args: Vec<String>) -> i32 {
     } else {
         None
     };
+    let run_args = match run_args {
+        Some(mut a) => {
+            match a
+                .round_repo
+                .as_deref()
+                .map(spira_config::round_executor::read)
+                .transpose()
+            {
+                Ok(executor) => a.executor = executor.flatten(),
+                Err(e) => {
+                    eprintln!("round-vm run: {e}");
+                    return 2;
+                }
+            }
+            Some(a)
+        }
+        None => None,
+    };
     let template_args = if verb == "template" || verb == "refresh" {
         match crate::template::parse_template_args(&rest) {
             Ok(a) => Some(a),
@@ -357,6 +375,10 @@ pub fn main_with(args: Vec<String>) -> i32 {
                 .and_then(|a| crate::run::topic_batch(a))
                 .map(str::to_string);
             let sig_scratch = cfg.state_dir.join(format!(".salvage.{}", me.pid));
+            let sig_executor = run_args
+                .as_ref()
+                .and_then(|a| a.executor.clone())
+                .map(crate::executor::Executor::new);
             let sig_hosts = [
                 crate::host::round_home(&cfg.run_dir),
                 crate::host::foreign_home(&cfg.run_dir),
@@ -378,6 +400,15 @@ pub fn main_with(args: Vec<String>) -> i32 {
                             eprintln!("round-vm run: signal {sig}: results pull from {} failed; holding it (release it with `round-vm release {}`)", vm.handle, vm.handle);
                             let _ = sig_pool.hold(&vm.handle);
                         }
+                    }
+                }
+                if let Some(ex) = &sig_executor {
+                    ex.stop();
+                    let left = deadline.saturating_duration_since(Instant::now());
+                    let remote = std::sync::Arc::new(crate::executor::ExecutorRemote(ex.clone()));
+                    match salvage_results(remote, "", &sig_results, &sig_scratch, left) {
+                        Some(n) => eprintln!("round-vm run: signal {sig}: salvaged {n} suite result(s) from executor {}", ex.label()),
+                        None => eprintln!("round-vm run: signal {sig}: results pull from executor {} failed", ex.label()),
                     }
                 }
                 if let Some(batch) = &sig_batch {
@@ -671,23 +702,61 @@ fn build_template(
     }
 }
 
-/// `round-vm image-check --tree DIR --rev SHA`: `present` or `absent <tag>` on stdout, exit 0;
-/// exit 2 when the tag cannot be computed.
+const IMAGE_CHECK_USAGE: &str =
+    "round-vm image-check: usage: round-vm image-check --repo NAME --tree DIR --rev SHA";
+
+/// `round-vm image-check --repo NAME --tree DIR --rev SHA`: `present` or `absent <tag>` on
+/// stdout, exit 0; the repository's round executor answers when it names one, and its absence
+/// is `absent <tag> executor=<adapter>`. Exit 2 when the tag cannot be computed, the executor
+/// cannot be reached or its setting is refused.
 fn image_check_verb(args: &[String]) -> i32 {
-    let [t, tree, r, rev] = args else {
-        eprintln!("round-vm image-check: usage: round-vm image-check --tree DIR --rev SHA");
+    let (mut repo, mut tree, mut rev) = (None, None, None);
+    let mut it = args.iter();
+    while let Some(flag) = it.next() {
+        let slot = match flag.as_str() {
+            "--repo" => &mut repo,
+            "--tree" => &mut tree,
+            "--rev" => &mut rev,
+            _ => {
+                eprintln!("{IMAGE_CHECK_USAGE}");
+                return 2;
+            }
+        };
+        match it.next() {
+            Some(v) if slot.is_none() => *slot = Some(v),
+            _ => {
+                eprintln!("{IMAGE_CHECK_USAGE}");
+                return 2;
+            }
+        }
+    }
+    let (Some(repo), Some(tree), Some(rev)) = (repo, tree, rev) else {
+        eprintln!("{IMAGE_CHECK_USAGE}");
         return 2;
     };
-    if t != "--tree" || r != "--rev" {
-        eprintln!("round-vm image-check: usage: round-vm image-check --tree DIR --rev SHA");
-        return 2;
-    }
+    let executor = match spira_config::round_executor::read(repo) {
+        Ok(e) => e,
+        Err(e) => {
+            eprintln!("round-vm image-check: {e}");
+            return 2;
+        }
+    };
     let host = GitHost {
         state_dir: std::env::temp_dir(),
         mirror_port: 0,
         listen: String::new(),
     };
-    match crate::run::image_check(&host, std::path::Path::new(tree), rev) {
+    let tree = std::path::Path::new(tree);
+    let checked = match executor {
+        None => crate::run::image_check(&host, tree, rev),
+        Some(program) => crate::run::executor_image_check(
+            &host,
+            &crate::executor::Executor::new(program),
+            tree,
+            rev,
+        ),
+    };
+    match checked {
         Ok(line) => {
             println!("{line}");
             0

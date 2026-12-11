@@ -25,7 +25,7 @@ path = "tests/it/main.rs"
 required-features = ["integration"]
 
 [features]
-integration = ["decider/integration", "deciders/integration", "spira-test-id/integration", "testkit/integration", "runtime/integration", "spira-config/integration", "spira-otel/integration", "spira-store/integration", "tasks-sentinel/integration", "tasks-intake/integration", "tasks-watch/integration", "incident/integration", "state-store-sqlite/integration", "tasks-sweeps/integration", "tsd/integration", "tasks-reconcile/integration", "spira-runtime/integration", "runtime-host/integration", "task-kernel/integration", "filings-collect/integration", "dwarf/integration", "release/integration", "spira-pub/integration", "bead/integration", "reconciler/integration", "reconciler-engine/integration", "reconciler-flow/integration", "tsd-lifecycle-export/integration"]
+integration = ["decider/integration", "deciders/integration", "spira-test-id/integration", "testkit/integration", "runtime/integration", "spira-config/integration", "spira-otel/integration", "spira-store/integration", "tasks-sentinel/integration", "groomer/integration", "mimir-trigger/integration", "store-view/integration", "tasks-watch/integration", "incident/integration", "state-store-sqlite/integration", "tasks-sweeps/integration", "tsd/integration", "tasks-reconcile/integration", "spira-runtime/integration", "runtime-host/integration", "task-kernel/integration", "filings-collect/integration", "dwarf/integration", "release/integration", "spira-pub/integration", "bead/integration", "reconciler/integration", "reconciler-engine/integration", "reconciler-flow/integration", "tsd-lifecycle-export/integration"]
 
 [dependencies]
 deciders = { path = "../deciders" }
@@ -42,7 +42,9 @@ incident = { path = "../incident" }
 state-store-sqlite = { path = "../state-store-sqlite" }
 tasks-sweeps = { path = "../tasks-sweeps" }
 tsd = { path = "../tsd" }
-tasks-intake = { path = "../tasks-intake" }
+groomer = { path = "../groomer" }
+mimir-trigger = { path = "../mimir-trigger" }
+store-view = { path = "../store-view" }
 tasks-reconcile = { path = "../tasks-reconcile" }
 tasks-sentinel = { path = "../tasks-sentinel" }
 tasks-watch = { path = "../tasks-watch" }

@@ -8,7 +8,8 @@ use decider::{Ask, Asked, Decider, Decision, Effect, Event, Input, Outcome, Requ
 use serde::{Deserialize, Serialize};
 
 use crate::trigger_groom::{
-    dedup_labels, dedup_list, file_request, pinned_of, Bead, Config, Verdict,
+    dedup_labels, dedup_list, file_request, listed_beads, open_triggers, pinned_of, trigger_asks,
+    Bead, Config, Verdict,
 };
 
 pub const NAME: &str = "trigger.warden";
@@ -34,7 +35,13 @@ pub const DESCRIPTION: &str = "Scheduled sweep: the warden persona judges whethe
 pub const OBSERVE_DEADLINE_MS: u64 = 30_000;
 pub const FILE_DEADLINE_MS: u64 = 600_000;
 
-/// What [`OBSERVE`] answers.
+/// What [`OBSERVE`] answers: whether the world is halted, which lies outside the store.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Reading {
+    pub halted: bool,
+}
+
+/// What the decision is made from: the reading, and the store rows the scheduler delivered.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Snapshot {
     pub halted: bool,
@@ -42,6 +49,17 @@ pub struct Snapshot {
     /// Epoch seconds the newest closed sweep closed at; 0 when none is known.
     #[serde(default)]
     pub last_close: u64,
+}
+
+/// When the newest bead of the sweep's labels closed, from the store's own `closed_at`; 0 when none did.
+fn last_close(facts: Result<&decider::Facts, &str>) -> u64 {
+    listed_beads(facts)
+        .unwrap_or_default()
+        .iter()
+        .filter_map(|r| r.get("closed_at")?.as_str())
+        .filter_map(reconciler_pure::clock::epoch_of_iso)
+        .max()
+        .unwrap_or(0)
 }
 
 /// The seconds `SPIRA_RUNTIME_TRIGGER_WARDEN_SECS` gives between a sweep's close and the next filing.
@@ -104,6 +122,7 @@ pub struct Decide;
 impl Decider for Decide {
     type State = ();
     type Config = Config;
+    const TOPICS: &'static [&'static str] = &["world/state"];
 
     fn min_gap_ms(config: &Config) -> u64 {
         config.cadence_ms
@@ -120,6 +139,10 @@ impl Decider for Decide {
         &[]
     }
 
+    fn declares_for(&self, config: &Config) -> Vec<Ask> {
+        trigger_asks(&config.pinned, "SPIRA_WARDEN_LABEL")
+    }
+
     fn decide(&self, input: &Input<'_, (), Config>) -> Decision<()> {
         let (effects, next_wake_ms) = match input.event {
             Event::Woke => (
@@ -134,8 +157,13 @@ impl Decider for Decide {
             Event::Answered {
                 asked: Asked { name, .. },
                 outcome: Outcome::Succeeded(body),
-            } if name == OBSERVE => match serde_json::from_str::<Snapshot>(body) {
-                Ok(snap) => {
+            } if name == OBSERVE => match serde_json::from_str::<Reading>(body) {
+                Ok(reading) => {
+                    let snap = Snapshot {
+                        halted: reading.halted,
+                        open_sweeps: open_triggers(input.facts),
+                        last_close: last_close(input.facts),
+                    };
                     let config = &input.config.pinned;
                     let effects = match judge(&snap, config, input.now_ms) {
                         Verdict::Skip(_) => vec![],

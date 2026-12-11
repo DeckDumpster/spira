@@ -1,0 +1,5 @@
+stream = "task.incident.file"
+
+[pools]
+"incident.file.observe" = "store"
+"incident.file.run" = "store"

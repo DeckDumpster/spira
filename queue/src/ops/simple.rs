@@ -110,9 +110,9 @@ pub fn submit(w: &World, branch: &str, repo: Option<&str>) -> i32 {
         LandMode::Queue | LandMode::QueueLocal => {
             if mode == LandMode::QueueLocal {
                 let landref = c.r.landref.clone().unwrap_or_default();
-                if let Some(tag) = super::round::absent_image_tag(
+                if let Some((tag, executor)) = super::round::absent_image_tag(
                     w,
-                    &path,
+                    (&name, &path),
                     &landref,
                     &id,
                     &tip,
@@ -125,9 +125,14 @@ pub fn submit(w: &World, branch: &str, repo: Option<&str>) -> i32 {
                         ));
                         return FAIL;
                     }
-                    w.out(format!(
-                        "queue submit: {id} needs testenv image localhost/spira-testenv:{tag}, absent from this host — left SUBMITTED; batcher.local builds it when a round reaches it and the round certifies it"
-                    ));
+                    w.out(match executor {
+                        Some(ex) => format!(
+                            "queue submit: {id} needs testenv image localhost/spira-testenv:{tag}, absent from round executor {ex} — left SUBMITTED; the round certifies it once the executor holds the image"
+                        ),
+                        None => format!(
+                            "queue submit: {id} needs testenv image localhost/spira-testenv:{tag}, absent from this host — left SUBMITTED; batcher.local builds it when a round reaches it and the round certifies it"
+                        ),
+                    });
                     return OK;
                 }
             }

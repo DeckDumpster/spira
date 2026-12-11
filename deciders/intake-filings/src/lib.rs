@@ -112,9 +112,6 @@ pub struct Ack {
 pub struct Config {
     pub cadence_ms: u64,
     pub pinned: BTreeMap<String, String>,
-    /// An observing task's applies are shadowed and never answer, so none is kept in flight. A
-    /// halted task's are held, not shadowed: they stay in flight until released and answered.
-    pub observing: bool,
 }
 
 pub fn new_bead_body(host: &Host, name: &str, f: &Filing) -> String {
@@ -326,9 +323,6 @@ fn woke(input: &In) -> Decision<Carry> {
 fn observed(input: &In, snap: &Snapshot) -> Decision<Carry> {
     let carry = input.carried;
     let (mut next, mut effects, raised) = judge(carry, snap, input.facts);
-    if input.config.observing {
-        next.inflight.clear();
-    }
     let held = standing(&carry.watch, &next, &raised);
     effects.extend(next.watch.pass(NAME, held, input.now_ms).map(Effect::Publish));
     Decision {
@@ -420,6 +414,17 @@ fn answered(input: &In, asked: &Asked, outcome: &Outcome) -> Decision<Carry> {
             carry: input.carried.clone(),
             next_wake_ms: None,
         },
+        (FILE | APPEND, Outcome::Shadowed) => {
+            let mut next = input.carried.clone();
+            if let Some(at) = filing_at(asked) {
+                next.inflight.remove(&at);
+            }
+            Decision {
+                effects: vec![],
+                carry: next,
+                next_wake_ms: None,
+            }
+        }
         (FILE | APPEND, _) => applied(input, asked, outcome),
         (ACK, _) => acknowledged(input, asked, outcome),
         _ => unchanged(input, None),
@@ -442,7 +447,20 @@ impl Decider for Decide {
     type State = Carry;
     type Config = Config;
 
+    const ROWS: &'static [decider::Row] = &[
+        decider::Row::Map("beads"),
+        decider::Row::Field("applied"),
+        decider::Row::Field("inflight"),
+        decider::Row::Field("acking"),
+        decider::Row::Field("alarmed"),
+        decider::Row::Field("watch"),
+    ];
+
     fn min_gap_ms(config: &Config) -> u64 {
+        config.cadence_ms
+    }
+
+    fn period_ms(config: &Config) -> u64 {
         config.cadence_ms
     }
 
@@ -454,7 +472,6 @@ impl Decider for Decide {
         Ok(Config {
             cadence_ms: values.positive::<u64>(CADENCE_KEY)? * 1000,
             pinned,
-            observing: false,
         })
     }
 

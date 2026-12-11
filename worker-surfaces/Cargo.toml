@@ -25,7 +25,7 @@ path = "tests/it/main.rs"
 required-features = ["integration"]
 
 [features]
-integration = ["deciders/integration", "spira-test-id/integration", "testkit/integration", "runtime/integration", "spira-config/integration", "spira-otel/integration", "mail/integration", "cockpit-ops/integration", "release/integration", "spira-sub/integration", "ports/integration", "reconciler/integration", "reconciler-engine/integration", "runtime-host/integration", "spira-store/integration", "system-paths/integration", "task-kernel/integration", "incident/integration", "tasks-intake/integration", "tasks-reconcile/integration", "tasks-sentinel/integration", "spira-runtime/integration", "cr/integration", "design-review/integration", "margin-client/integration", "spira-pub/integration"]
+integration = ["deciders/integration", "spira-test-id/integration", "testkit/integration", "runtime/integration", "spira-config/integration", "spira-otel/integration", "mail/integration", "cockpit-ops/integration", "release/integration", "spira-sub/integration", "ports/integration", "reconciler/integration", "reconciler-engine/integration", "runtime-host/integration", "spira-store/integration", "system-paths/integration", "task-kernel/integration", "incident/integration", "duty/integration", "cr/integration", "design-review/integration", "margin-client/integration", "spira-pub/integration", "tasks-reconcile/integration", "tasks-sentinel/integration", "spira-runtime/integration"]
 
 [dependencies]
 cockpit-ops = { path = "../cockpit/ops" }
@@ -45,14 +45,14 @@ system-paths = { path = "../system-paths" }
 task-kernel = { path = "../task-kernel" }
 deciders = { path = "../deciders" }
 incident = { path = "../incident" }
-tasks-intake = { path = "../tasks-intake" }
-tasks-reconcile = { path = "../tasks-reconcile" }
-tasks-sentinel = { path = "../tasks-sentinel" }
+duty = { path = "../duty" }
 cr = { path = "../cr" }
 design-review = { path = "../design-review" }
 margin-client = { path = "../margin-client" }
 serde = { version = "1", features = ["derive"] }
 spira-pub = { path = "../spira-pub" }
+tasks-reconcile = { path = "../tasks-reconcile" }
+tasks-sentinel = { path = "../tasks-sentinel" }
 
 [dev-dependencies]
 spira-runtime = { path = "../spira-runtime" }

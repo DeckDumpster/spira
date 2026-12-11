@@ -23,6 +23,8 @@ pub struct ClosePorts {
 /// Everything a runner reaches outside itself through, so a test hands it fakes.
 pub struct Env {
     pub run_dir: PathBuf,
+    pub lc_socket: PathBuf,
+    pub issues: crate::issues::Issues,
     pub clock: Arc<dyn Clock>,
     pub proc: Arc<dyn Proc>,
     /// The home checkout the repositories are registered under.
@@ -65,6 +67,8 @@ impl Env {
         let held_run = run_dir.clone();
         let close_lc = lc.clone();
         Ok(Env {
+            lc_socket: PathBuf::from(cfg("SPIRA_LC_SOCKET")?),
+            issues: crate::issues::Issues::dialing(runtime_host::dial::Dial::configured()),
             run_dir,
             clock,
             proc: Arc::new(runtime::ports::SysProc),

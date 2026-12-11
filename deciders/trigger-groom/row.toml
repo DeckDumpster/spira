@@ -1,0 +1,5 @@
+stream = "task.trigger.groom"
+
+[pools]
+"trigger.groom.observe" = "store"
+"trigger.groom.file" = "store"

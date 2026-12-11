@@ -1,0 +1,6 @@
+name = "trigger.groom"
+mode = "act"
+wakes = ["planning/", "lifecycle/"]
+reads = ["readiness/", "locks/lifecycle/"]
+effects = ["trigger.groom.observe", "trigger.groom.file"]
+keys = ["SPIRA_RUNTIME_TRIGGER_GROOM_SECS", "SPIRA_SCOPE_LABEL", "SPIRA_GROOMER_LABEL", "SPIRA_GROOM_THRESHOLD", "SPIRA_RUN", "SPIRA_DB", "SPIRA_HOME_REPO", "SPIRA_REPO_MAP", "SPIRA_PLAN_LABEL", "SPIRA_INCIDENT_LABEL", "SPIRA_MIMIR_LABEL", "SPIRA_SPIKE_LABEL", "SPIRA_CZAR_LABEL"]
