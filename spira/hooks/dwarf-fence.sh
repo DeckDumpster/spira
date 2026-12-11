@@ -40,6 +40,27 @@ import json, sys
 try: d = json.load(sys.stdin); print(d.get("tool_name",""))
 except Exception: print("")' 2>/dev/null)"
 
+# A dwarf works only in its bead's worktree: the client would put an isolated subagent's tree
+# in the harness checkout, outside the sanctioned root, with no lease and no holder record.
+worktree_reason=""
+case "$tool" in
+    EnterWorktree)
+        worktree_reason="EnterWorktree is refused: a dwarf works only in its bead's own worktree" ;;
+    Agent|Task)
+        iso="$(printf '%s' "$payload" | python3 -c '
+import json, sys
+try: d = json.load(sys.stdin); print(d.get("tool_input",{}).get("isolation",""))
+except Exception: print("")' 2>/dev/null)"
+        [ "$iso" != "worktree" ] || worktree_reason="isolation worktree is refused: a dwarf works only in its bead's own worktree" ;;
+esac
+if [ -n "$worktree_reason" ]; then
+    worktree_reason="$worktree_reason. Run the subagent without isolation, in the bead's own worktree, or split independent deliverables with work split"
+    printf 'dwarf-fence: BLOCKED bead=%s: %s\n' "${BEAD_ID:-?}" "$worktree_reason" >&2
+    printf '{"decision":"block","reason":"%s"}\n' \
+        "$(printf '%s' "$worktree_reason" | sed 's/"/\\"/g')"
+    exit 0
+fi
+
 # Write/Edit carry no shell command to parse, but they can still land bytes in
 # $SPIRA_PROD the same as a Bash redirect (sp-qsr44 gap 6: this guard used to
 # inspect Bash only, so Write/Edit into prod passed through unrefused).
