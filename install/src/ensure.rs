@@ -693,8 +693,15 @@ pub(crate) mod tests {
     #[test]
     fn units_install_refuses_while_an_adapter_owns_the_units_and_names_release_activate() {
         let o = Owned::new();
-        let e = crate::adapter::refuse("units-install", &o.adapter).unwrap_err();
+        use crate::units_cli::{guard, Mode};
+        let e = guard(None, &o.adapter).unwrap_err();
         assert!(e.contains("release activate <sha>"), "{e}");
+        assert_eq!(
+            guard(Some(Mode::Diff), &o.adapter),
+            Ok(()),
+            "a read is left alone"
+        );
+        assert_eq!(guard(None, ""), Ok(()));
         assert_eq!(crate::adapter::refuse("units-install", ""), Ok(()));
         let e = crate::adapter::refuse("units-install", "relative/adapter").unwrap_err();
         assert!(e.contains("SPIRA_DEPLOY_ADAPTER"), "{e}");
