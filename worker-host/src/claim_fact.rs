@@ -59,7 +59,9 @@ mod tests {
 
     fn read(words: &[&str]) -> Result<String, LcError> {
         let argv: Vec<String> = words.iter().map(|w| w.to_string()).collect();
-        answer(&argv).expect("every read is answered").map(|r| r.out)
+        answer(&argv)
+            .expect("every read is answered")
+            .map(|r| r.out)
     }
 
     #[test_id(t7oogda)]
@@ -69,7 +71,10 @@ mod tests {
         let _held = begin(Some(view.to_string()));
         assert_eq!(read(&["claimable"]).unwrap(), view);
         assert!(matches!(read(&["list"]), Err(LcError::Refused(_))));
-        assert!(matches!(read(&["claimable", "--json"]), Err(LcError::Refused(_))));
+        assert!(matches!(
+            read(&["claimable", "--json"]),
+            Err(LcError::Refused(_))
+        ));
     }
 
     #[test_id(t5hzd40)]

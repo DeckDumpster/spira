@@ -1063,6 +1063,37 @@ fn an_expired_failure_retires_its_ready_mender_item_with_the_expiry_as_its_reaso
     assert!(!offered(&r, "sp-m"));
 }
 
+#[test_id(ttmjfji)]
+#[test]
+fn a_swept_overdue_row_settles_at_its_provisional_verdict_and_retires_its_item_naming_it() {
+    let r = bound();
+    r.pickup("test-a.sh", "0");
+    r.ok(&[
+        "mending",
+        "event",
+        "b-1",
+        "--pass",
+        "1",
+        "--suite",
+        "test-a.sh",
+        "--kind",
+        r#"{"Provisional":{"verdict":"Flaky","diagnosis":"leaning flaky"}}"#,
+        "--actor",
+        "mender",
+    ]);
+    assert_eq!(r.ok(&["mending", "sweep", "--actor", "sweeper"]), "1");
+    assert_eq!(r.row_state("test-a.sh"), MendingState::Flaky);
+    let row = bead_row(&r, "sp-m");
+    assert_eq!(row.state, lifecycle::bead::BeadState::Dropped);
+    let why = row.reason.as_deref().unwrap();
+    assert!(
+        why.contains("settled at its deadline on the mender's provisional flaky")
+            && why.contains("leaning flaky"),
+        "{why}"
+    );
+    assert!(!offered(&r, "sp-m"));
+}
+
 #[test_id(t8ovozt)]
 #[test]
 fn a_failure_closed_with_its_batch_retires_its_mender_item() {

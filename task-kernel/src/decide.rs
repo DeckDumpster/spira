@@ -402,7 +402,9 @@ pub fn registration_on<D: Decider + Default + 'static>(
     declared_keys::<D>(name, keys);
     let configured = configured::<D>(keys, config).and_then(|c| {
         if periodic && D::period_ms(&c) == 0 {
-            return Err(format!("{name}: it declares a period and its length is zero — refusing"));
+            return Err(format!(
+                "{name}: it declares a period and its length is zero — refusing"
+            ));
         }
         Ok(c)
     });
@@ -411,8 +413,11 @@ pub fn registration_on<D: Decider + Default + 'static>(
         .ok()
         .and_then(D::for_config)
         .unwrap_or_default();
-    let wiring = Wiring::derived(name, source_of(name, decider.declares(), effects).as_deref())
-        .on(stream, tick);
+    let wiring = Wiring::derived(
+        name,
+        source_of(name, decider.declares(), effects).as_deref(),
+    )
+    .on(stream, tick);
     let asks: Vec<Ask> = match &configured {
         Ok(c) => decider.declares_for(c),
         Err(_) => decider.declares().to_vec(),
@@ -567,7 +572,11 @@ fn resolve<S: crate::Settings>(
                     .map(|h| PathBuf::from(h).join(path)),
             ),
             Watch::System(path) => out.push(PathBuf::from(system_paths::ETC).join(path)),
-            Watch::EachWord { key, root: r, under } => {
+            Watch::EachWord {
+                key,
+                root: r,
+                under,
+            } => {
                 let base = root(r).map(|d| d.join(under));
                 let words = s.task_config().get(key).cloned().unwrap_or_default();
                 out.extend(base.iter().flat_map(|b| {
@@ -588,7 +597,12 @@ fn resolve<S: crate::Settings>(
                     .flat_map(|d| crate::dirs::subdirs(d))
                     .map(|d| d.join(name)),
             ),
-            Watch::PathOrTreeTo { key, root: r, under, depth } => out.extend(
+            Watch::PathOrTreeTo {
+                key,
+                root: r,
+                under,
+                depth,
+            } => out.extend(
                 keyed(key)
                     .or_else(|| root(r).map(|d| d.join(under)))
                     .iter()
@@ -613,7 +627,11 @@ fn resolve<S: crate::Settings>(
                     .iter()
                     .flat_map(|b| crate::dirs::dirs_to_depth(b, depth)),
             ),
-            Watch::UnderKeyTo { key, root: r, depth } => {
+            Watch::UnderKeyTo {
+                key,
+                root: r,
+                depth,
+            } => {
                 if let Some(rel) = s.task_config().get(key).filter(|v| !v.is_empty()) {
                     out.extend(
                         root(r)
@@ -1632,7 +1650,11 @@ mod tests {
         }
 
         fn decide(&self, input: &Input<'_, u32, String>) -> Decision<u32> {
-            Decision { effects: vec![], carry: *input.carried, next_wake_ms: None }
+            Decision {
+                effects: vec![],
+                carry: *input.carried,
+                next_wake_ms: None,
+            }
         }
     }
 
@@ -1640,11 +1662,22 @@ mod tests {
     #[test]
     fn a_decider_watches_under_a_keys_directory_the_config_layers_the_tmux_socket_directory_and_the_paths_its_config_names(
     ) {
-        let _env = testkit::env(&[("SPIRA_TOML", Some("a.toml:b.toml")), ("TMUX_TMPDIR", Some("tmx"))]);
+        let _env = testkit::env(&[
+            ("SPIRA_TOML", Some("a.toml:b.toml")),
+            ("TMUX_TMPDIR", Some("tmx")),
+        ]);
         let pins = crate::fixture::Pins::of(&[("DIR_KEY", "rel"), ("NAME_KEY", "boxes")]);
         let files = watched::<Rooted, _>(&pins);
-        let socket = files.iter().find(|f| f.starts_with("tmx")).expect("the socket directory");
-        assert!(socket.file_name().is_some_and(|n| n.to_string_lossy().starts_with("tmux-")), "{files:?}");
+        let socket = files
+            .iter()
+            .find(|f| f.starts_with("tmx"))
+            .expect("the socket directory");
+        assert!(
+            socket
+                .file_name()
+                .is_some_and(|n| n.to_string_lossy().starts_with("tmux-")),
+            "{files:?}"
+        );
         let others: Vec<_> = files.iter().filter(|f| *f != socket).cloned().collect();
         assert_eq!(
             others,
@@ -1655,7 +1688,10 @@ mod tests {
                 PathBuf::from("boxes/named"),
             ]
         );
-        let unset = watched::<Rooted, _>(&crate::fixture::Pins::of(&[("DIR_KEY", ""), ("NAME_KEY", "boxes")]));
+        let unset = watched::<Rooted, _>(&crate::fixture::Pins::of(&[
+            ("DIR_KEY", ""),
+            ("NAME_KEY", "boxes"),
+        ]));
         assert!(!unset.contains(&PathBuf::from("bin")), "{unset:?}");
         let refused = watched::<Rooted, _>(&crate::fixture::Pins::of(&[("DIR_KEY", "rel")]));
         assert!(!refused.iter().any(|f| f.ends_with("named")), "{refused:?}");
@@ -1845,24 +1881,33 @@ mod tests {
 
     #[test_id(tgiumfa)]
     #[test]
-    fn a_list_a_subtree_and_numbered_directories_of_a_key_are_each_watched_and_the_keys_are_declared() {
+    fn a_list_a_subtree_and_numbered_directories_of_a_key_are_each_watched_and_the_keys_are_declared(
+    ) {
         let dir = testkit::TempDir::new("decide-watch-forms");
         let cache = dir.path().join("run/cache");
         std::fs::create_dir_all(cache.join("repo/runs")).unwrap();
-        let pins = crate::fixture::Pins::of(&[
-            ("ROOTS_KEY", "a/one  b/two"),
-            ("SLOTS_KEY", "3"),
-        ]);
+        let pins = crate::fixture::Pins::of(&[("ROOTS_KEY", "a/one  b/two"), ("SLOTS_KEY", "3")]);
         let files = resolve(<Listed as Plan>::WATCHES, &pins, None);
         for path in ["a/one", "b/two"] {
             assert!(files.contains(&PathBuf::from(path)), "{path} in {files:?}");
         }
-        let legs: Vec<PathBuf> = (0..3).map(|n| PathBuf::from("run/legs").join(n.to_string())).collect();
+        let legs: Vec<PathBuf> = (0..3)
+            .map(|n| PathBuf::from("run/legs").join(n.to_string()))
+            .collect();
         assert!(legs.iter().all(|l| files.contains(l)), "{files:?}");
         assert!(!files.contains(&PathBuf::from("run/legs/3")), "{files:?}");
-        let none = resolve(<Listed as Plan>::WATCHES, &crate::fixture::Pins::of(&[]), None);
-        assert!(none.contains(&PathBuf::from("run/legs/0")) && !none.contains(&PathBuf::from("run/legs/1")), "{none:?}");
-        let refused = std::panic::catch_unwind(|| declared_keys::<Scripted<Listed>>("t", &["ROOTS_KEY"]));
+        let none = resolve(
+            <Listed as Plan>::WATCHES,
+            &crate::fixture::Pins::of(&[]),
+            None,
+        );
+        assert!(
+            none.contains(&PathBuf::from("run/legs/0"))
+                && !none.contains(&PathBuf::from("run/legs/1")),
+            "{none:?}"
+        );
+        let refused =
+            std::panic::catch_unwind(|| declared_keys::<Scripted<Listed>>("t", &["ROOTS_KEY"]));
         let why = *refused.unwrap_err().downcast::<String>().unwrap();
         assert!(why.contains("SLOTS_KEY"), "{why}");
     }
@@ -1876,8 +1921,15 @@ mod tests {
     #[test_id(tm2jxdh)]
     #[test]
     fn a_path_under_the_system_directory_and_one_under_home_are_each_watched() {
-        let files = resolve(<Placed as Plan>::WATCHES, &crate::fixture::Pins::of(&[]), None);
-        assert!(files.contains(&PathBuf::from(system_paths::ETC).join("ufw/ufw.conf")), "{files:?}");
+        let files = resolve(
+            <Placed as Plan>::WATCHES,
+            &crate::fixture::Pins::of(&[]),
+            None,
+        );
+        assert!(
+            files.contains(&PathBuf::from(system_paths::ETC).join("ufw/ufw.conf")),
+            "{files:?}"
+        );
         let home = std::env::var_os("HOME").filter(|h| !h.is_empty());
         assert_eq!(
             files.contains(&PathBuf::from(home.clone().unwrap_or_default()).join("a/b")),

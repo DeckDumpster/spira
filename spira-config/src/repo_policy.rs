@@ -211,7 +211,10 @@ mod tests {
         let b = doc("queue.local");
         let before = text(&b);
         let e = set("r", "home", POLICY, &b.t).unwrap_err();
-        assert!(e.contains("round_check") && e.contains("queue.local"), "{e}");
+        assert!(
+            e.contains("round_check") && e.contains("queue.local"),
+            "{e}"
+        );
         let round_only = ROUND.to_string();
         let e = set("r", "home", &round_only, &b.t).unwrap_err();
         assert!(e.contains("repo.r.check_policy.check"), "{e}");

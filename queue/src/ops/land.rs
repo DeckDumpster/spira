@@ -168,10 +168,14 @@ pub fn certified(
     let found = round_cert(w, repo, s, &tree);
     let certifies = |c: &gate::cert::Cert| match (&c.source, &policy) {
         (gate::cert::Source::LintOnly, _) | (gate::cert::Source::Round, None) => Ok(()),
-        (gate::cert::Source::Round, Some(p)) => gate::cert::round_evidence_gap(p, c).map_or(Ok(()), Err),
+        (gate::cert::Source::Round, Some(p)) => {
+            gate::cert::round_evidence_gap(p, c).map_or(Ok(()), Err)
+        }
         (gate::cert::Source::Gate, _) => Err(String::new()),
     };
-    let gate_only = found.as_ref().is_some_and(|c| c.source == gate::cert::Source::Gate);
+    let gate_only = found
+        .as_ref()
+        .is_some_and(|c| c.source == gate::cert::Source::Gate);
     match found {
         Some(c) if certifies(&c).is_ok() => {
             w.err(format!(

@@ -24,6 +24,16 @@ impl Kind {
     }
 }
 
+/// The kinds a mender may record while it still works, as the rune and the refusals name them.
+pub const PROVISIONAL_KINDS: &str = "environment | flaky | return | unsure";
+
+impl Kind {
+    /// A mend is its commit, so only the other four are leanings.
+    pub fn provisional(self) -> bool {
+        self != Kind::Mended
+    }
+}
+
 /// `path.ext:LINE` — the shape a returned member's builder can act on without starting blind.
 pub fn cites_file_line(text: &str) -> bool {
     text.split_whitespace().any(|tok| {
@@ -89,6 +99,18 @@ pub fn terminal_event(kind: Kind, diagnosis: &str, members: &[&str]) -> Value {
         Kind::Unsure => json!({"Unsure": {"at": 0}}),
         Kind::Return => json!({"Return": {"at": 0, "diagnosis": diagnosis, "members": members}}),
     }
+}
+
+/// The event recording a leaning the failure settles at if the deadline comes first.
+pub fn provisional_event(kind: Kind, diagnosis: &str, members: &[&str]) -> Value {
+    let verdict = match kind {
+        Kind::Mended => unreachable!("a mend is not a provisional verdict"),
+        Kind::Environment => json!("Environment"),
+        Kind::Flaky => json!("Flaky"),
+        Kind::Unsure => json!("Unsure"),
+        Kind::Return => json!({"Return": {"members": members}}),
+    };
+    json!({"Provisional": {"verdict": verdict, "diagnosis": diagnosis}})
 }
 
 #[cfg(test)]

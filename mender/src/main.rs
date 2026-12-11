@@ -10,7 +10,7 @@ use std::process::Command;
 use mender::probe::{ProbeAnswer, ProbeRequest};
 use mender::verbs::{self, World};
 
-const USAGE: &str = "mender hold read <spec> | hold verdict <spec> <split|missing-input|harness|rewrite> --detail <text> [--default <text>] --evidence <text> (diagnosis on stdin) | death <log|pressure|gates|sccache> <spec> | death verdict <spec> <branch|host|unsure> [--evidence <text>] (diagnosis on stdin) | start <spec> | pack <spec> | diff <spec> <bead> | bead <id> | members <spec> | failures <spec> | passes <spec> | verdicts <spec> | landing <spec> | paths <spec> | attribution <spec> | rerun <spec> --without <id>[,<id>…] | move <spec> <bead> <commit> | triaged <spec> | diagnose <spec> (text on stdin) | outcome <spec> <mended|environment|flaky|return|unsure> [--checks <text>] [--member <bead>]... (diagnosis on stdin)";
+const USAGE: &str = "mender hold read <spec> | hold verdict <spec> <split|missing-input|harness|rewrite> --detail <text> [--default <text>] --evidence <text> (diagnosis on stdin) | death <log|pressure|gates|sccache> <spec> | death verdict <spec> <branch|host|unsure> [--evidence <text>] (diagnosis on stdin) | start <spec> | pack <spec> | diff <spec> <bead> | bead <id> | members <spec> | failures <spec> | passes <spec> | verdicts <spec> | landing <spec> | paths <spec> | attribution <spec> | rerun <spec> --without <id>[,<id>…] | move <spec> <bead> <commit> | triaged <spec> | diagnose <spec> [<environment|flaky|return|unsure> [--member <bead>]...] (text on stdin) | outcome <spec> <mended|environment|flaky|return|unsure> [--checks <text>] [--member <bead>]... (diagnosis on stdin)";
 
 struct Real;
 
@@ -164,6 +164,13 @@ fn run(args: &[String]) -> Result<String, String> {
         }
         ["triaged", spec] => verbs::triaged(&w, spec),
         ["diagnose", spec] => verbs::diagnose(&w, spec, &stdin()),
+        ["diagnose", spec, kind, flags @ ..] => {
+            let (checks, members) = outcome_flags(flags)?;
+            if checks.is_some() {
+                return Err("--checks belongs to mended alone".into());
+            }
+            verbs::provisional(&w, spec, kind, &stdin(), &members)
+        }
         ["outcome", spec, kind, flags @ ..] => {
             let (checks, members) = outcome_flags(flags)?;
             verbs::finish(&w, spec, kind, &stdin(), checks, &members)
