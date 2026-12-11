@@ -232,11 +232,13 @@ pub fn setup_command(
     toolchain: &str,
     cache_home: &str,
     recipe_sha: &str,
+    components: &str,
 ) -> String {
     format!(
-        "SPIRA_TEMPLATE_HOST_ADDR={} SPIRA_RECIPE_SHA={} bash {} {} {} {}",
+        "SPIRA_TEMPLATE_HOST_ADDR={} SPIRA_RECIPE_SHA={} SPIRA_TEMPLATE_COMPONENTS={} bash {} {} {} {}",
         shell_quote(host_addr),
         shell_quote(recipe_sha),
+        shell_quote(components),
         shell_quote(&format!("{dir}/round-vm/ami-setup.sh")),
         shell_quote(dir),
         shell_quote(toolchain),
@@ -274,6 +276,7 @@ pub trait Guest {
         toolchain: &str,
         cache_home: &str,
         recipe_sha: &str,
+        components: &str,
     ) -> Result<(i32, String), String>;
 }
 
@@ -346,12 +349,13 @@ impl Guest for SshRemote {
         toolchain: &str,
         cache_home: &str,
         recipe_sha: &str,
+        components: &str,
     ) -> Result<(i32, String), String> {
         let child = command("ssh")
             .args(self.ssh_opts())
             .arg(format!("{}@{addr}", self.user))
             .arg(setup_command(
-                dir, host_addr, toolchain, cache_home, recipe_sha,
+                dir, host_addr, toolchain, cache_home, recipe_sha, components,
             ))
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
@@ -462,6 +466,7 @@ fn prepare_vm(
         toolchain,
         cache_home,
         recipe_sha,
+        &crate::recipe::tree_components(tree).join(" "),
     )?;
     if rc != 0 {
         return Err(format!("preparing the template on {vmid} exited {rc}"));
@@ -558,6 +563,7 @@ mod tests {
             toolchain: &str,
             cache_home: &str,
             recipe_sha: &str,
+            _components: &str,
         ) -> Result<(i32, String), String> {
             self.calls.lock().unwrap().push(format!(
                 "prepare {addr} {dir} {host_addr} {toolchain} {cache_home} {recipe_sha}"
@@ -1126,7 +1132,7 @@ mod refresh_tests {
     #[test_id(tolgyff)]
     #[test]
     fn the_template_runs_the_ami_guest_setup_and_records_the_recipe() {
-        let c = setup_command("w", "10.0.0.1", "1.99.1", "c", "abc");
+        let c = setup_command("w", "10.0.0.1", "1.99.1", "c", "abc", "clippy rustfmt");
         assert!(c.contains("round-vm/ami-setup.sh' 'w' '1.99.1' 'c'"), "{c}");
         assert!(
             c.contains("SPIRA_RECIPE_SHA='abc'")

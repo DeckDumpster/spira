@@ -215,6 +215,8 @@ pub struct BatchJob {
     pub suites: Option<String>,
     pub maxpar: u32,
     pub toolchain: Option<String>,
+    /// The components the tree's `rust-toolchain.toml` declares; the VM's toolchain carries each.
+    pub components: Vec<String>,
     /// sp-xjnzl: this operator's own `CARGO_HOME` (read from the caller's own environment,
     /// never hardcoded — a literal path names one operator's box, which this crate ships to
     /// everyone who clones it). Empty: the VM's image records its own.
@@ -621,7 +623,7 @@ pub const REMOTE_SCRIPT: &str = concat!(
 unset SPIRA_HOME
 host_addr="$1" port="$2" suites="$3" maxpar="$4" toolchain="$5" cache_home="$6" registry="$7" setup_alarm="$8" cap="$9" post_guard="${10}" lint="${11}" round_ref="${12}" round_sha="${13}"
 testenv_limits="${15:-}" resume_url="${16:-}" fences="${17:-}" want_tag="${18:-}"
-deny_list="${19:-}" deny_filter_line="${20:-}" only="${23:-}" round_batch="${25:-}" members="${26:-}" ctr_backend="${27}" ctr_endpoint="${28:-}"
+deny_list="${19:-}" deny_filter_line="${20:-}" only="${23:-}" round_batch="${25:-}" members="${26:-}" ctr_backend="${27}" ctr_endpoint="${28:-}" components="${29:-}"
 rm -rf ~/round-bins ~/round-launcher.env ~/round-setup.log ~/round-script.log ~/round-work/.runtime/spira/batch-results/round-phases
 mkdir -p ~/round-work/.runtime/spira/batch-results
 : > ~/round-runner.out
@@ -856,11 +858,19 @@ mkdir -p "$CARGO_HOME/bin"
 # build), so RUSTUP_TOOLCHAIN alone changes nothing: a round whose tree pins another release
 # installs it here and relinks, or a toolchain upgrade can never certify.
 have="$("$CARGO_HOME/bin/rustc" --version 2>/dev/null | cut -d' ' -f2)"
-# clippy: the round runs `gate spawn-tally`; an image built without it gets it here.
-if [ -n "$toolchain" ] && { [ "$have" != "$toolchain" ] || [ ! -x "$CARGO_HOME/bin/cargo-clippy" ]; }; then
+# The image's toolchain must carry every component the tree declares; one it lacks is installed here.
+host="$("$CARGO_HOME/bin/rustc" -vV 2>/dev/null | sed -n 's/^host: //p')"
+installed="$(RUSTUP_HOME="$CARGO_HOME/rustup" rustup component list --installed --toolchain "$toolchain" 2>/dev/null || true)"
+lacks=""
+for c in $components; do
+    printf '%s\n' "$installed" | grep -qxF -e "$c" -e "$c-$host" || lacks="$lacks $c"
+done
+if [ -n "$toolchain" ] && { [ "$have" != "$toolchain" ] || [ -n "$lacks" ]; }; then
     echo "round-vm: round toolchain $toolchain (installed at round time; the image has ${have:-none})" >&2
     export RUSTUP_HOME="$CARGO_HOME/rustup"
-    rustup toolchain install "$toolchain" --profile minimal --component clippy --no-self-update >&2
+    component_args=()
+    for c in $components; do component_args+=(--component "$c"); done
+    rustup toolchain install "$toolchain" --profile minimal "${component_args[@]}" --no-self-update >&2
     for b in "$RUSTUP_HOME"/toolchains/"$toolchain"-*/bin/*; do ln -sf "$b" "$CARGO_HOME/bin/${b##*/}"; done
 fi
 # sp-bt6ep3: a tree's test-binary sandbox (tools/test-sandbox/runner) runs every test binary under
@@ -1796,6 +1806,7 @@ pub(crate) fn remote_args(job: &BatchJob) -> Vec<String> {
         Backend::Podman => String::new(),
         Backend::Docker { endpoint } => endpoint.clone(),
     });
+    args.push(job.components.join(" "));
     args
 }
 
@@ -4837,6 +4848,7 @@ fn on_vm_run(
         suites: args.suites.clone(),
         maxpar,
         toolchain: args.toolchain.clone().or_else(|| crate::recipe::tree_channel(&args.tree_dir)),
+        components: crate::recipe::tree_components(&args.tree_dir),
         cache_home: if args.ci_entry.is_some() {
             foreign_cache_dir(cfg, args).filter(|_| vm.handle == crate::host::HOST_HANDLE).map(|d| d.display().to_string())
         } else {
@@ -7883,16 +7895,92 @@ mod tests {
 
     #[test_id(tnmuykb)]
     #[test]
-    fn both_toolchain_installs_bring_clippy_and_run_for_an_image_that_lacks_it() {
-        for (name, script) in [
-            ("run.rs", REMOTE_SCRIPT),
-            ("template.sh", include_str!("template.sh")),
-        ] {
+    fn every_toolchain_install_carries_the_components_the_tree_declares() {
+        let template = include_str!("template.sh");
+        let block = |from: &str, to: &str| {
+            let a = template.find(from).unwrap();
+            &template[a..a + template[a..].find(to).unwrap()]
+        };
+        let installs = [
+            ("run.rs", REMOTE_SCRIPT, true),
+            (
+                "template.sh toolchain",
+                block("# toolchain-begin", "# toolchain-end"),
+                true,
+            ),
+            (
+                "template.sh default",
+                block("# default-begin", "# default-end"),
+                false,
+            ),
+        ];
+        for (name, script, skips) in installs {
             assert!(
-                script.contains("[ ! -x \"$CARGO_HOME/bin/cargo-clippy\" ]"),
-                "{name}: an image with the right rustc and no clippy installs it"
+                script.contains(
+                    "for c in $components; do component_args+=(--component \"$c\"); done"
+                ),
+                "{name}: the components come from the declared list"
             );
-            assert!(script.contains("rustup toolchain install \"$toolchain\" --profile minimal --component clippy --no-self-update"), "{name}");
+            assert!(
+                script.contains("rustup toolchain install \"$toolchain\" --profile minimal \"${component_args[@]}\" --no-self-update"),
+                "{name}"
+            );
+            if skips {
+                assert!(
+                    script.contains("[ \"$have\" != \"$toolchain\" ] || [ -n \"$lacks\" ]"),
+                    "{name}: a right rustc with a missing component installs"
+                );
+                assert!(
+                    script.contains("rustup component list --installed --toolchain \"$toolchain\""),
+                    "{name}: the toolchain says what it has"
+                );
+                assert!(
+                    script.contains("grep -qxF -e \"$c\" -e \"$c-$host\" || lacks="),
+                    "{name}: a listed name is the declared one or it plus the host triple, never a substring"
+                );
+            }
+        }
+        for (name, script) in [("run.rs", REMOTE_SCRIPT), ("template.sh", template)] {
+            for gone in [
+                "--component clippy",
+                "--component rustfmt",
+                "cargo-clippy",
+                "cargo-fmt",
+            ] {
+                assert!(!script.contains(gone), "{name} names {gone}");
+            }
+        }
+        assert!(REMOTE_SCRIPT.contains("components=\"${29:-}\""));
+        assert!(template.contains("components=\"${5:-}\""));
+        assert!(include_str!("../ami-setup.sh").contains("\"${SPIRA_TEMPLATE_COMPONENTS:-}\" < "));
+
+        let workspace = crate::recipe::INPUTS
+            .iter()
+            .find(|(n, _)| *n == "rust-toolchain.toml")
+            .unwrap()
+            .1;
+        let fixture = "[toolchain]\nchannel = \"1.2.3\"\ncomponents = [\"clippy\", \"rustfmt\", \"rust-src\"]\n";
+        let tmp = testkit::TempDir::new("components");
+        for (text, want) in [
+            (workspace, "clippy rustfmt"),
+            (fixture, "clippy rustfmt rust-src"),
+        ] {
+            std::fs::write(tmp.path().join("rust-toolchain.toml"), text).unwrap();
+            let components = crate::recipe::tree_components(tmp.path());
+            assert_eq!(components.join(" "), want);
+            let mut job = sample_job();
+            job.components = components.clone();
+            assert_eq!(
+                remote_args(&job)[28],
+                want,
+                "the round's script reads it as $29"
+            );
+            let c =
+                crate::template::setup_command("w", "h", "1.2.3", "c", "s", &components.join(" "));
+            assert!(
+                c.contains(&format!("SPIRA_TEMPLATE_COMPONENTS='{want}'")),
+                "{c}"
+            );
         }
     }
 
@@ -8697,6 +8785,7 @@ mod tests {
             suites: None,
             maxpar: 16,
             toolchain: Some("1.82.0".into()),
+            components: vec![],
             cache_home: Some("opt/spira/cargo".into()),
             resume_url: None,
             testenv_registry: Some("registry.example/spira".into()),
@@ -9538,6 +9627,7 @@ mod tests {
             suites: None,
             maxpar: 1,
             toolchain: None,
+            components: vec![],
             cache_home: None,
             testenv_registry: None,
             resume_url: Some("s3://bkt/pre".into()),
