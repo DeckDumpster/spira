@@ -5,6 +5,7 @@
 #[macro_use]
 extern crate spira_test_id;
 use std::collections::BTreeMap;
+use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 use testkit::{git, TempDir};
@@ -56,9 +57,28 @@ info)
     *) if [ -n "${STUB_ROOTFUL:-}" ]; then echo '{"SecurityOptions":["name=seccomp"]}'; else echo '{"SecurityOptions":["name=seccomp","name=rootless"]}'; fi ;;
     esac ;;
 run)
+    all=("$@")
     name="" detached=0 stdin=0
     while [ $# -gt 0 ]; do case "$1" in --name) name="$2"; shift ;; -d) detached=1 ;; -i) stdin=1 ;; esac; shift; done
     [ "$stdin" = 0 ] || cat >/dev/null
+    if [ -n "${STUB_RUNS:-}" ]; then
+        mkdir -p "$STUB_RUNS"
+        printf '%s\0' "${all[@]}" > "$STUB_RUNS/$name.args"
+        set -- "${all[@]}" ""
+        while [ $# -gt 1 ]; do
+            if [ "$1" = -v ]; then
+                src="${2%%:*}"; rest="${2#*:}"; dst="${rest%%:*}"; opts=""; [ "$rest" = "$dst" ] || opts="${rest#*:}"
+                if [ -e "$src" ]; then
+                    printf '%s\t%s\t%s\t%s\t%s\n' "$src" "$dst" "$opts" "$(stat -c %a "$src")" "$(stat -c %a "$(dirname "$src")")" >> "$STUB_RUNS/$name.mounts"
+                    [ ! -f "$src" ] || cp "$src" "$STUB_RUNS/$name.bytes.$(basename "$dst")"
+                    if [ "$me" = docker ] && [ -d "$src" ] && [ "$opts" != ro ]; then
+                        mkdir "$src/remapped" && echo data > "$src/remapped/file" && chmod 0555 "$src/remapped"
+                    fi
+                fi
+            fi
+            shift
+        done
+    fi
     echo running > "$state/$name"
     if [ "$detached" = 1 ]; then echo "$name"; exit 0; fi
     [ ! -f "$STUB_RUN_OUT" ] || cat "$STUB_RUN_OUT"
@@ -89,6 +109,24 @@ struct Rig {
     endpoint: String,
     env: Vec<(String, String)>,
     system_path: String,
+}
+
+fn make_writable(p: &Path) {
+    let Ok(m) = p.symlink_metadata() else { return };
+    if m.is_dir() {
+        let mut perm = m.permissions();
+        perm.set_readonly(false);
+        let _ = std::fs::set_permissions(p, perm);
+        for e in std::fs::read_dir(p).into_iter().flatten().flatten() {
+            make_writable(&e.path());
+        }
+    }
+}
+
+impl Drop for Rig {
+    fn drop(&mut self) {
+        make_writable(&self.dir);
+    }
 }
 
 fn write(path: impl AsRef<Path>, text: &str) {
@@ -147,6 +185,9 @@ impl Rig {
         for d in ["bin", "state", "cache-root"] {
             std::fs::create_dir_all(dir.join(d)).unwrap();
         }
+        std::os::unix::fs::DirBuilderExt::mode(&mut std::fs::DirBuilder::new(), 0o700)
+            .create(dir.join("tmp"))
+            .unwrap();
         let (live, other) = match backend {
             Backend::Docker => ("docker", "podman"),
             Backend::Podman => ("podman", "docker"),
@@ -225,6 +266,49 @@ impl Rig {
             .collect()
     }
 
+    fn scratch(&self) -> Vec<String> {
+        let mut v: Vec<String> = std::fs::read_dir(self.dir.join("tmp"))
+            .unwrap()
+            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        v.sort();
+        v
+    }
+
+    fn assert_nothing_left(&self) {
+        assert!(
+            self.scratch().is_empty(),
+            "scratch left: {:?}",
+            self.scratch()
+        );
+        assert!(
+            self.state().is_empty(),
+            "container left: {:?}",
+            self.state()
+        );
+    }
+
+    fn run_files(&self, suffix: &str) -> Vec<PathBuf> {
+        let mut v: Vec<PathBuf> = std::fs::read_dir(self.dir.join("runs"))
+            .into_iter()
+            .flatten()
+            .map(|e| e.unwrap().path())
+            .filter(|p| p.to_string_lossy().ends_with(suffix))
+            .collect();
+        v.sort();
+        v
+    }
+
+    fn run_args(&self, unit: &str) -> Vec<String> {
+        let f = self.run_files(&format!("-{unit}.args"));
+        assert_eq!(f.len(), 1, "no recorded run for {unit}");
+        std::fs::read_to_string(&f[0])
+            .unwrap()
+            .split_terminator('\0')
+            .map(str::to_string)
+            .collect()
+    }
+
     fn tripwire(&self) -> String {
         std::fs::read_to_string(self.dir.join("tripwire")).unwrap_or_default()
     }
@@ -279,7 +363,8 @@ impl Rig {
                 ),
             )
             .env("HOME", &*self.dir)
-            .env("TMPDIR", &*self.dir)
+            .env("TMPDIR", self.dir.join("tmp"))
+            .env("STUB_RUNS", self.dir.join("runs"))
             .env("SPIRA_TOML", &self.toml)
             .env("DOCKER_HOST", "unix:///nowhere.sock")
             .env("GIT_CONFIG_GLOBAL", system_paths::DEV_NULL)
@@ -587,14 +672,14 @@ fn metrics_ready_passes_on_the_ready_text_and_is_red_without_it_leaving_no_conta
             out.contains("fence: metrics-ready checked 4 services"),
             "{out}"
         );
-        assert!(rig.state().is_empty(), "container left: {:?}", rig.state());
+        rig.assert_nothing_left();
         rig.assert_endpoint_only();
 
         write(rig.dir.join("run-out"), "nothing useful\n");
         let (rc, out) = rig.metrics(&["--force"]);
         assert_eq!(rc, 1, "{out}");
         assert!(out.contains("never printed"), "{out}");
-        assert!(rig.state().is_empty(), "container left: {:?}", rig.state());
+        rig.assert_nothing_left();
         rig.assert_endpoint_only();
     }
 }
@@ -845,6 +930,9 @@ fn interrupted_leaves_nothing(rig: &Rig, script: &str, args: &[&str], container:
     assert!(started(), "the fence never started its container");
     unsafe { libc::kill(child.id() as i32, libc::SIGTERM) };
     child.wait().unwrap();
+    if script == "metrics-ready.sh" {
+        rig.assert_nothing_left();
+    }
     assert!(rig.state().is_empty(), "container left: {:?}", rig.state());
 }
 
@@ -892,7 +980,7 @@ fn round_image_preflight_and_metrics_ready_leave_no_container_at_their_time_limi
         assert!(rig.state().is_empty(), "container left: {:?}", rig.state());
         let (rc, out) = rig.metrics(&["--force", "--timeout", "1"]);
         assert_eq!(rc, 1, "{out}");
-        assert!(rig.state().is_empty(), "container left: {:?}", rig.state());
+        rig.assert_nothing_left();
         rig.assert_endpoint_only();
     }
 }
@@ -913,4 +1001,91 @@ fn round_image_preflight_refuses_a_daemon_that_reports_no_storage_directory() {
         "{out}"
     );
     assert!(!rig.calls().iter().any(|c| c.contains(" run ")));
+}
+
+// covers: UC-safety-fences-36
+#[test_id(tp7m3xw)]
+#[test]
+fn metrics_ready_on_docker_reads_a_world_readable_config_copy_and_keeps_service_data_off_the_host()
+{
+    let rig = Rig::new(Backend::Docker);
+    let cfg = rig.tree.join("spira/metrics/collector.yaml");
+    std::fs::set_permissions(&cfg, std::fs::Permissions::from_mode(0o600)).unwrap();
+    let bytes = std::fs::read(&cfg).unwrap();
+    write(
+        rig.dir.join("run-out"),
+        "starting server at x\nstarted server at y\nEverything is ready\nHTTP Server Listen\n",
+    );
+    let (rc, out) = rig.metrics(&["--force"]);
+    assert_eq!(rc, 0, "{out}");
+    assert!(
+        out.contains("fence: metrics-ready checked 4 services"),
+        "{out}"
+    );
+
+    let mounts = &rig.run_files("-otel-collector.mounts");
+    let line = std::fs::read_to_string(&mounts[0]).unwrap();
+    let cols: Vec<&str> = line
+        .lines()
+        .find(|l| l.contains("\t/etc/otelcol/config.yaml\t"))
+        .unwrap()
+        .split('\t')
+        .collect();
+    assert_ne!(
+        Path::new(cols[0]),
+        cfg.as_path(),
+        "the tree's own file was bound"
+    );
+    assert_eq!((cols[3], cols[4]), ("644", "700"), "{line}");
+    let copy = &rig.run_files("-otel-collector.bytes.config.yaml")[0];
+    assert_eq!(std::fs::read(copy).unwrap(), bytes);
+
+    for (unit, target) in [
+        ("victoria-metrics", "/storage"), // not a path: container mount target
+        ("victoria-logs", "/storage"),    // not a path: container mount target
+        ("grafana", "/var/lib/grafana"),  // not a path: container mount target
+    ] {
+        let a = rig.run_args(unit);
+        assert!(
+            a.windows(2).any(|w| w[0] == "--tmpfs" && w[1] == target),
+            "{unit}: {a:?}"
+        );
+        for w in a
+            .windows(2)
+            .filter(|w| matches!(w[0].as_str(), "-v" | "--volume" | "--mount"))
+        {
+            let to = w[1].split(':').nth(1).unwrap_or("");
+            assert_ne!(to, target, "{unit} binds its data dir: {a:?}");
+        }
+    }
+    assert_eq!(
+        std::fs::metadata(&cfg).unwrap().permissions().mode() & 0o777,
+        0o600
+    );
+    assert_eq!(std::fs::read(&cfg).unwrap(), bytes);
+    rig.assert_nothing_left();
+}
+
+// covers: UC-safety-fences-36
+#[test_id(tq4n8zr)]
+#[test]
+fn metrics_ready_on_podman_binds_the_trees_config_and_scratch_data_as_before() {
+    let rig = Rig::new(Backend::Podman);
+    write(
+        rig.dir.join("run-out"),
+        "starting server at x\nstarted server at y\nEverything is ready\nHTTP Server Listen\n",
+    );
+    let (rc, out) = rig.metrics(&["--force"]);
+    assert_eq!(rc, 0, "{out}");
+    let cfg = rig.tree.join("spira/metrics/collector.yaml");
+    let a = rig.run_args("otel-collector").join(" ");
+    assert!(
+        a.contains(&format!("-v {}:/etc/otelcol/config.yaml:ro", cfg.display())),
+        "{a}"
+    );
+    for unit in ["victoria-metrics", "victoria-logs", "grafana"] {
+        let a = rig.run_args(unit);
+        assert!(!a.iter().any(|x| x == "--tmpfs"), "{unit}: {a:?}");
+    }
+    rig.assert_nothing_left();
 }
