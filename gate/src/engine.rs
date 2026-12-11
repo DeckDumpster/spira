@@ -1923,9 +1923,7 @@ impl<'w, W: World> Trial<'w, W> {
             let report = !w.otlp_endpoint().trim().is_empty();
             let steps = &mut test_steps;
             let mut tested = |o: &str| {
-                if report {
-                    steps.push((o.to_string(), w.load1()));
-                }
+                steps.push((o.to_string(), if report { w.load1() } else { None }));
             };
             let mut run = |envs: Vec<(String, String)>| {
                 run_composed(
@@ -1984,7 +1982,10 @@ impl<'w, W: World> Trial<'w, W> {
                 gate: &self.s.key,
                 tree: &merged_tree,
             };
-            for (step, load1) in &test_steps {
+            for (step, load1) in test_steps
+                .iter()
+                .filter(|_| !w.otlp_endpoint().trim().is_empty())
+            {
                 crate::testevents::emit(
                     w,
                     &repo,
@@ -2052,6 +2053,18 @@ impl<'w, W: World> Trial<'w, W> {
                 return v(NOVERDICT, "summary-mismatch", format!(
                     "gate: summary-mismatch — {mismatch}\ngate: a summary that names fewer suites than the runner executed does not record what was certified.\n{}",
                     parse::tail_bytes(&out, 4000)));
+            }
+            if let Composition::Unit { targets, .. } = &comp {
+                if let Some(vd) = self.judge_test_times(
+                    w,
+                    &test_steps,
+                    *targets,
+                    &tree,
+                    &rev,
+                    ctx.var(JUDGE_DEADLINE_KEY),
+                ) {
+                    return vd;
+                }
             }
             let pass_suites = if ran.is_empty() {
                 "-".to_string()
@@ -3213,6 +3226,40 @@ impl<'w, W: World> Trial<'w, W> {
     /// withdrawal is known to have reddened (spira-claim reopen writes it). Its own
     /// directory, not the retired landstate ledger's (sp-2c1n0).
     /// Records the run's move to `to`. A move the machine refuses, or cannot write, or a
+    /// The reviewer's judgement of the run times of the tests this passing run executed: a
+    /// finding is the branch's red, an answer it cannot give is no verdict, none leaves the PASS.
+    fn judge_test_times(
+        &self,
+        w: &W,
+        steps: &[(String, Option<f64>)],
+        targets: compose::Targets,
+        tree: &Path,
+        tip: &str,
+        deadline: &str,
+    ) -> Option<Verdict> {
+        let outputs: Vec<String> = steps.iter().map(|(o, _)| o.clone()).collect();
+        let rows = crate::testtimes::rows(&outputs, targets);
+        if rows.is_empty() {
+            return None;
+        }
+        let unjudged = |why: String| {
+            v(NOVERDICT, "test-times-unjudged", format!(
+                "gate: the reviewer's judgement of {}'s test run times could not be made: {why}\ngate: no verdict on {}; it is neither certified nor sent back on a judgement not made.",
+                self.s.bead, self.s.bead))
+        };
+        let deadline = match judge_deadline(deadline) {
+            Ok(d) => d,
+            Err(e) => return Some(unjudged(e)),
+        };
+        let input = crate::testtimes::input(&self.s.bead, tip, &rows, &w.landing_times());
+        match w.review_test_times(&input, tree, deadline) {
+            Ok(None) => None,
+            Ok(Some(findings)) => Some(v(FAIL, "slow-tests", format!(
+                "gate: the reviewer found that this change made tests slow (each test with its time in this run and on the landing ref):\n{findings}\ngate: a unit test runs a pure core in its own process (law-unit-tests-run-under-a-second, law-a-unit-test-calls-no-binary); fix the tests named."))),
+            Err(why) => Some(unjudged(why)),
+        }
+    }
+
     /// `gate cancel` found at the boundary, is the NO_VERDICT that ends the run.
     fn mv(&mut self, to: GateState, reason: &str) -> Result<(), Verdict> {
         let w = self.w;
