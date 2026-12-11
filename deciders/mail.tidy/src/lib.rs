@@ -1,6 +1,7 @@
-//! What `mail.tidy` decides: a wake asks the program what the mailbox holds, and the keep rule,
-//! over the asks the store listed as facts, archives the rest in one batched request. A refused
-//! snapshot, an unconfigured store or label, or facts that could not be read decide nothing.
+//! What `mail.tidy` decides: a wake asks the program what the mailbox holds, then whether the
+//! beads its fresh messages name are closed, one bead at a time; the keep rule, over the open asks
+//! the store listed as facts, archives the rest in one batched request. A refused snapshot, an
+//! unconfigured store or label, or facts that could not be read decide nothing.
 
 use std::collections::{BTreeSet, HashSet};
 use std::path::PathBuf;
@@ -12,13 +13,15 @@ use serde::{Deserialize, Serialize};
 
 pub const NAME: &str = "mail.tidy";
 pub const OBSERVE: &str = "mail.tidy.observe";
+pub const STATUS: &str = "mail.tidy.status";
 pub const ARCHIVE: &str = "mail.tidy.archive";
 
 pub const OBSERVE_DEADLINE_MS: u64 = 10_000;
+pub const STATUS_DEADLINE_MS: u64 = 10_000;
+/// Beads read per pass: each read answers within the store's request deadline, and all of them
+/// inside [`STATUS_DEADLINE_MS`].
+pub const STATUS_MAX_BEADS: usize = 8;
 pub const ARCHIVE_DEADLINE_MS: u64 = 5_000;
-
-/// Stands for no bead until the carry holds the mailbox's.
-const NO_IDS: &str = "none";
 
 pub const URGENT_MAX_S: u64 = 604_800;
 
@@ -30,7 +33,6 @@ pub const LABEL_KEY: &str = "SPIRA_ASK_LABEL";
 pub const DB_KEY: &str = "SPIRA_DB";
 
 pub const OPEN_ASKS: &str = "mail.tidy.open_asks";
-pub const CLOSED_ASKS: &str = "mail.tidy.closed_asks";
 pub const STORE_PROBE: &str = "mail.tidy.store_probe";
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -46,6 +48,8 @@ pub struct Msg {
     pub condition: Option<String>,
     /// For a read alarm: whether its sender still raises the condition. Unknown reads as raised.
     pub condition_raised: Option<bool>,
+    /// Whether the store reports the message's bead closed, once asked. Unknown reads as not closed.
+    pub bead_closed: Option<bool>,
 }
 
 /// What the program read of the mailbox, newest message first.
@@ -54,6 +58,14 @@ pub struct Msg {
 pub struct Snapshot {
     pub messages: Vec<Msg>,
     pub error: Option<String>,
+}
+
+/// What [`STATUS`] carries: the snapshot and the beads whose status to read. Its answer is the
+/// snapshot with `bead_closed` set on the messages naming them.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Lookup {
+    pub snapshot: Snapshot,
+    pub beads: Vec<String>,
 }
 
 /// What [`ARCHIVE`] carries: the mail root and every message the pass archives.
@@ -77,9 +89,6 @@ pub enum Phase {
 #[serde(default)]
 pub struct Carry {
     pub phase: Phase,
-    /// The beads the mailbox names, as one comma-joined id list: what the closed-asks read is asked about.
-    #[serde(skip_serializing_if = "Vec::is_empty")]
-    pub ids: Vec<String>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -98,22 +107,15 @@ pub struct Decide {
 
 impl Decide {
     pub fn labelled(label: &str) -> Decide {
-        let listed = |which, bound: Option<Arg>| {
-            let [flag, value] = status_args(Kind::Ask, which);
-            let mut argv = ["content", "list", &flag, &value, "--label", label]
-                .map(Arg::text)
-                .to_vec();
-            argv.extend(bound.into_iter().flat_map(|ids| [Arg::text("--id"), ids]));
-            argv.extend(["--limit", "0", "--brief", "--json"].map(Arg::text));
-            argv
-        };
+        let [flag, value] = status_args(Kind::Ask, Which::Live);
+        let open = [
+            "content", "list", &flag, &value, "--label", label, "--limit", "0", "--brief", "--json",
+        ]
+        .map(Arg::text)
+        .to_vec();
         Decide {
             asks: vec![
-                Ask::read(OPEN_ASKS, listed(Which::Live, None)),
-                Ask::read(
-                    CLOSED_ASKS,
-                    listed(Which::Closed, Some(Arg::carried("/ids/0", NO_IDS))), // not a path: a JSON pointer into the carry
-                ),
+                Ask::read(OPEN_ASKS, open),
                 Ask::read(
                     STORE_PROBE,
                     ["content", "list", "--limit", "1", "--brief", "--json"].map(Arg::text).to_vec(),
@@ -143,23 +145,15 @@ fn ids(text: &str) -> Result<BTreeSet<String>, String> {
         .collect())
 }
 
-/// The beads the messages name, sorted and distinct, as the one id list the carry holds.
-fn named_ids(messages: &[Msg]) -> Vec<String> {
-    let ids: BTreeSet<&str> = messages
-        .iter()
-        .filter_map(|m| m.bead.as_deref())
-        .filter(|b| !b.is_empty())
-        .collect();
-    if ids.is_empty() {
-        return vec![];
-    }
-    vec![ids.into_iter().collect::<Vec<_>>().join(",")]
+fn is_fresh(m: &Msg, now_s: u64, fresh_s: u64) -> bool {
+    let age = now_s.saturating_sub(m.mtime);
+    (m.unread && age < fresh_s) || (m.urgent && age < URGENT_MAX_S)
 }
 
 /// One verdict per message, newest first: kept iff it is the first copy of its subject and (its
 /// bead is an open ask, or it is a read alarm whose condition still stands, or it is neither a
-/// read digest nor a read alarm and it is fresh and its bead is not closed).
-fn keeps(messages: &[Msg], open: &BTreeSet<String>, closed: &BTreeSet<String>, now_s: u64, fresh_s: u64) -> Vec<bool> {
+/// read digest nor a read alarm and it is fresh and its bead is not known closed).
+fn keeps(messages: &[Msg], open: &BTreeSet<String>, now_s: u64, fresh_s: u64) -> Vec<bool> {
     let ended: HashSet<&str> = messages
         .iter()
         .filter(|m| m.condition_raised == Some(false))
@@ -185,9 +179,7 @@ fn keeps(messages: &[Msg], open: &BTreeSet<String>, closed: &BTreeSet<String>, n
                     return !ended.contains(c);
                 }
             }
-            let age = now_s.saturating_sub(m.mtime);
-            let fresh = (m.unread && age < fresh_s) || (m.urgent && age < URGENT_MAX_S);
-            fresh && !bead.is_some_and(|b| closed.contains(b))
+            is_fresh(m, now_s, fresh_s) && m.bead_closed != Some(true)
         })
         .collect()
 }
@@ -209,11 +201,12 @@ fn due(messages: &[Msg], now_ms: u64, fresh_s: u64) -> Option<u64> {
         .map(|at| now_ms + (at - now_s) * 1000)
 }
 
-fn refused(decision: &mut Decision<Carry>) {
-    decision.carry.phase = Phase::Refused;
+fn refused_with(mut decision: Decision<Carry>) -> Decision<Carry> {
+    decision.carry = Carry { phase: Phase::Refused };
+    decision
 }
 
-fn archive_of(config: &Config, snapshot: &Snapshot, facts: &Facts, now_ms: u64) -> Result<Option<Archive>, String> {
+fn open_asks(config: &Config, snapshot: &Snapshot, facts: &Facts) -> Result<BTreeSet<String>, String> {
     if let Some(why) = &snapshot.error {
         return Err(why.clone());
     }
@@ -221,9 +214,24 @@ fn archive_of(config: &Config, snapshot: &Snapshot, facts: &Facts, now_ms: u64) 
         return Err("the ask label or the bead store is not configured".into());
     }
     facts.read(STORE_PROBE)?;
-    let open = ids(facts.read(OPEN_ASKS)?)?;
-    let closed = ids(facts.read(CLOSED_ASKS)?)?;
-    let keep = keeps(&snapshot.messages, &open, &closed, now_ms / 1000, config.fresh_s);
+    ids(facts.read(OPEN_ASKS)?)
+}
+
+/// The beads whose status is worth reading: named by a message that is fresh, not an open ask's.
+fn to_look_up(config: &Config, snapshot: &Snapshot, facts: &Facts, now_ms: u64) -> Result<Vec<String>, String> {
+    let open = open_asks(config, snapshot, facts)?;
+    let beads: BTreeSet<&str> = snapshot
+        .messages
+        .iter()
+        .filter(|m| is_fresh(m, now_ms / 1000, config.fresh_s))
+        .filter_map(|m| m.bead.as_deref().filter(|b| !b.is_empty() && !open.contains(*b)))
+        .collect();
+    Ok(beads.into_iter().take(STATUS_MAX_BEADS).map(str::to_string).collect())
+}
+
+fn archive_of(config: &Config, snapshot: &Snapshot, facts: &Facts, now_ms: u64) -> Result<Option<Archive>, String> {
+    let open = open_asks(config, snapshot, facts)?;
+    let keep = keeps(&snapshot.messages, &open, now_ms / 1000, config.fresh_s);
     let paths: Vec<String> = snapshot
         .messages
         .iter()
@@ -235,15 +243,6 @@ fn archive_of(config: &Config, snapshot: &Snapshot, facts: &Facts, now_ms: u64) 
         mail: config.mail.clone(),
         paths,
     }))
-}
-
-fn observe(input: &Input<'_, Carry, Config>, key: &str) -> Effect {
-    Effect::Probe(Request {
-        name: OBSERVE.to_string(),
-        key: key.to_string(),
-        input: input.config.mailbox.clone(),
-        deadline_ms: OBSERVE_DEADLINE_MS,
-    })
 }
 
 impl Decider for Decide {
@@ -292,33 +291,44 @@ impl Decider for Decide {
             next_wake_ms: None,
         };
         match input.event {
-            Event::Woke => decision.effects.push(observe(input, OBSERVE)),
+            Event::Woke => decision.effects.push(Effect::Probe(Request {
+                name: OBSERVE.to_string(),
+                key: OBSERVE.to_string(),
+                input: input.config.mailbox.clone(),
+                deadline_ms: OBSERVE_DEADLINE_MS,
+            })),
             Event::Answered {
                 asked: Asked { name, .. },
                 outcome: Outcome::Succeeded(body),
-            } if name == OBSERVE => {
+            } if name == OBSERVE || name == STATUS => {
                 let Ok(snapshot) = serde_json::from_str::<Snapshot>(body) else {
                     return decision;
                 };
-                let ids = named_ids(&snapshot.messages);
-                if ids != carry.ids {
-                    decision.carry.ids = ids.clone();
-                    decision.effects.push(observe(
-                        input,
-                        &format!("{OBSERVE}/{:016x}", fnv1a(&ids.join(""))),
-                    ));
-                    return decision;
-                }
-                let archive = input
-                    .facts
-                    .map_err(str::to_string)
-                    .and_then(|facts| archive_of(input.config, &snapshot, facts, input.now_ms));
                 decision.next_wake_ms = due(&snapshot.messages, input.now_ms, input.config.fresh_s);
-                match archive {
-                    Err(_) => refused(&mut decision),
+                let facts = input.facts.map_err(str::to_string);
+                let beads = match (name == OBSERVE, &facts) {
+                    (true, Ok(facts)) => to_look_up(input.config, &snapshot, facts, input.now_ms),
+                    _ => Ok(vec![]),
+                };
+                match beads {
+                    Err(_) => return refused_with(decision),
+                    Ok(beads) if !beads.is_empty() => {
+                        let lookup = Lookup { snapshot, beads };
+                        decision.effects.push(Effect::Probe(Request {
+                            name: STATUS.to_string(),
+                            key: STATUS.to_string(),
+                            input: serde_json::to_string(&lookup).unwrap_or_default(),
+                            deadline_ms: STATUS_DEADLINE_MS,
+                        }));
+                        return decision;
+                    }
+                    Ok(_) => {}
+                }
+                match facts.and_then(|facts| archive_of(input.config, &snapshot, facts, input.now_ms)) {
+                    Err(_) => return refused_with(decision),
                     Ok(None) => {}
                     Ok(Some(batch)) => {
-                        decision.carry.phase = Phase::Decided;
+                        decision.carry = Carry { phase: Phase::Decided };
                         decision.effects.push(Effect::Request(Request {
                             name: ARCHIVE.to_string(),
                             key: format!("{}/{:016x}", batch.mail, fnv1a(&batch.paths.join("\n"))),
@@ -332,7 +342,7 @@ impl Decider for Decide {
                 asked: Asked { name, .. },
                 outcome: Outcome::Succeeded(_),
             } if name == ARCHIVE && carry.phase == Phase::Decided => {
-                decision.carry.phase = Phase::Archived;
+                decision.carry = Carry { phase: Phase::Archived };
             }
             Event::Answered { .. } | Event::Heard { .. } => {}
         }

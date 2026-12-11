@@ -1,7 +1,7 @@
 name = "mail.tidy"
 mode = "act"
 wakes = ["planning/"]
-effects = ["mail.tidy.observe", "mail.tidy.archive"]
+effects = ["mail.tidy.observe", "mail.tidy.status", "mail.tidy.archive"]
 keys = [
     "SPIRA_RUNTIME_MAIL_TIDY_SECS",
     "SPIRA_RUNTIME_MAIL_TIDY_MAILBOX",

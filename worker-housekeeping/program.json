@@ -33,6 +33,7 @@
     "sweep.archive.index",
     "sweep.archive.reclaim",
     "mail.tidy.observe",
+    "mail.tidy.status",
     "mail.tidy.archive",
     "lc.ship.observe",
     "lc.ship.drain",

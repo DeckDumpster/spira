@@ -2,3 +2,4 @@ stream = "task.mail.tidy"
 
 [pools]
 "mail.tidy.observe" = "store"
+"mail.tidy.status" = "store"
