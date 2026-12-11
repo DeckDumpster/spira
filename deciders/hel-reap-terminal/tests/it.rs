@@ -98,8 +98,6 @@ fn a_state_local_main_journaled_mid_pass_is_what_the_first_turn_acts_on() {
     assert_eq!(last["open"], serde_json::json!([]), "{last}");
 }
 
-const HOUR_MS: u64 = 3_600_000;
-
 fn held_rig(
     store: &LcStore,
     run: &testkit::TempDir,
