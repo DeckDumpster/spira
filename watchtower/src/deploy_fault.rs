@@ -325,3 +325,4 @@ pub fn clear(repo_dir: &Path, run_dir: &Path, name: &str, head: &str) -> Result<
         Ok(format!("{name} {head}: no marker names {head}"))
     }
 }
+

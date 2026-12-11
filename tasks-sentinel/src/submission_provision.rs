@@ -2,9 +2,8 @@
 //! `deciders::submission_provision`.
 
 pub use deciders::submission_provision::{
-    ConfigSet, Firewall, FirewallOpen, Password, PasswordWrite, Plan, Renewal, Snapshot,
-    CERT_RENEW, CONFIG_SET, FIREWALL_OPEN, NAME, OBSERVE, PASSWORD_WRITE, SUBMISSION_SOURCE,
-    UNIT_RESTART,
+    ConfigSet, Firewall, FirewallOpen, Password, PasswordWrite, Plan, Renewal, Snapshot, CERT_RENEW,
+    CONFIG_SET, FIREWALL_OPEN, NAME, OBSERVE, PASSWORD_WRITE, SUBMISSION_SOURCE, UNIT_RESTART,
 };
 
 // ---------------------------------------------------------------------------------------------
@@ -274,23 +273,13 @@ mod tests {
                 );
             }
         }
-        for (cert, key, addr) in [
-            ("", "", ""),
-            ("c.pem", "k.pem", "1.2.3.4"),
-            ("", "k.pem", "1.2.3.4"),
-        ] {
+        for (cert, key, addr) in [("", "", ""), ("c.pem", "k.pem", "1.2.3.4"), ("", "k.pem", "1.2.3.4")] {
             assert_eq!(
                 decider::defaults(cert, key, "u", "x", addr),
-                library::defaults(
-                    std::path::Path::new(decider::DIR),
-                    cert,
-                    key,
-                    "u",
-                    "x",
-                    addr
-                )
+                library::defaults(std::path::Path::new(decider::DIR), cert, key, "u", "x", addr)
             );
         }
         assert_eq!(decider::DIR, format!("~/{}", library::DIR));
     }
+
 }

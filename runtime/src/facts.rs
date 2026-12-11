@@ -57,12 +57,7 @@ pub fn settle(
     Ok(settled)
 }
 
-fn carried_text(
-    fact: &str,
-    own: Option<&str>,
-    pointer: &str,
-    initially: &str,
-) -> Result<String, String> {
+fn carried_text(fact: &str, own: Option<&str>, pointer: &str, initially: &str) -> Result<String, String> {
     let Some(own) = own else {
         return Ok(initially.to_string());
     };
@@ -71,9 +66,7 @@ fn carried_text(
     match carry.pointer(pointer) {
         Some(serde_json::Value::String(s)) => Ok(s.clone()),
         Some(v @ (serde_json::Value::Number(_) | serde_json::Value::Bool(_))) => Ok(v.to_string()),
-        other => Err(format!(
-            "{fact}: {pointer} of the carry is {other:?}, not a scalar"
-        )),
+        other => Err(format!("{fact}: {pointer} of the carry is {other:?}, not a scalar")),
     }
 }
 
@@ -153,10 +146,7 @@ mod tests {
     ) {
         let read = |own: Option<&str>| {
             settle(
-                &[Ask::read(
-                    "seq",
-                    vec![decider::Arg::carried("/through", "0")],
-                )], // not a path: a JSON pointer into the carry
+                &[Ask::read("seq", vec![decider::Arg::carried("/through", "0")])], // not a path: a JSON pointer into the carry
                 own,
                 |_| None,
             )
@@ -166,10 +156,7 @@ mod tests {
             other => panic!("{other:?}"),
         };
         assert_eq!(argv(read(None).unwrap()), [decider::Arg::text("0")]);
-        assert_eq!(
-            argv(read(Some(r#"{"through":7}"#)).unwrap()),
-            [decider::Arg::text("7")]
-        );
+        assert_eq!(argv(read(Some(r#"{"through":7}"#)).unwrap()), [decider::Arg::text("7")]);
         for own in [r#"{"through":[1]}"#, r#"{"other":1}"#, "garbage"] {
             let why = read(Some(own)).unwrap_err();
             assert!(why.starts_with("seq:"), "{own}: {why}");

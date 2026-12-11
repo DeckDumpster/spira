@@ -4,11 +4,12 @@
 
 use std::collections::BTreeMap;
 
-use deciders::gate_worker::{gate_timeout, lock_wait, KILLED};
 pub use deciders::gate_worker::{
-    leg_key, leg_paths, Carry, Filing, Job, Leg, Slot, SlotJob, Snapshot, State, CLAIM, COMPLETE,
+    Carry,
+    leg_key, leg_paths, Filing, Job, Leg, Slot, SlotJob, Snapshot, State, CLAIM, COMPLETE,
     DISCARD, KEYS, NAME, NOT_STARTED, OBSERVE, RECOVER, RETAIN_OUTPUT, TIP,
 };
+use deciders::gate_worker::{lock_wait, gate_timeout, KILLED};
 
 /// `classify`'s answer: the verdict and the reason a non-verdict carries.
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -356,11 +357,9 @@ mod tests {
     #[test_id(tm8vwec)]
     #[test]
     fn the_deciders_copy_of_the_ordering_rule_agrees_with_the_gate_queues() {
-        for (fix, express, priority, running, queued) in [
-            (true, false, 2, 1, 5),
-            (false, true, 0, 0, 9),
-            (false, false, 7, 3, 1),
-        ] {
+        for (fix, express, priority, running, queued) in
+            [(true, false, 2, 1, 5), (false, true, 0, 0, 9), (false, false, 7, 3, 1)]
+        {
             assert_eq!(
                 deciders::gate_worker::order_key(fix, express, priority, running, queued),
                 landing_pass::gateq::order_key(fix, express, priority, running, queued)

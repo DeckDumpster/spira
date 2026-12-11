@@ -17,8 +17,8 @@ use crate::paths;
 use crate::sop_run::{self, Verdict};
 
 pub use watcher_pure::text::{
-    fingerprint, BACKLOG_DEFAULT, BACKLOG_SUBJECT, BACKLOG_WHY, HEALTH_DEFAULT, HEALTH_SUBJECT,
-    HEALTH_WHY, NOTIFY_MAX,
+    fingerprint, BACKLOG_DEFAULT, BACKLOG_SUBJECT, BACKLOG_WHY, HEALTH_DEFAULT, HEALTH_SUBJECT, HEALTH_WHY,
+    NOTIFY_MAX,
 };
 
 pub const BACKLOG_STAMP: &str = "notify.escalated";
@@ -51,6 +51,7 @@ pub fn condition_exit(run: &str, name: &str) -> i32 {
         CONDITION_ENDED
     }
 }
+
 
 /// Suppressed while `key`'s fingerprint is unchanged, so a standing condition asks once
 /// rather than once per pass. The fingerprint is written only after the ask was accepted —

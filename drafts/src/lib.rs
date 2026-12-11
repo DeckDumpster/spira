@@ -113,6 +113,7 @@ pub fn last_drafts(notes: &str) -> Vec<(String, String)> {
         .collect()
 }
 
+
 /// The start of the note dwarf/src/teardown.rs writes on a submit; bead cannot depend on dwarf.
 pub const HARNESS_SUBMIT_NOTE: &str = "Submitted: work committed on branch";
 /// The start of the two-paragraph note teardown writes on a no-progress exit.
@@ -121,6 +122,7 @@ pub const HARNESS_NO_PROGRESS_NOTE: &str = "No progress (";
 pub fn is_harness_note(line: &str) -> bool {
     line.starts_with(HARNESS_SUBMIT_NOTE) || line.starts_with(HARNESS_NO_PROGRESS_NOTE)
 }
+
 
 /// A Skuld draft read from request notes: the text under its heading, and the `Open:` line that ended it.
 #[derive(Debug, PartialEq)]
@@ -327,7 +329,9 @@ impl Called {
         let mut each: Vec<String> = titles
             .iter()
             .map(|t| {
-                let text = draft_body(notes, t).map(|d| d.body).unwrap_or_default();
+                let text = draft_body(notes, t)
+                    .map(|d| d.body)
+                    .unwrap_or_default();
                 format!("{t}\n{}", digest(&text))
             })
             .collect();
@@ -384,4 +388,5 @@ mod tests {
             ]
         );
     }
+
 }

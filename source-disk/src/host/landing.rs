@@ -20,8 +20,8 @@ const TAIL_WINDOW: u64 = 64 * 1024;
 /// Whether the leg is running, and the seconds since its last run ended; none when none is known to have.
 fn unit_view(facts: &UnitFacts, now_ms: u64) -> (bool, Option<u64>) {
     let running = matches!(facts.state, UnitState::Active | UnitState::Activating);
-    let ended =
-        matches!(facts.state, UnitState::Inactive | UnitState::Failed) && facts.exit.is_some();
+    let ended = matches!(facts.state, UnitState::Inactive | UnitState::Failed)
+        && facts.exit.is_some();
     let age = facts
         .since_ms
         .filter(|_| ended)
@@ -115,11 +115,9 @@ pub fn rejudge_view(
 /// Whether any registered repository holds `spira/<id>` at `tip`.
 fn on_tip(repos: &dyn Repos, git: &dyn Git, id: &str, tip: &str) -> bool {
     let name = format!("refs/heads/spira/{id}");
-    repos
-        .roots()
-        .unwrap_or_default()
-        .iter()
-        .any(|(_, root)| git.ref_sha(root, &name).as_deref() == Some(tip))
+    repos.roots().unwrap_or_default().iter().any(|(_, root)| {
+        git.ref_sha(root, &name).as_deref() == Some(tip)
+    })
 }
 
 /// Everything the fact says, from what the program read.
@@ -196,14 +194,8 @@ mod tests {
     #[test]
     fn a_unit_ended_with_an_exit_is_aged_from_its_end_and_one_running_or_never_run_has_no_age() {
         let ended = |s| facts(s, Some(Exit::Code(0)), Some(1_000_000));
-        assert_eq!(
-            unit_view(&ended(UnitState::Inactive), 1_601_000),
-            (false, Some(601))
-        );
-        assert_eq!(
-            unit_view(&ended(UnitState::Failed), 1_601_000),
-            (false, Some(601))
-        );
+        assert_eq!(unit_view(&ended(UnitState::Inactive), 1_601_000), (false, Some(601)));
+        assert_eq!(unit_view(&ended(UnitState::Failed), 1_601_000), (false, Some(601)));
         for s in [UnitState::Active, UnitState::Activating] {
             let (running, age) = unit_view(&ended(s), 1_601_000);
             assert_eq!((running, age), (true, None));
@@ -289,10 +281,7 @@ mod tests {
         std::fs::write(dir.path().join(LOG), text).unwrap();
         let tail = log_tail(dir.path());
         assert_eq!(tail.lines().count(), 30);
-        assert!(
-            tail.starts_with("line 11") && tail.ends_with("line 40"),
-            "{tail}"
-        );
+        assert!(tail.starts_with("line 11") && tail.ends_with("line 40"), "{tail}");
     }
 
     #[test_id(tmp6yxf)]

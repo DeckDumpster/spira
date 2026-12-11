@@ -112,14 +112,8 @@ mod tests {
     #[test_id(tr0mg4i)]
     #[test]
     fn an_event_of_another_kind_or_with_a_broken_body_is_no_arrival() {
-        assert_eq!(
-            Arrived::from_event_kind(&EventKind::new("other", "{}")),
-            None
-        );
-        assert_eq!(
-            Arrived::from_event_kind(&EventKind::new(ARRIVED, "nope")),
-            None
-        );
+        assert_eq!(Arrived::from_event_kind(&EventKind::new("other", "{}")), None);
+        assert_eq!(Arrived::from_event_kind(&EventKind::new(ARRIVED, "nope")), None);
     }
 
     #[test_id(t57k3jt)]

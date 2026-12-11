@@ -2291,8 +2291,7 @@ pub(crate) mod verdict_run {
                 r.s.logf = Some(root.join("log"));
                 r.rune = Rune::from_vars("builder", &Default::default());
                 r.s.executor =
-                    crate::executor::resolve("builder", &r.conf.s(spira_config::process::TOML_ENV))
-                        .unwrap();
+                    crate::executor::resolve("builder", &r.conf.s(spira_config::process::TOML_ENV)).unwrap();
                 let bin = root.join("model-bin");
                 std::fs::create_dir_all(&bin).unwrap();
                 testkit::write_exe(bin.join("work"), "#!/bin/sh\n");

@@ -125,3 +125,4 @@ fn read_config() -> Round {
         .map(|e| super::smtp::Delivery::of(&e));
     (cfg, usable, delivery)
 }
+

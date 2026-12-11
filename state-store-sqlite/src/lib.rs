@@ -5561,19 +5561,13 @@ mod tests {
     fn the_row_engine_migration_drops_its_records_and_only_those() {
         let dir = testkit::TempDir::new("sqlite-row-engine");
         let path = dir.path().join("r.db");
-        let keep = [
-            "reconciler/rowsx",
-            "reconciler/row",
-            "reconciler0",
-            "lifecycle/a",
-        ];
+        let keep = ["reconciler/rowsx", "reconciler/row", "reconciler0", "lifecycle/a"];
         {
             let conn = Connection::open(&path).unwrap();
-            for sql in SCHEMA.iter().chain(
-                MIGRATIONS[..MIGRATIONS.len() - 1]
-                    .iter()
-                    .flat_map(|m| m.iter()),
-            ) {
+            for sql in SCHEMA
+                .iter()
+                .chain(MIGRATIONS[..MIGRATIONS.len() - 1].iter().flat_map(|m| m.iter()))
+            {
                 exec(&conn, sql, []).unwrap();
             }
             conn.pragma_update(None, "user_version", (MIGRATIONS.len() - 1) as i64)

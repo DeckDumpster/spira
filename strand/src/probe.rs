@@ -548,10 +548,7 @@ pub fn last_pass_age(status: Option<&str>, now_ms: u64) -> i64 {
     let at = |s: &str| serde_json::from_str::<serde_json::Value>(s).ok()?["at"].as_u64();
     status
         .and_then(|s| {
-            let fired = spira_config::scheduler_link::last_fired_ms(
-                s,
-                spira_config::scheduler_link::SENTINEL_TASK,
-            )?;
+            let fired = spira_config::scheduler_link::last_fired_ms(s, spira_config::scheduler_link::SENTINEL_TASK)?;
             Some(at(s)?.max(now_ms).saturating_sub(fired) / 1000)
         })
         .map_or(-1, |s| s as i64)

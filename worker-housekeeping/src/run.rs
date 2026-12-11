@@ -1,8 +1,8 @@
 //! One effect, run whole: the runner each of the nine tasks ran in the scheduler, with the store
 //! calls and in-runner refusals it made there.
 
-use deciders::{hel_reap_stale, hel_reap_terminal};
 use tasks_sentinel::sweep_target;
+use deciders::{hel_reap_stale, hel_reap_terminal};
 use tasks_sweeps::{lc_ship, mail_tidy, sweep_archive, sweep_reclaim, sweep_tsd};
 
 use crate::env::Env;

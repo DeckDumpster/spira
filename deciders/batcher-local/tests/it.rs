@@ -313,3 +313,28 @@ fn a_tick_whose_facts_could_not_be_fetched_sends_no_observe() {
     let asked: Vec<&str> = rig.requested().iter().map(|r| r.name.as_str()).collect();
     assert!(!asked.contains(&bl::OBSERVE), "{asked:?}");
 }
+
+fn restored(journaled: &str) -> bl::Kept {
+    let rows = registration().rows.expect("batcher.local keeps its carry as rows");
+    serde_json::from_str(&(rows.join)(&(rows.split)(journaled))).expect("a carry")
+}
+
+#[test_id(tw8k2ep)]
+#[test]
+fn a_carried_want_is_kept_through_the_composed_rows_across_a_restart() {
+    let kept = bl::Kept {
+        want: bl::Want {
+            rows: "sp-a,sp-b".into(),
+            rounds: vec!["B1".into(); bl::ROUND_SLOTS],
+        },
+        ..bl::Kept::default()
+    };
+    assert_eq!(restored(&serde_json::to_string(&kept).unwrap()).want, kept.want);
+}
+
+#[test_id(tj3n5qa)]
+#[test]
+fn a_journal_written_before_want_was_kept_restores_to_a_carry_that_wants_nothing_yet() {
+    let before = restored(r#"{"repos":{},"asked":{}}"#);
+    assert_eq!(before.want, bl::Want::default());
+}

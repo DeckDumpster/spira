@@ -13,6 +13,7 @@ use tsd::store::Pusher;
 use crate::core::Verdict;
 pub use reconciler_pure::record::{status_record, AlertedSinceMap, StateMap, StatusRecord};
 
+
 /// Loads the persisted hysteresis state. A missing or unparsable file is an empty map —
 /// the first pass after a fresh install or a corrupt file starts every invariant's streak
 /// over, which is safe: it can only delay an escalation by one grace period, never hide one.
@@ -28,6 +29,7 @@ pub fn save_state(path: &Path, state: &StateMap) -> std::io::Result<()> {
     fs::write(path, json)
 }
 
+
 /// A missing or unparsable file is "nothing alerted yet" — the same fail-safe reading
 /// [`load_state`] gives HysteresisState: it can only cost one redundant alert, never
 /// suppress one that was owed.
@@ -42,6 +44,7 @@ pub fn save_alerted(path: &Path, state: &AlertedSinceMap) -> std::io::Result<()>
     let json = serde_json::to_string_pretty(state).unwrap_or_else(|_| "{}".to_string());
     fs::write(path, json)
 }
+
 
 /// Pushes one row per invariant per pass to the `reconciler-status` family — every resource's
 /// status is recorded every pass, not only when it changes, so a gap in the series itself is

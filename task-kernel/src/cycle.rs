@@ -145,13 +145,7 @@ mod tests {
     #[test]
     fn a_tick_probes_with_the_input_and_arms_the_next_tick_one_period_on() {
         let ev = tick(1_000);
-        let out = CYCLE.handle(
-            500,
-            &view(std::slice::from_ref(&ev)),
-            &ev,
-            || "in".into(),
-            said,
-        );
+        let out = CYCLE.handle(500, &view(std::slice::from_ref(&ev)), &ev, || "in".into(), said);
         assert_eq!(
             show(&out),
             ["probe t.observe|t.observe|in|9", "timer 1500 t.tick "]
@@ -171,13 +165,7 @@ mod tests {
     fn an_event_on_another_stream_is_ignored() {
         let ev = event("other", "t.tick", "", 1, "x", None);
         assert!(CYCLE
-            .handle(
-                5,
-                &view(std::slice::from_ref(&ev)),
-                &ev,
-                || "in".into(),
-                said
-            )
+            .handle(5, &view(std::slice::from_ref(&ev)), &ev, || "in".into(), said)
             .is_empty());
     }
 

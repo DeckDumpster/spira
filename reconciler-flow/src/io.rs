@@ -299,6 +299,7 @@ fn percentile_of(dwells: &[(String, f64)], percentile: f64) -> f64 {
     tsd::query::quantile(&v, percentile).unwrap_or(0.0)
 }
 
+
 /// The p95 whole stay of every bead and batch dwell state: those that ended in the current window,
 /// against those that ended in the `baseline_hours` before it, so a slow window cannot raise its
 /// own baseline. Every state has a reading, with `n == 0` where nothing left it.
@@ -717,6 +718,7 @@ pub fn rework_metrics(rows: &[Value], now: u64, window_hours: f64) -> (u64, u64,
 
 /// How many of the current window's longest dwells a reading names.
 const SLOWEST_NAMED: usize = 3;
+
 
 /// The p90 whole bead stay per lifecycle state: stays that ended in the current window, against
 /// those that ended in the `baseline_hours` before it. A state no bead has ever left is absent;

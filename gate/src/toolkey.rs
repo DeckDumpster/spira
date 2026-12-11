@@ -384,12 +384,7 @@ mod tests {
     #[test]
     fn a_compile_reads_sources_and_manifest_but_not_docs_task_toml_or_test_targets() {
         let t = tree(&[("c/src/lib.rs", "fn f() {}")]);
-        for p in [
-            "c/src/lib.rs",
-            "c/src/new.rs",
-            "c/Cargo.toml",
-            "c/data.json",
-        ] {
+        for p in ["c/src/lib.rs", "c/src/new.rs", "c/Cargo.toml", "c/data.json"] {
             assert!(reads(&t, "c", p), "{p}");
         }
         for p in [
@@ -438,14 +433,8 @@ mod tests {
     #[test]
     fn a_manifests_build_script_or_target_path_is_read_by_the_compile() {
         let t = tree(&[
-            (
-                "a/Cargo.toml",
-                "[package]\nname = \"a\"\nbuild = \"../x/b.rs\"\n",
-            ),
-            (
-                "b/Cargo.toml",
-                "[package]\nname = \"b\"\n[[bin]]\nname = \"b\"\npath = \"tests/main.rs\"\n",
-            ),
+            ("a/Cargo.toml", "[package]\nname = \"a\"\nbuild = \"../x/b.rs\"\n"),
+            ("b/Cargo.toml", "[package]\nname = \"b\"\n[[bin]]\nname = \"b\"\npath = \"tests/main.rs\"\n"),
             ("c/Cargo.toml", "not toml ["),
         ]);
         assert!(reads(&t, "a", "a/README.md"));
