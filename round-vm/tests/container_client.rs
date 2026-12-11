@@ -203,3 +203,153 @@ fn a_pull_the_daemon_refuses_is_exit_3_and_an_unreachable_daemon_is_exit_2_namin
     assert_eq!(code, 2, "{out}");
     assert!(out.contains(&format!("docker at {ENDPOINT}")), "{out}");
 }
+
+/// The host script's preflight, run under bash with a scripted client on a minimal path.
+fn preflight(home: &Path, cache_home: &str, limits: &str, tag: &str, bin: &Path) -> (i32, String) {
+    use std::io::Write;
+    let mut args: Vec<&str> = vec![
+        "-s",
+        "--",
+        "127.0.0.1",
+        "1",
+        "",
+        "1",
+        "",
+        cache_home,
+        "",
+        "0",
+        "0",
+        "",
+        "",
+        "refs/x",
+        "0000",
+        "",
+        limits,
+        "",
+        "",
+        tag,
+        "",
+        "",
+        "",
+        "",
+        "",
+        "",
+        "",
+        "",
+        "podman",
+        "",
+    ];
+    args.truncate(30);
+    let mut c = Command::new("bash")
+        .args(&args)
+        .env_clear()
+        .env("HOME", home)
+        .env(
+            "PATH",
+            format!("{}:{}", bin.display(), system_paths::SYSTEM_PATH_MIN),
+        )
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut stdin = c.stdin.take().unwrap();
+    stdin
+        .write_all(round_vm::run::REMOTE_SCRIPT.as_bytes())
+        .unwrap();
+    drop(stdin);
+    let o = c.wait_with_output().unwrap();
+    (
+        o.status.code().unwrap_or(-1),
+        String::from_utf8_lossy(&o.stderr).to_string(),
+    )
+}
+
+fn cargo_dir(tag: &str) -> testkit::TempDir {
+    let cache = testkit::TempDir::new(tag);
+    fs::create_dir_all(cache.path().join("bin")).unwrap();
+    testkit::write_exe(cache.path().join("bin/cargo"), "#!/bin/sh\nexit 0\n");
+    cache
+}
+
+#[test_id(tju7gyt)]
+#[test]
+fn host_preflight_finds_cargo_under_the_configured_cache_home_not_home() {
+    let home = testkit::TempDir::new("ci-pf-home");
+    let cache = cargo_dir("ci-pf-cache");
+    testkit::write_exe(
+        cache.path().join("bin/podman"),
+        "#!/bin/sh\ncase \"$1\" in info) echo host;; esac\nexit 0\n",
+    );
+    let (_, err) = preflight(
+        home.path(),
+        cache.path().to_str().unwrap(),
+        "limits",
+        "",
+        cache.path(),
+    );
+    assert!(err.contains("PHASE checkout"), "{err}");
+    assert!(!err.contains("cargo not found"), "{err}");
+}
+
+#[test_id(t6dt95o)]
+#[test]
+fn preflight_refuses_an_absent_image_before_any_checkout_or_build() {
+    let home = testkit::TempDir::new("ci-pf-home-img");
+    let cache = cargo_dir("ci-pf-cache-img");
+    testkit::write_exe(
+        cache.path().join("bin/podman"),
+        "#!/bin/sh\ncase \"$1\" in info) echo host; exit 0;; esac\necho 'Error: image not known' >&2\nexit 125\n",
+    );
+    let (rc, err) = preflight(
+        home.path(),
+        cache.path().to_str().unwrap(),
+        "limits",
+        "f26562235eb6",
+        &cache.path().join("bin"),
+    );
+    assert_eq!(rc, 3, "{err}");
+    assert!(
+        err.contains("IMAGE-ABSENT: localhost/spira-testenv:f26562235eb6"),
+        "{err}"
+    );
+    assert!(!err.contains("PHASE checkout"), "{err}");
+}
+
+#[test_id(tmmxq1s)]
+#[test]
+fn preflight_passes_a_present_image_on_to_the_checkout() {
+    let home = testkit::TempDir::new("ci-pf-home-img-ok");
+    let cache = cargo_dir("ci-pf-cache-img-ok");
+    testkit::write_exe(
+        cache.path().join("bin/podman"),
+        "#!/bin/sh\ncase \"$1\" in info) echo host;; image) echo sha256:abc;; esac\nexit 0\n",
+    );
+    let (_, err) = preflight(
+        home.path(),
+        cache.path().to_str().unwrap(),
+        "limits",
+        "f26562235eb6",
+        &cache.path().join("bin"),
+    );
+    assert!(err.contains("PHASE checkout"), "{err}");
+}
+
+#[test_id(tdtblci)]
+#[test]
+fn an_early_preflight_exit_leaves_a_runner_output_to_pull() {
+    let home = testkit::TempDir::new("ci-pf-home-early");
+    let cache = testkit::TempDir::new("ci-pf-cache-early");
+    let (rc, err) = preflight(
+        home.path(),
+        cache.path().to_str().unwrap(),
+        "",
+        "",
+        cache.path(),
+    );
+    assert_eq!(rc, 2, "{err}");
+    assert!(
+        home.path().join("round-runner.out").exists(),
+        "the host's pull must find a runner output for any early exit"
+    );
+}

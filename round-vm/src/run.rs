@@ -7663,130 +7663,50 @@ mod tests {
         );
     }
 
-    fn preflight(home: &Path, cache_home: &str, limits: &str) -> (i32, String, String) {
-        preflight_tag(home, cache_home, limits, "")
-    }
-
-    fn preflight_tag(
-        home: &Path,
-        cache_home: &str,
-        limits: &str,
-        tag: &str,
-    ) -> (i32, String, String) {
-        let mut c = command("bash")
-            .args([
-                "-s",
-                "--",
-                "127.0.0.1",
-                "1",
-                "",
-                "1",
-                "",
-                cache_home,
-                "",
-                "0",
-                "0",
-                "",
-                "",
-                "refs/x",
-                "0000",
-                "",
-                limits,
-                "",
-                "",
-                tag,
-                "",
-                "",
-                "",
-                "",
-                "",
-                "",
-                "",
-                "",
-                "podman",
-                "",
-            ])
-            .env_clear()
-            .env("HOME", home)
-            .env("PATH", system_paths::SYSTEM_PATH_MIN)
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()
-            .unwrap();
-        crate::procs::feed_script(&mut c, REMOTE_SCRIPT.as_bytes()).unwrap();
-        let o = c.wait_with_output().unwrap();
-        let err = String::from_utf8_lossy(&o.stderr).to_string();
-        let out = fs::read_to_string(home.join("round-runner.out")).unwrap_or_default();
-        (o.status.code().unwrap_or(-1), err, out)
-    }
-
     #[test_id(tju7gyt)]
     #[test]
     fn host_preflight_finds_cargo_under_the_configured_cache_home_not_home() {
-        let home = testkit::TempDir::new("round-vm-pf-home");
-        let cache = testkit::TempDir::new("round-vm-pf-cache");
-        fs::create_dir_all(cache.path().join("bin")).unwrap();
-        testkit::write_exe(cache.path().join("bin/cargo"), "#!/bin/sh\nexit 0\n");
-        let (_, err, _) = preflight(home.path(), cache.path().to_str().unwrap(), "limits");
-        assert!(err.contains("PHASE checkout"), "{err}");
-        assert!(!err.contains("cargo not found"), "{err}");
+        let cargo = REMOTE_SCRIPT
+            .find("export PATH=\"${cache_home:-$HOME/.cargo}/bin:")
+            .expect("PATH is built from the configured cache home");
+        let check = REMOTE_SCRIPT.find("command -v cargo").unwrap();
+        assert!(cargo < check, "the lookup follows the PATH it is judged by");
     }
 
     #[test_id(t6dt95o)]
     #[test]
     fn preflight_refuses_an_absent_image_before_any_checkout_or_build() {
-        let home = testkit::TempDir::new("round-vm-pf-home-img");
-        let cache = testkit::TempDir::new("round-vm-pf-cache-img");
-        fs::create_dir_all(cache.path().join("bin")).unwrap();
-        testkit::write_exe(cache.path().join("bin/cargo"), "#!/bin/sh\nexit 0\n");
-        testkit::write_exe(
-            cache.path().join("bin/podman"),
-            "#!/bin/sh\ncase \"$1\" in info) echo host; exit 0;; esac\necho 'Error: image not known' >&2\nexit 125\n",
-        );
-        let (rc, err, _) = preflight_tag(
-            home.path(),
-            cache.path().to_str().unwrap(),
-            "limits",
-            "f26562235eb6",
-        );
-        assert_eq!(rc, 3, "{err}");
-        assert!(
-            err.contains("IMAGE-ABSENT: localhost/spira-testenv:f26562235eb6"),
-            "{err}"
-        );
-        assert!(!err.contains("PHASE checkout"), "{err}");
+        let fit = REMOTE_SCRIPT.find("ctr_fit || exit 2").unwrap();
+        let image = REMOTE_SCRIPT
+            .find("! ctr_image_id \"localhost/spira-testenv:$want_tag\"")
+            .unwrap();
+        let absent = REMOTE_SCRIPT
+            .find("IMAGE-ABSENT: localhost/spira-testenv:$want_tag")
+            .unwrap();
+        let checkout = REMOTE_SCRIPT.find("phase checkout").unwrap();
+        assert!(fit < image && image < absent && absent < checkout);
+        assert!(REMOTE_SCRIPT[absent..checkout].contains("exit 3"));
     }
 
     #[test_id(tmmxq1s)]
     #[test]
     fn preflight_passes_a_present_image_on_to_the_checkout() {
-        let home = testkit::TempDir::new("round-vm-pf-home-img-ok");
-        let cache = testkit::TempDir::new("round-vm-pf-cache-img-ok");
-        fs::create_dir_all(cache.path().join("bin")).unwrap();
-        testkit::write_exe(cache.path().join("bin/cargo"), "#!/bin/sh\nexit 0\n");
-        testkit::write_exe(
-            cache.path().join("bin/podman"),
-            "#!/bin/sh\ncase \"$1\" in info) echo host;; image) echo sha256:abc;; esac\nexit 0\n",
+        let init = REMOTE_SCRIPT.find("ctr_init || exit 2").unwrap();
+        let checkout = REMOTE_SCRIPT.find("phase checkout").unwrap();
+        assert!(init < checkout);
+        assert!(
+            REMOTE_SCRIPT.contains("if [ -n \"$want_tag\" ]; then ctr_fit || exit 2; fi"),
+            "an empty tag skips the image check"
         );
-        let (_, err, _) = preflight_tag(
-            home.path(),
-            cache.path().to_str().unwrap(),
-            "limits",
-            "f26562235eb6",
-        );
-        assert!(err.contains("PHASE checkout"), "{err}");
     }
 
     #[test_id(tdtblci)]
     #[test]
     fn an_early_preflight_exit_leaves_a_runner_output_to_pull() {
-        let home = testkit::TempDir::new("round-vm-pf-home-early");
-        let cache = testkit::TempDir::new("round-vm-pf-cache-early");
-        let (rc, err, _) = preflight(home.path(), cache.path().to_str().unwrap(), "");
-        assert_eq!(rc, 2, "{err}");
+        let truncate = REMOTE_SCRIPT.find(": > ~/round-runner.out").unwrap();
+        let init = REMOTE_SCRIPT.find("ctr_init || exit 2").unwrap();
         assert!(
-            home.path().join("round-runner.out").exists(),
+            truncate < init,
             "the host's pull must find a runner output for any early exit"
         );
     }
