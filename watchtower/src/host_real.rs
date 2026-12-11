@@ -115,9 +115,10 @@ pub fn pass(now: u64, cfg: &Cfg) -> Result<String, String> {
 /// One pass over the host section, as the sentinel's conditions check ran it after its probes.
 pub fn section(run: &Path, now: u64) -> Result<String, String> {
     let getenv = crate::process::getenv;
-    cfg_of(run, getenv("SPIRA_TMP_PROBE_PATH"), psi_dir()).and_then(|c| pass(now, &c))
-}
-
-fn psi_dir() -> Option<String> {
-    crate::process::getenv("SPIRA_PSI_DIR")
+    cfg_of(
+        run,
+        getenv("SPIRA_TMP_PROBE_PATH"),
+        Some(pressure_topic::psi_dir()),
+    )
+    .and_then(|c| pass(now, &c))
 }
