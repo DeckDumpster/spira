@@ -63,6 +63,7 @@ mod tests {
             ship: None,
             halted: false,
             held: 0,
+            store_views: Default::default(),
             tasks: vec![],
             checks: vec![],
             classes: vec![],

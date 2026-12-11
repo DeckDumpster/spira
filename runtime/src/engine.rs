@@ -288,9 +288,17 @@ pub struct SchedulerStatus {
     pub ship: Option<ShipStatus>,
     pub halted: bool,
     pub held: usize,
+    pub store_views: StoreViewsStatus,
     pub tasks: Vec<TaskStatus>,
     pub checks: Vec<CheckStatus>,
     pub classes: Vec<ClassStatus>,
+}
+
+/// Whether the store views are installed, and when they are not, why.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
+pub struct StoreViewsStatus {
+    pub installed: bool,
+    pub error: Option<String>,
 }
 
 pub use crate::status_board::StatusBoard;
@@ -573,6 +581,7 @@ pub struct Engine {
     /// Every ticking task's declared files, each with the task's name and its delay for that file.
     file_index: crate::event::FileIndex<(String, Option<u64>, bool)>,
     sweep: Option<Sweep>,
+    store_views: StoreViewsStatus,
     facts: Option<Arc<dyn crate::facts::FactSource>>,
     routine_units: Vec<String>,
     /// The repositories a `forge.changed` may wake rows for; every repository when `None`.
@@ -917,6 +926,7 @@ impl Engine {
             restore_stalled: BTreeMap::new(),
             file_index,
             sweep: None,
+            store_views: StoreViewsStatus::default(),
             facts: None,
             routine_units: Vec::new(),
             forge_repos: None,
@@ -1154,7 +1164,21 @@ impl Engine {
             changes,
             at,
         });
+        self.store_views = StoreViewsStatus {
+            installed: true,
+            error: None,
+        };
         self.restore_wakes(store_rev);
+        self
+    }
+
+    /// An engine without store views: a row is still woken by its files, units, topics and forge kinds and by its deadlines, and the status says why there are no store views.
+    pub fn without_store_views(mut self, error: &str) -> Self {
+        self.store_views = StoreViewsStatus {
+            installed: false,
+            error: Some(error.to_string()),
+        };
+        self.restore_wakes(None);
         self
     }
 
@@ -1407,6 +1431,7 @@ impl Engine {
             ship: self.ship_status(),
             halted: self.halted,
             held: self.held.len(),
+            store_views: self.store_views.clone(),
             tasks,
             checks,
             classes: classes.into_values().collect(),
@@ -1821,9 +1846,6 @@ impl Engine {
     /// Arms the tick of task `name` as a change to what it reads would, for a cause no store
     /// change reports. A task that polls, or an engine with no sweep, keeps its own timer.
     pub fn wake(&mut self, name: &str) {
-        if self.sweep.is_none() {
-            return;
-        }
         let now = self.clock.now_ms();
         if let Some(t) = self
             .ticking
@@ -2232,16 +2254,14 @@ impl Engine {
                     self.track_effect(&req)?;
                 }
                 Command::Timer { at, kind } => {
-                    if self.sweep.is_some() {
-                        if let Some(t) = self
-                            .ticking
-                            .get_mut(handler)
-                            .filter(|t| t.stream.as_ref() == Some(&ev.stream) && t.tag == kind.tag)
-                        {
-                            t.body = kind.body.clone();
-                            if t.wake.period_ms.is_none() {
-                                continue;
-                            }
+                    if let Some(t) = self
+                        .ticking
+                        .get_mut(handler)
+                        .filter(|t| t.stream.as_ref() == Some(&ev.stream) && t.tag == kind.tag)
+                    {
+                        t.body = kind.body.clone();
+                        if t.wake.period_ms.is_none() {
+                            continue;
                         }
                     }
                     let id = format!("{}/{}", ev.stream.0, kind.tag);
@@ -2262,14 +2282,10 @@ impl Engine {
                     );
                 }
                 Command::Due { at } => {
-                    if self.sweep.is_some() {
-                        if let Some(t) =
-                            self.ticking.get_mut(handler).filter(|t| t.stream.is_some())
-                        {
-                            let at = at.max(self.clock.now_ms().saturating_add(1));
-                            t.due_at = Some(t.due_at.map_or(at, |d| d.min(at)));
-                            self.dirty_wake.insert(handler.into());
-                        }
+                    if let Some(t) = self.ticking.get_mut(handler).filter(|t| t.stream.is_some()) {
+                        let at = at.max(self.clock.now_ms().saturating_add(1));
+                        t.due_at = Some(t.due_at.map_or(at, |d| d.min(at)));
+                        self.dirty_wake.insert(handler.into());
                     }
                 }
             }
@@ -2351,7 +2367,7 @@ impl Engine {
 
     /// The tick of a task that declared its reads, when `ev` is it: what the engine remembers of the run.
     fn note_tick(&mut self, name: &str, ev: &Event) -> Vec<String> {
-        if self.sweep.is_none() || self.boot_tags.get(&ev.stream.0) != Some(&ev.kind.tag) {
+        if self.boot_tags.get(&ev.stream.0) != Some(&ev.kind.tag) {
             return Vec::new();
         }
         let (now, rev) = (
@@ -2477,9 +2493,6 @@ impl Engine {
     /// A `file.changed` arms the tick of each task that declared a path it names, or the directory holding it.
     /// An overflow arms every task that declared files, and delivers each its declared files.
     fn wake_on_file(&mut self, ev: &Event) {
-        if self.sweep.is_none() {
-            return;
-        }
         let Some(change) = FileChanged::parse(&ev.kind.body) else {
             return;
         };
@@ -2591,9 +2604,6 @@ impl Engine {
 
     /// A `forge.changed` arms the tick of each task that declared its kind, for a repository the engine was told of.
     fn wake_on_forge(&mut self, ev: &Event) {
-        if self.sweep.is_none() {
-            return;
-        }
         let Some(change) = ForgeChanged::parse(&ev.kind.body) else {
             return;
         };
@@ -2630,9 +2640,6 @@ impl Engine {
 
     /// A `topic.changed` arms the tick of each task that declared a filter selecting its topic, once any effect of the task in flight has ended. A unit's end is heard only by a task whose declared units take it.
     fn wake_on_topic(&mut self, ev: &Event) {
-        if self.sweep.is_none() {
-            return;
-        }
         let Some(change) = TopicChanged::parse(&ev.kind.body) else {
             return;
         };
@@ -2723,7 +2730,7 @@ impl Engine {
         let mut fired = 0;
         let names: Vec<String> = self.ticking.keys().cloned().collect();
         let mut woken = BTreeSet::new();
-        if self.sweep.is_some() {
+        {
             let flying: BTreeSet<&str> = self.pending.values().map(|p| p.task.as_str()).collect();
             for (_, t) in self
                 .ticking
@@ -4660,7 +4667,7 @@ mod tests {
 
     #[test_id(tfusid4)]
     #[test]
-    fn a_backstop_with_no_sweep_arms_no_timer() {
+    fn a_backstop_with_no_sweep_is_armed_as_it_is_with_one() {
         let wake = crate::event::Wake {
             reads: vec!["a/"],
             backstop_ms: Some(600_000),
@@ -4682,11 +4689,7 @@ mod tests {
         .unwrap();
         e.start("back", EventKind::new("back", ""));
         e.run_until_idle().unwrap();
-        assert_ne!(
-            e.next_timer_at(),
-            Some(600_000),
-            "no sweep fires a backstop, so none is armed"
-        );
+        assert_eq!(e.next_timer_at(), Some(600_000));
     }
 
     #[test_id(tsk31ni)]
@@ -5101,6 +5104,66 @@ mod tests {
                 "period {period:?} ran {ticks} ticks in an hour"
             );
         }
+    }
+
+    #[test_id(tjbworp)]
+    #[test]
+    fn an_engine_with_no_store_views_runs_a_row_on_its_declared_file_and_on_the_deadline_it_armed()
+    {
+        let clock = VirtualClock::new(0);
+        let reg = Registration::new(
+            "a",
+            Poller {
+                tag: "a",
+                act: false,
+                dues: vec![90_000],
+            },
+        )
+        .with_wake(crate::event::Wake {
+            files: vec!["d".into()],
+            ..Default::default()
+        });
+        let mut e = Engine::open(MemJournal::new(), Arc::new(clock.clone()), vec![reg], 1)
+            .unwrap()
+            .without_store_views("socket refused");
+        e.start("a", EventKind::new("a", ""));
+        e.run_until_idle().unwrap();
+        assert_eq!(runs(&e, "a"), 1);
+        clock.advance(89_999);
+        e.run_until_idle().unwrap();
+        assert_eq!(runs(&e, "a"), 1, "the deadline is not yet reached");
+        clock.advance(1);
+        e.run_until_idle().unwrap();
+        assert_eq!(runs(&e, "a"), 2, "the deadline it armed ran it");
+        file_changed(&mut e, 1, &["d/x"], false);
+        e.run_until_idle().unwrap();
+        assert_eq!(runs(&e, "a"), 3, "its declared file ran it");
+    }
+
+    #[test_id(tl41mq3)]
+    #[test]
+    fn the_status_says_whether_store_views_are_installed_and_why_not() {
+        let (clock, changes) = quiet();
+        let with = started(vec![], &clock, &changes).status().store_views;
+        assert_eq!(
+            with,
+            StoreViewsStatus {
+                installed: true,
+                error: None
+            }
+        );
+        let without = Engine::open(MemJournal::new(), Arc::new(clock), vec![], 1)
+            .unwrap()
+            .without_store_views("socket refused")
+            .status()
+            .store_views;
+        assert_eq!(
+            without,
+            StoreViewsStatus {
+                installed: false,
+                error: Some("socket refused".into())
+            }
+        );
     }
 
     #[test_id(t4y1wtm)]
@@ -6403,7 +6466,7 @@ mod tests {
 
     #[test_id(t4jaf3v)]
     #[test]
-    fn without_a_sweep_the_wake_is_ignored_and_the_task_polls_as_before() {
+    fn without_a_sweep_a_store_change_wakes_nothing_and_a_row_with_no_period_arms_no_poll() {
         let clock = VirtualClock::new(0);
         let regs = vec![woken("a", &["a/"], false, 0, &[10], false)];
         let mut e = Engine::open(MemJournal::new(), Arc::new(clock.clone()), regs, 1).unwrap();
@@ -6411,7 +6474,7 @@ mod tests {
         e.run_until_idle().unwrap();
         changed(&mut e, "c1", &["a/x"], false);
         e.run_until_idle().unwrap();
-        assert_eq!(e.next_timer_at(), Some(30_000));
+        assert_ne!(e.next_timer_at(), Some(30_000));
         assert_eq!(runs(&e, "a"), 1);
     }
 

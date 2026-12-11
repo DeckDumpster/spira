@@ -71,7 +71,7 @@ pub fn document(s: &SchedulerStatus, waits: Waits) -> serde_json::Value {
         .iter()
         .map(|c| serde_json::json!({ "name": c.name, "last_run_at": c.last_run_at, "outcome": c.outcome, "next_due_at": c.next_due_at }))
         .collect();
-    serde_json::json!({ "schema": SCHEMA, "at": s.at, "passed_at": s.passed_at, "halted": s.halted, "held": s.held, "tasks": tasks, "checks": checks, "classes": classes })
+    serde_json::json!({ "schema": SCHEMA, "at": s.at, "passed_at": s.passed_at, "halted": s.halted, "held": s.held, "store_views": s.store_views, "tasks": tasks, "checks": checks, "classes": classes })
 }
 
 /// [`document`] with only the rows of `names`, and no class rows.
@@ -388,6 +388,34 @@ pub fn spawn_control(
 mod tests {
     use super::*;
     use crate::programs::{Binaries, Hosted};
+
+    #[test_id(tqfjuv7)]
+    #[test]
+    fn the_status_document_reports_store_views_absent_with_the_cause_and_present_without_one() {
+        let doc = |engine: runtime::Engine| document(&engine.status(), |_, _| None);
+        let open = || {
+            runtime::Engine::open(
+                runtime::journal::MemJournal::new(),
+                Arc::new(runtime::ports::VirtualClock::new(0)),
+                vec![],
+                1,
+            )
+            .unwrap()
+        };
+        let absent = doc(open().without_store_views("socket refused"));
+        assert_eq!(
+            absent["store_views"],
+            serde_json::json!({ "installed": false, "error": "socket refused" })
+        );
+        let present = doc(open().with_sweep(
+            60_000,
+            Arc::new(runtime::changes::ScriptedChanges::default()),
+        ));
+        assert_eq!(
+            present["store_views"],
+            serde_json::json!({ "installed": true, "error": null })
+        );
+    }
 
     #[test_id(ti7y7zu)]
     #[test]

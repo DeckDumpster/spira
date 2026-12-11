@@ -138,3 +138,59 @@ fn the_status_lists_the_engine_checks_with_their_runs_and_none_among_its_tasks_a
         "the audit's question to the served store is answered: {said:#?}"
     );
 }
+
+#[test_id(tntu7u3)]
+#[test]
+fn an_idle_hour_with_no_store_views_runs_no_row_without_a_period_because_time_passed() {
+    let store = LcStore::serving("no-views-hour");
+    let root = testkit::TempDir::new("no-views-hour");
+    let settings = crate::settings::settings_over(&store, root.path());
+    let regs = spira_runtime::registrations(&settings);
+    let periodless: Vec<String> = regs
+        .iter()
+        .filter(|r| {
+            r.wake
+                .as_ref()
+                .is_some_and(|w| w.period_ms.is_none() && w.backstop_ms.is_none())
+        })
+        .map(|r| r.name.clone())
+        .collect();
+    assert!(periodless.len() > 10, "{periodless:?}");
+    let logged = Arc::new(Logged {
+        effects: Effects {
+            world: settings.world.clone(),
+            ..Effects::default()
+        },
+        said: Mutex::default(),
+    });
+    let clock = VirtualClock::new(1_700_000_000_000);
+    let mut engine = Engine::open(MemJournal::new(), Arc::new(clock.clone()), regs, 7)
+        .expect("the engine opens")
+        .without_store_views("the store's socket refused")
+        .with_facts(Arc::new(runtime_host::facts::StoreFacts {
+            lc_socket: store.socket().to_path_buf(),
+            bound: runtime_host::facts::FETCH_BOUND,
+        }));
+    spira_runtime::start_causes(&mut engine, &settings, 0);
+    let mut driver = VirtualDriver::new(engine, clock.clone(), logged);
+    let runs = |driver: &VirtualDriver| -> std::collections::BTreeMap<String, u64> {
+        driver
+            .engine()
+            .status()
+            .tasks
+            .iter()
+            .filter(|t| periodless.contains(&t.name))
+            .map(|t| (t.name.clone(), t.runs_by_wake.values().sum()))
+            .collect()
+    };
+    let settled = clock.now_ms() + 60 * MINUTE_MS;
+    while driver.step(settled).expect("the loop runs") {}
+    let before = runs(&driver);
+    let hour = settled + 60 * MINUTE_MS;
+    while driver.step(hour).expect("the loop runs") {}
+    let moved: Vec<_> = runs(&driver)
+        .into_iter()
+        .filter(|(n, r)| before[n] != *r)
+        .collect();
+    assert!(moved.is_empty(), "ran because time passed: {moved:?}");
+}

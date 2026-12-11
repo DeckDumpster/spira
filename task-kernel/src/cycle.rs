@@ -47,24 +47,9 @@ pub struct Cycle {
 }
 
 impl Cycle {
-    /// The P1 tick: on `tick`, the observe probe with `input` and the next tick `every_ms` on;
-    /// on the probe's answer, `answer(body)`. Anything on another stream, and any other outcome,
-    /// is ignored.
-    pub fn handle(
-        &self,
-        every_ms: u64,
-        view: &Projection,
-        ev: &Event,
-        input: impl FnOnce() -> String,
-        answer: impl FnOnce(&str) -> Vec<Command>,
-    ) -> Vec<Command> {
-        self.handle_due(every_ms, view, ev, input, answer, |_| None)
-    }
-
-    /// [`Cycle::handle`], and a `Command::Due` at the time `due` gives from the probe's answer.
+    /// [`Cycle::on_cause`], and a `Command::Due` at the time `due` gives from the probe's answer.
     pub fn handle_due(
         &self,
-        every_ms: u64,
         view: &Projection,
         ev: &Event,
         input: impl FnOnce() -> String,
@@ -72,12 +57,6 @@ impl Cycle {
         due: impl FnOnce(&str) -> Option<u64>,
     ) -> Vec<Command> {
         let mut out = self.on_cause(view, ev, input, answer);
-        if ev.stream.0 == self.stream && ev.kind.tag == self.tick {
-            out.push(Command::Timer {
-                at: ev.at + every_ms,
-                kind: EventKind::new(self.tick, ""),
-            });
-        }
         if ev.stream.0 == self.stream
             && ev.kind.tag == EFFECT_SUCCEEDED
             && answers_observe(view, ev, self.observe)
@@ -141,23 +120,6 @@ mod tests {
         }]
     }
 
-    #[test_id(ti5t2wr)]
-    #[test]
-    fn a_tick_probes_with_the_input_and_arms_the_next_tick_one_period_on() {
-        let ev = tick(1_000);
-        let out = CYCLE.handle(
-            500,
-            &view(std::slice::from_ref(&ev)),
-            &ev,
-            || "in".into(),
-            said,
-        );
-        assert_eq!(
-            show(&out),
-            ["probe t.observe|t.observe|in|9", "timer 1500 t.tick "]
-        );
-    }
-
     #[test_id(t8gv0zi)]
     #[test]
     fn a_task_with_no_period_probes_on_a_tick_and_arms_no_timer() {
@@ -171,13 +133,7 @@ mod tests {
     fn an_event_on_another_stream_is_ignored() {
         let ev = event("other", "t.tick", "", 1, "x", None);
         assert!(CYCLE
-            .handle(
-                5,
-                &view(std::slice::from_ref(&ev)),
-                &ev,
-                || "in".into(),
-                said
-            )
+            .on_cause(&view(std::slice::from_ref(&ev)), &ev, || "in".into(), said)
             .is_empty());
     }
 
@@ -200,7 +156,6 @@ mod tests {
     fn the_observe_answer_arms_the_due_time_the_task_reads_from_it() {
         let (v, ev) = answer_to("t.observe", EFFECT_SUCCEEDED, "abc");
         let out = CYCLE.handle_due(
-            5,
             &v,
             &ev,
             || "in".into(),
@@ -209,7 +164,7 @@ mod tests {
         );
         assert_eq!(show(&out), ["due 300"]);
         let (v, ev) = answer_to("t.write", EFFECT_SUCCEEDED, "abc");
-        let out = CYCLE.handle_due(5, &v, &ev, || "in".into(), |_| vec![], |_| Some(1));
+        let out = CYCLE.handle_due(&v, &ev, || "in".into(), |_| vec![], |_| Some(1));
         assert!(out.is_empty());
     }
 
