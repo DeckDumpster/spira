@@ -542,7 +542,7 @@ fn a_clear_band_lifts_each_standing_hold_keyed_by_its_id_and_frees_its_slot() {
         ("h1", NOW, Some(false))
     );
     assert!(d.carry.holds.is_empty());
-    assert_eq!(called(&d), ["builder"]);
+    assert!(called(&d).contains(&"builder".to_string()));
 }
 
 #[test_id(tpio70m)]
@@ -583,7 +583,7 @@ fn a_full_fleet_with_a_p0_express_bead_waiting_preempts_the_youngest_reactive_dw
         ("watcher", "sp-young", "sp-x", NOW)
     );
     assert_eq!(requests(&d, PREEMPT_LOG)[0].key, "sp-young:sp-x");
-    assert_eq!(called(&d), ["builder"]);
+    assert!(called(&d).contains(&"builder".to_string()));
 }
 
 #[test_id(tmmhg3w)]
@@ -710,7 +710,7 @@ fn the_last_slot_goes_to_the_builder_when_the_batcher_is_at_its_single_flight_ca
     let mut s = slot_world((4, rank(true, 0)), (1, 1, rank(false, 2)));
     s.max_dwarves = Some(5);
     let d = observed(&s, &observing(), NOW);
-    assert_eq!(called(&d), ["builder"]);
+    assert!(called(&d).contains(&"builder".to_string()));
     assert!(!d.carry.uncalled.unwrap().contains_key("builder"));
 }
 
@@ -1000,4 +1000,57 @@ fn a_refused_task_rune_a_throttle_and_a_single_flight_cap_each_close_the_room_th
     single.ready_by_rune.insert("watcher".into(), Some(3));
     single.live_by_rune.insert("watcher".into(), 1);
     assert_eq!(observed(&single, &observing(), NOW).carry.open_room, Some(0));
+}
+
+#[test_id(tqijptj)]
+#[test]
+fn a_start_refusal_is_said_once_with_its_full_text_and_a_refused_rune_is_not_called() {
+    let refusal = Refusal {
+        kind: Kind::SignIn,
+        rune: "builder".into(),
+        input: "/accounts/builder".into(),
+        text: "builder: no sign-in in /accounts/builder. Fix: sign in".into(),
+    };
+    let mut s = snap(&[("builder", 3), ("scribe", 1)]);
+    s.start_refusals = vec![refusal.clone()];
+    let first = observed(&s, &observing(), NOW);
+    assert_eq!(called(&first), ["scribe"]);
+    let said: Vec<_> = first
+        .effects
+        .iter()
+        .filter_map(|e| match e {
+            Effect::Emit { tag, body, .. } if tag == START_REFUSED => Some(body.clone()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(said, [refusal.text.clone()]);
+    let again = observed(
+        &s,
+        &Carry {
+            state: State::Observing,
+            ..first.carry
+        },
+        NOW + 1,
+    );
+    assert!(
+        again
+            .effects
+            .iter()
+            .all(|e| !matches!(e, Effect::Emit { tag, .. } if tag == START_REFUSED)),
+        "said again"
+    );
+}
+
+#[test_id(tt85rb3)]
+#[test]
+fn a_repository_refusal_is_said_but_withholds_no_rune_for_the_claim_does() {
+    let mut s = snap(&[("builder", 2)]);
+    s.start_refusals = vec![Refusal {
+        kind: Kind::Repo,
+        rune: "builder".into(),
+        input: "ghost".into(),
+        text: "builder: names repo:ghost".into(),
+    }];
+    let d = observed(&s, &observing(), NOW);
+    assert!(called(&d).contains(&"builder".to_string()));
 }

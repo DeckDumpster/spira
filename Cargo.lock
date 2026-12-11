@@ -2665,6 +2665,7 @@ dependencies = [
  "toml",
  "toml_edit",
  "tsd",
+ "unit-model",
  "workspace-members",
 ]
 

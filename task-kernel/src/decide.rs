@@ -664,6 +664,23 @@ fn resolve<S: crate::Settings>(
             Watch::Worktrees => {
                 out.extend(reg.iter().flat_map(|r| crate::dirs::worktree_dirs_in(r)))
             }
+            Watch::AgentDirs => {
+                let own = spira_config::process::spec()
+                    .and_then(|spec| spira_config::load(std::path::Path::new(&spec)))
+                    .map(|doc| doc.persona)
+                    .unwrap_or_default();
+                let programs = own
+                    .values()
+                    .filter_map(|p| p.agent.clone())
+                    .chain(s.task_config().get("SPIRA_AGENT").cloned());
+                out.extend(programs.filter(|a| a.starts_with('/')).filter_map(|a| {
+                    PathBuf::from(a)
+                        .ancestors()
+                        .skip(1)
+                        .find(|d| d.is_dir())
+                        .map(PathBuf::from)
+                }));
+            }
             Watch::RunesDir => out.extend(
                 spira_config::resolve::locate_home_for_process()
                     .ok()

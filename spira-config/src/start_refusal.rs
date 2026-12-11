@@ -1,63 +1,30 @@
 //! A dwarf's refusal to start for a cause that stays until someone changes its input, as a typed
 //! record under `<run>/start-refusals/`. The scheduler reads the records, never the dwarf's log.
 
-use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
+pub use unit_model::refusal::{Kind, Refusal};
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum Kind {
-    /// The rune's sign-in directory holds no Claude sign-in; the input is the directory.
-    SignIn,
-    /// There is no agent program at the configured path; the input is the path.
-    Agent,
-    /// The registry resolves the repository to no checkout; the input is the repository name.
-    Repo,
+fn file_name(r: &Refusal) -> String {
+    let safe: String = r
+        .input
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || matches!(c, '-' | '.') {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect();
+    format!("{}.{}.{safe}.json", r.rune, r.kind.slug())
 }
 
-impl Kind {
-    fn slug(self) -> &'static str {
-        match self {
-            Kind::SignIn => "sign_in",
-            Kind::Agent => "agent",
-            Kind::Repo => "repo",
-        }
-    }
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
-pub struct Refusal {
-    pub kind: Kind,
-    pub rune: String,
-    /// What changing would end the refusal: the directory, the program path or the repository name.
-    pub input: String,
-    /// The refusal's full line, fix included.
-    pub text: String,
-}
-
-impl Refusal {
-    fn file_name(&self) -> String {
-        let safe: String = self
-            .input
-            .chars()
-            .map(|c| {
-                if c.is_ascii_alphanumeric() || matches!(c, '-' | '.') {
-                    c
-                } else {
-                    '_'
-                }
-            })
-            .collect();
-        format!("{}.{}.{safe}.json", self.rune, self.kind.slug())
-    }
-
-    /// Whether the input still refuses. `repo_resolves` answers for a repository name.
-    pub fn standing(&self, repo_resolves: &dyn Fn(&str) -> bool) -> bool {
-        match self.kind {
-            Kind::SignIn => crate::claude_signin::check(Path::new(&self.input)).is_err(),
-            Kind::Agent => !agent_present(&self.input),
-            Kind::Repo => !repo_resolves(&self.input),
-        }
+/// Whether the input of `r` still refuses. `repo_resolves` answers for a repository name.
+pub fn holds(r: &Refusal, repo_resolves: &dyn Fn(&str) -> bool) -> bool {
+    match r.kind {
+        Kind::SignIn => crate::claude_signin::check(Path::new(&r.input)).is_err(),
+        Kind::Agent => !agent_present(&r.input),
+        Kind::Repo => !repo_resolves(&r.input),
     }
 }
 
@@ -82,16 +49,16 @@ pub fn dir(run: &Path) -> PathBuf {
 pub fn record(run: &Path, r: &Refusal) -> std::io::Result<bool> {
     let d = dir(run);
     std::fs::create_dir_all(&d)?;
-    let path = d.join(r.file_name());
+    let path = d.join(file_name(r));
     let fresh = !path.exists();
-    let tmp = d.join(format!(".{}.{}", r.file_name(), std::process::id()));
+    let tmp = d.join(format!(".{}.{}", file_name(r), std::process::id()));
     std::fs::write(&tmp, serde_json::to_string(r).unwrap_or_default())?;
     std::fs::rename(&tmp, &path)?;
     Ok(fresh)
 }
 
 pub fn clear(run: &Path, r: &Refusal) {
-    let _ = std::fs::remove_file(dir(run).join(r.file_name()));
+    let _ = std::fs::remove_file(dir(run).join(file_name(r)));
 }
 
 /// Every record, in order.
@@ -113,11 +80,11 @@ pub fn standing(run: &Path, repo_resolves: &dyn Fn(&str) -> bool) -> Vec<Refusal
     read_all(run)
         .into_iter()
         .filter(|r| {
-            let holds = r.standing(repo_resolves);
-            if !holds {
+            let stands = holds(r, repo_resolves);
+            if !stands {
                 clear(run, r);
             }
-            holds
+            stands
         })
         .collect()
 }

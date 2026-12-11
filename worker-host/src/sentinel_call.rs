@@ -513,6 +513,22 @@ fn gather_fresh(e: &Env, pinned: &BTreeMap<String, String>) -> Result<Gathered, 
     })
 }
 
+/// The refusals to start whose input has not changed since a dwarf recorded them; the rest are
+/// deleted, which ends their episode.
+fn standing_refusals(run: &Path) -> Vec<spira_config::start_refusal::Refusal> {
+    let registry = spira_config::resolve::locate_home_for_process().map(|home| {
+        spira_config::repos::Registry::from_env_checkout(std::env::vars().collect(), &home)
+    });
+    let resolves = |name: &str| {
+        registry
+            .as_ref()
+            .ok()
+            .and_then(|r| r.root(name))
+            .is_some_and(|root| Path::new(&root).join(".git").exists())
+    };
+    spira_config::start_refusal::standing(run, &resolves)
+}
+
 /// `sentinel-call.observe`: the world, the fleet, the runes and the machine's ready counts.
 pub fn observe(e: &Env, input: &str) -> Result<String, String> {
     let req: ObserveIn = serde_json::from_str(input).unwrap_or_default();
@@ -542,6 +558,8 @@ pub fn observe(e: &Env, input: &str) -> Result<String, String> {
         marked,
         ..
     } = gather(e, pinned)?;
+    snap.start_refusals = standing_refusals(&run);
+    let local = format!("{local}{:?}", snap.start_refusals);
     let rev = req.claimable.as_deref().and_then(claim_fact::rev_of);
     let now_s = (snap_ms / 1000) as i64;
     match req

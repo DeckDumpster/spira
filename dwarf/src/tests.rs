@@ -697,6 +697,41 @@ pub(crate) mod verdict_run {
         assert_requeued_unjudged(&store, "unmapped-repo");
     }
 
+    #[test_id(tmy5vpp)]
+    #[test]
+    fn a_second_claim_naming_a_repository_already_refused_is_requeued_without_another_park() {
+        let run = testkit::TempDir::new("dwarf-unmapped-twice");
+        let claim_once = || {
+            let store = Claimable {
+                proposal: UNSTACKED,
+                ..Default::default()
+            };
+            let mode = Mode::Directed(crate::direct::Direct {
+                bead: "sp-x".into(),
+                by: "concierge".into(),
+                reason: "loop fix".into(),
+                replaced: None,
+            });
+            claim_in(
+                &store,
+                &CountingBd(Default::default()),
+                run.path(),
+                mode,
+                |_| {},
+            );
+            store.called(&["park_unmapped"]).len()
+        };
+        assert_eq!(claim_once(), 1);
+        assert_eq!(
+            claim_once(),
+            0,
+            "a second item for the same repository was parked again"
+        );
+        let recorded = spira_config::start_refusal::read_all(run.path());
+        assert_eq!(recorded.len(), 1, "{recorded:?}");
+        assert_eq!(recorded[0].kind, spira_config::start_refusal::Kind::Repo);
+    }
+
     type ClaimedRepoView = (Option<String>, String, String);
 
     struct RepoBd(&'static str);
