@@ -96,7 +96,7 @@ pub fn observe(e: &crate::env::Env, input: &str) -> Result<String, String> {
             .map(|(br, tip)| {
                 let id = br.trim_start_matches("spira/");
                 let handed = !asked.not_handed.contains(id);
-                branch(e, &path, &base_fq, br.clone(), tip, id, handed)
+                branch(e, &path, &base_fq, &landref, br.clone(), tip, id, handed)
             })
             .collect();
         let listed = forge("pr-list-mine", &path, &[], None);
@@ -135,11 +135,13 @@ fn branch(
     e: &crate::env::Env,
     path: &str,
     base_fq: &str,
+    landref: &str,
     br: String,
     tip: String,
     id: &str,
     handed: bool,
 ) -> Branch {
+    let br_name = br.clone();
     let pr = forge("pr-state", path, &[&br], None)
         .stdout()
         .map(|s| s.trim().to_string());
@@ -172,7 +174,25 @@ fn branch(
         merge_sha: None,
         content_on_base,
         behind,
+        published: if pr_state == PrState::Open {
+            published_head(path, landref, &br_name)
+        } else {
+            None
+        },
     }
+}
+
+/// The head the remote holds for `br`: none when the remote cannot be asked or has no such
+/// branch.
+pub fn published_head(path: &str, landref: &str, br: &str) -> Option<String> {
+    let remote = spira_config::repos::ref_remote(landref, Some(path))?;
+    let refname = format!("refs/heads/{br}");
+    let out = git(path, &["ls-remote", &remote, &refname], 10)?;
+    out.lines().find_map(|l| {
+        let (sha, name) = l.split_once('\t')?;
+        (name == refname && sha.len() >= 40 && sha.bytes().all(|b| b.is_ascii_hexdigit()))
+            .then(|| sha.to_string())
+    })
 }
 
 /// The pull request of `br` as the forge reads it now; a closed one is none.

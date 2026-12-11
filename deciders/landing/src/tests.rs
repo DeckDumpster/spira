@@ -1013,3 +1013,60 @@ fn a_refresh_cap_that_is_no_number_is_the_registered_default_and_a_missing_home_
         .unwrap();
     assert!(why.contains(HOME_REPO_KEY), "{why}");
 }
+
+fn open_at(id: &str, tip: &str, published: Option<&str>) -> Branch {
+    Branch {
+        pr_state: PrState::Open,
+        tip: tip.into(),
+        published: published.map(String::from),
+        ..branch(id)
+    }
+}
+
+#[test_id(t5pub01)]
+#[test]
+fn an_open_pr_not_behind_whose_published_head_differs_from_the_tip_starts_the_leg_without_a_refresh(
+) {
+    let b = open_at("a", "t2", Some("t1"));
+    let (c, acts) = decide(&Carry::default(), vec![b], vec![bead("a")]);
+    assert_eq!(
+        acts.iter().map(|r| r.name.as_str()).collect::<Vec<_>>(),
+        [REBASE]
+    );
+    assert_eq!(c.branches["spira/a"].refreshes, 0);
+    assert_eq!(c.branches["spira/a"].state, State::Rebasing);
+}
+
+#[test_id(t5pub02)]
+#[test]
+fn a_resubmit_at_a_new_tip_with_the_base_unmoved_starts_a_new_leg() {
+    let first = open_at("a", "t1", Some("t0"));
+    let (c, first_acts) = decide(&Carry::default(), vec![first], vec![bead("a")]);
+    let done = Carry {
+        branches: [(
+            "spira/a".to_string(),
+            BranchCarry {
+                state: State::Done,
+                ..c.branches["spira/a"].clone()
+            },
+        )]
+        .into(),
+        ..c
+    };
+    let second = open_at("a", "t2", Some("t1"));
+    let (_, acts) = decide(&done, vec![second], vec![bead("a")]);
+    assert_eq!(acts.len(), 1);
+    assert_eq!(acts[0].name, REBASE);
+    assert_ne!(acts[0].key, first_acts[0].key);
+}
+
+#[test_id(t5pub03)]
+#[test]
+fn an_open_pr_whose_head_is_unread_and_equal_heads_start_no_leg() {
+    for published in [None, Some("t2")] {
+        let b = open_at("a", "t2", published);
+        assert!(decide(&Carry::default(), vec![b], vec![bead("a")])
+            .1
+            .is_empty());
+    }
+}

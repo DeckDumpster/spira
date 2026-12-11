@@ -139,6 +139,9 @@ pub struct Branch {
     pub content_on_base: bool,
     /// An open pull request whose branch no longer contains the base: it is refreshed.
     pub behind: bool,
+    /// The head the forge holds for the branch's open pull request, as a full object id; none is
+    /// a head that could not be read, which is neither equal to the tip nor different from it.
+    pub published: Option<String>,
     /// The pull request, read for a branch whose bead may be handed on.
     pub pr: Option<PrRead>,
 }
@@ -380,6 +383,14 @@ impl Pass<'_> {
             PrState::Open if b.behind => {
                 self.acts.push(rebase(leg));
                 c.refreshes += 1;
+                c.state = State::Rebasing;
+            }
+            PrState::Open if b.published.as_deref().is_some_and(|head| head != b.tip) => {
+                self.acts.push(act(
+                    REBASE,
+                    format!("{}/{}/{}", leg.br, leg.base_sha, leg.tip),
+                    leg,
+                ));
                 c.state = State::Rebasing;
             }
             PrState::Open => {}
