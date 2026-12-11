@@ -1251,7 +1251,7 @@ impl World for Real {
         tree: &Path,
         deadline_secs: u64,
     ) -> Result<Option<String>, String> {
-        let spec = spira_config::process::cfg("SPIRA_TOML")?;
+        let spec = spira_config::process::spec()?;
         let model = spira_config::load(Path::new(&spec))?
             .persona
             .get("reviewer")
