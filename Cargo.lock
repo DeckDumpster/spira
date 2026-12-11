@@ -487,6 +487,7 @@ dependencies = [
  "serde_json",
  "sim",
  "source-watchers",
+ "spira-config",
  "spira-pub",
  "spira-store",
  "spira-test-id",

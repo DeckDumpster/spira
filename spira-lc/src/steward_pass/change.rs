@@ -5,7 +5,7 @@ use ::bead::steward::{self, Call, Change, Pass, Said};
 use spira_config::change_pass::{self, Selection};
 use spira_config::fact_kind::STEWARD_VERDICT;
 
-use super::{cannot, refused, Counted, World};
+use super::{cannot, refused, Counted, World, CHANGE_PASS};
 
 const DIFF_SHOWN: usize = 150_000;
 
@@ -185,6 +185,7 @@ pub(super) fn verdict(
     }
     world.count(&Counted {
         product: pass.repo.clone(),
+        pass: CHANGE_PASS,
         verdict: call,
         seconds: (world.now() - world.submitted_at(item).unwrap_or(pass.ready)).max(0),
         adds_mechanism: said.adds_mechanism.unwrap_or_default(),
