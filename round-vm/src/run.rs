@@ -8816,7 +8816,7 @@ mod tests {
     #[test]
     fn remote_command_keeps_empty_arguments_in_place() {
         let cmd = remote_command(&sample_job());
-        assert_eq!(cmd, format!("bash -c {} launcher '10.0.0.1' '9430' '' '16' '1.82.0' 'opt/spira/cargo' 'registry.example/spira' '45' '900' '600' '' 'refs/rounds/7-abc' 'abc' 'deploy/ci.sh all' 'testenv_suite_cap = 600\n' '' '' '' '' '' 'registry.example/rust:1' 'work' '' '32768' '' '' 'podman' ''", shell_quote(REMOTE_LAUNCHER)));
+        assert_eq!(cmd, format!("bash -c {} launcher '10.0.0.1' '9430' '' '16' '1.82.0' 'opt/spira/cargo' 'registry.example/spira' '45' '900' '600' '' 'refs/rounds/7-abc' 'abc' 'deploy/ci.sh all' 'testenv_suite_cap = 600\n' '' '' '' '' '' 'registry.example/rust:1' 'work' '' '32768' '' '' 'podman' '' ''", shell_quote(REMOTE_LAUNCHER)));
         assert_eq!(shell_quote("a'b"), "'a'\\''b'");
     }
 
@@ -8960,6 +8960,7 @@ mod tests {
                 ("members", "sp-a sp-b".into()),
                 ("ctr_backend", "podman".into()),
                 ("ctr_endpoint", String::new()),
+                ("components", String::new()),
             ],
         );
     }
@@ -9142,14 +9143,14 @@ mod tests {
         };
         let cmd = remote_command(&job);
         let tail = format!(
-            "'{}' '{}' 'registry.example/rust:1' 'work' '' '32768' '' '' 'podman' ''",
+            "'{}' '{}' 'registry.example/rust:1' 'work' '' '32768' '' '' 'podman' '' ''",
             text,
             deny.config_filter_line()
         );
         assert!(cmd.ends_with(&tail), "{cmd}");
         job.deny_list = String::new();
         assert!(remote_command(&job)
-            .ends_with(" '' '' 'registry.example/rust:1' 'work' '' '32768' '' '' 'podman' ''"));
+            .ends_with(" '' '' 'registry.example/rust:1' 'work' '' '32768' '' '' 'podman' '' ''"));
     }
 
     #[test_id(thuax12)]
@@ -9179,9 +9180,8 @@ mod tests {
             only: "integration-tests".into(),
             ..sample_job()
         };
-        assert!(
-            remote_command(&job).ends_with(" 'work' 'integration-tests' '32768' '' '' 'podman' ''")
-        );
+        assert!(remote_command(&job)
+            .ends_with(" 'work' 'integration-tests' '32768' '' '' 'podman' '' ''"));
         let only = REMOTE_SCRIPT.find("if [ -n \"$only\" ]; then").unwrap();
         let exit = only + REMOTE_SCRIPT[only..].find("exit \"$rc\"\nfi\n").unwrap();
         assert!(
@@ -9653,7 +9653,7 @@ mod tests {
             cancel: Default::default(),
         };
         assert!(remote_command(&job)
-            .ends_with("'x' 's3://bkt/pre' '' '' '' '' '' '' '' '1' '' '' 'podman' ''"));
+            .ends_with("'x' 's3://bkt/pre' '' '' '' '' '' '' '' '1' '' '' 'podman' '' ''"));
         assert!(
             !REMOTE_SCRIPT.contains("AWS_SECRET_ACCESS_KEY"),
             "the script never carries a key"
@@ -12043,7 +12043,7 @@ echo '[{"batch_id":"r-1","pass":"2","members":[{"bead_id":"sp-a"},{"bead_id":"sp
         job.container = pass_container(Some(&plan), "vm-3");
         assert_eq!(job.container, Backend::Podman);
         let cmd = remote_command(&job);
-        assert!(cmd.ends_with(" 'podman' ''"), "{cmd}");
+        assert!(cmd.ends_with(" 'podman' '' ''"), "{cmd}");
         assert!(!cmd.contains("docker"), "{cmd}");
     }
 
@@ -12057,7 +12057,7 @@ echo '[{"batch_id":"r-1","pass":"2","members":[{"bead_id":"sp-a"},{"bead_id":"sp
         let mut job = sample_job();
         job.container = pass_container(Some(&plan), crate::host::HOST_HANDLE);
         let cmd = remote_command(&job);
-        assert!(cmd.ends_with(&format!(" 'docker' '{DOCKER}'")), "{cmd}");
+        assert!(cmd.ends_with(&format!(" 'docker' '{DOCKER}' ''")), "{cmd}");
         assert_eq!(
             pass_container(None, crate::host::HOST_HANDLE),
             Backend::Podman
@@ -12500,7 +12500,8 @@ echo '[{"batch_id":"r-1","pass":"2","members":[{"bead_id":"sp-a"},{"bead_id":"sp
         let jobs = remote.jobs.lock().unwrap();
         assert!(
             jobs.iter()
-                .any(|j| j.starts_with("bash -c ") && j.ends_with(" '12345' 'r-1' '' 'podman' ''")),
+                .any(|j| j.starts_with("bash -c ")
+                    && j.ends_with(" '12345' 'r-1' '' 'podman' '' ''")),
             "{jobs:?}"
         );
     }
