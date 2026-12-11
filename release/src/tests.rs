@@ -2849,6 +2849,47 @@ fn verify_stages_the_task_mode_overrides_activation_would_write() {
     );
 }
 
+#[test_id(tr1okwi)]
+#[test]
+fn a_tree_whose_tasks_still_name_a_group_or_lie_outside_deciders_is_read_by_name_and_keeps_its_overrides(
+) {
+    let w = World::with_git(FakeGit::default());
+    let rel = w.cfg.releases.join("old-shape");
+    declare_overrides_key(&rel);
+    file(
+        &rel.join("tasks/held/task.toml"),
+        "name = \"held\"\nmode = \"act\"\ngroup = \"c::G\"\n",
+    );
+    file(
+        &rel.join("deciders/own/task.toml"),
+        "name = \"own\"\nmode = \"act\"\n",
+    );
+    exe(&rel.join("bin/spira-config"), "#!/bin/sh\nexit 0\n");
+    let toml = Path::new(&w.cfg.toml_spec().unwrap()).to_path_buf();
+    file(
+        &toml,
+        "[spira]\nid_prefix = \"sp\"\ntask_mode_overrides = \"held=observe own=observe gone.task=act\"\n",
+    );
+    let (dir, spec) = verify::staged_config(&w.cfg, &rel)
+        .unwrap()
+        .expect("a staged config");
+    let staged: toml::Table = spec
+        .split(':')
+        .map(|p| {
+            fs::read_to_string(p)
+                .unwrap()
+                .parse::<toml::Table>()
+                .unwrap()
+        })
+        .find(|t| t.get("spira").is_some())
+        .unwrap();
+    let _ = fs::remove_dir_all(dir);
+    assert_eq!(
+        staged["spira"]["task_mode_overrides"].as_str(),
+        Some("held=observe own=observe")
+    );
+}
+
 #[test_id(tzq2m5a)]
 #[test]
 fn differing_removed_tasks_lists_in_a_tree_do_not_stop_staging_and_the_overrides_follow_its_tasks()

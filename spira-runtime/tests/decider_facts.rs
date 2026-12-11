@@ -9,7 +9,7 @@ use decider::{Arg, Ask, Facts};
 use runtime::event::{Registration, RowCodec};
 use runtime::facts::FactSource;
 use runtime::taskrig::TaskRig;
-use spira_runtime::{groups, Effects, Settings};
+use spira_runtime::{tasks, Effects, Settings};
 
 use spira_test_id::test_id;
 
@@ -159,16 +159,14 @@ fn every_decider_in_the_table_settles_its_facts_from_its_own_rows_and_reads_noth
     let _env = testkit::env_read();
     let run = testkit::TempDir::new("decider-facts-run");
     let settings: Settings = settings::settings_at(&run.path().join("none.sock"), run.path());
-    let table: Vec<&str> = groups::DeciderRows::<Settings, Effects>::TASKS
+    let table: Vec<&str> = tasks::DeciderRows::<Settings, Effects>::TASKS
         .iter()
         .map(|t| t.name)
         .collect();
-    let rows = groups::all()
-        .filter(|r| table.contains(&r.name))
-        .map(|row| {
-            let (_, stream, tick) = (row.boot)();
-            (row.name, stream, tick, (row.build)(&settings))
-        });
+    let rows = tasks::all().filter(|r| table.contains(&r.name)).map(|row| {
+        let (_, stream, tick) = (row.boot)();
+        (row.name, stream, tick, (row.build)(&settings))
+    });
     let (walked, mut found) = walk_all(rows);
     found.extend(short(walked.len(), table.len()));
     assert_eq!(

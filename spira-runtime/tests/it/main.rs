@@ -13,7 +13,7 @@ use runtime::{Engine, MemJournal};
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use runtime_host::programs::{Child, Hosted, Spawn, Started};
-use spira_runtime::{groups, Effects, Settings};
+use spira_runtime::{tasks, Effects, Settings};
 
 mod engine_checks;
 mod overrides;
@@ -199,7 +199,7 @@ fn run_day(w: &World, bin: &std::path::Path, drop_program: bool) -> Said {
     let programs = Hosted::new([WORKER.to_string()], Arc::new(once));
     let programs = programs.running(
         WORKER,
-        groups::all()
+        tasks::all()
             .flat_map(|t| t.effects.iter().map(|e| e.to_string()))
             .filter(|e| e.starts_with("sweep.tsd.") || e.starts_with("sweep.target.")),
     );
@@ -297,7 +297,7 @@ fn effects_over(w: &World, bin: &std::path::Path, start: bool) -> (Effects, Arc<
     let programs = Hosted::new([WORKER.to_string()], Arc::new(once));
     let programs = programs.running(
         WORKER,
-        groups::all()
+        tasks::all()
             .flat_map(|t| t.effects.iter().map(|e| e.to_string()))
             .filter(|e| e.starts_with("hel.sweep.")),
     );

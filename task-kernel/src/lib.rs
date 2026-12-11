@@ -1,6 +1,5 @@
-//! What every scheduler task group shares: the task row and its declarations, the settings a
-//! task pins at boot, the runner it is handed, and the task kit its acceptance tests run on.
-//! It holds no task.
+//! What every decider row shares: the task row and its declarations, the settings a task pins at
+//! boot and the runner it is handed. It holds no task.
 
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -12,24 +11,17 @@ use runtime::event::{EffectSpec, EventKind, Registration};
 extern crate spira_test_id;
 
 pub mod activation;
-pub mod akit;
 pub mod alert;
 pub mod answers;
 pub mod civil;
-pub mod cycle;
 pub mod decide;
 pub mod dirs;
 #[cfg(test)]
 mod fixture;
-pub mod flow;
 pub mod git;
 pub mod git_read;
-pub mod hosted;
-pub mod kit;
 pub mod mail_arrived;
-pub mod pattern;
 pub mod pr_told;
-pub mod rig;
 pub mod shape;
 pub mod submission;
 pub mod time;

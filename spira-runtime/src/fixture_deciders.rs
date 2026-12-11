@@ -495,10 +495,10 @@ mod tests {
     #[test]
     fn a_request_runs_in_the_pool_its_decider_declared_and_one_it_declared_none_for_runs_in_host() {
         let composition = runtime_host::Composition::<crate::Settings, ()> {
-            groups: &[DeciderRows::<crate::Settings, ()>::TASKS],
+            rows: DeciderRows::<crate::Settings, ()>::TASKS,
             shared: &[],
             signal_effects: &[],
-            classes: &[DECIDER_CLASSES],
+            classes: DECIDER_CLASSES,
             shared_classes: &[],
             declared: &[],
             extra_forge_kinds: |_| Default::default(),

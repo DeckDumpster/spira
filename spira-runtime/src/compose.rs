@@ -20,7 +20,7 @@ use runtime_host::StoreViews;
 use spira_otel::logs::LogSink;
 use spira_otel::metrics::MetricsSink;
 
-use crate::groups::COMPOSITION;
+use crate::tasks::COMPOSITION;
 use crate::{Effects, Settings};
 
 /// What the composition reaches outside `Settings`: the broker, mail, the unit backend, the log
@@ -228,7 +228,7 @@ mod tests {
     };
 
     use super::{compose, Edges};
-    use crate::groups::COMPOSITION;
+    use crate::tasks::COMPOSITION;
     use crate::Settings;
     use runtime::units::Backend;
     use runtime_host::dial::Dial;

@@ -19,7 +19,7 @@ pub type SubmitFn = Arc<dyn Fn(&str, &str, EventKind) -> Result<(), String> + Se
 /// with no waits reader.
 pub type Waits = fn(&str, &str) -> Option<Vec<runtime::engine::Wait>>;
 
-/// A control verb the groups answer: `None` leaves the request to the host's own verbs.
+/// A control verb the deciders answer: `None` leaves the request to the host's own verbs.
 pub type Verb = Arc<dyn Fn(&StatusBoard, &[&str]) -> Option<runtime::Result<String>> + Send + Sync>;
 
 /// What a re-pin holds and answers on the control socket.
@@ -151,7 +151,7 @@ impl Control {
         self
     }
 
-    /// Adds the verbs a group answers on this socket, asked before the host's own refusal.
+    /// Adds the verbs a decider answers on this socket, asked before the host's own refusal.
     pub fn with_verb(mut self, verb: Verb) -> Self {
         self.verbs.push(verb);
         self

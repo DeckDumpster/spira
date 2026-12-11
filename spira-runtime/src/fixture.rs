@@ -108,10 +108,10 @@ pub fn lookup(secs: &'static str) -> impl Fn(&str) -> Result<String, String> {
     }
 }
 
-/// Whether a row in `groups::all()` declares `k`: the keys whose value is the complete fixture's.
+/// Whether a row in `tasks::all()` declares `k`: the keys whose value is the complete fixture's.
 fn row_declares(k: &str) -> bool {
     runtime_host::sources::KEYS.contains(&k)
-        || crate::groups::all().any(|t| t.keys.iter().any(|ks| ks.contains(&k)))
+        || crate::tasks::all().any(|t| t.keys.iter().any(|ks| ks.contains(&k)))
 }
 
 /// The fixture's task modes: `design-asks` observes, and every other task acts.

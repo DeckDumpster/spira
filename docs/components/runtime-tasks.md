@@ -8,10 +8,11 @@ writes, which library crate holds its logic, and what happens when it fails.
 
 ## What a task is
 
-A task is one row of type `task_kernel::Task`, declared by the group crate that owns its logic
-(`runtime-watchers` and the rest). No file lists every task: the
-service composes the groups it depends on, and a row declares everything the host needs to know about
-the task without running it:
+A task is a decider, and nothing else is called one: a directory `deciders/<name>/` whose `task.toml`
+declares it. The only way to register a task is to add that directory. The build refuses a `task.toml`
+that names a `group` or lies anywhere else, naming the file. No file lists every task: the build composes
+a row of type `task_kernel::Task` from each directory, and the row declares everything the host needs to
+know about the task without running it:
 
 - **`name`:** The dotted or hyphenated name the task registers under. It is the name its `task.toml` declares, the name used in `SPIRA_TASK_MODE_OVERRIDES`, and the name in the scheduler's status output.
 
@@ -25,21 +26,21 @@ the task without running it:
 
 - **`topics`:** MQTT filters (`+`, `#`). A message on a topic one selects runs the task, which reads it from `Ctx::delivered`. A run carries the newest payload of each topic heard since the last run, not each message, so a declared topic states what stands (a retained value), never one-shot events.
 
-- **`effects`, `runners`:** Every effect or probe name the handler may ask for, and the function that runs each one.
+- **`effects`:** Every effect or probe name the decider may ask for. What runs each is the host program it names, or what the scheduler itself runs for any task (`watch.publish` and the store call).
 
 - **`keys`:** Every configuration key building the task reads. `Settings::from_lookup` reads exactly these, so an undeclared key cannot be read and an unresolvable one refuses the boot.
 
 - **`build`:** Builds the `runtime::Registration` (the handler plus the row codec for its carried state).
 
-`spira-runtime`'s `groups::all()` walks the rows of every composed group in `groups::GROUPS` order.
+`spira-runtime`'s `tasks::all()` walks the rows of the deciders in directory order.
 `runtime_host::Composition` registers them and declares their ticks, so a task
-that has a row is a task a cause can wake. A group names what it asks of the service in a `Host` trait over
-the effects; the service implements them in
-`spira-runtime/src/hosts/`.
+that has a row is a task a cause can wake.
 
 ### What a decider's directory declares
 
-A decider's row is composed by the build from its directory, `deciders/<name>/`. `task.toml` names the
+A decider's row is composed by the build from its directory, `deciders/<name>/`; a decider is called
+with the event, the time and the facts it declared and answers with effects, the state to carry and when
+to wake next, and does no input or output. `task.toml` names the
 task, its mode, what wakes and what it reads, its effects and config keys. The decider's code
 (`Decider` consts) says the rest of what wakes it: `WATCHES`, `ARRIVALS` (watched, and a removal there
 wakes nothing), `Watch::EachRepo` (one directory for each registered repository), `UNIT_KEYS` and
@@ -53,7 +54,7 @@ What a release in force cannot read lives in `row.toml` beside `task.toml`, whic
   `why`, the reason the task has no cause to wake on. A period with no reason is refused at build,
   naming the file. Its length is the decider's `period_ms`.
 - **`stream`, `tick`:** The stream the task journals on and the tag it wakes with, where they are not
-  `watch.<name>` and `<name>.tick`. A task moved from a group crate declares the ones it had, and its
+  `watch.<name>` and `<name>.tick`. A decider that journals elsewhere declares it, so its
   carried state and the events other tasks send it stay where they were.
 - **`[pools]`:** The pool (`store`, `unit`, `git`, `forge`, `host`, `container`, `broker`) each of the
   decider's own requests runs in, as `"<request>" = "<pool>"`. A request is pooled by one declaration; a
@@ -74,7 +75,7 @@ A handler is pure. It receives one event and a projection of its own stream, and
   names the phase, and every move is checked against the task's transition table.
 - **Source-driven.** No timer of its own: the task hears an event that a **source** submits.
 
-The shared plumbing lives in `task-kernel`: `akit.rs`, `kit.rs` and its `hosted!` macro, `pattern.rs` and `flow.rs`.
+The shared plumbing lives in `task-kernel`: `decide.rs` composes a decider into a registration, and the rest is what a decider's turn reads and publishes.
 
 ### What triggers a task
 
@@ -84,7 +85,7 @@ The shared plumbing lives in `task-kernel`: `akit.rs`, `kit.rs` and its `hosted!
 
 - **Store change:** `reads: Reads::Only(prefixes)` registers a `runtime::Wake` with `polls: false`: the task runs when the `store.changed` source reports a change under a prefix, or at a time it asked for with `Command::Due`, and otherwise does not poll. `Reads::Polled(prefixes)` wakes it early on a change, at most once per cadence, and keeps its own timer. `Reads::None` and `Reads::Undeclarable(reason)` register no wake.
 
-- **Another task:** `Command::EmitTo` puts an event on another task's stream. The routes are fixed in `task-kernel`'s `akit.rs`: each event has one fixed destination task.
+- **Another task:** `Command::EmitTo` puts an event on another task's stream. Each event has one fixed destination task.
 
 - **A unit ending:** `unit.ran`, submitted by the units source, for a unit the task started. A row that declares a unit instead hears `unit/<name>/ran`, retained and published by `unit-run`, so an end made while the scheduler was stopped reaches it at start.
 
@@ -116,11 +117,11 @@ stopped world can still page the operator. A row is `Signal` as a whole or
 lists individual effects in `signal`. `watch.publish` is on the signal plane for every task. An effect that writes the lifecycle
 store, starts a unit or touches git may never be on it.
 
-Each effect name runs under an effector class (the group's `CLASSES`, and the composition's for the effects no one group owns): `Store`, `Unit`, `Git`, `Forge`, `Host`,
+Each effect name runs under an effector class (the pool a decider's `row.toml` declares for its own requests, and the composition's for the effects no one decider owns): `Store`, `Unit`, `Git`, `Forge`, `Host`,
 `Container` or `Broker`. Each class has its own permit pool, so a slow class cannot take another's
 permits. An effect with no class row is refused by a test rather than defaulted.
 
-Several effects are shared rather than owned by one row (`groups::SHARED`): `watch.publish`, which holds a
+Several effects are shared rather than owned by one row (`tasks::SHARED`): `watch.publish`, which holds a
 task's standing conditions on a retained broker topic `watch/<row>/<subject>`, and the unit verbs
 `unit.start`, `unit.stop`, `unit.restart`, `unit.facts` and `unit.start_installed`.
 
@@ -133,34 +134,22 @@ These rules apply to every entry below. Each entry's **On failure** only adds wh
 - A handler that is subscribed gets the outcome as input to `decide`. An effect that was in flight at a
   restart is reported as lost, which is neither success nor failure; tasks that care name what they do
   with it.
-- No task repeats a timed-out act without observing first (the group crates' tests drive their rows under
+- No task repeats a timed-out act without observing first (the deciders' tests drive their rows under
   timeouts to hold this).
 - A `decide` that returns a refusal writes nothing. The reason is set as a field `<task>.refused` on the
   wide event of that dispatch.
 - A handler that panics has its stream quarantined; the other streams continue.
 - A configuration key that does not resolve refuses the boot of the whole process, naming the task.
 
-## The groups
+## Where a task lives
 
-Each group crate declares its own rows in its `TASKS` list; the service composes them in
-`spira-runtime/src/groups.rs`. The letters a task page gives its name are its group.
+Each task has a directory, `deciders/<task name>/`, holding its declaration (`task.toml`, and `row.toml`
+for what a release in force cannot read), its code, its tests and its description (`README.md`). Adding a
+task is adding the directory and removing it is deleting it; nothing else names it. The engine checks
+(`heartbeat`, `topic-feed` and the engine half of `wake-audit`) are no task: they are in `runtime-watchers`
+and the engine runs them for itself.
 
-| Letter | Group crate | Shared kit |
-|---|---|---|
-| `CORE` | `runtime-watchers`: the service's own watchers; its `checks` module holds the engine checks (`heartbeat`, `topic-feed`, `wake-audit`), which are no task | `runtime-watchers/src/` |
-| `f` | the fleet and intake tasks, each a decider under `deciders/` | `task-kernel`'s `flow.rs` |
-
-## Where a task's page lives
-
-Each task has a directory, `<group crate>/tasks/<task name>/`, holding its declaration, `task.toml`, and
-its page, `catalogue.md`: Trigger, Reads, Writes or publishes, Library and On failure. The letter in a
-page's heading is the task's group above. The module of a task is
-`<group crate>/src/<name with dots and hyphens as underscores>.rs`, except a decider's, whose directory under
-`deciders/` holds the task's code, tests and declaration.
-Removing such a task is deleting its directory.
-
-List the pages with `git ls-files '*/tasks/*/catalogue.md'`, and the declarations with
-`git ls-files '*/task.toml'`. A task is added, moved or removed by editing its directory alone.
+List the declarations with `git ls-files '*/task.toml'`.
 
 In a page, "cadence" without a number means the interval comes from the named configuration key.
 "Probe" means the read is not journaled.
