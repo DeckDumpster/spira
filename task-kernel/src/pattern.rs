@@ -25,13 +25,21 @@ pub fn tick(
     deadline_ms: u64,
     next_at: u64,
 ) -> Vec<Command> {
-    vec![
-        Command::Probe(EffectSpec::probe(observe, input, deadline_ms)),
-        Command::Timer {
-            at: next_at,
-            kind: EventKind::new(&ev.kind.tag, ""),
-        },
-    ]
+    let mut cmds = probe(observe, input, deadline_ms);
+    cmds.push(Command::Timer {
+        at: next_at,
+        kind: EventKind::new(&ev.kind.tag, ""),
+    });
+    cmds
+}
+
+/// The tick of a row with no period: the observe probe and no timer. Its next run comes from a cause or a `Command::Due`.
+pub fn probe(observe: &str, input: String, deadline_ms: u64) -> Vec<Command> {
+    vec![Command::Probe(EffectSpec::probe(
+        observe,
+        input,
+        deadline_ms,
+    ))]
 }
 
 /// The snapshot `ev` carries when it is the succeeded answer to this stream's `observe` probe.
@@ -217,6 +225,10 @@ mod tests {
         assert_eq!(
             show(&out),
             ["probe t.observe|t.observe|in|9", "timer 700 t.tick "]
+        );
+        assert_eq!(
+            show(&probe("t.observe", "in".into(), 9)),
+            ["probe t.observe|t.observe|in|9"]
         );
     }
 

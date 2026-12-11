@@ -298,13 +298,7 @@ impl Handler for BrokerExec {
             return vec![];
         }
         if ev.kind.tag == TICK {
-            return pattern::tick(
-                ev,
-                OBSERVE,
-                String::new(),
-                OBSERVE_DEADLINE_MS,
-                ev.at + CADENCE_MS,
-            );
+            return pattern::probe(OBSERVE, String::new(), OBSERVE_DEADLINE_MS);
         }
         let mut cmds = pattern::on_answer(
             ctx,
@@ -488,14 +482,11 @@ mod tests {
 
     #[test_id(t1r06he)]
     #[test]
-    fn the_task_rearms_its_tick_one_cadence_later_and_observes_again_then() {
+    fn the_task_arms_no_tick_of_its_own_and_observes_again_only_on_a_cause() {
         let mut rig = rig(Snapshot::default());
         let before = rig.requested().len();
-        rig.advance(CADENCE_MS - 1).unwrap();
+        rig.advance(3_600_000).unwrap();
         assert_eq!(rig.requested().len(), before);
-        rig.advance(1).unwrap();
-        assert_eq!(rig.requested().len(), before + 1);
-        assert_eq!(rig.requested().last().unwrap().at, CADENCE_MS);
     }
 
     #[test_id(tgftk3a)]
@@ -521,13 +512,13 @@ mod tests {
 
     #[test_id(to8epfg)]
     #[test]
-    fn a_failed_observe_runs_nothing_and_the_next_tick_still_asks_again() {
+    fn a_failed_observe_runs_nothing_and_a_later_tick_still_asks_again() {
         let mut rig = TaskRig::new(7, BrokerExec.registration())
             .unwrap()
             .double(OBSERVE, |_| Err("store down".into()));
         rig.tick(STREAM, EventKind::new(TICK, "")).unwrap();
         assert!(runs(&rig).is_empty());
-        rig.advance(CADENCE_MS).unwrap();
+        rig.tick(STREAM, EventKind::new(TICK, "")).unwrap();
         let asked = rig.requested().iter().filter(|r| r.name == OBSERVE).count();
         assert_eq!(asked, 2);
         assert!(runs(&rig).is_empty());

@@ -732,7 +732,7 @@ impl Run<'_> {
         {
             i.yield_headless = true;
         } else if !self.s.session_started {
-            // pre-session death
+            i.activation = self.activation_during_run();
         } else {
             let seg = ledger::trace_segment(self.s.logf.as_deref(), 0, &self.conf.trace_mark());
             // The dwarf's own last word, gathered here and used only if the disposition
@@ -1016,6 +1016,14 @@ impl Run<'_> {
                 self.log(&format!("{f}: {id} harness red streak {streak}/{threshold}: {first} — held, Concierge asked, no attempt charged"));
                 return rc;
             }
+            NoteKey::ActivationStopped => {
+                let sha = i.activation.clone().unwrap_or_default();
+                self.bump_requeue(&cause);
+                self.release();
+                self.note(&format!("Stopped by release activation {sha} before its session started. Released, no attempt charged."));
+                self.log(&format!("{f}: {id} stopped by release activation {sha} before its session started — released, no attempt charged"));
+                return self.finish(rc, &status);
+            }
             NoteKey::PreSession => {
                 if rc == 0 {
                     rc = 1;
@@ -1192,6 +1200,19 @@ impl Run<'_> {
                 ));
             }
             crate::mailbox::close(&mail, &self.s.bead);
+        }
+    }
+
+    /// The sha of a release activation that was running at any moment of this dwarf's life.
+    fn activation_during_run(&self) -> Option<String> {
+        let state = release::deploy::state_dir(self.run_dir());
+        let at = |t: i64| u64::try_from(t).unwrap_or(0);
+        match release::waiting::ran_between(&state, at(self.t0), at(self.now())) {
+            Ok(sha) => sha,
+            Err(e) => {
+                self.log(&format!("{}: activation record unreadable: {e}", self.f()));
+                None
+            }
         }
     }
 

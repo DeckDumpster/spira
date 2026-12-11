@@ -180,6 +180,11 @@ pub fn activate_and_prune(
     sha: &str,
     hotfix_reason: Option<&str>,
 ) -> Result<(activate::Switched, Pruned), String> {
+    let _run = ctx
+        .cfg
+        .state_dir()
+        .ok()
+        .and_then(|state| crate::waiting::begin_run(&state, sha));
     let switched = activate::activate(ctx, sha, hotfix_reason)?;
     let pruned = prune(ctx.cfg).unwrap_or_else(|e| Pruned {
         failed: vec![e],

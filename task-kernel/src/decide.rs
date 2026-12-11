@@ -235,7 +235,7 @@ impl<D: Decider> Decides<D> {
             });
         }
         if let Some(at) = decision.next_wake_ms {
-            // A sweeping scheduler drops a timer on a row's own tick and honours only its due.
+            // The engine drops a timer on the tick of a row with no period and honours only its due.
             cmds.push(Command::Timer {
                 at,
                 kind: EventKind::new(self.wiring.wake, ""),
