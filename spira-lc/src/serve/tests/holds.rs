@@ -116,6 +116,7 @@ fn a_refused_unhold_of_an_ask_names_the_reply_that_lifts_it() {
         "{err}"
     );
     assert!(err.contains("spira-lc withdraw-ask sp-a"), "{err}");
+    assert!(err.contains("since 17"), "the ask's age is named: {err}");
     assert!(!err.contains("Some("), "{err}");
     let (code, _, err) = over(&w, &c, &["reply", "sp-a", &format!("seq:{seq}")], None);
     assert_eq!(code, 0, "{err}");
