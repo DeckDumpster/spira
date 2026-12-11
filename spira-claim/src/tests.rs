@@ -1302,7 +1302,7 @@ mod claim_view_read {
     }
 
     fn ranked(rows: &[rank::ReadyRow], lookup: &rank::EpicLookup) -> Vec<String> {
-        rank::rank(rows, lookup, &Default::default(), &Default::default())
+        rank::rank(rows, lookup, &Default::default(), &Default::default(), None)
             .into_iter()
             .map(|k| k.id)
             .collect()
@@ -1615,7 +1615,7 @@ mod claim_view_read {
             .items_by_ids(&["sp-a".to_string(), "sp-b".to_string()])
             .unwrap();
         svc.seen.lock().unwrap().clear();
-        let lc = env_over(|env| {
+        let (lc, _) = env_over(|env| {
             machine_filter(&a, env, &st, &mut rows).unwrap_or_else(|o| panic!("{o:?}"))
         });
         assert_eq!(ids(&rows), ["sp-a"]);
