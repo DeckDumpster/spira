@@ -2,6 +2,7 @@
 //! on-the-wire formats.
 
 use serde::{Deserialize, Serialize};
+use gate::BASE_LINE;
 use std::path::PathBuf;
 
 /// A repository's land mode as lib.sh `repo_land` reports it (`queue.forge` → `queue`).
@@ -460,6 +461,15 @@ impl GateRun {
             suite,
             ran: ran.filter(|r| !r.is_empty()).unwrap_or_else(dash),
         }
+    }
+    /// The landing-ref commit the gate merged the branch onto: the last `gate: BASE=<commit>` line.
+    pub fn merged_onto(&self) -> Option<&str> {
+        self.out
+            .lines()
+            .filter_map(|l| l.strip_prefix(BASE_LINE))
+            .map(str::trim)
+            .filter(|c| !c.is_empty())
+            .next_back()
     }
     /// The gate ended at its cap or was killed before any verdict: a host fault, not the branch's.
     pub fn cap_death(&self) -> bool {

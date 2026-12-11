@@ -101,6 +101,8 @@ struct FakeGit {
     changed: RefCell<HashMap<String, Vec<String>>>,
     /// tip → the product brief in its tree.
     briefs: RefCell<HashMap<String, String>>,
+    /// (from, to) → the paths between two commits, asked before `changed`.
+    between: RefCell<HashMap<(String, String), Vec<String>>>,
 }
 
 impl FakeGit {
@@ -214,8 +216,14 @@ impl Git for FakeGit {
     fn brief_at(&self, _: &Path, rev: &str) -> Result<Option<String>, String> {
         Ok(self.briefs.borrow().get(rev).cloned())
     }
-    fn changed_paths(&self, _: &Path, _: &str, to: &str) -> Option<Vec<String>> {
+    fn read_at(&self, _: &Path, _: &str, _: &str) -> Result<Option<String>, String> {
+        Ok(None)
+    }
+    fn changed_paths(&self, _: &Path, from: &str, to: &str) -> Option<Vec<String>> {
         self.rec(format!("changed_paths {to}"));
+        if let Some(p) = self.between.borrow().get(&(from.to_string(), to.to_string())) {
+            return Some(p.clone());
+        }
         self.changed.borrow().get(to).cloned()
     }
     fn log_subjects(&self, _: &Path, range: &str, _: &[&str]) -> Option<String> {
@@ -240,6 +248,7 @@ struct FakeLib {
     close_err: RefCell<Option<String>>,
     cases: RefCell<Vec<PathBuf>>,
     diagnosis_out: RefCell<Option<Result<String, String>>>,
+    owned: RefCell<Vec<String>>,
 }
 
 impl FakeLib {
@@ -267,6 +276,9 @@ impl FakeLib {
 }
 
 impl Lib for FakeLib {
+    fn gate_owned(&self, _: &str) -> Result<Vec<String>, String> {
+        Ok(self.owned.borrow().clone())
+    }
     fn reopen(&self, id: &str, cause: &str, note: &str) {
         self.rec(format!("reopen {id} {cause} {note}"));
     }
@@ -2312,6 +2324,9 @@ fn a_branch_gone_mid_pass_is_never_evidence_of_unlanded_work() {
         }
         fn merge_base(&self, r: &Path, a: &str, b: &str) -> Option<String> {
             self.0.merge_base(r, a, b)
+        }
+        fn read_at(&self, r: &Path, rev: &str, p: &str) -> Result<Option<String>, String> {
+            self.0.read_at(r, rev, p)
         }
         fn brief_at(&self, r: &Path, rev: &str) -> Result<Option<String>, String> {
             self.0.brief_at(r, rev)
@@ -6265,4 +6280,131 @@ fn a_held_tip_survives_another_landing_without_being_rebased() {
     h.run();
     assert_eq!(h.lib.count("push origin landing:main"), 1, "sp-b lands");
     assert_eq!(h.lib.count("rebase spira/sp-a"), 0);
+}
+
+// ──────────────────────────────────────────────────────────────────────────────
+// A filed pass on a gate-owned change, against a landing ref that has since moved
+
+const OWNED: &str = "ci/gate.toml";
+
+fn owned_pass(h: &H, judged: Option<&str>) {
+    h.lib.owned.borrow_mut().push(OWNED.into());
+    h.closed("sp-a", "t1");
+    h.git.shas.borrow_mut().insert("origin/main".into(), "b2".into());
+    h.git.changed.borrow_mut().insert("t1".into(), vec![OWNED.into()]);
+    let out = match judged {
+        Some(c) => format!("gate: BASE={c}\ngate: VERDICT=PASS\n"),
+        None => "gate: VERDICT=PASS\n".to_string(),
+    };
+    file_verdict(h, "sp-a", "t1", 0, &out);
+}
+
+fn lands(h: &H, paths: &[&str]) {
+    h.git.between.borrow_mut().insert(
+        ("b1".into(), "b2".into()),
+        paths.iter().map(|p| p.to_string()).collect(),
+    );
+}
+
+fn jobs_queued(h: &H) -> usize {
+    crate::gateq::GateQueue::new(&h.s.run).queued().len()
+}
+
+#[test_id(t5bfzuh)]
+#[test]
+fn a_pass_judged_before_a_gate_owned_path_landed_does_not_certify_and_the_tip_is_gated_once_more() {
+    let h = h_worker(LandMode::Queue);
+    owned_pass(&h, Some("b1"));
+    lands(&h, &[OWNED]);
+    h.run();
+    assert!(h.lc.certified.borrow().is_empty(), "{:?}", h.lc.certified.borrow());
+    assert_eq!(jobs_queued(&h), 1);
+    assert!(h.logged("b1") && h.logged("b2") && h.logged(OWNED));
+    h.run();
+    assert_eq!(jobs_queued(&h), 1, "a second pass adds no job");
+    file_verdict_on(&h, "sp-a", "t1", "b2");
+    h.run();
+    assert_eq!(*h.lc.certified.borrow(), vec!["sp-a t1 pass"]);
+    assert_eq!(jobs_queued(&h), 0);
+}
+
+fn file_verdict_on(h: &H, id: &str, tip: &str, base: &str) {
+    let q = crate::gateq::GateQueue::new(&h.s.run);
+    q.claim(0).unwrap();
+    let job = q.claimed_job(0, "spira", &format!("spira/{id}"), tip).unwrap();
+    q.complete(
+        0,
+        &crate::gateq::Done {
+            job,
+            run: GateRun::parse(0, format!("gate: BASE={base}\ngate: VERDICT=PASS\n")),
+            started_ms: 1,
+            finished_ms: 2,
+            gate: String::new(),
+        },
+    )
+    .unwrap();
+}
+
+#[test_id(tcxrxdy)]
+#[test]
+fn a_landing_that_touches_no_gate_owned_path_leaves_the_pass_good() {
+    let h = h_worker(LandMode::Queue);
+    owned_pass(&h, Some("b1"));
+    lands(&h, &["src/lib.rs"]);
+    h.run();
+    assert_eq!(*h.lc.certified.borrow(), vec!["sp-a t1 pass"]);
+    assert_eq!(jobs_queued(&h), 0);
+}
+
+#[test_id(tncwtoz)]
+#[test]
+fn a_change_to_no_gate_owned_path_certifies_on_its_pass_after_any_landing() {
+    let h = h_worker(LandMode::Queue);
+    owned_pass(&h, Some("b1"));
+    h.git.changed.borrow_mut().insert("t1".into(), vec!["src/a.rs".into()]);
+    lands(&h, &[OWNED]);
+    h.run();
+    assert_eq!(*h.lc.certified.borrow(), vec!["sp-a t1 pass"]);
+    assert_eq!(jobs_queued(&h), 0);
+}
+
+#[test_id(t3vbezz)]
+#[test]
+fn a_pass_with_no_recorded_commit_does_not_certify_a_gate_owned_change() {
+    let h = h_worker(LandMode::Queue);
+    owned_pass(&h, None);
+    h.run();
+    assert!(h.lc.certified.borrow().is_empty());
+    assert_eq!(jobs_queued(&h), 1);
+}
+
+#[test_id(tow293h)]
+#[test]
+fn a_pass_whose_commit_cannot_be_compared_does_not_certify_a_gate_owned_change() {
+    let h = h_worker(LandMode::Queue);
+    owned_pass(&h, Some("b1"));
+    h.run();
+    assert!(h.lc.certified.borrow().is_empty());
+    assert_eq!(jobs_queued(&h), 1);
+}
+
+#[test_id(tdi2m0x)]
+#[test]
+fn a_fail_on_a_gate_owned_change_is_applied_whatever_the_landing_ref_did() {
+    let h = h_worker(LandMode::Queue);
+    h.lib.owned.borrow_mut().push(OWNED.into());
+    h.closed("sp-a", "t1");
+    h.git.shas.borrow_mut().insert("origin/main".into(), "b2".into());
+    h.git.changed.borrow_mut().insert("t1".into(), vec![OWNED.into()]);
+    lands(&h, &[OWNED]);
+    file_verdict(
+        &h,
+        "sp-a",
+        "t1",
+        1,
+        "gate: BASE=b1\ngate: VERDICT=FAIL reason=suite-red branch=b repo=spira suite=x\n",
+    );
+    h.run();
+    assert!(h.lib.has("reopen sp-a cert-gate-red"), "{:?}", h.lib.calls.borrow());
+    assert_eq!(jobs_queued(&h), 0);
 }

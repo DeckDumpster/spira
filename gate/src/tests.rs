@@ -1752,6 +1752,17 @@ fn the_base_trial_judges_the_base_the_merge_was_cut_from() {
     assert_eq!(f.env_of(1, "SPIRA_GATE_BRANCH"), "old-base");
 }
 
+#[test_id(t5s13l6)]
+#[test]
+fn the_transcript_names_the_landing_commit_the_branch_was_merged_onto_not_the_one_the_ref_moved_to() {
+    let f = Fake::new();
+    *f.landref_tips.borrow_mut() = vec!["old-base".into(), "new-base".into()];
+    assert_eq!(f.run(), PASS);
+    let err = f.stderr();
+    assert!(err.lines().any(|l| l == "gate: BASE=old-base"), "{err}");
+    assert!(!err.contains("new-base"), "{err}");
+}
+
 /// Acceptance 1: the branch trial and the base trial are both red on the same suite.
 #[test_id(t9gqlpt)]
 #[test]
