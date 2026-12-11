@@ -221,6 +221,11 @@ impl<D: Decider> Decides<D> {
                 Effect::Quiet(r) => {
                     Command::Quiet(EffectSpec::keyed(&r.name, &r.key, &r.input, r.deadline_ms))
                 }
+                Effect::Emit { stream, tag, body }
+                    if stream == self.wiring.stream && D::NOTES.contains(&tag.as_str()) =>
+                {
+                    Command::Note(EventKind::new(interned(tag.clone()), body))
+                }
                 Effect::Emit { stream, tag, body } => Command::EmitTo {
                     stream: StreamKey(stream.clone()),
                     kind: EventKind::new(interned(tag.clone()), body),
@@ -585,6 +590,26 @@ fn resolve<S: crate::Settings>(
             ),
             Watch::Worktrees => {
                 out.extend(reg.iter().flat_map(|r| crate::dirs::worktree_dirs_in(r)))
+            }
+            Watch::RunesDir => out.extend(
+                spira_config::resolve::locate_home_for_process()
+                    .ok()
+                    .map(|home| spira_config::runes::runes_dir(&home)),
+            ),
+            Watch::ReleaseDirs => out.extend(crate::dirs::release_dirs(s)),
+            Watch::BuildBases(depth) => out.extend(
+                spira_config::build_dir::configured_bases()
+                    .iter()
+                    .flat_map(|b| crate::dirs::dirs_to_depth(b, depth)),
+            ),
+            Watch::UnderKeyTo { key, root: r, depth } => {
+                if let Some(rel) = s.task_config().get(key).filter(|v| !v.is_empty()) {
+                    out.extend(
+                        root(r)
+                            .iter()
+                            .flat_map(|d| crate::dirs::dirs_to_depth(&d.join(rel), depth)),
+                    )
+                }
             }
             Watch::EachRepo(r, under) => {
                 let base = root(r).map(|d| if under.is_empty() { d } else { d.join(under) });
