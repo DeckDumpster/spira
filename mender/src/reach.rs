@@ -62,7 +62,7 @@ pub fn earlier_rerun(w: &dyn World, spec: &Spec) -> Option<UnreachedRerun> {
 
 pub fn earlier_report(rerun: &UnreachedRerun) -> String {
     format!(
-        "The round reran {} once on the same tree after a mender answered unreached; the rerun was {}.\n\nThat mender's reading:\n{}\n\nFirst run (tail):\n```\n{}\n```\n\nRerun (tail):\n```\n{}\n```\n",
+        "The round reran {} once on the same tree on a reading that no change reaches it; the rerun was {}.\n\nThe reading:\n{}\n\nFirst run (tail):\n```\n{}\n```\n\nRerun (tail):\n```\n{}\n```\n",
         rerun.suite,
         rerun.answer,
         rerun.reading,

@@ -261,6 +261,11 @@ pub trait RoundOps {
     fn record_unreached(&mut self, _rerun: &UnreachedRerun) -> Result<(), String> {
         Ok(())
     }
+    /// What the round tree's change against its base reaches in the build graph; `None` when it
+    /// cannot be read, and every test is then reachable.
+    fn round_reach(&mut self) -> Option<RoundReach> {
+        None
+    }
     /// The failing output of `tests` (registry ids) in the pass that ran them red: their first run.
     fn first_run_output(&mut self, _tests: &[String]) -> String {
         String::new()
@@ -283,6 +288,13 @@ pub trait RoundOps {
 }
 
 pub use lifecycle::mending::UnreachedRerun;
+
+/// The crates the round tree's change reaches (`None`: every crate), and the reading of how.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RoundReach {
+    pub reading: String,
+    pub crates: Option<BTreeSet<String>>,
+}
 
 /// The round-level pseudo-suite name a workspace build failure (exit 4) reports under —
 /// never a real `test-*.sh` file, so it can't collide with one a suite selection would pick.
@@ -803,6 +815,101 @@ enum Unreached {
     Unjudged(String),
 }
 
+/// The red's tests, when it is one a rerun can name and file.
+fn rerunnable_ids(red: &Red) -> Option<Vec<String>> {
+    red.tests
+        .as_deref()
+        .filter(|ids| ids.len() <= MAX_FLIP_TESTS)
+        .map(<[String]>::to_vec)
+}
+
+/// The red's failing tests run once on the round's own tree, and what they did kept on the
+/// round's record under `reading`.
+fn same_tree_rerun<R: RoundRunner, O: RoundOps>(
+    runner: &mut R,
+    ops: &mut O,
+    red: &Red,
+    ids: &[String],
+    reading: &str,
+    members: &[Member],
+    graph: Option<&PackageGraph>,
+) -> Result<(lifecycle::mending::ProbeAnswer, UnreachedRerun), String> {
+    let req = lifecycle::mending::ProbeRequest {
+        batch: String::new(),
+        pass: 0,
+        suite: red.name.clone(),
+        tests: red.failed.clone(),
+        without: vec![],
+    };
+    let answer = rerun(runner, &req, members, graph);
+    let record = UnreachedRerun {
+        suite: mender_row(&red.name).to_string(),
+        reading: reading.to_string(),
+        answer: answer.label(),
+        first_output: ops.first_run_output(ids),
+        rerun_output: answer.kept().to_string(),
+    };
+    ops.record_unreached(&record)?;
+    Ok((answer, record))
+}
+
+/// The packages of the red's failing tests; `None` when one cannot be named.
+fn failing_crates(red: &Red, graph: Option<&PackageGraph>) -> Option<Vec<String>> {
+    let mut out = vec![];
+    for line in &red.failed {
+        let [_, binary, _] = crate::unitattr::failing_words(line)?;
+        let package = binary.split("::").next().unwrap_or(binary);
+        let owners = match graph {
+            Some(g) => g.owners(package),
+            None if binary.contains("::") => vec![package.to_string()],
+            None => vec![],
+        };
+        if owners.is_empty() {
+            return None;
+        }
+        out.extend(owners);
+    }
+    (!out.is_empty()).then_some(out)
+}
+
+/// A red on tests no change of the round can reach is run again on the same tree before any
+/// mender is asked: green settles it, anything else goes to its mender with the reading and both
+/// runs.
+fn rerun_unreachable<R: RoundRunner, O: RoundOps>(
+    runner: &mut R,
+    ops: &mut O,
+    red: &Red,
+    reach: &mut Option<Option<RoundReach>>,
+    members: &[Member],
+    graph: Option<&PackageGraph>,
+) -> Result<Option<(lifecycle::mending::ProbeAnswer, UnreachedRerun, Vec<String>)>, String> {
+    if !is_test_phase(&red.name) {
+        return Ok(None);
+    }
+    let Some(ids) = rerunnable_ids(red) else {
+        return Ok(None);
+    };
+    let Some(crates) = failing_crates(red, graph) else {
+        return Ok(None);
+    };
+    let Some(reach) = reach.get_or_insert_with(|| ops.round_reach()).clone() else {
+        return Ok(None);
+    };
+    if crates
+        .iter()
+        .any(|c| reach.crates.as_ref().is_none_or(|r| r.contains(c)))
+    {
+        return Ok(None);
+    }
+    println!(
+        "batcher: {} red: no change of the round reaches {} — rerunning its tests once on the round's tree",
+        red.name,
+        crates.join(", ")
+    );
+    let (answer, record) = same_tree_rerun(runner, ops, red, &ids, &reach.reading, members, graph)?;
+    Ok(Some((answer, record, ids)))
+}
+
 /// What a mender's `unreached` comes to: the red's failing tests run once on the round's own tree,
 /// and what they did is kept on the round's record.
 fn rerun_unreached<R: RoundRunner, O: RoundOps>(
@@ -813,47 +920,28 @@ fn rerun_unreached<R: RoundRunner, O: RoundOps>(
     members: &[Member],
     graph: Option<&PackageGraph>,
 ) -> Result<Unreached, String> {
-    use lifecycle::mending::{ProbeAnswer, ProbeRequest};
-    let row = mender_row(&red.name);
-    if let Some(earlier) = ops.unreached_reruns().iter().find(|r| r.suite == row) {
+    use lifecycle::mending::ProbeAnswer;
+    if let Some(earlier) = ops
+        .unreached_reruns()
+        .iter()
+        .find(|r| r.suite == mender_row(&red.name))
+    {
         return Ok(Unreached::Unjudged(format!(
             "{}; it was answered unreached again",
             earlier.refusal()
         )));
     }
-    let ids = match red
-        .tests
-        .as_deref()
-        .filter(|ids| ids.len() <= MAX_FLIP_TESTS)
-    {
-        Some(ids) => ids.to_vec(),
-        None => {
-            return Ok(Unreached::Unjudged(
-                "it names no test the round can rerun and file".into(),
-            ))
-        }
-    };
-    let req = ProbeRequest {
-        batch: String::new(),
-        pass: 0,
-        suite: red.name.clone(),
-        tests: red.failed.clone(),
-        without: vec![],
+    let Some(ids) = rerunnable_ids(red) else {
+        return Ok(Unreached::Unjudged(
+            "it names no test the round can rerun and file".into(),
+        ));
     };
     println!(
         "batcher: {} red: its mender said unreached — rerunning its tests once on the round's tree",
         red.name
     );
-    let answer = rerun(runner, &req, members, graph);
-    let kept = answer.kept().to_string();
-    let record = UnreachedRerun {
-        suite: row.to_string(),
-        reading: said.diagnosis.clone(),
-        answer: answer.label(),
-        first_output: ops.first_run_output(&ids),
-        rerun_output: kept,
-    };
-    ops.record_unreached(&record)?;
+    let (answer, record) =
+        same_tree_rerun(runner, ops, red, &ids, &said.diagnosis, members, graph)?;
     Ok(match answer {
         ProbeAnswer::Green { .. } => Unreached::Green(ids),
         ProbeAnswer::NoVerdict { why, .. } => {
@@ -883,20 +971,26 @@ fn judge_reds<R: RoundRunner, O: RoundOps>(
     use crate::mender::Outcome as Said;
     let (probe_dir, graph) = (ops.probe_dir(), ops.package_graph());
     let mut answers = vec![];
+    let mut cleared: Vec<(String, String)> = vec![];
+    let mut reach = None;
     let asked = runner.now();
-    {
+    for red in reds {
+        let reran = rerun_unreachable(runner, ops, red, &mut reach, members, graph.as_ref())?;
         let mut serve = || {
             if let Some(dir) = &probe_dir {
                 serve_probe_requests(runner, dir, members, graph.as_ref());
             }
         };
-        for red in reds {
-            println!("batcher: {} red: waiting for its mender", red.name);
-            answers.push((
-                red,
-                ops.await_red_mender(mender_row(&red.name), members, &mut serve),
-            ));
+        use lifecycle::mending::ProbeAnswer;
+        if let Some((ProbeAnswer::Green { .. }, record, ids)) = reran {
+            cleared.extend(flips_with(&ids, &record.reading));
+            continue;
         }
+        println!("batcher: {} red: waiting for its mender", red.name);
+        answers.push((
+            red,
+            ops.await_red_mender(mender_row(&red.name), members, &mut serve),
+        ));
     }
     let secs = runner.now().saturating_sub(asked);
     for (red, answer) in &answers {
@@ -904,7 +998,6 @@ fn judge_reds<R: RoundRunner, O: RoundOps>(
     }
     let mut returned: BTreeMap<Id, (Vec<String>, Vec<String>)> = BTreeMap::new();
     let mut flips: Vec<(String, String)> = vec![];
-    let mut cleared: Vec<(String, String)> = vec![];
     let mut unjudged: Vec<Unjudged> = vec![];
     let mut mended = false;
     let mut precarried = Carried::default();
@@ -1515,6 +1608,8 @@ mod tests {
         ejected_beside: Vec<(u64, Vec<String>)>,
         /// The rerun a mender asks for is red exactly when `m3` is in it.
         reran: u32,
+        /// Every rerun has no verdict.
+        untold: bool,
     }
 
     impl Fake {
@@ -1605,6 +1700,9 @@ mod tests {
         }
         fn filter_green_in(&mut self, _: &str, _: &[String], members: &[Member]) -> Option<bool> {
             self.reran += 1;
+            if self.untold {
+                return None;
+            }
             self.rerun_says
                 .or(Some(!members.iter().any(|m| m.id == "m3")))
         }
@@ -1652,6 +1750,8 @@ mod tests {
         filed: Vec<Vec<String>>,
         then_says: Option<Failure>,
         asked_again: Vec<UnreachedRerun>,
+        /// What the round tree's change reaches; `None` is a reach that cannot be read.
+        reach: Option<RoundReach>,
     }
 
     impl Ops {
@@ -1769,6 +1869,9 @@ mod tests {
         fn record_answer(&mut self, a: &Answer) {
             self.recorded
                 .push((a.red.clone(), a.said, a.owners.clone()));
+        }
+        fn round_reach(&mut self) -> Option<RoundReach> {
+            self.reach.clone()
         }
         fn unreached_reruns(&self) -> Vec<UnreachedRerun> {
             self.unreached.clone()
@@ -1980,6 +2083,169 @@ mod tests {
         let why = held_why(end);
         assert!(why.contains("already reran unit-tests once"), "{why}");
         assert!(ops.ejected.is_empty());
+    }
+
+    fn reach_of(crates: Option<&[&str]>) -> Option<RoundReach> {
+        Some(RoundReach {
+            reading: "changed paths:\n- other/src/lib.rs: Crate(\"other\")\n".into(),
+            crates: crates.map(|c| c.iter().map(|s| s.to_string()).collect()),
+        })
+    }
+
+    /// How the red `pkg::it t::t0aaaaa` is reached.
+    #[derive(Clone, Copy)]
+    enum Via {
+        Prior,
+        Corpus,
+        LaterPass,
+    }
+
+    fn unreachable_round(
+        via: Via,
+        members: Vec<Member>,
+        rerun: Option<bool>,
+        answer: Option<Failure>,
+    ) -> (Fake, Ops, RoundEnd) {
+        let mut f = match via {
+            Via::Prior => Fake {
+                prior_filter: Some(integration_red()),
+                ..Fake::default()
+            },
+            Via::Corpus => Fake::of(vec![Pass {
+                filter: Some(integration_red()),
+                ..Pass::default()
+            }]),
+            Via::LaterPass => Fake::of(vec![
+                Pass {
+                    filter: Some(FilterRed {
+                        name: "fence-x".into(),
+                        failed: vec![],
+                    }),
+                    ..Pass::default()
+                },
+                Pass {
+                    filter: Some(integration_red()),
+                    ..Pass::default()
+                },
+            ]),
+        };
+        f.rerun_says = rerun;
+        f.untold = rerun.is_none();
+        let mut ops = Ops {
+            reach: reach_of(Some(&["other"])),
+            ..Ops::default()
+        };
+        if matches!(via, Via::LaterPass) {
+            ops.says
+                .insert("fence-x", said(Outcome::Mended, &[], "fixed"));
+        }
+        if let Some(a) = answer {
+            ops.says.insert("unit-tests", a.clone());
+            ops.then_says = Some(a);
+        }
+        let end = run(&mut f, &mut ops, members);
+        (f, ops, end)
+    }
+
+    #[test_id(t3p1qk8)]
+    #[test]
+    fn a_red_no_change_of_the_round_reaches_is_rerun_at_once_and_settled_green_without_a_mender() {
+        for via in [Via::Prior, Via::Corpus, Via::LaterPass] {
+            for members in [vec![member("m1")], three()] {
+                let (f, ops, end) = unreachable_round(via, members.clone(), Some(true), None);
+                assert_eq!(landed(&end), ids(&members));
+                assert_eq!(f.reran, 1, "one targeted rerun");
+                assert!(
+                    ops.asked.iter().all(|a| a != "unit-tests"),
+                    "{:?}",
+                    ops.asked
+                );
+                assert!(ops.disabled.is_empty() && ops.ejected.is_empty());
+                assert_eq!(ops.filed, [vec!["test:t0aaaaa".to_string()]]);
+                let kept = ops.unreached.last().unwrap();
+                assert_eq!(kept.answer, "green");
+                assert!(kept.reading.contains("other/src/lib.rs: Crate"), "{kept:?}");
+                assert_eq!(kept.first_output, "first-run-of-test:t0aaaaa");
+                assert_eq!(kept.rerun_output, "rerun-output");
+                assert!(ops.incidents.is_empty(), "{:?}", ops.incidents);
+            }
+        }
+    }
+
+    #[test_id(tdh7m2c)]
+    #[test]
+    fn an_unreachable_red_whose_rerun_is_red_or_has_no_verdict_goes_to_its_mender_with_the_reading_and_both_runs(
+    ) {
+        let (f, ops, end) = unreachable_round(
+            Via::Prior,
+            three(),
+            Some(false),
+            Some(said(Outcome::Returned, &["m1"], "bad at x.rs:9")),
+        );
+        assert_eq!(f.reran, 1);
+        assert_eq!(ops.asked, ["unit-tests"], "asked once, as any red is");
+        assert!(ops.asked_again.is_empty(), "no mender row exists to re-ask");
+        let again = &ops.unreached[0];
+        assert!(again.reading.contains("other/src/lib.rs"), "{again:?}");
+        assert_eq!(again.answer, "red");
+        assert_eq!(again.first_output, "first-run-of-test:t0aaaaa");
+        assert_eq!(again.rerun_output, "rerun-output");
+        assert_eq!(ops.gone(), ["m1"]);
+        assert_eq!(landed(&end), ["m2", "m3"]);
+        assert!(ops.filed.is_empty());
+
+        let (f, ops, end) = unreachable_round(
+            Via::Prior,
+            three(),
+            None,
+            Some(said(Outcome::Environment, &[], "the box lost its network")),
+        );
+        assert_eq!(f.reran, 1);
+        assert_eq!(ops.asked, ["unit-tests"]);
+        assert!(
+            ops.unreached[0].answer.starts_with("no verdict"),
+            "{:?}",
+            ops.unreached
+        );
+        assert!(ops.unreached[0].reading.contains("other/src/lib.rs"));
+        assert!(ops.ejected.is_empty());
+        let why = held_why(end);
+        assert!(why.contains("Environment"), "{why}");
+    }
+
+    #[test_id(tjr8c5w)]
+    #[test]
+    fn a_red_a_change_can_reach_or_whose_reach_cannot_be_read_is_asked_with_no_rerun() {
+        let cases: [(Option<RoundReach>, &str); 4] = [
+            (
+                reach_of(Some(&["other", "pkg"])),
+                "a member changes pkg or what it depends on",
+            ),
+            (reach_of(None), "a change that reaches every crate"),
+            (None, "an unreadable reach"),
+            (reach_of(Some(&["other"])), "a red naming no crate"),
+        ];
+        for (n, (reach, why)) in cases.into_iter().enumerate() {
+            let mut f = Fake {
+                prior_filter: Some(if n == 3 {
+                    FilterRed {
+                        name: "integration-tests".into(),
+                        failed: vec!["FAIL dir:x t::t0aaaaa".into()],
+                    }
+                } else {
+                    integration_red()
+                }),
+                ..Fake::default()
+            };
+            let mut ops = Ops {
+                reach,
+                ..Ops::saying("unit-tests", said(Outcome::Environment, &[], "x"))
+            };
+            let _ = run(&mut f, &mut ops, three());
+            assert_eq!(f.reran, 0, "{why}");
+            assert_eq!(ops.asked, ["unit-tests"], "{why}");
+            assert!(ops.unreached.is_empty(), "{why}");
+        }
     }
 
     #[test_id(ts0i41p)]

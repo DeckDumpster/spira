@@ -318,7 +318,10 @@ mod tests {
     ) {
         let read = |own: &str| {
             settle(
-                &[Ask::read("want", vec![decider::Arg::carried("/want", "dflt")])], // not a path: a JSON pointer into the carry
+                &[Ask::read(
+                    "want",
+                    vec![decider::Arg::carried("/want", "dflt")],
+                )], // not a path: a JSON pointer into the carry
                 Some(own),
                 |_| None,
             )

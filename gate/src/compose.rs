@@ -288,6 +288,95 @@ pub fn select_crates(
     Ok(out)
 }
 
+/// The crates whose tests a diff can change the result of, found by the classification and
+/// expansion the gate selects tests with.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Reach {
+    pub changes: Vec<(String, Class)>,
+    /// `None`: every crate.
+    pub crates: Option<BTreeSet<String>>,
+}
+
+impl Reach {
+    pub fn reaches(&self, krate: &str) -> bool {
+        self.crates.as_ref().is_none_or(|c| c.contains(krate))
+    }
+
+    pub fn reading(&self) -> String {
+        let mut out = String::from("changed paths:\n");
+        for (path, class) in &self.changes {
+            out.push_str(&format!("- {path}: {class:?}\n"));
+        }
+        match &self.crates {
+            None => out.push_str("reach: every crate\n"),
+            Some(c) => out.push_str(&format!(
+                "reach: {}\n",
+                c.iter().cloned().collect::<Vec<_>>().join(", ")
+            )),
+        }
+        out
+    }
+}
+
+/// What `changed` reaches in the build graph. Where a path's reach cannot be bounded (a
+/// workspace input, a suite, a script, a unit template, the registry, a data file) it is every crate.
+pub fn reach_of(changed: &[Changed], members: &[Member]) -> Reach {
+    let changes: Vec<(String, Class)> = changed
+        .iter()
+        .map(|c| (c.path.clone(), classify(c, members)))
+        .collect();
+    let every = |changes| Reach {
+        changes,
+        crates: None,
+    };
+    if changes
+        .iter()
+        .any(|(_, c)| !matches!(c, Class::Crate(_) | Class::Doc))
+    {
+        return every(changes);
+    }
+    let wrapper = |n: &str| members.iter().any(|m| m.test_wrapper && m.name == n);
+    if changes
+        .iter()
+        .any(|(_, c)| matches!(c, Class::Crate(n) if wrapper(n)))
+    {
+        return every(changes);
+    }
+    let mut reached: BTreeSet<String> =
+        match compose(GateMode::Fences, &Forces::default(), changed, Ok(members)) {
+            Composition::Unit {
+                crates, read_check, ..
+            } => built_crates(&crates, read_check).into_iter().collect(),
+            Composition::Fences => BTreeSet::new(),
+            Composition::Suites { .. } => return every(changes),
+        };
+    loop {
+        let launching: Vec<String> = members
+            .iter()
+            .filter(|m| m.test_bins.iter().any(|b| reached.contains(b)))
+            .map(|m| m.name.clone())
+            .filter(|n| !reached.contains(n))
+            .collect();
+        if launching.is_empty() {
+            return Reach {
+                changes,
+                crates: Some(reached),
+            };
+        }
+        reached.extend(launching);
+    }
+}
+
+/// [`reach_of`] for a raw diff and `cargo metadata` output; an error when either is unreadable.
+pub fn reach(
+    diff_raw: &[u8],
+    metadata_json: &str,
+    tree: &std::path::Path,
+) -> Result<Reach, String> {
+    let members = with_reads(parse_metadata(metadata_json)?, tree);
+    Ok(reach_of(&parse_diff_raw(diff_raw), &members))
+}
+
 /// The inputs that force today's sequence whatever the mode says.
 #[derive(Clone, Debug, Default)]
 pub struct Forces {
@@ -2988,5 +3077,146 @@ mod tests {
             };
             assert_eq!(g, want, "{input:?}");
         }
+    }
+
+    fn changed(paths: &[&str]) -> Vec<Changed> {
+        paths
+            .iter()
+            .map(|p| Changed {
+                path: p.to_string(),
+                exec: false,
+            })
+            .collect()
+    }
+
+    /// a ← (dev) b; tools declares `test-bins` a-bin's crate `bin`; solo alone.
+    fn reach_members() -> Vec<Member> {
+        let mut tools = m("tools", "tools", &[]);
+        tools.test_bins = vec!["bin".into()];
+        let mut outer = m("outer", "outer", &[]);
+        outer.test_bins = vec!["tools".into()];
+        vec![
+            m("base", "base", &[]),
+            m("top", "top", &["base"]),
+            m("bin", "bin", &[]),
+            tools,
+            outer,
+            m("solo", "solo", &[]),
+        ]
+    }
+
+    fn reached(paths: &[&str], members: &[Member]) -> Option<Vec<String>> {
+        reach_of(&changed(paths), members)
+            .crates
+            .map(|c| c.into_iter().collect())
+    }
+
+    #[test_id(tk99xzy)]
+    #[test]
+    fn a_crate_change_reaches_its_dependents_and_the_crates_launching_its_binaries_transitively() {
+        let members = reach_members();
+        assert_eq!(
+            reached(&["base/src/lib.rs"], &members),
+            Some(vec!["base".into(), "top".into()])
+        );
+        assert_eq!(
+            reached(&["bin/src/main.rs"], &members),
+            Some(vec!["bin".into(), "outer".into(), "tools".into()])
+        );
+        assert_eq!(
+            reached(&["solo/src/lib.rs"], &members),
+            Some(vec!["solo".into()])
+        );
+    }
+
+    #[test_id(t9uy57f)]
+    #[test]
+    fn a_doc_change_reaches_nothing() {
+        assert_eq!(
+            reached(&["docs/a.md", "README.md"], &reach_members()),
+            Some(vec![])
+        );
+    }
+
+    #[test_id(ta38gve)]
+    #[test]
+    fn a_crate_that_reads_the_changed_path_is_reached() {
+        let mut members = reach_members();
+        members[5].reads = vec!["spira/fixture.json".into()];
+        let r = reach_of(&changed(&["notes/readme.txt"]), &members);
+        assert_eq!(r.crates, Some(BTreeSet::new()));
+        members[5].reads = vec!["notes/readme.txt".into()];
+        let r = reach_of(&changed(&["notes/readme.txt"]), &members);
+        assert_eq!(r.crates, Some(BTreeSet::from(["solo".to_string()])));
+    }
+
+    #[test_id(twwrobk)]
+    #[test]
+    fn a_change_whose_reach_cannot_be_bounded_reaches_every_crate() {
+        let members = reach_members();
+        for path in [
+            "Cargo.lock",
+            "Cargo.toml",
+            "spira/test-x.sh",
+            "spira/testlib/a.sh",
+            "spira/run.sh",
+            "systemd/a.service",
+            "spira/conf.d/a.toml",
+            "fixtures/data.json",
+        ] {
+            let r = reach_of(&changed(&["solo/src/lib.rs", path]), &members);
+            assert_eq!(r.crates, None, "{path}");
+            assert!(r.reaches("anything"), "{path}");
+        }
+    }
+
+    #[test_id(tiwzhxe)]
+    #[test]
+    fn a_change_to_the_crate_that_builds_the_test_wrapper_reaches_every_crate() {
+        let mut members = reach_members();
+        members[5].test_wrapper = true;
+        assert_eq!(reached(&["solo/src/lib.rs"], &members), None);
+    }
+
+    #[test_id(talf5s2)]
+    #[test]
+    fn the_reading_names_each_path_with_its_class_and_the_reach() {
+        let r = reach_of(
+            &changed(&["solo/src/lib.rs", "docs/a.md"]),
+            &reach_members(),
+        );
+        assert_eq!(
+            r.reading(),
+            "changed paths:\n- solo/src/lib.rs: Crate(\"solo\")\n- docs/a.md: Doc\nreach: solo\n"
+        );
+        assert!(reach_of(&changed(&["Cargo.lock"]), &reach_members())
+            .reading()
+            .ends_with("reach: every crate\n"));
+    }
+
+    #[test_id(txnewec)]
+    #[test]
+    fn a_raw_diff_and_metadata_give_the_reach_of_the_crates_it_touches_and_reads() {
+        let (t, json) = fixture_tree();
+        let reached = |raw: &[u8]| reach(raw, json, t.path()).unwrap();
+        assert_eq!(
+            reached(b":100644 100644 aaa bbb M\0b/src/lib.rs\0").crates,
+            Some(BTreeSet::from(["b".to_string()]))
+        );
+        assert_eq!(
+            reached(b":100644 100644 aaa bbb M\0a/src/x.rs\0").crates,
+            Some(BTreeSet::from(["a".to_string(), "b".to_string()]))
+        );
+        assert_eq!(
+            reached(b":100644 100644 aaa bbb M\0Cargo.lock\0").crates,
+            None
+        );
+    }
+
+    #[test_id(tggvhj4)]
+    #[test]
+    fn an_unreadable_metadata_gives_no_reach() {
+        let tmp = testkit::TempDir::new("gate-reach-meta");
+        assert!(reach(b"", "not json", tmp.path()).is_err());
     }
 }

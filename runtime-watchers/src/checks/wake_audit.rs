@@ -217,13 +217,11 @@ impl Handler for WakeAudit {
                 .collect();
         }
         let held = watch_topics::carried(NAME, &reads.published);
-        let mut out = vec![
-            Command::Probe(EffectSpec::probe(READS, held, READS_DEADLINE_MS)),
-            Command::Timer {
-                at: ev.at + self.interval_ms,
-                kind: EventKind::new(TICK, ""),
-            },
-        ];
+        let mut out = vec![Command::Probe(EffectSpec::probe(
+            READS,
+            held,
+            READS_DEADLINE_MS,
+        ))];
         let lost: Vec<&SweepFound> = carry.found.values().filter(|f| f.lost).collect();
         let fresh: Vec<&SweepFound> = carry
             .found
@@ -382,12 +380,12 @@ mod tests {
 
     #[test_id(t38mqu0)]
     #[test]
-    fn a_tick_asks_the_reads_probe_and_arms_the_next_tick() {
+    fn a_tick_asks_the_reads_probe_and_arms_no_tick_of_its_own() {
         let mut rig = rig("[]");
         tick(&mut rig, STREAM, TICK);
         assert_eq!(asked(&rig, READS), 1);
-        rig.advance(60_000).unwrap();
-        assert_eq!(asked(&rig, READS), 2);
+        rig.advance(3_600_000).unwrap();
+        assert_eq!(asked(&rig, READS), 1);
     }
 
     #[test_id(t6quswp)]

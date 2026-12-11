@@ -298,25 +298,27 @@ impl<S: Pinned, E: 'static> Composition<S, E> {
         startup.enter("store::start");
         let lc_socket = &s.host().lc_socket;
         let store = store::start(lc_socket, &self.watched_prefixes(s))
-            .map(|(views, table)| (views, table, lc_socket.clone()))
-            .inspect_err(|e| {
+            .map(|(views, table)| (views, table, lc_socket.clone()));
+        let facts = Arc::new(crate::facts::StoreFacts {
+            lc_socket: lc_socket.clone(),
+            bound: crate::facts::FETCH_BOUND,
+        });
+        let (mut engine, store) = match store {
+            Ok((views, table, socket)) => (
+                engine.with_sweep(s.host().sweep_secs * 1000, table.clone()),
+                Some((views, table, socket)),
+            ),
+            Err(e) => {
                 eprintln!(
                     "{}",
                     stamped(&format!(
                         "spira-runtime: no store views, no store change wakes a task: {e}"
                     ))
-                )
-            })
-            .ok(); // loop-safe: runs on the startup offload thread
-        let changes = store
-            .as_ref()
-            .map_or_else(Default::default, |(_, table, _)| table.clone());
-        let mut engine = engine
-            .with_sweep(s.host().sweep_secs * 1000, changes)
-            .with_facts(Arc::new(crate::facts::StoreFacts {
-                lc_socket: lc_socket.clone(),
-                bound: crate::facts::FETCH_BOUND,
-            }));
+                );
+                (engine.without_store_views(&e), None)
+            }
+        };
+        engine = engine.with_facts(facts);
         startup.enter("declare_tasks");
         self.declare_tasks(&mut engine, s);
         Ok((engine, store))

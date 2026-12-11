@@ -5705,8 +5705,8 @@ pub fn flip_body(test: &str, round_branch: &str, red_output: Option<&Path>) -> S
     )
 }
 
-/// File the fix item for a test that went green on a same-tree rerun after its mender said no
-/// member reaches it; nothing is disabled.
+/// File the fix item for a test that went green on a same-tree rerun, no member's change
+/// reaching it; nothing is disabled.
 pub fn file_unreached_flip_bead(
     env: &Env,
     repo: &Repo,
@@ -5724,7 +5724,7 @@ pub fn file_unreached_flip_bead(
         .map(|b| format!("\n\nFailing lines of {test} in the red pass:\n{b}"))
         .unwrap_or_default();
     let body = format!(
-        "{test} was red on the round tree ({round_branch}); its mender found that no round member's change reaches it, and the round reran it once on the same tree, where it passed. The round went on as if the red had been green, and nothing was disabled.\n\n## The mender's reading\n\n{reading}\n\n## Build\n\nFind the nondeterminism in {test}, then fix or delete the test.{failing}\n"
+        "{test} was red on the round tree ({round_branch}); no round member's change reaches it (reading below), and the round reran it once on the same tree, where it passed. The round went on as if the red had been green, and nothing was disabled.\n\n## The reach reading\n\n{reading}\n\n## Build\n\nFind the nondeterminism in {test}, then fix or delete the test.{failing}\n"
     );
     gate::flip::file_fix_via(
         &|c| crate::gitport::output(c),
