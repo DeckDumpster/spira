@@ -22,6 +22,10 @@ required-features = ["integration"]
 name = "decider_reads"
 required-features = ["integration"]
 
+[[test]]
+name = "decider_facts"
+required-features = ["integration"]
+
 [lib]
 name = "spira_runtime"
 path = "src/lib.rs"
