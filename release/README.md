@@ -20,7 +20,7 @@ for a usage error.
 | `build <commit> [--repo R] [--target-dir T \| --bin-dir D]` | Builds `<releases>/<sha>` and prints the sha. |
 | `verify <sha> [--no-pre-activate]` | Checks a built release and reports every failure. |
 | `activate <sha> [--hotfix <reason>] [--landed-ref REF] [--settle S] [--drain-wait S] [--read-limit-ms MS] [--warm-wait S]` | Makes the release current and restarts what changed. |
-| `rollback [--settle S] [--drain-wait S]` | Returns to the previous activation. |
+| `rollback [--require-ready] [--settle S] [--drain-wait S]` | Returns to the previous activation; with `--require-ready`, only onto a target that comes up and is ready. Exit 0 when the target stands, 1 when it does not (see Rollback). |
 | `status [--json]` | Prints the current and previous release and any standing hotfix. |
 | `activating` | Prints `none`, or as JSON the sha of the activation running now and the units it waits on. A crashed or killed activation answers `none`; an activation whose record cannot be read is an error. |
 | `prune [--keep N]` | Deletes old releases. |
@@ -295,8 +295,14 @@ The probe runs before the activation is recorded or announced, while `release ac
 Not ready undoes the activation as any failed check does. After an undo that restarted units, the restored
 release's units are checked up and the probe is asked about it. The error of `release activate` then states
 why the new release failed and whether the restored one is ready, or that there was no previous release; a
-restored release that is not ready is reported and nothing further is switched. `release rollback` asks the
-probe about its target after the switch; not ready is a non-zero exit and the target stays current.
+restored release that is not ready is reported and nothing further is switched. A plain
+`release rollback` asks the probe about its target after the switch; not ready is a non-zero exit and the
+target stays current. `release rollback --require-ready` judges its target as an activation does: a unit
+that does not come up, or a not-ready answer, undoes the switch and the config changes, checks the starting
+release's units and asks the probe about it, and exits non-zero. Its error names the target, the reason
+verbatim, `previous release <sha> restored and ready` or `... restored and NOT READY: <why>`, and says that
+plain `release rollback` selects the target even when it is not ready. With no adapter named there is no
+probe: the target is ready when its units come up.
 
 The record keeps both outcomes as fields of the event, which `release status --json` prints:
 
@@ -313,9 +319,15 @@ Records written before these fields load without them.
 the saved undo record of the top activation as a config transaction against the previous release, then runs
 the same switch toward the previous release with three differences: no new units are installed, the store
 read checks are skipped (the release served before), and a unit that does not come up is restarted once
-more and then reported instead of undoing the switch. Afterwards the top entry is popped from `history`,
+more and then reported instead of undoing the switch; `--require-ready` removes that difference (a unit that
+does not come up undoes the switch, as in an activation). Afterwards the top entry is popped from `history`,
 the undo record is cleared, the hotfix record is set to what the previous entry was activated with (or
 cleared), `release/active` is published, and the release that was left is recorded `rolled_back`.
+
+With `--require-ready`, a target that is not ready leaves `history`, the top activation's undo record, the
+retired-keys record and the hotfix record as they were, publishes nothing and does not record the starting
+release `rolled_back`, so a retry works once the target is ready. A plain `release rollback` is the explicit
+incident-recovery path: it leaves an unready or down target current and says so (exit 1).
 
 What a rollback restores: the `current` link, every installed unit file as the previous release renders it,
 the tool environment, the broker configuration and the configuration keys the undone activation added or
