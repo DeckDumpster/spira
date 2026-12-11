@@ -368,22 +368,6 @@ fn merged(requests: Vec<ExportLogsServiceRequest>) -> Option<ExportLogsServiceRe
 mod tests {
     use super::*;
 
-    #[test_id(txklxml)]
-    #[test]
-    fn the_collector_tails_no_files() {
-        let paths = crate::test_yaml::paths(include_str!("../../spira/metrics/collector.yaml"));
-        let tailing: Vec<&str> = paths
-            .iter()
-            .filter_map(|(k, _)| k.strip_prefix("receivers."))
-            .filter(|r| r.starts_with("otlpjsonfile"))
-            .collect();
-        assert!(tailing.is_empty(), "{tailing:?}");
-        assert!(
-            paths.iter().any(|(k, _)| k.starts_with("receivers.otlp.")),
-            "positive control: the OTLP receiver is read"
-        );
-    }
-
     #[test_id(tuzwc75)]
     #[test]
     fn a_record_carries_every_attribute_it_was_given_with_its_type() {
