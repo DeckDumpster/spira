@@ -2,15 +2,15 @@
 //! in-runner refusals it made there.
 
 use crate::steward_change;
-use deciders::{watch_throughput, watch_transitions};
+use deciders::{batcher_forge as bf, batcher_local as bl, watch_throughput, watch_transitions};
 use runtime::event::EffectSpec;
-use tasks_batcher::batcher_forge::{self as bf, edge as forge};
-use tasks_batcher::batcher_local::{self as bl, edge as local};
 use tasks_landing::{landing, publish as pb, queue_step as qs};
 use tasks_sentinel::{gate_worker, sift};
 use tasks_sweeps::roundvm_section;
 use tasks_watch::watch_skew;
 
+use crate::batcher_forge as forge;
+use crate::batcher_local as local;
 use crate::env::Env;
 
 /// One effect's runner: the environment and the request's input in, the reply out.
