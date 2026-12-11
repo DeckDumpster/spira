@@ -20,6 +20,11 @@ path = "tests/adapter.rs"
 required-features = ["integration"]
 
 [[test]]
+name = "lc_backup_drill"
+path = "tests/lc_backup_drill.rs"
+required-features = ["integration"]
+
+[[test]]
 name = "programs"
 path = "tests/programs.rs"
 required-features = ["integration"]
