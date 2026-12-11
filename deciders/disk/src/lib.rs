@@ -1,6 +1,6 @@
-//! DISK: every path the operator names, the store's data directory and podman's storage root keep
-//! a floor of free space. A path under the floor is pruned: the build output of landed worktrees is
-//! reaped and podman's dangling images and unattached volumes are pruned, except the store's
+//! DISK: every path the operator names, the store's data directory and the declared container
+//! backend's storage root keep a floor of free space. A path under the floor is pruned: the build
+//! output of landed worktrees is reaped and the backend's dangling images and unattached volumes are pruned, except the store's
 //! RAM-backed directory, which only an online collection of the live store frees.
 
 use decider::{Ask, Decider, Decision, Input, Row, Values};
@@ -59,6 +59,9 @@ fn judge(body: &str, floor: i64, now: u64) -> Result<Judged, String> {
             }
         }
     }
+    if let Some(refused) = seen.backend_refused {
+        unreadable.get_or_insert(refused);
+    }
     Ok(Judged::of(gap, unreadable, steps))
 }
 
@@ -107,6 +110,7 @@ mod tests {
     use crate::host_wire::fixture::*;
     use crate::host_wire::PathSeen;
     use crate::row_hysteresis::fixture::{limits, values, BACKSTOP_MS, GRACE_MS, HANDOFF};
+    use crate::row_hysteresis::Reading;
 
     fn config() -> Config {
         Decide::configure(&values(&[(PATHS_KEY, "var spool"), (FLOOR_KEY, "17")])).unwrap()
@@ -122,7 +126,11 @@ mod tests {
     }
 
     fn seen(paths: Vec<PathSeen>) -> DiskSeen {
-        DiskSeen { held: None, paths }
+        DiskSeen {
+            held: None,
+            paths,
+            backend_refused: None,
+        }
     }
 
     fn turn(seen: &DiskSeen) -> Decision<Carry> {
@@ -251,6 +259,30 @@ mod tests {
                 "reconciler:disk".to_string(),
                 "reconciler row disk: its steps do not close the gap".to_string()
             )]
+        );
+    }
+
+    #[test_id(tz1kead)]
+    #[test]
+    fn a_refused_backend_root_is_unreadable_while_every_path_keeps_its_floor() {
+        let body = r#"{"paths":[{"path":"var","free_pct":50,"configured":true}],"backend_refused":"SPIRA_DOCKER_HOST is not set"}"#;
+        let judged = judge(body, 17, 1_000).unwrap();
+        assert!(judged.steps.is_empty());
+        let Reading::Unreadable(why) = judged.reading else {
+            panic!("{:?}", judged.reading)
+        };
+        assert!(why.contains("SPIRA_DOCKER_HOST"), "{why}");
+    }
+
+    #[test_id(t3vwtun)]
+    #[test]
+    fn a_path_under_the_floor_is_still_stepped_on_when_the_backend_root_is_refused() {
+        let body = r#"{"paths":[{"path":"var","free_pct":5,"configured":true}],"backend_refused":"SPIRA_DOCKER_HOST is not set"}"#;
+        let judged = judge(body, 17, 1_000).unwrap();
+        assert_eq!(judged.reading, Reading::Gap(12.0));
+        assert_eq!(
+            steps(&judged.steps),
+            [("host.disk.prune".to_string(), json!({"path": "var"}))]
         );
     }
 

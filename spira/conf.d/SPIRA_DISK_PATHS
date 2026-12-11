@@ -1,6 +1,6 @@
 TYPE=string
 GROUP=disk
-DOC=Paths whose free space the reconciler's Disk invariant defends at SPIRA_DISK_FLOOR_PCT, space separated; the store's data directory and podman's storage root are checked beside them.
+DOC=Paths whose free space the reconciler's Disk invariant defends at SPIRA_DISK_FLOOR_PCT, space separated; the store's data directory and the declared container backend's storage root are checked beside them.
 DEFAULT<<'SPIRA_CONF_DEFAULT_EOF'
     : "${SPIRA_DISK_PATHS:=/}"
 SPIRA_CONF_DEFAULT_EOF

@@ -20,7 +20,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 // ──────────────────────────────────────────────────────────────────────────────
 
 /// The programs a pass runs that the system, not the release, provides.
-const SYSTEM_PROGRAMS: [&str; 4] = ["systemctl", "tmux", "git", "podman"];
+const SYSTEM_PROGRAMS: [&str; 5] = ["systemctl", "tmux", "git", "podman", "docker"];
 
 /// Every program the pass runs, by name on the launcher's PATH, and the one unit it will
 /// never remedy. A test injects its own; nothing here is read from the environment.
@@ -38,6 +38,7 @@ pub struct Seams {
     pub bead: String,
     pub target_reap: String,
     pub podman: String,
+    pub docker: String,
     pub rebuild: String,
     pub layout: String,
     pub store_unit: String,
@@ -84,6 +85,7 @@ impl Seams {
             bead: name("bead")?,
             target_reap: name("target-reap")?,
             podman: name("podman")?,
+            docker: name("docker")?,
             rebuild: name("rebuild")?,
             layout: name("layout")?,
             store_unit: name("dolt-beads.service")?,
@@ -654,7 +656,20 @@ pub fn run_cmd(program: &str, args: &[&str]) -> String {
 
 /// Stdout when the program exited zero; the reason otherwise.
 pub fn run_cmd_stdout(program: &str, args: &[&str]) -> Result<String, String> {
-    let out = spira_config::bounded::bounded(program)
+    run_cmd_stdout_without(program, args, &[])
+}
+
+/// [`run_cmd_stdout`] with `scrub` removed from the program's environment.
+pub fn run_cmd_stdout_without(
+    program: &str,
+    args: &[&str],
+    scrub: &[&str],
+) -> Result<String, String> {
+    let mut cmd = spira_config::bounded::bounded(program);
+    for k in scrub {
+        cmd.env_remove(k);
+    }
+    let out = cmd
         .args(args)
         .output()
         .map_err(|e| format!("{program}: {e}"))?;
@@ -695,8 +710,17 @@ pub fn remedy_step_failed(program: &str, args: &[&str], why: &str) -> String {
 
 /// One remedy step, `Err` naming its program, args and how it failed.
 pub fn run_remedy_step(program: &str, args: &[&str]) -> Result<(), String> {
+    run_remedy_step_without(program, args, &[])
+}
+
+/// [`run_remedy_step`] with `scrub` removed from the program's environment.
+pub fn run_remedy_step_without(program: &str, args: &[&str], scrub: &[&str]) -> Result<(), String> {
     let said = |why: &str| remedy_step_failed(program, args, why);
-    let status = spira_config::bounded::bounded_for(program, &remedy_step_deadline(args))
+    let mut cmd = spira_config::bounded::bounded_for(program, &remedy_step_deadline(args));
+    for k in scrub {
+        cmd.env_remove(k);
+    }
+    let status = cmd
         .args(args)
         .stdout(Stdio::null())
         .stderr(Stdio::null())
