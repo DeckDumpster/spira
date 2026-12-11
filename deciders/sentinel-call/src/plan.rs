@@ -16,7 +16,8 @@ pub fn parse_cache(text: &str) -> Vec<(String, usize)> {
         .collect()
 }
 
-/// A ready bead's claim rank (`law-a-beads-priority-is-a-floor`): express, then REWORK, then priority.
+/// A ready bead's claim rank (`law-a-beads-priority-is-a-floor`): express, then REWORK, then priority. The
+/// operator's order of groups sits between REWORK and priority in claim ranking alone, so it is not here.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Rank {
     pub express: bool,

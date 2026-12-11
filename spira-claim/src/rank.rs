@@ -176,8 +176,9 @@ impl Grouping<'_> {
 }
 
 /// What orders a bead: express, then REWORK (by bead priority), then fresh work by its group's
-/// place in the bias, then bead priority; the epic's priority and started-ness only break ties
-/// among equal bead priority (law-a-beads-priority-is-a-floor).
+/// place in the operator's bias, then bead priority, which is a floor within the group; the epic's
+/// priority and started-ness only break ties among equal bead priority
+/// (law-a-beads-priority-is-a-floor).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 struct Tier {
     express: u8,
