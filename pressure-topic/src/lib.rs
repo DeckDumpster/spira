@@ -2,6 +2,8 @@
 //! configured lines, published when either crosses its line. The band last published is kept in one file, so a
 //! pass on the same side says nothing and a reconnect republishes it.
 
+pub mod psi;
+
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -231,18 +233,20 @@ impl Pressure {
         }
     }
 
-    /// Over `publisher`, with the user's units read from the cgroup `own` sits in under `cgroup_root`.
-    pub fn on(publisher: Publisher, run: &Path, cgroup_root: &str) -> Pressure {
+    /// Over `publisher`, with the user's units read from the cgroup `own` sits in under `cgroup_root`; the second is what to say when there is none.
+    pub fn on(publisher: Publisher, run: &Path, cgroup_root: &str) -> (Pressure, Option<String>) {
         let p = Pressure::new(publisher, run);
         match manager_cgroup(
             &Path::new(system_paths::PROC_SELF).join("cgroup"),
             Path::new(cgroup_root),
         ) {
-            Some(root) => p.units_in(root),
-            None => {
-                crate::log::log(&format!("watchtower: pressure topic — no user@ cgroup under {cgroup_root}; {TOPIC} carries no consumers"));
-                p
-            }
+            Some(root) => (p.units_in(root), None),
+            None => (
+                p,
+                Some(format!(
+                    "no user@ cgroup under {cgroup_root}; {TOPIC} carries no consumers"
+                )),
+            ),
         }
     }
 
@@ -263,8 +267,8 @@ impl Pressure {
             parse(&text).ok_or_else(|| format!("{} has no {line} avg300", path.display()))
         };
         // The kernel reports system-wide cpu `full` as zero, so cpu is judged on `some`.
-        let cpu = read("cpu", "some", crate::psi::psi_some_avg300)?;
-        let io = read("io", "full", crate::psi::psi_full_avg300)?;
+        let cpu = read("cpu", "some", psi::psi_some_avg300)?;
+        let io = read("io", "full", psi::psi_full_avg300)?;
         let last = recorded(&self.record);
         let Some(mut band) = crossing(last.as_ref(), cpu, io, lines, at) else {
             return Ok(None);
@@ -296,5 +300,19 @@ pub fn run_pass(
         .map_err(String::clone)
         .and_then(|p| lines(cfg).and_then(|l| p.pass(psi_dir, &l, at)));
     said.unwrap_or_else(Some)
-        .map(|s| format!("watchtower: pressure topic — {s}"))
+        .map(|s| format!("pressure topic — {s}"))
+}
+
+/// The directory the PSI files are read from: `SPIRA_PSI_DIR`, else the kernel's.
+pub fn psi_dir() -> String {
+    env_only("SPIRA_PSI_DIR").unwrap_or_else(|| system_paths::PROC_PRESSURE.to_string())
+}
+
+/// The cgroup root the consumers are read under: `SPIRA_CGROUP_ROOT`, else the kernel's.
+pub fn cgroup_root() -> String {
+    env_only("SPIRA_CGROUP_ROOT").unwrap_or_else(|| system_paths::SYS_FS_CGROUP.to_string())
+}
+
+fn env_only(key: &str) -> Option<String> {
+    std::env::var(key).ok().filter(|v| !v.is_empty())
 }

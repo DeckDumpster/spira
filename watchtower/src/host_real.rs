@@ -7,7 +7,6 @@ use std::path::{Path, PathBuf};
 use reconciler_engine::lc::Socket;
 
 use crate::host_section::{self as hs, Cfg, Config, Ports, Reaper, Stale};
-use crate::pressure_topic::Pressure;
 
 /// The filesystem root, where the host section measures the root role.
 pub const ROOT_PATH: &str = system_paths::ROOT;
@@ -121,25 +120,4 @@ pub fn section(run: &Path, now: u64) -> Result<String, String> {
 
 fn psi_dir() -> Option<String> {
     crate::process::getenv("SPIRA_PSI_DIR")
-}
-
-/// The cgroup root the pressure band's consumers are read under.
-pub fn cgroup_root() -> String {
-    crate::process::getenv("SPIRA_CGROUP_ROOT")
-        .unwrap_or_else(|| system_paths::SYS_FS_CGROUP.to_string())
-}
-
-/// One pressure pass on `pressure`, its log line written. Run by the process that holds the
-/// publisher: the one whose life is the band's.
-pub fn pressure_pass(pressure: Result<&Pressure, &String>, now: u64) {
-    let psi_dir = psi_dir().unwrap_or_else(|| DEFAULT_PSI_DIR.to_string());
-    let said = crate::pressure_topic::run_pass(
-        pressure,
-        Path::new(&psi_dir),
-        &spira_config::process::cfg,
-        now,
-    );
-    if let Some(line) = said {
-        crate::log::log(&line);
-    }
 }

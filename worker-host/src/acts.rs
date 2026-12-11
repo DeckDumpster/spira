@@ -207,7 +207,7 @@ pub fn incident_event(input: &str) -> Result<String, String> {
 }
 
 /// The binary that hosts CHECK 8's inference leg.
-pub const REFLECT_BIN: &str = "spira-runtime";
+pub const REFLECT_BIN: &str = crate::NAME;
 
 pub fn reflect_argv(bin: &std::path::Path, ids: &[String]) -> Vec<String> {
     let mut argv = vec![
@@ -218,7 +218,7 @@ pub fn reflect_argv(bin: &std::path::Path, ids: &[String]) -> Vec<String> {
     argv
 }
 
-/// `sentinel-pass.reflect`: CHECK 8's inference leg as a unit (`spira-runtime reflect <ids>`),
+/// `sentinel-pass.reflect`: CHECK 8's inference leg as a unit (`worker-host reflect <ids>`),
 /// appending to `$SPIRA_RUN/reflect.log`; one model call runs for minutes.
 pub fn reflect(site: &Site, input: &str) -> Result<String, String> {
     let w = write_of(input, REFLECT)?;

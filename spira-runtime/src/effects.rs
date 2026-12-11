@@ -34,7 +34,7 @@ pub struct Effects {
     pub watch_topics: OnceLock<Option<runtime_host::watch_topics::WatchTopics>>,
     /// The pressure band's publisher, built at the first host section: the band's source lives as
     /// long as this process, whichever program instance runs a turn.
-    pub pressure: OnceLock<Result<watchtower::pressure_topic::Pressure, String>>,
+    pub pressure: OnceLock<Result<pressure_topic::Pressure, String>>,
     /// The publisher of `issue/<repo>/<n>`, built at its first use for the same reason.
     pub issues: OnceLock<Option<runtime_host::resident_topics::ResidentTopics>>,
     /// The source programs the scheduler hosts, which a message to one is sent to.

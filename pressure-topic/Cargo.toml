@@ -1,0 +1,17 @@
+[package]
+name = "pressure-topic"
+license.workspace = true
+version = "0.1.0"
+edition = "2021"
+publish = false
+autotests = false
+description = "pressure-topic — the host's PSI readings and the `host/pressure` band the scheduler publishes from them."
+
+[features]
+integration = ["spira-config/integration", "spira-pub/integration", "system-paths/integration"]
+
+[dependencies]
+serde_json = { version = "1", features = ["preserve_order"] }
+spira-config = { path = "../spira-config" }
+spira-pub = { path = "../spira-pub" }
+system-paths = { path = "../system-paths" }

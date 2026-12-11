@@ -1583,6 +1583,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "pressure-topic"
+version = "0.1.0"
+dependencies = [
+ "serde_json",
+ "spira-config",
+ "spira-pub",
+ "system-paths",
+]
+
+[[package]]
 name = "proc-macro2"
 version = "1.0.107"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2777,19 +2787,16 @@ name = "spira-runtime"
 version = "1.0.0"
 dependencies = [
  "cockpit-collect",
- "cockpit-ops",
  "decider",
  "deciders",
  "duty",
- "incident",
- "install",
  "mail",
  "ports",
+ "pressure-topic",
  "round-vm",
  "runtime",
  "runtime-host",
  "runtime-watchers",
- "sentinel",
  "serde",
  "serde_json",
  "spira-config",
@@ -2808,7 +2815,6 @@ dependencies = [
  "toml",
  "tsd",
  "ureq",
- "watchtower",
 ]
 
 [[package]]
@@ -3720,6 +3726,7 @@ dependencies = [
  "landing-pass",
  "libc",
  "ports",
+ "pressure-topic",
  "reconciler-engine",
  "release",
  "runtime",
