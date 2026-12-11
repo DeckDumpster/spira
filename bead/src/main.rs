@@ -4576,8 +4576,8 @@ mod tests {
         let issue = ["--for", "builder", "--issue", "github:o/r#7"];
         for (concierge, parent) in [
             (None, &b""[..]),
-            (Some("1"), &b"/x/rule.sh\0enact\0law-x\0"[..]),
-            (Some("1"), &b"/x/rule\0code\0--land\0"[..]),
+            (Some("1"), &b"/x/rule.sh\0enact\0law-x\0"[..]), // not a path: a parent's argv bytes
+            (Some("1"), &b"/x/rule\0code\0--land\0"[..]),    // not a path: a parent's argv bytes
         ] {
             let d = install(vec![("content create", 0, "sp-new\n")]);
             assert_eq!(
