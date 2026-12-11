@@ -408,6 +408,8 @@ skip_reclaim = "0"
 inference_every = 3600
 epic_labels = "spira"
 default_watchers = ""
+tailscale = true
+deploy_adapter = ""
 
 [renamed]
 "persona.maechen" = "persona.mimir" # ffx-ok

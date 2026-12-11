@@ -1774,7 +1774,7 @@ fn complete_fixture(key: &str) -> Option<String> {
 }
 
 /// The settings the loop boots the service's task table with: no task is overridden and every declared task acts, so its effects
-/// reach the doubles; the container cap is the host run ceiling; the store flag is off; a calendar key holds the
+/// reach the doubles; the container cap is the host run ceiling; the store flag is off; Tailscale is on; a calendar key holds the
 /// complete fixture's spec; `set` overrides, its last entry for a key winning; every other key is 300, but for the bound of a task's own silence, which each edge's bound must exceed.
 pub fn settings_with(set: &[(&str, &str)]) -> Result<Settings, String> {
     Settings::from_lookup(&|k| {
@@ -1786,6 +1786,7 @@ pub fn settings_with(set: &[(&str, &str)]) -> Result<Settings, String> {
             "SPIRA_TRANSITIONS_TASK_BOUND" => "30".into(),
             "SPIRA_POOL_CAP_CONTAINER" => "2".into(),
             "SPIRA_LC_LIFECYCLE_ON_STORE" => "0".into(),
+            "SPIRA_TAILSCALE" => "true".into(),
             k if k.ends_with("_CALENDAR") => complete_fixture(k)
                 .ok_or_else(|| format!("{k} has no value in the complete fixture"))?,
             _ => "300".into(),

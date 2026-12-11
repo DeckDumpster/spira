@@ -121,17 +121,41 @@ pub fn parse(text: &str) -> Result<Def, String> {
     Ok(d)
 }
 
+/// What a repository's gate owns: the operator's registered paths with the `own` lines of the
+/// landing ref's `gate.steps` (None when the ref has none). The candidate's tree never decides.
+/// An `Err` names what could not be read.
+pub fn owned(
+    registered: Result<Vec<String>, String>,
+    steps: Result<Option<String>, String>,
+) -> Result<Vec<String>, String> {
+    let registered = registered
+        .map_err(|e| format!("the registered gate-owned paths could not be read: {e}"))?;
+    let steps = steps.map_err(|e| format!("{PATH} on the landing ref could not be read: {e}"))?;
+    let lines = match steps {
+        None => Vec::new(),
+        Some(text) => {
+            parse(&text)
+                .map_err(|e| format!("{PATH} on the landing ref does not read: {e}"))?
+                .own
+        }
+    };
+    Ok(spira_config::gate_owned::union(&registered, &lines))
+}
+
+/// The owned paths among `changed`.
+pub fn touched(owned: &[String], changed: &[String]) -> Vec<String> {
+    changed
+        .iter()
+        .filter(|p| spira_config::gate_owned::owns(owned, p))
+        .cloned()
+        .collect()
+}
+
 impl Def {
     /// Whether `path` is one of the gate's own files: an exact `own` entry, or under an
     /// `own` directory entry (one ending in `/`).
     pub fn owns(&self, path: &str) -> bool {
-        self.own.iter().any(|o| {
-            if o.ends_with('/') {
-                path.starts_with(o.as_str())
-            } else {
-                path == o
-            }
-        })
+        spira_config::gate_owned::owns(&self.own, path)
     }
 
     /// The gate string: the steps, in order, joined as one `&&` chain.
@@ -409,6 +433,43 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test_id(thy03dg)]
+    #[test]
+    fn owned_is_the_registered_paths_and_the_landing_refs_own_lines_and_names_what_it_cannot_read()
+    {
+        let reg = || Ok(vec!["ci/checks.toml".to_string(), "gate/".to_string()]);
+        let steps = || Ok(Some("step a\nown gate/\nown queue/\n".to_string()));
+        assert_eq!(
+            owned(reg(), steps()).unwrap(),
+            ["ci/checks.toml", "gate/", "queue/"]
+        );
+        assert_eq!(owned(reg(), Ok(None)).unwrap(), ["ci/checks.toml", "gate/"]);
+        assert!(owned(Ok(vec![]), Ok(None)).unwrap().is_empty());
+        let e = owned(Err("boom".into()), Ok(None)).unwrap_err();
+        assert!(
+            e.contains("registered gate-owned paths") && e.contains("boom"),
+            "{e}"
+        );
+        let e = owned(reg(), Err("no git".into())).unwrap_err();
+        assert!(
+            e.contains("could not be read") && e.contains("no git"),
+            "{e}"
+        );
+        let e = owned(reg(), Ok(Some("step a\nbogus\n".into()))).unwrap_err();
+        assert!(e.contains("does not read") && e.contains("bogus"), "{e}");
+        assert_eq!(
+            touched(
+                &owned(reg(), steps()).unwrap(),
+                &[
+                    "README.md".into(),
+                    "ci/checks.toml".into(),
+                    "queue/a.rs".into()
+                ]
+            ),
+            ["ci/checks.toml", "queue/a.rs"]
+        );
     }
 
     #[test_id(tt45brl)]

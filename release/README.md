@@ -219,6 +219,54 @@ Details of those steps that an operator meets:
   under a time bound and its answer is printed. It is skipped, with a line saying why, when `spira-lc` runs as
   a system service or `SPIRA_INSTALL_LC_STORE_CONSIDERED` is set. A failure is a warning.
 
+### Deployment adapter
+
+`SPIRA_DEPLOY_ADAPTER` (`spira.deploy_adapter`) names an executable by absolute path; empty, the default,
+selects the built-in unit templates. A value that is not the absolute path of an executable file is refused
+by the key's name, and activation never falls back to the built-in renderer. While it is set, `unit-ensure`
+writes, enables and removes nothing and says so, `units-install` refuses and names `release activate <sha>`,
+and `spira-install`'s unit phase installs no unit.
+
+`release activate <sha>` and `release rollback` run `<adapter> render` under a deadline (60 s) and ask it
+for the files the release needs on this host. `render` must change nothing. One JSON object arrives on its
+stdin:
+
+```json
+{"sha": "<sha>", "release": "<releases>/<sha>", "instance": "prod", "unit_dir": "<dir>", "config": "<spec>"}
+```
+
+`config` is the `SPIRA_TOML` value (one path, or `base:override` layers) that reads as the config will once
+the release is active. The adapter exits 0 and answers on stdout:
+
+```json
+{"files": [
+  {"path": "<abs>", "kind": "unit", "content": "<text>", "mode": "0644", "enabled": true},
+  {"path": "<abs>", "kind": "environment", "content": "<text>", "mode": "0600"}
+]}
+```
+
+`mode` is an octal string. `enabled` is required on a unit. The plan is judged before the config, the tool
+environment, any unit file or `current` changes, and the refusal lists every problem and says nothing changed.
+A problem is: the adapter failing, overrunning or not answering a plan; no unit in the plan; a path named
+twice; a unit not directly in the unit directory, with an invalid unit name or content that is not a unit
+file; an environment file in the unit, releases or run directory, or a file of the operator's config; a
+target that is a symlink, not a regular file, or in a directory that cannot be written; an installed unit
+the built-in renderer would manage here that the plan omits.
+
+An accepted plan is switched in the same transaction as the config and the tool environment: its files are
+written (an environment file is created with its mode, never wider), `current` moves, and `unit-ensure` is
+not run. Plan services that are up and not one-shots are restarted in the usual order; each new unit the plan
+marks enabled is enabled and started. Files the last activation's plan placed and this plan omits are removed,
+their units first stopped and disabled. The activation records the paths it placed and their kinds, never
+their content, in `<run>/release/deployed`. A failure after the first write puts every planned path back to its
+earlier content and mode, or absent; units that were removed return with their earlier enabled and running
+state and units that were added are stopped and removed. What could not be restored is listed under
+`UNDO INCOMPLETE`. Environment content appears in no output, error or record.
+
+`rollback` asks the adapter to render the previous release and judges that plan the same way. With the key
+emptied, the next activation or rollback removes the recorded files the built-in renderer does not manage,
+and its undo puts them back.
+
 ### Rollback, status and prune
 
 `rollback` needs at least two entries in `history` and requires `current` to equal the top one. It prepares
@@ -231,7 +279,7 @@ cleared), `release/active` is published, and the release that was left is record
 
 What a rollback restores: the `current` link, every installed unit file as the previous release renders it,
 the tool environment, the broker configuration and the configuration keys the undone activation added or
-changed. What it does not do: remove unit files that only the newer release installed.
+changed. What it does not do: remove unit files that only the newer release installed (with an adapter, it does).
 
 `status` prints `current`, `previous`, a `RUNNING UNLANDED <sha>: <reason>` line while a hotfix stands, and
 an `ALERT` line once the hotfix is older than the threshold. Other programs read those two lines from `status`
@@ -314,6 +362,8 @@ queue lock, or the lifecycle store unreachable).
 | Hotfix standing | `refusing to activate <sha> over RUNNING UNLANDED ...` | Land the fix, or `release rollback`. |
 | New key has no default | A refusal naming the key | Set it with `spira-config set --release <dir>`. |
 | Units cannot render | `cannot render units against <sha>; nothing changed` | Fix the template or the missing value. |
+| Adapter plan refused | `the deployment adapter's plan for <sha> is refused; nothing changed:` and each problem | Fix the adapter, or the host as the problem says. |
+| Adapter key not an executable path | A refusal naming `SPIRA_DEPLOY_ADAPTER` | Set an absolute path to an executable, or empty. |
 | A unit does not come up, or the store does not answer | `activating <sha> failed, rolled back to <prev>` | Read the unit's journal. |
 | `history` and `current` disagree | `the record and the system disagree, refusing to guess` | Inspect by hand, then activate a known sha. |
 | Units down after a rollback | Each named with `systemctl --user start <unit>` | Start them. |

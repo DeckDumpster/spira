@@ -1077,7 +1077,9 @@ fn stabilize_round(
     let round_branch = format!("spira/batcher-attr/{}-{round}", repo.name);
     io::set_branch(repo, &round_branch, &io::head_of(wt)?)?;
 
-    if repo.land == Land::Forge || (repo.land == Land::Local && gate::own::declares_own_testenv(wt))
+    if repo.land == Land::Forge
+        || (repo.land == Land::Local
+            && (gate::own::declares_own_testenv(wt) || io::policy_governs(repo)))
     {
         let head = io::head_of(wt)?;
         return Ok(Stabilized::Stable(StableRound {
@@ -1251,7 +1253,9 @@ fn finish_local_round(
 ) -> Result<Option<io::Promotion>, pace::CutError> {
     let head = io::head_of(wt)?;
     let named = io::named_ids(repo, base_sha, &head, &stable.members);
-    let bins_ok = io::bins_present(repo, wt, &head) || gate::own::declares_own_testenv(wt);
+    let governed = io::policy_governs(repo);
+    let bins_ok =
+        io::bins_present(repo, wt, &head) || gate::own::declares_own_testenv(wt) || governed;
 
     let refuse = |msg: String| {
         println!("{msg}");
@@ -1298,7 +1302,8 @@ fn finish_local_round(
             repo.name, stable.head
         );
     } else {
-        let attest = (!gate::own::declares_own_testenv(wt)).then_some((stable.head.as_str(), 0));
+        let attest = (!governed && !gate::own::declares_own_testenv(wt))
+            .then_some((stable.head.as_str(), 0));
         match io::round_certify(env_, repo, batch, attest, Some(&head)) {
             io::Certified::Green => println!(
                 "batcher {}: certified the round's tree (round GREEN at {})",

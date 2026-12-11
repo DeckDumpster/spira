@@ -24,6 +24,7 @@ use super::watch::Watch;
 
 pub const NAME: &str = "funnel.state";
 pub const KEYS: &[&str] = &[
+    "SPIRA_TAILSCALE",
     "SPIRA_TAILSCALE_SOCKET",
     "SPIRA_FORGE_HOOK_FUNNEL_PORT",
     "SPIRA_FORGE_HOOK_PORT",
@@ -82,6 +83,7 @@ pub struct Funnel {
 
 impl Funnel {
     pub fn configured(cfg: &dyn Fn(&str) -> Result<String, String>) -> Result<Self, String> {
+        let tailscale = spira_config::funnel::tailscale_on(&cfg("SPIRA_TAILSCALE")?)?;
         let hook = cfg("SPIRA_FORGE_HOOK_PORT")?;
         let secret = cfg("SPIRA_FORGE_HOOK_SECRET_FILE")?;
         let socket = cfg("SPIRA_TAILSCALE_SOCKET")?;
@@ -91,7 +93,7 @@ impl Funnel {
             .map_err(|_| "SPIRA_FORGE_HOOK_IO_SECS: not a number".to_string())?
             .max(1);
         let hook_port = hook.trim().parse::<u16>().unwrap_or(0);
-        let live = hook_port != 0 && !secret.trim().is_empty();
+        let live = tailscale && hook_port != 0 && !secret.trim().is_empty();
         if live && socket.trim().is_empty() {
             return Err(
                 "SPIRA_TAILSCALE_SOCKET is empty while the forge.changed listener is configured"
@@ -492,6 +494,7 @@ mod tests {
     }
 
     const LIVE: &[(&str, &str)] = &[
+        ("SPIRA_TAILSCALE", "true"),
         ("SPIRA_FORGE_HOOK_PORT", "8123"),
         ("SPIRA_FORGE_HOOK_SECRET_FILE", "s"),
         ("SPIRA_TAILSCALE_SOCKET", " ts.sock "),
@@ -514,6 +517,7 @@ mod tests {
     #[test]
     fn a_listener_with_no_hook_port_has_no_socket_and_no_funnel_port() {
         let f = Funnel::configured(&cfg(&[
+            ("SPIRA_TAILSCALE", "true"),
             ("SPIRA_FORGE_HOOK_PORT", "0"),
             ("SPIRA_FORGE_HOOK_SECRET_FILE", "s"),
             ("SPIRA_TAILSCALE_SOCKET", "ts"),
@@ -527,6 +531,7 @@ mod tests {
     #[test]
     fn a_listener_with_an_empty_socket_is_refused() {
         let e = Funnel::configured(&cfg(&[
+            ("SPIRA_TAILSCALE", "true"),
             ("SPIRA_FORGE_HOOK_PORT", "8123"),
             ("SPIRA_FORGE_HOOK_SECRET_FILE", "s"),
             ("SPIRA_TAILSCALE_SOCKET", " "),
@@ -537,10 +542,40 @@ mod tests {
         assert!(e.contains("SPIRA_TAILSCALE_SOCKET"), "{e}");
     }
 
+    #[test_id(tpy7is3)]
+    #[test]
+    fn a_listener_with_tailscale_off_needs_no_socket_and_follows_none() {
+        let f = Funnel::configured(&cfg(&[
+            ("SPIRA_TAILSCALE", "false"),
+            ("SPIRA_FORGE_HOOK_PORT", "8123"),
+            ("SPIRA_FORGE_HOOK_SECRET_FILE", "s"),
+            ("SPIRA_TAILSCALE_SOCKET", ""),
+            ("SPIRA_FORGE_HOOK_IO_SECS", "7"),
+        ]))
+        .unwrap();
+        assert_eq!((f.socket, f.funnel_port), (None, 0));
+    }
+
+    #[test_id(t2fhiwz)]
+    #[test]
+    fn an_unset_tailscale_switch_is_refused_by_name() {
+        let e = Funnel::configured(&cfg(&[
+            ("SPIRA_TAILSCALE", ""),
+            ("SPIRA_FORGE_HOOK_PORT", "0"),
+            ("SPIRA_FORGE_HOOK_SECRET_FILE", ""),
+            ("SPIRA_TAILSCALE_SOCKET", ""),
+            ("SPIRA_FORGE_HOOK_IO_SECS", "7"),
+        ]))
+        .err()
+        .unwrap();
+        assert!(e.contains("SPIRA_TAILSCALE"), "{e}");
+    }
+
     #[test_id(tr4zjp2)]
     #[test]
     fn an_io_bound_of_zero_is_held_to_one_second() {
         let f = Funnel::configured(&cfg(&[
+            ("SPIRA_TAILSCALE", "true"),
             ("SPIRA_FORGE_HOOK_PORT", "0"),
             ("SPIRA_FORGE_HOOK_SECRET_FILE", ""),
             ("SPIRA_TAILSCALE_SOCKET", ""),
@@ -554,6 +589,7 @@ mod tests {
     #[test]
     fn an_io_bound_that_is_not_a_number_is_refused() {
         let e = Funnel::configured(&cfg(&[
+            ("SPIRA_TAILSCALE", "true"),
             ("SPIRA_FORGE_HOOK_PORT", "0"),
             ("SPIRA_FORGE_HOOK_SECRET_FILE", ""),
             ("SPIRA_TAILSCALE_SOCKET", ""),

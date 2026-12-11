@@ -135,6 +135,7 @@ const RESOLVED_KEYS: &[&str] = &[
     "SPIRA_ROUND_VM_MIRROR_PORT",
     "SPIRA_RUN",
     "SPIRA_SNAP_STALE_S",
+    "SPIRA_TAILSCALE",
 ];
 
 impl World for Real {

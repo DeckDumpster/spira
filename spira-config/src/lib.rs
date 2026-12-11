@@ -74,6 +74,7 @@ mod file_access;
 pub mod foreign_cache;
 pub mod funnel;
 pub mod gate_death;
+pub mod gate_owned;
 pub mod gate_source;
 pub mod git_lock;
 pub mod git_refs;
@@ -103,6 +104,7 @@ pub mod release_env;
 pub mod release_skew;
 pub mod rename;
 pub mod repo_admin;
+pub mod repo_own;
 pub mod repo_policy;
 pub mod repos;
 pub mod resolve;
@@ -826,6 +828,10 @@ pub struct RepoSection {
     /// checkout. Read it with [`check_policy::read`]; absent, the tree owns its gate.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub check_policy: Option<check_policy::CheckPolicy>,
+    /// The paths this repository's gate owns, beside the `own` lines of its `gate.steps`. Read it
+    /// with [`gate_owned::read`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub gate_owned: Option<Vec<String>>,
     /// The absolute path of the adapter program that runs this repository's rounds on another
     /// host. Absent: the built-in placement. Read it with [`round_executor`].
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1382,11 +1388,28 @@ fn validate_value(
                 continue;
             };
             if let Some(policy) = table.get(check_policy::FIELD) {
-                check_policy::CheckPolicy::from_value(name, policy.clone())?;
+                let policy = check_policy::CheckPolicy::from_value(name, policy.clone())?;
                 if let Some(refusal) = table
                     .get("mode")
                     .and_then(|m| m.as_str())
-                    .and_then(|m| check_policy::refusal_for_mode(name, m))
+                    .and_then(|m| check_policy::refusal(name, m, &policy))
+                {
+                    return Err(refusal);
+                }
+            }
+            if let Some(owned) = table.get(gate_owned::FIELD) {
+                let paths: Vec<String> =
+                    owned.clone().try_into().map_err(|e: toml::de::Error| {
+                        format!(
+                            "repo.{name}.{}: not a list of paths: {e}",
+                            gate_owned::FIELD
+                        )
+                    })?;
+                gate_owned::validate(name, &paths)?;
+                if let Some(refusal) = table
+                    .get("mode")
+                    .and_then(|m| m.as_str())
+                    .and_then(|m| gate_owned::refusal_for_mode(name, m))
                 {
                     return Err(refusal);
                 }

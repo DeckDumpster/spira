@@ -1285,53 +1285,68 @@ fn install_or_system_user(opts: Opts) -> ExitCode {
         let templates_dir = bootstrap::templates_dir();
         let suspended = bootstrap::suspended_set();
         let no = |s: &str| suspended.contains(s);
-        let ctx = Ctx {
-            unit_dir: &dir,
-            templates_dir: &templates_dir,
-            host: &host,
-            manifest: &manifest,
-            systemctl: &systemctl,
-            suspended: &no,
-            world_halted: bootstrap::world_halted(),
+        let adapter = bootstrap::declared(release::deploy::KEY).unwrap_or_default();
+        let report = match install::orchestrate::phase_4_units(
+            &dir,
+            &templates_dir,
+            &host,
+            &manifest,
+            &systemctl,
+            &no,
+            bootstrap::world_halted(),
+            &adapter,
+        ) {
+            Ok(install::orchestrate::Phase4::Installed(report)) => Some(report),
+            Ok(install::orchestrate::Phase4::Aside(line)) => {
+                println!("{line}");
+                None
+            }
+            Err(e) => {
+                eprintln!("install: {e}");
+                return ExitCode::from(2);
+            }
         };
-        let report = install_units::run(&ctx);
-        for e in &report.errors {
-            eprintln!("install: {e}");
-        }
-        if !report.errors.is_empty() {
-            eprintln!("install: phase units failed");
-            return ExitCode::from(2);
-        }
-        for u in &report.retired {
-            println!("retired   {u} (a previous release installed it; this one does not ship it)");
-        }
-        for u in &report.written {
-            println!("installed {u}");
-        }
-        changes += 1;
-        let bp = read_yaml_port(&format!("{dolt_data}/dolt-server.yaml")).unwrap_or(3307);
-        info(&format!("waiting for dolt-beads.service on port {bp}"));
-        let pwt: u64 = nonempty_env("SPIRA_INSTALL_DOLT_WAIT")
-            .and_then(|v| v.parse().ok())
-            .unwrap_or(60);
-        if !wait_tcp(bp, pwt) {
-            eprintln!("install: phase units failed — dolt-beads.service is active but not listening on {bp} after {pwt}s");
-            return ExitCode::from(2);
-        }
-        info(&format!("dolt-beads.service listening on port {bp}"));
-        let db_max = db_wait_secs();
-        let answered = spira_store::lifecycle_row::lc_bin().and_then(|lc| {
+        if let Some(report) = report {
+            for e in &report.errors {
+                eprintln!("install: {e}");
+            }
+            if !report.errors.is_empty() {
+                eprintln!("install: phase units failed");
+                return ExitCode::from(2);
+            }
+            for u in &report.retired {
+                println!(
+                    "retired   {u} (a previous release installed it; this one does not ship it)"
+                );
+            }
+            for u in &report.written {
+                println!("installed {u}");
+            }
+            changes += 1;
+            let bp = read_yaml_port(&format!("{dolt_data}/dolt-server.yaml")).unwrap_or(3307);
+            info(&format!("waiting for dolt-beads.service on port {bp}"));
+            let pwt: u64 = nonempty_env("SPIRA_INSTALL_DOLT_WAIT")
+                .and_then(|v| v.parse().ok())
+                .unwrap_or(60);
+            if !wait_tcp(bp, pwt) {
+                eprintln!("install: phase units failed — dolt-beads.service is active but not listening on {bp} after {pwt}s");
+                return ExitCode::from(2);
+            }
+            info(&format!("dolt-beads.service listening on port {bp}"));
+            let db_max = db_wait_secs();
+            let answered = spira_store::lifecycle_row::lc_bin().and_then(|lc| {
             if install::orchestrate::wait_for_store(&HostDeps, &lc, db_max) {
                 Ok(())
             } else {
                 Err(format!("the beads store did not answer spira-lc admin-store ping within {db_max}s after dolt-beads.service started"))
             }
         });
-        if let Err(e) = answered {
-            eprintln!("install: phase units failed — {e}");
-            return ExitCode::from(2);
+            if let Err(e) = answered {
+                eprintln!("install: phase units failed — {e}");
+                return ExitCode::from(2);
+            }
+            info("beads store accepting connections");
         }
-        info("beads store accepting connections");
     }
 
     let (mut users_changed, mut store_changed) = (false, false);
@@ -2502,8 +2517,18 @@ enum FunnelPlan {
     Set(Vec<String>),
 }
 
+fn funnel_skipped_off(tailscale: bool) -> Option<&'static str> {
+    (!tailscale).then_some("the Funnel phase is skipped: spira.tailscale is false")
+}
+
 /// Phase 4.9: the Funnel mapping from `/github` to the `forge.changed` listener's loopback port, when the listener is configured.
 fn funnel_phase(dry: bool) -> Result<(), String> {
+    let tailscale = spira_config::process::cfg("SPIRA_TAILSCALE")
+        .and_then(|v| spira_config::funnel::tailscale_on(&v))?;
+    if let Some(why) = funnel_skipped_off(tailscale) {
+        skip(why);
+        return Ok(());
+    }
     let port = |k: &str| spira_config::process::cfg(k).map(|v| v.trim().parse::<u16>().ok());
     let (Some(hook), Some(funnel)) = (
         port("SPIRA_FORGE_HOOK_PORT")?,
@@ -3726,6 +3751,14 @@ mod funnel_tests {
     use super::*;
 
     const STATUS: &str = r#"{"BackendState":"Running","Self":{"DNSName":"box.tail.ts.net.","CapMap":{"funnel":null}}}"#;
+
+    #[test_id(t2uxuau)]
+    #[test]
+    fn the_funnel_phase_is_skipped_with_one_line_when_tailscale_is_off_and_not_otherwise() {
+        let said = funnel_skipped_off(false).expect("off skips");
+        assert!(!said.contains('\n') && said.contains("skipped"), "{said}");
+        assert_eq!(funnel_skipped_off(true), None);
+    }
 
     #[test_id(tkb4w2q)]
     #[test]

@@ -519,6 +519,19 @@ pub trait Scripts {
         handle: &Path,
         deny_list: &Path,
     ) -> RunOut;
+    /// Runs the registered round checks of a repository with a check policy on a round VM,
+    /// each leaving `check.<name>.result` and `check.<name>.out` in `results`.
+    #[allow(clippy::too_many_arguments)]
+    fn policy_round_vm(
+        &self,
+        tree: &Path,
+        results: &Path,
+        run: &spira_config::check_policy::RoundRun,
+        round: (&str, &str),
+        wall_secs: u64,
+        handle: &Path,
+        deny_list: &Path,
+    ) -> RunOut;
     fn pass_alive(&self, pid: u32) -> bool;
     /// `rebase-stale <id> <repo>` for every id, bounded-parallel: (id, result) in input order.
     fn rebase_stale(&self, ids: &[String], repo: &str) -> Vec<(String, RunOut)>;
@@ -932,6 +945,12 @@ pub trait ConfigStore {
     fn repo_row(&self, toml: &Path, name: &str) -> Result<(String, String), String>;
     /// Write `[repo.<name>] mode` and `base` (validated, atomic).
     fn set_repo_row(&self, toml: &Path, name: &str, mode: &str, base: &str) -> Result<(), String>;
+    /// The check policy registered for `name`: `Err` when it cannot be read, never an absent one.
+    fn check_policy(
+        &self,
+        toml: &Path,
+        name: &str,
+    ) -> Result<Option<spira_config::check_policy::CheckPolicy>, String>;
     /// The legacy map's land/base columns for `name` (spira_config::legacy_map), atomic.
     fn set_legacy_map_row(
         &self,
@@ -940,6 +959,9 @@ pub trait ConfigStore {
         land: &str,
         base: &str,
     ) -> Result<(), String>;
+    /// The gate-owned paths registered for `name` (`spira_config::gate_owned`); Err when the
+    /// registration cannot be read.
+    fn gate_owned(&self, name: &str) -> Result<Vec<String>, String>;
 }
 
 pub trait Clock {

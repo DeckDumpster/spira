@@ -1,0 +1,7 @@
+TYPE=string
+GROUP=release
+DOC=The absolute path of the executable that tells release activation which unit files and environment files a release needs on this host; empty selects the built-in unit templates
+SCHEMA=The deployment adapter: an executable that `release activate` and `release rollback` run as `<adapter> render` to learn the unit and environment files a release installs here, in place of the built-in templates. Empty selects the built-in renderer. A value that is not the absolute path of an executable file is refused by this key's name; activation never falls back to the built-in renderer. While it is set, unit-ensure, units-install and the installer's unit phase write no unit.
+DEFAULT<<'SPIRA_CONF_DEFAULT_EOF'
+    : "${SPIRA_DEPLOY_ADAPTER:=}"
+SPIRA_CONF_DEFAULT_EOF

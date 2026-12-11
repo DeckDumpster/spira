@@ -75,7 +75,10 @@ pub struct Fake {
 impl Default for Fake {
     fn default() -> Self {
         Fake {
-            env: RefCell::new(BTreeMap::new()),
+            env: RefCell::new(BTreeMap::from([(
+                "SPIRA_TAILSCALE".to_string(),
+                "true".to_string(),
+            )])),
             which: RefCell::new(BTreeMap::new()),
             dangling: RefCell::new(Ok(Vec::new())),
             exec_files: RefCell::new(Vec::new()),
@@ -2745,6 +2748,59 @@ fn submission_unconfigured_warns_only_when_tailscale_is_up() {
         Level::Warn
     );
     assert_eq!(submission("configured=0\ntailnet=0\n")[0].level, Level::Ok);
+}
+
+fn tailscale_off(f: Fake) -> Fake {
+    f.env
+        .borrow_mut()
+        .insert("SPIRA_TAILSCALE".into(), "false".into());
+    f
+}
+
+#[test_id(t5ub6qb)]
+#[test]
+fn with_tailscale_off_the_funnel_check_is_silent_and_the_unconfigured_submission_line_names_no_tailscale(
+) {
+    let out = check_funnel(&tailscale_off(funnel_world("9123", None)));
+    assert!(out.is_empty(), "{out:?}");
+    let f = tailscale_off(Fake::default());
+    *f.submission.borrow_mut() = Some("configured=0\n".to_string());
+    let out = check_submission(&f);
+    assert_eq!(levels(&out), [Level::Ok]);
+    let said = format!("{} {:?}", out[0].msg, out[0].detail).to_lowercase();
+    assert!(
+        !said.contains("tailscale") && !said.contains("tailnet"),
+        "{said}"
+    );
+}
+
+#[test_id(tlcnmi3)]
+#[test]
+fn with_tailscale_off_a_configured_submission_is_still_judged_without_naming_tailscale() {
+    let f = tailscale_off(Fake::default());
+    *f.submission.borrow_mut() = Some(
+        "configured=1\nlistening=1\naddr=10.0.0.1:2587\niface=eth0\nfirewall=closed\ncert_days=5\npassword=missing\n"
+            .to_string(),
+    );
+    let out = check_submission(&f);
+    assert_eq!(levels(&out), [Level::Fail, Level::Warn, Level::Fail]);
+    for l in &out {
+        let said = format!("{} {:?}", l.msg, l.detail).to_lowercase();
+        assert!(
+            !said.contains("tailscale") && !said.contains("tailnet"),
+            "{said}"
+        );
+    }
+}
+
+#[test_id(t12bg97)]
+#[test]
+fn an_unset_tailscale_switch_is_refused_by_name_by_the_funnel_check() {
+    let f = funnel_world("9123", None);
+    f.env.borrow_mut().remove("SPIRA_TAILSCALE");
+    let out = check_funnel(&f);
+    assert_eq!(levels(&out), [Level::Fail]);
+    assert!(out[0].msg.contains("SPIRA_TAILSCALE"), "{}", out[0].msg);
 }
 
 #[test_id(tj2dcxs)]

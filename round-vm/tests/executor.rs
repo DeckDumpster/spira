@@ -18,6 +18,7 @@ done
 echo "$verb $a_name $a_path $a_tag" >> "$EX/calls"
 [ -e "$EX/down-at-$verb" ] && { echo "no route to the executor" >&2; exit 69; }
 case $verb in
+driver) [ -e "$EX/driver" ] || exit 1; cat "$EX/driver" ;;
 image) if [ -e "$EX/images/$a_tag" ]; then echo present; else echo absent; fi ;;
 prepare) mkdir -p "$EX/checkouts"; echo "$a_commit" > "$EX/checkouts/$a_name" ;;
 run)
@@ -94,6 +95,7 @@ impl Fixture {
                 .to_string()
                 .replacen("EX=\"$1\"; shift", &format!("EX={:?}", f.executor()), 1),
         );
+        f.install_driver(&installed_driver());
         let (run, state) = (f.dir.path().join("run"), f.state());
         let config = testkit::config_fixture::fixture(
             &root.join("spira"),
@@ -115,6 +117,14 @@ impl Fixture {
             .unwrap();
         assert!(out.status.success(), "{}", said(&out));
         f
+    }
+
+    fn forget_calls(&self) {
+        let _ = std::fs::remove_file(self.executor().join("calls"));
+    }
+
+    fn install_driver(&self, report: &str) {
+        std::fs::write(self.executor().join("driver"), report).unwrap();
     }
 
     fn tree(&self) -> PathBuf {
@@ -197,6 +207,23 @@ impl Fixture {
         args.extend_from_slice(extra);
         self.round_vm(&args)
     }
+}
+
+fn installed_driver() -> String {
+    let out = Command::new(testkit::bin_exe("round-vm"))
+        .arg("driver")
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{}", said(&out));
+    String::from_utf8(out.stdout).unwrap()
+}
+
+fn contract_of(report: &str) -> String {
+    report
+        .lines()
+        .find_map(|l| l.strip_prefix("contract="))
+        .unwrap()
+        .to_string()
 }
 
 fn said(o: &Output) -> String {
@@ -493,4 +520,99 @@ fn an_attribution_rerun_whose_adapter_exits_255_is_a_fault_not_a_verdict() {
     put(&spool, "close");
     child.kill();
     assert_eq!(done.trim(), "rc=2");
+}
+
+const OLD_CONTRACT: &str = "0000000000000000000000000000000000000000000000000000000000000000";
+
+fn assert_nothing_started(f: &Fixture, out: &Output) {
+    assert_eq!(out.status.code(), Some(2), "{}", said(out));
+    for verb in ["image ", "prepare ", "run ", "fetch "] {
+        assert!(
+            !f.calls().lines().any(|l| l.starts_with(verb)),
+            "{verb}: {}",
+            f.calls()
+        );
+    }
+    assert!(!f.executor().join("checkouts").exists());
+    assert!(!f.results().join("runner.place").exists());
+    assert!(!f.state().join("pool.json").exists());
+}
+
+#[test_id(tdr1ab2)]
+#[test]
+fn a_driver_whose_contract_lacks_the_binary_build_is_refused_before_anything_is_prepared_and_the_compatible_one_runs(
+) {
+    let f = Fixture::new("exec-driver-old");
+    put(&f.executor().join("images"), &f.tag());
+    f.forget_calls();
+    f.install_driver(&format!("release=0.0.1-old\ncontract={OLD_CONTRACT}\n"));
+    let out = f.run(&[]);
+    assert_nothing_started(&f, &out);
+    let text = said(&out);
+    let required = contract_of(&installed_driver());
+    for part in [
+        f.adapter().to_str().unwrap(),
+        "0.0.1-old",
+        OLD_CONTRACT,
+        &required,
+        "install a round driver",
+    ] {
+        assert!(text.contains(part), "{part}: {text}");
+    }
+    f.install_driver(&installed_driver());
+    let out = f.run(&[]);
+    assert_eq!(out.status.code(), Some(0), "{}", said(&out));
+    assert!(f.results().join("a.result").is_file());
+}
+
+#[test_id(tdr2cd3)]
+#[test]
+fn a_driver_of_another_release_with_the_same_contract_is_accepted_and_recorded_with_the_pass() {
+    let f = Fixture::new("exec-driver-release");
+    put(&f.executor().join("images"), &f.tag());
+    f.forget_calls();
+    let contract = contract_of(&installed_driver());
+    f.install_driver(&format!("release=99.1.0\ncontract={contract}\n"));
+    let out = f.run(&[]);
+    assert_eq!(out.status.code(), Some(0), "{}", said(&out));
+    let recorded = std::fs::read_to_string(f.results().join("runner.driver")).unwrap();
+    assert_eq!(recorded, format!("release=99.1.0\ncontract={contract}\n"));
+}
+
+#[test_id(tdr3ef4)]
+#[test]
+fn a_driver_that_reports_no_contract_is_refused() {
+    for (tag, report) in [("silent", None), ("partial", Some("release=1.0\n"))] {
+        let f = Fixture::new(&format!("exec-driver-{tag}"));
+        put(&f.executor().join("images"), &f.tag());
+        f.forget_calls();
+        match report {
+            Some(r) => f.install_driver(r),
+            None => std::fs::remove_file(f.executor().join("driver")).unwrap(),
+        }
+        let out = f.run(&[]);
+        assert_nothing_started(&f, &out);
+        assert!(
+            said(&out).contains("DRIVER-INCOMPATIBLE")
+                && said(&out).contains("install a round driver"),
+            "{}",
+            said(&out)
+        );
+    }
+}
+
+#[test_id(tdr4gh5)]
+#[test]
+fn an_executor_unreachable_at_the_driver_check_is_unreachable_not_incompatible() {
+    let f = Fixture::new("exec-driver-down");
+    put(&f.executor().join("images"), &f.tag());
+    f.forget_calls();
+    put(&f.executor(), "down-at-driver");
+    let out = f.run(&[]);
+    assert_nothing_started(&f, &out);
+    assert!(
+        said(&out).contains("is unreachable") && !said(&out).contains("DRIVER-INCOMPATIBLE"),
+        "{}",
+        said(&out)
+    );
 }

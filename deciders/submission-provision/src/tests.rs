@@ -38,7 +38,7 @@ fn turn(carry: &Carry, event: Event) -> Decision<Carry> {
         facts: Ok(&facts),
         delivered: &[],
         carried: carry,
-        config: &(),
+        config: &true,
     })
 }
 
@@ -621,11 +621,14 @@ fn the_submission_directory_the_decider_watches_is_the_one_the_runners_expand() 
 #[test_id(toa3my0)]
 #[test]
 fn the_keys_the_task_declares_must_all_be_in_the_settings() {
-    let full: Vec<(&str, &str)> = KEYS.iter().map(|k| (*k, "")).collect();
-    assert_eq!(Decide::configure(&Values::of(full.clone())), Ok(()));
+    let full: Vec<(&str, &str)> = KEYS
+        .iter()
+        .map(|k| (*k, if *k == "SPIRA_TAILSCALE" { "true" } else { "" }))
+        .collect();
+    assert_eq!(Decide::configure(&Values::of(full.clone())), Ok(true));
     let why = Decide::configure(&Values::of(full[1..].to_vec())).unwrap_err();
     assert!(why.contains(KEYS[0]), "{why}");
-    assert_eq!(Decide::min_gap_ms(&()), MIN_GAP_MS);
+    assert_eq!(Decide::min_gap_ms(&true), MIN_GAP_MS);
 }
 
 #[test_id(tv8culw)]
@@ -637,4 +640,47 @@ fn a_carry_the_earlier_release_wrote_is_read_and_a_carry_with_nothing_pending_wr
     assert!(!json(&read).contains("pending"));
     let observing: Carry = serde_json::from_str(r#"{"state":"observing"}"#).unwrap();
     assert_eq!(observing.state, State::Observing);
+}
+
+#[test_id(tjlge73)]
+#[test]
+fn the_tailscale_switch_is_read_as_true_or_false_and_anything_else_is_refused_by_name() {
+    let with = |v: &'static str| {
+        Decide::configure(&Values::of(KEYS.iter().map(|k| (*k, if *k == "SPIRA_TAILSCALE" { v } else { "" }))))
+    };
+    assert_eq!(with("false"), Ok(false));
+    assert_eq!(with("true"), Ok(true));
+    assert!(with("").unwrap_err().contains("SPIRA_TAILSCALE"));
+}
+
+fn off_turn(carry: &Carry, event: Event) -> Decision<Carry> {
+    let facts = Facts::default();
+    Decide::default().decide(&Input {
+        event: &event,
+        now_ms: NOW,
+        facts: Ok(&facts),
+        delivered: &[],
+        carried: carry,
+        config: &false,
+    })
+}
+
+#[test_id(t5d87he)]
+#[test]
+fn with_tailscale_off_a_wake_asks_nothing_and_publishes_nothing() {
+    let d = off_turn(&Carry::default(), Event::Woke);
+    assert!(d.effects.is_empty(), "{:?}", d.effects);
+    assert_eq!(d.next_wake_ms, None);
+}
+
+#[test_id(tuc5g4h)]
+#[test]
+fn with_tailscale_off_a_tailnet_condition_held_while_it_was_on_is_released_once() {
+    let down = observed(&Carry::default(), &Snapshot::default());
+    let mut carry = down.carry.clone();
+    assert!(!published(&down).is_empty());
+    let d = off_turn(&carry, Event::Woke);
+    assert_eq!(published(&d).len(), 1);
+    carry = d.carry;
+    assert!(off_turn(&carry, Event::Woke).effects.is_empty());
 }

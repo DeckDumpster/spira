@@ -163,6 +163,7 @@ and is the same in every call of one run. The adapter answers by exit status:
 
 | Verb | Flags and input | Output |
 |---|---|---|
+| `driver` | none | stdout `release=<text>` and `contract=<hex>`: what `round-vm driver` prints on the executor; an adapter forwards it unchanged. Asked before anything else; a contract other than this release's, a missing one, or a failing verb ends the pass with exit 2, no verdict and nothing prepared, naming the executor, the driver's release and both contracts. The contract is a digest of the scripts a pass performs, so a changed step changes it. `round-vm` writes the answer beside the results as `runner.driver` |
 | `image` | `--tag TAG` | stdout `present` or `absent`: whether the executor holds `localhost/spira-testenv:TAG` |
 | `prepare` | `--name NAME --tree DIR --commit SHA` | none. Makes the exact commit `SHA` of the git checkout at `DIR` (on the controller) available to the executor as checkout `NAME`. Called with `round` for the pass's commit, `base` for the landing ref the pass is judged against (when there is one) and `attr-<job>` for each attribution rerun |
 | `clear` | none | none. Drops results an earlier pass left where this one's are fetched from |
@@ -327,6 +328,16 @@ and no `ci.result`, never a red. The cap covers the entry alone: an entry still 
 exits 124, records `over-cap guard=ci-entry-cap` in `round-fault-kind` and writes no `ci.result`. A deny
 list, when given, is mounted into the container and named by `SPIRA_TEST_DENY_LIST`. No suite ordering,
 lint, fences or binaries apply to such a pass.
+
+### The round checks of a check policy
+
+`round-vm run <tree> --policy-run <file>` runs the registered round checks of a repository with a check
+policy (`spira-config::check_policy::RoundRun` as JSON) in place of a CI entry point. The host copies each
+named fixture, verifies the copy against its registered digest, and pushes it to `~/round-fixtures` on the
+VM; each check then runs once in its own image with its fixtures mounted read-only at the guest fixture
+path (named by `SPIRA_FIXTURE_<NAME>`), or directly on the VM when it declares `needs`. Each leaves
+`check.<name>.result` (`ok`, `red` or `fault`, seconds, exit) and `check.<name>.out` in the results; the
+fixtures are removed when the entry ends.
 
 ### Templates
 
