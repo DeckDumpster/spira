@@ -8548,3 +8548,69 @@ fn an_activation_with_no_adapter_asks_no_probe_and_records_no_outcome() {
         "{last}"
     );
 }
+
+/// A world whose one config layer holds `layer`, a delta adding `spira.runtime_intake_gh_secs`
+/// and a validator that accepts anything.
+fn prepared_layer(layer: &str, delta: &str) -> (World, config_delta::Txn, PathBuf) {
+    let w = World::with_git(delta_git(""));
+    let path = PathBuf::from(w.cfg.toml_spec().unwrap());
+    file(&path, layer);
+    let rel = w.cfg.releases.join("new");
+    fs::create_dir_all(rel.join("bin")).unwrap();
+    testkit::write_exe(rel.join("bin/spira-config"), "#!/bin/sh\nexit 0\n");
+    tree_declaring(&rel, &["SPIRA_OTHER_SECS"]);
+    let delta = config_delta::Delta::parse(delta).unwrap();
+    let txn = config_delta::prepare(&w.cfg, &rel, &delta, false).unwrap();
+    (w, txn, path)
+}
+
+const OPERATOR_LAYER: &str =
+    "[spira]\nid_prefix = \"sp\"\nmax_dwarves = 0\nround_vm_disk_need_gib = 3\n";
+const ADDS_A_KEY: &str = "[spira]\nruntime_intake_gh_secs = 60\n";
+
+fn operator_sets_max_dwarves(path: &Path) {
+    let text = fs::read_to_string(path).unwrap();
+    file(path, &text.replace("max_dwarves = 0", "max_dwarves = 5"));
+}
+
+#[test_id(tmp000a)]
+#[test]
+fn a_key_set_while_an_activation_runs_survives_its_writes() {
+    let (_w, txn, path) = prepared_layer(OPERATOR_LAYER, ADDS_A_KEY);
+    operator_sets_max_dwarves(&path);
+    txn.apply_pre().unwrap();
+    txn.apply_post().unwrap();
+    let t: toml::Table = fs::read_to_string(&path).unwrap().parse().unwrap();
+    assert_eq!(t["spira"]["max_dwarves"].as_integer(), Some(5));
+    assert_eq!(t["spira"]["runtime_intake_gh_secs"].as_integer(), Some(60));
+}
+
+#[test_id(tmp000b)]
+#[test]
+fn a_key_set_while_an_activation_runs_survives_its_rollback_which_removes_only_the_added_key() {
+    let (_w, txn, path) = prepared_layer(OPERATOR_LAYER, ADDS_A_KEY);
+    txn.apply_pre().unwrap();
+    operator_sets_max_dwarves(&path);
+    assert!(txn.restore().is_empty());
+    let t: toml::Table = fs::read_to_string(&path).unwrap().parse().unwrap();
+    assert_eq!(t["spira"]["max_dwarves"].as_integer(), Some(5));
+    assert!(t["spira"].get("runtime_intake_gh_secs").is_none());
+}
+
+#[test_id(tmp000c)]
+#[test]
+fn a_layer_nobody_touched_during_the_activation_ends_as_the_whole_layer_write_left_it() {
+    let (_w, txn, path) = prepared_layer(OPERATOR_LAYER, ADDS_A_KEY);
+    txn.apply_pre().unwrap();
+    txn.apply_post().unwrap();
+    let after = fs::read_to_string(&path).unwrap();
+    let want: toml::Table = OPERATOR_LAYER.parse().unwrap();
+    let mut want = want;
+    want["spira"]
+        .as_table_mut()
+        .unwrap()
+        .insert("runtime_intake_gh_secs".into(), 60.into());
+    assert_eq!(after, toml::to_string_pretty(&want).unwrap());
+    assert!(txn.restore().is_empty());
+    assert_eq!(fs::read_to_string(&path).unwrap(), OPERATOR_LAYER);
+}
