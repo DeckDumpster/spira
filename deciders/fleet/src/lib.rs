@@ -1,19 +1,21 @@
 //! FLEET: the dwarves that should be live are those live plus the work the claim view judged
 //! claimable, within the ceiling's headroom. The claim view arrives as a fact and the live count
-//! as the host program's answer; the step is a call asked of the sentinel call.
+//! as the host program's answer; the step is a call asked of the sentinel call. What the sentinel call
+//! left room to start bounds the work too: a full class or a refusal is no gap.
 
 use decider::{
-    Arg, Ask, Asked, Decider, Decision, Effect, Event, Input, Outcome, Request, Row, Values,
+    Arg, Ask, Asked, Decider, Decision, Effect, Event, Facts, Input, Outcome, Request, Row, Values,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use unit_model::{LiveDwarves, UNIT_LIVE_DWARVES};
 
 use crate::row_hysteresis::{self as hysteresis, Keep, Limits, Reading};
-use crate::sentinel_call::{CALL_WANTED, STREAM as SENTINEL_CALL_STREAM};
+use crate::sentinel_call::{Carry as SentinelCarry, CALL_WANTED, STREAM as SENTINEL_CALL_STREAM};
 
 pub const NAME: &str = "fleet";
 pub const CEILING_KEY: &str = "SPIRA_MAX_LIVE_DWARVES";
+const SENTINEL_CALL_STREAM_TASK: &str = crate::sentinel_call::NAME;
 const CLAIMABLE: &str = "claimable";
 const CALL_BODY: &str = r#"{"rune":"reconciler"}"#;
 /// How long the host program may take to count the live dwarves.
@@ -39,7 +41,10 @@ pub struct Decide {
 impl Default for Decide {
     fn default() -> Self {
         Decide {
-            asks: vec![Ask::read(CLAIMABLE, vec![Arg::text("claimable")])],
+            asks: vec![
+                Ask::read(CLAIMABLE, vec![Arg::text("claimable")]),
+                Ask::carry(SENTINEL_CALL_STREAM_TASK),
+            ],
         }
     }
 }
@@ -64,9 +69,17 @@ fn judged_claimable(printed: &str) -> Result<i64, String> {
         .count() as i64)
 }
 
-/// What is left of the ceiling after `live`, and the work that can start within it.
-fn gap(judged: i64, live: i64, ceiling: i64) -> i64 {
-    judged.min((ceiling - live).max(0))
+/// What is left of the ceiling after `live`, and the work that can start within it and within `room`.
+fn gap(judged: i64, live: i64, ceiling: i64, room: i64) -> i64 {
+    judged.min((ceiling - live).max(0)).min(room)
+}
+
+/// The sessions the sentinel call's last pass left room to start.
+fn scheduler_room(facts: &Facts) -> Result<i64, String> {
+    facts
+        .carry::<SentinelCarry>(SENTINEL_CALL_STREAM_TASK)?
+        .and_then(|c| c.open_room)
+        .ok_or_else(|| format!("{SENTINEL_CALL_STREAM_TASK} has not said what room it has"))
 }
 
 fn live_count(outcome: &Outcome) -> Result<i64, String> {
@@ -102,8 +115,14 @@ impl Decide {
         let reading = match (input.facts, live_count(outcome)) {
             (Err(why), _) => Reading::Unreadable(why.to_string()),
             (_, Err(why)) => Reading::Unreadable(why),
-            (Ok(facts), Ok(live)) => match facts.read(CLAIMABLE).and_then(judged_claimable) {
-                Ok(judged) => Reading::Gap(gap(judged, live, config.ceiling) as f64),
+            (Ok(facts), Ok(live)) => match facts
+                .read(CLAIMABLE)
+                .and_then(judged_claimable)
+                .and_then(|judged| Ok((judged, scheduler_room(facts)?)))
+            {
+                Ok((judged, room)) => {
+                    Reading::Gap(gap(judged, live, config.ceiling, room) as f64)
+                }
                 Err(why) => Reading::Unreadable(why),
             },
         };
@@ -186,7 +205,6 @@ impl Decider for Decide {
 mod tests {
     use std::collections::BTreeMap;
 
-    use decider::Facts;
 
     use super::*;
     use crate::row_hysteresis::fixture::*;
@@ -212,11 +230,23 @@ mod tests {
         serde_json::json!({"beads": beads}).to_string()
     }
 
-    fn facts(judged: usize) -> Facts {
+    fn facts_with_room(judged: usize, room: Option<i64>) -> Facts {
+        let carry = SentinelCarry {
+            open_room: room,
+            ..SentinelCarry::default()
+        };
         Facts {
             reads: BTreeMap::from([(CLAIMABLE.into(), view(judged, 1))]),
+            carries: BTreeMap::from([(
+                SENTINEL_CALL_STREAM_TASK.into(),
+                serde_json::to_string(&carry).unwrap(),
+            )]),
             ..Facts::default()
         }
+    }
+
+    fn facts(judged: usize) -> Facts {
+        facts_with_room(judged, Some(i64::MAX))
     }
 
     fn counted(
@@ -354,6 +384,24 @@ mod tests {
         );
         assert_eq!(emitted(&d).len(), 1);
         assert!(Decide::configure(&values(&[(CEILING_KEY, "six")])).is_err());
+    }
+
+    #[test_id(tk5iblc)]
+    #[test]
+    fn a_scheduler_that_left_no_room_is_no_gap_and_one_that_has_not_said_is_unread() {
+        let cfg = config("6");
+        for room in [Some(0), Some(-1)] {
+            let d = counted(1_000, &Carry::default(), Ok(&facts_with_room(3, room)), live(4), &cfg);
+            assert!(emitted(&d).is_empty() && d.carry.keep.awaiting.is_none());
+            assert!(d.carry.keep.unreadable.is_none());
+        }
+        let one = counted(1_000, &Carry::default(), Ok(&facts_with_room(3, Some(1))), live(4), &cfg);
+        assert_eq!(emitted(&one).len(), 1);
+        let unsaid = counted(1_000, &Carry::default(), Ok(&facts_with_room(3, None)), live(4), &cfg);
+        assert!(emitted(&unsaid).is_empty() && unsaid.carry.keep.unreadable.is_some());
+        let unseen = Facts { carries: BTreeMap::new(), ..facts(3) };
+        let d = counted(1_000, &Carry::default(), Ok(&unseen), live(4), &cfg);
+        assert!(emitted(&d).is_empty() && d.carry.keep.unreadable.is_some());
     }
 
     #[test_id(t7fd1c6)]
