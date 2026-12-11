@@ -33,6 +33,9 @@ pub const TABLE: &[(&str, Runner)] = &[
     (gate_worker::RECOVER, |env, input| {
         gate_worker::recover(&env.gate(), input)
     }),
+    (gate_worker::WITHDRAW, |env, input| {
+        gate_worker::withdraw(&env.gate(), input)
+    }),
     (gate_worker::RETAIN_OUTPUT, |env, input| {
         gate_worker::retain_output(&env.gate(), input)
     }),
@@ -395,6 +398,7 @@ pub(crate) mod tests {
                     .push(format!("hold {bead}: {why}"));
                 Ok(())
             }),
+            bead_state: Box::new(|_| Ok(None)),
             vm_config: Box::new(|| Err("no VM pool is configured here".into())),
             batcher_env: Box::new(|| Ok(batcher_cut::io::lifecycle_tests_env(Path::new(".")))),
             find_repo: Box::new(|_, name| {
@@ -827,6 +831,76 @@ pub(crate) mod tests {
             1,
             "no git is run for an unregistered repo"
         );
+    }
+
+    fn in_state(mut env: Env, state: &'static str) -> Env {
+        env.bead_state = Box::new(move |_| Ok(Some(state.to_string())));
+        env
+    }
+
+    fn gate_running(run: &Path, bead: &str) {
+        let mut r = gate::machine::Run::new(bead, "feature", REPO);
+        r.record(gate::machine::GateState::Queued, "q", 1).unwrap();
+        gate::machine::save(run, &r).unwrap();
+    }
+
+        #[test_id(t32bwbs)]
+        #[test]
+    fn a_sent_back_beads_queued_job_is_dropped_and_its_running_gate_is_asked_to_cancel() {
+        let root = testkit::TempDir::new("git-gate-withdraw");
+        let dir = root.path();
+        let said: Said = Arc::default();
+        let env = in_state(env(dir, &said), "REWORK");
+        let job = queued(dir, &[]);
+        assert!(run(&env, gate_worker::WITHDRAW, "sp-red").is_ok());
+        assert!(names(&dir.join("gate-worker/inbox")).is_empty());
+        assert!(said
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|s| s.starts_with("say gate/") && s.ends_with("\"dropped\"")));
+
+        assert!(GateQueue::new(dir).enqueue(&job).unwrap());
+        run(&env, gate_worker::CLAIM, &slot_job(&job)).unwrap();
+        let early = run(&env, gate_worker::WITHDRAW, "sp-red").unwrap_err();
+        assert!(early.contains("no gate run"), "{early}");
+        gate_running(dir, "sp-red");
+        run(&env, gate_worker::WITHDRAW, "sp-red").unwrap();
+        assert!(gate::machine::cancel_requested(dir, "sp-red"));
+    }
+
+        #[test_id(t52votj)]
+        #[test]
+    fn a_bead_not_in_rework_keeps_its_gate_when_a_stale_send_back_is_heard() {
+        let root = testkit::TempDir::new("git-gate-keeps");
+        let dir = root.path();
+        let said: Said = Arc::default();
+        let env = in_state(env(dir, &said), "SUBMITTED");
+        let job = queued(dir, &[]);
+        run(&env, gate_worker::CLAIM, &slot_job(&job)).unwrap();
+        gate_running(dir, "sp-red");
+        run(&env, gate_worker::WITHDRAW, "sp-red").unwrap();
+        assert!(!gate::machine::cancel_requested(dir, "sp-red"));
+        assert_eq!(names(&dir.join("gate-worker/claimed/0")).len(), 1);
+    }
+
+    #[test_id(tkk44hq)]
+    #[test]
+    fn a_gate_cancelled_by_a_send_back_files_no_verdict_for_a_later_submission_of_the_tip_to_find() {
+        let root = testkit::TempDir::new("git-gate-cancelled-filing");
+        let dir = root.path();
+        let said: Said = Arc::default();
+        let job = queued(dir, &[]);
+        let out = "gate: VERDICT=NO_VERDICT reason=cancelled branch=feature repo=r suite=-\n";
+        for (state, kept) in [("REWORK", false), ("SUBMITTED", true)] {
+            let env = in_state(env(dir, &said), state);
+            run(&env, gate_worker::CLAIM, &slot_job(&job)).unwrap();
+            run(&env, gate_worker::COMPLETE, &ended(dir, &job, 75, out)).unwrap();
+            let q = GateQueue::new(dir);
+            assert_eq!(q.peek_done(REPO, "feature", "abc123").is_some(), kept, "{state}");
+            drop(q.take_done(REPO, "feature", "abc123"));
+            assert!(q.enqueue(&job).unwrap());
+        }
     }
 
     #[test_id(tx6x2pp)]

@@ -6,6 +6,7 @@
     "gate.worker.claim",
     "gate.worker.discard",
     "gate.worker.recover",
+    "gate.worker.withdraw",
     "gate.worker.retain_output",
     "gate.worker.complete",
     "roundvm.section.observe",
