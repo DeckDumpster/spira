@@ -353,8 +353,8 @@ phases of the base trial, are not charged to it; every other phase is, including
 the deadline, and the phase that runs the whole gate command is also capped at `SPIRA_GATE_BUDGET`. A phase
 killed at either limit is `NO_VERDICT` with `reason=deadline` or `reason=phase-cap`, naming the phase, except
 the test phase of a unit composition cut at the deadline: it answers on the tests that finished, red if any failed,
-else a pass whose verdict and gate.log line (`left_to_round=`) name the crates with no finished test, each with the
-seconds of its tests that did finish, as left to the round. The seconds charged appear in the log as `test_clock=`.
+else a pass whose verdict and gate.log line (`left_to_round=`) name the selected crates, each with the
+seconds of its tests that did finish, as left to the round (no crate's tests are known complete); a cut with no test finished stays `NO_VERDICT`. The seconds charged appear in the log as `test_clock=`.
 
 Compilation has no clock. An uncharged phase is watched instead: when it prints no compiler output and its
 process group gains no CPU time for `SPIRA_GATE_BUILD_STALL` seconds it is ended as

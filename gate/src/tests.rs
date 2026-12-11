@@ -8440,11 +8440,11 @@ fn tests_that_reach_the_deadline_answer_on_what_finished_and_name_the_crates_lef
         assert_eq!(f.run(), PASS, "{mode:?}: {}", f.stderr());
         let m = f.stderr();
         assert!(
-            m.contains("tests left to the round, 1 crates: spira-config:0.0s"),
+            m.contains("tests left to the round, 2 crates: queue:1.5s spira-config:0.0s"),
             "{mode:?}: {m}"
         );
         assert!(
-            meter(&f).contains("left_to_round=\"1 crates: spira-config:0.0s\""),
+            meter(&f).contains("left_to_round=\"2 crates: queue:1.5s spira-config:0.0s\""),
             "{mode:?}: {}",
             meter(&f)
         );
@@ -8464,8 +8464,12 @@ fn tests_that_reach_the_deadline_with_a_finished_test_red_are_red_naming_it() {
             (124, format!("{CUT_AFTER_QUEUE_PASSED}\n        FAIL [   0.500s] ( 2/9) queue::tests t::tbadbad")),
         );
         let rc = f.run();
-        assert_ne!(rc, PASS, "{mode:?}: {}", f.stderr());
-        assert_ne!(rc, NOVERDICT, "{mode:?}: {}", f.stderr());
+        assert_eq!(rc, FAIL, "{mode:?}: {}", f.stderr());
+        assert!(
+            f.verdict_line().contains("VERDICT=FAIL"),
+            "{mode:?}: {}",
+            f.verdict_line()
+        );
         assert!(
             f.stderr().contains("t::tbadbad"),
             "{mode:?}: {}",
@@ -8474,7 +8478,24 @@ fn tests_that_reach_the_deadline_with_a_finished_test_red_are_red_naming_it() {
     }
 }
 
-const CUT_AFTER_QUEUE_PASSED: &str = "        PASS [   1.250s] ( 1/9) queue::tests t::tgoodgd";
+#[test_id(tkx5w2h)]
+#[test]
+fn tests_cut_at_the_deadline_with_none_finished_are_still_a_deadline() {
+    let f = unit_fake(&["spira-config/src/lib.rs"]);
+    f.phase_secs.set(20);
+    f.build_script.set(Some((900, 60, 900)));
+    f.unit_runs
+        .borrow_mut()
+        .insert((MERGE_SHA.into(), "test"), (124, String::new()));
+    assert_eq!(f.run(), NOVERDICT);
+    assert!(
+        f.verdict_line().contains("reason=deadline"),
+        "{}",
+        f.verdict_line()
+    );
+}
+
+const CUT_AFTER_QUEUE_PASSED: &str = "        PASS [   1.500s] ( 1/9) queue::tests t::tgoodgd";
 
 #[test_id(to1kmlx)]
 #[test]

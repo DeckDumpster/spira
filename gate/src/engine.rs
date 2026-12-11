@@ -4746,7 +4746,13 @@ pub fn run_composed<W: World>(
             compile.add_build(read, if c.contains("--no-run") { &ran.1 } else { "" });
         }
         let (mut r, mut o, wall) = ran;
-        let yielded = unit_test && r == 124 && budget.is_none_or(|b| limits.deadline <= b);
+        let cut = unit_test && r == 124 && budget.is_none_or(|b| limits.deadline <= b);
+        let seen = if cut {
+            spira_config::unit_tier::results(&o)
+        } else {
+            Vec::new()
+        };
+        let yielded = !seen.is_empty();
         if let (
             true,
             Composition::Unit {
@@ -4754,7 +4760,6 @@ pub fn run_composed<W: World>(
             },
         ) = (yielded, comp)
         {
-            let seen = spira_config::unit_tier::results(&o);
             let red = seen.iter().any(|t| {
                 matches!(
                     t.outcome,
@@ -4764,19 +4769,20 @@ pub fn run_composed<W: World>(
             });
             *left_to_round = compose::built_crates(crates, *read_check)
                 .into_iter()
-                .filter(|c| !seen.iter().any(|t| t.crate_name() == c))
-                .map(|c| (c, 0.0))
+                .map(|c| {
+                    let secs = seen
+                        .iter()
+                        .filter(|t| t.crate_name() == c)
+                        .fold(0.0, |a, t| a + t.secs);
+                    (c, secs)
+                })
                 .collect();
-            for (c, secs) in left_to_round.iter_mut() {
-                *secs = seen
-                    .iter()
-                    .filter(|t| t.crate_name() == c)
-                    .fold(0.0, |a, t| a + t.secs);
-            }
+            left_to_round.sort_by(|a, b| b.1.total_cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
             r = i32::from(red);
             o.push_str(&format!(
-                "\ngate: deadline — the test phase reached SPIRA_GATE_DEADLINE ({}s) and answers on the tests that finished; {} left to the round",
+                "\ngate: deadline — the test phase reached SPIRA_GATE_DEADLINE ({}s) and answers on the {} tests that finished; no crate's tests are known complete, so {} left to the round",
                 limits.deadline,
+                seen.len(),
                 left_field(left_to_round)
             ));
         }
