@@ -1051,70 +1051,74 @@ impl<'a> Run<'a> {
                 rc <= 1
             },
             |id| {
-                let p = self.stack_proposal(id, who);
-                if let Some(reason) = p
-                    .reason
-                    .as_deref()
-                    .filter(|r| !directed && !p.claimable && r.starts_with("Blocked"))
-                {
-                    let line = format!("{who}: {id} refused by spira-claim stack ({reason}), trying the next ranked candidate");
-                    self.log(&line);
-                    stack_refusals.push(line);
-                    return claim::Attempt {
-                        rc: claim::LC_REFUSED,
-                        reason: reason.to_string(),
-                    };
-                }
-                let o = self.d.seam.call(
-                    "lc_claim_bead",
-                    &s(&[
+                let exec = self.d.exec;
+                let sleep = self.d.sleep;
+                claim::unless_taken(exec, id, tries, delay, sleep, || {
+                    let p = self.stack_proposal(id, who);
+                    if let Some(reason) = p
+                        .reason
+                        .as_deref()
+                        .filter(|r| !directed && !p.claimable && r.starts_with("Blocked"))
+                    {
+                        let line = format!("{who}: {id} refused by spira-claim stack ({reason}), trying the next ranked candidate");
+                        self.log(&line);
+                        stack_refusals.push(line);
+                        return claim::Attempt {
+                            rc: claim::LC_REFUSED,
+                            reason: reason.to_string(),
+                        };
+                    }
+                    let o = self.d.seam.call(
+                        "lc_claim_bead",
+                        &s(&[
+                            id,
+                            &holder,
+                            &until,
+                            &stack::stack_json(&p.stack),
+                            &p.stack_depth.to_string(),
+                            &p.stack_max_depth.to_string(),
+                            &self.rune.name,
+                            &directs,
+                            &self
+                                .s
+                                .claude_config_dir
+                                .as_deref()
+                                .map(|d| d.display().to_string())
+                                .unwrap_or_default(),
+                        ]),
+                    );
+                    o.stdout.lines().for_each(|l| self.d.sink.out(l));
+                    o.stderr.lines().for_each(|l| self.d.sink.err(l));
+                    stacks.insert(id.to_string(), p.stack);
+                    let rc = claim::settle_claim(
+                        o.code,
+                        self.d.exec,
                         id,
                         &holder,
-                        &until,
-                        &stack::stack_json(&p.stack),
-                        &p.stack_depth.to_string(),
-                        &p.stack_max_depth.to_string(),
-                        &self.rune.name,
-                        &directs,
-                        &self
-                            .s
-                            .claude_config_dir
-                            .as_deref()
-                            .map(|d| d.display().to_string())
-                            .unwrap_or_default(),
-                    ]),
-                );
-                o.stdout.lines().for_each(|l| self.d.sink.out(l));
-                o.stderr.lines().for_each(|l| self.d.sink.err(l));
-                stacks.insert(id.to_string(), p.stack);
-                let rc = claim::settle_claim(
-                    o.code,
-                    self.d.exec,
-                    id,
-                    &holder,
-                    tries,
-                    delay,
-                    self.d.sleep,
-                );
-                // A lost reply (rc 2) leaves lc_claim_bead unable to write; on 0 and 3 any fact is its to write.
-                if o.code == 2 && rc == claim::LC_APPLIED {
-                    let w = self.d.exec.exec(
-                        &self.claim_bin,
-                        &s(&["write-event", id, fact_kind::CLAIMED.as_str(), &holder]),
-                        None,
-                        None,
+                        tries,
+                        delay,
+                        self.d.sleep,
                     );
-                    if w.code != 0 {
-                        self.log(&format!(
-                            "{who}: {id} claimed, but its claimed fact was not written ({})",
-                            w.first_err_line()
-                        ));
+                    // A lost reply (rc 2) leaves lc_claim_bead unable to write; on 0 and 3 any fact is its to write.
+                    if o.code == 2 && rc == claim::LC_APPLIED {
+                        let w = self.d.exec.exec(
+                            &self.claim_bin,
+                            &s(&["write-event", id, fact_kind::CLAIMED.as_str(), &holder]),
+                            None,
+                            None,
+                        );
+                        if w.code != 0 {
+                            self.log(&format!(
+                                "{who}: {id} claimed, but its claimed fact was not written ({})",
+                                w.first_err_line()
+                            ));
+                        }
                     }
-                }
-                claim::Attempt {
-                    rc,
-                    reason: o.stderr,
-                }
+                    claim::Attempt {
+                        rc,
+                        reason: o.stderr,
+                    }
+                })
             },
         );
         self.s.refused.extend(stack_refusals);
@@ -1254,11 +1258,36 @@ impl<'a> Run<'a> {
         direct::refusal_reason(bead, by, &row, &self.s.refused)
     }
 
+    fn take_claim_turn(&self, who: &str) -> Option<claim::Turn> {
+        if matches!(self.mode, Mode::Directed(_)) {
+            return None;
+        }
+        let tries = self.conf.i("SPIRA_CLAIM_RETRIES").max(1) as u32 * 20;
+        let turn = claim::take_turn(
+            &self.conf.run,
+            &self.rune.name,
+            tries,
+            Duration::from_millis(250),
+            self.d.sleep,
+        );
+        if turn.is_none() {
+            self.log(&format!(
+                "{who}: the {} claim turn stayed taken — choosing without it",
+                self.rune.name
+            ));
+        }
+        turn
+    }
+
     pub(crate) fn claim(&mut self) -> Result<(), i32> {
         self.take_name();
         let who = format!("{}/{}", self.f(), self.s.dwarf);
-        let (ids, resumable, tier) = self.candidates()?;
-        let claimed = self.lc_claim(&ids, &resumable, tier.as_deref(), &who)?;
+        let turn = self.take_claim_turn(&who);
+        let chosen = self.candidates().and_then(|(ids, resumable, tier)| {
+            self.lc_claim(&ids, &resumable, tier.as_deref(), &who)
+        });
+        drop(turn);
+        let claimed = chosen?;
         let Some(c) = claimed else {
             if let Mode::Directed(sm) = &self.mode {
                 let (bead, by) = (sm.bead.clone(), sm.by.clone());

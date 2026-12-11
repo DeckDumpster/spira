@@ -228,6 +228,57 @@ pub struct Claimed {
 pub const LC_APPLIED: i32 = 0;
 pub const LC_REFUSED: i32 = 3;
 
+/// The row was read before any Claim and is no longer READY/REWORK: another dwarf holds it,
+/// so no Claim was sent and nothing is released.
+pub const LC_TAKEN: i32 = 4;
+
+/// Held while one dwarf of a rune reads the ready set, ranks it and claims, so the next dwarf
+/// of that rune reads a set that already shows this dwarf's claim.
+pub struct Turn(#[allow(dead_code)] std::fs::File);
+
+/// The rune's turn, or `None` when it stays taken for `tries` waits of `step` (or the lock
+/// file cannot be opened): the caller then claims unserialised and the store's compare-and-set
+/// stays the authority.
+pub fn take_turn(
+    dir: &Path,
+    rune: &str,
+    tries: u32,
+    step: Duration,
+    sleep: &(dyn Fn(Duration) + Sync),
+) -> Option<Turn> {
+    let path = dir.join(format!(".claim-turn.{rune}"));
+    for i in 0..=tries {
+        match strand::state::try_lock(&path) {
+            Ok(Some(f)) => return Some(Turn(f)),
+            Ok(None) if i < tries => sleep(step),
+            _ => return None,
+        }
+    }
+    None
+}
+
+/// Sends the Claim `send` makes only if `id`'s row, read now, is still claimable. A row that
+/// cannot be read is not evidence either way, so the claim goes ahead and the store decides.
+pub fn unless_taken(
+    exec: &dyn Exec,
+    id: &str,
+    tries: u32,
+    delay: Duration,
+    sleep: &(dyn Fn(Duration) + Sync),
+    send: impl FnOnce() -> Attempt,
+) -> Attempt {
+    match ask_row(exec, id, tries, delay, sleep) {
+        Ok(Some(r)) if !r.claimable() => Attempt {
+            rc: LC_TAKEN,
+            reason: format!(
+                "{id} reads {} held by {:?}, not READY or REWORK",
+                r.state, r.holder
+            ),
+        },
+        _ => send(),
+    }
+}
+
 /// A claim whose answer could not be read, and whose read-back could not tell either: the
 /// dwarf may hold the bead, so the loop stops rather than claim a second (sp-druc64).
 pub const LC_UNKNOWN: i32 = -1;
@@ -445,6 +496,11 @@ pub fn lc_claim_loop<A: Into<Attempt>>(
                 }
                 let reason = if reason.trim().is_empty() { "no reason returned".to_string() } else { reason.trim().to_string() };
                 logs.push(format!("{who}: the lifecycle machine refused ranked candidate {id}: {reason} — trying the next ranked candidate"));
+            }
+            LC_TAKEN => {
+                answered = true;
+                let reason = reason.trim();
+                logs.push(format!("{who}: ranked candidate {id} is already taken ({reason}) — no Claim sent, trying the next ranked candidate"));
             }
             LC_UNKNOWN => {
                 logs.push(format!(
@@ -725,6 +781,8 @@ mod tests {
     #[derive(Default)]
     struct Store {
         rows: Mutex<BTreeMap<String, (String, String)>>,
+        /// Claims the compare-and-set turned away: the store's refusal record.
+        refused: Mutex<Vec<String>>,
         lost_reply: Vec<String>,
         holds: Vec<String>,
         cannot_tell_holds: Mutex<u32>,
@@ -752,6 +810,7 @@ mod tests {
             let mut rows = self.rows.lock().unwrap();
             let r = rows.get_mut(id).unwrap();
             if r.0 != "READY" && r.0 != "REWORK" {
+                self.refused.lock().unwrap().push(id.to_string());
                 return LC_REFUSED;
             }
             *r = ("WORKING".into(), holder.into());
@@ -1125,5 +1184,138 @@ mod tests {
             double_hold(&st, me, &|_| true).is_err(),
             "a text view is not the typed rows"
         );
+    }
+
+    /// One dwarf's choose-and-claim: the rune's turn, the ready set read now, ranked in id
+    /// order, and the claim loop with each Claim guarded by `unless_taken`.
+    fn dwarf_pass(store: &Store, dir: &Path, holder: &str) -> Option<String> {
+        let turn = take_turn(dir, "builder", 1_000_000, Duration::ZERO, &|_| {
+            std::thread::yield_now()
+        });
+        assert!(turn.is_some(), "the turn is awaited, not given up");
+        let ready: Vec<String> = store
+            .rows
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|(_, (st, _))| st == "READY")
+            .map(|(id, _)| id.clone())
+            .collect();
+        let (won, _, _) = lc_claim_loop(
+            &ready,
+            &[],
+            None,
+            holder,
+            |_| true,
+            |id| {
+                unless_taken(store, id, 1, Duration::ZERO, &no_sleep, || {
+                    store.claim(id, holder).into()
+                })
+            },
+        );
+        won
+    }
+
+    fn five_dwarves_over(items: &[&str]) -> (Store, Vec<Option<String>>) {
+        let store = Store::ready(items);
+        let dir = scratch("turns");
+        let won: Vec<Option<String>> = std::thread::scope(|sc| {
+            let hs: Vec<_> = (0..5)
+                .map(|n| {
+                    let (store, dir) = (&store, dir.path());
+                    sc.spawn(move || dwarf_pass(store, dir, &format!("dwarf-{n}@1.1")))
+                })
+                .collect();
+            hs.into_iter().map(|h| h.join().unwrap()).collect()
+        });
+        (store, won)
+    }
+
+    #[test_id(t1sp7oy)]
+    #[test]
+    fn five_dwarves_over_five_ready_items_each_claim_a_different_one_and_nothing_is_refused() {
+        let items = ["sp-1", "sp-2", "sp-3", "sp-4", "sp-5"];
+        let (store, won) = five_dwarves_over(&items);
+        let mut got: Vec<String> = won
+            .into_iter()
+            .map(|w| w.expect("every dwarf won"))
+            .collect();
+        got.sort();
+        assert_eq!(got, items);
+        let holders: std::collections::BTreeSet<String> = store
+            .rows
+            .lock()
+            .unwrap()
+            .values()
+            .map(|(st, h)| {
+                assert_eq!(st, "WORKING");
+                h.clone()
+            })
+            .collect();
+        assert_eq!(holders.len(), 5);
+        assert!(store.refused.lock().unwrap().is_empty());
+    }
+
+    #[test_id(tc1v3qn)]
+    #[test]
+    fn five_dwarves_over_three_ready_items_leave_two_idle_and_nothing_is_refused() {
+        let (store, won) = five_dwarves_over(&["sp-1", "sp-2", "sp-3"]);
+        assert_eq!(won.iter().filter(|w| w.is_some()).count(), 3);
+        assert_eq!(won.iter().filter(|w| w.is_none()).count(), 2);
+        assert_eq!(
+            store.held_by("dwarf-0@1.1").len()
+                + store.held_by("dwarf-1@1.1").len()
+                + store.held_by("dwarf-2@1.1").len()
+                + store.held_by("dwarf-3@1.1").len()
+                + store.held_by("dwarf-4@1.1").len(),
+            3
+        );
+        assert!(store.refused.lock().unwrap().is_empty());
+    }
+
+    #[test_id(ta5fn3x)]
+    #[test]
+    fn a_dwarf_choosing_after_another_took_the_top_item_sends_no_claim_for_it() {
+        let store = Store::ready(&["sp-top", "sp-next"]);
+        assert_eq!(store.claim("sp-top", "dwarf-a@1.1"), LC_APPLIED);
+        let ranked = vec!["sp-top".to_string(), "sp-next".into()];
+        let (won, logs, unreachable) = lc_claim_loop(
+            &ranked,
+            &[],
+            None,
+            "b",
+            |_| true,
+            |id| {
+                unless_taken(&store, id, 1, Duration::ZERO, &no_sleep, || {
+                    store.claim(id, "dwarf-b@1.1").into()
+                })
+            },
+        );
+        assert_eq!(won.as_deref(), Some("sp-next"));
+        assert!(!unreachable);
+        assert!(
+            logs.iter().any(|l| l.contains("sp-top is already taken")),
+            "{logs:?}"
+        );
+        assert!(
+            store.refused.lock().unwrap().is_empty(),
+            "no Claim reached the store for sp-top"
+        );
+    }
+
+    #[test_id(tqc6ml0)]
+    #[test]
+    fn a_turn_that_stays_taken_gives_up_after_its_waits_and_is_free_once_dropped() {
+        let dir = scratch("turn-held");
+        let slept = Mutex::new(0u32);
+        let first = take_turn(dir.path(), "builder", 3, Duration::ZERO, &no_sleep).unwrap();
+        let second = take_turn(dir.path(), "builder", 3, Duration::ZERO, &|_| {
+            *slept.lock().unwrap() += 1
+        });
+        assert!(second.is_none());
+        assert_eq!(*slept.lock().unwrap(), 3);
+        assert!(take_turn(dir.path(), "tinker", 0, Duration::ZERO, &no_sleep).is_some());
+        drop(first);
+        assert!(take_turn(dir.path(), "builder", 0, Duration::ZERO, &no_sleep).is_some());
     }
 }
