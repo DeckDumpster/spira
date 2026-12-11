@@ -2577,7 +2577,7 @@ impl Engine {
         if ev.kind.tag != crate::units::UNIT_RAN {
             return true;
         }
-        let Some(t) = self.ticking.get(name).filter(|_| self.sweep.is_some()) else {
+        let Some(t) = self.ticking.get(name) else {
             return true;
         };
         let Some(ran) = crate::units::UnitRan::from_event_kind(&ev.kind) else {
@@ -2591,7 +2591,7 @@ impl Engine {
         if ev.kind.tag != TOPIC_CHANGED {
             return true;
         }
-        let Some(t) = self.ticking.get(name).filter(|_| self.sweep.is_some()) else {
+        let Some(t) = self.ticking.get(name) else {
             return true;
         };
         TopicChanged::parse(&ev.kind.body).is_none_or(|change| {
@@ -2730,61 +2730,59 @@ impl Engine {
         let mut fired = 0;
         let names: Vec<String> = self.ticking.keys().cloned().collect();
         let mut woken = BTreeSet::new();
+        let flying: BTreeSet<&str> = self.pending.values().map(|p| p.task.as_str()).collect();
+        for (_, t) in self
+            .ticking
+            .iter_mut()
+            .filter(|(n, _)| !flying.contains(n.as_str()))
         {
-            let flying: BTreeSet<&str> = self.pending.values().map(|p| p.task.as_str()).collect();
-            for (_, t) in self
-                .ticking
-                .iter_mut()
-                .filter(|(n, _)| !flying.contains(n.as_str()))
-            {
-                if let Some((at, cause)) = t.forge_deferred.take() {
-                    t.arm_past_gap(now, at.saturating_sub(now), cause);
-                }
-                if let Some(cause) = t.topic_deferred.take() {
-                    t.arm(now, t.wake.delivery.delay_ms().unwrap_or(0), cause);
-                }
+            if let Some((at, cause)) = t.forge_deferred.take() {
+                t.arm_past_gap(now, at.saturating_sub(now), cause);
             }
-            for name in &names {
-                let t = &self.ticking[name];
-                let (signal, due) = (
-                    t.signal_at.filter(|a| *a <= now),
-                    t.due_at.filter(|a| *a <= now),
+            if let Some(cause) = t.topic_deferred.take() {
+                t.arm(now, t.wake.delivery.delay_ms().unwrap_or(0), cause);
+            }
+        }
+        for name in &names {
+            let t = &self.ticking[name];
+            let (signal, due) = (
+                t.signal_at.filter(|a| *a <= now),
+                t.due_at.filter(|a| *a <= now),
+            );
+            if t.stream.is_some() && (signal.is_some() || due.is_some()) {
+                let (wake, at) = if let Some(a) = signal {
+                    (Wake::Signal, a)
+                } else {
+                    (Wake::Timer, due.unwrap_or(now))
+                };
+                let armed = self
+                    .ticking
+                    .get_mut(name)
+                    .and_then(|t| t.signal_cause.take());
+                let cause = if signal.is_some() {
+                    armed.unwrap_or_else(|| RunCause::new(CauseKind::Event, ""))
+                } else {
+                    RunCause::new(CauseKind::Timer, self.ticking[name].tag.as_str())
+                };
+                self.wake_tick(name, wake, at, cause);
+                woken.insert(name.clone());
+                fired += 1;
+            }
+        }
+        for name in &names {
+            let t = &self.ticking[name];
+            if !woken.contains(name) && t.backstop_at().is_some_and(|a| a <= now) {
+                self.wake_tick(
+                    name,
+                    Wake::Timer,
+                    now,
+                    RunCause::new(CauseKind::Backstop, ""),
                 );
-                if t.stream.is_some() && (signal.is_some() || due.is_some()) {
-                    let (wake, at) = if let Some(a) = signal {
-                        (Wake::Signal, a)
-                    } else {
-                        (Wake::Timer, due.unwrap_or(now))
-                    };
-                    let armed = self
-                        .ticking
-                        .get_mut(name)
-                        .and_then(|t| t.signal_cause.take());
-                    let cause = if signal.is_some() {
-                        armed.unwrap_or_else(|| RunCause::new(CauseKind::Event, ""))
-                    } else {
-                        RunCause::new(CauseKind::Timer, self.ticking[name].tag.as_str())
-                    };
-                    self.wake_tick(name, wake, at, cause);
-                    woken.insert(name.clone());
-                    fired += 1;
+                if let Some(t) = self.ticking.get_mut(name) {
+                    t.last_tick_at = now;
                 }
-            }
-            for name in &names {
-                let t = &self.ticking[name];
-                if !woken.contains(name) && t.backstop_at().is_some_and(|a| a <= now) {
-                    self.wake_tick(
-                        name,
-                        Wake::Timer,
-                        now,
-                        RunCause::new(CauseKind::Backstop, ""),
-                    );
-                    if let Some(t) = self.ticking.get_mut(name) {
-                        t.last_tick_at = now;
-                    }
-                    woken.insert(name.clone());
-                    fired += 1;
-                }
+                woken.insert(name.clone());
+                fired += 1;
             }
         }
         let Some(sweep) = self.sweep.as_mut().filter(|w| w.at <= now) else {
@@ -5121,6 +5119,7 @@ mod tests {
         )
         .with_wake(crate::event::Wake {
             files: vec!["d".into()],
+            topics: vec!["a/b".into()],
             ..Default::default()
         });
         let mut e = Engine::open(MemJournal::new(), Arc::new(clock.clone()), vec![reg], 1)
@@ -5138,6 +5137,18 @@ mod tests {
         file_changed(&mut e, 1, &["d/x"], false);
         e.run_until_idle().unwrap();
         assert_eq!(runs(&e, "a"), 3, "its declared file ran it");
+        let said = |id: &str, topic: &str, e: &mut Engine| {
+            let change = TopicChanged {
+                topic: topic.into(),
+                payload: id.into(),
+            };
+            e.submit(id, TOPIC_STREAM, change.kind()).unwrap();
+            e.run_until_idle().unwrap();
+        };
+        said("t1", "x/y", &mut e);
+        assert_eq!(runs(&e, "a"), 3, "a topic it did not declare ran nothing");
+        said("t2", "a/b", &mut e);
+        assert_eq!(runs(&e, "a"), 4, "its declared topic ran it");
     }
 
     #[test_id(tl41mq3)]
