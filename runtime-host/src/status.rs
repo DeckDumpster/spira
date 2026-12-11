@@ -30,7 +30,7 @@ pub trait Repinning: Send + Sync {
 }
 
 fn task_row(t: &runtime::engine::TaskStatus, waits: Waits) -> serde_json::Value {
-    serde_json::json!({
+    let mut row = serde_json::json!({
         "name": t.name,
         "mode": t.mode.as_str(),
         "plane": t.plane.as_str(),
@@ -51,9 +51,12 @@ fn task_row(t: &runtime::engine::TaskStatus, waits: Waits) -> serde_json::Value 
         "last_failure": t.last_failure.as_ref().map(|f| serde_json::json!({ "effect": f.effect, "detail": f.detail, "at": f.at })),
         "last_commands": t.last_commands,
         "in_flight": t.in_flight,
-        "facts_unavailable": t.facts_unavailable,
         "waits": waits(&t.name, t.state.as_ref().map_or("", |c| c.body.as_str())),
-    })
+    });
+    if let (Some(run), Some(row)) = (&t.facts_unavailable, row.as_object_mut()) {
+        row.insert("facts_unavailable".into(), serde_json::json!(run));
+    }
+    row
 }
 
 pub fn document(s: &SchedulerStatus, waits: Waits) -> serde_json::Value {
@@ -435,5 +438,38 @@ mod tests {
         assert!(
             rows[0]["since"].as_u64().unwrap() > 0 && rows[0]["observed_at"].as_u64().unwrap() > 0
         );
+    }
+
+    #[test_id(tf8u4ra)]
+    #[test]
+    fn the_task_row_carries_the_facts_run_only_while_there_is_one() {
+        struct Idle;
+        impl runtime::Handler for Idle {
+            fn interests(&self) -> &[runtime::EventKindTag] {
+                &[]
+            }
+            fn handle(
+                &self,
+                _: &runtime::Ctx,
+                _: &runtime::Projection,
+                _: &runtime::Event,
+            ) -> Vec<runtime::Command> {
+                vec![]
+            }
+        }
+        let rig = runtime::taskrig::TaskRig::new(1, runtime::Registration::new("t", Idle)).unwrap();
+        let mut t = rig.engine().status().tasks.remove(0);
+        let waits: Waits = |_, _| None;
+        assert!(task_row(&t, waits).get("facts_unavailable").is_none());
+        t.facts_unavailable = Some(runtime::engine::FactsRun {
+            since: 5,
+            at: 9,
+            turns: 3,
+            why: "seq: store unavailable".into(),
+        });
+        let row = task_row(&t, waits);
+        assert_eq!(row["facts_unavailable"]["since"], 5);
+        assert_eq!(row["facts_unavailable"]["turns"], 3);
+        assert_eq!(row["facts_unavailable"]["why"], "seq: store unavailable");
     }
 }

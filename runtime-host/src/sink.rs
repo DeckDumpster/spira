@@ -38,7 +38,7 @@ pub struct OtlpSink {
     debug: bool,
 }
 
-/// Units the engine writes for every successful turn of the loop. Failures, overruns and
+/// Units the engine writes for every successful turn of the loop. A dispatch that carries `facts.unavailable` is kept. Failures, overruns and
 /// quarantines are never among them, nor is a journaled effect: its record is all that is kept of it.
 pub fn is_routine(fields: &Fields) -> bool {
     let text = |k: &str| match fields.get(k) {
@@ -304,6 +304,44 @@ mod tests {
         fn fetch(&self, _: &str, _: &[decider::Ask]) -> Result<decider::Facts, String> {
             Err("store unavailable".into())
         }
+    }
+
+    fn written_dispatches(
+        source: Option<std::sync::Arc<dyn runtime::facts::FactSource>>,
+        declares: &[decider::Ask],
+    ) -> usize {
+        let reg = Registration::new("t", Acts).with_facts(declares);
+        let mut rig = TaskRig::new(1, reg).unwrap();
+        if let Some(source) = source {
+            rig = rig.with_facts(source);
+        }
+        rig.tick("t.stream", EventKind::new(TICK, "")).unwrap();
+        let dir = testkit::TempDir::new("sink-routine");
+        let sink = OtlpSink::new(LogSink::new(dir.path(), "rt"), 64, false);
+        for fields in rig.wide_records() {
+            sink.emit(&fields);
+        }
+        sink.close();
+        spira_otel::logs::read_all(dir.path(), "rt").len()
+    }
+
+    struct Fetching;
+
+    impl runtime::facts::FactSource for Fetching {
+        fn fetch(&self, _: &str, _: &[decider::Ask]) -> Result<decider::Facts, String> {
+            Ok(decider::Facts::default())
+        }
+    }
+
+    #[test_id(tr3d6zq)]
+    #[test]
+    fn a_task_whose_facts_arrive_and_a_task_that_declared_none_write_no_dispatch_record() {
+        let live = [decider::Ask::LiveLifecycle];
+        assert_eq!(
+            written_dispatches(Some(std::sync::Arc::new(Fetching)), &live),
+            0
+        );
+        assert_eq!(written_dispatches(None, &[]), 0);
     }
 
     #[test_id(tj2c8pm)]
