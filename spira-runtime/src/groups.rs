@@ -23,7 +23,7 @@ static SHARED: &[(&str, crate::effects::Runner)] = &[
     (STORE_CALL, |e, _, s| {
         runtime_host::facts::store_call(&e.world.lc_socket, runtime_host::facts::FETCH_BOUND, &s.input)
     }),
-    (tasks_sentinel::submission_provision::UNIT_RESTART, |_, _, s| {
+    (deciders::submission_provision::UNIT_RESTART, |_, _, s| {
         runtime_host::sources::submission::reload(s.input.trim())
     }),
 ];
@@ -101,7 +101,7 @@ mod tests {
     #[test_id(t7t5qtj)]
     #[test]
     fn the_submission_restart_is_the_schedulers_own_reload_of_that_source_and_of_no_other() {
-        use tasks_sentinel::submission_provision::{SUBMISSION_SOURCE, UNIT_RESTART};
+        use deciders::submission_provision::{SUBMISSION_SOURCE, UNIT_RESTART};
         let ask = |source: &str| {
             COMPOSITION.run(
                 &Effects::default(),

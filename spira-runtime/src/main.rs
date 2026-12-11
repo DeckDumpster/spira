@@ -34,8 +34,8 @@ fn check() -> Result<(), String> {
 }
 
 fn main() {
-    if std::env::args().nth(1).as_deref() == Some(tasks_sentinel::acts::REFLECT_VERB) {
-        let ids = tasks_sentinel::acts::reflect_ids(std::env::args().skip(2));
+    if std::env::args().nth(1).as_deref() == Some(sentinel::reflect::VERB) {
+        let ids = sentinel::reflect::ids_of(std::env::args().skip(2));
         match sentinel::reflect::run(&ids) {
             Ok(log) => print!("{log}"),
             Err(e) => {
@@ -214,7 +214,7 @@ async fn serve(
     )
     .with_repin(repin.clone())
     .with_waits(tasks_landing::waits_of)
-    .with_verb(Arc::new(tasks_sentinel::status_verbs::answer))
+    .with_verb(Arc::new(spira_runtime::status_verbs::answer))
     .with_forge_catchup(hosted.catchup.status.clone())
     .with_programs(programs.clone());
     runtime_host::status::spawn_control(&settings.host.control_socket, control)?;

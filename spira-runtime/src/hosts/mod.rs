@@ -3,7 +3,6 @@
 
 pub mod cockpit;
 pub mod landing;
-pub mod sentinel;
 pub mod sweeps;
 pub mod watch;
 pub mod watchers;

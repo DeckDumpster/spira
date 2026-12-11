@@ -5,7 +5,7 @@ use crate::answers;
 use deciders::{incident_alarms, mail_answers as mail_reconcile};
 use runtime_watchers::margin_comments::reads as margin;
 use runtime_watchers::world::Watched;
-use tasks_sentinel::submission_provision as provision;
+use crate::submission_provision as provision;
 
 use crate::alert;
 use crate::env::Env;

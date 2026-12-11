@@ -10,6 +10,7 @@ extern crate spira_test_id;
 pub mod composition;
 pub mod dial;
 pub mod facts;
+pub mod held_inputs;
 pub mod modes;
 pub mod notify;
 pub mod pr_topics;

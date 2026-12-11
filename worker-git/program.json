@@ -53,6 +53,7 @@
     "sift.observe",
     "sift.fetch_base",
     "sift.send_back",
+    "sift.record_pass",
     "landing.observe",
     "landing.fetch",
     "landing.deliver_pr_merged",

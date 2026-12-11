@@ -9,8 +9,8 @@ use runtime_watchers::writer_grants;
 use deciders::{duties, incident_file, intake_filings, trigger_groom, trigger_mimir, trigger_warden};
 
 use crate::persona_ops;
-use tasks_sentinel::acts;
-use tasks_sentinel::sentinel_call;
+use crate::acts;
+use crate::sentinel_call;
 use tasks_watch::broker_exec;
 
 use crate::env::Env;
@@ -51,8 +51,17 @@ pub const TABLE: &[(&str, Runner)] = &[
     (sentinel_call::PREEMPT, |env, input| {
         sentinel_call::preempt(&env.run_dir, env.units()?, env.calling.attempts(), input)
     }),
-    (sentinel_call::HOLD_WRITE, |env, input| {
-        sentinel_call::hold_write(&env.run_dir, input)
+    (sentinel_call::OBSERVE, |env, input| {
+        sentinel_call::observe(env, input)
+    }),
+    (sentinel_call::PREEMPT_LOG, |env, input| {
+        sentinel_call::preempt_log(env, input)
+    }),
+    (sentinel_call::METRIC, |env, input| {
+        sentinel_call::metric(env, input)
+    }),
+    (sentinel_call::HOLD_LIFT, |env, input| {
+        sentinel_call::hold_lift(env, input)
     }),
     (acts::CONTENT_LABEL, |env, input| {
         acts::content_label(&env.site(), input)
@@ -235,7 +244,7 @@ mod tests {
 
     use runtime::units::{UnitFacts, UnitHandle, UnitProps, UnitSpec, Units};
     use sentinel_call::{Calling, Capacity};
-    use tasks_sentinel::attempts::Attempts;
+    use crate::attempts::Attempts;
 
     use super::*;
 
@@ -315,7 +324,7 @@ mod tests {
         fn settle(&self, _: &str, _: &str, _: &str) -> Result<(), String> {
             Ok(())
         }
-        fn open(&self) -> Result<Vec<tasks_sentinel::attempts::Attempt>, String> {
+        fn open(&self) -> Result<Vec<crate::attempts::Attempt>, String> {
             Ok(vec![])
         }
     }
@@ -499,9 +508,9 @@ mod tests {
             "cpu": 0.1, "io": 0.1, "cpu_over": false, "io_over": false, "at": 5
         }, "at_ms": 5_000 })
         .to_string();
-        let first = run(&e, sentinel_call::HOLD_WRITE, &input).unwrap();
+        let first = run(&e, sentinel_call::HOLD_LIFT, &input).unwrap();
         assert!(first.starts_with("lifted h1"), "{first}");
-        let again = run(&e, sentinel_call::HOLD_WRITE, &input).unwrap();
+        let again = run(&e, sentinel_call::HOLD_LIFT, &input).unwrap();
         assert!(again.starts_with("h1 was already lifted"), "{again}");
         assert!(spira_config::holds::standing(&e.run_dir)
             .unwrap()

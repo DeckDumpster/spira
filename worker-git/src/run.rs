@@ -7,11 +7,11 @@ use runtime_watchers::steward_change;
 use tasks_batcher::batcher_forge::{self as bf, edge as forge};
 use tasks_batcher::batcher_local::{self as bl, edge as local};
 use tasks_landing::{landing, publish as pb, queue_step as qs};
-use tasks_sentinel::{gate_worker, sift};
 use tasks_sweeps::roundvm_section;
 use tasks_watch::watch_skew;
 
 use crate::env::Env;
+use crate::{gate_worker, sift};
 
 /// One effect's runner: the environment and the request's input in, the reply out.
 pub type Runner = fn(&Env, &str) -> Result<String, String>;
@@ -157,6 +157,9 @@ pub const TABLE: &[(&str, Runner)] = &[
     }),
     (sift::SEND_BACK, |env, input| {
         sift::send_back(&env.sift(), input, deadline(sift::ACTS, sift::SEND_BACK))
+    }),
+    (sift::RECORD_PASS, |env, input| {
+        sift::record_pass(&env.sift(), input, deadline(sift::ACTS, sift::RECORD_PASS))
     }),
     (landing::OBSERVE, |env, input| landing::observe(env, input)),
     (landing::FETCH, |env, input| {

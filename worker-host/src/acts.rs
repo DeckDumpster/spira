@@ -207,21 +207,13 @@ pub fn incident_event(input: &str) -> Result<String, String> {
     sentinel::edge::incident_event(&w.kind, &w.id, &w.subject, &w.text)
 }
 
-/// The binary that hosts CHECK 8's inference leg, and the verb that selects it.
+/// The binary that hosts CHECK 8's inference leg.
 pub const REFLECT_BIN: &str = "spira-runtime";
-pub const REFLECT_VERB: &str = "reflect";
 
 pub fn reflect_argv(bin: &std::path::Path, ids: &[String]) -> Vec<String> {
-    let mut argv = vec![bin.to_string_lossy().into_owned(), REFLECT_VERB.into()];
+    let mut argv = vec![bin.to_string_lossy().into_owned(), sentinel::reflect::VERB.into()];
     argv.extend(ids.iter().cloned());
     argv
-}
-
-/// The bead ids a reflect unit was started with: each argument may carry several, space-separated.
-pub fn reflect_ids(args: impl IntoIterator<Item = String>) -> Vec<String> {
-    args.into_iter()
-        .flat_map(|a| a.split_whitespace().map(str::to_string).collect::<Vec<_>>())
-        .collect()
 }
 
 /// `sentinel-pass.reflect`: CHECK 8's inference leg as a unit (`spira-runtime reflect <ids>`),

@@ -8,6 +8,7 @@ extern crate spira_test_id;
 
 mod ci_spill;
 mod pr_track;
+mod sift_pass;
 mod sift_fetch;
 
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -25,7 +26,7 @@ use spira_runtime::{Effects, Settings};
 
 const WORKER: &str = "worker-git";
 const HOME_REPO: &str = "fixture-home";
-const TASK: &str = tasks_sentinel::gate_worker::NAME;
+const TASK: &str = worker_git::gate_worker::NAME;
 const OTHER_TASK: &str = runtime::heartbeat::CHECK;
 
 fn settings() -> Settings {
@@ -326,7 +327,7 @@ fn asked<'a>(said: &'a Said, name: &str) -> Vec<&'a (String, String, Result<Stri
 #[test]
 fn the_service_claims_a_queued_gate_job_through_the_running_program_and_fails_the_read_naming_it_when_it_is_not_running(
 ) {
-    use tasks_sentinel::gate_worker::{CLAIM, OBSERVE};
+    use worker_git::gate_worker::{CLAIM, OBSERVE};
 
     let w = world();
     let queued = w.gate("inbox");

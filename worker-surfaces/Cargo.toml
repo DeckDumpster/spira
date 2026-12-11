@@ -25,7 +25,7 @@ path = "tests/it/main.rs"
 required-features = ["integration"]
 
 [features]
-integration = ["deciders/integration", "spira-test-id/integration", "testkit/integration", "runtime/integration", "spira-config/integration", "spira-otel/integration", "mail/integration", "cockpit-ops/integration", "release/integration", "spira-sub/integration", "ports/integration", "reconciler/integration", "reconciler-engine/integration", "runtime-host/integration", "runtime-watchers/integration", "spira-store/integration", "system-paths/integration", "task-kernel/integration", "incident/integration", "duty/integration", "tasks-sentinel/integration", "spira-runtime/integration"]
+integration = ["spira-submission/integration", "deciders/integration", "spira-test-id/integration", "testkit/integration", "runtime/integration", "spira-config/integration", "spira-otel/integration", "mail/integration", "cockpit-ops/integration", "release/integration", "spira-sub/integration", "ports/integration", "reconciler/integration", "reconciler-engine/integration", "runtime-host/integration", "runtime-watchers/integration", "spira-store/integration", "system-paths/integration", "task-kernel/integration", "incident/integration", "duty/integration", "spira-runtime/integration"]
 
 [dependencies]
 cockpit-ops = { path = "../cockpit/ops" }
@@ -47,7 +47,8 @@ task-kernel = { path = "../task-kernel" }
 deciders = { path = "../deciders" }
 incident = { path = "../incident" }
 duty = { path = "../duty" }
-tasks-sentinel = { path = "../tasks-sentinel" }
+
+spira-submission = { path = "../spira-submission" }
 
 [dev-dependencies]
 spira-runtime = { path = "../spira-runtime" }

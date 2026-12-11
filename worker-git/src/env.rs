@@ -5,7 +5,7 @@ use batcher_cut::io;
 use runtime::ports::{Clock, Proc};
 use spira_store::lc_call::LcClient;
 use tasks_batcher::batcher_local::edge;
-use tasks_sentinel::gate_worker;
+use crate::gate_worker;
 
 type Pins = Box<dyn Fn(&str) -> Result<String, String> + Send + Sync>;
 type RepoRoot = Box<dyn Fn(&str) -> Result<Option<String>, String> + Send + Sync>;
@@ -171,8 +171,8 @@ impl Env {
     }
 
     /// sift's ports.
-    pub fn sift(&self) -> tasks_sentinel::sift::Ports<'_> {
-        tasks_sentinel::sift::Ports {
+    pub fn sift(&self) -> crate::sift::Ports<'_> {
+        crate::sift::Ports {
             lc_socket: &self.lc_socket,
             run_dir: &self.run_dir,
             refs: &self.refs,

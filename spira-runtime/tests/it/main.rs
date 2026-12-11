@@ -19,6 +19,7 @@ mod engine_checks;
 #[path = "../support/settings.rs"]
 mod settings;
 mod sources_tailscale;
+mod status_verbs;
 mod store_ready;
 
 const WORKER: &str = "worker-housekeeping";

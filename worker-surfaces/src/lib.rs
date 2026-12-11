@@ -15,6 +15,7 @@ pub mod incident_probe;
 pub mod mail;
 pub mod mail_wake;
 pub mod run;
+pub mod submission_provision;
 pub mod throughput;
 
 use std::io::{BufRead, Write};

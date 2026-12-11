@@ -9,8 +9,10 @@ extern crate spira_test_id;
 pub mod alerted;
 pub mod ci_spill;
 pub mod env;
+pub mod gate_worker;
 pub mod halt;
 pub mod run;
+pub mod sift;
 pub mod transitions;
 
 use std::io::{BufRead, Write};
