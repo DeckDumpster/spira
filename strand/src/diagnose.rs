@@ -76,27 +76,32 @@ fn lc(door: &Door, args: &[&str]) -> Result<String, String> {
         .map_err(|e| e.to_string())
 }
 
-fn file(door: &Door, persona: &str, title: &str, body: &str, repo: &str) -> Result<String, String> {
-    lc(
-        door,
-        &[
-            "work",
-            "-",
-            "file",
-            title,
-            "--for",
-            persona,
-            "--repo",
-            repo,
-            "--body-file",
-            "-",
-            "--stdin",
-            body,
-            "--actor",
-            ACTOR,
-        ],
-    )
-    .map(|id| id.trim().to_string())
+fn file(
+    door: &Door,
+    (persona, issue): (&str, &[&str]),
+    title: &str,
+    body: &str,
+    repo: &str,
+) -> Result<String, String> {
+    let mut argv = vec!["work", "-", "file", title, "--for", persona, "--repo", repo];
+    argv.extend(issue);
+    argv.extend(["--body-file", "-", "--stdin", body, "--actor", ACTOR]);
+    lc(door, &argv).map(|id| id.trim().to_string())
+}
+
+/// `--issue <ref>` when the bead carries a GitHub reference, else `--no-issue`.
+fn issue_flags(door: &Door, bead: &str) -> Result<Vec<String>, String> {
+    let shown = lc(door, &["content", "show", bead, "--json"])?; // BDQ_READ_CONSIDERED="the spira-lc content door, not a bd read"
+    let shown: serde_json::Value = serde_json::from_str(shown.trim())
+        .map_err(|e| format!("spira-lc content show {bead}: not JSON: {e}"))?;
+    let row = shown
+        .as_array()
+        .and_then(|rows| rows.first())
+        .unwrap_or(&shown);
+    Ok(match row.get("external_ref").and_then(|r| r.as_str()) {
+        Some(r) if r.starts_with("github:") => vec!["--issue".into(), r.into()],
+        _ => vec!["--no-issue".into()],
+    })
 }
 
 fn first_line(s: &str) -> &str {
@@ -144,8 +149,8 @@ fn start(cfg: &Config, door: &Door, run: &Path, ep: &Episode, now: u64) -> Resul
         path.display(),
         diagnosis::CASE_KIND
     );
-    let session =
-        file(door, "warden", &title, &body, &repo).inspect_err(|_| diagnosis::remove(&path))?;
+    let session = file(door, ("warden", &[]), &title, &body, &repo)
+        .inspect_err(|_| diagnosis::remove(&path))?;
     diagnosis::write_case(&path, &Case { session, ..case })
 }
 
@@ -178,7 +183,12 @@ fn execute(
     })?;
     let request = |persona: &str, title: String, body: String| {
         diagnosis::once(case, "filing", || {
-            file(door, persona, &title, &body, repo).map(drop)
+            let issue = match persona {
+                "skuld" => issue_flags(door, bead)?,
+                _ => vec![],
+            };
+            let issue: Vec<&str> = issue.iter().map(String::as_str).collect();
+            file(door, (persona, &issue), &title, &body, repo).map(drop)
         })
     };
     let said = first_line(&answer.detail);
@@ -318,6 +328,7 @@ mod tests {
 
     struct Store {
         seen: Mutex<Vec<Vec<String>>>,
+        external_ref: Mutex<Option<String>>,
     }
 
     impl Transport for Store {
@@ -326,6 +337,10 @@ mod tests {
             let out = match argv.first().map(String::as_str) {
                 Some("history") => "[]".to_string(),
                 Some("show") => r#"{"repo":"fixture-repo"}"#.to_string(),
+                Some("content") => match self.external_ref.lock().unwrap().as_deref() {
+                    Some(r) => format!(r#"[{{"id":"sp-x","external_ref":"{r}"}}]"#),
+                    None => r#"[{"id":"sp-x"}]"#.to_string(),
+                },
                 Some("work") if argv.get(2).map(String::as_str) == Some("file") => {
                     "sp-filed\n".to_string()
                 }
@@ -374,6 +389,7 @@ mod tests {
                 cfg,
                 store: Arc::new(Store {
                     seen: Mutex::new(Vec::new()),
+                    external_ref: Mutex::new(None),
                 }),
                 mail_log,
                 first: Cell::new(100),
@@ -526,6 +542,34 @@ mod tests {
         let rig = Rig::answered(Kind::Rewrite, "");
         acted_without_mail(&rig);
         assert_eq!(files_for(&rig, "skuld"), 1);
+        let filed = rig.calls();
+        let filed = filed
+            .iter()
+            .find(|c| c.contains("--for skuld"))
+            .expect("the skuld filing");
+        assert!(
+            filed.contains("--repo fixture-repo --no-issue --body-file -"),
+            "{filed}"
+        );
+    }
+
+    #[test_id(t7wq76m)]
+    #[test]
+    fn a_rewrite_request_for_an_item_with_an_issue_states_that_issue() {
+        let rig = Rig::new();
+        *rig.store.external_ref.lock().unwrap() = Some("github:o/r#7".into());
+        rig.pass();
+        rig.answer(Kind::Rewrite, "");
+        rig.pass();
+        let filed = rig.calls();
+        let filed = filed
+            .iter()
+            .find(|c| c.contains("--for skuld"))
+            .expect("the skuld filing");
+        assert!(
+            filed.contains("--repo fixture-repo --issue github:o/r#7 --body-file -"),
+            "{filed}"
+        );
     }
 
     #[test_id(tn8hc4e)]

@@ -274,6 +274,15 @@ fn settle(d: &Deps, ctx: &Ctx, p: &Pending, asked: &BTreeSet<String>) -> (Verdic
     if let Some(ask) = p.ask_id.as_deref().filter(|a| !a.is_empty()) {
         return follow_ask(d, ctx, p, ask);
     }
+    if p.outcome_state != "LANDED" && filed_through_bead(d, ctx, id) {
+        return (
+            Verdict::Done,
+            vec![format!(
+                "gh-closeout {id}: filed through bead, so its settlement says nothing on {}",
+                p.external_ref
+            )],
+        );
+    }
     if p.outcome_state == "LANDED" {
         let sha = match d.lc.bead(id) {
             Ok(b) => b
@@ -310,6 +319,30 @@ fn settle(d: &Deps, ctx: &Ctx, p: &Pending, asked: &BTreeSet<String>) -> (Verdic
         }
         Ok(Trail::Broken(_)) => settle_broken(d, ctx, id, &p.external_ref, asked),
     }
+}
+
+/// Whether `id` is a Skuld-labelled request filed through `bead file --for skuld`, by the fact
+/// recorded on it at filing. Its settlement never reaches the issue: only its items speak for it.
+/// A row that cannot be read is not such a request: the settlement reads the same row itself.
+fn filed_through_bead(d: &Deps, ctx: &Ctx, id: &str) -> bool {
+    let Some(shown) = d.bd.show_json(id) else {
+        return false;
+    };
+    let Some(row) = show_row(&shown) else {
+        return false;
+    };
+    let skuld = row
+        .get("labels")
+        .and_then(|l| l.as_array())
+        .is_some_and(|l| {
+            l.iter()
+                .any(|l| l.as_str() == Some(ctx.skuld_label.as_str()))
+        });
+    skuld
+        && row
+            .get("metadata")
+            .and_then(|m| m.get(bead::FILED_THROUGH_BEAD_KEY))
+            .is_some_and(|v| v.as_str() == Some("true"))
 }
 
 fn close_landed(d: &Deps, ctx: &Ctx, id: &str, sha: &str) -> (Verdict, Vec<String>) {
@@ -1493,6 +1526,131 @@ mod tests {
         let w = drafted_world();
         w.bead("sp-a", SHARED, "DROPPED", "unwanted", "", close_reason);
         w
+    }
+
+    const REQUEST_REF: &str = "github:o/r#7";
+
+    /// A Skuld-labelled request on `REQUEST_REF`, settled as `state`, with a pending row; when
+    /// `through_bead` it carries the record `bead file --for skuld` leaves at filing.
+    fn request_world(
+        through_bead: bool,
+        state: &str,
+        reason: &str,
+        close_reason: &str,
+        item_working: bool,
+    ) -> World {
+        let w = World::default();
+        w.bead("sp-req", REQUEST_REF, state, reason, "", close_reason);
+        w.show.borrow_mut().insert(
+            "sp-req".into(),
+            serde_json::json!({
+                "external_ref": REQUEST_REF,
+                "close_reason": close_reason,
+                "labels": ["scribe", "repo:fixture"],
+                "metadata": if through_bead {
+                    serde_json::json!({ bead::FILED_THROUGH_BEAD_KEY: "true" })
+                } else {
+                    serde_json::json!({})
+                },
+            }),
+        );
+        if state == "SUPERSEDED" {
+            w.bead("sp-new", "", "DONE", "", "", "");
+        }
+        if item_working {
+            w.bead("sp-item", REQUEST_REF, "WORKING", "", "", "");
+        }
+        w
+    }
+
+    #[test_id(tw9m4lc)]
+    #[test]
+    fn a_request_filed_through_bead_settles_silently_and_the_intakes_own_request_closes_out_as_before(
+    ) {
+        let cases = [
+            ("SUPERSEDED", "sp-new", "", false),
+            (
+                "DROPPED",
+                "unwanted",
+                "moot: the importer was removed",
+                false,
+            ),
+            ("DROPPED", "unwanted", "won't-fix by operator", false),
+            (
+                "DROPPED",
+                "unwanted",
+                "moot: the importer was removed",
+                true,
+            ),
+        ];
+        for (n, (state, reason, close_reason, item)) in cases.into_iter().enumerate() {
+            let tmp = testkit::TempDir::new("gh-intake-settle-request");
+            let (w, gh, mail) = (
+                request_world(true, state, reason, close_reason, item),
+                FakeGh::default(),
+                FakeMail::default(),
+            );
+            drain_over(&w, &gh, &mail, tmp.path());
+            assert!(bodies(&gh).is_empty(), "{n}: {:?}", bodies(&gh));
+            assert!(gh.closes.borrow().is_empty(), "{n}");
+            assert!(mail.sent.borrow().is_empty(), "{n}");
+            assert!(w.rows.borrow().is_empty(), "{n}: the row is removed");
+
+            let tmp = testkit::TempDir::new("gh-intake-settle-intake-request");
+            let (w, gh, mail) = (
+                request_world(false, state, reason, close_reason, item),
+                FakeGh::default(),
+                FakeMail::default(),
+            );
+            drain_over(&w, &gh, &mail, tmp.path());
+            let said = bodies(&gh).join("\n");
+            match n {
+                0 => assert!(!mail.sent.borrow().is_empty(), "asked: {said}"),
+                1 => {
+                    assert!(said.contains("No longer applicable"), "{said}");
+                    assert_eq!(gh.closes.borrow().len(), 1);
+                }
+                2 => {
+                    assert!(said.contains("Will not be fixed"), "{said}");
+                    assert!(gh.closes.borrow().is_empty());
+                }
+                _ => assert!(
+                    said.contains("1 of 2 items settled; this issue closes when the rest settle."),
+                    "{said}"
+                ),
+            }
+        }
+    }
+
+    #[test_id(tpni4eb)]
+    #[test]
+    fn a_bead_without_the_skuld_label_or_with_an_unreadable_row_settles_as_it_always_did() {
+        let tmp = testkit::TempDir::new("gh-intake-settle-unmarked");
+        let (w, gh, mail) = (
+            request_world(true, "DROPPED", "unwanted", "moot: gone", false),
+            FakeGh::default(),
+            FakeMail::default(),
+        );
+        w.show.borrow_mut().get_mut("sp-req").unwrap()["labels"] =
+            serde_json::json!(["repo:fixture"]);
+        drain_over(&w, &gh, &mail, tmp.path());
+        assert!(
+            bodies(&gh).join("").contains("No longer applicable"),
+            "{:?}",
+            bodies(&gh)
+        );
+        let tmp = testkit::TempDir::new("gh-intake-settle-unreadable");
+        let (w, gh, mail) = (
+            request_world(true, "DROPPED", "unwanted", "moot: gone", false),
+            FakeGh::default(),
+            FakeMail::default(),
+        );
+        w.show.borrow_mut().remove("sp-req");
+        drain_over(&w, &gh, &mail, tmp.path());
+        assert!(
+            !w.rows.borrow().is_empty(),
+            "the unreadable row is retried, not dropped silently"
+        );
     }
 
     #[test_id(tn3ckel)]
