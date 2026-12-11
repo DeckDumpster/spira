@@ -20,7 +20,7 @@ use runtime_host::StoreViews;
 use spira_otel::logs::LogSink;
 use spira_otel::metrics::MetricsSink;
 
-use crate::groups::COMPOSITION;
+use crate::tasks::COMPOSITION;
 use crate::{Effects, Settings};
 
 /// What the composition reaches outside `Settings`: the broker, mail, the unit backend, the log
@@ -198,7 +198,7 @@ mod tests {
         EngineEdges, Startup, StoreReady, JOURNAL_BOOT_BOUND, JOURNAL_CALL, START_BOUND,
     };
 
-    use crate::groups::COMPOSITION;
+    use crate::tasks::COMPOSITION;
     use crate::Settings;
 
     /// A store on a virtual clock: it refuses every read until `up_at`, each read then takes

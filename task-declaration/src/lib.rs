@@ -20,7 +20,7 @@ pub const FILE: &str = "task.toml";
 pub const ROW_FILE: &str = "row.toml";
 
 /// The directory whose subdirectories each hold one decider: its declaration, code, tests and
-/// description. A declaration that names no group is a decider and lives there.
+/// description. A task is a decider, and a declaration lives only there.
 pub const DECIDERS_DIR: &str = "deciders";
 
 mod compose;
@@ -144,19 +144,13 @@ struct RowDeclaration {
     pools: BTreeMap<String, Pool>,
 }
 
-/// One task's declaration. A task not yet on the decider contract declares its name and default
-/// mode and the group that holds its row; a decider also declares what wakes it, what it reads,
-/// the effects it may request and the config keys it reads.
+/// One decider's declaration: its name and default mode, what wakes it, what it reads, the effects
+/// it may request and the config keys it reads.
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Declaration {
     pub name: String,
     pub mode: Mode,
-    /// What holds the task's row: a group type, as `crate_name::Type`, or the task's own module,
-    /// as `crate_name::module`, which also holds its effect classes and is declared from this file;
-    /// none for a decider.
-    #[serde(default)]
-    pub group: Option<String>,
     #[serde(default)]
     pub wakes: Vec<String>,
     #[serde(default)]
@@ -193,11 +187,6 @@ pub fn parse(text: &str) -> Result<Declaration, String> {
     if d.name.trim().is_empty() || d.name.contains(|c: char| c.is_whitespace() || c == '=') {
         return Err(format!("task name {:?} is not a name", d.name));
     }
-    if let Some(g) = &d.group {
-        if g.split("::").count() != 2 || g.split("::").any(str::is_empty) {
-            return Err(format!("group {g:?} is not crate_name::Type"));
-        }
-    }
     if let Some(stray) = d.signal.iter().find(|s| !d.effects.contains(s)) {
         return Err(format!(
             "{}: signal effect {stray:?} is not among its effects",
@@ -213,12 +202,6 @@ pub fn parse_row(d: &mut Declaration, text: &str) -> Result<(), String> {
         .parse::<toml::Table>()
         .and_then(toml::Table::try_into)
         .map_err(|e| e.to_string())?;
-    if !d.is_decider() {
-        return Err(format!(
-            "{} names a group, and only a decider declares a row",
-            d.name
-        ));
-    }
     for (what, value) in [("stream", &row.stream), ("tick", &row.tick)] {
         if let Some(v) = value {
             if v.trim().is_empty() || v.contains(char::is_whitespace) {
@@ -255,102 +238,69 @@ impl Declaration {
             .unwrap_or_else(|| format!("watch.{}", self.name))
     }
 
-    /// The crate and module of a task whose `group` is its own module, named in lower case
-    /// where a group type is capitalised.
-    pub fn row_parts(&self) -> Option<(&str, &str)> {
-        self.group
-            .as_deref()
-            .and_then(|g| g.split_once("::"))
-            .filter(|(_, m)| m.starts_with(|c: char| c.is_ascii_lowercase()))
-    }
-
-    /// The group type that holds this task's row with others, as `crate_name::Type`.
-    pub fn group_type(&self) -> Option<&str> {
-        self.group.as_deref().filter(|_| self.row_parts().is_none())
-    }
-
-    /// Whether it declares a decider, whose row the build composes from this declaration.
-    pub fn is_decider(&self) -> bool {
-        self.group.is_none()
-    }
-
     /// The directory of the decider this declares, named for the module its code is.
     pub fn directory(&self) -> Option<&str> {
         self.path.parent()?.file_name()?.to_str()
     }
 }
 
-/// Writes `$OUT_DIR/task_modules.rs` for the crate a build script runs in: a `pub mod` line for each task
-/// under the crate whose `group` is a module of the crate, so no source file lists a task's module. A
-/// module with a directory is read from `<module>/mod.rs`, because the file is included from
-/// the output directory and a child module is found beside it.
-pub fn write_modules() {
-    let dir = PathBuf::from(std::env::var("CARGO_MANIFEST_DIR").expect("CARGO_MANIFEST_DIR"));
-    let krate = std::env::var("CARGO_PKG_NAME")
-        .expect("CARGO_PKG_NAME")
-        .replace('-', "_");
-    for entry in fs::read_dir(&dir).expect("the crate directory").flatten() {
-        println!("cargo:rerun-if-changed={}", entry.path().display());
-    }
-    let text =
-        group_modules_source(&dir, &krate).unwrap_or_else(|e| panic!("task declarations: {e}"));
-    let out = PathBuf::from(std::env::var("OUT_DIR").expect("OUT_DIR")).join("task_modules.rs");
-    fs::write(out, text).expect("the module list");
-    let rows = group_rows_source(&dir, &krate).unwrap_or_else(|e| panic!("task declarations: {e}"));
-    let out = PathBuf::from(std::env::var("OUT_DIR").expect("OUT_DIR")).join("task_rows.rs");
-    fs::write(out, rows).expect("the row list");
-}
-
-/// A constant listing the row of every task of `krate`, for a test of the crate that drives
-/// all its rows: the rows are those of the types `Pins` and `Nowhere` in scope where the file is
-/// included, so no test names a task.
-pub fn group_rows_source(dir: &Path, krate: &str) -> Result<String, String> {
-    let mut out = String::from("pub(crate) const ALL: &[task_kernel::Task<Pins, Nowhere>] = &[\n");
-    for d in scan(dir)? {
-        if let Some((c, module)) = d.row_parts() {
-            if c == krate {
-                out.push_str(&format!(
-                    "    crate::{module}::Row::<Pins, Nowhere>::TASK,\n"
-                ));
-            }
-        }
-    }
-    out.push_str("];\n");
-    Ok(out)
-}
-
-/// The `pub mod` lines for the tasks under `dir` whose `group` is a module of `krate`.
-pub fn group_modules_source(dir: &Path, krate: &str) -> Result<String, String> {
-    let mut out = String::new();
-    for d in scan(dir)? {
-        let Some((c, module)) = d.row_parts() else {
-            continue;
-        };
-        if c != krate {
-            continue;
-        }
-        let src = dir.join("src");
-        let nested = src.join(module).join("mod.rs");
-        let file = if nested.is_file() {
-            nested
-        } else {
-            src.join(format!("{module}.rs"))
-        };
-        if !file.is_file() {
-            return Err(format!(
-                "task {} names module {module}, and {} is not a file",
-                d.name,
-                file.display()
-            ));
-        }
-        out.push_str(&format!("#[path = {:?}]\npub mod {module};\n", file));
-    }
-    Ok(out)
-}
-
 /// Whether a directory called `name` can hold declarations: not `target`, and not a hidden one.
 pub fn is_scanned(name: &str) -> bool {
     name != "target" && !name.starts_with('.')
+}
+
+/// Every declaration under the workspace `root`. One in any place but a directory directly under
+/// `deciders/` is refused naming the file.
+pub fn scan_workspace(root: &Path) -> Result<Vec<Declaration>, String> {
+    let found = scan(root)?;
+    let decider_dir = Path::new(DECIDERS_DIR);
+    if let Some(d) = found
+        .iter()
+        .find(|d| d.path.parent().and_then(Path::parent) != Some(decider_dir))
+    {
+        return Err(format!(
+            "{}: a task is a decider and its declaration lives in a directory under {DECIDERS_DIR}/",
+            d.path.display()
+        ));
+    }
+    Ok(found)
+}
+
+/// The name each `task.toml` under `root` declares, whatever else it says: a release reads the
+/// tasks of a tree it did not build, which may declare more than this reader knows.
+pub fn declared_names(root: &Path) -> Result<Vec<String>, String> {
+    fn walk(dir: &Path, names: &mut Vec<String>) -> Result<(), String> {
+        let entries =
+            fs::read_dir(dir).map_err(|e| format!("cannot read {}: {e}", dir.display()))?;
+        for e in entries.flatten() {
+            let path = e.path();
+            let name = e.file_name();
+            let name = name.to_string_lossy();
+            let kind = e
+                .file_type()
+                .map_err(|e| format!("cannot stat {}: {e}", path.display()))?;
+            if kind.is_dir() && is_scanned(&name) {
+                walk(&path, names)?;
+            } else if kind.is_file() && name == FILE {
+                let text = fs::read_to_string(&path)
+                    .map_err(|e| format!("cannot read {}: {e}", path.display()))?;
+                let table = text
+                    .parse::<toml::Table>()
+                    .map_err(|e| format!("{}: {e}", path.display()))?;
+                let named = table.get("name").and_then(toml::Value::as_str);
+                names.push(
+                    named
+                        .ok_or_else(|| format!("{}: declares no name", path.display()))?
+                        .to_string(),
+                );
+            }
+        }
+        Ok(())
+    }
+    let mut names = Vec::new();
+    walk(root, &mut names)?;
+    names.sort();
+    Ok(names)
 }
 
 /// Every declaration under `root`, by name. A directory `is_scanned` refuses holds none. A name declared twice, or a file that does not parse, is refused naming
@@ -361,7 +311,7 @@ pub fn scan(root: &Path) -> Result<Vec<Declaration>, String> {
     let found: Vec<Declaration> = found.into_values().collect();
     let mut requests = BTreeMap::<&str, &Declaration>::new();
     let mut streams = BTreeMap::<String, &Declaration>::new();
-    for d in found.iter().filter(|d| d.is_decider()) {
+    for d in &found {
         for request in d.pools.keys() {
             if let Some(first) = requests.insert(request, d) {
                 return Err(format!(
@@ -466,7 +416,7 @@ mod tests {
         write(
             &root,
             "b/deep/two/task.toml",
-            "name = \"two\"\nmode = \"observe\"\ngroup = \"c::G\"\n",
+            "name = \"two\"\nmode = \"observe\"\n",
         );
         write(
             &root,
@@ -512,91 +462,72 @@ mod tests {
         assert!(parse("name = \"t\"\n").is_err());
         assert!(parse("name = \"t\"\nmode = \"act\"\nmodde = 1\n").is_err());
         assert!(parse("name = \"t\"\nmode = \"loud\"\n").is_err());
-        assert!(parse("name = \"t\"\nmode = \"act\"\ngroup = \"nocrate\"\n").is_err());
     }
 
-    #[test_id(t0d80sb)]
+    #[test_id(tg6mezo)]
     #[test]
-    fn a_group_in_lower_case_is_the_tasks_own_module_and_a_capitalised_one_a_group_type() {
-        let own = parse("name = \"t\"\nmode = \"act\"\ngroup = \"c::m\"\n").unwrap();
-        assert_eq!(own.row_parts(), Some(("c", "m")));
-        assert_eq!(own.group_type(), None);
-        assert!(!own.is_decider());
-        let held = parse("name = \"t\"\nmode = \"act\"\ngroup = \"c::G\"\n").unwrap();
-        assert_eq!(held.row_parts(), None);
-        assert_eq!(held.group_type(), Some("c::G"));
+    fn a_declaration_naming_a_group_is_refused_naming_the_file() {
+        let dir = TempDir::new("task-declaration-group");
+        let root = dir.path().to_path_buf();
+        for group in ["c::G", "c::m", "nocrate"] {
+            write(
+                &root,
+                "deciders/held/task.toml",
+                &format!("name = \"held\"\nmode = \"act\"\ngroup = \"{group}\"\n"),
+            );
+            let err = scan_workspace(&root).unwrap_err();
+            assert!(
+                err.starts_with("deciders/held/task.toml:") && err.contains("group"),
+                "{err}"
+            );
+        }
     }
 
-    #[test_id(tktwjgk)]
+    #[test_id(tx4c569)]
     #[test]
-    fn the_module_list_has_a_line_for_each_task_of_the_crate_and_follows_a_module_directory() {
-        let dir = TempDir::new("task-declaration-modules");
+    fn a_declaration_outside_a_directory_under_deciders_is_refused_naming_the_file() {
+        let dir = TempDir::new("task-declaration-placed");
+        let root = dir.path().to_path_buf();
+        write(
+            &root,
+            "deciders/idle/task.toml",
+            "name = \"idle.one\"\nmode = \"act\"\n",
+        );
+        let found = scan_workspace(&root).unwrap();
+        let named: Vec<_> = found
+            .iter()
+            .map(|d| (d.name.as_str(), d.directory().unwrap()))
+            .collect();
+        assert_eq!(named, [("idle.one", "idle")]);
+        for rel in [
+            "tasks/other/task.toml",
+            "deciders/task.toml",
+            "deciders/a/b/task.toml",
+        ] {
+            write(&root, rel, "name = \"other\"\nmode = \"act\"\n");
+            let err = scan_workspace(&root).unwrap_err();
+            assert!(err.starts_with(&format!("{rel}:")), "{rel}: {err}");
+            fs::remove_file(root.join(rel)).unwrap();
+        }
+    }
+
+    #[test_id(tt94c8t)]
+    #[test]
+    fn the_names_a_tree_declares_are_read_whatever_else_its_declarations_say() {
+        let dir = TempDir::new("task-declaration-names");
         let root = dir.path().to_path_buf();
         write(
             &root,
             "tasks/a/task.toml",
-            "name = \"a\"\nmode = \"act\"\ngroup = \"mine::one\"\n",
+            "name = \"a\"\nmode = \"act\"\ngroup = \"c::G\"\n",
         );
         write(
             &root,
-            "tasks/b/task.toml",
-            "name = \"b\"\nmode = \"act\"\ngroup = \"mine::two\"\n",
+            "deciders/b/task.toml",
+            "name = \"b\"\nmode = \"act\"\n",
         );
-        write(
-            &root,
-            "tasks/c/task.toml",
-            "name = \"c\"\nmode = \"act\"\ngroup = \"other::three\"\n",
-        );
-        write(&root, "src/one.rs", "");
-        write(&root, "src/two/mod.rs", "");
-        let text = group_modules_source(&root, "mine").unwrap();
-        assert!(
-            text.contains("pub mod one;") && text.contains("pub mod two;"),
-            "{text}"
-        );
-        assert!(
-            text.contains("two/mod.rs") && !text.contains("three"),
-            "{text}"
-        );
-        let rows = group_rows_source(&root, "mine").unwrap();
-        assert!(
-            rows.contains("crate::one::Row::<Pins, Nowhere>::TASK")
-                && rows.contains("crate::two::Row::<Pins, Nowhere>::TASK")
-                && !rows.contains("three"),
-            "{rows}"
-        );
-        write(
-            &root,
-            "tasks/d/task.toml",
-            "name = \"d\"\nmode = \"act\"\ngroup = \"mine::gone\"\n",
-        );
-        assert!(group_modules_source(&root, "mine")
-            .unwrap_err()
-            .contains("gone"));
-    }
-
-    #[test_id(t0ob78t)]
-    #[test]
-    fn a_declaration_with_no_group_is_a_decider_and_is_named_for_its_directory() {
-        let dir = TempDir::new("task-declaration-decider");
-        let root = dir.path().to_path_buf();
-        write(
-            &root,
-            "idle/task.toml",
-            "name = \"idle.one\"\nmode = \"act\"\n",
-        );
-        write(
-            &root,
-            "held/task.toml",
-            "name = \"held\"\nmode = \"act\"\ngroup = \"c::G\"\n",
-        );
-        let found = scan(&root).unwrap();
-        let deciders: Vec<_> = found
-            .iter()
-            .filter(|d| d.is_decider())
-            .map(|d| (d.name.as_str(), d.directory().unwrap()))
-            .collect();
-        assert_eq!(deciders, [("idle.one", "idle")]);
+        write(&root, "target/c/task.toml", "name = \"c\"\n");
+        assert_eq!(declared_names(&root).unwrap(), ["a", "b"]);
     }
 
     fn decider_dir(root: &Path, name: &str, row: &str) {
@@ -676,17 +607,7 @@ mod tests {
             let err = scan(&root).unwrap_err();
             assert!(err.starts_with("deciders/one/row.toml:"), "{row}: {err}");
         }
-        write(
-            &root,
-            "deciders/held/task.toml",
-            "name = \"held\"\nmode = \"act\"\ngroup = \"c::G\"\n",
-        );
-        write(&root, "deciders/held/row.toml", "stream = \"x\"\n");
         fs::remove_dir_all(root.join("deciders/one")).unwrap();
-        assert!(scan(&root)
-            .unwrap_err()
-            .starts_with("deciders/held/row.toml:"));
-        fs::remove_dir_all(root.join("deciders/held")).unwrap();
         write(&root, "deciders/orphan/row.toml", "stream = \"x\"\n");
         assert!(scan(&root)
             .unwrap_err()

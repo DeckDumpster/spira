@@ -1,5 +1,5 @@
 //! A config change reaching the running scheduler. `spira-config set` names the key; the scheduler
-//! reads it again and rebuilds the tasks that pin it, between turns and never while a group's hold
+//! reads it again and rebuilds the tasks that pin it, between turns and never while a decider's hold
 //! names the key, or one of those tasks has an effect in flight. Keys stay pinned in between: a
 //! task sees one value for the whole of a tick.
 
@@ -357,7 +357,7 @@ mod tests {
     }];
 
     static COMPOSITION: Composition<Pins, ()> = Composition {
-        groups: &[TASKS],
+        rows: TASKS,
         shared: &[],
         signal_effects: &[],
         classes: &[],

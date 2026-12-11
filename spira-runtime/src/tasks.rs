@@ -1,5 +1,5 @@
-//! The task groups the service composes. The rows themselves are declared by the groups; what the
-//! host does with them is `runtime_host::Composition`.
+//! The deciders the service composes. The rows are composed by the build from their directories;
+//! what the host does with them is `runtime_host::Composition`.
 
 use std::sync::OnceLock;
 
@@ -32,7 +32,7 @@ static SHARED: &[(&str, crate::effects::Runner)] = &[
 /// world still reaches the Concierge.
 const SIGNAL_EFFECTS: &[&str] = &[WATCH_PUBLISH];
 
-/// The class of the effects no single group owns.
+/// The class of the effects no single row owns.
 const SHARED_CLASSES: &[(&str, runtime::pools::EffectClass)] = &[
     (WATCH_PUBLISH, runtime::pools::EffectClass::Host),
     (STORE_CALL, runtime::pools::EffectClass::Store),
@@ -48,12 +48,12 @@ const SHARED_CLASSES: &[(&str, runtime::pools::EffectClass)] = &[
     (units::UNIT_STOP, runtime::pools::EffectClass::Unit),
 ];
 
-/// The groups and what the host cannot read from their rows.
+/// The rows and what the host cannot read from them.
 pub static COMPOSITION: Composition<Settings, Effects> = Composition {
-    groups: GROUPS,
+    rows: DeciderRows::<Settings, Effects>::TASKS,
     shared: SHARED,
     signal_effects: SIGNAL_EFFECTS,
-    classes: GROUP_CLASSES,
+    classes: DECIDER_CLASSES,
     shared_classes: SHARED_CLASSES,
     declared: DECLARED,
     extra_forge_kinds: |_| Default::default(),
@@ -74,7 +74,7 @@ fn repin_hold(engine: &runtime::Engine, key: &str) -> Option<&'static str> {
         .then_some("the batcher to finish the round it is driving")
 }
 
-/// Every row of every composed group.
+/// Every row.
 pub fn all() -> impl Iterator<Item = &'static Task> {
     COMPOSITION.all()
 }
@@ -98,11 +98,8 @@ mod tests {
     fn a_request_a_decider_pools_is_classed_by_no_one_else_and_a_second_statement_is_found() {
         let pooled = [("x.fetch", runtime::pools::EffectClass::Store)];
         assert_eq!(classed_in(&[&pooled, &pooled], "x.fetch"), 2);
-        let tables: Vec<&[(&str, runtime::pools::EffectClass)]> = GROUP_CLASSES
-            .iter()
-            .copied()
-            .chain([SHARED_CLASSES])
-            .collect();
+        let tables: Vec<&[(&str, runtime::pools::EffectClass)]> =
+            vec![DECIDER_CLASSES, SHARED_CLASSES];
         for (request, _) in DECIDER_CLASSES {
             assert_eq!(classed_in(&tables, request), 1, "{request}");
         }

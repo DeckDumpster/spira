@@ -71,7 +71,7 @@ fn run(check_only: bool) -> Result<(), Stamped> {
             &spira_config::process::cfg(deciders::lc_ship::URL_KEY)?,
             |k| std::env::var(k).ok(),
         )?;
-        let refused: Vec<String> = spira_runtime::groups::all()
+        let refused: Vec<String> = spira_runtime::tasks::all()
             .filter_map(|t| {
                 (t.build)(&settings)
                     .refused
@@ -192,7 +192,7 @@ async fn serve(
     }
     let _sources = sources.start(tx.clone());
     let repin = Arc::new(runtime_host::repin::Repin::new(
-        &spira_runtime::groups::COMPOSITION,
+        &spira_runtime::tasks::COMPOSITION,
         settings.clone(),
         Arc::new(|keys: &[String]| spira_config::process::fresh(keys)),
         Arc::new(|k: &str| spira_config::process::cfg(k)),

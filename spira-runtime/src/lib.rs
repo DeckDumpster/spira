@@ -1,4 +1,4 @@
-//! The wiring crate: it composes the task groups, binds what each needs of its host to the
+//! The wiring crate: it composes the deciders, binds what each needs of its host to the
 //! host's machinery (`runtime_host`), and holds the service's `main`. No task logic lives here.
 
 #[cfg(test)]
@@ -7,24 +7,25 @@ extern crate spira_test_id;
 
 pub mod compose;
 pub mod effects;
+mod engine_checks;
 #[cfg(test)]
 mod fixture;
 #[cfg(test)]
 mod fixture_deciders;
 mod funnel;
-pub mod groups;
-pub mod hosts;
+mod resident_publishers;
 pub mod settings;
 pub mod ship_credentials;
 pub mod status_verbs;
+pub mod tasks;
 pub mod waits;
 
 pub use effects::{Effects, Runner};
 pub use settings::Settings;
 
-use groups::COMPOSITION;
+use tasks::COMPOSITION;
 
-/// Every task of the composed groups, in boot order, in its effective mode.
+/// Every task, in boot order, in its effective mode.
 pub fn registrations(s: &Settings) -> Vec<runtime::Registration> {
     COMPOSITION.registrations(s)
 }
@@ -87,7 +88,7 @@ mod tests {
     fn with_no_overrides_every_declared_task_runs_in_its_declared_mode() {
         let settings = with_overrides("").expect("an empty override list starts");
         let got = modes(&settings);
-        let declared: std::collections::BTreeMap<String, runtime::Mode> = crate::groups::DECLARED
+        let declared: std::collections::BTreeMap<String, runtime::Mode> = crate::tasks::DECLARED
             .iter()
             .map(|d| (d.name.to_string(), d.mode))
             .collect();
@@ -102,7 +103,7 @@ mod tests {
         let got = modes(&settings);
         assert_eq!(got["hel.sweep"], runtime::Mode::Observe);
         for (name, mode) in got.iter().filter(|(n, _)| *n != "hel.sweep") {
-            let declared = crate::groups::DECLARED
+            let declared = crate::tasks::DECLARED
                 .iter()
                 .find(|d| d.name == name)
                 .expect("declared")
@@ -124,7 +125,7 @@ mod tests {
         let settings = with_overrides("hel.sweep=observe").expect("settings");
         let report = crate::check_report(&settings);
         let lines: Vec<&str> = report.lines().collect();
-        assert_eq!(lines.len(), crate::groups::DECLARED.len() + 1);
+        assert_eq!(lines.len(), crate::tasks::DECLARED.len() + 1);
         assert!(lines.contains(&"hel.sweep=observe"), "{report}");
         assert!(lines.contains(&"asks=act"), "{report}");
         assert!(lines.last().unwrap().starts_with("ok "), "{report}");

@@ -1,12 +1,12 @@
-//! What the service's tasks run their effects on: the environment each group's `Host` is
-//! implemented over (in `hosts/`), and the engine's effect runner over the composed routes.
+//! What the service's tasks run their effects on: the environment they share, and the engine's
+//! effect runner over the composed routes.
 
 use std::sync::{Arc, OnceLock};
 
 use runtime::host::EffectRunner;
 use runtime::EffectSpec;
 
-use crate::groups::COMPOSITION;
+use crate::tasks::COMPOSITION;
 
 /// Runs the effects the service's workflows ask for. HTTP goes to the heartbeat URL and the forge; the watchers read files and the lifecycle socket, a decider's read of the outside goes to the source program its declaration names, and the operator's mail is delivered in-process.
 #[derive(Default)]
@@ -39,6 +39,19 @@ pub struct Effects {
     pub issues: OnceLock<Option<runtime_host::resident_topics::ResidentTopics>>,
     /// The source programs the scheduler hosts, which a message to one is sent to.
     pub programs: Option<Arc<dyn runtime::programs::Programs>>,
+}
+
+impl Effects {
+    /// Tells the cockpit's probes that the effect `spec` moved a unit:
+    /// a unit verb by the unit it was handed, any other effect of the unit class by its class.
+    pub(crate) fn unit_moved(&self, spec: &EffectSpec) {
+        use cockpit_collect::probes::inputs;
+        if runtime::units::EFFECTS.contains(&spec.name.as_str()) {
+            inputs::unit_effect(&spec.name);
+        } else if self.class(spec) == runtime::pools::EffectClass::Unit {
+            inputs::units_moved();
+        }
+    }
 }
 
 impl EffectRunner for Effects {
@@ -179,7 +192,7 @@ mod tests {
         let stop = EffectSpec::keyed(runtime::units::UNIT_STOP, "k", r#"{"name":"x"}"#, 1_000);
         e.run("k", &stop).unwrap();
         assert!(units_count() > before);
-        let start = crate::groups::all()
+        let start = crate::tasks::all()
             .flat_map(|t| t.effects.iter().copied())
             .find(|n| {
                 !runtime::units::EFFECTS.contains(n)

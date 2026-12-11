@@ -17,7 +17,7 @@ use runtime::units::ScriptedUnits;
 use runtime::EffectSpec;
 use runtime_host::facts::{StoreFacts, FETCH_BOUND, STORE_CALL};
 use runtime_watchers::checks::wake_audit;
-use spira_runtime::{groups, Effects};
+use spira_runtime::{tasks, Effects};
 use spira_store::lc_call::LcClient;
 use testkit::lc_store::LcStore;
 
@@ -337,7 +337,7 @@ impl FactSource for Recording {
 /// the task's; a hosted program's reads carry no task.
 fn runs_on_the_store(effects: &Effects, effect: &str) -> bool {
     effects.class(&EffectSpec::keyed(effect, "", "", 0)) == EffectClass::Store
-        && groups::COMPOSITION.routes().contains_key(effect)
+        && tasks::COMPOSITION.routes().contains_key(effect)
 }
 
 /// Waits until the in-process view holds every section the store holds, woken by the view's
@@ -479,14 +479,14 @@ fn every_store_read_a_task_declares_falls_under_a_prefix_its_row_declares() {
                 std::time::Duration::from_secs(3600),
                 Arc::new(std::time::Instant::now),
             )
-            .with_prefixes(&groups::COMPOSITION.watched_prefixes(&settings)),
+            .with_prefixes(&tasks::COMPOSITION.watched_prefixes(&settings)),
         )
         .expect("the store views install"),
     );
     let carried = Arc::new(Mutex::new(BTreeMap::new()));
     let mut covered = vec![];
     let mut made = BTreeMap::new();
-    for row in groups::all() {
+    for row in tasks::all() {
         if matches!(row.reads, task_kernel::Reads::Undeclarable(_)) {
             continue;
         }
@@ -601,7 +601,7 @@ fn every_store_read_a_task_declares_falls_under_a_prefix_its_row_declares() {
         "the store recorded each seeded kind as read, or its rows were not joined: {read:?}"
     );
     let declared = |task: &str| {
-        groups::all()
+        tasks::all()
             .find(|t| t.name == task)
             .filter(|t| !matches!(t.reads, task_kernel::Reads::Undeclarable(_)))
             .map(|t| t.reads.declared())
@@ -618,7 +618,7 @@ fn every_store_read_a_task_declares_falls_under_a_prefix_its_row_declares() {
 #[test]
 fn publish_wakes_on_batches_lifecycle_planning_and_readiness_and_looks_at_deliveries() {
     let _env = testkit::env_read();
-    let row = groups::all()
+    let row = tasks::all()
         .find(|t| t.name == "publish")
         .expect("publish is a row");
     assert_eq!(
