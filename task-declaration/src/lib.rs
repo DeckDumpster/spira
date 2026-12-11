@@ -530,6 +530,34 @@ mod tests {
         assert_eq!(declared_names(&root).unwrap(), ["a", "b"]);
     }
 
+    #[test_id(tnazi9g)]
+    #[test]
+    fn a_declaration_under_a_hidden_or_target_directory_is_no_declaration_to_place() {
+        let dir = TempDir::new("task-declaration-hidden");
+        let root = dir.path().to_path_buf();
+        write(
+            &root,
+            "deciders/idle/task.toml",
+            "name = \"idle\"\nmode = \"act\"\n",
+        );
+        write(
+            &root,
+            "tests/.fixtures/x/task.toml",
+            "name = \"fixed\"\nmode = \"act\"\n",
+        );
+        write(
+            &root,
+            "target/x/task.toml",
+            "name = \"built\"\nmode = \"act\"\n",
+        );
+        let names: Vec<_> = scan_workspace(&root)
+            .unwrap()
+            .into_iter()
+            .map(|d| d.name)
+            .collect();
+        assert_eq!(names, ["idle"]);
+    }
+
     fn decider_dir(root: &Path, name: &str, row: &str) {
         write(
             root,
