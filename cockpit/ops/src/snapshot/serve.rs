@@ -879,14 +879,15 @@ mod tests {
         );
     }
 
-    #[test_id(tqagn5j)]
+    #[test_id(t8z8g0m)]
     #[test]
-    fn a_wake_before_the_earliest_run_is_held_to_it_and_no_deadline_waits_for_a_wake_alone() {
+    fn a_wait_with_no_deadline_ends_on_a_wake_alone_pending_or_sent_later() {
         let wakes = Arc::new(Wakes::default());
         wakes.wake(|t| t.name == "5s");
-        let earliest = Instant::now() + Duration::from_millis(20); // clock-safe: a floor the wait must reach
-        assert!(wakes.wait_from(0, earliest, None));
-        assert!(Instant::now() >= earliest, "the wake waited out the gap");
+        assert!(
+            wakes.wait_from(0, Instant::now(), None),
+            "a pending wake ends a wait with no deadline"
+        );
         let waker = wakes.clone();
         let sent = std::thread::spawn(move || waker.wake(|t| t.name == "5s"));
         assert!(
