@@ -17,7 +17,6 @@ pub mod rounds;
 pub mod testresult;
 pub mod vlogs;
 
-use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -383,10 +382,6 @@ fn civil(z: i64) -> (i64, i64, i64) {
     let d = doy - (153 * mp + 2) / 5 + 1;
     let m = if mp < 10 { mp + 3 } else { mp - 9 };
     (yoe + era * 400 + i64::from(m <= 2), m, d)
-}
-
-pub fn dir_of(run: &Path) -> PathBuf {
-    run.join("otel")
 }
 
 #[cfg(test)]
@@ -813,11 +808,7 @@ mod tests {
             .iter()
             .filter_map(|(k, _)| k.strip_prefix("receivers.")?.strip_suffix(".include"))
             .collect();
-        assert_eq!(
-            tailing,
-            ["otlpjsonfile/logs"],
-            "no other receiver tails files"
-        );
+        assert!(tailing.is_empty(), "no receiver tails files: {tailing:?}");
     }
 
     #[test_id(ty2pa8h)]

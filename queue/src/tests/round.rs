@@ -14357,13 +14357,11 @@ fn resubmit_keeps_a_red_runs_whole_output_and_names_its_failing_tests() {
 }
 
 fn round_records(t: &T) -> Vec<(String, String, String)> {
-    let get = |r: &[(String, serde_json::Value)], k: &str| {
-        r.iter()
-            .find(|(n, _)| n == k)
-            .and_then(|(_, v)| v["stringValue"].as_str().map(str::to_string))
-            .unwrap_or_default()
+    let get = |r: &spira_otel::fixture::Event, k: &str| match r.attr(k) {
+        Some(spira_otel::logs::Attr::Str(s)) => s.clone(),
+        _ => String::new(),
     };
-    spira_otel::logs::read_all(&spira_otel::dir_of(&t.s().run), "queue")
+    t.round_events()
         .iter()
         .map(|r| (get(r, "kind"), get(r, "by"), get(r, "batch")))
         .collect()

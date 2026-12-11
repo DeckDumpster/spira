@@ -195,7 +195,7 @@ one line to the session's channel plugin. The line is repeated until the session
 Programs report through `spira-otel` and `tsd`. A one-shot program pushes a count and a duration at exit.
 The store server emits a span per call. Components append observation rows in named families, either to
 files under `<run>/tsd/` (families read on the landing path) or to the metrics store. The telemetry
-collector tails `<run>/otel/` and forwards to the metrics and log stores, which the dashboards query.
+collector takes OTLP from each component and forwards to the metrics and log stores, which the dashboards query.
 
 Two rules hold throughout: a telemetry write never blocks or fails the work, and a read that could not
 reach its store returns a named error, never an empty answer.

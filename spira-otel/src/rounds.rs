@@ -2,7 +2,6 @@
 //! round is opened, ejected, abandoned, landed, and the rest, and the query that finds the
 //! rounds a hand was on.
 
-use std::path::Path;
 use std::time::SystemTime;
 
 use crate::logs::{Attr, LogSink};
@@ -14,10 +13,10 @@ pub fn is_hand(by: &str) -> bool {
     matches!(by, "concierge" | "operator")
 }
 
-/// Best effort, like `landing.log`: a failed write is counted by the sink and never returned.
+/// Best effort, like `landing.log`: queued, never blocks, and a record that cannot be sent is counted.
 #[allow(clippy::too_many_arguments)]
 pub fn emit(
-    run: &Path,
+    endpoint: &str,
     service: &str,
     kind: &str,
     repo: &str,
@@ -34,7 +33,7 @@ pub fn emit(
         ("by".to_string(), s(by)),
     ];
     attrs.extend(fields.iter().map(|(k, v)| (k.to_string(), s(v))));
-    let _ = LogSink::new(crate::dir_of(run), service).write(EVENT, &attrs, now);
+    LogSink::new(endpoint, service).write(EVENT, &attrs, now);
 }
 
 pub fn hand_managed_query() -> String {
@@ -47,25 +46,28 @@ mod tests {
 
     #[test_id(t05czee)]
     #[test]
-    fn emit_writes_a_record_that_reads_back_with_its_actor_and_kind() {
-        let d = testkit::TempDir::new("otel-rounds");
+    fn emit_sends_a_record_with_its_actor_kind_and_the_time_given() {
+        let fake = crate::fixture::Collector::start();
+        let at = std::time::UNIX_EPOCH + std::time::Duration::from_secs(1234);
         emit(
-            d.path(),
+            fake.addr(),
             "queue",
             "eject",
             "r",
             "b1",
             "concierge",
             &[("id", "sp-a".into())],
-            SystemTime::now(),
+            at,
         );
-        let recs = crate::logs::read_all(&crate::dir_of(d.path()), "queue");
+        crate::logs::drain(std::time::Duration::from_secs(30));
+        let recs = fake.log_records();
         assert_eq!(recs.len(), 1);
-        let get = |k: &str| {
-            recs[0]
-                .iter()
-                .find(|(n, _)| n == k)
-                .map(|(_, v)| v["stringValue"].as_str().unwrap().to_string())
+        assert_eq!(recs[0].0, "queue");
+        assert_eq!(recs[0].1.time_unix_nano, 1234 * 1_000_000_000);
+        let events = fake.events();
+        let get = |k: &str| match events[0].attr(k) {
+            Some(Attr::Str(s)) => Some(s.clone()),
+            _ => None,
         };
         assert_eq!(get("by").as_deref(), Some("concierge"));
         assert_eq!(get("kind").as_deref(), Some("eject"));

@@ -190,6 +190,12 @@ pub fn metrics_endpoint() -> Option<String> {
     cfg("SPIRA_METRICS_ENDPOINT").ok()
 }
 
+/// The Collector's OTLP/HTTP endpoint wide events go to; empty, which sends nothing, when config
+/// does not resolve or declares none.
+pub fn collector_endpoint() -> String {
+    cfg("SPIRA_OTEL_COLLECTOR_ENDPOINT").unwrap_or_default()
+}
+
 /// [`cfg`], parsed. A declared value that does not parse is an error naming the key.
 pub fn cfg_parse<T: FromStr>(key: &str) -> Result<T, String>
 where

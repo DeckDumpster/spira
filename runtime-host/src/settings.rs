@@ -135,10 +135,6 @@ impl HostSettings {
         }
         Ok(runtime::marker::path_in(&self.runtime_dir))
     }
-
-    pub fn otel_dir(&self) -> PathBuf {
-        spira_otel::dir_of(&self.run_dir)
-    }
 }
 
 /// Every class's cap, each a positive integer; a container cap over the host run ceiling refuses

@@ -3544,7 +3544,7 @@ pub fn phase_ops(text: &str, facts: &RoundFacts) -> Vec<spira_otel::ops::Op> {
 }
 
 /// Sends the pass's phase ops from its kept `round-phases`; a pass whose script never ran leaves none.
-fn emit_phase_ops(run_dir: &Path, results: &Path, args: &RunArgs, handle: Option<&str>, code: i32) {
+fn emit_phase_ops(endpoint: &str, results: &Path, args: &RunArgs, handle: Option<&str>, code: i32) {
     let Ok(text) = fs::read_to_string(results.join(PHASE_TIMES)) else {
         return;
     };
@@ -3568,7 +3568,7 @@ fn emit_phase_ops(run_dir: &Path, results: &Path, args: &RunArgs, handle: Option
         integration_tests: crate::progress::tests_in(results, crate::progress::INTEGRATION_FILE),
     };
     for op in phase_ops(&text, &facts) {
-        spira_otel::ops::emit(run_dir, "round-vm", &op);
+        spira_otel::ops::emit(endpoint, "round-vm", &op);
     }
 }
 
@@ -3644,7 +3644,7 @@ pub fn run(env: &RunEnv, args: &RunArgs) -> i32 {
             .clone()
             .unwrap_or_else(|| env.cfg.run_dir.join("batch-results"));
         emit_phase_ops(
-            &env.cfg.run_dir,
+            &env.cfg.collector_endpoint,
             &results,
             args,
             facts.handle.as_deref(),

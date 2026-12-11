@@ -151,7 +151,7 @@ pub fn run(mode: Mode, env: &BTreeMap<String, String>) -> std::process::ExitCode
     let (label, begun, wall) = (name(&mode), Instant::now(), SystemTime::now());
     let code = dispatch(mode, &mut x, env.get("TMUX").map(String::as_str));
     spira_otel::ops::emit(
-        &conf.run,
+        &conf.collector,
         "ensure-cockpit",
         &spira_otel::ops::Op {
             operation: format!("ensure-cockpit.{label}"),

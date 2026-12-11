@@ -145,9 +145,10 @@ fn release_ops(sha: &str, build: &Phase) -> Vec<spira_otel::ops::Op> {
 }
 
 fn emit_phases(cfg: &Config, sha: &str, build: &Phase) {
-    if let Some(run) = &cfg.run {
+    if cfg.run.is_some() {
+        let endpoint = spira_config::process::collector_endpoint();
         for op in release_ops(sha, build) {
-            spira_otel::ops::emit(run, "release", &op);
+            spira_otel::ops::emit(&endpoint, "release", &op);
         }
     }
 }

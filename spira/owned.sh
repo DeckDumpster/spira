@@ -135,6 +135,7 @@ _owned_database() {
 _owned_session_hooks() {
     local settings="${SPIRA_CLIENT_SETTINGS:-$HOME/.claude/settings.json}"
     _row session-hook SessionStart "$settings" install keep
+    _row session-hook SessionEnd   "$settings" install keep
     _row session-hook PostCompact  "$settings" install keep
 }
 
@@ -284,7 +285,7 @@ _check_database() {
 _check_session_hooks() {
     local settings="${SPIRA_CLIENT_SETTINGS:-$HOME/.claude/settings.json}"
     local event status
-    for event in SessionStart PostCompact; do
+    for event in SessionStart SessionEnd PostCompact; do
         status="$(_session_hook_status "$event")"
         printf '%s|%s|%s|%s\n' session-hook "$event" "$settings" "$status"
     done

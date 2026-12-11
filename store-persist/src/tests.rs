@@ -147,6 +147,7 @@ struct World {
     old: PathBuf,
     dolt: FakeDolt,
     clock: FakeClock,
+    collector: spira_otel::fixture::Collector,
 }
 
 fn put(p: &Path, s: &str) {
@@ -180,7 +181,9 @@ fn world() -> World {
     put(&old.join(".doltcfg/privileges.db"), "grants");
     put(&old.join("dolt-server.yaml"), &yaml(&old));
     put(&data.join("dolt-server.yaml"), &yaml(&data));
+    let collector = spira_otel::fixture::Collector::start();
     let cfg = Config {
+        collector: collector.addr().to_string(),
         data,
         durable: Some(durable),
         interval_secs: 7,
@@ -199,6 +202,7 @@ fn world() -> World {
         old,
         dolt: FakeDolt::default(),
         clock: FakeClock(Cell::new(1_000)),
+        collector,
     }
 }
 
@@ -1222,15 +1226,16 @@ fn a_truncated_record_makes_the_next_online_pass_sync_every_database_and_rewrite
     assert_eq!(read_state(&layout(&w)).unwrap().start_ms, now + 120_000);
 }
 
-fn op_records(w: &World) -> Vec<Vec<(String, serde_json::Value)>> {
-    spira_otel::logs::read_all(&spira_otel::dir_of(&w.cfg.run), "store-persist")
+fn op_records(w: &World) -> Vec<spira_otel::fixture::Event> {
+    spira_otel::logs::drain(std::time::Duration::from_secs(30));
+    w.collector.events()
 }
 
-fn attr(rec: &[(String, serde_json::Value)], k: &str) -> String {
-    rec.iter()
-        .find(|(n, _)| n == k)
-        .map(|(_, v)| v["stringValue"].as_str().unwrap_or_default().to_string())
-        .unwrap_or_default()
+fn attr(rec: &spira_otel::fixture::Event, k: &str) -> String {
+    match rec.attr(k) {
+        Some(spira_otel::logs::Attr::Str(s)) => s.clone(),
+        _ => String::new(),
+    }
 }
 
 #[test_id(tlrrxpr)]

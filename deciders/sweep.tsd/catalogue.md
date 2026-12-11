@@ -1,6 +1,6 @@
 ### `sweep.tsd` (c)
 
-**Trigger:** A change under `run/tsd` and the age deadline of the next family to expire; never closer than `SPIRA_RUNTIME_SWEEP_TSD_SECS`
+**Trigger:** A change under `run/tsd` and the moment a family's oldest row is a full day past its retention; never closer than `SPIRA_RUNTIME_SWEEP_TSD_SECS`
 
 **Reads:** Each time-series family's oldest row against its retention
 

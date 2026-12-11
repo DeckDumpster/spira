@@ -1,0 +1,1 @@
+removed = ["spira.runtime_log_cap_mb", "spira.runtime_log_keep"]

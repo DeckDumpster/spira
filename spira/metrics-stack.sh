@@ -86,12 +86,9 @@ logs)
         -storageDataPath=/storage -retentionPeriod="${keep}d" -httpListenAddr=:9428 -inmemoryDataFlushInterval="${minutes}m"
     ;;
 collector)
-    otel="${SPIRA_RUN:?metrics-stack: SPIRA_RUN unset}/otel"
-    mkdir -p "$otel" || exit 2
     start_container otel-collector "Everything is ready" "${common[@]}" --name otel-collector -e "GOMAXPROCS=$COLLECTOR_GOMAXPROCS" \
         -p 127.0.0.1:4318:4318 \
         -v "$HERE/metrics/collector.yaml:/etc/otelcol/config.yaml:ro" \
-        -v "$otel:/otel:ro" -v "$data/collector:/state" \
         "$COLLECTOR_IMAGE" --config=/etc/otelcol/config.yaml
     ;;
 grafana)

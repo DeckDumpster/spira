@@ -82,8 +82,7 @@ a configured value it reads the environment or runs the configuration program.
    thread posts batches to the OpenTelemetry Collector, as traces (from which the Collector derives request
    metrics) and as wide-event log records (which the Collector forwards to the log store).
 3. Components that complete a heavy operation, a round event or a test call `ops::emit`, `rounds::emit` or
-   build `testresult::attrs`. These append to `<run>/otel/<service>.logs.<date>.jsonl`, which the Collector
-   tails, or push to the Collector directly.
+   build `testresult::attrs`. These push to the Collector over OTLP/HTTP.
 4. A component that observes a domain fact writes a `tsd` row: through `tsd-write` from a shell script, or
    through `tsd::build_row` with `append_line` or `store::Pusher` from Rust. The family decides the
    destination: a file for families read on the landing path, the metrics store for the rest.

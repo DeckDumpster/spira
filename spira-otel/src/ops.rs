@@ -1,7 +1,6 @@
 //! The one definition of a heavy operation's log record: what a gate (and later the round,
 //! store, testenv and release) writes when an operation ends, and the query that totals them.
 
-use std::path::Path;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use crate::logs::{Attr, LogSink};
@@ -28,8 +27,8 @@ pub struct Op {
     pub place: Option<String>,
 }
 
-/// Best effort, like `rounds::emit`: a failed write is counted by the sink and never returned.
-pub fn emit(run: &Path, service: &str, op: &Op) {
+/// Best effort, like `rounds::emit`: queued, never blocks, and a record that cannot be sent is counted.
+pub fn emit(endpoint: &str, service: &str, op: &Op) {
     let s = |v: &str| Attr::Str(v.to_string());
     let ms = |d: Duration| Attr::Int(d.as_millis() as i64);
     let mut attrs = vec![("operation".to_string(), s(&op.operation))];
@@ -53,7 +52,7 @@ pub fn emit(run: &Path, service: &str, op: &Op) {
     );
     put("tests", op.tests.map(|t| Attr::Int(t as i64)));
     put("place", op.place.as_deref().map(s));
-    let _ = LogSink::new(crate::dir_of(run), service).write(EVENT, &attrs, SystemTime::now());
+    LogSink::new(endpoint, service).write(EVENT, &attrs, SystemTime::now());
 }
 
 pub fn ops_query() -> String {
@@ -82,24 +81,21 @@ mod tests {
         }
     }
 
-    fn read(d: &Path) -> Vec<(String, serde_json::Value)> {
-        let recs = crate::logs::read_all(&crate::dir_of(d), "svc");
-        assert_eq!(recs.len(), 1);
-        recs.into_iter().next().unwrap()
+    /// The one record `emit` sent to a fixture Collector.
+    fn sent(op: &Op) -> crate::fixture::Event {
+        let fake = crate::fixture::Collector::start();
+        emit(fake.addr(), "svc", op);
+        crate::logs::drain(Duration::from_secs(30));
+        let mut events = fake.events();
+        assert_eq!(events.len(), 1);
+        events.remove(0)
     }
 
     #[test_id(t282k8e)]
     #[test]
-    fn emit_writes_one_record_that_reads_back_with_every_attribute_typed() {
-        let d = testkit::TempDir::new("otel-ops");
-        emit(d.path(), "svc", &op());
-        let r = read(d.path());
-        let get = |k: &str| {
-            r.iter()
-                .find(|(n, _)| n == k)
-                .map(|(_, v)| v.clone())
-                .unwrap_or_else(|| panic!("{k} missing"))
-        };
+    fn emit_sends_one_record_to_the_collector_with_every_attribute_typed() {
+        let r = sent(&op());
+        assert_eq!((r.service.as_str(), r.body.as_str()), ("svc", EVENT));
         for (k, want) in [
             ("operation", "gate"),
             ("phase", "build"),
@@ -108,40 +104,30 @@ mod tests {
             ("result", "PASS"),
             ("place", "host"),
         ] {
-            assert_eq!(get(k)["stringValue"], want, "{k}");
+            assert_eq!(r.attr(k), Some(&Attr::Str(want.into())), "{k}");
         }
         for (k, want) in [
-            ("start_ms", "1000000"),
-            ("duration_ms", "2500"),
-            ("write_bytes", "4096"),
-            ("tests", "7"),
+            ("start_ms", 1_000_000),
+            ("duration_ms", 2500),
+            ("write_bytes", 4096),
+            ("tests", 7),
         ] {
-            assert_eq!(
-                get(k)["intValue"].to_string().trim_matches('"'),
-                want,
-                "{k}"
-            );
+            assert_eq!(r.attr(k), Some(&Attr::Int(want)), "{k}");
         }
-        assert_eq!(get("cpu_seconds")["doubleValue"], 1.5);
+        assert_eq!(r.attr("cpu_seconds"), Some(&Attr::Float(1.5)));
     }
 
     #[test_id(t9pycev)]
     #[test]
-    fn an_op_without_cost_tests_or_phase_writes_none_of_those_attributes() {
-        let d = testkit::TempDir::new("otel-ops-bare");
-        emit(
-            d.path(),
-            "svc",
-            &Op {
-                cost: None,
-                tests: None,
-                phase: None,
-                repo: None,
-                place: None,
-                ..op()
-            },
-        );
-        let r = read(d.path());
+    fn an_op_without_cost_tests_or_phase_sends_none_of_those_attributes() {
+        let r = sent(&Op {
+            cost: None,
+            tests: None,
+            phase: None,
+            repo: None,
+            place: None,
+            ..op()
+        });
         for k in [
             "write_bytes",
             "cpu_seconds",
@@ -150,8 +136,23 @@ mod tests {
             "repo",
             "place",
         ] {
-            assert!(!r.iter().any(|(n, _)| n == k), "{k}");
+            assert!(r.attr(k).is_none(), "{k}");
         }
+        assert!(r.attr("operation").is_some(), "positive control");
+    }
+
+    #[test_id(ty1k4mr)]
+    #[test]
+    fn a_thread_that_emits_and_drains_has_delivered_before_it_ends() {
+        let fake = crate::fixture::Collector::start();
+        let addr = fake.addr().to_string();
+        std::thread::spawn(move || {
+            emit(&addr, "short", &op());
+            crate::logs::drain(Duration::from_secs(30));
+        })
+        .join()
+        .unwrap();
+        assert_eq!(fake.events().len(), 1);
     }
 
     #[test_id(tftdud3)]

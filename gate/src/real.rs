@@ -1120,9 +1120,7 @@ impl World for Real {
         }
     }
     fn emit_op(&self, op: &spira_otel::ops::Op) {
-        if let Ok(run) = spira_config::process::cfg("SPIRA_RUN") {
-            spira_otel::ops::emit(Path::new(&run), "spira-gate", op);
-        }
+        spira_otel::ops::emit(&self.otlp_endpoint(), "spira-gate", op);
     }
     fn yield_sh(&self, y: &Path, run: &str, args: &[&str]) -> String {
         Command::new("timeout")
