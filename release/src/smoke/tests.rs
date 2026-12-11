@@ -129,6 +129,24 @@ fn text(v: &Verdict) -> String {
     v.lines.join("\n")
 }
 
+#[test_id(tdffb5z)]
+#[test]
+fn the_smoke_install_answers_tailscale_false_and_puts_no_tailscale_on_the_inner_path() {
+    let root = TempDir::new("smoke-no-tailscale");
+    let f = Fake::new();
+    run(&f, &opts(&root)).unwrap();
+    let answers = std::fs::read_to_string(root.join("tmp/answers")).unwrap();
+    assert!(
+        answers.lines().any(|l| l == "tailscale = false"),
+        "{answers}"
+    );
+    assert!(
+        !local::RUN_SCRIPT.contains("tailscale"),
+        "{}",
+        local::RUN_SCRIPT
+    );
+}
+
 // covers: UC-instance-lifecycle-47
 #[test_id(t0h78tz)]
 #[test]
@@ -613,4 +631,37 @@ fn a_cut_at_the_budget_carries_the_same_record_as_a_timed_out_wait() {
     ] {
         assert!(t.contains(want), "{want}: {t}");
     }
+}
+
+#[test_id(tt41lsm)]
+#[test]
+fn the_smokes_answers_render_a_fresh_config_carrying_its_tailscale_answer() {
+    let root = TempDir::new("smoke-answers-init");
+    let o = opts(&root);
+    let h = Fake::new();
+    let s = Smoke {
+        h: &h,
+        o: &o,
+        pass: 0,
+        fail: 0,
+        lines: Vec::new(),
+        deadline: None,
+        blocked: None,
+        item: None,
+        kicks: RefCell::new(Vec::new()),
+    };
+    let answers = spira_config::init::parse_answers(&s.answers_text()).unwrap();
+    let conf_d = spira_config::process::fixture_home().join("conf.d");
+    let env: std::collections::BTreeMap<String, String> =
+        [("HOME".to_string(), root.join("home").display().to_string())]
+            .into_iter()
+            .collect();
+    let reg = spira_config::init::Registry {
+        conf_d: &conf_d,
+        env: &env,
+    };
+    let out = root.join("fresh/config");
+    let tailscale = answers.get("tailscale").map_or("true", String::as_str);
+    let text = spira_config::init::render(&answers, &out, &reg).unwrap();
+    assert!(text.contains(&format!("tailscale = {tailscale}")), "{text}");
 }

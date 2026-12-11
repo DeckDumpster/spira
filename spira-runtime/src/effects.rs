@@ -15,13 +15,7 @@ pub struct Effects {
     /// How every publisher this runs reaches the broker.
     pub dial: runtime_host::dial::Dial,
     pub world: task_kernel::world::World,
-    pub forge: runtime_watchers::forge::Forge,
     pub mail: Option<Arc<mail::env::Env>>,
-    pub reconciler: Option<runtime_watchers::reconciler_config::Reconciler>,
-    /// What the reconciler has asked git, by the shas that decided the answer.
-    pub memo: Arc<std::sync::Mutex<reconciler::Memo>>,
-    /// The programs the reconciler launches and the bus it reads, when not the installed ones.
-    pub seams: Option<reconciler::Seams>,
     /// The scheduler's status board, which the fleet check reads the sentinel's last pass from.
     pub board: Option<Arc<runtime::engine::StatusBoard>>,
     /// The `forge.changed` source's handles, which a Funnel-returned cause is given through; none outside the scheduler.
@@ -63,6 +57,9 @@ impl EffectRunner for Effects {
         }
         if let Some(task) = runtime_host::pr_topics::topic_of(spec) {
             return self.pr_topics.publish(task, &spec.input);
+        }
+        if spec.name == deciders::forge_hook::FUNNEL_RETURNED {
+            return self.funnel_returned();
         }
         runtime_watchers::checks::run(self, spec)
             .unwrap_or_else(|| COMPOSITION.run(self, key, spec))

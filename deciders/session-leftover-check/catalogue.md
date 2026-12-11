@@ -2,7 +2,7 @@
 
 **Trigger:** Cadence of the sentinel pass it ran in (two minutes)
 
-**Reads:** The `leftovers.read` fact of `source-disk`: the podman containers and volumes and user units that name a bead, each named bead's latest session, live holder and live gate run or round, and the held alarms
+**Reads:** The `leftovers.read` fact of `source-disk`: the containers and volumes of the selected backend (podman or rootless Docker) and user units that name a bead, each named bead's latest session, live holder and live gate run or round, and the held alarms, with the backend's name and the observations it cannot provide
 
 **Writes or publishes:** Incident `incident:session-leftover-<kind>-<name>` per object of an ended session, at most twenty new a pass, cleared when the object no longer stands (`sentinel-pass.alarm`)
 

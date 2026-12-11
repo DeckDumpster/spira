@@ -2079,36 +2079,15 @@ dependencies = [
 name = "runtime-watchers"
 version = "0.1.0"
 dependencies = [
- "bead",
- "cockpit-ops",
- "cr",
- "decider",
- "deciders",
- "design-review",
  "mail",
- "margin-client",
- "reconciler",
- "reconciler-engine",
- "reconciler-flow",
  "release",
  "runtime",
- "sentinel",
  "serde",
  "serde_json",
- "spira-claim",
- "spira-config",
- "spira-otel",
- "spira-pub",
- "spira-store",
  "spira-test-id",
- "spira-world",
  "store-view",
- "task-declaration",
  "task-kernel",
  "testkit",
- "toml",
- "tsd",
- "tsd-lifecycle-export",
  "ureq",
 ]
 
@@ -2787,8 +2766,6 @@ dependencies = [
  "install",
  "mail",
  "ports",
- "reconciler",
- "reconciler-engine",
  "round-vm",
  "runtime",
  "runtime-host",
@@ -2806,7 +2783,6 @@ dependencies = [
  "system-paths",
  "task-declaration",
  "task-kernel",
- "tasks-batcher",
  "tasks-sentinel",
  "tasks-sweeps",
  "tasks-watch",
@@ -2837,7 +2813,6 @@ dependencies = [
  "spira-runtime",
  "spira-test-id",
  "task-kernel",
- "tasks-batcher",
  "tasks-sentinel",
  "test-registry",
  "testkit",
@@ -3131,39 +3106,6 @@ name = "task-names"
 version = "0.1.0"
 dependencies = [
  "serde",
-]
-
-[[package]]
-name = "tasks-batcher"
-version = "0.1.0"
-dependencies = [
- "batcher",
- "batcher-cut",
- "bead",
- "decider",
- "deciders",
- "forge",
- "landing-pass",
- "lifecycle",
- "queue",
- "release",
- "round-vm",
- "runtime",
- "runtime-host",
- "serde",
- "serde_json",
- "spira-config",
- "spira-pub",
- "spira-store",
- "spira-test-id",
- "store-view",
- "system-paths",
- "task-declaration",
- "task-kernel",
- "testenv",
- "testkit",
- "tsd",
- "watchtower",
 ]
 
 [[package]]
@@ -4093,7 +4035,6 @@ dependencies = [
  "round-vm",
  "runtime",
  "runtime-host",
- "runtime-watchers",
  "serde",
  "serde_json",
  "spira-config",
@@ -4105,7 +4046,6 @@ dependencies = [
  "spira-world",
  "store-view",
  "task-kernel",
- "tasks-batcher",
  "tasks-sentinel",
  "tasks-sweeps",
  "tasks-watch",
@@ -4124,7 +4064,6 @@ dependencies = [
  "ports",
  "runtime",
  "runtime-host",
- "runtime-watchers",
  "serde",
  "serde_json",
  "spira-config",
@@ -4138,12 +4077,14 @@ dependencies = [
  "tasks-watch",
  "testkit",
  "toml",
+ "ureq",
 ]
 
 [[package]]
 name = "worker-host"
 version = "0.1.0"
 dependencies = [
+ "bead",
  "decider",
  "deciders",
  "dwarf",
@@ -4152,10 +4093,12 @@ dependencies = [
  "incident",
  "mail",
  "mimir-trigger",
+ "reconciler",
+ "reconciler-engine",
+ "reconciler-flow",
  "release",
  "runtime",
  "runtime-host",
- "runtime-watchers",
  "serde",
  "serde_json",
  "spira-config",
@@ -4173,6 +4116,7 @@ dependencies = [
  "testkit",
  "toml",
  "tsd",
+ "tsd-lifecycle-export",
 ]
 
 [[package]]
@@ -4202,20 +4146,24 @@ name = "worker-surfaces"
 version = "0.1.0"
 dependencies = [
  "cockpit-ops",
+ "cr",
  "deciders",
+ "design-review",
  "duty",
  "incident",
  "mail",
+ "margin-client",
  "ports",
  "reconciler",
  "reconciler-engine",
  "release",
  "runtime",
  "runtime-host",
- "runtime-watchers",
+ "serde",
  "serde_json",
  "spira-config",
  "spira-otel",
+ "spira-pub",
  "spira-runtime",
  "spira-store",
  "spira-sub",

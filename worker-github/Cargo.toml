@@ -25,7 +25,7 @@ path = "tests/it/main.rs"
 required-features = ["integration"]
 
 [features]
-integration = ["spira-test-id/integration", "testkit/integration", "runtime/integration", "spira-config/integration", "ports/integration", "spira-otel/integration", "spira-pub/integration", "gh-intake/integration", "runtime-watchers/integration", "spira-store/integration", "task-kernel/integration", "deciders/integration", "tasks-sentinel/integration", "tasks-watch/integration", "spira-runtime/integration", "runtime-host/integration"]
+integration = ["spira-test-id/integration", "testkit/integration", "runtime/integration", "spira-config/integration", "ports/integration", "spira-otel/integration", "spira-pub/integration", "gh-intake/integration", "spira-store/integration", "task-kernel/integration", "deciders/integration", "tasks-sentinel/integration", "tasks-watch/integration", "spira-runtime/integration", "runtime-host/integration"]
 
 [dependencies]
 deciders = { path = "../deciders" }
@@ -33,7 +33,6 @@ gh-intake = { path = "../gh-intake" }
 ports = { path = "../ports" }
 runtime = { path = "../runtime" }
 runtime-host = { path = "../runtime-host" }
-runtime-watchers = { path = "../runtime-watchers" }
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["preserve_order"] }
 spira-config = { path = "../spira-config" }
@@ -43,9 +42,10 @@ spira-store = { path = "../spira-store" }
 task-kernel = { path = "../task-kernel" }
 tasks-sentinel = { path = "../tasks-sentinel" }
 tasks-watch = { path = "../tasks-watch" }
+toml = "0.8"
+ureq = { version = "2", default-features = false, features = ["tls"] }
 
 [dev-dependencies]
 spira-runtime = { path = "../spira-runtime" }
 spira-test-id = { path = "../spira-test-id" }
 testkit = { path = "../testkit" }
-toml = "0.8"

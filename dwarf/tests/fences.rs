@@ -554,6 +554,31 @@ fn a_dwarf_may_not_write_prod_or_config_by_tool() {
 }
 
 // covers: UC-safety-fences-02
+#[test_id(t2bn9y0)]
+#[test]
+fn a_dwarf_may_not_create_a_worktree_by_subagent_or_tool_and_is_told_the_exit() {
+    let f = Fence::new();
+    let feed = |tool: &str, input: serde_json::Value| {
+        f.feed(
+            &serde_json::json!({"tool_name": tool, "tool_input": input}).to_string(),
+            &[DWARF],
+        )
+    };
+    let isolated = serde_json::json!({"prompt": "x", "isolation": "worktree"});
+    for (tool, input) in [
+        ("Agent", isolated.clone()),
+        ("Task", isolated),
+        ("EnterWorktree", serde_json::json!({})),
+    ] {
+        let (rc, out) = feed(tool, input);
+        assert!(rc == 0 && blocked(&out), "{tool} not refused: {out}");
+        assert!(out.contains("work split") && out.contains("without isolation"), "{out}");
+    }
+    let (rc, out) = feed("Agent", serde_json::json!({"prompt": "x"}));
+    assert!(rc == 0 && !blocked(&out), "{out}");
+}
+
+// covers: UC-safety-fences-02
 #[test_id(tzma72p)]
 #[test]
 fn a_dwarf_may_not_write_config_by_shell_or_run_in_background() {
@@ -1745,11 +1770,17 @@ fn a_rewritten_heredoc_call_runs_with_stdin_at_end_of_file_and_otherwise_as_writ
             .stdout(std::process::Stdio::piped())
             .spawn()
             .unwrap();
-        std::io::Write::write_all(&mut child.stdin.take().unwrap(), payload.to_string().as_bytes())
-            .unwrap();
+        std::io::Write::write_all(
+            &mut child.stdin.take().unwrap(),
+            payload.to_string().as_bytes(),
+        )
+        .unwrap();
         let out = child.wait_with_output().unwrap();
         let v: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
-        v["hookSpecificOutput"]["updatedInput"]["command"].as_str().unwrap().to_string()
+        v["hookSpecificOutput"]["updatedInput"]["command"]
+            .as_str()
+            .unwrap()
+            .to_string()
     };
     // The shell's stdin is a pipe held open and never written, so a read of it blocks.
     let run = |dir: &Path, command: &str, tail: &str| -> (Option<i32>, String) {
@@ -1768,7 +1799,14 @@ fn a_rewritten_heredoc_call_runs_with_stdin_at_end_of_file_and_otherwise_as_writ
         std::thread::spawn(move || {
             let _ = tx.send(child.wait_with_output());
         });
-        let out = match rx.recv_timeout(std::time::Duration::from_secs(if command.contains("</dev/null") { 20 } else { 3 })) { // clock-safe: caps the wait for the shell to finish
+        let out = match rx.recv_timeout(std::time::Duration::from_secs(
+            if command.contains("</dev/null") {
+                20
+            } else {
+                3
+            },
+        )) {
+            // clock-safe: caps the wait for the shell to finish
             Ok(o) => o.unwrap(),
             Err(_) => {
                 let _ = Command::new("kill").arg("-9").arg(pid.to_string()).status();
@@ -1795,12 +1833,18 @@ fn a_rewritten_heredoc_call_runs_with_stdin_at_end_of_file_and_otherwise_as_writ
     assert_eq!(run(&d, &rewrite(bare), "").0, Some(0));
     assert_eq!(std::fs::read_to_string(d.join("out")).unwrap(), "body\n");
     let blocked = std::panic::catch_unwind(|| run(&d, bare, ""));
-    assert!(blocked.is_err(), "unrewritten, the bare cat blocks on the held pipe");
+    assert!(
+        blocked.is_err(),
+        "unrewritten, the bare cat blocks on the held pipe"
+    );
 
     let body = "it's \"q\" `b` $HOME $(x)\nexec 0</dev/null\n\\ end";
     let cmd = format!("cat > exact <<'EOF'\n{body}\nEOF");
     run(&d, &rewrite(&cmd), "");
-    assert_eq!(std::fs::read_to_string(d.join("exact")).unwrap(), format!("{body}\n"));
+    assert_eq!(
+        std::fs::read_to_string(d.join("exact")).unwrap(),
+        format!("{body}\n")
+    );
 
     std::fs::create_dir(d.join("sub")).unwrap();
     let cmd = "cd sub\ncat > /dev/null <<'EOF'\nx\nEOF\nfalse";

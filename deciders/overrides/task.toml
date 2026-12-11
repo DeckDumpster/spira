@@ -1,0 +1,4 @@
+name = "overrides"
+mode = "act"
+effects = ["overrides.apply", "watch.publish"]
+keys = ["SPIRA_RUNTIME_OVERRIDES_SECS", "SPIRA_OVERRIDES"]

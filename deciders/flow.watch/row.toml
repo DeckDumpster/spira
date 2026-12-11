@@ -1,0 +1,4 @@
+[pools]
+"flow.watch.observe" = "store"
+"flow.watch.status" = "store"
+"flow.watch.mail" = "store"

@@ -15,7 +15,7 @@ bash -s -- "$tree" "${SPIRA_TEMPLATE_HOST_ADDR:-}" "$toolchain" "$cache_home" < 
 # template.sh removes its work dir, which may be ours: cargo install needs a cwd that exists.
 cd /
 env_bin="$(readlink -f "${HOME:-/root}/spira-env")/bin"
-for t in tailscale node npm npx; do ln -sfn "$env_bin/$t" "/usr/local/bin/$t"; done
+for t in node npm npx; do ln -sfn "$env_bin/$t" "/usr/local/bin/$t"; done
 nextest=0.9.148
 for d in $foreign; do
     v="$(sed -n 's/^NEXTEST_VERSION=//p' "$d/deploy/runner-deps.sh" | head -1)"
@@ -30,23 +30,6 @@ cargo install --locked cargo-llvm-cov --version "$llvm_cov"
 ln -sfn "$cache_home/bin/cargo-llvm-cov" /usr/local/bin/cargo-llvm-cov
 rustup component add llvm-tools --toolchain "$toolchain"
 for d in $foreign; do bash "$d/deploy/runner-deps.sh" --check; done
-cat > /etc/systemd/system/tailscaled.service <<UNIT
-[Unit]
-Description=Tailscale node agent
-After=network-online.target
-Wants=network-online.target
-
-[Service]
-ExecStart=$env_bin/tailscaled --state=/var/lib/tailscale/tailscaled.state --socket=/run/tailscale/tailscaled.sock
-RuntimeDirectory=tailscale
-StateDirectory=tailscale
-Restart=on-failure
-
-[Install]
-WantedBy=multi-user.target
-UNIT
-systemctl daemon-reload
-systemctl enable --now tailscaled
 printf 'CARGO_HOME=%s\n' "$cache_home" > /etc/spira-round-ami.env
 [ -z "${SPIRA_RECIPE_SHA:-}" ] || printf '%s\n' "$SPIRA_RECIPE_SHA" > /etc/spira-round-recipe-sha
 # The snapshot copies every block written, deleted or not, until it is discarded.

@@ -144,9 +144,20 @@ fn the_dry_run_of_requeue_orphans_records_its_reads_and_the_apply_records_none()
     let rig = Rig::new(&["lifecycle/sp-1"]);
     rig.call_argv(
         Some("t"),
-        &["requeue-orphans", "--actor", "reconciler", "--apply", "--only", "sp-1"],
+        &[
+            "requeue-orphans",
+            "--actor",
+            "reconciler",
+            "--apply",
+            "--only",
+            "sp-1",
+        ],
     );
-    assert_eq!(rig.set("t"), None, "an apply writes, and a write's reads are the store's own");
+    assert_eq!(
+        rig.set("t"),
+        None,
+        "an apply writes, and a write's reads are the store's own"
+    );
     rig.call_argv(Some("t"), &["requeue-orphans", "--actor", "reconciler"]);
     assert_eq!(rig.set("t").unwrap().0, ["lifecycle/"]);
 }

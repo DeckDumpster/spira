@@ -75,22 +75,26 @@ done < <(git -C "$REPO" worktree list --porcelain 2>/dev/null | awk '/^worktree 
 [ "$removed" -gt 0 ] && printf 'gate-sweep: removed %d stale gate worktree(s)\n' "$removed" >&2
 
 # BATCH HOME SWEEP — remove /tmp/spira-batch-* fixture homes orphaned by SIGKILL.
-# A home is stale when its container is absent from `podman ps` AND its mtime exceeds
-# the suite timeout.  A home that is too recent is skipped even if the container is
-# gone — it may belong to a batch that just started and has not yet written its owner
-# file (law-bound-the-rare-path).
+# A home is stale when its container is not among the running ones the selected container
+# backend lists (`testenv container running`) AND its mtime exceeds the suite timeout.  A
+# home that is too recent is skipped even if the container is gone — it may belong to a batch
+# that just started and has not yet written its owner file (law-bound-the-rare-path).  A
+# listing that fails proves no container absent, so no home is removed.
 # SPIRA_PODMAN_PS_FILE: testing seam — a file whose lines are treated as running
-# container names, replacing the live podman ps call.
+# container names, replacing the live listing.
 # SPIRA_BATCH_HOME_GLOB: testing seam — overrides the /tmp/spira-batch-* glob so a
 # suite can sweep only its own fixtures without touching a live container's home.
 _batch_timeout="${SPIRA_SUITE_TIMEOUT:-$MAX_AGE}"
 _batch_glob="${SPIRA_BATCH_HOME_GLOB:-/tmp/spira-batch-*}"
+_listing_failed=0
 if [ -n "${SPIRA_PODMAN_PS_FILE:-}" ] && [ -f "${SPIRA_PODMAN_PS_FILE}" ]; then
     _live_containers="$(cat "${SPIRA_PODMAN_PS_FILE}" 2>/dev/null || true)"
-else
-    _live_containers="$(timeout 5 podman ps --format '{{.Names}}' 2>/dev/null || true)"
+elif ! _live_containers="$(timeout 5 testenv container running 2>/dev/null)"; then
+    _listing_failed=1
+    printf 'gate-sweep: the container backend did not list its running containers; removing no batch home\n' >&2
 fi
 for _bh in $_batch_glob; do
+    [ "$_listing_failed" -eq 0 ] || break
     case "$_bh" in *.owner) continue ;; esac
     [ -e "$_bh" ] || continue
     _bh_name="$(basename "$_bh")"
@@ -111,20 +115,23 @@ ${_bh_name}
 done
 
 # GRAFANA LOAD CONTAINERS — grafana-load.sh names its container spira-grafana-load-<pid of the
-# step>. One whose step process is gone was orphaned by a SIGKILL; a live pid is another gate's.
-if command -v podman >/dev/null 2>&1; then
-    for _gl in $(timeout 5 podman ps -a --filter name=spira-grafana-load- --format '{{.Names}}' 2>/dev/null); do
+# step>, on the selected backend. One whose step process is gone was orphaned by a SIGKILL; a live pid is another gate's.
+. "$(dirname "$0")/container-client.sh"
+_gl_scratch="$(mktemp -d)" || exit 0
+if ctr_select gate-sweep "$_gl_scratch"; then
+    for _gl in $(timeout 5 "${CTR[@]}" ps -a --filter name=spira-grafana-load- --format '{{.Names}}' 2>/dev/null); do
         _gl_pid="${_gl#spira-grafana-load-}"
         case "$_gl_pid" in ''|*[!0-9]*) continue ;; esac
         kill -0 "$_gl_pid" 2>/dev/null && continue
-        if _gl_out="$(timeout 5 podman rm -f -t 0 -v "$_gl" 2>&1)"; then
+        if _gl_out="$(timeout 5 "${CTR[@]}" "${CTR_RM[@]}" "$_gl" 2>&1)"; then
             printf 'gate-sweep: removed orphaned container %s\n' "$_gl" >&2
             removed=$((removed + 1))
         else
-            printf 'gate-sweep: could not remove %s: %s\n' "$_gl" "${_gl_out:-no answer from podman}" >&2
+            printf 'gate-sweep: could not remove %s: %s\n' "$_gl" "${_gl_out:-no answer from $CTR_BACKEND}" >&2
         fi
     done
 fi
+rm -rf "$_gl_scratch"
 
 [ "$removed" -gt 0 ] && printf 'gate-sweep: removed %d stale entry/entries total\n' "$removed" >&2
 exit 0

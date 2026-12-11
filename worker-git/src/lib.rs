@@ -7,6 +7,8 @@
 extern crate spira_test_id;
 
 pub mod alerted;
+pub mod batcher_forge;
+pub mod batcher_local;
 pub mod ci_spill;
 pub mod env;
 pub mod halt;
@@ -14,6 +16,7 @@ pub mod landing;
 pub mod publish;
 pub mod queue_step;
 pub mod run;
+pub mod steward_change;
 pub mod transitions;
 pub mod unpublished;
 

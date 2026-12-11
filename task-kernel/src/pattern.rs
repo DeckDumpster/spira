@@ -135,10 +135,7 @@ pub fn calendar(spec: &str) -> Calendar {
 
 /// `<UTC ISO> [watch:<tag>] <line>`, a line of a watch row's own log.
 pub fn stamped(now_ms: u64, tag: &str, line: &str) -> String {
-    format!(
-        "{} [watch:{tag}] {line}",
-        iso8601(now_ms / 1000)
-    )
+    format!("{} [watch:{tag}] {line}", iso8601(now_ms / 1000))
 }
 
 /// A P2 transition table: `(from, on, to)` rows, every legal move and nothing else.

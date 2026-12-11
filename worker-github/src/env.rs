@@ -39,36 +39,7 @@ pub struct Env {
     /// The closeout ports, mailing through the program the request pins.
     pub closeout: Of<Option<String>, ClosePorts>,
     pub world: task_kernel::world::World,
-    pub forge: runtime_watchers::forge::Forge,
-}
-
-/// What `deploy.verdict` reads of the landing group.
-pub struct Landed;
-
-impl runtime_watchers::world::Landing for Landed {
-    fn rev(
-        &self,
-        git: &std::path::Path,
-        repo: &std::path::Path,
-        name: &str,
-    ) -> Result<String, String> {
-        use runtime::ports::{Proc, ProcSpec, SysProc};
-        if let Some(sha) = spira_config::git_refs::sha_of(repo, name) {
-            return Ok(sha);
-        }
-        let out = SysProc.run(&ProcSpec {
-            prog: git.display().to_string(),
-            args: ["-C", &repo.display().to_string(), "rev-parse", "-q", "--verify", name]
-                .map(String::from)
-                .to_vec(),
-            stdin: vec![],
-            deadline: std::time::Duration::from_secs(5),
-        })?;
-        let sha = String::from_utf8_lossy(&out.stdout).trim().to_string();
-        Some(sha)
-            .filter(|s| out.code == Some(0) && !s.is_empty())
-            .ok_or_else(|| format!("cannot resolve {name}"))
-    }
+    pub forge: crate::forge::Forge,
 }
 
 impl Env {
@@ -85,7 +56,7 @@ impl Env {
             lc_socket: PathBuf::from(cfg("SPIRA_LC_SOCKET")?),
             ..Default::default()
         };
-        let forge = runtime_watchers::forge::Forge {
+        let forge = crate::forge::Forge {
             api: cfg("SPIRA_GH_API")?,
             token: cfg("SPIRA_BROKER_GH_TOKEN")?,
             gh_config_dir: cfg("SPIRA_BROKER_GH_CONFIG_DIR")?,
@@ -140,4 +111,24 @@ impl Env {
             forge,
         })
     }
+}
+
+/// The commit `name` names in `repo`: the ref file when it holds one, else `git rev-parse`.
+pub fn rev(git: &std::path::Path, repo: &std::path::Path, name: &str) -> Result<String, String> {
+    use runtime::ports::{Proc, ProcSpec, SysProc};
+    if let Some(sha) = spira_config::git_refs::sha_of(repo, name) {
+        return Ok(sha);
+    }
+    let out = SysProc.run(&ProcSpec {
+        prog: git.display().to_string(),
+        args: ["-C", &repo.display().to_string(), "rev-parse", "-q", "--verify", name]
+            .map(String::from)
+            .to_vec(),
+        stdin: vec![],
+        deadline: std::time::Duration::from_secs(5),
+    })?;
+    let sha = String::from_utf8_lossy(&out.stdout).trim().to_string();
+    Some(sha)
+        .filter(|s| out.code == Some(0) && !s.is_empty())
+        .ok_or_else(|| format!("cannot resolve {name}"))
 }

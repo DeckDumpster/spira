@@ -1,0 +1,6 @@
+name = "batcher.forge"
+mode = "act"
+wakes = ["lifecycle/", "planning/", "batches/", "readiness/", "deliveries/"]
+reads = ["locks/lifecycle/"]
+effects = ["unit.facts", "batcher.forge.observe", "batcher.forge.arm", "batcher.forge.fetch", "batcher.forge.assemble", "batcher.forge.withdraw", "batcher.forge.shots", "batcher.forge.batch_open", "batcher.forge.file", "batcher.forge.verdict_write", "batcher.forge.note_left_out"]
+keys = ["SPIRA_RUN", "SPIRA_DB", "SPIRA_QUEUE_DIR", "SPIRA_FORGE", "SPIRA_HYPERVISOR_MEM_MIB", "SPIRA_ROUND_VM_MEM_MIB", "SPIRA_CI_RUNNER_MEM_MIB", "SPIRA_BATCH_MAXPAR", "SPIRA_BATCHER_WALL_SECS", "SPIRA_BATCHER_STALL_SECS", "SPIRA_BATCHER_MEND_DEADLINE_SECS", "SPIRA_GIT_NAME", "SPIRA_GIT_EMAIL", "SPIRA_LC_TIMEOUT", "SPIRA_BATCHER_ORPHAN_REDRIVE_SECS", "SPIRA_BATCHER_PAUSE_LIFT_SECS", "SPIRA_BATCHER_ROUND_SLACK_SECS", "SPIRA_BATCHER_FORGE_ENABLE", "SPIRA_LOOM_ADDR"]

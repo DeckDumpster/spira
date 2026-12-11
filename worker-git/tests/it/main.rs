@@ -6,6 +6,8 @@
 #[macro_use]
 extern crate spira_test_id;
 
+mod batcher_executor;
+mod batcher_gate_red;
 mod ci_spill;
 mod pr_track;
 mod publish_push;
@@ -30,7 +32,7 @@ const HOME_REPO: &str = "fixture-home";
 const TASK: &str = tasks_sentinel::gate_worker::NAME;
 const OTHER_TASK: &str = runtime::heartbeat::CHECK;
 
-fn settings() -> Settings {
+pub(crate) fn settings() -> Settings {
     let fixture: toml::Table = spira_config::process::complete_fixture_text()
         .parse()
         .expect("complete.toml parses");
@@ -213,16 +215,6 @@ impl Programs for Canned {
     }
 }
 
-/// The scheduler's fact source with a store that holds nothing: each turn's declared reads are
-/// answered, so a task that observes only from fetched facts still observes.
-struct NoReads;
-
-impl runtime::facts::FactSource for NoReads {
-    fn fetch(&self, _task: &str, _asks: &[decider::Ask]) -> Result<decider::Facts, String> {
-        Ok(decider::Facts::default())
-    }
-}
-
 /// The program as the service hosts it: started once with `w`'s config, or never when `running` is false.
 fn hosted(w: &World, running: bool) -> Hosted {
     let home = spira_config::resolve::locate_home_for_process().unwrap();
@@ -267,6 +259,7 @@ fn drive_with(
     then: &mut dyn FnMut(&Said) -> Vec<Submit>,
 ) -> Said {
     let settings = settings();
+    let store = testkit::lc_store::LcStore::serving("worker-git-it");
     let mut registrations: Vec<_> = spira_runtime::registrations(&settings)
         .into_iter()
         .filter(|r| rows.contains(&r.name.as_str()))
@@ -299,7 +292,10 @@ fn drive_with(
     let mut engine = Engine::open(journal, Arc::new(clock.clone()), registrations, 7)
         .expect("the engine opens")
         .with_sweep(60_000, Arc::new(Rev))
-        .with_facts(Arc::new(NoReads));
+        .with_facts(Arc::new(runtime_host::facts::StoreFacts {
+            lc_socket: store.socket().to_path_buf(),
+            bound: runtime_host::facts::FETCH_BOUND,
+        }));
     spira_runtime::start_causes(&mut engine, &settings, 0);
     let mut driver = VirtualDriver::new(engine, clock, logged.clone());
     let until = now_ms + 3_600_000;
@@ -368,7 +364,7 @@ fn the_service_claims_a_queued_gate_job_through_the_running_program_and_fails_th
 /// An open round of the home repo that nothing drives, past the grace batcher.local waits before
 /// adopting it, as the probe reads it at `now_ms`.
 fn undriven_round(now_ms: u64) -> String {
-    use tasks_batcher::batcher_local as bl;
+    use deciders::batcher_local as bl;
     let repo = bl::Repo {
         pool: vec![bl::Member {
             id: "sp-b1".into(),
@@ -404,7 +400,7 @@ fn undriven_round(now_ms: u64) -> String {
 /// output. The probe and the certify start are answered at the program's boundary; the certify
 /// leg's end is the world's.
 fn adopt_certify_and_land(w: &World, running: bool) -> Said {
-    use tasks_batcher::batcher_local as bl;
+    use deciders::batcher_local as bl;
     let now_ms = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap()
@@ -448,7 +444,7 @@ fn kept_outputs(w: &World) -> Vec<String> {
 #[test]
 fn batcher_local_keeps_a_refused_landings_output_through_the_running_program_and_fails_naming_it_when_it_is_not_running(
 ) {
-    use tasks_batcher::batcher_local::{KEEP_CERTIFY_OUTPUT, LAND};
+    use deciders::batcher_local::{KEEP_CERTIFY_OUTPUT, LAND};
 
     let w = world();
     let said = adopt_certify_and_land(&w, true);
