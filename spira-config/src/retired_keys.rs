@@ -311,4 +311,5 @@ pub const RETIRED_SPIRA_KEYS: &[RetiredKey] = &[
     RetiredKey { key: "local_backlog_age", bead: "sp-umz10s" },
     RetiredKey { key: "task_modes", bead: "sp-0r46wg" },
     RetiredKey { key: "reconciler_step_budget", bead: "sp-wlwjbn" },
+    RetiredKey { key: "flow_sentinel_period_secs", bead: "sp-sq4wnl" },
 ];

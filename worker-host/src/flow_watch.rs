@@ -325,19 +325,12 @@ impl Flow<'_> {
         let slots = cadence
             .and_then(|c| flow::slots_samples_in_process(&self.run_dir, p.now, c))
             .map(|(prev, cur)| (Slots::from(prev), Slots::from(cur)));
-        let sentinel_window = (p.sentinel_timer_secs * 3).max(3600);
-        let (sentinel, sentinel_ages) =
-            match flow::sentinel_pass_wall_seconds(endpoint, p.now, sentinel_window) {
-                Ok((wall, ages)) => (Ok(wall), ages),
-                Err(e) => (Err(e), None),
-            };
         let next_change = [
             velocity_ages,
             backlog_turns,
             hold_falls_due,
             stage_ages,
             slots_settle,
-            sentinel_ages,
         ]
         .into_iter()
         .flatten()
@@ -353,7 +346,6 @@ impl Flow<'_> {
             velocity,
             stage,
             slots,
-            sentinel,
             next_change,
         })
         .map_err(|e| e.to_string())

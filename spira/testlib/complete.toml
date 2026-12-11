@@ -377,7 +377,6 @@ runes = [
 flow_baseline_hours = "24"
 flow_grace_secs = "1800"
 flow_rework_window_hours = "6"
-flow_sentinel_period_secs = "120"
 flow_unobservable_grace_secs = "3600"
 flow_window_hours = "0.5"
 forge = "forge"
