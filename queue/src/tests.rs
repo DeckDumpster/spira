@@ -775,6 +775,10 @@ struct FScripts {
     leave_current: Cell<bool>,
     /// A detached run whose unit state cannot be read once it has run.
     detached_unread: Cell<bool>,
+    /// A detached run whose unit was collected before its exit was seen, recording none.
+    detached_exit_unknown: Cell<bool>,
+    /// A round test that reads the queue's own fault text needs no wrapper process.
+    skip_wrapper: Cell<bool>,
     detached_keys: RefCell<Vec<String>>,
     /// `ActiveState` answers in order (the last repeats; empty reads `active`), and the units asked about.
     unit_states: RefCell<std::collections::VecDeque<String>>,
@@ -1208,8 +1212,16 @@ impl Scripts for FScripts {
         self.calls.borrow_mut().push(format!(
             "policy-round-vm {} checks={} fixtures={} round={}/{} wall={wall_secs} deny={}",
             tree.display(),
-            run.checks.iter().map(|c| c.name.as_str()).collect::<Vec<_>>().join(","),
-            run.fixtures.iter().map(|f| f.name.as_str()).collect::<Vec<_>>().join(","),
+            run.checks
+                .iter()
+                .map(|c| c.name.as_str())
+                .collect::<Vec<_>>()
+                .join(","),
+            run.fixtures
+                .iter()
+                .map(|f| f.name.as_str())
+                .collect::<Vec<_>>()
+                .join(","),
             round.0,
             round.1,
             deny_list.display()
@@ -1221,7 +1233,11 @@ impl Scripts for FScripts {
         fs::create_dir_all(results).unwrap();
         let mut red = false;
         for c in &run.checks {
-            *self.policy_runs.borrow_mut().entry(c.name.clone()).or_default() += 1;
+            *self
+                .policy_runs
+                .borrow_mut()
+                .entry(c.name.clone())
+                .or_default() += 1;
             let rc = self.policy_rc.borrow().get(&c.name).copied().unwrap_or(0);
             red |= rc != 0;
             let status = if rc == 0 { "ok" } else { "red" };
@@ -1333,7 +1349,16 @@ impl Scripts for FScripts {
     ) -> Detached {
         self.detached_keys.borrow_mut().push(key.to_string());
         let ran = self.release(bin, args, db);
-        if fault_marker.is_some() {
+        if self.detached_exit_unknown.get() {
+            return Detached::Unread(crate::real::exit_unknown_text(
+                "spira-run-release_2dactivate-x.service",
+                "release: first\nrelease: last\n",
+            ));
+        }
+        if self.detached_unread.get() {
+            return Detached::Unread("cannot read the state of spira-run-release_2dactivate-x.service: systemd: LoadUnit: no reply within 5s, 24 reads in a row".into());
+        }
+        if fault_marker.is_some() && !self.skip_wrapper.get() {
             let said = log.with_extension("said");
             fs::write(&said, &ran.err).unwrap();
             let fake = log.with_extension("fake-release");
@@ -1352,9 +1377,6 @@ impl Scripts for FScripts {
                 .args(&argv[1..])
                 .status()
                 .unwrap();
-        }
-        if self.detached_unread.get() {
-            return Detached::Unread("cannot read the state of spira-run-release_2dactivate-x.service: systemd: LoadUnit: no reply within 5s, 24 reads in a row".into());
         }
         Detached::Ended(ran)
     }
@@ -5552,7 +5574,7 @@ fn an_activation_called_from_a_unit_it_restarts_runs_in_a_unit_of_its_own() {
 
 fn detached_activation_from_a_unit_the_release_restarts(
     activation: Option<(i32, &str)>,
-) -> (Option<String>, String) {
+) -> (Option<String>, String, Option<String>) {
     let t = T::new(LandMode::QueueLocal);
     let rel = t.s().releases.clone().unwrap();
     let sha = "0ed1c65f3aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
@@ -5578,18 +5600,27 @@ fn detached_activation_from_a_unit_the_release_restarts(
         fault_marker: Some(marker.clone()),
     };
     let r = t.with_world(|w| crate::ops::deploy::activate(w, &plan, sha));
-    (fs::read_to_string(&marker).ok(), format!("{r:?}"))
+    let exit_file = fs::read_to_string(crate::real::exit_record_path(
+        &t.s().run.join("release-activate-0ed1c65f3aaa.log"),
+    ))
+    .ok();
+    (
+        fs::read_to_string(&marker).ok(),
+        format!("{r:?}"),
+        exit_file,
+    )
 }
 
 #[test_id(tnqm2bd)]
 #[test]
 fn a_failed_detached_activation_records_the_deploy_fault_in_its_own_unit() {
-    let (marker, r) = detached_activation_from_a_unit_the_release_restarts(Some((
+    let (marker, r, exit_file) = detached_activation_from_a_unit_the_release_restarts(Some((
         1,
         "release: activating 0ed1c65f failed, rolled back to b4ed5df7:\n  spira-runtime-prod.service: restart failed: os error 11\n",
     )));
     assert!(r.starts_with("Err"), "{r}");
     let m = marker.expect("the unit wrote the marker, not the caller");
+    assert_eq!(exit_file.as_deref(), Some("1\n"));
     assert_eq!(
         m,
         "0ed1c65f3aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa release activate exited 1: release: activating 0ed1c65f failed, rolled back to b4ed5df7: | spira-runtime-prod.service: restart failed: os error 11\n"
@@ -5599,7 +5630,7 @@ fn a_failed_detached_activation_records_the_deploy_fault_in_its_own_unit() {
 #[test_id(tr6y9xe)]
 #[test]
 fn a_detached_activation_that_succeeds_leaves_no_marker() {
-    let (marker, r) = detached_activation_from_a_unit_the_release_restarts(None);
+    let (marker, r, _exit_file) = detached_activation_from_a_unit_the_release_restarts(None);
     assert_eq!(r, "Ok(())");
     assert_eq!(marker, None);
 }

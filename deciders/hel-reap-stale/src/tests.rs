@@ -488,3 +488,16 @@ fn a_carry_a_release_before_journaled_is_read_whole_and_acts_on_that_phase() {
 }
 
 use std::collections::BTreeMap;
+
+#[test_id(teienvx)]
+#[test]
+fn every_carry_field_survives_the_declared_rows() {
+    let carry = Carry {
+        phase: Phase::Reaping,
+        ids: "sp-a,sp-b".into(),
+    };
+    let body = serde_json::to_string(&carry).unwrap();
+    let rows = task_kernel::decide::split::<Decide>(&body);
+    let back: Carry = serde_json::from_str(&task_kernel::decide::join::<Decide>(&rows)).unwrap();
+    assert_eq!(back, carry);
+}

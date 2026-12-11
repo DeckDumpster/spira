@@ -412,6 +412,7 @@ deploy_adapter = ""
 container_backend = "podman"
 docker_host = ""
 deploy_ready_secs = 120
+heimdall_facts_secs = 900
 
 [renamed]
 "persona.maechen" = "persona.mimir" # ffx-ok
@@ -440,4 +441,7 @@ runtime_intake_gh_secs = 60
 [persona]
 
 [persona.steward]
+model = "claude-opus-5-5"
+
+[persona.reviewer]
 model = "claude-opus-5-5"

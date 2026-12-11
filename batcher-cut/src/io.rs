@@ -3044,33 +3044,9 @@ pub fn eject_member_noted(
     }
 }
 
-/// The workspace packages, their directories and their test targets, from `cargo metadata --no-deps` output.
+/// The workspace packages, their directories, dependencies and test targets, from `cargo metadata --no-deps` output.
 pub fn package_graph(metadata_json: &str) -> Option<batcher::unitattr::PackageGraph> {
-    let v: serde_json::Value = serde_json::from_str(metadata_json).ok()?;
-    let root = v["workspace_root"].as_str()?.trim_end_matches('/');
-    let mut g = batcher::unitattr::PackageGraph::default();
-    let packages = v["packages"].as_array()?;
-    for p in packages {
-        let dir = Path::new(p["manifest_path"].as_str()?).parent()?.to_str()?;
-        g.dirs.insert(
-            p["name"].as_str()?.to_string(),
-            dir.strip_prefix(root)?.trim_start_matches('/').to_string(),
-        );
-    }
-    for p in packages {
-        for t in p["targets"].as_array().into_iter().flatten() {
-            let is_test = t["kind"]
-                .as_array()
-                .is_some_and(|k| k.iter().any(|k| k == "test"));
-            if let (true, Some(name)) = (is_test, t["name"].as_str()) {
-                g.tests
-                    .entry(name.to_string())
-                    .or_default()
-                    .push(p["name"].as_str()?.to_string());
-            }
-        }
-    }
-    Some(g)
+    batcher::unitattr::PackageGraph::from_metadata(metadata_json)
 }
 
 /// The saved output of each red suite as (suite, text): from `results`, else from the corpus
@@ -3415,7 +3391,10 @@ pub fn red_named(run: &Path, batch: &str, suites: &[String]) -> String {
 pub fn probe_reruns(
     run: &Path,
     batch: &str,
-) -> Vec<(lifecycle::mending::ProbeRequest, lifecycle::mending::ProbeAnswer)> {
+) -> Vec<(
+    lifecycle::mending::ProbeRequest,
+    lifecycle::mending::ProbeAnswer,
+)> {
     let Ok(entries) = fs::read_dir(run.join("rounds").join(format!("{batch}.probes"))) else {
         return Vec::new();
     };
@@ -3428,7 +3407,8 @@ pub fn probe_reruns(
     asked
         .into_iter()
         .filter_map(|req| {
-            let asked = lifecycle::mending::ProbeRequest::from_json(&fs::read_to_string(&req).ok()?)?;
+            let asked =
+                lifecycle::mending::ProbeRequest::from_json(&fs::read_to_string(&req).ok()?)?;
             let answer = lifecycle::mending::ProbeAnswer::from_json(
                 &fs::read_to_string(req.with_extension("ans")).ok()?,
             )
@@ -4342,6 +4322,16 @@ pub fn round_failed(env: &Env, repo: &Repo, batch: &str, suite: &str) -> Result<
     }
 }
 
+/// Reopens the settled row of `suite` and files its mender item afresh (`queue round reask`).
+pub fn round_reask(env: &Env, repo: &Repo, batch: &str, suite: &str) -> Result<(), String> {
+    let run = round_verb(env, &["reask", batch, &repo.name, "--suite", suite], "")?;
+    if run.code == Some(0) {
+        Ok(())
+    } else {
+        Err(verb_failed(&format!("queue round reask {suite}"), &run))
+    }
+}
+
 pub fn returned_lead(suites: &[String], pass: u32, batch: &str, why: &str) -> String {
     format!(
         "Returned by the mender of {} in pass {pass} of {batch}: {why}",
@@ -4847,7 +4837,8 @@ pub fn round_certifiable(env: &Env, repo: &Repo, batch: &str) -> Result<(), Stri
 /// corpus or the tree's declaration, certify them. A policy that cannot be read governs too, so no
 /// other certification stands in for it.
 pub fn policy_governs(repo: &Repo) -> bool {
-    spira_config::check_policy::read(&repo.name).map_or(true, |p| p.is_some_and(|p| p.governs_rounds()))
+    spira_config::check_policy::read(&repo.name)
+        .map_or(true, |p| p.is_some_and(|p| p.governs_rounds()))
 }
 
 /// Why a green round's evidence is not a pass of the registered round checks in force, or `None`
@@ -4881,7 +4872,9 @@ pub fn round_evidence_stale(env: &Env, repo: &Repo, round: &OpenRound) -> Option
         .filter(|c| c.source == gate::cert::Source::Round);
     match cert {
         Some(c) => gate::cert::round_evidence_gap(&policy, &c),
-        None => Some(format!("no pass of the registered round checks is recorded for tree {tree}")),
+        None => Some(format!(
+            "no pass of the registered round checks is recorded for tree {tree}"
+        )),
     }
 }
 
@@ -5708,6 +5701,36 @@ pub fn flip_body(test: &str, round_branch: &str, red_output: Option<&Path>) -> S
     format!(
         "{test} was red on the round tree ({round_branch}) and green on a rerun of that unchanged tree, on the base, and on every member alone, so the batcher disabled it in the test registry for the registry's hold (spira.test_registry_hold_secs) and certified the round without it (law-a-test-that-flips-is-deleted). It runs again when the row expires.\n\n## Build\n\nFind the nondeterminism in {test}, then fix or delete the test; a deterministic test restores coverage parity.\n\n{}{failing}\n",
         red_output_line(red_output)
+    )
+}
+
+/// File the fix item for a test that went green on a same-tree rerun after its mender said no
+/// member reaches it; nothing is disabled.
+pub fn file_unreached_flip_bead(
+    env: &Env,
+    repo: &Repo,
+    test: &str,
+    round_branch: &str,
+    reading: &str,
+    red_output: Option<&Path>,
+) -> Result<String, String> {
+    let title = format!(
+        "{}: {test} was red in a batcher round and green on a rerun of the same tree — fix or delete it",
+        repo.name
+    );
+    let failing = red_output
+        .and_then(|d| spira_config::red_pass::failing_block(d, test))
+        .map(|b| format!("\n\nFailing lines of {test} in the red pass:\n{b}"))
+        .unwrap_or_default();
+    let body = format!(
+        "{test} was red on the round tree ({round_branch}); its mender found that no round member's change reaches it, and the round reran it once on the same tree, where it passed. The round went on as if the red had been green, and nothing was disabled.\n\n## The mender's reading\n\n{reading}\n\n## Build\n\nFind the nondeterminism in {test}, then fix or delete the test.{failing}\n"
+    );
+    gate::flip::file_fix_via(
+        &|c| crate::gitport::output(c),
+        &env.run.join("tmp"),
+        &repo.name,
+        &title,
+        &body,
     )
 }
 

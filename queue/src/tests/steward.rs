@@ -279,3 +279,22 @@ fn rebase_waiting_leaves_a_selected_tip_that_merges_and_moves_one_that_conflicts
     assert_eq!(t.run(&["rebase-waiting"]), 0, "{}", t.err());
     assert!(rebased(&t), "{:?}", t.scripts.calls.borrow());
 }
+
+#[test_id(tkied7u)]
+#[test]
+fn the_cut_takes_a_returned_tip_the_operator_overruled_and_no_other() {
+    let t = round_world();
+    changes(&t, "local/main", "ta", "web/cards.rs");
+    verdict(&t, "sp-a", "ta return\nby hand");
+    let overrule = |cause: &str| {
+        t.lc.facts
+            .borrow_mut()
+            .push(("sp-a".into(), "steward-overrule".into(), cause.into()));
+    };
+    overrule("t-older by=pat authority=own-act ruling=sp-r\nfine");
+    assert_ne!(cut(&t), 0);
+    assert!(!t.lc.has("cut "));
+    overrule("ta by=pat authority=own-act ruling=sp-r\nfine");
+    assert_eq!(cut(&t), 0, "{}", t.err());
+    assert!(t.lc.has("cut "));
+}

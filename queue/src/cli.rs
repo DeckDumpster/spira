@@ -281,7 +281,13 @@ pub enum Round {
         repo: Option<String>,
         suite: String,
     },
-    /// A mender's outcome for one failure (`mended|return|environment|flaky|unsure`), or `triage-ended`.
+    /// A red whose unreached rerun was red is asked of a mender again: its settled row reopens.
+    Reask {
+        batch: String,
+        repo: Option<String>,
+        suite: String,
+    },
+    /// A mender's outcome for one failure (`mended|return|environment|flaky|unsure|unreached`), or `triage-ended`.
     Mend {
         outcome: String,
         batch: String,
@@ -686,7 +692,12 @@ fn parse_round(args: &[String]) -> Result<Round, Usage> {
             repo: pos.next(),
             suite: need("--suite", suite)?,
         }),
-        "mended" | "return" | "environment" | "flaky" | "unsure" | "triage-ended" => {
+        "reask" => Ok(Round::Reask {
+            batch: need("batch id", pos.next())?,
+            repo: pos.next(),
+            suite: need("--suite", suite)?,
+        }),
+        "mended" | "return" | "environment" | "flaky" | "unsure" | "unreached" | "triage-ended" => {
             Ok(Round::Mend {
                 outcome: verb.clone(),
                 batch: need("batch id", pos.next())?,
@@ -1519,6 +1530,14 @@ mod tests {
                 batch: "b1".into(),
                 repo: None,
                 suite: "test-x.sh".into()
+            }))
+        );
+        assert_eq!(
+            p(&["round", "reask", "b1", "--suite", "unit-tests"]),
+            Ok(Cmd::Round(Round::Reask {
+                batch: "b1".into(),
+                repo: None,
+                suite: "unit-tests".into()
             }))
         );
         assert!(

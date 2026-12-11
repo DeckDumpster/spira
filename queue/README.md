@@ -82,7 +82,7 @@ The `round` verbs drive one round. Each takes the batch id.
 | `round land <batch> --by WHO` | land a green round |
 | `round abandon <batch> --by WHO --reason T [--cause word]` | end a round without landing |
 | `round pass-start`, `suites-started`, `failed --suite S`, `pass-verdict --verdict green\|red\|incomplete` | record a pass's boundaries |
-| `round mended`, `return`, `environment`, `flaky`, `unsure`, `triage-ended <batch> <failure>` | record what a mender concluded about one failure |
+| `round mended`, `return`, `environment`, `flaky`, `unsure`, `unreached`, `triage-ended <batch> <failure>` | record what a mender concluded about one failure |
 | `round stage`, `stage-test`, `promote`, `discard` | prepare the next round behind the running one |
 | `round stop --by --reason --until`, `round start`, `round status`, `round sweep-locks` | hold, resume, print, tidy |
 

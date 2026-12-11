@@ -3596,6 +3596,7 @@ pub const ALLOW: &[(&str, &[&str])] = &[
             "reconciler",
             "strand",
             ::bead::steward::DISPATCHER,
+            ::bead::steward::OVERRULER,
         ],
     ),
     // Tools.
@@ -8604,6 +8605,22 @@ mod tests {
             .unwrap(),
             vec![tool("mender", &["outcome", "s", "return", "--checks", "x"])]
         );
+    }
+
+    #[test_id(trs342w)]
+    #[test]
+    fn the_overrule_may_file_the_item_its_ruling_lands_on() {
+        let sent = [
+            "Steward ruling: overrule of sp-x",
+            "--for",
+            "builder",
+            "--repo",
+            "deck",
+            "--actor",
+            ::bead::steward::OVERRULER,
+        ]
+        .map(String::from);
+        assert_eq!(gate("file", &sent), Ok(()));
     }
 
     #[test_id(twctfjr)]

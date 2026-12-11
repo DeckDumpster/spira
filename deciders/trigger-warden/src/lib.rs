@@ -4,12 +4,12 @@
 
 use std::collections::BTreeMap;
 
-use decider::{Ask, Asked, Decider, Decision, Effect, Event, Input, Outcome, Request, Values};
+use decider::{Arg, Ask, Asked, Decider, Decision, Effect, Event, Input, Outcome, Request, Values};
 use serde::{Deserialize, Serialize};
 
 use crate::trigger_groom::{
     dedup_labels, dedup_list, file_request, listed_beads, open_triggers, pinned_of, trigger_asks,
-    Bead, Config, Verdict,
+    Bead, Config, Verdict, OPEN,
 };
 
 pub const NAME: &str = "trigger.warden";
@@ -51,13 +51,45 @@ pub struct Snapshot {
     pub last_close: u64,
 }
 
+/// The sweeps that closed since the carried window opened.
+pub const CLOSED: &str = "closed";
+/// A window that holds no closed bead, until the carry holds the real one.
+const NO_WINDOW: &str = "9999-12-31T00:00:00Z";
+/// The wake that follows a turn that only set the window the next read needs.
+const SETTLE_MS: u64 = 1_000;
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Carry {
+    #[serde(default)]
+    pub closed_after: String,
+}
+
+/// The start of the window the closed-sweeps read is asked over: the cooldown before `now_s`, to the hour.
+fn window_of(config: &BTreeMap<String, String>, now_s: u64) -> String {
+    let from = now_s.saturating_sub(cooldown_s(config));
+    reconciler_pure::clock::iso_of(from - from % 3_600)
+}
+
+fn declared(config: &BTreeMap<String, String>) -> Vec<Ask> {
+    let mut asks = trigger_asks(config, "SPIRA_WARDEN_LABEL");
+    let mut closed: Vec<Arg> = ["content", "list", "--all", "--limit", "0", "--label"]
+        .iter()
+        .map(|a| Arg::text(a))
+        .collect();
+    closed.push(Arg::Text(dedup_labels(config, "SPIRA_WARDEN_LABEL")));
+    closed.push(Arg::text("--closed-after"));
+    closed.push(Arg::carried("/closed_after", NO_WINDOW)); // not a path: a JSON pointer into the carry
+    closed.push(Arg::text("--json"));
+    asks.push(Ask::read(CLOSED, closed));
+    asks
+}
+
 /// When the newest bead of the sweep's labels closed, from the store's own `closed_at`; 0 when none did.
 fn last_close(facts: Result<&decider::Facts, &str>) -> u64 {
-    listed_beads(facts)
-        .unwrap_or_default()
-        .iter()
-        .filter_map(|r| r.get("closed_at")?.as_str())
-        .filter_map(reconciler_pure::clock::epoch_of_iso)
+    [OPEN, CLOSED]
+        .into_iter()
+        .flat_map(|fact| listed_beads(facts, fact).unwrap_or_default())
+        .filter_map(|r| r.get("closed_at")?.as_str().and_then(reconciler_pure::clock::epoch_of_iso))
         .max()
         .unwrap_or(0)
 }
@@ -120,7 +152,7 @@ pub fn judge(snap: &Snapshot, config: &BTreeMap<String, String>, now_ms: u64) ->
 pub struct Decide;
 
 impl Decider for Decide {
-    type State = ();
+    type State = Carry;
     type Config = Config;
     const TOPICS: &'static [&'static str] = &["world/state"];
 
@@ -140,11 +172,17 @@ impl Decider for Decide {
     }
 
     fn declares_for(&self, config: &Config) -> Vec<Ask> {
-        trigger_asks(&config.pinned, "SPIRA_WARDEN_LABEL")
+        declared(&config.pinned)
     }
 
-    fn decide(&self, input: &Input<'_, (), Config>) -> Decision<()> {
+    fn decide(&self, input: &Input<'_, Carry, Config>) -> Decision<Carry> {
+        let window = window_of(&input.config.pinned, input.now_ms / 1000);
+        let mut carry = input.carried.clone();
         let (effects, next_wake_ms) = match input.event {
+            Event::Woke if input.carried.closed_after != window => {
+                carry.closed_after = window;
+                (vec![], Some(input.now_ms + SETTLE_MS))
+            }
             Event::Woke => (
                 vec![Effect::Probe(Request {
                     name: OBSERVE.into(),
@@ -154,6 +192,7 @@ impl Decider for Decide {
                 })],
                 Some(input.now_ms + input.config.cadence_ms),
             ),
+
             Event::Answered {
                 asked: Asked { name, .. },
                 outcome: Outcome::Succeeded(body),
@@ -183,7 +222,7 @@ impl Decider for Decide {
         };
         Decision {
             effects,
-            carry: (),
+            carry,
             next_wake_ms,
         }
     }

@@ -12,6 +12,7 @@ pub enum Outcome {
     Flaky,
     Returned,
     Unsure,
+    Unreached,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -30,6 +31,10 @@ pub enum Lapse {
     Expired {
         deadline: String,
     },
+    /// The deadline passed and the failure settled at the mender's provisional `kind`.
+    Settled {
+        kind: String,
+    },
     Refused,
     BatchClosed,
     /// No mender took the row up by the pickup deadline; the diagnosis says why.
@@ -47,6 +52,10 @@ impl Failure {
         Some(match self.lapse.as_ref()? {
             Lapse::Unpicked => self.diagnosis.clone(),
             Lapse::Expired { deadline } => partial(format!("mender expired at {deadline}"), said),
+            Lapse::Settled { kind } => match said {
+                "" => settled_at_deadline(kind),
+                said => format!("{}: {said}", settled_at_deadline(kind)),
+            },
             Lapse::BatchClosed => partial(
                 "the batch closed before its mender answered".into(),
                 said.strip_suffix(BATCH_CLOSED).unwrap_or(said),
@@ -90,8 +99,8 @@ pub struct Decision {
     pub unattributed: Vec<String>,
 }
 
-use lifecycle::mending::BATCH_CLOSED;
 pub use lifecycle::mending::{merge_member, merge_suite};
+use lifecycle::mending::{settled_at_deadline, BATCH_CLOSED};
 
 /// A merge row settles its member alone and means nothing as environment, flaky or unsure: any
 /// outcome but a mend sends the member back, naming it whatever the row listed.
@@ -289,6 +298,7 @@ mod tests {
             Outcome::Unsure,
             Outcome::Environment,
             Outcome::Flaky,
+            Outcome::Unreached,
         ] {
             let d = decide(&round(), &mended(&[]), &[merge_failure("b", outcome)]);
             assert_eq!(

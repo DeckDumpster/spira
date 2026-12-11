@@ -117,9 +117,17 @@ pub fn last_drafts(notes: &str) -> Vec<(String, String)> {
 pub const HARNESS_SUBMIT_NOTE: &str = "Submitted: work committed on branch";
 /// The start of the two-paragraph note teardown writes on a no-progress exit.
 pub const HARNESS_NO_PROGRESS_NOTE: &str = "No progress (";
+/// The start of the note an overrule writes, on a request whose drafts it must not move.
+pub const HARNESS_OVERRULE_NOTE: &str = "Steward return overruled by ";
 
 pub fn is_harness_note(line: &str) -> bool {
-    line.starts_with(HARNESS_SUBMIT_NOTE) || line.starts_with(HARNESS_NO_PROGRESS_NOTE)
+    [
+        HARNESS_SUBMIT_NOTE,
+        HARNESS_NO_PROGRESS_NOTE,
+        HARNESS_OVERRULE_NOTE,
+    ]
+    .iter()
+    .any(|mark| line.starts_with(mark))
 }
 
 /// A Skuld draft read from request notes: the text under its heading, and the `Open:` line that ended it.
@@ -175,6 +183,8 @@ pub enum DraftMark {
     Declined,
     /// The steward's verdict on the draft.
     Verdict,
+    /// The operator's overrule of the steward's return of it.
+    Overrule,
 }
 
 /// The request-metadata key that records `mark` for the draft titled `title`.
@@ -186,6 +196,7 @@ pub fn draft_key(kind: DraftMark, title: &str) -> String {
         DraftMark::Filed => "skuld_filed",
         DraftMark::Declined => "skuld_declined",
         DraftMark::Verdict => "steward_verdict",
+        DraftMark::Overrule => "steward_overrule",
     };
     format!("{prefix}.{h}")
 }
@@ -206,6 +217,8 @@ pub fn draft_dispositions(
         metadata
             .get(&draft_key(kind, title))
             .and_then(|v| v.as_str())
+            // An overrule withdraws a decline by emptying it.
+            .filter(|v| !v.is_empty())
             .map(str::to_string)
     };
     last_drafts(notes)
@@ -284,6 +297,41 @@ pub fn recorded(
         .get(&draft_key(DraftMark::Verdict, title))
         .and_then(|v| v.as_str())
         .and_then(Verdict::decode)
+}
+
+/// The operator's overrule of a return, kept on the request beside the verdict it overrules.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Overrule {
+    /// The digest of the returned text: a redraft is not overruled.
+    pub draft: String,
+    pub why: String,
+    pub by: String,
+    pub authority: String,
+    /// The item whose branch carries the brief ruling.
+    pub ruling: String,
+}
+
+impl Overrule {
+    pub fn encode(&self) -> String {
+        serde_json::json!({ "draft": self.draft, "verdict": Call::Return.as_str(), "why": self.why, "by": self.by, "authority": self.authority, "ruling": self.ruling })
+            .to_string()
+    }
+
+    pub fn recorded(
+        metadata: &serde_json::Map<String, serde_json::Value>,
+        title: &str,
+    ) -> Option<Overrule> {
+        let text = metadata.get(&draft_key(DraftMark::Overrule, title))?;
+        let v: serde_json::Value = serde_json::from_str(text.as_str()?).ok()?;
+        let field = |k: &str| v[k].as_str().map(str::to_string);
+        Some(Overrule {
+            draft: field("draft")?,
+            why: field("why")?,
+            by: field("by")?,
+            authority: field("authority")?,
+            ruling: field("ruling")?,
+        })
+    }
 }
 
 /// The drafts of a request neither filed nor declined whose current text has no verdict.

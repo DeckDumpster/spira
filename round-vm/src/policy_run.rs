@@ -41,7 +41,10 @@ fn copy_tree(from: &Path, to: &Path) -> Result<(), String> {
             .map(|_| ())
             .map_err(|e| format!("{}: {e}", from.display()))
     } else {
-        Err(format!("{} is neither a file nor a directory", from.display()))
+        Err(format!(
+            "{} is neither a file nor a directory",
+            from.display()
+        ))
     }
 }
 
@@ -85,9 +88,8 @@ fn invocation(c: &Check) -> String {
             .collect();
         return format!("{timeout}env {} {}", env.join(" "), argv.join(" "));
     }
-    let mut words = vec![
-        "podman run --rm --pids-limit \"$pids_limit\" -v \"$PWD:/work:Z\" -w /work".to_string(),
-    ];
+    let mut words =
+        vec!["ctr run --rm --pids-limit \"$pids_limit\" -v \"$PWD:/work:Z\" -w /work".to_string()];
     for n in &c.fixtures {
         words.push(format!(
             "-v \"$fx/{n}:{}:ro,z\" -e {}",
@@ -103,12 +105,22 @@ fn invocation(c: &Check) -> String {
     format!("{timeout}{}", words.join(" "))
 }
 
+/// The client the entry starts containers with: the backend the pass exported, never a default.
+const CLIENT: &str = r#"ctr() {
+    case "${SPIRA_CONTAINER_BACKEND:?}" in
+        podman) podman "$@" ;;
+        docker) env -u DOCKER_HOST -u DOCKER_CONTEXT -u DOCKER_TLS_VERIFY -u DOCKER_CERT_PATH -u DOCKER_API_VERSION "DOCKER_CONFIG=$HOME/docker-config" docker -H "${SPIRA_DOCKER_HOST:?}" "$@" ;;
+        *) echo "container backend $SPIRA_CONTAINER_BACKEND is not podman or docker" >&2; return 1 ;;
+    esac
+}
+"#;
+
 /// The entry the round VM runs in the tree's clone: each check, then its `check.<name>.result`
 /// (`<status> <secs> <rc>`, `fault` for a cut or an image that would not start) and
 /// `check.<name>.out`. It exits 0 when every check is ok, 1 when one is red, 3 on a fault.
 pub fn entry(run: &RoundRun) -> String {
-    let mut s = String::from(
-        "set -u\nres=\"$HOME/round-work/.runtime/spira/batch-results\"; fx=\"$HOME/round-fixtures\"\ntrap 'rm -rf \"$fx\"' EXIT\nworst=0\n",
+    let mut s = format!(
+        "set -u\nres=\"$HOME/round-work/.runtime/spira/batch-results\"; fx=\"$HOME/round-fixtures\"\ntrap 'rm -rf \"$fx\"' EXIT\nworst=0\n{CLIENT}"
     );
     for c in &run.checks {
         let (out, result) = (
@@ -122,7 +134,7 @@ pub fn entry(run: &RoundRun) -> String {
                 String::new()
             } else {
                 format!(
-                    "podman pull --quiet {} > \"$res/{out}\" 2>&1 || rc=125\n[ \"$rc\" -ne 0 ] || ",
+                    "ctr pull --quiet {} > \"$res/{out}\" 2>&1 || rc=125\n[ \"$rc\" -ne 0 ] || ",
                     shell_quote(&c.image)
                 )
             },
@@ -159,15 +171,45 @@ mod tests {
         let f = d.path().join("data");
         fs::write(&f, "x").unwrap();
         let e = entry(&run(&f));
-        assert!(e.contains("podman pull --quiet 'img:1'"), "{e}");
+        assert!(e.contains("ctr pull --quiet 'img:1'"), "{e}");
         assert!(
             e.contains(&format!("-v \"$fx/data:{}:ro,z\"", guest_fixture("data"))),
             "{e}"
         );
         assert!(e.contains("-e 'K=it'\\''s'"), "{e}");
-        assert!(e.contains("check.slow.result") && e.contains("check.slow.out"), "{e}");
-        assert!(!e.contains("check.fast"), "a gate check is not run unless it is a round check");
-        assert!(e.contains("rm -rf \"$fx\""), "the staged fixtures are removed");
+        assert!(
+            e.contains("check.slow.result") && e.contains("check.slow.out"),
+            "{e}"
+        );
+        assert!(
+            !e.contains("check.fast"),
+            "a gate check is not run unless it is a round check"
+        );
+        assert!(
+            e.contains("rm -rf \"$fx\""),
+            "the staged fixtures are removed"
+        );
+    }
+
+    #[test_id(tynyu0r)]
+    #[test]
+    fn a_check_entry_starts_its_containers_on_the_exported_backend_and_endpoint_only() {
+        let d = testkit::TempDir::new("policy-run-docker");
+        let f = d.path().join("data");
+        fs::write(&f, "x").unwrap();
+        let script = entry(&run(&f));
+        assert!(script.contains(CLIENT), "the entry defines the client");
+        let rest = script.replace(CLIENT, "");
+        assert!(rest.contains("ctr pull --quiet"), "{rest}");
+        assert!(rest.contains("ctr run --rm"), "{rest}");
+        for program in ["podman", "docker"] {
+            assert!(
+                !rest.contains(program),
+                "{program} is named outside the client: {rest}"
+            );
+        }
+        assert!(CLIENT.contains("docker -H \"${SPIRA_DOCKER_HOST:?}\""));
+        assert!(CLIENT.contains("${SPIRA_CONTAINER_BACKEND:?}"));
     }
 
     #[test_id(tndltoc)]
@@ -189,7 +231,10 @@ mod tests {
         assert_eq!(ok.ci_image.as_deref(), Some(crate::run::ON_HOST));
         assert!(ok.ci_entry.unwrap().contains("check.slow.result"));
         let e = args(&["--ci-entry", "x"]).unwrap_err();
-        assert!(e.contains("--policy-run") && e.contains("--ci-entry"), "{e}");
+        assert!(
+            e.contains("--policy-run") && e.contains("--ci-entry"),
+            "{e}"
+        );
     }
 
     #[test_id(t8t3qtr)]
@@ -205,7 +250,10 @@ mod tests {
         assert_eq!(fs::read_to_string(staged.join("data/a")).unwrap(), "one");
         fs::write(f.join("a"), "two").unwrap();
         let e = stage(&r, &staged).unwrap_err();
-        assert!(e.contains("fixture data") && e.contains(&r.fixtures[0].sha256), "{e}");
+        assert!(
+            e.contains("fixture data") && e.contains(&r.fixtures[0].sha256),
+            "{e}"
+        );
         let _: &Fixture = &r.fixtures[0];
     }
 }

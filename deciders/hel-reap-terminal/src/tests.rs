@@ -610,3 +610,21 @@ fn a_carry_a_release_before_journaled_is_read_whole_and_a_scan_in_its_reaping_ph
         }
     );
 }
+
+#[test_id(tjhomrp)]
+#[test]
+fn every_carry_field_survives_the_declared_rows() {
+    let carry = Carry {
+        phase: Phase::Reaping,
+        last_fired: Some(7),
+        open: vec!["sp-a".into()],
+        roots: BTreeMap::from([("sp-a".to_string(), "r".to_string())]),
+        prune: vec!["r".into()],
+        listed: true,
+        ids: "sp-a,sp-b".into(),
+    };
+    let body = serde_json::to_string(&carry).unwrap();
+    let rows = task_kernel::decide::split::<Decide>(&body);
+    let back: Carry = serde_json::from_str(&task_kernel::decide::join::<Decide>(&rows)).unwrap();
+    assert_eq!(back, carry);
+}

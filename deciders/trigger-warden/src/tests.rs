@@ -1,6 +1,6 @@
 use super::*;
 use crate::trigger_groom::{LIVE, OPEN};
-use decider::Facts;
+use decider::{Arg, Facts};
 
 const NOW_S: u64 = 10_000;
 const NOW_MS: u64 = NOW_S * 1_000;
@@ -37,14 +37,20 @@ fn skip(s: &Snapshot) -> String {
     }
 }
 
-fn turn(event: Event, now_ms: u64) -> Decision<()> {
+fn settled_at(now_ms: u64) -> Carry {
+    Carry {
+        closed_after: window_of(&pinned(), now_ms / 1_000),
+    }
+}
+
+fn turn(event: Event, now_ms: u64) -> Decision<Carry> {
     let facts = Facts::default();
     Decide.decide(&Input {
         event: &event,
         now_ms,
         facts: Ok(&facts),
         delivered: &[],
-        carried: &(),
+        carried: &settled_at(now_ms),
         config: &config(),
     })
 }
@@ -73,17 +79,19 @@ fn facts_of(s: &Snapshot) -> Facts {
             ..Facts::default()
         };
     };
-    let mut beads: Vec<serde_json::Value> = (0..open).map(|i| serde_json::json!({"id": format!("t-{i}")})).collect();
+    let beads: Vec<serde_json::Value> = (0..open).map(|i| serde_json::json!({"id": format!("t-{i}")})).collect();
     let mut live: Vec<serde_json::Value> = (0..open)
         .map(|i| serde_json::json!({"bead_id": format!("t-{i}"), "state": "READY", "holds": []}))
         .collect();
+    let mut closed: Vec<serde_json::Value> = vec![];
     if s.last_close > 0 {
-        beads.push(serde_json::json!({"id": "closed-1", "closed_at": closed_at(s.last_close)}));
+        closed.push(serde_json::json!({"id": "closed-1", "closed_at": closed_at(s.last_close)}));
         live.push(serde_json::json!({"bead_id": "closed-1", "state": "LANDED", "holds": []}));
     }
     Facts {
         reads: [
             (OPEN.to_string(), serde_json::Value::Array(beads).to_string()),
+            (CLOSED.to_string(), serde_json::Value::Array(closed).to_string()),
             (LIVE.to_string(), serde_json::Value::Array(live).to_string()),
         ]
         .into(),
@@ -91,7 +99,7 @@ fn facts_of(s: &Snapshot) -> Facts {
     }
 }
 
-fn looked(s: &Snapshot) -> Decision<()> {
+fn looked(s: &Snapshot) -> Decision<Carry> {
     let facts = facts_of(s);
     Decide.decide(&Input {
         event: &Event::Answered {
@@ -104,7 +112,7 @@ fn looked(s: &Snapshot) -> Decision<()> {
         now_ms: NOW_MS,
         facts: Ok(&facts),
         delivered: &[],
-        carried: &(),
+        carried: &settled_at(NOW_MS),
         config: &config(),
     })
 }
@@ -269,4 +277,73 @@ fn the_last_close_is_the_newest_closed_at_among_the_sweeps_and_zero_when_none_cl
     assert_eq!(last_close(Ok(&facts("[]"))), 0);
     assert_eq!(last_close(Ok(&facts("not rows"))), 0);
     assert_eq!(last_close(Err("no facts")), 0);
+}
+
+fn refused_as_runtime(argv: &[Arg]) -> bool {
+    let words: Vec<String> = argv
+        .iter()
+        .map(|a| match a {
+            Arg::Text(t) => t.clone(),
+            Arg::Carried { initially, .. } => initially.clone(),
+            Arg::Ids(_) => String::new(),
+        })
+        .collect();
+    spira_store::lc_call::reads_whole_history(&words)
+}
+
+#[test_id(tus6du1)]
+#[test]
+fn a_close_inside_the_cooldown_holds_the_filing_and_every_declared_read_is_one_the_store_answers() {
+    let d = looked(&Snapshot {
+        last_close: NOW_S - 100,
+        ..snap()
+    });
+    assert!(d.effects.is_empty(), "held: {:?}", d.effects);
+    assert_eq!(d.next_wake_ms, Some(NOW_MS + 500_000));
+
+    let asks = declared(&pinned());
+    let reads: Vec<&Ask> = asks.iter().filter(|a| matches!(a, Ask::Read { fact, .. } if fact == CLOSED)).collect();
+    assert_eq!(reads.len(), 1, "the close is fetched by its own read");
+    for ask in &asks {
+        let Ask::Read { fact, argv } = ask else { continue };
+        assert!(!refused_as_runtime(argv), "{fact} is refused as a whole-history read");
+    }
+}
+
+#[test_id(tggurkm)]
+#[test]
+fn a_wake_with_no_window_in_the_carry_sets_it_and_probes_on_the_wake_after() {
+    let facts = Facts::default();
+    let at = |carried: &Carry, now_ms: u64| {
+        Decide.decide(&Input {
+            event: &Event::Woke,
+            now_ms,
+            facts: Ok(&facts),
+            delivered: &[],
+            carried,
+            config: &config(),
+        })
+    };
+    let first = at(&Carry::default(), NOW_MS);
+    assert!(first.effects.is_empty());
+    assert_eq!(first.carry, settled_at(NOW_MS));
+    assert_eq!(first.next_wake_ms, Some(NOW_MS + SETTLE_MS));
+    assert_eq!(at(&first.carry, NOW_MS + SETTLE_MS).effects.len(), 1);
+}
+
+#[test_id(tj4dc6z)]
+#[test]
+fn the_closed_read_takes_its_window_from_the_carry_and_that_window_opens_before_the_cooldown_does() {
+    let carry = settled_at(NOW_MS);
+    let asks = declared(&pinned());
+    let Some(Ask::Read { argv, .. }) = asks.iter().find(|a| matches!(a, Ask::Read { fact, .. } if fact == CLOSED)) else {
+        panic!("no closed read declared")
+    };
+    let Some(Arg::Carried { pointer, .. }) = argv.iter().find(|a| matches!(a, Arg::Carried { .. })) else {
+        panic!("the closed read takes no carried window")
+    };
+    let value = serde_json::to_value(&carry).unwrap();
+    assert_eq!(value.pointer(pointer).and_then(|v| v.as_str()), Some(carry.closed_after.as_str()));
+    let opens = reconciler_pure::clock::epoch_of_iso(&carry.closed_after).unwrap();
+    assert!(opens <= NOW_S - cooldown_s(&pinned()), "a close at the cooldown's start is read");
 }

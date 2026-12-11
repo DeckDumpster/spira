@@ -65,7 +65,7 @@ the environment only: `SPIRA_BATCHER_ROUND_SLOTS` (default `SPIRA_BATCH_MAXPAR` 
 | lines `QUEUE ROUND-PAUSE` and `QUEUE ROUND-PAUSE-LIFT` in `<run>/landing.log` | who set or lifted a pause, why, and how long it stood |
 
 It also appends one `round-attribution` row per red a mender was asked about to the time-series store through
-`tsd-write`: repository, round, suite, outcome (`returned`, `flaky`, `environment`, `mended`, `unsure` or
+`tsd-write`: repository, round, suite, outcome (`returned`, `flaky`, `environment`, `mended`, `unsure`, `unreached` or
 `none`), owner (the members returned, else empty) and the seconds waited for the answer.
 
 The round's own record belongs to `queue` and the lifecycle store.

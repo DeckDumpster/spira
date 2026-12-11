@@ -422,7 +422,7 @@ impl Decider for Decide {
     type State = Carry;
     type Config = Config;
 
-    const ROWS: &'static [Row] = &[Row::Field("phase")];
+    const ROWS: &'static [Row] = &[Row::Field("phase"), Row::Field("ids")];
     const WATCHES: &'static [Watch] = &[Watch::Worktrees, Watch::RepoMap];
     const TOPICS: &'static [&'static str] = &["ref/@land", "world/state"];
 

@@ -36,7 +36,7 @@ impl GitRepo {
     }
 
     /// The tip of `refs/heads/<branch>`, or `None` with no such branch.
-    fn tip(&self, branch: &str) -> Result<Option<String>, String> {
+    pub fn tip(&self, branch: &str) -> Result<Option<String>, String> {
         let name = format!("refs/heads/{branch}");
         let out = self.git(&["for-each-ref", "--format=%(objectname)", &name], &[])?;
         Ok(Some(out).filter(|o| !o.is_empty()))

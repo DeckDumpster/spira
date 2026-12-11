@@ -153,10 +153,10 @@ pub fn pinned_of(values: &Values, keys: &[&str]) -> Result<BTreeMap<String, Stri
 pub const OPEN: &str = "open";
 pub const LIVE: &str = "live";
 
-/// The store rows a trigger decides from: the beads carrying its labels, and the live lifecycle rows.
+/// The store rows a trigger decides from: the not-closed beads carrying its labels, and the live lifecycle rows.
 pub fn trigger_asks(config: &BTreeMap<String, String>, label_key: &str) -> Vec<Ask> {
     let text = |a: &str| Arg::text(a);
-    let mut open: Vec<Arg> = ["content", "list", "--all", "--limit", "0", "--label"]
+    let mut open: Vec<Arg> = ["content", "list", "--limit", "0", "--label"]
         .iter()
         .map(|a| text(a))
         .collect();
@@ -247,9 +247,9 @@ pub fn live_owing(facts: Result<&Facts, &str>) -> Result<u64, String> {
     Ok(owing)
 }
 
-/// The beads of the trigger's content list, whatever their state.
-pub fn listed_beads(facts: Result<&Facts, &str>) -> Result<Vec<Value>, String> {
-    content_rows(facts.map_err(|why| format!("facts unavailable ({why})"))?.read(OPEN)?)
+/// The beads of the trigger's content list read as the fact `fact`.
+pub fn listed_beads(facts: Result<&Facts, &str>, fact: &str) -> Result<Vec<Value>, String> {
+    content_rows(facts.map_err(|why| format!("facts unavailable ({why})"))?.read(fact)?)
 }
 
 fn number(config: &BTreeMap<String, String>, key: &str) -> Option<i64> {

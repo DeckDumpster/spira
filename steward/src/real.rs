@@ -1,9 +1,57 @@
 //! The ports against the real store, repository registry and queue.
 
 use crate::git::GitRepo;
+use crate::overrule;
 use crate::rule::{self, AskRecord, ItemRecord, Ports, Prepared};
+use spira_config::change_pass::{self, Facts};
+use spira_config::fact_kind::FactKind;
 use spira_config::repos::{self, Registry};
+use std::io::IsTerminal;
 use std::path::{Path, PathBuf};
+
+/// Set by an agent session in the environment of what it runs.
+const SESSION_MARKS: [&str; 2] = ["CLAUDECODE", "AI_AGENT"];
+
+/// Whether a person is at their own terminal: no agent session's mark, and stdin a terminal.
+pub fn at_own_terminal(terminal: bool, set: &dyn Fn(&str) -> bool) -> bool {
+    terminal && !SESSION_MARKS.iter().any(|m| set(m))
+}
+
+fn store(argv: &[&str], stdin: Option<&str>) -> Result<String, String> {
+    let client = spira_store::lc_call::LcClient::configured()?;
+    let reply = match stdin {
+        Some(body) => client.call_stdin(argv, body),
+        None => client.call(argv),
+    }
+    .map_err(|e| format!("spira-lc {argv:?}: {e:?}"))?;
+    if reply.code != 0 {
+        return Err(format!(
+            "spira-lc {argv:?} exited {}: {}",
+            reply.code,
+            reply.text()
+        ));
+    }
+    Ok(reply.out)
+}
+
+fn shown(id: &str) -> Result<(bead::ShowRow, u8), String> {
+    let out = store(&["content", "show", id, "--json"], None)?;
+    let row = bead::parse_show_row(&out).ok_or_else(|| format!("no such item {id}"))?;
+    let v: serde_json::Value = serde_json::from_str(&out).map_err(|e| format!("{id}: {e}"))?;
+    let priority = v.get(0).unwrap_or(&v)["priority"].as_u64().unwrap_or(2);
+    Ok((row, u8::try_from(priority).unwrap_or(2)))
+}
+
+/// The repository an item's `repo:` label names.
+pub fn repo_of(id: &str) -> Result<String, String> {
+    shown(id)?
+        .0
+        .labels
+        .iter()
+        .find_map(|l| l.strip_prefix("repo:"))
+        .map(str::to_string)
+        .ok_or_else(|| format!("{id} names no repository"))
+}
 
 pub struct Real {
     pub repo: String,
@@ -109,4 +157,128 @@ impl Ports for Real {
             ))
         }
     }
+}
+
+impl overrule::Ports for Real {
+    fn content(&self, id: &str) -> Result<overrule::Content, String> {
+        let (row, priority) = shown(id)?;
+        Ok(overrule::Content {
+            notes: row.notes,
+            metadata: row.metadata,
+            priority,
+        })
+    }
+
+    fn facts(&self, id: &str) -> Result<Facts, String> {
+        let kinds = change_pass::KINDS.map(FactKind::as_str).join(",");
+        change_pass::facts_from_list(&store(
+            &["fact", "list", "--ids", id, "--kinds", &kinds],
+            None,
+        )?)
+    }
+
+    fn branch_tip(&self, item: &str) -> Result<Option<String>, String> {
+        self.git.tip(&format!("{}{item}", crate::BRANCH_PREFIX))
+    }
+
+    fn landing_brief(&self) -> Result<Option<String>, String> {
+        bead::steward::brief_in(&self.git.dir, &self.git.land_ref)
+    }
+
+    fn own_act(&self) -> bool {
+        at_own_terminal(std::io::stdin().is_terminal(), &|k| {
+            std::env::var_os(k).is_some_and(|v| !v.is_empty())
+        })
+    }
+
+    fn session(&self) -> String {
+        ["BEADS_ACTOR", "USER"]
+            .iter()
+            .find_map(|k| std::env::var(k).ok().filter(|v| !v.is_empty()))
+            .unwrap_or_else(|| "unknown".into())
+    }
+
+    fn today(&self) -> String {
+        spira_otel::utc_date(std::time::SystemTime::now())
+    }
+
+    fn fact(&self, id: &str, kind: FactKind, actor: &str, cause: &str) -> Result<(), String> {
+        let argv = [
+            "fact",
+            "add",
+            id,
+            "--kind",
+            kind.as_str(),
+            "--actor",
+            actor,
+            "--cause",
+            cause,
+        ];
+        store(&argv, None).map(drop)
+    }
+
+    fn set_metadata(&self, id: &str, key: &str, value: &str) -> Result<(), String> {
+        let pair = format!("{key}={value}");
+        store(&["content", "update", id, "--set-metadata", &pair], None).map(drop)
+    }
+
+    fn note(&self, id: &str, text: &str) -> Result<(), String> {
+        store(&["content", "note", id, "--stdin"], Some(text)).map(drop)
+    }
+
+    fn absolve(
+        &self,
+        id: &str,
+        tip: &str,
+        actor: &str,
+        reason: &str,
+        evidence: &str,
+    ) -> Result<(), String> {
+        store(&["absolve", id, tip, actor, reason, evidence, tip], None).map(drop)
+    }
+
+    fn file_ruling_item(
+        &self,
+        repo: &str,
+        title: &str,
+        body: &str,
+        priority: u8,
+    ) -> Result<String, String> {
+        let request = ruling_filing(title, repo, priority);
+        let argv: Vec<&str> = request.iter().map(String::as_str).collect();
+        store(&argv, Some(body))?
+            .lines()
+            .rev()
+            .map(str::trim)
+            .find(|l| !l.is_empty())
+            .map(str::to_string)
+            .ok_or_else(|| "work file printed no id".to_string())
+    }
+
+    fn count(&self, product: &str) {
+        spira_otel::metrics::process::count("spira_steward_overrules", 1, &[("product", product)]);
+    }
+}
+
+/// The store request that files the item a ruling lands on, its body on stdin.
+pub fn ruling_filing(title: &str, repo: &str, priority: u8) -> Vec<String> {
+    let priority = priority.to_string();
+    [
+        "work",
+        "-",
+        "file",
+        title,
+        "--for",
+        "builder",
+        "--repo",
+        repo,
+        "--priority",
+        &priority,
+        "--body-file",
+        "-",
+        "--actor",
+        bead::steward::OVERRULER,
+    ]
+    .map(String::from)
+    .to_vec()
 }

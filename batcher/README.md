@@ -56,6 +56,7 @@ mender reads; none of them ejects anyone.
 | returned | the named members, and those stacked on them, leave with the diagnosis |
 | flaky | the failing tests are disabled; past the limit the round ends on the flips |
 | mended | the round is rebuilt on the mended tips |
+| unreached | the failing tests are rerun once on the round's own tree: green, the round goes on as if the red had been green and one fix item per test is filed (no registry row, nobody charged); red, the red goes to a mender again with both runs, and a second `unreached` for it ends the round unjudged |
 | environment, unsure, or none | the round ends unjudged: abandoned, nobody charged |
 
 A mender row the deadline expired gave no answer, but its mender may have left a commit on a member's

@@ -148,6 +148,7 @@ dependencies = [
  "batcher-pure",
  "forge",
  "lifecycle",
+ "serde_json",
  "source-reads",
  "spira-config",
  "spira-test-id",
@@ -487,6 +488,7 @@ dependencies = [
  "sim",
  "source-watchers",
  "spira-pub",
+ "spira-store",
  "spira-test-id",
  "task-declaration",
  "task-kernel",
@@ -2999,6 +3001,7 @@ dependencies = [
 name = "steward"
 version = "1.0.0"
 dependencies = [
+ "bead",
  "hel",
  "regex",
  "runtime",

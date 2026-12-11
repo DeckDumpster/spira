@@ -767,6 +767,75 @@ impl drive::RoundOps for LiveOps<'_> {
             .map(|batch| self.env.run.join("rounds").join(format!("{batch}.probes")))
     }
 
+    fn unreached_reruns(&self) -> Vec<drive::UnreachedRerun> {
+        let Some(dir) = self.probe_dir() else {
+            return vec![];
+        };
+        let Ok(entries) = std::fs::read_dir(&dir) else {
+            return vec![];
+        };
+        entries
+            .flatten()
+            .filter(|e| e.file_name().to_string_lossy().starts_with("unreached-"))
+            .filter_map(|e| std::fs::read_to_string(e.path()).ok())
+            .filter_map(|t| drive::UnreachedRerun::from_json(&t).ok())
+            .collect()
+    }
+
+    fn record_unreached(&mut self, rerun: &drive::UnreachedRerun) -> Result<(), String> {
+        let dir = self.probe_dir().ok_or("the round has no probe directory")?;
+        let dir = dir.display().to_string();
+        std::fs::create_dir_all(&dir).map_err(|e| format!("{dir}: {e}"))?;
+        let to = drive::UnreachedRerun::path(&dir, &rerun.suite);
+        let tmp = format!("{to}.tmp");
+        std::fs::write(&tmp, rerun.to_json())
+            .and_then(|()| std::fs::rename(&tmp, &to))
+            .map_err(|e| format!("{to}: {e}"))
+    }
+
+    fn first_run_output(&mut self, tests: &[String]) -> String {
+        let Some(red) = self.red_output() else {
+            return String::new();
+        };
+        tests
+            .iter()
+            .filter_map(|t| spira_config::red_pass::failing_block(&red, t))
+            .collect::<Vec<_>>()
+            .join("\n")
+    }
+
+    fn file_unreached_flips(&mut self, flips: &[(String, String)]) -> Result<(), String> {
+        let red = self.red_output();
+        for (test, reading) in flips {
+            let bead = io::file_unreached_flip_bead(
+                self.env,
+                self.repo,
+                test,
+                &self.round_branch,
+                reading,
+                red.as_deref(),
+            )
+            .map_err(|e| format!("cannot file the fix item for {test}: {e}"))?;
+            println!(
+                "batcher {}: {test} was red and green on a rerun of the same tree — fix item {bead}",
+                self.repo.name
+            );
+        }
+        Ok(())
+    }
+
+    fn await_rerun_red_mender(
+        &mut self,
+        red: &str,
+        _members: &[Member],
+        _rerun: &drive::UnreachedRerun,
+        serve: &mut dyn FnMut(),
+    ) -> Result<batcher::mender::Failure, String> {
+        let batch = self.batch.ok_or("the round has no batch")?;
+        io::round_reask(self.env, self.repo, batch, red)?;
+        self.wait_on_mender(batch, red, serve)
+    }
+
     fn record_answer(&mut self, a: &drive::Answer) {
         let asked = now().saturating_sub(a.secs);
         self.first_red = Some(self.first_red.map_or(asked, |f| f.min(asked)));

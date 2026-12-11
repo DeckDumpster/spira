@@ -601,7 +601,7 @@ impl Decider for Decide {
     type State = Carry;
     type Config = Config;
 
-    const ROWS: &'static [Row] = &[Row::Map("held"), Row::Field("ids")];
+    const ROWS: &'static [Row] = &[Row::Map("held"), Row::Field("ids"), Row::Field("after")];
     const WATCHES: &'static [Watch] = &[Watch::PathUnder("SPIRA_RELEASES", "current")];
     const DELIVERS_KEYS: bool = true;
 

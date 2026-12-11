@@ -1756,8 +1756,8 @@ impl Scripts for RealScripts {
             unit,
         )
     }
-    /// A unit that is `Absent` was collected on exit: its exit is unknown, so rc is 0 and the log
-    /// is `err`; `deploy::activate_once` decides from `<releases>/current`.
+    /// A unit that is `Absent` was collected on exit: its exit is the one its wrapper recorded,
+    /// or `Unread` when it recorded none.
     fn release_detached(
         &self,
         key: &str,
@@ -1781,6 +1781,7 @@ impl Scripts for RealScripts {
             }
         };
         let _ = fs::remove_file(log);
+        let _ = fs::remove_file(exit_record_path(log));
         let mut env: Vec<(String, String)> = std::env::vars().collect();
         env.retain(|(k, _)| k != "SPIRA_DB");
         env.push(("SPIRA_DB".into(), db.into()));
@@ -4730,6 +4731,9 @@ mod tests {
         log: PathBuf,
         reads: std::sync::atomic::AtomicU32,
         collected: std::sync::atomic::AtomicBool,
+        /// What the wrapper leaves when the unit is collected: its exit and the log's last
+        /// lines; `None` records nothing.
+        on_gone: Option<(i32, String)>,
     }
 
     impl FlakyUnits {
@@ -4748,6 +4752,7 @@ mod tests {
                 log: log.to_path_buf(),
                 reads: Default::default(),
                 collected: Default::default(),
+                on_gone: Some((0, String::new())),
             }
         }
         fn reads(&self) -> u32 {
@@ -4788,6 +4793,14 @@ mod tests {
             let (facts, has_text) = &self.polls[answered.min(last)];
             if *has_text {
                 fs::write(&self.log, "release: said\n").unwrap();
+            }
+            if *has_text && facts.state == runtime::units::UnitState::Absent {
+                if let Some((rc, rest)) = &self.on_gone {
+                    let mut log = fs::read_to_string(&self.log).unwrap_or_default();
+                    log.push_str(rest);
+                    fs::write(&self.log, log).unwrap();
+                    fs::write(exit_record_path(&self.log), format!("{rc}\n")).unwrap();
+                }
             }
             Ok(facts.clone())
         }
@@ -4839,7 +4852,10 @@ mod tests {
     fn a_unit_whose_start_job_has_not_run_is_waited_on_until_it_runs_and_is_collected() {
         use runtime::units::UnitState::*;
         let queued = unit_facts(Inactive, None);
-        assert_eq!(detached_poll(&queued, false, false), DetachedPoll::Wait);
+        assert_eq!(
+            detached_poll(&queued, false, None, false),
+            DetachedPoll::Wait
+        );
         let (end, _, collected) = waited_on(&[
             (queued, false),
             (unit_facts(Active, None), false),
@@ -4868,17 +4884,25 @@ mod tests {
     fn a_units_own_exit_ends_the_wait_and_a_failed_ones_log_reaches_the_fault_reason() {
         use runtime::units::{Exit, UnitState::*};
         let failed = unit_facts(Failed, Some(Exit::Code(1)));
-        assert_eq!(detached_poll(&failed, false, true), DetachedPoll::Ended(1));
         assert_eq!(
-            detached_poll(&unit_facts(Inactive, Some(Exit::Code(0))), false, true),
-            DetachedPoll::Ended(0)
-        );
-        assert_eq!(
-            detached_poll(&unit_facts(Failed, Some(Exit::Signal(9))), true, true),
+            detached_poll(&failed, false, None, true),
             DetachedPoll::Ended(1)
         );
         assert_eq!(
-            detached_poll(&unit_facts(Inactive, None), true, true),
+            detached_poll(
+                &unit_facts(Inactive, Some(Exit::Code(0))),
+                false,
+                None,
+                true
+            ),
+            DetachedPoll::Ended(0)
+        );
+        assert_eq!(
+            detached_poll(&unit_facts(Failed, Some(Exit::Signal(9))), true, None, true),
+            DetachedPoll::Ended(1)
+        );
+        assert_eq!(
+            detached_poll(&unit_facts(Inactive, None), true, None, true),
             DetachedPoll::Ended(1)
         );
         let (end, _, collected) = waited_on(&[(failed, true)]);
@@ -4900,7 +4924,7 @@ mod tests {
         use runtime::units::UnitState::*;
         let gone = unit_facts(Absent, None);
         assert!(matches!(
-            detached_poll(&gone, true, false),
+            detached_poll(&gone, true, None, false),
             DetachedPoll::Lost(_)
         ));
         assert_eq!(
@@ -4916,6 +4940,45 @@ mod tests {
             )
         );
         assert_eq!(secs, DETACHED_START_WAIT_SECS);
+    }
+
+    #[test_id(tw8svz1)]
+    #[test]
+    fn a_collected_unit_is_reported_by_the_exit_and_the_last_line_it_recorded() {
+        let last =
+            r#"release: activating x failed: "Error: network name spira-metrics already used""#;
+        let d = testkit::TempDir::new("real-await-gone");
+        let mut units = FlakyUnits::new(
+            &d.join("act.log"),
+            |_| false,
+            &[(unit_facts(runtime::units::UnitState::Absent, None), true)],
+        );
+        units.on_gone = Some((1, format!("{last}\n")));
+        let (end, _) = await_on(&units, &runtime::units::UnitHandle::named("u.service"));
+        assert_eq!(
+            end,
+            ended(1, &format!("release: said\n{last}\n")),
+            "the exit the wrapper recorded, and the log through its last line"
+        );
+    }
+
+    #[test_id(tgo9z2u)]
+    #[test]
+    fn a_collected_unit_that_recorded_no_exit_is_unread_and_names_no_status() {
+        let d = testkit::TempDir::new("real-await-gone-unknown");
+        let mut units = FlakyUnits::new(
+            &d.join("act.log"),
+            |_| false,
+            &[(unit_facts(runtime::units::UnitState::Absent, None), true)],
+        );
+        units.on_gone = None;
+        let (end, _) = await_on(&units, &runtime::units::UnitHandle::named("u.service"));
+        let Detached::Unread(why) = end else {
+            panic!("{end:?}")
+        };
+        assert!(why.contains("exit status is unknown"), "{why}");
+        assert!(why.contains("release: said"), "{why}");
+        assert!(!why.contains("exited"), "{why}");
     }
 
     #[test_id(tjubcg1)]
@@ -5167,16 +5230,46 @@ const DETACHED_START_WAIT_SECS: u64 = 60;
 enum DetachedPoll {
     Wait,
     Ended(i32),
+    /// The unit was collected before its exit was seen, and it recorded none.
+    ExitUnknown,
     Lost(String),
+}
+
+/// Where a detached activation's wrapper records its exit status, beside its log.
+pub(crate) fn exit_record_path(log: &Path) -> PathBuf {
+    log.with_extension("exit")
+}
+
+pub(crate) fn exit_unknown_text(unit: &str, log_text: &str) -> String {
+    format!(
+        "{unit} was collected before its exit status was seen and recorded none, so the exit status is unknown: {}",
+        crate::ops::deploy::failure_lines(log_text)
+    )
+}
+
+fn recorded_exit(log: &Path) -> Option<i32> {
+    fs::read_to_string(exit_record_path(log))
+        .ok()?
+        .trim()
+        .parse()
+        .ok()
 }
 
 /// `ran` is whether an earlier poll saw the unit live or exited. Until then, `inactive` with no
 /// exit is a start job that has not been dispatched, not an end.
-fn detached_poll(f: &runtime::units::UnitFacts, ran: bool, log_has_text: bool) -> DetachedPoll {
+fn detached_poll(
+    f: &runtime::units::UnitFacts,
+    ran: bool,
+    recorded: Option<i32>,
+    log_has_text: bool,
+) -> DetachedPoll {
     use runtime::units::{Exit, UnitState};
     match f.state {
-        UnitState::Absent if log_has_text => DetachedPoll::Ended(0),
-        UnitState::Absent => DetachedPoll::Lost("ended without a trace".into()),
+        UnitState::Absent => match recorded {
+            Some(rc) => DetachedPoll::Ended(rc),
+            None if log_has_text => DetachedPoll::ExitUnknown,
+            None => DetachedPoll::Lost("ended without a trace".into()),
+        },
         UnitState::Failed | UnitState::Inactive => match f.exit {
             Some(Exit::Code(c)) => DetachedPoll::Ended(c),
             Some(_) => DetachedPoll::Ended(1),
@@ -5189,8 +5282,9 @@ fn detached_poll(f: &runtime::units::UnitFacts, ran: bool, log_has_text: bool) -
 
 /// What a detached `release activate` runs, so its failure is recorded by the unit itself: the
 /// caller that waits on it may be the very unit the activation restarts.
-const RECORD_FAULT: &str = r#"bin=$1; sha=$2; log=$3; marker=$4; shift 4
+const RECORD_FAULT: &str = r#"bin=$1; sha=$2; log=$3; marker=$4; exitfile=$5; shift 5
 "$bin" "$@"; rc=$?
+printf '%s\n' "$rc" > "$exitfile.new" && mv "$exitfile.new" "$exitfile"
 if [ "$rc" -eq 0 ]; then
   rm -f "$marker"
 else
@@ -5218,6 +5312,7 @@ pub(crate) fn detached_argv(
                 sha.clone(),
                 log.display().to_string(),
                 marker.display().to_string(),
+                exit_record_path(log).display().to_string(),
             ]);
             argv.extend(args.iter().cloned());
             argv
@@ -5274,7 +5369,8 @@ fn await_detached(
                 f.state,
                 UnitState::Activating | UnitState::Active | UnitState::Deactivating
             );
-        match detached_poll(&f, ran, fs::metadata(log).is_ok_and(|m| m.len() > 0)) {
+        let log_has_text = fs::metadata(log).is_ok_and(|m| m.len() > 0);
+        match detached_poll(&f, ran, recorded_exit(log), log_has_text) {
             DetachedPoll::Wait if !ran && waited_secs() >= DETACHED_START_WAIT_SECS => {
                 return Detached::Ended(cannot_run(format!(
                     "{unit} never started within {DETACHED_START_WAIT_SECS}s"
@@ -5291,6 +5387,10 @@ fn await_detached(
                     out: String::new(),
                     err,
                 });
+            }
+            DetachedPoll::ExitUnknown => {
+                let err = fs::read_to_string(log).unwrap_or_default();
+                return Detached::Unread(exit_unknown_text(unit, &err));
             }
             DetachedPoll::Lost(why) => {
                 return Detached::Ended(cannot_run(format!("{unit} {why} in {}", log.display())))

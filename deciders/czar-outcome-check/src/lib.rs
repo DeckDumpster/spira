@@ -381,6 +381,29 @@ mod tests {
     use crate::sentinel_wire::ALARM;
     use decider::{Asked, Event, Outcome as Ended};
 
+    #[test_id(txz3b46)]
+    #[test]
+    fn an_empty_ids_carry_settles_every_state_read_to_no_ids() {
+        let own = serde_json::to_string(&Carry {
+            ids: vec![],
+            ..settled_carry()
+        })
+        .unwrap();
+        let settled =
+            runtime::facts::settle(Decide::default().declares(), Some(&own), |_| None).unwrap();
+        let states: Vec<_> = settled
+            .fetch
+            .iter()
+            .filter_map(|ask| match ask {
+                Ask::Read { fact, argv } if STATES.contains(&fact.as_str()) => {
+                    Some(argv.last().cloned())
+                }
+                _ => None,
+            })
+            .collect();
+        assert_eq!(states, vec![Some(Arg::text(NO_IDS)); STATE_CALLS]);
+    }
+
     const NOW_S: i64 = 1_000_000;
 
     fn cfg() -> Config {
