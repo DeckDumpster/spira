@@ -23,7 +23,7 @@ use crate::control::keys;
 
 /// The least time between two writes of the record, and between two tries of a broker or a store
 /// that failed.
-const FLUSH: Duration = Duration::from_secs(5);
+pub(crate) const FLUSH: Duration = Duration::from_secs(5);
 /// How far a family's stored `last_seen` may trail while nothing else about it changes.
 const LAST_SEEN_RESOLUTION: Duration = Duration::from_secs(60 * 60);
 /// The first level of every publisher's presence topic, `publisher/<name>`.
@@ -98,8 +98,9 @@ struct Presence {
     families: Vec<String>,
 }
 
-#[derive(Default)]
 struct Registry {
+    /// How long a name stays gone before its record is cleared.
+    hold: Duration,
     presence: BTreeMap<String, Presence>,
     rows: BTreeMap<String, TopicRecord>,
     /// Each family's record as it was read from the store, or last taken to be written.
@@ -112,7 +113,25 @@ struct Registry {
     clearing: BTreeSet<String>,
 }
 
+impl Default for Registry {
+    fn default() -> Self {
+        Registry::holding(FLUSH)
+    }
+}
+
 impl Registry {
+    fn holding(hold: Duration) -> Registry {
+        Registry {
+            hold,
+            presence: BTreeMap::new(),
+            rows: BTreeMap::new(),
+            written: BTreeMap::new(),
+            changed: BTreeSet::new(),
+            loaded: false,
+            clearing: BTreeSet::new(),
+        }
+    }
+
     fn saw(
         &mut self,
         topic: &str,
@@ -254,7 +273,8 @@ impl Registry {
         }
         let resident: BTreeSet<&String> =
             self.rows.values().flat_map(|r| r.resident.iter()).collect();
-        let held = |p: &Presence| p.gone_since.is_some_and(|since| since.elapsed() >= FLUSH);
+        let hold = self.hold;
+        let held = |p: &Presence| p.gone_since.is_some_and(|since| since.elapsed() >= hold);
         let clears: Vec<String> = self
             .presence
             .iter()
@@ -386,25 +406,36 @@ fn say(line: &str) {
     eprintln!("spira-lc serve: {line}");
 }
 
-/// Records what is published on the configured broker in `store`, from two threads of its own. A
+/// Records what is published on the broker at `socket` in `store`, from two threads of its own. A
 /// failure is logged and tried again; the store is served whatever happens here.
-pub(crate) fn serve<B: Backend + Send + Sync + 'static>(store: &Arc<Store<B>>) {
-    let cfg = spira_config::process::cfg;
-    let started = spira_pub::configured_socket(&cfg)
-        .and_then(|socket| Ok((socket, spira_pub::configured_seed(&cfg, &ports::os_seed)?)))
-        .map_err(|e| e.to_string())
-        .and_then(|(socket, seed)| start(store, socket.into(), SeededRng::new(seed)));
+pub(crate) fn serve<B: Backend + Send + Sync + 'static>(
+    store: &Arc<Store<B>>,
+    broker: Result<(PathBuf, u64), String>,
+    beat: Beat,
+) {
+    let started =
+        broker.and_then(|(socket, seed)| start(store, socket, SeededRng::new(seed), beat));
     if let Err(e) = started {
         say(&format!("topics are not recorded: {e}"));
     }
+}
+
+/// The least time between two writes of the record and between two tries of a broker or a store
+/// that failed, and how long a name stays gone before its record is cleared.
+#[derive(Clone)]
+pub(crate) struct Beat {
+    pub every: Duration,
+    pub hold: Duration,
+    pub pace: Arc<dyn crate::serve::compose::Pace>,
 }
 
 fn start<B: Backend + Send + Sync + 'static>(
     store: &Arc<Store<B>>,
     socket: PathBuf,
     mut rng: SeededRng,
+    beat: Beat,
 ) -> Result<(), String> {
-    let registry = Arc::new(Mutex::new(Registry::default()));
+    let registry = Arc::new(Mutex::new(Registry::holding(beat.hold)));
     // The broker drops the older of two clients sharing an id.
     let client_id = format!(
         "spira-lc-topics-{}-{:016x}",
@@ -419,11 +450,12 @@ fn start<B: Backend + Send + Sync + 'static>(
             .map_err(|e| format!("cannot start {name}: {e}"))
     };
     let (flushed, flushing, writer) = (store.clone(), registry.clone(), client_id.clone());
+    let paced = beat.clone();
     spawn(
         "lc-topic-flush",
         Box::new(move || {
-            flush_every(&flushing, flushed.contract(), &writer, |pause| {
-                std::thread::sleep(pause); // waits-on: nothing; FLUSH is the least time between two writes
+            flush_every(&flushing, flushed.contract(), &writer, |_| {
+                paced.pace.wait("topic-flush", paced.every);
                 true
             })
         }),
@@ -434,7 +466,7 @@ fn start<B: Backend + Send + Sync + 'static>(
         Box::new(move || {
             let heard_by = registry.clone();
             let heard_now = clocked.clone();
-            listen(&socket, &client_id, &registry, |p| {
+            listen(&socket, &client_id, &registry, beat.every, |p| {
                 let user = p
                     .properties
                     .as_ref()
@@ -480,6 +512,7 @@ fn listen(
     socket: &Path,
     client_id: &str,
     registry: &Mutex<Registry>,
+    beat: Duration,
     mut heard: impl FnMut(&Publish),
 ) {
     let mut watch = SocketWatch::new(socket);
@@ -491,7 +524,7 @@ fn listen(
         let armed = watch.arm();
         watch.drain();
         let attempt = |_| {
-            let ended = session(socket, client_id, registry, &mut heard);
+            let ended = session(socket, client_id, registry, beat, &mut heard);
             if ended.refused {
                 Err(ended)
             } else {
@@ -513,7 +546,7 @@ fn listen(
                 ended.why
             ));
         }
-        sleep_until_readable([watch.fd(), None], Some(FLUSH));
+        sleep_until_readable([watch.fd(), None], Some(beat));
         announced = watch.drain();
     }
 }
@@ -523,6 +556,7 @@ fn session(
     socket: &Path,
     client_id: &str,
     registry: &Mutex<Registry>,
+    beat: Duration,
     heard: &mut impl FnMut(&Publish),
 ) -> Ended {
     let unmade = |why: String, refused: bool| Ended {
@@ -578,7 +612,7 @@ fn session(
             }
             queued.push_back(topic);
         }
-        match connection.recv_timeout(FLUSH) {
+        match connection.recv_timeout(beat) {
             Ok(Ok(Event::Outgoing(Outgoing::Publish(id)))) => {
                 unacked.extend(queued.pop_front().map(|t| (id, t)))
             }

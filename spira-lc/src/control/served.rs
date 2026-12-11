@@ -101,7 +101,24 @@ fn served_options(
     max_read_ms: u64,
     metrics: Option<spira_otel::metrics::MetricsSink>,
 ) -> Result<Options, String> {
-    let over = crate::slow::threshold_from(spira_config::process::cfg("SPIRA_SLOW_QUERY_MS"))?;
+    served_options_over(
+        serving,
+        history_bytes,
+        wal_line_bytes,
+        max_read_ms,
+        metrics,
+        crate::slow::threshold_from(spira_config::process::cfg("SPIRA_SLOW_QUERY_MS"))?,
+    )
+}
+
+fn served_options_over(
+    serving: bool,
+    history_bytes: usize,
+    wal_line_bytes: u64,
+    max_read_ms: u64,
+    metrics: Option<spira_otel::metrics::MetricsSink>,
+    over: std::time::Duration,
+) -> Result<Options, String> {
     let writer_holds = Some(WriterHoldReport {
         over,
         report: Arc::new(crate::slow::writer_hold),
@@ -119,27 +136,68 @@ fn served_options(
     })
 }
 
+/// Everything opening the control store reads outside the file itself, resolved by the caller.
+#[derive(Clone)]
+pub(crate) struct StoreEdge {
+    pub path: String,
+    pub history_bytes: usize,
+    pub wal_line_bytes: u64,
+    pub max_read_ms: u64,
+    pub slow_query: std::time::Duration,
+    pub lock_floor_ms: u64,
+    pub logs_url: String,
+    pub metrics_endpoint: Option<String>,
+    pub serving: bool,
+    pub run_dir: Result<std::path::PathBuf, String>,
+}
+
+impl StoreEdge {
+    pub(crate) fn from_process(path: &str, serving: bool) -> Result<StoreEdge, String> {
+        let cfg = spira_config::process::cfg;
+        Ok(StoreEdge {
+            path: path.to_string(),
+            history_bytes: spira_config::process::cfg_parse::<usize>(
+                "SPIRA_LC_HISTORY_RING_BYTES",
+            )?,
+            wal_line_bytes: spira_config::process::cfg_parse::<u64>("SPIRA_LC_WAL_LINE_BYTES")?,
+            max_read_ms: max_read_ms()?,
+            metrics_endpoint: cfg("SPIRA_METRICS_ENDPOINT").ok(),
+            slow_query: crate::slow::threshold_from(cfg("SPIRA_SLOW_QUERY_MS"))?,
+            lock_floor_ms: lock_floor_ms()?,
+            logs_url: cfg("SPIRA_VICTORIALOGS_URL").map_err(|e| e.to_string())?,
+            serving,
+            run_dir: crate::lifecycle_run_dir(),
+        })
+    }
+}
+
+/// The store the config declares, resolved to its edges: `None` while the key is unset.
+pub(crate) fn configured_edge(serving: bool) -> Option<Result<StoreEdge, String>> {
+    Some(store_path()?.and_then(|p| StoreEdge::from_process(&p, serving)))
+}
+
 fn open(path: &str) -> Result<Store<Served>, String> {
-    let history_bytes = spira_config::process::cfg_parse::<usize>("SPIRA_LC_HISTORY_RING_BYTES")?;
-    let wal_line_bytes = spira_config::process::cfg_parse::<u64>("SPIRA_LC_WAL_LINE_BYTES")?;
-    let max_read_ms = max_read_ms()?;
-    let endpoint = spira_config::process::cfg("SPIRA_METRICS_ENDPOINT").ok();
+    open_with(&StoreEdge::from_process(path, crate::plan::serving())?)
+}
+
+fn open_with(edge: &StoreEdge) -> Result<Store<Served>, String> {
     let metrics = Some(spira_otel::metrics::MetricsSink::new(
-        endpoint.as_deref(),
+        edge.metrics_endpoint.as_deref(),
         "spira-lc",
         std::time::Duration::from_millis(250),
     ));
     let backend = backend_at(
-        path,
-        served_options(
-            crate::plan::serving(),
-            history_bytes,
-            wal_line_bytes,
-            max_read_ms,
+        &edge.path,
+        served_options_over(
+            edge.serving,
+            edge.history_bytes,
+            edge.wal_line_bytes,
+            edge.max_read_ms,
             metrics,
+            edge.slow_query,
         )?,
     )?;
-    let floor = lock_floor_ms()?;
+    let floor = edge.lock_floor_ms;
     let ports = Ports {
         mono: Arc::new(MonotonicClock::new()),
         wall: Arc::new(Wall),
@@ -153,14 +211,25 @@ fn open(path: &str) -> Result<Store<Served>, String> {
             min_lock_ttl_ms: floor,
         },
     )
-    .map_err(|e| format!("{path}: {e}"))?;
-    let logs = spira_config::process::cfg("SPIRA_VICTORIALOGS_URL").map_err(|e| e.to_string())?;
-    if logs.trim().is_empty() {
+    .map_err(|e| format!("{}: {e}", edge.path))?;
+    if edge.logs_url.trim().is_empty() {
         return Err("SPIRA_VICTORIALOGS_URL is empty: every transition is shipped there and there is no fallback".into());
     }
     Ok(Store::new(contract, floor)
-        .with_shipper(spira_otel::vlogs::Shipper::start(&logs))
+        .with_shipper(spira_otel::vlogs::Shipper::start(&edge.logs_url))
         .with_refs(Arc::new(crate::bd::external_ref_of)))
+}
+
+/// Opens the store at `edge` once and holds it as the process's control store.
+pub(crate) fn install(edge: &StoreEdge) -> Result<Arc<Store<Served>>, String> {
+    let mut slot = OPENED.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(s) = slot.as_ref() {
+        return Ok(Arc::clone(s));
+    }
+    let s = Arc::new(open_with(edge)?);
+    *slot = Some(Arc::clone(&s));
+    prime_dwell(Arc::clone(&s), edge.run_dir.clone());
+    Ok(s)
 }
 
 fn run_dir(run: std::path::PathBuf) -> &'static sections::lifecycle::RunDir {
@@ -169,30 +238,26 @@ fn run_dir(run: std::path::PathBuf) -> &'static sections::lifecycle::RunDir {
 }
 
 fn opened(path: &str) -> Result<Arc<Store<Served>>, String> {
-    let mut slot = OPENED.lock().unwrap_or_else(|e| e.into_inner());
-    if let Some(s) = slot.as_ref() {
+    if let Some(s) = OPENED.lock().unwrap_or_else(|e| e.into_inner()).as_ref() {
         return Ok(Arc::clone(s));
     }
-    let s = Arc::new(open(path)?);
-    *slot = Some(Arc::clone(&s));
-    prime_dwell(Arc::clone(&s));
-    Ok(s)
+    install(&StoreEdge::from_process(path, crate::plan::serving())?)
 }
 
 /// The window the audit index is warmed to, widened by the run directory's lifecycle lookback.
-pub fn warm_window(now: u64) -> Result<u64, String> {
+pub fn warm_window(run: Result<std::path::PathBuf, String>, now: u64) -> Result<u64, String> {
     dwell::warm_window_s(
-        crate::lifecycle_run_dir().map(|p| run_dir(p) as &dyn sections::lifecycle::Outside),
+        run.map(|p| run_dir(p) as &dyn sections::lifecycle::Outside),
         now,
     )
 }
 
 /// Reads the audit index back to the widest window its callers ask, off the caller's thread.
-fn prime_dwell(s: Arc<Store<Served>>) {
+fn prime_dwell(s: Arc<Store<Served>>, run: Result<std::path::PathBuf, String>) {
     std::thread::spawn(move || {
         let _holder = state_store::phases::holder_scoped("dwell-prime", crate::slow::SERVER_CALLER);
         let now = || spira_config::vtime::now_epoch() as i64;
-        let window = match warm_window(now() as u64) {
+        let window = match warm_window(run, now() as u64) {
             Ok(w) => w,
             Err(e) => return eprintln!("spira-lc serve: dwell prime: {e}"),
         };
@@ -211,6 +276,9 @@ fn prime_dwell(s: Arc<Store<Served>>) {
 
 /// The store the config declares, opened: `None` while the key is unset.
 pub fn configured() -> Option<Result<Arc<Store<Served>>, String>> {
+    if let Some(s) = OPENED.lock().unwrap_or_else(|e| e.into_inner()).as_ref() {
+        return Some(Ok(Arc::clone(s)));
+    }
     Some(store_path()?.and_then(|p| opened(&p)))
 }
 

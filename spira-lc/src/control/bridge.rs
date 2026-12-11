@@ -25,7 +25,12 @@ use crate::ops::LIVE;
 
 mod topics;
 
-const PUBLISHER: &str = "lc-serve";
+#[cfg(test)]
+pub(crate) fn sessions_topic(id: &str) -> String {
+    topics::sessions(id)
+}
+
+pub(crate) const PUBLISHER: &str = "lc-serve";
 /// Messages held for the publishing thread before one is dropped.
 const BACKLOG: usize = 4096;
 /// The most the publishing thread waits for what is queued ahead of its next message.
@@ -315,15 +320,14 @@ impl Shared {
     }
 }
 
-/// Publishes `store`'s commits as `lc-serve` on the configured broker. A publisher that cannot
-/// be built is logged and the store is served without one.
-pub(crate) fn serve<B: Backend + Send + Sync + 'static>(store: &Arc<Store<B>>) {
-    let endpoint = spira_config::process::cfg("SPIRA_METRICS_ENDPOINT").ok();
-    let metrics = MetricsSink::new(endpoint.as_deref(), "spira-lc", Duration::from_millis(250));
-    let started = Publisher::new(PUBLISHER)
-        .map_err(|e| e.to_string())
-        .and_then(|p| start(store, p, metrics));
-    if let Err(e) = started {
+/// Publishes `store`'s commits as `lc-serve` through `publisher`. A publisher that could not be
+/// built is logged and the store is served without one.
+pub(crate) fn serve<B: Backend + Send + Sync + 'static>(
+    store: &Arc<Store<B>>,
+    publisher: Result<Publisher, String>,
+    metrics: MetricsSink,
+) {
+    if let Err(e) = publisher.and_then(|p| start(store, p, metrics)) {
         eprintln!("spira-lc serve: transitions are not published: {e}");
     }
 }

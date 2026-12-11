@@ -75,7 +75,11 @@ struct MetricsPushed {
 }
 
 /// One push of everything the metrics thread reports.
-fn metrics_pass(metrics: &spira_otel::metrics::MetricsSink, pushed: &mut MetricsPushed) {
+fn metrics_pass(
+    metrics: &spira_otel::metrics::MetricsSink,
+    pushed: &mut MetricsPushed,
+    store: Option<&Arc<crate::control::store::Store<crate::control::served::Served>>>,
+) {
     crate::slow::push_counts(metrics, &mut pushed.counts);
     crate::slow::push_reads(metrics, &mut pushed.reads);
     crate::slow::push_gate_waits(metrics);
@@ -83,7 +87,7 @@ fn metrics_pass(metrics: &spira_otel::metrics::MetricsSink, pushed: &mut Metrics
     crate::slow::push_spans_dropped(metrics);
     crate::disk::push_overflow(metrics, &mut pushed.overflow);
     crate::followups::push(metrics, &mut pushed.followups);
-    if let Some(Ok(store)) = crate::control::served::configured() {
+    if let Some(store) = store {
         let backend = store.contract().backend();
         match crate::store_gauges::file_series(
             backend,
@@ -593,132 +597,14 @@ pub fn run(args: &[String]) -> i32 {
         },
     };
 
-    crate::disk::install(crate::disk::LogWriter::new(
-        std::sync::Arc::new(ports::RealFs),
-        runtime::offload::Pool::global(),
-    ));
     let mut startup = Startup::begin();
-    match collector_endpoint(spira_config::process::cfg) {
-        Ok(endpoint) => {
-            let _ = SPANS.set(spira_otel::Sink::buffered(&endpoint, "spira-lc"));
-        }
+    let edges = match compose::Edges::from_process() {
+        Ok(edges) => edges,
         Err(e) => {
             eprintln!("spira-lc serve: {e}");
-            return 2;
-        }
-    }
-
-    match ledger_ttl() {
-        Ok(ttl) => {
-            let kept =
-                crate::lifecycle_run_dir().and_then(|run| Ledger::keeping(ttl, run.join(KEPT_DIR)));
-            let ledger = kept.unwrap_or_else(|e| {
-                eprintln!("spira-lc serve: answers are not kept across a restart: {e}");
-                Ledger::new(ttl)
-            });
-            let _ = LEDGER.set(ledger);
-        }
-        Err(e) => {
-            eprintln!("spira-lc serve: {e}");
-            return 2;
-        }
-    }
-
-    match crate::slow::answer_limits_from(spira_config::process::cfg) {
-        Ok(limits) => crate::slow::pin_limits(limits),
-        Err(e) => {
-            eprintln!("spira-lc serve: {e}");
-            return 2;
-        }
-    }
-
-    match deadlines_from(spira_config::process::cfg) {
-        Ok(d) => {
-            let _ = DEADLINES.set(d);
-        }
-        Err(e) => {
-            eprintln!("spira-lc serve: {e}");
-            return 2;
-        }
-    }
-
-    startup.mark("config");
-
-    // Before the store opens: this process's writes stamp in-process, and its drains run off its commits.
-    crate::plan::serve_here();
-    // Nobody waits on a queued push, so it outlasts the longest request deadline.
-    let endpoint = spira_config::process::cfg("SPIRA_METRICS_ENDPOINT").ok();
-    spira_lc::metrics_handoff::install(spira_otel::metrics::MetricsSink::new(
-        endpoint.as_deref(),
-        "spira-lc",
-        Duration::from_secs(5),
-    ));
-
-    // This thread opens the store and runs startup's store work: its writer holds are named.
-    let _holder = state_store::phases::holder_scoped("serve-main", crate::slow::SERVER_CALLER);
-
-    // With SPIRA_LC_STORE_PATH set the control store is opened here, once, so a store that
-    // cannot be opened stops the service instead of failing every request it would serve.
-    let control = match crate::control::served::configured() {
-        None => None,
-        Some(Ok(store)) => Some(store),
-        Some(Err(e)) => {
-            eprintln!("spira-lc serve: the control store: {e}");
             return 2;
         }
     };
-
-    if let Some(store) = &control {
-        let req = state_store::Request::new(
-            "serve/forget-unpublished-records",
-            "spira-lc",
-            "lc.git-fact",
-        );
-        match store.forget_unpublished_records(&req) {
-            Ok(0) => {}
-            Ok(n) => {
-                eprintln!("spira-lc serve: deleted {n} unpublished record(s), which nothing reads")
-            }
-            Err(e) => eprintln!("spira-lc serve: the unpublished records stay: {e}"),
-        }
-    }
-
-    startup.mark("control-store");
-
-    // lc-serve is the store's only opener, so it is the one process that can ship it off-box.
-    let shipping = match &control {
-        None => None,
-        Some(store) => {
-            let shipper = crate::lifecycle_run_dir().and_then(|run| {
-                match crate::durability::configured(store.contract().backend().clone(), &run) {
-                    None => Ok(None),
-                    Some(s) => s.map(Some),
-                }
-            });
-            match shipper {
-                Ok(None) => {
-                    eprintln!("spira-lc serve: SPIRA_LC_BACKUP_URL is empty: the control store is not shipped off-box");
-                    if let Err(e) = store.contract().backend().drop_outbox() {
-                        eprintln!("spira-lc serve: the control store's outbox: {e}");
-                        return 2;
-                    }
-                    None
-                }
-                Ok(Some(s)) => Some(s),
-                Err(e) => {
-                    eprintln!("spira-lc serve: the control store's shipper: {e}");
-                    return 2;
-                }
-            }
-        }
-    };
-
-    startup.mark("shipper");
-    if let Some(store) = &control {
-        crate::control::bridge::serve(store);
-        crate::control::topic_tap::serve(store);
-    }
-
     let stop = match stop_on_sigterm() {
         Ok(stop) => stop,
         Err(e) => {
@@ -726,109 +612,9 @@ pub fn run(args: &[String]) -> i32 {
             return 2;
         }
     };
-    crate::settle::install();
-    startup.mark("plan");
-    match crate::plan::read_watermark() {
-        Ok(w) => crate::plan::install_mirror(w),
-        Err(e) => {
-            eprintln!("spira-lc serve: planning watermark unread, bd kv is mirrored from the next stamp: {e}");
-            crate::plan::install_mirror(0);
-        }
-    }
-    startup.mark("watermark");
-    if let Err(e) = crate::content_sql::check_at_startup() {
-        eprintln!("spira-lc serve: content reads are refused until this is fixed: {e}");
-    }
-    startup.mark("content-check");
-    crate::admin_writer::record_check();
-    startup.mark("writer-grants");
-    // A content write's guard gives each load one step of its deadline: a cold one may not fit.
-    crate::composed::Content::registry(&crate::composed::LiveContent);
-    if let Err(e) = crate::composed::Content::policy(&crate::composed::LiveContent) {
-        eprintln!(
-            "spira-lc serve: the filing policy is unloaded until a content write loads it: {e}"
-        );
-    }
-    startup.mark("policy");
-    // A request may spawn a child (`work blocked` runs `mail`) that calls back into this
-    // socket; serving one connection at a time deadlocks on that.
-    if crate::control::served::configured().is_none() {
-        eprintln!("spira-lc serve: SPIRA_LC_STORE_PATH is unset: every lifecycle verb answers cannot-tell");
-    }
-    {
-        if let Some(shipping) = shipping {
-            let snapshotter = shipping.snapshotter.clone();
-            let every = shipping.every;
-            let shipping = crate::durability::serve_shipping(shipping);
-            std::thread::spawn(move || {
-                let _holder =
-                    state_store::phases::holder_scoped("snapshot", crate::slow::SERVER_CALLER);
-                loop {
-                    if let Err(e) = snapshotter.step() {
-                        eprintln!("spira-lc serve: snapshot: {e}");
-                    }
-                    std::thread::sleep(every);
-                }
-            });
-            std::thread::spawn(move || {
-                let _holder =
-                    state_store::phases::holder_scoped("durability", crate::slow::SERVER_CALLER);
-                let endpoint = spira_config::process::cfg("SPIRA_METRICS_ENDPOINT").ok();
-                let metrics = spira_otel::metrics::MetricsSink::new(
-                    endpoint.as_deref(),
-                    "spira-lc",
-                    Duration::from_millis(250),
-                );
-                loop {
-                    std::thread::sleep(every);
-                    crate::durability::tick(
-                        &mut shipping.lock().unwrap_or_else(|p| p.into_inner()),
-                        &metrics,
-                    );
-                }
-            });
-        }
-        std::thread::spawn(|| {
-            let endpoint = spira_config::process::cfg("SPIRA_METRICS_ENDPOINT").ok();
-            let metrics = spira_otel::metrics::MetricsSink::new(
-                endpoint.as_deref(),
-                "spira-lc",
-                Duration::from_millis(250),
-            );
-            let mut pushed = MetricsPushed::default();
-            loop {
-                std::thread::sleep(crate::slow::METRICS_EVERY);
-                metrics_pass(&metrics, &mut pushed);
-            }
-        });
-        if let Some(store) = control {
-            std::thread::spawn(move || {
-                let _holder = state_store::phases::holder_scoped("gc", "");
-                let gc = state_store::gc::Controller::new(store.contract());
-                loop {
-                    std::thread::sleep(SWEEP_EVERY);
-                    gc_tick(&gc, store.contract());
-                }
-            });
-        }
-        crate::slow::spawn_background(crate::slow::threads::PLAN_MIRROR, crate::plan::run_mirror);
-        crate::slow::spawn_background(
-            crate::slow::threads::CONTENT_COMMITTER,
-            crate::content_write::run_committer,
-        );
-        crate::slow::spawn_background(crate::slow::threads::SETTLE, crate::settle::run);
-        crate::slow::spawn_background(crate::slow::threads::SWEEP, move || loop {
-            std::thread::sleep(SWEEP_EVERY);
-            alarm_tick();
-            match crate::control::served::configured() {
-                Some(Ok(store)) => {
-                    let now = crate::db::now_epoch();
-                    sweep_tick(&store, now, crate::control::served::warm_window(now as u64))
-                }
-                Some(Err(e)) => eprintln!("spira-lc serve: mending sweep: the control store: {e}"),
-                None => {}
-            }
-        });
+    if let Err(e) = compose::compose(edges, &mut |phase| startup.mark(phase)) {
+        eprintln!("spira-lc serve: {e}");
+        return 2;
     }
     let listener = match bind_socket(&socket_path) {
         Ok(l) => l,
@@ -1523,20 +1309,14 @@ fn warm_tick<B: state_store::Backend>(
         .map_err(|e| e.to_string())
 }
 
-fn alarm_tick() {
+fn alarm_tick(run: Option<&std::path::Path>) {
     let lines = crate::slow::latency_transitions(Instant::now());
     if lines.is_empty() {
         return;
     }
-    let Some(path) = spira_config::process::cfg("SPIRA_RUN")
-        .ok()
-        .filter(|r| !r.is_empty())
-        .map(|r| std::path::Path::new(&r).join("lc-latency.log"))
-    else {
-        return;
-    };
+    let Some(run) = run else { return };
     let text: String = lines.iter().map(|l| format!("{l}\n")).collect();
-    crate::disk::log_line(&path, text);
+    crate::disk::log_line(&run.join("lc-latency.log"), text);
 }
 
 fn handle(stream: UnixStream, accepted: Instant) {
@@ -2627,6 +2407,8 @@ pub fn notify_ready(socket: Option<&str>) -> Result<(), String> {
         .map(|_| ())
         .map_err(fail)
 }
+
+pub(crate) mod compose;
 
 #[cfg(test)]
 mod tests;
