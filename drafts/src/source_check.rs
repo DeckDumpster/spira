@@ -201,6 +201,56 @@ impl Pass {
     }
 }
 
+const REDRAFT_OF: &str = "Redraft of: ";
+
+pub fn redraft_line(origin: &str) -> String {
+    format!("{REDRAFT_OF}{origin}")
+}
+
+/// The request a redraft request descends from, as the operator filed it: its own body is the
+/// steward's return, so everything that means "the request" reads the origin.
+pub fn redraft_of(description: &str) -> Option<&str> {
+    description
+        .lines()
+        .find_map(|l| l.strip_prefix(REDRAFT_OF))
+        .map(str::trim)
+}
+
+/// The request-metadata key naming the pass called for a request ([`Called`]).
+pub const PASS_KEY: &str = "source_check_pass";
+
+/// What [`PASS_KEY`] records: the pass, when it was filed, the drafts it was called for and
+/// whether it is one of the catch-up's.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Called {
+    pub pass: String,
+    pub ready: i64,
+    pub drafts: String,
+    pub catchup: bool,
+}
+
+impl Called {
+    pub fn encode(&self) -> String {
+        format!(
+            "{}@{}@{}@{}",
+            self.pass,
+            self.ready,
+            self.drafts,
+            if self.catchup { "yes" } else { "no" }
+        )
+    }
+
+    pub fn recorded(metadata: &serde_json::Map<String, serde_json::Value>) -> Option<Called> {
+        let mut parts = metadata.get(PASS_KEY)?.as_str()?.splitn(4, '@');
+        Some(Called {
+            pass: parts.next()?.to_string(),
+            ready: parts.next()?.parse().ok()?,
+            drafts: parts.next()?.to_string(),
+            catchup: parts.next()? == "yes",
+        })
+    }
+}
+
 pub fn pass_title(request: &str) -> String {
     format!("Source-check pass: {request}")
 }
