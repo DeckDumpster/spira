@@ -1077,7 +1077,10 @@ pub fn record_answer(record: &str) -> Result<Option<(i32, String)>, String> {
 
 /// The text a client prints when a recorded request has not finished within [`RECORD_WAIT`].
 pub fn record_timeout(id: &str) -> String {
-    format!("cannot tell: request {id} had not finished after {}s; `spira-lc work-request show {id}` has its state", RECORD_WAIT.as_secs())
+    format!(
+        "cannot tell: request {id} had not finished after {}s",
+        RECORD_WAIT.as_secs()
+    )
 }
 
 /// Print a service answer: a "cannot tell" refusal goes to stderr, so a caller capturing stdout

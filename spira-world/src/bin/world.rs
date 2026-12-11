@@ -214,7 +214,8 @@ fn runtime_socket_or_die() -> PathBuf {
 
 /// `scheduler halt <why>` on the runtime's control socket, said in one line either way.
 fn halt_scheduler(c: &dyn Control, why: &str) -> bool {
-    match scheduler::halt(c, why) {
+    let actor = spira_config::holds::actor().unwrap_or_else(|_| spira_world::stoprec::ACTOR.into());
+    match scheduler::halt(c, &format!("{why} (set by {actor})")) {
         Ok(reply) => {
             println!("  scheduler halted ({reply}) — effects held, observation continues");
             true

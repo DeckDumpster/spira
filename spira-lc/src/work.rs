@@ -3383,8 +3383,23 @@ pub fn queued_answer(id: &str) -> String {
     format!("queued {id}")
 }
 
+/// The refusal for `verb` when the scheduler would not run a request for it.
+fn unrunnable(verb: &str) -> Option<String> {
+    let hold = match spira_config::process::cfg("SPIRA_RUNTIME_SOCKET") {
+        Ok(socket) => crate::work_hold::ask(std::path::Path::new(&socket))?,
+        Err(why) => crate::work_hold::Hold::NotAnswering {
+            socket: "SPIRA_RUNTIME_SOCKET".into(),
+            why,
+        },
+    };
+    Some(crate::work_hold::refusal(verb, &hold))
+}
+
 /// Records `args` (`<bead> <verb> ...`) as a request for the scheduler and answers with its id.
 fn record(bead_id: &str, args: &[String]) -> (i32, String) {
+    if let Some(refused) = unrunnable(&args[1]) {
+        return (REFUSED, refused);
+    }
     let call = split_reserved(&args[2..]);
     let mut argv = vec!["work".to_string(), bead_id.to_string(), args[1].clone()];
     argv.extend(call.args.iter().cloned());

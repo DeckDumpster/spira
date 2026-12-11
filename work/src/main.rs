@@ -411,7 +411,7 @@ fn answered(send: Transport, req: &[String], wait: Duration) -> Result<(i32, Str
             return Ok(answer);
         }
         if began.elapsed() >= RECORD_WAIT {
-            return Err(Unsent::Other(record_timeout(id)));
+            return Err(Unsent::Recorded(record_timeout(id)));
         }
         std::thread::sleep(RECORD_POLL); // waits-on: the scheduler finishing the recorded request; cap RECORD_WAIT
     }
@@ -471,15 +471,20 @@ fn send_to(
 /// Why a request got no answer: no store answered the socket (nothing was sent), or anything else.
 #[derive(Debug)]
 enum Unsent {
-    NotRunning { waited_secs: u64, why: String },
+    NotRunning {
+        waited_secs: u64,
+        why: String,
+    },
     Other(String),
+    /// The request is recorded; only its answer is missing.
+    Recorded(String),
 }
 
 impl std::fmt::Display for Unsent {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Unsent::NotRunning { why, .. } => f.write_str(why),
-            Unsent::Other(e) => f.write_str(e),
+            Unsent::Other(e) | Unsent::Recorded(e) => f.write_str(e),
         }
     }
 }
@@ -501,6 +506,7 @@ fn report_unsent(e: Unsent) -> i32 {
                 &[("secs", &waited_secs.to_string())]
             )
         ),
+        Unsent::Recorded(e) => eprintln!("{}", refusal(R::RecordedUnfinished, "", &[("err", &e)])),
         Unsent::Other(e) => eprintln!("{}", refusal(R::SocketUnreachable, "", &[("err", &e)])),
     }
     CANNOT_TELL
@@ -1810,11 +1816,14 @@ fn unresolved_programs() -> Vec<String> {
     let dirs = work::trusted::process_dirs(true);
     let mut out = Vec::new();
     let persona = session_persona();
-    let persona_agent = spira_config::process::spec()
-        .and_then(|t| spira_config::persona_agent(&t, &persona));
+    let persona_agent =
+        spira_config::process::spec().and_then(|t| spira_config::persona_agent(&t, &persona));
     let (agent, whose) = match persona_agent {
         Ok(Some(own)) => (Ok(own), format!("persona.{persona}.agent")),
-        Ok(None) => (spira_config::process::cfg("SPIRA_AGENT"), "SPIRA_AGENT".to_string()),
+        Ok(None) => (
+            spira_config::process::cfg("SPIRA_AGENT"),
+            "SPIRA_AGENT".to_string(),
+        ),
         Err(e) => {
             out.push(format!(
                 "the reviewer's program cannot be judged: persona.{persona}.agent is unreadable ({e})"

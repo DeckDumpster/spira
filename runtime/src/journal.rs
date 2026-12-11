@@ -39,6 +39,7 @@ pub struct Poison {
 pub const SCHEDULER_TASK: &str = "scheduler";
 pub const HALTED_KEY: &str = "halted";
 pub const HELD_KEY: &str = "held";
+pub const HALT_NOTE_KEY: &str = "halt-note";
 /// The key a whole carry is stored under, for a task registered without a row codec; a task with one has this row spent.
 pub const CARRY_KEY: &str = "carry";
 
