@@ -314,6 +314,11 @@ impl TaskRig {
         self.sink.records().iter().any(|r| r.contains_key(key))
     }
 
+    /// Every wide event written so far, in order.
+    pub fn wide_records(&self) -> Vec<crate::wide::Fields> {
+        self.sink.records()
+    }
+
     /// Effect names the handler asked for that had no double.
     pub fn refused(&self) -> &[String] {
         &self.refused

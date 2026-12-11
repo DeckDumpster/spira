@@ -51,6 +51,7 @@ fn task_row(t: &runtime::engine::TaskStatus, waits: Waits) -> serde_json::Value 
         "last_failure": t.last_failure.as_ref().map(|f| serde_json::json!({ "effect": f.effect, "detail": f.detail, "at": f.at })),
         "last_commands": t.last_commands,
         "in_flight": t.in_flight,
+        "facts_unavailable": t.facts_unavailable,
         "waits": waits(&t.name, t.state.as_ref().map_or("", |c| c.body.as_str())),
     })
 }

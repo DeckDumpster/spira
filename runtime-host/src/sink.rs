@@ -46,7 +46,7 @@ pub fn is_routine(fields: &Fields) -> bool {
         _ => "",
     };
     match text("unit") {
-        "dispatch" => text("outcome") == "ok",
+        "dispatch" => text("outcome") == "ok" && !fields.contains_key("facts.unavailable"),
         "effect" => {
             text("effect.outcome") == "succeeded"
                 && fields.get("effect.journaled") == Some(&Value::Bool(false))
@@ -273,5 +273,70 @@ impl WideSink for OtlpSink {
         if let Some(meter) = &self.meter {
             meter.pass_on(unit, &attrs);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use runtime::event::{
+        Command, Ctx, Event, EventKind, EventKindTag, Handler, Projection, Registration,
+    };
+    use runtime::taskrig::TaskRig;
+
+    const TICK: EventKindTag = "t.tick";
+
+    struct Acts;
+
+    impl Handler for Acts {
+        fn interests(&self) -> &[EventKindTag] {
+            &[TICK]
+        }
+
+        fn handle(&self, _: &Ctx, _: &Projection, _: &Event) -> Vec<Command> {
+            vec![Command::Emit(EventKind::new("t.done", ""))]
+        }
+    }
+
+    struct Failing;
+
+    impl runtime::facts::FactSource for Failing {
+        fn fetch(&self, _: &str, _: &[decider::Ask]) -> Result<decider::Facts, String> {
+            Err("store unavailable".into())
+        }
+    }
+
+    #[test_id(tj2c8pm)]
+    #[test]
+    fn the_production_sink_writes_the_dispatch_of_a_turn_whose_facts_were_unavailable_though_it_ended_ok(
+    ) {
+        let reg = Registration::new("t", Acts).with_facts(&[decider::Ask::read("seq", vec![])]);
+        let mut rig = TaskRig::new(1, reg)
+            .unwrap()
+            .with_facts(std::sync::Arc::new(Failing));
+        rig.tick("t.stream", EventKind::new(TICK, "")).unwrap();
+        let dir = testkit::TempDir::new("sink-facts");
+        let sink = OtlpSink::new(LogSink::new(dir.path(), "rt"), 64, false);
+        for fields in rig.wide_records() {
+            sink.emit(&fields);
+        }
+        sink.close();
+        let written = spira_otel::logs::read_all(dir.path(), "rt");
+        let attr = |r: &Vec<(String, serde_json::Value)>, k: &str| {
+            r.iter()
+                .find(|(n, _)| n == k)
+                .and_then(|(_, v)| v["stringValue"].as_str().map(String::from))
+        };
+        let hit: Vec<_> = written
+            .iter()
+            .filter(|r| attr(r, "facts.unavailable").is_some())
+            .collect();
+        assert_eq!(hit.len(), 1, "{written:?}");
+        assert_eq!(attr(hit[0], "handler"), Some("t".to_string()));
+        assert_eq!(attr(hit[0], "outcome"), Some("ok".to_string()));
+        assert_eq!(
+            attr(hit[0], "facts.unavailable"),
+            Some("seq: store unavailable".to_string())
+        );
     }
 }
