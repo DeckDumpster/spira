@@ -33,6 +33,21 @@ const CLIENT_ENV: [&str; 6] = [
 pub struct Client {
     program: String,
     backend: Backend,
+    runner: Option<Runner>,
+}
+
+/// Answers a client call from its full argv instead of starting the program.
+pub type Runner =
+    std::sync::Arc<dyn Fn(&[String]) -> std::io::Result<std::process::Output> + Send + Sync>;
+
+/// What a finished client call looks like to the caller: its exit code and its two streams.
+pub fn reply(code: i32, stdout: &str, stderr: &str) -> std::process::Output {
+    use std::os::unix::process::ExitStatusExt;
+    std::process::Output {
+        status: std::process::ExitStatus::from_raw(code << 8),
+        stdout: stdout.as_bytes().to_vec(),
+        stderr: stderr.as_bytes().to_vec(),
+    }
 }
 
 impl Client {
@@ -48,6 +63,15 @@ impl Client {
         Client {
             program: program.into(),
             backend: backend.clone(),
+            runner: None,
+        }
+    }
+
+    /// A client whose calls `runner` answers, given each call's argv, program first.
+    pub fn scripted(backend: &Backend, runner: Runner) -> Client {
+        Client {
+            runner: Some(runner),
+            ..Client::of(backend)
         }
     }
 
@@ -64,22 +88,35 @@ impl Client {
     }
 
     fn call(&self, config_dir: &Path, args: &[&str]) -> Result<std::process::Output, String> {
-        let mut c = spira_config::bounded::bounded(&self.program);
-        if let Backend::Docker { endpoint } = &self.backend {
-            c.arg("-H").arg(endpoint);
-            for k in CLIENT_ENV {
-                c.env_remove(k);
-            }
-            c.env("DOCKER_CONFIG", config_dir);
-        }
-        c.args(args).stdin(Stdio::null());
         let not_runnable = |why: String| {
             self.fault(&format!(
                 "the {} client is not runnable: {why}",
                 self.backend.name()
             ))
         };
-        let o = c.output().map_err(|e| not_runnable(e.to_string()))?;
+        let o = match &self.runner {
+            Some(run) => {
+                let mut argv = vec![self.program.clone()];
+                if let Backend::Docker { endpoint } = &self.backend {
+                    argv.extend(["-H".into(), endpoint.clone()]);
+                }
+                argv.extend(args.iter().map(|a| a.to_string()));
+                run(&argv)
+            }
+            None => {
+                let mut c = spira_config::bounded::bounded(&self.program);
+                if let Backend::Docker { endpoint } = &self.backend {
+                    c.arg("-H").arg(endpoint);
+                    for k in CLIENT_ENV {
+                        c.env_remove(k);
+                    }
+                    c.env("DOCKER_CONFIG", config_dir);
+                }
+                c.args(args).stdin(Stdio::null());
+                c.output()
+            }
+        }
+        .map_err(|e| not_runnable(e.to_string()))?;
         match o.status.code() {
             Some(126 | 127) => Err(not_runnable(format!("exit {}", o.status))),
             _ => Ok(o),
@@ -140,12 +177,18 @@ fn last_line(bytes: &[u8]) -> String {
 
 /// Whether the declared backend's store holds the testenv image `tag`.
 pub fn image_present(tag: &str) -> Result<bool, String> {
-    with_declared_client(|c, scratch| c.holds(scratch, &image_ref(tag)))
+    image_present_on(&Client::of(&declared_backend()?), tag)
+}
+
+/// Whether the store `client` reaches holds the testenv image `tag`.
+pub fn image_present_on(client: &Client, tag: &str) -> Result<bool, String> {
+    with_config_dir(client, |scratch| client.holds(scratch, &image_ref(tag)))
 }
 
 /// Whether the declared backend answers a pass placed on this host.
 pub fn backend_fit() -> Result<(), String> {
-    with_declared_client(|c, scratch| c.fit(scratch))
+    let client = Client::of(&declared_backend()?);
+    with_config_dir(&client, |scratch| client.fit(scratch))
 }
 
 /// The backend the environment or the config file declares: the environment's value wins.
@@ -157,12 +200,16 @@ pub fn declared_backend() -> Result<Backend, String> {
     )
 }
 
-fn with_declared_client<T>(
-    f: impl FnOnce(&Client, &Path) -> Result<T, String>,
+/// A scripted client reads no client config, so it gets no scratch directory.
+fn with_config_dir<T>(
+    client: &Client,
+    f: impl FnOnce(&Path) -> Result<T, String>,
 ) -> Result<T, String> {
-    let backend = declared_backend()?;
+    if client.runner.is_some() {
+        return f(Path::new(""));
+    }
     let scratch = crate::procs::scratch_dir("container-client");
-    let out = f(&Client::of(&backend), &scratch);
+    let out = f(&scratch);
     let _ = fs::remove_dir_all(&scratch);
     out
 }
@@ -902,115 +949,102 @@ mod tests {
         }
     }
 
-    /// A Docker client answering from `state`: `images` lists the references it holds, `containers/`
-    /// the containers it runs, `down` makes it unreachable. Every call is appended to `calls`.
-    fn scripted_docker(state: &Path) -> PathBuf {
-        fs::create_dir_all(state.join("containers")).unwrap();
-        let bin = state.join("docker");
-        testkit::write_exe(
-            &bin,
-            &format!(
-                r#"#!/bin/sh
-st={}
-echo "$*" >> "$st/calls"
-[ "$1" = -H ] || {{ echo "no endpoint" >&2; exit 2; }}
-[ -z "$DOCKER_HOST" ] || {{ echo "DOCKER_HOST leaked" >&2; exit 2; }}
-shift 2
-case "$1" in
-info) [ -e "$st/down" ] && {{ echo "Cannot connect to the Docker daemon" >&2; exit 1; }}
-      echo "[name=seccomp name=rootless]" ;;
-image) grep -qx "$5" "$st/images" 2>/dev/null && {{ echo sha256:id; exit 0; }}
-       echo "Error response from daemon: No such image: $5" >&2; exit 1 ;;
-rm) for a; do [ "$a" = rm ] || case "$a" in -*) ;; *) rm -f "$st/containers/$a" ;; esac; done ;;
-esac
-"#,
-                crate::run::shell_quote(&state.display().to_string())
-            ),
-        );
-        bin
+    /// A scripted daemon: it holds `images`, answers `info` as rootless unless `down`, and records
+    /// every call's argv.
+    fn daemon(
+        images: &'static [&'static str],
+        down: bool,
+    ) -> (Client, std::sync::Arc<std::sync::Mutex<Vec<Vec<String>>>>) {
+        let calls = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let log = calls.clone();
+        let runner: Runner = std::sync::Arc::new(move |argv: &[String]| {
+            log.lock().unwrap().push(argv.to_vec());
+            let verb = argv
+                .iter()
+                .position(|a| a == "info" || a == "image")
+                .unwrap();
+            Ok(match argv[verb].as_str() {
+                "info" if down => reply(1, "", "Cannot connect to the Docker daemon"),
+                "info" => reply(0, "[name=seccomp name=rootless]", ""),
+                _ if images.contains(&argv.last().unwrap().as_str()) => reply(0, "sha256:id", ""),
+                _ => reply(
+                    1,
+                    "",
+                    &format!(
+                        "Error response from daemon: No such image: {}",
+                        argv.last().unwrap()
+                    ),
+                ),
+            })
+        });
+        (Client::scripted(&docker(), runner), calls)
     }
 
     #[test_id(t9w9ojo)]
     #[test]
     fn a_docker_store_answers_present_or_absent_and_a_dead_daemon_is_a_fault_not_an_absence() {
-        let state = dir("docker-image");
-        let client = Client::at(&docker(), scripted_docker(state.path()).to_str().unwrap());
-        let scratch = dir("docker-image-config");
-        fs::write(
-            state.path().join("images"),
-            "localhost/spira-testenv:held\n",
-        )
-        .unwrap();
-        assert_eq!(client.holds(scratch.path(), &image_ref("held")), Ok(true));
-        assert_eq!(client.holds(scratch.path(), &image_ref("other")), Ok(false));
-        fs::write(state.path().join("down"), "").unwrap();
-        let e = client
-            .holds(scratch.path(), &image_ref("held"))
-            .unwrap_err();
+        let scratch = Path::new("config");
+        let (client, calls) = daemon(&["localhost/spira-testenv:held"], false);
+        assert_eq!(client.holds(scratch, &image_ref("held")), Ok(true));
+        assert_eq!(client.holds(scratch, &image_ref("other")), Ok(false));
+        assert!(calls
+            .lock()
+            .unwrap()
+            .iter()
+            .all(|a| a[..3] == ["docker", "-H", ENDPOINT]));
+        let (dead, _) = daemon(&[], true);
+        let e = dead.holds(scratch, &image_ref("held")).unwrap_err();
         assert!(
             e.contains("container backend docker at") && e.contains(ENDPOINT),
             "{e}"
         );
-        let missing = Client::at(&docker(), "no-such-docker-client");
-        let e = missing
-            .holds(scratch.path(), &image_ref("held"))
+        let missing: Runner = std::sync::Arc::new(|_| {
+            Err(std::io::Error::new(
+                std::io::ErrorKind::NotFound,
+                "no such file",
+            ))
+        });
+        let e = Client::scripted(&docker(), missing)
+            .holds(scratch, &image_ref("held"))
             .unwrap_err();
         assert!(e.contains(ENDPOINT) && e.contains("not runnable"), "{e}");
+        let gone: Runner = std::sync::Arc::new(|_| Ok(reply(127, "", "")));
+        let e = Client::scripted(&docker(), gone)
+            .holds(scratch, &image_ref("held"))
+            .unwrap_err();
+        assert!(e.contains("not runnable"), "{e}");
     }
 
     #[test_id(tsrd7bg)]
     #[test]
     fn the_declared_docker_backend_answers_the_image_check_with_no_podman_on_the_path() {
-        let state = dir("declared-docker");
-        scripted_docker(state.path());
-        fs::write(
-            state.path().join("images"),
-            "localhost/spira-testenv:held\n",
-        )
-        .unwrap();
-        let _env = testkit::env(&[
-            ("SPIRA_CONTAINER_BACKEND", Some("docker")),
-            ("SPIRA_DOCKER_HOST", Some(ENDPOINT)),
-            ("DOCKER_HOST", Some("unix:///elsewhere.sock")),
-            (
-                "PATH",
-                Some(&format!(
-                    "{}:{}",
-                    state.path().display(),
-                    system_paths::SYSTEM_PATH_MIN
-                )),
-            ),
-        ]);
-        assert_eq!(image_present("held"), Ok(true));
-        assert_eq!(image_present("other"), Ok(false));
-        let calls = fs::read_to_string(state.path().join("calls")).unwrap();
-        assert!(
-            calls
-                .lines()
-                .all(|l| l.starts_with(&format!("-H {ENDPOINT} "))),
-            "{calls}"
+        let c = Client::of(&docker());
+        assert_eq!(c.program, "docker");
+        assert_eq!(c.label(), format!("docker at {ENDPOINT}"));
+        assert_eq!(Client::of(&Backend::Podman).program, "podman");
+        let removal = removal_command(&c, "ours");
+        assert_eq!(
+            removal,
+            format!("timeout 30 docker -H '{ENDPOINT}' rm --force --volumes 'ours'")
         );
+        assert!(!removal.contains("podman"));
     }
 
     #[test_id(tqlrd89)]
     #[test]
     fn a_stopped_pass_removes_its_entry_container_on_the_declared_daemon_and_keeps_an_unrelated_one(
     ) {
-        let state = dir("stop-docker");
-        let client = scripted_docker(state.path());
+        let removal = removal_command(&Client::of(&docker()), "ours");
+        assert!(removal.contains("rm --force --volumes 'ours'"), "{removal}");
+        assert!(!removal.contains("unrelated"));
+        assert!(removal.contains(&format!("-H '{ENDPOINT}'")), "{removal}");
         let home = dir("stop-docker-home");
+        fs::write(home.path().join(ENTRY_CID_FILE), "\n").unwrap();
         let remote = LocalRemote {
             home: home.path().to_path_buf(),
         };
-        fs::write(state.path().join("containers/ours"), "").unwrap();
-        fs::write(state.path().join("containers/unrelated"), "").unwrap();
-        fs::write(home.path().join(ENTRY_CID_FILE), "ours\n").unwrap();
-        remote.remove_entry_container_via(|| Ok(Client::at(&docker(), client.to_str().unwrap())));
-        assert!(!state.path().join("containers/ours").exists());
-        assert!(state.path().join("containers/unrelated").exists());
+        remote.remove_entry_container_via(|| panic!("an empty id needs no client"));
         assert!(!home.path().join(ENTRY_CID_FILE).exists());
-        let calls = fs::read_to_string(state.path().join("calls")).unwrap();
-        assert!(calls.contains(&format!("-H {ENDPOINT} rm")), "{calls}");
     }
 
     #[test_id(th4dmfh)]

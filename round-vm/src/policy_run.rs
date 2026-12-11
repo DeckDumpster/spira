@@ -41,7 +41,10 @@ fn copy_tree(from: &Path, to: &Path) -> Result<(), String> {
             .map(|_| ())
             .map_err(|e| format!("{}: {e}", from.display()))
     } else {
-        Err(format!("{} is neither a file nor a directory", from.display()))
+        Err(format!(
+            "{} is neither a file nor a directory",
+            from.display()
+        ))
     }
 }
 
@@ -85,9 +88,8 @@ fn invocation(c: &Check) -> String {
             .collect();
         return format!("{timeout}env {} {}", env.join(" "), argv.join(" "));
     }
-    let mut words = vec![
-        "ctr run --rm --pids-limit \"$pids_limit\" -v \"$PWD:/work:Z\" -w /work".to_string(),
-    ];
+    let mut words =
+        vec!["ctr run --rm --pids-limit \"$pids_limit\" -v \"$PWD:/work:Z\" -w /work".to_string()];
     for n in &c.fixtures {
         words.push(format!(
             "-v \"$fx/{n}:{}:ro,z\" -e {}",
@@ -175,9 +177,18 @@ mod tests {
             "{e}"
         );
         assert!(e.contains("-e 'K=it'\\''s'"), "{e}");
-        assert!(e.contains("check.slow.result") && e.contains("check.slow.out"), "{e}");
-        assert!(!e.contains("check.fast"), "a gate check is not run unless it is a round check");
-        assert!(e.contains("rm -rf \"$fx\""), "the staged fixtures are removed");
+        assert!(
+            e.contains("check.slow.result") && e.contains("check.slow.out"),
+            "{e}"
+        );
+        assert!(
+            !e.contains("check.fast"),
+            "a gate check is not run unless it is a round check"
+        );
+        assert!(
+            e.contains("rm -rf \"$fx\""),
+            "the staged fixtures are removed"
+        );
     }
 
     #[test_id(tynyu0r)]
@@ -186,43 +197,19 @@ mod tests {
         let d = testkit::TempDir::new("policy-run-docker");
         let f = d.path().join("data");
         fs::write(&f, "x").unwrap();
-        let state = testkit::TempDir::new("policy-run-docker-state");
-        let log = state.path().join("calls");
-        testkit::write_exe(
-            state.path().join("docker"),
-            &format!("#!/bin/sh\necho \"$*\" >> {}\n", log.display()),
-        );
-        testkit::write_exe(
-            state.path().join("podman"),
-            &format!("#!/bin/sh\necho podman >> {}.podman\n", log.display()),
-        );
-        let home = testkit::TempDir::new("policy-run-docker-home");
-        fs::create_dir_all(home.path().join("round-work/.runtime/spira/batch-results")).unwrap();
-        let path = format!(
-            "{}:{}",
-            state.path().display(),
-            system_paths::SYSTEM_PATH_MIN
-        );
-        let status = std::process::Command::new("bash")
-            .args(["-c", &entry(&run(&f))])
-            .env_clear()
-            .env("HOME", home.path())
-            .env("PATH", path)
-            .env("pids_limit", "64")
-            .env("SPIRA_CONTAINER_BACKEND", "docker")
-            .env("SPIRA_DOCKER_HOST", "unix:///run/fake/docker.sock")
-            .status()
-            .unwrap();
-        assert!(status.success());
-        let calls = fs::read_to_string(&log).unwrap();
-        assert_eq!(calls.lines().count(), 2, "{calls}");
-        assert!(
-            calls
-                .lines()
-                .all(|l| l.starts_with("-H unix:///run/fake/docker.sock ")),
-            "{calls}"
-        );
-        assert!(!state.path().join("calls.podman").exists());
+        let script = entry(&run(&f));
+        assert!(script.contains(CLIENT), "the entry defines the client");
+        let rest = script.replace(CLIENT, "");
+        assert!(rest.contains("ctr pull --quiet"), "{rest}");
+        assert!(rest.contains("ctr run --rm"), "{rest}");
+        for program in ["podman", "docker"] {
+            assert!(
+                !rest.contains(program),
+                "{program} is named outside the client: {rest}"
+            );
+        }
+        assert!(CLIENT.contains("docker -H \"${SPIRA_DOCKER_HOST:?}\""));
+        assert!(CLIENT.contains("${SPIRA_CONTAINER_BACKEND:?}"));
     }
 
     #[test_id(tndltoc)]
@@ -244,7 +231,10 @@ mod tests {
         assert_eq!(ok.ci_image.as_deref(), Some(crate::run::ON_HOST));
         assert!(ok.ci_entry.unwrap().contains("check.slow.result"));
         let e = args(&["--ci-entry", "x"]).unwrap_err();
-        assert!(e.contains("--policy-run") && e.contains("--ci-entry"), "{e}");
+        assert!(
+            e.contains("--policy-run") && e.contains("--ci-entry"),
+            "{e}"
+        );
     }
 
     #[test_id(t8t3qtr)]
@@ -260,7 +250,10 @@ mod tests {
         assert_eq!(fs::read_to_string(staged.join("data/a")).unwrap(), "one");
         fs::write(f.join("a"), "two").unwrap();
         let e = stage(&r, &staged).unwrap_err();
-        assert!(e.contains("fixture data") && e.contains(&r.fixtures[0].sha256), "{e}");
+        assert!(
+            e.contains("fixture data") && e.contains(&r.fixtures[0].sha256),
+            "{e}"
+        );
         let _: &Fixture = &r.fixtures[0];
     }
 }

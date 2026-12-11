@@ -22,6 +22,11 @@ name = "executor"
 path = "tests/executor.rs"
 required-features = ["integration"]
 
+[[test]]
+name = "container_client"
+path = "tests/container_client.rs"
+required-features = ["integration"]
+
 [features]
 integration = ["ports/integration", "runtime/integration", "spira-config/integration", "spira-store/integration", "spira-otel/integration", "testkit/integration", "tsd/integration", "spira-desired-state/integration", "reconciler-engine/integration", "gate/integration", "system-paths/integration", "spira-test-id/integration", "spira-pub/integration"]
 [dependencies]

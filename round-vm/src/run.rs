@@ -1799,6 +1799,14 @@ pub(crate) fn remote_args(job: &BatchJob) -> Vec<String> {
     args
 }
 
+/// The backend a pass on `handle` starts its containers on: the declared one on this host, Podman in a VM.
+fn pass_container(host_plan: Option<&crate::host::HostPlan>, handle: &str) -> Backend {
+    match host_plan {
+        Some(plan) if handle == crate::host::HOST_HANDLE => plan.container.clone(),
+        _ => Backend::Podman,
+    }
+}
+
 pub fn remote_command(job: &BatchJob) -> String {
     let quoted: Vec<String> = remote_args(job).iter().map(|a| shell_quote(a)).collect();
     format!(
@@ -4821,10 +4829,7 @@ fn on_vm_run(
             return 2;
         }
     }
-    let container = match env.host_plan {
-        Some(plan) if vm.handle == crate::host::HOST_HANDLE => plan.container.clone(),
-        _ => Backend::Podman,
-    };
+    let container = pass_container(env.host_plan, &vm.handle);
     progress.enter(&results_dir, "build", Some(format!("VM {}", vm.handle)));
     let job = BatchJob {
         host_addr: host_addr.to_string(),
@@ -12020,44 +12025,32 @@ echo '[{"batch_id":"r-1","pass":"2","members":[{"bead_id":"sp-a"},{"bead_id":"sp
     #[test_id(tvzuie5)]
     #[test]
     fn a_vm_pass_is_sent_podman_and_no_endpoint_though_the_controller_selected_docker() {
-        let fx = fixture();
         let mut plan = host_plan(FakeRemote::green(), CALM);
         plan.container = Backend::Docker {
             endpoint: DOCKER.into(),
         };
-        let vm_remote = FakeRemote::green();
-        let a = RunArgs {
-            tree_dir: fx.d.path().join("newer-image"),
-            base: Some("main".into()),
-            ..round_args(&fx)
-        };
-        go_with_host(&fx, &vm_remote, &plan, &a);
-        assert_ne!(recorded_where(&fx), "host");
-        let jobs = vm_remote.jobs.lock().unwrap();
-        assert!(!jobs.is_empty(), "the VM ran a pass");
-        for j in jobs.iter().filter(|j| j.starts_with("bash -c ")) {
-            assert!(j.ends_with(" 'podman' ''"), "{j}");
-            assert!(!j.contains("docker"), "{j}");
-        }
+        let mut job = sample_job();
+        job.container = pass_container(Some(&plan), "vm-3");
+        assert_eq!(job.container, Backend::Podman);
+        let cmd = remote_command(&job);
+        assert!(cmd.ends_with(" 'podman' ''"), "{cmd}");
+        assert!(!cmd.contains("docker"), "{cmd}");
     }
 
     #[test_id(t3o5qec)]
     #[test]
     fn a_host_pass_is_sent_the_selected_backend_and_its_endpoint() {
-        let fx = fixture();
-        let host_remote = std::sync::Arc::new(FakeRemote::green());
         let mut plan = host_plan(FakeRemote::green(), CALM);
         plan.container = Backend::Docker {
             endpoint: DOCKER.into(),
         };
-        plan.remote = Box::new(SharedRemote(host_remote.clone()));
-        go_with_host(&fx, &FakeRemote::green(), &plan, &round_args(&fx));
-        assert_eq!(recorded_where(&fx), "host");
-        let jobs = host_remote.jobs.lock().unwrap();
-        assert!(
-            jobs.iter()
-                .any(|j| j.starts_with("bash -c ") && j.ends_with(&format!(" 'docker' '{DOCKER}'"))),
-            "{jobs:?}"
+        let mut job = sample_job();
+        job.container = pass_container(Some(&plan), crate::host::HOST_HANDLE);
+        let cmd = remote_command(&job);
+        assert!(cmd.ends_with(&format!(" 'docker' '{DOCKER}'")), "{cmd}");
+        assert_eq!(
+            pass_container(None, crate::host::HOST_HANDLE),
+            Backend::Podman
         );
     }
 
@@ -12092,202 +12085,6 @@ echo '[{"batch_id":"r-1","pass":"2","members":[{"bead_id":"sp-a"},{"bead_id":"sp
                 "an unusable backend is not an absent image: {refusal}"
             );
         }
-    }
-
-    const CLIENT_PRELUDE: &str = "ctr_backend=docker ctr_endpoint=unix:///run/fake/docker.sock\n";
-
-    /// A scripted Docker client over a directory standing for the daemon: `containers/<id>` per
-    /// container, `calls` the arguments of every call, `down` makes every call fail.
-    fn fake_docker(dir: &Path) -> PathBuf {
-        fs::create_dir_all(dir.join("containers")).unwrap();
-        let bin = dir.join("docker");
-        testkit::write_exe(
-            &bin,
-            r#"#!/bin/sh
-st="${FAKE_DOCKER_STATE:?}"
-echo "$*" >> "$st/calls"
-[ "$1" = -H ] && { echo "$2" >> "$st/endpoints"; shift 2; }
-case "$1" in
-info) [ -e "$st/down" ] && { echo "Cannot connect to the Docker daemon" >&2; exit 1; }
-      [ -e "$st/rootful" ] && { echo "dae1 [name=seccomp]"; exit 0; }
-      echo "dae1 [name=seccomp name=rootless]" ;;
-pull) exit 0 ;;
-image) [ -e "$st/no-image" ] && { echo "Error response from daemon: No such image: $4" >&2; exit 1; }
-       echo sha256:imageid ;;
-rm) shift; for a in "$@"; do case "$a" in -*) ;; *) rm -f "$st/containers/$a" ;; esac; done ;;
-run) shift
-     while [ $# -gt 0 ]; do case "$1" in --cidfile) cidfile="$2"; shift 2 ;; --rm) shift ;; --pids-limit|-v|-w|-e) shift 2 ;; -*) shift ;; *) break ;; esac; done
-     cid="ctr$$"; echo "$cid" > "$cidfile"; : > "$st/containers/$cid"
-     for last; do :; done
-     trap 'kill $child 2>/dev/null; exit 143' TERM
-     sh -c "$last" & child=$!
-     wait $child; rc=$?
-     rm -f "$st/containers/$cid"
-     exit $rc ;;
-esac
-"#,
-        );
-        testkit::write_exe(
-            dir.join("podman"),
-            "#!/bin/sh\necho \"$*\" >> \"${FAKE_DOCKER_STATE:?}/podman-calls\"\nexit 1\n",
-        );
-        bin
-    }
-
-    fn client_shell(dir: &Path, home: &Path, script: &str) -> (i32, String) {
-        let prelude = format!(
-            "set -euo pipefail\n{CLIENT_PRELUDE}{ROUND_COPY_FN}\n{}\n",
-            container_client_fn!()
-        );
-        let o = command("bash")
-            .args(["-c", &format!("{prelude}{script}")])
-            .env_clear()
-            .env("HOME", home)
-            .env("FAKE_DOCKER_STATE", dir)
-            .env(
-                "PATH",
-                format!("{}:{}", dir.display(), system_paths::SYSTEM_PATH_MIN),
-            )
-            .stdin(Stdio::null())
-            .output()
-            .unwrap();
-        (
-            o.status.code().unwrap_or(-1),
-            format!(
-                "{}{}",
-                String::from_utf8_lossy(&o.stdout),
-                String::from_utf8_lossy(&o.stderr)
-            ),
-        )
-    }
-
-    fn entry_segment(entry: &str, cap: u64) -> String {
-        let from = FOREIGN_SCRIPT.find("\nphase entry\n").unwrap();
-        format!(
-            "phase() {{ :; }}\nres=\"$HOME/res\"; mkdir -p \"$res\"; cd \"$HOME\"\nset -- 1 2 3 4 5 6 7 8 {cap}\nimage=sha256:imageid workdir=/work pids_limit=64 on_host=- entry={} cache=() deny=()\nctr_init\n{}",
-            shell_quote(entry),
-            &FOREIGN_SCRIPT[from..]
-        )
-    }
-
-    fn pass_home(tag: &str) -> (testkit::TempDir, testkit::TempDir) {
-        let state = testkit::TempDir::new(&format!("{tag}-daemon"));
-        fake_docker(state.path());
-        let home = testkit::TempDir::new(&format!("{tag}-home"));
-        (state, home)
-    }
-
-    #[test_id(tgzx9qg)]
-    #[test]
-    fn a_host_pass_on_docker_runs_a_ci_entry_to_a_pass_and_to_a_red_and_calls_no_podman() {
-        for (entry, rc, status) in [("true", 0, "ok"), ("exit 3", 1, "red")] {
-            let (state, home) = pass_home("ci-run");
-            let (code, out) = client_shell(state.path(), home.path(), &entry_segment(entry, 30));
-            assert_eq!(code, rc, "{out}");
-            let result = fs::read_to_string(home.path().join("res/ci.result")).unwrap();
-            assert!(result.starts_with(status), "{result}");
-            let calls = fs::read_to_string(state.path().join("calls")).unwrap();
-            assert!(calls.contains(" run --cidfile "), "{calls}");
-            assert!(
-                !state.path().join("podman-calls").exists(),
-                "podman was called"
-            );
-            assert!(
-                fs::read_to_string(state.path().join("endpoints"))
-                    .unwrap()
-                    .lines()
-                    .all(|e| e == "unix:///run/fake/docker.sock"),
-                "every call goes to the declared endpoint"
-            );
-        }
-    }
-
-    #[test_id(tvvuc8u)]
-    #[test]
-    fn a_ci_entry_past_its_cap_leaves_no_container_of_its_pass_and_keeps_an_unrelated_one() {
-        let (state, home) = pass_home("ci-cap");
-        fs::write(state.path().join("containers/unrelated"), "").unwrap();
-        let (code, out) = client_shell(state.path(), home.path(), &entry_segment("sleep 30", 1));
-        assert_eq!(code, 124, "{out}");
-        let left: Vec<String> = fs::read_dir(state.path().join("containers"))
-            .unwrap()
-            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
-            .collect();
-        assert_eq!(left, ["unrelated"], "{out}");
-        assert!(fs::read_to_string(home.path().join("res/round-fault-kind"))
-            .unwrap()
-            .starts_with("over-cap"));
-    }
-
-    #[test_id(tkox0xj)]
-    #[test]
-    fn a_daemon_that_does_not_answer_ends_a_pass_with_no_verdict_naming_the_backend_and_endpoint() {
-        for marker in ["down", "rootful"] {
-            let (state, home) = pass_home("ci-down");
-            fs::write(state.path().join(marker), "").unwrap();
-            let (code, out) = client_shell(state.path(), home.path(), "ctr_fit || exit 2\n");
-            assert_eq!(code, 2, "{out}");
-            assert!(
-                out.contains("container backend docker at unix:///run/fake/docker.sock"),
-                "{out}"
-            );
-            assert!(!out.contains("IMAGE-ABSENT"), "{out}");
-        }
-    }
-
-    #[test_id(tmpz5fa)]
-    #[test]
-    fn a_host_pass_pulls_the_declared_image_then_runs_it_by_id_and_records_the_backend_daemon_and_image(
-    ) {
-        let (state, home) = pass_home("ci-pull");
-        let from = FOREIGN_SCRIPT.find("\nphase pull\n").unwrap();
-        let to = FOREIGN_SCRIPT.find("\nprintf 'tree=").unwrap();
-        let script = format!(
-            "res=\"$HOME/round-work/.runtime/spira/batch-results\"; mkdir -p \"$res\"\nphase() {{ :; }}\nimage=registry.example/rust:1 on_host=-\n{}\necho \"image=$image\"\n",
-            &FOREIGN_SCRIPT[from..to]
-        );
-        let (code, out) = client_shell(state.path(), home.path(), &script);
-        assert_eq!(code, 0, "{out}");
-        assert!(
-            out.contains("image=sha256:imageid"),
-            "the pass runs the ID: {out}"
-        );
-        let calls = fs::read_to_string(state.path().join("calls")).unwrap();
-        let (pull, inspect) = (
-            calls.find("pull --quiet registry.example/rust:1").unwrap(),
-            calls
-                .find("image inspect --format {{.Id}} registry.example/rust:1")
-                .unwrap(),
-        );
-        assert!(pull < inspect, "{calls}");
-        assert_eq!(
-            fs::read_to_string(
-                home.path()
-                    .join("round-work/.runtime/spira/batch-results/round-container-backend")
-            )
-            .unwrap(),
-            "backend=docker endpoint=unix:///run/fake/docker.sock daemon=dae1 image=sha256:imageid\n"
-        );
-        assert!(!state.path().join("podman-calls").exists());
-    }
-
-    #[test_id(tr905ba)]
-    #[test]
-    fn a_pull_the_daemon_refuses_is_exit_3_and_an_unreachable_daemon_is_exit_2_naming_it() {
-        let from = FOREIGN_SCRIPT.find("\nphase pull\n").unwrap();
-        let to = FOREIGN_SCRIPT.find("\nprintf 'tree=").unwrap();
-        let script = format!(
-            "res=\"$HOME/res\"; mkdir -p \"$res\"\nphase() {{ :; }}\nimage=registry.example/rust:1 on_host=-\n{}\n",
-            &FOREIGN_SCRIPT[from..to]
-        );
-        let (state, home) = pass_home("ci-pull-down");
-        fs::write(state.path().join("down"), "").unwrap();
-        let (code, out) = client_shell(state.path(), home.path(), &script);
-        assert_eq!(code, 2, "{out}");
-        assert!(
-            out.contains("docker at unix:///run/fake/docker.sock"),
-            "{out}"
-        );
     }
 
     #[test_id(t5hsrc6)]

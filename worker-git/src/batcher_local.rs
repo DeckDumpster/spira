@@ -1647,34 +1647,35 @@ mod tests {
     #[test_id(th37ukw)]
     #[test]
     fn the_batchers_image_check_asks_the_declared_docker_daemon_and_calls_no_podman() {
-        let state = testkit::TempDir::new("batcher-image-docker");
+        use round_vm::host::{reply, Client, Runner};
+        use spira_config::container_backend::Backend;
         let endpoint = "unix:///run/user/1/docker.sock";
         let held = "localhost/spira-testenv:held";
-        testkit::write_exe(
-            state.path().join("docker"),
-            &format!(
-                "#!/bin/sh\nshift 2\ncase \"$1\" in info) echo '[name=rootless]' ;; image) [ \"$5\" = {held} ] && exit 0; echo 'No such image' >&2; exit 1 ;; esac\n"
-            ),
+        let calls = std::sync::Arc::new(std::sync::Mutex::new(Vec::<Vec<String>>::new()));
+        let log = calls.clone();
+        let runner: Runner = std::sync::Arc::new(move |argv: &[String]| {
+            log.lock().unwrap().push(argv.to_vec());
+            Ok(match argv.get(3).map(String::as_str) {
+                Some("info") => reply(0, "[name=rootless]", ""),
+                _ if argv.last().map(String::as_str) == Some(held) => reply(0, "sha256:id", ""),
+                _ => reply(1, "", "No such image"),
+            })
+        });
+        let client = Client::scripted(
+            &Backend::Docker {
+                endpoint: endpoint.into(),
+            },
+            runner,
         );
-        testkit::write_exe(
-            state.path().join("podman"),
-            &format!(
-                "#!/bin/sh\ntouch {}/podman-called\nexit 1\n",
-                state.path().display()
-            ),
+        assert_eq!(round_vm::host::image_present_on(&client, "held"), Ok(true));
+        assert_eq!(
+            round_vm::host::image_present_on(&client, "other"),
+            Ok(false)
         );
-        let path = format!(
-            "{}:{}",
-            state.path().display(),
-            std::env::var("PATH").unwrap_or_default()
-        );
-        let _env = testkit::env(&[
-            ("SPIRA_CONTAINER_BACKEND", Some("docker")),
-            ("SPIRA_DOCKER_HOST", Some(endpoint)),
-            ("PATH", Some(&path)),
-        ]);
-        assert_eq!(host_holds_image("held"), Ok(true));
-        assert_eq!(host_holds_image("other"), Ok(false));
-        assert!(!state.path().join("podman-called").exists());
+        assert!(calls
+            .lock()
+            .unwrap()
+            .iter()
+            .all(|a| a[..3] == ["docker", "-H", endpoint]));
     }
 }
