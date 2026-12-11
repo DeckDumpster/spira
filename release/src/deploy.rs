@@ -1,0 +1,698 @@
+//! The deployment adapter: an operator's program that says which unit files and environment
+//! files a release needs on this host, in place of the built-in unit templates. The exchange is
+//! documented in `release/README.md` ("Deployment adapter").
+
+use crate::fsutil;
+use crate::systemctl::Systemctl;
+use serde_json::{json, Value};
+use std::collections::BTreeSet;
+use std::fs;
+use std::io::Write as _;
+use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
+use std::path::{Component, Path, PathBuf};
+
+pub const KEY: &str = "SPIRA_DEPLOY_ADAPTER";
+const CONFIG_KEY: &str = "spira.deploy_adapter";
+const RECORD: &str = "deployed";
+const DEADLINE: &str = "60";
+const UNIT_TYPES: [&str; 6] = ["service", "socket", "timer", "path", "target", "slice"];
+const UNIT_SECTIONS: [&str; 7] = [
+    "Unit", "Service", "Socket", "Timer", "Path", "Install", "Slice",
+];
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Kind {
+    Unit,
+    Environment,
+}
+
+impl Kind {
+    fn word(self) -> &'static str {
+        match self {
+            Kind::Unit => "unit",
+            Kind::Environment => "environment",
+        }
+    }
+}
+
+/// One file a plan wants. Never printed with its content.
+#[derive(Clone, PartialEq, Eq)]
+pub struct Entry {
+    pub path: PathBuf,
+    pub kind: Kind,
+    pub content: String,
+    pub mode: u32,
+    pub enabled: bool,
+}
+
+impl Entry {
+    /// The unit's file name.
+    pub fn name(&self) -> String {
+        self.path
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_default()
+    }
+}
+
+impl std::fmt::Debug for Entry {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "{} {} (mode {:o}, {} bytes)",
+            self.kind.word(),
+            self.path.display(),
+            self.mode,
+            self.content.len()
+        )
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct Plan {
+    pub entries: Vec<Entry>,
+}
+
+impl Plan {
+    pub fn units(&self) -> impl Iterator<Item = &Entry> {
+        self.entries.iter().filter(|e| e.kind == Kind::Unit)
+    }
+
+    fn has(&self, path: &Path) -> bool {
+        self.entries.iter().any(|e| e.path == path)
+    }
+}
+
+/// What the adapter is told: one JSON object on stdin.
+pub struct Request<'a> {
+    pub sha: &'a str,
+    pub release: &'a Path,
+    pub instance: &'a str,
+    pub unit_dir: &'a Path,
+    pub config: &'a str,
+}
+
+impl Request<'_> {
+    fn json(&self) -> String {
+        json!({
+            "sha": self.sha,
+            "release": self.release,
+            "instance": self.instance,
+            "unit_dir": self.unit_dir,
+            "config": self.config,
+        })
+        .to_string()
+    }
+}
+
+/// Runs `<program> render`. A seam so a test can answer without a process.
+pub trait Adapter {
+    /// The adapter's stdout when it exits 0; otherwise why not, without its stdout.
+    fn render(&self, program: &Path, request: &str) -> Result<String, String>;
+}
+
+pub struct RealAdapter {
+    pub deadline_secs: String,
+}
+
+impl Default for RealAdapter {
+    fn default() -> Self {
+        RealAdapter {
+            deadline_secs: DEADLINE.into(),
+        }
+    }
+}
+
+impl Adapter for RealAdapter {
+    fn render(&self, program: &Path, request: &str) -> Result<String, String> {
+        // batch-job: the adapter's render, bounded by the adapter deadline
+        let mut cmd = spira_config::bounded::bounded_for(program, &self.deadline_secs);
+        cmd.arg("render")
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped())
+            .kill_tree();
+        let mut child = cmd
+            .spawn()
+            .map_err(|e| format!("cannot run {}: {e}", program.display()))?;
+        if let Some(mut stdin) = child.stdin.take() {
+            let _ = stdin.write_all(request.as_bytes());
+        }
+        let out = child
+            .wait_with_output()
+            .map_err(|e| format!("cannot read the answer of {}: {e}", program.display()))?;
+        match out.status.code() {
+            Some(0) => Ok(String::from_utf8_lossy(&out.stdout).into_owned()),
+            Some(spira_config::bounded::EXIT_DEADLINE) => Err(format!(
+                "{} render overran its deadline of {} s",
+                program.display(),
+                self.deadline_secs
+            )),
+            _ => Err(format!(
+                "{} render failed ({}): {}",
+                program.display(),
+                out.status,
+                first_line(&String::from_utf8_lossy(&out.stderr))
+            )),
+        }
+    }
+}
+
+fn first_line(s: &str) -> String {
+    s.lines()
+        .map(str::trim)
+        .find(|l| !l.is_empty())
+        .unwrap_or("it said nothing")
+        .chars()
+        .take(200)
+        .collect()
+}
+
+/// The adapter `value` names, `None` when it is empty (the built-in renderer).
+pub fn adapter_path(value: &str) -> Result<Option<PathBuf>, String> {
+    if value.is_empty() {
+        return Ok(None);
+    }
+    let p = Path::new(value);
+    if p.is_absolute() && fsutil::is_executable(p) {
+        return Ok(Some(p.to_path_buf()));
+    }
+    Err(format!("{KEY} ({CONFIG_KEY}) is {value:?}, which is not the absolute path of an executable file; the built-in renderer is not used in its place; nothing changed"))
+}
+
+/// What a plan is judged against.
+pub struct Rules<'a> {
+    pub unit_dir: &'a Path,
+    pub releases: &'a Path,
+    pub run: Option<&'a Path>,
+    pub config_files: Vec<PathBuf>,
+    /// Installed units the built-in renderer would manage here.
+    pub managed: BTreeSet<String>,
+}
+
+/// Asks the adapter for `request`'s plan and judges it; the refusal lists every problem.
+pub fn render(
+    adapter: &dyn Adapter,
+    program: &Path,
+    request: &Request,
+    rules: &Rules,
+) -> Result<Plan, String> {
+    let refused = |problems: Vec<String>| {
+        format!(
+            "the deployment adapter's plan for {} is refused; nothing changed:\n  {}",
+            request.sha,
+            problems.join("\n  ")
+        )
+    };
+    let said = adapter
+        .render(program, &request.json())
+        .map_err(|e| refused(vec![e]))?;
+    let plan = parse(&said).map_err(refused)?;
+    let problems = judge(&plan, rules);
+    if problems.is_empty() {
+        Ok(plan)
+    } else {
+        Err(refused(problems))
+    }
+}
+
+fn parse(text: &str) -> Result<Plan, Vec<String>> {
+    let doc: Value = serde_json::from_str(text)
+        .map_err(|e| vec![format!("the adapter's answer is not JSON: {e}")])?;
+    let Some(files) = doc.get("files").and_then(Value::as_array) else {
+        return Err(vec![
+            "the adapter's answer is not a plan: it has no \"files\" list".into(),
+        ]);
+    };
+    let mut problems = Vec::new();
+    let mut entries = Vec::new();
+    for (i, f) in files.iter().enumerate() {
+        let at = format!("files[{i}]");
+        let text = |k: &str| f.get(k).and_then(Value::as_str);
+        let (Some(path), Some(kind), Some(content), Some(mode)) =
+            (text("path"), text("kind"), text("content"), text("mode"))
+        else {
+            problems.push(format!("{at}: needs a string path, kind, content and mode"));
+            continue;
+        };
+        let kind = match kind {
+            "unit" => Kind::Unit,
+            "environment" => Kind::Environment,
+            _ => {
+                problems.push(format!("{at}: kind must be unit or environment"));
+                continue;
+            }
+        };
+        let mode = match u32::from_str_radix(mode, 8) {
+            Ok(m) if m <= 0o7777 && !mode.is_empty() => m,
+            _ => {
+                problems.push(format!(
+                    "{at}: mode must be an octal string such as \"0644\""
+                ));
+                continue;
+            }
+        };
+        let enabled = match (kind, f.get("enabled").and_then(Value::as_bool)) {
+            (Kind::Unit, None) => {
+                problems.push(format!("{at}: a unit must say whether it is enabled"));
+                continue;
+            }
+            (_, e) => e.unwrap_or(false),
+        };
+        entries.push(Entry {
+            path: PathBuf::from(path),
+            kind,
+            content: content.to_string(),
+            mode,
+            enabled,
+        });
+    }
+    if problems.is_empty() {
+        Ok(Plan { entries })
+    } else {
+        Err(problems)
+    }
+}
+
+fn normal(p: &Path) -> bool {
+    p.is_absolute()
+        && p.components()
+            .all(|c| !matches!(c, Component::ParentDir | Component::CurDir))
+}
+
+fn canonical_parent(p: &Path) -> Option<PathBuf> {
+    fs::canonicalize(p.parent()?)
+        .ok()
+        .map(|d| d.join(p.file_name().unwrap_or_default()))
+}
+
+/// Whether `path` is `dir` or lies under it, as written or as the filesystem resolves them.
+fn within(path: &Path, dir: &Path) -> bool {
+    path.starts_with(dir)
+        || matches!((canonical_parent(path), fs::canonicalize(dir)), (Some(p), Ok(d)) if p.starts_with(&d))
+}
+
+fn same_file(a: &Path, b: &Path) -> bool {
+    a == b || matches!((canonical_parent(a), canonical_parent(b)), (Some(x), Some(y)) if x == y)
+}
+
+fn valid_unit_name(name: &str) -> bool {
+    let Some((stem, ty)) = name.rsplit_once('.') else {
+        return false;
+    };
+    UNIT_TYPES.contains(&ty)
+        && !stem.is_empty()
+        && !stem.starts_with('.')
+        && stem
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, ':' | '_' | '.' | '\\' | '@' | '-'))
+}
+
+fn is_unit_file(content: &str) -> bool {
+    let mut sections = 0;
+    let mut continued = false;
+    for line in content.lines() {
+        let t = line.trim();
+        let was = std::mem::replace(&mut continued, t.ends_with('\\'));
+        if t.is_empty() || t.starts_with('#') || t.starts_with(';') || was {
+            continue;
+        }
+        if let Some(name) = t.strip_prefix('[').and_then(|r| r.strip_suffix(']')) {
+            if !UNIT_SECTIONS.contains(&name) {
+                return false;
+            }
+            sections += 1;
+        } else if sections == 0 || !t.contains('=') {
+            return false;
+        }
+    }
+    sections > 0
+}
+
+/// Why `path` cannot be written by an activation, or `None`.
+fn target_problem(path: &Path) -> Option<String> {
+    match fs::symlink_metadata(path) {
+        Ok(m) if m.file_type().is_symlink() => {
+            return Some(format!(
+                "{} is a symlink (an operator's mask)",
+                path.display()
+            ))
+        }
+        Ok(m) if !m.is_file() => return Some(format!("{} is not a regular file", path.display())),
+        Ok(_) => {}
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(e) => return Some(format!("cannot look at {}: {e}", path.display())),
+    }
+    let dir = path.parent()?;
+    let writable = std::ffi::CString::new(dir.as_os_str().as_encoded_bytes())
+        .is_ok_and(|c| unsafe { libc::access(c.as_ptr(), libc::W_OK | libc::X_OK) } == 0)
+        && dir.is_dir();
+    (!writable).then(|| format!("the directory {} cannot be written", dir.display()))
+}
+
+fn judge_unit(e: &Entry, rules: &Rules, problems: &mut Vec<String>) {
+    let direct = e.path.parent() == Some(rules.unit_dir)
+        || matches!((canonical_parent(&e.path), canonical_parent(&rules.unit_dir.join(e.name()))), (Some(a), Some(b)) if a == b);
+    if !direct {
+        problems.push(format!(
+            "unit {} is not directly in the unit directory {}",
+            e.path.display(),
+            rules.unit_dir.display()
+        ));
+        return;
+    }
+    if !valid_unit_name(&e.name()) {
+        problems.push(format!("{} is not a valid unit name", e.name()));
+    }
+    if !is_unit_file(&e.content) {
+        problems.push(format!("the content of {} is not a unit file", e.name()));
+    }
+}
+
+fn judge_environment(e: &Entry, rules: &Rules, problems: &mut Vec<String>) {
+    let at = e.path.display();
+    let forbidden = [
+        (Some(rules.unit_dir), "the unit directory"),
+        (Some(rules.releases), "the releases directory"),
+        (rules.run, "the run directory"),
+    ];
+    for (dir, what) in forbidden {
+        if dir.is_some_and(|d| within(&e.path, d)) {
+            problems.push(format!("environment file {at} is in {what}"));
+        }
+    }
+    if rules.config_files.iter().any(|c| same_file(&e.path, c)) {
+        problems.push(format!(
+            "environment file {at} is a file of the operator's config"
+        ));
+    }
+}
+
+fn judge(plan: &Plan, rules: &Rules) -> Vec<String> {
+    let mut problems = Vec::new();
+    if plan.units().next().is_none() {
+        problems.push("the plan has no unit".into());
+    }
+    let mut seen = BTreeSet::new();
+    for e in &plan.entries {
+        if !seen.insert(e.path.clone()) {
+            problems.push(format!("{} is named twice", e.path.display()));
+        } else if !normal(&e.path) {
+            problems.push(format!(
+                "{} is not a normalised absolute path",
+                e.path.display()
+            ));
+        } else {
+            match e.kind {
+                Kind::Unit => judge_unit(e, rules, &mut problems),
+                Kind::Environment => judge_environment(e, rules, &mut problems),
+            }
+            problems.extend(target_problem(&e.path));
+        }
+    }
+    let named: BTreeSet<String> = plan.units().map(Entry::name).collect();
+    for m in rules.managed.difference(&named) {
+        problems.push(format!("{m} is installed and the built-in renderer would manage it, but the plan omits it: add it to the plan or remove it from the host"));
+    }
+    problems
+}
+
+/// What the last plan activation placed: paths and kinds, never content.
+pub fn read_record(state: &Path) -> Result<Vec<(Kind, PathBuf)>, String> {
+    let p = state.join(RECORD);
+    let text = match fs::read_to_string(&p) {
+        Ok(t) => t,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(e) => return Err(format!("cannot read {}: {e}", p.display())),
+    };
+    text.lines()
+        .filter(|l| !l.trim().is_empty())
+        .map(|l| match l.split_once(' ') {
+            Some(("unit", p)) => Ok((Kind::Unit, PathBuf::from(p))),
+            Some(("environment", p)) => Ok((Kind::Environment, PathBuf::from(p))),
+            _ => Err(format!(
+                "{} holds {l:?}, which is not a placed file",
+                p.display()
+            )),
+        })
+        .collect()
+}
+
+fn record_text(entries: &[(Kind, PathBuf)]) -> String {
+    entries
+        .iter()
+        .map(|(k, p)| format!("{} {}\n", k.word(), p.display()))
+        .collect()
+}
+
+/// The recorded files this activation takes away: those the plan omits, and with no plan those
+/// `managed` does not claim. A target that cannot be removed is a problem, before anything changes.
+pub fn removals(
+    record: &[(Kind, PathBuf)],
+    plan: Option<&Plan>,
+    managed: &dyn Fn(Kind, &Path) -> bool,
+) -> Result<Vec<(Kind, PathBuf)>, String> {
+    let gone: Vec<(Kind, PathBuf)> = record
+        .iter()
+        .filter(|(k, p)| match plan {
+            Some(plan) => !plan.has(p),
+            None => !managed(*k, p),
+        })
+        .cloned()
+        .collect();
+    let problems: Vec<String> = gone.iter().filter_map(|(_, p)| target_problem(p)).collect();
+    if problems.is_empty() {
+        Ok(gone)
+    } else {
+        Err(format!(
+            "the files the last activation placed cannot all be removed; nothing changed:\n  {}",
+            problems.join("\n  ")
+        ))
+    }
+}
+
+/// Writes `content` at `path` with `mode`, never readable more widely than `mode`: the file is
+/// created with it, not given it afterwards.
+pub fn write_file(path: &Path, content: &[u8], mode: u32) -> Result<(), String> {
+    let tmp = path.with_file_name(format!(
+        ".{}.new",
+        path.file_name().unwrap_or_default().to_string_lossy()
+    ));
+    let _ = fs::remove_file(&tmp);
+    let wrote = fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(mode)
+        .open(&tmp)
+        .and_then(|mut f| {
+            f.write_all(content)?;
+            f.set_permissions(fs::Permissions::from_mode(mode))
+        })
+        .and_then(|()| fs::rename(&tmp, path));
+    wrote.map_err(|e| {
+        let _ = fs::remove_file(&tmp);
+        format!("cannot write {}: {e}", path.display())
+    })
+}
+
+struct Prior {
+    path: PathBuf,
+    content: Option<Vec<u8>>,
+    mode: u32,
+}
+
+struct UnitPrior {
+    unit: String,
+    enabled: bool,
+    up: bool,
+}
+
+/// What the files a switch touches held before it, so an undo puts every one back.
+pub struct Snapshot {
+    priors: Vec<Prior>,
+    removed: Vec<UnitPrior>,
+    added: Vec<String>,
+    record_before: Option<String>,
+    record: PathBuf,
+}
+
+impl Snapshot {
+    /// Reads the earlier state of every planned and removed path, and of each removed unit.
+    pub fn take(
+        sc: &dyn Systemctl,
+        state: &Path,
+        plan: Option<&Plan>,
+        removals: &[(Kind, PathBuf)],
+    ) -> Result<Snapshot, String> {
+        let planned = plan.map(|p| p.entries.as_slice()).unwrap_or_default();
+        let paths = planned
+            .iter()
+            .map(|e| &e.path)
+            .chain(removals.iter().map(|(_, p)| p));
+        let mut priors = Vec::new();
+        for path in paths {
+            let prior = match fs::read(path) {
+                Ok(content) => Prior {
+                    path: path.clone(),
+                    content: Some(content),
+                    mode: fs::metadata(path)
+                        .map_err(|e| format!("cannot look at {}: {e}", path.display()))?
+                        .mode()
+                        & 0o7777,
+                },
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => Prior {
+                    path: path.clone(),
+                    content: None,
+                    mode: 0,
+                },
+                Err(e) => return Err(format!("cannot read {}: {e}", path.display())),
+            };
+            priors.push(prior);
+        }
+        let mut removed = Vec::new();
+        for (_, path) in removals.iter().filter(|(k, _)| *k == Kind::Unit) {
+            let unit = path
+                .file_name()
+                .unwrap_or_default()
+                .to_string_lossy()
+                .into_owned();
+            removed.push(UnitPrior {
+                enabled: sc.is_enabled(&unit)?,
+                up: matches!(
+                    sc.state(&unit)?.active.as_str(),
+                    "active" | "activating" | "reloading"
+                ),
+                unit,
+            });
+        }
+        let added = planned
+            .iter()
+            .filter(|e| e.kind == Kind::Unit)
+            .filter(|e| {
+                priors
+                    .iter()
+                    .any(|p| p.path == e.path && p.content.is_none())
+            })
+            .map(Entry::name)
+            .collect();
+        let record = state.join(RECORD);
+        Ok(Snapshot {
+            priors,
+            removed,
+            added,
+            record_before: fs::read_to_string(&record).ok(),
+            record,
+        })
+    }
+
+    /// Writes every planned file.
+    pub fn place(&self, plan: &Plan) -> Result<(), String> {
+        for e in &plan.entries {
+            write_file(&e.path, e.content.as_bytes(), e.mode)?;
+        }
+        Ok(())
+    }
+
+    /// Stops, disables and removes each omitted unit, and removes each omitted file.
+    pub fn take_away(
+        &self,
+        sc: &dyn Systemctl,
+        removals: &[(Kind, PathBuf)],
+    ) -> Result<(), String> {
+        for (kind, path) in removals {
+            if *kind == Kind::Unit {
+                let unit = path.file_name().unwrap_or_default().to_string_lossy();
+                sc.disable_now(&unit)
+                    .map_err(|e| format!("cannot stop and disable {unit}: {e}"))?;
+            }
+            match fs::remove_file(path) {
+                Ok(()) => {}
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                Err(e) => return Err(format!("cannot remove {}: {e}", path.display())),
+            }
+        }
+        Ok(())
+    }
+
+    /// Enables and starts each new unit the plan says is enabled.
+    pub fn enable_new(&self, sc: &dyn Systemctl, plan: &Plan) -> Result<Vec<String>, String> {
+        let mut started = Vec::new();
+        for e in plan.units().filter(|e| e.enabled) {
+            let name = e.name();
+            if self.added.contains(&name) {
+                sc.enable_now(&name)
+                    .map_err(|e| format!("cannot enable and start {name}: {e}"))?;
+                started.push(name);
+            }
+        }
+        Ok(started)
+    }
+
+    /// Records the placed files (paths and kinds).
+    pub fn write_record(&self, plan: Option<&Plan>) -> Result<(), String> {
+        let placed: Vec<(Kind, PathBuf)> = plan
+            .map(|p| p.entries.iter().map(|e| (e.kind, e.path.clone())).collect())
+            .unwrap_or_default();
+        if placed.is_empty() {
+            return match fs::remove_file(&self.record) {
+                Ok(()) => Ok(()),
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+                Err(e) => Err(format!("cannot clear {}: {e}", self.record.display())),
+            };
+        }
+        fsutil::write_atomic(&self.record, &record_text(&placed))
+    }
+
+    /// Before the files go back: stops and disables each unit this switch added.
+    pub fn undo_added(&self, sc: &dyn Systemctl) -> Vec<String> {
+        self.added
+            .iter()
+            .filter_map(|u| {
+                sc.disable_now(u)
+                    .err()
+                    .map(|e| format!("stop and disable {u}: {e}"))
+            })
+            .collect()
+    }
+
+    /// Puts every touched path and the record back: earlier content and mode, or absent.
+    pub fn restore_files(&self) -> Vec<String> {
+        let mut errs = Vec::new();
+        for p in &self.priors {
+            let done = match &p.content {
+                Some(c) => write_file(&p.path, c, p.mode),
+                None => match fs::remove_file(&p.path) {
+                    Ok(()) => Ok(()),
+                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+                    Err(e) => Err(format!("cannot remove {}: {e}", p.path.display())),
+                },
+            };
+            errs.extend(done.err());
+        }
+        let record = match &self.record_before {
+            Some(t) => fsutil::write_atomic(&self.record, t),
+            None => match fs::remove_file(&self.record) {
+                Ok(()) => Ok(()),
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+                Err(e) => Err(format!("cannot remove {}: {e}", self.record.display())),
+            },
+        };
+        errs.extend(record.err());
+        errs
+    }
+
+    /// After the reload: units this switch removed or stopped return to their earlier state.
+    pub fn restore_units(&self, sc: &dyn Systemctl) -> Vec<String> {
+        let mut errs = Vec::new();
+        for u in &self.removed {
+            let done = match (u.enabled, u.up) {
+                (true, true) => sc.enable_now(&u.unit),
+                (true, false) => sc.enable(&u.unit),
+                (false, true) => sc.restart(&u.unit),
+                (false, false) => Ok(()),
+            };
+            errs.extend(done.err().map(|e| format!("bring back {}: {e}", u.unit)));
+        }
+        errs
+    }
+}

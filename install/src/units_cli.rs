@@ -51,6 +51,15 @@ const MODES: [(&str, Mode); 9] = [
     ("--list-manifest-union", Mode::ListManifestUnion),
 ];
 
+/// Refuses an install (no mode) while the deployment adapter `adapter` owns the units; a mode
+/// that only reads is left alone.
+pub fn guard(mode: Option<Mode>, adapter: &str) -> Result<(), String> {
+    match mode {
+        None => crate::adapter::refuse("units-install", adapter),
+        Some(_) => Ok(()),
+    }
+}
+
 /// The instance and the mode; no mode is an install. A flag that is not a mode is refused,
 /// because ignoring it would run that install.
 pub fn parse(args: &[String]) -> Result<(Option<String>, Option<Mode>), String> {

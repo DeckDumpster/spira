@@ -22,6 +22,14 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 use testkit::TempDir;
 
+/// The adapter of a test that names none: nothing asks it.
+struct NoAdapter;
+impl crate::deploy::Adapter for NoAdapter {
+    fn render(&self, _program: &Path, _request: &str) -> Result<String, String> {
+        Err("this test names no deployment adapter".into())
+    }
+}
+
 const A: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
 const B: &str = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
 /// The activation of a box with no broker, which is every activation here that is not about
@@ -225,6 +233,10 @@ struct FakeSystemctl {
     restart_fails: BTreeSet<String>,
     /// `disable_now` calls, in order — sp-xtdqi-2's retire path.
     disabled: RefCell<Vec<String>>,
+    /// The units enabled to start on their own; `enable_now` also brings the unit up.
+    enabled: RefCell<BTreeSet<String>>,
+    /// Every change of enablement or run state the plan path asks for, in order.
+    changes: RefCell<Vec<String>>,
     /// When set, `disable_now` fails for this unit name.
     disable_fails: BTreeSet<String>,
     /// Run at every daemon-reload — after `current` flips, before dropped keys are removed.
@@ -285,6 +297,8 @@ impl FakeSystemctl {
             transient: BTreeSet::new(),
             restart_fails: BTreeSet::new(),
             disabled: RefCell::new(vec![]),
+            enabled: RefCell::new(BTreeSet::new()),
+            changes: RefCell::new(vec![]),
             disable_fails: BTreeSet::new(),
             probe: None,
             probes: RefCell::new(vec![]),
@@ -367,7 +381,29 @@ impl Systemctl for FakeSystemctl {
     fn cat(&self, _unit: &str) -> Result<String, String> {
         Err("cat: not modelled by this fake — activate/rollback never call it".into())
     }
+    fn is_enabled(&self, unit: &str) -> Result<bool, String> {
+        Ok(self.enabled.borrow().contains(unit))
+    }
+    fn enable(&self, unit: &str) -> Result<(), String> {
+        self.changes.borrow_mut().push(format!("enable {unit}"));
+        self.enabled.borrow_mut().insert(unit.into());
+        Ok(())
+    }
+    fn enable_now(&self, unit: &str) -> Result<(), String> {
+        self.changes
+            .borrow_mut()
+            .push(format!("enable --now {unit}"));
+        self.enabled.borrow_mut().insert(unit.into());
+        let up = self.restart(unit);
+        self.restarts.borrow_mut().pop();
+        self.order.borrow_mut().pop();
+        up
+    }
     fn disable_now(&self, unit: &str) -> Result<(), String> {
+        self.changes
+            .borrow_mut()
+            .push(format!("disable --now {unit}"));
+        self.enabled.borrow_mut().remove(unit);
         self.disabled.borrow_mut().push(unit.into());
         if self.disable_fails.contains(unit) {
             return Err(format!("{unit}: simulated disable failure"));
@@ -739,6 +775,7 @@ fn rollback_with(w: &World, sc: &FakeSystemctl) -> Result<String, String> {
         git: &w._git,
         repo: None,
         landed_ref: "main".into(),
+        adapter: &NoAdapter,
         unit_ensure: &activate::ensure_new_units,
         channel_plugin: &no_channel_plugin,
         settle: Duration::from_millis(10),
@@ -907,6 +944,7 @@ fn activate_sha(w: &World, sc: &FakeSystemctl, sha: &str) -> Result<activate::Sw
         git: &w._git,
         repo: None,
         landed_ref: "main".into(),
+        adapter: &NoAdapter,
         unit_ensure: &activate::ensure_new_units,
         channel_plugin: &no_channel_plugin,
         settle: Duration::from_millis(10),
@@ -1045,6 +1083,7 @@ fn the_broker_is_restarted_though_the_new_releases_unit_ensure_writes_the_same_c
         git: &w._git,
         repo: None,
         landed_ref: "main".into(),
+        adapter: &NoAdapter,
         unit_ensure: &unit_ensure,
         channel_plugin: &no_channel_plugin,
         settle: Duration::from_millis(10),
@@ -1115,6 +1154,7 @@ fn an_activation_that_adds_a_unit_leaves_the_outgoing_process_no_release_in_forc
         git: &w._git,
         repo: None,
         landed_ref: "main".into(),
+        adapter: &NoAdapter,
         unit_ensure: &unit_ensure,
         channel_plugin: &no_channel_plugin,
         settle: Duration::from_millis(10),
@@ -1244,6 +1284,7 @@ fn rollback_publishing(w: &World, sc: &FakeSystemctl, socket: &Path) -> Result<S
         git: &w._git,
         repo: None,
         landed_ref: "main".into(),
+        adapter: &NoAdapter,
         unit_ensure: &activate::ensure_new_units,
         channel_plugin: &no_channel_plugin,
         settle: Duration::from_millis(10),
@@ -1289,6 +1330,7 @@ fn activate_publishing(
         git: &w._git,
         repo: None,
         landed_ref: "main".into(),
+        adapter: &NoAdapter,
         unit_ensure: &activate::ensure_new_units,
         channel_plugin: &no_channel_plugin,
         settle: Duration::from_millis(10),
@@ -1517,6 +1559,7 @@ fn activate_as_the_batcher(w: &World, sc: &FakeSystemctl) -> Result<activate::Sw
         git: &w._git,
         repo: Some(w.cfg.releases.clone()),
         landed_ref: "main".into(),
+        adapter: &NoAdapter,
         unit_ensure: &activate::ensure_new_units,
         channel_plugin: &no_channel_plugin,
         settle: Duration::from_millis(10),
@@ -2898,6 +2941,7 @@ fn activate_reporting(
         git: &w._git,
         repo: None,
         landed_ref: "main".into(),
+        adapter: &NoAdapter,
         unit_ensure: &activate::ensure_new_units,
         channel_plugin: &no_channel_plugin,
         settle: Duration::from_millis(10),
@@ -5384,6 +5428,7 @@ fn ctx_with_nix<'a>(
         git: &w._git,
         repo: None,
         landed_ref: "main".into(),
+        adapter: &NoAdapter,
         unit_ensure: &activate::ensure_new_units,
         channel_plugin: &no_channel_plugin,
         settle: Duration::from_millis(10),
@@ -6817,6 +6862,7 @@ fn activate_as(
         git: &w._git,
         repo: None,
         landed_ref: "main".into(),
+        adapter: &NoAdapter,
         unit_ensure: &activate::ensure_new_units,
         channel_plugin: &no_channel_plugin,
         settle: Duration::from_millis(10),
@@ -7058,5 +7104,622 @@ fn verify_refuses_a_release_that_declares_a_program_it_does_not_ship_and_passes_
         p.iter()
             .any(|p| p.starts_with("programs: source-fixture: cannot start")),
         "{p:?}"
+    );
+}
+
+// ---------------------------------------------------------------- deployment adapter
+
+use crate::deploy;
+use serde_json::{json, Value};
+
+/// An adapter that answers each release's plan from a table and keeps what it was asked.
+#[derive(Default)]
+struct PlanAdapter {
+    plans: RefCell<BTreeMap<String, String>>,
+    asked: RefCell<Vec<Value>>,
+}
+
+impl deploy::Adapter for PlanAdapter {
+    fn render(&self, _program: &Path, request: &str) -> Result<String, String> {
+        let ask: Value = serde_json::from_str(request).unwrap();
+        let sha = ask["sha"].as_str().unwrap().to_string();
+        self.asked.borrow_mut().push(ask);
+        self.plans
+            .borrow()
+            .get(&sha)
+            .cloned()
+            .ok_or_else(|| format!("no plan for {sha}"))
+    }
+}
+
+impl PlanAdapter {
+    fn plan(&self, sha: &str, files: Vec<Value>) {
+        self.answer(sha, &json!({ "files": files }).to_string());
+    }
+    fn answer(&self, sha: &str, text: &str) {
+        self.plans.borrow_mut().insert(sha.into(), text.into());
+    }
+}
+
+fn unit_entry(path: &Path, content: &str, enabled: bool) -> Value {
+    json!({"path": path, "kind": "unit", "content": content, "mode": "0644", "enabled": enabled})
+}
+
+fn env_entry(path: &Path, content: &str, mode: &str) -> Value {
+    json!({"path": path, "kind": "environment", "content": content, "mode": mode})
+}
+
+const SECRET: &str = "TOKEN=hunter2-never-printed";
+
+fn svc(tag: &str) -> String {
+    format!("[Service]\nType=simple\nExecStart=/bin/true {tag}\n")
+}
+
+/// A world whose config names a deployment adapter, with releases `A` and `B` (each carrying an
+/// unrelated built-in template no plan names) and an environment directory.
+struct Planned {
+    w: World,
+    adapter: PlanAdapter,
+    env_dir: PathBuf,
+}
+
+impl Planned {
+    fn new() -> Planned {
+        let mut w = World::with_git(FakeGit::default());
+        let program = w._sb.p().join("adapter");
+        exe(&program, "#!/bin/sh\nexit 1\n");
+        w.cfg.deploy_adapter = program.display().to_string();
+        let env_dir = w._sb.p().join("env");
+        fs::create_dir_all(&env_dir).unwrap();
+        file(
+            Path::new(&w.cfg.toml_spec().unwrap()),
+            "[spira]\nid_prefix = \"sp\"\n",
+        );
+        let p = Planned {
+            w,
+            adapter: PlanAdapter::default(),
+            env_dir,
+        };
+        p.release(A, &[]);
+        p.release(B, &[]);
+        p
+    }
+
+    fn release(&self, sha: &str, files: &[(&str, &str)]) {
+        let rel = self.w.cfg.releases.join(sha);
+        file(&rel.join("systemd/spira-extra.service"), SVC);
+        exe(&rel.join("bin/spira-config"), "#!/bin/sh\nexit 0\n");
+        for (p, body) in files {
+            file(&rel.join(p), body);
+        }
+        let m = Manifest {
+            commit: sha.into(),
+            built: None,
+            repo: None,
+            entries: Manifest::scan(&rel).unwrap(),
+        };
+        fs::write(rel.join("MANIFEST"), m.render()).unwrap();
+    }
+
+    fn unit(&self, name: &str) -> PathBuf {
+        self.w.cfg.unit_dir.join(name)
+    }
+
+    fn env(&self, name: &str) -> PathBuf {
+        self.env_dir.join(name)
+    }
+
+    fn sc(&self) -> FakeSystemctl {
+        let sc = FakeSystemctl::new(self.w.cfg.unit_dir.clone());
+        sc.states.borrow_mut().clear();
+        sc
+    }
+
+    fn run<T>(&self, sc: &FakeSystemctl, nix: &FakeNix, go: impl FnOnce(&activate::Ctx) -> T) -> T {
+        let reads = FakeReads::serving();
+        let forbidden = |_: &Config, _: &str| Err("unit-ensure was called under an adapter".into());
+        let ensure: &dyn Fn(&Config, &str) -> Result<(), String> =
+            if self.w.cfg.deploy_adapter.is_empty() {
+                &activate::ensure_new_units
+            } else {
+                &forbidden
+            };
+        let ctx = activate::Ctx {
+            adapter: &self.adapter,
+            unit_ensure: ensure,
+            ..ctx_with_nix(&self.w, sc, nix, &reads)
+        };
+        go(&ctx)
+    }
+
+    fn activate(&self, sc: &FakeSystemctl, sha: &str) -> Result<activate::Switched, String> {
+        self.run(sc, &FakeNix::default(), |ctx| {
+            activate::activate(ctx, sha, None)
+        })
+    }
+
+    fn rollback(&self, sc: &FakeSystemctl) -> Result<String, String> {
+        self.run(sc, &FakeNix::default(), activate::rollback)
+    }
+
+    /// Everything an activation may change: files with modes, config, `current`, the service
+    /// manager's enabled set and each named unit's run state.
+    fn standing(&self, sc: &FakeSystemctl, units: &[&str]) -> Value {
+        let tree = |dir: &Path| -> Value {
+            let mut m = serde_json::Map::new();
+            for e in fs::read_dir(dir).into_iter().flatten().flatten() {
+                let p = e.path();
+                let mode = fs::metadata(&p).unwrap().permissions().mode() & 0o7777;
+                m.insert(
+                    e.file_name().to_string_lossy().into_owned(),
+                    json!([fs::read_to_string(&p).unwrap_or_default(), mode]),
+                );
+            }
+            Value::Object(m)
+        };
+        let state = |u: &&str| {
+            sc.states
+                .borrow()
+                .get(*u)
+                .is_some_and(|s| s.active == "active")
+        };
+        json!({
+            "units": tree(&self.w.cfg.unit_dir),
+            "env": tree(&self.env_dir),
+            "config": fs::read_to_string(self.w.cfg.toml_spec().unwrap()).unwrap_or_default(),
+            "current": fs::read_link(self.w.cfg.releases.join("current")).ok(),
+            "enabled": sc.enabled.borrow().iter().collect::<Vec<_>>(),
+            "active": units.iter().map(|u| (u.to_string(), state(u))).collect::<BTreeMap<_, _>>(),
+        })
+    }
+}
+
+use std::os::unix::fs::PermissionsExt;
+
+fn up(sc: &FakeSystemctl, unit: &str, kind: &str) {
+    sc.states.borrow_mut().insert(
+        unit.into(),
+        UnitState {
+            active: "active".into(),
+            result: "success".into(),
+            kind: kind.into(),
+        },
+    );
+}
+
+#[test_id(tmq2nxw)]
+#[test]
+fn an_adapter_activation_installs_its_plan_with_modes_restarts_what_runs_and_starts_what_is_new() {
+    let p = Planned::new();
+    let sc = p.sc();
+    file(&p.unit("web.service"), &svc("old"));
+    up(&sc, "web.service", "simple");
+    p.adapter.plan(
+        A,
+        vec![
+            unit_entry(&p.unit("web.service"), &svc("a"), true),
+            unit_entry(&p.unit("worker.service"), &svc("w"), true),
+            env_entry(&p.env("web.env"), SECRET, "0600"),
+        ],
+    );
+
+    let out = p.activate(&sc, A).unwrap();
+
+    assert_eq!(fs::read_to_string(p.unit("web.service")).unwrap(), svc("a"));
+    assert_eq!(fs::read_to_string(p.env("web.env")).unwrap(), SECRET);
+    let mode = |f: &Path| fs::metadata(f).unwrap().permissions().mode() & 0o7777;
+    assert_eq!(mode(&p.env("web.env")), 0o600);
+    assert_eq!(mode(&p.unit("web.service")), 0o644);
+    assert_eq!(current_of(&p.w), A);
+    assert_eq!(
+        *sc.restarts.borrow(),
+        ["web.service"],
+        "only what ran is restarted"
+    );
+    assert_eq!(out.restarted, ["web.service"]);
+    assert_eq!(*sc.changes.borrow(), ["enable --now worker.service"]);
+    assert_eq!(sc.state("worker.service").unwrap().active, "active");
+    assert!(
+        !p.unit("spira-extra-prod.service").exists(),
+        "no built-in template is rendered"
+    );
+    let record = fs::read_to_string(p.w.cfg.state_dir().unwrap().join("deployed")).unwrap();
+    assert_eq!(
+        record,
+        format!(
+            "unit {}\nunit {}\nenvironment {}\n",
+            p.unit("web.service").display(),
+            p.unit("worker.service").display(),
+            p.env("web.env").display()
+        )
+    );
+    let ask = &p.adapter.asked.borrow()[0];
+    assert_eq!(ask["sha"], A);
+    assert_eq!(ask["instance"], "prod");
+    assert_eq!(ask["unit_dir"], p.w.cfg.unit_dir.display().to_string());
+    assert_eq!(
+        ask["release"],
+        p.w.cfg.releases.join(A).display().to_string()
+    );
+}
+
+/// Release `B` of [`Planned::new`] over an active `A`: it changes `web.service` (which then
+/// fails) and `web.env`, adds `added.service`, drops `dropped.service` and adds a config key.
+fn planned_a_then_b() -> (Planned, FakeSystemctl) {
+    let p = Planned::new();
+    let mut sc = p.sc();
+    sc.poison = Some("poisoned".into());
+    p.release(B, &[("spira/config-delta.toml", "[spira]\nnew_key = 5\n")]);
+    file(&p.unit("web.service"), &svc("old"));
+    up(&sc, "web.service", "simple");
+    p.adapter.plan(
+        A,
+        vec![
+            unit_entry(&p.unit("web.service"), &svc("a"), true),
+            unit_entry(&p.unit("dropped.service"), &svc("d"), true),
+            env_entry(&p.env("web.env"), "TOKEN=a", "0600"),
+        ],
+    );
+    p.adapter.plan(
+        B,
+        vec![
+            unit_entry(&p.unit("web.service"), &svc("poisoned"), true),
+            unit_entry(&p.unit("added.service"), &svc("n"), true),
+            env_entry(&p.env("web.env"), "TOKEN=b", "0640"),
+        ],
+    );
+    sc.enabled.borrow_mut().insert("dropped.service".into());
+    (p, sc)
+}
+
+#[test_id(t4cjv8e)]
+#[test]
+fn an_adapter_activation_whose_service_fails_puts_back_every_file_mode_config_and_state() {
+    let (p, sc) = planned_a_then_b();
+    p.activate(&sc, A).unwrap();
+    assert_eq!(sc.state("dropped.service").unwrap().active, "active");
+    let units = ["web.service", "dropped.service", "added.service"];
+    let before = p.standing(&sc, &units);
+
+    let e = p.activate(&sc, B).unwrap_err();
+
+    assert!(
+        e.contains("web.service") && e.contains(&format!("rolled back to {A}")),
+        "{e}"
+    );
+    assert!(!e.contains("UNDO INCOMPLETE"), "{e}");
+    assert_eq!(p.standing(&sc, &units), before);
+    assert!(
+        !p.unit("added.service").exists() && sc.state("added.service").unwrap().active != "active"
+    );
+}
+
+/// A plan that is one problem: what it says, and what the refusal must name.
+fn planned_problems(p: &Planned) -> Vec<(&'static str, String, &'static str)> {
+    let good = |name: &str| unit_entry(&p.unit(name), &svc("x"), false);
+    let plan = |files: Vec<Value>| json!({ "files": files }).to_string();
+    let masked = p.unit("masked.service");
+    std::os::unix::fs::symlink(system_paths::DEV_NULL, &masked).unwrap();
+    let dir_target = p.unit("dir.service");
+    fs::create_dir_all(&dir_target).unwrap();
+    let locked = p.w._sb.p().join("locked");
+    fs::create_dir_all(&locked).unwrap();
+    fs::set_permissions(&locked, fs::Permissions::from_mode(0o500)).unwrap();
+    let cfg_file = PathBuf::from(p.w.cfg.toml_spec().unwrap());
+    file(&p.unit("spira-keep-prod.service"), &svc("kept"));
+    file(
+        &p.w.cfg.releases.join(A).join("systemd/spira-keep.service"),
+        SVC,
+    );
+    p.release(A, &[]);
+    vec![
+        ("not JSON", "this is not a plan".into(), "not JSON"),
+        ("no files", "{}".into(), "no \"files\""),
+        (
+            "no unit",
+            plan(vec![env_entry(&p.env("a.env"), "A=1", "0600")]),
+            "has no unit",
+        ),
+        (
+            "a path twice",
+            plan(vec![good("a.service"), good("a.service")]),
+            "named twice",
+        ),
+        (
+            "a unit outside the unit directory",
+            plan(vec![unit_entry(&p.env("a.service"), &svc("x"), false)]),
+            "not directly in the unit directory",
+        ),
+        (
+            "a bad unit name",
+            plan(vec![good("a.service"), good("not a unit")]),
+            "not a valid unit name",
+        ),
+        (
+            "content that is not a unit file",
+            plan(vec![unit_entry(&p.unit("a.service"), "echo hi\n", false)]),
+            "is not a unit file",
+        ),
+        (
+            "an environment file in the unit directory",
+            plan(vec![
+                good("a.service"),
+                env_entry(&p.unit("a.env"), "A=1", "0600"),
+            ]),
+            "is in the unit directory",
+        ),
+        (
+            "an environment file in the releases directory",
+            plan(vec![
+                good("a.service"),
+                env_entry(&p.w.cfg.releases.join("a.env"), "A=1", "0600"),
+            ]),
+            "is in the releases directory",
+        ),
+        (
+            "an environment file in the run directory",
+            plan(vec![
+                good("a.service"),
+                env_entry(&p.w.cfg.run.clone().unwrap().join("a.env"), "A=1", "0600"),
+            ]),
+            "is in the run directory",
+        ),
+        (
+            "an environment file that is the operator's config",
+            plan(vec![good("a.service"), env_entry(&cfg_file, "A=1", "0600")]),
+            "file of the operator's config",
+        ),
+        (
+            "a masked target",
+            plan(vec![unit_entry(&masked, &svc("x"), false)]),
+            "is a symlink",
+        ),
+        (
+            "a target that is not a regular file",
+            plan(vec![unit_entry(&dir_target, &svc("x"), false)]),
+            "is not a regular file",
+        ),
+        (
+            "a directory that cannot be written",
+            plan(vec![
+                good("a.service"),
+                env_entry(&locked.join("a.env"), "A=1", "0600"),
+            ]),
+            "cannot be written",
+        ),
+        (
+            "an installed unit the built-in renderer manages",
+            plan(vec![good("a.service")]),
+            "spira-keep-prod.service is installed",
+        ),
+    ]
+}
+
+#[test_id(tkd5hp3)]
+#[test]
+fn a_plan_with_a_problem_is_refused_naming_it_and_nothing_changes() {
+    let p = Planned::new();
+    let sc = p.sc();
+    let cases = planned_problems(&p);
+    for (what, answer, names) in cases {
+        p.adapter.answer(A, &answer);
+        let nix = FakeNix::default();
+        let before = p.standing(&sc, &[]);
+        let e = p
+            .run(&sc, &nix, |ctx| activate::activate(ctx, A, None))
+            .unwrap_err();
+        assert!(e.contains(names), "{what}: {e}");
+        assert!(e.contains("nothing changed"), "{what}: {e}");
+        assert_eq!(p.standing(&sc, &[]), before, "{what}");
+        assert!(nix.log.borrow().is_empty(), "{what}: the tool environment");
+        let asked_to_change = sc.changes.borrow().len()
+            + sc.restarts.borrow().len()
+            + sc.disabled.borrow().len()
+            + *sc.reloads.borrow();
+        assert_eq!(asked_to_change, 0, "{what}: the service manager");
+    }
+}
+
+#[test_id(t7zq6wb)]
+#[test]
+fn a_refusal_lists_every_problem_the_plan_has() {
+    let p = Planned::new();
+    let sc = p.sc();
+    p.adapter.plan(
+        A,
+        vec![
+            unit_entry(&p.unit("a.service"), "echo hi\n", false),
+            unit_entry(&p.unit("a.service"), &svc("x"), false),
+            env_entry(&p.unit("a.env"), "A=1", "0600"),
+        ],
+    );
+    let e = p.activate(&sc, A).unwrap_err();
+    for each in ["named twice", "is in the unit directory"] {
+        assert!(e.contains(each), "{e}");
+    }
+    assert!(e.contains("is not a unit file"), "{e}");
+}
+
+#[test_id(t9hkw3c)]
+#[test]
+fn an_adapter_that_is_not_an_executable_path_is_refused_by_its_key_and_nothing_changes() {
+    for relative in [true, false] {
+        let mut p = Planned::new();
+        let value = if relative {
+            "relative/adapter".to_string()
+        } else {
+            p.w._sb.p().join("missing").display().to_string()
+        };
+        let value = value.as_str();
+        p.w.cfg.deploy_adapter = value.into();
+        let sc = p.sc();
+        let before = p.standing(&sc, &[]);
+        let e = p.activate(&sc, A).unwrap_err();
+        assert!(
+            e.contains("SPIRA_DEPLOY_ADAPTER") && e.contains(value),
+            "{e}"
+        );
+        assert_eq!(p.standing(&sc, &[]), before);
+        assert!(p.adapter.asked.borrow().is_empty());
+    }
+}
+
+#[test_id(tg6s2da)]
+#[test]
+fn a_rollback_leaves_the_first_plans_files_and_removes_those_only_the_second_placed() {
+    let (p, sc) = planned_a_then_b();
+    p.release(B, &[]);
+    p.adapter.plan(
+        B,
+        vec![
+            unit_entry(&p.unit("web.service"), &svc("b"), true),
+            unit_entry(&p.unit("added.service"), &svc("n"), true),
+            env_entry(&p.env("web.env"), "TOKEN=b", "0640"),
+            env_entry(&p.env("only-b.env"), "ONLY=b", "0600"),
+        ],
+    );
+    p.activate(&sc, A).unwrap();
+    p.activate(&sc, B).unwrap();
+    assert!(p.unit("added.service").exists() && p.env("only-b.env").exists());
+
+    assert_eq!(p.rollback(&sc).unwrap(), A);
+
+    assert_eq!(current_of(&p.w), A);
+    assert_eq!(fs::read_to_string(p.unit("web.service")).unwrap(), svc("a"));
+    assert_eq!(
+        fs::read_to_string(p.unit("dropped.service")).unwrap(),
+        svc("d")
+    );
+    assert_eq!(fs::read_to_string(p.env("web.env")).unwrap(), "TOKEN=a");
+    assert!(!p.unit("added.service").exists() && !p.env("only-b.env").exists());
+    assert!(!sc.enabled.borrow().contains("added.service"));
+    assert_eq!(sc.state("dropped.service").unwrap().active, "active");
+    assert_eq!(p.adapter.asked.borrow().last().unwrap()["sha"], A);
+}
+
+#[test_id(tfs7e4k)]
+#[test]
+fn a_rollback_whose_plan_is_invalid_is_refused_before_anything_changes() {
+    let (p, sc) = planned_a_then_b();
+    p.release(B, &[]);
+    p.adapter
+        .plan(B, vec![unit_entry(&p.unit("web.service"), &svc("b"), true)]);
+    p.activate(&sc, A).unwrap();
+    p.activate(&sc, B).unwrap();
+    p.adapter.answer(A, "{}");
+    let units = ["web.service", "dropped.service"];
+    let before = p.standing(&sc, &units);
+
+    let e = p.rollback(&sc).unwrap_err();
+
+    assert!(e.contains("nothing changed"), "{e}");
+    assert_eq!(p.standing(&sc, &units), before);
+}
+
+#[test_id(t3v9mqn)]
+#[test]
+fn emptying_the_key_removes_what_the_recorded_plan_placed_and_a_failed_activation_puts_it_back() {
+    let mut p = Planned::new();
+    let sc = p.sc();
+    file(&p.unit("web.service"), &svc("old"));
+    up(&sc, "web.service", "simple");
+    p.adapter.plan(
+        A,
+        vec![
+            unit_entry(&p.unit("web.service"), &svc("a"), true),
+            unit_entry(&p.unit("worker.service"), &svc("w"), true),
+            env_entry(&p.env("web.env"), SECRET, "0600"),
+        ],
+    );
+    p.activate(&sc, A).unwrap();
+    assert!(sc.enabled.borrow().contains("worker.service"));
+    let units = ["web.service", "worker.service"];
+    p.w.cfg.deploy_adapter = String::new();
+    p.release(B, &[]);
+    let before = p.standing(&sc, &units);
+    sc.reload_fails_once.set(true);
+
+    let e = p.activate(&sc, B).unwrap_err();
+
+    assert!(e.contains("daemon-reload failed"), "{e}");
+    assert_eq!(p.standing(&sc, &units), before, "a failure puts them back");
+
+    let c = "cccccccccccccccccccccccccccccccccccccccc";
+    p.release(c, &[]);
+    p.activate(&sc, c).unwrap();
+
+    assert!(!p.env("web.env").exists() && !p.unit("worker.service").exists());
+    assert!(!sc.enabled.borrow().contains("worker.service"));
+    assert!(
+        !p.w.cfg.state_dir().unwrap().join("deployed").exists(),
+        "no plan stands any more"
+    );
+}
+
+#[test_id(tbn8x2r)]
+#[test]
+fn an_environment_files_content_appears_in_no_error_report_or_record() {
+    let (p, sc) = planned_a_then_b();
+    let said = RefCell::new(String::new());
+    let reads = FakeReads::serving();
+    let nix = FakeNix::default();
+    let secret_env = |sha: &str, tag: &str| {
+        p.adapter.plan(
+            sha,
+            vec![
+                unit_entry(&p.unit("web.service"), &svc(tag), true),
+                env_entry(&p.env("web.env"), SECRET, "0600"),
+            ],
+        );
+    };
+    let run = |sha: &str| {
+        let report = |l: &str| said.borrow_mut().push_str(l);
+        let ctx = activate::Ctx {
+            adapter: &p.adapter,
+            report: &report,
+            unit_ensure: &|_, _| Err("unit-ensure was called under an adapter".into()),
+            ..ctx_with_nix(&p.w, &sc, &nix, &reads)
+        };
+        activate::activate(&ctx, sha, None)
+    };
+
+    secret_env(A, "a");
+    let ok = run(A);
+    secret_env(B, "poisoned");
+    let failed = run(B).unwrap_err();
+    p.adapter
+        .answer(B, &format!("{{\"files\": [{{\"path\": \"{SECRET}\"}}]}}"));
+    let refused = run(B).unwrap_err();
+
+    for text in [format!("{ok:?}"), failed, refused, said.into_inner()] {
+        assert!(!text.contains("hunter2"), "{text}");
+    }
+    let state = p.w.cfg.state_dir().unwrap();
+    for f in fs::read_dir(&state).unwrap().flatten() {
+        let held = fs::read_to_string(f.path()).unwrap_or_default();
+        assert!(!held.contains("hunter2"), "{}", f.path().display());
+    }
+    assert_eq!(
+        fs::metadata(p.env("web.env")).unwrap().permissions().mode() & 0o7777,
+        0o600
+    );
+}
+
+#[test_id(t8wy5ph)]
+#[test]
+fn a_secret_is_created_with_its_planned_mode_and_never_wider_while_it_is_written() {
+    let dir = TempDir::new("deploy-secret");
+    let path = dir.join("web.env");
+    let old = std::fs::read_dir(dir.path()).unwrap().count();
+    assert_eq!(old, 0);
+    deploy::write_file(&path, SECRET.as_bytes(), 0o600).unwrap();
+    let mode = |f: &Path| fs::metadata(f).unwrap().permissions().mode() & 0o7777;
+    assert_eq!(mode(&path), 0o600);
+    deploy::write_file(&path, b"again", 0o640).unwrap();
+    assert_eq!(mode(&path), 0o640);
+    assert_eq!(
+        fs::read_dir(dir.path()).unwrap().count(),
+        1,
+        "no temporary is left"
     );
 }
