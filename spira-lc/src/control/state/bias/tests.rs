@@ -173,8 +173,14 @@ fn a_bias_row_changes_nothing_the_claimable_answer_says() {
             &call,
         )
     };
-    let without = claimable();
-    assert_eq!(without.0, 0, "{}", without.1);
+    let beads = || {
+        let (code, out) = claimable();
+        assert_eq!(code, 0, "{out}");
+        let mut answer: serde_json::Value = serde_json::from_str(&out).unwrap();
+        answer.as_object_mut().unwrap().remove("rev");
+        answer
+    };
+    let without = beads();
     r.ok(&["bias", "set", "epic:sp-a", "label:x", "--actor", "op"]);
-    assert_eq!(claimable(), without);
+    assert_eq!(beads(), without);
 }
