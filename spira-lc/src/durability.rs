@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
-use runtime::ports::{Clock, WallClock};
+use runtime::ports::Clock;
 use spira_otel::metrics::{MetricsSink, Point};
 use state_store_sqlite::durability::dolt;
 use state_store_sqlite::durability::drill::{self, Exclusions};
@@ -146,27 +146,56 @@ fn ship_dir_at(configured: Option<String>, run: &Path) -> PathBuf {
     ship::dir_at(configured, run)
 }
 
+/// Where the control store ships to and how often, as the config declares it.
+#[derive(Clone)]
+pub(crate) struct OffBox {
+    pub url: String,
+    pub ship_dir: PathBuf,
+    pub every_secs: u64,
+    pub snapshot_secs: u64,
+    pub max_age_secs: u64,
+}
+
+impl OffBox {
+    /// `None` while `SPIRA_LC_BACKUP_URL` is empty, so a store with no destination ships nothing
+    /// (and `lc-backup.sh age` stays red for it).
+    pub(crate) fn from_process(run: &Path) -> Option<Result<OffBox, String>> {
+        let url = spira_config::process::cfg("SPIRA_LC_BACKUP_URL")
+            .ok()
+            .filter(|u| !u.is_empty())?;
+        Some((|| {
+            Ok(OffBox {
+                url,
+                ship_dir: ship_dir(run),
+                every_secs: cfg_u64("SPIRA_LC_SHIP_SECS")?,
+                snapshot_secs: cfg_u64("SPIRA_LC_SHIP_SNAPSHOT_SECS")?,
+                max_age_secs: cfg_u64("SPIRA_LC_SHIP_MAX_AGE_SECS")?,
+            })
+        })())
+    }
+}
+
 fn cfg_u64(key: &str) -> Result<u64, String> {
     spira_config::process::cfg_parse::<u64>(key)
 }
 
-/// The shipper the config declares: `None` while `SPIRA_LC_BACKUP_URL` is empty, so a store
-/// with no destination ships nothing (and `lc-backup.sh age` stays red for it).
-pub fn configured(backend: SqliteBackend, run: &Path) -> Option<Result<Shipping, String>> {
-    let url = spira_config::process::cfg("SPIRA_LC_BACKUP_URL")
-        .ok()
-        .filter(|u| !u.is_empty())?;
-    Some((|| {
-        let every = cfg_u64("SPIRA_LC_SHIP_SECS")?;
-        let snapshot_secs = cfg_u64("SPIRA_LC_SHIP_SNAPSHOT_SECS")?;
-        let max_age_secs = cfg_u64("SPIRA_LC_SHIP_MAX_AGE_SECS")?;
-        staging(
-            backend,
-            ship_dir(run),
-            &url,
-            (every, snapshot_secs, max_age_secs),
-        )
-    })())
+/// The shipper for the declared destination, staging on `clock`.
+pub(crate) fn configured(
+    backend: SqliteBackend,
+    off_box: &OffBox,
+    clock: Arc<dyn Clock>,
+) -> Result<Shipping, String> {
+    staging(
+        backend,
+        off_box.ship_dir.clone(),
+        &off_box.url,
+        (
+            off_box.every_secs,
+            off_box.snapshot_secs,
+            off_box.max_age_secs,
+        ),
+        clock,
+    )
 }
 
 /// The shipper for a destination: it stages in `dir` and uploads nothing, because lc-serve
@@ -176,6 +205,7 @@ fn staging(
     dir: PathBuf,
     url: &str,
     (every, snapshot_secs, max_age_secs): (u64, u64, u64),
+    clock: Arc<dyn Clock>,
 ) -> Result<Shipping, String> {
     if !(1..=5).contains(&every) {
         return Err(format!(
@@ -189,7 +219,6 @@ fn staging(
         snapshot_every_ms: snapshot_secs.saturating_mul(1_000),
         stage_every_ms: ship::stage_every_ms(every, max_age_secs),
     };
-    let clock: Arc<dyn Clock> = Arc::new(WallClock);
     let mut shipper = Shipper::open_staging(backend, cfg, clock.clone())?;
     let stale_after_ms = max_age_secs.max(every * 2).saturating_mul(1_000);
     Ok(Shipping {
@@ -508,7 +537,7 @@ pub fn admin_dolt_assemble(args: &[String]) -> (i32, String) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use runtime::ports::VirtualClock;
+    use runtime::ports::{VirtualClock, WallClock};
     use serde_json::json;
     use state_store::conformance as suite;
     use state_store::{Object, Request, Txn};
@@ -792,7 +821,14 @@ mod tests {
         let c = suite::open(b.clone(), &clock);
         let off = dir.path().join("off");
         let url = format!("file://{}", off.display());
-        let mut s = staging(b, dir.path().join("lc-ship"), &url, (1, 3_600, 60)).unwrap();
+        let mut s = staging(
+            b,
+            dir.path().join("lc-ship"),
+            &url,
+            (1, 3_600, 60),
+            Arc::new(WallClock),
+        )
+        .unwrap();
         let metrics = MetricsSink::new(None, "spira-lc", Duration::from_millis(10));
         tick(&mut s, &metrics);
         let t = Txn::new().put("lifecycle/sp-1", Object::new(json!(1)));
@@ -824,6 +860,7 @@ mod tests {
             dir.path().join("s3"),
             &url,
             (5, 1, 7),
+            Arc::new(WallClock),
         )
         .unwrap();
         assert_eq!(
@@ -831,7 +868,7 @@ mod tests {
             "never less than two ticks"
         );
         assert!(
-            matches!(staging(SqliteBackend::open(&dir.path().join("x.db"), Options::default()).unwrap(), dir.path().join("s2"), &url, (9, 1, 60)), Err(e) if e.contains("1 to 5"))
+            matches!(staging(SqliteBackend::open(&dir.path().join("x.db"), Options::default()).unwrap(), dir.path().join("s2"), &url, (9, 1, 60), Arc::new(WallClock)), Err(e) if e.contains("1 to 5"))
         );
     }
 

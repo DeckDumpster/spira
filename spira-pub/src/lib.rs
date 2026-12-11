@@ -28,8 +28,8 @@ pub mod units;
 pub mod unjudged;
 
 pub use publisher::{
-    check_topic, configured_seed, configured_socket, Log, Options, Publisher, Republish,
-    CONNECT_DEADLINE, MAX_PAYLOAD,
+    check_topic, configured_connect_deadline, configured_seed, configured_socket, Log, Options,
+    Publisher, Republish, CONNECT_DEADLINE, MAX_PAYLOAD,
 };
 pub use retained::{Retained, Values};
 pub use socket_watch::SocketWatch;

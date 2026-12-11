@@ -8,8 +8,9 @@ use spira_otel::metrics::{MetricsSink, Point, QueuedMetrics};
 
 static QUEUE: OnceLock<QueuedMetrics> = OnceLock::new();
 
-pub fn install(sink: MetricsSink) {
-    let _ = QUEUE.set(sink.queued());
+/// Whether this installed the queue: a second install leaves the first.
+pub fn install(sink: MetricsSink) -> bool {
+    QUEUE.set(sink.queued()).is_ok()
 }
 
 /// Queues onto the installed sink; with none installed, pushes to `sink` before returning.

@@ -2,6 +2,7 @@ use super::*;
 
 mod cert_log;
 mod closes;
+mod composition;
 mod content_writes;
 mod deadline;
 mod drain;

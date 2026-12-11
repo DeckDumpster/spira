@@ -833,7 +833,7 @@ fn the_metrics_pass_pushes_the_dropped_span_count_for_spira_lc() {
         std::time::Duration::from_secs(30),
     );
     let before = spira_otel::dropped();
-    super::metrics_pass(&metrics, &mut super::MetricsPushed::default());
+    super::metrics_pass(&metrics, &mut super::MetricsPushed::default(), None);
     let seen = store.received(std::time::Duration::from_secs(30));
     let dropped = seen
         .iter()
