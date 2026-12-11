@@ -171,17 +171,22 @@ pub fn probe(name: &str) -> Option<cockpit_collect::probes::Kv> {
     } else {
         lcgather::gather_slow(&env, now(), &mut next);
     }
+    let due = (!fast).then(|| next.window_due()).flatten();
     *held(slot) = Some(next);
-    Some(Vec::new())
+    Some(
+        due.map(|at| (inputs::DUE.to_string(), at.to_string()))
+            .into_iter()
+            .collect(),
+    )
 }
 
 /// The key of the probe `name`: [`inputs::key_of`] for the library's, and for the two
 /// groups here what their gather reads. `None` runs it.
-pub fn key_of(name: &str, live_hold: i64) -> Option<Key> {
+pub fn key_of(name: &str) -> Option<Key> {
     let fast = match name {
         FAST => true,
         SLOW => false,
-        _ => return inputs::key_of(name, live_hold),
+        _ => return inputs::key_of(name),
     };
     let mut i = Inputs::watched()?;
     let (supervised, run, pool) = {
@@ -195,39 +200,19 @@ pub fn key_of(name: &str, live_hold: i64) -> Option<Key> {
     };
     i.value((name, supervised, &run));
     i.store();
-    let group = held(if fast { &FAST_HELD } else { &SLOW_HELD }).clone();
     if fast {
-        // A live dwarf's trace and a leased VM move with nothing here to say so; nor does the
-        // scheduler taking a pending ceiling: the key moves once per `live_hold` instead.
-        if group.as_ref().and_then(Held::fast).is_some_and(shows_live) {
-            i.value(now().div_euclid(live_hold.max(1)));
-            return Some(i.key(hold_secs(fast, group.as_ref())));
-        }
-        fast_inputs(&mut i, &run, pool.as_deref(), live_hold);
+        fast_inputs(&mut i, &run, pool.as_deref());
         i.value(retained_snapshot());
     }
-    Some(i.key(hold_secs(fast, group.as_ref())))
-}
-
-fn shows_live(doc: &crate::lcview::Snapshot) -> bool {
-    doc.live.as_ref().is_some_and(|l| !l.is_empty())
-        || !doc.vm_runs.is_empty()
-        || !doc.ceiling_pending.is_empty()
-}
-
-/// The slow group counts over trailing windows of its sources' own.
-fn hold_secs(fast: bool, group: Option<&Held>) -> i64 {
-    if !fast || group.is_some_and(Held::unsure) {
-        inputs::UNSURE_HOLD_SECS
-    } else {
-        inputs::MAX_HOLD_SECS
-    }
+    Some(i.key())
 }
 
 /// What the fast group reads besides the store.
-fn fast_inputs(i: &mut Inputs, run: &Path, pool: Option<&Path>, live_hold: i64) {
-    i.units(live_hold);
+fn fast_inputs(i: &mut Inputs, run: &Path, pool: Option<&Path>) {
+    i.units();
+    i.dwarf_writes(run, true);
     i.config();
+    i.file(&run.join(inputs::REPINNED_FILE));
     i.file(&run.join("concierge-session"));
     i.file(&spira_world::halt_stamp_in(run));
     i.file(&tsd::family_path(run, "gate-run"));
@@ -243,18 +228,8 @@ pub fn fast_paths(run_dir: &Path) -> Vec<PathBuf> {
     let pool = round_vm::config::Config::load()
         .ok()
         .map(|c| round_vm::cli::pool_for(&c).state_dir);
-    fast_inputs(&mut i, run_dir, pool.as_deref(), 0);
+    fast_inputs(&mut i, run_dir, pool.as_deref());
     i.into_paths()
-}
-
-/// When the answer of view group `name`, read at `at`, is read again whatever its inputs say.
-pub fn read_again_at(name: &str, at: i64, live_hold: i64) -> i64 {
-    let fast = name == FAST;
-    let group = held(if fast { &FAST_HELD } else { &SLOW_HELD }).clone();
-    if fast && group.as_ref().and_then(Held::fast).is_some_and(shows_live) {
-        return at + live_hold;
-    }
-    at + hold_secs(fast, group.as_ref())
 }
 
 /// The claim view as the document in memory holds it; none until both groups have read.

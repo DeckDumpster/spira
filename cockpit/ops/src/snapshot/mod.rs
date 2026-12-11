@@ -103,31 +103,26 @@ pub struct Carry {
 /// writer.
 pub const WRITE_KEY: &str = "SPIRA_RUNTIME_COCKPIT_TIER_WRITE";
 
-/// Ms from `now` until the earliest answer in `fragments` is read again: one with no values at
-/// once, one with them when it stops standing. `None` when there is no answer.
-pub fn read_again_in_ms(
-    fragments: &BTreeMap<String, Fragment>,
-    now: i64,
-    live_hold: i64,
-) -> Option<u64> {
-    use cockpit_collect::probes::inputs;
-    let again = |(name, f): (&String, &Fragment)| {
-        let n = registry_name(name);
-        if !f.status.has_values() {
-            now
-        } else if view::is_view_probe(n) {
-            view::read_again_at(n, f.at as i64, live_hold)
-        } else {
-            inputs::read_again_at(
-                n,
-                &f.kv.iter().map(|(k, v)| (k.clone(), v.clone())).collect(),
-                f.at as i64,
-                live_hold,
-            )
-        }
+/// Ms from `now` until the earliest time a value in `fragments` names; `None` when none does.
+/// A fragment that is stale still shows its last values, so only a time still to come counts.
+pub fn read_again_in_ms(fragments: &BTreeMap<String, Fragment>, now: i64) -> Option<u64> {
+    let named = |(name, f): (&String, &Fragment)| {
+        let after = match f.status {
+            FragmentState::Ok => f.at as i64,
+            _ => now,
+        };
+        cockpit_collect::probes::inputs::named_time(
+            registry_name(name),
+            &f.kv.iter().map(|(k, v)| (k.clone(), v.clone())).collect(),
+            after,
+        )
     };
-    let at = fragments.iter().map(again).min()?;
-    Some(u64::try_from(at.max(now) - now).unwrap_or(0) * 1000)
+    let at = fragments
+        .iter()
+        .filter(|(_, f)| f.status.has_values())
+        .filter_map(named)
+        .min()?;
+    Some(u64::try_from(at - now).unwrap_or(0) * 1000)
 }
 
 /// The probe's name as the registry and the pane's meta keys spell it: `cockpit.now` is `now`.
@@ -159,7 +154,7 @@ pub fn merged(
     let mut seen = std::collections::BTreeSet::new();
     for f in fragments.values() {
         for (k, v) in &f.kv {
-            if seen.insert(k.clone()) {
+            if k != cockpit_collect::probes::inputs::DUE && seen.insert(k.clone()) {
                 out.push((
                     k.clone(),
                     if f.status.has_values() {
@@ -244,11 +239,6 @@ pub fn carry_fragments(
             (name.clone(), next)
         })
         .collect()
-}
-
-/// Seconds an answer showing something live stands: the cadence of the tier that observes it.
-fn live_hold(cadence_secs: i64) -> i64 {
-    cadence_secs.max(0)
 }
 
 /// `wait_ms` from `now`, or the shorter wait until `due`.
@@ -348,12 +338,53 @@ mod tests {
         assert_eq!(registry_name("slots"), "slots");
     }
 
-    #[test_id(typ66a4)]
+    #[test_id(tel6bs6)]
     #[test]
-    fn an_answer_with_no_fragments_is_never_read_again_and_one_with_no_values_at_once() {
-        assert_eq!(read_again_in_ms(&BTreeMap::new(), 100, 15), None);
-        let failed = BTreeMap::from([("cockpit.now".to_string(), frag(Error, 90, &[]))]);
-        assert_eq!(read_again_in_ms(&failed, 100, 15), Some(0));
+    fn a_tier_reads_again_at_the_earliest_time_its_values_name_and_otherwise_not_at_all() {
+        use cockpit_collect::probes::inputs::DUE;
+        let frags = |items: &[(&str, Fragment)]| {
+            items
+                .iter()
+                .map(|(n, f)| (n.to_string(), f.clone()))
+                .collect::<BTreeMap<_, _>>()
+        };
+        let quiet = frags(&[
+            ("cockpit.now", frag(Good, 1_000, &[("SP_DWARF_N", "2")])),
+            ("cockpit.well", frag(Good, 1_000, &[("SP_OPEN", "?")])),
+        ]);
+        assert_eq!(
+            read_again_in_ms(&quiet, 1_100),
+            None,
+            "a live or unsure answer names no time"
+        );
+        let named = frags(&[
+            (
+                "cockpit.ratelim",
+                frag(Good, 1_000, &[("SP_RATELIM_7D_MIN", "1500")]),
+            ),
+            ("cockpit.core_detail", frag(Good, 1_000, &[(DUE, "1300")])),
+        ]);
+        assert_eq!(read_again_in_ms(&named, 1_100), Some(200_000));
+        assert_eq!(
+            read_again_in_ms(&named, 1_400),
+            Some(0),
+            "a time that passed while the pass ran is read at once"
+        );
+        let mut failed = named.clone();
+        failed.get_mut("cockpit.core_detail").unwrap().status = Error;
+        assert_eq!(
+            read_again_in_ms(&failed, 1_100),
+            Some(400_000),
+            "an answer with no values names nothing"
+        );
+        let mut stale = named.clone();
+        stale.get_mut("cockpit.core_detail").unwrap().status = Stale;
+        assert_eq!(
+            read_again_in_ms(&stale, 1_400),
+            Some(100_000),
+            "a stale answer's passed time asks for nothing"
+        );
+        assert_eq!(read_again_in_ms(&BTreeMap::new(), 1_000), None);
     }
 
     #[test_id(tyf8wnu)]

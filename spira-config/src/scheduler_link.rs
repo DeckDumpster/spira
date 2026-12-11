@@ -87,8 +87,12 @@ pub fn cockpit_writer_file(run_dir: &Path) -> std::path::PathBuf {
     run_dir.join("cockpit-snapshot.live")
 }
 
-/// The cockpit writer's pulse: it last ran at `fired_ms` and owes its next run at `due_ms`.
-pub fn record_cockpit_writer(run_dir: &Path, fired_ms: u64, due_ms: u64) -> Result<(), String> {
+/// The cockpit writer's pulse: it last ran at `fired_ms` and owes its next run at `due_ms`, or none.
+pub fn record_cockpit_writer(
+    run_dir: &Path,
+    fired_ms: u64,
+    due_ms: Option<u64>,
+) -> Result<(), String> {
     let doc = serde_json::json!({
         "at": fired_ms,
         "tasks": [{
@@ -511,7 +515,8 @@ mod tests {
     ) {
         let run = testkit::TempDir::new("cockpit-writer-pulse");
         let owed = 1_900_000_000_000u64;
-        crate::scheduler_link::record_cockpit_writer(run.path(), owed - 15_000, owed).unwrap();
+        crate::scheduler_link::record_cockpit_writer(run.path(), owed - 15_000, Some(owed))
+            .unwrap();
         let reply = crate::scheduler_link::cockpit_writer_reply(run.path()).unwrap();
         let overdue =
             |now_s: i64| crate::scheduler_link::cockpit_writer_overdue(Some(&reply), now_s);

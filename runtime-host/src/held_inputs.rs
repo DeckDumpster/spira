@@ -7,7 +7,7 @@ use spira_config::git_refs;
 pub fn stamp(build: impl FnOnce(&mut Inputs)) -> String {
     let mut inputs = Inputs::bare();
     build(&mut inputs);
-    inputs.key(0).digest.to_string()
+    inputs.key().digest.to_string()
 }
 
 /// The registry for `env`, built again only when the map file, the config layers or `env` moved.

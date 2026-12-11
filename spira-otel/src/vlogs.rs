@@ -368,6 +368,17 @@ impl Logs {
         Ok(out)
     }
 
+    /// When the first record matching `filter` was, as the store writes a time; `None` for none.
+    pub fn first_time(&self, filter: &str) -> Result<Option<String>, LogsError> {
+        let rows = self.rows(&format!("{filter} | stats min(_time) as first"))?;
+        Ok(rows
+            .first()
+            .and_then(|r| r.get("first"))
+            .and_then(Value::as_str)
+            .filter(|s| !s.is_empty() && *s != "NaN")
+            .map(str::to_string))
+    }
+
     /// The newest `at` among records matching `filter`, in the unit it was shipped in.
     pub fn newest_at(&self, filter: &str) -> Result<Option<u64>, LogsError> {
         let rows = self.rows(&format!("{filter} | stats max(at) as newest"))?;

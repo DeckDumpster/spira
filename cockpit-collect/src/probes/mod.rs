@@ -74,8 +74,6 @@ pub struct Cfg {
     pub ci_park_max: i64,
     pub repo_map: String,
     pub home_repo: String,
-    /// Seconds between the slow tier's passes: what one `core_detail` answer stands for.
-    pub tier_600s_secs: i64,
     /// The config layers, colon separated.
     pub spec: String,
 }
@@ -103,7 +101,6 @@ impl Cfg {
             ci_park_max: cfg_parse::<i64>("SPIRA_CI_PARK_MAX")?,
             repo_map: cfg("SPIRA_REPO_MAP")?,
             home_repo: cfg("SPIRA_HOME_REPO")?,
-            tier_600s_secs: cfg_parse::<i64>("SPIRA_RUNTIME_COCKPIT_TIER_600S_SECS")?,
             spec: spira_config::process::spec().unwrap_or_default(),
         })
     }
@@ -355,10 +352,7 @@ fn unit_dwarves(
         })
         .collect();
     dwarves.sort_by(|a, b| a.record.cmp(&b.record));
-    Ok(Live {
-        dwarves,
-        changed,
-    })
+    Ok(Live { dwarves, changed })
 }
 
 /// `(holder pid, bead)` of each held row in a `list` reply; `None` for a reply that is not one.
@@ -437,8 +431,9 @@ fn now_keys_with(cfg: &Cfg, run: &Path, src: &Sources, held: &mut Held) -> Kv {
 
     let cap_now = (src.now)();
     match dwarf::capacity::pause_state(&capacity_pause_file(&run), cap_now) {
-        dwarf::capacity::PauseState::Paused { .. } => {
+        dwarf::capacity::PauseState::Paused { until, .. } => {
             push(&mut out, "SP_CAPACITY_PAUSED", "1");
+            push(&mut out, inputs::DUE, until.to_string());
         }
         dwarf::capacity::PauseState::Unknown => {
             // Fail closed (wave4-decomposition.md (c)3): an unreadable or corrupt pause
@@ -1435,7 +1430,10 @@ pub fn slots_keys(cfg: &Cfg) -> Kv {
     let run = io::run_dir();
     let cap_now = io::now();
     let capacity_paused = match dwarf::capacity::pause_state(&capacity_pause_file(&run), cap_now) {
-        dwarf::capacity::PauseState::Paused { .. } => "1",
+        dwarf::capacity::PauseState::Paused { until, .. } => {
+            push(&mut out, inputs::DUE, until.to_string());
+            "1"
+        }
         // Fail closed: never "0"/open on an unreadable file (wave4-decomposition.md (c)3).
         dwarf::capacity::PauseState::Unknown => "?",
         _ => "0",

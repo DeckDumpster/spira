@@ -277,6 +277,7 @@ fn recent_of<B: Backend>(store: &Store<B>, now: i64, ids: &[String]) -> Result<V
 struct Edges {
     applied: BTreeMap<(String, String, String), (u64, u64, i64)>,
     refused: BTreeMap<(String, String, String), (u64, u64, i64)>,
+    refused_falls: BTreeMap<(String, String, String), i64>,
 }
 
 impl Edges {
@@ -300,6 +301,16 @@ impl Edges {
             return;
         }
         if !m.applied {
+            if m.at >= now - HOUR_S {
+                let edge = (
+                    m.from_state.to_string(),
+                    m.event.to_string(),
+                    m.refusal.unwrap_or_default().to_string(),
+                );
+                let falls = m.at.div_euclid(60) * 60 + HOUR_S + 1;
+                let first = self.refused_falls.entry(edge).or_insert(falls);
+                *first = (*first).min(falls);
+            }
             tally(
                 &mut self.refused,
                 (m.from_state, m.event, m.refusal.unwrap_or_default()),
@@ -334,11 +345,14 @@ impl Edges {
                 ])
             })
             .collect();
+        let falls = self.refused_falls;
         out.extend(
             self.refused
                 .into_iter()
                 .map(|((from, event, refusal), (h, d, last))| {
+                    let falls_at = falls.get(&(from.clone(), event.clone(), refusal.clone()));
                     object(vec![
+                        ("falls_at", opt(falls_at)),
                         ("kind", text("refused")),
                         ("from_state", text(from)),
                         ("to_state", Value::Null),
@@ -369,6 +383,7 @@ fn ops_edges<B: Backend>(store: &Store<B>, now: i64) -> Result<Vec<Value>, Strin
         EdgeTally::Ready(c) => Ok(Edges {
             applied: c.applied,
             refused: c.refused,
+            refused_falls: c.refused_falls,
         }
         .rows()),
     }
@@ -1402,6 +1417,31 @@ mod tests {
             edge_keys(&whole),
             "a repeated step changes nothing"
         );
+    }
+
+    #[test_id(tna1adq)]
+    #[test]
+    fn a_refused_edge_says_when_its_hour_count_next_falls_and_an_old_one_says_nothing() {
+        let now = 1_000_020;
+        let log = [
+            refused("sp-a", "READY", "IllegalTransition", now - 2 * HOUR_S),
+            refused("sp-b", "WORKING", "IllegalTransition", now - 600),
+            refused("sp-c", "WORKING", "IllegalTransition", now - 60),
+        ];
+        let store = logged_store(&log);
+        store.fold_edges(now, 100_000).unwrap();
+        let rows = edge_rows(&store, now);
+        let falls = |from: &str| {
+            let row = rows.as_array().unwrap().iter();
+            row.filter(|r| r["from_state"] == from)
+                .map(|r| r["falls_at"].clone())
+                .next()
+                .unwrap()
+        };
+        let oldest = (now - 600) / 60 * 60;
+        assert_eq!(falls("WORKING"), json!((oldest + HOUR_S + 1).to_string()));
+        assert_eq!(falls("READY"), Value::Null);
+        assert_eq!(rows, reference_rows(&store, now));
     }
 
     #[test_id(tfqeoox)]

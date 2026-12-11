@@ -157,7 +157,7 @@ impl RunVolume {
 pub fn held_key(key: impl FnOnce(&mut cockpit_collect::probes::inputs::Inputs)) -> u64 {
     let mut inputs = cockpit_collect::probes::inputs::Inputs::bare();
     key(&mut inputs);
-    inputs.key(0).digest
+    inputs.key().digest
 }
 
 /// `read`, held process-wide under the `key` of the inputs it reads and anchored at `anchor`.

@@ -29,6 +29,8 @@ pub type Count = (u64, u64, i64);
 pub struct Counts {
     pub applied: BTreeMap<Edge, Count>,
     pub refused: BTreeMap<Edge, Count>,
+    /// When a refusal's hour count next falls, for each that counts one.
+    pub refused_falls: BTreeMap<Edge, i64>,
 }
 
 /// What the tally answers: the counts, or that it is still filling.
@@ -282,6 +284,11 @@ impl<B: Backend> Store<B> {
                 };
                 for ((refused, edge), (n, at)) in read_minute(&Object::decode(&version.value)?.data)
                 {
+                    if refused && minute * 60 >= now - HOUR_S {
+                        let falls = minute * 60 + HOUR_S + 1;
+                        let first = counts.refused_falls.entry(edge.clone()).or_insert(falls);
+                        *first = (*first).min(falls);
+                    }
                     let into = if refused {
                         &mut counts.refused
                     } else {

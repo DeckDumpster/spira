@@ -1,7 +1,7 @@
 TYPE=u64
 GROUP=runtime
-DOC=Seconds between the cockpit snapshot program's 5 s tier passes.
-SCHEMA=REQUIRED: Seconds between the cockpit snapshot program's 5 s tier passes: the pane's fast tier (probes now, slots, view); an answer showing a live dwarf stands this long. Read by the cockpit snapshot program; its default is the pin, which spira-config init writes on a fresh install and activation's config delta declares on an upgrade.
+DOC=Shortest gap, in seconds, between the cockpit snapshot program's 5 s tier passes.
+SCHEMA=REQUIRED: Shortest gap, in seconds, between the cockpit snapshot program's 5 s tier passes: the pane's fast tier (probes now, slots, view). Read by the cockpit snapshot program; its default is the pin, which spira-config init writes on a fresh install and activation's config delta declares on an upgrade.
 DEFAULT<<'SPIRA_CONF_DEFAULT_EOF'
     # The pin: spira-config init has no
     # answer to invent for a typed key, so a fresh install could not configure without it.

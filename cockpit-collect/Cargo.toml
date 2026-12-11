@@ -21,13 +21,14 @@ path = "tests/snapshot_topic.rs"
 required-features = ["integration"]
 
 [features]
-integration = ["ports/integration", "bead/integration", "dwarf/integration", "runtime/integration", "spira-config/integration", "spira-store/integration", "spira-otel/integration", "store-view/integration", "strand/integration", "testkit/integration", "tsd/integration", "system-paths/integration", "spira-test-id/integration", "reconciler-engine/integration", "spira-pub/integration", "cockpit-ops/integration", "lifecycle/integration"]
+integration = ["ports/integration", "bead/integration", "dwarf/integration", "runtime/integration", "spira-config/integration", "spira-store/integration", "spira-otel/integration", "store-view/integration", "strand/integration", "testkit/integration", "tsd/integration", "system-paths/integration", "spira-test-id/integration", "reconciler-engine/integration", "spira-pub/integration", "cockpit-ops/integration", "lifecycle/integration", "spira-desired-state/integration"]
 [dependencies]
 dwarf = { path = "../dwarf" }
 lifecycle = { path = "../lifecycle" }
 bead = { path = "../bead" }
 serde_json = { version = "1", features = ["preserve_order"] }
 spira-config = { path = "../spira-config" }
+spira-desired-state = { path = "../desired-state" }
 spira-store = { path = "../spira-store" }
 spira-otel = { path = "../spira-otel" }
 strand = { path = "../strand" }

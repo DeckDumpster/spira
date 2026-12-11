@@ -2,7 +2,7 @@
 //! backlog across every registered repository and the 24h landing funnel.
 
 use super::windowed::{self, Windowed};
-use super::{push, Cfg, Kv};
+use super::{inputs, push, Cfg, Kv};
 use crate::io;
 use crate::quoting::parse_iso8601;
 use serde_json::Value;
@@ -12,8 +12,11 @@ use std::sync::Mutex;
 
 pub fn unsent_keys(cfg: &Cfg) -> Kv {
     let mut out = Kv::new();
-    branch_backlog_section(&mut out, cfg);
-    landing_funnel_section(&mut out, &io::run_dir(), cfg);
+    let backlog = branch_backlog_section(&mut out, cfg);
+    let funnel = landing_funnel_section(&mut out, &io::run_dir(), cfg);
+    if let Some(at) = backlog.into_iter().chain(funnel).min() {
+        push(&mut out, inputs::DUE, at.to_string());
+    }
     out
 }
 
@@ -23,7 +26,8 @@ pub fn unsent_keys(cfg: &Cfg) -> Kv {
 // batched-too-long/closed-stranded — and the oldest unsent branch's age.
 // ---------------------------------------------------------------------------------------
 
-fn branch_backlog_section(out: &mut Kv, cfg: &Cfg) {
+/// Answers when a delivering bead next turns stranded or delivering too long.
+fn branch_backlog_section(out: &mut Kv, cfg: &Cfg) -> Option<i64> {
     let now = io::now();
 
     let mut fail = false;
@@ -132,6 +136,7 @@ fn branch_backlog_section(out: &mut Kv, cfg: &Cfg) {
         push(out, "SP_UNSENT", t.n.to_string());
         push_oldest(out, &t);
     }
+    t.due
 }
 
 fn push_oldest(out: &mut Kv, t: &Tally) {
@@ -191,9 +196,16 @@ struct Tally {
     closed_stranded_names: Vec<String>,
     closed_stranded_oldest: Option<i64>,
     awaiting_round: usize,
+    due: Option<i64>,
 }
 
 impl Tally {
+    fn turns_at(&mut self, at: i64, now: i64) {
+        if at > now {
+            self.due = Some(self.due.map_or(at, |d| d.min(at)));
+        }
+    }
+
     /// Classifies one repo's `<branch> <committer-epoch>` lines. `status_of` is the bead's
     /// state by id; `on_base` is whether a branch's tip is already on the land ref.
     fn tally(
@@ -282,6 +294,9 @@ impl Tally {
                         let in_batch = forge_batch
                             .is_some_and(|b| b.as_ref().is_some_and(|b| b.members.contains(id)))
                             || round_members.contains(id);
+                        if let (false, Some(ep)) = (in_batch, row.updated_at) {
+                            self.turns_at(ep + grace, now);
+                        }
                         if let (false, Some(since)) = (in_batch, stranded_since) {
                             self.batched_stranded += 1;
                             self.batched_stranded_names.push(id.to_string());
@@ -289,6 +304,9 @@ impl Tally {
                         }
                     }
                     if let Some(ep) = row.updated_at {
+                        if ep > 0 {
+                            self.turns_at(ep + batch_wait + 1, now);
+                        }
                         if ep > 0 && (now - ep) > batch_wait {
                             self.batched_too_long += 1;
                             self.batched_too_long_names.push(id.to_string());
@@ -498,7 +516,8 @@ fn push_funnel_unknown(out: &mut Kv) {
     }
 }
 
-fn landing_funnel_section(out: &mut Kv, run: &Path, cfg: &Cfg) {
+/// Answers when a bead awaiting certification next turns stranded.
+fn landing_funnel_section(out: &mut Kv, run: &Path, cfg: &Cfg) -> Option<i64> {
     let scope = &cfg.scope_label;
     let label = if scope.is_empty() {
         "plan".to_string()
@@ -511,11 +530,11 @@ fn landing_funnel_section(out: &mut Kv, run: &Path, cfg: &Cfg) {
     let raw = io::history_beads(&label, io::DAY_WINDOW_SECS);
     let Some(raw) = raw.filter(|s| !s.trim().is_empty()) else {
         push_funnel_unknown(out);
-        return;
+        return None;
     };
     let Some(rows) = io::json_rows(Some(raw)) else {
         push_funnel_unknown(out);
-        return;
+        return None;
     };
     let logged: Vec<String> = rows
         .iter()
@@ -525,7 +544,7 @@ fn landing_funnel_section(out: &mut Kv, run: &Path, cfg: &Cfg) {
         .collect();
     let Some(lc_index) = super::lc::state_index_of(&logged) else {
         push_funnel_unknown(out);
-        return;
+        return None;
     };
     let now = io::now();
     let cut = now - 24 * 3600;
@@ -572,7 +591,7 @@ fn landing_funnel_section(out: &mut Kv, run: &Path, cfg: &Cfg) {
     }
     if closed_pairs.is_empty() {
         out.extend(held_funnel(run, Vec::new(), cut, now, &Landing::default()));
-        return;
+        return None;
     }
 
     let repos: HashSet<&str> = closed_pairs.iter().map(|r| r.repo.as_str()).collect();
@@ -595,7 +614,7 @@ fn landing_funnel_section(out: &mut Kv, run: &Path, cfg: &Cfg) {
     }
     if subjects.is_empty() && branches.is_empty() {
         push_funnel_unknown(out);
-        return;
+        return None;
     }
     let subject_lines: Vec<&str> = subjects.iter().flat_map(|s| s.lines()).collect();
     let branch_lines: Vec<&str> = branches.iter().flat_map(|s| s.lines()).collect();
@@ -618,6 +637,13 @@ fn landing_funnel_section(out: &mut Kv, run: &Path, cfg: &Cfg) {
         },
         &|id| gate_queued(run, id),
     );
+    let due = closed_pairs
+        .iter()
+        .zip(&f.classes)
+        .filter(|(r, class)| **class == Class::Awaiting && !gate_queued(run, &r.id))
+        .filter_map(|(r, _)| stranded_at(&r.closed_at, cfg.cert_window_mins))
+        .filter(|at| *at > now)
+        .min();
     let members = closed_pairs
         .iter()
         .zip(&f.classes)
@@ -633,6 +659,12 @@ fn landing_funnel_section(out: &mut Kv, run: &Path, cfg: &Cfg) {
         })
         .collect();
     out.extend(held_funnel(run, members, cut, now, &f));
+    due
+}
+
+/// The first second [`classify_landing`] reads a bead finished at `closed_at` as past the window.
+fn stranded_at(closed_at: &str, cert_win_mins: i64) -> Option<i64> {
+    parse_iso8601(closed_at).map(|t| t + (cert_win_mins + 1) * 60)
 }
 
 /// One finished bead in the funnel's window, as the pass classified it.
@@ -1320,6 +1352,41 @@ mod tests {
     }
 
     // covers: UC-cockpit-observability-10
+    #[test_id(tpg4kt2)]
+    #[test]
+    fn a_waiting_bead_names_the_second_it_is_first_read_as_stranded() {
+        let closed = "2026-01-01T00:00:00Z";
+        let at = stranded_at(closed, 90).unwrap();
+        let row = row("SUBMITTED");
+        let read = |now: i64| {
+            classify_landing(
+                &[("sp-w", "spira", closed)],
+                &[],
+                &["spira/sp-w"],
+                &|_| Some(&row),
+                now,
+                90,
+                &|_, _| false,
+                &|_| false,
+            )
+            .classes[0]
+        };
+        assert_eq!((read(at - 1), read(at)), (Class::Awaiting, Class::Stranded));
+    }
+
+    #[test_id(tdjod75)]
+    #[test]
+    fn a_delivering_bead_names_the_next_second_it_turns_stranded_or_delivering_too_long() {
+        let line = "spira/sp-bat 1";
+        let entered = 100_000 - 10;
+        let t = tally_of(line, &[("sp-bat", entered)], None, 600);
+        assert_eq!(t.due, Some(entered + TEST_GRACE));
+        let t = tally_of(line, &[("sp-bat", 100_000 - TEST_GRACE - 1)], None, 600);
+        assert_eq!(t.due, Some(100_000 - TEST_GRACE - 1 + 600 + 1));
+        let t = tally_of(line, &[("sp-bat", 1)], None, 600);
+        assert_eq!(t.due, None, "both have already turned");
+    }
+
     #[test_id(tvvp9ca)]
     #[test]
     fn an_unlanded_branch_is_stranded_only_past_the_certification_window_and_with_no_gate_job() {

@@ -56,7 +56,7 @@ pub enum Gone {
 }
 
 /// Keeps the last good answer of a lifecycle read across probe processes. A failed read serves
-/// it, marked stale with its age, until `FAIL_LIMIT` consecutive failures or `FAIL_WINDOW_SECS`
+/// it, marked stale with the time it was taken, until `FAIL_LIMIT` consecutive failures or `FAIL_WINDOW_SECS`
 /// since the first one — only then is it CANNOT TELL. A store that is not running is served
 /// for as long as it stays so, and marked `.not-running` beside `.stale`.
 fn last_good(
@@ -105,7 +105,7 @@ fn last_good(
         .and_then(|m| m.modified().ok())
         .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
         .map_or(now, |d| d.as_secs() as i64);
-    let _ = write_if_changed(&stale, (now - taken).max(0).to_string(), Unchanged::Touch);
+    let _ = write_if_changed(&stale, taken.to_string(), Unchanged::Leave);
     Some(raw)
 }
 
@@ -640,19 +640,39 @@ mod tests {
         assert_eq!(last_good(&d, "k", 140, || Err(Gone::Failed)), None);
     }
 
-    #[test_id(tibsty5)]
+    #[test_id(t6tunnz)]
     #[test]
-    fn a_failure_with_nothing_remembered_is_cannot_tell_and_a_stale_serve_leaves_its_age() {
+    fn a_failure_with_nothing_remembered_is_cannot_tell_and_a_stale_serve_marks_when_its_copy_was_taken(
+    ) {
         let t = testkit::TempDir::new("lc-age");
         let d = t.join("snap");
         assert_eq!(last_good(&d, "k", 100, || Err(Gone::Failed)), None);
         last_good(&d, "j", 100, || Ok("[]".into()));
-        last_good(&d, "j", 105, || Err(Gone::Failed));
-        assert!(std::fs::read_to_string(d.join("j.stale"))
+        let taken = std::time::UNIX_EPOCH + Duration::from_secs(60);
+        std::fs::File::options()
+            .write(true)
+            .open(d.join("j.json"))
             .unwrap()
-            .parse::<i64>()
-            .is_ok());
-        last_good(&d, "j", 106, || Ok("[]".into()));
+            .set_modified(taken)
+            .unwrap();
+        last_good(&d, "j", 105, || Err(Gone::Failed));
+        let marker = d.join("j.stale");
+        assert_eq!(std::fs::read_to_string(&marker).unwrap(), "60");
+        let long_ago = std::time::UNIX_EPOCH + Duration::from_secs(1_000);
+        std::fs::File::options()
+            .write(true)
+            .open(&marker)
+            .unwrap()
+            .set_modified(long_ago)
+            .unwrap();
+        last_good(&d, "j", 110, || Err(Gone::Failed));
+        assert_eq!(std::fs::read_to_string(&marker).unwrap(), "60");
+        assert_eq!(
+            std::fs::metadata(&marker).unwrap().modified().unwrap(),
+            long_ago,
+            "a second failed read rewrote the marker"
+        );
+        last_good(&d, "j", 111, || Ok("[]".into()));
         assert!(!d.join("j.stale").exists(), "a live read clears the marker");
     }
 

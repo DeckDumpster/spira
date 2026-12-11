@@ -353,8 +353,8 @@ fn input_stamp(
     for base in spira_config::build_dir::configured_bases() {
         i.tree(&base, 2);
     }
-    i.units(60);
-    (i.key(0).digest, holders)
+    i.units();
+    (i.key().digest, holders)
 }
 
 fn gather(e: &Env, pinned: &BTreeMap<String, String>) -> Result<Gathered, String> {

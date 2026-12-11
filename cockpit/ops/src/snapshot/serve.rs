@@ -1,8 +1,8 @@
 //! `cockpit-snapshot`: the long-running program that publishes the cockpit's snapshot. Three
 //! tiers, each its own thread and cadence, read their probes and publish what changed: the merged
 //! `Kv` retained on `cockpit/snapshot`, the ops document, and the `slots` rows. A tier runs when
-//! a store prefix, topic, file or unit end it reads moves, when an answer it holds stops
-//! standing, and at the latest once per cadence.
+//! a store prefix, topic, file or unit end it reads moves, or when a time its own answer names
+//! arrives, and no sooner than a cadence after its last run.
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -16,8 +16,8 @@ use cockpit_collect::tiers::Outlet;
 use serde_json::Value;
 
 use super::{
-    carry_fragments, digest, live_hold, merged, no_later_than, read_again_in_ms, registry_name,
-    render, view, Carry, Fragment, FragmentState, WRITE_KEY,
+    carry_fragments, digest, merged, no_later_than, read_again_in_ms, registry_name, render, view,
+    Carry, Fragment, FragmentState, WRITE_KEY,
 };
 
 /// One cadence group: the probes it reads, the config key of its cadence, and what wakes it.
@@ -120,7 +120,7 @@ pub struct Env<'a> {
     /// Whether this instance is the one `SPIRA_RUNTIME_COCKPIT_TIER_WRITE` names.
     pub supervised: bool,
     pub probe: fn(&str) -> Option<Kv>,
-    pub key_of: fn(&str, i64) -> Option<Key>,
+    pub key_of: fn(&str) -> Option<Key>,
     pub send: &'a Outlet<'a>,
     /// Where the program says why it published nothing.
     pub log: &'a dyn Fn(&str),
@@ -134,7 +134,7 @@ pub struct Outcome {
     pub refused: Option<String>,
     /// Why a publish did not complete; the next pass publishes again.
     pub failed: Option<String>,
-    /// Ms until an answer held stops standing.
+    /// Ms until the earliest time an answer names; none when it names none.
     pub read_again_ms: Option<u64>,
 }
 
@@ -154,7 +154,7 @@ impl Tier {
 
     /// Reads the group's probes, and publishes the merged `Kv` when it differs from the last one
     /// published. A pass that read the same values publishes nothing.
-    pub fn pass(&mut self, env: &Env, cadence_secs: i64) -> Outcome {
+    pub fn pass(&mut self, env: &Env) -> Outcome {
         let spec = self.spec;
         view::set_context(env.edges, env.supervised);
         let probes: Vec<(String, Duration)> = spec
@@ -162,14 +162,7 @@ impl Tier {
             .iter()
             .map(|(n, ms)| (registry_name(n).to_string(), Duration::from_millis(*ms)))
             .collect();
-        let hold = live_hold(cadence_secs);
-        let key_of = env.key_of;
-        let got = cockpit_collect::tiers::observe_gated(
-            &probes,
-            env.probe,
-            &|name| key_of(name, hold),
-            hold,
-        );
+        let got = cockpit_collect::tiers::observe_gated(&probes, env.probe, &env.key_of);
         let fragments: BTreeMap<String, Fragment> = spec
             .probes
             .iter()
@@ -199,7 +192,7 @@ impl Tier {
         }
         let run_dir_set = !env.run_dir.as_os_str().is_empty();
         let unpublished = run_dir_set && !cockpit_collect::tiers::published(env.run_dir, spec.name);
-        out.read_again_ms = read_again_in_ms(&fragments, cockpit_collect::io::now(), hold);
+        out.read_again_ms = read_again_in_ms(&fragments, cockpit_collect::io::now());
         out.read_again_ms = every_pass(env, &fragments, out.read_again_ms);
 
         let carried = carry_fragments(&self.carry, &fragments);
@@ -378,23 +371,51 @@ impl Wakes {
         self.wake(|_| true);
     }
 
-    /// Returns when tier `i` was woken, or at `deadline`; whether it was woken.
-    fn wait(&self, i: usize, deadline: Instant) -> bool {
+    /// Returns when tier `i` was woken or `deadline` came, neither before `earliest`; a wake that
+    /// comes sooner is held until then. No `deadline` waits for a wake alone.
+    fn wait_from(&self, i: usize, earliest: Instant, deadline: Option<Instant>) -> bool {
         let mut p = self.pending.lock().unwrap_or_else(|e| e.into_inner());
         loop {
-            if std::mem::take(&mut p[i]) {
-                return true;
-            }
             let now = Instant::now();
-            if now >= deadline {
-                return false;
+            match after(now, earliest, deadline, p[i]) {
+                Step::Woken => {
+                    p[i] = false;
+                    return true;
+                }
+                Step::Elapsed => return false,
+                Step::Until(Some(t)) => {
+                    p = self
+                        .moved
+                        .wait_timeout(p, t.saturating_duration_since(now))
+                        .unwrap_or_else(|e| e.into_inner())
+                        .0;
+                }
+                Step::Until(None) => p = self.moved.wait(p).unwrap_or_else(|e| e.into_inner()),
             }
-            p = self
-                .moved
-                .wait_timeout(p, deadline - now)
-                .unwrap_or_else(|e| e.into_inner())
-                .0;
         }
+    }
+}
+
+/// What a tier's wait does next.
+#[derive(Debug, PartialEq, Eq)]
+enum Step {
+    Woken,
+    Elapsed,
+    Until(Option<Instant>),
+}
+
+/// The next step of a wait at `now` for a tier that is `pending` a wake: nothing ends before
+/// `earliest`, and with no `deadline` only a wake does.
+fn after(now: Instant, earliest: Instant, deadline: Option<Instant>, pending: bool) -> Step {
+    let deadline = deadline.map(|d| d.max(earliest));
+    if now >= earliest && pending {
+        Step::Woken
+    } else if deadline.is_some_and(|d| now >= d) {
+        Step::Elapsed
+    } else if now < earliest {
+        Step::Until(Some(earliest))
+    } else {
+        Step::Until(deadline)
     }
 }
 
@@ -455,16 +476,27 @@ fn stamp(paths: &[PathBuf]) -> u64 {
     h.finish()
 }
 
+/// What the dwarves' traces and leases hold, for a tier that shows a live dwarf: they are named
+/// by the dwarf, so no list of paths can say them.
+fn dwarf_stamp(run_dir: &Path, spec: &TierSpec) -> u64 {
+    if spec.probes.iter().any(|(n, _)| registry_name(n) == "now") {
+        inputs::dwarf_writes(run_dir, true)
+    } else {
+        0
+    }
+}
+
 /// How long the files wait goes between looks at the stamp of the files the tiers' keys stat.
 const FILE_LOOK: Duration = Duration::from_secs(1);
 
 fn watch_files(run_dir: PathBuf, wakes: Arc<Wakes>, stop: Arc<AtomicBool>) {
     let per_tier: Vec<Vec<PathBuf>> = TIERS.iter().map(|t| tier_files(t, &run_dir)).collect();
-    let mut last: Vec<u64> = per_tier.iter().map(|p| stamp(p)).collect();
+    let stamp_of = |i: usize| stamp(&per_tier[i]) ^ dwarf_stamp(&run_dir, TIERS[i]);
+    let mut last: Vec<u64> = (0..TIERS.len()).map(stamp_of).collect();
     while !stop.load(Ordering::Relaxed) {
         std::thread::sleep(FILE_LOOK);
-        for (i, files) in per_tier.iter().enumerate() {
-            let now = stamp(files);
+        for i in 0..TIERS.len() {
+            let now = stamp_of(i);
             if now != last[i] {
                 last[i] = now;
                 let name = TIERS[i].name;
@@ -670,13 +702,17 @@ fn write_pulse(
     run_dir: &Path,
     spec: &TierSpec,
     started_s: i64,
-    wait_ms: u64,
+    wait_ms: Option<u64>,
 ) -> Result<(), String> {
     if spec.name != FAST.name {
         return Ok(());
     }
     let fired = started_s.max(0) as u64 * 1000;
-    spira_config::scheduler_link::record_cockpit_writer(run_dir, fired, fired + wait_ms)
+    spira_config::scheduler_link::record_cockpit_writer(
+        run_dir,
+        fired,
+        wait_ms.map(|ms| fired + ms),
+    )
 }
 
 fn tier_loop(
@@ -706,18 +742,21 @@ fn tier_loop(
             send: &send,
             log: &|line| eprintln!("{line}"),
         };
+        let began = Instant::now();
         let out =
             spira_store::lc_call::as_task(spira_config::scheduler_link::COCKPIT_WRITER, || {
-                tier.pass(&env, cadence)
+                tier.pass(&env)
             });
-        let wait_ms = out
-            .read_again_ms
-            .map_or(cadence as u64 * 1000, |ms| ms.min(cadence as u64 * 1000));
-        let due = Instant::now() + Duration::from_millis(wait_ms);
+        let wait_ms = if out.failed.is_some() {
+            Some(cadence as u64 * 1000)
+        } else {
+            out.read_again_ms
+        };
+        let deadline = wait_ms.map(|ms| Instant::now() + Duration::from_millis(ms));
         if let Err(why) = write_pulse(run_dir, spec, started, wait_ms) {
             eprintln!("cockpit-snapshot: the pulse was not written: {why}");
         }
-        wakes.wait(i, due);
+        wakes.wait_from(i, began + Duration::from_secs(cadence as u64), deadline);
     }
 }
 
@@ -730,7 +769,7 @@ mod tests {
         TIERS
             .iter()
             .enumerate()
-            .filter(|(i, _)| wakes.wait(*i, Instant::now()))
+            .filter(|(i, _)| wakes.wait_from(*i, Instant::now(), Some(Instant::now())))
             .map(|(_, t)| t.name)
             .collect()
     }
@@ -740,6 +779,172 @@ mod tests {
             through: 1,
             keys: keys.iter().map(|k| k.to_string()).collect(),
         }
+    }
+
+    static READS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    static MOVED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    const PARK_DUE: i64 = 2_000_003_700;
+
+    const QUIET: TierSpec = TierSpec {
+        name: "idle-test",
+        probes: &[("cockpit.idle_live", 1_000), ("cockpit.idle_park", 1_000)],
+        cadence_key: "SPIRA_RUNTIME_COCKPIT_TIER_5S_SECS",
+        store: &[],
+        topics: &[],
+        needs_view_dir: false,
+    };
+
+    fn read(name: &str) -> Option<Kv> {
+        READS.fetch_add(1, Ordering::SeqCst);
+        Some(match name {
+            "idle_live" => vec![("SP_DWARF_N".into(), "1".into())],
+            _ => vec![(inputs::DUE.into(), PARK_DUE.to_string())],
+        })
+    }
+
+    fn moved_key(_: &str) -> Option<Key> {
+        let mut i = inputs::Inputs::bare();
+        i.value(MOVED.load(Ordering::SeqCst));
+        Some(i.key())
+    }
+
+    fn pass_at(tier: &mut Tier, run: &Path, now: u64) -> (usize, Outcome) {
+        let edges = view::Edges {
+            run_dir: run.to_path_buf(),
+            broker: None,
+            lc_socket: PathBuf::new(),
+            units: None,
+            vm_pool: None,
+        };
+        let send = |_: &str, _: &Value| Ok(());
+        let env = Env {
+            run_dir: run,
+            view_dir: Path::new(""),
+            edges: &edges,
+            supervised: true,
+            probe: read,
+            key_of: moved_key,
+            send: &send,
+            log: &|_| {},
+        };
+        let before = READS.load(Ordering::SeqCst);
+        let out = spira_config::vtime::with_now_for_test(now, || tier.pass(&env));
+        (READS.load(Ordering::SeqCst) - before, out)
+    }
+
+    #[test_id(t4c1kdg)]
+    #[test]
+    fn a_tier_with_a_dwarf_live_and_no_input_moving_reads_nothing_for_an_hour_but_a_time_its_value_names(
+    ) {
+        let run = testkit::TempDir::new("snapshot-idle-hour");
+        let mut tier = Tier::new(&QUIET);
+        let t0: u64 = 2_000_000_000;
+        let (first, out) = pass_at(&mut tier, run.path(), t0);
+        assert_eq!(first, 2, "each probe is read once to begin with");
+        assert_eq!(out.read_again_ms, Some((PARK_DUE as u64 - t0) * 1000));
+        for step in 1..=60 {
+            let (reads, _) = pass_at(&mut tier, run.path(), t0 + step * 60);
+            assert_eq!(
+                reads, 0,
+                "{step} minutes in, nothing moved and no time arrived"
+            );
+        }
+        let (at_due, _) = pass_at(&mut tier, run.path(), PARK_DUE as u64);
+        assert_eq!(
+            at_due, 1,
+            "the park's deadline reads the fragment that named it, and not the other"
+        );
+        MOVED.fetch_add(1, Ordering::SeqCst);
+        let (moved, _) = pass_at(&mut tier, run.path(), PARK_DUE as u64 + 1);
+        assert_eq!(moved, 2, "an input that moves reads both again");
+    }
+
+    #[test_id(t72snmm)]
+    #[test]
+    fn a_tier_whose_values_name_no_time_has_no_deadline() {
+        static NAMES_NONE: TierSpec = TierSpec {
+            probes: &[("cockpit.idle_live", 1_000)],
+            ..QUIET
+        };
+        let run = testkit::TempDir::new("snapshot-no-deadline");
+        let mut tier = Tier::new(&NAMES_NONE);
+        let (_, out) = pass_at(&mut tier, run.path(), 2_000_000_000);
+        assert_eq!(out.read_again_ms, None, "a live dwarf names no time");
+    }
+
+    #[test_id(tlscoxe)]
+    #[test]
+    fn a_dwarf_trace_appended_to_wakes_the_fast_tier_and_the_clock_alone_does_not() {
+        let run = testkit::TempDir::new("snapshot-trace");
+        let trace = run.path().join("sweep-live.log");
+        std::fs::write(&trace, "one\n").unwrap();
+        let first = dwarf_stamp(run.path(), &FAST);
+        assert_eq!(
+            spira_config::vtime::with_now_for_test(2_000_007_200, || dwarf_stamp(
+                run.path(),
+                &FAST
+            )),
+            first,
+            "two hours on with no write"
+        );
+        std::fs::write(&trace, "one\ntwo\n").unwrap();
+        assert_ne!(dwarf_stamp(run.path(), &FAST), first);
+        assert_eq!(
+            dwarf_stamp(run.path(), &MINUTE),
+            0,
+            "a tier that shows no dwarf is not woken by one"
+        );
+    }
+
+    #[test_id(tw5mlay)]
+    #[test]
+    fn a_wake_inside_the_gap_is_held_to_its_end_and_a_deadline_inside_it_is_lifted_to_it() {
+        let t0 = Instant::now();
+        let at = |s: u64| t0 + Duration::from_secs(s);
+        assert_eq!(after(at(1), at(5), None, true), Step::Until(Some(at(5))));
+        assert_eq!(after(at(5), at(5), None, true), Step::Woken);
+        assert_eq!(
+            after(at(2), at(5), Some(at(3)), false),
+            Step::Until(Some(at(5)))
+        );
+        assert_eq!(after(at(5), at(5), Some(at(3)), false), Step::Elapsed);
+        assert_eq!(after(at(9), at(5), None, false), Step::Until(None));
+        assert_eq!(
+            after(at(9), at(5), Some(at(20)), false),
+            Step::Until(Some(at(20)))
+        );
+    }
+
+    #[test_id(tfe83ir)]
+    #[test]
+    fn the_scheduler_marking_a_value_it_took_is_a_file_the_fast_tier_watches_and_the_others_do_not()
+    {
+        let run = testkit::TempDir::new("snapshot-repin-mark");
+        let mark = run.path().join(inputs::REPINNED_FILE);
+        let watched = |spec: &TierSpec| tier_files(spec, run.path()).contains(&mark);
+        assert!(watched(&FAST));
+        assert!(!watched(&SLOW));
+        let before = stamp(std::slice::from_ref(&mark));
+        std::fs::write(&mark, "re-pinned K 1 -> 2\n").unwrap();
+        assert_ne!(stamp(&[mark]), before);
+    }
+
+    #[test_id(t8z8g0m)]
+    #[test]
+    fn a_wait_with_no_deadline_ends_on_a_wake_alone_pending_or_sent_later() {
+        let wakes = Arc::new(Wakes::default());
+        wakes.wake(|t| t.name == "5s");
+        assert!(
+            wakes.wait_from(0, Instant::now(), None),
+            "a pending wake ends a wait with no deadline"
+        );
+        let waker = wakes.clone();
+        let sent = std::thread::spawn(move || waker.wake(|t| t.name == "5s"));
+        assert!(
+            wakes.wait_from(0, Instant::now(), None),
+            "no deadline ends only on a wake"
+        );
+        sent.join().unwrap();
     }
 
     #[test_id(tao73k2)]
@@ -782,9 +987,9 @@ mod tests {
     #[test]
     fn only_the_fast_tier_writes_the_pulse_and_it_owes_its_next_run_one_wait_on() {
         let run = testkit::TempDir::new("snapshot-pulse");
-        write_pulse(run.path(), &SLOW, 1_900_000_000, 15_000).unwrap();
+        write_pulse(run.path(), &SLOW, 1_900_000_000, Some(15_000)).unwrap();
         assert!(spira_config::scheduler_link::cockpit_writer_reply(run.path()).is_err());
-        write_pulse(run.path(), &FAST, 1_900_000_000, 15_000).unwrap();
+        write_pulse(run.path(), &FAST, 1_900_000_000, Some(15_000)).unwrap();
         let reply = spira_config::scheduler_link::cockpit_writer_reply(run.path()).unwrap();
         assert_eq!(
             spira_config::scheduler_link::cockpit_writer_overdue(Some(&reply), 1_900_000_020),
