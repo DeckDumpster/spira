@@ -32,6 +32,16 @@ fn names_word(text: &str, id: &str) -> bool {
         .any(|w| w == id)
 }
 
+/// The kinds a mender may record while it still works, as the rune and the refusals name them.
+pub const PROVISIONAL_KINDS: &str = "environment | flaky | return | unsure";
+
+impl Kind {
+    /// A mend is its commit and `unreached` is the round's rerun, so only the other four are leanings.
+    pub fn provisional(self) -> bool {
+        !matches!(self, Kind::Mended | Kind::Unreached)
+    }
+}
+
 /// `path.ext:LINE` — the shape a returned member's builder can act on without starting blind.
 pub fn cites_file_line(text: &str) -> bool {
     text.split_whitespace().any(|tok| {
@@ -102,6 +112,20 @@ pub fn terminal_event(kind: Kind, diagnosis: &str, members: &[&str]) -> Value {
         Kind::Unreached => json!({"Unreached": {"at": 0}}),
         Kind::Return => json!({"Return": {"at": 0, "diagnosis": diagnosis, "members": members}}),
     }
+}
+
+/// The event recording a leaning the failure settles at if the deadline comes first.
+pub fn provisional_event(kind: Kind, diagnosis: &str, members: &[&str]) -> Value {
+    let verdict = match kind {
+        Kind::Mended | Kind::Unreached => {
+            unreachable!("a mend and an unreached are not provisional verdicts")
+        }
+        Kind::Environment => json!("Environment"),
+        Kind::Flaky => json!("Flaky"),
+        Kind::Unsure => json!("Unsure"),
+        Kind::Return => json!({"Return": {"members": members}}),
+    };
+    json!({"Provisional": {"verdict": verdict, "diagnosis": diagnosis}})
 }
 
 #[cfg(test)]
