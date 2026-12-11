@@ -318,7 +318,7 @@ pub fn unit_file_text(content: &str) -> String {
 }
 
 fn ran(label: &str, bin: &str, args: &[&str]) -> Result<String, String> {
-    run_command(label, bin, args, &mut std::process::Command::new(bin).args(args))
+    run_command(label, bin, args, std::process::Command::new(bin).args(args))
 }
 
 const DOCKER_CLIENT_ENV: [&str; 6] = [
