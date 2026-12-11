@@ -2,7 +2,7 @@
 
 **Trigger:** Cadence `SPIRA_RUNTIME_SWEEP_SECS`; early wake on `planning/`, `lifecycle/` and the wiki's design directories
 
-**Reads:** Open asks, the states of the items they name, and the status of the design pages (`design-asks.observe` of `worker-host`)
+**Reads:** Open asks, the states of the items they name (which also looks at `locks/lifecycle/`, a WORKING item's lease, without waking on it), and the status of the design pages (`design-asks.observe` of `worker-host`)
 
 **Writes or publishes:** Condition on `watch/asks/<ask>-<hash>`; closes nothing
 
