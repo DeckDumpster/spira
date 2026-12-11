@@ -87,6 +87,11 @@ impl<B: Backend> Store<B> {
             req,
             |r, j, head| {
                 let before = r.clone();
+                r.claimable_since = match (j.claimable, &before.claimable_since) {
+                    (false, _) => None,
+                    (true, _) if before.claimable => before.claimable_since.clone(),
+                    (true, _) => Some(pass.judged_at.clone()),
+                };
                 r.claimable = j.claimable;
                 r.blocked_by = j.blocked_by.clone();
                 r.verdict = j.verdict.clone();

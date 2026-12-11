@@ -18,7 +18,7 @@ use serde::{Deserialize, Serialize};
 use nonwork_pure::{is_open, status_args, status_of, Kind, Which};
 use serde_json::Value;
 
-use crate::sentinel_call::plan::TaskLimit;
+use crate::sentinel_call::plan::{Rank, TaskLimit};
 pub use hold::{hold_review_of, review};
 
 pub const NAME: &str = "bead-sweep";
@@ -83,6 +83,12 @@ pub struct Row {
     /// When the manual hold the bead is under now was applied.
     #[serde(default)]
     pub held_at: Option<f64>,
+    /// When the last hold on the row was lifted.
+    #[serde(default)]
+    pub unheld_at: Option<f64>,
+    /// When the readiness judgement last turned the row claimable, which a landed blocker does.
+    #[serde(default)]
+    pub claimable_at: Option<f64>,
     /// The claim rule's verdict on this row, as the `list` read computed it.
     pub claim: Option<String>,
     /// The `list` row's `claim` is null: the record's claim inputs were never written.
@@ -410,7 +416,7 @@ pub fn suspects(
             ))
         } else if explained {
             None
-        } else if let Some((tail, line)) = pool_wait(p, snap, &content, r, age, room, now) {
+        } else if let Some((tail, line)) = pool_wait(p, snap, &content, r, room, now) {
             key_tail = Some(tail);
             Some(line)
         } else if st == "REWORK" && age > p.rework_min as i64 {
@@ -545,7 +551,6 @@ fn pool_wait(
     snap: &Snapshot,
     content: &BTreeMap<&str, &Bead>,
     r: &Row,
-    age: i64,
     room: Option<&Room>,
     now: f64,
 ) -> Option<(String, String)> {
@@ -562,7 +567,12 @@ fn pool_wait(
         && (r.express
             || r.state == "REWORK"
             || content.get(r.id.as_str()).is_some_and(|b| b.priority == 0));
-    if !(full && eligible && age > p.rework_min as i64 && r.claim.as_deref() == Some("claimable")) {
+    if !(full && eligible && r.claim.as_deref() == Some("claimable")) {
+        return None;
+    }
+    let claimable = claimable_since(r, now);
+    let age = ((now - claimable) / 60.0).trunc() as i64;
+    if age <= p.rework_min as i64 || holders_outrank(snap, content, r, room, claimable) {
         return None;
     }
     let head = format!("{}{express} WAITING", priority(&r.id));
@@ -594,6 +604,57 @@ fn pool_wait(
             holders.join(", ")
         ),
     ))
+}
+
+/// When the row became claimable: the latest of its state entry, its readiness turning claimable (its last blocker landing) and its last hold's lifting.
+fn claimable_since(r: &Row, now: f64) -> f64 {
+    r.since
+        .into_iter()
+        .chain(r.unheld_at)
+        .chain(r.claimable_at)
+        .fold(r.since.unwrap_or(now), f64::max)
+}
+
+/// Every holder of the full pool is known, and each either took its slot before the item became claimable or ranks at or above it. Any holder the sweep cannot read, or a holder count the scheduler did not name in full, is not this.
+fn holders_outrank(
+    snap: &Snapshot,
+    content: &BTreeMap<&str, &Bead>,
+    r: &Row,
+    room: Option<&Room>,
+    claimable: f64,
+) -> bool {
+    let Some(limit) = room.and_then(|x| x.limit.as_ref()) else {
+        return false;
+    };
+    if limit.holders.is_empty() || (limit.holders.len() as i64) < limit.held {
+        return false;
+    }
+    let Some(item) = content.get(r.id.as_str()) else {
+        return false;
+    };
+    let item = Rank {
+        express: r.express,
+        rework: r.state == "REWORK",
+        priority: item.priority,
+    };
+    limit.holders.iter().all(|h| {
+        let (Some(row), Some(bead)) = (
+            snap.rows.iter().find(|x| x.id == *h && x.state == "WORKING"),
+            content.get(h.as_str()),
+        ) else {
+            return false;
+        };
+        let Some(took) = row.since else {
+            return false;
+        };
+        took <= claimable
+            || Rank {
+                express: row.express,
+                rework: false,
+                priority: bead.priority,
+            }
+            .at_least(item)
+    })
 }
 
 /// The row for a REWORK bead past the threshold, or none while the claim rule or a full scheduler explains the wait.
@@ -808,6 +869,11 @@ fn sweep_row(r: &Value) -> Option<Row> {
         },
         hold_review: None,
         held_at: None,
+        unheld_at: Some(as_num(&r["unheld_at"])).filter(|n| *n != 0.0),
+        claimable_at: r["claimable_since"]
+            .as_str()
+            .and_then(crate::sentinel_wire::parse_iso_utc)
+            .map(|t| t as f64),
         claim: r["claim_view"]["verdict"].as_str().map(str::to_string),
         claim_unset: r["claim"].is_null(),
         claim_why: claim_why(&r["claim_view"]),
