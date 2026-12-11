@@ -2691,8 +2691,8 @@ fn unread_wait(w: &World, c: &Ctx, b: &Batch, out: &str, bo: &str) -> Option<i32
 }
 
 /// The judgement's lifecycle row is terminal. An unreadable row is not: the batch stays held.
-fn judgement_ended(w: &World, id: &str) -> bool {
-    w.lc.bead_row(id)
+pub fn judgement_ended(lc: &dyn crate::ports::Lc, id: &str) -> bool {
+    lc.bead_row(id)
         .and_then(|r| lifecycle::bead::BeadState::from_str(&r.state))
         .is_some_and(|s| s.is_terminal())
 }
@@ -2798,7 +2798,7 @@ fn red(w: &World, c: &Ctx, b: &Batch, out: &str) -> i32 {
         ""
     };
     if let Some(j) = b.kv.get("judgement").filter(|j| !j.is_empty()) {
-        if judgement_ended(w, j) {
+        if judgement_ended(w.lc, j) {
             return judged(w, c, b, j, out, bo);
         }
         w.out(format!(
