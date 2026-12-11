@@ -52,6 +52,12 @@ pub trait Ground {
     /// How many beads the range from `expect` to `head` landed, the store consulted.
     fn members(&self, dir: &Path, expect: &str, head: &str) -> Result<usize, String>;
     fn fix_forward_live(&self, bead: &str) -> bool;
+    /// The registered policy whose round checks govern `repo`'s rounds, `None` when none does;
+    /// Err when it cannot be read, never an absent one.
+    fn round_policy(
+        &self,
+        repo: &str,
+    ) -> Result<Option<spira_config::check_policy::CheckPolicy>, String>;
     /// `grep -l -F` for `needle` at `rev`, limited to the files matching the glob pathspec.
     fn grep_files(
         &self,
@@ -376,22 +382,68 @@ enum Evidence {
     Overridden(String),
 }
 
+const ROUND_COMMAND: &str = "queue round certify <batch>";
+
+enum Standing {
+    Ends,
+    Continues,
+    Lacks(String),
+}
+
 fn full_suite(g: &(impl Ground + ?Sized), sha: &str) -> bool {
     local_pass::check(g.run_dir(), Kind::FullSuite, sha, None, "", "").is_ok()
 }
 
-fn lint_certified<G: Ground + ?Sized>(g: &G, plan: &Plan, dir: &Path, sha: &str) -> bool {
+fn certificate<G: Ground + ?Sized>(
+    g: &G,
+    plan: &Plan,
+    dir: &Path,
+    sha: &str,
+) -> Option<(String, gate::cert::Cert)> {
     let Ok(Some(tree)) = g.rev(dir, &format!("{sha}^{{tree}}")) else {
-        return false;
+        return None;
     };
-    gate::cert::path(&g.verdicts_dir(), &plan.repo, &tree)
+    let cert = gate::cert::path(&g.verdicts_dir(), &plan.repo, &tree)
         .and_then(|p| std::fs::read_to_string(p).ok())
-        .and_then(|text| gate::cert::certifies(&text, &plan.repo, &tree))
-        .is_some_and(|cert| cert.source == gate::cert::Source::LintOnly)
+        .and_then(|text| gate::cert::certifies(&text, &plan.repo, &tree))?;
+    Some((tree, cert))
 }
 
-/// The head's evidence: a full-suite pass, or every landing it adds since a commit with one (or
-/// since the expected remote revision) certified by lint, or `over`ride.
+fn standing<G: Ground + ?Sized>(
+    g: &G,
+    plan: &Plan,
+    dir: &Path,
+    sha: &str,
+    round: Option<&spira_config::check_policy::CheckPolicy>,
+) -> Standing {
+    let found = certificate(g, plan, dir, sha);
+    let lint = found
+        .as_ref()
+        .is_some_and(|(_, c)| c.source == gate::cert::Source::LintOnly);
+    let Some(policy) = round else {
+        return if full_suite(g, sha) {
+            Standing::Ends
+        } else if lint {
+            Standing::Continues
+        } else {
+            Standing::Lacks(String::new())
+        };
+    };
+    match found {
+        Some((_, c)) if c.source == gate::cert::Source::LintOnly => Standing::Continues,
+        Some((tree, c)) if c.source == gate::cert::Source::Round => {
+            match gate::cert::round_evidence_gap(policy, &c) {
+                None => Standing::Ends,
+                Some(gap) => Standing::Lacks(format!("{sha}'s tree {tree}: {gap}")),
+            }
+        }
+        _ => Standing::Lacks(format!("no round GREEN for {sha}'s tree")),
+    }
+}
+
+/// The head's evidence: a pass (under a round-governing policy, a round GREEN in force), or
+/// every landing it adds since a commit with one (or since the expected remote revision)
+/// certified by lint, or `over`ride.
 fn evidence<G: Ground + ?Sized>(
     g: &G,
     plan: &Plan,
@@ -399,38 +451,51 @@ fn evidence<G: Ground + ?Sized>(
     range: &[RangeCommit],
     over: Option<&Override>,
 ) -> Result<Result<Evidence, Missing>, String> {
-    if full_suite(g, &plan.head) {
-        return Ok(Ok(Evidence::Recorded));
-    }
+    let round = g.round_policy(&plan.repo)?;
     let first_parent: std::collections::BTreeMap<_, _> = range
         .iter()
         .map(|c| (c.sha.as_str(), c.parents.first().map(String::as_str)))
         .collect();
-    let mut at = Some(plan.head.as_str());
-    let mut by_lint = !range.is_empty();
-    while let Some(sha) = at.filter(|s| first_parent.contains_key(s)) {
-        if full_suite(g, sha) {
-            break;
+    let mut sha = plan.head.as_str();
+    let mut lacks = None;
+    let found = loop {
+        match standing(g, plan, dir, sha, round.as_ref()) {
+            Standing::Ends => break true,
+            Standing::Lacks(why) => {
+                lacks = Some(why);
+                break false;
+            }
+            Standing::Continues => {}
         }
-        if !lint_certified(g, plan, dir, sha) {
-            by_lint = false;
-            break;
+        match first_parent.get(sha) {
+            Some(Some(parent)) if first_parent.contains_key(parent) => sha = parent,
+            Some(_) => break true,
+            None => break false,
         }
-        at = first_parent[sha];
-    }
-    if by_lint {
+    };
+    if found {
         return Ok(Ok(Evidence::Recorded));
     }
     let who = over.map_or("", |o| o.who.as_str());
     let reason = over.and_then(|o| o.reason.as_deref());
-    match local_pass::check(
+    let missing = |why| {
+        Ok(Err(Missing::Evidence {
+            why,
+            command: match round {
+                Some(_) => ROUND_COMMAND.to_string(),
+                None => Kind::FullSuite.producer().to_string(),
+            },
+        }))
+    };
+    let verdict = local_pass::check(
         g.run_dir(),
         Kind::FullSuite,
         &plan.head,
         reason,
         who,
         &g.now().to_string(),
-    ) {
+    );
+    match verdict {
         Ok(local_pass::Verdict::Overridden(why)) => {
             crate::ops::landing_log(
                 g.run_dir(),
@@ -443,12 +508,20 @@ fn evidence<G: Ground + ?Sized>(
             );
             Ok(Ok(Evidence::Overridden(why)))
         }
-        Ok(local_pass::Verdict::Passed) => Ok(Ok(Evidence::Recorded)),
-        Err(why) => Ok(Err(Missing::Evidence {
-            why,
-            command: Kind::FullSuite.producer().to_string(),
-        })),
+        Ok(local_pass::Verdict::Passed) if round.is_none() => Ok(Ok(Evidence::Recorded)),
+        Ok(local_pass::Verdict::Passed) => missing(round_why(plan, lacks)),
+        Err(why) if round.is_none() => missing(why),
+        Err(_) => missing(round_why(plan, lacks)),
     }
+}
+
+fn round_why(plan: &Plan, lacks: Option<String>) -> String {
+    format!(
+        "{}: no round GREEN under the round checks in force for head {} ({}); a full-suite pass does not stand in for it",
+        plan.repo,
+        plan.head,
+        lacks.unwrap_or_else(|| "no round GREEN".into())
+    )
 }
 
 /// What the remote holds, against the plan: settled, still at the expected revision, or moved.
@@ -593,6 +666,18 @@ mod tests {
     const B: &str = "b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0";
     const C: &str = "c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0";
 
+    fn round_policy(digest: &str) -> spira_config::check_policy::CheckPolicy {
+        spira_config::check_policy::CheckPolicy::parse(
+            "r",
+            &format!(
+                "[[check]]\nname = \"fast\"\nargv = [\"true\"]\nimage = \"img\"\n\
+                 [[round_check]]\nname = \"slow\"\nargv = [\"true\"]\nimage = \"img\"\nfixtures = [\"data\"]\n\
+                 [[fixture]]\nname = \"data\"\npath = \"/data\"\nsha256 = \"{digest}\"\n"
+            ),
+        )
+        .unwrap()
+    }
+
     fn tree_of(sha: &str) -> String {
         sha.replace('0', "1")
     }
@@ -603,6 +688,7 @@ mod tests {
         remote: RefCell<String>,
         reads_deny_list: bool,
         snapshot: Result<String, String>,
+        policy: RefCell<Result<Option<spira_config::check_policy::CheckPolicy>, String>>,
         calls: RefCell<Vec<String>>,
     }
 
@@ -613,6 +699,7 @@ mod tests {
                 remote: RefCell::new(A.into()),
                 reads_deny_list: false,
                 snapshot: Ok("deny".into()),
+                policy: RefCell::new(Ok(None)),
                 calls: RefCell::default(),
             }
         }
@@ -634,6 +721,26 @@ mod tests {
 
         fn pass(&self, sha: &str) {
             local_pass::record(self.run_dir(), Kind::FullSuite, sha, "t", "now").unwrap();
+        }
+
+        fn register(&self, digest: &str) -> spira_config::check_policy::CheckPolicy {
+            let policy = round_policy(digest);
+            *self.policy.borrow_mut() = Ok(Some(policy.clone()));
+            policy
+        }
+
+        fn round_green(&self, sha: &str, policy: &spira_config::check_policy::CheckPolicy) {
+            let mut cert =
+                gate::cert::Cert::lint_only("r", tree_of(sha), sha, "sp-x", "t".into(), 1);
+            cert.source = gate::cert::Source::Round;
+            cert.suites = policy.round_check_record().join(",");
+            cert.policy = policy.round_identity();
+            cert.fixtures = policy
+                .round_named_fixtures()
+                .iter()
+                .map(|f| (f.name.clone(), f.sha256.clone()))
+                .collect();
+            gate::cert::write(&self.verdicts_dir(), &cert).unwrap();
         }
 
         fn said(&self, what: &str) -> usize {
@@ -712,6 +819,12 @@ mod tests {
         }
         fn fix_forward_live(&self, _: &str) -> bool {
             true
+        }
+        fn round_policy(
+            &self,
+            _: &str,
+        ) -> Result<Option<spira_config::check_policy::CheckPolicy>, String> {
+            self.policy.borrow().clone()
         }
         fn grep_files(&self, _: &Path, _: &str, _: &str, _: &str) -> Result<Vec<String>, String> {
             Ok(if self.reads_deny_list {
@@ -875,5 +988,98 @@ mod tests {
             Outcome::Held(Hold::Stopped(_))
         ));
         assert_eq!(f.said("push"), 0);
+    }
+
+    #[test_id(tn3q8rx)]
+    #[test]
+    fn a_round_pass_earned_under_other_round_checks_is_no_evidence_and_the_current_one_publishes_once(
+    ) {
+        let f = Fake::new();
+        let (a, b) = ("a".repeat(64), "b".repeat(64));
+        let earned = f.register(&a);
+        f.round_green(C, &earned);
+        f.pass(C);
+        f.register(&b);
+        let out = apply(&f, &Fake::plan(), None).unwrap();
+        let Outcome::Missing(Missing::Evidence { why, command }) = out else {
+            panic!("{out:?}");
+        };
+        assert!(
+            why.contains("fixture data") && why.contains(&tree_of(C)),
+            "{why}"
+        );
+        assert!(command.contains("queue round certify"), "{command}");
+        assert_eq!(f.said("push"), 0);
+        assert!(settled_of(f.queue_dir(), "r").is_empty());
+
+        f.round_green(C, &round_policy(&b));
+        for fresh in [true, false] {
+            assert_eq!(
+                apply(&f, &Fake::plan(), None).unwrap(),
+                Outcome::Settled {
+                    fresh,
+                    overridden: None
+                }
+            );
+        }
+        assert_eq!(f.said("push"), 1);
+    }
+
+    #[test_id(tfr8ykc)]
+    #[test]
+    fn a_lint_chain_ends_only_at_a_round_pass_in_force_never_at_a_full_suite_pass() {
+        let f = Fake::new();
+        let (a, b) = ("a".repeat(64), "b".repeat(64));
+        f.round_green(B, &round_policy(&a));
+        f.pass(B);
+        f.lint_landed(C);
+        f.register(&b);
+        let out = apply(&f, &Fake::plan(), None).unwrap();
+        let Outcome::Missing(Missing::Evidence { why, command }) = out else {
+            panic!("{out:?}");
+        };
+        assert!(
+            why.contains(&tree_of(B)) && why.contains("fixture data"),
+            "{why}"
+        );
+        assert!(command.contains("queue round certify"), "{command}");
+        assert_eq!(f.said("push"), 0);
+
+        f.round_green(B, &round_policy(&b));
+        assert!(matches!(
+            apply(&f, &Fake::plan(), None).unwrap(),
+            Outcome::Settled { fresh: true, .. }
+        ));
+        assert_eq!(*f.remote.borrow(), C);
+    }
+
+    #[test_id(tj5hcv2)]
+    #[test]
+    fn a_policy_that_cannot_be_read_is_an_error_and_nothing_is_pushed_or_settled() {
+        let f = Fake::new();
+        f.pass(C);
+        *f.policy.borrow_mut() = Err("unreadable".into());
+        let why = apply(&f, &Fake::plan(), None).unwrap_err();
+        assert!(why.contains("unreadable"), "{why}");
+        assert_eq!(f.said("push"), 0);
+        assert!(settled_of(f.queue_dir(), "r").is_empty());
+    }
+
+    #[test_id(tz2wpm6)]
+    #[test]
+    fn the_logged_override_still_stands_in_for_a_missing_round_pass() {
+        let f = Fake::new();
+        f.register(&"a".repeat(64));
+        let over = Override {
+            reason: Some("the round vm pool is down for the day".into()),
+            who: "me".into(),
+        };
+        assert!(matches!(
+            apply(&f, &Fake::plan(), Some(&over)).unwrap(),
+            Outcome::Settled {
+                overridden: Some(_),
+                ..
+            }
+        ));
     }
 }
