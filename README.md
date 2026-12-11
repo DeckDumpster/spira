@@ -70,8 +70,10 @@ supplier:
 - **`spira-env`** supplies these. `flake.nix` defines it, pinned to a single nixpkgs revision, and every
   unit and dwarf session puts it on `PATH`: `git`, `python3`, `tmux`, `flock` and `ionice` (util-linux),
   `tar`, `gunzip`, `timeout`, `nice` and `stty` (coreutils), `hostname`, `dolt`, `duckdb`, `mosquitto`,
-  `gh`, `jq`, `zstd`, `sccache`, `cargo-nextest`, `aws`, `inotifywait`, `tailscale`,
+  `gh`, `jq`, `zstd`, `sccache`, `cargo-nextest`, `aws`, `inotifywait`,
   `node`, `openssl`, `rust-code-analysis-cli`, `shellcheck`, `mold`, `eu-stack`, `clang` and `terraform`.
+  Tailscale is opt-in: where `spira.tailscale` is true, install links `spira-env-tailscale`, which adds the
+  pinned `tailscale`.
 - **The host** supplies only what `nix` cannot, besides Linux, its systemd user manager and `nix` above.
   `spira-config deps provided host` prints the programs `deps.toml` marks this way.
   - `/bin/bash` and `/usr/bin/env`: shebangs and the harness reach them by absolute path.

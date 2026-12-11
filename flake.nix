@@ -42,11 +42,7 @@
         dontFixup = true;
         installPhase = "install -Dm755 terraform $out/bin/terraform";
       };
-    in {
-      packages.${system} = {
-        spira-env = pkgs.buildEnv {
-          name = "spira-env";
-          paths = with pkgs; [
+      envPaths = with pkgs; [
             git           # every repository operation
             python3       # the harness's scripts parse JSON with it
             tmux          # the cockpit panes
@@ -65,7 +61,6 @@
             cargo-nextest     # the gate's unit tier runs one process per test (round-vm/ami-setup.sh pins the round image's)
             awscli2
             inotify-tools
-            tailscale
             nodejs
             openssl
             rust-code-analysis  # 0.0.25 — rust-code-analysis-cli, the habit hooks' per-function complexity
@@ -73,7 +68,19 @@
             mold                # the linker for workspace builds (sp-mgmjhy)
             elfutils            # eu-stack, the userspace backtrace spira-config's stall-capture wrapper takes of a test killed at its slow timeout
             llvmPackages.clang-unwrapped  # proc-starts/bpf/regen.sh: `clang -target bpf`; the wrapped clang's hardening flags break that target
-          ] ++ [ terraform readelf ];
+      ] ++ [ terraform readelf ];
+    in {
+      packages.${system} = {
+        spira-env = pkgs.buildEnv {
+          name = "spira-env";
+          paths = envPaths;
+        };
+        # Where spira.tailscale is true: spira-install links this one in place of spira-env.
+        spira-env-tailscale = pkgs.buildEnv {
+          name = "spira-env-tailscale";
+          paths = envPaths ++ (with pkgs; [
+            tailscale
+          ]);
         };
         # Test fixtures only: install builds spira-env, which carries no bd.
         spira-dev-env = pkgs.buildEnv {

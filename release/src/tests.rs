@@ -194,8 +194,14 @@ impl World {
             "SPIRA_TOML".into(),
             sb.p().join("cfg.toml").display().to_string(),
         );
+        let tailscale = if reg.tailscale.is_empty() {
+            "false".into()
+        } else {
+            reg.tailscale.clone()
+        };
         let reg = Registered {
             instance: "prod".into(),
+            tailscale,
             ..reg
         };
         let flags = Flags {
@@ -5048,7 +5054,7 @@ fn verify_a_flake_release(nix: FakeNix, installed: &[&str], more_rows: &str) -> 
     let [NixCall::Build { target, out, .. }] = &log[..] else {
         panic!("want one build and no root: {log:?}")
     };
-    assert_eq!(target, &spira_env::target(&rel));
+    assert_eq!(target, &spira_env::target(&rel, false));
     assert_ne!(out, &env_link(&w));
     assert!(
         fs::symlink_metadata(out).is_err() && !out.parent().unwrap().exists(),
@@ -5875,7 +5881,31 @@ fn spira_env_target_names_the_release_directory_not_the_symlink_to_it() {
         "path:{}#spira-env",
         fs::canonicalize(&real).unwrap().display()
     );
-    assert_eq!(spira_env::target(&td.path().join("current")), want);
+    assert_eq!(spira_env::target(&td.path().join("current"), false), want);
+}
+
+#[test_id(t4uelnb)]
+#[test]
+fn the_env_target_names_the_tailscale_package_only_where_tailscale_is_on_and_an_unset_key_is_refused() {
+    let td = TempDir::new("env-target-ts");
+    assert!(spira_env::target(td.path(), true).ends_with("#spira-env-tailscale"));
+    assert!(spira_env::target(td.path(), false).ends_with("#spira-env"));
+    let flags = Flags {
+        releases: Some(td.path().join("rel")),
+        run: None,
+        keep: Some(2),
+    };
+    let reg = Registered::default();
+    let mut env = Env::new();
+    env.insert("SPIRA_UNIT_DIR".into(), td.path().display().to_string());
+    let cfg = Config::resolve_with(&flags, &env, None, &reg).unwrap();
+    assert!(cfg.tailscale().unwrap_err().contains("SPIRA_TAILSCALE"));
+    let on = Registered {
+        tailscale: "true".into(),
+        ..reg
+    };
+    let cfg = Config::resolve_with(&flags, &env, None, &on).unwrap();
+    assert_eq!(cfg.tailscale(), Ok(true));
 }
 
 const STAMP: &str = spira_config::SPIRA_ENV_SOURCE_REL;
@@ -5900,7 +5930,7 @@ fn stamping(t: &TempDir) -> (PathBuf, PathBuf, FakeNix) {
 fn a_built_env_is_stamped_with_the_digest_of_the_releases_flake() {
     let t = TempDir::new("env-stamp");
     let (rel, home, nix) = stamping(&t);
-    spira_env::build(&nix, &rel, &home).unwrap();
+    spira_env::build(&nix, &rel, &home, false).unwrap();
     let want = spira_env::flake_digest(&rel).unwrap();
     assert_eq!(
         fs::read_to_string(home.join(STAMP)).unwrap(),
@@ -5929,7 +5959,7 @@ fn a_failed_env_build_writes_no_stamp() {
         fails: Some("boom"),
         ..nix
     };
-    spira_env::build(&nix, &rel, &home).unwrap_err();
+    spira_env::build(&nix, &rel, &home, false).unwrap_err();
     assert!(!home.join(STAMP).exists());
 }
 

@@ -20,8 +20,9 @@ for the account that will own the installation. Everything else falls into three
 package, `spira-env`, pinned to a single nixpkgs revision. It supplies `git`, `python3`, `tmux`, `flock` and
 `ionice` (util-linux), `tar`, `gunzip`, `timeout`, `nice` and `stty` (coreutils), `hostname`, `dolt` (the SQL
 server), `duckdb` (the query engine), `mosquitto` (the message broker), `gh`, `jq`, `zstd`, `sccache`,
-`cargo-nextest`, `aws`, `inotifywait`, `tailscale`, `node`,
-`openssl`, `rust-code-analysis-cli`, `shellcheck`, `mold` (the linker), `eu-stack` (elfutils), `clang` and `terraform`. The
+`cargo-nextest`, `aws`, `inotifywait`, `node`,
+`openssl`, `rust-code-analysis-cli`, `shellcheck`, `mold` (the linker), `eu-stack` (elfutils), `clang` and `terraform`. Tailscale is opt-in through `spira.tailscale`: where it is true the installer
+builds `spira-env-tailscale`, which adds the pinned `tailscale`. The
 installer builds this environment with `nix`, and every unit and dwarf session puts it on `PATH`, so `nix`
 must be installed first. `doctor` warns when a program `deps.toml` marks `provider = "spira-env"` resolves
 from anywhere else.
