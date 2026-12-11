@@ -436,7 +436,7 @@ pub enum BeadEventKind {
         account: Option<String>,
         /// Kept on the row only when it has none: the first assignment stands for every later claim.
         #[serde(default, skip_serializing_if = "Option::is_none")]
-        launch: Option<LaunchAssignment>,
+        launch: Option<Box<LaunchAssignment>>,
     },
     Release,
     HolderDead,
@@ -894,7 +894,7 @@ pub fn apply(row: &LifecycleRow, ev: &BeadEvent) -> Outcome<LifecycleRow> {
             launch: Some(l), ..
         } = &ev.kind
         {
-            out.row.launch = out.row.launch.take().or_else(|| Some(l.clone()));
+            out.row.launch = out.row.launch.take().or_else(|| Some((**l).clone()));
         }
     }
     let entered = out.row.state != row.state;
@@ -7395,7 +7395,7 @@ mod tests {
             persona: None,
             directed: None,
             account: None,
-            launch: Some(l),
+            launch: Some(Box::new(l)),
         };
         let out = apply(
             row,

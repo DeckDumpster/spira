@@ -2845,7 +2845,8 @@ pub(crate) mod verdict_run {
         let a_executor = match a_executor {
             "local" => String::new(),
             far => format!(
-                "executor = \"far\"\n[executor.far]\ncommand = [\"/opt/far/{far}\", \"--zone\", \"z\"]\n"
+                "executor = \"far\"\n[executor.far]\ncommand = [\"{}/{far}\", \"--zone\", \"z\"]\n",
+                root.join("adapters").display()
             ),
         };
         let at = |n: &str| agents.join(n).display().to_string();
@@ -3064,10 +3065,17 @@ pub(crate) mod verdict_run {
         let store = Profiled::default();
         store.file(&on_a);
         *store.ready.lock().unwrap() = vec![on_a.clone()];
+        let adapter = |name: &str| {
+            root.path()
+                .join("adapters")
+                .join(name)
+                .display()
+                .to_string()
+        };
         let before = profiled_over(root.path(), "adapter-1", "{ A = 1, B = 1 }", "");
         let (_, claimed, ran) = profiled_pass(root.path(), &store, &before, &[], runs_on);
         assert_eq!(claimed.as_deref(), Some(on_a.as_str()));
-        assert_eq!(ran.unwrap().2.unwrap().argv[0], "/opt/far/adapter-1");
+        assert_eq!(ran.unwrap().2.unwrap().argv[0], adapter("adapter-1"));
         store.release(&on_a);
         let after = profiled_over(root.path(), "adapter-2", "{ A = 0, B = 1 }", "");
         let (_, claimed, ran) = profiled_pass(root.path(), &store, &after, &[], runs_on);
@@ -3077,7 +3085,7 @@ pub(crate) mod verdict_run {
         assert_eq!(model, "model-a");
         assert_eq!(
             executor.unwrap().argv,
-            ["/opt/far/adapter-2", "--zone", "z"]
+            [adapter("adapter-2").as_str(), "--zone", "z"]
         );
         assert_eq!(store.recorded(&on_a).unwrap().policy_version.len(), 64);
         let fresh = "sp-newly-filed";
