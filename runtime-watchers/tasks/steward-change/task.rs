@@ -116,6 +116,7 @@ mod tests {
                     .map(|a| match a {
                         Arg::Text(t) => t.clone(),
                         Arg::Carried { pointer, .. } => format!("unsettled {pointer}"),
+                        Arg::Ids(_) => unreachable!("this row reads no ids of another fact"),
                     })
                     .collect();
                 let printed = match fact.as_str() {

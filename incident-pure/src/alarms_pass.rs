@@ -8,6 +8,7 @@ use desired_state_pure::section::{
 use desired_state_pure::sections::{self, alarms, lifecycle};
 use reconciler_pure::alert::{classify_escalation, EscalationClass};
 pub use round_codes::Message;
+use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
 use crate::page::{Candidate, Decision};
@@ -265,4 +266,30 @@ pub fn section_body(status: &Value, now: u64) -> Value {
             "addresses": [alarms::UNDELIVERED], "expected_effect": -1.0, "horizon": "10m",
         }],
     })
+}
+
+/// What a page or the floor's ask sends.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Send {
+    /// The attempt reference: `page:<section>:<conditions>` or `floor:<binding>`.
+    pub reference: String,
+    pub kind: String,
+    pub message: Message,
+    pub binding: Option<String>,
+}
+
+/// The `spira-lc` call that publishes `body` as the Alarms status against revision `rev`.
+pub fn publish_argv(body: &Value, rev: &str) -> Vec<String> {
+    [
+        "section",
+        "publish-status",
+        "--actor",
+        alarms::OWNER,
+        "--expect-rev",
+        rev,
+        "--json",
+        &body.to_string(),
+    ]
+    .map(String::from)
+    .to_vec()
 }

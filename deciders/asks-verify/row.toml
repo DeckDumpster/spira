@@ -1,0 +1,5 @@
+stream = "task.asks.verify"
+
+[pools]
+"asks.verify.close" = "store"
+"asks.verify.withdraw" = "store"

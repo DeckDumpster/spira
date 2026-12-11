@@ -6,4 +6,5 @@ head asks the observe for the store's dry run from the carried sequence, naming 
 owed a close; with no sequence carried, the observe starts the cursor at the head. The observe
 answers nothing while the world is halted. What the scan lists waits on one skew check, and a
 green check asks one close per bead. A failed or lost close is owed to the next scan. `src/lib.rs`
-is the decision; the row's runners in `tasks-reconcile` read the halt stamp and call the store.
+is the decision; `worker-host` reads the halt stamp and the store's dry run and makes each close, and the
+scheduler runs the skew check as a store call.

@@ -1,0 +1,5 @@
+stream = "task.incident.settle"
+
+[pools]
+"incident.settle.observe" = "store"
+"incident.settle.log" = "host"

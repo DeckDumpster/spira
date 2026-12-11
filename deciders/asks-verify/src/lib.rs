@@ -10,16 +10,11 @@ use decider::{Arg, Ask, Asked, Decider, Decision, Effect, Event, Input, Outcome,
 use serde::{Deserialize, Serialize};
 
 pub const NAME: &str = "asks.verify";
-pub const STREAM: &str = "task.asks.verify";
-pub const TICK: &str = "asks.verify.tick";
-pub const STATE: &str = "asks.verify.state";
 
 pub const CHECK: &str = "asks.verify.check";
 pub const CLOSE: &str = "asks.verify.close";
 pub const WITHDRAW: &str = "asks.verify.withdraw";
-pub const WATCH_PUBLISH: &str = decider::PUBLISH;
 pub const STORE_CALL: &str = decider::STORE_CALL;
-pub const EFFECTS: &[&str] = &[CHECK, CLOSE, WITHDRAW, STORE_CALL, WATCH_PUBLISH];
 
 /// Work-bead states a withdraw skips.
 pub const TERMINAL: &[&str] = &["LANDED", "SUPERSEDED", "DROPPED", "DONE"];
@@ -27,7 +22,6 @@ pub const TERMINAL: &[&str] = &["LANDED", "SUPERSEDED", "DROPPED", "DONE"];
 pub const CADENCE_KEY: &str = "SPIRA_RUNTIME_ASKS_VERIFY_SECS";
 pub const LABEL_KEY: &str = "SPIRA_ASK_LABEL";
 pub const TIMEOUT_KEY: &str = "SPIRA_VERIFY_TIMEOUT";
-pub const KEYS: &[&str] = &[CADENCE_KEY, "SPIRA_DB", LABEL_KEY, TIMEOUT_KEY];
 
 /// The open ask-labelled beads, as the store lists them.
 pub const ASKS: &str = "asks";
@@ -418,6 +412,10 @@ impl Decider for Decide {
 
     fn min_gap_ms(config: &Config) -> u64 {
         config.gap_ms
+    }
+
+    fn for_config(config: &Config) -> Option<Decide> {
+        Some(Decide::labelled(&config.label))
     }
 
     fn configure(values: &Values) -> Result<Config, String> {

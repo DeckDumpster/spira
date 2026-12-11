@@ -1,0 +1,5 @@
+stream = "task.content.close"
+
+[pools]
+"content.close.observe" = "store"
+"content.close.close" = "store"

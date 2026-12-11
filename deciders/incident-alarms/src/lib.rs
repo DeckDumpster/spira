@@ -1,29 +1,28 @@
 //! What `incident.alarms` decides: from the store's section snapshot, a declared read, and the
 //! attempt record's reading, which the observe answers, the pages its page-on-raise conditions
 //! ask, the floor's one standing ask, and the Alarms section to publish; and when the section is
-//! next due. Sending, recording and publishing are requests answered by the row's runners.
+//! next due. The pages, the ask and the attempt record are requests a program answers; the
+//! publish is a store call the scheduler runs.
 
 use std::collections::BTreeMap;
 
-use decider::{Arg, Ask, Asked, Decider, Decision, Effect, Event, Input, Outcome, Request, Values};
+use decider::{
+    Arg, Ask, Asked, Decider, Decision, Effect, Event, Input, Outcome, Request, Root, Row, Values,
+    Watch,
+};
 use incident_pure::alarms_pass as ap;
 use incident_pure::page;
 use serde::{Deserialize, Serialize};
 
 pub const NAME: &str = "incident.alarms";
-pub const STREAM: &str = "task.incident.alarms";
-pub const TICK: &str = "incident.alarms.tick";
-pub const STATE: &str = "incident.alarms.state";
 
 pub const OBSERVE: &str = "incident.alarms.observe";
 pub const PAGE: &str = "incident.alarms.page";
 pub const FLOOR_ASK: &str = "incident.alarms.floor_ask";
 pub const ATTEMPT: &str = "incident.alarms.attempt";
-pub const PUBLISH: &str = "incident.alarms.publish";
-pub const EFFECTS: &[&str] = &[OBSERVE, PAGE, FLOOR_ASK, ATTEMPT, PUBLISH];
+pub const PUBLISH: &str = decider::STORE_CALL;
 
 pub const CADENCE_KEY: &str = "SPIRA_RUNTIME_INCIDENT_ALARMS_SECS";
-pub const KEYS: &[&str] = &[CADENCE_KEY, "SPIRA_RUN", "SPIRA_MAIL"];
 
 /// The declared read: the store's `section snapshot`, sections with their freshness.
 pub const SECTIONS: &str = "sections";
@@ -94,21 +93,7 @@ pub struct Carry {
     pub status: String,
 }
 
-/// What a page or floor ask sends.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Send {
-    /// The attempt reference: `page:<section>:<conditions>` or `floor:<binding>`.
-    pub reference: String,
-    pub kind: String,
-    pub message: ap::Message,
-    pub binding: Option<String>,
-}
-
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-pub struct Publish {
-    pub body: serde_json::Value,
-    pub rev: String,
-}
+pub use ap::Send;
 
 /// What the decider is built with.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -217,13 +202,10 @@ fn observed(
         let rev = prev
             .and_then(|s| s.metadata.resource_version.clone())
             .unwrap_or_else(|| "0".into());
-        let publish = request(
-            PUBLISH,
-            format!("{NAME}:publish:{rev}"),
-            &Publish {
-                body: ap::section_body(&status, now),
-                rev,
-            },
+        let argv = ap::publish_argv(&ap::section_body(&status, now), &rev);
+        let publish = Request::store_call(
+            &format!("{NAME}:publish:{rev}"),
+            &argv.iter().map(String::as_str).collect::<Vec<_>>(),
             SHORT_DEADLINE_MS,
         );
         let key = status_key(&status);
@@ -361,6 +343,13 @@ impl Default for Decide {
 impl Decider for Decide {
     type State = Carry;
     type Config = Config;
+    const ROWS: &'static [Row] = &[
+        Row::Field("pages"),
+        Row::Map("floors"),
+        Row::Map("floor_asks"),
+        Row::Field("status"),
+    ];
+    const WATCHES: &'static [Watch] = &[Watch::File(Root::Run, "tsd/alarm-attempt.jsonl")];
 
     fn min_gap_ms(config: &Config) -> u64 {
         config.cadence_ms
