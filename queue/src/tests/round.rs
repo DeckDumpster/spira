@@ -15388,6 +15388,7 @@ fn deploy_faulting_round(detached: bool) -> (T, String) {
         *t.scripts.caller_unit.borrow_mut() = Some("spira-runtime-prod.service".into());
     }
     t.scripts.leave_current.set(true);
+    t.scripts.skip_wrapper.set(true);
     (t, batch)
 }
 
