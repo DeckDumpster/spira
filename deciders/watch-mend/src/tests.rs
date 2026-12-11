@@ -438,7 +438,7 @@ fn each_stops_history_is_read_one_bead_a_turn_the_cursor_naming_it_and_nothing_i
             HISTORY,
             vec![
                 Arg::text("history"),
-                Arg::carried("/cursor", "none"),
+                Arg::carried("/cursor", "none"), // not a path: a JSON pointer into the carry
                 Arg::text("--machine"),
                 Arg::text("bead"),
             ]
