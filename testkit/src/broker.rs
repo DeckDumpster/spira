@@ -217,6 +217,34 @@ impl Subscriber {
         }
     }
 
+    /// The next message, or `None` when none arrives within `cap`.
+    pub fn recv_within(&mut self, cap: Duration) -> Option<Delivered> {
+        use rumqttc::v5::mqttbytes::v5::Packet as Packet5;
+        use rumqttc::v5::Event as Event5;
+        use rumqttc::{Event, Packet};
+        if let Some(delivered) = self.early.pop_front() {
+            return Some(delivered);
+        }
+        let end = std::time::Instant::now() + cap;
+        loop {
+            let left = end.saturating_duration_since(std::time::Instant::now());
+            match &mut self.link {
+                Link::V3(_, connection) => match connection.recv_timeout(left) {
+                    Ok(Ok(Event::Incoming(Packet::Publish(p)))) => return Some(p.into()),
+                    Ok(Ok(_)) => {}
+                    Err(rumqttc::RecvTimeoutError::Timeout) => return None,
+                    other => panic!("the subscription ended: {other:?}"),
+                },
+                Link::V5(_, connection) => match connection.recv_timeout(left) {
+                    Ok(Ok(Event5::Incoming(Packet5::Publish(p)))) => return Some(p.into()),
+                    Ok(Ok(_)) => {}
+                    Err(rumqttc::v5::RecvTimeoutError::Timeout) => return None,
+                    other => panic!("the subscription ended: {other:?}"),
+                },
+            }
+        }
+    }
+
     /// The next message; panics when none arrives.
     pub fn recv(&mut self) -> Delivered {
         use rumqttc::v5::mqttbytes::v5::Packet as Packet5;

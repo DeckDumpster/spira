@@ -92,6 +92,8 @@ pub(crate) const COMPONENTS: &[Component] = &[
 /// Where a periodic pass waits between two runs: production sleeps, a test steps.
 pub(crate) trait Pace: Send + Sync {
     fn wait(&self, pass: &'static str, every: Duration);
+    /// The topic tap has recorded one message heard on `topic`.
+    fn heard(&self, _topic: &str) {}
 }
 
 pub(crate) struct Sleeps;
