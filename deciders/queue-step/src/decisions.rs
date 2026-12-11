@@ -602,10 +602,8 @@ fn a_landed_batch_closes_each_member_tells_its_pr_merged_hands_off_its_cut_and_i
         closes.iter().map(|r| r.key.as_str()).collect::<Vec<_>>(),
         ["sp-a/head1", "sp-b/head1"]
     );
-    assert_eq!(
-        decider::store_argv(&closes[1].input).unwrap()[..2],
-        ["close", "sp-b"]
-    );
+    let argv = decider::store_argv(&closes[1].input).unwrap();
+    assert!(argv.join(" ").starts_with("close sp-b "), "{argv:?}");
     assert_eq!(
         emitted(&d),
         [
