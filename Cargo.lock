@@ -2826,6 +2826,7 @@ dependencies = [
  "serde",
  "serde_json",
  "sim",
+ "spira-claim",
  "spira-config",
  "spira-otel",
  "spira-pub",
