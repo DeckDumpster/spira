@@ -75,7 +75,7 @@ impl Env {
             home: Box::new(spira_config::resolve::locate_home_for_process),
             held_registry: Box::new(move |who| {
                 let home = spira_config::resolve::locate_home_for_process()?;
-                Ok(tasks_sentinel::held_inputs::held_registry(
+                Ok(runtime_host::held_inputs::held_registry(
                     &held_run,
                     who,
                     std::env::vars().collect(),
@@ -87,7 +87,7 @@ impl Env {
                 Ok(Registry::from_env(std::env::vars().collect(), &home))
             }),
             stamp: |files| {
-                tasks_sentinel::held_inputs::stamp(|i| files.iter().for_each(|f| i.file(f)))
+                runtime_host::held_inputs::stamp(|i| files.iter().for_each(|f| i.file(f)))
             },
             gh_http: Box::new(|| Box::new(gh_intake::real::RealHttp::from_broker())),
             closeout: Box::new(move |mail_bin| {

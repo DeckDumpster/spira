@@ -4,7 +4,7 @@
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
-use tasks_sentinel::sift;
+use worker_git::sift;
 
 use super::{asked, drive, World, HOME_REPO, OTHER_TASK, WORKER};
 

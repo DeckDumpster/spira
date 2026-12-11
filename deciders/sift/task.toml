@@ -1,0 +1,18 @@
+name = "sift"
+mode = "act"
+wakes = ["lifecycle/", "planning/", "batches/", "readiness/", "deliveries/"]
+reads = ["locks/lifecycle/"]
+effects = [
+    "sift.observe",
+    "sift.fetch_base",
+    "sift.send_back",
+    "sift.record_pass",
+    "store.call",
+]
+keys = [
+    "SPIRA_RUN",
+    "SPIRA_LC_TIMEOUT",
+    "SPIRA_WIKI",
+    "SPIRA_IDENTITY_PROJECTS",
+    "SPIRA_REPO_MAP",
+]

@@ -17,6 +17,7 @@ mod writer_grants;
 mod intake;
 mod off_box;
 mod reconcile;
+mod sentinel_call;
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};

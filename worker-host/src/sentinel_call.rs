@@ -1,95 +1,21 @@
-//! `sentinel-call`'s row: its decision is the `sentinel-call` decider's, called on the decider
-//! contract; here are the runners that read the world for it and act on what it asks.
+//! What `sentinel-call` asks `worker-host` to run: the observe that reads the world for its
+//! decider, the start and stop of dwarf units, the preemption log, the metric and the lift of a
+//! hold.
 
-use crate::Host;
+use crate::env::Env;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
-use decider::Decider;
 pub use deciders::sentinel_call::*;
-use runtime::event::*;
 use runtime::units::{self, UnitRan, UnitSpec};
 use spira_config::holds::{self, LiftedBy};
-use task_kernel::decide::{Decides, Wiring};
 
-use crate::view_reads;
+use crate::claim_fact;
 
-/// The hold file's write of a [`HOLD_LIFT`], which the host program runs.
-pub const HOLD_WRITE: &str = "sentinel-call.hold_write";
 /// The environment variable that names a session's attempt; its claim binds the attempt to the claim's fence.
 pub const ATTEMPT_ENV: &str = "DWARF_ATTEMPT";
 /// The prefix every dwarf unit the binary started carries; still counted while any is live.
 pub const DWARF_PREFIX: &str = units::DWARF_PREFIX;
-
-/// The decider on its own stream, the one `call.wanted` is handed to and the watchers read.
-pub fn registration(pinned: BTreeMap<String, String>) -> Registration {
-    let decide = Decide::default();
-    let asks = decide.declares().to_vec();
-    let wiring = Wiring {
-        stream: STREAM,
-        wake: TICK,
-        state: STATE,
-        heard: "sentinel-call.heard",
-        source: None,
-    };
-    Registration::new(
-        NAME,
-        Hosted(Decides::new(decide, Config { pinned }, wiring)),
-    )
-    .with_facts(&asks)
-    .with_rows(runtime::row_codec!(STREAM, STATE, ROW_PARTS))
-}
-
-pub fn boot() -> (&'static str, &'static str, EventKind) {
-    ("sentinel-call/boot", STREAM, EventKind::new(TICK, ""))
-}
-
-/// Says the decider's refusal as a note, kept in memory only.
-struct Hosted<H>(H);
-
-impl<H: Handler> Handler for Hosted<H> {
-    fn interests(&self) -> &[EventKindTag] {
-        self.0.interests()
-    }
-
-    fn handle(&self, ctx: &Ctx, view: &Projection, ev: &Event) -> Vec<Command> {
-        self.0
-            .handle(ctx, view, ev)
-            .into_iter()
-            .map(|c| match c {
-                Command::EmitTo { stream, kind } if stream.0 == STREAM && kind.tag == REFUSED => {
-                    Command::Note(kind)
-                }
-                c => c,
-            })
-            .collect()
-    }
-}
-
-const ROW_PARTS: &[runtime::rows::Part] = &[
-    runtime::rows::Part::Field("state"),
-    runtime::rows::Part::Field("refusal"),
-    runtime::rows::Part::Field("room_since_ms"),
-    runtime::rows::Part::Field("bound"),
-    runtime::rows::Part::Field("holds"),
-    runtime::rows::Part::Field("task_limit"),
-    runtime::rows::Part::Field("slot_refusal"),
-    runtime::rows::Part::Field("reading"),
-    runtime::rows::Part::Field("last_start"),
-    runtime::rows::Part::Field("starting"),
-    runtime::rows::Part::Map {
-        name: "in_flight",
-        drop: &[],
-    },
-    runtime::rows::Part::Map {
-        name: "legs",
-        drop: &[],
-    },
-    runtime::rows::Part::Map {
-        name: "uncalled",
-        drop: &[],
-    },
-];
 
 /// One value for this run of the service, taken at its first use.
 pub(crate) fn reader_stamp() -> u64 {
@@ -108,12 +34,12 @@ fn pinned_num(pinned: &BTreeMap<String, String>, key: &str) -> Option<u32> {
     pinned.get(key).and_then(|v| v.trim().parse().ok())
 }
 
-fn run_dir<E: Host>(e: &E, pinned: &BTreeMap<String, String>) -> PathBuf {
+fn run_dir(e: &Env, pinned: &BTreeMap<String, String>) -> PathBuf {
     pinned
         .get("SPIRA_RUN")
         .filter(|r| !r.is_empty())
         .map(PathBuf::from)
-        .unwrap_or_else(|| e.run_dir().to_path_buf())
+        .unwrap_or_else(|| e.run_dir.as_path().to_path_buf())
 }
 
 /// What a spira-claim verb reads from its environment: the pinned keys, then this process's
@@ -373,8 +299,8 @@ pub fn gathers_run() -> u64 {
 /// The key of everything [`gather_fresh`] reads, taken from stats, directory listings and the
 /// unit-move counter, never from a file's content; and whether a holder record exists, whose
 /// liveness no file reports.
-fn input_stamp<E: Host>(
-    e: &E,
+fn input_stamp(
+    e: &Env,
     pinned: &BTreeMap<String, String>,
     run: &Path,
     home: &Path,
@@ -382,7 +308,7 @@ fn input_stamp<E: Host>(
     use cockpit_collect::probes::inputs::Inputs;
     let mut i = Inputs::bare();
     i.value(
-        e.units()
+        e.units.as_deref()
             .map(|u| u as *const dyn runtime::units::Units as *const () as usize),
     );
     i.value(pinned);
@@ -431,7 +357,7 @@ fn input_stamp<E: Host>(
     (i.key(0).digest, holders)
 }
 
-fn gather<E: Host>(e: &E, pinned: &BTreeMap<String, String>) -> Result<Gathered, String> {
+fn gather(e: &Env, pinned: &BTreeMap<String, String>) -> Result<Gathered, String> {
     let run = run_dir(e, pinned);
     let home = spira_config::resolve::locate_home_for_process()?;
     let (stamp, holders) = input_stamp(e, pinned, &run, &home);
@@ -462,11 +388,11 @@ fn gather<E: Host>(e: &E, pinned: &BTreeMap<String, String>) -> Result<Gathered,
     Ok(gathered)
 }
 
-fn gather_fresh<E: Host>(e: &E, pinned: &BTreeMap<String, String>) -> Result<Gathered, String> {
+fn gather_fresh(e: &Env, pinned: &BTreeMap<String, String>) -> Result<Gathered, String> {
     GATHERS.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
     let run = run_dir(e, pinned);
     let home = spira_config::resolve::locate_home_for_process()?;
-    let unitp = e.units().ok_or("no unit manager configured")?;
+    let unitp = e.units.as_deref().ok_or("no unit manager configured")?;
     let roster_all = spira_config::runes::spira_runes(
         &home,
         pinned
@@ -592,19 +518,14 @@ fn gather_fresh<E: Host>(e: &E, pinned: &BTreeMap<String, String>) -> Result<Gat
     })
 }
 
-/// The key of the inputs the claim reads turn on that no store change reports.
-pub fn local_key<E: Host>(e: &E, pinned: &BTreeMap<String, String>) -> Result<String, String> {
-    gather(e, pinned).map(|g| g.local)
-}
-
 /// `sentinel-call.observe`: the world, the fleet, the runes and the machine's ready counts.
-pub fn observe<E: Host>(e: &E, input: &str) -> Result<String, String> {
+pub fn observe(e: &Env, input: &str) -> Result<String, String> {
     let req: ObserveIn = serde_json::from_str(input).unwrap_or_default();
     if let Some(runes) = &req.recheck {
         return recheck(e, runes);
     }
-    if let Some(units) = e.units() {
-        let attempts = crate::attempts::LcAttempts::socket(e.lc_socket());
+    if let Some(units) = e.units.as_deref() {
+        let attempts = crate::attempts::LcAttempts::socket(e.lc_socket.as_path());
         match crate::attempts::reconcile(&attempts, units, (now_ms() / 1000) as i64) {
             Ok(done) if done.unanswered.is_empty() => {}
             Ok(done) => eprintln!(
@@ -626,8 +547,7 @@ pub fn observe<E: Host>(e: &E, input: &str) -> Result<String, String> {
         marked,
         ..
     } = gather(e, pinned)?;
-    // Taken before the reads, so a change that lands during them is read again.
-    let rev = store_view::shared().and_then(|v| v.claim_rev());
+    let rev = req.claimable.as_deref().and_then(claim_fact::rev_of);
     let now_s = (snap_ms / 1000) as i64;
     match req
         .reading
@@ -641,11 +561,7 @@ pub fn observe<E: Host>(e: &E, input: &str) -> Result<String, String> {
             snap.read_at = Some(r.at.clone());
         }
         None => {
-            // The held view answers only after a store change, which ends what it held. A change
-            // in the local inputs alone ends nothing there, so that read goes to the store.
-            let moved =
-                rev.is_some_and(|rev| req.reading.as_ref().is_some_and(|r| r.at.rev != rev));
-            let _held_reads = moved.then(|| view_reads::ClaimFact::begin(req.claimable.clone()));
+            let _held_reads = claim_fact::begin(req.claimable.clone());
             let _one_view = sentinel::claim::TickView::begin();
             let published = read_claims(pinned, &roster, &task, express_parts, &mut snap);
             let reusable = answered(published, &snap);
@@ -876,8 +792,8 @@ fn start_props(
 }
 
 /// What a start of each of `runes` must still find, read just before it.
-fn recheck<E: Host>(e: &E, runes: &[String]) -> Result<String, String> {
-    let run = e.run_dir().to_path_buf();
+fn recheck(e: &Env, runes: &[String]) -> Result<String, String> {
+    let run = e.run_dir.as_path().to_path_buf();
     let runes_dir = spira_config::resolve::locate_home_for_process()
         .map(|home| spira_config::runes::runes_dir(&home))?;
     let now_s = (now_ms() / 1000) as i64;
@@ -1076,10 +992,10 @@ pub fn preempt(
 }
 
 /// `sentinel-call.preempt_log`: one line in `lane-preemptions`, as the binary wrote it.
-pub fn preempt_log<E: Host>(e: &E, input: &str) -> Result<String, String> {
+pub fn preempt_log(e: &Env, input: &str) -> Result<String, String> {
     use std::io::Write;
     let p: Preempt = serde_json::from_str(input).map_err(|e| format!("{PREEMPT_LOG}: {e}"))?;
-    let path = e.run_dir().join("lane-preemptions");
+    let path = e.run_dir.as_path().join("lane-preemptions");
     let mut f = std::fs::OpenOptions::new()
         .create(true)
         .append(true)
@@ -1097,17 +1013,12 @@ pub fn preempt_log<E: Host>(e: &E, input: &str) -> Result<String, String> {
     Ok(path.display().to_string())
 }
 
-/// `sentinel-call.hold_lift`: the hold file's write is [`hold_write`], run where the host runs it;
-/// the hold's standing is said on its `stop/` topic whatever the write answered.
-pub fn hold_lift<E: Host + Needs>(e: &E, key: &str, spec: &EffectSpec) -> Result<String, String> {
-    let l: HoldLift = serde_json::from_str(&spec.input).map_err(|e| format!("{HOLD_LIFT}: {e}"))?;
-    let lifted = e.hold_write(&EffectSpec::keyed(
-        HOLD_WRITE,
-        key,
-        spec.input.clone(),
-        spec.deadline_ms,
-    ));
-    e.say_stop(spira_pub::standing::hold_now(e.run_dir(), &l.id));
+/// `sentinel-call.hold_lift`: the hold file is written, and its standing said on its `stop/`
+/// topic whatever the write answered.
+pub fn hold_lift(e: &Env, input: &str) -> Result<String, String> {
+    let l: HoldLift = serde_json::from_str(input).map_err(|e| format!("{HOLD_LIFT}: {e}"))?;
+    let lifted = hold_write(&e.run_dir, input);
+    e.dial.say_stop(spira_pub::standing::hold_now(&e.run_dir, &l.id));
     lifted
 }
 
@@ -1126,116 +1037,21 @@ pub fn hold_write(run: &Path, input: &str) -> Result<String, String> {
 }
 
 /// `sentinel-call.metric`: the `call` row of the metrics store, in-process.
-pub fn metric<E: Host>(e: &E, input: &str) -> Result<String, String> {
+pub fn metric(e: &Env, input: &str) -> Result<String, String> {
     let v: serde_json::Value = serde_json::from_str(input).map_err(|e| format!("{METRIC}: {e}"))?;
     let fields: Vec<(String, serde_json::Value)> = ["rune", "result"]
         .iter()
         .map(|k| (k.to_string(), v[*k].clone()))
         .collect();
-    tsd::store::Pusher::new(e.metrics_endpoint().map(String::from))
+    tsd::store::Pusher::new(e.metrics_endpoint.as_deref().map(String::from))
         .push("call", &tsd::now_iso(), &fields)
         .map_err(|e| e.to_string())?;
     Ok("call".into())
 }
 
-// ---- the task's row ----
-
-/// What this task needs of the host beyond the group's `Host`.
-pub trait Needs: 'static {
-    /// A stop a task lifted, said on its `stop/` topic.
-    fn say_stop(&self, said: (String, Option<serde_json::Value>));
-    /// [`HOLD_WRITE`], run by the program that runs it.
-    fn hold_write(&self, spec: &EffectSpec) -> Result<String, String>;
-}
-
-/// This task's row for a host whose settings are `S` and whose effects are `E`.
-pub struct Row<S, E>(std::marker::PhantomData<(S, E)>);
-
-impl<S: task_kernel::Settings + 'static, E: crate::Host + Needs> Row<S, E> {
-    pub const TASK: task_kernel::Task<S, E> = task_kernel::Task {
-        name: NAME,
-        reads: task_kernel::Reads::Looks {
-            wakes: &["lifecycle/", "readiness/", "planning/"],
-            looks: &["locks/lifecycle/"],
-        },
-        plane: runtime::Plane::Work,
-        signal: &[],
-        boot,
-        cadence_ms: |_| CADENCE_MS,
-        files: sentinel_call_files::<S>,
-        units: |_| vec![],
-        forge: &[],
-        topics: &[
-            spira_pub::topics::WORLD_STATE,
-            spira_pub::topics::STOPS,
-            spira_pub::topics::QUEUE_THROTTLE,
-        ],
-        period: None,
-        effects: EFFECTS,
-        runners: &[
-            (OBSERVE, |e, _, s| observe(e, &s.input)),
-            (PREEMPT_LOG, |e, _, s| preempt_log(e, &s.input)),
-            (METRIC, |e, _, s| metric(e, &s.input)),
-            (HOLD_LIFT, hold_lift),
-        ],
-        keys: &[KEYS],
-        wake: task_kernel::wake::keep,
-        build: |s| registration(task_kernel::shape::pin(s, NAME, KEYS)),
-    };
-}
-
-/// The class each of this task's effects runs under.
-pub const CLASSES: &[(&str, runtime::pools::EffectClass)] = &[
-    ("sentinel-call.hold_lift", runtime::pools::EffectClass::Host),
-    ("sentinel-call.metric", runtime::pools::EffectClass::Host),
-    ("sentinel-call.observe", runtime::pools::EffectClass::Store),
-    (
-        "sentinel-call.preempt_log",
-        runtime::pools::EffectClass::Host,
-    ),
-    ("sentinel-call.preempt", runtime::pools::EffectClass::Unit),
-    (
-        "sentinel-call.unit_start",
-        runtime::pools::EffectClass::Unit,
-    ),
-];
-
-fn sentinel_call_files<S: task_kernel::Settings>(s: &S) -> Vec<std::path::PathBuf> {
-    let run = &s.run_dir();
-    let mut files = task_kernel::dirs::run_files(s);
-    files.extend(task_kernel::dirs::release_dirs(s));
-    files.extend(
-        spira_config::resolve::locate_home_for_process()
-            .ok()
-            .map(|home| spira_config::runes::runes_dir(&home)),
-    );
-    files.push(run.join("worktree"));
-    files.extend(task_kernel::dirs::dirs_to_depth(&run.join("worktree"), 1));
-    for base in spira_config::build_dir::configured_bases() {
-        files.extend(task_kernel::dirs::dirs_to_depth(&base, 2));
-    }
-    files.sort();
-    files.dedup();
-    files
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test_id(tze8sha)]
-    #[test]
-    fn the_stream_state_and_call_wanted_tags_are_the_ones_the_shape_routes_and_watchers_read() {
-        use task_kernel::shape;
-        assert_eq!(
-            (STREAM, STATE, CALL_WANTED),
-            (
-                shape::SENTINEL_CALL_STREAM,
-                shape::SENTINEL_CALL_STATE,
-                shape::CALL_WANTED
-            )
-        );
-    }
 
     #[test_id(t6tzman)]
     #[test]
@@ -1318,72 +1134,5 @@ mod tests {
         s.express_ready = Some(0);
         s.ready_by_rune.insert("x".into(), None);
         assert!(!answered(true, &s));
-    }
-
-    fn band(cpu_over: bool) -> serde_json::Value {
-        serde_json::json!({"cpu": 0.5, "io": 0.1, "cpu_over": cpu_over, "io_over": false, "at": 3})
-    }
-
-    /// A host that answers the hold write with `wrote` and keeps what it was asked and said.
-    struct Lifting {
-        wrote: Result<String, String>,
-        asked: std::sync::Mutex<Vec<EffectSpec>>,
-        said: std::sync::Mutex<Vec<String>>,
-    }
-
-    impl Host for Lifting {
-        fn run_dir(&self) -> &Path {
-            Path::new("run-here")
-        }
-        fn lc_socket(&self) -> &Path {
-            Path::new("sock-here")
-        }
-        fn metrics_endpoint(&self) -> Option<&str> {
-            None
-        }
-        fn units(&self) -> Option<&dyn units::Units> {
-            None
-        }
-        fn held_registry(&self, _: &Path, _: &Path) -> spira_config::repos::Registry {
-            unreachable!("a lift reads no registry")
-        }
-        fn unit(&self, _: &EffectSpec) -> Result<String, String> {
-            unreachable!("a lift starts no unit")
-        }
-    }
-
-    impl Needs for Lifting {
-        fn say_stop(&self, said: (String, Option<serde_json::Value>)) {
-            self.said.lock().unwrap().push(said.0);
-        }
-        fn hold_write(&self, spec: &EffectSpec) -> Result<String, String> {
-            self.asked.lock().unwrap().push(spec.clone());
-            self.wrote.clone()
-        }
-    }
-
-    #[test_id(tv0mwof)]
-    #[test]
-    fn a_lift_asks_for_the_hold_write_with_its_input_and_says_the_stop_whatever_the_write_answered()
-    {
-        let input = serde_json::json!({ "id": "h1", "band": band(false), "at_ms": 5 }).to_string();
-        let spec = EffectSpec::keyed(HOLD_LIFT, "k", input.clone(), 4_000);
-        for wrote in [Ok("lifted h1".to_string()), Err("refused".to_string())] {
-            let host = Lifting {
-                wrote: wrote.clone(),
-                asked: Default::default(),
-                said: Default::default(),
-            };
-            assert_eq!(hold_lift(&host, "k", &spec), wrote);
-            let asked = host.asked.lock().unwrap().clone();
-            assert_eq!(
-                asked
-                    .iter()
-                    .map(|a| (a.name.as_str(), a.input.as_str(), a.deadline_ms))
-                    .collect::<Vec<_>>(),
-                [(HOLD_WRITE, input.as_str(), 4_000)]
-            );
-            assert_eq!(*host.said.lock().unwrap(), [spira_pub::topics::stop("h1")]);
-        }
     }
 }
