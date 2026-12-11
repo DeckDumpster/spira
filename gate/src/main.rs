@@ -109,6 +109,18 @@ fn main() {
         std::process::exit(rc);
     }
     let mut home = None;
+    if matches!(
+        argv.first().map(String::as_str),
+        Some("test-review-tools" | "test-review-run")
+    ) {
+        match default_home() {
+            Ok(h) => std::process::exit(gate::test_review::detached_main(&argv, &h)),
+            Err(e) => {
+                eprintln!("gate {}: {e}", argv[0]);
+                std::process::exit(2);
+            }
+        }
+    }
     if argv.first().map(String::as_str) == Some("test-review") {
         match default_home() {
             Ok(h) => std::process::exit(gate::test_review::main(&argv[1..], &h)),

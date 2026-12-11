@@ -1,0 +1,433 @@
+//! The review of a submitted tip: its four tools over git objects, its one session per tip, and the
+//! record each review leaves. The session, the item note and the OTLP record are faked.
+
+#[macro_use]
+extern crate spira_test_id;
+
+use gate::test_review::git::Git;
+use gate::test_review::record::{self, Effects, EndedBy, Record, State};
+use gate::test_review::submit::{run_session, start, Call, Started, CUT};
+use gate::test_review::{tools, Deps, ItemInfo, Tree, ARMED_KEY, CUTOFF_KEY, MODEL_KEY};
+use serde_json::json;
+use std::cell::{Cell, RefCell};
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+use testkit::TempDir;
+
+const OLD: &str = "told0001";
+const NEW: &str = "tnew0001";
+
+fn attr(id: &str) -> String {
+    format!("#[{}({id})]\n#[{}]", "test_id", "test")
+}
+
+fn write(root: &Path, rel: &str, text: &str) {
+    let p = root.join(rel);
+    std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+    std::fs::write(p, text).unwrap();
+}
+
+struct Fixture {
+    dir: TempDir,
+    tip: String,
+}
+
+impl Fixture {
+    fn root(&self) -> PathBuf {
+        self.dir.path().join("repo")
+    }
+    fn run(&self) -> PathBuf {
+        self.dir.path().join("run")
+    }
+    fn git(&self) -> Git {
+        Git::new(&self.root())
+    }
+}
+
+/// `main` holds an old test; `spira/sp-x` adds `NEW` and changes `OLD`, and the working tree is
+/// left on `main` with `krate/src/lib.rs` edited, so the tip and the tree differ.
+fn fixture(tests_change: bool) -> Fixture {
+    let dir = TempDir::new("test-review-submit");
+    let root = dir.path().join("repo");
+    std::fs::create_dir_all(&root).unwrap();
+    let g = |args: &[&str]| testkit::git(&root, args);
+    g(&["init", "-q", "-b", "main"]);
+    write(
+        &root,
+        "krate/Cargo.toml",
+        "[package]\nname = \"krate\"\nversion = \"0.1.0\"\n",
+    );
+    write(
+        &root,
+        "krate/src/lib.rs",
+        "pub mod ports;\npub fn at_main() {}\n\npub struct FakeClock {\n    pub now: u64,\n}\n",
+    );
+    write(
+        &root,
+        "krate/src/ports.rs",
+        "pub trait Clock {\n    fn now(&self) -> u64;\n}\n",
+    );
+    write(
+        &root,
+        "krate/tests/it.rs",
+        &format!(
+            "{}\nfn old_test() {{\n    assert_eq!(1, 1);\n}}\n",
+            attr(OLD)
+        ),
+    );
+    g(&["add", "-A"]);
+    g(&["commit", "-q", "-m", "base"]);
+    g(&["checkout", "-q", "-b", "spira/sp-x"]);
+    write(
+        &root,
+        "krate/src/lib.rs",
+        "pub mod ports;\npub fn at_tip() {}\n\npub struct FakeClock {\n    pub now: u64,\n}\n",
+    );
+    if tests_change {
+        write(
+            &root,
+            "krate/tests/it.rs",
+            &format!(
+                "{}\nfn old_test() {{\n    assert_eq!(2, 2);\n}}\n\n{}\nfn new_test() {{\n    let _ = std::time::Instant::now();\n}}\n",
+                attr(OLD),
+                attr(NEW)
+            ),
+        );
+    }
+    g(&["add", "-A"]);
+    g(&["commit", "-q", "-m", "sp-x: the change"]);
+    let tip = g(&["rev-parse", "HEAD"]).trim().to_string();
+    g(&["checkout", "-q", "main"]);
+    write(
+        &root,
+        "krate/src/lib.rs",
+        "pub fn in_the_working_tree() {}\n",
+    );
+    Fixture { dir, tip }
+}
+
+#[test_id(tt7vu45)]
+#[test]
+fn each_tool_answers_from_the_submitted_tip_and_not_the_working_tree() {
+    let f = fixture(true);
+    let (git, tip) = (f.git(), f.tip.as_str());
+    let read = tools::call(
+        &git,
+        tip,
+        tools::READ_FILE,
+        &json!({"path": "krate/src/lib.rs"}),
+    )
+    .unwrap();
+    assert!(
+        read.contains("at_tip") && !read.contains("in_the_working_tree"),
+        "{read}"
+    );
+    let def = tools::call(
+        &git,
+        tip,
+        tools::FIND_DEFINITION,
+        &json!({"name": "at_tip"}),
+    )
+    .unwrap();
+    assert!(
+        def.contains("krate/src/lib.rs:2") && def.contains("fn at_tip"),
+        "{def}"
+    );
+    assert!(tools::call(
+        &git,
+        tip,
+        tools::FIND_DEFINITION,
+        &json!({"name": "in_the_working_tree"})
+    )
+    .is_err());
+    let ports = tools::call(
+        &git,
+        tip,
+        tools::LIST_PORTS_AND_FAKES,
+        &json!({"crate_dir": "krate"}),
+    )
+    .unwrap();
+    assert!(
+        ports.contains("trait Clock") && ports.contains("struct FakeClock"),
+        "{ports}"
+    );
+    let found = tools::call(&git, tip, tools::SEARCH_TREE, &json!({"name": "at_tip"})).unwrap();
+    assert!(found.contains("krate/src/lib.rs:2:"), "{found}");
+    assert!(tools::call(
+        &git,
+        tip,
+        tools::SEARCH_TREE,
+        &json!({"name": "in_the_working_tree"})
+    )
+    .is_err());
+}
+
+#[test_id(tkqlm2d)]
+#[test]
+fn a_path_outside_the_tree_and_a_tool_that_is_not_one_are_refused() {
+    let f = fixture(true);
+    for path in ["../x", "/etc/passwd", "-p", ":0:x", ""] {
+        assert!(
+            tools::call(&f.git(), &f.tip, tools::READ_FILE, &json!({"path": path})).is_err(),
+            "{path}"
+        );
+    }
+    assert!(tools::call(&f.git(), &f.tip, "write_file", &json!({})).is_err());
+}
+
+#[test_id(tpb0e8s)]
+#[test]
+fn the_server_lists_exactly_the_four_tools_and_answers_a_call() {
+    let f = fixture(true);
+    let git = f.git();
+    let listed = tools::handle(
+        &git,
+        &f.tip,
+        r#"{"jsonrpc":"2.0","id":1,"method":"tools/list"}"#,
+    )
+    .unwrap();
+    let names: Vec<&str> = listed["result"]["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|t| t["name"].as_str().unwrap())
+        .collect();
+    assert_eq!(names, tools::TOOLS);
+    let call = json!({"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"read_file","arguments":{"path":"krate/src/ports.rs"}}});
+    let got = tools::handle(&git, &f.tip, &call.to_string()).unwrap();
+    assert!(got["result"]["content"][0]["text"]
+        .as_str()
+        .unwrap()
+        .contains("trait Clock"));
+    assert!(tools::handle(
+        &git,
+        &f.tip,
+        r#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#
+    )
+    .is_none());
+}
+
+#[test_id(t2xn91c)]
+#[test]
+fn the_session_is_launched_with_the_four_tools_and_no_built_in_one() {
+    let tree = Tree {
+        root: Path::new("/r"),
+        rev: "abc",
+    };
+    let argv = gate::test_review::session::argv("m", "p", "gate", &tree);
+    let after = |flag: &str| argv[argv.iter().position(|a| a == flag).unwrap() + 1].clone();
+    assert_eq!(after("--tools"), "");
+    let allowed: Vec<String> = after("--allowedTools")
+        .split(',')
+        .map(str::to_string)
+        .collect();
+    let want: Vec<String> = tools::TOOLS
+        .iter()
+        .map(|t| format!("mcp__testreview__{t}"))
+        .collect();
+    assert_eq!(allowed, want);
+    assert!(argv.contains(&"--strict-mcp-config".to_string()));
+}
+
+fn call<'a>(f: &'a Fixture, git: &'a Git, armed: bool) -> Call<'a> {
+    Call {
+        run: Box::leak(Box::new(f.run())),
+        git,
+        landing: "main",
+        bead: "sp-x",
+        tip: &f.tip,
+        armed,
+        cutoff_secs: 90,
+        now: 1000,
+    }
+}
+
+#[test_id(tbm5d3j)]
+#[test]
+fn a_review_starts_once_per_tip_when_armed_and_a_test_changed() {
+    let f = fixture(true);
+    let git = f.git();
+    assert_eq!(start(&call(&f, &git, false)), Started::Off);
+    assert!(record::read(&f.run(), "sp-x", &f.tip).is_none());
+    assert_eq!(start(&call(&f, &git, true)), Started::Started);
+    let rec = record::read(&f.run(), "sp-x", &f.tip).unwrap();
+    assert_eq!(
+        (rec.state, rec.started, rec.deadline()),
+        (State::Running, 1000, 1090)
+    );
+    let marks: Vec<(String, bool)> = rec.tests.iter().map(|t| (t.id.clone(), t.new)).collect();
+    assert_eq!(marks.len(), 2);
+    assert!(
+        marks.contains(&(NEW.to_string(), true)) && marks.contains(&(OLD.to_string(), false)),
+        "{marks:?}"
+    );
+    assert_eq!(start(&call(&f, &git, true)), Started::Already);
+}
+
+#[test_id(tw83y0h)]
+#[test]
+fn a_tip_whose_diff_changes_no_test_starts_no_review() {
+    let f = fixture(false);
+    let git = f.git();
+    assert_eq!(start(&call(&f, &git, true)), Started::NoTests);
+    assert!(record::read(&f.run(), "sp-x", &f.tip).is_none());
+}
+
+struct Deps_ {
+    run: PathBuf,
+    answer: Result<String, String>,
+    sessions: Cell<u32>,
+}
+
+impl Deps for Deps_ {
+    fn cfg(&self, key: &str) -> Result<String, String> {
+        match key {
+            MODEL_KEY => Ok("m".into()),
+            CUTOFF_KEY => Ok("90".into()),
+            ARMED_KEY => Ok("1".into()),
+            _ => Err(key.into()),
+        }
+    }
+    fn item(&self, _: &str) -> Result<ItemInfo, String> {
+        Ok(ItemInfo {
+            state: "SUBMITTED".into(),
+            description: "## Acceptance\nx\n".into(),
+        })
+    }
+    fn landing_times(&self) -> Result<BTreeMap<String, u64>, String> {
+        Ok(BTreeMap::new())
+    }
+    fn run_dir(&self) -> Result<PathBuf, String> {
+        Ok(self.run.clone())
+    }
+    fn session(
+        &self,
+        _: &str,
+        _: &str,
+        _: &str,
+        cutoff: Duration,
+        tree: &Tree,
+    ) -> Result<String, String> {
+        self.sessions.set(self.sessions.get() + 1);
+        assert_eq!(
+            cutoff,
+            Duration::from_secs(60),
+            "what is left of the cutoff"
+        );
+        assert!(!tree.rev.is_empty());
+        self.answer.clone()
+    }
+}
+
+#[derive(Default)]
+struct Left {
+    notes: RefCell<Vec<(String, String)>>,
+    emitted: RefCell<Vec<Record>>,
+}
+
+impl Effects for Left {
+    fn note(&self, bead: &str, text: &str) -> Result<(), String> {
+        self.notes.borrow_mut().push((bead.into(), text.into()));
+        Ok(())
+    }
+    fn emit(&self, rec: &Record) {
+        self.emitted.borrow_mut().push(rec.clone());
+    }
+}
+
+fn review(answer: Result<String, String>) -> (Fixture, Left, Record, u32) {
+    let f = fixture(true);
+    let git = f.git();
+    assert_eq!(start(&call(&f, &git, true)), Started::Started);
+    let deps = Deps_ {
+        run: f.run(),
+        answer,
+        sessions: Cell::new(0),
+    };
+    let left = Left::default();
+    run_session(&deps, &left, &git, "main", "sp-x", &f.tip, &|| 1030).unwrap();
+    let rec = record::read(&f.run(), "sp-x", &f.tip).unwrap();
+    let n = deps.sessions.get();
+    (f, left, rec, n)
+}
+
+#[test_id(tnf6c1y)]
+#[test]
+fn a_send_back_is_recorded_with_its_test_id_once_in_the_item_note_and_in_the_otlp_record() {
+    let line = format!("VERDICT: send-back\n- krate/tests/it.rs:10 — question 3 — reads the real clock where krate has a Clock port\nNOTE: odd");
+    let (_f, left, rec, sessions) = review(Ok(line));
+    assert_eq!(sessions, 1);
+    assert_eq!(
+        (rec.state, rec.verdict.as_str(), rec.ended_by),
+        (State::Ended, "send-back", Some(EndedBy::Session))
+    );
+    assert_eq!(rec.duration_secs, 30);
+    assert_eq!(rec.send_backs.len(), 1);
+    let b = &rec.send_backs[0];
+    assert_eq!(
+        (b.file.as_str(), b.line, b.test_id.as_str(), b.question),
+        ("krate/tests/it.rs", 10, NEW, 3)
+    );
+    let notes = left.notes.borrow();
+    assert_eq!(notes.len(), 1);
+    assert!(
+        notes[0].1.contains("new tnew0001")
+            && notes[0].1.contains("changed told0001")
+            && notes[0].1.contains("Noticed: odd"),
+        "{}",
+        notes[0].1
+    );
+    assert_eq!(left.emitted.borrow().len(), 1);
+}
+
+#[test_id(tdy4h8z)]
+#[test]
+fn a_session_past_its_cutoff_ends_the_review_as_cut_with_no_verdict() {
+    let (_f, left, rec, _) = review(Err(format!("{CUT} 60s cutoff")));
+    assert_eq!(
+        (rec.verdict.as_str(), rec.ended_by),
+        ("none", Some(EndedBy::Cut))
+    );
+    assert!(rec.send_backs.is_empty());
+    assert_eq!(
+        (left.notes.borrow().len(), left.emitted.borrow().len()),
+        (1, 1)
+    );
+}
+
+#[test_id(t0ahz6e)]
+#[test]
+fn a_review_ended_by_a_pass_is_not_ended_again_by_its_late_session() {
+    let f = fixture(true);
+    let git = f.git();
+    start(&call(&f, &git, true));
+    let left = Left::default();
+    let none = gate::test_review::verdict::Verdict::None("the gate passed".into());
+    assert!(record::finish(
+        &f.run(),
+        &left,
+        "sp-x",
+        &f.tip,
+        &none,
+        EndedBy::Pass,
+        1010,
+        &|_, _| None
+    ));
+    assert!(!record::finish(
+        &f.run(),
+        &left,
+        "sp-x",
+        &f.tip,
+        &none,
+        EndedBy::Session,
+        1020,
+        &|_, _| None
+    ));
+    let rec = record::read(&f.run(), "sp-x", &f.tip).unwrap();
+    assert_eq!((rec.ended_by, rec.duration_secs), (Some(EndedBy::Pass), 10));
+    assert_eq!(
+        (left.notes.borrow().len(), left.emitted.borrow().len()),
+        (1, 1)
+    );
+}

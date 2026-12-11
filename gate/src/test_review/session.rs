@@ -1,6 +1,6 @@
 //! The real [`Deps`]: spira-lc for the item, the log store for times, one headless agent session.
 
-use super::{Deps, ItemInfo};
+use super::{record, tools, Deps, ItemInfo, Tree};
 use spira_config::bounded::{bounded, bounded_for, EXIT_DEADLINE};
 use std::collections::BTreeMap;
 use std::io::{Read, Write};
@@ -28,8 +28,13 @@ fn lc(args: &[&str]) -> Result<String, String> {
     }
 }
 
-/// The agent's argv: no tool of any kind, the rune as the system prompt.
-pub fn argv(model: &str, prompt: &str) -> Vec<String> {
+/// The agent's argv: the rune as the system prompt, and the four read-only tools of `tree` served
+/// by `gate` as the only tools there are.
+pub fn argv(model: &str, prompt: &str, gate: &str, tree: &Tree) -> Vec<String> {
+    let servers = serde_json::json!({"mcpServers": {tools::SERVER: {
+        "command": gate,
+        "args": ["test-review-tools", tree.root.display().to_string(), tree.rev],
+    }}});
     [
         "-p",
         "--output-format",
@@ -38,8 +43,13 @@ pub fn argv(model: &str, prompt: &str) -> Vec<String> {
         model,
         "--system-prompt",
         prompt,
+        "--strict-mcp-config",
+        "--mcp-config",
+        &servers.to_string(),
         "--tools",
         "",
+        "--allowedTools",
+        &tools::allowed_tools(),
     ]
     .iter()
     .map(|s| s.to_string())
@@ -90,24 +100,20 @@ impl Deps for Real {
         prompt: &str,
         input: &str,
         cutoff: Duration,
+        tree: &Tree,
     ) -> Result<String, String> {
         let agent = spira_config::process::cfg("SPIRA_AGENT")?;
-        ask(&agent, model, prompt, input, cutoff)
+        let gate = spira_config::release_env::tool("gate")?;
+        ask(&agent, &argv(model, prompt, &gate, tree), input, cutoff)
     }
 }
 
 /// One session in `agent` under `cutoff`; the final text of its answer.
-pub fn ask(
-    agent: &str,
-    model: &str,
-    prompt: &str,
-    input: &str,
-    cutoff: Duration,
-) -> Result<String, String> {
+pub fn ask(agent: &str, argv: &[String], input: &str, cutoff: Duration) -> Result<String, String> {
     let secs = cutoff.as_secs_f64();
     let mut child = bounded_for(agent, &secs.to_string())
         .kill_tree()
-        .args(argv(model, prompt))
+        .args(argv)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -140,10 +146,58 @@ pub fn ask(
     );
     let st = status.map_err(|e| format!("the session could not be waited for: {e}"))?;
     if st.code() == Some(EXIT_DEADLINE) {
-        return Err(format!("the session ran past its {secs}s cutoff"));
+        return Err(format!("{} {secs}s cutoff", super::submit::CUT));
     }
     if !st.success() {
         return Err(format!("the session failed ({st}): {}", err.trim()));
     }
     crate::judge::result_text(&out).ok_or_else(|| "the session's output has no result".to_string())
+}
+
+/// The item's note through spira-lc, and the review's OTLP record.
+impl record::Effects for Real {
+    fn note(&self, bead: &str, text: &str) -> Result<(), String> {
+        let mut child = bounded("spira-lc")
+            .args(["content", "note", bead, "--stdin"])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::null())
+            .stderr(Stdio::piped())
+            .spawn()
+            .map_err(|e| format!("spira-lc: {e}"))?;
+        let mut sin = child.stdin.take().expect("piped");
+        let _ = sin.write_all(text.as_bytes());
+        drop(sin);
+        let o = child
+            .wait_with_output()
+            .map_err(|e| format!("spira-lc: {e}"))?;
+        if o.status.success() {
+            Ok(())
+        } else {
+            Err(format!(
+                "spira-lc content note {bead}: {}",
+                String::from_utf8_lossy(&o.stderr).trim()
+            ))
+        }
+    }
+
+    fn emit(&self, rec: &record::Record) {
+        let endpoint = crate::real::collector_endpoint(spira_config::process::cfg);
+        let start = std::time::UNIX_EPOCH + Duration::from_secs(rec.started);
+        spira_otel::ops::emit(
+            &endpoint,
+            "spira-gate",
+            &spira_otel::ops::Op {
+                operation: "test-review".into(),
+                phase: rec.ended_by.map(|b| format!("{b:?}").to_lowercase()),
+                subject: rec.bead.clone(),
+                repo: None,
+                start,
+                duration: Duration::from_secs(rec.duration_secs),
+                result: rec.verdict.clone(),
+                cost: None,
+                tests: Some(rec.tests.len() as u64),
+                place: None,
+            },
+        );
+    }
 }

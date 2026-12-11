@@ -222,15 +222,15 @@ fn is_test_fn(i: &Item) -> bool {
             .any(|a| a.starts_with("#[test") || a.contains("::test]"))
 }
 
-fn tests_of(tree: &mut Tree, input: &Input) -> Result<Vec<Test>, String> {
-    let changed: Vec<Changed> = input.git.changed(input.base, input.rev)?;
-    let ranges = changed_lines(&input.git.diff(input.base, input.rev, 0)?);
+fn tests_of(tree: &mut Tree, git: &Git, base: &str, rev: &str) -> Result<Vec<Test>, String> {
+    let changed: Vec<Changed> = git.changed(base, rev)?;
+    let ranges = changed_lines(&git.diff(base, rev, 0)?);
     let mut old_ids = BTreeSet::new();
     for c in changed
         .iter()
         .filter(|c| c.status != 'A' && c.old.ends_with(".rs"))
     {
-        if let Some(src) = input.git.show(input.base, &c.old) {
+        if let Some(src) = git.show(base, &c.old) {
             let items = rust_src::items(&src, &rust_src::mask(&src));
             old_ids.extend(items.iter().filter_map(Item::test_id));
         }
@@ -492,7 +492,7 @@ pub fn build(input: &Input) -> Result<String, String> {
         parsed: BTreeMap::new(),
         crates: BTreeMap::new(),
     };
-    let tests = tests_of(&mut tree, input)?;
+    let tests = tests_of(&mut tree, input.git, input.base, input.rev)?;
     let helpers = helpers_of(&mut tree, &tests);
     let mut out = String::new();
     let kind = if input.landed {
@@ -619,4 +619,87 @@ pub fn build(input: &Input) -> Result<String, String> {
         }
     }
     Ok(out)
+}
+
+/// A test the reviewed diff adds or changes.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct Reviewed {
+    pub id: String,
+    pub file: String,
+    pub new: bool,
+}
+
+fn tree_at<'a>(git: &'a Git, rev: &'a str) -> Tree<'a> {
+    Tree {
+        git,
+        rev,
+        parsed: BTreeMap::new(),
+        crates: BTreeMap::new(),
+    }
+}
+
+/// The tests `rev` adds or changes against `base`, each marked new or changed.
+pub fn changed_tests(git: &Git, base: &str, rev: &str) -> Result<Vec<Reviewed>, String> {
+    let mut tree = tree_at(git, rev);
+    Ok(tests_of(&mut tree, git, base, rev)?
+        .into_iter()
+        .map(|t| Reviewed {
+            id: t.id,
+            file: t.file,
+            new: t.new,
+        })
+        .collect())
+}
+
+/// The test id of the test function holding `line` of `file` at `rev`.
+pub fn test_id_at(git: &Git, rev: &str, file: &str, line: usize) -> Option<String> {
+    let mut tree = tree_at(git, rev);
+    let p = tree.parsed(file)?;
+    rust_src::enclosing_fn(&p.items, line).and_then(Item::test_id)
+}
+
+/// The ports and fakes of the crate in `dir` at `rev`, as `(path:line, text)`.
+pub fn ports_and_fakes_in(git: &Git, rev: &str, dir: &str) -> Option<Vec<(String, String)>> {
+    let dir = dir.trim_matches('/');
+    let manifest = if dir.is_empty() {
+        "Cargo.toml".to_string()
+    } else {
+        format!("{dir}/Cargo.toml")
+    };
+    let info = crate_info(dir, &git.show(rev, &manifest)?);
+    Some(ports_and_fakes(&mut tree_at(git, rev), &info))
+}
+
+/// The definitions named `name` at `rev`: `(path:line, text)`.
+pub fn definitions_of(git: &Git, rev: &str, name: &str) -> Vec<(String, String)> {
+    let mut tree = tree_at(git, rev);
+    let pattern = format!(
+        "(fn|struct|enum|trait|type|const) +{}\\b",
+        regex_escape(name)
+    );
+    let files = tree.rs_with("", &pattern);
+    let mut out = Vec::new();
+    for f in files {
+        if let Some(p) = tree.parsed(&f) {
+            out.extend(
+                p.items
+                    .iter()
+                    .filter(|i| i.name == name && i.kind != Kind::Mod)
+                    .map(|i| (format!("{f}:{}", i.start), i.text.clone())),
+            );
+        }
+    }
+    out
+}
+
+fn regex_escape(s: &str) -> String {
+    s.chars()
+        .flat_map(|c| {
+            if c.is_ascii_alphanumeric() || c == '_' {
+                vec![c]
+            } else {
+                vec!['\\', c]
+            }
+        })
+        .collect()
 }
