@@ -439,8 +439,8 @@ pub fn registration_on<D: Decider + Default + 'static>(
     }
 }
 
-fn default_carry<D: Decider>() -> String {
-    serde_json::to_string(&D::State::default()).unwrap_or_default()
+fn default_carry<D: Decider>() -> Result<String, String> {
+    serde_json::to_string(&D::State::default()).map_err(|e| e.to_string())
 }
 
 /// The least time between two turns of the decider `D` declared as `name` with `keys`; zero for

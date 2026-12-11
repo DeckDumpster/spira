@@ -25,6 +25,24 @@ impl FactSource for Empty {
     }
 }
 
+/// A task with no carry rows.
+struct Nothing;
+
+impl runtime::event::Handler for Nothing {
+    fn interests(&self) -> &[runtime::event::EventKindTag] {
+        &[]
+    }
+
+    fn handle(
+        &self,
+        _: &runtime::event::Ctx,
+        _: &runtime::event::Projection,
+        _: &runtime::event::Event,
+    ) -> Vec<runtime::event::Command> {
+        vec![]
+    }
+}
+
 /// A decider the walk reached, and the carries it was judged against.
 struct Walked {
     task: &'static str,
@@ -73,8 +91,14 @@ fn walk(
 ) -> Option<(Walked, Vec<String>)> {
     let (codec, default) = (reg.rows?, reg.default_carry?);
     let asks = reg.facts.clone();
-    let mut kept = vec![("the default carry", through_rows(&codec, &default()))];
     let mut found = vec![];
+    let mut kept = vec![];
+    match default() {
+        Ok(body) => kept.push(("the default carry", through_rows(&codec, &body))),
+        Err(why) => found.push(format!(
+            "{task}: its default carry does not serialise: {why}"
+        )),
+    }
     if reg.refused.is_none() {
         let mut rig = TaskRig::new(1, reg)
             .expect("the row boots")
@@ -97,6 +121,32 @@ fn walk(
     Some((Walked { task, asks, kept }, found))
 }
 
+/// Walks each decider row; one that cannot be judged is reported by name.
+fn walk_all(
+    rows: impl Iterator<
+        Item = (
+            &'static str,
+            &'static str,
+            runtime::event::EventKind,
+            Registration,
+        ),
+    >,
+) -> (Vec<Walked>, Vec<String>) {
+    let (mut walked, mut found) = (vec![], vec![]);
+    for (task, stream, tick, reg) in rows {
+        match walk(task, stream, tick, reg) {
+            Some((w, f)) => {
+                walked.push(w);
+                found.extend(f);
+            }
+            None => found.push(format!(
+                "{task}: it registers no rows or no default carry, so its carry cannot be judged"
+            )),
+        }
+    }
+    (walked, found)
+}
+
 /// What is wrong with a walk that reached `walked` deciders of a table that has `table`.
 fn short(walked: usize, table: usize) -> Option<String> {
     (walked == 0 || walked < table)
@@ -110,19 +160,18 @@ fn every_decider_in_the_table_settles_its_facts_from_its_own_rows_and_reads_noth
     let _env = testkit::env_read();
     let run = testkit::TempDir::new("decider-facts-run");
     let settings: Settings = settings::settings_at(&run.path().join("none.sock"), run.path());
-    let mut walked = vec![];
-    let mut found = vec![];
-    for row in groups::all() {
-        let (_, stream, tick) = (row.boot)();
-        if let Some((w, f)) = walk(row.name, stream, tick, (row.build)(&settings)) {
-            walked.push(w);
-            found.extend(f);
-        }
-    }
-    found.extend(short(
-        walked.len(),
-        groups::DeciderRows::<Settings, Effects>::TASKS.len(),
-    ));
+    let table: Vec<&str> = groups::DeciderRows::<Settings, Effects>::TASKS
+        .iter()
+        .map(|t| t.name)
+        .collect();
+    let rows = groups::all()
+        .filter(|r| table.contains(&r.name))
+        .map(|row| {
+            let (_, stream, tick) = (row.boot)();
+            (row.name, stream, tick, (row.build)(&settings))
+        });
+    let (walked, mut found) = walk_all(rows);
+    found.extend(short(walked.len(), table.len()));
     assert_eq!(
         found,
         Vec::<String>::new(),
@@ -133,7 +182,6 @@ fn every_decider_in_the_table_settles_its_facts_from_its_own_rows_and_reads_noth
         walked.iter().any(|w| w.kept.len() == 2 && !w.asks.is_empty()),
         "no decider with declared facts left a carry on its first turn, so the turn's carry was never judged"
     );
-    assert!(walked.iter().all(|w| !w.task.is_empty()));
 }
 
 #[test_id(tzt0yf6)]
@@ -176,5 +224,17 @@ fn the_check_names_a_planted_carry_that_does_not_settle_a_whole_history_read_and
         "{}",
     );
     assert_eq!(bounded, Vec::<String>::new());
+    let (walked, found) = walk_all(
+        [(
+            "bare",
+            "bare.stream",
+            runtime::event::EventKind::new("bare.tick", ""),
+            Registration::new("bare", Nothing),
+        )]
+        .into_iter(),
+    );
+    assert!(walked.is_empty());
+    assert_eq!(found.len(), 1, "{found:?}");
+    assert!(found[0].starts_with("bare: it registers no rows"));
     assert!(short(0, 0).is_some() && short(3, 4).is_some() && short(4, 4).is_none());
 }

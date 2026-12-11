@@ -873,7 +873,7 @@ pub struct Registration {
     /// under one key. `None` keeps the whole carry.
     pub rows: Option<RowCodec>,
     /// The carried state a task has before its first turn, as the JSON its stream would emit.
-    pub default_carry: Option<fn() -> String>,
+    pub default_carry: Option<fn() -> Result<String, String>>,
     pub wake: Option<Wake>,
     /// The facts the scheduler fetches before each call of the handler and hands over in [`Ctx::facts`].
     pub facts: Vec<decider::Ask>,
@@ -962,7 +962,7 @@ impl Registration {
         self
     }
 
-    pub fn with_default_carry(mut self, default_carry: fn() -> String) -> Self {
+    pub fn with_default_carry(mut self, default_carry: fn() -> Result<String, String>) -> Self {
         self.default_carry = Some(default_carry);
         self
     }
