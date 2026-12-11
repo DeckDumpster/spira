@@ -209,7 +209,7 @@ fn build_and_run(h: &dyn Host, a: &LocalArgs) -> u8 {
     .unwrap_or(1)
 }
 
-const RUN_SCRIPT: &str = r#"set -uo pipefail
+pub(super) const RUN_SCRIPT: &str = r#"set -uo pipefail
 cd "$HOME"
 exec env -i HOME="$HOME" USER="${USER:-spirauser}" LANG="${LANG:-C.UTF-8}" PATH="$2" \
     XDG_RUNTIME_DIR="${XDG_RUNTIME_DIR:-}" DBUS_SESSION_BUS_ADDRESS="${DBUS_SESSION_BUS_ADDRESS:-}" \

@@ -5886,7 +5886,8 @@ fn spira_env_target_names_the_release_directory_not_the_symlink_to_it() {
 
 #[test_id(t4uelnb)]
 #[test]
-fn the_env_target_names_the_tailscale_package_only_where_tailscale_is_on_and_an_unset_key_is_refused() {
+fn the_env_target_names_the_tailscale_package_only_where_tailscale_is_on_and_an_unset_key_is_refused(
+) {
     let td = TempDir::new("env-target-ts");
     assert!(spira_env::target(td.path(), true).ends_with("#spira-env-tailscale"));
     assert!(spira_env::target(td.path(), false).ends_with("#spira-env"));
@@ -5906,6 +5907,19 @@ fn the_env_target_names_the_tailscale_package_only_where_tailscale_is_on_and_an_
     };
     let cfg = Config::resolve_with(&flags, &env, None, &on).unwrap();
     assert_eq!(cfg.tailscale(), Ok(true));
+}
+
+#[test_id(tgn1vo2)]
+#[test]
+fn a_deps_check_whose_tailscale_key_is_unreadable_reports_it_by_name_and_builds_nothing() {
+    let t = TempDir::new("env-deps-ts");
+    let (rel, _home, nix) = stamping(&t);
+    let p = crate::verify::deps_problems(&rel, "", &nix, Err("SPIRA_TAILSCALE is not set".into()));
+    assert!(
+        p[0].contains("cannot build") && p[0].contains("SPIRA_TAILSCALE"),
+        "{p:?}"
+    );
+    assert!(nix.log.borrow().is_empty());
 }
 
 const STAMP: &str = spira_config::SPIRA_ENV_SOURCE_REL;

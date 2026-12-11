@@ -144,7 +144,7 @@ fn pre_activate_script(rel: &Path, envs: &[(String, String)]) -> Vec<String> {
 
 /// The dependency check, against the env `rel`'s own flake builds. The build is linked in a
 /// scratch dir: the installed env link is activation's to move.
-fn deps_problems(
+pub(crate) fn deps_problems(
     rel: &Path,
     path: &str,
     nix: &dyn Nix,
