@@ -917,3 +917,5 @@ docker_host
 test_review_model
 test_review_cutoff_secs
 gate_io_some_avg10_max
+source_check_label
+source_check_catchup_max
