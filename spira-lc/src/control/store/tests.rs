@@ -53,6 +53,7 @@ fn claim(holder: &str, lease_until: i64) -> BeadEventKind {
         persona: None,
         directed: None,
         account: None,
+        launch: None,
     }
 }
 
@@ -2023,6 +2024,7 @@ fn stacked_working(s: &Store<MemBackend>) -> state_store::Fence {
         persona: None,
         directed: None,
         account: None,
+        launch: None,
     };
     let (out, fence) = s
         .claim(

@@ -987,6 +987,7 @@ mod tests {
                 escalation_model: None,
                 claude_config_dir: None,
                 executor: None,
+                launch_policy: Default::default(),
                 agent: None,
             },
         );
@@ -1018,6 +1019,7 @@ mod tests {
                 escalation_model: None,
                 claude_config_dir: None,
                 executor: None,
+                launch_policy: Default::default(),
                 agent: None,
             },
         );

@@ -6281,6 +6281,7 @@ mod tests {
                         persona: None,
                         directed: None,
                         account: None,
+                        launch: None,
                     },
                 );
                 if stack_depth > 0 {
@@ -7905,6 +7906,7 @@ mod tests {
                 persona: None,
                 directed: None,
                 account: None,
+                launch: None,
             };
             assert_eq!(plane.apply(id, "dwarf-1", &claim).0, 0);
             if id == other {

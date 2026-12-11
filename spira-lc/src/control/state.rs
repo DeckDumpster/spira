@@ -151,6 +151,9 @@ fn column(rec: &LifecycleRecord, r: Option<&Readiness>, view: &Value, name: &str
         }),
         "ask_since" => number(row.ask_since),
         "red_deny" => text(row.red_deny.as_deref()),
+        "launch" => row.launch.as_ref().map_or(Value::Null, |l| {
+            serde_json::to_value(l).unwrap_or(Value::Null)
+        }),
         "takeover" => row.takeover.as_ref().map_or(Value::Null, |t| {
             serde_json::to_value(t).unwrap_or(Value::Null)
         }),
@@ -198,6 +201,7 @@ const SHOWN: &[&str] = &[
     "takeover",
     "ask_since",
     "red_deny",
+    "launch",
 ];
 
 const LISTED: &[&str] = &[
@@ -247,6 +251,7 @@ fn row(rec: &LifecycleRecord, r: Option<&Readiness>, view: &Value, cols: &[&str]
     Value::Object(
         cols.iter()
             .map(|c| (c.to_string(), column(rec, r, view, c)))
+            .filter(|(c, v)| !(c == "launch" && v.is_null()))
             .collect::<Map<_, _>>(),
     )
 }

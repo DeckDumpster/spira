@@ -361,7 +361,7 @@ pub enum Step {
     Bead {
         expect: String,
         version: String,
-        kind: BeadEventKind,
+        kind: Box<BeadEventKind>,
     },
     Skip(NotRecorded),
 }
@@ -392,7 +392,7 @@ pub fn plan_delivery(d: &Delivery, shown: &serde_json::Value) -> Step {
         false => Step::Bead {
             expect: state.clone(),
             version: version.clone(),
-            kind: BeadEventKind::ContentOnBase { proof },
+            kind: Box::new(BeadEventKind::ContentOnBase { proof }),
         },
     };
     match d {

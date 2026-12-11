@@ -209,6 +209,7 @@ mod tests {
             persona: None,
             directed: None,
             account: None,
+            launch: None,
         };
         let ev = BeadEvent {
             expect: BeadState::Ready,

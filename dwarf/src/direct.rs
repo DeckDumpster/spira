@@ -1077,6 +1077,7 @@ mod tests {
                 persona: None,
                 directed,
                 account: None,
+                launch: None,
             }
         }
         fn takeover_left(&self) -> bool {

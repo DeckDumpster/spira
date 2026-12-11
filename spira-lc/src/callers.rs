@@ -939,11 +939,11 @@ fn deliver(args: &[String], m: &mut dyn Machine) -> Answer {
     };
     match plan_delivery(&delivery, &shown) {
         Step::Bead { kind, .. } => {
-            let proof = match &kind {
+            let proof = match &*kind {
                 BeadEventKind::ContentOnBase { proof } => proof.clone(),
                 _ => String::new(),
             };
-            let ans = with_row(m, &id, actor, |_| Ok(kind.clone()));
+            let ans = with_row(m, &id, actor, |_| Ok((*kind).clone()));
             let how = if sub == "pr-merged" { "merged pull request" } else { "push" };
             let line = if ans.code == 0 {
                 let to = if sub == "pr-merged" { "LANDED" } else { "CERTIFIED -> LANDED" };
@@ -1017,6 +1017,7 @@ fn claim_unheld(
         persona: None,
         directed: None,
         account: None,
+        launch: None,
     };
     let _ = event(
         m,

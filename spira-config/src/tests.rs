@@ -1292,3 +1292,101 @@ fn the_file_refusals_name_a_missing_id_prefix_and_a_missing_model_together() {
         "{lines:?}"
     );
 }
+
+const PROFILED: &str = "[executor.far]\ncommand = [\"/opt/far/adapter\"]\n\n[launch_profile.A]\nagent = \"agent-a\"\nmodel = \"model-a\"\n\n[launch_profile.B]\nexecutor = \"far\"\nagent = \"agent-b\"\nmodel = \"model-b\"\n\n[persona.builder]\nmodel = \"m\"\n";
+
+#[test_id(tlp0001)]
+#[test]
+fn a_launch_policy_naming_an_undeclared_profile_is_refused_naming_the_key() {
+    let doc = format!("{PROFILED}launch_policy = {{ A = 1, C = 1 }}\n");
+    let e = validate(&doc).unwrap_err();
+    assert!(
+        e.contains("persona.builder.launch_policy") && e.contains("\"C\""),
+        "{e}"
+    );
+}
+
+#[test_id(tlp0002)]
+#[test]
+fn a_launch_policy_whose_weights_sum_to_zero_is_refused_naming_the_key() {
+    let doc = format!("{PROFILED}launch_policy = {{ A = 0, B = 0 }}\n");
+    let e = validate(&doc).unwrap_err();
+    assert!(
+        e.contains("persona.builder.launch_policy") && e.contains("sum to 0"),
+        "{e}"
+    );
+}
+
+#[test_id(tlp0003)]
+#[test]
+fn a_launch_profile_naming_an_unregistered_executor_is_refused_naming_the_profile() {
+    let doc = PROFILED.replace("executor = \"far\"", "executor = \"gone\"");
+    let e = validate(&doc).unwrap_err();
+    assert!(
+        e.contains("launch_profile.B.executor") && e.contains("\"gone\""),
+        "{e}"
+    );
+}
+
+#[test_id(tlp0004)]
+#[test]
+fn a_launch_policy_set_through_the_cli_path_is_refused_and_left_unwritten_when_it_cannot_resolve() {
+    let d = testkit::TempDir::new("spira-config-launch-set");
+    let file = d.path().join("spira.toml");
+    std::fs::write(&file, PROFILED).unwrap();
+    let e = set_paths_in_file(
+        &file,
+        &[("persona.builder.launch_policy", "{\"A\":1,\"C\":2}")],
+    )
+    .unwrap_err();
+    assert!(e.contains("persona.builder.launch_policy"), "{e}");
+    let e =
+        set_paths_in_file(&file, &[("persona.builder.launch_policy", "{\"A\":0}")]).unwrap_err();
+    assert!(e.contains("persona.builder.launch_policy"), "{e}");
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), PROFILED);
+    set_paths_in_file(
+        &file,
+        &[("persona.builder.launch_policy", "{\"A\":2,\"B\":1}")],
+    )
+    .unwrap();
+    let doc = load(&file).unwrap();
+    assert_eq!(doc.persona["builder"].launch_policy["A"], 2);
+}
+
+#[test_id(tlp0005)]
+#[test]
+fn a_policy_picks_the_same_profile_for_a_bead_never_a_weightless_one_and_follows_the_weights() {
+    use crate::launch::{pick, policy_of};
+    let doc = validate(&format!("{PROFILED}launch_policy = {{ A = 2, B = 1 }}\n")).unwrap();
+    let policy = policy_of(&doc, "builder").unwrap().unwrap();
+    let ids: Vec<String> = (0..300).map(|i| format!("sp-b{i:03}")).collect();
+    let picked: Vec<&str> = ids
+        .iter()
+        .map(|i| pick(i, &policy.weights).unwrap())
+        .collect();
+    assert_eq!(
+        picked,
+        ids.iter()
+            .map(|i| pick(i, &policy.weights).unwrap())
+            .collect::<Vec<_>>()
+    );
+    let a = picked.iter().filter(|p| **p == "A").count();
+    assert!((160..240).contains(&a), "A got {a} of 300 under 2:1");
+    let only_b = [("A".to_string(), 0u32), ("B".to_string(), 3)]
+        .into_iter()
+        .collect();
+    assert!(ids.iter().all(|i| pick(i, &only_b) == Some("B")));
+    let assigned = policy.assign("sp-b000");
+    assert_eq!(assigned.profile, picked[0]);
+    assert_eq!(assigned.policy_version, policy.version);
+    let changed = policy_of(
+        &validate(&format!("{PROFILED}launch_policy = {{ A = 1, B = 1 }}\n")).unwrap(),
+        "builder",
+    )
+    .unwrap()
+    .unwrap();
+    assert_ne!(
+        changed.version, policy.version,
+        "the version is the policy's content"
+    );
+}
