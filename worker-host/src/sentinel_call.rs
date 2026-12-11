@@ -139,7 +139,8 @@ fn own_dirs<'a>(runes: impl IntoIterator<Item = &'a String>) -> BTreeMap<String,
     runes
         .into_iter()
         .filter_map(|r| {
-            Some((r.clone(), doc.persona.get(r)?.pause_scopes())).filter(|(_, d)| !d.is_empty())
+            Some((r.clone(), doc.persona.get(r)?.pause_scopes()))
+                .filter(|(_, d)| !d.is_empty())
         })
         .collect()
 }
@@ -298,12 +299,16 @@ pub fn gathers_run() -> u64 {
 /// The key of everything [`gather_fresh`] reads, taken from stats, directory listings and the
 /// unit-move counter, never from a file's content; and whether a holder record exists, whose
 /// liveness no file reports.
-fn input_stamp(e: &Env, pinned: &BTreeMap<String, String>, run: &Path, home: &Path) -> (u64, bool) {
+fn input_stamp(
+    e: &Env,
+    pinned: &BTreeMap<String, String>,
+    run: &Path,
+    home: &Path,
+) -> (u64, bool) {
     use cockpit_collect::probes::inputs::Inputs;
     let mut i = Inputs::bare();
     i.value(
-        e.units
-            .as_deref()
+        e.units.as_deref()
             .map(|u| u as *const dyn runtime::units::Units as *const () as usize),
     );
     i.value(pinned);
@@ -923,12 +928,7 @@ pub fn unit_start(
     let attempt = c
         .attempts()
         .reserve(&start.rune, &c.worker(), &slot)
-        .map_err(|e| {
-            format!(
-                "{UNIT_START} {}: no attempt reserved: {e} — not calling",
-                start.rune
-            )
-        })?;
+        .map_err(|e| format!("{UNIT_START} {}: no attempt reserved: {e} — not calling", start.rune))?;
     env.push((ATTEMPT_ENV.into(), attempt.clone()));
     let unit = UnitSpec {
         task: NAME.into(),
@@ -949,12 +949,9 @@ pub fn unit_start(
     })
     .map_err(|e| e.to_string())?;
     let started = units::effect(unitp, units::UNIT_START, &input)?;
-    c.attempts().started(&attempt).map_err(|e| {
-        format!(
-            "{UNIT_START} {}: attempt {attempt} not marked started: {e}",
-            start.rune
-        )
-    })?;
+    c.attempts()
+        .started(&attempt)
+        .map_err(|e| format!("{UNIT_START} {}: attempt {attempt} not marked started: {e}", start.rune))?;
     Ok(started)
 }
 
@@ -1021,8 +1018,7 @@ pub fn preempt_log(e: &Env, input: &str) -> Result<String, String> {
 pub fn hold_lift(e: &Env, input: &str) -> Result<String, String> {
     let l: HoldLift = serde_json::from_str(input).map_err(|e| format!("{HOLD_LIFT}: {e}"))?;
     let lifted = hold_write(&e.run_dir, input);
-    e.dial
-        .say_stop(spira_pub::standing::hold_now(&e.run_dir, &l.id));
+    e.dial.say_stop(spira_pub::standing::hold_now(&e.run_dir, &l.id));
     lifted
 }
 

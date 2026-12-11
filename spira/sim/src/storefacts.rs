@@ -130,11 +130,7 @@ impl FactSource for WorldFacts {
                         match a {
                             Arg::Text(t) => owned.push(t.clone()),
                             Arg::Carried { pointer, .. } => {
-                                return Err(self.refuse(
-                                    task,
-                                    fact,
-                                    format!("{pointer} reached the world unresolved"),
-                                ))
+                                return Err(self.refuse(task, fact, format!("{pointer} reached the world unresolved")))
                             }
                             Arg::Ids(picks) => {
                                 let ids = decider::ids_of(picks, &facts.reads);
@@ -421,10 +417,7 @@ mod tests {
         let run = run_with_fixtures(7, script(), vec![asking], |d, _| d).expect("the run");
         assert_eq!(run.unanswered_facts, vec![]);
         let told = seen.lock().unwrap().clone();
-        assert!(
-            matches!(&told[..], [(_, Ok(rows))] if rows == "[]"),
-            "{told:?}"
-        );
+        assert!(matches!(&told[..], [(_, Ok(rows))] if rows == "[]"), "{told:?}");
     }
 
     #[test_id(t6x8jdq)]

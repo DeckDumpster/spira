@@ -1,10 +1,10 @@
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use crate::gate_worker;
 use batcher_cut::io;
 use runtime::ports::{Clock, Proc};
 use spira_store::lc_call::LcClient;
+use crate::gate_worker;
 
 use crate::batcher_local as edge;
 

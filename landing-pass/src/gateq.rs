@@ -342,8 +342,7 @@ impl GateQueue {
             return Ok(format!("{dropped} queued job(s) dropped, none running"));
         }
         let run = self.root.parent().unwrap_or(&self.root);
-        gate::machine::request_cancel(run, &gate::machine::id_for(bead, ""), why)
-            .map(|said| format!("{dropped} dropped; {said}"))
+        gate::machine::request_cancel(run, &gate::machine::id_for(bead, ""), why).map(|said| format!("{dropped} dropped; {said}"))
     }
 
     /// The verdict for this branch at this tip, left in place for the pass that will judge it.
@@ -722,10 +721,8 @@ mod tests {
     fn withdrawing_a_bead_drops_its_queued_job_and_says_so_and_leaves_other_beads_alone() {
         let d = tmpdir("withdraw-queued");
         let (q, said) = heard(GateQueue::new(&d).with_gate(""));
-        q.enqueue(&Job::new("r", "spira/sp-a", "sp-a", "t1", false))
-            .unwrap();
-        q.enqueue(&Job::new("r", "spira/sp-b", "sp-b", "t1", false))
-            .unwrap();
+        q.enqueue(&Job::new("r", "spira/sp-a", "sp-a", "t1", false)).unwrap();
+        q.enqueue(&Job::new("r", "spira/sp-b", "sp-b", "t1", false)).unwrap();
         q.withdraw_bead("sp-a", "sent back").unwrap();
         let left: Vec<String> = q.queued().into_iter().map(|j| j.bead).collect();
         assert_eq!(left, ["sp-b"]);
@@ -740,12 +737,10 @@ mod tests {
 
     #[test_id(tj9q59y)]
     #[test]
-    fn withdrawing_a_bead_whose_job_is_claimed_asks_its_gate_to_cancel_and_one_not_yet_running_is_refused(
-    ) {
+    fn withdrawing_a_bead_whose_job_is_claimed_asks_its_gate_to_cancel_and_one_not_yet_running_is_refused() {
         let d = tmpdir("withdraw-claimed");
         let q = GateQueue::new(&d).with_gate("");
-        q.enqueue(&Job::new("r", "spira/sp-a", "sp-a", "t1", false))
-            .unwrap();
+        q.enqueue(&Job::new("r", "spira/sp-a", "sp-a", "t1", false)).unwrap();
         q.claim(0).unwrap();
         let early = q.withdraw_bead("sp-a", "sent back").unwrap_err();
         assert!(early.contains("no gate run"), "{early}");
@@ -954,8 +949,7 @@ mod tests {
         let q = GateQueue::new(&d);
         let out = "gate: VERDICT=NO_VERDICT reason=cancelled branch=spira/sp-a repo=r suite=-\n";
         for _ in 0..3 {
-            q.enqueue(&Job::new("r", "spira/sp-a", "sp-a", "t1", false))
-                .unwrap();
+            q.enqueue(&Job::new("r", "spira/sp-a", "sp-a", "t1", false)).unwrap();
             let claimed = q.claim(0).unwrap();
             let cancelled = Done {
                 job: claimed,

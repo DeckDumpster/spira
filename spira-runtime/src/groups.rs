@@ -65,10 +65,7 @@ pub static COMPOSITION: Composition<Settings, Effects> = Composition {
 /// Why a re-pin of `key` waits: the batcher is driving a round on a key it pins.
 fn repin_hold(engine: &runtime::Engine, key: &str) -> Option<&'static str> {
     let driving = engine
-        .carry_body(
-            deciders::batcher_local::NAME,
-            deciders::batcher_local::STATE,
-        )
+        .carry_body(deciders::batcher_local::NAME, deciders::batcher_local::STATE)
         .is_some_and(|b| deciders::batcher_local::driving(&b));
     (driving && deciders::batcher_local::KEYS.contains(&key))
         .then_some("the batcher to finish the round it is driving")
@@ -242,18 +239,10 @@ mod tests {
             .expect("the decider's directory composes the row");
         assert!(ROW_CRATES.iter().all(|(name, _)| *name != "persona.ops"));
         let (_, stream, tick) = (row.boot)();
-        assert_eq!(
-            (stream, tick.tag.as_str()),
-            ("task.persona.ops", "ops.tick")
-        );
+        assert_eq!((stream, tick.tag.as_str()), ("task.persona.ops", "ops.tick"));
         assert_eq!(row.topics, ["world/state", "stop/#", "persona/ops/pass"]);
         assert_eq!(row.period.map(|p| p.why), None);
-        for effect in [
-            "persona.ops.observe",
-            "persona.ops.brief",
-            "unit.start",
-            "unit.stop",
-        ] {
+        for effect in ["persona.ops.observe", "persona.ops.brief", "unit.start", "unit.stop"] {
             assert!(row.effects.contains(&effect), "{effect}");
         }
     }

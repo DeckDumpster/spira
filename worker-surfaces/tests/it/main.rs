@@ -436,6 +436,7 @@ pub(crate) fn other_task_ran_after(said: &Said, from: usize) -> bool {
     said[from..]
         .iter()
         .any(|(n, _, _)| n == runtime::heartbeat::PING)
+
 }
 
 /// The service's effects over the program, started on its first request or never.

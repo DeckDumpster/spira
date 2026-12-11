@@ -355,7 +355,10 @@ fn unit_dwarves(
         })
         .collect();
     dwarves.sort_by(|a, b| a.record.cmp(&b.record));
-    Ok(Live { dwarves, changed })
+    Ok(Live {
+        dwarves,
+        changed,
+    })
 }
 
 /// `(holder pid, bead)` of each held row in a `list` reply; `None` for a reply that is not one.

@@ -84,10 +84,7 @@ fn the_running_program_answers_each_request_the_incident_and_content_and_ask_row
     let said = ask(&w, "incident.alarms.observe", "{}").expect("the alarms observe is answered");
     assert!(said.contains("\"attempts\""), "{said}");
     let attempt = r#"{"id":"m1","delivered":true,"at":5,"caller":"c","kind":"k","reference":"r"}"#;
-    assert_eq!(
-        ask(&w, "incident.alarms.attempt", attempt).unwrap(),
-        "recorded"
-    );
+    assert_eq!(ask(&w, "incident.alarms.attempt", attempt).unwrap(), "recorded");
     assert_eq!(
         ask(&w, "incident.settle.observe", r#"{"incidents":[]}"#).unwrap(),
         r#"{"incidents":[]}"#

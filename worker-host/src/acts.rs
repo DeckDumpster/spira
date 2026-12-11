@@ -210,10 +210,7 @@ pub fn incident_event(input: &str) -> Result<String, String> {
 pub const REFLECT_BIN: &str = "spira-runtime";
 
 pub fn reflect_argv(bin: &std::path::Path, ids: &[String]) -> Vec<String> {
-    let mut argv = vec![
-        bin.to_string_lossy().into_owned(),
-        sentinel::reflect::VERB.into(),
-    ];
+    let mut argv = vec![bin.to_string_lossy().into_owned(), sentinel::reflect::VERB.into()];
     argv.extend(ids.iter().cloned());
     argv
 }
