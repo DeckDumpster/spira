@@ -687,6 +687,19 @@ fn skuld_refusal(op: &str, why: &str) -> i32 {
     2
 }
 
+/// The ids the shown item is blocked by.
+fn blocks_of(shown: &str) -> Vec<String> {
+    let v: serde_json::Value = serde_json::from_str(shown).unwrap_or_default();
+    let item = v.get(0).unwrap_or(&v);
+    item["dependencies"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|d| d["type"] == "blocks")
+        .filter_map(|d| d["depends_on_id"].as_str().map(str::to_string))
+        .collect()
+}
+
 /// The lifecycle row of `item`, `None` when it has none.
 fn row_of_item(item: &str) -> Result<Option<spira_store::lc_state::Row>, String> {
     spira_store::lc_state::row_on(&lc()?, item)
@@ -2266,7 +2279,7 @@ fn cmd_amend(home: &str, args: &[String]) -> i32 {
     if replace && is_concierge() {
         let (_, shown) = door(&s(&["show", &id, "--json"]));
         let labels = parse_show_row(&shown).map(|r| r.labels).unwrap_or_default();
-        let skuld_bound = rune_names(home).iter().any(|r| {
+        let skuld_bound = rune_names(home).into_iter().find(|r| {
             let own: Vec<String> = rune_label(home, r)
                 .split(',')
                 .map(|l| l.trim().to_string())
@@ -2274,7 +2287,7 @@ fn cmd_amend(home: &str, args: &[String]) -> i32 {
                 .collect();
             requires_skuld(home, r) && bead::is_builder_bead(&labels, &own)
         });
-        if skuld_bound {
+        if let Some(rune) = skuld_bound {
             let body = body_file
                 .as_deref()
                 .map(|f| std::fs::read_to_string(f).unwrap_or_default());
@@ -2318,6 +2331,16 @@ fn cmd_amend(home: &str, args: &[String]) -> i32 {
                 false,
             ) {
                 Ok(d) => {
+                    if replacing {
+                        if let Some(why) =
+                            bead::replace_depends_refusal(&id, &d.body, &blocks_of(&shown))
+                        {
+                            return skuld_refusal("amend", &why);
+                        }
+                        if requires_build_spec(home, &rune) && !bead::has_build_spec(&d.body) {
+                            return skuld_refusal("amend", &format!("a replacement for a {rune} item must name what to build under a `{}` heading; Skuld sends the replacement again with one", bead::BUILD_HEADING));
+                        }
+                    }
                     admitted_body = if replacing {
                         Some(format!("Drafted by Skuld: {}\n\n{}", d.id, d.body))
                     } else {
@@ -2485,6 +2508,13 @@ fn cmd_amend(home: &str, args: &[String]) -> i32 {
         // A replacement is not forced past a claim: the door refuses one taken since the read above.
         if !replacing {
             write.extend([bead::claimdesc::FORCE_FLAG, "bead.sh amend"]);
+        }
+        // The door refuses only a live claim; any other state the item has left for is read here.
+        if replacing {
+            let (request, title) = drafted.as_ref().expect("a replacement has a request");
+            if let Some(why) = not_waiting(&id, title, request) {
+                return skuld_refusal("amend", &why);
+            }
         }
         let replaced = put(&write, Some(&new_body));
         if replacing && replaced != 0 {
@@ -6260,11 +6290,16 @@ mod tests {
         assert!(persona.contains(&heading), "persona lacks {heading}");
     }
 
-    const REPLACEMENT: &str = "## Outcome\nthe new outcome\n\n## Acceptance\n- the new one";
+    const REPLACEMENT: &str =
+        "## Outcome\nthe new outcome\n\n## Build\nthe new thing\n\n## Acceptance\n- the new one";
 
     /// A request replacing `target`, titled T, with a source-check match over it when `matched`.
     fn replacing_request(target: &str, matched: bool) -> &'static str {
-        let notes = format!("{}\n\n{REPLACEMENT}", bead::replace_heading(target, "T"));
+        replacing_with(target, REPLACEMENT, matched)
+    }
+
+    fn replacing_with(target: &str, body: &str, matched: bool) -> &'static str {
+        let notes = format!("{}\n\n{body}", bead::replace_heading(target, "T"));
         let mut metadata = serde_json::Map::new();
         if matched {
             let record = bead::source_check::Record {
@@ -6291,6 +6326,18 @@ mod tests {
         first: Vec<(&'static str, i32, &'static str)>,
         body: Option<&str>,
     ) -> (i32, Arc<Door>) {
+        apply_to_item(request, title, &[], state, first, body)
+    }
+
+    /// [`apply_replacement`] on an sp-x blocked by `blocks`.
+    fn apply_to_item(
+        request: &'static str,
+        title: &str,
+        blocks: &[&str],
+        state: &'static str,
+        first: Vec<(&'static str, i32, &'static str)>,
+        body: Option<&str>,
+    ) -> (i32, Arc<Door>) {
         let dir = testkit::TempDir::new("bead-amend-replacement");
         let spira_home = testkit::manifest_dir()
             .join("../spira")
@@ -6305,7 +6352,7 @@ mod tests {
         ]);
         TEST_BRIEF.with(|b| b.set(Some("")));
         TEST_SAID.with(|s| s.borrow_mut().clear());
-        let item = serde_json::json!([{"id": "sp-x", "title": title, "issue_type": "task", "description": "old", "labels": ["spira", "plan", "repo:r"]}]);
+        let item = serde_json::json!([{"id": "sp-x", "title": title, "issue_type": "task", "description": "old", "labels": ["spira", "plan", "repo:r"], "dependencies": blocks.iter().map(|b| serde_json::json!({"depends_on_id": b, "type": "blocks"})).collect::<Vec<_>>()}]);
         let d = install(vec![
             ("content show sp-req", 0, request),
             (
@@ -6408,6 +6455,7 @@ mod tests {
     fn a_held_item_keeps_its_body_and_the_refusal_names_the_holder_and_both_exits() {
         let claimed_in_between = vec![
             ("show sp-x", 0, READY_ROW),
+            ("show sp-x", 0, READY_ROW),
             ("content update sp-x", 1, "sp-x is claimed"),
         ];
         for (first, writes_tried) in [(vec![], 0), (claimed_in_between, 1)] {
@@ -6436,6 +6484,84 @@ mod tests {
                 "{sent:?}"
             );
         }
+    }
+
+    #[test_id(txbcd96)]
+    #[test]
+    fn a_replacement_depends_line_names_only_what_the_item_already_waits_on() {
+        rostered();
+        let body = format!("{REPLACEMENT}\n\nDepends: sp-a");
+        let request = replacing_with("sp-x", &body, true);
+        let (rc, d) = apply_to_item(request, "T", &[], READY_ROW, vec![], None);
+        assert_eq!(rc, 2, "{}", said());
+        assert!(said().contains("bead.sh dep add sp-x"), "{}", said());
+        assert!(content_writes(&d).is_empty(), "{:?}", sent(&d));
+        let (rc, _) = apply_to_item(request, "T", &["sp-a"], READY_ROW, vec![], None);
+        assert_eq!(rc, 0, "{}", said());
+        let prose = format!("{REPLACEMENT}\n\nDepends: the other work");
+        let request = replacing_with("sp-x", &prose, true);
+        let (rc, d) = apply_to_item(request, "T", &["sp-a"], READY_ROW, vec![], None);
+        assert_eq!(rc, 2, "{}", said());
+        assert!(content_writes(&d).is_empty(), "{:?}", sent(&d));
+    }
+
+    #[test_id(tq69bvo)]
+    #[test]
+    fn a_replacement_without_a_build_section_is_refused_for_a_builder_item() {
+        rostered();
+        let body = "## Outcome\nnew\n\n## Acceptance\n- new";
+        let request = replacing_with("sp-x", body, true);
+        let (rc, d) = apply_replacement(request, "T", READY_ROW, vec![], None);
+        assert_eq!(rc, 2, "{}", said());
+        assert!(said().contains("## Build"), "{}", said());
+        assert!(content_writes(&d).is_empty(), "{:?}", sent(&d));
+    }
+
+    #[test_id(t6uv5gn)]
+    #[test]
+    fn an_item_that_stops_waiting_before_the_write_keeps_its_body() {
+        rostered();
+        for later in [
+            r#"{"bead":{"bead_id":"sp-x","state":"SUBMITTED"}}"#,
+            r#"{"bead":{"bead_id":"sp-x","state":"DROPPED"}}"#,
+        ] {
+            let (rc, d) = apply_replacement(
+                replacing_request("sp-x", true),
+                "T",
+                later,
+                vec![("show sp-x", 0, READY_ROW)],
+                None,
+            );
+            assert_eq!(rc, 2, "{}", said());
+            assert!(content_writes(&d).is_empty(), "{:?}", sent(&d));
+        }
+    }
+
+    #[test_id(tei1tme)]
+    #[test]
+    fn an_amend_writes_its_statute_note_once() {
+        let dir = testkit::TempDir::new("bead-amend-statute");
+        let guards = dir.path().join("guards");
+        std::fs::write(&guards, "law-touched | show | widget\n").unwrap();
+        let toml = spira_config::process::fixture_toml(
+            dir.path(),
+            &[("SPIRA_STATUTE_GUARDS", &guards.to_string_lossy())],
+        );
+        let _env = testkit::env(&[("SPIRA_TOML", Some(&toml.to_string_lossy()))]);
+        let d = install(vec![("content show sp-a", 0, BEAD)]);
+        let args = argv(&["sp-a", "--note", "the widget"]);
+        let rc = spira_config::process::with_fresh(|| cmd_amend("", &args))
+            .expect("the fixture resolves");
+        assert_eq!(rc, 0, "{}", said());
+        let statute = writes(&d)
+            .iter()
+            .filter(|(a, body)| {
+                a.iter()
+                    .chain(body.iter())
+                    .any(|t| t.contains("law-touched"))
+            })
+            .count();
+        assert_eq!(statute, 1, "{:?}", writes(&d));
     }
 
     #[test_id(t5k8cp8)]

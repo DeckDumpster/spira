@@ -212,6 +212,29 @@ fn depends_line(body: &str) -> Option<Vec<String>> {
     )
 }
 
+/// Why a replacement's `Depends:` line names more than `item` waits on, or `None`. An amend files
+/// no edge, so every id, and every `draft N`, needs one already.
+pub fn replace_depends_refusal(item: &str, body: &str, blocks: &[String]) -> Option<String> {
+    if depends_prose(body).is_some() {
+        return depends_refusal(body, blocks);
+    }
+    let Some(named) = depends_line(body) else {
+        return depends_refusal(body, &[]);
+    };
+    let (drafts, ids): (Vec<&String>, Vec<&String>) = named
+        .iter()
+        .partition(|t| t.to_ascii_lowercase().starts_with("draft"));
+    let missing = ids.iter().any(|i| !blocks.contains(i));
+    let spare = blocks.iter().filter(|b| !ids.contains(b)).count();
+    (missing || spare < drafts.len()).then(|| {
+        format!(
+            "the replacement's `Depends:` line names [{}] but {item} waits on [{}]. Add each missing edge (bead.sh dep add {item} <id>) and apply again, or Skuld sends the replacement again with a corrected line",
+            named.join(", "),
+            blocks.join(", ")
+        )
+    })
+}
+
 /// Why a Skuld-drafted body's dependencies and the `--depends-on` set disagree, or `None`.
 /// Prose alone files no edge, so "depends on" needs the line; the line needs the flag.
 pub fn depends_refusal(body: &str, depends_on: &[String]) -> Option<String> {
