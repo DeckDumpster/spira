@@ -332,6 +332,7 @@ fn an_unreadable_in_flight_tip_is_held_once_its_deadline_passes_and_stays_owing_
         id: "u".into(),
         tip: "t".into(),
         due_ms: 500,
+        error: "refused".into(),
     }];
     let early = looked(&s, &carried(7), 100);
     assert!(published(&early).is_empty());
