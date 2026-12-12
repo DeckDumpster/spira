@@ -858,6 +858,7 @@ fn failed_fetch(at: u64, count: u64) -> Repo {
             oldest_arrival: Some(1),
         })),
         observed_at: at,
+        fetch_began: Some(at - 30),
         ..repo()
     }
 }
@@ -883,7 +884,7 @@ fn reads(carry: &Kept, repos: &[Repo]) -> (Decision<Kept>, Vec<serde_json::Value
 
 #[test_id(tglgqe2)]
 #[test]
-fn a_successful_fetch_asks_for_every_notice_the_ended_episode_mailed_to_be_archived() {
+fn a_successful_fetch_asks_for_the_ended_episodes_notice_to_be_archived() {
     let (d, noted) = reads(
         &Kept::default(),
         &[
@@ -893,12 +894,12 @@ fn a_successful_fetch_asks_for_every_notice_the_ended_episode_mailed_to_be_archi
             recovered(4_000),
         ],
     );
-    assert_eq!(noted.len(), 2, "{noted:?}");
+    assert_eq!(noted.len(), 1, "{noted:?}");
     let asked = inputs(&d, ARCHIVE_NOTES);
     assert_eq!(asked.len(), 1, "{:?}", names(&d));
     assert_eq!(asked[0]["repo"], R);
     assert!(asked[0]["episode"].as_str().is_some_and(|e| !e.is_empty()));
-    assert!(noted.iter().all(|e| *e == asked[0]["episode"]), "{noted:?}");
+    assert_eq!(asked[0]["episode"], noted[0]);
 }
 
 #[test_id(t6n4h9k)]
