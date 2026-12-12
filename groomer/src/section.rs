@@ -1,6 +1,5 @@
 //! The `Supply/supply` section: how much landable work was filed in the last day. The status
-//! core is pure; the store is a port (`Lc`, which is spira-lc). The section declares no action:
-//! a filing quota would invite filler beads.
+//! core is pure; the store is a port (`Lc`, which is spira-lc).
 
 use std::collections::BTreeSet;
 

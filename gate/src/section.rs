@@ -1,7 +1,6 @@
 //! The `Gate/gate` section: the hour's share of gates that ended NO_VERDICT, the share of
 //! gate-hours they used, and the count by cause, read from the typed `gate-run` rows. The
-//! status core is pure; the control store is a port. The section declares no action: the
-//! gate's concurrency is `host`'s shedding lever.
+//! status core is pure; the control store is a port.
 
 use serde_json::{json, Value};
 use spira_desired_state::section::{parse_section, Section};

@@ -1,5 +1,5 @@
 //! `VmPool`: how much of the last hour's certification passes the VM pool wasted, written by
-//! round-vm. A term only: it declares no action.
+//! round-vm.
 
 use serde::Deserialize;
 use serde_json::Value;
