@@ -4239,6 +4239,11 @@ fn reopening_a_submitted_row_for_a_red_on_the_tree_bars_its_tip() {
         "confine",
         "phantom-bead-id",
         "image-build",
+        "confine-fail",
+        "confine-violation",
+        "cert-gate-red",
+        "pr-checks-red",
+        "fast-tier-red",
     ] {
         let (row, refused) = reopen_then_resubmit(&["sp-o", cause, "dwarf-1"]);
         assert_eq!(row.state, BeadState::Rework, "{cause}");

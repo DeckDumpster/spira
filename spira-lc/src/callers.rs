@@ -1638,9 +1638,18 @@ fn round_owned_cause(cause: &str) -> bool {
 /// verdict token. `gate_red_reason`'s fallback is not a token, so it bars nothing here.
 fn reopen_bars_tip(cause: &str) -> bool {
     let verdict = gate_red_reason(cause);
-    matches!(cause, "eject-red" | "gate-red" | "suites-failed")
-        || (verdict != GateRedReason::SuitesFailed
-            && lifecycle::bead::mark_bars_tip(verdict.as_str()))
+    matches!(
+        cause,
+        "eject-red"
+            | "gate-red"
+            | "suites-failed"
+            | "confine-fail"
+            | "confine-violation"
+            | "cert-gate-red"
+            | "pr-checks-red"
+            | "fast-tier-red"
+    ) || (verdict != GateRedReason::SuitesFailed
+        && lifecycle::bead::mark_bars_tip(verdict.as_str()))
 }
 
 /// `reopen <id> [cause] [actor]` — hand a bead back to its builder: the machine's
