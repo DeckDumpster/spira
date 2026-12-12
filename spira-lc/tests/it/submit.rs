@@ -493,3 +493,26 @@ fn a_git_read_that_fails_is_answered_unavailable_with_gits_error_not_as_a_branch
         "{message}"
     );
 }
+
+#[test_id(tt1v18b)]
+#[test]
+fn through_a_service_a_failing_check_that_ends_the_claim_is_recorded_and_sends_the_item_to_rework()
+{
+    let (f, _server) = Fixture::served();
+    let prep = f.prepare();
+    let failing = f.evidence("unit-tests", &f.tree("work"), 1);
+    let (code, out) = f.apply(&prep, &[failing], ATTEMPT, true);
+    assert_eq!(
+        (code, out["outcome"].as_str()),
+        (3, Some("rejected")),
+        "{out}"
+    );
+    assert_eq!(out["diagnostics"][0]["summary"], "unit-tests says 1");
+    assert_eq!(f.state(BEAD), "REWORK");
+    let (code, again) = f.lc(&["submit-attempt", BEAD, ATTEMPT], None);
+    assert_eq!(
+        (code, again["outcome"].as_str()),
+        (3, Some("rejected")),
+        "{again}"
+    );
+}

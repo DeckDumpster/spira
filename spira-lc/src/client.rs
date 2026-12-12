@@ -294,6 +294,23 @@ mod tests {
         }
     }
 
+    #[test_id(t4hsno0)]
+    #[test]
+    fn a_submit_step_runs_in_the_caller_unless_its_route_does_not_resolve() {
+        use super::super::{route_call, Route};
+        for verb in ["submit-prepare", "submit-apply"] {
+            let args = [verb.to_string()];
+            let served = Ok(Route::Service("lc.sock".into()));
+            assert_eq!(route_call(&args, served), None, "{verb}");
+            let unresolved = route_call(&args, Err("cannot tell: no route".into()));
+            assert_eq!(
+                unresolved,
+                Some((2, "cannot tell: no route".into())),
+                "{verb}"
+            );
+        }
+    }
+
     #[test_id(tm42klz)]
     #[test]
     fn a_list_carrying_an_old_snapshot_flag_still_reaches_the_service() {
