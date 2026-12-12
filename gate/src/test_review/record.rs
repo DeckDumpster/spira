@@ -48,6 +48,9 @@ pub struct Record {
     /// The gate passed this tip while its send-backs stood: the PASS a refutation at this tip rests on.
     #[serde(default)]
     pub gate_passed: bool,
+    /// What the gate judge ruled on the builder's refutation of these send-backs, when one was put.
+    #[serde(default)]
+    pub refutation_ruling: String,
 }
 
 impl Record {
@@ -71,6 +74,7 @@ impl Record {
             ended_by: None,
             duration_secs: 0,
             gate_passed: false,
+            refutation_ruling: String::new(),
         }
     }
 
@@ -164,7 +168,8 @@ impl Record {
 
     /// One line per send-back: file, line, test id, question and the evidence.
     pub fn send_backs_text(&self) -> String {
-        self.send_backs
+        let lines: String = self
+            .send_backs
             .iter()
             .map(|b| {
                 format!(
@@ -172,7 +177,12 @@ impl Record {
                     b.file, b.line, b.test_id, b.question, b.evidence
                 )
             })
-            .collect()
+            .collect();
+        if self.refutation_ruling.is_empty() {
+            lines
+        } else {
+            format!("{lines}Refutation: {}\n", self.refutation_ruling)
+        }
     }
 }
 
