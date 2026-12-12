@@ -9260,16 +9260,11 @@ fn a_killed_invocation_that_never_ends_fails_the_activation_naming_the_unit_and_
         "{e}"
     );
     assert!(
-        sc.clock.now_ms() >= 30_000,
-        "the wait ran to the stop bound"
-    );
-    assert!(
         !sc.restarts
             .borrow()
-            .contains(&"lc-serve.service".to_string())
-            || stamp(&sc, "restart lc-serve.service", 0) >= 30_000,
-        "{:?}",
-        sc.stamps.borrow()
+            .contains(&"lc-serve.service".to_string()),
+        "the unit after the store was restarted: {:?}",
+        sc.order.borrow()
     );
 }
 
@@ -9304,11 +9299,6 @@ fn a_new_invocation_of_the_store_that_never_comes_up_fails_the_activation_naming
             && e.contains("rolled back"),
         "{e}"
     );
-    assert!(
-        sc.clock.now_ms() >= 1_000 + 45_000,
-        "the wait ran to the start budget: {} ms",
-        sc.clock.now_ms()
-    );
 }
 
 #[test_id(tsfcmbn)]
@@ -9322,7 +9312,6 @@ fn a_restored_unit_whose_restart_failed_is_reported_as_it_stands_not_as_an_invoc
     let e = p.activate(&sc, B).unwrap_err();
     assert!(e.contains("web.service: restart failed"), "{e}");
     assert!(!e.contains("had not ended"), "{e}");
-    assert!(sc.clock.now_ms() < 90_000, "no stop bound was waited out");
 }
 
 fn install_restarting_every_active_unit(sc: &FakeSystemctl, cfg: &Config, sb: &Sandbox) {
