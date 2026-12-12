@@ -10,7 +10,8 @@
 //! Without the two numbers the test has only nextest's wall-clock timer.
 //!
 //! A capture never decides a verdict: whatever cannot be read becomes one `stall-capture:` line
-//! saying why, the kill follows within [`BACKTRACE_WAIT`] either way, and the exit is the child's.
+//! saying why, the kill follows within [`BACKTRACE_WAIT`] plus [`REAP_GRACE`] either way, and the
+//! exit is the child's.
 
 use spira_config::bounded::{bounded_for, EXIT_DEADLINE};
 use std::collections::HashMap;
