@@ -453,7 +453,7 @@ fn a_docker_declaration_without_a_docker_client_exits_2_and_never_falls_back_to_
 #[test_id(tj3azqp)]
 #[test]
 fn a_docker_container_of_the_same_name_that_is_not_this_installs_is_never_touched() {
-    for owner in ["", "/another/install/data"] {
+    for owner in ["", "another-install"] {
         let u = Unit::new("docker", "exit 0");
         testkit::write_exe(
             u.dir.join("bin/docker"),
