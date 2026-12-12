@@ -83,7 +83,7 @@ fn observe(program: &runtime_host::programs::Hosted, read: bool) -> Repo {
 
 #[test_id(titu4n4)]
 #[test]
-fn a_failed_fetch_says_when_it_began_and_which_process_ran_it_and_a_kept_read_repeats_both() {
+fn a_failed_fetch_says_when_it_began_and_which_runtime_ran_it_and_a_kept_read_repeats_both() {
     let w = unfetchable();
     let before = spira_config::vtime::now_epoch();
     let program = hosted(&w, true);
@@ -94,7 +94,9 @@ fn a_failed_fetch_says_when_it_began_and_which_process_ran_it_and_a_kept_read_re
         before <= began && began <= first.observed_at,
         "{before} {first:?}"
     );
-    assert!(!first.fetch_process.is_empty());
+    let me = std::process::id();
+    let parent = format!("{me}.{}", round_vm::procs::start_time(me).unwrap());
+    assert_eq!(first.fetch_process, parent, "the program's parent");
     assert!(!first.fetch_in_activation);
 
     let kept = observe(&program, false);
@@ -102,8 +104,10 @@ fn a_failed_fetch_says_when_it_began_and_which_process_ran_it_and_a_kept_read_re
     assert_eq!(kept.fetch_began, Some(began));
     assert_eq!(kept.fetch_process, first.fetch_process);
 
-    let other = observe(&hosted(&w, true), true);
-    assert_ne!(other.fetch_process, first.fetch_process);
+    // The runtime starts a second instance for a probe that finds the first busy, and keeps
+    // only one of them.
+    let second = observe(&hosted(&w, true), true);
+    assert_eq!(second.fetch_process, parent);
 }
 
 #[test_id(tpwp448)]

@@ -81,13 +81,12 @@ pub struct Seen {
 /// The last read of each repo, in this process only: a restart reads again.
 pub type Kept = std::sync::Mutex<BTreeMap<String, Seen>>;
 
-/// This process's name, different for every start of the program.
-fn process_id() -> &'static str {
-    static ID: std::sync::OnceLock<String> = std::sync::OnceLock::new();
-    ID.get_or_init(|| {
-        let started = std::time::UNIX_EPOCH.elapsed().unwrap_or_default();
-        format!("{}.{}", std::process::id(), started.as_nanos())
-    })
+/// The runtime this program serves, by pid and start time. Not the program itself: the runtime
+/// starts another instance for a request that finds one busy, and keeps only one.
+fn runtime_process() -> String {
+    let parent = std::os::unix::process::parent_id();
+    let started = round_vm::procs::start_time(parent).unwrap_or_default();
+    format!("{parent}.{started}")
 }
 
 /// Whether a release activation was running at or since `at`; an unreadable record or bound
@@ -351,7 +350,7 @@ pub fn observe(e: &Env, _: &str, spec: &EffectSpec) -> Result<String, String> {
                 forge_sha,
                 fetch_error,
                 fetch_began,
-                fetch_process: process_id().into(),
+                fetch_process: runtime_process(),
                 fetch_in_activation,
                 trail,
                 unfetched: at_forge,
