@@ -6,6 +6,9 @@ edition = "2021"
 autotests = false
 description = "install — rewrite wave 6a (sp-31dm0): the root installer, the per-instance unit renderer/writer, and the non-disruptive unit ensure. Replaces install.sh, systemd/install.sh, systemd/unit-ensure.sh, systemd/units.sh and systemd/render.py."
 
+[package.metadata.spira]
+test-bins = ["spira-config"]
+
 [lib]
 name = "install"
 path = "src/lib.rs"
