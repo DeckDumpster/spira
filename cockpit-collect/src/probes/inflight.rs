@@ -520,6 +520,26 @@ mod tests {
         );
     }
 
+    #[test_id(t72n31d)]
+    #[test]
+    fn awaiting_without_a_reason_has_the_phase_alone_and_a_plain_attempt_is_todays_row() {
+        let waiting = serde_json::json!({
+            "attempt_id": "a6", "rune": "warden", "worker": "local", "slot": "s", "bead": "sp-w",
+            "state": "RUNNING", "reserved_at": 700, "executor": "far", "awaiting_since": 800,
+        })
+        .to_string();
+        let plain = attempt("a5", "warden", "s", "RUNNING", Some("sp-p"));
+        let kv = Fixture::new("inflight-plain", Some(answer(&[waiting, plain]))).pass();
+        assert_eq!(
+            get(&kv, "SP_INFLIGHT_ROW0"),
+            "dwarf|sp-p|warden w-9 s running|700||"
+        );
+        assert_eq!(
+            get(&kv, "SP_INFLIGHT_ROW1"),
+            "dwarf|sp-w|warden far s awaiting confirmation a6|800|||running"
+        );
+    }
+
     #[test_id(tk7ihfm)]
     #[test]
     fn an_attempt_recovered_after_a_restart_is_one_row_in_its_recovered_phase() {
