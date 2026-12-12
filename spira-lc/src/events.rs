@@ -2,8 +2,7 @@
 
 use std::time::Duration;
 
-use serde_json::Value;
-use spira_otel::vlogs::{quote, Logs, LogsError, Select};
+use spira_otel::vlogs::{quote, EventRecord, Logs, LogsError, Select};
 
 use crate::{CANNOT_TELL, REFUSED};
 
@@ -16,7 +15,7 @@ const HELP: &str = "\
 spira-lc events --stream <stream> --since <ISO> --limit <n> [--until <ISO>]
 
 Prints one event stream's records from VictoriaLogs (SPIRA_VICTORIALOGS_URL), oldest first,
-one per line, tab separated: time (UTC), message, bead_id, correlation, body. An absent field
+one per line, tab separated: time (UTC), message, bead id, correlation, body. An absent field
 is `-`. It only queries: nothing in the store changes.
 
   --stream <stream>  the event stream, matched exactly (required)
@@ -33,18 +32,18 @@ in time, refused the query or answered unreadably; 3 refused: a bad argument or 
 
 /// The store as this verb asks it: one read.
 pub(crate) trait Store {
-    fn select(&self, select: &Select, deadline: Duration) -> Result<Vec<Value>, LogsError>;
+    fn records(&self, select: &Select, deadline: Duration) -> Result<Vec<EventRecord>, LogsError>;
 }
 
 impl Store for Logs {
-    fn select(&self, select: &Select, deadline: Duration) -> Result<Vec<Value>, LogsError> {
-        Logs::select(self, select, deadline)
+    fn records(&self, select: &Select, deadline: Duration) -> Result<Vec<EventRecord>, LogsError> {
+        self.event_records(select, deadline)
     }
 }
 
 impl<S: Store> Store for &S {
-    fn select(&self, select: &Select, deadline: Duration) -> Result<Vec<Value>, LogsError> {
-        (**self).select(select, deadline)
+    fn records(&self, select: &Select, deadline: Duration) -> Result<Vec<EventRecord>, LogsError> {
+        (**self).records(select, deadline)
     }
 }
 
@@ -175,19 +174,17 @@ fn cell(text: &str) -> String {
         .collect()
 }
 
-fn render(records: Vec<Value>, limit: usize) -> Result<String, LogsError> {
-    let field = |r: &Value, name: &str| match r.get(name).and_then(Value::as_str) {
-        Some(v) if !v.is_empty() => cell(v),
-        _ => "-".to_string(),
+fn render(records: Vec<EventRecord>, limit: usize) -> Result<String, LogsError> {
+    let field = |v: &str| match v {
+        "" => "-".to_string(),
+        v => cell(v),
     };
     let mut timed = records
         .into_iter()
         .map(|r| {
-            r.get("_time")
-                .and_then(Value::as_str)
-                .and_then(order)
+            order(&r.time)
                 .map(|at| (at, r))
-                .ok_or_else(|| LogsError::Malformed("a record has no UTC _time".into()))
+                .ok_or_else(|| LogsError::Malformed("a record has no UTC time".into()))
         })
         .collect::<Result<Vec<_>, _>>()?;
     timed.sort_by(|a, b| a.0.cmp(&b.0));
@@ -195,13 +192,13 @@ fn render(records: Vec<Value>, limit: usize) -> Result<String, LogsError> {
         .iter()
         .take(limit)
         .map(|(_, r)| {
-            let body: String = field(r, "body").chars().take(BODY_WIDTH).collect();
+            let cut: String = field(&r.body).chars().take(BODY_WIDTH).collect();
             format!(
-                "{}\t{}\t{}\t{}\t{body}\n",
-                field(r, "_time"),
-                field(r, "_msg"),
-                field(r, "bead_id"),
-                field(r, "correlation"),
+                "{}\t{}\t{}\t{}\t{cut}\n",
+                field(&r.time),
+                field(&r.message),
+                field(&r.bead_id),
+                field(&r.correlation),
             )
         })
         .collect())
@@ -246,7 +243,7 @@ pub(crate) fn answer<S: Store>(
         Err(e) => return said(REFUSED, e.to_string()),
     };
     match store
-        .select(&request(&ask), DEADLINE)
+        .records(&request(&ask), DEADLINE)
         .and_then(|records| render(records, ask.limit))
     {
         Ok(out) => (0, out),
@@ -266,20 +263,19 @@ mod tests {
     use std::cell::RefCell;
     use std::time::Duration;
 
-    use serde_json::{json, Value};
-    use spira_otel::vlogs::{LogsError, Select};
+    use spira_otel::vlogs::{EventRecord, LogsError, Select};
 
     use super::*;
 
     const URL: &str = "http://store.invalid:9428";
 
     struct Fake {
-        answer: Result<Vec<Value>, LogsError>,
+        answer: Result<Vec<EventRecord>, LogsError>,
         asked: RefCell<Vec<(String, Duration)>>,
     }
 
     impl Fake {
-        fn holding(records: Vec<Value>) -> Fake {
+        fn holding(records: Vec<EventRecord>) -> Fake {
             Fake {
                 answer: Ok(records),
                 asked: RefCell::default(),
@@ -297,10 +293,13 @@ mod tests {
     }
 
     impl Store for Fake {
-        fn select(&self, request: &Select, deadline: Duration) -> Result<Vec<Value>, LogsError> {
-            self.asked
-                .borrow_mut()
-                .push((request.target().to_string(), deadline));
+        fn records(
+            &self,
+            request: &Select,
+            deadline: Duration,
+        ) -> Result<Vec<EventRecord>, LogsError> {
+            let asked = (request.target().to_string(), deadline);
+            self.asked.borrow_mut().push(asked);
             self.answer.clone()
         }
     }
@@ -326,8 +325,14 @@ mod tests {
         )
     }
 
-    fn record(time: &str, msg: &str) -> Value {
-        json!({"_time": time, "_msg": msg, "stream": "duty/x", "bead_id": "sp-a", "correlation": "c-1", "body": "b"})
+    fn record(time: &str, message: &str) -> EventRecord {
+        EventRecord {
+            time: time.into(),
+            message: message.into(),
+            bead_id: "sp-a".into(),
+            correlation: "c-1".into(),
+            body: "b".into(),
+        }
     }
 
     // covers: UC-cockpit-observability-53
@@ -337,7 +342,12 @@ mod tests {
         let store = Fake::holding(vec![
             record("2026-12-11T04:00:03Z", "third"),
             record("2026-12-11T04:00:02.5Z", "second"),
-            json!({"_time": "2026-12-11T04:00:02Z", "_msg": "first", "correlation": "c-0", "body": "two\nlines\t\u{1b}[1m"}),
+            EventRecord {
+                bead_id: String::new(),
+                correlation: "c-0".into(),
+                body: "two\nlines\t\u{1b}[1m".into(),
+                ..record("2026-12-11T04:00:02Z", "first")
+            },
         ]);
         let (code, out) = ask(&line(&["--limit", "10"]), &store);
         assert_eq!(code, 0, "{out}");
@@ -354,7 +364,7 @@ mod tests {
     #[test]
     fn a_long_body_is_cut_to_the_fixed_width() {
         let mut long = record("2026-12-11T04:00:00Z", "m");
-        long["body"] = Value::from("é".repeat(BODY_WIDTH + 7));
+        long.body = "é".repeat(BODY_WIDTH + 7);
         let (_, out) = ask(&line(&["--limit", "1"]), &Fake::holding(vec![long]));
         let body = out.trim_end().rsplit('\t').next().unwrap();
         assert_eq!(body, "é".repeat(BODY_WIDTH));
@@ -417,7 +427,7 @@ mod tests {
         assert_eq!(ask(&args, &store), (0, String::new()));
         let target = store.asked.borrow()[0].0.clone();
         assert!(
-            target.starts_with("/select/logsql/query?query="),
+            target.starts_with("/select/logsql/query?query="), // not a path: VictoriaLogs URL path
             "{target}"
         );
         assert_eq!(
@@ -522,7 +532,7 @@ mod tests {
     #[test_id(te7t8ak)]
     #[test]
     fn a_record_without_a_utc_time_is_not_printed_as_one() {
-        let store = Fake::holding(vec![json!({"_msg": "m"})]);
+        let store = Fake::holding(vec![record("", "m")]);
         let (code, out) = ask(&line(&["--limit", "1"]), &store);
         assert_eq!(code, CANNOT_TELL, "{out}");
     }

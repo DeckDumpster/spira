@@ -282,6 +282,29 @@ impl Select {
     }
 }
 
+/// One record of an event stream as the store holds it; a field it lacks is empty.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct EventRecord {
+    pub time: String,
+    pub message: String,
+    pub bead_id: String,
+    pub correlation: String,
+    pub body: String,
+}
+
+impl EventRecord {
+    fn from_row(row: &Value) -> EventRecord {
+        let text = |k: &str| row.get(k).and_then(Value::as_str).unwrap_or("").to_string();
+        EventRecord {
+            time: text("_time"),
+            message: text("_msg"),
+            bead_id: text("bead_id"),
+            correlation: text("correlation"),
+            body: text("body"),
+        }
+    }
+}
+
 /// One group of a `stats by` count: its field values and the count.
 pub type Group = (BTreeMap<String, String>, u64);
 
@@ -441,8 +464,17 @@ impl Logs {
         self.select(&Select::query(query), DEADLINE)
     }
 
-    /// The rows `select` answers, all of them read within `deadline`.
-    pub fn select(&self, select: &Select, deadline: Duration) -> Result<Vec<Value>, LogsError> {
+    /// The records `select` answers, all of them read within `deadline`.
+    pub fn event_records(
+        &self,
+        select: &Select,
+        deadline: Duration,
+    ) -> Result<Vec<EventRecord>, LogsError> {
+        let rows = self.select(select, deadline)?;
+        Ok(rows.iter().map(EventRecord::from_row).collect())
+    }
+
+    fn select(&self, select: &Select, deadline: Duration) -> Result<Vec<Value>, LogsError> {
         let body = self.get(select.target(), deadline)?;
         let text = std::str::from_utf8(&body)
             .map_err(|e| LogsError::Malformed(format!("not utf-8: {e}")))?;
@@ -760,8 +792,35 @@ mod tests {
     fn a_select_nobody_answers_is_given_up_at_the_callers_deadline() {
         let hung = TcpListener::bind("127.0.0.1:0").unwrap();
         let logs = Logs::new(&format!("http://{}", hung.local_addr().unwrap())).unwrap();
-        let got = logs.select(&Select::query("x"), Duration::from_millis(20));
+        let got = logs.event_records(&Select::query("x"), Duration::from_millis(20));
         assert!(matches!(got, Err(LogsError::Unreachable(_))), "{got:?}");
+    }
+
+    // covers: UC-cockpit-observability-53
+    #[test_id(txwtx7h)]
+    #[test]
+    fn an_event_record_reads_the_stores_fields_and_leaves_an_absent_one_empty() {
+        let f = FakeLogs::start();
+        let body = "{\"_time\":\"2026-12-12T00:00:00Z\",\"_msg\":\"k\",\"correlation\":\"c\",\"body\":\"b\"}\n";
+        f.answer(
+            "x",
+            Script {
+                status: 200,
+                body: body.into(),
+                hang: false,
+            },
+        );
+        let logs = Logs::new(&f.url()).unwrap();
+        assert_eq!(
+            logs.event_records(&Select::query("x"), Duration::from_secs(30)),
+            Ok(vec![EventRecord {
+                time: "2026-12-12T00:00:00Z".into(),
+                message: "k".into(),
+                bead_id: String::new(),
+                correlation: "c".into(),
+                body: "b".into(),
+            }])
+        );
     }
 
     #[test_id(tcc0li8)]
