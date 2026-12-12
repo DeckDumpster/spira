@@ -13,7 +13,7 @@ use std::process::{Command, Stdio};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use rule::{
-    audit::{finding_title, Release},
+    audit::finding_title,
     book::{read_mirrored, Book, Memories, Stop},
     code,
     hook::synth,
@@ -755,32 +755,6 @@ fn tool_line(tool: &ToolDecl) -> String {
     }
 }
 
-/// Every `*.md` under `<home>/runes`, as (file name, text).
-fn read_prompts(home: &str) -> Result<Vec<(String, String)>, String> {
-    let dir = Path::new(home).join("runes");
-    let mut names: Vec<String> = std::fs::read_dir(&dir)
-        .map_err(|e| format!("rule: audit cannot read {}: {e}", dir.display()))?
-        .flatten()
-        .map(|e| e.file_name().to_string_lossy().into_owned())
-        .filter(|n| n.ends_with(".md"))
-        .collect();
-    if names.is_empty() {
-        return Err(format!(
-            "rule: audit found no persona prompts (*.md) in {} — refusing to report them clean",
-            dir.display()
-        ));
-    }
-    names.sort();
-    names
-        .into_iter()
-        .map(|n| {
-            std::fs::read_to_string(dir.join(&n))
-                .map(|text| (n.clone(), text))
-                .map_err(|e| format!("rule: audit cannot read {}: {e}", dir.join(&n).display()))
-        })
-        .collect()
-}
-
 fn cmd_audit(book: &Book, home: &str, rest: &[String]) -> i32 {
     let (mut file, mut persona, mut repo, mut max) = (false, None, None, 5usize);
     let mut it = rest.iter();
@@ -822,36 +796,13 @@ fn cmd_audit(book: &Book, home: &str, rest: &[String]) -> i32 {
             return 1;
         }
     };
-    let prompts = match read_prompts(home) {
-        Ok(p) => p,
+    let report = match rule::audit::audit_home(&memories, home) {
+        Ok(r) => r,
         Err(e) => {
             eprintln!("{e}");
             return 1;
         }
     };
-    let root = Path::new(home)
-        .parent()
-        .map(Path::to_path_buf)
-        .unwrap_or_default();
-    let bins: std::collections::BTreeSet<String> = std::fs::read_dir(root.join("bin"))
-        .into_iter()
-        .flatten()
-        .flatten()
-        .map(|e| e.file_name().to_string_lossy().into_owned())
-        .collect();
-    let published = match rule::audit::published_in(&root) {
-        Ok(p) => p,
-        Err(e) => {
-            eprintln!("rule: audit: {e}");
-            return 1;
-        }
-    };
-    let resolve = rule::audit::placeholder_resolver(&root, &bins);
-    let file_of = rule::audit::release_file(home);
-    let ask = rule::audit::release_ask(home);
-    let release = Release::new(&file_of, &ask);
-    let report =
-        rule::audit::report_with(&memories, &prompts, Some(&published), &resolve, &release);
     for line in &report.lines {
         println!("{line}");
     }

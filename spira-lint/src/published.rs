@@ -21,8 +21,27 @@ struct Line {
 }
 
 impl Line {
-    fn source_line(&self, token: &str) -> usize {
-        let at = self.text.find(token).unwrap_or(0);
+    /// The source line `r` is named on: that of its tool standing whole, with its verb.
+    fn source_line(&self, r: &ToolRef) -> usize {
+        let part = |c: char| c.is_ascii_alphanumeric() || c == '-' || c == '_';
+        let quoting = |c: char| c.is_whitespace() || "`'\"(),;:.[]".contains(c);
+        let named = |(at, tool): &(usize, &str)| {
+            let after = &self.text[at + tool.len()..];
+            let verb = |v: &str| {
+                after
+                    .trim_start_matches(quoting)
+                    .strip_prefix(v)
+                    .is_some_and(|rest| !rest.starts_with(part))
+            };
+            !self.text[..*at].ends_with(part)
+                && !after.starts_with(part)
+                && r.verb.as_deref().is_none_or(verb)
+        };
+        let at = self
+            .text
+            .match_indices(r.tool.as_str())
+            .find(named)
+            .map_or(0, |(at, _)| at);
         self.from
             .iter()
             .rev()
@@ -326,7 +345,7 @@ impl Text {
                 .into_iter()
                 .chain(placed_pairs(&line.text, n == 0));
             for r in named.filter(|r| r.script || names.contains(&r.tool)) {
-                let found = (line.source_line(&r.tool), r);
+                let found = (line.source_line(&r), r);
                 if !out.contains(&found) {
                     out.push(found);
                 }

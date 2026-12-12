@@ -319,6 +319,63 @@ pub fn report_with(
     }
 }
 
+/// Every `*.md` under `<home>/runes`, as (file name, text).
+fn read_prompts(home: &str) -> Result<Vec<(String, String)>, String> {
+    let dir = Path::new(home).join("runes");
+    let mut names: Vec<String> = std::fs::read_dir(&dir)
+        .map_err(|e| format!("rule: audit cannot read {}: {e}", dir.display()))?
+        .flatten()
+        .map(|e| e.file_name().to_string_lossy().into_owned())
+        .filter(|n| n.ends_with(".md"))
+        .collect();
+    if names.is_empty() {
+        return Err(format!(
+            "rule: audit found no persona prompts (*.md) in {} — refusing to report them clean",
+            dir.display()
+        ));
+    }
+    names.sort();
+    names
+        .into_iter()
+        .map(|n| {
+            std::fs::read_to_string(dir.join(&n))
+                .map(|text| (n.clone(), text))
+                .map_err(|e| format!("rule: audit cannot read {}: {e}", dir.join(&n).display()))
+        })
+        .collect()
+}
+
+/// Everything `rule audit` judges: the statutes in `memories`, and the persona prompts and
+/// published texts of the release whose `SPIRA_HOME` is `home`, asked of that release's tools.
+pub fn audit_home(
+    memories: &BTreeMap<String, serde_json::Value>,
+    home: &str,
+) -> Result<Report, String> {
+    let prompts = read_prompts(home)?;
+    let root = Path::new(home)
+        .parent()
+        .map(Path::to_path_buf)
+        .unwrap_or_default();
+    let published = published_in(&root).map_err(|e| format!("rule: audit: {e}"))?;
+    let bins: BTreeSet<String> = std::fs::read_dir(root.join("bin"))
+        .into_iter()
+        .flatten()
+        .flatten()
+        .map(|e| e.file_name().to_string_lossy().into_owned())
+        .collect();
+    let resolve = placeholder_resolver(&root, &bins);
+    let file = release_file(home);
+    let ask = release_ask(home);
+    let release = Release::new(&file, &ask);
+    Ok(report_with(
+        memories,
+        &prompts,
+        Some(&published),
+        &resolve,
+        &release,
+    ))
+}
+
 pub fn finding_title(f: &Finding) -> String {
     // Only a published text's slug is `<path>: <token>`.
     if f.slug.contains(": ") {

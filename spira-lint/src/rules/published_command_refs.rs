@@ -196,6 +196,14 @@ mod tests {
         assert_eq!(published("\"one\ntwo gone.sh\""), at(3, "gone.sh"));
         assert_eq!(published("\"one \\\n    gone.sh\""), at(3, "gone.sh"));
         assert_eq!(published("r#\"say \"gone.sh\"\"#"), at(2, "gone.sh"));
+        // An earlier mention of the same letters is not where the command is named.
+        let prose = "\"the work is done \\\n    then: work nosuch\"";
+        assert_eq!(published(prose), at(3, "work nosuch"));
+        let inside = "\"see mygone.sh \\\n    and gone.sh\"";
+        assert_eq!(
+            published(inside),
+            [at(2, "mygone.sh"), at(3, "gone.sh")].concat()
+        );
     }
 
     #[test_id(tms1qv2)]
