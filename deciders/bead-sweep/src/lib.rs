@@ -1099,7 +1099,11 @@ fn read(cfg: &Config, facts: &Facts) -> Result<Read, String> {
     let content = live_beads(facts.read(CONTENT)?)?;
     let rows = store_part(&cfg.ask_label, facts.read(ROWS)?, &content)?;
     let want = unrowed(&rows, &content);
-    let bias = bias_rules(facts.read(BIAS)?)?;
+    let bias = facts
+        .read(BIAS)
+        .ok()
+        .and_then(|printed| bias_rules(printed).ok())
+        .unwrap_or_default();
     Ok(Read {
         rows,
         content,

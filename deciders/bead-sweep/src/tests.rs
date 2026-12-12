@@ -532,6 +532,29 @@ fn a_wait_for_a_slot_names_the_items_group_under_a_bias_and_keeps_its_key() {
     );
 }
 
+#[test_id(tgjsl3p)]
+#[test]
+fn a_bias_that_cannot_be_read_leaves_the_wait_page_as_it_is_today() {
+    let (r, b) = p0_waiting(45.0);
+    let mut s = pool_of((r, b), vec![holder("sp-h", 2, 5.0)]);
+    let called = || Some(full_pool(&["sp-h"], 1));
+    let today = lines_with(&s, called());
+    s.bias = vec!["label:a".into()];
+    let mut facts = facts_of(&s, called());
+    facts.reads.insert(BIAS.to_string(), "not json".to_string());
+    let d = turn(
+        answered(
+            OBSERVE,
+            &serde_json::to_string(&Repaired::default()).unwrap(),
+            Outcome::Succeeded(files_of(&s)),
+        ),
+        &asked_for(&s),
+        Ok(&facts),
+        NOW_MS,
+    );
+    assert_eq!(held(&d), today);
+}
+
 #[test_id(tlz7dga)]
 #[test]
 fn an_epic_and_a_request_rule_read_the_content_beads_parent_dependency_and_drafting_metadata() {
