@@ -124,7 +124,10 @@ impl Diag {
     pub fn github_ref(&self, bead: &str) -> Result<Option<String>, String> {
         let shown: Value = serde_json::from_str(self.issue.trim())
             .map_err(|e| format!("spira-lc content list --id {bead}: not JSON: {e}"))?;
-        let row = shown.as_array().and_then(|rows| rows.first()).unwrap_or(&shown);
+        let row = shown
+            .as_array()
+            .map_or(Some(&shown), |rows| rows.first())
+            .ok_or_else(|| format!("spira-lc content list --id {bead}: the bead is not listed"))?;
         Ok(text(row, "external_ref").filter(|r| r.starts_with("github:")))
     }
 

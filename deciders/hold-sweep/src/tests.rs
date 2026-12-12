@@ -103,7 +103,10 @@ impl Store {
         });
         reads.insert(ROW.into(), row);
         let issue = self.issues.get(cursor).cloned();
-        reads.insert(ISSUE.into(), issue.unwrap_or_else(|| json!([{"id": cursor}]).to_string()));
+        reads.insert(ISSUE.into(), issue.unwrap_or_else(|| match self.history.contains_key(cursor) {
+            true => json!([{"id": cursor}]).to_string(),
+            false => "[]".into(),
+        }));
         Ok(Facts {
             reads,
             ..Facts::default()
@@ -614,6 +617,23 @@ fn a_rewrite_request_for_an_item_with_an_issue_states_that_issue() {
     let got = run.pass(NOW + 1000, ok);
     let stores = got.stores();
     assert_eq!(stores[1][8..10], ["--issue", "github:o/r#7"].map(String::from), "{stores:?}");
+}
+
+#[test_id(tih0n3e)]
+#[test]
+fn the_idle_cursor_reads_every_fact_as_the_store_answers_an_unknown_bead() {
+    let facts = Store::default().facts(NO_BEAD).expect("facts");
+    for fact in [HISTORY, ROW, ISSUE] {
+        facts.read(fact).unwrap_or_else(|e| panic!("{fact}: {e}"));
+    }
+    assert_eq!(facts.read(ISSUE), Ok("[]"));
+}
+
+#[test_id(tis0e4f)]
+#[test]
+fn a_held_bead_the_store_does_not_list_has_no_readable_issue() {
+    let diag = Diag { history: String::new(), row: String::new(), issue: "[]".into() };
+    assert!(diag.github_ref("sp-x").unwrap_err().contains("not listed"));
 }
 
 fn kind_word(kind: VerdictKind) -> &'static str {
