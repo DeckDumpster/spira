@@ -232,7 +232,10 @@ fn cmd_set(args: &[String]) -> i32 {
     if n == 0 {
         println!("NOTE: 0 stops every call. `dwarves.sh unset` or `set <n>` to resume; live dwarves are untouched.");
     }
-    cmd_status().max(told)
+    if told != 0 {
+        return told;
+    }
+    cmd_status()
 }
 
 fn cmd_unset() -> i32 {
