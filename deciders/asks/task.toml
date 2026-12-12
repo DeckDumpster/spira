@@ -2,5 +2,5 @@ name = "asks"
 mode = "act"
 wakes = ["planning/", "lifecycle/"]
 reads = ["readiness/", "locks/lifecycle/"]
-effects = ["design-asks.observe", "watch.publish"]
+effects = ["watch.publish"]
 keys = ["SPIRA_RUNTIME_SWEEP_SECS", "SPIRA_ASK_LABEL"]

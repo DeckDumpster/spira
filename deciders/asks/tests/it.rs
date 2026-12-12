@@ -1,14 +1,14 @@
 //! `asks` through the scheduler's own call path: the row composed from its declaration, the engine
 //! fetching the items' states from a served `spira-lc` store under the task's name with the
-//! `work-bead:` ids the task carried, and the host program's `design-asks.observe` answered by its
-//! double. The open asks' plan read needs the content store, which a throwaway store has none of,
-//! so it is handed over as printed.
+//! `work-bead:` ids the task carried, with a double standing by for `design-asks.observe` to show it
+//! is never asked. The open asks' plan read needs the content store, which a throwaway store has
+//! none of, so it is handed over as printed.
 
 use std::sync::{Arc, Mutex};
 
 use decider::{Arg, Ask, Facts};
 use deciders::asks::{ASKS, STATES};
-use deciders::design_asks::{Observed, Page, Wanted, OBSERVE};
+use deciders::design_asks::{Observed, Page, OBSERVE};
 use runtime::event::EventKind;
 use runtime::facts::FactSource;
 use runtime::taskrig::TaskRig;
@@ -161,8 +161,7 @@ fn an_ask_whose_item_the_store_holds_dropped_is_published_once_with_the_items_re
     let named = c.states.lock().unwrap().clone();
     assert_eq!(named[0].last(), Some(&Arg::text("")), "no ids carried yet");
     assert_eq!(named.last().unwrap().last(), Some(&Arg::text("sp-gone")));
-    let wanted: Wanted = serde_json::from_str(&c.asked.lock().unwrap()[0]).unwrap();
-    assert!(!wanted.mail, "the mail is no business of asks");
+    assert!(c.asked.lock().unwrap().is_empty());
     let declared = task_declaration::parse(DECLARATION).unwrap();
     let (read, undeclared) = reads_and_undeclared(&store, &declared);
     assert!(read.contains(&"lifecycle/".to_string()), "{read:?}");
@@ -170,34 +169,32 @@ fn an_ask_whose_item_the_store_holds_dropped_is_published_once_with_the_items_re
 }
 
 
-#[test_id(t5u3qrk)]
+#[test_id(tdxmlcj)]
 #[test]
-fn an_ask_naming_a_page_the_program_reads_as_approved_is_published_once() {
+fn an_ask_that_lists_an_approved_design_as_read_is_not_published() {
     let store = LcStore::serving("asks-it-design");
+    store.ok(&["create-bead", "sp-going", "--repo", "spira", "--ready"]);
     let rel = "wiki/projects/p/designs/a.md";
-    let open = open_asks(&[("ask-1", &[], &format!("approve {rel}"))]);
+    let asked = format!("## Question\nDesign first?\n\n## What was read\n- {rel}\n");
+    let open = open_asks(&[("ask-1", &["sp-going"], &asked)]);
     let page = Page {
         rel: rel.into(),
         status: "approved".into(),
         writer: String::new(),
         urls: vec![],
     };
-    let mut c = case(&store, vec![page], &open, None);
+    let going = serde_json::json!([{"bead_id": "sp-going", "state": "WORKING"}]);
+    let mut c = case(&store, vec![page], &open, Some(going));
     run_wakes(&mut c);
-    let sent = publishes(&c.rig);
-    assert_eq!(sent.len(), 1, "{:?}", c.rig.requested());
-    let first = c.states.lock().unwrap()[0].clone();
-    assert_eq!(first.last(), Some(&Arg::text("")));
-    let (_, held) = sent[0]["set"].as_object().unwrap().iter().next().unwrap();
-    assert!(
-        held["text"]
-            .as_str()
-            .unwrap()
-            .ends_with(&format!("its design {rel} is status approved")),
-        "{held}"
+    let named = c.states.lock().unwrap().clone();
+    assert_eq!(
+        named.last().unwrap().last(),
+        Some(&Arg::text("sp-going")),
+        "the task got as far as reading the ask's item"
     );
+    assert!(publishes(&c.rig).is_empty(), "{:?}", c.rig.requested());
+    assert!(c.asked.lock().unwrap().is_empty());
 }
-
 
 #[test_id(tvqbgqm)]
 #[test]
@@ -221,5 +218,6 @@ fn a_condition_journaled_before_the_move_and_still_held_is_not_published_again()
         .expect("the carry is journaled");
     run_wakes(&mut c);
     assert!(publishes(&c.rig).is_empty(), "{:?}", c.rig.requested());
-    assert!(!c.asked.lock().unwrap().is_empty(), "the pages were asked for");
+    let named = c.states.lock().unwrap().clone();
+    assert_eq!(named.last().unwrap().last(), Some(&Arg::text("sp-gone")));
 }
