@@ -1,7 +1,7 @@
-//! A content store a test files work into: a private dolt, a control store, `spira-lc serve` over
-//! both, `spira-lc work-run` running what it records as the scheduler's `work-exec` does, and a
-//! product repository `demo` with no brief. The test crate lists `bead`, `spira-config`,
-//! `spira-lc` and `testenv` among its `test-bins`.
+//! A content store a test files work into: a private dolt, a control store and a product
+//! repository `demo`, empty and with no brief until the test writes one. Served, `spira-lc serve`
+//! runs over it and `spira-lc work-run` runs what it records as the scheduler's `work-exec` does.
+//! The test crate lists `bead`, `spira-config`, `spira-lc` and `testenv` among its `test-bins`.
 
 use std::io::{BufRead, BufReader, Write};
 use std::os::unix::fs::symlink;
@@ -18,10 +18,13 @@ pub struct FilingStore {
     toml: PathBuf,
     socket: PathBuf,
     fixture: String,
+    database: String,
+    port: String,
     children: Vec<Child>,
 }
 
-fn dolt() -> String {
+/// The dolt a private store is run by; `None` where there is none.
+pub fn dolt() -> Option<String> {
     let var = |k: &str| std::env::var(k).unwrap_or_default();
     Some(var("TESTDB_DOLT"))
         .filter(|d| !d.is_empty())
@@ -32,7 +35,6 @@ fn dolt() -> String {
                 .find(|p| p.is_file())
                 .map(|p| p.display().to_string())
         })
-        .expect("no dolt: set TESTDB_DOLT or put it on PATH")
 }
 
 fn output(command: &mut Command) -> Output {
@@ -64,9 +66,36 @@ impl FilingStore {
     /// Served until the value drops, with `extra` config keys declared.
     pub fn serving(tag: &str, extra: &[(&str, &str)]) -> FilingStore {
         let dir = TempDir::new(tag);
+        let scheduler = dir.join("scheduler.sock");
+        let listener = UnixListener::bind(&scheduler).expect("a socket");
+        std::thread::spawn(move || answer_status(listener));
+        let socket = dir.join("lc.sock");
+        let served = [
+            ("SPIRA_LC_SOCKET", socket.display().to_string()),
+            ("SPIRA_RUNTIME_SOCKET", scheduler.display().to_string()),
+        ];
+        let declared: Vec<(&str, &str)> = served
+            .iter()
+            .map(|(k, v)| (*k, v.as_str()))
+            .chain(extra.iter().copied())
+            .collect();
+        let mut store = FilingStore::build(dir, tag, &declared);
+        store.socket = socket;
+        store.start("serve", Some(" ready after "));
+        store.start("work-run", None);
+        store
+    }
+
+    /// The store with nothing serving it: each `spira-lc` run opens it itself.
+    pub fn unserved(tag: &str, extra: &[(&str, &str)]) -> FilingStore {
+        FilingStore::build(TempDir::new(tag), tag, extra)
+    }
+
+    fn build(dir: TempDir, tag: &str, extra: &[(&str, &str)]) -> FilingStore {
         let up = output(
             Command::new(crate::bin_exe("testenv"))
-                .args(["testdb", "up", "--tag", tag, "--dolt", &dolt()])
+                .args(["testdb", "up", "--tag", tag, "--dolt"])
+                .arg(dolt().expect("no dolt: set TESTDB_DOLT or put it on PATH"))
                 .arg("--schema")
                 .arg(crate::manifest_dir().join("../spira-lc/beads-schema.sql"))
                 .arg("--root")
@@ -99,10 +128,6 @@ impl FilingStore {
             "law-fixture | refuse | forbidden phrase\n",
         )
         .unwrap();
-        let scheduler = dir.join("scheduler.sock");
-        let listener = UnixListener::bind(&scheduler).expect("a socket");
-        std::thread::spawn(move || answer_status(listener));
-        let socket = dir.join("lc.sock");
         let declared = [
             ("SPIRA_DB", value("TESTDB_DIR")),
             ("SPIRA_BEADS_SQL_HOST", "127.0.0.1".into()),
@@ -121,8 +146,6 @@ impl FilingStore {
             ("SPIRA_WORKSPACES", dir.path().display().to_string()),
             ("SPIRA_RUN", path("run")),
             ("SPIRA_LC_STORE_PATH", path("control.db")),
-            ("SPIRA_LC_SOCKET", socket.display().to_string()),
-            ("SPIRA_RUNTIME_SOCKET", scheduler.display().to_string()),
             ("SPIRA_REPO_MAP", path("repos")),
             ("SPIRA_HOME_REPO", "elsewhere".into()),
             ("SPIRA_OPERATOR_ACTOR", "pat".into()),
@@ -134,11 +157,13 @@ impl FilingStore {
             .chain(extra.iter().copied())
             .collect();
         let toml = crate::config_fixture::fixture(&home(), &dir, &declared);
-        let mut store = FilingStore {
+        let store = FilingStore {
+            socket: PathBuf::new(),
             dir,
             toml,
-            socket,
             fixture,
+            database: value("TESTDB_DIR"),
+            port: value("TESTDB_SERVER_PORT"),
             children: vec![],
         };
         for verb in [
@@ -148,9 +173,20 @@ impl FilingStore {
         ] {
             store.ok(&[verb]);
         }
-        store.start("serve", Some(" ready after "));
-        store.start("work-run", None);
         store
+    }
+
+    /// The fixture's own directory: `repo`, `repos`, `release`, `home` and `run` are under it.
+    pub fn dir(&self) -> &TempDir {
+        &self.dir
+    }
+
+    /// The beads database the store reads content from, and the port its server listens on.
+    pub fn database(&self) -> (&str, u16) {
+        (
+            &self.database,
+            self.port.parse().expect("testdb names its port"),
+        )
     }
 
     /// The socket the store is served on.
@@ -184,7 +220,8 @@ impl FilingStore {
         self.children.push(child);
     }
 
-    fn command(&self, program: &Path) -> Command {
+    /// `program` in the fixture's own environment and no other.
+    pub fn command(&self, program: &Path) -> Command {
         let bins = crate::bin_exe("bead");
         let mut c = Command::new(program);
         c.env_clear()

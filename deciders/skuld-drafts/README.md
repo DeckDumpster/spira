@@ -17,7 +17,7 @@ A request that cannot be read does not stop the others. If it was held it stays 
 not, the revision does not move past it, and the look is made again after a minute. A look whose
 slice was read in full is followed by another without waiting for a change.
 
-Only a look that changed what is held journals its carry: any other write would move the head the
+A look journals its carry only when it changed what is held, or makes a call: any other write would move the head the
 next look reads, and the look would never end. Everything between the rounds of a look, and a
 revision that moved alone, is kept in memory, and a restart resumes from the last journaled carry.
 
@@ -29,8 +29,9 @@ names; an express request's items are filed express; a replacement is applied on
 READY or REWORK. Each look that files or applies anything publishes one line on
 `watch/skuld-drafts/event`. A refused draft keeps the request held, its line naming the refusal and
 what is held back behind it, and is tried again only once the request's notes or draft records
-change. A call that was not answered is made again after a minute; a draft the request records as
-filed is never filed again.
+change. Drafts whose `Depends:` lines lead back to each other are named there and not tried. A call
+is journaled before it is made, and one that was not answered is made again after a minute until it
+is, so what it filed is announced; a draft the request records as filed is never filed again.
 
 The line also says where the source check stands for the request: not in force where `source-check`
 is not rostered; awaited, and OVERDUE once `SPIRA_SOURCE_CHECK_DEADLINE_SECS` has passed since the
