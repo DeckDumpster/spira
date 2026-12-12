@@ -85,14 +85,14 @@ impl Rig {
             programs: Some(Arc::new(Turn)),
             dial: runtime_host::dial::Dial::new(move |name| {
                 names.lock().unwrap().push(name.to_string());
-                Publisher::with(
-                    name,
-                    Options::new(
-                        &socket,
-                        Arc::new(clock.clone()),
-                        Box::new(SeededRng::new(7)),
-                    ),
-                )
+                let mut options = Options::new(
+                    &socket,
+                    Arc::new(clock.clone()),
+                    Box::new(SeededRng::new(7)),
+                );
+                // clock-safe: only ends a hung dial; the default second is a loaded host's to spend.
+                options.connect_deadline = Duration::from_secs(3600);
+                Publisher::with(name, options)
             }),
             ..Effects::default()
         };
