@@ -884,6 +884,7 @@ struct FScripts {
     round_vm_records: RefCell<Option<(SharedView, BatchView)>>,
     /// Runs while a round VM runs: what another process does in the meantime.
     during_vm: RefCell<Option<Box<dyn Fn()>>>,
+    during_ack: RefCell<Option<Box<dyn Fn()>>>,
 }
 
 impl Scripts for FScripts {
@@ -1007,6 +1008,9 @@ impl Scripts for FScripts {
         self.executor.borrow().clone()
     }
     fn end_executor_pass(&self, _: &str, pass: &str, ack: bool) -> Result<(), String> {
+        if let Some(f) = self.during_ack.borrow().as_ref().filter(|_| ack) {
+            f();
+        }
         self.ended_passes
             .borrow_mut()
             .push(format!("{pass} {}", if ack { "ack" } else { "stop" }));

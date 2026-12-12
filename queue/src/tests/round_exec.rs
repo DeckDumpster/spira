@@ -353,6 +353,17 @@ fn round_checks_identity(doc: &Doc) -> String {
         .round_identity()
 }
 
+/// Whether the round's certificate was already written when the executor was told to release the pass.
+fn certified_at_ack(t: &T) -> std::rc::Rc<std::cell::Cell<Option<bool>>> {
+    let seen = std::rc::Rc::new(std::cell::Cell::new(None));
+    let (cert, at) = (
+        gate::cert::path(&t.s().run.join("verdicts"), "spira", super::round::T_ROUND).unwrap(),
+        seen.clone(),
+    );
+    *t.scripts.during_ack.borrow_mut() = Some(Box::new(move || at.set(Some(cert.exists()))));
+    seen
+}
+
 /// The executor was unreachable, so the pass is on the record and open, as after a lost reply.
 fn policy_pass_left_open() -> (T, Doc, String) {
     let (t, doc, batch) = policy_executor_world();
@@ -411,10 +422,24 @@ fn a_round_check_pass_and_its_inputs_are_on_the_record_before_the_executor_is_as
 fn a_round_check_pass_left_open_is_collected_under_its_id_and_acknowledged_after_its_verdict() {
     let (t, _doc, batch) = policy_pass_left_open();
     let started = events_of(&t, &batch).len();
+    let certified = certified_at_ack(&t);
+    t.io.err.borrow_mut().clear();
     assert_eq!(t.run(&["round", "certify", &batch]), 0, "{}", t.err());
+    assert_eq!(
+        certified.get(),
+        Some(true),
+        "the ack came before the certificate"
+    );
+    assert!(!t.err().contains("unreachable"), "{}", t.err());
     assert_eq!(
         passes_named(&t),
         [format!("{batch}.p1"), format!("{batch}.p1")]
+    );
+    let all = events_of(&t, &batch);
+    assert_eq!(
+        all.iter().filter(|e| e.contains("PassStarted")).count(),
+        1,
+        "{all:?}"
     );
     let after = &events_of(&t, &batch)[started..];
     assert!(
@@ -477,4 +502,26 @@ fn a_changed_fixture_digest_or_round_check_runs_a_new_pass_naming_it_and_ends_th
             Some(&format!("{batch}.p2"))
         );
     }
+}
+
+// Red on main: the green round's re-certify under a changed fixture sends no pass, so names nothing.
+#[test_id(tjgxixe)]
+#[test]
+fn a_green_round_check_round_is_not_sent_again_until_a_registered_input_changes() {
+    let (t, doc, batch) = policy_executor_world();
+    assert_eq!(t.run(&["round", "certify", &batch]), 0, "{}", t.err());
+    assert_eq!(t.run(&["round", "certify", &batch]), 0, "{}", t.err());
+    assert_eq!(passes_named(&t), [format!("{batch}.p1")]);
+    fs::write(&doc.fixture, "corpus v2").unwrap();
+    register(&t, &doc, "true", "make-slow", &digest_of(&doc));
+    assert_eq!(t.run(&["round", "certify", &batch]), 0, "{}", t.err());
+    assert_eq!(
+        passes_named(&t),
+        [format!("{batch}.p1"), format!("{batch}.p2")]
+    );
+    assert!(t.out().contains("fixture.data ("), "{}", t.out());
+    assert_eq!(
+        *t.scripts.ended_passes.borrow(),
+        [format!("{batch}.p1 ack"), format!("{batch}.p2 ack")]
+    );
 }
