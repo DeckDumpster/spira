@@ -808,6 +808,9 @@ pub struct RepoCarry {
     /// Certify passes of this round that never got the host round slot.
     #[serde(default)]
     pub host_slot_held: u32,
+    /// Passes of this round that faulted in their own setup, before any suite or test phase ran.
+    #[serde(default)]
+    pub setup_faults: u32,
     /// The unit key of the live leg, when it started, and which run of the corpus it is.
     #[serde(default)]
     pub leg: Option<String>,
@@ -1137,6 +1140,7 @@ impl RepoCarry {
             own_testenv: self.own_testenv,
             lost_vms: self.lost_vms,
             host_slot_held: self.host_slot_held,
+            setup_faults: self.setup_faults,
             attributed: self.attributed,
             pass_red: self.pass_red.clone(),
             certify_held: self.certify_held,
@@ -1183,6 +1187,7 @@ impl RepoCarry {
             own_testenv: round.own_testenv,
             lost_vms: round.lost_vms,
             host_slot_held: round.host_slot_held,
+            setup_faults: round.setup_faults,
             attributed: round.attributed,
             pass_red: round.pass_red.clone(),
             certify_held: round.certify_held,
@@ -1522,6 +1527,9 @@ pub const LOST_VM_RECERTIFIES: u32 = 2;
 /// How many times a round whose VM produced no output is certified again, on a fresh VM, before
 /// it is parked: a second such VM says the image or the provider is at fault, not the members.
 pub const NO_OUTPUT_RECERTIFIES: u32 = 1;
+/// How many times a round whose pass faulted in its own setup is certified again before it is
+/// parked: the pass held no verdict, so a member is no more implicated by a second one.
+pub const SETUP_FAULT_RECERTIFIES: u32 = 1;
 /// How many times a round whose certify never got the host round slot is certified again on
 /// the same head before the operator is told who holds it.
 pub const HOST_SLOT_HELD_RECERTIFIES: u32 = 2;
@@ -4021,6 +4029,7 @@ impl Machine<'_> {
                     self.abandon_naming(&why, Vec::new());
                     self.finish(pace::Outcome::NoVm, &why);
                 }
+                Some(Attribution::SetupFault(line)) => self.setup_fault(&line),
                 Some(Attribution::FlipLimit(tests)) => {
                     self.go(Trigger::RerunFlipLimit);
                     let why = format!("the round flipped {} tests in successive passes and a third pass was red again: {}; no member is charged", tests.len(), tests.join(","));
@@ -4074,6 +4083,9 @@ impl Machine<'_> {
             }
             (State::Certifying, false) if exit == Exit::Code(round_codes::VM_NO_OUTPUT) => {
                 self.vm_no_output()
+            }
+            (State::Certifying, false) if exit == Exit::Code(round_codes::SETUP_FAULT) => {
+                self.setup_fault(&setup_fault_line_of(out))
             }
             (State::Certifying, false) if exit == Exit::Code(round_codes::CERTIFY_BUSY) => {
                 self.hold_certify()
@@ -4173,6 +4185,34 @@ impl Machine<'_> {
         }
         self.go(Trigger::CertifyLostSpent);
         self.finish(pace::Outcome::Infra, &format!("certify exited {}: the VM produced no output under {} passes of {batch} running; the round is parked open", round_codes::VM_NO_OUTPUT, self.rc.no_output_vms + 1));
+    }
+
+    /// A pass of the round faulted in its own setup before any suite or test phase ran: it holds no
+    /// verdict, so no mender is asked, no member is charged and the round's identity is not
+    /// remembered as unjudged. The round is certified again once; the pass it then runs waits for
+    /// the container backend to answer, which is what changed. Past
+    /// [`SETUP_FAULT_RECERTIFIES`] the round is parked open for the orphan re-drive as an Infra
+    /// fault carrying the fault line.
+    pub fn setup_fault(&mut self, line: &str) {
+        let batch = self.rc.batch.clone().unwrap_or_default();
+        let from = self.rc.state;
+        if self.rc.setup_faults < SETUP_FAULT_RECERTIFIES {
+            self.rc.setup_faults += 1;
+            if from == State::Attributing {
+                self.go(Trigger::RerunCertifying);
+            } else {
+                self.go(Trigger::CertifyLost);
+            }
+            self.rc.run += 1;
+            self.certify();
+            return;
+        }
+        if from == State::Attributing {
+            self.go(Trigger::RerunBlocked);
+        } else {
+            self.go(Trigger::CertifyLostSpent);
+        }
+        self.finish(pace::Outcome::Infra, &setup_fault_parked(line, &batch, self.rc.setup_faults + 1));
     }
 
     /// `queue round certify` exited HOST_SLOT_HELD: round-vm never got the host round slot, so
@@ -5038,4 +5078,19 @@ pub fn image_ran(
         store(&mut next, repo, m.rc);
     }
     (next, m.acts)
+}
+
+/// The `ROUND-FAULT:` line in a setup-faulted certify's output, whole.
+fn setup_fault_line_of(out: &str) -> String {
+    out.lines()
+        .find(|l| l.starts_with(round_codes::ROUND_FAULT_PREFIX))
+        .map_or_else(
+            || "ROUND-FAULT: (the pass named no line)".to_string(),
+            |l| l.trim_end().to_string(),
+        )
+}
+
+/// What a round parked on a setup fault says: the `ROUND-FAULT:` line whole, then what was done.
+pub fn setup_fault_parked(line: &str, batch: &str, passes: u32) -> String {
+    format!("{line}\nthe pass of {batch} faulted in its setup before any suite or test phase ran, {passes} times running; the round is parked open for the orphan re-drive and no member is charged")
 }

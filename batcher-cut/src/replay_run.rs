@@ -235,6 +235,9 @@ impl RoundRunner for ReplayRunner {
     fn prior_red_suites(&mut self) -> Vec<String> {
         vm::prior_red_suites_in(&self.prior)
     }
+    fn prior_setup_fault(&mut self) -> Option<String> {
+        vm::prior_setup_fault_in(&self.prior)
+    }
     fn prior_build_output(&mut self) -> Option<String> {
         vm::prior_build_output_in(&self.prior)
     }

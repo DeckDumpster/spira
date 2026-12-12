@@ -168,6 +168,7 @@ dependencies = [
  "lifecycle",
  "rebase-stale",
  "regex",
+ "round-codes",
  "runtime",
  "serde",
  "serde_json",
@@ -1981,6 +1982,7 @@ name = "round-codes"
 version = "0.1.0"
 dependencies = [
  "serde",
+ "spira-test-id",
 ]
 
 [[package]]

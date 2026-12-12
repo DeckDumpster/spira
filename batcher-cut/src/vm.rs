@@ -707,6 +707,9 @@ pub fn filter_reds_in(results: &Path) -> Vec<FilterRed> {
 /// `ci.result`; that red, or a pass recording none at all, is `testenv`.
 pub fn prior_reds_in(results: &Path) -> Vec<FilterRed> {
     let mut reds = filter_reds_in(results);
+    if prior_setup_fault_in(results).is_some() {
+        return reds;
+    }
     let silent = reds.is_empty()
         && prior_red_suites_in(results).is_empty()
         && prior_build_output_in(results).is_none();
@@ -720,6 +723,21 @@ pub fn prior_reds_in(results: &Path) -> Vec<FilterRed> {
 }
 
 const CI_RESULT: &str = "ci";
+
+/// The `ROUND-FAULT:` line of a pass that faulted in its own setup: it names a setup phase and
+/// the pass left no suite, phase, build or CI result.
+pub fn prior_setup_fault_in(results: &Path) -> Option<String> {
+    let ran = !filter_reds_in(results).is_empty()
+        || !prior_red_suites_in(results).is_empty()
+        || round_codes::RAN_PAST_SETUP
+            .iter()
+            .any(|f| results.join(f).exists());
+    if ran {
+        return None;
+    }
+    let text = fs::read_to_string(results.join(round_codes::ROUND_FAULT_FILE)).ok()?;
+    round_codes::setup_fault_line(&text).map(str::to_string)
+}
 
 pub use batcher::drive::REPO_TESTENV;
 
@@ -1416,6 +1434,10 @@ impl RoundRunner for VmRunner<'_> {
             .unwrap_or_default()
     }
 
+    fn prior_setup_fault(&mut self) -> Option<String> {
+        prior_setup_fault_in(self.prior.as_deref()?)
+    }
+
     fn prior_build_output(&mut self) -> Option<String> {
         prior_build_output_in(self.prior.as_deref()?)
     }
@@ -1627,4 +1649,48 @@ pub fn scope_args(quota: Option<&str>, unit: Option<&str>, cpu_weight: u64) -> V
             format!("CPUWeight={cpu_weight}"),
         ])
         .collect()
+}
+
+#[cfg(test)]
+mod setup_fault_tests {
+    use super::*;
+    use spira_test_id::test_id;
+
+    const IMAGE: &str = "ROUND-FAULT: FAULT phase=image rc=2: round-vm: CONTAINER-BACKEND: container backend podman: the daemon does not answer ()";
+
+    fn results_with(fault: &str, extra: &[(&str, &str)]) -> testkit::TempDir {
+        let dir = testkit::TempDir::new("setup-fault");
+        fs::write(dir.path().join("round-fault.out"), format!("{fault}\n")).unwrap();
+        for (name, body) in extra {
+            fs::write(dir.path().join(name), body).unwrap();
+        }
+        dir
+    }
+
+    #[test_id(tx5n8cg)]
+    #[test]
+    fn results_holding_only_a_setup_fault_yield_no_testenv_red_and_name_the_fault_line() {
+        let dir = results_with(IMAGE, &[("round-phase", "phase=image rc=2\n")]);
+        assert_eq!(prior_setup_fault_in(dir.path()).as_deref(), Some(IMAGE));
+        assert!(prior_reds_in(dir.path()).is_empty());
+    }
+
+    #[test_id(tr3dq6m)]
+    #[test]
+    fn a_pass_that_ran_something_or_faulted_past_setup_is_judged_as_before() {
+        let release =
+            "ROUND-FAULT: FAULT phase=release rc=2: round-vm: cannot apply the head's config delta";
+        let silent = results_with(release, &[]);
+        assert_eq!(prior_setup_fault_in(silent.path()), None);
+        assert_eq!(prior_reds_in(silent.path())[0].name, REPO_TESTENV);
+        for ran in [
+            ("unit.json", r#"{"verdict":"green"}"#),
+            ("ci.started", ""),
+            ("ci.result", "red"),
+            ("workspace-build.out", "error[E0063]"),
+        ] {
+            let dir = results_with(IMAGE, &[ran]);
+            assert_eq!(prior_setup_fault_in(dir.path()), None, "{}", ran.0);
+        }
+    }
 }

@@ -53,7 +53,7 @@ esac
 
 fn client_shell(dir: &Path, home: &Path, script: &str) -> (i32, String) {
     let prelude = format!(
-        "set -euo pipefail\nctr_backend=docker ctr_endpoint={ENDPOINT}\n{}\n",
+        "set -euo pipefail\nctr_backend=docker ctr_endpoint={ENDPOINT} ctr_fit_secs=5\n{}\n",
         client_functions()
     );
     let o = Command::new("bash")
@@ -235,8 +235,10 @@ fn preflight(home: &Path, cache_home: &str, limits: &str, tag: &str, bin: &Path)
         "",
         "podman",
         "",
+        "",
+        "5",
     ];
-    args.truncate(30);
+    args.truncate(32);
     let mut c = Command::new("bash")
         .args(&args)
         .env_clear()
@@ -349,4 +351,62 @@ fn an_early_preflight_exit_leaves_a_runner_output_to_pull() {
         home.path().join("round-runner.out").exists(),
         "the host's pull must find a runner output for any early exit"
     );
+}
+
+fn podman_shell(dir: &Path, home: &Path, deadline_secs: u64, script: &str) -> (i32, String) {
+    let prelude = format!(
+        "set -euo pipefail\nctr_backend=podman ctr_endpoint= ctr_fit_secs={deadline_secs}\n{}\n",
+        client_functions()
+    );
+    let o = Command::new("bash")
+        .args(["-c", &format!("{prelude}{script}")])
+        .env_clear()
+        .env("HOME", home)
+        .env(
+            "PATH",
+            format!("{}:{}", dir.display(), system_paths::SYSTEM_PATH_MIN),
+        )
+        .stdin(Stdio::null())
+        .output()
+        .unwrap();
+    (
+        o.status.code().unwrap_or(-1),
+        format!(
+            "{}{}",
+            String::from_utf8_lossy(&o.stdout),
+            String::from_utf8_lossy(&o.stderr)
+        ),
+    )
+}
+
+#[test_id(tz1c4rp)]
+#[test]
+fn a_podman_that_never_answers_is_cut_at_the_configured_deadline_and_the_line_says_so() {
+    let dir = testkit::TempDir::new("ctr-fit-hang");
+    testkit::write_exe(dir.path().join("podman"), "#!/bin/sh\nexec sleep 30\n");
+    let home = testkit::TempDir::new("ctr-fit-hang-home");
+    let (code, out) = podman_shell(dir.path(), home.path(), 1, "ctr_fit || exit 2\n");
+    assert_eq!(code, 2, "{out}");
+    assert!(
+        out.contains("container backend podman: the daemon does not answer (the probe was cut at its 1s deadline)"),
+        "{out}"
+    );
+}
+
+#[test_id(t7mw2dn)]
+#[test]
+fn a_podman_that_refuses_is_quoted_in_its_own_words_and_not_called_cut() {
+    let dir = testkit::TempDir::new("ctr-fit-refuse");
+    testkit::write_exe(
+        dir.path().join("podman"),
+        "#!/bin/sh\necho 'cannot connect to the socket' >&2\nexit 125\n",
+    );
+    let home = testkit::TempDir::new("ctr-fit-refuse-home");
+    let (code, out) = podman_shell(dir.path(), home.path(), 5, "ctr_fit || exit 2\n");
+    assert_eq!(code, 2, "{out}");
+    assert!(
+        out.contains("(refused: cannot connect to the socket)"),
+        "{out}"
+    );
+    assert!(!out.contains("cut at"), "{out}");
 }

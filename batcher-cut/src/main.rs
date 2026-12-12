@@ -1335,7 +1335,9 @@ fn stabilize_round(
             println!("batcher {}: round blocked — {why}", repo.name);
             Ok(Stabilized::Blocked)
         }
-        drive::RoundEnd::Faulted(why) | drive::RoundEnd::Stalled(why) => {
+        drive::RoundEnd::Faulted(why)
+        | drive::RoundEnd::Stalled(why)
+        | drive::RoundEnd::SetupFault(why) => {
             println!("batcher {}: {why}", repo.name);
             Ok(Stabilized::Held(why))
         }
