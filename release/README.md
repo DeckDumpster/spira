@@ -360,7 +360,8 @@ needs write permission on the directory itself. This path is looser than `activa
 units, so it restarts every active `spira-*.service` that is not transient instead of only those that changed;
 a failed reload or restart is a `release: WARN:` line and not a rollback, since the caller wraps the whole
 deploy in its own; and it makes no manifest check, because a tarball's manifest hashes only the shipped
-programs. Pruning here orders releases by name, which is the timestamp.
+programs. It creates the release's pin file before marking the tree read-only. Pruning here orders releases by
+name, which is the timestamp, and keeps one a live process pinned.
 
 `session-hook` registers exactly one hook however many times it runs, and removes a status line that is the harness's own retired meter, never a foreign one. The registered
 command is addressed through `<releases>/current`, never a sha directory, and carries its own environment

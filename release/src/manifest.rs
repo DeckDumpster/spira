@@ -140,7 +140,8 @@ impl Manifest {
             }
         }
         for p in actual.keys() {
-            if !self.entries.contains_key(p) {
+            // A tarball release's pin file is made at install, after its MANIFEST was written.
+            if p != spira_config::pin::PIN_FILE && !self.entries.contains_key(p) {
                 problems.push(format!("{p}: present but not in MANIFEST"));
             }
         }
