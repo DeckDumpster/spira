@@ -79,6 +79,7 @@ mod tests {
         ["issues:spira", "label:a"].map(String::from).to_vec()
     }
 
+    #[test_id(thc2out)]
     #[test]
     fn an_item_takes_the_first_rule_it_or_its_parent_matches_else_rest() {
         let issue = Item {
