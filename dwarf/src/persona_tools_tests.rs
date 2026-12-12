@@ -2,8 +2,11 @@
 
 use spira_config::convert::persona_section;
 use spira_config::convert::ConvertWarnings;
+use spira_config::release_env::MODEL_BINS;
 use spira_config::SpiraSection;
+use std::collections::BTreeSet;
 use std::fs;
+use std::path::Path;
 
 fn tools_of(persona: &str) -> Vec<String> {
     let path = spira_config::resolve::locate_home_for_process()
@@ -110,4 +113,69 @@ fn czar_runs_its_fence_and_diagnostics_and_nothing_that_mutates_and_has_no_bare_
 fn the_matcher_refuses_what_no_pattern_names_so_a_pass_means_something() {
     let t = vec!["Bash(git log*)".to_string(), "Read".to_string()];
     assert!(allows(&t, "git log -5") && !allows(&t, "git commit -a") && !allows(&t, "Read"));
+}
+
+/// Every binary the workspace at `root` builds.
+fn workspace_bins(root: &Path) -> BTreeSet<String> {
+    spira_config::reach::load_workspace(root)
+        .unwrap()
+        .expect("a root Cargo.toml")
+        .into_iter()
+        .flat_map(|k| k.bins)
+        .collect()
+}
+
+/// The `Bash(…)` command words of `tools` that are workspace binaries a model cannot run.
+fn unrunnable(tools: &[String], bins: &BTreeSet<String>) -> BTreeSet<String> {
+    tools
+        .iter()
+        .filter_map(|t| t.strip_prefix("Bash(")?.strip_suffix(')'))
+        .filter_map(|p| p.split_whitespace().next())
+        // A `*`-led word is a tool invoked by path, which the restricted PATH does not decide.
+        .map(|w| w.trim_end_matches('*'))
+        .filter(|w| bins.contains(*w) && !MODEL_BINS.contains(w))
+        .map(str::to_string)
+        .collect()
+}
+
+#[test_id(teyoq1a)]
+#[test]
+fn every_workspace_binary_a_rune_names_is_one_the_model_can_run() {
+    let root = spira_config::resolve::checkout_root_for_process().unwrap();
+    let bins = workspace_bins(&root);
+    for b in MODEL_BINS {
+        assert!(bins.contains(*b), "{b} not found among {bins:?}");
+    }
+    let mut runes = 0;
+    let mut problems = Vec::new();
+    for e in fs::read_dir(root.join("spira/runes")).unwrap() {
+        let name = e.unwrap().file_name().to_string_lossy().into_owned();
+        let Some(persona) = name.strip_suffix(".rune") else {
+            continue;
+        };
+        runes += 1;
+        for tool in unrunnable(&tools_of(persona), &bins) {
+            problems.push(format!(
+                "{name} names `{tool}`, a workspace binary not in MODEL_BINS"
+            ));
+        }
+    }
+    assert!(runes > 0, "no rune read");
+    problems.sort();
+    assert!(problems.is_empty(), "{}", problems.join("\n"));
+}
+
+#[test_id(t5nahfv)]
+#[test]
+fn a_rune_naming_a_workspace_binary_outside_model_bins_is_caught() {
+    let bins = BTreeSet::from(["queue".to_string(), "work".to_string()]);
+    let t = [
+        "Bash(queue*)",
+        "Bash(*queue *)",
+        "Bash(work show*)",
+        "Bash(git log*)",
+        "Read",
+    ]
+    .map(str::to_string);
+    assert_eq!(unrunnable(&t, &bins), BTreeSet::from(["queue".to_string()]));
 }

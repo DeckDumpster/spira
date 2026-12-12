@@ -173,7 +173,7 @@ name the bead database or the harness home are withheld.
 the trace. Its environment is built from an allow-list (`restrict.rs`), not inherited: `HOME`, the lifecycle
 socket, the bead binding `SPIRA_WORK_BEAD_ID`, git identity, the build cache and target variables, and
 fences that only refuse (`GH_CONFIG_DIR` pointing at an empty directory, a `GIT_SSH_COMMAND` that fails,
-no forge tokens). Its `PATH` holds the release's `model-bin/` directory, which contains only `work`, plus
+no forge tokens). Its `PATH` holds the release's `model-bin/` directory, which holds only `spira_config::release_env::MODEL_BINS`, plus
 the toolchain; a release without `model-bin/work` refuses the start. The `--settings` JSON registers the
 hooks: PostToolUse mail delivery and, for a habits rune, `habits`; PreToolUse `dwarf-fence.sh`,
 `dwarf-amend-block.sh`, `statute-check-hook.sh`, `script-running-guard.sh`, `dwarf search-fence` and, for
