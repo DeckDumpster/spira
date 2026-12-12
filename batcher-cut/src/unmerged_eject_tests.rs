@@ -56,6 +56,14 @@ struct Run {
 
 /// The returned merge row driven to the round's end, with `eject` as `queue round eject`'s answer.
 fn run_round(eject: Result<String, String>) -> Run {
+    run_round_failing(eject, |_| None)
+}
+
+/// As [`run_round`], with `fail` answering any call ahead of the usual script.
+fn run_round_failing(
+    eject: Result<String, String>,
+    fail: fn(&Call) -> Option<Result<String, String>>,
+) -> Run {
     let dir = testkit::TempDir::new("unmerged-eject");
     let toml = spira_config::process::fixture_toml(dir.path(), &[]);
     let _env = testkit::env(&[
@@ -69,6 +77,9 @@ fn run_round(eject: Result<String, String>) -> Run {
     let state = Rc::new(RefCell::new("IN_DELIVERY"));
     let row = state.clone();
     let fake = Fake::install(move |c| {
+        if let Some(answer) = fail(c) {
+            return Some(answer);
+        }
         Some(Ok(match c.program.as_str() {
             "spira-lc" => lifecycle(c, &row),
             "queue" if c.line().starts_with("round eject ") => return Some(eject.clone()),
@@ -182,4 +193,27 @@ fn a_refused_unmerged_eject_ends_the_round_naming_member_round_and_refusal() {
         "{why}"
     );
     assert!(why.ends_with("--suites names gate\nsecond line"), "{why}");
+}
+
+#[test_id(t7zs3uv)]
+#[test]
+fn a_member_that_could_not_be_noted_or_sent_back_is_not_reported_as_a_refused_eject() {
+    type Fail = fn(&Call) -> Option<Result<String, String>>;
+    let note: Fail = |c| (c.program == "bash").then(|| Err("store down".into()));
+    let send_back: Fail =
+        |c| (c.args.first().is_some_and(|a| a == "event")).then(|| Err("store down".into()));
+    for (fail, step) in [
+        (note, "its note was not written"),
+        (send_back, "it was not sent back"),
+    ] {
+        let Run { end, fake, .. } = run_round_failing(Ok(String::new()), fail);
+
+        let drive::RoundEnd::EjectRefused(why) = end else {
+            panic!("{end:?}");
+        };
+        let head = format!("eject of sp-a from b1 not issued: {step}: ");
+        assert!(why.starts_with(&head), "{why}");
+        assert!(why.contains("store down"), "{why}");
+        assert!(!fake.lines().iter().any(|l| l.starts_with("round eject ")));
+    }
 }

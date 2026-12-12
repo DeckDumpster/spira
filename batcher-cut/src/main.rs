@@ -650,13 +650,16 @@ impl drive::RoundOps for LiveOps<'_> {
             .batch
             .ok_or_else(|| format!("{} has no round to leave", member.id))?;
         let note = format!("{} leaves round {batch}: no mender resolved its conflict, so it needs a rebase.\n{why}", member.id);
+        let unissued = |step: &str, e: String| {
+            let said = io::eject_unissued(&member.id, batch, step, &e);
+            println!("batcher {}: {said}", self.repo.name);
+            said
+        };
         io::bead_note(self.env, &member.id, &note)
-            .map_err(|e| format!("its note was not written: {e}"))
-            .and_then(|()| {
-                io::send_back_unmerged(self.env, &member.id, &member.tip)
-                    .map_err(|e| format!("it was not sent back: {e}"))
-            })
-            .and_then(|()| io::round_eject_unmerged(self.env, self.repo, batch, &member.id, &note))
+            .map_err(|e| unissued("its note was not written", e))?;
+        io::send_back_unmerged(self.env, &member.id, &member.tip)
+            .map_err(|e| unissued("it was not sent back", e))?;
+        io::round_eject_unmerged(self.env, self.repo, batch, &member.id, &note)
             .map_err(|e| self.eject_failed(&member.id, batch, e))
     }
 

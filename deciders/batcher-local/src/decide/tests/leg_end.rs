@@ -281,8 +281,7 @@ fn a_pause_for_a_refused_eject_leads_with_the_refusal_and_calls_no_suite_red() {
     let d = leg_ran(&round_attributing(&["b1"]), Exit::Code(0), &said);
     assert!(names(&d).contains(&ABANDON.to_string()));
     let why = leg_asked(&d, PAUSE).why;
-    assert!(why.starts_with("eject refused"), "{why}");
-    assert!(why.contains(REFUSAL), "{why}");
+    assert!(why.starts_with(REFUSAL), "{why}");
     assert!(!why.contains("local corpus red"), "{why}");
     assert_eq!(state_of(&d.carry), State::Idle);
 }
@@ -293,7 +292,7 @@ fn a_certify_red_does_not_go_in_front_of_a_refused_eject_in_the_pause() {
     let red = leg_ran(&round_certifying(&["b1"]).carry, Exit::Code(1), "red-reason=unit-tests");
     let said = Attribution::EjectRefused(REFUSAL.into()).line();
     let why = leg_asked(&leg_ran(&red.carry, Exit::Code(0), &said), PAUSE).why;
-    assert!(why.starts_with("eject refused"), "{why}");
+    assert!(why.starts_with(REFUSAL), "{why}");
     assert!(why.ends_with("certify red in unit-tests"), "{why}");
 }
 
@@ -779,8 +778,7 @@ fn a_held_eject_refused_on_reissue_pauses_naming_the_member_the_round_and_the_re
     let refused = reply(&asked_eject, EJECT, failed("queue round eject exited 1: no"));
     let why = leg_asked(&refused, PAUSE).why;
     let batch = rc(&asked_eject.carry).batch.clone().expect("a round");
-    assert!(why.starts_with("eject refused"), "{why}");
     let refusal = format!("eject of b1 from {batch} refused: queue round eject exited 1: no");
-    assert!(why.contains(&refusal), "{why}");
+    assert!(why.starts_with(&refusal), "{why}");
     assert!(!why.contains("local corpus red"), "{why}");
 }

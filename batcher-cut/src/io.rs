@@ -4198,6 +4198,11 @@ pub fn eject_failure(id: &str, batch: &str, e: String) -> String {
     format!("eject of {id} from {batch} refused: {e}")
 }
 
+/// The error of a step ahead of an eject, which was therefore never asked for.
+pub fn eject_unissued(id: &str, batch: &str, step: &str, e: &str) -> String {
+    format!("eject of {id} from {batch} not issued: {step}: {e}")
+}
+
 /// An eject's refusal with all of its stderr: the round pause is where it is read.
 fn eject_refusal(run: &VerbRun) -> String {
     format!(

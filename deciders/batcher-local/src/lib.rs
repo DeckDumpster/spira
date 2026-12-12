@@ -2479,10 +2479,10 @@ impl Machine<'_> {
         self.red_naming(why, Vec::new());
     }
 
-    /// A round red because an eject was refused: the reason leads with the refusal, so no certify
-    /// red is put in front of it.
-    pub fn eject_refused(&mut self, refusal: &str, reds: Vec<String>) {
-        let mut why = format!("eject refused — held before reaching CI: {refusal}");
+    /// A round red because an eject did not go through. `said` leads the reason as it came: only
+    /// its sender knows whether the queue refused it or it was never issued.
+    pub fn eject_failed(&mut self, said: &str, reds: Vec<String>) {
+        let mut why = said.to_string();
         let pass_red = std::mem::take(&mut self.rc.pass_red);
         if !pass_red.is_empty() {
             why = format!("{why}; certify red in {pass_red}");
@@ -4122,7 +4122,7 @@ impl Machine<'_> {
                 }
                 Some(Attribution::EjectRefused(why)) => {
                     self.go(Trigger::RerunBlocked);
-                    self.eject_refused(&why, Vec::new());
+                    self.eject_failed(&why, Vec::new());
                 }
                 Some(Attribution::Blocked(why)) => {
                     self.go(Trigger::RerunBlocked);
@@ -4366,7 +4366,7 @@ impl Machine<'_> {
                 self.rc.eject_held = None;
                 self.go(Trigger::LegLost);
                 let round = self.rc.batch.clone().unwrap_or_default();
-                self.eject_refused(&format!("eject of {} from {round} refused: {}", leg.bead, body.trim()), leg.reds.clone());
+                self.eject_failed(&format!("eject of {} from {round} refused: {}", leg.bead, body.trim()), leg.reds.clone());
             }
             (State::Corpus | State::Attributing | State::Certifying, EJECT_GATE_RED) if ok => {
                 self.rc.eject_gate_red = None;
