@@ -240,15 +240,12 @@ fn main() {
             .map(|_| s)
             .map_err(|e| e.to_string())
     };
-    let collected = if verb == "mender" {
-        work::collect_mender_body(&verb_args, read_stdin)
-    } else {
-        work::collect_body(
-            &verb_args,
-            |p| std::fs::read_to_string(p).map_err(|e| e.to_string()),
-            read_stdin,
-        )
-    };
+    let collected = work::gather_body(
+        &verb,
+        &verb_args,
+        |p| std::fs::read_to_string(p).map_err(|e| e.to_string()),
+        read_stdin,
+    );
     let (verb_args, body) = match collected {
         Ok(r) => r,
         Err(e) => {
