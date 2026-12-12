@@ -31,23 +31,9 @@ impl World {
             "UPDATE `{}`.issues SET metadata = JSON_SET(metadata, '$.note_writers', '{record}') WHERE id = '{id}'",
             meta["dolt_database"].as_str().unwrap()
         );
-        let out = std::process::Command::new(super::dolt().expect("a world has a dolt"))
-            .args([
-                "--host",
-                "127.0.0.1",
-                "--port",
-                &self._beads.port,
-                "--no-tls",
-            ])
-            .args(["-u", "root", "-p", "", "sql", "-q", &sql])
-            .env("HOME", self.dir.path())
-            .output()
-            .unwrap();
-        assert!(
-            out.status.success(),
-            "{sql}: {}",
-            String::from_utf8_lossy(&out.stderr)
-        );
+        let dolt = super::dolt().expect("a world has a dolt");
+        let port = self._beads.port.parse().expect("testdb names its port");
+        testenv::testdb::dolt_sql(Path::new(&dolt), port, None, ["-q", &sql]).unwrap();
     }
 
     fn issue(&self, id: &str) -> serde_json::Value {

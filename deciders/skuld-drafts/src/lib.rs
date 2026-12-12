@@ -501,7 +501,7 @@ fn holding(r: &Req) -> String {
 }
 
 /// What `content show --json` printed for the request `id`: its drafts as they stand, or nothing
-/// when it does not carry the label or its notes were imported as stored, which holds nothing to file.
+/// when it does not carry the label.
 fn read(id: &str, printed: &str, config: &Config) -> Result<Option<Req>, String> {
     let at = printed.find(['[', '{']).ok_or("no JSON")?;
     let row = match serde_json::from_str::<Value>(&printed[at..]).map_err(|e| e.to_string())? {
