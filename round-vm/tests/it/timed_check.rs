@@ -11,6 +11,7 @@ struct Ran {
     result: String,
     out: String,
     left: Vec<String>,
+    removals: String,
 }
 
 fn pass(build: fn(&RoundRun) -> String, backend: &str, script: &str, timeout: u64) -> Ran {
@@ -41,6 +42,7 @@ fn pass_on(
         .collect();
     Ran {
         left,
+        removals: p.read("removals"),
         calls: p.read("runs"),
         result: p.result(&RoundRun::result_file("slow")).unwrap_or_default(),
         out: format!("{output}{}", said(&o)),
@@ -84,10 +86,14 @@ fn a_check_that_outlives_its_timeout_is_a_fault_with_the_cut_exit() {
 #[test_id(t2lffgd)]
 #[test]
 fn a_cut_check_leaves_no_container_running() {
-    for backend in ["podman", "docker"] {
+    for (backend, how) in [
+        ("podman", "rm --force --ignore --time 0 "),
+        ("docker", "rm --force --volumes "),
+    ] {
         let r = pass(entry, backend, "exec sleep 30", 1);
         assert!(r.result.starts_with("fault "), "{} / {}", r.result, r.out);
         assert!(r.left.is_empty(), "{:?} / {}", r.left, r.calls);
+        assert!(r.removals.starts_with(how), "{}", r.removals);
     }
 }
 

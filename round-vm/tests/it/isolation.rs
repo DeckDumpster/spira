@@ -16,6 +16,7 @@ const FAKE_CLIENT: &str = r#"#!/bin/sh
 case $1 in
   pull) exit 0 ;;
   rm) [ -e "$HOME/rm-fails" ] && { echo "cannot remove: daemon busy" >&2; exit 1; }
+      echo "$*" >> "$HOME/removals"
       for id; do :; done; rm -f "$HOME/container-$id"; exit 0 ;;
   info)
     case $3 in
