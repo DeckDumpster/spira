@@ -839,11 +839,19 @@ fn cmd_audit(book: &Book, home: &str, rest: &[String]) -> i32 {
         .flatten()
         .map(|e| e.file_name().to_string_lossy().into_owned())
         .collect();
+    let published = match rule::audit::published_in(&root) {
+        Ok(p) => p,
+        Err(e) => {
+            eprintln!("rule: audit: {e}");
+            return 1;
+        }
+    };
     let resolve = rule::audit::placeholder_resolver(&root, &bins);
     let file_of = rule::audit::release_file(home);
     let ask = rule::audit::release_ask(home);
     let release = Release::new(&file_of, &ask);
-    let report = rule::audit::report(&memories, &prompts, &resolve, &release);
+    let report =
+        rule::audit::report_with(&memories, &prompts, Some(&published), &resolve, &release);
     for line in &report.lines {
         println!("{line}");
     }

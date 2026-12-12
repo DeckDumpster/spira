@@ -440,7 +440,7 @@ Both live in the planning store.
 `enact` refuses a statute that names nothing able to comply with it, has no `--part`, runs over 130 words
 or duplicates one in force (`already in force as <slug>`). `--dry-run` validates without writing.
 `rule.sh retire` takes `--merged-into <slug>` in place of `--replaced-by`, not both. `rule.sh audit` checks
-that the tools and paths every statute and persona prompt names exist in the release. The generated book
+that the tools and paths every statute, persona prompt and published line names exist in the release. The generated book
 is the directory `spira.law_book` in the checkout `spira.wiki` names. `sop list --retired` lists retired
 runbooks and `sop write <slug> --revive <file>` brings one back.
 
