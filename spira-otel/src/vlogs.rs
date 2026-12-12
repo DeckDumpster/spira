@@ -145,6 +145,24 @@ fn connect(addr: &str, end: Instant) -> std::io::Result<TcpStream> {
     Ok(s)
 }
 
+/// Reads to the end of `s`; `end` bounds the whole read, not each chunk of it.
+fn read_by(s: &mut TcpStream, end: Instant, into: &mut Vec<u8>) -> std::io::Result<()> {
+    let mut chunk = [0u8; 8192];
+    loop {
+        let left = end
+            .checked_duration_since(Instant::now()) // clock-safe: the socket's own deadline
+            .filter(|d| !d.is_zero())
+            .ok_or_else(|| std::io::Error::new(std::io::ErrorKind::TimedOut, "deadline passed"))?;
+        s.set_read_timeout(Some(left))?;
+        match s.read(&mut chunk) {
+            Ok(0) => return Ok(()),
+            Ok(n) => into.extend_from_slice(&chunk[..n]),
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
+            Err(e) => return Err(e),
+        }
+    }
+}
+
 fn post(addr: &str, body: &str, deadline: Duration) -> std::io::Result<()> {
     let mut s = connect(addr, Instant::now() + deadline)?;
     write!(s, "POST {INSERT_PATH} HTTP/1.0\r\nHost: {addr}\r\nContent-Type: application/stream+json\r\nContent-Length: {}\r\n\r\n{body}", body.len())?;
@@ -188,7 +206,7 @@ pub fn transitions_window(window_secs: u64) -> String {
 }
 
 /// `v` as a quoted LogsQL value.
-pub(crate) fn quote(v: &str) -> String {
+pub fn quote(v: &str) -> String {
     format!("\"{}\"", v.replace('\\', "\\\\").replace('"', "\\\""))
 }
 
@@ -238,6 +256,30 @@ fn encode(s: &str) -> String {
             }
         })
         .collect()
+}
+
+/// A read of the store's query endpoint; it cannot name any other path.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Select(String);
+
+impl Select {
+    pub fn query(logsql: &str) -> Select {
+        Select(format!("{QUERY_PATH}?query={}", encode(logsql)))
+    }
+
+    /// The same query over records at or after `start` and, with `end`, before it.
+    pub fn between(mut self, start: &str, end: Option<&str>) -> Select {
+        self.0.push_str(&format!("&start={}", encode(start)));
+        if let Some(end) = end {
+            self.0.push_str(&format!("&end={}", encode(end)));
+        }
+        self
+    }
+
+    /// The request target: path and query string.
+    pub fn target(&self) -> &str {
+        &self.0
+    }
 }
 
 /// One group of a `stats by` count: its field values and the count.
@@ -396,7 +438,12 @@ impl Logs {
     }
 
     pub(crate) fn rows(&self, query: &str) -> Result<Vec<Value>, LogsError> {
-        let body = self.get(&format!("{QUERY_PATH}?query={}", encode(query)))?;
+        self.select(&Select::query(query), DEADLINE)
+    }
+
+    /// The rows `select` answers, all of them read within `deadline`.
+    pub fn select(&self, select: &Select, deadline: Duration) -> Result<Vec<Value>, LogsError> {
+        let body = self.get(select.target(), deadline)?;
         let text = std::str::from_utf8(&body)
             .map_err(|e| LogsError::Malformed(format!("not utf-8: {e}")))?;
         text.lines()
@@ -405,16 +452,16 @@ impl Logs {
             .collect()
     }
 
-    fn get(&self, path: &str) -> Result<Vec<u8>, LogsError> {
+    fn get(&self, path: &str, deadline: Duration) -> Result<Vec<u8>, LogsError> {
         let down = |what: &str, e: std::io::Error| {
             LogsError::Unreachable(format!("{} {what}: {e}", self.addr))
         };
-        let mut s =
-            connect(&self.addr, Instant::now() + DEADLINE).map_err(|e| down("connect", e))?;
+        let end = Instant::now() + deadline; // clock-safe: the socket's own deadline
+        let mut s = connect(&self.addr, end).map_err(|e| down("connect", e))?;
         write!(s, "GET {path} HTTP/1.0\r\nHost: {}\r\n\r\n", self.addr)
             .map_err(|e| down("write", e))?;
         let mut raw = Vec::new();
-        s.read_to_end(&mut raw).map_err(|e| down("read", e))?;
+        read_by(&mut s, end, &mut raw).map_err(|e| down("read", e))?;
         let split = raw
             .windows(4)
             .position(|w| w == b"\r\n\r\n")
@@ -707,6 +754,15 @@ mod tests {
     }
 
     use std::net::TcpListener;
+
+    #[test_id(twuupdr)]
+    #[test]
+    fn a_select_nobody_answers_is_given_up_at_the_callers_deadline() {
+        let hung = TcpListener::bind("127.0.0.1:0").unwrap();
+        let logs = Logs::new(&format!("http://{}", hung.local_addr().unwrap())).unwrap();
+        let got = logs.select(&Select::query("x"), Duration::from_millis(20));
+        assert!(matches!(got, Err(LogsError::Unreachable(_))), "{got:?}");
+    }
 
     #[test_id(tcc0li8)]
     #[test]
