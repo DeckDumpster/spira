@@ -1,6 +1,8 @@
 //! A request's drafts against a real store, written through the calls each writer makes: a note
 //! by anyone but the request's session never becomes part of one.
 
+use std::path::Path;
+
 use super::World;
 use spira_test_id::test_id;
 
@@ -18,6 +20,34 @@ impl World {
     /// A note a component other than the session writes, by the call it makes.
     fn noted(&self, writer: &str, id: &str, text: &str) {
         self.lc(&["content", "note", id, text, "--writer", writer]);
+    }
+
+    /// The record as the store holds it, set past the verbs, which refuse to write it.
+    fn set_record(&self, id: &str, record: &str) {
+        let meta = std::fs::read_to_string(Path::new(&self._beads.db).join(".beads/metadata.json"))
+            .expect("the bead store names its database");
+        let meta: serde_json::Value = serde_json::from_str(&meta).unwrap();
+        let sql = format!(
+            "UPDATE `{}`.issues SET metadata = JSON_SET(metadata, '$.note_writers', '{record}') WHERE id = '{id}'",
+            meta["dolt_database"].as_str().unwrap()
+        );
+        let out = std::process::Command::new(super::dolt().expect("a world has a dolt"))
+            .args([
+                "--host",
+                "127.0.0.1",
+                "--port",
+                &self._beads.port,
+                "--no-tls",
+            ])
+            .args(["-u", "root", "-p", "", "sql", "-q", &sql])
+            .env("HOME", self.dir.path())
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "{sql}: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
     }
 
     fn issue(&self, id: &str) -> serde_json::Value {
@@ -360,4 +390,29 @@ fn the_overrule_note_after_the_last_draft_stays_out_of_the_filed_body() {
     let (_, body) = w.filed(&request, "Alone");
     assert!(!body.contains("overruled"), "{body}");
     assert!(body.contains(ALONE_BODY), "{body}");
+}
+
+#[test_id(t5wvdou)]
+#[test]
+fn a_request_whose_drafts_predate_writer_records_is_overruled_and_filed() {
+    let Some(w) = World::new() else { return };
+    let request = w.create("Ask");
+    w.row(&request, &["--ready"]);
+    w.session_note(&request, ALONE);
+    w.noted("dwarf", &request, RELEASED);
+    // The first note's entry goes, as if it had been stored before there was a record.
+    let writers = w.issue(&request)["metadata"]["note_writers"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    w.set_record(&request, writers.split_once(';').unwrap().1);
+    w.answered("sp-ask1", "file it as written");
+
+    let (code, said) = w.overrule(&[&request, "file it as written", "--ask", "sp-ask1"]);
+    assert_eq!(code, Some(0), "{said}");
+    let (code, said) = w.file(&request, "Alone", None, None);
+    assert_eq!(code, Some(0), "{said}");
+    let (_, body) = w.filed(&request, "Alone");
+    assert!(body.contains(ALONE_BODY), "{body}");
+    assert!(!body.contains("Released by dwarf"), "{body}");
 }

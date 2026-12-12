@@ -514,45 +514,56 @@ mod tests {
         );
     }
 
-    #[test_id(tn97wxj)]
-    #[test]
-    fn imported_and_unrecorded_notes_are_refused_by_name() {
+    fn read(notes: &str, record: &str) -> Result<Vec<String>, Unreadable> {
         let mut metadata = Map::new();
-        metadata.insert(RECORD_KEY.into(), entry(0, 1, IMPORTED).into());
-        assert_eq!(Session::read("x", &metadata), Err(Unreadable::Imported));
-        assert_eq!(
-            Session::read("x", &Map::new()),
-            Err(Unreadable::NoRecord(Flaw::Uncovered { start: 0, bytes: 1 }))
-        );
-        assert!(Unreadable::Imported
-            .why("sp-r")
-            .contains("new Skuld request that names sp-r"));
+        metadata.insert(RECORD_KEY.into(), record.into());
+        Session::read(notes, &metadata).map(|s| s.notes().map(str::to_string).collect())
     }
 
-    #[test_id(th3i0nd)]
+    #[test_id(tncymbc)]
     #[test]
-    fn an_unrecorded_refusal_names_what_the_record_misses_and_the_way_out() {
-        let why_of = |notes: &str, record: String| {
-            let mut metadata = Map::new();
-            metadata.insert(RECORD_KEY.into(), record.into());
-            Session::read(notes, &metadata).unwrap_err().why("sp-r")
+    fn notes_older_than_the_record_are_read_as_the_sessions() {
+        let old = "### Draft: A\n\nold body\nOpen: q";
+        let mut book = Notebook {
+            notes: old.to_string(),
+            metadata: Map::new(),
         };
-        let why = |record: String| why_of("one\ntwo", record);
-        let uncovered = why(entry(4, 3, SESSION));
-        assert!(uncovered.contains("bytes 0 to 3"), "{uncovered}");
-        assert!(
-            uncovered.ends_with("file a new Skuld request that names sp-r"),
-            "{uncovered}"
+        assert_eq!(read(&book.notes, "").unwrap(), [old]);
+        book.write("dwarf", "Released by dwarf: x")
+            .write(SESSION, "### Draft: B\n\nb");
+        assert_eq!(
+            book.read().notes().collect::<Vec<_>>(),
+            [old, "### Draft: B\n\nb"]
         );
-        assert!(!uncovered.contains("convert"), "{uncovered}");
-        let past_the_end = why(entry(4, 9, SESSION));
-        assert!(past_the_end.contains("\"4:9:session\""), "{past_the_end}");
+
+        let (notes, record) = written(&[(IMPORTED, "one"), (IMPORTED, "two")]);
+        assert_eq!(read(&notes, &record).unwrap(), ["one", "two"]);
+    }
+
+    #[test_id(t2hvt4n)]
+    #[test]
+    fn an_unrecorded_run_after_a_recorded_note_is_still_refused_and_names_what_is_missed() {
+        let refused = |notes: &str, record: &str| read(notes, record).unwrap_err().why("sp-r");
         for (notes, record, range) in [
+            ("one\ntwo\nten", "0:3:session;8:3:session;", "bytes 4 to 7"),
+            ("one\ntwo", "0:3:session;", "bytes 4 to 7"),
             ("a\n", "0:1:session;", "(start 1, length 1)"),
             ("a\n\nb", "0:1:session;3:1:session;", "(start 2, length 1)"),
         ] {
-            let surplus = why_of(notes, record.into());
-            assert!(surplus.contains(range), "{surplus}");
+            let why = refused(notes, record);
+            assert!(why.contains(range), "{why}");
+            assert!(
+                why.ends_with("file a new Skuld request that names sp-r"),
+                "{why}"
+            );
+        }
+        for (record, entry) in [
+            ("4:9:session;", "\"4:9:session\""),
+            ("2:2:session;", "\"2:2:session\""),
+            ("0:3:session;nonsense;", "\"nonsense\""),
+        ] {
+            let why = refused("one\ntwo", record);
+            assert!(why.contains(entry), "{why}");
         }
     }
 }

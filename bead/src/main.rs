@@ -7215,6 +7215,69 @@ mod tests {
         assert_names_the_decline_and_its_exits("A", "--body-file");
     }
 
+    /// `row` as a request whose drafts were stored before writer records: only a later note has
+    /// an entry.
+    fn predating_records(row: &str) -> &'static str {
+        let mut rows: serde_json::Value = serde_json::from_str(row).unwrap();
+        let mut book = Notebook {
+            notes: rows[0]["notes"].as_str().unwrap().to_string(),
+            ..Notebook::default()
+        };
+        book.write("dwarf", "Released by dwarf: waits on its answer.");
+        rows[0]["notes"] = book.notes.into();
+        rows[0]["metadata"][drafts::notes::RECORD_KEY] =
+            book.metadata[drafts::notes::RECORD_KEY].clone();
+        Box::leak(rows.to_string().into_boxed_str())
+    }
+
+    #[test_id(tn4izgx)]
+    #[test]
+    fn a_draft_stored_before_writer_records_is_declined_and_its_sibling_filed() {
+        let row = predating_records(request_noting(SAME_BODIES, None));
+        let d = install(vec![("content show sp-req", 0, row)]);
+        let args = [
+            "--request",
+            "sp-req",
+            "--title",
+            "A",
+            "--reason",
+            "dup of sp-x",
+        ];
+        assert_eq!(cmd_decline_draft(&argv(&args)), 0, "{}", said());
+        let declined = format!(
+            "{}=dup of sp-x",
+            bead::draft_key(bead::DraftMark::Declined, "A")
+        );
+        assert!(
+            sent(&d).contains(&argv(&[
+                "content",
+                "update",
+                "sp-req",
+                "--set-metadata",
+                &declined
+            ])),
+            "{:?}",
+            sent(&d)
+        );
+        drop(d);
+
+        let (rc, d) = file_titled_from(row, "B", &["--drafted-by", "sp-req"]);
+        assert_eq!(rc, 0, "{}", said());
+        assert!(created(&d));
+        let filed = format!("{}=sp-new", bead::draft_key(bead::DraftMark::Filed, "B"));
+        assert!(
+            sent(&d).contains(&argv(&[
+                "content",
+                "update",
+                "sp-req",
+                "--set-metadata",
+                &filed
+            ])),
+            "{:?}",
+            sent(&d)
+        );
+    }
+
     #[test_id(t1q5cky)]
     #[test]
     fn a_replace_from_a_declined_draft_is_refused_and_leaves_the_items_body() {
