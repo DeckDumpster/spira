@@ -20,6 +20,7 @@ integration = ["spira-config/integration", "spira-otel/integration", "testkit/in
 [dependencies]
 system-paths = { path = "../system-paths" }
 spira-otel = { path = "../spira-otel" }
+inotify = { version = "0.11", default-features = false }
 libc = "0.2"
 spira-config = { path = "../spira-config" }
 

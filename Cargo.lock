@@ -3035,6 +3035,7 @@ dependencies = [
 name = "store-persist"
 version = "0.1.0"
 dependencies = [
+ "inotify",
  "libc",
  "serde_json",
  "spira-config",

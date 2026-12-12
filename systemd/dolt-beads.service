@@ -42,13 +42,21 @@ Environment=GIT_CONFIG_KEY_1=pack.compression
 Environment=GIT_CONFIG_VALUE_1=0
 Environment=GIT_CONFIG_KEY_2=core.compression
 Environment=GIT_CONFIG_VALUE_2=0
-Type=simple
+# Dolt ignores --socket beside --config, so it reads a copy of the operator's config that names
+# the socket; a stale socket file would make it skip that listener, so serve-prepare removes it.
+Type=exec with a start-post step: the unit stays activating until Dolt has bound (the step
+# returns when the unix socket appears) and fails at TimeoutStartSec if it never does. Dolt
+# ignores --socket beside --config, so the served config is a copy of the operator's with the
+# socket named; a stale socket file would make Dolt skip that listener, so it is removed first.
+Type=exec
 # A RAM-backed data directory (SPIRA_DOLT_DURABLE set) is filled from its durable copy before
 # the server accepts a connection (a populated directory is kept); the stop-time pass copies only
 # what the persist daemon has not. With the key empty both are no-ops, and a RAM-backed
 # directory with no copy is refused (store-persist).
 ExecStartPre=@SPIRA_PROD_ROOT@/bin/store-persist restore
-ExecStart=@DOLT@ sql-server --config @SPIRA_DOLT_DATA@/dolt-server.yaml
+ExecStartPre=@SPIRA_PROD_ROOT@/bin/store-persist serve-prepare @SPIRA_DOLT_DATA@/dolt-server.yaml @SPIRA_RUN@/dolt-beads.yaml @SPIRA_RUN@/dolt-beads.sock
+ExecStart=@DOLT@ sql-server --config @SPIRA_RUN@/dolt-beads.yaml
+ExecStartPost=@SPIRA_PROD_ROOT@/bin/store-persist await-socket @SPIRA_RUN@/dolt-beads.sock
 ExecStopPost=@SPIRA_PROD_ROOT@/bin/store-persist pass --offline
 # Restoring copies the whole store from disk into RAM.
 TimeoutStartSec=900

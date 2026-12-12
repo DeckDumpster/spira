@@ -10,7 +10,7 @@ use store_persist::history;
 use store_persist::ports::{Clock, Conn, Dolt};
 use store_persist::{Config, Mode};
 
-const USAGE: &str = "usage: store-persist restore | pass [--offline] | run | seed --from DIR | age";
+const USAGE: &str = "usage: store-persist restore | pass [--offline] | run | seed --from DIR | age | serve-prepare FROM TO SOCKET | await-socket SOCKET";
 
 struct RealClock;
 
@@ -229,6 +229,50 @@ fn main() -> ExitCode {
     ExitCode::from(metered.finish(i32::from(run(&argv, &sink))) as u8)
 }
 
+/// The unit's start steps around Dolt: neither needs the persist config.
+fn serve_step(argv: &[String]) -> Option<u8> {
+    let args: Vec<&str> = argv.iter().map(String::as_str).collect();
+    let result = match args.as_slice() {
+        ["serve-prepare", from, to, socket] => {
+            store_persist::ready::prepare(Path::new(from), Path::new(to), Path::new(socket))
+        }
+        ["await-socket", socket] => return Some(await_socket(Path::new(socket))),
+        _ => return None,
+    };
+    Some(match result {
+        Ok(()) => 0,
+        Err(e) => {
+            eprintln!("store-persist: {e}");
+            1
+        }
+    })
+}
+
+/// Returns when Dolt has bound; ends at systemd's start deadline (SIGTERM) saying it did not.
+fn await_socket(socket: &Path) -> u8 {
+    use store_persist::ready::{on_sigterm, Outcome, SocketWatch};
+    let stop = match on_sigterm() {
+        Ok(fd) => fd,
+        Err(e) => {
+            eprintln!("store-persist: {e}");
+            return 1;
+        }
+    };
+    let outcome =
+        SocketWatch::arm(socket).and_then(|mut w| w.wait(std::os::fd::AsFd::as_fd(&stop)));
+    match outcome {
+        Ok(Outcome::Ready) => 0,
+        Ok(Outcome::Stopped) => {
+            eprintln!("store-persist: the store did not bind its listeners");
+            1
+        }
+        Err(e) => {
+            eprintln!("store-persist: the store did not bind its listeners: {e}");
+            1
+        }
+    }
+}
+
 fn run(argv: &[String], sink: &spira_otel::metrics::MetricsSink) -> u8 {
     if argv.first().map(String::as_str) == Some("check-config") {
         return spira_config::process::check_config_verb("store-persist", &[]) as u8;
@@ -238,6 +282,9 @@ fn run(argv: &[String], sink: &spira_otel::metrics::MetricsSink) -> u8 {
             eprintln!("store-persist: {e}");
             return 1;
         }
+    }
+    if let Some(code) = serve_step(argv) {
+        return code;
     }
     let cfg = match config() {
         Ok(c) => c,
