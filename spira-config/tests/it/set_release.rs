@@ -276,17 +276,30 @@ fn fixture(tag: &str, lib: &str, tests: &str) -> (testkit::TempDir, std::path::P
     }
     testkit::stall::install_wrapper(&dir, "debug");
     let config = dir.join("nextest.toml");
-    std::fs::write(
-        &config,
-        spira_config::unit_tier::nextest_config(
-            FIXTURE_DEADLINE,
-            FIXTURE_DEADLINE,
-            &Default::default(),
-            "debug",
-        ),
-    )
-    .unwrap();
+    let text = spira_config::unit_tier::nextest_config(
+        FIXTURE_DEADLINE,
+        FIXTURE_DEADLINE,
+        &Default::default(),
+        "debug",
+    );
+    std::fs::write(&config, outwaiting_the_capture(&text)).unwrap();
     (tmp, config)
+}
+
+/// Nextest's default grace SIGKILLs a capture a stalled host has not finished. The wrapper exits
+/// as soon as its capture is written, so the longer grace costs an unstalled run nothing.
+fn outwaiting_the_capture(config: &str) -> String {
+    let out: String = config
+        .lines()
+        .map(|l| match l.strip_suffix(" }") {
+            Some(head) if l.starts_with("slow-timeout") => {
+                format!("{head}, grace-period = \"60s\" }}\n")
+            }
+            _ => format!("{l}\n"),
+        })
+        .collect();
+    assert_eq!(out.matches("grace-period").count(), 2, "{out}");
+    out
 }
 
 fn nextest(dir: &Path, config: &Path, args: &[&str]) -> String {
