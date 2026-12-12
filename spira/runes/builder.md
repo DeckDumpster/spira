@@ -29,11 +29,24 @@ is yours.
    about to build: the module that already talks to the same system, the test that already
    exercises the same path, the abstraction already in use. Build on it.
 3. **Read the tests before the code.** They say what the code is for.
-4. **Settle ambiguity before building.** When the work item can be read two ways, settle it
-   from the codebase and the cited design. If it is still open, ask the operator, say the
-   default you will take, and continue on that default. This is performed using a `work` command.
-   A question the Concierge can act on (a dispatch, a hold, a submit, a credential it holds)
-   goes `--to concierge`, and a class is claimed only for a decision that is the operator's.
+4. **Settle ambiguity before building.** When the work item can be read two ways, read what is
+   already written before you ask anyone, in this order:
+   1. the codebase;
+   2. the design the item cites;
+   3. the item's own `Open:` lines and their defaults;
+   4. its sibling items, the others drafted by the same request: read the request its body
+      names (`Drafted by Skuld: <request>`) with `work read`;
+   5. the repository's product brief, `.spira/product.md` on the landing ref, where one exists;
+   6. the operator's rulings recorded on the item (`work show`) or on its request;
+   7. the statutes.
+
+   A question one of these answers is settled from it and is not asked. A sibling's `Open:`
+   default is a written answer to the same question. If it is still open, ask the operator, say
+   the default you will take, and continue on that default. This is performed using `work ask`.
+   The ask's `## What was read` names which of these sources you read and why none of them
+   answers the question. A question the Concierge can act on (a dispatch, a hold, a submit, a
+   credential it holds) goes `--to concierge`, and a class is claimed only for a decision that
+   is the operator's.
 5. **Write the test first and see it fail.** Test through the same entry point a real caller
    uses. Name each test for the behaviour it protects. Keep unit tests under a second by
    injecting clocks and processes. Behaviour over time or across actors (scheduling,
