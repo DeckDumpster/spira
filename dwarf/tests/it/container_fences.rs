@@ -25,10 +25,25 @@ const RELEASE: &str = "#!/bin/bash\n[ \"$1\" = config-stage ] && printf '%s\\n' 
 const TRIPWIRE: &str =
     "#!/bin/bash\necho \"$(basename \"$0\") $*\" >> \"$STUB_TRIPWIRE\"\nexit 1\n";
 const GATE: &str = r#"#!/bin/bash
+if [ "${2:-}" = --follow ]; then
+    finished="" listening=""
+    : > "$3"
+    while IFS= read -r line; do
+        echo "$line" >> "$3"
+        case "$line" in
+        *level=error*) echo "$line"; exit 1 ;;
+        *'finished provisioning'*) finished=1 ;;
+        *'HTTP Server Listen'*) listening=1 ;;
+        esac
+        [ -z "$finished" ] || [ -z "$listening" ] || exit 0
+    done
+    [ -z "${STUB_READER_SLOW:-}" ] || sleep 1
+    exit 3
+fi
 in="$(cat)"
 [ -n "$in" ] || exit 3
 if grep -q 'level=error' <<<"$in"; then grep 'level=error' <<<"$in"; exit 1; fi
-grep -q 'finished provisioning' <<<"$in" || exit 3
+grep -q 'finished provisioning' <<<"$in" && grep -q 'HTTP Server Listen' <<<"$in" || exit 3
 "#;
 const ROUND_VM: &str = "#!/bin/bash\ncat \"$STUB_PLAN\"\n";
 const FINDMNT: &str = r#"#!/bin/bash
@@ -83,7 +98,13 @@ run)
     [ -z "${STUB_RUN_SLEEP:-}" ] || sleep "$STUB_RUN_SLEEP"
     echo exited > "$state/$name"
     exit "${STUB_RUN_RC:-0}" ;;
-logs) cat "$STUB_LOGS" ;;
+logs)
+    follow=""; for a; do [ "$a" != -f ] || follow=1; last="$a"; done
+    if [ -p "$STUB_READING" ] && [ ! -e "$STUB_READING.sent" ]; then
+        : > "$STUB_READING.sent"; exec 9>"$STUB_READING"; echo "$$" >&9
+    fi
+    if [ -n "$follow" ] && [ "$(cat "$state/$last")" = running ]; then exec tail -n +1 -f "$STUB_LOGS"; fi
+    cat "$STUB_LOGS" ;;
 inspect) for last; do :; done; [ -f "$state/$last" ] || exit 1; [ "$(cat "$state/$last")" = running ] && echo true || echo false ;;
 rm) for last; do :; done; [ -f "$state/$last" ] || exit 1; unlink "$state/$last"; echo "$last" ;;
 ps) f=""; for a; do case "$a" in name=*) f="${a#name=}"; f="${f#^}" ;; esac; done; for n in "$state"/*; do [ -e "$n" ] || continue; case "$(basename "$n")" in "$f"*) basename "$n" ;; esac; done ;;
@@ -372,6 +393,7 @@ impl Rig {
             .env("STUB_TRIPWIRE", self.dir.join("tripwire"))
             .env("STUB_STATE", self.dir.join("state"))
             .env("STUB_LOGS", self.dir.join("logs"))
+            .env("STUB_READING", self.dir.join("reading"))
             .env("STUB_RUN_OUT", self.dir.join("run-out"))
             .env("STUB_PLAN", self.dir.join("plan"))
             .env("STUB_ENDPOINT", &self.endpoint)
@@ -440,6 +462,51 @@ impl Rig {
     }
 }
 
+/// What the scripted follower says on the rig's FIFO: its pid once it is reading, then `None`
+/// once every process holding the FIFO open has gone.
+fn follower(rig: &Rig) -> std::sync::mpsc::Receiver<Option<String>> {
+    let fifo = rig.dir.join("reading");
+    let c = std::ffi::CString::new(fifo.as_os_str().as_encoded_bytes()).unwrap();
+    assert_eq!(unsafe { libc::mkfifo(c.as_ptr(), 0o600) }, 0);
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        use std::io::{BufRead, Read};
+        let mut r = std::io::BufReader::new(std::fs::File::open(fifo).unwrap());
+        let mut pid = String::new();
+        r.read_line(&mut pid).unwrap();
+        let _ = tx.send(Some(pid.trim().to_string()));
+        r.read_to_end(&mut Vec::new()).unwrap();
+        let _ = tx.send(None);
+    });
+    rx
+}
+
+fn heard(rx: &std::sync::mpsc::Receiver<Option<String>>) -> Option<String> {
+    rx.recv_timeout(std::time::Duration::from_secs(30)) // clock-safe: caps the wait for the follower's signal
+        .expect("the scripted follower said nothing")
+}
+
+fn start_grafana(rig: &Rig, extra: &[&str]) -> std::process::Child {
+    let (gate, tree) = (rig.gate_bin(), rig.tree.display().to_string());
+    let mut args = vec!["--tree", &tree, "--gate-bin", &gate, "--force"];
+    args.extend_from_slice(extra);
+    rig.command("grafana-load.sh", &args)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap()
+}
+
+fn finished(child: std::process::Child) -> (i32, String) {
+    let o = child.wait_with_output().unwrap();
+    let text = format!(
+        "{}{}",
+        String::from_utf8_lossy(&o.stdout),
+        String::from_utf8_lossy(&o.stderr)
+    );
+    (o.status.code().unwrap_or(-1), text)
+}
+
 const BOTH: [Backend; 2] = [Backend::Docker, Backend::Podman];
 const PROVISIONED: &str =
     "logger=provisioning msg=\"finished provisioning\"\nlogger=http msg=\"HTTP Server Listen\"\n";
@@ -468,6 +535,7 @@ fn grafana_load_passes_a_finished_provisioning_and_removes_its_container() {
         );
         assert!(run.contains("--network none"), "{run}");
         assert!(run.contains("--pull never"), "{run}");
+        assert!(run.contains("--log-driver json-file"), "{run}");
         assert!(!run.contains("GF_INSTALL_PLUGINS"), "{run}");
         assert!(run.contains(&plugins), "{run}");
         assert!(run.contains("docker.io/grafana/grafana:11.2.0"), "{run}");
@@ -501,10 +569,10 @@ fn grafana_load_stops_a_grafana_that_never_finishes_at_the_time_limit() {
     for b in BOTH {
         let rig = Rig::new(b);
         write(rig.dir.join("logs"), "t=1 msg=\"starting\"\n");
-        let (rc, out) = rig.grafana(&["--force", "--timeout", "1"]);
+        let (rc, out) = rig.grafana(&["--force", "--timeout", "5"]);
         assert_eq!(rc, 75, "{out}");
         assert!(
-            out.contains("could not run: Grafana") && out.contains("still starting after 1s"),
+            out.contains("could not run: Grafana") && out.contains("still starting after 5s"),
             "{out}"
         );
         assert!(rig.state().is_empty(), "container left: {:?}", rig.state());
@@ -519,44 +587,110 @@ fn grafana_load_removes_its_container_when_interrupted() {
     for b in BOTH {
         let rig = Rig::new(b);
         write(rig.dir.join("logs"), "t=1 msg=\"starting\"\n");
-        let (gate, tree) = (rig.gate_bin(), rig.tree.display().to_string());
-        let mut child = rig
-            .command(
-                "grafana-load.sh",
-                &["--tree", &tree, "--gate-bin", &gate, "--force"],
-            )
-            .spawn()
-            .unwrap();
-        let marker = rig
-            .dir
-            .join("state")
-            .join(format!("spira-grafana-load-{}", child.id()));
-        for _ in 0..600 {
-            if marker.exists() {
-                break;
-            }
-            std::thread::sleep(std::time::Duration::from_millis(50)); // clock-safe: capped wait for the scripted client's marker
-        }
-        assert!(marker.exists(), "the fence never started its container");
+        let reading = follower(&rig);
+        let mut child = start_grafana(&rig, &[]);
+        assert!(heard(&reading).is_some());
         unsafe { libc::kill(child.id() as i32, libc::SIGTERM) };
         let st = child.wait().unwrap();
         assert_eq!(st.code(), Some(130));
+        assert_eq!(heard(&reading), None, "the follower outlived the fence");
         assert!(rig.state().is_empty(), "container left: {:?}", rig.state());
     }
 }
 
 // covers: UC-safety-fences-36
-#[test_id(tw6c0jb)]
+#[test_id(tpgvgbi)]
 #[test]
-fn grafana_load_with_a_health_endpoint_that_is_down_could_not_run() {
+fn grafana_load_probes_nothing_so_a_health_endpoint_that_is_down_is_no_red() {
     let mut rig = Rig::new(Backend::Docker);
     write(rig.dir.join("logs"), PROVISIONED);
     rig.set("STUB_HEALTH_DOWN", "1");
     let (rc, out) = rig.grafana(&["--force"]);
-    assert_eq!(rc, 75, "{out}");
-    assert!(out.contains("could not run: Grafana"), "{out}");
-    assert!(out.contains("health endpoint did not answer"), "{out}");
+    assert_eq!(rc, 0, "{out}");
+    assert!(out.contains("fence: grafana-load checked"), "{out}");
     assert!(rig.state().is_empty());
+}
+
+// covers: UC-safety-fences-36
+#[test_id(twytotf)]
+#[test]
+fn grafana_load_passes_on_lines_grafana_writes_after_the_fence_started_reading() {
+    for b in BOTH {
+        let rig = Rig::new(b);
+        write(rig.dir.join("logs"), "t=1 msg=\"starting\"\n");
+        let reading = follower(&rig);
+        let child = start_grafana(&rig, &[]);
+        assert!(heard(&reading).is_some());
+        let mut log = std::fs::OpenOptions::new()
+            .append(true)
+            .open(rig.dir.join("logs"))
+            .unwrap();
+        std::io::Write::write_all(&mut log, PROVISIONED.as_bytes()).unwrap();
+        let (rc, out) = finished(child);
+        assert_eq!(rc, 0, "{out}");
+        assert!(out.contains("fence: grafana-load checked"), "{out}");
+        assert!(rig.state().is_empty(), "container left: {:?}", rig.state());
+        rig.assert_endpoint_only();
+    }
+}
+
+/// Ends the follower of a fence that is reading, after `container` becomes the container's state.
+fn end_the_follow(rig: &Rig, container: &str) -> (i32, String) {
+    write(rig.dir.join("logs"), "t=1 msg=\"starting\"\n");
+    let reading = follower(rig);
+    let child = start_grafana(rig, &["--timeout", "600"]);
+    let pid: i32 = heard(&reading).unwrap().parse().unwrap();
+    let name = format!("spira-grafana-load-{}", child.id());
+    write(rig.dir.join("state").join(name), container);
+    unsafe { libc::kill(pid, libc::SIGTERM) };
+    finished(child)
+}
+
+// covers: UC-safety-fences-36
+#[test_id(tlyii4f)]
+#[test]
+fn grafana_load_reports_a_grafana_that_exits_while_starting_as_exited() {
+    for b in BOTH {
+        let rig = Rig::new(b);
+        let (rc, out) = end_the_follow(&rig, "exited\n");
+        assert_eq!(rc, 75, "{out}");
+        assert!(out.contains("exited during start"), "{out}");
+        assert!(rig.state().is_empty(), "container left: {:?}", rig.state());
+        rig.assert_endpoint_only();
+    }
+}
+
+// covers: UC-safety-fences-36
+#[test_id(tm34wgu)]
+#[test]
+fn grafana_load_does_not_call_a_running_grafana_exited_when_its_log_follow_ends() {
+    let rig = Rig::new(Backend::Podman);
+    let (rc, out) = end_the_follow(&rig, "running\n");
+    assert_eq!(rc, 75, "{out}");
+    assert!(out.contains("log follow ended"), "{out}");
+    assert!(!out.contains("exited during start"), "{out}");
+    assert!(rig.state().is_empty(), "container left: {:?}", rig.state());
+}
+
+// covers: UC-safety-fences-36
+#[test_id(tn48b2a)]
+#[test]
+fn grafana_load_reports_the_time_limit_however_slowly_its_built_reader_answers() {
+    let mut rig = Rig::new(Backend::Podman);
+    testkit::write_exe(
+        rig.dir.join("bin/cargo"),
+        "#!/bin/bash\nwhile [ \"$1\" != -- ]; do shift; done; shift\nexec gate \"$@\"\n",
+    );
+    write(rig.dir.join("logs"), "t=1 msg=\"starting\"\n");
+    rig.set("STUB_READER_SLOW", "1");
+    let tree = rig.tree.display().to_string();
+    let (rc, out) = rig.run(
+        "grafana-load.sh",
+        &["--tree", &tree, "--force", "--timeout", "5"],
+    );
+    assert_eq!(rc, 75, "{out}");
+    assert!(out.contains("still starting after 5s"), "{out}");
+    assert!(rig.state().is_empty(), "container left: {:?}", rig.state());
 }
 
 // covers: UC-safety-fences-36
