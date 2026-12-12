@@ -1,5 +1,6 @@
 use super::*;
 use spira_config::admission::Procs;
+use spira_store::lc_call::{LcClient, Reply, Transport};
 use std::cell::RefCell;
 
 fn argv(a: &[&str]) -> Vec<String> {
@@ -168,6 +169,7 @@ struct Fake {
     host: RefCell<Vec<(String, Option<String>)>>,
     cannot_remove: Vec<String>,
     calls: RefCell<Vec<String>>,
+    bound: Vec<String>,
 }
 
 impl Fake {
@@ -205,6 +207,7 @@ impl Fake {
             host: RefCell::new(vec![]),
             cannot_remove: vec![],
             calls: RefCell::new(vec![]),
+            bound: vec![],
         }
     }
 
@@ -261,6 +264,13 @@ impl Lifecycle for Fake {
     }
     fn holder(&self, _id: &str) -> Option<String> {
         self.holder.clone()
+    }
+    fn claim_attempts(&self, _id: &str) -> Result<Vec<String>, String> {
+        Ok(self.bound.clone())
+    }
+    fn cancel_attempt(&self, attempt: &str) -> Result<(), String> {
+        self.log(format!("cancel_attempt {attempt}"));
+        Ok(())
     }
     fn disposition(&self, id: &str, why: &str) {
         self.log(format!("disposition {id} slain {why}"));
@@ -1229,4 +1239,121 @@ fn an_overload_slay_publishes_the_hold_it_places() {
     assert_eq!(topic, format!("stop/{}", standing[0].id));
     let said: spira_config::holds::Hold = serde_json::from_str(&value).unwrap();
     assert_eq!(said, standing[0]);
+}
+
+// ---- the bound attempt's cancel ----------------------------------------------------------
+
+#[test_id(tudvvt8)]
+#[test]
+fn the_bound_attempts_cancel_is_recorded_before_the_dwarf_is_stopped_or_the_claim_released() {
+    let mut f = Fake::new();
+    f.bound = vec!["at-1".into()];
+    let r = run(&f, &["--keep-work"]);
+    assert_eq!(r.code, 0, "{r:?}");
+    let at = |prefix: &str| {
+        f.calls()
+            .iter()
+            .position(|c| c.starts_with(prefix))
+            .unwrap()
+    };
+    assert!(
+        at("cancel_attempt at-1") < at("stop ") && at("stop ") < at("holder_dead"),
+        "{:?}",
+        f.calls()
+    );
+    assert!(said(&r, "at-1 cancel recorded"), "{:?}", r.out);
+}
+
+/// A store answering a WORKING bead, its attempt verbs refusing as `lookup` and `cancel` say.
+struct Refusing {
+    lookup: Option<&'static str>,
+    cancel: Option<&'static str>,
+    seen: std::sync::Mutex<Vec<String>>,
+}
+
+impl Transport for Refusing {
+    fn exchange(
+        &self,
+        argv: &[String],
+        _: Option<&str>,
+        _: std::time::Duration,
+    ) -> Result<Reply, String> {
+        self.seen.lock().unwrap().push(argv[0].clone());
+        let reply = |code, out: &str, err: &str| Reply {
+            code,
+            out: out.into(),
+            err: err.into(),
+            read_ended: false,
+        };
+        Ok(match (argv[0].as_str(), self.lookup, self.cancel) {
+            ("state", _, _) => reply(0, "WORKING", ""),
+            ("claim-attempts", Some(why), _) => reply(2, "", why),
+            ("claim-attempts", None, _) => reply(0, r#"{"attempts":[{"attempt_id":"at-1"}]}"#, ""),
+            ("cancel-attempt", _, Some(why)) => reply(3, "", why),
+            _ => reply(0, "", ""),
+        })
+    }
+}
+
+fn slain_against(
+    lookup: Option<&'static str>,
+    cancel: Option<&'static str>,
+) -> (Report, Vec<String>) {
+    let door = std::sync::Arc::new(Refusing {
+        lookup,
+        cancel,
+        seen: Default::default(),
+    });
+    let lc = crate::slay::lc::LcLifecycle(Ok(LcClient::over(door.clone(), true)));
+    let f = Fake::new();
+    let ports = Ports {
+        git: &f,
+        beads: &f,
+        lc: &lc,
+        dwarf: &f,
+        containers: &f,
+        procs: &f,
+    };
+    let ctx = Ctx {
+        run: Path::new("run"),
+        submitted_label: "x",
+        store: "s",
+    };
+    let a = parsed(&["--bead", "sp-s1", "--keep-work"]);
+    let r = slay(&ctx, &ports, &a);
+    let mut seen = door.seen.lock().unwrap().clone();
+    seen.extend(f.calls());
+    (r, seen)
+}
+
+fn left_claimed(r: &Report, seen: &[String], why: &str) {
+    assert_eq!(r.code, 1, "{r:?}");
+    assert!(said(r, "slay: INCOMPLETE for sp-s1"), "{:?}", r.out);
+    assert!(
+        said(r, why) && said(r, "rerun the same slay"),
+        "{:?}",
+        r.out
+    );
+    assert!(!said(r, "slain: sp-s1"), "{:?}", r.out);
+    assert!(
+        !seen
+            .iter()
+            .any(|v| v == "holder-dead" || v == "drop" || v.starts_with("stop ")),
+        "{seen:?}"
+    );
+}
+
+#[test_id(tm6hs3n)]
+#[test]
+fn a_store_that_cannot_answer_the_lookup_leaves_the_claim_and_says_why() {
+    let (r, seen) = slain_against(Some("the control store is on fire"), None);
+    left_claimed(&r, &seen, "the control store is on fire");
+    assert!(!seen.iter().any(|v| v == "cancel-attempt"), "{seen:?}");
+}
+
+#[test_id(tsxy6kg)]
+#[test]
+fn a_store_that_refuses_the_cancel_leaves_the_claim_and_says_why() {
+    let (r, seen) = slain_against(None, Some("refused: Cancel: attempt at-1: no"));
+    left_claimed(&r, &seen, "refused: Cancel: attempt at-1: no");
 }

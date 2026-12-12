@@ -10,18 +10,18 @@ use serde_json::Value;
 use testkit::lc_store::LcStore;
 use worker_host::attempts::{self, Adapters, Attempts, LcAttempts, Reconciled};
 
-const SLOT: &str = "spira-dwarf-builder-1.service";
-const OTHER_SLOT: &str = "spira-dwarf-builder-2.service";
+pub(crate) const SLOT: &str = "spira-dwarf-builder-1.service";
+pub(crate) const OTHER_SLOT: &str = "spira-dwarf-builder-2.service";
 
-struct Rig {
-    store: LcStore,
+pub(crate) struct Rig {
+    pub(crate) store: LcStore,
     attempts: LcAttempts,
     units: ScriptedUnits,
     root: testkit::TempDir,
     adapter: std::path::PathBuf,
 }
 
-fn rig() -> Rig {
+pub(crate) fn rig() -> Rig {
     let store = LcStore::serving("host-attempts");
     let root = testkit::TempDir::new("host-attempts-rig");
     let adapter = root.join("adapter");
@@ -50,34 +50,34 @@ fn rig() -> Rig {
 }
 
 impl Rig {
-    fn adapters(&self, doc: &str) -> Adapters {
+    pub(crate) fn adapters(&self, doc: &str) -> Adapters {
         Adapters {
             spec: self.root.join(doc).display().to_string(),
             run_dir: self.root.join("run"),
         }
     }
 
-    fn lc(&self, args: &[&str]) -> (i32, String) {
+    pub(crate) fn lc(&self, args: &[&str]) -> (i32, String) {
         let r = self.attempts.0.call(args).expect("the store answers");
         let text = if r.code == 0 { r.out.clone() } else { r.why() };
         (r.code, text)
     }
 
-    fn ok(&self, args: &[&str]) -> Value {
+    pub(crate) fn ok(&self, args: &[&str]) -> Value {
         let (code, text) = self.lc(args);
         assert_eq!(code, 0, "{args:?}: {text}");
         serde_json::from_str(&text).unwrap_or(Value::Null)
     }
 
-    fn show(&self, id: &str) -> Value {
+    pub(crate) fn show(&self, id: &str) -> Value {
         self.ok(&["show-attempt", id])
     }
 
-    fn reserve(&self, slot: &str) -> String {
+    pub(crate) fn reserve(&self, slot: &str) -> String {
         self.attempts.reserve("builder", "local", slot).unwrap()
     }
 
-    fn on_executor(&self, slot: &str, state: &str) -> String {
+    pub(crate) fn on_executor(&self, slot: &str, state: &str) -> String {
         let id = self.reserve(slot);
         self.ok(&["executor-attempt", &id, "--executor", "far"]);
         self.ok(&["start-attempt", &id]);
@@ -88,19 +88,19 @@ impl Rig {
         id
     }
 
-    fn adapter_says(&self, status: &str) {
+    pub(crate) fn adapter_says(&self, status: &str) {
         std::fs::write(self.adapter.join("status-answer"), status).unwrap();
     }
 
-    fn flag(&self, name: &str) {
+    pub(crate) fn flag(&self, name: &str) {
         std::fs::write(self.adapter.join(name), "").unwrap();
     }
 
-    fn stops(&self) -> String {
+    pub(crate) fn stops(&self) -> String {
         std::fs::read_to_string(self.adapter.join("stops")).unwrap_or_default()
     }
 
-    fn pass(&self) -> Reconciled {
+    pub(crate) fn pass(&self) -> Reconciled {
         self.pass_with("executors.toml", 0)
     }
 
@@ -114,7 +114,7 @@ impl Rig {
         std::fs::create_dir_all(self.root.join("run")).unwrap();
     }
 
-    fn unit_ended(&self, slot: &str, code: i32) {
+    pub(crate) fn unit_ended(&self, slot: &str, code: i32) {
         self.units.install(
             slot,
             UnitFacts {
@@ -136,14 +136,14 @@ impl Rig {
     }
 }
 
-fn held_open(rig: &Rig, id: &str, state: &str) -> Value {
+pub(crate) fn held_open(rig: &Rig, id: &str, state: &str) -> Value {
     let shown = rig.show(id);
     assert_eq!(shown["state"], state, "{shown}");
     assert_eq!(shown["holds_slot"], true, "{shown}");
     shown
 }
 
-fn unanswered_why(done: &Reconciled, id: &str) -> String {
+pub(crate) fn unanswered_why(done: &Reconciled, id: &str) -> String {
     done.unanswered
         .iter()
         .find(|(a, _)| a == id)

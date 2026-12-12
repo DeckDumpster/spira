@@ -17,9 +17,9 @@ use spira_config::admission::RealProcs;
 use spira_config::session_containers::{self, Reaped};
 use spira_store::lc_call::LcClient;
 use spira_world::slay::gitops;
+use spira_world::slay::lc::LcLifecycle;
 use spira_world::slay::{
-    self, BeadView, Beads, Containers, Ctx, Dwarf, Git, Lifecycle, Parsed, Ports, SalvageFailed,
-    Stopped,
+    self, BeadView, Beads, Containers, Ctx, Dwarf, Git, Parsed, Ports, SalvageFailed, Stopped,
 };
 use spira_world::{proc, sysctl};
 
@@ -62,35 +62,6 @@ fn find_dwarf_pidfile(run: &Path, id: &str) -> Option<PathBuf> {
         .collect();
     found.sort();
     found.into_iter().next()
-}
-
-struct RealLc(Result<LcClient, String>);
-
-impl RealLc {
-    fn call(&self, argv: &[&str]) {
-        if let Ok(c) = &self.0 {
-            let _ = c.call(argv);
-        }
-    }
-}
-
-impl Lifecycle for RealLc {
-    fn state(&self, id: &str) -> Option<String> {
-        hel::reap::lc_state_on(self.0.as_ref().ok()?, id)
-    }
-    fn holder(&self, id: &str) -> Option<String> {
-        let shown = self.0.as_ref().ok()?.call(&["show", id]).ok()?;
-        spira_store::lc_state::parse_show(&shown.out).ok()??.holder
-    }
-    fn disposition(&self, id: &str, why: &str) {
-        self.call(&["disposition", id, "slain", why, "slay"]);
-    }
-    fn holder_dead(&self, id: &str) {
-        self.call(&["holder-dead", id, "slay"]);
-    }
-    fn drop_bead(&self, id: &str, text: &str) {
-        self.call(&["drop", id, text, "slay"]);
-    }
 }
 
 struct RealBeads {
@@ -248,7 +219,7 @@ impl Containers for RealContainers {
 
 struct RealDwarf {
     run: PathBuf,
-    lc: RealLc,
+    lc: LcLifecycle,
 }
 
 impl Dwarf for RealDwarf {
@@ -407,10 +378,10 @@ fn main() {
         lc: LcClient::configured(),
         registry,
     };
-    let lc = RealLc(LcClient::configured());
+    let lc = LcLifecycle(LcClient::configured());
     let dwarf = RealDwarf {
         run: run.clone(),
-        lc: RealLc(LcClient::configured()),
+        lc: LcLifecycle(LcClient::configured()),
     };
     let ports = Ports {
         git: &git,
