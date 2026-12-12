@@ -31,12 +31,20 @@ fn effective_rows(snapshot: &str) -> String {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct Inputs(Vec<(String, String)>);
 
+/// The registered round checks a pass of the native lane is earned under: their identity and each
+/// fixture's registered digest.
+pub(super) struct RoundChecks {
+    pub identity: String,
+    pub fixtures: Vec<(String, String)>,
+}
+
 pub(super) struct Selection<'a> {
     pub host_only: bool,
     pub only: Option<&'a str>,
     pub deny_list: &'a str,
     /// The repository's CI entry: command, image and workdir.
     pub ci: Option<(&'a str, &'a str, &'a str)>,
+    pub round_checks: Option<&'a RoundChecks>,
 }
 
 impl Inputs {
@@ -75,6 +83,14 @@ impl Inputs {
             ("check-policy".to_string(), context.policy.clone()),
             ("driver".to_string(), context.driver.clone()),
         ]);
+        if let Some(rc) = selection.round_checks {
+            v.extend(
+                rc.fixtures
+                    .iter()
+                    .map(|(n, d)| (format!("fixture.{n}"), d.clone())),
+            );
+            v.push(("round-checks".to_string(), rc.identity.clone()));
+        }
         Inputs(v)
     }
 
@@ -259,6 +275,7 @@ mod tests {
                 only: None,
                 deny_list: deny,
                 ci: None,
+                round_checks: None,
             },
         )
     }

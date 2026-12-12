@@ -88,6 +88,10 @@ fn overrule_verb(args: &[String]) -> i32 {
         ruling_item: flag(rest, "--ruling-item"),
     };
     match overrule::run(&real, &real.repo, request) {
+        Ok(branch) if branch.is_empty() => {
+            println!("overruled: the drafts of {item} are admitted past the source check; no ruling is written to the brief");
+            0
+        }
         Ok(branch) => {
             println!(
                 "overruled: {item} is admitted; the ruling is submitted on {branch} to the queue of {}",

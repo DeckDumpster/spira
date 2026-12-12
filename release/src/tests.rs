@@ -8,6 +8,7 @@ use crate::config_delta;
 use crate::fsutil;
 use crate::git::Git;
 use crate::install::{self, InstallOpts, Unpack};
+use crate::machine::ReleaseState;
 use crate::manifest::{Entry, Manifest};
 use crate::spira_env;
 use crate::systemctl::{Events, Systemctl, UnitChange, UnitState};
@@ -3279,6 +3280,8 @@ fn world_activating_a_changed_unit() -> World {
 /// `refuses` names it (the argv's words, joined).
 struct FakeReads {
     refuses: Option<&'static str>,
+    /// The exit status a refused read carries.
+    refused_status: i32,
     asked: RefCell<Vec<String>>,
     /// How many `dwell` reads answer "deadline" before the server is warm.
     cold_dwells: Cell<u32>,
@@ -3292,6 +3295,7 @@ impl FakeReads {
     fn serving() -> FakeReads {
         FakeReads {
             refuses: None,
+            refused_status: 2,
             asked: RefCell::new(vec![]),
             cold_dwells: Cell::new(0),
             clock: VirtualClock::default(),
@@ -3301,7 +3305,12 @@ impl FakeReads {
 }
 
 impl activate::Reads for FakeReads {
-    fn lc_within(&self, _rel: &Path, bound: Duration, args: &[&str]) -> Result<String, String> {
+    fn lc_within(
+        &self,
+        _rel: &Path,
+        bound: Duration,
+        args: &[&str],
+    ) -> Result<String, activate::ReadError> {
         let call = args.join(" ");
         self.asked.borrow_mut().push(call.clone());
         if call == "admin-ensure-indexes" {
@@ -3310,10 +3319,17 @@ impl activate::Reads for FakeReads {
         if call.starts_with("dwell") && self.cold_dwells.get() > 0 {
             self.cold_dwells.set(self.cold_dwells.get() - 1);
             self.clock.advance(REFUSAL_TAKES.as_millis() as u64);
-            return Err("dwell (exit status: 2): spira-lc: cannot tell: deadline".into());
+            return Err(activate::ReadError {
+                said: "dwell (exit status: 2): spira-lc: cannot tell: deadline".into(),
+                status: Some(2),
+            });
         }
         if self.refuses.is_some_and(|r| call.starts_with(r)) {
-            return Err(format!("{call} (exit status: 2): spira-lc content: cannot tell: the beads database spira does not have the layout the content reads query (missing events.issue_id, ...)"));
+            let status = self.refused_status;
+            return Err(activate::ReadError {
+                said: format!("{call} (exit status: {status}): spira-lc content: cannot tell: the beads database spira does not have the layout the content reads query (missing events.issue_id, ...)"),
+                status: Some(status),
+            });
         }
         if call == "admin-ensure-indexes" {
             return Ok(
@@ -4552,6 +4568,31 @@ fn a_release_whose_lifecycle_read_is_refused_is_rolled_back() {
     );
 }
 
+#[test_id(tctnrc3)]
+#[test]
+fn a_release_whose_content_read_cannot_reach_the_store_is_rolled_back_with_that_cause_and_a_refused_one_with_none(
+) {
+    let cause_of = |status: i32| {
+        let w = world_activating_a_changed_unit();
+        let sc = FakeSystemctl::new(w.cfg.unit_dir.clone());
+        let reads = FakeReads {
+            refuses: Some("content show"),
+            refused_status: status,
+            ..FakeReads::serving()
+        };
+        let e = activate_reading(&w, &sc, &reads).unwrap_err();
+        assert!(e.contains("content read refused"), "{e}");
+        let release = crate::machine::load(&w.cfg.state_dir().unwrap(), A)
+            .unwrap()
+            .unwrap();
+        let last = release.events.last().unwrap();
+        assert_eq!(last.to, ReleaseState::RolledBack);
+        last.cause
+    };
+    assert_eq!(cause_of(2), Some(crate::machine::Cause::StoreCannotTell));
+    assert_eq!(cause_of(3), None);
+}
+
 #[test_id(tdfysfz)]
 #[test]
 fn the_real_reads_run_the_releases_own_spira_lc_and_carry_a_refusal_in_its_words() {
@@ -4563,11 +4604,13 @@ fn the_real_reads_run_the_releases_own_spira_lc_and_carry_a_refusal_in_its_words
     assert!(listed.contains("sp-q"), "{listed}");
     let e = activate::Reads::lc(&reads, &rel, &["content", "show", "sp-q"]).unwrap_err();
     assert!(
-        e.contains("content show sp-q") && e.contains("cannot tell: layout"),
+        e.said.contains("content show sp-q")
+            && e.said.contains("cannot tell: layout")
+            && e.status == Some(2),
         "{e}"
     );
     let missing = activate::Reads::lc(&reads, &w.cfg.releases.join(B), &["list"]).unwrap_err();
-    assert!(!missing.is_empty());
+    assert!(!missing.said.is_empty());
 }
 
 // Exception to law-a-unit-test-calls-no-binary: the bound is only real in the command line the

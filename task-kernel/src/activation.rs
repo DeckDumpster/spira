@@ -74,6 +74,7 @@ mod tests {
                     reason: String::new(),
                     at: *at,
                     restarted: vec![],
+                    cause: None,
                     ready: None,
                     previous: None,
                 })

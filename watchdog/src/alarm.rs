@@ -4,7 +4,7 @@
 use std::time::Duration;
 
 use serde_json::json;
-use spira_pub::{Class, Publisher};
+use spira_pub::{topics, Class, Ended, Publisher};
 
 use crate::{load, pass, secs, Config, Deps, Outcome};
 
@@ -12,9 +12,14 @@ const TOPIC: &str = "alarm/watchdog";
 /// Well inside the unit's `TimeoutStartSec`.
 const FLUSH: Duration = Duration::from_secs(5);
 
+fn declare(publisher: &Publisher) {
+    publisher.ended_values(Ended::Clears, &[topics::ALARMS]);
+}
+
 /// The publisher [`watch`] is handed, on the broker `cfg` names. Without one the passes run on.
 pub fn publisher(cfg: &dyn Fn(&str) -> Result<String, String>) -> Option<Publisher> {
     Publisher::from_config("spira-watchdog", cfg)
+        .inspect(declare)
         .inspect_err(|e| eprintln!("spira-watchdog: no alarm topic: {e}"))
         .ok()
 }
@@ -58,5 +63,21 @@ fn announce(cfg: &Config, outcome: &Outcome, p: &Publisher) {
         if let Err(e) = p.flush(FLUSH) {
             eprintln!("spira-watchdog: {TOPIC} not delivered: {e}");
         }
+    }
+}
+
+#[cfg(test)]
+mod declared {
+    use super::*;
+
+    #[test_id(thph2qt)]
+    #[test]
+    fn the_watchdog_declares_alarms_cleared() {
+        let publisher = spira_pub::Publisher::offline("spira-watchdog").unwrap();
+        declare(&publisher);
+        assert_eq!(
+            publisher.up_record()["ended"],
+            serde_json::json!({"alarm/#": "clears"}),
+        );
     }
 }

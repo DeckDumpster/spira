@@ -34,6 +34,30 @@ impl std::str::FromStr for Class {
     }
 }
 
+/// What becomes of a family's retained value when the thing it describes ends.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, serde::Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Ended {
+    /// The value is cleared: what is retained is what is still open.
+    Clears,
+    /// The value stays retained as the last state of the finished thing.
+    Keeps,
+}
+
+/// The families the Concierge's session holds as what is open: each is cleared when the thing it
+/// describes ends.
+pub const ALARMS: &str = "alarm/#";
+pub const ASKS: &str = "ask/#";
+pub const WATCH_ROWS: &str = "watch/#";
+pub const MAIL: &str = "mail/#";
+pub const DUTIES: &str = "duty/concierge/#";
+pub const SESSION_AGES: &str = "session/+/age/#";
+pub const RED_TESTS: &str = "test/+/red";
+pub const REVIEWS: &str = "review/#";
+/// The families that keep a finished thing's last state retained.
+pub const PRS: &str = "pr/+/+";
+pub const ISSUES: &str = "issue/+/+";
+
 /// The test registry's deny list, retained: `{digest, at}`, published by the write that changed it.
 pub const DENY_LIST: &str = "registry/denylist";
 

@@ -566,6 +566,7 @@ pub trait Scripts {
         wall_secs: u64,
         handle: &Path,
         deny_list: &Path,
+        pass: Option<&str>,
     ) -> RunOut;
     fn pass_alive(&self, pid: u32) -> bool;
     /// `rebase-stale <id> <repo>` for every id, bounded-parallel: (id, result) in input order.

@@ -11,6 +11,7 @@ use serde_json::Value;
 use sha2::{Digest, Sha256};
 use spira_pub::topics;
 
+use crate::ended::{self, Ended};
 use crate::protocol::ReadingState;
 use crate::render;
 
@@ -202,6 +203,10 @@ pub struct TopicRow {
     /// The publisher names that live as long as what they publish: one going is news to this
     /// family's subscribers.
     pub resident: Vec<String>,
+    /// What each publisher that declared it says becomes of this family's retained values when
+    /// the thing they describe ends.
+    #[serde(default)]
+    pub ended: BTreeMap<String, Ended>,
 }
 
 /// What one step owes the outside.
@@ -1106,7 +1111,12 @@ impl Core {
         }
         for sub in &mut self.subs {
             sub.returning.clear();
-            let taken_back = std::mem::take(&mut sub.entry.delivered)
+            let delivered = std::mem::take(&mut sub.entry.delivered);
+            let (kept, taken): (BTreeMap<_, _>, BTreeMap<_, _>) = delivered
+                .into_iter()
+                .partition(|(topic, _)| ended::of_topic(&self.topics, topic) == ended::Kind::Keeps);
+            sub.entry.delivered = kept;
+            let taken_back = taken
                 .into_keys()
                 .chain(std::mem::take(&mut sub.unacked_given).into_keys());
             sub.forgotten
@@ -1410,6 +1420,7 @@ mod tests {
         TopicRow {
             family: family.to_string(),
             resident: resident.iter().map(|r| r.to_string()).collect(),
+            ended: BTreeMap::new(),
         }
     }
 
@@ -1424,6 +1435,29 @@ mod tests {
             row("round/+/+", &[]),
             row("session/+/age/+", &[]),
         ]
+    }
+
+    #[test_id(t05net3)]
+    #[test]
+    fn a_topic_record_row_as_the_store_prints_it_carries_each_publishers_kind() {
+        let row: TopicRow = serde_json::from_value(
+            json!({"family": "bead/+/state", "resident": [], "ended": {"lc-serve": "keeps"}}),
+        )
+        .unwrap();
+        assert_eq!(
+            row.ended,
+            BTreeMap::from([("lc-serve".to_string(), Ended::Keeps)])
+        );
+        let old: TopicRow =
+            serde_json::from_value(json!({"family": "a/+", "resident": []})).unwrap();
+        assert!(old.ended.is_empty());
+    }
+
+    fn declaring(family: &str, by: &[(&str, Ended)]) -> TopicRow {
+        TopicRow {
+            ended: by.iter().map(|(p, k)| (p.to_string(), *k)).collect(),
+            ..row(family, &[])
+        }
     }
 
     const GRACE: Duration = Duration::from_secs(60);
@@ -2342,6 +2376,10 @@ mod tests {
     /// A set given to `session`: two state values, each acked.
     fn given_to(session: Option<&str>) -> (Core, Vec<String>) {
         let (mut c, _) = core();
+        c.set_topics(vec![
+            declaring("release/active", &[("release", Ended::Clears)]),
+            declaring("host/pressure", &[("spira-runtime", Ended::Keeps)]),
+        ]);
         c.reader_session(session.map(str::to_string));
         c.add("release/active", "", false, Mode::Acking).unwrap();
         c.add("host/pressure", "", false, Mode::Acking).unwrap();
@@ -2360,14 +2398,15 @@ mod tests {
 
     #[test_id(tj9fsvq)]
     #[test]
-    fn a_reader_of_another_session_or_of_none_is_replayed_every_current_value() {
+    fn a_reader_of_another_session_or_of_none_is_replayed_every_current_value_of_a_family_that_clears(
+    ) {
         for (before, now) in [
             (Some("a"), Some("b")),
             (Some("a"), None),
             (None, Some("a")),
             (None, None),
         ] {
-            let (mut c, lines) = given_to(before);
+            let (mut c, _) = given_to(before);
             assert!(
                 c.attach(Mode::Acking).lines.is_empty(),
                 "positive control: all of it is given"
@@ -2382,16 +2421,91 @@ mod tests {
                 out.changed && out.lines.is_empty(),
                 "{before:?} -> {now:?}: {out:?}"
             );
-            assert!(
-                c.saved().subs.iter().all(|s| s.delivered.is_empty()),
-                "{before:?} -> {now:?}"
-            );
             assert_eq!(c.saved().session.as_deref(), now);
+            let [clearing, keeping] = &c.saved().subs[..] else {
+                panic!("two subscriptions")
+            };
+            assert!(clearing.delivered.is_empty(), "{before:?} -> {now:?}");
+            assert_eq!(keeping.delivered.len(), 1, "{before:?} -> {now:?}");
             assert_eq!(
                 c.attach(Mode::Acking).lines,
-                [on_its_way.lines[0].clone(), lines[1].clone()],
-                "{before:?} -> {now:?}"
+                [on_its_way.lines[0].clone()],
+                "{before:?} -> {now:?}: the family that keeps is not told again"
             );
+        }
+    }
+
+    #[test_id(ttw1efl)]
+    #[test]
+    fn a_new_session_is_given_what_is_open_and_not_the_ended_things_it_was_given_before() {
+        let (mut c, _) = core();
+        c.set_topics(vec![
+            declaring("bead/+/state", &[("lc-serve", Ended::Keeps)]),
+            declaring("alarm/+", &[("heimdall", Ended::Clears)]),
+        ]);
+        c.reader_session(Some("a".to_string()));
+        c.add("bead/+/state", "", false, Mode::Acking).unwrap();
+        c.add("alarm/#", "", false, Mode::Acking).unwrap();
+        let mut alarms = Vec::new();
+        for (topic, value) in [
+            ("bead/sp-a/state", json!({"state": "LANDED", "at": 1})),
+            ("alarm/x-1", json!({"what": "disk"})),
+        ] {
+            let sent = say_acking(&mut c, topic, value);
+            c.ack(only_seq(&sent));
+            if topic.starts_with("alarm") {
+                alarms.extend(sent.lines);
+            }
+        }
+        c.released();
+
+        c.reader_session(Some("b".to_string()));
+        assert_eq!(c.attach(Mode::Acking).lines, alarms);
+
+        let moved = say_acking(
+            &mut c,
+            "bead/sp-a/state",
+            json!({"state": "REWORK", "at": 2}),
+        );
+        assert_eq!(moved.lines.len(), 1, "a changed value is news: {moved:?}");
+    }
+
+    #[test_id(t6d57x3)]
+    #[test]
+    fn a_family_of_undeclared_or_conflicting_kind_is_replayed_whole_and_listed_so() {
+        for (record, say) in [
+            (vec![row("bead/+/state", &[])], "undeclared"),
+            (vec![], "undeclared"),
+            (
+                vec![declaring(
+                    "bead/+/state",
+                    &[("lc-serve", Ended::Keeps), ("other-pub", Ended::Clears)],
+                )],
+                "conflicting",
+            ),
+        ] {
+            let (mut c, _) = core();
+            c.set_topics(record);
+            c.reader_session(Some("a".to_string()));
+            c.add("bead/+/state", "", false, Mode::Acking).unwrap();
+            let sent = say_acking(&mut c, "bead/sp-a/state", json!({"state": "LANDED"}));
+            c.ack(only_seq(&sent));
+            c.released();
+
+            c.reader_session(Some("b".to_string()));
+
+            assert_eq!(c.attach(Mode::Acking).lines, sent.lines, "{say}");
+            let screen = c.list("concierge", true, 1, ReadingState::Gone);
+            assert!(
+                screen.contains(say.split(',').next().unwrap()),
+                "{say}: {screen}"
+            );
+            if say == "conflicting" {
+                assert!(
+                    screen.contains("lc-serve") && screen.contains("other-pub"),
+                    "{screen}"
+                );
+            }
         }
     }
 

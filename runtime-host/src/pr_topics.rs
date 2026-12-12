@@ -6,7 +6,7 @@
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
 
-use spira_pub::Publisher;
+use spira_pub::{topics, Publisher};
 
 use crate::resident_topics::ResidentTopics;
 
@@ -23,7 +23,12 @@ const FAMILIES: &[&str] = &["pr/+/+", "host/pressure", "issue/+/+"];
 pub fn source_publisher(dial: &crate::dial::Dial) -> Result<Publisher, spira_pub::PubError> {
     let publisher = dial.publisher(SOURCE)?;
     publisher.resident_for(FAMILIES);
+    declare(&publisher);
     Ok(publisher)
+}
+
+fn declare(publisher: &Publisher) {
+    publisher.ended_values(spira_pub::Ended::Keeps, &[topics::PRS, topics::ISSUES]);
 }
 
 /// The task an observe is of and the open topics its input hands the publisher, when it carries
@@ -163,5 +168,21 @@ mod tests {
         assert!(tracked_in(&spec("publish.settle", open)).is_none());
         assert!(tracked_in(&spec("publish.observe", r#"{"repos":{}}"#)).is_none());
         assert!(tracked_in(&spec("sift.observe", "sp-one")).is_none());
+    }
+}
+
+#[cfg(test)]
+mod declared {
+    use super::*;
+
+    #[test_id(t2i9tx4)]
+    #[test]
+    fn the_source_declares_pull_requests_and_issues_kept() {
+        let publisher = spira_pub::Publisher::offline("spira-runtime").unwrap();
+        declare(&publisher);
+        assert_eq!(
+            publisher.up_record()["ended"],
+            serde_json::json!({"pr/+/+": "keeps", "issue/+/+": "keeps"}),
+        );
     }
 }

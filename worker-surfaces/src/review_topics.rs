@@ -5,12 +5,16 @@ use std::path::Path;
 
 use margin_client::Margin;
 use serde_json::Value;
-use spira_pub::{review, Class, PubError, Publisher};
+use spira_pub::{review, topics, Class, Ended, PubError, Publisher};
 
 use deciders::margin_comments::Deliver;
 
 /// Retains one event of a review; an `Err` leaves the act to be tried again.
 pub type SayReview<'a> = &'a dyn Fn(&str, &Value) -> Result<(), String>;
+
+fn declare(publisher: &Publisher) {
+    publisher.ended_values(Ended::Clears, &[topics::REVIEWS]);
+}
 
 pub fn say(
     dial: &dyn Fn(&str) -> Result<Publisher, PubError>,
@@ -19,6 +23,7 @@ pub fn say(
 ) -> Result<(), String> {
     dial("margin-reviews")
         .and_then(|p| {
+            declare(&p);
             p.publish(Class::State, topic, value)?;
             p.flush(spira_pub::report::FLUSH)
         })
@@ -121,4 +126,20 @@ pub fn design_published(
         ),
     )?;
     Ok(format!("design {} published on {topic}", d.page))
+}
+
+#[cfg(test)]
+mod declared {
+    use super::*;
+
+    #[test_id(tax94bp)]
+    #[test]
+    fn the_review_topics_publisher_declares_reviews_cleared() {
+        let publisher = spira_pub::Publisher::offline("margin-reviews").unwrap();
+        declare(&publisher);
+        assert_eq!(
+            publisher.up_record()["ended"],
+            serde_json::json!({"review/#": "clears"}),
+        );
+    }
 }

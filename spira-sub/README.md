@@ -100,7 +100,13 @@ arrive, `unconfirmed` once a line has waited fifteen minutes, `gone` when no ack
 Other components read this topic to decide whether the Concierge can be reached this way.
 
 **Session change.** The acking reader names the session it feeds. When that changes (the session was cleared
-or replaced) `run` forgets every delivered digest, so the new session is told every standing value once. `spira-sub adopt --as <name> <session-id>` puts the
+or replaced) `run` forgets the delivered digests of the families whose publishers declare that their retained
+values are cleared when the thing ends: the new session is told what is open. A family that keeps ended
+values retained (`bead/+/state`, `pr/#`, `issue/#`) keeps its digests, and a value of it that changes later is
+news. A family whose kind no publisher declared, or whose publishers declared different kinds, is replayed whole,
+as before; `list` says `undeclared`, or `conflicting` with each publisher and its kind. A publisher declares a kind in the
+topic record with `Publisher::ended_values`.
+`spira-sub adopt --as <name> <session-id>` puts the
 saved session right without that replay: when the session record names `<session-id>`, the delivered digests
 count as given to it, none is taken back and nothing is delivered. It refuses any other id.
 

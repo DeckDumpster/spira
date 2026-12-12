@@ -52,6 +52,10 @@ struct TopicRecord {
     publishers: BTreeSet<String>,
     /// The names that said they live as long as what they publish.
     resident: BTreeSet<String>,
+    /// What each publisher that declared it says becomes of this family's retained values when
+    /// the thing they describe ends.
+    #[serde(default)]
+    ended: BTreeMap<String, topics::Ended>,
 }
 
 fn keep<'a>(names: &mut BTreeSet<String>, more: impl IntoIterator<Item = &'a str>) {
@@ -74,6 +78,7 @@ impl TopicRecord {
             self.publishers.iter().map(String::as_str),
         );
         keep(&mut all.resident, self.resident.iter().map(String::as_str));
+        all.ended.extend(self.ended);
         all
     }
 
@@ -96,6 +101,8 @@ struct Presence {
     gone_since: Option<Instant>,
     /// The families an up record announced, as filters.
     families: Vec<String>,
+    /// The filters an up record declared the kind of.
+    ended: BTreeMap<String, topics::Ended>,
 }
 
 struct Registry {
@@ -153,6 +160,7 @@ impl Registry {
                 last_seen: now_ms,
                 publishers: BTreeSet::new(),
                 resident: BTreeSet::new(),
+                ended: BTreeMap::new(),
             });
         row.mixed |= row.retained != retained;
         row.retained = retained;
@@ -180,15 +188,32 @@ impl Registry {
             .collect()
     }
 
+    /// What each up publisher that declared a filter meeting `family` declared of it.
+    fn declared(&self, family: &str) -> BTreeMap<String, topics::Ended> {
+        let mut kinds = BTreeMap::new();
+        for (name, presence) in self.presence.iter().filter(|(_, p)| p.up) {
+            let own = presence
+                .ended
+                .iter()
+                .filter(|(f, _)| topics::filter_meets_family(f, family))
+                .map(|(_, kind)| *kind)
+                .min();
+            kinds.extend(own.map(|kind| (name.clone(), kind)));
+        }
+        kinds
+    }
+
     /// A family with an announcing publisher is resident to the announcers alone: a name an
     /// earlier release left is superseded.
     fn settle(&mut self, family: &str, announced: &BTreeSet<String>) {
+        let declared = self.declared(family);
         let Some(row) = self.rows.get_mut(family) else {
             return;
         };
         if !announced.is_empty() {
             row.resident = announced.iter().take(NAMES).cloned().collect();
         }
+        row.ended.extend(declared);
         if self
             .written
             .get(family)
@@ -212,6 +237,16 @@ impl Registry {
                         .collect()
                 })
                 .unwrap_or_default();
+            let ended = value["ended"]
+                .as_object()
+                .map(|o| {
+                    o.iter()
+                        .filter_map(|(f, k)| {
+                            Some((f.clone(), serde_json::from_value(k.clone()).ok()?))
+                        })
+                        .collect()
+                })
+                .unwrap_or_default();
             let up = value["state"] == "up";
             let gone_since = if up {
                 None
@@ -227,6 +262,7 @@ impl Registry {
                     up,
                     gone_since,
                     families,
+                    ended,
                 },
             );
         }
@@ -256,6 +292,7 @@ impl Registry {
                     last_seen: now_ms,
                     publishers: BTreeSet::new(),
                     resident: BTreeSet::new(),
+                    ended: BTreeMap::new(),
                 });
         }
         for family in self.rows.keys().cloned().collect::<Vec<_>>() {
@@ -956,6 +993,68 @@ mod tests {
         assert_eq!(writes_after_a_restart(true), 0);
     }
 
+    #[test_id(tut4qba)]
+    #[test]
+    fn the_kinds_a_publisher_declares_in_its_up_record_are_stored_on_the_families_it_meets() {
+        let declaring = |name: &str, kind: topics::Ended, family: &str| {
+            let p = spira_pub::Publisher::offline(name).unwrap();
+            p.ended_values(kind, &[family]);
+            p.up_record().to_string()
+        };
+        let mut registry = Registry::default();
+        for (name, kind, family) in [
+            ("lc-serve", topics::Ended::Keeps, "pr/+/+"),
+            ("other", topics::Ended::Clears, "pr/#"),
+            ("lc-serve", topics::Ended::Keeps, "pr/+/+"),
+        ] {
+            registry.heard_presence(name, declaring(name, kind, family).as_bytes(), 1);
+        }
+        registry.saw("pr/spira/7", true, Some("lc-serve"), true, 1);
+        registry.saw("ask/sp-a", true, Some("lc-serve"), true, 1);
+
+        assert_eq!(
+            registry.rows["pr/spira/+"].ended,
+            BTreeMap::from([
+                ("lc-serve".to_string(), topics::Ended::Keeps),
+                ("other".to_string(), topics::Ended::Clears)
+            ])
+        );
+        assert!(registry.rows["ask/+"].ended.is_empty());
+        let stored = serde_json::to_value(&registry.rows["pr/spira/+"]).unwrap();
+        assert_eq!(stored["ended"]["lc-serve"], "keeps");
+    }
+
+    #[test_id(twu1ep6)]
+    #[test]
+    fn each_declared_filter_of_the_standing_families_meets_the_family_its_topics_are_recorded_under(
+    ) {
+        for (filter, topic) in [
+            (topics::ALARMS, "alarm/strand/c-1"),
+            (topics::ASKS, "ask/sp-a"),
+            (topics::WATCH_ROWS, "watch/queue-held/r"),
+            (topics::MAIL, "mail/concierge"),
+            (topics::DUTIES, "duty/concierge/d-1"),
+            (topics::SESSION_AGES, "session/sp-a/age/15m"),
+            (topics::RED_TESTS, "test/t274ltk/red"),
+            (topics::REVIEWS, "review/wiki-a"),
+            (spira_pub::round::FILTER, "round/spira/r-1"),
+            (topics::PRS, "pr/spira/7"),
+            (topics::ISSUES, "issue/spira/12"),
+        ] {
+            let p = spira_pub::Publisher::offline("w").unwrap();
+            p.ended_values(topics::Ended::Clears, &[filter]);
+            let mut registry = Registry::default();
+            registry.heard_presence("w", p.up_record().to_string().as_bytes(), 1);
+            registry.saw(topic, true, Some("w"), false, 1);
+            let family = topics::family(topic);
+            assert_eq!(
+                registry.rows[&family].ended.get("w"),
+                Some(&topics::Ended::Clears),
+                "{filter} -> {family}"
+            );
+        }
+    }
+
     #[test_id(t2nybxa)]
     #[test]
     fn a_family_keeps_at_most_sixteen_publisher_names_sorted() {
@@ -986,6 +1085,7 @@ mod tests {
                     up: false,
                     gone_since: Some(long_gone),
                     families: Vec::new(),
+                    ended: BTreeMap::new(),
                 },
             );
         }

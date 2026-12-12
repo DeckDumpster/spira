@@ -7,7 +7,7 @@ use crate::recording::Recording;
 use crate::stopped::Stopped;
 use crate::telemetry::GateRun;
 use serde_json::{json, Value};
-use spira_pub::{PubError, Publisher};
+use spira_pub::{topics, Ended, PubError, Publisher};
 
 /// Whether `reason` says a cap ended the trial.
 pub fn is_cap_reason(reason: &str) -> bool {
@@ -83,6 +83,11 @@ pub fn messages(
     out
 }
 
+/// The families the gate retains, and what becomes of their values when the thing ends.
+pub fn declare(publisher: &Publisher) {
+    publisher.ended_values(Ended::Clears, &[topics::RED_TESTS]);
+}
+
 /// A red test is news to whoever is listening; a trial's result is retained.
 pub fn class_of(topic: &str) -> spira_pub::Class {
     if topic.starts_with("test/") {
@@ -99,6 +104,7 @@ pub fn send(publisher: Result<Publisher, PubError>, messages: &[(String, Value)]
         Ok(p) => p,
         Err(e) => return eprintln!("gate: nothing published: {e}"),
     };
+    declare(&publisher);
     for (topic, payload) in messages {
         if matches!(
             publisher.publish(class_of(topic), topic, payload),
@@ -206,5 +212,21 @@ mod tests {
         assert!(!touches(&changed("a/src/lib.rs"), &members, "b"));
         assert!(touches(&changed("Cargo.lock"), &members, "b"));
         assert!(!touches(&changed("docs/x.md"), &members, "a"));
+    }
+}
+
+#[cfg(test)]
+mod declared {
+    use super::*;
+
+    #[test_id(tv16au4)]
+    #[test]
+    fn the_gate_declares_red_tests_cleared() {
+        let publisher = spira_pub::Publisher::offline("gate").unwrap();
+        declare(&publisher);
+        assert_eq!(
+            publisher.up_record()["ended"],
+            serde_json::json!({"test/+/red": "clears"}),
+        );
     }
 }
