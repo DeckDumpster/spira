@@ -9,7 +9,8 @@ struct Fake {
     clock: Cell<u64>,
     log: RefCell<Vec<Cmd>>,
     claude: bool,
-    podman: bool,
+    /// The directory holding podman, which is on the runner's PATH wherever it is.
+    podman_at: Option<&'static str>,
     install_rc: i32,
     install_secs: u64,
     reaches: &'static str,
@@ -26,7 +27,7 @@ impl Fake {
             clock: Cell::new(1_000),
             log: RefCell::new(vec![]),
             claude: true,
-            podman: true,
+            podman_at: Some(system_paths::USR_BIN),
             install_rc: 0,
             install_secs: 0,
             reaches: "LANDED",
@@ -101,7 +102,10 @@ impl Host for Fake {
         self.run(c).rc
     }
     fn on_path(&self, prog: &str) -> bool {
-        (prog != "claude" || self.claude) && (prog != "podman" || self.podman)
+        (prog != "claude" || self.claude) && (prog != "podman" || self.podman_at.is_some())
+    }
+    fn found_on(&self, prog: &str, path: &str) -> bool {
+        prog == "podman" && path.split(':').any(|d| Some(d) == self.podman_at)
     }
     fn now(&self) -> u64 {
         self.clock.get()
@@ -281,12 +285,52 @@ fn a_missing_prerequisite_exits_2_and_names_its_fix() {
 fn a_host_without_podman_is_refused_by_name_before_the_install_starts_the_metrics_units() {
     let root = TempDir::new("smoke-prereq-podman");
     let f = Fake {
-        podman: false,
+        podman_at: None,
         ..Fake::new()
     };
     let missing = run(&f, &opts(&root)).unwrap_err();
     assert_eq!(missing.len(), 1);
     assert!(missing[0].contains("podman is not on PATH"), "{missing:?}");
+}
+
+#[test_id(t7a5ze3)]
+#[test]
+fn a_podman_only_the_runners_path_reaches_is_refused_before_the_install() {
+    let root = TempDir::new("smoke-prereq-podman-elsewhere");
+    let f = Fake {
+        podman_at: Some("opt/elsewhere/bin"),
+        ..Fake::new()
+    };
+    let missing = run(&f, &opts(&root)).unwrap_err();
+    assert_eq!(missing.len(), 1, "{missing:?}");
+    for want in ["podman", system_paths::SYSTEM_PATH, "host's packages"] {
+        assert!(missing[0].contains(want), "{want}: {missing:?}");
+    }
+    assert!(
+        f.log
+            .borrow()
+            .iter()
+            .all(|c| c.args.first().map(String::as_str) != Some("install-tarball")),
+        "the install must not start"
+    );
+}
+
+#[test_id(tqj8293)]
+#[test]
+fn a_podman_in_a_system_directory_passes_prerequisites() {
+    for dir in [system_paths::USR_BIN, system_paths::USR_LOCAL_BIN] {
+        let root = TempDir::new("smoke-prereq-podman-system");
+        let f = Fake {
+            podman_at: Some(dir),
+            ..Fake::new()
+        };
+        let v = run(&f, &opts(&root)).unwrap();
+        assert!(
+            text(&v).contains("ok    prerequisites"),
+            "{dir}: {}",
+            text(&v)
+        );
+    }
 }
 
 #[test_id(t7zq62p)]
@@ -354,6 +398,9 @@ impl Host for Local {
         }
     }
     fn on_path(&self, _: &str) -> bool {
+        false
+    }
+    fn found_on(&self, _: &str, _: &str) -> bool {
         false
     }
     fn now(&self) -> u64 {

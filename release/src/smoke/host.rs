@@ -1,5 +1,5 @@
 //! What `release smoke` does to the world, behind a trait: run a program (captured or
-//! shown), look a program up on `PATH`, read the clock, sleep. The real host does these for
+//! shown), look a program up on a `PATH`, read the clock, sleep. The real host does these for
 //! real; the unit tests script a fake one with a fake clock.
 
 use spira_config::bounded::Counted as _;
@@ -92,6 +92,8 @@ pub trait Host {
     fn show(&self, c: &Cmd) -> i32;
     /// `command -v prog` against this process's `PATH`.
     fn on_path(&self, prog: &str) -> bool;
+    /// `command -v prog` against `path` instead.
+    fn found_on(&self, prog: &str, path: &str) -> bool;
     fn now(&self) -> u64;
     fn sleep(&self, secs: u64);
 }
@@ -164,7 +166,11 @@ impl Host for RealHost {
     }
 
     fn on_path(&self, prog: &str) -> bool {
-        which(prog, &std::env::var("PATH").unwrap_or_default()).is_some()
+        self.found_on(prog, &std::env::var("PATH").unwrap_or_default())
+    }
+
+    fn found_on(&self, prog: &str, path: &str) -> bool {
+        which(prog, path).is_some()
     }
 
     fn now(&self) -> u64 {

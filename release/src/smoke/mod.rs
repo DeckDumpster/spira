@@ -477,20 +477,34 @@ impl<'h> Smoke<'h> {
         ));
     }
 
+    /// The PATH the installed release's tools search: the unit templates' PATH plus the tail
+    /// `conf.sh` appends. The smoke answers no `spira.path`.
+    fn installed_path(&self) -> String {
+        let home = Self::s(&self.o.home);
+        let units = spira_config::release_path_with_env_and_tail(
+            &Self::s(&self.o.current()),
+            &spira_config::spira_env_bin(&home),
+            "",
+        )
+        .unwrap_or_default();
+        spira_config::env_bootstrap::path_tail(&units, "", &home)
+    }
+
     fn prerequisites(&self) -> Vec<String> {
         let mut missing = Vec::new();
         for (tool, fix) in [
             ("dolt", "install dolt and put it on PATH"),
             ("git", "install git and put it on PATH"),
             ("claude", "install the claude client (or its stub) on PATH"),
-            (
-                "podman",
-                "install podman: the installed metrics units run their containers on it",
-            ),
         ] {
             if !self.h.on_path(tool) {
                 missing.push(format!("{tool} is not on PATH: {fix}"));
             }
+        }
+        // The install and its metrics units never see this process's PATH.
+        let path = self.installed_path();
+        if !self.h.found_on("podman", &path) {
+            missing.push(format!("podman is not on PATH as the installed release searches it ({path}): install podman from the host's packages"));
         }
         let sd = self
             .h
