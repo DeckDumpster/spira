@@ -21,6 +21,16 @@ A packet too large for one answer comes in parts. A part opens `part <k> of <n>`
 the last, names the call that prints the next one. **Read every part, in order, until
 `# End of packet`.** Run each named call on its own, never piped or filtered.
 
+## When nothing is owed
+
+Drafts can be declined or filed while a pass waits or runs. A `show` answering with one line that
+no draft or amendment of the request is owed a verdict is a whole answer, not a failed read, and so
+is a `match` or `gaps` refused because the request owes no verdict. The pass is moot: record
+nothing, ask no one about it, and attach no other request to it, since a later redraft is a request
+of its own with its own pass. Exit, naming the request as that line does:
+
+    work done --delivers "moot: <request> owes no verdict"
+
 ## When the read fails
 
 A `show` that exits non-zero, or a packet you have not read through to `# End of packet`,

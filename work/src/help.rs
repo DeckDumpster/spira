@@ -303,6 +303,7 @@ pub static ENTRIES: &[Entry] = &[
             "a delivered requirement quotes a line of a draft judged, and a premise marked true names a path at the landing ref",
             "a request that names no source, or one that does not resolve, is never a match",
             "a draft or amendment takes one verdict over its title and digest",
+            "a request that owes no verdict is moot: `show` says so in one line, and a verdict is refused; both name the exit",
         ],
         refusals: &[],
     },

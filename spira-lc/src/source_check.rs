@@ -207,13 +207,33 @@ const PART_BYTES: usize = 24 * 1024;
 const PART_LINES_BYTES: usize = 160;
 const END_OF_PACKET: &str = "# End of packet";
 
+/// How a pass whose request owes no verdict ends.
+fn moot_exit(request: &str) -> String {
+    format!("work done --delivers \"moot: {request} owes no verdict\"")
+}
+
+/// What `show` has to say: the packet, or the one line of a pass with nothing to judge.
+#[derive(Debug, PartialEq, Eq)]
+enum Shown {
+    Moot(String),
+    Packet(String),
+}
+
 /// Everything a pass judges, closed by [`END_OF_PACKET`].
-fn packet(bound: &str, world: &dyn World) -> Result<String, (i32, String)> {
+fn packet(bound: &str, world: &dyn World) -> Result<Shown, (i32, String)> {
     let pass = pass_of(bound, world)?;
     let row = cannot(
         &format!("reading {}", pass.request),
         world.row(&pass.request),
     )?;
+    let owed = owed(&pass.request, &row)?;
+    if owed.is_empty() {
+        return Ok(Shown::Moot(format!(
+            "no draft or amendment of {} is owed a verdict: the pass is moot; exit with `{}`\n",
+            pass.request,
+            moot_exit(&pass.request)
+        )));
+    }
     let landing = cannot("reading the landing ref", world.landing_ref(&pass.repo))?;
     let source = source_of(&pass.request, &row, world)?;
     let mut out = format!(
@@ -224,7 +244,6 @@ fn packet(bound: &str, world: &dyn World) -> Result<String, (i32, String)> {
         source.printed(),
         row.description.trim()
     );
-    let owed = owed(&pass.request, &row)?;
     let session = ::bead::Session::read(&row.notes, &row.metadata)
         .map_err(|e| (CANNOT_TELL, e.why(&pass.request)))?;
     for (judged, text) in owed {
@@ -239,7 +258,7 @@ fn packet(bound: &str, world: &dyn World) -> Result<String, (i32, String)> {
         ));
     }
     out.push_str(&format!("\n{END_OF_PACKET}\n"));
-    Ok(out)
+    Ok(Shown::Packet(out))
 }
 
 /// `packet` cut into runs of whole lines of at most `most` bytes; only a longer line is split.
@@ -273,7 +292,10 @@ fn show(
     asked: Option<(usize, &str)>,
     world: &dyn World,
 ) -> Result<String, (i32, String)> {
-    let packet = packet(bound, world)?;
+    let packet = match packet(bound, world)? {
+        Shown::Moot(line) => return Ok(line),
+        Shown::Packet(packet) => packet,
+    };
     if asked.is_none() && packet.len() <= PART_BYTES {
         return Ok(packet);
     }
@@ -389,8 +411,9 @@ pub fn verdict(
     let items = owed(&pass.request, &row)?;
     if items.is_empty() {
         return Err(refused(format!(
-            "{} holds no draft or amendment without a verdict; a second verdict over the same digests is refused",
-            pass.request
+            "{} owes no verdict: it holds no draft or amendment without one, so a second verdict over the same digests is refused too; the pass is moot, exit with `{}`",
+            pass.request,
+            moot_exit(&pass.request)
         )));
     }
     let source = source_of(&pass.request, &row, world)?;

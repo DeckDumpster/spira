@@ -1361,6 +1361,27 @@ mod tests {
         assert!(!p.contains("{{"), "{p}");
     }
 
+    #[test_id(thhp0ys)]
+    #[test]
+    fn the_source_check_brief_ends_a_pass_that_owes_nothing_as_moot_and_asks_no_one() {
+        let t = Tokens {
+            single: vec![
+                ("REPO_NAME", "spira".into()),
+                ("BEAD_ID", "sp-a".into()),
+                ("WIKI_DIR", "wiki".into()),
+            ],
+            ..Default::default()
+        };
+        let p = render_prompt(include_str!("../../spira/runes/source-check.md"), &t, None);
+        for said in [
+            "\n    work done --delivers \"moot: <request> owes no verdict\"\n",
+            "ask no one about it",
+            "attach no other request to it",
+        ] {
+            assert!(p.contains(said), "{said}\n{p}");
+        }
+    }
+
     #[test_id(tnl7a0t)]
     #[test]
     fn the_source_check_brief_names_the_verdict_verb_and_its_tools_neither_file_nor_edit() {
