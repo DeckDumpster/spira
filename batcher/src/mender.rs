@@ -103,8 +103,9 @@ pub use lifecycle::mending::{merge_member, merge_suite};
 use lifecycle::mending::{settled_at_deadline, BATCH_CLOSED};
 
 /// A merge row settles its member alone and means nothing as environment, flaky or unsure: any
-/// outcome but a mend sends the member back, naming it whatever the row listed.
-fn as_merge(f: &Failure) -> Failure {
+/// outcome but a mend sends the member back, naming it whatever the row listed. A lapsed row's
+/// account of itself becomes the diagnosis, so the member is never sent back unexplained.
+pub fn as_merge(f: &Failure) -> Failure {
     let Some(id) = merge_member(&f.suite) else {
         return f.clone();
     };
@@ -116,6 +117,8 @@ fn as_merge(f: &Failure) -> Failure {
         _ => Failure {
             outcome: Outcome::Returned,
             members: vec![id.to_string()],
+            diagnosis: f.lapsed().unwrap_or_else(|| f.diagnosis.clone()),
+            lapse: None,
             ..f.clone()
         },
     }

@@ -7,6 +7,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use crate::buildattr;
 use crate::core::{Id, Member};
+use crate::mender::merge_member;
 use crate::unitattr::{self, PackageGraph};
 
 /// What one poll of the main run returned: results that became final since the last poll,
@@ -1243,7 +1244,8 @@ pub fn attribute_round<R: RoundRunner, O: RoundOps>(
     }
 }
 
-/// Ejects the members those returns name, and their dependents; answers who is left.
+/// Ejects the members those returns name, and their dependents; answers who is left. A merge row
+/// is no red: its member leaves unmerged, with no suite and no recorded answer.
 fn execute_returns<O: RoundOps>(
     ops: &mut O,
     returned: &[crate::mender::Failure],
@@ -1251,19 +1253,29 @@ fn execute_returns<O: RoundOps>(
 ) -> Result<Vec<Member>, String> {
     let mut out: BTreeMap<Id, Vec<String>> = BTreeMap::new();
     let mut why: BTreeMap<Id, String> = BTreeMap::new();
+    let mut unmerged: BTreeMap<Id, String> = BTreeMap::new();
     for f in returned {
-        ops.record_answer(&Answer {
-            red: f.suite.clone(),
-            said: "returned",
-            owners: f.members.clone(),
-            secs: 0,
-        });
+        let merge = merge_member(&f.suite).is_some();
+        if !merge {
+            ops.record_answer(&Answer {
+                red: f.suite.clone(),
+                said: "returned",
+                owners: f.members.clone(),
+                secs: 0,
+            });
+        }
         for id in f
             .members
             .iter()
             .filter(|id| members.iter().any(|m| &m.id == *id))
         {
             let suites = out.entry(id.clone()).or_default();
+            if merge {
+                unmerged
+                    .entry(id.clone())
+                    .or_insert_with(|| f.diagnosis.clone());
+                continue;
+            }
             if !suites.contains(&f.suite) {
                 suites.push(f.suite.clone());
             }
@@ -1272,9 +1284,10 @@ fn execute_returns<O: RoundOps>(
     }
     with_dependents(members, &mut out);
     for m in members.iter().filter(|m| out.contains_key(&m.id)) {
-        match why.get(&m.id) {
-            Some(why) => ops.eject_returned(m, &out[&m.id], why),
-            None => ops.eject(m, &out[&m.id], false),
+        match (unmerged.get(&m.id), why.get(&m.id)) {
+            (Some(why), _) => ops.eject_unmerged(m, why),
+            (None, Some(why)) => ops.eject_returned(m, &out[&m.id], why),
+            (None, None) => ops.eject(m, &out[&m.id], false),
         }
         .map_err(refused)?;
     }
@@ -1496,7 +1509,14 @@ fn attribute_members<R: RoundRunner, O: RoundOps>(
                 named.join(",")
             );
             let survivors = execute_returns(ops, &s.returned, &members)?;
-            let mut next_suites: Vec<String> = s.returned.iter().map(|f| f.suite.clone()).collect();
+            let mut next_suites: Vec<String> = s
+                .returned
+                .iter()
+                .filter(|f| merge_member(&f.suite).is_none())
+                .map(|f| f.suite.clone())
+                .collect();
+            // Only merge rows settled: no suite was returned, so the pass is run again as it was.
+            let narrowed = !next_suites.is_empty();
             next_suites.extend(s.reds.iter().cloned());
             next_suites.sort();
             next_suites.dedup();
@@ -1509,8 +1529,10 @@ fn attribute_members<R: RoundRunner, O: RoundOps>(
                     "round emptied rebuilding the tree after the menders".into(),
                 ));
             }
-            suites = next_suites;
-            kind = MainKind::Verify;
+            if narrowed {
+                suites = next_suites;
+                kind = MainKind::Verify;
+            }
             continue;
         }
         let reds: Vec<Red> = match &s.end {
@@ -3327,6 +3349,82 @@ mod tests {
         );
         assert!(ops.returned.is_empty(), "it is not a red pass's return");
         assert_eq!(landed(&end), ["m2", "m3"]);
+    }
+
+    fn merge_return(id: &str) -> Failure {
+        Failure {
+            suite: crate::mender::merge_suite(id),
+            ..said(Outcome::Returned, &[id], "x.rs:4 turns on intent")
+        }
+    }
+
+    #[test_id(ts46kn2)]
+    #[test]
+    fn a_merge_row_returned_mid_round_leaves_unmerged_and_the_rest_run_the_pass_again() {
+        let mut f = Fake::default();
+        let mut ops = Ops {
+            mid_pass: vec![merge_return("m2")],
+            ..Ops::default()
+        };
+        let end = run(&mut f, &mut ops, three());
+        assert_eq!(
+            ops.unmerged,
+            [("m2".to_string(), "x.rs:4 turns on intent".to_string())]
+        );
+        assert!(
+            ops.ejected.is_empty() && ops.returned.is_empty(),
+            "a merge row is no red: {:?}",
+            ops.ejected
+        );
+        assert!(ops.recorded.is_empty() && ops.failing.is_empty());
+        assert_eq!(
+            ops.rebuilt[0],
+            [
+                ("m1".to_string(), "m1-tip".to_string()),
+                ("m3".to_string(), "m3-tip".to_string())
+            ]
+        );
+        assert_eq!(f.mains[1], (MainKind::Corpus, corpus()));
+        assert_eq!(landed(&end), ["m1", "m3"]);
+    }
+
+    #[test_id(tpdlctb)]
+    #[test]
+    fn a_member_stacked_on_one_whose_merge_row_returned_mid_round_leaves_uncharged() {
+        let mut members = three();
+        members[2].stack.insert("m2".into(), "m2-tip".into());
+        let mut ops = Ops {
+            mid_pass: vec![merge_return("m2")],
+            ..Ops::default()
+        };
+        let end = run(&mut Fake::default(), &mut ops, members);
+        assert_eq!(ops.unmerged.len(), 1);
+        assert_eq!(ops.ejected, [("m3".to_string(), false)]);
+        assert_eq!(landed(&end), ["m1"]);
+    }
+
+    #[test_id(t7c25kv)]
+    #[test]
+    fn a_suite_return_beside_a_merge_row_verifies_the_suite_alone() {
+        let mut f = Fake::default();
+        let mut ops = Ops {
+            mid_pass: vec![
+                merge_return("m2"),
+                Failure {
+                    suite: "test-a.sh".into(),
+                    ..said(Outcome::Returned, &["m3"], "bad")
+                },
+            ],
+            ..Ops::default()
+        };
+        let end = run(&mut f, &mut ops, three());
+        assert_eq!(ops.unmerged.len(), 1);
+        assert_eq!(ops.ejected, [("m3".to_string(), true)]);
+        assert_eq!(
+            f.mains[1],
+            (MainKind::Verify, vec!["test-a.sh".to_string()])
+        );
+        assert_eq!(landed(&end), ["m1"]);
     }
 
     fn moved() -> Pass {

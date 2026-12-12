@@ -368,7 +368,8 @@ pub fn pending_merges(rows: &[Row]) -> std::collections::BTreeSet<String> {
 
 /// The RETURNED rows that name at least one member and decide their suite, each with the pass it
 /// was returned on: per suite the newest settled row, whatever its pass, decides; a row still
-/// WAITING or MENDING hides none.
+/// WAITING or MENDING hides none. A settled merge row that is not mended always returns its
+/// member, however it settled and whatever it lists.
 pub fn returns_by_pass(rows: Vec<Row>) -> Vec<(u32, Failure)> {
     let mut newest: BTreeMap<String, Row> = BTreeMap::new();
     for r in rows.into_iter().filter(|r| !live(r)) {
@@ -378,8 +379,15 @@ pub fn returns_by_pass(rows: Vec<Row>) -> Vec<(u32, Failure)> {
     }
     newest
         .into_values()
-        .filter(|r| r.state == "RETURNED" && !r.returned.is_empty())
-        .map(|r| {
+        .filter_map(|r| {
+            let pass = r.pass;
+            if batcher::mender::merge_member(&r.suite).is_some() {
+                return (r.state != "MENDED")
+                    .then(|| (pass, batcher::mender::as_merge(&failure(r, 0, ""))));
+            }
+            if r.state != "RETURNED" || r.returned.is_empty() {
+                return None;
+            }
             let failure = Failure {
                 suite: r.suite,
                 outcome: Outcome::Returned,
@@ -387,7 +395,7 @@ pub fn returns_by_pass(rows: Vec<Row>) -> Vec<(u32, Failure)> {
                 members: r.returned,
                 lapse: None,
             };
-            (r.pass, failure)
+            Some((pass, failure))
         })
         .collect()
 }
@@ -570,6 +578,36 @@ mod tests {
             })
         );
         assert!(matches!(said[2].lapse, Some(Lapse::Expired { .. })));
+    }
+
+    #[test_id(tk5domm)]
+    #[test]
+    fn a_merge_row_that_settled_unmended_returns_its_member_however_it_settled() {
+        let rows = parse_rows(
+            r#"[{"pass":0,"suite":"merge:sp-r","state":"RETURNED","diagnosis":"not a merge commit","returned":[]},
+                {"pass":0,"suite":"merge:sp-e","state":"RETURNED","deadline":5,"diagnosis":"","expired":true},
+                {"pass":0,"suite":"merge:sp-u","state":"UNSURE","diagnosis":"two readings"},
+                {"pass":0,"suite":"merge:sp-m","state":"MENDED","diagnosis":"d"},
+                {"pass":0,"suite":"merge:sp-w","state":"MENDING","diagnosis":"d"}]"#,
+        )
+        .unwrap();
+        let said = returns(rows);
+        let named: Vec<(&str, &str)> = said
+            .iter()
+            .map(|f| (f.suite.as_str(), f.members[0].as_str()))
+            .collect();
+        assert_eq!(
+            named,
+            [
+                ("merge:sp-e", "sp-e"),
+                ("merge:sp-r", "sp-r"),
+                ("merge:sp-u", "sp-u")
+            ]
+        );
+        assert!(said.iter().all(|f| f.outcome == Outcome::Returned));
+        assert!(said[0].diagnosis.starts_with("mender expired at "));
+        assert_eq!(said[1].diagnosis, "mend refused: not a merge commit");
+        assert_eq!(said[2].diagnosis, "two readings");
     }
 
     #[test_id(tpr0v1d)]
