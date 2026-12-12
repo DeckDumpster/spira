@@ -52,6 +52,8 @@ enforced (Docker ignores them otherwise), and be able to mount an overlay filesy
 daemon that is missing, not rootless or cannot enforce the limits ends `VERDICT FAULT rc=2 reason=container-backend`
 and names the cause; Podman is never tried instead. The fixture container (`testenv container …`) runs on the selected backend.
 So does the metrics stack. Its Docker containers run under the daemon, so the units' `CPUQuota` does not bound them.
+Each is labelled with `spira.metrics_data`; a container of the same name without that label is left alone and the unit
+fails, naming it.
 
 **Programs only test fixtures use.** `flake.nix`'s separate `spira-dev-env` supplies `bd`. `bd-embedded` is a
 CGO build of `bd` that you put on `PATH` under that name, and `bdsim` is built from this tree.

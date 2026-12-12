@@ -211,6 +211,7 @@ while :; do case "$1" in -H|--*) shift 2 ;; *) break ;; esac; done
 case "$1" in
 info) echo '{{"SecurityOptions":["name=rootless"]}}' ;;
 inspect) echo 4242 ;;
+container) echo "{out}/data" ;;
 run) {run_body} ;;
 stop) [ ! -f "{out}/run.pid" ] || kill "$(cat "{out}/run.pid")" ;;
 esac
@@ -357,15 +358,20 @@ fn on_docker_the_stop_verb_stops_with_the_grace_and_forgives_a_container_already
     testkit::write_exe(
         gone.dir.join("bin/docker"),
         "#!/bin/sh\ncase \"$3\" in\ninfo) echo name=rootless ;;\n\
-         stop) echo 'Error response from daemon: No such container: otel-collector' >&2; exit 1 ;;\nesac\n",
+         container) echo 'Error response from daemon: No such container: otel-collector' >&2; exit 1 ;;\n\
+         stop) exit 1 ;;\nesac\n",
     );
     let out = gone.run(&["stop", "collector", "20"]);
     assert!(out.status.success(), "{}", stderr(&out));
 
     testkit::write_exe(
         gone.dir.join("bin/docker"),
-        "#!/bin/sh\ncase \"$3\" in\ninfo) echo name=rootless ;;\n\
-         stop) echo 'Error response from daemon: permission denied' >&2; exit 1 ;;\nesac\n",
+        &format!(
+            "#!/bin/sh\ncase \"$3\" in\ninfo) echo name=rootless ;;\n\
+             container) echo '{}' ;;\n\
+             stop) echo 'Error response from daemon: permission denied' >&2; exit 1 ;;\nesac\n",
+            gone.dir.join("data").display()
+        ),
     );
     let out = gone.run(&["stop", "collector", "20"]);
     assert!(!out.status.success());
@@ -389,6 +395,7 @@ shift 2
 echo "$*" >> "{out_dir}/client.log"
 case "$1" in
 info) echo name=rootless ;;
+container) echo "{out_dir}/data" ;;
 run) echo $$ > "{out_dir}/run.pid"; echo running; exec cat ;;
 stop) [ ! -f "{out_dir}/run.pid" ] || kill "$(cat "{out_dir}/run.pid")" ;;
 esac
@@ -441,4 +448,111 @@ fn a_docker_declaration_without_a_docker_client_exits_2_and_never_falls_back_to_
     assert_eq!(out.status.code(), Some(2), "{}", stderr(&out));
     assert!(stderr(&out).contains("docker"), "{}", stderr(&out));
     assert_eq!(u.log("client.log"), Vec::<String>::new());
+}
+
+#[test_id(tj3azqp)]
+#[test]
+fn a_docker_container_of_the_same_name_that_is_not_this_installs_is_never_touched() {
+    for owner in ["", "/another/install/data"] {
+        let u = Unit::new("docker", "exit 0");
+        testkit::write_exe(
+            u.dir.join("bin/docker"),
+            &format!(
+                "#!/bin/sh\nshift 2\necho \"$*\" >> \"{}/client.log\"\n\
+                 case \"$1\" in\ninfo) echo name=rootless ;;\ncontainer) echo '{owner}' ;;\nesac\n",
+                u.dir.display()
+            ),
+        );
+        for args in [&["grafana"][..], &["stop", "grafana", "20"][..]] {
+            let out = u.run(args);
+            assert_eq!(out.status.code(), Some(2), "{args:?}: {}", stderr(&out));
+            assert!(
+                stderr(&out).contains("container grafana"),
+                "{}",
+                stderr(&out)
+            );
+        }
+        let calls = u.log("client.log");
+        assert!(
+            calls.iter().any(|c| c.starts_with("container inspect ")),
+            "positive control: {calls:?}"
+        );
+        for verb in ["stop ", "rm ", "run "] {
+            assert!(!calls.iter().any(|c| c.starts_with(verb)), "{calls:?}");
+        }
+    }
+}
+
+#[test_id(t7czu1e)]
+#[test]
+fn each_units_exec_stop_stops_its_part_when_the_main_process_is_conmon() {
+    for (part, _, _) in PARTS {
+        let u = Unit::new("podman", "exit 0");
+        let mut conmon = Command::new("bash")
+            .args([
+                "-c",
+                "printf conmon > /proc/$$/comm && echo named; read -r _",
+            ])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let mut named = String::new();
+        BufReader::new(conmon.stdout.take().unwrap())
+            .read_line(&mut named)
+            .unwrap();
+        assert_eq!(named, "named\n");
+
+        let ran = Command::new("sh")
+            .arg("-c")
+            .arg(exec_stop(part, &u.dir.join("prod")))
+            .env("MAINPID", conmon.id().to_string())
+            .status()
+            .unwrap();
+        drop(conmon.stdin.take());
+        conmon.wait().unwrap();
+
+        assert!(ran.success());
+        assert_eq!(
+            u.log("execstop.log"),
+            [format!("stop {part} {}", unit_grace(part))]
+        );
+    }
+}
+
+#[test_id(tpomrlj)]
+#[test]
+fn on_podman_the_launcher_passes_the_private_store_and_the_same_arguments() {
+    let u = Unit::new("podman", "echo 'Everything is ready'; exit 0");
+    let out = u.run(&["collector"]);
+    u.run(&["stop", "collector", "20"]);
+
+    let store = format!(
+        "--root {} --runroot {}",
+        u.dir.join("data/podman").display(),
+        u.dir.join("xdg/spira-metrics-podman").display()
+    );
+    let spira = testkit::manifest_dir()
+        .join("../spira")
+        .canonicalize()
+        .unwrap();
+    assert_eq!(
+        u.log("client.log"),
+        [
+            format!("{store} network create --ignore spira-metrics"),
+            format!(
+                "{store} run --rm --replace --network spira-metrics --cgroups=split \
+                 --sdnotify=ignore --security-opt no-new-privileges --name otel-collector \
+                 -e GOMAXPROCS=1 -p 127.0.0.1:4318:4318 \
+                 -v {}/metrics/collector.yaml:/etc/otelcol/config.yaml:ro \
+                 docker.io/otel/opentelemetry-collector-contrib:0.108.0 \
+                 --config=/etc/otelcol/config.yaml",
+                spira.display()
+            ),
+            format!("{store} inspect --format {{{{.State.ConmonPid}}}} otel-collector"),
+            format!("{store} stop --ignore -t 20 otel-collector"),
+        ],
+        "{}",
+        stderr(&out)
+    );
 }

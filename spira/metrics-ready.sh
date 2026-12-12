@@ -63,6 +63,7 @@ mkdir "$work/stub" && cat > "$work/stub/podman" <<'STUB' && chmod +x "$work/stub
 #!/bin/sh
 while :; do case "$1" in -H|--*) shift 2 ;; *) break ;; esac; done
 [ "$1" != info ] || echo name=rootless
+[ "$1" != container ] || { echo 'No such container' >&2; exit 1; }
 [ "$1" = run ] || exit 0
 shift
 printf '%s\0' "$@" > "$METRICS_READY_ARGS"

@@ -15,14 +15,21 @@ metrics_select_backend() {
     ctr_select metrics-stack "$XDG_RUNTIME_DIR/spira-metrics-client" || exit 2
     [ "$CTR_BACKEND" != podman ] || CTR+=(--root "$SPIRA_METRICS_DATA/podman" --runroot "$XDG_RUNTIME_DIR/spira-metrics-podman")
 }
-# docker stop has no --ignore: a container already gone is a success.
+OWNER_LABEL=spira.metrics_data
+# The daemon is shared and these names are common: only a container labelled with this install's data
+# directory is ours to stop or remove. A container already gone is a success.
 docker_stop() {
-    local out rc
+    local out
+    if ! out="$(timeout 5 "${CTR[@]}" container inspect --format "{{index .Config.Labels \"$OWNER_LABEL\"}}" "$1" 2>&1)"; then
+        case "$out" in *"No such container"*|*"No such object"*) return 0 ;; esac
+        printf '%s\n' "$out" >&2
+        return 2
+    fi
+    [ "$out" = "$SPIRA_METRICS_DATA" ] || { printf 'metrics-stack: container %s on this daemon is not labelled for %s — leaving it alone\n' "$1" "$SPIRA_METRICS_DATA" >&2; return 2; }
     out="$("${CTR[@]}" stop -t "$2" "$1" 2>&1)" && return 0  # batch-job: stop waits out the grace
-    rc=$?
     case "$out" in *"No such container"*) return 0 ;; esac
     printf '%s\n' "$out" >&2
-    return "$rc"
+    return 2
 }
 usage() { printf 'usage: metrics-stack.sh vm|logs|collector|grafana | stop <part> <grace-secs>\n' >&2; exit 2; }
 verb=start
@@ -113,7 +120,7 @@ start_container() {
 if [ "$CTR_BACKEND" = podman ]; then
     common=(run --rm --replace --network "$NETWORK" --cgroups=split --sdnotify=ignore --security-opt no-new-privileges)
 else
-    common=(run --rm --network "$NETWORK" --security-opt no-new-privileges)
+    common=(run --rm --network "$NETWORK" --label "$OWNER_LABEL=$SPIRA_METRICS_DATA" --security-opt no-new-privileges)
 fi
 
 case "$part" in
