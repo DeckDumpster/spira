@@ -5808,11 +5808,8 @@ fn after_batch(
         own_fault = Some(format!("no suite results came back from {}", vm.handle));
         keep_vm(env, vm, keep);
     }
-    if let Ok(why) = fs::read_to_string(results_dir.join(crate::policy_run::REFUSED_FILE)) {
-        return refuse(format_args!(
-            "the round checks' fixtures were refused where the checks run, so no check ran and there is no verdict: {}",
-            why.trim()
-        ));
+    if let Some(why) = crate::policy_run::refusal(&results_dir) {
+        return refuse(format_args!("{why}"));
     }
     if !pulled_ok {
         keep_vm(env, vm, keep);
@@ -12409,6 +12406,41 @@ echo '[{"batch_id":"r-1","pass":"2","members":[{"bead_id":"sp-a"},{"bead_id":"sp
         go_with_host(&fx, &FakeRemote::green(), &plan, &foreign_args(&fx));
         assert_eq!(recorded_where(&fx), "host");
         assert_eq!(fx.fp.count("clone"), 0, "no VM is leased for a host round");
+    }
+
+    #[test_id(t1sjgev)]
+    #[test]
+    fn a_pass_that_refused_where_it_ran_exits_with_no_verdict() {
+        let fx = fixture();
+        let run = spira_config::check_policy::RoundRun {
+            isolation: Some(spira_config::check_policy::Isolation::Offline),
+            checks: vec![],
+            fixtures: vec![],
+        };
+        let args = RunArgs {
+            policy_run: Some(run),
+            ..foreign_args(&fx)
+        };
+        let code = |refused: Option<&'static str>| {
+            let mut remote = FakeRemote::green();
+            remote.rc = Ok(3);
+            // The round script records an entry that exits non-zero as a red `ci.result`.
+            let mut results = vec![
+                ("batch.meta", "tree=treesha\n"),
+                ("ci.result", "red 1 1 - - - 3\n"),
+            ];
+            results.extend(refused.map(|why| (spira_config::check_policy::ISOLATION_REFUSED, why)));
+            remote
+                .files
+                .insert("round-work/.runtime/spira/batch-results/", results);
+            go(&fx, &remote, &args)
+        };
+        assert_ne!(
+            code(None),
+            2,
+            "without the refusal the exit is the pass's own"
+        );
+        assert_eq!(code(Some("round-vm: not rootless\n")), 2);
     }
 
     #[test_id(t9gerdq)]

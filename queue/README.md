@@ -247,7 +247,8 @@ Each check leaves its own result and output (`check.<name>.result`, `check.<name
 registered check, and `round eject --suites` accepts that name. The ejected member's next gate runs the gate
 checks only: a round check is never forced into a gate. A fixture that is missing or of another digest, or a
 policy that cannot be read, is a pass with no verdict that names the cause: no check starts and no member is
-counted or ejected. Over-cap, lost-VM and deny-list handling are those of a `ci_entry` round.
+counted or ejected. So is a refusal where the checks run (`fixtures.refused`, or `isolation.refused` from a
+policy's offline profile; see `round-vm`'s README). Over-cap, lost-VM and deny-list handling are those of a `ci_entry` round.
 
 A green pass records in the tree certificate the round identity (`policy=`), each fixture's name and digest
 (`fixture=`), the checks that ran (`suites=`, `name@digest` each), and the head and tree. The identity is the

@@ -3,3 +3,4 @@ extern crate spira_test_id;
 
 mod container_client;
 mod executor;
+mod isolation;

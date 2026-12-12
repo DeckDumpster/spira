@@ -3,7 +3,9 @@
 //! the pass again takes it up instead of judging it left open.
 
 use super::round::{batch_of, declare_own_testenv, events_of, kv_of, round_world};
-use super::round_policy::{certificate, digest_of, open, policy_world, register, Doc};
+use super::round_policy::{
+    certificate, digest_of, open, policy_world, register, register_pinned, Doc,
+};
 use super::*;
 
 fn executor_world() -> (T, String) {
@@ -284,6 +286,26 @@ fn unchanged_deny_rows_taken_later_leave_a_ci_entry_pass_recoverable() {
 fn a_kept_snapshot_with_the_clock_advanced_leaves_the_pass_recoverable() {
     let (t, batch) = ci_round_left_open(&[], false);
     let started = recertify_later(&t, &batch, &[]);
+    assert_same_pass_recovered(&t, &batch, started);
+}
+
+#[test_id(t8z38mb)]
+#[test]
+fn a_profiled_pass_whose_start_reply_was_lost_is_recovered_as_the_same_pass() {
+    let (t, doc) = policy_world();
+    register_pinned(&t, &doc, true);
+    *t.scripts.executor.borrow_mut() = Some(ExecutorContext {
+        driver: "release=1;contract=c1".into(),
+        policy: "none".into(),
+    });
+    *t.lc.batch_view.borrow_mut() = Some(("OPEN".into(), 0, 0, String::new()));
+    let batch = open(&t, "sp-a:ta,sp-b:tb");
+    t.scripts.executor_down.set(true);
+    t.run(&["round", "certify", &batch]);
+    t.scripts.executor_down.set(false);
+    left_open(&t);
+    let started = events_of(&t, &batch).len();
+    assert_eq!(t.run(&["round", "certify", &batch]), 0, "{}", t.err());
     assert_same_pass_recovered(&t, &batch, started);
 }
 
