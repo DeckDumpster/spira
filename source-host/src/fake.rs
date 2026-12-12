@@ -229,6 +229,14 @@ impl Host for Fake {
         Duration::ZERO
     }
 
+    fn slow_after(&self) -> Duration {
+        Duration::ZERO
+    }
+
+    fn say(&self, line: String) {
+        self.call(format!("say {line}"));
+    }
+
     fn installed(&self, program: &str) -> bool {
         !self.absent.iter().any(|a| a == program)
     }

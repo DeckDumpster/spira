@@ -11,6 +11,7 @@ mod read;
 mod steps;
 
 use std::io::{BufRead, Write};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
@@ -23,8 +24,11 @@ pub use read::{Host, Real};
 /// A request or a client command that takes longer than this is said on stderr.
 const SLOW: Duration = Duration::from_secs(1);
 
-fn slow(what: &str, took: Duration) -> Option<String> {
-    (took > SLOW).then(|| format!("{NAME}: {what} took {} ms", took.as_millis()))
+/// The most messages being answered at once; one more is refused.
+const IN_FLIGHT_MAX: usize = 32;
+
+fn slow(what: &str, took: Duration, after: Duration) -> Option<String> {
+    (took > after).then(|| format!("{NAME}: {what} took {} ms", took.as_millis()))
 }
 
 pub const NAME: &str = "source-host";
@@ -83,8 +87,8 @@ fn respond(clock: &dyn Clock, host: &dyn Host, line: &str) -> Response {
         Ok(request) => {
             let began = Instant::now();
             let answered = answer(clock, host, &request);
-            if let Some(said) = slow(&request.fact, began.elapsed()) {
-                eprintln!("{said}"); // loop-safe: no event loop here
+            if let Some(said) = slow(&request.fact, began.elapsed(), host.slow_after()) {
+                host.say(said);
             }
             (request.id, answered)
         }
@@ -97,6 +101,26 @@ fn respond(clock: &dyn Clock, host: &dyn Host, line: &str) -> Response {
     Response { id, ok, err }
 }
 
+fn refused(host: &dyn Host, line: &str) -> Response {
+    let id = serde_json::from_str::<Request>(line).map_or(0, |r| r.id);
+    let why = format!("{NAME}: {IN_FLIGHT_MAX} messages are still being answered; refused");
+    host.say(why.clone());
+    Response {
+        id,
+        ok: None,
+        err: Some(why),
+    }
+}
+
+fn send(to: &Mutex<(impl Write, std::io::Result<()>)>, response: &Response) {
+    let said = serde_json::to_string(response).unwrap_or_default();
+    let mut to = to.lock().unwrap_or_else(|p| p.into_inner());
+    let wrote = writeln!(to.0, "{said}").and_then(|()| to.0.flush());
+    if wrote.is_err() {
+        to.1 = wrote;
+    }
+}
+
 /// Answers each line of `from` on `to` until `from` ends. Each is answered on its own thread, so
 /// none waits behind another's slow reading or step.
 pub fn serve(
@@ -106,18 +130,20 @@ pub fn serve(
     host: &dyn Host,
 ) -> std::io::Result<()> {
     let to = Mutex::new((to, Ok(())));
+    let running = AtomicUsize::new(0);
     std::thread::scope(|scope| {
         for line in from.lines() {
             let line = line?;
-            let to = &to;
+            if running.load(Ordering::SeqCst) >= IN_FLIGHT_MAX {
+                send(&to, &refused(host, &line));
+                continue;
+            }
+            running.fetch_add(1, Ordering::SeqCst);
+            let (to, running) = (&to, &running);
             scope.spawn(move || {
                 let response = respond(clock, host, &line);
-                let said = serde_json::to_string(&response).unwrap_or_default();
-                let mut to = to.lock().unwrap_or_else(|p| p.into_inner());
-                let wrote = writeln!(to.0, "{said}").and_then(|()| to.0.flush());
-                if wrote.is_err() {
-                    to.1 = wrote;
-                }
+                running.fetch_sub(1, Ordering::SeqCst);
+                send(to, &response);
             });
         }
         std::io::Result::Ok(())
@@ -304,12 +330,30 @@ mod tests {
         assert!(ours.facts.iter().any(|f| f == start), "{start}");
     }
 
-    #[test_id(t7j2vb5)]
+    #[test_id(tw6e0r6)]
     #[test]
-    fn only_work_that_outlasts_a_second_is_said_to_be_slow() {
-        assert_eq!(slow("images.read", Duration::from_millis(900)), None);
-        let said = slow("images.read", Duration::from_millis(3_200)).unwrap();
-        assert_eq!(said, "source-host: images.read took 3200 ms");
+    fn a_request_slower_than_the_hosts_bound_is_logged_with_its_time() {
+        let host = podman_with_one_dangling_image();
+        ask(&host, "images.read", "", 1_000);
+        let said = host.with("say ");
+        assert!(
+            said.len() == 1 && said[0].starts_with("source-host: images.read took "),
+            "{said:?}"
+        );
+    }
+
+    #[test_id(tvz2bm8)]
+    #[test]
+    fn a_message_past_the_most_answered_at_once_is_refused_and_logged() {
+        let mut host = podman_with_one_dangling_image();
+        host.free_hangs = true;
+        let asks: Vec<_> = (1..=IN_FLIGHT_MAX as u64 + 1)
+            .map(|id| (id, "disk.read", r#"{"paths":["var"]}"#))
+            .collect();
+        let r = first_reply(&host, &asks);
+        assert_eq!(r.id, IN_FLIGHT_MAX as u64 + 1);
+        assert!(r.err.unwrap().contains("refused"));
+        assert!(host.with("say ").iter().any(|l| l.contains("refused")));
     }
 
     #[test_id(t9jdbr0)]

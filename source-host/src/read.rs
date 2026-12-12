@@ -150,6 +150,10 @@ pub trait Host: Sync {
     ) -> Arc<Later>;
     /// How long one reading waits, in all, on the client commands it needs.
     fn client_wait(&self) -> Duration;
+    /// A request that takes longer than this is said.
+    fn slow_after(&self) -> Duration;
+    /// Puts `line` in the program's log.
+    fn say(&self, line: String);
     /// Whether `program` is there to be run at all.
     fn installed(&self, program: &str) -> bool;
     fn tmux_ok(&self, args: &[&str]) -> bool;
@@ -379,7 +383,8 @@ fn counted(answer: Result<String, String>) -> Option<u64> {
 }
 
 /// The dangling images, none when the client could not list them. A count still running at
-/// `until` is answered with the last one, and is an error only when there is none.
+/// `until` is answered with the last one, and is an error when there is none or the last run
+/// failed.
 fn dangling(
     host: &dyn Host,
     client: &Client,
@@ -394,9 +399,7 @@ fn dangling(
             .and_then(|(k, l)| Some((k.clone(), l.within(Duration::ZERO)?)));
         if let Some((k, answer)) = ended {
             m.count_asked = None;
-            if let Some(n) = counted(answer) {
-                m.dangling = Some((k, n));
-            }
+            m.dangling = counted(answer).map(|n| (k, n));
         }
         match &m.dangling {
             Some((k, n)) if key.is_some() && *k == key => return Ok(Some(*n)),
@@ -423,9 +426,7 @@ fn dangling(
         m.count_asked = None;
     }
     let n = counted(answer);
-    if let Some(n) = n {
-        m.dangling = Some((asked, n));
-    }
+    m.dangling = n.map(|n| (asked, n));
     Ok(n)
 }
 
@@ -686,7 +687,8 @@ impl Host for Real {
     }
 
     fn enabled(&self, instance: &str) -> Vec<String> {
-        install::bootstrap::manifest_from_env(instance)
+        spira_config::process::with_fresh(|| install::bootstrap::manifest_from_env(instance))
+            .and_then(|m| m)
             .map(|m| m.enable(instance))
             .unwrap_or_default()
     }
@@ -744,15 +746,15 @@ impl Host for Real {
         let said = later.clone();
         let program = program.to_string();
         let args: Vec<String> = args.iter().map(|a| a.to_string()).collect();
+        // Only `info` is asked again: a cold one can outlast its bound and finds the cache warm.
+        let again = args.iter().any(|a| a == "info");
         std::thread::spawn(move || {
             let began = Instant::now();
             let args: Vec<&str> = args.iter().map(String::as_str).collect();
             let run = || reconciler::run_cmd_stdout_without(&program, &args, scrub);
-            // A cold client can outlast its bound; asked again at once, it finds the cache warm.
-            said.say(run().or_else(|_| run()));
-            if let Some(slow) =
-                crate::slow(&format!("{program} {}", args.join(" ")), began.elapsed())
-            {
+            said.say(run().or_else(|e| if again { run() } else { Err(e) }));
+            let what = format!("{program} {}", args.join(" "));
+            if let Some(slow) = crate::slow(&what, began.elapsed(), crate::SLOW) {
                 eprintln!("{slow}"); // loop-safe: no event loop here
             }
         });
@@ -761,6 +763,14 @@ impl Host for Real {
 
     fn client_wait(&self) -> Duration {
         Duration::from_millis(READ_DEADLINE_MS / 2)
+    }
+
+    fn slow_after(&self) -> Duration {
+        crate::SLOW
+    }
+
+    fn say(&self, line: String) {
+        eprintln!("{line}"); // loop-safe: no event loop here
     }
 
     fn installed(&self, program: &str) -> bool {
@@ -1046,6 +1056,19 @@ mod tests {
         assert_eq!(host.docker_asked("images"), 2);
         host.finish_images(Some("a\n"));
         assert_eq!(images(&host).unwrap().dangling, Some(1));
+    }
+
+    #[test_id(t8bfwej)]
+    #[test]
+    fn a_count_that_failed_is_not_covered_by_the_one_before_it() {
+        let mut host = Fake::declaring("docker", "unix:///run/docker.sock");
+        host.docker_out.insert("info".into(), "droot".into());
+        host.docker_out.insert("images".into(), "a\n".into());
+        assert_eq!(images(&host).unwrap().dangling, Some(1));
+        host.images_hang = true;
+        assert_eq!(images(&host).unwrap().dangling, Some(1));
+        host.finish_images(None);
+        assert!(images(&host).is_err());
     }
 
     #[test_id(tecnkjc)]

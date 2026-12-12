@@ -291,3 +291,20 @@ fn a_config_changed_under_a_running_instance_is_read_by_the_next_message() {
     let seen: ImagesSeen = answered(&ask(&host, "images.read", ""));
     assert_eq!(seen.backend.as_deref(), Some("docker"));
 }
+
+#[test_id(tlyjro9)]
+#[test]
+fn a_count_that_failed_is_not_run_again_within_the_same_reading() {
+    let (dir, _env, host) = podman_host(":");
+    testkit::write_exe(
+        dir.path().join("bin/podman"),
+        &format!(
+            "#!/bin/sh\ncase \"$1\" in\ninfo) echo '{}' ;;\nimages) echo x >> '{}'; exit 1 ;;\nesac\n",
+            dir.path().join("graph").display(),
+            dir.path().join("counts").display(),
+        ),
+    );
+    let seen: ImagesSeen = answered(&ask(&host, "images.read", ""));
+    assert_eq!(seen.dangling, None);
+    assert_eq!(lines(&dir.path().join("counts")), ["x"]);
+}
