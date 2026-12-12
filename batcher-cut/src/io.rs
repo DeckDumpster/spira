@@ -636,6 +636,21 @@ fn round_red_at_tip(r: &serde_json::Value) -> Option<String> {
     })
 }
 
+/// Every id the repo's queue still holds, SUBMITTED or CERTIFIED, held or not.
+pub fn waiting_ids(env: &Env, repo: &Repo) -> Result<std::collections::BTreeSet<String>, String> {
+    let rows = lc_rows(env)?;
+    Ok(rows
+        .iter()
+        .filter(|r| {
+            r.get("repo")
+                .and_then(|v| v.as_str())
+                .is_none_or(|n| n == repo.name)
+        })
+        .filter(|r| in_pool_states(r))
+        .filter_map(|r| Some(r.get("bead_id")?.as_str()?.to_string()))
+        .collect())
+}
+
 fn read_pool(env: &Env, repo: &Repo) -> Result<(Vec<PoolRow>, Vec<LeftOut>), String> {
     Ok(pool_rows(&lc_rows(env)?, &repo.name, repo.land))
 }

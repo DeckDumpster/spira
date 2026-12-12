@@ -178,6 +178,12 @@ fn cut(o: &Opts) -> Result<(), pace::CutError> {
     });
     let (screened, pool_left) =
         pairs::hold_for_partners(&certified_tips, screened, pool_left, &verdicts);
+    let kept_sets = match io::waiting_ids(&env_, &repo) {
+        Ok(waiting) => spira_config::kept_suspects::standing(&env_.run, &repo.name, &waiting),
+        Err(_) => spira_config::kept_suspects::read(&env_.run, &repo.name),
+    };
+    let (screened, kept_held) = pairs::hold_kept_suspects(screened, &kept_sets);
+    let pool_left: Vec<_> = pool_left.into_iter().chain(kept_held).collect();
     let tips: std::collections::BTreeMap<String, String> = screened
         .iter()
         .map(|m| (m.id.clone(), m.tip.clone()))

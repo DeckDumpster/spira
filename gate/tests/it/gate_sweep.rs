@@ -4,7 +4,6 @@
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
-
 const OLD_HOME: &str = "spira-batch-stale";
 const THREE_DAYS: u64 = 3 * 24 * 3600;
 

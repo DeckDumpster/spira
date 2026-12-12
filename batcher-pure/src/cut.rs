@@ -68,6 +68,11 @@ pub enum Cause {
         partner_cause: String,
         via: String,
     },
+    /// A faulted pass could not tell this member from `others`; `round` kept them all.
+    KeptSuspect {
+        others: Vec<String>,
+        round: String,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -98,6 +103,7 @@ impl LeftOut {
             Cause::Uncertified => "uncertified".into(),
             Cause::RoundHeld { .. } => "round-held".into(),
             Cause::Partner { .. } => "conflict-partner".into(),
+            Cause::KeptSuspect { .. } => "kept-suspect".into(),
         }
     }
 
@@ -211,6 +217,10 @@ impl LeftOut {
             Cause::Partner { partner, partner_cause, via } => (
                 format!("it conflicts with {partner} ({via}), which is waiting: {partner_cause}"),
                 format!("{partner} joining a cut readmits both"),
+            ),
+            Cause::KeptSuspect { others, round } => (
+                format!("round {round} kept it with {} as suspects a faulted pass could not tell apart, and no cut takes two of them together", others.join(", ")),
+                format!("one of {} ejected, landed, gone from the queue, or in a pass that ends with a verdict readmits it", others.join(", ")),
             ),
         };
         format!("batcher {repo}: {id} left out of the cut: {why} — {exit}")
