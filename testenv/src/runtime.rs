@@ -288,13 +288,20 @@ pub type TreeRemover = std::sync::Arc<dyn Fn(&Path) -> bool + Send + Sync>;
 
 /// `podman unshare rm -rf` after a plain removal that left something.
 pub fn podman_tree_remover() -> TreeRemover {
-    std::sync::Arc::new(|run| {
+    tree_remover_through(crate::util::podman_command_from_env)
+}
+
+/// [`podman_tree_remover`] with the `podman` command `podman` makes.
+pub(crate) fn tree_remover_through(
+    podman: impl Fn() -> Result<Command, String> + Send + Sync + 'static,
+) -> TreeRemover {
+    std::sync::Arc::new(move |run| {
         let _ = fs::remove_dir_all(run);
         if !run.exists() {
             return true;
         }
         // batch-job: removing a multi-gigabyte run directory takes as long as its size
-        match crate::util::podman_command_from_env() {
+        match podman() {
             Ok(mut c) => {
                 let _ = c.args(["unshare", "rm", "-rf"]).arg(run).counted().status();
             }

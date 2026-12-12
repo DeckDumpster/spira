@@ -2917,3 +2917,39 @@ fn a_container_this_build_did_not_make_is_never_removed() {
     assert!(left.contains(&PathBuf::from("s/podman-tmp/x")), "{left:?}");
     assert!(!f.errs().contains("reclaimed"), "{}", f.errs());
 }
+
+#[test_id(tvyqiwo)]
+#[test]
+fn a_container_that_will_not_go_keeps_its_stage_for_the_next_build() {
+    let f = cold_host("stuck\ngonec\n");
+    f.when(&["rm", "-f", "stuck"], 1, "");
+    for (id, stage) in [
+        ("stuck", "image-build-900-1"),
+        ("gonec", "image-build-901-2"),
+    ] {
+        staged(&f, stage, false);
+        working_container(&f, id, Some(&mark_of(stage)));
+    }
+    let c = conf("h");
+    assert_eq!(Driver { host: &f, conf: &c }.cmd_image(), 0);
+    let left = f.files_at_build.borrow();
+    let has = |d: &str| left.iter().any(|p| p.starts_with(format!("s/{d}")));
+    assert!(has("image-build-900-1"), "{left:?}");
+    assert!(!has("image-build-901-2"), "{left:?}");
+    assert!(f
+        .errs()
+        .contains("could not remove working container stuck"));
+}
+
+#[test_id(t1ojeda)]
+#[test]
+fn no_stage_is_removed_while_its_containers_cannot_be_listed() {
+    let f = cold_host("");
+    f.when(&["ps", "-a", "--external"], 125, "");
+    staged(&f, "image-build-900-1", false);
+    let c = conf("h");
+    assert_eq!(Driver { host: &f, conf: &c }.cmd_image(), 0);
+    let left = f.files_at_build.borrow();
+    assert!(left.iter().any(|p| p.starts_with("s/image-build-900-1")));
+    assert!(f.errs().contains("cannot list working containers"));
+}

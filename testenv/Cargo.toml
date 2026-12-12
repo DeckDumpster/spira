@@ -31,6 +31,12 @@ name = "docker_client"
 path = "tests/docker_client.rs"
 required-features = ["integration"]
 
+# one-test-program: edits the process environment through testkit::env, which env-edit-shared-binary refuses in a module of a multi-file target
+[[test]]
+name = "image_build"
+path = "tests/image_build.rs"
+required-features = ["integration"]
+
 [features]
 integration = ["dwarf/integration", "ports/integration", "spira-pub/integration", "gate/integration", "runtime/integration", "spira-config/integration", "spira-store/integration", "spira-otel/integration", "system-paths/integration", "testkit/integration", "tsd/integration", "spira-test-id/integration", "hel/integration"]
 [dependencies]

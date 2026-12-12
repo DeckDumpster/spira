@@ -172,6 +172,7 @@ pub(crate) fn try_lock(path: &Path) -> Option<File> {
     let f = OpenOptions::new()
         .create(true)
         .truncate(false)
+        .read(true)
         .write(true)
         .open(path)
         .ok()?;

@@ -1752,23 +1752,6 @@ pub fn human(bytes: u64) -> String {
     }
 }
 
-/// Gives the owner `rwx` on every directory under `p`, symlinks not followed.
-fn open_up(p: &Path) {
-    use std::os::unix::fs::PermissionsExt;
-    let Ok(meta) = std::fs::symlink_metadata(p) else {
-        return;
-    };
-    if !meta.is_dir() {
-        return;
-    }
-    let mut perm = meta.permissions();
-    perm.set_mode(perm.mode() | 0o700);
-    let _ = std::fs::set_permissions(p, perm);
-    for e in std::fs::read_dir(p).into_iter().flatten().flatten() {
-        open_up(&e.path());
-    }
-}
-
 impl RealHost {
     /// The command for `<engine> <args>` on the selected backend: podman with `TMPDIR` on the
     /// scratch root, or the docker client bound to the declared endpoint alone.
@@ -2014,10 +1997,16 @@ impl Host for RealHost {
         out
     }
     fn remove_tree(&self, p: &Path) {
-        if std::fs::remove_dir_all(p).is_err() {
-            // A killed buildah leaves mount points with no read bit.
-            open_up(p);
-            let _ = std::fs::remove_dir_all(p);
+        match &self.backend {
+            // A killed buildah leaves unreadable mount points and mapped users' files.
+            Backend::Podman => {
+                let root = self.scratch_root.clone();
+                let podman = move || crate::util::podman_command(&root);
+                (crate::runtime::tree_remover_through(podman))(p);
+            }
+            Backend::Docker { .. } => {
+                let _ = std::fs::remove_dir_all(p);
+            }
         }
     }
     fn sleep(&self, d: Duration) {
@@ -2209,21 +2198,6 @@ mod tmpdir_tests {
         assert_eq!(h.subdirs(root.path()), ["image-build-1-1"]);
         drop(lease);
         assert_eq!(h.held(&lock), Some(false));
-    }
-
-    #[test_id(t3s8piv)]
-    #[test]
-    fn a_stage_holding_a_mount_point_nobody_can_read_is_still_removed() {
-        use std::os::unix::fs::PermissionsExt;
-        let root = testkit::TempDir::new("stage-mnt");
-        let stage = root.path().join("image-build-1-1");
-        let mnt = stage.join("tmp/buildah1/mnt");
-        std::fs::create_dir_all(mnt.join("rootfs")).unwrap();
-        for (p, mode) in [(mnt.join("rootfs"), 0o000), (mnt, 0o100)] {
-            std::fs::set_permissions(p, std::fs::Permissions::from_mode(mode)).unwrap();
-        }
-        host(root.path()).remove_tree(&stage);
-        assert!(!stage.exists());
     }
 
     fn tmpdir(c: &std::process::Command) -> Option<PathBuf> {
