@@ -446,11 +446,11 @@ fn operator_ask(r: &Req, p: &Position, n: u32, rows: &[String]) -> (String, Effe
         "## Question\nThe chain of Skuld redrafts {chain} has come back from the source check with gaps {n} on {id}, its round {}. Cut it differently, or overrule the check?\n\nFailing rows of the ledger (whole: `work source-verdict show {id}`):\n{ledger}\n## Default\nCut it differently: file a new Skuld request that divides the brief another way. No fourth redraft of this chain is filed.\n\n## Blocks\nThe drafts of {id} stay unfileable, and so does everything that waits on them.\n\n## Reversing\nOverruling is `steward overrule {id} \"<why>\"` and files the drafts as they stand; cutting differently files a new request and costs one more check. Nothing is filed meanwhile, so nothing is undone.\n\n## Class basis\nWhether the brief is cut again or the check is set aside is the operator's policy.\n\n## What was read\nlaw-an-item-on-its-third-session-is-stopped-for stops a third round; it does not say which way this one goes.\n",
         p.round
     );
-    let argv = [
+    let asking = [
         "work", "-", "ask", "--subject", &subject, "--kind", "question", "--default", "Cut it differently", "--class", "policy",
         "--bead", id, "--body-file", "-", "--stdin", &body, "--actor", source_check::DISPATCHER,
     ];
-    let call = Request::store_call(&format!("{NAME}:ask:{id}"), &argv, FILE_DEADLINE_MS);
+    let call = Request::store_call(&format!("{NAME}:ask:{id}"), &asking, FILE_DEADLINE_MS);
     (subject, Effect::Request(call))
 }
 
