@@ -1390,7 +1390,7 @@ fence_res="$HOME/round-work/.runtime/spira/batch-results"
 fence_run() {
     local name="$1" cmd="$2" t0 frc
     t0=$(date +%s)
-    ( cd "$HOME/round-work" && env -u RUSTC_WRAPPER SPIRA_GATE_BASE=origin/base SPIRA_GATE_BRANCH=HEAD bash -c "$cmd" ) < /dev/null > ~/round-fence-"$name".out 2>&1
+    ( cd "$HOME/round-work" && env -u RUSTC_WRAPPER SPIRA_GATE_BASE=origin/base SPIRA_GATE_BRANCH=HEAD STEP_INPUTS_FILE="$fence_res/step-inputs.jsonl" bash -c "$cmd" ) < /dev/null > ~/round-fence-"$name".out 2>&1
     frc=$?
     mkdir -p "$fence_res"
     echo "$name $(( $(date +%s) - t0 )) $frc" >> "$fence_res/fence-times"
@@ -8664,6 +8664,20 @@ mod tests {
             !REMOTE_SCRIPT[fences..fences + 80].contains('&'),
             "the fence loop is not backgrounded"
         );
+    }
+
+    #[test_id(tpxgipw)]
+    #[test]
+    fn a_fence_runs_with_the_step_inputs_file_in_the_results_it_ships() {
+        let func = REMOTE_SCRIPT.find("fence_run() {").unwrap();
+        let loop_at = REMOTE_SCRIPT
+            .find("fence_run \"$fname\" \"$fcmd\"")
+            .unwrap();
+        let body = &REMOTE_SCRIPT[func..loop_at];
+        let names =
+            |text: &str| text.contains("STEP_INPUTS_FILE=\"$fence_res/step-inputs.jsonl\" bash -c");
+        assert!(!names("bash -c \"$cmd\""), "the matcher can fail");
+        assert!(names(body), "{body}");
     }
 
     #[test_id(tz5raxb)]

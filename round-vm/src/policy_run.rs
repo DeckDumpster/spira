@@ -164,7 +164,7 @@ pub fn check_fixture(name: &str, path: &str, sha256: &str) -> Result<(), String>
 
 fn build_entry(run: &RoundRun, verify: bool) -> String {
     let mut s = format!(
-        "set -u\nres=\"$HOME/round-work/.runtime/spira/batch-results\"; fx=\"$HOME/round-fixtures\"\ntrap 'rm -rf \"$fx\"' EXIT\nworst=0\n{CLIENT}"
+        "set -u\nres=\"$HOME/round-work/.runtime/spira/batch-results\"; fx=\"$HOME/round-fixtures\"\nexport STEP_INPUTS_FILE=\"$res/step-inputs.jsonl\"\ntrap 'rm -rf \"$fx\"' EXIT\nworst=0\n{CLIENT}"
     );
     if verify && !run.fixtures.is_empty() {
         s.push_str(VERIFY_PRELUDE);
@@ -239,6 +239,18 @@ mod tests {
             e.contains("rm -rf \"$fx\""),
             "the staged fixtures are removed"
         );
+    }
+
+    #[test_id(td7vaf4)]
+    #[test]
+    fn a_check_entry_exports_the_step_inputs_file_into_the_results() {
+        let d = testkit::TempDir::new("policy-run-inputs");
+        let f = d.path().join("data");
+        fs::write(&f, "x").unwrap();
+        let names =
+            |text: &str| text.contains("export STEP_INPUTS_FILE=\"$res/step-inputs.jsonl\"");
+        assert!(!names("res=x"), "the matcher can fail");
+        assert!(names(&entry(&run(&f))));
     }
 
     #[test_id(tynyu0r)]
