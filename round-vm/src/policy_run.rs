@@ -5,7 +5,8 @@ use std::fs;
 use std::path::Path;
 
 use spira_config::check_policy::{
-    fixture_env, Check, Isolation, RoundRun, FIXTURES_REFUSED, ISOLATION_REFUSED,
+    fixture_env, Check, Isolation, RoundRun, FIXTURES_REFUSED, ISOLATION_REFUSED, NEVER_PULL,
+    OFFLINE_FLAGS, PODMAN_NO_PROXY,
 };
 
 use crate::run::shell_quote;
@@ -69,8 +70,9 @@ fn guest_fixture(name: &str) -> String {
 }
 
 /// The offline profile's words on `run`; `$proxy_env` is set by the profile's preflight.
-const OFFLINE_RUN: &str =
-    " --network none --cap-drop ALL --security-opt no-new-privileges --pull=never $proxy_env";
+fn offline_run() -> String {
+    format!(" {} {NEVER_PULL} $proxy_env", OFFLINE_FLAGS.join(" "))
+}
 
 fn invocation(c: &Check, isolation: Option<Isolation>) -> String {
     let argv: Vec<String> = c.argv.iter().map(|a| shell_quote(a)).collect();
@@ -88,10 +90,10 @@ fn invocation(c: &Check, isolation: Option<Isolation>) -> String {
     let (client, tree, offline) = match isolation {
         // `timeout` runs programs, not the shell function `ctr`.
         Some(Isolation::Offline) if c.timeout.is_some() => {
-            ("bash -c 'ctr \"$@\"' ctr", "$work/tree", OFFLINE_RUN)
+            ("bash -c 'ctr \"$@\"' ctr", "$work/tree", offline_run())
         }
-        Some(Isolation::Offline) => ("ctr", "$work/tree", OFFLINE_RUN),
-        None => ("ctr", "$PWD", ""),
+        Some(Isolation::Offline) => ("ctr", "$work/tree", offline_run()),
+        None => ("ctr", "$PWD", String::new()),
     };
     let mut words = vec![format!(
         "{client} run --rm --pids-limit \"$pids_limit\"{offline} -v \"{tree}:/work:Z\" -w /work"
@@ -189,7 +191,7 @@ case "${SPIRA_CONTAINER_BACKEND:?}" in
     podman)
         said=$(ctr info --format '{{.Host.Security.Rootless}}' 2>&1) || refuse_profile "cannot verify that podman is rootless: $said"
         [ "$said" = true ] || refuse_profile "the offline isolation profile needs a rootless runtime, and this podman is not rootless (it answered $said)"
-        proxy_env=--http-proxy=false ;;
+        proxy_env=PODMAN_NO_PROXY ;;
     docker)
         said=$(ctr info --format '{{.SecurityOptions}}' 2>&1) || refuse_profile "cannot verify that the docker daemon is rootless: $said"
         case "$said" in *name=rootless*) ;; *) refuse_profile "the offline isolation profile needs a rootless runtime, and this docker daemon is not rootless" ;; esac
@@ -267,7 +269,7 @@ fn build_entry(run: &RoundRun, verify: bool) -> String {
         }
     }
     if run.isolation.is_some() {
-        s.push_str(PROFILE_PRELUDE);
+        s.push_str(&PROFILE_PRELUDE.replace("PODMAN_NO_PROXY", PODMAN_NO_PROXY));
         let images: std::collections::BTreeSet<&str> =
             run.checks.iter().map(|c| c.image.as_str()).collect();
         for image in images {

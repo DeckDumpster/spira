@@ -35,6 +35,20 @@ pub enum Isolation {
     Offline,
 }
 
+/// What the offline profile adds to a container's creation, on either backend.
+pub const OFFLINE_FLAGS: [&str; 6] = [
+    "--network",
+    "none",
+    "--cap-drop",
+    "ALL",
+    "--security-opt",
+    "no-new-privileges",
+];
+/// Keeps an offline run from pulling an absent image.
+pub const NEVER_PULL: &str = "--pull=never";
+/// Podman otherwise hands the host's proxy variables in; Docker has no such flag.
+pub const PODMAN_NO_PROXY: &str = "--http-proxy=false";
+
 /// One gate check: what a `[tier.<name>]` of a testenv declaration says about how it runs.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]

@@ -173,15 +173,8 @@ pub struct Overlay {
     pub ctr: String,
 }
 
-/// What the offline profile adds to a container's creation, on either backend.
-pub const OFFLINE_FLAGS: [&str; 6] = [
-    "--network",
-    "none",
-    "--cap-drop",
-    "ALL",
-    "--security-opt",
-    "no-new-privileges",
-];
+pub use spira_config::check_policy::OFFLINE_FLAGS;
+use spira_config::check_policy::{NEVER_PULL, PODMAN_NO_PROXY};
 pub const PIDS_LIMIT_FLAG: &str = "--pids-limit";
 pub const TIMEOUT_FLAG: &str = "--timeout";
 const QUERY_DEADLINE: Duration = Duration::from_secs(5);
@@ -262,8 +255,7 @@ pub fn podman_run_args(req: &RunRequest) -> Vec<String> {
     }
     if req.offline {
         a.extend(OFFLINE_FLAGS.map(String::from));
-        // Podman otherwise pulls an absent image, and hands the host's proxy variables in.
-        a.extend(["--pull=never", "--http-proxy=false"].map(String::from));
+        a.extend([NEVER_PULL, PODMAN_NO_PROXY].map(String::from));
     }
     a.push("-w".into());
     a.push(req.workdir.clone());

@@ -12408,6 +12408,41 @@ echo '[{"batch_id":"r-1","pass":"2","members":[{"bead_id":"sp-a"},{"bead_id":"sp
         assert_eq!(fx.fp.count("clone"), 0, "no VM is leased for a host round");
     }
 
+    #[test_id(t1sjgev)]
+    #[test]
+    fn a_pass_that_refused_where_it_ran_exits_with_no_verdict() {
+        let fx = fixture();
+        let run = spira_config::check_policy::RoundRun {
+            isolation: Some(spira_config::check_policy::Isolation::Offline),
+            checks: vec![],
+            fixtures: vec![],
+        };
+        let args = RunArgs {
+            policy_run: Some(run),
+            ..foreign_args(&fx)
+        };
+        let code = |refused: Option<&'static str>| {
+            let mut remote = FakeRemote::green();
+            remote.rc = Ok(3);
+            // The round script records an entry that exits non-zero as a red `ci.result`.
+            let mut results = vec![
+                ("batch.meta", "tree=treesha\n"),
+                ("ci.result", "red 1 1 - - - 3\n"),
+            ];
+            results.extend(refused.map(|why| (spira_config::check_policy::ISOLATION_REFUSED, why)));
+            remote
+                .files
+                .insert("round-work/.runtime/spira/batch-results/", results);
+            go(&fx, &remote, &args)
+        };
+        assert_ne!(
+            code(None),
+            2,
+            "without the refusal the exit is the pass's own"
+        );
+        assert_eq!(code(Some("round-vm: not rootless\n")), 2);
+    }
+
     #[test_id(t9gerdq)]
     #[test]
     fn a_foreign_round_with_the_host_slot_taken_waits_for_it() {

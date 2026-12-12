@@ -526,9 +526,14 @@ pub(super) fn register_pinned(t: &T, doc: &Doc, profiled: bool) {
 #[test_id(t1w1223)]
 #[test]
 fn a_profiled_round_refused_where_it_runs_is_no_verdict_and_no_member_is_ejected() {
-    for cause in [
-        "the image is not on the host under its digest",
-        "this podman is not rootless",
+    use spira_config::check_policy::{FIXTURES_REFUSED, ISOLATION_REFUSED};
+    for (file, cause) in [
+        (
+            ISOLATION_REFUSED,
+            "the image is not on the host under its digest",
+        ),
+        (ISOLATION_REFUSED, "this podman is not rootless"),
+        (FIXTURES_REFUSED, "fixture data: absent at the executor"),
     ] {
         let (t, doc) = policy_world();
         register_pinned(&t, &doc, true);
@@ -539,10 +544,7 @@ fn a_profiled_round_refused_where_it_runs_is_no_verdict_and_no_member_is_ejected
         super::round::member_changes(&t, "round", "ta", &["round-vm/src/run.rs"]);
         super::round::member_changes(&t, "round", "tb", &["spira/container-client.sh"]);
         *t.scripts.policy_unjudged.borrow_mut() = Some(vec![
-            (
-                spira_config::check_policy::ISOLATION_REFUSED.into(),
-                format!("round-vm: {cause}\n"),
-            ),
+            (file.into(), format!("round-vm: {cause}\n")),
             (
                 "step-inputs.jsonl".into(),
                 super::round::METRICS_READY_INPUTS.into(),
