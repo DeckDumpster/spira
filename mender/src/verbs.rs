@@ -5,7 +5,7 @@ use crate::outcome::{self, Answer, Kind};
 use crate::pack::{Member, MemberSpec, MergePack, Moved, Pack, Spec};
 use crate::probe::{self, ProbeAnswer, ProbeRequest};
 use crate::signature;
-use lifecycle::mending::ProbeRecord;
+use lifecycle::mending::{ProbeRecord, TestOutside, TestReview};
 
 pub const ACTOR: &str = "mender";
 const DIFF_CAP: usize = 24_000;
@@ -23,6 +23,8 @@ pub trait World {
     /// Epoch seconds.
     fn now(&self) -> i64;
     fn sleep(&self, secs: u64);
+    /// Pushes one count of the component's own series; a world that measures nothing drops it.
+    fn count(&self, _name: &str, _value: u64) {}
     /// Leaves `req` in the round's probe directory `dir` under `id`; the round runs it.
     fn probe_request(&self, dir: &str, id: &str, req: &ProbeRequest) -> Result<(), String>;
     /// What the round answered to `id`, `None` while it has not.
@@ -518,6 +520,7 @@ fn answer<'a>(
     checks: Option<&str>,
     members: &'a [&'a str],
     own: &'a [&'a str],
+    cause: &Cause,
 ) -> Result<(Kind, String, &'a [&'a str]), String> {
     let kind = Kind::parse(kind).ok_or_else(|| {
         format!(
@@ -540,6 +543,8 @@ fn answer<'a>(
         checks,
         members,
         round: &round,
+        cause: cause.name,
+        tests: cause.tests,
     })?;
     Ok((kind, text, members))
 }
@@ -565,8 +570,23 @@ pub fn provisional(
         ));
     }
     let own = own_members(&spec);
-    let (kind, text, members) = answer(&spec, kind, diagnosis, None, members, &own)?;
+    let (kind, text, members) = answer(
+        &spec,
+        kind,
+        diagnosis,
+        None,
+        members,
+        &own,
+        &Cause::default(),
+    )?;
     event(w, &spec, outcome::provisional_event(kind, &text, members))
+}
+
+/// The cause an outcome names (`--cause`) and the failing test ids it names (`--test`).
+#[derive(Default)]
+pub struct Cause<'a> {
+    pub name: Option<&'a str>,
+    pub tests: &'a [&'a str],
 }
 
 pub fn finish(
@@ -577,14 +597,75 @@ pub fn finish(
     checks: Option<&str>,
     members: &[&str],
 ) -> Reply {
+    finish_caused(
+        w,
+        spec_path,
+        kind,
+        diagnosis,
+        checks,
+        members,
+        &Cause::default(),
+    )
+}
+
+/// What each named test's review says, read from the notes of every round member.
+fn test_outside(w: &dyn World, spec: &Spec, tests: &[&str]) -> Result<Vec<TestOutside>, String> {
+    let mut notes = Vec::new();
+    for m in &spec.members {
+        let shown = lc_ok(w, &["content", "show", &m.bead])?;
+        let rows: Vec<serde_json::Value> = serde_json::from_str(&shown)
+            .map_err(|e| format!("content show {}: not the bead rows ({e})", m.bead))?;
+        notes.extend(
+            rows.iter()
+                .filter_map(|r| r["notes"].as_str().map(String::from)),
+        );
+    }
+    let notes: Vec<&str> = notes.iter().map(String::as_str).collect();
+    Ok(tests
+        .iter()
+        .map(|t| TestOutside {
+            test: (*t).to_string(),
+            review: crate::review::of(&notes, t),
+        })
+        .collect())
+}
+
+pub const MISSES: &str = "test_review_misses";
+pub const UNREVIEWED_FAILURES: &str = "test_review_unreviewed_failures";
+
+fn count_reviews(w: &dyn World, causes: &[TestOutside]) {
+    let count = |f: fn(TestReview) -> bool| causes.iter().filter(|c| f(c.review)).count() as u64;
+    for (name, n) in [
+        (MISSES, count(TestReview::is_miss)),
+        (UNREVIEWED_FAILURES, count(|r| r == TestReview::Unreviewed)),
+    ] {
+        if n > 0 {
+            w.count(name, n);
+        }
+    }
+}
+
+pub fn finish_caused(
+    w: &dyn World,
+    spec_path: &str,
+    kind: &str,
+    diagnosis: &str,
+    checks: Option<&str>,
+    members: &[&str],
+    cause: &Cause,
+) -> Reply {
     let spec = load_spec(w, spec_path)?;
     let own = own_members(&spec);
-    let (kind, text, members) = answer(&spec, kind, diagnosis, checks, members, &own)?;
+    let (kind, text, members) = answer(&spec, kind, diagnosis, checks, members, &own, cause)?;
     if kind == Kind::Unreached {
         if let Some(rerun) = crate::reach::earlier_rerun(w, &spec) {
             return Err(format!("unreached: {}", rerun.refusal()));
         }
     }
+    let causes = match cause.name {
+        Some(_) => test_outside(w, &spec, cause.tests)?,
+        None => Vec::new(),
+    };
     let row = target_row(w, &spec);
     if let Some(state) = row.as_ref().and_then(settled_state) {
         return Ok(format!(
@@ -596,10 +677,19 @@ pub fn finish(
         event(w, &spec, serde_json::json!({"TriageEnded": {"at": 0}}))?;
     }
     event(w, &spec, serde_json::json!({"Diagnosis": {"text": text}}))?;
-    match kind {
+    if !causes.is_empty() {
+        event(
+            w,
+            &spec,
+            serde_json::json!({"TestOutside": {"tests": causes}}),
+        )?;
+    }
+    let reply = match kind {
         Kind::Mended => mend(w, &spec, checks.unwrap_or("")),
         _ => event(w, &spec, outcome::terminal_event(kind, &text, members)),
-    }
+    }?;
+    count_reviews(w, &causes);
+    Ok(reply)
 }
 
 const SUITE_GLOB: &str = "**/test-*.sh";
@@ -912,6 +1002,7 @@ mod tests {
         /// What the round answers to each request, in order; an empty script never answers.
         script: RefCell<Vec<ProbeAnswer>>,
         metadata: Option<String>,
+        counts: RefCell<Vec<(String, u64)>>,
     }
 
     impl Fake {
@@ -928,6 +1019,7 @@ mod tests {
                 asked: RefCell::new(vec![]),
                 script: RefCell::new(vec![]),
                 metadata: None,
+                counts: RefCell::new(vec![]),
             };
             f.files.insert("spec".into(), spec.into());
             f.lc_answers.insert(
@@ -992,6 +1084,9 @@ mod tests {
         }
         fn sleep(&self, secs: u64) {
             self.clock.set(self.clock.get() + secs as i64);
+        }
+        fn count(&self, name: &str, value: u64) {
+            self.counts.borrow_mut().push((name.into(), value));
         }
         fn probe_request(&self, _dir: &str, _id: &str, req: &ProbeRequest) -> Result<(), String> {
             self.asked.borrow_mut().push(req.clone());
@@ -1691,6 +1786,158 @@ mod tests {
         assert!(calls
             .iter()
             .all(|c| c.contains("--pass 3 --suite test-x.sh") && c.ends_with("--actor mender")));
+    }
+
+    const CLEAN_REVIEW: &str = "Test review of abc: clean (4s)\n- new t-clean (a.rs)\n";
+    const BACK_REVIEW: &str = "Test review of abd: send-back (4s)\n- new t-back (a.rs)\nSend-back: a.rs:9 test t-back question 2 — sleeps\n";
+    const CUT_REVIEW: &str =
+        "Test review of abe: none (9s, cut at its cutoff)\n- new t-cut (a.rs)\n";
+
+    fn reviewed() -> Fake {
+        let mut w = Fake::new();
+        let notes = format!("{CLEAN_REVIEW}{BACK_REVIEW}{CUT_REVIEW}");
+        w.lc_answers.insert(
+            "content show sp-a".into(),
+            (
+                0,
+                serde_json::json!([{"id": "sp-a", "notes": notes}]).to_string(),
+            ),
+        );
+        w
+    }
+
+    fn caused(w: &Fake, kind: &str, tests: &[&str]) -> Reply {
+        let diagnosis = "tests depend on the clock at x/y.rs:9, sp-a and sp-b unreached";
+        let members: &[&str] = if kind == "return" { &["sp-a"] } else { &[] };
+        let cause = Cause {
+            name: Some("test-outside"),
+            tests,
+        };
+        finish_caused(w, "spec", kind, diagnosis, None, members, &cause)
+    }
+
+    fn cause_event(w: &Fake) -> Vec<String> {
+        w.lc_calls()
+            .into_iter()
+            .filter(|c| c.contains("mending event") && c.contains("TestOutside"))
+            .collect()
+    }
+
+    #[test_id(tzmsvdb)]
+    #[test]
+    fn a_flaky_outcome_naming_a_test_whose_newest_review_ended_clean_records_passed_and_counts_a_miss(
+    ) {
+        let w = reviewed();
+        caused(&w, "flaky", &["t-clean"]).unwrap();
+        let events = cause_event(&w);
+        assert_eq!(events.len(), 1, "{events:?}");
+        assert!(
+            events[0]
+                .contains(r#"{"TestOutside":{"tests":[{"test":"t-clean","review":"passed"}]}}"#),
+            "{events:?}"
+        );
+        assert_eq!(
+            *w.counts.borrow(),
+            vec![("test_review_misses".to_string(), 1)]
+        );
+    }
+
+    #[test_id(t8nhsen)]
+    #[test]
+    fn a_return_naming_a_sent_back_test_counts_no_miss_and_an_unreviewed_one_counts_unreviewed() {
+        let w = reviewed();
+        caused(&w, "return", &["t-back"]).unwrap();
+        assert!(cause_event(&w)[0].contains(r#""review":"sent-back""#));
+        assert!(w.counts.borrow().is_empty());
+
+        let w = reviewed();
+        caused(&w, "return", &["t-cut", "t-nobody"]).unwrap();
+        assert!(cause_event(&w)[0].contains(r#""review":"unreviewed""#));
+        assert_eq!(
+            *w.counts.borrow(),
+            vec![("test_review_unreviewed_failures".to_string(), 2)]
+        );
+    }
+
+    #[test_id(tvbjhv7)]
+    #[test]
+    fn test_outside_is_recorded_before_the_terminal_event_on_environment_and_unreached() {
+        for (kind, event) in [
+            ("environment", "\"Environment\""),
+            ("unreached", "\"Unreached\""),
+        ] {
+            let w = reviewed();
+            caused(&w, kind, &["t-clean"]).unwrap();
+            let calls = w.lc_calls();
+            let at = |needle: &str| calls.iter().position(|c| c.contains(needle)).unwrap();
+            assert!(at("TestOutside") < at(event), "{kind}: {calls:?}");
+        }
+    }
+
+    #[test_id(t81e35c)]
+    #[test]
+    fn test_outside_is_recorded_on_a_mend() {
+        let mut w = with_runs(mend_world(), whole_run("h1"));
+        w.git_out
+            .insert("merge-base --is-ancestor a2 h1".into(), String::new());
+        let notes = CLEAN_REVIEW;
+        w.lc_answers.insert(
+            "content show sp-a".into(),
+            (
+                0,
+                serde_json::json!([{"id": "sp-a", "notes": notes}]).to_string(),
+            ),
+        );
+        let cause = Cause {
+            name: Some("test-outside"),
+            tests: &["t-clean"],
+        };
+        finish_caused(
+            &w,
+            "spec",
+            "mended",
+            "fixed",
+            Some("crate:mender"),
+            &[],
+            &cause,
+        )
+        .unwrap();
+        assert_eq!(cause_event(&w).len(), 1);
+        assert_eq!(w.counts.borrow().len(), 1);
+    }
+
+    #[test_id(twryq5m)]
+    #[test]
+    fn a_refused_test_outside_outcome_records_and_counts_nothing() {
+        let w = reviewed();
+        assert!(caused(&w, "unsure", &["t-clean"])
+            .unwrap_err()
+            .contains("unsure settles no cause"));
+        assert!(caused(&w, "flaky", &[]).is_err());
+        assert!(cause_event(&w).is_empty() && w.counts.borrow().is_empty());
+        assert!(!w.lc_calls().iter().any(|c| c.contains("mending event")));
+    }
+
+    #[test_id(tw9vixi)]
+    #[test]
+    fn the_test_code_reviewer_panel_queries_both_counters_by_name_and_the_rune_names_the_cause() {
+        let dash: serde_json::Value = serde_json::from_str(include_str!(
+            "../../spira/metrics/grafana/dashboards/gate-tooling.json"
+        ))
+        .unwrap();
+        let panel = dash["panels"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|p| p["title"] == "Test code reviewer")
+            .expect("the panel exists");
+        let exprs = panel["targets"].to_string();
+        assert!(
+            exprs.contains(MISSES) && exprs.contains(UNREVIEWED_FAILURES),
+            "{exprs}"
+        );
+        assert!(include_str!("../../spira/runes/mender.md")
+            .contains("--cause test-outside --test <id>"));
     }
 
     #[test_id(t15krdi)]

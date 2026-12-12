@@ -272,3 +272,52 @@ pub fn finish(
     fx.emit(&rec);
     true
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::test_review::verdict::SendBack;
+
+    fn ended(verdict: &Verdict, by: EndedBy) -> Record {
+        let tests = vec![
+            Reviewed {
+                id: "t-clean".into(),
+                file: "a.rs".into(),
+                new: true,
+            },
+            Reviewed {
+                id: "t-back".into(),
+                file: "a.rs".into(),
+                new: false,
+            },
+        ];
+        let mut rec = Record::running("sp-a", "abc", 0, 60, tests);
+        rec.end(verdict, by, 4, &|_, _| Some("t-back".into()));
+        rec
+    }
+
+    /// The mender reads these lines back to decide whether a failing test passed the review.
+    #[test_id(t4i83pr)]
+    #[test]
+    fn the_item_note_keeps_the_shape_the_mender_reads_its_reviews_by() {
+        let clean = ended(&Verdict::Clean { notes: vec![] }, EndedBy::Session).note();
+        assert_eq!(
+            clean,
+            "Test review of abc: clean (4s)\n- new t-clean (a.rs)\n- changed t-back (a.rs)\n"
+        );
+        let back = Verdict::SendBack {
+            items: vec![SendBack {
+                file: "a.rs".into(),
+                line: 9,
+                question: 2,
+                evidence: "sleeps".into(),
+            }],
+            notes: vec![],
+        };
+        assert!(ended(&back, EndedBy::Session)
+            .note()
+            .contains("Send-back: a.rs:9 test t-back question 2 — sleeps\n"));
+        let cut = ended(&Verdict::None("cut".into()), EndedBy::Cut).note();
+        assert!(cut.starts_with("Test review of abc: none (4s, cut at its cutoff)\n"));
+    }
+}
