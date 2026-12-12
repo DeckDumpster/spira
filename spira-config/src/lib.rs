@@ -88,6 +88,7 @@ pub mod input_hash;
 pub mod legacy_map;
 pub mod local_pass;
 pub mod locate;
+pub mod mark;
 pub use nonwork_pure as nonwork;
 pub mod kept_suspects;
 pub mod launch;
@@ -2192,6 +2193,17 @@ pub(crate) fn edit_paths_in_file(
     by: writers::Writer,
 ) -> Result<(), String> {
     let lock = lock_config(file).map_err(|e| format!("{}: {e}", file.display()))?;
+    edit_locked(&lock, file, sets, unsets, by)
+}
+
+/// [`edit_paths_in_file`] for a caller that already holds `file`'s lock.
+pub(crate) fn edit_locked(
+    lock: &ConfigLock,
+    file: &std::path::Path,
+    sets: &[(&str, &str)],
+    unsets: &[&str],
+    by: writers::Writer,
+) -> Result<(), String> {
     let text = std::fs::read_to_string(file).map_err(|e| format!("{}: {e}", file.display()))?;
     let before = if text.trim().is_empty() {
         SpiraToml::default()
@@ -2208,7 +2220,7 @@ pub(crate) fn edit_paths_in_file(
     let out = edit_text(&text, &before, &doc).map_err(|e| format!("{}: {e}", file.display()))?;
     // An unreadable record refuses before the layer changes.
     writers::read(file)?;
-    commit_edit(&lock, file, &text, &out)?;
+    commit_edit(lock, file, &text, &out)?;
     let wrote: Vec<_> = sets.iter().map(|(path, _)| (*path, by)).collect();
     writers::record(file, &out, &wrote)
 }

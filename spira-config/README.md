@@ -34,6 +34,8 @@ A `file` argument of `-` means standard input. Verbs that write refuse a path co
 | `set [--release DIR] [--by CLASS] <path> <value> <file>` | Sets one key, preserving comments, and records `CLASS` (`operator`, the default; `install`; `program`) as its writer. `--release` types the value against that release's registry. |
 | `unset [--release DIR] [--by CLASS] <path> <file>` | Removes one key and its writer record. |
 | `writer <path>\|--all [file]` | Who last wrote a key: `operator`, `install`, `program`, or `none`. The record is `<layer>.writers`, beside each layer. |
+| `unmarked` | One line per key with no writer record whose value differs from the active release's literal shipped default: `<key> live=<json> shipped=<json>`. A layer or record that cannot be read is an error. |
+| `mark <path> mine\|stale` | The operator's verb, run by them or by the Concierge on their instruction. `mine` records the key `operator` and leaves its value; `stale` sets the shipped value and records `program`. Refuses a key with no literal shipped default, no live value, or a record already. |
 | `schema` | Prints a JSON Schema of the document. |
 | `rune names\|get\|roster\|task\|reactive\|partitions\|taking\|for-labels\|model` | Questions about personas (`[persona.*]`) and their runes. |
 | `unit <base> [service\|timer]` | Prints the installed unit name systemd actually has loaded, or `?`. |
