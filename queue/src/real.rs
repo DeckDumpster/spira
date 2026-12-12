@@ -3495,7 +3495,11 @@ impl ConfigStore for RealConfig {
     }
     fn set_repo_row(&self, toml: &Path, name: &str, mode: &str, base: &str) -> Result<(), String> {
         let (mk, bk) = (format!("repo.{name}.mode"), format!("repo.{name}.base"));
-        spira_config::set_paths_in_file(toml, &[(&mk, mode), (&bk, base)])
+        spira_config::set_paths_in_file(
+            toml,
+            &[(&mk, mode), (&bk, base)],
+            spira_config::writers::Writer::Operator,
+        )
     }
     fn check_policy(
         &self,

@@ -368,7 +368,11 @@ pub fn add(a: &AddArgs, t: &Targets) -> Result<Vec<String>, String> {
             .iter()
             .map(|(k, v)| (k.as_str(), v.as_str()))
             .collect();
-        crate::set_paths_in_file(&write_layer(toml, "publish", &a.name), &pairs)?;
+        crate::set_paths_in_file(
+            &write_layer(toml, "publish", &a.name),
+            &pairs,
+            crate::writers::Writer::Operator,
+        )?;
         for (k, v) in &publish_pairs {
             did.push(format!("wrote {k} = {v:?}"));
         }
@@ -581,6 +585,7 @@ fn register(a: &AddArgs, land_ref: &str, t: &Targets, did: &mut Vec<String>) -> 
             crate::set_paths_in_file(
                 &write_layer(toml, "repo", &a.name),
                 &[(&key, choice.as_str())],
+                crate::writers::Writer::Operator,
             )?;
             did.push(existing_issues_line(choice));
         }
@@ -597,6 +602,7 @@ fn register(a: &AddArgs, land_ref: &str, t: &Targets, did: &mut Vec<String>) -> 
     crate::set_paths_in_file(
         &write_layer(toml, "repo", n),
         &[(&format!("repo.{n}"), &table.to_string())],
+        crate::writers::Writer::Operator,
     )?;
     did.push(format!("wrote [repo.{n}] to {}", toml.display()));
     did.extend(a.existing_issues.map(existing_issues_line));
@@ -751,7 +757,11 @@ pub fn set(name: &str, field: &str, value: &str, t: &Targets) -> Result<(String,
     if stored.is_empty() && !set_in_another_layer(toml, target, name, key) {
         crate::unset_paths_in_file(target, &[&path])?;
     } else {
-        crate::set_paths_in_file(target, &[(&path, &stored)])?;
+        crate::set_paths_in_file(
+            target,
+            &[(&path, &stored)],
+            crate::writers::Writer::Operator,
+        )?;
     }
     Ok((old, value.to_string()))
 }
@@ -864,7 +874,7 @@ pub fn import(t: &Targets) -> Result<Vec<String>, String> {
     if !did.is_empty() {
         let sets: Vec<(&str, &str)> = sets.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
         let unsets: Vec<&str> = unsets.iter().map(String::as_str).collect();
-        crate::edit_paths_in_file(&target, &sets, &unsets)?;
+        crate::edit_paths_in_file(&target, &sets, &unsets, crate::writers::Writer::Operator)?;
     }
     repos::sync_map(&crate::load(toml)?, map)?;
     if std::fs::read_to_string(map).map_err(|e| format!("{}: {e}", map.display()))? != text {
@@ -935,7 +945,7 @@ fn set_publish(
     if value.is_empty() {
         crate::unset_paths_in_file(toml, &[&path])?;
     } else {
-        crate::set_paths_in_file(toml, &[(&path, value)])?;
+        crate::set_paths_in_file(toml, &[(&path, value)], crate::writers::Writer::Operator)?;
     }
     Ok((old, value.to_string()))
 }
@@ -1445,7 +1455,12 @@ mod tests {
     fn the_gate_source_of_a_repository_with_a_policy_is_the_policy_and_needs_no_declaration() {
         let f = fx();
         let table = serde_json::json!({"path": fx_checkout(&f), "mode": "push", "base": "local/main", "lanes": ["plan"]});
-        crate::set_paths_in_file(&f.toml, &[("repo.fixture", &table.to_string())]).unwrap();
+        crate::set_paths_in_file(
+            &f.toml,
+            &[("repo.fixture", &table.to_string())],
+            crate::writers::Writer::Program,
+        )
+        .unwrap();
         let policy = "[[check]]\nname = \"lint\"\nargv = [\"x\"]\nimage = \"i\"\n";
         crate::repo_policy::set("fixture", "home", policy, &both(&f)).unwrap();
         let _env = testkit::env(&[("SPIRA_TOML", Some(f.toml.to_str().unwrap()))]);
@@ -1487,7 +1502,12 @@ mod tests {
     fn registered(f: &Fx) -> Targets {
         std::fs::write(&f.map, "# rows\n").unwrap();
         let table = serde_json::json!({"path": fx_checkout(f), "mode": "queue.local", "base": "local/main", "format": "fmt", "lanes": ["plan"]});
-        crate::set_paths_in_file(&f.toml, &[("repo.fixture", &table.to_string())]).unwrap();
+        crate::set_paths_in_file(
+            &f.toml,
+            &[("repo.fixture", &table.to_string())],
+            crate::writers::Writer::Program,
+        )
+        .unwrap();
         both(f)
     }
 
@@ -1742,6 +1762,7 @@ mod tests {
         crate::set_paths_in_file(
             &f.toml,
             &[("repo.other", r#"{"path":"/srv/o","mode":"push"}"#)],
+            crate::writers::Writer::Program,
         )
         .unwrap();
         rm("fixture", &t).unwrap();
@@ -2111,7 +2132,12 @@ mod tests {
             crate::repo_existing_issues(&crate::load(&f.toml).unwrap(), "fixture"),
             Ok(None)
         );
-        crate::set_paths_in_file(&f.toml, &[("repo.fixture.existing_issues", "file")]).unwrap();
+        crate::set_paths_in_file(
+            &f.toml,
+            &[("repo.fixture.existing_issues", "file")],
+            crate::writers::Writer::Program,
+        )
+        .unwrap();
         let text = std::fs::read_to_string(&f.toml)
             .unwrap()
             .replace("\"file\"", "\"later\"");
@@ -2133,7 +2159,12 @@ mod tests {
             repos::existing_issues_of(env, f._d.path(), name)
         };
         assert_eq!(read(&f.toml, "fixture"), Ok(None));
-        crate::set_paths_in_file(&f.toml, &[("repo.fixture.existing_issues", "from-now")]).unwrap();
+        crate::set_paths_in_file(
+            &f.toml,
+            &[("repo.fixture.existing_issues", "from-now")],
+            crate::writers::Writer::Program,
+        )
+        .unwrap();
         assert_eq!(
             read(&f.toml, "fixture"),
             Ok(Some(crate::ExistingIssues::FromNow))
@@ -2468,7 +2499,12 @@ mod tests {
     }
 
     fn publish_detail(f: &Fx, repo: &Path, remote: &str) -> Result<String, String> {
-        crate::set_paths_in_file(&f.toml, &[("publish.fixture.remote", remote)]).unwrap();
+        crate::set_paths_in_file(
+            &f.toml,
+            &[("publish.fixture.remote", remote)],
+            crate::writers::Writer::Program,
+        )
+        .unwrap();
         std::fs::write(
             &f.map,
             format!(
@@ -2539,6 +2575,7 @@ mod tests {
                 ("publish.fixture.remote", "origin"),
                 ("publish.other.remote", "none"),
             ],
+            crate::writers::Writer::Program,
         )
         .unwrap();
         rm("fixture", &t).unwrap();

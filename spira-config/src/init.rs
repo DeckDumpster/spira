@@ -545,7 +545,37 @@ pub fn ensure(
         .map_err(|e| format!("{}: {e}", out.display()))?;
     f.write_all(text.as_bytes())
         .map_err(|e| format!("{}: {e}", out.display()))?;
+    record_answers(&answers, out, &text)?;
     Ok(Outcome::Written(out.to_path_buf()))
+}
+
+/// Records as install's each key the file took from an answer. A key filled at its default, or
+/// computed here, was written by nobody.
+fn record_answers(
+    answers: &BTreeMap<String, String>,
+    out: &Path,
+    text: &str,
+) -> Result<(), String> {
+    let home_repo = answers.get("home_repo").map_or("", String::as_str);
+    let has_row = answered(answers, "home_repo_path").is_some();
+    let paths: Vec<String> = answers
+        .keys()
+        .filter_map(|k| {
+            let row_field = match k.as_str() {
+                "home_repo_path" => "path",
+                "home_repo_land" => "mode",
+                "home_repo_base" => "base",
+                _ => return Some(format!("spira.{k}")),
+            };
+            (has_row && answered(answers, k).is_some())
+                .then(|| format!("repo.{home_repo}.{row_field}"))
+        })
+        .collect();
+    let wrote: Vec<_> = paths
+        .iter()
+        .map(|p| (p.as_str(), crate::writers::Writer::Install))
+        .collect();
+    crate::writers::record(out, text, &wrote)
 }
 
 /// [`ensure`] for a CLI: answers from `answers_file` (if any) overlaid by `flags`, a prompt on
@@ -893,6 +923,7 @@ mod tests {
         crate::set_paths_in_file(
             &out,
             &[("repo.other", r#"{"path":"srv/other","mode":"push"}"#)],
+            crate::writers::Writer::Program,
         )
         .unwrap();
         assert_eq!(crate::repos::names(&written()), ["other", "scratch"]);
@@ -965,6 +996,28 @@ mod tests {
             first,
             "configuring again must not rewrite the file"
         );
+    }
+
+    #[test_id(trh1zaa)]
+    #[test]
+    fn a_fresh_config_records_the_answered_keys_as_installs_and_no_default() {
+        let d = testkit::TempDir::new("spira-config-init-writers");
+        let out = d.path().join("spira.toml");
+        let mut a = full();
+        a.insert("home_repo_path".into(), "b/scratch".into());
+        ensure(&out, a, None, &reg()).unwrap();
+        let by = |path: &str| crate::writers::writer_of(std::slice::from_ref(&out), path).unwrap();
+        for answered in ["spira.instance", "spira.db", "repo.scratch.path"] {
+            assert_eq!(
+                by(answered),
+                Some(crate::writers::Writer::Install),
+                "{answered}"
+            );
+        }
+        assert!(crate::load(&out).unwrap().repo["scratch"].base.is_some());
+        for filled in ["repo.scratch.base", "spira.repo_map", "spira.release"] {
+            assert_eq!(by(filled), None, "{filled}");
+        }
     }
 
     /// The answers a fresh install needs on podman: docker adds `docker_host`.

@@ -31,8 +31,9 @@ A `file` argument of `-` means standard input. Verbs that write refuse a path co
 | `export --sh [file]` | Prints the `[spira]` section as shell assignments; secret-shaped keys are left out. |
 | `resolve --sh\|--sh-all [--conf-d DIR] [file]` | Resolves every registered key and prints shell assignments. Needs `SPIRA_HOME` and `SPIRA_REPO`. |
 | `env-bootstrap --sh` | Print the extra directories appended to the launcher `PATH`. |
-| `set [--release DIR] <path> <value> <file>` | Sets one key, preserving comments. `--release` types the value against that release's registry. |
-| `unset [--release DIR] <path> <file>` | Removes one key. |
+| `set [--release DIR] [--by CLASS] <path> <value> <file>` | Sets one key, preserving comments, and records `CLASS` (`operator`, the default; `install`; `program`) as its writer. `--release` types the value against that release's registry. |
+| `unset [--release DIR] [--by CLASS] <path> <file>` | Removes one key and its writer record. |
+| `writer <path>\|--all [file]` | Who last wrote a key: `operator`, `install`, `program`, or `none`. The record is `<layer>.writers`, beside each layer. |
 | `schema` | Prints a JSON Schema of the document. |
 | `rune names\|get\|roster\|task\|reactive\|partitions\|taking\|for-labels\|model` | Questions about personas (`[persona.*]`) and their runes. |
 | `unit <base> [service\|timer]` | Prints the installed unit name systemd actually has loaded, or `?`. |

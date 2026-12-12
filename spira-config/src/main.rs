@@ -26,8 +26,15 @@
 //!                                       reads PATH, HOME, SPIRA_PATH from this
 //!                                       process's own environment, same as `resolve` reads
 //!                                       SPIRA_HOME/SPIRA_REPO from its own
-//!   spira-config set <path> <v> <file>  write one value into <file> in place
-//!   spira-config unset <path> <file>    remove one value from <file> in place
+//!   spira-config set [--by C] <path> <v> <file>
+//!                                       write one value into <file> in place, recording C
+//!                                       (operator, the default; install; program) as its
+//!                                       writer
+//!   spira-config unset [--by C] <path> <file>
+//!                                       remove one value, and its record, from <file>
+//!   spira-config writer <path>|--all [file]
+//!                                       who last wrote a key: operator, install, program,
+//!                                       or none
 //!   spira-config schema                 the JSON Schema spira.toml is validated against
 //!   spira-config rune ...              the runes registry (wave 4.22, sp-r5zd2) — names,
 //!                                       get, roster, task, lane, partitions, for-labels, model
@@ -74,6 +81,7 @@ use spira_config::resolve::{
     resolve, undeclared_refusals, ResolveError, ResolveInput, EXPORT_KEYS,
 };
 use spira_config::runes;
+use spira_config::writers::{self, Writer};
 use spira_config::{
     atomic_write_commit, atomic_write_start, backup_existing, export_sh, get_path, json_schema,
     load, lock_config, set_path, unset_path, validate, validate_strict, ConfigLock, LocateOutcome,
@@ -1308,6 +1316,7 @@ fn write_doc(
     text: &str,
     verb: &str,
     reg: Option<&ConfRegistry>,
+    wrote: &[(&str, Writer)],
 ) -> ExitCode {
     let out = text.to_string();
     let path = Path::new(file);
@@ -1322,6 +1331,11 @@ fn write_doc(
         eprintln!(
             "spira-config {verb}: {file}: refusing to write a document that fails to validate: {e}"
         );
+        return ExitCode::FAILURE;
+    }
+    // An unreadable record refuses before the file changes.
+    if let Err(e) = writers::read(path) {
+        eprintln!("spira-config {verb}: {e}");
         return ExitCode::FAILURE;
     }
     let old = fs::read_to_string(path).unwrap_or_default();
@@ -1343,6 +1357,10 @@ fn write_doc(
                 m.commit_or_restore(path, &old).map(|()| true)
             })
         });
+    let written = written.and_then(|mirrored| {
+        writers::record(path, &out, wrote)?;
+        Ok(mirrored)
+    });
     // Released before the scheduler is told: it may write this file while we wait on it.
     drop(lock);
     match written {
@@ -1379,19 +1397,80 @@ fn staged_registry(dir: &str) -> Result<ConfRegistry, String> {
     ConfRegistry::load(&home)
 }
 
-/// Splits a leading `--release <dir>` off a `set`/`unset` argument list.
-fn split_release(args: &[String]) -> Result<(Option<ConfRegistry>, &[String]), String> {
-    match args {
-        [flag, dir, rest @ ..] if flag == "--release" => Ok((Some(staged_registry(dir)?), rest)),
-        [flag] if flag == "--release" => Err("--release needs a release directory".to_string()),
-        _ => Ok((None, args)),
+/// The leading flags of a `set`/`unset` argument list.
+struct WriteFlags {
+    release: Option<ConfRegistry>,
+    /// `set` is the operator's own command, so a write that names no class is theirs.
+    by: Writer,
+}
+
+fn split_flags(args: &[String]) -> Result<(WriteFlags, &[String]), String> {
+    let mut flags = WriteFlags {
+        release: None,
+        by: Writer::Operator,
+    };
+    let mut rest = args;
+    loop {
+        rest = match rest {
+            [flag, dir, more @ ..] if flag == "--release" => {
+                flags.release = Some(staged_registry(dir)?);
+                more
+            }
+            [flag, class, more @ ..] if flag == "--by" => {
+                flags.by = Writer::parse(class).map_err(|e| format!("--by: {e}"))?;
+                more
+            }
+            [flag] if flag == "--release" => {
+                return Err("--release needs a release directory".to_string())
+            }
+            [flag] if flag == "--by" => return Err("--by needs a class".to_string()),
+            _ => return Ok((flags, rest)),
+        };
     }
 }
 
-/// `set [--release <dir>] <dotted.path> <value> <file>` — write one path's value into `file`
+/// `writer <dotted.path> [file]` and `writer --all [file]`.
+fn cmd_writer(what: &str, file: Option<&str>) -> ExitCode {
+    let spec = match locate(file.map(PathBuf::from)) {
+        LocateOutcome::Found(p) => p,
+        none => {
+            eprintln!("spira-config writer: {}", describe_locate_failure(&none));
+            return ExitCode::FAILURE;
+        }
+    };
+    let layers: Vec<PathBuf> = spec
+        .to_string_lossy()
+        .split(':')
+        .filter(|p| !p.is_empty())
+        .map(PathBuf::from)
+        .collect();
+    let answer = if what == "--all" {
+        writers::in_force(&layers).map(|all| {
+            all.iter()
+                .map(|(key, by)| format!("{key} {}\n", by.as_str()))
+                .collect::<String>()
+        })
+    } else {
+        writers::writer_of(&layers, what)
+            .map(|by| format!("{}\n", by.map_or("none", Writer::as_str)))
+    };
+    match answer {
+        Ok(out) => {
+            print!("{out}");
+            ExitCode::SUCCESS
+        }
+        Err(e) => {
+            eprintln!("spira-config writer: {e}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+/// `set [--release <dir>] [--by <class>] <dotted.path> <value> <file>` — write one path's value into `file`
 /// in place. `--release` types the write against that release's registry instead of the one in
 /// force, so a staged release's new keys can be written before it is active.
-fn cmd_set(reg: Option<&ConfRegistry>, path: &str, value: &str, file: &str) -> ExitCode {
+fn cmd_set(flags: &WriteFlags, path: &str, value: &str, file: &str) -> ExitCode {
+    let reg = flags.release.as_ref();
     let lock = match lock_for_write(file, "set") {
         Ok(l) => l,
         Err(code) => return code,
@@ -1415,7 +1494,7 @@ fn cmd_set(reg: Option<&ConfRegistry>, path: &str, value: &str, file: &str) -> E
         }
     };
     match edit_text(&text, &doc, &new_doc) {
-        Ok(out) => write_doc(lock, file, &out, "set", reg),
+        Ok(out) => write_doc(lock, file, &out, "set", reg, &[(path, flags.by)]),
         Err(e) => {
             eprintln!("spira-config set: {file}: {e}");
             ExitCode::FAILURE
@@ -1423,9 +1502,10 @@ fn cmd_set(reg: Option<&ConfRegistry>, path: &str, value: &str, file: &str) -> E
     }
 }
 
-/// `unset [--release <dir>] <dotted.path> <file>` — remove one path's value from `file` in
+/// `unset [--release <dir>] [--by <class>] <dotted.path> <file>` — remove one path's value from `file` in
 /// place, so the key stops appearing rather than being left behind as an empty string.
-fn cmd_unset(reg: Option<&ConfRegistry>, path: &str, file: &str) -> ExitCode {
+fn cmd_unset(flags: &WriteFlags, path: &str, file: &str) -> ExitCode {
+    let reg = flags.release.as_ref();
     let lock = match lock_for_write(file, "unset") {
         Ok(l) => l,
         Err(code) => return code,
@@ -1454,7 +1534,7 @@ fn cmd_unset(reg: Option<&ConfRegistry>, path: &str, file: &str) -> ExitCode {
         edit_text(&text, &doc, &new_doc)
     };
     match edited {
-        Ok(out) => write_doc(lock, file, &out, "unset", reg),
+        Ok(out) => write_doc(lock, file, &out, "unset", reg, &[]),
         Err(e) => {
             eprintln!("spira-config unset: {file}: {e}");
             ExitCode::FAILURE
@@ -1798,14 +1878,14 @@ fn dispatch(args: &[String]) -> ExitCode {
         }
         Some("repo") => cmd_repo(&args[1..]),
         Some("retire") => cmd_retire(&args[1..]),
-        Some("set") => match split_release(&args[1..]) {
-            Ok((reg, [path, value, file])) => tell_scheduler(
-                cmd_set(reg.as_ref(), path, value, file),
-                reg.is_none(),
+        Some("set") => match split_flags(&args[1..]) {
+            Ok((flags, [path, value, file])) => tell_scheduler(
+                cmd_set(&flags, path, value, file),
+                flags.release.is_none(),
                 path,
             ),
             Ok(_) => {
-                eprintln!("usage: spira-config set [--release <dir>] <dotted.path> <value> <file>");
+                eprintln!("usage: spira-config set [--release <dir>] [--by operator|install|program] <dotted.path> <value> <file>");
                 ExitCode::FAILURE
             }
             Err(e) => {
@@ -1813,16 +1893,24 @@ fn dispatch(args: &[String]) -> ExitCode {
                 ExitCode::FAILURE
             }
         },
-        Some("unset") => match split_release(&args[1..]) {
-            Ok((reg, [path, file])) => {
-                tell_scheduler(cmd_unset(reg.as_ref(), path, file), reg.is_none(), path)
+        Some("unset") => match split_flags(&args[1..]) {
+            Ok((flags, [path, file])) => {
+                tell_scheduler(cmd_unset(&flags, path, file), flags.release.is_none(), path)
             }
             Ok(_) => {
-                eprintln!("usage: spira-config unset [--release <dir>] <dotted.path> <file>");
+                eprintln!("usage: spira-config unset [--release <dir>] [--by operator|install|program] <dotted.path> <file>");
                 ExitCode::FAILURE
             }
             Err(e) => {
                 eprintln!("spira-config unset: {e}");
+                ExitCode::FAILURE
+            }
+        },
+        Some("writer") => match &args[1..] {
+            [what] => cmd_writer(what, None),
+            [what, file] => cmd_writer(what, Some(file)),
+            _ => {
+                eprintln!("usage: spira-config writer <dotted.path>|--all [file]");
                 ExitCode::FAILURE
             }
         },

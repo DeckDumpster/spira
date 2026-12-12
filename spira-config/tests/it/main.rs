@@ -5,3 +5,4 @@ mod admit_cli;
 mod fresh_clone;
 mod set_release;
 mod stall_capture;
+mod writer;

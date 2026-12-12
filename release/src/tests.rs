@@ -9289,6 +9289,77 @@ fn a_key_set_while_an_activation_runs_survives_its_rollback_which_removes_only_t
     assert!(t["spira"].get("runtime_intake_gh_secs").is_none());
 }
 
+fn record_writers(layer: &Path, keys: &[(&str, spira_config::writers::Writer)]) {
+    let text = fs::read_to_string(layer).unwrap();
+    spira_config::writers::record(layer, &text, keys).unwrap();
+}
+
+#[test_id(t0ruvb1)]
+#[test]
+fn a_renamed_key_takes_its_old_keys_writer_and_a_dropped_key_loses_its_own() {
+    use spira_config::writers::{read, Writer};
+    let (w, txn, path) = prepared_layer(OPERATOR_LAYER, ADDS_A_KEY);
+    drop(txn);
+    record_writers(
+        &path,
+        &[
+            ("spira.max_dwarves", Writer::Operator),
+            ("spira.round_vm_disk_need_gib", Writer::Install),
+        ],
+    );
+    let delta = config_delta::Delta::parse(
+        "removed = [\"spira.round_vm_disk_need_gib\"]\n[renamed]\n\"spira.max_dwarves\" = \"spira.other_secs\"\n",
+    )
+    .unwrap();
+    let rel = w.cfg.releases.join("new");
+    let txn = config_delta::prepare(&w.cfg, &rel, &delta, false).unwrap();
+
+    txn.apply_pre().unwrap();
+    txn.apply_post().unwrap();
+
+    let after = read(&path).unwrap();
+    assert_eq!(
+        after.into_iter().collect::<Vec<_>>(),
+        vec![("spira.other_secs".to_string(), Writer::Operator)]
+    );
+
+    let mut back = config_delta::prepare(&w.cfg, &rel, &txn.undo, false).unwrap();
+    back.carry(txn.undo_writers.clone());
+    back.apply_pre().unwrap();
+    back.apply_post().unwrap();
+    let restored = read(&path).unwrap();
+    assert_eq!(restored.get("spira.max_dwarves"), Some(&Writer::Operator));
+    assert_eq!(
+        restored.get("spira.round_vm_disk_need_gib"),
+        Some(&Writer::Install)
+    );
+    assert_eq!(restored.get("spira.other_secs"), None);
+}
+
+#[test_id(tqx3e06)]
+#[test]
+fn an_activation_that_fails_after_dropping_a_key_puts_its_writer_back() {
+    use spira_config::writers::{read, Writer};
+    let (w, txn, path) = prepared_layer(OPERATOR_LAYER, ADDS_A_KEY);
+    drop(txn);
+    record_writers(&path, &[("spira.max_dwarves", Writer::Operator)]);
+    let delta = config_delta::Delta::parse("removed = [\"spira.max_dwarves\"]\n").unwrap();
+    let txn = config_delta::prepare(&w.cfg, &w.cfg.releases.join("new"), &delta, false).unwrap();
+    txn.apply_pre().unwrap();
+    txn.apply_post().unwrap();
+    assert!(
+        read(&path).unwrap().is_empty(),
+        "control: dropped with its key"
+    );
+
+    assert!(txn.restore().is_empty());
+
+    assert_eq!(
+        read(&path).unwrap().get("spira.max_dwarves"),
+        Some(&Writer::Operator)
+    );
+}
+
 #[test_id(t8eludf)]
 #[test]
 fn a_layer_nobody_touched_during_the_activation_ends_as_the_whole_layer_write_left_it() {

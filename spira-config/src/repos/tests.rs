@@ -272,7 +272,12 @@ fn a_write_that_leaves_the_repo_tables_alone_leaves_the_map_alone() {
     let (t, map) = map_holding(held);
     let toml = declaring(t.path(), &map, TWO_REPOS);
     let stamp = std::fs::metadata(&map).unwrap().modified().unwrap();
-    crate::set_paths_in_file(&toml, &[("publish.alpha.remote", "origin")]).unwrap();
+    crate::set_paths_in_file(
+        &toml,
+        &[("publish.alpha.remote", "origin")],
+        crate::writers::Writer::Program,
+    )
+    .unwrap();
     assert_eq!(std::fs::read_to_string(&map).unwrap(), held);
     assert_eq!(std::fs::metadata(&map).unwrap().modified().unwrap(), stamp);
 }
@@ -283,7 +288,12 @@ fn a_refused_mirror_refuses_the_config_write_too() {
     let (t, map) = map_holding("stray | /srv/stray | push\n");
     let toml = declaring(t.path(), &map, TWO_REPOS);
     let before = std::fs::read_to_string(&toml).unwrap();
-    let why = crate::set_paths_in_file(&toml, &[("repo.alpha.base", "main")]).unwrap_err();
+    let why = crate::set_paths_in_file(
+        &toml,
+        &[("repo.alpha.base", "main")],
+        crate::writers::Writer::Program,
+    )
+    .unwrap_err();
     assert!(why.contains("stray"), "{why}");
     assert_eq!(std::fs::read_to_string(&toml).unwrap(), before);
 }
@@ -441,7 +451,12 @@ fn a_write_to_one_layer_of_the_config_in_force_mirrors_every_layers_tables() {
         .display()
         .to_string();
     let _env = testkit::env(&[("SPIRA_TOML", Some(&spec)), ("SPIRA_HOME", Some(&home))]);
-    crate::set_paths_in_file(&over, &[("repo.alpha.base", "origin/main")]).unwrap();
+    crate::set_paths_in_file(
+        &over,
+        &[("repo.alpha.base", "origin/main")],
+        crate::writers::Writer::Program,
+    )
+    .unwrap();
     let rows = parse(&std::fs::read_to_string(&map).unwrap());
     assert_eq!(names(&rows), vec!["alpha".to_string(), "spira".to_string()]);
     assert_eq!(field(&rows, "alpha", Column::Base), "origin/main");
@@ -511,7 +526,12 @@ fn a_copy_of_the_config_in_force_never_replaces_the_live_map() {
         ("SPIRA_TOML", Some(live.to_str().unwrap())),
         ("SPIRA_HOME", Some(&home)),
     ]);
-    crate::set_paths_in_file(&copy, &[("repo.spira.base", "main")]).unwrap();
+    crate::set_paths_in_file(
+        &copy,
+        &[("repo.spira.base", "main")],
+        crate::writers::Writer::Program,
+    )
+    .unwrap();
     assert_eq!(
         std::fs::read_to_string(&map).unwrap(),
         "spira | srv/live | push\n"

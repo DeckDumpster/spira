@@ -24,7 +24,7 @@ pub fn seed_prod_instance(toml: &Path, instance: &str) -> Option<String> {
         return None;
     }
     let ok = spira_config::bounded::bounded("spira-config")
-        .args(["set", "spira.instance", instance])
+        .args(["set", "--by", "install", "spira.instance", instance])
         .arg(toml)
         .status()
         .map(|s| s.success())

@@ -139,6 +139,7 @@ pub mod unit;
 pub mod unit_tier;
 pub mod upkeep;
 pub mod vtime;
+pub mod writers;
 
 pub use locate::LocateOutcome;
 
@@ -2168,13 +2169,18 @@ pub fn is_retired_path(path: &str) -> bool {
 /// it with [`write_atomic`] — all or nothing. For a Rust caller that must change two keys
 /// together (queue's land-mode transition writes `mode` and `base` as one fact), so the
 /// document is never observed with one written and not the other.
-pub fn set_paths_in_file(file: &std::path::Path, pairs: &[(&str, &str)]) -> Result<(), String> {
-    edit_paths_in_file(file, pairs, &[])
+pub fn set_paths_in_file(
+    file: &std::path::Path,
+    pairs: &[(&str, &str)],
+    by: writers::Writer,
+) -> Result<(), String> {
+    edit_paths_in_file(file, pairs, &[], by)
 }
 
 /// [`set_paths_in_file`]'s sibling for clearing: each dotted path's value is removed, siblings kept.
 pub fn unset_paths_in_file(file: &std::path::Path, paths: &[&str]) -> Result<(), String> {
-    edit_paths_in_file(file, &[], paths)
+    // Nothing is set, so no record takes this class.
+    edit_paths_in_file(file, &[], paths, writers::Writer::Program)
 }
 
 /// Sets and clears in one write.
@@ -2182,6 +2188,7 @@ pub(crate) fn edit_paths_in_file(
     file: &std::path::Path,
     sets: &[(&str, &str)],
     unsets: &[&str],
+    by: writers::Writer,
 ) -> Result<(), String> {
     let lock = lock_config(file).map_err(|e| format!("{}: {e}", file.display()))?;
     let text = std::fs::read_to_string(file).map_err(|e| format!("{}: {e}", file.display()))?;
@@ -2198,7 +2205,11 @@ pub(crate) fn edit_paths_in_file(
         doc = unset_path(&doc, path)?;
     }
     let out = edit_text(&text, &before, &doc).map_err(|e| format!("{}: {e}", file.display()))?;
-    commit_edit(&lock, file, &text, &out)
+    // An unreadable record refuses before the layer changes.
+    writers::read(file)?;
+    commit_edit(&lock, file, &text, &out)?;
+    let wrote: Vec<_> = sets.iter().map(|(path, _)| (*path, by)).collect();
+    writers::record(file, &out, &wrote)
 }
 
 /// The last step of every library write: validate, stage the repo-map mirror (whose refusal

@@ -9,6 +9,7 @@
 use crate::config::Config;
 use crate::fsutil;
 use spira_config::bounded::Counted as _;
+use spira_config::writers::{self, Records};
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -286,6 +287,54 @@ pub fn save_retired(state: &Path, keys: &[String]) -> Result<(), String> {
 
 pub fn clear_undo(state: &Path, sha: &str) {
     let _ = fs::remove_file(undo_path(state, sha));
+    let _ = fs::remove_file(undo_writers_path(state, sha));
+}
+
+/// Kept beside the undo record, not in it: an older release reads every table there as keys.
+fn undo_writers_path(state: &Path, sha: &str) -> PathBuf {
+    state.join(UNDO_DIR).join(format!("{sha}.writers"))
+}
+
+/// Who had written the keys a rollback off `sha` puts back.
+pub fn save_undo_writers(state: &Path, sha: &str, records: &Records) -> Result<(), String> {
+    let p = undo_writers_path(state, sha);
+    if records.is_empty() {
+        let _ = fs::remove_file(&p);
+        return Ok(());
+    }
+    fs::create_dir_all(state.join(UNDO_DIR))
+        .map_err(|e| format!("cannot create {}: {e}", state.join(UNDO_DIR).display()))?;
+    let json = serde_json::to_string(records).map_err(|e| e.to_string())?;
+    fsutil::write_atomic(&p, &json)
+}
+
+pub fn load_undo_writers(state: &Path, sha: &str) -> Result<Records, String> {
+    let p = undo_writers_path(state, sha);
+    match fs::read_to_string(&p) {
+        Ok(t) => serde_json::from_str(&t).map_err(|e| format!("{}: {e}", p.display())),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Records::new()),
+        Err(e) => Err(format!("cannot read {}: {e}", p.display())),
+    }
+}
+
+fn under(key: &str, path: &str) -> bool {
+    key.strip_prefix(path)
+        .is_some_and(|rest| rest.is_empty() || rest.starts_with('.'))
+}
+
+/// The records a rename in `delta` moves to its new key: a `spira` key's only where the new
+/// key is not already set, since a set one keeps its own value.
+fn renamed_records(delta: &Delta, original: &[Table], in_force: &Records) -> Records {
+    let mut moved = Records::new();
+    for (from, to) in &delta.renamed {
+        if is_spira_key(from) && original.iter().any(|t| get(t, to).is_some()) {
+            continue;
+        }
+        for (key, by) in in_force.iter().filter(|(k, _)| under(k, from)) {
+            moved.insert(format!("{to}{}", &key[from.len()..]), *by);
+        }
+    }
+    moved
 }
 
 fn get<'a>(t: &'a Table, path: &str) -> Option<&'a Value> {
@@ -336,6 +385,12 @@ pub struct Txn {
     post: Vec<Table>,
     /// What puts the config back for a rollback: the keys this added, the values this dropped.
     pub undo: Delta,
+    /// Who had written the values `undo` puts back.
+    pub undo_writers: Records,
+    /// Each layer's writer record as the activation found it.
+    records: Vec<Records>,
+    /// Records for the keys this writes that another key, or an earlier activation, held.
+    carried: Records,
     /// Key paths (and the tables under them) the delta sets outright: a concurrent change to one does not stop the write.
     forced: Vec<String>,
     /// The dropped keys this activation leaves in the config until the next one.
@@ -864,6 +919,16 @@ pub fn prepare(cfg: &Config, rel: &Path, delta: &Delta, defer: bool) -> Result<T
     if defer {
         refuse_empty_required(&post, rel)?;
     }
+    let records = files
+        .iter()
+        .map(|f| writers::read(f))
+        .collect::<Result<Vec<_>, _>>()?;
+    let in_force = writers::in_force(&files)?;
+    let carried = renamed_records(delta, &original, &in_force);
+    let undo_writers = in_force
+        .into_iter()
+        .filter(|(k, _)| undo.added.keys().any(|dropped| under(k, dropped)))
+        .collect();
     let delta = &expanded;
     let mut deferred: Vec<String> = if defer {
         delta
@@ -887,6 +952,9 @@ pub fn prepare(cfg: &Config, rel: &Path, delta: &Delta, defer: bool) -> Result<T
         pre,
         post,
         undo,
+        undo_writers,
+        records,
+        carried,
         forced: forced_paths(delta),
         deferred,
     };
@@ -1094,9 +1162,19 @@ impl Txn {
         )
     }
 
-    fn write_layer(&self, i: usize, text: &str) -> Result<(), String> {
+    /// Puts back the records of the keys a rollback restores.
+    pub fn carry(&mut self, records: Records) {
+        for (k, by) in records {
+            self.carried.entry(k).or_insert(by);
+        }
+    }
+
+    /// Writes layer `i`, then drops the records of the keys it removed and gives `records` to
+    /// the keys it created.
+    fn write_layer(&self, i: usize, text: &str, records: &Records) -> Result<(), String> {
         spira_config::write_atomic(&self.files[i], text)
-            .map_err(|e| format!("cannot write {}: {e}", self.files[i].display()))
+            .map_err(|e| format!("cannot write {}: {e}", self.files[i].display()))?;
+        writers::follow(&self.files[i], records)
     }
 
     /// The layer as it stands; `None` when the file is absent. A layer that cannot be read or
@@ -1128,7 +1206,7 @@ impl Txn {
             _ => target.clone(),
         };
         let text = toml::to_string_pretty(&Value::Table(to)).map_err(|e| e.to_string())?;
-        self.write_layer(i, &text)
+        self.write_layer(i, &text, &self.carried)
     }
 
     fn write_changed(&self, from: &[Table], to: &[Table]) -> Result<(), String> {
@@ -1179,9 +1257,9 @@ impl Txn {
                     let m = merge(&self.post[i], &self.original[i], &current, &[])?;
                     let text =
                         toml::to_string_pretty(&Value::Table(m)).map_err(|e| e.to_string())?;
-                    self.write_layer(i, &text)
+                    self.write_layer(i, &text, &self.records[i])
                 }
-                _ => self.write_layer(i, &self.original_text[i]),
+                _ => self.write_layer(i, &self.original_text[i], &self.records[i]),
             });
             if let Err(e) = result {
                 errs.push(e);
@@ -1212,6 +1290,9 @@ mod retire_tests {
             pre: vec!["new = 1".parse().unwrap()],
             post: vec!["new = 1".parse().unwrap()],
             undo: Delta::default(),
+            undo_writers: Records::new(),
+            records: vec![Records::new()],
+            carried: Records::new(),
             forced: Vec::new(),
             deferred: Vec::new(),
         };
