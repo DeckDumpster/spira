@@ -1,6 +1,6 @@
-//! The broker's side of the source-check persona: `work source-verdict show` prints what a pass
-//! judges, and `work source-verdict match|gaps <n>` records one verdict with its ledger on the
-//! request. The session files nothing and edits nothing; the request's own body is text under review.
+//! The broker's side of the source check: `work source-verdict show` prints what a pass judges,
+//! and `work source-verdict match|gaps <n>` records one verdict with its ledger on the request.
+//! `work source-verdict show <request>` reads the recorded verdicts back, for anyone.
 
 use ::bead::source_check::{self as sc, Call, Judged, Pass, Record};
 use ::bead::steward::redraft_of;
@@ -235,8 +235,49 @@ pub fn show(bound: &str, world: &dyn World) -> Result<String, (i32, String)> {
     Ok(out)
 }
 
+/// `work source-verdict show <request>`: every verdict recorded on it. Reads only.
+pub fn recorded_on(request: &str, world: &dyn World) -> Result<String, (i32, String)> {
+    let row = cannot(&format!("reading {request}"), world.row(request))?;
+    let records = row
+        .metadata
+        .iter()
+        .filter(|(key, _)| key.starts_with(sc::VERDICT_PREFIX))
+        .map(|(key, value)| {
+            let decoded = value.as_str().and_then(Record::decode);
+            cannot(
+                &format!("reading {request}"),
+                decoded.ok_or_else(|| format!("{key} holds no readable verdict")),
+            )
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    if records.is_empty() {
+        return Ok(format!(
+            "no verdict is recorded on {request}: the source check has judged none of its drafts"
+        ));
+    }
+    let mut out = format!(
+        "# Source-check verdicts on {request}: {} recorded\n\nA row opening FAIL counts toward a gaps verdict.\n",
+        records.len()
+    );
+    for record in records {
+        out.push_str(&format!(
+            "\n## Verdict: {}\n\nJudged:\n",
+            record.call.text()
+        ));
+        for j in &record.judged {
+            out.push_str(&format!("- {} (digest {})\n", j.title, j.digest));
+        }
+        out.push_str("\nLedger:\n");
+        for row in ledger::printed(&record.ledger) {
+            out.push_str(&row);
+            out.push('\n');
+        }
+    }
+    Ok(out)
+}
+
 fn parse_call(args: &[String]) -> Result<Call, (i32, String)> {
-    const USAGE: &str = "work source-verdict show | work source-verdict match | work source-verdict gaps <n> (the ledger on stdin)";
+    const USAGE: &str = "work source-verdict show [<request>] | work source-verdict match | work source-verdict gaps <n> (the ledger on stdin)";
     match args {
         [m] | [m, _] if m == "match" && args.get(1).is_none_or(|d| d == "-") => Ok(Call::Match),
         [g, n] | [g, n, _] if g == "gaps" && args.get(2).is_none_or(|d| d == "-") => n
@@ -247,7 +288,7 @@ fn parse_call(args: &[String]) -> Result<Call, (i32, String)> {
     }
 }
 
-/// `work source-verdict`: `show`, or one verdict with its ledger on stdin.
+/// `work source-verdict`: `show [<request>]`, or one verdict with its ledger on stdin.
 pub fn verdict(
     bound: &str,
     args: &[String],
@@ -256,6 +297,9 @@ pub fn verdict(
 ) -> Result<String, (i32, String)> {
     if args == ["show"] {
         return show(bound, world);
+    }
+    if let Some(request) = sc::ledger_read(args) {
+        return recorded_on(request, world);
     }
     let call = parse_call(args)?;
     let pass = pass_of(bound, world)?;

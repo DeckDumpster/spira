@@ -8,4 +8,4 @@
 
 **Library:** `deciders` (the decision and the messages to the program); `worker-git` (the queue, tip and verdict work); `worker-host` (`unit.start`)
 
-**On failure:** Each slot is single-flight. A job already claimed is refused. A slot whose leg was lost is recovered by `gate.worker.recover`. A failed or timed-out request makes the task look again 30 s later.
+**On failure:** Each slot is single-flight. A job already claimed is refused. A slot whose leg was lost is recovered by `gate.worker.recover`. A failed or timed-out request is looked at again at the next wake.

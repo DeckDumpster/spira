@@ -1,6 +1,6 @@
 #### `czar-outcome-check` (CORE)
 
-**Trigger:** Cadence of the sentinel pass it ran in (two minutes)
+**Trigger:** No period. A change under `lifecycle/`, `planning/` or `readiness/`; arms the instant a bead next turns overdue, and a settle
 
 **Reads:** The czar-trigger beads open or closed inside the lookback window and their lifecycle states from the store, and the `alarms.held` fact of `source-disk`
 

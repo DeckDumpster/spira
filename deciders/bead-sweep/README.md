@@ -14,5 +14,5 @@ An open bead with no lifecycle row, a row still OPEN, and a READY or REWORK row 
 were never written are sent to `bead-sweep.repair`, a batch at a time; its answer is observed again
 and judged with what it repaired, each repair reported once on `watch/bead-sweep/event`. Each
 item's SUSPECT lines are held on `watch/bead-sweep/<id>`, a scoped stop's on `all`, keeping the
-text they were first said with while their keys stand. It wakes a sweep period later, or sooner at
+text they were first said with while their keys stand. It wakes on a change to what it reads, and at
 the next threshold the world crosses by time alone.

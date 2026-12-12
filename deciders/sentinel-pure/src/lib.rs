@@ -224,12 +224,31 @@ pub fn plan_inprog(v: &View, plan: &[String]) -> usize {
 /// no-loop and epic beads out of scope. A claimable bead whose content could not be read leaves the
 /// count unknown.
 pub fn plan_ready(claimable: &str, plan: &[String], now_s: i64) -> Result<usize, String> {
+    Ok(claimable_in_plan(claimable, plan)?
+        .into_iter()
+        .filter(|(labelled, until)| *labelled && until.is_none_or(|until| until <= now_s))
+        .count())
+}
+
+/// When the next deferral of a claimable bead of `plan` ends, in epoch milliseconds.
+pub fn next_deferral_end_ms(claimable: &str, plan: &[String], now_s: i64) -> Option<u64> {
+    claimable_in_plan(claimable, plan)
+        .ok()?
+        .into_iter()
+        .filter(|(labelled, _)| *labelled)
+        .filter_map(|(_, until)| until.filter(|until| *until > now_s))
+        .min()
+        .and_then(|until| u64::try_from(until.saturating_mul(1000)).ok())
+}
+
+/// Whether each claimable bead carries every label of `plan`, and until when it is deferred.
+fn claimable_in_plan(claimable: &str, plan: &[String]) -> Result<Vec<(bool, Option<i64>)>, String> {
     let view: Value = serde_json::from_str(claimable.trim())
         .map_err(|e| format!("claimable: not JSON: {e}"))?;
     if let Some(why) = view.get("content_error").filter(|e| !e.is_null()) {
         return Err(format!("claimable: its content could not be read: {why}"));
     }
-    let mut ready = 0;
+    let mut beads = vec![];
     for bead in view["beads"].as_array().into_iter().flatten() {
         if bead["verdict"].as_str() != Some("claimable") {
             continue;
@@ -247,15 +266,10 @@ pub fn plan_ready(claimable: &str, plan: &[String], now_s: i64) -> Result<usize,
             .flatten()
             .filter_map(Value::as_str)
             .collect();
-        let deferred = content["defer_until"]
-            .as_str()
-            .and_then(rfc3339_secs)
-            .is_some_and(|until| until > now_s);
-        if !deferred && plan.iter().all(|l| labels.contains(l.as_str())) {
-            ready += 1;
-        }
+        let until = content["defer_until"].as_str().and_then(rfc3339_secs);
+        beads.push((plan.iter().all(|l| labels.contains(l.as_str())), until));
     }
-    Ok(ready)
+    Ok(beads)
 }
 
 /// `YYYY-MM-DDTHH:MM:SS[.f][Z|±hh:mm]` as epoch seconds.

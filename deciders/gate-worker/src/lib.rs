@@ -16,7 +16,7 @@ pub const RETURN: &str = "gate.worker.return";
 pub const WITHDRAW: &str = "gate.worker.withdraw";
 pub const UNIT_START: &str = "unit.start";
 
-/// The least time between two passes, and how long after a failed request it looks again.
+/// The least time between two passes.
 pub const CADENCE_MS: u64 = 30_000;
 pub const OBSERVE_DEADLINE_MS: u64 = 5_000;
 const UNIT_START_DEADLINE_MS: u64 = 10_000;
@@ -765,18 +765,11 @@ impl Decider for Decide {
             }
             Event::Heard { .. } => {}
             Event::Answered { asked, outcome } => {
-                let retry = matches!(
-                    outcome,
-                    Outcome::Failed(_) | Outcome::TimedOut { lost_at_restart: false }
-                );
-                if retry {
-                    wakes.push(now + CADENCE_MS);
-                }
                 match (asked.name.as_str(), outcome) {
                     (WITHDRAW, Outcome::Succeeded(_)) => {
                         next.owed.remove(&asked.input);
                     }
-                    (WITHDRAW, _) => wakes.push(now + CADENCE_MS),
+                    (WITHDRAW, _) => {}
                     (OBSERVE, Outcome::Succeeded(body)) => {
                         if let Ok(snap) = serde_json::from_str::<Snapshot>(body) {
                             let (n, acts) = pass(config, &carry, &snap, now);

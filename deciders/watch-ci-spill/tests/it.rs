@@ -93,7 +93,8 @@ fn a_wake_asks_the_workflows_and_a_violation_is_published_once_across_the_wakes_
     assert_eq!(lines.len(), 1, "{lines:?}");
     assert!(lines[0].contains("CI SPILL") && lines[0].contains("r1:.github/workflows/w.yml:6"), "{}", lines[0]);
     *said.lock().unwrap() = answer(vec![repo("s1", None)]);
-    rig.advance(3 * CADENCE_MS).unwrap();
+    rig.advance(CADENCE_MS).unwrap();
+    rig.tick(stream, boot().1).unwrap();
     assert_eq!(published(&rig).len(), 1);
     let asked = asked.lock().unwrap();
     assert_eq!(asked[0], "{}");
@@ -131,6 +132,7 @@ fn an_observe_that_failed_timed_out_or_was_lost_at_a_restart_publishes_nothing_a
     let mut failed = TaskRig::new(1, registered().1).unwrap().double(OBSERVE, |_| Err("git failed".into()));
     failed.tick(stream, tick.clone()).unwrap();
     failed.advance(CADENCE_MS).unwrap();
+    failed.tick(stream, tick.clone()).unwrap();
     let count = |r: &TaskRig, name: &str| r.requested().iter().filter(|q| q.name == name).count();
     assert_eq!((count(&failed, OBSERVE), count(&failed, PUBLISH)), (2, 0));
 

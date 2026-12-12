@@ -120,8 +120,13 @@ fn reclaim(row: &LcRow, ago: i64, now_s: i64) -> Vec<Effect> {
 impl Decider for Decide {
     type State = ();
     type Config = Config;
+    const UNITS: &'static [&'static str] = &["*"];
 
     fn min_gap_ms(_: &Config) -> u64 {
+        EVERY_MS
+    }
+
+    fn period_ms(_: &Config) -> u64 {
         EVERY_MS
     }
 
@@ -138,7 +143,8 @@ impl Decider for Decide {
 
     fn decide(&self, input: &Input<'_, (), Config>) -> Decision<()> {
         let config = input.config;
-        let mut next = input.now_ms + EVERY_MS;
+        let sample = input.now_ms + EVERY_MS;
+        let mut next = None;
         let mut effects = vec![];
         if let (Event::Woke, Ok(facts), false) = (input.event, input.facts, config.off) {
             let read = (|| {
@@ -166,13 +172,17 @@ impl Decider for Decide {
                         effects.extend(reclaim(row, ago, now_s));
                     }
                 }
-                next = next_due(&rows, input.now_ms, config.grace_secs).map_or(next, |d| d.min(next));
+                let due = next_due(&rows, input.now_ms, config.grace_secs);
+                let held = rows.iter().any(|r| r.state == "WORKING" && !waiting(r));
+                next = held.then(|| due.map_or(sample, |d| d.min(sample))).or(due);
+            } else {
+                next = Some(sample);
             }
         }
         Decision {
             effects,
             carry: (),
-            next_wake_ms: Some(next),
+            next_wake_ms: next,
         }
     }
 }
@@ -311,7 +321,7 @@ mod tests {
         let stale = working("sp-a", NOW_S - 20_000, "[]");
         let down = turn_with(&config(), Err("source-disk: exited"));
         assert!(down.effects.is_empty());
-        assert_eq!(down.next_wake_ms, Some(NOW_MS + EVERY_MS));
+        assert_eq!(down.next_wake_ms, None);
         let unpublished = Facts {
             reads: [(ROWS.to_string(), format!("[{stale}]"))].into(),
             ..Facts::default()

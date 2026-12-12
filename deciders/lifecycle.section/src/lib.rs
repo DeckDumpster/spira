@@ -106,6 +106,10 @@ impl Decider for Decide {
         config.cadence_ms
     }
 
+    fn period_ms(_: &Config) -> u64 {
+        REPUBLISH_MS
+    }
+
     fn configure(values: &Values) -> Result<Config, String> {
         Ok(Config {
             cadence_ms: values.positive::<u64>(CADENCE_KEY)? * 1000,

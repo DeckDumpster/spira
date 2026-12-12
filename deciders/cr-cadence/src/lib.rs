@@ -72,7 +72,12 @@ pub struct Carry {
     pub anchor: Option<u64>,
     pub requested: Option<u64>,
     pub watch: Watching,
+    /// Opens that have failed in a row.
+    pub failures: u32,
 }
+
+/// How many times a failed open is tried again, each after double the delay before it.
+const OPEN_RETRIES: u32 = 5;
 
 #[derive(Default)]
 pub struct Decide;
@@ -212,6 +217,7 @@ impl Decide {
         let (carry, now_ms) = (input.carried, input.now_ms);
         if let Outcome::Succeeded(out) = outcome {
             let mut next = carry.clone();
+            next.failures = 0;
             let change = next
                 .watch
                 .pass(NAME, after_open(&carry.watch, None), now_ms);
@@ -230,6 +236,7 @@ impl Decide {
         let line = format!("cr open --count 1 --scheduled failed: {why}");
         let mut retry = Carry {
             requested: None,
+            failures: carry.failures.saturating_add(1),
             ..carry.clone()
         };
         let change = retry
@@ -238,7 +245,8 @@ impl Decide {
         Decision {
             effects: change.map(Effect::Publish).into_iter().collect(),
             carry: retry,
-            next_wake_ms: Some(now_ms + input.config.interval_ms),
+            next_wake_ms: (carry.failures < OPEN_RETRIES)
+                .then(|| now_ms + (input.config.interval_ms << carry.failures)),
         }
     }
 }

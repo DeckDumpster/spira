@@ -8,4 +8,4 @@
 
 **Library:** `deciders` (the decision); `round-vm` for the read and the publish, which run in the `worker-git` program
 
-**On failure:** A failed publish is asked again on the next tick that measures a difference.
+**On failure:** A failed publish is asked again at the next wake that measures a difference.

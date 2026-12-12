@@ -205,13 +205,14 @@ impl Looking<'_> {
 pub fn observe(asked: &Asked, at: &Looking) -> Result<String, String> {
     let mut snap = Snapshot::default();
     for row in &asked.flying {
-        if at.in_flight(row, asked, &mut snap).is_err() {
+        if let Err(error) = at.in_flight(row, asked, &mut snap) {
             if !row.express {
                 let since = row.since.unwrap_or_default().max(0) as u64;
                 snap.blind.push(Blind {
                     id: row.bead_id.clone(),
                     tip: row.tip.clone().unwrap_or_default(),
                     due_ms: (since + at.allowed_secs) * 1000,
+                    error,
                 });
             }
             snap.unreadable.push(row.bead_id.clone());

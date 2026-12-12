@@ -9,7 +9,7 @@ its baseline and judges nothing.
 The records it names are judged again by `spira-lc republish-dependents --changed <ids>`, a store
 call of at most 100 ids, one after another. The revision moves past them only once every call
 succeeded; a call that failed or timed out leaves it where it was, and the same slice is asked
-for again after the interval. A slice that read to its end is followed by another look without
+for again at the next wake. A slice that read to its end is followed by another look without
 waiting for a change.
 
 A turn that moves only the revision keeps it in memory: journaling it would move the head the

@@ -1,0 +1,3 @@
+[period]
+duty = "poll"
+why = "a watcher's health assertion is a command to run, and no event reports its answer"

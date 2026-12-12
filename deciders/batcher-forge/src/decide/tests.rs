@@ -380,7 +380,7 @@ fn a_merged_round_opens_a_batch_keyed_by_the_round() {
         names(&blind)
     );
     assert_eq!(state_of(&blind.carry), State::Opening);
-    assert_eq!(blind.next_wake_ms, Some(NOW + CADENCE_MS));
+    assert_eq!(blind.next_wake_ms, None);
 }
 
 #[test_id(to6yltf)]
@@ -422,7 +422,7 @@ fn a_failed_assemble_returns_to_idle_without_holding_the_key_and_looks_again_a_c
         .repos
         .get(R)
         .is_none_or(|r| r.held_keys.is_empty()));
-    assert_eq!(d.next_wake_ms, Some(NOW + CADENCE_MS));
+    assert_eq!(d.next_wake_ms, None);
 }
 
 #[test_id(twi0fsd)]
@@ -436,7 +436,7 @@ fn an_observe_that_fails_or_times_out_is_looked_at_again_a_cadence_later() {
     ] {
         let d = turn(answered(OBSERVE, "", outcome), &Kept::default(), &none());
         assert!(d.effects.is_empty());
-        assert_eq!(d.next_wake_ms, Some(NOW + CADENCE_MS));
+        assert_eq!(d.next_wake_ms, None);
     }
 }
 
@@ -647,7 +647,7 @@ fn a_refused_open_writes_a_red_verdict_and_forgets_the_round() {
     assert_eq!(state_of(&moved.carry), State::Idle);
     assert_eq!(
         moved.next_wake_ms,
-        Some(NOW + CADENCE_MS),
+        None,
         "looked at again"
     );
     let no_pr = refused(Outcome::Succeeded("{}".into()));
@@ -750,7 +750,7 @@ fn an_observe_whose_open_batches_the_store_could_not_list_decides_nothing_and_lo
     let d = turn(observed(pooled(&["b1"])), &open.carry, &silent);
     assert!(d.effects.is_empty());
     assert_eq!(d.carry, open.carry);
-    assert_eq!(d.next_wake_ms, Some(NOW + CADENCE_MS));
+    assert_eq!(d.next_wake_ms, None);
 }
 
 #[test_id(tqu76z8)]

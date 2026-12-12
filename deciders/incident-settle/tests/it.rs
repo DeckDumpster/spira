@@ -216,7 +216,9 @@ fn a_close_the_store_refuses_reopens_the_incident_and_the_next_wake_asks_it_agai
     let (stream, tick) = boot();
     rig.tick(stream, tick).expect("the tick runs");
     assert_eq!(requested(&rig, LOG), 0, "a refused close logs nothing");
-    rig.advance(46_000).expect("the cadence passes");
+    rig.advance(46_000).expect("the gap passes");
+    assert_eq!(writes.lock().unwrap().len(), 1, "no timer closes again");
+    rig.tick(stream, boot().1).expect("the next wake");
     assert_eq!(writes.lock().unwrap().len(), 2, "the second wake closes again");
 }
 

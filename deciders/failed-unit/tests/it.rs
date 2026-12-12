@@ -93,6 +93,8 @@ fn a_unit_standing_failed_past_the_warning_age_raises_one_alarm_and_its_recovery
     assert_eq!(raised.len(), 1, "{:?}", rig.requested());
     assert!(raised[0].contains("incident:failed-unit-u.service") && raised[0].contains("db-under-test"));
     rig.advance(CADENCE_MS).unwrap();
+    assert_eq!(asked(&rig, READ).len(), 2, "no timer reads again");
+    rig.tick(stream, boot().1).unwrap();
     assert_eq!(asked(&rig, ALARM).len(), 1, "a standing condition is not raised again");
     assert_eq!(asked(&rig, CLEAR), [HELD], "{:?}", rig.requested());
 }
@@ -109,5 +111,7 @@ fn a_message_that_failed_raises_nothing_and_the_row_asks_again_at_its_next_wake(
     rig.tick(stream, tick).unwrap();
     assert!(asked(&rig, ALARM).is_empty() && asked(&rig, CLEAR).is_empty());
     rig.advance(CADENCE_MS).unwrap();
-    assert!(asked(&rig, READ).len() >= 2, "the row's next wake asks again");
+    assert_eq!(asked(&rig, READ).len(), 1, "no timer asks again");
+    rig.tick(stream, boot().1).unwrap();
+    assert_eq!(asked(&rig, READ).len(), 2, "the row's next wake asks again");
 }

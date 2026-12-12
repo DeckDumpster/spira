@@ -136,6 +136,10 @@ fn judge(body: &str, now: u64) -> Result<Judged, String> {
 impl Decider for Decide {
     type State = Carry;
     type Config = Limits;
+
+    fn period_ms(config: &Limits) -> u64 {
+        config.backstop_ms
+    }
     const ROWS: &'static [Row] = &[];
 
     fn configure(values: &Values) -> Result<Limits, String> {
@@ -246,7 +250,7 @@ mod tests {
                 head: "abc".into()
             }]
         );
-        assert_eq!(d.next_wake_ms, Some(5_000 + BACKSTOP_MS));
+        assert_eq!(d.next_wake_ms, None);
     }
 
     #[test_id(tnmji0a)]

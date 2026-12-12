@@ -160,13 +160,19 @@ impl Decide {
             let beads = parse_beads(facts.read(BEADS)?)?;
             let seen: Seen = facts.published(MARKERS)?;
             let view = View::new(&beads, &rows);
-            Ok((standing((now_ms / 1000) as i64, &rows, &view, &seen), seen))
+            let now_s = (now_ms / 1000) as i64;
+            let unparks = rows
+                .iter()
+                .filter_map(|r| r.parked_until(now_s))
+                .filter_map(|due| u64::try_from(due.saturating_mul(1000)).ok())
+                .min();
+            Ok((standing(now_s, &rows, &view, &seen), seen, unparks))
         });
-        let Ok((found, seen)) = read else {
+        let Ok((found, seen, unparks)) = read else {
             return Decision {
                 effects: vec![],
                 carry: input.carried.clone(),
-                next_wake_ms: Some(now_ms + EVERY_MS),
+                next_wake_ms: None,
             };
         };
         let effects = found
@@ -198,7 +204,7 @@ impl Decide {
             carry: Carry {
                 starved_asked: found.into_iter().map(|(f, _, _)| f).collect(),
             },
-            next_wake_ms: young.chain([now_ms + EVERY_MS]).min(),
+            next_wake_ms: young.chain(unparks).min(),
         }
     }
 
@@ -223,6 +229,9 @@ impl Decide {
 impl Decider for Decide {
     type State = Carry;
     type Config = ();
+
+    const WATCHES: &'static [decider::Watch] =
+        &[decider::Watch::UnderTo(decider::Root::Run, "stack-conflict", 0)];
 
     fn min_gap_ms(_: &()) -> u64 {
         EVERY_MS
@@ -444,6 +453,6 @@ mod tests {
         let d = turn(CERTIFIED, DEPENDENT, &markers(3600, &[("sp-p", "t1", 3500)]), &Carry::default());
         assert_eq!(d.next_wake_ms, Some(NOW_MS + 100_000));
         let none = turn(CERTIFIED, DEPENDENT, &markers(3600, &[]), &Carry::default());
-        assert_eq!(none.next_wake_ms, Some(NOW_MS + EVERY_MS));
+        assert_eq!(none.next_wake_ms, None);
     }
 }

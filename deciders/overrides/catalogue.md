@@ -1,6 +1,6 @@
 ### `overrides` (CORE)
 
-**Trigger:** Its files at start; the land leg's end on `unit/<name>/ran`; cadence `SPIRA_RUNTIME_OVERRIDES_SECS` as a backstop
+**Trigger:** No period. Its files at start and on a change to them or the release directories; the land leg's end on `unit/<name>/ran`; a landing ref
 
 **Reads:** The declared override files under `SPIRA_OVERRIDES`; a change to one, or to a config layer, also wakes it
 

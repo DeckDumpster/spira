@@ -53,12 +53,12 @@ fn the_directory_alone_declares_the_pass_the_publish_and_the_two_keys_and_no_per
 
 #[test_id(tk3frsn)]
 #[test]
-fn a_boot_probes_one_pass_and_the_next_comes_an_interval_later() {
+fn a_boot_probes_one_pass_and_no_timer_brings_the_next() {
     let mut rig = booted(|_| Ok(String::new()));
     assert_eq!(asked(&rig, ov::APPLY), 1);
     assert!(!rig.requested()[0].journaled, "an idle wake writes no store row");
     rig.advance(GAP_MS).unwrap();
-    assert_eq!(asked(&rig, ov::APPLY), 2);
+    assert_eq!(asked(&rig, ov::APPLY), 1, "no timer probes again");
     assert!(published(&rig).is_empty());
 }
 
@@ -74,6 +74,8 @@ fn a_failed_pass_is_held_naming_why_and_the_next_pass_that_succeeds_clears_it() 
     assert_eq!(held.len(), 1, "{held:?}");
     assert!(held[0].to_string().contains("apply pass failed: override x dirty"));
     rig.advance(GAP_MS).unwrap();
+    let (_, stream, tick) = task_kernel::decide::boot(&registered().0.name);
+    rig.tick(stream, tick).unwrap();
     let after = published(&rig);
     let cleared = after.last().unwrap();
     assert!(cleared["set"].as_object().unwrap().is_empty(), "{after:?}");

@@ -8,4 +8,4 @@
 
 **Library:** `queue`, `forge`
 
-**On failure:** A busy queue lock, a pull request that is not open, or checks that are not green make the settle wait for the next tick. A non-fast-forward push refuses. A rerun is tried once.
+**On failure:** A busy queue lock, a pull request that is not open, or checks that are not green make the settle wait for the next wake. A non-fast-forward push refuses. A rerun is tried once.

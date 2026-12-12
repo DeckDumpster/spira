@@ -251,6 +251,10 @@ fn answered(input: &Input<'_, Carry, Limits>, carry: &mut Carry, outcome: &Outco
 impl Decider for Decide {
     type State = Carry;
     type Config = Limits;
+
+    fn period_ms(config: &Limits) -> u64 {
+        config.backstop_ms
+    }
     const ROWS: &'static [Row] = &[];
 
     fn configure(values: &Values) -> Result<Limits, String> {
@@ -262,7 +266,6 @@ impl Decider for Decide {
     }
 
     fn decide(&self, input: &Input<'_, Carry, Limits>) -> Decision<Carry> {
-        let limits = input.config;
         let mut carry = input.carried.clone();
         let mut effects = vec![];
         let mut next_wake_ms = None;
@@ -270,11 +273,11 @@ impl Decider for Decide {
             Event::Woke => {
                 effects.push(read(wire::STATES_READ, &()));
                 carry.asked_ms = input.now_ms;
-                next_wake_ms = Some(carry.keep.next_wake_ms(input.now_ms, limits));
+                next_wake_ms = carry.keep.next_wake_ms(input.now_ms, input.config);
             }
             Event::Answered { asked, outcome } if asked.name == wire::STATES_READ => {
                 effects = answered(input, &mut carry, outcome);
-                next_wake_ms = Some(carry.keep.next_wake_ms(input.now_ms, limits));
+                next_wake_ms = carry.keep.next_wake_ms(input.now_ms, input.config);
             }
             Event::Answered { asked, outcome } => {
                 if hysteresis::is_raise(&asked.input) && !matches!(outcome, Outcome::Succeeded(_)) {
@@ -384,7 +387,7 @@ mod tests {
             panic!("{:?}", d.effects)
         };
         assert_eq!(p.name, wire::STATES_READ);
-        assert_eq!(d.next_wake_ms, Some(7_000 + BACKSTOP_MS));
+        assert_eq!(d.next_wake_ms, None);
     }
 
     #[test_id(tyx1rl4)]

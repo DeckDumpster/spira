@@ -106,7 +106,7 @@ fn an_observe_that_asked_after_a_bead_the_facts_did_not_hold_decides_nothing_and
     let still = turn(asking_for(open, &["b1"], &[]), &unseen.carry, &quiet());
     assert_eq!(
         still.next_wake_ms,
-        Some(NOW + CADENCE_MS),
+        None,
         "the same ask is not looked at again at once"
     );
 }
@@ -157,7 +157,7 @@ fn a_turn_whose_facts_could_not_be_fetched_asks_no_observe_and_names_the_reason_
             "{:?}",
             names(&decision)
         );
-        assert_eq!(decision.next_wake_ms, Some(NOW + CADENCE_MS));
+        assert_eq!(decision.next_wake_ms, None);
     }
     let line = unavailable_line(why);
     assert!(line.contains(why) && line.contains(NAME), "{line}");

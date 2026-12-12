@@ -207,7 +207,7 @@ fn an_observe_that_failed_or_timed_out_looks_again_a_cadence_later_and_one_lost_
     ] {
         let d = turn(answered(OBSERVE, "", outcome), &Carry::default());
         assert!(d.effects.is_empty());
-        assert_eq!(d.next_wake_ms, Some(NOW + CADENCE_MS));
+        assert_eq!(d.next_wake_ms, None);
     }
     let lost = turn(
         answered(

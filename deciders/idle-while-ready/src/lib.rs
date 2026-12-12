@@ -16,7 +16,11 @@ impl alarm::Rule for Rule {
     const ASKS: &'static [Ask] = &[Ask::Published {
         fact: fact::IDLE,
     }];
-    const WATCHES: &'static [Watch] = &[Watch::File(Root::Run, "dwarf-ledger.log")];
+    const WATCHES: &'static [Watch] = &[
+        Watch::File(Root::Run, "dwarf-ledger.log"),
+        alarm::WORLD[0],
+        alarm::WORLD[1],
+    ];
 
     fn findings(d: &SweepData, who: &Who) -> Vec<Finding> {
         escalate::idle_while_ready(d, who)

@@ -1,6 +1,6 @@
 #### `throttle-check` (CORE)
 
-**Trigger:** Cadence of the sentinel pass it ran in (two minutes)
+**Trigger:** No period. A change under `lifecycle/` or to a ref; arms the instant the landing turns stalled
 
 **Reads:** The certified rows and the newest landing from the store, and the `queue.read` fact of `source-disk`: branches, land-ref ancestry, the throttle stamp and the held alarms
 

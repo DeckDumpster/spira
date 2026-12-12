@@ -25,7 +25,6 @@ pub const RECORD_FILE: &str = "concierge-session";
 pub const SUB_SOCKET: &str = "concierge.sock";
 /// Touched in the run directory when the session's pane dies.
 pub const CLAUDE_EXITED: &str = "concierge-claude-exited";
-pub const CADENCE_MS: u64 = 600_000;
 pub const FIRST_LOOK_MS: u64 = 60_000;
 pub const OBSERVE_DEADLINE_MS: u64 = 5_000;
 const START_DEADLINE_MS: u64 = 30_000;
@@ -159,15 +158,6 @@ fn judge_reading(carry: &mut Carry, reading: &Reading, run_down: bool) -> Option
     };
     let last_ack = last_ack.map_or("none".to_string(), |ms| ms.to_string());
     Some(format!("the Concierge is not reading its deliveries: {state}, unacked {unacked}, last_ack_ms {last_ack}; see the topic subscriber/concierge/reading"))
-}
-
-/// Whether the look leaves the session's reading unconfirmed and a fault if it stays so: no
-/// acking reader before one ever acked is a channel not armed.
-fn unconfirmed(next: &Carry, snap: &Snapshot) -> bool {
-    snap.reading.as_ref().is_some_and(|r| {
-        r.state != ReadingState::Reading
-            && !(r.state == ReadingState::Gone && next.reading_acked_ms.is_none())
-    })
 }
 
 /// Whether `obs` differs from `held` in anything a start could answer: a holder that appears where
@@ -317,7 +307,7 @@ impl Decide {
         Decision {
             effects,
             carry: next.clone(),
-            next_wake_ms: unconfirmed(&next, &snap).then_some(now + CADENCE_MS),
+            next_wake_ms: None,
         }
     }
 
@@ -356,6 +346,7 @@ impl Decider for Decide {
         Watch::Path(RELEASES_KEY),
     ];
     const UNITS: &'static [&'static str] = &[SERVICE, SCOPE];
+    const TOPICS: &'static [&'static str] = &["subscriber/concierge/#"];
 
     fn min_gap_ms(_: &Config) -> u64 {
         0

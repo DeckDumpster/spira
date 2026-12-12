@@ -4,6 +4,7 @@ use std::collections::BTreeMap;
 use ::bead::source_check as sc;
 
 use super::*;
+use crate::CANNOT_TELL;
 
 const NOTES: &str = "### Draft: A\n\nfirst draft line\n\n### Draft: B\n\nsecond draft line\n\n";
 
@@ -432,4 +433,185 @@ fn a_request_holding_only_a_replacement_is_shown_to_the_pass_and_takes_a_verdict
     )
     .unwrap();
     assert!(unjudged("sp-pass", &fake).is_none());
+}
+
+fn work(fake: &mut Fake, argv: &[&str]) -> (i32, String) {
+    let argv: Vec<String> = argv.iter().map(|s| s.to_string()).collect();
+    crate::work::dispatch_in(&argv, false, fake)
+}
+
+fn read_ledger(fake: &mut Fake, persona: &str, request: &str) -> (i32, String) {
+    work(
+        fake,
+        &["-", "source-verdict", "show", request, "--actor", persona],
+    )
+}
+
+fn metadata_of(fake: &Fake) -> serde_json::Map<String, serde_json::Value> {
+    fake.rows["sp-req"].metadata.clone()
+}
+
+/// Sixteen failing rows of long text, far past what one line shows, and one of each passing kind.
+fn long_ledger() -> (Vec<String>, Vec<String>) {
+    let failing: Vec<String> = (0..16)
+        .map(|n| format!("finding: the draft drops requirement number {n:02} of the source"))
+        .collect();
+    let passing = vec![
+        "requirement: \"kept\" | delivered | \"first draft line\"".to_string(),
+        "requirement: \"later\" | deferred".to_string(),
+        "adds: a second mechanism".to_string(),
+        "identity: the thing | name: holds | place: differs | authority: holds".to_string(),
+        "premise: \"the file is there\" | true | spira-lc/src/work.rs".to_string(),
+        "premise: \"unknowable\" | could-not-check".to_string(),
+        "acceptance: a passing step | passes".to_string(),
+    ];
+    (failing, passing)
+}
+
+#[test_id(tartmqa)]
+#[test]
+fn any_persona_with_no_bound_bead_reads_every_row_of_a_recorded_ledger_and_writes_nothing() {
+    let mut fake = designed();
+    let (mut failing, passing) = long_ledger();
+    failing.extend([
+        "requirement: \"gone\" | missing".to_string(),
+        "premise: \"a false claim\" | false".to_string(),
+        "acceptance: a failing step | fails".to_string(),
+    ]);
+    let all: Vec<&str> = failing.iter().chain(&passing).map(String::as_str).collect();
+    say(&mut fake, &["gaps", "19"], &all.join("\n")).unwrap();
+    let before = metadata_of(&fake);
+    let judged = recorded(&fake)[0].judged.clone();
+    for persona in ["dwarf", "groomer", "source-check"] {
+        let (code, out) = read_ledger(&mut fake, persona, "sp-req");
+        assert_eq!(code, 0, "{persona}: {out}");
+        assert!(out.contains("gaps 19"), "{out}");
+        for j in &judged {
+            assert!(
+                out.contains(&format!("{} (digest {})", j.title, j.digest)),
+                "{out}"
+            );
+        }
+        let failed: Vec<&str> = out.lines().filter(|l| l.starts_with("FAIL ")).collect();
+        assert_eq!(failed.len(), 19, "{out}");
+        for n in 0..16 {
+            assert!(
+                out.contains(&format!("requirement number {n:02} of the source")),
+                "{out}"
+            );
+        }
+        for row in [
+            "FAIL requirement | missing | \"gone\"",
+            "FAIL premise | false | \"a false claim\"",
+            "FAIL acceptance | fails | a failing step",
+            "     requirement | delivered | \"kept\" | draft line: \"first draft line\"",
+            "     requirement | deferred | \"later\"",
+            "     adds | a second mechanism",
+            "     identity | the thing | name: holds | place: differs | authority: holds",
+            "     premise | true | \"the file is there\" | spira-lc/src/work.rs",
+            "     premise | could-not-check | \"unknowable\"",
+            "     acceptance | passes | a passing step",
+        ] {
+            assert!(out.lines().any(|l| l == row), "{row}\n{out}");
+        }
+    }
+    assert_eq!(metadata_of(&fake), before);
+    assert_eq!(fake.counted.borrow().len(), 1, "a read counts nothing");
+}
+
+#[test_id(txcaxg8)]
+#[test]
+fn a_request_judged_twice_prints_both_verdicts() {
+    let mut fake = designed();
+    say(
+        &mut fake,
+        &["gaps", "1"],
+        "requirement: \"first round\" | missing",
+    )
+    .unwrap();
+    fake.rows.get_mut("sp-req").unwrap().notes =
+        format!("{NOTES}### Draft: C\n\nthird draft line\n\n");
+    say(
+        &mut fake,
+        &["match"],
+        "requirement: \"second round\" | delivered | \"third draft line\"",
+    )
+    .unwrap();
+    let (code, out) = read_ledger(&mut fake, "dwarf", "sp-req");
+    assert_eq!(code, 0, "{out}");
+    for said in [
+        "gaps 1",
+        "Verdict: match",
+        "first round",
+        "second round",
+        "- C (digest ",
+    ] {
+        assert!(out.contains(said), "{said}\n{out}");
+    }
+}
+
+#[test_id(tbe5vz7)]
+#[test]
+fn a_request_with_no_verdict_says_so_and_an_unreadable_one_cannot_be_told() {
+    let mut fake = designed();
+    let (code, out) = read_ledger(&mut fake, "dwarf", "sp-req");
+    assert_eq!(code, 0, "{out}");
+    assert!(out.contains("no verdict is recorded on sp-req"), "{out}");
+    let (code, out) = read_ledger(&mut fake, "dwarf", "sp-gone");
+    assert_eq!(code, CANNOT_TELL, "{out}");
+    assert!(
+        out.contains("sp-gone") && out.contains("no such row"),
+        "{out}"
+    );
+    let key = format!("{}ff", sc::VERDICT_PREFIX);
+    fake.rows
+        .get_mut("sp-req")
+        .unwrap()
+        .metadata
+        .insert(key.clone(), "not a record".into());
+    let (code, out) = read_ledger(&mut fake, "dwarf", "sp-req");
+    assert_eq!(code, CANNOT_TELL, "{out}");
+    assert!(out.contains("sp-req") && out.contains(&key), "{out}");
+}
+
+#[test_id(t1pjbkx)]
+#[test]
+fn only_the_source_check_persona_records_a_verdict_through_the_broker() {
+    let gaps = "requirement: \"a\" | missing";
+    let matched = "requirement: \"a\" | delivered | \"first draft line\"";
+    for (call, ledger) in [(&["gaps", "1"][..], gaps), (&["match"][..], matched)] {
+        let run = |fake: &mut Fake, persona: &str| {
+            let mut argv = vec!["sp-pass", "source-verdict"];
+            argv.extend(call);
+            argv.extend(["--stdin", ledger, "--actor", persona]);
+            work(fake, &argv)
+        };
+        let mut control = designed();
+        let (code, out) = run(&mut control, "source-check");
+        assert_eq!(code, 0, "{call:?}: {out}");
+        assert_eq!(recorded(&control).len(), 1, "{call:?}");
+        for persona in ["dwarf", "groomer"] {
+            let mut fake = designed();
+            let before = metadata_of(&fake);
+            assert_eq!(
+                run(&mut fake, persona),
+                (
+                    REFUSED,
+                    format!("refused: persona {persona} may not run `work source-verdict` (allowed: source-check)")
+                ),
+                "{call:?}"
+            );
+            assert_eq!(metadata_of(&fake), before, "{call:?}");
+        }
+    }
+}
+
+#[test_id(t10bhgp)]
+#[test]
+fn a_serving_broker_answers_the_ledger_read_itself_and_queues_nothing() {
+    let mut fake = designed();
+    let argv = ["-", "source-verdict", "show", "sp-req", "--actor", "dwarf"].map(String::from);
+    let (code, out) = crate::work::dispatch_in(&argv, true, &mut fake);
+    assert_eq!(code, 0, "{out}");
+    assert!(out.contains("no verdict is recorded on sp-req"), "{out}");
 }

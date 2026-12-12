@@ -15,7 +15,7 @@ use decider::{
     store_argv, Arg, Ask, Asked, Decider, Decision, Effect, Event, Facts, Input, Outcome, Request,
     Row, Values, PUBLISH, STORE_CALL,
 };
-use drafts::source_check::{self, failing_rows, fingerprint, judgeable, open_gaps, pass_title, redraft_of, uncovered, Pass};
+use drafts::source_check::{self, failing_rows, fingerprint, judgeable, ledger_command, open_gaps, pass_title, redraft_of, uncovered, Pass};
 use drafts::{draft_dispositions, unjudged, Called, Disposition};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -316,7 +316,7 @@ fn line(r: &Req, now_ms: u64, cx: &Context<'_>) -> String {
             }
             Check::Gaps { n: gaps, rows } => {
                 let failing = rows_that_fit(rows);
-                let ledger = format!("spira-lc content show {id} --json");
+                let ledger = ledger_command(id);
                 if let Some(p) = cx.position.filter(|p| p.round >= LAST_ROUND) {
                     let chain = p.members.join(", ");
                     let ask = cx.ask.map_or_else(|| "the operator ask is being raised".to_string(), |a| format!("operator ask: {a}"));
@@ -462,8 +462,9 @@ fn operator_ask(r: &Req, p: &Position, n: u32, rows: &[String]) -> (String, Effe
     let subject = format!("Cut Skuld request {id} differently, or overrule its source check? Round {} of its redrafts still has gaps", p.round);
     let ledger: String = rows.iter().map(|row| format!("- {row}\n")).collect();
     let body = format!(
-        "## Question\nThe chain of Skuld redrafts {chain} has come back from the source check with gaps {n} on {id}, its round {}. Cut it differently, or overrule the check?\n\nFailing rows of the ledger (whole: `spira-lc content show {id} --json`):\n{ledger}\n## Default\nCut it differently: file a new Skuld request that divides the brief another way. No fourth redraft of this chain is filed.\n\n## Blocks\nThe drafts of {id} stay unfileable, and so does everything that waits on them.\n\n## Reversing\nOverruling is `steward overrule {id} \"<why>\"` and files the drafts as they stand; cutting differently files a new request and costs one more check. Nothing is filed meanwhile, so nothing is undone.\n\n## Class basis\nWhether the brief is cut again or the check is set aside is the operator's policy.\n\n## What was read\nlaw-an-item-on-its-third-session-is-stopped-for stops a third round; it does not say which way this one goes.\n",
-        p.round
+        "## Question\nThe chain of Skuld redrafts {chain} has come back from the source check with gaps {n} on {id}, its round {}. Cut it differently, or overrule the check?\n\nFailing rows of the ledger (whole: `{}`):\n{ledger}\n## Default\nCut it differently: file a new Skuld request that divides the brief another way. No fourth redraft of this chain is filed.\n\n## Blocks\nThe drafts of {id} stay unfileable, and so does everything that waits on them.\n\n## Reversing\nOverruling is `steward overrule {id} \"<why>\"` and files the drafts as they stand; cutting differently files a new request and costs one more check. Nothing is filed meanwhile, so nothing is undone.\n\n## Class basis\nWhether the brief is cut again or the check is set aside is the operator's policy.\n\n## What was read\nlaw-an-item-on-its-third-session-is-stopped-for stops a third round; it does not say which way this one goes.\n",
+        p.round,
+        ledger_command(id)
     );
     let asking = [
         "work", "-", "ask", "--subject", &subject, "--kind", "question", "--default", "Cut it differently", "--class", "policy",
@@ -605,7 +606,7 @@ impl Decide {
     }
 
     /// A read the scheduler could not make: a carry that lacks the arguments of its reads is made
-    /// whole and asked again at once, any other failure after the cadence.
+    /// whole and asked again at once.
     fn unread(input: &Input<'_, Carry, Config>) -> Decision<Carry> {
         let carry = input.carried;
         let whole = Carry {
@@ -618,7 +619,7 @@ impl Decide {
         if whole != *carry {
             return Self::kept(carry, whole, vec![], Some(input.now_ms));
         }
-        Self::unchanged(carry, Some(input.now_ms + CADENCE_MS))
+        Self::unchanged(carry, None)
     }
 
     /// The look moved on to its next round of states, or ended.
@@ -734,8 +735,8 @@ impl Decide {
             }))
             .filter(|at| *at > now)
             .min();
-        let retry = (blind || full || look.list_failed).then_some(now + CADENCE_MS);
-        let wake = [deadline, retry].into_iter().flatten().min();
+        let more = full.then_some(now + CADENCE_MS);
+        let wake = [deadline, more].into_iter().flatten().min();
         if next.watch != carry.watch || next.raised != carry.raised {
             return Decision {
                 effects,
@@ -1455,7 +1456,7 @@ mod tests {
         let d = look(&at(40), 70, &["sp-a", "sp-b"], &world, NOW);
         assert_eq!(held(&d), ["sp-b"]);
         assert_eq!(d.carry.through, Some(40), "the revision does not move past it");
-        assert_eq!(d.next_wake_ms, Some(NOW + CADENCE_MS), "it is read again");
+        assert_eq!(d.next_wake_ms, None, "it is read again");
         assert!(!unjournaled(&d), "what is held changed");
     }
 
@@ -1474,7 +1475,7 @@ mod tests {
     fn a_look_that_failed_is_asked_again_after_a_cadence_and_moves_nothing() {
         let d = turn(&Event::Woke, Err("store down"), &at(40), NOW);
         assert_eq!(d.carry, at(40));
-        assert_eq!(d.next_wake_ms, Some(NOW + CADENCE_MS));
+        assert_eq!(d.next_wake_ms, None);
         assert!(d.effects.is_empty());
         let mid = Carry {
             look: Some(Look {
@@ -1486,7 +1487,7 @@ mod tests {
             ..at(40)
         };
         let again = turn(&Event::Woke, Err("states unread"), &mid, NOW);
-        assert_eq!((again.carry, again.next_wake_ms), (mid, Some(NOW + CADENCE_MS)));
+        assert_eq!((again.carry, again.next_wake_ms), (mid, None));
     }
 
     #[test_id(tiqfo3p)]
@@ -1765,7 +1766,7 @@ mod tests {
         let mut world = five();
         world.listing = "not json".into();
         let d = catchup_turn(&at(40), &world, NOW);
-        assert!(!d.carry.catchup.listed && d.next_wake_ms == Some(NOW + CADENCE_MS));
+        assert!(!d.carry.catchup.listed && d.next_wake_ms.is_none());
     }
 
     fn gaps_over(titles: &[&str], n: u32) -> (String, String) {
@@ -1861,8 +1862,7 @@ mod tests {
             line.contains("gaps 2")
                 && line.contains("requirement missing: \"the line the draft drops\"")
                 && line.contains("finding: a second thing wrong")
-                && line.contains("spira-lc content show sp-r --json")
-                && !line.contains("work source-verdict")
+                && line.contains("work source-verdict show sp-r")
                 && line.contains("--redraft-of sp-r")
                 && line.contains("holding the augmented brief")
                 && line.contains("checked again when it is DONE"),
@@ -1926,7 +1926,7 @@ mod tests {
                 && body.contains("the line the draft drops")
                 && body.contains("Cut it differently")
                 && body.contains("steward overrule sp-r3")
-                && body.contains("spira-lc content show sp-r3 --json")
+                && body.contains("work source-verdict show sp-r3")
                 && body.contains("## Default")
                 && body.contains("## Blocks")
                 && body.contains("## Reversing"),
@@ -1976,7 +1976,7 @@ mod tests {
         let d = look(&at(40), 60, &["sp-r1"], &broken, NOW);
         assert_eq!(held(&d), ["sp-r1"]);
         assert!(line_of(&d, "sp-r1").contains("--redraft-of sp-r1"));
-        assert_eq!(d.next_wake_ms, Some(NOW + CADENCE_MS), "the listing is asked for again");
+        assert_eq!(d.next_wake_ms, None, "the listing is asked for again");
         assert!(asks(&d).is_empty());
     }
 }

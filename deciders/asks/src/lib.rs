@@ -191,11 +191,11 @@ impl Default for Decide {
     }
 }
 
-fn unchanged(input: &Input<'_, Carry, Config>, next_wake_ms: Option<u64>) -> Decision<Carry> {
+fn unchanged(input: &Input<'_, Carry, Config>) -> Decision<Carry> {
     Decision {
         effects: vec![],
         carry: input.carried.clone(),
-        next_wake_ms,
+        next_wake_ms: None,
     }
 }
 
@@ -219,7 +219,7 @@ impl Decide {
                 deadline_ms: DEADLINE_MS,
             })],
             carry: input.carried.clone(),
-            next_wake_ms: Some(input.now_ms + input.config.interval_ms),
+            next_wake_ms: None,
         }
     }
 
@@ -231,7 +231,7 @@ impl Decide {
             Ok((rows, states(facts.read(STATES)?)?))
         })();
         let (Ok((rows, states)), Ok(seen)) = (read, serde_json::from_str::<Observed>(body)) else {
-            return unchanged(input, None);
+            return unchanged(input);
         };
         let Ok(named) = rows
             .iter()
@@ -239,14 +239,14 @@ impl Decide {
             .collect::<Result<Vec<_>, _>>()
             .map(|beads| beads.into_iter().flatten().collect::<BTreeSet<String>>())
         else {
-            return unchanged(input, None);
+            return unchanged(input);
         };
         let open: BTreeSet<String> = rows
             .iter()
             .filter_map(|r| r["id"].as_str().map(str::to_string))
             .collect();
         let Ok(moot) = moot_facts(&rows, &states, &seen.pages) else {
-            return unchanged(input, None);
+            return unchanged(input);
         };
         let mut next = carry.clone();
         next.ids = named.iter().cloned().collect::<Vec<_>>().join(",");
@@ -310,7 +310,7 @@ impl Decider for Decide {
                 carry: input.carried.clone(),
                 next_wake_ms: None,
             },
-            _ => unchanged(input, None),
+            _ => unchanged(input),
         }
     }
 }

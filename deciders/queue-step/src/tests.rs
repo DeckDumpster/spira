@@ -492,8 +492,8 @@ fn a_push_that_failed_tells_a_hand_and_one_lost_at_a_restart_is_asked_again_unch
     assert_eq!(names(&refused), [NOTIFY]);
     assert_eq!(
         refused.next_wake_ms,
-        Some(NOW + CADENCE_MS),
-        "an own request that fails is looked at again a cadence later"
+        decider::retry_at_ms(1, NOW),
+        "an own request that fails is looked at again a minute later"
     );
     let lost = turn(
         answered(
@@ -611,14 +611,14 @@ fn the_store_facts_not_being_readable_leaves_every_repo_alone() {
 
 #[test_id(tb5hw0y)]
 #[test]
-fn a_request_of_its_own_that_fails_is_looked_at_again_a_cadence_later_and_one_lost_at_a_restart_is_not(
+fn a_request_of_its_own_that_fails_is_looked_at_again_a_minute_later_and_one_lost_at_a_restart_is_not(
 ) {
     let observe = turn(
         answered(OBSERVE, "", Answer::Failed("no registry".into())),
         &Carry::default(),
         &listed(vec![]),
     );
-    assert_eq!(observe.next_wake_ms, Some(NOW + CADENCE_MS));
+    assert_eq!(observe.next_wake_ms, decider::retry_at_ms(1, NOW));
     let forge = turn(
         answered(
             FORGE_READ,
@@ -630,7 +630,7 @@ fn a_request_of_its_own_that_fails_is_looked_at_again_a_cadence_later_and_one_lo
         &Carry::default(),
         &listed(vec![]),
     );
-    assert_eq!(forge.next_wake_ms, Some(NOW + CADENCE_MS));
+    assert_eq!(forge.next_wake_ms, decider::retry_at_ms(1, NOW));
     let lost = turn(
         answered(
             OBSERVE,
@@ -738,5 +738,5 @@ fn a_push_shadowed_under_observe_is_not_asked_again_and_is_looked_at_a_cadence_l
         &listed(vec![]),
     );
     assert!(!names(&shadowed).contains(&PUSH), "{:?}", names(&shadowed));
-    assert_eq!(shadowed.next_wake_ms, Some(NOW + CADENCE_MS));
+    assert_eq!(shadowed.next_wake_ms, None);
 }

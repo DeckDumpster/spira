@@ -76,10 +76,10 @@ impl Default for Decide {
 impl Decide {
     fn woke(&self, input: &Input<'_, Carry, String>) -> Decision<Carry> {
         let (label, carried) = (input.config, input.carried);
-        let idle = |carry: Carry, next: u64| Decision {
+        let idle = |carry: Carry, next: Option<u64>| Decision {
             effects: vec![],
             carry,
-            next_wake_ms: Some(next),
+            next_wake_ms: next,
         };
         let read = input.facts.map_err(str::to_string).and_then(|facts| {
             Ok((
@@ -89,17 +89,17 @@ impl Decide {
             ))
         });
         let Ok((live, beads, fixed)) = read else {
-            return idle(carried.clone(), input.now_ms + EVERY_MS);
+            return idle(carried.clone(), None);
         };
         if label.is_empty() {
-            return idle(carried.clone(), input.now_ms + EVERY_MS);
+            return idle(carried.clone(), None);
         }
         let live_ids: BTreeSet<&str> = live.iter().map(|r| r.bead_id.as_str()).collect();
         let wanted = unread(&beads, label, &live_ids);
         let asked: BTreeSet<&str> = carried.asking.split(',').filter(|i| *i != NO_IDS).collect();
         if !wanted.iter().all(|w| asked.contains(w.as_str())) {
             let asking = wanted.iter().cloned().collect::<Vec<_>>().join(",");
-            return idle(Carry { asking }, input.now_ms + REREAD_MS);
+            return idle(Carry { asking }, Some(input.now_ms + REREAD_MS));
         }
         let states: BTreeMap<&str, &str> = fixed
             .iter()
@@ -126,7 +126,7 @@ impl Decide {
         Decision {
             effects,
             carry: carried.clone(),
-            next_wake_ms: Some(input.now_ms + EVERY_MS),
+            next_wake_ms: None,
         }
     }
 }
@@ -270,7 +270,7 @@ mod tests {
             carried: &carried,
             config: &"red".to_string(),
         });
-        assert!((bad.effects.is_empty(), bad.carry.clone(), bad.next_wake_ms) == (true, carried.clone(), Some(NOW_MS + EVERY_MS)));
+        assert!((bad.effects.is_empty(), bad.carry.clone(), bad.next_wake_ms) == (true, carried.clone(), None));
         let unlabelled = Decide::default().decide(&Input {
             event: &Event::Woke,
             now_ms: NOW_MS,

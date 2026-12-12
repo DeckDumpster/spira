@@ -1,6 +1,6 @@
 #### `sccache-wedge-check` (CORE)
 
-**Trigger:** Cadence of the sentinel pass it ran in (two minutes)
+**Trigger:** A sampler of two minutes
 
 **Reads:** The `cgroup.build-cpu` fact of `source-disk`: each live build unit's cgroup CPU counter and process count, the bound, the server's unit and the held alarms
 

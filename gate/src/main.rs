@@ -88,7 +88,7 @@ fn main() {
         std::process::exit(gate::testenv_image::main(&argv[1..]));
     }
     if argv.first().map(String::as_str) == Some("grafana-log") {
-        std::process::exit(gate::grafana_log::main());
+        std::process::exit(gate::grafana_log::main(&argv[1..]));
     }
     if argv.first().map(String::as_str) == Some("lint-run") {
         std::process::exit(gate::lint_run::main(&argv[1..]));

@@ -1,6 +1,6 @@
 #### `drift-check` (CORE)
 
-**Trigger:** Cadence of the sentinel pass it ran in (two minutes)
+**Trigger:** A sampler of two minutes
 
 **Reads:** The `drift.read` fact of `source-disk`: the checkout target and whether it is a release directory, the checkout, unit and bulk-disk probes' verdicts, whether `unit-drift` is suspended, and the held alarms
 

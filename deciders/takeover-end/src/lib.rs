@@ -27,8 +27,13 @@ impl Default for Decide {
 impl Decider for Decide {
     type State = ();
     type Config = bool;
+    const UNITS: &'static [&'static str] = &["*"];
 
     fn min_gap_ms(_: &bool) -> u64 {
+        EVERY_MS
+    }
+
+    fn period_ms(_: &bool) -> u64 {
         EVERY_MS
     }
 
@@ -42,6 +47,7 @@ impl Decider for Decide {
 
     fn decide(&self, input: &Input<'_, (), bool>) -> Decision<()> {
         let mut effects = vec![];
+        let mut held = false;
         if let (Event::Woke, Ok(facts), false) = (input.event, input.facts, *input.config) {
             let read = (|| {
                 Ok::<_, String>((
@@ -49,6 +55,9 @@ impl Decider for Decide {
                     facts.published::<Liveness>(LIVENESS)?,
                 ))
             })();
+            held = read
+                .as_ref()
+                .map_or(true, |(rows, _)| rows.iter().any(|r| r.takeover_owner.is_some()));
             for row in read.iter().flat_map(|(rows, _)| rows) {
                 let gone = |o: &str| {
                     read.iter()
@@ -79,7 +88,7 @@ impl Decider for Decide {
         Decision {
             effects,
             carry: (),
-            next_wake_ms: Some(input.now_ms + EVERY_MS),
+            next_wake_ms: held.then(|| input.now_ms + EVERY_MS),
         }
     }
 }
@@ -160,6 +169,6 @@ mod tests {
         assert!(turn(&row("sess-1"), Some(true), true, false).effects.is_empty());
         let down = turn(&row("sess-1"), Some(true), false, true);
         assert!(down.effects.is_empty());
-        assert_eq!(down.next_wake_ms, Some(NOW_MS + EVERY_MS));
+        assert_eq!(down.next_wake_ms, None);
     }
 }

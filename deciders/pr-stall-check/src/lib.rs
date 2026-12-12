@@ -48,6 +48,16 @@ fn old(rows: &[Certified], now_s: i64, cfg: &Config) -> Vec<(String, i64)> {
         .collect()
 }
 
+/// When the next certified row passes the window.
+fn next_old_ms(rows: &[Certified], now_s: i64, cfg: &Config) -> Option<u64> {
+    let window = WINDOW_CAP_SECS.min(cfg.stall_secs);
+    rows.iter()
+        .filter_map(|b| Some(b.since? + window))
+        .filter(|at| *at > now_s)
+        .min()
+        .and_then(|at| u64::try_from(at.saturating_mul(1000)).ok())
+}
+
 fn rows_of(facts: &Facts) -> Result<Vec<Certified>, String> {
     certified(facts.read(CERTIFIED)?)
 }
@@ -127,8 +137,8 @@ impl Decider for Decide {
         };
         match heard(input.event, REPO_BRANCHES) {
             Heard::Wake => {
-                decision.next_wake_ms = Some(input.now_ms + EVERY_MS);
                 if let Some(rows) = input.facts.ok().and_then(|f| rows_of(f).ok()) {
+                    decision.next_wake_ms = next_old_ms(&rows, now_s, input.config);
                     let ids = old(&rows, now_s, input.config)
                         .into_iter()
                         .map(|(id, _)| id)

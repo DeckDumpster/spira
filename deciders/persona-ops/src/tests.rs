@@ -242,7 +242,7 @@ fn a_pass_that_waits_on_a_pause_wakes_when_the_pause_ends_or_a_cadence_on_if_it_
     s.pause = Pause::Unknown;
     assert_eq!(
         take(observed(&s), &at(Phase::Idle), 5_000).next_wake_ms,
-        Some(5_000 + INTERVAL_MS)
+        None
     );
     s.pause = Pause::Open;
     assert_eq!(
@@ -383,7 +383,7 @@ fn a_brief_refused_for_a_missing_statute_ends_the_pass_without_a_red_and_tries_a
     let d = take(failed(BRIEF, &error), &at(Phase::Briefing), NOW);
     assert_eq!((d.carry.state, d.carry.red), (Phase::Idle, 0));
     assert_eq!(line(requests(&d)[0]).detail, "statute-core-missing");
-    assert_eq!(d.next_wake_ms, Some(NOW + INTERVAL_MS));
+    assert_eq!(d.next_wake_ms, None);
 }
 
 #[test_id(tp115yr)]

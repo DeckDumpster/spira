@@ -55,7 +55,11 @@ fn the_directory_alone_declares_the_stream_what_it_reads_its_two_requests_and_th
     assert_eq!(declared.keys, [STATE_DIR_KEY]);
     assert_eq!(declared.pools.get(PUBLISH), Some(&task_declaration::Pool::Store));
     assert_eq!(declared.pools.get(OBSERVE), None, "the observe runs in the host pool");
-    assert_eq!(declared.period, None, "a task runs on a cause, not on a period");
+    assert_eq!(
+        declared.period.map(|p| p.duty),
+        Some(task_declaration::Duty::Heartbeat),
+        "the section's freshness is a heartbeat"
+    );
     assert!(declared.signal.is_empty(), "nothing here runs through a halt");
 }
 

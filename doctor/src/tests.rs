@@ -2880,6 +2880,9 @@ fn dovecot_dropin_missing_warns_and_present_is_ok() {
 fn the_channel_is_ok_only_where_the_managed_settings_admit_the_plugin() {
     let judged = |text: Option<&str>| {
         let f = Fake::default();
+        f.which
+            .borrow_mut()
+            .insert("claude".into(), PathBuf::from("bin/claude"));
         if let Some(text) = text {
             f.contents.borrow_mut().insert(
                 PathBuf::from(system_paths::CLAUDE_MANAGED_SETTINGS),
@@ -2942,6 +2945,9 @@ fn concierge_host(list: Result<&str, &str>) -> Fake {
         spira_config::claude_channel::MANAGED_SETTINGS_JSON.to_string(),
     );
     *f.plugin_list.borrow_mut() = list.map(str::to_string).map_err(str::to_string);
+    f.which
+        .borrow_mut()
+        .insert("claude".into(), PathBuf::from("bin/claude"));
     f
 }
 
@@ -2981,7 +2987,10 @@ fn the_channel_plugin_is_ok_only_where_the_client_lists_it_from_the_current_rele
             Ok(PLUGIN_ENTRY.replace("rels/current/", "rels/0123abc/")),
             "rels/0123abc/",
         ),
-        (Err("claude is not on PATH"), "claude is not on PATH"),
+        (
+            Err("claude plugin list failed"),
+            "claude plugin list failed",
+        ),
     ] {
         let out = check_channel_plugin_installed(&concierge_host(list.as_deref().map_err(|e| *e)));
         assert_eq!(levels(&out), vec![Level::Fail], "{list:?}");
@@ -3018,6 +3027,26 @@ fn an_unset_releases_directory_is_named_rather_than_read_as_a_relative_path() {
     let out = check_channel_plugin_installed(&f);
     assert_eq!(levels(&out), vec![Level::Fail]);
     assert!(out[0].msg.contains("SPIRA_RELEASES is not set"), "{out:?}");
+}
+
+#[test_id(thx1nsn)]
+#[test]
+fn a_host_with_no_agent_client_is_warned_of_the_channel_and_never_failed() {
+    let f = concierge_host(Err("claude is not on PATH"));
+    f.which.borrow_mut().clear();
+    f.contents.borrow_mut().clear();
+    assert_eq!(
+        levels(&check_channel_managed_settings(&f)),
+        vec![Level::Warn]
+    );
+    let out = check_channel_plugin_installed(&f);
+    assert_eq!(levels(&out), vec![Level::Warn], "{out:?}");
+    assert!(
+        out[0].detail.as_deref().is_some_and(|d| d.contains(
+            "Install the agent client, then run: rels/current/bin/spira-install --channel-plugin"
+        )),
+        "{out:?}"
+    );
 }
 
 fn builder_on_its_own_account(credentials: Option<&str>) -> Fake {

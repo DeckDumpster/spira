@@ -1,6 +1,6 @@
 ### `call-wanted` (CORE)
 
-**Trigger:** A change under `lifecycle/`, `planning/` or `readiness/`, and its own wake every two minutes
+**Trigger:** No period. A change under `lifecycle/`, `planning/` or `readiness/`, and the end of the next deferral
 
 **Reads:** The claim view
 

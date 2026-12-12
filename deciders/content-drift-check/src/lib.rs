@@ -239,7 +239,7 @@ mod tests {
             panic!("{:?}", woke.effects)
         };
         assert_eq!(p.name, READ);
-        assert_eq!(woke.next_wake_ms, Some(1_120_000 + EVERY_MS));
+        assert_eq!(woke.next_wake_ms, None);
         let asked: Since = serde_json::from_str(&p.input).unwrap();
         assert_eq!(asked.since, 42);
         assert_eq!(asked.ids, ["sp-0", "sp-1"]);

@@ -1,6 +1,6 @@
 #### `release-store-check` (CORE)
 
-**Trigger:** Cadence of the sentinel pass it ran in (two minutes)
+**Trigger:** No period. A change to the release directories
 
 **Reads:** The `release-store.read` fact of `source-disk`: how many release trees the store holds
 

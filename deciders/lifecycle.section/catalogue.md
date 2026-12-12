@@ -1,6 +1,6 @@
 #### `lifecycle.section` (b)
 
-**Trigger:** Cadence `SPIRA_RUNTIME_LIFECYCLE_SECTION_SECS`; early wake on `lifecycle/`, the tsd families `cert-pass` and `round-attribution`, and `world/state`; a timer a republish period (14 minutes) after a publish, or when the section's named age reaches it
+**Trigger:** A heartbeat of 14 minutes; a change under `lifecycle/`, the tsd families `cert-pass` and `round-attribution`, and `world/state`; a timer when the section's named age reaches it. At least `SPIRA_RUNTIME_LIFECYCLE_SECTION_SECS` between two wakes
 
 **Reads:** Nothing itself: the store decides
 
@@ -8,4 +8,4 @@
 
 **Library:** `deciders` (the decision); the scheduler (the store call)
 
-**On failure:** The store answers `published: false` when its own floor has not elapsed. A failed or lost publish is asked again a cadence on. The section goes stale after its maximum age if the task stops.
+**On failure:** The store answers `published: false` when its own floor has not elapsed. A failed or lost publish is asked again after the minimum gap. The section goes stale after its maximum age if the task stops.

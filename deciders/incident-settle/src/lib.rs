@@ -151,7 +151,7 @@ pub struct Config {
     pub label: String,
     /// `SPIRA_INCIDENT_LOG`, where the log lines go.
     pub log: String,
-    /// The least gap between two looks, and how long a failed or lost write waits to be asked again.
+    /// The least gap between two looks, and the wait for the next pass while work is left over.
     pub cadence_ms: u64,
 }
 
@@ -758,7 +758,7 @@ impl Decide {
                     } => (lost(carry, &write), true),
                     o => {
                         let ok = matches!(o, Outcome::Succeeded(_));
-                        (written(config, carry, &write, ok, now), !ok)
+                        (written(config, carry, &write, ok, now), false)
                     }
                 }
             }

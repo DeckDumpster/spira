@@ -310,7 +310,7 @@ impl Decide {
                     return Some((next, vec![], None));
                 }
                 next.failed.insert(id.clone());
-                Some((next, vec![], Some(now + input.config.interval_ms)))
+                Some((next, vec![], None))
             }
             "bd-supersede" => {
                 let mut act = act;
@@ -375,7 +375,6 @@ impl Decider for Decide {
             carry: carried.clone(),
             next_wake_ms,
         };
-        let interval = input.now_ms + input.config.interval_ms;
         match input.event {
             Event::Woke => match input
                 .facts
@@ -385,7 +384,7 @@ impl Decider for Decide {
                 Ok((carry, effects, unread)) => Decision {
                     effects,
                     carry,
-                    next_wake_ms: Some(if unread { input.now_ms } else { interval }),
+                    next_wake_ms: unread.then_some(input.now_ms),
                 },
                 Err(_) if carried.ids.is_none() => Decision {
                     effects: vec![],
@@ -395,7 +394,7 @@ impl Decider for Decide {
                     },
                     next_wake_ms: Some(input.now_ms),
                 },
-                Err(_) => unchanged(Some(interval)),
+                Err(_) => unchanged(None),
             },
             Event::Answered {
                 asked,
@@ -664,7 +663,7 @@ mod tests {
         let landed = facts(&[hold("b1", "v1", "OPEN", "b2")], &[("b2", "LANDED")]);
         let second = woke(&landed, &first.carry, 1_000);
         assert_eq!(calls(&second), [argv(&["supersede", "b1", "b2", ACTOR])]);
-        assert_eq!(second.next_wake_ms, Some(1_000 + INTERVAL_MS));
+        assert_eq!(second.next_wake_ms, None);
         assert!(changes(&second).is_empty(), "the held line is unchanged");
         assert_eq!(
             second.carry.ids.as_deref(),
@@ -788,7 +787,7 @@ mod tests {
         assert!(refused.effects.is_empty());
         assert!(refused.carry.failed.contains("b1"));
         assert!(refused.carry.acting.is_empty());
-        assert_eq!(refused.next_wake_ms, Some(2_000 + INTERVAL_MS));
+        assert_eq!(refused.next_wake_ms, None);
         let again = woke(&still, &refused.carry, 2_000 + INTERVAL_MS);
         assert_eq!(calls(&again), [argv(&["supersede", "b1", "b2", ACTOR])]);
     }
@@ -861,7 +860,7 @@ mod tests {
         ] {
             assert!(d.effects.is_empty());
             assert_eq!(d.carry, held);
-            assert_eq!(d.next_wake_ms, Some(5_000 + INTERVAL_MS));
+            assert_eq!(d.next_wake_ms, None);
         }
     }
 

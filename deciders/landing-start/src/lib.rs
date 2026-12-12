@@ -126,12 +126,11 @@ impl Decider for Decide {
         if !matches!(input.event, Event::Woke) {
             return quiet(None);
         }
-        let retry = Some(input.now_ms + EVERY_MS);
         let Ok(facts) = input.facts else {
-            return quiet(retry);
+            return quiet(None);
         };
         let Ok(seen) = facts.published::<Seen>(FACT) else {
-            return quiet(retry);
+            return quiet(None);
         };
         let wake = seen.deny_expiry_ms.filter(|t| *t > input.now_ms);
         if seen.running
@@ -278,7 +277,7 @@ mod tests {
             config: &config(),
         });
         assert!(down.effects.is_empty());
-        assert_eq!(down.next_wake_ms, Some(NOW_MS + EVERY_MS));
+        assert_eq!(down.next_wake_ms, None);
         let facts = Facts {
             reads: [(ROWS.to_string(), CERTIFIED.to_string())].into(),
             published: [(FACT.to_string(), "garbled".to_string())].into(),
@@ -293,7 +292,7 @@ mod tests {
             config: &config(),
         });
         assert!(garbled.effects.is_empty());
-        assert_eq!(garbled.next_wake_ms, Some(NOW_MS + EVERY_MS));
+        assert_eq!(garbled.next_wake_ms, None);
     }
 
     #[test_id(tmfq1mg)]

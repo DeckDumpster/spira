@@ -352,7 +352,7 @@ fn a_wake_probes_with_the_pass_it_heard_carries_it_and_asks_again_a_cadence_on()
             lastpass: 90
         }
     );
-    assert_eq!(d.next_wake_ms, Some(4_000 + 900_000));
+    assert_eq!(d.next_wake_ms, None);
 }
 
 #[test_id(trnvt0r)]

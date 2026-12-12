@@ -4,7 +4,9 @@
 use decider::{Arg, Ask, Decider, Decision, Effect, Event, Input, Request, Values};
 use serde::{Deserialize, Serialize};
 
-use crate::sentinel_pure::{plan_inprog, plan_labels, plan_open, plan_ready, parse_beads, View};
+use crate::sentinel_pure::{
+    next_deferral_end_ms, plan_inprog, plan_labels, plan_open, plan_ready, parse_beads, View,
+};
 use crate::sentinel_rows::parse_rows;
 use crate::sentinel_wire::EVERY_MS;
 
@@ -103,6 +105,13 @@ impl Decider for Decide {
             .ok(),
             _ => None,
         };
+        let next_wake_ms = match (input.event, input.facts) {
+            (Event::Woke, Ok(facts)) => facts.read(CLAIMABLE).ok().and_then(|view| {
+                let plan = plan_labels(&input.config.scope);
+                next_deferral_end_ms(view, &plan, (input.now_ms / 1000) as i64)
+            }),
+            _ => None,
+        };
         if let Some(inputs) = read {
             if inputs.is_some() && inputs != input.carried.recomputed {
                 effects.push(Effect::Request(Request {
@@ -117,7 +126,7 @@ impl Decider for Decide {
         Decision {
             effects,
             carry,
-            next_wake_ms: Some(input.now_ms + EVERY_MS),
+            next_wake_ms,
         }
     }
 }

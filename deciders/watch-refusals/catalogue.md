@@ -8,4 +8,4 @@
 
 **Library:** the `watch.refusals` decider, `incident`
 
-**On failure:** A failed filing is heard and the class is deferred to the next tick.
+**On failure:** A failed filing is heard and the class is deferred to the next wake.

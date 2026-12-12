@@ -1,6 +1,6 @@
 #### `failed-unit` (CORE)
 
-**Trigger:** Cadence 30 minutes; a change under `lifecycle/`, `planning/` or `readiness/`; the moment a failed run reaches its warning age
+**Trigger:** No period. A change under `lifecycle/`, `planning/` or `readiness/`, a unit's end, a change to the world's halt or drain files, and the moment a failed run reaches its warning age or a held alarm its reminder
 
 **Reads:** The failed units of the unit manager with the invocation of the run that failed, the `sweep.failed-units` fact of `source-tower`, with the references the intake holds an alarm for
 

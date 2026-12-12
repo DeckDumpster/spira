@@ -191,6 +191,7 @@ pub struct Decide;
 impl Decider for Decide {
     type State = ();
     type Config = ();
+    const UNITS: &'static [&'static str] = &["*"];
 
     fn min_gap_ms(_: &()) -> u64 {
         EVERY_MS
@@ -212,7 +213,6 @@ impl Decider for Decide {
         };
         match heard(input.event, READ) {
             Heard::Wake => {
-                decision.next_wake_ms = Some(input.now_ms + EVERY_MS);
                 decision.effects = vec![read(READ, &())];
             }
             Heard::Read { body: Ok(body), .. } => {
@@ -306,7 +306,7 @@ mod tests {
             panic!("{:?}", d.effects)
         };
         assert_eq!(p.name, READ);
-        assert_eq!(d.next_wake_ms, Some(NOW_MS + EVERY_MS));
+        assert_eq!(d.next_wake_ms, None);
     }
 
     #[test_id(towphx3)]

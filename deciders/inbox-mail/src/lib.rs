@@ -1,12 +1,13 @@
 //! MAIL CHECK: the reader mailboxes are checked when what the source saw of them moved since the
 //! last successful check, or a mailbox's unread age came due after it. The check mails the
-//! operator itself; a check that failed is asked again at the next look.
+//! operator itself; a check that failed is asked again at the next wake.
 
-use decider::{Ask, Decider, Decision, Effect, Event, Input, Outcome, Request, Row, Values};
+use decider::{Ask, Decider, Decision, Effect, Event, Input, Outcome, Request, Row, Values, Watch};
 use serde::{Deserialize, Serialize};
 use watcher_pure::facts::{MailCheck, MailFacts, MailInputs, CADENCE_MS, DEADLINE_MS, MAIL, MAIL_CHECK};
 
 pub const NAME: &str = watcher_pure::facts::MAIL_DECIDER;
+const MAIL_KEY: &str = "SPIRA_MAIL";
 
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Decide;
@@ -66,14 +67,13 @@ impl Decide {
                 next_wake_ms: None,
             };
         };
-        let cadence = input.now_ms + CADENCE_MS;
         Decision {
             effects: check(input.carried.checked.as_ref(), inputs.as_ref(), input.now_ms / 1000)
                 .map(Effect::Probe)
                 .into_iter()
                 .collect(),
             carry: input.carried.clone(),
-            next_wake_ms: Some(due(inputs.as_ref(), input.now_ms).map_or(cadence, |d| d.min(cadence))),
+            next_wake_ms: due(inputs.as_ref(), input.now_ms),
         }
     }
 }
@@ -83,6 +83,8 @@ impl Decider for Decide {
     type Config = ();
 
     const ROWS: &'static [Row] = &[Row::Field("checked")];
+
+    const WATCHES: &'static [Watch] = &[Watch::PathTreeTo(MAIL_KEY, 2)];
 
     fn min_gap_ms(_: &()) -> u64 {
         CADENCE_MS
@@ -110,7 +112,7 @@ impl Decider for Decide {
                     input: String::new(),
                     deadline_ms: DEADLINE_MS,
                 })],
-                Some(input.now_ms + CADENCE_MS),
+                None,
             ),
             Event::Answered {
                 asked,
@@ -200,7 +202,7 @@ mod tests {
             panic!("one read: {:?}", d.effects);
         };
         assert_eq!(r.name, "source-watchers.mail");
-        assert_eq!(d.next_wake_ms, Some(NOW_S * 1000 + CADENCE_MS));
+        assert_eq!(d.next_wake_ms, None);
     }
 
     #[test_id(tghd0oi)]

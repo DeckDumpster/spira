@@ -1,6 +1,6 @@
 #### `incident.settle` (b)
 
-**Trigger:** Cadence `SPIRA_RUNTIME_INCIDENT_SETTLE_SECS`; early wake on `lifecycle/`, `planning/`
+**Trigger:** No period. A change under `lifecycle/`, `planning/`, `incidents/`, `readiness/` or `deliveries/`, the release directory or a unit's end; a wake a cadence later only while a pass left work it had no room for
 
 **Reads:** Declared facts: the open incidents and the lifecycle rows of their fixes. In the observe request: whether the fix each waits on has landed and is in the active release, and the detector's reading
 

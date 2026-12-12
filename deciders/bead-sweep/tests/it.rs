@@ -127,8 +127,8 @@ fn the_directory_alone_declares_the_two_requests_the_causes_the_twelve_keys_and_
     let (declared, _) = registration_with_row::<bs::Decide>(DECLARATION, ROW, CONFIG);
     assert_eq!(declared.name, bs::NAME);
     assert_eq!(declared.effects, [bs::OBSERVE, bs::REPAIR]);
-    assert_eq!(declared.wakes, ["lifecycle/", "readiness/", "planning/"]);
-    assert_eq!(declared.reads, ["locks/lifecycle/", "bias/"]);
+    assert_eq!(declared.wakes, ["lifecycle/", "readiness/", "planning/", "bias/"]);
+    assert_eq!(declared.reads, ["locks/lifecycle/"]);
     assert_eq!(declared.keys.len(), 12);
     assert_eq!(declared.period, None, "a task runs on a cause, not on a period");
     assert_eq!(declared.pools.len(), 2, "each request runs in the store pool");
@@ -204,7 +204,7 @@ fn the_rows_the_earlier_release_wrote_join_back_into_the_carry_with_each_seen_li
 
 #[test_id(t3x12wk)]
 #[test]
-fn an_observe_that_failed_or_was_lost_at_a_restart_repairs_nothing_and_is_asked_again_a_sweep_later() {
+fn an_observe_that_failed_or_was_lost_at_a_restart_repairs_nothing_and_is_asked_again_at_the_next_wake() {
     let store = LcStore::serving("bead-sweep-failed");
     store.ok(&["create-bead", "sp-rowed", "--repo", "spira", "--ready"]);
     let (declared, reg) = registration_with_row::<bs::Decide>(DECLARATION, ROW, CONFIG);
@@ -227,6 +227,7 @@ fn an_observe_that_failed_or_was_lost_at_a_restart_repairs_nothing_and_is_asked_
         .double("watch.publish", |_| Ok(String::new()));
     failed.tick(stream, tick.clone()).unwrap();
     failed.advance(120_000).unwrap();
+    failed.tick(stream, tick.clone()).unwrap();
     let observes = |rig: &TaskRig| rig.requested().iter().filter(|q| q.name == bs::OBSERVE).count();
     assert!(observes(&failed) >= 2, "{:?}", failed.requested());
     assert!(failed.requested().iter().all(|q| q.name != bs::REPAIR));

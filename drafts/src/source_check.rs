@@ -15,6 +15,20 @@ pub const DISPATCHER: &str = "source-check-dispatch";
 /// The request-metadata prefix of a verdict; the rest names the set of drafts it judged.
 pub const VERDICT_PREFIX: &str = "source_check.";
 
+/// The command that prints every verdict recorded on `request`.
+pub fn ledger_command(request: &str) -> String {
+    format!("work source-verdict show {request}")
+}
+
+/// The request whose verdicts `work source-verdict <args>` asks for: `None` for a pass's own
+/// `show` and for a verdict, which only the source-check persona may run.
+pub fn ledger_read(args: &[String]) -> Option<&str> {
+    match args {
+        [show, request] if show == "show" => Some(request),
+        _ => None,
+    }
+}
+
 /// A draft or amendment as a verdict lists it.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub struct Judged {
@@ -272,6 +286,18 @@ pub fn open_gaps(
     })
 }
 
+/// Whether a row of a recorded ledger's `key` list is one a gaps verdict counts.
+pub fn row_fails(key: &str, row: &serde_json::Value) -> bool {
+    let mark = row["mark"].as_str().unwrap_or_default();
+    match key {
+        "requirements" => matches!(mark, "missing" | "weakened" | "contradicted"),
+        "premises" => mark == "false",
+        "acceptance" => row["passes"] == serde_json::Value::Bool(false),
+        "findings" => true,
+        _ => false,
+    }
+}
+
 /// The ledger's failing rows, one line each, in the order a verdict counts them.
 pub fn failing_rows(ledger: &serde_json::Value) -> Vec<String> {
     let each = |key: &str| {
@@ -279,26 +305,21 @@ pub fn failing_rows(ledger: &serde_json::Value) -> Vec<String> {
             .as_array()
             .into_iter()
             .flatten()
+            .filter(|row| row_fails(key, row))
             .cloned()
             .collect::<Vec<_>>()
     };
     let text = |v: &serde_json::Value, k: &str| v[k].as_str().unwrap_or("").to_string();
     let mut rows = vec![];
     for r in each("requirements") {
-        let mark = text(&r, "mark");
-        if matches!(mark.as_str(), "missing" | "weakened" | "contradicted") {
-            rows.push(format!("requirement {mark}: \"{}\"", text(&r, "quote")));
-        }
+        let (mark, quote) = (text(&r, "mark"), text(&r, "quote"));
+        rows.push(format!("requirement {mark}: \"{quote}\""));
     }
     for p in each("premises") {
-        if text(&p, "mark") == "false" {
-            rows.push(format!("premise false: {}", text(&p, "claim")));
-        }
+        rows.push(format!("premise false: {}", text(&p, "claim")));
     }
     for a in each("acceptance") {
-        if a["passes"] == serde_json::Value::Bool(false) {
-            rows.push(format!("acceptance fails: {}", text(&a, "step")));
-        }
+        rows.push(format!("acceptance fails: {}", text(&a, "step")));
     }
     rows.extend(
         ledger["findings"]

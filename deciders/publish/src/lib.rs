@@ -388,7 +388,7 @@ pub struct RepoCarry {
     /// The last read has been acted on: only a new one may be acted on again.
     #[serde(default)]
     pub spent: bool,
-    /// The engine time (ms) the read is due again after a failed effect or a read the forge did not answer.
+    /// The engine time (ms) the read is due again after a busy queue lock.
     #[serde(default)]
     pub retry_at_ms: u64,
     /// The `pr/<repo>/<n>` states this task has published for the repo's publish PRs.
@@ -1431,6 +1431,8 @@ pub const FORGE_DELIVERY: &str = "forge:";
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Kept {
+    /// The reads and effects that failed in a row.
+    pub failures: u32,
     pub repos: BTreeMap<String, RepoCarry>,
     pub asked: BTreeMap<String, Flight>,
 }
@@ -1451,6 +1453,7 @@ impl Kept {
 
     fn with(&self, carry: Carry) -> Kept {
         Kept {
+            failures: self.failures,
             repos: carry.repos,
             asked: self.asked.clone(),
         }
@@ -1647,21 +1650,33 @@ impl Decide {
         }
     }
 
+    /// `decision`, with the backoff a failure arms; a success that asks nothing more ends the run.
+    fn backed_off(mut decision: Decision<Kept>, failed: bool, now_ms: u64) -> Decision<Kept> {
+        if failed {
+            decision.carry.failures = decision.carry.failures.saturating_add(1);
+            if let Some(at) = decider::retry_at_ms(decision.carry.failures, now_ms) {
+                decision.next_wake_ms = Some(decision.next_wake_ms.map_or(at, |w| w.min(at)));
+            }
+        } else if decision.effects.is_empty() {
+            decision.carry.failures = 0;
+        }
+        decision
+    }
+
     fn observed(&self, input: &Input<'_, Kept, Config>, body: &str) -> Decision<Kept> {
-        let retry = Some(input.now_ms + CADENCE_MS);
         let Ok(Observed {
             snapshot: mut snap,
             local,
         }) = serde_json::from_str::<Observed>(body)
         else {
             eprintln!("{NAME}: observe answered something that is not a snapshot");
-            return self.unchanged(input, retry);
+            return Self::backed_off(self.unchanged(input, None), true, input.now_ms);
         };
         let facts = match input.facts {
             Ok(f) => f,
             Err(why) => {
                 eprintln!("{NAME}: the store's facts are unknown: {why}");
-                return self.unchanged(input, retry);
+                return Self::backed_off(self.unchanged(input, None), true, input.now_ms);
             }
         };
         let local: Vec<String> = if local.is_empty() {
@@ -1673,7 +1688,7 @@ impl Decide {
             Ok(h) => h,
             Err(why) => {
                 eprintln!("{NAME}: the open rounds are unknown: {why}");
-                return self.unchanged(input, retry);
+                return Self::backed_off(self.unchanged(input, None), true, input.now_ms);
             }
         };
         let mut flying = match facts.read(OPEN_EFFECTS).and_then(flying) {
@@ -1700,12 +1715,7 @@ impl Decide {
             let mut rc = next.repos.get(name).cloned().unwrap_or_default();
             rc.look_at_ms = look_in_s(policy, &rc, repo).map_or(0, |s| input.now_ms + s * 1000);
             if !repo.kept {
-                let unanswered = repo.unanswered || repo.fetch_error.is_some();
-                rc.retry_at_ms = if unanswered {
-                    input.now_ms + CADENCE_MS
-                } else {
-                    0
-                };
+                rc.retry_at_ms = 0;
             }
             store(&mut next, name, rc);
         }
@@ -1721,7 +1731,11 @@ impl Decide {
                 store(&mut next, &name, rc);
             }
         }
-        self.stepped(input, next, acts)
+        let unread = snap
+            .repos
+            .values()
+            .any(|r| !r.kept && (r.unanswered || r.fetch_error.is_some()));
+        Self::backed_off(self.stepped(input, next, acts), unread, input.now_ms)
     }
 
     fn answered(
@@ -1736,18 +1750,16 @@ impl Decide {
                 lost_at_restart: true
             }
         );
-        let retry = (!matches!(outcome, Answer::Succeeded(_)) && !lost)
-            .then_some(input.now_ms + CADENCE_MS);
         let name = asked.name.as_str();
         let mut decision = match (name, outcome) {
             (OBSERVE, Answer::Succeeded(body)) => self.observed(input, body),
             (OBSERVE, _) => {
                 eprintln!("{NAME}: observe did not succeed: {outcome:?}");
-                self.unchanged(input, retry)
+                Self::backed_off(self.unchanged(input, None), outcome.failed(), input.now_ms)
             }
             (effect, _) if EFFECTS.contains(&effect) => {
                 let Ok(p) = serde_json::from_str::<Pub>(&asked.input) else {
-                    return self.unchanged(input, retry);
+                    return self.unchanged(input, None);
                 };
                 let (ok, body) = match outcome {
                     Answer::Succeeded(body) => (true, body.clone()),
@@ -1767,11 +1779,10 @@ impl Decide {
                     input.now_ms / 1000,
                 );
                 let waiting = busy(effect, ok, &body);
-                let unproven = effect == PUSH_FORGE && ok && answer_of(&body) == Push::Missing;
-                if waiting || unproven || (!ok && !lost) {
+                if waiting {
                     let mut rc = next.repos.get(&p.repo).cloned().unwrap_or_default();
                     // A busy queue lock has no event of its own, and is soon free.
-                    rc.retry_at_ms = input.now_ms + if waiting { MIN_GAP_MS } else { CADENCE_MS };
+                    rc.retry_at_ms = input.now_ms + MIN_GAP_MS;
                     store(&mut next, &p.repo, rc);
                 }
                 let dropped = effect == PUSH_FORGE && ok && answer_of(&body) == Push::Dropped;
@@ -1780,17 +1791,14 @@ impl Decide {
                     // The plan is stale: the repository is read again at once.
                     stepped.effects.push(self.observe(input, true).effects.remove(0));
                 }
-                stepped
+                Self::backed_off(stepped, outcome.failed(), input.now_ms)
             }
-            _ => self.unchanged(input, retry),
+            _ => self.unchanged(input, None),
         };
         decision
             .carry
             .asked
             .remove(&flight_key(&asked.name, &asked.input));
-        if let Some(at) = retry {
-            decision.next_wake_ms = Some(decision.next_wake_ms.map_or(at, |w| w.min(at)));
-        }
         decision
     }
 }

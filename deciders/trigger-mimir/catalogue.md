@@ -1,6 +1,6 @@
 ### `trigger.mimir` (f)
 
-**Trigger:** Cadence `SPIRA_RUNTIME_TRIGGER_MIMIR_SECS`; early wake on `planning/`; `persona/mimir/pass`
+**Trigger:** No period. A change under `planning/` or `lifecycle/`, a landing ref, `world/state` and `persona/mimir/pass`; arms the end of the gap between passes
 
 **Reads:** The store: elapsed time, landings and invalid-closed rows since the last retrospective
 

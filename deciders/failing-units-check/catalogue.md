@@ -1,6 +1,6 @@
 #### `failing-units-check` (CORE)
 
-**Trigger:** Cadence of the sentinel pass it ran in (two minutes)
+**Trigger:** No period. A unit's end
 
 **Reads:** The `failed-units.read` fact of `source-disk`: the failed units, and the run of each of them and of each unit it is tallying
 

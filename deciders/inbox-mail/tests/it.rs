@@ -37,7 +37,9 @@ fn world(fingerprint: &str) -> World {
         fingerprint: fingerprint.into(),
         due: vec![],
     }));
-    let row = registration::<deciders::inbox_mail::Decide>(MAIL_TOML, &[]).1;
+    let mail = dir.path().join("no-mail");
+    let mail = mail.to_str().unwrap();
+    let row = registration::<deciders::inbox_mail::Decide>(MAIL_TOML, &[("SPIRA_MAIL", mail)]).1;
     let clock = VirtualClock::new(NOW_MS);
     let engine = Engine::open(MemJournal::new(), Arc::new(clock.clone()), vec![row], 1).unwrap();
     let mut driver = VirtualDriver::new(engine, clock, Arc::new(Doubles::default()))
@@ -49,6 +51,11 @@ fn world(fingerprint: &str) -> World {
         program,
         driver,
     }
+}
+
+fn wake(w: &mut World) {
+    let (stream, tick) = boot();
+    w.driver.engine_mut().start(stream, tick);
 }
 
 fn run_to(w: &mut World, seconds_after_boot: u64) {
@@ -63,11 +70,12 @@ fn inputs_that_stand_are_checked_once_and_a_change_in_them_is_checked_again() {
     let mut w = world("f1");
     run_to(&mut w, 1_000);
     assert_eq!(w.program.sent(MAIL_CHECK).len(), 1);
-    assert!(w.program.sent(MAIL).len() >= 3, "it looked at every cadence");
+    assert_eq!(w.program.sent(MAIL).len(), 1, "no timer looks again");
     w.program.mail_inputs(Some(MailInputs {
         fingerprint: "f2".into(),
         due: vec![],
     }));
+    wake(&mut w);
     run_to(&mut w, 2_000);
     assert_eq!(w.program.sent(MAIL_CHECK).len(), 2);
 }
@@ -78,7 +86,11 @@ fn a_check_that_could_not_run_is_asked_again_at_every_look() {
     let mut w = world("f1");
     w.program
         .check_answers(Err("watchd: mail-health could not check".into()));
-    run_to(&mut w, 1_000);
+    for at in [1_000, 2_000, 3_000] {
+        run_to(&mut w, at);
+        wake(&mut w);
+    }
+    run_to(&mut w, 4_000);
     assert!(w.program.sent(MAIL_CHECK).len() >= 3);
 }
 

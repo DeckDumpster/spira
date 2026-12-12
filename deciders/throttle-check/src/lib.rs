@@ -78,6 +78,12 @@ pub enum Primary {
     },
 }
 
+/// When the drain since the last landing turns into a stall.
+fn stall_ends_ms(landed: Option<i64>, stall_mins: i64, now_ms: u64) -> Option<u64> {
+    let at = u64::try_from((landed? + stall_mins * 60).saturating_mul(1000)).ok()?;
+    (at > now_ms).then_some(at)
+}
+
 /// The verdict over the gathered numbers.
 pub fn judge(depth: i64, since_land: Option<i64>, throttled: bool, cfg: &Config) -> Primary {
     let drain_ok = since_land.is_some_and(|m| m < cfg.stall_mins);
@@ -226,6 +232,7 @@ fn rows_of(facts: &Facts) -> Result<Vec<Certified>, String> {
 impl Decider for Decide {
     type State = ();
     type Config = Config;
+    const TOPICS: &'static [&'static str] = &["ref/#"];
 
     fn min_gap_ms(_: &Config) -> u64 {
         EVERY_MS
@@ -258,7 +265,6 @@ impl Decider for Decide {
         };
         match heard(input.event, QUEUE_READ) {
             Heard::Wake => {
-                decision.next_wake_ms = Some(input.now_ms + EVERY_MS);
                 let rows = match input.facts {
                     Ok(facts) => rows_of(facts).ok(),
                     Err(_) => None,
@@ -277,6 +283,8 @@ impl Decider for Decide {
                 };
                 let rows = rows_of(facts).unwrap_or_default();
                 let landed = facts.read(LANDED).ok().and_then(last_landed);
+                decision.next_wake_ms =
+                    stall_ends_ms(landed, input.config.stall_mins, input.now_ms);
                 if rows_of(facts).is_err() && !input.config.override_off {
                     return decision;
                 }
@@ -413,7 +421,7 @@ mod tests {
             (p.name.as_str(), asked.rows.len(), asked.locks),
             (QUEUE_READ, 3, false)
         );
-        assert_eq!(d.next_wake_ms, Some(NOW_S as u64 * 1000 + EVERY_MS));
+        assert_eq!(d.next_wake_ms, None);
     }
 
     #[test_id(tglf9hh)]
@@ -598,7 +606,7 @@ mod tests {
             config: &cfg(),
         });
         assert!(woke.effects.is_empty());
-        assert_eq!(woke.next_wake_ms, Some(EVERY_MS));
+        assert_eq!(woke.next_wake_ms, None);
     }
 
     #[test_id(tcrewlg)]

@@ -1,6 +1,6 @@
 ### `landing` (CORE)
 
-**Trigger:** No period; woken by `lifecycle/`, `planning/`, the repository map, ref messages and a `pull_request` delivery (`deliveries/`, `readiness/` and `locks/lifecycle/` are looks and wake nothing); 90 s minimum gap, and a wake a cadence later after a failed request
+**Trigger:** No period; woken by `lifecycle/`, `planning/`, the repository map, ref messages and a `pull_request` delivery (`deliveries/`, `readiness/` and `locks/lifecycle/` are looks and wake nothing); 90 s minimum gap
 
 **Reads:** The lifecycle rows and content of the beads the carry names, as facts; per repository whose land mode is `pr`, each `spira/*` branch's pull request, base and holder, as the observe's answer
 
