@@ -2,6 +2,9 @@
 //! driver (DESIGN.md §12, sp-s0e1k; replaces spira/testenv.sh). Everything that touches the
 //! host goes through [`Host`], so the orchestration is unit-tested against a fake.
 
+mod reclaim;
+pub use reclaim::{STAGE_LOCK, STAGE_MARK};
+
 use crate::prune::Landing;
 use crate::settings::Source;
 use spira_config::bounded::Counted as _;
@@ -76,13 +79,24 @@ pub trait Build {
     fn wait(&mut self, d: Duration) -> Option<i32>;
 }
 
+/// A held lock file: released when this and every process it was handed to are gone.
+#[derive(Default)]
+pub struct Lease(Option<std::fs::File>);
+
 pub trait Host {
     /// The container backend every engine call below goes to.
     fn backend(&self) -> &Backend;
     /// `<engine> <args>` on [`Host::backend`].
     fn engine(&self, args: &[String], io: Io) -> (i32, String);
     /// `<engine> build <args>` with stdout+stderr into `log`; Podman's buildah gets `TMPDIR` set to `tmp`.
-    fn build(&self, args: &[String], log: &Path, tmp: &Path) -> Box<dyn Build + '_>;
+    /// The build inherits `lease`, so it stays held while the build runs even if we are killed.
+    fn build(&self, args: &[String], log: &Path, tmp: &Path, lease: &Lease) -> Box<dyn Build + '_>;
+    /// Makes `lock` (and its directory) and holds it; no other process ever sees it unheld.
+    fn hold(&self, lock: &Path) -> Result<Lease, String>;
+    /// Whether some process holds `lock`; `None` when there is no such file.
+    fn held(&self, lock: &Path) -> Option<bool>;
+    /// The names of the directories directly in `root`, sorted.
+    fn subdirs(&self, root: &Path) -> Vec<String>;
     /// Replace this process with `<engine> <args>` (exec); returns only on failure.
     fn exec_replace(&self, args: &[String]) -> i32;
     fn read(&self, p: &Path) -> Option<Vec<u8>>;
@@ -623,11 +637,18 @@ impl Driver<'_> {
             "testenv: close to twenty minutes; a heartbeat line follows at least every {hb}s —"
         ));
         self.err("testenv: silence past that means stuck, not slow.");
-        let stage = self.conf.scratch_root.join(format!(
-            "image-build-{}-{}",
-            self.host.pid(),
-            self.host.now()
-        ));
+        self.reclaim_dead_builds();
+        let stage = self
+            .conf
+            .scratch_root
+            .join(reclaim::stage_name(self.host.pid(), self.host.now()));
+        let lease = match self.host.hold(&stage.join(STAGE_LOCK)) {
+            Ok(l) => l,
+            Err(why) => {
+                self.err(&format!("testenv: could not lock the build stage: {why}"));
+                return false;
+            }
+        };
         let context = stage.join("context");
         if let Err(why) = self.host.make_context(&dir, &context) {
             self.host.remove_tree(&stage);
@@ -665,8 +686,14 @@ impl Driver<'_> {
             .unwrap_or_else(|| stage.join("build.log"));
         let tmp = stage.join("tmp");
         let start = self.host.now();
-        let args = vec![
-            s("build"),
+        let mut args = vec![s("build")];
+        if !self.docker() {
+            // Recorded on every working container, and in no layer's cache key.
+            let mark = stage.join(STAGE_MARK);
+            self.host.write(&mark, "");
+            args.extend([s("--default-mounts-file"), mark.display().to_string()]);
+        }
+        args.extend([
             s("--build-arg"),
             format!("RUST_VERSION={channel}"),
             s("-t"),
@@ -674,8 +701,8 @@ impl Driver<'_> {
             s("-f"),
             context.join("testenv/Containerfile").display().to_string(),
             context.display().to_string(),
-        ];
-        let mut b = self.host.build(&args, &log, &tmp);
+        ]);
+        let mut b = self.host.build(&args, &log, &tmp, &lease);
         let read_log =
             || String::from_utf8_lossy(&self.host.read(&log).unwrap_or_default()).into_owned();
         let rc = loop {
@@ -1725,6 +1752,23 @@ pub fn human(bytes: u64) -> String {
     }
 }
 
+/// Gives the owner `rwx` on every directory under `p`, symlinks not followed.
+fn open_up(p: &Path) {
+    use std::os::unix::fs::PermissionsExt;
+    let Ok(meta) = std::fs::symlink_metadata(p) else {
+        return;
+    };
+    if !meta.is_dir() {
+        return;
+    }
+    let mut perm = meta.permissions();
+    perm.set_mode(perm.mode() | 0o700);
+    let _ = std::fs::set_permissions(p, perm);
+    for e in std::fs::read_dir(p).into_iter().flatten().flatten() {
+        open_up(&e.path());
+    }
+}
+
 impl RealHost {
     /// The command for `<engine> <args>` on the selected backend: podman with `TMPDIR` on the
     /// scratch root, or the docker client bound to the declared endpoint alone.
@@ -1798,7 +1842,7 @@ impl Host for RealHost {
         }
     }
 
-    fn build(&self, args: &[String], log: &Path, tmp: &Path) -> Box<dyn Build + '_> {
+    fn build(&self, args: &[String], log: &Path, tmp: &Path, lease: &Lease) -> Box<dyn Build + '_> {
         if std::fs::create_dir_all(tmp).is_err() {
             return Box::new(FailedBuild);
         }
@@ -1819,6 +1863,13 @@ impl Host for RealHost {
                 Err(_) => return Box::new(FailedBuild),
             },
         };
+        // As stdin the lock outlives the fd sweep above; an empty file reads as no input.
+        if let Some(lock) = &lease.0 {
+            let Ok(lock) = lock.try_clone() else {
+                return Box::new(FailedBuild);
+            };
+            c.stdin(lock);
+        }
         match c.counted().spawn() {
             Ok(c) => Box::new(RealBuild(c)),
             Err(_) => Box::new(FailedBuild),
@@ -1935,8 +1986,39 @@ impl Host for RealHost {
         }
         Ok(())
     }
+    fn hold(&self, lock: &Path) -> Result<Lease, String> {
+        let say = |e: std::io::Error| format!("{}: {e}", lock.display());
+        if let Some(dir) = lock.parent() {
+            std::fs::create_dir_all(dir).map_err(say)?;
+        }
+        let taking = lock.with_extension("taking");
+        let file = crate::worktree::try_lock(&taking)
+            .ok_or_else(|| format!("{}: cannot be locked", taking.display()))?;
+        std::fs::rename(&taking, lock).map_err(say)?;
+        Ok(Lease(Some(file)))
+    }
+    fn held(&self, lock: &Path) -> Option<bool> {
+        lock.is_file()
+            .then(|| crate::worktree::try_lock(lock).is_none())
+    }
+    fn subdirs(&self, root: &Path) -> Vec<String> {
+        let Ok(entries) = std::fs::read_dir(root) else {
+            return Vec::new();
+        };
+        let mut out: Vec<String> = entries
+            .flatten()
+            .filter(|e| e.file_type().is_ok_and(|t| t.is_dir()))
+            .filter_map(|e| e.file_name().into_string().ok())
+            .collect();
+        out.sort();
+        out
+    }
     fn remove_tree(&self, p: &Path) {
-        let _ = std::fs::remove_dir_all(p);
+        if std::fs::remove_dir_all(p).is_err() {
+            // A killed buildah leaves mount points with no read bit.
+            open_up(p);
+            let _ = std::fs::remove_dir_all(p);
+        }
     }
     fn sleep(&self, d: Duration) {
         std::thread::sleep(d)
@@ -2106,6 +2188,42 @@ mod tmpdir_tests {
                 "{args:?}"
             );
         }
+    }
+
+    fn host(root: &Path) -> RealHost {
+        RealHost {
+            scratch_root: root.to_path_buf(),
+            backend: Backend::Podman,
+        }
+    }
+
+    #[test_id(t2thela)]
+    #[test]
+    fn a_stage_lock_reads_held_until_its_lease_is_dropped() {
+        let root = testkit::TempDir::new("stage-lock");
+        let h = host(root.path());
+        let lock = root.path().join("image-build-1-1").join(STAGE_LOCK);
+        assert_eq!(h.held(&lock), None);
+        let lease = h.hold(&lock).unwrap();
+        assert_eq!(h.held(&lock), Some(true));
+        assert_eq!(h.subdirs(root.path()), ["image-build-1-1"]);
+        drop(lease);
+        assert_eq!(h.held(&lock), Some(false));
+    }
+
+    #[test_id(t3s8piv)]
+    #[test]
+    fn a_stage_holding_a_mount_point_nobody_can_read_is_still_removed() {
+        use std::os::unix::fs::PermissionsExt;
+        let root = testkit::TempDir::new("stage-mnt");
+        let stage = root.path().join("image-build-1-1");
+        let mnt = stage.join("tmp/buildah1/mnt");
+        std::fs::create_dir_all(mnt.join("rootfs")).unwrap();
+        for (p, mode) in [(mnt.join("rootfs"), 0o000), (mnt, 0o100)] {
+            std::fs::set_permissions(p, std::fs::Permissions::from_mode(mode)).unwrap();
+        }
+        host(root.path()).remove_tree(&stage);
+        assert!(!stage.exists());
     }
 
     fn tmpdir(c: &std::process::Command) -> Option<PathBuf> {

@@ -61,6 +61,9 @@ struct Fake {
     landing: RefCell<Option<Result<PathBuf, String>>>,
     /// The files present at the moment `build` was called.
     files_at_build: RefCell<Vec<PathBuf>>,
+    /// The lock files some process holds.
+    held: RefCell<BTreeSet<PathBuf>>,
+    held_at_build: RefCell<BTreeSet<PathBuf>>,
 }
 
 struct FakeBuild<'a>(&'a Fake);
@@ -154,7 +157,8 @@ impl Host for Fake {
         }
         (0, String::new())
     }
-    fn build(&self, args: &[String], log: &Path, tmp: &Path) -> Box<dyn Build + '_> {
+    fn build(&self, args: &[String], log: &Path, tmp: &Path, _: &Lease) -> Box<dyn Build + '_> {
+        *self.held_at_build.borrow_mut() = self.held.borrow().clone();
         self.build_tmps.borrow_mut().push(tmp.to_path_buf());
         let mut a = vec!["build".to_string()];
         a.extend(args.iter().skip(1).cloned());
@@ -211,6 +215,31 @@ impl Host for Fake {
     fn remove_tree(&self, p: &Path) {
         self.removed_trees.borrow_mut().push(p.to_path_buf());
         self.files.borrow_mut().retain(|k, _| !k.starts_with(p));
+    }
+    fn hold(&self, lock: &Path) -> Result<Lease, String> {
+        self.files
+            .borrow_mut()
+            .insert(lock.to_path_buf(), Vec::new());
+        self.held.borrow_mut().insert(lock.to_path_buf());
+        Ok(Lease::default())
+    }
+    fn held(&self, lock: &Path) -> Option<bool> {
+        self.is_file(lock)
+            .then(|| self.held.borrow().contains(lock))
+    }
+    fn subdirs(&self, root: &Path) -> Vec<String> {
+        let names: BTreeSet<String> = self
+            .files
+            .borrow()
+            .keys()
+            .filter_map(|k| {
+                let mut rest = k.strip_prefix(root).ok()?.components();
+                let first = rest.next()?;
+                rest.next()?;
+                Some(first.as_os_str().to_string_lossy().into_owned())
+            })
+            .collect();
+        names.into_iter().collect()
     }
     fn sleep(&self, d: Duration) {
         self.slept.set(self.slept.get() + d.as_millis() as u64);
@@ -605,6 +634,8 @@ fn no_registry_means_nothing_is_pulled() {
     assert_eq!(
         b[0][1..],
         args(&[
+            "--default-mounts-file",
+            "s/image-build-500-0/working-containers.mounts",
             "--build-arg",
             "RUST_VERSION=7.6.5",
             "-t",
@@ -2760,4 +2791,129 @@ fn a_volume_sweep_on_docker_removes_only_unit_target_volumes() {
         1
     );
     assert!(f.called(&["volume", "rm", &unit]));
+}
+
+// ---- what a killed build left ------------------------------------------------------------
+
+const CONTAINERS: &str = "g/overlay-containers";
+
+/// A working container as the store records it, marked with `mounts`.
+fn working_container(f: &Fake, id: &str, mounts: Option<&str>) {
+    let mark = mounts.map_or(String::new(), |m| {
+        format!(",\"defaultMountsFilePath\":\"{m}\"")
+    });
+    f.file(
+        &format!("{CONTAINERS}/{id}/userdata/buildah.json"),
+        &format!("{{\"container-name\":\"golang-working-container-1\"{mark}}}"),
+    );
+}
+
+fn cold_host(containers: &str) -> Fake {
+    let f = Fake::new();
+    harness(&f, "h");
+    f.when(&["image", "exists"], 1, "");
+    f.when(&["info", "--format"], 0, &format!("{CONTAINERS}\n"));
+    f.when(&["ps", "-a", "--external"], 0, containers);
+    f
+}
+
+/// A stage as a build leaves it, with its lock; `live` = a process still holds it.
+fn staged(f: &Fake, name: &str, live: bool) {
+    let lock = PathBuf::from(format!("s/{name}/{STAGE_LOCK}"));
+    f.file(&format!("s/{name}/context/x"), "");
+    f.file(&lock.display().to_string(), "");
+    if live {
+        f.held.borrow_mut().insert(lock);
+    }
+}
+
+fn mark_of(stage: &str) -> String {
+    format!("s/{stage}/{STAGE_MARK}")
+}
+
+fn removed_containers(f: &Fake) -> Vec<String> {
+    f.calls_with("rm")
+        .iter()
+        .filter_map(|c| c.last().cloned())
+        .collect()
+}
+
+#[test_id(tnpyo9c)]
+#[test]
+fn a_cold_build_first_removes_what_a_dead_build_left_and_keeps_a_live_builds() {
+    let f = cold_host("deadc\nlivec\ngonec\n");
+    // Pid 900 has been reused by a live process: the free lock still says the build is dead.
+    f.procs.borrow_mut().insert(900, 1);
+    staged(&f, "image-build-900-1", false);
+    staged(&f, "image-build-901-2", true);
+    f.file("s/image-build-902-3/context/x", "");
+    f.file("s/image-build-400-4/context/x", "");
+    working_container(&f, "deadc", Some(&mark_of("image-build-900-1")));
+    working_container(&f, "livec", Some(&mark_of("image-build-901-2")));
+    working_container(&f, "gonec", Some(&mark_of("image-build-903-5")));
+    let c = conf("h");
+    assert_eq!(Driver { host: &f, conf: &c }.cmd_image(), 0);
+
+    assert_eq!(removed_containers(&f), ["deadc", "gonec"]);
+    let calls = f.calls.borrow();
+    let at = |want: &str| {
+        calls
+            .iter()
+            .position(|c| c[0] == want)
+            .unwrap_or_else(|| panic!("no {want}: {calls:?}"))
+    };
+    assert!(at("rm") < at("build"), "{calls:?}");
+    let left = f.files_at_build.borrow();
+    let has = |d: &str| left.iter().any(|p| p.starts_with(format!("s/{d}")));
+    assert!(!has("image-build-900-1"), "{left:?}");
+    assert!(!has("image-build-902-3"), "no lock, pid gone: {left:?}");
+    assert!(has("image-build-901-2"), "its lock is held: {left:?}");
+    assert!(has("image-build-400-4"), "no lock, pid live: {left:?}");
+    let errs = f.errs();
+    for said in [
+        "reclaimed working container deadc",
+        "reclaimed working container gonec",
+        "reclaimed s/image-build-900-1",
+        "reclaimed s/image-build-902-3",
+    ] {
+        assert!(errs.contains(said), "{said}: {errs}");
+    }
+
+    // The new build leaves the same records behind for the next one to read.
+    assert!(f
+        .held_at_build
+        .borrow()
+        .contains(Path::new(&format!("{STAGE}/{STAGE_LOCK}"))));
+    let build = &f.calls_with("build")[0];
+    let i = build
+        .iter()
+        .position(|a| a == "--default-mounts-file")
+        .unwrap_or_else(|| panic!("{build:?}"));
+    assert_eq!(build[i + 1], mark_of("image-build-500-0"));
+}
+
+#[test_id(t9notvu)]
+#[test]
+fn a_container_this_build_did_not_make_is_never_removed() {
+    let f = cold_host("unmarked\nnorecord\nelsewhere\nhostmounts\nnotastage\n");
+    working_container(&f, "unmarked", None);
+    working_container(
+        &f,
+        "elsewhere",
+        Some(&format!("other/image-build-900-1/{STAGE_MARK}")),
+    );
+    working_container(&f, "hostmounts", Some("s/image-build-900-1/mounts.conf"));
+    working_container(&f, "notastage", Some(&mark_of("image-build-keep")));
+    f.file("s/image-build-keep/x", "");
+    f.file("s/podman-tmp/x", "");
+    let c = conf("h");
+    assert_eq!(Driver { host: &f, conf: &c }.cmd_image(), 0);
+    assert_eq!(removed_containers(&f), Vec::<String>::new());
+    let left = f.files_at_build.borrow();
+    assert!(
+        left.contains(&PathBuf::from("s/image-build-keep/x")),
+        "{left:?}"
+    );
+    assert!(left.contains(&PathBuf::from("s/podman-tmp/x")), "{left:?}");
+    assert!(!f.errs().contains("reclaimed"), "{}", f.errs());
 }
