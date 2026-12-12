@@ -650,6 +650,23 @@ fn gather_menders(env: &Env, s: &mut Snapshot) {
     }
 }
 
+fn gather_bias(env: &Env, s: &mut Snapshot) {
+    let read = (env.lc)(&["bias", "show"])
+        .map_err(|e| e.to_string())
+        .and_then(|t| crate::biasview::is_set(&t))
+        .and_then(|set| {
+            if !set {
+                return Ok(None);
+            }
+            let t = (env.lc)(&["claimable"]).map_err(|e| e.to_string())?;
+            crate::biasview::BiasRead::from_claimable(&t)
+        });
+    match read {
+        Ok(bias) => s.bias = bias,
+        Err(e) => s.errors.push(format!("spira-lc bias: {e}")),
+    }
+}
+
 fn gather_rows(env: &Env, s: &mut Snapshot) -> HashMap<i64, String> {
     let mut phases = HashMap::new();
     match lc_json(env, &["list", "--live"]) {
@@ -676,6 +693,7 @@ fn gather_rows(env: &Env, s: &mut Snapshot) -> HashMap<i64, String> {
             }
             if read {
                 apply_claim_views(s);
+                gather_bias(env, s);
             }
         }
         Err(e) => store_failed(s, e),
